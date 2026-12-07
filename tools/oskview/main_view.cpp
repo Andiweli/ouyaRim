@@ -144,8 +144,8 @@ struct Raster {
         project(a, ax, ay); project(b, bx, by); project(c, cx, cy);
         float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
         if (std::fabs(area) < 1e-6f) return;
-        // Skyrim/NIF front faces are clockwise in screen space after our projection (y down) => area > 0
-        if (!s.two_sided && area < 0) return;
+        // Converted meshes and terrain wind CCW around outward normals (verified on real data).
+        if (!s.two_sided && area > 0) return;  // CCW (outward) front faces appear with area < 0 in y-down screen space
         int x0 = std::max(0, (int)std::floor(std::min({ax, bx, cx})));
         int x1 = std::min(fb->w - 1, (int)std::ceil(std::max({ax, bx, cx})));
         int y0 = std::max(0, (int)std::floor(std::min({ay, by, cy})));

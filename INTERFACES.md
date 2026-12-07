@@ -85,3 +85,12 @@ named new field/flag rather than changing existing layouts.
 
 ## Format notes discovered during implementation
 (Agents append verified facts here, e.g. exact GXM swizzled mip layout, NIF quirks, Euler convention.)
+
+- **Winding (verified 2026-12-08 on real data):** converted NIF meshes (43048/43117 sampled tris) and terrain
+  (512/512) wind COUNTER-CLOCKWISE around outward normals (right-handed, Z up). One cull mode for all
+  opaque geometry: cull clockwise-in-NDC back faces (account for GXM's window-space Y flip). Two-sided
+  materials (OSK_MAT_TWO_SIDED) disable culling.
+- **REFR rotation (B2, verified vs terrain alignment of 390 road pieces):** R = Rx(-rx)·Ry(-ry)·Rz(-rz);
+  OskCellRef.world = [scale·R | pos]. Details in tools/oskc/world_FORMAT_NOTES.md.
+- **Riverwood** grid (5,-11) (cells x 3..6, y -13..-9); **Whiterun** city is worldspace WhiterunWorld
+  (cells x 4..7, y -3..0); default converted region Tamriel x 0..11, y -13..0.
