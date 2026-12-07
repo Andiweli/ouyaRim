@@ -558,6 +558,36 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
     v->fog_far = s->fog_far;
     v->time_of_day = s->hour;
     v->time_seconds = s->time_seconds;
+
+    /* D-009 extended block (mapping: docs/env/WEATHER_NOTES.md section 4). */
+    v->env_valid = 1;
+    for (int i = 0; i < 3; i++) {
+        v->fog_near_color[i] = s->fog_near_color[i];
+        v->sky_color[0][i] = s->colors[OSK_WC_SKY_UPPER][i];
+        v->sky_color[1][i] = s->colors[OSK_WC_HORIZON][i];
+        v->sky_color[2][i] = s->colors[OSK_WC_SKY_LOWER][i];
+        v->sun_disc_dir[i] = s->sun_dir[i];
+        v->sun_disc[i] = s->colors[OSK_WC_SUN][i] * s->sun_visibility;
+        for (int j = 0; j < 4; j++) {
+            v->ambient_matrix[i][j] = s->ambient_matrix[i][j];
+            v->grade[i][j] = s->grade[i][j];
+        }
+    }
+    v->sky_color[0][3] = v->sky_color[1][3] = v->sky_color[2][3] = 0.f;
+    v->sun_disc[3] = s->sun_glare * s->sun_visibility;
+    v->fog_power = s->fog_power;
+    v->fog_max = s->fog_max;
+    for (int k = 0; k < 2; k++) {
+        if ((u32)k < s->cloud_count) {
+            for (int i = 0; i < 3; i++) v->cloud_color[k][i] = s->clouds[k].color[i];
+            v->cloud_color[k][3] = s->clouds[k].alpha;
+            v->cloud_uv[k * 2 + 0] = s->clouds[k].scroll[0];
+            v->cloud_uv[k * 2 + 1] = s->clouds[k].scroll[1];
+        } else {
+            v->cloud_color[k][0] = v->cloud_color[k][1] = v->cloud_color[k][2] = v->cloud_color[k][3] = 0.f;
+            v->cloud_uv[k * 2 + 0] = v->cloud_uv[k * 2 + 1] = 0.f;
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- selection */

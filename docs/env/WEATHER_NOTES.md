@@ -1,7 +1,7 @@
 # Environment: record layouts, runtime models, integration
 
 Owner: Agent W. Converter `tools/oskc/env_convert.*` + `main_env.cpp`, runtime `engine/env/`,
-payload [env_format.h](env_format.h), reference values [RIVERWOOD_WEATHER.md](RIVERWOOD_WEATHER.md).
+payload [shared/include/osk/env.h](../../shared/include/osk/env.h), reference values [RIVERWOOD_WEATHER.md](RIVERWOOD_WEATHER.md).
 
 ```sh
 build/host/tools/oskc/osk-env --data "$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data"

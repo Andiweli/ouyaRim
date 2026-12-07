@@ -14,6 +14,8 @@ OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
   --prefix meshes/architecture/whiterun --prefix meshes/landscape --prefix meshes/clutter \
   --prefix meshes/plants --prefix meshes/terrain/tamriel \
   --textures --tex-list "$OUT/textures_needed.txt"
-# 3) second world pass so reference spheres use the real mesh bounds
+# 3) weather / climate / imagespace (env.osk)
+"$B/osk-env" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT/env.osk"
+# 4) second world pass so reference spheres use the real mesh bounds
 OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
 ls -la "$OUT"/*.osk

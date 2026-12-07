@@ -15,7 +15,7 @@
 
 #include "common/draw.h"
 
-#include "../../docs/env/env_format.h"
+#include <osk/env.h>
 
 #ifdef __cplusplus
 extern "C" {

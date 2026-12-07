@@ -1,5 +1,5 @@
-/* Proposed environment payload v1 (weather, climate, region weather, imagespace, interior lighting).
- * Owner: Agent W. Proposed to move to shared/include/osk/env.h (see docs/env/WEATHER_NOTES.md).
+/* Environment payload v1 (weather, climate, region weather, imagespace, interior lighting).
+ * Owner: Agent W (contract, moved to shared by lead). Notes: docs/env/WEATHER_NOTES.md.
  *
  * One payload per pak (env.osk), key = OSK_ENV_KEY, asset type OSK_ASSET_RAW. The runtime reads it
  * once and uses it in place: every reference is an offset from the payload start or an index into

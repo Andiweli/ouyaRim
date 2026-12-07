@@ -55,6 +55,18 @@ typedef struct OskFrameView {
     f32 fog_near, fog_far;
     f32 time_of_day;      /* hours 0..24 */
     f32 time_seconds;     /* animation clock */
+    /* Extended environment (D-009, filled by engine/env osk_env_apply_frame_view). When env_valid is
+     * 0 the renderer derives these from the flat fields above (one fog colour, flat ambient). */
+    u32 env_valid;
+    f32 fog_near_color[3];
+    f32 fog_power, fog_max;
+    f32 ambient_matrix[3][4]; /* channel c = dot(row c, (n, 1)) */
+    f32 grade[3][4];          /* affine colour grade rows */
+    f32 sky_color[3][4];      /* sky dome rows: upper, horizon, lower (shader_abi OSK_F_SKY_COLOR) */
+    f32 sun_disc_dir[3];      /* sun disc position (light_dir may be the moon at night) */
+    f32 sun_disc[4];          /* rgb disc colour * visibility, w glow strength */
+    f32 cloud_uv[4];          /* layer 0 xy, layer 1 zw scroll */
+    f32 cloud_color[2][4];    /* rgb, alpha */
 } OskFrameView;
 
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */

@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "env/env.h"
 #include "game/camera.h"
 #include "game/collision.h"
 #include "game/player.h"
@@ -51,6 +52,10 @@ static struct {
     int have_last_cam;
     char hud[768];
     u32 frame_index;
+    OskEnv env;
+    OskEnvState env_state;
+    void *env_payload;
+    int env_ok;
 } A;
 
 void osk_app_default_config(OskAppConfig *cfg) {
@@ -68,6 +73,8 @@ void osk_app_default_config(OskAppConfig *cfg) {
     cfg->budget_texture_mb = 64;
     cfg->budget_terrain_mb = 6;
     cfg->max_draws = 8192;
+    cfg->start_hour = 12.f;
+    cfg->timescale = 20.f;
 }
 
 static void mount(const char *name) {
@@ -137,6 +144,42 @@ static int snap_to_ground(f32 pos[3]) {
     return 1;
 }
 
+/* ------------------------------------------------------------------ environment */
+static void env_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_ENV_KEY_PATH), &pak);
+    if (!e) { OSK_LOGW("app: env.osk missing, placeholder lighting"); return; }
+    A.env_payload = malloc(e->size); /* malloc is >= 8-byte aligned (env requirement) */
+    if (!A.env_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    if (osk_pak_read_sync(pak, e, 0, A.env_payload, e->size) != (s64)e->size ||
+        osk_env_init(&A.env, A.env_payload, e->size) != OSK_OK) {
+        OSK_LOGW("app: env payload invalid, placeholder lighting");
+        return;
+    }
+    osk_env_set_time(&A.env, A.cfg.start_hour, 0);
+    osk_env_set_timescale(&A.env, A.cfg.timescale);
+    osk_env_set_position(&A.env, A.cfg.spawn[0], A.cfg.spawn[1]);
+    if (osk_env_set_exterior(&A.env, A.cfg.world_form_id) != OSK_OK) {
+        OSK_LOGW("app: env has no climate for world %08x", (unsigned)A.cfg.world_form_id);
+        return;
+    }
+    osk_env_evaluate(&A.env, &A.env_state);
+    A.env_ok = 1;
+    OSK_LOGI("app: env ok (%u bytes), weather %08x hour %.1f", (unsigned)e->size,
+             (unsigned)A.env_state.weather_form_id, (double)A.env_state.hour);
+}
+
+void osk_app_set_time(f32 hour) {
+    if (A.env_ok) osk_env_set_time(&A.env, hour, A.env_state.day);
+}
+
+void osk_app_force_weather(u32 id) {
+    if (!A.env_ok) return;
+    if (id) osk_env_force_weather(&A.env, id, 0);
+    else osk_env_release_weather(&A.env);
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -153,6 +196,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     mount("world_tamriel.osk");
     mount("meshes.osk");
     mount("textures.osk");
+    mount("env.osk");
 
     OskStreamConfig sc;
     osk_stream_default_config(&sc);
@@ -175,6 +219,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         OSK_LOGE("app: world %08x not found", (unsigned)cfg->world_form_id);
         return OSK_ERR_NOT_FOUND;
     }
+
+    env_init_from_pak();
 
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 4096, .max_bucket_nodes = 16384};
     size_t col_bytes = osk_collision_world_size(&cc);
@@ -260,8 +306,20 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_camera_free_move(&A.camera, in, dt);
     }
     osk_camera_frame_view(&A.camera, &F->view);
-    fill_lighting(&F->view);
-    F->view.time_seconds += dt;
+    if (A.env_ok) {
+        OSK_ZONE_BEGIN("env");
+        osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
+        osk_env_update(&A.env, dt, &A.env_state);
+        osk_env_apply_frame_view(&A.env_state, &F->view);
+        OSK_ZONE_END();
+        F->env_active = 1;
+        F->weather_form_id = A.env_state.weather_form_id;
+        F->hour = A.env_state.hour;
+    } else {
+        fill_lighting(&F->view);
+        F->view.time_seconds += dt;
+        F->hour = 12.f;
+    }
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("residency");
@@ -299,7 +357,8 @@ const char *osk_app_hud_text(void) {
              "frame avg %.2f ms  p99 %.2f ms  1%%low %.1f fps\n"
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
-             "world upd %u us  build %u us  colcells %u",
+             "world upd %u us  build %u us  colcells %u\n"
+             "time %05.2f  weather %08x%s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
              (int)floorf(A.frame.view.cam_pos[0] / OSK_CELL_SIZE), (int)floorf(A.frame.view.cam_pos[1] / OSK_CELL_SIZE),
              A.camera.mode == OSK_CAMERA_FREE ? "free" : (A.camera.mode == OSK_CAMERA_THIRD ? "3rd" : "1st"),
@@ -308,7 +367,8 @@ const char *osk_app_hud_text(void) {
              r ? (unsigned)(r->type[OSK_RES_MESH].resident_bytes >> 10) : 0u,
              r ? (unsigned)(r->type[OSK_RES_TEXTURE].resident_bytes >> 10) : 0u,
              r ? (unsigned)(r->type[OSK_RES_TERRAIN].resident_bytes >> 10) : 0u, r ? r->pending : 0u,
-             r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells);
+             r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
+             (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)");
     return A.hud;
 }
 
@@ -320,6 +380,7 @@ void osk_app_shutdown(void) {
     for (u32 i = 0; i < COL_SLOTS; i++) free(A.col_slots[i].buf);
     free(A.col_mem);
     free(A.prof_mem);
+    free(A.env_payload);
     osk_frame_shutdown();
     free(A.frame_mem);
 }

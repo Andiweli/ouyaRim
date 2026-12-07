@@ -18,6 +18,8 @@ typedef struct OskAppConfig {
     u32 budget_mesh_mb, budget_texture_mb, budget_terrain_mb;
     u32 max_draws;             /* draw list capacity */
     int free_camera;           /* start in free-fly mode */
+    f32 start_hour;            /* game time of day at start (default 12) */
+    f32 timescale;             /* game seconds per real second (Skyrim default 20) */
 } OskAppConfig;
 
 typedef struct OskAppFrame {
@@ -26,6 +28,9 @@ typedef struct OskAppFrame {
     f32 player_pos[3];
     f32 dt;
     u32 collision_cells;
+    u32 env_active;            /* 1 when env.osk drives lighting (else placeholder clear day) */
+    u32 weather_form_id;
+    f32 hour;
 } OskAppFrame;
 
 void osk_app_default_config(OskAppConfig *cfg);
@@ -35,6 +40,9 @@ const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
 /* Teleport (feet position); z <= -1e9 snaps to terrain once it is loaded. */
 void osk_app_teleport(const f32 pos[3], f32 heading);
 void osk_app_set_free_camera(int on);
+/* Time of day / weather controls (no-ops without env.osk). */
+void osk_app_set_time(f32 hour);
+void osk_app_force_weather(u32 weather_form_id); /* 0 releases */
 /* Short multi-line HUD text (stats), valid until the next call. */
 const char *osk_app_hud_text(void);
 void osk_app_shutdown(void);

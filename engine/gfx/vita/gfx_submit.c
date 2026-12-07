@@ -155,6 +155,21 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     const float sky_params[4] = {1.0f, 0.9995f, 0.999f, 0.3f}, disc[4] = {1.0f, 0.95f, 0.85f, 8.0f};
     memcpy(f->v[OSK_F_SKY_PARAMS], sky_params, 16);
     memcpy(f->v[OSK_F_SUN_DISC], disc, 16);
+    if (v->env_valid) { /* D-009: full environment from engine/env */
+        for (int i = 0; i < 3; i++) {
+            memcpy(f->v[OSK_F_AMBIENT + i], v->ambient_matrix[i], 16);
+            memcpy(f->v[OSK_F_GRADE + i], v->grade[i], 16);
+            memcpy(f->v[OSK_F_SKY_COLOR + i], v->sky_color[i], 16);
+            f->v[OSK_F_FOG_NEAR][i] = v->fog_near_color[i];
+        }
+        f->v[OSK_F_FOG_PARAMS][2] = v->fog_power;
+        f->v[OSK_F_FOG_PARAMS][3] = v->fog_max;
+        f->v[OSK_F_SKY_PARAMS][3] = v->sun_disc[3];
+        memcpy(f->v[OSK_F_SUN_DISC], v->sun_disc, 12);
+        memcpy(f->v[OSK_F_CLOUD_UV], v->cloud_uv, 16);
+        memcpy(f->v[OSK_F_CLOUD0], v->cloud_color[0], 16);
+        memcpy(f->v[OSK_F_CLOUD1], v->cloud_color[1], 16);
+    }
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;

@@ -1,8 +1,8 @@
 // Environment converter (Agent W): WTHR/CLMT/REGN/IMGS/LGTM/CELL lighting -> env payload
-// (docs/env/env_format.h). Layouts and sources: docs/env/WEATHER_NOTES.md.
+// (shared/include/osk/env.h). Layouts and sources: docs/env/WEATHER_NOTES.md.
 #pragma once
 
-#include "../../docs/env/env_format.h"
+#include <osk/env.h>
 #include "esm_reader.h"
 
 #include <map>
