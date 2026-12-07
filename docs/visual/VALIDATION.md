@@ -53,6 +53,15 @@ image, so a mismatch can be traced to a constant.
 Eye height: Skyrim's first-person camera is the player's eye; measure it once with `getpos z` at a
 flat spot vs the terrain height under the player (do not assume a value).
 
+## 2b. CPU reference (osk-view) and diffing (E2)
+
+`scripts/visual_capture.sh [--hour H] [--weather EDID]` renders the in-region benchmark views with osk-view (a CPU
+mirror of the Vita programs, docs/visual/E2_REPORT.md) at 960x544 into `captures/reference/<date>/` (PNG + exact
+command log). Compare any pair with
+`build/host/tools/img-diff A.png B.png [--resize] [--heatmap d.png] [--regions regions.txt]`: PSNR, SSIM-lite,
+MAE, and per-region mean colour + CIE76 dE (regions.txt lines: `name x0 y0 x1 y1`). This covers step 2 of section 4.
+Use `osk-view --pick X Y` to name the mesh/material behind any suspicious pixel.
+
 ## 3. Benchmark locations
 
 Cell grids and form ids parsed from Skyrim.esm this session (exterior cells of Tamriel
