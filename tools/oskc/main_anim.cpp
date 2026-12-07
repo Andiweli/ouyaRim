@@ -1,0 +1,118 @@
+// osk-anim: Skyrim animation compiler (HKX -> OSKS skeletons + OSKA clips in an OSKP archive).
+//   osk-anim list    <Animations.bsa> [prefix]
+//   osk-anim dump    <Animations.bsa> <path.hkx>
+//   osk-anim convert <Animations.bsa> <out.osk> <report.txt> [list.txt]
+//        list.txt lines: "skeleton <path>" or "anim <skeleton path> <anim path or prefix*>"
+//        (without a list, the built-in humanoid + creature set is used).
+#include "anim_build.h"
+#include "hkx.h"
+#include "hkx_bsa.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+using namespace oskanim;
+
+static int usage() {
+    std::fprintf(stderr,
+                 "usage: osk-anim list <bsa> [prefix]\n"
+                 "       osk-anim dump <bsa> <path.hkx>\n"
+                 "       osk-anim convert <bsa> <out.osk> <report.txt> [list.txt]\n");
+    return 2;
+}
+
+static int cmd_dump(const HkxBsa &bsa, const std::string &path) {
+    const HkxBsaFile *f = bsa.find(path);
+    if (!f) { std::fprintf(stderr, "not found: %s\n", path.c_str()); return 1; }
+    std::vector<u8> d;
+    std::string err;
+    if (!bsa.extract(*f, d, &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    HkxPack pk;
+    if (!pk.parse(std::move(d), &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    std::printf("%s: %zu bytes, pointer %u, version '%s'\n", path.c_str(), pk.data().size(), pk.ptr_size(),
+                pk.contents_version().c_str());
+    for (auto &s : pk.sections())
+        std::printf("  section %-16s start %u local %u global %u virt %u exports %u imports %u end %u\n", s.tag.c_str(),
+                    s.start, s.local, s.global, s.virt, s.exports, s.imports, s.end);
+    std::printf("  root @%u (%s)\n", pk.root(), pk.class_of(pk.root()) ? pk.class_of(pk.root()) : "?");
+    for (auto &o : pk.objects()) std::printf("  obj @%u %s\n", o.first, o.second.c_str());
+    std::vector<HkxSkeleton> sks;
+    if (!hkx_read_skeletons(pk, sks, &err)) std::printf("  skeleton error: %s\n", err.c_str());
+    for (auto &s : sks) {
+        std::printf("  skeleton '%s' %zu bones\n", s.name.c_str(), s.bones.size());
+        for (size_t i = 0; i < s.bones.size(); i++)
+            std::printf("    %3zu %-32s parent %3d t(%.3f %.3f %.3f) q(%.4f %.4f %.4f %.4f) s %.3f\n", i,
+                        s.bones[i].c_str(), s.parents[i], s.ref_pose[i].t[0], s.ref_pose[i].t[1], s.ref_pose[i].t[2],
+                        s.ref_pose[i].q[0], s.ref_pose[i].q[1], s.ref_pose[i].q[2], s.ref_pose[i].q[3],
+                        s.ref_pose[i].s[0]);
+    }
+    if (!pk.of_class("hkaSplineCompressedAnimation").empty()) {
+        HkxSplineAnim a;
+        HkxBinding b;
+        if (!hkx_read_animation(pk, a, b, &err)) { std::printf("  anim error: %s\n", err.c_str()); return 1; }
+        std::printf("  anim: duration %.4f tracks %u float %u frames %u blocks %u fpb %u frame_dt %.5f\n", a.duration,
+                    a.num_tracks, a.num_float_tracks, a.num_frames, a.num_blocks, a.max_frames_per_block,
+                    a.frame_duration);
+        std::printf("  rot quant hist: polar32 %u tc40 %u tc48 %u tc24 %u s16 %u raw %u; pos quant 8b %u 16b %u\n",
+                    a.rot_quant_hist[0], a.rot_quant_hist[1], a.rot_quant_hist[2], a.rot_quant_hist[3],
+                    a.rot_quant_hist[4], a.rot_quant_hist[5], a.pos_quant_hist[0], a.pos_quant_hist[1]);
+        std::printf("  rotation control point hemisphere flips fixed: %u\n", a.rot_cp_flips);
+        std::printf("  binding skeleton '%s' tracks %zu blend %d\n", b.skeleton_name.c_str(), b.track_to_bone.size(),
+                    b.blend_hint);
+        for (size_t i = 0; i < a.annotation_tracks.size(); i++)
+            for (auto &an : a.annotation_tracks[i])
+                std::printf("  event track %zu '%s' t=%.4f '%s'\n", i, a.annotation_track_names[i].c_str(), an.time,
+                            an.text.c_str());
+        for (u32 t = 0; t < a.num_tracks && t < 4; t++) {
+            double tt[3], q[4], s[3];
+            for (double time : {0.0, (double)a.duration * 0.5, (double)a.duration}) {
+                a.eval(t, time, tt, q, s);
+                std::printf("    track %u bone %d t=%.3f: T(%.3f %.3f %.3f) Q(%.4f %.4f %.4f %.4f) S %.3f\n", t,
+                            b.track_to_bone.empty() ? (int)t : b.track_to_bone[t], time, tt[0], tt[1], tt[2], q[0], q[1],
+                            q[2], q[3], s[0]);
+            }
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) return usage();
+    std::string cmd = argv[1];
+    HkxBsa bsa;
+    std::string err;
+    if (!bsa.open(argv[2], &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    if (cmd == "list") {
+        std::string prefix = argc > 3 ? hkx_norm_path(argv[3]) : std::string();
+        for (auto &f : bsa.files())
+            if (f.path.compare(0, prefix.size(), prefix) == 0) std::printf("%9u %s\n", f.size, f.path.c_str());
+        return 0;
+    }
+    if (cmd == "dump" && argc >= 4) return cmd_dump(bsa, argv[3]);
+    if (cmd == "check" && argc >= 5) {  // osk-anim check <bsa> <skeleton.hkx> <anim.hkx>
+        HkxPack sp, ap;
+        std::vector<u8> d;
+        const HkxBsaFile *sf = bsa.find(argv[3]), *af = bsa.find(argv[4]);
+        if (!sf || !af) { std::fprintf(stderr, "not found\n"); return 1; }
+        std::vector<HkxSkeleton> sks;
+        HkxSplineAnim an;
+        HkxBinding bd;
+        if (!bsa.extract(*sf, d, &err) || !sp.parse(d, &err) || !hkx_read_skeletons(sp, sks, &err) ||
+            !bsa.extract(*af, d, &err) || !ap.parse(d, &err) || !hkx_read_animation(ap, an, bd, &err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        AnimBuildOptions opt;
+        AnimStats st;
+        const HkxSkeleton *sk = anim_pick_skeleton(sks);
+        std::vector<u8> pl = anim_build_oska(*sk, 0, an, bd, opt, &st, &err);
+        if (pl.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("bytes %u rot err %.4f deg (track %u '%s' t=%.4f) trans err %.5f model err %.4f sanitized %u\n",
+                    st.out_bytes, st.max_rot_err_deg, st.worst_rot_track, sk->bones[st.worst_rot_track].c_str(),
+                    st.worst_rot_time, st.max_trans_err, st.max_model_err, st.sanitized_keys);
+        return 0;
+    }
+    if (cmd == "convert" && argc >= 5) return anim_convert(bsa, argv[3], argv[4], argc > 5 ? argv[5] : nullptr);
+    return usage();
+}
