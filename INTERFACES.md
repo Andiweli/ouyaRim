@@ -104,3 +104,9 @@ named new field/flag rather than changing existing layouts.
 - **Contracts v1.1 (2026-12-08):** OSK_MAT_MODEL_SPACE_NORMALS, OskMaterial.clamp_mode (OSK_CLAMP_S/T bits, 0 = wrap),
   OSK_SUBMESH_BILLBOARD, OSK_REFF_SPHERE_ESTIMATED, LOD kind semantics (.btr local to block SW corner, .bto world space,
   2 = .btt reserved), OskCellLight.color[3] = LIGH flags low byte. Layout sizes unchanged.
+- **Interiors / doors / records (B3, proposed formats in docs/records/):** interior OSKC + per-cell side table OSKX
+  (key `osk_synth_key(OSK_ASSET_RECORDS, 'CEXT', lo32(cell_key), hi32(cell_key))`, flag OSK_CELLF_HAS_EXT = bit 15):
+  resolved XCLL/LGTM lighting, OskDoorLink (XTEL), full LIGH data, rooms/portals. XCLL and LGTM DATA share one 92-byte
+  layout; exterior door destinations live in persistent world cells, so the destination grid = grid of the XTEL position.
+  records.osk = OSKR tables keyed `osk_synth_key(OSK_ASSET_RECORDS, 'RTAB', fourcc, 0)`, sorted u32 key column + rows.
+  WhiterunWorld uses Tamriel's LAND/LOD (PNAM 0x7F); OskWorldHeader.reserved[0..2] = parent, PNAM, LOD world.

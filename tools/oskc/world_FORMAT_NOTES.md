@@ -79,3 +79,18 @@ are stored in the repo; the tests in `tests/oskc_world_test.cpp` build synthetic
   0x000162CE is at (4,-2) and Dragonsreach at (6,0). The district cells span x 4..7, y -3..0. Whiterun Stables
   (Tamriel) is at (4,-3).
 - Default region: x 0..11, y -13..0 (12 x 14 cells).
+
+## B3 additions (wave 2)
+- The cell building code now lives in `cell_build.{h,cpp}` (shared with the interior converter `cell_interior.*`).
+  Exterior output is unchanged (the Tamriel refs CSV is identical before and after the refactor). The only
+  difference is that cells with door links, lights or room/portal markers get an OSKX side table and
+  `OSK_CELLF_HAS_EXT` (see `docs/records/cell_ext_format.h`).
+- **Parent worldspaces:** WRLD WNAM = parent, PNAM = use-parent flags (0x01 land, 0x02 LOD, 0x04 map, 0x08 water,
+  0x10 climate, 0x20 image space, 0x40 sky cell), DATA = flags (0x01 small world, 0x08 no LOD water, 0x80 seen on
+  WhiterunWorld = 0x89). With PNAM 0x01 (or no DNAM) the default land/water heights come from the parent; terrain
+  uses the parent's LAND at the same grid (keys and header carry the parent world id); with 0x02 the LOD index
+  references `meshes/terrain/<parent>/...`. `OskWorldHeader.flags` = DATA flags, `reserved[0]` = parent world,
+  `reserved[1]` = PNAM, `reserved[2]` = LOD world.
+- Without `--out`, `osk-world --world X` writes `world_<x minus "world">.osk` (WhiterunWorld → world_whiterun.osk) and
+  `<x>_meshes_needed.txt`/`<x>_textures_needed.txt`, so converting other worlds no longer overwrites the Tamriel lists.
+- REFR XRDS can be negative (2474 light refs in all interiors). Such values are ignored (base radius kept).
