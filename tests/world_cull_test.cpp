@@ -108,6 +108,12 @@ int main() {
 #endif
                     sink & 1);
     }
+    {
+        u32 v1 = 0, v2 = 0;
+        float a = osk_cull_bench(1000, 20000, 0, &v1), b = osk_cull_bench(1000, 20000, 1, &v2);
+        CHECK(v1 > 0 && v1 == v2);
+        std::printf("BENCH HOST osk_cull_bench(1000 refs): kernel %.0f ns/1000 refs, scalar ref %.0f ns/1000 refs, %u visible\n", a, b, v1);
+    }
     if (g_failures) { std::fprintf(stderr, "%d failures\n", g_failures); return 1; }
     std::printf("world_cull_test OK\n");
     return 0;

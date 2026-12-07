@@ -47,3 +47,14 @@ u32 osk_cull_spheres_ref(const f32 *x, const f32 *y, const f32 *z, const f32 *r,
 }
 #endif
 #endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Portable microbenchmark (host and Vita): culls n_refs deterministic pseudo-random spheres against a
+ * fixed 65-degree frustum `iters` times; returns nanoseconds per 1000 refs (platform clock, us
+ * resolution, so use iters large enough for >= 100 ms). *visible receives the visible count. */
+f32 osk_cull_bench(u32 n_refs, u32 iters, int use_reference, u32 *visible);
+#ifdef __cplusplus
+}
+#endif
