@@ -3,7 +3,7 @@
 set(app_common ${CMAKE_CURRENT_SOURCE_DIR}/app.c)
 if(VITA)
   file(GLOB app_vita CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vita/*.c)
-  if(app_vita AND TARGET osk_gfx)
+  if(app_vita AND EXISTS ${OSK_ROOT}/engine/gfx/gfx.h)
     add_executable(osk ${app_common} ${app_vita})
     target_link_libraries(osk PRIVATE osk_game osk_world osk_asset osk_gfx osk_platform osk_core m)
     if(TARGET osk_shaders)
