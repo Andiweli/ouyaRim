@@ -1,0 +1,9 @@
+# engine/gfx host tests (owner: Agent A). The renderer itself is Vita-only; these cover its portable parts.
+osk_add_test(test_gfx_alloc ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_alloc.c ${OSK_ROOT}/engine/gfx/gfx_alloc.c)
+osk_add_test(test_gfx_texlayout ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_texlayout.cpp)
+# Generates the bench test pak and validates every payload against the contracts.
+add_executable(test_gfx_testpak ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_testpak.cpp)
+target_include_directories(test_gfx_testpak PRIVATE ${OSK_SHARED_INCLUDE} ${OSK_ROOT}/engine ${OSK_ROOT}/tools)
+add_test(NAME test_gfx_testpak
+  COMMAND sh -c "\"$1\" \"$3\" && \"$2\" \"$3\"" sh $<TARGET_FILE:gen_test_pak> $<TARGET_FILE:test_gfx_testpak>
+          ${CMAKE_CURRENT_BINARY_DIR}/gfx_test.osk)
