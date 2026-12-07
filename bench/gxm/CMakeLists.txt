@@ -40,7 +40,7 @@ add_custom_command(
   VERBATIM)
 add_custom_target(bench_gxm_pak DEPENDS ${_pak})
 
-add_executable(osk_bench_gxm ${CMAKE_CURRENT_SOURCE_DIR}/main.c)
+add_executable(osk_bench_gxm ${CMAKE_CURRENT_SOURCE_DIR}/main.c ${CMAKE_CURRENT_SOURCE_DIR}/real.c)
 add_dependencies(osk_bench_gxm bench_gxm_pak)
 target_include_directories(osk_bench_gxm PRIVATE ${OSK_ROOT}/engine ${OSK_SHARED_INCLUDE})
 target_link_libraries(osk_bench_gxm PRIVATE osk_gfx osk_shaders

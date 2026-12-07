@@ -47,6 +47,12 @@ mkdir -p "$data" "$out"
 rm -f "$data"/bench_gxm.csv "$data"/bench_gxm_log.txt "$data"/bench_*.bmp
 rm -f "$out"/*
 extra=""
+# Real converted content (never bundled): symlink the converter outputs if present.
+conv=${OSK_DATA_DIR:-$HOME/OpenSK-Vita-data}
+mkdir -p "$data/bench_gxm"
+for f in meshes.osk textures.osk; do
+  [ -f "$conv/$f" ] && ln -sf "$conv/$f" "$data/bench_gxm/$f"
+done
 if [ "$quick" = 1 ]; then : > "$data/bench_gxm_quick"; extra="${V3K_EXTRA:-}"; else rm -f "$data/bench_gxm_quick"; fi
 
 # Private config copy (the shared config.yml is never modified): surface sync ON so rendered frames are
@@ -63,7 +69,7 @@ shots_done=""
 while [ $((SECONDS - start)) -lt "$timeout" ]; do
   sleep 1
   # QUICK mode: capture the emulator window while each verification scene is held on screen
-  for ph in gallery scene3d; do
+  for ph in gallery scene3d real; do
     case " $shots_done " in *" $ph "*) continue ;; esac
     if grep -aq "SHOW $ph" "$data/bench_gxm_log.txt" 2>/dev/null; then
       sleep 2

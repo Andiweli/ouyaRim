@@ -81,6 +81,9 @@ See the comment block at the top of `gfx_texlayout.h`; summary:
 5. A mip tail (levels k..n) is byte-identical to a full chain of a `(w>>k)×(h>>k)` texture, so it can be bound
    directly with base = level k, provided the level-k offset is 16-byte aligned (`SCE_GXM_TEXTURE_ALIGNMENT`).
    Verified in Vita3K for both a full payload (base = mip 2) and a tail-only buffer (base = mip 1).
+6. Cross-check with the converter: 5 Whiterun/farmhouse meshes (STATIC_NM, 44 submeshes) and their 26 swizzled
+   UBC1/UBC3 textures from Agent B1's `textures.osk` render correctly in Vita3K through `OskGpuApi`
+   (bench quick mode, `window_real.png`).
 
 ## Integration (engine/app)
 ```c

@@ -23,6 +23,7 @@
 
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
+#include "real.h"
 
 #define DATA_DIR "ux0:data/opensk"
 #define PAK_PATH "app0:bench/test.osk"
@@ -376,6 +377,39 @@ static void scene_3d(OskFrameView *v, float t) {
     make_view(v, eye, at, 1.0f, 20.0f, 9000.0f);
 }
 
+static const char *const k_real_meshes[] = {
+    "meshes/architecture/whiterun/wrbuildings/wrbreezehome01.nif",
+    "meshes/architecture/farmhouse/farmhouse02.nif",
+    "meshes/architecture/whiterun/wrbuildings/wrcastlebridge01.nif",
+    "meshes/architecture/farmhouse/farmhouse04.nif",
+    "meshes/architecture/whiterun/wrbuildings/wrbridge02.nif",
+};
+static RealMesh s_real[8];
+static int s_real_count;
+
+static void scene_real(OskFrameView *v, float t) {
+    s_list.count = 0;
+    float x = 0, total = 0;
+    for (int i = 0; i < s_real_count; i++) total += (s_real[i].bmax[0] - s_real[i].bmin[0]) + 200;
+    x = -total * 0.5f;
+    int n = 0;
+    for (int i = 0; i < s_real_count; i++) {
+        RealMesh *r = &s_real[i];
+        float w = r->bmax[0] - r->bmin[0];
+        world_trs(s_worlds[n], 1, 1, 1, x - r->bmin[0], -0.5f * (r->bmin[1] + r->bmax[1]), -r->bmin[2]);
+        for (u32 sm = 0; sm < r->submeshes; sm++) {
+            add_item(r->mesh, ((u64)i << OSK_SORT_MATERIAL_SHIFT) | sm, n);
+            s_items[s_list.count - 1].submesh = (u16)sm;
+        }
+        n++;
+        x += w + 200;
+    }
+    float d = total * 0.55f + 800;
+    float eye[3] = {sinf(t) * d * 0.5f, -d, d * 0.35f}, at[3] = {0, 0, 300};
+    make_view(v, eye, at, 1.0f, 30.0f, d * 4);
+    v->fog_near = v->fog_far = 0;
+}
+
 static void shot(const char *name) {
     char p[128];
     snprintf(p, sizeof p, DATA_DIR "/bench_%s.bmp", name);
@@ -457,16 +491,20 @@ int main(void) {
         SceIoStat st;
         if (sceIoGetstat(DATA_DIR "/bench_gxm_quick", &st) >= 0) {
             /* hold each verification scene on screen so the host can capture the emulator window */
-            for (int phase = 0; phase < 2; phase++) {
-                blog("SHOW %s\n", phase ? "scene3d" : "gallery");
+            s_real_count = bench_real_load(api, DATA_DIR "/bench_gxm", k_real_meshes, OSK_ARRAY_COUNT(k_real_meshes), s_real, blog);
+            for (int phase = 0; phase < 3; phase++) {
+                if (phase == 2 && !s_real_count) break;
+                blog("SHOW %s\n", phase == 2 ? "real" : phase ? "scene3d" : "gallery");
                 u64 t_end = now_us() + 5000000;
                 int f = 0;
                 while (now_us() < t_end) {
-                    if (phase) scene_3d(&view, 0.6f + f * 0.002f);
+                    if (phase == 2) scene_real(&view, 0.3f + f * 0.002f);
+                    else if (phase) scene_3d(&view, 0.6f + f * 0.002f);
                     else scene_gallery(&view);
                     osk_gfx_begin_frame();
                     osk_gfx_submit(&view, &s_list);
-                    if (phase) hud("SCENE3D", "TERRAIN+CUBES+SPHERE");
+                    if (phase == 2) hud("REAL", "CONVERTED SKYRIM MESHES (B1 PAKS)");
+                    else if (phase) hud("SCENE3D", "TERRAIN+CUBES+SPHERE");
                     else
                         for (int i = 0; i < 8; i++)
                             osk_gfx_debug_text(30 + (i % 4) * 240, 16 + (i / 4) * 272, 0xFFFFFFFF, "%s", k_gallery_labels[i]);
