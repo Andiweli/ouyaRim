@@ -1,0 +1,141 @@
+/* PRIVATE shared state of the audio module (audio.c = game side, mixer.c = mixer thread,
+ * io.c = IO thread and paks). Ownership rules are noted per field. */
+#ifndef OSK_AUDIO_INTERNAL_H
+#define OSK_AUDIO_INTERNAL_H
+
+#include "audio/audio.h"
+#include "audio/stream_ring.h"
+#include "core/heap.h"
+#include "platform/file.h"
+#include "platform/thread.h"
+#include "platform/vmem.h"
+
+#include <stdatomic.h>
+
+#define OSK_AUDIO_QUEUE 512u /* commands, power of two */
+#define OSK_AUDIO_SCRATCH (OSK_AUDIO_MAX_GRAIN * 4u + 8u)
+
+typedef struct OskAudioPak {
+    OskFile file;
+    OskPakEntry *toc;
+    u32 count;
+} OskAudioPak;
+
+/* Resident sound. Main thread owns allocation/eviction; IO writes data while LOADING; the mixer
+ * reads data while READY and drops its reference when done. */
+enum { CACHE_FREE = 0, CACHE_LOADING, CACHE_READY, CACHE_FAILED };
+typedef struct OskCacheEntry {
+    atomic_int state;
+    atomic_int refs;
+    u64 key;
+    u8 *data;
+    u32 size;
+    u32 stamp;
+    OskAudioPak *pak;
+    u64 offset;
+} OskCacheEntry;
+
+/* Stream slot life cycle: main FREE->REQUESTED, IO REQUESTED->ACTIVE|FAILED, mixer sets `released`,
+ * IO then returns the slot to FREE. */
+enum { STREAM_FREE = 0, STREAM_REQUESTED, STREAM_ACTIVE, STREAM_FAILED };
+typedef struct OskStream {
+    atomic_int state;
+    atomic_int released;
+    OskAudioPak *pak;
+    u64 offset;
+    u32 size;
+    int loop_override;
+    OskSoundHeader hdr;
+    OskStreamRing ring;
+    u8 *buf;
+} OskStream;
+
+enum { CMD_START, CMD_STOP, CMD_GAIN, CMD_PITCH, CMD_PAUSE };
+typedef struct OskCmd {
+    u8 type, slot, category;
+    s8 loop;
+    u32 gen;
+    s16 cache, stream; /* index or -1 */
+    f32 a, b, c, d;    /* START: volume, pan, pitch, fade_in. STOP: fade. GAIN: volume, pan. */
+} OskCmd;
+
+enum { VOICE_IDLE = 0, VOICE_WAIT, VOICE_PLAY };
+typedef struct OskMixVoice { /* mixer thread only */
+    u8 state, category, channels;
+    s8 loop_req;
+    int loop;
+    u32 gen;
+    OskCacheEntry *cache;
+    OskStream *stream;
+    const u8 *data; /* resident block data */
+    const u8 *blk;  /* current block group */
+    u32 block, block_bytes, block_frames, rate;
+    u32 frame, end, loop_start;
+    int decoded;
+    u64 phase, step;
+    f32 volume, pan, pitch;
+    f32 fade, fade_target, fade_rate; /* rate per output frame */
+    s32 gl, gr;                       /* current Q15 gains */
+    s32 tl, tr;                       /* target Q15 gains before fade */
+    u32 ncarry;
+    s16 carry[2][2];
+    u8 blk_copy[OSK_SOUND_MAX_CHANNELS * OSK_SOUND_BLOCK_BYTES];
+    s16 pcm[OSK_SOUND_MAX_CHANNELS][OSK_SOUND_BLOCK_FRAMES];
+} OskMixVoice;
+
+typedef struct OskGameVoice { /* main thread only */
+    u32 gen;
+    u8 category, priority, positional, stopping;
+    f32 volume, pan, pitch;
+    f32 pos[3];
+    OskAttenuation atten;
+    f32 sent_volume, sent_pan;
+} OskGameVoice;
+
+typedef struct OskAudio {
+    OskAudioConfig cfg;
+    OskVmemBlock block;
+    OskHeap *heap; /* main thread only */
+
+    OskAudioPak paks[OSK_AUDIO_MAX_PAKS];
+    u32 pak_count;
+    u8 *bank; /* descriptor bank payload */
+
+    OskCacheEntry cache[OSK_AUDIO_CACHE_SLOTS];
+    u32 stamp;
+    OskStream streams[OSK_AUDIO_MAX_STREAMS];
+
+    OskCmd queue[OSK_AUDIO_QUEUE];
+    atomic_uint qhead, qtail;
+
+    OskGameVoice game[OSK_AUDIO_VOICES];
+    atomic_uint done_gen[OSK_AUDIO_VOICES]; /* mixer: last finished generation per slot */
+    OskVoice music;
+    u64 music_key;
+    f32 master, category_volume[OSK_SCAT_COUNT];
+    OskAudioListener listener;
+    u32 rng;
+
+    OskMixVoice mix[OSK_AUDIO_VOICES];
+    u32 pause_mask; /* mixer */
+    s16 src[2][OSK_AUDIO_SCRATCH];
+    s16 res[2][OSK_AUDIO_MAX_GRAIN];
+    s32 acc[2][OSK_AUDIO_MAX_GRAIN];
+    s16 *out[2];
+
+    OskThread *mix_thread, *io_thread;
+    OskSemaphore io_wake;
+    atomic_int quit;
+
+    atomic_uint underruns, dropped, rejected, stolen, load_errors, device_errors, grains;
+    atomic_uint mix_last, mix_peak, active;
+    atomic_ullong mix_total;
+} OskAudio;
+
+extern OskAudio *osk_audio_state;
+
+int osk_audio_io_thread(void *arg);
+const OskPakEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak);
+int osk_audio_header_valid(const OskSoundHeader *h, u32 payload_size);
+
+#endif

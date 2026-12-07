@@ -1,0 +1,103 @@
+/* OpenSK audio runtime (public API).
+ *
+ * Threading: every function here is called from ONE thread (the game/main thread) except
+ * osk_audio_render and osk_audio_pump_io, which belong to the mixer and IO threads (call them
+ * yourself only when OskAudioConfig.threaded == 0, e.g. tests). The mixer never allocates, logs,
+ * locks or touches files; it is fed through a single-producer command queue.
+ *
+ * All memory comes from one block (OSK_MEM_AUDIO): tables, stream buffers, resident sound cache.
+ */
+#ifndef OSK_AUDIO_AUDIO_H
+#define OSK_AUDIO_AUDIO_H
+
+#include "audio/audio_format.h"
+#include "audio/spatial.h"
+
+#define OSK_AUDIO_RATE 48000u
+#define OSK_AUDIO_VOICES 32u
+#define OSK_AUDIO_MAX_STREAMS 8u
+#define OSK_AUDIO_MAX_GRAIN 1024u
+#define OSK_AUDIO_MAX_PAKS 4u
+#define OSK_AUDIO_CACHE_SLOTS 256u
+
+typedef u32 OskVoice; /* 0 = none */
+
+typedef struct OskAudioConfig {
+    u32 grain;              /* output frames per buffer, multiple of 64; 0 = 512 */
+    u32 memory_bytes;       /* total audio budget; 0 = 6 MiB */
+    u32 streams;            /* concurrent streams; 0 = 6 */
+    u32 stream_chunk_bytes; /* 0 = 16 KiB */
+    u32 stream_chunks;      /* per stream; 0 = 4 */
+    u32 stream_threshold;   /* payloads larger than this are streamed; 0 = 192 KiB */
+    int threaded;           /* 1 = create mixer + IO threads and open the output device */
+} OskAudioConfig;
+
+typedef struct OskPlayParams {
+    f32 volume;   /* 0..1 */
+    f32 pitch;    /* 1 = original; clamped so the resample step stays <= 4 */
+    f32 pan;      /* -1..1, non-positional sounds only */
+    f32 fade_in;  /* seconds */
+    u8 category;  /* OSK_SCAT_* */
+    u8 priority;  /* higher survives voice stealing */
+    s8 loop;      /* -1 = as authored, 0 = once, 1 = loop */
+    u8 stream;    /* 1 = force streaming */
+    u8 positional;
+    f32 pos[3];
+    OskAttenuation atten; /* used when positional */
+} OskPlayParams;
+
+typedef struct OskAudioStats {
+    u32 active_voices, active_streams;
+    u32 underruns, dropped_commands, rejected_plays, stolen_voices, load_errors, device_errors;
+    u32 grains;
+    u32 mix_us_last, mix_us_peak; /* time spent in one osk_audio_render call */
+    u64 mix_us_total;
+    u32 cache_bytes, cache_sounds, memory_used, memory_bytes;
+} OskAudioStats;
+
+OskResult osk_audio_init(const OskAudioConfig *cfg); /* NULL = defaults, threaded */
+void osk_audio_shutdown(void);
+
+/* Mounts sounds.osk / music.osk / voices.osk (reads the TOC, and the descriptor bank if present).
+ * Call at load time, before playing from that pack. Later mounts take precedence. */
+OskResult osk_audio_mount(const char *pak_path);
+
+/* Once per frame: applies the listener to positional voices. `listener` may be NULL (unchanged). */
+void osk_audio_update(const OskAudioListener *listener);
+
+void osk_audio_default_params(OskPlayParams *p);
+/* Starts a resident load without playing. */
+OskResult osk_audio_prefetch(u64 key);
+/* Returns 0 if the key is unknown, no voice/stream is available, or a one-shot is out of range.
+ * The sound starts as soon as its data has arrived (never blocks). */
+OskVoice osk_audio_play(u64 key, const OskPlayParams *p);
+void osk_audio_stop(OskVoice v, f32 fade_seconds);
+void osk_audio_set_volume(OskVoice v, f32 volume);
+void osk_audio_set_pitch(OskVoice v, f32 pitch);
+void osk_audio_set_position(OskVoice v, const f32 pos[3]);
+int osk_audio_is_playing(OskVoice v);
+
+/* Descriptor playback (Skyrim SNDR/SOUN): random variant, pitch/volume variance, attenuation,
+ * looping and category come from the record. `pos` NULL = non-positional. */
+const OskSoundDesc *osk_audio_find_desc(u32 sndr_or_soun_form_id);
+const OskSoundDesc *osk_audio_find_desc_by_name(const char *editor_id);
+OskVoice osk_audio_play_desc(const OskSoundDesc *d, const f32 pos[3], f32 volume);
+
+/* One music track at a time; the previous one fades out while the new one fades in (equal power).
+ * Playing the current key again does nothing. */
+OskVoice osk_audio_music_play(u64 key, f32 crossfade_seconds);
+void osk_audio_music_stop(f32 fade_seconds);
+
+void osk_audio_set_master_volume(f32 v);
+void osk_audio_set_category_volume(u32 category, f32 v);
+/* Bit per OSK_SCAT_*; set bits are frozen (e.g. everything but UI while a menu is open). */
+void osk_audio_set_paused(u32 category_mask);
+
+void osk_audio_get_stats(OskAudioStats *out);
+
+/* Mixer thread entry points. Output is interleaved 48 kHz stereo. */
+void osk_audio_render(s16 *stereo, u32 frames);
+/* Performs pending loads and stream refills; returns the number of reads done. */
+int osk_audio_pump_io(void);
+
+#endif
