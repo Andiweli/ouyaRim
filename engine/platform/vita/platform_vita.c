@@ -1,10 +1,16 @@
 #include "platform/platform.h"
 #include "core/log.h"
+#include "core/mem.h"
 
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
+
+/* newlib allocates its malloc arena as one USER_RW block at startup; without this symbol it takes
+ * 128 MiB, outside every budget. The engine allocates through vmem, so keep malloc small. An
+ * executable overrides it with a plain `int _newlib_heap_size_user = ...;`. */
+__attribute__((weak)) int _newlib_heap_size_user = 16 * 1024 * 1024;
 
 const char *osk_data_root(void) { return "ux0:data/opensk/"; }
 
@@ -13,6 +19,11 @@ OskResult osk_platform_init(void)
     /* Both fail harmlessly when the directory exists. */
     sceIoMkdir("ux0:data", 0777);
     sceIoMkdir("ux0:data/opensk", 0777);
+    static int heap_tracked;
+    if (!heap_tracked) {
+        heap_tracked = 1;
+        osk_mem_track(OSK_MEM_CORE, _newlib_heap_size_user);
+    }
     int rc = sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     if (rc < 0)
         OSK_LOGW("platform: analog sampling mode failed 0x%08x", (unsigned)rc);
