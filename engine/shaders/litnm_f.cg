@@ -1,0 +1,2 @@
+/* Normal-mapped fragment, sun + ambient. */
+#include "inc_litnm_frag.cg"

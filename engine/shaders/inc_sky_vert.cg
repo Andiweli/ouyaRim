@@ -1,0 +1,35 @@
+/* inc_sky_vert.cg - sky dome. Not a program. Skyrim's sky vertex shader (BlendColor[3],
+ * VParams) colours the dome per vertex: colour = (BlendColor0*vc.r + BlendColor1*vc.g +
+ * BlendColor2*vc.b) * VParams.x, and writes z = w so the dome sits on the far plane. We do the
+ * same with the converted Skyrim dome mesh (its vertex colours are the weights); a procedural
+ * dome must supply equivalent weights. The dome is direction-only (w = 0 => infinitely far).
+ * Options: OSK_CLOUDS  two scrolling cloud layers, uv = dir.xy / (dir.z + 0.15) (per vertex,
+ *                      so the fragment reads are non-dependent). */
+#include "inc_common.cg"
+
+void main(float4 aPos, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out half3 vColor : TEXCOORD0,
+          out half3 vDir : TEXCOORD1
+#ifdef OSK_CLOUDS
+          , out float2 vCloud0 : TEXCOORD2
+          , out float2 vCloud1 : TEXCOORD3
+#endif
+          )
+{
+    float3 d = normalize(osk_world_dir((aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS]).xyz, uModel));
+    float4 p = float4(d, 0.0);
+    float4 c = float4(dot(uFrame[OSK_F_VIEWPROJ + 0], p), dot(uFrame[OSK_F_VIEWPROJ + 1], p),
+                      dot(uFrame[OSK_F_VIEWPROJ + 2], p), dot(uFrame[OSK_F_VIEWPROJ + 3], p));
+    oPos = c.xyww;
+    float3 col = uFrame[OSK_F_SKY_COLOR + 0].rgb * aColor.r + uFrame[OSK_F_SKY_COLOR + 1].rgb * aColor.g +
+                 uFrame[OSK_F_SKY_COLOR + 2].rgb * aColor.b;
+    vColor = (half3)(col * uFrame[OSK_F_SKY_PARAMS].x);
+    vDir = (half3)d;
+#ifdef OSK_CLOUDS
+    float2 cuv = d.xy / (max(d.z, 0.0) + 0.15);
+    vCloud0 = cuv * uMat[OSK_M_UV].xy + uFrame[OSK_F_CLOUD_UV].xy;
+    vCloud1 = cuv * uMat[OSK_M_UV].zw + uFrame[OSK_F_CLOUD_UV].zw;
+#endif
+}

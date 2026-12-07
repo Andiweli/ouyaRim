@@ -96,15 +96,20 @@
 
 /* ---- shader programs (GXP blob names = file stem; osk_shader_blob("lit_v", &size)) ---- */
 #define OSK_PROGRAM_LIST(X)                                                                          \
-    X(lit_v) X(lit_f) X(lit_at_f) X(lit_pl4_v)                                                       \
-    X(litnm_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_v) X(litnm_pl2_f)                              \
-    X(foliage_v) X(foliage_pl4_v) X(foliage_f)                                                       \
-    X(terrain_v) X(terrain_f)                                                                        \
-    X(lod_v) X(lod_f) X(lodmsn_v) X(lodmsn_f)                                                        \
-    X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f)                                                    \
-    X(water_v) X(water_f)                                                                            \
-    X(effect_v) X(effect_f) X(effect_add_f) X(blob_f)                                                \
-    X(ui_v) X(ui_f)
+    X(lit_v) X(lit_pl4_v) X(foliage_v) X(foliage_pl4_v) X(lod_v) X(lit_f) X(lit_at_f)                \
+    X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
+    X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
+    X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(water_v) X(water_f)                              \
+    X(effect_v) X(effect_f) X(effect_add_f) X(blob_f) X(ui_v) X(ui_f)
+
+/* Valid vertex -> fragment pairings (varyings match exactly):
+ *   lit_v | lit_pl4_v | lod_v             -> lit_f (opaque) | lit_at_f (alpha test)
+ *   foliage_v | foliage_pl4_v             -> lit_at_f (or lit_f for opaque bark)
+ *   litnm_v -> litnm_f, litnm_spec_v -> litnm_spec_f, litnm_pl2_v -> litnm_pl2_f
+ *   terrain_v -> terrain_f, lodmsn_v -> lodmsn_f
+ *   sky_v -> sky_f, skycloud_v -> skycloud_f, water_v -> water_f
+ *   effect_v -> effect_f | effect_add_f | blob_f, ui_v -> ui_f
+ * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uTex. */
 
 #ifndef OSK_ABI_CG
 #include <osk/types.h>
@@ -119,12 +124,6 @@ typedef struct OskShMaterial {
 
 OSK_STATIC_ASSERT(sizeof(OskShFrame) == 1024, "OskShFrame size");
 OSK_STATIC_ASSERT(sizeof(OskShMaterial) == 128, "OskShMaterial size");
-
-/* Valid vertex/fragment pairings (varyings must match exactly). */
-typedef struct OskShaderPair {
-    const char *vp, *fp;
-    u8 shader_class;      /* OskShaderClass the pair implements */
-} OskShaderPair;
 
 /* Per-draw default uniform (vertex): name and size. */
 #define OSK_U_MODEL "uModel"

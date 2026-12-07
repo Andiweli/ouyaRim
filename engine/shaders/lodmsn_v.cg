@@ -1,0 +1,28 @@
+/* lodmsn_v.cg - distant terrain LOD (.btr) with Skyrim's model-space LOD normal map.
+ * Skyrim LODLand technique (0x1200005): n = 2 * (tex.xzy - 0.5) in model space, per pixel.
+ * The sun is rotated into model space per vertex and pre-swizzled to the texture's (x, z, y)
+ * channel order, so the fragment program is one dot product. Ambient per vertex from the mesh
+ * normal. Pair with lodmsn_f. */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vAmb : TEXCOORD1,
+          out half3 vSunCol : TEXCOORD2,
+          out half3 vSunTex : TEXCOORD3,
+          out half4 vFog : TEXCOORD4)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float3 n = normalize(osk_world_dir(aNormal, uModel));
+    float3 l = uFrame[OSK_F_SUN_DIR].xyz;
+    float3 lo = normalize(l.x * uModel[0].xyz + l.y * uModel[1].xyz + l.z * uModel[2].xyz);
+    vSunTex = (half3)lo.xzy;
+    vAmb = half4((half3)(osk_ambient(n) + uMat[OSK_M_EMIT].rgb) * aColor.rgb, 1.0);
+    vSunCol = (half3)uFrame[OSK_F_SUN_COLOR].rgb * aColor.rgb;
+    vFog = osk_fog(cpos);
+}

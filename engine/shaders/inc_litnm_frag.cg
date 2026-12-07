@@ -1,0 +1,41 @@
+/* inc_litnm_frag.cg - per-pixel normal-mapped lighting. Not a program.
+ * Skyrim (technique 0x1 / 0x401 disassembly): n = normalize(TBN * (2*tex-1));
+ *   light = DirectionalAmbient(n) + Emit + Sun * sat(n.L) [+ point lights];
+ *   colour = diffuse * light * vc [+ pow(sat(n.H), gloss) * Sun * normal.a * SpecularColor]
+ * Approximation: ambient uses the vertex normal (it is low frequency). */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2,
+           half3 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
+#ifdef OSK_SPEC
+           half3 vHalfTS : TEXCOORD5,
+#endif
+#ifdef OSK_PL2
+           half3 vL0 : TEXCOORD5, half3 vL1 : TEXCOORD6,
+#endif
+           uniform sampler2D uDiffuse : TEXUNIT0,
+           uniform sampler2D uNormal : TEXUNIT1) : COLOR
+{
+    half4 d = (half4)tex2D(uDiffuse, vUV);
+    half4 nm = (half4)tex2D(uNormal, vUV);
+    half3 n = normalize(nm.xyz * 2.0 - 1.0);
+    half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
+#ifdef OSK_PL2
+    {
+        half d0 = dot(vL0, vL0);
+        half d1 = dot(vL1, vL1);
+        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate(1.0 - d0) * saturate(dot(n, vL0) * rsqrt(max(d0, 0.0001))));
+        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate(1.0 - d1) * saturate(dot(n, vL1) * rsqrt(max(d1, 0.0001))));
+    }
+#endif
+    half3 c = d.rgb * (vAmb.rgb + vVC * direct);
+#ifdef OSK_SPEC
+    {
+        half nh = saturate(dot(n, normalize(vHalfTS)));
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a;
+        c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
+    }
+#endif
+    c = osk_grade(osk_apply_fog(c, vFog));
+    return half4(c, d.a * vAmb.a);
+}

@@ -1,0 +1,2 @@
+/* Unlit effect, alpha blended. */
+#include "inc_effect_frag.cg"
