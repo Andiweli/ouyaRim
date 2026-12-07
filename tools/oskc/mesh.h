@@ -15,7 +15,7 @@ namespace oska {
 
 // Proposed flag (interface change request): material uses a model-space normal map (_msn).
 // Kept in an OskMaterial.flags bit the v1 contract leaves unused.
-enum : u32 { OSKA_MAT_MODEL_SPACE_NORMALS = 1u << 16 };
+// OSK_MAT_MODEL_SPACE_NORMALS now lives in shared/include/osk/mesh.h
 
 enum class TangentSource { Auto, Computed, Source };
 

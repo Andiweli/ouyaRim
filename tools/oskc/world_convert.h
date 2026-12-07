@@ -17,7 +17,7 @@ namespace world {
 // Converter-local ref flag (stored in OskCellRef.flags, bits 9..15 are unused by world.h v1):
 // sphere is a placeholder (no mesh bounds were available); refine with --mesh-pak.
 // See "Interface change requests" in the B2 report.
-enum : u16 { OSK_REFF_SPHERE_ESTIMATED_B2 = 1u << 15 };
+// OSK_REFF_SPHERE_ESTIMATED now lives in shared/include/osk/world.h
 
 struct Options {
     std::string world = "Tamriel";

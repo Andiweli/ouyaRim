@@ -178,7 +178,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         if (bounds.open(opt.mesh_pak, &e)) appendf(rep, "mesh pak %s: %zu mesh spheres\n", opt.mesh_pak.c_str(), bounds.size());
         else appendf(rep, "mesh pak %s: NOT USED (%s)\n", opt.mesh_pak.c_str(), e.c_str());
     } else {
-        appendf(rep, "mesh pak: none (bounding spheres are placeholders, flag 0x%04X)\n", OSK_REFF_SPHERE_ESTIMATED_B2);
+        appendf(rep, "mesh pak: none (bounding spheres are placeholders, flag 0x%04X)\n", OSK_REFF_SPHERE_ESTIMATED);
     }
 
     // ---- pass 1: cells, lands, ref candidates (winners only) -------------------------------------
@@ -547,7 +547,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 } else {
                     cr.sphere[0] = cr.pos[0]; cr.sphere[1] = cr.pos[1]; cr.sphere[2] = cr.pos[2];
                     cr.sphere[3] = renderable ? opt.placeholder_radius * std::fabs(cr.scale) : 0.f;
-                    if (renderable) { cr.flags |= OSK_REFF_SPHERE_ESTIMATED_B2; estimated_total++; }
+                    if (renderable) { cr.flags |= OSK_REFF_SPHERE_ESTIMATED; estimated_total++; }
                 }
                 if (renderable) {
                     for (int k = 0; k < 3; k++) {

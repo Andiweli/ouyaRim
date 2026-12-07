@@ -68,8 +68,16 @@ enum {
     OSK_MAT_NO_ZWRITE = 1u << 12,
     OSK_MAT_SKY = 1u << 13,
     OSK_MAT_WATER = 1u << 14,
-    OSK_MAT_HAS_SKIN_TINT = 1u << 15
+    OSK_MAT_HAS_SKIN_TINT = 1u << 15,
+    OSK_MAT_MODEL_SPACE_NORMALS = 1u << 16 /* normal map is model-space (_msn), no tangents */
 };
+
+/* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
+ * (0 clampS/clampT, 1 clampS/wrapT, 2 wrapS/clampT, 3 wrapS/wrapT): CLAMP_S = !(v & 2), CLAMP_T = !(v & 1). */
+enum { OSK_CLAMP_S = 1u << 0, OSK_CLAMP_T = 1u << 1 };
+
+/* OskSubmesh.flags */
+enum { OSK_SUBMESH_BILLBOARD = 1u << 0 /* came from NiBillboardNode: geometry stored static, runtime may face camera */ };
 
 /* Coarse shader class, picks the GXP program family (see engine/shaders). */
 typedef enum OskShaderClass {
@@ -101,7 +109,9 @@ typedef struct OskMaterial {
     f32 specular[4];   /* rgb, glossiness */
     f32 alpha;         /* material alpha */
     f32 env_scale;
-    u32 reserved[2];
+    u8 clamp_mode;     /* OSK_CLAMP_* bits, 0 = wrap both */
+    u8 reserved_b[3];
+    u32 reserved;
 } OskMaterial;
 OSK_STATIC_ASSERT(sizeof(OskMaterial) == 112, "OskMaterial size");
 
@@ -111,7 +121,7 @@ typedef struct OskSubmesh {
     u32 index_first;    /* first index in the mesh index array */
     u32 index_count;    /* multiple of 3 */
     u16 material;       /* index into OskMaterial[] */
-    u16 flags;          /* reserved */
+    u16 flags;          /* OSK_SUBMESH_* */
     f32 sphere[4];      /* object-space bounding sphere (xyz, r) */
 } OskSubmesh;
 OSK_STATIC_ASSERT(sizeof(OskSubmesh) == 36, "OskSubmesh size");

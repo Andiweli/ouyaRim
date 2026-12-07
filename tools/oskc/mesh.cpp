@@ -120,6 +120,7 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
     u32 flags = 0;
     u8 cls = OSK_SHADER_LIT;
     if (m.kind == NifMaterial::LIGHTING || m.kind == NifMaterial::EFFECT) {
+        r.clamp_mode = (u8)(((m.clamp_mode & 2) ? 0 : OSK_CLAMP_S) | ((m.clamp_mode & 1) ? 0 : OSK_CLAMP_T));
         r.uv_offset[0] = m.uv_offset[0]; r.uv_offset[1] = m.uv_offset[1];
         r.uv_scale[0] = m.uv_scale[0]; r.uv_scale[1] = m.uv_scale[1];
         if (f2 & SLSF2_DOUBLE_SIDED) flags |= OSK_MAT_TWO_SIDED;
@@ -139,7 +140,7 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
             r.normal_key = key(m.textures[1]);
             flags |= OSK_MAT_NORMAL_MAP;
             if (f1 & SLSF1_MODEL_SPACE_NORMALS) {
-                flags |= OSKA_MAT_MODEL_SPACE_NORMALS;
+                flags |= OSK_MAT_MODEL_SPACE_NORMALS;
                 st.model_space_normals++;
             }
         }

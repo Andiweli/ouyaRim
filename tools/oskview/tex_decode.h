@@ -27,7 +27,7 @@ static inline u32 gxm_swizzle_index(u32 x, u32 y, u32 w, u32 h) {
     u32 m = std::min(w, h);
     u32 k = 0;
     while ((1u << k) < m) k++;
-    u32 lo = part1by1(x & (m - 1)) | (part1by1(y & (m - 1)) << 1);
+    u32 lo = part1by1(y & (m - 1)) | (part1by1(x & (m - 1)) << 1);  // y -> even bits, x -> odd (vitaGL-verified, B1)
     u32 hi = (w > h) ? (x >> k) : (y >> k);
     return (hi << (2 * k)) | lo;
 }

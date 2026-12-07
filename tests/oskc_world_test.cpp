@@ -426,7 +426,7 @@ static void test_convert(const std::string &tmpdir) {
     f32 m[12];
     world::skyrim_ref_matrix(r601->pos, r601->rot, r601->scale, m);
     for (int i = 0; i < 12; i++) CHECK_NEAR(r601->world[i], m[i], 1e-6);
-    CHECK(r601->flags & world::OSK_REFF_SPHERE_ESTIMATED_B2);
+    CHECK(r601->flags & OSK_REFF_SPHERE_ESTIMATED);
     CHECK_NEAR(r601->sphere[3], opt.placeholder_radius * 2, 1e-3);
     const u64 *mk = (const u64 *)(cell->data() + ch->mesh_offset);
     CHECK(mk[r601->mesh_index] == osk_path_key("meshes/architecture/test/house2.nif"));
@@ -518,14 +518,14 @@ static void test_convert(const std::string &tmpdir) {
     for (const auto &pl : res2.payloads) {
         if (pl.key != osk_synth_key(OSK_ASSET_CELL, 0x3C, 1, (u32)-1)) continue;
         const OskCellRef *r = find_ref(pl.bytes, 0x601);
-        CHECK(r && !(r->flags & world::OSK_REFF_SPHERE_ESTIMATED_B2));
+        CHECK(r && !(r->flags & OSK_REFF_SPHERE_ESTIMATED));
         if (r) {
             f32 c[3], lc[3] = {10, 0, 5};
             world::xform_point(r->world, lc, c);
             CHECK_NEAR(r->sphere[0], c[0], 1e-3); CHECK_NEAR(r->sphere[2], c[2], 1e-3); CHECK_NEAR(r->sphere[3], 200, 1e-4);
         }
         const OskCellRef *t = find_ref(pl.bytes, 0x01000001);  // pine not in pak -> still estimated
-        CHECK(t && (t->flags & world::OSK_REFF_SPHERE_ESTIMATED_B2));
+        CHECK(t && (t->flags & OSK_REFF_SPHERE_ESTIMATED));
     }
     std::remove(mp.c_str());
 
