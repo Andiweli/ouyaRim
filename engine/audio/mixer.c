@@ -87,7 +87,7 @@ static void run_commands(OskAudio *a)
             continue;
         switch (c->type) {
         case CMD_STOP:
-            if (c->a <= 0.0f || v->state == VOICE_WAIT) {
+            if (c->a <= 0.0f || v->state == VOICE_WAIT || (a->pause_mask & (1u << v->category))) {
                 release_voice(a, c->slot);
             } else {
                 v->fade_target = 0.0f;

@@ -22,7 +22,7 @@ void osk_mix_resample(s16 *dst, const s16 *src, u32 n, u64 phase, u64 step)
 }
 
 /* Per-frame gain increment in Q15.16. */
-static inline s32 ramp_inc(s32 g0, s32 g1, u32 n) { return n ? (s32)(((s64)(g1 - g0) << 16) / (s64)n) : 0; }
+static inline s32 ramp_inc(s32 g0, s32 g1, u32 n) { return n ? (s32)((s64)(g1 - g0) * 65536 / (s64)n) : 0; }
 
 void osk_mix_add_scalar(s32 *acc, const s16 *src, u32 n, s32 g0, s32 g1)
 {

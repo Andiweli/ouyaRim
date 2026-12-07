@@ -341,6 +341,11 @@ static void test_voices_music_descriptors(const char *pak)
     step();
     step();
     CHECK(g_out[200] == 0 && g_out[201] == 0);
+    /* a fading stop of a paused voice must not strand it */
+    osk_audio_set_paused(1u << OSK_SCAT_SFX);
+    osk_audio_stop(pos, 2.0f);
+    step();
+    CHECK(!osk_audio_is_playing(pos));
     osk_audio_shutdown();
 }
 
