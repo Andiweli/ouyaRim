@@ -69,6 +69,15 @@ std::string StringTables::lookup(const std::string &plugin_name, u32 id) const {
     return j == it->second.end() ? std::string() : j->second;
 }
 
+bool StringTables::find(const std::string &plugin_name, u32 id, std::string &out) const {
+    auto it = tables_.find(lower(plugin_name));
+    if (it == tables_.end()) return false;
+    auto j = it->second.find(id);
+    if (j == it->second.end()) return false;
+    out = j->second;
+    return true;
+}
+
 size_t StringTables::size() const {
     size_t n = 0;
     for (const auto &t : tables_) n += t.second.size();

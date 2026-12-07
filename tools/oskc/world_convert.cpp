@@ -1,6 +1,7 @@
 // Worldspace conversion: CELL/REFR/LAND of one WRLD -> OSKW + OSKC + OSKL payloads. See world_convert.h.
 #include "world_convert.h"
 
+#include "cell_build.h"
 #include "terrain_convert.h"
 #include "world_math.h"
 
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstddef>
 #include <cstring>
 #include <unordered_map>
 
@@ -41,43 +43,12 @@ std::string lower(std::string s) {
 
 size_t align_up(size_t v, size_t a) { return (v + a - 1) & ~(a - 1); }
 
-// Base object classification ------------------------------------------------------------------
-enum BaseKind { BK_UNKNOWN, BK_RENDER, BK_MARKER, BK_NOMODEL_SKIP };
-
-struct BaseInfo {
-    u32 type = 0;
-    std::string edid;
-    std::string model;          // normalised meshes/... ('' = none)
-    u16 ref_flags = 0;
-    BaseKind kind = BK_UNKNOWN;
-    bool is_light = false;
-    u32 light_radius = 0;
-    u8 light_color[4] = {};
-    u32 light_flags = 0;
-    f32 light_fade = 1.f;
-};
-
-bool type_has_world_model(u32 t) {
-    static const u32 types[] = {tag("STAT"), tag("MSTT"), tag("TREE"), tag("FLOR"), tag("FURN"), tag("DOOR"),
-                                tag("CONT"), tag("ACTI"), tag("TACT"), tag("LIGH"), tag("ADDN"), tag("MISC"),
-                                tag("WEAP"), tag("ARMO"), tag("BOOK"), tag("ALCH"), tag("INGR"), tag("KEYM"),
-                                tag("SLGM"), tag("AMMO"), tag("SCRL"), tag("IDLM"), tag("APPA"), tag("NOTE")};
-    for (u32 x : types) if (x == t) return true;
-    return false;
-}
-
-bool model_looks_like_marker(const std::string &m) {
-    // meshes/marker_*.nif, meshes/markers/..., meshes/editor/... (all editor-only geometry)
-    size_t s = m.find_last_of('/');
-    std::string file = s == std::string::npos ? m : m.substr(s + 1);
-    // Furniture/idle/critter markers (e.g. furniture/wallleanmarker.nif, critters/crittermarkersmall.nif,
-    // autoloadmarker01.nif) are invisible in game. Visible clutter such as clutter/civilwar/cwmapmarkers02.nif
-    // (war-table pieces) is excluded by the clutter/ folder test.
-    if (file.find("marker") != std::string::npos && m.find("/clutter/") == std::string::npos) return true;
-    return file.compare(0, 6, "marker") == 0 || file.compare(0, 7, "xmarker") == 0 ||
-           m.find("/markers/") != std::string::npos || m.compare(0, 14, "meshes/marker/") == 0 ||
-           m.compare(0, 15, "meshes/markers/") == 0 || m.compare(0, 14, "meshes/editor/") == 0;
-}
+using cell::BaseInfo;
+using cell::RefOut;
+using cell::BK_MARKER;
+using cell::BK_RENDER;
+using cell::BK_UNKNOWN;
+using cell::BK_NOMODEL_SKIP;
 
 struct MapMarker {
     u32 form_id;
@@ -85,15 +56,6 @@ struct MapMarker {
     f32 pos[3];
     int gx, gy;
     u8 type;
-};
-
-struct RefOut {
-    OskCellRef r{};
-    int gx = 0, gy = 0;
-    const BaseInfo *base = nullptr;
-    bool has_light = false;
-    OskCellLight light{};
-    bool enable_parent = false;
 };
 
 struct CellInfo {
@@ -165,8 +127,41 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         std::memcpy(&default_water, s->data + 4, 4);
     }
     std::string world_edid = wd.zstring(tag("EDID"));
+    // Parent worldspace (B3): WNAM parent, PNAM use-parent flags (0x01 land, 0x02 LOD, 0x04 map, 0x08 water,
+    // 0x10 climate, 0x20 image space, 0x40 sky cell), DATA flags. A child world that uses the parent's land data
+    // (or has no DNAM) takes the parent's default land/water heights; one that uses the parent's LOD data indexes the
+    // parent's LOD blocks (meshes/terrain/<parent>/...), e.g. WhiterunWorld -> Tamriel.
+    u32 parent_world = 0, lod_world = W;
+    u16 use_parent = 0;
+    u8 wrld_flags = 0;
+    std::string lod_edid = world_edid, parent_edid;
+    if (const auto *s = wd.find(tag("WNAM")); s && s->size >= 4) {
+        u32 pl;
+        std::memcpy(&pl, s->data, 4);
+        parent_world = lo.resolve(wrld->plugin, pl);
+    }
+    if (const auto *s = wd.find(tag("PNAM")); s && s->size >= 1) {
+        use_parent = s->data[0];
+        if (s->size >= 2) use_parent |= (u16)(s->data[1] << 8);
+    }
+    if (const auto *s = wd.find(tag("DATA")); s && s->size >= 1) wrld_flags = s->data[0];
+    if (parent_world) {
+        const Record *pr = lo.winner(parent_world);
+        RecordData pd;
+        if (pr && pr->type == tag("WRLD") && lo.read(*pr, pd)) {
+            parent_edid = pd.zstring(tag("EDID"));
+            const auto *pdn = pd.find(tag("DNAM"));
+            if (pdn && pdn->size >= 8 && ((use_parent & 0x01) || !wd.find(tag("DNAM")))) {
+                std::memcpy(&default_land, pdn->data, 4);
+                std::memcpy(&default_water, pdn->data + 4, 4);
+            }
+            if (use_parent & 0x02) { lod_world = parent_world; lod_edid = parent_edid; }
+        }
+    }
     appendf(rep, "== OSK world conversion report ==\nworld %s form 0x%08X (from %s) default land %.1f water %.1f\n",
             world_edid.c_str(), W, lo.plugins()[wrld->plugin]->name.c_str(), default_land, default_water);
+    appendf(rep, "WRLD DATA flags 0x%02X, parent world 0x%08X %s, use-parent flags (PNAM) 0x%04X, LOD from %s\n", wrld_flags,
+            parent_world, parent_edid.c_str(), use_parent, lod_edid.c_str());
     appendf(rep, "region x[%d..%d] y[%d..%d] (%d cells)\n", opt.min_x, opt.max_x, opt.min_y, opt.max_y,
             (opt.max_x - opt.min_x + 1) * (opt.max_y - opt.min_y + 1));
 
@@ -261,56 +256,44 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         auto it = land_by_cell.find(kv.second.form_id);
         if (it != land_by_cell.end()) kv.second.land = it->second;
     }
+    // Use-parent land data (PNAM 0x01): the game draws the parent's LAND at the same grid (verified: WhiterunWorld's
+    // own partial LAND copies decode to the same height ranges as Tamriel's). Terrain payloads are then keyed and
+    // tagged with the parent world id, so a runtime with both paks mounted finds identical keys.
+    const u32 terrain_world = (parent_world && (use_parent & 0x01)) ? parent_world : W;
+    std::map<std::pair<int, int>, const Record *> parent_land;
+    int own_land_ignored = 0;
+    if (terrain_world != W) {
+        std::unordered_map<u32, std::pair<int, int>> pcell_grid;
+        RecordData pd;
+        for (const Record &r : lo.records()) {
+            if (r.parent_world != terrain_world || r.type != tag("CELL") || r.deleted() || lo.winner(r.form_id) != &r) continue;
+            if ((r.flags & esm::REC_PERSISTENT) || !lo.read(r, pd)) continue;
+            const auto *xclc = pd.find(tag("XCLC"));
+            if (!xclc || xclc->size < 8) continue;
+            s32 gx, gy;
+            std::memcpy(&gx, xclc->data, 4);
+            std::memcpy(&gy, xclc->data + 4, 4);
+            if (in_region(gx, gy)) pcell_grid[r.form_id] = {gx, gy};
+        }
+        for (const Record &r : lo.records()) {
+            if (r.type != tag("LAND") || r.parent_world != terrain_world || r.deleted() || lo.winner(r.form_id) != &r) continue;
+            auto it = pcell_grid.find(r.parent_cell);
+            if (it != pcell_grid.end()) parent_land[it->second] = &r;
+        }
+        for (const auto &kv : cells) if (kv.second.land) own_land_ignored++;
+        appendf(rep, "terrain: using parent world 0x%08X LAND (%zu cells in region); own LAND records ignored: %d\n", terrain_world,
+                parent_land.size(), own_land_ignored);
+    }
     appendf(rep, "world cells with grid: %d, persistent world cell 0x%08X (xclc %d, extra persistent cells %d), "
                  "REFR (winning, not deleted): %zu, deleted: %d\n",
             cells_total, persistent_cell, persistent_cell_has_xclc ? 1 : 0, persistent_cell_dups, refr_recs.size(), deleted_refs);
     for (const auto &kv : other_ref_types)
         appendf(rep, "  non-REFR placed records (not converted): %s x%d\n", kv.first.c_str(), kv.second);
 
-    // ---- base forms (lazy) ----------------------------------------------------------------------
-    std::unordered_map<u32, BaseInfo> bases;
-    std::map<std::string, int> unknown_base_types;
-    auto base_info = [&](u32 fid) -> const BaseInfo * {
-        auto it = bases.find(fid);
-        if (it != bases.end()) return &it->second;
-        BaseInfo bi;
-        const Record *br = lo.winner(fid);
-        if (br && !br->deleted()) {
-            bi.type = br->type;
-            RecordData bd;
-            if (lo.read(*br, bd)) {
-                bi.edid = bd.zstring(tag("EDID"));
-                std::string m = bd.zstring(br->type == tag("ARMO") ? tag("MOD2") : tag("MODL"));
-                if (!m.empty()) bi.model = esm::normalize_asset_path(m, "meshes/");
-                if (br->type == tag("LIGH")) {
-                    bi.is_light = true;
-                    if (const auto *s = bd.find(tag("DATA")); s && s->size >= 16) {
-                        std::memcpy(&bi.light_radius, s->data + 4, 4);
-                        std::memcpy(bi.light_color, s->data + 8, 4);
-                        std::memcpy(&bi.light_flags, s->data + 12, 4);
-                    }
-                    if (const auto *s = bd.find(tag("FNAM")); s && s->size >= 4) std::memcpy(&bi.light_fade, s->data, 4);
-                }
-            }
-            u32 t = br->type;
-            // Editor-only placements: idle markers, sound markers, acoustic spaces, marker STATs.
-            if (t == tag("IDLM") || t == tag("SOUN") || t == tag("ASPC") || (t == tag("STAT") && (br->flags & esm::REC_STAT_MARKER)) ||
-                (!bi.model.empty() && model_looks_like_marker(bi.model))) {
-                bi.kind = BK_MARKER;
-                bi.ref_flags |= OSK_REFF_MARKER;
-            } else if (type_has_world_model(t)) {
-                bi.kind = bi.model.empty() ? BK_NOMODEL_SKIP : BK_RENDER;
-            } else {
-                bi.kind = BK_UNKNOWN;
-            }
-            if (t == tag("LIGH")) bi.ref_flags |= OSK_REFF_LIGHT;
-            if (t == tag("DOOR")) bi.ref_flags |= OSK_REFF_DOOR;
-            if (t == tag("ACTI") || t == tag("TACT")) bi.ref_flags |= OSK_REFF_ACTIVATOR;
-            if (t == tag("CONT")) bi.ref_flags |= OSK_REFF_CONTAINER;
-            if (t == tag("TREE") || t == tag("FLOR")) bi.ref_flags |= OSK_REFF_FLORA;
-        }
-        return &(bases[fid] = bi);
-    };
+    cell::BaseCache bases(lo);
+    cell::CellIndex cell_index(lo);
+    cell::DoorStats door_stats;
+    int ext_payloads = 0, negative_xrds = 0;
 
     // ---- pass 2: references --------------------------------------------------------------------
     std::vector<RefOut> refs;
@@ -348,41 +331,11 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         if (persistent_group) out.total_persistent_reassigned++;
         ref_plugin_hist[lo.plugins()[r.plugin]->name]++;
         RefOut ro;
+        if (!cell::decode_ref(lo, r, d, bases, ro)) { no_data++; continue; }
         ro.gx = gx;
         ro.gy = gy;
-        u32 base_local = 0;
-        d.get(tag("NAME"), base_local);
-        ro.r.form_id = r.form_id;
-        ro.r.base_form_id = lo.resolve(r.plugin, base_local);
-        ro.base = base_info(ro.r.base_form_id);
-        std::memcpy(ro.r.pos, data, 12);
-        std::memcpy(ro.r.rot, data + 3, 12);
-        f32 scale = 1.f;
-        d.get(tag("XSCL"), scale);
-        ro.r.scale = scale;
-        u16 fl = ro.base->ref_flags;
-        if (r.flags & esm::REC_PERSISTENT) fl |= OSK_REFF_PERSISTENT;
-        if (r.flags & esm::REC_INITIALLY_DISABLED) fl |= OSK_REFF_DISABLED;
-        if (r.flags & esm::REC_VISIBLE_DISTANT) fl |= OSK_REFF_VISIBLE_DISTANT;
-        if (is_map_marker) fl |= OSK_REFF_MARKER;
-        if (d.find(tag("XESP"))) { ro.enable_parent = true; enable_parents++; }
-        ro.r.flags = fl;
-        skyrim_ref_matrix(ro.r.pos, ro.r.rot, scale, ro.r.world);
-        ro.r.mesh_index = 0xFFFF;
-        if (ro.base->is_light) {
-            ro.has_light = true;
-            ro.light.form_id = r.form_id;
-            std::memcpy(ro.light.pos, ro.r.pos, 12);
-            f32 rad = (f32)ro.base->light_radius;
-            f32 xrds;
-            if (d.get(tag("XRDS"), xrds) && xrds > 0) rad = xrds;
-            ro.light.radius = rad;
-            ro.light.color[0] = ro.base->light_color[0];
-            ro.light.color[1] = ro.base->light_color[1];
-            ro.light.color[2] = ro.base->light_color[2];
-            ro.light.color[3] = (u8)(ro.base->light_flags & 0xFF);
-            ro.light.fade = ro.base->light_fade;
-        }
+        if (ro.enable_parent) enable_parents++;
+        { f32 xr; if (d.get(tag("XRDS"), xr) && xr <= 0) negative_xrds++; }
         refs.push_back(ro);
     }
     appendf(rep, "persistent refs in world: %d, assigned to region cells by position: %d; temporary refs whose position lies outside their cell: %d; "
@@ -432,11 +385,10 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     for (auto &ro : refs) refs_by_cell[{ro.gx, ro.gy}].push_back(&ro);
     std::map<std::pair<int, int>, std::vector<f32>> heights;  // for the euler check
     std::vector<OskWorldCellEntry> index;
-    std::map<std::string, int> base_type_hist, unknown_hist, nomodel_hist;
-    int no_model_total = 0, unknown_total = 0, marker_total = 0, light_total = 0, estimated_total = 0;
+    cell::Accum acc;
     int dropped_hist[16] = {}, layer_hist[8] = {};
     f32 hmin = FLT_MAX, hmax = -FLT_MAX;
-    out.refs_csv = "form_id,base_form_id,base_type,base_edid,cell_x,cell_y,flags,model,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,scale\n";
+    acc.refs_csv = "form_id,base_form_id,base_type,base_edid,cell_x,cell_y,flags,model,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,scale\n";
 
     for (int gy = opt.min_y; gy <= opt.max_y; gy++) {
         for (int gx = opt.min_x; gx <= opt.max_x; gx++) {
@@ -445,6 +397,10 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             if (cit == cells.end() && rlist.empty()) continue;
             CellInfo ci;
             if (cit != cells.end()) ci = cit->second;
+            if (terrain_world != W) {
+                auto pl = parent_land.find({gx, gy});
+                ci.land = pl == parent_land.end() ? nullptr : pl->second;
+            }
             CellStats cs;
             cs.gx = gx;
             cs.gy = gy;
@@ -480,9 +436,9 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 if (lo.read(*ci.land, ld, err) && parse_land(lo, *ci.land, ld, land, err)) {
                     std::vector<u8> tp;
                     TerrainBuildStats ts;
-                    build_terrain_payload(land, W, gx, gy, default_land, resolver, tp, ts);
+                    build_terrain_payload(land, terrain_world, gx, gy, default_land, resolver, tp, ts);
                     Payload p;
-                    p.key = osk_synth_key(OSK_ASSET_TERRAIN, W, (u32)(s32)gx, (u32)(s32)gy);
+                    p.key = osk_synth_key(OSK_ASSET_TERRAIN, terrain_world, (u32)(s32)gx, (u32)(s32)gy);
                     p.type = OSK_ASSET_TERRAIN;
                     p.bytes = std::move(tp);
                     char nm[96];
@@ -510,87 +466,37 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 }
             }
 
-            // refs
-            std::sort(rlist.begin(), rlist.end(), [](const RefOut *a, const RefOut *b) { return a->r.form_id < b->r.form_id; });
-            std::vector<std::string> mesh_paths;
-            std::vector<OskCellRef> crefs;
-            std::vector<OskCellLight> clights;
-            for (RefOut *ro : rlist) {
-                const BaseInfo &b = *ro->base;
-                base_type_hist[esm::tag_str(b.type ? b.type : tag("????"))]++;
-                cs.refs++;
-                if (ro->r.flags & OSK_REFF_DISABLED) cs.disabled++;
-                if (ro->r.flags & OSK_REFF_PERSISTENT) cs.persistent++;
-                if (ro->has_light) { clights.push_back(ro->light); cs.lights++; light_total++; }
-                bool marker = (ro->r.flags & OSK_REFF_MARKER) != 0;
-                if (marker) { cs.markers++; marker_total++; }
-                else if (b.kind == BK_UNKNOWN) {
-                    cs.unknown_base++; unknown_total++;
-                    unknown_hist[b.type ? esm::tag_str(b.type) : "<missing base>"]++;
-                } else if (b.kind == BK_NOMODEL_SKIP) { cs.no_model++; no_model_total++; nomodel_hist[esm::tag_str(b.type)]++; }
-                OskCellRef cr = ro->r;
-                bool renderable = !marker && b.kind == BK_RENDER;
-                if (renderable) {
-                    auto it = std::find(mesh_paths.begin(), mesh_paths.end(), b.model);
-                    if (it == mesh_paths.end()) { mesh_paths.push_back(b.model); it = mesh_paths.end() - 1; }
-                    cr.mesh_index = (u16)(it - mesh_paths.begin());
-                    out.meshes.insert(b.model);
-                    cs.rendered++;
+            // refs + side table (doors, full light data, rooms/portals)
+            std::vector<u8> cb;
+            cell::serialize_cell(ch, rlist, bounds, opt.placeholder_radius, bmin, bmax, cs, acc, cb);
+            const u64 ckey = cell::exterior_cell_key(W, gx, gy);
+            {
+                OskCellLighting lt{};
+                const Record *crec = cit != cells.end() ? ci.rec : nullptr;
+                RecordData cdd;
+                bool have_cd = crec && lo.read(*crec, cdd);
+                if (have_cd) cell::resolve_lighting(lo, *crec, cdd, lt);
+                else lt.source = OSK_LIGHTING_SRC_NONE;
+                std::vector<u8> xb;
+                if (cell::build_cell_ext(lo, cell_index, ckey, ch, have_cd ? crec : nullptr, have_cd ? &cdd : nullptr, lt,
+                                         rlist, false, xb, door_stats)) {
+                    ch.flags |= OSK_CELLF_HAS_EXT;
+                    std::memcpy(cb.data() + offsetof(OskCellHeader, flags), &ch.flags, 2);
+                    std::memcpy(xb.data() + offsetof(OskCellExtHeader, flags), &ch.flags, 2);
+                    Payload xp;
+                    xp.key = cell::cell_ext_key(ckey);
+                    xp.type = OSK_ASSET_RECORDS;
+                    xp.bytes = std::move(xb);
+                    char xn[96];
+                    std::snprintf(xn, sizeof xn, "cellx:%s:%d,%d", world_edid.c_str(), gx, gy);
+                    xp.name = xn;
+                    out.payloads.push_back(std::move(xp));
+                    ext_payloads++;
                 }
-                // bounding sphere
-                f32 sp[4];
-                if (renderable && bounds.loaded() && bounds.sphere(osk_path_key(b.model.c_str()), sp)) {
-                    f32 c[3];
-                    xform_point(cr.world, sp, c);
-                    cr.sphere[0] = c[0]; cr.sphere[1] = c[1]; cr.sphere[2] = c[2];
-                    cr.sphere[3] = sp[3] * std::fabs(cr.scale);
-                } else {
-                    cr.sphere[0] = cr.pos[0]; cr.sphere[1] = cr.pos[1]; cr.sphere[2] = cr.pos[2];
-                    cr.sphere[3] = renderable ? opt.placeholder_radius * std::fabs(cr.scale) : 0.f;
-                    if (renderable) { cr.flags |= OSK_REFF_SPHERE_ESTIMATED; estimated_total++; }
-                }
-                if (renderable) {
-                    for (int k = 0; k < 3; k++) {
-                        bmin[k] = std::min(bmin[k], cr.sphere[k] - cr.sphere[3]);
-                        bmax[k] = std::max(bmax[k], cr.sphere[k] + cr.sphere[3]);
-                    }
-                }
-                crefs.push_back(cr);
-                appendf(out.refs_csv, "0x%08X,0x%08X,%s,%s,%d,%d,0x%04X,%s,%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.4f\n", cr.form_id,
-                        cr.base_form_id, b.type ? esm::tag_str(b.type).c_str() : "", b.edid.c_str(), gx, gy, cr.flags,
-                        renderable ? b.model.c_str() : "", cr.pos[0], cr.pos[1], cr.pos[2], cr.rot[0], cr.rot[1],
-                        cr.rot[2], cr.scale);
             }
-            if (bmin[2] > bmax[2]) { bmin[2] = ch.water_height; bmax[2] = ch.water_height; }
-            std::memcpy(ch.bounds_min, bmin, 12);
-            std::memcpy(ch.bounds_max, bmax, 12);
-            cs.z_min = bmin[2];
-            cs.z_max = bmax[2];
-            cs.meshes = (int)mesh_paths.size();
-
-            // serialise cell payload
-            size_t off = align_up(sizeof(OskCellHeader), 16);
-            ch.ref_count = (u32)crefs.size();
-            ch.ref_offset = (u32)off;
-            off += crefs.size() * sizeof(OskCellRef);
-            off = align_up(off, 16);
-            ch.mesh_count = (u32)mesh_paths.size();
-            ch.mesh_offset = (u32)off;
-            off += mesh_paths.size() * 8;
-            off = align_up(off, 16);
-            ch.light_count = (u32)clights.size();
-            ch.light_offset = (u32)off;
-            off += clights.size() * sizeof(OskCellLight);
             Payload p;
-            p.bytes.assign(align_up(off, 16), 0);
-            std::memcpy(p.bytes.data(), &ch, sizeof ch);
-            if (!crefs.empty()) std::memcpy(p.bytes.data() + ch.ref_offset, crefs.data(), crefs.size() * sizeof(OskCellRef));
-            for (size_t i = 0; i < mesh_paths.size(); i++) {
-                u64 k = osk_path_key(mesh_paths[i].c_str());
-                std::memcpy(p.bytes.data() + ch.mesh_offset + i * 8, &k, 8);
-            }
-            if (!clights.empty()) std::memcpy(p.bytes.data() + ch.light_offset, clights.data(), clights.size() * sizeof(OskCellLight));
-            p.key = osk_synth_key(OSK_ASSET_CELL, W, (u32)(s32)gx, (u32)(s32)gy);
+            p.bytes = std::move(cb);
+            p.key = ckey;
             p.type = OSK_ASSET_CELL;
             char nm[96];
             std::snprintf(nm, sizeof nm, "cell:%s:%d,%d", world_edid.c_str(), gx, gy);
@@ -611,12 +517,15 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         }
     }
 
+    out.meshes.insert(acc.meshes.begin(), acc.meshes.end());
+    out.refs_csv = std::move(acc.refs_csv);
+
     // ---- LOD index ------------------------------------------------------------------------------
     std::vector<OskWorldLodEntry> lods;
     int lod_total[2][4] = {};
     int tree_lod_blocks = 0;
     {
-        const std::string wl = lower(world_edid);
+        const std::string wl = lower(lod_edid);
         const std::string pre_t = "meshes/terrain/" + wl + "/" + wl + ".";
         const std::string pre_o = "meshes/terrain/" + wl + "/objects/" + wl + ".";
         const std::string pre_tree = "meshes/terrain/" + wl + "/trees/";
@@ -686,6 +595,12 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         wh.min_x = (s16)opt.min_x; wh.min_y = (s16)opt.min_y; wh.max_x = (s16)opt.max_x; wh.max_y = (s16)opt.max_y;
         wh.default_water_height = default_water;
         wh.default_land_height = default_land;
+        // B3 (documented in world_FORMAT_NOTES.md): flags = WRLD DATA flags; reserved[0] = parent world (WNAM),
+        // reserved[1] = PNAM use-parent flags, reserved[2] = world whose LOD blocks the LOD entries reference.
+        wh.flags = wrld_flags;
+        wh.reserved[0] = parent_world;
+        wh.reserved[1] = use_parent;
+        wh.reserved[2] = lod_world;
         size_t off = align_up(sizeof wh, 16);
         wh.cell_count = (u32)index.size();
         wh.cell_offset = (u32)off;
@@ -757,8 +672,12 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     // ---- report -----------------------------------------------------------------------------------
     appendf(rep, "\ncells converted: %zu, refs: %d (rendered %d, markers %d, base without model %d, unknown base type %d, "
                  "lights %d), spheres estimated: %d\n",
-            out.cells.size(), out.total_refs, out.total_rendered, marker_total, no_model_total, unknown_total, light_total,
-            estimated_total);
+            out.cells.size(), out.total_refs, out.total_rendered, acc.marker_total, acc.no_model_total, acc.unknown_total, acc.light_total,
+            acc.estimated_total);
+    appendf(rep, "cell side tables (OSKX): %d; door links %d (to interior %d, to exterior %d [dest in persistent cell %d], unresolved %d); "
+                 "light refs with XRDS <= 0 (ignored, base radius kept): %d\n",
+            ext_payloads, door_stats.links, door_stats.to_interior, door_stats.to_exterior, door_stats.persistent_dest,
+            door_stats.unresolved, negative_xrds);
     appendf(rep, "unique meshes (refs): %zu incl. LOD; textures (terrain layers + LOD): %zu; LOD entries in index: %zu\n", out.meshes.size(),
             out.textures.size(), lods.size());
     appendf(rep, "LOD meshes available in archives: btr L4/8/16/32 = %d/%d/%d/%d, bto = %d/%d/%d/%d\n", lod_total[0][0],
@@ -782,11 +701,11 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     appendf(rep, "\ndropped layers histogram (per quadrant):");
     for (int i = 0; i < 16; i++) if (dropped_hist[i]) appendf(rep, " %d:%d", i, dropped_hist[i]);
     appendf(rep, "\nbase types of refs:");
-    for (const auto &kv : base_type_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
+    for (const auto &kv : acc.base_type_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
     appendf(rep, "\nunknown base types:");
-    for (const auto &kv : unknown_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
+    for (const auto &kv : acc.unknown_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
     appendf(rep, "\nbase types without model (skipped):");
-    for (const auto &kv : nomodel_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
+    for (const auto &kv : acc.nomodel_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
     appendf(rep, "\n\n%s", euler.c_str());
     appendf(rep, "\nmap markers in world (name, grid, pos):\n");
     std::sort(map_markers.begin(), map_markers.end(), [](const MapMarker &a, const MapMarker &b) { return a.name < b.name; });

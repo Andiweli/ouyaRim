@@ -109,3 +109,9 @@ named new field/flag rather than changing existing layouts.
   memory via `osk_prof_init(mem,size)` (~270 B/frame). OSK_VMEM_PHYCONT is uncached. newlib heap is capped by a weak
   `_newlib_heap_size_user` = 16 MiB (override in the app if needed). Depth: osk_mat4_perspective is GL-style -w..w;
   gfx must pick one convention (A) and the app converts.
+- **Interiors / doors / records (B3, proposed formats in docs/records/):** interior OSKC + per-cell side table OSKX
+  (key `osk_synth_key(OSK_ASSET_RECORDS, 'CEXT', lo32(cell_key), hi32(cell_key))`, flag OSK_CELLF_HAS_EXT = bit 15):
+  resolved XCLL/LGTM lighting, OskDoorLink (XTEL), full LIGH data, rooms/portals. XCLL and LGTM DATA share one 92-byte
+  layout; exterior door destinations live in persistent world cells, so the destination grid = grid of the XTEL position.
+  records.osk = OSKR tables keyed `osk_synth_key(OSK_ASSET_RECORDS, 'RTAB', fourcc, 0)`, sorted u32 key column + rows.
+  WhiterunWorld uses Tamriel's LAND/LOD (PNAM 0x7F); OskWorldHeader.reserved[0..2] = parent, PNAM, LOD world.
