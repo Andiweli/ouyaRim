@@ -708,7 +708,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             auto it = heights.find({gx, gy});
             if (it == heights.end()) return false;
             const auto &h = it->second;
-            int cx = (int)std::lround((x - gx * OSK_CELL_SIZE) / 128.f), cy = (int)std::lround((y - gy * OSK_CELL_SIZE) / 128.f);
+            int cx = (int)std::lround((x - (f32)gx * OSK_CELL_SIZE) / 128.f), cy = (int)std::lround((y - (f32)gy * OSK_CELL_SIZE) / 128.f);
             cx = std::max(1, std::min(31, cx));
             cy = std::max(1, std::min(31, cy));
             f32 dx = (h[cy * 33 + cx + 1] - h[cy * 33 + cx - 1]) / 256.f;
