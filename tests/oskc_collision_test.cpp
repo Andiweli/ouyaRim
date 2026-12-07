@@ -2,9 +2,11 @@
 // in memory (tiny NIF byte buffers); no Bethesda data is read.
 #include "collision.h"
 #include "nif.h"
+#include "skin.h"
 #include "util.h"
 
 #include "../docs/collision/collision_format.h"
+#include "../docs/skin/skin_format.h"
 
 extern "C" {
 #include "game/collision.h"
@@ -13,6 +15,7 @@ extern "C" {
 #include <osk/hash.h>
 #include <osk/mesh.h>
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -459,5 +462,151 @@ int main() {
     return 0;
 }
 
-// Skin tests are appended below (TASK 2).
-void run_skin_tests(int &) {}
+// ---------------------------------------------------------------- skinned meshes
+// NIF: root -> [bone nodes..., skinned NiTriShape]. Shape transform = translate(1,0,0). Bone k world =
+// translate(0,0,10k). NiSkinData bone transform = inverse(BoneWorld) * ShapeWorld (so mesh-space inverse bind =
+// inverse(BoneWorld)); overall transform = inverse(ShapeWorld) like vanilla data (must be ignored).
+// vertex v is weighted by `w[v]` = list of (bone, weight).
+static std::vector<u8> make_skin_nif(const std::vector<std::array<f32, 3>> &pos,
+                                     const std::vector<std::vector<std::pair<u16, f32>>> &w,
+                                     const std::vector<u16> &tris, u32 nbones) {
+    NifBuilder nb;
+    s32 root = nb.reserve("NiNode");
+    std::vector<s32> bones;
+    for (u32 k = 0; k < nbones; k++) {
+        W bw;
+        const f32 t[3] = {0, 0, 10.f * k};
+        nb.node(bw, "Bone " + std::to_string(k) + " [B" + std::to_string(k) + "]", t, 1, -1, {});
+        bones.push_back(nb.add("NiNode", bw));
+    }
+    u32 nv = (u32)pos.size();
+    W d;
+    d.s32_(0); d.u16_((u16)nv); d.u8_(0); d.u8_(0); d.u8_(1);
+    for (auto &p : pos) { d.f(p[0]); d.f(p[1]); d.f(p[2]); }
+    d.u16_(1); d.u32_(0); d.u8_(1);
+    for (u32 i = 0; i < nv; i++) { d.f(0); d.f(0); d.f(1); }
+    d.zeros(16); d.u8_(0);
+    for (u32 i = 0; i < nv; i++) { d.f(0.5f); d.f(0.5f); }
+    d.u16_(0); d.s32_(-1);
+    d.u16_((u16)(tris.size() / 3)); d.u32_((u32)tris.size()); d.u8_(1);
+    for (u16 t : tris) d.u16_(t);
+    d.u16_(0);
+    s32 data = nb.add("NiTriShapeData", d);
+    // skin data
+    W sd;
+    const f32 I9[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (f32 v : I9) sd.f(v);
+    sd.f(-1); sd.f(0); sd.f(0); sd.f(1);  // overall = translate(-1,0,0) = inverse(shape world)
+    sd.u32_(nbones); sd.u8_(1);
+    for (u32 k = 0; k < nbones; k++) {
+        for (f32 v : I9) sd.f(v);
+        sd.f(1); sd.f(0); sd.f(-10.f * k); sd.f(1);  // inverse(bone k) * shape = translate(1, 0, -10k)
+        sd.zeros(16);
+        std::vector<std::pair<u16, f32>> list;
+        for (u32 v = 0; v < nv; v++)
+            for (auto &bw : w[v]) if (bw.first == k) list.push_back({(u16)v, bw.second});
+        sd.u16_((u16)list.size());
+        for (auto &l : list) { sd.u16_(l.first); sd.f(l.second); }
+    }
+    s32 sdata = nb.add("NiSkinData", sd);
+    // one partition with all bones, 4 weights per vertex, triangle list
+    W sp;
+    sp.u32_(1);
+    sp.u16_((u16)nv); sp.u16_((u16)(tris.size() / 3)); sp.u16_((u16)nbones); sp.u16_(0); sp.u16_(4);
+    for (u32 k = 0; k < nbones; k++) sp.u16_((u16)k);
+    sp.u8_(1);
+    for (u32 v = 0; v < nv; v++) sp.u16_((u16)v);
+    sp.u8_(1);
+    for (u32 v = 0; v < nv; v++)
+        for (u32 j = 0; j < 4; j++) sp.f(j < w[v].size() ? w[v][j].second : 0.f);
+    sp.u8_(1);
+    for (u16 t : tris) sp.u16_(t);
+    sp.u8_(1);
+    for (u32 v = 0; v < nv; v++)
+        for (u32 j = 0; j < 4; j++) sp.u8_(j < w[v].size() ? (u8)w[v][j].first : 0);
+    sp.u16_(0);
+    s32 spart = nb.add("NiSkinPartition", sp);
+    W si;
+    si.s32_(sdata); si.s32_(spart); si.s32_(root); si.u32_(nbones);
+    for (s32 b : bones) si.s32_(b);
+    si.u32_(1); si.u16_(0x0101); si.u16_(32);
+    s32 sinst = nb.add("BSDismemberSkinInstance", si);
+    W sh;
+    const f32 st[3] = {1, 0, 0};
+    nb.av(sh, "Body", st, 1);
+    sh.s32_(data); sh.s32_(sinst); sh.u32_(0); sh.s32_(-1); sh.u8_(0); sh.s32_(-1); sh.s32_(-1);
+    s32 shape = nb.add("NiTriShape", sh);
+    std::vector<s32> ch = bones;
+    ch.push_back(shape);
+    W r;
+    nb.node(r, "Root", kZero, 1, -1, ch);
+    nb.set(root, r);
+    return nb.finish(root);
+}
+
+static void test_skin_basic(int &fails) {
+    int f0 = g_fail;
+    std::vector<std::array<f32, 3>> pos = {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}, {10, 10, 5}};
+    std::vector<std::vector<std::pair<u16, f32>>> w = {
+        {{0, 1.f}}, {{0, 0.5f}, {1, 0.5f}}, {{0, 0.25f}, {1, 0.75f}}, {{1, 1.f}}};
+    std::vector<u8> nifb = make_skin_nif(pos, w, {0, 1, 2, 2, 1, 3}, 2);
+    SkinResult res;
+    std::string err;
+    SkinOptions opt;
+    CHECK(convert_skinned_nif(nifb.data(), nifb.size(), "meshes/test/body.nif", opt, res, err));
+    if (!err.empty()) std::fprintf(stderr, "  skin err: %s\n", err.c_str());
+    std::vector<u32> al((res.payload.size() + 3) / 4);
+    std::memcpy(al.data(), res.payload.data(), res.payload.size());
+    const u8 *p = (const u8 *)al.data();
+    std::string v = validate_skinned_oskm(p, res.payload.size());
+    if (!v.empty()) std::fprintf(stderr, "  validate: %s\n", v.c_str());
+    CHECK(v.empty());
+    CHECK(res.stats.bind_check_max_err < 1e-4f);  // overall transform ignored, inverse bind correct
+    CHECK(res.stats.overall_not_identity == 1);
+    const OskMeshHeader *h = (const OskMeshHeader *)p;
+    CHECK(h->vertex_format == OSK_VF_SKINNED && h->vertex_stride == 32 && (h->flags & OSK_MESH_F_SKINNED));
+    const OskSkinHeader *sh = (const OskSkinHeader *)(p + h->reserved[0]);
+    CHECK(sh->magic == OSK_SKIN_MAGIC && sh->bone_count == 2 && sh->submesh_count == 1);
+    const u64 *hashes = (const u64 *)(p + sh->bone_hash_offset);
+    const char *n0 = "Bone 0 [B0]", *n1 = "Bone 1 [B1]";
+    CHECK(hashes[0] == osk_fnv1a64(n0, std::strlen(n0), OSK_FNV64_OFFSET));
+    CHECK(hashes[1] == osk_fnv1a64(n1, std::strlen(n1), OSK_FNV64_OFFSET));
+    const f32 *ib = (const f32 *)(p + sh->inv_bind_offset);
+    NEAR(ib[3], 0, 1e-5); NEAR(ib[7], 0, 1e-5); NEAR(ib[11], 0, 1e-5);         // bone 0 at origin
+    NEAR(ib[12 + 3], 0, 1e-5); NEAR(ib[12 + 11], -10, 1e-5);                   // bone 1 at z = 10
+    const OskSkinSubmesh *ss = (const OskSkinSubmesh *)(p + sh->palette_offset);
+    CHECK(ss->body_part == 32 && ss->part_flags == 0x0101 && ss->palette_count == 2);
+    // vertex data: positions baked with the shape transform (x + 1); weights sum to 255; 0.5/0.5 -> 128/127
+    const OskSubmesh *sm = (const OskSubmesh *)(p + h->submesh_offset);
+    int half = 0, quarter = 0;
+    for (u32 i = 0; i < sm->vertex_count; i++) {
+        const u8 *vx = p + h->vertex_offset + i * 32;
+        const s16 *q = (const s16 *)vx;
+        f32 x = q[0] * h->pos_scale[0] + h->pos_bias[0];
+        CHECK(x > 0.5f);  // all x shifted by +1
+        CHECK(vx[28] + vx[29] + vx[30] + vx[31] == 255);
+        if ((vx[28] == 128 && vx[29] == 127) || (vx[28] == 127 && vx[29] == 128)) half++;
+        if ((vx[28] == 191 && vx[29] == 64) || (vx[28] == 64 && vx[29] == 191)) quarter++;
+    }
+    CHECK(half == 1);
+    CHECK(quarter == 1);
+
+    // palette split: 6 bones, each vertex bound to its own bone, 2 triangles, palette limit 4 -> 2 submeshes
+    std::vector<std::array<f32, 3>> p6 = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0}};
+    std::vector<std::vector<std::pair<u16, f32>>> w6;
+    for (u16 k = 0; k < 6; k++) w6.push_back({{k, 1.f}});
+    std::vector<u8> n6 = make_skin_nif(p6, w6, {0, 1, 2, 3, 4, 5}, 6);
+    SkinResult r6;
+    SkinOptions o6;
+    o6.max_palette = 4;
+    CHECK(convert_skinned_nif(n6.data(), n6.size(), "meshes/test/split.nif", o6, r6, err));
+    CHECK(r6.stats.submeshes == 2 && r6.stats.partitions_split == 1 && r6.stats.max_palette == 3);
+    std::vector<u32> a6((r6.payload.size() + 3) / 4);
+    std::memcpy(a6.data(), r6.payload.data(), r6.payload.size());
+    CHECK(validate_skinned_oskm((const u8 *)a6.data(), r6.payload.size()).empty());
+    CHECK(r6.stats.bind_check_max_err < 1e-4f);
+    fails += 0;
+    (void)f0;
+}
+
+void run_skin_tests(int &fails) { test_skin_basic(fails); }

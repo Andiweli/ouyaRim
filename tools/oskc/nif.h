@@ -122,6 +122,7 @@ struct NifCollisionRef {
 struct NifParseOptions {
     bool skinned = false;    // parse skinned geometry (NifGeom::skinned) instead of skipping it
     bool collision = false;  // record NifFile::collisions (also under hidden nodes, flagged)
+    bool node_worlds = false; // fill NifFile::node_world_by_name (skeleton NIFs)
 };
 
 struct NifFile {
@@ -130,6 +131,7 @@ struct NifFile {
     NifStats stats;
     NifBlockTable blocks;
     std::vector<NifCollisionRef> collisions;
+    std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
 };
 
 bool nif_parse(const u8 *data, size_t size, NifFile &out, std::string &err);

@@ -242,6 +242,11 @@ private:
         if (o.collision >= 0 && !hidden) out_.stats.collision_objects++;
         Xf w = Xf::mul(parent, o.local);
         node_world_[b] = w;
+        if (opt_.node_worlds && !out_.node_world_by_name.count(o.name)) {
+            std::array<f32, 12> a;
+            std::memcpy(a.data(), w.m, 48);
+            out_.node_world_by_name[o.name] = a;
+        }
         if (o.flags & 1) {
             if (!hidden) out_.stats.hidden_skipped++;
             if (!opt_.collision) return;
@@ -565,6 +570,7 @@ private:
                     sp.bone_idx.resize((size_t)pnv * pnw);
                     pr.bytes(sp.bone_idx.data(), sp.bone_idx.size());
                 }
+                pr.u16_();  // unknown short (20.2.0.7: present per partition, verified via the block size table)
                 if (p < dism.size()) {
                     sp.part_flags = dism[p].first;
                     sp.body_part = dism[p].second;
