@@ -133,8 +133,9 @@ typedef struct OskCellHeader {
  *   weights : 289 u8[4] @ quad[q].weight_offset = opacity of layer_keys[1..4] (layer 0 = base, implied
  *             1 - sum, the converter keeps the 4 strongest additional layers and renormalises; the
  *             dropped-layer count is recorded in dropped_layers for validation)
- * Indices: all quadrants share one 17x17 grid topology (768 tris); the runtime builds that static
- * u16 index buffer ONCE (or uses the converter's copy at index_offset, 1536*3 u16).
+ * Indices: all quadrants share one 17x17 grid topology (16*16 quads = 512 tris = 1536 u16 indices).
+ * The converter MUST emit it at index_offset (index_count = 1536) with the exact diagonal choice
+ * Skyrim uses; render and collision both read it, nobody re-derives the triangulation.
  */
 #define OSK_TERRAIN_QUAD_VERTS 17
 #define OSK_TERRAIN_QUAD_LAYERS 5
