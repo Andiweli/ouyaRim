@@ -40,3 +40,8 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   `build/host/tools/osk-view --x 17500 --y -50500 --z 1400 --yaw 45 --pitch -9 --radius 3 --out riverwood_wide.png`
   → Riverwood recognisable with original meshes/textures/terrain layers (captures in OpenSK-Vita-data/captures/).
   Confirms: B1 swizzle/BC decode, quantisation, REFR matrices, terrain decode, winding (CCW) are consistent.
+- B1 merged (6980 meshes/5286 textures, 0 failures; whole LE Meshes/Textures BSA parse clean). Full region
+  conversion: `scripts/build_data.sh` (~3 s warm).
+- C merged (core/platform/jobs/profiler, Vita probe; 2049 on-device checks pass in Vita3K). App SFO ATTRIBUTE2=12.
+- Integration note: game settings `stick_y_down_positive` must be 0 (platform input +y = up).
+- Wave 2 agents: F2 animation (HKX), B3 interiors/doors/records, B4 Havok collision + skinned meshes, H audio.

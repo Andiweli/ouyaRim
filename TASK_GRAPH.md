@@ -29,8 +29,8 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-A3 | GXM microbenchmarks (draw throughput, submit cost, texture formats, alpha test, uniform upload, RT switch) | A | T-A1 | bench VPK + CSV | READY |
 | T-B1 | BSA v104 reader (zlib), DDS→OSKT (UBC swizzled mips, class size caps), NIF static → OSKM (NiTriShape/Strips, BSLightingShaderProperty, alpha), meshoptimizer | B1 | — | converts all Whiterun/Riverwood meshes; validation report | DONE (merged; 6980 meshes, 5286 textures, 0 failures) |
 | T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | DONE (merged; 168 cells, 9955 refs) |
-| T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | READY |
-| T-C2 | Vita memory probe (max main/CDRAM/phycont allocatable per mode) | C | T-C1 | probe VPK; Vita3K numbers labelled | READY |
+| T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | DONE (merged) |
+| T-C2 | Vita memory probe (max main/CDRAM/phycont allocatable per mode) | C | T-C1 | probe VPK; Vita3K numbers labelled | DONE (emulator; real HW pending) |
 | T-D1 | Pak mount + IO thread streaming + residency manager over `OskGpuApi` (mock-tested) | D | T-C1 (stubs ok) | host tests w/ synthetic paks | READY |
 | T-D2 | World grid streaming, visibility (frustum, cell AABB, ref spheres), LOD, draw list building | D | T-D1 | host tests + stats | READY |
 | T-E1 | Skyrim rendering model study → Vita shading plan; Cg shaders: static lit, alpha-test foliage, terrain splat, sky, fog, LOD; compiled offline with register stats | E | — | GXPs compile; doc | READY |
@@ -41,3 +41,4 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-G1 | OpenSKY + Skyrim-Vita backport + vitaGL (as GXM reference) audit → docs/audit; hardware constraints | G | — | evidence-cited docs | READY |
 | T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | READY |
 | T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DEP |
+| T-H1 | Audio: xwm/wav/fuz conversion, codec decision, Vita mixer + 3D + music streaming | H | C | sounds.osk + engine/audio | READY |
