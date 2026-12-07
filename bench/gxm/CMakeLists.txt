@@ -15,12 +15,7 @@ if(NOT TARGET osk_shaders)
   return()
 endif()
 
-# engine/CMakeLists.txt links osk_gfx against SceSharedFb_stub, which this VitaSDK does not ship (and gfx does
-# not use). Until the lead drops it, provide an empty archive under that name so executables link.
-if(NOT TARGET SceSharedFb_stub AND NOT EXISTS "$ENV{VITASDK}/arm-vita-eabi/lib/libSceSharedFb_stub.a")
-  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/sharedfb_shim.c "/* empty: see bench/gxm/CMakeLists.txt */\n")
-  add_library(SceSharedFb_stub STATIC ${CMAKE_CURRENT_BINARY_DIR}/sharedfb_shim.c)
-endif()
+# (SceSharedFb shim removed: engine/CMakeLists.txt no longer links it.)
 
 # The Vita toolchain is a cross compiler: build the generator with the host C++ compiler directly.
 find_program(OSK_HOST_CXX NAMES c++ clang++ g++ PATHS /usr/bin NO_DEFAULT_PATH)
