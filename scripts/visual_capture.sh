@@ -32,9 +32,9 @@ VIEWS=(
   "riverwood_centre|SkyrimClearFF|--x 18432 --y -47104 --eye 128 --yaw 30 --pitch 0 --radius 3"
   "riverwood_wide|SkyrimClearFF|--x 17500 --y -50500 --z 1400 --yaw 45 --pitch -9 --radius 3"
   "riverwood_bridge|SkyrimClearFF|--x 22528 --y -38912 --eye 128 --yaw 200 --pitch -4 --radius 3"
-  "whiterun_approach|SkyrimClearTU|--x 18432 --y -10240 --eye 128 --yaw 43 --pitch 1 --radius 3"
-  "forest_south_riverwood|SkyrimClearFF|--x 22528 --y -51200 --eye 128 --yaw 180 --pitch 0 --radius 3"   # stand-in for #7 pine forest (2,-19)
-  "mountain_west|SkyrimClearSN|--x 10240 --y -43008 --eye 128 --yaw 270 --pitch 4 --radius 3"           # stand-in for #8 Bleak Falls (-1,-11): looks at it
+  "whiterun_approach|SkyrimClearTU|--x 16500 --y -13000 --eye 200 --yaw 40 --pitch 1 --radius 3"
+  "valley_west_riverwood|SkyrimClearFF|--x 15500 --y -49000 --eye 150 --yaw 200 --pitch 0 --radius 3"   # stand-in for #7 pine forest (2,-19, outside region); terrain + foliage + LOD
+  "mountain_west|SkyrimClearSN|--x 16000 --y -46000 --z 1500 --yaw 285 --pitch 3 --radius 3"            # stand-in for #8 Bleak Falls (-1,-11): looks west at it from above Riverwood
 )
 for v in "${VIEWS[@]}"; do
   IFS='|' read -r name wthr cam <<<"$v"

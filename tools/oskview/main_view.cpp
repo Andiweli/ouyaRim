@@ -422,7 +422,8 @@ struct Viewer {
         //     animated one-shots (fxbirdflockfleepine, fxpinedroppings) whose static geometry is not what the game shows.
         //     Same for any BSEffectShader shape without NiAlphaProperty (helper geometry such as the untextured beam in
         //     sky/clouddistant01.nif sub 1 and the flight path in critters/fchawk/fchawkwithnest.nif sub 2).
-        if ((mat.flags & OSK_MAT_EFFECT) && !(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST))) {
+        //     Also untextured BSEffectShader shapes (furniture placement previews: cartfurnhorse01/cartfurndriver01).
+        if ((mat.flags & OSK_MAT_EFFECT) && (!(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) || !mat.diffuse_key)) {
             skipped_fx++; return;
         }
         if (translucent && !deferred_pass) {
