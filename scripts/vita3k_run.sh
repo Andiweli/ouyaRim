@@ -9,12 +9,13 @@
 #   --data SRC[:DEST]    copy a file or directory into ux0:data/opensk/DEST (repeatable;
 #                        a trailing / on SRC copies the directory's contents, as in rsync)
 #   --seconds N          maximum run time (default 60)
-#   --done-marker REGEX  stop as soon as log.txt matches; fail if it never does
+#   --done-marker REGEX  stop as soon as the log matches; fail if it never does
+#   --log NAME           the app's log file in ux0:data/opensk/ (default log.txt)
 #   --out DIR            results folder (default build/vita3k_results/<time>-<title>)
 #   --lock-wait N        seconds to wait for the emulator to be free (default 900)
 #
 # Exit: 0 ok | 1 crash marker or emulator failure | 2 usage/setup | 3 emulator busy |
-#       4 the app wrote no log.txt | 5 --done-marker never seen
+#       4 the app wrote no log | 5 --done-marker never seen
 #
 # Env: VITA3K_BIN, VITA3K_FS, OSK_CRASH_RE (extended regex), OSK_VITA3K_LOCK.
 #
@@ -30,14 +31,14 @@ LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
 CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
 
 die() { echo "vita3k_run: $*" >&2; exit 2; }
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
-vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900
+vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
 data=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage 0 ;;
-    --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--out|--lock-wait)
+    --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--log|--out|--lock-wait)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -48,12 +49,14 @@ while [ $# -gt 0 ]; do
     --data) data+=("$2") ;;
     --seconds) seconds=$2 ;;
     --done-marker) marker=$2 ;;
+    --log) log=$2 ;;
     --out) out=$2 ;;
     --lock-wait) lock_wait=$2 ;;
   esac
   shift 2
 done
 
+case "$log" in */*|'') die "--log takes a file name" ;; esac
 [ -x "$VITA3K_BIN" ] || die "Vita3K not found at $VITA3K_BIN"
 [ -d "$VITA3K_FS/ux0" ] || die "no ux0 under $VITA3K_FS"
 [ -n "$vpk" ] || [ -n "$eboot" ] || usage
@@ -77,7 +80,7 @@ fi
 
 out=${out:-build/vita3k_results/$(date +%Y%m%d-%H%M%S)-$title}
 mkdir -p "$out" || die "cannot create $out"
-rm -f "$out/log.txt" "$out/vita3k.out" "$out/summary.txt"
+rm -f "$out/$log" "$out/vita3k.out" "$out/summary.txt"
 
 emu_pid=""
 have_lock=0
@@ -131,11 +134,11 @@ if [ -n "$eboot" ]; then
   fi
 fi
 
-# Move earlier outputs aside so nothing stale is reported as this run's result.
+# Move the previous log aside so a stale line cannot satisfy --done-marker or be reported as
+# this run's. Other files in the folder belong to other tools: leave them. Only files written
+# during this run are collected below.
 mkdir -p "$datadir"
-for f in "$datadir"/log.txt "$datadir"/*.csv; do
-  [ -f "$f" ] && mkdir -p "$out/previous" && mv "$f" "$out/previous/"
-done
+[ -f "$datadir/$log" ] && mv "$datadir/$log" "$out/previous-$log"
 
 for spec in ${data[@]+"${data[@]}"}; do
   src=${spec%%:*}
@@ -161,7 +164,7 @@ while [ $((SECONDS - start)) -lt "$seconds" ]; do
     status=emulator-exited
     break
   fi
-  if [ -n "$marker" ] && grep -aqE -- "$marker" "$datadir/log.txt" 2>/dev/null; then
+  if [ -n "$marker" ] && grep -aqE -- "$marker" "$datadir/$log" 2>/dev/null; then
     status=done-marker
     break
   fi
@@ -177,14 +180,15 @@ sleep 1
 kill_emu
 
 # --- collect -----------------------------------------------------------------------------
-find "$datadir" -maxdepth 2 -type f \( -name log.txt -o -name '*.csv' -o -name '*.json' \) \
+find "$datadir" -maxdepth 2 -type f \( -name "$log" -o -name '*.log' -o -name '*log.txt' \
+    -o -name '*.csv' -o -name '*.json' -o -name '*.bmp' \) \
   -newer "$out/.start" -exec cp {} "$out/" \;
 rm -f "$out/.start"
 
-crashes=$( { grep -aHnE -- "$CRASH_RE" "$out/vita3k.out"; grep -aHnE -- "$CRASH_RE" "$out/log.txt"; } 2>/dev/null )
+crashes=$( { grep -aHnE -- "$CRASH_RE" "$out/vita3k.out"; grep -aHnE -- "$CRASH_RE" "$out/$log"; } 2>/dev/null )
 rc=0
-[ -n "$marker" ] && ! grep -aqE -- "$marker" "$out/log.txt" 2>/dev/null && rc=5
-[ -f "$out/log.txt" ] || rc=4
+[ -n "$marker" ] && ! grep -aqE -- "$marker" "$out/$log" 2>/dev/null && rc=5
+[ -f "$out/$log" ] || rc=4
 [ -n "$emu_rc" ] && [ "$emu_rc" != 0 ] && rc=1
 [ -n "$crashes" ] && rc=1
 
