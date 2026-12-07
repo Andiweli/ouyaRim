@@ -31,7 +31,7 @@ LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
 CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
 
 die() { echo "vita3k_run: $*" >&2; exit 2; }
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
 data=()
