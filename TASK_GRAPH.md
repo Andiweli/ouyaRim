@@ -34,7 +34,9 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-D1 | Pak mount + IO thread streaming + residency manager over `OskGpuApi` (mock-tested) | D | T-C1 (stubs ok) | host tests w/ synthetic paks | READY |
 | T-D2 | World grid streaming, visibility (frustum, cell AABB, ref spheres), LOD, draw list building | D | T-D1 | host tests + stats | READY |
 | T-E1 | Skyrim rendering model study → Vita shading plan; Cg shaders: static lit, alpha-test foliage, terrain splat, sky, fog, LOD; compiled offline with register stats | E | — | GXPs compile; doc | READY |
-| T-F1 | Entity store, player controller, cameras, heightfield/trimesh collision (host-tested) | F | — | host tests | READY |
+| T-F1 | Entity store, player controller, cameras, heightfield/trimesh collision (host-tested) | F | — | host tests | DONE (merged 081fd53) |
+| T-F2 | HKX skeleton + spline animation converter, OSKS/OSKA formats, engine/anim sampler | F2 | B1 BSA reader | anims.osk + host tests | READY |
+| T-F3 | OSKH collision asset from Havok bhk shapes + validator | TBD | B1 NIF reader | Riverwood collision | DEP |
 | T-G1 | OpenSKY + Skyrim-Vita backport + vitaGL (as GXM reference) audit → docs/audit; hardware constraints | G | — | evidence-cited docs | READY |
 | T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | READY |
 | T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DEP |
