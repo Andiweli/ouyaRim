@@ -1,6 +1,6 @@
 # Technical handoff
 
-## State (2026-12-08, session 1)
+## State (2026-12-08, session 1; updated after wave 2)
 - Repo skeleton, format contracts (shared/include/osk), runtime contracts (engine/common), CMake host+vita
   presets, no-GL guard, contract test: DONE and building (`ctest --preset host` passes, Vita configure/build OK).
 - Wave 1 agents launched on branches `wave1/*` (see TASK_GRAPH.md).
@@ -51,3 +51,19 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   later call its `hwsim-run` CLI; results follow bench/host/README.md JSON schema.
 - Concurrency: 9 agents running (one over AGENT_CONFIG max 8, by explicit user instruction); no new engine
   agents until back under 8.
+- A merged: native SceGxm renderer (3 display buffers, CDRAM/main pools, shader patcher, E-ABI programs, D3D depth),
+  GXM bench. gfx links osk_shaders; SceSharedFb shim removed; no-GL guard uses a word boundary for GLES.
+- W merged: env.osk (84 weathers, 6 climates) + engine/env; D-009 extended OskFrameView fed to the gfx frame block;
+  app drives time of day (start 12:00, timescale 20) and weather (Riverwood: WeatherPineForest region).
+- H merged: engine/audio (IMA ADPCM, SceAudio) + sounds/music/voices.osk; app mounts packs, updates listener,
+  plays day/night exploration music (placeholder until H2's sequencer).
+- B3, F2, B4, E2 merged. Contracts promoted to shared/include/osk: env.h, audio.h, cell_ext.h, records.h (v1.2),
+  anim.h, collision.h, skin.h. OskColShape.reserved renamed ext_offset (layout unchanged, asserted).
+- **First full slice run in Vita3K (EMULATOR, correctness only):** OpenSKVita.vpk streams Riverwood with real
+  meshes/textures/terrain/LOD, env lighting, audio packs; 110 s without crash; window capture
+  OpenSK-Vita-data/captures/vita3k_riverwood_slice_window.png. Artefacts: effect/particle/cloud meshes drawn
+  opaque black (B5 flags + E3 translucent pass), no sky dome yet. Vita3K BMP framebuffer dumps come back black
+  even with surface sync; use `scripts/vita3k_run.sh --window-shot N` (macOS window capture) instead.
+- Vita app: `_newlib_heap_size_user` = 160 MiB (app init failed at the platform's 16 MiB default).
+- Wave 3 agents (base bee2aaf): R1, B5, E3, F3, H2 (see TASK_GRAPH.md). Still running from wave 2: S (Papyrus),
+  V (Vita3K hwsim, separate repo). 7 agents running.

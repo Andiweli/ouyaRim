@@ -24,9 +24,9 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 ## Wave 1 tasks
 | ID | Objective | Agent | Depends | Acceptance | Status |
 |---|---|---|---|---|---|
-| T-A1 | GXM bring-up: context, display queue (3 buffers), depth/stencil, shader patcher, GPU memory heaps, fenced deferred frees, clear+triangle on Vita3K | A | — | VPK runs in Vita3K, log shows frames | READY |
-| T-A2 | `OskGpuApi` implementation: mesh/texture/terrain create from in-place payloads; draw-list submission with state sorting; debug text | A | T-A1 | test pak renders | READY |
-| T-A3 | GXM microbenchmarks (draw throughput, submit cost, texture formats, alpha test, uniform upload, RT switch) | A | T-A1 | bench VPK + CSV | READY |
+| T-A1 | GXM bring-up: context, display queue (3 buffers), depth/stencil, shader patcher, GPU memory heaps, fenced deferred frees, clear+triangle on Vita3K | A | — | VPK runs in Vita3K, log shows frames | DONE (merged) |
+| T-A2 | `OskGpuApi` implementation: mesh/texture/terrain create from in-place payloads; draw-list submission with state sorting; debug text | A | T-A1 | test pak renders | DONE (merged) |
+| T-A3 | GXM microbenchmarks (draw throughput, submit cost, texture formats, alpha test, uniform upload, RT switch) | A | T-A1 | bench VPK + CSV | DONE (emulator CSV; HW pending) |
 | T-B1 | BSA v104 reader (zlib), DDS→OSKT (UBC swizzled mips, class size caps), NIF static → OSKM (NiTriShape/Strips, BSLightingShaderProperty, alpha), meshoptimizer | B1 | — | converts all Whiterun/Riverwood meshes; validation report | DONE (merged; 6980 meshes, 5286 textures, 0 failures) |
 | T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | DONE (merged; 168 cells, 9955 refs) |
 | T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | DONE (merged) |
@@ -35,15 +35,25 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-D2 | World grid streaming, visibility (frustum, cell AABB, ref spheres), LOD, draw list building | D | T-D1 | host tests + stats | DONE (merged) |
 | T-E1 | Skyrim rendering model study → Vita shading plan; Cg shaders: static lit, alpha-test foliage, terrain splat, sky, fog, LOD; compiled offline with register stats | E | — | GXPs compile; doc | DONE (merged; 29 programs) |
 | T-F1 | Entity store, player controller, cameras, heightfield/trimesh collision (host-tested) | F | — | host tests | DONE (merged 081fd53) |
-| T-F2 | HKX skeleton + spline animation converter, OSKS/OSKA formats, engine/anim sampler | F2 | B1 BSA reader | anims.osk + host tests | READY |
-| T-F3 | OSKH collision asset from Havok bhk shapes + validator; skinned meshes | B4 | B1 (merged) | collision.osk + skinned OSKM | READY |
-| T-B3 | Interiors, WhiterunWorld, door links, gameplay records | B3 | B2 (merged) | interiors.osk, records.osk | READY |
+| T-F2 | HKX skeleton + spline animation converter, OSKS/OSKA formats, engine/anim sampler | F2 | B1 BSA reader | anims.osk + host tests | DONE (merged; anims.osk 1935 clips) |
+| T-F3 | OSKH collision asset from Havok bhk shapes + validator; skinned meshes | B4 | B1 (merged) | collision.osk + skinned OSKM | DONE (merged; collision.osk, actors.osk) |
+| T-B3 | Interiors, WhiterunWorld, door links, gameplay records | B3 | B2 (merged) | interiors.osk, records.osk | DONE (merged; interiors.osk, records.osk) |
 | T-G1 | OpenSKY + Skyrim-Vita backport + vitaGL (as GXM reference) audit → docs/audit; hardware constraints | G | — | evidence-cited docs | DONE (merged) |
 | T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | DONE (merged) |
-| T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DEP |
-| T-H1 | Audio: xwm/wav/fuz conversion, codec decision, Vita mixer + 3D + music streaming | H | C | sounds.osk + engine/audio | READY |
+| T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DONE (Riverwood renders in Vita3K, EMULATOR) |
+| T-H1 | Audio: xwm/wav/fuz conversion, codec decision, Vita mixer + 3D + music streaming | H | C | sounds.osk + engine/audio | DONE (merged) |
 | T-S1 | Papyrus PEX reader, script image converter, VM core, VMAD bindings, census | S | B2 ESM | scripts.osk + engine/script | READY |
-| T-W1 | WTHR/CLMT/IMGS/LGTM conversion + time-of-day/weather runtime | W | B2 ESM | env.osk + engine/env | READY |
-| T-E2 | osk-view = CPU reference of Vita shading, LOD, capture+diff harness | E2 | E | benchmark renders | READY |
+| T-W1 | WTHR/CLMT/IMGS/LGTM conversion + time-of-day/weather runtime | W | B2 ESM | env.osk + engine/env | DONE (merged, wired into app) |
+| T-E2 | osk-view = CPU reference of Vita shading, LOD, capture+diff harness | E2 | E | benchmark renders | DONE (merged) |
 | T-L1a | App layer + osk-sim host driver on real data | Lead | C,D,F | runs | DONE |
 | T-V1 | Hardware-calibrated Vita3K fork (hwsim mode, GXM/CPU/mem/storage models) + calibration VPK + CLI | V | — (separate repo) | calibration VPK first; hwsim-run JSON | READY |
+
+## Wave 3 tasks (base bee2aaf)
+| ID | Objective | Agent | Owns | Status |
+|---|---|---|---|---|
+| T-R1 | REFR collision (OSKH) streaming, OSKX doors/lights, door transitions, interior lighting, point-light selection, portals | R1 | engine/world, engine/app (separate funcs), engine/game/collision (additive) | RUNNING |
+| T-B5 | Converter fidelity (effect fade, skip flags, wrap/rim, LOD normals, LOD atlas), sky mesh+textures, interior/Whiterun/actor coverage, bone palettes -> skeleton indices | B5 | tools/oskc, mesh.h/skin.h reserved fields, scripts/convert_*, build_data.sh | RUNNING |
+| T-E3 | Renderer fidelity: translucent/effect pass, sky dome+clouds, point lights, GPU skinning, Vita3K vs osk-view diff | E3 | engine/gfx, engine/shaders, bench/gxm, docs/visual | RUNNING |
+| T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | RUNNING |
+| T-H2 | Soundscape: MUSC/MUST music sequencer, region/weather ambience, emitters, footsteps | H2 | engine/audio (+soundscape) , tools/oskc audio records | RUNNING |
+| T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |

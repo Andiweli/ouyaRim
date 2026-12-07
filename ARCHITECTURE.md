@@ -59,3 +59,6 @@ renders frame N; no `sceGxmFinish` in the frame loop; resource frees are deferre
 - D-006 Matrices are row-major acting on column vectors; Cg uses `mul(M, v)`.
 - D-007 Clip space: D3D-style z in [0, w] (Skyrim's fog formula uses it); camera sets depth_zero_to_one, gfx viewport maps 0..1.
 - D-008 Shader uniform model (E): per-frame block (buffer 0), per-material block built at mesh creation (buffer 1), per-draw only the camera-relative 3x4 model matrix.
+- D-009 Extended environment in OskFrameView (lead, 2026-12-08): engine/env fills fog near colour/power/max, ambient
+  matrix, grade, sky rows, sun disc, 2 cloud layers (env_valid = 1); gfx falls back to flat fields when 0. Point
+  lights (4) travel in the same view. Skinned draws carry a per-submesh palette pointer (OskDrawItem.bones).
