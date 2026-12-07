@@ -1,0 +1,242 @@
+/* GXP program registry: embedded blobs -> patcher ids -> (vertex layout, blend) program pairs.
+ * Uniform/sampler locations are resolved once here; per-draw code writes uniforms straight into the
+ * reserved default uniform buffer at cached word offsets (f32 parameters). */
+#include <string.h>
+
+#include "shaders/embed_shaders.h"
+#include "gfx_internal.h"
+
+typedef struct VAttr {
+    const char *name;
+    u16 offset;
+    u8 format, comps, stream;
+} VAttr;
+
+typedef struct VLayout {
+    u16 stride, stride2;     /* stream 0 / stream 1 strides */
+    u8 count;
+    VAttr a[6];
+} VLayout;
+
+static const VLayout k_layouts[GFX_VL_COUNT] = {
+    [GFX_VL_STATIC] = {20, 0, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+                              {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
+    [GFX_VL_STATIC_NM] = {24, 0, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+                                 {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
+                                 {"aTangent", 20, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}}},
+    [GFX_VL_SKINNED] = {32, 0, 6, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+                               {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
+                               {"aTangent", 20, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aWeights", 28, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
+    /* terrain: stream 1 = per-vertex splat weights of layers 1..4 (world.h weight_offset) */
+    [GFX_VL_TERRAIN] = {16, 4, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+                                  {"aColor", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}, {"aWeights", 0, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}}},
+    [GFX_VL_FLOAT] = {36, 0, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aNormal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3},
+                             {"aUV", 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aColor", 32, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
+    [GFX_VL_TEXT] = {20, 0, 3, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aUV", 8, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
+                            {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
+    [GFX_VL_CLEAR] = {8, 0, 1, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}}},
+};
+
+static const char *const k_vu_names[GFX_UV_COUNT] = {
+    [GFX_UV_MVP] = "uMVP", [GFX_UV_WORLD] = "uWorld", [GFX_UV_POS_SCALE] = "uPosScale", [GFX_UV_POS_BIAS] = "uPosBias",
+    [GFX_UV_SUN_DIR_OBJ] = "uSunDirObj", [GFX_UV_SUN_DIR] = "uSunDir", [GFX_UV_SUN_COLOR] = "uSunColor",
+    [GFX_UV_AMBIENT] = "uAmbient", [GFX_UV_FOG_PARAMS] = "uFogParams", [GFX_UV_UV_XFORM] = "uUVXform",
+    [GFX_UV_SCREEN] = "uScreen", [GFX_UV_EXTRA] = "uExtra", [GFX_UV_CAM_POS] = "uCamPos",
+};
+static const char *const k_fu_names[GFX_UF_COUNT] = {
+    [GFX_UF_FOG_COLOR] = "uFogColor", [GFX_UF_ALPHA_REF] = "uAlphaRef", [GFX_UF_CLEAR_COLOR] = "uClearColor",
+};
+
+typedef struct Registered {
+    const char *name;
+    const SceGxmProgram *gxp;
+    SceGxmShaderPatcherId id;
+} Registered;
+
+static Registered s_reg[64];
+static u32 s_reg_count;
+static GfxProgram s_prog[GFX_MAX_PROGRAMS];
+
+static int register_blob(const char *name, const SceGxmProgram **gxp, SceGxmShaderPatcherId *id) {
+    for (u32 i = 0; i < s_reg_count; i++)
+        if (strcmp(s_reg[i].name, name) == 0) { *gxp = s_reg[i].gxp; *id = s_reg[i].id; return 0; }
+    if (s_reg_count == OSK_ARRAY_COUNT(s_reg)) return -1;
+    u32 size = 0;
+    const void *blob = osk_shader_blob(name, &size);
+    if (!blob) { GFX_LOGE("shader blob '%s' not embedded", name); return -1; }
+    const SceGxmProgram *p = (const SceGxmProgram *)blob;
+    /* psp2cgc pads the file to 4 bytes: the header size may be up to 3 bytes smaller than the blob. */
+    if (sceGxmProgramCheck(p) < 0 || sceGxmProgramGetSize(p) > size || size - sceGxmProgramGetSize(p) > 15) {
+        GFX_LOGE("shader blob '%s' is not a valid GXP", name);
+        return -1;
+    }
+    int err = sceGxmShaderPatcherRegisterProgram(g_gfx.patcher, p, id);
+    if (err < 0) { GFX_LOGE("register %s: 0x%08X", name, err); return -1; }
+    s_reg[s_reg_count].name = name; /* blob names live in .rodata of osk_shaders */
+    {
+        u32 n;
+        const OskShaderBlob *all = osk_shader_blobs(&n);
+        for (u32 i = 0; i < n; i++) if (all[i].data == blob) s_reg[s_reg_count].name = all[i].name;
+    }
+    s_reg[s_reg_count].gxp = p;
+    s_reg[s_reg_count].id = *id;
+    s_reg_count++;
+    *gxp = p;
+    return 0;
+}
+
+static void resolve_uniform(const SceGxmProgram *gxp, const char *name, GfxUniform *u) {
+    memset(u, 0, sizeof *u);
+    const SceGxmProgramParameter *p = sceGxmProgramFindParameterByName(gxp, name);
+    if (!p || sceGxmProgramParameterGetCategory(p) != SCE_GXM_PARAMETER_CATEGORY_UNIFORM) return;
+    /* Default uniform buffer = container 14; parameters in other containers are BUFFER[n] uniforms which
+     * this renderer does not feed (yet). */
+    if (sceGxmProgramParameterGetContainerIndex(p) != 14) {
+        GFX_LOGE("uniform %s is in buffer container %u (unsupported)", name, sceGxmProgramParameterGetContainerIndex(p));
+        return;
+    }
+    u->param = p;
+    u->offset = (s16)sceGxmProgramParameterGetResourceIndex(p);
+    u->f32 = sceGxmProgramParameterGetType(p) == SCE_GXM_PARAMETER_TYPE_F32;
+    u32 arr = sceGxmProgramParameterGetArraySize(p);
+    u->comps = (u8)(sceGxmProgramParameterGetComponentCount(p) * (arr ? arr : 1));
+}
+
+static s8 resolve_sampler(const SceGxmProgram *gxp, const char *name) {
+    const SceGxmProgramParameter *p = sceGxmProgramFindParameterByName(gxp, name);
+    if (!p || sceGxmProgramParameterGetCategory(p) != SCE_GXM_PARAMETER_CATEGORY_SAMPLER) return -1;
+    return (s8)sceGxmProgramParameterGetResourceIndex(p);
+}
+
+static void blend_info(int blend, SceGxmBlendInfo *b) {
+    memset(b, 0, sizeof *b);
+    b->colorMask = SCE_GXM_COLOR_MASK_ALL;
+    b->colorFunc = b->alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    switch (blend) {
+    case GFX_BLEND_ADD:
+        b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+        break;
+    case GFX_BLEND_ADD_ALPHA:
+        b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+        break;
+    case GFX_BLEND_MUL:
+        b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
+        b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+        break;
+    default: /* GFX_BLEND_ALPHA */
+        b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        break;
+    }
+}
+
+GfxProgram *gfx_program(int idx) { return (idx >= 0 && idx < GFX_MAX_PROGRAMS) ? &s_prog[idx] : NULL; }
+
+int gfx_program_get(const char *vname, const char *fname, int layout, int blend) {
+    int free_slot = -1;
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
+        GfxProgram *p = &s_prog[i];
+        if (!p->used) { if (free_slot < 0) free_slot = i; continue; }
+        if (p->layout == layout && p->blend == blend && !strcmp(p->vname, vname) && !strcmp(p->fname, fname)) return i;
+    }
+    if (free_slot < 0 || layout <= 0 || layout >= GFX_VL_COUNT || !k_layouts[layout].stride) return -1;
+    GfxProgram *p = &s_prog[free_slot];
+    memset(p, 0, sizeof *p);
+    if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fname, &p->fgxp, &p->fid) < 0) return -1;
+
+    const VLayout *L = &k_layouts[layout];
+    SceGxmVertexAttribute va[8];
+    unsigned n = 0;
+    for (unsigned i = 0; i < L->count; i++) {
+        const SceGxmProgramParameter *pa = sceGxmProgramFindParameterByName(p->vgxp, L->a[i].name);
+        if (!pa || sceGxmProgramParameterGetCategory(pa) != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE) continue;
+        va[n].streamIndex = L->a[i].stream;
+        va[n].offset = L->a[i].offset;
+        va[n].format = L->a[i].format;
+        va[n].componentCount = L->a[i].comps;
+        va[n].regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(pa);
+        n++;
+    }
+    /* Every attribute the vertex program reads must come from the layout; otherwise this pairing is
+     * invalid (e.g. a tangent-space program on a mesh without tangents) and the caller falls back. */
+    unsigned want = 0, streams = 1;
+    for (unsigned i = 0, pc = sceGxmProgramGetParameterCount(p->vgxp); i < pc; i++)
+        if (sceGxmProgramParameterGetCategory(sceGxmProgramGetParameter(p->vgxp, i)) == SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE) want++;
+    if (want != n) {
+        GFX_LOGI("program %s: layout %d provides %u of %u attributes, skipping pairing", vname, layout, n, want);
+        return -1;
+    }
+    for (unsigned i = 0; i < n; i++) if (va[i].streamIndex + 1u > streams) streams = va[i].streamIndex + 1u;
+    SceGxmVertexStream stream[2];
+    stream[0].stride = L->stride;
+    stream[0].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    stream[1].stride = L->stride2;
+    stream[1].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    int err = sceGxmShaderPatcherCreateVertexProgram(g_gfx.patcher, p->vid, va, n, stream, streams, &p->vp);
+    if (err < 0) { GFX_LOGE("vertex program %s (layout %d): 0x%08X", vname, layout, err); return -1; }
+    SceGxmBlendInfo bi;
+    blend_info(blend, &bi);
+    err = sceGxmShaderPatcherCreateFragmentProgram(g_gfx.patcher, p->fid, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                                                   SCE_GXM_MULTISAMPLE_NONE, blend ? &bi : NULL, p->vgxp, &p->fp);
+    if (err < 0) {
+        GFX_LOGE("fragment program %s (vs %s, blend %d): 0x%08X", fname, vname, blend, err);
+        sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
+        return -1;
+    }
+    for (int i = 0; i < GFX_UV_COUNT; i++) resolve_uniform(p->vgxp, k_vu_names[i], &p->vu[i]);
+    for (int i = 0; i < GFX_UF_COUNT; i++) resolve_uniform(p->fgxp, k_fu_names[i], &p->fu[i]);
+    resolve_uniform(p->vgxp, "uModel", &p->model);
+    p->abi = p->model.param != NULL;
+    if (p->abi && (!p->model.f32 || p->model.comps < 12)) {
+        GFX_LOGE("program %s: uModel must be float4[3] in the default uniform buffer", vname);
+        sceGxmShaderPatcherReleaseFragmentProgram(g_gfx.patcher, p->fp);
+        sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
+        return -1;
+    }
+    p->sampler_diffuse = resolve_sampler(p->fgxp, "uDiffuse");
+    static const char *const k_base_names[] = {"uLayer0", "uBase", "uTex", "uNormals", "uCloud0"};
+    for (unsigned i = 0; p->sampler_diffuse < 0 && i < OSK_ARRAY_COUNT(k_base_names); i++)
+        p->sampler_diffuse = resolve_sampler(p->fgxp, k_base_names[i]);
+    for (unsigned i = 0, pc = sceGxmProgramGetParameterCount(p->fgxp); i < pc; i++)
+        if (sceGxmProgramParameterGetCategory(sceGxmProgramGetParameter(p->fgxp, i)) == SCE_GXM_PARAMETER_CATEGORY_SAMPLER) p->tex_units++;
+    p->sampler_normal = resolve_sampler(p->fgxp, "uNormal");
+    if (p->sampler_normal < 0) p->sampler_normal = resolve_sampler(p->fgxp, "uNormalMap");
+    p->sampler_glow = resolve_sampler(p->fgxp, "uGlow");
+    p->sampler_font = resolve_sampler(p->fgxp, "uFont");
+    p->has_vdefault = sceGxmProgramGetDefaultUniformBufferSize(p->vgxp) != 0;
+    p->has_fdefault = sceGxmProgramGetDefaultUniformBufferSize(p->fgxp) != 0;
+    p->discard = sceGxmProgramIsDiscardUsed(p->fgxp) ? 1 : 0;
+    p->fold_dequant = p->vu[GFX_UV_POS_SCALE].param == NULL;
+    strncpy(p->vname, vname, sizeof p->vname - 1);
+    strncpy(p->fname, fname, sizeof p->fname - 1);
+    p->layout = (u8)layout;
+    p->blend = (u8)blend;
+    p->used = 1;
+    GFX_LOGI("program %d: %s + %s layout %d blend %d (vdef %u B, fdef %u B%s%s)", free_slot, vname, fname, layout, blend,
+             sceGxmProgramGetDefaultUniformBufferSize(p->vgxp), sceGxmProgramGetDefaultUniformBufferSize(p->fgxp),
+             p->discard ? ", discard" : "", p->abi ? ", E-ABI" : "");
+    return free_slot;
+}
+
+int gfx_programs_init(void) {
+    u32 n;
+    osk_shader_blobs(&n);
+    GFX_LOGI("%u embedded GXP programs", n);
+    g_gfx.prog_clear = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
+    g_gfx.prog_text = gfx_program_get("bringup_text_v", "bringup_text_f", GFX_VL_TEXT, GFX_BLEND_ALPHA);
+    return (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) ? 0 : -1;
+}
+
+void gfx_programs_shutdown(void) {
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
+        GfxProgram *p = &s_prog[i];
+        if (!p->used) continue;
+        sceGxmShaderPatcherReleaseFragmentProgram(g_gfx.patcher, p->fp);
+        sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
+        p->used = 0;
+    }
+    for (u32 i = 0; i < s_reg_count; i++) sceGxmShaderPatcherUnregisterProgram(g_gfx.patcher, s_reg[i].id);
+    s_reg_count = 0;
+}

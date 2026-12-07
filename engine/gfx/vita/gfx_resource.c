@@ -1,0 +1,595 @@
+/* OskGpuApi implementation: in-place mesh / texture / terrain payloads.
+ *
+ * Payload memory comes from the GPU pools (CDRAM preferred). The asset layer's IO thread reads the
+ * pak payload straight into it; *_create only validates headers, copies the small per-submesh draw
+ * records into cached CPU memory and builds SceGxmTexture descriptors. Vertex/index/texel data are
+ * used exactly where they were read. *_destroy defers the GPU free behind the frame fence.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include <osk/world.h>
+
+#include "gfx/gfx_texlayout.h"
+#include "gfx_internal.h"
+
+enum { PEND_FREE = 0, PEND_MESH, PEND_TEX, PEND_TERRAIN };
+
+typedef struct Pending {
+    GfxMem mem;
+    u32 size;
+    u8 kind;
+} Pending;
+
+static Pending s_pend[GFX_MAX_PENDING];
+static GfxMeshObj s_mesh[GFX_MAX_MESHES];
+static GfxTextureObj s_tex[GFX_MAX_TEXTURES];
+static u16 s_mesh_gen[GFX_MAX_MESHES], s_tex_gen[GFX_MAX_TEXTURES];
+static u32 s_mesh_free[GFX_MAX_MESHES], s_tex_free[GFX_MAX_TEXTURES];
+static GfxHandles s_mesh_h, s_tex_h;
+
+/* cached CPU arena for submesh draw records */
+static u8 *s_cpu_arena;
+static GfxRange s_cpu_range;
+static GfxRangeNode s_cpu_nodes[GFX_MAX_MESHES * 2];
+
+static OskGpuTexture s_default_tex, s_default_normal;
+static GfxMem s_terrain_ib_mem;
+static u32 s_terrain_ib_count;
+
+/* ---- material -> program mapping ------------------------------------------------------------- */
+/* Agent E's programs (engine/shaders, ABI in shaders/shader_abi.h) are tried first; when a pairing
+ * cannot be built (blob missing, mesh layout lacks an attribute the program reads) the bring-up
+ * shaders take over so the object still renders. */
+#include "shaders/embed_shaders.h"
+#include "shaders/shader_abi.h"
+
+static int has_blob(const char *n) { return osk_shader_blob(n, NULL) != NULL; }
+
+static int blend_from_ni(u8 src, u8 dst) {
+    /* NiAlphaProperty: 0 ONE 1 ZERO 2 SRC_COLOR 3 INV_SRC_COLOR 4 DEST_COLOR 5 INV_DEST_COLOR
+     * 6 SRC_ALPHA 7 INV_SRC_ALPHA 8 DEST_ALPHA 9 INV_DEST_ALPHA 10 SRC_ALPHA_SATURATE */
+    if (src == 6 && dst == 0) return GFX_BLEND_ADD_ALPHA;
+    if (src == 0 && dst == 0) return GFX_BLEND_ADD;
+    if (src == 4 && dst == 1) return GFX_BLEND_MUL;
+    return GFX_BLEND_ALPHA;
+}
+
+/* E program pairing for a material (see the pairing table in shader_abi.h). */
+static void abi_pair(const OskMaterial *m, int layout, int blend, const char **vs, const char **fs) {
+    int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
+    int nm = layout == OSK_VF_STATIC_NM && (m->flags & OSK_MAT_NORMAL_MAP) && !at;
+    switch (m->shader_class) {
+    case OSK_SHADER_FOLIAGE: *vs = "foliage_v"; *fs = at ? "lit_at_f" : "lit_f"; return;
+    case OSK_SHADER_EFFECT:
+        *vs = "effect_v";
+        *fs = (blend == GFX_BLEND_ADD || blend == GFX_BLEND_ADD_ALPHA) ? "effect_add_f" : "effect_f";
+        return;
+    case OSK_SHADER_WATER: *vs = "water_v"; *fs = "water_f"; return;
+    case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
+    case OSK_SHADER_LOD:
+        if (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) { *vs = "lodmsn_v"; *fs = "lodmsn_f"; }
+        else { *vs = "lod_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        return;
+    default: /* LIT, LIT_NM, SKIN, HAIR */
+        if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
+        else if (nm) { *vs = "litnm_v"; *fs = "litnm_f"; }
+        else { *vs = (m->flags & OSK_MAT_TREE_ANIM) ? "foliage_v" : "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        return;
+    }
+}
+
+static int material_program(const OskMaterial *m, int layout, u16 *state) {
+    int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
+    int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
+    if (m->shader_class == OSK_SHADER_WATER && blend == GFX_BLEND_NONE) blend = GFX_BLEND_ALPHA;
+    *state = 0;
+    if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
+    if ((m->flags & OSK_MAT_NO_ZWRITE) || blend != GFX_BLEND_NONE) *state |= GFX_ST_NO_ZWRITE;
+    if (m->flags & OSK_MAT_DECAL) *state |= GFX_ST_DECAL;
+    if (m->shader_class == OSK_SHADER_SKY || (m->flags & OSK_MAT_SKY)) *state |= GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
+    int p = -1;
+    if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
+        const char *vs, *fs;
+        abi_pair(m, layout, blend, &vs, &fs);
+        if (has_blob(vs) && has_blob(fs)) p = gfx_program_get(vs, fs, layout, blend);
+        if (p < 0 && (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM)) /* generic lit fallback */
+            p = gfx_program_get("lit_v", at ? "lit_at_f" : "lit_f", layout, blend);
+    }
+    if (p < 0) p = gfx_program_get("bringup_static_v", at ? "bringup_alphatest_f" : "bringup_static_f", layout, blend);
+    return p;
+}
+
+/* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
+static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3]) {
+    memset(b, 0, sizeof *b);
+    for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = pos_bias[i]; }
+    b->v[OSK_M_POS_BIAS][3] = 1.0f;
+    f32 emult = m->emissive[3];
+    for (int i = 0; i < 3; i++) {
+        b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
+        b->v[OSK_M_SPEC][i] = (m->flags & OSK_MAT_SPECULAR) ? m->specular[i] : 0.0f;
+    }
+    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
+    b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
+    b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
+    b->v[OSK_M_PARAMS][1] = (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) ? 1.0f : 0.0f;
+    b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
+    b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;
+    b->v[OSK_M_UV][2] = m->uv_offset[0];
+    b->v[OSK_M_UV][3] = m->uv_offset[1];
+    if (m->shader_class == OSK_SHADER_WATER) { /* defaults until WATR records reach the format (E's request 4) */
+        const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.55f};
+        const f32 refl[4] = {0.45f, 0.55f, 0.65f, 0.5f}, extra1[4] = {64.0f, 1.0f, 1.0f, 0.0f};
+        memcpy(b->v[OSK_M_EMIT], shallow, 16);
+        memcpy(b->v[OSK_M_SPEC], deep, 16);
+        memcpy(b->v[OSK_M_PARAMS], refl, 16);
+        b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f / 1024.0f;
+        b->v[OSK_M_UV][2] = b->v[OSK_M_UV][3] = 0.0f;
+        memcpy(b->v[OSK_M_EXTRA1], extra1, 16);
+    }
+}
+
+/* ---- pending allocations --------------------------------------------------------------------- */
+
+static void *pend_alloc(u32 size, void **cookie, int kind) {
+    for (int i = 0; i < GFX_MAX_PENDING; i++) {
+        if (s_pend[i].kind != PEND_FREE) continue;
+        if (gfx_mem_alloc(size, 128, GFX_POOL_CDRAM, &s_pend[i].mem) < 0) return NULL; /* budget exhausted */
+        s_pend[i].size = size;
+        s_pend[i].kind = (u8)kind;
+        *cookie = (void *)(uintptr_t)(i + 1);
+        return s_pend[i].mem.ptr;
+    }
+    return NULL;
+}
+
+static Pending *pend_get(void *cookie, int kind) {
+    uintptr_t i = (uintptr_t)cookie;
+    if (!i || i > GFX_MAX_PENDING) return NULL;
+    Pending *p = &s_pend[i - 1];
+    return p->kind == kind ? p : NULL;
+}
+
+static void pend_cancel(void *cookie, int kind) {
+    Pending *p = pend_get(cookie, kind);
+    if (!p) return;
+    gfx_mem_free_now(&p->mem); /* the GPU never saw it */
+    p->kind = PEND_FREE;
+}
+
+/* ---- meshes ---------------------------------------------------------------------------------- */
+
+static void *api_mesh_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_MESH); }
+static void api_mesh_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_MESH); }
+
+static GfxSubDraw *subs_alloc(u32 count, u32 *node) {
+    u32 off;
+    *node = gfx_range_alloc(&s_cpu_range, count * (u32)sizeof(GfxSubDraw), 8, &off);
+    return *node == GFX_NONE ? NULL : (GfxSubDraw *)(s_cpu_arena + off);
+}
+
+static int validate_mesh(const OskMeshHeader *h, u32 size) {
+    if (size < sizeof *h || h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION) return -1;
+    u32 stride = osk_vertex_stride(h->vertex_format);
+    if (!stride || stride != h->vertex_stride) return -2;
+    if ((u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) > size) return -3;
+    if ((u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size) return -4;
+    if ((u64)h->vertex_offset + (u64)h->vertex_count * stride > size) return -5;
+    if ((u64)h->index_offset + (u64)h->index_count * 2 > size) return -6;
+    if ((h->vertex_offset & 3) || (h->index_offset & 1) || (h->submesh_offset & 3) || (h->material_offset & 7)) return -7;
+    const OskSubmesh *sm = (const OskSubmesh *)((const u8 *)h + h->submesh_offset);
+    for (u32 i = 0; i < h->submesh_count; i++) {
+        if ((u64)sm[i].index_first + sm[i].index_count > h->index_count) return -8;
+        if ((u64)sm[i].vertex_first + sm[i].vertex_count > h->vertex_count) return -9;
+        if (h->material_count && sm[i].material >= h->material_count) return -10;
+    }
+    return 0;
+}
+
+static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTextures *textures) {
+    Pending *p = pend_get(cookie, PEND_MESH);
+    if (!p) return 0;
+    const OskMeshHeader *h = (const OskMeshHeader *)p->mem.ptr;
+    int v = validate_mesh(h, p->size);
+    if (v < 0) {
+        GFX_LOGE("mesh_create: invalid OSKM payload (%d)", v);
+        return 0; /* caller cancels the allocation */
+    }
+    u32 node;
+    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node) : NULL;
+    if (h->submesh_count && !subs) { GFX_LOGE("mesh_create: CPU draw-record arena full"); return 0; }
+    OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
+    if (!handle) {
+        if (subs) gfx_range_free(&s_cpu_range, node);
+        GFX_LOGE("mesh_create: handle pool full");
+        return 0;
+    }
+    GfxMeshObj *m = &s_mesh[gfx_handles_index(&s_mesh_h, handle)];
+    memset(m, 0, sizeof *m);
+    m->mem = p->mem;
+    m->subs = subs;
+    m->subs_node = subs ? node : GFX_NONE;
+    m->sub_count = h->submesh_count;
+    m->layout = (u8)h->vertex_format;
+    memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
+    memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
+    m->mat_mem.node = GFX_NONE;
+    OskShMaterial *blocks = NULL;
+    if (h->submesh_count) {
+        if (gfx_mem_alloc(h->submesh_count * (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &m->mat_mem) < 0) {
+            if (subs) gfx_range_free(&s_cpu_range, node);
+            gfx_handles_free(&s_mesh_h, handle);
+            memset(m, 0, sizeof *m);
+            GFX_LOGE("mesh_create: no GPU memory for material blocks");
+            return 0;
+        }
+        blocks = (OskShMaterial *)m->mat_mem.ptr;
+    }
+    const u8 *base = (const u8 *)h;
+    const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
+    const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
+    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
+    for (u32 i = 0; i < h->submesh_count; i++) {
+        GfxSubDraw *d = &subs[i];
+        const OskMaterial *mt = h->material_count ? &mat[sm[i].material] : &k_default_mat;
+        d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
+        d->ib = (const u16 *)(base + h->index_offset) + sm[i].index_first;
+        d->index_count = sm[i].index_count;
+        d->program = (s16)material_program(mt, h->vertex_format, &d->state);
+        d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
+        d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
+        d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
+        d->material = h->material_count ? sm[i].material : 0;
+        build_material_block(&blocks[i], mt, h->pos_scale, h->pos_bias);
+        d->mat_ub = &blocks[i];
+        m->tri_count += sm[i].index_count / 3;
+    }
+    p->kind = PEND_FREE; /* memory ownership moves to the mesh */
+    return handle;
+}
+
+static void api_mesh_destroy(void *user, OskGpuMesh mesh) {
+    int i = gfx_handles_index(&s_mesh_h, mesh);
+    if (i < 0) return;
+    GfxMeshObj *m = &s_mesh[i];
+    if (m->subs_node != GFX_NONE) gfx_range_free(&s_cpu_range, m->subs_node); /* CPU-only */
+    gfx_mem_free_deferred(&m->mem);
+    gfx_mem_free_deferred(&m->mat_mem);
+    memset(m, 0, sizeof *m);
+    gfx_handles_free(&s_mesh_h, mesh);
+}
+
+/* v2 late texture binding: later draws sample the new handles (old ones may be destroyed right after;
+ * their memory is fenced). */
+static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterialTextures *textures) {
+    int i = gfx_handles_index(&s_mesh_h, mesh);
+    if (i < 0 || !textures || s_mesh[i].is_terrain) return;
+    GfxMeshObj *m = &s_mesh[i];
+    for (u32 k = 0; k < m->sub_count; k++) {
+        m->subs[k].diffuse = textures[m->subs[k].material].diffuse;
+        m->subs[k].normal = textures[m->subs[k].material].normal;
+    }
+}
+
+GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {
+    int i = gfx_handles_index(&s_mesh_h, h);
+    return i < 0 ? NULL : &s_mesh[i];
+}
+
+/* ---- textures -------------------------------------------------------------------------------- */
+
+static void *api_texture_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_TEX); }
+static void api_texture_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_TEX); }
+
+static SceGxmTextureFormat gxm_format(u32 fmt) {
+    switch (fmt) {
+    case OSK_TEX_UBC1: return SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR;
+    case OSK_TEX_UBC2: return SCE_GXM_TEXTURE_FORMAT_UBC2_ABGR;
+    case OSK_TEX_UBC3: return SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR;
+    case OSK_TEX_UBC4: return SCE_GXM_TEXTURE_FORMAT_UBC4_1RRR;
+    case OSK_TEX_UBC5: return SCE_GXM_TEXTURE_FORMAT_UBC5_00GR;
+    case OSK_TEX_RGBA8: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR;
+    case OSK_TEX_RGB565: return SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB;
+    case OSK_TEX_L8: return SCE_GXM_TEXTURE_FORMAT_U8_1RRR;
+    default: return (SceGxmTextureFormat)0xFFFFFFFFu;
+    }
+}
+
+static void tex_sampling(SceGxmTexture *t, u32 mips) {
+    sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMipFilter(t, mips > 1 ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+    sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
+    sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
+}
+
+static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32 w, u32 h, u32 mips, u32 fmt) {
+    OskGpuTexture handle = gfx_handles_alloc(&s_tex_h);
+    if (!handle) { GFX_LOGE("texture handle pool full"); return 0; }
+    GfxTextureObj *o = &s_tex[gfx_handles_index(&s_tex_h, handle)];
+    memset(o, 0, sizeof *o);
+    o->tex = *t;
+    if (mem) { o->mem = *mem; o->owned = 1; }
+    else o->mem.node = GFX_NONE;
+    o->width = (u16)w;
+    o->height = (u16)h;
+    o->mips = (u8)mips;
+    o->format = (u8)fmt;
+    return handle;
+}
+
+static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip) {
+    Pending *p = pend_get(cookie, PEND_TEX);
+    if (!p) return 0;
+    const OskTextureHeader *h = (const OskTextureHeader *)p->mem.ptr;
+    if (p->size < sizeof *h || h->magic != OSK_TEXTURE_MAGIC || h->version != OSK_TEXTURE_VERSION || !h->mip_count ||
+        h->mip_count > OSK_TEXTURE_MAX_MIPS || first_mip >= h->mip_count || (h->data_offset & 15)) {
+        GFX_LOGE("texture_create: invalid OSKT header");
+        return 0;
+    }
+    SceGxmTextureFormat f = gxm_format(h->format);
+    if (f == (SceGxmTextureFormat)0xFFFFFFFFu) { GFX_LOGE("texture_create: unsupported format %u", h->format); return 0; }
+    u32 w = h->width >> first_mip, hh = h->height >> first_mip;
+    if (!w) w = 1;
+    if (!hh) hh = 1;
+    u32 mips = h->mip_count - first_mip;
+    /* Full payload: level k sits at data_offset + mip_offset[k]. Tail-only buffer (size smaller than the
+     * full payload): the streamer placed level first_mip at data_offset. */
+    const u8 *data = (const u8 *)h + h->data_offset;
+    u32 avail;
+    if ((u64)h->data_offset + h->data_size <= p->size) {
+        data += first_mip ? h->mip_offset[first_mip] : 0;
+        avail = h->data_size - (first_mip ? h->mip_offset[first_mip] : 0);
+    } else {
+        avail = p->size > h->data_offset ? p->size - h->data_offset : 0;
+    }
+    if (((uintptr_t)data & (SCE_GXM_TEXTURE_ALIGNMENT - 1))) { GFX_LOGE("texture_create: misaligned level %u", first_mip); return 0; }
+    SceGxmTexture t;
+    int err;
+    int is_cube = (h->flags & OSK_TEXF_CUBE) != 0;
+    if (h->layout == OSK_TEX_LAYOUT_SWIZZLED) {
+        if (!gfx_tl_is_pot(w) || !gfx_tl_is_pot(hh)) { GFX_LOGE("texture_create: swizzled NPOT %ux%u", w, hh); return 0; }
+        u32 need = gfx_tl_chain_size(h->format, w, hh, mips) * (is_cube ? 6u : 1u);
+        if (need > avail) {
+            GFX_LOGE("texture_create: %ux%u fmt %u x%u mips needs %u B, payload has %u", w, hh, h->format, mips, need, avail);
+            return 0;
+        }
+        err = is_cube ? sceGxmTextureInitCube(&t, data, f, w, hh, mips) : sceGxmTextureInitSwizzled(&t, data, f, w, hh, mips);
+    } else if (h->layout == OSK_TEX_LAYOUT_TILED) {
+        err = sceGxmTextureInitTiled(&t, data, f, w, hh, mips);
+    } else {
+        err = sceGxmTextureInitLinear(&t, data, f, w, hh, mips);
+    }
+    if (err < 0) { GFX_LOGE("texture_create: sceGxmTextureInit 0x%08X", err); return 0; }
+    tex_sampling(&t, mips);
+    OskGpuTexture handle = tex_register(&t, &p->mem, w, hh, mips, h->format);
+    if (handle) p->kind = PEND_FREE;
+    return handle;
+}
+
+static void api_texture_destroy(void *user, OskGpuTexture tex) {
+    int i = gfx_handles_index(&s_tex_h, tex);
+    if (i < 0 || tex == s_default_tex || tex == s_default_normal) return;
+    GfxTextureObj *o = &s_tex[i];
+    if (o->owned) gfx_mem_free_deferred(&o->mem);
+    memset(o, 0, sizeof *o);
+    gfx_handles_free(&s_tex_h, tex);
+}
+
+OskGpuTexture gfx_texture_create_raw(const void *data, SceGxmTextureFormat fmt, u32 w, u32 h, u32 mips, int swizzled) {
+    SceGxmTexture t;
+    int err = swizzled ? sceGxmTextureInitSwizzled(&t, data, fmt, w, h, mips) : sceGxmTextureInitLinear(&t, data, fmt, w, h, mips);
+    if (err < 0) { GFX_LOGE("raw texture init 0x%08X", err); return 0; }
+    tex_sampling(&t, mips);
+    return tex_register(&t, NULL, w, h, mips, 0);
+}
+
+const SceGxmTexture *gfx_texture_get(OskGpuTexture h) {
+    int i = gfx_handles_index(&s_tex_h, h);
+    if (i < 0) i = gfx_handles_index(&s_tex_h, s_default_tex);
+    return &s_tex[i].tex;
+}
+
+const SceGxmTexture *gfx_default_texture(void) { return gfx_texture_get(s_default_tex); }
+
+const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h) {
+    int i = gfx_handles_index(&s_tex_h, h);
+    if (i < 0) i = gfx_handles_index(&s_tex_h, s_default_normal);
+    return &s_tex[i].tex;
+}
+
+/* ---- terrain --------------------------------------------------------------------------------- */
+
+static void *api_terrain_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_TERRAIN); }
+static void api_terrain_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_TERRAIN); }
+
+const u16 *gfx_terrain_indices(u32 *count) {
+    *count = s_terrain_ib_count;
+    return (const u16 *)s_terrain_ib_mem.ptr;
+}
+
+static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]) {
+    Pending *p = pend_get(cookie, PEND_TERRAIN);
+    if (!p) return 0;
+    const OskTerrainHeader *h = (const OskTerrainHeader *)p->mem.ptr;
+    const u32 nverts = OSK_TERRAIN_QUAD_VERTS * OSK_TERRAIN_QUAD_VERTS;
+    if (p->size < sizeof *h || h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION ||
+        h->vertex_format != OSK_VF_TERRAIN) {
+        GFX_LOGE("terrain_create: invalid OSKL header");
+        return 0;
+    }
+    for (int q = 0; q < 4; q++)
+        if ((u64)h->quad[q].vertex_offset + nverts * 16 > p->size || (h->quad[q].vertex_offset & 3) ||
+            (u64)h->quad[q].weight_offset + nverts * 4 > p->size || (h->quad[q].weight_offset & 3)) {
+            GFX_LOGE("terrain_create: quadrant %d out of range", q);
+            return 0;
+        }
+    u32 node;
+    GfxSubDraw *subs = subs_alloc(4, &node);
+    if (!subs) return 0;
+    OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
+    if (!handle) { gfx_range_free(&s_cpu_range, node); return 0; }
+    GfxMeshObj *m = &s_mesh[gfx_handles_index(&s_mesh_h, handle)];
+    memset(m, 0, sizeof *m);
+    m->mem = p->mem;
+    m->subs = subs;
+    m->subs_node = node;
+    m->sub_count = 4;
+    m->is_terrain = 1;
+    m->layout = OSK_VF_TERRAIN;
+    memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
+    memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
+    /* base layer tiles every 512 units: uv = (q * scale + bias) / 512 */
+    const float tile = 1.0f / 512.0f;
+    m->uv_xform[0] = h->pos_scale[0] * tile;
+    m->uv_xform[1] = h->pos_scale[1] * tile;
+    m->uv_xform[2] = h->pos_bias[0] * tile;
+    m->uv_xform[3] = h->pos_bias[1] * tile;
+    if (gfx_mem_alloc(4 * (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &m->mat_mem) < 0) {
+        gfx_range_free(&s_cpu_range, node);
+        gfx_handles_free(&s_mesh_h, handle);
+        memset(m, 0, sizeof *m);
+        return 0;
+    }
+    int prog = -1;
+    if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && has_blob("terrain_v") && has_blob("terrain_f"))
+        prog = gfx_program_get("terrain_v", "terrain_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    if (prog < 0) prog = gfx_program_get("bringup_terrain_v", "bringup_static_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    OskShMaterial *blocks = (OskShMaterial *)m->mat_mem.ptr;
+    for (int q = 0; q < 4; q++) {
+        GfxSubDraw *d = &subs[q];
+        d->vb = (const u8 *)h + h->quad[q].vertex_offset;
+        d->vb2 = (const u8 *)h + h->quad[q].weight_offset;
+        d->ib = (const u16 *)s_terrain_ib_mem.ptr;
+        d->index_count = s_terrain_ib_count;
+        d->program = (s16)prog;
+        d->diffuse = layer_tex ? layer_tex[q][0] : 0;
+        for (int l = 0; l < 4; l++) d->layer[l] = layer_tex ? layer_tex[q][l + 1] : 0;
+        /* material block: dequantisation + layer uv rows (q.xyz,1) -> world xy / tile (tiling scale is
+         * still to be measured, docs/visual VALIDATION.md; 512 units per repeat for now) */
+        OskShMaterial *b = &blocks[q];
+        memset(b, 0, sizeof *b);
+        for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = h->pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = h->pos_bias[i]; }
+        b->v[OSK_M_POS_BIAS][3] = 1.0f;
+        b->v[OSK_M_EMIT][3] = 1.0f;
+        b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f;
+        b->v[OSK_M_EXTRA0][0] = m->uv_xform[0];
+        b->v[OSK_M_EXTRA0][3] = m->uv_xform[2];
+        b->v[OSK_M_EXTRA1][1] = m->uv_xform[1];
+        b->v[OSK_M_EXTRA1][3] = m->uv_xform[3];
+        d->mat_ub = b;
+        m->tri_count += s_terrain_ib_count / 3;
+    }
+    p->kind = PEND_FREE;
+    return handle;
+}
+
+OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, int layout, int program,
+                               OskGpuTexture diffuse, u16 state, float alpha_ref) {
+    u32 node;
+    GfxSubDraw *d = subs_alloc(1, &node);
+    if (!d) return 0;
+    OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
+    if (!handle) { gfx_range_free(&s_cpu_range, node); return 0; }
+    GfxMeshObj *m = &s_mesh[gfx_handles_index(&s_mesh_h, handle)];
+    memset(m, 0, sizeof *m);
+    m->mem.node = GFX_NONE; /* not owned */
+    m->mat_mem.node = GFX_NONE;
+    m->subs = d;
+    m->subs_node = node;
+    m->sub_count = 1;
+    m->layout = (u8)layout;
+    m->pos_scale[0] = m->pos_scale[1] = m->pos_scale[2] = 1.0f;
+    d->vb = vb;
+    d->ib = ib;
+    d->index_count = index_count;
+    d->program = (s16)program;
+    d->state = state;
+    d->diffuse = diffuse;
+    d->alpha_ref = alpha_ref;
+    m->tri_count = index_count / 3;
+    return handle;
+}
+
+static void api_terrain_destroy(void *user, OskGpuMesh terrain) { api_mesh_destroy(user, terrain); }
+
+static void api_terrain_set_textures(void *user, OskGpuMesh terrain, const OskGpuTexture layer_tex[4][5]) {
+    int i = gfx_handles_index(&s_mesh_h, terrain);
+    if (i < 0 || !layer_tex || !s_mesh[i].is_terrain) return;
+    for (int q = 0; q < 4; q++) {
+        s_mesh[i].subs[q].diffuse = layer_tex[q][0];
+        for (int l = 0; l < 4; l++) s_mesh[i].subs[q].layer[l] = layer_tex[q][l + 1];
+    }
+}
+
+/* ---- API table ------------------------------------------------------------------------------- */
+
+static const OskGpuApi k_api = {
+    .user = NULL,
+    .mesh_alloc = api_mesh_alloc,
+    .mesh_alloc_cancel = api_mesh_alloc_cancel,
+    .mesh_create = api_mesh_create,
+    .mesh_destroy = api_mesh_destroy,
+    .texture_alloc = api_texture_alloc,
+    .texture_alloc_cancel = api_texture_alloc_cancel,
+    .texture_create = api_texture_create,
+    .texture_destroy = api_texture_destroy,
+    .terrain_alloc = api_terrain_alloc,
+    .terrain_alloc_cancel = api_terrain_alloc_cancel,
+    .terrain_create = api_terrain_create,
+    .terrain_destroy = api_terrain_destroy,
+    .mesh_set_textures = api_mesh_set_textures,
+    .terrain_set_textures = api_terrain_set_textures,
+};
+
+const OskGpuApi *osk_gfx_gpu_api(void) { return &k_api; }
+
+void osk_gfx_resource_counts(u32 *meshes, u32 *textures, u32 *pending_frees) {
+    if (meshes) *meshes = s_mesh_h.live;
+    if (textures) *textures = s_tex_h.live;
+    if (pending_frees) *pending_frees = g_gfx.defer.count;
+}
+
+int gfx_resources_init(void) {
+    gfx_handles_init(&s_mesh_h, s_mesh_gen, s_mesh_free, GFX_MAX_MESHES);
+    gfx_handles_init(&s_tex_h, s_tex_gen, s_tex_free, GFX_MAX_TEXTURES);
+    memset(s_pend, 0, sizeof s_pend);
+    s_cpu_arena = (u8 *)malloc(GFX_CPU_ARENA_BYTES);
+    if (!s_cpu_arena) return -1;
+    gfx_range_init(&s_cpu_range, GFX_CPU_ARENA_BYTES, s_cpu_nodes, OSK_ARRAY_COUNT(s_cpu_nodes));
+
+    /* default white texture (8x8 RGBA8) */
+    GfxMem wm;
+    if (gfx_mem_alloc(8 * 8 * 4, 128, GFX_POOL_CDRAM, &wm) < 0) return -1;
+    memset(wm.ptr, 0xFF, 8 * 8 * 4);
+    SceGxmTexture t;
+    sceGxmTextureInitSwizzled(&t, wm.ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 8, 8, 1);
+    tex_sampling(&t, 1);
+    s_default_tex = tex_register(&t, &wm, 8, 8, 1, OSK_TEX_RGBA8);
+    /* default flat tangent-space normal (128,128,255) for materials without a normal map */
+    GfxMem nm;
+    if (gfx_mem_alloc(8 * 8 * 4, 128, GFX_POOL_CDRAM, &nm) < 0) return -1;
+    for (int i = 0; i < 64; i++) ((u32 *)nm.ptr)[i] = 0xFFFF8080u;
+    sceGxmTextureInitSwizzled(&t, nm.ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 8, 8, 1);
+    tex_sampling(&t, 1);
+    s_default_normal = tex_register(&t, &nm, 8, 8, 1, OSK_TEX_RGBA8);
+
+    /* shared 17x17 terrain quadrant topology: 16x16 quads, 512 triangles, CCW seen from +Z */
+    const u32 n = OSK_TERRAIN_QUAD_VERTS, quads = n - 1;
+    s_terrain_ib_count = quads * quads * 6;
+    if (gfx_mem_alloc(s_terrain_ib_count * 2, 16, GFX_POOL_CDRAM, &s_terrain_ib_mem) < 0) return -1;
+    u16 *ib = (u16 *)s_terrain_ib_mem.ptr;
+    for (u32 y = 0; y < quads; y++)
+        for (u32 x = 0; x < quads; x++) {
+            u16 a = (u16)(y * n + x), b = (u16)(a + 1), c = (u16)(a + n), d = (u16)(c + 1);
+            *ib++ = a; *ib++ = b; *ib++ = d;
+            *ib++ = a; *ib++ = d; *ib++ = c;
+        }
+    return s_default_tex ? 0 : -1;
+}
+
+void gfx_resources_shutdown(void) {
+    free(s_cpu_arena);
+    s_cpu_arena = NULL;
+}

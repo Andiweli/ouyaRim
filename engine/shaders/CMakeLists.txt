@@ -1,1 +1,84 @@
-# Offline Cg -> GXP compilation (owner: Agent E). Placeholder until shaders land.
+# Offline Cg -> GXP pipeline (owner: Agent A; Cg sources: Agent E + bringup_*.cg by Agent A).
+#
+# Every engine/shaders/<name>_v.cg is compiled with profile sce_vp_psp2 and every <name>_f.cg with
+# sce_fp_psp2 by Sony's psp2cgc (user-supplied, run under Wine via scripts/psp2cgc.sh). The GXP
+# binaries are embedded into a generated C file, library `osk_shaders`, exposing
+#     const void *osk_shader_blob(const char *name, u32 *size);   // name = file stem, e.g. "bringup_static_v"
+# Other .cg/.h files in this directory (includes, shader_abi.h) are treated as dependencies of every
+# shader. New shaders are picked up automatically (CONFIGURE_DEPENDS glob).
+#
+# Options:
+#   OSK_BUILD_SHADERS  (default ON for Vita, OFF for host)  build osk_shaders
+#   OSK_PSP2CGC_FLAGS  extra psp2cgc flags (default "-O3 -Wperf")
+option(OSK_BUILD_SHADERS "Compile Cg shaders offline with psp2cgc" ${VITA})
+if(NOT OSK_BUILD_SHADERS)
+  return()
+endif()
+
+set(OSK_PSP2CGC_FLAGS "-O3;-Wperf" CACHE STRING "Extra psp2cgc flags (CMake list)")
+set(OSK_PSP2CGC_SCRIPT ${OSK_ROOT}/scripts/psp2cgc.sh)
+
+# ---- fail early and clearly when the Sony compiler / Wine is missing ----------------------------
+set(_cgc_exe "$ENV{PSP2CGC}")
+if(NOT _cgc_exe)
+  set(_cgc_exe "$ENV{HOME}/vita-shader-compiler/psp2cgc.exe")
+endif()
+set(_wine "$ENV{WINE64}")
+if(NOT _wine)
+  set(_wine "$ENV{HOME}/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64")
+endif()
+if(NOT EXISTS "${_cgc_exe}")
+  message(FATAL_ERROR
+    "psp2cgc not found at '${_cgc_exe}'.\n"
+    "The Vita build compiles Cg shaders offline with Sony's psp2cgc.exe (not redistributable).\n"
+    "Set PSP2CGC=/path/to/psp2cgc.exe (and WINE64/WINEPREFIX if needed, see scripts/psp2cgc.sh), "
+    "or configure with -DOSK_BUILD_SHADERS=OFF to build without shaders.")
+endif()
+if(NOT EXISTS "${_wine}")
+  message(FATAL_ERROR "Wine not found at '${_wine}' (needed to run psp2cgc.exe). Set WINE64=/path/to/wine64.")
+endif()
+
+file(GLOB _vs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*_v.cg)
+file(GLOB _fs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*_f.cg)
+file(GLOB _deps CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.h ${CMAKE_CURRENT_SOURCE_DIR}/*.cg)
+set(_gxp_dir ${CMAKE_CURRENT_BINARY_DIR}/gxp)
+file(MAKE_DIRECTORY ${_gxp_dir})
+
+set(_gxps "")
+set(_names "")
+foreach(src ${_vs} ${_fs})
+  get_filename_component(name ${src} NAME_WE)
+  if(name MATCHES "_v$")
+    set(profile sce_vp_psp2)
+  else()
+    set(profile sce_fp_psp2)
+  endif()
+  set(out ${_gxp_dir}/${name}.gxp)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E remove -f ${out}
+    COMMAND sh ${OSK_PSP2CGC_SCRIPT} -profile ${profile} ${OSK_PSP2CGC_FLAGS}
+            -I${CMAKE_CURRENT_SOURCE_DIR} ${src} -o ${out}
+    # psp2cgc under Wine may return 0 on failure: require the output to exist.
+    COMMAND ${CMAKE_COMMAND} -DFILE=${out} -P ${CMAKE_CURRENT_SOURCE_DIR}/embed_check.cmake
+    DEPENDS ${_deps} ${OSK_PSP2CGC_SCRIPT}
+    COMMENT "psp2cgc ${profile} ${name}.cg"
+    VERBATIM)
+  list(APPEND _gxps ${out})
+  list(APPEND _names ${name})
+endforeach()
+
+set(_gen ${CMAKE_CURRENT_BINARY_DIR}/osk_shaders.c)
+string(REPLACE ";" "," _names_csv "${_names}")
+add_custom_command(
+  OUTPUT ${_gen}
+  COMMAND ${CMAKE_COMMAND} -DOUT=${_gen} -DGXP_DIR=${_gxp_dir} -DNAMES=${_names_csv}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/embed_gxp.cmake
+  DEPENDS ${_gxps} ${CMAKE_CURRENT_SOURCE_DIR}/embed_gxp.cmake
+  COMMENT "Embedding GXP programs into osk_shaders.c"
+  VERBATIM)
+
+add_library(osk_shaders STATIC ${_gen})
+target_include_directories(osk_shaders PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${OSK_SHARED_INCLUDE})
+list(LENGTH _names _n)
+message(STATUS "osk_shaders: ${_n} Cg programs (${_names})")

@@ -1,0 +1,23 @@
+/* bringup_terrain_v.cg: OSK_VF_TERRAIN (s16 pos, s8 normal, u8 colour), base layer only.
+ * uv is generated from the quantised position: uv = aPos.xy * uUVXform.xy + uUVXform.zw. */
+void main(
+    float3 aPos,
+    float3 aNormal,
+    float4 aColor,
+    uniform float4x4 uMVP,
+    uniform float4 uUVXform,
+    uniform float4 uSunDirObj,
+    uniform float4 uSunColor,
+    uniform float4 uAmbient,
+    uniform float4 uFogParams,
+    out float4 vPosition : POSITION,
+    out float3 vUV       : TEXCOORD0,   /* xy = uv, z = fog */
+    out half4  vColor    : COLOR0)
+{
+    float4 p = mul(uMVP, float4(aPos, 1.0));
+    float ndl = max(dot(aNormal, uSunDirObj.xyz), 0.0);
+    vPosition = p;
+    vUV.xy = aPos.xy * uUVXform.xy + uUVXform.zw;
+    vColor = half4((uAmbient.rgb + uSunColor.rgb * ndl) * aColor.rgb, 1.0);
+    vUV.z = saturate(p.w * uFogParams.x + uFogParams.y);
+}
