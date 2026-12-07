@@ -10,7 +10,9 @@ over GXM (and Metal on the host). Paths are relative to that tree. It is the onl
   (`VITA_MEMORY_BUDGET.md` §1, `VITA_BENCHMARKS.md` §3).
 - 83,774 recompiled functions, 7 instructions falling back (`docs/independent-audit/EXECUTIVE_SUMMARY.md`).
 
-A third of the memory budget goes to code before any game data is loaded.
+About 40 MiB goes to code and static data before any game data is loaded. The build requested the
+extended budget (`ATTRIBUTE2=12`, `CMakeLists.txt:105-106`), so the memory figures below are for that
+mode, not the 256 MiB default.
 
 ## Real-hardware measurements
 

@@ -24,7 +24,7 @@ is the **plan** in `ARCHITECTURE.md`; nothing in it is measured yet.
 
 | # | Recommendation | Evidence | Module |
 |---|---|---|---|
-| 1 | **Budget from hardware numbers, not Vita3K.** Plan for about 300 MiB of free user memory after init in the default mode with extras; measure on device before relying on more. Vita3K lets the app hold far more MAIN than a real unit. | BACKPORT (305 MiB; 293 vs 332 MiB arena); `HARDWARE_CONSTRAINTS.md` pool table | `core`, `platform` |
+| 1 | **Budget from hardware numbers, not Vita3K.** Default mode is 256 MiB MAIN, about 110 MiB CDRAM and 24 MiB PHYCONT, all inclusive. The ~300 MiB free seen by the backport needed `ATTRIBUTE2=12`. Vita3K lets an app hold far more MAIN than a real unit. | `HARDWARE_CONSTRAINTS.md` memory table (107 MiB real vs 239 MiB emulator in the same probe) | `core`, `platform` |
 | 2 | **The render thread never reads files, decodes or swizzles.** Every asset kind, including actors, doors and interiors, goes through the streaming queue; there is no synchronous fallback and no flush in gameplay. Budget main-thread finishing per item, not per batch. | OPENSKY §6 | `asset`, `gfx` |
 | 3 | **Lay out paks for large contiguous reads.** One file, entries ordered by cell neighbourhood, payloads GPU-ready. Aim for reads of hundreds of KiB; plan streaming around 5 MiB/s until measured. | BACKPORT storage table; D-050; OpenSKY archive rationale | `tools/oskc`, `asset` |
 | 4 | **State-sorted submission with immutable material records.** No per-draw patching, index scanning, uniform block copies or sampler rebuilding; all programs created at load. | VITAGL per-draw list; BACKPORT 79.5% bookkeeping | `gfx` |

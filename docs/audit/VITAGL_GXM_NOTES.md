@@ -26,8 +26,8 @@ flag), UBC1-5, SBC4/5, 8- to 64-bit integer and F16 formats, SE5M9M9M9, F11F11F1
 - Comment at `mem_utils.c:442`: uncached memory has a smaller address mapping on Vita; vitaGL caps
   the uncached main pool at 200 MiB (`0xC800000`).
 - Preference order for GPU data: CDRAM → main → PHYCONT → CDLG. For CPU-written data: main → PHYCONT
-  → CDLG → CDRAM (`gpu_utils.c`, `gpu_alloc_mapped_aligned_for_{cpu,gpu}_inner`). CDRAM comes last
-  for CPU writes because CPU access to it is slow.
+  → CDLG → CDRAM (`gpu_utils.c`, `gpu_alloc_mapped_aligned_for_{cpu,gpu}_inner`). Our inference:
+  CDRAM comes last for CPU-written data because CPU access to it is slow.
 - Pool block headers live in ordinary cached heap memory because the pools are uncached.
 - USSE code memory is mapped separately (`sceGxmMap{Vertex,Fragment}UsseMemory`).
 - **Deferred free:** GPU-referenced memory is released only after enough frames have passed

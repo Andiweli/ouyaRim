@@ -31,23 +31,25 @@ reporting firmware 3.65/3.73), `SV:` = `~/Skyrim-Vita`, `gxm.h` etc. =
 | Physical | 512 MiB MAIN + 128 MiB CDRAM | documented | `MM:evidence/retail-3.65-memory-budget.md` |
 | Game MAIN, default mode | 256 MiB | documented; layout seen on hardware | same file (partition table); https://vita-rust.github.io/book/dev/mem.html |
 | Game CDRAM / PHYCONT / CDLG | 112 / 26 / ~8-9 MiB | documented; PHYCONT 26 MiB seen free on hardware | same two sources |
-| Free pools at app start (minimal app, 128 MiB newlib heap) | MAIN 120 MiB, PHYCONT 26 MiB, CDRAM 92 MiB | real | `MM:evidence/vita-default-fd2040eeae75-9f946940.log:6` (bytes 125829120 / 27262976 / 96468992) |
+| Free pools after init (probe app: 128 MiB newlib block, GXM with 16 MiB parameter buffer, 4 MiB display, audio) | MAIN 120 MiB, PHYCONT 26 MiB, CDRAM 92 MiB | real | `MM:evidence/vita-default-fd2040eeae75-9f946940.log:6` (bytes 125829120 / 27262976 / 96468992) |
 | Simultaneously allocated and verified (default mode, GXM initialised with 16 MiB parameter buffer) | MAIN 107 MiB (+128 MiB heap block), PHYCONT 24, CDLG 1 sample, CDRAM 80 MiB | real | `MM:evidence/README.md` "retained" run; same log |
 | Largest single block, same run | MAIN 107 MiB | real | `MM:evidence/README.md` |
 | newlib heap | reserved as one MAIN block at startup (VitaSDK default 128 MiB); size it with `_newlib_heap_size_user` | real | `MM:PROGRESS.md:37` |
 | Extended mode `ATTRIBUTE2=12` | MAIN budget 365 MiB (+109) | documented | https://vita-rust.github.io/book/dev/mem.html |
 | Other extended steps | +29 / +77 MiB; larger modes stop other apps and the browser overlay | documented | https://docs.unity3d.com/550/Documentation/ScriptReference/PlayerSettings.PSVita-memoryExpansionMode.html (retail SDK wording) |
-| Extended modes on a physical unit for this project | **not measured** | — | probe task T-C2 |
+| `ATTRIBUTE2=12` on a physical unit | free user 304 MiB at startup, with a ~40 MiB program already loaded | real | `SV:CMakeLists.txt:105-106`, `SV:local/realvita_err_1.txt:8` (value before the DMR step) |
+| Extended modes measured with this engine | **not yet** | — | probe task T-C2 |
 | DMR kernel plugin | budget up to 381 MiB | real (SV), plugin required, do not depend on it | `SV:DECISIONS.md` D-028, D-052 |
-| Large app after init (code + pools) | free user 305 MiB, CDRAM 1 MiB, PHYCONT 14 MiB after reserving | real | `SV:local/realvita_err_1.txt:8-11` |
+| Same app after its GPU pools (`ATTRIBUTE2=12` + 16 MiB DMR) | free user 305 MiB, CDRAM 1 MiB, PHYCONT 14 MiB | real | `SV:local/realvita_err_1.txt:8-11` |
 | Vita3K memory | overstates capacity: default build held 239 MiB MAIN (real: 107); arena 332 vs 293 MiB | emulator vs real | `MM:evidence/README.md`; `SV:PROGRESS.md` |
 | Allocation granularity | CDRAM 256 KiB, PHYCONT 1 MiB, main 4 KiB | documented | vitaGL `utils/mem_utils.c:423-517` |
 | Uncached main mapping | limited; vitaGL caps its uncached pool at 200 MiB | documented | vitaGL `utils/mem_utils.c:441-443` |
 | Per-budget total/free queries | fail `0x80020012` (development mode only) on retail; use free-size queries | real | `MM:evidence/vita-default-fd2040eeae75-9f946940.log:7-8` |
 
 **Planning figure:** keep the default mode within 256 MiB MAIN (code, heap and all pools allocated
-from it), about 110 MiB of CDRAM and 24 MiB of PHYCONT. Treat `ATTRIBUTE2=12` as headroom to verify
-on hardware, not as budget.
+from it), about 110 MiB of CDRAM and 24 MiB of PHYCONT. `ATTRIBUTE2=12` has been seen working on
+hardware (above) and adds about 109 MiB of MAIN at the cost of closing other apps; verify it with our
+own probe before depending on it.
 
 ## GXM limits
 
