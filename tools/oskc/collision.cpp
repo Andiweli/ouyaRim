@@ -1,0 +1,945 @@
+#include "collision.h"
+
+#include "util.h"
+
+#include "../../docs/collision/collision_format.h"
+
+extern "C" {
+#include "game/collision.h"
+}
+
+#include <osk/hash.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+
+// The OSKH payload embeds engine/game's OskColShape verbatim: make sure its layout has no pointer- or
+// ABI-dependent parts (it must be identical on the 64-bit host and the 32-bit ARM Vita).
+static_assert(sizeof(OskColShape) == 56, "OskColShape layout changed");
+static_assert(offsetof(OskColShape, node_offset) == 40 && offsetof(OskColShape, reserved) == 52, "OskColShape layout");
+static_assert(sizeof(OskColNode) == 32, "OskColNode layout changed");
+static_assert(alignof(OskColShape) == 4 && alignof(OskColNode) == 4, "OskColShape alignment");
+
+namespace oska {
+
+const char *skyrim_layer_name(u32 l) {
+    static const char *n[] = {"UNIDENTIFIED", "STATIC", "ANIMSTATIC", "TRANSPARENT", "CLUTTER", "WEAPON",
+                              "PROJECTILE", "SPELL", "BIPED", "TREES", "PROPS", "WATER", "TRIGGER", "TERRAIN",
+                              "TRAP", "NONCOLLIDABLE", "CLOUD_TRAP", "GROUND", "PORTAL", "DEBRIS_SMALL",
+                              "DEBRIS_LARGE", "ACOUSTIC_SPACE", "ACTORZONE", "PROJECTILEZONE", "GASTRAP",
+                              "SHELLCASING", "TRANSPARENT_SMALL", "INVISIBLE_WALL", "TRANSPARENT_SMALL_ANIM",
+                              "WARD", "CHARCONTROLLER", "STAIRHELPER", "DEADBIP", "BIPED_NO_CC", "AVOIDBOX",
+                              "COLLISIONBOX", "CAMERASPHERE", "DOORDETECTION", "CONEPROJECTILE", "CAMERAPICK",
+                              "ITEMPICK", "LINEOFSIGHT", "PATHPICK", "CUSTOMPICK1", "CUSTOMPICK2",
+                              "SPELLEXPLOSION", "DROPPINGPICK"};
+    return l < SKL_COUNT ? n[l] : "?";
+}
+
+u64 default_solid_layers() {
+    const u32 l[] = {SKL_UNIDENTIFIED, SKL_CLUTTER, SKL_STATIC, SKL_ANIMSTATIC, SKL_TRANSPARENT, SKL_TREES, SKL_PROPS, SKL_TERRAIN, SKL_TRAP,
+                     SKL_GROUND, SKL_DEBRIS_LARGE, SKL_INVISIBLE_WALL, SKL_STAIRHELPER};
+    u64 m = 0;
+    for (u32 v : l) m |= 1ull << v;
+    return m;
+}
+
+u64 collision_key(u64 mesh_key) { return osk_collision_key(mesh_key); }
+
+namespace {
+
+// Row-major 3x4, column vectors.
+struct M34 {
+    f32 m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    static M34 mul(const M34 &a, const M34 &b) {
+        M34 r;
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++)
+                r.m[i * 4 + j] = a.m[i * 4] * b.m[j] + a.m[i * 4 + 1] * b.m[4 + j] + a.m[i * 4 + 2] * b.m[8 + j];
+            r.m[i * 4 + 3] = a.m[i * 4] * b.m[3] + a.m[i * 4 + 1] * b.m[7] + a.m[i * 4 + 2] * b.m[11] + a.m[i * 4 + 3];
+        }
+        return r;
+    }
+    static M34 scale(f32 s) {
+        M34 r;
+        r.m[0] = r.m[5] = r.m[10] = s;
+        return r;
+    }
+    static M34 quat_trans(const f32 q[4], const f32 t[3]) {  // q = x y z w
+        f32 x = q[0], y = q[1], z = q[2], w = q[3];
+        f32 n = std::sqrt(x * x + y * y + z * z + w * w);
+        if (n < 1e-12f) { x = y = z = 0; w = 1; } else { x /= n; y /= n; z /= n; w /= n; }
+        M34 r;
+        r.m[0] = 1 - 2 * (y * y + z * z); r.m[1] = 2 * (x * y - z * w);     r.m[2] = 2 * (x * z + y * w);
+        r.m[4] = 2 * (x * y + z * w);     r.m[5] = 1 - 2 * (x * x + z * z); r.m[6] = 2 * (y * z - x * w);
+        r.m[8] = 2 * (x * z - y * w);     r.m[9] = 2 * (y * z + x * w);     r.m[10] = 1 - 2 * (x * x + y * y);
+        r.m[3] = t[0]; r.m[7] = t[1]; r.m[11] = t[2];
+        return r;
+    }
+    void point(const f32 *p, f32 *o) const {
+        f32 x = p[0], y = p[1], z = p[2];
+        for (int i = 0; i < 3; i++) o[i] = m[i * 4] * x + m[i * 4 + 1] * y + m[i * 4 + 2] * z + m[i * 4 + 3];
+    }
+};
+
+struct Vec3 {
+    f32 x, y, z;
+};
+static Vec3 v3(f32 x, f32 y, f32 z) { return {x, y, z}; }
+static Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+static Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+static Vec3 mulv(Vec3 a, f32 s) { return {a.x * s, a.y * s, a.z * s}; }
+static Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+static f32 dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static f32 len(Vec3 a) { return std::sqrt(dot(a, a)); }
+static Vec3 norm(Vec3 a) {
+    f32 l = len(a);
+    return l > 1e-20f ? mulv(a, 1.f / l) : a;
+}
+
+class Extractor {
+public:
+    Extractor(const NifFile &nif, const u8 *d, size_t n, const ColOptions &o, ColSoup &out, ColStats &st)
+        : nif_(nif), bt_(nif.blocks), d_(d), opt_(o), out_(out), st_(st) { (void)n; }
+
+    void run() {
+        for (const NifCollisionRef &c : nif_.collisions) {
+            if (c.hidden) st_.hidden_objects++;
+            if (c.hidden && !opt_.include_hidden) continue;
+            M34 owner;
+            std::memcpy(owner.m, c.world, sizeof owner.m);
+            size_t t0 = out_.material.size(), s0 = st_.src_tris;
+            desc_.clear();
+            object(c.block, owner);
+            f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+            for (size_t i = t0 * 9; i < out_.verts.size(); i += 3)
+                for (int k = 0; k < 3; k++) {
+                    mn[k] = std::min(mn[k], out_.verts[i + k]);
+                    mx[k] = std::max(mx[k], out_.verts[i + k]);
+                }
+            st_.object_desc.push_back(fmt("owner '%s'%s %s: src %zu kept %zu min [%.0f %.0f %.0f] max [%.0f %.0f %.0f]",
+                                          c.owner_name.c_str(), c.hidden ? " (hidden)" : "", desc_.c_str(),
+                                          (size_t)(st_.src_tris - s0), out_.material.size() - t0, mn[0], mn[1], mn[2],
+                                          mx[0], mx[1], mx[2]));
+        }
+    }
+
+private:
+    const NifFile &nif_;
+    const NifBlockTable &bt_;
+    const u8 *d_;
+    const ColOptions &opt_;
+    ColSoup &out_;
+    ColStats &st_;
+    std::string desc_;
+    u8 motion_ = 0;
+    u8 layer_ = 0;  // layer of the body being emitted (overridden per sub-part for CMS/packed data)
+
+    Reader block(s32 b) const { return Reader(d_ + bt_.offs[(size_t)b], bt_.sizes[(size_t)b]); }
+    const std::string &type(s32 b) const { return bt_.type(b); }
+    bool valid(s32 b) const { return bt_.valid(b); }
+    void unsupported(const std::string &t) { st_.unsupported[t]++; }
+    void check_consumed(const Reader &r, s32 b) {
+        if (r.pos() != r.size()) {
+            st_.size_mismatch++;
+            if (st_.size_mismatch_types.size() < 16)
+                st_.size_mismatch_types.push_back(type(b) + fmt("(%zu/%zu)", r.pos(), r.size()));
+        }
+    }
+
+    void object(s32 b, const M34 &owner) {
+        if (!valid(b)) return;
+        const std::string &t = type(b);
+        st_.objects++;
+        if (t != "bhkCollisionObject" && t != "bhkBlendCollisionObject") {
+            unsupported(t);  // bhkSPCollisionObject / bhkPCollisionObject: phantoms (triggers), never solid
+            if (t == "bhkSPCollisionObject" || t == "bhkPCollisionObject") st_.phantoms++;
+            return;
+        }
+        if (t == "bhkBlendCollisionObject") st_.blend_objects++;
+        Reader r = block(b);
+        r.s32_();  // target
+        r.u16_();  // flags
+        s32 body = r.s32_();
+        if (t == "bhkBlendCollisionObject") { r.f32_(); r.f32_(); }  // heir gain, vel gain
+        check_consumed(r, b);
+        if (!valid(body)) return;
+        const std::string &bty = type(body);
+        if (bty != "bhkRigidBody" && bty != "bhkRigidBodyT") {
+            unsupported(bty);
+            if (bty.find("Phantom") != std::string::npos) st_.phantoms++;
+            return;
+        }
+        st_.bodies++;
+        Reader br = block(body);
+        s32 shape = br.s32_();
+        u8 layer = br.u8_();
+        // bhkRigidBodyCInfo2010 (bsver 83): translation Vec4 @52, rotation quat xyzw @68, motion type @224
+        M34 body_xf;
+        if (br.size() >= 232) {
+            br.seek(52);
+            f32 tr[4], q[4];
+            for (f32 &v : tr) v = br.f32_();
+            for (f32 &v : q) v = br.f32_();
+            br.seek(224);
+            motion_ = br.u8_();
+            st_.motion_types[motion_]++;
+            if (bty == "bhkRigidBodyT") body_xf = M34::quat_trans(q, tr);
+        } else {
+            st_.warnings.push_back(fmt("%s block %d too small (%zu)", bty.c_str(), body, br.size()));
+        }
+        layer_ = layer;
+        desc_ += fmt("%s layer %u(%s)", bty.c_str(), layer, skyrim_layer_name(layer));
+        // object space = owner * havok_scale * body (* shape-local transforms)
+        M34 m = M34::mul(owner, M34::mul(M34::scale(kHavokScale), body_xf));
+        shape_(shape, m, 0);
+    }
+
+    void emit(const Vec3 &a, const Vec3 &b, const Vec3 &c, const M34 &m, u32 mat, u8 layer) {
+        st_.src_tris++;
+        st_.layer_motion_tris[(u32)layer << 8 | motion_]++;
+        bool dynamic = motion_ != 0 && motion_ != kMotionKeyframed && motion_ != kMotionFixed;
+        if (layer >= 64 || !(opt_.solid_layers & (1ull << layer)) || (dynamic && !opt_.keep_dynamic)) {
+            st_.layer_tris_dropped[layer]++;
+            return;
+        }
+        st_.layer_tris_kept[layer]++;
+        f32 p[3][3] = {{a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}};
+        for (auto &v : p) {
+            f32 o[3];
+            m.point(v, o);
+            out_.verts.insert(out_.verts.end(), {o[0], o[1], o[2]});
+        }
+        out_.material.push_back(mat);
+        out_.layer.push_back(layer);
+    }
+
+    void box(const Vec3 &h, const M34 &m, u32 mat) {
+        Vec3 c[8];
+        for (int i = 0; i < 8; i++) c[i] = v3(i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z);
+        // faces CCW seen from outside
+        static const int f[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+        for (auto &q : f) {
+            emit(c[q[0]], c[q[1]], c[q[2]], m, mat, layer_);
+            emit(c[q[0]], c[q[2]], c[q[3]], m, mat, layer_);
+        }
+    }
+
+    // Capsule (r > 0) between p0 and p1 (sphere when p0 == p1): latitude/longitude tessellation.
+    void capsule(Vec3 p0, Vec3 p1, f32 r, const M34 &m, u32 mat) {
+        int seg = std::max(4, opt_.round_segments);
+        int rings = std::max(2, seg / 4);  // per hemisphere
+        Vec3 axis = sub(p1, p0);
+        f32 L = len(axis);
+        Vec3 a = L > 1e-6f ? mulv(axis, 1.f / L) : v3(0, 0, 1);
+        Vec3 u = norm(cross(a, std::fabs(a.z) < 0.9f ? v3(0, 0, 1) : v3(1, 0, 0)));
+        Vec3 v = cross(a, u);
+        // rows from the p0 pole (-a) to the p1 pole (+a)
+        std::vector<std::vector<Vec3>> rowsv;
+        auto ring = [&](Vec3 c, f32 rr, f32 h) {
+            std::vector<Vec3> rw;
+            for (int i = 0; i < seg; i++) {
+                f32 t = 6.2831853f * i / seg;
+                rw.push_back(add(add(c, mulv(a, h)), add(mulv(u, rr * std::cos(t)), mulv(v, rr * std::sin(t)))));
+            }
+            rowsv.push_back(rw);
+        };
+        for (int k = 1; k <= rings; k++) {  // lower hemisphere (around p0)
+            f32 phi = 1.5707963f * (1.f - (f32)k / rings);
+            ring(p0, r * std::cos(phi), -r * std::sin(phi));
+        }
+        for (int k = 0; k < rings; k++) {  // upper hemisphere (around p1)
+            f32 phi = 1.5707963f * ((f32)k / rings);
+            if (k == 0 && L <= 1e-6f) continue;  // sphere: equator already emitted
+            ring(p1, r * std::cos(phi), r * std::sin(phi));
+        }
+        Vec3 bot = sub(p0, mulv(a, r)), top = add(p1, mulv(a, r));
+        auto &first = rowsv.front();
+        for (int i = 0; i < seg; i++) emit(bot, first[(i + 1) % seg], first[i], m, mat, layer_);
+        for (size_t k = 0; k + 1 < rowsv.size(); k++) {
+            auto &r0 = rowsv[k], &r1 = rowsv[k + 1];
+            for (int i = 0; i < seg; i++) {
+                int j = (i + 1) % seg;
+                emit(r0[i], r0[j], r1[j], m, mat, layer_);
+                emit(r0[i], r1[j], r1[i], m, mat, layer_);
+            }
+        }
+        auto &last = rowsv.back();
+        for (int i = 0; i < seg; i++) emit(top, last[i], last[(i + 1) % seg], m, mat, layer_);
+    }
+
+    // Convex hull from vertices + face planes (n.x + w = 0, n outward): per plane, take the vertices on
+    // the plane (furthest along n), order them around their centroid and fan.
+    void convex(const std::vector<Vec3> &vs, const std::vector<std::array<f32, 4>> &planes, const M34 &m, u32 mat) {
+        if (vs.size() < 4) return;
+        f32 ext = 0;
+        for (auto &p : vs) ext = std::max({ext, std::fabs(p.x), std::fabs(p.y), std::fabs(p.z)});
+        f32 eps = 1e-3f * std::max(1.f, ext);
+        for (auto &pl : planes) {
+            Vec3 n = v3(pl[0], pl[1], pl[2]);
+            if (len(n) < 1e-6f) continue;
+            n = norm(n);
+            f32 mx = -1e30f;
+            for (auto &p : vs) mx = std::max(mx, dot(p, n));
+            std::vector<Vec3> on;
+            for (auto &p : vs)
+                if (dot(p, n) > mx - eps) on.push_back(p);
+            if (on.size() < 3) continue;
+            Vec3 c = v3(0, 0, 0);
+            for (auto &p : on) c = add(c, p);
+            c = mulv(c, 1.f / on.size());
+            Vec3 u = v3(0, 0, 0);
+            for (auto &p : on)
+                if (len(sub(p, c)) > len(u)) u = sub(p, c);
+            if (len(u) < 1e-9f) continue;
+            u = norm(u);
+            Vec3 w = cross(n, u);
+            std::sort(on.begin(), on.end(), [&](const Vec3 &A, const Vec3 &B) {
+                return std::atan2(dot(sub(A, c), w), dot(sub(A, c), u)) < std::atan2(dot(sub(B, c), w), dot(sub(B, c), u));
+            });
+            for (size_t i = 1; i + 1 < on.size(); i++) emit(on[0], on[i], on[i + 1], m, mat, layer_);
+        }
+    }
+
+    static Vec3 rv3(Reader &r) {
+        f32 x = r.f32_(), y = r.f32_(), z = r.f32_();
+        return v3(x, y, z);
+    }
+    static Vec3 rv4(Reader &r) {
+        Vec3 v = rv3(r);
+        r.f32_();
+        return v;
+    }
+
+    void shape_(s32 b, const M34 &m, int depth) {
+        if (!valid(b) || depth > 16) return;
+        const std::string &t = type(b);
+        st_.shapes[t]++;
+        desc_ += " " + t;
+        Reader r = block(b);
+        if (t == "bhkMoppBvTreeShape") {
+            s32 child = r.s32_();
+            shape_(child, m, depth + 1);
+        } else if (t == "bhkListShape") {
+            u32 n = r.u32_();
+            if (n > 100000) throw ParseError("bad list shape count");
+            std::vector<s32> ch(n);
+            for (auto &c : ch) c = r.s32_();
+            for (s32 c : ch) shape_(c, m, depth + 1);
+        } else if (t == "bhkConvexListShape") {
+            u32 n = r.u32_();
+            if (n > 100000) throw ParseError("bad convex list count");
+            std::vector<s32> ch(n);
+            for (auto &c : ch) c = r.s32_();
+            for (s32 c : ch) shape_(c, m, depth + 1);
+        } else if (t == "bhkConvexTransformShape" || t == "bhkTransformShape") {
+            s32 child = r.s32_();
+            r.u32_();  // material
+            r.f32_();  // radius
+            r.skip(8);
+            f32 f[16];
+            for (f32 &v : f) v = r.f32_();
+            check_consumed(r, b);
+            M34 x;  // hkTransform stored column-major (4 columns: 3 rotation axes + translation)
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) x.m[i * 4 + j] = f[j * 4 + i];
+                x.m[i * 4 + 3] = f[12 + i];
+            }
+            shape_(child, M34::mul(m, x), depth + 1);
+        } else if (t == "bhkBoxShape") {
+            u32 mat = r.u32_();
+            r.f32_();
+            r.skip(8);
+            Vec3 h = rv3(r);
+            r.f32_();
+            check_consumed(r, b);
+            box(h, m, mat);
+        } else if (t == "bhkSphereShape") {
+            u32 mat = r.u32_();
+            f32 rad = r.f32_();
+            check_consumed(r, b);
+            capsule(v3(0, 0, 0), v3(0, 0, 0), rad, m, mat);
+        } else if (t == "bhkCapsuleShape") {
+            u32 mat = r.u32_();
+            f32 rad = r.f32_();
+            r.skip(8);
+            Vec3 p0 = rv3(r);
+            r.f32_();
+            Vec3 p1 = rv3(r);
+            r.f32_();
+            check_consumed(r, b);
+            capsule(p0, p1, rad, m, mat);
+        } else if (t == "bhkMultiSphereShape") {
+            u32 mat = r.u32_();
+            r.f32_();
+            r.skip(8);
+            u32 n = r.u32_();
+            if (n > 10000) throw ParseError("bad multisphere count");
+            for (u32 i = 0; i < n; i++) {
+                Vec3 c = rv3(r);
+                f32 rad = r.f32_();
+                capsule(c, c, rad, m, mat);
+            }
+            check_consumed(r, b);
+        } else if (t == "bhkConvexVerticesShape") {
+            u32 mat = r.u32_();
+            r.f32_();
+            r.skip(24);
+            u32 nv = r.u32_();
+            if (nv > 100000) throw ParseError("bad convex vertex count");
+            std::vector<Vec3> vs(nv);
+            for (auto &v : vs) v = rv4(r);
+            u32 np = r.u32_();
+            if (np > 100000) throw ParseError("bad convex plane count");
+            std::vector<std::array<f32, 4>> pl(np);
+            for (auto &p : pl)
+                for (f32 &v : p) v = r.f32_();
+            check_consumed(r, b);
+            convex(vs, pl, m, mat);
+        } else if (t == "bhkPackedNiTriStripsShape") {
+            r.u32_();  // user data
+            r.u32_();  // unused
+            r.f32_();  // radius
+            r.u32_();  // unused
+            Vec3 sc = rv4(r);
+            r.f32_();
+            rv4(r);
+            s32 data = r.s32_();
+            check_consumed(r, b);
+            M34 ms = m;
+            if (std::fabs(sc.x - 1) > 1e-6f || std::fabs(sc.y - 1) > 1e-6f || std::fabs(sc.z - 1) > 1e-6f) {
+                M34 s;
+                s.m[0] = sc.x; s.m[5] = sc.y; s.m[10] = sc.z;
+                if (sc.x != 0 && sc.y != 0 && sc.z != 0) ms = M34::mul(m, s);
+            }
+            if (valid(data) && type(data) == "hkPackedNiTriStripsData") packed_data(data, ms);
+            else unsupported("bhkPackedNiTriStripsShape(no data)");
+        } else if (t == "bhkNiTriStripsShape") {
+            u32 mat = r.u32_();
+            r.f32_();     // radius
+            r.skip(20);   // unused
+            r.u32_();     // grow by
+            Vec3 sc = rv4(r);
+            u32 n = r.u32_();
+            if (n > 10000) throw ParseError("bad strips data count");
+            std::vector<s32> data(n);
+            for (auto &d : data) d = r.s32_();
+            u32 nf = r.u32_();
+            if (nf > 10000) throw ParseError("bad strips filter count");
+            std::vector<u8> layers(nf);
+            for (auto &l : layers) { l = r.u8_(); r.u8_(); r.u16_(); }
+            check_consumed(r, b);
+            // The vertices of the (legacy, Oblivion-era) NiTriStripsData are in game units, not Havok units
+            // (the only vanilla instance in the converted set lines up with its render mesh this way).
+            M34 ms = M34::mul(m, M34::scale(1.f / kHavokScale));
+            if (sc.x != 0 && sc.y != 0 && sc.z != 0) {
+                M34 s;
+                s.m[0] = sc.x; s.m[5] = sc.y; s.m[10] = sc.z;
+                ms = M34::mul(ms, s);
+            }
+            for (u32 i = 0; i < n; i++) {
+                if (!valid(data[i]) || type(data[i]) != "NiTriStripsData") { unsupported("bhkNiTriStripsShape(data)"); continue; }
+                u8 l = (i < layers.size() && layers[i]) ? layers[i] : layer_;
+                tri_strips_data(data[i], ms, mat, l);
+            }
+        } else if (t == "bhkCompressedMeshShape") {
+            r.s32_();  // target
+            r.u32_();  // user data
+            r.f32_();  // radius
+            r.f32_();
+            rv4(r);    // scale
+            r.f32_();
+            rv4(r);
+            s32 data = r.s32_();
+            check_consumed(r, b);
+            if (valid(data) && type(data) == "bhkCompressedMeshShapeData") cms_data(data, m);
+            else unsupported("bhkCompressedMeshShape(no data)");
+        } else {
+            unsupported(t);
+        }
+    }
+
+    // NiTriStripsData (20.2.0.7, bsver 83) used by bhkNiTriStripsShape: vertices in Havok units.
+    void tri_strips_data(s32 b, const M34 &m, u32 mat, u8 layer) {
+        st_.shapes["NiTriStripsData(havok)"]++;
+        Reader r = block(b);
+        r.s32_();
+        u32 nv = r.u16_();
+        r.u8_(); r.u8_();
+        std::vector<Vec3> vs;
+        if (r.u8_()) {
+            vs.resize(nv);
+            for (auto &v : vs) v = rv3(r);
+        }
+        u16 vflags = r.u16_();
+        r.u32_();  // material CRC
+        if (r.u8_()) {
+            r.skip((size_t)nv * 12);
+            if (vflags & 0x1000) r.skip((size_t)nv * 24);
+        }
+        r.skip(16);
+        if (r.u8_()) r.skip((size_t)nv * 16);
+        r.skip((size_t)(vflags & 1) * nv * 8);
+        r.u16_();
+        r.s32_();
+        r.u16_();  // num triangles
+        u32 ns = r.u16_();
+        std::vector<u16> lens(ns);
+        for (auto &l : lens) l = r.u16_();
+        if (r.u8_()) {
+            for (u32 s = 0; s < ns; s++) {
+                std::vector<u16> st(lens[s]);
+                for (auto &v : st) {
+                    v = r.u16_();
+                    if (v >= vs.size()) throw ParseError("havok strip index out of range");
+                }
+                for (size_t i = 2; i < st.size(); i++) {
+                    u16 a = st[i - 2], bb = st[i - 1], c = st[i];
+                    if (i & 1) std::swap(bb, c);
+                    if (a == bb || bb == c || a == c) continue;
+                    emit(vs[a], vs[bb], vs[c], m, mat, layer);
+                }
+            }
+        }
+        check_consumed(r, b);
+    }
+
+    void packed_data(s32 b, const M34 &m) {
+        st_.shapes["hkPackedNiTriStripsData"]++;
+        Reader r = block(b);
+        u32 nt = r.u32_();
+        if (nt > 10000000) throw ParseError("bad packed tri count");
+        std::vector<std::array<u16, 3>> tris(nt);
+        for (auto &t : tris) {
+            t[0] = r.u16_(); t[1] = r.u16_(); t[2] = r.u16_();
+            r.u16_();  // welding info
+        }
+        u32 nv = r.u32_();
+        if (nv > 10000000) throw ParseError("bad packed vertex count");
+        bool compressed = r.u8_() != 0;
+        std::vector<Vec3> vs(nv);
+        for (auto &v : vs) {
+            if (compressed) {
+                f32 x = f16_to_f32(r.u16_()), y = f16_to_f32(r.u16_()), z = f16_to_f32(r.u16_());
+                v = v3(x, y, z);
+            } else {
+                v = rv3(r);
+            }
+        }
+        u32 nsub = r.u16_();
+        struct Sub { u8 layer; u32 nverts, mat; };
+        std::vector<Sub> subs(nsub);
+        for (auto &s : subs) {
+            s.layer = r.u8_();
+            r.u8_();
+            r.u16_();
+            s.nverts = r.u32_();
+            s.mat = r.u32_();
+        }
+        check_consumed(r, b);
+        // subshape i owns vertices [sum(n<i), sum(n<=i))
+        std::vector<u32> start;
+        u32 acc = 0;
+        for (auto &s : subs) { start.push_back(acc); acc += s.nverts; }
+        for (auto &t : tris) {
+            if (t[0] >= nv || t[1] >= nv || t[2] >= nv) throw ParseError("packed tri index out of range");
+            u32 si = 0;
+            while (si + 1 < subs.size() && t[0] >= start[si + 1]) si++;
+            u32 mat = subs.empty() ? 0 : subs[si].mat;
+            u8 layer = layer_;
+            if (!subs.empty() && subs[si].layer) layer = subs[si].layer;
+            emit(vs[t[0]], vs[t[1]], vs[t[2]], m, mat, layer);
+        }
+    }
+
+    void cms_data(s32 b, const M34 &m) {
+        st_.shapes["bhkCompressedMeshShapeData"]++;
+        Reader r = block(b);
+        r.u32_(); r.u32_(); r.u32_(); r.u32_();  // bits per index / windex, masks
+        f32 error = r.f32_();
+        rv4(r); rv4(r);  // bounds
+        r.u8_(); r.u8_();  // welding type, material type
+        for (int k = 0; k < 3; k++) {  // 32/16/8-bit material tables (unused in Skyrim)
+            u32 n = r.u32_();
+            if (n > 1000000) throw ParseError("bad cms material table");
+            r.skip((size_t)n * 4);
+        }
+        u32 ncm = r.u32_();
+        if (ncm > 1000000) throw ParseError("bad cms chunk material count");
+        struct CMat { u32 mat; u8 layer; };
+        std::vector<CMat> cmats(ncm);
+        for (auto &c : cmats) {
+            c.mat = r.u32_();
+            c.layer = r.u8_();
+            r.u8_();
+            r.u16_();
+        }
+        r.u32_();  // named materials
+        u32 nxf = r.u32_();
+        if (nxf > 1000000) throw ParseError("bad cms transform count");
+        std::vector<M34> xfs(nxf);
+        for (auto &x : xfs) {
+            f32 t[4], q[4];
+            for (f32 &v : t) v = r.f32_();
+            for (f32 &v : q) v = r.f32_();
+            x = M34::quat_trans(q, t);
+        }
+        u32 nbv = r.u32_();
+        if (nbv > 10000000) throw ParseError("bad cms big vertex count");
+        std::vector<Vec3> bv(nbv);
+        for (auto &v : bv) v = rv4(r);
+        u32 nbt = r.u32_();
+        if (nbt > 10000000) throw ParseError("bad cms big tri count");
+        for (u32 i = 0; i < nbt; i++) {
+            u16 a = r.u16_(), bb = r.u16_(), c = r.u16_();
+            u32 mi = r.u32_();
+            r.u16_();  // welding
+            if (a >= nbv || bb >= nbv || c >= nbv) throw ParseError("cms big tri index out of range");
+            u32 mat = mi < cmats.size() ? cmats[mi].mat : 0;
+            u8 layer = (mi < cmats.size() && cmats[mi].layer) ? cmats[mi].layer : layer_;
+            emit(bv[a], bv[bb], bv[c], m, mat, layer);
+        }
+        u32 nch = r.u32_();
+        if (nch > 1000000) throw ParseError("bad cms chunk count");
+        for (u32 ci = 0; ci < nch; ci++) {
+            Vec3 tr = rv4(r);
+            u32 mi = r.u32_();
+            r.u16_();  // reference
+            u16 ti = r.u16_();
+            u32 nq = r.u32_();
+            if (nq > 10000000 || nq % 3) throw ParseError("bad cms chunk vertex count");
+            std::vector<Vec3> vs(nq / 3);
+            for (auto &v : vs) {
+                u16 x = r.u16_(), y = r.u16_(), z = r.u16_();
+                v = add(v3(x * error, y * error, z * error), tr);
+                if (ti < xfs.size()) {
+                    f32 p[3] = {v.x, v.y, v.z}, o[3];
+                    xfs[ti].point(p, o);
+                    v = v3(o[0], o[1], o[2]);
+                }
+            }
+            u32 ni = r.u32_();
+            if (ni > 10000000) throw ParseError("bad cms chunk index count");
+            std::vector<u16> idx(ni);
+            for (auto &i : idx) i = r.u16_();
+            u32 ns = r.u32_();
+            if (ns > 10000000) throw ParseError("bad cms chunk strip count");
+            std::vector<u16> strips(ns);
+            for (auto &s : strips) s = r.u16_();
+            u32 nw = r.u32_();
+            if (nw > 10000000) throw ParseError("bad cms welding count");
+            r.skip((size_t)nw * 2);
+            u32 mat = mi < cmats.size() ? cmats[mi].mat : 0;
+            u8 layer = (mi < cmats.size() && cmats[mi].layer) ? cmats[mi].layer : layer_;
+            auto tri = [&](u32 a, u32 bb, u32 c) {
+                if (a >= vs.size() || bb >= vs.size() || c >= vs.size()) throw ParseError("cms chunk index out of range");
+                if (a == bb || bb == c || a == c) { st_.degenerate++; return; }
+                emit(vs[a], vs[bb], vs[c], m, mat, layer);
+            };
+            size_t o = 0;
+            for (u16 L : strips) {  // strips first...
+                if (o + L > idx.size()) throw ParseError("cms strip overrun");
+                for (u32 k = 0; k + 2 < L; k++) {
+                    if (k & 1) tri(idx[o + k + 1], idx[o + k], idx[o + k + 2]);
+                    else tri(idx[o + k], idx[o + k + 1], idx[o + k + 2]);
+                }
+                o += L;
+            }
+            for (; o + 2 < idx.size(); o += 3) tri(idx[o], idx[o + 1], idx[o + 2]);  // ...then a list
+        }
+        r.u32_();  // num convex piece A
+        check_consumed(r, b);
+    }
+};
+
+}  // namespace
+
+bool extract_collision(const NifFile &nif, const u8 *data, size_t size, const ColOptions &opt, ColSoup &out,
+                       ColStats &st, std::string &err) {
+    try {
+        Extractor e(nif, data, size, opt, out, st);
+        e.run();
+    } catch (const std::exception &ex) {
+        err = ex.what();
+        return false;
+    }
+    return true;
+}
+
+namespace {
+
+struct Part {
+    std::vector<f32> verts;
+    std::vector<u16> idx;
+    std::vector<u8> tmat;  // per triangle, index into the payload material table
+};
+
+}  // namespace
+
+bool build_collision_payload(const ColSoup &soup, std::vector<u8> &payload, ColStats &st, std::string &err) {
+    payload.clear();
+    size_t nt = soup.material.size();
+    // material table (u8 indices)
+    std::vector<u32> mats;
+    std::unordered_map<u32, u8> mat_index;
+    std::vector<u8> tri_mat(nt);
+    u64 layer_mask = 0;
+    u32 flags = 0;
+    // weld + drop degenerate (exact float match after transform)
+    struct Key {
+        u32 x, y, z;
+        bool operator==(const Key &o) const { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct KeyHash {
+        size_t operator()(const Key &k) const { return (size_t)osk_fnv1a64(&k, sizeof k, OSK_FNV64_OFFSET); }
+    };
+    std::unordered_map<Key, u32, KeyHash> weld;
+    std::vector<f32> verts;
+    std::vector<u32> tris;
+    std::vector<u32> tri_src;
+    for (size_t t = 0; t < nt; t++) {
+        u32 id[3];
+        for (int k = 0; k < 3; k++) {
+            const f32 *p = &soup.verts[(t * 3 + k) * 3];
+            Key key;
+            std::memcpy(&key, p, 12);
+            if (key.x == 0x80000000u) key.x = 0;  // -0 == +0
+            if (key.y == 0x80000000u) key.y = 0;
+            if (key.z == 0x80000000u) key.z = 0;
+            auto it = weld.find(key);
+            if (it == weld.end()) {
+                it = weld.emplace(key, (u32)(verts.size() / 3)).first;
+                verts.insert(verts.end(), p, p + 3);
+            }
+            id[k] = it->second;
+        }
+        const f32 *a = &verts[id[0] * 3], *b = &verts[id[1] * 3], *c = &verts[id[2] * 3];
+        Vec3 e1 = v3(b[0] - a[0], b[1] - a[1], b[2] - a[2]), e2 = v3(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+        if (id[0] == id[1] || id[1] == id[2] || id[0] == id[2] || len(cross(e1, e2)) < 1e-6f) {
+            st.degenerate++;
+            continue;
+        }
+        tris.insert(tris.end(), {id[0], id[1], id[2]});
+        tri_src.push_back((u32)t);
+        u32 m = soup.material[t];
+        auto mi = mat_index.find(m);
+        if (mi == mat_index.end()) {
+            if (mats.size() >= 255) {
+                st.warnings.push_back("more than 255 havok materials; extra mapped to index 0");
+                mi = mat_index.emplace(m, 0).first;
+            } else {
+                mi = mat_index.emplace(m, (u8)mats.size()).first;
+                mats.push_back(m);
+            }
+        }
+        tri_mat[t] = mi->second;
+        u8 l = soup.layer[t];
+        if (l < 64) layer_mask |= 1ull << l;
+        if (l == SKL_ANIMSTATIC) flags |= OSK_COLX_HAS_ANIMSTATIC;
+        if (l == SKL_STAIRHELPER) flags |= OSK_COLX_HAS_STAIRHELPER;
+        st.materials[m]++;
+    }
+    u32 ntris = (u32)(tris.size() / 3);
+    if (!ntris) return true;
+    st.out_tris = ntris;
+    st.out_verts = (u32)(verts.size() / 3);
+    f32 tmin[3] = {1e30f, 1e30f, 1e30f}, tmax[3] = {-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; i < verts.size(); i += 3)
+        for (int k = 0; k < 3; k++) {
+            tmin[k] = std::min(tmin[k], verts[i + k]);
+            tmax[k] = std::max(tmax[k], verts[i + k]);
+        }
+    std::memcpy(st.min, tmin, 12);
+    std::memcpy(st.max, tmax, 12);
+    st.has_bounds = true;
+
+    // split into parts of <= 65535 vertices (spatially: triangles sorted by centroid on the longest axis)
+    std::vector<Part> parts;
+    if (verts.size() / 3 <= 65535) {
+        Part p;
+        p.verts = verts;
+        p.idx.assign(tris.begin(), tris.end());
+        for (u32 t = 0; t < ntris; t++) p.tmat.push_back(tri_mat[tri_src[t]]);
+        parts.push_back(std::move(p));
+    } else {
+        int ax = 0;
+        for (int k = 1; k < 3; k++)
+            if (tmax[k] - tmin[k] > tmax[ax] - tmin[ax]) ax = k;
+        std::vector<u32> order(ntris);
+        for (u32 i = 0; i < ntris; i++) order[i] = i;
+        auto cen = [&](u32 t) {
+            return verts[tris[t * 3] * 3 + ax] + verts[tris[t * 3 + 1] * 3 + ax] + verts[tris[t * 3 + 2] * 3 + ax];
+        };
+        std::stable_sort(order.begin(), order.end(), [&](u32 a, u32 b) { return cen(a) < cen(b); });
+        Part cur;
+        std::unordered_map<u32, u16> remap;
+        for (u32 t : order) {
+            u32 need = 0;
+            for (int k = 0; k < 3; k++) need += remap.count(tris[t * 3 + k]) ? 0 : 1;
+            if (remap.size() + need > 65535) {
+                parts.push_back(std::move(cur));
+                cur = Part();
+                remap.clear();
+            }
+            for (int k = 0; k < 3; k++) {
+                u32 v = tris[t * 3 + k];
+                auto it = remap.find(v);
+                if (it == remap.end()) {
+                    it = remap.emplace(v, (u16)(cur.verts.size() / 3)).first;
+                    cur.verts.insert(cur.verts.end(), &verts[v * 3], &verts[v * 3] + 3);
+                }
+                cur.idx.push_back(it->second);
+            }
+            cur.tmat.push_back(tri_mat[tri_src[t]]);
+        }
+        if (!cur.idx.empty()) parts.push_back(std::move(cur));
+    }
+    if (parts.size() > 65535) { err = "too many collision parts"; return false; }
+    st.parts = (u32)parts.size();
+
+    std::vector<size_t> part_start;
+    for (size_t pi = 0; pi < parts.size(); pi++) {
+        Part &p = parts[pi];
+        u32 pv = (u32)(p.verts.size() / 3), pt = (u32)(p.idx.size() / 3);
+        size_t cap = osk_colshape_size(pv, pt);
+        std::vector<u8> mem(cap + 16);
+        std::vector<u32> scratch(pt);
+        void *base = (void *)OSK_ALIGN_UP((uintptr_t)mem.data(), (uintptr_t)16);
+        const OskColShape *s = osk_colshape_build(base, cap, p.verts.data(), pv, p.idx.data(), pt, scratch.data(),
+                                                  scratch.size() * 4);
+        if (!s) { err = fmt("osk_colshape_build failed (part %zu: %u verts, %u tris)", pi, pv, pt); return false; }
+        size_t blob = s->index_offset + (size_t)pt * 6;
+        // recover per-triangle materials in BVH leaf order (indices are copied verbatim by the builder)
+        const u16 *li = (const u16 *)((const u8 *)s + s->index_offset);
+        std::unordered_map<u64, std::vector<u32>> by_tri;
+        for (u32 t = 0; t < pt; t++) {
+            u64 k = (u64)p.idx[t * 3] | ((u64)p.idx[t * 3 + 1] << 16) | ((u64)p.idx[t * 3 + 2] << 32);
+            by_tri[k].push_back(t);
+        }
+        std::vector<u8> leaf_mat(pt);
+        for (u32 t = 0; t < pt; t++) {
+            u64 k = (u64)li[t * 3] | ((u64)li[t * 3 + 1] << 16) | ((u64)li[t * 3 + 2] << 32);
+            auto &v = by_tri[k];
+            if (v.empty()) { err = "BVH triangle order recovery failed"; return false; }
+            leaf_mat[t] = p.tmat[v.back()];
+            v.pop_back();
+        }
+        size_t start = OSK_ALIGN_UP(payload.size(), (size_t)16);
+        part_start.push_back(start);
+        payload.resize(start);
+        payload.insert(payload.end(), (const u8 *)s, (const u8 *)s + blob);
+        size_t ext_off = OSK_ALIGN_UP(payload.size(), (size_t)4);
+        payload.resize(ext_off + sizeof(OskColShapeExt));
+        size_t mat_off = payload.size();
+        payload.insert(payload.end(), (const u8 *)mats.data(), (const u8 *)(mats.data() + mats.size()));
+        size_t tm_off = payload.size();
+        payload.insert(payload.end(), leaf_mat.begin(), leaf_mat.end());
+        OskColShapeExt x{};
+        x.magic = OSK_COLEXT_MAGIC;
+        x.version = OSK_COLEXT_VERSION;
+        x.part_index = (u16)pi;
+        x.part_count = (u16)parts.size();
+        x.material_count = (u16)mats.size();
+        x.next_part_offset = 0;  // patched below
+        x.material_offset = (u32)(mat_off - start);
+        x.tri_material_offset = (u32)(tm_off - start);
+        x.flags = flags;
+        x.layer_mask_lo = (u32)layer_mask;
+        x.layer_mask_hi = (u32)(layer_mask >> 32);
+        x.total_tri_count = ntris;
+        std::memcpy(x.total_min, tmin, 12);
+        std::memcpy(x.total_max, tmax, 12);
+        std::memcpy(&payload[ext_off], &x, sizeof x);
+        OskColShape hdr;
+        std::memcpy(&hdr, &payload[start], sizeof hdr);
+        hdr.reserved = (u32)(ext_off - start);
+        std::memcpy(&payload[start], &hdr, sizeof hdr);
+    }
+    payload.resize(OSK_ALIGN_UP(payload.size(), (size_t)16));
+    for (size_t pi = 0; pi + 1 < part_start.size(); pi++) {
+        OskColShape hdr;
+        std::memcpy(&hdr, &payload[part_start[pi]], sizeof hdr);
+        OskColShapeExt x;
+        std::memcpy(&x, &payload[part_start[pi] + hdr.reserved], sizeof x);
+        x.next_part_offset = (u32)(part_start[pi + 1] - part_start[pi]);
+        std::memcpy(&payload[part_start[pi] + hdr.reserved], &x, sizeof x);
+    }
+    return true;
+}
+
+bool convert_collision(const u8 *data, size_t size, const ColOptions &opt, std::vector<u8> &payload, ColStats &st,
+                       std::string &err, NifFile *nif_out) {
+    NifFile local;
+    NifFile &nif = nif_out ? *nif_out : local;
+    NifParseOptions po;
+    po.collision = true;
+    if (!nif_parse(data, size, po, nif, err)) return false;
+    ColSoup soup;
+    if (!extract_collision(nif, data, size, opt, soup, st, err)) return false;
+    st.kept_tris = (u32)soup.material.size();
+    return build_collision_payload(soup, payload, st, err);
+}
+
+std::string validate_oskh(const u8 *p, size_t n, u32 *total_tris) {
+    if ((uintptr_t)p & 3) return "payload not 4-byte aligned";
+    size_t off = 0;
+    u32 parts = 0, count = 0, tris = 0;
+    for (;;) {
+        if (off + sizeof(OskColShape) > n) return "part header out of range";
+        const OskColShape *s = (const OskColShape *)(p + off);
+        size_t left = n - off;
+        if (s->magic != OSK_COLSHAPE_MAGIC) return "bad OskColShape magic";
+        if (!s->tri_count || !s->vert_count || s->vert_count > 65535 || !s->node_count) return "bad shape counts";
+        if (s->node_offset < sizeof(OskColShape) || (s->node_offset & 3) ||
+            (size_t)s->node_offset + (size_t)s->node_count * sizeof(OskColNode) > left)
+            return "node array out of range";
+        if ((s->vert_offset & 3) || (size_t)s->vert_offset + (size_t)s->vert_count * 12 > left) return "verts out of range";
+        if ((s->index_offset & 1) || (size_t)s->index_offset + (size_t)s->tri_count * 6 > left) return "indices out of range";
+        const u16 *idx = (const u16 *)(p + off + s->index_offset);
+        for (u32 i = 0; i < s->tri_count * 3; i++)
+            if (idx[i] >= s->vert_count) return "index out of range";
+        const OskColNode *nodes = (const OskColNode *)(p + off + s->node_offset);
+        u32 leaf_tris = 0;
+        for (u32 i = 0; i < s->node_count; i++) {
+            const OskColNode &nd = nodes[i];
+            if (nd.count) {
+                if ((u64)nd.first + nd.count > s->tri_count) return "leaf range out of bounds";
+                leaf_tris += nd.count;
+            } else if (nd.first <= i || nd.first >= s->node_count) {
+                return "bad inner node child";
+            }
+        }
+        if (leaf_tris != s->tri_count) return "BVH leaves do not cover all triangles exactly once";
+        if (!s->reserved) return "missing OskColShapeExt";
+        if ((s->reserved & 3) || (size_t)s->reserved + sizeof(OskColShapeExt) > left) return "ext out of range";
+        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->reserved);
+        if (x->magic != OSK_COLEXT_MAGIC || x->version != OSK_COLEXT_VERSION) return "bad ext magic/version";
+        if (x->part_index != parts) return "bad part index";
+        if (parts == 0) count = x->part_count;
+        else if (x->part_count != count) return "inconsistent part count";
+        if ((x->material_offset & 3) || (size_t)x->material_offset + (size_t)x->material_count * 4 > left)
+            return "material table out of range";
+        if ((size_t)x->tri_material_offset + s->tri_count > left) return "tri materials out of range";
+        const u8 *tm = p + off + x->tri_material_offset;
+        for (u32 i = 0; i < s->tri_count; i++)
+            if (x->material_count && tm[i] >= x->material_count) return "tri material out of range";
+        tris += s->tri_count;
+        parts++;
+        if (!x->next_part_offset) {
+            if (parts != count) return "part chain shorter than part_count";
+            if (tris != x->total_tri_count) return "total_tri_count mismatch";
+            break;
+        }
+        if ((x->next_part_offset & 15) || x->next_part_offset >= left) return "bad next part offset";
+        off += x->next_part_offset;
+    }
+    if (total_tris) *total_tris = tris;
+    return std::string();
+}
+
+}  // namespace oska

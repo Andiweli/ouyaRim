@@ -1,0 +1,612 @@
+// B4 host tests: Havok collision -> OSKH, and skinned NIF -> OSKM SKINNED. All inputs are synthesised
+// in memory (tiny NIF byte buffers); no Bethesda data is read.
+#include "collision.h"
+#include "nif.h"
+#include "skin.h"
+#include "util.h"
+
+#include "../docs/collision/collision_format.h"
+#include "../docs/skin/skin_format.h"
+
+extern "C" {
+#include "game/collision.h"
+}
+
+#include <osk/hash.h>
+#include <osk/mesh.h>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace oska;
+
+static int g_fail = 0;
+#define CHECK(c)                                                                  \
+    do {                                                                          \
+        if (!(c)) {                                                               \
+            std::fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);      \
+            g_fail++;                                                             \
+        }                                                                         \
+    } while (0)
+#define NEAR(a, b, eps) CHECK(std::fabs((double)(a) - (double)(b)) <= (eps))
+
+struct W {
+    std::vector<u8> b;
+    template <class T> void put(T v) { const u8 *p = (const u8 *)&v; b.insert(b.end(), p, p + sizeof v); }
+    void u8_(u8 v) { put(v); }
+    void u16_(u16 v) { put(v); }
+    void u32_(u32 v) { put(v); }
+    void s32_(s32 v) { put(v); }
+    void f(f32 v) { put(v); }
+    void v4(f32 x, f32 y, f32 z, f32 w = 0) { f(x); f(y); f(z); f(w); }
+    void zeros(size_t n) { b.insert(b.end(), n, 0); }
+    void raw(const void *p, size_t n) { b.insert(b.end(), (const u8 *)p, (const u8 *)p + n); }
+    void str(const std::string &s) { raw(s.data(), s.size()); }
+    void sized(const std::string &s) { u32_((u32)s.size()); str(s); }
+};
+
+struct NifBuilder {
+    std::vector<std::string> types, strings;
+    struct Block { u16 type; std::vector<u8> data; };
+    std::vector<Block> blocks;
+    u16 type_index(const std::string &t) {
+        for (size_t i = 0; i < types.size(); i++) if (types[i] == t) return (u16)i;
+        types.push_back(t);
+        return (u16)(types.size() - 1);
+    }
+    u32 sidx(const std::string &s) {
+        for (size_t i = 0; i < strings.size(); i++) if (strings[i] == s) return (u32)i;
+        strings.push_back(s);
+        return (u32)(strings.size() - 1);
+    }
+    s32 reserve(const std::string &t) { blocks.push_back({type_index(t), {}}); return (s32)blocks.size() - 1; }
+    s32 add(const std::string &t, const W &w) { blocks.push_back({type_index(t), w.b}); return (s32)blocks.size() - 1; }
+    void set(s32 b, const W &w) { blocks[(size_t)b].data = w.b; }
+    void net(W &w, const std::string &name) {
+        w.u32_(sidx(name));
+        w.u32_(0);
+        w.s32_(-1);
+    }
+    void av(W &w, const std::string &name, const f32 t[3], f32 scale, s32 coll = -1, u32 flags = 0x0E) {
+        net(w, name);
+        w.u32_(flags);
+        for (int i = 0; i < 3; i++) w.f(t[i]);
+        const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (f32 v : I) w.f(v);
+        w.f(scale);
+        w.s32_(coll);
+    }
+    void node(W &w, const std::string &name, const f32 t[3], f32 scale, s32 coll, const std::vector<s32> &ch,
+              u32 flags = 0x0E) {
+        av(w, name, t, scale, coll, flags);
+        w.u32_((u32)ch.size());
+        for (s32 c : ch) w.s32_(c);
+        w.u32_(0);
+    }
+    std::vector<u8> finish(s32 root) {
+        W w;
+        w.str("Gamebryo File Format, Version 20.2.0.7\n");
+        w.u32_(0x14020007);
+        w.u8_(1);
+        w.u32_(12);
+        w.u32_((u32)blocks.size());
+        w.u32_(83);
+        for (int i = 0; i < 3; i++) { w.u8_(1); w.u8_(0); }
+        w.u16_((u16)types.size());
+        for (auto &t : types) w.sized(t);
+        for (auto &b : blocks) w.u16_(b.type);
+        for (auto &b : blocks) w.u32_((u32)b.data.size());
+        w.u32_((u32)strings.size());
+        w.u32_(64);
+        for (auto &s : strings) w.sized(s);
+        w.u32_(0);
+        for (auto &b : blocks) w.raw(b.data.data(), b.data.size());
+        w.u32_(1);
+        w.s32_(root);
+        return w.b;
+    }
+};
+
+// bhkRigidBody(T) with bhkRigidBodyCInfo2010 layout (bsver 83): shape @0, layer @4, translation @52,
+// rotation @68, motion type @224; padded to a plausible size.
+static s32 add_body(NifBuilder &nb, bool T, s32 shape, u8 layer, u8 motion, const f32 tr[3], const f32 q[4]) {
+    W w;
+    w.s32_(shape);
+    w.u8_(layer); w.u8_(0); w.u16_(0);
+    w.zeros(52 - w.b.size());
+    w.v4(tr[0], tr[1], tr[2]);
+    w.v4(q[0], q[1], q[2], q[3]);
+    w.zeros(224 - w.b.size());
+    w.u8_(motion);
+    w.zeros(250 - w.b.size());
+    return nb.add(T ? "bhkRigidBodyT" : "bhkRigidBody", w);
+}
+
+static s32 add_colobj(NifBuilder &nb, const std::string &type, s32 target, s32 body) {
+    W w;
+    w.s32_(target); w.u16_(1); w.s32_(body);
+    if (type == "bhkBlendCollisionObject") { w.f(1); w.f(1); }
+    return nb.add(type, w);
+}
+
+static const f32 kZero[3] = {0, 0, 0};
+static const f32 kQId[4] = {0, 0, 0, 1};
+static const u32 kMatStone = 0xDF02F237u, kMatWood = 500811281u;
+
+// NIF with: root (translation 10,0,0) carrying
+//  A) bhkCollisionObject -> bhkRigidBodyT (STATIC, fixed, translation (1,0,0) havok) -> MOPP -> CMS:
+//     1 big triangle + 1 chunk (strip of 4 verts = 2 tris + 1 list tri), chunk transform = translate (0,0,1)
+//  B) child node (translation 0,100,0) -> bhkCollisionObject -> bhkRigidBody (CLUTTER, dynamic) -> box (dropped)
+//  C) child node -> bhkCollisionObject -> bhkRigidBody (STATIC, fixed) -> bhkConvexTransformShape(translate 0,0,2) -> box
+//  D) child node -> bhkSPCollisionObject (phantom, skipped)
+//  E) child node -> bhkRigidBody (STATIC) -> bhkPackedNiTriStripsShape (2 subshapes, 2nd = NONCOLLIDABLE)
+static std::vector<u8> make_collision_nif() {
+    NifBuilder nb;
+    s32 root = nb.reserve("BSFadeNode");
+    // A: CMS
+    W cd;
+    cd.u32_(17); cd.u32_(18); cd.u32_(0x3ffff); cd.u32_(0x1ffff);
+    cd.f(0.01f);         // error (quantisation step, havok units)
+    cd.v4(0, 0, 0); cd.v4(1, 1, 1);
+    cd.u8_(0); cd.u8_(1);
+    cd.u32_(0); cd.u32_(0); cd.u32_(0);
+    cd.u32_(2);          // chunk materials
+    cd.u32_(kMatStone); cd.u8_(0); cd.u8_(0); cd.u16_(0);
+    cd.u32_(kMatWood); cd.u8_(0); cd.u8_(0); cd.u16_(0);
+    cd.u32_(0);          // named materials
+    cd.u32_(1);          // transforms: translate (0,0,1)
+    cd.v4(0, 0, 1); cd.v4(0, 0, 0, 1);
+    cd.u32_(3);          // big verts
+    cd.v4(0, 0, 0); cd.v4(2, 0, 0); cd.v4(0, 2, 0);
+    cd.u32_(1);          // big tris
+    cd.u16_(0); cd.u16_(1); cd.u16_(2); cd.u32_(1 /* wood */); cd.u16_(0);
+    cd.u32_(1);          // chunks
+    cd.v4(5, 0, 0);      // chunk translation
+    cd.u32_(0);          // material index -> stone
+    cd.u16_(0xFFFF); cd.u16_(0);  // reference, transform index 0
+    cd.u32_(5 * 3);      // 5 quantised verts
+    const u16 q[5][3] = {{0, 0, 0}, {100, 0, 0}, {0, 100, 0}, {100, 100, 0}, {0, 0, 100}};
+    for (auto &v : q) { cd.u16_(v[0]); cd.u16_(v[1]); cd.u16_(v[2]); }
+    cd.u32_(7);          // indices: strip 0 1 2 3, then list 0 1 4
+    for (u16 i : {0, 1, 2, 3, 0, 1, 4}) cd.u16_(i);
+    cd.u32_(1); cd.u16_(4);  // one strip of length 4
+    cd.u32_(0);          // welding
+    cd.u32_(0);          // convex piece A
+    s32 cmsd = nb.add("bhkCompressedMeshShapeData", cd);
+    W cms;
+    cms.s32_(root); cms.u32_(0); cms.f(0.005f); cms.f(0); cms.v4(1, 1, 1); cms.f(0.005f); cms.v4(1, 1, 1);
+    cms.s32_(cmsd);
+    s32 cmsb = nb.add("bhkCompressedMeshShape", cms);
+    W mopp;
+    mopp.s32_(cmsb); mopp.zeros(12); mopp.f(1); mopp.u32_(4); mopp.v4(0, 0, 0, 1); mopp.u8_(1); mopp.u32_(0);
+    s32 moppb = nb.add("bhkMoppBvTreeShape", mopp);
+    const f32 trA[3] = {1, 0, 0};
+    s32 bodyA = add_body(nb, true, moppb, SKL_STATIC, kMotionFixed, trA, kQId);
+    s32 colA = add_colobj(nb, "bhkCollisionObject", root, bodyA);
+
+    auto box_shape = [&](f32 hx, f32 hy, f32 hz, u32 mat) {
+        W w;
+        w.u32_(mat); w.f(0.05f); w.zeros(8); w.f(hx); w.f(hy); w.f(hz); w.f(0);
+        return nb.add("bhkBoxShape", w);
+    };
+    std::vector<s32> children;
+    // B: dynamic clutter box (dropped)
+    {
+        s32 n = nb.reserve("NiNode");
+        s32 body = add_body(nb, false, box_shape(1, 1, 1, kMatWood), SKL_CLUTTER, kMotionBoxInertia, kZero, kQId);
+        s32 co = add_colobj(nb, "bhkCollisionObject", n, body);
+        const f32 t[3] = {0, 100, 0};
+        W w;
+        nb.node(w, "ClutterNode", t, 1, co, {});
+        nb.set(n, w);
+        children.push_back(n);
+    }
+    // C: static box through a convex transform (translation 0,0,2 havok)
+    {
+        s32 n = nb.reserve("NiNode");
+        s32 bx = box_shape(1, 2, 3, kMatStone);
+        W ct;
+        ct.s32_(bx); ct.u32_(0); ct.f(0.05f); ct.zeros(8);
+        const f32 m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1};  // column-major, translation in last column
+        for (f32 v : m) ct.f(v);
+        s32 ctb = nb.add("bhkConvexTransformShape", ct);
+        s32 body = add_body(nb, false, ctb, SKL_STATIC, kMotionFixed, kZero, kQId);
+        s32 co = add_colobj(nb, "bhkCollisionObject", n, body);
+        W w;
+        nb.node(w, "BoxNode", kZero, 1, co, {});
+        nb.set(n, w);
+        children.push_back(n);
+    }
+    // D: phantom
+    {
+        s32 n = nb.reserve("NiNode");
+        W ph;
+        ph.s32_(-1); ph.zeros(40);
+        s32 phb = nb.add("bhkSimpleShapePhantom", ph);
+        s32 co = add_colobj(nb, "bhkSPCollisionObject", n, phb);
+        W w;
+        nb.node(w, "Trigger", kZero, 1, co, {});
+        nb.set(n, w);
+        children.push_back(n);
+    }
+    // E: packed tri strips, 2 subshapes; subshape 1 is NONCOLLIDABLE
+    {
+        s32 n = nb.reserve("NiNode");
+        W pd;
+        pd.u32_(2);
+        pd.u16_(0); pd.u16_(1); pd.u16_(2); pd.u16_(0);
+        pd.u16_(3); pd.u16_(4); pd.u16_(5); pd.u16_(0);
+        pd.u32_(6);
+        pd.u8_(0);
+        const f32 v[6][3] = {{0, 0, -1}, {1, 0, -1}, {0, 1, -1}, {0, 0, -2}, {1, 0, -2}, {0, 1, -2}};
+        for (auto &p : v) { pd.f(p[0]); pd.f(p[1]); pd.f(p[2]); }
+        pd.u16_(2);
+        pd.u8_(0); pd.u8_(0); pd.u16_(0); pd.u32_(3); pd.u32_(kMatWood);
+        pd.u8_(SKL_NONCOLLIDABLE); pd.u8_(0); pd.u16_(0); pd.u32_(3); pd.u32_(kMatStone);
+        s32 pdb = nb.add("hkPackedNiTriStripsData", pd);
+        W ps;
+        ps.u32_(0); ps.u32_(0); ps.f(0.1f); ps.u32_(0); ps.v4(1, 1, 1); ps.f(0.1f); ps.v4(1, 1, 1); ps.s32_(pdb);
+        s32 psb = nb.add("bhkPackedNiTriStripsShape", ps);
+        s32 body = add_body(nb, false, psb, SKL_STATIC, kMotionFixed, kZero, kQId);
+        s32 co = add_colobj(nb, "bhkCollisionObject", n, body);
+        W w;
+        nb.node(w, "Packed", kZero, 1, co, {});
+        nb.set(n, w);
+        children.push_back(n);
+    }
+    const f32 rootT[3] = {10, 0, 0};
+    W r;
+    nb.node(r, "Root", rootT, 1, colA, children);
+    nb.set(root, r);
+    return nb.finish(root);
+}
+
+static bool tri_has_vertex(const ColSoup &s, size_t t, f32 x, f32 y, f32 z, f32 eps) {
+    for (int k = 0; k < 3; k++) {
+        const f32 *p = &s.verts[(t * 3 + k) * 3];
+        if (std::fabs(p[0] - x) <= eps && std::fabs(p[1] - y) <= eps && std::fabs(p[2] - z) <= eps) return true;
+    }
+    return false;
+}
+
+static void test_collision_extract() {
+    std::vector<u8> nifb = make_collision_nif();
+    NifFile nif;
+    NifParseOptions po;
+    po.collision = true;
+    std::string err;
+    CHECK(nif_parse(nifb.data(), nifb.size(), po, nif, err));
+    CHECK(nif.collisions.size() == 5);
+    ColSoup soup;
+    ColStats st;
+    ColOptions opt;
+    CHECK(extract_collision(nif, nifb.data(), nifb.size(), opt, soup, st, err));
+    CHECK(st.size_mismatch == 0);
+    for (auto &m : st.size_mismatch_types) std::fprintf(stderr, "  mismatch %s\n", m.c_str());
+    // A: 1 big + 3 chunk tris; B: 12 dropped; C: 12; E: 1 kept + 1 dropped
+    CHECK(st.layer_tris_dropped[SKL_CLUTTER] == 12);
+    CHECK(st.layer_tris_dropped[SKL_NONCOLLIDABLE] == 1);
+    CHECK(soup.material.size() == 4 + 12 + 1);
+    CHECK(st.phantoms == 1);
+    CHECK(st.unsupported["bhkSPCollisionObject"] == 1);
+    const f32 S = kHavokScale, e = 1e-3f;
+    // big tri: havok (0,0,0),(2,0,0),(0,2,0) + body translation (1,0,0) havok, then root +10 units
+    CHECK(soup.material[0] == kMatWood);
+    CHECK(tri_has_vertex(soup, 0, 10 + S * 1, 0, 0, e));
+    CHECK(tri_has_vertex(soup, 0, 10 + S * 3, 0, 0, e));
+    CHECK(tri_has_vertex(soup, 0, 10 + S * 1, S * 2, 0, e * 10));
+    // chunk vert 3 = (100,100,0)*0.01 + (5,0,0) + transform (0,0,1) = (6,1,1) havok, + body (1,0,0)
+    bool found = false;
+    for (size_t t = 1; t < 4; t++) found |= tri_has_vertex(soup, t, 10 + S * 7, S * 1, S * 1, e * 10);
+    CHECK(found);
+    CHECK(soup.material[1] == kMatStone);
+    // strip winding: tri 1 = (0,1,2), tri 2 = (2,1,3) (odd swapped) -> both CCW about +Z
+    for (size_t t = 1; t <= 2; t++) {
+        const f32 *a = &soup.verts[t * 9], *b = a + 3, *c = a + 6;
+        f32 nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        CHECK(nz > 0);
+    }
+    // C: box half extents (1,2,3) havok, centred at (0,0,2) havok: z in [-1, 5] havok
+    f32 zmin = 1e30f, zmax = -1e30f, ymax = -1e30f;
+    for (size_t t = 4; t < 16; t++)
+        for (int k = 0; k < 3; k++) {
+            zmin = std::min(zmin, soup.verts[(t * 3 + k) * 3 + 2]);
+            zmax = std::max(zmax, soup.verts[(t * 3 + k) * 3 + 2]);
+            ymax = std::max(ymax, soup.verts[(t * 3 + k) * 3 + 1]);
+        }
+    NEAR(zmin, -1 * S, 1e-2);
+    NEAR(zmax, 5 * S, 1e-2);
+    NEAR(ymax, 2 * S, 1e-2);
+    // E: packed subshape 0 at z = -1 havok, wood
+    CHECK(soup.material[16] == kMatWood);
+    CHECK(tri_has_vertex(soup, 16, 10 + 0, 0, -S, e * 10));
+
+    // everything with --layers all and --keep-dynamic
+    ColSoup all;
+    ColStats st2;
+    ColOptions o2;
+    o2.solid_layers = ~0ull;
+    o2.keep_dynamic = true;
+    CHECK(extract_collision(nif, nifb.data(), nifb.size(), o2, all, st2, err));
+    CHECK(all.material.size() == 4 + 12 + 12 + 2);
+}
+
+static void test_collision_payload_runtime() {
+    std::vector<u8> nifb = make_collision_nif();
+    std::vector<u8> payload;
+    ColStats st;
+    std::string err;
+    CHECK(convert_collision(nifb.data(), nifb.size(), ColOptions(), payload, st, err));
+    CHECK(!payload.empty());
+    CHECK(st.parts == 1);
+    CHECK(st.out_tris == 17);
+    std::vector<u32> al((payload.size() + 3) / 4);
+    std::memcpy(al.data(), payload.data(), payload.size());
+    const u8 *p = (const u8 *)al.data();
+    u32 tris = 0;
+    std::string v = validate_oskh(p, payload.size(), &tris);
+    if (!v.empty()) std::fprintf(stderr, "  validate: %s\n", v.c_str());
+    CHECK(v.empty());
+    CHECK(tris == 17);
+    const OskColShape *s = (const OskColShape *)p;
+    CHECK(s->magic == OSK_COLSHAPE_MAGIC);
+    const OskColShapeExt *x = (const OskColShapeExt *)(p + s->reserved);
+    CHECK(x->magic == OSK_COLEXT_MAGIC && x->part_count == 1 && x->next_part_offset == 0);
+    CHECK(x->material_count == 2);
+    CHECK(x->layer_mask_lo == (1u << SKL_STATIC));
+    // per-triangle materials survive the BVH reordering: the big triangle (z == 0 plane at x > 10+S) is wood
+    const u32 *mats = (const u32 *)(p + x->material_offset);
+    const u8 *tm = p + x->tri_material_offset;
+    const f32 *vv = (const f32 *)(p + s->vert_offset);
+    const u16 *ii = (const u16 *)(p + s->index_offset);
+    int wood = 0;
+    for (u32 t = 0; t < s->tri_count; t++) {
+        u32 m = mats[tm[t]];
+        f32 cz = 0;
+        for (int k = 0; k < 3; k++) cz += vv[ii[t * 3 + k] * 3 + 2];
+        if (m == kMatWood) {
+            wood++;
+            CHECK(cz < 0 || std::fabs(cz) < 1e-3f);  // big tri (z = 0) or packed tri (z = -S)
+        }
+    }
+    CHECK(wood == 2);
+
+    // in place in F's runtime world: ray straight down at the big triangle (instance at world x+1000)
+    OskCollisionConfig cfg = {4, 16, 64};
+    std::vector<u8> wmem(osk_collision_world_size(&cfg));
+    OskCollisionWorld *w = osk_collision_world_init(wmem.data(), wmem.size(), &cfg);
+    CHECK(w != nullptr);
+    if (!w) return;
+    const f32 world[12] = {1, 0, 0, 1000, 0, 1, 0, 0, 0, 0, 1, 0};
+    CHECK(osk_collision_add_instance(w, s, world, 1, 7) > 0);
+    const f32 S = kHavokScale;
+    f32 o[3] = {1000 + 10 + S * 1.5f, S * 0.25f, 500}, d[3] = {0, 0, -1};
+    OskRayHit hit;
+    CHECK(osk_collision_raycast(w, o, d, 2000, &hit) == 1);
+    NEAR(hit.point[2], 0, 1e-2);
+    CHECK(hit.owner == 7);
+    // box C top face at z = 5*S
+    f32 o2[3] = {1000 + 10, 0, 1000};
+    CHECK(osk_collision_raycast(w, o2, d, 2000, &hit) == 1);
+    NEAR(hit.point[2], 5 * S, 1e-2);
+}
+
+static void test_collision_split_and_order() {
+    // 30000 disjoint triangles = 90000 vertices -> 2 parts; material = (x bucket)
+    ColSoup soup;
+    for (u32 t = 0; t < 30000; t++) {
+        f32 x = (f32)(t % 300) * 4, y = (f32)(t / 300) * 4;
+        f32 v[9] = {x, y, 0, x + 1, y, 0, x, y + 1, 0};
+        soup.verts.insert(soup.verts.end(), v, v + 9);
+        soup.material.push_back(x < 600 ? 1u : 2u);
+        soup.layer.push_back(SKL_STATIC);
+    }
+    std::vector<u8> payload;
+    ColStats st;
+    std::string err;
+    CHECK(build_collision_payload(soup, payload, st, err));
+    CHECK(st.parts == 2);
+    std::vector<u32> al((payload.size() + 3) / 4);
+    std::memcpy(al.data(), payload.data(), payload.size());
+    const u8 *p = (const u8 *)al.data();
+    u32 tris = 0;
+    std::string v = validate_oskh(p, payload.size(), &tris);
+    if (!v.empty()) std::fprintf(stderr, "  validate: %s\n", v.c_str());
+    CHECK(v.empty());
+    CHECK(tris == 30000);
+    size_t off = 0;
+    int parts = 0, bad = 0;
+    for (;;) {
+        const OskColShape *s = (const OskColShape *)(p + off);
+        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->reserved);
+        const u32 *mats = (const u32 *)(p + off + x->material_offset);
+        const u8 *tm = p + off + x->tri_material_offset;
+        const f32 *vv = (const f32 *)(p + off + s->vert_offset);
+        const u16 *ii = (const u16 *)(p + off + s->index_offset);
+        for (u32 t = 0; t < s->tri_count; t++) {
+            f32 x0 = vv[ii[t * 3] * 3];
+            u32 want = std::floor(x0) < 600 ? 1u : 2u;
+            if (mats[tm[t]] != want) bad++;
+        }
+        parts++;
+        if (!x->next_part_offset) break;
+        off += x->next_part_offset;
+    }
+    CHECK(parts == 2);
+    CHECK(bad == 0);
+    // corrupt: index out of range must be caught
+    std::vector<u32> c = al;
+    const OskColShape *s0 = (const OskColShape *)c.data();
+    ((u16 *)((u8 *)c.data() + s0->index_offset))[0] = 65535;
+    CHECK(!validate_oskh((const u8 *)c.data(), payload.size()).empty());
+    CHECK(collision_key(0x1234) == osk_synth_key(OSK_ASSET_COLLISION, 0x1234, 0, 0));
+}
+
+void run_skin_tests(int &fails);
+
+int main() {
+    test_collision_extract();
+    test_collision_payload_runtime();
+    test_collision_split_and_order();
+    run_skin_tests(g_fail);
+    if (g_fail) {
+        std::fprintf(stderr, "%d failures\n", g_fail);
+        return 1;
+    }
+    std::printf("oskc collision/skin tests passed\n");
+    return 0;
+}
+
+// ---------------------------------------------------------------- skinned meshes
+// NIF: root -> [bone nodes..., skinned NiTriShape]. Shape transform = translate(1,0,0). Bone k world =
+// translate(0,0,10k). NiSkinData bone transform = inverse(BoneWorld) * ShapeWorld (so mesh-space inverse bind =
+// inverse(BoneWorld)); overall transform = inverse(ShapeWorld) like vanilla data (must be ignored).
+// vertex v is weighted by `w[v]` = list of (bone, weight).
+static std::vector<u8> make_skin_nif(const std::vector<std::array<f32, 3>> &pos,
+                                     const std::vector<std::vector<std::pair<u16, f32>>> &w,
+                                     const std::vector<u16> &tris, u32 nbones) {
+    NifBuilder nb;
+    s32 root = nb.reserve("NiNode");
+    std::vector<s32> bones;
+    for (u32 k = 0; k < nbones; k++) {
+        W bw;
+        const f32 t[3] = {0, 0, 10.f * k};
+        nb.node(bw, "Bone " + std::to_string(k) + " [B" + std::to_string(k) + "]", t, 1, -1, {});
+        bones.push_back(nb.add("NiNode", bw));
+    }
+    u32 nv = (u32)pos.size();
+    W d;
+    d.s32_(0); d.u16_((u16)nv); d.u8_(0); d.u8_(0); d.u8_(1);
+    for (auto &p : pos) { d.f(p[0]); d.f(p[1]); d.f(p[2]); }
+    d.u16_(1); d.u32_(0); d.u8_(1);
+    for (u32 i = 0; i < nv; i++) { d.f(0); d.f(0); d.f(1); }
+    d.zeros(16); d.u8_(0);
+    for (u32 i = 0; i < nv; i++) { d.f(0.5f); d.f(0.5f); }
+    d.u16_(0); d.s32_(-1);
+    d.u16_((u16)(tris.size() / 3)); d.u32_((u32)tris.size()); d.u8_(1);
+    for (u16 t : tris) d.u16_(t);
+    d.u16_(0);
+    s32 data = nb.add("NiTriShapeData", d);
+    // skin data
+    W sd;
+    const f32 I9[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (f32 v : I9) sd.f(v);
+    sd.f(-1); sd.f(0); sd.f(0); sd.f(1);  // overall = translate(-1,0,0) = inverse(shape world)
+    sd.u32_(nbones); sd.u8_(1);
+    for (u32 k = 0; k < nbones; k++) {
+        for (f32 v : I9) sd.f(v);
+        sd.f(1); sd.f(0); sd.f(-10.f * k); sd.f(1);  // inverse(bone k) * shape = translate(1, 0, -10k)
+        sd.zeros(16);
+        std::vector<std::pair<u16, f32>> list;
+        for (u32 v = 0; v < nv; v++)
+            for (auto &bw : w[v]) if (bw.first == k) list.push_back({(u16)v, bw.second});
+        sd.u16_((u16)list.size());
+        for (auto &l : list) { sd.u16_(l.first); sd.f(l.second); }
+    }
+    s32 sdata = nb.add("NiSkinData", sd);
+    // one partition with all bones, 4 weights per vertex, triangle list
+    W sp;
+    sp.u32_(1);
+    sp.u16_((u16)nv); sp.u16_((u16)(tris.size() / 3)); sp.u16_((u16)nbones); sp.u16_(0); sp.u16_(4);
+    for (u32 k = 0; k < nbones; k++) sp.u16_((u16)k);
+    sp.u8_(1);
+    for (u32 v = 0; v < nv; v++) sp.u16_((u16)v);
+    sp.u8_(1);
+    for (u32 v = 0; v < nv; v++)
+        for (u32 j = 0; j < 4; j++) sp.f(j < w[v].size() ? w[v][j].second : 0.f);
+    sp.u8_(1);
+    for (u16 t : tris) sp.u16_(t);
+    sp.u8_(1);
+    for (u32 v = 0; v < nv; v++)
+        for (u32 j = 0; j < 4; j++) sp.u8_(j < w[v].size() ? (u8)w[v][j].first : 0);
+    sp.u16_(0);
+    s32 spart = nb.add("NiSkinPartition", sp);
+    W si;
+    si.s32_(sdata); si.s32_(spart); si.s32_(root); si.u32_(nbones);
+    for (s32 b : bones) si.s32_(b);
+    si.u32_(1); si.u16_(0x0101); si.u16_(32);
+    s32 sinst = nb.add("BSDismemberSkinInstance", si);
+    W sh;
+    const f32 st[3] = {1, 0, 0};
+    nb.av(sh, "Body", st, 1);
+    sh.s32_(data); sh.s32_(sinst); sh.u32_(0); sh.s32_(-1); sh.u8_(0); sh.s32_(-1); sh.s32_(-1);
+    s32 shape = nb.add("NiTriShape", sh);
+    std::vector<s32> ch = bones;
+    ch.push_back(shape);
+    W r;
+    nb.node(r, "Root", kZero, 1, -1, ch);
+    nb.set(root, r);
+    return nb.finish(root);
+}
+
+static void test_skin_basic(int &fails) {
+    int f0 = g_fail;
+    std::vector<std::array<f32, 3>> pos = {{0, 0, 0}, {10, 0, 0}, {0, 10, 0}, {10, 10, 5}};
+    std::vector<std::vector<std::pair<u16, f32>>> w = {
+        {{0, 1.f}}, {{0, 0.5f}, {1, 0.5f}}, {{0, 0.25f}, {1, 0.75f}}, {{1, 1.f}}};
+    std::vector<u8> nifb = make_skin_nif(pos, w, {0, 1, 2, 2, 1, 3}, 2);
+    SkinResult res;
+    std::string err;
+    SkinOptions opt;
+    CHECK(convert_skinned_nif(nifb.data(), nifb.size(), "meshes/test/body.nif", opt, res, err));
+    if (!err.empty()) std::fprintf(stderr, "  skin err: %s\n", err.c_str());
+    std::vector<u32> al((res.payload.size() + 3) / 4);
+    std::memcpy(al.data(), res.payload.data(), res.payload.size());
+    const u8 *p = (const u8 *)al.data();
+    std::string v = validate_skinned_oskm(p, res.payload.size());
+    if (!v.empty()) std::fprintf(stderr, "  validate: %s\n", v.c_str());
+    CHECK(v.empty());
+    CHECK(res.stats.bind_check_max_err < 1e-4f);  // overall transform ignored, inverse bind correct
+    CHECK(res.stats.overall_not_identity == 1);
+    const OskMeshHeader *h = (const OskMeshHeader *)p;
+    CHECK(h->vertex_format == OSK_VF_SKINNED && h->vertex_stride == 32 && (h->flags & OSK_MESH_F_SKINNED));
+    const OskSkinHeader *sh = (const OskSkinHeader *)(p + h->reserved[0]);
+    CHECK(sh->magic == OSK_SKIN_MAGIC && sh->bone_count == 2 && sh->submesh_count == 1);
+    const u64 *hashes = (const u64 *)(p + sh->bone_hash_offset);
+    const char *n0 = "Bone 0 [B0]", *n1 = "Bone 1 [B1]";
+    CHECK(hashes[0] == osk_fnv1a64(n0, std::strlen(n0), OSK_FNV64_OFFSET));
+    CHECK(hashes[1] == osk_fnv1a64(n1, std::strlen(n1), OSK_FNV64_OFFSET));
+    const f32 *ib = (const f32 *)(p + sh->inv_bind_offset);
+    NEAR(ib[3], 0, 1e-5); NEAR(ib[7], 0, 1e-5); NEAR(ib[11], 0, 1e-5);         // bone 0 at origin
+    NEAR(ib[12 + 3], 0, 1e-5); NEAR(ib[12 + 11], -10, 1e-5);                   // bone 1 at z = 10
+    const OskSkinSubmesh *ss = (const OskSkinSubmesh *)(p + sh->palette_offset);
+    CHECK(ss->body_part == 32 && ss->part_flags == 0x0101 && ss->palette_count == 2);
+    // vertex data: positions baked with the shape transform (x + 1); weights sum to 255; 0.5/0.5 -> 128/127
+    const OskSubmesh *sm = (const OskSubmesh *)(p + h->submesh_offset);
+    int half = 0, quarter = 0;
+    for (u32 i = 0; i < sm->vertex_count; i++) {
+        const u8 *vx = p + h->vertex_offset + i * 32;
+        const s16 *q = (const s16 *)vx;
+        f32 x = q[0] * h->pos_scale[0] + h->pos_bias[0];
+        CHECK(x > 0.5f);  // all x shifted by +1
+        CHECK(vx[28] + vx[29] + vx[30] + vx[31] == 255);
+        if ((vx[28] == 128 && vx[29] == 127) || (vx[28] == 127 && vx[29] == 128)) half++;
+        if ((vx[28] == 191 && vx[29] == 64) || (vx[28] == 64 && vx[29] == 191)) quarter++;
+    }
+    CHECK(half == 1);
+    CHECK(quarter == 1);
+
+    // palette split: 6 bones, each vertex bound to its own bone, 2 triangles, palette limit 4 -> 2 submeshes
+    std::vector<std::array<f32, 3>> p6 = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0}};
+    std::vector<std::vector<std::pair<u16, f32>>> w6;
+    for (u16 k = 0; k < 6; k++) w6.push_back({{k, 1.f}});
+    std::vector<u8> n6 = make_skin_nif(p6, w6, {0, 1, 2, 3, 4, 5}, 6);
+    SkinResult r6;
+    SkinOptions o6;
+    o6.max_palette = 4;
+    CHECK(convert_skinned_nif(n6.data(), n6.size(), "meshes/test/split.nif", o6, r6, err));
+    CHECK(r6.stats.submeshes == 2 && r6.stats.partitions_split == 1 && r6.stats.max_palette == 3);
+    std::vector<u32> a6((r6.payload.size() + 3) / 4);
+    std::memcpy(a6.data(), r6.payload.data(), r6.payload.size());
+    CHECK(validate_skinned_oskm((const u8 *)a6.data(), r6.payload.size()).empty());
+    CHECK(r6.stats.bind_check_max_err < 1e-4f);
+    fails += 0;
+    (void)f0;
+}
+
+void run_skin_tests(int &fails) { test_skin_basic(fails); }

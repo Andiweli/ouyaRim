@@ -6,6 +6,7 @@
 
 #include <osk/types.h>
 
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -36,6 +37,35 @@ struct NifMaterial {
     u8 alpha_threshold = 0;
 };
 
+// Skinning data of one geometry (NiSkinInstance / BSDismemberSkinInstance + NiSkinData + NiSkinPartition).
+// Transforms are row-major 3x4 acting on column vectors (p' = M*p), like everything else in this reader.
+struct NifSkinPartition {
+    std::vector<u16> bones;     // palette: indices into NifSkin::bone_names
+    std::vector<u16> vmap;      // partition vertex -> geometry vertex
+    std::vector<f32> weights;   // [vmap.size() * weights_per_vertex]
+    std::vector<u8> bone_idx;   // [vmap.size() * weights_per_vertex], index into `bones`
+    u32 weights_per_vertex = 0;
+    std::vector<u32> tris;      // triangle list in PARTITION vertex numbering (strips expanded)
+    u32 degenerate = 0;
+    u16 body_part = 0xFFFF;     // BSDismemberSkinInstance body part (SBP_* id), 0xFFFF = none
+    u16 part_flags = 0;
+};
+
+struct NifSkin {
+    std::string instance_type;              // NiSkinInstance / BSDismemberSkinInstance
+    std::string skeleton_root;              // name of the skeleton root node
+    std::vector<std::string> bone_names;    // exact node names (osk_fnv1a64 of these = bone name hash)
+    std::vector<s32> bone_blocks;
+    std::vector<std::array<f32, 12>> skin_to_bone;  // NiSkinData per-bone transform
+    std::vector<std::array<f32, 12>> bone_world;    // bind-pose world of the bone node in this NIF (if visited)
+    std::vector<u8> bone_world_valid;
+    f32 overall[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // NiSkinData overall skin transform
+    f32 shape_world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // transform baked into NifGeom::pos
+    // NiSkinData per-vertex influences (bone, weight) when present (has_vertex_weights)
+    std::vector<std::vector<std::pair<u16, f32>>> vertex_weights;  // per geometry vertex
+    std::vector<NifSkinPartition> parts;
+};
+
 struct NifGeom {
     std::string name;
     std::string block_type;      // NiTriShape / NiTriStrips / BSLODTriShape ...
@@ -51,6 +81,8 @@ struct NifGeom {
     bool from_strips = false;
     bool tangent_from_extra = false;
     NifMaterial mat;
+    bool skinned = false;
+    NifSkin skin;  // valid when skinned
 };
 
 struct NifStats {
@@ -65,13 +97,45 @@ struct NifStats {
     std::vector<std::string> size_mismatch_types;
 };
 
+// Raw block table, kept so other passes (collision) can read blocks the geometry walker ignores.
+struct NifBlockTable {
+    std::vector<std::string> type_names;
+    std::vector<u16> type_of;
+    std::vector<size_t> offs;
+    std::vector<u32> sizes;
+    std::vector<std::string> strings;
+    std::vector<s32> roots;
+    bool valid(s32 b) const { return b >= 0 && (size_t)b < type_of.size(); }
+    const std::string &type(s32 b) const { return type_names[type_of[(size_t)b]]; }
+};
+
+// A NiCollisionObject met on a node or geometry of the scene graph, with the owner's object-space
+// transform (same convention and root handling as the baked render geometry).
+struct NifCollisionRef {
+    s32 block = -1;              // bhkCollisionObject / bhkBlendCollisionObject / bhkSPCollisionObject ...
+    s32 owner = -1;              // owning node block
+    std::string owner_name;
+    f32 world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    bool hidden = false;         // owner (or an ancestor) has the hidden flag
+};
+
+struct NifParseOptions {
+    bool skinned = false;    // parse skinned geometry (NifGeom::skinned) instead of skipping it
+    bool collision = false;  // record NifFile::collisions (also under hidden nodes, flagged)
+    bool node_worlds = false; // fill NifFile::node_world_by_name (skeleton NIFs)
+};
+
 struct NifFile {
     u32 version = 0, user_version = 0, bs_version = 0;
     std::vector<NifGeom> geoms;
     NifStats stats;
+    NifBlockTable blocks;
+    std::vector<NifCollisionRef> collisions;
+    std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
 };
 
 bool nif_parse(const u8 *data, size_t size, NifFile &out, std::string &err);
+bool nif_parse(const u8 *data, size_t size, const NifParseOptions &opt, NifFile &out, std::string &err);
 
 // Skyrim shader flag bits used by the converter.
 enum : u32 {

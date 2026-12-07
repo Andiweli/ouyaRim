@@ -53,7 +53,7 @@ struct GeomData {
 
 class Parser {
 public:
-    Parser(const u8 *d, size_t n, NifFile &out) : d_(d), n_(n), out_(out) {}
+    Parser(const u8 *d, size_t n, const NifParseOptions &opt, NifFile &out) : d_(d), n_(n), opt_(opt), out_(out) {}
 
     void run() {
         header();
@@ -63,13 +63,17 @@ public:
         u32 nroots = r.u32_();
         std::vector<s32> roots;
         for (u32 i = 0; i < nroots && i < 4096; i++) roots.push_back(r.s32_());
-        for (s32 root : roots) visit(root, Xf(), 0);
+        out_.blocks.roots = roots;
+        for (s32 root : roots) visit(root, Xf(), 0, false);
+        if (opt_.skinned) resolve_skin_bones();
     }
 
 private:
     const u8 *d_;
     size_t n_;
+    NifParseOptions opt_;
     NifFile &out_;
+    std::map<s32, Xf> node_world_;  // world transform of every visited node (skin bone lookup)
     std::vector<std::string> types_;
     std::vector<u16> type_of_;
     std::vector<u32> sizes_;
@@ -144,6 +148,11 @@ private:
             out_.stats.block_types[types_[type_of_[i]]]++;
         }
         footer_ = o;
+        out_.blocks.type_names = types_;
+        out_.blocks.type_of = type_of_;
+        out_.blocks.offs = offs_;
+        out_.blocks.sizes = sizes_;
+        out_.blocks.strings = strings_;
     }
 
     void read_net(Reader &r, AVObject &o) {
@@ -185,19 +194,21 @@ private:
         return t == "NiTriShape" || t == "NiTriStrips" || t == "BSLODTriShape" || t == "BSSegmentedTriShape";
     }
 
-    void visit(s32 b, const Xf &parent, int depth) {
+    void visit(s32 b, const Xf &parent, int depth, bool hidden) {
         if (!valid(b) || depth > 64) return;
         if (visiting_.count(b)) return;
         visiting_.insert(b);
         const std::string &t = type(b);
         if (is_node_type(t)) {
             if (t == "RootCollisionNode" || t == "NiCamera" || t == "AvoidNode") {
-                out_.stats.unhandled[t]++;
+                if (!hidden) out_.stats.unhandled[t]++;
             } else {
-                node(b, parent, depth);
+                node(b, parent, depth, hidden);
             }
         } else if (is_geom_type(t)) {
-            geom(b, parent);
+            if (!hidden) geom(b, parent);
+            else if (opt_.collision) geom_collision_only(b, parent);
+        } else if (hidden) {
         } else {
             out_.stats.unhandled[t]++;
             if (t.find("Particle") != std::string::npos || t.find("PSys") != std::string::npos)
@@ -206,12 +217,42 @@ private:
         visiting_.erase(b);
     }
 
-    void node(s32 b, const Xf &parent, int depth) {
+    void record_collision(s32 b, const AVObject &o, const Xf &w, bool hidden) {
+        if (!opt_.collision || o.collision < 0) return;
+        NifCollisionRef c;
+        c.block = o.collision;
+        c.owner = b;
+        c.owner_name = o.name;
+        std::memcpy(c.world, w.m, sizeof c.world);
+        c.hidden = hidden;
+        out_.collisions.push_back(c);
+    }
+
+    void geom_collision_only(s32 b, const Xf &parent) {
         Reader r = block(b);
         AVObject o;
         read_av(r, o);
-        if (o.collision >= 0) out_.stats.collision_objects++;
-        if (o.flags & 1) { out_.stats.hidden_skipped++; return; }
+        record_collision(b, o, Xf::mul(parent, o.local), true);
+    }
+
+    void node(s32 b, const Xf &parent, int depth, bool hidden) {
+        Reader r = block(b);
+        AVObject o;
+        read_av(r, o);
+        if (o.collision >= 0 && !hidden) out_.stats.collision_objects++;
+        Xf w = Xf::mul(parent, o.local);
+        node_world_[b] = w;
+        if (opt_.node_worlds && !out_.node_world_by_name.count(o.name)) {
+            std::array<f32, 12> a;
+            std::memcpy(a.data(), w.m, 48);
+            out_.node_world_by_name[o.name] = a;
+        }
+        if (o.flags & 1) {
+            if (!hidden) out_.stats.hidden_skipped++;
+            if (!opt_.collision) return;
+            hidden = true;
+        }
+        record_collision(b, o, w, hidden);
         u32 nch = r.u32_();
         if (nch > 100000) throw ParseError("bad child count");
         std::vector<s32> ch(nch);
@@ -226,9 +267,8 @@ private:
             if (idx < ch.size()) ch = {ch[idx]};
             else ch.clear();
         }
-        if (t == "NiBillboardNode") out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
-        Xf w = Xf::mul(parent, o.local);
-        for (s32 c : ch) visit(c, w, depth + 1);
+        if (t == "NiBillboardNode" && !hidden) out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
+        for (s32 c : ch) visit(c, w, depth + 1, hidden);
     }
 
     void geom(s32 b, const Xf &parent) {
@@ -236,7 +276,12 @@ private:
         AVObject o;
         read_av(r, o);
         if (o.collision >= 0) out_.stats.collision_objects++;
-        if (o.flags & 1) { out_.stats.hidden_skipped++; return; }
+        if (o.flags & 1) {
+            out_.stats.hidden_skipped++;
+            record_collision(b, o, Xf::mul(parent, o.local), true);
+            return;
+        }
+        record_collision(b, o, Xf::mul(parent, o.local), false);
         s32 data = r.s32_();
         s32 skin = r.s32_();
         u32 nmat = r.u32_();
@@ -249,7 +294,7 @@ private:
             shader = r.s32_();
             alpha = r.s32_();
         }
-        if (skin >= 0) { out_.stats.skinned_skipped++; return; }
+        if (skin >= 0 && !opt_.skinned) { out_.stats.skinned_skipped++; return; }
         if (!valid(data)) { out_.stats.geom_no_data++; return; }
         GeomData gd;
         const std::string &dt = type(data);
@@ -300,6 +345,11 @@ private:
         g.uv = std::move(gd.uv);
         g.col = std::move(gd.col);
         g.tris = std::move(gd.tris);
+        if (skin >= 0) {
+            g.skinned = true;
+            std::memcpy(g.skin.shape_world, w.m, sizeof w.m);
+            read_skin(skin, (u32)nv, g.skin);
+        }
         out_.geoms.push_back(std::move(g));
     }
 
@@ -390,6 +440,162 @@ private:
         check_consumed(r, b);
     }
 
+    // NiTransform: rotation (row-major for column vectors), translation, scale -> 3x4.
+    static void read_transform(Reader &r, f32 *m) {
+        f32 R[9], t[3];
+        for (f32 &v : R) v = r.f32_();
+        for (f32 &v : t) v = r.f32_();
+        f32 s = r.f32_();
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) m[i * 4 + j] = R[i * 3 + j] * s;
+            m[i * 4 + 3] = t[i];
+        }
+    }
+
+    void read_skin(s32 inst, u32 nv, NifSkin &sk) {
+        if (!valid(inst)) throw ParseError("bad skin instance ref");
+        const std::string &it = type(inst);
+        if (it != "NiSkinInstance" && it != "BSDismemberSkinInstance")
+            throw ParseError("unsupported skin instance " + it);
+        sk.instance_type = it;
+        Reader r = block(inst);
+        s32 data = r.s32_();
+        s32 part = r.s32_();
+        s32 skel = r.s32_();
+        u32 nb = r.u32_();
+        if (nb > 1024) throw ParseError("bad bone count");
+        for (u32 i = 0; i < nb; i++) sk.bone_blocks.push_back(r.s32_());
+        std::vector<std::pair<u16, u16>> dism;
+        if (it == "BSDismemberSkinInstance") {
+            u32 np = r.u32_();
+            if (np > 1024) throw ParseError("bad dismember partition count");
+            for (u32 i = 0; i < np; i++) {
+                u16 f = r.u16_(), bp = r.u16_();
+                dism.push_back({f, bp});
+            }
+        }
+        check_consumed(r, inst);
+        if (valid(skel)) {
+            Reader sr = block(skel);
+            AVObject so;
+            read_net(sr, so);
+            sk.skeleton_root = so.name;
+        }
+        for (s32 bb : sk.bone_blocks) {
+            std::string nm;
+            if (valid(bb)) {
+                Reader br = block(bb);
+                AVObject bo;
+                read_net(br, bo);
+                nm = bo.name;
+            }
+            sk.bone_names.push_back(nm);
+        }
+        // NiSkinData
+        if (!valid(data) || type(data) != "NiSkinData") throw ParseError("skin without NiSkinData");
+        {
+            Reader dr = block(data);
+            read_transform(dr, sk.overall);
+            u32 dnb = dr.u32_();
+            if (dnb != nb) throw ParseError("NiSkinData bone count mismatch");
+            bool has_w = dr.u8_() != 0;
+            if (has_w) sk.vertex_weights.resize(nv);
+            sk.skin_to_bone.resize(nb);
+            for (u32 i = 0; i < nb; i++) {
+                read_transform(dr, sk.skin_to_bone[i].data());
+                dr.skip(16);  // bounding sphere
+                u32 n = dr.u16_();
+                if (has_w) {
+                    for (u32 k = 0; k < n; k++) {
+                        u16 vi = dr.u16_();
+                        f32 wt = dr.f32_();
+                        if (vi < nv) sk.vertex_weights[vi].push_back({(u16)i, wt});
+                    }
+                }
+            }
+            check_consumed(dr, data);
+        }
+        // NiSkinPartition
+        if (valid(part) && type(part) == "NiSkinPartition") {
+            Reader pr = block(part);
+            u32 np = pr.u32_();
+            if (np > 4096) throw ParseError("bad skin partition count");
+            for (u32 p = 0; p < np; p++) {
+                NifSkinPartition sp;
+                u32 pnv = pr.u16_(), pnt = pr.u16_(), pnb = pr.u16_(), pns = pr.u16_(), pnw = pr.u16_();
+                sp.weights_per_vertex = pnw;
+                sp.bones.resize(pnb);
+                for (auto &v : sp.bones) {
+                    v = pr.u16_();
+                    if (v >= nb) throw ParseError("partition bone out of range");
+                }
+                if (pr.u8_()) {
+                    sp.vmap.resize(pnv);
+                    for (auto &v : sp.vmap) {
+                        v = pr.u16_();
+                        if (v >= nv) throw ParseError("partition vertex map out of range");
+                    }
+                } else {
+                    for (u32 i = 0; i < pnv; i++) sp.vmap.push_back((u16)i);
+                }
+                if (pr.u8_()) {
+                    sp.weights.resize((size_t)pnv * pnw);
+                    pr.bytes(sp.weights.data(), sp.weights.size() * 4);
+                }
+                std::vector<u16> lens(pns);
+                for (auto &l : lens) l = pr.u16_();
+                if (pr.u8_()) {
+                    if (pns) {
+                        for (u32 s = 0; s < pns; s++) {
+                            std::vector<u32> st(lens[s]);
+                            for (auto &v : st) v = pr.u16_();
+                            for (size_t i = 2; i < st.size(); i++) {
+                                u32 a = st[i - 2], bb = st[i - 1], c = st[i];
+                                if (i & 1) std::swap(bb, c);
+                                if (a == bb || bb == c || a == c) { sp.degenerate++; continue; }
+                                sp.tris.insert(sp.tris.end(), {a, bb, c});
+                            }
+                        }
+                    } else {
+                        for (u32 i = 0; i < pnt; i++) {
+                            u32 a = pr.u16_(), bb = pr.u16_(), c = pr.u16_();
+                            if (a == bb || bb == c || a == c) { sp.degenerate++; continue; }
+                            sp.tris.insert(sp.tris.end(), {a, bb, c});
+                        }
+                    }
+                }
+                for (u32 t : sp.tris)
+                    if (t >= pnv) throw ParseError("partition triangle index out of range");
+                if (pr.u8_()) {
+                    sp.bone_idx.resize((size_t)pnv * pnw);
+                    pr.bytes(sp.bone_idx.data(), sp.bone_idx.size());
+                }
+                pr.u16_();  // unknown short (20.2.0.7: present per partition, verified via the block size table)
+                if (p < dism.size()) {
+                    sp.part_flags = dism[p].first;
+                    sp.body_part = dism[p].second;
+                }
+                sk.parts.push_back(std::move(sp));
+            }
+            check_consumed(pr, part);
+        }
+    }
+
+    void resolve_skin_bones() {
+        for (auto &g : out_.geoms) {
+            if (!g.skinned) continue;
+            NifSkin &sk = g.skin;
+            sk.bone_world.resize(sk.bone_blocks.size());
+            sk.bone_world_valid.assign(sk.bone_blocks.size(), 0);
+            for (size_t i = 0; i < sk.bone_blocks.size(); i++) {
+                auto itw = node_world_.find(sk.bone_blocks[i]);
+                if (itw == node_world_.end()) continue;
+                std::memcpy(sk.bone_world[i].data(), itw->second.m, 48);
+                sk.bone_world_valid[i] = 1;
+            }
+        }
+    }
+
     void read_material(s32 shader, s32 alpha, NifMaterial &m) {
         if (valid(shader)) {
             const std::string &t = type(shader);
@@ -458,9 +664,13 @@ private:
 }  // namespace
 
 bool nif_parse(const u8 *data, size_t size, NifFile &out, std::string &err) {
+    return nif_parse(data, size, NifParseOptions(), out, err);
+}
+
+bool nif_parse(const u8 *data, size_t size, const NifParseOptions &opt, NifFile &out, std::string &err) {
     out = NifFile();
     try {
-        Parser p(data, size, out);
+        Parser p(data, size, opt, out);
         p.run();
     } catch (const std::exception &e) {
         err = e.what();

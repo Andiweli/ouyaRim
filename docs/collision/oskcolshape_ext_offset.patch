@@ -1,0 +1,18 @@
+Proposed change to engine/game/collision.h (owner F / lead). Layout-neutral: renames the unused field that
+OSKH payloads already use, and documents the in-place contract. No code change required in collision.c.
+
+--- a/engine/game/collision.h
++++ b/engine/game/collision.h
+@@ typedef struct OskColShape {
+     u32 magic;
+     u32 vert_count, tri_count, node_count;
+     f32 min[3], max[3];
+     u32 node_offset;  /* OskColNode[] */
+     u32 vert_offset;  /* f32[vert_count*3] */
+     u32 index_offset; /* u16[tri_count*3], in BVH leaf order */
+-    u32 reserved;
++    u32 ext_offset;   /* 0, or offset of an OskColShapeExt (docs/collision/collision_format.h): per-triangle
++                         havok materials, multi-part chaining. Ignored by queries. */
+ } OskColShape;
++OSK_STATIC_ASSERT(sizeof(OskColShape) == 56, "OskColShape is an on-disk format (OSKH payloads)");
++OSK_STATIC_ASSERT(sizeof(OskColNode) == 32, "OskColNode is an on-disk format (OSKH payloads)");
