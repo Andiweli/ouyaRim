@@ -1,9 +1,17 @@
 // osk-script: Papyrus tooling. Owner: S.
 //   osk-script parse  --data <Skyrim/Data>                 parse every scripts/*.pex (Misc.bsa + Update.bsa)
 //   osk-script dump   --data <dir> <ScriptName>            disassemble one script
+//   osk-script convert --data <dir> [--out scripts.osk]       compile all scripts (+ ESM VMAD bindings) into a pak,
+//                                                           write scripts_report.txt next to it
 #include "bsa.h"
 #include "pex.h"
+#include "script_compile.h"
 #include "util.h"
+
+#include "common/pak_writer.h"
+
+#include <algorithm>
+#include <memory>
 
 #include <cstdio>
 #include <cstdlib>
@@ -135,11 +143,99 @@ static int cmd_parse() {
     return failures.empty() ? 0 : 1;
 }
 
+static std::string g_out = "/Users/jwalr/OpenSK-Vita-data/scripts.osk";
+
+static bool load_all(oska::BsaSet &set, script::Compiler &c, size_t *count) {
+    *count = 0;
+    for (auto &p : set.list("scripts/")) {
+        if (!oska::ends_with(p, ".pex")) continue;
+        std::vector<u8> b;
+        std::string err;
+        auto f = std::make_unique<pex::File>();
+        if (!set.extract(p, b, &err) || !pex::parse(b.data(), b.size(), *f, &err)) {
+            std::fprintf(stderr, "skip %s: %s\n", p.c_str(), err.c_str());
+            continue;
+        }
+        c.add(std::move(f));
+        (*count)++;
+    }
+    return true;
+}
+
+int write_census(const script::Compiler &c, std::string &out);
+
+static int cmd_convert() {
+    oska::BsaSet set;
+    if (!open_scripts(set)) return 1;
+    oska::Timer t;
+    script::Compiler c;
+    size_t n = 0;
+    load_all(set, c, &n);
+    double t_load = t.sec();
+    std::string err;
+    c.compile(&err);
+    double t_comp = t.sec() - t_load;
+    for (auto *cl : c.classes())
+        if (cl->failed) std::printf("FAIL %s: %s\n", cl->name.c_str(), cl->error.c_str());
+    osk::PakWriter w;
+    if (!w.open(g_out)) { std::fprintf(stderr, "cannot write %s\n", g_out.c_str()); return 1; }
+    u64 class_bytes = 0;
+    for (auto *cl : c.classes()) {
+        if (cl->failed) continue;
+        w.add(osk_scr_class_key(cl->name_id), OSK_ASSET_RAW, cl->payload.data(), cl->payload.size(),
+              "scripts/" + cl->lname + ".pex");
+        class_bytes += cl->payload.size();
+    }
+    auto idx = c.index_payload();
+    w.add(osk_scr_index_key(), OSK_ASSET_RAW, idx.data(), idx.size(), "<script index>");
+    if (!w.finish()) { std::fprintf(stderr, "write failed\n"); return 1; }
+    const auto &s = c.stats();
+    std::string rep = oska::fmt(
+        "osk-script convert: %zu pex loaded, %zu classes, %zu failed, %.2f s load + %.2f s compile\n"
+        "index payload %.1f KB (%zu names, %zu natives); class payloads %.1f MB total\n",
+        n, s.classes, s.failed, t_load, t_comp, idx.size() / 1024.0, c.names().names.size(), c.natives().size(),
+        class_bytes / 1048576.0);
+    write_census(c, rep);
+    std::fputs(rep.c_str(), stdout);
+    std::string rp = g_out.substr(0, g_out.find_last_of('/') + 1) + "scripts_report.txt";
+    oska::write_text(rp, rep);
+    std::printf("wrote %s (%zu entries) and %s\n", g_out.c_str(), w.entry_count(), rp.c_str());
+    return s.failed ? 1 : 0;
+}
+
+int write_census(const script::Compiler &c, std::string &rep) {
+    const auto &s = c.stats();
+    rep += oska::fmt("script functions %zu (+%zu native decls), instructions %zu, code words %zu (%.1f KB)\n",
+                     s.functions, s.native_decls, s.instructions, s.code_words, s.code_words * 4 / 1024.0);
+    rep += oska::fmt("calls: native(static-resolved) %zu, dynamic method %zu, script static %zu, parent %zu; "
+                     "unknown receiver type %zu, unresolved dynamic name %zu; missing parent classes %zu\n",
+                     s.calls_native, s.calls_dynamic, s.calls_static_script, s.calls_parent, s.unknown_receiver_type,
+                     s.unresolved_dynamic, s.missing_parent);
+    rep += oska::fmt("propget %zu propset %zu\nopcode histogram:\n", s.propget, s.propset);
+    for (auto &o : s.opcode_counts)
+        rep += oska::fmt("  %-20s %zu\n", o.first == OSK_SCR_OP_CALLNATIVE ? "callnative" : pex::op_name(o.first), o.second);
+    std::vector<const script::NativeInfo *> nat;
+    size_t used = 0;
+    for (auto &n : c.natives()) { nat.push_back(&n); used += n.refs > 0; }
+    std::sort(nat.begin(), nat.end(), [](auto *a, auto *b) { return a->refs > b->refs; });
+    rep += oska::fmt("natives declared %zu, referenced by at least one call site %zu\ntop natives by static call sites:\n",
+                     nat.size(), used);
+    for (size_t i = 0; i < nat.size() && i < 150; i++)
+        rep += oska::fmt("  %4zu %6u  %s%s\n", i + 1, nat[i]->refs, nat[i]->label.c_str(),
+                         (nat[i]->flags & OSK_SCR_FF_GLOBAL) ? " [global]" : "");
+    std::vector<std::pair<std::string, size_t>> dyn(s.dynamic_names.begin(), s.dynamic_names.end());
+    std::sort(dyn.begin(), dyn.end(), [](auto &a, auto &b) { return a.second > b.second; });
+    rep += "top dynamic (script-defined) method names:\n";
+    for (size_t i = 0; i < dyn.size() && i < 40; i++) rep += oska::fmt("  %6zu  %s\n", dyn[i].second, dyn[i].first.c_str());
+    return 0;
+}
+
 int main(int argc, char **argv) {
     std::vector<std::string> pos;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) g_data = argv[++i];
+        else if (a == "--out" && i + 1 < argc) g_out = argv[++i];
         else pos.push_back(a);
     }
     if (pos.empty()) {
@@ -147,6 +243,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (pos[0] == "parse") return cmd_parse();
+    if (pos[0] == "convert") return cmd_convert();
     if (pos[0] == "dump" && pos.size() > 1) return cmd_dump(pos[1]);
     std::fprintf(stderr, "unknown command\n");
     return 2;
