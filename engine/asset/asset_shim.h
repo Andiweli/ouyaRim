@@ -1,4 +1,6 @@
-/* PRIVATE SHIM for engine/asset + engine/world until engine/core + engine/platform (agent C) land.
+/* Adapter for engine/asset + engine/world onto engine/core + engine/platform (since 2026-12-08 the
+ * implementation delegates to core/platform; kept so D's call sites stay unchanged).
+ * Original note: PRIVATE SHIM until engine/core + engine/platform (agent C) land.
  *
  * Every symbol here is `oskshim_<name>` where `osk_<name>` is the INTERFACES.md function it stands
  * in for, so the swap is mechanical: replace this header's body with includes of
@@ -12,6 +14,9 @@
 #define OSK_ASSET_SHIM_H
 
 #include <osk/types.h>
+#include "core/log.h"
+#include "platform/file.h"
+#include "platform/thread.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,9 +56,9 @@ size_t oskshim_heap_used(const OskShimHeap *h);
 size_t oskshim_heap_largest_free(const OskShimHeap *h);
 
 /* ---- threads (platform/thread.h) ---- */
-typedef struct OskShimThread { uintptr_t h; } OskShimThread;
-typedef struct OskShimMutex { u64 storage[8]; } OskShimMutex;  /* fits pthread_mutex_t / LwMutexWork */
-typedef struct OskShimSema { uintptr_t h; u64 storage[8]; } OskShimSema;
+typedef struct OskShimThread { OskThread *t; } OskShimThread;
+typedef struct OskShimMutex { OskMutex m; } OskShimMutex;
+typedef struct OskShimSema { OskSemaphore s; } OskShimSema;
 typedef void (*OskShimThreadFn)(void *arg);
 /* core_mask: 0 = any; bit n = core n. priority: 0 = default, <0 higher, >0 lower (mapped per OS). */
 OskResult oskshim_thread_create(OskShimThread *t, const char *name, OskShimThreadFn fn, void *arg, int priority,
@@ -70,7 +75,7 @@ void oskshim_sema_signal(OskShimSema *s);
 void oskshim_sleep_us(u32 us);
 
 /* ---- files (platform/file.h): synchronous, IO thread (and mount/open at load time) only ---- */
-typedef struct OskShimFile { intptr_t fd; } OskShimFile;
+typedef struct OskShimFile { OskFile f; } OskShimFile;
 OskResult oskshim_file_open(OskShimFile *f, const char *path);
 s64 oskshim_file_size(OskShimFile *f);
 /* Returns bytes read (== size on success) or negative OskResult. Thread-safe positional read. */

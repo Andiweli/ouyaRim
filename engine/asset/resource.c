@@ -915,6 +915,9 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     memset(&R, 0, sizeof R);
     R.cfg = *cfg;
     R.gpu = cfg->gpu;
+    /* OskGpuApi v2 late binding takes effect unless the caller overrides it via cfg->ext. */
+    if (R.gpu && !R.cfg.ext.mesh_set_textures) R.cfg.ext.mesh_set_textures = R.gpu->mesh_set_textures;
+    if (R.gpu && !R.cfg.ext.terrain_set_textures) R.cfg.ext.terrain_set_textures = R.gpu->terrain_set_textures;
     if (R.cfg.max_resources == 0 || R.cfg.max_resources > (1u << IDX_BITS)) R.cfg.max_resources = 8192;
     if (R.cfg.max_issue_per_update > MAX_ISSUE) R.cfg.max_issue_per_update = MAX_ISSUE;
     if (R.cfg.max_tex_headers > 0xFFFE) R.cfg.max_tex_headers = 0xFFFE;
