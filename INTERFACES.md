@@ -94,3 +94,13 @@ named new field/flag rather than changing existing layouts.
   OskCellRef.world = [scale·R | pos]. Details in tools/oskc/world_FORMAT_NOTES.md.
 - **Riverwood** grid (5,-11) (cells x 3..6, y -13..-9); **Whiterun** city is worldspace WhiterunWorld
   (cells x 4..7, y -3..0); default converted region Tamriel x 0..11, y -13..0.
+- **GXM swizzled texture layout (B1, ported from vitaGL and unit-tested against a literal port of its loop;
+  Vita3K/hardware confirmation pending from Agent A):** UBC levels are swizzled as (w/4)x(h/4) grids of 8/16-byte
+  block "texels". Element (x,y) in a POT w x h grid: m = min(w,h), k = log2 m,
+  index = ((major >> k) << 2k) | morton(x mod m, y mod m), major = coordinate along the longer side,
+  **y bits -> even bit positions, x bits -> odd**. Mips: largest first, tightly packed, no alignment; level i is
+  max(1, ceil(w_i/4)) x max(1, ceil(h_i/4)) blocks, each level swizzled on its own grid, so the tail from level k
+  is byte-identical to a texture converted with base k. NPOT: LINEAR, one level. Host decoder: tools/oskview/tex_decode.h.
+- **Contracts v1.1 (2026-12-08):** OSK_MAT_MODEL_SPACE_NORMALS, OskMaterial.clamp_mode (OSK_CLAMP_S/T bits, 0 = wrap),
+  OSK_SUBMESH_BILLBOARD, OSK_REFF_SPHERE_ESTIMATED, LOD kind semantics (.btr local to block SW corner, .bto world space,
+  2 = .btt reserved), OskCellLight.color[3] = LIGH flags low byte. Layout sizes unchanged.
