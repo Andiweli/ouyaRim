@@ -1,0 +1,221 @@
+/* Private renderer state shared by the engine/gfx/vita sources. */
+#ifndef OSK_GFX_INTERNAL_H
+#define OSK_GFX_INTERNAL_H
+
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+#include <psp2/kernel/sysmem.h>
+
+#include "gfx/gfx.h"
+#include "gfx/gfx_alloc.h"
+
+/* check_no_gl.sh matches "GLES" inside TRIANGLES; this is the single whitelisted spelling. */
+#define GFX_TRIS SCE_GXM_PRIMITIVE_TRIANGLES /* NO_GL_ALLOW */
+
+#define GFX_W 960
+#define GFX_H 544
+#define GFX_STRIDE 960
+#define GFX_DISPLAY_BUFFERS 3
+#define GFX_MAX_PENDING_SWAPS 2
+#define GFX_FRAMES_IN_FLIGHT 3   /* frame ring segments; CPU never gets further ahead than this */
+#define GFX_NOTIFY_SLOTS 8       /* notification words used for per-frame completion fences */
+
+#define GFX_MAX_MESHES 8192
+#define GFX_MAX_TEXTURES 8192
+#define GFX_MAX_PENDING 256
+#define GFX_MAX_PROGRAMS 64
+#define GFX_POOL_NODES 16384
+#define GFX_DEFER_CAP 8192
+#define GFX_CPU_ARENA_BYTES (2u << 20) /* cached CPU memory for per-submesh draw records */
+
+/* Private log helpers (to be swapped for core/log.h once engine/core lands). */
+void gfx_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define GFX_LOGI(...) gfx_log("[gfx] " __VA_ARGS__)
+#define GFX_LOGE(...) gfx_log("[gfx] ERROR: " __VA_ARGS__)
+u64 gfx_time_us(void);
+
+/* ---- GPU memory ------------------------------------------------------------------------------- */
+enum { GFX_POOL_CDRAM = 0, GFX_POOL_MAIN = 1, GFX_POOL_COUNT = 2 };
+
+typedef struct GfxPool {
+    SceUID uid;
+    u8 *base;
+    u32 size;
+    GfxRange range;
+    GfxRangeNode *nodes;
+    const char *name;
+} GfxPool;
+
+typedef struct GfxMem {
+    void *ptr;
+    u32 node;
+    u8 pool;
+} GfxMem;
+
+/* Allocates GPU-mapped memory. `prefer` = GFX_POOL_CDRAM falls back to MAIN when CDRAM is full. */
+int gfx_mem_alloc(u32 size, u32 align, int prefer, GfxMem *out);
+/* Frees once the GPU has finished the frame currently being built (deferred). */
+void gfx_mem_free_deferred(const GfxMem *m);
+/* Immediate free: only for memory the GPU has never seen. */
+void gfx_mem_free_now(const GfxMem *m);
+/* Per-frame transient GPU memory (uncached main memory), valid for the current frame only. */
+void *gfx_frame_alloc(u32 size, u32 align);
+
+/* ---- Programs --------------------------------------------------------------------------------- */
+/* Internal vertex layouts (OskVertexFormat values 1..4 plus private ones). */
+enum {
+    GFX_VL_STATIC = OSK_VF_STATIC,
+    GFX_VL_STATIC_NM = OSK_VF_STATIC_NM,
+    GFX_VL_SKINNED = OSK_VF_SKINNED,
+    GFX_VL_TERRAIN = OSK_VF_TERRAIN,
+    GFX_VL_FLOAT = 8,  /* bench: f32 pos3, f32 nrm3, f32 uv2, u8n col4 (36 B) */
+    GFX_VL_TEXT = 9,   /* f32 pos2, f32 uv2, u8n col4 (20 B) */
+    GFX_VL_CLEAR = 10, /* f32 pos2 */
+    GFX_VL_COUNT = 11
+};
+
+enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4 };
+
+/* Cached default-uniform locations: offset in 32-bit words, or -1 when the program lacks it. */
+enum {
+    GFX_UV_MVP, GFX_UV_WORLD, GFX_UV_POS_SCALE, GFX_UV_POS_BIAS, GFX_UV_SUN_DIR_OBJ, GFX_UV_SUN_DIR,
+    GFX_UV_SUN_COLOR, GFX_UV_AMBIENT, GFX_UV_FOG_PARAMS, GFX_UV_UV_XFORM, GFX_UV_SCREEN, GFX_UV_EXTRA,
+    GFX_UV_CAM_POS, GFX_UV_COUNT
+};
+enum { GFX_UF_FOG_COLOR, GFX_UF_ALPHA_REF, GFX_UF_CLEAR_COLOR, GFX_UF_COUNT };
+
+typedef struct GfxUniform {
+    const SceGxmProgramParameter *param;
+    s16 offset;  /* words; valid only when f32 */
+    u8 f32;      /* direct-write fast path allowed */
+    u8 comps;    /* component count * array size */
+} GfxUniform;
+
+typedef struct GfxProgram {
+    char vname[32], fname[32];
+    u8 layout, blend, used, fold_dequant;
+    SceGxmShaderPatcherId vid, fid;
+    const SceGxmProgram *vgxp, *fgxp;
+    SceGxmVertexProgram *vp;
+    SceGxmFragmentProgram *fp;
+    GfxUniform vu[GFX_UV_COUNT];
+    GfxUniform fu[GFX_UF_COUNT];
+    s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
+    u8 has_vdefault, has_fdefault, discard;
+} GfxProgram;
+
+/* Returns program index or -1. Shaders are looked up by blob name ("<vname>" / "<fname>"). */
+int gfx_program_get(const char *vname, const char *fname, int layout, int blend);
+GfxProgram *gfx_program(int idx);
+int gfx_programs_init(void);
+void gfx_programs_shutdown(void);
+/* Writes `n` floats of uniform `u` into a reserved default uniform buffer. */
+static inline void gfx_uniform_write(void *buf, const GfxUniform *u, const float *v, u32 n) {
+    if (!u->param) return;
+    if (u->f32) {
+        float *d = (float *)buf + u->offset;
+        for (u32 i = 0; i < n; i++) d[i] = v[i];
+    } else {
+        sceGxmSetUniformDataF(buf, u->param, 0, n, v);
+    }
+}
+
+/* ---- Resources -------------------------------------------------------------------------------- */
+enum { GFX_ST_TWO_SIDED = 1, GFX_ST_NO_ZWRITE = 2, GFX_ST_NO_ZTEST = 4, GFX_ST_DECAL = 8 };
+
+typedef struct GfxSubDraw {
+    const void *vb;          /* vertex stream pointer (vertex_first applied) */
+    const u16 *ib;
+    u32 index_count;
+    s16 program;
+    u16 state;               /* GFX_ST_* */
+    OskGpuTexture diffuse;   /* 0 = renderer default (white) */
+    OskGpuTexture normal;
+    f32 alpha_ref;           /* 0..1 */
+} GfxSubDraw;
+
+typedef struct GfxMeshObj {
+    GfxMem mem;              /* payload (header + tables + vertices + indices) */
+    GfxSubDraw *subs;
+    u32 subs_node;           /* node in the CPU arena */
+    u16 sub_count;
+    u8 is_terrain, layout;
+    f32 pos_scale[3], pos_bias[3];
+    f32 uv_xform[4];         /* terrain only */
+    u32 tri_count;
+} GfxMeshObj;
+
+typedef struct GfxTextureObj {
+    SceGxmTexture tex;
+    GfxMem mem;
+    u16 width, height;
+    u8 mips, format, owned;
+} GfxTextureObj;
+
+int gfx_resources_init(void);
+void gfx_resources_shutdown(void);
+GfxMeshObj *gfx_mesh_get(OskGpuMesh h);
+const SceGxmTexture *gfx_texture_get(OskGpuTexture h); /* falls back to the default texture */
+const SceGxmTexture *gfx_default_texture(void);
+/* Creates a texture over memory owned by gfx (font atlas, bench). */
+OskGpuTexture gfx_texture_create_raw(const void *data, SceGxmTextureFormat fmt, u32 w, u32 h, u32 mips, int swizzled);
+const u16 *gfx_terrain_indices(u32 *count);
+/* Single-submesh mesh over caller-owned GPU memory (bench / built-in geometry). */
+OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, int layout, int program,
+                               OskGpuTexture diffuse, u16 state, float alpha_ref);
+
+/* ---- Global state ----------------------------------------------------------------------------- */
+typedef struct GfxState {
+    OskGfxConfig cfg;
+    int initialised;
+    SceGxmContext *ctx;
+    SceGxmShaderPatcher *patcher;
+    SceGxmRenderTarget *rt;
+    GfxPool pool[GFX_POOL_COUNT];
+    void *ctx_host_mem;
+
+    GfxMem disp_mem[GFX_DISPLAY_BUFFERS];
+    SceGxmColorSurface disp_surf[GFX_DISPLAY_BUFFERS];
+    SceGxmSyncObject *disp_sync[GFX_DISPLAY_BUFFERS];
+    u32 front, back;
+    GfxMem depth_mem;
+    SceGxmDepthStencilSurface depth;
+
+    /* frame fences */
+    volatile unsigned int *notify;
+    u32 frame;           /* frame being built (>= 1) */
+    u32 completed;       /* last frame the GPU finished */
+    int in_scene;
+
+    /* frame ring */
+    GfxMem ring_mem;
+    u32 ring_seg_size, ring_used;
+    u8 *ring_seg;
+
+    GfxDefer defer;
+
+    /* per-frame stats */
+    OskRenderStats stats, stats_building;
+    u64 frame_t0;
+    u64 end_scene_us;
+
+    /* state cache */
+    int cur_program, cur_state;
+    const SceGxmTexture *cur_tex[4];
+
+    /* built-in programs */
+    int prog_clear, prog_text;
+    void *clear_tri;     /* static clear triangle vertices */
+} GfxState;
+
+extern GfxState g_gfx;
+
+/* submit/text internals */
+void gfx_state_reset(void);
+void gfx_clear_screen(void);
+int gfx_text_init(void);
+void gfx_text_flush(void);
+void gfx_text_begin_frame(void);
+void gfx_set_program(int idx);
+
+#endif

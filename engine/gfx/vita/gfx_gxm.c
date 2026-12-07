@@ -1,0 +1,446 @@
+/* SceGxm bring-up: memory pools, context, display queue, frame fences, deferred frees.
+ *
+ * Memory placement (see engine/gfx/README.md):
+ *   CDRAM (sceKernelAllocMemBlock USER_CDRAM_RW, mapped RW): display buffers, static mesh and texture
+ *     payloads (GPU-read-heavy, written once by the IO thread). Falls back to the main pool when full.
+ *   Uncached main memory (USER_RW_UNCACHE, mapped): VDM/vertex/fragment rings (default uniform
+ *     buffers live there), shader patcher buffer, USSE code, the per-frame ring for CPU-written dynamic
+ *     data, the depth buffer (only touched on partial renders: no force load/store), overflow payloads.
+ * Nothing the CPU reads back in the frame loop lives in GPU memory: mesh/submesh tables are copied
+ * into cached CPU records at create time.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/processmgr.h>
+
+#include "gfx_internal.h"
+
+GfxState g_gfx;
+
+static GfxRangeNode s_nodes[GFX_POOL_COUNT][GFX_POOL_NODES];
+static GfxDeferEntry s_defer_storage[GFX_DEFER_CAP];
+
+/* ------------------------------------------------------------------------------------------------ */
+/* log / time                                                                                        */
+
+void gfx_log(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf - 2, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n > (int)sizeof buf - 2) n = (int)sizeof buf - 2;
+    if (n == 0 || buf[n - 1] != '\n') { buf[n++] = '\n'; buf[n] = 0; }
+    if (g_gfx.cfg.log_fn) g_gfx.cfg.log_fn(buf);
+    else sceClibPrintf("%s", buf);
+}
+
+u64 gfx_time_us(void) { return sceKernelGetProcessTimeWide(); }
+
+/* ------------------------------------------------------------------------------------------------ */
+/* GPU memory pools                                                                                  */
+
+static int pool_create(GfxPool *p, const char *name, SceKernelMemBlockType type, u32 size, u32 gran,
+                       GfxRangeNode *nodes) {
+    size = OSK_ALIGN_UP(size, gran);
+    p->name = name;
+    p->uid = sceKernelAllocMemBlock(name, type, size, NULL);
+    if (p->uid < 0) {
+        GFX_LOGE("sceKernelAllocMemBlock(%s, %u KB) failed: 0x%08X", name, size >> 10, p->uid);
+        return -1;
+    }
+    void *base = NULL;
+    sceKernelGetMemBlockBase(p->uid, &base);
+    int err = sceGxmMapMemory(base, size, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+    if (err < 0) {
+        GFX_LOGE("sceGxmMapMemory(%s) failed: 0x%08X", name, err);
+        sceKernelFreeMemBlock(p->uid);
+        p->uid = -1;
+        return -1;
+    }
+    p->base = (u8 *)base;
+    p->size = size;
+    p->nodes = nodes;
+    gfx_range_init(&p->range, size, nodes, GFX_POOL_NODES);
+    GFX_LOGI("pool %s: %u KB @ %p", name, size >> 10, base);
+    return 0;
+}
+
+static void pool_destroy(GfxPool *p) {
+    if (p->uid < 0 || !p->base) return;
+    sceGxmUnmapMemory(p->base);
+    sceKernelFreeMemBlock(p->uid);
+    p->uid = -1;
+    p->base = NULL;
+}
+
+int gfx_mem_alloc(u32 size, u32 align, int prefer, GfxMem *out) {
+    if (align < 16) align = 16;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        int pi = attempt == 0 ? prefer : (prefer == GFX_POOL_CDRAM ? GFX_POOL_MAIN : -1);
+        if (pi < 0) break;
+        GfxPool *p = &g_gfx.pool[pi];
+        if (!p->base) continue;
+        u32 off;
+        u32 node = gfx_range_alloc(&p->range, size, align, &off);
+        if (node != GFX_NONE) {
+            out->ptr = p->base + off;
+            out->node = node;
+            out->pool = (u8)pi;
+            return 0;
+        }
+    }
+    out->ptr = NULL;
+    out->node = GFX_NONE;
+    return -1;
+}
+
+void gfx_mem_free_now(const GfxMem *m) {
+    if (!m->ptr || m->node == GFX_NONE) return;
+    gfx_range_free(&g_gfx.pool[m->pool].range, m->node);
+}
+
+static void retire_frees(void);
+static void wait_frame(u32 frame);
+
+void gfx_mem_free_deferred(const GfxMem *m) {
+    if (!m->ptr || m->node == GFX_NONE) return;
+    /* The GPU may still read the block in any frame up to and including the one being built. */
+    while (gfx_defer_push(&g_gfx.defer, g_gfx.frame, m->pool, m->node) < 0) {
+        GFX_LOGI("deferred free queue full: waiting for GPU frame %u", g_gfx.frame - 1);
+        wait_frame(g_gfx.frame - 1);
+        retire_frees();
+        if (g_gfx.defer.count == g_gfx.defer.cap) { /* still full: everything pending is this frame */
+            GFX_LOGE("deferred free queue overflow; leaking block");
+            return;
+        }
+    }
+}
+
+void *gfx_frame_alloc(u32 size, u32 align) {
+    if (align < 4) align = 4;
+    u32 off = OSK_ALIGN_UP(g_gfx.ring_used, align);
+    if (off + size > g_gfx.ring_seg_size) return NULL;
+    g_gfx.ring_used = off + size;
+    return g_gfx.ring_seg + off;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Frame fences: frame f writes value f into notification slot f % GFX_NOTIFY_SLOTS when its display  */
+/* scene's fragment work is done. Scenes complete in order, so slots advance monotonically.          */
+
+static void poll_completed(void) {
+    for (;;) {
+        u32 next = g_gfx.completed + 1;
+        if (next >= g_gfx.frame) break; /* never beyond what was submitted */
+        if (g_gfx.notify[next % GFX_NOTIFY_SLOTS] != next) break;
+        g_gfx.completed = next;
+    }
+}
+
+static void wait_frame(u32 frame) {
+    if (!frame || (s32)(g_gfx.completed - frame) >= 0) return;
+    if ((s32)(frame - g_gfx.frame) >= 0) return; /* not submitted yet */
+    SceGxmNotification n;
+    n.address = &g_gfx.notify[frame % GFX_NOTIFY_SLOTS];
+    n.value = frame;
+    sceGxmNotificationWait(&n);
+    poll_completed();
+    if ((s32)(g_gfx.completed - frame) < 0) g_gfx.completed = frame;
+}
+
+static void retire_frees(void) {
+    GfxDeferEntry e;
+    while (gfx_defer_pop(&g_gfx.defer, g_gfx.completed, &e))
+        gfx_range_free(&g_gfx.pool[e.pool].range, e.node);
+}
+
+u32 osk_gfx_frame_index(void) { return g_gfx.frame; }
+u32 osk_gfx_completed_frame(void) { poll_completed(); return g_gfx.completed; }
+void osk_gfx_wait_frame(u32 frame) { wait_frame(frame); retire_frees(); }
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Display queue                                                                                     */
+
+typedef struct DisplayData {
+    void *address;
+    u32 vblanks;
+} DisplayData;
+
+static void display_callback(const void *data) {
+    const DisplayData *d = (const DisplayData *)data;
+    SceDisplayFrameBuf fb;
+    memset(&fb, 0, sizeof fb);
+    fb.size = sizeof fb;
+    fb.base = d->address;
+    fb.pitch = GFX_STRIDE;
+    fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    fb.width = GFX_W;
+    fb.height = GFX_H;
+    sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (d->vblanks) sceDisplayWaitSetFrameBufMulti(d->vblanks);
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Shader patcher host callbacks (init/program creation only, never per frame).                      */
+
+static void *patcher_alloc(void *user, unsigned int size) { (void)user; return malloc(size); }
+static void patcher_free(void *user, void *mem) { (void)user; free(mem); }
+
+static SceUID s_usse_uid[3] = {-1, -1, -1};
+
+static void *usse_alloc(int idx, u32 size, int fragment, unsigned int *offset) {
+    size = OSK_ALIGN_UP(size, 4096);
+    s_usse_uid[idx] = sceKernelAllocMemBlock(fragment ? "osk_fusse" : "osk_vusse", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                                             size, NULL);
+    if (s_usse_uid[idx] < 0) return NULL;
+    void *mem = NULL;
+    sceKernelGetMemBlockBase(s_usse_uid[idx], &mem);
+    int err = fragment ? sceGxmMapFragmentUsseMemory(mem, size, offset) : sceGxmMapVertexUsseMemory(mem, size, offset);
+    if (err < 0) {
+        GFX_LOGE("USSE map failed: 0x%08X", err);
+        return NULL;
+    }
+    return mem;
+}
+
+static void usse_free(int idx, int fragment) {
+    if (s_usse_uid[idx] < 0) return;
+    void *mem = NULL;
+    sceKernelGetMemBlockBase(s_usse_uid[idx], &mem);
+    if (fragment) sceGxmUnmapFragmentUsseMemory(mem);
+    else sceGxmUnmapVertexUsseMemory(mem);
+    sceKernelFreeMemBlock(s_usse_uid[idx]);
+    s_usse_uid[idx] = -1;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Init / shutdown                                                                                   */
+
+#define CHECK(call, what) do { int _e = (call); if (_e < 0) { GFX_LOGE("%s: 0x%08X", what, _e); return OSK_ERR_GPU; } } while (0)
+
+OskResult osk_gfx_init(const OskGfxConfig *cfg) {
+    if (g_gfx.initialised) return OSK_OK;
+    memset(&g_gfx, 0, sizeof g_gfx);
+    g_gfx.pool[0].uid = g_gfx.pool[1].uid = -1;
+    if (cfg) g_gfx.cfg = *cfg;
+    if (!g_gfx.cfg.cdram_bytes) g_gfx.cfg.cdram_bytes = 64u << 20;
+    if (!g_gfx.cfg.main_gpu_bytes) g_gfx.cfg.main_gpu_bytes = 32u << 20;
+    if (!g_gfx.cfg.frame_ring_bytes) g_gfx.cfg.frame_ring_bytes = 256u << 10;
+    if (!g_gfx.cfg.clear_rgba) g_gfx.cfg.clear_rgba = 0xFF402820u;
+
+    SceGxmInitializeParams ip;
+    memset(&ip, 0, sizeof ip);
+    ip.displayQueueMaxPendingCount = GFX_MAX_PENDING_SWAPS;
+    ip.displayQueueCallback = display_callback;
+    ip.displayQueueCallbackDataSize = sizeof(DisplayData);
+    ip.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    CHECK(sceGxmInitialize(&ip), "sceGxmInitialize");
+
+    if (pool_create(&g_gfx.pool[GFX_POOL_CDRAM], "osk_cdram", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                    g_gfx.cfg.cdram_bytes, 256u << 10, s_nodes[GFX_POOL_CDRAM]) < 0)
+        return OSK_ERR_NOMEM;
+    if (pool_create(&g_gfx.pool[GFX_POOL_MAIN], "osk_gpumain", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                    g_gfx.cfg.main_gpu_bytes, 4096, s_nodes[GFX_POOL_MAIN]) < 0)
+        return OSK_ERR_NOMEM;
+    gfx_defer_init(&g_gfx.defer, s_defer_storage, GFX_DEFER_CAP);
+
+    /* ---- context ---- */
+    const u32 vdm_size = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
+    const u32 vert_size = 4u << 20;  /* default uniform buffers for thousands of draws */
+    const u32 frag_size = 1u << 20;
+    GfxMem vdm, vring, fring;
+    if (gfx_mem_alloc(vdm_size, 4096, GFX_POOL_MAIN, &vdm) || gfx_mem_alloc(vert_size, 4096, GFX_POOL_MAIN, &vring) ||
+        gfx_mem_alloc(frag_size, 4096, GFX_POOL_MAIN, &fring)) {
+        GFX_LOGE("ring buffer allocation failed");
+        return OSK_ERR_NOMEM;
+    }
+    unsigned int fusse_off = 0;
+    void *fusse = usse_alloc(0, SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE, 1, &fusse_off);
+    if (!fusse) return OSK_ERR_NOMEM;
+    g_gfx.ctx_host_mem = malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    SceGxmContextParams cp;
+    memset(&cp, 0, sizeof cp);
+    cp.hostMem = g_gfx.ctx_host_mem;
+    cp.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
+    cp.vdmRingBufferMem = vdm.ptr;
+    cp.vdmRingBufferMemSize = vdm_size;
+    cp.vertexRingBufferMem = vring.ptr;
+    cp.vertexRingBufferMemSize = vert_size;
+    cp.fragmentRingBufferMem = fring.ptr;
+    cp.fragmentRingBufferMemSize = frag_size;
+    cp.fragmentUsseRingBufferMem = fusse;
+    cp.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
+    cp.fragmentUsseRingBufferOffset = fusse_off;
+    CHECK(sceGxmCreateContext(&cp, &g_gfx.ctx), "sceGxmCreateContext");
+
+    /* ---- display render target, colour buffers, depth ---- */
+    SceGxmRenderTargetParams rp;
+    memset(&rp, 0, sizeof rp);
+    rp.width = GFX_W;
+    rp.height = GFX_H;
+    rp.scenesPerFrame = 1;
+    rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rp.driverMemBlock = -1;
+    CHECK(sceGxmCreateRenderTarget(&rp, &g_gfx.rt), "sceGxmCreateRenderTarget");
+
+    const u32 fb_size = 4u * GFX_STRIDE * GFX_H;
+    for (int i = 0; i < GFX_DISPLAY_BUFFERS; i++) {
+        if (gfx_mem_alloc(fb_size, 256u << 10, GFX_POOL_CDRAM, &g_gfx.disp_mem[i])) {
+            GFX_LOGE("display buffer %d allocation failed", i);
+            return OSK_ERR_NOMEM;
+        }
+        memset(g_gfx.disp_mem[i].ptr, 0, fb_size);
+        CHECK(sceGxmColorSurfaceInit(&g_gfx.disp_surf[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                     SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GFX_W, GFX_H,
+                                     GFX_STRIDE, g_gfx.disp_mem[i].ptr),
+              "sceGxmColorSurfaceInit");
+        CHECK(sceGxmSyncObjectCreate(&g_gfx.disp_sync[i]), "sceGxmSyncObjectCreate");
+    }
+    {
+        u32 dw = OSK_ALIGN_UP(GFX_W, SCE_GXM_TILE_SIZEX), dh = OSK_ALIGN_UP(GFX_H, SCE_GXM_TILE_SIZEY);
+        if (gfx_mem_alloc(4 * dw * dh, SCE_GXM_DEPTHSTENCIL_SURFACE_ALIGNMENT, GFX_POOL_MAIN, &g_gfx.depth_mem)) {
+            GFX_LOGE("depth buffer allocation failed");
+            return OSK_ERR_NOMEM;
+        }
+        CHECK(sceGxmDepthStencilSurfaceInit(&g_gfx.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                                            SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, dw, g_gfx.depth_mem.ptr, NULL),
+              "sceGxmDepthStencilSurfaceInit");
+        /* No force load/store: depth lives on-chip and is cleared for free via the background value. */
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&g_gfx.depth, 1.0f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(&g_gfx.depth, 0);
+    }
+    g_gfx.front = 0;
+    g_gfx.back = 1;
+
+    /* ---- notifications ---- */
+    g_gfx.notify = sceGxmGetNotificationRegion();
+    for (int i = 0; i < GFX_NOTIFY_SLOTS; i++) g_gfx.notify[i] = 0;
+    g_gfx.frame = 1;
+    g_gfx.completed = 0;
+
+    /* ---- frame ring ---- */
+    g_gfx.ring_seg_size = OSK_ALIGN_UP(g_gfx.cfg.frame_ring_bytes, 256);
+    if (gfx_mem_alloc(g_gfx.ring_seg_size * GFX_FRAMES_IN_FLIGHT, 256, GFX_POOL_MAIN, &g_gfx.ring_mem)) {
+        GFX_LOGE("frame ring allocation failed");
+        return OSK_ERR_NOMEM;
+    }
+
+    /* ---- shader patcher ---- */
+    const u32 pbuf_size = 256u << 10, pusse_size = 256u << 10;
+    GfxMem pbuf;
+    if (gfx_mem_alloc(pbuf_size, 4096, GFX_POOL_MAIN, &pbuf)) return OSK_ERR_NOMEM;
+    unsigned int voff = 0, foff = 0;
+    void *vusse = usse_alloc(1, pusse_size, 0, &voff);
+    void *fusse2 = usse_alloc(2, pusse_size, 1, &foff);
+    if (!vusse || !fusse2) return OSK_ERR_NOMEM;
+    SceGxmShaderPatcherParams pp;
+    memset(&pp, 0, sizeof pp);
+    pp.hostAllocCallback = patcher_alloc;
+    pp.hostFreeCallback = patcher_free;
+    pp.bufferMem = pbuf.ptr;
+    pp.bufferMemSize = pbuf_size;
+    pp.vertexUsseMem = vusse;
+    pp.vertexUsseMemSize = pusse_size;
+    pp.vertexUsseOffset = voff;
+    pp.fragmentUsseMem = fusse2;
+    pp.fragmentUsseMemSize = pusse_size;
+    pp.fragmentUsseOffset = foff;
+    CHECK(sceGxmShaderPatcherCreate(&pp, &g_gfx.patcher), "sceGxmShaderPatcherCreate");
+
+    if (gfx_programs_init() < 0) return OSK_ERR_GPU;
+    if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
+    if (gfx_text_init() < 0) return OSK_ERR_GPU;
+
+    g_gfx.stats.gpu_frame_ms = -1.0f;
+    g_gfx.initialised = 1;
+    GFX_LOGI("init OK: %ux%u, %u display buffers, CDRAM %u KB, main %u KB, ring %u KB x %u, vblank %u",
+             GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[0].size >> 10, g_gfx.pool[1].size >> 10,
+             g_gfx.ring_seg_size >> 10, GFX_FRAMES_IN_FLIGHT, g_gfx.cfg.vblank_interval);
+    return OSK_OK;
+}
+
+void osk_gfx_shutdown(void) {
+    if (!g_gfx.initialised) return;
+    /* Shutdown is the one place a full GPU drain is allowed. */
+    sceGxmDisplayQueueFinish();
+    sceGxmFinish(g_gfx.ctx);
+    gfx_resources_shutdown();
+    gfx_programs_shutdown();
+    sceGxmShaderPatcherDestroy(g_gfx.patcher);
+    for (int i = 0; i < GFX_DISPLAY_BUFFERS; i++) sceGxmSyncObjectDestroy(g_gfx.disp_sync[i]);
+    sceGxmDestroyRenderTarget(g_gfx.rt);
+    sceGxmDestroyContext(g_gfx.ctx);
+    usse_free(0, 1);
+    usse_free(1, 0);
+    usse_free(2, 1);
+    for (int i = 0; i < GFX_POOL_COUNT; i++) pool_destroy(&g_gfx.pool[i]);
+    free(g_gfx.ctx_host_mem);
+    sceGxmTerminate();
+    g_gfx.initialised = 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Frame                                                                                             */
+
+void osk_gfx_begin_frame(void) {
+    if (!g_gfx.initialised || g_gfx.in_scene) return;
+    g_gfx.frame_t0 = gfx_time_us();
+    poll_completed();
+    /* The ring segment for this frame was last used by frame - GFX_FRAMES_IN_FLIGHT. */
+    if (g_gfx.frame > GFX_FRAMES_IN_FLIGHT) wait_frame(g_gfx.frame - GFX_FRAMES_IN_FLIGHT);
+    retire_frees();
+    g_gfx.ring_seg = (u8 *)g_gfx.ring_mem.ptr + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.ring_seg_size;
+    g_gfx.ring_used = 0;
+
+    memset(&g_gfx.stats_building, 0, sizeof g_gfx.stats_building);
+    sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
+                     &g_gfx.depth);
+    g_gfx.in_scene = 1;
+    sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.5f, GFX_W * 0.5f, GFX_H * 0.5f, -GFX_H * 0.5f, 0.5f, 0.5f);
+    gfx_state_reset();
+    gfx_text_begin_frame();
+    if (!(g_gfx.cfg.flags & OSK_GFX_F_NO_CLEAR)) gfx_clear_screen();
+}
+
+void osk_gfx_end_frame(void) {
+    if (!g_gfx.in_scene) return;
+    gfx_text_flush();
+
+    SceGxmNotification n;
+    n.address = &g_gfx.notify[g_gfx.frame % GFX_NOTIFY_SLOTS];
+    n.value = g_gfx.frame;
+    *n.address = 0; /* slot was last used GFX_NOTIFY_SLOTS frames ago (long completed) */
+    sceGxmEndScene(g_gfx.ctx, NULL, &n);
+    g_gfx.end_scene_us = gfx_time_us();
+    g_gfx.in_scene = 0;
+    sceGxmPadHeartbeat(&g_gfx.disp_surf[g_gfx.back], g_gfx.disp_sync[g_gfx.back]);
+
+    DisplayData d;
+    d.address = g_gfx.disp_mem[g_gfx.back].ptr;
+    d.vblanks = g_gfx.cfg.vblank_interval;
+    sceGxmDisplayQueueAddEntry(g_gfx.disp_sync[g_gfx.front], g_gfx.disp_sync[g_gfx.back], &d);
+    g_gfx.front = g_gfx.back;
+    g_gfx.back = (g_gfx.back + 1) % GFX_DISPLAY_BUFFERS;
+
+    OskRenderStats *s = &g_gfx.stats_building;
+    s->gpu_frame_ms = -1.0f;
+    if (g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) {
+        g_gfx.frame++;
+        wait_frame(g_gfx.frame - 1);
+        s->gpu_frame_ms = (float)(gfx_time_us() - g_gfx.end_scene_us) / 1000.0f;
+    } else {
+        g_gfx.frame++;
+    }
+    u32 used = g_gfx.pool[0].range.used_bytes + g_gfx.pool[1].range.used_bytes;
+    s->gpu_mem_used_kb = used >> 10;
+    s->gpu_mem_total_kb = (g_gfx.pool[0].size + g_gfx.pool[1].size) >> 10;
+    g_gfx.stats = *s;
+}
+
+const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }
