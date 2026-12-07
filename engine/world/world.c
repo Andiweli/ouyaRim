@@ -568,6 +568,7 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
     it->pass = pass;
     it->lod = 0;
     it->world = world;
+    it->bones = NULL;
     W.stats.draws++;
     return 1;
 }

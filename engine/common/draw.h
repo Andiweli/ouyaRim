@@ -33,7 +33,10 @@ typedef struct OskDrawItem {
     u8 pass;              /* OskPass */
     u8 lod;               /* 0 = full detail; LOD blocks carry their level (4/8/16/32) */
     const f32 *world;     /* 3x4 row-major object->world, NULL = identity */
-} OskDrawItem;            /* 24 B on Vita */
+    const f32 *bones;     /* skinned (OSK_VF_SKINNED) only: the submesh palette as 3x4 row-major
+                           * matrices (skin space -> object space, inverse bind applied), in the order of
+                           * the submesh's OskSkinSubmesh palette range; frame memory. NULL = static. */
+} OskDrawItem;            /* 28 B on Vita */
 
 typedef struct OskDrawList {
     OskDrawItem *items;
@@ -67,6 +70,10 @@ typedef struct OskFrameView {
     f32 sun_disc[4];          /* rgb disc colour * visibility, w glow strength */
     f32 cloud_uv[4];          /* layer 0 xy, layer 1 zw scroll */
     f32 cloud_color[2][4];    /* rgb, alpha */
+    /* Up to 4 point lights for the frame (nearest/brightest chosen by the producer; shader_abi
+     * OSK_F_POINT_LIGHT): world position + radius, linear rgb colour * fade. */
+    u32 point_light_count;
+    f32 point_lights[4][8];   /* x y z radius | r g b 0 */
 } OskFrameView;
 
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */
