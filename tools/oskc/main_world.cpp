@@ -4,11 +4,24 @@
 //             [--out /path/world_tamriel.osk] [--mesh-pak meshes.osk] [--lang English] [--plugins a.esm,b.esm]
 //
 // Opens the install READ-ONLY. Writes next to --out: meshes_needed.txt, textures_needed.txt,
-// world_<world>_report.txt, world_<world>_refs.csv.
+// world_<world>_report.txt, world_<world>_refs.csv. (World mode; --world WhiterunWorld writes
+// world_whiterunworld_* and <world>_meshes_needed.txt instead of overwriting the Tamriel lists.)
+//
+// Interior mode (B3):
+//   osk-world --data <Data> --interiors [--cells EDID,EDID,...] [--cell-ids 0x..,0x..] [--all-interiors]
+//             [--out interiors.osk] [--mesh-pak meshes.osk]
+//   Default cell set (no --cells/--all-interiors): Riverwood interiors, Bleak Falls Barrow, Helgen Keep,
+//   Dragonsreach + Whiterun interiors (see kDefaultInteriors). Writes next to --out: interiors_meshes_needed.txt,
+//   interiors_textures_needed.txt (texture slots of those meshes, read from the BSAs' NIFs), interiors_report.txt,
+//   interiors_refs.csv.
+//   osk-world --data <Data> --list-interiors        prints every interior cell (form id, editor id, name).
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_bsa_list.h"
 #include "world_convert.h"
+#include "cell_interior.h"
+#include "bsa.h"
+#include "nif.h"
 
 #include "common/pak_writer.h"
 
@@ -17,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -30,11 +44,65 @@ using namespace osk;
 // 12 x 14 cells covering both towns plus the road between them.
 static int g_min_x = 0, g_min_y = -13, g_max_x = 11, g_max_y = 0;
 
+// Benchmark interiors (editor ids verified against Skyrim.esm, see interiors_report.txt for form ids).
+static const char *kDefaultInteriors[] = {
+    "RiverwoodSleepingGiantInn", "RiverwoodRiverwoodTrader", "RiverwoodAlvorsHouse",       // Riverwood
+    "BleakFallsBarrow01", "BleakFallsBarrow02",                                             // Bleak Falls Temple + Sanctum
+    "HelgenKeep01",                                                                         // intro
+    "WhiterunDragonsreach", "WhiterunDragonsreachJarlsQuarters", "WhiterunDragonsreachBasement",
+    "WhiterunBanneredMare", "WhiterunBreezehome"};
+
+static std::vector<std::string> split_csv(const std::string &a) {
+    std::vector<std::string> v;
+    size_t p = 0;
+    while (p <= a.size()) {
+        size_t c = a.find(',', p);
+        if (c == std::string::npos) c = a.size();
+        if (c > p) v.push_back(a.substr(p, c - p));
+        p = c + 1;
+    }
+    return v;
+}
+
+// Texture closure of a mesh list: parse each NIF from the archives and collect its texture-set / effect slots.
+static void texture_closure(const std::string &data_dir, const std::set<std::string> &meshes, std::set<std::string> &tex,
+                            std::string &report) {
+    oska::BsaSet bsas;
+    std::string err;
+    if (!bsas.open_data_dir(data_dir, {"Meshes", "Textures", "Misc"}, &err)) {
+        report += "texture closure: archives not opened (" + err + ")\n";
+        return;
+    }
+    int parsed = 0, missing = 0, failed = 0;
+    std::vector<u8> buf;
+    for (const auto &m : meshes) {
+        if (!bsas.extract(m, buf, &err)) { missing++; continue; }
+        oska::NifFile nf;
+        if (!oska::nif_parse(buf.data(), buf.size(), nf, err)) { failed++; continue; }
+        parsed++;
+        for (const auto &g : nf.geoms) {
+            for (const auto &t : g.mat.textures)
+                if (!t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
+            if (!g.mat.effect_source.empty()) tex.insert(esm::normalize_asset_path(g.mat.effect_source, "textures/"));
+            if (!g.mat.effect_greyscale.empty()) tex.insert(esm::normalize_asset_path(g.mat.effect_greyscale, "textures/"));
+        }
+    }
+    int tex_missing = 0;
+    for (const auto &t : tex) if (!bsas.find(t)) tex_missing++;
+    char b[256];
+    std::snprintf(b, sizeof b, "texture closure: %d NIFs parsed, %d not in archives, %d parse failures; %zu textures (%d not in archives)\n",
+                  parsed, missing, failed, tex.size(), tex_missing);
+    report += b;
+}
+
 static void usage() {
     std::fprintf(stderr,
                  "usage: osk-world --data <Skyrim Data dir> [--world Tamriel] [--min-x N --min-y N --max-x N --max-y N]\n"
                  "                 [--out world.osk] [--mesh-pak meshes.osk] [--lang English] [--plugins Skyrim.esm,Update.esm]\n"
-                 "                 [--placeholder-radius R] [--no-lod]\n");
+                 "                 [--placeholder-radius R] [--no-lod]\n"
+                 "       osk-world --data <Data> --interiors [--cells EDID,...] [--cell-ids 0x..,...] [--all-interiors]\n"
+                 "                 [--out interiors.osk] [--mesh-pak meshes.osk]\n"
+                 "       osk-world --data <Data> --list-interiors\n");
 }
 
 static bool write_text(const std::string &path, const std::string &s) {
@@ -49,7 +117,9 @@ int main(int argc, char **argv) {
     std::string plugins_arg = "Skyrim.esm,Update.esm";
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
-    bool no_lod = false;
+    bool no_lod = false, interiors = false, all_interiors = false, list_int = false, out_set = false, radius_set = false;
+    std::vector<std::string> cells_arg;
+    std::vector<u32> cell_ids;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> const char * {
@@ -62,17 +132,29 @@ int main(int argc, char **argv) {
         else if (a == "--min-y") opt.min_y = std::atoi(next());
         else if (a == "--max-x") opt.max_x = std::atoi(next());
         else if (a == "--max-y") opt.max_y = std::atoi(next());
-        else if (a == "--out") out = next();
+        else if (a == "--out") { out = next(); out_set = true; }
+        else if (a == "--interiors") interiors = true;
+        else if (a == "--all-interiors") { interiors = true; all_interiors = true; }
+        else if (a == "--list-interiors") list_int = true;
+        else if (a == "--cells") { interiors = true; for (auto &c : split_csv(next())) cells_arg.push_back(c); }
+        else if (a == "--cell-ids") { interiors = true; for (auto &c : split_csv(next())) cell_ids.push_back((u32)std::strtoul(c.c_str(), nullptr, 16)); }
         else if (a == "--mesh-pak") opt.mesh_pak = next();
         else if (a == "--lang") lang = next();
         else if (a == "--plugins") plugins_arg = next();
-        else if (a == "--placeholder-radius") opt.placeholder_radius = (f32)std::atof(next());
+        else if (a == "--placeholder-radius") { opt.placeholder_radius = (f32)std::atof(next()); radius_set = true; }
         else if (a == "--no-lod") no_lod = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); usage(); return 2; }
     }
     if (data_dir.empty()) { usage(); return 2; }
     if (opt.min_x > opt.max_x || opt.min_y > opt.max_y) { std::fprintf(stderr, "empty region\n"); return 2; }
+    if (interiors && !out_set) out = "/Users/jwalr/OpenSK-Vita-data/interiors.osk";
+    if (!interiors && !out_set && opt.world != "Tamriel") {
+        std::string wl = opt.world;
+        for (auto &c : wl) c = (char)std::tolower((unsigned char)c);
+        if (wl.size() > 5 && wl.compare(wl.size() - 5, 5, "world") == 0) wl = wl.substr(0, wl.size() - 5);
+        out = "/Users/jwalr/OpenSK-Vita-data/world_" + wl + ".osk";
+    }
     std::string out_dir = ".";
     if (size_t s = out.find_last_of('/'); s != std::string::npos) out_dir = out.substr(0, s);
     if (opt.mesh_pak.empty()) {
@@ -102,6 +184,50 @@ int main(int argc, char **argv) {
     double t_index = secs();
     std::printf("indexed %llu records, %llu groups in %.2fs; %zu strings\n", (unsigned long long)lo.stats_records(),
                 (unsigned long long)lo.stats_groups(), t_index, st.size());
+
+    if (list_int) {
+        for (const auto &e : cell::list_interiors(lo)) std::printf("0x%08X %-48s %s\n", e.form_id, e.edid.c_str(), e.name.c_str());
+        return 0;
+    }
+    if (interiors) {
+        cell::InteriorOptions io;
+        io.all = all_interiors;
+        io.edids = cells_arg;
+        io.form_ids = cell_ids;
+        if (!all_interiors && cells_arg.empty() && cell_ids.empty())
+            for (const char *e : kDefaultInteriors) io.edids.push_back(e);
+        io.mesh_pak = opt.mesh_pak;
+        if (radius_set) io.placeholder_radius = opt.placeholder_radius;
+        cell::InteriorResult ir;
+        if (!cell::convert_interiors(lo, io, ir, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        PakWriter w;
+        if (!w.open(out, 0xB3000001u)) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
+        size_t bytes = 0;
+        for (const auto &pl : ir.payloads) {
+            if (!w.add(pl.key, pl.type, pl.bytes.data(), pl.bytes.size(), pl.name))
+                std::fprintf(stderr, "warning: duplicate/failed payload %s\n", pl.name.c_str());
+            bytes += pl.bytes.size();
+        }
+        if (!w.finish()) { std::fprintf(stderr, "error: pak write failed\n"); return 1; }
+        std::set<std::string> tex;
+        texture_closure(data_dir, ir.meshes, tex, ir.report);
+        std::string ml, tl;
+        for (const auto &m : ir.meshes) ml += m + "\n";
+        for (const auto &t : tex) tl += t + "\n";
+        char timing[256];
+        std::snprintf(timing, sizeof timing, "\ntiming: total %.2fs; payloads %zu (%zu bytes)\n", secs(), ir.payloads.size(), bytes);
+        ir.report += timing;
+        std::string stem = out;
+        if (size_t sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+        if (size_t dot = stem.find_last_of('.'); dot != std::string::npos) stem = stem.substr(0, dot);
+        bool ok = write_text(out_dir + "/" + stem + "_meshes_needed.txt", ml) && write_text(out_dir + "/" + stem + "_textures_needed.txt", tl) &&
+                  write_text(out_dir + "/" + stem + "_report.txt", ir.report) && write_text(out_dir + "/" + stem + "_refs.csv", ir.refs_csv);
+        if (!ok) { std::fprintf(stderr, "error: writing reports\n"); return 1; }
+        std::printf("wrote %s: %zu payloads (%zu interior cells, %d refs, %d rendered), %zu meshes, %zu textures in %.2fs\n", out.c_str(),
+                    ir.payloads.size(), ir.cells.size(), ir.total_refs, ir.total_rendered, ir.meshes.size(), tex.size(), secs());
+        for (const auto &m : ir.missing) std::fprintf(stderr, "warning: not found: %s\n", m.c_str());
+        return ir.missing.empty() ? 0 : 3;
+    }
 
     if (!no_lod) {
         DIR *dir = opendir(data_dir.c_str());
@@ -143,7 +269,8 @@ int main(int argc, char **argv) {
     std::snprintf(timing, sizeof timing, "\ntiming: index %.2fs, convert %.2fs, total %.2fs; payloads %zu (%zu bytes)\n", t_index,
                   t_conv - t_index, secs(), res.payloads.size(), bytes);
     res.report += timing;
-    bool ok = write_text(out_dir + "/meshes_needed.txt", ml) && write_text(out_dir + "/textures_needed.txt", tl) &&
+    const std::string list_prefix = wl == "tamriel" ? std::string() : wl + "_";
+    bool ok = write_text(out_dir + "/" + list_prefix + "meshes_needed.txt", ml) && write_text(out_dir + "/" + list_prefix + "textures_needed.txt", tl) &&
               write_text(out_dir + "/world_" + wl + "_report.txt", res.report) &&
               write_text(out_dir + "/world_" + wl + "_refs.csv", res.refs_csv);
     if (!ok) { std::fprintf(stderr, "error: writing reports\n"); return 1; }

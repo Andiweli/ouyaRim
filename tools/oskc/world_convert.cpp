@@ -127,8 +127,41 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         std::memcpy(&default_water, s->data + 4, 4);
     }
     std::string world_edid = wd.zstring(tag("EDID"));
+    // Parent worldspace (B3): WNAM parent, PNAM use-parent flags (0x01 land, 0x02 LOD, 0x04 map, 0x08 water,
+    // 0x10 climate, 0x20 image space, 0x40 sky cell), DATA flags. A child world that uses the parent's land data
+    // (or has no DNAM) takes the parent's default land/water heights; one that uses the parent's LOD data indexes the
+    // parent's LOD blocks (meshes/terrain/<parent>/...), e.g. WhiterunWorld -> Tamriel.
+    u32 parent_world = 0, lod_world = W;
+    u16 use_parent = 0;
+    u8 wrld_flags = 0;
+    std::string lod_edid = world_edid, parent_edid;
+    if (const auto *s = wd.find(tag("WNAM")); s && s->size >= 4) {
+        u32 pl;
+        std::memcpy(&pl, s->data, 4);
+        parent_world = lo.resolve(wrld->plugin, pl);
+    }
+    if (const auto *s = wd.find(tag("PNAM")); s && s->size >= 1) {
+        use_parent = s->data[0];
+        if (s->size >= 2) use_parent |= (u16)(s->data[1] << 8);
+    }
+    if (const auto *s = wd.find(tag("DATA")); s && s->size >= 1) wrld_flags = s->data[0];
+    if (parent_world) {
+        const Record *pr = lo.winner(parent_world);
+        RecordData pd;
+        if (pr && pr->type == tag("WRLD") && lo.read(*pr, pd)) {
+            parent_edid = pd.zstring(tag("EDID"));
+            const auto *pdn = pd.find(tag("DNAM"));
+            if (pdn && pdn->size >= 8 && ((use_parent & 0x01) || !wd.find(tag("DNAM")))) {
+                std::memcpy(&default_land, pdn->data, 4);
+                std::memcpy(&default_water, pdn->data + 4, 4);
+            }
+            if (use_parent & 0x02) { lod_world = parent_world; lod_edid = parent_edid; }
+        }
+    }
     appendf(rep, "== OSK world conversion report ==\nworld %s form 0x%08X (from %s) default land %.1f water %.1f\n",
             world_edid.c_str(), W, lo.plugins()[wrld->plugin]->name.c_str(), default_land, default_water);
+    appendf(rep, "WRLD DATA flags 0x%02X, parent world 0x%08X %s, use-parent flags (PNAM) 0x%04X, LOD from %s\n", wrld_flags,
+            parent_world, parent_edid.c_str(), use_parent, lod_edid.c_str());
     appendf(rep, "region x[%d..%d] y[%d..%d] (%d cells)\n", opt.min_x, opt.max_x, opt.min_y, opt.max_y,
             (opt.max_x - opt.min_x + 1) * (opt.max_y - opt.min_y + 1));
 
@@ -222,6 +255,34 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     for (auto &kv : cells) {
         auto it = land_by_cell.find(kv.second.form_id);
         if (it != land_by_cell.end()) kv.second.land = it->second;
+    }
+    // Use-parent land data (PNAM 0x01): the game draws the parent's LAND at the same grid (verified: WhiterunWorld's
+    // own partial LAND copies decode to the same height ranges as Tamriel's). Terrain payloads are then keyed and
+    // tagged with the parent world id, so a runtime with both paks mounted finds identical keys.
+    const u32 terrain_world = (parent_world && (use_parent & 0x01)) ? parent_world : W;
+    std::map<std::pair<int, int>, const Record *> parent_land;
+    int own_land_ignored = 0;
+    if (terrain_world != W) {
+        std::unordered_map<u32, std::pair<int, int>> pcell_grid;
+        RecordData pd;
+        for (const Record &r : lo.records()) {
+            if (r.parent_world != terrain_world || r.type != tag("CELL") || r.deleted() || lo.winner(r.form_id) != &r) continue;
+            if ((r.flags & esm::REC_PERSISTENT) || !lo.read(r, pd)) continue;
+            const auto *xclc = pd.find(tag("XCLC"));
+            if (!xclc || xclc->size < 8) continue;
+            s32 gx, gy;
+            std::memcpy(&gx, xclc->data, 4);
+            std::memcpy(&gy, xclc->data + 4, 4);
+            if (in_region(gx, gy)) pcell_grid[r.form_id] = {gx, gy};
+        }
+        for (const Record &r : lo.records()) {
+            if (r.type != tag("LAND") || r.parent_world != terrain_world || r.deleted() || lo.winner(r.form_id) != &r) continue;
+            auto it = pcell_grid.find(r.parent_cell);
+            if (it != pcell_grid.end()) parent_land[it->second] = &r;
+        }
+        for (const auto &kv : cells) if (kv.second.land) own_land_ignored++;
+        appendf(rep, "terrain: using parent world 0x%08X LAND (%zu cells in region); own LAND records ignored: %d\n", terrain_world,
+                parent_land.size(), own_land_ignored);
     }
     appendf(rep, "world cells with grid: %d, persistent world cell 0x%08X (xclc %d, extra persistent cells %d), "
                  "REFR (winning, not deleted): %zu, deleted: %d\n",
@@ -336,6 +397,10 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             if (cit == cells.end() && rlist.empty()) continue;
             CellInfo ci;
             if (cit != cells.end()) ci = cit->second;
+            if (terrain_world != W) {
+                auto pl = parent_land.find({gx, gy});
+                ci.land = pl == parent_land.end() ? nullptr : pl->second;
+            }
             CellStats cs;
             cs.gx = gx;
             cs.gy = gy;
@@ -371,9 +436,9 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 if (lo.read(*ci.land, ld, err) && parse_land(lo, *ci.land, ld, land, err)) {
                     std::vector<u8> tp;
                     TerrainBuildStats ts;
-                    build_terrain_payload(land, W, gx, gy, default_land, resolver, tp, ts);
+                    build_terrain_payload(land, terrain_world, gx, gy, default_land, resolver, tp, ts);
                     Payload p;
-                    p.key = osk_synth_key(OSK_ASSET_TERRAIN, W, (u32)(s32)gx, (u32)(s32)gy);
+                    p.key = osk_synth_key(OSK_ASSET_TERRAIN, terrain_world, (u32)(s32)gx, (u32)(s32)gy);
                     p.type = OSK_ASSET_TERRAIN;
                     p.bytes = std::move(tp);
                     char nm[96];
@@ -460,7 +525,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     int lod_total[2][4] = {};
     int tree_lod_blocks = 0;
     {
-        const std::string wl = lower(world_edid);
+        const std::string wl = lower(lod_edid);
         const std::string pre_t = "meshes/terrain/" + wl + "/" + wl + ".";
         const std::string pre_o = "meshes/terrain/" + wl + "/objects/" + wl + ".";
         const std::string pre_tree = "meshes/terrain/" + wl + "/trees/";
@@ -530,6 +595,12 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         wh.min_x = (s16)opt.min_x; wh.min_y = (s16)opt.min_y; wh.max_x = (s16)opt.max_x; wh.max_y = (s16)opt.max_y;
         wh.default_water_height = default_water;
         wh.default_land_height = default_land;
+        // B3 (documented in world_FORMAT_NOTES.md): flags = WRLD DATA flags; reserved[0] = parent world (WNAM),
+        // reserved[1] = PNAM use-parent flags, reserved[2] = world whose LOD blocks the LOD entries reference.
+        wh.flags = wrld_flags;
+        wh.reserved[0] = parent_world;
+        wh.reserved[1] = use_parent;
+        wh.reserved[2] = lod_world;
         size_t off = align_up(sizeof wh, 16);
         wh.cell_count = (u32)index.size();
         wh.cell_offset = (u32)off;
