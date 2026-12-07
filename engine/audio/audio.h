@@ -10,7 +10,7 @@
 #ifndef OSK_AUDIO_AUDIO_H
 #define OSK_AUDIO_AUDIO_H
 
-#include "audio/audio_format.h"
+#include <osk/audio.h>
 #include "audio/spatial.h"
 
 #define OSK_AUDIO_RATE 48000u

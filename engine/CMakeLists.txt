@@ -6,6 +6,7 @@ osk_add_module(asset    DEPS osk_core osk_platform)
 osk_add_module(world    DEPS osk_core osk_asset)
 osk_add_module(game     DEPS osk_core osk_world)
 osk_add_module(env      DEPS osk_core HOST_LIBS m VITA_LIBS m)
+osk_add_module(audio    DEPS osk_core osk_platform VITA_LIBS SceAudio_stub HOST_LIBS m)
 osk_add_module(gfx      VITA_ONLY DEPS osk_core osk_platform osk_asset
   VITA_LIBS SceGxm_stub SceDisplay_stub SceSysmem_stub SceProcessmgr_stub SceLibKernel_stub)
 add_subdirectory(shaders)

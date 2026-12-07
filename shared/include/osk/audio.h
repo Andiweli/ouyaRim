@@ -1,6 +1,4 @@
-/* PROPOSED CONTRACT (Agent H): sound payload formats v1. Lead: move to shared/include/osk/audio.h and
- * repoint engine/audio/audio_format.h (the only include of this file by the runtime) and
- * tools/oskc/audio_encode.h.
+/* Sound payload formats v1 (contract; owner Agent H, moved to shared by lead).
  *
  * Packs: sounds.osk (SFX + ambience + descriptor bank), music.osk, voices.osk.
  *   OSK_ASSET_SOUND  key = osk_path_key(original path incl. extension: .wav / .xwm / .fuz)

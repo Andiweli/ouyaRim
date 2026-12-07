@@ -16,6 +16,10 @@ OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
   --textures --tex-list "$OUT/textures_needed.txt"
 # 3) weather / climate / imagespace (env.osk)
 "$B/osk-env" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT/env.osk"
-# 4) second world pass so reference spheres use the real mesh bounds
+# 4) audio (sounds/music/voices, ~30 s; skip with OSK_SKIP_AUDIO=1)
+if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
+  "$B/osk-audio" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT"
+fi
+# 5) second world pass so reference spheres use the real mesh bounds
 OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
 ls -la "$OUT"/*.osk

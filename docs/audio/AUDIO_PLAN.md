@@ -70,7 +70,7 @@ osk-audio --data "<Skyrim>/Data" --out ~/OpenSK-Vita-data
 
 ## 4. Formats
 
-`docs/audio/audio_format.h` (proposal for `shared/include/osk/audio.h`): `OskSoundHeader` (48 B) +
+`shared/include/osk/audio.h` (proposal for `shared/include/osk/audio.h`): `OskSoundHeader` (48 B) +
 256-byte-per-channel ADPCM blocks (504 frames, each independently decodable); descriptor bank from
 SNDR/SOPM/SNCT/SOUN (2453 descriptors, 997 SOUN aliases, 136 KB) with attenuation distances and
 5-point curve, variance, priority, loop and 3D flags.

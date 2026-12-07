@@ -2,7 +2,7 @@
 // to select voice files.
 #pragma once
 
-#include "../../docs/audio/audio_format.h"
+#include <osk/audio.h>
 #include "esm_reader.h"
 
 #include <string>

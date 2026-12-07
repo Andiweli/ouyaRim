@@ -3,7 +3,7 @@
 #define OSK_TESTS_AUDIO_FIXTURE_H
 
 #include "audio/adpcm.h"
-#include "audio/audio_format.h"
+#include <osk/audio.h>
 
 #include <math.h>
 #include <stdio.h>

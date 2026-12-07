@@ -20,6 +20,7 @@ typedef struct OskAppConfig {
     int free_camera;           /* start in free-fly mode */
     f32 start_hour;            /* game time of day at start (default 12) */
     f32 timescale;             /* game seconds per real second (Skyrim default 20) */
+    int no_audio;              /* skip engine/audio init */
 } OskAppConfig;
 
 typedef struct OskAppFrame {

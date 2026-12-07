@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "audio/audio.h"
 #include "env/env.h"
 #include "game/camera.h"
 #include "game/collision.h"
@@ -56,6 +57,8 @@ static struct {
     OskEnvState env_state;
     void *env_payload;
     int env_ok;
+    int audio_ok;
+    int music_night; /* -1 none, 0 day track, 1 night track */
 } A;
 
 void osk_app_default_config(OskAppConfig *cfg) {
@@ -180,6 +183,36 @@ void osk_app_force_weather(u32 id) {
     else osk_env_release_weather(&A.env);
 }
 
+/* ------------------------------------------------------------------ audio */
+static void audio_init(void) {
+    if (osk_audio_init(NULL) != OSK_OK) { OSK_LOGW("app: audio init failed"); return; }
+    static const char *packs[] = {"sounds.osk", "music.osk", "voices.osk"};
+    int mounted = 0;
+    for (u32 i = 0; i < 3; i++) {
+        char path[512];
+        snprintf(path, sizeof path, "%s%s", A.cfg.data_root, packs[i]);
+        mounted += osk_audio_mount(path) == OSK_OK;
+    }
+    A.audio_ok = 1;
+    A.music_night = -1;
+    OSK_LOGI("app: audio ok, %d/3 packs", mounted);
+}
+
+/* Exploration music by time of day (placeholder for MUSC/MUST sequencing). */
+static void audio_frame(const OskFrameView *v, f32 hour) {
+    if (!A.audio_ok) return;
+    OskAudioListener l;
+    f32 right[3];
+    memcpy(l.pos, v->cam_pos, sizeof l.pos);
+    osk_camera_basis(&A.camera, l.forward, right, l.up);
+    osk_audio_update(&l);
+    int night = hour < 5.5f || hour >= 20.f;
+    if (night != A.music_night) {
+        const char *track = night ? "music/explore/mus_explore_night_05.xwm" : "music/explore/mus_explore_day_01.xwm";
+        if (osk_audio_music_play(osk_path_key(track), 3.0f, 1)) A.music_night = night;
+    }
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -221,6 +254,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
 
     env_init_from_pak();
+    if (!cfg->no_audio) audio_init();
 
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 4096, .max_bucket_nodes = 16384};
     size_t col_bytes = osk_collision_world_size(&cc);
@@ -339,6 +373,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     osk_world_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
 
+    OSK_ZONE_BEGIN("audio");
+    audio_frame(&F->view, F->hour);
+    OSK_ZONE_END();
+
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;
     for (u32 i = 0; i < COL_SLOTS; i++) cc += A.col_slots[i].state == 2;
@@ -373,6 +411,7 @@ const char *osk_app_hud_text(void) {
 }
 
 void osk_app_shutdown(void) {
+    if (A.audio_ok) osk_audio_shutdown();
     osk_world_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();

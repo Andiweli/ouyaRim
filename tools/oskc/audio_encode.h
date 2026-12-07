@@ -2,7 +2,7 @@
 // payload construction. Pure functions (no process or archive access); thread-safe.
 #pragma once
 
-#include "../../docs/audio/audio_format.h"
+#include <osk/audio.h>
 
 #include <string>
 #include <vector>
