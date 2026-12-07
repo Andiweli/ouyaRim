@@ -1,12 +1,14 @@
 /* Vita platform probe: memory budgets, core affinity, memory bandwidth, NEON vs scalar, ux0 read
  * throughput. Writes ux0:data/opensk/probe_<mode>.{csv,log} and exits. No graphics.
  * Numbers from Vita3K prove correctness only and must be labelled EMULATOR. */
+#include "core/heap.h"
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/math.h"
 #include "core/mem.h"
 #include "core/profile.h"
 #include "platform/file.h"
+#include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/thread.h"
 #include "platform/vmem.h"
@@ -416,6 +418,161 @@ static void probe_io(void)
     osk_vmem_free(&buf);
 }
 
+/* ---- self test: the Vita implementations that host tests cannot reach ---- */
+
+static u32 s_checks, s_failures;
+#define CHECK(c)                                                  \
+    do {                                                          \
+        s_checks++;                                               \
+        if (!(c)) {                                               \
+            s_failures++;                                         \
+            OSK_LOGE("selftest line %d failed: %s", __LINE__, #c); \
+        }                                                         \
+    } while (0)
+
+typedef struct Sync {
+    OskMutex mutex;
+    OskSemaphore done;
+    OskEvent go;
+    u32 counter;
+} Sync;
+
+static int sync_thread(void *arg)
+{
+    Sync *s = arg;
+    osk_event_wait(&s->go);
+    for (int i = 0; i < 2000; i++) {
+        osk_mutex_lock(&s->mutex);
+        s->counter++;
+        osk_mutex_unlock(&s->mutex);
+    }
+    osk_sem_signal(&s->done, 1);
+    return 5;
+}
+
+static void selftest_sync(void)
+{
+    static Sync s;
+    OskEvent once;
+    osk_mutex_init(&s.mutex);
+    osk_sem_init(&s.done, 0);
+    osk_event_init(&s.go, 1);
+    osk_event_init(&once, 0);
+    OskThread *a = osk_thread_create("sync_a", sync_thread, &s, 0, OSK_CORE_1, 0);
+    OskThread *b = osk_thread_create("sync_b", sync_thread, &s, 0, OSK_CORE_2, 0);
+    CHECK(a && b);
+    CHECK(!osk_sem_wait_timeout(&s.done, 2000));
+    osk_event_set(&s.go); /* manual reset releases both */
+    if (a && b) {
+        CHECK(osk_sem_wait_timeout(&s.done, 2000000));
+        CHECK(osk_sem_wait_timeout(&s.done, 2000000));
+        CHECK(osk_thread_join(a) == 5);
+        CHECK(osk_thread_join(b) == 5);
+        CHECK(s.counter == 4000);
+    }
+    CHECK(osk_event_wait_timeout(&s.go, 1000)); /* stays set */
+    osk_event_reset(&s.go);
+    CHECK(!osk_event_wait_timeout(&s.go, 1000));
+    CHECK(!osk_event_wait_timeout(&once, 1000));
+    osk_event_set(&once);
+    CHECK(osk_event_wait_timeout(&once, 1000));
+    CHECK(!osk_event_wait_timeout(&once, 1000)); /* auto reset consumed it */
+    CHECK(osk_mutex_trylock(&s.mutex));
+    osk_mutex_unlock(&s.mutex);
+    osk_mutex_destroy(&s.mutex);
+    osk_sem_destroy(&s.done);
+    osk_event_destroy(&s.go);
+    osk_event_destroy(&once);
+}
+
+static void selftest_heap(void)
+{
+    OskVmemBlock block;
+    CHECK(osk_vmem_alloc(OSK_VMEM_MAIN_CACHED, MIB, &block) == OSK_OK);
+    if (!block.base)
+        return;
+    OskHeap *h = osk_heap_create(block.base, block.size);
+    CHECK(h != NULL);
+    static void *live[128];
+    u32 rng = 99;
+    for (int i = 0; h && i < 4000; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        u32 k = (rng >> 4) & 127;
+        if (live[k]) {
+            osk_heap_free(h, live[k]);
+            live[k] = NULL;
+        } else {
+            u32 size = (rng >> 12) % 6000;
+            u32 align = (rng >> 28) == 0 ? 256 : 0;
+            live[k] = osk_heap_alloc(h, size, align);
+            if (live[k]) {
+                CHECK(((uintptr_t)live[k] & (align ? 255u : 15u)) == 0);
+                memset(live[k], (int)k, size);
+            }
+        }
+    }
+    for (u32 k = 0; h && k < 128; k++) {
+        osk_heap_free(h, live[k]);
+        live[k] = NULL;
+    }
+    if (h) {
+        OskHeapStats st;
+        osk_heap_stats(h, &st);
+        CHECK(osk_heap_check(h) && st.used == 0 && st.free_blocks == 1);
+    }
+    osk_vmem_free(&block);
+}
+
+static void selftest_misc(void)
+{
+    char path[256];
+    OskFile f;
+    CHECK(osk_file_open(&f, osk_platform_path(path, sizeof path, "does_not_exist")) ==
+          OSK_ERR_NOT_FOUND);
+    osk_platform_path(path, sizeof path, "probe_selftest.bin");
+    CHECK(osk_file_write_all(path, "0123456789", 10) == OSK_OK);
+    if (osk_file_open(&f, path) == OSK_OK) {
+        char buf[16];
+        CHECK(osk_file_size(&f) == 10);
+        CHECK(osk_file_read_at(&f, 7, buf, 16) == 3 && memcmp(buf, "789", 3) == 0);
+        osk_file_close(&f);
+    } else {
+        CHECK(!"reopen");
+    }
+    sceIoRemove(path);
+
+    OskInput in;
+    osk_input_poll(&in);
+    CHECK(in.lx >= -1 && in.lx <= 1 && in.ry >= -1 && in.ry <= 1);
+    OSK_LOGI("input: buttons 0x%04x sticks %.2f %.2f %.2f %.2f", (unsigned)in.buttons,
+             (double)in.lx, (double)in.ly, (double)in.rx, (double)in.ry);
+
+    /* profiler: zones and export on the real clock */
+    static u8 history[64 * 280];
+    osk_prof_init(history, sizeof history);
+    for (int i = 0; i < 40; i++) {
+        osk_prof_frame_begin();
+        OSK_ZONE_BEGIN("sleep");
+        sceKernelDelayThread(1000);
+        OSK_ZONE_END();
+        osk_prof_frame_end();
+    }
+    CHECK(osk_prof_total_frames() == 40 && osk_prof_zone_last_ms("sleep") >= 0.9f);
+    CHECK(osk_prof_export_csv(osk_platform_path(path, sizeof path, "probe_frames.csv")) == OSK_OK);
+    CHECK(osk_prof_export_json(osk_platform_path(path, sizeof path, "probe_frames.json")) == OSK_OK);
+    osk_prof_report();
+    osk_prof_init(NULL, 0);
+}
+
+static void probe_selftest(void)
+{
+    selftest_sync();
+    selftest_heap();
+    selftest_misc();
+    row("selftest", "checks", s_checks, "count");
+    row("selftest", "failures", s_failures, "count");
+}
+
 int main(void)
 {
     char path[256];
@@ -432,8 +589,10 @@ int main(void)
     row("clock", "bus", c.bus_mhz, "MHz");
     row("clock", "gpu_xbar", c.gpu_xbar_mhz, "MHz");
 
-    probe_memory();
+    probe_selftest();
     save_csv(); /* keep partial results if a later stage crashes */
+    probe_memory();
+    save_csv();
     osk_platform_keep_awake();
     probe_threads();
     save_csv();

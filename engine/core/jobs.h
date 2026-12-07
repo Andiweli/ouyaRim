@@ -5,7 +5,8 @@
  * - osk_jobs_submit never blocks and never drops: if the queue is full or the system is not
  *   initialised, the job runs immediately on the calling thread.
  * - osk_jobs_wait runs queued jobs (any counter) on the calling thread while it waits.
- * - Jobs may submit jobs. A job must not wait on its own counter. */
+ * - Jobs may submit jobs. A job must not wait on its own counter. A wait inside a job runs other
+ *   jobs on the same stack (workers have 64 KiB), so keep nesting shallow. */
 #ifndef OSK_CORE_JOBS_H
 #define OSK_CORE_JOBS_H
 

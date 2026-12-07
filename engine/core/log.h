@@ -32,7 +32,8 @@ void osk_log_set_file(const char *path);
 /* Writes buffered lines to the file sink. */
 void osk_log_flush(void);
 
-/* Called once per frame: flushes if more than a second passed since the last flush. */
+/* Flushes if more than a second passed since the last flush (osk_prof_frame_end calls it; call it
+ * from any other long-running loop). */
 void osk_log_tick(void);
 
 /* Flushes and closes the sink. */

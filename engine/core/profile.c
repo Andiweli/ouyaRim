@@ -228,6 +228,7 @@ void osk_prof_frame_end(void)
     g_prof.total_hitches += (u32)hitch;
     g_prof.last_hitch = hitch;
     g_prof.last_frame_ms = (f32)frame * 0.001f;
+    osk_log_tick(); /* keeps the once-per-second log flush going in a quiet frame loop */
 }
 
 void osk_prof_stats_from_sorted(const u32 *s, u32 n, OskFrameStats *out)
