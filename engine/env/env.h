@@ -1,0 +1,159 @@
+/* Environment runtime: game clock, sun/moons, time-of-day interpolation, weather selection and
+ * transitions, interior lighting. Portable C11, no allocations. Main thread.
+ * Models and their evidence level: docs/env/WEATHER_NOTES.md.
+ *
+ * Per frame:
+ *     osk_env_set_position(&env, cam.x, cam.y);
+ *     osk_env_update(&env, dt_seconds, &state);
+ *     osk_env_apply_frame_view(&state, &frame_view);
+ *
+ * All colours are 0..1 in Skyrim's gamma space. Directions are unit, world space, Z up, +X east,
+ * +Y north, pointing TOWARDS the body.
+ */
+#ifndef OSK_ENV_ENV_H
+#define OSK_ENV_ENV_H
+
+#include "common/draw.h"
+
+#include "../../docs/env/env_format.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define OSK_ENV_MAX_CLOUDS 8
+#define OSK_ENV_NONE 0xFFFFFFFFu
+
+typedef struct OskEnvCloudState {
+    u64 texture_key;
+    u32 layer;           /* Skyrim layer index = draw order */
+    f32 color[3];
+    f32 alpha;
+    f32 scroll[2];       /* accumulated uv offset, 0..1 */
+} OskEnvCloudState;
+
+typedef struct OskEnvImageParams {
+    f32 saturation, brightness, contrast;
+    f32 tint_amount, tint[3];
+    f32 eye_adapt_speed, eye_adapt_strength;
+    f32 bloom_blur_radius, bloom_threshold, bloom_scale, receive_bloom_threshold;
+    f32 white, sunlight_scale, sky_scale;
+} OskEnvImageParams;
+
+typedef struct OskEnvState {
+    /* clock */
+    f32 hour;                /* 0..24 */
+    u32 day;                 /* GameDaysPassed (whole days) */
+    f32 time_seconds;        /* real seconds accumulated by update() */
+    f32 tod_weight[OSK_TOD_COUNT];
+    int interior;
+
+    /* bodies */
+    f32 light_dir[3];        /* directional light: sun by day, night light by night; z >= 0 outdoors */
+    f32 sun_dir[3];          /* sun disc position; below the horizon at night */
+    f32 sun_visibility;      /* sun disc fade 0..1 */
+    f32 masser_dir[3], secunda_dir[3];
+    u32 moon_phase;          /* 0..7 */
+    u32 moons;               /* bit0 Masser, bit1 Secunda */
+
+    /* lighting */
+    f32 sunlight[3];         /* directional colour, before imagespace sunlight_scale */
+    f32 ambient[3];          /* mean directional ambient */
+    f32 ambient_matrix[3][4];/* channel c = dot(row c, (n, 1)); shader ABI OSK_F_AMBIENT */
+
+    /* fog */
+    f32 fog_near_color[3], fog_far_color[3];
+    f32 fog_near, fog_far, fog_power, fog_max;
+    f32 fog_params[4];       /* near/(far-near), 1/(far-near), power, max; ABI OSK_F_FOG_PARAMS */
+    f32 clip_distance;       /* interiors, 0 = none */
+
+    /* sky */
+    f32 colors[OSK_WC_COUNT][3]; /* every WTHR row, blended; index with OSK_WC_* */
+    int sky_visible;
+    u32 cloud_count;
+    OskEnvCloudState clouds[OSK_ENV_MAX_CLOUDS]; /* most opaque first; [0] and [1] use distinct
+                                                    textures when possible */
+    u64 sun_texture, glare_texture;
+    f32 sun_glare;           /* DATA sun glare 0..1 */
+
+    /* weather */
+    u32 weather_form_id, previous_weather_form_id;
+    f32 transition;          /* 0 = previous, 1 = current */
+    u32 weather_flags;       /* OSK_WEATHERF_* of the current weather */
+    f32 rain, snow;          /* precipitation intensity 0..1 */
+    f32 thunder;             /* lightning activity 0..1 */
+    f32 thunder_frequency;   /* 0 rare .. 1 constant = (255 - record byte) / 255 */
+    f32 lightning_color[3];
+    u32 precipitation_form_id; /* SPGD of whichever weather dominates the precipitation */
+    f32 wind_speed;          /* 0..1 */
+    f32 wind_dir[2];         /* unit xy the wind blows towards */
+
+    /* post */
+    OskEnvImageParams image;
+    f32 grade_avg_luma;      /* contrast pivot used for `grade` (CPU estimate) */
+    f32 grade[3][4];         /* affine colour grade rows; ABI OSK_F_GRADE */
+} OskEnvState;
+
+typedef struct OskEnv {
+    const u8 *base;
+    const OskEnvHeader *hdr;
+    /* clock */
+    double hour;
+    u32 day;
+    f32 timescale;
+    f32 time_seconds;
+    /* location */
+    u32 world, parent_world;
+    u32 climate;             /* index into climates, OSK_ENV_NONE */
+    u32 region;              /* index into regions, OSK_ENV_NONE */
+    u32 interior;            /* index into interiors, OSK_ENV_NONE */
+    f32 pos[2], region_pos[2];
+    int region_dirty;
+    /* weather */
+    u64 seed;
+    f32 slot_hours;          /* a new roll every this many game hours (engine policy) */
+    s64 slot;                /* last rolled slot, -1 = roll now (instant) */
+    u32 current, previous;   /* indices into weathers */
+    f32 transition;
+    int forced;
+    f32 cloud_speed_scale;
+    f32 scroll[32][2];
+} OskEnv;
+
+/* `payload` must be 8-byte aligned and stay valid while `env` is used. */
+int osk_env_init(OskEnv *env, const void *payload, u32 size);
+
+void osk_env_set_time(OskEnv *env, f32 hour, u32 day);
+void osk_env_set_timescale(OskEnv *env, f32 timescale); /* game seconds per real second */
+void osk_env_set_seed(OskEnv *env, u64 seed);
+/* Enter a worldspace (e.g. 0x3C Tamriel). Weather is re-rolled without a transition. */
+int osk_env_set_exterior(OskEnv *env, u32 world_form_id);
+int osk_env_set_interior(OskEnv *env, u32 cell_form_id);
+/* Camera/player position, selects the weather region. */
+void osk_env_set_position(OskEnv *env, f32 x, f32 y);
+/* Like Skyrim's fw (instant) / sw (transition). Selection stays off until released. */
+int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant);
+void osk_env_release_weather(OskEnv *env);
+
+/* Advance clock, selection, transition and cloud scroll by `dt_seconds` real time, then evaluate. */
+void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out);
+/* Fill `out` for the current state without advancing anything. */
+void osk_env_evaluate(const OskEnv *env, OskEnvState *out);
+/* Writes sun_dir, sun_color, ambient_color, fog_color, fog_near/far, time_of_day, time_seconds. */
+void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v);
+
+/* ---- building blocks (exposed for tools and tests) ---- */
+const OskEnvWeather *osk_env_find_weather(const OskEnv *env, u32 form_id);
+const OskEnvClimate *osk_env_current_climate(const OskEnv *env);
+/* Blend weights of the four time-of-day columns; they sum to 1 and are continuous in `hour`. */
+void osk_env_tod_weights(const OskEnvClimate *c, f32 hour, f32 out[OSK_TOD_COUNT]);
+/* 0 at night, 1 in full day, ramping across the sunrise and sunset windows (fog distances). */
+f32 osk_env_day_factor(const OskEnvClimate *c, f32 hour);
+/* Weighted pick over `count` entries using `random`; returns a weather index or OSK_ENV_NONE. */
+u32 osk_env_pick(const OskEnvChance *list, u32 count, u64 random);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

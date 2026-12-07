@@ -1,0 +1,780 @@
+/* Environment runtime. See env.h and docs/env/WEATHER_NOTES.md. */
+#include "env/env.h"
+
+#include <math.h>
+#include <string.h>
+
+#define PI_F 3.14159265358979323846f
+/* Blend fraction per game hour = trans_delta / 255 * this (engine policy, see notes). */
+#define TRANS_RATE_PER_HOUR 2.0f
+#define REGION_RECHECK_UNITS 256.0f
+
+#define TABLE(env, type, name) ((const type *)(const void *)((env)->base + (env)->hdr->name.offset))
+
+static f32 clamp01(f32 v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+static f32 lerpf(f32 a, f32 b, f32 t) { return a + (b - a) * t; }
+static f32 luma(const f32 *c) { return 0.2125f * c[0] + 0.7154f * c[1] + 0.0721f * c[2]; }
+
+static void normalize3(f32 *v)
+{
+    f32 l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (l > 1e-12f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+    else { v[0] = 0; v[1] = 0; v[2] = 1; }
+}
+
+/* ---------------------------------------------------------------- load */
+
+static int table_ok(const OskEnvHeader *h, OskEnvTable t, size_t elem)
+{
+    if (t.offset % 8u || t.offset < sizeof(OskEnvHeader) || t.offset > h->total_size) return 0;
+    return t.count <= (h->total_size - t.offset) / elem;
+}
+
+static int range_ok(u32 first, u32 count, u32 total) { return first <= total && count <= total - first; }
+
+int osk_env_init(OskEnv *env, const void *payload, u32 size)
+{
+    memset(env, 0, sizeof *env);
+    if (!payload || size < sizeof(OskEnvHeader) || ((uintptr_t)payload & 7u)) return OSK_ERR_FORMAT;
+    const OskEnvHeader *h = (const OskEnvHeader *)payload;
+    if (h->magic != OSK_ENV_MAGIC || h->version != OSK_ENV_VERSION || h->header_size != sizeof *h ||
+        h->total_size > size)
+        return OSK_ERR_FORMAT;
+    if (!table_ok(h, h->weathers, sizeof(OskEnvWeather)) || !table_ok(h, h->clouds, sizeof(OskEnvCloud)) ||
+        !table_ok(h, h->chances, sizeof(OskEnvChance)) || !table_ok(h, h->climates, sizeof(OskEnvClimate)) ||
+        !table_ok(h, h->regions, sizeof(OskEnvRegion)) || !table_ok(h, h->polys, sizeof(OskEnvPoly)) ||
+        !table_ok(h, h->points, sizeof(OskEnvPoint)) ||
+        !table_ok(h, h->imagespaces, sizeof(OskEnvImagespace)) ||
+        !table_ok(h, h->templates, sizeof(OskEnvTemplate)) ||
+        !table_ok(h, h->interiors, sizeof(OskEnvInterior)) || !table_ok(h, h->worlds, sizeof(OskEnvWorld)) ||
+        !h->weathers.count)
+        return OSK_ERR_FORMAT;
+    env->base = (const u8 *)payload;
+    env->hdr = h;
+    /* index ranges */
+    const OskEnvWeather *w = TABLE(env, OskEnvWeather, weathers);
+    for (u32 i = 0; i < h->weathers.count; i++)
+        if (!range_ok(w[i].cloud_first, w[i].cloud_count, h->clouds.count)) return OSK_ERR_FORMAT;
+    const OskEnvCloud *cl = TABLE(env, OskEnvCloud, clouds);
+    for (u32 i = 0; i < h->clouds.count; i++)
+        if (cl[i].layer >= 32) return OSK_ERR_FORMAT;
+    const OskEnvChance *ch = TABLE(env, OskEnvChance, chances);
+    for (u32 i = 0; i < h->chances.count; i++)
+        if (ch[i].weather >= h->weathers.count) return OSK_ERR_FORMAT;
+    const OskEnvClimate *cm = TABLE(env, OskEnvClimate, climates);
+    for (u32 i = 0; i < h->climates.count; i++)
+        if (!range_ok(cm[i].chance_first, cm[i].chance_count, h->chances.count)) return OSK_ERR_FORMAT;
+    const OskEnvRegion *rg = TABLE(env, OskEnvRegion, regions);
+    for (u32 i = 0; i < h->regions.count; i++)
+        if (!range_ok(rg[i].chance_first, rg[i].chance_count, h->chances.count) ||
+            !range_ok(rg[i].poly_first, rg[i].poly_count, h->polys.count))
+            return OSK_ERR_FORMAT;
+    const OskEnvPoly *po = TABLE(env, OskEnvPoly, polys);
+    for (u32 i = 0; i < h->polys.count; i++)
+        if (!range_ok(po[i].point_first, po[i].point_count, h->points.count)) return OSK_ERR_FORMAT;
+
+    env->hour = h->start_hour;
+    env->day = h->start_days_passed > 0 ? (u32)h->start_days_passed : 0;
+    env->timescale = h->timescale;
+    env->climate = env->region = env->interior = OSK_ENV_NONE;
+    env->slot_hours = 6.0f;
+    env->slot = -1;
+    env->transition = 1.0f;
+    env->cloud_speed_scale = 1.0f;
+    env->region_dirty = 1;
+    return OSK_OK;
+}
+
+/* ---------------------------------------------------------------- lookups */
+
+/* Binary search in a table sorted by a leading u32 form id. */
+static u32 find_id(const OskEnv *env, OskEnvTable t, size_t elem, u32 form_id)
+{
+    u32 lo = 0, hi = t.count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        u32 id;
+        memcpy(&id, env->base + t.offset + (size_t)mid * elem, 4);
+        if (id == form_id) return mid;
+        if (id < form_id) lo = mid + 1;
+        else hi = mid;
+    }
+    return OSK_ENV_NONE;
+}
+
+const OskEnvWeather *osk_env_find_weather(const OskEnv *env, u32 form_id)
+{
+    u32 i = find_id(env, env->hdr->weathers, sizeof(OskEnvWeather), form_id);
+    return i == OSK_ENV_NONE ? NULL : TABLE(env, OskEnvWeather, weathers) + i;
+}
+
+const OskEnvClimate *osk_env_current_climate(const OskEnv *env)
+{
+    static const OskEnvClimate fallback = { 0, "builtin", 0, 0, 5.5f, 10.0f, 16.0f, 20.5f, 0, 3, 3, 0, 0, 0, 0 };
+    u32 i = env->climate;
+    if (i == OSK_ENV_NONE)
+        i = find_id(env, env->hdr->climates, sizeof(OskEnvClimate), env->hdr->default_climate);
+    return i == OSK_ENV_NONE ? &fallback : TABLE(env, OskEnvClimate, climates) + i;
+}
+
+/* ---------------------------------------------------------------- time of day */
+
+/* Position of `hour` on the segment [a, b], 0..1. */
+static f32 ramp(f32 hour, f32 a, f32 b) { return b > a ? clamp01((hour - a) / (b - a)) : (hour >= b ? 1.0f : 0.0f); }
+
+void osk_env_tod_weights(const OskEnvClimate *c, f32 hour, f32 out[OSK_TOD_COUNT])
+{
+    const f32 rise_mid = 0.5f * (c->sunrise_begin + c->sunrise_end);
+    const f32 set_mid = 0.5f * (c->sunset_begin + c->sunset_end);
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    int from, to;
+    f32 t;
+    if (hour < c->sunrise_begin || hour >= c->sunset_end) {
+        out[OSK_TOD_NIGHT] = 1.0f;
+        return;
+    } else if (hour < rise_mid) {
+        from = OSK_TOD_NIGHT; to = OSK_TOD_SUNRISE; t = ramp(hour, c->sunrise_begin, rise_mid);
+    } else if (hour < c->sunrise_end) {
+        from = OSK_TOD_SUNRISE; to = OSK_TOD_DAY; t = ramp(hour, rise_mid, c->sunrise_end);
+    } else if (hour < c->sunset_begin) {
+        out[OSK_TOD_DAY] = 1.0f;
+        return;
+    } else if (hour < set_mid) {
+        from = OSK_TOD_DAY; to = OSK_TOD_SUNSET; t = ramp(hour, c->sunset_begin, set_mid);
+    } else {
+        from = OSK_TOD_SUNSET; to = OSK_TOD_NIGHT; t = ramp(hour, set_mid, c->sunset_end);
+    }
+    out[from] = 1.0f - t;
+    out[to] = t;
+}
+
+f32 osk_env_day_factor(const OskEnvClimate *c, f32 hour)
+{
+    return ramp(hour, c->sunrise_begin, c->sunrise_end) * (1.0f - ramp(hour, c->sunset_begin, c->sunset_end));
+}
+
+/* Sun and moon arcs. The visible window is sunrise begin .. sunset end. */
+static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *s)
+{
+    const OskEnvHeader *h = env->hdr;
+    const f32 rise = c->sunrise_begin, set = c->sunset_end;
+    const f32 day_len = set - rise > 1.0f ? set - rise : 12.0f;
+    const f32 night_len = 24.0f - day_len;
+    const f32 hour = s->hour;
+    const int is_day = hour >= rise && hour < set;
+    f32 theta; /* 0 = east horizon, pi = west horizon */
+    if (is_day) theta = PI_F * (hour - rise) / day_len;
+    else theta = PI_F + PI_F * (hour >= set ? hour - set : hour + 24.0f - set) / night_len;
+
+    const f32 x = h->sun_dir_x_extreme, y = h->sun_y_extreme, z = fabsf(h->sun_z_extreme);
+    const f32 ct = cosf(theta), st = sinf(theta);
+    s->sun_dir[0] = ct * x; s->sun_dir[1] = -y; s->sun_dir[2] = st * z;
+    s->light_dir[0] = ct * x; s->light_dir[1] = -y; s->light_dir[2] = fabsf(st) * z;
+    normalize3(s->sun_dir);
+    normalize3(s->light_dir);
+    /* the disc fades over half an hour at each end of the window */
+    s->sun_visibility = ramp(hour, rise, rise + 0.5f) * (1.0f - ramp(hour, set - 0.5f, set));
+
+    /* moons: west-moving arcs during the night, Secunda trailing Masser */
+    const f32 mt = theta - PI_F;
+    s->masser_dir[0] = cosf(mt) * x; s->masser_dir[1] = -y * 2.0f; s->masser_dir[2] = sinf(mt) * z;
+    s->secunda_dir[0] = cosf(mt - 0.25f) * x; s->secunda_dir[1] = -y * 3.0f; s->secunda_dir[2] = sinf(mt - 0.25f) * z;
+    normalize3(s->masser_dir);
+    normalize3(s->secunda_dir);
+    s->moon_phase = c->moon_phase_days ? (env->day / c->moon_phase_days) % 8u : 0;
+    s->moons = c->moons;
+}
+
+/* ---------------------------------------------------------------- weather sampling */
+
+typedef struct Sample {
+    f32 colors[OSK_WC_COUNT][3];
+    f32 dalc[OSK_AX_COUNT][3];
+    f32 fog_near, fog_far, fog_power, fog_max;
+    OskEnvImageParams image;
+} Sample;
+
+static const OskEnvImageParams k_neutral_image = {
+    1.0f, 1.0f, 1.0f, 0.0f, { 1.0f, 1.0f, 1.0f }, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f
+};
+
+static void image_of(const OskEnv *env, u32 form_id, OskEnvImageParams *out)
+{
+    *out = k_neutral_image;
+    u32 i = form_id ? find_id(env, env->hdr->imagespaces, sizeof(OskEnvImagespace), form_id) : OSK_ENV_NONE;
+    if (i == OSK_ENV_NONE) return;
+    const OskEnvImagespace *m = TABLE(env, OskEnvImagespace, imagespaces) + i;
+    out->saturation = m->saturation;
+    out->brightness = m->brightness;
+    out->contrast = m->contrast;
+    out->tint_amount = m->tint_amount;
+    out->tint[0] = m->tint[0]; out->tint[1] = m->tint[1]; out->tint[2] = m->tint[2];
+    out->eye_adapt_speed = m->eye_adapt_speed;
+    out->eye_adapt_strength = m->eye_adapt_strength;
+    out->bloom_blur_radius = m->bloom_blur_radius;
+    out->bloom_threshold = m->bloom_threshold;
+    out->bloom_scale = m->bloom_scale;
+    out->receive_bloom_threshold = m->receive_bloom_threshold;
+    out->white = m->white;
+    out->sunlight_scale = m->sunlight_scale;
+    out->sky_scale = m->sky_scale;
+}
+
+/* OskEnvImageParams is all f32. */
+#define IMAGE_FLOATS (sizeof(OskEnvImageParams) / sizeof(f32))
+
+static void sample_weather(const OskEnv *env, const OskEnvWeather *w, const f32 tw[OSK_TOD_COUNT], f32 day,
+                           Sample *o)
+{
+    memset(o, 0, sizeof *o);
+    f32 *img = (f32 *)&o->image;
+    for (int t = 0; t < OSK_TOD_COUNT; t++) {
+        const f32 k = tw[t] / 255.0f;
+        if (tw[t] <= 0.0f) continue;
+        for (int r = 0; r < OSK_WC_COUNT; r++)
+            for (int c = 0; c < 3; c++) o->colors[r][c] += k * (f32)w->color[r][t][c];
+        for (int a = 0; a < OSK_AX_COUNT; a++)
+            for (int c = 0; c < 3; c++) o->dalc[a][c] += k * (f32)w->dalc[t][a][c];
+        OskEnvImageParams one;
+        image_of(env, w->imagespace[t], &one);
+        const f32 *src = (const f32 *)&one;
+        for (u32 i = 0; i < IMAGE_FLOATS; i++) img[i] += tw[t] * src[i];
+    }
+    o->fog_near = lerpf(w->fog_night_near, w->fog_day_near, day);
+    o->fog_far = lerpf(w->fog_night_far, w->fog_day_far, day);
+    o->fog_power = lerpf(w->fog_night_power, w->fog_day_power, day);
+    o->fog_max = lerpf(w->fog_night_max, w->fog_day_max, day);
+}
+
+static void blend_samples(Sample *a, const Sample *b, f32 t)
+{
+    /* Sample is all f32. */
+    f32 *pa = (f32 *)a;
+    const f32 *pb = (const f32 *)b;
+    for (u32 i = 0; i < sizeof(Sample) / sizeof(f32); i++) pa[i] = lerpf(pa[i], pb[i], t);
+}
+
+/* DALC colours are stored under the opposite axis of the normals they light (see notes). */
+static void ambient_from_dalc(f32 dalc[OSK_AX_COUNT][3], OskEnvState *s)
+{
+    for (int c = 0; c < 3; c++) {
+        f32 mean = 0;
+        for (int a = 0; a < OSK_AX_COUNT; a++) mean += dalc[a][c];
+        mean /= (f32)OSK_AX_COUNT;
+        s->ambient_matrix[c][0] = 0.5f * (dalc[OSK_AX_XM][c] - dalc[OSK_AX_XP][c]);
+        s->ambient_matrix[c][1] = 0.5f * (dalc[OSK_AX_YM][c] - dalc[OSK_AX_YP][c]);
+        s->ambient_matrix[c][2] = 0.5f * (dalc[OSK_AX_ZM][c] - dalc[OSK_AX_ZP][c]);
+        s->ambient_matrix[c][3] = mean;
+        s->ambient[c] = mean;
+    }
+}
+
+static void finish_fog(OskEnvState *s)
+{
+    f32 range = s->fog_far - s->fog_near;
+    if (range < 1.0f) range = 1.0f;
+    s->fog_params[0] = s->fog_near / range;
+    s->fog_params[1] = 1.0f / range;
+    s->fog_params[2] = s->fog_power;
+    s->fog_params[3] = s->fog_max;
+}
+
+/* Affine form of Skyrim's cinematic pass: saturation, tint, brightness, contrast. */
+static void finish_grade(OskEnvState *s)
+{
+    static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
+    const OskEnvImageParams *p = &s->image;
+    /* contrast pivot: estimated average scene luminance (mean albedo 0.35) */
+    f32 pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sunlight));
+    s->grade_avg_luma = pivot;
+    f32 sat[3][3], tint[3][3];
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) {
+            sat[r][c] = (r == c ? p->saturation : 0.0f) + (1.0f - p->saturation) * w[c];
+            tint[r][c] = (r == c ? 1.0f - p->tint_amount : 0.0f) + p->tint_amount * p->tint[r] * w[c];
+        }
+    const f32 gain = p->contrast * p->brightness;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++)
+            s->grade[r][c] = gain * (tint[r][0] * sat[0][c] + tint[r][1] * sat[1][c] + tint[r][2] * sat[2][c]);
+        s->grade[r][3] = (1.0f - p->contrast) * pivot;
+    }
+}
+
+/* ---------------------------------------------------------------- clouds, precipitation */
+
+typedef struct CloudTmp { OskEnvCloudState c; int used; } CloudTmp;
+
+static const OskEnvCloud *layer_of(const OskEnv *env, const OskEnvWeather *w, u32 layer)
+{
+    const OskEnvCloud *cl = TABLE(env, OskEnvCloud, clouds) + w->cloud_first;
+    for (u32 i = 0; i < w->cloud_count; i++)
+        if (cl[i].layer == layer) return &cl[i];
+    return NULL;
+}
+
+static void cloud_sample(const OskEnvCloud *c, const f32 tw[OSK_TOD_COUNT], f32 color[3], f32 *alpha)
+{
+    color[0] = color[1] = color[2] = 0;
+    *alpha = 0;
+    for (int t = 0; t < OSK_TOD_COUNT; t++) {
+        for (int k = 0; k < 3; k++) color[k] += tw[t] * (f32)c->color[t][k] / 255.0f;
+        *alpha += tw[t] * c->alpha[t];
+    }
+}
+
+/* Keep the OSK_ENV_MAX_CLOUDS most opaque entries, most opaque first. */
+static void cloud_insert(OskEnvState *s, const OskEnvCloudState *c)
+{
+    if (c->alpha <= 0.002f) return;
+    u32 n = s->cloud_count, i = 0;
+    while (i < n && s->clouds[i].alpha >= c->alpha) i++;
+    if (i >= OSK_ENV_MAX_CLOUDS) return;
+    if (n == OSK_ENV_MAX_CLOUDS) n--;
+    for (u32 j = n; j > i; j--) s->clouds[j] = s->clouds[j - 1];
+    s->clouds[i] = *c;
+    s->cloud_count = n + 1;
+}
+
+static void eval_clouds(const OskEnv *env, const OskEnvWeather *prev, const OskEnvWeather *cur, f32 t,
+                        const f32 tw[OSK_TOD_COUNT], OskEnvState *s)
+{
+    s->cloud_count = 0;
+    for (u32 layer = 0; layer < 32; layer++) {
+        const OskEnvCloud *a = t < 1.0f ? layer_of(env, prev, layer) : NULL;
+        const OskEnvCloud *b = layer_of(env, cur, layer);
+        OskEnvCloudState ca, cb;
+        memset(&ca, 0, sizeof ca);
+        memset(&cb, 0, sizeof cb);
+        if (a) {
+            cloud_sample(a, tw, ca.color, &ca.alpha);
+            ca.alpha *= 1.0f - t;
+            ca.texture_key = a->texture_key;
+        }
+        if (b) {
+            cloud_sample(b, tw, cb.color, &cb.alpha);
+            cb.alpha *= t;
+            cb.texture_key = b->texture_key;
+        }
+        ca.layer = cb.layer = layer;
+        ca.scroll[0] = cb.scroll[0] = env->scroll[layer][0];
+        ca.scroll[1] = cb.scroll[1] = env->scroll[layer][1];
+        if (a && b && a->texture_key == b->texture_key) {
+            const f32 sum = ca.alpha + cb.alpha;
+            const f32 k = sum > 0.0f ? cb.alpha / sum : t;
+            for (int c = 0; c < 3; c++) cb.color[c] = lerpf(ca.color[c], cb.color[c], k);
+            cb.alpha = sum;
+            cloud_insert(s, &cb);
+        } else {
+            if (a) cloud_insert(s, &ca);
+            if (b) cloud_insert(s, &cb);
+        }
+    }
+    /* A two layer sky should not spend both layers on one texture. */
+    if (s->cloud_count > 2 && s->clouds[1].texture_key == s->clouds[0].texture_key) {
+        for (u32 i = 2; i < s->cloud_count; i++)
+            if (s->clouds[i].texture_key != s->clouds[0].texture_key) {
+                OskEnvCloudState pick = s->clouds[i];
+                for (u32 j = i; j > 1; j--) s->clouds[j] = s->clouds[j - 1];
+                s->clouds[1] = pick;
+                break;
+            }
+    }
+}
+
+/* Incoming weather starts its effect after `begin`; outgoing weather has stopped by `end`. */
+static f32 fade_in(u8 begin, f32 t)
+{
+    f32 b = (f32)begin / 255.0f;
+    if (b > 0.95f) b = 0.95f;
+    return clamp01((t - b) / (1.0f - b));
+}
+static f32 fade_out(u8 end, f32 t)
+{
+    f32 e = (f32)end / 255.0f;
+    if (e < 0.05f) e = 0.05f;
+    return clamp01(1.0f - t / e);
+}
+
+static int has_lightning(const OskEnvWeather *w)
+{
+    return w->thunder_freq < 255 && (w->lightning_color[0] | w->lightning_color[1] | w->lightning_color[2]);
+}
+
+/* An effect both weathers have simply continues; otherwise it fades with its own weather. */
+static f32 carry(int in_cur, int in_prev, f32 in, f32 out)
+{
+    if (in_cur && in_prev) return 1.0f;
+    return in_cur ? in : (in_prev ? out : 0.0f);
+}
+
+static void eval_effects(const OskEnvWeather *prev, const OskEnvWeather *cur, f32 t, OskEnvState *s)
+{
+    const f32 in = t >= 1.0f ? 1.0f : fade_in(cur->precip_begin, t);
+    const f32 out = t >= 1.0f ? 0.0f : fade_out(prev->precip_end, t);
+    s->rain = carry(cur->flags & OSK_WEATHERF_RAINY, prev->flags & OSK_WEATHERF_RAINY, in, out);
+    s->snow = carry(cur->flags & OSK_WEATHERF_SNOW, prev->flags & OSK_WEATHERF_SNOW, in, out);
+    s->precipitation_form_id = (cur->precipitation && (in >= out || !prev->precipitation))
+                                   ? cur->precipitation : (out > 0.0f ? prev->precipitation : 0);
+
+    const f32 tin = t >= 1.0f ? 1.0f : fade_in(cur->thunder_begin, t);
+    const f32 tout = t >= 1.0f ? 0.0f : fade_out(prev->thunder_end, t);
+    /* Lightning: non-black colour and a frequency byte below 255 (255 = never; smaller = more
+     * often, as the shipped storm records indicate). */
+    const int cl = has_lightning(cur), pl = has_lightning(prev);
+    s->thunder = carry(cl, pl, tin, tout);
+    const OskEnvWeather *lw = cl ? cur : prev;
+    s->thunder_frequency = s->thunder > 0 ? (f32)(255 - lw->thunder_freq) / 255.0f : 0.0f;
+    for (int c = 0; c < 3; c++) s->lightning_color[c] = s->thunder > 0 ? (f32)lw->lightning_color[c] / 255.0f : 0.0f;
+
+    s->wind_speed = lerpf((f32)prev->wind_speed, (f32)cur->wind_speed, t) / 255.0f;
+    /* DATA wind direction: byte -> 0..360 degrees, compass (0 = north, clockwise). */
+    const f32 a0 = (f32)prev->wind_dir / 256.0f * 2.0f * PI_F, a1 = (f32)cur->wind_dir / 256.0f * 2.0f * PI_F;
+    f32 wx = lerpf(sinf(a0), sinf(a1), t), wy = lerpf(cosf(a0), cosf(a1), t);
+    f32 l = sqrtf(wx * wx + wy * wy);
+    if (l < 1e-5f) { wx = sinf(a1); wy = cosf(a1); l = 1.0f; }
+    s->wind_dir[0] = wx / l;
+    s->wind_dir[1] = wy / l;
+    s->sun_glare = lerpf((f32)prev->sun_glare, (f32)cur->sun_glare, t) / 255.0f;
+}
+
+/* ---------------------------------------------------------------- evaluate */
+
+static void eval_exterior(const OskEnv *env, OskEnvState *s)
+{
+    const OskEnvClimate *clim = osk_env_current_climate(env);
+    const OskEnvWeather *all = TABLE(env, OskEnvWeather, weathers);
+    const OskEnvWeather *cur = all + env->current, *prev = all + env->previous;
+    const f32 t = env->transition;
+    const f32 day = osk_env_day_factor(clim, s->hour);
+
+    osk_env_tod_weights(clim, s->hour, s->tod_weight);
+    eval_bodies(env, clim, s);
+
+    Sample a, b;
+    sample_weather(env, cur, s->tod_weight, day, &b);
+    if (t < 1.0f) {
+        sample_weather(env, prev, s->tod_weight, day, &a);
+        blend_samples(&a, &b, t);
+    } else {
+        a = b;
+    }
+    memcpy(s->colors, a.colors, sizeof s->colors);
+    memcpy(s->sunlight, a.colors[OSK_WC_SUNLIGHT], sizeof s->sunlight);
+    ambient_from_dalc(a.dalc, s);
+    memcpy(s->fog_near_color, a.colors[OSK_WC_FOG_NEAR], sizeof s->fog_near_color);
+    memcpy(s->fog_far_color, a.colors[OSK_WC_FOG_FAR], sizeof s->fog_far_color);
+    s->fog_near = a.fog_near;
+    s->fog_far = a.fog_far;
+    s->fog_power = a.fog_power;
+    s->fog_max = a.fog_max;
+    s->image = a.image;
+
+    s->sky_visible = 1;
+    eval_clouds(env, prev, cur, t, s->tod_weight, s);
+    eval_effects(prev, cur, t, s);
+    s->sun_texture = clim->sun_texture;
+    s->glare_texture = clim->glare_texture;
+    s->weather_form_id = cur->form_id;
+    s->previous_weather_form_id = prev->form_id;
+    s->transition = t;
+    s->weather_flags = cur->flags;
+}
+
+static void eval_interior(const OskEnv *env, OskEnvState *s)
+{
+    const OskEnvInterior *in = TABLE(env, OskEnvInterior, interiors) + env->interior;
+    const OskEnvLighting *l = &in->light;
+    s->interior = 1;
+
+    f32 dalc[OSK_AX_COUNT][3];
+    u32 any = 0;
+    for (int a = 0; a < OSK_AX_COUNT; a++)
+        for (int c = 0; c < 3; c++) {
+            dalc[a][c] = (f32)l->dalc[a][c] / 255.0f;
+            any |= l->dalc[a][c];
+        }
+    if (!any)
+        for (int a = 0; a < OSK_AX_COUNT; a++)
+            for (int c = 0; c < 3; c++) dalc[a][c] = (f32)l->ambient[c] / 255.0f;
+    ambient_from_dalc(dalc, s);
+
+    for (int c = 0; c < 3; c++) {
+        s->sunlight[c] = (f32)l->directional[c] / 255.0f;
+        s->fog_near_color[c] = (f32)l->fog_near_color[c] / 255.0f;
+        s->fog_far_color[c] = (f32)l->fog_far_color[c] / 255.0f;
+    }
+    const f32 az = (f32)l->dir_rot_xy * PI_F / 180.0f, el = (f32)l->dir_rot_z * PI_F / 180.0f;
+    s->light_dir[0] = cosf(el) * sinf(az);
+    s->light_dir[1] = cosf(el) * cosf(az);
+    s->light_dir[2] = sinf(el);
+    normalize3(s->light_dir);
+
+    s->fog_near = l->fog_near;
+    s->fog_far = l->fog_far;
+    s->fog_power = l->fog_power;
+    s->fog_max = l->fog_max;
+    s->clip_distance = l->clip_distance;
+    image_of(env, in->imagespace, &s->image);
+}
+
+void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
+{
+    memset(s, 0, sizeof *s);
+    s->hour = (f32)env->hour;
+    if (s->hour >= 24.0f) s->hour = 0.0f;
+    s->day = env->day;
+    s->time_seconds = env->time_seconds;
+    if (env->interior == OSK_ENV_NONE) {
+        eval_exterior(env, s);
+    } else {
+        const OskEnvInterior *in = TABLE(env, OskEnvInterior, interiors) + env->interior;
+        if (in->flags & OSK_ENV_INTERIORF_SHOW_SKY) eval_exterior(env, s); /* sky behind the interior */
+        const f32 rain = s->rain, snow = s->snow;
+        eval_interior(env, s);
+        if (!(in->flags & OSK_ENV_INTERIORF_SHOW_SKY)) {
+            s->sky_visible = 0;
+            s->transition = 1.0f;
+            /* no weather indoors: tints used by water and effects are neutral */
+            for (int c = 0; c < 3; c++) s->colors[OSK_WC_WATER_MULT][c] = s->colors[OSK_WC_EFFECT_LIGHTING][c] = 1.0f;
+        } else {
+            s->rain = rain;
+            s->snow = snow;
+        }
+    }
+    finish_fog(s);
+    finish_grade(s);
+}
+
+void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
+{
+    for (int i = 0; i < 3; i++) {
+        v->sun_dir[i] = s->light_dir[i];
+        v->sun_color[i] = s->sunlight[i];
+        v->ambient_color[i] = s->ambient[i];
+        v->fog_color[i] = s->fog_far_color[i];
+    }
+    v->fog_near = s->fog_near;
+    v->fog_far = s->fog_far;
+    v->time_of_day = s->hour;
+    v->time_seconds = s->time_seconds;
+}
+
+/* ---------------------------------------------------------------- selection */
+
+static u64 splitmix64(u64 x)
+{
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+u32 osk_env_pick(const OskEnvChance *list, u32 count, u64 random)
+{
+    u64 total = 0;
+    for (u32 i = 0; i < count; i++)
+        if (list[i].chance > 0 && !list[i].global) total += (u32)list[i].chance;
+    if (!total) return count ? list[0].weather : OSK_ENV_NONE;
+    u64 r = random % total;
+    for (u32 i = 0; i < count; i++) {
+        if (list[i].chance <= 0 || list[i].global) continue;
+        if (r < (u32)list[i].chance) return list[i].weather;
+        r -= (u32)list[i].chance;
+    }
+    return OSK_ENV_NONE;
+}
+
+static int point_in_poly(const OskEnvPoint *p, u32 n, f32 x, f32 y)
+{
+    int in = 0;
+    for (u32 i = 0, j = n - 1; i < n; j = i++)
+        if ((p[i].y > y) != (p[j].y > y) && x < (p[j].x - p[i].x) * (y - p[i].y) / (p[j].y - p[i].y) + p[i].x)
+            in = !in;
+    return in;
+}
+
+/* Highest priority weather region of this worldspace containing the point. */
+static u32 find_region(const OskEnv *env, f32 x, f32 y)
+{
+    const OskEnvRegion *rg = TABLE(env, OskEnvRegion, regions);
+    const OskEnvPoly *polys = TABLE(env, OskEnvPoly, polys);
+    const OskEnvPoint *pts = TABLE(env, OskEnvPoint, points);
+    u32 best = OSK_ENV_NONE;
+    for (u32 i = 0; i < env->hdr->regions.count; i++) {
+        const OskEnvRegion *r = &rg[i];
+        if (r->world_form_id != env->world && (!env->parent_world || r->world_form_id != env->parent_world)) continue;
+        if (best != OSK_ENV_NONE && r->priority <= rg[best].priority) continue;
+        for (u32 k = 0; k < r->poly_count; k++) {
+            const OskEnvPoly *p = &polys[r->poly_first + k];
+            if (p->point_count >= 3 && point_in_poly(pts + p->point_first, p->point_count, x, y)) {
+                best = i;
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+static void current_list(const OskEnv *env, const OskEnvChance **list, u32 *count, u32 *source_id)
+{
+    const OskEnvChance *ch = TABLE(env, OskEnvChance, chances);
+    if (env->region != OSK_ENV_NONE) {
+        const OskEnvRegion *r = TABLE(env, OskEnvRegion, regions) + env->region;
+        *list = ch + r->chance_first;
+        *count = r->chance_count;
+        *source_id = r->form_id;
+    } else {
+        const OskEnvClimate *c = osk_env_current_climate(env);
+        *list = ch + c->chance_first;
+        *count = c->chance_count;
+        *source_id = c->form_id;
+    }
+}
+
+static void start_weather(OskEnv *env, u32 next, int instant)
+{
+    if (next == OSK_ENV_NONE) return;
+    if (instant) {
+        env->current = env->previous = next;
+        env->transition = 1.0f;
+    } else if (next != env->current) {
+        env->previous = env->current;
+        env->current = next;
+        env->transition = 0.0f;
+    }
+}
+
+static void select_weather(OskEnv *env)
+{
+    if (env->region_dirty) {
+        const u32 r = find_region(env, env->pos[0], env->pos[1]);
+        env->region_dirty = 0;
+        env->region_pos[0] = env->pos[0];
+        env->region_pos[1] = env->pos[1];
+        if (r != env->region) {
+            env->region = r;
+            if (env->slot >= 0) {
+                /* keep the sky if the new area also allows it, otherwise re-roll */
+                const OskEnvChance *list;
+                u32 count, id, found = 0;
+                current_list(env, &list, &count, &id);
+                for (u32 i = 0; i < count; i++) found |= list[i].weather == env->current;
+                if (!found) env->slot = -2;
+            }
+        }
+    }
+    if (env->forced) return;
+    const double total = (double)env->day * 24.0 + env->hour;
+    const s64 slot = (s64)floor(total / (double)env->slot_hours);
+    if (slot == env->slot) return;
+    if (env->slot != -1 && env->transition < 1.0f) return; /* finish the running transition first */
+    const OskEnvChance *list;
+    u32 count, id;
+    current_list(env, &list, &count, &id);
+    const u32 next = osk_env_pick(list, count, splitmix64(env->seed ^ splitmix64((u64)slot ^ ((u64)id << 32))));
+    start_weather(env, next, env->slot == -1);
+    env->slot = slot;
+}
+
+/* ---------------------------------------------------------------- control */
+
+void osk_env_set_time(OskEnv *env, f32 hour, u32 day)
+{
+    f32 h = fmodf(hour, 24.0f);
+    env->hour = h < 0 ? h + 24.0f : h;
+    env->day = day;
+}
+
+void osk_env_set_timescale(OskEnv *env, f32 timescale) { env->timescale = timescale < 0 ? 0 : timescale; }
+
+void osk_env_set_seed(OskEnv *env, u64 seed)
+{
+    env->seed = seed;
+    env->slot = -1;
+}
+
+int osk_env_set_exterior(OskEnv *env, u32 world_form_id)
+{
+    const u32 i = find_id(env, env->hdr->worlds, sizeof(OskEnvWorld), world_form_id);
+    if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
+    const OskEnvWorld *w = TABLE(env, OskEnvWorld, worlds) + i;
+    env->world = w->form_id;
+    env->parent_world = w->parent;
+    env->climate = w->climate ? find_id(env, env->hdr->climates, sizeof(OskEnvClimate), w->climate) : OSK_ENV_NONE;
+    env->interior = OSK_ENV_NONE;
+    env->region = OSK_ENV_NONE;
+    env->region_dirty = 1;
+    env->slot = -1;
+    select_weather(env);
+    return OSK_OK;
+}
+
+int osk_env_set_interior(OskEnv *env, u32 cell_form_id)
+{
+    const u32 i = find_id(env, env->hdr->interiors, sizeof(OskEnvInterior), cell_form_id);
+    if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
+    env->interior = i;
+    return OSK_OK;
+}
+
+void osk_env_set_position(OskEnv *env, f32 x, f32 y)
+{
+    env->pos[0] = x;
+    env->pos[1] = y;
+    if (fabsf(x - env->region_pos[0]) > REGION_RECHECK_UNITS || fabsf(y - env->region_pos[1]) > REGION_RECHECK_UNITS)
+        env->region_dirty = 1;
+}
+
+int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant)
+{
+    const u32 i = find_id(env, env->hdr->weathers, sizeof(OskEnvWeather), weather_form_id);
+    if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
+    start_weather(env, i, instant);
+    env->forced = 1;
+    return OSK_OK;
+}
+
+void osk_env_release_weather(OskEnv *env)
+{
+    env->forced = 0;
+    env->slot = -2; /* re-roll with a transition */
+}
+
+void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out)
+{
+    if (dt_seconds < 0.0f) dt_seconds = 0.0f;
+    env->time_seconds += dt_seconds;
+    const double game_hours = (double)dt_seconds * (double)env->timescale / 3600.0;
+    env->hour += game_hours;
+    while (env->hour >= 24.0) {
+        env->hour -= 24.0;
+        env->day++;
+    }
+
+    if (env->transition < 1.0f) {
+        const OskEnvWeather *cur = TABLE(env, OskEnvWeather, weathers) + env->current;
+        const f32 rate = cur->trans_delta ? (f32)cur->trans_delta / 255.0f * TRANS_RATE_PER_HOUR : 1.0f;
+        env->transition = clamp01(env->transition + rate * (f32)game_hours);
+    }
+    if (env->interior == OSK_ENV_NONE) select_weather(env);
+
+    /* cloud scroll: QNAM/RNAM units are (byte - 127) / 1270 uv per second */
+    if (dt_seconds > 0.0f) {
+        const OskEnvWeather *all = TABLE(env, OskEnvWeather, weathers);
+        const OskEnvWeather *cur = all + env->current, *prev = all + env->previous;
+        for (u32 layer = 0; layer < 32; layer++) {
+            const OskEnvCloud *a = layer_of(env, prev, layer), *b = layer_of(env, cur, layer);
+            if (!a && !b) continue;
+            if (!a) a = b;
+            if (!b) b = a;
+            const f32 sx = lerpf((f32)a->speed_x, (f32)b->speed_x, env->transition) / 1270.0f;
+            const f32 sy = lerpf((f32)a->speed_y, (f32)b->speed_y, env->transition) / 1270.0f;
+            const f32 u = env->scroll[layer][0] + sx * dt_seconds * env->cloud_speed_scale;
+            const f32 v = env->scroll[layer][1] + sy * dt_seconds * env->cloud_speed_scale;
+            env->scroll[layer][0] = u - floorf(u);
+            env->scroll[layer][1] = v - floorf(v);
+        }
+    }
+    osk_env_evaluate(env, out);
+}
