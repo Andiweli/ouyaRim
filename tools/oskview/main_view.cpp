@@ -9,7 +9,7 @@
 //            [--radius N] [--w 960 --h 544] [--out file.png]
 //            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--no-hdr] [--flat-ambient]
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
-//            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats]
+//            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]...
 //            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
 //   --fov is Skyrim's fDefaultWorldFOV (horizontal degrees at 4:3, Hor+), default 65, as the game camera.
 // Paks read from DIR: world_tamriel.osk, meshes.osk, textures.osk; weather from DIR/env_dump.txt.
