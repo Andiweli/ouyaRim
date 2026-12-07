@@ -39,7 +39,9 @@ are stored in the repo; the tests in `tests/oskc_world_test.cpp` build synthetic
 - Rendered refs: STAT, MSTT, TREE, FLOR, FURN, DOOR, CONT, ACTI, TACT, LIGH, ADDN, MISC, WEAP, ARMO (MOD2 world
   model), BOOK, ALCH, INGR, KEYM, SLGM, AMMO, SCRL, APPA, NOTE. The model is MODL, normalised to `meshes/...`.
 - Markers (OSK_REFF_MARKER, never rendered): IDLM, SOUN, ASPC, STAT with record flag 0x00800000, models named
-  `marker*`/`xmarker*` or under `markers/`/`editor/`, and refs with XMRK (map markers).
+  `marker*`/`xmarker*` or under `markers/`/`editor/`, model file names containing "marker" outside `clutter/`
+  (furniture animation markers such as `furniture/wallleanmarker.nif`, `critters/crittermarkersmall.nif`;
+  `clutter/civilwar/cwmapmarkers02.nif` is visible and stays rendered), and refs with XMRK (map markers).
 - Not converted: TXST refs (decals, 13 in the region), plus ACHR/PGRE/PHZD (actors, grenades, hazards) and NAVM.
 - LIGH: DATA radius (u32 @4), colour rgba (@8), flags (@12); FNAM = fade. REFR XRDS overrides the radius.
   OskCellLight.color[3] holds the low 8 bits of the light flags.
