@@ -1,0 +1,348 @@
+// Host tests: grid streaming across a synthetic world, hysteresis, prefetch, LOD hiding, interiors,
+// build_draws correctness vs brute force, and zero allocations during steady-state frames.
+#include <cmath>
+#include <set>
+
+#include <common/pak_writer.h>
+
+#include "asset/asset_shim.h"
+#include "asset/pak.h"
+#include "asset/stream.h"
+#include "asset_mock_gpu.h"
+#include "world/world.h"
+#include "world_view_util.h"
+
+static const u32 WORLD = 0x3C;
+static const int GW = 24, GH = 24;  // cells 0..23
+static const int REFS_PER_CELL = 24;
+static const u32 INTERIOR_FORM = 0x000165A7;
+
+static u64 mesh_key(int i) { return osk_path_key(("meshes/w/m" + std::to_string(i) + ".nif").c_str()); }
+static u64 lod_mesh_key(int lvl, int x, int y, int kind) {
+    return osk_path_key(("meshes/lod/" + std::to_string(lvl) + "_" + std::to_string(x) + "_" + std::to_string(y) + "_" +
+                         std::to_string(kind) + ".nif").c_str());
+}
+static u64 tex_key(int i) { return osk_path_key(("textures/w/t" + std::to_string(i) + ".dds").c_str()); }
+static bool cell_exists(int x, int y) { return !(x >= 10 && x <= 11 && y >= 18 && y <= 19); } // a hole (ocean)
+
+struct RefInfo { float x, y, z, r; int cx, cy; bool renderable; };
+static std::vector<RefInfo> g_refs;
+
+static float frand(u32 &s) { s = s * 1664525u + 1013904223u; return (float)(s >> 8) / 16777216.0f; }
+
+static std::string build_world_pak() {
+    std::string path = test_tmp_path("world.osk");
+    osk::PakWriter w;
+    w.open(path);
+    for (int i = 0; i < 8; i++) { auto t = make_texture(128, 128); w.add(tex_key(i), OSK_ASSET_TEXTURE, t.data(), t.size()); }
+    for (int i = 0; i < 30; i++) {
+        std::vector<TestMaterial> mats(1 + i % 2);
+        mats[0].diffuse = tex_key(i % 8);
+        if (mats.size() > 1) { mats[1].diffuse = tex_key((i + 3) % 8); mats[1].flags = (i % 4 == 1) ? OSK_MAT_ALPHA_BLEND : OSK_MAT_ALPHA_TEST; }
+        auto m = make_mesh(mats, 2000);
+        w.add(mesh_key(i), OSK_ASSET_MESH, m.data(), m.size());
+    }
+    // world index
+    std::vector<OskWorldCellEntry> cells;
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            if (!cell_exists(x, y)) continue;
+            OskWorldCellEntry e{};
+            e.grid_x = (s16)x; e.grid_y = (s16)y; e.flags = OSK_CELLF_EXTERIOR | OSK_CELLF_HAS_TERRAIN;
+            e.ref_count = REFS_PER_CELL; e.z_min = -200; e.z_max = 600;
+            cells.push_back(e);
+        }
+    std::vector<OskWorldLodEntry> lods;
+    for (int lvl : {4, 8, 16, 32})
+        for (int y = 0; y < GH; y += lvl)
+            for (int x = 0; x < GW; x += lvl)
+                for (int kind = 0; kind < 2; kind++) {
+                    OskWorldLodEntry l{};
+                    l.grid_x = (s16)x; l.grid_y = (s16)y; l.level = (u8)lvl; l.kind = (u8)kind;
+                    l.mesh_key = lod_mesh_key(lvl, x, y, kind);
+                    lods.push_back(l);
+                    std::vector<TestMaterial> mats(1);
+                    mats[0].diffuse = tex_key(0);
+                    mats[0].shader = OSK_SHADER_LOD;
+                    auto m = make_mesh(mats, 0, lvl * 2900.f);
+                    w.add(l.mesh_key, OSK_ASSET_MESH, m.data(), m.size());
+                }
+    OskWorldHeader h{};
+    h.magic = OSK_WORLD_MAGIC; h.version = OSK_WORLD_VERSION; h.world_form_id = WORLD;
+    std::strcpy(h.editor_id, "TestWorld");
+    h.min_x = 0; h.min_y = 0; h.max_x = GW - 1; h.max_y = GH - 1;
+    std::vector<u8> b(sizeof h);
+    pad16(b);
+    h.cell_count = (u32)cells.size(); h.cell_offset = (u32)b.size();
+    b.insert(b.end(), (u8 *)cells.data(), (u8 *)(cells.data() + cells.size()));
+    pad16(b);
+    h.lod_count = (u32)lods.size(); h.lod_offset = (u32)b.size();
+    b.insert(b.end(), (u8 *)lods.data(), (u8 *)(lods.data() + lods.size()));
+    std::memcpy(b.data(), &h, sizeof h);
+    w.add(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0), OSK_ASSET_WORLD, b.data(), b.size(), "world");
+    // cells + terrain
+    u32 seed = 7;
+    u64 layers[4][5] = {};
+    for (int q = 0; q < 4; q++) layers[q][0] = tex_key(q);
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) {
+            if (!cell_exists(x, y)) continue;
+            std::vector<TestRef> refs;
+            for (int i = 0; i < REFS_PER_CELL; i++) {
+                TestRef r;
+                r.mesh_key = mesh_key((x * 7 + y * 13 + i) % 30);
+                r.x = (x + frand(seed)) * OSK_CELL_SIZE; r.y = (y + frand(seed)) * OSK_CELL_SIZE; r.z = frand(seed) * 300.f;
+                r.r = (i % 6 == 0) ? 2.0f : 30.f + frand(seed) * 300.f;  // some tiny refs exercise size culling
+                if (i == 5) r.flags = OSK_REFF_MARKER;
+                if (i == 6) r.mesh_key = 0;
+                refs.push_back(r);
+                g_refs.push_back({r.x, r.y, r.z, r.r, x, y, r.mesh_key != 0 && !(r.flags & OSK_REFF_MARKER)});
+            }
+            u64 tk = osk_synth_key(OSK_ASSET_TERRAIN, WORLD, (u32)x, (u32)y);
+            auto c = make_cell(WORLD, x, y, refs, tk);
+            w.add(osk_synth_key(OSK_ASSET_CELL, WORLD, (u32)x, (u32)y), OSK_ASSET_CELL, c.data(), c.size());
+            auto t = make_terrain(WORLD, x, y, layers);
+            w.add(tk, OSK_ASSET_TERRAIN, t.data(), t.size());
+        }
+    // interior
+    std::vector<TestRef> irefs;
+    for (int i = 0; i < 40; i++) irefs.push_back({mesh_key(i % 30), 100.f * i, 50.f, 0.f, 40.f});
+    auto ic = make_cell(0, 0, 0, irefs, 0, OSK_CELLF_INTERIOR, INTERIOR_FORM);
+    w.add(osk_synth_key(OSK_ASSET_CELL, 0, INTERIOR_FORM, 0), OSK_ASSET_CELL, ic.data(), ic.size());
+    w.finish();
+    return path;
+}
+
+static std::vector<OskDrawItem> g_items(16384);
+static OskDrawList g_list;
+
+static void frame(const float pos[3], const float vel[3], float yaw, bool sleep = true) {
+    osk_stream_pump(4000);
+    osk_res_update();
+    osk_world_update(pos, vel);
+    OskFrameView v = make_view(pos[0], pos[1], pos[2], yaw, -0.05f);
+    g_list.count = 0;
+    osk_world_build_draws(&v, &g_list);
+    if (sleep && !osk_stream_idle()) oskshim_sleep_us(200);
+}
+
+static void settle(const float pos[3], float yaw) {
+    const float zero[3] = {0, 0, 0};
+    for (int i = 0; i < 6000; i++) {
+        frame(pos, zero, yaw);
+        const OskWorldStats *s = osk_world_stats();
+        if (i > 3 && osk_stream_idle() && s->res->pending == 0 && s->res->in_flight == 0 && s->pending_cell_requests == 0 &&
+            s->res->waiting_deps == 0)
+            break;
+    }
+    frame(pos, zero, yaw);
+}
+
+static int cheb(int ax, int ay, int bx, int by) { return std::max(std::abs(ax - bx), std::abs(ay - by)); }
+static int al4(int v) { return v & ~3; }
+
+static void check_regions(int cx, int cy, const char *where) {
+    int bad = 0;
+    for (int y = -2; y < GH + 2; y++)
+        for (int x = -2; x < GW + 2; x++) {
+            u32 st = osk_world_cell_state(x, y);
+            bool exists = x >= 0 && y >= 0 && x < GW && y < GH && cell_exists(x, y);
+            int d = cheb(x, y, cx, cy);
+            bool want_detail = exists && d <= 2;
+            bool keep_detail = exists && d <= 3;
+            bool in_terr = exists && x >= al4(cx - 4) && x <= al4(cx + 4) + 3 && y >= al4(cy - 4) && y <= al4(cy + 4) + 3;
+            bool keep_terr = exists && x >= al4(cx - 5) && x <= al4(cx + 5) + 3 && y >= al4(cy - 5) && y <= al4(cy + 5) + 3;
+            if (want_detail && !(st & 2)) bad++;
+            if (!keep_detail && (st & 2)) bad++;
+            if (in_terr && !(st & 1)) bad++;
+            if (!keep_terr && (st & 1)) bad++;
+            if (!exists && st) bad++;
+        }
+    if (bad) std::fprintf(stderr, "region mismatch at %s: %d cells (camera cell %d,%d)\n", where, bad, cx, cy);
+    CHECK_EQ(bad, 0);
+}
+
+int main() {
+    std::string pak = build_world_pak();
+    CHECK(osk_pak_mount(pak.c_str()) != nullptr);
+    g_list.items = g_items.data();
+    g_list.capacity = (u32)g_items.size();
+    OskStreamConfig sc;
+    osk_stream_default_config(&sc);
+    CHECK_EQ(osk_stream_init(&sc), OSK_OK);
+    MockGpu gpu;
+    OskResConfig rc;
+    osk_res_default_config(&rc);
+    rc.gpu = &gpu.api;
+    rc.ext = gpu.ext();
+    rc.max_resources = 4096;
+    CHECK_EQ(osk_res_init(&rc), OSK_OK);
+    OskWorldConfig wc;
+    osk_world_default_config(&wc);
+    wc.cell_heap_bytes = 4u << 20;
+    CHECK_EQ(osk_world_init(&wc), OSK_OK);
+    CHECK_EQ(osk_world_open(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0)), OSK_OK);
+
+    // 1. initial load at cell (5,5)
+    float pos[3] = {5.5f * OSK_CELL_SIZE, 5.5f * OSK_CELL_SIZE, 300.f};
+    settle(pos, 0.3f);
+    check_regions(5, 5, "start");
+    const OskWorldStats *st = osk_world_stats();
+    CHECK(st->draws > 0 && st->draws_terrain > 0);
+    CHECK_EQ(st->refs_pending, 0);
+    CHECK(st->refs_culled_size > 0);
+    CHECK(st->lod_hidden > 0);   // level-4 blocks fully replaced by terrain are hidden
+    CHECK(st->draws_lod > 0);    // distant blocks drawn
+    std::printf("start: cells=%u detail=%u terrain=%u draws=%u (terrain %u, lod %u) refs vis=%u frustum=%u size=%u lod sel=%u hidden=%u\n",
+                st->cells_active, st->cells_detail_ready, st->cells_terrain, st->draws, st->draws_terrain, st->draws_lod,
+                st->refs_visible, st->refs_culled_frustum, st->refs_culled_size, st->lod_selected, st->lod_hidden);
+
+    // 2. sort keys: passes, translucent back-to-front, opaque grouped by material
+    {
+        int translucent = 0, alpha = 0, opaque = 0, terrain = 0;
+        for (u32 i = 0; i < g_list.count; i++) {
+            const OskDrawItem &it = g_list.items[i];
+            CHECK_EQ((u32)(it.sort_key >> OSK_SORT_PASS_SHIFT), it.pass);
+            translucent += it.pass == OSK_PASS_TRANSLUCENT;
+            alpha += it.pass == OSK_PASS_ALPHA_TEST;
+            opaque += it.pass == OSK_PASS_OPAQUE;
+            terrain += it.pass == OSK_PASS_TERRAIN;
+            if (it.pass == OSK_PASS_TRANSLUCENT) CHECK((it.sort_key & ((1ull << 54) - 1) & ~0xFFFFFFull) == 0);
+            if (it.pass == OSK_PASS_TERRAIN) CHECK(it.world == nullptr && it.submesh < 4);
+        }
+        CHECK(translucent > 0 && alpha > 0 && opaque > 0 && terrain > 0);
+    }
+
+    // 3. build_draws vs brute force: every renderable ref in a detail-loaded cell whose sphere meets the
+    //    frustum and passes the size threshold is drawn, and nothing else.
+    {
+        OskFrameView v = make_view(pos[0], pos[1], pos[2], 0.3f, -0.05f);
+        g_list.count = 0;
+        osk_world_build_draws(&v, &g_list);
+        std::set<std::pair<int, int>> drawn;  // by translation (x,y) of the world matrix
+        for (u32 i = 0; i < g_list.count; i++)
+            if (g_list.items[i].world && g_list.items[i].lod == 0)
+                drawn.insert({(int)std::lround(g_list.items[i].world[3] * 8), (int)std::lround(g_list.items[i].world[7] * 8)});
+        float ps = 544.f / (2.f * std::tan(1.134f * 0.5f));
+        int expect = 0, missing = 0, extra = 0, boundary = 0;
+        std::set<std::pair<int, int>> want;
+        for (const RefInfo &r : g_refs) {
+            if (!r.renderable || !(osk_world_cell_state(r.cx, r.cy) & 2)) continue;
+            float c[3] = {r.x, r.y, r.z};
+            double m = sphere_margin(v.view_proj, c, r.r);
+            double dx = r.x - pos[0], dy = r.y - pos[1], dz = r.z - pos[2];
+            double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            double size_margin = r.r * ps - 1.0 * dist;
+            if (std::fabs(m) < 0.05 || std::fabs(size_margin) < 0.01) { boundary++; continue; }
+            auto key = std::make_pair((int)std::lround(r.x * 8), (int)std::lround(r.y * 8));
+            bool vis = m >= 0 && size_margin >= 0;
+            if (vis) { want.insert(key); expect++; if (!drawn.count(key)) missing++; }
+        }
+        for (auto &k : drawn) if (!want.count(k)) extra++;
+        std::printf("brute force: expected %d visible refs, missing %d, extra %d, boundary-skipped %d\n", expect, missing, extra, boundary);
+        CHECK(expect > 0);
+        CHECK_EQ(missing, 0);
+        CHECK(extra <= boundary);
+    }
+
+    // 4. steady state: no allocations (system, cell heap, residency meta heap, GPU) while static,
+    //    including camera rotation (visibility changes, residency does not)
+    {
+        u64 a0 = oskshim_alloc_count();
+        u32 g0 = gpu.alloc_calls;
+        const float zero[3] = {0, 0, 0};
+        for (int i = 0; i < 240; i++) frame(pos, zero, 0.3f + i * 0.02f, false);
+        CHECK_EQ(oskshim_alloc_count(), a0);
+        CHECK_EQ(gpu.alloc_calls, g0);
+        std::printf("steady state: 240 frames, %llu shim allocations, %u GPU allocations\n",
+                    (unsigned long long)(oskshim_alloc_count() - a0), gpu.alloc_calls - g0);
+    }
+
+    // 5. hysteresis: jitter across the cell boundary x = 6*4096 -> no unloads
+    {
+        u32 unloads = osk_world_stats()->cell_unloads, loads = osk_world_stats()->cell_loads;
+        float p2[3] = {6.0f * OSK_CELL_SIZE - 50.f, 5.5f * OSK_CELL_SIZE, 300.f};
+        settle(p2, 0.f);
+        u32 unl_after_first = osk_world_stats()->cell_unloads, loads_first = osk_world_stats()->cell_loads;
+        const float zero[3] = {0, 0, 0};
+        for (int i = 0; i < 120; i++) {
+            p2[0] = 6.0f * OSK_CELL_SIZE + ((i & 1) ? 60.f : -60.f);
+            frame(p2, zero, 0.f);
+        }
+        settle(p2, 0.f);
+        CHECK_EQ(osk_world_stats()->cell_unloads, unl_after_first);
+        // crossing one boundary loads a new column (5 cells) at most once
+        CHECK(osk_world_stats()->cell_loads - loads_first <= 5);
+        (void)unloads; (void)loads;
+    }
+
+    // 6. fly across the world (diagonal + turn), checking regions at waypoints, with prefetch
+    {
+        float p[3] = {6.f * OSK_CELL_SIZE, 5.5f * OSK_CELL_SIZE, 300.f};
+        const float speed = 1500.f, dt = 1.f / 30.f;  // ~ fast horse
+        float waypoints[][2] = {{18.5f, 16.5f}, {18.5f, 3.5f}, {3.5f, 20.5f}};
+        u32 frames_total = 0, popin = 0;
+        for (auto &wp : waypoints) {
+            float tx = wp[0] * OSK_CELL_SIZE, ty = wp[1] * OSK_CELL_SIZE;
+            for (;;) {
+                float dx = tx - p[0], dy = ty - p[1], d = std::sqrt(dx * dx + dy * dy);
+                if (d < speed * dt) break;
+                float vel[3] = {dx / d * speed, dy / d * speed, 0};
+                p[0] += vel[0] * dt; p[1] += vel[1] * dt;
+                frame(p, vel, std::atan2(dy, dx));
+                frames_total++;
+                // pop-in metric: the camera cell itself must be detail-loaded
+                int cx = (int)std::floor(p[0] / OSK_CELL_SIZE), cy = (int)std::floor(p[1] / OSK_CELL_SIZE);
+                if (cell_exists(cx, cy) && !(osk_world_cell_state(cx, cy) & 2)) popin++;
+            }
+            settle(p, 0.f);
+            check_regions((int)std::floor(p[0] / OSK_CELL_SIZE), (int)std::floor(p[1] / OSK_CELL_SIZE), "waypoint");
+        }
+        const OskWorldStats *s = osk_world_stats();
+        std::printf("flight: %u frames, camera-cell-not-ready frames %u, cell loads %u unloads %u, heap stalls %u, "
+                    "mesh evictions %u, max stream queue %u\n",
+                    frames_total, popin, s->cell_loads, s->cell_unloads, s->cell_heap_stalls,
+                    s->res->type[OSK_RES_MESH].evictions, s->stream->max_queue_depth);
+        CHECK(s->cell_unloads > 0);
+        CHECK_EQ(gpu.errors, 0);
+    }
+
+    // 7. interior
+    {
+        CHECK_EQ(osk_world_open_interior(INTERIOR_FORM), OSK_OK);
+        const float zero[3] = {0, 0, 0};
+        float ip[3] = {-200.f, 50.f, 50.f};
+        for (int i = 0; i < 2000; i++) {
+            osk_stream_pump(4000);
+            osk_res_update();
+            osk_world_update(ip, zero);
+            OskFrameView v = make_view(ip[0], ip[1], ip[2], 0.f, 0.f);
+            g_list.count = 0;
+            osk_world_build_draws(&v, &g_list);
+            if (osk_world_stats()->draws >= 40 && osk_stream_idle()) break;
+            oskshim_sleep_us(200);
+        }
+        const OskWorldStats *s = osk_world_stats();
+        CHECK(s->draws >= 40);
+        CHECK_EQ(s->draws_terrain, 0);
+        CHECK_EQ(s->draws_lod, 0);
+        oskshim_log_set_level(OSKSHIM_LOG_ERROR + 1);
+        CHECK_EQ(osk_world_open_interior(0xDEAD), OSK_ERR_NOT_FOUND);
+        oskshim_log_set_level(OSKSHIM_LOG_INFO);
+        CHECK_EQ(osk_world_open(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0)), OSK_OK);
+        float p[3] = {12.5f * OSK_CELL_SIZE, 12.5f * OSK_CELL_SIZE, 300.f};
+        settle(p, 1.f);
+        check_regions(12, 12, "reopen");
+    }
+
+    osk_world_shutdown();
+    osk_res_shutdown();
+    osk_stream_shutdown();
+    osk_pak_unmount_all();
+    CHECK_EQ(gpu.live_count(), 0);
+    CHECK_EQ(gpu.errors, 0);
+    std::remove(pak.c_str());
+    if (g_failures) { std::fprintf(stderr, "%d failures\n", g_failures); return 1; }
+    std::printf("world_stream_test OK\n");
+    return 0;
+}
