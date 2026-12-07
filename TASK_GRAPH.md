@@ -1,0 +1,40 @@
+# Task graph
+
+Status legend: READY (can start), IFACE (needs agreed interface), DEP (needs another subsystem),
+HW (needs real Vita), INTEG (ready for integration), OPT (ready for optimisation), DONE.
+
+Converted data lives OUTSIDE the repo: `/Users/jwalr/OpenSK-Vita-data/` (paks, logs, captures).
+Source data (read-only!): `~/Library/Application Support/Steam/steamapps/common/Skyrim/Data` (LE).
+
+## File ownership (wave 1)
+| Agent | Branch | Owns |
+|---|---|---|
+| A gfx | `wave1/a-gfx` | `engine/gfx/**`, `engine/shaders/CMakeLists.txt`, `engine/shaders/embed*`, `engine/shaders/bringup_*.cg`, `bench/gxm/**`, `tests/gfx*` |
+| B1 assets | `wave1/b1-assets` | `tools/oskc/` files `bsa*`, `dds*`, `texture*`, `nif*`, `mesh*`, `main_bsa.cpp`, `main_mesh.cpp`, `main_tex.cpp`, `util*`; `third_party/meshoptimizer/**`; `tests/oskc_assets*` |
+| B2 world conv | `wave1/b2-world` | `tools/oskc/` files `esm*`, `world*`, `terrain*`, `cell*`, `strings*`, `main_world.cpp`; `scripts/convert_*.sh`; `tests/oskc_world*` |
+| C core/platform | `wave1/c-core` | `engine/core/**`, `engine/platform/**`, `bench/platform/**`, `tests/core*`, `tests/platform*` |
+| D streaming/world | `wave1/d-world` | `engine/asset/**`, `engine/world/**`, `tests/asset*`, `tests/world*` |
+| E visual/shaders | `wave1/e-visual` | `engine/shaders/*.cg` (not `bringup_*`), `engine/shaders/shader_abi.h`, `docs/visual/**` |
+| F gameplay | `wave1/f-game` | `engine/game/**`, `tests/game*` |
+| G research→test infra | `wave1/g-research` | `docs/audit/**`, `HARDWARE_CONSTRAINTS.md`, `scripts/vita3k*`, `scripts/ci.sh`, `bench/host/**`, `tests/infra*` |
+| Lead | `main` | `shared/**`, `engine/common/**`, `engine/app/**`, root CMake/cmake/, top-level docs |
+
+Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
+
+## Wave 1 tasks
+| ID | Objective | Agent | Depends | Acceptance | Status |
+|---|---|---|---|---|---|
+| T-A1 | GXM bring-up: context, display queue (3 buffers), depth/stencil, shader patcher, GPU memory heaps, fenced deferred frees, clear+triangle on Vita3K | A | — | VPK runs in Vita3K, log shows frames | READY |
+| T-A2 | `OskGpuApi` implementation: mesh/texture/terrain create from in-place payloads; draw-list submission with state sorting; debug text | A | T-A1 | test pak renders | READY |
+| T-A3 | GXM microbenchmarks (draw throughput, submit cost, texture formats, alpha test, uniform upload, RT switch) | A | T-A1 | bench VPK + CSV | READY |
+| T-B1 | BSA v104 reader (zlib), DDS→OSKT (UBC swizzled mips, class size caps), NIF static → OSKM (NiTriShape/Strips, BSLightingShaderProperty, alpha), meshoptimizer | B1 | — | converts all Whiterun/Riverwood meshes; validation report | READY |
+| T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | READY |
+| T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | READY |
+| T-C2 | Vita memory probe (max main/CDRAM/phycont allocatable per mode) | C | T-C1 | probe VPK; Vita3K numbers labelled | READY |
+| T-D1 | Pak mount + IO thread streaming + residency manager over `OskGpuApi` (mock-tested) | D | T-C1 (stubs ok) | host tests w/ synthetic paks | READY |
+| T-D2 | World grid streaming, visibility (frustum, cell AABB, ref spheres), LOD, draw list building | D | T-D1 | host tests + stats | READY |
+| T-E1 | Skyrim rendering model study → Vita shading plan; Cg shaders: static lit, alpha-test foliage, terrain splat, sky, fog, LOD; compiled offline with register stats | E | — | GXPs compile; doc | READY |
+| T-F1 | Entity store, player controller, cameras, heightfield/trimesh collision (host-tested) | F | — | host tests | READY |
+| T-G1 | OpenSKY + Skyrim-Vita backport + vitaGL (as GXM reference) audit → docs/audit; hardware constraints | G | — | evidence-cited docs | READY |
+| T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | READY |
+| T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DEP |

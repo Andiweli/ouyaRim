@@ -1,0 +1,20 @@
+build/
+build-*/
+out/
+*.osk
+*.vpk
+local/
+captures/
+# Never commit Bethesda data or Sony SDK tools
+*.bsa
+*.esm
+*.esp
+*.esl
+*.nif
+*.dds
+*.hkx
+*.xwm
+*.fuz
+*.gxp
+.DS_Store
+__pycache__/

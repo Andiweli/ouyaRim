@@ -1,0 +1,34 @@
+# Agent execution configuration
+
+Read at the start of every session and between major development batches. Edit the YAML (or tell the
+lead "Switch to SOLO/ECONOMY/PARALLEL/ULTRA mode", "Disable subagents", "Use maximum parallelism");
+changes apply at the next safe scheduling boundary (running agents finish or checkpoint first).
+
+```yaml
+execution_mode: ULTRA
+parallel_agents: true
+max_concurrent_agents: 8
+parallel_research: true
+parallel_implementation: true
+parallel_testing: true
+independent_code_review: true
+continuous_execution: true
+require_milestone_approval: false
+use_git_worktrees: true
+```
+
+| Mode | Concurrent agents | Behaviour |
+|---|---:|---|
+| SOLO | 0 | Lead performs all work |
+| ECONOMY | 1–2 | Delegate only high-value independent tasks |
+| PARALLEL | 3–5 | Parallel research, implementation and testing |
+| ULTRA | 6–8+ | Maximum productive parallelism |
+
+`parallel_agents: false` disables all delegation regardless of mode.
+
+## How delegation actually runs (tooling facts)
+- Children are launched with T3 `delegate_task` (Claude provider), `isolation: worktree`, each on its own
+  branch created from `main`. The lead merges branches into `main`.
+- Opus for architecture-heavy work (GXM renderer, converter, streaming); Sonnet for well-scoped work.
+- Children must commit to their own branch, never touch files outside their ownership list (see
+  TASK_GRAPH.md), and report: changes, files, tests, measurements, issues, integration needs, next task.

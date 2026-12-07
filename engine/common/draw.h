@@ -1,0 +1,74 @@
+/* Per-frame draw submission contract: world/visibility (engine/world) produces, renderer
+ * (engine/gfx) consumes. Owner: lead. All memory referenced by a frame's lists must live until the
+ * renderer's osk_gfx_submit() for that frame returns (use the frame allocator).
+ *
+ * Matrices: row-major float[4][4] acting on COLUMN vectors (p' = M * p). Uploaded as-is; Cg shaders
+ * use mul(M, p). World matrices are 3x4 row-major (the last row 0,0,0,1 is implied).
+ */
+#ifndef OSK_COMMON_DRAW_H
+#define OSK_COMMON_DRAW_H
+
+#include "common/gpu_api.h"
+
+/* Sort key layout (high -> low bits): pass(4) | shader(6) | texture/material(30) | depth(24).
+ * Opaque: front-to-back depth. Translucent pass: back-to-front (depth inverted by producer). */
+#define OSK_SORT_PASS_SHIFT 60
+#define OSK_SORT_SHADER_SHIFT 54
+#define OSK_SORT_MATERIAL_SHIFT 24
+
+typedef enum OskPass {
+    OSK_PASS_OPAQUE = 0,
+    OSK_PASS_TERRAIN = 1,
+    OSK_PASS_ALPHA_TEST = 2,
+    OSK_PASS_SKY = 3,
+    OSK_PASS_WATER = 4,
+    OSK_PASS_TRANSLUCENT = 5,
+    OSK_PASS_UI = 6
+} OskPass;
+
+typedef struct OskDrawItem {
+    u64 sort_key;
+    OskGpuMesh mesh;      /* mesh or terrain handle */
+    u16 submesh;          /* submesh index (terrain: quadrant 0..3) */
+    u8 pass;              /* OskPass */
+    u8 lod;               /* reserved */
+    const f32 *world;     /* 3x4 row-major object->world, NULL = identity */
+} OskDrawItem;            /* 24 B on Vita */
+
+typedef struct OskDrawList {
+    OskDrawItem *items;
+    u32 count;
+    u32 capacity;
+} OskDrawList;
+
+typedef struct OskFrameView {
+    f32 view[16];         /* row-major */
+    f32 proj[16];
+    f32 view_proj[16];
+    f32 cam_pos[3];
+    f32 fov_y;            /* radians */
+    f32 z_near, z_far;
+    f32 sun_dir[3];       /* towards the sun, world space */
+    f32 sun_color[3];
+    f32 ambient_color[3];
+    f32 fog_color[3];
+    f32 fog_near, fog_far;
+    f32 time_of_day;      /* hours 0..24 */
+    f32 time_seconds;     /* animation clock */
+} OskFrameView;
+
+/* Render statistics reported by gfx each frame (profiler/overlay consumes). */
+typedef struct OskRenderStats {
+    u32 draw_calls;
+    u32 triangles;
+    u32 program_changes;
+    u32 texture_changes;
+    u32 visible_objects;
+    u32 culled_objects;
+    u32 gpu_mem_used_kb;
+    u32 gpu_mem_total_kb;
+    f32 gpu_frame_ms;     /* measured from notification timestamps, -1 if unknown */
+    f32 cpu_submit_ms;
+} OskRenderStats;
+
+#endif

@@ -1,0 +1,87 @@
+# Interface contracts (v1)
+
+Contract files (change only via the lead; bump the version noted here):
+- `shared/include/osk/{types,hash,pak,mesh,texture,world}.h` — on-disk formats, v1.
+- `engine/common/{gpu_api,draw}.h` — runtime asset↔gfx and world↔gfx contracts, v1.
+- `tools/common/pak_writer.h` — the only OSKP writer.
+
+If you need a contract change: implement against the current contract, write the proposed change in
+your final report under "Interface change requests", and (if it blocks you) add it behind a clearly
+named new field/flag rather than changing existing layouts.
+
+## Conventions
+- Include root `engine/`: `#include "core/arena.h"`, `#include "common/draw.h"`, `#include <osk/mesh.h>`.
+- Public symbols prefixed `osk_<module>_`; types `Osk<Name>`. No globals exported without the prefix.
+- Errors: return `OskResult` (negative = failure) or 0 handles; log with `OSK_LOGE` once at the failure site.
+- Ownership: the allocator that allocates frees. Cross-module references are handles or keys, never
+  owning pointers. Frame-lifetime data comes from the frame allocator.
+- Threads: only `engine/platform` creates threads; everything in gfx and the `OskGpuApi` is main-thread.
+- Coordinates: Skyrim units, Z up, right-handed. Matrices row-major acting on column vectors.
+- Asset keys: `osk_path_key()` for source paths (lowercase, '/', no `data/`), `osk_synth_key()` for
+  generated assets (see world.h for cell/terrain/world key recipes).
+
+## Module APIs (names fixed now so parallel work links; owners fill in details)
+
+### core (owner C) — `engine/core/`
+- `log.h`: `osk_log(int level, const char *fmt, ...)`, `OSK_LOGI/OSK_LOGW/OSK_LOGE`, `OSK_ASSERT(c)`.
+  Vita sink `ux0:data/opensk/log.txt` (buffered, flushed each second and on fatal) + stdout; host stdout.
+- `mem.h`: `OskMemTag` {CORE, RENDER, GEOMETRY, TEXTURE, ANIM, AUDIO, WORLD, ACTORS, PHYSICS, SCRIPT,
+  STREAM, TEMP, COUNT}; `osk_mem_set_budget(tag, bytes)`, `osk_mem_track(tag, delta)`,
+  `osk_mem_used(tag)`, `osk_mem_report()`.
+- `arena.h`: `OskArena`, `osk_arena_init(a, mem, size)`, `osk_arena_alloc(a, size, align)`,
+  `osk_arena_mark/rewind/reset`. `frame.h`: double-buffered frame allocator `osk_frame_alloc(size, align)`,
+  `osk_frame_next()`.
+- `pool.h` (fixed-size blocks), `handle.h` (`OskHandle` = index:20 | gen:12, `OskHandlePool`),
+  `heap.h` (TLSF-style general heap on a provided block: `osk_heap_create/alloc/free/stats`).
+- `jobs.h`: `osk_jobs_init(workers)`, `osk_jobs_submit(fn, arg, OskJobCounter*)`, `osk_jobs_wait(counter)`.
+- `profile.h`: `osk_time_us()`, `OSK_ZONE_BEGIN(name)/OSK_ZONE_END()`, `osk_prof_frame_begin/end()`,
+  `osk_prof_counter(name, value)`, hitch detection, `osk_prof_export_csv(path)`.
+- `math.h`: `OskVec3/OskVec4/OskMat4` + NEON paths (`mat4_mul`, `transform_points`, `sphere_vs_frustum_x4`).
+
+### platform (owner C) — `engine/platform/` (+ `vita/`, `host/`)
+- `platform.h`: `osk_platform_init()`, `osk_platform_shutdown()`, `osk_platform_set_clocks(cpu, gpu, bus)`,
+  `osk_data_root()` (Vita `ux0:data/opensk/`, host `$OSK_DATA` or `./data/`).
+- `input.h`: `OskInput { u32 buttons, pressed; f32 lx, ly, rx, ry; }`, `osk_input_poll(OskInput*)`.
+- `file.h`: `osk_file_open/size/read_at/close` (sync, used only on IO threads), `OskFile`.
+- `thread.h`: `osk_thread_create(name, fn, arg, priority, core_mask, stack)`, mutex/semaphore/event wrappers,
+  atomics via C11 `<stdatomic.h>`.
+- `vmem.h`: `osk_vmem_alloc(OskVmemType {MAIN_CACHED, MAIN_UNCACHED_GPU, CDRAM, PHYCONT}, size, &block)`,
+  `osk_vmem_free`. (GPU mapping with `sceGxmMapMemory` is done by gfx.)
+
+### asset (owner D) — `engine/asset/`
+- `pak.h`: `osk_pak_mount(path) -> OskPak*`, `osk_pak_find(pak, key) -> const OskPakEntry*`, multi-pak
+  lookup `osk_assets_find(key, &pak)`.
+- `stream.h`: IO thread + priority queue: `osk_stream_request(key, dst, size, priority, cb, user)`,
+  `osk_stream_pump(u32 budget_us)` runs completions on the main thread.
+- `resource.h`: residency manager over `OskGpuApi`: `osk_res_mesh_acquire(key, priority) -> OskResMesh`,
+  `osk_res_mesh_gpu(handle) -> OskGpuMesh` (0 while loading), `osk_res_release`, budgets per tag,
+  LRU eviction, texture dependency resolution, placeholder textures.
+
+### world (owner D) — `engine/world/`
+- `world.h`: `osk_world_open(world_key)`, `osk_world_update(cam_pos, cam_vel)` (grid streaming,
+  prefetch), `osk_world_build_draws(const OskFrameView*, OskDrawList*)` (visibility + LOD + sort keys),
+  `osk_world_stats()`. Interiors: `osk_world_open_interior(cell_form_id)`.
+
+### game (owner F) — `engine/game/`
+- `player.h`: `osk_player_update(OskPlayer*, const OskInput*, f32 dt, const OskCollisionWorld*)`.
+- `camera.h`: first/third person camera → `OskFrameView` (fov, near/far).
+- `collision.h`: heightfield + static triangle mesh collision, capsule sweep / ground probe.
+- `entity.h`: SoA entity storage keyed by `OskHandle`, form ids preserved.
+
+### gfx (owner A) — `engine/gfx/` (Vita only)
+- `gfx.h`: `osk_gfx_init(const OskGfxConfig*)`, `osk_gfx_shutdown()`, `osk_gfx_gpu_api() -> const OskGpuApi*`,
+  `osk_gfx_begin_frame()`, `osk_gfx_submit(const OskFrameView*, OskDrawList*)` (sorts + draws),
+  `osk_gfx_debug_text(x, y, rgba, fmt, ...)`, `osk_gfx_end_frame()` (display queue swap),
+  `osk_gfx_stats() -> const OskRenderStats*`.
+- Programs come from GXP blobs produced by `engine/shaders` (embedded in the ELF via an
+  `osk_shader_blob(name, &size)` table generated by the shaders build; owner E).
+
+### shaders (owner E) — `engine/shaders/`
+- Cg sources + CMake rule compiling them offline with `scripts/psp2cgc.sh` into GXP, embedded as
+  `osk_shaders.c` (generated) exposing `const void *osk_shader_blob(const char *name, u32 *size)`.
+- Shader ABI header `engine/shaders/shader_abi.h`: attribute names per OskVertexFormat
+  (`aPos`, `aNormal`, `aUV`, `aColor`, `aTangent`, `aWeights`), uniform names (`uMVP`, `uWorld`,
+  `uPosScale`, `uPosBias`, `uSunDir`, `uSunColor`, `uAmbient`, `uFogColor`, `uFogParams`, `uAlphaRef`...).
+
+## Format notes discovered during implementation
+(Agents append verified facts here, e.g. exact GXM swizzled mip layout, NIF quirks, Euler convention.)
