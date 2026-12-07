@@ -312,6 +312,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     std::vector<RefOut> refs;
     std::vector<MapMarker> map_markers;
     int grid_mismatch = 0, no_data = 0, enable_parents = 0, persistent_seen = 0;
+    std::map<std::string, int> ref_plugin_hist;  // plugin providing the winning REFR (region only)
     for (const Record *rp : refr_recs) {
         const Record &r = *rp;
         bool persistent_group = r.group_kind == esm::GRP_CELL_PERSISTENT;
@@ -341,6 +342,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         }
         if (!in_region(gx, gy)) continue;
         if (persistent_group) out.total_persistent_reassigned++;
+        ref_plugin_hist[lo.plugins()[r.plugin]->name]++;
         RefOut ro;
         ro.gx = gx;
         ro.gy = gy;
@@ -382,6 +384,10 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     appendf(rep, "persistent refs in world: %d, assigned to region cells by position: %d; temporary refs whose position lies outside their cell: %d; "
                  "refs without DATA: %d; refs with enable parent (XESP, not stored in v1): %d\n",
             persistent_seen, out.total_persistent_reassigned, grid_mismatch, no_data, enable_parents);
+
+    appendf(rep, "region refs by winning plugin:");
+    for (const auto &kv : ref_plugin_hist) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
+    appendf(rep, "\n");
 
     // ---- LTEX resolution ----------------------------------------------------------------------
     std::unordered_map<u32, std::pair<std::string, std::string>> ltex_cache;  // diffuse, normal
