@@ -45,3 +45,9 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - C merged (core/platform/jobs/profiler, Vita probe; 2049 on-device checks pass in Vita3K). App SFO ATTRIBUTE2=12.
 - Integration note: game settings `stick_y_down_positive` must be 0 (platform input +y = up).
 - Wave 2 agents: F2 animation (HKX), B3 interiors/doors/records, B4 Havok collision + skinned meshes, H audio.
+- Side project (user request 2026-12-08): Agent V builds a hardware-calibrated Vita3K fork at
+  /Users/jwalr/Vita3K-hwsim (branch `hwsim`, handoff HWSIM_HANDOFF.md) + an auto-run calibration VPK
+  (hwsim/calibration/, results to ux0:data/hwcal/*.json). Not an engine dependency. Engine perf tooling may
+  later call its `hwsim-run` CLI; results follow bench/host/README.md JSON schema.
+- Concurrency: 9 agents running (one over AGENT_CONFIG max 8, by explicit user instruction); no new engine
+  agents until back under 8.
