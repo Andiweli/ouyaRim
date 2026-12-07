@@ -6,6 +6,8 @@
 #include "bsa.h"
 #include "pex.h"
 #include "script_compile.h"
+#include "script_vmad.h"
+#include "esm_reader.h"
 #include "util.h"
 
 #include "common/pak_writer.h"
@@ -186,6 +188,22 @@ static int cmd_convert() {
               "scripts/" + cl->lname + ".pex");
         class_bytes += cl->payload.size();
     }
+    // ESM VMAD bindings (interns names, so it must run before the index is built)
+    osk::esm::LoadOrder lo;
+    script::VmadStats vs;
+    std::vector<u8> bind;
+    double t_bind0 = t.sec();
+    {
+        std::string e2;
+        bool ok = true;
+        for (const char *pl : {"Skyrim.esm", "Update.esm"})
+            if (!lo.add_file(g_data + "/" + pl, &e2)) { std::fprintf(stderr, "esm: %s\n", e2.c_str()); ok = false; }
+        if (ok && lo.build(&e2)) {
+            bind = script::build_bindings(lo, c, vs);
+            w.add(osk_scr_bindings_key(), OSK_ASSET_RAW, bind.data(), bind.size(), "<script bindings>");
+        } else std::fprintf(stderr, "esm load failed: %s\n", e2.c_str());
+    }
+    double t_bind = t.sec() - t_bind0;
     auto idx = c.index_payload();
     w.add(osk_scr_index_key(), OSK_ASSET_RAW, idx.data(), idx.size(), "<script index>");
     if (!w.finish()) { std::fprintf(stderr, "write failed\n"); return 1; }
@@ -195,6 +213,25 @@ static int cmd_convert() {
         "index payload %.1f KB (%zu names, %zu natives); class payloads %.1f MB total\n",
         n, s.classes, s.failed, t_load, t_comp, idx.size() / 1024.0, c.names().names.size(), c.natives().size(),
         class_bytes / 1048576.0);
+    {
+        size_t nforms = bind.size() >= sizeof(OskScrBindHeader) ? ((const OskScrBindHeader *)bind.data())->form_count : 0;
+        rep += oska::fmt("bindings (Skyrim.esm + Update.esm VMAD): %.1f KB, %zu forms, %zu script attachments (%zu on quest "
+                         "aliases), %zu property values, %zu fragments, %.2f s\n",
+                         bind.size() / 1024.0, nforms, vs.scripts_attached, vs.alias_scripts, vs.properties, vs.fragments, t_bind);
+        rep += "  records with VMAD by type:";
+        for (auto &kv : vs.records_with_vmad) rep += oska::fmt(" %s=%zu", kv.first.c_str(), kv.second);
+        rep += "\n  parse failures:";
+        for (auto &kv : vs.parse_failures) rep += oska::fmt(" %s=%zu", kv.first.c_str(), kv.second);
+        rep += vs.parse_failures.empty() ? " none\n" : ("  (first: " + vs.first_error + ")\n");
+        rep += "  trailing bytes after parse:";
+        for (auto &kv : vs.trailing_bytes) rep += oska::fmt(" %s=%zu", kv.first.c_str(), kv.second);
+        rep += vs.trailing_bytes.empty() ? " none\n" : "\n";
+        rep += oska::fmt("  VMAD script names without a compiled class: %zu distinct, %zu refs:", vs.missing_classes.size(),
+                         vs.missing_class_refs);
+        size_t k = 0;
+        for (auto &kv : vs.missing_classes) { if (k++ < 12) rep += " " + kv.first; }
+        rep += "\n";
+    }
     write_census(c, rep);
     std::fputs(rep.c_str(), stdout);
     std::string rp = g_out.substr(0, g_out.find_last_of('/') + 1) + "scripts_report.txt";
