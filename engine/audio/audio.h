@@ -84,8 +84,9 @@ const OskSoundDesc *osk_audio_find_desc_by_name(const char *editor_id);
 OskVoice osk_audio_play_desc(const OskSoundDesc *d, const f32 pos[3], f32 volume);
 
 /* One music track at a time; the previous one fades out while the new one fades in (equal power).
- * Playing the current key again does nothing. */
-OskVoice osk_audio_music_play(u64 key, f32 crossfade_seconds);
+ * Playing the current key again does nothing. `loop` repeats the track until replaced (converted
+ * music carries no loop points: Skyrim sequences tracks through MUSC/MUST records). */
+OskVoice osk_audio_music_play(u64 key, f32 crossfade_seconds, int loop);
 void osk_audio_music_stop(f32 fade_seconds);
 
 void osk_audio_set_master_volume(f32 v);

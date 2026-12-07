@@ -463,7 +463,7 @@ void osk_audio_set_paused(u32 mask)
 
 /* ---- music ---- */
 
-OskVoice osk_audio_music_play(u64 key, f32 crossfade)
+OskVoice osk_audio_music_play(u64 key, f32 crossfade, int loop)
 {
     OskAudio *a = osk_audio_state;
     if (!a)
@@ -475,6 +475,7 @@ OskVoice osk_audio_music_play(u64 key, f32 crossfade)
     p.category = OSK_SCAT_MUSIC;
     p.priority = 255;
     p.stream = 1;
+    p.loop = loop ? 1 : 0;
     p.fade_in = crossfade;
     OskVoice v = osk_audio_play(key, &p);
     if (!v)
