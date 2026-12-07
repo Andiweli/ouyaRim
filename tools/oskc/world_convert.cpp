@@ -610,11 +610,14 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     // ---- LOD index ------------------------------------------------------------------------------
     std::vector<OskWorldLodEntry> lods;
     int lod_total[2][4] = {};
+    int tree_lod_blocks = 0;
     {
         const std::string wl = lower(world_edid);
         const std::string pre_t = "meshes/terrain/" + wl + "/" + wl + ".";
         const std::string pre_o = "meshes/terrain/" + wl + "/objects/" + wl + ".";
+        const std::string pre_tree = "meshes/terrain/" + wl + "/trees/";
         std::set<std::string> seen;
+        std::set<std::string> have_archive(opt.archive_files.begin(), opt.archive_files.end());
         for (const auto &f : opt.archive_files) {
             int kind;
             const char *rest;
@@ -638,7 +641,25 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             e.mesh_key = osk_path_key(f.c_str());
             lods.push_back(e);
             out.meshes.insert(f);
+            // LOD textures referenced by the block meshes (B1 also discovers them from the NIFs; listing them here
+            // keeps textures_needed.txt complete): terrain blocks have per-block diffuse + normal, object blocks share
+            // one atlas per world.
+            if (kind == 0) {
+                char t[160];
+                std::snprintf(t, sizeof t, "textures/terrain/%s/%s.%d.%d.%d", wl.c_str(), wl.c_str(), L, x, y);
+                for (const char *suf : {".dds", "_n.dds"}) {
+                    std::string tp = std::string(t) + suf;
+                    if (have_archive.count(tp)) out.textures.insert(tp);
+                }
+            } else {
+                for (const char *suf : {".objects.dds", ".objects_n.dds"}) {
+                    std::string tp = "textures/terrain/" + wl + "/objects/" + wl + suf;
+                    if (have_archive.count(tp)) out.textures.insert(tp);
+                }
+            }
         }
+        for (const auto &f : opt.archive_files)
+            if (f.compare(0, pre_tree.size(), pre_tree) == 0) tree_lod_blocks++;
         std::sort(lods.begin(), lods.end(), [](const OskWorldLodEntry &a, const OskWorldLodEntry &b) {
             if (a.kind != b.kind) return a.kind < b.kind;
             if (a.level != b.level) return a.level < b.level;
@@ -734,11 +755,12 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                  "lights %d), spheres estimated: %d\n",
             out.cells.size(), out.total_refs, out.total_rendered, marker_total, no_model_total, unknown_total, light_total,
             estimated_total);
-    appendf(rep, "unique meshes (refs): %zu incl. LOD; terrain textures: %zu; LOD entries in index: %zu\n", out.meshes.size(),
+    appendf(rep, "unique meshes (refs): %zu incl. LOD; textures (terrain layers + LOD): %zu; LOD entries in index: %zu\n", out.meshes.size(),
             out.textures.size(), lods.size());
     appendf(rep, "LOD meshes available in archives: btr L4/8/16/32 = %d/%d/%d/%d, bto = %d/%d/%d/%d\n", lod_total[0][0],
             lod_total[0][1], lod_total[0][2], lod_total[0][3], lod_total[1][0], lod_total[1][1], lod_total[1][2],
             lod_total[1][3]);
+    appendf(rep, "tree LOD blocks (.btt, not indexed in v1: no OskWorldLodEntry kind): %d\n", tree_lod_blocks);
     if (!opt.archive_files.empty()) {
         std::set<std::string> have(opt.archive_files.begin(), opt.archive_files.end());
         std::vector<std::string> miss_m, miss_t;
