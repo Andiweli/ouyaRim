@@ -36,10 +36,11 @@ struct Buf {
 };
 
 double qdot(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; }
-double qangle_deg(const double *a, const double *b) {
-    double d = std::fabs(qdot(a, b));
-    d = std::min(1.0, d);
-    return 2.0 * std::acos(d) * 180.0 / kPi;
+double qangle_deg(const double *a, const double *b) {  // chord form: accurate for tiny angles
+    double sg = qdot(a, b) < 0 ? -1.0 : 1.0, c2 = 0;
+    for (int i = 0; i < 4; i++) c2 += (a[i] - sg * b[i]) * (a[i] - sg * b[i]);
+    double h = std::min(1.0, std::sqrt(c2) / 2);
+    return 4.0 * std::asin(h) * 180.0 / kPi;
 }
 void qnorm(double *q) {
     double l = std::sqrt(qdot(q, q));
