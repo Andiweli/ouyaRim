@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
             acmr_a += s.acmr_after_sum;
             f32 ext = 0;
             for (int k = 0; k < 3; k++) ext = std::max(ext, s.src_max[k] - s.src_min[k]);
-            if (ext > 0) max_rel_quant = std::max(max_rel_quant, s.quant_max_err / ext);
+            if (ext >= 1.f) max_rel_quant = std::max(max_rel_quant, s.quant_max_err / ext);
             if (s.uv_half_max_err > max_uv_err) { max_uv_err = s.uv_half_max_err; max_uv_path = it.path; }
             f32 uvm = std::max(std::max(std::fabs(s.uv_min[0]), std::fabs(s.uv_max[0])),
                                std::max(std::fabs(s.uv_min[1]), std::fabs(s.uv_max[1])));
