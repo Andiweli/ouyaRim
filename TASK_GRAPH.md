@@ -28,7 +28,7 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-A2 | `OskGpuApi` implementation: mesh/texture/terrain create from in-place payloads; draw-list submission with state sorting; debug text | A | T-A1 | test pak renders | READY |
 | T-A3 | GXM microbenchmarks (draw throughput, submit cost, texture formats, alpha test, uniform upload, RT switch) | A | T-A1 | bench VPK + CSV | READY |
 | T-B1 | BSA v104 reader (zlib), DDS→OSKT (UBC swizzled mips, class size caps), NIF static → OSKM (NiTriShape/Strips, BSLightingShaderProperty, alpha), meshoptimizer | B1 | — | converts all Whiterun/Riverwood meshes; validation report | READY |
-| T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | READY |
+| T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | DONE (merged; 168 cells, 9955 refs) |
 | T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | READY |
 | T-C2 | Vita memory probe (max main/CDRAM/phycont allocatable per mode) | C | T-C1 | probe VPK; Vita3K numbers labelled | READY |
 | T-D1 | Pak mount + IO thread streaming + residency manager over `OskGpuApi` (mock-tested) | D | T-C1 (stubs ok) | host tests w/ synthetic paks | READY |

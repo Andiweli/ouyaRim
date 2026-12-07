@@ -32,3 +32,11 @@ See TASK_GRAPH.md.
 | F game | Sonnet | T-F1 entities, player, camera, collision |
 | G research | Sonnet | T-G1/G2 audits + Vita3K/CI/bench tooling |
 If the session dies: each agent's worktree branch holds its commits (`git worktree list`, `git branch -a`).
+
+## Progress log
+- B2 merged: world_tamriel.osk (168 cells x0..11,y-13..0; 9955 refs; 168 terrain tiles; 668 LOD entries) in ~1 s.
+- F merged: entities/collision/player/camera, host-tested.
+- First reference renders with tools/oskview (host software rasteriser) from real converted data:
+  `build/host/tools/osk-view --x 17500 --y -50500 --z 1400 --yaw 45 --pitch -9 --radius 3 --out riverwood_wide.png`
+  → Riverwood recognisable with original meshes/textures/terrain layers (captures in OpenSK-Vita-data/captures/).
+  Confirms: B1 swizzle/BC decode, quantisation, REFR matrices, terrain decode, winding (CCW) are consistent.
