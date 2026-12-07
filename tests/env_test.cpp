@@ -82,6 +82,11 @@ static Bytes weather(const char *name, u32 fid, int k, u8 flags, u8 trans_delta,
     data[6] = 128;          // precip begin
     data[7] = 128;          // precip end
     data[11] = flags;
+    data[10] = 255;         // thunder frequency: never
+    if (flags & 4) {        // rain: lightning
+        data[10] = 51;
+        data[12] = data[13] = data[14] = 255;
+    }
     data[17] = 64;          // wind dir: 90 degrees
     std::vector<Bytes> dalc;
     for (int t = 0; t < 4; t++) {
@@ -357,7 +362,15 @@ static void test_transition(OskEnv &e) {
     osk_env_update(&e, 1.0f, &s);
     CHECK(s.transition == 1.0f && s.rain == 1.0f && s.snow == 0.0f);
     CHECK(s.precipitation_form_id == 0x777);
+    CHECK(s.thunder == 1.0f && s.lightning_color[0] == 1.0f);
+    CHECK_NEAR(s.thunder_frequency, 0.8, 1e-5);
     CHECK_NEAR(s.wind_dir[0], 1.0, 1e-4);
+    // rain to rain keeps raining throughout
+    osk_env_force_weather(&e, ID_SNOW, 1);
+    osk_env_force_weather(&e, ID_SNOW, 0);
+    osk_env_evaluate(&e, &s);
+    CHECK(s.snow == 1.0f);
+    osk_env_force_weather(&e, ID_RAIN, 1);
     // outgoing rain is gone by precip_end
     osk_env_force_weather(&e, ID_CLEAR, 0);
     osk_env_evaluate(&e, &s);
@@ -428,6 +441,7 @@ static void test_interior(OskEnv &e) {
     CHECK(osk_env_set_interior(&e, ID_CELL) == OSK_OK);
     OskEnvState s = at(e, 12.0f);
     CHECK(s.interior && !s.sky_visible && s.cloud_count == 0 && s.rain == 0);
+    CHECK(s.colors[OSK_WC_WATER_MULT][0] == 1.0f);
     CHECK_NEAR(s.sunlight[0], 90 / 255.0, 1e-5);
     CHECK_NEAR(s.ambient[1], 120 / 255.0, 1e-5);
     CHECK(s.fog_near == 5.0f && s.fog_far == 2222.0f && s.fog_max == 0.75f && s.fog_power == 1.5f);

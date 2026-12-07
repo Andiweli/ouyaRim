@@ -396,25 +396,35 @@ static f32 fade_out(u8 end, f32 t)
     return clamp01(1.0f - t / e);
 }
 
+static int has_lightning(const OskEnvWeather *w)
+{
+    return w->thunder_freq < 255 && (w->lightning_color[0] | w->lightning_color[1] | w->lightning_color[2]);
+}
+
+/* An effect both weathers have simply continues; otherwise it fades with its own weather. */
+static f32 carry(int in_cur, int in_prev, f32 in, f32 out)
+{
+    if (in_cur && in_prev) return 1.0f;
+    return in_cur ? in : (in_prev ? out : 0.0f);
+}
+
 static void eval_effects(const OskEnvWeather *prev, const OskEnvWeather *cur, f32 t, OskEnvState *s)
 {
     const f32 in = t >= 1.0f ? 1.0f : fade_in(cur->precip_begin, t);
     const f32 out = t >= 1.0f ? 0.0f : fade_out(prev->precip_end, t);
-    s->rain = clamp01(((cur->flags & OSK_WEATHERF_RAINY) ? in : 0) + ((prev->flags & OSK_WEATHERF_RAINY) ? out : 0));
-    s->snow = clamp01(((cur->flags & OSK_WEATHERF_SNOW) ? in : 0) + ((prev->flags & OSK_WEATHERF_SNOW) ? out : 0));
+    s->rain = carry(cur->flags & OSK_WEATHERF_RAINY, prev->flags & OSK_WEATHERF_RAINY, in, out);
+    s->snow = carry(cur->flags & OSK_WEATHERF_SNOW, prev->flags & OSK_WEATHERF_SNOW, in, out);
     s->precipitation_form_id = (cur->precipitation && (in >= out || !prev->precipitation))
                                    ? cur->precipitation : (out > 0.0f ? prev->precipitation : 0);
 
     const f32 tin = t >= 1.0f ? 1.0f : fade_in(cur->thunder_begin, t);
     const f32 tout = t >= 1.0f ? 0.0f : fade_out(prev->thunder_end, t);
-    /* A weather has lightning when it is rainy and has a non-black lightning colour. */
-    const int cl = (cur->flags & OSK_WEATHERF_RAINY) &&
-                   (cur->lightning_color[0] | cur->lightning_color[1] | cur->lightning_color[2]);
-    const int pl = (prev->flags & OSK_WEATHERF_RAINY) &&
-                   (prev->lightning_color[0] | prev->lightning_color[1] | prev->lightning_color[2]);
-    s->thunder = clamp01((cl ? tin : 0) + (pl ? tout : 0));
+    /* Lightning: non-black colour and a frequency byte below 255 (255 = never; smaller = more
+     * often, as the shipped storm records indicate). */
+    const int cl = has_lightning(cur), pl = has_lightning(prev);
+    s->thunder = carry(cl, pl, tin, tout);
     const OskEnvWeather *lw = cl ? cur : prev;
-    s->thunder_frequency = s->thunder > 0 ? (f32)lw->thunder_freq / 255.0f : 0.0f;
+    s->thunder_frequency = s->thunder > 0 ? (f32)(255 - lw->thunder_freq) / 255.0f : 0.0f;
     for (int c = 0; c < 3; c++) s->lightning_color[c] = s->thunder > 0 ? (f32)lw->lightning_color[c] / 255.0f : 0.0f;
 
     s->wind_speed = lerpf((f32)prev->wind_speed, (f32)cur->wind_speed, t) / 255.0f;
@@ -525,6 +535,8 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
         if (!(in->flags & OSK_ENV_INTERIORF_SHOW_SKY)) {
             s->sky_visible = 0;
             s->transition = 1.0f;
+            /* no weather indoors: tints used by water and effects are neutral */
+            for (int c = 0; c < 3; c++) s->colors[OSK_WC_WATER_MULT][c] = s->colors[OSK_WC_EFFECT_LIGHTING][c] = 1.0f;
         } else {
             s->rain = rain;
             s->snow = snow;

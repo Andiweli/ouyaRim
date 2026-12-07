@@ -82,7 +82,7 @@ typedef struct OskEnvState {
     u32 weather_flags;       /* OSK_WEATHERF_* of the current weather */
     f32 rain, snow;          /* precipitation intensity 0..1 */
     f32 thunder;             /* lightning activity 0..1 */
-    f32 thunder_frequency;   /* raw byte / 255 */
+    f32 thunder_frequency;   /* 0 rare .. 1 constant = (255 - record byte) / 255 */
     f32 lightning_color[3];
     u32 precipitation_form_id; /* SPGD of whichever weather dominates the precipitation */
     f32 wind_speed;          /* 0..1 */

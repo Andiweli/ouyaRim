@@ -1,0 +1,203 @@
+# Environment: record layouts, runtime models, integration
+
+Owner: Agent W. Converter `tools/oskc/env_convert.*` + `main_env.cpp`, runtime `engine/env/`,
+payload [env_format.h](env_format.h), reference values [RIVERWOOD_WEATHER.md](RIVERWOOD_WEATHER.md).
+
+```sh
+build/host/tools/oskc/osk-env --data "$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data"
+build/host/tests/env_report /Users/jwalr/OpenSK-Vita-data/env.osk docs/env/RIVERWOOD_WEATHER.md
+```
+
+Outputs next to `env.osk` (default `/Users/jwalr/OpenSK-Vita-data/`): `env_dump.txt` (readable dump) and
+`env_textures_needed.txt` (13 sky textures; all present in the BSAs, not yet converted).
+
+## 1. Sources and evidence level
+
+- **[X]** xEdit definitions, TES5Edit repository, branch `dev-4.1.6`:
+  <https://raw.githubusercontent.com/TES5Edit/TES5Edit/dev-4.1.6/Core/wbDefinitionsTES5.pas> and
+  `.../Core/wbDefinitionsCommon.pas`.
+- **[D]** checked against the user's Skyrim.esm / Update.esm (84 WTHR, 6 CLMT, 317 REGN, 271 IMGS,
+  97 LGTM, 590 interior cells).
+- **[M]** model chosen for this engine. Not verified against the PC game.
+- The UESP and Creation Kit wiki pages refused the fetch (HTTP 403), so **no field here was checked
+  against UESP**, although the task asked for it.
+
+## 2. Record layouts
+
+### WTHR
+| subrecord | layout | evidence |
+|---|---|---|
+| `NAM0` | rows x {sunrise, day, sunset, night} x RGBX. Rows: sky upper, fog near, unused, ambient, sunlight, sun, stars, sky lower, horizon, effect lighting, cloud LOD diffuse, cloud LOD ambient, fog far, sky statics, water multiplier, sun glare, moon glare. 272 B (17 rows); older records 224 / 208 B | X, D (night columns dark, stars white at night) |
+| `NAM2`, `NAM3` | 4 x RGBX sun / moon glare, used when NAM0 is short | X |
+| `FNAM` | f32 day near, day far, night near, night far, day power, night power, day max, night max | X, D |
+| `DATA` (19 B) | u8 wind speed, 2 unused, trans delta, sun glare, sun damage, precip begin, precip end, thunder begin, thunder end, thunder frequency, flags (1 pleasant, 2 cloudy, 4 rainy, 8 snow), lightning RGB, vfx begin, vfx end, wind direction, wind direction range | X, D |
+| `DALC` x4 | one per time of day: 6 x RGBX (X+, X-, Y+, Y-, Z+, Z-), specular RGBX, f32 fresnel (32 B; a few are 24 B) | X (axes), D (specular + fresnel; xEdit marks them Starfield-only but LE data has them) |
+| `IMSP` | 4 x IMGS form id | X, D |
+| `MNAM`, `NNAM` | precipitation (SPGD), visual effect (RFCT) | X |
+| `?0TX` | cloud texture of layer `first char - '0'` (`00TX`..`L0TX` = 0..28), relative to `textures/` | D |
+| `NAM1` | u32 disabled layer bits | X, D (SkyrimClear's mask enables exactly its textured layers) |
+| `QNAM`, `RNAM` | 32 x u8 X / Y cloud speed, value = (b - 127) / 1270 | X |
+| `PNAM` | 32 layers x 4 ToD x RGBX | X, D |
+| `JNAM` | 32 layers x 4 ToD x f32 alpha | X, D |
+
+Not converted: `TNAM` sky statics, `SNAM` sounds, `MODL` aurora, `LNAM`.
+
+### CLMT
+`WLST` {weather, s32 chance, global} · `FNAM` sun texture · `GNAM` glare texture · `MODL` stars ·
+`TNAM` u8 sunrise begin, sunrise end, sunset begin, sunset end (10 minute units), volatility,
+moons/phase (bits 0-5 days per phase, bit 6 Secunda, bit 7 Masser). [X, D]
+
+CLMT holds **no moon textures**. They are engine/INI settings, so the payload carries none.
+
+### REGN
+`WNAM` worldspace · `RPLI`/`RPLD` polygons (f32 x, y pairs) · `RDAT` {u32 type (3 = weather), u8
+override, u8 priority, 2 unused} · `RDWT` {weather, u32 chance, global}. [X, D] Only the 53 regions
+with weather data are kept.
+
+### IMGS
+`HNAM` f32 x9: eye adapt speed, bloom blur radius, bloom threshold, bloom scale, receive bloom
+threshold, white, sunlight scale, sky scale, eye adapt strength · `CNAM` saturation, brightness,
+contrast · `TNAM` amount, r, g, b. [X, D] `DNAM` depth of field is ignored. Two default records
+(`DefaultImageSpaceInterior/Exterior`) only have the older `ENAM` and get neutral values.
+
+**IMAD is not converted.** Its animated modifiers are triggered by gameplay, and no LE weather field
+above references one.
+
+### CELL XCLL (92 B) and LGTM DATA
+ambient, directional, fog near colour (RGBX) · f32 fog near, far · s32 rotation XY, Z · f32
+directional fade, clip distance, fog power · 6 x RGBX directional ambient, specular, f32 fresnel ·
+fog far colour · f32 fog max, light fade begin, end · u32 inherit mask (XCLL only). [X, D]
+
+Inherit bits: 0x1 ambient, 0x2 directional, 0x4 fog colour, 0x8 fog near, 0x10 fog far, 0x20
+rotation, 0x40 fade, 0x80 clip, 0x100 power, 0x200 max, 0x400 light fade. A set bit takes the LTMP
+value; the converter applies this offline. 0x1 also takes the template's `DALC` [M].
+`XCIM` = imagespace, `XCCM` = **region** supplying sky/weather [X], `DATA` bit 7 show sky, bit 8 sky
+lighting.
+
+### Worlds and globals [D]
+- Tamriel (`0000003C`) `CNAM` = SkyrimClimate (`00000812`), whose only entry is SkyrimCloudy.
+  Region weather overrides it nearly everywhere in the playable area.
+- WhiterunWorld has a parent (`WNAM` Tamriel) and `PNAM` bit 4 "use parent climate"; the runtime also
+  searches the parent's weather regions for it [M].
+- Time scale is the global `TimeScale` = 20 (not a GMST). `GameHour` = 8, `GameDaysPassed` = 1.
+- GMST: `fSunXExtreme` 400, `fSunYExtreme` 40, `fSunZExtreme` -150, `fSunDirXExtreme` 200,
+  `fWeatherTransAccel` 16.
+
+## 3. Runtime models
+
+### Time-of-day interpolation [M]
+With `mid = (begin + end) / 2` for each window from CLMT (5:30-10:00 and 16:00-20:30):
+
+| hours | blend |
+|---|---|
+| sunset end .. sunrise begin | night |
+| sunrise begin .. sunrise mid | night → sunrise |
+| sunrise mid .. sunrise end | sunrise → day |
+| sunrise end .. sunset begin | day |
+| sunset begin .. sunset mid | day → sunset |
+| sunset mid .. sunset end | sunset → night |
+
+Linear, continuous. Applies to colours, directional ambient, imagespaces and cloud colour/alpha.
+Fog distance, power and max only have day/night values: they ramp over the whole window. This is the
+usual community description of the Bethesda behaviour; **Skyrim's exact key offsets are unverified**.
+
+### Sun, night light, moons [M]
+The arc angle runs 0 → π from sunrise begin (east) to sunset end (west):
+`dir = normalize(cos θ · fSunDirXExtreme, -fSunYExtreme, sin θ · |fSunZExtreme|)`, peak elevation 75°
+at 13:00, leaning south. At night θ continues π → 2π: `sun_dir` goes below the horizon, while
+`light_dir` mirrors z so the (blue) night light travels west → east without a jump. The GMST names and
+values are from the data; **how the game combines them, and the north/south sign, are assumptions**.
+Moons: plain night arcs; phase = `(days / phase_days) % 8`.
+
+### Directional ambient [D for the axis flip, M for the fit]
+The colour stored under axis `Z-` lights surfaces facing **+Z**: `Z-` is brighter than `Z+` in 71 of
+84 weathers by day (equal in the other 13, never darker) and in 560 of 589 XCLL blocks (2 darker).
+Applied to all three axes. Per channel the runtime builds `amb(n) = mean(6) + n · (half differences)`,
+the 3x4 form the shaders use (SKYRIM_RENDERING.md §1). `OskFrameView.ambient_color` gets the mean.
+
+### Weather selection [M]
+- List: highest priority weather region containing the position, else the climate.
+- One roll per 6 game hours (`env.slot_hours`), `splitmix64(seed, slot, list id)`, so a seed replays
+  the same weather. Entries gated by a global are never picked.
+- Entering a region that does not list the current weather re-rolls with a transition.
+- A running transition finishes before the next automatic roll. `force_weather(.., 0)` during a
+  transition restarts from the previous target and can pop.
+- Skyrim's own change timing and CLMT volatility are not modelled.
+
+### Transitions [M]
+Blend fraction per game hour = `trans_delta / 255 * 2` (the usual 125 gives about 1 game hour, 3 real
+minutes). xEdit only notes the field as "scaled 0..0.25"; **its unit is unknown**. Every colour, fog
+value and imagespace parameter is linear in the fraction. Precipitation of the incoming weather starts
+at `precip begin / 255` (0.6 in the shipped rain), the outgoing one has stopped by `precip end / 255`
+(0.4); if both have it, it continues. Lightning needs a non-black colour and a frequency byte below
+255; smaller bytes mean more frequent (magic storm 15, rain storm 246, none 255).
+
+### Imagespace grade [M]
+`state.grade` is the affine cinematic matrix of SKYRIM_RENDERING.md ("Colour grade matrix"):
+saturation, tint, brightness, contrast. Skyrim pivots contrast around the adapted scene luminance;
+without HDR the runtime estimates `0.35 · (luma(ambient) + 0.35 · luma(sunlight))`. **At night
+(contrast 1.45) a wrong pivot crushes or lifts blacks, so check this first against captures.** HDR
+sunlight/sky scale (up to 2.7 / 0.4) are reported but **not applied**.
+
+### Interiors
+XCLL/LTMP replace weather lighting and fog; imagespace from `XCIM`. With "show sky", sky, clouds and
+precipitation still come from the current weather. The directional light's rotation convention
+(XY as compass azimuth, Z as elevation) is [M] and unverified. "Use sky lighting" and `XCCM` are
+stored but not applied.
+
+### Clouds
+Up to 8 layers, most opaque first, with `[0]`/`[1]` on different textures when possible (a 2 layer sky
+takes those). Scroll accumulates the record speed in uv/s (`env.cloud_speed_scale` = 1); **the real
+unit is unverified**.
+
+## 4. Integration
+
+Module line for `engine/CMakeLists.txt`:
+
+```cmake
+osk_add_module(env DEPS osk_core HOST_LIBS m VITA_LIBS m)
+```
+
+`tests/env.cmake` compiles `engine/env/*.c` directly; once registered it can link `osk_env`.
+
+```c
+OskEnv env;                    /* 384 B on host */
+OskEnvState st;                /* 960 B */
+osk_env_init(&env, payload, size);            /* env.osk entry osk_path_key("env/env.bin"), 8-aligned */
+osk_env_set_time(&env, 12.0f, 1);             /* before set_exterior, which makes the first roll */
+osk_env_set_position(&env, cam_x, cam_y);
+osk_env_set_exterior(&env, 0x3C);             /* or osk_env_set_interior(&env, cell_form_id) */
+
+/* every frame */
+osk_env_set_position(&env, cam_x, cam_y);
+osk_env_update(&env, dt, &st);
+osk_env_apply_frame_view(&st, &view);
+```
+
+Mapping to Agent E's `OskShFrame` (branch `t3/vita-skyrim-shaders`):
+
+| ABI slot | from `OskEnvState` |
+|---|---|
+| `SUN_DIR` / `SUN_COLOR` | `light_dir` / `sunlight` x exposure |
+| `AMBIENT` 3 rows | `ambient_matrix` |
+| `FOG_NEAR` / `FOG_FAR` / `FOG_PARAMS` | `fog_near_color` / `fog_far_color` / `fog_params` |
+| `SKY_COLOR` 3 rows | `colors[OSK_WC_SKY_UPPER]`, `[OSK_WC_HORIZON]`, `[OSK_WC_SKY_LOWER]` (which dome vertex colour channel takes which is E's open question) |
+| `SUN_DISC` | `colors[OSK_WC_SUN]` + `colors[OSK_WC_SUN_GLARE]`; note the disc uses `sun_dir`, not `light_dir` |
+| `CLOUD0/1`, `CLOUD_UV` | `clouds[0..1]` colour, alpha, scroll |
+| `GRADE` 3 rows | `grade` |
+
+`SUN_DIR` is shared by lighting and the sky's sun disc in E's `inc_sky_frag.cg`. At night that would
+draw the disc at the night light, so scale `sun_glow` and the disc colour by `sun_visibility`.
+
+## 5. Interface change requests (lead)
+1. Move `env_format.h` to `shared/include/osk/env.h`; optionally add `OSK_ASSET_ENV` (now `OSK_ASSET_RAW`).
+2. `OskFrameView` (agrees with E's requests): `fog_far_color`, `fog_power`, `fog_max`,
+   `ambient_matrix[3][4]`, `sun_disc_dir`, `grade[3][4]`, sky colours and 2 cloud layers, or simply a
+   `const OskEnvState *`.
+3. Register the `env` module (above) and add `osk-env` + the sky textures to `scripts/build_data.sh`.
+
+## 6. Open items
+- Matched PC captures (VALIDATION.md) to settle every [M] item above.
+- Convert the 13 sky textures and `meshes/sky/atmosphere.nif` / `stars.nif` / cloud domes.
+- Precipitation particles (SPGD), sky statics, IMAD, aurora, weather sounds.
+- Per-frame CPU cost has not been measured, on host or Vita.
