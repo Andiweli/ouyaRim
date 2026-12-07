@@ -22,7 +22,8 @@ struct AnimBuildOptions {
 };
 
 struct AnimStats {
-    u32 tracks = 0, frames = 0;
+    u32 tracks = 0, frames = 0;   // frames = output keys
+    u32 src_frames = 0;           // source (Havok) frames
     f32 duration = 0, fps = 0;
     u32 rot_dyn = 0, rot_static = 0, rot_bind = 0;        // channel classification
     u32 trans_dyn = 0, trans_static = 0, trans_bind = 0;

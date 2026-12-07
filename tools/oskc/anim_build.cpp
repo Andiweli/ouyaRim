@@ -387,6 +387,7 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
     if (st) {
         st->tracks = T;
         st->frames = F;
+        st->src_frames = a.num_frames;
         st->duration = a.duration;
         st->fps = (f32)fps;
         st->rot_dyn = (u32)rd.size(); st->rot_static = (u32)rs.size(); st->rot_bind = rot_bind;
@@ -816,7 +817,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             n_behav_clips += bdat ? 1 : 0;
             src_bytes += src;
             out_bytes += pl.size();
-            raw_bytes += (u64)st.tracks * st.frames * 40;  // float qs (t3 q4 s3)
+            raw_bytes += (u64)st.tracks * st.src_frames * 40;  // float qs (t3 q4 s3) at the source rate
             total_dur += st.duration;
             ps[0]++; ps[1] += st.duration; ps[2] += src; ps[3] += pl.size();
             ps[4] = std::max(ps[4], st.max_rot_err_deg); ps[5] = std::max(ps[5], st.max_model_err);
