@@ -1,0 +1,387 @@
+/* Audio runtime: codec-independent maths, streaming ring, and the whole mixer driven synchronously
+ * (threaded = 0) plus one threaded smoke run. */
+#include "audio/audio.h"
+#include "audio/mix.h"
+#include "audio/stream_ring.h"
+#include "audio_fixture.h"
+#include "core/mem.h"
+#include "core_check.h"
+#include "platform/thread.h"
+
+#define NEAR(a, b, e) CHECK(fabs((double)(a) - (double)(b)) <= (e))
+
+static void test_pan_and_attenuation(void)
+{
+    for (int i = -20; i <= 20; i++) {
+        f32 l, r;
+        osk_audio_pan_gains((f32)i / 20.0f, &l, &r);
+        NEAR(l * l + r * r, 1.0, 1e-5);
+    }
+    f32 l, r;
+    osk_audio_pan_gains(-1.0f, &l, &r);
+    NEAR(l, 1, 1e-6);
+    NEAR(r, 0, 1e-6);
+    osk_audio_pan_gains(0.0f, &l, &r);
+    NEAR(l, r, 1e-6);
+
+    OskAttenuation a = { 100.0f, 500.0f, { 100, 60, 30, 10, 0 } };
+    NEAR(osk_audio_attenuate(&a, 0), 1.0, 1e-6);
+    NEAR(osk_audio_attenuate(&a, 100), 1.0, 1e-6);
+    NEAR(osk_audio_attenuate(&a, 200), 0.6, 1e-5);  /* curve point 1 */
+    NEAR(osk_audio_attenuate(&a, 250), 0.45, 1e-5); /* halfway between 60 and 30 */
+    NEAR(osk_audio_attenuate(&a, 500), 0.0, 1e-6);
+    NEAR(osk_audio_attenuate(&a, 9000), 0.0, 1e-6);
+    f32 prev = 1.0f;
+    for (int d = 0; d <= 600; d += 5) {
+        f32 g = osk_audio_attenuate(&a, (f32)d);
+        CHECK(g <= prev + 1e-6f);
+        prev = g;
+    }
+
+    OskAudioListener ls = { { 0, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }; /* facing +Y: right is +X */
+    f32 g, pan;
+    const f32 right[3] = { 300, 0, 0 }, left[3] = { -300, 0, 0 }, ahead[3] = { 0, 300, 0 }, close[3] = { 8, 0, 0 };
+    osk_audio_spatialize(&ls, right, &a, &g, &pan);
+    NEAR(pan, 1, 1e-5);
+    NEAR(g, 0.3, 1e-5);
+    osk_audio_spatialize(&ls, left, &a, &g, &pan);
+    NEAR(pan, -1, 1e-5);
+    osk_audio_spatialize(&ls, ahead, &a, &g, &pan);
+    NEAR(pan, 0, 1e-5);
+    osk_audio_spatialize(&ls, close, &a, &g, &pan);
+    CHECK(pan > 0 && pan < 0.1f);
+}
+
+static void test_mix_kernels(void)
+{
+    enum { N = 515 };
+    static s16 src[N], out_a[2 * N], out_b[2 * N];
+    static s32 a[N], b[N];
+    for (int round = 0; round < 50; round++) {
+        u32 n = 1 + rnd_below(N);
+        for (u32 i = 0; i < n; i++) {
+            src[i] = (s16)rnd();
+            a[i] = b[i] = (s32)(rnd() % 200000) - 100000;
+        }
+        s32 g0 = (s32)rnd_below(32768), g1 = (s32)rnd_below(32768);
+        osk_mix_add(a, src, n, g0, g1);
+        osk_mix_add_scalar(b, src, n, g0, g1);
+        CHECK(!memcmp(a, b, n * sizeof *a));
+        osk_mix_output(out_a, a, b, n);
+        osk_mix_output_scalar(out_b, a, b, n);
+        CHECK(!memcmp(out_a, out_b, n * 4));
+    }
+    s32 l[4] = { 40000, -40000, 100, -100 }, r[4] = { 1, 2, 3, 4 };
+    s16 o[8];
+    osk_mix_output(o, l, r, 4);
+    CHECK(o[0] == 32767 && o[2] == -32768 && o[4] == 100 && o[6] == -100 && o[1] == 1 && o[7] == 4);
+
+    s16 s[4] = { 0, 100, 200, 300 }, d[5];
+    osk_mix_resample(d, s, 5, 0, 1ull << 31); /* half speed: linear interpolation */
+    CHECK(d[0] == 0 && d[1] == 50 && d[2] == 100 && d[3] == 150 && d[4] == 200);
+}
+
+typedef struct Src {
+    u32 blocks;
+} Src;
+
+static int ring_read(void *user, u32 offset, void *dst, u32 bytes)
+{
+    const Src *s = user;
+    CHECK(offset % 8 == 0 && bytes % 8 == 0 && (offset + bytes) / 8 <= s->blocks);
+    for (u32 i = 0; i < bytes / 8; i++)
+        memset((u8 *)dst + i * 8, (int)(offset / 8 + i), 8);
+    return 1;
+}
+
+static void test_stream_ring(void)
+{
+    u8 buf[3 * 24], blk[8];
+    Src src = { 7 };
+    OskStreamRing r;
+    /* loop over blocks [2, 6): 3 blocks per chunk so the wrap lands mid-chunk */
+    CHECK(osk_stream_ring_init(&r, buf, 24, 3, 8, 7, 1, 2, 6));
+    CHECK(!osk_stream_ring_pop(&r, blk)); /* underrun before the first fill */
+    u32 expect = 0;
+    for (int i = 0; i < 4000; i++) {
+        if (rnd() & 1)
+            CHECK(osk_stream_ring_fill(&r, ring_read, &src) >= 0);
+        if (osk_stream_ring_pop(&r, blk)) {
+            CHECK(blk[0] == expect && blk[7] == expect);
+            expect = expect == 5 ? 2 : expect + 1;
+        }
+    }
+    CHECK(!osk_stream_ring_finished(&r));
+    /* full ring refuses more */
+    while (osk_stream_ring_fill(&r, ring_read, &src) == 1) {
+    }
+    CHECK(osk_stream_ring_fill(&r, ring_read, &src) == 0);
+
+    CHECK(osk_stream_ring_init(&r, buf, 24, 3, 8, 7, 0, 0, 7));
+    u32 got = 0;
+    while (!osk_stream_ring_finished(&r)) {
+        osk_stream_ring_fill(&r, ring_read, &src);
+        while (osk_stream_ring_pop(&r, blk)) {
+            CHECK(blk[0] == got);
+            got++;
+        }
+    }
+    CHECK(got == 7);
+    CHECK(!osk_stream_ring_init(&r, buf, 4, 3, 8, 7, 0, 0, 7));
+}
+
+static s16 gen_dc(u32 i, u32 c) { return 8000; }
+static s16 gen_loud(u32 i, u32 c) { return 30000; }
+static s16 gen_sine(u32 i, u32 c) { return (s16)(12000.0 * sin((double)i * (c ? 0.031 : 0.05))); }
+
+#define KEY_DC osk_path_key("sound/test/dc.wav")
+#define KEY_LOUD osk_path_key("sound/test/loud.wav")
+#define KEY_LOOP osk_path_key("sound/test/loop.wav")
+#define KEY_LONG osk_path_key("music/test.xwm")
+
+static void write_fixture(const char *path)
+{
+    static u8 bank[sizeof(OskSoundBankHeader) + sizeof(OskSoundDesc) + 8 + sizeof(OskSoundAlias)];
+    OskSoundBankHeader *bh = (OskSoundBankHeader *)bank;
+    bh->magic = OSK_SOUND_BANK_MAGIC;
+    bh->version = OSK_SOUND_BANK_VERSION;
+    bh->header_size = sizeof *bh;
+    bh->desc_count = 1;
+    bh->desc_offset = sizeof *bh;
+    bh->file_count = 1;
+    bh->file_offset = (u32)OSK_ALIGN_UP(bh->desc_offset + sizeof(OskSoundDesc), 8u);
+    bh->alias_count = 0;
+    bh->alias_offset = bh->file_offset + 8;
+    OskSoundDesc d = { 0 };
+    d.form_id = 0x1234;
+    d.edid_hash = osk_sound_name_hash("TSTSound");
+    d.file_count = 1;
+    d.flags = OSK_SDESC_3D;
+    d.min_distance = 100;
+    d.max_distance = 1000;
+    static const u8 curve[5] = { 100, 80, 60, 30, 0 };
+    memcpy(d.curve, curve, 5);
+    d.priority = 128;
+    memcpy(bank + bh->desc_offset, &d, sizeof d);
+    u64 key = KEY_DC;
+    memcpy(bank + bh->file_offset, &key, 8);
+
+    FixSound s[5] = {
+        fix_sound(KEY_DC, 48000, 1, 4000, 0, 0, gen_dc),
+        fix_sound(KEY_LOUD, 48000, 1, 4000, 0, 0, gen_loud),
+        fix_sound(KEY_LOOP, 22050, 2, 3000, 700, 2900, gen_sine), /* loop points inside blocks */
+        fix_sound(KEY_LONG, 32000, 2, 40000, 0, 0, gen_sine),
+        { OSK_SOUND_BANK_KEY, bank, sizeof bank },
+    };
+    CHECK(fix_write_pak(path, s, 5));
+}
+
+static s16 g_out[2 * 512];
+
+static void step(void)
+{
+    while (osk_audio_pump_io()) {
+    }
+    osk_audio_render(g_out, 512);
+}
+
+static void init_audio(const char *pak, u32 chunk)
+{
+    OskAudioConfig c = { 0 };
+    c.stream_chunk_bytes = chunk;
+    c.memory_bytes = 2u << 20;
+    CHECK(osk_audio_init(&c) == OSK_OK);
+    CHECK(osk_audio_mount(pak) == OSK_OK);
+}
+
+static void test_mixer_sum_and_clamp(const char *pak)
+{
+    init_audio(pak, 1024);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.volume = 0.5f;
+    OskVoice a = osk_audio_play(KEY_DC, &p);
+    CHECK(a && osk_audio_is_playing(a));
+    step();
+    double one = 8000.0 * 0.5 * cos(0.78539816339);
+    NEAR(g_out[200], one, 16);
+    NEAR(g_out[201], one, 16);
+    OskVoice b = osk_audio_play(KEY_DC, &p);
+    p.pan = 1.0f;
+    p.volume = 0.25f;
+    OskVoice c = osk_audio_play(KEY_DC, &p);
+    step();
+    NEAR(g_out[200], 2 * one, 40);                 /* sum of two centred voices */
+    NEAR(g_out[201], 2 * one + 8000 * 0.25, 48);   /* third is hard right */
+    CHECK(b && c);
+    for (int i = 0; i < 10; i++)
+        step();
+    CHECK(!osk_audio_is_playing(a) && !osk_audio_is_playing(b) && !osk_audio_is_playing(c));
+    NEAR(g_out[200], 0, 0);
+
+    osk_audio_default_params(&p);
+    for (int i = 0; i < 4; i++)
+        osk_audio_play(KEY_LOUD, &p);
+    step();
+    CHECK(g_out[200] == 32767 && g_out[201] == 32767);
+
+    OskAudioStats st;
+    osk_audio_get_stats(&st);
+    CHECK(st.underruns == 0 && st.load_errors == 0 && st.cache_sounds == 2);
+    CHECK(osk_audio_play(osk_path_key("nope.wav"), NULL) == 0);
+    osk_audio_shutdown();
+    CHECK(osk_mem_used(OSK_MEM_AUDIO) == 0);
+}
+
+/* Renders `grains` buffers of one voice. */
+static void capture(const char *pak, u32 chunk, int stream, f32 pitch, s16 *dst, u32 grains)
+{
+    init_audio(pak, chunk);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.stream = (u8)stream;
+    p.pitch = pitch;
+    OskVoice v = osk_audio_play(KEY_LOOP, &p);
+    CHECK(v);
+    for (u32 i = 0; i < grains; i++) {
+        step();
+        memcpy(dst + i * 1024, g_out, sizeof g_out);
+    }
+    CHECK(osk_audio_is_playing(v)); /* loops forever */
+    OskAudioStats st;
+    osk_audio_get_stats(&st);
+    CHECK(st.underruns == 0 && st.load_errors == 0);
+    osk_audio_shutdown();
+}
+
+static void test_stream_matches_resident(const char *pak)
+{
+    enum { G = 80 }; /* ~0.85 s: several passes of the 2200-frame loop */
+    static s16 resident[G * 1024], streamed[G * 1024];
+    const f32 pitches[3] = { 1.0f, 1.37f, 3.9f };
+    const u32 chunks[3] = { 1024, 1536, 8192 };
+    for (int k = 0; k < 3; k++) {
+        capture(pak, 4096, 0, pitches[k], resident, G);
+        capture(pak, chunks[k], 1, pitches[k], streamed, k == 2 ? 20 : G);
+        CHECK(!memcmp(resident, streamed, (k == 2 ? 20u : G) * 1024 * sizeof(s16)));
+    }
+    int nonzero = 0;
+    for (u32 i = G * 1024 - 1024; i < G * 1024; i++)
+        nonzero += resident[i] != 0;
+    CHECK(nonzero > 500); /* still sounding at the end */
+}
+
+static void test_voices_music_descriptors(const char *pak)
+{
+    init_audio(pak, 4096);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    OskVoice v[OSK_AUDIO_VOICES];
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
+        CHECK((v[i] = osk_audio_play(KEY_DC, &p)) != 0);
+    step();
+    p.priority = 10;
+    CHECK(!osk_audio_play(KEY_DC, &p)); /* nothing less important to steal */
+    p.priority = 200;
+    OskVoice hi = osk_audio_play(KEY_DC, &p);
+    CHECK(hi);
+    step();
+    u32 alive = 0;
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
+        alive += osk_audio_is_playing(v[i]) != 0;
+    CHECK(alive == OSK_AUDIO_VOICES - 1 && osk_audio_is_playing(hi));
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
+        osk_audio_stop(v[i], 0);
+    osk_audio_stop(hi, 0);
+    step();
+    OskAudioStats st;
+    osk_audio_get_stats(&st);
+    CHECK(st.active_voices == 0 && st.stolen_voices == 1);
+
+    /* music crossfade */
+    OskVoice m1 = osk_audio_music_play(KEY_LONG, 0.0f, 1);
+    CHECK(m1);
+    for (int i = 0; i < 4; i++)
+        step();
+    CHECK(osk_audio_music_play(KEY_LONG, 1.0f, 1) == m1);
+    OskVoice m2 = osk_audio_music_play(KEY_LOOP, 0.1f, 1);
+    CHECK(m2 && m2 != m1);
+    step();
+    CHECK(osk_audio_is_playing(m1) && osk_audio_is_playing(m2));
+    for (int i = 0; i < 20; i++)
+        step();
+    CHECK(!osk_audio_is_playing(m1) && osk_audio_is_playing(m2));
+    osk_audio_music_stop(0);
+    step();
+    step();
+    osk_audio_get_stats(&st);
+    CHECK(st.active_voices == 0 && st.active_streams == 0 && st.underruns == 0);
+
+    /* pause freezes position, positional voices follow the listener */
+    const OskSoundDesc *d = osk_audio_find_desc(0x1234);
+    CHECK(d && d == osk_audio_find_desc_by_name("tstsound") && !osk_audio_find_desc(0x9999));
+    const f32 far[3] = { 5000, 0, 0 }, right[3] = { 300, 0, 0 };
+    CHECK(!osk_audio_play_desc(d, far, 1.0f)); /* one-shot out of range is not started */
+    OskVoice pos = osk_audio_play_desc(d, right, 1.0f);
+    CHECK(pos);
+    step();
+    CHECK(abs(g_out[200]) < 300 && g_out[201] > 1000);
+    osk_audio_set_paused(1u << OSK_SCAT_SFX);
+    for (int i = 0; i < 20; i++)
+        step();
+    CHECK(g_out[201] == 0 && osk_audio_is_playing(pos));
+    osk_audio_set_paused(0);
+    OskAudioListener turned = { { 0, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 } }; /* now on the left */
+    osk_audio_update(&turned);
+    step();
+    step();
+    CHECK(g_out[200] > 1000 && abs(g_out[201]) < 300);
+    osk_audio_set_category_volume(OSK_SCAT_SFX, 0.0f);
+    step();
+    step();
+    CHECK(g_out[200] == 0 && g_out[201] == 0);
+    /* a fading stop of a paused voice must not strand it */
+    osk_audio_set_paused(1u << OSK_SCAT_SFX);
+    osk_audio_stop(pos, 2.0f);
+    step();
+    CHECK(!osk_audio_is_playing(pos));
+    osk_audio_shutdown();
+}
+
+static void test_threaded(const char *pak)
+{
+    OskAudioConfig c = { 0 };
+    c.threaded = 1;
+    CHECK(osk_audio_init(&c) == OSK_OK);
+    CHECK(osk_audio_mount(pak) == OSK_OK);
+    for (int i = 0; i < 40; i++) {
+        osk_audio_play(i & 1 ? KEY_DC : KEY_LOOP, NULL);
+        if (i % 10 == 0)
+            osk_audio_music_play(i % 20 ? KEY_LONG : KEY_LOOP, 0.05f, 1);
+        osk_audio_update(NULL);
+        osk_thread_sleep_us(5000);
+    }
+    OskAudioStats st;
+    osk_audio_get_stats(&st);
+    CHECK(st.grains > 5 && st.load_errors == 0 && st.device_errors == 0);
+    osk_audio_shutdown();
+}
+
+int main(void)
+{
+    const char *tmp = getenv("TMPDIR");
+    char pak[512];
+    snprintf(pak, sizeof pak, "%s/osk_audio_test.osk", tmp ? tmp : ".");
+    test_pan_and_attenuation();
+    test_mix_kernels();
+    test_stream_ring();
+    write_fixture(pak);
+    test_mixer_sum_and_clamp(pak);
+    test_stream_matches_resident(pak);
+    test_voices_music_descriptors(pak);
+    test_threaded(pak);
+    remove(pak);
+    printf("audio runtime: ok\n");
+    return 0;
+}
