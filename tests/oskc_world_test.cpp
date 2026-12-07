@@ -5,6 +5,7 @@
 #include "world_bsa_list.h"
 #include "world_convert.h"
 #include "world_math.h"
+#include "cell_build.h"
 
 #include "common/pak_writer.h"
 
@@ -402,7 +403,22 @@ static void test_convert(const std::string &tmpdir) {
     const OskCellHeader *ch = (const OskCellHeader *)cell->data();
     CHECK(ch->magic == OSK_CELL_MAGIC && ch->version == OSK_WORLD_VERSION);
     CHECK(ch->form_id == 0x600 && ch->world_form_id == 0x3C && ch->grid_x == 1 && ch->grid_y == -1);
-    CHECK(ch->flags == (OSK_CELLF_EXTERIOR | OSK_CELLF_HAS_TERRAIN | OSK_CELLF_HAS_WATER));
+    // HAS_EXT (B3 side table): the cell holds a light ref, so an OSKX table with full light data exists.
+    CHECK(ch->flags == (OSK_CELLF_EXTERIOR | OSK_CELLF_HAS_TERRAIN | OSK_CELLF_HAS_WATER | OSK_CELLF_HAS_EXT));
+    {
+        const u64 ck = osk_synth_key(OSK_ASSET_CELL, 0x3C, 1, (u32)-1);
+        const Bytes *xb = nullptr;
+        for (const auto &p : res.payloads)
+            if (p.key == osk_synth_key(OSK_ASSET_RECORDS, OSK_CELLX_KIND, (u32)ck, (u32)(ck >> 32))) xb = &p.bytes;
+        CHECK(xb != nullptr);
+        if (xb) {
+            const OskCellExtHeader *xh = (const OskCellExtHeader *)xb->data();
+            CHECK(xh->magic == OSK_CELLX_MAGIC && xh->cell_key == ck && xh->light_count == 1 && xh->door_count == 0);
+            CHECK(xh->flags == ch->flags);
+            const OskCellLightExt *le = (const OskCellLightExt *)(xb->data() + xh->light_offset);
+            CHECK(le->form_id == 0x604 && le->base_form_id == 0x300 && le->flags == 0x9 && le->base_radius == 512.f);
+        }
+    }
     CHECK_NEAR(ch->water_height, 5.0, 0);
     CHECK(std::string(ch->editor_id) == "TestCell");
     CHECK(ch->terrain_key == osk_synth_key(OSK_ASSET_TERRAIN, 0x3C, 1, (u32)-1));
