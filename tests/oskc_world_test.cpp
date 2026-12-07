@@ -135,6 +135,8 @@ static Bytes make_base_plugin() {
                        cat({record("STAT", 0, 0x100, cat({sub("EDID", zs("House")), sub("MODL", zs("Architecture\\Test\\House.nif"))})),
                             record("STAT", esm::REC_STAT_MARKER, 0x101, cat({sub("EDID", zs("XMarker")), sub("MODL", zs("marker_x.nif"))}))}));
     Bytes tree = group(label_tag("TREE"), 0, record("TREE", 0, 0x102, sub("MODL", zs("Trees\\Pine.nif"))));
+    Bytes furn = group(label_tag("FURN"), 0, record("FURN", 0, 0x103, sub("MODL", zs("Furniture\\WallLeanMarker.nif"))));
+    Bytes clut = group(label_tag("STAT"), 0, record("STAT", 0, 0x104, sub("MODL", zs("Clutter\\CivilWar\\CWMapMarkers02.nif"))));
     Bytes txst = group(label_tag("TXST"), 0,
                        record("TXST", 0, 0x201, cat({sub("TX00", zs("Landscape\\Grass01.dds")), sub("TX01", zs("Landscape\\Grass01_n.dds"))})));
     Bytes ltex = group(label_tag("LTEX"), 0, record("LTEX", 0, 0x200, sub("TNAM", pod((u32)0x201))));
@@ -156,14 +158,17 @@ static Bytes make_base_plugin() {
                        cat({refr(0x601, 0, 0x100, {4096 + 1000, -4096 + 1000, 20, 0.1f, 0.2f, 0.3f}, 2.f),
                             refr(0x602, 0, 0x101, {4096 + 10, -4096 + 10, 0, 0, 0, 0}),
                             refr(0x603, esm::REC_INITIALLY_DISABLED | esm::REC_VISIBLE_DISTANT, 0x102, {4096 + 30, -4096 + 30, 0, 0, 0, 0}),
-                            refr(0x604, 0, 0x300, {4096 + 40, -4096 + 40, 100, 0, 0, 0}), make_land(0x605)}));
+                            refr(0x604, 0, 0x300, {4096 + 40, -4096 + 40, 100, 0, 0, 0}),
+                            refr(0x606, 0, 0x103, {4096 + 50, -4096 + 50, 0, 0, 0, 0}),    // furniture marker
+                            refr(0x607, 0, 0x104, {4096 + 60, -4096 + 60, 0, 0, 0, 0}),    // visible clutter
+                            make_land(0x605)}));
     Bytes cchildren = group(0x600, esm::GRP_CELL_CHILDREN, temp);
     Bytes cell00 = record("CELL", 0, 0x700, cat({sub("EDID", zs("Origin")), sub("XCLC", cat({pod((s32)0), pod((s32)0), pod((u32)0)}))}));
     Bytes block = group(grid_label(0, -1), esm::GRP_EXTERIOR_BLOCK,
                         group(grid_label(0, -1), esm::GRP_EXTERIOR_SUBBLOCK, cat({cell, cchildren, cell00})));
     Bytes wrld = record("WRLD", 0, 0x3C, cat({sub("EDID", zs("Tamriel")), sub("DNAM", floats({-2048.f, -100.f}))}));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren, block}))}));
-    return cat({tes4(esm::REC_MASTER, {}), stat, tree, txst, ltex, ligh, wgroup});
+    return cat({tes4(esm::REC_MASTER, {}), stat, tree, furn, clut, txst, ltex, ligh, wgroup});
 }
 
 static Bytes make_patch_plugin() {
@@ -403,7 +408,7 @@ static void test_convert(const std::string &tmpdir) {
     CHECK(ch->terrain_key == osk_synth_key(OSK_ASSET_TERRAIN, 0x3C, 1, (u32)-1));
     // refs: 0x500 (persistent, reassigned), 0x501 (map marker), 0x601 (moved by patch), 0x602 (marker), 0x604 (light),
     // 0x01000001 (new); 0x603 deleted; 0x502 outside region.
-    CHECK(ch->ref_count == 6);
+    CHECK(ch->ref_count == 8);
     CHECK(ch->ref_offset % 16 == 0 && ch->mesh_offset % 8 == 0);
     CHECK(find_ref(*cell, 0x603) == nullptr && find_ref(*cell, 0x502) == nullptr);
     const OskCellRef *r500 = find_ref(*cell, 0x500), *r501 = find_ref(*cell, 0x501), *r601 = find_ref(*cell, 0x601),
@@ -425,7 +430,10 @@ static void test_convert(const std::string &tmpdir) {
     CHECK_NEAR(r601->sphere[3], opt.placeholder_radius * 2, 1e-3);
     const u64 *mk = (const u64 *)(cell->data() + ch->mesh_offset);
     CHECK(mk[r601->mesh_index] == osk_path_key("meshes/architecture/test/house2.nif"));
-    CHECK(ch->mesh_count == 2);  // house2 + pine
+    CHECK(ch->mesh_count == 3);  // house2 + pine + cwmapmarkers02
+    const OskCellRef *r606 = find_ref(*cell, 0x606), *r607 = find_ref(*cell, 0x607);
+    CHECK(r606 && (r606->flags & OSK_REFF_MARKER) && r606->mesh_index == 0xFFFF);
+    CHECK(r607 && !(r607->flags & OSK_REFF_MARKER) && r607->mesh_index != 0xFFFF);
     // light
     CHECK(ch->light_count == 1);
     const OskCellLight *L = (const OskCellLight *)(cell->data() + ch->light_offset);
@@ -482,7 +490,7 @@ static void test_convert(const std::string &tmpdir) {
     CHECK_NEAR(wh->default_water_height, -100, 0);
     const OskWorldCellEntry *ce = (const OskWorldCellEntry *)(windex->data() + wh->cell_offset);
     CHECK(ce[0].grid_y == -1 && ce[0].grid_x == 1 && ce[1].grid_y == 0);
-    CHECK(ce[0].ref_count == 3);  // 0x500, 0x601, 0x01000001 render
+    CHECK(ce[0].ref_count == 4);  // 0x500, 0x601, 0x607, 0x01000001 render
     CHECK(wh->lod_count == 3);    // L4 btr + bto near region, L32 always; L4 at (100,100) out of margin
     const OskWorldLodEntry *le = (const OskWorldLodEntry *)(windex->data() + wh->lod_offset);
     CHECK(le[0].kind == 0 && le[0].level == 4 && le[0].grid_x == 0 && le[0].grid_y == -4 &&
