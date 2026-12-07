@@ -9,7 +9,9 @@
 #include "hkx.h"
 #include "hkx_bsa.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -138,6 +140,20 @@ int main(int argc, char **argv) {
         const HkxSkeleton *sk = anim_pick_skeleton(sks);
         std::vector<u8> pl = anim_build_oska(*sk, 0, an, bd, opt, &st, &err);
         if (pl.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (argc > 5) {  // print model-space joint positions (OSKA runtime-equivalent sampling) at N times
+            int n = std::atoi(argv[5]);
+            RefPose rp;
+            std::vector<double> pos;
+            for (int i = 0; i < n; i++) {
+                double t = an.duration * i / std::max(1, n - 1);
+                rp.init(*sk);
+                anim_ref_sample(pl.data(), pl.size(), t, rp);
+                anim_ref_model_positions(*sk, rp, pos);
+                for (size_t b = 0; b < sk->bones.size(); b++)
+                    std::printf("P %d %zu %d %.3f %.3f %.3f %s\n", i, b, sk->parents[b], pos[b * 3], pos[b * 3 + 1],
+                                pos[b * 3 + 2], sk->bones[b].c_str());
+            }
+        }
         std::printf("bytes %u rot err %.4f deg (track %u '%s' t=%.4f) trans err %.5f model err %.4f sanitized %u\n",
                     st.out_bytes, st.max_rot_err_deg, st.worst_rot_track, sk->bones[st.worst_rot_track].c_str(),
                     st.worst_rot_time, st.max_trans_err, st.max_model_err, st.sanitized_keys);
