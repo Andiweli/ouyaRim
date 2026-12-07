@@ -64,7 +64,8 @@ static int register_blob(const char *name, const SceGxmProgram **gxp, SceGxmShad
     const void *blob = osk_shader_blob(name, &size);
     if (!blob) { GFX_LOGE("shader blob '%s' not embedded", name); return -1; }
     const SceGxmProgram *p = (const SceGxmProgram *)blob;
-    if (sceGxmProgramCheck(p) < 0 || sceGxmProgramGetSize(p) != size) {
+    /* psp2cgc pads the file to 4 bytes: the header size may be up to 3 bytes smaller than the blob. */
+    if (sceGxmProgramCheck(p) < 0 || sceGxmProgramGetSize(p) > size || size - sceGxmProgramGetSize(p) > 15) {
         GFX_LOGE("shader blob '%s' is not a valid GXP", name);
         return -1;
     }

@@ -360,7 +360,10 @@ static const char *k_gallery_labels[8] = {"UBC1 256 9MIP", "RGBA8 256", "UBC1 25
 static void scene_3d(OskFrameView *v, float t) {
     s_list.count = 0;
     world_trs(s_worlds[0], 1, 1, 1, -2048, -2048, -100);
-    add_item(A.terrain, 1000, 0);
+    for (u16 q = 0; q < 4; q++) { /* one draw per terrain quadrant */
+        add_item(A.terrain, 1000 + q, 0);
+        s_items[s_list.count - 1].submesh = q;
+    }
     int n = 1;
     for (int i = 0; i < 25; i++) {
         float x = -900 + (i % 5) * 450, y = -900 + (i / 5) * 450;
@@ -448,6 +451,33 @@ int main(void) {
         osk_gfx_end_frame();
     }
     shot("scene3d");
+
+    {
+        /* verification-only mode (Vita3K surface dumps): ux0:data/opensk/bench_gxm_quick exists */
+        SceIoStat st;
+        if (sceIoGetstat(DATA_DIR "/bench_gxm_quick", &st) >= 0) {
+            /* hold each verification scene on screen so the host can capture the emulator window */
+            for (int phase = 0; phase < 2; phase++) {
+                blog("SHOW %s\n", phase ? "scene3d" : "gallery");
+                u64 t_end = now_us() + 5000000;
+                int f = 0;
+                while (now_us() < t_end) {
+                    if (phase) scene_3d(&view, 0.6f + f * 0.002f);
+                    else scene_gallery(&view);
+                    osk_gfx_begin_frame();
+                    osk_gfx_submit(&view, &s_list);
+                    if (phase) hud("SCENE3D", "TERRAIN+CUBES+SPHERE");
+                    else
+                        for (int i = 0; i < 8; i++)
+                            osk_gfx_debug_text(30 + (i % 4) * 240, 16 + (i / 4) * 272, 0xFFFFFFFF, "%s", k_gallery_labels[i]);
+                    osk_gfx_end_frame();
+                    f++;
+                }
+            }
+            blog("quick mode: skipping benchmarks\nbench complete\n");
+            goto out_gfx;
+        }
+    }
 
     /* deferred-free check: destroy + recreate a mesh while frames are in flight */
     {
@@ -546,6 +576,7 @@ int main(void) {
     }
     shot("done");
     blog("bench complete\n");
+out_gfx:
     osk_gfx_shutdown();
 out:
     if (s_log >= 0) sceIoClose(s_log);
