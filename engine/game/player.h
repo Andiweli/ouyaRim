@@ -26,6 +26,7 @@ typedef struct OskPlayer {
     u32 pending_pressed;  /* button edges not yet consumed by a substep */
     u8 grounded, swimming, sneaking, sprinting;
     u8 jumped, landed;    /* events during the last osk_player_update */
+    u8 wedged;            /* resting between steep faces; counts as grounded */
 } OskPlayer;
 
 void osk_player_init(OskPlayer *p, const OskGameSettings *s, const f32 pos[3], f32 heading);

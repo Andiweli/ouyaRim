@@ -450,6 +450,8 @@ u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, c
             mx[a] = gm_maxf(mx[a], p[a]);
         }
     }
+    for (int a = 0; a < 3; a++) /* rejects NaN and absurd transforms from bad data */
+        if (!(mn[a] > -1e7f && mx[a] < 1e7f && mn[a] <= mx[a])) return 0;
     s32 bx0 = floor_div(mn[0], BUCKET_SIZE), by0 = floor_div(mn[1], BUCKET_SIZE);
     s32 bx1 = floor_div(mx[0], BUCKET_SIZE), by1 = floor_div(mx[1], BUCKET_SIZE);
     s64 buckets = (s64)(bx1 - bx0 + 1) * (by1 - by0 + 1);

@@ -256,6 +256,29 @@ static void test_terrain_walk_and_water(void) {
     CHECK_NEAR(q.pos[2], -s.swim_depth, 1);
 }
 
+static void test_wedge(void) {
+    /* a V of two 70 degree faces: no walkable ground, but the player must be able to jump out */
+    OskCollisionWorld *w = test_world();
+    f32 a[3] = { -500, 0, 0 }, b[3] = { 500, 0, 0 }, c[3] = { 500, 200, 549.5f }, d[3] = { -500, 200, 549.5f };
+    f32 e[3] = { 500, -200, 549.5f }, f[3] = { -500, -200, 549.5f };
+    test_quad(w, a, b, c, d, 1);
+    test_quad(w, a, b, e, f, 1);
+    const f32 start[3] = { 0, 0, 300 };
+    OskPlayer p;
+    osk_player_init(&p, &s, start, 0);
+    test_run(&p, NULL, 240, 1.0f / 60, w);
+    int grounded = 0;
+    for (int i = 0; i < 60; i++) {
+        osk_player_update(&p, NULL, 1.0f / 60, w);
+        grounded += p.grounded;
+    }
+    CHECK(grounded == 60);
+    OskInput in = test_forward(0);
+    in.pressed = 0x1000;
+    osk_player_update(&p, &in, 1.0f / 60, w);
+    CHECK(p.jumped);
+}
+
 static void test_sneak(void) {
     OskCollisionWorld *w = flat();
     test_floor(w, -200, 150, 200, 350, 100); /* low ceiling: under standing height */
@@ -328,6 +351,7 @@ int main(void) {
     test_slopes();
     test_walls_and_tunnelling();
     test_terrain_walk_and_water();
+    test_wedge();
     test_sneak();
     test_determinism();
     test_settings();

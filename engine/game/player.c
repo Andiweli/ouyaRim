@@ -21,6 +21,7 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->air_steps = p->stuck_steps = 0;
     p->grounded = 0;
     p->swimming = 0;
+    p->wedged = 0;
 }
 
 OskCapsule osk_player_capsule(const OskPlayer *p) {
@@ -107,6 +108,7 @@ static void set_grounded(OskPlayer *p) {
         p->last_fall_height = gm_maxf(0, p->fall_peak_z - p->pos[2]);
     }
     p->grounded = 1;
+    p->wedged = 0;
     p->vel[2] = 0;
     p->air_steps = p->stuck_steps = 0;
     p->fall_peak_z = p->pos[2];
@@ -149,10 +151,12 @@ static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move
 
     gm_copy(p->pos, flat);
     /* ground snapping: follow slopes and steps downwards */
-    if (osk_collision_ground_probe(w, &cap, p->pos, s->step_height, s->skin, &h) && walkable_hit(&h, walk_cos)) {
+    int hit = osk_collision_ground_probe(w, &cap, p->pos, s->step_height, s->skin, &h);
+    if (hit && walkable_hit(&h, walk_cos)) {
         p->pos[2] -= s->step_height * h.t;
         set_grounded(p);
-    } else {
+    } else if (!(p->wedged && hit && s->step_height * h.t < 1.0f && horizontal_dist2(p->pos, start) < 0.01f)) {
+        p->wedged = 0;
         p->grounded = 0;
         p->vel[2] = 0;
         p->fall_peak_z = p->pos[2];
@@ -185,7 +189,10 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
         /* sliding down a steep face keeps accelerating; the projection limits the motion.
          * wedged between steep faces: treat as standing so the player can jump out */
         if (fabsf(p->pos[2] - start_z) < 0.05f) {
-            if (++p->stuck_steps > 10) set_grounded(p);
+            if (++p->stuck_steps > 10) {
+                set_grounded(p);
+                p->wedged = 1;
+            }
         } else {
             p->stuck_steps = 0;
         }
@@ -259,6 +266,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         if (p->grounded && (pressed & s->btn_jump) && (!p->sneaking || has_headroom(p, w))) {
             p->sneaking = 0;
             p->grounded = 0;
+            p->wedged = 0;
             p->jumped = 1;
             p->vel[2] = sqrtf(2.0f * s->gravity * s->jump_height);
             p->fall_peak_z = p->pos[2];
