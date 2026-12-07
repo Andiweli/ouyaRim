@@ -16,6 +16,9 @@ struct AnimBuildOptions {
     double scale_static = 1e-4;
     bool keep_names = true;
     int error_subsamples = 4;        // error evaluation points per frame interval
+    bool adaptive_rate = true;       // try 10/15/20 Hz keys and keep the lowest rate within tolerance
+    double rate_rot_tol_deg = 0.5;   // body-bone local rotation tolerance for a reduced key rate
+    double rate_model_tol = 0.25;    // body-bone model-space position tolerance (units, 1 unit ~ 1.4 cm)
 };
 
 struct AnimStats {
@@ -30,12 +33,16 @@ struct AnimStats {
     double worst_rot_time = 0;
     double max_trans_err = 0;     // local translation (units)
     double max_model_err = 0;     // model-space bone position (units), over all bones and sample times
-    double body_rot_err_deg = 0;  // same, restricted to deforming body bones (names starting "NPC ")
+    double body_rot_err_deg = 0;  // same, restricted to body bones (anim_is_aux_bone() == false)
     double body_model_err = 0;
     double max_nonuniform_scale = 0;
     u32 sanitized_keys = 0;       // source keys with non-finite / absurd values replaced by the nearest sane key
     u32 out_bytes = 0;
 };
+
+// Weapon / anim-object / camera / x_ helper bones: they snap between frames in Skyrim clips (attachment
+// switches), so their sub-frame error is reported separately from the body.
+bool anim_is_aux_bone(const std::string &name);
 
 // Picks the main skeleton of a skeleton.hkx (largest bone count, ragdoll skeletons skipped).
 const HkxSkeleton *anim_pick_skeleton(const std::vector<HkxSkeleton> &sks);

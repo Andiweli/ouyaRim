@@ -7,6 +7,7 @@
 #include <osk/pak.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -55,6 +56,16 @@ u16 u16q(double v, double bias, double scale) {
     return (u16)std::max(0.0, std::min(65535.0, q));
 }
 }  // namespace
+
+bool anim_is_aux_bone(const std::string &name) {
+    std::string n;
+    for (char c : name) n.push_back((char)std::tolower((unsigned char)c));
+    if (n.compare(0, 2, "x_") == 0) return true;
+    for (const char *k : {"weapon", "animobject", "shield", "quiver", "camera", "magic", "bow", "arrow", "bolt",
+                          "projectile"})
+        if (n.find(k) != std::string::npos) return true;
+    return false;
+}
 
 const HkxSkeleton *anim_pick_skeleton(const std::vector<HkxSkeleton> &sks) {
     const HkxSkeleton *best = nullptr;
@@ -128,16 +139,26 @@ std::vector<u8> anim_build_osks(const HkxSkeleton &sk, const AnimBuildOptions &o
 }
 
 // ---- OSKA --------------------------------------------------------------------------------------
-std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
-                                const AnimBuildOptions &opt, AnimStats *st, std::string *err) {
+// Builds an OSKA with keys at `rate` Hz (0 = the source frame rate). The key count is chosen so the last key
+// lands exactly on `duration` (fps is adjusted slightly when duration * rate is not an integer).
+static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
+                                const AnimBuildOptions &opt, double rate, AnimStats *st, std::string *err) {
     auto fail = [&](const std::string &m) { if (err) *err = m; return std::vector<u8>(); };
     const u32 nb = (u32)sk.bones.size();
     const u32 T = a.num_tracks;
-    const u32 F = a.num_frames;
-    const double fps = 1.0 / a.frame_duration;
-    if (F == 0) return fail("no frames");
-    if (std::fabs((F - 1) / fps - a.duration) > 0.5 / fps)
+    if (a.num_frames == 0) return fail("no frames");
+    const double src_fps = 1.0 / a.frame_duration;
+    if (std::fabs((a.num_frames - 1) / src_fps - a.duration) > 0.5 / src_fps)
         return fail("duration " + std::to_string(a.duration) + " != (frames-1)/fps");
+    u32 F = a.num_frames;
+    double fps = src_fps;
+    if (rate > 0 && rate < src_fps) {
+        F = (u32)std::lround(a.duration * rate) + 1;
+        if (F < 2) F = 2;
+        fps = a.duration > 0 ? (F - 1) / (double)a.duration : rate;
+    }
+    if (T > nb) return fail("clip has " + std::to_string(T) + " tracks for a " + std::to_string(nb) +
+                            "-bone skeleton (paired two-actor clip?)");
     // Track -> bone
     std::vector<int> tb(T);
     for (u32 t = 0; t < T; t++) {
@@ -364,11 +385,13 @@ std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const H
         std::vector<double> pa, pb;
         const int sub = std::max(1, opt.error_subsamples);
         std::vector<char> body(nb);
-        for (u32 i = 0; i < nb; i++) body[i] = sk.bones[i].compare(0, 4, "NPC ") == 0;
-        for (u32 f = 0; f < F; f++)
+        for (u32 i = 0; i < nb; i++) body[i] = !anim_is_aux_bone(sk.bones[i]);
+        // Evaluate on the SOURCE frame grid (sub points per source frame) whatever the output key rate.
+        const u32 nsrc = a.num_frames;
+        for (u32 f = 0; f < nsrc; f++)
             for (int s = 0; s < sub; s++) {
-                if (f == F - 1 && s > 0) break;
-                double time = (f + (double)s / sub) / fps;
+                if (f == nsrc - 1 && s > 0) break;
+                double time = std::min((double)a.duration, (f + (double)s / sub) / src_fps);
                 if (!anim_ref_sample(B.b.data(), B.b.size(), time, ours)) return fail("self-check: payload rejected");
                 for (u32 t = 0; t < T; t++) {
                     double tt[3], q[4], sc[3];
@@ -403,6 +426,35 @@ std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const H
             }
     }
     return B.b;
+}
+
+std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
+                                const AnimBuildOptions &opt, AnimStats *st, std::string *err) {
+    AnimStats base;
+    std::vector<u8> best = build_at(sk, skeleton_key, a, bind, opt, 0, &base, err);
+    if (best.empty() || !opt.adaptive_rate) {
+        if (st) *st = base;
+        return best;
+    }
+    AnimStats best_st = base;
+    // Lowest key rate whose error stays within tolerance (or within 10% of the source-rate error when the
+    // source-rate error already exceeds the tolerance: fast clips keep full rate).
+    const double rot_tol = std::max(opt.rate_rot_tol_deg, base.body_rot_err_deg * 1.1);
+    const double pos_tol = std::max(opt.rate_model_tol, base.body_model_err * 1.1);
+    for (double r : {10.0, 15.0, 20.0}) {
+        if (r >= base.fps - 0.5) break;
+        AnimStats s2;
+        std::string e2;
+        std::vector<u8> pl = build_at(sk, skeleton_key, a, bind, opt, r, &s2, &e2);
+        if (pl.empty()) continue;
+        if (s2.body_rot_err_deg <= rot_tol && s2.body_model_err <= pos_tol) {
+            best.swap(pl);
+            best_st = s2;
+            break;
+        }
+    }
+    if (st) *st = best_st;
+    return best;
 }
 
 // ---- reference sampler ---------------------------------------------------------------------------
@@ -689,7 +741,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                   worst_model_name.c_str(), secs);
     head << buf;
     std::snprintf(buf, sizeof buf,
-                  "- body bones (\"NPC *\"): worst rotation error %.4f deg, worst model-space error %.4f units (%s)\n"
+                  "- body bones (all but weapon/anim-object/camera/x_ helpers): worst rotation error %.4f deg, worst model-space error %.4f units (%s)\n"
                   "- clips by body rotation error: <0.25 deg %u, <1 deg %u, <3 deg %u, >=3 deg %u\n"
                   "- sanitized source keys (absurd values): %llu\n",
                   body_rot, body_model, body_model_name.c_str(), body_rot_hist[0], body_rot_hist[1], body_rot_hist[2],
