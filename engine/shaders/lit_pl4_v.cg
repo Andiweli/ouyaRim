@@ -1,0 +1,3 @@
+/* lit_v + 4 frame point lights per vertex (interiors, torches). */
+#define OSK_PL4 1
+#include "inc_lit_vert.cg"

@@ -1,0 +1,119 @@
+/* inc_common.cg - shared declarations and helpers for every OpenSK-Vita program.
+ * Not a program itself (the build compiles only *_v.cg / *_f.cg). Owner: Agent E.
+ * Lighting maths mirrors Skyrim LE's BSLightingShader as disassembled from Skyrim - Shaders.bsa
+ * (see docs/visual/SKYRIM_RENDERING.md for the instruction-level evidence).
+ */
+#ifndef OSK_INC_COMMON
+#define OSK_INC_COMMON
+
+#define OSK_ABI_CG 1
+#include "shader_abi.h"
+
+uniform float4 uFrame[OSK_F_COUNT] : BUFFER[0];
+uniform float4 uMat[OSK_M_COUNT] : BUFFER[1];
+
+#ifndef OSK_GRADE
+#define OSK_GRADE 1
+#endif
+
+/* ---------------- vertex helpers ---------------- */
+
+/* Dequantise (mesh.h) and move to camera-relative world space. */
+float3 osk_world_pos(float4 aPos, float4 uModel[3])
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];   /* w = 0*0 + 1 */
+    return float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+}
+
+float3 osk_world_dir(float3 v, float4 uModel[3])
+{
+    return float3(dot(uModel[0].xyz, v), dot(uModel[1].xyz, v), dot(uModel[2].xyz, v));
+}
+
+float4 osk_clip(float3 wp)
+{
+    float4 p = float4(wp, 1.0);
+    return float4(dot(uFrame[OSK_F_VIEWPROJ + 0], p), dot(uFrame[OSK_F_VIEWPROJ + 1], p),
+                  dot(uFrame[OSK_F_VIEWPROJ + 2], p), dot(uFrame[OSK_F_VIEWPROJ + 3], p));
+}
+
+/* Skyrim fog, exactly as its vertex shaders compute it:
+ *   f = min(pow(saturate(len * FogParam.y - FogParam.x), FogParam.z), FogParam.w)
+ *   colour = lerp(FogNearColor, FogFarColor, f), factor = f
+ * Skyrim measures len on the clip-space xyz (length of WorldViewProj * p, D3D9 z in [0, w]);
+ * we do the same so WTHR/XCLL fog distances can be used unchanged (requires a D3D-style
+ * projection, z_clip in [0, w], which is also GXM's convention). */
+half4 osk_fog(float4 cpos)
+{
+    float4 fp = uFrame[OSK_F_FOG_PARAMS];
+    float f = saturate(length(cpos.xyz) * fp.y - fp.x);
+    f = min(pow(f, fp.z), fp.w);
+    half3 c = (half3)lerp(uFrame[OSK_F_FOG_NEAR].rgb, uFrame[OSK_F_FOG_FAR].rgb, f);
+    return half4(c, (half)f);
+}
+
+/* Directional ambient (Skyrim DirectionalAmbient 3x4): amb = M * float4(n, 1). */
+float3 osk_ambient(float3 n)
+{
+    float4 n1 = float4(n, 1.0);
+    return float3(dot(uFrame[OSK_F_AMBIENT + 0], n1), dot(uFrame[OSK_F_AMBIENT + 1], n1),
+                  dot(uFrame[OSK_F_AMBIENT + 2], n1));
+}
+
+/* Per-vertex diffuse light, BSLightingShader order: ambient + emit + sun * saturate(N.L). */
+float3 osk_vertex_light(float3 n)
+{
+    float ndl = saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+    return osk_ambient(n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * ndl;
+}
+
+/* Skyrim point light: atten = 1 - saturate(d / r)^2 == saturate(1 - d^2 / r^2) (no sqrt). */
+float3 osk_point_lights(float3 wp, float3 n)
+{
+    float3 sum = float3(0.0, 0.0, 0.0);
+    for (int i = 0; i < OSK_MAX_POINT_LIGHTS; i++) {
+        float4 lp = uFrame[OSK_F_POINT_LIGHT + 2 * i];
+        float3 lv = (lp.xyz - wp) * lp.w;           /* in units of the light radius */
+        float d2 = dot(lv, lv);
+        float att = saturate(1.0 - d2);
+        float ndl = saturate(dot(n, lv) * rsqrt(max(d2, 1e-6)));
+        sum += uFrame[OSK_F_POINT_LIGHT + 2 * i + 1].rgb * (att * ndl);
+    }
+    return sum;
+}
+
+/* Skyrim tree animation (TreeAnim technique vertex shader): two smoothed triangle waves at
+ * time*0.1 and time*0.25, phase = x+y+z of the object-space position, summed 1 : 0.1, scaled by
+ * the amplitude and vertex-colour alpha, displacing along the vertex normal. */
+float3 osk_tree_sway(float3 objPos, float3 objNrm, float vcAlpha)
+{
+    float t = uFrame[OSK_F_WIND].x;
+    float phase = objPos.x + objPos.y + objPos.z;
+    float2 w = frac(t * float2(0.1, 0.25) + phase + 0.5) * 2.0 - 1.0;
+    w = abs(w);
+    w = w * w * (3.0 - 2.0 * w);                    /* smoothstep of a triangle wave */
+    float s = w.x + w.y * 0.1;
+    return objPos + objNrm * (s * uMat[OSK_M_PARAMS].y * vcAlpha);
+}
+
+/* ---------------- fragment helpers ---------------- */
+
+half3 osk_apply_fog(half3 c, half4 fog)
+{
+    return lerp(c, fog.rgb, fog.a);
+}
+
+/* Skyrim imagespace "Cinematic" (saturation, tint, brightness, contrast) and IMAD fade are all
+ * affine in colour, so the CPU folds them into one 3x4 matrix per frame (docs/visual). */
+half3 osk_grade(half3 c)
+{
+#if OSK_GRADE
+    half4 c1 = half4(c, 1.0);
+    return half3(dot((half4)uFrame[OSK_F_GRADE + 0], c1), dot((half4)uFrame[OSK_F_GRADE + 1], c1),
+                 dot((half4)uFrame[OSK_F_GRADE + 2], c1));
+#else
+    return c;
+#endif
+}
+
+#endif

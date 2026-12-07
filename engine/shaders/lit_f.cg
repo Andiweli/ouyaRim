@@ -1,0 +1,2 @@
+/* Opaque per-vertex-lit fragment: 1 texture sample. */
+#include "inc_lit_frag.cg"
