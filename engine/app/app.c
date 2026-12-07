@@ -193,6 +193,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     if (spawn[2] <= -1e9f && !snap_to_ground(spawn)) spawn[2] = 0.f;
     osk_player_init(&A.player, &A.settings, spawn, cfg->spawn_heading);
     osk_camera_init(&A.camera, &A.settings, cfg->spawn_heading);
+    A.camera.depth_zero_to_one = 1; /* D3D-style clip z in [0,w]: shader fog depends on it (E), gfx viewport maps it (A) */
     if (cfg->free_camera) {
         A.camera.mode = OSK_CAMERA_FREE;
         A.camera.pos[0] = spawn[0];

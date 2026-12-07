@@ -57,3 +57,5 @@ renders frame N; no `sceGxmFinish` in the frame loop; resource frees are deferre
   uses Skyrim's own LOD meshes (.btr/.bto) and LOD textures, converted offline.
 - D-005 Every reference carries a converter-computed 3×4 world matrix; runtime never re-derives Euler order.
 - D-006 Matrices are row-major acting on column vectors; Cg uses `mul(M, v)`.
+- D-007 Clip space: D3D-style z in [0, w] (Skyrim's fog formula uses it); camera sets depth_zero_to_one, gfx viewport maps 0..1.
+- D-008 Shader uniform model (E): per-frame block (buffer 0), per-material block built at mesh creation (buffer 1), per-draw only the camera-relative 3x4 model matrix.
