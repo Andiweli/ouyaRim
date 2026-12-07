@@ -6,9 +6,15 @@
  *   osk_gfx_debug_text(8, 8, 0xffffffff, ...);  // queued; drawn on top in end_frame
  *   osk_gfx_end_frame();                        // ends the scene, queues the flip
  *
- * Clip space convention: projection matrices produce GL-style clip coordinates (NDC z in [-1, 1],
- * y up); the viewport maps z to [0, 1] and flips y. Matrices are row-major acting on column vectors
- * (see common/draw.h).
+ * Clip space convention (decision D-007): D3D-style clip coordinates, z_clip in [0, w] (NDC z in
+ * [0, 1], 0 = near), y up, x right. The app's camera must be built with depth_zero_to_one = 1. The
+ * viewport maps NDC z 1:1 to depth (scale 1, offset 0; depth cleared to 1.0, test LESS_EQUAL) and
+ * flips y for window space. Front faces are counter-clockwise in NDC (converted meshes and terrain
+ * wind CCW around outward normals); the y flip is accounted for in the cull mode (verified in
+ * Vita3K: back faces of cubes and the underside of single-sided terrain are culled). Matrices are
+ * row-major acting on column vectors (see common/draw.h). Agent E's shader programs additionally
+ * use camera-relative world space: gfx uploads view_proj * translate(cam_pos) per frame and
+ * world - cam_pos per draw, so OskFrameView.cam_pos must be the eye position used for view.
  */
 #ifndef OSK_GFX_H
 #define OSK_GFX_H
@@ -23,7 +29,9 @@ enum {
     OSK_GFX_F_GPU_SYNC_TIMING = 1u << 0, /* wait for each frame's GPU completion to measure gpu_frame_ms
                                             (serialises CPU/GPU: benchmarks/diagnostics only) */
     OSK_GFX_F_NO_CLEAR = 1u << 1,        /* skip the colour clear (sky covers the screen) */
-    OSK_GFX_F_FRONT_CW = 1u << 2         /* front faces are clockwise in NDC (default: counter-clockwise) */
+    OSK_GFX_F_FRONT_CW = 1u << 2,        /* front faces are clockwise in NDC (default: counter-clockwise) */
+    OSK_GFX_F_BRINGUP_SHADERS = 1u << 3  /* ignore Agent E's material programs; draw everything with the
+                                            bring-up shaders (debug / A-B comparisons) */
 };
 
 typedef struct OskGfxConfig {

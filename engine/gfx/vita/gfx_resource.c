@@ -38,25 +38,11 @@ static GfxMem s_terrain_ib_mem;
 static u32 s_terrain_ib_count;
 
 /* ---- material -> program mapping ------------------------------------------------------------- */
-/* Per OskShaderClass: preferred material shader names (Agent E), falling back to bring-up shaders
- * when the blob is not embedded. Names are Cg file stems. */
-typedef struct ClassShaders {
-    const char *vs, *fs, *fs_alpha_test;
-} ClassShaders;
-
-static const ClassShaders k_class[] = {
-    [OSK_SHADER_LIT] = {"lit_v", "lit_f", "lit_at_f"},
-    [OSK_SHADER_LIT_NM] = {"lit_nm_v", "lit_nm_f", "lit_nm_at_f"},
-    [OSK_SHADER_FOLIAGE] = {"foliage_v", "foliage_f", "foliage_f"},
-    [OSK_SHADER_EFFECT] = {"effect_v", "effect_f", "effect_f"},
-    [OSK_SHADER_SKIN] = {"lit_v", "lit_f", "lit_at_f"},
-    [OSK_SHADER_HAIR] = {"lit_v", "lit_f", "lit_at_f"},
-    [OSK_SHADER_WATER] = {"water_v", "water_f", "water_f"},
-    [OSK_SHADER_SKY] = {"sky_v", "sky_f", "sky_f"},
-    [OSK_SHADER_LOD] = {"lod_v", "lod_f", "lod_at_f"},
-};
-
+/* Agent E's programs (engine/shaders, ABI in shaders/shader_abi.h) are tried first; when a pairing
+ * cannot be built (blob missing, mesh layout lacks an attribute the program reads) the bring-up
+ * shaders take over so the object still renders. */
 #include "shaders/embed_shaders.h"
+#include "shaders/shader_abi.h"
 
 static int has_blob(const char *n) { return osk_shader_blob(n, NULL) != NULL; }
 
@@ -69,22 +55,79 @@ static int blend_from_ni(u8 src, u8 dst) {
     return GFX_BLEND_ALPHA;
 }
 
+/* E program pairing for a material (see the pairing table in shader_abi.h). */
+static void abi_pair(const OskMaterial *m, int layout, int blend, const char **vs, const char **fs) {
+    int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
+    int nm = layout == OSK_VF_STATIC_NM && (m->flags & OSK_MAT_NORMAL_MAP) && !at;
+    switch (m->shader_class) {
+    case OSK_SHADER_FOLIAGE: *vs = "foliage_v"; *fs = at ? "lit_at_f" : "lit_f"; return;
+    case OSK_SHADER_EFFECT:
+        *vs = "effect_v";
+        *fs = (blend == GFX_BLEND_ADD || blend == GFX_BLEND_ADD_ALPHA) ? "effect_add_f" : "effect_f";
+        return;
+    case OSK_SHADER_WATER: *vs = "water_v"; *fs = "water_f"; return;
+    case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
+    case OSK_SHADER_LOD:
+        if (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) { *vs = "lodmsn_v"; *fs = "lodmsn_f"; }
+        else { *vs = "lod_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        return;
+    default: /* LIT, LIT_NM, SKIN, HAIR */
+        if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
+        else if (nm) { *vs = "litnm_v"; *fs = "litnm_f"; }
+        else { *vs = (m->flags & OSK_MAT_TREE_ANIM) ? "foliage_v" : "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        return;
+    }
+}
+
 static int material_program(const OskMaterial *m, int layout, u16 *state) {
-    u32 cls = m->shader_class < OSK_ARRAY_COUNT(k_class) ? m->shader_class : OSK_SHADER_LIT;
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
     int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
-    const char *vs = k_class[cls].vs, *fs = at ? k_class[cls].fs_alpha_test : k_class[cls].fs;
-    if (!vs || !has_blob(vs) || !fs || !has_blob(fs)) {
-        vs = "bringup_static_v";
-        fs = at ? "bringup_alphatest_f" : "bringup_static_f";
-    }
+    if (m->shader_class == OSK_SHADER_WATER && blend == GFX_BLEND_NONE) blend = GFX_BLEND_ALPHA;
     *state = 0;
     if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
     if ((m->flags & OSK_MAT_NO_ZWRITE) || blend != GFX_BLEND_NONE) *state |= GFX_ST_NO_ZWRITE;
     if (m->flags & OSK_MAT_DECAL) *state |= GFX_ST_DECAL;
-    int p = gfx_program_get(vs, fs, layout, blend);
+    if (m->shader_class == OSK_SHADER_SKY || (m->flags & OSK_MAT_SKY)) *state |= GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
+    int p = -1;
+    if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
+        const char *vs, *fs;
+        abi_pair(m, layout, blend, &vs, &fs);
+        if (has_blob(vs) && has_blob(fs)) p = gfx_program_get(vs, fs, layout, blend);
+        if (p < 0 && (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM)) /* generic lit fallback */
+            p = gfx_program_get("lit_v", at ? "lit_at_f" : "lit_f", layout, blend);
+    }
     if (p < 0) p = gfx_program_get("bringup_static_v", at ? "bringup_alphatest_f" : "bringup_static_f", layout, blend);
     return p;
+}
+
+/* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
+static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3]) {
+    memset(b, 0, sizeof *b);
+    for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = pos_bias[i]; }
+    b->v[OSK_M_POS_BIAS][3] = 1.0f;
+    f32 emult = m->emissive[3];
+    for (int i = 0; i < 3; i++) {
+        b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
+        b->v[OSK_M_SPEC][i] = (m->flags & OSK_MAT_SPECULAR) ? m->specular[i] : 0.0f;
+    }
+    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
+    b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
+    b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
+    b->v[OSK_M_PARAMS][1] = (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) ? 1.0f : 0.0f;
+    b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
+    b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;
+    b->v[OSK_M_UV][2] = m->uv_offset[0];
+    b->v[OSK_M_UV][3] = m->uv_offset[1];
+    if (m->shader_class == OSK_SHADER_WATER) { /* defaults until WATR records reach the format (E's request 4) */
+        const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.55f};
+        const f32 refl[4] = {0.45f, 0.55f, 0.65f, 0.5f}, extra1[4] = {64.0f, 1.0f, 1.0f, 0.0f};
+        memcpy(b->v[OSK_M_EMIT], shallow, 16);
+        memcpy(b->v[OSK_M_SPEC], deep, 16);
+        memcpy(b->v[OSK_M_PARAMS], refl, 16);
+        b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f / 1024.0f;
+        b->v[OSK_M_UV][2] = b->v[OSK_M_UV][3] = 0.0f;
+        memcpy(b->v[OSK_M_EXTRA1], extra1, 16);
+    }
 }
 
 /* ---- pending allocations --------------------------------------------------------------------- */
@@ -171,6 +214,18 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     m->layout = (u8)h->vertex_format;
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
+    m->mat_mem.node = GFX_NONE;
+    OskShMaterial *blocks = NULL;
+    if (h->submesh_count) {
+        if (gfx_mem_alloc(h->submesh_count * (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &m->mat_mem) < 0) {
+            if (subs) gfx_range_free(&s_cpu_range, node);
+            gfx_handles_free(&s_mesh_h, handle);
+            memset(m, 0, sizeof *m);
+            GFX_LOGE("mesh_create: no GPU memory for material blocks");
+            return 0;
+        }
+        blocks = (OskShMaterial *)m->mat_mem.ptr;
+    }
     const u8 *base = (const u8 *)h;
     const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
@@ -185,6 +240,9 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
+        d->material = h->material_count ? sm[i].material : 0;
+        build_material_block(&blocks[i], mt, h->pos_scale, h->pos_bias);
+        d->mat_ub = &blocks[i];
         m->tri_count += sm[i].index_count / 3;
     }
     p->kind = PEND_FREE; /* memory ownership moves to the mesh */
@@ -197,8 +255,21 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) {
     GfxMeshObj *m = &s_mesh[i];
     if (m->subs_node != GFX_NONE) gfx_range_free(&s_cpu_range, m->subs_node); /* CPU-only */
     gfx_mem_free_deferred(&m->mem);
+    gfx_mem_free_deferred(&m->mat_mem);
     memset(m, 0, sizeof *m);
     gfx_handles_free(&s_mesh_h, mesh);
+}
+
+/* v2 late texture binding: later draws sample the new handles (old ones may be destroyed right after;
+ * their memory is fenced). */
+static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterialTextures *textures) {
+    int i = gfx_handles_index(&s_mesh_h, mesh);
+    if (i < 0 || !textures || s_mesh[i].is_terrain) return;
+    GfxMeshObj *m = &s_mesh[i];
+    for (u32 k = 0; k < m->sub_count; k++) {
+        m->subs[k].diffuse = textures[m->subs[k].material].diffuse;
+        m->subs[k].normal = textures[m->subs[k].material].normal;
+    }
 }
 
 GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {
@@ -349,7 +420,8 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         return 0;
     }
     for (int q = 0; q < 4; q++)
-        if ((u64)h->quad[q].vertex_offset + nverts * 16 > p->size || (h->quad[q].vertex_offset & 3)) {
+        if ((u64)h->quad[q].vertex_offset + nverts * 16 > p->size || (h->quad[q].vertex_offset & 3) ||
+            (u64)h->quad[q].weight_offset + nverts * 4 > p->size || (h->quad[q].weight_offset & 3)) {
             GFX_LOGE("terrain_create: quadrant %d out of range", q);
             return 0;
         }
@@ -374,14 +446,39 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
     m->uv_xform[1] = h->pos_scale[1] * tile;
     m->uv_xform[2] = h->pos_bias[0] * tile;
     m->uv_xform[3] = h->pos_bias[1] * tile;
-    int prog = gfx_program_get("bringup_terrain_v", "bringup_static_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    if (gfx_mem_alloc(4 * (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &m->mat_mem) < 0) {
+        gfx_range_free(&s_cpu_range, node);
+        gfx_handles_free(&s_mesh_h, handle);
+        memset(m, 0, sizeof *m);
+        return 0;
+    }
+    int prog = -1;
+    if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && has_blob("terrain_v") && has_blob("terrain_f"))
+        prog = gfx_program_get("terrain_v", "terrain_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    if (prog < 0) prog = gfx_program_get("bringup_terrain_v", "bringup_static_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    OskShMaterial *blocks = (OskShMaterial *)m->mat_mem.ptr;
     for (int q = 0; q < 4; q++) {
         GfxSubDraw *d = &subs[q];
         d->vb = (const u8 *)h + h->quad[q].vertex_offset;
+        d->vb2 = (const u8 *)h + h->quad[q].weight_offset;
         d->ib = (const u16 *)s_terrain_ib_mem.ptr;
         d->index_count = s_terrain_ib_count;
         d->program = (s16)prog;
         d->diffuse = layer_tex ? layer_tex[q][0] : 0;
+        for (int l = 0; l < 4; l++) d->layer[l] = layer_tex ? layer_tex[q][l + 1] : 0;
+        /* material block: dequantisation + layer uv rows (q.xyz,1) -> world xy / tile (tiling scale is
+         * still to be measured, docs/visual VALIDATION.md; 512 units per repeat for now) */
+        OskShMaterial *b = &blocks[q];
+        memset(b, 0, sizeof *b);
+        for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = h->pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = h->pos_bias[i]; }
+        b->v[OSK_M_POS_BIAS][3] = 1.0f;
+        b->v[OSK_M_EMIT][3] = 1.0f;
+        b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f;
+        b->v[OSK_M_EXTRA0][0] = m->uv_xform[0];
+        b->v[OSK_M_EXTRA0][3] = m->uv_xform[2];
+        b->v[OSK_M_EXTRA1][1] = m->uv_xform[1];
+        b->v[OSK_M_EXTRA1][3] = m->uv_xform[3];
+        d->mat_ub = b;
         m->tri_count += s_terrain_ib_count / 3;
     }
     p->kind = PEND_FREE;
@@ -398,6 +495,7 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
     GfxMeshObj *m = &s_mesh[gfx_handles_index(&s_mesh_h, handle)];
     memset(m, 0, sizeof *m);
     m->mem.node = GFX_NONE; /* not owned */
+    m->mat_mem.node = GFX_NONE;
     m->subs = d;
     m->subs_node = node;
     m->sub_count = 1;
@@ -416,6 +514,15 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
 
 static void api_terrain_destroy(void *user, OskGpuMesh terrain) { api_mesh_destroy(user, terrain); }
 
+static void api_terrain_set_textures(void *user, OskGpuMesh terrain, const OskGpuTexture layer_tex[4][5]) {
+    int i = gfx_handles_index(&s_mesh_h, terrain);
+    if (i < 0 || !layer_tex || !s_mesh[i].is_terrain) return;
+    for (int q = 0; q < 4; q++) {
+        s_mesh[i].subs[q].diffuse = layer_tex[q][0];
+        for (int l = 0; l < 4; l++) s_mesh[i].subs[q].layer[l] = layer_tex[q][l + 1];
+    }
+}
+
 /* ---- API table ------------------------------------------------------------------------------- */
 
 static const OskGpuApi k_api = {
@@ -432,6 +539,8 @@ static const OskGpuApi k_api = {
     .terrain_alloc_cancel = api_terrain_alloc_cancel,
     .terrain_create = api_terrain_create,
     .terrain_destroy = api_terrain_destroy,
+    .mesh_set_textures = api_mesh_set_textures,
+    .terrain_set_textures = api_terrain_set_textures,
 };
 
 const OskGpuApi *osk_gfx_gpu_api(void) { return &k_api; }

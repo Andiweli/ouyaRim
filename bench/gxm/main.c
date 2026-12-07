@@ -168,7 +168,7 @@ static OskGpuMesh load_sphere_f32(OskGpuTexture tex, u32 *tris) {
 }
 
 /* ------------------------------------------------------------------------------------------------ */
-/* math (row-major, column vectors, GL clip space)                                                   */
+/* math (row-major, column vectors, D3D clip space: z_clip in [0, w], D-007)                                                   */
 
 static void mat_mul(float *o, const float *a, const float *b) {
     float t[16];
@@ -193,7 +193,7 @@ static void make_view(OskFrameView *v, const float eye[3], const float at[3], fl
                    -f[0], -f[1], -f[2], (f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2]),
                    0, 0, 0, 1};
     float a = 960.0f / 544.0f, c = 1.0f / tanf(fovy * 0.5f);
-    float P[16] = {c / a, 0, 0, 0, 0, c, 0, 0, 0, 0, (zf + zn) / (zn - zf), 2 * zf * zn / (zn - zf), 0, 0, -1, 0};
+    float P[16] = {c / a, 0, 0, 0, 0, c, 0, 0, 0, 0, zf / (zn - zf), zf * zn / (zn - zf), 0, 0, -1, 0};
     memcpy(v->view, V, sizeof V);
     memcpy(v->proj, P, sizeof P);
     mat_mul(v->view_proj, P, V);
@@ -214,6 +214,7 @@ static void make_view(OskFrameView *v, const float eye[3], const float at[3], fl
 static void ndc_view(OskFrameView *v) {
     memset(v, 0, sizeof *v);
     for (int i = 0; i < 4; i++) v->view[i * 5] = v->proj[i * 5] = v->view_proj[i * 5] = 1.0f;
+    v->view_proj[11] = 0.5f; /* NDC-plane geometry (z = 0) lands at depth 0.5, clear of the near plane */
     v->sun_dir[2] = 1.0f;
     v->sun_color[0] = v->sun_color[1] = v->sun_color[2] = 0.8f;
     v->ambient_color[0] = v->ambient_color[1] = v->ambient_color[2] = 0.2f;

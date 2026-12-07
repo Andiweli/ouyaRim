@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "gfx_internal.h"
+#include "shaders/shader_abi.h"
 
 #define GFX_MAX_DRAWS 16384
 
@@ -23,7 +24,8 @@ static SceGxmCullMode cull_back(void) {
 void gfx_state_reset(void) {
     g_gfx.cur_program = -1;
     g_gfx.cur_state = -1;
-    for (int i = 0; i < 4; i++) g_gfx.cur_tex[i] = NULL;
+    for (int i = 0; i < 5; i++) g_gfx.cur_tex[i] = NULL;
+    g_gfx.cur_mat_ub = NULL;
     s_frag_dirty = 1;
     s_cur_alpha_ref = -1.0f;
 }
@@ -55,7 +57,7 @@ static void set_state(int st) {
 }
 
 static void set_texture(int unit, const SceGxmTexture *t) {
-    if (unit < 0 || unit > 3) return;
+    if (unit < 0 || unit > 4) return;
     if (g_gfx.cur_tex[unit] == t) return;
     sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)unit, t);
     g_gfx.cur_tex[unit] = t;
@@ -120,6 +122,45 @@ static inline void mul44_34(float *out, const float *A, const float *B) {
 
 static const float k_identity34[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 
+/* OskShFrame (shader_abi.h) from the frame view. Values the view does not carry yet use the
+ * documented defaults (E's interface requests 1-3: one fog colour, flat ambient, fixed sky). */
+static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
+    memset(f, 0, sizeof *f);
+    const float *vp = v->view_proj, *c = v->cam_pos;
+    for (int r = 0; r < 4; r++) { /* view_proj * translate(+cam_pos): camera-relative world -> clip */
+        const float *row = &vp[r * 4];
+        f->v[OSK_F_VIEWPROJ + r][0] = row[0];
+        f->v[OSK_F_VIEWPROJ + r][1] = row[1];
+        f->v[OSK_F_VIEWPROJ + r][2] = row[2];
+        f->v[OSK_F_VIEWPROJ + r][3] = row[3] + row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
+    }
+    for (int i = 0; i < 3; i++) {
+        f->v[OSK_F_SUN_DIR][i] = v->sun_dir[i];
+        f->v[OSK_F_SUN_COLOR][i] = v->sun_color[i];
+        f->v[OSK_F_AMBIENT + i][3] = v->ambient_color[i];
+        f->v[OSK_F_FOG_NEAR][i] = f->v[OSK_F_FOG_FAR][i] = v->fog_color[i];
+        f->v[OSK_F_CAM_POS][i] = c[i];
+        f->v[OSK_F_GRADE + i][i] = 1.0f;
+    }
+    float range = v->fog_far - v->fog_near;
+    if (range > 1e-3f) {
+        f->v[OSK_F_FOG_PARAMS][0] = v->fog_near / range;
+        f->v[OSK_F_FOG_PARAMS][1] = 1.0f / range;
+        f->v[OSK_F_FOG_PARAMS][3] = 1.0f;
+    }
+    f->v[OSK_F_FOG_PARAMS][2] = 1.0f;
+    f->v[OSK_F_WIND][0] = f->v[OSK_F_WIND][3] = v->time_seconds;
+    static const float sky[3][4] = {{0.30f, 0.45f, 0.70f, 0}, {0.70f, 0.75f, 0.80f, 0}, {0.45f, 0.50f, 0.55f, 0}};
+    memcpy(f->v[OSK_F_SKY_COLOR], sky, sizeof sky);
+    const float sky_params[4] = {1.0f, 0.9995f, 0.999f, 0.3f}, disc[4] = {1.0f, 0.95f, 0.85f, 8.0f};
+    memcpy(f->v[OSK_F_SKY_PARAMS], sky_params, 16);
+    memcpy(f->v[OSK_F_SUN_DISC], disc, 16);
+    f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
+    f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
+    f->v[OSK_F_SCREEN][2] = -1.0f;
+    f->v[OSK_F_SCREEN][3] = 1.0f;
+}
+
 /* ---- submit ----------------------------------------------------------------------------------- */
 
 void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
@@ -146,6 +187,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     float cam_pos[4] = {view->cam_pos[0], view->cam_pos[1], view->cam_pos[2], 1};
 
     SceGxmContext *ctx = g_gfx.ctx;
+    OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
+    if (frame_ub) build_frame_block(frame_ub, view);
+    int frame_bound = 0;
     const f32 *last_world = (const f32 *)1; /* sentinel */
     const GfxMeshObj *last_mesh = NULL;
     int last_fold = -1;
@@ -158,6 +202,43 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         const GfxSubDraw *d = &m->subs[it->submesh];
         if (d->program < 0 || !d->index_count) continue;
         GfxProgram *p = gfx_program(d->program);
+        if (p->abi) {
+            /* E ABI: frame block (buffer 0), material block (buffer 1), uModel = camera-relative world */
+            if (!frame_ub || !d->mat_ub) continue;
+            if (d->program != g_gfx.cur_program || !frame_bound) {
+                gfx_set_program(d->program);
+                sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+                sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+                g_gfx.cur_mat_ub = NULL;
+                frame_bound = 1;
+            }
+            set_state(d->state);
+            if (d->mat_ub != g_gfx.cur_mat_ub) {
+                sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
+                sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
+                g_gfx.cur_mat_ub = d->mat_ub;
+            }
+            if (p->tex_units) set_texture(0, gfx_texture_get(d->diffuse));
+            if (d->vb2) {
+                for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
+            } else if (p->sampler_normal >= 0) {
+                set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
+            }
+            const f32 *W = it->world ? it->world : k_identity34;
+            void *vb;
+            sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
+            float *u = (float *)vb + p->model.offset;
+            const float *cp = view->cam_pos;
+            u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = W[3] - cp[0];
+            u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = W[7] - cp[1];
+            u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = W[11] - cp[2];
+            sceGxmSetVertexStream(ctx, 0, d->vb);
+            if (d->vb2) sceGxmSetVertexStream(ctx, 1, d->vb2);
+            sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
+            st->draw_calls++;
+            st->triangles += d->index_count / 3;
+            continue;
+        }
         gfx_set_program(d->program);
         set_state(d->state);
         if (p->sampler_diffuse >= 0) set_texture(p->sampler_diffuse, gfx_texture_get(d->diffuse));

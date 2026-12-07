@@ -49,25 +49,49 @@ T-C2 memory probe gives real limits. `osk_gfx_stats()->gpu_mem_used_kb/total_kb`
 ## Programs and the shader ABI the renderer feeds
 Programs are created from embedded GXPs (`shaders/embed_shaders.h`, `osk_shader_blob(name)`), one
 patcher registration per blob, one program per (vertex shader, fragment shader, vertex layout, blend).
-Vertex attributes are bound by name per `OskVertexFormat`: `aPos` (S16×3, unnormalised), `aNormal`
-(S8N×3), `aUV` (F16×2), `aColor` (U8N×4), `aTangent` (S8N×4), `aWeights` (U8N×4); terrain has no `aUV`.
-Default-uniform names written per draw when present (f32 → direct store at the cached word offset;
-other precisions → `sceGxmSetUniformDataF`):
-- vertex: `uMVP` (float4x4), `uWorld` (3×4 or 4×4 rows), `uPosScale`/`uPosBias` (float3/4),
-  `uSunDirObj` (sun direction in object space), `uSunDir`, `uSunColor`, `uAmbient`, `uFogParams`
-  (fog = saturate(clip.w·x + y)), `uCamPos`, `uUVXform` (terrain), `uScreen` (overlay).
-- fragment (re-reserved only when the program or alpha ref changes): `uFogColor`, `uAlphaRef` (0..1).
-- samplers: `uDiffuse`, `uNormal`/`uNormalMap`, `uGlow`, `uFont`.
-- **Dequantisation rule:** if the vertex program has no `uPosScale` parameter, `pos_scale/pos_bias` are
-  folded into `uMVP` on the CPU (cheapest VS); if it has one, `uMVP = VP·World` and the shader dequantises.
-- Material class → shader names (Agent E's files, falling back to `bringup_*` when not embedded):
-  `lit_v/lit_f/lit_at_f`, `lit_nm_*`, `foliage_v/foliage_f`, `effect_*`, `water_*`, `sky_*`,
-  `lod_v/lod_f/lod_at_f` (see `k_class` in `vita/gfx_resource.c`).
+Vertex attributes are bound by name per `OskVertexFormat`: `aPos` (S16×3, unnormalised; w reads as 1),
+`aNormal` (S8N×3), `aUV` (F16×2), `aColor` (U8N×4), `aTangent` (S8N×4); terrain has no `aUV` and takes
+`aWeights` (U8N×4) from **vertex stream 1** (`OskTerrainQuad.weight_offset`). A pairing whose vertex
+program reads an attribute the layout lacks is rejected and the next candidate is tried.
 
-## Clip-space / winding convention
-GL-style clip space (NDC z ∈ [-1, 1], y up); viewport maps z to [0, 1] and flips y. Front faces are CCW in
-NDC (`OSK_GFX_F_FRONT_CW` flips this). Verified in Vita3K: single-sided terrain (CCW from +Z) is visible
-from above with back-face culling on.
+**Agent E's ABI (`shaders/shader_abi.h`, detected by a `uModel` vertex parameter) — the default path:**
+- uniform buffer 0 = `OskShFrame` (1 KiB): built once per `osk_gfx_submit` in the frame ring and bound
+  to vertex **and** fragment buffer 0. `viewProj = view_proj · translate(cam_pos)` (camera-relative world);
+  sun, flat ambient (rows `(0,0,0,ambient)`), fog near = far = `fog_color` with
+  `FogParams = (near/(far-near), 1/(far-near), 1, 1)`, wind = `time_seconds`, identity grade, fixed sky
+  colours, `uScreen` for 960×544, point lights zero (until `OskFrameView` grows, E's requests 1–3).
+- uniform buffer 1 = `OskShMaterial` (128 B per submesh), built **once** in `mesh_create` /
+  `terrain_create` in CDRAM next to the mesh (pos scale/bias, emissive·mult, specular, alpha ref,
+  sway amplitude, uv scale/offset; terrain: layer uv rows EXTRA0/1 = world xy / 512 until the tiling
+  scale is measured; water: fixed defaults). Rebinding is a pointer set when the submesh changes.
+- per draw: only `uModel[3]` = world 3×4 rows with `cam_pos` subtracted from the translation (48 B
+  into the vertex default buffer). ABI fragment programs have no default uniforms.
+- texture units: 0 diffuse / terrain layer 0, 1 normal map (flat-normal default when missing) /
+  terrain layer 1, 2..4 terrain layers 2..4.
+- material → program (`abi_pair` in `vita/gfx_resource.c`): LIT/LIT_NM/SKIN/HAIR → `litnm_spec`
+  (NM layout + normal map + specular), `litnm` (NM layout + normal map), else `lit_v` + `lit_f`/`lit_at_f`;
+  FOLIAGE / TREE_ANIM → `foliage_v` + `lit_at_f`/`lit_f`; LOD → `lodmsn` (model-space normals) or
+  `lod_v` + `lit_f`/`lit_at_f`; EFFECT → `effect_v` + `effect_f` / `effect_add_f` (additive blends);
+  WATER → `water` (alpha blend, no z-write); SKY → `sky` (no z-write, two-sided); terrain → `terrain`.
+  Fallback chain: `lit_v` pairing → `bringup_static_v` + `bringup_static_f`/`bringup_alphatest_f`.
+  `OSK_GFX_F_BRINGUP_SHADERS` forces the bring-up path (A/B comparisons).
+- Verified in Vita3K (EMULATOR): lit, lit_at (foliage), litnm, litnm_spec and terrain programs render
+  the test pak and the 5 converted Whiterun/farmhouse meshes correctly.
+
+**Bring-up shaders (fallback, bench microbenchmarks)** use default-uniform names written per draw when
+present (f32 → direct store at the cached word offset; other precisions → `sceGxmSetUniformDataF`):
+- vertex: `uMVP` (float4x4), `uWorld`, `uPosScale`/`uPosBias`, `uSunDirObj`, `uSunDir`, `uSunColor`,
+  `uAmbient`, `uFogParams`, `uCamPos`, `uUVXform` (terrain), `uScreen` (overlay); fragment (re-reserved only
+  when the program or alpha ref changes): `uFogColor`, `uAlphaRef`; samplers `uDiffuse`, `uNormal`, `uFont`.
+- Dequantisation rule: no `uPosScale` parameter → `pos_scale/pos_bias` folded into `uMVP` on the CPU.
+
+## Clip-space / winding convention (D-007)
+D3D-style clip space: z_clip ∈ [0, w] (NDC z ∈ [0, 1], 0 = near), y up. The viewport maps NDC z 1:1 to
+depth (scale 1, offset 0; depth cleared to 1.0, LESS_EQUAL) and flips y. The app's camera must use
+`depth_zero_to_one = 1` (E's fog formula depends on it). Front faces are CCW in NDC (converted meshes and
+terrain wind CCW around outward normals); the window-space y flip is folded into the cull mode
+(`SCE_GXM_CULL_CW` culls back faces; `OSK_GFX_F_FRONT_CW` flips this). Verified in Vita3K: cube back faces
+and the underside of single-sided terrain are culled, buildings render closed.
 
 ## GXM swizzled texture layout (verified in Vita3K, cross-checked with an open-source GXM wrapper)
 See the comment block at the top of `gfx_texlayout.h`; summary:
@@ -89,6 +113,7 @@ See the comment block at the top of `gfx_texlayout.h`; summary:
 ```c
 OskGfxConfig cfg = {0};          /* defaults: 64 MB CDRAM, 32 MB main, 256 KB ring */
 cfg.vblank_interval = 2;         /* 30 Hz lock (1 = 60 Hz) */
+/* camera: D3D depth (depth_zero_to_one = 1); view.cam_pos = eye used for view (camera-relative ABI) */
 osk_gfx_init(&cfg);
 const OskGpuApi *gpu = osk_gfx_gpu_api();   /* hand to engine/asset (osk_res_*) */
 for (;;) {
@@ -108,7 +133,10 @@ Terrain draw items: one item per quadrant (`submesh` = 0..3).
 - `gpu_frame_ms` is only measured with `OSK_GFX_F_GPU_SYNC_TIMING` (time from `sceGxmEndScene` to fragment
   completion, serialising CPU/GPU); otherwise -1.
 - No off-screen pass API yet (shadow maps, reflections): the bench uses `gfx_bench_offscreen_scenes()`.
-- Terrain renders the base layer only (splat weights not bound yet).
+- Terrain: 5-layer splat bound (weights on stream 1); per-layer normal maps dropped (E's design);
+  layer tiling = 512 units per repeat until measured.
+- `OskFrameView` lacks directional ambient, separate fog near/far colours, sky colours, point lights:
+  the frame block uses the defaults above.
 - Fragment default-uniform persistence across draws (reserve only on change) matches the open-source
   wrapper's behaviour and Vita3K; confirm on hardware.
 - Real-hardware numbers: none yet. Vita3K numbers are EMULATOR (correctness only).

@@ -26,7 +26,7 @@
 #define GFX_MAX_PROGRAMS 64
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
-#define GFX_CPU_ARENA_BYTES (2u << 20) /* cached CPU memory for per-submesh draw records */
+#define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
 
 /* Private log helpers (to be swapped for core/log.h once engine/core lands). */
 void gfx_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -100,8 +100,11 @@ typedef struct GfxProgram {
     SceGxmFragmentProgram *fp;
     GfxUniform vu[GFX_UV_COUNT];
     GfxUniform fu[GFX_UF_COUNT];
+    GfxUniform model;        /* E ABI: per-draw uModel[3] (camera-relative 3x4 world) */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     u8 has_vdefault, has_fdefault, discard;
+    u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel */
+    u8 tex_units;            /* number of fragment texture units sampled (ABI programs: 1..5) */
 } GfxProgram;
 
 /* Returns program index or -1. Shaders are looked up by blob name ("<vname>" / "<fname>"). */
@@ -132,10 +135,15 @@ typedef struct GfxSubDraw {
     OskGpuTexture diffuse;   /* 0 = renderer default (white) */
     OskGpuTexture normal;
     f32 alpha_ref;           /* 0..1 */
+    const void *vb2;         /* second vertex stream (terrain splat weights), NULL = none */
+    const void *mat_ub;      /* E ABI: OskShMaterial block in GPU memory (uniform buffer 1) */
+    OskGpuTexture layer[4];  /* terrain layers 1..4 (layer 0 = diffuse) */
+    u16 material;            /* index into the mesh's OskMaterial[] (late texture binding) */
 } GfxSubDraw;
 
 typedef struct GfxMeshObj {
     GfxMem mem;              /* payload (header + tables + vertices + indices) */
+    GfxMem mat_mem;          /* E ABI material blocks (sub_count * 128 B), node GFX_NONE when absent */
     GfxSubDraw *subs;
     u32 subs_node;           /* node in the CPU arena */
     u16 sub_count;
@@ -202,7 +210,8 @@ typedef struct GfxState {
 
     /* state cache */
     int cur_program, cur_state;
-    const SceGxmTexture *cur_tex[4];
+    const SceGxmTexture *cur_tex[5];
+    const void *cur_mat_ub;
 
     /* built-in programs */
     int prog_clear, prog_text;

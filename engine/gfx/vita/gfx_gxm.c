@@ -402,7 +402,8 @@ void osk_gfx_begin_frame(void) {
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
     g_gfx.in_scene = 1;
-    sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.5f, GFX_W * 0.5f, GFX_H * 0.5f, -GFX_H * 0.5f, 0.5f, 0.5f);
+    /* D3D-style clip z (D-007): NDC z in [0, 1] maps 1:1 to depth; y flipped for window space */
+    sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.5f, GFX_W * 0.5f, GFX_H * 0.5f, -GFX_H * 0.5f, 0.0f, 1.0f);
     gfx_state_reset();
     gfx_text_begin_frame();
     if (!(g_gfx.cfg.flags & OSK_GFX_F_NO_CLEAR)) gfx_clear_screen();
