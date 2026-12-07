@@ -65,6 +65,22 @@ std::string HkxPack::str(u32 off) const {
     return s;
 }
 
+std::vector<std::pair<u32, std::string>> HkxPack::strings_in(u32 begin, u32 end) const {
+    std::vector<std::pair<u32, std::string>> r;
+    for (auto &l : local_)
+        if (l.first >= begin && l.first < end) r.push_back({l.first, str(l.first)});
+    std::sort(r.begin(), r.end());
+    return r;
+}
+
+u32 HkxPack::object_end(u32 obj) const {
+    auto it = objects_.upper_bound(obj);
+    if (it != objects_.end()) return it->first;
+    for (auto &s : sections_)
+        if (s.tag == "__data__") return s.start + s.local;
+    return obj;
+}
+
 std::vector<u32> HkxPack::of_class(const std::string &cls) const {
     std::vector<u32> r;
     for (auto &o : objects_)

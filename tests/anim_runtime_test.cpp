@@ -287,6 +287,40 @@ void test_events_and_root_motion() {
     ANEAR(tr[0], 5.0, 0.01);
 }
 
+void test_root_keys() {
+    // behaviour root motion (OSK_ANIM_F_ROOT_MOTION): 100 units forward (+Y) and 0.5 rad yaw over 1 s
+    HkxSkeleton sk = make_chain(2);
+    HkxSplineAnim a = make_anim(2, 31, 30, [&](u32 t, u32 f, double tt[3], double q[4], double &s) {
+        tt[0] = tt[1] = 0;
+        tt[2] = t ? 10 : 0;
+        quat_axis_angle(1, 0, 0, t ? 30.0 * f / 30.0 : 0, q);
+        s = 1;
+    });
+    AnimExtras x;
+    x.root.push_back({0.0f, {0, 0, 0}, 0.0f});
+    x.root.push_back({1.0f, {0, 100, 0}, 0.5f});
+    x.events.push_back({0.5f, "HitFrame"});
+    AnimBuildOptions opt;
+    opt.adaptive_rate = false;
+    AnimStats st;
+    std::string err;
+    HkxBinding bind;
+    std::vector<u8> pl = anim_build_oska(sk, 1, a, bind, opt, &st, &err, &x);
+    std::vector<u8> sp = anim_build_osks(sk, opt);
+    OskAnimClip c;
+    OskAnimSkeleton s;
+    ACHECK(osk_anim_clip_bind(&c, pl.data(), (u32)pl.size()) == OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, sp.data(), (u32)sp.size()) == OSK_OK);
+    ACHECK((c.hdr->flags & OSK_ANIM_F_ROOT_MOTION) && c.hdr->root_key_count == 2);
+    ACHECK(c.hdr->event_count == 1 && st.behavior_events == 1);
+    float dp[3], dy;
+    osk_anim_root_motion(&c, &s, 0.25f, 0.25f, 0, dp, &dy);
+    ANEAR(dp[1], 25.0, 1e-3);
+    ANEAR(dy, 0.125, 1e-5);
+    osk_anim_root_motion(&c, &s, 0.75f, 0.5f, 1, dp, &dy);  // wraps: 25 + 25
+    ANEAR(dp[1], 50.0, 1e-3);
+}
+
 void test_bind_rejects_garbage() {
     std::vector<u8> junk(4096, 0xAB);
     OskAnimClip c;
@@ -318,6 +352,7 @@ int main() {
     test_blend();
     test_skin();
     test_events_and_root_motion();
+    test_root_keys();
     test_bind_rejects_garbage();
     if (g_anim_fail) std::fprintf(stderr, "%d failures\n", g_anim_fail);
     else std::printf("test_anim_runtime: OK\n");

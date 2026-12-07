@@ -38,6 +38,14 @@ struct AnimStats {
     double max_nonuniform_scale = 0;
     u32 sanitized_keys = 0;       // source keys with non-finite / absurd values replaced by the nearest sane key
     u32 out_bytes = 0;
+    u32 behavior_events = 0;      // events added from animationdata clip triggers
+    u32 root_keys = 0;
+};
+
+// Behaviour-side data merged into a clip (from animationdatasinglefile.txt, see anim_motion.h).
+struct AnimExtras {
+    std::vector<OskAnimRootKey> root;                 // empty = no root motion
+    std::vector<std::pair<f32, std::string>> events;  // (time, text)
 };
 
 // Weapon / anim-object / camera / x_ helper bones: they snap between frames in Skyrim clips (attachment
@@ -50,7 +58,8 @@ const HkxSkeleton *anim_pick_skeleton(const std::vector<HkxSkeleton> &sks);
 std::vector<u8> anim_build_osks(const HkxSkeleton &sk, const AnimBuildOptions &opt);
 // Returns empty and sets *err on failure.
 std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &b,
-                                const AnimBuildOptions &opt, AnimStats *st, std::string *err);
+                                const AnimBuildOptions &opt, AnimStats *st, std::string *err,
+                                const AnimExtras *extra = nullptr);
 
 // Reference sampler for an OSKA payload (desktop emulation of the runtime; double precision).
 // Writes local transforms into the pose arrays (size skeleton bone count; untouched entries unchanged).

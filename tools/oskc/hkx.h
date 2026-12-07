@@ -47,6 +47,10 @@ public:
     // hkStringPtr / char* field (local fixup) -> string ("" when null).
     std::string str(u32 off) const;
     const std::vector<u8> &data() const { return data_; }
+    // Strings referenced (local fixup -> NUL-terminated char data) by fields in [begin, end).
+    std::vector<std::pair<u32, std::string>> strings_in(u32 begin, u32 end) const;
+    // End of the object starting at `obj` (start of the next object, or the data section's fixup tables).
+    u32 object_end(u32 obj) const;
     bool in_range(u32 off, u32 n) const { return (u64)off + n <= data_.size(); }
 
     // Layout helpers (pointer-size dependent).

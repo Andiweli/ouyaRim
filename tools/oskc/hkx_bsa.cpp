@@ -18,6 +18,13 @@ std::string hkx_norm_path(const std::string &p) {
     }
     if (s.compare(0, 5, "data/") == 0) s.erase(0, 5);
     while (!s.empty() && s[0] == '/') s.erase(0, 1);
+    // collapse "dir/../" (behaviour graphs reference "..\\sharedkillmoves\\...")
+    size_t k;
+    while ((k = s.find("/../")) != std::string::npos) {
+        size_t prev = k == 0 ? std::string::npos : s.rfind('/', k - 1);
+        size_t start = prev == std::string::npos ? 0 : prev + 1;
+        s.erase(start, k + 4 - start);
+    }
     return s;
 }
 

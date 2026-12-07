@@ -5,11 +5,13 @@
 //        list.txt lines: "skeleton <path>" or "anim <skeleton path> <anim path or prefix*>"
 //        (without a list, the built-in humanoid + creature set is used).
 #include "anim_build.h"
+#include "anim_motion.h"
 #include "hkx.h"
 #include "hkx_bsa.h"
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 
 using namespace oskanim;
@@ -90,6 +92,34 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (cmd == "dump" && argc >= 4) return cmd_dump(bsa, argv[3]);
+    if (cmd == "motion" && argc >= 5) {  // osk-anim motion <bsa> <Project.txt> <project dir> [anim path]
+        const HkxBsaFile *f = bsa.find("meshes/animationdatasinglefile.txt");
+        std::vector<u8> d;
+        std::vector<AdProject> projects;
+        if (!f || !bsa.extract(*f, d, &err) || !ad_parse(std::string(d.begin(), d.end()), projects, &err)) {
+            std::fprintf(stderr, "animationdata: %s\n", err.c_str());
+            return 1;
+        }
+        std::map<std::string, AnimBehaviorData> m;
+        std::string rep;
+        if (!ad_resolve_project(bsa, projects, argv[3], argv[4], m, &rep, &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", rep.c_str());
+        for (auto &kv : m) {
+            if (argc > 5 && kv.first != hkx_norm_path(argv[5])) continue;
+            const AnimBehaviorData &b = kv.second;
+            std::printf("%s <- %s (id %d, %u generators) motion %s", kv.first.c_str(), b.clip_name.c_str(), b.clip_id,
+                        b.clip_generators, b.motion ? "yes" : "no");
+            if (b.motion) {
+                const auto &mo = *b.motion;
+                std::printf(" dur %.3f T%zu R%zu", mo.duration, mo.trans.size(), mo.rot.size());
+                if (!mo.trans.empty())
+                    std::printf(" last T(%.3f: %.2f %.2f %.2f)", mo.trans.back()[0], mo.trans.back()[1], mo.trans.back()[2], mo.trans.back()[3]);
+            }
+            for (auto &t : b.triggers) std::printf(" [%s@%.3f]", t.name.c_str(), t.time);
+            std::printf("\n");
+        }
+        return 0;
+    }
     if (cmd == "check" && argc >= 5) {  // osk-anim check <bsa> <skeleton.hkx> <anim.hkx>
         HkxPack sp, ap;
         std::vector<u8> d;

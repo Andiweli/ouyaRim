@@ -1,5 +1,6 @@
 // OSKS / OSKA builders, reference sampler, validation and the osk-anim convert driver.
 #include "anim_build.h"
+#include "anim_motion.h"
 
 #include "../common/pak_writer.h"
 
@@ -143,7 +144,8 @@ std::vector<u8> anim_build_osks(const HkxSkeleton &sk, const AnimBuildOptions &o
 // Builds an OSKA with keys at `rate` Hz (0 = the source frame rate). The key count is chosen so the last key
 // lands exactly on `duration` (fps is adjusted slightly when duration * rate is not an integer).
 static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
-                                const AnimBuildOptions &opt, double rate, AnimStats *st, std::string *err) {
+                                const AnimBuildOptions &opt, double rate, const AnimExtras *extra, AnimStats *st,
+                                std::string *err) {
     auto fail = [&](const std::string &m) { if (err) *err = m; return std::vector<u8>(); };
     const u32 nb = (u32)sk.bones.size();
     const u32 T = a.num_tracks;
@@ -347,6 +349,15 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
     std::vector<Ev> evs;
     for (auto &trk : a.annotation_tracks)
         for (auto &an : trk) evs.push_back({std::max(0.0f, std::min(an.time, a.duration)), an.text});
+    u32 extra_events = 0;
+    if (extra) {  // behaviour clip triggers (HitFrame, weaponSwing, SoundPlay.*); skip ones the .hkx already has
+        for (auto &e : extra->events) {
+            f32 t = std::max(0.0f, std::min(e.first, a.duration));
+            bool dup = false;
+            for (auto &x : evs) dup |= x.text == e.second && std::fabs(x.time - t) < 0.002f;
+            if (!dup) { evs.push_back({t, e.second}); extra_events++; }
+        }
+    }
     std::stable_sort(evs.begin(), evs.end(), [](const Ev &x, const Ev &y) { return x.time < y.time; });
     if (evs.size() > 65535) return fail("too many events");
     h.event_count = (u16)evs.size();
@@ -364,6 +375,12 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
     B.align(16);
     h.root_key_offset = 0;
     h.root_key_count = 0;
+    if (extra && !extra->root.empty()) {
+        h.flags |= OSK_ANIM_F_ROOT_MOTION;
+        h.root_key_offset = B.put_vec(extra->root);
+        h.root_key_count = (u32)extra->root.size();
+        B.align(16);
+    }
     h.total_size = B.size();
     std::memcpy(B.b.data(), &h, sizeof h);
 
@@ -376,6 +393,8 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
         st->trans_dyn = (u32)td.size(); st->trans_static = (u32)ts.size(); st->trans_bind = trans_bind;
         st->scale_dyn = (u32)sd.size(); st->scale_static = (u32)ss.size(); st->scale_bind = scale_bind;
         st->events = (u32)evs.size();
+        st->behavior_events = extra_events;
+        st->root_keys = h.root_key_count;
         st->max_nonuniform_scale = max_nonuni;
         st->sanitized_keys = sanitized;
         st->out_bytes = B.size();
@@ -430,9 +449,9 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
 }
 
 std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
-                                const AnimBuildOptions &opt, AnimStats *st, std::string *err) {
+                                const AnimBuildOptions &opt, AnimStats *st, std::string *err, const AnimExtras *extra) {
     AnimStats base;
-    std::vector<u8> best = build_at(sk, skeleton_key, a, bind, opt, 0, &base, err);
+    std::vector<u8> best = build_at(sk, skeleton_key, a, bind, opt, 0, extra, &base, err);
     if (best.empty() || !opt.adaptive_rate) {
         if (st) *st = base;
         return best;
@@ -446,7 +465,7 @@ std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const H
         if (r >= base.fps - 0.5) break;
         AnimStats s2;
         std::string e2;
-        std::vector<u8> pl = build_at(sk, skeleton_key, a, bind, opt, r, &s2, &e2);
+        std::vector<u8> pl = build_at(sk, skeleton_key, a, bind, opt, r, extra, &s2, &e2);
         if (pl.empty()) continue;
         if (s2.body_rot_err_deg <= rot_tol && s2.body_model_err <= pos_tol) {
             best.swap(pl);
@@ -579,6 +598,11 @@ static const char *kDefaultList[] = {
     "skeleton meshes/actors/canine/character assets wolf/skeleton.hkx",
     "skeleton meshes/actors/draugr/character assets/skeleton.hkx",
     "skeleton meshes/actors/dragon/character assets/skeleton.hkx",
+    "project meshes/actors/character/character assets/skeleton.hkx DefaultMale.txt meshes/actors/character",
+    "project meshes/actors/character/character assets female/skeleton_female.hkx DefaultFemale.txt meshes/actors/character",
+    "project meshes/actors/canine/character assets wolf/skeleton.hkx WolfProject.txt meshes/actors/canine",
+    "project meshes/actors/draugr/character assets/skeleton.hkx DraugrProject.txt meshes/actors/draugr",
+    "project meshes/actors/dragon/character assets/skeleton.hkx DragonProject.txt meshes/actors/dragon",
     "anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/male/*",
     "anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/*",
     "anim meshes/actors/character/character assets female/skeleton_female.hkx meshes/actors/character/animations/female/*",
@@ -594,6 +618,55 @@ struct SkelEntry {
     std::string path;
 };
 }  // namespace
+
+// Root keys from animationdata motion (implicit identity at t = 0), yaw unwrapped about +Z.
+static void make_extras(const AnimBehaviorData &bd, f32 duration, AnimExtras &x) {
+    for (auto &t : bd.triggers) x.events.push_back({t.time, t.name});
+    if (!bd.motion) return;
+    const AdMotion &m = *bd.motion;
+    std::vector<f32> times = {0.0f};
+    for (auto &k : m.trans) times.push_back(std::min(k[0], duration));
+    for (auto &k : m.rot) times.push_back(std::min(k[0], duration));
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end(), [](f32 a, f32 b) { return std::fabs(a - b) < 1e-5f; }), times.end());
+    auto interp = [](const std::vector<std::vector<f32>> &keys, f32 t, int dims, const f32 *ident, f32 *out) {
+        // keys: [time, v...]; implicit key (0, ident)
+        f32 t0 = 0, t1 = 0;
+        std::vector<f32> v0(ident, ident + dims), v1(ident, ident + dims);
+        size_t i = 0;
+        while (i < keys.size() && keys[i][0] < t) { t0 = keys[i][0]; v0.assign(keys[i].begin() + 1, keys[i].end()); i++; }
+        if (i < keys.size()) { t1 = keys[i][0]; v1.assign(keys[i].begin() + 1, keys[i].end()); }
+        else { t1 = t0; v1 = v0; }
+        f32 a = t1 > t0 ? (t - t0) / (t1 - t0) : 1.0f;
+        for (int k = 0; k < dims; k++) out[k] = v0[k] + (v1[k] - v0[k]) * a;
+    };
+    const f32 zero3[3] = {0, 0, 0}, ident_q[4] = {0, 0, 0, 1};
+    f32 prev_yaw = 0;
+    bool moving = false;
+    for (f32 t : times) {
+        OskAnimRootKey k{};
+        k.time = t;
+        interp(m.trans, t, 3, zero3, k.pos);
+        f32 q[4];
+        interp(m.rot, t, 4, ident_q, q);
+        f32 yaw = std::atan2(2.0f * (q[3] * q[2] + q[0] * q[1]), 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]));
+        while (yaw - prev_yaw > (f32)kPi) yaw -= 2.0f * (f32)kPi;
+        while (yaw - prev_yaw < -(f32)kPi) yaw += 2.0f * (f32)kPi;
+        prev_yaw = yaw;
+        k.yaw = yaw;
+        moving |= std::fabs(k.pos[0]) + std::fabs(k.pos[1]) + std::fabs(k.pos[2]) > 1e-3f || std::fabs(yaw) > 1e-4f;
+        x.root.push_back(k);
+    }
+    if (!moving) x.root.clear();
+}
+
+static std::string root_desc(const AnimExtras &x) {
+    if (x.root.empty()) return "-";
+    char b[96];
+    const OskAnimRootKey &k = x.root.back();
+    std::snprintf(b, sizeof b, "%.1f %.1f %.1f, %.1f", k.pos[0], k.pos[1], k.pos[2], k.yaw * 180.0 / kPi);
+    return b;
+}
 
 static bool load_pack(const HkxBsa &bsa, const std::string &path, HkxPack &pk, size_t *src_size, std::string *err) {
     const HkxBsaFile *f = bsa.find(path);
@@ -630,6 +703,10 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
     double total_dur = 0;
     std::map<std::string, std::vector<double>> per_set;  // set -> {clips, dur, src, out, maxrot, maxmodel, fails, maxtrans}
     std::map<std::string, std::string> rows;             // set -> markdown table rows
+    std::vector<AdProject> projects;
+    std::map<std::string, std::map<std::string, AnimBehaviorData>> behav;  // skeleton -> anim path -> data
+    std::string behav_report;
+    u32 n_root = 0, n_behav_events = 0, n_behav_clips = 0;
     rep << "# osk-anim conversion report\n\n## Skeletons\n";
     for (auto &l : lines) {
         std::istringstream ls(l);
@@ -656,6 +733,28 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                           path.c_str(), s->name.c_str(), s->bones.size(), sks.size(), pl.size());
             rep << buf;
             skels[path] = std::move(e);
+            continue;
+        }
+        if (kind == "project") {
+            size_t cut = rest.find(".hkx ");
+            if (cut == std::string::npos) continue;
+            std::string skp = hkx_norm_path(rest.substr(0, cut + 4));
+            std::istringstream ps(rest.substr(cut + 5));
+            std::string proj, dir, err;
+            ps >> proj >> dir;
+            if (projects.empty()) {
+                const HkxBsaFile *f = bsa.find("meshes/animationdatasinglefile.txt");
+                std::vector<u8> d;
+                if (!f || !bsa.extract(*f, d, &err) || !ad_parse(std::string(d.begin(), d.end()), projects, &err)) {
+                    fails << "animationdatasinglefile.txt: " << err << "\n";
+                    n_fail++;
+                    continue;
+                }
+            }
+            if (!ad_resolve_project(bsa, projects, proj, dir, behav[skp], &behav_report, &err)) {
+                fails << "project " << proj << ": " << err << "\n";
+                n_fail++;
+            }
             continue;
         }
         if (kind != "anim") continue;
@@ -694,10 +793,27 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             }
             if (!hkx_read_animation(pk, an, bd, &err)) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
             AnimStats st;
-            std::vector<u8> pl = anim_build_oska(si->second.sk, si->second.key, an, bd, opt, &st, &err);
+            AnimExtras extras;
+            const AnimBehaviorData *bdat = nullptr;
+            auto bi = behav.find(skp);
+            if (bi != behav.end()) {
+                auto ai = bi->second.find(path);
+                if (ai == bi->second.end() && path.find("/female/") != std::string::npos) {
+                    // DefaultFemale's behaviours name the male files; the engine substitutes animations/female/<same
+                    // name> when it exists, so the female clip inherits the male clip generator's data.
+                    std::string male = path;
+                    male.replace(male.find("/female/"), 8, "/male/");
+                    ai = bi->second.find(male);
+                }
+                if (ai != bi->second.end()) { bdat = &ai->second; make_extras(*bdat, an.duration, extras); }
+            }
+            std::vector<u8> pl = anim_build_oska(si->second.sk, si->second.key, an, bd, opt, &st, &err, &extras);
             if (pl.empty()) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
             pak.add(osk_path_key(path.c_str()), OSK_ASSET_ANIM, pl.data(), pl.size(), path);
             n_ok++;
+            n_root += st.root_keys ? 1 : 0;
+            n_behav_events += st.behavior_events;
+            n_behav_clips += bdat ? 1 : 0;
             src_bytes += src;
             out_bytes += pl.size();
             raw_bytes += (u64)st.tracks * st.frames * 40;  // float qs (t3 q4 s3)
@@ -715,10 +831,10 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             if (st.max_model_err > worst_model) { worst_model = st.max_model_err; worst_model_name = path; }
             char buf[1024];
             std::snprintf(buf, sizeof buf,
-                          "| %s | %u | %u | %.3f | R %u/%u/%u | T %u/%u/%u | S %u/%u/%u | %u | %zu | %u | %.4f | %.4f | %.4f | %.4f | %.4f | %u |\n",
-                          path.c_str() + path.rfind('/') + 1, st.tracks, st.frames, st.duration, st.rot_dyn, st.rot_static,
+                          "| %s | %u | %u | %.3f | %.1f | R %u/%u/%u | T %u/%u/%u | S %u/%u/%u | %u (+%u) | %s | %zu | %u | %.4f | %.4f | %.4f | %.4f | %.4f | %u |\n",
+                          path.c_str() + path.rfind('/') + 1, st.tracks, st.frames, st.duration, st.fps, st.rot_dyn, st.rot_static,
                           st.rot_bind, st.trans_dyn, st.trans_static, st.trans_bind, st.scale_dyn, st.scale_static,
-                          st.scale_bind, st.events, src, st.out_bytes, st.max_rot_err_deg, st.max_trans_err,
+                          st.scale_bind, st.events - st.behavior_events, st.behavior_events, root_desc(extras).c_str(), src, st.out_bytes, st.max_rot_err_deg, st.max_trans_err,
                           st.max_model_err, st.body_rot_err_deg, st.body_model_err, st.sanitized_keys);
             rows[pat] += buf;
         }
@@ -744,9 +860,11 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
     std::snprintf(buf, sizeof buf,
                   "- body bones (all but weapon/anim-object/camera/x_ helpers): worst rotation error %.4f deg, worst model-space error %.4f units (%s)\n"
                   "- clips by body rotation error: <0.25 deg %u, <1 deg %u, <3 deg %u, >=3 deg %u\n"
-                  "- sanitized source keys (absurd values): %llu\n",
+                  "- sanitized source keys (absurd values): %llu\n"
+                  "- behaviour data (animationdatasinglefile.txt): %u clips matched a clip generator, %u with root "
+                  "motion keys, %u trigger events added\n",
                   body_rot, body_model, body_model_name.c_str(), body_rot_hist[0], body_rot_hist[1], body_rot_hist[2],
-                  body_rot_hist[3], (unsigned long long)sanitized);
+                  body_rot_hist[3], (unsigned long long)sanitized, n_behav_clips, n_root, n_behav_events);
     head << buf << "\n## Per set\n| set | clips | seconds | HKX B | OSKA B | OSKA B/s | max rot err deg | max trans err | max model err | body rot err | body model err |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (auto &kv : per_set) {
         auto &v = kv.second;
@@ -756,12 +874,12 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
     }
     std::string fail_s = fails.str();
     std::ofstream out(report_path);
-    out << rep.str() << head.str() << "\n## Failures\n" << (fail_s.empty() ? "none\n" : fail_s);
+    out << rep.str() << "\n## Behaviour projects\n" << behav_report << head.str() << "\n## Failures\n" << (fail_s.empty() ? "none\n" : fail_s);
     out << "\n## Clips\nChannels: dynamic/static/equal-to-bind. Errors: runtime sampling (linear keys at fps, nlerp) vs "
            "Havok spline evaluation at " << opt.error_subsamples << " points per frame.\n";
     for (auto &kv : rows)
-        out << "\n### " << kv.first << "\n| clip | tracks | frames | dur s | rot | trans | scale | events | HKX B | OSKA B | "
-               "rot err deg | trans err | model err | body rot err | body model err | sanitized keys |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n" << kv.second;
+        out << "\n### " << kv.first << "\n| clip | tracks | keys | dur s | key Hz | rot | trans | scale | events (hkx + behaviour) | root motion end (x y z, yaw deg) | HKX B | OSKA B | "
+               "rot err deg | trans err | model err | body rot err | body model err | sanitized keys |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n" << kv.second;
     std::printf("%s", head.str().c_str());
     if (!fail_s.empty()) std::printf("failures:\n%s", fail_s.c_str());
     return n_ok ? 0 : 1;
