@@ -104,3 +104,8 @@ named new field/flag rather than changing existing layouts.
 - **Contracts v1.1 (2026-12-08):** OSK_MAT_MODEL_SPACE_NORMALS, OskMaterial.clamp_mode (OSK_CLAMP_S/T bits, 0 = wrap),
   OSK_SUBMESH_BILLBOARD, OSK_REFF_SPHERE_ESTIMATED, LOD kind semantics (.btr local to block SW corner, .bto world space,
   2 = .btt reserved), OskCellLight.color[3] = LIGH flags low byte. Layout sizes unchanged.
+- **Core/platform (C, merged):** jobs API is declared in core/jobs.h but implemented in platform (link osk_platform).
+  Input stick **+y = up**. `osk_frame_init` before `osk_frame_alloc`; profiler zones main-thread only, history
+  memory via `osk_prof_init(mem,size)` (~270 B/frame). OSK_VMEM_PHYCONT is uncached. newlib heap is capped by a weak
+  `_newlib_heap_size_user` = 16 MiB (override in the app if needed). Depth: osk_mat4_perspective is GL-style -w..w;
+  gfx must pick one convention (A) and the app converts.
