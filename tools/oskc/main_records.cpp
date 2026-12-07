@@ -1,0 +1,372 @@
+// osk-records: gameplay records -> records.osk, and a dump tool for it. Owner: B3.
+//
+//   osk-records --data <Skyrim/Data> [--out records.osk] [--lang English] [--plugins Skyrim.esm,Update.esm] [--no-book-text]
+//       Writes records.osk + records_report.txt (counts, unresolved references, string lookup failures) next to --out.
+//   osk-records dump [--pak records.osk] --form 0x00012EB7 | --edid IronSword | --table WEAP [--limit N] | --gmst fJumpHeightMin
+//                    | --stats
+#include "esm_reader.h"
+#include "records_convert.h"
+#include "strings_table.h"
+#include "world_bsa_list.h"
+
+#include "common/pak_writer.h"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace osk;
+
+static const char *kDefaultOut = "/Users/jwalr/OpenSK-Vita-data/records.osk";
+
+static bool write_text(const std::string &path, const std::string &s) {
+    FILE *f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fwrite(s.data(), 1, s.size(), f);
+    return std::fclose(f) == 0;
+}
+
+static u32 fourcc_of(const std::string &s) {
+    char b[4] = {' ', ' ', ' ', ' '};
+    for (size_t i = 0; i < 4 && i < s.size(); i++) b[i] = s[i];
+    if (s.size() == 3) b[3] = '_';  // "NPC" -> NPC_
+    return OSK_FOURCC(b[0], b[1], b[2], b[3]);
+}
+
+// ------------------------------------------------------------------------------------------------
+// dump
+struct Pak {
+    FILE *f = nullptr;
+    std::vector<OskPakEntry> toc;
+    std::map<u64, std::vector<u8>> cache;
+    ~Pak() { if (f) std::fclose(f); }
+    bool open(const std::string &p) {
+        f = std::fopen(p.c_str(), "rb");
+        if (!f) return false;
+        OskPakHeader h{};
+        if (std::fread(&h, sizeof h, 1, f) != 1 || h.magic != OSK_PAK_MAGIC) return false;
+        toc.resize(h.entry_count);
+        std::fseek(f, (long)h.toc_offset, SEEK_SET);
+        return std::fread(toc.data(), sizeof(OskPakEntry), toc.size(), f) == toc.size();
+    }
+    const std::vector<u8> *get(u64 key) {
+        auto it = cache.find(key);
+        if (it != cache.end()) return &it->second;
+        for (const auto &e : toc)
+            if (e.key == key) {
+                std::vector<u8> b(e.size);
+                std::fseek(f, (long)e.offset, SEEK_SET);
+                if (std::fread(b.data(), 1, b.size(), f) != b.size()) return nullptr;
+                return &(cache[key] = std::move(b));
+            }
+        return nullptr;
+    }
+    const std::vector<u8> *table(u32 fourcc) { return get(rec::table_key(fourcc)); }
+};
+
+struct Field {
+    const char *name;
+    u32 off;
+    char kind;   // x u32 form id, d s32, u u32, f f32, s STRP, L STRL, b u8, c s8, h u16, H s16, k u64, B u8[n], F f32[n], X u32[n] form ids, E list(n u32/entry)
+    u32 n;
+};
+#define FX(T, m) {#m, (u32)offsetof(T, m), 'x', 0}
+#define FD(T, m) {#m, (u32)offsetof(T, m), 'd', 0}
+#define FU(T, m) {#m, (u32)offsetof(T, m), 'u', 0}
+#define FF(T, m) {#m, (u32)offsetof(T, m), 'f', 0}
+#define FS(T, m) {#m, (u32)offsetof(T, m), 's', 0}
+#define FB(T, m) {#m, (u32)offsetof(T, m), 'b', 0}
+#define FC(T, m) {#m, (u32)offsetof(T, m), 'c', 0}
+#define FH(T, m) {#m, (u32)offsetof(T, m), 'h', 0}
+#define FSH(T, m) {#m, (u32)offsetof(T, m), 'H', 0}
+#define FK(T, m) {#m, (u32)offsetof(T, m), 'k', 0}
+#define FE(T, m, w) {#m, (u32)offsetof(T, m), 'E', w}
+#define FA(T, m, k, n) {#m, (u32)offsetof(T, m), k, n}
+#define ITEM(T)                                                                                          \
+    {"name", (u32)offsetof(T, item.name), 's', 0}, {"model", (u32)offsetof(T, item.model), 's', 0},      \
+        {"model_key", (u32)offsetof(T, item.model_key), 'k', 0}, {"value", (u32)offsetof(T, item.value), 'd', 0}, \
+        {"weight", (u32)offsetof(T, item.weight), 'f', 0}, {"keywords", (u32)offsetof(T, item.keywords), 'E', 1}
+
+struct Wrap { OskRecItem item; };
+static const std::map<u32, std::vector<Field>> &fields() {
+    static std::map<u32, std::vector<Field>> m = {
+        {fourcc_of("GMST"), {FX(OskRecGmst, form_id), FS(OskRecGmst, name), {"type", 8, 'b', 0}, {"v.f", 12, 'f', 0}, {"v.i", 12, 'd', 0}, {"v.s", 12, 's', 0}}},
+        {fourcc_of("KYWD"), {FS(OskRecKywd, edid)}},
+        {fourcc_of("MOVT"), {FS(OskRecMovt, name), FA(OskRecMovt, speed, 'F', 11), FA(OskRecMovt, anim_change, 'F', 3)}},
+        {fourcc_of("RACE"), {FS(OskRecRace, name), FA(OskRecRace, skeleton, 'S', 2), FA(OskRecRace, skeleton_key, 'K', 2),
+                             FX(OskRecRace, flags), FA(OskRecRace, height, 'F', 2), FA(OskRecRace, weight, 'F', 2),
+                             FF(OskRecRace, start_health), FF(OskRecRace, start_magicka), FF(OskRecRace, start_stamina),
+                             FF(OskRecRace, carry_weight), FF(OskRecRace, mass), FF(OskRecRace, accel), FF(OskRecRace, decel),
+                             FU(OskRecRace, size), FF(OskRecRace, regen_health), FF(OskRecRace, regen_magicka),
+                             FF(OskRecRace, regen_stamina), FF(OskRecRace, unarmed_damage), FF(OskRecRace, unarmed_reach),
+                             FA(OskRecRace, movt, 'X', 6), FX(OskRecRace, skin), FX(OskRecRace, armor_race),
+                             FA(OskRecRace, skill_boosts, 'B', 14), FE(OskRecRace, keywords, 1), FE(OskRecRace, spells, 1)}},
+        {fourcc_of("NPC_"), {FS(OskRecNpc, name), FS(OskRecNpc, short_name), FX(OskRecNpc, race), FX(OskRecNpc, klass),
+                             FX(OskRecNpc, acbs_flags), FSH(OskRecNpc, level), FH(OskRecNpc, calc_min_level), FH(OskRecNpc, calc_max_level),
+                             FH(OskRecNpc, speed_mult), FSH(OskRecNpc, magicka_offset), FSH(OskRecNpc, stamina_offset),
+                             FSH(OskRecNpc, health_offset), FH(OskRecNpc, template_flags), FSH(OskRecNpc, disposition_base),
+                             FX(OskRecNpc, template_form), FX(OskRecNpc, voice), FX(OskRecNpc, outfit), FX(OskRecNpc, sleep_outfit),
+                             FX(OskRecNpc, combat_style), FX(OskRecNpc, skin), FX(OskRecNpc, death_item), FX(OskRecNpc, crime_faction),
+                             FX(OskRecNpc, hair_color), FX(OskRecNpc, face_texture_set), FX(OskRecNpc, default_package_list),
+                             FF(OskRecNpc, height), FF(OskRecNpc, weight), FA(OskRecNpc, skill_values, 'B', 18),
+                             FA(OskRecNpc, skill_offsets, 'B', 18), FH(OskRecNpc, health), FH(OskRecNpc, magicka), FH(OskRecNpc, stamina),
+                             FA(OskRecNpc, ai, 'B', 8), FS(OskRecNpc, face_geom), FS(OskRecNpc, face_tint),
+                             FE(OskRecNpc, factions, 2), FE(OskRecNpc, packages, 1), FE(OskRecNpc, inventory, 2),
+                             FE(OskRecNpc, spells, 1), FE(OskRecNpc, keywords, 1), FE(OskRecNpc, head_parts, 1), FE(OskRecNpc, perks, 2)}},
+        {fourcc_of("WEAP"), {ITEM(OskRecWeap), FH(OskRecWeap, damage), FB(OskRecWeap, anim_type), FH(OskRecWeap, flags),
+                             FH(OskRecWeap, crit_damage), FF(OskRecWeap, speed), FF(OskRecWeap, reach), FF(OskRecWeap, range_min),
+                             FF(OskRecWeap, range_max), FF(OskRecWeap, crit_mult), FF(OskRecWeap, stagger), FD(OskRecWeap, skill),
+                             FX(OskRecWeap, enchantment), FX(OskRecWeap, template_form), FX(OskRecWeap, equip_type)}},
+        {fourcc_of("ARMO"), {ITEM(OskRecArmo), FS(OskRecArmo, female_model), FF(OskRecArmo, armor_rating), FX(OskRecArmo, biped_flags),
+                             FU(OskRecArmo, armor_type), FX(OskRecArmo, race), FX(OskRecArmo, enchantment), FX(OskRecArmo, template_form),
+                             FE(OskRecArmo, addons, 1)}},
+        {fourcc_of("AMMO"), {ITEM(OskRecAmmo), FX(OskRecAmmo, projectile), FX(OskRecAmmo, flags), FF(OskRecAmmo, damage)}},
+        {fourcc_of("MISC"), {ITEM(Wrap)}},
+        {fourcc_of("KEYM"), {ITEM(Wrap)}},
+        {fourcc_of("BOOK"), {ITEM(OskRecBook), FB(OskRecBook, flags), FB(OskRecBook, type), FX(OskRecBook, teaches), {"text", (u32)offsetof(OskRecBook, text), 'L', 0}}},
+        {fourcc_of("ALCH"), {ITEM(OskRecAlch), FX(OskRecAlch, flags), FX(OskRecAlch, addiction), FF(OskRecAlch, addiction_chance),
+                             FX(OskRecAlch, sound_consume), FE(OskRecAlch, effects, 4)}},
+        {fourcc_of("INGR"), {ITEM(OskRecIngr), FD(OskRecIngr, ingredient_value), FX(OskRecIngr, flags), FE(OskRecIngr, effects, 4)}},
+        {fourcc_of("SLGM"), {ITEM(OskRecSlgm), FB(OskRecSlgm, soul), FB(OskRecSlgm, capacity), FX(OskRecSlgm, linked_filled)}},
+        {fourcc_of("CONT"), {FS(OskRecCont, name), FS(OskRecCont, model), FX(OskRecCont, flags), FF(OskRecCont, weight), FE(OskRecCont, items, 2)}},
+        {fourcc_of("OTFT"), {FE(OskRecOtft, items, 1)}},
+        {fourcc_of("LVLI"), {FB(OskRecLvl, chance_none), FB(OskRecLvl, flags), FX(OskRecLvl, global), FE(OskRecLvl, entries, 3)}},
+        {fourcc_of("LVLN"), {FB(OskRecLvl, chance_none), FB(OskRecLvl, flags), FX(OskRecLvl, global), FE(OskRecLvl, entries, 3)}},
+        {fourcc_of("FACT"), {FS(OskRecFact, name), FX(OskRecFact, flags), FE(OskRecFact, relations, 3), FX(OskRecFact, jail_marker),
+                             FX(OskRecFact, stolen_goods), FX(OskRecFact, vendor_list), FB(OskRecFact, crime_arrest),
+                             FB(OskRecFact, crime_attack_on_sight), FH(OskRecFact, crime_murder), FH(OskRecFact, crime_assault),
+                             FH(OskRecFact, crime_trespass), FH(OskRecFact, crime_pickpocket), FH(OskRecFact, crime_escape),
+                             FH(OskRecFact, crime_werewolf), FF(OskRecFact, crime_steal_mult)}},
+        {fourcc_of("CLAS"), {FS(OskRecClas, name), FC(OskRecClas, teaches), FB(OskRecClas, max_training), FA(OskRecClas, skill_weights, 'B', 18),
+                             FB(OskRecClas, health_weight), FB(OskRecClas, magicka_weight), FB(OskRecClas, stamina_weight),
+                             FB(OskRecClas, flags), FF(OskRecClas, bleedout), FU(OskRecClas, voice_points)}},
+    };
+    return m;
+}
+
+static const char *pool_str(const std::vector<u8> *pool, u32 off) {
+    if (!pool || !off) return "";
+    const OskRecTableHeader *h = (const OskRecTableHeader *)pool->data();
+    if (off >= h->count) return "<bad string offset>";
+    return (const char *)pool->data() + h->rows_offset + off;
+}
+
+struct Dumper {
+    Pak &pak;
+    const std::vector<u8> *strp, *edst, *strl, *edid;
+    explicit Dumper(Pak &p) : pak(p) {
+        strp = pak.table(fourcc_of("STRP"));
+        edst = pak.table(fourcc_of("EDST"));
+        strl = pak.table(fourcc_of("STRL"));
+        edid = pak.table(fourcc_of("EDID"));
+    }
+    std::string edid_of(u32 fid) {
+        if (!edid) return {};
+        const u32 *o = (const u32 *)osk_rec_find(edid->data(), fid);
+        return o ? pool_str(edst, *o) : "";
+    }
+    std::string form_label(u32 fid) {
+        if (!fid) return "0";
+        char b[16];
+        std::snprintf(b, sizeof b, "0x%08X", fid);
+        std::string e = edid_of(fid);
+        return e.empty() ? b : std::string(b) + " (" + e + ")";
+    }
+    void row(u32 type, const std::vector<u8> &tab, const u8 *r, bool brief) {
+        auto it = fields().find(type);
+        if (it == fields().end()) { std::printf("  (no field table for this type)\n"); return; }
+        const u8 *lists = tab.data() + ((const OskRecTableHeader *)tab.data())->lists_offset;
+        for (const Field &f : it->second) {
+            const u8 *p = r + f.off;
+            u32 v32;
+            std::memcpy(&v32, p, 4);
+            if (brief && f.kind != 's') continue;
+            std::printf("  %-20s ", f.name);
+            switch (f.kind) {
+            case 'x': std::printf("%s", form_label(v32).c_str()); break;
+            case 'd': std::printf("%d", (s32)v32); break;
+            case 'u': std::printf("%u", v32); break;
+            case 'f': { f32 x; std::memcpy(&x, p, 4); std::printf("%g", x); break; }
+            case 's': std::printf("\"%s\"", pool_str(strp, v32)); break;
+            case 'L': { std::string t = pool_str(strl, v32); if (t.size() > 160) t = t.substr(0, 160) + "..."; std::printf("\"%s\"", t.c_str()); break; }
+            case 'b': std::printf("%u", p[0]); break;
+            case 'c': std::printf("%d", (s8)p[0]); break;
+            case 'h': { u16 x; std::memcpy(&x, p, 2); std::printf("%u", x); break; }
+            case 'H': { s16 x; std::memcpy(&x, p, 2); std::printf("%d", x); break; }
+            case 'k': { u64 x; std::memcpy(&x, p, 8); std::printf("0x%016llx", (unsigned long long)x); break; }
+            case 'K': for (u32 i = 0; i < f.n; i++) { u64 x; std::memcpy(&x, p + i * 8, 8); std::printf("0x%016llx ", (unsigned long long)x); } break;
+            case 'B': for (u32 i = 0; i < f.n; i++) std::printf("%u ", p[i]); break;
+            case 'F': for (u32 i = 0; i < f.n; i++) { f32 x; std::memcpy(&x, p + i * 4, 4); std::printf("%g ", x); } break;
+            case 'S': for (u32 i = 0; i < f.n; i++) { u32 o; std::memcpy(&o, p + i * 4, 4); std::printf("\"%s\" ", pool_str(strp, o)); } break;
+            case 'X': for (u32 i = 0; i < f.n; i++) { u32 o; std::memcpy(&o, p + i * 4, 4); std::printf("%s ", form_label(o).c_str()); } break;
+            case 'E': {
+                OskRecList l;
+                std::memcpy(&l, p, sizeof l);
+                std::printf("[%u]", l.count);
+                const u32 *e = (const u32 *)lists + (size_t)l.first * f.n;
+                for (u32 i = 0; i < l.count && i < 24; i++) {
+                    std::printf(i ? ", " : " ");
+                    for (u32 k = 0; k < f.n; k++) {
+                        u32 x = e[i * f.n + k];
+                        bool is_form = (f.n == 1) || (f.n == 2 && k == 0) || (f.n == 3 && (std::strcmp(f.name, "entries") == 0 ? k == 1 : k == 0)) ||
+                                       (f.n == 4 && k == 0);
+                        if (f.n == 4 && k == 1) { f32 fx; std::memcpy(&fx, &x, 4); std::printf(" mag %g", fx); continue; }
+                        std::printf(k ? " %s" : "%s", is_form ? form_label(x).c_str() : std::to_string((s32)x).c_str());
+                    }
+                }
+                if (l.count > 24) std::printf(", ...");
+                break;
+            }
+            }
+            std::printf("\n");
+        }
+    }
+    bool form(u32 fid) {
+        const std::vector<u8> *fd = pak.table(fourcc_of("FDIR"));
+        const u32 *t = fd ? (const u32 *)osk_rec_find(fd->data(), fid) : nullptr;
+        if (!t) { std::printf("form 0x%08X not in records.osk\n", fid); return false; }
+        const std::vector<u8> *tab = pak.table(*t);
+        if (!tab) return false;
+        std::printf("%s 0x%08X %s\n", esm::tag_str(*t).c_str(), fid, edid_of(fid).c_str());
+        if (*t == fourcc_of("GMST")) {
+            // GMST tables are keyed by name hash
+            return gmst(edid_of(fid));
+        }
+        const u8 *r = (const u8 *)osk_rec_find(tab->data(), fid);
+        if (!r) return false;
+        row(*t, *tab, r, false);
+        return true;
+    }
+    bool gmst(const std::string &name) {
+        const std::vector<u8> *tab = pak.table(fourcc_of("GMST"));
+        const OskRecGmst *g = tab ? (const OskRecGmst *)osk_rec_find(tab->data(), osk_rec_edid_hash(name.c_str())) : nullptr;
+        if (!g) { std::printf("GMST %s not found\n", name.c_str()); return false; }
+        std::printf("GMST %s (0x%08X) = ", pool_str(strp, g->name), g->form_id);
+        if (g->type == 'f') std::printf("%g\n", g->v.f);
+        else if (g->type == 's') std::printf("\"%s\"\n", pool_str(strp, g->v.s));
+        else std::printf("%d (%c)\n", g->v.i, g->type);
+        return true;
+    }
+};
+
+static int dump_main(int argc, char **argv) {
+    std::string pak_path = kDefaultOut, form, edid_name, table, gm;
+    int limit = 20;
+    bool stats = false;
+    for (int i = 2; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        if (a == "--pak") pak_path = next();
+        else if (a == "--form") form = next();
+        else if (a == "--edid") edid_name = next();
+        else if (a == "--table") table = next();
+        else if (a == "--limit") limit = std::atoi(next().c_str());
+        else if (a == "--gmst") gm = next();
+        else if (a == "--stats") stats = true;
+        else { std::fprintf(stderr, "unknown dump arg %s\n", a.c_str()); return 2; }
+    }
+    Pak pak;
+    if (!pak.open(pak_path)) { std::fprintf(stderr, "cannot open %s\n", pak_path.c_str()); return 1; }
+    Dumper d(pak);
+    if (stats) {
+        for (const auto &e : pak.toc) {
+            const std::vector<u8> *b = pak.get(e.key);
+            const OskRecTableHeader *h = (const OskRecTableHeader *)b->data();
+            std::printf("%s rows %u row_size %u lists %u bytes %u\n", esm::tag_str(h->rec_type).c_str(), h->count, h->row_size,
+                        h->lists_count, e.size);
+        }
+    }
+    if (!form.empty()) d.form((u32)std::strtoul(form.c_str(), nullptr, 16));
+    if (!edid_name.empty()) {
+        const std::vector<u8> *hx = pak.table(fourcc_of("EDHX"));
+        const u32 *fid = hx ? (const u32 *)osk_rec_find(hx->data(), osk_rec_edid_hash(edid_name.c_str())) : nullptr;
+        if (!fid) { std::printf("editor id %s not found\n", edid_name.c_str()); return 1; }
+        d.form(*fid);
+    }
+    if (!gm.empty()) d.gmst(gm);
+    if (!table.empty()) {
+        u32 t = fourcc_of(table);
+        const std::vector<u8> *tab = pak.table(t);
+        if (!tab) { std::printf("table %s not found\n", table.c_str()); return 1; }
+        const OskRecTableHeader *h = (const OskRecTableHeader *)tab->data();
+        const u32 *keys = (const u32 *)(tab->data() + h->keys_offset);
+        std::printf("%s: %u rows\n", table.c_str(), h->count);
+        for (u32 i = 0; i < h->count && (int)i < limit; i++) {
+            std::printf("0x%08X %s\n", keys[i], h->key_kind == OSK_REC_KEY_FORM_ID ? d.edid_of(keys[i]).c_str() : "");
+            d.row(t, *tab, tab->data() + h->rows_offset + (size_t)i * h->row_size, true);
+        }
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+int main(int argc, char **argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "dump") == 0) return dump_main(argc, argv);
+    std::string data_dir, out = kDefaultOut, lang = "English", plugins_arg = "Skyrim.esm,Update.esm";
+    rec::Options opt;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        if (a == "--data") data_dir = next();
+        else if (a == "--out") out = next();
+        else if (a == "--lang") lang = next();
+        else if (a == "--plugins") plugins_arg = next();
+        else if (a == "--no-book-text") opt.book_text = false;
+        else {
+            std::fprintf(stderr,
+                         "usage: osk-records --data <Skyrim Data> [--out records.osk] [--lang English] [--plugins a.esm,b.esm] [--no-book-text]\n"
+                         "       osk-records dump [--pak records.osk] --form 0x.. | --edid Name | --table WEAP [--limit N] | --gmst Name | --stats\n");
+            return 2;
+        }
+    }
+    if (data_dir.empty()) { std::fprintf(stderr, "--data required\n"); return 2; }
+    auto t0 = std::chrono::steady_clock::now();
+    auto secs = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    esm::LoadOrder lo;
+    esm::StringTables st;
+    std::string err;
+    size_t p = 0;
+    while (p <= plugins_arg.size()) {
+        size_t c = plugins_arg.find(',', p);
+        if (c == std::string::npos) c = plugins_arg.size();
+        std::string name = plugins_arg.substr(p, c - p);
+        p = c + 1;
+        if (name.empty()) continue;
+        if (!lo.add_file(data_dir + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        st.load_for_plugin(data_dir + "/Strings", name, lang);
+    }
+    lo.set_strings(&st);
+    if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    if (DIR *dir = opendir(data_dir.c_str())) {
+        while (dirent *e = readdir(dir)) {
+            std::string n = e->d_name;
+            if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".bsa") == 0) world::bsa_list_files(data_dir + "/" + n, opt.archive_files, &err);
+        }
+        closedir(dir);
+    }
+    rec::Result res;
+    if (!rec::convert_records(lo, &st, opt, res, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    PakWriter w;
+    if (!w.open(out, 0xB3000002u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
+    size_t bytes = 0;
+    for (const auto &pl : res.payloads) {
+        if (!w.add(pl.key, pl.type, pl.bytes.data(), pl.bytes.size(), pl.name)) std::fprintf(stderr, "warning: duplicate %s\n", pl.name.c_str());
+        bytes += pl.bytes.size();
+    }
+    if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
+    std::string out_dir = ".";
+    if (size_t s = out.find_last_of('/'); s != std::string::npos) out_dir = out.substr(0, s);
+    char tail[160];
+    std::snprintf(tail, sizeof tail, "\ntiming: %.2fs total; %zu payloads, %zu bytes\n", secs(), res.payloads.size(), bytes);
+    res.report += tail;
+    write_text(out_dir + "/records_report.txt", res.report);
+    std::printf("wrote %s: %zu tables, %zu bytes; unresolved refs %d, string failures %d in %.2fs (report %s/records_report.txt)\n",
+                out.c_str(), res.payloads.size(), bytes, res.unresolved_refs, res.string_failures, secs(), out_dir.c_str());
+    return 0;
+}

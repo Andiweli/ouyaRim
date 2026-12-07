@@ -20,6 +20,8 @@ public:
     // Returns the number of tables loaded.
     int load_for_plugin(const std::string &strings_dir, const std::string &plugin_name, const std::string &lang);
     std::string lookup(const std::string &plugin_name, u32 id) const;
+    // Like lookup() but distinguishes a missing id from an empty string (B3 validation).
+    bool find(const std::string &plugin_name, u32 id, std::string &out) const;
     size_t size() const;
 
 private:
