@@ -1,0 +1,896 @@
+#include "world/world.h"
+
+#include <math.h>
+#include <string.h>
+
+#include <osk/hash.h>
+#include <osk/world.h>
+
+#include "asset/asset_shim.h"
+#include "world/cull.h"
+
+#define NONE 0xFFFFFFFFu
+
+enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING };
+enum { MODE_CLOSED = 0, MODE_EXTERIOR, MODE_INTERIOR };
+
+typedef struct CellSlot {
+    u8 used;
+    u8 cstate;
+    s16 gx, gy;
+    u32 entry;             /* world cell entry, NONE for interiors */
+    u32 next_free;
+    OskStreamId stream;
+    u8 *payload;
+    u32 payload_size;
+    const OskCellRef *refs;
+    u32 nren, n4;
+    f32 *sx, *sy, *sz, *sr;
+    u16 *ref_mesh, *ref_src;
+    OskResMesh *mesh_res;
+    u32 mesh_count;
+    u8 *soa;
+    f32 bmin[3], bmax[3];
+    OskResTerrain terrain;
+    f32 tz_min, tz_max;
+} CellSlot;
+
+typedef struct LodActive {
+    u32 entry;
+    OskResMesh mesh;
+    u32 selected_frame;
+} LodActive;
+
+typedef struct WorldState {
+    int initialized;
+    OskWorldConfig cfg;
+    int mode;
+    /* index */
+    u8 *index_mem;
+    const OskWorldHeader *hdr;
+    const OskWorldCellEntry *cells_idx;
+    const OskWorldLodEntry *lods;
+    u32 world_form;
+    s32 min_x, min_y, grid_w, grid_h;
+    u32 *grid;       /* entry + 1 */
+    u16 *entry_slot; /* slot + 1 */
+    u32 *lod_sorted; /* lod entry indices sorted by lod_key */
+    u64 *lod_keys;
+    f32 *lod_z;      /* 2 per entry */
+    u32 *lod_active_idx; /* active + 1 */
+    u8 *derived_mem;
+    u32 interior_form;
+    u32 interior_slot;
+    /* cells */
+    CellSlot *cells;
+    u32 max_cells;
+    u32 free_head;
+    u32 cells_used;
+    u32 cell_inflight;
+    u8 *cell_heap_mem;
+    OskShimHeap *cell_heap;
+    u16 *scratch;
+    /* lod */
+    LodActive *lod_active;
+    u32 lod_active_count;
+    /* frame */
+    u32 frame;
+    f32 cam[3];
+    f32 proj_scale;
+    s32 cx, cy, px, py;
+    OskFrustum frustum;
+    OskWorldStats stats;
+} WorldState;
+
+static WorldState W;
+
+/* ---------------- helpers ---------------- */
+static inline s32 floor_div_cell(f32 v) { return (s32)floorf(v / OSK_CELL_SIZE); }
+static inline s32 align_down(s32 v, s32 a) { return v & ~(a - 1); }
+
+static u32 grid_entry(s32 gx, s32 gy) {
+    if (W.mode != MODE_EXTERIOR) return NONE;
+    s32 x = gx - W.min_x, y = gy - W.min_y;
+    if (x < 0 || y < 0 || x >= W.grid_w || y >= W.grid_h) return NONE;
+    u32 e = W.grid[(u32)y * (u32)W.grid_w + (u32)x];
+    return e ? e - 1 : NONE;
+}
+
+static u64 lod_key(u32 level, s32 bx, s32 by, u32 kind) {
+    return ((u64)level << 40) | ((u64)(u16)(s16)bx << 24) | ((u64)(u16)(s16)by << 8) | (u64)kind;
+}
+
+static u32 lod_find(u32 level, s32 bx, s32 by, u32 kind) {
+    u64 k = lod_key(level, bx, by, kind);
+    u32 lo = 0, hi = W.hdr ? W.hdr->lod_count : 0;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (W.lod_keys[mid] < k) lo = mid + 1;
+        else hi = mid;
+    }
+    return (W.hdr && lo < W.hdr->lod_count && W.lod_keys[lo] == k) ? W.lod_sorted[lo] : NONE;
+}
+
+static u64 make_sort_key(u32 pass, u32 shader, u32 material, f32 dist, const OskFrameView *v) {
+    f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.0f;
+    f32 t = (dist - v->z_near) / range;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    u32 d = (u32)(t * 16777215.0f);
+    if (pass == OSK_PASS_TRANSLUCENT) {
+        /* strict back-to-front: depth only */
+        d = 0xFFFFFFu - d;
+        shader = 0;
+        material = 0;
+    }
+    return ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
+           ((u64)(material & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)d;
+}
+
+/* ---------------- cell slots ---------------- */
+static u32 slot_alloc(void) {
+    if (W.free_head == NONE) return NONE;
+    u32 idx = W.free_head;
+    CellSlot *s = &W.cells[idx];
+    W.free_head = s->next_free;
+    memset(s, 0, sizeof *s);
+    s->used = 1;
+    s->entry = NONE;
+    W.cells_used++;
+    return idx;
+}
+
+static void slot_free(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    if (s->entry != NONE && W.entry_slot) W.entry_slot[s->entry] = 0;
+    memset(s, 0, sizeof *s);
+    s->next_free = W.free_head;
+    W.free_head = idx;
+    W.cells_used--;
+}
+
+static f32 cell_dist(s32 gx, s32 gy) {
+    f32 dx = ((f32)gx + 0.5f) * OSK_CELL_SIZE - W.cam[0], dy = ((f32)gy + 0.5f) * OSK_CELL_SIZE - W.cam[1];
+    return sqrtf(dx * dx + dy * dy);
+}
+
+static void free_detail_memory(CellSlot *s) {
+    if (s->mesh_res) {
+        for (u32 i = 0; i < s->mesh_count; i++)
+            if (s->mesh_res[i]) osk_res_release(s->mesh_res[i]);
+    }
+    oskshim_heap_free(W.cell_heap, s->soa);
+    oskshim_heap_free(W.cell_heap, s->payload);
+    s->soa = s->payload = NULL;
+    s->mesh_res = NULL;
+    s->refs = NULL;
+    s->nren = s->n4 = s->mesh_count = 0;
+}
+
+static int parse_cell(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    const OskCellHeader *h = (const OskCellHeader *)s->payload;
+    u32 size = s->payload_size;
+    if (size < sizeof *h || h->magic != OSK_CELL_MAGIC || h->version != OSK_WORLD_VERSION ||
+        (u64)h->ref_offset + (u64)h->ref_count * sizeof(OskCellRef) > size ||
+        (u64)h->mesh_offset + (u64)h->mesh_count * sizeof(u64) > size || (h->mesh_offset & 7u) || (h->ref_offset & 3u)) {
+        OSK_LOGE("world: bad cell payload (%d,%d)", s->gx, s->gy);
+        return 0;
+    }
+    const OskCellRef *refs = (const OskCellRef *)(s->payload + h->ref_offset);
+    const u64 *mesh_keys = (const u64 *)(s->payload + h->mesh_offset);
+    u32 nren = 0;
+    for (u32 i = 0; i < h->ref_count; i++) {
+        const OskCellRef *r = &refs[i];
+        if (r->mesh_index < h->mesh_count && !(r->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) && r->sphere[3] > 0)
+            nren++;
+    }
+    if (nren > W.cfg.max_refs_per_cell) {
+        OSK_LOGW("world: cell (%d,%d) has %u renderable refs, clamped to %u", s->gx, s->gy, nren,
+                 W.cfg.max_refs_per_cell);
+        nren = W.cfg.max_refs_per_cell;
+    }
+    u32 n4 = OSK_ALIGN_UP(nren, 4u);
+    size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 2 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh);
+    u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
+    if (!soa) {
+        W.stats.cell_heap_stalls++;
+        return -1;
+    }
+    s->soa = soa;
+    s->sx = (f32 *)soa;
+    s->sy = s->sx + n4;
+    s->sz = s->sy + n4;
+    s->sr = s->sz + n4;
+    s->ref_mesh = (u16 *)(s->sr + n4);
+    s->ref_src = s->ref_mesh + n4;
+    s->mesh_res = (OskResMesh *)OSK_ALIGN_UP((uintptr_t)(s->ref_src + n4), (uintptr_t)8);
+    s->mesh_count = h->mesh_count;
+    s->refs = refs;
+    memset(s->mesh_res, 0, h->mesh_count * sizeof(OskResMesh));
+    u32 k = 0;
+    for (u32 i = 0; i < h->ref_count && k < nren; i++) {
+        const OskCellRef *r = &refs[i];
+        if (!(r->mesh_index < h->mesh_count && !(r->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) && r->sphere[3] > 0))
+            continue;
+        s->sx[k] = r->sphere[0];
+        s->sy[k] = r->sphere[1];
+        s->sz[k] = r->sphere[2];
+        s->sr[k] = r->sphere[3];
+        s->ref_mesh[k] = r->mesh_index;
+        s->ref_src[k] = (u16)i;
+        k++;
+    }
+    for (; k < n4; k++) {
+        s->sx[k] = s->sy[k] = s->sz[k] = 0;
+        s->sr[k] = OSK_CULL_PAD_RADIUS;
+        s->ref_mesh[k] = 0;
+        s->ref_src[k] = 0;
+    }
+    s->nren = nren;
+    s->n4 = n4;
+    /* acquire each used mesh with the max projected-size priority over its refs */
+    for (u32 m = 0; m < h->mesh_count; m++) {
+        f32 best = -1;
+        for (u32 j = 0; j < nren; j++) {
+            if (s->ref_mesh[j] != m) continue;
+            f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
+            f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
+            if (p > best) best = p;
+        }
+        if (best >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best);
+    }
+    memcpy(s->bmin, h->bounds_min, sizeof s->bmin);
+    memcpy(s->bmax, h->bounds_max, sizeof s->bmax);
+    if (!(s->bmin[0] <= s->bmax[0] && s->bmin[1] <= s->bmax[1] && s->bmin[2] <= s->bmax[2])) {
+        s->bmin[0] = s->bmin[1] = s->bmin[2] = 1e30f;
+        s->bmax[0] = s->bmax[1] = s->bmax[2] = -1e30f;
+        for (u32 j = 0; j < nren; j++) {
+            f32 c[3] = {s->sx[j], s->sy[j], s->sz[j]};
+            for (int a = 0; a < 3; a++) {
+                if (c[a] - s->sr[j] < s->bmin[a]) s->bmin[a] = c[a] - s->sr[j];
+                if (c[a] + s->sr[j] > s->bmax[a]) s->bmax[a] = c[a] + s->sr[j];
+            }
+        }
+    }
+    return 1;
+}
+
+static void on_cell_read(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
+    u32 idx = (u32)(uintptr_t)user;
+    CellSlot *s = &W.cells[idx];
+    W.cell_inflight--;
+    s->stream = 0;
+    if (s->cstate == C_DYING || result != OSK_OK) {
+        oskshim_heap_free(W.cell_heap, s->payload);
+        s->payload = NULL;
+        s->cstate = (s->cstate == C_DYING || result == OSK_STREAM_CANCELLED) ? C_NONE : C_MISSING;
+        return;
+    }
+    int r = parse_cell(idx);
+    if (r == 1) {
+        s->cstate = C_READY;
+        W.stats.cell_loads++;
+    } else {
+        oskshim_heap_free(W.cell_heap, s->payload);
+        s->payload = NULL;
+        s->cstate = r < 0 ? C_NONE : C_MISSING; /* heap full: retry later */
+    }
+    (void)id;
+    (void)dst;
+    (void)size;
+}
+
+static u64 cell_key(const CellSlot *s) {
+    if (W.mode == MODE_INTERIOR) return osk_synth_key(OSK_ASSET_CELL, 0, W.interior_form, 0);
+    return osk_synth_key(OSK_ASSET_CELL, W.world_form, (u32)(s32)s->gx, (u32)(s32)s->gy);
+}
+
+static int request_detail(u32 idx, f32 prio) {
+    CellSlot *s = &W.cells[idx];
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(cell_key(s), &pak);
+    if (!e || e->type != OSK_ASSET_CELL) {
+        s->cstate = C_MISSING;
+        return 0;
+    }
+    u8 *buf = (u8 *)oskshim_heap_alloc(W.cell_heap, e->size);
+    if (!buf) {
+        W.stats.cell_heap_stalls++;
+        return 0;
+    }
+    f32 p = prio < 0 ? 0 : prio;
+    OskStreamId id = osk_stream_request_entry(pak, e, 0, buf, e->size, W.cfg.cell_stream_priority + (u32)p,
+                                              on_cell_read, (void *)(uintptr_t)idx);
+    if (!id) {
+        oskshim_heap_free(W.cell_heap, buf);
+        return 0;
+    }
+    s->payload = buf;
+    s->payload_size = e->size;
+    s->stream = id;
+    s->cstate = C_QUEUED;
+    W.cell_inflight++;
+    return 1;
+}
+
+static void unload_detail(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    switch (s->cstate) {
+    case C_QUEUED:
+        if (osk_stream_cancel(s->stream) == 1) {
+            oskshim_heap_free(W.cell_heap, s->payload);
+            s->payload = NULL;
+            s->stream = 0;
+            s->cstate = C_NONE;
+            W.cell_inflight--;
+        } else {
+            s->cstate = C_DYING;
+        }
+        break;
+    case C_READY:
+        free_detail_memory(s);
+        s->cstate = C_NONE;
+        W.stats.cell_unloads++;
+        break;
+    case C_MISSING: s->cstate = C_NONE; break;
+    default: break;
+    }
+}
+
+/* ---------------- LOD ---------------- */
+static int lod_block_covered(u32 level, s32 bx, s32 by, u32 kind) {
+    if (level > 8) return 0;
+    int any_detail = 0, all = 1;
+    for (s32 y = by; y < by + (s32)level; y++)
+        for (s32 x = bx; x < bx + (s32)level; x++) {
+            u32 e = grid_entry(x, y);
+            if (e == NONE) continue;
+            const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
+            if (kind == 0) {
+                if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
+                if (!s || !osk_res_terrain_gpu(s->terrain)) all = 0;
+            } else if (s && s->cstate == C_READY) {
+                any_detail = 1;
+            }
+        }
+    /* objects: hide the whole block as soon as any of its cells shows full-detail refs (avoids
+     * doubled geometry; small distant holes are preferred). Terrain: only when fully replaced. */
+    return kind == 0 ? all : any_detail;
+}
+
+static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
+    for (u32 kind = 0; kind < 2; kind++) {
+        u32 e = lod_find(level, bx, by, kind);
+        if (e == NONE) continue;
+        if (lod_block_covered(level, bx, by, kind)) {
+            W.stats.lod_hidden++;
+            continue;
+        }
+        W.stats.lod_selected++;
+        u32 a = W.lod_active_idx[e];
+        if (!a) {
+            if (W.lod_active_count >= W.cfg.max_lod_active) continue;
+            f32 prio = osk_res_priority(dist_cells * OSK_CELL_SIZE, (f32)level * OSK_CELL_SIZE * 0.7f, W.proj_scale, 0.5f);
+            OskResMesh m = osk_res_mesh_acquire(W.lods[e].mesh_key, prio);
+            if (!m) continue;
+            LodActive *la = &W.lod_active[W.lod_active_count++];
+            la->entry = e;
+            la->mesh = m;
+            a = W.lod_active_count;
+            W.lod_active_idx[e] = a;
+        }
+        W.lod_active[a - 1].selected_frame = W.frame;
+    }
+}
+
+static f32 block_dist_cells(s32 bx, s32 by, u32 level) {
+    f32 cx = W.cam[0] / OSK_CELL_SIZE, cy = W.cam[1] / OSK_CELL_SIZE;
+    f32 dx = cx < bx ? (f32)bx - cx : cx > bx + (f32)level ? cx - (f32)bx - (f32)level : 0;
+    f32 dy = cy < by ? (f32)by - cy : cy > by + (f32)level ? cy - (f32)by - (f32)level : 0;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+static void lod_select_block(u32 level, s32 bx, s32 by) {
+    f32 d = block_dist_cells(bx, by, level);
+    u32 si = level == 8 ? 0 : level == 16 ? 1 : 2;
+    if (level > 4 && d < W.cfg.lod_switch_cells[si]) {
+        s32 h = (s32)level / 2;
+        lod_select_block(level / 2, bx, by);
+        lod_select_block(level / 2, bx + h, by);
+        lod_select_block(level / 2, bx, by + h);
+        lod_select_block(level / 2, bx + h, by + h);
+        return;
+    }
+    lod_emit(level, bx, by, d);
+}
+
+static void lod_release(u32 i) {
+    LodActive *la = &W.lod_active[i];
+    osk_res_release(la->mesh);
+    W.lod_active_idx[la->entry] = 0;
+    W.lod_active[i] = W.lod_active[--W.lod_active_count];
+    if (i < W.lod_active_count) W.lod_active_idx[W.lod_active[i].entry] = i + 1;
+}
+
+static void lod_update(void) {
+    W.stats.lod_selected = W.stats.lod_hidden = 0;
+    if (!W.cfg.lod_enabled || W.mode != MODE_EXTERIOR || !W.hdr->lod_count) return;
+    s32 x0 = align_down(W.min_x, 32), y0 = align_down(W.min_y, 32);
+    for (s32 by = y0; by <= W.min_y + W.grid_h - 1; by += 32)
+        for (s32 bx = x0; bx <= W.min_x + W.grid_w - 1; bx += 32) lod_select_block(32, bx, by);
+    for (u32 i = 0; i < W.lod_active_count;) {
+        if (W.frame - W.lod_active[i].selected_frame > W.cfg.lod_linger_frames) lod_release(i);
+        else i++;
+    }
+}
+
+/* ---------------- update ---------------- */
+typedef struct Rect { s32 x0, y0, x1, y1; } Rect;
+static inline int in_rect(const Rect *r, s32 x, s32 y) { return x >= r->x0 && x <= r->x1 && y >= r->y0 && y <= r->y1; }
+static Rect square(s32 cx, s32 cy, s32 rad) { Rect r = {cx - rad, cy - rad, cx + rad, cy + rad}; return r; }
+static Rect terrain_rect(s32 cx, s32 cy, s32 rad) {
+    Rect r = square(cx, cy, rad);
+    if (W.cfg.lod_align_terrain) {
+        r.x0 = align_down(r.x0, 4);
+        r.y0 = align_down(r.y0, 4);
+        r.x1 = align_down(r.x1, 4) + 3;
+        r.y1 = align_down(r.y1, 4) + 3;
+    }
+    return r;
+}
+
+#define MAX_CANDIDATES 64
+
+void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
+    if (!W.initialized) return;
+    u64 t0 = oskshim_time_us();
+    W.frame++;
+    memcpy(W.cam, cam_pos, sizeof W.cam);
+    if (W.mode == MODE_INTERIOR) {
+        CellSlot *s = &W.cells[W.interior_slot];
+        if (s->used && s->cstate == C_NONE) request_detail(W.interior_slot, 1000.0f);
+    } else if (W.mode == MODE_EXTERIOR) {
+        s32 cx = floor_div_cell(cam_pos[0]), cy = floor_div_cell(cam_pos[1]);
+        f32 vx = cam_vel ? cam_vel[0] : 0, vy = cam_vel ? cam_vel[1] : 0;
+        f32 ox = vx * W.cfg.prefetch_seconds, oy = vy * W.cfg.prefetch_seconds;
+        f32 ol = sqrtf(ox * ox + oy * oy), maxl = W.cfg.prefetch_max_cells * OSK_CELL_SIZE;
+        if (ol > maxl) ox *= maxl / ol, oy *= maxl / ol;
+        s32 px = floor_div_cell(cam_pos[0] + ox), py = floor_div_cell(cam_pos[1] + oy);
+        f32 vl = sqrtf(vx * vx + vy * vy);
+        f32 dirx = vl > 1.0f ? vx / vl : 0, diry = vl > 1.0f ? vy / vl : 0;
+        W.cx = cx, W.cy = cy, W.px = px, W.py = py;
+        s32 rd = (s32)W.cfg.detail_radius, rt = (s32)W.cfg.terrain_radius, hy = (s32)W.cfg.hysteresis;
+        Rect wd_c = square(cx, cy, rd), wd_p = square(px, py, rd);
+        Rect wt_c = terrain_rect(cx, cy, rt), wt_p = terrain_rect(px, py, rt);
+        Rect kd_c = square(cx, cy, rd + hy), kt_c = terrain_rect(cx, cy, rt + hy);
+        Rect bb = wt_c;
+        if (wt_p.x0 < bb.x0) bb.x0 = wt_p.x0;
+        if (wt_p.y0 < bb.y0) bb.y0 = wt_p.y0;
+        if (wt_p.x1 > bb.x1) bb.x1 = wt_p.x1;
+        if (wt_p.y1 > bb.y1) bb.y1 = wt_p.y1;
+
+        u32 cand[MAX_CANDIDATES];
+        f32 candp[MAX_CANDIDATES];
+        u32 ncand = 0;
+        for (s32 y = bb.y0; y <= bb.y1; y++)
+            for (s32 x = bb.x0; x <= bb.x1; x++) {
+                int want_d = in_rect(&wd_c, x, y) || in_rect(&wd_p, x, y);
+                int want_t = want_d || in_rect(&wt_c, x, y) || in_rect(&wt_p, x, y);
+                if (!want_t) continue;
+                u32 e = grid_entry(x, y);
+                if (e == NONE) continue;
+                u32 idx;
+                if (W.entry_slot[e]) {
+                    idx = W.entry_slot[e] - 1u;
+                } else {
+                    idx = slot_alloc();
+                    if (idx == NONE) continue;
+                    W.cells[idx].gx = (s16)x;
+                    W.cells[idx].gy = (s16)y;
+                    W.cells[idx].entry = e;
+                    const OskWorldCellEntry *ce = &W.cells_idx[e];
+                    W.cells[idx].tz_min = ce->z_min <= ce->z_max ? ce->z_min : -20000.0f;
+                    W.cells[idx].tz_max = ce->z_min <= ce->z_max ? ce->z_max : 60000.0f;
+                    W.entry_slot[e] = (u16)(idx + 1);
+                }
+                CellSlot *s = &W.cells[idx];
+                f32 d = cell_dist(x, y);
+                f32 ccx = ((f32)x + 0.5f) * OSK_CELL_SIZE - cam_pos[0], ccy = ((f32)y + 0.5f) * OSK_CELL_SIZE - cam_pos[1];
+                f32 ahead = d > 1.0f ? (ccx * dirx + ccy * diry) / d : 0;
+                /* priority: nearer first, cells ahead of the motion boosted by up to 1.5 cells */
+                f32 prio = 100000.0f - d / OSK_CELL_SIZE * 1000.0f + ahead * 1500.0f;
+                if (W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN) {
+                    f32 rp = osk_res_priority(d, 2900.0f, W.proj_scale, 1.0f) * (1.0f + 0.5f * (ahead > 0 ? ahead : 0));
+                    if (!s->terrain)
+                        s->terrain = osk_res_terrain_acquire(
+                            osk_synth_key(OSK_ASSET_TERRAIN, W.world_form, (u32)x, (u32)y), rp);
+                    else
+                        osk_res_touch(s->terrain, rp);
+                }
+                if (want_d && s->cstate == C_NONE) {
+                    /* keep the best MAX_CANDIDATES by priority (insertion into a small sorted array) */
+                    if (ncand == MAX_CANDIDATES && prio <= candp[ncand - 1]) continue;
+                    u32 j = ncand < MAX_CANDIDATES ? ncand++ : ncand - 1;
+                    while (j > 0 && candp[j - 1] < prio) {
+                        cand[j] = cand[j - 1];
+                        candp[j] = candp[j - 1];
+                        j--;
+                    }
+                    cand[j] = idx;
+                    candp[j] = prio;
+                }
+            }
+        for (u32 i = 0; i < ncand && W.cell_inflight < W.cfg.max_cell_requests; i++) request_detail(cand[i], candp[i]);
+
+        /* unload outside the keep regions (hysteresis) unless still wanted by the prediction */
+        for (u32 i = 0; i < W.max_cells; i++) {
+            CellSlot *s = &W.cells[i];
+            if (!s->used) continue;
+            int keep_d = in_rect(&kd_c, s->gx, s->gy) || in_rect(&wd_p, s->gx, s->gy);
+            int keep_t = keep_d || in_rect(&kt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
+            if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) unload_detail(i);
+            if (!keep_t && s->terrain) {
+                osk_res_release(s->terrain);
+                s->terrain = 0;
+            }
+            if (!s->terrain && (s->cstate == C_NONE || (s->cstate == C_MISSING && !keep_d))) slot_free(i);
+        }
+        lod_update();
+    }
+    /* stats */
+    OskWorldStats *st = &W.stats;
+    st->cells_active = W.cells_used;
+    st->cells_detail_ready = st->cells_detail_queued = st->cells_terrain = st->cells_terrain_resident = 0;
+    for (u32 i = 0; i < W.max_cells; i++) {
+        const CellSlot *s = &W.cells[i];
+        if (!s->used) continue;
+        st->cells_detail_ready += s->cstate == C_READY;
+        st->cells_detail_queued += s->cstate == C_QUEUED;
+        st->cells_terrain += s->terrain != 0;
+        st->cells_terrain_resident += osk_res_terrain_gpu(s->terrain) != 0;
+    }
+    st->cell_heap_used = (u32)oskshim_heap_used(W.cell_heap);
+    st->pending_cell_requests = W.cell_inflight;
+    st->lod_active = W.lod_active_count;
+    st->update_us = (u32)(oskshim_time_us() - t0);
+}
+
+/* ---------------- draw building ---------------- */
+static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pass, const f32 *world) {
+    if (out->count >= out->capacity) {
+        W.stats.draws_overflow++;
+        return 0;
+    }
+    OskDrawItem *it = &out->items[out->count++];
+    it->sort_key = key;
+    it->mesh = mesh;
+    it->submesh = sub;
+    it->pass = pass;
+    it->lod = 0;
+    it->world = world;
+    W.stats.draws++;
+    return 1;
+}
+
+static void emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 lod) {
+    const OskResSubmeshInfo *subs;
+    u32 n;
+    OskGpuMesh g = osk_res_mesh_draw_info(m, &subs, &n, NULL);
+    if (!g) {
+        W.stats.refs_pending++;
+        return;
+    }
+    for (u32 i = 0; i < n; i++) {
+        if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
+                       subs[i].submesh, subs[i].pass, world))
+            return;
+        out->items[out->count - 1].lod = lod;
+        if (lod) W.stats.draws_lod++;
+    }
+}
+
+u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
+    if (!W.initialized || W.mode == MODE_CLOSED || !out) return 0;
+    u64 t0 = oskshim_time_us();
+    u32 start = out->count;
+    OskWorldStats *st = &W.stats;
+    st->cells_tested = st->cells_culled = st->cells_inside = 0;
+    st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
+    st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = 0;
+
+    osk_frustum_from_matrix(&W.frustum, v->view_proj);
+    f32 fov = v->fov_y > 0.01f ? v->fov_y : 1.134f;
+    W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(fov * 0.5f));
+    f32 kpx = W.cfg.min_screen_px / W.proj_scale;
+    OskCullParams cp;
+    cp.frustum = &W.frustum;
+    cp.cam[0] = v->cam_pos[0];
+    cp.cam[1] = v->cam_pos[1];
+    cp.cam[2] = v->cam_pos[2];
+    cp.size_k = kpx * kpx;
+
+    for (u32 ci = 0; ci < W.max_cells; ci++) {
+        CellSlot *s = &W.cells[ci];
+        if (!s->used) continue;
+        if (s->cstate == C_READY && s->nren) {
+            st->cells_tested++;
+            int c = osk_frustum_aabb(&W.frustum, s->bmin, s->bmax);
+            if (c == OSK_CULL_OUT) {
+                st->cells_culled++;
+            } else {
+                st->cells_inside += c == OSK_CULL_IN;
+                cp.test_planes = c == OSK_CULL_IN ? 0 : 6;
+                u32 sc = 0;
+                u32 nv = osk_cull_spheres(s->sx, s->sy, s->sz, s->sr, s->n4, &cp, W.scratch, &sc);
+                st->refs_tested += s->nren;
+                st->refs_visible += nv;
+                st->refs_culled_size += sc;
+                st->refs_culled_frustum += s->nren - nv - sc;
+                for (u32 k = 0; k < nv; k++) {
+                    u32 i = W.scratch[k];
+                    OskResMesh m = s->mesh_res[s->ref_mesh[i]];
+                    f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
+                    f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                    osk_res_touch(m, osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f));
+                    emit_mesh(out, m, s->refs[s->ref_src[i]].world, dist, v, 0);
+                }
+            }
+        }
+        if (s->terrain) {
+            OskGpuMesh tg = osk_res_terrain_gpu(s->terrain);
+            if (!tg) continue;
+            f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE, hs = OSK_CELL_SIZE * 0.5f;
+            for (u32 q = 0; q < 4; q++) {
+                f32 mn[3] = {x0 + (q & 1) * hs, y0 + (q >> 1) * hs, s->tz_min};
+                f32 mx[3] = {mn[0] + hs, mn[1] + hs, s->tz_max};
+                if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
+                f32 dx = mn[0] + hs * 0.5f - cp.cam[0], dy = mn[1] + hs * 0.5f - cp.cam[1];
+                f32 dist = sqrtf(dx * dx + dy * dy);
+                if (push_item(out, make_sort_key(OSK_PASS_TERRAIN, 0, 0, dist, v), tg, (u16)q, OSK_PASS_TERRAIN, NULL))
+                    st->draws_terrain++;
+            }
+        }
+    }
+    /* distant LOD */
+    for (u32 i = 0; i < W.lod_active_count; i++) {
+        LodActive *la = &W.lod_active[i];
+        if (la->selected_frame != W.frame) continue;
+        const OskWorldLodEntry *le = &W.lods[la->entry];
+        f32 mn[3] = {(f32)le->grid_x * OSK_CELL_SIZE, (f32)le->grid_y * OSK_CELL_SIZE, W.lod_z[la->entry * 2]};
+        f32 mx[3] = {mn[0] + le->level * OSK_CELL_SIZE, mn[1] + le->level * OSK_CELL_SIZE, W.lod_z[la->entry * 2 + 1]};
+        if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) {
+            st->lod_culled++;
+            continue;
+        }
+        f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
+        emit_mesh(out, la->mesh, NULL, sqrtf(dx * dx + dy * dy), v, (u8)le->level);
+    }
+    st->build_us = (u32)(oskshim_time_us() - t0);
+    return out->count - start;
+}
+
+const OskWorldStats *osk_world_stats(void) {
+    W.stats.res = osk_res_stats();
+    W.stats.stream = osk_stream_stats();
+    return &W.stats;
+}
+
+u32 osk_world_cell_state(s32 gx, s32 gy) {
+    if (!W.initialized) return 0;
+    for (u32 i = 0; i < W.max_cells; i++) {
+        const CellSlot *s = &W.cells[i];
+        if (!s->used || s->gx != gx || s->gy != gy) continue;
+        if (W.mode == MODE_INTERIOR) return s->cstate == C_READY ? 2u : 0u;
+        return (s->terrain ? 1u : 0u) | (s->cstate == C_READY ? 2u : 0u);
+    }
+    return 0;
+}
+
+/* ---------------- open / close ---------------- */
+void osk_world_close(void) {
+    if (!W.initialized) return;
+    while (W.lod_active_count) lod_release(W.lod_active_count - 1);
+    for (u32 i = 0; i < W.max_cells; i++) {
+        CellSlot *s = &W.cells[i];
+        if (!s->used) continue;
+        unload_detail(i);
+        if (s->terrain) osk_res_release(s->terrain);
+        s->terrain = 0;
+    }
+    for (int spin = 0; W.cell_inflight && spin < 100000; spin++) {
+        osk_stream_pump(1000);
+        if (W.cell_inflight) oskshim_sleep_us(100);
+    }
+    for (u32 i = 0; i < W.max_cells; i++)
+        if (W.cells[i].used) slot_free(i);
+    oskshim_free(W.index_mem);
+    oskshim_free(W.derived_mem);
+    W.index_mem = W.derived_mem = NULL;
+    W.hdr = NULL;
+    W.cells_idx = NULL;
+    W.lods = NULL;
+    W.grid = NULL;
+    W.entry_slot = NULL;
+    W.mode = MODE_CLOSED;
+}
+
+static int cmp_u64(u64 a, u64 b) { return a < b ? -1 : a > b; }
+
+OskResult osk_world_open(u64 world_key) {
+    if (!W.initialized) return OSK_ERR_GENERIC;
+    osk_world_close();
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(world_key, &pak);
+    if (!e || e->type != OSK_ASSET_WORLD) {
+        OSK_LOGE("world: index %016llx not found", (unsigned long long)world_key);
+        return OSK_ERR_NOT_FOUND;
+    }
+    u8 *mem = (u8 *)oskshim_alloc(e->size);
+    if (!mem) return OSK_ERR_NOMEM;
+    const OskWorldHeader *h = (const OskWorldHeader *)mem;
+    if (osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size || e->size < sizeof *h ||
+        h->magic != OSK_WORLD_MAGIC || h->version != OSK_WORLD_VERSION ||
+        (u64)h->cell_offset + (u64)h->cell_count * sizeof(OskWorldCellEntry) > e->size ||
+        (u64)h->lod_offset + (u64)h->lod_count * sizeof(OskWorldLodEntry) > e->size || (h->lod_offset & 7u) ||
+        (h->cell_offset & 3u) || h->max_x < h->min_x || h->max_y < h->min_y) {
+        OSK_LOGE("world: bad index payload");
+        oskshim_free(mem);
+        return OSK_ERR_FORMAT;
+    }
+    W.index_mem = mem;
+    W.hdr = h;
+    W.cells_idx = (const OskWorldCellEntry *)(mem + h->cell_offset);
+    W.lods = (const OskWorldLodEntry *)(mem + h->lod_offset);
+    W.world_form = h->world_form_id;
+    W.min_x = h->min_x;
+    W.min_y = h->min_y;
+    W.grid_w = h->max_x - h->min_x + 1;
+    W.grid_h = h->max_y - h->min_y + 1;
+    u32 ncell = h->cell_count, nlod = h->lod_count;
+    size_t gbytes = (size_t)W.grid_w * (size_t)W.grid_h * sizeof(u32);
+    size_t bytes = gbytes + ncell * sizeof(u16) + 8 + nlod * (sizeof(u32) * 2 + sizeof(u64) + 2 * sizeof(f32)) + 64;
+    W.derived_mem = (u8 *)oskshim_alloc(bytes);
+    if (!W.derived_mem) {
+        oskshim_free(mem);
+        W.index_mem = NULL;
+        return OSK_ERR_NOMEM;
+    }
+    u8 *p = W.derived_mem;
+    W.lod_keys = (u64 *)p;
+    p += nlod * sizeof(u64);
+    W.lod_z = (f32 *)p;
+    p += nlod * 2 * sizeof(f32);
+    W.grid = (u32 *)p;
+    p += gbytes;
+    W.lod_sorted = (u32 *)p;
+    p += nlod * sizeof(u32);
+    W.lod_active_idx = (u32 *)p;
+    p += nlod * sizeof(u32);
+    W.entry_slot = (u16 *)p;
+    W.mode = MODE_EXTERIOR;
+    for (u32 i = 0; i < ncell; i++) {
+        const OskWorldCellEntry *c = &W.cells_idx[i];
+        s32 x = c->grid_x - W.min_x, y = c->grid_y - W.min_y;
+        if (x < 0 || y < 0 || x >= W.grid_w || y >= W.grid_h) continue;
+        W.grid[(u32)y * (u32)W.grid_w + (u32)x] = i + 1;
+    }
+    /* LOD lookup: insertion sort of (key, index) - load time only, counts are small (thousands) */
+    for (u32 i = 0; i < nlod; i++) {
+        const OskWorldLodEntry *l = &W.lods[i];
+        u64 k = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
+        u32 j = i;
+        while (j > 0 && cmp_u64(W.lod_keys[j - 1], k) > 0) {
+            W.lod_keys[j] = W.lod_keys[j - 1];
+            W.lod_sorted[j] = W.lod_sorted[j - 1];
+            j--;
+        }
+        W.lod_keys[j] = k;
+        W.lod_sorted[j] = i;
+        /* vertical bounds from the cells the block covers */
+        f32 zmn = 1e30f, zmx = -1e30f;
+        for (s32 y = l->grid_y; y < l->grid_y + l->level; y++)
+            for (s32 x = l->grid_x; x < l->grid_x + l->level; x++) {
+                u32 ce = grid_entry(x, y);
+                if (ce == NONE || W.cells_idx[ce].z_min > W.cells_idx[ce].z_max) continue;
+                if (W.cells_idx[ce].z_min < zmn) zmn = W.cells_idx[ce].z_min;
+                if (W.cells_idx[ce].z_max > zmx) zmx = W.cells_idx[ce].z_max;
+            }
+        if (zmn > zmx) {
+            zmn = h->default_land_height - OSK_CELL_SIZE;
+            zmx = h->default_land_height + OSK_CELL_SIZE;
+        }
+        W.lod_z[i * 2] = zmn;
+        W.lod_z[i * 2 + 1] = zmx;
+    }
+    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d)", h->editor_id, ncell, nlod, W.grid_w,
+             W.grid_h);
+    return OSK_OK;
+}
+
+OskResult osk_world_open_interior(u32 cell_form_id) {
+    if (!W.initialized) return OSK_ERR_GENERIC;
+    osk_world_close();
+    W.mode = MODE_INTERIOR;
+    W.interior_form = cell_form_id;
+    u32 idx = slot_alloc();
+    if (idx == NONE) return OSK_ERR_GENERIC;
+    W.interior_slot = idx;
+    if (!osk_assets_find(osk_synth_key(OSK_ASSET_CELL, 0, cell_form_id, 0), NULL)) {
+        OSK_LOGE("world: interior cell %08x not found", cell_form_id);
+        slot_free(idx);
+        W.mode = MODE_CLOSED;
+        return OSK_ERR_NOT_FOUND;
+    }
+    return OSK_OK;
+}
+
+/* ---------------- init ---------------- */
+void osk_world_default_config(OskWorldConfig *c) {
+    memset(c, 0, sizeof *c);
+    c->detail_radius = 2;
+    c->terrain_radius = 4;
+    c->hysteresis = 1;
+    c->prefetch_seconds = 1.5f;
+    c->prefetch_max_cells = 1.5f;
+    c->lod_align_terrain = 1;
+    c->lod_enabled = 1;
+    c->lod_switch_cells[0] = 8;
+    c->lod_switch_cells[1] = 16;
+    c->lod_switch_cells[2] = 32;
+    c->lod_linger_frames = 30;
+    c->max_lod_active = 512;
+    c->cell_heap_bytes = 12u << 20;
+    c->max_cell_requests = 4;
+    c->max_refs_per_cell = 8192;
+    c->min_screen_px = 1.0f;
+    c->viewport_height = 544.0f;
+    c->cell_stream_priority = 0x40000000u;
+}
+
+OskResult osk_world_init(const OskWorldConfig *cfg) {
+    if (W.initialized) return OSK_ERR_BUSY;
+    memset(&W, 0, sizeof W);
+    if (cfg) W.cfg = *cfg;
+    else osk_world_default_config(&W.cfg);
+    if (W.cfg.terrain_radius < W.cfg.detail_radius) W.cfg.terrain_radius = W.cfg.detail_radius;
+    if (W.cfg.max_refs_per_cell == 0 || W.cfg.max_refs_per_cell > 65532) W.cfg.max_refs_per_cell = 65532;
+    if (!W.cfg.max_cells) {
+        u32 r = W.cfg.terrain_radius + W.cfg.hysteresis + (W.cfg.lod_align_terrain ? 3u : 0u) +
+                (u32)ceilf(W.cfg.prefetch_max_cells) + 1u;
+        W.max_cells = (2 * r + 1) * (2 * r + 1);
+    } else {
+        W.max_cells = W.cfg.max_cells;
+    }
+    if (W.max_cells > 65535) W.max_cells = 65535;
+    W.cells = (CellSlot *)oskshim_alloc(sizeof(CellSlot) * W.max_cells);
+    W.scratch = (u16 *)oskshim_alloc(sizeof(u16) * (OSK_ALIGN_UP(W.cfg.max_refs_per_cell, 4u) + 4));
+    W.lod_active = (LodActive *)oskshim_alloc(sizeof(LodActive) * (W.cfg.max_lod_active + 1));
+    W.cell_heap_mem = (u8 *)oskshim_alloc(W.cfg.cell_heap_bytes);
+    W.cell_heap = W.cell_heap_mem ? oskshim_heap_create(W.cell_heap_mem, W.cfg.cell_heap_bytes) : NULL;
+    if (!W.cells || !W.scratch || !W.lod_active || !W.cell_heap) {
+        oskshim_free(W.cells);
+        oskshim_free(W.scratch);
+        oskshim_free(W.lod_active);
+        oskshim_free(W.cell_heap_mem);
+        memset(&W, 0, sizeof W);
+        return OSK_ERR_NOMEM;
+    }
+    W.free_head = NONE;
+    for (u32 i = W.max_cells; i-- > 0;) {
+        W.cells[i].next_free = W.free_head;
+        W.free_head = i;
+    }
+    W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(1.134f * 0.5f));
+    W.initialized = 1;
+    return OSK_OK;
+}
+
+void osk_world_shutdown(void) {
+    if (!W.initialized) return;
+    osk_world_close();
+    oskshim_free(W.cells);
+    oskshim_free(W.scratch);
+    oskshim_free(W.lod_active);
+    oskshim_free(W.cell_heap_mem);
+    memset(&W, 0, sizeof W);
+}

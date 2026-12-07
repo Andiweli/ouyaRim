@@ -1,0 +1,94 @@
+/* OpenSK Vita entry point (owner: lead). Riverwood vertical slice:
+ * platform -> gfx (SceGxm) -> app (world streaming, player, camera) -> draw list -> gfx submit.
+ * Controls: left stick move, right stick look, SELECT toggles free camera, START toggles HUD,
+ *           L/R in free camera = down/up (game settings), TRIANGLE toggles 1st/3rd person.
+ * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk). */
+#include "app/app.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/profile.h"
+#include "gfx/gfx.h"
+#include "platform/input.h"
+#include "platform/platform.h"
+
+#include <stdio.h>
+
+static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
+
+int main(void) {
+    if (osk_platform_init() != OSK_OK) return 1;
+    osk_log_set_file("ux0:data/opensk/log.txt");
+    OSK_LOGI("OpenSK Vita starting");
+    osk_platform_set_clocks(444, 222, 222);
+
+    OskGfxConfig gc = {0};
+    gc.vblank_interval = 2; /* 30 Hz target; pacing beats peak FPS (directive 3.7) */
+    gc.clear_rgba = 0xFFCCB39Eu; /* sky-ish until the sky pass lands */
+    gc.log_fn = gfx_log;
+    if (osk_gfx_init(&gc) != OSK_OK) {
+        OSK_LOGE("gfx init failed");
+        osk_log_flush();
+        return 1;
+    }
+
+    OskAppConfig ac;
+    osk_app_default_config(&ac);
+    ac.gpu = osk_gfx_gpu_api();
+    ac.data_root = osk_data_root();
+    if (osk_app_init(&ac) != OSK_OK) {
+        OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
+        for (int i = 0; i < 300; i++) {
+            osk_gfx_begin_frame();
+            osk_gfx_debug_text(16, 16, 0xff4040ffu, "OpenSK: app init failed - copy paks to %s", ac.data_root);
+            osk_gfx_end_frame();
+        }
+        osk_log_flush();
+        return 1;
+    }
+
+    int hud = 1, free_cam = 0;
+    u64 last = osk_time_us();
+    u32 frame = 0;
+    for (;;) {
+        u64 now = osk_time_us();
+        f32 dt = (f32)(now - last) * 1e-6f;
+        last = now;
+
+        OskInput in;
+        osk_input_poll(&in);
+        if (in.pressed & OSK_BTN_SELECT) { free_cam = !free_cam; osk_app_set_free_camera(free_cam); }
+        if (in.pressed & OSK_BTN_START) hud = !hud;
+
+        osk_prof_frame_begin();
+        OSK_ZONE_BEGIN("frame_sim");
+        const OskAppFrame *F = osk_app_frame(&in, dt);
+        OSK_ZONE_END();
+
+        OSK_ZONE_BEGIN("gfx");
+        osk_gfx_begin_frame();
+        osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
+        if (hud) {
+            const OskRenderStats *rs = osk_gfx_stats();
+            osk_gfx_debug_text(8, 8, 0xffffffffu, "%s", osk_app_hud_text());
+            osk_gfx_debug_text(8, 100, 0xff80ffffu, "gpu: draws %u tris %u prog %u tex %u  submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
+                               rs->draw_calls, rs->triangles, rs->program_changes, rs->texture_changes,
+                               (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
+        }
+        osk_gfx_end_frame();
+        OSK_ZONE_END();
+        osk_prof_frame_end();
+
+        osk_log_tick();
+        if (++frame % 300 == 0) {
+            OSK_LOGI("%s", osk_app_hud_text());
+            osk_prof_report();
+            osk_platform_keep_awake();
+        }
+        if (frame == 1800) { /* one minute in: export the profile for regression tooling */
+            osk_prof_export_csv("ux0:data/opensk/frames.csv");
+            osk_prof_export_json("ux0:data/opensk/frames.json");
+            osk_mem_report();
+        }
+    }
+    return 0;
+}

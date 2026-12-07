@@ -1,0 +1,570 @@
+#include "mesh.h"
+
+#include "util.h"
+
+#include <osk/hash.h>
+
+#include <meshoptimizer.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace oska {
+
+namespace {
+
+struct V {
+    f32 p[3];
+    f32 n[3];
+    f32 uv[2];
+    f32 c[4];
+    f32 t[4];  // tangent xyz, w = bitangent sign
+};
+
+// Which NIF array holds dP/du? Determined empirically on Skyrim LE data (see mesh report:
+// tangent_validation). Bethesda's exporter stores dP/du in the array nif.xml calls "Bitangents".
+constexpr bool kNifBitangentsAreDPDU = true;
+
+f32 dot3(const f32 *a, const f32 *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void cross3(const f32 *a, const f32 *b, f32 *o) {
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+bool norm3(f32 *v) {
+    f32 l = std::sqrt(dot3(v, v));
+    if (l < 1e-12f) return false;
+    v[0] /= l; v[1] /= l; v[2] /= l;
+    return true;
+}
+void any_perp(const f32 *n, f32 *t) {
+    f32 a[3] = {std::fabs(n[0]) < 0.9f ? 1.f : 0.f, std::fabs(n[0]) < 0.9f ? 0.f : 1.f, 0};
+    f32 c[3];
+    cross3(n, a, c);
+    norm3(c);
+    t[0] = c[0]; t[1] = c[1]; t[2] = c[2];
+}
+
+s8 snorm8(f32 v) {
+    f32 r = std::round(v * 127.f);
+    return (s8)std::max(-127.f, std::min(127.f, r));
+}
+u8 unorm8(f32 v) { return (u8)std::max(0.f, std::min(255.f, std::round(v * 255.f))); }
+
+// per-vertex dP/du, dP/dv accumulation (Lengyel)
+void compute_uv_frames(const NifGeom &g, std::vector<f32> &T, std::vector<f32> &B) {
+    size_t nv = g.pos.size() / 3;
+    T.assign(nv * 3, 0.f);
+    B.assign(nv * 3, 0.f);
+    if (g.uv.empty()) return;
+    for (size_t i = 0; i + 2 < g.tris.size(); i += 3) {
+        u32 a = g.tris[i], b = g.tris[i + 1], c = g.tris[i + 2];
+        const f32 *p0 = &g.pos[a * 3], *p1 = &g.pos[b * 3], *p2 = &g.pos[c * 3];
+        const f32 *w0 = &g.uv[a * 2], *w1 = &g.uv[b * 2], *w2 = &g.uv[c * 2];
+        f32 e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        f32 e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        f32 s1 = w1[0] - w0[0], t1 = w1[1] - w0[1], s2 = w2[0] - w0[0], t2 = w2[1] - w0[1];
+        f32 det = s1 * t2 - s2 * t1;
+        if (std::fabs(det) < 1e-20f) continue;
+        f32 r = 1.f / det;
+        f32 sd[3], td[3];
+        for (int k = 0; k < 3; k++) {
+            sd[k] = (t2 * e1[k] - t1 * e2[k]) * r;
+            td[k] = (s1 * e2[k] - s2 * e1[k]) * r;
+        }
+        for (u32 v : {a, b, c})
+            for (int k = 0; k < 3; k++) { T[v * 3 + k] += sd[k]; B[v * 3 + k] += td[k]; }
+    }
+}
+
+struct Batch {
+    u16 material;
+    std::vector<V> verts;
+    std::vector<u32> idx;
+};
+
+void sphere_of(const V *v, size_t n, const f32 *mn_in, const f32 *mx_in, f32 *out) {
+    f32 c[3] = {(mn_in[0] + mx_in[0]) * .5f, (mn_in[1] + mx_in[1]) * .5f, (mn_in[2] + mx_in[2]) * .5f};
+    f32 r2 = 0;
+    for (size_t i = 0; i < n; i++) {
+        f32 d[3] = {v[i].p[0] - c[0], v[i].p[1] - c[1], v[i].p[2] - c[2]};
+        r2 = std::max(r2, dot3(d, d));
+    }
+    out[0] = c[0]; out[1] = c[1]; out[2] = c[2];
+    out[3] = std::sqrt(r2);
+}
+
+}  // namespace
+
+bool is_lod_mesh_path(const std::string &p) {
+    return ends_with(p, ".btr") || ends_with(p, ".bto") || starts_with(p, "meshes/terrain/") ||
+           starts_with(p, "meshes/lod/");
+}
+
+OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, const MeshOptions &o,
+                           std::vector<std::string> &tex, MeshStats &st) {
+    OskMaterial r{};
+    r.uv_scale[0] = r.uv_scale[1] = 1.f;
+    r.alpha = 1.f;
+    r.env_scale = 1.f;
+    r.specular[0] = r.specular[1] = r.specular[2] = 0.f;
+    r.specular[3] = 0.f;
+    auto key = [&](const std::string &raw) -> u64 {
+        std::string p = norm_texture_path(raw);
+        if (p.empty()) return 0;
+        tex.push_back(p);
+        return osk_path_key(p.c_str());
+    };
+    u32 f1 = m.flags1, f2 = m.flags2;
+    u32 flags = 0;
+    u8 cls = OSK_SHADER_LIT;
+    if (m.kind == NifMaterial::LIGHTING || m.kind == NifMaterial::EFFECT) {
+        r.clamp_mode = (u8)(((m.clamp_mode & 2) ? 0 : OSK_CLAMP_S) | ((m.clamp_mode & 1) ? 0 : OSK_CLAMP_T));
+        r.uv_offset[0] = m.uv_offset[0]; r.uv_offset[1] = m.uv_offset[1];
+        r.uv_scale[0] = m.uv_scale[0]; r.uv_scale[1] = m.uv_scale[1];
+        if (f2 & SLSF2_DOUBLE_SIDED) flags |= OSK_MAT_TWO_SIDED;
+        if ((f2 & SLSF2_VERTEX_COLORS) && has_colors) flags |= OSK_MAT_VERTEX_COLOR;
+        if ((f1 & SLSF1_VERTEX_ALPHA) && has_colors) flags |= OSK_MAT_VERTEX_ALPHA;
+        if (f1 & (SLSF1_DECAL | SLSF1_DYNAMIC_DECAL)) flags |= OSK_MAT_DECAL;
+        if (!(f2 & SLSF2_ZBUFFER_WRITE)) flags |= OSK_MAT_NO_ZWRITE;
+    }
+    if (m.kind == NifMaterial::LIGHTING) {
+        r.diffuse_key = key(m.textures[0]);
+        bool nm = !m.textures[1].empty() && !norm_texture_path(m.textures[1]).empty();
+        if (nm && lod && o.lod_drop_normal_maps) {
+            st.lod_normal_maps_dropped++;
+            nm = false;
+        }
+        if (nm) {
+            r.normal_key = key(m.textures[1]);
+            flags |= OSK_MAT_NORMAL_MAP;
+            if (f1 & SLSF1_MODEL_SPACE_NORMALS) {
+                flags |= OSK_MAT_MODEL_SPACE_NORMALS;
+                st.model_space_normals++;
+            }
+        }
+        if ((f2 & SLSF2_GLOW_MAP) || m.shader_type == 2) {
+            if (!m.textures[2].empty()) r.glow_key = key(m.textures[2]);
+            flags |= OSK_MAT_GLOW;
+        }
+        // Own_Emit is set by default on most Skyrim materials; only meaningful with a non-black emissive.
+        if ((f1 & SLSF1_OWN_EMIT) && m.emissive_mult > 0.f &&
+            (m.emissive[0] > 0.f || m.emissive[1] > 0.f || m.emissive[2] > 0.f))
+            flags |= OSK_MAT_GLOW;
+        if ((f1 & SLSF1_ENVMAP) || m.shader_type == 1) {
+            if (!m.textures[4].empty()) {
+                r.env_key = key(m.textures[4]);
+                if (!m.textures[5].empty()) r.env_mask_key = key(m.textures[5]);
+                flags |= OSK_MAT_ENV_MAP;
+            }
+        }
+        if (f1 & SLSF1_SPECULAR) {
+            flags |= OSK_MAT_SPECULAR;
+            for (int k = 0; k < 3; k++) r.specular[k] = m.specular[k] * m.specular_strength;
+        }
+        r.specular[3] = m.glossiness;
+        if ((f2 & SLSF2_TREE_ANIM) || m.shader_type == 12) flags |= OSK_MAT_TREE_ANIM;
+        if (m.shader_type == 5 || m.shader_type == 4) flags |= OSK_MAT_HAS_SKIN_TINT;
+        for (int k = 0; k < 3; k++) r.emissive[k] = m.emissive[k];
+        r.emissive[3] = m.emissive_mult;
+        r.alpha = m.alpha;
+        r.env_scale = m.env_scale;
+        if (m.shader_type == 5) cls = OSK_SHADER_SKIN;
+        else if (m.shader_type == 6) cls = OSK_SHADER_HAIR;
+        else if (flags & OSK_MAT_NORMAL_MAP) cls = OSK_SHADER_LIT_NM;
+        bool lod_shader = m.shader_type == 9 || m.shader_type == 13 || m.shader_type == 15 || m.shader_type == 18 ||
+                          m.shader_type == 19 || (f2 & (SLSF2_LOD_LANDSCAPE | SLSF2_LOD_OBJECTS | SLSF2_HD_LOD_OBJECTS));
+        if (lod || lod_shader) cls = OSK_SHADER_LOD;
+    } else if (m.kind == NifMaterial::EFFECT) {
+        flags |= OSK_MAT_EFFECT;
+        r.diffuse_key = key(m.effect_source);
+        for (int k = 0; k < 3; k++) r.emissive[k] = m.effect_emissive[k];
+        r.emissive[3] = m.emissive_mult;
+        r.alpha = m.effect_emissive[3];
+        cls = OSK_SHADER_EFFECT;
+    } else if (m.kind == NifMaterial::OTHER) {
+        if (m.shader_block.find("Sky") != std::string::npos) { flags |= OSK_MAT_SKY; cls = OSK_SHADER_SKY; }
+        else if (m.shader_block.find("Water") != std::string::npos) { flags |= OSK_MAT_WATER; cls = OSK_SHADER_WATER; }
+        if (lod) cls = OSK_SHADER_LOD;
+    } else if (lod) {
+        // .btr/.bto shapes without a shader are the flat LOD water planes (constant Z = water height)
+        flags |= OSK_MAT_WATER;
+        cls = OSK_SHADER_WATER;
+    }
+    if (m.has_alpha_prop) {
+        u16 af = m.alpha_flags;
+        if (af & 1) {
+            flags |= OSK_MAT_ALPHA_BLEND;
+            r.blend_src = (u8)((af >> 1) & 0xF);
+            r.blend_dst = (u8)((af >> 5) & 0xF);
+        }
+        if (af & (1u << 9)) {
+            flags |= OSK_MAT_ALPHA_TEST;
+            r.alpha_ref = m.alpha_threshold;
+        }
+    }
+    if (cls == OSK_SHADER_LIT || cls == OSK_SHADER_LIT_NM) {
+        if ((flags & OSK_MAT_ALPHA_TEST) && ((flags & OSK_MAT_TWO_SIDED) || (flags & OSK_MAT_TREE_ANIM)))
+            cls = OSK_SHADER_FOLIAGE;
+    }
+    r.flags = flags;
+    r.shader_class = cls;
+    return r;
+}
+
+bool convert_nif(const u8 *data, size_t size, const std::string &path, const MeshOptions &opt, MeshResult &out,
+                 std::string &err) {
+    NifFile nif;
+    if (!nif_parse(data, size, nif, err)) return false;
+    return build_mesh(nif, path, opt, out, err);
+}
+
+bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &opt, MeshResult &out, std::string &err) {
+    out = MeshResult();
+    MeshStats &st = out.stats;
+    st.skinned_skipped = nif.stats.skinned_skipped;
+    st.collision_objects = nif.stats.collision_objects;
+    st.hidden_skipped = nif.stats.hidden_skipped;
+    st.particle_skipped = nif.stats.particle_skipped;
+    st.unhandled_blocks = nif.stats.unhandled;
+    st.block_types = nif.stats.block_types;
+    bool lod = is_lod_mesh_path(path);
+
+    // ---- materials + per-geometry vertices
+    std::vector<OskMaterial> mats;
+    std::vector<Batch> batches;
+    std::vector<std::vector<std::string>> mat_tex;
+    bool any_nm = false;
+    std::vector<u8> uv_shift_ok;  // per material: bit0 = u may shift by integers, bit1 = v
+    struct Pending { const NifGeom *g; u16 mat; };
+    std::vector<Pending> pend;
+    for (const NifGeom &g : nif.geoms) {
+        if (g.tris.empty()) continue;
+        std::vector<std::string> tex;
+        OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
+        st.shader_blocks[g.mat.shader_block.empty() ? "<none>" : g.mat.shader_block]++;
+        u16 mi = 0xFFFF;
+        for (size_t i = 0; i < mats.size(); i++)
+            if (!std::memcmp(&mats[i], &m, sizeof m)) { mi = (u16)i; break; }
+        if (mi == 0xFFFF) {
+            if (mats.size() >= 0xFFFE) { err = "too many materials"; return false; }
+            mi = (u16)mats.size();
+            mats.push_back(m);
+            batches.push_back(Batch{mi, {}, {}});
+            // integer UV shifts are invisible under wrap addressing when uv' = uv*scale + offset keeps
+            // integer steps integral (integer scale)
+            auto integral = [](f32 v) { return std::fabs(v - std::round(v)) < 1e-6f; };
+            u32 cm = g.mat.clamp_mode;
+            u8 ok = 0;
+            if ((cm == 2 || cm == 3) && integral(m.uv_scale[0])) ok |= 1;  // S wraps
+            if ((cm == 1 || cm == 3) && integral(m.uv_scale[1])) ok |= 2;  // T wraps
+            uv_shift_ok.push_back(ok);
+        }
+        for (auto &t : tex) out.textures.insert(t);
+        if (m.flags & OSK_MAT_NORMAL_MAP) any_nm = true;
+        pend.push_back({&g, mi});
+    }
+    if (pend.empty()) { err = "no static geometry"; return false; }
+    st.geoms = (u32)pend.size();
+
+    for (const Pending &pg : pend) {
+        const NifGeom &g = *pg.g;
+        Batch &b = batches[pg.mat];
+        size_t nv = g.pos.size() / 3;
+        st.src_vertices += (u32)nv;
+        st.src_triangles += (u32)(g.tris.size() / 3);
+        st.degenerate_dropped += g.degenerate_dropped;
+        st.strips_geoms += g.from_strips;
+        std::vector<f32> T, B;
+        if (any_nm) compute_uv_frames(g, T, B);
+        bool src_t = any_nm && !g.tan.empty() && !g.bitan.empty();
+        const std::vector<f32> *sdu = kNifBitangentsAreDPDU ? &g.bitan : &g.tan;
+        const std::vector<f32> *sdv = kNifBitangentsAreDPDU ? &g.tan : &g.bitan;
+        bool use_src = src_t && opt.tangents != TangentSource::Computed;
+        if (any_nm) (use_src ? st.tangents_from_source : st.tangents_computed)++;
+        u32 base = (u32)b.verts.size();
+        for (size_t i = 0; i < nv; i++) {
+            V v{};
+            std::memcpy(v.p, &g.pos[i * 3], 12);
+            if (!g.nrm.empty()) std::memcpy(v.n, &g.nrm[i * 3], 12);
+            else v.n[2] = 1.f;
+            if (!norm3(v.n)) { v.n[0] = 0; v.n[1] = 0; v.n[2] = 1; }
+            if (!g.uv.empty()) std::memcpy(v.uv, &g.uv[i * 2], 8);
+            for (int k = 0; k < 2; k++) {
+                // broken source UVs (seen in vanilla meshes, e.g. -132282) -> clamp into the finite half range
+                if (!std::isfinite(v.uv[k])) { v.uv[k] = 0.f; st.uv_clamped++; }
+                else if (std::fabs(v.uv[k]) > 65000.f) { v.uv[k] = std::copysign(65000.f, v.uv[k]); st.uv_clamped++; }
+            }
+            for (int k = 0; k < 3; k++)
+                if (!std::isfinite(v.p[k])) { v.p[k] = 0.f; st.nonfinite_fixed++; }
+            if (!g.col.empty()) std::memcpy(v.c, &g.col[i * 4], 16);
+            else v.c[0] = v.c[1] = v.c[2] = v.c[3] = 1.f;
+            if (any_nm) {
+                f32 t[3] = {T[i * 3], T[i * 3 + 1], T[i * 3 + 2]};
+                f32 bt[3] = {B[i * 3], B[i * 3 + 1], B[i * 3 + 2]};
+                // Gram-Schmidt computed tangent
+                f32 d = dot3(t, v.n);
+                for (int k = 0; k < 3; k++) t[k] -= v.n[k] * d;
+                bool okt = norm3(t) && std::isfinite(t[0]) && std::isfinite(t[1]) && std::isfinite(t[2]);
+                if (!(std::isfinite(bt[0]) && std::isfinite(bt[1]) && std::isfinite(bt[2]))) bt[0] = bt[1] = bt[2] = 0.f;
+                if (src_t && okt) {
+                    f32 a[3] = {(*sdu)[i * 3], (*sdu)[i * 3 + 1], (*sdu)[i * 3 + 2]};
+                    f32 c[3] = {(*sdv)[i * 3], (*sdv)[i * 3 + 1], (*sdv)[i * 3 + 2]};
+                    norm3(a);
+                    norm3(c);
+                    // validation uses the raw nif.xml arrays: tan = "Tangents", bitan = "Bitangents"
+                    f32 rt[3] = {g.tan[i * 3], g.tan[i * 3 + 1], g.tan[i * 3 + 2]};
+                    f32 rb[3] = {g.bitan[i * 3], g.bitan[i * 3 + 1], g.bitan[i * 3 + 2]};
+                    norm3(rt);
+                    norm3(rb);
+                    f32 d1 = dot3(t, rt), d2 = dot3(t, rb);
+                    if (std::isfinite(d1) && std::isfinite(d2)) {
+                        st.tangent_compared++;
+                        st.dot_tan_sum += d1;
+                        st.dot_bitan_sum += d2;
+                    }
+                }
+                f32 tt[3], bb[3];
+                if (use_src) {
+                    tt[0] = (*sdu)[i * 3]; tt[1] = (*sdu)[i * 3 + 1]; tt[2] = (*sdu)[i * 3 + 2];
+                    bb[0] = (*sdv)[i * 3]; bb[1] = (*sdv)[i * 3 + 1]; bb[2] = (*sdv)[i * 3 + 2];
+                    f32 dd = dot3(tt, v.n);
+                    for (int k = 0; k < 3; k++) tt[k] -= v.n[k] * dd;
+                    if (!norm3(tt)) any_perp(v.n, tt);
+                } else {
+                    if (okt) std::memcpy(tt, t, 12);
+                    else any_perp(v.n, tt);
+                    std::memcpy(bb, bt, 12);
+                }
+                f32 nxt[3];
+                cross3(v.n, tt, nxt);
+                std::memcpy(v.t, tt, 12);
+                v.t[3] = dot3(nxt, bb) < 0.f ? -1.f : 1.f;
+            }
+            b.verts.push_back(v);
+        }
+        for (u32 ix : g.tris) b.idx.push_back(base + ix);
+    }
+
+    // ---- split + optimise
+    struct Sub { u16 mat; std::vector<V> verts; std::vector<u32> idx; };
+    std::vector<Sub> subs;
+    const u32 kMaxV = 65535;
+    for (Batch &b : batches) {
+        if (b.idx.empty()) continue;
+        std::vector<u32> remap(b.verts.size(), 0xFFFFFFFFu);
+        Sub cur{b.material, {}, {}};
+        std::vector<u32> touched;
+        for (size_t i = 0; i + 2 < b.idx.size(); i += 3) {
+            u32 need = 0;
+            for (int k = 0; k < 3; k++) need += remap[b.idx[i + k]] == 0xFFFFFFFFu;
+            if (cur.verts.size() + need > kMaxV) {
+                subs.push_back(std::move(cur));
+                cur = Sub{b.material, {}, {}};
+                for (u32 t : touched) remap[t] = 0xFFFFFFFFu;
+                touched.clear();
+            }
+            for (int k = 0; k < 3; k++) {
+                u32 o = b.idx[i + k];
+                if (remap[o] == 0xFFFFFFFFu) {
+                    remap[o] = (u32)cur.verts.size();
+                    cur.verts.push_back(b.verts[o]);
+                    touched.push_back(o);
+                }
+                cur.idx.push_back(remap[o]);
+            }
+        }
+        if (!cur.idx.empty()) subs.push_back(std::move(cur));
+    }
+    for (Sub &s : subs) {
+        // re-centre UVs by an integer per submesh (lossless under wrap) to keep half-float precision
+        u8 ok = uv_shift_ok[s.mat];
+        for (int k = 0; k < 2; k++) {
+            if (!(ok & (1 << k)) || s.verts.empty()) continue;
+            f32 mn = 1e30f, mx = -1e30f;
+            for (const V &v : s.verts) { mn = std::min(mn, v.uv[k]); mx = std::max(mx, v.uv[k]); }
+            f32 sh = std::trunc((mn + mx) * 0.5f);  // toward zero: 0..1 ranges stay put
+            if (sh == 0.f) continue;
+            for (V &v : s.verts) v.uv[k] -= sh;
+            st.uv_recentered++;
+        }
+        // zero-area count
+        for (size_t i = 0; i + 2 < s.idx.size(); i += 3) {
+            const f32 *a = s.verts[s.idx[i]].p, *b = s.verts[s.idx[i + 1]].p, *c = s.verts[s.idx[i + 2]].p;
+            f32 e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]}, x[3];
+            cross3(e1, e2, x);
+            if (dot3(x, x) < 1e-12f) st.zero_area_tris++;
+        }
+        meshopt_VertexCacheStatistics before = meshopt_analyzeVertexCache(s.idx.data(), s.idx.size(), s.verts.size(), 32, 0, 0);
+        st.acmr_before_sum += before.acmr * (s.idx.size() / 3);
+        if (!opt.optimize) {
+            st.acmr_after_sum += before.acmr * (s.idx.size() / 3);
+            continue;
+        }
+        std::vector<u32> tmp(s.idx.size());
+        meshopt_optimizeVertexCache(tmp.data(), s.idx.data(), s.idx.size(), s.verts.size());
+        meshopt_optimizeOverdraw(s.idx.data(), tmp.data(), tmp.size(), s.verts[0].p, s.verts.size(), sizeof(V), 1.05f);
+        std::vector<V> nv(s.verts.size());
+        size_t n = meshopt_optimizeVertexFetch(nv.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(), sizeof(V));
+        nv.resize(n);
+        s.verts.swap(nv);
+        meshopt_VertexCacheStatistics after = meshopt_analyzeVertexCache(s.idx.data(), s.idx.size(), s.verts.size(), 32, 0, 0);
+        st.acmr_after_sum += after.acmr * (s.idx.size() / 3);
+    }
+
+    // ---- bounds + quantisation
+    f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+    size_t total_v = 0, total_i = 0;
+    for (Sub &s : subs) {
+        total_v += s.verts.size();
+        total_i += s.idx.size();
+        for (V &v : s.verts)
+            for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], v.p[k]); mx[k] = std::max(mx[k], v.p[k]); }
+    }
+    if (subs.size() > 0xFFFF) { err = "too many submeshes"; return false; }
+    f32 scale[3], bias[3];
+    for (int k = 0; k < 3; k++) {
+        bias[k] = (mn[k] + mx[k]) * 0.5f;
+        f32 half = (mx[k] - mn[k]) * 0.5f;
+        scale[k] = half > 0 ? half / 32767.f : 1.f / 32767.f;
+        st.quant_step[k] = scale[k];
+        st.src_min[k] = mn[k];
+        st.src_max[k] = mx[k];
+    }
+    u32 fmtv = any_nm ? OSK_VF_STATIC_NM : OSK_VF_STATIC;
+    u32 stride = osk_vertex_stride(fmtv);
+    st.vertex_format = fmtv;
+
+    OskMeshHeader h{};
+    h.magic = OSK_MESH_MAGIC;
+    h.version = OSK_MESH_VERSION;
+    h.vertex_format = (u16)fmtv;
+    h.vertex_count = (u32)total_v;
+    h.index_count = (u32)total_i;
+    h.submesh_count = (u16)subs.size();
+    h.material_count = (u16)mats.size();
+    h.vertex_stride = (u16)stride;
+    h.submesh_offset = OSK_ALIGN_UP((u32)sizeof(OskMeshHeader), 16u);
+    h.material_offset = OSK_ALIGN_UP(h.submesh_offset + (u32)(sizeof(OskSubmesh) * subs.size()), 16u);
+    h.vertex_offset = OSK_ALIGN_UP(h.material_offset + (u32)(sizeof(OskMaterial) * mats.size()), 16u);
+    h.index_offset = OSK_ALIGN_UP(h.vertex_offset + (u32)(stride * total_v), 16u);
+    u32 total = OSK_ALIGN_UP(h.index_offset + (u32)(2 * total_i), 16u);
+    for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
+    out.payload.assign(total, 0);
+    u8 *P = out.payload.data();
+
+    f32 omn[3] = {1e30f, 1e30f, 1e30f}, omx[3] = {-1e30f, -1e30f, -1e30f};
+    std::vector<V> deq_all;
+    deq_all.reserve(total_v);
+    u32 vfirst = 0, ifirst = 0;
+    st.uv_min[0] = st.uv_min[1] = 1e30f;
+    st.uv_max[0] = st.uv_max[1] = -1e30f;
+    for (size_t si = 0; si < subs.size(); si++) {
+        Sub &s = subs[si];
+        OskSubmesh sm{};
+        sm.vertex_first = vfirst;
+        sm.vertex_count = (u32)s.verts.size();
+        sm.index_first = ifirst;
+        sm.index_count = (u32)s.idx.size();
+        sm.material = s.mat;
+        std::vector<V> deq(s.verts.size());
+        f32 smn[3] = {1e30f, 1e30f, 1e30f}, smx[3] = {-1e30f, -1e30f, -1e30f};
+        for (size_t i = 0; i < s.verts.size(); i++) {
+            const V &v = s.verts[i];
+            u8 *dst = P + h.vertex_offset + (size_t)(vfirst + i) * stride;
+            s16 q[4] = {0, 0, 0, 0};
+            for (int k = 0; k < 3; k++) {
+                f32 qq = std::round((v.p[k] - bias[k]) / scale[k]);
+                q[k] = (s16)std::max(-32767.f, std::min(32767.f, qq));
+                f32 dp = q[k] * scale[k] + bias[k];
+                st.quant_max_err = std::max(st.quant_max_err, std::fabs(dp - v.p[k]));
+                deq[i].p[k] = dp;
+                omn[k] = std::min(omn[k], dp);
+                omx[k] = std::max(omx[k], dp);
+                smn[k] = std::min(smn[k], dp);
+                smx[k] = std::max(smx[k], dp);
+            }
+            std::memcpy(dst, q, 8);
+            s8 n8[4] = {snorm8(v.n[0]), snorm8(v.n[1]), snorm8(v.n[2]), 0};
+            std::memcpy(dst + 8, n8, 4);
+            u16 uv16[2] = {f32_to_f16(v.uv[0]), f32_to_f16(v.uv[1])};
+            for (int k = 0; k < 2; k++) {
+                st.uv_min[k] = std::min(st.uv_min[k], v.uv[k]);
+                st.uv_max[k] = std::max(st.uv_max[k], v.uv[k]);
+                if (std::fabs(v.uv[k]) <= 1024.f)  // clamped garbage UVs excluded
+                    st.uv_half_max_err = std::max(st.uv_half_max_err, std::fabs(f16_to_f32(uv16[k]) - v.uv[k]));
+            }
+            std::memcpy(dst + 12, uv16, 4);
+            u8 c8[4] = {unorm8(v.c[0]), unorm8(v.c[1]), unorm8(v.c[2]), unorm8(v.c[3])};
+            std::memcpy(dst + 16, c8, 4);
+            if (fmtv == OSK_VF_STATIC_NM) {
+                s8 t8[4] = {snorm8(v.t[0]), snorm8(v.t[1]), snorm8(v.t[2]), (s8)(v.t[3] < 0 ? -127 : 127)};
+                std::memcpy(dst + 20, t8, 4);
+            }
+        }
+        sphere_of(deq.data(), deq.size(), smn, smx, sm.sphere);
+        for (size_t i = 0; i < s.idx.size(); i++) {
+            u32 ix = s.idx[i];
+            if (ix >= sm.vertex_count) st.index_errors++;
+            u16 v16 = (u16)ix;
+            std::memcpy(P + h.index_offset + (size_t)(ifirst + i) * 2, &v16, 2);
+        }
+        std::memcpy(P + h.submesh_offset + si * sizeof(OskSubmesh), &sm, sizeof sm);
+        deq_all.insert(deq_all.end(), deq.begin(), deq.end());
+        vfirst += sm.vertex_count;
+        ifirst += sm.index_count;
+    }
+    for (int k = 0; k < 3; k++) {
+        h.bounds_min[k] = std::min(omn[k], mn[k]);
+        h.bounds_max[k] = std::max(omx[k], mx[k]);
+        st.out_min[k] = omn[k];
+        st.out_max[k] = omx[k];
+        st.bounds_err = std::max(st.bounds_err, std::max(std::fabs(omn[k] - mn[k]), std::fabs(omx[k] - mx[k])));
+    }
+    sphere_of(deq_all.data(), deq_all.size(), h.bounds_min, h.bounds_max, h.sphere);
+    std::memcpy(P, &h, sizeof h);
+    std::memcpy(P + h.material_offset, mats.data(), sizeof(OskMaterial) * mats.size());
+    out.materials = mats;
+    st.submeshes = (u32)subs.size();
+    st.materials = (u32)mats.size();
+    st.vertices = (u32)total_v;
+    st.indices = (u32)total_i;
+    return true;
+}
+
+std::string validate_oskm(const u8 *p, size_t n) {
+    if (n < sizeof(OskMeshHeader)) return "short payload";
+    OskMeshHeader h;
+    std::memcpy(&h, p, sizeof h);
+    if (h.magic != OSK_MESH_MAGIC) return "bad magic";
+    if (h.version != OSK_MESH_VERSION) return "bad version";
+    u32 stride = osk_vertex_stride(h.vertex_format);
+    if (!stride || stride != h.vertex_stride) return "bad vertex format/stride";
+    if ((h.submesh_offset | h.material_offset | h.vertex_offset | h.index_offset) & 15) return "unaligned section";
+    if (h.submesh_offset + (size_t)h.submesh_count * sizeof(OskSubmesh) > n) return "submesh table out of range";
+    if (h.material_offset + (size_t)h.material_count * sizeof(OskMaterial) > n) return "material table out of range";
+    if (h.vertex_offset + (size_t)h.vertex_count * stride > n) return "vertex data out of range";
+    if (h.index_offset + (size_t)h.index_count * 2 > n) return "index data out of range";
+    u32 vsum = 0, isum = 0;
+    for (u32 s = 0; s < h.submesh_count; s++) {
+        OskSubmesh sm;
+        std::memcpy(&sm, p + h.submesh_offset + s * sizeof sm, sizeof sm);
+        if (sm.material >= h.material_count) return "submesh material out of range";
+        if (sm.index_count % 3) return "index count not multiple of 3";
+        if (sm.vertex_count > 65536) return "submesh too many vertices";
+        if (sm.vertex_first + sm.vertex_count > h.vertex_count) return "submesh vertex range";
+        if (sm.index_first + sm.index_count > h.index_count) return "submesh index range";
+        for (u32 i = 0; i < sm.index_count; i++) {
+            u16 ix;
+            std::memcpy(&ix, p + h.index_offset + (size_t)(sm.index_first + i) * 2, 2);
+            if (ix >= sm.vertex_count) return "index out of submesh range";
+        }
+        vsum += sm.vertex_count;
+        isum += sm.index_count;
+    }
+    if (vsum != h.vertex_count || isum != h.index_count) return "submesh totals mismatch";
+    return std::string();
+}
+
+}  // namespace oska

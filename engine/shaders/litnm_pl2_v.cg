@@ -1,0 +1,3 @@
+/* Normal-mapped + 2 per-pixel point lights (+2 per vertex). Pair with litnm_pl2_f. */
+#define OSK_PL2 1
+#include "inc_litnm_vert.cg"

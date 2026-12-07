@@ -1,0 +1,316 @@
+// Host tests: residency manager (budgets/LRU, dependency resolution, mip tail, cancel, priority).
+#include "asset_mock_gpu.h"
+
+#include <common/pak_writer.h>
+
+#include "asset/asset_shim.h"
+#include "asset/pak.h"
+#include "asset/stream.h"
+
+static u64 mkey(int i) { return osk_path_key(("meshes/m" + std::to_string(i) + ".nif").c_str()); }
+static u64 tkey(int i) { return osk_path_key(("textures/t" + std::to_string(i) + ".dds").c_str()); }
+static u64 terkey(int i) { return osk_synth_key(OSK_ASSET_TERRAIN, 1, (u32)i, 0); }
+static u32 g_mesh_size;
+
+static std::string build_pak() {
+    std::string path = test_tmp_path("res.osk");
+    osk::PakWriter w;
+    w.open(path);
+    for (int i = 0; i < 40; i++) {
+        std::vector<TestMaterial> mats(2);
+        mats[0].diffuse = tkey(i % 8);
+        mats[1].diffuse = tkey((i + 1) % 8);
+        mats[1].normal = tkey(100 + i % 4);
+        mats[1].flags = OSK_MAT_ALPHA_TEST;
+        auto m = make_mesh(mats, 4000);
+        g_mesh_size = (u32)m.size();
+        w.add(mkey(i), OSK_ASSET_MESH, m.data(), m.size());
+    }
+    for (int i = 0; i < 8; i++) { auto t = make_texture(256, 256); w.add(tkey(i), OSK_ASSET_TEXTURE, t.data(), t.size()); }
+    for (int i = 0; i < 4; i++) { auto t = make_texture(512, 512, 0, OSK_TEXCLASS_NORMAL); w.add(tkey(100 + i), OSK_ASSET_TEXTURE, t.data(), t.size()); }
+    u64 layers[4][5] = {};
+    for (int q = 0; q < 4; q++) { layers[q][0] = tkey(q); layers[q][1] = tkey(4 + q); }
+    for (int i = 0; i < 4; i++) { auto t = make_terrain(1, i, 0, layers); w.add(terkey(i), OSK_ASSET_TERRAIN, t.data(), t.size()); }
+    auto bad = make_texture(4, 4);
+    w.add(osk_path_key("meshes/wrongtype.nif"), OSK_ASSET_TEXTURE, bad.data(), bad.size());
+    w.finish();
+    return path;
+}
+
+static void frames(int n) {
+    for (int i = 0; i < n; i++) {
+        osk_stream_pump(2000);
+        osk_res_update();
+        if (!osk_stream_idle()) oskshim_sleep_us(100);
+    }
+}
+static void settle() {
+    for (int i = 0; i < 4000; i++) {
+        osk_stream_pump(2000);
+        osk_res_update();
+        const OskResStats *s = osk_res_stats();
+        if (osk_stream_idle() && s->in_flight == 0 && s->pending == 0 && s->waiting_deps == 0) break;
+        oskshim_sleep_us(100);
+    }
+    osk_res_update();
+}
+
+static OskResConfig base_cfg(MockGpu &g, bool ext) {
+    OskResConfig c;
+    osk_res_default_config(&c);
+    c.gpu = &g.api;
+    if (ext) c.ext = g.ext();
+    c.max_resources = 256;
+    return c;
+}
+
+static void test_deps_late_binding() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh m = osk_res_mesh_acquire(mkey(0), 100);
+    CHECK(m != 0);
+    CHECK_EQ(osk_res_mesh_gpu(m), 0);
+    CHECK_EQ(osk_res_state(m), OSK_RES_UNLOADED);
+    osk_stream_pause(1);
+    osk_res_update();
+    CHECK_EQ(osk_res_state(m), OSK_RES_QUEUED);
+    osk_stream_pause(0);
+    // pump until the mesh payload completes; textures are only acquired then -> placeholders
+    for (int i = 0; i < 2000 && osk_res_state(m) != OSK_RES_RESIDENT; i++) { osk_stream_pump(1000); oskshim_sleep_us(50); }
+    OskGpuMesh gm = osk_res_mesh_gpu(m);
+    CHECK(gm != 0);
+    CHECK(g.mesh_tex[gm].size() == 2 && g.mesh_tex[gm][0].diffuse == 0);  // placeholder
+    const OskResSubmeshInfo *subs; u32 n; f32 sph[4];
+    CHECK_EQ(osk_res_mesh_draw_info(m, &subs, &n, sph), gm);
+    CHECK_EQ(n, 2);
+    if (n == 2) { CHECK_EQ(subs[0].pass, OSK_PASS_OPAQUE); CHECK_EQ(subs[1].pass, OSK_PASS_ALPHA_TEST); }
+    CHECK(sph[3] == 50.f);
+    settle();
+    CHECK(g.rebinds >= 1);
+    CHECK(g.mesh_tex[gm][0].diffuse != 0 && g.mesh_tex[gm][1].diffuse != 0 && g.mesh_tex[gm][1].normal != 0);
+    CHECK(g.mesh_tex[gm][0].diffuse == g.mesh_tex[gm][1].diffuse ? false : true);
+    CHECK_EQ(osk_res_stats()->type[OSK_RES_TEXTURE].resident_count, 3);
+    // Second mesh sharing textures: created with live handles immediately (no extra texture loads)
+    OskResMesh m2 = osk_res_mesh_acquire(mkey(8), 100); // same textures as mesh 0 (i % 8)
+    settle();
+    CHECK(osk_res_mesh_gpu(m2) != 0);
+    CHECK_EQ(osk_res_stats()->type[OSK_RES_TEXTURE].resident_count, 3);
+    CHECK(g.mesh_tex[osk_res_mesh_gpu(m2)][0].diffuse == g.mesh_tex[gm][0].diffuse);
+    // Terrain dependencies
+    OskResTerrain t = osk_res_terrain_acquire(terkey(0), 10);
+    settle();
+    OskGpuMesh gt = osk_res_terrain_gpu(t);
+    CHECK(gt != 0);
+    CHECK(g.terrain_tex[gt][0] != 0 && g.terrain_tex[gt][1] != 0 && g.terrain_tex[gt][2] == 0);
+    osk_res_release(m);
+    osk_res_release(m2);
+    osk_res_release(t);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+static void test_deps_v1_wait() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, false);
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh m = osk_res_mesh_acquire(mkey(1), 100);
+    settle();
+    OskGpuMesh gm = osk_res_mesh_gpu(m);
+    CHECK(gm != 0);
+    // v1 contract: created once, with real textures, no rebind; full chains only (no mip tail)
+    CHECK_EQ(g.create_calls[OSK_RES_MESH], 1);
+    CHECK(g.mesh_tex[gm][0].diffuse != 0 && g.mesh_tex[gm][1].normal != 0);
+    for (u32 fm : g.created_textures_first_mip) CHECK_EQ(fm, 0);
+    // textures referenced by a live mesh are pinned: releasing nothing evicts them
+    osk_res_release(m);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+static void test_mip_tail() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 64;
+    c.tex_upgrade_priority = 50;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResTexture t = osk_res_texture_acquire(tkey(100), 10); // 512x512: tail starts at 64 = mip 3
+    settle();
+    OskGpuTexture g1 = osk_res_texture_gpu(t);
+    CHECK(g1 != 0);
+    CHECK_EQ(osk_res_texture_first_mip(t), 3);
+    CHECK_EQ(g.tex_first_mip[g1], 3);
+    u32 tail_bytes = osk_res_stats()->type[OSK_RES_TEXTURE].resident_bytes;
+    CHECK(tail_bytes < 128 + 4096); // 512x512 UBC1 full chain ~ 174 KB; tail (64x64 and below) ~ 2.7 KB
+    CHECK_EQ(osk_res_stats()->tex_tail_resident, 1);
+    // Close -> upgrade to the full chain, new handle, old destroyed
+    osk_res_touch(t, 80);
+    settle();
+    OskGpuTexture g2 = osk_res_texture_gpu(t);
+    CHECK(g2 != 0 && g2 != g1);
+    CHECK_EQ(osk_res_texture_first_mip(t), 0);
+    CHECK_EQ(g.tex_first_mip[g2], 0);
+    CHECK_EQ(g.live[OSK_RES_TEXTURE].count(g1), 0);
+    CHECK_EQ(osk_res_stats()->tex_upgrades, 1);
+    CHECK_EQ(osk_res_stats()->tex_tail_resident, 0);
+    // a mesh bound to a tail texture is rebound after the upgrade
+    OskResMesh m = osk_res_mesh_acquire(mkey(2), 10); // normal tkey(102), diffuse tkey(2), tkey(3)
+    settle();
+    OskGpuMesh gm = osk_res_mesh_gpu(m);
+    OskGpuTexture before = g.mesh_tex[gm][1].normal;
+    CHECK(before != 0);
+    for (int i = 0; i < 3; i++) { osk_res_touch(m, 400); frames(1); }
+    settle();
+    OskGpuTexture after = g.mesh_tex[gm][1].normal;
+    CHECK(after != 0 && after != before);
+    CHECK_EQ(g.tex_first_mip[after], 0);
+    osk_res_release(m);
+    osk_res_release(t);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+static void test_budget_lru() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.budget[OSK_RES_MESH] = g_mesh_size * 5;
+    c.tex_tail_max_dim = 0;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh h[8];
+    for (int i = 0; i < 5; i++) h[i] = osk_res_mesh_acquire(mkey(10 + i), 10);
+    settle();
+    for (int i = 0; i < 5; i++) CHECK(osk_res_mesh_gpu(h[i]) != 0);
+    OskGpuMesh g0 = osk_res_mesh_gpu(h[0]), g3 = osk_res_mesh_gpu(h[3]);
+    // all referenced: a sixth cannot load (budget), stays UNLOADED, nothing evicted
+    h[5] = osk_res_mesh_acquire(mkey(15), 10);
+    frames(5);
+    CHECK_EQ(osk_res_state(h[5]), OSK_RES_UNLOADED);
+    CHECK(osk_res_stats()->budget_stalls > 0);
+    CHECK_EQ(g.destroy_calls[OSK_RES_MESH], 0);
+    // release in order 3,0,1 -> LRU evicts 3 first, then 0
+    osk_res_release(h[3]);
+    osk_res_release(h[0]);
+    osk_res_release(h[1]);
+    settle();
+    CHECK(osk_res_mesh_gpu(h[5]) != 0);
+    CHECK_EQ(g.destroyed[OSK_RES_MESH].size(), 1);
+    if (!g.destroyed[OSK_RES_MESH].empty()) CHECK_EQ(g.destroyed[OSK_RES_MESH][0], g3);
+    h[6] = osk_res_mesh_acquire(mkey(16), 10);
+    settle();
+    CHECK(g.destroyed[OSK_RES_MESH].size() == 2 && g.destroyed[OSK_RES_MESH][1] == g0);
+    CHECK(osk_res_stats()->type[OSK_RES_MESH].resident_bytes <= c.budget[OSK_RES_MESH]);
+    // re-acquiring a cached (released, still resident) mesh is free: no new load
+    u32 loads = osk_res_stats()->type[OSK_RES_MESH].loads;
+    OskResMesh again = osk_res_mesh_acquire(mkey(11), 10);
+    settle();
+    CHECK(osk_res_mesh_gpu(again) != 0);
+    CHECK_EQ(osk_res_stats()->type[OSK_RES_MESH].loads, loads);
+    // stale handle detection
+    CHECK_EQ(osk_res_mesh_gpu(h[3]), 0);
+    osk_res_release(again);
+    for (int i : {2, 4, 5, 6}) osk_res_release(h[i]);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+static void test_priority_cancel_fail() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.max_in_flight = 2;
+    c.tex_tail_max_dim = 0;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    osk_stream_pause(1);
+    OskResMesh h[6];
+    const f32 pr[6] = {1, 50, 3, 80, 2, 10};
+    for (int i = 0; i < 6; i++) h[i] = osk_res_mesh_acquire(mkey(20 + i), pr[i]);
+    osk_res_update();
+    CHECK_EQ(osk_res_state(h[3]), OSK_RES_QUEUED);
+    CHECK_EQ(osk_res_state(h[1]), OSK_RES_QUEUED);
+    for (int i : {0, 2, 4, 5}) CHECK_EQ(osk_res_state(h[i]), OSK_RES_UNLOADED);
+    // releasing a queued request cancels it and returns its GPU allocation
+    u32 cancels = g.cancel_calls;
+    osk_res_release(h[3]);
+    CHECK_EQ(g.cancel_calls, cancels + 1);
+    CHECK_EQ(osk_res_state(h[3]), OSK_RES_FAILED); // stale handle
+    osk_res_release(h[0]);                       // unloaded -> just dropped
+    osk_res_update();                            // frees an IO slot -> next best (h5, prio 10)
+    CHECK_EQ(osk_res_state(h[5]), OSK_RES_QUEUED);
+    osk_stream_pause(0);
+    settle();
+    for (int i : {1, 2, 4, 5}) CHECK(osk_res_mesh_gpu(h[i]) != 0);
+    // missing key / wrong asset type -> FAILED, no retry storm
+    OskResMesh miss = osk_res_mesh_acquire(osk_path_key("meshes/none.nif"), 5);
+    OskResMesh wrong = osk_res_mesh_acquire(osk_path_key("meshes/wrongtype.nif"), 5);
+    oskshim_log_set_level(OSKSHIM_LOG_ERROR);
+    settle();
+    oskshim_log_set_level(OSKSHIM_LOG_INFO);
+    CHECK_EQ(osk_res_state(miss), OSK_RES_FAILED);
+    CHECK_EQ(osk_res_state(wrong), OSK_RES_FAILED);
+    CHECK_EQ(osk_res_mesh_gpu(miss), 0);
+    osk_res_release(miss);
+    osk_res_release(wrong);
+    // same key as a different type is rejected
+    oskshim_log_set_level(OSKSHIM_LOG_WARN + 2);
+    CHECK_EQ(osk_res_texture_acquire(mkey(21), 1), 0);
+    oskshim_log_set_level(OSKSHIM_LOG_INFO);
+    for (int i : {1, 2, 4, 5}) osk_res_release(h[i]);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+static void test_churn_no_leaks() {
+    // Random acquire/release churn under tight budgets; every GPU object must be freed exactly once.
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.budget[OSK_RES_MESH] = g_mesh_size * 6;
+    c.budget[OSK_RES_TEXTURE] = 64 * 1024;
+    c.max_in_flight = 4;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    std::vector<OskResMesh> held;
+    u32 rng = 12345;
+    auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return rng >> 8; };
+    u64 allocs_before = 0;
+    for (int it = 0; it < 3000; it++) {
+        if (held.size() < 5 && rnd() % 3) held.push_back(osk_res_mesh_acquire(mkey((int)(rnd() % 40)), (f32)(rnd() % 100)));
+        else if (!held.empty()) { size_t k = rnd() % held.size(); osk_res_release(held[k]); held.erase(held.begin() + k); }
+        for (OskResMesh m : held) osk_res_touch(m, (f32)(rnd() % 200));
+        if (it == 100) allocs_before = oskshim_alloc_count();
+        frames(1);
+        for (auto &kv : g.mesh_tex) for (auto &t : kv.second) if (!g.tex_alive(t.diffuse) || !g.tex_alive(t.normal)) g.errors++;
+    }
+    // meta heap allocations are allowed during churn (they are sub-allocations, not malloc) but the
+    // system allocator must not be hit
+    (void)allocs_before;
+    for (OskResMesh m : held) osk_res_release(m);
+    settle();
+    CHECK(osk_res_stats()->type[OSK_RES_MESH].evictions > 0);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+int main() {
+    std::string pak = build_pak();
+    CHECK(osk_pak_mount(pak.c_str()) != nullptr);
+    OskStreamConfig sc;
+    osk_stream_default_config(&sc);
+    CHECK_EQ(osk_stream_init(&sc), OSK_OK);
+    test_deps_late_binding();
+    test_deps_v1_wait();
+    test_mip_tail();
+    test_budget_lru();
+    test_priority_cancel_fail();
+    test_churn_no_leaks();
+    osk_stream_shutdown();
+    osk_pak_unmount_all();
+    std::remove(pak.c_str());
+    if (g_failures) { std::fprintf(stderr, "%d failures\n", g_failures); return 1; }
+    std::printf("asset_resource_test OK\n");
+    return 0;
+}

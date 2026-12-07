@@ -1,0 +1,17 @@
+/* inc_effect_frag.cg - unlit effect fragment. Not a program.
+ * Skyrim's effect PS: base texture * BaseColor * vertex colour, fog lerp (greyscale palette,
+ * soft depth fade and membrane rim are dropped on Vita).
+ * Options: OSK_ADDITIVE  additive blending: fog fades the effect out instead of tinting it. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOORD2,
+           uniform sampler2D uBase : TEXUNIT0) : COLOR
+{
+    half4 c = (half4)tex2D(uBase, vUV) * vColor;
+#ifdef OSK_ADDITIVE
+    c.rgb = osk_grade(c.rgb) * (1.0 - vFog.a);
+#else
+    c.rgb = osk_grade(osk_apply_fog(c.rgb, vFog));
+#endif
+    return c;
+}

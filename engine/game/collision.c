@@ -1,0 +1,1142 @@
+#include "game/collision.h"
+
+#include <string.h>
+
+#include <osk/mesh.h>
+
+#include "game/game_math.h"
+
+#define CELL_VERTS OSK_TERRAIN_CELL_VERTS
+#define CELL_QUADS (CELL_VERTS - 1)
+#define BUCKET_SIZE 512.0f
+#define BUCKET_HEADS 1024u
+#define LARGE_BUCKET_LIMIT 64
+#define LEAF_TRIS 4
+#define BVH_STACK 64
+#define NIL 0xFFFFFFFFu
+
+typedef struct Cell {
+    s32 gx, gy;
+    u8 used, has_terrain, has_water;
+    f32 water;
+    f32 zmin, zmax;
+    u32 diag[8];
+    f32 height[CELL_VERTS * CELL_VERTS];
+} Cell;
+
+typedef struct Instance {
+    const OskColShape *shape; /* NULL = free slot */
+    f32 world[12], inverse[12];
+    f32 min[3], max[3];
+    s32 bx0, by0, bx1, by1;
+    u32 group, owner;
+    u32 next;                 /* free list, or large list */
+    u8 large;
+} Instance;
+
+typedef struct Node {
+    u32 inst, next;
+    s32 bx, by;
+} Node;
+
+struct OskCollisionWorld {
+    OskCollisionConfig cfg;
+    Cell *cells;
+    Instance *inst;
+    Node *nodes;
+    u32 free_inst, free_node, free_node_count, large_head;
+    u32 inst_high; /* one past the highest slot ever used */
+    int exterior;
+    int has_default_water;
+    f32 default_water;
+    u32 heads[BUCKET_HEADS];
+};
+
+/* ======================== shapes ======================== */
+
+size_t osk_colshape_size(u32 vert_count, u32 tri_count) {
+    return sizeof(OskColShape) + (size_t)(tri_count + 1) * sizeof(OskColNode) +
+           (size_t)vert_count * 12 + (size_t)tri_count * 6 + 16;
+}
+
+size_t osk_colshape_scratch_size(u32 tri_count) { return (size_t)tri_count * sizeof(u32); }
+
+typedef struct Builder {
+    const f32 *verts;
+    const u16 *idx;
+    u32 *order;
+    OskColNode *nodes;
+    u32 node_count;
+} Builder;
+
+static f32 tri_centroid(const Builder *b, u32 tri, int axis) {
+    const u16 *i = &b->idx[tri * 3];
+    return b->verts[i[0] * 3 + axis] + b->verts[i[1] * 3 + axis] + b->verts[i[2] * 3 + axis];
+}
+
+/* Quickselect (Hoare partition): order[nth] gets the nth smallest centroid on `axis`. */
+static void select_nth(Builder *b, u32 lo, u32 hi, u32 nth, int axis) {
+    while (hi - lo > 1) {
+        f32 pivot = tri_centroid(b, b->order[lo + (hi - 1 - lo) / 2], axis);
+        s32 i = (s32)lo - 1, j = (s32)hi;
+        for (;;) {
+            do i++; while (tri_centroid(b, b->order[i], axis) < pivot);
+            do j--; while (tri_centroid(b, b->order[j], axis) > pivot);
+            if (i >= j) break;
+            u32 t = b->order[i];
+            b->order[i] = b->order[j];
+            b->order[j] = t;
+        }
+        u32 split = (u32)j + 1;
+        if (nth < split) hi = split;
+        else lo = split;
+    }
+}
+
+static void build_node(Builder *b, u32 first, u32 count) {
+    OskColNode *n = &b->nodes[b->node_count++];
+    f32 cmin[3] = { 1e30f, 1e30f, 1e30f }, cmax[3] = { -1e30f, -1e30f, -1e30f };
+    for (int a = 0; a < 3; a++) { n->min[a] = 1e30f; n->max[a] = -1e30f; }
+    for (u32 t = first; t < first + count; t++) {
+        u32 tri = b->order[t];
+        for (int a = 0; a < 3; a++) {
+            for (int k = 0; k < 3; k++) {
+                f32 v = b->verts[b->idx[tri * 3 + k] * 3 + a];
+                n->min[a] = gm_minf(n->min[a], v);
+                n->max[a] = gm_maxf(n->max[a], v);
+            }
+            f32 c = tri_centroid(b, tri, a);
+            cmin[a] = gm_minf(cmin[a], c);
+            cmax[a] = gm_maxf(cmax[a], c);
+        }
+    }
+    if (count <= LEAF_TRIS) {
+        n->first = first;
+        n->count = count;
+        return;
+    }
+    int axis = 0;
+    if (cmax[1] - cmin[1] > cmax[axis] - cmin[axis]) axis = 1;
+    if (cmax[2] - cmin[2] > cmax[axis] - cmin[axis]) axis = 2;
+    u32 half = count / 2;
+    select_nth(b, first, first + count, first + half, axis);
+    n->count = 0;
+    build_node(b, first, half);
+    n->first = b->node_count;
+    build_node(b, first + half, count - half);
+}
+
+const OskColShape *osk_colshape_build(void *mem, size_t mem_size, const f32 *verts, u32 vert_count,
+                                      const u16 *indices, u32 tri_count, void *scratch, size_t scratch_size) {
+    if (!mem || !verts || !indices || !scratch || !tri_count || !vert_count || vert_count > 65535u) return NULL;
+    if (mem_size < osk_colshape_size(vert_count, tri_count) || scratch_size < osk_colshape_scratch_size(tri_count))
+        return NULL;
+    if ((uintptr_t)mem & 3u) return NULL;
+    for (u32 i = 0; i < tri_count * 3; i++)
+        if (indices[i] >= vert_count) return NULL;
+
+    OskColShape *s = (OskColShape *)mem;
+    memset(s, 0, sizeof(*s));
+    s->magic = OSK_COLSHAPE_MAGIC;
+    s->vert_count = vert_count;
+    s->tri_count = tri_count;
+    s->node_offset = (u32)sizeof(OskColShape);
+
+    Builder b = { verts, indices, (u32 *)scratch, (OskColNode *)((u8 *)mem + s->node_offset), 0 };
+    for (u32 i = 0; i < tri_count; i++) b.order[i] = i;
+    build_node(&b, 0, tri_count);
+    s->node_count = b.node_count;
+    memcpy(s->min, b.nodes[0].min, sizeof(s->min));
+    memcpy(s->max, b.nodes[0].max, sizeof(s->max));
+
+    s->vert_offset = s->node_offset + b.node_count * (u32)sizeof(OskColNode);
+    memcpy((u8 *)mem + s->vert_offset, verts, (size_t)vert_count * 12);
+    s->index_offset = s->vert_offset + vert_count * 12;
+    u16 *out = (u16 *)((u8 *)mem + s->index_offset);
+    for (u32 t = 0; t < tri_count; t++) memcpy(&out[t * 3], &indices[b.order[t] * 3], 6);
+    return s;
+}
+
+/* ======================== world ======================== */
+
+static size_t world_layout(const OskCollisionConfig *c, size_t *cells, size_t *inst, size_t *nodes) {
+    size_t off = OSK_ALIGN_UP(sizeof(struct OskCollisionWorld), (size_t)16);
+    *cells = off;
+    off = OSK_ALIGN_UP(off + sizeof(Cell) * c->max_cells, (size_t)16);
+    *inst = off;
+    off = OSK_ALIGN_UP(off + sizeof(Instance) * c->max_instances, (size_t)16);
+    *nodes = off;
+    off += sizeof(Node) * c->max_bucket_nodes;
+    return off;
+}
+
+size_t osk_collision_world_size(const OskCollisionConfig *cfg) {
+    size_t a, b, c;
+    return world_layout(cfg, &a, &b, &c) + 16;
+}
+
+OskCollisionWorld *osk_collision_world_init(void *mem, size_t mem_size, const OskCollisionConfig *cfg) {
+    if (!mem || mem_size < osk_collision_world_size(cfg)) return NULL;
+    u8 *base = (u8 *)OSK_ALIGN_UP((uintptr_t)mem, (uintptr_t)16);
+    OskCollisionWorld *w = (OskCollisionWorld *)base;
+    size_t cells, inst, nodes;
+    world_layout(cfg, &cells, &inst, &nodes);
+    memset(w, 0, sizeof(*w));
+    w->cfg = *cfg;
+    w->cells = (Cell *)(base + cells);
+    w->inst = (Instance *)(base + inst);
+    w->nodes = (Node *)(base + nodes);
+    osk_collision_world_clear(w);
+    return w;
+}
+
+void osk_collision_world_clear(OskCollisionWorld *w) {
+    memset(w->cells, 0, sizeof(Cell) * w->cfg.max_cells);
+    memset(w->inst, 0, sizeof(Instance) * w->cfg.max_instances);
+    for (u32 i = 0; i < w->cfg.max_instances; i++) w->inst[i].next = i + 1 < w->cfg.max_instances ? i + 1 : NIL;
+    for (u32 i = 0; i < w->cfg.max_bucket_nodes; i++)
+        w->nodes[i].next = i + 1 < w->cfg.max_bucket_nodes ? i + 1 : NIL;
+    w->free_inst = w->cfg.max_instances ? 0 : NIL;
+    w->free_node = w->cfg.max_bucket_nodes ? 0 : NIL;
+    w->free_node_count = w->cfg.max_bucket_nodes;
+    w->large_head = NIL;
+    w->inst_high = 0;
+    w->has_default_water = 0;
+    for (u32 i = 0; i < BUCKET_HEADS; i++) w->heads[i] = NIL;
+}
+
+void osk_collision_set_exterior(OskCollisionWorld *w, int exterior) { w->exterior = exterior; }
+
+/* ---- cells ---- */
+
+static Cell *find_cell(const OskCollisionWorld *w, s32 gx, s32 gy) {
+    for (u32 i = 0; i < w->cfg.max_cells; i++) {
+        Cell *c = &w->cells[i];
+        if (c->used && c->gx == gx && c->gy == gy) return c;
+    }
+    return NULL;
+}
+
+static Cell *get_cell(OskCollisionWorld *w, s32 gx, s32 gy) {
+    Cell *c = find_cell(w, gx, gy);
+    if (c) return c;
+    for (u32 i = 0; i < w->cfg.max_cells; i++) {
+        c = &w->cells[i];
+        if (!c->used) {
+            memset(c, 0, sizeof(*c));
+            c->used = 1;
+            c->gx = gx;
+            c->gy = gy;
+            return c;
+        }
+    }
+    return NULL;
+}
+
+int osk_collision_add_terrain_heights(OskCollisionWorld *w, s32 gx, s32 gy, const f32 *heights,
+                                      const u32 *diag_bits) {
+    Cell *c = get_cell(w, gx, gy);
+    if (!c) return OSK_ERR_NOMEM;
+    memcpy(c->height, heights, sizeof(c->height));
+    if (diag_bits) memcpy(c->diag, diag_bits, sizeof(c->diag));
+    else memset(c->diag, 0, sizeof(c->diag));
+    c->zmin = c->zmax = heights[0];
+    for (int i = 1; i < CELL_VERTS * CELL_VERTS; i++) {
+        c->zmin = gm_minf(c->zmin, heights[i]);
+        c->zmax = gm_maxf(c->zmax, heights[i]);
+    }
+    c->has_terrain = 1;
+    return OSK_OK;
+}
+
+/* Derive the per-quad diagonal from the shared 17x17 index buffer. */
+static int read_diagonals(const u16 *idx, u32 index_count, u32 diag[8]) {
+    memset(diag, 0, 8 * sizeof(u32));
+    for (u32 t = 0; t + 2 < index_count; t += 3) {
+        u32 x[3], y[3];
+        for (int k = 0; k < 3; k++) {
+            if (idx[t + k] >= 17 * 17) return 0;
+            x[k] = idx[t + k] % 17u;
+            y[k] = idx[t + k] / 17u;
+        }
+        u32 qx = x[0], qy = y[0];
+        for (int k = 1; k < 3; k++) {
+            if (x[k] < qx) qx = x[k];
+            if (y[k] < qy) qy = y[k];
+        }
+        u32 corners = 0;
+        for (int k = 0; k < 3; k++) {
+            if (x[k] - qx > 1 || y[k] - qy > 1) return 0;
+            corners |= 1u << ((x[k] - qx) + 2 * (y[k] - qy)); /* SW=0 SE=1 NW=2 NE=3 */
+        }
+        if (qx > 15 || qy > 15) return 0;
+        if ((corners & 0x9u) != 0x9u) { /* does not contain both SW and NE: SE-NW diagonal */
+            u32 bit = qy * 16 + qx;
+            diag[bit >> 5] |= 1u << (bit & 31);
+        }
+    }
+    return 1;
+}
+
+int osk_collision_add_terrain(OskCollisionWorld *w, const void *payload, size_t size) {
+    const u8 *p = (const u8 *)payload;
+    if (!p || size < sizeof(OskTerrainHeader)) return OSK_ERR_FORMAT;
+    OskTerrainHeader h;
+    memcpy(&h, p, sizeof(h));
+    if (h.magic != OSK_TERRAIN_MAGIC || h.version != OSK_WORLD_VERSION || h.vertex_format != OSK_VF_TERRAIN)
+        return OSK_ERR_FORMAT;
+
+    const u32 stride = osk_vertex_stride(OSK_VF_TERRAIN);
+    const u32 qv = OSK_TERRAIN_QUAD_VERTS;
+    f32 heights[CELL_VERTS * CELL_VERTS];
+    for (int q = 0; q < 4; q++) {
+        size_t off = h.quad[q].vertex_offset;
+        if (off > size || (size_t)qv * qv * stride > size - off) return OSK_ERR_FORMAT;
+        u32 ox = (q & 1) ? 16 : 0, oy = (q & 2) ? 16 : 0;
+        for (u32 j = 0; j < qv; j++) {
+            for (u32 i = 0; i < qv; i++) {
+                s16 v[3];
+                memcpy(v, p + off + (size_t)(j * qv + i) * stride, sizeof(v));
+                f32 x = (f32)v[0] * h.pos_scale[0] + h.pos_bias[0];
+                f32 y = (f32)v[1] * h.pos_scale[1] + h.pos_bias[1];
+                f32 ex = (f32)h.grid_x * OSK_CELL_SIZE + (f32)(ox + i) * OSK_TERRAIN_SPACING;
+                f32 ey = (f32)h.grid_y * OSK_CELL_SIZE + (f32)(oy + j) * OSK_TERRAIN_SPACING;
+                if (fabsf(x - ex) > 2.0f || fabsf(y - ey) > 2.0f) return OSK_ERR_FORMAT;
+                heights[(oy + j) * CELL_VERTS + ox + i] = (f32)v[2] * h.pos_scale[2] + h.pos_bias[2];
+            }
+        }
+    }
+
+    u32 diag[8] = { 0 };
+    if (h.index_count) {
+        size_t off = h.index_offset;
+        if ((off & 1u) || ((uintptr_t)p & 1u) || off > size || (size_t)h.index_count * 2 > size - off)
+            return OSK_ERR_FORMAT;
+        if (!read_diagonals((const u16 *)(const void *)(p + off), h.index_count, diag)) return OSK_ERR_FORMAT;
+    }
+    return osk_collision_add_terrain_heights(w, h.grid_x, h.grid_y, heights, diag);
+}
+
+void osk_collision_remove_cell(OskCollisionWorld *w, s32 gx, s32 gy) {
+    Cell *c = find_cell(w, gx, gy);
+    if (c) c->used = 0;
+}
+
+static s32 floor_div(f32 v, f32 size) { return (s32)floorf(v / size); }
+
+typedef struct Quad {
+    f32 x0, y0;
+    f32 sw, se, nw, ne;
+    int flip; /* SE-NW diagonal */
+} Quad;
+
+/* Global quad coordinates: quad (qx,qy) covers [qx*128,(qx+1)*128). */
+static int get_quad(const OskCollisionWorld *w, s32 qx, s32 qy, const Cell **cache, Quad *q) {
+    s32 gx = qx >= 0 ? qx / CELL_QUADS : -((-qx + CELL_QUADS - 1) / CELL_QUADS);
+    s32 gy = qy >= 0 ? qy / CELL_QUADS : -((-qy + CELL_QUADS - 1) / CELL_QUADS);
+    const Cell *c = *cache;
+    if (!c || c->gx != gx || c->gy != gy) {
+        c = find_cell(w, gx, gy);
+        if (!c) return 0;
+        *cache = c;
+    }
+    if (!c->has_terrain) return 0;
+    u32 i = (u32)(qx - gx * CELL_QUADS), j = (u32)(qy - gy * CELL_QUADS);
+    const f32 *h = &c->height[j * CELL_VERTS + i];
+    q->x0 = (f32)qx * OSK_TERRAIN_SPACING;
+    q->y0 = (f32)qy * OSK_TERRAIN_SPACING;
+    q->sw = h[0];
+    q->se = h[1];
+    q->nw = h[CELL_VERTS];
+    q->ne = h[CELL_VERTS + 1];
+    u32 bit = (j & 15u) * 16 + (i & 15u);
+    q->flip = (c->diag[bit >> 5] >> (bit & 31)) & 1u;
+    return 1;
+}
+
+static void quad_triangles(const Quad *q, f32 tri[2][3][3]) {
+    f32 x1 = q->x0 + OSK_TERRAIN_SPACING, y1 = q->y0 + OSK_TERRAIN_SPACING;
+    f32 sw[3] = { q->x0, q->y0, q->sw }, se[3] = { x1, q->y0, q->se };
+    f32 nw[3] = { q->x0, y1, q->nw }, ne[3] = { x1, y1, q->ne };
+    const f32 *a[2][3] = { { sw, se, ne }, { sw, ne, nw } };
+    const f32 *b[2][3] = { { sw, se, nw }, { se, ne, nw } };
+    for (int t = 0; t < 2; t++)
+        for (int k = 0; k < 3; k++) gm_copy(tri[t][k], q->flip ? b[t][k] : a[t][k]);
+}
+
+int osk_collision_terrain_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *z, f32 normal[3]) {
+    s32 qx = floor_div(x, OSK_TERRAIN_SPACING), qy = floor_div(y, OSK_TERRAIN_SPACING);
+    const Cell *cache = NULL;
+    Quad q;
+    if (!get_quad(w, qx, qy, &cache, &q)) return 0;
+    f32 fx = (x - q.x0) / OSK_TERRAIN_SPACING, fy = (y - q.y0) / OSK_TERRAIN_SPACING;
+    f32 h, dx, dy;
+    if (!q.flip) {
+        if (fx >= fy) { dx = q.se - q.sw; dy = q.ne - q.se; }
+        else { dx = q.ne - q.nw; dy = q.nw - q.sw; }
+        h = q.sw + dx * fx + dy * fy;
+    } else if (fx + fy <= 1.0f) {
+        dx = q.se - q.sw;
+        dy = q.nw - q.sw;
+        h = q.sw + dx * fx + dy * fy;
+    } else {
+        dx = q.ne - q.nw;
+        dy = q.ne - q.se;
+        h = q.ne - dx * (1.0f - fx) - dy * (1.0f - fy);
+    }
+    if (z) *z = h;
+    if (normal) {
+        f32 n[3] = { -dx / OSK_TERRAIN_SPACING, -dy / OSK_TERRAIN_SPACING, 1.0f };
+        gm_normalize(normal, n);
+    }
+    return 1;
+}
+
+int osk_collision_is_blocked_unloaded(const OskCollisionWorld *w, f32 x, f32 y) {
+    if (!w->exterior) return 0;
+    const Cell *c = find_cell(w, floor_div(x, OSK_CELL_SIZE), floor_div(y, OSK_CELL_SIZE));
+    return !c || !c->has_terrain;
+}
+
+int osk_collision_set_water(OskCollisionWorld *w, s32 gx, s32 gy, f32 height) {
+    Cell *c = get_cell(w, gx, gy);
+    if (!c) return OSK_ERR_NOMEM;
+    c->has_water = 1;
+    c->water = height;
+    return OSK_OK;
+}
+
+void osk_collision_set_default_water(OskCollisionWorld *w, int enabled, f32 height) {
+    w->has_default_water = enabled;
+    w->default_water = height;
+}
+
+int osk_collision_water_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *z) {
+    const Cell *c = find_cell(w, floor_div(x, OSK_CELL_SIZE), floor_div(y, OSK_CELL_SIZE));
+    if (c && c->has_water) {
+        *z = c->water;
+        return 1;
+    }
+    if (w->has_default_water) {
+        *z = w->default_water;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- instances + broadphase ---- */
+
+static u32 bucket_hash(s32 bx, s32 by) {
+    return (((u32)bx * 73856093u) ^ ((u32)by * 19349663u)) & (BUCKET_HEADS - 1);
+}
+
+u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, const f32 *world,
+                               u32 group, u32 owner) {
+    static const f32 identity[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    if (!shape || shape->magic != OSK_COLSHAPE_MAGIC || w->free_inst == NIL) return 0;
+    if (!world) world = identity;
+    u32 slot = w->free_inst;
+    Instance *in = &w->inst[slot];
+    f32 inverse[12];
+    if (!gm_affine_inverse(inverse, world)) return 0;
+
+    f32 mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+    for (int c = 0; c < 8; c++) {
+        f32 p[3] = { (c & 1) ? shape->max[0] : shape->min[0], (c & 2) ? shape->max[1] : shape->min[1],
+                     (c & 4) ? shape->max[2] : shape->min[2] };
+        gm_xform_point(p, world, p);
+        for (int a = 0; a < 3; a++) {
+            mn[a] = gm_minf(mn[a], p[a]);
+            mx[a] = gm_maxf(mx[a], p[a]);
+        }
+    }
+    for (int a = 0; a < 3; a++) /* rejects NaN and absurd transforms from bad data */
+        if (!(mn[a] > -1e7f && mx[a] < 1e7f && mn[a] <= mx[a])) return 0;
+    s32 bx0 = floor_div(mn[0], BUCKET_SIZE), by0 = floor_div(mn[1], BUCKET_SIZE);
+    s32 bx1 = floor_div(mx[0], BUCKET_SIZE), by1 = floor_div(mx[1], BUCKET_SIZE);
+    s64 buckets = (s64)(bx1 - bx0 + 1) * (by1 - by0 + 1);
+    int large = buckets > LARGE_BUCKET_LIMIT;
+    if (!large && (u32)buckets > w->free_node_count) return 0;
+
+    w->free_inst = in->next;
+    in->shape = shape;
+    memcpy(in->world, world, sizeof(in->world));
+    memcpy(in->inverse, inverse, sizeof(in->inverse));
+    gm_copy(in->min, mn);
+    gm_copy(in->max, mx);
+    in->bx0 = bx0; in->by0 = by0; in->bx1 = bx1; in->by1 = by1;
+    in->group = group;
+    in->owner = owner;
+    in->large = (u8)large;
+    if (slot + 1 > w->inst_high) w->inst_high = slot + 1;
+    if (large) {
+        in->next = w->large_head;
+        w->large_head = slot;
+    } else {
+        in->next = NIL;
+        for (s32 by = by0; by <= by1; by++) {
+            for (s32 bx = bx0; bx <= bx1; bx++) {
+                u32 n = w->free_node;
+                w->free_node = w->nodes[n].next;
+                w->free_node_count--;
+                u32 h = bucket_hash(bx, by);
+                w->nodes[n] = (Node){ slot, w->heads[h], bx, by };
+                w->heads[h] = n;
+            }
+        }
+    }
+    return slot + 1;
+}
+
+void osk_collision_remove_instance(OskCollisionWorld *w, u32 id) {
+    if (!id || id > w->cfg.max_instances) return;
+    u32 slot = id - 1;
+    Instance *in = &w->inst[slot];
+    if (!in->shape) return;
+    if (in->large) {
+        for (u32 *link = &w->large_head; *link != NIL; link = &w->inst[*link].next) {
+            if (*link == slot) {
+                *link = in->next;
+                break;
+            }
+        }
+    } else {
+        for (s32 by = in->by0; by <= in->by1; by++) {
+            for (s32 bx = in->bx0; bx <= in->bx1; bx++) {
+                for (u32 *link = &w->heads[bucket_hash(bx, by)]; *link != NIL; link = &w->nodes[*link].next) {
+                    Node *n = &w->nodes[*link];
+                    if (n->inst == slot && n->bx == bx && n->by == by) {
+                        u32 freed = *link;
+                        *link = n->next;
+                        n->next = w->free_node;
+                        w->free_node = freed;
+                        w->free_node_count++;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    in->shape = NULL;
+    in->next = w->free_inst;
+    w->free_inst = slot;
+}
+
+u32 osk_collision_remove_group(OskCollisionWorld *w, u32 group) {
+    u32 n = 0;
+    for (u32 i = 0; i < w->inst_high; i++) {
+        if (w->inst[i].shape && w->inst[i].group == group) {
+            osk_collision_remove_instance(w, i + 1);
+            n++;
+        }
+    }
+    return n;
+}
+
+static int aabb_overlap(const f32 amin[3], const f32 amax[3], const f32 bmin[3], const f32 bmax[3]) {
+    return amin[0] <= bmax[0] && amax[0] >= bmin[0] && amin[1] <= bmax[1] && amax[1] >= bmin[1] &&
+           amin[2] <= bmax[2] && amax[2] >= bmin[2];
+}
+
+typedef void (*InstanceFn)(void *user, const Instance *in);
+
+static void for_instances(const OskCollisionWorld *w, const f32 mn[3], const f32 mx[3], InstanceFn fn, void *user) {
+    s32 bx0 = floor_div(mn[0], BUCKET_SIZE), by0 = floor_div(mn[1], BUCKET_SIZE);
+    s32 bx1 = floor_div(mx[0], BUCKET_SIZE), by1 = floor_div(mx[1], BUCKET_SIZE);
+    if ((s64)(bx1 - bx0 + 1) * (by1 - by0 + 1) > (s64)w->inst_high) { /* huge query: scan instances */
+        for (u32 i = 0; i < w->inst_high; i++) {
+            const Instance *in = &w->inst[i];
+            if (in->shape && aabb_overlap(mn, mx, in->min, in->max)) fn(user, in);
+        }
+        return;
+    }
+    for (u32 i = w->large_head; i != NIL; i = w->inst[i].next)
+        if (aabb_overlap(mn, mx, w->inst[i].min, w->inst[i].max)) fn(user, &w->inst[i]);
+    for (s32 by = by0; by <= by1; by++) {
+        for (s32 bx = bx0; bx <= bx1; bx++) {
+            for (u32 n = w->heads[bucket_hash(bx, by)]; n != NIL; n = w->nodes[n].next) {
+                const Node *node = &w->nodes[n];
+                if (node->bx != bx || node->by != by) continue;
+                const Instance *in = &w->inst[node->inst];
+                /* report only from the first shared bucket, so no visited marks are needed */
+                if (bx != (in->bx0 > bx0 ? in->bx0 : bx0) || by != (in->by0 > by0 ? in->by0 : by0)) continue;
+                if (aabb_overlap(mn, mx, in->min, in->max)) fn(user, in);
+            }
+        }
+    }
+}
+
+/* ---- triangle gathering ---- */
+
+typedef void (*TriFn)(void *user, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain);
+
+typedef struct TriQuery {
+    const f32 *min, *max;
+    TriFn fn;
+    void *user;
+} TriQuery;
+
+static void visit_instance_tris(void *user, const Instance *in) {
+    const TriQuery *q = (const TriQuery *)user;
+    const OskColShape *s = in->shape;
+    const OskColNode *nodes = (const OskColNode *)((const u8 *)s + s->node_offset);
+    const f32 *verts = (const f32 *)(const void *)((const u8 *)s + s->vert_offset);
+    const u16 *idx = (const u16 *)(const void *)((const u8 *)s + s->index_offset);
+
+    /* query box in object space (conservative) */
+    f32 mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+    for (int c = 0; c < 8; c++) {
+        f32 p[3] = { (c & 1) ? q->max[0] : q->min[0], (c & 2) ? q->max[1] : q->min[1],
+                     (c & 4) ? q->max[2] : q->min[2] };
+        gm_xform_point(p, in->inverse, p);
+        for (int a = 0; a < 3; a++) {
+            mn[a] = gm_minf(mn[a], p[a]);
+            mx[a] = gm_maxf(mx[a], p[a]);
+        }
+    }
+
+    u32 stack[BVH_STACK];
+    int sp = 0;
+    stack[sp++] = 0;
+    while (sp) {
+        u32 ni = stack[--sp];
+        const OskColNode *n = &nodes[ni];
+        if (!aabb_overlap(mn, mx, n->min, n->max)) continue;
+        if (!n->count) {
+            if (sp + 2 <= BVH_STACK) {
+                stack[sp++] = n->first;
+                stack[sp++] = ni + 1;
+            }
+            continue;
+        }
+        for (u32 t = n->first; t < n->first + n->count; t++) {
+            f32 a[3], b[3], c[3];
+            gm_xform_point(a, in->world, &verts[idx[t * 3 + 0] * 3]);
+            gm_xform_point(b, in->world, &verts[idx[t * 3 + 1] * 3]);
+            gm_xform_point(c, in->world, &verts[idx[t * 3 + 2] * 3]);
+            q->fn(q->user, a, b, c, in->owner, 0);
+        }
+    }
+}
+
+static void for_triangles(const OskCollisionWorld *w, const f32 mn[3], const f32 mx[3], TriFn fn, void *user) {
+    s32 qx0 = floor_div(mn[0], OSK_TERRAIN_SPACING), qy0 = floor_div(mn[1], OSK_TERRAIN_SPACING);
+    s32 qx1 = floor_div(mx[0], OSK_TERRAIN_SPACING), qy1 = floor_div(mx[1], OSK_TERRAIN_SPACING);
+    const Cell *cache = NULL;
+    for (s32 qy = qy0; qy <= qy1; qy++) {
+        for (s32 qx = qx0; qx <= qx1; qx++) {
+            Quad q;
+            if (!get_quad(w, qx, qy, &cache, &q)) continue;
+            if (gm_maxf(gm_maxf(q.sw, q.se), gm_maxf(q.nw, q.ne)) < mn[2] ||
+                gm_minf(gm_minf(q.sw, q.se), gm_minf(q.nw, q.ne)) > mx[2])
+                continue;
+            f32 t[2][3][3];
+            quad_triangles(&q, t);
+            fn(user, t[0][0], t[0][1], t[0][2], OSK_COL_OWNER_NONE, 1);
+            fn(user, t[1][0], t[1][1], t[1][2], OSK_COL_OWNER_NONE, 1);
+        }
+    }
+    TriQuery tq = { mn, mx, fn, user };
+    for_instances(w, mn, mx, visit_instance_tris, &tq);
+}
+
+/* ======================== closest points ======================== */
+
+/* Ericson, Real-Time Collision Detection 5.1.5 */
+static void closest_on_tri(f32 out[3], const f32 p[3], const f32 a[3], const f32 b[3], const f32 c[3]) {
+    f32 ab[3], ac[3], ap[3], bp[3], cp[3];
+    gm_sub(ab, b, a);
+    gm_sub(ac, c, a);
+    gm_sub(ap, p, a);
+    f32 d1 = gm_dot(ab, ap), d2 = gm_dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) { gm_copy(out, a); return; }
+    gm_sub(bp, p, b);
+    f32 d3 = gm_dot(ab, bp), d4 = gm_dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) { gm_copy(out, b); return; }
+    f32 vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) { gm_madd(out, a, ab, d1 / (d1 - d3)); return; }
+    gm_sub(cp, p, c);
+    f32 d5 = gm_dot(ab, cp), d6 = gm_dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) { gm_copy(out, c); return; }
+    f32 vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) { gm_madd(out, a, ac, d2 / (d2 - d6)); return; }
+    f32 va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        f32 bc[3];
+        gm_sub(bc, c, b);
+        gm_madd(out, b, bc, (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+        return;
+    }
+    f32 denom = 1.0f / (va + vb + vc);
+    gm_madd(out, a, ab, vb * denom);
+    gm_madd(out, out, ac, vc * denom);
+}
+
+/* Ericson 5.1.9, segments p1q1 and p2q2. Returns squared distance. */
+static f32 closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]) {
+    f32 d1[3], d2[3], r[3];
+    gm_sub(d1, q1, p1);
+    gm_sub(d2, q2, p2);
+    gm_sub(r, p1, p2);
+    f32 a = gm_dot(d1, d1), e = gm_dot(d2, d2), f = gm_dot(d2, r), s = 0, t = 0;
+    if (a <= 1e-10f && e <= 1e-10f) {
+        /* both degenerate */
+    } else if (a <= 1e-10f) {
+        t = gm_clampf(f / e, 0, 1);
+    } else {
+        f32 c = gm_dot(d1, r);
+        if (e <= 1e-10f) {
+            s = gm_clampf(-c / a, 0, 1);
+        } else {
+            f32 b = gm_dot(d1, d2), denom = a * e - b * b;
+            s = denom > 1e-10f ? gm_clampf((b * f - c * e) / denom, 0, 1) : 0;
+            t = (b * s + f) / e;
+            if (t < 0) {
+                t = 0;
+                s = gm_clampf(-c / a, 0, 1);
+            } else if (t > 1) {
+                t = 1;
+                s = gm_clampf((b - c) / a, 0, 1);
+            }
+        }
+    }
+    gm_madd(c1, p1, d1, s);
+    gm_madd(c2, p2, d2, t);
+    f32 d[3];
+    gm_sub(d, c1, c2);
+    return gm_dot(d, d);
+}
+
+/* Segment/ray vs triangle (Moller-Trumbore, two-sided). Returns t along d, or -1. */
+static f32 ray_tri(const f32 o[3], const f32 d[3], const f32 a[3], const f32 b[3], const f32 c[3], f32 max_t) {
+    f32 e1[3], e2[3], p[3], s[3], q[3];
+    gm_sub(e1, b, a);
+    gm_sub(e2, c, a);
+    gm_cross(p, d, e2);
+    f32 det = gm_dot(e1, p);
+    if (fabsf(det) < 1e-9f) return -1;
+    f32 inv = 1.0f / det;
+    gm_sub(s, o, a);
+    f32 u = gm_dot(s, p) * inv;
+    if (u < -1e-5f || u > 1.00001f) return -1;
+    gm_cross(q, s, e1);
+    f32 v = gm_dot(d, q) * inv;
+    if (v < -1e-5f || u + v > 1.00001f) return -1;
+    f32 t = gm_dot(e2, q) * inv;
+    return (t >= 0 && t <= max_t) ? t : -1;
+}
+
+static f32 closest_seg_tri(const f32 p[3], const f32 q[3], const f32 a[3], const f32 b[3], const f32 c[3],
+                           f32 on_seg[3], f32 on_tri[3]) {
+    f32 d[3];
+    gm_sub(d, q, p);
+    f32 t = ray_tri(p, d, a, b, c, 1.0f);
+    if (t >= 0) {
+        gm_madd(on_seg, p, d, t);
+        gm_copy(on_tri, on_seg);
+        return 0;
+    }
+    f32 best, tp[3], v[3], c1[3], c2[3];
+    closest_on_tri(on_tri, p, a, b, c);
+    gm_copy(on_seg, p);
+    gm_sub(v, p, on_tri);
+    best = gm_dot(v, v);
+    closest_on_tri(tp, q, a, b, c);
+    gm_sub(v, q, tp);
+    if (gm_dot(v, v) < best) {
+        best = gm_dot(v, v);
+        gm_copy(on_seg, q);
+        gm_copy(on_tri, tp);
+    }
+    const f32 *edge[3][2] = { { a, b }, { b, c }, { c, a } };
+    for (int i = 0; i < 3; i++) {
+        f32 d2 = closest_seg_seg(p, q, edge[i][0], edge[i][1], c1, c2);
+        if (d2 < best) {
+            best = d2;
+            gm_copy(on_seg, c1);
+            gm_copy(on_tri, c2);
+        }
+    }
+    return sqrtf(best);
+}
+
+/* ======================== raycast ======================== */
+
+typedef struct RayQuery {
+    const f32 *origin, *dir; /* dir unit */
+    f32 best;
+    f32 normal[3];
+    u32 owner;
+    int terrain, found;
+} RayQuery;
+
+static void ray_consider(RayQuery *r, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain) {
+    f32 t = ray_tri(r->origin, r->dir, a, b, c, r->best);
+    if (t < 0) return;
+    f32 e1[3], e2[3], n[3];
+    gm_sub(e1, b, a);
+    gm_sub(e2, c, a);
+    gm_cross(n, e1, e2);
+    gm_normalize(n, n);
+    if (gm_dot(n, r->dir) > 0) gm_scale(n, n, -1);
+    r->best = t;
+    gm_copy(r->normal, n);
+    r->owner = owner;
+    r->terrain = terrain;
+    r->found = 1;
+}
+
+static int ray_box(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx[3], f32 max_t) {
+    f32 t0 = 0, t1 = max_t;
+    for (int a = 0; a < 3; a++) {
+        if (fabsf(d[a]) < 1e-12f) {
+            if (o[a] < mn[a] || o[a] > mx[a]) return 0;
+            continue;
+        }
+        f32 inv = 1.0f / d[a], n = (mn[a] - o[a]) * inv, f = (mx[a] - o[a]) * inv;
+        if (n > f) { f32 s = n; n = f; f = s; }
+        t0 = gm_maxf(t0, n);
+        t1 = gm_minf(t1, f * 1.00001f);
+        if (t0 > t1) return 0;
+    }
+    return 1;
+}
+
+static void ray_instance(void *user, const Instance *in) {
+    RayQuery *r = (RayQuery *)user;
+    if (!ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
+    const OskColShape *s = in->shape;
+    const OskColNode *nodes = (const OskColNode *)((const u8 *)s + s->node_offset);
+    const f32 *verts = (const f32 *)(const void *)((const u8 *)s + s->vert_offset);
+    const u16 *idx = (const u16 *)(const void *)((const u8 *)s + s->index_offset);
+    /* object-space ray; the direction is not renormalised so t stays in world units */
+    f32 o[3], d[3];
+    gm_xform_point(o, in->inverse, r->origin);
+    gm_xform_vec(d, in->inverse, r->dir);
+    u32 stack[BVH_STACK];
+    int sp = 0;
+    stack[sp++] = 0;
+    while (sp) {
+        u32 ni = stack[--sp];
+        const OskColNode *n = &nodes[ni];
+        if (!ray_box(o, d, n->min, n->max, r->best)) continue;
+        if (!n->count) {
+            if (sp + 2 <= BVH_STACK) {
+                stack[sp++] = n->first;
+                stack[sp++] = ni + 1;
+            }
+            continue;
+        }
+        for (u32 t = n->first; t < n->first + n->count; t++) {
+            f32 dist = ray_tri(o, d, &verts[idx[t * 3] * 3], &verts[idx[t * 3 + 1] * 3],
+                               &verts[idx[t * 3 + 2] * 3], r->best);
+            if (dist < 0) continue;
+            f32 a[3], b[3], c[3];
+            gm_xform_point(a, in->world, &verts[idx[t * 3] * 3]);
+            gm_xform_point(b, in->world, &verts[idx[t * 3 + 1] * 3]);
+            gm_xform_point(c, in->world, &verts[idx[t * 3 + 2] * 3]);
+            f32 e1[3], e2[3], nrm[3];
+            gm_sub(e1, b, a);
+            gm_sub(e2, c, a);
+            gm_cross(nrm, e1, e2);
+            gm_normalize(nrm, nrm);
+            if (gm_dot(nrm, r->dir) > 0) gm_scale(nrm, nrm, -1);
+            r->best = dist;
+            gm_copy(r->normal, nrm);
+            r->owner = in->owner;
+            r->terrain = 0;
+            r->found = 1;
+        }
+    }
+}
+
+/* 2D grid walk over terrain quads in ray order; stops at the first hit. */
+static void ray_terrain(const OskCollisionWorld *w, RayQuery *r) {
+    const f32 *o = r->origin, *d = r->dir;
+    s32 qx = floor_div(o[0], OSK_TERRAIN_SPACING), qy = floor_div(o[1], OSK_TERRAIN_SPACING);
+    s32 sx = d[0] > 0 ? 1 : -1, sy = d[1] > 0 ? 1 : -1;
+    f32 tx = 1e30f, ty = 1e30f, dtx = 1e30f, dty = 1e30f;
+    if (fabsf(d[0]) > 1e-9f) {
+        tx = ((f32)(qx + (sx > 0)) * OSK_TERRAIN_SPACING - o[0]) / d[0];
+        dtx = OSK_TERRAIN_SPACING / fabsf(d[0]);
+    }
+    if (fabsf(d[1]) > 1e-9f) {
+        ty = ((f32)(qy + (sy > 0)) * OSK_TERRAIN_SPACING - o[1]) / d[1];
+        dty = OSK_TERRAIN_SPACING / fabsf(d[1]);
+    }
+    const Cell *cache = NULL;
+    f32 entry = 0;
+    for (int i = 0; i < 8192 && entry <= r->best; i++) {
+        Quad q;
+        if (get_quad(w, qx, qy, &cache, &q)) {
+            f32 t[2][3][3];
+            quad_triangles(&q, t);
+            ray_consider(r, t[0][0], t[0][1], t[0][2], OSK_COL_OWNER_NONE, 1);
+            ray_consider(r, t[1][0], t[1][1], t[1][2], OSK_COL_OWNER_NONE, 1);
+        }
+        if (tx < ty) {
+            entry = tx;
+            tx += dtx;
+            qx += sx;
+        } else {
+            entry = ty;
+            ty += dty;
+            qy += sy;
+        }
+    }
+}
+
+int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
+                          OskRayHit *hit) {
+    f32 d[3];
+    if (gm_normalize(d, dir) < 1e-6f || !(max_dist > 0)) return 0;
+    RayQuery r;
+    memset(&r, 0, sizeof(r));
+    r.origin = origin;
+    r.dir = d;
+    r.best = max_dist;
+    r.owner = OSK_COL_OWNER_NONE;
+    ray_terrain(w, &r);
+    f32 mn[3], mx[3];
+    for (int a = 0; a < 3; a++) {
+        f32 end = origin[a] + d[a] * r.best;
+        mn[a] = gm_minf(origin[a], end);
+        mx[a] = gm_maxf(origin[a], end);
+    }
+    for_instances(w, mn, mx, ray_instance, &r);
+    if (!r.found) return 0;
+    if (hit) {
+        hit->distance = r.best;
+        gm_madd(hit->point, origin, d, r.best);
+        gm_copy(hit->normal, r.normal);
+        hit->owner = r.owner;
+        hit->terrain = (u8)r.terrain;
+    }
+    return 1;
+}
+
+/* ======================== capsule sweep ======================== */
+
+typedef struct SweepQuery {
+    const f32 *feet, *motion;
+    f32 radius, seg_len, target, tol, motion_len, backoff;
+    f32 best_t;
+    OskSweepHit hit;
+    int found;
+} SweepQuery;
+
+/* Conservative advancement of the capsule's core segment against one triangle. Both shapes are
+ * convex and the motion is a pure translation, so advancing by gap/approach never overshoots.
+ * Coordinates are relative to the start position to keep float precision far from the origin. */
+static void sweep_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc[3], u32 owner, int terrain) {
+    SweepQuery *s = (SweepQuery *)user;
+    f32 a[3], b[3], c[3];
+    gm_sub(a, wa, s->feet);
+    gm_sub(b, wb, s->feet);
+    gm_sub(c, wc, s->feet);
+
+    f32 face[3], e1[3], e2[3];
+    gm_sub(e1, b, a);
+    gm_sub(e2, c, a);
+    gm_cross(face, e1, e2);
+    if (gm_normalize(face, face) < 1e-6f) return;
+
+    const f32 *m = s->motion;
+    f32 t = 0, n[3], on_seg[3], on_tri[3];
+    for (int it = 0;; it++) {
+        f32 p[3] = { m[0] * t, m[1] * t, m[2] * t + s->radius };
+        f32 q[3] = { p[0], p[1], p[2] + s->seg_len };
+        f32 d = closest_seg_tri(p, q, a, b, c, on_seg, on_tri);
+        if (d > 1e-4f) {
+            gm_sub(n, on_seg, on_tri);
+            gm_scale(n, n, 1.0f / d);
+        } else {
+            gm_copy(n, face);
+            if (gm_dot(n, m) > 0) gm_scale(n, n, -1);
+        }
+        f32 approach = -gm_dot(m, n);
+        if (approach <= 1e-4f * s->motion_len) return; /* parallel or separating: never gets closer */
+        f32 gap = d - s->target;
+        if (gap <= s->tol || it >= 32) {
+            /* stop `skin` short although contact is detected at half that distance */
+            t = gm_maxf(0, t - s->backoff / approach);
+            break;
+        }
+        t += gap / approach;
+        if (t > 1.0f || (s->found && t > s->best_t + s->backoff / approach)) return;
+    }
+    if (t > s->best_t + 1e-6f) return;
+    if (s->found) {
+        if (t > s->best_t + 1e-6f) return;
+        /* simultaneous contacts: report the most floor-like one */
+        if (t > s->best_t - 1e-6f && n[2] <= s->hit.normal[2]) return;
+    }
+    s->found = 1;
+    s->best_t = t;
+    s->hit.t = t;
+    gm_copy(s->hit.normal, n);
+    if (gm_dot(face, n) < 0) gm_scale(face, face, -1);
+    gm_copy(s->hit.face_normal, face);
+    gm_add(s->hit.point, on_tri, s->feet);
+    s->hit.owner = owner;
+    s->hit.terrain = (u8)terrain;
+}
+
+static void capsule_bounds(const OskCapsule *cap, const f32 feet[3], const f32 motion[3], f32 pad, f32 mn[3],
+                           f32 mx[3]) {
+    for (int a = 0; a < 3; a++) {
+        f32 lo = feet[a], hi = feet[a];
+        if (a < 2) {
+            lo -= cap->radius;
+            hi += cap->radius;
+        } else {
+            hi += cap->height;
+        }
+        f32 m = motion ? motion[a] : 0;
+        mn[a] = lo + gm_minf(0, m) - pad;
+        mx[a] = hi + gm_maxf(0, m) + pad;
+    }
+}
+
+int osk_collision_sweep_capsule(const OskCollisionWorld *w, const OskCapsule *cap, const f32 feet[3],
+                                const f32 motion[3], f32 skin, OskSweepHit *hit) {
+    SweepQuery s;
+    memset(&s, 0, sizeof(s));
+    s.feet = feet;
+    s.motion = motion;
+    s.motion_len = gm_len(motion);
+    if (!(s.motion_len > 1e-6f)) return 0;
+    s.radius = cap->radius;
+    s.seg_len = gm_maxf(0, cap->height - 2 * cap->radius);
+    /* Contact is detected at half the skin, rest is at the full skin. The band between them lets a
+     * resting capsule slide across the internal edges of a flat surface without catching. */
+    s.target = cap->radius + skin * 0.5f;
+    s.backoff = skin * 0.5f;
+    s.tol = gm_maxf(skin * 0.125f, 0.01f);
+    s.best_t = 1.0f;
+    f32 mn[3], mx[3];
+    capsule_bounds(cap, feet, motion, skin + 1.0f, mn, mx);
+    for_triangles(w, mn, mx, sweep_tri, &s);
+    if (s.found && hit) *hit = s.hit;
+    return s.found;
+}
+
+int osk_collision_ground_probe(const OskCollisionWorld *w, const OskCapsule *cap, const f32 feet[3],
+                               f32 max_dist, f32 skin, OskSweepHit *hit) {
+    f32 m[3] = { 0, 0, -max_dist };
+    return osk_collision_sweep_capsule(w, cap, feet, m, skin, hit);
+}
+
+typedef struct PenQuery {
+    const f32 *feet;
+    f32 radius, seg_len;
+    f32 depth;
+    f32 normal[3];
+} PenQuery;
+
+static void pen_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc[3], u32 owner, int terrain) {
+    PenQuery *p = (PenQuery *)user;
+    f32 a[3], b[3], c[3], on_seg[3], on_tri[3], n[3];
+    gm_sub(a, wa, p->feet);
+    gm_sub(b, wb, p->feet);
+    gm_sub(c, wc, p->feet);
+    f32 s0[3] = { 0, 0, p->radius }, s1[3] = { 0, 0, p->radius + p->seg_len };
+    f32 d = closest_seg_tri(s0, s1, a, b, c, on_seg, on_tri);
+    f32 depth = p->radius - d;
+    if (depth <= p->depth) return;
+    if (d > 1e-4f) {
+        gm_sub(n, on_seg, on_tri);
+        gm_scale(n, n, 1.0f / d);
+    } else { /* the axis crosses the triangle: push towards the side holding the capsule centre */
+        f32 e1[3], e2[3], mid[3] = { 0, 0, p->radius + p->seg_len * 0.5f }, rel[3];
+        gm_sub(e1, b, a);
+        gm_sub(e2, c, a);
+        gm_cross(n, e1, e2);
+        if (gm_normalize(n, n) < 1e-6f) return;
+        gm_sub(rel, mid, a);
+        f32 side = gm_dot(rel, n);
+        if (side < 0 || (side == 0 && n[2] < 0)) gm_scale(n, n, -1);
+    }
+    p->depth = depth;
+    gm_copy(p->normal, n);
+}
+
+int osk_collision_depenetrate(const OskCollisionWorld *w, const OskCapsule *cap, f32 feet[3], f32 skin) {
+    int applied = 0;
+    for (int it = 0; it < 4; it++) {
+        PenQuery p;
+        memset(&p, 0, sizeof(p));
+        p.feet = feet;
+        p.radius = cap->radius;
+        p.seg_len = gm_maxf(0, cap->height - 2 * cap->radius);
+        p.depth = 0.01f;
+        f32 mn[3], mx[3];
+        capsule_bounds(cap, feet, NULL, 1.0f, mn, mx);
+        for_triangles(w, mn, mx, pen_tri, &p);
+        if (p.depth <= 0.01f) break;
+        gm_madd(feet, feet, p.normal, p.depth + skin);
+        applied++;
+    }
+    return applied;
+}
+
+void osk_collision_move_slide(const OskCollisionWorld *w, const OskCapsule *cap, f32 feet[3],
+                              const f32 motion[3], f32 skin, f32 walk_cos, int steep_as_wall,
+                              OskSlideResult *out) {
+    OskSlideResult res;
+    memset(&res, 0, sizeof(res));
+    f32 rem[3], planes[5][3];
+    int nplanes = 0;
+    gm_copy(rem, motion);
+    for (int it = 0; it < 5; it++) {
+        if (gm_dot(rem, rem) < 1e-8f) break;
+        OskSweepHit h;
+        if (!osk_collision_sweep_capsule(w, cap, feet, rem, skin, &h)) {
+            gm_add(feet, feet, rem);
+            break;
+        }
+        gm_madd(feet, feet, rem, h.t);
+        gm_scale(rem, rem, 1.0f - h.t);
+
+        f32 n[3];
+        gm_copy(n, h.normal);
+        /* When deflecting, only a truly shallow contact may lift the capsule; ledge edges count as
+         * walls and are left to the controller's step-up. When falling, the edge of a walkable
+         * face is somewhere to land. */
+        int walkable = n[2] >= walk_cos || (!steep_as_wall && h.face_normal[2] >= walk_cos && n[2] > 0.01f);
+        if (walkable) {
+            res.hit_ground = 1;
+            gm_copy(res.ground_normal, h.face_normal);
+        } else if (n[2] <= -0.5f) {
+            res.hit_ceiling = 1;
+        } else {
+            res.hit_wall = 1;
+        }
+        if (steep_as_wall && !walkable && n[2] > -0.5f) {
+            f32 flat[3] = { n[0], n[1], 0 };
+            if (gm_normalize(flat, flat) > 1e-3f) gm_copy(n, flat);
+        }
+        gm_copy(planes[nplanes++], n);
+
+        /* find a remaining motion that does not run into any contact plane seen so far */
+        f32 v[3];
+        int ok = 0;
+        for (int i = 0; i < nplanes && !ok; i++) {
+            f32 into = gm_dot(rem, planes[i]);
+            gm_madd(v, rem, planes[i], into < 0 ? -into : 0);
+            ok = 1;
+            for (int j = 0; j < nplanes; j++)
+                if (j != i && gm_dot(v, planes[j]) < -1e-4f) ok = 0;
+        }
+        if (!ok) {
+            if (nplanes != 2) break;
+            f32 crease[3];
+            gm_cross(crease, planes[0], planes[1]);
+            gm_normalize(crease, crease);
+            gm_scale(v, crease, gm_dot(rem, crease));
+        }
+        if (gm_dot(v, motion) <= 0) break; /* never turn back on the requested motion */
+        gm_copy(rem, v);
+    }
+    if (out) *out = res;
+}

@@ -31,7 +31,7 @@ typedef struct OskDrawItem {
     OskGpuMesh mesh;      /* mesh or terrain handle */
     u16 submesh;          /* submesh index (terrain: quadrant 0..3) */
     u8 pass;              /* OskPass */
-    u8 lod;               /* reserved */
+    u8 lod;               /* 0 = full detail; LOD blocks carry their level (4/8/16/32) */
     const f32 *world;     /* 3x4 row-major object->world, NULL = identity */
 } OskDrawItem;            /* 24 B on Vita */
 

@@ -27,14 +27,22 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-A1 | GXM bring-up: context, display queue (3 buffers), depth/stencil, shader patcher, GPU memory heaps, fenced deferred frees, clear+triangle on Vita3K | A | — | VPK runs in Vita3K, log shows frames | READY |
 | T-A2 | `OskGpuApi` implementation: mesh/texture/terrain create from in-place payloads; draw-list submission with state sorting; debug text | A | T-A1 | test pak renders | READY |
 | T-A3 | GXM microbenchmarks (draw throughput, submit cost, texture formats, alpha test, uniform upload, RT switch) | A | T-A1 | bench VPK + CSV | READY |
-| T-B1 | BSA v104 reader (zlib), DDS→OSKT (UBC swizzled mips, class size caps), NIF static → OSKM (NiTriShape/Strips, BSLightingShaderProperty, alpha), meshoptimizer | B1 | — | converts all Whiterun/Riverwood meshes; validation report | READY |
-| T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | READY |
-| T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | READY |
-| T-C2 | Vita memory probe (max main/CDRAM/phycont allocatable per mode) | C | T-C1 | probe VPK; Vita3K numbers labelled | READY |
-| T-D1 | Pak mount + IO thread streaming + residency manager over `OskGpuApi` (mock-tested) | D | T-C1 (stubs ok) | host tests w/ synthetic paks | READY |
-| T-D2 | World grid streaming, visibility (frustum, cell AABB, ref spheres), LOD, draw list building | D | T-D1 | host tests + stats | READY |
-| T-E1 | Skyrim rendering model study → Vita shading plan; Cg shaders: static lit, alpha-test foliage, terrain splat, sky, fog, LOD; compiled offline with register stats | E | — | GXPs compile; doc | READY |
-| T-F1 | Entity store, player controller, cameras, heightfield/trimesh collision (host-tested) | F | — | host tests | READY |
-| T-G1 | OpenSKY + Skyrim-Vita backport + vitaGL (as GXM reference) audit → docs/audit; hardware constraints | G | — | evidence-cited docs | READY |
-| T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | READY |
+| T-B1 | BSA v104 reader (zlib), DDS→OSKT (UBC swizzled mips, class size caps), NIF static → OSKM (NiTriShape/Strips, BSLightingShaderProperty, alpha), meshoptimizer | B1 | — | converts all Whiterun/Riverwood meshes; validation report | DONE (merged; 6980 meshes, 5286 textures, 0 failures) |
+| T-B2 | ESM/ESP reader (groups, compressed records, load order), Tamriel cells + REFR + LAND → OSKC/OSKL/OSKW, BTR/BTO LOD index | B2 | (mesh conversion via B1 for LOD) | world pak for Riverwood–Whiterun region; validation | DONE (merged; 168 cells, 9955 refs) |
+| T-C1 | core: log, mem budgets, arena/frame/pool/handle/heap, jobs, profiler(+CSV), NEON math; platform: threads, files, input, vmem, clocks | C | — | host tests pass; Vita build links | DONE (merged) |
+| T-C2 | Vita memory probe (max main/CDRAM/phycont allocatable per mode) | C | T-C1 | probe VPK; Vita3K numbers labelled | DONE (emulator; real HW pending) |
+| T-D1 | Pak mount + IO thread streaming + residency manager over `OskGpuApi` (mock-tested) | D | T-C1 (stubs ok) | host tests w/ synthetic paks | DONE (merged) |
+| T-D2 | World grid streaming, visibility (frustum, cell AABB, ref spheres), LOD, draw list building | D | T-D1 | host tests + stats | DONE (merged) |
+| T-E1 | Skyrim rendering model study → Vita shading plan; Cg shaders: static lit, alpha-test foliage, terrain splat, sky, fog, LOD; compiled offline with register stats | E | — | GXPs compile; doc | DONE (merged; 29 programs) |
+| T-F1 | Entity store, player controller, cameras, heightfield/trimesh collision (host-tested) | F | — | host tests | DONE (merged 081fd53) |
+| T-F2 | HKX skeleton + spline animation converter, OSKS/OSKA formats, engine/anim sampler | F2 | B1 BSA reader | anims.osk + host tests | READY |
+| T-F3 | OSKH collision asset from Havok bhk shapes + validator; skinned meshes | B4 | B1 (merged) | collision.osk + skinned OSKM | READY |
+| T-B3 | Interiors, WhiterunWorld, door links, gameplay records | B3 | B2 (merged) | interiors.osk, records.osk | READY |
+| T-G1 | OpenSKY + Skyrim-Vita backport + vitaGL (as GXM reference) audit → docs/audit; hardware constraints | G | — | evidence-cited docs | DONE (merged) |
+| T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | DONE (merged) |
 | T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DEP |
+| T-H1 | Audio: xwm/wav/fuz conversion, codec decision, Vita mixer + 3D + music streaming | H | C | sounds.osk + engine/audio | READY |
+| T-S1 | Papyrus PEX reader, script image converter, VM core, VMAD bindings, census | S | B2 ESM | scripts.osk + engine/script | READY |
+| T-W1 | WTHR/CLMT/IMGS/LGTM conversion + time-of-day/weather runtime | W | B2 ESM | env.osk + engine/env | READY |
+| T-E2 | osk-view = CPU reference of Vita shading, LOD, capture+diff harness | E2 | E | benchmark renders | READY |
+| T-L1a | App layer + osk-sim host driver on real data | Lead | C,D,F | runs | DONE |

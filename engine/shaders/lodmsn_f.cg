@@ -1,0 +1,13 @@
+/* lodmsn_f.cg - LOD land: diffuse * (ambient + sun * sat(n_ms . L)) * vc, fog. 2 samples. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vSunCol : TEXCOORD2,
+           half3 vSunTex : TEXCOORD3, half4 vFog : TEXCOORD4,
+           uniform sampler2D uDiffuse : TEXUNIT0, uniform sampler2D uNormal : TEXUNIT1) : COLOR
+{
+    half3 d = ((half4)tex2D(uDiffuse, vUV)).rgb;
+    half3 n = ((half4)tex2D(uNormal, vUV)).rgb * 2.0 - 1.0;
+    half3 c = d * (vAmb.rgb + vSunCol * saturate(dot(n, vSunTex)));
+    c = osk_grade(osk_apply_fog(c, vFog));
+    return half4(c, 1.0);
+}

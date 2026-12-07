@@ -50,6 +50,13 @@ typedef struct OskGpuApi {
     void (*terrain_alloc_cancel)(void *user, void *cookie);
     OskGpuMesh (*terrain_create)(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]);
     void (*terrain_destroy)(void *user, OskGpuMesh terrain);
+
+    /* v2 (late texture binding, D's request): re-point an existing mesh/terrain at new texture
+     * handles; every later draw uses them. Optional (NULL = renderer only supports create-time
+     * binding; the residency manager then waits for textures before creating meshes and disables
+     * mip-tail upgrades). Old handles may be destroyed right after; gfx defers real frees by fences. */
+    void (*mesh_set_textures)(void *user, OskGpuMesh mesh, const OskMaterialTextures *textures);
+    void (*terrain_set_textures)(void *user, OskGpuMesh terrain, const OskGpuTexture layer_tex[4][5]);
 } OskGpuApi;
 
 #endif

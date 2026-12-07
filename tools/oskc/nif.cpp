@@ -1,0 +1,472 @@
+#include "nif.h"
+
+#include "util.h"
+
+#include <cmath>
+#include <cstring>
+#include <set>
+
+namespace oska {
+
+namespace {
+
+// Row-major 3x4 affine transform acting on column vectors: p' = R*p + t (R includes scale).
+struct Xf {
+    f32 m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    static Xf mul(const Xf &a, const Xf &b) {
+        Xf r;
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++)
+                r.m[i * 4 + j] = a.m[i * 4 + 0] * b.m[0 * 4 + j] + a.m[i * 4 + 1] * b.m[1 * 4 + j] + a.m[i * 4 + 2] * b.m[2 * 4 + j];
+            r.m[i * 4 + 3] = a.m[i * 4 + 0] * b.m[3] + a.m[i * 4 + 1] * b.m[7] + a.m[i * 4 + 2] * b.m[11] + a.m[i * 4 + 3];
+        }
+        return r;
+    }
+    void point(const f32 *p, f32 *o) const {
+        for (int i = 0; i < 3; i++) o[i] = m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3];
+    }
+    void dir(const f32 *p, f32 *o) const {  // rotation part, renormalised (uniform scale in NIF)
+        for (int i = 0; i < 3; i++) o[i] = m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2];
+        f32 l = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+        if (l > 1e-20f) { o[0] /= l; o[1] /= l; o[2] /= l; }
+    }
+    bool identity() const {
+        static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        return std::memcmp(m, I, sizeof I) == 0;
+    }
+};
+
+struct AVObject {
+    std::string name;
+    u32 flags = 0;
+    Xf local;
+    std::vector<s32> extra;
+    s32 collision = -1;
+};
+
+struct GeomData {
+    std::vector<f32> pos, nrm, tan, bitan, uv, col;
+    std::vector<u32> tris;
+    u32 degenerate = 0;
+    bool strips = false;
+};
+
+class Parser {
+public:
+    Parser(const u8 *d, size_t n, NifFile &out) : d_(d), n_(n), out_(out) {}
+
+    void run() {
+        header();
+        // roots in the footer
+        Reader r(d_, n_);
+        r.seek(footer_);
+        u32 nroots = r.u32_();
+        std::vector<s32> roots;
+        for (u32 i = 0; i < nroots && i < 4096; i++) roots.push_back(r.s32_());
+        for (s32 root : roots) visit(root, Xf(), 0);
+    }
+
+private:
+    const u8 *d_;
+    size_t n_;
+    NifFile &out_;
+    std::vector<std::string> types_;
+    std::vector<u16> type_of_;
+    std::vector<u32> sizes_;
+    std::vector<size_t> offs_;
+    std::vector<std::string> strings_;
+    size_t footer_ = 0;
+    std::set<s32> visiting_;
+
+    const std::string &type(s32 b) const { return types_[type_of_[(size_t)b]]; }
+    bool valid(s32 b) const { return b >= 0 && (size_t)b < type_of_.size(); }
+
+    Reader block(s32 b) const { return Reader(d_ + offs_[(size_t)b], sizes_[(size_t)b]); }
+    std::string str(Reader &r) const {
+        u32 i = r.u32_();
+        return i < strings_.size() ? strings_[i] : std::string();
+    }
+    static std::string sized_string(Reader &r) {
+        u32 n = r.u32_();
+        if (n > 4096) throw ParseError("bad sized string");
+        return r.str(n);
+    }
+    void check_consumed(const Reader &r, s32 b) {
+        if (r.pos() != r.size()) {
+            out_.stats.size_mismatch++;
+            if (out_.stats.size_mismatch_types.size() < 16)
+                out_.stats.size_mismatch_types.push_back(type(b) + fmt("(%zu/%zu)", r.pos(), r.size()));
+        }
+    }
+
+    void header() {
+        Reader r(d_, n_);
+        std::string line;
+        for (;;) {
+            char c = (char)r.u8_();
+            if (c == '\n') break;
+            line.push_back(c);
+            if (line.size() > 128) throw ParseError("bad NIF header line");
+        }
+        if (!starts_with(line, "Gamebryo File Format") && !starts_with(line, "NetImmerse File Format"))
+            throw ParseError("not a NIF");
+        out_.version = r.u32_();
+        if (out_.version != 0x14020007) throw ParseError(fmt("unsupported NIF version 0x%08x", out_.version));
+        if (r.u8_() != 1) throw ParseError("big-endian NIF");
+        out_.user_version = r.u32_();
+        u32 nblocks = r.u32_();
+        if (out_.user_version >= 10) {
+            out_.bs_version = r.u32_();
+            for (int i = 0; i < 3; i++) r.skip(r.u8_());  // author, process script, export script
+            if (out_.bs_version >= 130) throw ParseError("FO4+ NIF not supported");
+        }
+        u16 ntypes = r.u16_();
+        for (u16 i = 0; i < ntypes; i++) types_.push_back(sized_string(r));
+        type_of_.resize(nblocks);
+        for (u32 i = 0; i < nblocks; i++) {
+            type_of_[i] = r.u16_() & 0x7FFF;
+            if (type_of_[i] >= ntypes) throw ParseError("bad block type index");
+        }
+        sizes_.resize(nblocks);
+        for (u32 i = 0; i < nblocks; i++) sizes_[i] = r.u32_();
+        u32 nstr = r.u32_();
+        r.u32_();  // max length
+        strings_.reserve(nstr);
+        for (u32 i = 0; i < nstr; i++) strings_.push_back(sized_string(r));
+        u32 ngroups = r.u32_();
+        r.skip((size_t)ngroups * 4);
+        size_t o = r.pos();
+        offs_.resize(nblocks);
+        for (u32 i = 0; i < nblocks; i++) {
+            offs_[i] = o;
+            o += sizes_[i];
+            if (o > n_) throw ParseError("block size table exceeds file");
+            out_.stats.block_types[types_[type_of_[i]]]++;
+        }
+        footer_ = o;
+    }
+
+    void read_net(Reader &r, AVObject &o) {
+        o.name = str(r);
+        u32 nextra = r.u32_();
+        if (nextra > 100000) throw ParseError("bad extra data count");
+        for (u32 i = 0; i < nextra; i++) o.extra.push_back(r.s32_());
+        r.s32_();  // controller
+    }
+
+    void read_av(Reader &r, AVObject &o) {
+        read_net(r, o);
+        o.flags = out_.bs_version > 26 ? r.u32_() : r.u16_();
+        f32 t[3], R[9], s;
+        for (f32 &v : t) v = r.f32_();
+        for (f32 &v : R) v = r.f32_();
+        s = r.f32_();
+        if (out_.bs_version <= 34) {
+            u32 np = r.u32_();
+            r.skip((size_t)np * 4);
+        }
+        o.collision = r.s32_();
+        // NIF stores the rotation row-major for column vectors (OpenMW / niflib convention).
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) o.local.m[i * 4 + j] = R[i * 3 + j] * s;
+            o.local.m[i * 4 + 3] = t[i];
+        }
+    }
+
+    static bool is_node_type(const std::string &t) {
+        static const std::set<std::string> nodes = {
+            "NiNode", "BSFadeNode", "BSLeafAnimNode", "BSTreeNode", "BSMultiBoundNode", "BSOrderedNode",
+            "BSValueNode", "BSBlastNode", "BSDamageStage", "BSDebrisNode", "NiBillboardNode", "NiSwitchNode",
+            "NiLODNode", "NiSortAdjustNode", "BSRangeNode", "NiBSAnimationNode", "NiBSParticleNode",
+            "BSMasterParticleSystem", "AvoidNode", "RootCollisionNode", "NiCamera"};
+        return nodes.count(t) != 0;
+    }
+    static bool is_geom_type(const std::string &t) {
+        return t == "NiTriShape" || t == "NiTriStrips" || t == "BSLODTriShape" || t == "BSSegmentedTriShape";
+    }
+
+    void visit(s32 b, const Xf &parent, int depth) {
+        if (!valid(b) || depth > 64) return;
+        if (visiting_.count(b)) return;
+        visiting_.insert(b);
+        const std::string &t = type(b);
+        if (is_node_type(t)) {
+            if (t == "RootCollisionNode" || t == "NiCamera" || t == "AvoidNode") {
+                out_.stats.unhandled[t]++;
+            } else {
+                node(b, parent, depth);
+            }
+        } else if (is_geom_type(t)) {
+            geom(b, parent);
+        } else {
+            out_.stats.unhandled[t]++;
+            if (t.find("Particle") != std::string::npos || t.find("PSys") != std::string::npos)
+                out_.stats.particle_skipped++;
+        }
+        visiting_.erase(b);
+    }
+
+    void node(s32 b, const Xf &parent, int depth) {
+        Reader r = block(b);
+        AVObject o;
+        read_av(r, o);
+        if (o.collision >= 0) out_.stats.collision_objects++;
+        if (o.flags & 1) { out_.stats.hidden_skipped++; return; }
+        u32 nch = r.u32_();
+        if (nch > 100000) throw ParseError("bad child count");
+        std::vector<s32> ch(nch);
+        for (auto &c : ch) c = r.s32_();
+        u32 neff = r.u32_();
+        r.skip((size_t)neff * 4);
+        const std::string &t = type(b);
+        if (t == "NiSwitchNode" || t == "NiLODNode") {
+            r.u16_();
+            u32 idx = r.u32_();
+            if (t == "NiLODNode") idx = 0;  // highest detail
+            if (idx < ch.size()) ch = {ch[idx]};
+            else ch.clear();
+        }
+        if (t == "NiBillboardNode") out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
+        Xf w = Xf::mul(parent, o.local);
+        for (s32 c : ch) visit(c, w, depth + 1);
+    }
+
+    void geom(s32 b, const Xf &parent) {
+        Reader r = block(b);
+        AVObject o;
+        read_av(r, o);
+        if (o.collision >= 0) out_.stats.collision_objects++;
+        if (o.flags & 1) { out_.stats.hidden_skipped++; return; }
+        s32 data = r.s32_();
+        s32 skin = r.s32_();
+        u32 nmat = r.u32_();
+        if (nmat > 1000) throw ParseError("bad material count");
+        r.skip((size_t)nmat * 8);
+        r.s32_();  // active material
+        r.u8_();   // needs update (20.2.0.7)
+        s32 shader = -1, alpha = -1;
+        if (out_.bs_version > 34) {
+            shader = r.s32_();
+            alpha = r.s32_();
+        }
+        if (skin >= 0) { out_.stats.skinned_skipped++; return; }
+        if (!valid(data)) { out_.stats.geom_no_data++; return; }
+        GeomData gd;
+        const std::string &dt = type(data);
+        if (dt == "NiTriShapeData") read_tri_shape_data(data, gd);
+        else if (dt == "NiTriStripsData") read_tri_strips_data(data, gd);
+        else { out_.stats.unhandled[dt]++; return; }
+        NifGeom g;
+        g.name = o.name;
+        g.block_type = type(b);
+        g.block_index = (u32)b;
+        g.degenerate_dropped = gd.degenerate;
+        g.from_strips = gd.strips;
+        // tangents from NiBinaryExtraData "Tangent space (binormal & tangent vectors)" if not in data
+        if (gd.tan.empty() && !gd.nrm.empty()) {
+            for (s32 e : o.extra) {
+                if (!valid(e) || type(e) != "NiBinaryExtraData") continue;
+                Reader er = block(e);
+                std::string nm = str(er);
+                if (nm.find("Tangent space") == std::string::npos) continue;
+                u32 sz = er.u32_();
+                size_t nv = gd.pos.size() / 3;
+                if (sz != nv * 24) continue;
+                gd.tan.resize(nv * 3);
+                gd.bitan.resize(nv * 3);
+                er.bytes(gd.tan.data(), nv * 12);
+                er.bytes(gd.bitan.data(), nv * 12);
+                g.tangent_from_extra = true;
+            }
+        }
+        read_material(shader, alpha, g.mat);
+        // bake transform
+        size_t nv = gd.pos.size() / 3;
+        g.pos.resize(nv * 3);
+        bool id = parent.identity() && o.local.identity();
+        Xf w = Xf::mul(parent, o.local);
+        for (size_t i = 0; i < nv; i++) {
+            if (id) std::memcpy(&g.pos[i * 3], &gd.pos[i * 3], 12);
+            else w.point(&gd.pos[i * 3], &g.pos[i * 3]);
+        }
+        auto xdir = [&](std::vector<f32> &src, std::vector<f32> &dst) {
+            if (src.empty()) return;
+            dst.resize(nv * 3);
+            for (size_t i = 0; i < nv; i++) w.dir(&src[i * 3], &dst[i * 3]);
+        };
+        xdir(gd.nrm, g.nrm);
+        xdir(gd.tan, g.tan);
+        xdir(gd.bitan, g.bitan);
+        g.uv = std::move(gd.uv);
+        g.col = std::move(gd.col);
+        g.tris = std::move(gd.tris);
+        out_.geoms.push_back(std::move(g));
+    }
+
+    // NiGeometryData common part. Returns number of vertices.
+    u32 read_geom_data(Reader &r, GeomData &g) {
+        r.s32_();  // group id
+        u32 nv = r.u16_();
+        r.u8_();   // keep flags
+        r.u8_();   // compress flags
+        if (r.u8_()) {
+            g.pos.resize(nv * 3);
+            r.bytes(g.pos.data(), nv * 12);
+        }
+        u16 vflags = r.u16_();
+        if (out_.bs_version > 34) r.u32_();  // material CRC (bs 20.2.0.7)
+        bool has_n = r.u8_() != 0;
+        if (has_n) {
+            g.nrm.resize(nv * 3);
+            r.bytes(g.nrm.data(), nv * 12);
+            if (vflags & 0x1000) {
+                // nif.xml order: "Tangents" then "Bitangents". Mapping onto dP/du / dP/dv is decided in
+                // mesh.cpp (validated against computed tangents, see report).
+                g.tan.resize(nv * 3);
+                g.bitan.resize(nv * 3);
+                r.bytes(g.tan.data(), nv * 12);
+                r.bytes(g.bitan.data(), nv * 12);
+            }
+        }
+        r.skip(16);  // center + radius
+        if (r.u8_()) {
+            g.col.resize(nv * 4);
+            r.bytes(g.col.data(), nv * 16);
+        }
+        u32 nuv = (out_.bs_version > 0) ? (vflags & 1) : (vflags & 0x3F);
+        if (nuv) {
+            g.uv.resize(nv * 2);
+            r.bytes(g.uv.data(), nv * 8);
+            r.skip((size_t)(nuv - 1) * nv * 8);
+        }
+        r.u16_();  // consistency flags
+        r.s32_();  // additional data
+        if (g.pos.empty()) throw ParseError("geometry without vertices");
+        return nv;
+    }
+
+    void read_tri_shape_data(s32 b, GeomData &g) {
+        Reader r = block(b);
+        u32 nv = read_geom_data(r, g);
+        u32 ntri = r.u16_();
+        r.u32_();  // num triangle points
+        bool has = r.u8_() != 0;
+        if (has) {
+            for (u32 i = 0; i < ntri; i++) {
+                u32 a = r.u16_(), bb = r.u16_(), c = r.u16_();
+                if (a >= nv || bb >= nv || c >= nv) throw ParseError("triangle index out of range");
+                if (a == bb || bb == c || a == c) { g.degenerate++; continue; }
+                g.tris.insert(g.tris.end(), {a, bb, c});
+            }
+        }
+        u32 nmatch = r.u16_();
+        for (u32 i = 0; i < nmatch; i++) r.skip((size_t)r.u16_() * 2);
+        check_consumed(r, b);
+    }
+
+    void read_tri_strips_data(s32 b, GeomData &g) {
+        Reader r = block(b);
+        u32 nv = read_geom_data(r, g);
+        g.strips = true;
+        r.u16_();  // num triangles
+        u32 ns = r.u16_();
+        std::vector<u16> lens(ns);
+        for (auto &l : lens) l = r.u16_();
+        if (r.u8_()) {
+            for (u32 s = 0; s < ns; s++) {
+                std::vector<u32> st(lens[s]);
+                for (auto &v : st) {
+                    v = r.u16_();
+                    if (v >= nv) throw ParseError("strip index out of range");
+                }
+                for (size_t i = 2; i < st.size(); i++) {
+                    u32 a = st[i - 2], bb = st[i - 1], c = st[i];
+                    if (i & 1) std::swap(bb, c);
+                    if (a == bb || bb == c || a == c) { g.degenerate++; continue; }
+                    g.tris.insert(g.tris.end(), {a, bb, c});
+                }
+            }
+        }
+        check_consumed(r, b);
+    }
+
+    void read_material(s32 shader, s32 alpha, NifMaterial &m) {
+        if (valid(shader)) {
+            const std::string &t = type(shader);
+            m.shader_block = t;
+            Reader r = block(shader);
+            AVObject net;
+            if (t == "BSLightingShaderProperty") {
+                m.kind = NifMaterial::LIGHTING;
+                m.shader_type = r.u32_();
+                read_net(r, net);
+                m.flags1 = r.u32_();
+                m.flags2 = r.u32_();
+                m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
+                m.uv_scale[0] = r.f32_(); m.uv_scale[1] = r.f32_();
+                s32 ts = r.s32_();
+                for (f32 &v : m.emissive) v = r.f32_();
+                m.emissive_mult = r.f32_();
+                m.clamp_mode = r.u32_();
+                m.alpha = r.f32_();
+                r.f32_();  // refraction strength
+                m.glossiness = r.f32_();
+                for (f32 &v : m.specular) v = r.f32_();
+                m.specular_strength = r.f32_();
+                r.f32_(); r.f32_();  // lighting effect 1/2
+                if (m.shader_type == 1 && r.left() >= 4) m.env_scale = r.f32_();
+                if (valid(ts) && type(ts) == "BSShaderTextureSet") {
+                    Reader tr = block(ts);
+                    u32 n = tr.u32_();
+                    for (u32 i = 0; i < n; i++) {
+                        std::string s = sized_string(tr);
+                        if (i < 9) m.textures[i] = s;
+                    }
+                }
+            } else if (t == "BSEffectShaderProperty") {
+                m.kind = NifMaterial::EFFECT;
+                read_net(r, net);
+                m.flags1 = r.u32_();
+                m.flags2 = r.u32_();
+                m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
+                m.uv_scale[0] = r.f32_(); m.uv_scale[1] = r.f32_();
+                m.effect_source = sized_string(r);
+                m.clamp_mode = r.u8_();
+                r.skip(3);       // lighting influence, env min lod, unknown
+                r.skip(16);      // falloff angles/opacities
+                for (f32 &v : m.effect_emissive) v = r.f32_();
+                m.emissive_mult = r.f32_();
+                r.f32_();        // soft falloff depth
+                m.effect_greyscale = sized_string(r);
+                check_consumed(r, shader);
+            } else {
+                m.kind = NifMaterial::OTHER;
+            }
+        }
+        if (valid(alpha) && type(alpha) == "NiAlphaProperty") {
+            Reader r = block(alpha);
+            AVObject net;
+            read_net(r, net);
+            m.has_alpha_prop = true;
+            m.alpha_flags = r.u16_();
+            m.alpha_threshold = r.u8_();
+            check_consumed(r, alpha);
+        }
+    }
+};
+
+}  // namespace
+
+bool nif_parse(const u8 *data, size_t size, NifFile &out, std::string &err) {
+    out = NifFile();
+    try {
+        Parser p(data, size, out);
+        p.run();
+    } catch (const std::exception &e) {
+        err = e.what();
+        return false;
+    }
+    return true;
+}
+
+}  // namespace oska

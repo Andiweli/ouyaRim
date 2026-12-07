@@ -1,0 +1,34 @@
+/* water_f.cg - Skyrim's simple-water model (shaders001 water PS without refraction/depth):
+ *   n = lerp(up, normal map, NormalsAmplitude); F = lerp(FresnelRI, 1, (1 - n.V)^5)
+ *   colour = lerp(lerp(shallow, deep, F) * light, ReflectionColor, F * amount) + sun spec
+ * Vita: two scrolled layers averaged; alpha = lerp(min alpha, 1, F) stands in for refraction
+ * (alpha-blended pass, see docs/visual). */
+#include "inc_common.cg"
+
+half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, half3 vEye : TEXCOORD2,
+           half4 vFog : TEXCOORD3,
+           uniform sampler2D uNormals : TEXUNIT0) : COLOR
+{
+    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - 1.0;
+    half4 ex1 = (half4)uMat[OSK_M_EXTRA1];
+    half3 n = normalize(lerp(half3(0.0, 0.0, 1.0), t, ex1.y));
+    half3 v = normalize(vEye);
+    half x = 1.0 - saturate(dot(n, v));
+    half x2 = x * x;
+    half4 shallow = (half4)uMat[OSK_M_EMIT];
+    half4 deep = (half4)uMat[OSK_M_SPEC];
+    half4 refl = (half4)uMat[OSK_M_PARAMS];
+    half f = lerp(shallow.a, 1.0, x2 * x2 * x);
+    half3 l = (half3)uFrame[OSK_F_SUN_DIR].xyz;
+    half3 sun = (half3)uFrame[OSK_F_SUN_COLOR].rgb;
+    /* ambient for an up-facing normal = row.z + row.w of the directional ambient matrix */
+    half3 amb = half3(uFrame[OSK_F_AMBIENT + 0].z + uFrame[OSK_F_AMBIENT + 0].w,
+                      uFrame[OSK_F_AMBIENT + 1].z + uFrame[OSK_F_AMBIENT + 1].w,
+                      uFrame[OSK_F_AMBIENT + 2].z + uFrame[OSK_F_AMBIENT + 2].w);
+    half3 c = lerp(shallow.rgb, deep.rgb, f) * (amb + sun * saturate(dot(n, l)));
+    c = lerp(c, refl.rgb, f * refl.a);
+    half3 r = reflect(-v, n);
+    c += sun * ((half)pow(saturate((float)dot(r, l)), uMat[OSK_M_EXTRA1].x) * ex1.z);
+    c = osk_grade(osk_apply_fog(c, vFog));
+    return half4(c, lerp(deep.a, 1.0, f));
+}

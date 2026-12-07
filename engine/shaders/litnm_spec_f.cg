@@ -1,0 +1,3 @@
+/* Normal-mapped fragment + specular (normal map alpha = specular mask). */
+#define OSK_SPEC 1
+#include "inc_litnm_frag.cg"

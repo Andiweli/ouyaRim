@@ -35,7 +35,8 @@ typedef struct OskWorldCellEntry {
 typedef struct OskWorldLodEntry {
     s16 grid_x, grid_y; /* south-west cell of the LOD block */
     u8 level;           /* 4, 8, 16, 32 (cells per side) */
-    u8 kind;            /* 0 = terrain .btr, 1 = objects .bto */
+    u8 kind;            /* 0 = terrain .btr (vertices local to the block's SW corner: world = v + (grid_x*4096, grid_y*4096, 0)),
+                           1 = objects .bto (vertices already in world space), 2 = trees .btt (reserved) */
     u16 reserved;
     u64 mesh_key;       /* OSK_ASSET_MESH key */
 } OskWorldLodEntry;     /* 16 B */
@@ -73,7 +74,8 @@ enum {
     OSK_REFF_ACTIVATOR = 1u << 5,
     OSK_REFF_CONTAINER = 1u << 6,
     OSK_REFF_FLORA = 1u << 7,       /* TREE/FLOR: foliage */
-    OSK_REFF_MARKER = 1u << 8       /* editor marker, never rendered */
+    OSK_REFF_MARKER = 1u << 8,      /* editor marker, never rendered */
+    OSK_REFF_SPHERE_ESTIMATED = 1u << 15 /* sphere is a placeholder (mesh bounds unknown at conversion) */
 };
 
 typedef struct OskCellRef {
@@ -93,7 +95,7 @@ typedef struct OskCellLight {
     u32 form_id;
     f32 pos[3];
     f32 radius;
-    u8 color[4];        /* rgb, flags */
+    u8 color[4];        /* rgb, [3] = low 8 bits of LIGH flags */
     f32 fade;
 } OskCellLight;         /* 28 B */
 
@@ -133,8 +135,9 @@ typedef struct OskCellHeader {
  *   weights : 289 u8[4] @ quad[q].weight_offset = opacity of layer_keys[1..4] (layer 0 = base, implied
  *             1 - sum, the converter keeps the 4 strongest additional layers and renormalises; the
  *             dropped-layer count is recorded in dropped_layers for validation)
- * Indices: all quadrants share one 17x17 grid topology (768 tris); the runtime builds that static
- * u16 index buffer ONCE (or uses the converter's copy at index_offset, 1536*3 u16).
+ * Indices: all quadrants share one 17x17 grid topology (16*16 quads = 512 tris = 1536 u16 indices).
+ * The converter MUST emit it at index_offset (index_count = 1536) with the exact diagonal choice
+ * Skyrim uses; render and collision both read it, nobody re-derives the triangulation.
  */
 #define OSK_TERRAIN_QUAD_VERTS 17
 #define OSK_TERRAIN_QUAD_LAYERS 5

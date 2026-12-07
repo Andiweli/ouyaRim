@@ -1,0 +1,19 @@
+/* effect_v.cg - unlit effects (BSEffectShaderProperty), sun/moon/star billboards, blob shadows.
+ * Pair with effect_f (alpha blend: lerp to fog), effect_add_f (additive: fade by fog) or blob_f.
+ * colour = vertex colour * material EMIT (base colour rgb, a = alpha). */
+#include "inc_common.cg"
+
+void main(float4 aPos, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vColor : TEXCOORD1,
+          out half4 vFog : TEXCOORD2)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    vColor = aColor * (half4)uMat[OSK_M_EMIT];
+    vFog = osk_fog(cpos);
+}
