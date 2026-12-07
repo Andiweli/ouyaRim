@@ -117,8 +117,8 @@ height fog in the LE shaders (no world-Z term in any fog computation) [DIS].
   with a **model-space normal map** read as `n = 2*(tex.xzy - 0.5)` (no TBN). Distant mountain shape
   comes almost entirely from this normal map (the .btr meshes are coarse).
 * **LOD objects (13/15)** [DIS 0x1A00001, 30 instr]: standard tangent-space lit, vertex alpha unused.
-* Terrain texture tiling scale: not determined from the shaders (`TexcoordOffset` is a runtime
-  constant) → **to measure** (VALIDATION.md).
+* Terrain texture tiling scale: **24 repeats per cell side (12 per quadrant)**, medium confidence, from the
+  MTLandLODBlend `uv/96` relation + level-4 LOD textures + eye-height scale (E2, TERRAIN_UV.md); confirm on a PC capture.
 
 ## 5. Trees and grass
 
