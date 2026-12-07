@@ -2,7 +2,7 @@
 
 #include "util.h"
 
-#include "../../docs/skin/skin_format.h"
+#include <osk/skin.h>
 
 #include <osk/hash.h>
 #include <osk/mesh.h>

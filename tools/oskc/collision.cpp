@@ -2,7 +2,7 @@
 
 #include "util.h"
 
-#include "../../docs/collision/collision_format.h"
+#include <osk/collision.h>
 
 extern "C" {
 #include "game/collision.h"
@@ -22,7 +22,7 @@ extern "C" {
 // The OSKH payload embeds engine/game's OskColShape verbatim: make sure its layout has no pointer- or
 // ABI-dependent parts (it must be identical on the 64-bit host and the 32-bit ARM Vita).
 static_assert(sizeof(OskColShape) == 56, "OskColShape layout changed");
-static_assert(offsetof(OskColShape, node_offset) == 40 && offsetof(OskColShape, reserved) == 52, "OskColShape layout");
+static_assert(offsetof(OskColShape, node_offset) == 40 && offsetof(OskColShape, ext_offset) == 52, "OskColShape layout");
 static_assert(sizeof(OskColNode) == 32, "OskColNode layout changed");
 static_assert(alignof(OskColShape) == 4 && alignof(OskColNode) == 4, "OskColShape alignment");
 
@@ -857,7 +857,7 @@ bool build_collision_payload(const ColSoup &soup, std::vector<u8> &payload, ColS
         std::memcpy(&payload[ext_off], &x, sizeof x);
         OskColShape hdr;
         std::memcpy(&hdr, &payload[start], sizeof hdr);
-        hdr.reserved = (u32)(ext_off - start);
+        hdr.ext_offset = (u32)(ext_off - start);
         std::memcpy(&payload[start], &hdr, sizeof hdr);
     }
     payload.resize(OSK_ALIGN_UP(payload.size(), (size_t)16));
@@ -865,9 +865,9 @@ bool build_collision_payload(const ColSoup &soup, std::vector<u8> &payload, ColS
         OskColShape hdr;
         std::memcpy(&hdr, &payload[part_start[pi]], sizeof hdr);
         OskColShapeExt x;
-        std::memcpy(&x, &payload[part_start[pi] + hdr.reserved], sizeof x);
+        std::memcpy(&x, &payload[part_start[pi] + hdr.ext_offset], sizeof x);
         x.next_part_offset = (u32)(part_start[pi + 1] - part_start[pi]);
-        std::memcpy(&payload[part_start[pi] + hdr.reserved], &x, sizeof x);
+        std::memcpy(&payload[part_start[pi] + hdr.ext_offset], &x, sizeof x);
     }
     return true;
 }
@@ -915,9 +915,9 @@ std::string validate_oskh(const u8 *p, size_t n, u32 *total_tris) {
             }
         }
         if (leaf_tris != s->tri_count) return "BVH leaves do not cover all triangles exactly once";
-        if (!s->reserved) return "missing OskColShapeExt";
-        if ((s->reserved & 3) || (size_t)s->reserved + sizeof(OskColShapeExt) > left) return "ext out of range";
-        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->reserved);
+        if (!s->ext_offset) return "missing OskColShapeExt";
+        if ((s->ext_offset & 3) || (size_t)s->ext_offset + sizeof(OskColShapeExt) > left) return "ext out of range";
+        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->ext_offset);
         if (x->magic != OSK_COLEXT_MAGIC || x->version != OSK_COLEXT_VERSION) return "bad ext magic/version";
         if (x->part_index != parts) return "bad part index";
         if (parts == 0) count = x->part_count;

@@ -5,8 +5,8 @@
 #include "skin.h"
 #include "util.h"
 
-#include "../docs/collision/collision_format.h"
-#include "../docs/skin/skin_format.h"
+#include <osk/collision.h>
+#include <osk/skin.h>
 
 extern "C" {
 #include "game/collision.h"
@@ -355,7 +355,7 @@ static void test_collision_payload_runtime() {
     CHECK(tris == 17);
     const OskColShape *s = (const OskColShape *)p;
     CHECK(s->magic == OSK_COLSHAPE_MAGIC);
-    const OskColShapeExt *x = (const OskColShapeExt *)(p + s->reserved);
+    const OskColShapeExt *x = (const OskColShapeExt *)(p + s->ext_offset);
     CHECK(x->magic == OSK_COLEXT_MAGIC && x->part_count == 1 && x->next_part_offset == 0);
     CHECK(x->material_count == 2);
     CHECK(x->layer_mask_lo == (1u << SKL_STATIC));
@@ -423,7 +423,7 @@ static void test_collision_split_and_order() {
     int parts = 0, bad = 0;
     for (;;) {
         const OskColShape *s = (const OskColShape *)(p + off);
-        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->reserved);
+        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->ext_offset);
         const u32 *mats = (const u32 *)(p + off + x->material_offset);
         const u8 *tm = p + off + x->tri_material_offset;
         const f32 *vv = (const f32 *)(p + off + s->vert_offset);

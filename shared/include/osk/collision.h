@@ -1,5 +1,4 @@
-/* OSKH collision payload v1 -- PROPOSED CONTRACT (Agent B4). Lead: move to shared/include/osk/collision.h
- * (or merge into engine/game/collision.h) when accepted.
+/* OSKH collision payload, contract v1 (owner Agent B4, adopted by lead 2026-12-08).
  *
  * One payload per mesh that has player-solid Havok collision, stored in collision.osk:
  *   key  = osk_collision_key(mesh_key) = osk_synth_key(OSK_ASSET_COLLISION, (u32)mesh_key, (u32)(mesh_key >> 32), 0)

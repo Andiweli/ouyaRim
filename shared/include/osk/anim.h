@@ -1,6 +1,4 @@
-/* PROPOSED CONTRACT (Agent F2): OSKS skeleton + OSKA animation payloads, v1.
- * Intended final location: shared/include/osk/anim.h (lead moves it; engine/anim and tools/oskc/anim*
- * include it through a __has_include shim, so moving it needs no code change).
+/* OSKS skeleton + OSKA animation payloads, contract v1 (owner Agent F2, adopted by lead 2026-12-08).
  *
  * Both payloads are self-describing, little-endian, offsets (from payload start) instead of pointers,
  * every section 16-byte aligned, usable IN PLACE after one read (no fix-up pass).

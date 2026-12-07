@@ -8,6 +8,6 @@
 #endif
 #endif
 #ifndef OSK_ANIM_FORMAT_H
-#include "../../docs/anim/anim_format.h"
+#include <osk/anim.h>
 #endif
 #endif

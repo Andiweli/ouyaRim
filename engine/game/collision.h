@@ -27,8 +27,11 @@ typedef struct OskColShape {
     u32 node_offset;  /* OskColNode[] */
     u32 vert_offset;  /* f32[vert_count*3] */
     u32 index_offset; /* u16[tri_count*3], in BVH leaf order */
-    u32 reserved;
+    u32 ext_offset;   /* 0, or offset of an OskColShapeExt (osk/collision.h): per-triangle havok materials,
+                         multi-part chaining. Ignored by queries. */
 } OskColShape;
+OSK_STATIC_ASSERT(sizeof(OskColShape) == 56, "OskColShape is an on-disk format (OSKH payloads)");
+OSK_STATIC_ASSERT(sizeof(OskColNode) == 32, "OskColNode is an on-disk format (OSKH payloads)");
 
 /* Worst-case blob size, and build scratch (bytes). */
 size_t osk_colshape_size(u32 vert_count, u32 tri_count);

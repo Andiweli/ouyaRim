@@ -1,4 +1,4 @@
-/* OSKM skinned-mesh extension v1 -- PROPOSED CONTRACT (Agent B4). Lead: fold into shared/include/osk/mesh.h.
+/* OSKM skinned-mesh extension, contract v1 (owner Agent B4, adopted by lead 2026-12-08; companion of mesh.h).
  *
  * A skinned mesh is a normal OSKM payload (mesh.h) with
  *   OskMeshHeader.vertex_format = OSK_VF_SKINNED (stride 32: STATIC_NM layout + u8 bone_idx[4] @24 + u8 bone_wt[4] @28)
