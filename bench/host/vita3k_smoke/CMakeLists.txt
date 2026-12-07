@@ -1,0 +1,15 @@
+# Standalone project (not part of the engine build). Build:
+#   cmake -S bench/host/vita3k_smoke -B build/vita3k_smoke && cmake --build build/vita3k_smoke
+cmake_minimum_required(VERSION 3.20)
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+  if(NOT DEFINED ENV{VITASDK})
+    set(ENV{VITASDK} "$ENV{HOME}/vitasdk")
+  endif()
+  set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
+endif()
+project(osk_vita3k_smoke C)
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+add_executable(smoke main.c)
+target_link_libraries(smoke SceDisplay_stub)
+vita_create_self(eboot.bin smoke)
+vita_create_vpk(smoke.vpk OSKG00001 eboot.bin VERSION 01.00 NAME "OSK smoke")

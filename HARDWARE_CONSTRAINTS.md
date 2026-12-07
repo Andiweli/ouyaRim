@@ -1,15 +1,107 @@
 # PS Vita hardware constraints
 
-Status: skeleton. Owners: research agent (G) + platform agent (C). Every number must say whether it is
-(a) documented/sourced, (b) measured on Vita3K (correctness only), or (c) measured on real hardware.
+Owners: research agent (G) + platform agent (C).
 
-| Item | Value | Source / status |
-|---|---|---|
-| CPU | ARM Cortex-A9 MPCore ×4 @ up to 444 MHz (homebrew can set), 3 usable by apps | documented, to verify |
-| GPU | PowerVR SGX543MP4+ @ up to 222 MHz (TBDR) | documented |
-| Main RAM | 512 MB; app-accessible depends on mode | to measure |
-| CDRAM (VRAM) | 128 MB; app-allocatable portion | to measure |
-| Display | 960×544 | documented |
+Every row has one label:
+
+- **real** — measured on a physical Vita (raw log cited);
+- **documented** — stated by an SDK header, reference or third-party source, not measured by us;
+- **emulator** — Vita3K; correctness only, never capacity or speed.
+
+Source shorthands: `MM:` = `~/MoreMem-Vita` (local memory probe with handheld logs, retail unit
+reporting firmware 3.65/3.73), `SV:` = `~/Skyrim-Vita`, `gxm.h` etc. =
+`~/vitasdk/arm-vita-eabi/include/psp2/`.
+
+## CPU and GPU
+
+| Item | Value | Label | Source |
+|---|---|---|---|
+| CPU | quad-core ARM Cortex-A9 MPCore, up to 500 MHz | documented | https://www.copetti.org/writings/consoles/playstation-vita |
+| Cores usable by an app | 3 (`SCE_KERNEL_CPU_MASK_USER_0..2`) | documented | `kernel/cpu.h:17-23` |
+| Clocks accepted via `scePower*` | ARM 444, bus 222, GPU 222, crossbar 166 MHz | real | `SV:local/realvita_err_1.txt:7` |
+| 500 MHz ARM | seen once; needs a plugin, do not assume | real | `SV:local/realvita_err_3.txt:5` |
+| GPU | PowerVR SGX543MP4+, tile-based deferred renderer | documented | copetti article above |
+| GPU tile | 32×32 pixels | documented | `gxm.h:1290-1293` |
+| Shader throughput | ≈3.5 G USSE instructions/s at 222 MHz | documented (estimate) | `SV:DECISIONS.md` D-025 |
+
+## Memory budgets
+
+| Item | Value | Label | Source |
+|---|---|---|---|
+| Physical | 512 MiB MAIN + 128 MiB CDRAM | documented | `MM:evidence/retail-3.65-memory-budget.md` |
+| Game MAIN, default mode | 256 MiB | documented; layout seen on hardware | same file (partition table); https://vita-rust.github.io/book/dev/mem.html |
+| Game CDRAM / PHYCONT / CDLG | 112 / 26 / ~8-9 MiB | documented; PHYCONT 26 MiB seen free on hardware | same two sources |
+| Free pools after init (probe app: 128 MiB newlib block, GXM with 16 MiB parameter buffer, 4 MiB display, audio) | MAIN 120 MiB, PHYCONT 26 MiB, CDRAM 92 MiB | real | `MM:evidence/vita-default-fd2040eeae75-9f946940.log:6` (bytes 125829120 / 27262976 / 96468992) |
+| Simultaneously allocated and verified (default mode, GXM initialised with 16 MiB parameter buffer) | MAIN 107 MiB (+128 MiB heap block), PHYCONT 24, CDLG 1 sample, CDRAM 80 MiB | real | `MM:evidence/README.md` "retained" run; same log |
+| Largest single block, same run | MAIN 107 MiB | real | `MM:evidence/README.md` |
+| newlib heap | reserved as one MAIN block at startup (VitaSDK default 128 MiB); size it with `_newlib_heap_size_user` | real | `MM:PROGRESS.md:37` |
+| Extended mode `ATTRIBUTE2=12` | MAIN budget 365 MiB (+109) | documented | https://vita-rust.github.io/book/dev/mem.html |
+| Other extended steps | +29 / +77 MiB; larger modes stop other apps and the browser overlay | documented | https://docs.unity3d.com/550/Documentation/ScriptReference/PlayerSettings.PSVita-memoryExpansionMode.html (retail SDK wording) |
+| `ATTRIBUTE2=12` on a physical unit | free user 304 MiB at startup, with a ~40 MiB program already loaded | real | `SV:CMakeLists.txt:105-106`, `SV:local/realvita_err_1.txt:8` (value before the DMR step) |
+| Extended modes measured with this engine | **not yet** | — | probe task T-C2 |
+| DMR kernel plugin | budget up to 381 MiB | real (SV), plugin required, do not depend on it | `SV:DECISIONS.md` D-028, D-052 |
+| Same app after its GPU pools (`ATTRIBUTE2=12` + 16 MiB DMR) | free user 305 MiB, CDRAM 1 MiB, PHYCONT 14 MiB | real | `SV:local/realvita_err_1.txt:8-11` |
+| Vita3K memory | overstates capacity: default build held 239 MiB MAIN (real: 107); arena 332 vs 293 MiB | emulator vs real | `MM:evidence/README.md`; `SV:PROGRESS.md` |
+| Allocation granularity | CDRAM 256 KiB, PHYCONT 1 MiB, main 4 KiB | documented | vitaGL `utils/mem_utils.c:423-517` |
+| Uncached main mapping | limited; vitaGL caps its uncached pool at 200 MiB | documented | vitaGL `utils/mem_utils.c:441-443` |
+| Per-budget total/free queries | fail `0x80020012` (development mode only) on retail; use free-size queries | real | `MM:evidence/vita-default-fd2040eeae75-9f946940.log:7-8` |
+
+**Planning figure:** keep the default mode within 256 MiB MAIN (code, heap and all pools allocated
+from it), about 110 MiB of CDRAM and 24 MiB of PHYCONT. `ATTRIBUTE2=12` has been seen working on
+hardware (above) and adds about 109 MiB of MAIN at the cost of closing other apps; verify it with our
+own probe before depending on it.
+
+## GXM limits
+
+| Item | Value | Label | Source |
+|---|---|---|---|
+| Max texture dimension | 4096 (12-bit width-1/height-1 fields) | documented | vitaGL `utils/gxm_utils.h:155-161` |
+| Vertex attributes / streams | 16 / 16 | documented | `gxm.h:1285-1286` |
+| Texture units / uniform buffers | 16 / 14 | documented | `gxm.h:1287-1288` |
+| Alignment: colour / texture / depth-stencil / palette | 4 / 16 / 16 / 64 B | documented | `gxm.h:1295-1298` |
+| Default parameter buffer | 16 MiB | documented | `gxm.h:1223` |
+| Default rings: VDM / vertex / fragment / fragment USSE | 128 KiB / 2 MiB / 512 KiB / 16 KiB | documented | `gxm.h:1224-1227` |
+| Parameter buffer pressure | ~200k triangles/frame approached 16 MiB (partial renders) | documented (third-party report) | OpenSKY `engine/src/main.c:1585` |
+| Parameter buffer 256 KiB request | `sceGxmInitialize` failed `0x805b0017` (cause not confirmed) | real | `MM:evidence/README.md` |
+| Temp registers on Vita3K | shaders above ~80 temps miscompile | emulator | `~/vita-pbr-demo/README.md:79` |
+
+## Texture formats
+
+| Item | Value | Label | Source |
+|---|---|---|---|
+| Compressed | UBC1-5 (DXT/BC), PVRT 2/4, PVRTII 2/4, ETC1 (extended-format flag), SBC4/5 | documented | `gxm.h:454-504` |
+| Swizzled mip sizes | tightly packed; BC1 8 B/block, BC3/5 16 B/block | documented | vitaGL `utils/gpu_utils.c:507-549` |
+
+## Display
+
+| Item | Value | Label | Source |
+|---|---|---|---|
+| Panel | 960×544 | documented | OpenSKY `main.c`, `vita-pbr-demo` render targets |
+| Refresh | assume ~60 Hz vblank (30 fps = every 2nd vblank) | unverified here | no source collected; `sceDisplayWaitVblankStartMulti` paces presentation |
+| Colour format | A8B8G8R8, linear display surfaces | documented | vitaGL `gxm.c:255-286` |
+
+## Storage
+
+| Item | Value | Label | Source |
+|---|---|---|---|
+| Scattered ~64 KiB reads through a compatibility layer | 2.5-8.6 MiB/s | real (lower bound; medium unknown) | `SV:local/realvita_err_4.txt:101,135`, `err_5.txt:91,124` |
+| 64 KiB read + seek | ~7.7 ms | real | `SV:PROGRESS.md` |
+| Sequential large-read throughput | **not measured** | — | needed from a platform benchmark |
+| Directory lookup | slow with thousands of files; use archives | documented (third-party report) | OpenSKY `converter/pack_archives.py` docstring |
+
+## Behaviour traps (real hardware)
+
+| Trap | Source |
+|---|---|
+| AudioOut sample count must be a multiple of 64 (`0x80260006`) | `SV:DECISIONS.md` D-053; `MM:evidence/README.md` |
+| Suspend/resume produces large clock jumps | `SV:PROGRESS.md`; `MM:evidence/README.md` |
+| newlib condition variables lose wakeups | `SV:DECISIONS.md` D-029, D-057 |
+| Display, GXM transfers, audio and file reads survive one power-button sleep/wake | `MM:evidence/README.md` |
+
+## Still to measure (needs a physical Vita)
+
+Sequential read throughput; free pools with `ATTRIBUTE2=12`; draw-call and triangle throughput; shader
+cost per format and alpha test; render target switch cost.
 
 ## Agent C measurements (Vita3K = EMULATOR; R = retail 3.65 results from ~/MoreMem-Vita, not re-run)
 | Item | Documented/reported | Vita3K (EMULATOR) |
