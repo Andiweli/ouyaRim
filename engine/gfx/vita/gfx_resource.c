@@ -33,7 +33,7 @@ static u8 *s_cpu_arena;
 static GfxRange s_cpu_range;
 static GfxRangeNode s_cpu_nodes[GFX_MAX_MESHES * 2];
 
-static OskGpuTexture s_default_tex;
+static OskGpuTexture s_default_tex, s_default_normal;
 static GfxMem s_terrain_ib_mem;
 static u32 s_terrain_ib_count;
 
@@ -299,7 +299,7 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
 
 static void api_texture_destroy(void *user, OskGpuTexture tex) {
     int i = gfx_handles_index(&s_tex_h, tex);
-    if (i < 0 || tex == s_default_tex) return;
+    if (i < 0 || tex == s_default_tex || tex == s_default_normal) return;
     GfxTextureObj *o = &s_tex[i];
     if (o->owned) gfx_mem_free_deferred(&o->mem);
     memset(o, 0, sizeof *o);
@@ -321,6 +321,12 @@ const SceGxmTexture *gfx_texture_get(OskGpuTexture h) {
 }
 
 const SceGxmTexture *gfx_default_texture(void) { return gfx_texture_get(s_default_tex); }
+
+const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h) {
+    int i = gfx_handles_index(&s_tex_h, h);
+    if (i < 0) i = gfx_handles_index(&s_tex_h, s_default_normal);
+    return &s_tex[i].tex;
+}
 
 /* ---- terrain --------------------------------------------------------------------------------- */
 
@@ -452,6 +458,13 @@ int gfx_resources_init(void) {
     sceGxmTextureInitSwizzled(&t, wm.ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 8, 8, 1);
     tex_sampling(&t, 1);
     s_default_tex = tex_register(&t, &wm, 8, 8, 1, OSK_TEX_RGBA8);
+    /* default flat tangent-space normal (128,128,255) for materials without a normal map */
+    GfxMem nm;
+    if (gfx_mem_alloc(8 * 8 * 4, 128, GFX_POOL_CDRAM, &nm) < 0) return -1;
+    for (int i = 0; i < 64; i++) ((u32 *)nm.ptr)[i] = 0xFFFF8080u;
+    sceGxmTextureInitSwizzled(&t, nm.ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 8, 8, 1);
+    tex_sampling(&t, 1);
+    s_default_normal = tex_register(&t, &nm, 8, 8, 1, OSK_TEX_RGBA8);
 
     /* shared 17x17 terrain quadrant topology: 16x16 quads, 512 triangles, CCW seen from +Z */
     const u32 n = OSK_TERRAIN_QUAD_VERTS, quads = n - 1;

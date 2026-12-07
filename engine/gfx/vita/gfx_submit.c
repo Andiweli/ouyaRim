@@ -161,7 +161,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         gfx_set_program(d->program);
         set_state(d->state);
         if (p->sampler_diffuse >= 0) set_texture(p->sampler_diffuse, gfx_texture_get(d->diffuse));
-        if (p->sampler_normal >= 0) set_texture(p->sampler_normal, gfx_texture_get(d->normal));
+        if (p->sampler_normal >= 0) set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
 
         /* MVP (+ dequantisation folded in when the program has no uPosScale), recomputed only when the
          * object or program family changes. */

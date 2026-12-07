@@ -157,6 +157,7 @@ void gfx_resources_shutdown(void);
 GfxMeshObj *gfx_mesh_get(OskGpuMesh h);
 const SceGxmTexture *gfx_texture_get(OskGpuTexture h); /* falls back to the default texture */
 const SceGxmTexture *gfx_default_texture(void);
+const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h); /* falls back to a flat normal */
 /* Creates a texture over memory owned by gfx (font atlas, bench). */
 OskGpuTexture gfx_texture_create_raw(const void *data, SceGxmTextureFormat fmt, u32 w, u32 h, u32 mips, int swizzled);
 const u16 *gfx_terrain_indices(u32 *count);
