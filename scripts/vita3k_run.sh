@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Install a VPK (or update an eboot) into Vita3K, run it for at most N seconds, collect logs.
+#
+#   scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk [options]
+#   scripts/vita3k_run.sh --eboot path/eboot.bin --title-id OSKV00001 [options]
+#
+# Options:
+#   --title-id ID        required with --eboot; read from the VPK otherwise
+#   --data SRC[:DEST]    copy a file or directory into ux0:data/opensk/DEST (repeatable;
+#                        a trailing / on SRC copies the directory's contents, as in rsync)
+#   --seconds N          maximum run time (default 60)
+#   --done-marker REGEX  stop as soon as log.txt matches; fail if it never does
+#   --out DIR            results folder (default build/vita3k_results/<time>-<title>)
+#   --lock-wait N        seconds to wait for the emulator to be free (default 900)
+#
+# Exit: 0 ok | 1 crash marker or emulator failure | 2 usage/setup | 3 emulator busy |
+#       4 the app wrote no log.txt | 5 --done-marker never seen
+#
+# Env: VITA3K_BIN, VITA3K_FS, OSK_CRASH_RE (extended regex), OSK_VITA3K_LOCK.
+#
+# Runs serialise on a lock directory and also wait for any Vita3K started by other means.
+# Only the emulator process started here is ever killed.
+# Vita3K results show correctness only: never quote its speed or memory capacity.
+set -u
+
+VITA3K_BIN=${VITA3K_BIN:-$HOME/vita3k/Vita3K.app/Contents/MacOS/Vita3K}
+VITA3K_FS=${VITA3K_FS:-"$HOME/Library/Application Support/Vita3K/Vita3K/fs"}
+LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
+# Vita3K |C| = critical. The rest are crash words from the emulator or our own log.
+CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
+
+die() { echo "vita3k_run: $*" >&2; exit 2; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+
+vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900
+data=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage 0 ;;
+    --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--out|--lock-wait)
+      [ $# -ge 2 ] || die "$1 needs a value" ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+  case "$1" in
+    --vpk) vpk=$2 ;;
+    --eboot) eboot=$2 ;;
+    --title-id) title=$2 ;;
+    --data) data+=("$2") ;;
+    --seconds) seconds=$2 ;;
+    --done-marker) marker=$2 ;;
+    --out) out=$2 ;;
+    --lock-wait) lock_wait=$2 ;;
+  esac
+  shift 2
+done
+
+[ -x "$VITA3K_BIN" ] || die "Vita3K not found at $VITA3K_BIN"
+[ -d "$VITA3K_FS/ux0" ] || die "no ux0 under $VITA3K_FS"
+[ -n "$vpk" ] || [ -n "$eboot" ] || usage
+[ -z "$vpk" ] || [ -f "$vpk" ] || die "no such VPK: $vpk"
+[ -z "$eboot" ] || [ -f "$eboot" ] || die "no such eboot: $eboot"
+
+if [ -n "$vpk" ] && [ -z "$title" ]; then
+  title=$(python3 -I - "$vpk" <<'PY'
+import struct, sys, zipfile
+sfo = zipfile.ZipFile(sys.argv[1]).read("sce_sys/param.sfo")
+_, _, keys, vals, n = struct.unpack_from("<4sIIII", sfo)
+for i in range(n):
+    key_off, _, length, _, val_off = struct.unpack_from("<HHIII", sfo, 20 + 16 * i)
+    key = sfo[keys + key_off:sfo.index(b"\0", keys + key_off)]
+    if key == b"TITLE_ID":
+        print(sfo[vals + val_off:vals + val_off + length].rstrip(b"\0").decode())
+PY
+  ) || die "cannot read TITLE_ID from $vpk"
+fi
+[[ "$title" =~ ^[A-Z0-9]{9}$ ]] || die "bad or missing title id: '$title'"
+
+out=${out:-build/vita3k_results/$(date +%Y%m%d-%H%M%S)-$title}
+mkdir -p "$out" || die "cannot create $out"
+rm -f "$out/log.txt" "$out/vita3k.out" "$out/summary.txt"
+
+emu_pid=""
+have_lock=0
+# SIGTERM alone is not enough: with a hung guest Vita3K never finishes shutting down.
+kill_emu() {
+  [ -n "$emu_pid" ] || return 0
+  kill "$emu_pid" 2>/dev/null
+  for _ in 1 2 3 4 5; do kill -0 "$emu_pid" 2>/dev/null || break; sleep 1; done
+  kill -9 "$emu_pid" 2>/dev/null
+  wait "$emu_pid" 2>/dev/null
+  emu_pid=""
+}
+cleanup() {
+  kill_emu
+  [ "$have_lock" = 1 ] && rm -rf "$LOCK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# --- serialise ---------------------------------------------------------------------------
+deadline=$((SECONDS + lock_wait))
+while ! mkdir "$LOCK" 2>/dev/null; do
+  owner=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+    mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+    continue
+  fi
+  [ $SECONDS -lt $deadline ] || { echo "vita3k_run: lock $LOCK held by ${owner:-?}" >&2; exit 3; }
+  sleep 2
+done
+have_lock=1
+echo $$ > "$LOCK/pid"
+while pgrep -x Vita3K >/dev/null; do
+  [ $SECONDS -lt $deadline ] || { echo "vita3k_run: another Vita3K is still running" >&2; exit 3; }
+  sleep 2
+done
+
+# --- install -----------------------------------------------------------------------------
+app="$VITA3K_FS/ux0/app/$title"
+datadir="$VITA3K_FS/ux0/data/opensk"
+if [ -n "$vpk" ]; then
+  # Clean reinstall for our own title ids only; leave anything else in place.
+  case "$title" in OSK*) rm -rf "$app" ;; esac
+  mkdir -p "$app" && unzip -oq "$vpk" -d "$app" || die "install failed"
+fi
+if [ -n "$eboot" ]; then
+  mkdir -p "$app/sce_sys" && cp "$eboot" "$app/eboot.bin" || die "eboot copy failed"
+  if [ ! -f "$app/sce_sys/param.sfo" ]; then
+    "${VITASDK:-$HOME/vitasdk}/bin/vita-mksfoex" -s TITLE_ID="$title" "OSK $title" \
+      "$app/sce_sys/param.sfo" >/dev/null || die "cannot create param.sfo"
+  fi
+fi
+
+# Move earlier outputs aside so nothing stale is reported as this run's result.
+mkdir -p "$datadir"
+for f in "$datadir"/log.txt "$datadir"/*.csv; do
+  [ -f "$f" ] && mkdir -p "$out/previous" && mv "$f" "$out/previous/"
+done
+
+for spec in ${data[@]+"${data[@]}"}; do
+  src=${spec%%:*}
+  dest=""
+  [ "$src" != "$spec" ] && dest=${spec#*:}
+  [ -e "$src" ] || die "no such data: $src"
+  case "$dest" in /*|*..*) die "bad data destination: $dest" ;; esac
+  mkdir -p "$(dirname "$datadir/${dest:-x}")"
+  rsync -a "$src" "$datadir/$dest" || die "data copy failed: $src"
+done
+touch "$out/.start"
+
+# --- run ---------------------------------------------------------------------------------
+"$VITA3K_BIN" --frontend sdl -r "$title" > "$out/vita3k.out" 2>&1 &
+emu_pid=$!
+start=$SECONDS
+status=timeout
+emu_rc=""
+while [ $((SECONDS - start)) -lt "$seconds" ]; do
+  sleep 1
+  if ! kill -0 "$emu_pid" 2>/dev/null; then
+    wait "$emu_pid"; emu_rc=$?
+    status=emulator-exited
+    break
+  fi
+  if [ -n "$marker" ] && grep -aqE -- "$marker" "$datadir/log.txt" 2>/dev/null; then
+    status=done-marker
+    break
+  fi
+  # Vita3K keeps running after the app exits; it tears the Vulkan device down first.
+  if awk '/Created [0-9]+ swapchain images/{s=1} s && /Destroying VkInstance/{f=1} END{exit !f}' \
+      "$out/vita3k.out"; then
+    status=app-exited
+    break
+  fi
+done
+ran=$((SECONDS - start))
+sleep 1
+kill_emu
+
+# --- collect -----------------------------------------------------------------------------
+find "$datadir" -maxdepth 2 -type f \( -name log.txt -o -name '*.csv' -o -name '*.json' \) \
+  -newer "$out/.start" -exec cp {} "$out/" \;
+rm -f "$out/.start"
+
+crashes=$( { grep -aHnE -- "$CRASH_RE" "$out/vita3k.out"; grep -aHnE -- "$CRASH_RE" "$out/log.txt"; } 2>/dev/null )
+rc=0
+[ -n "$marker" ] && ! grep -aqE -- "$marker" "$out/log.txt" 2>/dev/null && rc=5
+[ -f "$out/log.txt" ] || rc=4
+[ -n "$emu_rc" ] && [ "$emu_rc" != 0 ] && rc=1
+[ -n "$crashes" ] && rc=1
+
+{
+  echo "title=$title status=$status seconds=$ran emulator_rc=${emu_rc:-killed-by-runner} exit=$rc"
+  echo "note: Vita3K run - correctness only, not performance"
+  if [ -n "$crashes" ]; then
+    echo "--- crash markers (first 20)"
+    printf '%s\n' "$crashes" | head -20
+  fi
+  echo "--- files"
+  ls "$out"
+} | tee "$out/summary.txt"
+exit $rc
