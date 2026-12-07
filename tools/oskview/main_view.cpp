@@ -1,26 +1,40 @@
-// osk-view: host-side software renderer for converted OSKP content. Owner: lead.
+// osk-view: host-side software reference renderer for converted OSKP content. Owner: E2 (was lead).
 //
-// Purpose: validate converter output (placement, transforms, UVs, textures, terrain) on the desktop
-// and produce reference renders from a camera, independent of the Vita renderer. Not a runtime path.
+// Purpose: (1) validate converter output on the desktop; (2) be a CPU reference of the Vita shading
+// model, so Vita3K captures can be diffed against it and both against PC Skyrim screenshots.
+// Every shading path mirrors one Vita vertex+fragment program pair (engine/shaders, shader_abi.h);
+// the maths lives in shade.h. Not a runtime path.
 //
-//   osk-view --data DIR [--x X --y Y --z Z | --cell CX CY] [--yaw DEG --pitch DEG --fov DEG]
-//            [--radius N] [--w 960 --h 544] [--out file.png] [--terrain-repeat R] [--no-tex]
-// Paks read from DIR: world_tamriel.osk, meshes.osk, textures.osk (any missing pak is skipped).
+//   osk-view [--data DIR] [--x X --y Y --z Z | --cell CX CY] [--yaw DEG --pitch DEG --fov DEG]
+//            [--radius N] [--w 960 --h 544] [--out file.png]
+//            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--no-hdr] [--flat-ambient]
+//            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
+//            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats]
+//            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
+//   --fov is Skyrim's fDefaultWorldFOV (horizontal degrees at 4:3, Hor+), default 65, as the game camera.
+// Paks read from DIR: world_tamriel.osk, meshes.osk, textures.osk; weather from DIR/env_dump.txt.
 #include "pak_view.h"
+#include "png_io.h"
+#include "shade.h"
 #include "tex_decode.h"
+#include "weather.h"
 
 #include <osk/hash.h>
 #include <osk/mesh.h>
 #include <osk/texture.h>
 #include <osk/world.h>
 
-#include <zlib.h>
-
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <set>
+#include <tuple>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,15 +42,6 @@
 using namespace osk;
 
 namespace {
-
-struct V3 { float x, y, z; };
-static inline V3 v3(float x, float y, float z) { return {x, y, z}; }
-static inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-static inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-static inline V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
-static inline float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-static inline V3 norm(V3 a) { float l = std::sqrt(dot(a, a)); return l > 0 ? a * (1.f / l) : a; }
 
 static float half_to_float(u16 h) {
     u32 s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
@@ -47,67 +52,104 @@ static float half_to_float(u16 h) {
     return s ? -v : v;
 }
 
-// ---------------------------------------------------------------- camera
+// ---------------------------------------------------------------- camera (mirrors game/camera.c)
 struct Camera {
     V3 pos;
-    float yaw, pitch, fov;  // radians; yaw 0 = +Y (north), increasing clockwise (towards +X), Skyrim-like
-    float znear = 10.f, zfar = 300000.f;
+    float yaw, pitch;  // radians; yaw 0 = +Y (north), clockwise towards +X
+    float fov_4_3;     // Skyrim fDefaultWorldFOV, horizontal at 4:3
+    float znear = 15.f, zfar = 131072.f * 2.f;  // settings.c z_near; far doubled so LOD is not clipped
     int w, h;
     V3 fwd, right, up;
-    float tan_half;
+    float tan_x, tan_y;
     void setup() {
         fwd = norm(v3(std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch)));
         right = norm(cross(fwd, v3(0, 0, 1)));
         up = cross(right, fwd);
-        tan_half = std::tan(fov * 0.5f);  // vertical fov
+        tan_y = std::tan(fov_4_3 * 0.5f) * 0.75f;  // Hor+: vertical fov fixed from the 4:3 value
+        tan_x = tan_y * (float)w / (float)h;
     }
-    // camera space: x right, y up, z forward(depth)
     V3 to_cam(V3 p) const { V3 d = p - pos; return v3(dot(d, right), dot(d, up), dot(d, fwd)); }
+    // D3D-style clip space (D-007): x/w, y/w in [-1,1], z in [0,w]. Returns length(clip.xyz) for fog.
+    float clip_len(V3 c) const {
+        float cx = c.x / tan_x, cy = c.y / tan_y;
+        float a = zfar / (zfar - znear);
+        float cz = c.z * a - znear * a;
+        return std::sqrt(cx * cx + cy * cy + cz * cz);
+    }
+    V3 world_dir(float px, float py) const {
+        float nx = (px / w) * 2.f - 1.f, ny = 1.f - (py / h) * 2.f;
+        return norm(fwd + right * (nx * tan_x) + up * (ny * tan_y));
+    }
 };
 
-// ---------------------------------------------------------------- framebuffer
+// ---------------------------------------------------------------- programs
+enum Prog {
+    P_LIT,       // lit_v + lit_f / lit_at_f
+    P_FOLIAGE,   // foliage_v + lit_at_f
+    P_LOD,       // lod_v + lit_f / lit_at_f
+    P_LITNM,     // litnm_v + litnm_f (litnm_spec when spec)
+    P_TERRAIN,   // terrain_v + terrain_f
+    P_LODMSN,    // lodmsn_v + lodmsn_f
+    P_EFFECT,    // effect_v + effect_f (alpha blend, fog lerp)
+    P_EFFECT_ADD // effect_v + effect_add_f (additive, fog fade)
+};
+static const char *prog_name[] = {"lit", "foliage", "lod", "litnm", "terrain", "lodmsn", "effect", "effect_add"};
+
+constexpr int NV = 20;
+struct Vert {
+    V3 c;         // camera space
+    float v[NV];  // varyings (layout per program, see Raster::shade)
+};
+
 struct Frame {
     int w, h;
     std::vector<float> rgb, depth;
-    void init(int W, int H, V3 sky) {
-        w = W; h = H;
-        rgb.assign((size_t)w * h * 3, 0);
-        depth.assign((size_t)w * h, 1e30f);
-        for (int y = 0; y < h; y++) {
-            float t = (float)y / h;
-            V3 c = sky * (1.0f - 0.35f * (1 - t));
-            for (int x = 0; x < w; x++) { float *p = &rgb[((size_t)y * w + x) * 3]; p[0] = c.x; p[1] = c.y; p[2] = c.z; }
-        }
-    }
+    std::vector<int> id;  // draw id per pixel (debug --pick)
 };
 
-struct Vert {  // camera-space vertex with attributes
-    V3 c;          // camera space position
-    float u, v;
-    V3 col;        // lit colour (vertex colour * lighting)
-    float w[4];    // terrain weights
-};
-
-struct Shade {
-    const Texture *tex = nullptr;
-    const Texture *layers[5] = {};
-    int nlayers = 0;  // >0 => terrain splat
+struct DrawState {
+    Prog prog = P_LIT;
+    const Texture *tex[5] = {};
     bool alpha_test = false;
     float alpha_ref = 0.5f;
     bool two_sided = false;
+    bool blend = false;
+    int src = 6, dst = 7;  // NiAlphaProperty blend functions
+    bool zwrite = true;
+    bool spec = false;
+    V3 spec_color = v3(0, 0, 0);
+    float gloss = 30.f;
+    int id = -1;
 };
+
+static float blend_factor(int f, const float s[4], const float d[3], int ch) {
+    switch (f) {
+    case 0: return 1.f;
+    case 1: return 0.f;
+    case 2: return s[ch];
+    case 3: return 1.f - s[ch];
+    case 4: return d[ch];
+    case 5: return 1.f - d[ch];
+    case 6: return s[3];
+    case 7: return 1.f - s[3];
+    case 8: return 1.f;  // destination alpha: the Vita target is RGBA8 with alpha cleared to 1 [assumed]
+    case 9: return 0.f;
+    case 10: return ch < 3 ? std::min(s[3], 0.f) : 1.f;  // 1 - dst alpha = 0
+    default: return 1.f;
+    }
+}
 
 struct Raster {
     Frame *fb;
     const Camera *cam;
-    V3 fog_color;
-    float fog_near, fog_far;
+    const ShFrame *F;
     u64 tris_in = 0, tris_drawn = 0, pixels = 0;
+    u64 prog_tris[8] = {};
 
     void project(const Vert &v, float &sx, float &sy) const {
         float inv = 1.f / v.c.z;
-        float ndc_x = v.c.x * inv / (cam->tan_half * (float)fb->w / fb->h);
-        float ndc_y = v.c.y * inv / cam->tan_half;
+        float ndc_x = v.c.x * inv / cam->tan_x;
+        float ndc_y = v.c.y * inv / cam->tan_y;
         sx = (ndc_x * 0.5f + 0.5f) * fb->w;
         sy = (0.5f - ndc_y * 0.5f) * fb->h;
     }
@@ -115,14 +157,11 @@ struct Raster {
     static Vert lerp(const Vert &a, const Vert &b, float t) {
         Vert r;
         r.c = a.c + (b.c - a.c) * t;
-        r.u = a.u + (b.u - a.u) * t;
-        r.v = a.v + (b.v - a.v) * t;
-        r.col = a.col + (b.col - a.col) * t;
-        for (int i = 0; i < 4; i++) r.w[i] = a.w[i] + (b.w[i] - a.w[i]) * t;
+        for (int i = 0; i < NV; i++) r.v[i] = a.v[i] + (b.v[i] - a.v[i]) * t;
         return r;
     }
 
-    void tri(const Vert &a, const Vert &b, const Vert &c, const Shade &s) {
+    void tri(const Vert &a, const Vert &b, const Vert &c, const DrawState &s) {
         tris_in++;
         const float zn = cam->znear;
         const Vert *in[3] = {&a, &b, &c};
@@ -139,29 +178,39 @@ struct Raster {
         if (n == 4) draw(poly[0], poly[2], poly[3], s);
     }
 
-    void draw(const Vert &a, const Vert &b, const Vert &c, const Shade &s) {
+    static int mip_for(const Texture *t, float lod_texels_per_px_log2_base, const Texture *t0) {
+        if (!t || !t0) return 0;
+        float l = lod_texels_per_px_log2_base + std::log2((float)t->w / (float)t0->w);
+        return l > 0 ? (int)l : 0;
+    }
+
+    void draw(const Vert &a, const Vert &b, const Vert &c, const DrawState &s) {
         float ax, ay, bx, by, cx, cy;
         project(a, ax, ay); project(b, bx, by); project(c, cx, cy);
         float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
         if (std::fabs(area) < 1e-6f) return;
-        // Converted meshes and terrain wind CCW around outward normals (verified on real data).
-        if (!s.two_sided && area > 0) return;  // CCW (outward) front faces appear with area < 0 in y-down screen space
+        // Converted meshes and terrain wind CCW around outward normals (INTERFACES.md): front faces have area < 0 here.
+        if (!s.two_sided && area > 0) return;
         int x0 = std::max(0, (int)std::floor(std::min({ax, bx, cx})));
         int x1 = std::min(fb->w - 1, (int)std::ceil(std::max({ax, bx, cx})));
         int y0 = std::max(0, (int)std::floor(std::min({ay, by, cy})));
         int y1 = std::min(fb->h - 1, (int)std::ceil(std::max({ay, by, cy})));
         if (x0 > x1 || y0 > y1) return;
         tris_drawn++;
+        prog_tris[s.prog]++;
         float iz[3] = {1.f / a.c.z, 1.f / b.c.z, 1.f / c.c.z};
-        // texture LOD: texels per pixel estimate from uv area vs screen area
-        int mip = 0;
-        const Texture *t0 = s.nlayers ? s.layers[0] : s.tex;
+        // texture LOD per triangle: log2 of texels per pixel (uv in v[0], v[1] for every program)
+        float lodl = 0;
+        const Texture *t0 = s.tex[0];
         if (t0 && t0->w) {
-            float uv_area = std::fabs((b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u)) * t0->w * t0->h;
+            float uv_area = std::fabs((b.v[0] - a.v[0]) * (c.v[1] - a.v[1]) - (b.v[1] - a.v[1]) * (c.v[0] - a.v[0])) * t0->w * t0->h;
             float ratio = uv_area / std::fabs(area);
-            if (ratio > 1) mip = (int)(0.5f * std::log2(ratio));
+            if (ratio > 1) lodl = 0.5f * std::log2(ratio);
         }
+        int mips[5];
+        for (int i = 0; i < 5; i++) mips[i] = mip_for(s.tex[i], lodl, t0);
         float inv_area = 1.f / area;
+        float var[NV];
         for (int y = y0; y <= y1; y++) {
             float py = y + 0.5f;
             for (int x = x0; x <= x1; x++) {
@@ -175,53 +224,139 @@ struct Raster {
                 float &dz = fb->depth[(size_t)y * fb->w + x];
                 if (z >= dz) continue;
                 float p0 = w0 * iz[0] * z, p1 = w1 * iz[1] * z, p2 = w2 * iz[2] * z;
-                float u = p0 * a.u + p1 * b.u + p2 * c.u;
-                float v = p0 * a.v + p1 * b.v + p2 * c.v;
-                V3 col = a.col * p0 + b.col * p1 + c.col * p2;
-                float rgba[4] = {1, 1, 1, 1};
-                if (s.nlayers) {
-                    float wl[4];
-                    for (int i = 0; i < 4; i++) wl[i] = p0 * a.w[i] + p1 * b.w[i] + p2 * c.w[i];
-                    float base = 1.f - (wl[0] + wl[1] + wl[2] + wl[3]);
-                    if (base < 0) base = 0;
-                    float acc[3] = {0, 0, 0};
-                    for (int l = 0; l < s.nlayers; l++) {
-                        float wt = l == 0 ? base : wl[l - 1];
-                        if (wt <= 0.001f || !s.layers[l]) continue;
-                        float tc[4];
-                        s.layers[l]->sample(u, v, mip, tc);
-                        acc[0] += tc[0] * wt; acc[1] += tc[1] * wt; acc[2] += tc[2] * wt;
-                    }
-                    rgba[0] = acc[0]; rgba[1] = acc[1]; rgba[2] = acc[2];
-                } else if (s.tex) {
-                    s.tex->sample(u, v, mip, rgba);
-                    if (s.alpha_test && rgba[3] < s.alpha_ref) continue;
-                }
-                dz = z;
-                pixels++;
-                float f = (z - fog_near) / (fog_far - fog_near);
-                f = f < 0 ? 0 : (f > 1 ? 1 : f);
+                for (int i = 0; i < NV; i++) var[i] = p0 * a.v[i] + p1 * b.v[i] + p2 * c.v[i];
+                float out[4];
+                if (!shade(s, var, mips, out)) continue;
                 float *o = &fb->rgb[((size_t)y * fb->w + x) * 3];
-                o[0] = rgba[0] * col.x * (1 - f) + fog_color.x * f;
-                o[1] = rgba[1] * col.y * (1 - f) + fog_color.y * f;
-                o[2] = rgba[2] * col.z * (1 - f) + fog_color.z * f;
+                if (s.blend) {
+                    float d[3] = {o[0], o[1], o[2]};
+                    for (int ch = 0; ch < 3; ch++) {
+                        float r = out[ch] * blend_factor(s.src, out, d, ch) + d[ch] * blend_factor(s.dst, out, d, ch);
+                        o[ch] = r > 1.f ? 1.f : r;  // RGBA8 target saturates
+                    }
+                } else {
+                    o[0] = out[0]; o[1] = out[1]; o[2] = out[2];
+                }
+                if (s.zwrite) dz = z;
+                if (!fb->id.empty() && (s.zwrite || s.blend)) fb->id[(size_t)y * fb->w + x] = s.id;
+                pixels++;
             }
         }
+    }
+
+    static inline V3 vv3(const float *v) { return v3(v[0], v[1], v[2]); }
+    static inline V3 sample3(const Texture *t, float u, float v, int mip, float *alpha = nullptr) {
+        float o[4] = {1, 1, 1, 1};
+        if (t) t->sample(u, v, mip, o);
+        if (alpha) *alpha = o[3];
+        return v3(o[0], o[1], o[2]);
+    }
+
+    // Fragment programs. Returns false on discard.
+    bool shade(const DrawState &s, const float *v, const int *mips, float out[4]) const {
+        V3 c;
+        float a = 1.f;
+        switch (s.prog) {
+        case P_LIT: case P_FOLIAGE: case P_LOD: {  // lit_f / lit_at_f: uv0-1 light2-5 fog6-9
+            float da;
+            V3 d = sample3(s.tex[0], v[0], v[1], mips[0], &da);
+            a = da * v[5];
+            if (s.alpha_test && a <= s.alpha_ref) return false;
+            c = sh_grade(*F, sh_apply_fog(mul(d, vv3(v + 2)), vv3(v + 6), v[9]));
+        } break;
+        case P_LITNM: {  // litnm_f / litnm_spec_f: uv0-1 amb2-5 vc6-8 sunTS9-11 fog12-15 halfTS16-18
+            float da, na;
+            V3 d = sample3(s.tex[0], v[0], v[1], mips[0], &da);
+            V3 nm = s.tex[1] ? sample3(s.tex[1], v[0], v[1], mips[1], &na) : v3(0.5f, 0.5f, 1.f);
+            if (!s.tex[1]) na = 1.f;
+            V3 n = norm(nm * 2.f - v3(1, 1, 1));
+            V3 direct = F->sun_color * sat(dot(n, vv3(v + 9)));
+            c = mul(d, vv3(v + 2) + mul(vv3(v + 6), direct));
+            if (s.spec) {
+                float nh = sat(dot(n, norm(vv3(v + 16))));
+                float sp = std::pow(nh, s.gloss) * na;
+                c = c + mul(F->sun_color, s.spec_color) * sp;
+            }
+            a = da * v[5];
+            if (s.alpha_test && a <= s.alpha_ref) return false;
+            c = sh_grade(*F, sh_apply_fog(c, vv3(v + 12), v[15]));
+        } break;
+        case P_TERRAIN: {  // terrain_f: uv0-1 light2-4 weights5-8 fog9-12
+            float w0 = sat(1.f - (v[5] + v[6] + v[7] + v[8]));
+            V3 acc = v3(0, 0, 0);
+            float wl[5] = {w0, v[5], v[6], v[7], v[8]};
+            for (int l = 0; l < 5; l++) {
+                if (wl[l] <= 0.f) continue;
+                acc = acc + sample3(s.tex[l] ? s.tex[l] : nullptr, v[0], v[1], mips[l]) * wl[l];
+            }
+            c = sh_grade(*F, sh_apply_fog(mul(acc, vv3(v + 2)), vv3(v + 9), v[12]));
+        } break;
+        case P_LODMSN: {  // lodmsn_f: uv0-1 amb2-4 suncol5-7 suntex8-10 fog11-14
+            V3 d = sample3(s.tex[0], v[0], v[1], mips[0]);
+            V3 n = s.tex[1] ? sample3(s.tex[1], v[0], v[1], mips[1]) * 2.f - v3(1, 1, 1) : v3(0, 1, 0);  // (x, z, y) order
+            c = mul(d, vv3(v + 2) + vv3(v + 5) * sat(dot(n, vv3(v + 8))));
+            c = sh_grade(*F, sh_apply_fog(c, vv3(v + 11), v[14]));
+        } break;
+        case P_EFFECT: case P_EFFECT_ADD: {  // effect_f / effect_add_f: uv0-1 colour2-5 fog6-9
+            float ta;
+            V3 t = sample3(s.tex[0], v[0], v[1], mips[0], &ta);
+            c = mul(t, vv3(v + 2));
+            a = ta * v[5];
+            if (s.alpha_test && a <= s.alpha_ref) return false;
+            if (s.prog == P_EFFECT_ADD) c = sh_grade(*F, c) * (1.f - v[9]);
+            else c = sh_grade(*F, sh_apply_fog(c, vv3(v + 6), v[9]));
+        } break;
+        }
+        out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = a;
+        return true;
     }
 };
 
 // ---------------------------------------------------------------- scene
+struct Options {
+    bool use_tex = true, nm = true, lod = true, blend = true, stats = false;
+    float terrain_uv = 6.f;      // texture repeats per cell side (docs/visual/TERRAIN_UV.md)
+    float near_radius = 4096.f;  // litnm tier radius (SKYRIM_RENDERING.md tiers: initially 1 cell)
+    float foliage_wrap = 0.5f;   // soft-light wrap (OskMaterial lacks LightingEffectParams; assumed)
+    // split distances L8->L4, L16->L8, L32->L16 (block-centre distance). Skyrim LE in-game LOD uses L4/8/16
+    // (fBlockLevel0Distance 20480, fBlockLevel1Distance 32768); L32 is the world-map level, so always split it.
+    float lod_dist[3] = {20480.f, 32768.f, 1e9f};
+};
+
+struct DeferredDraw {
+    float dist;
+    u64 key; u32 form;
+    const OskMeshHeader *m;
+    const float *wm;
+    u32 sub;
+};
+
+struct DrawRec { u64 mesh_key; u32 sub; u32 flags; int prog; u8 src, dst, aref; u32 form; u64 dkey = 0, nkey = 0; float emit[4] = {}; float alpha = 1; };
+
 struct Viewer {
     PakSet paks;
+    std::vector<DrawRec> recs;
+    u64 cur_mesh_key = 0; u32 cur_form = 0;
+    Options opt;
+    ShFrame F;
     std::unordered_map<u64, Texture> texcache;
-    bool use_tex = true;
-    V3 sun = norm(v3(0.4f, 0.3f, 0.85f));
-    V3 sun_col = v3(1.0f, 0.95f, 0.85f), amb = v3(0.42f, 0.45f, 0.52f);
-    float terrain_repeat = 1.0f;  // texture repeats per quadrant (verify against Skyrim)
-    u64 missing_tex = 0, missing_mesh = 0;
+    u64 missing_tex = 0, missing_mesh = 0, skipped_effect = 0, blended_draws = 0, nm_draws = 0, skipped_refraction = 0, skipped_fx = 0;
+    std::unordered_map<u64, bool> fx_cache;
+    bool is_fx_mesh(u64 key) {
+        auto it = fx_cache.find(key);
+        if (it != fx_cache.end()) return it->second;
+        bool fx = false;
+        for (PakView *pv : paks.paks)
+            if (const OskPakEntry *e = pv->find(key)) { fx = std::strncmp(pv->name(e), "meshes/effects/", 15) == 0; break; }
+        return fx_cache[key] = fx;
+    }
+    std::vector<DeferredDraw> deferred;
+    std::set<std::pair<int, int>> loaded_cells;  // terrain cells drawn at full detail
+    // LOD culling of loaded cells (per-triangle centroid test) for the current draw
+    bool cull_loaded = false;
 
     const Texture *texture(u64 key) {
-        if (!use_tex || !key) return nullptr;
+        if (!opt.use_tex || !key) return nullptr;
         auto it = texcache.find(key);
         if (it != texcache.end()) return it->second.w ? &it->second : nullptr;
         Texture &t = texcache[key];
@@ -231,71 +366,196 @@ struct Viewer {
         return &t;
     }
 
-    V3 light(V3 n) const {
-        float d = dot(n, sun);
-        if (d < 0) d = 0;
-        return amb + sun_col * d;
+    bool in_loaded(V3 wp) const {
+        int cx = (int)std::floor(wp.x / OSK_CELL_SIZE), cy = (int)std::floor(wp.y / OSK_CELL_SIZE);
+        return loaded_cells.count({cx, cy}) != 0;
     }
 
-    void draw_mesh(Raster &r, const Camera &cam, const OskMeshHeader *m, const float *wm) {
+    // Material -> program choice, mirroring the gfx/E pairing table (shader_abi.h).
+    Prog choose(const OskMaterial &mat, bool near, bool lod_mesh, bool has_tangent) const {
+        if (mat.flags & OSK_MAT_EFFECT) return (mat.flags & OSK_MAT_ALPHA_BLEND) && mat.blend_dst == 0 ? P_EFFECT_ADD : P_EFFECT;
+        if (lod_mesh) return P_LOD;
+        if (mat.shader_class == OSK_SHADER_FOLIAGE || (mat.flags & OSK_MAT_TREE_ANIM)) return P_FOLIAGE;
+        if (opt.nm && near && has_tangent && (mat.flags & OSK_MAT_NORMAL_MAP) && !(mat.flags & OSK_MAT_MODEL_SPACE_NORMALS))
+            return P_LITNM;
+        return P_LIT;
+    }
+
+    // Draws one submesh. wm = object->world 3x4 (null = identity). translucent pass when `deferred_pass`.
+    void draw_submesh(Raster &r, const Camera &cam, const OskMeshHeader *m, const float *wm, u32 si, bool lod_mesh,
+                      const Texture *lod_normal, bool deferred_pass) {
         const u8 *base = (const u8 *)m;
-        const OskSubmesh *subs = (const OskSubmesh *)(base + m->submesh_offset);
+        const OskSubmesh &sm = ((const OskSubmesh *)(base + m->submesh_offset))[si];
         const OskMaterial *mats = (const OskMaterial *)(base + m->material_offset);
+        const OskMaterial &mat = mats[sm.material < m->material_count ? sm.material : 0];
+        bool translucent = (mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT)) != 0;
+        if (mat.flags & (OSK_MAT_SKY)) return;
+        // Explicit skips (counted, see --stats; converter requests in docs/visual/E2_REPORT.md):
+        // (a) refraction-only heat shimmer: BSLightingShader with the normal map bound as diffuse
+        //     (e.g. campfire01landburning.nif sub 0 = effects/vaportilenormal_n.dds); Skyrim draws it as a
+        //     screen-space refraction, never as an opaque surface. OskMaterial has no refraction flag yet.
+        if (!(mat.flags & OSK_MAT_EFFECT) && mat.diffuse_key && mat.diffuse_key == mat.normal_key) { skipped_refraction++; return; }
+        // (b) FX meshes from meshes/effects/ using BSEffectShader without NiAlphaProperty: particle emitters and
+        //     animated one-shots (fxbirdflockfleepine, fxpinedroppings) whose static geometry is not what the game shows.
+        if ((mat.flags & OSK_MAT_EFFECT) && !(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) && is_fx_mesh(cur_mesh_key)) {
+            skipped_fx++; return;
+        }
+        if (translucent && !deferred_pass) {
+            if (!opt.blend) { skipped_effect++; return; }
+            V3 c = v3(sm.sphere[0], sm.sphere[1], sm.sphere[2]);
+            if (wm) c = v3(wm[0] * c.x + wm[1] * c.y + wm[2] * c.z + wm[3], wm[4] * c.x + wm[5] * c.y + wm[6] * c.z + wm[7],
+                           wm[8] * c.x + wm[9] * c.y + wm[10] * c.z + wm[11]);
+            V3 d = c - cam.pos;
+            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, m, wm, si});
+            return;
+        }
         const u8 *vb = base + m->vertex_offset;
         const u16 *ib = (const u16 *)(base + m->index_offset);
         u32 stride = m->vertex_stride;
-        std::vector<Vert> vs;
-        for (u32 si = 0; si < m->submesh_count; si++) {
-            const OskSubmesh &sm = subs[si];
-            const OskMaterial &mat = mats[sm.material < m->material_count ? sm.material : 0];
-            if (mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT)) continue;  // opaque reference only
-            Shade sh;
-            sh.tex = texture(mat.diffuse_key);
-            sh.alpha_test = (mat.flags & OSK_MAT_ALPHA_TEST) != 0;
-            sh.alpha_ref = mat.alpha_ref / 255.f;
-            sh.two_sided = (mat.flags & OSK_MAT_TWO_SIDED) != 0;
-            vs.resize(sm.vertex_count);
-            for (u32 i = 0; i < sm.vertex_count; i++) {
-                const u8 *v = vb + (size_t)(sm.vertex_first + i) * stride;
-                const s16 *q = (const s16 *)v;
-                V3 op = v3(q[0] * m->pos_scale[0] + m->pos_bias[0], q[1] * m->pos_scale[1] + m->pos_bias[1],
-                           q[2] * m->pos_scale[2] + m->pos_bias[2]);
-                const s8 *nq = (const s8 *)(v + 8);
-                V3 on = v3(nq[0] / 127.f, nq[1] / 127.f, nq[2] / 127.f);
-                const u16 *uv = (const u16 *)(v + 12);
-                const u8 *col = v + 16;
-                V3 wp = op, wn = on;
-                if (wm) {
-                    wp = v3(wm[0] * op.x + wm[1] * op.y + wm[2] * op.z + wm[3], wm[4] * op.x + wm[5] * op.y + wm[6] * op.z + wm[7],
-                            wm[8] * op.x + wm[9] * op.y + wm[10] * op.z + wm[11]);
-                    wn = norm(v3(wm[0] * on.x + wm[1] * on.y + wm[2] * on.z, wm[4] * on.x + wm[5] * on.y + wm[6] * on.z,
-                                 wm[8] * on.x + wm[9] * on.y + wm[10] * on.z));
-                }
-                Vert &o = vs[i];
-                o.c = cam.to_cam(wp);
-                o.u = half_to_float(uv[0]) * mat.uv_scale[0] + mat.uv_offset[0];
-                o.v = half_to_float(uv[1]) * mat.uv_scale[1] + mat.uv_offset[1];
-                V3 vc = (mat.flags & OSK_MAT_VERTEX_COLOR) ? v3(col[0] / 255.f, col[1] / 255.f, col[2] / 255.f) : v3(1, 1, 1);
-                V3 l = light(wn);
-                if (sh.two_sided) l = amb + sun_col * std::fabs(dot(wn, sun));
-                o.col = v3(vc.x * l.x, vc.y * l.y, vc.z * l.z);
+        bool has_tan = m->vertex_format == OSK_VF_STATIC_NM || m->vertex_format == OSK_VF_SKINNED;
+
+        // near tier test on the submesh's world bounding sphere
+        V3 sc = v3(sm.sphere[0], sm.sphere[1], sm.sphere[2]);
+        float sr = sm.sphere[3];
+        if (wm) {
+            sc = v3(wm[0] * sc.x + wm[1] * sc.y + wm[2] * sc.z + wm[3], wm[4] * sc.x + wm[5] * sc.y + wm[6] * sc.z + wm[7],
+                    wm[8] * sc.x + wm[9] * sc.y + wm[10] * sc.z + wm[11]);
+            sr *= std::sqrt(wm[0] * wm[0] + wm[4] * wm[4] + wm[8] * wm[8]);
+        }
+        bool near = std::sqrt(dot(sc - cam.pos, sc - cam.pos)) - sr < opt.near_radius;
+
+        DrawState st;
+        Prog prog = choose(mat, near, lod_mesh, has_tan);
+        bool lodmsn = lod_mesh && lod_normal && !(mat.flags & OSK_MAT_WATER);
+        if (lodmsn) prog = P_LODMSN;
+        st.prog = prog;
+        st.tex[0] = texture(mat.diffuse_key);
+        if (prog == P_LITNM) { st.tex[1] = texture(mat.normal_key); nm_draws++; }
+        if (prog == P_LODMSN) st.tex[1] = lod_normal;
+        st.alpha_test = (mat.flags & OSK_MAT_ALPHA_TEST) != 0;
+        st.alpha_ref = mat.alpha_ref / 255.f;
+        st.two_sided = (mat.flags & OSK_MAT_TWO_SIDED) != 0;
+        st.blend = translucent && (mat.flags & OSK_MAT_ALPHA_BLEND);
+        st.src = mat.blend_src; st.dst = mat.blend_dst;
+        st.zwrite = !(mat.flags & OSK_MAT_NO_ZWRITE) && !st.blend;
+        st.spec = prog == P_LITNM && (mat.flags & OSK_MAT_SPECULAR);
+        st.spec_color = v3(mat.specular[0], mat.specular[1], mat.specular[2]);
+        st.gloss = mat.specular[3] > 0 ? mat.specular[3] : 1.f;
+        if (translucent) blended_draws++;
+        st.id = (int)recs.size();
+        recs.push_back({cur_mesh_key, si, mat.flags, (int)prog, mat.blend_src, mat.blend_dst, mat.alpha_ref, cur_form});
+        recs.back().dkey = mat.diffuse_key; recs.back().nkey = mat.normal_key; recs.back().alpha = mat.alpha;
+        for (int k = 0; k < 4; k++) recs.back().emit[k] = mat.emissive[k];
+        // EMIT (material block): emissive * multiplier when the converter marked it meaningful (GLOW), a = material alpha
+        V3 emit = v3(0, 0, 0);
+        if ((mat.flags & OSK_MAT_EFFECT) || (mat.flags & OSK_MAT_GLOW))
+            emit = v3(mat.emissive[0], mat.emissive[1], mat.emissive[2]) * mat.emissive[3];
+        float mat_alpha = mat.alpha > 0 ? mat.alpha : 1.f;
+
+        std::vector<Vert> vs(sm.vertex_count);
+        std::vector<V3> wps(lod_mesh ? sm.vertex_count : 0);
+        for (u32 i = 0; i < sm.vertex_count; i++) {
+            const u8 *v = vb + (size_t)(sm.vertex_first + i) * stride;
+            const s16 *q = (const s16 *)v;
+            V3 op = v3(q[0] * m->pos_scale[0] + m->pos_bias[0], q[1] * m->pos_scale[1] + m->pos_bias[1],
+                       q[2] * m->pos_scale[2] + m->pos_bias[2]);
+            const s8 *nq = (const s8 *)(v + 8);
+            V3 on = v3(nq[0] / 127.f, nq[1] / 127.f, nq[2] / 127.f);
+            const u16 *uv = (const u16 *)(v + 12);
+            const u8 *col = v + 16;
+            float vca = (mat.flags & OSK_MAT_VERTEX_COLOR) ? col[3] / 255.f : 1.f;
+            V3 vc = (mat.flags & OSK_MAT_VERTEX_COLOR) ? v3(col[0] / 255.f, col[1] / 255.f, col[2] / 255.f) : v3(1, 1, 1);
+            // (tree sway displacement is time-dependent; the reference renders t = 0 with zero sway offset)
+            auto xf = [&](V3 p, float w) {
+                if (!wm) return p;
+                return v3(wm[0] * p.x + wm[1] * p.y + wm[2] * p.z + wm[3] * w, wm[4] * p.x + wm[5] * p.y + wm[6] * p.z + wm[7] * w,
+                          wm[8] * p.x + wm[9] * p.y + wm[10] * p.z + wm[11] * w);
+            };
+            V3 wp = xf(op, 1.f);
+            V3 n = norm(xf(on, 0.f));
+            if (lod_mesh) wps[i] = wp;
+            Vert &o = vs[i];
+            o.c = cam.to_cam(wp);
+            std::memset(o.v, 0, sizeof o.v);
+            o.v[0] = half_to_float(uv[0]) * mat.uv_scale[0] + mat.uv_offset[0];
+            o.v[1] = half_to_float(uv[1]) * mat.uv_scale[1] + mat.uv_offset[1];
+            Fog fg = sh_fog(F, cam.clip_len(o.c));
+            switch (prog) {
+            case P_LIT: case P_FOLIAGE: case P_LOD: {
+                V3 l = sh_vertex_light(F, n, emit);
+                if (prog == P_FOLIAGE) l = l + sh_soft_light(F, n, opt.foliage_wrap);
+                float alpha = (prog == P_FOLIAGE || prog == P_LOD) ? mat_alpha : vca * mat_alpha;
+                V3 lv = mul(l, vc);
+                o.v[2] = lv.x; o.v[3] = lv.y; o.v[4] = lv.z; o.v[5] = alpha;
+                o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
+            } break;
+            case P_LITNM: {
+                const s8 *tq = (const s8 *)(v + 20);
+                V3 t = norm(xf(v3(tq[0] / 127.f, tq[1] / 127.f, tq[2] / 127.f), 0.f));
+                V3 b = cross(n, t) * (tq[3] < 0 ? -1.f : 1.f);
+                V3 L = F.sun_dir;
+                V3 amb = mul(sh_ambient(F, n) + emit, vc);
+                o.v[2] = amb.x; o.v[3] = amb.y; o.v[4] = amb.z; o.v[5] = vca * mat_alpha;
+                o.v[6] = vc.x; o.v[7] = vc.y; o.v[8] = vc.z;
+                o.v[9] = dot(t, L); o.v[10] = dot(b, L); o.v[11] = dot(n, L);
+                o.v[12] = fg.c.x; o.v[13] = fg.c.y; o.v[14] = fg.c.z; o.v[15] = fg.f;
+                V3 h = norm(norm(cam.pos - wp) + L);
+                o.v[16] = dot(t, h); o.v[17] = dot(b, h); o.v[18] = dot(n, h);
+            } break;
+            case P_LODMSN: {
+                // lodmsn_v: model space == world space for .btr (identity rotation), sun pre-swizzled to (x, z, y)
+                V3 amb = mul(sh_ambient(F, n) + emit, vc);
+                V3 sc2 = mul(F.sun_color, vc);
+                o.v[2] = amb.x; o.v[3] = amb.y; o.v[4] = amb.z;
+                o.v[5] = sc2.x; o.v[6] = sc2.y; o.v[7] = sc2.z;
+                o.v[8] = F.sun_dir.x; o.v[9] = F.sun_dir.z; o.v[10] = F.sun_dir.y;
+                o.v[11] = fg.c.x; o.v[12] = fg.c.y; o.v[13] = fg.c.z; o.v[14] = fg.f;
+            } break;
+            case P_EFFECT: case P_EFFECT_ADD: {
+                // effect_v: colour = vertex colour (rgba, always) * EMIT (base colour rgb, a = alpha)
+                V3 ec = mul(v3(col[0] / 255.f, col[1] / 255.f, col[2] / 255.f), emit);
+                o.v[2] = ec.x; o.v[3] = ec.y; o.v[4] = ec.z; o.v[5] = col[3] / 255.f * mat_alpha;
+                o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
+            } break;
+            default: break;
             }
-            for (u32 i = 0; i + 2 < sm.index_count; i += 3) {
-                const u16 *t = ib + sm.index_first + i;
-                if (t[0] >= sm.vertex_count || t[1] >= sm.vertex_count || t[2] >= sm.vertex_count) continue;
-                r.tri(vs[t[0]], vs[t[1]], vs[t[2]], sh);
+        }
+        for (u32 i = 0; i + 2 < sm.index_count; i += 3) {
+            const u16 *t = ib + sm.index_first + i;
+            if (t[0] >= sm.vertex_count || t[1] >= sm.vertex_count || t[2] >= sm.vertex_count) continue;
+            if (lod_mesh && cull_loaded) {
+                V3 ctr = (wps[t[0]] + wps[t[1]] + wps[t[2]]) * (1.f / 3.f);
+                if (in_loaded(ctr)) continue;
             }
+            r.tri(vs[t[0]], vs[t[1]], vs[t[2]], st);
         }
     }
 
+    void draw_mesh(Raster &r, const Camera &cam, const OskMeshHeader *m, const float *wm, bool lod_mesh = false,
+                   const Texture *lod_normal = nullptr) {
+        for (u32 si = 0; si < m->submesh_count; si++) draw_submesh(r, cam, m, wm, si, lod_mesh, lod_normal, false);
+    }
+
+    void flush_translucent(Raster &r, const Camera &cam) {
+        std::sort(deferred.begin(), deferred.end(), [](const DeferredDraw &a, const DeferredDraw &b) { return a.dist > b.dist; });
+        for (const DeferredDraw &d : deferred) { cur_mesh_key = d.key; cur_form = d.form; draw_submesh(r, cam, d.m, d.wm, d.sub, false, nullptr, true); }
+        deferred.clear();
+    }
+
+    // terrain_v / terrain_f
     void draw_terrain(Raster &r, const Camera &cam, const OskTerrainHeader *th) {
         const u8 *base = (const u8 *)th;
         const u16 *ib = (const u16 *)(base + th->index_offset);
+        const float x0 = th->grid_x * (float)OSK_CELL_SIZE, y0 = th->grid_y * (float)OSK_CELL_SIZE;
+        const float uvs = opt.terrain_uv / (float)OSK_CELL_SIZE;
         for (int q = 0; q < 4; q++) {
             const OskTerrainQuad &qd = th->quad[q];
-            Shade sh;
-            sh.nlayers = qd.layer_count ? qd.layer_count : 1;
-            for (int l = 0; l < sh.nlayers && l < 5; l++) sh.layers[l] = texture(qd.layer_keys[l]);
+            DrawState st;
+            st.prog = P_TERRAIN;
+            st.id = (int)recs.size();
+            recs.push_back({0, (u32)q, 0, P_TERRAIN, 0, 0, 0, (u32)(th->grid_x * 1000 + th->grid_y)});
+            int nl = qd.layer_count ? qd.layer_count : 1;
+            for (int l = 0; l < nl && l < 5; l++) st.tex[l] = texture(qd.layer_keys[l]);
             const u8 *vb = base + qd.vertex_offset;
             const u8 *wb = base + qd.weight_offset;
             Vert vs[OSK_TERRAIN_QUAD_VERTS * OSK_TERRAIN_QUAD_VERTS];
@@ -305,66 +565,107 @@ struct Viewer {
                            p[2] * th->pos_scale[2] + th->pos_bias[2]);
                 const s8 *n = (const s8 *)(vb + i * 16 + 8);
                 const u8 *c = vb + i * 16 + 12;
-                V3 l = light(norm(v3(n[0] / 127.f, n[1] / 127.f, n[2] / 127.f)));
+                V3 l = mul(sh_vertex_light(F, norm(v3(n[0] / 127.f, n[1] / 127.f, n[2] / 127.f)), v3(0, 0, 0)),
+                           v3(c[0] / 255.f, c[1] / 255.f, c[2] / 255.f));
                 Vert &o = vs[i];
                 o.c = cam.to_cam(wp);
-                int gx = i % OSK_TERRAIN_QUAD_VERTS, gy = i / OSK_TERRAIN_QUAD_VERTS;
-                o.u = gx / 16.f * terrain_repeat;
-                o.v = 1.f - gy / 16.f * terrain_repeat;
-                o.col = v3(c[0] / 255.f * l.x, c[1] / 255.f * l.y, c[2] / 255.f * l.z);
-                for (int k = 0; k < 4; k++) o.w[k] = wb[i * 4 + k] / 255.f;
+                std::memset(o.v, 0, sizeof o.v);
+                // EXTRA0/EXTRA1 rows: u = (x - cell_x0) * R / 4096, v = -(y - cell_y0) * R / 4096 (texture v grows south)
+                o.v[0] = (wp.x - x0) * uvs;
+                o.v[1] = -(wp.y - y0) * uvs;
+                o.v[2] = l.x; o.v[3] = l.y; o.v[4] = l.z;
+                for (int k = 0; k < 4; k++) o.v[5 + k] = (k + 1 < nl) ? wb[i * 4 + k] / 255.f : 0.f;
+                Fog fg = sh_fog(F, cam.clip_len(o.c));
+                o.v[9] = fg.c.x; o.v[10] = fg.c.y; o.v[11] = fg.c.z; o.v[12] = fg.f;
             }
-            for (u32 i = 0; i + 2 < th->index_count; i += 3)
-                r.tri(vs[ib[i]], vs[ib[i + 1]], vs[ib[i + 2]], sh);
+            for (u32 i = 0; i + 2 < th->index_count; i += 3) r.tri(vs[ib[i]], vs[ib[i + 1]], vs[ib[i + 2]], st);
         }
     }
-};
 
-bool write_png(const char *path, const Frame &fb) {
-    std::vector<u8> raw;
-    raw.reserve((size_t)(fb.w * 3 + 1) * fb.h);
-    for (int y = 0; y < fb.h; y++) {
-        raw.push_back(0);
-        for (int x = 0; x < fb.w * 3; x++) {
-            float v = fb.rgb[(size_t)y * fb.w * 3 + x];
-            v = v < 0 ? 0 : (v > 1 ? 1 : v);
-            raw.push_back((u8)(std::pow(v, 1.0f) * 255.f + 0.5f));
+    // Distant LOD: quadtree over the indexed .btr/.bto blocks. A block is split into its 4 children
+    // when the camera is closer than the level's split distance and all 4 children exist; never
+    // two levels for the same area. Triangles whose centroid lies in a loaded cell are culled.
+    struct LodStats { int blocks[4] = {}, obj_blocks[4] = {}; int missing_nm = 0; } lod_stats;
+
+    void draw_lod(Raster &r, const Camera &cam, u32 world_form, const char *wl) {
+        u32 sz;
+        auto *wh = (const OskWorldHeader *)paks.get(osk_synth_key(OSK_ASSET_WORLD, world_form, 0, 0), &sz);
+        if (!wh || wh->magic != OSK_WORLD_MAGIC) { std::printf("no world index\n"); return; }
+        const OskWorldLodEntry *le = (const OskWorldLodEntry *)((const u8 *)wh + wh->lod_offset);
+        std::map<std::tuple<int, int, int, int>, const OskWorldLodEntry *> idx;  // kind, level, x, y
+        for (u32 i = 0; i < wh->lod_count; i++) idx[{le[i].kind, le[i].level, le[i].grid_x, le[i].grid_y}] = &le[i];
+        auto lvl_i = [](int L) { return L == 4 ? 0 : L == 8 ? 1 : L == 16 ? 2 : 3; };
+        auto split_dist = [&](int L) { return L == 8 ? opt.lod_dist[0] : L == 16 ? opt.lod_dist[1] : L == 32 ? opt.lod_dist[2] : 0.f; };
+        auto has = [&](int kind, int L, int x, int y) { return idx.count({kind, L, x, y}) != 0; };
+        cull_loaded = true;
+        std::function<void(int, int, int, int)> visit = [&](int kind, int L, int x, int y) {
+            float cxw = (x + L * 0.5f) * OSK_CELL_SIZE, cyw = (y + L * 0.5f) * OSK_CELL_SIZE;
+            float d = std::sqrt((cxw - cam.pos.x) * (cxw - cam.pos.x) + (cyw - cam.pos.y) * (cyw - cam.pos.y));
+            int h = L / 2;
+            if (L > 4 && d < split_dist(L) && has(kind, h, x, y) && has(kind, h, x + h, y) && has(kind, h, x, y + h) &&
+                has(kind, h, x + h, y + h)) {
+                visit(kind, h, x, y); visit(kind, h, x + h, y); visit(kind, h, x, y + h); visit(kind, h, x + h, y + h);
+                return;
+            }
+            // fully inside the loaded area? skip without loading
+            bool all_loaded = true;
+            for (int yy = y; yy < y + L && all_loaded; yy++)
+                for (int xx = x; xx < x + L; xx++) if (!loaded_cells.count({xx, yy})) { all_loaded = false; break; }
+            if (all_loaded) return;
+            const OskWorldLodEntry *e = idx[{kind, L, x, y}];
+            auto *m = (const OskMeshHeader *)paks.get(e->mesh_key);
+            if (!m || m->magic != OSK_MESH_MAGIC) { missing_mesh++; return; }
+            const Texture *nmt = nullptr;
+            float wm[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            if (kind == 0) {
+                char p[160];
+                std::snprintf(p, sizeof p, "textures/terrain/%s/%s.%d.%d.%d_n.dds", wl, wl, L, x, y);
+                if (opt.nm) nmt = texture(osk_path_key(p));
+                if (!nmt) lod_stats.missing_nm++;
+                wm[3] = x * (float)OSK_CELL_SIZE; wm[7] = y * (float)OSK_CELL_SIZE;
+                lod_stats.blocks[lvl_i(L)]++;
+            } else {
+                lod_stats.obj_blocks[lvl_i(L)]++;
+            }
+            // matrices must outlive deferred draws: keep them in a stable store
+            lod_mats.push_back(std::vector<float>(wm, wm + 12));
+            cur_mesh_key = e->mesh_key; cur_form = 0;
+            draw_mesh(r, cam, m, lod_mats.back().data(), true, nmt);
+        };
+        for (int kind = 0; kind < 2; kind++) {
+            // roots: blocks with no coarser block containing them
+            for (auto &kv : idx) {
+                int k = std::get<0>(kv.first), L = std::get<1>(kv.first), x = std::get<2>(kv.first), y = std::get<3>(kv.first);
+                if (k != kind) continue;
+                bool parent = false;
+                for (int P = L * 2; P <= 32 && !parent; P *= 2) {
+                    int px = (int)std::floor((float)x / P) * P, py = (int)std::floor((float)y / P) * P;
+                    parent = has(kind, P, px, py);
+                }
+                if (!parent) visit(kind, L, x, y);
+            }
         }
+        cull_loaded = false;
     }
-    uLongf zlen = compressBound(raw.size());
-    std::vector<u8> z(zlen);
-    compress2(z.data(), &zlen, raw.data(), raw.size(), 6);
-    FILE *f = std::fopen(path, "wb");
-    if (!f) return false;
-    auto be32 = [&](u32 v) { u8 b[4] = {(u8)(v >> 24), (u8)(v >> 16), (u8)(v >> 8), (u8)v}; std::fwrite(b, 1, 4, f); };
-    auto chunk = [&](const char *type, const u8 *data, u32 len) {
-        be32(len);
-        u32 crc = crc32(0, (const Bytef *)type, 4);
-        std::fwrite(type, 1, 4, f);
-        if (len) { std::fwrite(data, 1, len, f); crc = crc32(crc, data, len); }
-        be32(crc);
-    };
-    static const u8 sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-    std::fwrite(sig, 1, 8, f);
-    u8 ihdr[13] = {(u8)(fb.w >> 24), (u8)(fb.w >> 16), (u8)(fb.w >> 8), (u8)fb.w, (u8)(fb.h >> 24), (u8)(fb.h >> 16),
-                   (u8)(fb.h >> 8), (u8)fb.h, 8, 2, 0, 0, 0};
-    chunk("IHDR", ihdr, 13);
-    chunk("IDAT", z.data(), (u32)zlen);
-    chunk("IEND", nullptr, 0);
-    std::fclose(f);
-    return true;
-}
+    std::deque<std::vector<float>> lod_mats;
+};
 
 }  // namespace
 
+#include "measure_tiling.inc"
+
 int main(int argc, char **argv) {
-    std::string data = "/Users/jwalr/OpenSK-Vita-data", out = "view.png";
+    std::string data = "/Users/jwalr/OpenSK-Vita-data", out = "view.png", weather = "SkyrimClearFF";
     Camera cam{};
     cam.w = 960; cam.h = 544;
-    float yaw_deg = 0, pitch_deg = -10, fov_deg = 65 * 544.f / 960.f * 1.3f;
-    bool have_pos = false, have_cell = false;
-    int cell_x = 0, cell_y = 0, radius = 2;
+    float yaw_deg = 0, pitch_deg = -10, fov_deg = 65.f;
+    bool have_pos = false, have_cell = false, have_sun = false, have_hour = false, no_weather = false;
+    int cell_x = 0, cell_y = 0, radius = 2, mt_x = 0, mt_y = 0;
+    bool measure = false;
+    std::vector<std::pair<int, int>> picks;
     u32 world_form = 0x3C;
+    V3 sun = v3(0, 0, 1);
+    WeatherSetup ws;
     Viewer vw;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -382,8 +683,25 @@ int main(int argc, char **argv) {
         else if (a == "--w") cam.w = atoi(next());
         else if (a == "--h") cam.h = atoi(next());
         else if (a == "--world") world_form = (u32)strtoul(next(), nullptr, 0);
-        else if (a == "--terrain-repeat") vw.terrain_repeat = (float)atof(next());
-        else if (a == "--no-tex") vw.use_tex = false;
+        else if (a == "--terrain-uv") vw.opt.terrain_uv = (float)atof(next());
+        else if (a == "--near-radius") vw.opt.near_radius = (float)atof(next());
+        else if (a == "--foliage-wrap") vw.opt.foliage_wrap = (float)atof(next());
+        else if (a == "--lod-dist") std::sscanf(next(), "%f,%f,%f", &vw.opt.lod_dist[0], &vw.opt.lod_dist[1], &vw.opt.lod_dist[2]);
+        else if (a == "--no-tex") vw.opt.use_tex = false;
+        else if (a == "--no-nm") vw.opt.nm = false;
+        else if (a == "--no-lod") vw.opt.lod = false;
+        else if (a == "--no-blend") vw.opt.blend = false;
+        else if (a == "--stats") vw.opt.stats = true;
+        else if (a == "--weather") weather = next();
+        else if (a == "--no-weather") no_weather = true;
+        else if (a == "--hour") { ws.hour = (float)atof(next()); have_hour = true; }
+        else if (a == "--sun") { std::sscanf(next(), "%f,%f,%f", &sun.x, &sun.y, &sun.z); have_sun = true; }
+        else if (a == "--no-grade") ws.grade = false;
+        else if (a == "--no-hdr") ws.hdr_scale = false;
+        else if (a == "--flat-ambient") ws.use_dalc = false;
+        else if (a == "--grade-mid") ws.grade_mid = (float)atof(next());
+        else if (a == "--pick") { int px = atoi(next()); int py = atoi(next()); picks.push_back({px, py}); }
+        else if (a == "--measure-tiling") { mt_x = atoi(next()); mt_y = atoi(next()); measure = true; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
     }
     PakView world, meshes, textures;
@@ -395,33 +713,51 @@ int main(int argc, char **argv) {
     if (hm) vw.paks.paks.push_back(&meshes);
     if (ht) vw.paks.paks.push_back(&textures);
     if (!hw) { std::fprintf(stderr, "no world pak\n"); return 1; }
+    if (measure) return measure_tiling(vw, world_form, mt_x, mt_y, out);
 
-    if (have_cell && !have_pos) {
-        cam.pos = v3((cell_x + 0.5f) * OSK_CELL_SIZE, (cell_y + 0.5f) * OSK_CELL_SIZE, 0);
+    // frame constants
+    if (!no_weather) {
+        EnvDump env;
+        std::string log;
+        if (!env.load(data + "/env_dump.txt")) std::printf("no env_dump.txt: default frame constants\n");
+        else if (!apply_weather(env, weather, ws, vw.F, &log)) std::printf("weather %s not found: defaults\n", weather.c_str());
+        else std::printf("%s\n", log.c_str());
     }
+    vw.F.grade_on = ws.grade;
+    if (have_sun) vw.F.sun_dir = norm(sun);
+    else if (have_hour) vw.F.sun_dir = sun_dir_for_hour(ws.hour);
+
+    if (have_cell && !have_pos) cam.pos = v3((cell_x + 0.5f) * OSK_CELL_SIZE, (cell_y + 0.5f) * OSK_CELL_SIZE, 0);
     int ccx = (int)std::floor(cam.pos.x / OSK_CELL_SIZE), ccy = (int)std::floor(cam.pos.y / OSK_CELL_SIZE);
     if (!have_pos) {
-        // place the camera 300 units above the terrain at the cell centre if available
         u32 sz;
         auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)ccx, (u32)ccy), &sz);
         cam.pos.z = th ? (th->z_min + th->z_max) * 0.5f + 600.f : 2000.f;
     }
     cam.yaw = yaw_deg * (float)M_PI / 180.f;
     cam.pitch = pitch_deg * (float)M_PI / 180.f;
-    cam.fov = fov_deg * (float)M_PI / 180.f;
+    cam.fov_4_3 = fov_deg * (float)M_PI / 180.f;
     cam.setup();
 
     Frame fb;
-    V3 sky = v3(0.62f, 0.70f, 0.80f);
-    fb.init(cam.w, cam.h, sky);
-    Raster r{&fb, &cam, sky, 4000.f, OSK_CELL_SIZE * (radius + 0.5f)};
+    fb.w = cam.w; fb.h = cam.h;
+    fb.rgb.assign((size_t)fb.w * fb.h * 3, 0);
+    fb.depth.assign((size_t)fb.w * fb.h, 1e30f);
+    if (!picks.empty()) fb.id.assign((size_t)fb.w * fb.h, -1);
+    for (int y = 0; y < fb.h; y++)
+        for (int x = 0; x < fb.w; x++) {
+            V3 c = sh_sky(vw.F, cam.world_dir(x + 0.5f, y + 0.5f));
+            float *p = &fb.rgb[((size_t)y * fb.w + x) * 3];
+            p[0] = c.x; p[1] = c.y; p[2] = c.z;
+        }
+    Raster r{&fb, &cam, &vw.F};
     auto t0 = std::chrono::steady_clock::now();
     int cells = 0, refs = 0;
     for (int cy = ccy - radius; cy <= ccy + radius; cy++) {
         for (int cx = ccx - radius; cx <= ccx + radius; cx++) {
             u32 sz;
             auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)cx, (u32)cy), &sz);
-            if (th && th->magic == OSK_TERRAIN_MAGIC) vw.draw_terrain(r, cam, th);
+            if (th && th->magic == OSK_TERRAIN_MAGIC) { vw.draw_terrain(r, cam, th); vw.loaded_cells.insert({cx, cy}); }
             auto *ch = (const OskCellHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_CELL, world_form, (u32)cx, (u32)cy), &sz);
             if (!ch || ch->magic != OSK_CELL_MAGIC) continue;
             cells++;
@@ -433,17 +769,51 @@ int main(int argc, char **argv) {
                 if (ref.mesh_index == 0xFFFF || (ref.flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED))) continue;
                 auto *m = (const OskMeshHeader *)vw.paks.get(mk[ref.mesh_index]);
                 if (!m || m->magic != OSK_MESH_MAGIC) { vw.missing_mesh++; continue; }
+                vw.cur_mesh_key = mk[ref.mesh_index]; vw.cur_form = ref.form_id;
                 vw.draw_mesh(r, cam, m, ref.world);
                 refs++;
             }
         }
     }
+    if (vw.opt.lod) vw.draw_lod(r, cam, world_form, "tamriel");
+    vw.flush_translucent(r, cam);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    write_png(out.c_str(), fb);
-    std::printf("cam (%.0f %.0f %.0f) cell (%d,%d) yaw %.1f pitch %.1f | cells %d refs %d tris %llu drawn %llu px %llu | "
-                "missing mesh %llu tex %llu | %.0f ms -> %s\n",
-                cam.pos.x, cam.pos.y, cam.pos.z, ccx, ccy, yaw_deg, pitch_deg, cells, refs, (unsigned long long)r.tris_in,
+
+    std::vector<u8> px((size_t)fb.w * fb.h * 3);
+    for (size_t i = 0; i < px.size(); i++) { float v = sat(fb.rgb[i]); px[i] = (u8)(v * 255.f + 0.5f); }
+    png_write(out.c_str(), fb.w, fb.h, px.data());
+    std::printf("cam (%.0f %.0f %.0f) cell (%d,%d) yaw %.1f pitch %.1f fov %.1f | cells %d refs %d tris %llu drawn %llu px %llu | "
+                "missing mesh %llu tex %llu | translucent draws %llu skipped %llu nm-tier draws %llu | %.0f ms -> %s\n",
+                cam.pos.x, cam.pos.y, cam.pos.z, ccx, ccy, yaw_deg, pitch_deg, fov_deg, cells, refs, (unsigned long long)r.tris_in,
                 (unsigned long long)r.tris_drawn, (unsigned long long)r.pixels, (unsigned long long)vw.missing_mesh,
-                (unsigned long long)vw.missing_tex, ms, out.c_str());
+                (unsigned long long)vw.missing_tex, (unsigned long long)vw.blended_draws, (unsigned long long)vw.skipped_effect,
+                (unsigned long long)vw.nm_draws, ms, out.c_str());
+    if (vw.opt.lod)
+        std::printf("lod: terrain blocks L4/8/16/32 = %d/%d/%d/%d, object blocks = %d/%d/%d/%d, terrain blocks without _n = %d\n",
+                    vw.lod_stats.blocks[0], vw.lod_stats.blocks[1], vw.lod_stats.blocks[2], vw.lod_stats.blocks[3],
+                    vw.lod_stats.obj_blocks[0], vw.lod_stats.obj_blocks[1], vw.lod_stats.obj_blocks[2], vw.lod_stats.obj_blocks[3],
+                    vw.lod_stats.missing_nm);
+    for (auto &pk : picks) {
+        if (pk.first < 0 || pk.second < 0 || pk.first >= fb.w || pk.second >= fb.h) continue;
+        int id = fb.id[(size_t)pk.second * fb.w + pk.first];
+        if (id < 0) { std::printf("pick %d,%d: sky\n", pk.first, pk.second); continue; }
+        const DrawRec &d = vw.recs[(size_t)id];
+        const char *name = "";
+        for (PakView *pv : vw.paks.paks) if (const OskPakEntry *e = pv->find(d.mesh_key)) { name = pv->name(e); break; }
+        std::printf("pick %d,%d: %s sub %u ref %08X prog %s matflags 0x%X blend %u/%u aref %u\n", pk.first, pk.second,
+                    d.mesh_key ? name : "(terrain)", d.sub, d.form, prog_name[d.prog], d.flags, d.src, d.dst, d.aref);
+        auto nm = [&](u64 k) { for (PakView *pv : vw.paks.paks) if (const OskPakEntry *e = pv->find(k)) return pv->name(e); return "?"; };
+        float c[4] = {0, 0, 0, 0};
+        if (const Texture *t = vw.texture(d.dkey)) t->sample(0.5f, 0.5f, t->mips - 1, c);
+        std::printf("    diffuse %s (mean %.2f %.2f %.2f a %.2f) normal %s emissive %.2f %.2f %.2f x%.2f alpha %.2f\n", d.dkey ? nm(d.dkey) : "-",
+                    c[0], c[1], c[2], c[3], d.nkey ? nm(d.nkey) : "-", d.emit[0], d.emit[1], d.emit[2], d.emit[3], d.alpha);
+    }
+    if (vw.opt.stats) {
+        std::printf("skipped: refraction shimmer %llu, fx emitters without alpha %llu\n", (unsigned long long)vw.skipped_refraction,
+                    (unsigned long long)vw.skipped_fx);
+        std::printf("program tris:");
+        for (int i = 0; i < 8; i++) std::printf(" %s=%llu", prog_name[i], (unsigned long long)r.prog_tris[i]);
+        std::printf("\n");
+    }
     return 0;
 }
