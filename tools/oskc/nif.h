@@ -18,6 +18,7 @@ struct NifMaterial {
     u32 shader_type = 0;       // BSLightingShaderProperty skyrim shader type
     u32 flags1 = 0, flags2 = 0;
     f32 uv_offset[2] = {0, 0}, uv_scale[2] = {1, 1};
+    u32 clamp_mode = 3;        // TexClampMode: 0 clamp/clamp, 1 clamp/wrap, 2 wrap/clamp, 3 wrap/wrap
     std::string textures[9];   // texture set slots (raw strings as stored)
     f32 emissive[3] = {0, 0, 0};
     f32 emissive_mult = 1;

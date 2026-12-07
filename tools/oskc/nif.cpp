@@ -407,7 +407,7 @@ private:
                 s32 ts = r.s32_();
                 for (f32 &v : m.emissive) v = r.f32_();
                 m.emissive_mult = r.f32_();
-                r.u32_();  // texture clamp mode
+                m.clamp_mode = r.u32_();
                 m.alpha = r.f32_();
                 r.f32_();  // refraction strength
                 m.glossiness = r.f32_();
@@ -431,7 +431,8 @@ private:
                 m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
                 m.uv_scale[0] = r.f32_(); m.uv_scale[1] = r.f32_();
                 m.effect_source = sized_string(r);
-                r.skip(4);       // clamp mode, lighting influence, env min lod, unknown
+                m.clamp_mode = r.u8_();
+                r.skip(3);       // lighting influence, env min lod, unknown
                 r.skip(16);      // falloff angles/opacities
                 for (f32 &v : m.effect_emissive) v = r.f32_();
                 m.emissive_mult = r.f32_();

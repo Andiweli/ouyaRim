@@ -235,6 +235,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     std::vector<Batch> batches;
     std::vector<std::vector<std::string>> mat_tex;
     bool any_nm = false;
+    std::vector<u8> uv_shift_ok;  // per material: bit0 = u may shift by integers, bit1 = v
     struct Pending { const NifGeom *g; u16 mat; };
     std::vector<Pending> pend;
     for (const NifGeom &g : nif.geoms) {
@@ -250,6 +251,14 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             mi = (u16)mats.size();
             mats.push_back(m);
             batches.push_back(Batch{mi, {}, {}});
+            // integer UV shifts are invisible under wrap addressing when uv' = uv*scale + offset keeps
+            // integer steps integral (integer scale)
+            auto integral = [](f32 v) { return std::fabs(v - std::round(v)) < 1e-6f; };
+            u32 cm = g.mat.clamp_mode;
+            u8 ok = 0;
+            if ((cm == 2 || cm == 3) && integral(m.uv_scale[0])) ok |= 1;  // S wraps
+            if ((cm == 1 || cm == 3) && integral(m.uv_scale[1])) ok |= 2;  // T wraps
+            uv_shift_ok.push_back(ok);
         }
         for (auto &t : tex) out.textures.insert(t);
         if (m.flags & OSK_MAT_NORMAL_MAP) any_nm = true;
@@ -368,6 +377,17 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         if (!cur.idx.empty()) subs.push_back(std::move(cur));
     }
     for (Sub &s : subs) {
+        // re-centre UVs by an integer per submesh (lossless under wrap) to keep half-float precision
+        u8 ok = uv_shift_ok[s.mat];
+        for (int k = 0; k < 2; k++) {
+            if (!(ok & (1 << k)) || s.verts.empty()) continue;
+            f32 mn = 1e30f, mx = -1e30f;
+            for (const V &v : s.verts) { mn = std::min(mn, v.uv[k]); mx = std::max(mx, v.uv[k]); }
+            f32 sh = std::trunc((mn + mx) * 0.5f);  // toward zero: 0..1 ranges stay put
+            if (sh == 0.f) continue;
+            for (V &v : s.verts) v.uv[k] -= sh;
+            st.uv_recentered++;
+        }
         // zero-area count
         for (size_t i = 0; i + 2 < s.idx.size(); i += 3) {
             const f32 *a = s.verts[s.idx[i]].p, *b = s.verts[s.idx[i + 1]].p, *c = s.verts[s.idx[i + 2]].p;

@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
     std::string max_quant_nonlod_path;
     f32 max_quant = 0, max_rel_quant = 0, max_uv_err = 0, max_bounds_err = 0, uv_abs_max = 0;
     std::string max_quant_path, max_uv_path;
-    u64 uv_over16 = 0, uv_over64 = 0, uv_clamped = 0;
+    u64 uv_over16 = 0, uv_over64 = 0, uv_clamped = 0, uv_recentered = 0, uv_err_1024 = 0;
     std::map<std::string, u64> block_types, unhandled, shader_blocks;
     std::map<std::string, u64> mat_flags, shader_classes;
     std::set<std::string> tex_closure;
@@ -209,6 +209,8 @@ int main(int argc, char **argv) {
             uv_over64 += uvm > 64;
             max_bounds_err = std::max(max_bounds_err, s.bounds_err);
             uv_clamped += s.uv_clamped;
+            uv_recentered += s.uv_recentered;
+            uv_err_1024 += s.uv_half_max_err > 1.f / 1024.f;
             if (s.uv_clamped) uv_clamped_list.push_back(it.path + fmt(" (%u)", s.uv_clamped));
             for (auto &m : it.res.materials) {
                 for (int b = 0; b < 17; b++)
@@ -298,6 +300,8 @@ int main(int argc, char **argv) {
              tot_i ? acmr_b / (tot_i / 3.0) : 0.0, tot_i ? acmr_a / (tot_i / 3.0) : 0.0);
     t += fmt("uv: max |uv| %.2f, meshes |uv|>16: %llu, >64: %llu, max half-float error %.5f (%s)\n", uv_abs_max,
              (unsigned long long)uv_over16, (unsigned long long)uv_over64, max_uv_err, max_uv_path.c_str());
+    t += fmt("uv: submesh axes re-centred by an integer (wrap) %llu; meshes with half-float uv error > 1/1024 "
+             "(0.5 texel @512): %llu\n", (unsigned long long)uv_recentered, (unsigned long long)uv_err_1024);
     t += fmt("uv components clamped (broken source UVs) %llu in %zu meshes:\n", (unsigned long long)uv_clamped,
              uv_clamped_list.size());
     for (auto &u : uv_clamped_list) t += "  " + u + "\n";
