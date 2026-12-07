@@ -1,0 +1,21 @@
+/* water_v.cg - simple water plane. Pair with water_f. Two normal-map layers scrolled in world
+ * space (uv computed here => non-dependent reads), view vector normalised per vertex. */
+#include "inc_common.cg"
+
+void main(float4 aPos,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV0 : TEXCOORD0,
+          out float2 vUV1 : TEXCOORD1,
+          out half3 vEye : TEXCOORD2,
+          out half4 vFog : TEXCOORD3)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float2 abs_xy = wp.xy + uFrame[OSK_F_CAM_POS].xy;
+    vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy;
+    vUV1 = abs_xy * (uMat[OSK_M_UV].x * 0.73) + uMat[OSK_M_EXTRA0].zw;
+    vEye = (half3)normalize(-wp);
+    vFog = osk_fog(cpos);
+}

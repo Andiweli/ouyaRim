@@ -1,0 +1,17 @@
+/* inc_lit_frag.cg - fragment side of the per-vertex lit family. Not a program.
+ * Skyrim: colour = diffuse * (ambient + emit + sun) * vertexColour, then lerp to fog.
+ * Options: OSK_ALPHA_TEST  discard unless alpha > ref (NiAlphaProperty GREATER). */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOORD2,
+           uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    half4 d = (half4)tex2D(uDiffuse, vUV);
+    half a = d.a * vLight.a;
+#ifdef OSK_ALPHA_TEST
+    if (a <= (half)uMat[OSK_M_PARAMS].x)
+        discard;
+#endif
+    half3 c = osk_grade(osk_apply_fog(d.rgb * vLight.rgb, vFog));
+    return half4(c, a);
+}

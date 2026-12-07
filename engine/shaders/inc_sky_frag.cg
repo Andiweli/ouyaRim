@@ -1,0 +1,29 @@
+/* inc_sky_frag.cg - sky gradient (per vertex) + analytic sun disc/glow [+ 2 cloud layers].
+ * Skyrim draws the sun as a textured billboard and clouds on a separate dome; folding both
+ * into the sky pass avoids two blended layers over most of the screen. */
+#include "inc_common.cg"
+
+half4 main(half3 vColor : TEXCOORD0, half3 vDir : TEXCOORD1
+#ifdef OSK_CLOUDS
+           , float2 vCloud0 : TEXCOORD2, float2 vCloud1 : TEXCOORD3
+           , uniform sampler2D uCloud0 : TEXUNIT0, uniform sampler2D uCloud1 : TEXUNIT1
+#endif
+           ) : COLOR
+{
+    half4 sp = (half4)uFrame[OSK_F_SKY_PARAMS];
+    half mu = dot(normalize(vDir), (half3)uFrame[OSK_F_SUN_DIR].xyz);
+    half disc = smoothstep(sp.z, sp.y, mu);
+    half glow = (half)pow(saturate((float)mu), uFrame[OSK_F_SUN_DISC].w) * sp.w;
+    half3 c = vColor + (half3)uFrame[OSK_F_SUN_DISC].rgb * (disc + glow);
+#ifdef OSK_CLOUDS
+    {
+        half4 c0 = (half4)tex2D(uCloud0, vCloud0);
+        half4 c1 = (half4)tex2D(uCloud1, vCloud1);
+        half a0 = c0.a * (half)uFrame[OSK_F_CLOUD0].a;
+        half a1 = c1.a * (half)uFrame[OSK_F_CLOUD1].a;
+        c = lerp(c, c0.rgb * (half3)uFrame[OSK_F_CLOUD0].rgb, a0);
+        c = lerp(c, c1.rgb * (half3)uFrame[OSK_F_CLOUD1].rgb, a1);
+    }
+#endif
+    return half4(osk_grade(c), 1.0);
+}

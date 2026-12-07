@@ -1,0 +1,13 @@
+/* ui_v.cg - screen-space UI/text. aPos in pixels (f32), frame SCREEN maps to NDC. Pair ui_f. */
+#include "inc_common.cg"
+
+void main(float2 aPos, float2 aUV, half4 aColor,
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vColor : TEXCOORD1)
+{
+    float4 s = uFrame[OSK_F_SCREEN];
+    oPos = float4(aPos * s.xy + s.zw, 0.0, 1.0);
+    vUV = aUV;
+    vColor = aColor;
+}

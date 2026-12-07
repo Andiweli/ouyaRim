@@ -1,0 +1,68 @@
+/* inc_litnm_vert.cg - normal-mapped near tier (BSLightingShader default technique). Not a program.
+ * Lighting happens in tangent space so the fragment program needs no TBN matrix: the sun
+ * direction (and half vector / point-light vectors) are rotated per vertex.
+ * Options: OSK_SPEC  output the tangent-space half vector (specular)
+ *          OSK_PL2   frame point lights 0,1 per pixel (tangent-space vectors pre-divided by the
+ *                    radius so half precision never overflows), lights 2,3 per vertex
+ * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
+ *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
+ *           TEXCOORD6 light 1 (PL2). */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vAmb : TEXCOORD1,
+          out half3 vVC : TEXCOORD2,
+          out half3 vSunTS : TEXCOORD3,
+          out half4 vFog : TEXCOORD4
+#ifdef OSK_SPEC
+          , out half3 vHalfTS : TEXCOORD5
+#endif
+#ifdef OSK_PL2
+          , out half3 vL0 : TEXCOORD5
+          , out half3 vL1 : TEXCOORD6
+#endif
+          )
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+
+    float3 n = normalize(osk_world_dir(aNormal, uModel));
+    float3 t = normalize(osk_world_dir(aTangent.xyz, uModel));
+    float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
+    float3 l = uFrame[OSK_F_SUN_DIR].xyz;
+    vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(n, l));
+
+    float3 amb = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
+#ifdef OSK_PL2
+    {
+        float4 lp0 = uFrame[OSK_F_POINT_LIGHT + 0];
+        float4 lp1 = uFrame[OSK_F_POINT_LIGHT + 2];
+        float3 l0 = (lp0.xyz - wp) * lp0.w;
+        float3 l1 = (lp1.xyz - wp) * lp1.w;
+        vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(n, l0));
+        vL1 = (half3)float3(dot(t, l1), dot(b, l1), dot(n, l1));
+        for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i++) {
+            float4 lp = uFrame[OSK_F_POINT_LIGHT + 2 * i];
+            float3 lv = (lp.xyz - wp) * lp.w;
+            float d2 = dot(lv, lv);
+            amb += uFrame[OSK_F_POINT_LIGHT + 2 * i + 1].rgb *
+                   (saturate(1.0 - d2) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
+        }
+    }
+#endif
+#ifdef OSK_SPEC
+    {
+        float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
+        float3 h = normalize(v + l);
+        vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(n, h));
+    }
+#endif
+    vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);
+    vVC = aColor.rgb;
+    vFog = osk_fog(cpos);
+}

@@ -1,0 +1,2 @@
+/* Sky dome, no clouds. Pair with sky_f. */
+#include "inc_sky_vert.cg"

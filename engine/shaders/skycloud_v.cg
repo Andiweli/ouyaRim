@@ -1,0 +1,3 @@
+/* Sky dome + 2 cloud layers. Pair with skycloud_f. */
+#define OSK_CLOUDS 1
+#include "inc_sky_vert.cg"

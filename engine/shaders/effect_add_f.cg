@@ -1,0 +1,3 @@
+/* Unlit effect, additive (fades out in fog). */
+#define OSK_ADDITIVE 1
+#include "inc_effect_frag.cg"

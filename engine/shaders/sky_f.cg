@@ -1,0 +1,2 @@
+/* Sky gradient + sun disc. */
+#include "inc_sky_frag.cg"
