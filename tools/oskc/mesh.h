@@ -33,6 +33,7 @@ struct MeshStats {
     u32 index_errors = 0;         // indices >= submesh vertex_count (must be 0)
     u32 strips_geoms = 0;
     u32 uv_clamped = 0, nonfinite_fixed = 0;
+    double acmr_before_sum = 0, acmr_after_sum = 0;  // ACMR (32-entry FIFO) x triangles
     u32 skinned_skipped = 0, collision_objects = 0, hidden_skipped = 0, particle_skipped = 0;
     f32 uv_min[2] = {0, 0}, uv_max[2] = {0, 0};
     f32 uv_half_max_err = 0;      // max |f16(uv) - uv|

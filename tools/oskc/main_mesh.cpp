@@ -109,7 +109,9 @@ int main(int argc, char **argv) {
     u64 src_bytes = 0, out_bytes = 0, tot_v = 0, tot_i = 0, tot_sub = 0, tot_src_v = 0, tot_src_t = 0;
     u64 degenerate = 0, zero_area = 0, index_errors = 0, skinned = 0, collision = 0, hidden = 0, particles = 0;
     u64 tan_cmp = 0, from_src = 0, computed = 0, msn = 0, lod_nm_drop = 0, nm_meshes = 0, split_meshes = 0;
-    double dot_t = 0, dot_b = 0;
+    double dot_t = 0, dot_b = 0, acmr_b = 0, acmr_a = 0;
+    f32 max_quant_nonlod = 0;
+    std::string max_quant_nonlod_path;
     f32 max_quant = 0, max_rel_quant = 0, max_uv_err = 0, max_bounds_err = 0, uv_abs_max = 0;
     std::string max_quant_path, max_uv_path;
     u64 uv_over16 = 0, uv_over64 = 0, uv_clamped = 0;
@@ -190,6 +192,12 @@ int main(int argc, char **argv) {
             split_meshes += s.submeshes > s.materials;
             for (auto &kv : s.shader_blocks) shader_blocks[kv.first] += kv.second;
             if (s.quant_max_err > max_quant) { max_quant = s.quant_max_err; max_quant_path = it.path; }
+            if (!is_lod_mesh_path(it.path) && s.quant_max_err > max_quant_nonlod) {
+                max_quant_nonlod = s.quant_max_err;
+                max_quant_nonlod_path = it.path;
+            }
+            acmr_b += s.acmr_before_sum;
+            acmr_a += s.acmr_after_sum;
             f32 ext = 0;
             for (int k = 0; k < 3; k++) ext = std::max(ext, s.src_max[k] - s.src_min[k]);
             if (ext > 0) max_rel_quant = std::max(max_rel_quant, s.quant_max_err / ext);
@@ -284,6 +292,10 @@ int main(int argc, char **argv) {
              (unsigned long long)collision);
     t += fmt("quantisation: max abs error %.4f units (%s), max relative %.2e of extent; bounds err max %.4f\n",
              max_quant, max_quant_path.c_str(), max_rel_quant, max_bounds_err);
+    t += fmt("quantisation (non-LOD meshes): max abs error %.4f units (%s)\n", max_quant_nonlod,
+             max_quant_nonlod_path.c_str());
+    t += fmt("vertex cache ACMR (32-entry FIFO, triangle-weighted): before %.3f  after %.3f\n",
+             tot_i ? acmr_b / (tot_i / 3.0) : 0.0, tot_i ? acmr_a / (tot_i / 3.0) : 0.0);
     t += fmt("uv: max |uv| %.2f, meshes |uv|>16: %llu, >64: %llu, max half-float error %.5f (%s)\n", uv_abs_max,
              (unsigned long long)uv_over16, (unsigned long long)uv_over64, max_uv_err, max_uv_path.c_str());
     t += fmt("uv components clamped (broken source UVs) %llu in %zu meshes:\n", (unsigned long long)uv_clamped,

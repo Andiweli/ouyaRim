@@ -187,7 +187,9 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
         else if (m.shader_block.find("Water") != std::string::npos) { flags |= OSK_MAT_WATER; cls = OSK_SHADER_WATER; }
         if (lod) cls = OSK_SHADER_LOD;
     } else if (lod) {
-        cls = OSK_SHADER_LOD;
+        // .btr/.bto shapes without a shader are the flat LOD water planes (constant Z = water height)
+        flags |= OSK_MAT_WATER;
+        cls = OSK_SHADER_WATER;
     }
     if (m.has_alpha_prop) {
         u16 af = m.alpha_flags;
@@ -373,7 +375,12 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             cross3(e1, e2, x);
             if (dot3(x, x) < 1e-12f) st.zero_area_tris++;
         }
-        if (!opt.optimize) continue;
+        meshopt_VertexCacheStatistics before = meshopt_analyzeVertexCache(s.idx.data(), s.idx.size(), s.verts.size(), 32, 0, 0);
+        st.acmr_before_sum += before.acmr * (s.idx.size() / 3);
+        if (!opt.optimize) {
+            st.acmr_after_sum += before.acmr * (s.idx.size() / 3);
+            continue;
+        }
         std::vector<u32> tmp(s.idx.size());
         meshopt_optimizeVertexCache(tmp.data(), s.idx.data(), s.idx.size(), s.verts.size());
         meshopt_optimizeOverdraw(s.idx.data(), tmp.data(), tmp.size(), s.verts[0].p, s.verts.size(), sizeof(V), 1.05f);
@@ -381,6 +388,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         size_t n = meshopt_optimizeVertexFetch(nv.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(), sizeof(V));
         nv.resize(n);
         s.verts.swap(nv);
+        meshopt_VertexCacheStatistics after = meshopt_analyzeVertexCache(s.idx.data(), s.idx.size(), s.verts.size(), 32, 0, 0);
+        st.acmr_after_sum += after.acmr * (s.idx.size() / 3);
     }
 
     // ---- bounds + quantisation
