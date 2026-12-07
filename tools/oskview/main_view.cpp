@@ -337,7 +337,7 @@ struct Raster {
 // ---------------------------------------------------------------- scene
 struct Options {
     bool use_tex = true, nm = true, lod = true, blend = true, stats = false;
-    float terrain_uv = 6.f;      // texture repeats per cell side (docs/visual/TERRAIN_UV.md)
+    float terrain_uv = 24.f;     // texture repeats per cell side = 12 per quadrant (docs/visual/TERRAIN_UV.md)
     float near_radius = 4096.f;  // litnm tier radius (SKYRIM_RENDERING.md tiers: initially 1 cell)
     float foliage_wrap = 0.5f;   // soft-light wrap (OskMaterial lacks LightingEffectParams; assumed)
     // split distances L8->L4, L16->L8, L32->L16 (block-centre distance). Skyrim LE in-game LOD uses L4/8/16
@@ -725,6 +725,7 @@ int main(int argc, char **argv) {
     bool have_pos = false, have_cell = false, have_sun = false, have_hour = false, no_weather = false;
     int cell_x = 0, cell_y = 0, radius = 2, mt_x = 0, mt_y = 0;
     bool measure = false;
+    float eye = -1.f;
     std::vector<std::pair<int, int>> picks;
     u32 world_form = 0x3C;
     V3 sun = v3(0, 0, 1);
@@ -763,6 +764,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-hdr") ws.hdr_scale = false;
         else if (a == "--flat-ambient") ws.use_dalc = false;
         else if (a == "--grade-mid") ws.grade_mid = (float)atof(next());
+        else if (a == "--eye") eye = (float)atof(next());
         else if (a == "--pick") { int px = atoi(next()); int py = atoi(next()); picks.push_back({px, py}); }
         else if (a == "--measure-tiling") { mt_x = atoi(next()); mt_y = atoi(next()); measure = true; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
@@ -796,6 +798,21 @@ int main(int argc, char **argv) {
         u32 sz;
         auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)ccx, (u32)ccy), &sz);
         cam.pos.z = th ? (th->z_min + th->z_max) * 0.5f + 600.f : 2000.f;
+    }
+    if (eye >= 0.f) {  // --eye H: camera at terrain height under (x, y) + H (bilinear on the LAND grid)
+        u32 sz;
+        auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)ccx, (u32)ccy), &sz);
+        if (th && th->magic == OSK_TERRAIN_MAGIC) {
+            float lx = cam.pos.x - ccx * (float)OSK_CELL_SIZE, ly = cam.pos.y - ccy * (float)OSK_CELL_SIZE;
+            int q = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
+            float qx = (lx - (q & 1) * 2048.f) / 128.f, qy = (ly - (q >> 1) * 2048.f) / 128.f;
+            int ix = std::min(15, (int)qx), iy = std::min(15, (int)qy);
+            float fx = qx - ix, fy = qy - iy;
+            const u8 *vb = (const u8 *)th + th->quad[q].vertex_offset;
+            auto hz = [&](int i, int j) { return ((const s16 *)(vb + (j * 17 + i) * 16))[2] * th->pos_scale[2] + th->pos_bias[2]; };
+            float z = (hz(ix, iy) * (1 - fx) + hz(ix + 1, iy) * fx) * (1 - fy) + (hz(ix, iy + 1) * (1 - fx) + hz(ix + 1, iy + 1) * fx) * fy;
+            cam.pos.z = z + eye;
+        }
     }
     cam.yaw = yaw_deg * (float)M_PI / 180.f;
     cam.pitch = pitch_deg * (float)M_PI / 180.f;
