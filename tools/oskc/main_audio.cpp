@@ -1,0 +1,346 @@
+// osk-audio: Skyrim sounds, music and voices -> sounds.osk / music.osk / voices.osk (IMA ADPCM).
+#include "audio_encode.h"
+#include "bsa.h"
+#include "common/pak_writer.h"
+#include "sound_records.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <sys/stat.h>
+#include <thread>
+#include <unordered_set>
+
+using namespace oskaud;
+
+namespace {
+
+struct Options {
+    std::string data, out, ffmpeg = "ffmpeg";
+    u32 sfx_rate = 32000, music_rate = 22050, voice_rate = 22050;
+    int beam = 4;
+    unsigned jobs = 0;
+    bool sounds = true, music = true, voices = true, all_voices = false;
+    std::vector<std::string> prefixes;  // restrict sources to these path prefixes
+    std::vector<std::string> voice_quests = {"dialogueriverwood", "dialoguewhiterun", "mq101", "mq102", "mq103",
+                                             "freeformriverwood"};
+    std::vector<std::string> voice_prefixes;
+};
+
+enum class Kind { Sound, Music, Voice };
+
+struct FileInfo {  // from descriptors
+    bool any_3d = false, any_ref = false, loop = false;
+};
+
+struct Result {
+    std::vector<u8> sound, lip;
+    std::string error;
+    u64 source_bytes = 0;
+    double seconds = 0, signal = 0, noise = 0;
+    u32 rate = 0, channels = 0;
+    bool looped = false;
+};
+
+struct Stats {
+    size_t files = 0, failed = 0, loops = 0, lips = 0;
+    u64 source = 0, output = 0, lip_bytes = 0;
+    double seconds = 0, signal = 0, noise = 0, wall = 0;
+    std::map<std::string, size_t> shapes;  // "rate/channels" -> count
+};
+
+std::string lower(std::string s) {
+    for (auto &c : s) c = c == '\\' ? '/' : (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+bool starts_with(const std::string &s, const std::string &p) { return s.compare(0, p.size(), p) == 0; }
+bool ends_with(const std::string &s, const char *p) {
+    size_t n = std::strlen(p);
+    return s.size() >= n && !s.compare(s.size() - n, n, p);
+}
+
+// Stereo is kept only for sounds that are never positioned.
+bool keep_stereo(const std::string &path, const FileInfo *fi) {
+    if (fi && fi->any_ref) return !fi->any_3d;
+    return starts_with(path, "sound/fx/amb") || starts_with(path, "sound/fx/ui/") || starts_with(path, "sound/fx/mus/");
+}
+
+Result convert(const Options &o, const oska::BsaSet &bsa, const std::string &path, Kind kind, const FileInfo *fi) {
+    Result r;
+    std::vector<u8> bytes;
+    if (!bsa.extract(path, bytes, &r.error)) return r;
+    r.source_bytes = bytes.size();
+    const u8 *data = bytes.data();
+    size_t size = bytes.size();
+    if (ends_with(path, ".fuz")) {
+        const u8 *lip, *xwm;
+        size_t lip_n, xwm_n;
+        if (!split_fuz(data, size, &lip, &lip_n, &xwm, &xwm_n)) {
+            r.error = "bad FUZ";
+            return r;
+        }
+        r.lip.assign(lip, lip + lip_n);
+        data = xwm;
+        size = xwm_n;
+    }
+    Pcm pcm;
+    if (size >= 12 && !std::memcmp(data + 8, "XWMA", 4)) {
+        if (!ffmpeg_decode_xwm(o.ffmpeg, data, size, pcm, &r.error)) return r;
+    } else if (!parse_wav(data, size, pcm, &r.error)) {
+        return r;
+    }
+    if (fi && fi->loop && !pcm.looped) {  // the descriptor loops the whole file
+        pcm.looped = true;
+        pcm.loop_start = 0;
+        pcm.loop_end = pcm.frames();
+    }
+    u32 cap = kind == Kind::Music ? o.music_rate : kind == Kind::Voice ? o.voice_rate : o.sfx_rate;
+    if (kind == Kind::Voice || (kind == Kind::Sound && !keep_stereo(path, fi))) downmix_mono(pcm);
+    if (pcm.rate > cap) resample(pcm, cap);  // never upsample
+    u8 flags = 0;
+    if (kind == Kind::Music) flags |= OSK_SOUND_F_STREAM;
+    if ((u64)pcm.samples.size() / 2 > 192 * 1024) flags |= OSK_SOUND_F_STREAM;
+    r.sound = build_sound(pcm, flags, o.beam);
+    Pcm back;
+    if (!decode_sound(r.sound.data(), r.sound.size(), back)) {
+        r.error = "round trip failed";
+        r.sound.clear();
+        return r;
+    }
+    error_energy(pcm.samples, back.samples, &r.signal, &r.noise);
+    r.seconds = (double)pcm.frames() / pcm.rate;
+    r.rate = pcm.rate;
+    r.channels = pcm.channels;
+    r.looped = pcm.looped;
+    return r;
+}
+
+bool convert_pack(const Options &o, const oska::BsaSet &bsa, const std::vector<std::string> &paths, Kind kind,
+                  const std::unordered_map<std::string, FileInfo> &info, const std::string &pak_name,
+                  const std::vector<u8> *bank, Stats &st, FILE *log) {
+    auto t0 = std::chrono::steady_clock::now();
+    osk::PakWriter pak;
+    const std::string pak_path = o.out + "/" + pak_name;
+    if (!pak.open(pak_path)) {
+        std::fprintf(stderr, "cannot write %s\n", pak_path.c_str());
+        return false;
+    }
+    if (bank) pak.add(OSK_SOUND_BANK_KEY, OSK_ASSET_RECORDS, bank->data(), bank->size(), "sound-descriptor-bank");
+    const unsigned jobs = o.jobs ? o.jobs : std::max(1u, std::thread::hardware_concurrency());
+    const size_t batch = jobs * 8;
+    for (size_t first = 0; first < paths.size(); first += batch) {
+        size_t n = std::min(batch, paths.size() - first);
+        std::vector<Result> results(n);
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> pool;
+        for (unsigned j = 0; j < jobs; j++)
+            pool.emplace_back([&] {
+                for (size_t i; (i = next++) < n;) {
+                    const std::string &p = paths[first + i];
+                    auto fi = info.find(p);
+                    results[i] = convert(o, bsa, p, kind, fi == info.end() ? nullptr : &fi->second);
+                }
+            });
+        for (auto &t : pool) t.join();
+        for (size_t i = 0; i < n; i++) {
+            const std::string &p = paths[first + i];
+            Result &r = results[i];
+            if (r.sound.empty()) {
+                st.failed++;
+                std::fprintf(log, "FAILED %s: %s\n", p.c_str(), r.error.c_str());
+                continue;
+            }
+            if (!pak.add(osk_path_key(p.c_str()), OSK_ASSET_SOUND, r.sound.data(), r.sound.size(), p)) {
+                std::fprintf(log, "FAILED %s: duplicate key or write error\n", p.c_str());
+                st.failed++;
+                continue;
+            }
+            if (!r.lip.empty()) {
+                std::string lip = p.substr(0, p.size() - 4) + ".lip";
+                pak.add(osk_path_key(lip.c_str()), OSK_ASSET_RAW, r.lip.data(), r.lip.size(), lip);
+                st.lips++;
+                st.lip_bytes += r.lip.size();
+            }
+            st.files++;
+            st.loops += r.looped;
+            st.source += r.source_bytes;
+            st.output += r.sound.size();
+            st.seconds += r.seconds;
+            st.signal += r.signal;
+            st.noise += r.noise;
+            st.shapes[std::to_string(r.rate) + " Hz x" + std::to_string(r.channels)]++;
+        }
+    }
+    bool ok = pak.finish();
+    st.wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return ok;
+}
+
+void report(FILE *f, const char *name, const Stats &s) {
+    std::fprintf(f, "%s: %zu files, %zu failed, %.0f s of audio, source %.1f MB -> %.1f MB ADPCM", name, s.files,
+                 s.failed, s.seconds, s.source / 1e6, s.output / 1e6);
+    if (s.lips) std::fprintf(f, " + %zu lip payloads %.1f MB", s.lips, s.lip_bytes / 1e6);
+    std::fprintf(f, ", %zu looping, SNR %.1f dB, wall %.1f s\n", s.loops,
+                 s.noise > 0 ? 10 * std::log10(s.signal / s.noise) : 0.0, s.wall);
+    for (const auto &kv : s.shapes) std::fprintf(f, "    %-14s %zu\n", kv.first.c_str(), kv.second);
+}
+
+int usage() {
+    std::fprintf(stderr,
+                 "usage: osk-audio --data <Skyrim/Data> --out <dir> [options]\n"
+                 "  --only sounds|music|voices     (repeatable; default all three)\n"
+                 "  --prefix <p>                   only sources under this path (repeatable)\n"
+                 "  --voice-quest <editor-id-pfx>  replaces the default Helgen/Riverwood/Whiterun set\n"
+                 "  --voice-prefix <path-pfx>      additionally take voice files under this path\n"
+                 "  --all-voices\n"
+                 "  --sfx-rate N (32000) --music-rate N (22050) --voice-rate N (22050)   maximum rates\n"
+                 "  --beam N (4)  --jobs N  --ffmpeg <path>\n");
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    Options o;
+    bool only = false, own_quests = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        if (a == "--data") o.data = value();
+        else if (a == "--out") o.out = value();
+        else if (a == "--ffmpeg") o.ffmpeg = value();
+        else if (a == "--only") {
+            if (!only) o.sounds = o.music = o.voices = false;
+            only = true;
+            std::string v = value();
+            if (v == "sounds") o.sounds = true;
+            else if (v == "music") o.music = true;
+            else if (v == "voices") o.voices = true;
+            else return usage();
+        } else if (a == "--prefix") o.prefixes.push_back(lower(value()));
+        else if (a == "--voice-quest") {
+            if (!own_quests) o.voice_quests.clear();
+            own_quests = true;
+            o.voice_quests.push_back(lower(value()));
+        } else if (a == "--voice-prefix") o.voice_prefixes.push_back(lower(value()));
+        else if (a == "--all-voices") o.all_voices = true;
+        else if (a == "--sfx-rate") o.sfx_rate = (u32)std::atoi(value().c_str());
+        else if (a == "--music-rate") o.music_rate = (u32)std::atoi(value().c_str());
+        else if (a == "--voice-rate") o.voice_rate = (u32)std::atoi(value().c_str());
+        else if (a == "--beam") o.beam = std::atoi(value().c_str());
+        else if (a == "--jobs") o.jobs = (unsigned)std::atoi(value().c_str());
+        else return usage();
+    }
+    if (o.data.empty() || o.out.empty()) return usage();
+    for (u32 rate : {o.sfx_rate, o.music_rate, o.voice_rate})
+        if (rate < 8000 || rate > 48000) return usage();
+    mkdir(o.out.c_str(), 0755);
+
+    std::string err;
+    oska::BsaSet bsa;
+    if (!bsa.open_data_dir(o.data, {"Sounds", "Voices", "VoicesExtra"}, &err)) {
+        std::fprintf(stderr, "BSA: %s\n", err.c_str());
+        return 1;
+    }
+    osk::esm::LoadOrder lo;
+    if (!lo.add_file(o.data + "/Skyrim.esm", &err)) {
+        std::fprintf(stderr, "ESM: %s\n", err.c_str());
+        return 1;
+    }
+    struct stat sb;
+    if (!stat((o.data + "/Update.esm").c_str(), &sb) && !lo.add_file(o.data + "/Update.esm", &err))
+        std::fprintf(stderr, "Update.esm skipped: %s\n", err.c_str());
+    if (!lo.build(&err)) {
+        std::fprintf(stderr, "ESM: %s\n", err.c_str());
+        return 1;
+    }
+    SoundRecords records = read_sound_records(lo);
+
+    std::unordered_map<std::string, FileInfo> info;
+    for (const auto &d : records.descriptors)
+        for (const auto &f : d.files) {
+            FileInfo &fi = info[f];
+            fi.any_ref = true;
+            fi.any_3d |= (d.d.flags & OSK_SDESC_3D) != 0;
+            fi.loop |= (d.d.flags & OSK_SDESC_LOOP) != 0;
+        }
+
+    auto wanted = [&](const std::string &p) {
+        if (o.prefixes.empty()) return true;
+        for (const auto &x : o.prefixes)
+            if (starts_with(p, x)) return true;
+        return false;
+    };
+    std::vector<std::string> sounds, music, voices;
+    for (const auto &p : bsa.list("sound/")) {
+        if (ends_with(p, ".fuz")) {
+            if (!o.voices || !wanted(p)) continue;
+            bool take = o.all_voices;
+            for (const auto &x : o.voice_prefixes) take |= starts_with(p, x);
+            // sound/voice/<plugin>/<voicetype>/<quest>_<topic>_<infoid:8>_<n>.fuz
+            if (!take) {
+                size_t dir = p.find('/', 12);  // after "sound/voice/"
+                size_t last = p.rfind('_');
+                if (starts_with(p, "sound/voice/") && dir != std::string::npos && last != std::string::npos &&
+                    last >= 8) {
+                    std::string plugin = p.substr(12, dir - 12);
+                    u32 id = (u32)std::strtoul(p.substr(last - 8, 8).c_str(), nullptr, 16) & 0xffffff;
+                    for (const auto &pl : lo.plugins()) {
+                        if (lower(pl->name) != plugin) continue;
+                        auto q = records.info_quest.find(((u32)pl->load_index << 24) | id);
+                        if (q == records.info_quest.end()) break;
+                        std::string quest = lower(q->second);
+                        for (const auto &x : o.voice_quests) take |= starts_with(quest, x);
+                        break;
+                    }
+                }
+            }
+            if (take) voices.push_back(p);
+        } else if (o.sounds && wanted(p) && (ends_with(p, ".wav") || ends_with(p, ".xwm"))) {
+            sounds.push_back(p);
+        }
+    }
+    if (o.music)
+        for (const auto &p : bsa.list("music/"))
+            if (wanted(p) && (ends_with(p, ".xwm") || ends_with(p, ".wav"))) music.push_back(p);
+
+    FILE *log = std::fopen((o.out + "/audio_report.txt").c_str(), "w");
+    if (!log) return 1;
+    std::fprintf(log, "osk-audio: rate caps sfx %u / music %u / voice %u Hz, beam %d\n", o.sfx_rate, o.music_rate,
+                 o.voice_rate, o.beam);
+    std::printf("selected: %zu sounds, %zu music, %zu voices; %zu descriptors, %zu SOUN aliases\n", sounds.size(),
+                music.size(), voices.size(), records.descriptors.size(), records.aliases.size());
+
+    size_t failed = 0;
+    auto run = [&](bool enabled, const std::vector<std::string> &paths, Kind kind, const char *pak,
+                   const std::vector<u8> *bank) {
+        if (!enabled) return true;
+        Stats st;
+        if (!convert_pack(o, bsa, paths, kind, info, pak, bank, st, log)) return false;
+        report(stdout, pak, st);
+        report(log, pak, st);
+        failed += st.failed;
+        return true;
+    };
+
+    // The bank lists only files that exist in the archives (independent of --prefix).
+    size_t missing = 0;
+    std::vector<u8> bank = build_sound_bank(
+        records, [](void *u, const std::string &p) { return static_cast<oska::BsaSet *>(u)->find(p) != nullptr; }, &bsa,
+        &missing);
+    std::fprintf(log, "descriptor bank: %zu descriptors, %zu bytes, %zu referenced files not in the archives\n",
+                 records.descriptors.size(), bank.size(), missing);
+    bool ok = run(o.sounds, sounds, Kind::Sound, "sounds.osk", &bank) &&
+              run(o.music, music, Kind::Music, "music.osk", nullptr) &&
+              run(o.voices, voices, Kind::Voice, "voices.osk", nullptr);
+    std::fclose(log);
+    if (failed) std::printf("%zu files failed, see %s/audio_report.txt\n", failed, o.out.c_str());
+    return ok ? 0 : 1;
+}
