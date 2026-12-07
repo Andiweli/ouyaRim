@@ -221,9 +221,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_mem_set_budget(OSK_MEM_TEMP, 4u << 20);
     size_t frame_bytes = 2u << 20;
     A.frame_mem = malloc(frame_bytes * 2);
-    osk_frame_init(A.frame_mem, frame_bytes * 2);
     size_t prof_bytes = 270u * 4096u;
     A.prof_mem = malloc(prof_bytes);
+    if (!A.frame_mem || !A.prof_mem) { OSK_LOGE("app: heap exhausted at init"); return OSK_ERR_NOMEM; }
+    osk_frame_init(A.frame_mem, frame_bytes * 2);
     osk_prof_init(A.prof_mem, prof_bytes);
 
     mount("world_tamriel.osk");
@@ -233,7 +234,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
 
     OskStreamConfig sc;
     osk_stream_default_config(&sc);
-    if (osk_stream_init(&sc) != OSK_OK) return OSK_ERR_GENERIC;
+    OskResult r;
+    if ((r = osk_stream_init(&sc)) != OSK_OK) { OSK_LOGE("app: stream init failed (%d)", (int)r); return r; }
 
     OskResConfig rc;
     osk_res_default_config(&rc);
@@ -241,16 +243,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_MESH] = cfg->budget_mesh_mb << 20;
     rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
-    if (osk_res_init(&rc) != OSK_OK) return OSK_ERR_GENERIC;
+    if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
 
     OskWorldConfig wc;
     osk_world_default_config(&wc);
     wc.detail_radius = cfg->detail_radius;
     wc.terrain_radius = cfg->terrain_radius;
-    if (osk_world_init(&wc) != OSK_OK) return OSK_ERR_GENERIC;
-    if (osk_world_open(osk_synth_key(OSK_ASSET_WORLD, cfg->world_form_id, 0, 0)) != OSK_OK) {
-        OSK_LOGE("app: world %08x not found", (unsigned)cfg->world_form_id);
-        return OSK_ERR_NOT_FOUND;
+    if ((r = osk_world_init(&wc)) != OSK_OK) { OSK_LOGE("app: world init failed (%d)", (int)r); return r; }
+    if ((r = osk_world_open(osk_synth_key(OSK_ASSET_WORLD, cfg->world_form_id, 0, 0))) != OSK_OK) {
+        OSK_LOGE("app: world %08x open failed (%d)", (unsigned)cfg->world_form_id, (int)r);
+        return r;
     }
 
     env_init_from_pak();
@@ -259,7 +261,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 4096, .max_bucket_nodes = 16384};
     size_t col_bytes = osk_collision_world_size(&cc);
     A.col_mem = malloc(col_bytes);
-    A.col = osk_collision_world_init(A.col_mem, col_bytes, &cc);
+    A.col = A.col_mem ? osk_collision_world_init(A.col_mem, col_bytes, &cc) : NULL;
+    if (!A.col) { OSK_LOGE("app: collision world alloc failed (%u bytes)", (unsigned)col_bytes); return OSK_ERR_NOMEM; }
     osk_collision_set_exterior(A.col, 1);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     for (u32 i = 0; i < COL_SLOTS; i++) A.col_slots[i].buf = (u8 *)malloc(COL_PAYLOAD_MAX);

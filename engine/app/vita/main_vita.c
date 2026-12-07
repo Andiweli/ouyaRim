@@ -8,10 +8,15 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "gfx/gfx.h"
+#include "gfx/gfx_bench.h"
 #include "platform/input.h"
 #include "platform/platform.h"
 
 #include <stdio.h>
+
+/* newlib heap for engine CPU-side allocations (pools, metadata, collision, audio, env). GPU memory is
+ * separate (gfx pools). Extended memory mode (ATTRIBUTE2=12) leaves room; see HARDWARE_CONSTRAINTS.md. */
+int _newlib_heap_size_user = 160 * 1024 * 1024;
 
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
 
@@ -83,6 +88,11 @@ int main(void) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
             osk_platform_keep_awake();
+        }
+        if (frame == 150 || frame == 900 || frame == 1800) { /* verification captures (front buffer) */
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
+            OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
         }
         if (frame == 1800) { /* one minute in: export the profile for regression tooling */
             osk_prof_export_csv("ux0:data/opensk/frames.csv");

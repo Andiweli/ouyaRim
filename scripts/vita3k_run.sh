@@ -13,6 +13,10 @@
 #   --log NAME           the app's log file in ux0:data/opensk/ (default log.txt)
 #   --out DIR            results folder (default build/vita3k_results/<time>-<title>)
 #   --lock-wait N        seconds to wait for the emulator to be free (default 900)
+#   --window-shot SECS   capture the emulator window (macOS screencapture) SECS after launch;
+#                        repeatable, PNGs land in the results folder as window_<SECS>s.png
+#   --surface-sync       run with a private config copy that enables surface sync, so the app's own
+#                        framebuffer dumps (BMP) contain the image (the shared config.yml is untouched)
 #
 # Exit: 0 ok | 1 crash marker or emulator failure | 2 usage/setup | 3 emulator busy |
 #       4 the app wrote no log | 5 --done-marker never seen
@@ -31,14 +35,16 @@ LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
 CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
 
 die() { echo "vita3k_run: $*" >&2; exit 2; }
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
-vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
+surface_sync=0 vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
 data=()
+shots=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage 0 ;;
-    --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--log|--out|--lock-wait)
+    --surface-sync) surface_sync=1; shift; continue ;;
+    --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--log|--out|--lock-wait|--window-shot)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -52,6 +58,7 @@ while [ $# -gt 0 ]; do
     --log) log=$2 ;;
     --out) out=$2 ;;
     --lock-wait) lock_wait=$2 ;;
+    --window-shot) shots+=("$2") ;;
   esac
   shift 2
 done
@@ -152,13 +159,32 @@ done
 touch "$out/.start"
 
 # --- run ---------------------------------------------------------------------------------
-"$VITA3K_BIN" --frontend sdl -r "$title" > "$out/vita3k.out" 2>&1 &
+cfg_args=()
+if [ "$surface_sync" = 1 ]; then
+  sed -e 's/^disable-surface-sync: .*/disable-surface-sync: false/' \
+    "$(dirname "$VITA3K_FS")/config.yml" > "$out/vita3k_config.yml" && cfg_args=(-c "$out/vita3k_config.yml")
+fi
+"$VITA3K_BIN" ${cfg_args[@]+"${cfg_args[@]}"} --frontend sdl -r "$title" > "$out/vita3k.out" 2>&1 &
 emu_pid=$!
 start=$SECONDS
 status=timeout
 emu_rc=""
+shots_done=" "
+ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+winid_bin="$ROOT_DIR/build/vita3k_results/winid"
+if [ ${#shots[@]} -gt 0 ] && [ ! -x "$winid_bin" ]; then
+  mkdir -p "$(dirname "$winid_bin")" && swiftc -O -o "$winid_bin" "$ROOT_DIR/bench/gxm/tools/winid.swift" 2>/dev/null
+fi
 while [ $((SECONDS - start)) -lt "$seconds" ]; do
   sleep 1
+  for t in ${shots[@]+"${shots[@]}"}; do
+    case "$shots_done" in *" $t "*) continue ;; esac
+    if [ $((SECONDS - start)) -ge "$t" ]; then
+      wid=$("$winid_bin" Vita3K 2>/dev/null)
+      [ -n "$wid" ] && screencapture -x -o -l "$wid" "$out/window_${t}s.png" 2>/dev/null
+      shots_done="$shots_done$t "
+    fi
+  done
   if ! kill -0 "$emu_pid" 2>/dev/null; then
     wait "$emu_pid"; emu_rc=$?
     status=emulator-exited
