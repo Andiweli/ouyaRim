@@ -1,0 +1,26 @@
+/* bringup_uniform_v.cg (bench only): bringup_static_v + 16 extra float4 per-draw uniforms, all consumed,
+ * to measure default-uniform-buffer upload cost. */
+void main(
+    float3 aPos,
+    float3 aNormal,
+    float2 aUV,
+    float4 aColor,
+    uniform float4x4 uMVP,
+    uniform float4 uSunDirObj,
+    uniform float4 uSunColor,
+    uniform float4 uAmbient,
+    uniform float4 uFogParams,
+    uniform float4 uExtra[16],
+    out float4 vPosition : POSITION,
+    out float3 vUV       : TEXCOORD0,   /* xy = uv, z = fog */
+    out half4  vColor    : COLOR0)
+{
+    float4 e = 0;
+    for (int i = 0; i < 16; i++) e += uExtra[i];
+    float4 p = mul(uMVP, float4(aPos + e.xyz, 1.0));
+    float ndl = max(dot(aNormal, uSunDirObj.xyz), 0.0);
+    vPosition = p;
+    vUV.xy = aUV;
+    vColor = half4((uAmbient.rgb + uSunColor.rgb * ndl) * aColor.rgb, aColor.a);
+    vUV.z = saturate(p.w * uFogParams.x + uFogParams.y);
+}

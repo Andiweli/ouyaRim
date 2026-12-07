@@ -1,0 +1,14 @@
+/* bringup_text_v.cg: 2D overlay in pixel coordinates (debug text / HUD). uScreen = (2/w, -2/h, -1, 1). */
+void main(
+    float2 aPos,
+    float2 aUV,
+    float4 aColor,
+    uniform float4 uScreen,
+    out float4 vPosition : POSITION,
+    out float2 vUV       : TEXCOORD0,
+    out half4  vColor    : COLOR0)
+{
+    vPosition = float4(aPos * uScreen.xy + uScreen.zw, 0.5, 1.0);
+    vUV = aUV;
+    vColor = (half4)aColor;
+}

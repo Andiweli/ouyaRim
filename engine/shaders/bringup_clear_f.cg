@@ -1,0 +1,5 @@
+/* bringup_clear_f.cg: constant colour. */
+half4 main(uniform half4 uClearColor) : COLOR
+{
+    return uClearColor;
+}

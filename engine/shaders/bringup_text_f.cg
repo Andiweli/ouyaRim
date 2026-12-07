@@ -1,0 +1,8 @@
+/* bringup_text_f.cg: font atlas (white glyphs, alpha coverage) * vertex colour. */
+half4 main(
+    float2 vUV    : TEXCOORD0,
+    half4  vColor : COLOR0,
+    uniform sampler2D uFont) : COLOR
+{
+    return tex2D(uFont, vUV) * vColor;
+}

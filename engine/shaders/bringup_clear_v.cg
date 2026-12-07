@@ -1,0 +1,5 @@
+/* bringup_clear_v.cg: full-screen triangle for the colour clear (positions already in clip space). */
+void main(float2 aPos, out float4 vPosition : POSITION)
+{
+    vPosition = float4(aPos, 1.0, 1.0);
+}

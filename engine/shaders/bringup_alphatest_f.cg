@@ -1,0 +1,13 @@
+/* bringup_alphatest_f.cg: bringup_static_f + alpha test (discard below uAlphaRef). */
+half4 main(
+    float3 vUV    : TEXCOORD0,   /* xy = uv, z = fog */
+    half4  vColor : COLOR0,
+    uniform sampler2D uDiffuse,
+    uniform half4 uFogColor,
+    uniform half uAlphaRef) : COLOR
+{
+    half4 c = tex2D(uDiffuse, vUV.xy) * vColor;
+    if (c.a < uAlphaRef) discard;
+    c.rgb = lerp(c.rgb, uFogColor.rgb, (half)vUV.z);
+    return c;
+}

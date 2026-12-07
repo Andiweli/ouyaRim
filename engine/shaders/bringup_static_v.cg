@@ -1,0 +1,26 @@
+/* bringup_static_v.cg (Agent A bring-up shader): OSK_VF_STATIC / STATIC_NM / float test formats.
+ * Dequantisation (pos_scale/pos_bias) is folded into uMVP on the CPU (no uPosScale parameter), so the
+ * same program serves s16 quantised and float positions. Lighting is done in object space: the CPU
+ * transforms the sun direction by the inverse of the world rotation (uSunDirObj). */
+void main(
+    float3 aPos,
+    float3 aNormal,
+    float2 aUV,
+    float4 aColor,
+    uniform float4x4 uMVP,
+    uniform float4 uSunDirObj,
+    uniform float4 uSunColor,
+    uniform float4 uAmbient,
+    uniform float4 uFogParams,   /* fog = saturate(clip.w * x + y) */
+    out float4 vPosition : POSITION,
+    out float3 vUV       : TEXCOORD0,   /* xy = uv, z = fog */
+    out half4  vColor    : COLOR0)
+{
+    float4 p = mul(uMVP, float4(aPos, 1.0));
+    float ndl = max(dot(aNormal, uSunDirObj.xyz), 0.0);
+    float3 light = uAmbient.rgb + uSunColor.rgb * ndl;
+    vPosition = p;
+    vUV.xy = aUV;
+    vColor = half4(light * aColor.rgb, aColor.a);
+    vUV.z = saturate(p.w * uFogParams.x + uFogParams.y);
+}
