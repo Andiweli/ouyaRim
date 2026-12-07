@@ -115,9 +115,15 @@ OSK_STATIC_ASSERT(sizeof(OskSkelHeader) == 56, "OskSkelHeader size");
  *
  * Root motion (Skyrim): animations are authored in place. "NPC Root [Root]" (bone 0) stays at the
  * origin; "NPC COM [COM ]" carries the body sway/bob. The character's displacement is NOT in the .hkx;
- * Skyrim stores it per behaviour project in meshes/animationdatasinglefile.txt keyed by clip id.
- * OskAnimRootKey holds that data once a converter maps it (flag OSK_ANIM_F_ROOT_MOTION). When the clip
- * translates the root bone itself, the converter moves that into root keys (and zeroes the bone).
+ * Skyrim stores it per behaviour project in meshes/animationdatasinglefile.txt keyed by clip id. osk-anim
+ * resolves clip id -> .hkx through the behaviour graphs' hkbClipGenerator objects and writes it as
+ * OskAnimRootKey[] (flag OSK_ANIM_F_ROOT_MOTION): model-space displacement since clip start (+Y = actor
+ * forward) and yaw about +Z, linear between keys, implicit identity key at t = 0. Clip playback speed and
+ * crop values from the behaviour are NOT applied (they belong to the behaviour layer).
+ *
+ * Events: the .hkx annotation track (FootLeft/FootRight...) merged with the behaviour clip generator's
+ * triggers from animationdatasinglefile.txt (HitFrame, weaponSwing, SoundPlay.*, AttackWinStart...),
+ * duplicates removed, sorted by time.
  */
 enum {
     OSK_ANIM_F_ADDITIVE = 1u << 0,    /* hkaAnimationBinding blendHint == ADDITIVE (not used by Skyrim LE) */

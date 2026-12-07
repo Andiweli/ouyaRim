@@ -53,6 +53,9 @@ typedef struct OskAnimPose {
 /* 3x4 row-major affine acting on column vectors: [r00 r01 r02 tx | r10 r11 r12 ty | r20 r21 r22 tz]. */
 typedef f32 OskAnimMat34[12];
 
+/* 1 when the NEON sampling path is compiled in (define OSK_ANIM_SCALAR to force scalar). */
+int osk_anim_simd(void);
+
 /* Validates a payload (bounds of every section) and fills the view. Payload must stay resident.
  * Required alignment: 4 bytes (16 recommended). */
 OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 size);

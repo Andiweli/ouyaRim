@@ -17,3 +17,12 @@ endforeach()
 add_executable(anim_bench_host anim_bench.cpp ${osk_anim_rt_srcs})
 target_include_directories(anim_bench_host PRIVATE ${OSK_SHARED_INCLUDE} ${OSK_ROOT}/engine)
 target_compile_options(anim_bench_host PRIVATE -O2)
+
+# Same runtime test with the scalar reference path forced (the default build uses NEON on ARM hosts).
+osk_add_test(test_anim_runtime_scalar anim_runtime_test.cpp ${osk_anim_tool_srcs} ${osk_anim_rt_srcs} LIBS ZLIB::ZLIB)
+target_include_directories(test_anim_runtime_scalar PRIVATE ${OSK_ROOT}/tools/oskc)
+target_compile_definitions(test_anim_runtime_scalar PRIVATE OSK_ANIM_SCALAR=1)
+add_executable(anim_bench_host_scalar anim_bench.cpp ${osk_anim_rt_srcs})
+target_include_directories(anim_bench_host_scalar PRIVATE ${OSK_SHARED_INCLUDE} ${OSK_ROOT}/engine)
+target_compile_options(anim_bench_host_scalar PRIVATE -O2)
+target_compile_definitions(anim_bench_host_scalar PRIVATE OSK_ANIM_SCALAR=1)

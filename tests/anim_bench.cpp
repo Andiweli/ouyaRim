@@ -95,6 +95,7 @@ int main(int argc, char **argv) {
     osk_anim_skeleton_bind(&s, g_file.data() + se->offset, se->size);
     osk_anim_clip_bind(&walk, g_file.data() + we->offset, we->size);
     osk_anim_clip_bind(&run, g_file.data() + re->offset, re->size);
+    std::printf("sampling path: %s\n", osk_anim_simd() ? "NEON" : "scalar");
     std::printf("timing skeleton %u bones; walk: %u frames @ %.1f Hz, %u rot + %u trans dynamic channels; run: %u frames @ %.1f Hz\n",
                 s.bone_count, walk.frame_count, walk.fps, walk.hdr->rot_groups * 4, walk.hdr->trans_groups * 4,
                 run.frame_count, run.fps);

@@ -347,6 +347,7 @@ void test_bind_rejects_garbage() {
 }  // namespace
 
 int main() {
+    std::printf("sampling path: %s\n", osk_anim_simd() ? "NEON" : "scalar");
     test_roundtrip_and_reference();
     test_static_detection_and_rate();
     test_blend();

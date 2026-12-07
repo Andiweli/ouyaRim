@@ -7,6 +7,17 @@
 #include <math.h>
 #include <string.h>
 
+/* NEON path for the dynamic-channel loops (Vita: -mfpu=neon; also exercised on arm64 hosts). Define
+ * OSK_ANIM_SCALAR to force the scalar reference path. Only ARMv7-compatible intrinsics are used. */
+#if defined(__ARM_NEON) && !defined(OSK_ANIM_SCALAR)
+#include <arm_neon.h>
+#define OSK_ANIM_USE_NEON 1
+#else
+#define OSK_ANIM_USE_NEON 0
+#endif
+
+int osk_anim_simd(void) { return OSK_ANIM_USE_NEON; }
+
 /* ---- validation helpers ------------------------------------------------------------------------- */
 static int in_payload(u32 total, u32 off, u64 len, u32 align) {
     if (align && (off & (align - 1))) return 0;
@@ -179,6 +190,33 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
         const f32 wa = (1.0f - al) * (1.0f / 32767.0f), wb = al * (1.0f / 32767.0f);
         const u16 *bn = (const u16 *)(b + h->rot_dyn_offset);
         const s16 *A = (const s16 *)k0, *B = (const s16 *)k1;
+#if OSK_ANIM_USE_NEON
+        const float32x4_t va = vdupq_n_f32(wa), vb = vdupq_n_f32(wb), eps = vdupq_n_f32(1e-30f);
+        for (u32 g = 0; g < h->rot_groups; g++, A += 16, B += 16, bn += 4) {
+            const int16x8_t a01 = vld1q_s16(A), a23 = vld1q_s16(A + 8), b01 = vld1q_s16(B), b23 = vld1q_s16(B + 8);
+            float32x4_t x = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a01))), va);
+            float32x4_t y = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(a01))), va);
+            float32x4_t z = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a23))), va);
+            float32x4_t w = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(a23))), va);
+            x = vmlaq_f32(x, vcvtq_f32_s32(vmovl_s16(vget_low_s16(b01))), vb);
+            y = vmlaq_f32(y, vcvtq_f32_s32(vmovl_s16(vget_high_s16(b01))), vb);
+            z = vmlaq_f32(z, vcvtq_f32_s32(vmovl_s16(vget_low_s16(b23))), vb);
+            w = vmlaq_f32(w, vcvtq_f32_s32(vmovl_s16(vget_high_s16(b23))), vb);
+            float32x4_t n2 = vmlaq_f32(vmlaq_f32(vmlaq_f32(vmlaq_f32(eps, x, x), y, y), z, z), w, w);
+            float32x4_t r = vrsqrteq_f32(n2); /* estimate + 2 Newton-Raphson steps (~1e-7 relative) */
+            r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(n2, r), r));
+            r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(n2, r), r));
+            f32 ox[4], oy[4], oz[4], ow[4];
+            vst1q_f32(ox, vmulq_f32(x, r));
+            vst1q_f32(oy, vmulq_f32(y, r));
+            vst1q_f32(oz, vmulq_f32(z, r));
+            vst1q_f32(ow, vmulq_f32(w, r));
+            for (u32 l = 0; l < 4; l++) {
+                u32 k = lane_bone(bn[l]);
+                p->qx[k] = ox[l]; p->qy[k] = oy[l]; p->qz[k] = oz[l]; p->qw[k] = ow[l];
+            }
+        }
+#else
         for (u32 g = 0; g < h->rot_groups; g++, A += 16, B += 16, bn += 4) {
             for (u32 l = 0; l < 4; l++) {
                 f32 x = A[l] * wa + B[l] * wb;
@@ -190,6 +228,7 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
                 p->qx[k] = x * inv; p->qy[k] = y * inv; p->qz[k] = z * inv; p->qw[k] = w * inv;
             }
         }
+#endif
     }
     /* dynamic translations: groups of u16 x[4] y[4] z[4], v = bias + q * scale */
     {
@@ -197,6 +236,21 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
         const u16 *bn = (const u16 *)(b + h->trans_dyn_offset);
         const OskAnimTransDequant *dq = (const OskAnimTransDequant *)(b + h->trans_dequant_offset);
         const u16 *A = (const u16 *)(k0 + 32u * h->rot_groups), *B = (const u16 *)(k1 + 32u * h->rot_groups);
+#if OSK_ANIM_USE_NEON
+        const float32x4_t va = vdupq_n_f32(wa), vb = vdupq_n_f32(wb);
+        for (u32 g = 0; g < h->trans_groups; g++, A += 12, B += 12, bn += 4, dq++) {
+            f32 o[3][4];
+            for (int ax = 0; ax < 3; ax++) {
+                float32x4_t q = vmulq_f32(vcvtq_f32_u32(vmovl_u16(vld1_u16(A + 4 * ax))), va);
+                q = vmlaq_f32(q, vcvtq_f32_u32(vmovl_u16(vld1_u16(B + 4 * ax))), vb);
+                vst1q_f32(o[ax], vmlaq_f32(vld1q_f32(dq->bias[ax]), q, vld1q_f32(dq->scale[ax])));
+            }
+            for (u32 l = 0; l < 4; l++) {
+                u32 k = lane_bone(bn[l]);
+                p->tx[k] = o[0][l]; p->ty[k] = o[1][l]; p->tz[k] = o[2][l];
+            }
+        }
+#else
         for (u32 g = 0; g < h->trans_groups; g++, A += 12, B += 12, bn += 4, dq++) {
             for (u32 l = 0; l < 4; l++) {
                 u32 k = lane_bone(bn[l]);
@@ -205,6 +259,7 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
                 p->tz[k] = dq->bias[2][l] + (A[8 + l] * wa + B[8 + l] * wb) * dq->scale[2][l];
             }
         }
+#endif
     }
     /* dynamic scale (rare in Skyrim) */
     if (h->scale_groups) {
