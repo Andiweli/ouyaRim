@@ -1,0 +1,1661 @@
+/* Papyrus VM. Owner: S. See script_vm.h. */
+#include "script/script_vm.h"
+
+#include "core/heap.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/profile.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_CALL_ARGS 64
+#define SLICE_INSTRUCTIONS 1024u
+
+typedef struct ClassRT {
+    u32 name; /* 0 = empty slot */
+    u8 status; /* 1 loaded, 2 failed */
+    u16 total_vars;
+    const OskScrClassHeader *h;
+    const u8 *base;
+    struct ClassRT *parent;
+    u32 *lit; /* literal index -> string handle */
+} ClassRT;
+
+typedef struct Instance {
+    ClassRT *cls; /* NULL = free */
+    u32 form;
+    u16 alias;
+    u16 flags;
+    u32 state;
+    OskScriptValue *vars;
+    u32 next; /* next instance on the same object (index + 1) */
+} Instance;
+
+typedef struct Frame {
+    ClassRT *cls;
+    const OskScrFunc *fn;
+    u32 pc;
+    u32 base;
+    OskScriptInst inst;
+    OskScriptValue self;
+} Frame;
+
+enum { ST_FREE = 0, ST_READY, ST_WAIT_TIME, ST_WAIT_LATENT };
+
+typedef struct Stack {
+    u8 state;
+    u16 gen;
+    u32 nframes;
+    Frame *frames;
+    OskScriptValue *regs;
+    double wake;
+    OskScriptValue pending; /* result delivered when a wait completes */
+} Stack;
+
+typedef struct Str {
+    const char *p;
+    u32 len;
+    u8 used, dyn, mark;
+} Str;
+
+typedef struct Arr {
+    OskScriptValue *data;
+    u32 len;
+    u8 used, elem, mark;
+} Arr;
+
+typedef struct Event {
+    OskScriptInst inst;
+    u32 name;
+    u32 argc;
+    OskScriptValue args[OSK_SCRIPT_MAX_EVENT_ARGS];
+} Event;
+
+typedef struct Timer {
+    OskScriptInst inst;
+    double when;
+    f32 interval;
+    u8 used;
+} Timer;
+
+typedef struct Native {
+    OskScriptNativeFn fn;
+    void *user;
+    u32 calls;
+    u8 warned;
+} Native;
+
+struct OskScriptVM {
+    OskScriptConfig cfg;
+    const OskScrIndexHeader *ix;
+    const u8 *ixb;
+    OskHeap *heap;
+    size_t mem_total;
+    /* classes */
+    ClassRT *classes;
+    u32 class_cap;
+    /* instances + object map */
+    Instance *inst;
+    u32 inst_cap, inst_used, inst_free_scan;
+    u64 *objmap_key;
+    u32 *objmap_val; /* instance index + 1 of the list head */
+    u32 objmap_cap;
+    /* stacks */
+    Stack *stacks;
+    u32 rr;
+    /* events */
+    Event *events;
+    u32 ev_head, ev_count;
+    Timer *timers;
+    Str *strs;
+    u32 str_free_hint, strs_live;
+    Arr *arrs;
+    u32 arrs_live;
+    Native *natives;
+    Native default_native;
+    double time;
+    OskScriptStats st;
+    u32 err_logged;
+    void (*trace)(void *, u32, u32, u32);
+    void *trace_user;
+    u32 bn[OSK_SCR_BN_COUNT];
+};
+
+/* ------------------------------------------------------------------------------------------------ */
+/* index / names                                                                                     */
+/* ------------------------------------------------------------------------------------------------ */
+
+const char *osk_script_name_str(const OskScriptVM *vm, u32 id) {
+    if (id >= vm->ix->name_count) return "";
+    const u32 *offs = (const u32 *)(vm->ixb + vm->ix->name_off_off);
+    return (const char *)(vm->ixb + offs[id]);
+}
+
+static int name_eq_ci(const char *a, const char *b, u32 blen) {
+    for (u32 i = 0; i < blen; i++) {
+        char x = a[i], y = b[i];
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y || !x) return 0;
+    }
+    return a[blen] == 0;
+}
+
+static u32 name_lookup(const OskScriptVM *vm, const char *s, u32 len) {
+    u32 h = osk_scr_name_hash(s, len);
+    const OskScrNameHash *t = (const OskScrNameHash *)(vm->ixb + vm->ix->name_hash_off);
+    u32 lo = 0, hi = vm->ix->name_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (t[mid].hash < h) lo = mid + 1; else hi = mid;
+    }
+    for (; lo < vm->ix->name_count && t[lo].hash == h; lo++)
+        if (name_eq_ci(osk_script_name_str(vm, t[lo].id), s, len)) return t[lo].id;
+    return OSK_SCR_NONE;
+}
+
+u32 osk_script_name(const OskScriptVM *vm, const char *s) { return name_lookup(vm, s, (u32)strlen(s)); }
+
+static const OskScrNative *native_tab(const OskScriptVM *vm) { return (const OskScrNative *)(vm->ixb + vm->ix->native_off); }
+
+u32 osk_script_native_find(const OskScriptVM *vm, const char *cls, const char *fn) {
+    u32 c = osk_script_name(vm, cls), f = osk_script_name(vm, fn);
+    if (c == OSK_SCR_NONE || f == OSK_SCR_NONE) return OSK_SCR_NONE;
+    const OskScrNative *t = native_tab(vm);
+    u32 lo = 0, hi = vm->ix->native_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (t[mid].class_name < c || (t[mid].class_name == c && t[mid].func_name < f)) lo = mid + 1; else hi = mid;
+    }
+    return (lo < vm->ix->native_count && t[lo].class_name == c && t[lo].func_name == f) ? lo : OSK_SCR_NONE;
+}
+
+OskResult osk_script_bind_native(OskScriptVM *vm, const char *cls, const char *fn, OskScriptNativeFn f, void *user) {
+    u32 id = osk_script_native_find(vm, cls, fn);
+    if (id == OSK_SCR_NONE) return OSK_ERR_NOT_FOUND;
+    vm->natives[id].fn = f;
+    vm->natives[id].user = user;
+    return OSK_OK;
+}
+
+void osk_script_bind_default(OskScriptVM *vm, OskScriptNativeFn f, void *user) {
+    vm->default_native.fn = f;
+    vm->default_native.user = user;
+}
+
+u32 osk_script_native_count(const OskScriptVM *vm) { return vm->ix->native_count; }
+u32 osk_script_native_calls(const OskScriptVM *vm, u32 id) { return id < vm->ix->native_count ? vm->natives[id].calls : 0; }
+int osk_script_native_bound(const OskScriptVM *vm, u32 id) { return id < vm->ix->native_count && vm->natives[id].fn; }
+
+const char *osk_script_native_label(const OskScriptVM *vm, u32 id, char *buf, u32 cap) {
+    if (id >= vm->ix->native_count) { snprintf(buf, cap, "?"); return buf; }
+    const OskScrNative *n = &native_tab(vm)[id];
+    snprintf(buf, cap, "%s.%s", osk_script_name_str(vm, n->class_name), osk_script_name_str(vm, n->func_name));
+    return buf;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* strings / arrays                                                                                  */
+/* ------------------------------------------------------------------------------------------------ */
+
+static void gc(OskScriptVM *vm);
+
+static u32 str_slot(OskScriptVM *vm) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (u32 n = 0; n < vm->cfg.max_strings; n++) {
+            u32 i = (vm->str_free_hint + n) % vm->cfg.max_strings;
+            if (!vm->strs[i].used) { vm->str_free_hint = i + 1; return i + 1; }
+        }
+        if (pass == 0) gc(vm);
+    }
+    return 0;
+}
+
+static u32 str_static(OskScriptVM *vm, const char *p) {
+    u32 h = str_slot(vm);
+    if (!h) return 0;
+    Str *s = &vm->strs[h - 1];
+    s->p = p;
+    s->len = (u32)strlen(p);
+    s->used = 1;
+    s->dyn = 0;
+    vm->strs_live++;
+    return h;
+}
+
+static u32 str_new(OskScriptVM *vm, const char *p, u32 len) {
+    u32 h = str_slot(vm);
+    if (!h) { OSK_LOGE("script: string table full"); return 0; }
+    char *m = (char *)osk_heap_alloc(vm->heap, len + 1, 0);
+    if (!m) {
+        gc(vm);
+        m = (char *)osk_heap_alloc(vm->heap, len + 1, 0);
+        if (!m) { OSK_LOGE("script: out of heap for string (%u B)", len); return 0; }
+    }
+    memcpy(m, p, len);
+    m[len] = 0;
+    Str *s = &vm->strs[h - 1];
+    s->p = m;
+    s->len = len;
+    s->used = 1;
+    s->dyn = 1;
+    vm->strs_live++;
+    return h;
+}
+
+static OskScriptValue vstr(u32 handle) {
+    OskScriptValue v;
+    v.type = OSK_SCR_T_STRING; v.elem = 0; v.aux = 0; v.v.u = handle;
+    return v;
+}
+
+static const char *str_of(const OskScriptVM *vm, OskScriptValue v) {
+    if (v.type != OSK_SCR_T_STRING) return "";
+    if (v.aux == 1) return osk_script_name_str(vm, v.v.u); /* state name */
+    if (!v.v.u || v.v.u > vm->cfg.max_strings || !vm->strs[v.v.u - 1].used) return "";
+    return vm->strs[v.v.u - 1].p;
+}
+
+const char *osk_script_string_get(const OskScriptVM *vm, OskScriptValue v) { return str_of(vm, v); }
+
+OskScriptValue osk_script_string(OskScriptVM *vm, const char *s) { return vstr(str_new(vm, s, (u32)strlen(s))); }
+
+static OskScriptValue type_default(u8 type, u8 elem) {
+    OskScriptValue v;
+    v.type = type; v.elem = elem; v.aux = 0; v.v.u = 0;
+    return v;
+}
+
+static u32 arr_new(OskScriptVM *vm, u8 elem, u32 len) {
+    u32 slot = 0;
+    for (int pass = 0; pass < 2 && !slot; pass++) {
+        for (u32 i = 0; i < vm->cfg.max_arrays; i++)
+            if (!vm->arrs[i].used) { slot = i + 1; break; }
+        if (!slot && pass == 0) gc(vm);
+    }
+    if (!slot) { OSK_LOGE("script: array table full"); return 0; }
+    OskScriptValue *d = NULL;
+    if (len) {
+        d = (OskScriptValue *)osk_heap_alloc(vm->heap, len * sizeof(OskScriptValue), 0);
+        if (!d) { gc(vm); d = (OskScriptValue *)osk_heap_alloc(vm->heap, len * sizeof(OskScriptValue), 0); }
+        if (!d) { OSK_LOGE("script: out of heap for array"); return 0; }
+        for (u32 i = 0; i < len; i++) d[i] = type_default(elem, 0);
+    }
+    Arr *a = &vm->arrs[slot - 1];
+    a->data = d;
+    a->len = len;
+    a->elem = elem;
+    a->used = 1;
+    vm->arrs_live++;
+    return slot;
+}
+
+OskScriptValue osk_script_array_new(OskScriptVM *vm, u8 elem, u32 len) {
+    OskScriptValue v = type_default(OSK_SCR_T_ARRAY, elem);
+    v.v.u = arr_new(vm, elem, len);
+    return v;
+}
+
+static Arr *arr_get(OskScriptVM *vm, OskScriptValue v) {
+    if (v.type != OSK_SCR_T_ARRAY || !v.v.u || v.v.u > vm->cfg.max_arrays) return NULL;
+    Arr *a = &vm->arrs[v.v.u - 1];
+    return a->used ? a : NULL;
+}
+
+OskScriptValue *osk_script_array_data(OskScriptVM *vm, OskScriptValue arr, u32 *len) {
+    Arr *a = arr_get(vm, arr);
+    if (len) *len = a ? a->len : 0;
+    return a ? a->data : NULL;
+}
+
+static void mark_value(OskScriptVM *vm, const OskScriptValue *v) {
+    if (v->type == OSK_SCR_T_STRING && v->aux == 0 && v->v.u && v->v.u <= vm->cfg.max_strings) {
+        vm->strs[v->v.u - 1].mark = 1;
+    } else if (v->type == OSK_SCR_T_ARRAY && v->v.u && v->v.u <= vm->cfg.max_arrays) {
+        Arr *a = &vm->arrs[v->v.u - 1];
+        if (a->used && !a->mark) {
+            a->mark = 1;
+            for (u32 i = 0; i < a->len; i++) mark_value(vm, &a->data[i]);
+        }
+    }
+}
+
+static void gc(OskScriptVM *vm) {
+    vm->st.gc_runs++;
+    for (u32 i = 0; i < vm->cfg.max_strings; i++) vm->strs[i].mark = 0;
+    for (u32 i = 0; i < vm->cfg.max_arrays; i++) vm->arrs[i].mark = 0;
+    for (u32 i = 0; i < vm->inst_cap; i++) {
+        Instance *in = &vm->inst[i];
+        if (!in->cls) continue;
+        for (u32 k = 0; k < in->cls->total_vars; k++) mark_value(vm, &in->vars[k]);
+    }
+    for (u32 s = 0; s < vm->cfg.max_stacks; s++) {
+        Stack *st = &vm->stacks[s];
+        if (st->state == ST_FREE || !st->nframes) continue;
+        Frame *top = &st->frames[st->nframes - 1];
+        u32 n = top->base + top->fn->reg_count;
+        for (u32 k = 0; k < n; k++) mark_value(vm, &st->regs[k]);
+        for (u32 f = 0; f < st->nframes; f++) mark_value(vm, &st->frames[f].self);
+        mark_value(vm, &st->pending);
+    }
+    for (u32 e = 0; e < vm->ev_count; e++) {
+        Event *ev = &vm->events[(vm->ev_head + e) % vm->cfg.max_events];
+        for (u32 k = 0; k < ev->argc; k++) mark_value(vm, &ev->args[k]);
+    }
+    for (u32 i = 0; i < vm->cfg.max_strings; i++) {
+        Str *s = &vm->strs[i];
+        if (s->used && s->dyn && !s->mark) {
+            osk_heap_free(vm->heap, (void *)s->p);
+            s->used = 0;
+            s->p = NULL;
+            vm->strs_live--;
+        }
+    }
+    for (u32 i = 0; i < vm->cfg.max_arrays; i++) {
+        Arr *a = &vm->arrs[i];
+        if (a->used && !a->mark) {
+            if (a->data) osk_heap_free(vm->heap, a->data);
+            a->used = 0;
+            a->data = NULL;
+            vm->arrs_live--;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* classes                                                                                           */
+/* ------------------------------------------------------------------------------------------------ */
+
+static const OskScrClassDir *class_dir(const OskScriptVM *vm, u32 name) {
+    const OskScrClassDir *d = (const OskScrClassDir *)(vm->ixb + vm->ix->class_off);
+    u32 lo = 0, hi = vm->ix->class_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (d[mid].name < name) lo = mid + 1; else hi = mid;
+    }
+    return (lo < vm->ix->class_count && d[lo].name == name) ? &d[lo] : NULL;
+}
+
+static ClassRT *class_slot(OskScriptVM *vm, u32 name, int create) {
+    u32 mask = vm->class_cap - 1;
+    for (u32 i = (name * 2654435761u) & mask, n = 0; n < vm->class_cap; i = (i + 1) & mask, n++) {
+        if (vm->classes[i].name == name) return &vm->classes[i];
+        if (!vm->classes[i].name) {
+            if (!create) return NULL;
+            vm->classes[i].name = name;
+            return &vm->classes[i];
+        }
+    }
+    return NULL;
+}
+
+static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
+    if (!name || name == OSK_SCR_NONE || depth > 64) return NULL;
+    ClassRT *c = class_slot(vm, name, 1);
+    if (!c) { OSK_LOGE("script: class table full"); return NULL; }
+    if (c->status == 1) return c;
+    if (c->status == 2) return NULL;
+    c->status = 2;
+    const OskScrClassDir *d = class_dir(vm, name);
+    if (!d || !vm->cfg.load_class) return NULL;
+    u32 size = 0;
+    const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d->key, &size);
+    if (!h || size < sizeof *h || h->magic != OSK_SCR_MAGIC_CLASS || h->version != OSK_SCR_VERSION || h->size > size) {
+        OSK_LOGE("script: bad class payload for %s", osk_script_name_str(vm, name));
+        return NULL;
+    }
+    c->h = h;
+    c->base = (const u8 *)h;
+    c->parent = h->parent ? load_class(vm, h->parent, depth + 1) : NULL;
+    c->total_vars = (u16)(h->var_base + h->var_count);
+    if (h->str_count) {
+        c->lit = (u32 *)osk_heap_alloc(vm->heap, h->str_count * sizeof(u32), 0);
+        if (!c->lit) { OSK_LOGE("script: out of heap loading %s", osk_script_name_str(vm, name)); return NULL; }
+        const u32 *offs = (const u32 *)(c->base + h->str_off);
+        for (u32 i = 0; i < h->str_count; i++) c->lit[i] = str_static(vm, (const char *)(c->base + offs[i]));
+    }
+    c->status = 1;
+    vm->st.classes_loaded++;
+    return c;
+}
+
+static inline const OskScrTypeRef *typeref(const ClassRT *c, u32 idx) {
+    return &((const OskScrTypeRef *)(c->base + c->h->type_off))[idx];
+}
+static inline const OskScrFunc *funcs(const ClassRT *c) { return (const OskScrFunc *)(c->base + c->h->func_off); }
+static inline const u32 *code(const ClassRT *c) { return (const u32 *)(c->base + c->h->code_off); }
+
+static const OskScrState *find_state(const ClassRT *c, u32 state) {
+    const OskScrState *s = (const OskScrState *)(c->base + c->h->state_off);
+    u32 lo = 0, hi = c->h->state_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (s[mid].name < state) lo = mid + 1; else hi = mid;
+    }
+    return (lo < c->h->state_count && s[lo].name == state) ? &s[lo] : NULL;
+}
+
+static const OskScrFunc *state_method(const ClassRT *c, const OskScrState *s, u32 name) {
+    if (!s) return NULL;
+    const OskScrMethod *m = (const OskScrMethod *)(c->base + s->method_off);
+    u32 lo = 0, hi = s->method_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (m[mid].name < name) lo = mid + 1; else hi = mid;
+    }
+    return (lo < s->method_count && m[lo].name == name) ? &funcs(c)[m[lo].func] : NULL;
+}
+
+/* State-aware lookup: for each class from most derived: current state, then default state. */
+static const OskScrFunc *find_method(ClassRT *c, u32 state, u32 name, ClassRT **owner) {
+    for (int d = 0; c && d < 64; c = c->parent, d++) {
+        const OskScrFunc *f = NULL;
+        if (state) f = state_method(c, find_state(c, state), name);
+        if (!f) f = state_method(c, find_state(c, 0), name);
+        if (f) { *owner = c; return f; }
+    }
+    return NULL;
+}
+
+static const OskScrProp *find_prop(ClassRT *c, u32 name, ClassRT **owner) {
+    for (int d = 0; c && d < 64; c = c->parent, d++) {
+        const OskScrProp *p = (const OskScrProp *)(c->base + c->h->prop_off);
+        u32 lo = 0, hi = c->h->prop_count;
+        while (lo < hi) {
+            u32 mid = (lo + hi) / 2;
+            if (p[mid].name < name) lo = mid + 1; else hi = mid;
+        }
+        if (lo < c->h->prop_count && p[lo].name == name) { *owner = c; return &p[lo]; }
+    }
+    return NULL;
+}
+
+static int class_is_a(const ClassRT *c, u32 name) {
+    for (int d = 0; c && d < 64; c = c->parent, d++)
+        if (c->name == name) return 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* instances                                                                                         */
+/* ------------------------------------------------------------------------------------------------ */
+
+static inline u64 obj_key(u32 form, u16 alias) { return ((u64)alias << 32) | form | (1ull << 63); }
+
+static u32 *objmap_slot(OskScriptVM *vm, u32 form, u16 alias, int create) {
+    u64 k = obj_key(form, alias);
+    u32 mask = vm->objmap_cap - 1;
+    u32 i = (u32)((k * 0x9E3779B97F4A7C15ull) >> 40) & mask;
+    for (u32 n = 0; n < vm->objmap_cap; i = (i + 1) & mask, n++) {
+        if (vm->objmap_key[i] == k) return &vm->objmap_val[i];
+        if (!vm->objmap_key[i]) {
+            if (!create) return NULL;
+            vm->objmap_key[i] = k;
+            vm->objmap_val[i] = 0;
+            return &vm->objmap_val[i];
+        }
+    }
+    return NULL;
+}
+
+static Instance *inst_get(const OskScriptVM *vm, OskScriptInst h) {
+    if (!h || h > vm->inst_cap) return NULL;
+    Instance *in = &vm->inst[h - 1];
+    return in->cls ? in : NULL;
+}
+
+static OskScriptInst find_instance(const OskScriptVM *vm, u32 form, u16 alias, u32 class_name) {
+    u32 *head = objmap_slot((OskScriptVM *)vm, form, alias, 0);
+    if (!head) return 0;
+    for (u32 h = *head; h; h = vm->inst[h - 1].next)
+        if (!class_name || class_is_a(vm->inst[h - 1].cls, class_name)) return h;
+    return 0;
+}
+
+OskScriptInst osk_script_instance_find(const OskScriptVM *vm, u32 form_id, u16 alias, u32 class_name_id) {
+    return find_instance(vm, form_id, alias, class_name_id);
+}
+
+static OskScriptValue init_value(OskScriptVM *vm, ClassRT *c, const OskScrVar *v) {
+    OskScriptValue r = v->init;
+    const OskScrTypeRef *t = typeref(c, v->type);
+    if (r.type == OSK_SCR_T_STRING) r.v.u = (r.v.u < c->h->str_count) ? c->lit[r.v.u] : 0;
+    else if (r.type == OSK_SCR_T_NONE && t->type != OSK_SCR_T_NONE) r = type_default(t->type, t->elem);
+    return r;
+}
+
+OskScriptInst osk_script_instance_create(OskScriptVM *vm, u32 form_id, u16 alias, u32 class_name_id) {
+    ClassRT *c = load_class(vm, class_name_id, 0);
+    if (!c) return 0;
+    OskScriptInst existing = 0;
+    u32 *head = objmap_slot(vm, form_id, alias, 0);
+    if (head)
+        for (u32 h = *head; h; h = vm->inst[h - 1].next)
+            if (vm->inst[h - 1].cls == c) existing = h;
+    if (existing) return existing;
+    u32 idx = OSK_SCR_NONE;
+    for (u32 n = 0; n < vm->inst_cap; n++) {
+        u32 i = (vm->inst_free_scan + n) % vm->inst_cap;
+        if (!vm->inst[i].cls) { idx = i; vm->inst_free_scan = i + 1; break; }
+    }
+    if (idx == OSK_SCR_NONE) { OSK_LOGE("script: instance table full"); return 0; }
+    OskScriptValue *vars = NULL;
+    if (c->total_vars) {
+        vars = (OskScriptValue *)osk_heap_alloc(vm->heap, c->total_vars * sizeof(OskScriptValue), 0);
+        if (!vars) { OSK_LOGE("script: out of heap for instance vars"); return 0; }
+        for (ClassRT *k = c; k; k = k->parent) {
+            const OskScrVar *v = (const OskScrVar *)(k->base + k->h->var_off);
+            for (u32 i = 0; i < k->h->var_count; i++) vars[k->h->var_base + i] = init_value(vm, k, &v[i]);
+        }
+    }
+    head = objmap_slot(vm, form_id, alias, 1);
+    if (!head) { OSK_LOGE("script: object map full"); if (vars) osk_heap_free(vm->heap, vars); return 0; }
+    Instance *in = &vm->inst[idx];
+    in->cls = c;
+    in->form = form_id;
+    in->alias = alias;
+    in->flags = 0;
+    in->vars = vars;
+    in->state = 0;
+    for (ClassRT *k = c; k && !in->state; k = k->parent) in->state = k->h->auto_state;
+    /* append to keep attach order */
+    in->next = 0;
+    if (!*head) *head = idx + 1;
+    else {
+        u32 h = *head;
+        while (vm->inst[h - 1].next) h = vm->inst[h - 1].next;
+        vm->inst[h - 1].next = idx + 1;
+    }
+    vm->inst_used++;
+    if (in->state && vm->cfg.auto_state_begin_event && vm->bn[OSK_SCR_BN_ONBEGINSTATE])
+        osk_script_send_event_to(vm, idx + 1, vm->bn[OSK_SCR_BN_ONBEGINSTATE], NULL, 0);
+    return idx + 1;
+}
+
+OskResult osk_script_instance_set_property(OskScriptVM *vm, OskScriptInst h, u32 prop, OskScriptValue v) {
+    Instance *in = inst_get(vm, h);
+    if (!in) return OSK_ERR_NOT_FOUND;
+    ClassRT *owner;
+    const OskScrProp *p = find_prop(in->cls, prop, &owner);
+    if (!p) return OSK_ERR_NOT_FOUND;
+    if (p->var_slot == 0xFFFF || p->var_slot >= in->cls->total_vars) return OSK_ERR_UNSUPPORTED;
+    const OskScrTypeRef *t = typeref(owner, p->type);
+    if (t->type == OSK_SCR_T_FLOAT && v.type == OSK_SCR_T_INT) v = osk_script_float((f32)v.v.i);
+    if (t->type == OSK_SCR_T_INT && v.type == OSK_SCR_T_FLOAT) v = osk_script_int((s32)v.v.f);
+    in->vars[p->var_slot] = v;
+    return OSK_OK;
+}
+
+static int var_slot_by_name(const ClassRT *c, u32 name) {
+    for (int d = 0; c && d < 64; c = c->parent, d++) {
+        const OskScrVar *v = (const OskScrVar *)(c->base + c->h->var_off);
+        for (u32 i = 0; i < c->h->var_count; i++)
+            if (v[i].name == name) return c->h->var_base + (int)i;
+    }
+    return -1;
+}
+
+OskResult osk_script_instance_get_var(const OskScriptVM *vm, OskScriptInst h, u32 name, OskScriptValue *out) {
+    Instance *in = inst_get(vm, h);
+    if (!in) return OSK_ERR_NOT_FOUND;
+    int s = var_slot_by_name(in->cls, name);
+    if (s < 0) return OSK_ERR_NOT_FOUND;
+    *out = in->vars[s];
+    return OSK_OK;
+}
+
+u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst h) {
+    Instance *in = inst_get(vm, h);
+    return in ? in->state : 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* value helpers                                                                                     */
+/* ------------------------------------------------------------------------------------------------ */
+
+static inline int is_none(OskScriptValue v) {
+    return v.type == OSK_SCR_T_NONE || ((v.type == OSK_SCR_T_OBJECT || v.type == OSK_SCR_T_ARRAY) && !v.v.u);
+}
+
+static int truthy(OskScriptVM *vm, OskScriptValue v) {
+    switch (v.type) {
+    case OSK_SCR_T_INT:
+    case OSK_SCR_T_BOOL: return v.v.i != 0;
+    case OSK_SCR_T_FLOAT: return v.v.f != 0.0f;
+    case OSK_SCR_T_STRING: return str_of(vm, v)[0] != 0;
+    case OSK_SCR_T_OBJECT: return v.v.u != 0;
+    case OSK_SCR_T_ARRAY: { Arr *a = arr_get(vm, v); return a && a->len > 0; }
+    default: return 0;
+    }
+}
+
+static inline f32 as_f(OskScriptValue v) {
+    return v.type == OSK_SCR_T_FLOAT ? v.v.f : (f32)v.v.i;
+}
+static inline s32 as_i(OskScriptValue v) {
+    return v.type == OSK_SCR_T_FLOAT ? (s32)v.v.f : v.v.i;
+}
+
+static int ci_cmp(const char *a, const char *b) {
+    for (;; a++, b++) {
+        int x = (u8)*a, y = (u8)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y || !x) return x - y;
+    }
+}
+
+static inline int is_num(u8 t) { return t == OSK_SCR_T_INT || t == OSK_SCR_T_FLOAT || t == OSK_SCR_T_BOOL; }
+
+/* <0, 0, >0 ; for non-orderable types returns 0 when equal else 1 */
+static int compare(OskScriptVM *vm, OskScriptValue a, OskScriptValue b) {
+    if (is_num(a.type) && is_num(b.type)) {
+        if (a.type == OSK_SCR_T_FLOAT || b.type == OSK_SCR_T_FLOAT) {
+            f32 x = as_f(a), y = as_f(b);
+            return x < y ? -1 : x > y ? 1 : 0;
+        }
+        return a.v.i < b.v.i ? -1 : a.v.i > b.v.i ? 1 : 0;
+    }
+    if (a.type == OSK_SCR_T_STRING && b.type == OSK_SCR_T_STRING) return ci_cmp(str_of(vm, a), str_of(vm, b));
+    if (is_none(a) && is_none(b)) return 0;
+    if (is_none(a) || is_none(b)) return 1;
+    if (a.type == OSK_SCR_T_OBJECT && b.type == OSK_SCR_T_OBJECT) return !(a.v.u == b.v.u && a.aux == b.aux);
+    if (a.type == OSK_SCR_T_ARRAY && b.type == OSK_SCR_T_ARRAY) return a.v.u != b.v.u;
+    return 1;
+}
+
+static OskScriptValue to_string(OskScriptVM *vm, OskScriptValue v) {
+    char buf[48];
+    switch (v.type) {
+    case OSK_SCR_T_STRING: return v;
+    case OSK_SCR_T_INT: snprintf(buf, sizeof buf, "%d", (int)v.v.i); break;
+    case OSK_SCR_T_FLOAT: snprintf(buf, sizeof buf, "%f", (double)v.v.f); break;
+    case OSK_SCR_T_BOOL: snprintf(buf, sizeof buf, "%s", v.v.i ? "True" : "False"); break;
+    case OSK_SCR_T_OBJECT:
+        if (!v.v.u) snprintf(buf, sizeof buf, "None");
+        else if (v.aux) snprintf(buf, sizeof buf, "[Alias <%u> on %08X]", (unsigned)(v.aux - 1), (unsigned)v.v.u);
+        else snprintf(buf, sizeof buf, "[Form <%08X>]", (unsigned)v.v.u);
+        break;
+    case OSK_SCR_T_ARRAY: snprintf(buf, sizeof buf, v.v.u ? "[Array]" : "None"); break;
+    default: snprintf(buf, sizeof buf, "None"); break;
+    }
+    return vstr(str_new(vm, buf, (u32)strlen(buf)));
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* execution                                                                                         */
+/* ------------------------------------------------------------------------------------------------ */
+
+static void rt_error(OskScriptVM *vm, const Frame *fr, const char *what, u32 name) {
+    vm->st.errors++;
+    if (vm->err_logged < 32) {
+        vm->err_logged++;
+        OSK_LOGW("script error: %s '%s' in %s.%s @%u", what, name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "",
+                 fr ? osk_script_name_str(vm, fr->cls->name) : "?", fr ? osk_script_name_str(vm, fr->fn->name) : "?",
+                 fr ? fr->pc : 0);
+    }
+}
+
+static inline OskScriptValue rd(OskScriptVM *vm, Stack *st, Frame *fr, u32 w) {
+    u32 i = OSK_SCR_OPERAND_INDEX(w);
+    switch (OSK_SCR_OPERAND_KIND(w)) {
+    case OSK_SCR_OPK_REG: return st->regs[fr->base + i];
+    case OSK_SCR_OPK_VAR: {
+        Instance *in = inst_get(vm, fr->inst);
+        if (in && i < in->cls->total_vars) return in->vars[i];
+        rt_error(vm, fr, "variable access without instance", OSK_SCR_NONE);
+        return osk_script_none();
+    }
+    case OSK_SCR_OPK_CONST: return ((const OskScrValue *)(fr->cls->base + fr->cls->h->const_off))[i];
+    case OSK_SCR_OPK_STR: return vstr(i < fr->cls->h->str_count ? fr->cls->lit[i] : 0);
+    case OSK_SCR_OPK_SELF: return fr->self;
+    case OSK_SCR_OPK_STATE: {
+        Instance *in = inst_get(vm, fr->inst);
+        OskScriptValue v = vstr(0);
+        if (in) { v.aux = 1; v.v.u = in->state; }
+        return v;
+    }
+    case OSK_SCR_OPK_IMM: return osk_script_int(osk_scr_operand_imm(w));
+    case OSK_SCR_OPK_BOOL: return osk_script_bool((int)i);
+    default: return osk_script_none();
+    }
+}
+
+static inline void wr(OskScriptVM *vm, Stack *st, Frame *fr, u32 w, OskScriptValue v) {
+    u32 i = OSK_SCR_OPERAND_INDEX(w);
+    switch (OSK_SCR_OPERAND_KIND(w)) {
+    case OSK_SCR_OPK_REG: st->regs[fr->base + i] = v; return;
+    case OSK_SCR_OPK_VAR: {
+        Instance *in = inst_get(vm, fr->inst);
+        if (in && i < in->cls->total_vars) in->vars[i] = v;
+        else rt_error(vm, fr, "variable write without instance", OSK_SCR_NONE);
+        return;
+    }
+    case OSK_SCR_OPK_STATE: {
+        Instance *in = inst_get(vm, fr->inst);
+        if (!in) return;
+        const char *s = str_of(vm, v);
+        u32 id = s[0] ? name_lookup(vm, s, (u32)strlen(s)) : 0;
+        in->state = id == OSK_SCR_NONE ? 0xFFFFFFF0u /* unknown state: no state functions */ : id;
+        if (v.type == OSK_SCR_T_STRING && v.aux == 1) in->state = v.v.u;
+        return;
+    }
+    default: return; /* NONE / constants: discard */
+    }
+}
+
+/* dest operand of the call-like instruction at ip, or 0xFFFFFFFF (discard) */
+static u32 call_dest(const u32 *ip) {
+    switch (ip[0] & 0xFF) {
+    case OSK_SCR_OP_CALLMETHOD:
+    case OSK_SCR_OP_CALLSTATIC:
+    case OSK_SCR_OP_CALLNATIVE:
+    case OSK_SCR_OP_PROPGET: return ip[3];
+    case OSK_SCR_OP_CALLPARENT: return ip[2];
+    default: return OSK_SCR_OPERAND(OSK_SCR_OPK_NONE, 0);
+    }
+}
+
+/* finish the call-like instruction of the top frame: write result, advance */
+static void finish_call(OskScriptVM *vm, Stack *st, OskScriptValue v) {
+    Frame *fr = &st->frames[st->nframes - 1];
+    const u32 *ip = code(fr->cls) + fr->fn->code_start + fr->pc;
+    wr(vm, st, fr, call_dest(ip), v);
+    fr->pc += 1 + ((ip[0] >> 8) & 0xFF);
+}
+
+static OskScriptValue coerce(OskScriptValue v, const OskScrTypeRef *t) {
+    if (t->type == OSK_SCR_T_FLOAT && v.type == OSK_SCR_T_INT) return osk_script_float((f32)v.v.i);
+    if (t->type == OSK_SCR_T_INT && v.type == OSK_SCR_T_FLOAT) return osk_script_int((s32)v.v.f);
+    if (t->type == OSK_SCR_T_OBJECT && v.type == OSK_SCR_T_NONE) return type_default(OSK_SCR_T_OBJECT, 0);
+    return v;
+}
+
+static int push_frame(OskScriptVM *vm, Stack *st, ClassRT *c, const OskScrFunc *fn, OskScriptInst inst,
+                      OskScriptValue self, const OskScriptValue *args, u32 argc) {
+    u32 base = 0;
+    if (st->nframes) {
+        Frame *top = &st->frames[st->nframes - 1];
+        base = top->base + top->fn->reg_count;
+    }
+    if (st->nframes >= vm->cfg.max_frames || base + fn->reg_count > vm->cfg.stack_values) {
+        rt_error(vm, st->nframes ? &st->frames[st->nframes - 1] : NULL, "stack overflow calling", fn->name);
+        return -1;
+    }
+    OskScriptValue *regs = st->regs + base;
+    const u32 *rt = (const u32 *)(c->base + fn->reg_type_off);
+    for (u32 i = 0; i < fn->reg_count; i++) {
+        const OskScrTypeRef *t = typeref(c, rt[i]);
+        regs[i] = (i < fn->param_count && i < argc) ? coerce(args[i], t) : type_default(t->type, t->elem);
+    }
+    Frame *fr = &st->frames[st->nframes++];
+    fr->cls = c;
+    fr->fn = fn;
+    fr->pc = 0;
+    fr->base = base;
+    fr->inst = inst;
+    fr->self = self;
+    vm->st.script_calls++;
+    if (vm->trace) vm->trace(vm->trace_user, c->name, fn->name, st->nframes);
+    return 0;
+}
+
+static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        Stack *st = &vm->stacks[i];
+        if (st->state == ST_FREE) {
+            st->state = ST_READY;
+            st->nframes = 0;
+            st->gen = (u16)(st->gen + 1);
+            if (!st->gen) st->gen = 1;
+            *id = ((u32)st->gen << 16) | (i + 1);
+            u32 live = 0;
+            for (u32 k = 0; k < vm->cfg.max_stacks; k++) live += vm->stacks[k].state != ST_FREE;
+            if (live > vm->st.stacks_peak) vm->st.stacks_peak = live;
+            return st;
+        }
+    }
+    return NULL;
+}
+
+static Stack *stack_get(const OskScriptVM *vm, u32 id) {
+    u32 i = (id & 0xFFFF);
+    if (!i || i > vm->cfg.max_stacks) return NULL;
+    Stack *st = &vm->stacks[i - 1];
+    return (st->state != ST_FREE && st->gen == (id >> 16)) ? st : NULL;
+}
+
+int osk_script_stack_alive(const OskScriptVM *vm, u32 stack) { return stack_get(vm, stack) != NULL; }
+
+static void do_return(OskScriptVM *vm, Stack *st, OskScriptValue v) {
+    st->nframes--;
+    if (!st->nframes) { st->state = ST_FREE; return; }
+    finish_call(vm, st, v);
+}
+
+static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, OskScriptValue self, OskScriptInst caller,
+                       const OskScriptValue *args, u32 argc) {
+    if (id >= vm->ix->native_count) { rt_error(vm, fr, "bad native id", OSK_SCR_NONE); finish_call(vm, st, osk_script_none()); return 0; }
+    Native *n = &vm->natives[id];
+    const OskScrNative *nd = &native_tab(vm)[id];
+    OskScriptCall c;
+    c.vm = vm;
+    c.self = self;
+    c.args = args;
+    c.argc = argc;
+    c.ret = type_default(nd->ret_type, 0);
+    if (nd->ret_type == OSK_SCR_T_STRING) c.ret = vstr(0);
+    c.native_id = id;
+    c.stack = sid;
+    c.caller = caller;
+    n->calls++;
+    vm->st.native_calls++;
+    int r;
+    if (n->fn) r = n->fn(&c, n->user);
+    else {
+        vm->st.unbound_native_calls++;
+        if (!n->warned && !vm->default_native.fn) {
+            char b[96];
+            n->warned = 1;
+            OSK_LOGW("script: unbound native %s", osk_script_native_label(vm, id, b, sizeof b));
+        }
+        r = vm->default_native.fn ? vm->default_native.fn(&c, vm->default_native.user) : OSK_SCRIPT_DONE;
+    }
+    if (r == OSK_SCRIPT_LATENT) {
+        if (st->state == ST_READY) st->state = ST_WAIT_LATENT;
+        st->pending = c.ret;
+        return 1;
+    }
+    finish_call(vm, st, c.ret);
+    return 0;
+}
+
+static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
+    OskScriptValue args[MAX_CALL_ARGS];
+    while (*budget && st->state == ST_READY && st->nframes) {
+        Frame *fr = &st->frames[st->nframes - 1];
+        if (fr->pc >= fr->fn->code_words) { do_return(vm, st, osk_script_none()); continue; }
+        const u32 *ip = code(fr->cls) + fr->fn->code_start + fr->pc;
+        const u32 h = ip[0], op = h & 0xFF, argc = (h >> 8) & 0xFF, aux = h >> 16;
+        const u32 *a = ip + 1;
+        const u32 next = fr->pc + 1 + argc;
+        (*budget)--;
+        vm->st.instructions++;
+        OskScriptValue x, y;
+        switch (op) {
+        case OSK_SCR_OP_NOP: break;
+        case OSK_SCR_OP_IADD: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_int(as_i(x) + as_i(y))); break;
+        case OSK_SCR_OP_ISUB: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_int(as_i(x) - as_i(y))); break;
+        case OSK_SCR_OP_IMUL: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_int(as_i(x) * as_i(y))); break;
+        case OSK_SCR_OP_IDIV:
+        case OSK_SCR_OP_IMOD:
+            x = rd(vm, st, fr, a[1]);
+            y = rd(vm, st, fr, a[2]);
+            if (!as_i(y)) { rt_error(vm, fr, "integer division by zero", OSK_SCR_NONE); wr(vm, st, fr, a[0], osk_script_int(0)); }
+            else wr(vm, st, fr, a[0], osk_script_int(op == OSK_SCR_OP_IDIV ? as_i(x) / as_i(y) : as_i(x) % as_i(y)));
+            break;
+        case OSK_SCR_OP_FADD: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) + as_f(y))); break;
+        case OSK_SCR_OP_FSUB: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) - as_f(y))); break;
+        case OSK_SCR_OP_FMUL: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) * as_f(y))); break;
+        case OSK_SCR_OP_FDIV: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) / as_f(y))); break;
+        case OSK_SCR_OP_NOT: wr(vm, st, fr, a[0], osk_script_bool(!truthy(vm, rd(vm, st, fr, a[1])))); break;
+        case OSK_SCR_OP_INEG: wr(vm, st, fr, a[0], osk_script_int(-as_i(rd(vm, st, fr, a[1])))); break;
+        case OSK_SCR_OP_FNEG: wr(vm, st, fr, a[0], osk_script_float(-as_f(rd(vm, st, fr, a[1])))); break;
+        case OSK_SCR_OP_ASSIGN: wr(vm, st, fr, a[0], rd(vm, st, fr, a[1])); break;
+        case OSK_SCR_OP_CAST: {
+            const OskScrTypeRef *t = typeref(fr->cls, aux);
+            x = rd(vm, st, fr, a[1]);
+            switch (t->type) {
+            case OSK_SCR_T_INT:
+                y = x.type == OSK_SCR_T_STRING ? osk_script_int(atoi(str_of(vm, x)))
+                    : is_num(x.type) ? osk_script_int(as_i(x)) : osk_script_int(0);
+                break;
+            case OSK_SCR_T_FLOAT:
+                y = x.type == OSK_SCR_T_STRING ? osk_script_float((f32)atof(str_of(vm, x)))
+                    : is_num(x.type) ? osk_script_float(as_f(x)) : osk_script_float(0);
+                break;
+            case OSK_SCR_T_BOOL: y = osk_script_bool(truthy(vm, x)); break;
+            case OSK_SCR_T_STRING: y = to_string(vm, x); break;
+            case OSK_SCR_T_OBJECT:
+                y = type_default(OSK_SCR_T_OBJECT, 0);
+                if (x.type == OSK_SCR_T_OBJECT && x.v.u) {
+                    /* A script class needs an instance of it (or a subclass) on the object, else None.
+                     * Engine base types (classes that declare natives: Form, Actor, Quest...) ask the engine. */
+                    const OskScrClassDir *d = class_dir(vm, t->class_name);
+                    if (find_instance(vm, x.v.u, x.aux, t->class_name)) y = x;
+                    else if (d && (d->flags & OSK_SCR_CF_NATIVE_BASE) &&
+                             (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, x.v.u, x.aux, t->class_name)))
+                        y = x;
+                }
+                break;
+            case OSK_SCR_T_ARRAY: y = x.type == OSK_SCR_T_ARRAY ? x : type_default(OSK_SCR_T_ARRAY, t->elem); break;
+            default: y = x; break;
+            }
+            wr(vm, st, fr, a[0], y);
+            break;
+        }
+        case OSK_SCR_OP_CMP_EQ: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) == 0)); break;
+        case OSK_SCR_OP_CMP_LT: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) < 0)); break;
+        case OSK_SCR_OP_CMP_LE: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) <= 0)); break;
+        case OSK_SCR_OP_CMP_GT: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) > 0)); break;
+        case OSK_SCR_OP_CMP_GE: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) >= 0)); break;
+        case OSK_SCR_OP_JMP: fr->pc = OSK_SCR_OPERAND_INDEX(a[0]); continue;
+        case OSK_SCR_OP_JMPT:
+            if (truthy(vm, rd(vm, st, fr, a[0]))) { fr->pc = OSK_SCR_OPERAND_INDEX(a[1]); continue; }
+            break;
+        case OSK_SCR_OP_JMPF:
+            if (!truthy(vm, rd(vm, st, fr, a[0]))) { fr->pc = OSK_SCR_OPERAND_INDEX(a[1]); continue; }
+            break;
+        case OSK_SCR_OP_RETURN: do_return(vm, st, rd(vm, st, fr, a[0])); continue;
+        case OSK_SCR_OP_STRCAT: {
+            const char *s1 = str_of(vm, to_string(vm, rd(vm, st, fr, a[1])));
+            const char *s2 = str_of(vm, to_string(vm, rd(vm, st, fr, a[2])));
+            u32 l1 = (u32)strlen(s1), l2 = (u32)strlen(s2);
+            char tmp[512];
+            char *buf = (l1 + l2 < sizeof tmp) ? tmp : (char *)osk_heap_alloc(vm->heap, l1 + l2 + 1, 0);
+            if (!buf) { rt_error(vm, fr, "strcat out of memory", OSK_SCR_NONE); wr(vm, st, fr, a[0], vstr(0)); break; }
+            memcpy(buf, s1, l1);
+            memcpy(buf + l1, s2, l2);
+            wr(vm, st, fr, a[0], vstr(str_new(vm, buf, l1 + l2)));
+            if (buf != tmp) osk_heap_free(vm->heap, buf);
+            break;
+        }
+        case OSK_SCR_OP_CALLNATIVE:
+        case OSK_SCR_OP_CALLMETHOD:
+        case OSK_SCR_OP_CALLPARENT:
+        case OSK_SCR_OP_CALLSTATIC: {
+            u32 fixed = op == OSK_SCR_OP_CALLPARENT ? 2 : 3;
+            u32 n = argc - fixed;
+            if (n > MAX_CALL_ARGS) { rt_error(vm, fr, "too many arguments", OSK_SCR_NONE); fr->pc = next; continue; }
+            for (u32 i = 0; i < n; i++) args[i] = rd(vm, st, fr, a[fixed + i]);
+            if (op == OSK_SCR_OP_CALLNATIVE) {
+                OskScriptValue self = rd(vm, st, fr, a[1]);
+                OskScriptInst caller = fr->inst;
+                if (self.type == OSK_SCR_T_OBJECT && !(self.v.u == fr->self.v.u && self.aux == fr->self.aux))
+                    caller = find_instance(vm, self.v.u, self.aux, aux ? typeref(fr->cls, aux)->class_name : 0);
+                call_native(vm, st, sid, fr, (u32)osk_scr_operand_imm(a[0]), self, caller, args, n);
+                continue;
+            }
+            ClassRT *owner = NULL;
+            const OskScrFunc *f = NULL;
+            OskScriptInst inst = 0;
+            OskScriptValue self = osk_script_none();
+            u32 fname = OSK_SCR_OPERAND_INDEX(op == OSK_SCR_OP_CALLSTATIC ? a[1] : a[0]);
+            if (op == OSK_SCR_OP_CALLMETHOD) {
+                self = rd(vm, st, fr, a[1]);
+                if (self.type != OSK_SCR_T_OBJECT || !self.v.u) {
+                    rt_error(vm, fr, "method call on None", fname);
+                    finish_call(vm, st, osk_script_none());
+                    continue;
+                }
+                u32 scls = typeref(fr->cls, aux)->class_name;
+                inst = (self.v.u == fr->self.v.u && self.aux == fr->self.aux && fr->inst &&
+                        class_is_a(inst_get(vm, fr->inst)->cls, scls))
+                           ? fr->inst
+                           : find_instance(vm, self.v.u, self.aux, scls);
+                Instance *in = inst_get(vm, inst);
+                f = in ? find_method(in->cls, in->state, fname, &owner) : NULL;
+                if (!f) {
+                    ClassRT *sc = load_class(vm, scls, 0);
+                    if (sc) f = find_method(sc, 0, fname, &owner);
+                    if (f && !in) inst = 0;
+                }
+            } else if (op == OSK_SCR_OP_CALLPARENT) {
+                Instance *in = inst_get(vm, fr->inst);
+                inst = fr->inst;
+                self = fr->self;
+                if (fr->cls->parent) f = find_method(fr->cls->parent, in ? in->state : 0, fname, &owner);
+            } else {
+                ClassRT *sc = load_class(vm, OSK_SCR_OPERAND_INDEX(a[0]), 0);
+                if (sc) f = state_method(sc, find_state(sc, 0), fname);
+                owner = sc;
+            }
+            if (!f) {
+                rt_error(vm, fr, "function not found", fname);
+                finish_call(vm, st, osk_script_none());
+                continue;
+            }
+            if (f->flags & OSK_SCR_FF_NATIVE) {
+                call_native(vm, st, sid, fr, f->native_id, self, inst ? inst : fr->inst, args, n);
+                continue;
+            }
+            if (push_frame(vm, st, owner, f, inst, self, args, n)) finish_call(vm, st, osk_script_none());
+            continue;
+        }
+        case OSK_SCR_OP_PROPGET:
+        case OSK_SCR_OP_PROPSET: {
+            u32 pname = OSK_SCR_OPERAND_INDEX(a[0]);
+            OskScriptValue obj = rd(vm, st, fr, a[1]);
+            if (obj.type != OSK_SCR_T_OBJECT || !obj.v.u) {
+                rt_error(vm, fr, "property access on None", pname);
+                if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], osk_script_none());
+                break;
+            }
+            u32 scls = typeref(fr->cls, aux)->class_name;
+            OskScriptInst inst = (obj.v.u == fr->self.v.u && obj.aux == fr->self.aux && fr->inst) ? fr->inst
+                                 : find_instance(vm, obj.v.u, obj.aux, scls);
+            Instance *in = inst_get(vm, inst);
+            ClassRT *owner = NULL;
+            ClassRT *c = in ? in->cls : load_class(vm, scls, 0);
+            const OskScrProp *p = c ? find_prop(c, pname, &owner) : NULL;
+            if (!p) {
+                rt_error(vm, fr, "property not found", pname);
+                if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], osk_script_none());
+                break;
+            }
+            if (p->var_slot != 0xFFFF) {
+                if (!in || p->var_slot >= in->cls->total_vars) {
+                    rt_error(vm, fr, "auto property without instance", pname);
+                    if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], osk_script_none());
+                } else if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], in->vars[p->var_slot]);
+                else in->vars[p->var_slot] = rd(vm, st, fr, a[2]);
+                break;
+            }
+            u32 fi = op == OSK_SCR_OP_PROPGET ? p->getter : p->setter;
+            if (fi == OSK_SCR_NONE) { rt_error(vm, fr, "property has no accessor", pname); break; }
+            x = rd(vm, st, fr, a[2]);
+            if (push_frame(vm, st, owner, &funcs(owner)[fi], inst, obj, &x, op == OSK_SCR_OP_PROPSET))
+                finish_call(vm, st, osk_script_none());
+            continue;
+        }
+        case OSK_SCR_OP_ARRAY_CREATE: {
+            const OskScrTypeRef *t = typeref(fr->cls, aux);
+            s32 n = as_i(rd(vm, st, fr, a[1]));
+            if (n <= 0 || n > 128) { rt_error(vm, fr, "bad array size", OSK_SCR_NONE); wr(vm, st, fr, a[0], type_default(OSK_SCR_T_ARRAY, t->elem)); break; }
+            wr(vm, st, fr, a[0], osk_script_array_new(vm, t->elem, (u32)n));
+            break;
+        }
+        case OSK_SCR_OP_ARRAY_LENGTH: {
+            Arr *ar = arr_get(vm, rd(vm, st, fr, a[1]));
+            wr(vm, st, fr, a[0], osk_script_int(ar ? (s32)ar->len : 0));
+            break;
+        }
+        case OSK_SCR_OP_ARRAY_GETELEMENT: {
+            Arr *ar = arr_get(vm, rd(vm, st, fr, a[1]));
+            s32 i = as_i(rd(vm, st, fr, a[2]));
+            if (!ar || i < 0 || (u32)i >= ar->len) { rt_error(vm, fr, "array index out of range", OSK_SCR_NONE); wr(vm, st, fr, a[0], osk_script_none()); }
+            else wr(vm, st, fr, a[0], ar->data[i]);
+            break;
+        }
+        case OSK_SCR_OP_ARRAY_SETELEMENT: {
+            Arr *ar = arr_get(vm, rd(vm, st, fr, a[0]));
+            s32 i = as_i(rd(vm, st, fr, a[1]));
+            if (!ar || i < 0 || (u32)i >= ar->len) rt_error(vm, fr, "array index out of range", OSK_SCR_NONE);
+            else ar->data[i] = rd(vm, st, fr, a[2]);
+            break;
+        }
+        case OSK_SCR_OP_ARRAY_FINDELEMENT:
+        case OSK_SCR_OP_ARRAY_RFINDELEMENT: {
+            Arr *ar = arr_get(vm, rd(vm, st, fr, a[0]));
+            x = rd(vm, st, fr, a[2]);
+            s32 start = as_i(rd(vm, st, fr, a[3])), found = -1;
+            if (ar) {
+                if (op == OSK_SCR_OP_ARRAY_FINDELEMENT) {
+                    for (s32 i = start < 0 ? 0 : start; i < (s32)ar->len; i++)
+                        if (!compare(vm, ar->data[i], x)) { found = i; break; }
+                } else {
+                    for (s32 i = (start < 0 || start >= (s32)ar->len) ? (s32)ar->len - 1 : start; i >= 0; i--)
+                        if (!compare(vm, ar->data[i], x)) { found = i; break; }
+                }
+            }
+            wr(vm, st, fr, a[1], osk_script_int(found));
+            break;
+        }
+        default:
+            rt_error(vm, fr, "bad opcode", OSK_SCR_NONE);
+            do_return(vm, st, osk_script_none());
+            continue;
+        }
+        fr->pc = next;
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* events, calls, timers                                                                             */
+/* ------------------------------------------------------------------------------------------------ */
+
+OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 name, const OskScriptValue *args, u32 argc) {
+    if (!inst_get(vm, inst) || argc > OSK_SCRIPT_MAX_EVENT_ARGS) return OSK_ERR_GENERIC;
+    if (vm->ev_count >= vm->cfg.max_events) { vm->st.events_dropped++; OSK_LOGW("script: event queue full"); return OSK_ERR_NOMEM; }
+    Event *e = &vm->events[(vm->ev_head + vm->ev_count) % vm->cfg.max_events];
+    vm->ev_count++;
+    e->inst = inst;
+    e->name = name;
+    e->argc = argc;
+    for (u32 i = 0; i < argc; i++) e->args[i] = args[i];
+    return OSK_OK;
+}
+
+OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 name, const OskScriptValue *args, u32 argc) {
+    if (target.type != OSK_SCR_T_OBJECT || !target.v.u) return OSK_ERR_GENERIC;
+    u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
+    if (!head) return OSK_ERR_NOT_FOUND;
+    OskResult r = OSK_OK;
+    for (u32 h = *head; h; h = vm->inst[h - 1].next) {
+        OskResult e = osk_script_send_event_to(vm, h, name, args, argc);
+        if (e) r = e;
+    }
+    return r;
+}
+
+static u32 start_call(OskScriptVM *vm, OskScriptInst inst, u32 fname, const OskScriptValue *args, u32 argc, int skip_empty) {
+    Instance *in = inst_get(vm, inst);
+    if (!in) return 0;
+    ClassRT *owner;
+    const OskScrFunc *f = find_method(in->cls, in->state, fname, &owner);
+    if (!f || (f->flags & OSK_SCR_FF_NATIVE)) return 0;
+    if (skip_empty && f->code_words == 0) return 0;
+    u32 id;
+    Stack *st = stack_alloc(vm, &id);
+    if (!st) return 0;
+    if (push_frame(vm, st, owner, f, inst, osk_script_obj(in->form, in->alias), args, argc)) {
+        st->state = ST_FREE;
+        return 0;
+    }
+    return id;
+}
+
+u32 osk_script_call(OskScriptVM *vm, OskScriptInst inst, u32 fname, const OskScriptValue *args, u32 argc) {
+    return start_call(vm, inst, fname, args, argc, 0);
+}
+
+u32 osk_script_call_static(OskScriptVM *vm, u32 cls, u32 fname, const OskScriptValue *args, u32 argc) {
+    ClassRT *c = load_class(vm, cls, 0);
+    if (!c) return 0;
+    const OskScrFunc *f = state_method(c, find_state(c, 0), fname);
+    if (!f || (f->flags & OSK_SCR_FF_NATIVE)) return 0;
+    u32 id;
+    Stack *st = stack_alloc(vm, &id);
+    if (!st) return 0;
+    if (push_frame(vm, st, c, f, 0, osk_script_none(), args, argc)) { st->state = ST_FREE; return 0; }
+    return id;
+}
+
+OskResult osk_script_resume(OskScriptVM *vm, u32 stack, OskScriptValue ret) {
+    Stack *st = stack_get(vm, stack);
+    if (!st || st->state != ST_WAIT_LATENT) return OSK_ERR_GENERIC;
+    st->state = ST_READY;
+    finish_call(vm, st, ret);
+    return OSK_OK;
+}
+
+int osk_script_call_wait(OskScriptCall *call, f32 seconds) {
+    Stack *st = stack_get(call->vm, call->stack);
+    if (!st) return OSK_SCRIPT_DONE;
+    st->state = ST_WAIT_TIME;
+    st->wake = call->vm->time + (seconds > 0 ? seconds : 0);
+    return OSK_SCRIPT_LATENT;
+}
+
+double osk_script_time(const OskScriptVM *vm) { return vm->time; }
+
+static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interval) {
+    Timer *free_t = NULL;
+    for (u32 i = 0; i < vm->cfg.max_timers; i++) {
+        Timer *t = &vm->timers[i];
+        if (t->used && t->inst == inst) { free_t = t; break; }
+        if (!t->used && !free_t) free_t = t;
+    }
+    if (!free_t) { OSK_LOGW("script: timer table full"); return -1; }
+    free_t->used = 1;
+    free_t->inst = inst;
+    free_t->when = vm->time + delay;
+    free_t->interval = interval;
+    return 0;
+}
+
+static void timer_clear(OskScriptVM *vm, OskScriptInst inst) {
+    for (u32 i = 0; i < vm->cfg.max_timers; i++)
+        if (vm->timers[i].used && vm->timers[i].inst == inst) vm->timers[i].used = 0;
+}
+
+/* VM-implemented natives */
+static int n_wait(OskScriptCall *c, void *u) { return osk_script_call_wait(c, c->argc ? as_f(c->args[0]) : 0); }
+static int n_reg_single(OskScriptCall *c, void *u) { if (c->caller) timer_set(c->vm, c->caller, c->argc ? as_f(c->args[0]) : 0, 0); return OSK_SCRIPT_DONE; }
+static int n_reg_update(OskScriptCall *c, void *u) {
+    f32 i = c->argc ? as_f(c->args[0]) : 0;
+    if (c->caller) timer_set(c->vm, c->caller, i, i > 0 ? i : 0.001f);
+    return OSK_SCRIPT_DONE;
+}
+static int n_unreg_update(OskScriptCall *c, void *u) { if (c->caller) timer_clear(c->vm, c->caller); return OSK_SCRIPT_DONE; }
+static int n_trace(OskScriptCall *c, void *u) {
+    OSK_LOGI("[papyrus] %s", c->argc ? str_of(c->vm, c->args[0]) : "");
+    c->ret = osk_script_bool(1);
+    return OSK_SCRIPT_DONE;
+}
+static u32 g_rng = 0x12345678u;
+static u32 rng(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return g_rng; }
+static int n_randint(OskScriptCall *c, void *u) {
+    s32 lo = c->argc > 0 ? as_i(c->args[0]) : 0, hi = c->argc > 1 ? as_i(c->args[1]) : 100;
+    c->ret = osk_script_int(hi >= lo ? lo + (s32)(rng() % (u32)(hi - lo + 1)) : lo);
+    return OSK_SCRIPT_DONE;
+}
+static int n_randf(OskScriptCall *c, void *u) {
+    f32 lo = c->argc > 0 ? as_f(c->args[0]) : 0, hi = c->argc > 1 ? as_f(c->args[1]) : 1;
+    c->ret = osk_script_float(lo + (hi - lo) * (f32)(rng() & 0xFFFFFF) / (f32)0xFFFFFF);
+    return OSK_SCRIPT_DONE;
+}
+static int n_realtime(OskScriptCall *c, void *u) { c->ret = osk_script_float((f32)c->vm->time); return OSK_SCRIPT_DONE; }
+static int n_formid(OskScriptCall *c, void *u) { c->ret = osk_script_int((s32)c->self.v.u); return OSK_SCRIPT_DONE; }
+
+static void bind_builtins(OskScriptVM *vm) {
+    osk_script_bind_native(vm, "Utility", "Wait", n_wait, NULL);
+    osk_script_bind_native(vm, "Utility", "WaitMenuMode", n_wait, NULL);
+    osk_script_bind_native(vm, "Utility", "RandomInt", n_randint, NULL);
+    osk_script_bind_native(vm, "Utility", "RandomFloat", n_randf, NULL);
+    osk_script_bind_native(vm, "Utility", "GetCurrentRealTime", n_realtime, NULL);
+    osk_script_bind_native(vm, "Debug", "Trace", n_trace, NULL);
+    osk_script_bind_native(vm, "Form", "GetFormID", n_formid, NULL);
+    static const char *owners[] = {"Form", "Alias", "ActiveMagicEffect"};
+    for (u32 i = 0; i < 3; i++) {
+        osk_script_bind_native(vm, owners[i], "RegisterForSingleUpdate", n_reg_single, NULL);
+        osk_script_bind_native(vm, owners[i], "RegisterForUpdate", n_reg_update, NULL);
+        osk_script_bind_native(vm, owners[i], "UnregisterForUpdate", n_unreg_update, NULL);
+    }
+}
+
+u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions) {
+    vm->time += dt;
+    u64 t0 = budget_us ? osk_time_us() : 0;
+    u64 start_instr = vm->st.instructions;
+    /* timers -> OnUpdate */
+    for (u32 i = 0; i < vm->cfg.max_timers; i++) {
+        Timer *t = &vm->timers[i];
+        if (!t->used || t->when > vm->time) continue;
+        OskScriptInst inst = t->inst;
+        if (t->interval > 0) t->when += t->interval; else t->used = 0;
+        osk_script_send_event_to(vm, inst, vm->bn[OSK_SCR_BN_ONUPDATE], NULL, 0);
+    }
+    /* waits */
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        Stack *st = &vm->stacks[i];
+        if (st->state == ST_WAIT_TIME && st->wake <= vm->time) {
+            st->state = ST_READY;
+            finish_call(vm, st, st->pending);
+        }
+    }
+    u64 budget = max_instructions ? max_instructions : ~0ull;
+    for (;;) {
+        /* dispatch events while stacks are free */
+        while (vm->ev_count) {
+            Event *e = &vm->events[vm->ev_head];
+            int has_free = 0;
+            for (u32 i = 0; i < vm->cfg.max_stacks && !has_free; i++) has_free = vm->stacks[i].state == ST_FREE;
+            if (!has_free) break;
+            start_call(vm, e->inst, e->name, e->args, e->argc, 1);
+            vm->st.events_dispatched++;
+            vm->ev_head = (vm->ev_head + 1) % vm->cfg.max_events;
+            vm->ev_count--;
+        }
+        int ran = 0;
+        for (u32 n = 0; n < vm->cfg.max_stacks && budget; n++) {
+            u32 i = (vm->rr + n) % vm->cfg.max_stacks;
+            Stack *st = &vm->stacks[i];
+            if (st->state != ST_READY) continue;
+            u64 slice = budget < SLICE_INSTRUCTIONS ? budget : SLICE_INSTRUCTIONS;
+            u64 left = slice;
+            exec(vm, st, ((u32)st->gen << 16) | (i + 1), &left);
+            budget -= slice - left;
+            ran = 1;
+            if (budget_us && osk_time_us() - t0 >= budget_us) { vm->rr = i + 1; goto out; }
+        }
+        if (!ran || !budget) break;
+    }
+out:
+    return vm->st.instructions - start_instr;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* bindings                                                                                          */
+/* ------------------------------------------------------------------------------------------------ */
+
+const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id) {
+    const OskScrBindHeader *h = (const OskScrBindHeader *)bindings;
+    if (!h || h->magic != OSK_SCR_MAGIC_BIND) return NULL;
+    const OskScrBindForm *f = (const OskScrBindForm *)((const u8 *)bindings + h->form_off);
+    u32 lo = 0, hi = h->form_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (f[mid].form_id < form_id) lo = mid + 1; else hi = mid;
+    }
+    return (lo < h->form_count && f[lo].form_id == form_id) ? &f[lo] : NULL;
+}
+
+static OskScriptValue bind_value(OskScriptVM *vm, const u8 *b, OskScrValue v) {
+    if (v.type == OSK_SCR_T_STRING) return vstr(str_static(vm, (const char *)(b + v.v.u)));
+    if (v.type == OSK_SCR_T_ARRAY) {
+        const OskScrBindArray *a = (const OskScrBindArray *)(b + v.v.u);
+        const OskScrValue *src = (const OskScrValue *)(a + 1);
+        OskScriptValue arr = osk_script_array_new(vm, (u8)a->elem, a->count);
+        u32 n;
+        OskScriptValue *d = osk_script_array_data(vm, arr, &n);
+        for (u32 i = 0; i < n; i++) d[i] = src[i].type == OSK_SCR_T_STRING ? vstr(str_static(vm, (const char *)(b + src[i].v.u))) : src[i];
+        return arr;
+    }
+    return v;
+}
+
+u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
+    if (!f) return 0;
+    const u8 *b = (const u8 *)bindings;
+    const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
+    u32 made = 0;
+    for (u32 i = 0; i < f->attach_count; i++) {
+        OskScriptInst inst = osk_script_instance_create(vm, form_id, at[i].alias, at[i].class_name);
+        if (!inst) continue;
+        made++;
+        const OskScrBindProp *p = (const OskScrBindProp *)(b + at[i].prop_off);
+        for (u32 k = 0; k < at[i].prop_count; k++)
+            osk_script_instance_set_property(vm, inst, p[k].name, bind_value(vm, b, p[k].value));
+    }
+    return made;
+}
+
+u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
+    if (!f) return 0;
+    const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)bindings + f->frag_off);
+    for (u32 i = 0; i < f->frag_count; i++) {
+        if (fr[i].kind != kind || fr[i].index != index) continue;
+        OskScriptInst inst = find_instance(vm, form_id, 0, fr[i].class_name);
+        if (!inst) inst = osk_script_instance_create(vm, form_id, 0, fr[i].class_name);
+        if (!inst) return 0;
+        return osk_script_call(vm, inst, fr[i].func_name, NULL, 0);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* persistence                                                                                       */
+/* ------------------------------------------------------------------------------------------------ */
+
+typedef struct W {
+    u8 *p;
+    u32 n, cap;
+    int overflow;
+} W;
+
+static void w_bytes(W *w, const void *d, u32 k) {
+    if (w->n + k > w->cap) { w->overflow = 1; return; }
+    memcpy(w->p + w->n, d, k);
+    w->n += k;
+}
+static void w_u32(W *w, u32 v) { w_bytes(w, &v, 4); }
+static void w_u16(W *w, u16 v) { w_bytes(w, &v, 2); }
+static void w_u8(W *w, u8 v) { w_bytes(w, &v, 1); }
+static void w_str(W *w, const char *s) { u16 l = (u16)strlen(s); w_u16(w, l); w_bytes(w, s, l); }
+
+/* Value encoding: u8 type, then: int/float/bool u32 raw; string: str; object: u32 form, u16 alias;
+ * array: u8 elem, u32 n, values (no nested arrays in Papyrus). */
+static void w_value(W *w, OskScriptVM *vm, OskScriptValue v) {
+    w_u8(w, v.type);
+    switch (v.type) {
+    case OSK_SCR_T_INT: case OSK_SCR_T_FLOAT: case OSK_SCR_T_BOOL: w_u32(w, v.v.u); break;
+    case OSK_SCR_T_STRING: w_str(w, str_of(vm, v)); break;
+    case OSK_SCR_T_OBJECT: w_u32(w, v.v.u); w_u16(w, v.aux); break;
+    case OSK_SCR_T_ARRAY: {
+        Arr *a = arr_get(vm, v);
+        w_u8(w, v.elem);
+        w_u32(w, a ? a->len : 0xFFFFFFFFu);
+        if (a) for (u32 i = 0; i < a->len; i++) w_value(w, vm, a->data[i]);
+        break;
+    }
+    default: break;
+    }
+}
+
+u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
+    W w = {(u8 *)out, 0, cap, 0};
+    OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, OSK_SCR_VERSION, 0, 3};
+    w_bytes(&w, &h, sizeof h);
+    /* INST */
+    w_u32(&w, OSK_FOURCC('I', 'N', 'S', 'T'));
+    w_u32(&w, vm->inst_used);
+    for (u32 i = 0; i < vm->inst_cap; i++) {
+        Instance *in = &vm->inst[i];
+        if (!in->cls) continue;
+        w_u32(&w, in->form);
+        w_u16(&w, in->alias);
+        w_str(&w, osk_script_name_str(vm, in->cls->name));
+        w_str(&w, in->state == 0xFFFFFFF0u ? "" : osk_script_name_str(vm, in->state));
+        w_u16(&w, in->cls->total_vars);
+        for (ClassRT *c = in->cls; c; c = c->parent) {
+            const OskScrVar *v = (const OskScrVar *)(c->base + c->h->var_off);
+            for (u32 k = 0; k < c->h->var_count; k++) {
+                w_str(&w, osk_script_name_str(vm, v[k].name));
+                w_value(&w, vm, in->vars[c->h->var_base + k]);
+            }
+        }
+    }
+    /* TIMR: (form, alias, class) of the instance, remaining, interval */
+    u32 nt = 0;
+    for (u32 i = 0; i < vm->cfg.max_timers; i++) nt += vm->timers[i].used;
+    w_u32(&w, OSK_FOURCC('T', 'I', 'M', 'R'));
+    w_u32(&w, nt);
+    for (u32 i = 0; i < vm->cfg.max_timers; i++) {
+        Timer *t = &vm->timers[i];
+        if (!t->used) continue;
+        Instance *in = inst_get(vm, t->inst);
+        w_u32(&w, in ? in->form : 0);
+        w_u16(&w, in ? in->alias : 0);
+        w_str(&w, in ? osk_script_name_str(vm, in->cls->name) : "");
+        f32 rem = (f32)(t->when - vm->time), iv = t->interval;
+        w_bytes(&w, &rem, 4);
+        w_bytes(&w, &iv, 4);
+    }
+    /* STAK: v1 records only the call chain of suspended stacks (not restorable yet) */
+    u32 ns = 0;
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) ns += vm->stacks[i].state != ST_FREE;
+    w_u32(&w, OSK_FOURCC('S', 'T', 'A', 'K'));
+    w_u32(&w, ns);
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        Stack *st = &vm->stacks[i];
+        if (st->state == ST_FREE) continue;
+        w_u8(&w, st->state);
+        w_u32(&w, st->nframes);
+        for (u32 f = 0; f < st->nframes; f++) {
+            w_str(&w, osk_script_name_str(vm, st->frames[f].cls->name));
+            w_str(&w, osk_script_name_str(vm, st->frames[f].fn->name));
+            w_u32(&w, st->frames[f].pc);
+        }
+    }
+    if (w.overflow) return 0;
+    ((OskScrSaveHeader *)out)->size = w.n;
+    return w.n;
+}
+
+typedef struct R {
+    const u8 *p;
+    u32 n, pos;
+    int bad;
+} R;
+static void r_bytes(R *r, void *d, u32 k) {
+    if (r->pos + k > r->n) { r->bad = 1; memset(d, 0, k); return; }
+    memcpy(d, r->p + r->pos, k);
+    r->pos += k;
+}
+static u32 r_u32(R *r) { u32 v; r_bytes(r, &v, 4); return v; }
+static u16 r_u16(R *r) { u16 v; r_bytes(r, &v, 2); return v; }
+static u8 r_u8(R *r) { u8 v; r_bytes(r, &v, 1); return v; }
+/* returns a pointer into the buffer (not NUL-terminated) */
+static const char *r_str(R *r, u16 *len) {
+    *len = r_u16(r);
+    if (r->pos + *len > r->n) { r->bad = 1; *len = 0; return ""; }
+    const char *s = (const char *)r->p + r->pos;
+    r->pos += *len;
+    return s;
+}
+
+static OskScriptValue r_value(R *r, OskScriptVM *vm) {
+    OskScriptValue v = osk_script_none();
+    v.type = r_u8(r);
+    switch (v.type) {
+    case OSK_SCR_T_INT: case OSK_SCR_T_FLOAT: case OSK_SCR_T_BOOL: v.v.u = r_u32(r); break;
+    case OSK_SCR_T_STRING: { u16 l; const char *s = r_str(r, &l); v = vstr(l ? str_new(vm, s, l) : 0); break; }
+    case OSK_SCR_T_OBJECT: v.v.u = r_u32(r); v.aux = r_u16(r); break;
+    case OSK_SCR_T_ARRAY: {
+        u8 elem = r_u8(r);
+        u32 n = r_u32(r);
+        v = type_default(OSK_SCR_T_ARRAY, elem);
+        if (n != 0xFFFFFFFFu && n <= 128) {
+            v = osk_script_array_new(vm, elem, n);
+            u32 len;
+            OskScriptValue *d = osk_script_array_data(vm, v, &len);
+            for (u32 i = 0; i < n; i++) { OskScriptValue e = r_value(r, vm); if (d && i < len) d[i] = e; }
+        }
+        break;
+    }
+    default: break;
+    }
+    return v;
+}
+
+OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
+    R r = {(const u8 *)data, size, 0, 0};
+    OskScrSaveHeader h;
+    r_bytes(&r, &h, sizeof h);
+    if (r.bad || h.magic != OSK_SCR_MAGIC_SAVE || h.version != OSK_SCR_VERSION) return OSK_ERR_FORMAT;
+    char name[256];
+    for (u32 s = 0; s < h.section_count && !r.bad; s++) {
+        u32 tag = r_u32(&r), count = r_u32(&r);
+        for (u32 i = 0; i < count && !r.bad; i++) {
+            if (tag == OSK_FOURCC('I', 'N', 'S', 'T')) {
+                u32 form = r_u32(&r);
+                u16 alias = r_u16(&r), l;
+                const char *cn = r_str(&r, &l);
+                u32 cls = name_lookup(vm, cn, l);
+                const char *sn = r_str(&r, &l);
+                u32 state = l ? name_lookup(vm, sn, l) : 0;
+                u16 nv = r_u16(&r);
+                OskScriptInst inst = cls != OSK_SCR_NONE ? osk_script_instance_create(vm, form, alias, cls) : 0;
+                Instance *in = inst_get(vm, inst);
+                if (in) in->state = state == OSK_SCR_NONE ? 0xFFFFFFF0u : state;
+                for (u16 k = 0; k < nv && !r.bad; k++) {
+                    const char *vn = r_str(&r, &l);
+                    OskScriptValue v = r_value(&r, vm);
+                    if (!in) continue;
+                    u32 vid = name_lookup(vm, vn, l);
+                    int slot = vid == OSK_SCR_NONE ? -1 : var_slot_by_name(in->cls, vid);
+                    if (slot >= 0) in->vars[slot] = v;
+                }
+            } else if (tag == OSK_FOURCC('T', 'I', 'M', 'R')) {
+                u32 form = r_u32(&r);
+                u16 alias = r_u16(&r), l;
+                const char *cn = r_str(&r, &l);
+                f32 rem, iv;
+                r_bytes(&r, &rem, 4);
+                r_bytes(&r, &iv, 4);
+                u32 cls = name_lookup(vm, cn, l);
+                OskScriptInst inst = cls != OSK_SCR_NONE ? find_instance(vm, form, alias, cls) : 0;
+                if (inst) timer_set(vm, inst, rem, iv);
+            } else if (tag == OSK_FOURCC('S', 'T', 'A', 'K')) {
+                u16 l;
+                r_u8(&r);
+                u32 nf = r_u32(&r);
+                for (u32 f = 0; f < nf && !r.bad; f++) { r_str(&r, &l); r_str(&r, &l); r_u32(&r); }
+                /* v1: suspended stacks are not restored (needs register snapshot; see docs/script/README.md) */
+            } else {
+                return OSK_ERR_FORMAT;
+            }
+        }
+    }
+    (void)name;
+    return r.bad ? OSK_ERR_FORMAT : OSK_OK;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* create / destroy / stats                                                                          */
+/* ------------------------------------------------------------------------------------------------ */
+
+static u32 pow2(u32 v) { u32 p = 1; while (p < v) p <<= 1; return p; }
+
+#define CARVE(ptr, type, count)                                                          \
+    do {                                                                                 \
+        size_t _sz = OSK_ALIGN_UP(sizeof(type) * (size_t)(count), (size_t)16);           \
+        if (used + _sz > cfg->mem_size) { OSK_LOGE("script: VM memory too small"); return NULL; } \
+        ptr = (type *)(base + used);                                                     \
+        memset(ptr, 0, _sz);                                                             \
+        used += _sz;                                                                     \
+    } while (0)
+
+OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *index, u32 index_size) {
+    const OskScrIndexHeader *ix = (const OskScrIndexHeader *)index;
+    if (!ix || index_size < sizeof *ix || ix->magic != OSK_SCR_MAGIC_INDEX || ix->version != OSK_SCR_VERSION) {
+        OSK_LOGE("script: bad index payload");
+        return NULL;
+    }
+    OskScriptConfig c = *in_cfg;
+    if (!c.max_classes) c.max_classes = 1024;
+    c.max_classes = pow2(c.max_classes);
+    if (!c.max_instances) c.max_instances = 4096;
+    if (!c.max_stacks) c.max_stacks = 64;
+    if (!c.stack_values) c.stack_values = 512;
+    if (!c.max_frames) c.max_frames = 48;
+    if (!c.max_events) c.max_events = 256;
+    if (!c.max_timers) c.max_timers = 512;
+    if (!c.max_strings) c.max_strings = 16384;
+    if (!c.max_arrays) c.max_arrays = 1024;
+    const OskScriptConfig *cfg = &c;
+    u8 *base = (u8 *)OSK_ALIGN_UP((uintptr_t)c.mem, (uintptr_t)16);
+    size_t used = (size_t)(base - (u8 *)c.mem);
+    OskScriptVM *vm;
+    CARVE(vm, OskScriptVM, 1);
+    vm->cfg = c;
+    vm->ix = ix;
+    vm->ixb = (const u8 *)index;
+    vm->class_cap = c.max_classes;
+    CARVE(vm->classes, ClassRT, c.max_classes);
+    vm->inst_cap = c.max_instances;
+    CARVE(vm->inst, Instance, c.max_instances);
+    vm->objmap_cap = pow2(c.max_instances * 2);
+    CARVE(vm->objmap_key, u64, vm->objmap_cap);
+    CARVE(vm->objmap_val, u32, vm->objmap_cap);
+    CARVE(vm->stacks, Stack, c.max_stacks);
+    for (u32 i = 0; i < c.max_stacks; i++) {
+        CARVE(vm->stacks[i].frames, Frame, c.max_frames);
+        CARVE(vm->stacks[i].regs, OskScriptValue, c.stack_values);
+    }
+    CARVE(vm->events, Event, c.max_events);
+    CARVE(vm->timers, Timer, c.max_timers);
+    CARVE(vm->strs, Str, c.max_strings);
+    CARVE(vm->arrs, Arr, c.max_arrays);
+    CARVE(vm->natives, Native, ix->native_count ? ix->native_count : 1);
+    if (c.mem_size - used < 64 * 1024) { OSK_LOGE("script: VM memory too small for heap"); return NULL; }
+    vm->heap = osk_heap_create((u8 *)c.mem + used, c.mem_size - used);
+    if (!vm->heap) return NULL;
+    vm->mem_total = c.mem_size;
+    for (u32 i = 0; i < OSK_SCR_BN_COUNT; i++) vm->bn[i] = ix->builtin_names[i];
+    osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)c.mem_size);
+    bind_builtins(vm);
+    return vm;
+}
+
+void osk_script_vm_destroy(OskScriptVM *vm) {
+    if (vm) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)vm->mem_total);
+}
+
+void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *, u32, u32, u32), void *user) {
+    vm->trace = fn;
+    vm->trace_user = user;
+}
+
+void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out) {
+    *out = vm->st;
+    out->instances = vm->inst_used;
+    out->strings_live = vm->strs_live;
+    out->arrays_live = vm->arrs_live;
+    u32 live = 0, waiting = 0;
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        live += vm->stacks[i].state != ST_FREE;
+        waiting += vm->stacks[i].state == ST_WAIT_TIME || vm->stacks[i].state == ST_WAIT_LATENT;
+    }
+    out->stacks_live = live;
+    out->stacks_waiting = waiting;
+    OskHeapStats hs;
+    osk_heap_stats(vm->heap, &hs);
+    out->heap_used = hs.used;
+    out->heap_peak = hs.peak_used;
+    out->mem_total = vm->mem_total;
+}

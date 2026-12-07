@@ -1,0 +1,158 @@
+/* Papyrus VM (engine/script). Owner: S. Runs compiled scripts (docs/script/script_format.h) in place.
+ *
+ * - All memory comes from one caller block (OskScriptConfig.mem), tracked under OSK_MEM_SCRIPT. Fixed tables
+ *   (instances, stacks, events, timers, strings, arrays, class slots) are carved at create time; variable data
+ *   (instance variables, dynamic strings, arrays, per-class literal maps) lives in a TLSF heap inside the block.
+ *   Executing an instruction never allocates, except STRCAT / string casts / ARRAY_CREATE (heap; mark-sweep GC of
+ *   strings and arrays when a table or the heap is full).
+ * - Scripts are cooperative "threads" (stacks). osk_script_run() fires timers, dispatches queued events and runs
+ *   ready stacks round-robin until the instruction/time budget is spent; a stack keeps its frames across runs.
+ * - Latent natives (Utility.Wait, MoveTo...) suspend their stack: a native returns OSK_SCRIPT_LATENT and the
+ *   engine completes it later with osk_script_resume(); osk_script_call_wait() suspends on the VM clock.
+ * - Natives are bound by name at runtime (osk_script_bind_native); the VM itself only implements the handful it
+ *   needs for its own semantics (Wait, Register/UnregisterForUpdate, Debug.Trace, Random*, GetCurrentRealTime).
+ *   Unbound natives call the default handler (logs once per native, returns the type default).
+ * Not thread safe: call from the game thread. */
+#ifndef OSK_SCRIPT_VM_H
+#define OSK_SCRIPT_VM_H
+
+#include "../../docs/script/script_format.h"
+
+#include <osk/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef OskScrValue OskScriptValue;
+typedef struct OskScriptVM OskScriptVM;
+typedef u32 OskScriptInst; /* instance handle, 0 = none */
+
+typedef struct OskScriptConfig {
+    void *mem;
+    size_t mem_size;
+    u32 max_classes;      /* loaded class slots (power of two recommended), default 1024 */
+    u32 max_instances;    /* default 4096 */
+    u32 max_stacks;       /* concurrent script threads, default 64 */
+    u32 stack_values;     /* registers per stack, default 512 */
+    u32 max_frames;       /* call depth per stack, default 48 */
+    u32 max_events;       /* queued events, default 256 */
+    u32 max_timers;       /* update registrations, default 512 */
+    u32 max_strings;      /* string handles, default 16384 */
+    u32 max_arrays;       /* default 1024 */
+    /* Class payload loader: returns the in-place class payload for a name id, or NULL. Payloads must stay valid
+     * while the VM lives (v1 never unloads classes). */
+    const void *(*load_class)(void *user, u32 class_name_id, u64 key, u32 *size);
+    void *loader_user;
+    /* Optional engine type check used by casts to native base types (Actor, Quest...). NULL = always succeeds. */
+    int (*form_is_a)(void *user, u32 form_id, u16 alias, u32 class_name_id);
+    void *host_user;
+    int auto_state_begin_event; /* 1: send OnBeginState when an instance starts in its auto state (unverified) */
+} OskScriptConfig;
+
+enum { OSK_SCRIPT_DONE = 0, OSK_SCRIPT_LATENT = 1, OSK_SCRIPT_ERROR = -1 };
+
+typedef struct OskScriptCall {
+    OskScriptVM *vm;
+    OskScriptValue self;     /* receiver (None for global natives) */
+    const OskScriptValue *args;
+    u32 argc;
+    OskScriptValue ret;      /* native writes its result here (pre-set to the declared type's default) */
+    u32 native_id;
+    u32 stack;               /* stack id, for osk_script_resume after OSK_SCRIPT_LATENT */
+    OskScriptInst caller;    /* instance whose code made the call (0 for global contexts) */
+} OskScriptCall;
+
+typedef int (*OskScriptNativeFn)(OskScriptCall *call, void *user);
+
+typedef struct OskScriptStats {
+    u64 instructions;        /* total executed */
+    u64 native_calls, script_calls, events_dispatched, events_dropped;
+    u32 errors;              /* runtime errors (None receiver, missing function, bad index...) */
+    u32 unbound_native_calls;
+    u32 stacks_live, stacks_waiting, stacks_peak;
+    u32 instances, strings_live, arrays_live, gc_runs;
+    u32 classes_loaded;
+    size_t heap_used, heap_peak, mem_total;
+} OskScriptStats;
+
+OskScriptVM *osk_script_vm_create(const OskScriptConfig *cfg, const void *index, u32 index_size);
+void osk_script_vm_destroy(OskScriptVM *vm);
+
+/* ---- names / natives ---- */
+u32 osk_script_name(const OskScriptVM *vm, const char *s);        /* name id or OSK_SCR_NONE */
+const char *osk_script_name_str(const OskScriptVM *vm, u32 id);
+u32 osk_script_native_find(const OskScriptVM *vm, const char *cls, const char *fn); /* OSK_SCR_NONE if absent */
+OskResult osk_script_bind_native(OskScriptVM *vm, const char *cls, const char *fn, OskScriptNativeFn f, void *user);
+void osk_script_bind_default(OskScriptVM *vm, OskScriptNativeFn f, void *user);
+u32 osk_script_native_count(const OskScriptVM *vm);
+u32 osk_script_native_calls(const OskScriptVM *vm, u32 native_id); /* runtime call counter */
+int osk_script_native_bound(const OskScriptVM *vm, u32 native_id);
+const char *osk_script_native_label(const OskScriptVM *vm, u32 native_id, char *buf, u32 cap);
+
+/* ---- instances ---- */
+/* Creates a script instance on object (form, alias). Loads the class chain. Does not send OnInit. */
+OskScriptInst osk_script_instance_create(OskScriptVM *vm, u32 form_id, u16 alias, u32 class_name_id);
+OskScriptInst osk_script_instance_find(const OskScriptVM *vm, u32 form_id, u16 alias, u32 class_name_id);
+/* Sets a property by name (auto properties write the backing variable; full properties are skipped). */
+OskResult osk_script_instance_set_property(OskScriptVM *vm, OskScriptInst inst, u32 prop_name_id, OskScriptValue v);
+OskResult osk_script_instance_get_var(const OskScriptVM *vm, OskScriptInst inst, u32 var_name_id, OskScriptValue *out);
+u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst inst);
+/* Instantiates every script the bindings attach to form_id (alias scripts of quests too), applying VMAD property
+ * values. Returns the number of instances created. */
+u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
+const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id);
+/* Starts the fragment function bound to (form, kind, index) (quest stage, dialogue begin/end, ...).
+ * Returns the stack id (>0) or 0 if no fragment / no instance. */
+u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index);
+
+/* ---- events & calls ---- */
+static inline OskScriptValue osk_script_obj(u32 form_id, u16 alias) {
+    OskScriptValue v; v.type = OSK_SCR_T_OBJECT; v.elem = 0; v.aux = alias; v.v.u = form_id; return v;
+}
+static inline OskScriptValue osk_script_int(s32 i) { OskScriptValue v; v.type = OSK_SCR_T_INT; v.elem = 0; v.aux = 0; v.v.i = i; return v; }
+static inline OskScriptValue osk_script_float(f32 f) { OskScriptValue v; v.type = OSK_SCR_T_FLOAT; v.elem = 0; v.aux = 0; v.v.f = f; return v; }
+static inline OskScriptValue osk_script_bool(int b) { OskScriptValue v; v.type = OSK_SCR_T_BOOL; v.elem = 0; v.aux = 0; v.v.i = b ? 1 : 0; return v; }
+static inline OskScriptValue osk_script_none(void) { OskScriptValue v; v.type = OSK_SCR_T_NONE; v.elem = 0; v.aux = 0; v.v.u = 0; return v; }
+
+#define OSK_SCRIPT_MAX_EVENT_ARGS 8
+/* Queues an event for every script instance on `target` (all scripts attached to the object). */
+OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 event_name_id, const OskScriptValue *args, u32 argc);
+/* Queues an event (or any method call) for one instance. */
+OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 event_name_id, const OskScriptValue *args, u32 argc);
+/* Starts a call immediately on a new stack (runs at the next osk_script_run). Returns stack id or 0. */
+u32 osk_script_call(OskScriptVM *vm, OskScriptInst inst, u32 func_name_id, const OskScriptValue *args, u32 argc);
+/* Starts a script-defined global function: Class.Func(args). */
+u32 osk_script_call_static(OskScriptVM *vm, u32 class_name_id, u32 func_name_id, const OskScriptValue *args, u32 argc);
+
+/* Advances the VM clock by dt seconds (timers, waits), dispatches events, runs stacks until all are blocked or
+ * the budget is spent (max_instructions == 0: unlimited; budget_us == 0: no time limit). Returns instructions run. */
+u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions);
+/* Completes a latent native: writes `ret` to the call's destination and makes the stack ready. */
+OskResult osk_script_resume(OskScriptVM *vm, u32 stack, OskScriptValue ret);
+/* From inside a native: suspend the calling stack for `seconds` of VM time; return its result. */
+int osk_script_call_wait(OskScriptCall *call, f32 seconds);
+int osk_script_stack_alive(const OskScriptVM *vm, u32 stack);
+double osk_script_time(const OskScriptVM *vm);
+
+/* ---- strings & arrays ---- */
+OskScriptValue osk_script_string(OskScriptVM *vm, const char *s); /* copies */
+const char *osk_script_string_get(const OskScriptVM *vm, OskScriptValue v); /* "" if not a string */
+OskScriptValue osk_script_array_new(OskScriptVM *vm, u8 elem, u32 len);
+OskScriptValue *osk_script_array_data(OskScriptVM *vm, OskScriptValue arr, u32 *len);
+
+/* ---- persistence (v1: instances, variables, states, timers; suspended stacks counted, not restored) ---- */
+/* Writes a save blob (format in script_format.h). Returns bytes written, or 0 if cap is too small. */
+u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap);
+/* Restores instances/variables/states/timers into a VM created from the same scripts. */
+OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size);
+
+void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
+/* Per-call trace hook (host tools): called for every script function entered. */
+void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *user, u32 class_name, u32 func_name, u32 depth), void *user);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
