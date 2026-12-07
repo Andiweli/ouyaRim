@@ -1,0 +1,16 @@
+[     0.062] I [audiodec probe] sysmodule 0x805a1000, init MP3 0x00000000, create decoder 0x00000000, 2200 us
+[     0.131] I audio: mounted ux0:data/opensk/sounds.osk (4682 entries)
+[     0.131] I audio: mounted ux0:data/opensk/music.osk (236 entries)
+[     0.132] I audio: mounted ux0:data/opensk/voices.osk (5497 entries)
+[     0.132] I music
+[     4.603] I [music] voices 1 streams 1 grains 423 mix avg 47 us peak 2547 us underruns 0 load_err 0 dev_err 0 rejected 0 stolen 0 cache 0 sounds 0 KiB, memory 985/6144 KiB
+[     4.603] I 2D ambience + orbiting 3D fire
+[     4.604] I descriptors: ambience 0x802be128 voice 257, fire 0x802baa50 voice 258
+[    10.266] I [ambience] voices 3 streams 1 grains 531 mix avg 60 us peak 2547 us underruns 0 load_err 0 dev_err 0 rejected 0 stolen 0 cache 2 sounds 249 KiB, memory 1234/6144 KiB
+[    10.266] I voice line + UI clicks + crossfade
+[    10.266] I voice line 259
+[    17.451] I [voice+crossfade] voices 3 streams 1 grains 675 mix avg 83 us peak 2547 us underruns 0 load_err 0 dev_err 0 rejected 0 stolen 0 cache 4 sounds 364 KiB, memory 1349/6144 KiB
+[    17.451] I stress: 32 voices
+[    18.561] I [stress warmup] voices 32 streams 1 grains 104 mix avg 255 us peak 2547 us underruns 0 load_err 0 dev_err 0 rejected 0 stolen 3 cache 6 sounds 549 KiB, memory 1534/6144 KiB
+[    24.044] I [stress] voices 32 streams 1 grains 513 mix avg 293 us peak 2547 us underruns 0 load_err 0 dev_err 0 rejected 0 stolen 3 cache 6 sounds 549 KiB, memory 1534/6144 KiB
+[    24.799] I done

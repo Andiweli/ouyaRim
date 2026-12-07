@@ -14,3 +14,5 @@ endif()
 # Mixer cost measurement on the host (not a test): build/host/tests/audio_bench
 add_executable(audio_bench audio_bench.c)
 target_link_libraries(audio_bench PRIVATE osk_audio)
+add_executable(audio_render audio_render.c)
+target_link_libraries(audio_render PRIVATE osk_audio)
