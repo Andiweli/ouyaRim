@@ -1,0 +1,335 @@
+#include "game_test.h"
+
+static OskGameSettings s;
+static const f32 origin[3] = { 0, 0, 0.5f };
+
+static OskPlayer spawn(const f32 pos[3], const OskCollisionWorld *w) {
+    OskPlayer p;
+    osk_player_init(&p, &s, pos, 0);
+    test_run(&p, NULL, 20, 1.0f / 60, w);
+    return p;
+}
+
+static OskCollisionWorld *flat(void) {
+    OskCollisionWorld *w = test_world();
+    test_floor(w, -3000, -3000, 3000, 6000, 0);
+    return w;
+}
+
+static void test_speeds(void) {
+    OskCollisionWorld *w = flat();
+    struct { f32 stick; u32 buttons; f32 lx, ly, speed; } cases[] = {
+        { 1.0f, 0, 0, -1, 370 },     /* run forward */
+        { 0.5f, 0, 0, -0.5f, 80.1f },/* walk forward */
+        { 1.0f, 0x0100, 0, -1, 500 },/* sprint */
+        { 1.0f, 0, 0, 1, 205.25f },  /* run backward */
+        { 1.0f, 0, 1, 0, 370 },      /* strafe */
+    };
+    for (u32 i = 0; i < 5; i++) {
+        OskPlayer p = spawn(origin, w);
+        CHECK(p.grounded);
+        OskInput in = test_forward(0);
+        in.lx = cases[i].lx;
+        in.ly = cases[i].ly;
+        in.buttons = cases[i].buttons;
+        test_run(&p, &in, 60, 1.0f / 60, w);
+        f32 x0 = p.pos[0], y0 = p.pos[1];
+        test_run(&p, &in, 60, 1.0f / 60, w);
+        f32 d = sqrtf((p.pos[0] - x0) * (p.pos[0] - x0) + (p.pos[1] - y0) * (p.pos[1] - y0));
+        CHECK_NEAR(d, cases[i].speed, cases[i].speed * 0.01);
+        CHECK(p.grounded);
+        CHECK_NEAR(p.pos[2], 0.5, 0.3);
+    }
+    /* movement is relative to the view yaw: yaw +90 degrees runs towards +X */
+    OskPlayer p = spawn(origin, w);
+    p.view_yaw = 1.57079633f;
+    OskInput in = test_forward(1);
+    test_run(&p, &in, 60, 1.0f / 60, w);
+    CHECK(p.pos[0] > 300 && fabsf(p.pos[1]) < 1);
+}
+
+static void test_jump(void) {
+    OskCollisionWorld *w = flat();
+    const f32 rates[2] = { 1.0f / 60, 1.0f / 30 };
+    for (int r = 0; r < 2; r++) {
+        OskPlayer p = spawn(origin, w);
+        f32 z0 = p.pos[2], peak = z0, air = 0;
+        OskInput in = test_forward(0);
+        in.pressed = in.buttons = 0x1000;
+        osk_player_update(&p, &in, rates[r], w);
+        CHECK(p.jumped && !p.grounded);
+        in.pressed = 0;
+        int landed = 0;
+        for (int i = 0; i < 300 && !landed; i++) {
+            osk_player_update(&p, &in, rates[r], w);
+            peak = fmaxf(peak, p.pos[2]);
+            air += rates[r];
+            landed = p.landed;
+        }
+        CHECK(landed);
+        CHECK_NEAR(peak - z0, 76.0, 1.5);                    /* fJumpHeightMin */
+        CHECK_NEAR(air, 2 * sqrt(2 * 76.0 / 686.7), 0.07);   /* flight time */
+        CHECK_NEAR(p.last_fall_height, 76.0, 2.0);
+        CHECK_NEAR(p.pos[2], 0.5, 0.3);
+    }
+    /* a jump press on a frame with no substep is not lost */
+    OskPlayer p = spawn(origin, w);
+    OskInput in = test_forward(0);
+    in.pressed = 0x1000;
+    osk_player_update(&p, &in, 0.004f, w);
+    in.pressed = 0;
+    test_run(&p, &in, 4, 0.005f, w);
+    CHECK(!p.grounded && p.pos[2] > 1);
+}
+
+static void test_steps(void) {
+    const f32 heights[4] = { 8, 30, 45, 100 };
+    for (int h = 0; h < 4; h++) {
+        for (int walk = 0; walk < 2; walk++) {
+            OskCollisionWorld *w = flat();
+            test_wall_y(w, 200, -500, 500, 0, heights[h]);
+            test_floor(w, -500, 200, 500, 5000, heights[h]);
+            OskPlayer p = spawn(origin, w);
+            OskInput in = test_forward(walk ? 0.4f : 1.0f);
+            test_run(&p, &in, walk ? 400 : 90, 1.0f / 60, w);
+            if (heights[h] <= s.step_height) {
+                CHECK(p.pos[1] > 260);
+                CHECK_NEAR(p.pos[2], heights[h] + 0.5, 0.5);
+                CHECK(p.grounded);
+            } else {
+                CHECK(p.pos[1] < 200 - 20);
+                CHECK(p.pos[2] < s.step_height);
+            }
+        }
+    }
+    /* staircase: 8 steps of 24 up, 30 deep, then back down */
+    OskCollisionWorld *w = flat();
+    for (int i = 0; i < 8; i++) {
+        f32 y = 100 + 30.0f * (f32)i, z = 24.0f * (f32)(i + 1);
+        test_wall_y(w, y, -500, 500, z - 24, z);
+        test_floor(w, -500, y, 500, i == 7 ? 600 : y + 30, z);
+    }
+    OskPlayer p = spawn(origin, w);
+    OskInput in = test_forward(1);
+    test_run(&p, &in, 80, 1.0f / 60, w);
+    CHECK(p.pos[1] > 330);
+    CHECK_NEAR(p.pos[2], 192.5, 1);
+    OskInput back = test_forward(1);
+    back.ly = 1;
+    test_run(&p, &back, 200, 1.0f / 60, w);
+    CHECK(p.pos[1] < 50);
+    CHECK_NEAR(p.pos[2], 0.5, 1);
+    CHECK(p.grounded);
+}
+
+static void test_slopes(void) {
+    const f32 deg[4] = { 20, 45, 60, 75 };
+    for (int i = 0; i < 4; i++) {
+        OskCollisionWorld *w = flat();
+        f32 t = tanf(deg[i] * 3.14159265f / 180.0f);
+        f32 a[3] = { -500, 200, 0 }, b[3] = { 500, 200, 0 }, c[3] = { 500, 700, 500 * t }, d[3] = { -500, 700, 500 * t };
+        test_quad(w, a, b, c, d, 1);
+        OskPlayer p = spawn(origin, w);
+        OskInput in = test_forward(1);
+        test_run(&p, &in, 90, 1.0f / 60, w); /* 1.5 s */
+        if (deg[i] < 50) {
+            CHECK(p.pos[1] > 420);
+            CHECK(p.pos[2] > (p.pos[1] - 200) * t - 1);
+            CHECK(p.grounded);
+        } else {
+            CHECK(p.pos[2] < 30);
+            CHECK(p.pos[1] < 240);
+        }
+    }
+    /* walking down a 45 degree ramp stays glued to it (no hopping) */
+    OskCollisionWorld *w = test_world();
+    f32 a[3] = { -500, -100, 100 }, b[3] = { 500, -100, 100 }, c[3] = { 500, 900, -900 }, d[3] = { -500, 900, -900 };
+    test_quad(w, a, b, c, d, 1);
+    const f32 start[3] = { 0, 0, 11 };
+    OskPlayer p = spawn(start, w);
+    OskInput in = test_forward(1);
+    int airborne = 0;
+    for (int i = 0; i < 60; i++) {
+        osk_player_update(&p, &in, 1.0f / 60, w);
+        airborne += !p.grounded;
+    }
+    CHECK(airborne == 0);
+    CHECK(p.pos[1] > 250);
+
+    /* landing on a 70 degree face slides down it to the floor */
+    OskCollisionWorld *steep = flat();
+    f32 e[3] = { -500, 0, 0 }, f[3] = { 500, 0, 0 }, g[3] = { 500, 200, 549.5f }, h[3] = { -500, 200, 549.5f };
+    test_quad(steep, e, f, g, h, 1);
+    const f32 high[3] = { 0, 60, 400 };
+    OskPlayer q;
+    osk_player_init(&q, &s, high, 0);
+    test_run(&q, NULL, 180, 1.0f / 60, steep);
+    CHECK(q.grounded);
+    CHECK_NEAR(q.pos[2], 0.5, 1);
+}
+
+static void test_walls_and_tunnelling(void) {
+    OskCollisionWorld *w = flat();
+    test_wall_y(w, 300, -3000, 3000, 0, 400);
+    /* diagonal into the wall slides along it */
+    OskPlayer p = spawn(origin, w);
+    OskInput in = test_forward(0);
+    in.lx = 0.7071f;
+    in.ly = -0.7071f;
+    test_run(&p, &in, 120, 1.0f / 30, w);
+    CHECK_NEAR(p.pos[1], 300 - 24.5, 1);
+    CHECK(p.pos[0] > 700);
+
+    /* absurd speed at 30 Hz: never through the wall */
+    OskGameSettings fast = s;
+    fast.speed_mult = 40.0f; /* ~15000 u/s */
+    fast.ground_accel = 1e7f;
+    OskPlayer f;
+    osk_player_init(&f, &fast, origin, 0);
+    OskInput run = test_forward(1);
+    for (int i = 0; i < 60; i++) {
+        osk_player_update(&f, &run, 1.0f / 30, w);
+        CHECK(f.pos[1] <= 300 - 23.9f);
+    }
+
+    /* long fall onto a floor with no thickness */
+    const f32 sky[3] = { 0, 0, 20000 };
+    OskPlayer d;
+    osk_player_init(&d, &s, sky, 0);
+    f32 lowest = sky[2];
+    for (int i = 0; i < 400; i++) {
+        osk_player_update(&d, NULL, 1.0f / 30, w);
+        lowest = fminf(lowest, d.pos[2]);
+    }
+    CHECK(lowest > -0.5f && d.grounded);
+    CHECK(d.last_fall_height > 19000);
+
+    /* wedge: two walls meeting at an acute angle never let the player through */
+    OskCollisionWorld *v = flat();
+    f32 a[3] = { -200, 0, 0 }, b[3] = { 0, 400, 0 }, c[3] = { 0, 400, 300 }, e[3] = { -200, 0, 300 };
+    f32 g[3] = { 200, 0, 0 }, h[3] = { 200, 0, 300 };
+    test_quad(v, a, b, c, e, 1);
+    test_quad(v, g, b, c, h, 1);
+    OskPlayer wp = spawn(origin, v);
+    test_run(&wp, &run, 200, 1.0f / 30, v);
+    CHECK(wp.pos[1] < 400);
+    CHECK(fabsf(wp.pos[0]) < (400 - wp.pos[1]) * 0.5f);
+    CHECK_NEAR(wp.pos[2], 0.5, 1);
+}
+
+static void test_terrain_walk_and_water(void) {
+    static f32 h[33 * 33];
+    for (int j = 0; j < 33; j++)
+        for (int i = 0; i < 33; i++) h[j * 33 + i] = 200.0f * sinf((f32)i * 0.5f) * cosf((f32)j * 0.4f);
+    OskCollisionWorld *w = test_world();
+    osk_collision_set_exterior(w, 1);
+    CHECK(osk_collision_add_terrain_heights(w, 0, 0, h, NULL) == OSK_OK);
+    f32 start[3] = { 2000, 200, 0 };
+    osk_collision_terrain_height(w, start[0], start[1], &start[2], NULL);
+    start[2] += 5;
+    OskPlayer p = spawn(start, w);
+    OskInput in = test_forward(1);
+    int below = 0, air = 0;
+    for (int i = 0; i < 600; i++) {
+        osk_player_update(&p, &in, 1.0f / 30, w);
+        f32 g;
+        if (!osk_collision_terrain_height(w, p.pos[0], p.pos[1], &g, NULL)) below++;
+        else if (p.pos[2] < g - 0.5f) below++;
+        air += !p.grounded;
+    }
+    CHECK(below == 0);
+    CHECK(air < 30);
+    /* 600 frames would reach far past the cell: the unloaded neighbour stops the player */
+    CHECK(p.pos[1] < 4096 && p.pos[1] > 3900);
+
+    /* water: the player floats at swim depth and can leave the state when it drains */
+    static f32 bed[33 * 33];
+    for (int i = 0; i < 33 * 33; i++) bed[i] = -1000;
+    OskCollisionWorld *sea = test_world();
+    osk_collision_add_terrain_heights(sea, 0, 0, bed, NULL);
+    osk_collision_set_water(sea, 0, 0, 0);
+    const f32 drop[3] = { 1000, 1000, 50 };
+    OskPlayer q;
+    osk_player_init(&q, &s, drop, 0);
+    test_run(&q, NULL, 600, 1.0f / 60, sea);
+    CHECK(q.swimming);
+    CHECK_NEAR(q.pos[2], -s.swim_depth, 1);
+}
+
+static void test_sneak(void) {
+    OskCollisionWorld *w = flat();
+    test_floor(w, -200, 150, 200, 350, 100); /* low ceiling: under standing height */
+    OskPlayer p = spawn(origin, w);
+    OskInput in = test_forward(1);
+    in.pressed = 0x0040;
+    osk_player_update(&p, &in, 1.0f / 60, w);
+    CHECK(p.sneaking);
+    in.pressed = 0;
+    for (int i = 0; i < 300 && p.pos[1] < 250; i++) osk_player_update(&p, &in, 1.0f / 60, w);
+    CHECK(p.pos[1] >= 250);
+    OskInput stand = test_forward(0);
+    stand.pressed = 0x0040;
+    osk_player_update(&p, &stand, 1.0f / 60, w);
+    CHECK(p.sneaking); /* no headroom */
+}
+
+static void record(OskPlayer *p, const OskCollisionWorld *w) {
+    osk_player_init(p, &s, origin, 0);
+    for (int i = 0; i < 900; i++) {
+        OskInput in = test_forward(0);
+        in.lx = sinf((f32)i * 0.031f);
+        in.ly = -cosf((f32)i * 0.017f);
+        in.buttons = (i / 90) & 1 ? 0x0100 : 0;
+        in.pressed = i % 77 == 0 ? 0x1000 : 0;
+        p->view_yaw = (f32)i * 0.01f;
+        osk_player_update(p, &in, (i % 3) ? 1.0f / 30 : 1.0f / 47, w);
+    }
+}
+
+static void test_determinism(void) {
+    OskCollisionWorld *w = flat();
+    for (int i = 0; i < 40; i++) {
+        f32 x = (f32)((i * 263) % 900) - 450, y = (f32)((i * 617) % 900) - 450;
+        test_wall_y(w, y, x, x + 80, 0, (f32)(10 + (i * 11) % 90));
+    }
+    OskPlayer a, b;
+    record(&a, w);
+    record(&b, w);
+    CHECK(memcmp(a.pos, b.pos, sizeof(a.pos)) == 0);
+    CHECK(memcmp(a.vel, b.vel, sizeof(a.vel)) == 0);
+    CHECK(a.pos[0] == a.pos[0] && a.pos[2] > -1);
+
+    /* 30 Hz and 60 Hz frame pacing reach the same simulation state */
+    OskPlayer c, d;
+    osk_player_init(&c, &s, origin, 0);
+    osk_player_init(&d, &s, origin, 0);
+    OskInput in = test_forward(1);
+    test_run(&c, &in, 120, 1.0f / 30, w);
+    test_run(&d, &in, 240, 1.0f / 60, w);
+    CHECK(memcmp(c.pos, d.pos, sizeof(c.pos)) == 0);
+}
+
+static void test_settings(void) {
+    OskGameSettings g;
+    osk_game_settings_defaults(&g);
+    CHECK(osk_game_settings_set_gmst(&g, "fJumpHeightMin", 152) == 1);
+    CHECK(g.jump_height == 152);
+    CHECK(osk_game_settings_set_gmst(&g, "fUnrelated", 1) == 0);
+    const f32 sped[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    osk_game_settings_set_movt(&g, OSK_MOVE_SNEAK, sped);
+    CHECK(g.move[OSK_MOVE_SNEAK].forward_run == 6 && g.move[OSK_MOVE_SNEAK].back_walk == 7);
+}
+
+int main(void) {
+    osk_game_settings_defaults(&s);
+    test_speeds();
+    test_jump();
+    test_steps();
+    test_slopes();
+    test_walls_and_tunnelling();
+    test_terrain_walk_and_water();
+    test_sneak();
+    test_determinism();
+    test_settings();
+    TEST_REPORT();
+}

@@ -917,7 +917,7 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
 
 typedef struct SweepQuery {
     const f32 *feet, *motion;
-    f32 radius, seg_len, target, tol, motion_len;
+    f32 radius, seg_len, target, tol, motion_len, backoff;
     f32 best_t;
     OskSweepHit hit;
     int found;
@@ -955,10 +955,15 @@ static void sweep_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc
         f32 approach = -gm_dot(m, n);
         if (approach <= 1e-4f * s->motion_len) return; /* parallel or separating: never gets closer */
         f32 gap = d - s->target;
-        if (gap <= s->tol || it >= 32) break;
+        if (gap <= s->tol || it >= 32) {
+            /* stop `skin` short although contact is detected at half that distance */
+            t = gm_maxf(0, t - s->backoff / approach);
+            break;
+        }
         t += gap / approach;
-        if (t > s->best_t + 1e-6f) return;
+        if (t > 1.0f || (s->found && t > s->best_t + s->backoff / approach)) return;
     }
+    if (t > s->best_t + 1e-6f) return;
     if (s->found) {
         if (t > s->best_t + 1e-6f) return;
         /* simultaneous contacts: report the most floor-like one */
@@ -1001,8 +1006,11 @@ int osk_collision_sweep_capsule(const OskCollisionWorld *w, const OskCapsule *ca
     if (!(s.motion_len > 1e-6f)) return 0;
     s.radius = cap->radius;
     s.seg_len = gm_maxf(0, cap->height - 2 * cap->radius);
-    s.target = cap->radius + skin;
-    s.tol = gm_maxf(skin * 0.25f, 0.01f);
+    /* Contact is detected at half the skin, rest is at the full skin. The band between them lets a
+     * resting capsule slide across the internal edges of a flat surface without catching. */
+    s.target = cap->radius + skin * 0.5f;
+    s.backoff = skin * 0.5f;
+    s.tol = gm_maxf(skin * 0.125f, 0.01f);
     s.best_t = 1.0f;
     f32 mn[3], mx[3];
     capsule_bounds(cap, feet, motion, skin + 1.0f, mn, mx);
@@ -1090,7 +1098,10 @@ void osk_collision_move_slide(const OskCollisionWorld *w, const OskCapsule *cap,
 
         f32 n[3];
         gm_copy(n, h.normal);
-        int walkable = n[2] >= walk_cos || (h.face_normal[2] >= walk_cos && n[2] > 0.01f);
+        /* When deflecting, only a truly shallow contact may lift the capsule; ledge edges count as
+         * walls and are left to the controller's step-up. When falling, the edge of a walkable
+         * face is somewhere to land. */
+        int walkable = n[2] >= walk_cos || (!steep_as_wall && h.face_normal[2] >= walk_cos && n[2] > 0.01f);
         if (walkable) {
             res.hit_ground = 1;
             gm_copy(res.ground_normal, h.face_normal);

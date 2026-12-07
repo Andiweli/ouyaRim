@@ -112,35 +112,43 @@ static void set_grounded(OskPlayer *p) {
     p->fall_peak_z = p->pos[2];
 }
 
-/* Move on the ground by `move` (horizontal): try step-up/forward/down, else a flat slide. */
+static f32 horizontal_dist2(const f32 a[3], const f32 b[3]) {
+    f32 dx = a[0] - b[0], dy = a[1] - b[1];
+    return dx * dx + dy * dy;
+}
+
+/* Move on the ground by `move` (horizontal): flat slide, and when that falls short (step, ramp,
+ * wall) also try step-up / forward / step-down, keeping whichever gets further. */
 static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move[3], f32 walk_cos) {
     const OskGameSettings *s = p->settings;
     OskCapsule cap = osk_player_capsule(p);
     OskSweepHit h;
-    f32 start[3], q[3];
+    f32 start[3], flat[3];
     gm_copy(start, p->pos);
-    int moving = move[0] != 0 || move[1] != 0;
+    gm_copy(flat, p->pos);
+    f32 want2 = move[0] * move[0] + move[1] * move[1];
+    if (want2 > 0) osk_collision_move_slide(w, &cap, flat, move, s->skin, walk_cos, 1, NULL);
 
-    if (moving) {
-        gm_copy(q, start);
-        f32 up[3] = { 0, 0, s->step_height };
+    if (want2 > 0 && horizontal_dist2(flat, start) < want2 * 0.999f) {
+        f32 q[3], up[3] = { 0, 0, s->step_height };
         f32 lift = s->step_height;
+        gm_copy(q, start);
         if (osk_collision_sweep_capsule(w, &cap, q, up, s->skin, &h)) lift *= h.t;
         q[2] += lift;
         osk_collision_move_slide(w, &cap, q, move, s->skin, walk_cos, 1, NULL);
         f32 down = lift + s->step_height;
-        if (osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) && walkable_hit(&h, walk_cos) &&
+        if (horizontal_dist2(q, start) > horizontal_dist2(flat, start) + 1e-4f &&
+            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) && walkable_hit(&h, walk_cos) &&
             h.point[2] - start[2] <= s->step_height + s->skin) {
             q[2] -= down * h.t;
             gm_copy(p->pos, q);
             set_grounded(p);
             return;
         }
-        gm_copy(q, start);
-        osk_collision_move_slide(w, &cap, q, move, s->skin, walk_cos, 1, NULL);
-        gm_copy(p->pos, q);
     }
 
+    gm_copy(p->pos, flat);
+    /* ground snapping: follow slopes and steps downwards */
     if (osk_collision_ground_probe(w, &cap, p->pos, s->step_height, s->skin, &h) && walkable_hit(&h, walk_cos)) {
         p->pos[2] -= s->step_height * h.t;
         set_grounded(p);
@@ -162,7 +170,7 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
     f32 dz = p->vel[2] * dt - 0.5f * s->gravity * dt * dt;
     p->vel[2] = gm_maxf(p->vel[2] - s->gravity * dt, -s->max_fall_speed);
     dz = gm_maxf(dz, -s->max_fall_speed * dt);
-    f32 vert[3] = { 0, 0, dz }, before_z = p->pos[2];
+    f32 vert[3] = { 0, 0, dz };
     OskSlideResult res;
     osk_collision_move_slide(w, &cap, p->pos, vert, s->skin, walk_cos, 0, &res);
 
@@ -173,10 +181,9 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
         set_grounded(p);
         return;
     }
-    if (dz < 0 && (res.hit_wall || res.hit_ground)) {
-        /* sliding down a steep face: keep only the speed actually achieved */
-        p->vel[2] = gm_maxf(p->vel[2], (p->pos[2] - before_z) / dt);
-        /* wedged between steep faces: treat as standing so the player can jump out */
+    if (dz < 0 && res.hit_wall) {
+        /* sliding down a steep face keeps accelerating; the projection limits the motion.
+         * wedged between steep faces: treat as standing so the player can jump out */
         if (fabsf(p->pos[2] - start_z) < 0.05f) {
             if (++p->stuck_steps > 10) set_grounded(p);
         } else {
