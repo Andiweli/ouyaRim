@@ -170,6 +170,7 @@ typedef struct OskEnvInterior {    /* CELL, with LTMP inheritance already applie
 typedef struct OskEnvWorld {
     u32 form_id;
     u32 climate;                   /* resolved through the parent worldspace; 0 = none */
+    u32 parent;                    /* WNAM parent worldspace (shares its weather regions), 0 = none */
 } OskEnvWorld;
 
 typedef struct OskEnvTable { u32 offset, count; } OskEnvTable;

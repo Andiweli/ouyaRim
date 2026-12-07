@@ -362,6 +362,7 @@ bool convert(const esm::LoadOrder &lo, Database &db, std::string *err) {
             w.form_id = r.form_id;
             w.climate = ref_sub(lo, r, d, tag("CNAM"));
             const u32 parent = ref_sub(lo, r, d, tag("WNAM"));
+            w.parent = parent;
             u16 pnam = 0;
             d.get(tag("PNAM"), pnam);
             // PNAM bit 4 = use parent climate. Parent is resolved below.
