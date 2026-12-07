@@ -91,9 +91,10 @@ enum Prog {
     P_TERRAIN,   // terrain_v + terrain_f
     P_LODMSN,    // lodmsn_v + lodmsn_f
     P_EFFECT,    // effect_v + effect_f (alpha blend, fog lerp)
-    P_EFFECT_ADD // effect_v + effect_add_f (additive, fog fade)
+    P_EFFECT_ADD, // effect_v + effect_add_f (additive, fog fade)
+    P_WATER     // water_v + water_f (flat normal: no WATR/normal texture data yet)
 };
-static const char *prog_name[] = {"lit", "foliage", "lod", "litnm", "terrain", "lodmsn", "effect", "effect_add"};
+static const char *prog_name[] = {"lit", "foliage", "lod", "litnm", "terrain", "lodmsn", "effect", "effect_add", "water"};
 
 constexpr int NV = 20;
 struct Vert {
@@ -139,12 +140,20 @@ static float blend_factor(int f, const float s[4], const float d[3], int ch) {
     }
 }
 
+// Water material block stand-in (WATR records are not converted yet): values chosen to look like
+// Skyrim's default river water; reflection colour = the weather's horizon colour.
+struct WaterParams {
+    V3 shallow = v3(0.12f, 0.19f, 0.19f), deep = v3(0.04f, 0.08f, 0.09f), refl = v3(0.6f, 0.7f, 0.8f);
+    float r0 = 0.1f, min_alpha = 0.55f, refl_amount = 0.8f, spec_power = 250.f, spec_scale = 1.f;
+};
+
 struct Raster {
+    WaterParams water;
     Frame *fb;
     const Camera *cam;
     const ShFrame *F;
     u64 tris_in = 0, tris_drawn = 0, pixels = 0;
-    u64 prog_tris[8] = {};
+    u64 prog_tris[9] = {};
 
     void project(const Vert &v, float &sx, float &sy) const {
         float inv = 1.f / v.c.z;
@@ -306,6 +315,19 @@ struct Raster {
             if (s.prog == P_EFFECT_ADD) c = sh_grade(*F, c) * (1.f - v[9]);
             else c = sh_grade(*F, sh_apply_fog(c, vv3(v + 6), v[9]));
         } break;
+        case P_WATER: {  // water_f with n = up (no normal texture): eye3-5 (camera - world), fog6-9
+            const WaterParams &W = water;
+            V3 n = v3(0, 0, 1), vdir = norm(vv3(v + 3));
+            float x = 1.f - sat(dot(n, vdir)), x2 = x * x;
+            float f = W.r0 + (1.f - W.r0) * x2 * x2 * x;
+            V3 amb = v3(F->ambient[0][2] + F->ambient[0][3], F->ambient[1][2] + F->ambient[1][3], F->ambient[2][2] + F->ambient[2][3]);
+            c = mul(lerp3(W.shallow, W.deep, f), amb + F->sun_color * sat(dot(n, F->sun_dir)));
+            c = lerp3(c, W.refl, f * W.refl_amount);
+            V3 rr = n * (2.f * dot(n, vdir)) - vdir;
+            c = c + F->sun_color * (std::pow(sat(dot(rr, F->sun_dir)), W.spec_power) * W.spec_scale);
+            c = sh_grade(*F, sh_apply_fog(c, vv3(v + 6), v[9]));
+            a = W.min_alpha + (1.f - W.min_alpha) * f;
+        } break;
         }
         out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = a;
         return true;
@@ -325,7 +347,7 @@ struct Options {
 
 struct DeferredDraw {
     float dist;
-    u64 key; u32 form;
+    u64 key; u32 form; bool lod;
     const OskMeshHeader *m;
     const float *wm;
     u32 sub;
@@ -374,6 +396,7 @@ struct Viewer {
     // Material -> program choice, mirroring the gfx/E pairing table (shader_abi.h).
     Prog choose(const OskMaterial &mat, bool near, bool lod_mesh, bool has_tangent) const {
         if (mat.flags & OSK_MAT_EFFECT) return (mat.flags & OSK_MAT_ALPHA_BLEND) && mat.blend_dst == 0 ? P_EFFECT_ADD : P_EFFECT;
+        if (mat.flags & OSK_MAT_WATER) return P_WATER;
         if (lod_mesh) return P_LOD;
         if (mat.shader_class == OSK_SHADER_FOLIAGE || (mat.flags & OSK_MAT_TREE_ANIM)) return P_FOLIAGE;
         if (opt.nm && near && has_tangent && (mat.flags & OSK_MAT_NORMAL_MAP) && !(mat.flags & OSK_MAT_MODEL_SPACE_NORMALS))
@@ -388,7 +411,7 @@ struct Viewer {
         const OskSubmesh &sm = ((const OskSubmesh *)(base + m->submesh_offset))[si];
         const OskMaterial *mats = (const OskMaterial *)(base + m->material_offset);
         const OskMaterial &mat = mats[sm.material < m->material_count ? sm.material : 0];
-        bool translucent = (mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT)) != 0;
+        bool translucent = (mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER)) != 0;
         if (mat.flags & (OSK_MAT_SKY)) return;
         // Explicit skips (counted, see --stats; converter requests in docs/visual/E2_REPORT.md):
         // (a) refraction-only heat shimmer: BSLightingShader with the normal map bound as diffuse
@@ -397,7 +420,9 @@ struct Viewer {
         if (!(mat.flags & OSK_MAT_EFFECT) && mat.diffuse_key && mat.diffuse_key == mat.normal_key) { skipped_refraction++; return; }
         // (b) FX meshes from meshes/effects/ using BSEffectShader without NiAlphaProperty: particle emitters and
         //     animated one-shots (fxbirdflockfleepine, fxpinedroppings) whose static geometry is not what the game shows.
-        if ((mat.flags & OSK_MAT_EFFECT) && !(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) && is_fx_mesh(cur_mesh_key)) {
+        //     Same for any BSEffectShader shape without NiAlphaProperty (helper geometry such as the untextured beam in
+        //     sky/clouddistant01.nif sub 1 and the flight path in critters/fchawk/fchawkwithnest.nif sub 2).
+        if ((mat.flags & OSK_MAT_EFFECT) && !(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST))) {
             skipped_fx++; return;
         }
         if (translucent && !deferred_pass) {
@@ -406,7 +431,7 @@ struct Viewer {
             if (wm) c = v3(wm[0] * c.x + wm[1] * c.y + wm[2] * c.z + wm[3], wm[4] * c.x + wm[5] * c.y + wm[6] * c.z + wm[7],
                            wm[8] * c.x + wm[9] * c.y + wm[10] * c.z + wm[11]);
             V3 d = c - cam.pos;
-            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, m, wm, si});
+            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, lod_mesh, m, wm, si});
             return;
         }
         const u8 *vb = base + m->vertex_offset;
@@ -435,8 +460,9 @@ struct Viewer {
         st.alpha_test = (mat.flags & OSK_MAT_ALPHA_TEST) != 0;
         st.alpha_ref = mat.alpha_ref / 255.f;
         st.two_sided = (mat.flags & OSK_MAT_TWO_SIDED) != 0;
-        st.blend = translucent && (mat.flags & OSK_MAT_ALPHA_BLEND);
+        st.blend = translucent && (mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_WATER));
         st.src = mat.blend_src; st.dst = mat.blend_dst;
+        if (mat.flags & OSK_MAT_WATER) { st.src = 6; st.dst = 7; st.two_sided = true; }
         st.zwrite = !(mat.flags & OSK_MAT_NO_ZWRITE) && !st.blend;
         st.spec = prog == P_LITNM && (mat.flags & OSK_MAT_SPECULAR);
         st.spec_color = v3(mat.specular[0], mat.specular[1], mat.specular[2]);
@@ -517,6 +543,11 @@ struct Viewer {
                 o.v[2] = ec.x; o.v[3] = ec.y; o.v[4] = ec.z; o.v[5] = col[3] / 255.f * mat_alpha;
                 o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
             } break;
+            case P_WATER: {
+                V3 e = cam.pos - wp;
+                o.v[3] = e.x; o.v[4] = e.y; o.v[5] = e.z;
+                o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
+            } break;
             default: break;
             }
         }
@@ -538,8 +569,40 @@ struct Viewer {
 
     void flush_translucent(Raster &r, const Camera &cam) {
         std::sort(deferred.begin(), deferred.end(), [](const DeferredDraw &a, const DeferredDraw &b) { return a.dist > b.dist; });
-        for (const DeferredDraw &d : deferred) { cur_mesh_key = d.key; cur_form = d.form; draw_submesh(r, cam, d.m, d.wm, d.sub, false, nullptr, true); }
+        for (const DeferredDraw &d : deferred) { cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; draw_submesh(r, cam, d.m, d.wm, d.sub, d.lod, nullptr, true); }
+        cull_loaded = false;
         deferred.clear();
+    }
+
+    // Cell water plane (OSK_CELLF_HAS_WATER at water_height), drawn as two triangles in the translucent pass.
+    struct WaterQuad { float dist; int cx, cy; float z; };
+    std::vector<WaterQuad> water_quads;
+    void draw_water_quads(Raster &r, const Camera &cam) {
+        std::sort(water_quads.begin(), water_quads.end(), [](const WaterQuad &a, const WaterQuad &b) { return a.dist > b.dist; });
+        DrawState st;
+        st.prog = P_WATER; st.blend = true; st.src = 6; st.dst = 7; st.zwrite = false; st.two_sided = true;
+        st.id = (int)recs.size();
+        recs.push_back({0, 0, OSK_MAT_WATER, P_WATER, 6, 7, 0, 0});
+        const int S = 8;  // subdivide so per-vertex fog/eye interpolation stays close to per-pixel
+        for (const WaterQuad &q : water_quads) {
+            Vert g[S + 1][S + 1];
+            for (int j = 0; j <= S; j++)
+                for (int i = 0; i <= S; i++) {
+                    V3 wp = v3((q.cx + (float)i / S) * OSK_CELL_SIZE, (q.cy + (float)j / S) * OSK_CELL_SIZE, q.z);
+                    Vert &o = g[j][i];
+                    o.c = cam.to_cam(wp);
+                    std::memset(o.v, 0, sizeof o.v);
+                    V3 e = cam.pos - wp;
+                    o.v[3] = e.x; o.v[4] = e.y; o.v[5] = e.z;
+                    Fog fg = sh_fog(F, cam.clip_len(o.c));
+                    o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
+                }
+            for (int j = 0; j < S; j++)
+                for (int i = 0; i < S; i++) {
+                    r.tri(g[j][i], g[j][i + 1], g[j + 1][i + 1], st);
+                    r.tri(g[j][i], g[j + 1][i + 1], g[j + 1][i], st);
+                }
+        }
     }
 
     // terrain_v / terrain_f
@@ -750,7 +813,9 @@ int main(int argc, char **argv) {
             float *p = &fb.rgb[((size_t)y * fb.w + x) * 3];
             p[0] = c.x; p[1] = c.y; p[2] = c.z;
         }
-    Raster r{&fb, &cam, &vw.F};
+    Raster r{};
+    r.fb = &fb; r.cam = &cam; r.F = &vw.F;
+    r.water.refl = vw.F.sky[1];
     auto t0 = std::chrono::steady_clock::now();
     int cells = 0, refs = 0;
     for (int cy = ccy - radius; cy <= ccy + radius; cy++) {
@@ -761,6 +826,10 @@ int main(int argc, char **argv) {
             auto *ch = (const OskCellHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_CELL, world_form, (u32)cx, (u32)cy), &sz);
             if (!ch || ch->magic != OSK_CELL_MAGIC) continue;
             cells++;
+            if (ch->flags & OSK_CELLF_HAS_WATER) {
+                float dx = (cx + 0.5f) * OSK_CELL_SIZE - cam.pos.x, dy = (cy + 0.5f) * OSK_CELL_SIZE - cam.pos.y;
+                vw.water_quads.push_back({dx * dx + dy * dy, cx, cy, ch->water_height});
+            }
             const u8 *cb = (const u8 *)ch;
             const OskCellRef *rf = (const OskCellRef *)(cb + ch->ref_offset);
             const u64 *mk = (const u64 *)(cb + ch->mesh_offset);
@@ -776,6 +845,7 @@ int main(int argc, char **argv) {
         }
     }
     if (vw.opt.lod) vw.draw_lod(r, cam, world_form, "tamriel");
+    vw.draw_water_quads(r, cam);
     vw.flush_translucent(r, cam);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
@@ -812,7 +882,7 @@ int main(int argc, char **argv) {
         std::printf("skipped: refraction shimmer %llu, fx emitters without alpha %llu\n", (unsigned long long)vw.skipped_refraction,
                     (unsigned long long)vw.skipped_fx);
         std::printf("program tris:");
-        for (int i = 0; i < 8; i++) std::printf(" %s=%llu", prog_name[i], (unsigned long long)r.prog_tris[i]);
+        for (int i = 0; i < 9; i++) std::printf(" %s=%llu", prog_name[i], (unsigned long long)r.prog_tris[i]);
         std::printf("\n");
     }
     return 0;
