@@ -1,0 +1,355 @@
+// osk-mesh: NIF/BTR/BTO (from BSAs) -> meshes.osk (OSKM payloads) + validation reports, optionally
+// followed by conversion of the referenced texture closure into textures.osk.
+//   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
+//            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
+//            [--tangents auto|computed|source]
+//            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
+// Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
+#include "bsa.h"
+#include "mesh.h"
+#include "texture_driver.h"
+#include "util.h"
+
+#include "common/pak_writer.h"
+
+#include <osk/hash.h>
+#include <osk/pak.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+#include <thread>
+
+using namespace oska;
+
+static std::string norm_mesh_path(const std::string &s) {
+    std::string p = norm_path(s);
+    if (!starts_with(p, "meshes/")) p = "meshes/" + p;
+    return p;
+}
+
+static int usage() {
+    std::fprintf(stderr,
+                 "usage: osk-mesh [--outdir DIR] [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]... [--all]\n"
+                 "                [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]\n"
+                 "                [--tangents auto|computed|source]\n"
+                 "                [--textures] [--tex-out textures.osk] [--tex-list file]... [--tex-bsa t.bsa]...\n");
+    return 2;
+}
+
+int main(int argc, char **argv) {
+    std::string data = default_skyrim_data_dir(), outdir = default_out_dir();
+    std::string out, report, tex_out;
+    std::vector<std::string> bsas, tex_bsas, lists, tex_lists, prefixes;
+    bool all = false, textures = false;
+    unsigned threads = std::thread::hardware_concurrency();
+    MeshOptions opt;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) { std::fprintf(stderr, "missing value for %s\n", a.c_str()); std::exit(2); }
+            return argv[++i];
+        };
+        if (a == "--data") data = next();
+        else if (a == "--outdir") outdir = next();
+        else if (a == "--bsa") bsas.push_back(next());
+        else if (a == "--tex-bsa") tex_bsas.push_back(next());
+        else if (a == "--list") lists.push_back(next());
+        else if (a == "--tex-list") tex_lists.push_back(next());
+        else if (a == "--prefix") prefixes.push_back(norm_mesh_path(next()));
+        else if (a == "--all") all = true;
+        else if (a == "--out") out = next();
+        else if (a == "--report") report = next();
+        else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
+        else if (a == "--no-optimize") opt.optimize = false;
+        else if (a == "--textures") textures = true;
+        else if (a == "--tex-out") tex_out = next();
+        else if (a == "--tangents") {
+            std::string v = next();
+            opt.tangents = v == "computed" ? TangentSource::Computed : v == "source" ? TangentSource::Source : TangentSource::Auto;
+        } else return usage();
+    }
+    make_dirs(outdir);
+    if (out.empty()) out = outdir + "/meshes.osk";
+    if (report.empty()) report = outdir + "/meshes_report";
+    if (tex_out.empty()) tex_out = outdir + "/textures.osk";
+
+    BsaSet set;
+    std::string err;
+    if (bsas.empty()) {
+        if (!set.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    } else {
+        for (auto &b : bsas)
+            if (!set.add(b, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    }
+
+    std::vector<std::string> paths;
+    for (auto &l : lists) {
+        auto lines = read_lines(l);
+        if (lines.empty()) std::fprintf(stderr, "warning: list %s empty or missing\n", l.c_str());
+        for (auto &s : lines) paths.push_back(norm_mesh_path(s));
+    }
+    if (all) prefixes.push_back("meshes/");
+    for (auto &p : prefixes)
+        for (auto &s : set.list(p))
+            if (ends_with(s, ".nif") || ends_with(s, ".btr") || ends_with(s, ".bto")) paths.push_back(s);
+    std::sort(paths.begin(), paths.end());
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+    if (paths.empty()) { std::fprintf(stderr, "nothing to convert (use --list/--prefix/--all)\n"); return usage(); }
+
+    Timer timer;
+    osk::PakWriter pak;
+    if (!pak.open(out)) { std::fprintf(stderr, "error: cannot create %s\n", out.c_str()); return 1; }
+
+    // aggregates
+    size_t ok = 0, failed = 0, missing = 0, empty = 0;
+    u64 src_bytes = 0, out_bytes = 0, tot_v = 0, tot_i = 0, tot_sub = 0, tot_src_v = 0, tot_src_t = 0;
+    u64 degenerate = 0, zero_area = 0, index_errors = 0, skinned = 0, collision = 0, hidden = 0, particles = 0;
+    u64 tan_cmp = 0, from_src = 0, computed = 0, msn = 0, lod_nm_drop = 0, nm_meshes = 0, split_meshes = 0;
+    double dot_t = 0, dot_b = 0, acmr_b = 0, acmr_a = 0;
+    f32 max_quant_nonlod = 0;
+    std::string max_quant_nonlod_path;
+    f32 max_quant = 0, max_rel_quant = 0, max_uv_err = 0, max_bounds_err = 0, uv_abs_max = 0;
+    std::string max_quant_path, max_uv_path;
+    u64 uv_over16 = 0, uv_over64 = 0, uv_clamped = 0, uv_recentered = 0, uv_err_1024 = 0;
+    std::map<std::string, u64> block_types, unhandled, shader_blocks;
+    std::map<std::string, u64> mat_flags, shader_classes;
+    std::set<std::string> tex_closure;
+    std::vector<std::string> uv_clamped_list;
+    std::vector<std::string> fail_list, missing_list, empty_list, validate_fail;
+    static const char *flag_names[] = {"ALPHA_TEST", "ALPHA_BLEND", "TWO_SIDED", "VERTEX_COLOR", "VERTEX_ALPHA",
+                                       "NORMAL_MAP", "GLOW", "ENV_MAP", "SPECULAR", "EFFECT", "TREE_ANIM", "DECAL",
+                                       "NO_ZWRITE", "SKY", "WATER", "HAS_SKIN_TINT", "MODEL_SPACE_NORMALS(ext)"};
+    static const char *class_names[] = {"LIT", "LIT_NM", "FOLIAGE", "EFFECT", "SKIN", "HAIR", "WATER", "SKY", "LOD"};
+
+    std::string json = "{\n  \"meshes\": [\n";
+    bool first = true;
+    struct Item {
+        std::string path, err;
+        bool missing = false, ok = false;
+        u64 src = 0;
+        MeshResult res;
+    };
+    const size_t kChunk = 512;
+    for (size_t c0 = 0; c0 < paths.size(); c0 += kChunk) {
+        size_t cn = std::min(kChunk, paths.size() - c0);
+        std::vector<Item> items(cn);
+        parallel_for(cn, threads, [&](size_t i) {
+            Item &it = items[i];
+            it.path = paths[c0 + i];
+            if (!set.find(it.path)) { it.missing = true; return; }
+            std::vector<u8> d;
+            if (!set.extract(it.path, d, &it.err)) return;
+            it.src = d.size();
+            it.ok = convert_nif(d.data(), d.size(), it.path, opt, it.res, it.err);
+            if (it.ok) {
+                std::string v = validate_oskm(it.res.payload.data(), it.res.payload.size());
+                if (!v.empty()) { it.ok = false; it.err = "validation: " + v; }
+            }
+        });
+        for (Item &it : items) {
+            if (it.missing) { missing++; missing_list.push_back(it.path); continue; }
+            const MeshStats &s = it.res.stats;
+            for (auto &kv : s.block_types) block_types[kv.first] += kv.second;
+            for (auto &kv : s.unhandled_blocks) unhandled[kv.first] += kv.second;
+            skinned += s.skinned_skipped;
+            collision += s.collision_objects;
+            hidden += s.hidden_skipped;
+            particles += s.particle_skipped;
+            if (!it.ok) {
+                if (it.err == "no static geometry") {
+                    empty++;
+                    empty_list.push_back(it.path + fmt(" (skinned %u, particles %u)", s.skinned_skipped, s.particle_skipped));
+                } else {
+                    failed++;
+                    fail_list.push_back(it.path + ": " + it.err);
+                }
+                continue;
+            }
+            pak.add(osk_path_key(it.path.c_str()), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
+            ok++;
+            src_bytes += it.src;
+            out_bytes += it.res.payload.size();
+            tot_v += s.vertices;
+            tot_i += s.indices;
+            tot_sub += s.submeshes;
+            tot_src_v += s.src_vertices;
+            tot_src_t += s.src_triangles;
+            degenerate += s.degenerate_dropped;
+            zero_area += s.zero_area_tris;
+            index_errors += s.index_errors;
+            tan_cmp += s.tangent_compared;
+            dot_t += s.dot_tan_sum;
+            dot_b += s.dot_bitan_sum;
+            from_src += s.tangents_from_source;
+            computed += s.tangents_computed;
+            msn += s.model_space_normals;
+            lod_nm_drop += s.lod_normal_maps_dropped;
+            nm_meshes += s.vertex_format == OSK_VF_STATIC_NM;
+            split_meshes += s.submeshes > s.materials;
+            for (auto &kv : s.shader_blocks) shader_blocks[kv.first] += kv.second;
+            if (s.quant_max_err > max_quant) { max_quant = s.quant_max_err; max_quant_path = it.path; }
+            if (!is_lod_mesh_path(it.path) && s.quant_max_err > max_quant_nonlod) {
+                max_quant_nonlod = s.quant_max_err;
+                max_quant_nonlod_path = it.path;
+            }
+            acmr_b += s.acmr_before_sum;
+            acmr_a += s.acmr_after_sum;
+            f32 ext = 0;
+            for (int k = 0; k < 3; k++) ext = std::max(ext, s.src_max[k] - s.src_min[k]);
+            if (ext >= 1.f) max_rel_quant = std::max(max_rel_quant, s.quant_max_err / ext);
+            if (s.uv_half_max_err > max_uv_err) { max_uv_err = s.uv_half_max_err; max_uv_path = it.path; }
+            f32 uvm = std::max(std::max(std::fabs(s.uv_min[0]), std::fabs(s.uv_max[0])),
+                               std::max(std::fabs(s.uv_min[1]), std::fabs(s.uv_max[1])));
+            uv_abs_max = std::max(uv_abs_max, uvm);
+            uv_over16 += uvm > 16;
+            uv_over64 += uvm > 64;
+            max_bounds_err = std::max(max_bounds_err, s.bounds_err);
+            uv_clamped += s.uv_clamped;
+            uv_recentered += s.uv_recentered;
+            uv_err_1024 += s.uv_half_max_err > 1.f / 1024.f;
+            if (s.uv_clamped) uv_clamped_list.push_back(it.path + fmt(" (%u)", s.uv_clamped));
+            for (auto &m : it.res.materials) {
+                for (int b = 0; b < 17; b++)
+                    if (m.flags & (1u << b)) mat_flags[flag_names[b]]++;
+                shader_classes[m.shader_class < 9 ? class_names[m.shader_class] : "?"]++;
+            }
+            for (auto &t : it.res.textures) tex_closure.insert(t);
+            json += std::string(first ? "" : ",\n") +
+                    fmt("    {\"path\":\"%s\",\"fmt\":%u,\"v\":%u,\"i\":%u,\"sub\":%u,\"mat\":%u,\"geoms\":%u,"
+                        "\"src_v\":%u,\"src_t\":%u,\"degenerate\":%u,\"zero_area\":%u,\"index_errors\":%u,"
+                        "\"skinned\":%u,\"collision\":%u,\"quant_err\":%.5g,\"quant_step\":[%.5g,%.5g,%.5g],"
+                        "\"uv_min\":[%.4g,%.4g],\"uv_max\":[%.4g,%.4g],\"uv_half_err\":%.4g,\"bounds_err\":%.5g,"
+                        "\"src_min\":[%.3f,%.3f,%.3f],\"src_max\":[%.3f,%.3f,%.3f],\"tex\":%zu,\"bytes\":%zu}",
+                        json_escape(it.path).c_str(), s.vertex_format, s.vertices, s.indices, s.submeshes, s.materials,
+                        s.geoms, s.src_vertices, s.src_triangles, s.degenerate_dropped, s.zero_area_tris,
+                        s.index_errors, s.skinned_skipped, s.collision_objects, s.quant_max_err, s.quant_step[0],
+                        s.quant_step[1], s.quant_step[2], s.uv_min[0], s.uv_min[1], s.uv_max[0], s.uv_max[1],
+                        s.uv_half_max_err, s.bounds_err, s.src_min[0], s.src_min[1], s.src_min[2], s.src_max[0],
+                        s.src_max[1], s.src_max[2], it.res.textures.size(), it.res.payload.size());
+            first = false;
+        }
+        std::fprintf(stderr, "\r  meshes %zu/%zu", std::min(paths.size(), c0 + cn), paths.size());
+    }
+    std::fprintf(stderr, "\n");
+    pak.finish();
+    double secs = timer.sec();
+
+    // texture closure list (always written; consumed by osk-tex --list or --textures below)
+    std::string closure_txt;
+    for (auto &t : tex_closure) closure_txt += t + "\n";
+    write_text(outdir + "/textures_referenced.txt", closure_txt);
+
+    auto jlist = [](const std::vector<std::string> &v) {
+        std::string s = "[";
+        for (size_t i = 0; i < v.size(); i++) s += (i ? "," : "") + std::string("\"") + json_escape(v[i]) + "\"";
+        return s + "]";
+    };
+    auto jmap = [](const std::map<std::string, u64> &m) {
+        std::string s = "{";
+        bool f = true;
+        for (auto &kv : m) { s += fmt("%s\"%s\":%llu", f ? "" : ",", json_escape(kv.first).c_str(), (unsigned long long)kv.second); f = false; }
+        return s + "}";
+    };
+    json += "\n  ],\n";
+    json += "  \"failed\": " + jlist(fail_list) + ",\n";
+    json += "  \"missing\": " + jlist(missing_list) + ",\n";
+    json += "  \"no_static_geometry\": " + jlist(empty_list) + ",\n";
+    json += "  \"uv_clamped\": " + jlist(uv_clamped_list) + ",\n";
+    json += "  \"block_types\": " + jmap(block_types) + ",\n";
+    json += "  \"unhandled_in_graph\": " + jmap(unhandled) + ",\n";
+    json += "  \"shader_blocks\": " + jmap(shader_blocks) + ",\n";
+    json += "  \"material_flags\": " + jmap(mat_flags) + ",\n";
+    json += "  \"shader_classes\": " + jmap(shader_classes) + ",\n";
+    json += fmt("  \"tangent_validation\": {\"compared\":%llu,\"mean_dot_computed_dPdu_vs_nif_Tangents\":%.4f,"
+                "\"mean_dot_computed_dPdu_vs_nif_Bitangents\":%.4f,\"from_source\":%llu,\"computed\":%llu},\n",
+                (unsigned long long)tan_cmp, tan_cmp ? dot_t / tan_cmp : 0.0, tan_cmp ? dot_b / tan_cmp : 0.0,
+                (unsigned long long)from_src, (unsigned long long)computed);
+    json += fmt("  \"summary\": {\"requested\":%zu,\"converted\":%zu,\"failed\":%zu,\"missing\":%zu,"
+                "\"no_static_geometry\":%zu,\"src_bytes\":%llu,\"out_bytes\":%llu,\"vertices\":%llu,\"indices\":%llu,"
+                "\"submeshes\":%llu,\"seconds\":%.2f,\"max_quant_err\":%.5g,\"max_rel_quant_err\":%.3g,"
+                "\"max_uv_half_err\":%.4g,\"max_bounds_err\":%.5g,\"textures_referenced\":%zu}\n}\n",
+                paths.size(), ok, failed, missing, empty, (unsigned long long)src_bytes, (unsigned long long)out_bytes,
+                (unsigned long long)tot_v, (unsigned long long)tot_i, (unsigned long long)tot_sub, secs, max_quant,
+                max_rel_quant, max_uv_err, max_bounds_err, tex_closure.size());
+    write_text(report + ".json", json);
+
+    std::string t;
+    t += fmt("OSKM mesh conversion -> %s\n", out.c_str());
+    t += fmt("requested %zu  converted %zu  failed %zu  missing %zu  no-static-geometry %zu\n", paths.size(), ok, failed,
+             missing, empty);
+    t += fmt("NIF %.1f MB -> OSKM %.1f MB  in %.2fs (%u threads)\n", src_bytes / 1048576.0, out_bytes / 1048576.0, secs,
+             threads);
+    t += fmt("vertices %llu (source %llu)  triangles %llu (source %llu)  submeshes %llu  STATIC_NM meshes %llu  split>65535 %llu\n",
+             (unsigned long long)tot_v, (unsigned long long)tot_src_v, (unsigned long long)(tot_i / 3),
+             (unsigned long long)tot_src_t, (unsigned long long)tot_sub, (unsigned long long)nm_meshes,
+             (unsigned long long)split_meshes);
+    t += fmt("degenerate dropped %llu  zero-area kept %llu  index errors %llu\n", (unsigned long long)degenerate,
+             (unsigned long long)zero_area, (unsigned long long)index_errors);
+    t += fmt("skipped: skinned shapes %llu, particle systems %llu, hidden %llu; collision objects (ignored) %llu\n",
+             (unsigned long long)skinned, (unsigned long long)particles, (unsigned long long)hidden,
+             (unsigned long long)collision);
+    t += fmt("quantisation: max abs error %.4f units (%s), max relative %.2e of extent; bounds err max %.4f\n",
+             max_quant, max_quant_path.c_str(), max_rel_quant, max_bounds_err);
+    t += fmt("quantisation (non-LOD meshes): max abs error %.4f units (%s)\n", max_quant_nonlod,
+             max_quant_nonlod_path.c_str());
+    t += fmt("vertex cache ACMR (32-entry FIFO, triangle-weighted): before %.3f  after %.3f\n",
+             tot_i ? acmr_b / (tot_i / 3.0) : 0.0, tot_i ? acmr_a / (tot_i / 3.0) : 0.0);
+    t += fmt("uv: max |uv| %.2f, meshes |uv|>16: %llu, >64: %llu, max half-float error %.5f (%s)\n", uv_abs_max,
+             (unsigned long long)uv_over16, (unsigned long long)uv_over64, max_uv_err, max_uv_path.c_str());
+    t += fmt("uv: submesh axes re-centred by an integer (wrap) %llu; meshes with half-float uv error > 1/1024 "
+             "(0.5 texel @512): %llu\n", (unsigned long long)uv_recentered, (unsigned long long)uv_err_1024);
+    t += fmt("uv components clamped (broken source UVs) %llu in %zu meshes:\n", (unsigned long long)uv_clamped,
+             uv_clamped_list.size());
+    for (auto &u : uv_clamped_list) t += "  " + u + "\n";
+    t += fmt("tangents: from NIF %llu geoms, computed %llu; validation over %llu verts: mean dot(computed dP/du, "
+             "nif 'Tangents') = %.4f, dot(.., nif 'Bitangents') = %.4f\n",
+             (unsigned long long)from_src, (unsigned long long)computed, (unsigned long long)tan_cmp,
+             tan_cmp ? dot_t / tan_cmp : 0.0, tan_cmp ? dot_b / tan_cmp : 0.0);
+    t += fmt("model-space normal maps %llu, LOD normal maps dropped %llu, textures referenced %zu\n",
+             (unsigned long long)msn, (unsigned long long)lod_nm_drop, tex_closure.size());
+    t += "material flags (materials):\n";
+    for (auto &kv : mat_flags) t += fmt("  %-26s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
+    t += "shader classes (materials):\n";
+    for (auto &kv : shader_classes) t += fmt("  %-10s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
+    t += "shader property blocks (geometries):\n";
+    for (auto &kv : shader_blocks) t += fmt("  %-30s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
+    t += "block types met in scene graph but not converted:\n";
+    for (auto &kv : unhandled) t += fmt("  %-40s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
+    t += "all block types (count):\n";
+    for (auto &kv : block_types) t += fmt("  %-40s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
+    t += fmt("failed (%zu):\n", fail_list.size());
+    for (auto &f : fail_list) t += "  " + f + "\n";
+    t += fmt("missing (%zu):\n", missing_list.size());
+    for (size_t i = 0; i < missing_list.size() && i < 200; i++) t += "  " + missing_list[i] + "\n";
+    t += fmt("no static geometry (%zu):\n", empty_list.size());
+    for (size_t i = 0; i < empty_list.size() && i < 100; i++) t += "  " + empty_list[i] + "\n";
+    write_text(report + ".txt", t);
+
+    std::printf("meshes: requested %zu converted %zu failed %zu missing %zu empty %zu | %.1f MB -> %.1f MB | %.2fs\n",
+                paths.size(), ok, failed, missing, empty, src_bytes / 1048576.0, out_bytes / 1048576.0, secs);
+    std::printf("wrote %s, %s.json/.txt, %s/textures_referenced.txt (%zu)\n", out.c_str(), report.c_str(),
+                outdir.c_str(), tex_closure.size());
+
+    if (textures) {
+        BsaSet tset;
+        if (tex_bsas.empty()) {
+            if (!tset.open_data_dir(data, {"Textures"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        } else {
+            for (auto &b : tex_bsas)
+                if (!tset.add(b, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        }
+        std::vector<std::string> tp(tex_closure.begin(), tex_closure.end());
+        for (auto &l : tex_lists)
+            for (auto &s : read_lines(l)) tp.push_back(norm_texture_path(s));
+        TexOptions topt;
+        TexBatchSummary ts = convert_textures(tset, tp, tex_out, outdir + "/textures_report", topt, threads);
+        std::printf("textures: requested %zu converted %zu missing %zu failed %zu | %.1f MB -> %.1f MB | %.2fs\n",
+                    ts.requested, ts.converted, ts.missing, ts.failed, ts.src_bytes / 1048576.0,
+                    ts.out_bytes / 1048576.0, ts.seconds);
+    }
+    return failed ? 1 : 0;
+}

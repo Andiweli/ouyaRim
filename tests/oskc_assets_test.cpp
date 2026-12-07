@@ -1,0 +1,613 @@
+// B1 asset compiler host tests. All inputs are synthesised in-memory (tiny BSA/NIF/DDS byte buffers);
+// no Bethesda data is read.
+#include "bsa.h"
+#include "dds.h"
+#include "mesh.h"
+#include "nif.h"
+#include "texture.h"
+#include "util.h"
+
+#include <osk/hash.h>
+#include <osk/mesh.h>
+#include <osk/texture.h>
+
+#include <zlib.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace oska;
+
+static int g_fail = 0;
+#define CHECK(c)                                                                  \
+    do {                                                                          \
+        if (!(c)) {                                                               \
+            std::fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c);      \
+            g_fail++;                                                             \
+        }                                                                         \
+    } while (0)
+
+struct W {
+    std::vector<u8> b;
+    template <class T> void put(T v) { const u8 *p = (const u8 *)&v; b.insert(b.end(), p, p + sizeof v); }
+    void u8_(u8 v) { put(v); }
+    void u16_(u16 v) { put(v); }
+    void u32_(u32 v) { put(v); }
+    void s32_(s32 v) { put(v); }
+    void u64_(u64 v) { put(v); }
+    void f(f32 v) { put(v); }
+    void raw(const void *p, size_t n) { b.insert(b.end(), (const u8 *)p, (const u8 *)p + n); }
+    void str(const std::string &s) { raw(s.data(), s.size()); }
+    void sized(const std::string &s) { u32_((u32)s.size()); str(s); }
+    size_t size() const { return b.size(); }
+};
+
+// ---------------------------------------------------------------- util
+static void test_util() {
+    for (float f : {0.f, 1.f, -2.5f, 0.333f, 65504.f, 1e-5f, 1024.25f}) {
+        float r = f16_to_f32(f32_to_f16(f));
+        CHECK(std::fabs(r - f) <= std::fabs(f) * 1e-3f + 1e-7f);
+    }
+    CHECK(f32_to_f16(1.f) == 0x3C00);
+    CHECK(f32_to_f16(-2.f) == 0xC000);
+    CHECK(norm_texture_path("Architecture\\Whiterun\\Foo.DDS") == "textures/architecture/whiterun/foo.dds");
+    CHECK(norm_texture_path("Data\\Textures\\A.dds") == "textures/a.dds");
+    CHECK(norm_texture_path("") == "");
+    CHECK(norm_path("\\Meshes\\X.nif") == "meshes/x.nif");
+}
+
+// ---------------------------------------------------------------- BSA
+struct SynthFile { std::string folder, name; std::vector<u8> data; bool toggle_compress; };
+
+static std::vector<u8> make_bsa(const std::vector<SynthFile> &files, bool default_compressed, bool embed_names) {
+    // group by folder (input already grouped)
+    std::vector<std::string> folders;
+    for (auto &f : files)
+        if (folders.empty() || folders.back() != f.folder) folders.push_back(f.folder);
+    u32 flags = 0x1 | 0x2 | (default_compressed ? 0x4 : 0) | (embed_names ? 0x100 : 0);
+    u32 total_folder_names = 0, total_file_names = 0;
+    for (auto &f : folders) total_folder_names += (u32)f.size() + 1;
+    for (auto &f : files) total_file_names += (u32)f.name.size() + 1;
+    W w;
+    w.u32_(OSK_FOURCC('B', 'S', 'A', 0));
+    w.u32_(104);
+    w.u32_(36);
+    w.u32_(flags);
+    w.u32_((u32)folders.size());
+    w.u32_((u32)files.size());
+    w.u32_(total_folder_names);
+    w.u32_(total_file_names);
+    w.u16_(0);
+    w.u16_(0);
+    size_t folder_rec = w.size();
+    for (size_t i = 0; i < folders.size(); i++) { w.u64_(i); w.u32_(0); w.u32_(0); }
+    std::vector<size_t> file_rec_pos(files.size());
+    size_t fi = 0;
+    for (size_t i = 0; i < folders.size(); i++) {
+        u32 count = 0;
+        size_t at = w.size();
+        w.u8_((u8)(folders[i].size() + 1));
+        w.str(folders[i]);
+        w.u8_(0);
+        while (fi < files.size() && files[fi].folder == folders[i]) {
+            file_rec_pos[fi] = w.size();
+            w.u64_(fi);
+            w.u32_(0);
+            w.u32_(0);
+            fi++;
+            count++;
+        }
+        u32 cnt = count, off = (u32)(at + total_file_names);
+        std::memcpy(&w.b[folder_rec + i * 16 + 8], &cnt, 4);
+        std::memcpy(&w.b[folder_rec + i * 16 + 12], &off, 4);
+    }
+    for (auto &f : files) { w.str(f.name); w.u8_(0); }
+    for (size_t i = 0; i < files.size(); i++) {
+        const SynthFile &f = files[i];
+        u32 off = (u32)w.size();
+        size_t start = w.size();
+        if (embed_names) {
+            std::string full = f.folder + "\\" + f.name;
+            w.u8_((u8)full.size());
+            w.str(full);
+        }
+        bool comp = default_compressed != f.toggle_compress;
+        if (comp) {
+            uLongf cl = compressBound((uLong)f.data.size());
+            std::vector<u8> c(cl);
+            compress(c.data(), &cl, f.data.data(), (uLong)f.data.size());
+            w.u32_((u32)f.data.size());
+            w.raw(c.data(), cl);
+        } else {
+            w.raw(f.data.data(), f.data.size());
+        }
+        u32 sz = (u32)(w.size() - start) | (f.toggle_compress ? 0x40000000u : 0);
+        std::memcpy(&w.b[file_rec_pos[i] + 8], &sz, 4);
+        std::memcpy(&w.b[file_rec_pos[i] + 12], &off, 4);
+    }
+    return w.b;
+}
+
+static void test_bsa() {
+    std::vector<u8> a(300), b(5000);
+    for (size_t i = 0; i < a.size(); i++) a[i] = (u8)i;
+    for (size_t i = 0; i < b.size(); i++) b[i] = (u8)(i * 7 % 13);
+    for (int variant = 0; variant < 4; variant++) {
+        bool defc = variant & 1, embed = (variant & 2) != 0;
+        std::vector<SynthFile> fs = {{"meshes\\clutter", "Cup01.nif", a, false},
+                                     {"meshes\\clutter", "plate.nif", b, true},
+                                     {"textures\\x", "y.dds", a, false}};
+        BsaArchive arc;
+        CHECK(arc.open_memory(make_bsa(fs, defc, embed)));
+        CHECK(arc.files().size() == 3);
+        std::vector<u8> out;
+        const BsaFile *f = arc.find("Meshes\\Clutter\\CUP01.NIF");
+        CHECK(f && arc.extract(*f, out) && out == a);
+        CHECK(f && f->compressed == defc);
+        f = arc.find("meshes/clutter/plate.nif");
+        CHECK(f && arc.extract(*f, out) && out == b);
+        CHECK(f && f->compressed == !defc);
+        f = arc.find("textures/x/y.dds");
+        CHECK(f && arc.extract(*f, out) && out == a);
+        CHECK(!arc.find("textures/x/z.dds"));
+    }
+    // override: later archive wins
+    BsaSet set;
+    auto a1 = std::make_unique<BsaArchive>();
+    auto a2 = std::make_unique<BsaArchive>();
+    CHECK(a1->open_memory(make_bsa({{"meshes", "a.nif", a, false}, {"meshes", "b.nif", a, false}}, true, false), "base"));
+    CHECK(a2->open_memory(make_bsa({{"meshes", "a.nif", b, false}}, false, false), "update"));
+    set.add_archive(std::move(a1));
+    set.add_archive(std::move(a2));
+    std::vector<u8> out;
+    CHECK(set.extract("meshes/a.nif", out) && out == b);
+    CHECK(set.extract("meshes/b.nif", out) && out == a);
+    CHECK(set.list("meshes/").size() == 2);
+    CHECK(set.overridden_count() == 1);
+}
+
+// ---------------------------------------------------------------- textures
+static std::vector<u8> make_dds_bc(u32 fourcc, u32 w, u32 h, u32 mips, u32 block_bytes, bool cube = false) {
+    W d;
+    d.u32_(OSK_FOURCC('D', 'D', 'S', ' '));
+    d.u32_(124);
+    d.u32_(0x1007 | 0x20000);
+    d.u32_(h);
+    d.u32_(w);
+    d.u32_(0);
+    d.u32_(0);
+    d.u32_(mips);
+    for (int i = 0; i < 11; i++) d.u32_(0);
+    d.u32_(32);
+    d.u32_(0x4);
+    d.u32_(fourcc);
+    for (int i = 0; i < 5; i++) d.u32_(0);
+    d.u32_(0x1000);
+    d.u32_(cube ? 0xFE00 : 0);
+    d.u32_(0); d.u32_(0); d.u32_(0);
+    u32 faces = cube ? 6 : 1;
+    for (u32 f = 0; f < faces; f++)
+        for (u32 l = 0; l < mips; l++) {
+            u32 lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
+            u32 bw = std::max(1u, (lw + 3) / 4), bh = std::max(1u, (lh + 3) / 4);
+            for (u32 by = 0; by < bh; by++)
+                for (u32 bx = 0; bx < bw; bx++) {
+                    // block payload encodes (face, level, bx, by) so placement can be checked
+                    std::vector<u8> blk(block_bytes, 0);
+                    blk[0] = (u8)f; blk[1] = (u8)l; blk[2] = (u8)bx; blk[3] = (u8)by;
+                    blk[4] = (u8)(bx >> 8); blk[5] = (u8)(by >> 8);
+                    blk[6] = 0xFF; blk[7] = 0xFF;  // BC1: c0 > c1 pattern irrelevant; indices
+                    d.raw(blk.data(), blk.size());
+                }
+        }
+    return d.b;
+}
+
+// Reference: vitaGL dxt_compress() block order, ported literally (x = odd bits, y = even bits,
+// skip codes outside the rectangle, sequential output).
+static std::vector<u32> vitagl_order(u32 bw, u32 bh) {
+    std::vector<u32> idx(bw * bh, 0xFFFFFFFFu);
+    u32 s = std::max(bw, bh);
+    u32 out = 0;
+    for (u64 d = 0; d < (u64)s * s; d++) {
+        u64 ox = 0, oy = 0;
+        for (int b = 0; b < 16; b++) {
+            ox |= ((d >> (2 * b)) & 1) << b;      // even bits -> "offs_x" = row (y) in vitaGL
+            oy |= ((d >> (2 * b + 1)) & 1) << b;  // odd bits  -> "offs_y" = column (x)
+        }
+        if (ox >= bh || oy >= bw) continue;
+        idx[ox * bw + oy] = out++;
+    }
+    return idx;
+}
+
+static void test_swizzle() {
+    CHECK(gxm_swizzle_index(0, 0, 4, 4) == 0);
+    CHECK(gxm_swizzle_index(0, 1, 4, 4) == 1);  // y -> even bit
+    CHECK(gxm_swizzle_index(1, 0, 4, 4) == 2);  // x -> odd bit
+    CHECK(gxm_swizzle_index(1, 1, 4, 4) == 3);
+    CHECK(gxm_swizzle_index(2, 0, 4, 4) == 8);
+    CHECK(gxm_swizzle_index(2, 0, 8, 2) == 4);
+    CHECK(gxm_swizzle_index(3, 1, 8, 2) == 7);
+    CHECK(gxm_swizzle_index(0, 2, 2, 8) == 4);
+    for (u32 bw = 1; bw <= 64; bw *= 2)
+        for (u32 bh = 1; bh <= 64; bh *= 2) {
+            auto ref = vitagl_order(bw, bh);
+            bool same = true;
+            for (u32 y = 0; y < bh; y++)
+                for (u32 x = 0; x < bw; x++)
+                    if (ref[y * bw + x] != gxm_swizzle_index(x, y, bw, bh)) same = false;
+            CHECK(same);
+        }
+}
+
+static void test_texture() {
+    TexOptions opt;
+    // 1024x512 DXT5 architecture texture, full chain (11 levels) -> cap 512 drops 1 level
+    auto dds = make_dds_bc(OSK_FOURCC('D', 'X', 'T', '5'), 1024, 512, 11, 16);
+    TexResult r;
+    std::string err;
+    CHECK(convert_dds(dds.data(), dds.size(), "textures/architecture/whiterun/wall.dds", opt, r, err));
+    const OskTextureHeader &h = r.hdr;
+    CHECK(h.magic == OSK_TEXTURE_MAGIC && h.format == OSK_TEX_UBC3 && h.layout == OSK_TEX_LAYOUT_SWIZZLED);
+    CHECK(h.width == 512 && h.height == 256 && h.mip_count == 10 && r.dropped_mips == 1);
+    CHECK(h.tex_class == OSK_TEXCLASS_ARCH && h.src_width == 1024 && h.data_offset == 128);
+    CHECK(h.mip_offset[0] == 0 && h.mip_offset[1] == 128 * 64 * 16);
+    u32 expect = 0;
+    for (u32 l = 0; l < h.mip_count; l++) {
+        u32 lw = std::max(1u, 512u >> l), lh = std::max(1u, 256u >> l);
+        CHECK(h.mip_offset[l] == expect);
+        expect += std::max(1u, lw / 4) * std::max(1u, lh / 4) * 16;
+    }
+    CHECK(h.data_size == expect && r.payload.size() == 128 + expect);
+    // block (bx=5, by=3) of stored level 0 (= source level 1) lands at the swizzled index
+    const u8 *base = r.payload.data() + 128;
+    u32 si = gxm_swizzle_index(5, 3, 128, 64);
+    CHECK(base[si * 16 + 1] == 1 && base[si * 16 + 2] == 5 && base[si * 16 + 3] == 3);
+    // smallest levels are one full block each
+    CHECK(h.mip_offset[9] - h.mip_offset[8] == 16);
+    // mip tail property: a 256-capped conversion equals the tail of the 512 one
+    TexOptions o2;
+    o2.cap[OSK_TEXCLASS_ARCH] = 256;
+    TexResult r2;
+    CHECK(convert_dds(dds.data(), dds.size(), "textures/architecture/whiterun/wall.dds", o2, r2, err));
+    CHECK(r2.hdr.width == 256 && r2.hdr.mip_count == 9);
+    CHECK(r2.hdr.data_size == h.data_size - h.mip_offset[1]);
+    CHECK(!std::memcmp(r2.payload.data() + 128, base + h.mip_offset[1], r2.hdr.data_size));
+    // normal maps -> class NORMAL, cap 256
+    TexResult rn;
+    CHECK(convert_dds(dds.data(), dds.size(), "textures/architecture/whiterun/wall_n.dds", opt, rn, err));
+    CHECK(rn.hdr.tex_class == OSK_TEXCLASS_NORMAL && rn.hdr.width == 256 && (rn.hdr.flags & OSK_TEXF_NORMAL_MAP));
+    // hero class keeps 1024
+    TexResult rh;
+    CHECK(convert_dds(dds.data(), dds.size(), "textures/actors/character/foo.dds", opt, rh, err));
+    CHECK(rh.hdr.width == 1024 && rh.hdr.tex_class == OSK_TEXCLASS_HERO);
+    // DXT1 without mips above cap: cannot drop -> over_cap flagged, size kept
+    auto d1 = make_dds_bc(OSK_FOURCC('D', 'X', 'T', '1'), 1024, 1024, 1, 8);
+    TexResult r1;
+    CHECK(convert_dds(d1.data(), d1.size(), "textures/clutter/x.dds", opt, r1, err));
+    CHECK(r1.over_cap && r1.hdr.width == 1024 && r1.hdr.format == OSK_TEX_UBC1 && r1.hdr.mip_count == 1);
+    // NPOT -> linear, single level, rows padded to 8 texels
+    auto dn = make_dds_bc(OSK_FOURCC('D', 'X', 'T', '1'), 12, 8, 1, 8);
+    TexResult rl;
+    CHECK(convert_dds(dn.data(), dn.size(), "textures/x/npot.dds", opt, rl, err));
+    CHECK(rl.npot && rl.hdr.layout == OSK_TEX_LAYOUT_LINEAR && rl.hdr.data_size == 4 * 2 * 8);
+    // cube map: 6 faces, face-major
+    auto dc = make_dds_bc(OSK_FOURCC('D', 'X', 'T', '1'), 16, 16, 5, 8, true);
+    TexResult rc;
+    CHECK(convert_dds(dc.data(), dc.size(), "textures/cubemaps/c.dds", opt, rc, err));
+    CHECK((rc.hdr.flags & OSK_TEXF_CUBE) && rc.hdr.data_size == rc.hdr.face_size * 6);
+    CHECK(rc.payload[128 + 3 * rc.hdr.face_size] == 3);
+    // uncompressed A8R8G8B8 2x2 -> RGBA8 with R in byte 0, mips generated
+    W d;
+    d.u32_(OSK_FOURCC('D', 'D', 'S', ' ')); d.u32_(124); d.u32_(0x100F); d.u32_(2); d.u32_(2); d.u32_(8); d.u32_(0); d.u32_(1);
+    for (int i = 0; i < 11; i++) d.u32_(0);
+    d.u32_(32); d.u32_(0x41); d.u32_(0); d.u32_(32);
+    d.u32_(0x00FF0000); d.u32_(0x0000FF00); d.u32_(0x000000FF); d.u32_(0xFF000000);
+    d.u32_(0x1000); d.u32_(0); d.u32_(0); d.u32_(0); d.u32_(0);
+    for (u32 px : {0x80112233u, 0xFF445566u, 0xFF778899u, 0xFFAABBCCu}) d.u32_(px);
+    TexResult ru;
+    CHECK(convert_dds(d.b.data(), d.b.size(), "textures/interface/u.dds", opt, ru, err));
+    CHECK(ru.hdr.format == OSK_TEX_RGBA8 && ru.hdr.mip_count == 2 && (ru.hdr.flags & OSK_TEXF_HAS_ALPHA));
+    const u8 *p = ru.payload.data() + 128;
+    CHECK(p[0] == 0x11 && p[1] == 0x22 && p[2] == 0x33 && p[3] == 0x80);  // (0,0) at index 0
+    CHECK(p[2 * 4 + 0] == 0x44);  // (1,0) -> swizzled index 2
+    CHECK(p[1 * 4 + 0] == 0x77);  // (0,1) -> swizzled index 1
+}
+
+// ---------------------------------------------------------------- NIF
+struct NifBuilder {
+    std::vector<std::string> types, strings;
+    struct Block { u16 type; std::vector<u8> data; };
+    std::vector<Block> blocks;
+    u16 type_index(const std::string &t) {
+        for (size_t i = 0; i < types.size(); i++) if (types[i] == t) return (u16)i;
+        types.push_back(t);
+        return (u16)(types.size() - 1);
+    }
+    u32 sidx(const std::string &s) {
+        for (size_t i = 0; i < strings.size(); i++) if (strings[i] == s) return (u32)i;
+        strings.push_back(s);
+        return (u32)(strings.size() - 1);
+    }
+    s32 add(const std::string &t, const W &w) { blocks.push_back({type_index(t), w.b}); return (s32)blocks.size() - 1; }
+    void net(W &w, const std::string &name, std::vector<s32> extra = {}) {
+        w.u32_(sidx(name));
+        w.u32_((u32)extra.size());
+        for (s32 e : extra) w.s32_(e);
+        w.s32_(-1);
+    }
+    void av(W &w, const std::string &name, const f32 t[3], f32 scale, u32 flags = 0x0E, std::vector<s32> extra = {},
+            s32 coll = -1, bool rot = false) {
+        net(w, name, extra);
+        w.u32_(flags);
+        for (int i = 0; i < 3; i++) w.f(t[i]);
+        // rotation 90 deg about Z (row-major, column vectors): x' = -y, y' = x
+        const f32 R[9] = {0, -1, 0, 1, 0, 0, 0, 0, 1}, I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (int i = 0; i < 9; i++) w.f(rot ? R[i] : I[i]);
+        w.f(scale);
+        w.s32_(coll);
+    }
+    std::vector<u8> finish(s32 root) {
+        W w;
+        w.str("Gamebryo File Format, Version 20.2.0.7\n");
+        w.u32_(0x14020007);
+        w.u8_(1);
+        w.u32_(12);
+        w.u32_((u32)blocks.size());
+        w.u32_(83);
+        for (int i = 0; i < 3; i++) { w.u8_(1); w.u8_(0); }
+        w.u16_((u16)types.size());
+        for (auto &t : types) w.sized(t);
+        for (auto &b : blocks) w.u16_(b.type);
+        for (auto &b : blocks) w.u32_((u32)b.data.size());
+        w.u32_((u32)strings.size());
+        w.u32_(64);
+        for (auto &s : strings) w.sized(s);
+        w.u32_(0);
+        for (auto &b : blocks) w.raw(b.data.data(), b.data.size());
+        w.u32_(1);
+        w.s32_(root);
+        return w.b;
+    }
+};
+
+static void geom_data_common(W &w, const std::vector<f32> &pos, bool tangents, bool colors) {
+    u32 nv = (u32)pos.size() / 3;
+    w.s32_(0);
+    w.u16_((u16)nv);
+    w.u8_(0); w.u8_(0);
+    w.u8_(1);
+    for (f32 v : pos) w.f(v);
+    w.u16_((u16)(1 | (tangents ? 0x1000 : 0)));
+    w.u32_(0);  // material CRC
+    w.u8_(1);
+    for (u32 i = 0; i < nv; i++) { w.f(0); w.f(0); w.f(1); }
+    if (tangents) {
+        for (u32 i = 0; i < nv; i++) { w.f(0); w.f(1); w.f(0); }  // nif "Tangents"  (= dP/dv)
+        for (u32 i = 0; i < nv; i++) { w.f(1); w.f(0); w.f(0); }  // nif "Bitangents" (= dP/du)
+    }
+    for (int i = 0; i < 4; i++) w.f(0);
+    w.u8_(colors ? 1 : 0);
+    if (colors) for (u32 i = 0; i < nv; i++) { w.f(1); w.f(0.5f); w.f(0); w.f(1); }
+    for (u32 i = 0; i < nv; i++) { w.f(pos[i * 3] / 10.f); w.f(pos[i * 3 + 1] / 10.f); }  // uv = xy/10
+    w.u16_(0);
+    w.s32_(-1);
+}
+
+static s32 add_shader(NifBuilder &nb, const std::string &diffuse, const std::string &normal, u32 f1, u32 f2) {
+    W ts;
+    ts.u32_(9);
+    for (int i = 0; i < 9; i++) ts.sized(i == 0 ? diffuse : i == 1 ? normal : "");
+    s32 tsb = nb.add("BSShaderTextureSet", ts);
+    W sp;
+    sp.u32_(0);
+    nb.net(sp, "");
+    sp.u32_(f1); sp.u32_(f2);
+    sp.f(0.25f); sp.f(0.5f); sp.f(2.f); sp.f(3.f);
+    sp.s32_(tsb);
+    sp.f(0); sp.f(0); sp.f(0); sp.f(1);
+    sp.u32_(3);
+    sp.f(1); sp.f(1); sp.f(50); sp.f(1); sp.f(1); sp.f(1); sp.f(2); sp.f(0.3f); sp.f(2);
+    return nb.add("BSLightingShaderProperty", sp);
+}
+
+static std::vector<u8> make_test_nif(u32 grid_n /* 0 = small */) {
+    NifBuilder nb;
+    const f32 zero[3] = {0, 0, 0}, t1[3] = {100, 0, 0};
+    // blocks: 0 root BSFadeNode, children: trishape, tristrips, skinned shape (skipped), hidden node
+    W root;
+    s32 root_idx = 0;
+    nb.blocks.push_back({nb.type_index("BSFadeNode"), {}});  // placeholder, filled at the end
+    W bsx;
+    bsx.u32_(nb.sidx("BSX"));
+    bsx.u32_(0xC2);
+    s32 bsxb = nb.add("BSXFlags", bsx);  // unknown/ignored block, skipped via size table
+    // tri shape with tangents & colors
+    std::vector<f32> pos;
+    std::vector<u16> tris;
+    if (!grid_n) {
+        pos = {0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0};
+        tris = {0, 1, 2, 2, 1, 3, 1, 1, 2};  // last one degenerate
+    } else {
+        for (u32 y = 0; y < grid_n; y++)
+            for (u32 x = 0; x < grid_n; x++) { pos.push_back((f32)x); pos.push_back((f32)y); pos.push_back(0); }
+    }
+    W d;
+    geom_data_common(d, pos, true, true);
+    if (!grid_n) {
+        d.u16_((u16)(tris.size() / 3));
+        d.u32_((u32)tris.size());
+        d.u8_(1);
+        for (u16 t : tris) d.u16_(t);
+    } else {
+        d.u16_(0); d.u32_(0); d.u8_(1);  // filled below via strips shape instead
+    }
+    d.u16_(0);
+    s32 datab = nb.add("NiTriShapeData", d);
+    s32 sh = add_shader(nb, "textures\\architecture\\test\\wall.dds", "textures\\architecture\\test\\wall_n.dds",
+                        SLSF1_SPECULAR, SLSF2_ZBUFFER_WRITE | SLSF2_VERTEX_COLORS);
+    W ap;
+    nb.net(ap, "");
+    ap.u16_((u16)(1 | (6 << 1) | (7 << 5) | (1 << 9)));
+    ap.u8_(128);
+    s32 alphab = nb.add("NiAlphaProperty", ap);
+    W ts;
+    nb.av(ts, "Shape1", t1, 2.f, 0x0E, {bsxb}, -1, true);
+    ts.s32_(datab); ts.s32_(-1); ts.u32_(0); ts.s32_(-1); ts.u8_(0); ts.s32_(sh); ts.s32_(alphab);
+    s32 shapeb = nb.add("NiTriShape", ts);
+    std::vector<s32> children = {shapeb};
+    // strips (for the grid case this carries the big mesh)
+    {
+        W sd;
+        geom_data_common(sd, pos, false, false);
+        u32 nv = (u32)pos.size() / 3;
+        std::vector<std::vector<u16>> strips;
+        if (!grid_n) strips.push_back({0, 1, 2, 3});
+        else
+            for (u32 y = 0; y + 1 < grid_n; y++) {
+                std::vector<u16> s;
+                (void)nv;
+                for (u32 x = 0; x < grid_n; x++) { s.push_back((u16)(y * grid_n + x)); s.push_back((u16)((y + 1) * grid_n + x)); }
+                strips.push_back(s);
+            }
+        u32 ntri = 0;
+        for (auto &s : strips) ntri += (u32)s.size() - 2;
+        sd.u16_((u16)ntri);
+        sd.u16_((u16)strips.size());
+        for (auto &s : strips) sd.u16_((u16)s.size());
+        sd.u8_(1);
+        for (auto &s : strips) for (u16 v : s) sd.u16_(v);
+        s32 sdb = nb.add("NiTriStripsData", sd);
+        s32 sh2 = add_shader(nb, "architecture\\test\\floor.dds", "", 0, SLSF2_ZBUFFER_WRITE);
+        W st;
+        nb.av(st, "Strips", zero, 1.f);
+        st.s32_(sdb); st.s32_(-1); st.u32_(0); st.s32_(-1); st.u8_(0); st.s32_(sh2); st.s32_(-1);
+        children.push_back(nb.add("NiTriStrips", st));
+        if (grid_n) children.push_back(children.back());  // same shape twice -> merged batch > 65535 verts
+    }
+    // skinned shape (skipped)
+    {
+        W sk;
+        nb.av(sk, "Skinned", zero, 1.f);
+        sk.s32_(datab); sk.s32_(0 /* any valid ref */); sk.u32_(0); sk.s32_(-1); sk.u8_(0); sk.s32_(sh); sk.s32_(-1);
+        children.push_back(nb.add("NiTriShape", sk));
+    }
+    // hidden node (skipped)
+    {
+        W hn;
+        nb.av(hn, "Hidden", zero, 1.f, 0x0F);
+        hn.u32_(1); hn.s32_(shapeb); hn.u32_(0);
+        children.push_back(nb.add("NiNode", hn));
+    }
+    nb.av(root, "Root", zero, 1.f, 0x0E, {}, 99);
+    root.u32_((u32)children.size());
+    for (s32 c : children) root.s32_(c);
+    root.u32_(0);
+    nb.blocks[0].data = root.b;
+    return nb.finish(root_idx);
+}
+
+static void test_nif_and_mesh() {
+    auto bytes = make_test_nif(0);
+    NifFile nf;
+    std::string err;
+    CHECK(nif_parse(bytes.data(), bytes.size(), nf, err));
+    if (!err.empty()) std::fprintf(stderr, "nif err: %s\n", err.c_str());
+    CHECK(nf.version == 0x14020007 && nf.user_version == 12 && nf.bs_version == 83);
+    CHECK(nf.geoms.size() == 2);
+    CHECK(nf.stats.skinned_skipped == 1 && nf.stats.hidden_skipped == 1 && nf.stats.size_mismatch == 0);
+    CHECK(nf.stats.block_types["BSXFlags"] == 1);
+    if (nf.geoms.size() == 2) {
+        const NifGeom &g = nf.geoms[0];
+        CHECK(g.tris.size() == 6 && g.degenerate_dropped == 1);
+        // vertex (10,0,0): scale 2, rot 90 about Z -> (0,20,0), + (100,0,0) -> (100,20,0)
+        CHECK(std::fabs(g.pos[3] - 100) < 1e-4f && std::fabs(g.pos[4] - 20) < 1e-4f && std::fabs(g.pos[5]) < 1e-4f);
+        // tangent (nif Bitangents = +X) rotated -> +Y
+        CHECK(std::fabs(g.bitan[1] - 1) < 1e-4f);
+        CHECK(g.mat.kind == NifMaterial::LIGHTING && g.mat.textures[1] == "textures\\architecture\\test\\wall_n.dds");
+        CHECK(g.mat.uv_offset[0] == 0.25f && g.mat.uv_scale[1] == 3.f && g.mat.glossiness == 50.f);
+        CHECK(g.mat.has_alpha_prop && g.mat.alpha_threshold == 128);
+        const NifGeom &s = nf.geoms[1];
+        CHECK(s.from_strips && s.tris.size() == 6);
+        // strip winding: (0,1,2), (1,3,2)
+        CHECK(s.tris[0] == 0 && s.tris[1] == 1 && s.tris[2] == 2 && s.tris[3] == 1 && s.tris[4] == 3 && s.tris[5] == 2);
+    }
+    MeshOptions opt;
+    MeshResult mr;
+    if (!build_mesh(nf, "meshes/architecture/test/wall.nif", opt, mr, err)) { CHECK(!"mesh build"); return; }
+    CHECK(validate_oskm(mr.payload.data(), mr.payload.size()).empty());
+    OskMeshHeader h;
+    std::memcpy(&h, mr.payload.data(), sizeof h);
+    CHECK(h.vertex_format == OSK_VF_STATIC_NM && h.vertex_stride == 24);
+    CHECK(h.material_count == 2 && h.submesh_count == 2 && h.index_count == 12 && h.vertex_count == 8);
+    CHECK(mr.textures.count("textures/architecture/test/wall.dds") && mr.textures.count("textures/architecture/test/floor.dds"));
+    OskMaterial m0;
+    std::memcpy(&m0, mr.payload.data() + h.material_offset, sizeof m0);
+    CHECK(m0.diffuse_key == osk_path_key("textures/architecture/test/wall.dds"));
+    CHECK(m0.normal_key == osk_path_key("textures/architecture/test/wall_n.dds"));
+    CHECK((m0.flags & OSK_MAT_ALPHA_TEST) && (m0.flags & OSK_MAT_ALPHA_BLEND) && m0.alpha_ref == 128);
+    CHECK(m0.blend_src == 6 && m0.blend_dst == 7);
+    CHECK((m0.flags & OSK_MAT_VERTEX_COLOR) && (m0.flags & OSK_MAT_SPECULAR) && (m0.flags & OSK_MAT_NORMAL_MAP));
+    CHECK(!(m0.flags & OSK_MAT_NO_ZWRITE) && m0.shader_class == OSK_SHADER_LIT_NM);
+    CHECK(m0.uv_offset[1] == 0.5f && m0.specular[3] == 50.f);
+    // dequantised positions within half a step of the source bounds; bounds contain all vertices
+    for (u32 i = 0; i < h.vertex_count; i++) {
+        s16 q[4];
+        std::memcpy(q, mr.payload.data() + h.vertex_offset + i * 24, 8);
+        for (int k = 0; k < 3; k++) {
+            f32 p = q[k] * h.pos_scale[k] + h.pos_bias[k];
+            CHECK(p >= h.bounds_min[k] - 1e-3f && p <= h.bounds_max[k] + 1e-3f);
+        }
+        u16 uv[2];
+        std::memcpy(uv, mr.payload.data() + h.vertex_offset + i * 24 + 12, 4);
+        CHECK(std::isfinite(f16_to_f32(uv[0])));
+        s8 t[4];
+        std::memcpy(t, mr.payload.data() + h.vertex_offset + i * 24 + 20, 4);
+        CHECK(t[3] == 127 || t[3] == -127);
+    }
+    CHECK(mr.stats.quant_max_err <= std::max(h.pos_scale[0], std::max(h.pos_scale[1], h.pos_scale[2])) * 0.5f + 1e-5f);
+    CHECK(std::fabs(h.bounds_min[0] - 0) < 1e-3f && std::fabs(h.bounds_max[0] - 100) < 1e-2f);
+    // tangent of the transformed shape: source dP/du is +X, rotated 90 deg -> +Y; the strips geometry
+    // (identity transform, uv = xy/10) has computed dP/du = +X.
+    // big mesh: 300x300 grid strips -> 90000 vertices -> split into >= 2 submeshes, each <= 65535
+    auto big = make_test_nif(200);
+    NifFile nb;
+    CHECK(nif_parse(big.data(), big.size(), nb, err));
+    MeshResult mb;
+    if (!build_mesh(nb, "meshes/test/big.nif", opt, mb, err)) { CHECK(!"big mesh build"); return; }
+    CHECK(validate_oskm(mb.payload.data(), mb.payload.size()).empty());
+    OskMeshHeader hb;
+    std::memcpy(&hb, mb.payload.data(), sizeof hb);
+    CHECK(hb.submesh_count >= 2);
+    CHECK(hb.index_count == 2u * 199u * 199u * 6u && hb.vertex_count >= 80000u);
+    // LOD path -> OSK_SHADER_LOD, normal map dropped, STATIC format
+    MeshResult ml;
+    CHECK(build_mesh(nf, "meshes/terrain/tamriel/tamriel.4.0.0.btr", opt, ml, err));
+    OskMeshHeader hl;
+    std::memcpy(&hl, ml.payload.data(), sizeof hl);
+    OskMaterial lm;
+    std::memcpy(&lm, ml.payload.data() + hl.material_offset, sizeof lm);
+    CHECK(hl.vertex_format == OSK_VF_STATIC && lm.shader_class == OSK_SHADER_LOD && lm.normal_key == 0);
+    // corrupt input: truncated NIF must fail cleanly
+    NifFile bad;
+    CHECK(!nif_parse(bytes.data(), bytes.size() / 2, bad, err));
+}
+
+int main() {
+    test_util();
+    test_bsa();
+    test_swizzle();
+    test_texture();
+    test_nif_and_mesh();
+    if (g_fail) {
+        std::fprintf(stderr, "%d check(s) failed\n", g_fail);
+        return 1;
+    }
+    std::printf("oskc_assets: all tests passed\n");
+    return 0;
+}
