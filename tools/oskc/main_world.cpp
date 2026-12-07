@@ -25,7 +25,8 @@ using namespace osk;
 // Default region: Riverwood -> Whiterun, measured from Skyrim.esm/Update.esm (see the report's map markers):
 //   Riverwood map marker 0x000162A4 at grid (5,-11); Riverwood cells (EDID Riverwood*) span x 3..6, y -13..-9.
 //   Whiterun map marker 0x000162CE (in WhiterunWorld, same grid space) at grid (4,-2), Dragonsreach (6,0);
-//   WhiterunWorld city cells span x 2..9, y -5..0; Tamriel cells around the walls ("WhiterunExterior*").
+//   WhiterunWorld city cells (Plains/Wind districts, Skyforge; Dragonsreach marker at (6,0)) span x 4..7, y -3..0;
+//   Tamriel holds the cells around the walls ("WhiterunExterior*", Whiterun Stables marker at (4,-3)).
 // 12 x 14 cells covering both towns plus the road between them.
 static int g_min_x = 0, g_min_y = -13, g_max_x = 11, g_max_y = 0;
 
