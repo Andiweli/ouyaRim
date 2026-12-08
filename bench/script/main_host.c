@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--instant-scenes")) c.instant_scenes = 1;
         else if (!strcmp(a, "--no-talk")) c.talk = 0;
         else if (!strcmp(a, "--no-bot")) c.bot = 0;
+        else if (!strcmp(a, "--then")) { if (c.nthen < 4) c.then[c.nthen++] = (u32)strtoul(n, NULL, 0); i++; }
         else if (!strcmp(a, "--start")) { c.start_ref = (u32)strtoul(n, NULL, 0); i++; }
         else if (!strcmp(a, "--scene-timeout")) { c.scene_phase_timeout = (f32)atof(n); i++; }
         else if (!strcmp(a, "--storm")) { storm = atoi(n); i++; }

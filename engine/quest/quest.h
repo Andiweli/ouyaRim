@@ -34,7 +34,7 @@ typedef struct OskQuestTables {
     /* T-QUEST (quest_ai.osk, osk/records_ai.h): AI packages + condition pool, alias / scene / NPC package lists,
      * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
      * actions do not block, as before). */
-    const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse;
+    const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.

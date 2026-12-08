@@ -242,6 +242,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.door = ai_table(OSK_FOURCC('D', 'O', 'O', 'R'));
         qc.tables.aref = ai_table(OSK_FOURCC('A', 'R', 'E', 'F'));
         qc.tables.hrse = ai_table(OSK_FOURCC('H', 'R', 'S', 'E')); /* optional (quest_ai.osk before mounts: absent) */
+        qc.tables.qafc = ai_table(OSK_FOURCC('Q', 'A', 'F', 'C')); /* optional (alias factions) */
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;

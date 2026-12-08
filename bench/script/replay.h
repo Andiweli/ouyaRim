@@ -24,6 +24,7 @@ typedef struct OskReplayConfig {
     int bot;                 /* T-QUEST: 1 (default): simulated player (replay.c: follows its packages / escorts /
                                 objectives, uses doors, fights hostiles); 0 = player stays at (0,0,0) as before */
     u32 start_ref;           /* bot start (0: MQ101 -> the prisoner cart, else RiverwoodStartMarker) */
+    u32 then[4], nthen;      /* --then: when the quest ends, keep going and measure these next (MQ101 -> MQ102A -> MQ102) */
 } OskReplayConfig;
 
 typedef struct OskReplayResult {

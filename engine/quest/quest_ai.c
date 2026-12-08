@@ -656,21 +656,17 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
     /* 2. alias packages, highest quest priority first, list order within a quest */
     u32 best = 0, best_q = 0;
     int best_prio = -1;
-    if (qs->t.qapk)
-        for (u32 qi = 0; qi < qs->nquest; qi++) {
-            if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
-            int prio = qs->qrows[qi].priority;
-            if (prio <= best_prio) continue;
-            const OskRecList *l = (const OskRecList *)osk_rec_find(qs->t.qapk, qs->qkeys[qi]);
-            if (!l) continue;
-            const u32 *e = osk_rec_list(qs->t.qapk, *l, 2);
-            for (u32 j = 0; j < l->count; j++) {
-                if (osk_quest_alias_ref(qs, qs->qkeys[qi], e[2 * j]) != a->ref) continue;
-                if (!pkg_ok(qs, e[2 * j + 1], qs->qkeys[qi], a->ref, 1)) continue;
-                best = e[2 * j + 1]; best_q = qs->qkeys[qi]; best_prio = prio;
-                break;
-            }
-        }
+    /* flattened at init (qapk_build): one compare per entry; a quest's entries are contiguous in list order, so the
+     * first acceptable one of the highest-priority quest wins */
+    for (u32 i = 0; i < qs->nqapk; i++) {
+        if (qs->alias_fill[qs->qapk[i].slot] != a->ref) continue;
+        u32 qi = qs->qapk[i].qi;
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        int prio = qs->qrows[qi].priority;
+        if (prio <= best_prio) continue;
+        if (!pkg_ok(qs, qs->qapk[i].pkg, qs->qkeys[qi], a->ref, 1)) continue;
+        best = qs->qapk[i].pkg; best_q = qs->qkeys[qi]; best_prio = prio;
+    }
     if (best) { *quest = best_q; *src = AI_SRC_ALIAS; return best; }
     /* 3. the NPC's own packages */
     if (qs->t.npkg && a->ref != OSK_PLAYER_REF) {
@@ -974,6 +970,61 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
         qs->ai_st.trig_leave++;
         trig_event(qs, tf, ref, qs->n_ontriggerleave);
     }
+}
+static void qapk_build(OskQuestSys *qs) {
+    qs->nqapk = 0;
+    if (!qs->t.qapk) return;
+    const OskRecTableHeader *h = th(qs->t.qapk);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.qapk + h->keys_offset);
+    const OskRecList *rows = (const OskRecList *)((const u8 *)qs->t.qapk + h->rows_offset);
+    u32 dropped = 0;
+    for (u32 i = 0; i < h->count; i++) {
+        int qi = osk_q_index(qs, keys[i]);
+        if (qi < 0) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        const u32 *e = osk_rec_list(qs->t.qapk, rows[i], 2);
+        for (u32 k = 0; k < rows[i].count; k++) {
+            u32 slot = ~0u;
+            for (u32 j = 0; j < q->aliases.count && slot == ~0u; j++)
+                if (a[j].id == e[2 * k]) slot = q->aliases.first + j;
+            if (slot == ~0u) continue;
+            if (qs->nqapk >= OSK_Q_QAPK) { dropped++; continue; }
+            qs->qapk[qs->nqapk].slot = slot;
+            qs->qapk[qs->nqapk].pkg = e[2 * k + 1];
+            qs->qapk[qs->nqapk].qi = (u32)qi;
+            qs->nqapk++;
+        }
+    }
+    if (dropped) OSK_LOGW("quest AI: %u alias packages over the %u cap ignored", dropped, OSK_Q_QAPK);
+}
+static void qafc_build(OskQuestSys *qs) {
+    qs->nqafc = 0;
+    if (!qs->t.qafc) return;
+    const OskRecTableHeader *h = th(qs->t.qafc);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.qafc + h->keys_offset);
+    const OskRecList *rows = (const OskRecList *)((const u8 *)qs->t.qafc + h->rows_offset);
+    u32 dropped = 0;
+    for (u32 i = 0; i < h->count; i++) {
+        int qi = osk_q_index(qs, keys[i]);
+        if (qi < 0) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        const u32 *e = osk_rec_list(qs->t.qafc, rows[i], 2);
+        for (u32 k = 0; k < rows[i].count; k++) {
+            u32 slot = ~0u;
+            for (u32 j = 0; j < q->aliases.count && slot == ~0u; j++)
+                if (a[j].id == e[2 * k] && a[j].kind == OSK_QALIAS_REF) slot = q->aliases.first + j;
+            if (slot == ~0u) continue;
+            if (qs->nqafc >= OSK_Q_QAFC) { dropped++; continue; }
+            u32 f = e[2 * k + 1], n = qs->nqafc++;
+            while (n && qs->qafc[n - 1].faction > f) { qs->qafc[n] = qs->qafc[n - 1]; n--; }
+            qs->qafc[n].faction = f;
+            qs->qafc[n].slot = slot;
+            qs->qafc[n].qi = (u32)qi;
+        }
+    }
+    if (dropped) OSK_LOGW("quest AI: %u alias factions over the %u cap ignored", dropped, OSK_Q_QAFC);
 }
 static void triggers_update(OskQuestSys *qs) {
     if (!qs->ntrig_grid) return;
@@ -1550,6 +1601,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->door && !tab_ok(t->door, OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor))) t->door = NULL;
     if (t->aref && !tab_ok(t->aref, OSK_FOURCC('A', 'R', 'E', 'F'), sizeof(OskRecAiRef))) t->aref = NULL;
     if (t->hrse && !tab_ok(t->hrse, OSK_FOURCC('H', 'R', 'S', 'E'), 4)) t->hrse = NULL;
+    if (t->qafc && !tab_ok(t->qafc, OSK_FOURCC('Q', 'A', 'F', 'C'), sizeof(OskRecList))) t->qafc = NULL;
     qs->n_onpackagestart = osk_script_name(qs->vm, "onpackagestart");
     qs->n_onpackageend = osk_script_name(qs->vm, "onpackageend");
     qs->n_onpackagechange = osk_script_name(qs->vm, "onpackagechange");
@@ -1565,6 +1617,8 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_onunload = osk_script_name(qs->vm, "onunload");
     qs->n_oncelldetach = osk_script_name(qs->vm, "oncelldetach");
     trig_grid_build(qs);
+    qafc_build(qs);
+    qapk_build(qs);
     u32 bound = 0;
     for (u32 i = 0; i < sizeof kAiNatives / sizeof kAiNatives[0]; i++)
         bound += osk_script_bind_native(qs->vm, kAiNatives[i].cls, kAiNatives[i].fn, kAiNatives[i].f, qs) == OSK_OK;
@@ -1586,4 +1640,14 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->race_menu_open = 0;
     qs->camera = 0;
     qs->ai_st.tracked = 0;
+}
+
+/* Alias factions (QAFC): `actor` fills an alias of a running quest that lists `faction` (rank 0). */
+int osk_q_alias_faction(OskQuestSys *qs, u32 actor, u32 faction) {
+    if (!qs->nqafc || !actor) return 0;
+    u32 lo = 0, hi = qs->nqafc;
+    while (lo < hi) { u32 m = (lo + hi) / 2; if (qs->qafc[m].faction < faction) lo = m + 1; else hi = m; }
+    for (; lo < qs->nqafc && qs->qafc[lo].faction == faction; lo++)
+        if (qs->alias_fill[qs->qafc[lo].slot] == actor && (qs->qstate[qs->qafc[lo].qi].flags & QS_RUNNING)) return 1;
+    return 0;
 }

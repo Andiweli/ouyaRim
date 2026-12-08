@@ -58,6 +58,8 @@ typedef struct SceneRun {
 /* T-QUEST: AI package runtime (quest_ai.c) */
 #define OSK_Q_AI_MAX 96
 #define OSK_Q_TRIG_IN 128
+#define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
+#define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
 #define OSK_Q_ANIM_REGS 48
 enum { AI_SRC_NONE = 0, AI_SRC_NPC = 1, AI_SRC_ALIAS = 2, AI_SRC_SCENE = 3 };
@@ -154,6 +156,10 @@ struct OskQuestSys {
     u32 ntrig_in;
     AiTrigCell trig_grid[OSK_Q_TRIG_GRID];
     u32 ntrig_grid;
+    struct { u32 faction, slot; u32 qi; } qafc[OSK_Q_QAFC]; /* QAFC by faction: alias slot (alias_fill index), quest */
+    u32 nqafc;
+    struct { u32 slot, pkg, qi; } qapk[OSK_Q_QAPK]; /* QAPK flattened: alias slot, package, quest (table + list order) */
+    u32 nqapk;
     f32 trig_t;
     AiAnimReg anim[OSK_Q_ANIM_REGS];
     AiLoad load[OSK_Q_LOAD_MAX];
@@ -179,6 +185,7 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
+int osk_q_alias_faction(OskQuestSys *qs, u32 actor, u32 faction); /* QAFC (quest_ai.c) */
 u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);

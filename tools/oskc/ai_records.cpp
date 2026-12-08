@@ -219,6 +219,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_set<u32> vmad_forms, furn_forms, door_bases;
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder qapk(OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList));
+    TableBuilder qafc(OSK_FOURCC('Q', 'A', 'F', 'C'), sizeof(OskRecList));
+    int alias_fc = 0;
     TableBuilder scap(OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList));
     int alias_pk = 0, scene_pk = 0;
     std::vector<const Record *> refrs;
@@ -350,7 +352,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 if (s.type == tag("LNAM") && s.size >= 4) v.push_back(ref(r, rd32(s.data)));
             flst[r.form_id] = std::move(v);
         } else if (t == tag("QUST")) {
-            std::vector<u32> flat;
+            std::vector<u32> flat, fc;
             s32 alias = -1;
             for (const auto &s : d.subs()) {
                 if ((s.type == tag("ALST") || s.type == tag("ALLS")) && s.size >= 4) alias = (s32)rd32(s.data);
@@ -358,7 +360,15 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 else if (s.type == tag("ALPC") && s.size >= 4 && alias >= 0) {
                     flat.push_back((u32)alias);
                     flat.push_back(ref(r, rd32(s.data)));
+                } else if (s.type == tag("ALFC") && s.size >= 4 && alias >= 0) {
+                    fc.push_back((u32)alias);
+                    fc.push_back(ref(r, rd32(s.data)));
                 }
+            }
+            if (!fc.empty()) {
+                OskRecList l = qafc.list(fc, 2);
+                qafc.add(r.form_id, l);
+                alias_fc += (int)l.count;
             }
             if (!flat.empty()) {
                 OskRecList l = qapk.list(flat, 2);
@@ -690,6 +700,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(door.payload("quest_ai:DOOR"));
     R.payloads.push_back(aref.payload("quest_ai:AREF"));
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
+    R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     R.counts["PKAI"] = (int)pkai.rows.size();
     R.counts["AICN"] = (int)ncond;
     R.counts["QAPK"] = (int)qapk.rows.size();
@@ -699,9 +710,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["DOOR"] = (int)door.rows.size();
     R.counts["AREF"] = (int)aref.rows.size();
     R.counts["HRSE"] = (int)hrse.rows.size();
+    R.counts["QAFC"] = (int)qafc.rows.size();
 
     appendf(rep, "quest AI tables (T-QUEST, osk/records_ai.h)\n");
     appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);
+    appendf(rep, "  QAFC %zu quests, %d alias factions (ALFC)\n", qafc.rows.size(), alias_fc);
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
                  "missing in the chain; index 255 = unused slot not counted), %u conditions in AICN\n", pkai.rows.size(), no_tree, leaves_total, inputs_total,
             missing_inputs, ncond);

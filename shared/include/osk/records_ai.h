@@ -17,6 +17,9 @@
  *   'DOOR' key REFR   OskRecDoor: every XTEL door teleport (both sides are rows)
  *   'AREF' key REFR   OskRecAiRef: references the AI walks to (package inputs, XLKR chains of actors and of those refs,
  *                     idle markers, furniture), with their linked refs
+ *   'HRSE' key NPC_   u32 RACE: actor bases that are horses (mounts for "ride horse if possible" packages)
+ *   'QAFC' key QUST   list of 2 u32 {alias id, FACT}: alias factions (ALFC): the filled reference is a member (rank 0)
+ *                     while the quest runs (MQ102A Hadvar -> the MQ102 chatter trigger faction)
  */
 #ifndef OSK_RECORDS_AI_H
 #define OSK_RECORDS_AI_H
