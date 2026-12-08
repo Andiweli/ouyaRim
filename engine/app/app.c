@@ -419,6 +419,15 @@ static void scol_listener(void *user, int event, const OskWorldCell *c) {
     }
 }
 
+/* World cell listener (one per world): static collision + soundscape interior attach/detach. */
+static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
+    scol_listener(user, event, c);
+    if (c->interior) {
+        if (event == OSK_WORLD_CELL_READY) osk_soundscape_on_cell_attached(c->form_id);
+        else if (event == OSK_WORLD_CELL_UNLOADING) osk_soundscape_on_cell_detached(c->form_id);
+    }
+}
+
 static void scol_update(const f32 pos[3]) {
     int interior = osk_world_mode() == 2;
     s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
@@ -455,7 +464,7 @@ static OskResult scol_init(u32 budget_mb) {
     SC.heap_mem = malloc(SC.heap_bytes);
     SC.heap = SC.heap_mem ? osk_heap_create(SC.heap_mem, SC.heap_bytes) : NULL;
     if (!SC.heap) return OSK_ERR_NOMEM;
-    osk_world_set_cell_listener(scol_listener, NULL);
+    osk_world_set_cell_listener(app_cell_listener, NULL);
     return OSK_OK;
 }
 
@@ -806,7 +815,7 @@ static void audio_frame(const OskFrameView *v, f32 hour) {
     osk_camera_basis(&A.camera, l.forward, right, l.up);
     osk_audio_update(&l);
     OskSoundscapeInput si = {.data_root = A.cfg.data_root, .dt = A.frame.dt, .listener = &l,
-                             .world_form_id = A.cfg.world_form_id, .env = A.env_ok ? &A.env_state : NULL,
+                             .world_form_id = DR.cur_world, .env = A.env_ok ? &A.env_state : NULL,
                              .hour = hour, .player_active = A.camera.mode != OSK_CAMERA_FREE,
                              .grounded = A.player.grounded, .sneaking = A.player.sneaking,
                              .sprinting = A.player.sprinting};

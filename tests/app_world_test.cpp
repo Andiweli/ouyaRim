@@ -351,7 +351,34 @@ static const OskAppFrame *until_idle(OskInput *in, u32 done_before) {
     return F;
 }
 
+// OskRayHit / OskSweepHit expose the hit part + triangle (footstep materials).
+static void hit_tri_test() {
+    OskCollisionConfig cc = {4, 16, 64};
+    std::vector<u8> mem(osk_collision_world_size(&cc));
+    OskCollisionWorld *w = osk_collision_world_init(mem.data(), mem.size(), &cc);
+    f32 mn[3] = {-100, -100, -10}, mx[3] = {100, 100, 0};
+    auto box = col_payload({box_shape(mn, mx)});
+    const OskColShape *s = (const OskColShape *)box.data();
+    CHECK(osk_collision_add_instance(w, s, nullptr, 1, 77) != 0);
+    f32 o[3] = {10, 20, 50}, d[3] = {0, 0, -1};
+    OskRayHit h{};
+    CHECK(osk_collision_raycast(w, o, d, 100.f, &h) == 1);
+    CHECK(h.shape == s);
+    CHECK(h.tri < s->tri_count);
+    CHECK_EQ(h.owner, 77);
+    // the reported triangle really is the top face (z = 0)
+    const u16 *idx = (const u16 *)(box.data() + s->index_offset);
+    const f32 *v = (const f32 *)(box.data() + s->vert_offset);
+    for (int k = 0; k < 3; k++) CHECK(std::fabs(v[idx[h.tri * 3 + k] * 3 + 2]) < 1e-4f);
+    OskCapsule cap = {30.f, 120.f};
+    OskSweepHit sh{};
+    f32 feet[3] = {0, 0, 20};
+    CHECK(osk_collision_ground_probe(w, &cap, feet, 100.f, 0.5f, &sh) == 1);
+    CHECK(sh.shape == s && sh.tri < s->tri_count);
+}
+
 int main() {
+    hit_tri_test();
     std::string dir = test_tmp_path("r1/");
     mkdir(dir.c_str(), 0755);
     build_paks(dir);

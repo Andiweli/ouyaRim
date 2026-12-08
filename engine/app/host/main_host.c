@@ -89,6 +89,7 @@ static void print_location(const char *what, const OskAppFrame *F) {
             F = step(&in, realtime);                                   \
             frames++;                                                  \
             if (cond) break;                                           \
+            if (!realtime) osk_thread_sleep_us(500); /* give IO time */ \
         }                                                              \
     } while (0)
 
@@ -97,7 +98,7 @@ static int door_test(int realtime, f32 walk_heading) {
     OskInput in = {0};
     const OskAppFrame *F = NULL;
     int frames = 0, fails = 0;
-    RUN_UNTIL(F->transition == OSK_APP_TRANSITION_NONE, 900);
+    RUN_UNTIL(F->transition == OSK_APP_TRANSITION_NONE, 40000);
     print_location("spawn", F);
     /* 1. walk into the door for 2 s: static collision must stop the player */
     f32 start[3];
@@ -115,7 +116,7 @@ static int door_test(int realtime, f32 walk_heading) {
     in.pressed = OSK_BTN_CROSS;
     F = step(&in, realtime);
     in.pressed = 0;
-    RUN_UNTIL(F->transitions_done > before && F->transition == OSK_APP_TRANSITION_NONE, 900);
+    RUN_UNTIL(F->transitions_done > before && F->transition == OSK_APP_TRANSITION_NONE, 40000);
     print_location("entered", F);
     if (!F->interior) { printf("FAIL: not inside after activation\n"); return 1; }
     /* settle a second, check the player does not fall through the floor */
@@ -134,13 +135,17 @@ static int door_test(int realtime, f32 walk_heading) {
         for (int i = 0; i < 3; i++) { F = step(&in, realtime); frames++; }
         found = F->door_target != 0;
     }
-    if (!found) { printf("FAIL: exit door not found from the arrival marker\n"); return 1; }
+    if (!found) {
+        printf("FAIL: exit door not found from the arrival marker (pos %.0f %.0f %.0f, static %u)\n", F->player_pos[0],
+               F->player_pos[1], F->player_pos[2], F->static_instances);
+        return 1;
+    }
     printf("[exit] door %08x -> %08x (turned to heading %.2f)\n", F->door_target, F->door_dest_cell, hd);
     before = F->transitions_done;
     in.pressed = OSK_BTN_CROSS;
     F = step(&in, realtime);
     in.pressed = 0;
-    RUN_UNTIL(F->transitions_done > before && F->transition == OSK_APP_TRANSITION_NONE, 900);
+    RUN_UNTIL(F->transitions_done > before && F->transition == OSK_APP_TRANSITION_NONE, 40000);
     print_location("exited", F);
     if (F->interior || F->location_form != outside) { printf("FAIL: not back in world %08x\n", outside); fails++; }
     printf("door test: %s (%d frames)\n", fails ? "FAILED" : "OK", frames);

@@ -10,6 +10,7 @@
 #define OSK_TERRAIN_CELL_VERTS 33
 #define OSK_TERRAIN_SPACING 128.0f
 #define OSK_COL_OWNER_NONE 0xFFFFFFFFu
+#define OSK_COL_TRI_NONE 0xFFFFFFFFu
 
 /* ---- Static shapes: self-contained, offset-based blob (usable in place from a pak). ---- */
 #define OSK_COLSHAPE_MAGIC OSK_FOURCC('O', 'S', 'K', 'H')
@@ -87,6 +88,11 @@ typedef struct OskRayHit {
     f32 normal[3]; /* faces the ray origin */
     u32 owner;     /* OSK_COL_OWNER_NONE for terrain */
     u8 terrain;
+    /* Hit triangle (static instances): the instance's shape = OSKH part start (osk/collision.h) and the
+     * triangle index in its BVH leaf order (= OskColShapeExt tri_material order). NULL / OSK_COL_TRI_NONE
+     * for terrain. E.g. footstep material: osk_soundscape_colshape_material(shape, part_size, tri). */
+    const OskColShape *shape;
+    u32 tri;
 } OskRayHit;
 
 /* dir need not be normalised; distance is in world units. Returns 1 on hit. */
@@ -105,6 +111,8 @@ typedef struct OskSweepHit {
     f32 point[3];      /* contact point on the triangle */
     u32 owner;
     u8 terrain;
+    const OskColShape *shape; /* as OskRayHit: hit part + triangle (NULL / OSK_COL_TRI_NONE for terrain) */
+    u32 tri;
 } OskSweepHit;
 
 /* Continuous sweep (conservative advancement): cannot tunnel at any speed. Stops `skin` short. */

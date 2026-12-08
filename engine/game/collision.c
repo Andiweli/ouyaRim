@@ -568,7 +568,9 @@ static void for_instances(const OskCollisionWorld *w, const f32 mn[3], const f32
 
 /* ---- triangle gathering ---- */
 
-typedef void (*TriFn)(void *user, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain);
+/* shape/tri: the instance's part and its triangle index (BVH leaf order); NULL / OSK_COL_TRI_NONE for terrain. */
+typedef void (*TriFn)(void *user, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain,
+                      const OskColShape *shape, u32 tri);
 
 typedef struct TriQuery {
     const f32 *min, *max;
@@ -614,7 +616,7 @@ static void visit_instance_tris(void *user, const Instance *in) {
             gm_xform_point(a, in->world, &verts[idx[t * 3 + 0] * 3]);
             gm_xform_point(b, in->world, &verts[idx[t * 3 + 1] * 3]);
             gm_xform_point(c, in->world, &verts[idx[t * 3 + 2] * 3]);
-            q->fn(q->user, a, b, c, in->owner, 0);
+            q->fn(q->user, a, b, c, in->owner, 0, s, t);
         }
     }
 }
@@ -632,8 +634,8 @@ static void for_triangles(const OskCollisionWorld *w, const f32 mn[3], const f32
                 continue;
             f32 t[2][3][3];
             quad_triangles(&q, t);
-            fn(user, t[0][0], t[0][1], t[0][2], OSK_COL_OWNER_NONE, 1);
-            fn(user, t[1][0], t[1][1], t[1][2], OSK_COL_OWNER_NONE, 1);
+            fn(user, t[0][0], t[0][1], t[0][2], OSK_COL_OWNER_NONE, 1, NULL, OSK_COL_TRI_NONE);
+            fn(user, t[1][0], t[1][1], t[1][2], OSK_COL_OWNER_NONE, 1, NULL, OSK_COL_TRI_NONE);
         }
     }
     TriQuery tq = { mn, mx, fn, user };
@@ -768,6 +770,8 @@ typedef struct RayQuery {
     f32 normal[3];
     u32 owner;
     int terrain, found;
+    const OskColShape *shape;
+    u32 tri;
 } RayQuery;
 
 static void ray_consider(RayQuery *r, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain) {
@@ -784,6 +788,8 @@ static void ray_consider(RayQuery *r, const f32 a[3], const f32 b[3], const f32 
     r->owner = owner;
     r->terrain = terrain;
     r->found = 1;
+    r->shape = NULL;
+    r->tri = OSK_COL_TRI_NONE;
 }
 
 static int ray_box(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx[3], f32 max_t) {
@@ -846,6 +852,8 @@ static void ray_instance(void *user, const Instance *in) {
             r->owner = in->owner;
             r->terrain = 0;
             r->found = 1;
+            r->shape = s;
+            r->tri = t;
         }
     }
 }
@@ -911,6 +919,8 @@ int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const
         gm_copy(hit->normal, r.normal);
         hit->owner = r.owner;
         hit->terrain = (u8)r.terrain;
+        hit->shape = r.shape;
+        hit->tri = r.tri;
     }
     return 1;
 }
@@ -928,7 +938,8 @@ typedef struct SweepQuery {
 /* Conservative advancement of the capsule's core segment against one triangle. Both shapes are
  * convex and the motion is a pure translation, so advancing by gap/approach never overshoots.
  * Coordinates are relative to the start position to keep float precision far from the origin. */
-static void sweep_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc[3], u32 owner, int terrain) {
+static void sweep_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc[3], u32 owner, int terrain,
+                      const OskColShape *shape, u32 tri) {
     SweepQuery *s = (SweepQuery *)user;
     f32 a[3], b[3], c[3];
     gm_sub(a, wa, s->feet);
@@ -980,6 +991,8 @@ static void sweep_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc
     gm_add(s->hit.point, on_tri, s->feet);
     s->hit.owner = owner;
     s->hit.terrain = (u8)terrain;
+    s->hit.shape = shape;
+    s->hit.tri = tri;
 }
 
 static void capsule_bounds(const OskCapsule *cap, const f32 feet[3], const f32 motion[3], f32 pad, f32 mn[3],
@@ -1034,7 +1047,10 @@ typedef struct PenQuery {
     f32 normal[3];
 } PenQuery;
 
-static void pen_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc[3], u32 owner, int terrain) {
+static void pen_tri(void *user, const f32 wa[3], const f32 wb[3], const f32 wc[3], u32 owner, int terrain,
+                    const OskColShape *shape, u32 tri) {
+    (void)shape;
+    (void)tri;
     PenQuery *p = (PenQuery *)user;
     f32 a[3], b[3], c[3], on_seg[3], on_tri[3], n[3];
     gm_sub(a, wa, p->feet);
