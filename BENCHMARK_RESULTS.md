@@ -442,3 +442,28 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   in docs/perf/E5_GPU_MATRIX.md) and attribute the GPU time from HARDWARE rows before any shading optimisation. The
   CDRAM-only placement trade-off waits for the `tex_tiny`/`tex_lod_bias` hardware rows. No hardware claims.
 
+
+## 2026-12-08 — HARDWARE run 2: GPU attribution matrix + 5 routes (build fe290ed)
+- **Hypothesis:** the ~25-35 ms of GPU time the microbenchmarks could not explain is fragment shading / alpha-test fill.
+- **Implementation:** E5 matrix mode (4 poses x 25 renderer variants x 2 passes, 16 GPU-timed samples each, clean timing)
+  after P2's 5 fixed routes; CDRAM 80 MB, budgets from pools. Raw + report: bench/hardware/engine_20261208_run2/
+  (gpu_matrix_report.md).
+- **Measurement (HARDWARE):**
+
+| pose | draws / tris | GPU ms | vertex-bound floor | fragment shading | statics | object LOD | alpha-tested draws (discard instr.) | normal-map programs | terrain | texture bw |
+|---|---|---|---|---|---|---|---|---|---|---|
+| riverwood_bridge | 1858 / 912k | 68.4 | 46.0 | 9.5 | 49.6 | 12.2 | 28.3 (3.9) | 14.1 | 2.9 | 0.9 |
+| whiterun_vista | 673 / 412k | 23.3 | 13.8 | 8.2 | 8.2 | 2.1 | 6.8 (4.5) | 1.0 | 5.9 | 0.8 |
+| meadow_grass | 1072 / 424k | 24.8 | 13.5 | 9.1 | 10.8 | 2.5 | 8.1 (5.5) | 2.2 | 3.1 | 1.0 |
+| riverwood_overlook | 1218 / 606k | 30.8 | 19.6 | 9.0 | 14.2 | 5.6 | 9.4 (5.4) | 2.9 | 3.5 | 1.4 |
+
+  (costs = baseline minus variant; categories overlap.) Grass, water, specular, terrain layers 2-5, fine mips: each
+  <= 2.6 ms. Partial-render probe: the bridge pose overflows the 16 MB parameter buffer (partial render); the
+  other poses do not. Run-1 timing method included display waits at some poses (+4.5..6.9 ms) but not at the bridge.
+  Routes: GPU 37.5-43.4 ms (interior 30.6 ms at only 90k tris / 273 draws), frame avg 33.4-42.8 ms, 0 GPU allocation
+  failures (E5 budgets work on hardware; GPU mem peak 104 MB of 112), CPU 3.7-21 ms.
+- **Decision:** hypothesis REJECTED. The slice is **vertex/geometry-bound**: fragment shading is only 8-9.5 ms per pose;
+  geometry (statics + LOD + alpha-tested meshes, normal-mapped vertex programs) dominates and grows with triangle count,
+  with a parameter-buffer overflow at ~900k tris. Priorities: T-E6 (vertex-cache order, per-mesh LOD, screen-size
+  culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
+  terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).

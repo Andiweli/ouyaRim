@@ -258,3 +258,6 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - User report 14:0x: streaming pop-in looks broken (objects appear white, then textured; scene fills slowly). Cause:
   refs draw once the mesh is resident, missing textures use the white fallback; FIFO-ish request order. T-S1 launched
   (draw-readiness gate / low-mip fallback, fade-in, importance-ordered requests + prefetch, throughput, counters).
+- **HARDWARE run 2 (14:04-14:11, build fe290ed):** GPU matrix says vertex/geometry-bound (fragment shading 8-9.5 ms;
+  statics 35-73%, vertex floor 13.5-46 ms; bridge pose 912k tris overflows the 16 MB parameter buffer). Routes 0 GPU alloc
+  failures. Raw bench/hardware/engine_20261208_run2/. T-E6 steered. Vita: route.txt + gpu_matrix.txt removed.
