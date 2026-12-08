@@ -43,7 +43,7 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
-#define OSK_Q_SCENE_ACTIONS 128
+#define OSK_Q_SCENE_ACTIONS 320 /* MQ101 execution scene: 251 actions */
 enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2 };
 typedef struct SceneRun {
     u32 scene;              /* 0 = free */
@@ -78,6 +78,7 @@ typedef struct AiActor {
     f32 radius;
     u32 done_pkg;       /* last completed package (kept done while it stays selected) */
     u32 mount;          /* horse ridden for a "Ride Horse if Possible?" package (moves with the rider) */
+    u8 used, pad_u[3];  /* furniture / idle marker: OnActivate already sent to the target for this leaf */
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */

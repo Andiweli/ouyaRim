@@ -136,6 +136,10 @@ static int owning_quest(OskScriptCall *c, void *u) {
         const OskRecDial *d = in && qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic) : NULL;
         if (d) return ret_o(c, d->quest);
     }
+    if (qs->t.pkai) { /* Package: QNAM (quest_ai.osk PKAI) */
+        const OskRecPkai *p = (const OskRecPkai *)osk_rec_find(qs->t.pkai, f);
+        if (p) return ret_o(c, p->quest);
+    }
     return ret_o(c, f);
 }
 

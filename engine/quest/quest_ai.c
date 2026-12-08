@@ -248,7 +248,9 @@ static void pkg_fragment(OskQuestSys *qs, AiActor *a, u32 pkg, u16 kind) {
     const OskRecPkai *p = pkai_of(qs, pkg);
     if (!p || !(p->flags & OSK_PKAI_F_HAS_FRAGMENTS) || !qs->bind) return;
     OskScriptValue arg = osk_script_obj(a->ref, 0);
-    if (osk_script_run_fragment_args(qs->vm, qs->bind, pkg, kind, 0, &arg, 1)) qs->ai_st.fragments_run++;
+    u32 sid = osk_script_run_fragment_args(qs->vm, qs->bind, pkg, kind, 0, &arg, 1);
+    if (sid) qs->ai_st.fragments_run++;
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE package %08X fragment kind %u on %08X: %u", pkg, kind, a->ref, sid);
 }
 
 /* ---------------------------------------------------------------- leaves */
@@ -336,6 +338,7 @@ static void mount_pick(OskQuestSys *qs, AiActor *a) {
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     a->t = 0;
+    a->used = 0;
     a->target = a->node = 0;
     a->kind = OSK_QAI_DIR_HOLD;
     a->proc = OSK_AIPROC_HOLD_POSITION;
@@ -535,6 +538,8 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             const OskRecAiRef *ar = a->target && qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, a->target) : NULL;
             f32 need = a->proc == OSK_AIPROC_USE_IDLE_MARKER ? (ar && ar->param > 0 ? ar->param : 5.f) : 1.5f;
             if (a->moving) { a->moving = 0; a->t = 0; }
+            /* getting into furniture activates it (chopping block, beds, levers used as markers...) */
+            if (!a->used && a->target) { a->used = 1; osk_quest_activate(qs, a->target, a->ref); }
             fin = a->t >= need;
         }
         break;
@@ -949,10 +954,31 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
 }
 
 /* ---------------------------------------------------------------- animation events (emulated) */
+/* Paired kill animations the game raises on the victim: the event means the sender dies (MQ101: "Decapitate" on the
+ * prisoner in the chopping block; no script calls Kill). Emulated once the victim sits in its furniture. */
+static int anim_is_death(const char *name) { return !strcmp(name, "Decapitate"); }
+static int anim_victim_ready(OskQuestSys *qs, u32 sender) {
+    const AiActor *a = ai_find(qs, sender);
+    return a && a->done && (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_USE_IDLE_MARKER);
+}
 static void anim_update(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
         AiAnimReg *g = &qs->anim[i];
         if (!g->name) continue;
+        if (anim_is_death(qs->anim_names[i])) {
+            if (ref_dead(qs, g->sender) || !anim_victim_ready(qs, g->sender)) { g->age = 0.f; continue; }
+            if ((g->age += dt) < ANIM_DELAY) continue; /* seated: the swing */
+            OskScriptValue args[2] = {osk_script_obj(g->sender, 0), osk_script_string(qs->vm, qs->anim_names[i])};
+            OskScriptValue recv = g->recv;
+            u32 victim = g->sender;
+            memset(g, 0, sizeof *g); /* one kill */
+            if (qs->n_onanimationevent != OSK_SCR_NONE) osk_script_send_event(qs->vm, recv, qs->n_onanimationevent, args, 2);
+            osk_quest_actor_killed(qs, victim, 0);
+            qs->ai_st.anim_events_emulated++;
+            qs->ai_st.abstract_kills++;
+            if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE anim death %s on %08X", args[1].type ? "event" : "", victim);
+            continue;
+        }
         g->age += dt;
         if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK) g->left = 0.01f;
         if (g->left <= 0.f) continue;
@@ -964,6 +990,8 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
         OskScriptValue args[2] = {osk_script_obj(g->sender, 0), osk_script_string(qs->vm, qs->anim_names[i])};
         osk_script_send_event(qs->vm, g->recv, qs->n_onanimationevent, args, 2);
         qs->ai_st.anim_events_emulated++;
+        if (getenv("OSK_QUEST_TRACE"))
+            OSK_LOGI("TRACE anim event %s from %08X to %08X/%u", qs->anim_names[i], g->sender, g->recv.v.u, g->recv.aux);
     }
 }
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender) {
@@ -1291,6 +1319,7 @@ static int n_register_anim(OskScriptCall *c, void *u) {
     strncpy(qs->anim_names[slot], name, sizeof qs->anim_names[slot] - 1);
     qs->anim_names[slot][sizeof qs->anim_names[slot] - 1] = 0;
     qs->ai_st.anim_regs++;
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE anim register %s on %08X for %08X/%u", name, sender, g->recv.v.u, g->recv.aux);
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;
 }
@@ -1330,6 +1359,9 @@ static const AiNative kAiNatives[] = {
     {"Game", "EnablePlayerControls", n_enable_controls}, {"Game", "ForceThirdPerson", n_third_person},
     {"Game", "ForceFirstPerson", n_first_person}, {"Game", "ShowRaceMenu", n_race_menu},
     {"Form", "RegisterForAnimationEvent", n_register_anim}, {"Form", "UnregisterForAnimationEvent", n_unregister_anim},
+    {"Alias", "RegisterForAnimationEvent", n_register_anim}, {"Alias", "UnregisterForAnimationEvent", n_unregister_anim},
+    {"ActiveMagicEffect", "RegisterForAnimationEvent", n_register_anim},
+    {"ActiveMagicEffect", "UnregisterForAnimationEvent", n_unregister_anim},
     {"Actor", "PlayIdle", n_play_anim}, {"ObjectReference", "PlayAnimation", n_play_anim},
     {"ObjectReference", "PlayAnimationAndWait", n_play_anim}, {"ObjectReference", "PlayGamebryoAnimation", n_play_anim},
     {"Debug", "SendAnimationEvent", n_send_anim_event},

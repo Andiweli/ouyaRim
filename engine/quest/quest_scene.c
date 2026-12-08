@@ -147,6 +147,9 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     qs->q2.scenes_started++;
     OSK_LOGI("quest: scene %08X start (quest %s, %u phases, %u actions)", (unsigned)scene, osk_quest_edid(qs, s->quest),
              (unsigned)s->phases.count, (unsigned)s->actions.count);
+    if (s->actions.count > OSK_Q_SCENE_ACTIONS)
+        OSK_LOGW("quest: scene %08X has %u actions, only the first %u run", (unsigned)scene, (unsigned)s->actions.count,
+                 (unsigned)OSK_Q_SCENE_ACTIONS);
     if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, scene, OSK_SCR_FK_BEGIN, 0);
     return 1;
 }
