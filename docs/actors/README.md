@@ -134,6 +134,15 @@ a worker. On the Vita (cores 1 and 2) it should pay off, because the per-actor c
 but that has not been measured. Riverwood (HOST, real data, mock GPU): 3 human guards active, 15/15 skinned meshes
 resident (plus 3 shields that are not skinned), 55 skinned draws per frame, 339 palette bones per frame.
 
+EMULATOR (Vita3K, correctness only, `scripts/vita3k_run.sh`, before E3's skinned shader): with records.osk,
+actor_records.osk, anims.osk and a Riverwood subset of actors_npc.osk (32 meshes, 2.6 MB), the app initialised the
+actor module (4 animation sets, 2.4 MB). It spawned the 3 Imperial guards at the default spawn. gfx created all 15
+skinned meshes (the static bring-up program is the fallback for the skinned layout), and the app kept running through
+frame 601 (about 20 s), at which point the runner stopped it on the marker. The guards stand behind the spawn camera,
+so nothing was drawn (visible 0). Vita3K logged `|C| handle_access_violation ... write protected region` at boot,
+before any actor mesh loaded. The lead's earlier slice runs (build/vita3k_results/slice1..5) log the same lines, so
+they were not caused by this change. No visual check yet; that needs E3's skinned shader and a camera facing the actors.
+
 Memory: tables 0.96 MB (ACHR 630 KB, NPCA 283 KB, ACTC 45 KB), skin heap 1 MB (8 slots used in Riverwood), model
 matrices 24 × 6 KB, job poses 8 × 2 × 8.3 KB, clips and skeletons about 250 KB. That is 2.4 MB under `OSK_MEM_ACTORS`.
 
