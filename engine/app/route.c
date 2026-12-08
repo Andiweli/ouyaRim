@@ -135,6 +135,10 @@ static struct {
     u64 prev_bytes;
     u32 late_total, alloc_total;
     u32 mem_peak_kb[3];
+    /* T-R2: cell settle times recorded during the route (ms) + stream counters at route start */
+    u32 settle_seen, settle_n, unsettled0;
+    u16 settle_ms[2048];
+    OskStreamStats st0;
 } R;
 
 /* ------------------------------------------------------------------ parsing */
@@ -497,6 +501,11 @@ static void counters_baseline(void) {
     R.requests0 = st ? st->requests_total : 0;
     R.late_total = R.alloc_total = 0;
     memset(R.mem_peak_kb, 0, sizeof R.mem_peak_kb);
+    R.settle_seen = w ? w->cell_settle_events : 0; /* T-R2 */
+    R.settle_n = 0;
+    R.unsettled0 = w ? w->cell_unload_unsettled : 0;
+    if (st) R.st0 = *st;
+    else memset(&R.st0, 0, sizeof R.st0);
     { /* T-P3 cumulative counters */
         const OskFileSyncStats *fs = osk_file_game_thread_stats();
         R.prev_sync_reads = fs->reads;
@@ -614,6 +623,12 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_STREAM_STALLS] = (f32)(late - R.prev_late);
         R.late_total += late - R.prev_late;
         R.prev_late = late;
+    }
+    if (w) { /* T-R2: drain the world's cell settle ring (last 32 values) */
+        u32 ev = w->cell_settle_events;
+        if (ev - R.settle_seen > 32u) R.settle_seen = ev - 32u;
+        for (; R.settle_seen != ev; R.settle_seen++)
+            if (R.settle_n < OSK_ARRAY_COUNT(R.settle_ms)) R.settle_ms[R.settle_n++] = w->cell_settle_ring[R.settle_seen % 32u];
     }
     if (prev) {
         row[C_CAM_X] = prev->view.cam_pos[0];
@@ -862,6 +877,36 @@ static void write_results(const Route *r) {
             LATE_MS, (unsigned)R.late_total, st ? (unsigned long long)(st->requests_total - R.requests0) : 0ull,
             st ? (unsigned long long)((st->bytes_total - R.bytes0) >> 10) : 0ull,
             st ? (unsigned long long)(st->failed_total - R.failed0) : 0ull);
+    if (st) { /* T-R2: physical reads, coalescing, sequential share, device bytes (incl. coalescing gaps) */
+        const OskStreamStats *a = &R.st0;
+        fprintf(f, "  \"stream_io\": {\"reads\": %llu, \"coalesced_reads\": %llu, \"coalesced_members\": %llu, "
+                   "\"seq_reads\": %llu, \"device_kb\": %llu, \"gap_kb\": %llu, \"io_busy_ms\": %llu},\n",
+                (unsigned long long)(st->reads_total - a->reads_total),
+                (unsigned long long)(st->coalesced_reads - a->coalesced_reads),
+                (unsigned long long)(st->coalesced_members - a->coalesced_members),
+                (unsigned long long)(st->seq_reads - a->seq_reads),
+                (unsigned long long)((st->device_bytes_total - a->device_bytes_total) >> 10),
+                (unsigned long long)((st->gap_bytes_total - a->gap_bytes_total) >> 10),
+                (unsigned long long)((st->io_busy_us - a->io_busy_us) / 1000u));
+    }
+    { /* T-R2 cell settle: OSKC request -> every mesh of the cell drawable, cells that settled during the route */
+        u16 v[OSK_ARRAY_COUNT(R.settle_ms)];
+        u32 k = R.settle_n;
+        memcpy(v, R.settle_ms, k * sizeof v[0]);
+        for (u32 i = 1; i < k; i++) { /* insertion sort, k <= 2048 */
+            u16 x = v[i];
+            u32 j = i;
+            for (; j > 0 && v[j - 1] > x; j--) v[j] = v[j - 1];
+            v[j] = x;
+        }
+        double sum = 0;
+        for (u32 i = 0; i < k; i++) sum += v[i];
+        const OskWorldStats *ws = osk_world_stats();
+        fprintf(f, "  \"cell_settle\": {\"cells\": %u, \"avg_ms\": %.0f, \"p50_ms\": %u, \"p90_ms\": %u, \"max_ms\": %u, "
+                   "\"unloaded_unsettled\": %u},\n",
+                k, k ? sum / k : 0.0, k ? v[k / 2] : 0u, k ? v[(k * 9) / 10 < k ? (k * 9) / 10 : k - 1] : 0u,
+                k ? v[k - 1] : 0u, ws ? ws->cell_unload_unsettled - R.unsettled0 : 0u);
+    }
     fprintf(f, "  \"alloc_failures\": %u,\n", (unsigned)R.alloc_total);
     { /* T-S1 streaming readiness: placeholder (white fallback) draws must be 0; time to scene complete */
         double ph = 0, wt = 0, lm = 0, req = 0, tails = 0, up = 0, down = 0;

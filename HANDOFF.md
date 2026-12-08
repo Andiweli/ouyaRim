@@ -413,3 +413,45 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **Next HARDWARE run:** read the `stream: slow …` log lines (callback address, symbolise against the ELF) and the
     CSV `stream_max_cb_us` / `stream_lock_us` columns. These name the culprit.
   - Details: BENCHMARK_RESULTS.md T-P4.
+- T-R2 (branch t3/pak-stream-coalescing): streaming IO on the memory card. Access-order paks plus read coalescing.
+  - **Measured read pattern (HOST trace, approach, whole run):**
+    - 1,826 reads, 88 MB, almost none sequential;
+    - seek p50 5.4 MB; requests p50 21 KiB, 459 under 4 KiB.
+  - **Re-layout:**
+    - `osk-pakorder` puts payloads in world first-use order: Hilbert cells, then cell → OSKX → terrain → meshes by
+      ref radius → collision + textures.
+    - The format is unchanged and every payload is verified identical.
+    - Paks are **republished** in ~/OpenSK-Vita-data (old ones are `*.pre-r2`): world_tamriel, world_whiterun,
+      interiors, meshes, textures, collision, and textures_tail (rebuilt on the new offsets).
+    - `scripts/relayout_paks.sh`; build_data.sh stage 10 (`OSK_SKIP_RELAYOUT=1`).
+  - **Coalescing (stream.c, on by default):**
+    - The highest-priority request leads, and neighbours in the same pak join if the gap is ≤ 64 KiB, the span ≤
+      512 KiB, and the hwcal cost rule says merging is cheaper.
+    - Uses a bounce buffer plus copies. Callbacks run in priority order, and cancellation works.
+    - A/B file `stream_coalesce.txt` ("0" = off).
+  - **HOST storage model fixed:**
+    - macOS sleep overshoot made every card-model read ~1.8 ms slow. It now uses a deadline clock.
+    - T-S1/T-P4 card-model numbers are not comparable with the new ones.
+    - New `cardseq` model fits both hwcal series.
+  - **HOST (3 runs card, 2 runs cardseq; route window):**
+    - reads −27% to −38%; IO busy −10% to −45%; late requests down on every streaming route;
+    - cell settle avg −21% (approach, card), −7% to −13% elsewhere; settle p50 at approach 1484 → 612 ms (card);
+    - whole-run modelled IO −8% to −13% (PREDICTED; the T-S1 estimate of −28% is not reached, see
+      BENCHMARK_RESULTS T-R2);
+    - 0 placeholder draws, failures or alloc failures; `in_flight` kept at 16 (32/64 tested: late requests ×3-10).
+  - **EMULATOR:** approach + walk correct; approach served 1325 requests in 996 reads; window shots clean.
+  - **HARDWARE A/B (lead, after merging; the build must be a clean commit):**
+    1. Upload the re-laid-out paks (`--paks` compares sizes only, so force them) and run with coalescing off:
+       `scripts/vita_auto.sh --no-matrix --pak world_tamriel.osk --pak world_whiterun.osk --pak interiors.osk
+       --pak meshes.osk --pak textures.osk --pak collision.osk --pak textures_tail.osk
+       --file stream_coalesce.txt="0" --tag r2_coal_off`
+    2. Same paks, coalescing on (default): `scripts/vita_auto.sh --no-matrix --no-build --tag r2_coal_on`
+    3. Compare in each route's summary.json: `stream_io` (reads, coalesced_reads, io_busy_ms), `cell_settle`,
+       `stream.late_requests`, `appear.big_ge8px`, `readiness.incomplete_ms_max`. The log must say
+       `stream: coalescing on (gap 64 KiB, max 512 KiB)` in run 2. The old-layout reference is HARDWARE run 5
+       (a4bf0af, *.pre-r2 paks).
+       - For a clean layout A/B, re-upload the `*.pre-r2` paks under their normal names (~970 MB over WiFi).
+    4. Optional: also look at the stream zone and `stream_max_cb_us` for the IO thread's bounce copies.
+  - **Next levers:** texture upgrade reads (they read each payload's tail end, so neighbours never merge;
+    a tail-first mip order would need a format change); actor paks re-layout; an offset elevator among equal
+    priorities.

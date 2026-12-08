@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Unattended HARDWARE benchmark run on a real PS Vita over WiFi: build, deploy, run, wait, collect, import.
 #
-#   scripts/vita_auto.sh [--ip IP] [--no-build] [--no-matrix] [--no-routes] [--paks [--voices]] [--timeout MIN]
-#                        [--sound] [--allow-dirty] [--dry-run] [--file NAME=CONTENT]... [--tag TAG]
+#   scripts/vita_auto.sh [--ip IP] [--no-build] [--no-matrix] [--no-routes] [--paks [--voices]] [--pak NAME]...
+#                        [--timeout MIN] [--sound] [--allow-dirty] [--dry-run] [--file NAME=CONTENT]... [--tag TAG]
 #
 # One-time Vita setup (see docs/VITA_AUTOMATION.md): vitacompanion 1.05 user plugin in ur0:tai/config.txt *main
 # (FTP server on port 1337, command server on port 1338, keeps the Vita awake), WiFi on, OpenSK installed once
@@ -14,6 +14,8 @@
 #      results are labelled exactly (--allow-dirty overrides)
 #   2. keep the ELF of the deployed build in build/vita_deployed/<id>/ (crash dumps are symbolised against it)
 #   3. kill OSKV00001, upload eboot.bin into ux0:app/OSKV00001/ (no VPK reinstall), --paks uploads changed paks
+#      (changed = different size); --pak NAME (repeatable) always uploads that pak, e.g. after a same-size
+#      re-layout (scripts/relayout_paks.sh, T-R2)
 #   4. archive leftover results on the Vita, write the triggers: route.txt, gpu_matrix.txt, autoexit.txt, mute.txt
 #   5. launch OSKV00001, then poll every 20 s: run_done.txt = finished; a new ux0:data/psp2core-*.psp2dmp = crash;
 #      log.txt not growing for 5 min = hang; --timeout (default 45 min)
@@ -29,7 +31,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
-extra=() tag=""
+extra=() tag="" force_paks=()
 ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
     --no-matrix) matrix=0 ;;
     --no-routes) routes=0 ;;
     --paks) paks=1 ;;
+    --pak) force_paks+=("$2"); paks=1; shift ;;
     --voices) voices=1 ;;
     --timeout) timeout_min="$2"; shift ;;
     --sound) mute=0 ;;
@@ -112,7 +115,9 @@ if [ "$paks" = 1 ]; then
     b=$(basename "$f"); case "$b" in *batched*) continue ;; voices_generic.osk) [ "$voices" = 1 ] || continue ;; esac
     a=$(stat -Lf %z "$f")
     c=$(printf '%s\n' "$listing" | awk -v n="$b" '$9==n {print $5}')
-    [ "$a" = "$c" ] && continue
+    forced=0
+    for fp in ${force_paks[@]+"${force_paks[@]}"}; do [ "$fp" = "$b" ] && forced=1; done
+    [ "$a" = "$c" ] && [ $forced = 0 ] && continue
     log "uploading $b ($((a / 1048576)) MB)"
     ftp_put "$f" "$R/$b" || die "upload of $b failed"
   done

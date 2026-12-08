@@ -41,11 +41,31 @@ typedef struct OskStreamConfig {
      * the env var OSK_STREAM_SIM="fixed_us,us_per_kib" (or "card" = 3300,82) in osk_stream_default_config. 0 = off. */
     u32 sim_fixed_us;
     u32 sim_us_per_kib;
+    /* T-R2 sequential-aware storage model (0 = off: every read costs sim_fixed_us + size * sim_us_per_kib). When
+     * sim_seq_us != 0 a read that starts exactly where the previous read of the same file ended costs
+     * sim_seq_us + size * sim_us_per_kib, any other read max(sim_fixed_us, sim_rand_us + size * sim_us_per_kib).
+     * OSK_STREAM_SIM=cardseq = 3300,85,300,900 fits both hwcal 0.3.0 series (sequential 4 KiB..1 MiB requests
+     * 0.59/1.82/6.0/22.0/87.4 ms, random 3.3/3.4/6.8/22.7/87.9 ms) within ~6%. */
+    u32 sim_seq_us;
+    u32 sim_rand_us;
+    /* T-R2 read coalescing: the IO thread merges queued requests of the same pak whose byte ranges lie within
+     * coalesce_gap bytes of the run being built into ONE read of at most coalesce_max bytes (into a bounce buffer,
+     * then copied to each destination). The highest-priority request always leads; a neighbour joins only when
+     * reading it (plus the gap) inline is cheaper than its own read under the cost model below. coalesce_gap 0 =
+     * off. Host: OSK_STREAM_COALESCE="gap_kib,max_kib" ("0" = off); Vita: ux0:data/opensk/stream_coalesce.txt. */
+    u32 coalesce_gap;
+    u32 coalesce_max;
+    u32 coalesce_max_members; /* <= OSK_STREAM_COALESCE_MAX_MEMBERS */
+    u32 cost_fixed_us;        /* benefit test: a separate read costs max(cost_fixed_us, cost_rand_us + KiB * us) */
+    u32 cost_rand_us;
+    u32 cost_us_per_kib;
 } OskStreamConfig;
+
+#define OSK_STREAM_COALESCE_MAX_MEMBERS 32
 
 typedef struct OskStreamStats {
     u32 queued;              /* waiting in the priority queue */
-    u32 in_flight;           /* being read by the IO thread (0 or 1) */
+    u32 in_flight;           /* being read by the IO thread (0, 1, or the members of a coalesced read) */
     u32 completed_pending;   /* read done, callback not yet pumped */
     u32 free_requests;
     u32 max_queue_depth;
@@ -66,6 +86,15 @@ typedef struct OskStreamStats {
                                 held it: preempted or slow queue work) */
     u32 max_lock_us;
     u32 slow_events;         /* callbacks or lock waits >= OSK_STREAM_SLOW_US (each logged, first 64) */
+    /* T-R2: physical reads (a coalesced read counts once), reads that merged >= 2 requests, the requests they served,
+     * bytes read from the device (requested bytes + gaps; bytes_total counts requested bytes only), gap bytes, and
+     * reads that started exactly where the previous read of the same pak ended. */
+    u64 reads_total;
+    u64 coalesced_reads;
+    u64 coalesced_members;
+    u64 device_bytes_total;
+    u64 gap_bytes_total;
+    u64 seq_reads;
 } OskStreamStats;
 
 /* T-P4: a completion callback or queue-lock wait this long is logged as "stream: slow ..." with the callback address

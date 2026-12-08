@@ -1311,6 +1311,23 @@ void osk_res_default_config(OskResConfig *cfg) {
         OSK_LOGW("res: legacy mode (no draw gate, no issue-order decay)");
     }
     cfg->stream_priority_base = 0;
+    /* T-R2 measurement knob: outstanding residency requests (more queued requests = more coalescing partners for
+     * the stream thread). HOST: OSK_RES_IN_FLIGHT=N; Vita: ux0:data/opensk/res_in_flight.txt = "N". */
+    unsigned inf = 0;
+#ifndef __vita__
+    const char *ie = getenv("OSK_RES_IN_FLIGHT");
+    if (ie) inf = (unsigned)strtoul(ie, NULL, 10);
+#else
+    FILE *inff = fopen("ux0:data/opensk/res_in_flight.txt", "r");
+    if (inff) {
+        if (fscanf(inff, "%u", &inf) != 1) inf = 0;
+        fclose(inff);
+    }
+#endif
+    if (inf >= 1 && inf <= 256) {
+        cfg->max_in_flight = inf;
+        OSK_LOGW("res: max_in_flight %u (res_in_flight override)", inf);
+    }
 }
 
 OskResult osk_res_init(const OskResConfig *cfg) {
