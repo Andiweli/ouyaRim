@@ -514,3 +514,32 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     from 1041b0b on.
   - Remaining checks: LOD/ring transitions in motion on the Vita screen (pop at 2–3 cells when a cell leaves or
     re-enters the wanted squares; re-entry scales in).
+- **T-V3 static vertex programs (branch t3/optimize-static-vertex-cost): APPLIED as default; HARDWARE A/B pending.**
+  - Details: BENCHMARK_RESULTS "T-V3: cheaper static vertex programs", INTERFACES "Per-draw vertex block", SHADER_STATS.
+  - The 7 static programs read a CPU-built per-draw block `uDraw` (clip rows with dequantisation folded in, lighting
+    in object space).
+    - Instr: lit 37→30, lod 37→29, foliage 67→55, litnm 50→34, litnm_spec 62→48, terrain 39→30, lodmsn 38→31.
+  - PREDICTED GPU at the bridge ≈ −1.96 ms (HOST scene −1.36 ms × 1.436); overlook −1.34, meadow −0.87, vista −1.05.
+  - PREDICTED CPU cost ≈ +0.3–0.5 ms per frame (~1031 draws).
+  - HOST osk-view new vs legacy: PSNR ≥ 63.9 dB, 0 px > 8.
+  - EMULATOR bridge (dynamic parts masked): 51.6 dB, 0.04% > 8.
+  - A/B switch:
+    - Vita file `ux0:data/opensk/gfx_vs_legacy` (any content) runs the whole session on the pre-T-V3 `*_legacy_v`
+      programs.
+    - gpu_matrix variant `vs_legacy`.
+  - HARDWARE commands (lead, after merge):
+    1. Matrix subset (fastest):
+       `scripts/vita_auto.sh --no-routes --file gpu_matrix.txt="variants vs_legacy flat_half_res baseline_end" --tag tv3_matrix`
+       - In `gpu_matrix_report.md`, read the `vs_legacy` saved row (legacy − T-V3 GPU ms per pose).
+       - In the log, read `T-V3 per-draw block: X us per draw` (A9 CPU cost per draw).
+    2. Whole-run A/B, CPU + GPU on the routes:
+       `scripts/vita_auto.sh --no-matrix --file gfx_vs_legacy=1 --tag tv3_legacy`, then
+       `scripts/vita_auto.sh --no-matrix --no-build --tag tv3_new`.
+       - Compare `gpu_us`, `cpu` and `draw_us` / submit columns.
+    3. Or the full default run (routes + full matrix, includes `vs_legacy`): `scripts/vita_auto.sh --tag tv3`.
+  - If HARDWARE confirms, delete the `*_legacy_v` twins, the flag and the variant later. They are A/B-only.
+  - Next levers:
+    - foliage_v is still 55 instr; a per-material no-soft-light variant would be 46 (45k of the 80k bridge foliage
+      transforms do not use soft light).
+    - litnm_spec_v is 48.
+    - lit / terrain / lodmsn are at the model knee, so further cuts there save ~nothing.

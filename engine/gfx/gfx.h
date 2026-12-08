@@ -169,7 +169,12 @@ enum {
                                                 point light (pre-E6), instead of only draws a light sphere reaches */
     OSK_GFX_DBG_TERRAIN_ROWMAJOR = 1u << 23, /* terrain quadrants use the row-major index order (pre-E6; post-transform
                                                 cache ACMR 1.06) instead of the 4-quad column bands (0.66) */
-    OSK_GFX_DBG_MESH_LOD_OFF = 1u << 24      /* per-mesh LODs (osk/mesh.h v1.5) off: every mesh at full detail (pre-E6) */
+    OSK_GFX_DBG_MESH_LOD_OFF = 1u << 24,     /* per-mesh LODs (osk/mesh.h v1.5) off: every mesh at full detail (pre-E6) */
+    /* T-V3 A/B: the 7 static vertex programs on the per-draw block (lit_v, lod_v, foliage_v, litnm_v, litnm_spec_v,
+     * terrain_v, lodmsn_v) -> their pre-T-V3 uModel twins (*_legacy_v, same varyings). Also forced for a whole run by
+     * ux0:data/opensk/gfx_vs_legacy (any content), which ORs it into every frame's flags (osk_gfx_set_debug cannot
+     * clear it). */
+    OSK_GFX_DBG_VS_LEGACY = 1u << 25
 };
 void osk_gfx_set_debug(u32 flags);
 /* T-E6: per-mesh LOD threshold (osk/mesh.h v1.5). A mesh draws LOD level l when that level's object-space error,

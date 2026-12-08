@@ -1,0 +1,2 @@
+/* T-V3 A/B twin of litnm_v (pre-T-V3 uModel path, OSK_GFX_DBG_VS_LEGACY). Normal-mapped near tier, no specular. Pair with litnm_f. */
+#include "inc_litnm_vert.cg"

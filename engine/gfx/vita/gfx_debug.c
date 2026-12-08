@@ -11,10 +11,11 @@ void osk_gfx_set_debug(u32 flags) { g_gfx.dbg_next = flags; }
 u32 osk_gfx_debug(void) { return g_gfx.dbg_next; }
 
 void gfx_dbg_begin_frame(void) {
-    if (g_gfx.dbg_next == g_gfx.dbg) return;
+    u32 now = g_gfx.dbg_next | g_gfx.dbg_sticky;
+    if (now == g_gfx.dbg) return;
     /* Descriptor edits (LOD bias) and depth surface mode must not race frames still in flight: drain once. */
     if (g_gfx.frame > 1) osk_gfx_wait_frame(g_gfx.frame - 1);
-    u32 old = g_gfx.dbg, now = g_gfx.dbg_next, diff = old ^ now;
+    u32 old = g_gfx.dbg, diff = old ^ now;
     g_gfx.dbg = now;
     if (diff & OSK_GFX_DBG_TEX_LOD_BIAS) gfx_textures_set_lod_bias((now & OSK_GFX_DBG_TEX_LOD_BIAS) != 0);
     if (diff & OSK_GFX_DBG_DEPTH_FORCE_STORE)
@@ -38,7 +39,17 @@ static void swap_name(char *s, const char *from, const char *to) {
 
 #define GFX_DBG_PROGRAM_FLAGS                                                                                         \
     (OSK_GFX_DBG_FLAT_FRAG | OSK_GFX_DBG_NO_DISCARD | OSK_GFX_DBG_UNLIT_FRAG | OSK_GFX_DBG_NO_NORMALMAP |             \
-     OSK_GFX_DBG_NO_SPECULAR | OSK_GFX_DBG_TERRAIN_1LAYER)
+     OSK_GFX_DBG_NO_SPECULAR | OSK_GFX_DBG_TERRAIN_1LAYER | OSK_GFX_DBG_VS_LEGACY)
+
+const char *gfx_dbg_legacy_vs(const char *vs) {
+    static const char *const k_tv3[][2] = {
+        {"lit_v", "lit_legacy_v"}, {"lod_v", "lod_legacy_v"}, {"foliage_v", "foliage_legacy_v"},
+        {"litnm_v", "litnm_legacy_v"}, {"litnm_spec_v", "litnm_spec_legacy_v"}, {"terrain_v", "terrain_legacy_v"},
+        {"lodmsn_v", "lodmsn_legacy_v"}};
+    for (unsigned i = 0; i < OSK_ARRAY_COUNT(k_tv3); i++)
+        if (!strcmp(vs, k_tv3[i][0])) return k_tv3[i][1];
+    return NULL;
+}
 
 static int build_variant(int idx, u32 f) {
     GfxProgram *p = gfx_program(idx);
@@ -78,6 +89,10 @@ static int build_variant(int idx, u32 f) {
         }
     }
     if (f & OSK_GFX_DBG_FLAT_FRAG) strcpy(fs, "dbg_flat_f");
+    if (f & OSK_GFX_DBG_VS_LEGACY) { /* T-V3 A/B, after the other swaps (e.g. NO_NORMALMAP litnm_v -> lit_v -> legacy) */
+        const char *lv = gfx_dbg_legacy_vs(vs);
+        if (lv) swap_name(vs, vs, lv);
+    }
     if (!strcmp(vs, p->vname) && !strcmp(fs, p->fname)) return idx;
     int layout = p->layout, blend = p->blend; /* p may move? no: static table, but copy before the call anyway */
     int v = gfx_program_get(vs, fs, layout, blend);

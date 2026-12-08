@@ -93,6 +93,7 @@ layout and blend state, built through the shader patcher on first use. The remap
 | `no_point_lights` (T-P3) | NO_POINT_LIGHTS | frame point lights dropped: `*_pl` program twins → base programs, light slots zeroed. **Point-light cost** (interior torches/fire; exterior poses have none, so it reads ≈ 0 there) |
 | `no_point_lights_unlit` (T-P3) | NO_POINT_LIGHTS + UNLIT_FRAG | lighting/fog/grade ALU floor without the point-light programs |
 | `flat_no_blend` (T-P3) | FLAT_FRAG + SKIP_BLENDED | constant colour without blended draws: vertex + raster floor without FX overdraw (compare with `flat_frag`) |
+| `vs_legacy` (T-V3) | VS_LEGACY | pre-T-V3 static vertex programs (`*_legacy_v`, uModel world-space path). **vs_legacy − baseline = GPU ms saved by T-V3** |
 | `baseline_end` | — | the normal renderer again: drift over the run (thermal, streaming) |
 
 **Partial-render probe:** the depth buffer is written to memory only on a parameter-buffer partial render or when

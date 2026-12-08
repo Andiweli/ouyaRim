@@ -2,11 +2,20 @@
  * Skyrim LODLand technique (0x1200005): n = 2 * (tex.xzy - 0.5) in model space, per pixel.
  * The sun is rotated into model space per vertex and pre-swizzled to the texture's (x, z, y)
  * channel order, so the fragment program is one dot product. Ambient per vertex from the mesh
- * normal. Pair with lodmsn_f. */
+ * normal. Pair with lodmsn_f.
+ * T-V3: per-draw block (uDraw); the model-space sun is uDraw[OSK_D_SUN] (unit, computed per draw on the CPU).
+ * OSK_VS_LEGACY (lodmsn_legacy_v, A/B only): the pre-T-V3 uModel path. */
+#ifndef OSK_VS_LEGACY
+#define OSK_DN OSK_D_COUNT
+#endif
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+#ifdef OSK_VS_LEGACY
           uniform float4 uModel[3],
+#else
+          uniform float4 uDraw[OSK_D_COUNT],
+#endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
@@ -14,15 +23,23 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out half3 vSunTex : TEXCOORD3,
           out half4 vFog : TEXCOORD4)
 {
+#ifdef OSK_VS_LEGACY
     float3 wp = osk_world_pos(aPos, uModel);
     float4 cpos = osk_clip(wp);
-    oPos = cpos;
-    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     float3 n = normalize(osk_world_dir(aNormal, uModel));
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
     float3 lo = normalize(l.x * uModel[0].xyz + l.y * uModel[1].xyz + l.z * uModel[2].xyz);
+    float3 amb = osk_ambient(n);
+#else
+    float4 cpos = osk_d_clip(uDraw, aPos.xyz);
+    float3 n = normalize(aNormal);
+    float3 lo = uDraw[OSK_D_SUN].xyz;
+    float3 amb = osk_d_ambient(uDraw, n);
+#endif
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     vSunTex = (half3)lo.xzy;
-    vAmb = half4((half3)(osk_ambient(n) + uMat[OSK_M_EMIT].rgb) * aColor.rgb, 1.0);
+    vAmb = half4((half3)(amb + uMat[OSK_M_EMIT].rgb) * aColor.rgb, 1.0);
     vSunCol = (half3)uFrame[OSK_F_SUN_COLOR].rgb * aColor.rgb;
     vFog = osk_fog(cpos);
 }

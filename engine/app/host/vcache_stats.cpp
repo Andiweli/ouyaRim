@@ -4,6 +4,7 @@
 #include <meshoptimizer.h>
 #include <osk/mesh.h>
 #include <osk/world.h>
+#include "gfx/gfx_meshlod.h"
 
 #include "world/synth_mesh.h"
 
@@ -103,6 +104,8 @@ void simulate(const std::vector<u32> &idx, u32 nv, Sim &s, const u8 *vb = nullpt
 struct SubInfo {
     bool valid = false, skipped = false;
     Sim sim{};
+    Sim lod_sim[OSK_MESH_MAX_LODS]{};  // T-V3: per-mesh LOD index ranges actually drawn (osk/mesh.h v1.5)
+    bool lod_valid[OSK_MESH_MAX_LODS] = {};
     f32 sphere[4] = {0, 0, 0, 0};  // object-space submesh sphere
     std::string cat, vs, vs_pl;    // vs_pl empty = no point-light variant
 };
@@ -270,6 +273,8 @@ SubInfo &sub_info(MeshInfo &mi, u32 si, u32 lod) {
     if (mt) {
         s.skipped = material_skipped(mt) != 0;
         vs_pair(mt, h->vertex_format, synth, s.vs, s.vs_pl);
+        if (getenv("OSK_VCACHE_SPLIT_SOFT") && s.vs == "foliage_v")  // T-V3 analysis: foliage with / without soft light
+            s.vs += (mt->flags & OSK_MAT_SOFT_LIGHT) && mt->param_h[0] ? ":soft" : ":nosoft";
     } else {
         s.vs = "lit_v";
     }
@@ -384,7 +389,7 @@ void vcs_frame(const OskFrameView *view) {
     if (view->point_light_count) g_pl_frames++;
 }
 
-void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it) {
+void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it, u32 mesh_lod) {
     if (!vcs_enabled() || !payload || !g_on) return;
     if (kind == 2) {
         if (!g_terrain_sim_done) {  // gfx_resource.c shared 17x17 topology (a b d, a d c per quad, row-major)
@@ -421,6 +426,25 @@ void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it) 
     if (it->submesh >= mi.subs.size()) return;
     SubInfo &s = sub_info(mi, it->submesh, it->lod);
     if (s.skipped) return;
+    const Sim *drawn = &s.sim;  // T-V3: the per-mesh LOD level the mock submit drew (full detail when 0)
+    if (mesh_lod && mesh_lod <= OSK_MESH_MAX_LODS) {
+        const OskMeshHeader *h = (const OskMeshHeader *)payload;
+        const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
+        if (lt && mesh_lod <= lt->level_count) {
+            Sim &ls = s.lod_sim[mesh_lod - 1];
+            if (!s.lod_valid[mesh_lod - 1]) {
+                s.lod_valid[mesh_lod - 1] = true;
+                const OskMeshLodRange *rg = &osk_meshlod_ranges(lt)[(mesh_lod - 1) * h->submesh_count + it->submesh];
+                const u8 *P = (const u8 *)payload;
+                const OskSubmesh *sm = (const OskSubmesh *)(P + h->submesh_offset) + it->submesh;
+                const u16 *ix = (const u16 *)(P + h->index_offset) + rg->index_first;
+                std::vector<u32> idx(ix, ix + rg->index_count);
+                simulate(idx, sm->vertex_count, ls, P + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride,
+                         h->vertex_stride);
+            }
+            drawn = &ls;
+        }
+    }
     f32 sc, mc[3], scc[3];
     xform(it->world, mi.sphere, mc, &sc);
     f32 mr = mi.sphere[3] * sc;
@@ -435,7 +459,7 @@ void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it) 
         mc[0] = it->world[3]; mc[1] = it->world[7]; mc[2] = it->world[11];
         mr = 128.f;
     }
-    record(s.sim, s.cat, vs_eff, vs_ideal, mc, mr);
+    record(*drawn, s.cat, vs_eff, vs_ideal, mc, mr);
     if (s.cat.rfind("static", 0) == 0) {  // per-mesh LOD simulation: error-bounded level by projected error
         if (!mi.lod_done) lod_simulate(mi);
         f32 dx = mc[0] - g_view.cam_pos[0], dy = mc[1] - g_view.cam_pos[1], dz = mc[2] - g_view.cam_pos[2];

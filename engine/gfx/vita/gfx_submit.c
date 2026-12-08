@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "gfx_internal.h"
+#include "gfx/gfx_drawblock.h"
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
 
@@ -328,6 +329,40 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
 /* ---- E ABI draw ------------------------------------------------------------------------------- */
 
 static int s_frame_bound;
+static OskDrawBlockFrame s_dbf; /* T-V3: this frame's inputs of the per-draw block (gfx_drawblock.h) */
+
+static void drawblock_frame(const OskShFrame *f) {
+    osk_drawblock_frame(&s_dbf, &f->v[OSK_F_VIEWPROJ], f->v[OSK_F_SUN_DIR], &f->v[OSK_F_AMBIENT], f->v[OSK_F_CAM_POS]);
+}
+
+/* T-V3: CPU cost of the per-draw block on this device, logged once at init: 2048 builds (64 rotated test matrices) into
+ * cached memory. The renderer writes the same 128 B straight into the default uniform buffer. */
+void gfx_drawblock_selftime(void) {
+    static f32 out[64][OSK_D_COUNT_EYE * 4], W[64][12];
+    const f32 S[3] = {0.01f, 0.012f, 0.009f}, B[3] = {12.f, -40.f, 3.f};
+    f32 sum = 0.f;
+    OskShFrame f;
+    memset(&f, 0, sizeof f);
+    for (int i = 0; i < 16; i++) f.v[OSK_F_VIEWPROJ + i / 4][i % 4] = (f32)((i * 7) % 5) * 0.3f - 0.5f;
+    f.v[OSK_F_SUN_DIR][2] = 1.0f;
+    drawblock_frame(&f);
+    for (int i = 0; i < 64; i++) {
+        f32 c = cosf((f32)i * 0.1f), sn = sinf((f32)i * 0.1f);
+        const f32 w[12] = {c, -sn, 0, (f32)i, sn, c, 0, 5.f, 0, 0, 1, 7.f};
+        memcpy(W[i], w, sizeof w);
+    }
+    u64 t0 = gfx_time_us();
+    for (int i = 0; i < 2048; i++) osk_drawblock_build(out[i & 63], OSK_D_COUNT, &s_dbf, W[i & 63], S, B);
+    u64 dt = gfx_time_us() - t0;
+    for (int i = 0; i < 64; i++) sum += out[i][3];
+    GFX_LOGI("T-V3 per-draw block: %.3f us per draw (2048 builds, %s; checksum %.1f)", (double)dt / 2048.0,
+#ifdef OSK_DRAWBLOCK_NEON
+             "NEON",
+#else
+             "scalar",
+#endif
+             (double)sum);
+}
 
 /* One draw with an E-ABI program: frame block (buffer 0), material block (buffer 1), per-draw uModel
  * (camera-relative 3x4 world) [+ uBones palette] in the vertex default uniform buffer. State, program,
@@ -361,31 +396,38 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         set_texture(1, gfx_texture_get(d->layer[0]));
     }
     s_terrain_draw = 0;
-    const f32 *W = it->world ? it->world : k_identity34;
     void *vb;
     sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
-    float *u = (float *)vb + p->model.offset;
-    const float *cp = view->cam_pos;
-    float t0 = W[3] - cp[0], t1 = W[7] - cp[1], t2 = W[11] - cp[2];
-    if (m && m->has_model_bias) { /* terrain: cell origin + z bias (see gfx_resource.c terrain_create) */
-        const float *b = m->model_bias;
-        t0 += W[0] * b[0] + W[1] * b[1] + W[2] * b[2];
-        t1 += W[4] * b[0] + W[5] * b[1] + W[6] * b[2];
-        t2 += W[8] * b[0] + W[9] * b[1] + W[10] * b[2];
-    }
-    u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = t0;
-    u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = t1;
-    u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = t2;
-    if (p->bones.param) {
-        /* palette rows: uBones[j*3 + r] = row r of bone j (osk/skin.h); bind pose (identity) without a palette */
-        float *bo = (float *)vb + p->bones.offset;
-        u32 nb = d->bone_count ? d->bone_count : 1;
-        if (it->bones) {
-            memcpy(bo, it->bones, nb * 12 * sizeof(float));
-        } else {
-            for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
+    if (p->draw.param) { /* T-V3 per-draw block: terrain's model_bias is its dequantisation bias (terrain_create) */
+        static const f32 k_one[3] = {1, 1, 1}, k_zero[3] = {0, 0, 0};
+        const f32 *S = m ? m->pos_scale : k_one;
+        const f32 *B = m ? (m->has_model_bias ? m->model_bias : m->pos_bias) : k_zero;
+        osk_drawblock_build((float *)vb + p->draw.offset, p->draw.comps / 4u, &s_dbf, it->world, S, B);
+    } else {
+        const f32 *W = it->world ? it->world : k_identity34;
+        float *u = (float *)vb + p->model.offset;
+        const float *cp = view->cam_pos;
+        float t0 = W[3] - cp[0], t1 = W[7] - cp[1], t2 = W[11] - cp[2];
+        if (m && m->has_model_bias) { /* terrain: cell origin + z bias (see gfx_resource.c terrain_create) */
+            const float *b = m->model_bias;
+            t0 += W[0] * b[0] + W[1] * b[1] + W[2] * b[2];
+            t1 += W[4] * b[0] + W[5] * b[1] + W[6] * b[2];
+            t2 += W[8] * b[0] + W[9] * b[1] + W[10] * b[2];
         }
-        g_gfx_extra_building.skinned_draws++;
+        u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = t0;
+        u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = t1;
+        u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = t2;
+        if (p->bones.param) {
+            /* palette rows: uBones[j*3 + r] = row r of bone j (osk/skin.h); bind pose (identity) without a palette */
+            float *bo = (float *)vb + p->bones.offset;
+            u32 nb = d->bone_count ? d->bone_count : 1;
+            if (it->bones) {
+                memcpy(bo, it->bones, nb * 12 * sizeof(float));
+            } else {
+                for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
+            }
+            g_gfx_extra_building.skinned_draws++;
+        }
     }
     sceGxmSetVertexStream(ctx, 0, d->vb);
     const u16 *ib = d->ib;
@@ -494,7 +536,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
 
     SceGxmContext *ctx = g_gfx.ctx;
     OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
-    if (frame_ub) build_frame_block(frame_ub, view);
+    if (frame_ub) { /* built in cached memory (T-V3 reads it back for the per-draw block), then copied to the ring */
+        static OskShFrame s_frame_cpu;
+        build_frame_block(&s_frame_cpu, view);
+        memcpy(frame_ub, &s_frame_cpu, sizeof s_frame_cpu);
+        drawblock_frame(&s_frame_cpu);
+    }
     s_frame_bound = 0;
     int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;

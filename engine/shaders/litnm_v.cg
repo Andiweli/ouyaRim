@@ -1,2 +1,2 @@
 /* Normal-mapped near tier, no specular. Pair with litnm_f. */
-#include "inc_litnm_vert.cg"
+#include "inc_litnm_obj.cg"

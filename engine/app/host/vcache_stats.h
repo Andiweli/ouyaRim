@@ -17,8 +17,9 @@ extern "C" {
 int vcs_enabled(void);
 void vcs_forget(u32 handle);
 void vcs_frame(const OskFrameView *view);
-/* kind: 1 mesh, 2 terrain. payload = the mesh/terrain payload given to the mock GPU. */
-void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it);
+/* kind: 1 mesh, 2 terrain. payload = the mesh/terrain payload given to the mock GPU. mesh_lod = the per-mesh LOD
+ * level the mock submit selected (osk/mesh.h v1.5, 0 = full detail); its index range is simulated (T-V3). */
+void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it, u32 mesh_lod);
 void vcs_write(void);
 
 #ifdef __cplusplus

@@ -2,24 +2,43 @@
  * Skyrim's MTLand technique blends up to 6 layers (diffuse + normal map each) per pixel with
  * per-vertex weights, base weight = 1 - sum(others) (VS disassembly, LandBlendParams variant).
  * Vita: base + 4 strongest layers (converter), diffuse only, per-vertex sun/ambient.
- * Layer uv: rows EXTRA0/EXTRA1 of the quadrant's material block map float4(q.xyz, 1) -> uv. */
+ * Layer uv: EXTRA0/EXTRA1 of the quadrant's material block map q -> uv (planar: u = q.x * EXTRA0.x + EXTRA0.w,
+ * v = q.y * EXTRA1.y + EXTRA1.w, shader_abi.h).
+ * T-V3: per-draw block (uDraw: clip rows with the dequantisation + cell origin folded in, object-space sun/ambient).
+ * OSK_VS_LEGACY (terrain_legacy_v, A/B only): the pre-T-V3 uModel path. */
+#ifndef OSK_VS_LEGACY
+#define OSK_DN OSK_D_COUNT
+#endif
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
+#ifdef OSK_VS_LEGACY
           uniform float4 uModel[3],
+#else
+          uniform float4 uDraw[OSK_D_COUNT],
+#endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
           out half4 vWeights : TEXCOORD2,
           out half4 vFog : TEXCOORD3)
 {
+#ifdef OSK_VS_LEGACY
     float3 wp = osk_world_pos(aPos, uModel);
     float4 cpos = osk_clip(wp);
-    oPos = cpos;
     float4 q1 = float4(aPos.xyz, 1.0);
     vUV = float2(dot(uMat[OSK_M_EXTRA0], q1), dot(uMat[OSK_M_EXTRA1], q1));
     float3 n = normalize(osk_world_dir(aNormal, uModel));
     vLight = half4((half3)osk_vertex_light(n) * aColor.rgb, 1.0);
+#else
+    float4 cpos = osk_d_clip(uDraw, aPos.xyz);
+    vUV = aPos.xy * float2(uMat[OSK_M_EXTRA0].x, uMat[OSK_M_EXTRA1].y) + float2(uMat[OSK_M_EXTRA0].w, uMat[OSK_M_EXTRA1].w);
+    float3 n = normalize(aNormal);
+    float3 light = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb +
+                   uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uDraw[OSK_D_SUN].xyz));
+    vLight = half4((half3)light * aColor.rgb, 1.0);
+#endif
+    oPos = cpos;
     vWeights = aWeights;
     vFog = osk_fog(cpos);
 }

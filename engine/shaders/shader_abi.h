@@ -14,9 +14,13 @@
  *                             created (OskMaterial + the mesh's pos_scale/pos_bias) and kept in GPU
  *                             memory next to the mesh; rebinding is a pointer set, no copy.
  *                             Bound to vertex AND fragment buffer 1.
- *   default    uModel[3]      the ONLY per-draw upload: 3 float4 = 48 B into the vertex default
- *                             uniform buffer (sceGxmReserveVertexDefaultUniformBuffer). Fragment
- *                             programs have no default-buffer uniforms at all.
+ *   default    uModel[3]      per-draw upload: 3 float4 = 48 B into the vertex default uniform buffer
+ *                             (sceGxmReserveVertexDefaultUniformBuffer). Fragment programs have no
+ *                             default-buffer uniforms at all.
+ *      or      uDraw[8|9]     T-V3 static programs (lit_v, lod_v, foliage_v, litnm_v, litnm_spec_v,
+ *                             terrain_v, lodmsn_v) take a per-draw block built on the CPU instead of
+ *                             uModel: 8 float4 = 128 B (9 = 144 B for litnm_spec_v), see "PER-DRAW BLOCK".
+ *                             A program declares exactly one of uModel / uDraw.
  *
  * SPACE: "camera-relative world" (CRW). uModel is the reference's 3x4 world matrix with the
  * camera position subtracted from its translation column (row-major, column vectors, D-006):
@@ -26,6 +30,21 @@
  * Positions are dequantised in the shader with the material block's posScale/posBias
  * (mesh.h: p = q.xyz * pos_scale + pos_bias), so uModel never contains the quantisation scale
  * and normals can be transformed by uModel's 3x3 (uniform-scale refs; shaders renormalise).
+ *
+ * ---------------------------------------------------------------------------------------------
+ * PER-DRAW BLOCK (T-V3, uDraw[OSK_D_COUNT(_EYE)], vertex default buffer). Same space (CRW) and the same
+ * results as the uModel path, but everything that is constant per draw is folded on the CPU
+ * (engine/gfx/gfx_drawblock.h), so the vertex program works on the raw s16 position and the object-space
+ * normal: no dequantisation, no world transform, no normal rotation.
+ *   OSK_D_CLIP+0..3  clip rows = viewProj(CRW) * uModel * dequant: clip = dot(row, float4(aPos.xyz, 1)).
+ *                    dequant = diag(pos_scale) + pos_bias of the mesh (terrain: its model_bias).
+ *   OSK_D_SUN        xyz sun direction in object space (R^T * sun / |R|; unit for uniformly scaled refs), w 0.
+ *   OSK_D_AMB+0..2   directional ambient rows in object space: xyz = R^T * row.xyz / |R|, w = row.w,
+ *                    so dot(row, float4(n_object, 1)) == dot(frame row, float4(n_world, 1)).
+ *   OSK_D_EYE        (litnm_spec_v only) xyz camera in object space minus pos_bias: the view vector is
+ *                    uDraw[OSK_D_EYE].xyz - aPos.xyz * posScale. w 0.
+ * R = the 3x3 of the reference's world matrix (uniform scale |R|; Skyrim refs are uniformly scaled).
+ * Point-light (_pl*), skinned, grass, tree LOD, water, sky and effect programs keep uModel.
  *
  * ---------------------------------------------------------------------------------------------
  * VERTEX ATTRIBUTES (names = Cg parameter names; formats = SceGxmVertexAttribute.format)
@@ -79,6 +98,14 @@
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_COUNT 64        /* reserved size (1 KiB) */
 #define OSK_MAX_POINT_LIGHTS 4
+
+/* ---- T-V3 per-draw block uDraw[] float4 slots (vertex default buffer), see PER-DRAW BLOCK above ---- */
+#define OSK_D_CLIP 0          /* 0..3: clip rows, dequantisation folded in */
+#define OSK_D_SUN 4           /* xyz object-space sun direction (unit) */
+#define OSK_D_AMB 5           /* 5..7: object-space directional ambient rows */
+#define OSK_D_COUNT 8         /* uDraw[8] = 128 B */
+#define OSK_D_EYE 8           /* xyz object-space eye - pos_bias (litnm_spec_v) */
+#define OSK_D_COUNT_EYE 9     /* uDraw[9] = 144 B */
 /* Skinned programs: palette uBones[OSK_SKIN_PALETTE * 3] (3x4 rows per bone, skin space -> object space)
  * in the VERTEX DEFAULT uniform buffer, written per draw after uModel (osk/skin.h OSK_SKIN_MAX_PALETTE). */
 #define OSK_SKIN_PALETTE 64
@@ -111,7 +138,12 @@
     X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
     X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(water_v) X(water_f)                              \
     X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(blob_f) X(ui_v) X(ui_f)                 \
-    X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)
+    X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
+    X(lit_legacy_v) X(lod_legacy_v) X(foliage_legacy_v) X(litnm_legacy_v) X(litnm_spec_legacy_v)             \
+    X(terrain_legacy_v) X(lodmsn_legacy_v)
+/* *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
+ * HARDWARE A/B switch OSK_GFX_DBG_VS_LEGACY (gfx.h; gpu matrix variant vs_legacy, file ux0:data/opensk/gfx_vs_legacy).
+ * They can be deleted once the A/B is decided. */
 
 /* Valid vertex -> fragment pairings (varyings match exactly):
  *   lit_v | lit_pl4_v | lod_v             -> lit_f (opaque) | lit_at_f (alpha test)
