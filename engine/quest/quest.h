@@ -324,6 +324,9 @@ enum { OSK_QCTL_MOVEMENT = 1, OSK_QCTL_FIGHTING = 2, OSK_QCTL_CAMSWITCH = 4, OSK
        OSK_QCTL_MENU = 32, OSK_QCTL_ACTIVATE = 64, OSK_QCTL_JOURNAL = 128 };
 u32 osk_quest_player_controls(const OskQuestSys *qs);
 int osk_quest_player_ai_driven(const OskQuestSys *qs);
+/* T-QUEST: Actor.SetVehicle on the player (MQ101 prisoner cart): 1 + where the player sits now (the cart follows its
+ * horse, ObjectReference.TetherToHorse); the game places the player there each frame. 0 = not riding. */
+int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]);
 int osk_quest_race_menu_open(const OskQuestSys *qs);
 void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and

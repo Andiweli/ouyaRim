@@ -242,6 +242,7 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
         memcpy(qs->player_pos, p, 12);
         qs->player_world = w;
         qs->player_cell = cl;
+        qs->player_move_pending = 900; /* the game's teleport / load takes frames: keep the target until it lands */
         return;
     }
     RefState *r = osk_q_ref(qs, ref, 1);
@@ -502,6 +503,16 @@ static int a_combat_target(OskScriptCall *c, void *u) {
 }
 /* StartCombat / StopCombat: the combat target is quest state (the replay bot and the app's combat read it through
  * osk_quest_actor_hostile); OnCombatStateChanged reaches the actor and its alias scripts (MQ101EnemyScript) */
+static int a_set_vehicle(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c);
+    if (f) osk_q_set_vehicle(QS(u), f, aref(QS(u), c, 0));
+    return done(c);
+}
+static int r_tether(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c);
+    if (f) osk_q_tether(QS(u), f, aref(QS(u), c, 0));
+    return done(c);
+}
 static int a_start_combat(OskScriptCall *c, void *u) {
     u32 f = sref(QS(u), c), t = aref(QS(u), c, 0);
     if (f && t) osk_quest_actor_combat_state(QS(u), f, t, 1);
@@ -770,7 +781,8 @@ static const NativeDef kNatives[] = {
     {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
     {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost},
     {"Actor", "GetCombatTarget", a_combat_target},
-    {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat}, {"Actor", "GetSitState", a_sit_state},
+    {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
+    {"Actor", "SetVehicle", a_set_vehicle}, {"ObjectReference", "TetherToHorse", r_tether}, {"Actor", "GetSitState", a_sit_state},
     {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},
     {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},

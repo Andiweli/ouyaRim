@@ -244,6 +244,11 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                  osk_quest_player_ai_driven(qs), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
                  nt ? (double)tg[0].pos[0] : 0., nt ? (double)tg[0].pos[1] : 0., nt ? (double)tg[0].pos[2] : 0., nt ? (unsigned)tg[0].cell : 0u);
     }
+    f32 seat[3];
+    if (osk_quest_player_vehicle(qs, seat)) { /* riding a cart (Actor.SetVehicle): sit where the cart is */
+        memcpy(g_bot.pos, seat, 12);
+        return;
+    }
     if (osk_dialogue_active()) return;
     OskQuestAiDirective d;
     if (osk_quest_ai_directive(qs, 0x14, &d) && (osk_quest_player_ai_driven(qs) || (osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT))) {

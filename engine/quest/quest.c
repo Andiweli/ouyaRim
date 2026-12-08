@@ -325,6 +325,11 @@ u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref) {
 }
 
 void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 interior_cell) {
+    if (qs->player_move_pending) { /* a script MoveTo'd the player: ignore the old position until the game is there */
+        f32 dx = pos[0] - qs->player_pos[0], dy = pos[1] - qs->player_pos[1];
+        if (dx * dx + dy * dy > 512.f * 512.f || interior_cell != qs->player_cell) { qs->player_move_pending--; return; }
+        qs->player_move_pending = 0;
+    }
     memcpy(qs->player_pos, pos, 12);
     qs->player_world = world;
     qs->player_cell = interior_cell;
