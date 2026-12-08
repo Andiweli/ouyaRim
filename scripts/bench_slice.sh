@@ -208,8 +208,8 @@ python3 -I - "$out" "${routes[@]}" <<'PY' | tee "$out/summary.md"
 import json, os, sys
 out, routes = sys.argv[1], sys.argv[2:]
 print(f"# Benchmark summary ({out})\n")
-print("| route | label | frames | avg ms | p50 | p95 | p99 | 1% low | 0.1% low | cpu avg | cpu p95 | draws | tris | prog | tex chg | mesh/tex/terr MB | late req | alloc fail | hitches |")
-print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+print("| route | label | frames | avg ms | p50 | p95 | p99 | 1% low | 0.1% low | cpu avg | cpu p95 | draws | tris | prog | tex chg | mesh/tex/terr MB | late req | alloc fail | hitches | unsampled avg / p99 / max | unsampled hitches |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for r in routes:
     p = os.path.join(out, r, "summary.json")
     if not os.path.exists(p):
@@ -225,7 +225,11 @@ for r in routes:
           f"{w['p99_ms']:.2f} | {w['low1_ms']:.2f} | {w['low01_ms']:.2f} | {c['avg_ms']:.3f} | {c['p95_ms']:.3f} | "
           f"{k['draw_calls']['avg']:.0f} | {k['triangles']['avg']:.0f} | {k['program_changes']['avg']:.0f} | "
           f"{k['texture_changes']['avg']:.0f} | {m['mesh']/1024:.1f}/{m['texture']/1024:.1f}/{m['terrain']/1024:.1f} | "
-          f"{d['stream']['late_requests']} | {d['alloc_failures']} | {w['hitches']} |")
+          f"{d['stream']['late_requests']} | {d['alloc_failures']} | {w['hitches']} | "
+          + (f"{u['avg_ms']:.2f} / {u['p99_ms']:.2f} / {u['max_ms']:.2f} | {u['hitches']} |"
+             if (u := d.get("hitch_attribution", {}).get("window_unsampled")) else "- | - |"))
+print("\nUnsampled = without the GPU timing sample frames (gfx_gpu_timing drains the GPU: ~130 ms each on HARDWARE). "
+      "Use the unsampled columns for frame pacing on runs with GPU timing on.")
 print("\nHOST = mock GPU on the dev Mac (CPU zones/counters only). EMULATOR = Vita3K (correctness/counters only). "
       "PREDICTED = hwsim, provisional. Only HARDWARE rows are Vita performance.")
 PY

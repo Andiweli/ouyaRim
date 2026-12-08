@@ -507,9 +507,21 @@ Comparison: run 3 (fe290ed engine, same paks; the full-scene repeat).
 | whiterun_plains_vista | 40.95 / 40.30 / 99.5 | 40.70 / 35.72 / 118.7 | 664k → 521k | 36 → 44 |
 
 - The bridge now holds the 30 Hz cap at the median (p50 33.4 ms, was 66.7).
-- **Regression: tail latency.** p99 got worse on 4 of 6 routes (up to +30 ms), and hitches rose (walk 41 → 63,
-  interior 0 → 22). Candidates: S1 progressive mip upgrades and downgrades, and LOD switching. Assigned to P4
-  (game-thread IO + stream pump spikes) and the follow-up below. Not explained yet.
+- **Correction (same day): no tail-latency regression.** The p99 and hitch columns above include the GPU timing
+  sample frames (gfx_gpu_timing 30, "clean" method). Each one drains the GPU and costs about 130 ms, and they
+  are 1 frame in 30. Without them (summary `hitch_attribution.window_unsampled`, now in the import table):
+
+| route | unsampled avg / p99 / max ms |
+|---|---|
+| riverwood_approach | 42.50 / 66.77 / 101.98 |
+| riverwood_bridge_idle | 38.50 / 50.09 / 58.92 |
+| riverwood_interior | 31.98 / 33.41 / 33.85 |
+| riverwood_walk | 38.09 / 66.74 / 66.77 |
+| riverwood_whiterun_flythrough | 35.23 / 50.09 / 66.73 |
+| whiterun_plains_vista | 38.12 / 60.69 / 66.74 |
+
+  The remaining slow frames miss the 30 Hz slot by one or two vblanks (50 or 67 ms): GPU load, not stalls. The
+  interior is flat. HARDWARE run 6 (bd4ebda, T-P4 merged) logged only 2 slow stream callbacks (3.0 and 3.6 ms).
 
 ## 2026-12-08 — HARDWARE run 4 (f72ad43): crash after riverwood_interior, fixed
 
