@@ -486,3 +486,22 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **Next:** other subsystems (collision, scripts, actors) own the first ~1.4 s after a cold start or teleport. The
     remaining motion pop-in is the detail-ring boundary (renderer fade).
   - Details: BENCHMARK_RESULTS.md T-P5.
+- **T-O1 occlusion culling (branch t3/exterior-occlusion-culling): REJECTED as a default, opt-in.**
+  - Details: BENCHMARK_RESULTS "T-O1: occlusion culling…" and INTERFACES OSKO v1.
+  - HOST oracle: even perfect depth hides only 7–29% of static tris with an AABB test. The conservative offline box
+    occluders cull ≤ 0.6% (0 false culls).
+  - EMULATOR matches HOST (bridge −2 draws / −617 tris).
+  - PREDICTED Vita CPU 1.3–2.3 ms/frame, over the 1.5 ms budget.
+  - Cause: Skyrim house shells have alpha-tested roofs and windows, so no large solid interiors survive.
+  - Next (if revisited): planar opaque wall polygons + terrain as occluders. The HOST upper bound at the bridge is
+    11.7–15.7% exact (`OSK_OCC_PLANAR_MIN`).
+  - Reproduce:
+    - Table:
+      `build/host/tools/oskc/osk-occluders --world ~/OpenSK-Vita-data/world_tamriel.osk --meshes
+      ~/OpenSK-Vita-data/meshes.osk --data "$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data"
+      --cells 1,-14,8,-5 --out <dir>/occluders.osk` (125 s, 14 threads).
+    - HOST: `OSK_OCC_ORACLE=50 OSK_OCC_VERBOSE=1 build/host/engine/app/osk-sim --data <dir with paks + occluders.osk>/
+      --pose 21600 -45600 -3 20 0 12 0x81A --frames 300`.
+    - Optional HARDWARE confirmation: copy the table to `~/OpenSK-Vita-data/occluders.osk` (a new file), then run
+      `scripts/vita_auto.sh --pak occluders.osk --file occlusion.txt=1 --tag o1_occ`. Compare matrix `baseline` vs
+      `occlusion_off`, and the route `occ_us` / `world_ms` columns.

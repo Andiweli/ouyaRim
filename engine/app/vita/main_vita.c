@@ -386,6 +386,10 @@ int main(void) {
             fclose(lf);
         }
     }
+    { /* T-O1: occlusion culling is opt-in (needs occluders.osk from osk-occluders) */
+        FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
+        if (of) ac.occlusion_on = 1, fclose(of);
+    }
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {

@@ -77,6 +77,15 @@ typedef struct OskWorldConfig {
     u32 fade_grace_frames;    /* default 30 */
     u32 fade_unseen;          /* T-P5: 0 (default) = scale in only refs that would pop (seen while loading, or their cell
                                  just became ready in view); 1 = every ref the first time its mesh is drawable in view */
+    /* T-O1 occlusion culling of exterior refs with the OSKO occluder table (osk/occluder.h, occluders.osk; absent =
+     * off). Boxes inside large static refs are rasterised into a small depth buffer (world/occlusion.h); visible refs
+     * hidden behind them are not emitted. occlusion_measure: emit them anyway and report them through
+     * osk_world_occ_debug (HOST oracle). occlusion_lod_px: per-mesh LOD threshold of the renderer (T-E6, 0 = no LOD):
+     * a box is skipped where LOD could move its contributors' surfaces by more than its inset. */
+    u32 occlusion_enabled;    /* default 1 (read at init: loads the table if mounted; the app default is off, T-O1) */
+    u32 occlusion_measure;    /* default 0 (read at init) */
+    f32 occlusion_lod_px;     /* default 1.0 */
+    u32 occlusion_width, occlusion_height; /* occlusion buffer; default 128 x 72 (max 320 x 192) */
 } OskWorldConfig;
 
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
@@ -171,6 +180,18 @@ typedef struct OskWorldStats {
     u32 cell_settle_events, cell_settle_ms_sum, cell_settle_ms_max;
     u32 cell_unload_unsettled; /* cells unloaded before they settled */
     u16 cell_settle_ring[32];
+    /* T-O1 occlusion (last build_draws, except the table sizes and occ_stale_cells total) */
+    u32 occ_boxes_considered; /* boxes of ready cells in view */
+    u32 occ_boxes_used;       /* boxes rasterised (passed the runtime rules, on screen) */
+    u32 occ_refs_tested;      /* drawable visible refs tested against the occlusion buffer */
+    u32 occ_refs_culled;      /* refs hidden by occlusion (not emitted unless occlusion_measure) */
+    u32 occ_draws_culled;     /* their draws (submeshes) */
+    u32 occ_us;               /* occlusion CPU time: box raster + tests + deferred emission */
+    u32 occ_table_cells, occ_table_boxes, occ_stale_cells;
+    u32 occ_reject[9];        /* boxes by outcome: 0 used, 1 stale, 2 frame ref outside the frustum, 3 camera outside
+                                 the slab, 4 camera in keep-out, 5 a contributor LOD level coarser than the inset is
+                                 drawable, 6 contributor in view but not drawn, 7 off screen / near plane, 8 frame
+                                 ref in view but not drawn (loading, fading, hidden, size-culled) */
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;
@@ -279,6 +300,12 @@ int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
 /* OSKQ water table of the open world (interiors.osk table for interiors), NULL when absent. Valid until the next
  * osk_world_open/open_interior/close. The app hands it to the renderer (osk_gfx_set_water_types). */
 const OskWaterHeader *osk_world_water_table(void);
+
+/* T-O1 occlusion (measure mode): world matrices + GPU mesh handles of the refs the occlusion test hid in the last
+ * build_draws. Returns the count; pointers valid until the next build. */
+u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes);
+/* T-O1: runtime switch (gpu_matrix variant occlusion_off); takes effect at the next build_draws. */
+void osk_world_set_occlusion(int enabled);
 
 #ifdef __cplusplus
 }

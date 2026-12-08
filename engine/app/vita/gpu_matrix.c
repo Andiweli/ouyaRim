@@ -46,6 +46,7 @@ static const Variant k_variants[] = {
     {"terrain_1layer", OSK_GFX_DBG_TERRAIN_1LAYER, 0, "terrain base layer only (1 of 5 samples)"},
     {"terrain_off", OSK_GFX_DBG_SKIP_TERRAIN, 0, "terrain not drawn"},
     {"statics_off", OSK_GFX_DBG_SKIP_STATIC, 0, "full-detail static meshes not drawn"},
+    {"occlusion_off", 0, 0, "T-O1: occlusion culling of exterior refs off (positive = what occlusion saves; needs occluders.osk)"},
     {"actors_off", OSK_GFX_DBG_SKIP_ACTORS, 0, "skinned meshes not drawn"},
     {"lod_off", OSK_GFX_DBG_SKIP_LOD, 0, "object LOD not drawn"},
     {"treelod_off", OSK_GFX_DBG_SKIP_TREELOD, 0, "tree LOD billboards not drawn"},
@@ -306,6 +307,7 @@ static void write_meta(void) {
 /* ------------------------------------------------------------------ state machine */
 static void apply_variant_gfx(const Variant *v) {
     osk_gfx_set_debug(v->flags);
+    osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_vblank_interval(v->legacy ? 2 : 0);
     osk_gfx_set_gpu_timing_ex(v->legacy ? 6 : 1, !v->legacy);
 }

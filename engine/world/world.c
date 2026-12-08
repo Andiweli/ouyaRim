@@ -6,11 +6,13 @@
 #include <string.h>
 
 #include <osk/hash.h>
+#include <osk/occluder.h>
 #include <osk/world.h>
 
 #include "asset/asset_shim.h"
 #include "world/cull.h"
 #include "world/lod_select.h"
+#include "world/occlusion.h"
 #include "world/world_landscape.h"
 
 #define NONE 0xFFFFFFFFu
@@ -61,6 +63,11 @@ typedef struct CellSlot {
     u8 settled;
     u64 t_vis_loading;     /* T-P5: first build with the cell's box in view while its detail was wanted, not ready */
     u64 t_ready;           /* T-P5: cell_ready time */
+    /* T-O1 occlusion: OSKO boxes of this cell (exterior, table matches the payload) and per source ref the
+     * build_draws counter of the last build that drew it at full scale */
+    u32 occ_first, occ_count;
+    u32 *ref_stamp;        /* ref_count entries (inside soa) */
+    u32 ref_total;
 } CellSlot;
 
 typedef struct LodActive {
@@ -148,6 +155,28 @@ typedef struct WorldState {
     f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
     u8 room_visible[OSK_WORLD_MAX_ROOMS];
 } WorldState;
+
+typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occlusion test */
+    const f32 *wm;
+    OskResMesh m;
+    f32 dist;
+    u16 slot, i;
+} OccCand;
+#define OCC_CAND_MAX 4096u
+
+static struct {
+    u8 *mem;
+    const OskOccluderCell *cells;
+    const OskOccluderBox *boxes;
+    const OskOccluderContrib *contrib;
+    u32 cell_count, box_count, contrib_count;
+    int off;               /* osk_world_set_occlusion(0) */
+    u32 build;             /* build_draws counter (ref stamps; never 0) */
+    OccCand *cand;
+    const f32 **dbg_world; /* measure mode: refs the test hid in the last build */
+    u32 *dbg_mesh;
+    u32 dbg_n;
+} WO;
 
 static WorldState W;
 
@@ -244,6 +273,8 @@ static void free_detail_memory(CellSlot *s) {
     s->batch_res = s->batch_lod_res = NULL;
     s->batch_fallback = NULL;
     s->ref_batch = NULL;
+    s->ref_stamp = NULL;
+    s->ref_total = s->occ_first = s->occ_count = 0;
     memset(&s->info, 0, sizeof s->info);
 }
 
@@ -357,7 +388,8 @@ static int parse_cell(u32 idx) {
     u32 n4a = OSK_ALIGN_UP(nunb, 4u);
     u32 n4 = n4a + OSK_ALIGN_UP(nbat, 4u);
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
-                   3 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16;
+                   3 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
+                   (size_t)h->ref_count * sizeof(u32) + 4;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -378,6 +410,9 @@ static int parse_cell(u32 idx) {
     s->batch_res = (OskResMesh *)(s->mesh_wait_last + h->mesh_count);
     s->batch_lod_res = s->batch_res + nbatch;
     s->batch_fallback = (u8 *)(s->batch_lod_res + nbatch);
+    s->ref_stamp = (u32 *)OSK_ALIGN_UP((uintptr_t)(s->batch_fallback + nbatch), (uintptr_t)4);
+    s->ref_total = h->ref_count;
+    memset(s->ref_stamp, 0, (size_t)h->ref_count * sizeof(u32));
     s->mesh_count = h->mesh_count;
     s->refs = refs;
     s->batches = batches;
@@ -450,6 +485,25 @@ static int parse_cell(u32 idx) {
             for (int a = 0; a < 3; a++) {
                 if (c[a] - s->sr[j] < s->bmin[a]) s->bmin[a] = c[a] - s->sr[j];
                 if (c[a] + s->sr[j] > s->bmax[a]) s->bmax[a] = c[a] + s->sr[j];
+            }
+        }
+    }
+    /* T-O1: occluder boxes of this cell when the OSKO table was built from this exact payload */
+    s->occ_first = s->occ_count = 0;
+    if (W.mode == MODE_EXTERIOR && WO.cell_count) {
+        u32 lo = 0, hi = WO.cell_count;
+        while (lo < hi) {
+            u32 mid = (lo + hi) >> 1;
+            if (WO.cells[mid].cell_form_id < h->form_id) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < WO.cell_count && WO.cells[lo].cell_form_id == h->form_id) {
+            const OskOccluderCell *oc = &WO.cells[lo];
+            if (oc->cell_src_size == size && oc->ref_count == h->ref_count) {
+                s->occ_first = oc->first_box;
+                s->occ_count = oc->box_count;
+            } else {
+                W.stats.occ_stale_cells++;
             }
         }
     }
@@ -1293,6 +1347,140 @@ static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
     return m;
 }
 
+/* ---------------- T-O1 occlusion (osk/occluder.h runtime rules) ---------------- */
+/* Smallest world-space LOD error the renderer may draw for ref r: a level with error e (x ref scale) is drawn only when
+ * e * scale * proj_scale / distance < lod_px, and that distance (to the mesh sphere's surface) is at most
+ * |ref sphere centre - cam| + ref radius. A level whose world error is >= this bound cannot be drawn. */
+static f32 lod_error_bound(const OskCellRef *r, const f32 cam[3]) {
+    f32 dx = r->sphere[0] - cam[0], dy = r->sphere[1] - cam[1], dz = r->sphere[2] - cam[2];
+    return W.cfg.occlusion_lod_px * (sqrtf(dx * dx + dy * dy + dz * dz) + r->sphere[3]) / W.proj_scale;
+}
+
+/* 0 = usable, else the rejection reason (OskWorldStats.occ_reject index) */
+static int occ_box_usable(const CellSlot *s, const OskOccluderBox *b, const f32 cam[3]) {
+    const OskCellRef *refs = s->refs;
+    if (b->ref_index >= s->ref_total || refs[b->ref_index].form_id != b->ref_form_id) return 1;
+    if (s->ref_stamp[b->ref_index] != WO.build) { /* frame ref not drawn at full scale */
+        const f32 *sp = refs[b->ref_index].sphere;
+        return osk_frustum_sphere(&W.frustum, sp, sp[3]) == OSK_CULL_OUT ? 2 : 8;
+    }
+    const f32 *w = refs[b->ref_index].world;
+    /* camera in object space (inverse of the 3x4) */
+    f32 a = w[0], bb = w[1], c = w[2], d = w[4], e = w[5], f = w[6], g = w[8], hh = w[9], i = w[10];
+    f32 A = e * i - f * hh, B = -(d * i - f * g), C = d * hh - e * g, det = a * A + bb * B + c * C;
+    if (fabsf(det) < 1e-12f) return 1;
+    f32 p[3] = {cam[0] - w[3], cam[1] - w[7], cam[2] - w[11]}, inv = 1.0f / det;
+    f32 co[3] = {(A * p[0] - (bb * i - c * hh) * p[1] + (bb * f - c * e) * p[2]) * inv,
+                 (B * p[0] + (a * i - c * g) * p[1] - (a * f - c * d) * p[2]) * inv,
+                 (C * p[0] - (a * hh - bb * g) * p[1] + (a * e - bb * d) * p[2]) * inv};
+    if (co[2] < b->cam_z_min || co[2] > b->cam_z_max) return 3;
+    if (co[0] >= b->keep_min[0] && co[0] <= b->keep_max[0] && co[1] >= b->keep_min[1] && co[1] <= b->keep_max[1] &&
+        co[2] >= b->keep_min[2] && co[2] <= b->keep_max[2])
+        return 4;
+    if ((u64)b->contrib_first + b->contrib_count > WO.contrib_count) return 1;
+    const OskOccluderContrib *cl = WO.contrib + b->contrib_first;
+    for (u32 k = 0; k < b->contrib_count; k++) {
+        u32 ri = cl[k].ref_index;
+        if (ri >= s->ref_total) return 1;
+        const OskCellRef *r = &refs[ri];
+        if (s->ref_stamp[ri] == WO.build) {
+            if (W.cfg.occlusion_lod_px > 0.0f && cl[k].lod_err < 3e38f && lod_error_bound(r, cam) > cl[k].lod_err) return 5;
+        } else if (osk_frustum_sphere(&W.frustum, r->sphere, r->sphere[3]) != OSK_CULL_OUT) {
+            return 6; /* in view but not drawn at full scale (loading, fading, hidden, size-culled) */
+        }
+    }
+    return 0;
+}
+
+static void occ_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 ncand) {
+    OskWorldStats *st = &W.stats;
+    u64 t0 = oskshim_time_us();
+    osk_occ_set_resolution(W.cfg.occlusion_width, W.cfg.occlusion_height);
+    osk_occ_begin(v->view_proj, v->cam_pos, v->z_near > 0.0f ? v->z_near : 1.0f);
+    for (u32 ci = 0; ci < W.max_cells; ci++) {
+        const CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->occ_count || !s->ref_stamp) continue;
+        if (osk_frustum_aabb(&W.frustum, s->bmin, s->bmax) == OSK_CULL_OUT) continue;
+        for (u32 k = 0; k < s->occ_count; k++) {
+            const OskOccluderBox *b = &WO.boxes[s->occ_first + k];
+            st->occ_boxes_considered++;
+            int why = occ_box_usable(s, b, v->cam_pos);
+            if (!why && !osk_occ_add_box(s->refs[b->ref_index].world, b->min, b->max)) why = 7; /* off screen / near */
+            if (why < 9) st->occ_reject[why]++;
+            st->occ_boxes_used += why == 0;
+        }
+    }
+    osk_occ_finish();
+    int measure = W.cfg.occlusion_measure != 0;
+    for (u32 k = 0; k < ncand; k++) {
+        const OccCand *c = &WO.cand[k];
+        if (st->occ_boxes_used && c->m) {
+            const OskResSubmeshInfo *subs;
+            u32 n;
+            OskGpuMesh g = osk_res_mesh_draw_info(c->m, &subs, &n, NULL);
+            f32 mn[3], mx[3];
+            if (g && osk_res_mesh_bounds(c->m, mn, mx)) {
+                st->occ_refs_tested++;
+                for (int a = 0; a < 3; a++) mn[a] -= 2.0f, mx[a] += 2.0f; /* vertex sway (foliage, tree anim) */
+                if (osk_occ_test_obb(c->wm, mn, mx)) {
+                    st->occ_refs_culled++;
+                    st->occ_draws_culled += n;
+                    if (measure && WO.dbg_world && WO.dbg_n < OCC_CAND_MAX) {
+                        WO.dbg_world[WO.dbg_n] = c->wm;
+                        WO.dbg_mesh[WO.dbg_n++] = (u32)g;
+                    }
+                    if (!measure) continue;
+                }
+            }
+        }
+        emit_mesh(out, c->m, c->wm, c->dist, v, 0);
+    }
+    st->occ_us = (u32)(oskshim_time_us() - t0);
+}
+
+static void occ_load(void) {
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_OCCLUDER, 0, 0, 0), &pak);
+    if (!e) return;
+    if (e->type != OSK_ASSET_OCCLUDER || e->size < sizeof(OskOccluderHeader) || (e->flags & OSK_PAK_F_LZ4)) {
+        OSK_LOGW("world: occluder table entry invalid");
+        return;
+    }
+    u8 *mem = (u8 *)oskshim_alloc(e->size);
+    if (!mem) {
+        OSK_LOGW("world: no memory for the occluder table (%u bytes)", e->size);
+        return;
+    }
+    const OskOccluderHeader *h = (const OskOccluderHeader *)mem;
+    int ok = osk_pak_read_sync(pak, e, 0, mem, e->size) == (s64)e->size && h->magic == OSK_OCCLUDER_MAGIC &&
+             h->version == OSK_OCCLUDER_VERSION && h->header_size == sizeof *h && !(h->cell_offset & 3u) &&
+             !(h->box_offset & 3u) && !(h->contrib_offset & 3u) &&
+             (u64)h->cell_offset + (u64)h->cell_count * sizeof(OskOccluderCell) <= e->size &&
+             (u64)h->box_offset + (u64)h->box_count * sizeof(OskOccluderBox) <= e->size &&
+             (u64)h->contrib_offset + (u64)h->contrib_count * sizeof(OskOccluderContrib) <= e->size;
+    const OskOccluderCell *cells = ok ? (const OskOccluderCell *)(mem + h->cell_offset) : NULL;
+    for (u32 i = 0; ok && i < h->cell_count; i++)
+        ok = (u64)cells[i].first_box + cells[i].box_count <= h->box_count &&
+             (i == 0 || cells[i].cell_form_id > cells[i - 1].cell_form_id);
+    if (!ok) {
+        OSK_LOGW("world: occluder table unreadable or malformed");
+        oskshim_free(mem);
+        return;
+    }
+    WO.mem = mem;
+    WO.cells = cells;
+    WO.boxes = (const OskOccluderBox *)(mem + h->box_offset);
+    WO.contrib = (const OskOccluderContrib *)(mem + h->contrib_offset);
+    WO.cell_count = h->cell_count;
+    WO.box_count = h->box_count;
+    WO.contrib_count = h->contrib_count;
+    W.stats.occ_table_cells = h->cell_count;
+    W.stats.occ_table_boxes = h->box_count;
+    OSK_LOGI("world: occluder table: %u cells, %u boxes, %u KB", h->cell_count, h->box_count, e->size >> 10);
+}
+
+void osk_world_set_occlusion(int enabled) { WO.off = !enabled; }
+
 u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!W.initialized || W.mode == MODE_CLOSED || !out) return 0;
     u64 t0 = oskshim_time_us();
@@ -1305,7 +1493,14 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
     st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = 0;
+    st->occ_boxes_considered = st->occ_boxes_used = st->occ_refs_tested = st->occ_refs_culled = st->occ_draws_culled = 0;
+    st->occ_us = 0;
+    memset(st->occ_reject, 0, sizeof st->occ_reject);
     W.fade_mtx_count = 0;
+    WO.dbg_n = 0;
+    if (++WO.build == 0) WO.build = 1;
+    int occ_on = W.mode == MODE_EXTERIOR && WO.box_count && !WO.off && W.cfg.occlusion_enabled && WO.cand;
+    u32 ncand = 0;
 
     osk_frustum_from_matrix(&W.frustum, v->view_proj);
     f32 fov = v->fov_y > 0.01f ? v->fov_y : 1.134f;
@@ -1418,6 +1613,17 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 s->mesh_wait_frame[mi] = W.frame + 1u; /* (re)start: first visible, or after a gap */
                             s->mesh_wait_last[mi] = W.frame + 1u;
                         }
+                        if (occ_on) { /* T-O1: stamp full-scale drawable refs (occluder contributors), defer emission */
+                            const OskResSubmeshInfo *dsubs;
+                            u32 dn;
+                            if (wm == s->refs[s->ref_src[i]].world && m && osk_res_mesh_draw_info(m, &dsubs, &dn, NULL))
+                                s->ref_stamp[s->ref_src[i]] = WO.build;
+                            if (ncand < OCC_CAND_MAX) {
+                                OccCand *c = &WO.cand[ncand++];
+                                c->wm = wm, c->m = m, c->dist = dist, c->slot = (u16)ci, c->i = (u16)i;
+                                continue;
+                            }
+                        }
                         emit_mesh(out, m, wm, dist, v, 0);
                     }
                 }
@@ -1439,6 +1645,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             }
         }
     }
+    if (occ_on) occ_cull_and_emit(v, out, ncand);
     /* distant LOD */
     for (u32 i = 0; i < W.lod_active_count; i++) {
         LodActive *la = &W.lod_active[i];
@@ -1803,6 +2010,11 @@ void osk_world_default_config(OskWorldConfig *c) {
         }
     }
 #endif
+    c->occlusion_enabled = 1;
+    c->occlusion_measure = 0;
+    c->occlusion_lod_px = 1.0f;
+    c->occlusion_width = 128;
+    c->occlusion_height = 72;
 }
 
 OskResult osk_world_init(const OskWorldConfig *cfg) {
@@ -1842,6 +2054,26 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     }
     W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(1.134f * 0.5f));
     if (wl_init(&W.cfg) != OSK_OK || we_init(W.max_cells) != OSK_OK) OSK_LOGW("world: landscape/enable state disabled (no memory)");
+    if (W.cfg.occlusion_enabled) {
+        int off = WO.off;
+        memset(&WO, 0, sizeof WO);
+        WO.off = off;
+        occ_load();
+        if (WO.box_count) {
+            WO.cand = (OccCand *)oskshim_alloc(sizeof(OccCand) * OCC_CAND_MAX);
+            if (W.cfg.occlusion_measure) {
+                WO.dbg_world = (const f32 **)oskshim_alloc(sizeof(const f32 *) * OCC_CAND_MAX);
+                WO.dbg_mesh = (u32 *)oskshim_alloc(sizeof(u32) * OCC_CAND_MAX);
+                if (!WO.dbg_world || !WO.dbg_mesh) {
+                    oskshim_free(WO.dbg_world);
+                    oskshim_free(WO.dbg_mesh);
+                    WO.dbg_world = NULL;
+                    WO.dbg_mesh = NULL;
+                }
+            }
+            if (!WO.cand) OSK_LOGW("world: occlusion disabled (no memory)");
+        }
+    }
     W.initialized = 1;
     return OSK_OK;
 }
@@ -1857,6 +2089,15 @@ void osk_world_shutdown(void) {
     oskshim_free(W.lod_active);
     oskshim_free(W.cell_heap_mem);
     oskshim_free(W.fade_mtx);
+    oskshim_free(WO.mem);
+    oskshim_free(WO.cand);
+    oskshim_free(WO.dbg_world);
+    oskshim_free(WO.dbg_mesh);
+    {
+        int off = WO.off;
+        memset(&WO, 0, sizeof WO);
+        WO.off = off;
+    }
     for (u32 i = 0; i < W.widx_count; i++) {
         WorldIdx *x = &W.widx[i];
         if (x->sid) widx_drop_pending(x);
@@ -2008,3 +2249,9 @@ u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max
 }
 
 void osk_world_set_portal_culling(int enabled) { W.portal_culling_off = !enabled; }
+
+u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes) {
+    if (worlds) *worlds = (const f32 *const *)WO.dbg_world;
+    if (meshes) *meshes = WO.dbg_mesh;
+    return WO.dbg_world ? WO.dbg_n : 0;
+}
