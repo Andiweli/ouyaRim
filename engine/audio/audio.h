@@ -13,6 +13,10 @@
 #include <osk/audio.h>
 #include "audio/spatial.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define OSK_AUDIO_RATE 48000u
 #define OSK_AUDIO_VOICES 32u
 #define OSK_AUDIO_MAX_STREAMS 8u
@@ -115,5 +119,9 @@ void osk_audio_get_stats(OskAudioStats *out);
 void osk_audio_render(s16 *stereo, u32 frames);
 /* Performs pending loads and stream refills; returns the number of reads done. */
 int osk_audio_pump_io(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
