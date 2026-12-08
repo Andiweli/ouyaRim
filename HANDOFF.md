@@ -206,3 +206,24 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   disabled persistent refs in world + actors), actors honour quest Disable/MoveTo (small hook in engine/actor, A1).
   GetIsVoiceType/GetIsRace/GetIsSex use the traits NPC_. MQ101 replay counts unchanged (the replay has no player
   movement or kills). Details: docs/quest/README.md (Q3).
+- T-A1-ACT (branch t3/fix-actor-rendering-save):
+  - **White NPCs / player head, root cause:** their textures were never packed. build_data.sh stage 4 overwrote the
+    actor texture list with the default set's 49 of 920, so 759 NPC and FaceGen textures were missing and the renderer
+    bound white.
+  - **Fix:** new **actors_npc_tex.osk** (108 MB), built by scripts/build_actor_tex.sh (build_data.sh stage 4b).
+    **Published atomically to the data folder on 2026-12-08; re-stage the Vita** (Vita3K symlink added).
+  - **New actor API:** pick, get/list/position/is_dead, set_talking, armour, save/load. app.c talk, target, combat
+    capsules and the dialogue speaker use it.
+  - **Dialogue:** player input frozen; the speaker stops its package, faces the player and turns its head.
+  - **Save:** ACTR v1 and CMBT v1 chunks.
+  - **Combat gaps:** NPC armour from outfits; creatures without a death clip collapse.
+  - **Actor runtime:** interior ground re-probe on static collision; furniture clips load on first use. Actor memory
+    HOST: Riverwood 7,896 -> 5,629 KB, inn 7,453 -> 4,724 KB. Update cost HOST 18-19 us Riverwood, 12 us inn.
+  - **Wedged player** (HARDWARE 1.65 -> 5.35 ms game zone): the cause was the player.c blocked ground move recomputed
+    every substep. A blocked-move cache plus `osk_collision_revision` takes the wedged game zone from 0.065 to
+    0.007 ms on HOST, with a frame-identical path.
+  - **EMULATOR** (Vita3K, muted shared config, captures/vita3k_a1_*.png in the data folder):
+    - The player's iron helmet and head are textured, and seated Hilde (00035534) is textured.
+    - Riverwood noon: active 15-16, visible 1-9, animated 1-4, 49-50 meshes ready, 0 pending, 0 failed.
+    - Autoplay killed 4 NPCs.
+  - Details: docs/actors/README.md (A1 section).
