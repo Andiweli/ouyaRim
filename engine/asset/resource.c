@@ -782,6 +782,7 @@ static int issue(u32 idx, u32 *evictions_left) {
         /* renderer heap exhausted: free something of this type for next time */
         if (*evictions_left && evict_one(s->type)) (*evictions_left)--;
         R.stats.budget_stalls++;
+        R.stats.gpu_alloc_failures++;
         return 0;
     }
     if (prefix) {

@@ -295,6 +295,32 @@ static void test_churn_no_leaks() {
     CHECK_EQ(g.errors, 0);
 }
 
+// The budget allows a load but the renderer heap is full: counted as gpu_alloc_failures (T-P2), retried
+// once the heap has room again.
+static void test_gpu_alloc_failure() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    g.limit_bytes = 0; // every renderer allocation fails
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    CHECK_EQ(osk_res_stats()->gpu_alloc_failures, 0u);
+    OskResMesh h = osk_res_mesh_acquire(mkey(20), 10);
+    frames(5);
+    CHECK_EQ(osk_res_state(h), OSK_RES_UNLOADED);
+    u32 fails = osk_res_stats()->gpu_alloc_failures;
+    CHECK(fails > 0);
+    CHECK(osk_res_stats()->budget_stalls > 0);
+    CHECK_EQ(osk_res_stats()->failures, 0u); // not a resource failure: it is retried
+    g.limit_bytes = ~0ull;
+    settle();
+    CHECK(osk_res_mesh_gpu(h) != 0);
+    CHECK_EQ(osk_res_stats()->gpu_alloc_failures, fails); // monotonic, no new failures
+    osk_res_release(h);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
 int main() {
     std::string pak = build_pak();
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
@@ -305,6 +331,7 @@ int main() {
     test_deps_v1_wait();
     test_mip_tail();
     test_budget_lru();
+    test_gpu_alloc_failure();
     test_priority_cancel_fail();
     test_churn_no_leaks();
     osk_stream_shutdown();

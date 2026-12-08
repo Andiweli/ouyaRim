@@ -1,9 +1,22 @@
-# Interior: Sleeping Giant Inn. Needs an app hook to enter an interior cell (doors, R1). Until a build
-# reports the "interior" feature (route.c has_feature) the route is skipped and recorded as such.
+# Interior: Sleeping Giant Inn (CELL 0x133C6, Riverwood). The route travels into the cell through the
+# app's loading state (osk_app_travel, as a door would), waits for the arrival, then walks around the west
+# end of the fire pit through the main hall: interior lighting (4 point lights), room/portal culling, static
+# collision, actors inside. Coordinates are cell-local; interiors have no terrain, so the first
+# waypoint's Z is the floor (0 at the entrance). Waypoints from a 50-unit occupancy probe of the cell
+# (T-P2), kept >= 1 cell from walls and furniture. Walking pace: scheduled at 80 u/s (the measured walk speed).
 route riverwood_interior
 requires interior
+interior 0x000133C6
 mode walk
 dt 0.0333333
 warmup 4
-duration 20
-wp 0   0  0  ground  0  0
+hour 12
+duration 22
+lookahead 80
+wp 0.00 -250 -300 0 path 0
+wp 1.88 -250 -150 0 path 0
+wp 5.62 -550 -150 0 path 0
+wp 10.04 -900 -100 0 path 0
+wp 12.54 -900 100 0 path 0
+wp 14.42 -750 100 0 path 0
+wp 21.32 -200 150 0 path 0

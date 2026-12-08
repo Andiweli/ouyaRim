@@ -17,5 +17,6 @@
   "terrain_resident_kb": {"rel": 0.10, "abs": 512},
   "mem_main_used_kb": {"rel": 0.05, "abs": 1024},
   "stream_stalls": {"rel": 0.0, "abs": 0.005},
-  "alloc_failures": {"rel": 0.0, "abs": 0.002}
+  "alloc_failures": {"rel": 0.0, "abs": 0.002},
+  "gpu_alloc_failures": {"rel": 0.0, "abs": 0.002}
 }

@@ -1,11 +1,16 @@
 // osk-records: gameplay records -> records.osk, and a dump tool for it. Owner: B3.
 //
 //   osk-records --data <Skyrim/Data> [--out records.osk] [--lang English] [--plugins Skyrim.esm,Update.esm] [--no-book-text]
+//               [--no-keep-existing] [--allow-drop]
 //       Writes records.osk + records_report.txt (counts, unresolved references, string lookup failures) next to --out.
+//       Entries of an existing --out pak that this run does not produce are kept (--no-keep-existing: not kept).
+//       The run refuses (exit 3, nothing written) to drop any table/entry the existing --out pak holds unless
+//       --allow-drop is given (records_guard.h, T-P2).
 //   osk-records dump [--pak records.osk] --form 0x00012EB7 | --edid IronSword | --table WEAP [--limit N] | --gmst fJumpHeightMin
 //                    | --stats
 #include "esm_reader.h"
 #include "records_convert.h"
+#include "records_guard.h"
 #include <osk/records_quest.h>
 #include "strings_table.h"
 #include "world_bsa_list.h"
@@ -19,7 +24,9 @@
 #include <cstring>
 #include <dirent.h>
 #include <unistd.h>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -322,7 +329,7 @@ int main(int argc, char **argv) {
     if (argc >= 2 && std::strcmp(argv[1], "dump") == 0) return dump_main(argc, argv);
     std::string data_dir, out = kDefaultOut, lang = "English", plugins_arg = "Skyrim.esm,Update.esm";
     rec::Options opt;
-    bool keep_existing = true;
+    bool keep_existing = true, allow_drop = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -332,9 +339,11 @@ int main(int argc, char **argv) {
         else if (a == "--plugins") plugins_arg = next();
         else if (a == "--no-book-text") opt.book_text = false;
         else if (a == "--no-keep-existing") keep_existing = false;
+        else if (a == "--allow-drop") allow_drop = true;
         else {
             std::fprintf(stderr,
                          "usage: osk-records --data <Skyrim Data> [--out records.osk] [--lang English] [--plugins a.esm,b.esm] [--no-book-text]\n"
+                         "                   [--no-keep-existing] [--allow-drop]\n"
                          "       osk-records dump [--pak records.osk] --form 0x.. | --edid Name | --table WEAP [--limit N] | --gmst Name | --stats\n");
             return 2;
         }
@@ -369,6 +378,32 @@ int main(int argc, char **argv) {
     // Atomic write (other agents/tools read records.osk concurrently): temp file + rename. Entries of the existing
     // records.osk that this converter does not produce (tables added by other converters) are carried over unless
     // --no-keep-existing is given.
+    {   // T-P2 guard: never silently drop what the existing output holds (data hazard 11:44, HANDOFF.md)
+        std::set<u64> produced;
+        for (const auto &pl : res.payloads) produced.insert(pl.key);
+        std::string out_dir = ".";
+        if (size_t sl = out.find_last_of('/'); sl != std::string::npos) out_dir = out.substr(0, sl);
+        // records.osk (existing entries kept unless --no-keep-existing) and actor_records.osk (always rewritten)
+        const std::string paks[2] = {out, out_dir + "/actor_records.osk"};
+        const std::function<bool(u64)> keeps[2] = {
+            [&](u64 k) { return keep_existing || produced.count(k) != 0; },
+            [&](u64 k) { return res.actors.payload_keys.count(k) != 0; }};
+        bool refuse = false;
+        for (int i = 0; i < 2; i++) {
+            std::string gerr;
+            auto dropped = rec::entries_dropped(paks[i], keeps[i], &gerr);
+            if (!gerr.empty()) std::fprintf(stderr, "warning: %s (drop check skipped)\n", gerr.c_str());
+            if (dropped.empty()) continue;
+            std::fprintf(stderr, "%s: this run would drop %zu entries of the existing %s: %s\n",
+                         allow_drop ? "warning" : "error", dropped.size(), paks[i].c_str(), rec::describe_dropped(dropped).c_str());
+            refuse |= !allow_drop;
+        }
+        if (refuse) {
+            std::fprintf(stderr, "refusing to write (pass --allow-drop to drop them, or rebase onto the converter that "
+                                 "produces them); %s and actor_records.osk are unchanged\n", out.c_str());
+            return 3;
+        }
+    }
     std::string tmp = out + ".tmp." + std::to_string((long)getpid());
     PakWriter w;
     if (!w.open(tmp, 0xB3000002u)) { std::fprintf(stderr, "cannot write %s\n", tmp.c_str()); return 1; }

@@ -73,6 +73,7 @@ int main(void)
     osk_prof_set_clock(fake_clock);
     u32 cap = osk_prof_init(history, sizeof history);
     CHECK(cap >= 90);
+    CHECK(osk_prof_last_cpu_ms() == 0.0f);
 
     for (int i = 0; i < 60; i++)
         frame(33333, 5000, 2000);
@@ -83,12 +84,20 @@ int main(void)
     frame(60000, 30000, 1000); /* > 1.5 x median */
     CHECK(osk_prof_last_was_hitch() && osk_prof_total_hitches() == 1);
     CHECK(NEAR(osk_prof_last_frame_ms(), 60.0f));
+    CHECK(NEAR(osk_prof_last_cpu_ms(), 60.0f)); /* frame() ends the frame at start + total */
     frame(45000, 100, 100); /* 1.35 x: not a hitch */
     CHECK(!osk_prof_last_was_hitch());
 
+    /* cpu = begin..end, frame = end..end: 10 ms idle before begin, 4 ms of work */
+    g_now += 10000;
+    osk_prof_frame_begin();
+    g_now += 4000;
+    osk_prof_frame_end();
+    CHECK(NEAR(osk_prof_last_cpu_ms(), 4.0f) && NEAR(osk_prof_last_frame_ms(), 14.0f));
+
     OskFrameStats s;
     osk_prof_get_stats(&s);
-    CHECK(s.frames == 62 && NEAR(s.median_ms, 33.333f) && NEAR(s.max_ms, 60.0f) && s.hitches == 1);
+    CHECK(s.frames == 63 && NEAR(s.median_ms, 33.333f) && NEAR(s.max_ms, 60.0f) && s.hitches == 1);
 
     /* unbalanced / deep zones do not crash */
     osk_prof_frame_begin();

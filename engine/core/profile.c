@@ -36,7 +36,7 @@ static struct {
     u64 frame_t0, prev_end;
     u32 total_frames, total_hitches;
     int last_hitch;
-    f32 last_frame_ms;
+    f32 last_frame_ms, last_cpu_ms;
 
     u32 window[OSK_PROF_WINDOW]; /* arrival order */
     u32 sorted[OSK_PROF_WINDOW]; /* ascending */
@@ -68,6 +68,7 @@ void osk_prof_reset(void)
     g_prof.total_frames = g_prof.total_hitches = 0;
     g_prof.last_hitch = 0;
     g_prof.last_frame_ms = 0;
+    g_prof.last_cpu_ms = 0;
     g_prof.frame_t0 = g_prof.prev_end = 0;
     g_prof.win_count = g_prof.win_pos = 0;
     g_prof.row_count = g_prof.row_pos = 0;
@@ -228,6 +229,7 @@ void osk_prof_frame_end(void)
     g_prof.total_hitches += (u32)hitch;
     g_prof.last_hitch = hitch;
     g_prof.last_frame_ms = (f32)frame * 0.001f;
+    g_prof.last_cpu_ms = (f32)cpu * 0.001f;
     osk_log_tick(); /* keeps the once-per-second log flush going in a quiet frame loop */
 }
 
@@ -285,6 +287,7 @@ u32 osk_prof_total_frames(void) { return g_prof.total_frames; }
 u32 osk_prof_total_hitches(void) { return g_prof.total_hitches; }
 int osk_prof_last_was_hitch(void) { return g_prof.last_hitch; }
 f32 osk_prof_last_frame_ms(void) { return g_prof.last_frame_ms; }
+f32 osk_prof_last_cpu_ms(void) { return g_prof.last_cpu_ms; }
 
 f32 osk_prof_zone_last_ms(const char *name)
 {

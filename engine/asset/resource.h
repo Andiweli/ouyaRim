@@ -101,8 +101,10 @@ typedef struct OskResStats {
     u32 tex_tail_resident;
     u32 tex_upgrades;
     u32 rebinds;          /* set_textures calls */
-    u32 budget_stalls;    /* issue attempts blocked by budget this update */
+    u32 budget_stalls;    /* issue attempts blocked by budget or a full renderer heap this update */
     u32 meta_heap_used;
+    u32 gpu_alloc_failures; /* total: the renderer's *_alloc returned NULL although the budget allowed it
+                               (GPU heap exhausted/fragmented); also counted in budget_stalls */
 } OskResStats;
 
 void osk_res_default_config(OskResConfig *cfg);
