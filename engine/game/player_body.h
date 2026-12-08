@@ -91,6 +91,11 @@ f32 osk_body_action_hit_time(u32 action);
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).
  * Returns 0 when unavailable. */
 int osk_body_blade(f32 hilt[3], f32 tip[3]);
+/* M1 magic: a hand holding a spell hides the drawn weapon (right) / the shield (left). */
+void osk_body_set_magic_hands(int left, int right);
+/* World position of hand 0 = left (SHIELD bone) / 1 = right (WEAPON bone) of the rig drawn last update (1st-person
+ * arms or 3rd-person body). Returns 0 when unavailable (rig not loaded / first person with arms hidden). */
+int osk_body_hand_pos(int hand, f32 out[3]);
 
 #ifdef __cplusplus
 }

@@ -4,6 +4,7 @@
 #include "core_check.h"
 #include "magic/magic.h"
 #include "magic/magic_fx.h"
+#include "save/save.h"
 
 #include <math.h>
 #include <string.h>
@@ -375,6 +376,76 @@ static void test_shout(void) {
     CHECK(g_m.shout_level_last == 1);
 }
 
+/* MAGC chunk round trip through the engine/save container (CRC per chunk), then restore into a fresh runtime. */
+static void test_save(void) {
+    static OskMagicShout sh;
+    OskMagicSpell f, c;
+    make_force(&sh);
+    make_flames(&f);
+    make_candlelight(&c);
+    setup();
+    osk_magic_set_shout(&g_m, &sh, 3);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &c);
+    g_in.held[1] = 1; /* cast Candlelight, then shout Fus */
+    run(0.6f);
+    g_in.held[1] = 0;
+    run(0.1f);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    g_in.shout_held = 1;
+    run(0.1f);
+    g_in.shout_held = 0;
+    run(2.f);
+    const u32 known[3] = {0x12FCD, 0, 0x43324};
+    OskMagicSave a;
+    osk_magic_save_fill(&g_m, known, 3, &a);
+    CHECK(a.version == OSK_MAGIC_SAVE_VERSION && a.equipped[1] == 0x12FCD && a.equipped[0] == 0 && a.shout == 0x13E07);
+    CHECK(a.words_known == 3 && a.shout_level_last == 1 && a.known_count == 2 && a.known[1] == 0x43324);
+    NEAR(a.shout_cooldown, 15.f - 2.f, 0.1f);
+    CHECK(a.light_spell == 0x43324 && a.light_remaining > 57.f && a.light_remaining < 58.f);
+    static u8 buf[4096];
+    OskSaveWriter w;
+    osk_save_writer_init(&w, buf, sizeof buf);
+    osk_save_put(&w, OSK_SAVE_CHUNK_MAGIC, OSK_MAGIC_SAVE_VERSION, &a, (u32)sizeof a);
+    u32 size = osk_save_finish(&w, NULL);
+    CHECK(size > sizeof a);
+    OskSaveImage img;
+    CHECK(osk_save_parse(buf, size, &img) == OSK_OK);
+    u32 csz = 0, ver = 0;
+    const void *p = osk_save_find(&img, OSK_SAVE_CHUNK_MAGIC, &csz, &ver);
+    CHECK(p && csz == sizeof(OskMagicSave) && ver == OSK_MAGIC_SAVE_VERSION);
+    OskMagicSave b;
+    CHECK(osk_magic_save_parse(p, csz, &b) && memcmp(&a, &b, sizeof a) == 0);
+    /* fresh runtime: the caller equips + sets the shout, then apply restores cooldown and Light */
+    setup();
+    osk_magic_set_shout(&g_m, &sh, b.words_known);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    osk_magic_save_apply(&g_m, &b, &c);
+    NEAR(g_m.shout_cooldown, a.shout_cooldown, 1e-4f);
+    CHECK(g_m.shout_level_last == 1);
+    u32 sp = 0;
+    NEAR(osk_magic_light_remaining(&g_m, &sp), a.light_remaining, 1e-4f);
+    CHECK(sp == 0x43324);
+    OskMagicSave again;
+    osk_magic_save_fill(&g_m, known, 3, &again);
+    CHECK(memcmp(&again, &a, sizeof a) == 0);
+    /* corrupt / foreign payloads are rejected */
+    OskMagicSave bad = a;
+    bad.version = 2;
+    CHECK(!osk_magic_save_parse(&bad, sizeof bad, &b));
+    bad = a, bad.known_count = 99;
+    CHECK(!osk_magic_save_parse(&bad, sizeof bad, &b));
+    bad = a, bad.shout_cooldown = NAN;
+    CHECK(!osk_magic_save_parse(&bad, sizeof bad, &b));
+    CHECK(!osk_magic_save_parse(&a, sizeof a - 4, &b));
+    buf[size - 3] ^= 0x5A; /* chunk CRC catches a flipped payload byte */
+    CHECK(osk_save_parse(buf, size, &img) != OSK_OK);
+    /* cooldown longer than the shout's recovery is clamped */
+    bad = a, bad.shout_cooldown = 500.f, bad.light_spell = 0;
+    osk_magic_save_apply(&g_m, &bad, &c);
+    NEAR(g_m.shout_cooldown, 15.f, 1e-4f);
+    CHECK(osk_magic_light_remaining(&g_m, NULL) == 0.f);
+}
+
 static void test_fx_budget(void) {
     OskMagicSpell s;
     make_flames(&s);
@@ -433,6 +504,7 @@ int main(void) {
     test_firebolt();
     test_healing_light();
     test_shout();
+    test_save();
     test_fx_budget();
     bench();
     printf("test_magic: OK\n");

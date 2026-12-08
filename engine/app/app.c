@@ -1,5 +1,6 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
+#include "app/app_magic.h" /* M1 */
 
 #include <osk/collision.h>
 #include <osk/hash.h>
@@ -920,6 +921,7 @@ static struct {
 
 static void cb_npc_hit_player(void *user, u32 ref);
 static const char *items_prompt(void);                              /* I1 (items section) */
+static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
@@ -1017,6 +1019,11 @@ static void combat_init(void) {
 #if defined(OSK_HOST)
     if (getenv("OSK_AUTOCOMBAT")) CB.autoplay = 1;
 #endif
+    {   /* M1 magic (engine/app/app_magic.c): spells + shout; automagic.txt implies combat autoplay */
+        AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit};
+        app_magic_init(&mi);
+        if (app_magic_autoplay()) CB.autoplay = 1;
+    }
     if (CB.autoplay) OSK_LOGI("combat: autoplay on");
     /* Vita combat mapping (main_vita.c header): L/R are block/attack, so sprint moves to CIRCLE (hold) and the 1st/3rd
      * person toggle to d-pad LEFT (SELECT stays free camera). CIRCLE also leaves dialogue (Q2); player input is masked
@@ -1036,6 +1043,7 @@ static void combat_init(void) {
 
 static void combat_shutdown(void) {
     if (!CB.ok) return;
+    app_magic_shutdown(); /* M1 */
     osk_body_shutdown();
     osk_rec_lookup_close(&CB.npc); osk_rec_lookup_close(&CB.race); osk_rec_lookup_close(&CB.weap);
     osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.atta); osk_rec_lookup_close(&CB.strp);
@@ -1160,6 +1168,27 @@ static void cb_apply_hits(const u8 *hit, int power) {
     if (n) osk_pcombat_swing_done(&CB.pc, n);
 }
 
+/* M1: an NPC hit by a player spell (damage already applied by engine/magic): same bookkeeping as a sword hit */
+static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c || ((c->flags & OSK_CBT_F_DEAD) && !e->killed)) return;
+    if (e->hostile) c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE, c->last_hit_t = 0.f;
+    if (e->first) c->hits_taken++, CB.npc_hits++;
+    if (e->killed) {
+        c->flags |= OSK_CBT_F_DEAD;
+        osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
+        CB.kills++;
+        quest_on_kill(ref, 0x14u);
+    } else if (e->archetype == OSK_MGEF_ARCH_STAGGER) {
+        osk_actors_command(ref, OSK_ACTOR_CMD_STAGGER);
+    }
+    if (e->hostile) {
+        CB.enemy_ref = ref;
+        CB.enemy_t = 0.f;
+        cb_name(npc_id, CB.enemy, sizeof CB.enemy);
+    }
+}
+
 /* autoplay (emulator captures without a controller): 3rd person, walk to the nearest live actor, fight */
 static void cb_autoplay(OskInput *in, f32 dt) {
     CB.auto_t += dt;
@@ -1223,6 +1252,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     } else if (CB.autoplay && A.frame.dt > 0.f) { /* not while paused (U1: dt 0) */
         cb_autoplay(tmp, A.frame.dt);
     }
+    if (!osk_dialogue_active()) app_magic_filter_input(tmp, &A.settings, A.frame.dt, CB.pc.weapon_drawn); /* M1 */
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
     CB.have_in = 1;
@@ -1257,6 +1287,24 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.action_t = CB.pc.action_t;
     osk_body_update(&bf, dt);
     osk_body_build_draws(&F->view, &F->draws);
+    {   /* M1 magic: casting, projectiles, effects, visuals, point lights */
+        AppMagicFrame mf;
+        f32 up[3];
+        memset(&mf, 0, sizeof mf);
+        mf.dt = frozen ? 0.f : dt;
+        mf.controllable = !frozen && !free_cam && !osk_dialogue_active();
+        mf.ready = CB.pc.weapon_drawn;
+        mf.dead = CB.pc.dead;
+        mf.fade = DR.fade;
+        memcpy(mf.feet, A.player.pos, sizeof mf.feet);
+        mf.heading = A.player.heading;
+        mf.eye_height = 120.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f);
+        memcpy(mf.eye, F->view.cam_pos, sizeof mf.eye);
+        osk_camera_basis(&A.camera, mf.fwd, mf.right, up);
+        mf.col = A.col;
+        mf.caps = CB.caps, mf.cap_ref = CB.cap_ref, mf.cap_n = CB.cap_n;
+        app_magic_frame(&mf, &F->view, &F->draws);
+    }
     /* swing: blade sweep while the window is open, swing-arc test when it closes without a blade hit */
     int power = 0, open = osk_pcombat_swing_window(&CB.pc, &power);
     f32 hilt[3] = {0, 0, 0}, tip[3] = {0, 0, 0};
@@ -1315,7 +1363,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
     hi.crosshair = A.camera.mode == OSK_CAMERA_FIRST;
     hi.in_combat = CB.pc.in_combat;
-    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || osk_dialogue_active();
+    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || osk_dialogue_active() || app_magic_menu_open();
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
@@ -1324,6 +1372,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.markers = CB.markers;
     hi.marker_count = nm;
     osk_hud_build(&CB.hud, &hi, &CB.list);
+    if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
     if ((CB.frame % 300) == 1) {
         const OskBodyStats *bs = osk_body_stats();
         OSK_LOGI("combat: hp %.0f mp %.0f sp %.0f %s action %u drawn %u | npcs %u hits %u kills %u | body %u/%u meshes "
@@ -1335,6 +1384,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
 }
 
 const OskHudList *osk_app_hud(void) { return CB.ok ? &CB.list : NULL; }
+void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
+int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 
 const OskAppCombatInfo *osk_app_combat_info(void) {
     static OskAppCombatInfo ci;
@@ -2629,6 +2680,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     }
     combat_save(&w); /* A1: ACTR + CMBT */
     items_save(&w);  /* I1: INVT + WITM + LOOT */
+    app_magic_save(&w); /* M1: MAGC */
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -2677,6 +2729,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
     }
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
+    app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
         memcpy(&SV.env, ep, sizeof SV.env);

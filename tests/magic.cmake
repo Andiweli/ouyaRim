@@ -1,5 +1,5 @@
 # engine/magic host tests (Agent M1)
-osk_add_test(test_magic magic_test.c LIBS osk_magic osk_combat osk_core)
+osk_add_test(test_magic magic_test.c LIBS osk_magic osk_save osk_combat osk_core)
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_magic PRIVATE m)
 endif()

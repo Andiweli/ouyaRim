@@ -100,18 +100,30 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
         fx->projectile = m.projectile;
         fx->casting_light = m.casting_light;
         memcpy(fx->sounds, m.sounds, sizeof fx->sounds);
-        /* conditioned effects (MGEF CTDA or the spell's per-effect CTDA): perk-gated, skipped (no perks yet) */
-        fx->skipped = (u8)(m.conditions > 0 || (i < 32 && (s.cond_mask & (1u << i))));
+        /* conditioned effects (MGEF CTDA or the spell's per-effect CTDA): in spells these are the perk-gated extras,
+         * skipped (no perks yet). Voice spells use conditions to pick a per-target variant of the same effect
+         * (Unrelenting Force 3: two Stagger effects, both conditioned): the first effect of each archetype is kept
+         * [ASSUMED: the condition functions are not converted]. */
+        int cond = m.conditions > 0 || (i < 32 && (s.cond_mask & (1u << i)));
+        if (cond && s.type == OSK_SPEL_VOICE) {
+            int dup = 0;
+            for (u32 k = 0; k + 1 < out->effect_count; k++)
+                dup |= !out->effects[k].skipped && out->effects[k].archetype == fx->archetype;
+            cond = dup;
+        }
+        fx->skipped = (u8)cond;
         formula += osk_magic_effect_cost(m.base_cost, fx->magnitude, fx->duration, s.cast_type == OSK_CAST_CONCENTRATION);
-        if (fx->skipped || first >= 0) continue;
-        first = (int)out->effect_count - 1;
-        out->skill = fx->skill;
-        out->fx = fx_family(&m);
-        memcpy(out->sounds, m.sounds, sizeof out->sounds);
-        osk_magic_load_light(d, m.casting_light, &out->hand_light);
-        if (m.archetype == OSK_MGEF_ARCH_LIGHT) osk_magic_load_light(d, m.assoc_item, &out->effect_light);
-        OskRecProj p;
-        if (m.projectile && osk_rec_lookup_row(&d->proj, m.projectile, &p, sizeof p)) {
+        if (fx->skipped) continue;
+        if (first < 0) { /* skill, visuals, sounds, lights: first applied effect */
+            first = (int)out->effect_count - 1;
+            out->skill = fx->skill;
+            out->fx = fx_family(&m);
+            memcpy(out->sounds, m.sounds, sizeof out->sounds);
+            osk_magic_load_light(d, m.casting_light, &out->hand_light);
+            if (m.archetype == OSK_MGEF_ARCH_LIGHT) osk_magic_load_light(d, m.assoc_item, &out->effect_light);
+        }
+        OskRecProj p; /* projectile: first applied effect that has one */
+        if (!out->proj.form && m.projectile && osk_rec_lookup_row(&d->proj, m.projectile, &p, sizeof p)) {
             out->proj.form = m.projectile;
             out->proj.flags = p.flags;
             out->proj.type = p.type;
@@ -138,8 +150,18 @@ int osk_magic_load_shout(OskMagicData *d, u32 form, OskMagicShout *out) {
     osk_rec_lookup_str(&d->strp, s.name, out->name, sizeof out->name);
     for (int k = 0; k < 3; k++) {
         OskRecWoop w;
-        if (s.words[k] && osk_rec_lookup_row(&d->woop, s.words[k], &w, sizeof w))
-            osk_rec_lookup_str(&d->strp, w.name, out->words[k], sizeof out->words[k]);
+        if (s.words[k] && osk_rec_lookup_row(&d->woop, s.words[k], &w, sizeof w)) {
+            char raw[16];
+            osk_rec_lookup_str(&d->strp, w.name, raw, sizeof raw);
+            /* WOOP FULL is written for the dragon-script font, which draws digraphs as digits: WordDah is "D4".
+             * Only 4 = "ah" is confirmed by the data; other digits are left as they are. */
+            u32 o = 0;
+            for (const char *c = raw; *c && o + 3 < sizeof out->words[k]; c++) {
+                if (*c == '4') out->words[k][o++] = 'a', out->words[k][o++] = 'h';
+                else out->words[k][o++] = *c;
+            }
+            out->words[k][o] = 0;
+        }
         out->recovery[k] = s.recovery[k];
         if (s.spells[k] && osk_magic_load_spell(d, s.spells[k], &out->spells[k])) out->word_count = (u32)k + 1;
         else break;

@@ -506,7 +506,16 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
     play(m, s->sounds[OSK_MGEF_SND_RELEASE], o, 0);
     if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
     else if (s->proj.form) spawn_projectile(m, s, o, dir, 0);
-    else osk_magic_apply_spell(m, s, 0, 1.f, in->caster_pos, NULL, 1);
+    else if (s->delivery == OSK_DELIVERY_SELF) osk_magic_apply_spell(m, s, 0, 1.f, in->caster_pos, NULL, 1);
+    else { /* aimed without a projectile: hitscan along the aim, never the caster */
+        f32 d;
+        int i = ray_target(m, o, dir, s->proj.range > 0.f ? s->proj.range : 1000.f, 32.f, &d);
+        if (i >= 0) {
+            f32 hp[3];
+            madd(hp, o, dir, d);
+            osk_magic_apply_spell(m, s, m->cap_ids[i], 1.f, hp, dir, 1);
+        }
+    }
 }
 
 static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
@@ -707,4 +716,46 @@ void osk_magic_restore_light(OskMagic *m, const OskMagicSpell *s, f32 remaining)
         m->light_pos[0] = m->light_pos[1] = m->light_pos[2] = -1e9f; /* snaps next update */
         return;
     }
+}
+
+/* ------------------------------------------------------------------ save blob ('MAGC') */
+void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMagicSave *out) {
+    memset(out, 0, sizeof *out);
+    out->version = OSK_MAGIC_SAVE_VERSION;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) out->equipped[h] = m->hand[h].spell ? m->hand[h].spell->form_id : 0;
+    out->shout = m->shout ? m->shout->form_id : 0;
+    out->words_known = m->shout ? m->words_known : 0;
+    out->shout_cooldown = m->shout_cooldown > 0.f ? m->shout_cooldown : 0.f;
+    out->shout_level_last = m->shout_level_last;
+    out->light_remaining = osk_magic_light_remaining(m, &out->light_spell);
+    if (known)
+        for (u32 i = 0; i < known_n && out->known_count < OSK_MAGIC_SAVE_KNOWN; i++)
+            if (known[i]) out->known[out->known_count++] = known[i];
+}
+
+int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out) {
+    if (!data || size < sizeof *out) return 0;
+    OskMagicSave s;
+    memcpy(&s, data, sizeof s);
+    if (s.version != OSK_MAGIC_SAVE_VERSION || s.known_count > OSK_MAGIC_SAVE_KNOWN || s.words_known > 3 ||
+        s.shout_level_last > 3)
+        return 0;
+    if (!(s.shout_cooldown >= 0.f && s.shout_cooldown < 1e5f) || !(s.light_remaining >= 0.f && s.light_remaining < 1e5f)) return 0;
+    *out = s;
+    return 1;
+}
+
+void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpell *light_spell) {
+    m->shout_cooldown = 0.f;
+    m->shout_level_last = 0;
+    m->shout_hold = 0.f;
+    if (m->shout && s->shout == m->shout->form_id && s->shout_level_last >= 1 && s->shout_level_last <= 3) {
+        f32 rec = m->shout->recovery[s->shout_level_last - 1];
+        m->shout_level_last = (u8)s->shout_level_last;
+        m->shout_cooldown = s->shout_cooldown < rec ? s->shout_cooldown : rec;
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) /* drop any Light on the player, then restore the saved one */
+        if (m->active[i].kind == OSK_MAGIC_ACT_LIGHT && m->active[i].target == 0) m->active[i].remaining = 0.f;
+    if (light_spell && light_spell->form_id == s->light_spell && s->light_remaining > 0.f)
+        osk_magic_restore_light(m, light_spell, s->light_remaining);
 }

@@ -160,6 +160,9 @@ int osk_actors_command(u32 ref_id, u32 cmd);
 /* Hostile behaviour: run towards target (feet position, refreshed every frame by the caller) and attack within reach.
  * target NULL or reach <= 0 stops it. */
 void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
+/* M1 magic: knockback slide of a loaded actor (alive or dead) on the ground: horizontal velocity (units/s) decaying
+ * linearly to 0 over `time` s; stops at walls and ledges (> 60 units step). Returns 1 if the actor is loaded. */
+int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);

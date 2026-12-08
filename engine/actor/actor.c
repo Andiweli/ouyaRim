@@ -213,6 +213,7 @@ typedef struct Actor {
     u8 combat, combat_dead, combat_hit_fired, pad_c; /* G1: combat command / death / attack hit event fired */
     f32 combat_t;                  /* G1: time in the current combat clip */
     f32 combat_target[3], combat_reach; /* G1: hostile target (player) + melee reach, reach 0 = none */
+    f32 kb_vel[2], kb_t, kb_len;   /* M1: knockback slide (units/s), time left, total time */
     f32 combat_cool;               /* G1: seconds until the next attack */
     u32 door_ref;                  /* TRAVEL_DOOR: door to go through */
     OskSchedLoc door_next;
@@ -2164,6 +2165,21 @@ static Actor *find_actor(u32 ref) {
 static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
     if ((a->combat || a->combat_dead) && a->furn_state) furn_cancel(a); /* F5 furniture: fights stand up first */
+    if (a->kb_t > 0.f && col) { /* M1 knockback: linear decay over its time, same ground rules as the chase step */
+        f32 k = a->kb_len > 0.f ? a->kb_t / a->kb_len : 0.f, step_t = dt < a->kb_t ? dt : a->kb_t;
+        a->kb_t -= dt;
+        f32 sx = a->kb_vel[0] * k * step_t, sy = a->kb_vel[1] * k * step_t, len = sqrtf(sx * sx + sy * sy);
+        if (len > 0.01f) {
+            int ok = 0;
+            f32 gz = ground_any(col, a->pos[0] + sx, a->pos[1] + sy, a->pos[2], &ok);
+            OskRayHit hit;
+            f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx / len, sy / len, 0.f};
+            if (ok && fabsf(gz - a->pos[2]) <= 60.f && !osk_collision_raycast(col, o, dir, len + 24.f, &hit))
+                a->pos[0] += sx, a->pos[1] += sy, a->pos[2] = gz;
+            else
+                a->kb_t = 0.f; /* wall / ledge: stop */
+        }
+    }
     if (a->combat_dead) {
         a->combat = 2;
         a->combat_t += dt;
@@ -2255,6 +2271,14 @@ int osk_actors_command(u32 ref, u32 cmd) {
     case OSK_ACTOR_CMD_ATTACK: if (a->combat != 1) { a->combat = 3; a->combat_t = 0.f; a->combat_hit_fired = 0; } return 1;
     default: a->combat = 0; a->combat_reach = 0.f; return 1;
     }
+}
+
+int osk_actors_knockback(u32 ref, const f32 vel[2], f32 time) {
+    Actor *a = find_actor(ref);
+    if (!a || !vel || time <= 0.f) return 0;
+    a->kb_vel[0] = vel[0], a->kb_vel[1] = vel[1];
+    a->kb_t = a->kb_len = time;
+    return 1;
 }
 
 void osk_actors_set_combat_target(u32 ref, const f32 target[3], f32 reach) {

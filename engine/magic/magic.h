@@ -274,6 +274,14 @@ typedef struct OskMagicSave {
     u32 known_count;
     u32 known[OSK_MAGIC_SAVE_KNOWN]; /* SPEL forms known */
 } OskMagicSave;              /* 104 B */
+#define OSK_MAGIC_SAVE_VERSION 1
+/* Snapshot of the runtime part (hands, shout, cooldown, Light) + the caller's known-spell list (truncated to 16). */
+void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMagicSave *out);
+/* Validates a chunk payload (size, version, known_count, finite cooldown/remaining). Returns 1 and fills `out`. */
+int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out);
+/* Restores cooldown / last level (clamped to the shout's recovery) and the Light effect (light_spell = the SPEL named
+ * by s->light_spell, NULL = none). Equipping s->equipped / s->shout is the caller's job (it owns the spells). */
+void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpell *light_spell);
 
 #ifdef __cplusplus
 }

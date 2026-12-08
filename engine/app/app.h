@@ -109,6 +109,9 @@ typedef struct OskAppCombatInfo {
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
+/* M1 magic menu (engine/app/app_magic.c): toggled by holding SELECT (main_vita); while open it owns the pad. */
+void osk_app_magic_menu(void);
+int osk_app_magic_menu_open(void);
 
 /* ---- items (I1, engine/inventory) ---- */
 /* Container / corpse transfer requested with CROSS. Returns 1 once per request; the glue opens the transfer screen
