@@ -36,15 +36,55 @@ static void prof_dump(void) {
     }
     memset(s_prof, 0, sizeof s_prof);
 }
+/* T-R2 host IO trace: OSK_STREAM_TRACE=path writes one CSV line per request at osk_stream_shutdown (kept in memory
+ * during the run so tracing does not add file IO): read id (requests served by one coalesced read share it), times,
+ * pak, key, absolute offset, size, priority, queue depth at issue, merged read span. bench/tools/stream_trace.py
+ * summarises it (reads, sizes, seek distances, sequential share, coalescing). */
+typedef struct TraceRec {
+    u64 key, offset, t_req, t_start, t_end, span_off;
+    u32 pak;
+    u32 read_id, size, prio, span_size;
+    u16 queued, members;
+} TraceRec;
+static TraceRec *s_trace;
+static u32 s_trace_n, s_trace_cap;
+static void trace_init(void) {
+    s_trace_n = 0;
+    if (!getenv("OSK_STREAM_TRACE")) return;
+    s_trace_cap = 1u << 20;
+    s_trace = (TraceRec *)malloc(sizeof(TraceRec) * s_trace_cap);
+    if (!s_trace) s_trace_cap = 0;
+}
+static TraceRec *trace_add(void) { return s_trace && s_trace_n < s_trace_cap ? &s_trace[s_trace_n++] : NULL; }
+/* pak names interned while the request is outstanding (its pak is mounted); the dump runs after unmounts */
+static const void *s_trace_files[32];
+static char s_trace_names[32][48];
+static u32 trace_pak(const void *file) {
+    for (u32 i = 0; i < 32; i++) {
+        if (s_trace_files[i] == file) return i;
+        if (!s_trace_files[i]) {
+            const char *pp = osk_pak_path((const OskPak *)file); /* OskShimFile is OskPak's first member */
+            const char *b = pp ? strrchr(pp, '/') : NULL;
+            snprintf(s_trace_names[i], sizeof s_trace_names[i], "%s", b ? b + 1 : pp ? pp : "?");
+            s_trace_files[i] = file;
+            return i;
+        }
+    }
+    return 31;
+}
+static void trace_dump(void);
 #else
 #define prof_add(fn, us) ((void)0)
 #define prof_dump() ((void)0)
+#define trace_init() ((void)0)
+#define trace_dump() ((void)0)
 #endif
 
 enum { REQ_FREE = 0, REQ_QUEUED, REQ_READING, REQ_DONE };
 
 typedef struct StreamReq {
     u64 offset;           /* absolute file offset */
+    u64 key;              /* pak key (trace / diagnostics) */
     u64 seq;
     u64 t_request;
     OskShimFile *file;
@@ -80,6 +120,11 @@ typedef struct StreamState {
     OskStreamStats stats;
     u64 window_start_us;
     u64 window_bytes;
+    u8 *bounce;             /* coalesce_max bytes (T-R2), NULL when coalescing is off */
+    const void *last_file;  /* IO thread only: end of the previous read (sequential detection) */
+    u64 last_end;
+    u64 sim_clock;          /* IO thread only: storage-model device clock (end of the last modelled read) */
+    u32 read_seq;
 } StreamState;
 
 static StreamState S;
@@ -165,8 +210,61 @@ static u32 lat_bucket(u64 us) {
 }
 
 /* ---------------- IO thread ---------------- */
+/* Modelled cost of one separate read of `size` bytes (benefit test for coalescing, T-R2). */
+static u64 sep_cost_us(u32 size) {
+    u64 t = S.cfg.cost_rand_us + (((u64)size * S.cfg.cost_us_per_kib) >> 10);
+    return t > S.cfg.cost_fixed_us ? t : S.cfg.cost_fixed_us;
+}
+
+/* T-R2: with the head request already removed from the heap, add queued requests of the same file whose ranges lie
+ * near [*lo, *hi). Greedy: each step takes the candidate with the smallest gap (then the smallest extension) as long
+ * as the merged span stays <= coalesce_max, the gap <= coalesce_gap, and reading the bytes the run grows by (gap +
+ * candidate) inline is cheaper than the candidate's own read. Members leave the heap. Lock held. Returns the member
+ * count (>= 1). */
+static u32 gather_members(u16 *members, u64 *lo, u64 *hi, u64 *gap_bytes) {
+    u32 n = 1, max_n = S.cfg.coalesce_max_members;
+    if (max_n > OSK_STREAM_COALESCE_MAX_MEMBERS) max_n = OSK_STREAM_COALESCE_MAX_MEMBERS;
+    const StreamReq *h = &S.reqs[members[0]];
+    u64 cmax = S.cfg.coalesce_max;
+    if (!S.bounce || h->size >= cmax || max_n < 2) return 1;
+    u16 cand[OSK_STREAM_COALESCE_MAX_MEMBERS * 4];
+    u32 nc = 0;
+    for (u32 i = 0; i < S.heap_count && nc < OSK_ARRAY_COUNT(cand); i++) {
+        const StreamReq *c = &S.reqs[S.heap[i]];
+        if (c->file != h->file || c->size >= cmax) continue;
+        if (c->offset + c->size + cmax <= *lo || c->offset >= *hi + cmax) continue;
+        cand[nc++] = S.heap[i];
+    }
+    while (nc && n < max_n) {
+        u32 best = nc;
+        u64 best_gap = ~0ull, best_ext = ~0ull;
+        for (u32 k = 0; k < nc; k++) {
+            const StreamReq *c = &S.reqs[cand[k]];
+            /* g = bytes between the run and the candidate, ext = bytes the run grows by (gap included) */
+            u64 c0 = c->offset, c1 = c->offset + c->size, g, ext;
+            if (c0 >= *hi) g = c0 - *hi, ext = c1 - *hi;
+            else if (c1 <= *lo) g = *lo - c1, ext = *lo - c0;
+            else g = 0, ext = (c1 > *hi ? c1 - *hi : 0) + (c0 < *lo ? *lo - c0 : 0);
+            u64 n0 = c0 < *lo ? c0 : *lo, n1 = c1 > *hi ? c1 : *hi;
+            if (g > S.cfg.coalesce_gap || n1 - n0 > cmax) continue;
+            if (((ext * S.cfg.cost_us_per_kib) >> 10) >= sep_cost_us(c->size)) continue;
+            if (g < best_gap || (g == best_gap && ext < best_ext)) best = k, best_gap = g, best_ext = ext;
+        }
+        if (best == nc) break;
+        StreamReq *c = &S.reqs[cand[best]];
+        if (c->offset < *lo) *lo = c->offset;
+        if (c->offset + c->size > *hi) *hi = c->offset + c->size;
+        *gap_bytes += best_gap;
+        heap_remove((u32)c->heap_pos);
+        members[n++] = cand[best];
+        cand[best] = cand[--nc];
+    }
+    return n;
+}
+
 static void io_thread(void *arg) {
     (void)arg;
+    u16 members[OSK_STREAM_COALESCE_MAX_MEMBERS];
     for (;;) {
         oskshim_mutex_lock(&S.lock);
         while (!S.shutdown && (S.paused || S.heap_count == 0)) {
@@ -179,42 +277,138 @@ static void io_thread(void *arg) {
             break;
         }
         u16 idx = S.heap[0];
+#if !defined(__vita__)
+        u32 queued_at_issue = S.heap_count;
+#endif
         heap_remove(0);
         StreamReq *r = &S.reqs[idx];
-        r->state = REQ_READING;
-        S.in_flight = 1;
+        members[0] = idx;
+        u64 lo = r->offset, hi = r->offset + r->size, gap = 0;
+        u32 n = gather_members(members, &lo, &hi, &gap);
+        u64 t_ready = 0; /* storage model: the read could start once every member was requested */
+        for (u32 m = 0; m < n; m++) {
+            S.reqs[members[m]].state = REQ_READING;
+            if (S.reqs[members[m]].t_request > t_ready) t_ready = S.reqs[members[m]].t_request;
+        }
+        S.in_flight = n;
         OskShimFile *file = r->file;
-        void *dst = r->dst;
-        u32 size = r->size;
-        u64 off = r->offset;
+        u32 span = (u32)(hi - lo);
+        u8 *dst = n == 1 ? (u8 *)r->dst : S.bounce;
         u32 delay = S.cfg.debug_read_delay_us;
-        u64 sim_us = S.cfg.sim_fixed_us || S.cfg.sim_us_per_kib
-                         ? S.cfg.sim_fixed_us + (((u64)size * S.cfg.sim_us_per_kib) >> 10) : 0;
+        int seq = S.last_file == (const void *)file && S.last_end == lo;
+        u64 kib_us = ((u64)span * S.cfg.sim_us_per_kib) >> 10, sim_us = 0;
+        if (S.cfg.sim_seq_us) {
+            sim_us = seq ? S.cfg.sim_seq_us + kib_us : S.cfg.sim_rand_us + kib_us;
+            if (!seq && sim_us < S.cfg.sim_fixed_us) sim_us = S.cfg.sim_fixed_us;
+        } else if (S.cfg.sim_fixed_us || S.cfg.sim_us_per_kib) {
+            sim_us = S.cfg.sim_fixed_us + kib_us;
+        }
         oskshim_mutex_unlock(&S.lock);
 
         u64 t0 = oskshim_time_us();
         if (delay) oskshim_sleep_us(delay);
-        s64 got = oskshim_file_read_at(file, dst, size, off);
+        s64 got = oskshim_file_read_at(file, dst, span, lo);
+        if (n > 1 && got == (s64)span) {
+            /* split the merged read back to the requests; a request cancelled meanwhile (flag set under the lock by
+             * the main thread; a stale read here only costs a copy) gets no data, its callback says CANCELLED */
+            for (u32 m = 0; m < n; m++) {
+                StreamReq *q = &S.reqs[members[m]];
+                if (!q->cancelled) memcpy(q->dst, S.bounce + (q->offset - lo), q->size);
+            }
+        }
         u64 t1 = oskshim_time_us();
-        if (sim_us && t1 - t0 < sim_us) { /* storage model: pad the read to the modelled media time */
-            oskshim_sleep_us((u32)(sim_us - (t1 - t0)));
-            t1 = oskshim_time_us();
+        if (sim_us) {
+            /* storage model: pad the read to the modelled media time. T-R2: on a deadline clock, so sleep overshoot
+             * (macOS: 1.8 ms p50, 4.2 ms p90 per read) is absorbed by the next read while the device stays busy
+             * instead of adding to every read: the modelled read starts when the device finished the previous one or
+             * when its last member was requested, whichever is later (an idle device restarts the clock). */
+            if (S.sim_clock < t_ready) S.sim_clock = t_ready;
+            S.sim_clock += sim_us;
+            if (t1 < S.sim_clock) {
+                oskshim_sleep_us((u32)(S.sim_clock - t1));
+                t1 = oskshim_time_us();
+            }
         }
 
         oskshim_mutex_lock(&S.lock);
-        r->result = (got == (s64)size) ? OSK_OK : OSK_ERR_IO;
-        r->state = REQ_DONE;
+        S.last_file = file;
+        S.last_end = hi;
         S.in_flight = 0;
         S.stats.io_busy_us += t1 - t0;
-        if (r->result == OSK_OK) S.stats.bytes_total += size;
-        else S.stats.failed_total++;
-        S.stats.latency_hist[lat_bucket(t1 - r->t_request)]++;
-        u32 tail = (S.ring_head + S.ring_count) % S.cfg.max_requests;
-        S.ring[tail] = idx;
-        S.ring_count++;
+        S.stats.reads_total++;
+        S.stats.seq_reads += (u64)seq;
+        if (got == (s64)span) {
+            S.stats.device_bytes_total += span;
+            S.stats.gap_bytes_total += gap;
+        }
+        if (n > 1) {
+            S.stats.coalesced_reads++;
+            S.stats.coalesced_members += n;
+        }
+        u32 rid = ++S.read_seq;
+        for (u32 m = 2; m < n; m++) { /* callbacks of a merged read pump in priority order (the head stays first) */
+            u16 x = members[m];
+            u32 j = m;
+            for (; j > 1 && req_before(&S.reqs[x], &S.reqs[members[j - 1]]); j--) members[j] = members[j - 1];
+            members[j] = x;
+        }
+        for (u32 m = 0; m < n; m++) {
+            StreamReq *q = &S.reqs[members[m]];
+            q->result = (got == (s64)span) ? OSK_OK : OSK_ERR_IO;
+            q->state = REQ_DONE;
+            if (q->result == OSK_OK) S.stats.bytes_total += q->size;
+            else S.stats.failed_total++;
+            S.stats.latency_hist[lat_bucket(t1 - q->t_request)]++;
+            u32 tail = (S.ring_head + S.ring_count) % S.cfg.max_requests;
+            S.ring[tail] = members[m];
+            S.ring_count++;
+#if !defined(__vita__)
+            TraceRec *tr = trace_add();
+            if (tr) {
+                tr->key = q->key;
+                tr->offset = q->offset;
+                tr->t_req = q->t_request;
+                tr->t_start = t0;
+                tr->t_end = t1;
+                tr->span_off = lo;
+                tr->pak = trace_pak(file);
+                tr->read_id = rid;
+                tr->size = q->size;
+                tr->prio = q->priority;
+                tr->span_size = span;
+                tr->queued = (u16)(m == 0 ? queued_at_issue : 0);
+                tr->members = (u16)n;
+            }
+#else
+            (void)rid;
+#endif
+        }
         oskshim_mutex_unlock(&S.lock);
     }
 }
+
+#if !defined(__vita__)
+static void trace_dump(void) {
+    const char *path = getenv("OSK_STREAM_TRACE");
+    if (!s_trace || !path) return;
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "read_id,t_req_us,t_start_us,t_end_us,pak,key,offset,size,prio,queued,members,span_off,span_size\n");
+        for (u32 i = 0; i < s_trace_n; i++) {
+            const TraceRec *t = &s_trace[i];
+            fprintf(f, "%u,%llu,%llu,%llu,%s,%016llx,%llu,%u,%u,%u,%u,%llu,%u\n", t->read_id,
+                    (unsigned long long)t->t_req, (unsigned long long)t->t_start, (unsigned long long)t->t_end,
+                    s_trace_names[t->pak], (unsigned long long)t->key, (unsigned long long)t->offset,
+                    t->size, t->prio, t->queued, t->members, (unsigned long long)t->span_off, t->span_size);
+        }
+        fclose(f);
+        fprintf(stderr, "[stream_trace] %u requests -> %s\n", s_trace_n, path);
+    }
+    free(s_trace);
+    s_trace = NULL;
+    memset(s_trace_files, 0, sizeof s_trace_files);
+}
+#endif
 
 /* ---------------- public API ---------------- */
 void osk_stream_default_config(OskStreamConfig *cfg) {
@@ -223,25 +417,58 @@ void osk_stream_default_config(OskStreamConfig *cfg) {
     cfg->io_priority = -16;
     cfg->io_core_mask = 1u << 1;
     cfg->io_stack_size = 16 * 1024;
+    /* T-R2 coalescing defaults (HOST card-model sweep 8/256, 32/256, 64/512: 64/512 best on every streaming route):
+     * gap <= 64 KiB (the cost rule admits ~37 KiB for a small request: a skipped KiB costs ~85 us on the card, a
+     * separate random read >= 3.3 ms), reads <= 512 KiB (~44 ms on the card: bounds the delay a merge adds to the
+     * leading request) */
+    cfg->coalesce_gap = 64u << 10;
+    cfg->coalesce_max = 512u << 10;
+    cfg->coalesce_max_members = OSK_STREAM_COALESCE_MAX_MEMBERS;
+    cfg->cost_fixed_us = 3300;
+    cfg->cost_rand_us = 900;
+    cfg->cost_us_per_kib = 85;
 #ifndef __vita__
     const char *sim = getenv("OSK_STREAM_SIM");
     if (sim && *sim) {
-        unsigned a = 0, b = 0;
+        unsigned a = 0, b = 0, c = 0, d = 0;
         if (!strcmp(sim, "card")) a = 3300, b = 82;
-        else if (sscanf(sim, "%u,%u", &a, &b) < 1) a = b = 0;
+        else if (!strcmp(sim, "cardseq")) a = 3300, b = 85, c = 300, d = 900;
+        else if (sscanf(sim, "%u,%u,%u,%u", &a, &b, &c, &d) < 1) a = b = c = d = 0;
         cfg->sim_fixed_us = a;
         cfg->sim_us_per_kib = b;
+        cfg->sim_seq_us = c;
+        cfg->sim_rand_us = d;
+    }
+    const char *co = getenv("OSK_STREAM_COALESCE");
+    if (co && *co) {
+        unsigned g = 0, m = 512;
+        if (sscanf(co, "%u,%u", &g, &m) >= 1) {
+            cfg->coalesce_gap = g << 10;
+            cfg->coalesce_max = m << 10;
+        }
     }
 #else
     /* EMULATOR testing: Vita3K reads from the host disk; ux0:data/opensk/stream_sim.txt ("fixed_us us_per_kib",
      * e.g. "3300 82") applies the memory-card model so streaming looks like hardware. Delete it after the run. */
     FILE *f = fopen("ux0:data/opensk/stream_sim.txt", "r");
     if (f) {
-        unsigned a = 0, b = 0;
-        if (fscanf(f, "%u %u", &a, &b) >= 1) {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (fscanf(f, "%u %u %u %u", &a, &b, &c, &d) >= 1) {
             cfg->sim_fixed_us = a;
             cfg->sim_us_per_kib = b;
-            OSK_LOGW("stream: storage model %u us + %u us/KiB per read (stream_sim.txt)", a, b);
+            cfg->sim_seq_us = c;
+            cfg->sim_rand_us = d;
+            OSK_LOGW("stream: storage model %u us + %u us/KiB per read, seq %u rand %u (stream_sim.txt)", a, b, c, d);
+        }
+        fclose(f);
+    }
+    /* T-R2 A/B: ux0:data/opensk/stream_coalesce.txt = "gap_kib [max_kib]" ("0" = coalescing off) */
+    f = fopen("ux0:data/opensk/stream_coalesce.txt", "r");
+    if (f) {
+        unsigned g = 0, m = 512;
+        if (fscanf(f, "%u %u", &g, &m) >= 1) {
+            cfg->coalesce_gap = g << 10;
+            cfg->coalesce_max = m << 10;
         }
         fclose(f);
     }
@@ -267,6 +494,13 @@ OskResult osk_stream_init(const OskStreamConfig *cfg) {
         S.free_head = (u16)(i + 1);
     }
     S.stats.free_requests = n;
+    if (S.cfg.coalesce_gap && S.cfg.coalesce_max >= 4096) {
+        S.bounce = (u8 *)oskshim_alloc(S.cfg.coalesce_max);
+        if (!S.bounce) OSK_LOGW("stream: no memory for the %u KiB coalescing buffer: coalescing off", S.cfg.coalesce_max >> 10);
+    }
+    OSK_LOGI("stream: coalescing %s (gap %u KiB, max %u KiB)", S.bounce ? "on" : "off", S.cfg.coalesce_gap >> 10,
+             S.cfg.coalesce_max >> 10);
+    trace_init();
     oskshim_mutex_init(&S.lock);
     oskshim_sema_init(&S.wake, 0);
     S.window_start_us = oskshim_time_us();
@@ -277,6 +511,7 @@ OskResult osk_stream_init(const OskStreamConfig *cfg) {
         oskshim_sema_destroy(&S.wake);
         oskshim_mutex_destroy(&S.lock);
         oskshim_free(S.reqs);
+        oskshim_free(S.bounce);
         S.initialized = 0;
         return OSK_ERR_GENERIC;
     }
@@ -294,6 +529,8 @@ void osk_stream_shutdown(void) {
     oskshim_sema_destroy(&S.wake);
     oskshim_mutex_destroy(&S.lock);
     oskshim_free(S.reqs);
+    oskshim_free(S.bounce);
+    trace_dump();
     memset(&S, 0, sizeof S);
 }
 
@@ -320,6 +557,7 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
     S.free_head = r->next_free;
     S.stats.free_requests--;
     r->offset = e->offset + offset;
+    r->key = e->key;
     r->seq = S.seq++;
     r->t_request = oskshim_time_us();
     r->file = (OskShimFile *)&pak->file;

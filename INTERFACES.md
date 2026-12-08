@@ -523,3 +523,40 @@ named new field/flag rather than changing existing layouts.
   - ctest `sync_io_real`: walk, flythrough and interior with `OSK_STREAM_SIM=card`. It fails if `sync_io_route` or
     `sync_io_total` != 0. It skips without data and takes about 40 s.
   - `test_app_world` asserts 0 game-thread sync file calls across door trips (exterior → interior → exterior).
+- **Streaming IO: access-order paks + read coalescing (T-R2, 2026-12-08, additive; no on-disk format change):**
+  - **OSKP layout:** payload order inside a pak is now a converter choice. `osk-pakorder` writes world first-use order,
+    and the TOC stays sorted by key. Readers must never assume payloads are in key or conversion order.
+    - textures_tail.osk records source offsets: rebuild it whenever textures.osk is re-laid out (relayout_paks.sh
+      does).
+    - build_data.sh stage 10 re-lays out world_tamriel / world_whiterun / interiors / meshes / textures / collision
+      (`OSK_SKIP_RELAYOUT=1` skips it).
+  - `engine/asset/stream.h`:
+    - New `OskStreamConfig` fields:
+      - `coalesce_gap`, `coalesce_max`, `coalesce_max_members`: defaults 64 KiB, 512 KiB, 32; gap 0 = off.
+      - `cost_fixed_us`, `cost_rand_us`, `cost_us_per_kib`: the benefit test (3300, 900, 85).
+      - `sim_seq_us`, `sim_rand_us`: sequential-aware storage model.
+    - New `OskStreamStats` fields: `reads_total`, `coalesced_reads`, `coalesced_members`, `device_bytes_total`,
+      `gap_bytes_total`, `seq_reads`. `bytes_total` still counts requested bytes.
+    - `in_flight` can now exceed 1: it counts the members of a coalesced read.
+    - **Semantics:**
+      - The highest-priority queued request still starts first.
+      - Lower-priority neighbours may complete with it. Their callbacks pump in priority order.
+      - A coalesced read that fails fails all its members (OSK_ERR_IO).
+      - Cancel semantics are unchanged; an in-flight member gets OSK_STREAM_CANCELLED.
+    - **Switches:**
+      - Host env: `OSK_STREAM_COALESCE="gap_kib,max_kib"` ("0" = off), `OSK_STREAM_SIM=cardseq` or 4 numbers,
+        `OSK_STREAM_TRACE=file` (per-request CSV at shutdown; `scripts/stream_trace.py`).
+      - Vita: `ux0:data/opensk/stream_coalesce.txt` ("gap_kib [max_kib]", "0" = off), `stream_sim.txt` takes up to
+        4 numbers.
+    - The HOST storage model is now a deadline clock: sleep overshoot no longer accumulates per read.
+  - `engine/asset/resource.c`: measurement knob `OSK_RES_IN_FLIGHT` / `ux0:data/opensk/res_in_flight.txt` (default 16
+    unchanged).
+  - `engine/world/world.h` `OskWorldStats`:
+    - `cell_settle_events`, `cell_settle_ms_sum`, `cell_settle_ms_max`, `cell_unload_unsettled`,
+      `cell_settle_ring[32]`.
+    - Settle = OSKC request → every acquired mesh of the cell drawable (or failed).
+  - Route summary.json gains a `stream_io` block (reads, coalesced_reads, coalesced_members, seq_reads, device_kb,
+    gap_kb, io_busy_ms) and a `cell_settle` block (cells, avg, p50, p90, max ms, unloaded_unsettled). Both cover the
+    route window.
+  - `scripts/vita_auto.sh --pak NAME` (repeatable) always uploads that pak. `--paks` compares sizes only, and
+    re-laid-out paks often keep their size.

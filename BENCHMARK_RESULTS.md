@@ -1016,3 +1016,129 @@ Hypotheses:
   - The next HARDWARE run decides between them. If it is cell callbacks, defer cell-ready work to a budgeted
     per-frame queue. The prewarm table needs a refresh when shaders or content add programs; `programs_created` /
     `program_ms` show any that are missing.
+
+## 2026-12-08 — T-R2: access-order pak layout + read coalescing (HOST card models + EMULATOR; HARDWARE pending)
+
+**Hypothesis.** Streaming on the memory card is seek-bound for small reads: a random read costs at least ~3.3 ms,
+while sequential reads cost ~0.3 ms + 85 us/KiB (HARDWARE hwcal 0.3.0, both series). Payloads that are used together
+lie megabytes apart in converter (key-hash) order. Two changes should cut read count and IO time:
+- lay paks out in world first-use order;
+- merge near-adjacent queued requests of a pak into one read.
+
+T-S1 estimated −28% IO time from these two changes.
+
+**Measurement method (HOST, osk-sim, mock GPU).**
+- Every route runs in its own process: 3 runs per configuration with `OSK_STREAM_SIM=card` and 2 with `cardseq`.
+- New per-request IO trace `OSK_STREAM_TRACE=file`, summarised by `scripts/stream_trace.py`.
+- New summary blocks:
+  - `stream_io`: physical reads, coalesced reads, sequential reads, device KB, gap KB, IO busy time;
+  - `cell_settle`: time from a cell's OSKC request until every mesh it acquired is drawable; cells that settled
+    during the route.
+- **Storage-model fix, applies to before and after alike.** The HOST card model slept after every read, and macOS
+  sleep overshoot added 1.8 ms (p50) and 4.2 ms (p90) per read. Modelled IO ran ~30% slow (approach: busy 16.95 s vs
+  12.9 s modelled), which also overstates any change in read count. The model now runs on a deadline clock (busy
+  13.3 s vs 13.07 s modelled). Card-model numbers from T-S1 and T-P4 are therefore not comparable with these (e.g.
+  approach late requests: 98-120 before the fix, 59-63 after).
+- New model `OSK_STREAM_SIM=cardseq` (3300,85,300,900):
+  - a read that continues the previous one costs 300 us + 85 us/KiB;
+  - any other read costs max(3.3 ms, 900 us + 85 us/KiB).
+  - It fits both hwcal series within ~6% (64 KiB random: 6.3 vs 6.8 ms). `card` (3300 + 82 us/KiB per read) stays
+    the reference.
+
+**Baseline read pattern (HOST trace, riverwood_approach, whole run including init and warm-up):**
+- 1,826 reads, 88 MB, 1 sequential.
+- Request size p50 21 KiB, p90 139 KiB; 459 requests under 4 KiB (collision 148, meshes 80, actors_npc 69,
+  textures 51, cells/OSKX 81).
+- Seek distance from the previous read end in the same pak: p50 5.4 MB, 701 seeks of 16 MB or more, 676 pak
+  switches.
+- By pak: textures.osk 457 reads (40 MB, seek p50 35 MB), meshes.osk 515 (26 MB, seek p50 28 MB), collision.osk 241
+  (2 MB), actors_npc_tex 151, world 195.
+- Modelled IO: 13.1 s card, 10.7 s cardseq.
+
+**Implementation.**
+- `osk-pakorder` (tools/oskc/main_pakorder.cpp):
+  - Order: per exterior world, LOD blocks coarse to fine, then cells along a Hilbert curve. Per cell: cell, OSKX,
+    terrain, terrain layer textures, then meshes by largest ref radius, each followed by its collision and its
+    material textures. Interiors follow by form id. A key is placed at its first use.
+  - The order comes from world data only, not from route traces, so the routes are an independent test.
+  - `apply` rewrites a pak; `verify` checks byte-identical payloads; `stats`.
+  - Format unchanged (OSKP v1, TOC sorted by key); only payload offsets move.
+- `scripts/relayout_paks.sh` stages world_tamriel, world_whiterun, interiors, meshes, textures and collision, plus
+  textures_tail.osk, which is rebuilt because its entries record source offsets. It verifies everything and
+  publishes with `--publish`, keeping `*.pre-r2`. build_data.sh stage 10 runs it; skip with `OSK_SKIP_RELAYOUT=1`.
+- Stream coalescing (engine/asset/stream.c):
+  - The highest-priority request leads. Queued requests of the same pak join greedily, smallest gap first.
+  - A request joins only if:
+    - the gap is ≤ 64 KiB and the span ≤ 512 KiB;
+    - the bytes the read grows by cost less than the request's own read: ext × 85 us/KiB < max(3.3 ms, 0.9 ms +
+      size × 85 us/KiB).
+  - At most 32 members per read. The read goes into a 512 KiB bounce buffer and is copied to each destination.
+  - Callbacks run in priority order. A member cancelled in flight gets OSK_STREAM_CANCELLED and no copy.
+  - A/B switch: host `OSK_STREAM_COALESCE="gap_kib,max_kib"`, Vita `ux0:data/opensk/stream_coalesce.txt` ("0" =
+    off).
+- Sweep, 1 run each, card model, re-laid-out paks: gap/max 8/256, 32/256 and 64/512. 64/512 was best on all four
+  streaming routes (approach settle avg 2985 vs 3065 ms, reads 928 vs 979).
+- `OSK_RES_IN_FLIGHT` / `res_in_flight.txt` (measurement knob) tried 32 and 64 against the default 16.
+  - Settle improved 3-9%, but late requests rose 3-10× (requests wait longer in the stream queue) and the
+    appear latency of refs ≥ 8 px got worse (approach 57 → 61-64 frames).
+  - Kept 16.
+
+**Measurement (HOST, route window; mean of 3 runs for card, 2 for cardseq; range in brackets).** "before" = old
+paks, coalescing off. "after" = re-laid-out paks, coalescing on (defaults).
+
+| route | model | settle avg ms | settle p90 ms | late | reads | IO busy s | complete frames | incomplete max ms | appear ≥8px avg fr |
+|---|---|---|---|---|---|---|---|---|---|
+| approach | card before | 3933 (3907-3962) | 9288 | 61 (59-63) | 1354 | 9.8 | 477 / 661 | 9338 | 71.3 |
+| approach | card after | **3106** (3032-3148) | **7513** | 42 (30-51) | **966** | **8.2** | 515 | 7684 | 59.2 |
+| approach | cardseq before | 2777 | 6687 | 12 | 1302 | 7.4 | 536 | 7393 | 54.2 |
+| approach | cardseq after | **2526** | **6232** | 16 | **924** | **6.4** | 549 | 6371 | 49.7 |
+| bridge_idle | card before | 9339 | 10181 | 28 | 469 | 3.7 | 813 / 901 | 9968 | 110.1 |
+| bridge_idle | card after | 8702 | 9468 | 19 | 345 | 2.8 | 839 | 9200 | 98.2 |
+| bridge_idle | cardseq before / after | 7902 / 7678 | 8562 / 8146 | 3 / 1 | 286 / 174 | 1.4 / 0.8 | 874 / 885 | 8299 / 7900 | 86.6 / 75.6 |
+| walk | card before | 8360 | 10511 | 61 (54-69) | 565 | 4.5 | 343 / 421 | 9755 | 89.4 |
+| walk | card after | 7497 | 9553 | 23 (15-28) | 422 | 3.5 | 352 | 9459 | 82.1 |
+| walk | cardseq before / after | 6546 / 5989 | 8742 / 8300 | 8 / 4 | 385 / 258 | 2.1 / 1.5 | 388 / 402 | 8522 / 8010 | 76.2 / 66.9 |
+| flythrough | card before | 2301 | 9725 | 33 (23-39) | 1677 | 11.0 | 637 / 811 | 10146 | 76.9 |
+| flythrough | card after | 2009 (1832-2124) | 9170 | 15 (10-20) | 1259 | 9.4 | 671 | 9489 | 68.4 |
+| flythrough | cardseq before / after | 568 (472-664) / 172 | 531 / 408 | 10 / 8 | 1382 / 1076 | 7.6 / 7.0 | 704 / 706 | 1002 / 936 | 60.9 / 54.3 |
+| interior, vista | all | no cell loads during the route | | 0 / 0 | 55-61 / 2 | ≤ 0.8 | 661 / 601 (all) | 0 | |
+
+- Placeholder draws, failed reads and alloc failures: 0 in every run.
+- The route-window settle values near 8-10 s are cells requested at route start (the start-up burst). Their p50 is
+  what a moving camera sees: approach 1484 → 612 ms (card), 662 → 546 ms (cardseq).
+- Flythrough cardseq "before" includes one slow cell: the re-layout-only run gave 179 ms, so most of that
+  difference is one outlier, not the change.
+- **Contributions, 1 run each.**
+  - Coalescing on the old layout (card): approach reads 1094, settle 3164 ms.
+  - Re-layout adds ~12% fewer reads on top (966) and slightly better settle.
+  - Re-layout alone does nothing under `card` (no sequential discount), and under `cardseq` it is within noise
+    (approach 2751 vs 2777 ms). Its value is the extra coalescing it enables.
+- **Whole-run trace (including init and warm-up, 1 run each, card / cardseq):**
+  - reads −20% to −29% (approach 1826 → 1291, flythrough 2721 → 2149, walk 1429 → 1132);
+  - device bytes +1.3% to +2.2% (gaps read);
+  - modelled IO (PREDICTED from the hwcal fit): approach 13.07 → 11.43 s card (−12.5%), 10.78 → 9.75 s cardseq
+    (−9.6%); walk −7.9% / −6.1%; flythrough −8.5% / −6.8%;
+  - seek distance p50 5.4 MB → 2.2 MB.
+  - The −28% estimate is not reached for whole runs: the start-up burst is dominated by texture upgrade reads,
+    which cannot merge (each reads the tail end of its payload, so neighbours are separated by their unread large
+    mips). Actor paks are not re-laid out, and only ~10 requests are queued at a time.
+- **Main-thread cost (HOST, stream zone p95 / max ms, 3 runs):** unchanged within noise.
+  - approach: 0.08-0.11 / 0.3-1.5 before, 0.08-0.11 / 0.3-0.5 after;
+  - flythrough: 0.10-0.14 / 0.7-1.2 before, 0.13-0.14 / 0.3-0.4 after.
+  - Bounce copies run on the IO thread. Their Vita cost is unmeasured: ≤ 512 KiB memcpy per merged read into GPU
+    memory.
+- **EMULATOR (Vita3K, correctness only; staged paks; stream_sim.txt "3300 82"; approach + walk in one process):**
+  - 0 placeholder draws, 0 failed reads, 0 alloc failures; sidecar mounted (6269 tails, no stale fallback).
+  - Approach: 1325 requests in 996 reads (232 coalesced, 578 members).
+  - Window shots at 22, 28, 34 and 48 s are clean (no corrupt geometry or textures).
+  - Two `not found in any pak` mesh warnings also appear with the old paks.
+- **Decision: ACCEPTED** (HOST + EMULATOR).
+  - Coalescing is on by default (64 KiB / 512 KiB).
+  - Paks republished in `~/OpenSK-Vita-data` (old ones kept as `*.pre-r2`; every payload verified identical):
+    world_tamriel, world_whiterun, interiors, meshes, textures, collision, textures_tail.
+  - HARDWARE A/B pending: HANDOFF.md T-R2 has the commands.
+- **Next levers:**
+  - texture upgrade reads: a tail-first mip order inside the payload would make neighbouring upgrades contiguous
+    (format change);
+  - re-layout of actors_npc / actors_npc_tex by placement;
+  - an IO elevator that orders same-priority requests by offset.

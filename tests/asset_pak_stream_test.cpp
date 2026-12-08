@@ -108,6 +108,7 @@ static void test_stream() {
     OskStreamConfig cfg;
     osk_stream_default_config(&cfg);
     cfg.max_requests = 32;
+    cfg.coalesce_gap = 0; // strict one-read-per-request order here; coalescing: test_coalesce
     CHECK_EQ(osk_stream_init(&cfg), OSK_OK);
 
     // Priority ordering: enqueue while paused, expect strictly priority-ordered completion, FIFO ties.
@@ -209,9 +210,153 @@ static void test_stream() {
     std::remove(a.c_str());
 }
 
+// T-R2 read coalescing: adjacent / near requests of one pak merge into one read and split back exactly; the cost rule
+// keeps far or large-gap neighbours separate; the highest-priority request leads; cancellation of a member works.
+static void test_coalesce() {
+    std::string a = test_tmp_path("coalesce.osk");
+    // keys 1..12: 3000 B each, adjacent (64 B alignment); key 13: 200 KiB filler; key 14: 3000 B after the filler;
+    // key 15: 100 KiB, key 16: 20 KiB filler, key 17: 100 KiB (gap 20 KiB to 15: too costly for a 100 KiB read)
+    const u32 sizes[18] = {0, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 200 << 10, 3000,
+                           100 << 10, 20 << 10, 100 << 10};
+    {
+        osk::PakWriter w;
+        CHECK(w.open(a));
+        for (u64 k = 1; k <= 17; k++) {
+            auto d = pattern(k, sizes[k]);
+            CHECK(w.add(k, OSK_ASSET_RAW, d.data(), d.size()));
+        }
+        CHECK(w.finish());
+    }
+    CHECK(osk_pak_mount(a.c_str()) != nullptr);
+    OskStreamConfig cfg;
+    osk_stream_default_config(&cfg);
+    cfg.max_requests = 64;
+    cfg.coalesce_gap = 32u << 10;
+    cfg.coalesce_max = 256u << 10;
+    CHECK_EQ(osk_stream_init(&cfg), OSK_OK);
+
+    // 1) keys 1..12 + 14 queued while paused, mixed priorities: 1..12 merge (36 KiB), 14 is 200 KiB away (> gap)
+    osk_stream_pause(1);
+    CbLog log;
+    std::vector<CbCtx> ctx(18);
+    std::vector<std::vector<u8>> bufs(18);
+    const u32 prio[15] = {0, 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 0, 7};
+    for (u64 k = 1; k <= 14; k++) {
+        if (k == 13) continue;
+        ctx[k] = {&log, (int)k};
+        bufs[k].assign(sizes[k], 0);
+        CHECK(osk_stream_request(k, bufs[k].data(), 0, prio[k], on_done, &ctx[k]) != 0);
+    }
+    u64 reads0 = osk_stream_stats()->reads_total;
+    osk_stream_pause(0);
+    drain();
+    const OskStreamStats *st = osk_stream_stats();
+    CHECK_EQ(log.order.size(), 13);
+    for (u64 k = 1; k <= 14; k++)
+        if (k != 13) CHECK(bufs[k] == pattern(k, sizes[k]));
+    for (OskResult r : log.results) CHECK_EQ(r, OSK_OK);
+    CHECK_EQ(st->reads_total - reads0, 2);   // one merged read (1..12) + key 14
+    CHECK_EQ(log.order.size() ? log.order[0] : -1, 6); // the highest priority leads
+    for (size_t i = 1; i < 12 && i < log.order.size(); i++) // members pump in priority order
+        CHECK(prio[log.order[i - 1]] >= prio[log.order[i]]);
+    CHECK_EQ(st->coalesced_reads, 1);
+    CHECK_EQ(st->coalesced_members, 12);
+
+    // 2) overlapping ranges of one payload + its neighbour: merged, each range exact
+    osk_stream_pause(1);
+    log = CbLog{};
+    std::vector<u8> r1(500), r2(2000), r3(3000);
+    CbCtx c1{&log, 1}, c2{&log, 2}, c3{&log, 3};
+    CHECK(osk_stream_request_range(3, 100, r1.data(), 500, 5, on_done, &c1) != 0);
+    CHECK(osk_stream_request_range(3, 400, r2.data(), 2000, 4, on_done, &c2) != 0);
+    CHECK(osk_stream_request(4, r3.data(), 0, 3, on_done, &c3) != 0);
+    reads0 = osk_stream_stats()->reads_total;
+    osk_stream_pause(0);
+    drain();
+    auto p3 = pattern(3, 3000);
+    CHECK(std::equal(r1.begin(), r1.end(), p3.begin() + 100));
+    CHECK(std::equal(r2.begin(), r2.end(), p3.begin() + 400));
+    CHECK(r3 == pattern(4, 3000));
+    CHECK_EQ(osk_stream_stats()->reads_total - reads0, 1);
+
+    // 3) cost rule: 15 and 17 are 100 KiB reads 20 KiB apart (gap < coalesce_gap, span < coalesce_max, but reading
+    //    the gap inline costs more than the ~0.9 ms a separate large read pays): two reads
+    osk_stream_pause(1);
+    log = CbLog{};
+    bufs[15].assign(sizes[15], 0);
+    bufs[17].assign(sizes[17], 0);
+    ctx[15] = {&log, 15};
+    ctx[17] = {&log, 17};
+    CHECK(osk_stream_request(15, bufs[15].data(), 0, 2, on_done, &ctx[15]) != 0);
+    CHECK(osk_stream_request(17, bufs[17].data(), 0, 1, on_done, &ctx[17]) != 0);
+    reads0 = osk_stream_stats()->reads_total;
+    osk_stream_pause(0);
+    drain();
+    CHECK_EQ(osk_stream_stats()->reads_total - reads0, 2);
+    CHECK(bufs[15] == pattern(15, sizes[15]) && bufs[17] == pattern(17, sizes[17]));
+
+    // 4) cancel a member while its merged read is in flight: CANCELLED callback, the others complete
+    osk_stream_shutdown();
+    cfg.debug_read_delay_us = 50000;
+    CHECK_EQ(osk_stream_init(&cfg), OSK_OK);
+    osk_stream_pause(1);
+    log = CbLog{};
+    OskStreamId ids[4] = {};
+    for (u64 k = 1; k <= 3; k++) {
+        ctx[k] = {&log, (int)k};
+        bufs[k].assign(sizes[k], 0);
+        ids[k] = osk_stream_request(k, bufs[k].data(), 0, 10 - (u32)k, on_done, &ctx[k]);
+    }
+    osk_stream_pause(0);
+    for (int i = 0; i < 2000 && osk_stream_stats()->in_flight < 3; i++) oskshim_sleep_us(100);
+    CHECK_EQ(osk_stream_stats()->in_flight, 3);
+    CHECK_EQ(osk_stream_cancel(ids[2]), 0);
+    drain();
+    CHECK_EQ(log.order.size(), 3);
+    for (size_t i = 0; i < log.order.size(); i++)
+        CHECK_EQ(log.results[i], log.order[i] == 2 ? OSK_STREAM_CANCELLED : OSK_OK);
+    CHECK(bufs[1] == pattern(1, sizes[1]) && bufs[3] == pattern(3, sizes[3]));
+    CHECK_EQ(osk_stream_stats()->free_requests, 64);
+    osk_stream_shutdown();
+
+    // 5) span cap: 1..12 (36 KiB) with a 16 KiB cap -> more than one read; then coalescing off (gap 0): one read each
+    cfg.debug_read_delay_us = 0;
+    cfg.coalesce_max = 16u << 10;
+    CHECK_EQ(osk_stream_init(&cfg), OSK_OK);
+    osk_stream_pause(1);
+    log = CbLog{};
+    for (u64 k = 1; k <= 12; k++) {
+        ctx[k] = {&log, (int)k};
+        bufs[k].assign(sizes[k], 0);
+        osk_stream_request(k, bufs[k].data(), 0, 1, on_done, &ctx[k]);
+    }
+    osk_stream_pause(0);
+    drain();
+    CHECK(osk_stream_stats()->reads_total >= 3 && osk_stream_stats()->reads_total < 12);
+    for (u64 k = 1; k <= 12; k++) CHECK(bufs[k] == pattern(k, sizes[k]));
+    osk_stream_shutdown();
+    cfg.debug_read_delay_us = 0;
+    cfg.coalesce_gap = 0;
+    CHECK_EQ(osk_stream_init(&cfg), OSK_OK);
+    osk_stream_pause(1);
+    log = CbLog{};
+    for (u64 k = 1; k <= 4; k++) {
+        ctx[k] = {&log, (int)k};
+        osk_stream_request(k, bufs[k].data(), 0, 1, on_done, &ctx[k]);
+    }
+    osk_stream_pause(0);
+    drain();
+    CHECK_EQ(osk_stream_stats()->reads_total, 4);
+    CHECK_EQ(osk_stream_stats()->coalesced_reads, 0);
+    osk_stream_shutdown();
+    osk_pak_unmount_all();
+    std::remove(a.c_str());
+}
+
 int main() {
     test_pak();
     test_stream();
+    test_coalesce();
     if (g_failures) { std::fprintf(stderr, "%d failures\n", g_failures); return 1; }
     std::printf("asset_pak_stream_test OK\n");
     return 0;

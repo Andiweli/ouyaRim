@@ -4,7 +4,8 @@
 #
 # Every pak is written under a temporary name and renamed into place when complete (other agents and Vita3K read
 # the paks concurrently). Skip slow stages with OSK_SKIP_AUDIO=1, OSK_SKIP_ANIM=1, OSK_SKIP_COLLISION=1,
-# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1, OSK_SKIP_NAVMESH=1, OSK_SKIP_VOICES_GENERIC=1. Only publish
+# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1, OSK_SKIP_NAVMESH=1, OSK_SKIP_VOICES_GENERIC=1,
+# OSK_SKIP_RELAYOUT=1 (stage 10, T-R2 access-order layout of world/interiors/meshes/textures/collision paks). Only publish
 # paks whose converter you changed (and only from a branch that is up to date with main): a stage run from an older converter overwrites newer shared data.
 # The world passes also write the v1.4 landscape payloads (tree LOD, water, grass; tools/oskc/B6_FORMAT_NOTES.md) and
 # list the tree LOD atlas, water noise textures and grass meshes for stage 5.
@@ -146,5 +147,11 @@ fi
 # ignored at runtime, so a missed rebuild only loses the no-white fallback for the changed textures)
 stage "9/9 texture tails (textures_tail.osk, S1)"
 "$B/osk-textail" --out "$OUT/textures_tail.osk" "$OUT/actors_static_tex.osk" "$OUT/actors_npc_tex.osk" "$OUT/textures.osk" >/dev/null
+# T-R2: world first-use pak order (osk-pakorder) for the streamed paks + textures_tail.osk rebuilt on the new offsets,
+# so the stream thread can coalesce reads. Format unchanged; payloads verified identical. Skip: OSK_SKIP_RELAYOUT=1.
+if [ "${OSK_SKIP_RELAYOUT:-0}" != 1 ]; then
+  stage "10/10 access-order pak layout (scripts/relayout_paks.sh, R2)"
+  OSK_DATA_OUT= OSK_DATA_DIR="$OUT/" "$ROOT/scripts/relayout_paks.sh" --no-build --publish >/dev/null
+fi
 stage "done"
 ls -la "$OUT"/*.osk

@@ -55,6 +55,8 @@ typedef struct CellSlot {
     OskWorldCell info;
     /* R1: interior room/portal culling, ref -> room (0xFF = not in any room: always drawn) */
     u8 *ref_room;          /* nren entries, parallel to the SoA (cell heap), NULL when unused */
+    u64 t_request;         /* T-R2: OSKC request time (cell settle metric) */
+    u8 settled;
 } CellSlot;
 
 typedef struct LodActive {
@@ -616,6 +618,8 @@ static int request_detail(u32 idx, f32 prio) {
     s->payload_size = e->size;
     s->stream = id;
     s->cstate = C_QUEUED;
+    s->t_request = oskshim_time_us();
+    s->settled = 0;
     W.cell_inflight++;
     return 1;
 }
@@ -634,6 +638,7 @@ static void unload_detail(u32 idx) {
         }
         break;
     case C_READY:
+        W.stats.cell_unload_unsettled += !s->settled;
         if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_UNLOADING, &s->info);
         we_cell_event(idx + 1, &s->info, 0, 0);
         free_detail_memory(s);
@@ -885,6 +890,26 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     we_update(W.frame);
     /* stats */
     OskWorldStats *st = &W.stats;
+    { /* T-R2 cell settle: first update with every acquired mesh of a ready cell drawable (or failed) */
+        u64 now = 0;
+        for (u32 i = 0; i < W.max_cells; i++) {
+            CellSlot *s = &W.cells[i];
+            if (!s->used || s->cstate != C_READY || s->settled) continue;
+            u32 m = 0;
+            for (; m < s->mesh_count; m++) {
+                OskResMesh h = s->mesh_res[m];
+                if (h && osk_res_draw_state(h) < OSK_RES_DRAW_LOW_MIP && osk_res_state(h) != OSK_RES_FAILED) break;
+            }
+            if (m < s->mesh_count) continue;
+            if (!now) now = oskshim_time_us();
+            u32 ms = (u32)((now - s->t_request) / 1000u);
+            s->settled = 1;
+            st->cell_settle_ring[st->cell_settle_events % 32u] = (u16)(ms > 65535u ? 65535u : ms);
+            st->cell_settle_events++;
+            st->cell_settle_ms_sum += ms;
+            if (ms > st->cell_settle_ms_max) st->cell_settle_ms_max = ms;
+        }
+    }
     st->cells_active = W.cells_used;
     st->cells_detail_ready = st->cells_detail_queued = st->cells_terrain = st->cells_terrain_resident = 0;
     st->cells_with_ext = 0;

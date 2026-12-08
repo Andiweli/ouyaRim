@@ -19,6 +19,8 @@
 scripts/vita_auto.sh                 # build + routes + GPU matrix (~25 min)
 scripts/vita_auto.sh --no-matrix     # routes only (~6 min)
 scripts/vita_auto.sh --paks          # also upload changed paks (WiFi: large paks take minutes)
+scripts/vita_auto.sh --pak meshes.osk  # always upload this pak (--paks compares sizes only: a same-size
+                                       # re-layout, T-R2 relayout_paks.sh, would be skipped)
 ```
 
 The build must be a clean commit. The build id comes from `cmake/build_id.cmake`; a "+" suffix means uncommitted

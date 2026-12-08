@@ -123,6 +123,12 @@ typedef struct OskWorldStats {
     u32 appear_events, appear_frames_sum, appear_frames_max;
     u32 appear_hist[7];
     u32 appear_big_events, appear_big_frames_sum, appear_big_frames_max; /* same, refs >= 8 px projected radius */
+    /* T-R2 cell settle (totals since init): wall time from a cell's OSKC request to the first update where every mesh
+     * it acquired is drawable (resident with its textures, or failed). cell_settle_ring holds the last 32 values (ms,
+     * saturating), written at index cell_settle_events % 32 before the counter increments. */
+    u32 cell_settle_events, cell_settle_ms_sum, cell_settle_ms_max;
+    u32 cell_unload_unsettled; /* cells unloaded before they settled */
+    u16 cell_settle_ring[32];
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;
