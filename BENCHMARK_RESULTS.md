@@ -1891,3 +1891,29 @@ baseline, as expected).
 **Decision.** Draw-count reduction is not pursued for now. The T-D1 probes stay in the matrix (off by default). The
 LOD-block levels (meshes_lodblk.osk, PREDICTED −0.8 ms at the peak) are still unmeasured: they need the 92.7 MB overlay
 copied by USB.
+
+## 2026-12-09 — T-F1 alpha-tested pass order + depth prepass (HARDWARE, WIP branch t3/alpha-tested-foliage 49bf0a7): rejected; overnight session was slow
+
+The T-F1 agent was interrupted twice (host sleep, then an API stall); its WIP (2 commits) has gpu_matrix variants for
+an A/B: default = alpha-test pass in 64 distance bands front-to-back (`gfx_at_sort.txt`), `at_state_order` = the
+pre-T-F1 key (state order), `at_prepass` = depth-only punch-through prepass + depth-EQUAL opaque twins.
+Results: bench/hardware/engine_20261209_0636_49bf0a7_tf1_wip.
+
+| pose | bands (default) | at_state_order | at_prepass | no_discard | discard_off | drift |
+|---|---|---|---|---|---|---|
+| approach_peak | 31.83 ms (prog 89 / tex 903) | 31.90 (52 / 719) | 41.16 (+9.3) | 23.02 (−8.8) | 21.03 (−10.8) | +0.03 |
+| riverwood_bridge | 26.47 (74 / 771) | 26.32 (38 / 658) | 32.13 (+5.7) | 19.96 (−6.5) | 17.53 (−8.9) | −0.03 |
+| riverwood_overlook | 22.89 (37 / 455) | 22.85 (22 / 377) | 26.25 (+3.4) | 18.21 (−4.7) | 16.02 (−6.9) | +0.02 |
+
+- Order inside the alpha-test pass: no GPU effect (±0.15 ms), +0.4 ms submit CPU and ~2× program/texture changes.
+  **Rejected.** Depth prepass: +3.4 to +9.3 ms (doubled vertex work and draws). **Rejected.** The branch is not merged.
+- The `discard` cost itself is real (no_discard −4.7 to −8.8 ms); cutting it needs fewer alpha-tested fragments
+  (distant foliage handling), not ordering.
+
+**Session effect (important for older numbers).** `at_state_order` reproduces the pre-T-F1 state counts exactly yet
+approach_peak measures 31.9 ms here vs 36.30 / 36.52 ms in engine_20261209_0116_abdec76_peak_allvars and
+engine_20261209_0048_abdec76_td1_matrix (same scene: draws, tris, state changes identical). The bridge agrees with
+the 2026-12-08 20:59 run (26.5) but was 28.3 at 00:48. The Vita ran out of power after those overnight runs (the user
+reported it "back on"), so the 00:48–01:16 runs were most likely on a nearly flat battery: their absolute ms are
+~1.8–4.5 ms high; their within-run deltas still hold. **approach_peak is ≈ 31.9 ms GPU, under the 33 ms budget.**
+Keep the Vita on the charger for absolute numbers; always compare within one run.

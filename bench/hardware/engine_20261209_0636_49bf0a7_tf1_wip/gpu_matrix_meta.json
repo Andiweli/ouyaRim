@@ -1,0 +1,26 @@
+{
+  "schema": "osk-gpu-matrix/1",
+  "label": "HARDWARE",
+  "build": "49bf0a7",
+  "samples": 16,
+  "warmup": 6,
+  "passes": 2,
+  "rows": 36,
+  "duration_s": 53.9,
+  "variants": [
+    {"name": "baseline", "flags": "00000000", "timing": "clean", "what": "normal renderer (clean timing: vblank 0, display queue drained before each sample)"},
+    {"name": "no_discard", "flags": "00001000", "timing": "clean", "what": "alpha-test programs drawn opaque (no discard)"},
+    {"name": "discard_off", "flags": "00000400", "timing": "clean", "what": "alpha-tested draws not drawn"},
+    {"name": "at_state_order", "flags": "40000000", "timing": "clean", "what": "T-F1: alpha-test pass in the pre-T-F1 state order (program, texture)"},
+    {"name": "at_prepass", "flags": "80000000", "timing": "clean", "what": "T-F1 experiment: alpha-tested lit draws as depth-only prepass + depth-EQUAL opaque pass"},
+    {"name": "baseline_end", "flags": "00000000", "timing": "clean", "what": "normal renderer again (drift check)"}
+  ],
+  "poses": [
+    {"name": "approach_peak", "pos": [14931, -48534, 895], "yaw": 62.0, "pitch": -5.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 252,
+     "audit": {"textures": 452, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 31395, "tex_kb_main": 0, "meshes": 415, "mesh_in_main": 0, "mesh_kb_cdram": 21144, "mesh_kb_main": 0, "synth_meshes": 66, "synth_kb": 705, "terrains": 108, "terrain_in_main": 0, "terrain_kb_cdram": 2700, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 104, "pending_free_kb": 0, "other_kb": 676, "cdram_kb": 81920, "cdram_used_kb": 62844, "cdram_peak_kb": 62845, "main_kb": 32768, "main_used_kb": 8312, "main_peak_kb": 8312, "param_buffer_kb": 16384}},
+    {"name": "riverwood_bridge", "pos": [21600, -45600, -3], "yaw": 20.0, "pitch": 0.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 150,
+     "audit": {"textures": 486, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 40322, "tex_kb_main": 0, "meshes": 434, "mesh_in_main": 0, "mesh_kb_cdram": 22508, "mesh_kb_main": 0, "synth_meshes": 70, "synth_kb": 791, "terrains": 108, "terrain_in_main": 0, "terrain_kb_cdram": 2700, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 104, "pending_free_kb": 0, "other_kb": 709, "cdram_kb": 81920, "cdram_used_kb": 73254, "cdram_peak_kb": 73285, "main_kb": 32768, "main_used_kb": 8312, "main_peak_kb": 8312, "param_buffer_kb": 16384}},
+    {"name": "riverwood_overlook", "pos": [17500, -53500, 4600], "yaw": 30.0, "pitch": -15.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 150,
+     "audit": {"textures": 490, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 40650, "tex_kb_main": 0, "meshes": 438, "mesh_in_main": 0, "mesh_kb_cdram": 23656, "mesh_kb_main": 0, "synth_meshes": 76, "synth_kb": 882, "terrains": 108, "terrain_in_main": 0, "terrain_kb_cdram": 2700, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 112, "pending_free_kb": 0, "other_kb": 718, "cdram_kb": 81920, "cdram_used_kb": 74838, "cdram_peak_kb": 74892, "main_kb": 32768, "main_used_kb": 8312, "main_peak_kb": 8312, "param_buffer_kb": 16384}}
+  ]
+}
