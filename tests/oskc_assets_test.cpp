@@ -4,6 +4,7 @@
 #include "dds.h"
 #include "mesh.h"
 #include "nif.h"
+#include "subspec.h"
 #include "texture.h"
 #include "util.h"
 
@@ -965,6 +966,115 @@ static void test_actor_materials() {
     CHECK(e.shader_class == OSK_SHADER_LIT_NM && e.effect_lighting == 0);
 }
 
+// T-CHARS2 [v1.8]: skin subsurface + specular texture key, eye env class, osk-tex derived texture.
+static std::vector<u8> solid_dxt1(u32 w, u32 h, u16 c565) {
+    std::vector<u8> d = make_dds_bc(OSK_FOURCC('D', 'X', 'T', '1'), w, h, 1, 8);
+    for (size_t o = 128; o + 8 <= d.size(); o += 8) {  // c0 = colour, c1 = 0, every index 0
+        d[o] = (u8)(c565 & 0xFF); d[o + 1] = (u8)(c565 >> 8);
+        d[o + 2] = d[o + 3] = 0;
+        d[o + 4] = d[o + 5] = d[o + 6] = d[o + 7] = 0;
+    }
+    return d;
+}
+
+static void test_skin_subsurface() {
+    NifBuilder nb;
+    nb.blocks.push_back({nb.type_index("BSFadeNode"), {}});
+    const u32 msn = 1u << 12, spec = SLSF1_SPECULAR, vc = SLSF2_VERTEX_COLORS | SLSF2_ZBUFFER_WRITE;
+    const u32 soft = SLSF2_SOFT_LIGHTING;
+    std::vector<std::string> head = {"Actors\\Character\\Female\\FemaleHead.dds", "Actors\\Character\\FemaleOld\\FemaleHead_msn.dds",
+                                     "Actors\\Character\\Female\\FemaleHead_sk.dds", "Actors\\Character\\Male\\BlankDetailmap.dds", "", "",
+                                     "data\\Textures\\Actors\\Character\\FaceGenData\\FaceTint\\Skyrim.esm\\00035533.dds",
+                                     "textures\\actors\\character\\female\\FemaleHead_S.dds"};
+    s32 face = add_typed_shader(nb, 4, head, msn | spec, vc | soft, {});
+    s32 body = add_typed_shader(nb, 5, {"textures\\actors\\character\\female\\femalebody_1.dds", "textures\\actors\\character\\female\\femalebody_1_msn.dds",
+                                        "textures\\actors\\character\\female\\femalebody_1_sk.dds", "", "", "", "",
+                                        "textures\\actors\\character\\female\\femalebody_1_s.dds"},
+                                msn | spec, vc | soft, {1.f, 1.f, 1.f});
+    s32 nosoft = add_typed_shader(nb, 5, {"textures\\x\\b.dds", "textures\\x\\b_n.dds", "textures\\x\\b_sk.dds"}, spec, vc, {1.f, 1.f, 1.f});
+    s32 eye = add_typed_shader(nb, 16, {"Actors\\Character\\Eyes\\EyeHazelBrown.dds", "textures\\actors\\character\\eyes\\EyeBrown_n.dds",
+                                        "textures\\actors\\character\\eyes\\EyeBrown_sk.dds", "", "textures\\cubemaps\\EyeCubeMap.dds",
+                                        "textures\\actors\\character\\eyes\\EyeEnvironmentMask_M.dds"},
+                               spec | SLSF1_EYE_ENVMAP, vc | soft, {1.3f, 1, 2, 3, 4, 5, 6});
+    // vanilla hands: MSN + specular, slot 7 empty (the TXST supplies _S in game) -> the _sk sibling
+    s32 hand = add_typed_shader(nb, 5, {"textures\\actors\\character\\female\\FemaleHands_1.dds",
+                                        "textures\\actors\\character\\female\\FemaleHands_1_msn.dds",
+                                        "textures\\actors\\character\\female\\FemaleHands_1_sk.dds"},
+                                msn | spec, vc | soft, {1.f, 1.f, 1.f});
+    std::vector<s32> shaders = {face, body, nosoft, eye, hand};
+    std::vector<s32> ch;
+    for (size_t i = 0; i < shaders.size(); i++) ch.push_back(add_quad(nb, "S" + std::to_string(i), shaders[i], -1, -1, 20.f * (f32)i));
+    W root;
+    nb.net(root, "Root");
+    root.u32_(0x0E);
+    for (int i = 0; i < 3; i++) root.f(0);
+    const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (f32 v : I) root.f(v);
+    root.f(1); root.s32_(-1);
+    root.u32_((u32)ch.size());
+    for (s32 c : ch) root.s32_(c);
+    root.u32_(0);
+    nb.blocks[0].data = root.b;
+    std::vector<u8> bytes = nb.finish(0);
+    NifFile nf;
+    std::string err;
+    CHECK(nif_parse(bytes.data(), bytes.size(), nf, err));
+    CHECK(nf.geoms.size() == shaders.size());
+    if (nf.geoms.size() != shaders.size()) return;
+    MeshOptions o;
+    MeshStats st;
+    std::vector<std::string> tex;
+    OskMaterial f = build_material(nf.geoms[0].mat, true, false, o, tex, st);
+    const std::string fv = "textures/actors/character/female/femalehead_sk.dds|textures/actors/character/female/femalehead_s.dds";
+    CHECK(f.shader_class == OSK_SHADER_FACEGEN && (f.flags & OSK_MAT_SUBSURFACE) && (f.flags & OSK_MAT_SOFT_LIGHT));
+    CHECK(f.env_mask_key == osk_path_key(fv.c_str()) && std::count(tex.begin(), tex.end(), fv) == 1);
+    CHECK(f.glow_key == osk_path_key("textures/actors/character/facegendata/facetint/skyrim.esm/00035533.dds"));
+    CHECK(is_subspec_path(fv) && !is_subspec_path("textures/actors/character/female/femalehead_sk.dds"));
+    OskMaterial b = build_material(nf.geoms[1].mat, true, false, o, tex, st);
+    CHECK(b.shader_class == OSK_SHADER_SKIN && (b.flags & OSK_MAT_SUBSURFACE) &&
+          b.env_mask_key == osk_path_key("textures/actors/character/female/femalebody_1_sk.dds|"
+                                         "textures/actors/character/female/femalebody_1_s.dds"));
+    OskMaterial n = build_material(nf.geoms[2].mat, true, false, o, tex, st);  // no soft light, no MSN: nothing to add
+    CHECK(n.shader_class == OSK_SHADER_SKIN && !(n.flags & OSK_MAT_SUBSURFACE) && n.env_mask_key == 0);
+    OskMaterial e = build_material(nf.geoms[3].mat, true, false, o, tex, st);
+    CHECK(e.shader_class == OSK_SHADER_EYE && (e.flags & OSK_MAT_ENV_MAP) && std::fabs(e.env_scale - 1.3f) < 1e-6f);
+    CHECK(e.env_key == osk_path_key("textures/cubemaps/eyecubemap.dds") &&
+          e.env_mask_key == osk_path_key("textures/actors/character/eyes/eyeenvironmentmask_m.dds"));
+    OskMaterial hd = build_material(nf.geoms[4].mat, true, false, o, tex, st);
+    CHECK(hd.shader_class == OSK_SHADER_SKIN && (hd.flags & OSK_MAT_SUBSURFACE) &&
+          hd.env_mask_key == osk_path_key("textures/actors/character/female/femalehands_1_sk.dds|"
+                                          "textures/actors/character/female/femalehands_1_s.dds"));
+    CHECK(subspec_sibling_s("textures/a/b_sk.dds") == "textures/a/b_s.dds" && subspec_sibling_s("textures/a/b.dds").empty());
+    CHECK(st.subsurface_materials == 3 && st.eye_materials == 1);
+    // --no-subsurface: the pre-v1.8 materials
+    o.skin_subsurface = false;
+    OskMaterial f0 = build_material(nf.geoms[0].mat, true, false, o, tex, st);
+    OskMaterial e0 = build_material(nf.geoms[3].mat, true, false, o, tex, st);
+    CHECK(!(f0.flags & OSK_MAT_SUBSURFACE) && f0.env_mask_key == 0 && e0.shader_class == OSK_SHADER_LIT_NM);
+    // derived texture: _sk 8x8 red-ish (565 0xF800 = 255,0,0), _s 16x16 grey (0x8410 = 131,129,131) -> 16x16 RGBA8,
+    // rgb = sk (replicated up), a = s red
+    std::vector<u8> sk = solid_dxt1(8, 8, 0xF800), sp = solid_dxt1(16, 16, 0x8410), dds;
+    CHECK(build_subspec_dds(sk.data(), sk.size(), sp.data(), sp.size(), 256, dds, err));
+    u32 w = 0, h = 0;
+    std::vector<u8> px;
+    CHECK(dds_decode_rgba(dds.data(), dds.size(), w, h, px, err) && w == 16 && h == 16);
+    CHECK(px.size() == 16 * 16 * 4 && px[0] == 255 && px[1] == 0 && px[2] == 0 && px[3] == 131);
+    CHECK(px[(15 * 16 + 15) * 4 + 0] == 255 && px[(15 * 16 + 15) * 4 + 3] == 131);
+    // only _s: rgb black (no soft light), cap halves 16 -> 8
+    CHECK(build_subspec_dds(nullptr, 0, sp.data(), sp.size(), 8, dds, err));
+    CHECK(dds_decode_rgba(dds.data(), dds.size(), w, h, px, err) && w == 8 && px[0] == 0 && px[3] == 131);
+    // only _sk: alpha 0 (no _s map, no specular)
+    CHECK(build_subspec_dds(sk.data(), sk.size(), nullptr, 0, 256, dds, err));
+    CHECK(dds_decode_rgba(dds.data(), dds.size(), w, h, px, err) && w == 8 && px[0] == 255 && px[3] == 0);
+    // through convert_dds: RGBA8 swizzled with a full box-filtered chain, hero class
+    TexOptions to;
+    TexResult tr;
+    CHECK(build_subspec_dds(sk.data(), sk.size(), sp.data(), sp.size(), 256, dds, err));
+    CHECK(convert_dds(dds.data(), dds.size(), fv, to, tr, err));
+    CHECK(tr.hdr.format == OSK_TEX_RGBA8 && tr.hdr.width == 16 && tr.hdr.mip_count == 5 &&
+          tr.hdr.tex_class == OSK_TEXCLASS_HERO && (tr.hdr.flags & OSK_TEXF_HAS_ALPHA));
+}
+
 int main() {
     test_util();
     test_bsa();
@@ -974,6 +1084,7 @@ int main() {
     test_v13_materials();
     test_shape_classes();
     test_actor_materials();
+    test_skin_subsurface();
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
         return 1;

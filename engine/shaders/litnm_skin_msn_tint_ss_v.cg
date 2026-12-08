@@ -1,0 +1,6 @@
+/* T-CHARS2: SKIN class, model-space normals + actor colour + soft light / specular. Pair with litnm_tint_ss_f. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_TINT 1
+#define OSK_SS 1
+#include "inc_litnm_vert.cg"

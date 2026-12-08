@@ -25,6 +25,8 @@ typedef struct OskMaterialTextures {
     OskGpuTexture normal;
     OskGpuTexture glow;
     OskGpuTexture env;
+    OskGpuTexture extra; /* T-CHARS2 [v1.8]: env_mask_key of SKIN / FACEGEN materials with OSK_MAT_SUBSURFACE (derived
+                            subsurface + specular texture) and of EYE materials (env mask); 0 otherwise */
 } OskMaterialTextures;
 
 typedef struct OskGpuApi {

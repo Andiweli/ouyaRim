@@ -307,6 +307,9 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->sampler_font = resolve_sampler(p->fgxp, "uFont");
     p->sampler_facetint = resolve_sampler(p->fgxp, "uFaceTint");
     p->sampler_detail = resolve_sampler(p->fgxp, "uDetail");
+    p->sampler_subspec = resolve_sampler(p->fgxp, "uSubSpec");
+    p->sampler_env = resolve_sampler(p->fgxp, "uEnv");
+    p->sampler_envmask = resolve_sampler(p->fgxp, "uEnvMask");
     p->has_vdefault = sceGxmProgramGetDefaultUniformBufferSize(p->vgxp) != 0;
     p->has_fdefault = sceGxmProgramGetDefaultUniformBufferSize(p->fgxp) != 0;
     p->discard = sceGxmProgramIsDiscardUsed(p->fgxp) ? 1 : 0;
@@ -407,6 +410,14 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_msn_tint_pl2_v", "litnm_tint_pl2_f", 3, 0},
     {"litnm_skin_tint_v", "litnm_tint_f", 3, 0},
     {"litnm_skin_tint_pl2_v", "litnm_tint_pl2_f", 3, 0},
+    /* T-CHARS2 (mesh v1.8): skin soft light + specular, eye env map */
+    {"litnm_skin_msn_ss_v", "litnm_facegen_ss_f", 3, 0},
+    {"litnm_skin_msn_ss_pl2_v", "litnm_facegen_ss_pl2_f", 3, 0},
+    {"litnm_skin_msn_tint_ss_v", "litnm_tint_ss_f", 3, 0},
+    {"litnm_skin_msn_tint_ss_pl2_v", "litnm_tint_ss_pl2_f", 3, 0},
+    {"litnm_skin_tint_ss_v", "litnm_tint_ss_f", 3, 0},
+    {"litnm_skin_tint_ss_pl2_v", "litnm_tint_ss_pl2_f", 3, 0},
+    {"litnm_skin_eye_v", "litnm_eye_f", 3, 1},
     {"litnm_spec_v", "litnm_spec_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
     {"litnm_v", "litnm_f", 2, 0},

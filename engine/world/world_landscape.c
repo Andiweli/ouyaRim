@@ -303,7 +303,7 @@ static int block_build(TreeBlock *b) {
         q[4] = (u16)(bse + 2);
         q[5] = (u16)(bse + 3);
     }
-    OskMaterialTextures tex = {atlas, 0, 0, 0};
+    OskMaterialTextures tex = {atlas, 0, 0, 0, 0};
     OskGpuMesh g = L.gpu->mesh_create(L.gpu->user, cookie, &tex);
     if (!g) {
         L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);
@@ -560,7 +560,7 @@ static OskGpuMesh water_mesh(u32 form) {
             *ib++ = a; *ib++ = b; *ib++ = d;
             *ib++ = a; *ib++ = d; *ib++ = c;
         }
-    OskMaterialTextures mt = {tex, tex, 0, 0};
+    OskMaterialTextures mt = {tex, tex, 0, 0, 0};
     w->mesh = L.gpu->mesh_create(L.gpu->user, cookie, &mt);
     if (!w->mesh) {
         L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);

@@ -1,0 +1,4 @@
+/* T-CHARS2: eye fragment: diffuse light + sun specular (normal alpha) + eye cube map * mask (inc_litnm_frag.cg OSK_EYE). */
+#define OSK_SPEC 1
+#define OSK_EYE 1
+#include "inc_litnm_frag.cg"

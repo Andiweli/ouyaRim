@@ -339,6 +339,34 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
             r.env_key = norm_texture_path(m.textures[3]).empty() ? 0 : key(m.textures[3]);
             st.facegen_materials++;
         }
+        // [v1.8] skin subsurface (slot 2, soft/rim lighting) + model-space specular map (slot 7) as one derived texture
+        // "<sk>|<s>" in env_mask_key (mesh.h "[v1.8] skin subsurface / specular"; osk-tex builds it).
+        if ((m.shader_type == 4 || m.shader_type == 5) && o.skin_subsurface) {
+            std::string sk = (f2 & (SLSF2_SOFT_LIGHTING | SLSF2_RIM_LIGHTING)) ? norm_texture_path(m.textures[2]) : "";
+            std::string s = ((f1 & SLSF1_MODEL_SPACE_NORMALS) && (f1 & SLSF1_SPECULAR)) ? norm_texture_path(m.textures[7])
+                                                                                        : "";
+            // Vanilla body / hand NIFs leave slot 7 empty: the game supplies the _S map through the race skin
+            // texture set (TXST, e.g. FemaleHands_1_sk.dds + FemaleHands_1_S.dds).  Use the _sk sibling then;
+            // osk-tex treats a missing _s part as "no specular" (alpha 0).
+            if (s.empty() && (f1 & SLSF1_MODEL_SPACE_NORMALS) && (f1 & SLSF1_SPECULAR)) s = subspec_sibling_s(sk);
+            if (!sk.empty() || !s.empty()) {
+                std::string v = subspec_path(sk, s);
+                tex.push_back(v);
+                r.env_mask_key = osk_path_key(v.c_str());
+                flags |= OSK_MAT_SUBSURFACE;
+                st.subsurface_materials++;
+            }
+        }
+        // [v1.8] eye environment map (type 16, SLSF1 Eye_Environment_Mapping): cube in env_key, mask in env_mask_key.
+        if (m.shader_type == 16 && (f1 & SLSF1_EYE_ENVMAP) && !norm_texture_path(m.textures[4]).empty() &&
+            o.skin_subsurface) {
+            cls = OSK_SHADER_EYE;
+            r.env_key = key(m.textures[4]);
+            r.env_mask_key = key(m.textures[5]);
+            r.env_scale = m.env_scale;
+            flags |= OSK_MAT_ENV_MAP;
+            st.eye_materials++;
+        }
         bool lod_shader = m.shader_type == 9 || m.shader_type == 13 || m.shader_type == 15 || m.shader_type == 18 ||
                           m.shader_type == 19 || (f2 & (SLSF2_LOD_LANDSCAPE | SLSF2_LOD_OBJECTS | SLSF2_HD_LOD_OBJECTS));
         if (lod || lod_shader) cls = OSK_SHADER_LOD;

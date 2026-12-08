@@ -46,6 +46,9 @@ struct MeshOptions {
     // Block levels are gentler than the statics' {0.5, 0.2}: a LOD block is already coarse, and at 50 % its error is
     // 5-12 px at the distances where it is drawn (never selected at 2 px); 80 % / 60 % are selected (T-D1 sweep:
     // {0.7, 0.45} and {0.85, 0.7} saved fewer triangles at the riverwood_approach peak).
+    // T-CHARS2 [v1.8]: skin subsurface + specular texture (OSK_MAT_SUBSURFACE) and eye env maps (OSK_SHADER_EYE)
+    // (--no-subsurface: pre-v1.8 output)
+    bool skin_subsurface = true;
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
     bool lod_blocks = false;
     f32 lod_block_ratio[2] = {0.8f, 0.6f};
@@ -86,6 +89,8 @@ struct MeshStats {
     u32 tangents_from_source = 0, tangents_computed = 0;
     u32 model_space_normals = 0;
     u32 facegen_materials = 0;   // [v1.6] OSK_SHADER_FACEGEN (FaceGen head with a tint texture)
+    u32 subsurface_materials = 0; // [v1.8] OSK_MAT_SUBSURFACE (skin subsurface / specular texture)
+    u32 eye_materials = 0;        // [v1.8] OSK_SHADER_EYE
     u32 lod_normal_maps_dropped = 0;
     u32 lod_normal_maps_kept = 0;
     u32 skipped_editor_markers = 0, skipped_emitter_meshes = 0, skipped_no_shader = 0;  // shapes dropped (never drawn in game)
@@ -122,6 +127,16 @@ ShapeClass classify_shape(const NifGeom &g, bool lod = false);
 const char *shape_class_name(ShapeClass c);
 
 bool is_lod_mesh_path(const std::string &norm_path);
+// [v1.8] derived skin texture path "<sk>|<s>" (mesh.h "[v1.8] skin subsurface / specular"); is_subspec_path tells
+// osk-tex to build it instead of reading a DDS.
+inline std::string subspec_path(const std::string &sk, const std::string &s) { return sk + "|" + s; }
+// "<dir>/<name>_sk.dds" -> "<dir>/<name>_s.dds" (the TXST pairing of vanilla skin maps); "" otherwise.
+inline std::string subspec_sibling_s(const std::string &sk) {
+    const std::string suf = "_sk.dds";
+    if (sk.size() <= suf.size() || sk.compare(sk.size() - suf.size(), suf.size(), suf) != 0) return "";
+    return sk.substr(0, sk.size() - suf.size()) + "_s.dds";
+}
+inline bool is_subspec_path(const std::string &p) { return p.find('|') != std::string::npos; }
 OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, const MeshOptions &o,
                            std::vector<std::string> &tex_paths, MeshStats &st);
 bool convert_nif(const u8 *data, size_t size, const std::string &norm_path, const MeshOptions &opt, MeshResult &out,

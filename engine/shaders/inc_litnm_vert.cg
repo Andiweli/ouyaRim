@@ -12,6 +12,13 @@
  *                    per-vertex point lights keep the vertex normal. Tangents are not read.
  *          OSK_TINT  T-CHARS per-draw actor skin colour: uTint (rgb, w = 1 valid / 0 none) -> varying vTint
  *                    (TEXCOORD7) for litnm_tint_f / litnm_tint_pl2_f (SKIN class, mesh.h [v1.6])
+ *          OSK_SS    T-CHARS2 skin soft light + specular (mesh.h [v1.8], Skyrim p800c07 / pa00c07): vSoft (TEXCOORD8) =
+ *                    sun colour * soft-light multiplier of the VERTEX normal (Skyrim uses the per-pixel normal; the
+ *                    term is a smooth band around the terminator, ~1000 vertices per head), vHalfSS (TEXCOORD9) =
+ *                    tangent-frame half vector for the sun specular
+ *          OSK_EYE   T-CHARS2 eye env map (class EYE): vRefl (TEXCOORD6) = world-space reflect(-V, N) for the cube
+ *                    lookup (Skyrim reflects about a sphere normal from the NIF eye centre; the eye mesh's vertex
+ *                    normal stands in for it). Use with OSK_SPEC, not OSK_PL2.
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
@@ -40,6 +47,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 #ifdef OSK_TINT
           , out half4 vTint : TEXCOORD7
+#endif
+#ifdef OSK_SS
+          , out half3 vSoft : TEXCOORD8
+          , out half3 vHalfSS : TEXCOORD9
+#endif
+#ifdef OSK_EYE
+          , out half3 vRefl : TEXCOORD6
 #endif
           )
 {
@@ -108,6 +122,26 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
         float3 h = normalize(v + l);
         vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
+    }
+#endif
+#ifdef OSK_SS
+    {
+        /* Skyrim soft light: sat(smoothstep(sat((N.L + w) / (1 + w))) - smoothstep(sat(N.L))), w = LightingEffect1
+         * (material PARAMS.z, 0 without SLSF2 Soft_Lighting -> the two terms cancel) */
+        float ndl = dot(n, l);
+        float w = uMat[OSK_M_PARAMS].z;
+        float s = saturate((ndl + w) / (1.0 + w));
+        float c0 = saturate(ndl);
+        float soft = saturate(s * s * (3.0 - 2.0 * s) - c0 * c0 * (3.0 - 2.0 * c0));
+        vSoft = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * soft);
+        float3 h = normalize(normalize(-wp) + l);
+        vHalfSS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
+    }
+#endif
+#ifdef OSK_EYE
+    {
+        float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
+        vRefl = (half3)(n * (2.0 * dot(n, v)) - v);
     }
 #endif
     vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);

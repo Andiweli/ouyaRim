@@ -1,6 +1,7 @@
 #include "texture_driver.h"
 
 #include "util.h"
+#include "subspec.h"
 
 #include "common/pak_writer.h"
 
@@ -69,9 +70,28 @@ TexBatchSummary convert_textures(const BsaSet &bsa, std::vector<std::string> pat
             Item &it = items[i];
             it.path = paths[c0 + i];
             std::vector<u8> d;
-            if (!bsa.find(it.path)) { it.missing = true; return; }
-            if (!bsa.extract(it.path, d, &it.err)) return;
-            it.src = d.size();
+            size_t bar = it.path.find('|');
+            if (bar != std::string::npos) {
+                // T-CHARS2 [v1.8] derived skin texture "<sk>|<s>" (osk/mesh.h "[v1.8] skin subsurface / specular")
+                std::string part[2] = {it.path.substr(0, bar), it.path.substr(bar + 1)};
+                std::vector<u8> src[2];
+                for (int k = 0; k < 2; k++) {
+                    if (part[k].empty()) continue;
+                    if (!bsa.find(part[k])) {
+                        if (k == 1) continue;  // _s is optional (derived sibling may not exist): no specular
+                        it.missing = true;
+                        return;
+                    }
+                    if (!bsa.extract(part[k], src[k], &it.err)) return;
+                    it.src += src[k].size();
+                }
+                if (!build_subspec_dds(src[0].data(), src[0].size(), src[1].data(), src[1].size(), 256, d, it.err))
+                    return;
+            } else {
+                if (!bsa.find(it.path)) { it.missing = true; return; }
+                if (!bsa.extract(it.path, d, &it.err)) return;
+                it.src = d.size();
+            }
             it.ok = convert_dds(d.data(), d.size(), it.path, opt, it.res, it.err);
             if (!it.ok) it.res.payload.clear();
         });

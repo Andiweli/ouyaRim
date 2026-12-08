@@ -1,0 +1,4 @@
+/* T-CHARS2: SKIN class (actor colour) + soft light through _sk + _s specular (inc_litnm_frag.cg OSK_SS). */
+#define OSK_TINT 1
+#define OSK_SS 1
+#include "inc_litnm_frag.cg"

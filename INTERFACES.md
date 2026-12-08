@@ -1112,6 +1112,32 @@ named new field/flag rather than changing existing layouts.
   - Tests: `test_oskc_assets` (actor materials), `oskc_actor_test` (look row 64 B, colours, template inheritance),
     `test_gfx_actorshade` (material block, uTint, CPU reference of the three formulas).
 
+- **Actor shading v1.8 (T-CHARS2, 2026-12-09; mesh v1.8, additive, OskMaterial layout unchanged):**
+  - `shared/include/osk/mesh.h` v1.8, block "[v1.8] skin subsurface / specular + eyes":
+    - `OSK_MAT_SUBSURFACE` (1u << 26) on SKIN / FACEGEN: `env_mask_key` = key of the derived texture path
+      `"<_sk path>|<_s path>"` (either part may be empty). Built by osk-tex as RGBA8: rgb = `_sk` (black without one),
+      a = `_s` red (0 = no specular without one), level 0 = the larger source size capped at 256, full mip chain.
+      When NIF slot 7 is empty on an MSN+Specular skin, the converter uses the `_sk` sibling `<name>_s.dds` (the
+      race skin TXST pairing); a sibling missing from the archives leaves the alpha at 0.
+    - `OSK_SHADER_EYE = 10` (type 16 with SLSF1 Eye_Environment_Mapping and a slot-4 cube): `env_key` = cube,
+      `env_mask_key` = env mask (slot 5, 0 = none), `env_scale` = eye cubemap scale. Older engines have no program
+      for class 10: ship engine and paks together (like class 9).
+    - `osk-mesh` / `osk-skin --no-subsurface` write pre-v1.8 materials.
+  - Engine: `OskMaterialTextures.extra` (`engine/common/gpu_api.h`), resource.c `RES_MAT_DEPS` 4 -> 5 (`extra` =
+    the derived texture, or the EYE mask). Every `OskMaterialTextures` initializer must zero the new field.
+  - Shader ABI (`engine/shaders/shader_abi.h`): programs `litnm_skin_msn_ss_v/_pl2_v`, `litnm_skin_msn_tint_ss_v/_pl2_v`,
+    `litnm_skin_tint_ss_v/_pl2_v`, `litnm_facegen_ss_f/_pl2_f`, `litnm_tint_ss_f/_pl2_f`, `litnm_skin_eye_v`,
+    `litnm_eye_f`. Samplers: `uSubSpec` (TEXUNIT4 on FACEGEN, else 2), `uEnv` cube (TEXUNIT2) + `uEnvMask` (TEXUNIT3) on
+    the eye fragment. EYE material block `OSK_M_EXTRA0` = (env scale, 1 if a mask is bound, 0, 0). PARAMS.z on the
+    `_ss` vertex programs = soft-light wrap (LightingEffect1). gfx side: `engine/gfx/gfx_actorshade.h`
+    (`osk_actorshade_subsurface`, `osk_actorshade_ref_soft` CPU reference, `g_gfx_actorshade_flags`).
+  - Selection (Vita `abi_pair`, skinned, `OSK_MAT_SUBSURFACE` and `extra` bound): FACEGEN+msn -> `litnm_skin_msn_ss_v +
+    litnm_facegen_ss_f`; SKIN -> `litnm_skin_(msn_)tint_ss_v + litnm_tint_ss_f`; EYE with the cube resident ->
+    `litnm_skin_eye_v + litnm_eye_f` (else the litnm pair). Trigger files `ux0:data/opensk/gfx_skinss_off`,
+    `gfx_eyeenv_off` select the T-CHARS programs for A/B runs.
+  - Tests: `test_oskc_assets` (materials, sibling `_s`, derived texture composition through convert_dds),
+    `test_gfx_actorshade` (gating, EYE block, soft-light reference values).
+
 - **Material animation: effect / lighting shader controllers (T-FXANIM, 2026-12-09; OSKM contract v1.7, additive,
   old paks load unchanged):**
   - `shared/include/osk/mesh.h` v1.7:

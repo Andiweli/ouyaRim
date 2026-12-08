@@ -1,0 +1,5 @@
+/* T-CHARS2: litnm_tint_ss_f + 2 per-pixel point lights. */
+#define OSK_TINT 1
+#define OSK_SS 1
+#define OSK_PL2 1
+#include "inc_litnm_frag.cg"

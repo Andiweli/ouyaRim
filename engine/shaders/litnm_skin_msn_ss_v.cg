@@ -1,0 +1,5 @@
+/* T-CHARS2: FaceGen head vertex program (litnm_skin_msn_v + soft light / specular, OSK_SS). Pair with litnm_facegen_ss_f. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_SS 1
+#include "inc_litnm_vert.cg"

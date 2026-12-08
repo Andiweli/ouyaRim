@@ -863,3 +863,11 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     AI .., scripts ..)` lines (first 32 updates over 1 ms). `quest: <EDID> start finished over N updates` shows how
     long starts take. If the starts part alone is over ~1 ms, lower the slice (`OSK_QUEST_START_SLICE` is env-only;
     on Vita change the default in engine/quest/quest_app.c).
+
+- **T-CHARS2 (branch t3/fix-character-skin-eyes): skin soft light + `_s` specular, eye cubemap glint, facetint mip
+  tails. HOST + EMULATOR verified; HARDWARE pending. Not merged.**
+  - Details, data recipe, A/B numbers and cost: docs/actors/README.md "Skin soft light, skin specular, eye glint
+    (T-CHARS2)"; contract INTERFACES "Actor shading v1.8 (T-CHARS2)".
+  - Data: ~/OpenSK-Vita-data-chars2 (actors_npc, actors_npc_tex, actors, player_skin, textures_tail) + T-CHARS'
+    actor_records.osk. Old engines must not get these paks (class 10).
+  - Remaining grey on shaded faces is lighting: cyan DALC ambient and the unapplied HDR sunlight scale (env).

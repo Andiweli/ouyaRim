@@ -1,0 +1,4 @@
+/* T-CHARS2: FaceGen head (facetint + detail) + soft light through _sk + _s specular (inc_litnm_frag.cg OSK_SS). */
+#define OSK_FACEGEN 1
+#define OSK_SS 1
+#include "inc_litnm_frag.cg"

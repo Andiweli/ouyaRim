@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-optimize") opt.optimize = false;
         else if (a == "--no-lod") opt.lod_levels = 0;                                    // T-E6
         else if (a == "--no-matanim") opt.matanim = false;                               // T-FXANIM
+        else if (a == "--no-subsurface") opt.skin_subsurface = false;                    // T-CHARS2 [v1.8]
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
         else if (a == "--no-weld") opt.weld = false;                                     // T-E6

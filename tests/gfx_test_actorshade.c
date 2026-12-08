@@ -71,6 +71,37 @@ int main(void) {
     CHECK(NEAR(head, 0.447f, 0.01f) && NEAR(body, 0.436f, 0.01f) && fabsf(head - body) < 0.02f);
     /* hair: green mask 0 -> untinted, 1 -> full tint */
     CHECK(osk_actorshade_ref_hair(0.55f, 0.0f) == 1.0f && NEAR(osk_actorshade_ref_hair(0.55f, 1.0f), 0.55f, 1e-6f));
+    /* T-CHARS2 [v1.8]: subsurface gating (flag + key + class), EYE block, soft-light reference */
+    OskMaterial k;
+    memset(&k, 0, sizeof k);
+    k.shader_class = OSK_SHADER_SKIN;
+    k.flags = OSK_MAT_SUBSURFACE;
+    CHECK(!osk_actorshade_subsurface(&k)); /* flag without a key */
+    k.env_mask_key = 0x55;
+    CHECK(osk_actorshade_subsurface(&k));
+    k.shader_class = OSK_SHADER_FACEGEN;
+    CHECK(osk_actorshade_subsurface(&k));
+    k.shader_class = OSK_SHADER_LIT_NM;
+    CHECK(!osk_actorshade_subsurface(&k));
+    k.shader_class = OSK_SHADER_SKIN;
+    k.flags = 0; /* pre-v1.8 paks: env_mask_key alone does not select the subsurface programs */
+    CHECK(!osk_actorshade_subsurface(&k));
+    OskMaterial y;
+    memset(&y, 0, sizeof y);
+    y.shader_class = OSK_SHADER_EYE;
+    y.env_scale = 1.3f;
+    y.env_mask_key = 0x77;
+    CHECK(osk_actorshade_block(x, &y) == 1 && NEAR(x[0], 1.3f, 1e-6f) && x[1] == 1.0f);
+    y.env_mask_key = 0;
+    CHECK(osk_actorshade_block(x, &y) == 1 && x[1] == 0.0f);
+    /* soft light (Skyrim p800c07): w = 0 -> nothing; FemaleHead LightingEffect1 0.4: 0.198 at the terminator, 0 at
+     * N.L <= -w, peaking on the lit side (0.290 at N.L 0.2) and gone at N.L = 1 */
+    for (f32 n = -1.0f; n <= 1.0f; n += 0.25f) CHECK(osk_actorshade_ref_soft(n, 0.0f) == 0.0f);
+    CHECK(NEAR(osk_actorshade_ref_soft(0.0f, 0.4f), 0.1983f, 1e-3f));
+    CHECK(osk_actorshade_ref_soft(-0.4f, 0.4f) == 0.0f && osk_actorshade_ref_soft(-0.8f, 0.4f) == 0.0f);
+    CHECK(NEAR(osk_actorshade_ref_soft(-0.2f, 0.4f), 0.0554f, 1e-3f));
+    CHECK(NEAR(osk_actorshade_ref_soft(0.2f, 0.4f), 0.2896f, 1e-3f));
+    CHECK(NEAR(osk_actorshade_ref_soft(1.0f, 0.4f), 0.0f, 1e-6f));
     if (fails) { printf("gfx_actorshade: %d failure(s)\n", fails); return 1; }
     printf("gfx_actorshade: all checks passed\n");
     return 0;
