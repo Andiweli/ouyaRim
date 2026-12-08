@@ -78,3 +78,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   NOT world-meaningful (never cull with them). Riverwood exterior: 3 guards; townsfolk need AI packages.
 - Shared Vita3K ux0:data/opensk: several agents copy test paks there (world_tamriel.osk, records.osk, actor paks are
   currently copies, not symlinks). Before a lead verification run, re-link to /Users/jwalr/OpenSK-Vita-data.
+- B5 merged (contract v1.3): EditorMarker/emitter shapes dropped (cause of the black rings/arrows), refraction/effect
+  falloff/soft/palette/sky-layer/soft-light data kept, LOD normals kept, LOD atlas 1024, skinned-in-static NIFs baked
+  (all pine trees now render), 7902 meshes / 8442 textures, actors.osk palettes resolved to OSKS bones.
+  `scripts/build_data.sh` = one command (~52 s + audio), atomic publish. Vita3K after B5:
+  captures/vita3k_riverwood_after_b5.png — artefacts gone, pines visible (EMULATOR).
+- Tests that read the live data paks (actor_data etc.) can fail transiently while an agent republishes a pak.
+- Vita3K ux0 paks re-linked to the data dir at 11:27; agents' copies kept as *.agentcopy.
