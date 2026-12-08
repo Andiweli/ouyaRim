@@ -103,3 +103,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - **Data hazard (11:44):** an agent's full build_data.sh from an older base rewrote records.osk without quest tables.
   Regenerated from main at 11:49. Rule (sent to agents): rebase before publishing, OSK_SKIP_* for unchanged stages,
   own tables in separate paks. TODO lead: make osk-records refuse to drop table kinds present in the existing pak.
+- P0 merged: engine/app/route.{c,h} (deterministic input routes, fixed 1/30 s), bench/routes (5 routes), bench_slice.sh
+  {host|vita3k|hwsim|import} --compare/--update-baseline, HOST + EMULATOR baselines (EMULATOR counters bit-identical
+  across runs; timings noise). Real-Vita how-to in PERFORMANCE_BASELINE.md (ux0:data/opensk/route.txt auto-run).
+  OSK_BUILD_ID define added. hwsim mode blocked: V's portable data folder has no paks (PREDICTED run not taken).
+- B6 merged (contract v1.4, osk/landscape.h): tree LOD billboards OSKB (Tamriel 18,164 instances), enable parents
+  (OskCellEnableParent, OSK_REFF_ENABLE_PARENT), water types OSKQ (+ cell water_form_id), procedural grass OSKG.
+  Runtime consumers not written yet (world tree LOD + grass, enable parents, gfx water) -> T-W2.
