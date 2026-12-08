@@ -20,7 +20,7 @@
 #      re-layout (scripts/relayout_paks.sh, T-R2)
 #   4. archive leftover results on the Vita, write the triggers: route.txt, gpu_matrix.txt, autoexit.txt, mute.txt
 #   5. launch OSKV00001, then poll every 20 s: run_done.txt = finished; a new ux0:data/psp2core-*.psp2dmp = crash
-#      (the engine watchdog turns a main loop stuck for 45 s into a crash dump + watchdog.txt);
+#      (the engine watchdog turns a main loop stuck for 45 s into a crash dump: crashed thread osk_watchdog);
 #      log.txt not growing for 5 min = hang; Vita unreachable for 2 min = offline; --timeout (default 45 min);
 #      log.txt is mirrored to build/vita_deployed/<id>/live/ while it grows
 #   6. download results to bench/hardware/engine_<date>_<id>[_crash|_hang]/; finished runs are imported
@@ -194,7 +194,7 @@ log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
 suffix=""; [ "$status" = done ] || suffix="_$status"
 OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${tag}${suffix}"
 mkdir -p "$OUT"
-for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|watchdog\.txt|log\.txt)$' || true); do
+for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|log\.txt)$' || true); do
   if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
 done
 if [ ! -f "$OUT/log.txt" ] && [ -f "$LIVE/log.txt" ]; then

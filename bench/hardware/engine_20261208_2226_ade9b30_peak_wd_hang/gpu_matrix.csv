@@ -1,0 +1,1 @@
+pose,variant,pass,flags,timing,samples,gpu_us_mean,gpu_us_median,gpu_us_p95,gpu_us_min,gpu_us_max,scene_us_mean,scene_us_median,cpu_submit_ms_mean,draws,tris,program_changes,texture_changes,ub_binds,terrain_draws,translucent_draws,skinned_draws,dbg_skipped,depth_probe_words,frames,label,build

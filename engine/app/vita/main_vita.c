@@ -33,7 +33,6 @@
  * eye position/angles as osk-view --x --y --z --yaw --pitch), the title is skipped, the free camera is pinned there,
  * time of day held, weather forced, HUD / prompts / dialogue text and input off; the log says "capture: settled" once
  * streaming is idle (window captures, compare with osk-view via img-diff). */
-#include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
 #include "app/route.h"
@@ -308,11 +307,13 @@ static struct {
 } AUTO;
 
 /* Unattended runs (autoexit.txt): a watchdog thread forces a core dump when the main loop stops advancing for
- * WD_SECONDS, so a hang (GPU wait, deadlock, endless loop) leaves a psp2core with every thread's registers
- * (scripts/vita_core.py --all) instead of a silent "hang". It writes watchdog.txt with raw sceIo calls first (the
- * logger may be the thing that is stuck) and then faults on purpose. */
+ * WD_SECONDS, so a hang (GPU wait, deadlock, IO wait, endless loop) leaves a psp2core with every thread's registers
+ * (scripts/vita_core.py --all) instead of a silent "hang". High priority on any core (a spinning main thread cannot
+ * starve it) and no file IO before the fault (the IO path may be what is stuck); g_wd_stuck_frame marks the cause in
+ * the dump's data segment. */
 #define WD_SECONDS 45u
 static volatile u32 g_wd_frame;
+volatile u32 g_wd_stuck_frame;
 static int watchdog_fn(void *arg) {
     (void)arg;
     u32 last = g_wd_frame, still = 0;
@@ -325,15 +326,8 @@ static int watchdog_fn(void *arg) {
             continue;
         }
         if (++still < WD_SECONDS) continue;
-        char msg[128];
-        int n = snprintf(msg, sizeof msg, "build %s\nwatchdog: main loop stuck at frame %u for %u s\n", OSK_BUILD_ID,
-                         (unsigned)f, (unsigned)WD_SECONDS);
-        SceUID fd = sceIoOpen("ux0:data/opensk/watchdog.txt", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-        if (fd >= 0) {
-            sceIoWrite(fd, msg, (SceSize)n);
-            sceIoClose(fd);
-        }
-        *(volatile u32 *)0 = 0xDEADu; /* deliberate data abort -> psp2core */
+        g_wd_stuck_frame = f + 1u;
+        *(volatile u32 *)0 = 0xDEADu; /* deliberate data abort on this thread -> psp2core */
     }
     return 0;
 }
@@ -472,8 +466,7 @@ int main(void) {
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
-    sceIoRemove("ux0:data/opensk/watchdog.txt");
-    if (AUTO.auto_exit && !osk_thread_create("osk_watchdog", watchdog_fn, NULL, OSK_PRIO_LOW, 0, 0))
+    if (AUTO.auto_exit && !osk_thread_create("osk_watchdog", watchdog_fn, NULL, OSK_PRIO_HIGH, OSK_CORE_ALL, 0))
         OSK_LOGW("auto: watchdog thread not started");
     if (file_present("ux0:data/opensk/mute.txt")) {
         osk_audio_set_master_volume(0.f);
