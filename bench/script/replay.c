@@ -160,7 +160,7 @@ typedef struct Bot {
     u32 kills, activations, door_hops, teleports;
     f32 walked;
     f32 idle_t, trig_t, trig_pos[3]; /* at the objective with nothing happening: walk through pending set-stage triggers */
-    u32 trig, trig_walks;
+    u32 trig, trig_walks, wait_trig;
     f32 via_t, via_pos[3];
     u32 via;
     u32 lead, follows; /* the last actor that talked to the player: followed while its package travels */
@@ -261,6 +261,8 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         if (!osk_quest_ref_position(qs, g_bot.fight, p, &w, &c) || osk_quest_ref_disabled(qs, g_bot.fight) ||
             !osk_quest_actor_hostile(qs, g_bot.fight)) g_bot.fight = 0;
         else if ((g_bot.fight_t += dt) >= 3.f) {
+            osk_quest_actor_hit(qs, g_bot.fight, 0x14, 0);
+            osk_quest_actor_combat_state(qs, g_bot.fight, 0, 0);
             osk_quest_actor_killed(qs, g_bot.fight, 0x14);
             OSK_LOGI("replay bot: killed hostile %08x %s", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
             g_bot.kills++;
@@ -284,7 +286,30 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             if (bot_d2(p, g_bot.pos) > 1200.f) continue;
             g_bot.fight = f;
             g_bot.fight_t = 0;
+            /* abstract fight: both enter combat and trade a hit */
+            osk_quest_actor_combat_state(qs, f, 0x14, 1);
+            osk_quest_actor_hit(qs, f, 0x14, 0);
+            osk_quest_actor_hit(qs, 0x14, f, 0);
             return;
+        }
+    }
+    /* a scene of the quest waits on a stage a set-stage trigger close by sets ("go on, through there": MQ101 267 in the
+     * keep): walk into it */
+    {
+        u32 wq = 0, ws = 0;
+        f32 tp[3];
+        if (osk_quest_scene_waiting_stage(qs, quest, &wq, &ws)) {
+            u32 t = osk_quest_stage_trigger(qs, wq, ws, g_bot.world, g_bot.cell, g_bot.pos, 6000.f, tp);
+            if (t) {
+                if (t != g_bot.wait_trig) {
+                    g_bot.wait_trig = t;
+                    g_bot.trig_walks++;
+                    OSK_LOGI("replay bot: a scene waits on %s %u: walking into trigger %08x", osk_quest_name(qs, wq),
+                             (unsigned)ws, (unsigned)t);
+                }
+                bot_walk(qs, tp, g_bot.world, g_bot.cell, 8.f, 300.f, dt);
+                return;
+            }
         }
     }
     /* a scene of the quest waits for the player to come over ("come here, let me get those bonds off") */
@@ -381,7 +406,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             u32 nq = 0;
             qq[nq++] = quest;
             for (u32 k = 0; k < g_log.nrelated; k++) qq[nq++] = g_log.related[k];
-            u32 t = osk_quest_pending_stage_trigger(qs, qq, nq, g_bot.world, g_bot.cell, g_bot.pos, g_bot.cell ? 512.f : 2000.f, g_bot.via_pos);
+            u32 t = osk_quest_pending_stage_trigger(qs, qq, nq, g_bot.world, g_bot.cell, g_bot.pos, g_bot.cell ? 1500.f : 2000.f, g_bot.via_pos);
             if (t && t != g_bot.via) {
                 g_bot.trig_walks++;
                 OSK_LOGI("replay bot: trigger %08x near the way to the objective (%.0f %.0f %.0f)", (unsigned)t,

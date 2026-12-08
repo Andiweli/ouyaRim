@@ -495,7 +495,23 @@ static int a_get_rel(OskScriptCall *c, void *u) {
 }
 static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_RESTRAINED, ab(c, 0, 1)); }
 static int a_ghost(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_GHOST, ab(c, 0, 1)); }
-static int a_combat_target(OskScriptCall *c, void *u) { (void)u; return ret_o(c, 0); }
+static int a_combat_target(OskScriptCall *c, void *u) {
+    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
+    return ret_o(c, t ? *t : 0);
+}
+/* StartCombat / StopCombat: the combat target is quest state (the replay bot and the app's combat read it through
+ * osk_quest_actor_hostile); OnCombatStateChanged reaches the actor and its alias scripts (MQ101EnemyScript) */
+static int a_start_combat(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c), t = aref(QS(u), c, 0);
+    if (f && t) osk_quest_actor_combat_state(QS(u), f, t, 1);
+    return done(c);
+}
+static int a_stop_combat(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c);
+    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, f, 0, 0);
+    if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0);
+    return done(c);
+}
 static int a_sit_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); }
 
 /* Faction reactions: 0 neutral, 1 enemy, 2 ally, 3 friend */
@@ -752,7 +768,8 @@ static const NativeDef kNatives[] = {
     {"Actor", "RemoveFromFaction", a_remove_faction}, {"Actor", "SetFactionRank", a_set_faction_rank},
     {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
     {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost},
-    {"Actor", "GetCombatTarget", a_combat_target}, {"Actor", "GetSitState", a_sit_state},
+    {"Actor", "GetCombatTarget", a_combat_target},
+    {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat}, {"Actor", "GetSitState", a_sit_state},
     {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},
     {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},

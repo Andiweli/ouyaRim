@@ -269,3 +269,29 @@ u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within) {
     return 0;
 }
 
+
+int osk_quest_scene_waiting_stage(OskQuestSys *qs, u32 quest, u32 *wait_quest, u32 *wait_stage) {
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        if (!s || (quest && s->quest != quest) || r->phase < 0 || r->phase >= (s32)s->phases.count || !r->phase_started) continue;
+        const OskRecScenePhase *p = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, s->phases, 6) + r->phase;
+        const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
+        for (u32 i = 0; c && i < p->done.count; i++) {
+            /* GetStageDone(quest, stage) == 1, or GetStage >= stage */
+            if (c[i].func == OSK_CF_GET_STAGE_DONE && c[i].op == OSK_COND_EQ && c[i].value.f == 1.f && !osk_quest_stage_done(qs, c[i].param1, c[i].param2)) {
+                *wait_quest = c[i].param1;
+                *wait_stage = c[i].param2;
+                return 1;
+            }
+            if (c[i].func == OSK_CF_GET_STAGE && c[i].op == OSK_COND_GE && !(c[i].flags & OSK_COND_F_USE_GLOBAL) &&
+                c[i].run_on == OSK_COND_RUN_SUBJECT && c[i].param1 &&
+                osk_quest_stage_done(qs, c[i].param1, (u32)c[i].value.f) == 0) {
+                *wait_quest = c[i].param1;
+                *wait_stage = (u32)c[i].value.f;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}

@@ -39,7 +39,7 @@ typedef struct RefState {
 
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
 enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
-       KV_SAID, KV_TALKED, KV_SCENE_DONE };
+       KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16

@@ -281,6 +281,12 @@ void osk_quest_sys_stats(const OskQuestSys *qs, OskQuestStats *out);
 /* Iterate quests that ran: returns form ids of quests with state (running or stages set), up to cap. */
 u32 osk_quest_list_touched(const OskQuestSys *qs, u32 *forms, u32 cap);
 
+/* A running scene of `quest` (0 = any) whose current phase waits on GetStageDone(q, s) / GetStage(q) >= s: 1 + q, s. */
+int osk_quest_scene_waiting_stage(OskQuestSys *qs, u32 quest, u32 *wait_quest, u32 *wait_stage);
+/* The pending set-stage trigger for exactly (quest, stage) nearest `pos` in that space (0 none). */
+u32 osk_quest_stage_trigger(OskQuestSys *qs, u32 quest, u32 stage, u32 world, u32 cell, const f32 pos[3], f32 max_dist,
+                            f32 out_pos[3]);
+
 /* ---- T-QUEST: AI packages (engine/quest/quest_ai.c), trigger volumes, animation events, player control ----
  * Actors that fill aliases with packages (QAPK), actors of running scene package actions (SCAP) and the player while
  * AI-driven get a package stack: scene action package > alias packages (highest quest priority first, list order) >
@@ -343,13 +349,17 @@ u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within);
 u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]);
 /* Trigger volumes containing `ref` (player included), up to cap. */
 u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
+/* Combat events from the game (or the replay's abstract fights): OnHit on the victim, OnCombatStateChanged
+ * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
+void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
+void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
 /* An actor hostile to the player (aggressive + an enemy faction reaction with a faction the player is in). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
 typedef struct OskQuestAiStats {
     u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;
     u32 trig_enter, trig_leave, trig_checks;
-    u32 force_greets;
+    u32 force_greets, hits;
     u32 anim_regs, anim_events_emulated;
     u32 abstract_kills, activations, mounts;
     u32 update_us_max, update_us_last;

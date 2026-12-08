@@ -1212,8 +1212,18 @@ static const OskScrBindProp *bind_prop(const OskQuestSys *qs, u32 form, u32 name
     }
     return NULL;
 }
+static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 only_stage, u32 world, u32 cell,
+                           const f32 pos[3], f32 max_dist, f32 out_pos[3]);
 u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, u32 world, u32 cell,
                                     const f32 pos[3], f32 max_dist, f32 out_pos[3]) {
+    return pending_trigger(qs, quests, nquests, -1, world, cell, pos, max_dist, out_pos);
+}
+u32 osk_quest_stage_trigger(OskQuestSys *qs, u32 quest, u32 stage, u32 world, u32 cell, const f32 pos[3], f32 max_dist,
+                            f32 out_pos[3]) {
+    return pending_trigger(qs, &quest, 1, (s32)stage, world, cell, pos, max_dist, out_pos);
+}
+static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 only_stage, u32 world, u32 cell,
+                           const f32 pos[3], f32 max_dist, f32 out_pos[3]) {
     if (!qs->t.trig || !qs->bind || !qs->vm) return 0;
     u32 n_quest = osk_script_name(qs->vm, "myquest"), n_stage = osk_script_name(qs->vm, "stage");
     u32 n_pre = osk_script_name(qs->vm, "prereqstageopt"), n_actor = osk_script_name(qs->vm, "triggeractor");
@@ -1230,6 +1240,7 @@ u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nque
         if (d2 >= md) continue;
         const OskScrBindProp *pq = bind_prop(qs, form, n_quest), *ps = bind_prop(qs, form, n_stage);
         if (!pq || !ps || pq->value.type != OSK_SCR_T_OBJECT || ps->value.type != OSK_SCR_T_INT) continue;
+        if (only_stage >= 0 && ps->value.v.i != only_stage) continue;
         int ours = 0;
         for (u32 k = 0; k < nquests && !ours; k++) ours = quests[k] == pq->value.v.u;
         if (!ours || !osk_quest_is_running(qs, pq->value.v.u) || osk_quest_stage_done(qs, pq->value.v.u, (u32)ps->value.v.i)) continue;
@@ -1294,6 +1305,42 @@ int osk_quest_race_menu_open(const OskQuestSys *qs) { return qs->race_menu_open;
 void osk_quest_race_menu_done(OskQuestSys *qs) { qs->race_menu_open = 0; }
 void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out) { *out = qs->ai_st; }
 
+/* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it. */
+static void ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc) {
+    if (!ref || name == OSK_SCR_NONE) return;
+    if (ref != OSK_PLAYER_REF) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+    osk_script_send_event(qs->vm, osk_script_obj(ref, 0), name, args, argc);
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == ref)
+                osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), name, args, argc);
+    }
+}
+void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon) {
+    /* OnHit(akAggressor, akSource, akProjectile, abPowerAttack, abSneakAttack, abBashAttack, abHitBlocked) */
+    OskScriptValue a[7];
+    memset(a, 0, sizeof a);
+    a[0] = osk_script_obj(aggressor, 0);
+    a[1] = osk_script_obj(weapon, 0);
+    a[2] = osk_script_obj(0, 0);
+    for (int i = 3; i < 7; i++) a[i].type = OSK_SCR_T_BOOL;
+    qs->ai_st.hits++;
+    ref_event(qs, victim, qs->n_onhit, a, 7);
+}
+void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state) {
+    u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, state != 0);
+    if (ct) *ct = state ? target : 0;
+    OskScriptValue a[2];
+    memset(a, 0, sizeof a);
+    a[0] = osk_script_obj(target, 0);
+    a[1].type = OSK_SCR_T_INT;
+    a[1].v.i = state;
+    ref_event(qs, actor, qs->n_oncombatstatechanged, a, 2);
+}
+
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
     if (!target) return 0;
     RefState *r = osk_q_ref(qs, target, 0);
@@ -1333,6 +1380,8 @@ int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b) {
 
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor)) return 0;
+    const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
+    if (ct && *ct == OSK_PLAYER_REF) return 1; /* StartCombat(player) from a script */
     u32 base = osk_q_ref_base(qs, actor);
     const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
     for (int d = 0; n && d < 8 && n->template_form && (n->template_flags & 0x2); d++) { /* "use AI data" */
