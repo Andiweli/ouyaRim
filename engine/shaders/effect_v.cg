@@ -1,6 +1,7 @@
 /* effect_v.cg - unlit effects (BSEffectShaderProperty), sun/moon/star billboards, blob shadows.
  * Pair with effect_f (alpha blend: lerp to fog), effect_add_f (additive: fade by fog) or blob_f.
- * colour = vertex colour * material EMIT (base colour rgb, a = alpha), alpha *= view-angle falloff
+ * colour = vertex colour * material EMIT (base colour rgb, a = alpha), alpha *= view-angle falloff, vLight = effect
+ * lighting factor
  * (BSEffectShader falloff: material EXTRA0, see shader_abi.h; fades cloud sheets / fog cards / beams
  * at grazing angles so their silhouettes do not show). */
 #include "inc_common.cg"
@@ -10,7 +11,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vColor : TEXCOORD1,
-          out half4 vFog : TEXCOORD2)
+          out half4 vFog : TEXCOORD2,
+          out half4 vLight : TEXCOORD3)
 {
     float3 wp = osk_world_pos(aPos, uModel);
     float4 cpos = osk_clip(wp);
@@ -23,4 +25,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vColor = aColor * (half4)uMat[OSK_M_EMIT];
     vColor.a *= (half)fade;
     vFog = osk_fog(cpos);
+    /* SLSF2 Effect_Lighting (OSK_MAT_EFFECT_LIT): colour *= lerp(1, ambient + sun, influence), PARAMS.z = influence
+     * (0 for every other effect, sun/moon billboards, blob shadows). Two-sided cards: |N.L|. Applied after the
+     * palette lookup in the fragment, so it scales the colour, not the palette row. */
+    float3 nn = n * rsqrt(max(dot(n, n), 1e-8));
+    float3 lit = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
+    vLight = half4((half3)lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z), 1.0);
 }

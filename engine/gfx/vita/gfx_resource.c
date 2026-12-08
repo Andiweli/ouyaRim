@@ -306,7 +306,10 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
     b->v[OSK_M_PARAMS][1] = (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) ? 1.0f : 0.0f;
-    if (effect) b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
+    if (effect) {
+        b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
+        b->v[OSK_M_PARAMS][2] = (m->flags & OSK_MAT_EFFECT_LIT) ? m->effect_lighting / 255.0f : 0.0f; /* effect_v */
+    }
     b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
     b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;
     b->v[OSK_M_UV][2] = m->uv_offset[0];

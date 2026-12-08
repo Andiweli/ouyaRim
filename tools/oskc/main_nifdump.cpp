@@ -50,6 +50,18 @@ int main(int argc, char **argv) {
                         g.editor_marker ? " EDITOR_MARKER" : "", g.emitter_mesh ? " EMITTER_MESH" : "",
                         g.under_particle_node ? " PARTICLE_NODE" : "", g.billboard ? " BILLBOARD" : "",
                         g.col.empty() ? "" : " vcol");
+            if (!g.col.empty()) { /* vertex colour range: effects take their palette row / density from it */
+                f32 lo[4] = {1e9f, 1e9f, 1e9f, 1e9f}, hi[4] = {-1e9f, -1e9f, -1e9f, -1e9f}, sum[4] = {0, 0, 0, 0};
+                size_t nv = g.col.size() / 4;
+                for (size_t v = 0; v < nv; v++)
+                    for (int k = 0; k < 4; k++) {
+                        f32 c = g.col[v * 4 + k];
+                        lo[k] = c < lo[k] ? c : lo[k], hi[k] = c > hi[k] ? c : hi[k], sum[k] += c;
+                    }
+                std::printf("    vcol min %.2f %.2f %.2f %.2f max %.2f %.2f %.2f %.2f mean %.2f %.2f %.2f %.2f\n", lo[0],
+                            lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3], sum[0] / nv, sum[1] / nv, sum[2] / nv,
+                            sum[3] / nv);
+            }
             std::printf("    shader %s type %u f1 %08x f2 %08x ctlr %d clamp %u alpha %.3f\n",
                         m.shader_block.empty() ? "<none>" : m.shader_block.c_str(), m.shader_type, m.flags1, m.flags2,
                         m.has_controller, m.clamp_mode, m.alpha);

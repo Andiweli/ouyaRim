@@ -93,7 +93,8 @@ enum {
                                            effect_lighting / 255) */
     OSK_MAT_PALETTE_COLOR = 1u << 21,   /* EFFECT, greyscale-to-palette colour: rgb comes from the palette texture
                                            (key in env_mask_key) indexed by the source texture's grey value (u);
-                                           the v convention is unverified (use v = 0.5) */
+                                           v = base colour red (vertex colour x BaseColor x scale; community
+                                           reconstruction, unverified on LE binaries) */
     OSK_MAT_PALETTE_ALPHA = 1u << 22,   /* EFFECT, greyscale-to-palette alpha: alpha from the palette, same lookup */
     OSK_MAT_SOFT_LIGHT = 1u << 23,      /* LIT, SLSF2 Soft_Lighting: wrap term, param_h[0] = LightingEffect1 */
     OSK_MAT_RIM_LIGHT = 1u << 24,       /* LIT, SLSF2 Rim_Lighting: rim power param_h[1] = LightingEffect2 */
