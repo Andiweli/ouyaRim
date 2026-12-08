@@ -139,6 +139,9 @@ static struct {
     u32 settle_seen, settle_n, unsettled0;
     u16 settle_ms[2048];
     OskStreamStats st0;
+    /* T-P5: appear counters at route start (route-window appear + phase blocks) */
+    OskWorldStats ws0;
+    OskResStats rs0;
 } R;
 
 /* ------------------------------------------------------------------ parsing */
@@ -506,6 +509,10 @@ static void counters_baseline(void) {
     R.unsettled0 = w ? w->cell_unload_unsettled : 0;
     if (st) R.st0 = *st;
     else memset(&R.st0, 0, sizeof R.st0);
+    if (w) R.ws0 = *w; /* T-P5 */
+    else memset(&R.ws0, 0, sizeof R.ws0);
+    if (rs) R.rs0 = *rs;
+    else memset(&R.rs0, 0, sizeof R.rs0);
     { /* T-P3 cumulative counters */
         const OskFileSyncStats *fs = osk_file_game_thread_stats();
         R.prev_sync_reads = fs->reads;
@@ -718,6 +725,32 @@ static void stats_of(u32 col, f32 *scratch, Stats *s) {
  *    gxm_stall (draw loop blocked > 5 ms = GPU backpressure), gpu_wait (begin/end frame waits > 5 ms = GPU-bound
  *    frame or display queue), other;
  *  - per-zone avg/p95/max for the zones added in T-P3. */
+/* T-P5: one OskWorldAppearPhases block as JSON (route window = a - b). */
+static void write_ap(FILE *f, const char *name, const OskWorldAppearPhases *a, const OskWorldAppearPhases *b) {
+    static const char *const names[OSK_AP_PHASES] = {"res_queue", "io_queue", "io_read", "pump", "gate", "draw"};
+    u32 n = a->events - b->events;
+    double inv = n ? 1.0 / (double)n : 0.0;
+    double tot = (double)(a->total_us - b->total_us);
+    fprintf(f, "\"%s\": {\"events\": %u, \"avg_frames\": %.2f, \"avg_ms\": %.1f, \"phases_avg_ms\": {", name, n,
+            (double)(a->frames_sum - b->frames_sum) * inv, tot * inv / 1000.0);
+    for (u32 k = 0; k < OSK_AP_PHASES; k++)
+        fprintf(f, "%s\"%s\": %.1f", k ? ", " : "", names[k], (double)(a->phase_us[k] - b->phase_us[k]) * inv / 1000.0);
+    fprintf(f, "}, \"phases_share\": {");
+    for (u32 k = 0; k < OSK_AP_PHASES; k++)
+        fprintf(f, "%s\"%s\": %.3f", k ? ", " : "", names[k], tot > 0 ? (double)(a->phase_us[k] - b->phase_us[k]) / tot : 0.0);
+    fprintf(f, "}, \"phases_max_ms_since_init\": {");
+    for (u32 k = 0; k < OSK_AP_PHASES; k++) fprintf(f, "%s\"%s\": %.1f", k ? ", " : "", names[k], a->phase_max_us[k] / 1000.0);
+    fprintf(f, "}, \"dominant\": {");
+    for (u32 k = 0; k < OSK_AP_PHASES; k++) fprintf(f, "%s\"%s\": %u", k ? ", " : "", names[k], a->dominant[k] - b->dominant[k]);
+    fprintf(f, "}, \"hist_ms_lt16_32_64_128_256_512_1024_2048_ge\": [");
+    for (u32 k = 0; k < OSK_AP_HIST; k++) fprintf(f, "%s%u", k ? ", " : "", a->hist[k] - b->hist[k]);
+    u32 rav = a->req_after_visible - b->req_after_visible, atr = a->at_cell_ready - b->at_cell_ready;
+    fprintf(f, "], \"requested_after_visible\": %u, \"lead_avg_ms\": %.1f, \"at_cell_ready\": %u, "
+               "\"cell_pre_avg_ms\": %.1f, \"faded\": %u}",
+            rav, n > rav ? (double)(a->lead_us - b->lead_us) / (double)(n - rav) / 1000.0 : 0.0, atr,
+            atr ? (double)(a->cell_pre_us - b->cell_pre_us) / (double)atr / 1000.0 : 0.0, a->faded - b->faded);
+}
+
 static void write_hitch_attribution(FILE *f, f32 *scratch) {
     u32 n = R.rec, m = 0;
     if (!n) return;
@@ -941,6 +974,30 @@ static void write_results(const Route *r) {
                     ws->appear_hist[4], ws->appear_hist[5], ws->appear_hist[6], ws->appear_big_events,
                     ws->appear_big_events ? (double)ws->appear_big_frames_sum / ws->appear_big_events : 0.0,
                     ws->appear_big_frames_max);
+        if (ws) { /* T-P5: the same counters over the route window, plus the phase attribution */
+            const OskWorldStats *b = &R.ws0;
+            u32 ev = ws->appear_events - b->appear_events, bev = ws->appear_big_events - b->appear_big_events;
+            fprintf(f, "  \"appear_route\": {\"note\": \"route window (warm-up excluded)\", \"events\": %u, \"avg_frames\": %.2f, "
+                       "\"hist_lt2_lt4_lt8_lt16_lt32_lt64_ge64\": [",
+                    ev, ev ? (double)(ws->appear_frames_sum - b->appear_frames_sum) / ev : 0.0);
+            for (u32 k = 0; k < 7; k++) fprintf(f, "%s%u", k ? ", " : "", ws->appear_hist[k] - b->appear_hist[k]);
+            fprintf(f, "], \"big_ge8px\": {\"events\": %u, \"avg_frames\": %.2f}},\n", bev,
+                    bev ? (double)(ws->appear_big_frames_sum - b->appear_big_frames_sum) / bev : 0.0);
+            const OskResStats *rs = ws->res;
+            u32 cl = ws->cell_late_events - b->cell_late_events;
+            u32 cr = rs ? rs->creates - R.rs0.creates : 0;
+            fprintf(f, "  \"appear_phases\": {\"note\": \"route window; visible -> drawn split into phases (world.h OskWorldAppearPhases)\", ");
+            write_ap(f, "all", &ws->appear_ph, &b->appear_ph);
+            fprintf(f, ", ");
+            write_ap(f, "big_ge8px", &ws->appear_ph_big, &b->appear_ph_big);
+            fprintf(f, ", \"cells_late\": {\"events\": %u, \"avg_ms\": %.1f, \"max_ms_since_init\": %.1f}, "
+                       "\"creates\": {\"count\": %u, \"avg_us\": %.1f, \"max_us_since_init\": %u}, "
+                       "\"scale_in\": {\"starts\": %u, \"skipped_unseen\": %u}},\n",
+                    cl, cl ? (double)(ws->cell_late_us_sum - b->cell_late_us_sum) / cl / 1000.0 : 0.0,
+                    ws->cell_late_us_max / 1000.0, cr,
+                    cr ? (double)(rs->create_us_total - R.rs0.create_us_total) / cr : 0.0, rs ? rs->create_us_max : 0u,
+                    ws->fade_starts - b->fade_starts, ws->fade_skipped_unseen - b->fade_skipped_unseen);
+        }
     }
     write_hitch_attribution(f, scratch);
     fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",

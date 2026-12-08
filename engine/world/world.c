@@ -1,6 +1,8 @@
 #include "world/world.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <osk/hash.h>
@@ -57,6 +59,8 @@ typedef struct CellSlot {
     u8 *ref_room;          /* nren entries, parallel to the SoA (cell heap), NULL when unused */
     u64 t_request;         /* T-R2: OSKC request time (cell settle metric) */
     u8 settled;
+    u64 t_vis_loading;     /* T-P5: first build with the cell's box in view while its detail was wanted, not ready */
+    u64 t_ready;           /* T-P5: cell_ready time */
 } CellSlot;
 
 typedef struct LodActive {
@@ -121,6 +125,8 @@ typedef struct WorldState {
     u32 frame;
     u32 open_frame;         /* W.frame at the last osk_world_open* (fade grace) */
     f32 (*fade_mtx)[12];    /* T-S1: per-build scaled matrices of fading refs (valid until the next update) */
+    u64 build_t[512];       /* T-P5: build_draws start time per stamp (W.frame + 1) & 511 (appear attribution) */
+    u64 build_now;          /* T-P5: start time of the current build */
     u32 fade_mtx_count;
     u64 incomplete_t0;      /* wall clock start of the current incomplete streak */
     u32 incomplete_f0;
@@ -507,6 +513,13 @@ static void cell_ready(u32 idx) {
     CellSlot *s = &W.cells[idx];
     s->cstate = C_READY;
     W.stats.cell_loads++;
+    s->t_ready = oskshim_time_us();
+    if (s->t_vis_loading) { /* T-P5: the cell was in view while nothing of it could draw */
+        u64 us = s->t_ready - s->t_vis_loading;
+        W.stats.cell_late_events++;
+        W.stats.cell_late_us_sum += us;
+        if (us > W.stats.cell_late_us_max) W.stats.cell_late_us_max = (u32)(us > 0xFFFFFFFFu ? 0xFFFFFFFFu : us);
+    }
     fill_info(idx);
     widx_prefetch_doors(&s->info); /* T-P4 */
     we_cell_event(idx + 1, &s->info, 1, s->payload_size);
@@ -626,6 +639,7 @@ static int request_detail(u32 idx, f32 prio) {
 
 static void unload_detail(u32 idx) {
     CellSlot *s = &W.cells[idx];
+    s->t_vis_loading = 0;
     switch (s->cstate) {
     case C_QUEUED:
         if (osk_stream_cancel(s->stream) == 1) {
@@ -1104,14 +1118,149 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     return 1;
 }
 
+/* T-P5: splits one appear event into the phases of osk/world.h OskWorldAppearPhases. wf = first-visible stamp. */
+static void ap_add(OskWorldAppearPhases *a, const u64 ph[OSK_AP_PHASES], u64 total, u32 lat, int have_want, u64 lead,
+                   int at_ready, u64 cell_pre, int faded) {
+    a->events++;
+    a->frames_sum += lat;
+    a->total_us += total;
+    u32 dom = 0;
+    for (u32 k = 0; k < OSK_AP_PHASES; k++) {
+        a->phase_us[k] += ph[k];
+        if (ph[k] > a->phase_max_us[k]) a->phase_max_us[k] = (u32)(ph[k] > 0xFFFFFFFFu ? 0xFFFFFFFFu : ph[k]);
+        if (ph[k] > ph[dom]) dom = k;
+    }
+    a->dominant[dom]++;
+    u64 ms = total / 1000u;
+    u32 b = 0;
+    while (b < OSK_AP_HIST - 1 && ms >= (16ull << b)) b++;
+    a->hist[b]++;
+    if (have_want) a->lead_us += lead;
+    else a->req_after_visible++;
+    if (at_ready) {
+        a->at_cell_ready++;
+        a->cell_pre_us += cell_pre;
+    }
+    a->faded += (u32)faded;
+}
+
+#if !defined(__vita__)
+/* HOST: OSK_APPEAR_TRACE=path writes one CSV line per appear event at osk_world_shutdown (kept in memory). */
+typedef struct ApTrace {
+    u64 t_vis, t_draw, cell_vis, cell_ready, key;
+    OskResTimeline tl;
+    f32 px, radius, dist;
+    s32 gx, gy;
+    u32 lat, faded;
+} ApTrace;
+static ApTrace *s_ap;
+static u32 s_ap_n, s_ap_cap;
+static int s_ap_on = -1;
+static void ap_trace(const ApTrace *t) {
+    if (s_ap_on < 0) {
+        s_ap_on = getenv("OSK_APPEAR_TRACE") != NULL;
+        if (s_ap_on) {
+            s_ap_cap = 1u << 17;
+            s_ap = (ApTrace *)malloc(sizeof(ApTrace) * s_ap_cap);
+            if (!s_ap) s_ap_on = 0;
+        }
+    }
+    if (s_ap_on && s_ap_n < s_ap_cap) s_ap[s_ap_n++] = *t;
+}
+static void ap_trace_dump(void) {
+    const char *path = getenv("OSK_APPEAR_TRACE");
+    if (!s_ap || !path) return;
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "t_vis_us,t_draw_us,want,issue,io_start,io_done,cb,ready,cell_vis_us,cell_ready_us,gx,gy,key,px,radius,"
+                   "dist,lat_frames,faded\n");
+        for (u32 i = 0; i < s_ap_n; i++) {
+            const ApTrace *t = &s_ap[i];
+            fprintf(f, "%llu,%llu,%u,%u,%u,%u,%u,%u,%llu,%llu,%d,%d,%016llx,%.2f,%.1f,%.0f,%u,%u\n",
+                    (unsigned long long)t->t_vis, (unsigned long long)t->t_draw, t->tl.want, t->tl.issue, t->tl.io_start,
+                    t->tl.io_done, t->tl.cb, t->tl.ready, (unsigned long long)t->cell_vis,
+                    (unsigned long long)t->cell_ready, t->gx, t->gy, (unsigned long long)t->key, (double)t->px,
+                    (double)t->radius, (double)t->dist, t->lat, t->faded);
+        }
+        fclose(f);
+        fprintf(stderr, "[appear_trace] %u events -> %s\n", s_ap_n, path);
+    }
+    free(s_ap);
+    s_ap = NULL;
+    s_ap_n = 0;
+    s_ap_on = -1;
+}
+#else
+#define ap_trace_dump() ((void)0)
+#endif
+
+static void appear_attribute(CellSlot *s, u32 i, u32 mi, u32 wf, u32 lat, int fade) {
+    OskResTimeline tl;
+    if (!osk_res_timeline(s->mesh_res[mi], &tl)) return;
+    u64 now = W.build_now;
+    u64 t_vis = lat < 512u ? W.build_t[wf & 511u] : 0;
+    if (!t_vis || t_vis > now) return;
+    /* stamps are the low 32 bits of the same clock: rebuild absolute times relative to now (wrap-safe < 71 min) */
+    const u32 now32 = (u32)now;
+#define ABS_T(x) ((x) ? now - (u64)(u32)(now32 - (x)) : 0)
+    const u64 st[OSK_AP_PHASES] = {ABS_T(tl.issue), ABS_T(tl.io_start), ABS_T(tl.io_done), ABS_T(tl.cb), ABS_T(tl.ready),
+                                   now};
+    u64 want = ABS_T(tl.want);
+#undef ABS_T
+    u64 ph[OSK_AP_PHASES], prev = t_vis;
+    for (u32 k = 0; k < OSK_AP_PHASES; k++) {
+        u64 b = st[k] > prev ? st[k] : prev; /* unreached (0) or before visible: no time in this phase */
+        if (b > now) b = now;
+        ph[k] = b - prev;
+        prev = b;
+    }
+    int have_want = want && want <= t_vis;
+    u64 prev_build = lat < 511u ? W.build_t[(wf - 1u) & 511u] : 0;
+    int at_ready = s->t_ready && prev_build && prev_build <= s->t_ready && s->t_ready <= t_vis;
+    u64 cell_pre = at_ready && s->t_vis_loading && s->t_vis_loading < s->t_ready ? s->t_ready - s->t_vis_loading : 0;
+    f32 dx = s->sx[i] - W.cam[0], dy = s->sy[i] - W.cam[1], dz = s->sz[i] - W.cam[2];
+    f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    f32 px = osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f);
+    int faded = fade && s->sr[i] <= W.cfg.fade_max_radius;
+    ap_add(&W.stats.appear_ph, ph, now - t_vis, lat, have_want, t_vis - want, at_ready, cell_pre, faded);
+    if (px >= 8.0f) ap_add(&W.stats.appear_ph_big, ph, now - t_vis, lat, have_want, t_vis - want, at_ready, cell_pre, faded);
+#if !defined(__vita__)
+    ApTrace t;
+    memset(&t, 0, sizeof t);
+    t.t_vis = t_vis;
+    t.t_draw = now;
+    t.cell_vis = at_ready ? s->t_vis_loading : 0;
+    t.cell_ready = s->t_ready;
+    t.key = s->mesh_count && s->payload ? ((const u64 *)(s->payload + ((const OskCellHeader *)s->payload)->mesh_offset))[mi] : 0;
+    t.tl = tl;
+    t.px = px;
+    t.radius = s->sr[i];
+    t.dist = dist;
+    t.gx = s->gx;
+    t.gy = s->gy;
+    t.lat = lat;
+    t.faded = (u32)faded;
+    ap_trace(&t);
+#endif
+}
+
 /* T-S1 fade-in: world matrix for ref SoA entry i of cell s using mesh mi (scaled while its mesh just appeared). */
 static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
     u32 *rf = &s->mesh_ready_frame[mi];
     if (!*rf) {
         int fade = W.cfg.fade_frames && W.fade_mtx && W.frame - W.open_frame >= W.cfg.fade_grace_frames;
-        *rf = fade ? W.frame + 1u : 1u; /* 1 = appeared during the grace period: no fade */
         u32 wf = s->mesh_wait_frame[mi];
         if (wf && s->mesh_wait_last[mi] + 1u < W.frame + 1u) wf = 0; /* not visible last frame: no visible wait */
+        /* T-P5: scale in only what would otherwise pop: a ref that was on screen while its mesh loaded (wf), or whose
+         * cell became ready since the last build while the cell's box was in view. A ref whose mesh was already
+         * drawable when it entered the view (turning, or loaded off screen) is drawn at full size at once. */
+        int pop = wf || (s->t_vis_loading && s->t_ready && s->t_ready >= W.build_t[W.frame & 511u]);
+        if (fade && s->sr[i] <= W.cfg.fade_max_radius) {
+            if (pop || W.cfg.fade_unseen) W.stats.fade_starts++;
+            else W.stats.fade_skipped_unseen++;
+        }
+        if (!pop && !W.cfg.fade_unseen) fade = 0;
+        *rf = fade ? W.frame + 1u : 1u; /* 1 = no scale-in (grace period after open, or nothing popped) */
         if (wf) { /* appear latency: visible -> drawable (continuously visible) */
             u32 lat = W.frame + 1u - wf;
             W.stats.appear_events++;
@@ -1124,6 +1273,7 @@ static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
                 if (lat > W.stats.appear_big_frames_max) W.stats.appear_big_frames_max = lat;
             }
             W.stats.appear_hist[lat < 2 ? 0 : lat < 4 ? 1 : lat < 8 ? 2 : lat < 16 ? 3 : lat < 32 ? 4 : lat < 64 ? 5 : 6]++;
+            appear_attribute(s, i, mi, wf, lat, fade);
         }
     }
     if (*rf == 1u || s->sr[i] > W.cfg.fade_max_radius) return world;
@@ -1146,6 +1296,8 @@ static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
 u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!W.initialized || W.mode == MODE_CLOSED || !out) return 0;
     u64 t0 = oskshim_time_us();
+    W.build_now = t0;
+    W.build_t[(W.frame + 1u) & 511u] = t0; /* T-P5: stamp W.frame + 1 = the first-visible stamps of this build */
     u32 start = out->count;
     OskWorldStats *st = &W.stats;
     st->cells_tested = st->cells_culled = st->cells_inside = 0;
@@ -1174,9 +1326,17 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (rooms_on)
         for (u32 r = 0; r < W.room_count; r++) st->rooms_visible += W.room_visible[r];
 
+    const Rect wd_c = square(W.cx, W.cy, (s32)W.cfg.detail_radius), wd_p = square(W.px, W.py, (s32)W.cfg.detail_radius);
     for (u32 ci = 0; ci < W.max_cells; ci++) {
         CellSlot *s = &W.cells[ci];
         if (!s->used) continue;
+        if (W.mode == MODE_EXTERIOR && s->cstate != C_READY && s->cstate != C_MISSING && !s->t_vis_loading &&
+            (in_rect(&wd_c, s->gx, s->gy) || in_rect(&wd_p, s->gx, s->gy))) {
+            /* T-P5: a wanted cell whose refs are not known yet: is its box (grid square x index z range) in view? */
+            f32 mn[3] = {(f32)s->gx * OSK_CELL_SIZE, (f32)s->gy * OSK_CELL_SIZE, s->tz_min};
+            f32 mx[3] = {mn[0] + OSK_CELL_SIZE, mn[1] + OSK_CELL_SIZE, s->tz_max + 4096.0f};
+            if (osk_frustum_aabb(&W.frustum, mn, mx) != OSK_CULL_OUT) s->t_vis_loading = t0;
+        }
         if (s->cstate == C_READY && s->nren) {
             st->cells_tested++;
             int c = osk_frustum_aabb(&W.frustum, s->bmin, s->bmax);
@@ -1628,6 +1788,21 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_frames = 8;
     c->fade_max_radius = 160.0f;
     c->fade_grace_frames = 30;
+    c->fade_unseen = 0;
+#ifndef __vita__
+    { /* T-P5 A/B: OSK_WORLD_FADE_UNSEEN=1 scales in refs that never popped (pre-T-P5) */
+        const char *fu = getenv("OSK_WORLD_FADE_UNSEEN");
+        if (fu && *fu == '1') c->fade_unseen = 1;
+    }
+#else
+    {
+        FILE *ff = fopen("ux0:data/opensk/fade_unseen.txt", "r");
+        if (ff) {
+            c->fade_unseen = 1;
+            fclose(ff);
+        }
+    }
+#endif
 }
 
 OskResult osk_world_init(const OskWorldConfig *cfg) {
@@ -1673,6 +1848,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
 
 void osk_world_shutdown(void) {
     if (!W.initialized) return;
+    ap_trace_dump();
     osk_world_close();
     wl_shutdown();
     we_shutdown();

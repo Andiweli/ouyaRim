@@ -455,3 +455,34 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **Next levers:** texture upgrade reads (they read each payload's tail end, so neighbours never merge;
     a tail-first mip order would need a format change); actor paks re-layout; an offset elevator among equal
     priorities.
+- T-P5 (branch t3/stream-appear-latency): pop-in latency, the time from visible to drawable.
+  - **Instrumentation:**
+    - Per-slot request timeline (`osk_res_timeline`). Every appear event is split into `res_queue`, `io_queue`,
+      `io_read`, `pump`, `gate` and `draw`.
+    - New summary blocks `appear_route` (route window) and `appear_phases`. HOST per-event CSV: `OSK_APPEAR_TRACE`.
+  - **The old HARDWARE `appear` is cumulative since boot.** All routes run in one process, so approach's 45 frames
+    include the boot load and the teleport burst. In motion (flythrough delta) big refs already took ~2.9 frames.
+  - **HOST reproduces HARDWARE** in a one-process playlist in the HARDWARE order: same event counts. HOST runs
+    ~25-35% slower because the `card` model's per-read cost is above the real card's.
+  - **Cause:** request order inside saturated load bursts.
+    - 92% of big-ref latency is `res_queue`.
+    - The card is 100% busy, but only 16% of its time served meshes of refs on screen. Texture mip upgrades took
+      46%, and off-screen prefetch took 17%.
+  - **Fixes:**
+    - Visible-first issue and stream order (`visible_boost` 64).
+    - Texture upgrades capped at 4 in flight.
+    - The scale-in runs only for refs that would pop.
+  - **HOST card, 6 routes, 2 runs each:**
+    - appear avg −37% to −62%; big max 75-208 → 29-76 frames;
+    - approach big-ref window 2846 → 115 ms;
+    - longest incomplete approach 7.0 → 3.8 s, walk 9.2 → 0.15 s, flythrough 8.8 → 0.5 s;
+    - cost: `low_mip_avg` +0-25%;
+    - CPU, alloc failures (0), placeholder draws (0) and texture peak unchanged.
+  - **EMULATOR:** clean, 0 placeholder draws.
+  - **HARDWARE A/B (lead, after merge):**
+    1. `scripts/vita_auto.sh --no-matrix --file res_p5.txt="1 0" --file fade_unseen.txt="1" --tag p5_off`
+    2. `scripts/vita_auto.sh --no-matrix --no-build --tag p5_on`
+    3. Compare `appear_route`, `appear_phases`, `readiness.low_mip_avg` and `cpu`.
+  - **Next:** other subsystems (collision, scripts, actors) own the first ~1.4 s after a cold start or teleport. The
+    remaining motion pop-in is the detail-ring boundary (renderer fade).
+  - Details: BENCHMARK_RESULTS.md T-P5.

@@ -560,3 +560,42 @@ named new field/flag rather than changing existing layouts.
     route window.
   - `scripts/vita_auto.sh --pak NAME` (repeatable) always uploads that pak. `--paks` compares sizes only, and
     re-laid-out paks often keep their size.
+- **Pop-in latency attribution + visible-first streaming (T-P5, 2026-12-08, additive; no format change):**
+  - `engine/asset/stream.h`: `osk_stream_callback_times(&t_request, &t_start, &t_done)`. Inside a completion callback
+    it returns the request's issue time and the device read start/end (`oskshim_time_us`; the HOST storage model is
+    included). Outside a callback all three are 0.
+  - `engine/asset/resource.h`:
+    - `OskResTimeline` + `osk_res_timeline(h, &tl)`: per-slot stamps `want`, `issue`, `io_start`, `io_done`, `cb`,
+      `ready`. Each is the low 32 bits of the clock with bit 0 set, and 0 means not reached; differences are wrap-safe
+      up to ~71 min. Costs 24 B per slot (192 KB at 8192 slots), allocated in `osk_res_init`; without it, no
+      timelines.
+    - `OskResConfig.visible_boost` (default 64; 1 = off): weight in the issue order and the stream priority of a read
+      that makes an on-screen object drawable. "On screen" = `osk_res_touch` in the current or previous update; an
+      acquire alone does not count. Prefetch keeps weight 1 and texture upgrades 0.25.
+    - `OskResConfig.max_upgrades_in_flight` (default 4; 0 = no cap): texture upgrade reads outstanding at once.
+    - `OskResStats`: `creates`, `create_us_total`, `create_us_max` (renderer create cost in completion callbacks) and
+      `upgrades_in_flight`.
+    - Legacy mode (`OSK_RES_LEGACY` / `res_legacy.txt`) also sets boost 1 and no upgrade cap.
+    - A/B knob "boost [upgrade_cap [max_issue_per_update]]": host `OSK_RES_P5="64 4 8"`, Vita
+      `ux0:data/opensk/res_p5.txt`. Pre-T-P5 order = `"1 0"`.
+  - `engine/world/world.h`:
+    - `OskWorldConfig.fade_unseen` (default 0): the T-S1 scale-in now runs only for refs that would pop. That means a
+      ref seen while its mesh loaded, or a ref whose cell became ready since the last build while the cell's box was
+      in view. 1 restores the old behaviour (every ref the first time its mesh is drawable in view). Switch: host
+      `OSK_WORLD_FADE_UNSEEN=1`, Vita `ux0:data/opensk/fade_unseen.txt` (exists = 1).
+    - `OskWorldStats` gains (all totals since init):
+      - `appear_ph` / `appear_ph_big` (`OskWorldAppearPhases`): each appear event is split into `OSK_AP_RES_QUEUE`,
+        `IO_QUEUE`, `IO_READ`, `PUMP`, `GATE`, `DRAW`. Boundaries are clamped to first-visible, so the phases sum to
+        visible → drawn. The struct also has events, frames, total, max per phase, dominant phase counts, a ms
+        histogram, request lead time and `at_cell_ready` / `cell_pre_us`.
+      - `cell_late_events`, `cell_late_us_sum`, `cell_late_us_max`: a wanted detail cell whose box was in view before
+        it was ready.
+      - `fade_starts`, `fade_skipped_unseen`.
+  - Route summary.json:
+    - `appear` is unchanged (totals since init, comparable with older runs).
+    - New `appear_route`: the same counters over the route window.
+    - New `appear_phases`: route window, with `all` and `big_ge8px` (avg ms per phase, share, dominant, histogram,
+      lead, `at_cell_ready`, `cell_pre_avg_ms`, faded), `cells_late`, `creates` and `scale_in` (starts,
+      skipped_unseen).
+  - HOST trace: `OSK_APPEAR_TRACE=file` writes one CSV line per appear event at `osk_world_shutdown`. It has the
+    visible/drawn times, the resource timeline, cell visible/ready times, mesh key, px, radius and distance.

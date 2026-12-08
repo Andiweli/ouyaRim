@@ -87,6 +87,7 @@ typedef struct StreamReq {
     u64 key;              /* pak key (trace / diagnostics) */
     u64 seq;
     u64 t_request;
+    u64 t_start, t_done;  /* T-P5: device read start / end (storage model included), for osk_stream_callback_times */
     OskShimFile *file;
     void *dst;
     OskStreamCallback cb;
@@ -125,6 +126,7 @@ typedef struct StreamState {
     u64 last_end;
     u64 sim_clock;          /* IO thread only: storage-model device clock (end of the last modelled read) */
     u32 read_seq;
+    u64 cb_t[3];            /* T-P5: request / read start / read end of the callback being run (main thread) */
 } StreamState;
 
 static StreamState S;
@@ -359,6 +361,8 @@ static void io_thread(void *arg) {
             if (q->result == OSK_OK) S.stats.bytes_total += q->size;
             else S.stats.failed_total++;
             S.stats.latency_hist[lat_bucket(t1 - q->t_request)]++;
+            q->t_start = t0;
+            q->t_done = t1;
             u32 tail = (S.ring_head + S.ring_count) % S.cfg.max_requests;
             S.ring[tail] = members[m];
             S.ring_count++;
@@ -657,6 +661,9 @@ u32 osk_stream_pump(u32 budget_us) {
         void *user = r->user, *dst = r->dst;
         u32 size = r->size;
         OskResult res = r->cancelled ? OSK_STREAM_CANCELLED : (OskResult)r->result;
+        S.cb_t[0] = r->t_request;
+        S.cb_t[1] = r->t_start;
+        S.cb_t[2] = r->t_done;
         req_free(idx);
         S.stats.completed_total++;
         oskshim_mutex_unlock(&S.lock);
@@ -670,6 +677,7 @@ u32 osk_stream_pump(u32 budget_us) {
         ran++;
         if (te - t0 >= budget_us) break;
     }
+    S.cb_t[0] = S.cb_t[1] = S.cb_t[2] = 0;
     u64 now = oskshim_time_us();
     oskshim_mutex_lock(&S.lock);
     if (now - S.window_start_us >= 1000000u) {
@@ -699,6 +707,12 @@ void osk_stream_pause(int paused) {
 }
 
 int osk_stream_initialized(void) { return S.initialized; }
+
+void osk_stream_callback_times(u64 *t_request, u64 *t_start, u64 *t_done) {
+    if (t_request) *t_request = S.cb_t[0];
+    if (t_start) *t_start = S.cb_t[1];
+    if (t_done) *t_done = S.cb_t[2];
+}
 
 int osk_stream_idle(void) {
     if (!S.initialized) return 1;

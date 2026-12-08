@@ -295,6 +295,47 @@ static void test_priority_cancel_fail() {
     CHECK_EQ(g.errors, 0);
 }
 
+// T-P5: a mesh wanted by something on screen (touched) is issued before off-screen prefetch of higher priority (acquired
+// only, e.g. at cell load); visible_boost 1 restores the plain priority order. The request timeline is filled in order.
+static void test_visible_first_timeline() {
+    for (int boost_on = 1; boost_on >= 0; boost_on--) {
+        MockGpu g;
+        OskResConfig c = base_cfg(g, true);
+        c.max_in_flight = 1;
+        c.tex_tail_max_dim = 0;
+        if (!boost_on) c.visible_boost = 1.0f;
+        CHECK_EQ(osk_res_init(&c), OSK_OK);
+        osk_stream_pause(1);
+        OskResMesh off = osk_res_mesh_acquire(mkey(30), 50); // never touched: off screen
+        OskResMesh vis = osk_res_mesh_acquire(mkey(31), 5);  // small, but on screen
+        osk_res_touch(vis, 5);
+        osk_res_update();
+        CHECK_EQ(osk_res_state(boost_on ? vis : off), OSK_RES_QUEUED);
+        CHECK_EQ(osk_res_state(boost_on ? off : vis), OSK_RES_UNLOADED);
+        osk_stream_pause(0);
+        for (int f = 0; f < 4000 && (!osk_res_mesh_gpu(vis) || !osk_res_mesh_gpu(off)); f++) {
+            osk_res_touch(vis, 5);
+            osk_stream_pump(2000);
+            osk_res_update();
+            oskshim_sleep_us(100);
+        }
+        settle();
+        CHECK(osk_res_mesh_gpu(vis) != 0);
+        OskResTimeline tl;
+        CHECK(osk_res_timeline(vis, &tl));
+        CHECK(tl.want && tl.issue && tl.io_start && tl.io_done && tl.cb && tl.ready);
+        // wrap-safe order: want <= issue <= io_start <= io_done <= cb <= ready
+        CHECK((s32)(tl.issue - tl.want) >= -1 && (s32)(tl.io_start - tl.issue) >= -1 && (s32)(tl.io_done - tl.io_start) >= -1 &&
+              (s32)(tl.cb - tl.io_done) >= -1 && (s32)(tl.ready - tl.cb) >= -1);
+        CHECK(osk_res_stats()->creates >= 2);
+        osk_res_release(off);
+        osk_res_release(vis);
+        osk_res_shutdown();
+        CHECK_EQ(g.live_count(), 0);
+        CHECK_EQ(g.errors, 0);
+    }
+}
+
 static void test_churn_no_leaks() {
     // Random acquire/release churn under tight budgets; every GPU object must be freed exactly once.
     MockGpu g;
@@ -400,6 +441,7 @@ int main() {
     test_gpu_alloc_failure();
     test_texture_budget_unpins_cached_mesh();
     test_priority_cancel_fail();
+    test_visible_first_timeline();
     test_churn_no_leaks();
     osk_stream_shutdown();
     osk_pak_unmount_all();

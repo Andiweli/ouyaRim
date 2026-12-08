@@ -93,6 +93,10 @@ typedef struct OskResConfig {
     f32 tex_dim_per_priority;    /* progressive mips: wanted level = smallest with max(w,h) >= priority * this
                                     (default 8; priority = projected radius px x slot weight); 0 = full chains */
     f32 stale_decay_frames;      /* issue order: priority * max(0.25, 1 / (1 + age / this)); 0 disables (default 8) */
+    /* T-P5 pop-in latency */
+    f32 visible_boost;           /* issue + stream order weight of reads that make an on-screen object drawable (touched in
+                                    the last update), vs 1 for prefetch and 0.25 for texture upgrades (default 64; 1 = off) */
+    u32 max_upgrades_in_flight;  /* texture upgrade reads outstanding at once (default 4; 0 = no cap) */
 } OskResConfig;
 
 /* Cached per-submesh draw info (CPU side, so visibility never reads GPU memory). */
@@ -134,7 +138,25 @@ typedef struct OskResStats {
     u32 tail_stale;         /* total sidecar entries rejected: the mounted pak entry differs (rebuild the sidecar) */
     u32 tex_downgrades;     /* total full textures dropped back to their tail under budget pressure */
     u32 requests_issued;    /* total stream requests issued by the residency manager */
+    /* T-P5: main-thread cost of creating resources in completion callbacks (renderer *_create + dependency acquire),
+     * totals since init */
+    u32 creates;
+    u32 create_us_total, create_us_max;
+    u32 upgrades_in_flight;      /* T-P5: texture upgrade reads outstanding now (<= max_upgrades_in_flight) */
 } OskResStats;
+
+/* T-P5 request timeline of a mesh/terrain/texture slot (pop-in attribution). Times are the low 32 bits of
+ * oskshim_time_us() with bit 0 forced to 1 (0 = not reached yet); differences are wrap-safe up to ~71 min.
+ *   want     first acquire while not resident (or re-request after a cancelled read)
+ *   issue    the residency manager issued the stream request (in-flight slot taken)
+ *   io_start the IO thread started the device read; io_done it finished (HOST storage model included)
+ *   cb       the completion callback ran on the main thread (payload resident, GPU object created)
+ *   ready    drawable: every texture resident or failed (draw gate passed) */
+typedef struct OskResTimeline {
+    u32 want, issue, io_start, io_done, cb, ready;
+} OskResTimeline;
+/* Returns 1 and fills `out` for a live handle (fields not reached are 0). */
+int osk_res_timeline(OskResHandle h, OskResTimeline *out);
 
 /* Draw state of a mesh/terrain handle (T-S1): 0 = payload not resident (or failed/stale handle), 1 = payload resident
  * but some texture is still loading (drawing it now would show the placeholder), 2 = drawable with at least one

@@ -53,6 +53,7 @@ typedef struct ResSlot {
     u32 pend_bytes;    /* bytes of the outstanding allocation */
     f32 priority;
     u32 touch_frame;
+    u32 seen_frame;    /* T-P5: R.frame + 1 of the last osk_res_touch (0 = never touched: acquired only, e.g. at cell load) */
     u32 refcount;
     u32 lru_prev, lru_next; /* slot indices, NONE terminated */
     u32 pend_pos;      /* position in pending[] */
@@ -105,11 +106,17 @@ typedef struct ResState {
     void *meta_mem;
     u32 frame;
     u32 in_flight;
+    u32 upg_in_flight;  /* T-P5: texture upgrade reads outstanding (subset of in_flight) */
     OskResStats stats;
     OskMaterialTextures mat_scratch[MESH_MAX_MATERIALS];
+    OskResTimeline *tl; /* T-P5: per slot, parallel to slots (NULL if the allocation failed: no timelines) */
 } ResState;
 
 static ResState R;
+
+/* T-P5 timeline stamp: low 32 bits of the clock, bit 0 set so 0 means "not reached". */
+static inline u32 tl_now(void) { return (u32)oskshim_time_us() | 1u; }
+static inline u32 tl_of(u64 t) { return t ? ((u32)t | 1u) : 0u; }
 
 /* ---------------- handles / hash ---------------- */
 static OskResHandle make_handle(u32 idx) { return ((u32)R.slots[idx].gen << IDX_BITS) | idx; }
@@ -263,6 +270,7 @@ static void slot_free(u32 idx) {
 
 static int try_tail(u32 idx);
 static void update_ready(u32 idx);
+static u32 stream_prio(const ResSlot *s);
 static u32 tail_level_bytes(u32 fmt, u32 w, u32 h) {
     switch (fmt) {
     case OSK_TEX_UBC1: case OSK_TEX_UBC4: return ((w + 3) / 4) * ((h + 3) / 4) * 8;
@@ -327,6 +335,7 @@ static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
         s->touch_frame = R.frame;
         hash_insert(idx);
         R.stats.slots_used++;
+        if (R.tl) memset(&R.tl[idx], 0, sizeof R.tl[idx]);
     }
     ResSlot *s = &R.slots[idx];
     if (s->type != type) {
@@ -337,6 +346,7 @@ static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
     lru_remove(idx);
     if (s->touch_frame != R.frame || priority > s->priority) s->priority = priority;
     s->touch_frame = R.frame;
+    if (s->state == OSK_RES_UNLOADED && R.tl && !R.tl[idx].want) R.tl[idx].want = tl_now();
     if (s->state == OSK_RES_UNLOADED && !(type == OSK_RES_TEXTURE && try_tail(idx))) pending_add(idx);
     return make_handle(idx);
 }
@@ -381,6 +391,7 @@ static int cancel_read(u32 idx) {
     }
     s->cookie = s->dst = NULL;
     s->pend_bytes = 0;
+    if (s->flags & F_UPGRADING) R.upg_in_flight--;
     s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
     return 1;
 }
@@ -432,13 +443,11 @@ void osk_res_touch(OskResHandle h, f32 priority) {
     u32 idx;
     ResSlot *s = slot_of(h, &idx);
     if (!s) return;
+    s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
     if (s->touch_frame == R.frame && priority <= s->priority) return;
     s->priority = (s->touch_frame == R.frame && s->priority > priority) ? s->priority : priority;
     s->touch_frame = R.frame;
-    if (s->stream && s->state == OSK_RES_QUEUED) {
-        f32 p = s->priority * 16.0f;
-        osk_stream_set_priority(s->stream, R.cfg.stream_priority_base + (p > 1e7f ? 10000000u : (u32)p));
-    }
+    if (s->stream && s->state == OSK_RES_QUEUED) osk_stream_set_priority(s->stream, stream_prio(s));
     if (s->type == OSK_RES_TEXTURE && s->state == OSK_RES_RESIDENT && s->refcount && (s->flags & F_TAIL) &&
         !(s->flags & (F_UPGRADING | F_PENDING)) && needs_upgrade(s, s->priority))
         pending_add(idx);
@@ -479,6 +488,13 @@ int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]) {
     if (!s || s->type != OSK_RES_MESH || !s->meta) return 0;
     memcpy(mn, s->meta->bounds, sizeof(f32) * 3);
     memcpy(mx, s->meta->bounds + 3, sizeof(f32) * 3);
+    return 1;
+}
+
+int osk_res_timeline(OskResHandle h, OskResTimeline *out) {
+    u32 idx;
+    if (!R.tl || !slot_of(h, &idx)) return 0;
+    *out = R.tl[idx];
     return 1;
 }
 
@@ -564,6 +580,7 @@ static void finish_resident(u32 idx, u32 gpu) {
 static void create_with_deps(u32 idx) {
     ResSlot *s = &R.slots[idx];
     waiting_remove(idx);
+    u64 t0 = oskshim_time_us();
     u32 gpu;
     if (s->type == OSK_RES_MESH) {
         build_mesh_textures(s->meta);
@@ -573,6 +590,10 @@ static void create_with_deps(u32 idx) {
         build_terrain_textures(s->meta, lt);
         gpu = R.gpu->terrain_create(R.gpu->user, s->cookie, (const OskGpuTexture(*)[5])lt);
     }
+    u32 us = (u32)(oskshim_time_us() - t0);
+    R.stats.creates++;
+    R.stats.create_us_total += us;
+    if (us > R.stats.create_us_max) R.stats.create_us_max = us;
     finish_resident(idx, gpu);
 }
 
@@ -680,6 +701,7 @@ static u8 deps_state(const ResMeta *m) {
 static void update_ready(u32 idx) {
     ResSlot *s = &R.slots[idx];
     s->ready = deps_state(s->meta);
+    if (R.tl && s->ready >= OSK_RES_DRAW_LOW_MIP && !R.tl[idx].ready) R.tl[idx].ready = tl_now();
     if (s->ready == OSK_RES_DRAW_WAIT_TEX) list_add(R.unready, &R.unready_count, &s->unready_pos, idx);
     else unready_remove(idx);
 }
@@ -694,6 +716,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     R.in_flight--;
     int hdr = (s->flags & F_HDR_PENDING) != 0;
     int upgrade = (s->flags & F_UPGRADING) != 0;
+    if (upgrade) R.upg_in_flight--;
     s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
 
     if (result == OSK_STREAM_CANCELLED || s->state == OSK_RES_EVICTING) {
@@ -725,6 +748,13 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
         if (upgrade) return; /* keep the tail */
         mark_failed(idx, "read error");
         return;
+    }
+    if (R.tl && !upgrade) {
+        u64 tq, ts, td;
+        osk_stream_callback_times(&tq, &ts, &td);
+        R.tl[idx].io_start = tl_of(ts);
+        R.tl[idx].io_done = tl_of(td);
+        R.tl[idx].cb = tl_now();
     }
     if (hdr) {
         const OskTextureHeader *th = &R.tex_headers[s->tex_hdr - 1];
@@ -846,11 +876,23 @@ static f32 decayed_priority(const ResSlot *s) {
     return s->priority * (k < 0.25f ? 0.25f : k);
 }
 
+/* T-P5: a read that makes something drawable (not an upgrade of a resident texture) for an object on screen: touched in
+ * the last or the current update (osk_res_touch comes from visibility; an acquire alone, e.g. at cell load, does not
+ * count). */
+static int visible_need(const ResSlot *s) {
+    return s->state != OSK_RES_RESIDENT && s->seen_frame && R.frame + 1u - s->seen_frame <= 1u;
+}
+
+/* Class weight of a request: upgrades are cosmetic (the tail is already drawn, x0.25, T-S1); a payload that makes an
+ * on-screen object drawable is weighted visible_boost (T-P5), so it outranks off-screen prefetch and texture upgrades of
+ * up to boost / 0.25 = 256 times its projected size. */
+static f32 class_weight(const ResSlot *s) {
+    if (s->state == OSK_RES_RESIDENT) return R.cfg.stale_decay_frames > 0.0f ? 0.25f : 1.0f;
+    return visible_need(s) ? R.cfg.visible_boost : 1.0f;
+}
+
 static f32 eff_priority(const ResSlot *s) {
-    f32 p = decayed_priority(s);
-    /* full-chain upgrades are cosmetic (the tail is already drawn): payloads that make objects drawable go first */
-    if (s->state == OSK_RES_RESIDENT && R.cfg.stale_decay_frames > 0.0f) p *= 0.25f;
-    return p;
+    return decayed_priority(s) * class_weight(s);
 }
 
 static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left, f32 priority) {
@@ -873,9 +915,11 @@ static void *gpu_alloc(u32 type, u32 size, void **cookie) {
     return R.gpu->terrain_alloc(R.gpu->user, size, cookie);
 }
 
+static f32 class_weight(const ResSlot *s);
 static u32 stream_prio(const ResSlot *s) {
-    /* upgrades (resident tail -> full chain) queue behind reads that make objects drawable (T-S1) */
-    f32 p = s->priority * (s->state == OSK_RES_RESIDENT && R.cfg.stale_decay_frames > 0.0f ? 4.0f : 16.0f);
+    /* upgrades (resident tail -> full chain) queue behind reads that make objects drawable (T-S1); reads for objects on
+     * screen ahead of prefetch (T-P5). Same class weights as the residency issue order. */
+    f32 p = s->priority * 16.0f * class_weight(s);
     return R.cfg.stream_priority_base + (p <= 0 ? 0u : p > 1e7f ? 10000000u : (u32)p);
 }
 
@@ -1087,6 +1131,7 @@ static int issue(u32 idx, u32 *evictions_left) {
             if (!id) return 0;
             pending_remove(idx);
             R.stats.requests_issued++;
+            if (R.tl) R.tl[idx].issue = tl_now();
             s->stream = id;
             s->state = OSK_RES_QUEUED;
             s->flags |= F_HDR_PENDING;
@@ -1170,8 +1215,13 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->pend_first_mip = (u8)first_mip;
     R.stats.type[s->type].in_flight_bytes += alloc_size;
     R.in_flight++;
-    if (upgrade) s->flags |= F_UPGRADING;
-    else s->state = OSK_RES_QUEUED;
+    if (upgrade) {
+        s->flags |= F_UPGRADING;
+        R.upg_in_flight++;
+    } else {
+        s->state = OSK_RES_QUEUED;
+    }
+    if (R.tl && !upgrade && !(s->flags & F_HDR_KNOWN)) R.tl[idx].issue = tl_now(); /* hdr path: stage 1 counts */
     return 1;
 }
 
@@ -1243,6 +1293,11 @@ void osk_res_update(void) {
                 continue;
             }
             i++;
+            /* T-P5: texture upgrades never hold more than max_upgrades_in_flight of the in-flight slots, so a ref that
+             * comes into view finds a free slot instead of waiting behind long full-chain reads */
+            if (ps->state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
+                R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
+                continue;
             f32 p = eff_priority(ps);
             if (n == k && p <= topp[n - 1]) continue;
             u32 j = n < k ? n++ : n - 1;
@@ -1260,6 +1315,9 @@ void osk_res_update(void) {
             if (!(R.slots[top[i]].flags & F_PENDING)) continue;
             u32 type = R.slots[top[i]].type;
             if (blocked & (1u << type)) continue;
+            if (R.slots[top[i]].state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
+                R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
+                continue;
             if (issue(top[i], &evictions_left) == 0) blocked |= 1u << type;
         }
     }
@@ -1271,6 +1329,7 @@ const OskResStats *osk_res_stats(void) {
     R.stats.in_flight = R.in_flight;
     R.stats.waiting_deps = R.waiting_count;
     R.stats.gate_waiting = R.unready_count;
+    R.stats.upgrades_in_flight = R.upg_in_flight;
     R.stats.meta_heap_used = (u32)oskshim_heap_used(R.meta_heap);
     for (u32 t = 0; t < OSK_RES_TYPE_COUNT; t++) R.stats.type[t].budget_bytes = R.cfg.budget[t];
     return &R.stats;
@@ -1295,6 +1354,8 @@ void osk_res_default_config(OskResConfig *cfg) {
     cfg->tail_upgrade_priority = 2.0f;
     cfg->tex_dim_per_priority = 8.0f;
     cfg->stale_decay_frames = 8.0f;
+    cfg->visible_boost = 64.0f;       /* T-P5 (HOST card sweep 4/16/64: 64 best, 3 runs) */
+    cfg->max_upgrades_in_flight = 4;  /* T-P5 */
     /* Measurement knob (T-S1 before/after): pre-T-S1 behaviour = no draw gate, no issue-order decay (textures_tail.osk
      * is still used if mounted). HOST: OSK_RES_LEGACY=1. Vita/EMULATOR: ux0:data/opensk/res_legacy.txt exists. */
 #ifndef __vita__
@@ -1308,6 +1369,8 @@ void osk_res_default_config(OskResConfig *cfg) {
     if (legacy_on) {
         cfg->draw_gate = 0;
         cfg->stale_decay_frames = 0.0f;
+        cfg->visible_boost = 1.0f;
+        cfg->max_upgrades_in_flight = 0;
         OSK_LOGW("res: legacy mode (no draw gate, no issue-order decay)");
     }
     cfg->stream_priority_base = 0;
@@ -1327,6 +1390,29 @@ void osk_res_default_config(OskResConfig *cfg) {
     if (inf >= 1 && inf <= 256) {
         cfg->max_in_flight = inf;
         OSK_LOGW("res: max_in_flight %u (res_in_flight override)", inf);
+    }
+    /* T-P5 A/B knob: "visible_boost max_upgrades_in_flight max_issue_per_update" (any prefix; "1 0" = pre-T-P5 order).
+     * HOST: OSK_RES_P5="16 4 8"; Vita: ux0:data/opensk/res_p5.txt. */
+    {
+        float vb = -1.0f;
+        unsigned uc = 0xFFFFFFFFu, mi = 0;
+        int got = 0;
+#ifndef __vita__
+        const char *pe = getenv("OSK_RES_P5");
+        if (pe) got = sscanf(pe, "%f %u %u", &vb, &uc, &mi);
+#else
+        FILE *pf = fopen("ux0:data/opensk/res_p5.txt", "r");
+        if (pf) {
+            got = fscanf(pf, "%f %u %u", &vb, &uc, &mi);
+            fclose(pf);
+        }
+#endif
+        if (got >= 1 && vb >= 1.0f && vb <= 1024.0f) cfg->visible_boost = vb;
+        if (got >= 2 && uc <= 256) cfg->max_upgrades_in_flight = uc;
+        if (got >= 3 && mi >= 1 && mi <= 32) cfg->max_issue_per_update = mi;
+        if (got >= 1)
+            OSK_LOGW("res: visible_boost %.1f, max_upgrades_in_flight %u, max_issue_per_update %u (res_p5 override)",
+                     (double)cfg->visible_boost, cfg->max_upgrades_in_flight, cfg->max_issue_per_update);
     }
 }
 
@@ -1377,6 +1463,9 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     }
     for (u32 i = 0; i < R.cfg.max_tex_headers; i++) R.tex_hdr_free[R.tex_hdr_free_count++] = (u16)i;
     for (u32 t = 0; t < OSK_RES_TYPE_COUNT; t++) R.lru_head[t] = R.lru_tail[t] = NONE;
+    R.tl = (OskResTimeline *)oskshim_alloc(sizeof(OskResTimeline) * n); /* T-P5, 24 B per slot (optional) */
+    if (R.tl) memset(R.tl, 0, sizeof(OskResTimeline) * n);
+    else OSK_LOGW("res: no memory for request timelines (pop-in attribution off)");
     R.initialized = 1;
     osk_res_load_tails();
     return OSK_OK;
@@ -1417,5 +1506,6 @@ void osk_res_shutdown(void) {
     oskshim_free(R.tex_hdr_free);
     oskshim_free(R.meta_mem);
     oskshim_free(R.tail_mem);
+    oskshim_free(R.tl);
     memset(&R, 0, sizeof R);
 }

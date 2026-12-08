@@ -127,6 +127,9 @@ u32 osk_stream_pump(u32 budget_us);
 
 /* Test/loading-screen control: while paused the IO thread starts no new reads. */
 void osk_stream_pause(int paused);
+/* T-P5: inside a completion callback run by osk_stream_pump: the request's issue time, device read start and read end
+ * (oskshim_time_us; with the HOST storage model the end includes the modelled media time). 0 outside a callback. */
+void osk_stream_callback_times(u64 *t_request, u64 *t_start, u64 *t_done);
 /* T-P4: 1 after osk_stream_init (and before shutdown): callers with a synchronous fallback (tools, tests) check it. */
 int osk_stream_initialized(void);
 /* 1 when nothing is queued, in flight or awaiting pump. */

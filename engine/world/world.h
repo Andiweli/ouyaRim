@@ -75,7 +75,40 @@ typedef struct OskWorldConfig {
     u32 fade_frames;          /* default 8 (~0.27 s at 30 Hz) */
     f32 fade_max_radius;      /* default 160 units */
     u32 fade_grace_frames;    /* default 30 */
+    u32 fade_unseen;          /* T-P5: 0 (default) = scale in only refs that would pop (seen while loading, or their cell
+                                 just became ready in view); 1 = every ref the first time its mesh is drawable in view */
 } OskWorldConfig;
+
+/* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
+ * into consecutive phases from the request timeline (OskResTimeline). Every boundary is clamped to >= the first-visible
+ * time and to the previous boundary, so the phases sum exactly to the event's visible -> drawn time:
+ *   RES_QUEUE  visible -> issue     pending in the residency manager (in-flight cap, issue cap per update, priority order,
+ *                                   budget stalls)
+ *   IO_QUEUE   issue -> read start  queued in the stream thread behind other reads
+ *   IO_READ    read start -> end    device read (storage model on HOST)
+ *   PUMP       read end -> callback waiting for osk_stream_pump on the main thread (frame boundary, pump budget)
+ *   GATE       callback -> ready    GPU create done, textures not all resident yet (draw gate)
+ *   DRAW       ready -> drawn       until the next osk_world_build_draws
+ * Times in microseconds (wall clock of the running device). */
+enum {
+    OSK_AP_RES_QUEUE = 0, OSK_AP_IO_QUEUE, OSK_AP_IO_READ, OSK_AP_PUMP, OSK_AP_GATE, OSK_AP_DRAW, OSK_AP_PHASES
+};
+#define OSK_AP_HIST 9 /* total visible -> drawn ms: <16, <32, <64, <128, <256, <512, <1024, <2048, >= 2048 */
+typedef struct OskWorldAppearPhases {
+    u32 events;                    /* events with a timeline (subset of appear_events) */
+    u32 frames_sum;                /* visible -> drawn frames */
+    u64 total_us;                  /* visible -> drawn */
+    u64 phase_us[OSK_AP_PHASES];
+    u32 phase_max_us[OSK_AP_PHASES];
+    u32 dominant[OSK_AP_PHASES];   /* events whose longest phase was this one */
+    u32 hist[OSK_AP_HIST];
+    u32 req_after_visible;         /* mesh first wanted after the ref was already visible (e.g. evicted, re-acquired) */
+    u64 lead_us;                   /* sum over the others: visible time - want time (how early the request was made) */
+    u32 at_cell_ready;             /* visible from the first build after its cell became ready */
+    u64 cell_pre_us;               /* for those: cell ready - first time the loading cell's box was in view (estimate of
+                                      the time the ref could have been on screen before its refs were known) */
+    u32 faded;                     /* events followed by the vertex scale-in (fade_frames more frames to full size) */
+} OskWorldAppearPhases;
 
 typedef struct OskWorldStats {
     u32 cells_active;         /* slots in use */
@@ -123,6 +156,15 @@ typedef struct OskWorldStats {
     u32 appear_events, appear_frames_sum, appear_frames_max;
     u32 appear_hist[7];
     u32 appear_big_events, appear_big_frames_sum, appear_big_frames_max; /* same, refs >= 8 px projected radius */
+    /* T-P5 phase attribution of the appear events (totals since init): all refs, refs >= 8 px */
+    OskWorldAppearPhases appear_ph, appear_ph_big;
+    /* T-P5 cells whose (grid square x index z range) box was in the view frustum while their detail load was wanted
+     * but not ready (refs unknown: nothing of the cell can draw): count, wait from first in view to ready (us) */
+    u32 cell_late_events;
+    u64 cell_late_us_sum;
+    u32 cell_late_us_max;
+    u32 fade_starts;          /* T-P5 totals: scale-ins started (refs <= fade_max_radius) */
+    u32 fade_skipped_unseen;  /* first drawn at full size: the mesh was already drawable when the ref entered the view */
     /* T-R2 cell settle (totals since init): wall time from a cell's OSKC request to the first update where every mesh
      * it acquired is drawable (resident with its textures, or failed). cell_settle_ring holds the last 32 values (ms,
      * saturating), written at index cell_settle_events % 32 before the counter increments. */

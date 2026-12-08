@@ -188,6 +188,41 @@ int main() {
     CHECK_EQ(g2.errors, 0);
     (void)full_a;
 
+    // 6. T-P5: texture upgrades never hold more than max_upgrades_in_flight of the in-flight slots
+    MockGpu g3;
+    c.gpu = &g3.api;
+    c.ext = g3.ext();
+    c.budget[OSK_RES_TEXTURE] = 64u << 20;
+    c.max_upgrades_in_flight = 1;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh ms[6];
+    for (int i = 0; i < 6; i++) ms[i] = osk_res_mesh_acquire(mkey(i), 1); // far: tails only
+    settle();
+    for (int i = 0; i < 6; i++) CHECK(osk_res_mesh_gpu(ms[i]) != 0);
+    u32 issued0 = osk_res_stats()->requests_issued;
+    osk_stream_pause(1);
+    for (int i = 0; i < 6; i++) osk_res_touch(ms[i], 400); // close: every diffuse wants its full chain
+    osk_res_update();
+    osk_res_update();
+    CHECK_EQ(osk_res_stats()->upgrades_in_flight, 1u);
+    CHECK_EQ(osk_res_stats()->requests_issued, issued0 + 1);
+    osk_stream_pause(0);
+    for (int f = 0; f < 4000; f++) {
+        for (int i = 0; i < 6; i++) osk_res_touch(ms[i], 400);
+        osk_stream_pump(1000);
+        osk_res_update();
+        CHECK(osk_res_stats()->upgrades_in_flight <= 1u);
+        u32 full = 0;
+        for (int i = 0; i < 6; i++) full += osk_res_draw_state(ms[i]) == OSK_RES_DRAW_FULL;
+        if (full == 6) break;
+        oskshim_sleep_us(100);
+    }
+    for (int i = 0; i < 6; i++) CHECK_EQ(osk_res_draw_state(ms[i]), (u32)OSK_RES_DRAW_FULL);
+    for (int i = 0; i < 6; i++) osk_res_release(ms[i]);
+    osk_res_shutdown();
+    CHECK_EQ(g3.live_count(), 0);
+    CHECK_EQ(g3.errors, 0);
+
     osk_stream_shutdown();
     osk_pak_unmount_all();
     for (auto &p : {tex_path, mesh_path, tail_path, over_path}) std::remove(p.c_str());

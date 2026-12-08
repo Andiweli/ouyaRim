@@ -468,6 +468,164 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — T-P5: pop-in latency attribution + visible-first streaming (HOST card model + EMULATOR; HARDWARE pending)
+
+**Question.** HARDWARE runs (e7f9d51, `r2_coal_on` / `r2_coal_off`) show big refs (≥ 8 px) on riverwood_approach taking
+about 45 frames from visible to drawable, with 209 events of 64 frames or more. IO was busy only 5.8 s of the 22 s route.
+Where does the time go?
+
+**Instrumentation.**
+- `OskResTimeline` per residency slot: want → issue → io_start → io_done → callback → ready. The stream gives
+  `osk_stream_callback_times`.
+- Each appear event is split into phases that sum exactly to visible → drawn:
+  - `res_queue`: visible → issued;
+  - `io_queue`: issued → read start;
+  - `io_read`: the device read;
+  - `pump`: read end → main-thread callback;
+  - `gate`: callback → textures ready;
+  - `draw`: ready → the next build.
+- Also recorded: cells whose box was in view before their refs were known (`cells_late`), the request lead time and
+  scale-in counts.
+- New summary blocks `appear_route` (route window) and `appear_phases`. The old `appear` block is unchanged (totals
+  since init) so it stays comparable. HOST per-event CSV: `OSK_APPEAR_TRACE`.
+
+**Finding 1: the HARDWARE `appear` block is cumulative since boot.** All routes run in one process on the Vita, and
+`approach` is first, so its 45 frames include the boot load at the spawn and the approach teleport. bridge_idle reports
+exactly the same numbers (0 new events). Per-route deltas from the HARDWARE run:
+- interior +54 big events (~12.6 frames avg);
+- walk +18 (~9.7);
+- flythrough +127 (**~2.9 frames**);
+- vista +23 (~7.2).
+
+The pop-in in motion was already short on HARDWARE. The long latency is the load bursts: start, teleport, and new
+areas.
+
+**Finding 2: HOST reproduces HARDWARE.** HOST ran all 6 routes in one process in the HARDWARE order (`OSK_STREAM_SIM=card`,
+before the change):
+
+| route (cumulative since boot) | HARDWARE events / avg / big avg fr | HOST events / avg / big avg fr |
+|---|---|---|
+| approach | 426 / 54.7 / 45.3 | 424 / 69.6 / 62.4 |
+| interior | 503 / 49.4 / 40.1 | 501 / 62.4 / 54.6 |
+| flythrough | 746 / 34.9 / 29.1 | 713 / 45.5 / 40.6 |
+
+- Event counts match within 5%. The approach histogram has the same shape (≥ 64 frames: HARDWARE 209, HOST 232).
+- HOST is ~25-35% slower in frames because the `card` model spends more IO time than the real card: approach IO busy
+  7.9 s HOST vs 5.8 s HARDWARE, which matches T-R2's ~1.1 ms per-read fixed cost on HARDWARE vs 3.3 ms in the model.
+- The flythrough window is 3.3 frames on HOST vs ~2.9 on HARDWARE.
+
+**Finding 3: the latency is request order inside a saturated burst, not IO capacity.** HOST approach, before:
+- Phases of big refs: `res_queue` **2598 ms** (92%), `io_queue` 194, `io_read` 10, `pump` 18, `gate` 8, `draw` 0.1.
+- In the first 7 s the card is 97-100% busy. IO time by pak: textures.osk 46% (almost all progressive mip
+  *upgrades*; the 16 px sidecar tail is already drawn), meshes.osk 33%, other systems 21%.
+- Only 16% of all IO time went to meshes of refs that were on screen and waiting. 17% went to meshes never seen
+  waiting: acquired at cell load, but off screen.
+- Why:
+  - Upgrades of near textures (priority × 0.25) outrank meshes of smaller visible refs.
+  - Freshly acquired off-screen meshes count as "touched" in the frame they are acquired.
+- T-R2's "not IO-bound" holds for the whole route, but not for the bursts that make up the average.
+- Other subsystems (collision 0x7fffff00, scripts, actors, navmesh, cells) outrank every mesh in the stream queue. They
+  hold the first ~1.4 s after a cold start. That is gameplay-critical and left as is.
+
+**Hypothesis.** If reads that make an on-screen object drawable go first (ahead of off-screen prefetch and texture
+upgrades), burst latency drops to about the time the visible meshes alone need.
+
+**Implementation.**
+1. Residency issue order and stream priority (`engine/asset/resource.c`):
+   - A non-resident request touched in the current or previous update gets class weight `visible_boost`.
+   - Prefetch keeps weight 1 and upgrades 0.25.
+   - A new `seen_frame`: an acquire alone no longer counts as visible.
+   - Texture upgrades hold at most `max_upgrades_in_flight` = 4 of the 16 in-flight slots.
+2. Scale-in (`engine/world/world.c`): the 8-frame T-S1 vertex scale-in now runs only for refs that would pop. That
+   means seen while loading, or their cell just became ready in view. Refs whose mesh was already drawable when they
+   entered the view (turning, loaded off screen) draw at full size at once. Before, every such ref "grew in".
+   - Walk: 52 of 109 scale-ins were of this kind.
+   - Interior and vista: all of them were.
+3. A/B knobs: `OSK_RES_P5` / `res_p5.txt` ("1 0" = old order) and `OSK_WORLD_FADE_UNSEEN` / `fade_unseen.txt`.
+   "Before" below is the same binary with both knobs set to the old behaviour.
+
+**Sweep (HOST approach, card, `boost cap issue`; single runs unless noted).**
+
+| config | big avg fr (since init) | max fr | all-refs window avg fr | low_mip avg | longest incomplete ms |
+|---|---|---|---|---|---|
+| 1 0 8 (old) | 60.1 | 164 | 79.6 | 155 | 7030 |
+| 4 4 8 | 34.5 | 123 | 48.0 | 171 | 5519 |
+| 16 4 8 (3 runs) | 26.2-27.0 | 103-105 | 15.4-18.5 | 186-188 | 4628-4651 |
+| **64 4 8 (3 runs)** | **26.4-27.9** | **58-76** | **4.6-6.3** | 181-183 | **3778-3837** |
+| 16 2 8 / 16 8 8 / 16 0 8 | 25.4 / 26.8 / 27.2 | 89 / 105 / 105 | 13.4 / 17.7 / 17.9 | 175-193 | ~4610 |
+| 16 4 16 | 26.7 | 102 | 16.2 | 188 | 4546 |
+
+- **Decision:** `visible_boost` 64, upgrade cap 4. The cap's exact value and `max_issue_per_update` 16 make no clear
+  difference.
+
+**Measurement (HOST, `scripts/bench_slice.sh host`, `OSK_STREAM_SIM=card`, each route its own process; mean of 2 runs per
+configuration).** The appear columns count since init. The process starts at the route start, so they include the
+start-up burst.
+
+| route | appear all avg / max fr | big ≥ 8 px avg / max fr | big window ms (res_q/io_q/read/pump/gate) | longest incomplete ms | complete frames | late | low_mip avg | CPU avg / p95 ms | residency p95 / world p95 ms |
+|---|---|---|---|---|---|---|---|---|---|
+| approach before | 69.2 / 165 | 61.8 / 140 | 2846 (2595/216/10/18/8) | 7022 | 524 | 38 | 153 | 0.60 / 0.99 | 0.11 / 0.33 |
+| approach after | **26.0 / 61** | **25.6 / 55** | **115** (33/42/22/14/4) | **3779** | 604 | 25 | 190 | 0.59 / 1.08 | 0.11 / 0.35 |
+| bridge_idle before | 118.1 / 223 | 98.3 / 208 | — (6897, warm-up stragglers) | 8779 | 846 | 11 | 72 | 0.65 / 1.12 | 0.08 / 0.37 |
+| bridge_idle after | **54.9 / 95** | **51.6 / 70** | no events in the window | **0** | 901 | 0 | 89 | 0.41 / 0.88 | 0.05 / 0.26 |
+| interior before | 50.1 / 93 | 38.9 / 75 | — | 0 | 661 | 0 | 53 | 0.28 / 0.54 | 0.02 / 0.12 |
+| interior after | **24.3 / 61** | **22.1 / 29** | — | 0 | 661 | 0 | 53 | 0.17 / 0.35 | 0.02 / 0.07 |
+| walk before | 97.2 / 233 | 85.5 / 198 | 3345 (3187/136/5/16/0) | 9164 | 354 | 29 | 59 | 0.66 / 1.11 | 0.12 / 0.29 |
+| walk after | **49.1 / 78** | **47.7 / 70** | **79** (18/23/12/24/0) | **152** | 412 | 6 | 80 | 0.63 / 1.03 | 0.12 / 0.31 |
+| flythrough before | 76.7 / 223 | 67.4 / 198 | 125 (29/59/12/19/5) | 8781 | 674 | 8 | 109 | 0.71 / 1.34 | 0.13 / 0.54 |
+| flythrough after | **36.1 / 81** | **36.2 / 76** | **87** (24/31/11/19/3) | **524** | 716 | 8 | 123 | 0.56 / 1.07 | 0.12 / 0.44 |
+| vista before | 52.1 / 147 | 51.1 / 147 | — | 0 | 601 | 0 | 45 | 0.53 / 0.93 | 0.00 / 0.35 |
+| vista after | **32.6 / 60** | **32.5 / 60** | — | 0 | 601 | 0 | 47 | 0.45 / 0.76 | 0.03 / 0.27 |
+
+- Placeholder draws, failed reads and alloc failures: 0 in every run. Texture peak is unchanged or lower (approach
+  46.1 → 44.9 MB).
+- Reads and IO busy are unchanged (−6% to +2%): the same bytes are read, in a different order. The exception is
+  vista, 24 → 298 ms, where texture upgrades moved from the warm-up into the window.
+- Cell settle p50 on approach: 1040 → 409 ms.
+- **Cost:** objects drawn with at least one texture still at its 16 px tail (`low_mip_avg`) rise 0-25% (approach
+  153 → 190). Texture sharpness now waits for object presence. Upgrades still run, 4 at a time, and the visible-first
+  burst ends sooner.
+- CPU frame, residency and world zones are unchanged within HOST noise. The single max spikes (2-17 ms) appear in
+  both configurations; they are host scheduling.
+- After the change, the phases of a burst-time big ref are spread out (`io_queue` ~ `res_queue` ~ `read` + `pump`).
+  No single phase dominates any more.
+- In motion (flythrough), every waited big ref was visible from the first build after its cell became ready: the
+  remaining pop-in is the detail-ring boundary.
+  - `cells_late`: 68 cells, avg 75 ms, in view before their refs were known.
+  - Those refs then wait ~90 ms for their mesh.
+- HOST playlist in the HARDWARE order (one process, cumulative, after):
+  - approach 424 → 442 events, big 62.4 → **25.1** frames;
+  - interior big 54.6 → 22.2;
+  - flythrough big 40.6 → **17.0**.
+
+**EMULATOR (Vita3K, correctness only; build with the defaults; approach + walk in one process; `stream_sim.txt` "3300
+82").**
+- 0 placeholder draws, 0 failed reads, 0 alloc failures.
+- Approach `appear` 437 events; big ≥ 8 px avg 32.7 frames, max 64 (since boot). Route window big 3.8 frames.
+- Scale-ins: 240 started, 19 skipped as unseen (approach); walk 0 started, 12 skipped.
+- Window shots at 20 / 26 / 40 s show no white or placeholder objects and sharp near textures.
+- Two `not found in any pak` warnings also appear in T-R2.
+
+**Decision: ACCEPTED (HOST + EMULATOR).** Defaults: `visible_boost` 64, `max_upgrades_in_flight` 4, `fade_unseen` 0.
+
+**HARDWARE A/B (lead, after merging; clean build):**
+1. `scripts/vita_auto.sh --no-matrix --file res_p5.txt="1 0" --file fade_unseen.txt="1" --tag p5_off`
+2. `scripts/vita_auto.sh --no-matrix --no-build --tag p5_on`
+
+Compare per route:
+- `appear_route.big_ge8px` and `appear_phases.big_ge8px` (avg_ms and the phases);
+- `appear.big_ge8px` (cumulative, comparable with e7f9d51);
+- `readiness.low_mip_avg` and `incomplete_ms_max`;
+- `cpu`.
+
+The log of run 1 must say `res: visible_boost 1.0, max_upgrades_in_flight 0`. No pak changes.
+
+**Next levers.**
+- Cold-start / teleport second: collision, scripts, actors and cells outrank all meshes. Collision near the player is
+  needed first, but its outer cells could rank below visible meshes.
+- Texture upgrade reads: a tail-first mip order (T-R2) would make them coalesce.
+- Ring-boundary pop in motion: a distance-dithered fade-in, or LOD → full-detail cross-fade (renderer).
+
 ## 2026-12-08 — T-R2 HARDWARE A/B: coalescing off vs on, re-laid-out paks (e7f9d51)
 
 The 7 re-laid-out paks were copied over USB (md5 verified). Runs: engine_20261208_1834_e7f9d51_r2_coal_off
