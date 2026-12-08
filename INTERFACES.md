@@ -1060,6 +1060,24 @@ named new field/flag rather than changing existing layouts.
     - Env `OSK_REPLAY_WATCH=<ref>`, `OSK_QG_TRACE`, `OSK_VEH_TRACE`, `OSK_FILL_TRACE` (alias fills over 3 ms).
     - `scripts/build_helgen_data.sh` builds the Tamriel y −25..0 region data dir with the existing converters.
 
+- **Quest start slicing (T-QSPIKE, 2026-12-09; engine APIs only, no data or save-format change):**
+  - `engine/quest/quest.h`:
+    - `OskQuestConfig.start_slice_us` / `OskQuestAppConfig.start_slice_us`: wall-clock µs per update for story-manager
+      and Quest.Start alias fills. 0 (the OskQuestConfig default) = synchronous, as before. quest_app uses 400
+      (env `OSK_QUEST_START_SLICE`).
+    - `osk_quest_sys_set_start_slice(qs, us)` (0 also finishes pending starts), `osk_quest_starts_pending(qs)`,
+      `osk_quest_update_parts(qs, us[4])` (last update: scenes, starts, AI, scripts).
+    - `osk_quest_story_event`: a started quest is RUNNING on return but may still be filling aliases; OnInit and the
+      startup stage run when the fills finish. `osk_quest_start`, `osk_quest_set_stage`, `osk_quest_stop` and
+      `osk_quest_save` finish a pending start first.
+    - Stats: `OskQuestQ2Stats.starts_deferred`, `start_updates_max`, `start_us_max`, `start_run_us_max`;
+      `OskQuestAiStats.trig_runs/_us_max/_us_sum`, `scan_runs/_us_max/_us_sum`.
+  - Papyrus: `Quest.Start()` and `Keyword.SendStoryEventAndWait()` are latent while the start is pending (same result).
+    `Quest.GetAlias()` and OnDeath to an alias finish a pending start first.
+  - Trigger volumes are checked round-robin (each ref every 0.1 s); alias load events go out over 8 updates.
+  - Tools: osk-quest-replay env `OSK_REPLAY_FRAMES=<file>` (per-frame µs, appended), `OSK_REPLAY_SLOW=<us>`;
+    `OSK_FILL_TRACE=<us>` (threshold; empty = 3000 µs).
+
 - **Actor shading (T-CHARS, 2026-12-09; mesh v1.6 + actors NPCA look row v2, both additive, layouts unchanged):**
   - Mesh v1.6 (`shared/include/osk/mesh.h`, block "[v1.6] actor shading"):
     - New shader class `OSK_SHADER_FACEGEN = 9`: a type-4 FaceGen head WITH a facetint texture (texture set slot 6).
