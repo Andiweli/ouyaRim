@@ -1,4 +1,4 @@
-/* Soundscape table "OSSC" v1 (proposal; owner Agent H2). One payload in soundscape.osk:
+/* Soundscape table "OSSC" v1 (contract v1; owner Agent H2, adopted 2026-12-08). One payload in soundscape.osk:
  *   key  = OSK_SSC_KEY, type = OSK_ASSET_RECORDS
  * Built by tools/oskc osk-soundscape from MUSC/MUST (music), REGN RDAT type 7 (region sounds + music),
  * WTHR SNAM (weather sounds), CELL XCLR/XCMO (per-cell regions + music), REFR of SOUN/ACTI/MSTT/LIGH with a

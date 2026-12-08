@@ -19,6 +19,7 @@ OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
 # 4) audio (sounds/music/voices, ~30 s; skip with OSK_SKIP_AUDIO=1)
 if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
   "$B/osk-audio" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT"
+  "$B/osk-soundscape" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT" --music "$OUT/music.osk"
 fi
 # 5) second world pass so reference spheres use the real mesh bounds
 OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"

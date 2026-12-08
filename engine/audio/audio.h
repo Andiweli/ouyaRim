@@ -17,7 +17,7 @@
 #define OSK_AUDIO_VOICES 32u
 #define OSK_AUDIO_MAX_STREAMS 8u
 #define OSK_AUDIO_MAX_GRAIN 1024u
-#define OSK_AUDIO_MAX_PAKS 4u
+#define OSK_AUDIO_MAX_PAKS 8u
 #define OSK_AUDIO_CACHE_SLOTS 256u
 
 typedef u32 OskVoice; /* 0 = none */

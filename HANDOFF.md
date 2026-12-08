@@ -69,3 +69,6 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   V (Vita3K hwsim, separate repo). 7 agents running.
 - S merged: scripts.osk (10,015 scripts, 0 failures; VMAD 16,148 forms) + engine/script VM (module `script`); contract
   osk/script.h, OSK_ASSET_SCRIPT = 12. Natives mostly stubbed; next = quest/alias module (T-Q1).
+- H2 merged: soundscape.osk (OSSC, osk/soundscape.h) + engine/audio/soundscape.c: Skyrim music types/tracks (town music
+  via location keyword, [M]), region/weather ambience, 8306 emitters, footsteps (material = dirt until collision hits
+  carry triangle materials). OSK_AUDIO_MAX_PAKS raised to 8. Pending: combat trigger, interior cell attach hook (R1).
