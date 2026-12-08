@@ -69,4 +69,5 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-F5 | NAVM/NAVI navmesh + A* pathfinding, furniture markers (sit/sleep/work) for schedules | F5 | engine/actor, tools/oskc navmesh/furniture, navmesh.osk | DONE (merged) |
 | T-G1 | Player body (3rd/1st person), stats + regen, melee combat + damage API, HUD (compass/bars/crosshair) | G1 | engine/game, engine/hud (new), osk_gfx_rect | RUNNING |
 | T-E4 | GPU state efficiency: terrain sort by layer set + bind cache, shared material UBs, distant terrain LOD texture, per-draw/GPU timing instrumentation | E4 | engine/gfx, engine/shaders, world terrain emission | DONE (merged; H3 LOD texture + fixed layer slots open) |
+| T-H3 | Dialogue voice: audio clip duration + voice state API, dialogue lines timed by the real clip, slice voice coverage from the records v1.4 tables (voices_generic.osk) | H3 | engine/audio (API), engine/dialogue, tools/oskc voice_select + osk-audio --slice-voices, build_data.sh stage 8 | DONE (branch t3/dialogue-voice-coverage) |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | FIRST RUN DONE 12:40 (bench/hardware/engine_20261208_run1) |

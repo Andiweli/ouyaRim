@@ -162,3 +162,11 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - **First engine HARDWARE run (12:40, build 63efb34):** GPU-bound, sampled GPU frame 35-44 ms, CPU 8.5-19 ms; 30 fps
   only on the walk route. GPU pools 95.9/96 MB in the flythrough. Raw bench/hardware/engine_20261208_run1/.
   Vita still has ux0:data/opensk/route.txt (routes rerun on each launch until deleted).
+- H3 (branch t3/dialogue-voice-coverage): osk_audio_clip_duration (payload header, no decode) + osk_audio_voice_state
+  (PENDING/PLAYING/DONE); dialogue lines last clip + 0.3 s from voice start (text estimate fallback); voice type via
+  osk_actors_traits_npc (Whiterun guards had none). voices_generic.osk (published 12:42, 840.9 MB HOST, 25,418 lines,
+  74,412 s, 0 failures) = every line the slice's 267 actors / 46 voice types can speak that voices.osk lacks, selected from
+  DIAL/INFO/CNDP/QUST/SCEN + ACHR/NPCA (osk-audio --slice-voices, ~1 s selection + 124 s conversion; build_data.sh stage 8,
+  OSK_SKIP_VOICES_GENERIC, budget 900 MB). HOST replay: 19 Riverwood/Whiterun NPCs, every line found + clip-timed.
+  EMULATOR: Hod's greeting from voices_generic.osk queued and started by the mixer 0-30 ms after the talk. Vita3K ux0 has a
+  voices_generic.osk symlink.

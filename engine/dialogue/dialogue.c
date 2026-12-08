@@ -217,13 +217,14 @@ static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, 
     return text_seconds(osk_quest_strd(D.qs, r->text));
 }
 
-static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out) {
+/* `scene` = a scene line: start-game scenes run all over Skyrim, so their misses outside the slice are not logged */
+static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int scene) {
     char path[256];
     u64 key = osk_dialogue_voice_key(info, number, speaker, path, sizeof path);
     if (key_out) *key_out = key;
     if (!key) {
         D.st.voice_missing++;
-        OSK_LOGI("dialogue: INFO %08x response %u has no voice file for speaker %08x", (unsigned)info, (unsigned)number,
+        if (!scene) OSK_LOGI("dialogue: INFO %08x response %u has no voice file for speaker %08x", (unsigned)info, (unsigned)number,
                  (unsigned)speaker);
         return 0;
     }
@@ -240,6 +241,7 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out) {
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
     f32 clip = osk_audio_clip_duration(key);
+    if (!v && scene) return 0;
     OSK_LOGI("dialogue: voice start %s (%.2f s) at (%.0f %.0f %.0f) -> %s", path, (double)clip, (double)p.pos[0], (double)p.pos[1],
              (double)p.pos[2], v ? "queued" : clip < 0 ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
     return v;
@@ -256,7 +258,7 @@ static void start_response(void) {
     D.elapsed = 0;
     D.wait = 0;
     if (D.voice) osk_audio_stop(D.voice, 0.05f);
-    D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key);
+    D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key, 0);
     D.voice_seen_playing = 0;
     D.view.voice_playing = D.voice != 0;
     D.view.voice_state = D.voice ? OSK_VOICE_PENDING : OSK_VOICE_NONE;
@@ -442,7 +444,7 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     }
     snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, speaker));
     D.sub_left = total;
-    if (D.state == ST_IDLE) play_voice(info, r[0].number, speaker, NULL); /* first response's voice */
+    if (D.state == ST_IDLE) play_voice(info, r[0].number, speaker, NULL, 1); /* first response's voice */
     D.st.lines++;
     return total;
 }
