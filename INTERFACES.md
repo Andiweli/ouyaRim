@@ -1034,7 +1034,7 @@ named new field/flag rather than changing existing layouts.
       - Enable/DisablePlayerControls, SetPlayerAIDriven, ForceFirst/ThirdPerson, Game.ShowRaceMenu;
       - EvaluatePackage, Package.GetOwningQuest, animation-event registration;
       - plus the existing Kill/OnDeath path.
-  - Quest memory: the state block grows from 462 KB to 755 KB (96 tracked actors, flattened QAPK/QAFC, the HasRefType
+  - Quest memory: the state block grows from 462 KB to 758 KB (96 tracked actors, flattened QAPK/QAFC, the HasRefType
     index 79 KB). Loaded quest data grows by 4.5 MB (quest_ai.osk).
   - `engine/actor/actor.h`:
     - `OskActorDirective {kind, speed, goal, radius}` and `osk_actors_set_directive(ref, d|NULL)`: walk a loaded actor
@@ -1052,7 +1052,8 @@ named new field/flag rather than changing existing layouts.
   - Platform:
     - Vita New Game → `osk_app_new_game(!riverwood_start.txt)`. With the intro, the race menu opens from MQ101, not at
       New Game. `ux0:data/opensk/intro.txt` boots into the intro, accepts the race menu after 5 s and logs `intro: frame
-      N MQ101 stage S` every 600 frames.
+      N MQ101 stage S` every 600 frames. After the number of seconds in the file (default 600) it logs `intro: done` and
+      writes run_done.txt (`intro 1`), so `vita_auto.sh --file intro.txt=600` finishes unattended.
     - osk-sim: `--new-game`, `--race-accept S`.
   - Tools:
     - `osk-quest-replay --then <quest>` chains quests.

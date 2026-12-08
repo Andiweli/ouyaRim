@@ -326,6 +326,7 @@ App side (`engine/app/app.c`, T-NEWGAME):
   than 512 units off, and spawns quest-moved actors in the current location (`osk_actors_set_visitors`).
 - Vita: New Game → `osk_app_new_game(1)`. `ux0:data/opensk/riverwood_start.txt` keeps the old Riverwood start (and
   opens the race menu at once). `intro.txt` boots straight into the intro and accepts the race menu after 5 s.
+  After the number of seconds in the file (default 600) it writes run_done.txt, so vita_auto runs end on their own.
 - osk-sim: `--new-game` (stand still) and `--race-accept S`.
 
 HOST replay (osk-quest-replay, simulated player; `--then` chains quests):

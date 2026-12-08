@@ -509,6 +509,8 @@ static int file_present(const char *path) {
 
 static struct {
     int had_route, routes_done, auto_exit, done;
+    int intro, intro_done; /* intro.txt: finished after intro_s seconds (first number in the file, default 600) */
+    f32 intro_s, intro_t;
 } AUTO;
 
 /* Unattended runs (autoexit.txt): a watchdog thread forces a core dump when the main loop stops advancing for
@@ -561,7 +563,8 @@ static int heartbeat_fn(void *arg) {
 
 static void auto_run_check(OskRouteState route, int gm) {
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro)) return;
+    if (AUTO.intro && !AUTO.intro_done) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
     if (AUTO.had_route && !AUTO.routes_done) return;
     if (gm && !osk_gpu_matrix_done()) return;
@@ -569,8 +572,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     AUTO.done = 1;
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
@@ -757,6 +760,15 @@ int main(void) {
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
+        FILE *t = fopen("ux0:data/opensk/intro.txt", "r");
+        float secs = 0.f;
+        if (t) {
+            if (fscanf(t, "%f", &secs) != 1) secs = 0.f;
+            fclose(t);
+        }
+        AUTO.intro = 1;
+        AUTO.intro_s = secs >= 10.f ? secs : 600.f;
+        OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
         osk_app_new_game(1);
         S.played = 1;
     }
@@ -791,6 +803,13 @@ int main(void) {
             const OskAppRaceMenu *rm = osk_app_race_menu();
             race_open_s = rm && rm->open ? race_open_s + dt : 0.f;
             if (race_open_s > 5.f) osk_app_race_menu_accept();
+            AUTO.intro_t += dt > 0.1f ? 0.1f : dt;
+            if (!AUTO.intro_done && AUTO.intro_t >= AUTO.intro_s && osk_quest_app_sys()) {
+                AUTO.intro_done = 1;
+                OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
+                         (unsigned)frame, osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu),
+                         osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
+            }
             if (frame % 600u == 0 && osk_quest_app_sys())
                 OSK_LOGI("intro: frame %u MQ101 stage %d MQ102 stage %d", (unsigned)frame,
                          osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu), osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
