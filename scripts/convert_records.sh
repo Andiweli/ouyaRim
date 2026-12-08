@@ -11,6 +11,6 @@ if [ ! -x "$BIN" ]; then
   cmake --preset host >/dev/null && cmake --build --preset host --target osk-records
 fi
 mkdir -p "$OUT_DIR"
-"$BIN" --data "$DATA" --out "$OUT_DIR/records.osk.tmp" "$@"
-# atomic publish (other agents / Vita3K read the paks concurrently)
-if [ -f "$OUT_DIR/records.osk.tmp" ]; then mv -f "$OUT_DIR/records.osk.tmp" "$OUT_DIR/records.osk"; fi
+# osk-records publishes atomically itself (temp + rename) and keeps entries of the live records.osk that this run
+# does not produce (--no-keep-existing to disable), so it must be pointed at the live file, not a temp copy.
+"$BIN" --data "$DATA" --out "$OUT_DIR/records.osk" "$@"
