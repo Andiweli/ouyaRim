@@ -445,7 +445,7 @@ named new field/flag rather than changing existing layouts.
     - Point-light program variants are now chosen per draw: only draws whose world bounding sphere touches a frame
       light sphere use them, and the attenuation is exactly 0 outside the radius.
     - The terrain index buffer is drawn in 4-quad column bands (ACMR 1.06 → 0.66).
-  - `engine/app/app.h`: `OskAppConfig.lod_switch_cells[3]` (0 = world default {8,16,32}).
+  - `engine/app/app.h`: `OskAppConfig.lod_switch_cells[3]` (0 = world default {5,8,32} since the 2026-12-08 HARDWARE A/B; was {8,16,32}).
     - osk-sim reads `OSK_LOD_SWITCH="a b c"`; Vita reads `ux0:data/opensk/lod_switch_cells.txt`.
     - Coarser values exposed LOD-block artifacts in T-E6; root cause fixed in T-L1 (below), any value is now safe.
   - osk-sim:

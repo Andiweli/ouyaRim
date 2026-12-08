@@ -376,7 +376,7 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **Next hardware run:** the matrix includes `pl_framewide`, `terrain_rowmajor` and `mesh_lod_off`. Also try
     `gfx_param_buffer_mb` 32 vs 16.
   - **Finding for the world owner:** a coarser .bto switch (lod_switch_cells.txt "6 12 32" / "5 8 32") draws floating
-    LOD geometry. Keep {8,16,32}.
+    LOD geometry. Fixed by T-LOD1; default is now {5,8,32} after the HARDWARE A/B (BENCHMARK_RESULTS).
 - T-L1 (branch t3/fix-distant-lod-selection, distant LOD selection):
   - **Root cause of the floating LOD:** terrain LOD blocks (.btr, block-local vertices) were drawn with no world
     matrix, so every one landed at the world origin. osk-view adds the offset, which is why it never reproduced it.
