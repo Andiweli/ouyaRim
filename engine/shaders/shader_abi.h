@@ -42,7 +42,7 @@
  *
  * TEXTURE UNITS (fragment samplers; non-dependent reads only unless noted)
  *   0 diffuse / terrain layer 0 (base) / sky cloud layer 0 / water normals / UI / effect base
- *   1 normal map / terrain layer 1 / cloud layer 1
+ *   1 normal map / terrain layer 1 / cloud layer 1 / effect palette (dependent read, effect_pal*_f)
  *   2 glow (reserved) / terrain layer 2
  *   3 terrain layer 3
  *   4 terrain layer 4
@@ -89,7 +89,8 @@
 #define OSK_M_EMIT 2          /* rgb emissive * multiplier (Skyrim EmitColor), a material alpha */
 #define OSK_M_SPEC 3          /* rgb specular colour * strength (SpecularColor * MaterialData.y), a glossiness */
 #define OSK_M_PARAMS 4        /* x alpha ref (0..1), y tree sway amplitude, z soft-light wrap,
-                                  w rim power (Skyrim LightingEffectParams.xy) */
+                                  w rim power (Skyrim LightingEffectParams.xy).
+                                  Effects: y = 1 when OSK_MAT_PALETTE_ALPHA (alpha from the palette) */
 #define OSK_M_UV 5            /* xy uv scale, zw uv offset */
 #define OSK_M_EXTRA0 6        /* class specific, see below */
 #define OSK_M_EXTRA1 7
@@ -106,7 +107,7 @@
     X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
     X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
     X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(water_v) X(water_f)                              \
-    X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(blob_f) X(ui_v) X(ui_f)                 \
+    X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(blob_f) X(ui_v) X(ui_f)                 \
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v)
 
 /* Valid vertex -> fragment pairings (varyings match exactly):
@@ -115,10 +116,10 @@
  *   litnm_v -> litnm_f, litnm_spec_v -> litnm_spec_f, litnm_pl2_v -> litnm_pl2_f
  *   terrain_v -> terrain_f, lodmsn_v -> lodmsn_f
  *   sky_v -> sky_f, skycloud_v -> skycloud_f, water_v -> water_f
- *   effect_v -> effect_f | effect_add_f | effect_at_f | blob_f, ui_v -> ui_f
+ *   effect_v -> effect_f | effect_add_f | effect_at_f | effect_pal_f | effect_pal_add_f | blob_f, ui_v -> ui_f
  *   lit_skin_v | lit_skin_pl4_v -> lit_f | lit_at_f, litnm_skin_v -> litnm_f,
  *   litnm_skin_pl2_v -> litnm_pl2_f   (OSK_VF_SKINNED)
- * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uTex. */
+ * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex. */
 
 #ifndef OSK_ABI_CG
 #include <osk/types.h>

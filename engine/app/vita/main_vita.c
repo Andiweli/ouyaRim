@@ -72,6 +72,7 @@ int main(void) {
         OSK_ZONE_BEGIN("gfx");
         osk_gfx_begin_frame();
         osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
+        osk_gfx_fade(F->fade); /* door / loading transitions: black overlay under the HUD */
         if (hud) {
             /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
              * draw the HUD one line per call so long HUDs are not truncated. */

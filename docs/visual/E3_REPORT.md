@@ -1,6 +1,6 @@
 # E3: Vita GXM rendering, wave 3 (2026-12-08)
 
-Branch `t3/vita-gxm-rendering`, rebased on main bb06b42 (B5 contract v1.3 and F3 included).
+Branch `t3/vita-gxm-rendering`, rebased on main dde784d (B5 contract v1.3, F3 and R1 included).
 All Vita numbers below come from **Vita3K (EMULATOR)**. Draw, program, texture and UB counters are exact.
 Milliseconds are emulator CPU time and say nothing about hardware. GPU time is not measurable in Vita3K.
 
@@ -20,7 +20,11 @@ Milliseconds are emulator CPU time and say nothing about hardware. GPU time is n
 | Foliage | `OSK_MAT_SOFT_LIGHT` passes `param_h[0]` (LightingEffect1) to `OSK_M_PARAMS.z`. Before, the wrap was 0 on Vita while osk-view assumed 0.5. | gfx_resource.c |
 | State sort | Opaque, terrain and alpha-test passes are re-keyed as pass, program, diffuse texture, mesh (material-block group), with producer depth as the tie-break. SGX is a TBDR, so HSR makes opaque order irrelevant for overdraw. Sky, water and translucent keep the producer keys. `OSK_GFX_F_WORLD_ORDER`, or the file `ux0:data/opensk/gfx_world_order`, restores producer order for A/B tests. | gfx_submit.c, gfx_gxm.c, gfx.h |
 | Stats | `osk_gfx_extra_stats()`: skipped submeshes, sky, skinned and translucent draws, point lights, UB rebinds. Gfx logs one stats line every 300 frames. | gfx.h, gfx_submit.c, gfx_gxm.c |
-| HUD | The GPU line was ~100 columns (78 fit at 12 px/glyph). It is now split into two lines with the extra stats. | engine/app/vita/main_vita.c |
+| Purple fire | **Root cause:** the campfire / blackreach-flame / banner-burn heat-haze planes are BSEffect/BSLighting refraction shapes whose diffuse slot holds a normal map (`effects/vaportilenormal_n.dds`, `darkswirlsinvert_n.dds`). Main's renderer still draws them as plain textures, which shows up blue-purple. This branch skips them (`OSK_MAT_REFRACTION`, and diffuse == normal before v1.3). A scan of all 7902 meshes in meshes.osk finds no other submesh that samples an `_n`/`_msn` texture as its diffuse once those two rules apply. | gfx_resource.c |
+| Palette | Greyscale-to-palette effects (`OSK_MAT_PALETTE_COLOR/ALPHA`: the fire and ember layers of every woodfire) get `effect_pal_f` / `effect_pal_add_f`: rgb = palette(base.g, 0.5), alpha = palette(base.a, 0.5) when PALETTE_ALPHA (material PARAMS.y). The palette handle is taken from `OskMaterialTextures.env` and bound at unit 1. The variant is used only while that handle is non-zero (`gfx_sub_program`), so until the asset layer delivers it (request 4) these layers keep drawing the raw greyscale texture × BaseColor (neutral grey-white, not purple). | effect_pal*_f.cg, inc_effect_frag.cg, gfx_resource.c, gfx_internal.h, gfx_submit.c, shader_abi.h |
+| Interior | `OskFrameView.interior != 0` skips the sky pass (no dome draw). | gfx_submit.c |
+| Fade | `osk_gfx_fade(f32 alpha)`: full-screen black overlay (clear program with alpha blending), drawn in `osk_gfx_end_frame` before the debug text. Persistent until changed. main_vita.c calls `osk_gfx_fade(F->fade)` after submit (one line). | gfx.h, gfx_submit.c, gfx_gxm.c, gfx_program.c, main_vita.c |
+| HUD | Main's HUD (lead rewrite) is kept as is. The extra stats go to the log instead of the HUD. | engine/app/vita/main_vita.c (fade line only) |
 | Bench | bench/gxm/skin.c builds a 3-bone tube as a real OSKM + OskSkinHeader payload and loads it through the OskGpuApi zero-copy path. New verification scene `skin` / `skin_pl` (6 bending tubes, 2 coloured point lights). run_vita3k.sh window-captures them in QUICK mode. | bench/gxm/* |
 
 ## Captures (not committed; `/Users/jwalr/OpenSK-Vita-data/captures/e3/`)
@@ -42,7 +46,8 @@ Texture changes count every unit bind (terrain binds 5). UB rebinds don't drop b
 show the cost of the extra radix passes (the re-keyed keys vary in more bytes). That cost needs hardware timing.
 
 ## Shader cost notes (psp2cgc static, see SHADER_STATS.md)
-- effect_v 26 → 39 USSE instr (falloff). effect_at_f 11. sky_f 23 → 24 (float disc), sky_v unchanged.
+- effect_v 26 → 39 USSE instr (falloff). effect_at_f 11. effect_pal_f / effect_pal_add_f 18 instr, 2 temps,
+  1 dependent texture read (effect_f 7). The palette-alpha read sits behind a uniform branch. sky_f 23 → 24 (float disc), sky_v unchanged.
 - lit_skin_v 87 (lit_v 37), litnm_skin_v 107 (litnm_v 51), lit_skin_pl4_v 155, litnm_skin_pl2_v 158.
   Default buffer is 780 words, 3120 B per draw worst case.
 - Header field 0x34 reads 48 for lit_skin_v / litnm_skin_v and 8 for the larger skinned PL variants. Its meaning
@@ -71,7 +76,10 @@ The app has no deterministic camera-pose or HUD-off capture mode. Request below.
   capture. They may be occluded, or the palette space (skin → object, inverse bind applied) may disagree. The gfx
   path is verified with synthetic palettes in bench/gxm. F3 should check with a clear view.
 - Clouds: no texture binding yet (`osk_gfx_set_sky_textures` is not called). meshes/sky/clouds.nif layers are skipped.
-- Not implemented: soft effects (needs a depth read), effect lighting, greyscale palette, rim light, refraction pass.
+- Not implemented: soft effects (needs a depth read), effect lighting, rim light, refraction pass.
+- Greyscale palette: the shader side is done but inactive until request 4 lands. It has not been verified in Vita3K
+  (no palette handle reaches gfx yet). The palette row v = 0.5 is the contract's guess.
+- Fire meshes on main render purple because of the refraction planes. That is fixed here once this branch merges.
 - `sceGxmTextureSetU/VAddrMode returned UNSUPPORTED` in Vita3K (pre-existing: REPEAT on a linear NPOT texture).
 - The Vita3K "write protected region" access-violation lines also appear in earlier runs (4 per run). They are not new.
 - Vita3K window shots can capture a foreign emulator window (the hwsim fork runs outside the lock and its window
@@ -84,4 +92,7 @@ The app has no deterministic camera-pose or HUD-off capture mode. Request below.
    HUD off, so Vita3K frames can be diffed with osk-view pixel for pixel.
 3. tools/oskview (E2): flip `set_dalc` to env's axis convention, or document why not. Decide on sun ×IMGS scale
    and the contrast pivot together with engine/env.
-4. No change to engine/common/draw.h was needed.
+4. engine/asset (resource.c `keys[4]` at load, ~line 526): for materials with `OSK_MAT_PALETTE_COLOR` or
+   `OSK_MAT_PALETTE_ALPHA`, use `env_mask_key` (the palette) as dep 3 instead of `env_key`. Effects have no env
+   cube, so `OskMaterialTextures.env` then carries the palette and gfx picks it up with no other change.
+5. No change to engine/common/draw.h was needed. New public gfx API: `osk_gfx_fade()`.

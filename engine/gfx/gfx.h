@@ -74,6 +74,10 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void);
  * asset layer); 0, 0 disables them. Handles must stay alive while set. */
 void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1);
 
+/* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
+ * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
+void osk_gfx_fade(f32 alpha);
+
 /* ---- Diagnostics / tooling (bench + loading screens) ---- */
 /* Frame counter of the frame being built (starts at 1) and last frame the GPU has finished. */
 u32 osk_gfx_frame_index(void);

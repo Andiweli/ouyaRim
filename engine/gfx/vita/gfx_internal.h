@@ -156,7 +156,16 @@ typedef struct GfxSubDraw {
     u16 material;            /* index into the mesh's OskMaterial[] (late texture binding) */
     s16 program_pl;          /* point-light variant of `program` (used when the frame has point lights), -1 = none */
     u16 bone_count;          /* skinned: palette size of this submesh (osk/skin.h OskSkinSubmesh.palette_count) */
+    s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
+                                holds the palette texture (OskMaterialTextures.env); -1 = none */
 } GfxSubDraw;
+
+/* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
+ * variant when the frame has point lights, else the base program. */
+static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
+    if (d->program_pal >= 0 && d->layer[0]) return d->program_pal;
+    return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+}
 
 typedef struct GfxMeshObj {
     GfxMem mem;              /* payload (header + tables + vertices + indices) */
@@ -235,8 +244,9 @@ typedef struct GfxState {
     const void *cur_mat_ub;
 
     /* built-in programs */
-    int prog_clear, prog_text;
+    int prog_clear, prog_text, prog_fade;
     void *clear_tri;     /* static clear triangle vertices */
+    f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
 } GfxState;
 
 extern GfxState g_gfx;
@@ -244,6 +254,7 @@ extern GfxState g_gfx;
 /* submit/text internals */
 void gfx_state_reset(void);
 void gfx_clear_screen(void);
+void gfx_fade_screen(void);
 int gfx_text_init(void);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);

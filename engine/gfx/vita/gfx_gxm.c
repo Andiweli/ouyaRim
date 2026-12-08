@@ -419,6 +419,7 @@ void osk_gfx_begin_frame(void) {
 
 void osk_gfx_end_frame(void) {
     if (!g_gfx.in_scene) return;
+    gfx_fade_screen();
     gfx_text_flush();
 
     SceGxmNotification n;

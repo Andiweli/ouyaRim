@@ -92,6 +92,23 @@ void gfx_clear_screen(void) {
     s_frag_dirty = 1;
 }
 
+void osk_gfx_fade(f32 alpha) { g_gfx.fade = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha); }
+
+/* Black overlay for osk_gfx_fade (end of frame, before the debug text). */
+void gfx_fade_screen(void) {
+    if (g_gfx.fade <= 0.0f || g_gfx.prog_fade < 0) return;
+    GfxProgram *p = gfx_program(g_gfx.prog_fade);
+    gfx_set_program(g_gfx.prog_fade);
+    set_state(GFX_ST_TWO_SIDED | GFX_ST_NO_ZWRITE | GFX_ST_NO_ZTEST);
+    void *fb;
+    sceGxmReserveFragmentDefaultUniformBuffer(g_gfx.ctx, &fb);
+    float col[4] = {0.0f, 0.0f, 0.0f, g_gfx.fade};
+    gfx_uniform_write(fb, &p->fu[GFX_UF_CLEAR_COLOR], col, 4);
+    sceGxmSetVertexStream(g_gfx.ctx, 0, g_gfx.clear_tri);
+    sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
+    s_frag_dirty = 1;
+}
+
 /* ---- sort ------------------------------------------------------------------------------------- */
 
 /* LSD radix sort on 64-bit keys, 8-bit digits, skipping digits where all keys agree. Returns the
@@ -292,7 +309,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             const GfxMeshObj *m = gfx_mesh_get(it->mesh);
             if (m && it->submesh < m->sub_count) {
                 const GfxSubDraw *d = &m->subs[it->submesh];
-                int prog = (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+                int prog = gfx_sub_program(d, pl_active);
                 key = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40) |
                       ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
             }
@@ -318,7 +335,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
     if (frame_ub) build_frame_block(frame_ub, view);
     s_frame_bound = 0;
-    int sky_done = 0;
+    int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     const f32 *last_world = (const f32 *)1; /* sentinel */
     const GfxMeshObj *last_mesh = NULL;
@@ -333,7 +350,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         if (d->program < 0 || !d->index_count) continue;
         GfxProgram *p = gfx_program(d->program);
         if (p->abi) {
-            int prog = (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+            int prog = gfx_sub_program(d, pl_active);
             if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
             if (!frame_ub || !d->mat_ub) continue;
             abi_draw(it, d, prog, view, frame_ub);

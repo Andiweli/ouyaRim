@@ -163,6 +163,23 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     return p;
 }
 
+/* Greyscale-to-palette variant of a blended effect (OSK_MAT_PALETTE_COLOR), -1 = none. Selected per draw
+ * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
+ * raw greyscale texture * BaseColor. */
+static s16 palette_program(const OskMaterial *m, int layout, int base_program) {
+    if (base_program < 0 || !(m->flags & OSK_MAT_PALETTE_COLOR) || !(m->flags & OSK_MAT_ALPHA_BLEND) ||
+        (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
+        return -1;
+    int blend = blend_from_ni(m->blend_src, m->blend_dst);
+    const char *fs = blend_is_additive(blend) ? "effect_pal_add_f" : "effect_pal_f";
+    if (!has_blob("effect_v") || !has_blob(fs)) return -1;
+    return (s16)gfx_program_get("effect_v", fs, layout, blend);
+}
+
+static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
+    return (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
+}
+
 /* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
 static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3]) {
     memset(b, 0, sizeof *b);
@@ -181,6 +198,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
     b->v[OSK_M_PARAMS][1] = (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) ? 1.0f : 0.0f;
+    if (effect) b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
     b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
     b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;
     b->v[OSK_M_UV][2] = m->uv_offset[0];
@@ -342,11 +360,13 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             u32 bc = skin_sub ? skin_sub[i].palette_count : 1;
             d->bone_count = (u16)(bc > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : bc);
         }
-        if (material_skipped(mt)) { d->program = d->program_pl = -1; g_gfx_skipped_submeshes++; }
+        d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program) : -1;
+        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
         d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
+        d->layer[0] = palette_texture(d, textures);
         build_material_block(&blocks[i], mt, h->pos_scale, h->pos_bias);
         d->mat_ub = &blocks[i];
         m->tri_count += sm[i].index_count / 3;
@@ -375,6 +395,7 @@ static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterial
     for (u32 k = 0; k < m->sub_count; k++) {
         m->subs[k].diffuse = textures[m->subs[k].material].diffuse;
         m->subs[k].normal = textures[m->subs[k].material].normal;
+        m->subs[k].layer[0] = palette_texture(&m->subs[k], textures);
     }
 }
 
@@ -570,7 +591,7 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         d->ib = (const u16 *)s_terrain_ib_mem.ptr;
         d->index_count = s_terrain_ib_count;
         d->program = (s16)prog;
-        d->program_pl = -1;
+        d->program_pl = d->program_pal = -1;
         d->diffuse = layer_tex ? layer_tex[q][0] : 0;
         for (int l = 0; l < 4; l++) d->layer[l] = layer_tex ? layer_tex[q][l + 1] : 0;
         /* material block: dequantisation + layer uv rows (q.xyz,1) -> uv, 24 repeats per cell side
@@ -618,7 +639,7 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
     d->state = state;
     d->diffuse = diffuse;
     d->alpha_ref = alpha_ref;
-    d->program_pl = -1;
+    d->program_pl = d->program_pal = -1;
     m->tri_count = index_count / 3;
     return handle;
 }
