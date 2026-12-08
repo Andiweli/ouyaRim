@@ -121,3 +121,11 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   bind reduction, +8 MB mesh, +3-10% tris. Kept behind OSK_BATCH=1 (overlay world_tamriel_batched.osk, OSK_REFF_BATCHED
   bit 10). Real levers per O1: terrain quadrants dominate binds (851/1059, 5 layers each) -> sort terrain by layer set;
   dedupe identical material UBs; measure per-draw cost on hardware (T-P1). Queued for the next gfx agent.
+- V finished (separate repo /Users/jwalr/Vita3K-hwsim, branch hwsim @ 9c336ff9, HWSIM_HANDOFF.md). Calibration VPK
+  dist/VitaHWCalibration.vpk (OSKB00001, gitignored: Sony-compiled shaders). On a Vita: install, run 15-25 min plugged
+  in, copy ux0:data/hwcal/results_*.json, `hwsim/tools/hwsim-calibrate all results_X.json -o hwsim/runs/fit-X`.
+  Fork binary Vita3K-hwsim, own portable folder (paks symlinked), `hwsim/tools/hwsim-run` used by bench_slice.sh hwsim.
+  All CPU/syscall/GPU/storage coefficients PROVISIONAL until that run. First PREDICTED (uncalibrated) riverwood_walk:
+  30 fps, GPU-bound 26.1 ms GPU vs 12.2 ms CPU, main mem peak 198.5/256 MiB, 394 storage stalls. Under hwsim the walk
+  route times out before the last waypoint (stock Vita3K arrives in 16 s; same missing-asset warnings in both) ->
+  investigate (T-P2).

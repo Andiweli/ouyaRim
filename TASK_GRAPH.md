@@ -46,7 +46,7 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-W1 | WTHR/CLMT/IMGS/LGTM conversion + time-of-day/weather runtime | W | B2 ESM | env.osk + engine/env | DONE (merged, wired into app) |
 | T-E2 | osk-view = CPU reference of Vita shading, LOD, capture+diff harness | E2 | E | benchmark renders | DONE (merged) |
 | T-L1a | App layer + osk-sim host driver on real data | Lead | C,D,F | runs | DONE |
-| T-V1 | Hardware-calibrated Vita3K fork (hwsim mode, GXM/CPU/mem/storage models) + calibration VPK + CLI | V | — (separate repo) | calibration VPK first; hwsim-run JSON | READY |
+| T-V1 | Hardware-calibrated Vita3K fork (hwsim mode, GXM/CPU/mem/storage models) + calibration VPK + CLI | V | — (separate repo) | calibration VPK first; hwsim-run JSON | DONE (repo 9c336ff9; dist/VitaHWCalibration.vpk; awaiting real-Vita calibration run) |
 
 ## Wave 3 tasks (base bee2aaf)
 | ID | Objective | Agent | Owns | Status |

@@ -130,3 +130,17 @@ Labels: **HOST** (osk-sim, mock GPU), **EMULATOR** (Vita3K), **PREDICTED** (hwsi
   draw is known (T-P1): ~200 fewer draws is worth ~8 MB only if per-draw CPU cost is high. Bigger levers found:
   terrain texture binds (sort terrain quadrants by layer set, or fewer/merged distant terrain draws) and material-UB
   dedupe (identical OskShMaterial blocks shared across meshes).
+
+## 2026-12-08 — First PREDICTED run, uncalibrated hwsim (PREDICTED, provisional coefficients; NOT hardware)
+- **Hypothesis:** the hwsim fork (Vita3K-hwsim 9c336ff9, default profile) predicts frame time and the CPU/GPU
+  bottleneck of the slice well enough to rank optimisations before real hardware is available.
+- **Implementation:** `hwsim/tools/hwsim-run OpenSKVita.vpk` with ux0:data/opensk/route.txt = riverwood_walk; paks
+  symlinked from OpenSK-Vita-data. Raw: /Users/jwalr/Vita3K-hwsim/hwsim/runs/osk-engine/ (hwsim_summary.json,
+  frames.csv).
+- **Measurement (PREDICTED, every CPU/GPU/storage coefficient provisional):** 30 fps; GPU-bound, 26.1 ms GPU vs
+  12.2 ms CPU per frame; main memory peak 198.5 / 256 MiB; 394 storage stalls. The walk timed out before the last
+  waypoint (it arrives in stock Vita3K), so the route did not play back as recorded. GXM bench: 59.6 fps,
+  display-bound.
+- **Decision:** not usable for decisions until (1) the calibration VPK has run on a real Vita and held-out errors are
+  in hwsim ACCURACY.md, and (2) the walk timeout under hwsim is understood (T-P2). The GPU-bound direction agrees
+  with O1/E4's draw/bind focus but is not evidence of it.
