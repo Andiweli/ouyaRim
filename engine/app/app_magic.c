@@ -67,6 +67,7 @@ static struct {
     f32 freeze_t;            /* capture aid: magic + fx frozen (world keeps running) so 1 s window shots catch events */
     u32 freezes;
     u8 freeze_pending;
+    f32 freeze_delay;        /* streams: let the particles reach the target first */
     /* stats / logs */
     u32 frame, sounds_played, sounds_missing, hits_logged;
     u32 missing_sndr[16], missing_n;
@@ -131,7 +132,13 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
         osk_actors_knockback(id, v, M.m.gmst.knockback_time);
     }
     if (M.on_hit) M.on_hit(id, npc, e);
-    if (M.autoplay && e->first) M.freeze_pending = 1; /* first contact of a stream / bolt / wave: capture freeze */
+    if (M.autoplay && e->first && !M.freeze_pending) { /* first contact of a stream / bolt / wave: capture freeze */
+        M.freeze_pending = 1;
+        M.freeze_delay = 0.f;
+        for (int h = 0; h < OSK_MAGIC_HANDS; h++)
+            if (M.m.hand[h].spell && M.m.hand[h].spell->form_id == e->spell && M.m.hand[h].spell->cast_type == OSK_CAST_CONCENTRATION)
+                M.freeze_delay = 0.6f;
+    }
     if (e->first || e->killed || e->archetype == OSK_MGEF_ARCH_STAGGER || (M.hits_logged++ % 60) == 0) {
         OskCombatant *c = osk_combatant_get(id);
         OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s%s -> health %.0f%s", (unsigned)id,
@@ -494,13 +501,15 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
         int mid = 0;
         for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
             mid |= M.m.proj[i].live && M.m.proj[i].kind == 0 && M.m.proj[i].travelled > 0.45f * M.target_dist && M.freezes == 0;
-        if (mid || M.freeze_pending) {
+        if (M.freeze_pending && M.freeze_delay > 0.f) M.freeze_delay -= f->dt;
+        if (mid || (M.freeze_pending && M.freeze_delay <= 0.f)) {
+            M.freeze_pending = 0;
             M.freeze_t = 3.f;
             M.freezes++;
             OSK_LOGI("magic: automagic freeze 3 s (%s)", mid ? "projectile in flight" : "first contact");
         }
     }
-    M.freeze_pending = 0;
+    if (M.freeze_t > 0.f || M.freezes >= 3) M.freeze_pending = 0; /* contacts during a freeze do not queue another */
     osk_magic_fx_build_draws(view, draws);
     merge_lights(view, f->fade);
     M.frame_us = (u32)(osk_time_us() - t0);
