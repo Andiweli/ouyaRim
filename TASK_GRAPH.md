@@ -97,6 +97,9 @@ resolved, we have a smooth (M1 -> 30fps, M2 -> 40fps, M3 -> 60fps), and we can s
 graphical features. Make sure the HUD looks the same as it would in game, and the game looks and feels as close as
 possible to the original."
 
+User addition (verbatim): "Also make sure that new games start truly new games with the intro sequence playing oiut
+character creator menu all that is expected".
+
 Frame-rate milestones. All are HARDWARE measurements on a charged Vita, in one session, on every bench route and every
 gpu_matrix pose, with unsampled frames only:
 
@@ -117,3 +120,5 @@ better water or more grass, then gets a measured ms cost that must fit inside th
 | T-QUEST | Quests progress without forced stages: dialogue topics/conditions, AI packages, scenes, triggers, combat progression | — | TODO |
 | T-M2 | 25 ms frame: distant alpha-tested fragment reduction, T-V3b CPU, LOD-block overlay A/B | — | TODO |
 | T-M3 | 60 fps profile | — | TODO |
+| T-NEWGAME | New Game starts a truly new game: MQ101 intro played out (Helgen cart ride scene, execution, Alduin attack, Helgen Keep escape), no Riverwood spawn, no forced stages | — | DEP T-WORLD (Helgen region + Helgen Keep interiors), T-QUEST (scenes, AI packages), T-CHARGEN |
+| T-CHARGEN | Character creation (RaceSex menu, racesex_menu.gfx look): 10 races, sex, presets, sliders via FaceGen .tri morphs (569 .tri in Meshes BSA), head parts (hair/beard/eyes/brows/scars), face tint layers, name entry, showracemenu at the MQ101 stage | — | TODO |
