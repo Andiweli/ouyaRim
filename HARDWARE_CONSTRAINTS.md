@@ -132,9 +132,24 @@ second GPU pass at scaled clocks (333/222/166/111, t > 608 s): not used in this 
 | sceKernelDelayThread(1 us) | ~396 us | never sleep for short waits |
 | zlib / lz4 decompress (64 KiB chunks) | 21.6 / 31.5 MB/s output | decompression is CPU-expensive: prefer in-place payloads |
 
+### Calibration 0.3.0 (HARDWARE, 2026-12-08 13:47, same Vita; raw bench/hardware/hwcal_20261208_134710.json)
+
+| Item | Measured | Engine implication |
+|---|---|---|
+| **Storage sequential read (ux0 memory card), 4 / 16 / 64 / 256 / 1024 KiB requests** | **7.0 / 9.0 / 10.9 / 11.9 / 12.0 MB/s** | streaming is storage-bound: ~12 MB/s ceiling, a 1 MB texture costs ~85 ms of read time |
+| Storage random read 4 / 16 / 64 / 256 / 1024 KiB | 3.3 / 3.4 / 6.8 / 22.7 / 87.9 ms | ~3.3 ms fixed per random request: coalesce reads, avoid many small ones |
+| Small file open+close / getstat / first 4 KiB read | 0.68 / 0.31 / 15.9 ms | never open per-asset files: keep paks open (already the design) |
+| Async read while computing | 9.8 MB/s, main-thread compute keeps 98% | IO thread does not hurt the game thread |
+| Stream payloads 20-500 KiB | 29 ms latency, 113 us per KiB | ~8.8 MB/s effective for typical asset sizes |
+| **Triangles, shuffled index order vs cache-friendly order** | **15.9 vs 5.5 ms** (2.9x) | vertex-cache order of index buffers matters a lot: optimise mesh index order offline |
+| VS 32 MAD, shuffled vs ordered | 32.6 vs 11.4 ms | same effect with heavier vertex shaders |
+| **VS + FS in the same draws: vs128+fs64 / vs32+fs16 / vs128+fs16** | **60.3 / 17.1 / 44.4 ms** vs sums of the separate runs 60.2 / 16.7 / 44.3 ms | **vertex and fragment work do NOT overlap**: GPU frame time ~= vertex time + fragment time |
+| Large full-screen triangles, 64 / 256 draws | 3.5 / 14.1 ms (~55 us per full-screen draw) | |
+| CPU NEON read bandwidth, main cached 8 KiB / 128 KiB / 1 MiB / 8 MiB working set | 2,309 / 590 / 578 / 131 MB/s; CDRAM 108 MB/s | CPU reads from CDRAM are slow: never read GPU buffers back on the CPU |
+
 ## Still to measure (needs a physical Vita)
 
-Sequential storage read throughput (calibration storage test was cut short: card full); free pools with
+Free pools with
 `ATTRIBUTE2=12` in the engine; engine route frame times (T-P1).
 
 ## Agent C measurements (Vita3K = EMULATOR; R = retail 3.65 results from ~/MoreMem-Vita, not re-run)
