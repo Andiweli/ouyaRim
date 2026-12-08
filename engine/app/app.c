@@ -1215,7 +1215,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     if (osk_dialogue_active()) { /* Q2 conversation owns CROSS/CIRCLE/D-pad: the player stands still */
         tmp->buttons = tmp->pressed = 0;
         tmp->lx = tmp->ly = 0.f;
-    } else if (CB.autoplay) {
+    } else if (CB.autoplay && A.frame.dt > 0.f) { /* not while paused (U1: dt 0) */
         cb_autoplay(tmp, A.frame.dt);
     }
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
