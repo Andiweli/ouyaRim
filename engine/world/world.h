@@ -24,6 +24,9 @@
 #include "asset/stream.h"
 #include "common/draw.h"
 
+#include <osk/cell_ext.h>
+#include <osk/world.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -66,6 +69,10 @@ typedef struct OskWorldStats {
     u32 draws, draws_overflow, draws_terrain, draws_lod;
     u32 lod_active, lod_selected, lod_hidden, lod_culled;
     u32 build_us, update_us;  /* measured with the platform clock on the running device */
+    u32 cells_with_ext;       /* ready cells that carry an OSKX side table */
+    u32 ext_failures;         /* OSKX payloads missing/invalid although the cell flags announced one */
+    u32 rooms_visible, rooms_total; /* interior room/portal culling (last build_draws, 0 when unused) */
+    u32 refs_culled_room;
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;
@@ -89,6 +96,71 @@ const OskWorldStats *osk_world_stats(void);
 
 /* Debug/test: 0 = not loaded, bit0 = terrain acquired, bit1 = detail (refs) ready. */
 u32 osk_world_cell_state(s32 gx, s32 gy);
+
+/* ---------------- cell data access (R1: collision, doors, lights) ----------------
+ * A cell becomes "ready" when its OSKC payload AND (if the header sets OSK_CELLF_HAS_EXT, or the cell is an
+ * interior) its OSKX side table (osk/cell_ext.h) are loaded. All pointers point into the cell payloads and
+ * stay valid until the UNLOADING event for that cell (fired before the memory is released, also from
+ * osk_world_close/open/open_interior). `id` is stable while the cell is loaded (slot + 1, reused later). */
+typedef struct OskWorldCell {
+    u32 id;
+    u32 form_id;                     /* CELL form id */
+    s32 grid_x, grid_y;              /* exterior grid; 0,0 for interiors */
+    int interior;
+    const OskCellHeader *hdr;
+    const OskCellRef *refs;
+    u32 ref_count;
+    const u64 *mesh_keys;            /* OSK_ASSET_MESH keys, indexed by OskCellRef.mesh_index */
+    u32 mesh_count;
+    const OskCellLight *lights;
+    u32 light_count;
+    const OskCellExtHeader *ext;     /* NULL when the cell has no side table */
+    const OskDoorLink *doors;
+    u32 door_count;
+    const OskCellLightExt *light_ext; /* parallel to lights (NULL if absent or count mismatch) */
+    const OskCellPrim *prims;
+    u32 prim_count;
+    const u32 *links;
+    u32 link_count;
+} OskWorldCell;
+
+enum { OSK_WORLD_CELL_READY = 1, OSK_WORLD_CELL_UNLOADING = 2 };
+typedef void (*OskWorldCellListener)(void *user, int event, const OskWorldCell *cell);
+/* One listener (the app). Called on the main thread from osk_stream_pump (READY) and from
+ * osk_world_update/close (UNLOADING). Setting a listener does not replay already-ready cells. */
+void osk_world_set_cell_listener(OskWorldCellListener fn, void *user);
+/* Ready cell by id, NULL if not loaded. */
+const OskWorldCell *osk_world_cell(u32 id);
+/* Iteration: fills up to `max` pointers to ready cells, returns the count. */
+u32 osk_world_ready_cells(const OskWorldCell **out, u32 max);
+
+/* 0 closed, 1 exterior, 2 interior. */
+int osk_world_mode(void);
+/* Exterior: world form id. Interior: interior cell form id. */
+u32 osk_world_current_form(void);
+/* World id used for terrain keys (WhiterunWorld uses Tamriel's LAND: OskWorldHeader.reserved[0] when
+ * reserved[1] (PNAM) has bit 0). Equals osk_world_current_form() otherwise; 0 for interiors. */
+u32 osk_world_terrain_world(void);
+/* 1 when the cell containing pos (exterior) or the interior cell is ready (refs + OSKX). Exterior cells that
+ * do not exist in the world index count as ready (nothing to load). */
+int osk_world_ready_at(const f32 pos[3]);
+
+/* Door picking: nearest door with an OskDoorLink whose reference sphere the ray (origin, unit dir) passes
+ * through within `reach` units of the sphere surface. Returns the link (NULL none); optional outputs: the
+ * door's OskCellRef, the owning cell id, the ray distance to the sphere centre's closest approach. */
+const OskDoorLink *osk_world_pick_door(const f32 origin[3], const f32 dir[3], f32 reach, const OskCellRef **ref_out,
+                                       u32 *cell_id_out, f32 *dist_out);
+/* Looks up a door link by (cell id, ref index), e.g. from a collision ray owner. */
+const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index);
+
+/* Up to `max` (<= 4) point lights from the ready cells for a camera at cam, ranked by estimated
+ * contribution (luminance * fade * radius / distance) among lights whose radius reaches within
+ * `range_pad` of the camera. Lights flagged off-by-default or negative (OSKX) are skipped.
+ * out[i] = {x, y, z, radius, r, g, b, 0} with linear colour (sRGB 2.2 decode) * fade. */
+u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max);
+
+/* Interior room/portal culling (OSK_PRIM_ROOM / OSK_PRIM_PORTAL). On by default; 0 disables. */
+void osk_world_set_portal_culling(int enabled);
 
 #ifdef __cplusplus
 }

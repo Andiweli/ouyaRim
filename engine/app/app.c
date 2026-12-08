@@ -1,6 +1,7 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
 
+#include <osk/collision.h>
 #include <osk/hash.h>
 #include <osk/world.h>
 
@@ -13,6 +14,7 @@
 #include "asset/resource.h"
 #include "asset/stream.h"
 #include "core/frame.h"
+#include "core/heap.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -24,6 +26,7 @@
 #include "game/collision.h"
 #include "game/player.h"
 #include "game/settings.h"
+#include "platform/thread.h"
 #include "world/world.h"
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
@@ -34,7 +37,7 @@
 
 typedef struct ColSlot {
     s32 gx, gy;
-    u8 state; /* 0 free, 1 loading, 2 added, 3 missing */
+    u8 state; /* 0 free, 1 loading, 2 added, 3 missing, 4 loading but stale (location changed) */
     u8 *buf;
     OskStreamId req;
 } ColSlot;
@@ -53,7 +56,7 @@ static struct {
     int snap_pending;
     f32 last_cam[3];
     int have_last_cam;
-    char hud[768];
+    char hud[1024];
     u32 frame_index;
     OskEnv env;
     OskEnvState env_state;
@@ -79,6 +82,7 @@ void osk_app_default_config(OskAppConfig *cfg) {
     cfg->max_draws = 8192;
     cfg->start_hour = 12.f;
     cfg->timescale = 20.f;
+    cfg->budget_collision_mb = 6;
 }
 
 static void mount(const char *name) {
@@ -90,12 +94,14 @@ static void mount(const char *name) {
 
 /* ------------------------------------------------------------------ collision terrain streaming */
 static u64 terrain_key(s32 gx, s32 gy) {
-    return osk_synth_key(OSK_ASSET_TERRAIN, A.cfg.world_form_id, (u32)gx, (u32)gy);
+    u32 tw = osk_world_terrain_world();
+    return osk_synth_key(OSK_ASSET_TERRAIN, tw ? tw : A.cfg.world_form_id, (u32)gx, (u32)gy);
 }
 
 static void col_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
     ColSlot *s = (ColSlot *)user;
     (void)id;
+    if (s->state == 4) { s->state = 0; return; } /* location changed while reading: drop */
     if (r != OSK_OK || s->state != 1) { s->state = r == OSK_OK ? s->state : 3; return; }
     if (osk_collision_add_terrain(A.col, dst, size) == OSK_OK) s->state = 2;
     else s->state = 3;
@@ -106,7 +112,7 @@ static void col_update(const f32 pos[3], int sync) {
     /* evict slots out of range (hysteresis +1) */
     for (u32 i = 0; i < COL_SLOTS; i++) {
         ColSlot *s = &A.col_slots[i];
-        if (s->state == 0 || s->state == 1) continue;
+        if (s->state == 0 || s->state == 1 || s->state == 4) continue;
         if (abs(s->gx - pgx) > COL_RADIUS + 1 || abs(s->gy - pgy) > COL_RADIUS + 1) {
             if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
             s->state = 0;
@@ -119,7 +125,7 @@ static void col_update(const f32 pos[3], int sync) {
             ColSlot *free_slot = NULL;
             for (u32 i = 0; i < COL_SLOTS; i++) {
                 ColSlot *s = &A.col_slots[i];
-                if (s->state != 0 && s->gx == gx && s->gy == gy) { have = 1; break; }
+                if (s->state != 0 && s->state != 4 && s->gx == gx && s->gy == gy) { have = 1; break; }
                 if (s->state == 0 && !free_slot) free_slot = s;
             }
             if (have || !free_slot) continue;
@@ -147,6 +153,598 @@ static int snap_to_ground(f32 pos[3]) {
     pos[2] = z + 2.f;
     return 1;
 }
+
+/* Location change: forget every collision terrain cell (in-flight reads are dropped on completion). */
+static void col_reset_terrain(void) {
+    for (u32 i = 0; i < COL_SLOTS; i++) {
+        ColSlot *s = &A.col_slots[i];
+        if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        if (s->state == 1) s->state = 4;
+        else if (s->state != 4) s->state = 0;
+    }
+}
+
+/* ------------------------------------------------------------------ static collision (R1)
+ * Havok-converted OSKH payloads (collision.osk, osk/collision.h) for the references of loaded cells.
+ * One payload per base mesh key, shared by every ref and cell using it (refcount), read once with the
+ * stream IO thread into a fixed heap (budget_collision_mb), evicted LRU when unreferenced. A cell becomes
+ * "collision-active" when it is within SCOL_RADIUS cells of the player (interiors: always); its instances
+ * are added in one pass once every mesh it uses is resolved (ready or known to have no collision), with
+ * the same 3x4 world matrix as rendering, group = world cell id, owner = (cell id << 16) | ref index. */
+#define SCOL_TABLE 4096u /* open addressing, power of two */
+#define SCOL_CELLS 96
+#define SCOL_RADIUS 1
+#define SCOL_MAX_INFLIGHT 8
+#define SCOL_PRIORITY 0x7fffff00u
+
+enum { SC_EMPTY = 0, SC_IDLE, SC_WAIT, SC_LOADING, SC_READY, SC_NONE, SC_BAD };
+
+typedef struct SColMesh {
+    u64 key;   /* render mesh key */
+    u8 *buf;
+    u32 size;
+    u32 lru;
+    OskStreamId req;
+    u16 refs;
+    u8 state;
+} SColMesh;
+
+typedef struct SColCell {
+    u32 id;    /* world cell id, 0 = free slot */
+    const OskWorldCell *c;
+    u8 active; /* meshes acquired */
+    u8 added;  /* instances in the collision world */
+    u32 instances;
+} SColCell;
+
+static struct {
+    OskHeap *heap;
+    void *heap_mem;
+    size_t heap_bytes;
+    SColMesh mesh[SCOL_TABLE];
+    u32 used, waiting, inflight, clock;
+    SColCell cell[SCOL_CELLS];
+    u32 instances, add_failures, budget_stalls, bad_payloads, evictions;
+    int dirty;
+} SC;
+
+static u32 scol_hash(u64 k) { return (u32)(k ^ (k >> 29) ^ (k >> 47)) & (SCOL_TABLE - 1); }
+
+static SColMesh *scol_find(u64 key, int insert) {
+    u32 h = scol_hash(key);
+    for (u32 i = 0; i < SCOL_TABLE; i++, h = (h + 1) & (SCOL_TABLE - 1)) {
+        SColMesh *m = &SC.mesh[h];
+        if (m->state == SC_EMPTY) {
+            if (!insert || SC.used >= SCOL_TABLE * 7 / 8) return NULL;
+            memset(m, 0, sizeof *m);
+            m->key = key;
+            m->state = SC_IDLE;
+            SC.used++;
+            return m;
+        }
+        if (m->key == key) return m;
+    }
+    return NULL;
+}
+
+/* Validates the part chain once (offsets, magic, counts) so queries never read out of bounds. */
+static int scol_payload_ok(const u8 *p, u32 size) {
+    u32 off = 0;
+    for (u32 guard = 0; guard < 64; guard++) {
+        if ((off & 3u) || (u64)off + sizeof(OskColShape) > size) return 0;
+        const OskColShape *s = (const OskColShape *)(p + off);
+        u32 rem = size - off;
+        if (s->magic != OSK_COLSHAPE_MAGIC || !s->tri_count || !s->node_count) return 0;
+        if ((u64)s->node_offset + (u64)s->node_count * sizeof(OskColNode) > rem ||
+            (u64)s->vert_offset + (u64)s->vert_count * 12u > rem || (u64)s->index_offset + (u64)s->tri_count * 6u > rem ||
+            (s->node_offset & 3u) || (s->vert_offset & 3u) || (s->index_offset & 1u))
+            return 0;
+        if (!s->ext_offset) return 1;
+        if ((s->ext_offset & 3u) || (u64)s->ext_offset + sizeof(OskColShapeExt) > rem) return 0;
+        const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->ext_offset);
+        if (x->magic != OSK_COLEXT_MAGIC || !x->next_part_offset) return 1;
+        off += x->next_part_offset;
+    }
+    return 0;
+}
+
+static void scol_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    SColMesh *m = (SColMesh *)user;
+    (void)id;
+    (void)dst;
+    SC.inflight--;
+    m->req = 0;
+    if (r != OSK_OK || !scol_payload_ok(m->buf, size)) {
+        if (r == OSK_OK) {
+            SC.bad_payloads++;
+            OSK_LOGW("app: bad collision payload for mesh %016llx", (unsigned long long)m->key);
+        }
+        osk_heap_free(SC.heap, m->buf);
+        osk_mem_track(OSK_MEM_PHYSICS, -(ptrdiff_t)m->size);
+        m->buf = NULL;
+        m->state = SC_BAD;
+    } else {
+        m->state = SC_READY;
+    }
+    SC.dirty = 1;
+}
+
+static void scol_acquire(u64 key) {
+    SColMesh *m = scol_find(key, 1);
+    if (!m) return; /* table full: this mesh simply has no collision (logged by stats) */
+    m->refs++;
+    if (m->state == SC_IDLE) {
+        m->state = osk_assets_find(osk_collision_key(key), NULL) ? SC_WAIT : SC_NONE;
+        SC.waiting += m->state == SC_WAIT;
+    }
+}
+
+static void scol_release(u64 key) {
+    SColMesh *m = scol_find(key, 0);
+    if (!m || !m->refs) return;
+    m->refs--;
+    m->lru = ++SC.clock;
+}
+
+static int scol_evict_one(void) {
+    SColMesh *best = NULL;
+    for (u32 i = 0; i < SCOL_TABLE; i++) {
+        SColMesh *m = &SC.mesh[i];
+        if (m->state == SC_READY && !m->refs && (!best || m->lru < best->lru)) best = m;
+    }
+    if (!best) return 0;
+    osk_heap_free(SC.heap, best->buf);
+    osk_mem_track(OSK_MEM_PHYSICS, -(ptrdiff_t)best->size);
+    best->buf = NULL;
+    best->state = SC_IDLE;
+    SC.evictions++;
+    return 1;
+}
+
+static void scol_pump(void) {
+    if (!SC.waiting) return;
+    for (u32 i = 0; i < SCOL_TABLE && SC.inflight < SCOL_MAX_INFLIGHT; i++) {
+        SColMesh *m = &SC.mesh[i];
+        if (m->state != SC_WAIT) continue;
+        if (!m->refs) { /* nobody wants it any more */
+            m->state = SC_IDLE;
+            SC.waiting--;
+            continue;
+        }
+        OskPak *pak = NULL;
+        const OskPakEntry *e = osk_assets_find(osk_collision_key(m->key), &pak);
+        if (!e || e->type != OSK_ASSET_COLLISION || e->size < sizeof(OskColShape)) {
+            m->state = SC_NONE;
+            SC.waiting--;
+            continue;
+        }
+        u8 *buf;
+        while (!(buf = (u8 *)osk_heap_alloc(SC.heap, e->size, 16)) && scol_evict_one()) {}
+        if (!buf) {
+            SC.budget_stalls++;
+            return; /* budget exhausted by referenced payloads: retry when something is released */
+        }
+        OskStreamId id = osk_stream_request_entry(pak, e, 0, buf, e->size, SCOL_PRIORITY, scol_done, m);
+        if (!id) {
+            osk_heap_free(SC.heap, buf);
+            return; /* request pool full: retry next frame */
+        }
+        osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)e->size);
+        m->buf = buf;
+        m->size = e->size;
+        m->req = id;
+        m->state = SC_LOADING;
+        SC.waiting--;
+        SC.inflight++;
+    }
+}
+
+static int scol_ref_collides(const OskWorldCell *c, const OskCellRef *r) {
+    return r->mesh_index < c->mesh_count && !(r->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) &&
+           c->mesh_keys[r->mesh_index] != 0;
+}
+
+static void scol_cell_activate(SColCell *cc) {
+    const OskWorldCell *c = cc->c;
+    for (u32 m = 0; m < c->mesh_count; m++)
+        if (c->mesh_keys[m]) scol_acquire(c->mesh_keys[m]);
+    cc->active = 1;
+    cc->added = 0;
+}
+
+static void scol_cell_deactivate(SColCell *cc) {
+    const OskWorldCell *c = cc->c;
+    if (cc->added) {
+        osk_collision_remove_group(A.col, cc->id);
+        SC.instances -= cc->instances;
+    }
+    for (u32 m = 0; m < c->mesh_count; m++)
+        if (c->mesh_keys[m]) scol_release(c->mesh_keys[m]);
+    cc->active = cc->added = 0;
+    cc->instances = 0;
+}
+
+/* Adds every instance of the cell once all of its meshes are resolved. Returns 1 when added. */
+static int scol_cell_try_add(SColCell *cc) {
+    const OskWorldCell *c = cc->c;
+    for (u32 m = 0; m < c->mesh_count; m++) {
+        if (!c->mesh_keys[m]) continue;
+        const SColMesh *sm = scol_find(c->mesh_keys[m], 0);
+        if (sm && (sm->state == SC_WAIT || sm->state == SC_LOADING)) return 0;
+    }
+    u32 n = 0;
+    for (u32 i = 0; i < c->ref_count && i < 0x10000u; i++) {
+        const OskCellRef *r = &c->refs[i];
+        if (!scol_ref_collides(c, r)) continue;
+        const SColMesh *sm = scol_find(c->mesh_keys[r->mesh_index], 0);
+        if (!sm || sm->state != SC_READY) continue;
+        const u8 *part = sm->buf;
+        for (u32 guard = 0; guard < 64; guard++) {
+            const OskColShape *shape = (const OskColShape *)part;
+            if (osk_collision_add_instance(A.col, shape, r->world, cc->id, (cc->id << 16) | i)) n++;
+            else SC.add_failures++;
+            const OskColShapeExt *x = shape->ext_offset ? (const OskColShapeExt *)(part + shape->ext_offset) : NULL;
+            if (!x || x->magic != OSK_COLEXT_MAGIC || !x->next_part_offset) break;
+            part += x->next_part_offset;
+        }
+    }
+    cc->instances = n;
+    cc->added = 1;
+    SC.instances += n;
+    return 1;
+}
+
+static void scol_listener(void *user, int event, const OskWorldCell *c) {
+    (void)user;
+    if (event == OSK_WORLD_CELL_READY) {
+        for (u32 i = 0; i < SCOL_CELLS; i++) {
+            if (SC.cell[i].id) continue;
+            memset(&SC.cell[i], 0, sizeof SC.cell[i]);
+            SC.cell[i].id = c->id;
+            SC.cell[i].c = c;
+            SC.dirty = 1;
+            return;
+        }
+        OSK_LOGW("app: static collision cell table full, cell %08x has no collision", (unsigned)c->form_id);
+    } else if (event == OSK_WORLD_CELL_UNLOADING) {
+        for (u32 i = 0; i < SCOL_CELLS; i++) {
+            SColCell *cc = &SC.cell[i];
+            if (cc->id != c->id) continue;
+            if (cc->active) scol_cell_deactivate(cc);
+            cc->id = 0;
+            cc->c = NULL;
+            return;
+        }
+    }
+}
+
+static void scol_update(const f32 pos[3]) {
+    int interior = osk_world_mode() == 2;
+    s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
+    int changed = 0;
+    for (u32 i = 0; i < SCOL_CELLS; i++) {
+        SColCell *cc = &SC.cell[i];
+        if (!cc->id) continue;
+        s32 d = interior ? 0 : abs(cc->c->grid_x - pgx);
+        if (!interior && abs(cc->c->grid_y - pgy) > d) d = abs(cc->c->grid_y - pgy);
+        if (!cc->active && d <= SCOL_RADIUS) {
+            scol_cell_activate(cc);
+            changed = 1;
+        } else if (cc->active && d > SCOL_RADIUS + 1) {
+            scol_cell_deactivate(cc);
+        }
+    }
+    scol_pump();
+    if (SC.dirty || changed) {
+        SC.dirty = 0;
+        for (u32 i = 0; i < SCOL_CELLS; i++)
+            if (SC.cell[i].id && SC.cell[i].active && !SC.cell[i].added) scol_cell_try_add(&SC.cell[i]);
+    }
+}
+
+static u32 scol_pending_cells(void) {
+    u32 n = 0;
+    for (u32 i = 0; i < SCOL_CELLS; i++) n += SC.cell[i].id && SC.cell[i].active && !SC.cell[i].added;
+    return n;
+}
+
+static OskResult scol_init(u32 budget_mb) {
+    memset(&SC, 0, sizeof SC);
+    SC.heap_bytes = (size_t)(budget_mb ? budget_mb : 6) << 20;
+    SC.heap_mem = malloc(SC.heap_bytes);
+    SC.heap = SC.heap_mem ? osk_heap_create(SC.heap_mem, SC.heap_bytes) : NULL;
+    if (!SC.heap) return OSK_ERR_NOMEM;
+    osk_world_set_cell_listener(scol_listener, NULL);
+    return OSK_OK;
+}
+
+static void scol_shutdown(void) {
+    osk_world_set_cell_listener(NULL, NULL);
+    free(SC.heap_mem); /* outstanding reads were drained by osk_world_close / stream shutdown */
+    SC.heap_mem = NULL;
+    SC.heap = NULL;
+}
+
+/* ------------------------------------------------------------------ doors & location changes (R1)
+ * CROSS on a door with an OSKX OskDoorLink within fActivatePickLength: fade out, switch exterior/interior
+ * (osk_world_open / osk_world_open_interior), place the player at the XTEL marker, then hold the player in
+ * a loading state until the destination cell, its collision terrain and its static collision are in
+ * place (bounded by DOOR_LOAD_TIMEOUT), and fade back in. No blocking reads except the world index
+ * (osk_world_open) and draining in-flight cell reads at the switch, both inside the black screen. */
+#define DOOR_FADE_S 0.3f
+#define DOOR_LOAD_TIMEOUT_S 20.f
+
+typedef struct Travel {
+    u32 world;          /* destination world (exterior) */
+    u32 interior_cell;  /* destination interior, 0 = exterior */
+    f32 pos[3];
+    f32 heading;
+} Travel;
+
+static struct {
+    int phase;
+    f32 t;
+    Travel dest;
+    u32 target_ref, target_dest;
+    const OskDoorLink *target;
+    u32 cur_world;      /* current/last exterior world */
+    int interior;
+    u32 interior_cell;
+    int env_interior;   /* env drives interior lighting (env.osk has the cell) */
+    u64 load_start_us;
+    u32 last_load_ms;
+    u32 done;
+    f32 fade;
+} DR;
+
+static void col_reset_terrain(void);
+
+static void door_find_target(const OskFrameView *v) {
+    DR.target = NULL;
+    DR.target_ref = DR.target_dest = 0;
+    if (A.camera.mode == OSK_CAMERA_FREE) return;
+    f32 fwd[3], eye[3];
+    osk_camera_basis(&A.camera, fwd, NULL, NULL);
+    memcpy(eye, A.player.pos, sizeof eye);
+    eye[2] += osk_player_eye_height(&A.player);
+    if (A.camera.mode == OSK_CAMERA_THIRD) { /* start where the view ray passes the head (as camera.c) */
+        f32 rel[3] = {eye[0] - v->cam_pos[0], eye[1] - v->cam_pos[1], eye[2] - v->cam_pos[2]};
+        f32 along = rel[0] * fwd[0] + rel[1] * fwd[1] + rel[2] * fwd[2];
+        if (along < 0) along = 0;
+        for (int i = 0; i < 3; i++) eye[i] = v->cam_pos[i] + fwd[i] * along;
+    }
+    f32 reach = A.settings.activate_length;
+    OskRayHit hit;
+    int got = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit);
+    /* exact: the ray hits the door's own (baked ANIMSTATIC) collision */
+    if (got && hit.owner != OSK_COL_OWNER_NONE && hit.distance <= reach) {
+        const OskDoorLink *l = osk_world_door_for_ref(hit.owner >> 16, hit.owner & 0xFFFFu);
+        if (l) {
+            DR.target = l;
+            DR.target_ref = l->ref_form_id;
+            DR.target_dest = l->dest_cell_form_id;
+            return;
+        }
+    }
+    /* fallback: door reference sphere along the ray (doors without collision), unless a wall is closer */
+    const OskCellRef *ref = NULL;
+    f32 t = 0;
+    const OskDoorLink *l = osk_world_pick_door(eye, fwd, reach, &ref, NULL, &t);
+    if (!l) return;
+    f32 rad = ref->sphere[3] < 192.f ? ref->sphere[3] : 192.f;
+    if (got && hit.distance < t - rad) return;
+    DR.target = l;
+    DR.target_ref = l->ref_form_id;
+    DR.target_dest = l->dest_cell_form_id;
+}
+
+static int door_dest_exists(const Travel *d) {
+    if (d->interior_cell) return osk_assets_find(osk_synth_key(OSK_ASSET_CELL, 0, d->interior_cell, 0), NULL) != NULL;
+    return osk_assets_find(osk_synth_key(OSK_ASSET_WORLD, d->world, 0, 0), NULL) != NULL;
+}
+
+static void env_enter(void) {
+    DR.env_interior = 0;
+    if (!A.env_ok) return;
+    if (DR.interior) {
+        DR.env_interior = osk_env_set_interior(&A.env, DR.interior_cell) == OSK_OK;
+        if (!DR.env_interior) OSK_LOGW("app: env has no interior %08x, using the cell's OSKX lighting", (unsigned)DR.interior_cell);
+    } else if (osk_env_set_exterior(&A.env, DR.cur_world) != OSK_OK) {
+        osk_env_set_exterior(&A.env, A.cfg.world_form_id);
+    }
+}
+
+/* Performs the switch (screen is black). Returns 0 if the destination is not converted. */
+static int travel_switch(const Travel *d) {
+    if (!door_dest_exists(d)) {
+        OSK_LOGW("app: destination %s %08x not in the mounted paks", d->interior_cell ? "interior" : "world",
+                 (unsigned)(d->interior_cell ? d->interior_cell : d->world));
+        return 0;
+    }
+    OskResult r;
+    if (d->interior_cell) {
+        r = osk_world_open_interior(d->interior_cell);
+        col_reset_terrain();
+        osk_collision_set_exterior(A.col, 0);
+        DR.interior = 1;
+        DR.interior_cell = d->interior_cell;
+    } else {
+        r = OSK_OK;
+        if (DR.interior || d->world != osk_world_current_form())
+            r = osk_world_open(osk_synth_key(OSK_ASSET_WORLD, d->world, 0, 0));
+        col_reset_terrain();
+        osk_collision_set_exterior(A.col, 1);
+        DR.interior = 0;
+        DR.interior_cell = 0;
+        DR.cur_world = d->world;
+    }
+    if (r != OSK_OK) OSK_LOGE("app: location switch failed (%d)", (int)r);
+    env_enter();
+    osk_player_place(&A.player, d->pos, d->heading);
+    A.camera.yaw = d->heading;
+    A.camera.pitch = 0;
+    A.camera.has_smooth = 0;
+    A.snap_pending = 0;
+    A.have_last_cam = 0;
+    OSK_LOGI("app: entered %s %08x at %.0f %.0f %.0f", DR.interior ? "interior" : "world",
+             (unsigned)(DR.interior ? DR.interior_cell : DR.cur_world), (double)d->pos[0], (double)d->pos[1],
+             (double)d->pos[2]);
+    return 1;
+}
+
+static void travel_begin(const Travel *d) {
+    DR.dest = *d;
+    DR.phase = OSK_APP_TRANSITION_FADE_OUT;
+    DR.t = 0;
+}
+
+int osk_app_activate(void) {
+    if (DR.phase != OSK_APP_TRANSITION_NONE || !DR.target) return 0;
+    const OskDoorLink *l = DR.target;
+    Travel d;
+    memset(&d, 0, sizeof d);
+    d.interior_cell = (l->flags & OSK_DOORLINK_DEST_INTERIOR) ? l->dest_cell_form_id : 0;
+    d.world = d.interior_cell ? DR.cur_world : l->dest_world_form_id;
+    memcpy(d.pos, l->dest_pos, sizeof d.pos);
+    d.heading = l->dest_rot[2];
+    OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
+             d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
+    travel_begin(&d);
+    return 1;
+}
+
+OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading) {
+    Travel d;
+    memset(&d, 0, sizeof d);
+    d.world = world_form_id ? world_form_id : DR.cur_world;
+    d.interior_cell = interior_cell;
+    memcpy(d.pos, pos, sizeof d.pos);
+    d.heading = heading;
+    if (!door_dest_exists(&d)) return OSK_ERR_NOT_FOUND;
+    travel_begin(&d);
+    return OSK_OK;
+}
+
+static int arrival_ready(void) {
+    if (!osk_world_ready_at(A.player.pos)) return 0;
+    if (!DR.interior && osk_collision_is_blocked_unloaded(A.col, A.player.pos[0], A.player.pos[1])) return 0;
+    return scol_pending_cells() == 0 && SC.waiting == 0 && SC.inflight == 0;
+}
+
+/* Advances the transition state machine. Returns 1 while the player must stay frozen. */
+static int door_update(const OskInput *in, f32 dt) {
+    switch (DR.phase) {
+    case OSK_APP_TRANSITION_NONE:
+        if (in && (in->pressed & OSK_BTN_CROSS)) osk_app_activate();
+        DR.fade = 0;
+        return DR.phase != OSK_APP_TRANSITION_NONE;
+    case OSK_APP_TRANSITION_FADE_OUT:
+        DR.t += dt;
+        DR.fade = DR.t / DOOR_FADE_S;
+        if (DR.t >= DOOR_FADE_S) {
+            DR.fade = 1;
+            if (travel_switch(&DR.dest)) {
+                DR.phase = OSK_APP_TRANSITION_LOADING;
+                DR.load_start_us = osk_time_us();
+            } else {
+                DR.phase = OSK_APP_TRANSITION_FADE_IN;
+            }
+            DR.t = 0;
+        }
+        return 1;
+    case OSK_APP_TRANSITION_LOADING: /* completion is checked by door_loading_check() after streaming */
+        DR.t += dt;
+        DR.fade = 1;
+        return 1;
+    case OSK_APP_TRANSITION_FADE_IN:
+    default:
+        DR.t += dt;
+        DR.fade = 1.f - DR.t / DOOR_FADE_S;
+        if (DR.t >= DOOR_FADE_S) {
+            DR.fade = 0;
+            DR.phase = OSK_APP_TRANSITION_NONE;
+        }
+        return DR.phase != OSK_APP_TRANSITION_NONE;
+    }
+}
+
+/* Called after collision/world streaming for the frame: ends the loading phase once the arrival is solid. */
+static void door_loading_check(void) {
+    if (DR.phase == OSK_APP_TRANSITION_LOADING) {
+        int timeout = (osk_time_us() - DR.load_start_us) > (u64)(DOOR_LOAD_TIMEOUT_S * 1e6f); /* wall clock */
+        if (arrival_ready() || timeout) {
+            DR.last_load_ms = (u32)((osk_time_us() - DR.load_start_us) / 1000u);
+            if (timeout) OSK_LOGW("app: arrival not fully loaded after %.0f s", (double)DOOR_LOAD_TIMEOUT_S);
+            OSK_LOGI("app: arrival ready in %u ms (static collision %u instances)", (unsigned)DR.last_load_ms,
+                     (unsigned)SC.instances);
+            DR.done++;
+            DR.phase = OSK_APP_TRANSITION_FADE_IN;
+            DR.t = 0;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ interior lighting & point lights (R1) */
+static f32 c255(u8 v) { return (f32)v / 255.f; }
+
+/* Fallback when env.osk lacks the interior: the cell's resolved XCLL/LGTM lighting (OSKX, else the OSKC
+ * header colours). Flat fields only (env_valid = 0); the renderer derives the rest. */
+static void fill_interior_lighting(OskFrameView *v) {
+    const OskWorldCell *cells[1];
+    v->env_valid = 0;
+    if (!osk_world_ready_cells(cells, 1)) {
+        for (int i = 0; i < 3; i++) v->ambient_color[i] = 0.2f, v->sun_color[i] = 0.f, v->fog_color[i] = 0.f;
+        v->sun_dir[0] = 0, v->sun_dir[1] = 0, v->sun_dir[2] = 1;
+        v->fog_near = 0, v->fog_far = 1e6f;
+        return;
+    }
+    const OskCellHeader *h = cells[0]->hdr;
+    const OskCellLighting *L = cells[0]->ext ? &cells[0]->ext->lighting : NULL;
+    const u8 *amb = L ? L->ambient : h->ambient, *dir = L ? L->directional : h->directional;
+    const u8 *ffar = L ? L->fog_far_color : h->fog_far_color, *fnear = L ? L->fog_near_color : h->fog_near_color;
+    for (int i = 0; i < 3; i++) {
+        v->ambient_color[i] = c255(amb[i]);
+        v->sun_color[i] = c255(dir[i]);
+        v->fog_color[i] = c255(ffar[i]);
+        v->fog_near_color[i] = c255(fnear[i]);
+    }
+    f32 az = L ? L->directional_rot[0] : 0.f, el = L ? L->directional_rot[1] : 0.7f;
+    v->sun_dir[0] = cosf(el) * sinf(az);
+    v->sun_dir[1] = cosf(el) * cosf(az);
+    v->sun_dir[2] = sinf(el);
+    v->fog_near = L ? L->fog_near : h->fog_near;
+    v->fog_far = L ? L->fog_far : h->fog_far;
+    if (!(v->fog_far > v->fog_near)) v->fog_far = v->fog_near + 100000.f;
+    v->fog_power = L && L->fog_power > 0 ? L->fog_power : 1.f;
+    v->fog_max = L && L->fog_max > 0 ? L->fog_max : 1.f;
+}
+
+static void fill_point_lights(OskFrameView *v) {
+    v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, 4);
+}
+
+/* Darkens everything the renderer lights or tints (fade to black for location changes). */
+static void apply_fade(OskFrameView *v, f32 fade) {
+    if (fade <= 0.f) return;
+    f32 k = fade >= 1.f ? 0.f : 1.f - fade;
+    for (int i = 0; i < 3; i++) {
+        v->sun_color[i] *= k;
+        v->ambient_color[i] *= k;
+        v->fog_color[i] *= k;
+        v->fog_near_color[i] *= k;
+        v->sun_disc[i] *= k;
+        for (int j = 0; j < 4; j++) {
+            v->ambient_matrix[i][j] *= k;
+            v->grade[i][j] *= k;
+            v->sky_color[i][j] *= k;
+        }
+    }
+    for (int c = 0; c < 2; c++)
+        for (int i = 0; i < 3; i++) v->cloud_color[c][i] *= k;
+    for (u32 l = 0; l < v->point_light_count; l++)
+        for (int i = 4; i < 7; i++) v->point_lights[l][i] *= k;
+}
+
 
 /* ------------------------------------------------------------------ environment */
 static void env_init_from_pak(void) {
@@ -248,9 +846,12 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_prof_init(A.prof_mem, prof_bytes);
 
     mount("world_tamriel.osk");
+    mount("world_whiterun.osk"); /* WhiterunWorld (city interior worldspace) */
+    mount("interiors.osk");      /* interior OSKC + OSKX */
     mount("meshes.osk");
     mount("textures.osk");
     mount("env.osk");
+    mount("collision.osk");      /* OSKH static collision (B4) */
 
     OskStreamConfig sc;
     osk_stream_default_config(&sc);
@@ -278,7 +879,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     env_init_from_pak();
     if (!cfg->no_audio) audio_init();
 
-    OskCollisionConfig cc = {.max_cells = 16, .max_instances = 4096, .max_bucket_nodes = 16384};
+    OskCollisionConfig cc = {.max_cells = 16, .max_instances = 8192, .max_bucket_nodes = 32768};
     size_t col_bytes = osk_collision_world_size(&cc);
     A.col_mem = malloc(col_bytes);
     A.col = A.col_mem ? osk_collision_world_init(A.col_mem, col_bytes, &cc) : NULL;
@@ -287,6 +888,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     for (u32 i = 0; i < COL_SLOTS; i++) A.col_slots[i].buf = (u8 *)malloc(COL_PAYLOAD_MAX);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)(COL_SLOTS * COL_PAYLOAD_MAX));
+    if ((r = scol_init(cfg->budget_collision_mb)) != OSK_OK) { OSK_LOGE("app: static collision heap alloc failed"); return r; }
+    memset(&DR, 0, sizeof DR);
+    DR.cur_world = cfg->world_form_id;
 
     osk_game_settings_defaults(&A.settings);
     A.settings.stick_y_down_positive = 0; /* platform input: +y = up */
@@ -305,6 +909,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
     actors_frame(NULL, 0.f); /* F3: actors init */
+    if (!cfg->free_camera) { /* hold the player until the spawn cell's static collision is in place */
+        DR.phase = OSK_APP_TRANSITION_LOADING;
+        DR.load_start_us = osk_time_us();
+    }
     return OSK_OK;
 }
 
@@ -350,21 +958,33 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("game");
-    osk_camera_look(&A.camera, in, dt);
+    int frozen = door_update(in, dt);
+    osk_camera_look(&A.camera, frozen ? NULL : in, dt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
-        col_update(A.player.pos, 0);
+        if (!DR.interior) col_update(A.player.pos, 0);
+        scol_update(A.player.pos);
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
         }
         A.player.view_yaw = A.camera.yaw;
-        osk_player_update(&A.player, in, dt, A.col);
+        if (!frozen) osk_player_update(&A.player, in, dt, A.col);
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else {
+        scol_update(A.camera.pos);
         osk_camera_free_move(&A.camera, in, dt);
     }
     osk_camera_frame_view(&A.camera, &F->view);
-    if (A.env_ok) {
+    door_loading_check();
+    if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
+    else DR.target = NULL, DR.target_ref = DR.target_dest = 0;
+    if (DR.interior && !DR.env_interior) {
+        fill_interior_lighting(&F->view);
+        F->view.time_seconds += dt;
+        F->env_active = 0;
+        F->hour = A.env_ok ? A.env_state.hour : 12.f;
+        if (A.env_ok) osk_env_update(&A.env, dt, &A.env_state); /* keep the clock running */
+    } else if (A.env_ok) {
         OSK_ZONE_BEGIN("env");
         osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
         osk_env_update(&A.env, dt, &A.env_state);
@@ -378,6 +998,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         F->view.time_seconds += dt;
         F->hour = 12.f;
     }
+    fill_point_lights(&F->view);
+    apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("residency");
@@ -407,6 +1029,16 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     u32 cc = 0;
     for (u32 i = 0; i < COL_SLOTS; i++) cc += A.col_slots[i].state == 2;
     F->collision_cells = cc;
+    F->interior = (u32)DR.interior;
+    F->location_form = DR.interior ? DR.interior_cell : DR.cur_world;
+    F->door_target = DR.target_ref;
+    F->door_dest_cell = DR.target_dest;
+    F->transition = (u32)DR.phase;
+    F->fade = DR.fade;
+    F->transitions_done = DR.done;
+    F->last_load_ms = DR.last_load_ms;
+    F->static_instances = SC.instances;
+    F->static_cells_pending = scol_pending_cells();
     A.frame_index++;
     return F;
 }
@@ -416,13 +1048,18 @@ const char *osk_app_hud_text(void) {
     OskFrameStats fs;
     osk_prof_get_stats(&fs);
     const OskResStats *r = w->res;
+    char door_hud[64];
+    if (DR.phase == OSK_APP_TRANSITION_LOADING) snprintf(door_hud, sizeof door_hud, "LOADING...");
+    else if (DR.target_ref) snprintf(door_hud, sizeof door_hud, "X: open door -> %08x", (unsigned)DR.target_dest);
+    else door_hud[0] = 0;
     snprintf(A.hud, sizeof A.hud,
              "pos %.0f %.0f %.0f  cell %d,%d  %s\n"
              "frame avg %.2f ms  p99 %.2f ms  1%%low %.1f fps\n"
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
-             "time %05.2f  weather %08x%s",
+             "time %05.2f  weather %08x%s\n"
+             "%s %08x  static col %u inst (%u pend)  plights %u  %s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
              (int)floorf(A.frame.view.cam_pos[0] / OSK_CELL_SIZE), (int)floorf(A.frame.view.cam_pos[1] / OSK_CELL_SIZE),
              A.camera.mode == OSK_CAMERA_FREE ? "free" : (A.camera.mode == OSK_CAMERA_THIRD ? "3rd" : "1st"),
@@ -432,14 +1069,21 @@ const char *osk_app_hud_text(void) {
              r ? (unsigned)(r->type[OSK_RES_TEXTURE].resident_bytes >> 10) : 0u,
              r ? (unsigned)(r->type[OSK_RES_TERRAIN].resident_bytes >> 10) : 0u, r ? r->pending : 0u,
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
-             (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)");
+             (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)",
+             DR.interior ? "interior" : "world", (unsigned)A.frame.location_form, (unsigned)A.frame.static_instances,
+             (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, door_hud);
     return A.hud;
 }
 
 void osk_app_shutdown(void) {
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
-    osk_world_shutdown();
+    osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
+    for (u32 spin = 0; SC.inflight && spin < 20000; spin++) { /* drain collision reads into the heap */
+        osk_stream_pump(1000);
+        if (SC.inflight) osk_thread_sleep_us(100);
+    }
+    scol_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();
     osk_pak_unmount_all();

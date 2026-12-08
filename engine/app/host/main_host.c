@@ -1,7 +1,15 @@
 /* osk-sim: headless host driver for the integration layer (owner: lead).
  * Runs the real pipeline (paks -> stream -> residency -> world -> game -> draw list) against a mock
  * GPU (heap memory) along a scripted walk/flight, then prints stats and exports profiler CSV/JSON.
- *   osk-sim [--data DIR/] [--frames N] [--free] [--fly] [--x X --y Y] [--csv out.csv] [--json out.json]
+ *   osk-sim [--data DIR/] [--frames N] [--free] [--fly] [--x X --y Y [--z Z]] [--heading H] [--world FORMID]
+ *           [--still] [--activate FRAME]... [--travel WORLD|0 INTERIOR X Y Z HEADING] [--door-test riverwood|whiterun]
+ *           [--csv out.csv] [--json out.json]
+ *   --still       no scripted movement (stand and look)
+ *   --activate F  press CROSS at frame F (door under the crosshair)
+ *   --travel      teleport through the loading state at frame 0 (INTERIOR != 0 opens that interior cell)
+ *   --door-test   scripted round trip through a real door (Riverwood Sleeping Giant Inn 0x133C6 or Whiterun
+ *                 Breezehome 0x165A8): walk into the door (static collision must stop the player), activate,
+ *                 wait for the interior, turn around, activate the exit door, wait for the exterior.
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/app.h"
 #include "core/log.h"
@@ -13,6 +21,7 @@
 #include <osk/texture.h>
 #include <osk/world.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,11 +55,109 @@ static OskGpuMesh m_terr_create(void *u, void *c, const OskGpuTexture lt[4][5]) 
 static void m_mesh_set(void *u, OskGpuMesh m, const OskMaterialTextures *t) {}
 static void m_terr_set(void *u, OskGpuMesh m, const OskGpuTexture lt[4][5]) {}
 
+static f32 dist2d(const f32 *a, const f32 *b) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])); }
+
+static const OskAppFrame *step(const OskInput *in, int realtime) {
+    u64 fs = osk_time_us();
+    osk_prof_frame_begin();
+    const OskAppFrame *F = osk_app_frame(in, 1.f / 30.f);
+    osk_prof_frame_end();
+    if (realtime) {
+        u64 el = osk_time_us() - fs;
+        if (el < 33333) osk_thread_sleep_us((u32)(33333 - el));
+    }
+    return F;
+}
+
+static void print_location(const char *what, const OskAppFrame *F) {
+    const OskFrameView *v = &F->view;
+    printf("[%s] %s %08x  pos %.0f %.0f %.0f  load %u ms  static inst %u  plights %u  env %u\n", what,
+           F->interior ? "interior" : "world", F->location_form, F->player_pos[0], F->player_pos[1], F->player_pos[2],
+           F->last_load_ms, F->static_instances, v->point_light_count, F->env_active);
+    printf("    ambient %.3f %.3f %.3f  sun %.3f %.3f %.3f dir %.2f %.2f %.2f  fog %.3f %.3f %.3f %.0f..%.0f\n",
+           v->ambient_color[0], v->ambient_color[1], v->ambient_color[2], v->sun_color[0], v->sun_color[1], v->sun_color[2],
+           v->sun_dir[0], v->sun_dir[1], v->sun_dir[2], v->fog_color[0], v->fog_color[1], v->fog_color[2], v->fog_near, v->fog_far);
+    for (u32 i = 0; i < v->point_light_count; i++)
+        printf("    light %u: %.0f %.0f %.0f r %.0f  rgb %.3f %.3f %.3f\n", i, v->point_lights[i][0], v->point_lights[i][1],
+               v->point_lights[i][2], v->point_lights[i][3], v->point_lights[i][4], v->point_lights[i][5], v->point_lights[i][6]);
+}
+
+/* Runs frames until cond holds (or max frames). */
+#define RUN_UNTIL(cond, maxf)                                          \
+    do {                                                               \
+        for (int _i = 0; _i < (maxf); _i++) {                          \
+            F = step(&in, realtime);                                   \
+            frames++;                                                  \
+            if (cond) break;                                           \
+        }                                                              \
+    } while (0)
+
+/* Door round trip. Returns 0 on success. */
+static int door_test(int realtime, f32 walk_heading) {
+    OskInput in = {0};
+    const OskAppFrame *F = NULL;
+    int frames = 0, fails = 0;
+    RUN_UNTIL(F->transition == OSK_APP_TRANSITION_NONE, 900);
+    print_location("spawn", F);
+    /* 1. walk into the door for 2 s: static collision must stop the player */
+    f32 start[3];
+    memcpy(start, F->player_pos, sizeof start);
+    in.ly = 1.0f;
+    for (int i = 0; i < 60; i++) { F = step(&in, realtime); frames++; }
+    in.ly = 0.f;
+    f32 moved = dist2d(start, F->player_pos);
+    printf("[walk] pushed forward 2 s toward the door (heading %.2f): moved %.0f units, door target %08x -> %08x\n",
+           walk_heading, moved, F->door_target, F->door_dest_cell);
+    if (moved > 200.f) { printf("FAIL: player was not stopped by the door/wall\n"); fails++; }
+    /* 2. activate */
+    if (!F->door_target) { printf("FAIL: no door under the crosshair\n"); return 1; }
+    u32 before = F->transitions_done, outside = F->location_form;
+    in.pressed = OSK_BTN_CROSS;
+    F = step(&in, realtime);
+    in.pressed = 0;
+    RUN_UNTIL(F->transitions_done > before && F->transition == OSK_APP_TRANSITION_NONE, 900);
+    print_location("entered", F);
+    if (!F->interior) { printf("FAIL: not inside after activation\n"); return 1; }
+    /* settle a second, check the player does not fall through the floor */
+    f32 z0 = F->player_pos[2];
+    for (int i = 0; i < 30; i++) { F = step(&in, realtime); frames++; }
+    printf("[floor] z after 1 s inside: %.1f (arrival %.1f)\n", F->player_pos[2], z0);
+    if (F->player_pos[2] < z0 - 64.f) { printf("FAIL: fell through the interior floor\n"); fails++; }
+    /* 3. turn around towards the exit door */
+    f32 here[3];
+    memcpy(here, F->player_pos, sizeof here);
+    f32 hd = 0;
+    int found = 0;
+    for (int k = 0; k < 16 && !found; k++) { /* sweep headings until the exit door is targeted */
+        hd = 3.14159265f + (f32)((k + 1) / 2) * ((k & 1) ? 0.2f : -0.2f);
+        osk_app_teleport(here, hd);
+        for (int i = 0; i < 3; i++) { F = step(&in, realtime); frames++; }
+        found = F->door_target != 0;
+    }
+    if (!found) { printf("FAIL: exit door not found from the arrival marker\n"); return 1; }
+    printf("[exit] door %08x -> %08x (turned to heading %.2f)\n", F->door_target, F->door_dest_cell, hd);
+    before = F->transitions_done;
+    in.pressed = OSK_BTN_CROSS;
+    F = step(&in, realtime);
+    in.pressed = 0;
+    RUN_UNTIL(F->transitions_done > before && F->transition == OSK_APP_TRANSITION_NONE, 900);
+    print_location("exited", F);
+    if (F->interior || F->location_form != outside) { printf("FAIL: not back in world %08x\n", outside); fails++; }
+    printf("door test: %s (%d frames)\n", fails ? "FAILED" : "OK", frames);
+    return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
-    f32 x = 0, y = 0;
-    int have_xy = 0;
+    f32 x = 0, y = 0, z = -1e10f, heading = 0.35f;
+    int have_xy = 0, still = 0, have_heading = 0;
+    int activate[16], nact = 0;
+    u32 world = 0;
+    int travel = 0;
+    u32 travel_world = 0, travel_int = 0;
+    f32 travel_pos[3] = {0, 0, 0}, travel_h = 0;
+    const char *door = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -61,6 +168,30 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--y") && i + 1 < argc) y = (f32)atof(argv[++i]);
         else if (!strcmp(argv[i], "--csv") && i + 1 < argc) csv = argv[++i];
         else if (!strcmp(argv[i], "--json") && i + 1 < argc) json = argv[++i];
+        else if (!strcmp(argv[i], "--z") && i + 1 < argc) z = (f32)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--heading") && i + 1 < argc) { heading = (f32)atof(argv[++i]); have_heading = 1; }
+        else if (!strcmp(argv[i], "--world") && i + 1 < argc) world = (u32)strtoul(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--still")) still = 1;
+        else if (!strcmp(argv[i], "--activate") && i + 1 < argc) { if (nact < 16) activate[nact++] = atoi(argv[++i]); else i++; }
+        else if (!strcmp(argv[i], "--door-test") && i + 1 < argc) door = argv[++i];
+        else if (!strcmp(argv[i], "--travel") && i + 6 < argc) {
+            travel = 1;
+            travel_world = (u32)strtoul(argv[++i], NULL, 0);
+            travel_int = (u32)strtoul(argv[++i], NULL, 0);
+            for (int k = 0; k < 3; k++) travel_pos[k] = (f32)atof(argv[++i]);
+            travel_h = (f32)atof(argv[++i]);
+        }
+    }
+    f32 door_walk_heading = 0;
+    if (door) {
+        /* Spawn on the door's exterior XTEL marker (where the game puts you when leaving) facing the door. */
+        if (!strcmp(door, "whiterun")) { /* Breezehome door 0x1A6F9 in WhiterunWorld (5,-2) */
+            world = 0x1A26F; x = 21895.f; y = -7884.f; z = -3511.f; heading = -0.30f + 3.14159265f;
+        } else { /* Riverwood: Sleeping Giant Inn door 0x13424 (5,-11) */
+            x = 23260.f; y = -44476.f; z = -8.f; heading = -0.84f + 3.14159265f;
+        }
+        have_xy = 1; have_heading = 1; free_cam = 0; fly = 0;
+        door_walk_heading = heading;
     }
     osk_platform_init();
     OskGpuApi api = {0};
@@ -74,16 +205,29 @@ int main(int argc, char **argv) {
     cfg.gpu = &api;
     cfg.data_root = data;
     cfg.free_camera = free_cam;
-    if (have_xy) { cfg.spawn[0] = x; cfg.spawn[1] = y; }
+    if (have_xy) { cfg.spawn[0] = x; cfg.spawn[1] = y; cfg.spawn[2] = z; }
+    if (have_heading) cfg.spawn_heading = heading;
+    if (world) cfg.world_form_id = world;
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return 1; }
+
+    if (door) {
+        int rc = door_test(realtime, door_walk_heading);
+        osk_prof_report();
+        osk_app_shutdown();
+        return rc;
+    }
+    if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
+        fprintf(stderr, "travel destination not found\n");
 
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
     for (int f = 0; f < frames; f++) {
         OskInput in = {0};
-        in.ly = 1.0f;                       /* push forward */
+        in.ly = still ? 0.f : 1.0f;         /* push forward */
+        for (int k = 0; k < nact; k++)
+            if (activate[k] == f) in.pressed |= OSK_BTN_CROSS;
         if (!fly) in.buttons = (f / 300) % 2 ? 0 : 0; /* walk/run alternate (reserved) */
-        in.rx = (f % 600) < 60 ? 0.6f : 0.f; /* periodic turn */
+        in.rx = (!still && (f % 600) < 60) ? 0.6f : 0.f; /* periodic turn */
         if (fly) in.ly = 1.0f;
         u64 fs = osk_time_us();
         osk_prof_frame_begin();

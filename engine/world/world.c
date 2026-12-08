@@ -10,6 +10,9 @@
 #include "world/cull.h"
 
 #define NONE 0xFFFFFFFFu
+#define OSK_WORLD_MAX_ROOMS 254
+#define OSK_WORLD_MAX_PORTALS 512
+#define ROOM_NONE 0xFFu
 
 enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING };
 enum { MODE_CLOSED = 0, MODE_EXTERIOR, MODE_INTERIOR };
@@ -33,6 +36,13 @@ typedef struct CellSlot {
     f32 bmin[3], bmax[3];
     OskResTerrain terrain;
     f32 tz_min, tz_max;
+    /* R1: OSKX side table + public view */
+    u8 *ext;
+    u32 ext_size;
+    u8 ext_reading;        /* the outstanding stream request is the OSKX read (OSKC already parsed) */
+    OskWorldCell info;
+    /* R1: interior room/portal culling, ref -> room (0xFF = not in any room: always drawn) */
+    u8 *ref_room;          /* nren entries, parallel to the SoA (cell heap), NULL when unused */
 } CellSlot;
 
 typedef struct LodActive {
@@ -51,6 +61,7 @@ typedef struct WorldState {
     const OskWorldCellEntry *cells_idx;
     const OskWorldLodEntry *lods;
     u32 world_form;
+    u32 terrain_world;
     s32 min_x, min_y, grid_w, grid_h;
     u32 *grid;       /* entry + 1 */
     u16 *entry_slot; /* slot + 1 */
@@ -80,6 +91,18 @@ typedef struct WorldState {
     s32 cx, cy, px, py;
     OskFrustum frustum;
     OskWorldStats stats;
+    /* R1 */
+    OskWorldCellListener listener;
+    void *listener_user;
+    int portal_culling_off;
+    /* interior rooms/portals (single interior cell) */
+    u32 room_count, portal_count;
+    u32 room_form[OSK_WORLD_MAX_ROOMS];
+    f32 room_obb[OSK_WORLD_MAX_ROOMS][16]; /* centre[3], axis/len^2 x3 (9), half[3], pad */
+    f32 room_aabb[OSK_WORLD_MAX_ROOMS][6];
+    u8 portal_rooms[OSK_WORLD_MAX_PORTALS][2]; /* room index or 0xFF (outside / unknown) */
+    f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
+    u8 room_visible[OSK_WORLD_MAX_ROOMS];
 } WorldState;
 
 static WorldState W;
@@ -160,10 +183,15 @@ static void free_detail_memory(CellSlot *s) {
     }
     oskshim_heap_free(W.cell_heap, s->soa);
     oskshim_heap_free(W.cell_heap, s->payload);
-    s->soa = s->payload = NULL;
+    oskshim_heap_free(W.cell_heap, s->ext);
+    oskshim_heap_free(W.cell_heap, s->ref_room);
+    s->soa = s->payload = s->ext = s->ref_room = NULL;
+    s->ext_size = 0;
+    s->ext_reading = 0;
     s->mesh_res = NULL;
     s->refs = NULL;
     s->nren = s->n4 = s->mesh_count = 0;
+    memset(&s->info, 0, sizeof s->info);
 }
 
 static int parse_cell(u32 idx) {
@@ -255,29 +283,139 @@ static int parse_cell(u32 idx) {
     return 1;
 }
 
+static u64 cell_key(const CellSlot *s);
+static void build_rooms(u32 idx);
+
+/* Bounds-checks an OSKX payload against its cell (offsets, counts, alignment). */
+static int ext_valid(const CellSlot *s) {
+    const OskCellExtHeader *x = (const OskCellExtHeader *)s->ext;
+    u32 n = s->ext_size;
+    if (!x || n < sizeof *x || x->magic != OSK_CELLX_MAGIC || x->version != OSK_CELLX_VERSION) return 0;
+    if (x->cell_key != cell_key(s)) return 0;
+#define SEC_OK(cnt, off, sz, al) ((cnt) == 0 || (((off) & ((al) - 1)) == 0 && (u64)(off) + (u64)(cnt) * (sz) <= n))
+    return SEC_OK(x->door_count, x->door_offset, sizeof(OskDoorLink), 8) &&
+           SEC_OK(x->light_count, x->light_offset, sizeof(OskCellLightExt), 4) &&
+           SEC_OK(x->prim_count, x->prim_offset, sizeof(OskCellPrim), 4) &&
+           SEC_OK(x->list_count, x->list_offset, sizeof(u32), 4);
+#undef SEC_OK
+}
+
+static void fill_info(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    OskWorldCell *c = &s->info;
+    const OskCellHeader *h = (const OskCellHeader *)s->payload;
+    memset(c, 0, sizeof *c);
+    c->id = idx + 1;
+    c->form_id = h->form_id;
+    c->interior = W.mode == MODE_INTERIOR;
+    c->grid_x = c->interior ? 0 : s->gx;
+    c->grid_y = c->interior ? 0 : s->gy;
+    c->hdr = h;
+    c->refs = (const OskCellRef *)(s->payload + h->ref_offset);
+    c->ref_count = h->ref_count;
+    c->mesh_keys = (const u64 *)(s->payload + h->mesh_offset);
+    c->mesh_count = h->mesh_count;
+    if (h->light_count && !(h->light_offset & 3u) &&
+        (u64)h->light_offset + (u64)h->light_count * sizeof(OskCellLight) <= s->payload_size) {
+        c->lights = (const OskCellLight *)(s->payload + h->light_offset);
+        c->light_count = h->light_count;
+    }
+    if (s->ext) {
+        const OskCellExtHeader *x = (const OskCellExtHeader *)s->ext;
+        c->ext = x;
+        c->doors = x->door_count ? (const OskDoorLink *)(s->ext + x->door_offset) : NULL;
+        c->door_count = x->door_count;
+        if (x->light_count && x->light_count == c->light_count)
+            c->light_ext = (const OskCellLightExt *)(s->ext + x->light_offset);
+        c->prims = x->prim_count ? (const OskCellPrim *)(s->ext + x->prim_offset) : NULL;
+        c->prim_count = x->prim_count;
+        c->links = x->list_count ? (const u32 *)(s->ext + x->list_offset) : NULL;
+        c->link_count = x->list_count;
+    }
+}
+
+static void cell_ready(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    s->cstate = C_READY;
+    W.stats.cell_loads++;
+    fill_info(idx);
+    if (W.mode == MODE_INTERIOR) build_rooms(idx);
+    if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_READY, &s->info);
+}
+
+/* Frees whatever a queued (not yet ready) cell holds: the raw OSKC payload, or after parsing also the SoA,
+ * mesh references and the OSKX buffer. */
+static void drop_partial(CellSlot *s) {
+    if (s->soa) {
+        free_detail_memory(s);
+    } else {
+        oskshim_heap_free(W.cell_heap, s->payload);
+        oskshim_heap_free(W.cell_heap, s->ext);
+        s->payload = s->ext = NULL;
+        s->ext_reading = 0;
+    }
+}
+
 static void on_cell_read(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
     u32 idx = (u32)(uintptr_t)user;
     CellSlot *s = &W.cells[idx];
     W.cell_inflight--;
     s->stream = 0;
-    if (s->cstate == C_DYING || result != OSK_OK) {
-        oskshim_heap_free(W.cell_heap, s->payload);
-        s->payload = NULL;
-        s->cstate = (s->cstate == C_DYING || result == OSK_STREAM_CANCELLED) ? C_NONE : C_MISSING;
-        return;
-    }
-    int r = parse_cell(idx);
-    if (r == 1) {
-        s->cstate = C_READY;
-        W.stats.cell_loads++;
-    } else {
-        oskshim_heap_free(W.cell_heap, s->payload);
-        s->payload = NULL;
-        s->cstate = r < 0 ? C_NONE : C_MISSING; /* heap full: retry later */
-    }
     (void)id;
     (void)dst;
     (void)size;
+    if (s->cstate == C_DYING || result != OSK_OK) {
+        drop_partial(s);
+        s->cstate = (s->cstate == C_DYING || result == OSK_STREAM_CANCELLED) ? C_NONE : C_MISSING;
+        return;
+    }
+    if (s->ext_reading) {
+        s->ext_reading = 0;
+        if (!ext_valid(s)) {
+            OSK_LOGW("world: bad OSKX for cell %08x", ((const OskCellHeader *)s->payload)->form_id);
+            W.stats.ext_failures++;
+            oskshim_heap_free(W.cell_heap, s->ext);
+            s->ext = NULL;
+            s->ext_size = 0;
+        }
+        cell_ready(idx);
+        return;
+    }
+    int r = parse_cell(idx);
+    if (r != 1) {
+        drop_partial(s);
+        s->cstate = r < 0 ? C_NONE : C_MISSING; /* heap full: retry later */
+        return;
+    }
+    const OskCellHeader *h = (const OskCellHeader *)s->payload;
+    if ((h->flags & OSK_CELLF_HAS_EXT) || W.mode == MODE_INTERIOR) {
+        u64 ck = cell_key(s);
+        OskPak *pak;
+        const OskPakEntry *e =
+            osk_assets_find(osk_synth_key(OSK_ASSET_RECORDS, OSK_CELLX_KIND, (u32)ck, (u32)(ck >> 32)), &pak);
+        if (e && e->type == OSK_ASSET_RECORDS && e->size >= sizeof(OskCellExtHeader)) {
+            u8 *buf = (u8 *)oskshim_heap_alloc(W.cell_heap, e->size);
+            OskStreamId xid = 0;
+            if (buf)
+                xid = osk_stream_request_entry(pak, e, 0, buf, e->size, W.cfg.cell_stream_priority + 200000u,
+                                               on_cell_read, (void *)(uintptr_t)idx);
+            if (!xid) { /* heap or request pool full: retry the whole cell later */
+                oskshim_heap_free(W.cell_heap, buf);
+                W.stats.cell_heap_stalls += buf == NULL;
+                drop_partial(s);
+                s->cstate = C_NONE;
+                return;
+            }
+            s->ext = buf;
+            s->ext_size = e->size;
+            s->ext_reading = 1;
+            s->stream = xid;
+            W.cell_inflight++;
+            return; /* stays C_QUEUED until the side table arrives */
+        }
+        if (h->flags & OSK_CELLF_HAS_EXT) W.stats.ext_failures++;
+    }
+    cell_ready(idx);
 }
 
 static u64 cell_key(const CellSlot *s) {
@@ -318,8 +456,7 @@ static void unload_detail(u32 idx) {
     switch (s->cstate) {
     case C_QUEUED:
         if (osk_stream_cancel(s->stream) == 1) {
-            oskshim_heap_free(W.cell_heap, s->payload);
-            s->payload = NULL;
+            drop_partial(s);
             s->stream = 0;
             s->cstate = C_NONE;
             W.cell_inflight--;
@@ -328,6 +465,7 @@ static void unload_detail(u32 idx) {
         }
         break;
     case C_READY:
+        if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_UNLOADING, &s->info);
         free_detail_memory(s);
         s->cstate = C_NONE;
         W.stats.cell_unloads++;
@@ -503,7 +641,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
                     f32 rp = osk_res_priority(d, 2900.0f, W.proj_scale, 1.0f) * (1.0f + 0.5f * (ahead > 0 ? ahead : 0));
                     if (!s->terrain)
                         s->terrain = osk_res_terrain_acquire(
-                            osk_synth_key(OSK_ASSET_TERRAIN, W.world_form, (u32)x, (u32)y), rp);
+                            osk_synth_key(OSK_ASSET_TERRAIN, W.terrain_world, (u32)x, (u32)y), rp);
                     else
                         osk_res_touch(s->terrain, rp);
                 }
@@ -541,10 +679,12 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     OskWorldStats *st = &W.stats;
     st->cells_active = W.cells_used;
     st->cells_detail_ready = st->cells_detail_queued = st->cells_terrain = st->cells_terrain_resident = 0;
+    st->cells_with_ext = 0;
     for (u32 i = 0; i < W.max_cells; i++) {
         const CellSlot *s = &W.cells[i];
         if (!s->used) continue;
         st->cells_detail_ready += s->cstate == C_READY;
+        st->cells_with_ext += s->cstate == C_READY && s->ext != NULL;
         st->cells_detail_queued += s->cstate == C_QUEUED;
         st->cells_terrain += s->terrain != 0;
         st->cells_terrain_resident += osk_res_terrain_gpu(s->terrain) != 0;
@@ -553,6 +693,127 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     st->pending_cell_requests = W.cell_inflight;
     st->lod_active = W.lod_active_count;
     st->update_us = (u32)(oskshim_time_us() - t0);
+}
+
+/* ---------------- interior rooms / portals (R1) ----------------
+ * RoomMarker / PortalMarker primitives (OSKX OskCellPrim) give oriented boxes. XPRM bounds are treated as
+ * HALF extents (unverified, B3): if they are full extents the boxes are twice as large, which only makes
+ * the culling more conservative. Each renderable ref is assigned to the first room box that contains its
+ * sphere centre (refs larger than 1.5x the room's largest half extent, or outside every room, are always
+ * drawn). Per frame: camera room -> flood fill through portals whose box intersects the view frustum
+ * (no portal-frustum narrowing yet). Camera outside every room -> no culling. */
+static void obb_from(const f32 *m, const f32 ext[3], f32 out[16], f32 aabb[6]) {
+    out[0] = m[3];
+    out[1] = m[7];
+    out[2] = m[11];
+    for (int a = 0; a < 3; a++) {
+        f32 cx = m[a], cy = m[4 + a], cz = m[8 + a]; /* column a */
+        f32 l2 = cx * cx + cy * cy + cz * cz;
+        if (l2 < 1e-12f) l2 = 1e-12f;
+        out[3 + a * 3 + 0] = cx / l2;
+        out[3 + a * 3 + 1] = cy / l2;
+        out[3 + a * 3 + 2] = cz / l2;
+        out[12 + a] = fabsf(ext[a]);
+    }
+    for (int r = 0; r < 3; r++) {
+        f32 h = fabsf(m[r * 4 + 0]) * fabsf(ext[0]) + fabsf(m[r * 4 + 1]) * fabsf(ext[1]) + fabsf(m[r * 4 + 2]) * fabsf(ext[2]);
+        aabb[r] = out[r] - h;
+        aabb[3 + r] = out[r] + h;
+    }
+}
+
+static int obb_contains(const f32 o[16], f32 x, f32 y, f32 z) {
+    f32 d[3] = {x - o[0], y - o[1], z - o[2]};
+    for (int a = 0; a < 3; a++) {
+        f32 l = d[0] * o[3 + a * 3] + d[1] * o[4 + a * 3] + d[2] * o[5 + a * 3];
+        if (fabsf(l) > o[12 + a]) return 0;
+    }
+    return 1;
+}
+
+static u32 room_index(u32 form) {
+    for (u32 r = 0; r < W.room_count; r++)
+        if (W.room_form[r] == form) return r;
+    return ROOM_NONE;
+}
+
+static void build_rooms(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    const OskWorldCell *c = &s->info;
+    W.room_count = W.portal_count = 0;
+    if (!c->prim_count) return;
+    for (u32 i = 0; i < c->prim_count && W.room_count < OSK_WORLD_MAX_ROOMS; i++) {
+        const OskCellPrim *p = &c->prims[i];
+        if (p->kind != OSK_PRIM_ROOM) continue;
+        W.room_form[W.room_count] = p->ref_form_id;
+        obb_from(p->world, p->extents, W.room_obb[W.room_count], W.room_aabb[W.room_count]);
+        W.room_count++;
+    }
+    for (u32 i = 0; i < c->prim_count && W.portal_count < OSK_WORLD_MAX_PORTALS; i++) {
+        const OskCellPrim *p = &c->prims[i];
+        if (p->kind != OSK_PRIM_PORTAL) continue;
+        f32 tmp[16];
+        W.portal_rooms[W.portal_count][0] = (u8)room_index(p->link_a);
+        W.portal_rooms[W.portal_count][1] = (u8)room_index(p->link_b);
+        obb_from(p->world, p->extents, tmp, W.portal_aabb[W.portal_count]);
+        W.portal_count++;
+    }
+    if (!W.room_count || !W.portal_count) {
+        W.room_count = W.portal_count = 0;
+        return;
+    }
+    s->ref_room = (u8 *)oskshim_heap_alloc(W.cell_heap, s->n4 ? s->n4 : 16);
+    if (!s->ref_room) {
+        W.room_count = W.portal_count = 0;
+        return;
+    }
+    u32 assigned = 0;
+    for (u32 k = 0; k < s->n4; k++) {
+        s->ref_room[k] = ROOM_NONE;
+        if (k >= s->nren) continue;
+        for (u32 r = 0; r < W.room_count; r++) {
+            const f32 *o = W.room_obb[r];
+            f32 maxh = o[12] > o[13] ? o[12] : o[13];
+            if (o[14] > maxh) maxh = o[14];
+            if (s->sr[k] <= 1.5f * maxh && obb_contains(o, s->sx[k], s->sy[k], s->sz[k])) {
+                s->ref_room[k] = (u8)r;
+                assigned++;
+                break;
+            }
+        }
+    }
+    OSK_LOGI("world: interior %08x rooms %u portals %u, %u/%u refs in rooms", c->form_id, W.room_count,
+             W.portal_count, assigned, s->nren);
+}
+
+/* Returns 1 when room culling applies this frame (room_visible filled). */
+static int rooms_update(const f32 cam[3]) {
+    if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_count) return 0;
+    u32 cam_room = ROOM_NONE;
+    for (u32 r = 0; r < W.room_count && cam_room == ROOM_NONE; r++)
+        if (obb_contains(W.room_obb[r], cam[0], cam[1], cam[2])) cam_room = r;
+    if (cam_room == ROOM_NONE) return 0;
+    memset(W.room_visible, 0, W.room_count);
+    u8 queue[OSK_WORLD_MAX_ROOMS];
+    u32 qh = 0, qt = 0;
+    W.room_visible[cam_room] = 1;
+    queue[qt++] = (u8)cam_room;
+    while (qh < qt) {
+        u32 r = queue[qh++];
+        for (u32 p = 0; p < W.portal_count; p++) {
+            u32 a = W.portal_rooms[p][0], b = W.portal_rooms[p][1];
+            u32 other = a == r ? b : b == r ? a : ROOM_NONE;
+            if (other == ROOM_NONE || W.room_visible[other]) continue;
+            const f32 *bb = W.portal_aabb[p];
+            /* the portal the camera stands in is always open */
+            int near_cam = cam[0] >= bb[0] - 64.f && cam[0] <= bb[3] + 64.f && cam[1] >= bb[1] - 64.f &&
+                           cam[1] <= bb[4] + 64.f && cam[2] >= bb[2] - 64.f && cam[2] <= bb[5] + 64.f;
+            if (!near_cam && osk_frustum_aabb(&W.frustum, bb, bb + 3) == OSK_CULL_OUT) continue;
+            W.room_visible[other] = 1;
+            queue[qt++] = (u8)other;
+        }
+    }
+    return 1;
 }
 
 /* ---------------- draw building ---------------- */
@@ -610,6 +871,13 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     cp.cam[2] = v->cam_pos[2];
     cp.size_k = kpx * kpx;
 
+    int rooms_on = rooms_update(v->cam_pos);
+    st->rooms_total = rooms_on ? W.room_count : 0;
+    st->rooms_visible = 0;
+    st->refs_culled_room = 0;
+    if (rooms_on)
+        for (u32 r = 0; r < W.room_count; r++) st->rooms_visible += W.room_visible[r];
+
     for (u32 ci = 0; ci < W.max_cells; ci++) {
         CellSlot *s = &W.cells[ci];
         if (!s->used) continue;
@@ -629,6 +897,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                 st->refs_culled_frustum += s->nren - nv - sc;
                 for (u32 k = 0; k < nv; k++) {
                     u32 i = W.scratch[k];
+                    if (rooms_on && s->ref_room && s->ref_room[i] != ROOM_NONE && !W.room_visible[s->ref_room[i]]) {
+                        st->refs_culled_room++;
+                        continue;
+                    }
                     OskResMesh m = s->mesh_res[s->ref_mesh[i]];
                     f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
                     f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -743,6 +1015,8 @@ OskResult osk_world_open(u64 world_key) {
     W.cells_idx = (const OskWorldCellEntry *)(mem + h->cell_offset);
     W.lods = (const OskWorldLodEntry *)(mem + h->lod_offset);
     W.world_form = h->world_form_id;
+    /* WhiterunWorld & co. (PNAM bit 0 "use parent land") reference the parent's terrain keys (B3). */
+    W.terrain_world = ((h->reserved[1] & 1u) && h->reserved[0]) ? h->reserved[0] : h->world_form_id;
     W.min_x = h->min_x;
     W.min_y = h->min_y;
     W.grid_w = h->max_x - h->min_x + 1;
@@ -813,6 +1087,8 @@ OskResult osk_world_open_interior(u32 cell_form_id) {
     osk_world_close();
     W.mode = MODE_INTERIOR;
     W.interior_form = cell_form_id;
+    W.terrain_world = 0;
+    W.room_count = W.portal_count = 0;
     u32 idx = slot_alloc();
     if (idx == NONE) return OSK_ERR_GENERIC;
     W.interior_slot = idx;
@@ -895,3 +1171,147 @@ void osk_world_shutdown(void) {
     oskshim_free(W.cell_heap_mem);
     memset(&W, 0, sizeof W);
 }
+
+/* ---------------- cell data access (R1) ---------------- */
+void osk_world_set_cell_listener(OskWorldCellListener fn, void *user) {
+    W.listener = fn;
+    W.listener_user = user;
+}
+
+const OskWorldCell *osk_world_cell(u32 id) {
+    if (!W.initialized || !id || id > W.max_cells) return NULL;
+    const CellSlot *s = &W.cells[id - 1];
+    return (s->used && s->cstate == C_READY) ? &s->info : NULL;
+}
+
+u32 osk_world_ready_cells(const OskWorldCell **out, u32 max) {
+    u32 n = 0;
+    if (!W.initialized) return 0;
+    for (u32 i = 0; i < W.max_cells && n < max; i++)
+        if (W.cells[i].used && W.cells[i].cstate == C_READY) out[n++] = &W.cells[i].info;
+    return n;
+}
+
+int osk_world_mode(void) { return W.initialized ? W.mode : MODE_CLOSED; }
+
+u32 osk_world_current_form(void) {
+    if (!W.initialized) return 0;
+    return W.mode == MODE_INTERIOR ? W.interior_form : W.mode == MODE_EXTERIOR ? W.world_form : 0;
+}
+
+u32 osk_world_terrain_world(void) { return (W.initialized && W.mode == MODE_EXTERIOR) ? W.terrain_world : 0; }
+
+int osk_world_ready_at(const f32 pos[3]) {
+    if (!W.initialized || W.mode == MODE_CLOSED) return 0;
+    if (W.mode == MODE_INTERIOR) {
+        const CellSlot *s = &W.cells[W.interior_slot];
+        return s->used && (s->cstate == C_READY || s->cstate == C_MISSING);
+    }
+    u32 e = grid_entry(floor_div_cell(pos[0]), floor_div_cell(pos[1]));
+    if (e == NONE) return 1;
+    if (!W.entry_slot[e]) return 0;
+    const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
+    return s->cstate == C_READY || s->cstate == C_MISSING;
+}
+
+static f32 door_radius(const OskCellRef *r) {
+    f32 rad = r->sphere[3];
+    if (r->flags & OSK_REFF_SPHERE_ESTIMATED) rad = 96.f; /* placeholder sphere: assume a door-sized object */
+    return rad < 32.f ? 32.f : rad > 192.f ? 192.f : rad;
+}
+
+const OskDoorLink *osk_world_pick_door(const f32 o[3], const f32 d[3], f32 reach, const OskCellRef **ref_out,
+                                       u32 *cell_id_out, f32 *dist_out) {
+    const OskDoorLink *best = NULL;
+    const OskCellRef *best_ref = NULL;
+    u32 best_cell = 0;
+    f32 best_t = 1e30f;
+    if (!W.initialized) return NULL;
+    for (u32 i = 0; i < W.max_cells; i++) {
+        const CellSlot *s = &W.cells[i];
+        if (!s->used || s->cstate != C_READY || !s->info.door_count) continue;
+        const OskWorldCell *c = &s->info;
+        for (u32 k = 0; k < c->door_count; k++) {
+            const OskDoorLink *l = &c->doors[k];
+            if (l->ref_index >= c->ref_count || (l->flags & OSK_DOORLINK_DEST_UNRESOLVED)) continue;
+            const OskCellRef *r = &c->refs[l->ref_index];
+            if (r->flags & OSK_REFF_DISABLED) continue;
+            f32 rad = door_radius(r);
+            f32 v[3] = {r->sphere[0] - o[0], r->sphere[1] - o[1], r->sphere[2] - o[2]};
+            f32 t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+            f32 c2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            f32 perp2 = c2 - t * t;
+            if (perp2 > rad * rad) continue;
+            if (sqrtf(c2) - rad > reach) continue; /* sphere surface out of reach */
+            if (t < -rad) continue;                /* behind the viewer */
+            if (t < best_t) {
+                best_t = t;
+                best = l;
+                best_ref = r;
+                best_cell = c->id;
+            }
+        }
+    }
+    if (ref_out) *ref_out = best_ref;
+    if (cell_id_out) *cell_id_out = best_cell;
+    if (dist_out) *dist_out = best ? best_t : 0.f;
+    return best;
+}
+
+const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index) {
+    const OskWorldCell *c = osk_world_cell(cell_id);
+    if (!c) return NULL;
+    for (u32 k = 0; k < c->door_count; k++)
+        if (c->doors[k].ref_index == ref_index && !(c->doors[k].flags & OSK_DOORLINK_DEST_UNRESOLVED)) return &c->doors[k];
+    return NULL;
+}
+
+static f32 srgb_to_linear(u8 v) {
+    f32 c = (f32)v / 255.f;
+    return powf(c, 2.2f);
+}
+
+u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max) {
+    f32 score[8];
+    u32 n = 0;
+    if (!W.initialized) return 0;
+    if (max > 8) max = 8;
+    for (u32 i = 0; i < W.max_cells; i++) {
+        const CellSlot *s = &W.cells[i];
+        if (!s->used || s->cstate != C_READY || !s->info.light_count) continue;
+        const OskWorldCell *c = &s->info;
+        for (u32 k = 0; k < c->light_count; k++) {
+            const OskCellLight *l = &c->lights[k];
+            if (c->light_ext && (c->light_ext[k].flags & (0x4u | 0x20u))) continue; /* negative / off by default */
+            if (!(l->radius > 0.f)) continue;
+            f32 dx = l->pos[0] - cam[0], dy = l->pos[1] - cam[1], dz = l->pos[2] - cam[2];
+            f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (dist > l->radius + range_pad) continue;
+            f32 fade = l->fade > 0.f ? l->fade : 1.f;
+            f32 rgb[3] = {srgb_to_linear(l->color[0]) * fade, srgb_to_linear(l->color[1]) * fade,
+                          srgb_to_linear(l->color[2]) * fade};
+            f32 lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+            f32 sc = lum * l->radius / (dist + 0.25f * l->radius + 1.f);
+            if (!(sc > 0.f)) continue;
+            if (n == max && sc <= score[n - 1]) continue;
+            u32 j = n < max ? n++ : n - 1;
+            while (j > 0 && score[j - 1] < sc) {
+                score[j] = score[j - 1];
+                memcpy(out[j], out[j - 1], sizeof(f32) * 8);
+                j--;
+            }
+            score[j] = sc;
+            out[j][0] = l->pos[0];
+            out[j][1] = l->pos[1];
+            out[j][2] = l->pos[2];
+            out[j][3] = l->radius;
+            out[j][4] = rgb[0];
+            out[j][5] = rgb[1];
+            out[j][6] = rgb[2];
+            out[j][7] = 0.f;
+        }
+    }
+    return n;
+}
+
+void osk_world_set_portal_culling(int enabled) { W.portal_culling_off = !enabled; }

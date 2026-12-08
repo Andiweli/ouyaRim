@@ -21,6 +21,7 @@ typedef struct OskAppConfig {
     f32 start_hour;            /* game time of day at start (default 12) */
     f32 timescale;             /* game seconds per real second (Skyrim default 20) */
     int no_audio;              /* skip engine/audio init */
+    u32 budget_collision_mb;   /* static (Havok-converted) collision payload heap (default 6) */
 } OskAppConfig;
 
 typedef struct OskAppFrame {
@@ -32,7 +33,25 @@ typedef struct OskAppFrame {
     u32 env_active;            /* 1 when env.osk drives lighting (else placeholder clear day) */
     u32 weather_form_id;
     f32 hour;
+    /* R1: locations, doors, static collision, lights */
+    u32 interior;              /* 1 inside an interior cell */
+    u32 location_form;         /* exterior: world form id; interior: cell form id */
+    u32 door_target;           /* REFR form id of the door under the crosshair (0 none) */
+    u32 door_dest_cell;        /* its destination CELL form id */
+    u32 transition;            /* OSK_APP_TRANSITION_* */
+    f32 fade;                  /* 0 clear .. 1 black; already applied to the view's colours */
+    u32 transitions_done;      /* completed location changes */
+    u32 last_load_ms;          /* wall time of the last loading phase (platform clock) */
+    u32 static_instances;      /* static collision instances in the collision world */
+    u32 static_cells_pending;  /* collision-active cells still waiting for payloads */
 } OskAppFrame;
+
+enum {
+    OSK_APP_TRANSITION_NONE = 0,
+    OSK_APP_TRANSITION_FADE_OUT = 1,
+    OSK_APP_TRANSITION_LOADING = 2, /* player frozen until destination cell + collision are ready */
+    OSK_APP_TRANSITION_FADE_IN = 3
+};
 
 void osk_app_default_config(OskAppConfig *cfg);
 OskResult osk_app_init(const OskAppConfig *cfg);
@@ -44,6 +63,11 @@ void osk_app_set_free_camera(int on);
 /* Time of day / weather controls (no-ops without env.osk). */
 void osk_app_set_time(f32 hour);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */
+/* Activates the door under the crosshair (same as pressing CROSS). Returns 1 if a transition started. */
+int osk_app_activate(void);
+/* Travel to a location through the loading state (fade, stream, place): interior_cell != 0 opens that
+ * interior, else the exterior world `world_form_id` (0 = the current/default world). */
+OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading);
 /* Short multi-line HUD text (stats), valid until the next call. */
 const char *osk_app_hud_text(void);
 void osk_app_shutdown(void);
