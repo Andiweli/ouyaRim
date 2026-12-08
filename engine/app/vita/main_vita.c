@@ -33,6 +33,7 @@
  * eye position/angles as osk-view --x --y --z --yaw --pitch), the title is skipped, the free camera is pinned there,
  * time of day held, weather forced, HUD / prompts / dialogue text and input off; the log says "capture: settled" once
  * streaming is idle (window captures, compare with osk-view via img-diff). */
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
 #include "app/route.h"
@@ -49,6 +50,7 @@
 #include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
+#include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
 #include "ui/ui.h"
@@ -305,6 +307,37 @@ static struct {
     int had_route, routes_done, auto_exit, done;
 } AUTO;
 
+/* Unattended runs (autoexit.txt): a watchdog thread forces a core dump when the main loop stops advancing for
+ * WD_SECONDS, so a hang (GPU wait, deadlock, endless loop) leaves a psp2core with every thread's registers
+ * (scripts/vita_core.py --all) instead of a silent "hang". It writes watchdog.txt with raw sceIo calls first (the
+ * logger may be the thing that is stuck) and then faults on purpose. */
+#define WD_SECONDS 45u
+static volatile u32 g_wd_frame;
+static int watchdog_fn(void *arg) {
+    (void)arg;
+    u32 last = g_wd_frame, still = 0;
+    for (;;) {
+        osk_thread_sleep_us(1000000);
+        u32 f = g_wd_frame;
+        if (f != last) {
+            last = f;
+            still = 0;
+            continue;
+        }
+        if (++still < WD_SECONDS) continue;
+        char msg[128];
+        int n = snprintf(msg, sizeof msg, "build %s\nwatchdog: main loop stuck at frame %u for %u s\n", OSK_BUILD_ID,
+                         (unsigned)f, (unsigned)WD_SECONDS);
+        SceUID fd = sceIoOpen("ux0:data/opensk/watchdog.txt", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (fd >= 0) {
+            sceIoWrite(fd, msg, (SceSize)n);
+            sceIoClose(fd);
+        }
+        *(volatile u32 *)0 = 0xDEADu; /* deliberate data abort -> psp2core */
+    }
+    return 0;
+}
+
 static void auto_run_check(OskRouteState route, int gm) {
     if (AUTO.done || !(AUTO.had_route || gm)) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
@@ -439,6 +472,9 @@ int main(void) {
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
+    sceIoRemove("ux0:data/opensk/watchdog.txt");
+    if (AUTO.auto_exit && !osk_thread_create("osk_watchdog", watchdog_fn, NULL, OSK_PRIO_LOW, 0, 0))
+        OSK_LOGW("auto: watchdog thread not started");
     if (file_present("ux0:data/opensk/mute.txt")) {
         osk_audio_set_master_volume(0.f);
         OSK_LOGI("auto: mute.txt present, master volume 0");
@@ -639,6 +675,7 @@ int main(void) {
             }
         }
         osk_log_tick();
+        g_wd_frame++;
         auto_run_check(route, gm);
         if (++frame % 300 == 0) {
             OSK_LOGI("%s", osk_app_hud_text());

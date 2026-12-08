@@ -124,6 +124,8 @@ def main():
     ap.add_argument("elf")
     ap.add_argument("--module", default="osk")
     ap.add_argument("--stack-words", type=int, default=512)
+    ap.add_argument("--all", action="store_true", help="also print every other thread (watchdog dumps: where the "
+                    "main thread was stuck)")
     a = ap.parse_args()
     tool = os.path.join(SDK, "bin", "arm-vita-eabi-")
     notes, loads = load_core(a.dump)
@@ -137,12 +139,16 @@ def main():
                                                                                        text_va, data_va))
     th = threads(notes["THREAD_INFO"], notes["THREAD_REG_INFO"])
     crashed = [(u, t) for u, t in th.items() if t["stop"]]
-    if not crashed:
+    if not crashed and not a.all:
         print("no thread has a stop reason; threads: " + ", ".join(t["name"] for t in th.values()))
         return 1
-    for uid, t in crashed:
+    order = crashed + ([(u, t) for u, t in th.items() if not t["stop"]] if a.all else [])
+    for uid, t in order:
         r = t.get("regs", [0] * 16)
-        print("\ncrashed thread 0x%x %s: %s (0x%x)" % (uid, t["name"], STOP_REASONS.get(t["stop"], "?"), t["stop"]))
+        if t["stop"]:
+            print("\ncrashed thread 0x%x %s: %s (0x%x)" % (uid, t["name"], STOP_REASONS.get(t["stop"], "?"), t["stop"]))
+        else:
+            print("\nthread 0x%x %s (not stopped)" % (uid, t["name"]))
         print("  " + "  ".join("r%d=%08x" % (i, r[i]) for i in range(13)))
         print("  sp=%08x lr=%08x pc=%08x" % (r[13], r[14], r[15]))
         addrs = []
