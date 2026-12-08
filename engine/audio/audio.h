@@ -82,6 +82,8 @@ int osk_audio_is_playing(OskVoice v);
 const OskSoundDesc *osk_audio_find_desc(u32 sndr_or_soun_form_id);
 const OskSoundDesc *osk_audio_find_desc_by_name(const char *editor_id);
 OskVoice osk_audio_play_desc(const OskSoundDesc *d, const f32 pos[3], f32 volume);
+/* Same with a fade-in in seconds. */
+OskVoice osk_audio_play_desc_ex(const OskSoundDesc *d, const f32 pos[3], f32 volume, f32 fade_in);
 
 /* One music track at a time; the previous one fades out while the new one fades in (equal power).
  * Playing the current key again does nothing. `loop` repeats the track until replaced (converted

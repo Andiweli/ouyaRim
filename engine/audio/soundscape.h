@@ -1,0 +1,67 @@
+/* Soundscape: Skyrim-style music sequencing, region + weather ambience, positional emitters from cell
+ * data and player footsteps, driven by the OSSC table in soundscape.osk (shared/include/osk/soundscape.h).
+ * Main thread only, on top of the audio API (audio.h). No allocation after init (the table lives in the
+ * audio heap).
+ *
+ * Integration: one call per frame after osk_audio_update(); the first call mounts
+ * <data_root>soundscape.osk and loads the table (a missing pak disables the soundscape, logged once).
+ * Models and evidence levels: docs/audio/SOUNDSCAPE.md.
+ */
+#ifndef OSK_AUDIO_SOUNDSCAPE_H
+#define OSK_AUDIO_SOUNDSCAPE_H
+
+#include <osk/soundscape.h>
+#include "audio/audio.h"
+
+struct OskEnvState;
+
+typedef struct OskSoundscapeInput {
+    const char *data_root;            /* first call only: directory holding soundscape.osk ("" = cwd) */
+    f32 dt;                           /* real seconds since the previous call */
+    const OskAudioListener *listener; /* required */
+    u32 world_form_id;                /* exterior worldspace, 0 = interior */
+    u32 interior_cell;                /* CELL form id when world_form_id == 0 */
+    const struct OskEnvState *env;    /* hour, weather, transition, thunder; NULL = `hour`, clear weather */
+    f32 hour;                         /* used when env == NULL */
+    f32 player_pos[3];                /* feet */
+    f32 player_vel[3];
+    u8 player_active;                 /* 0 = no player (free camera): no footsteps */
+    u8 grounded, sneaking, sprinting;
+    u8 in_combat;
+    u8 pad[3];
+    u32 ground_material;              /* SkyrimHavokMaterial CRC under the feet, 0 = default (dirt) */
+} OskSoundscapeInput;
+
+typedef struct OskSoundscapeStats {
+    int enabled;
+    const char *music_type;           /* editor id of the playing music type, "" none */
+    const char *music_track;          /* editor id of the current track/silence */
+    u32 music_tracks_started, music_silences;
+    u32 region_count;                 /* regions of the current cell with sound data */
+    u32 beds_active;                  /* looping region/weather beds */
+    u32 oneshots_played;
+    u32 emitters_in_range, emitters_active, emitters_started;
+    u32 footsteps;
+    u32 update_us_last, update_us_peak;
+} OskSoundscapeStats;
+
+/* Optional explicit init with a table already in memory (tests); `table` must stay valid. */
+OskResult osk_soundscape_init_table(const void *table, u32 size);
+void osk_soundscape_update(const OskSoundscapeInput *in);
+/* Stops every voice the soundscape owns and forgets the table (also done by osk_audio_shutdown). */
+void osk_soundscape_shutdown(void);
+void osk_soundscape_get_stats(OskSoundscapeStats *out);
+
+/* Validates an OSSC payload (bounds of every section). Returns 1 if usable. */
+int osk_soundscape_table_valid(const void *table, u32 size);
+
+/* Proposed hooks for engine/world (not called yet; exteriors are tracked from the listener position):
+ * cell attach/detach notifications let interiors and streamed cells drive emitters without a lookup. */
+void osk_soundscape_on_cell_attached(u32 cell_form_id);
+void osk_soundscape_on_cell_detached(u32 cell_form_id);
+
+/* Havok material CRC of triangle `tri` of one OSKH part (osk/collision.h OskColShapeExt), 0 if the part
+ * has no extension. For the game's ground probe once it reports the hit part and triangle. */
+u32 osk_soundscape_colshape_material(const void *part, u32 part_size, u32 tri);
+
+#endif

@@ -1,5 +1,6 @@
 /* Game-thread side: lifecycle, resident cache, voice allocation, descriptors, music, volumes. */
 #include "audio/audio_internal.h"
+#include "audio/soundscape.h"
 #include "audio/device.h"
 #include "core/log.h"
 
@@ -120,6 +121,7 @@ void osk_audio_shutdown(void)
     OskAudio *a = osk_audio_state;
     if (!a)
         return;
+    osk_soundscape_shutdown();
     atomic_store(&a->quit, 1);
     osk_sem_signal(&a->io_wake, 4);
     if (a->mix_thread)
@@ -565,6 +567,11 @@ static f32 rand01(OskAudio *a)
 
 OskVoice osk_audio_play_desc(const OskSoundDesc *d, const f32 pos[3], f32 volume)
 {
+    return osk_audio_play_desc_ex(d, pos, volume, 0.0f);
+}
+
+OskVoice osk_audio_play_desc_ex(const OskSoundDesc *d, const f32 pos[3], f32 volume, f32 fade_in)
+{
     OskAudio *a = osk_audio_state;
     if (!a || !a->bank || !d || !d->file_count)
         return 0;
@@ -584,6 +591,7 @@ OskVoice osk_audio_play_desc(const OskSoundDesc *d, const f32 pos[3], f32 volume
     p.category = d->category;
     p.priority = d->priority;
     p.loop = (d->flags & OSK_SDESC_LOOP) ? 1 : 0;
+    p.fade_in = fade_in;
     if (pos && (d->flags & OSK_SDESC_3D)) {
         p.positional = 1;
         memcpy(p.pos, pos, sizeof p.pos);

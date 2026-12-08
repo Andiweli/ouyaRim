@@ -81,6 +81,32 @@ const OskPakEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak)
     return NULL;
 }
 
+void *osk_audio_load_blob(u64 key, u32 *size)
+{
+    OskAudio *a = osk_audio_state;
+    OskAudioPak *pak;
+    const OskPakEntry *e = a ? osk_audio_pak_find(key, &pak) : NULL;
+    if (!e || !e->size)
+        return NULL;
+    void *mem = osk_heap_alloc(a->heap, e->size, 16);
+    if (!mem) {
+        OSK_LOGE("audio: no memory for a %u-byte table", (unsigned)e->size);
+        return NULL;
+    }
+    if (osk_file_read_at(&pak->file, e->offset, mem, e->size) != (s64)e->size) {
+        osk_heap_free(a->heap, mem);
+        return NULL;
+    }
+    *size = e->size;
+    return mem;
+}
+
+void osk_audio_free_blob(void *blob)
+{
+    if (blob && osk_audio_state)
+        osk_heap_free(osk_audio_state->heap, blob);
+}
+
 int osk_audio_header_valid(const OskSoundHeader *h, u32 size)
 {
     if (h->magic != OSK_SOUND_MAGIC || h->version != OSK_SOUND_VERSION || h->codec != OSK_SOUND_IMA_ADPCM)

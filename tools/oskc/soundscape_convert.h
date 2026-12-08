@@ -1,0 +1,39 @@
+// Soundscape table (OSSC, shared/include/osk/soundscape.h) from Skyrim records. Owner: H2.
+#pragma once
+
+#include <osk/soundscape.h>
+#include "esm_reader.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace ossc {
+
+struct Options {
+    // Exterior cells kept per world (inclusive grid bounds); worlds not listed keep no exterior cells.
+    struct WorldBounds { u32 world; s32 x0, y0, x1, y1; };
+    std::vector<WorldBounds> worlds{{0x3C, 0, -13, 11, 0}, {0x1A26F, -64, -64, 64, 64}};
+    bool interiors = true;
+    u32 footstep_set = 0x21486; // FSTArmorLightFootstepSet
+    // Returns true if a music key exists (music.osk); nullptr = assume present.
+    std::function<bool(u64)> music_exists;
+};
+
+struct Report {
+    u32 music_types = 0, tracks = 0, tracks_missing = 0, tracks_unknown_cond = 0;
+    u32 regions = 0, region_sounds = 0, weather_sounds = 0;
+    u32 cells = 0, cells_with_music = 0, cells_town_inferred = 0, emitters = 0, emitters_by_type[4] = {};
+    u32 footsteps = 0, footstep_materials_default = 0;
+    std::string text; // human readable details
+};
+
+// Half-hour mask of a CTDA list (only GetCurrentTime evaluated). `unknown` is set when other functions occur.
+u64 hour_mask_from_ctda(const std::vector<const osk::esm::Subrecord *> &ctda, bool *unknown);
+
+// SkyrimHavokMaterial CRC -> MATT editor id ("MaterialStone"), nullptr if unknown.
+const char *havok_material_name(u32 crc);
+
+std::vector<u8> build(const osk::esm::LoadOrder &lo, const Options &opt, Report *rep);
+
+}  // namespace ossc

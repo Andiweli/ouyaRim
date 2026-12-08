@@ -17,6 +17,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "audio/audio.h"
+#include "audio/soundscape.h"
 #include "env/env.h"
 #include "game/camera.h"
 #include "game/collision.h"
@@ -58,7 +59,6 @@ static struct {
     void *env_payload;
     int env_ok;
     int audio_ok;
-    int music_night; /* -1 none, 0 day track, 1 night track */
 } A;
 
 void osk_app_default_config(OskAppConfig *cfg) {
@@ -194,11 +194,10 @@ static void audio_init(void) {
         mounted += osk_audio_mount(path) == OSK_OK;
     }
     A.audio_ok = 1;
-    A.music_night = -1;
     OSK_LOGI("app: audio ok, %d/3 packs", mounted);
 }
 
-/* Exploration music by time of day (placeholder for MUSC/MUST sequencing). */
+/* Listener + soundscape (engine/audio/soundscape.h). */
 static void audio_frame(const OskFrameView *v, f32 hour) {
     if (!A.audio_ok) return;
     OskAudioListener l;
@@ -206,11 +205,14 @@ static void audio_frame(const OskFrameView *v, f32 hour) {
     memcpy(l.pos, v->cam_pos, sizeof l.pos);
     osk_camera_basis(&A.camera, l.forward, right, l.up);
     osk_audio_update(&l);
-    int night = hour < 5.5f || hour >= 20.f;
-    if (night != A.music_night) {
-        const char *track = night ? "music/explore/mus_explore_night_05.xwm" : "music/explore/mus_explore_day_01.xwm";
-        if (osk_audio_music_play(osk_path_key(track), 3.0f, 1)) A.music_night = night;
-    }
+    OskSoundscapeInput si = {.data_root = A.cfg.data_root, .dt = A.frame.dt, .listener = &l,
+                             .world_form_id = A.cfg.world_form_id, .env = A.env_ok ? &A.env_state : NULL,
+                             .hour = hour, .player_active = A.camera.mode != OSK_CAMERA_FREE,
+                             .grounded = A.player.grounded, .sneaking = A.player.sneaking,
+                             .sprinting = A.player.sprinting};
+    memcpy(si.player_pos, A.player.pos, sizeof si.player_pos);
+    memcpy(si.player_vel, A.player.vel, sizeof si.player_vel);
+    osk_soundscape_update(&si); /* music, region/weather ambience, emitters, footsteps */
 }
 
 /* ------------------------------------------------------------------ init */
