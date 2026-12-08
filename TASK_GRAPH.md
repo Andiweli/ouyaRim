@@ -57,4 +57,5 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | RUNNING |
 | T-H2 | Soundscape: MUSC/MUST music sequencer, region/weather ambience, emitters, footsteps | H2 | engine/audio (+soundscape) , tools/oskc audio records | RUNNING |
 | T-Q1 | Quest/alias module + priority-1 Papyrus natives (stages, aliases, globals, factions, AVs, Enable/Disable, MoveTo) + alias fill data; VM VPK bench | Q1 | engine/quest, engine/script natives | RUNNING |
+| T-P0 | Deterministic benchmark routes, per-run JSON (HOST/EMULATOR/HARDWARE labels), baselines + regression compare, hwsim hook | P0 | engine/app/route.*, bench/routes, bench/baselines, scripts/bench_slice.sh | RUNNING |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |
