@@ -626,6 +626,23 @@ The log of run 1 must say `res: visible_boost 1.0, max_upgrades_in_flight 0`. No
 - Texture upgrade reads: a tail-first mip order (T-R2) would make them coalesce.
 - Ring-boundary pop in motion: a distance-dithered fade-in, or LOD → full-detail cross-fade (renderer).
 
+## 2026-12-08 — HARDWARE full runs 8a/8b (7c9bef2: everything merged through T-P5)
+
+Two unattended routes + matrix runs, back to back. Both completed with no GPU crash, so the intermittent GPU
+crash count is now 1 in 5 matrix runs. Data: engine_20261208_1937_7c9bef2_full1 and _1946_..._full2.
+
+| matrix pose (ms) | 8a | 8b |
+|---|---:|---:|
+| riverwood_bridge | 42.73 | 41.15 |
+| whiterun_vista | 22.17 | 22.24 |
+| meadow_grass | 21.84 | 21.70 |
+| riverwood_overlook | 25.32 | 25.53 |
+| riverwood_inn | 16.73 | 16.88 |
+
+The bridge varies 1.6 ms between runs of the same binary. Earlier runs on the bridge: 44.08 (6b), 41.34 (LOD
+A/B). Treat bridge deltas under about 2 ms as noise; within a run the matrix spread is under 0.1 ms. The other
+poses vary by 0.3 ms or less.
+
 ## 2026-12-08 — T-P5 HARDWARE A/B: pop-in latency (8f2e4cd)
 
 Same binary and paks. Off = `res_p5.txt` "1 0" + `fade_unseen.txt` 1 (the log confirms `visible_boost 1.0,
