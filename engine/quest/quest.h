@@ -60,6 +60,9 @@ typedef struct OskQuestHooks {
     /* T-QUEST: Disable/EnablePlayerControls, SetPlayerAIDriven, ForceFirst/ThirdPerson: the new control state
      * (osk_quest_player_controls). */
     void (*player_controls)(void *user, u32 disabled_mask, int ai_driven, int camera);
+    /* T-QUEST: a Force Greet package reached the player: start a conversation with `actor` opening on `topic`
+     * (DIAL, 0 = its greeting). Returns 1 if it started. Installed by osk_dialogue_init. */
+    int (*force_greet)(void *user, u32 actor, u32 topic);
     void *user;
 } OskQuestHooks;
 
@@ -325,6 +328,16 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
  * and where it leads. */
 u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], u32 to_world, u32 to_cell,
                          f32 door_pos[3], f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
+/* Simulated player (HOST replay bot): an enabled set-stage trigger volume in space (world, cell) within max_dist of
+ * pos whose script (myQuest / stage / prereqStageOPT properties, no TriggerActor other than the player) would set a
+ * not-yet-done stage of one of `quests` now; the lowest such stage, then the nearest. Returns the trigger ref
+ * (0 = none) and its centre. */
+u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, u32 world, u32 cell,
+                                    const f32 pos[3], f32 max_dist, f32 out_pos[3]);
+/* A teleport door ('DOOR' row) and where it leads; 0 when `door` is not one or is locked (XLOC / Lock()). */
+int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
+/* The nearest teleport door in space (world, cell) within max_dist of pos (0 = none) and its position. */
+u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]);
 /* Trigger volumes containing `ref` (player included), up to cap. */
 u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
 /* An actor hostile to the player (aggressive + an enemy faction reaction with a faction the player is in). */
@@ -333,6 +346,7 @@ typedef struct OskQuestAiStats {
     u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;
     u32 trig_enter, trig_leave, trig_checks;
+    u32 force_greets;
     u32 anim_regs, anim_events_emulated;
     u32 abstract_kills, activations, mounts;
     u32 update_us_max, update_us_last;

@@ -78,7 +78,8 @@ typedef struct AiActor {
     f32 radius;
     u32 done_pkg;       /* last completed package (kept done while it stays selected) */
     u32 mount;          /* horse ridden for a "Ride Horse if Possible?" package (moves with the rider) */
-    u8 used, pad_u[3];  /* furniture / idle marker: OnActivate already sent to the target for this leaf */
+    u8 used, pad_u[3];  /* furniture / idle marker: OnActivate already sent to the target; force greet: greeted */
+    u32 topic;          /* force greet: DIAL to open with */
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */

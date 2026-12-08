@@ -490,38 +490,44 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     if ((s32)stage > s->stage) s->stage = (s32)stage;
     s->flags |= QS_TOUCHED;
     qs->st.stages_set++;
-    /* The first log entry whose conditions pass (QSDT CTDA, e.g. MQ101 stage 10 on MQQuickstart) is the one that
-     * happens: its flags and its fragment. */
-    s32 log = -1;
-    if (sg[k].log_count) {
-        log = 0;
-        const OskRecQcnd *qc = sg[k].log_count > 1 ? osk_q2_qcnd(qs, quest) : NULL;
+    /* Log entries (QSDT + CTDA): every entry whose conditions pass happens -- its flags and its fragment, in order.
+     * MQ101 needs this: stage 250 log 0 (no conditions) displays "Escape Helgen", log 1 / 2 (FactionPath == 1 / 2)
+     * start the Hadvar / Ralof keep scene; stage 10 log 0 (MQQuickstart == 0) is the normal cart, log 2 the shared
+     * part. A stage with one entry runs its fragment whatever index the binding recorded (log -1). */
+    u32 pass_mask = 1; /* bit per log entry (stages have a handful) */
+    u32 nlog = sg[k].log_count;
+    if (nlog > 1) {
+        pass_mask = 0;
+        const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
         const OskRecQuestLogCond *lc = qc ? (const OskRecQuestLogCond *)osk_rec_list(qs->t.qcnd, qc->logs, 4) : NULL;
-        if (lc) {
-            OskCondCtx ctx = {quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
-            for (log = 0; log < (s32)sg[k].log_count; log++) {
-                int pass = 1;
-                for (u32 c = 0; c < qc->logs.count; c++)
-                    if (lc[c].stage == stage && lc[c].log == (u32)log) { pass = osk_quest_cond_eval(qs, lc[c].cond, &ctx); break; }
-                if (pass) break;
-            }
+        OskCondCtx ctx = {quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
+        for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
+            int pass = 1;
+            for (u32 c = 0; lc && c < qc->logs.count; c++)
+                if (lc[c].stage == stage && lc[c].log == lg) { pass = osk_quest_cond_eval(qs, lc[c].cond, &ctx); break; }
+            if (pass) pass_mask |= 1u << lg;
         }
-        if (log < (s32)sg[k].log_count) {
-            const OskRecQuestLog *lg = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + log;
-            if (lg->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags |= QS_COMPLETED;
-            if (lg->flags & OSK_QLOG_F_FAIL_QUEST) s->flags |= QS_FAILED;
-        }
-        if (sg[k].log_count < 2) log = -1; /* single entry: its fragment, whatever index the binding recorded */
+    }
+    for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
+        if (!(pass_mask & (1u << lg))) continue;
+        const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + lg;
+        if (e->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags |= QS_COMPLETED;
+        if (e->flags & OSK_QLOG_F_FAIL_QUEST) s->flags |= QS_FAILED;
     }
     if (qs->cfg.hooks.stage) qs->cfg.hooks.stage(qs->cfg.hooks.user, quest, stage);
-    u32 sid = qs->bind ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, log) : 0;
-    if (sid) qs->st.fragments_started++;
-    if (getenv("OSK_QUEST_TRACE")) {
-        OSK_LOGI("TRACE stage %s %u log %d (%u entries) fragment %u", osk_quest_edid(qs, quest), stage, log, sg[k].log_count, sid);
-        const OskScrBindForm *bf = qs->bind ? osk_script_bindings_find(qs->bind, quest) : NULL;
-        const OskScrBindFrag *fr = bf ? (const OskScrBindFrag *)((const u8 *)qs->bind + bf->frag_off) : NULL;
-        for (u32 i = 0; fr && i < bf->frag_count; i++)
-            if (fr[i].index == stage) OSK_LOGI("TRACE   frag kind %u index %u log %d", fr[i].kind, fr[i].index, fr[i].log);
+    const int trace = getenv("OSK_QUEST_TRACE") != NULL;
+    if (nlog < 2) {
+        u32 sid = qs->bind ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, -1) : 0;
+        if (sid) qs->st.fragments_started++;
+        if (trace) OSK_LOGI("TRACE stage %s %u fragment %u", osk_quest_edid(qs, quest), stage, sid);
+    } else {
+        for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
+            if (!(pass_mask & (1u << lg))) continue;
+            u32 sid = qs->bind ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, (s32)lg) : 0;
+            if (sid) qs->st.fragments_started++;
+            if (trace) OSK_LOGI("TRACE stage %s %u log %u/%u fragment %u", osk_quest_edid(qs, quest), stage, lg, nlog, sid);
+        }
+        if (trace && !pass_mask) OSK_LOGI("TRACE stage %s %u: no log entry passes (%u)", osk_quest_edid(qs, quest), stage, nlog);
     }
     if (sg[k].flags & OSK_QSTAGE_F_SHUT_DOWN) {
         s->flags &= (u16)~QS_RUNNING;
@@ -784,6 +790,11 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     r->flags |= 1u << 31;
     u32 base = osk_q_ref_base(qs, form);
     u32 n = base ? osk_script_attach_reference(vm, qs->bind, form, base) : osk_script_attach_bound(vm, qs->bind, form);
+    /* a placed ref first touched (trigger, activation, property) while its cell is loaded: its scripts get the OnLoad
+     * the cell load would have sent (trigger scripts cache their quest there), queued before the touching event */
+    if (n > 0 && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, form) && osk_q_ref_loaded(qs, form) &&
+        !osk_quest_ref_disabled(qs, form))
+        osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_onload, NULL, 0);
     return n > 0;
 }
 
