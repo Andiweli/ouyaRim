@@ -170,3 +170,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   OSK_SKIP_VOICES_GENERIC, budget 900 MB). HOST replay: 19 Riverwood/Whiterun NPCs, every line found + clip-timed.
   EMULATOR: Hod's greeting from voices_generic.osk queued and started by the mixer 0-30 ms after the talk. Vita3K ux0 has a
   voices_generic.osk symlink.
+- H3 merged: osk_audio_clip_duration / osk_audio_voice_state, clip-timed dialogue lines, osk_actors_traits_npc (voice
+  type for levelled actors), voices_generic.osk (25,418 lines, 841 MB, build_data stage 8, OSK_SKIP_VOICES_GENERIC,
+  budget OSK_VOICES_GENERIC_BUDGET_MB). Not copied to the user's Vita yet (size decision pending). Open: quest
+  GetIsVoiceType for levelled actors.
+- G1 merged: player body (1st/3rd person, iron armour, FaceGen head), engine/combat (stats, regen, damage formulas from
+  Skyrim.esm GMSTs + UESP, blade sweep vs bone capsules), engine/hud (compass, bars, enemy bar, objective, YOU DIED),
+  NPC stagger/death/chase/attack via actor combat hooks, osk_gfx_rect, pak mount limit 24, player_anims.osk +
+  player_skin.osk (scripts/build_player_data.sh). Controls: R attack (hold = power), L block, SQUARE draw, TRIANGLE
+  jump, CIRCLE sprint. Open: white helmet/head texture, combat state not saved, NPC armour 0, quest marker positions.
