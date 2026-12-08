@@ -27,6 +27,7 @@
  * streaming is idle (window captures, compare with osk-view via img-diff). */
 #include "app/app.h"
 #include "app/route.h"
+#include "app/vita/gpu_matrix.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -256,7 +257,7 @@ static void capture_load(void) {
 static int boot_skip_title(void) {
     static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
-                                        "ux0:data/opensk/autocombat.txt"};
+                                        "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -315,6 +316,8 @@ int main(void) {
     osk_app_default_config(&ac);
     ac.gpu = osk_gfx_gpu_api();
     ac.data_root = osk_data_root();
+    /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
+    osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {
@@ -357,6 +360,7 @@ int main(void) {
     }
     autoui_load();
     capture_load();
+    const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
 
     int free_cam = 0;
     u64 last = osk_time_us();
@@ -376,6 +380,8 @@ int main(void) {
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input) autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
+        if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
+        const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
             memset(&in, 0, sizeof in);
             osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
@@ -455,7 +461,7 @@ int main(void) {
         if (osk_ui_active()) {
             osk_ui_draw(&ud, &ctx);
         } else {
-            const OskHudList *gh = CAP.on ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
+            const OskHudList *gh = quiet ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
                                                                     * so it always fits the text quad budget */
             if (gh) {
                 for (u32 i = 0; i < gh->rect_count; i++) {
@@ -465,7 +471,7 @@ int main(void) {
                 for (u32 i = 0; i < gh->text_count; i++)
                     osk_gfx_debug_text(gh->texts[i].x, gh->texts[i].y, gh->texts[i].rgba, "%s", gh->texts[i].text);
             }
-            if (osk_ui_settings()->hud && !CAP.on) {
+            if (osk_ui_settings()->hud && !quiet) {
                 /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
                  * draw the HUD one line per call so long HUDs are not truncated. Starts below the compass / enemy
                  * bar / objective when the game HUD is up. */
@@ -487,9 +493,9 @@ int main(void) {
                 osk_gfx_debug_text(8, y + 22, 0xff80ffffu, "submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
                                    (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
             }
-            if (!gh && F->door_target && F->transition == OSK_APP_TRANSITION_NONE && !CAP.on) /* game HUD has its own prompt */
+            if (!gh && F->door_target && F->transition == OSK_APP_TRANSITION_NONE && !quiet) /* game HUD has its own prompt */
                 osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
-            if (!CAP.on) { /* Q2 (hidden in capture mode): conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
+            if (!quiet) { /* Q2 (hidden in capture mode): conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
                 const OskDialogueView *dv = osk_dialogue_view();
                 if (dv->active) {
                     int y = 330;
@@ -512,7 +518,9 @@ int main(void) {
             }
             osk_ui_draw_status(&ud);
         }
+        if (gm) osk_gpu_matrix_overlay();
         osk_gfx_end_frame();
+        if (gm) osk_gpu_matrix_post();
         OSK_ZONE_END();
         osk_prof_frame_end();
 
@@ -531,12 +539,12 @@ int main(void) {
             osk_prof_report();
             osk_platform_keep_awake();
         }
-        if (route != OSK_ROUTE_RUNNING && (frame == 150 || frame == 900 || frame == 1800)) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && !gm && (frame == 150 || frame == 900 || frame == 1800)) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
         }
-        if (route != OSK_ROUTE_RUNNING && frame == 1800) { /* one minute in: export the profile for regression tooling */
+        if (route != OSK_ROUTE_RUNNING && !gm && frame == 1800) { /* one minute in: export the profile for regression tooling */
             osk_prof_export_csv("ux0:data/opensk/frames.csv");
             osk_prof_export_json("ux0:data/opensk/frames.json");
             osk_mem_report();

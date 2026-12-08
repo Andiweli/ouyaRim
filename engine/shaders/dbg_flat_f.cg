@@ -1,0 +1,7 @@
+/* dbg_flat_f.cg - E5 GPU attribution only (OSK_GFX_DBG_FLAT_FRAG): constant colour, no inputs, no texture, no discard.
+ * Paired with every vertex program so the frame keeps its vertex work and blend state but almost no fragment cost.
+ * Never used in normal rendering. */
+half4 main() : COLOR
+{
+    return half4(0.5, 0.5, 0.5, 0.5);
+}

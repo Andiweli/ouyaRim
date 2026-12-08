@@ -705,10 +705,21 @@ static int evict_one(u32 type) {
     return 1;
 }
 
+/* Frees room for `type`. Cached (unreferenced) meshes and terrain keep their texture dependencies acquired, so once
+ * every resident texture is pinned that way the texture LRU is empty and texture requests would block forever while
+ * the mesh budget is not under pressure (T-E5: after the routes, 106-160 requests stayed pending at every pose with
+ * tex 53099/53248 KB and 6 texture evictions in total). Evicting the oldest cached mesh/terrain releases its textures
+ * into the texture LRU. Returns 1 when something was evicted. */
+static int evict_for(u32 type) {
+    if (evict_one(type)) return 1;
+    if (type != OSK_RES_TEXTURE) return 0;
+    return evict_one(OSK_RES_MESH) || evict_one(OSK_RES_TERRAIN);
+}
+
 static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left) {
     OskResTypeStats *ts = &R.stats.type[type];
     while ((u64)ts->resident_bytes + ts->in_flight_bytes + bytes > R.cfg.budget[type]) {
-        if (!*evictions_left || !evict_one(type)) return 0;
+        if (!*evictions_left || !evict_for(type)) return 0;
         (*evictions_left)--;
     }
     return 1;
@@ -773,14 +784,16 @@ static int issue(u32 idx, u32 *evictions_left) {
         }
     }
     if (!ensure_budget(s->type, alloc_size, evictions_left)) {
+        if (!(s->flags & F_PENDING)) return -1; /* freed by a mesh eviction (its last reference) */
         R.stats.budget_stalls++;
         return 0;
     }
+    if (!(s->flags & F_PENDING)) return -1; /* evict_for released this slot's last reference */
     void *cookie = NULL;
     void *dst = gpu_alloc(s->type, alloc_size, &cookie);
     if (!dst) {
         /* renderer heap exhausted: free something of this type for next time */
-        if (*evictions_left && evict_one(s->type)) (*evictions_left)--;
+        if (*evictions_left && evict_for(s->type)) (*evictions_left)--;
         R.stats.budget_stalls++;
         R.stats.gpu_alloc_failures++;
         return 0;

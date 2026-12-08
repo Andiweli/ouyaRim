@@ -225,6 +225,19 @@ static void usse_free(int idx, int fragment) {
 /* ------------------------------------------------------------------------------------------------ */
 /* Init / shutdown                                                                                   */
 
+/* Diagnostics file in ux0:data/opensk/ holding a decimal number (E4/E5 knobs). Returns `def` when absent/empty. */
+static u32 diag_file_u32(const char *name, u32 def, int *present) {
+    char path[96], buf[16] = {0};
+    snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (present) *present = fd >= 0;
+    if (fd < 0) return def;
+    sceIoRead(fd, buf, sizeof buf - 1);
+    sceIoClose(fd);
+    u32 v = (u32)strtoul(buf, NULL, 10);
+    return v ? v : def;
+}
+
 #define CHECK(call, what) do { int _e = (call); if (_e < 0) { GFX_LOGE("%s: 0x%08X", what, _e); return OSK_ERR_GPU; } } while (0)
 
 OskResult osk_gfx_init(const OskGfxConfig *cfg) {
@@ -232,7 +245,17 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     memset(&g_gfx, 0, sizeof g_gfx);
     g_gfx.pool[0].uid = g_gfx.pool[1].uid = -1;
     if (cfg) g_gfx.cfg = *cfg;
-    if (!g_gfx.cfg.cdram_bytes) g_gfx.cfg.cdram_bytes = 64u << 20;
+    /* CDRAM pool (E5): default 80 MB with fallbacks (the first engine hardware run filled 64 + 32 MB of pools and spilt
+     * assets into slower main memory); an explicit cfg size is tried alone. */
+    u32 cdram_try[3] = {g_gfx.cfg.cdram_bytes, 0, 0};
+    if (!g_gfx.cfg.cdram_bytes) {
+        u32 mb = diag_file_u32("gfx_cdram_mb", 80, NULL);
+        if (mb < 16) mb = 16;
+        if (mb > 104) mb = 104;
+        cdram_try[0] = mb << 20;
+        cdram_try[1] = mb > 72 ? 72u << 20 : 0;
+        cdram_try[2] = mb > 64 ? 64u << 20 : 0;
+    }
     if (!g_gfx.cfg.main_gpu_bytes) g_gfx.cfg.main_gpu_bytes = 32u << 20;
     if (!g_gfx.cfg.frame_ring_bytes) g_gfx.cfg.frame_ring_bytes = 256u << 10;
     if (!g_gfx.cfg.clear_rgba) g_gfx.cfg.clear_rgba = 0xFF402820u;
@@ -242,12 +265,27 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     ip.displayQueueMaxPendingCount = GFX_MAX_PENDING_SWAPS;
     ip.displayQueueCallback = display_callback;
     ip.displayQueueCallbackDataSize = sizeof(DisplayData);
-    ip.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    /* parameter buffer: default 16 MiB; ux0:data/opensk/gfx_param_buffer_mb overrides it for partial-render
+     * experiments (E5: osk_gfx_depth_probe_* tells whether a frame overflowed it) */
+    {
+        u32 mb = diag_file_u32("gfx_param_buffer_mb", SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE >> 20, NULL);
+        if (mb < 1) mb = 1;
+        if (mb > 64) mb = 64;
+        ip.parameterBufferSize = mb << 20;
+        g_gfx.param_buffer_bytes = ip.parameterBufferSize;
+    }
     CHECK(sceGxmInitialize(&ip), "sceGxmInitialize");
 
-    if (pool_create(&g_gfx.pool[GFX_POOL_CDRAM], "osk_cdram", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                    g_gfx.cfg.cdram_bytes, 256u << 10, s_nodes[GFX_POOL_CDRAM]) < 0)
-        return OSK_ERR_NOMEM;
+    {
+        int ok = -1;
+        for (int i = 0; i < 3 && ok < 0 && cdram_try[i]; i++) {
+            ok = pool_create(&g_gfx.pool[GFX_POOL_CDRAM], "osk_cdram", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                             cdram_try[i], 256u << 10, s_nodes[GFX_POOL_CDRAM]);
+            if (ok < 0 && i + 1 < 3 && cdram_try[i + 1]) GFX_LOGI("CDRAM pool: retrying with %u MB", cdram_try[i + 1] >> 20);
+        }
+        if (ok < 0) return OSK_ERR_NOMEM;
+        g_gfx.cfg.cdram_bytes = g_gfx.pool[GFX_POOL_CDRAM].size;
+    }
     if (pool_create(&g_gfx.pool[GFX_POOL_MAIN], "osk_gpumain", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                     g_gfx.cfg.main_gpu_bytes, 4096, s_nodes[GFX_POOL_MAIN]) < 0)
         return OSK_ERR_NOMEM;
@@ -281,6 +319,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     cp.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
     cp.fragmentUsseRingBufferOffset = fusse_off;
     CHECK(sceGxmCreateContext(&cp, &g_gfx.ctx), "sceGxmCreateContext");
+    g_gfx.rings_bytes = vdm_size + vert_size + frag_size;
 
     /* ---- display render target, colour buffers, depth ---- */
     SceGxmRenderTargetParams rp;
@@ -338,6 +377,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     const u32 pbuf_size = 256u << 10, pusse_size = 256u << 10;
     GfxMem pbuf;
     if (gfx_mem_alloc(pbuf_size, 4096, GFX_POOL_MAIN, &pbuf)) return OSK_ERR_NOMEM;
+    g_gfx.patcher_bytes = pbuf_size;
     unsigned int voff = 0, foff = 0;
     void *vusse = usse_alloc(1, pusse_size, 0, &voff);
     void *fusse2 = usse_alloc(2, pusse_size, 1, &foff);
@@ -365,22 +405,21 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (sceIoGetstat("ux0:data/opensk/gfx_world_order", &st) >= 0) g_gfx.cfg.flags |= OSK_GFX_F_WORLD_ORDER;
         if (sceIoGetstat("ux0:data/opensk/gfx_sort_legacy", &st) >= 0) g_gfx.sort_legacy = 1;
         /* sampled GPU timing for route runs on hardware: the file holds the period in frames (empty = 30) */
-        SceUID fd = sceIoOpen("ux0:data/opensk/gfx_gpu_timing", SCE_O_RDONLY, 0);
-        if (fd >= 0) {
-            char buf[16] = {0};
-            sceIoRead(fd, buf, sizeof buf - 1);
-            sceIoClose(fd);
-            u32 period = (u32)strtoul(buf, NULL, 10);
-            osk_gfx_set_gpu_timing(period ? period : 30);
-        }
+        int timing_file = 0;
+        u32 period = diag_file_u32("gfx_gpu_timing", 30, &timing_file);
+        if (timing_file) osk_gfx_set_gpu_timing(period);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
     }
 
     g_gfx.stats.gpu_frame_ms = -1.0f;
+    g_gfx_extra.scene_ms = -1.0f;
     g_gfx.initialised = 1;
-    GFX_LOGI("init OK: %ux%u, %u display buffers, CDRAM %u KB, main %u KB, ring %u KB x %u, vblank %u",
-             GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[0].size >> 10, g_gfx.pool[1].size >> 10,
-             g_gfx.ring_seg_size >> 10, GFX_FRAMES_IN_FLIGHT, g_gfx.cfg.vblank_interval);
+    for (int i = 0; i < GFX_POOL_COUNT; i++) g_gfx.fixed_kb[i] = g_gfx.pool[i].range.used_bytes >> 10;
+    GFX_LOGI("init OK: %ux%u, %u display buffers, CDRAM %u KB, main %u KB (gfx-held %u + %u KB), ring %u KB x %u, "
+             "param buffer %u KB, 1 scene/frame, depth S8D24 no force load/store, vblank %u",
+             GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[0].size >> 10, g_gfx.pool[1].size >> 10, g_gfx.fixed_kb[0],
+             g_gfx.fixed_kb[1], g_gfx.ring_seg_size >> 10, GFX_FRAMES_IN_FLIGHT, g_gfx.param_buffer_bytes >> 10,
+             g_gfx.cfg.vblank_interval);
     return OSK_OK;
 }
 
@@ -414,6 +453,7 @@ void osk_gfx_begin_frame(void) {
     /* The ring segment for this frame was last used by frame - GFX_FRAMES_IN_FLIGHT. */
     if (g_gfx.frame > GFX_FRAMES_IN_FLIGHT) wait_frame(g_gfx.frame - GFX_FRAMES_IN_FLIGHT);
     retire_frees();
+    gfx_dbg_begin_frame(); /* E5 debug variants: switch state between frames (waits for the GPU only on a change) */
     g_gfx.ring_seg = (u8 *)g_gfx.ring_mem.ptr + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.ring_seg_size;
     g_gfx.ring_used = 0;
     /* Sampled GPU timing (osk_gfx_set_gpu_timing): drain the previous frame so the GPU is idle when this frame's
@@ -422,16 +462,22 @@ void osk_gfx_begin_frame(void) {
     if (g_gfx.gpu_timing_period && !(g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) &&
         g_gfx.frame % g_gfx.gpu_timing_period == 0) {
         wait_frame(g_gfx.frame - 1);
+        /* clean samples (E5): no queued flips either, so the scene never waits for a display buffer */
+        if (g_gfx.gpu_timing_clean) sceGxmDisplayQueueFinish();
         g_gfx.gpu_timing_frame = 1;
     }
 
     memset(&g_gfx.stats_building, 0, sizeof g_gfx.stats_building);
     memset(&g_gfx_extra_building, 0, sizeof g_gfx_extra_building);
+    g_gfx.begin_scene_us = gfx_time_us();
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
     g_gfx.in_scene = 1;
     /* D3D-style clip z (D-007): NDC z in [0, 1] maps 1:1 to depth; y flipped for window space */
-    sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.5f, GFX_W * 0.5f, GFX_H * 0.5f, -GFX_H * 0.5f, 0.0f, 1.0f);
+    if (g_gfx.dbg & OSK_GFX_DBG_QUARTER_VIEWPORT) /* E5: same geometry into a 480x272 corner (fill vs vertex split) */
+        sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.25f, GFX_W * 0.25f, GFX_H * 0.25f, -GFX_H * 0.25f, 0.0f, 1.0f);
+    else
+        sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.5f, GFX_W * 0.5f, GFX_H * 0.5f, -GFX_H * 0.5f, 0.0f, 1.0f);
     gfx_state_reset();
     gfx_text_begin_frame();
     if (!(g_gfx.cfg.flags & OSK_GFX_F_NO_CLEAR)) gfx_clear_screen();
@@ -460,10 +506,14 @@ void osk_gfx_end_frame(void) {
 
     OskRenderStats *s = &g_gfx.stats_building;
     s->gpu_frame_ms = -1.0f;
+    g_gfx_extra_building.scene_ms = -1.0f;
+    g_gfx_extra_building.debug_flags = g_gfx.dbg;
     if ((g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) || g_gfx.gpu_timing_frame) {
         g_gfx.frame++;
         wait_frame(g_gfx.frame - 1);
-        s->gpu_frame_ms = (float)(gfx_time_us() - g_gfx.end_scene_us) / 1000.0f;
+        u64 done = gfx_time_us();
+        s->gpu_frame_ms = (float)(done - g_gfx.end_scene_us) / 1000.0f;
+        g_gfx_extra_building.scene_ms = (float)(done - g_gfx.begin_scene_us) / 1000.0f;
     } else {
         g_gfx.frame++;
     }
@@ -487,11 +537,24 @@ void osk_gfx_end_frame(void) {
                  s->draw_calls ? (double)(g_gfx_extra.sort_us + g_gfx_extra.draw_us) / s->draw_calls : 0.0,
                  (double)s->gpu_frame_ms);
     }
+    /* E5 static audit once a minute (first one with per-object details): mip chains, main-memory spill, pool use */
+    if (g_gfx.frame % 1800 == 0) osk_gfx_audit(NULL, g_gfx.frame == 1800);
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }
 
-void osk_gfx_set_gpu_timing(u32 period) {
+void osk_gfx_set_gpu_timing(u32 period) { osk_gfx_set_gpu_timing_ex(period, 0); }
+
+void osk_gfx_set_gpu_timing_ex(u32 period, int clean) {
+    if (period == g_gfx.gpu_timing_period && (clean != 0) == g_gfx.gpu_timing_clean) return;
     g_gfx.gpu_timing_period = period;
-    GFX_LOGI("gpu timing: %s (period %u frames)", period ? "sampled" : "off", period);
+    g_gfx.gpu_timing_clean = clean != 0;
+    GFX_LOGI("gpu timing: %s (period %u frames%s)", period ? "sampled" : "off", period,
+             clean ? ", display queue drained" : "");
+}
+
+void osk_gfx_set_vblank_interval(u32 vblanks) {
+    if (g_gfx.cfg.vblank_interval == vblanks) return;
+    g_gfx.cfg.vblank_interval = vblanks;
+    GFX_LOGI("vblank interval %u", vblanks);
 }

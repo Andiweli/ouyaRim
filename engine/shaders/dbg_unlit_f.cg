@@ -1,0 +1,6 @@
+/* dbg_unlit_f.cg - E5 GPU attribution only (OSK_GFX_DBG_UNLIT_FRAG): one diffuse sample, no lighting, fog or grade.
+ * Pairs with the lit families and terrain (all output float2 uv in TEXCOORD0). Never used in normal rendering. */
+half4 main(float2 vUV : TEXCOORD0, uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    return (half4)tex2D(uDiffuse, vUV);
+}

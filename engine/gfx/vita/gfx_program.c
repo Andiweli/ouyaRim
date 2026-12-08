@@ -153,6 +153,35 @@ static void blend_info(int blend, SceGxmBlendInfo *b) {
 
 GfxProgram *gfx_program(int idx) { return (idx >= 0 && idx < GFX_MAX_PROGRAMS) ? &s_prog[idx] : NULL; }
 
+/* E5 attribution: renderer category from the vertex program family, and the debug skip bits that drop it. */
+static u8 program_category(const char *vs) {
+    if (!strncmp(vs, "terrain", 7) || !strcmp(vs, "bringup_terrain_v")) return GFX_CAT_TERRAIN;
+    if (!strncmp(vs, "sky", 3)) return GFX_CAT_SKY;
+    if (!strncmp(vs, "water", 5)) return GFX_CAT_WATER;
+    if (!strncmp(vs, "effect", 6)) return GFX_CAT_EFFECT;
+    if (!strncmp(vs, "grass", 5)) return GFX_CAT_GRASS;
+    if (!strncmp(vs, "treelod", 7)) return GFX_CAT_TREELOD;
+    if (!strncmp(vs, "lod", 3)) return GFX_CAT_LOD; /* lod_v, lodmsn_v */
+    if (strstr(vs, "skin")) return GFX_CAT_ACTOR;
+    if (!strncmp(vs, "lit", 3) || !strncmp(vs, "foliage", 7) || !strcmp(vs, "bringup_static_v")) return GFX_CAT_STATIC;
+    if (!strncmp(vs, "bringup_clear", 13) || !strncmp(vs, "bringup_text", 12) || !strncmp(vs, "ui", 2)) return GFX_CAT_UI;
+    return GFX_CAT_OTHER;
+}
+
+static u32 program_skip_bits(const GfxProgram *p) {
+    static const u32 k_cat_bit[] = {
+        [GFX_CAT_OTHER] = 0, [GFX_CAT_TERRAIN] = OSK_GFX_DBG_SKIP_TERRAIN, [GFX_CAT_STATIC] = OSK_GFX_DBG_SKIP_STATIC,
+        [GFX_CAT_ACTOR] = OSK_GFX_DBG_SKIP_ACTORS, [GFX_CAT_LOD] = OSK_GFX_DBG_SKIP_LOD,
+        [GFX_CAT_TREELOD] = OSK_GFX_DBG_SKIP_TREELOD, [GFX_CAT_GRASS] = OSK_GFX_DBG_SKIP_GRASS,
+        [GFX_CAT_WATER] = OSK_GFX_DBG_SKIP_WATER, [GFX_CAT_SKY] = OSK_GFX_DBG_SKIP_SKY, [GFX_CAT_EFFECT] = 0,
+        [GFX_CAT_UI] = 0};
+    if (p->cat == GFX_CAT_UI) return 0; /* clear, fade, overlay text: never skipped */
+    u32 b = OSK_GFX_DBG_SKIP_ALL | k_cat_bit[p->cat];
+    if (p->blend != GFX_BLEND_NONE && p->cat != GFX_CAT_WATER && p->cat != GFX_CAT_SKY) b |= OSK_GFX_DBG_SKIP_BLENDED;
+    if (p->discard) b |= OSK_GFX_DBG_SKIP_DISCARD;
+    return b;
+}
+
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend) {
     int free_slot = -1;
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
@@ -237,6 +266,8 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
     strncpy(p->fname, fname, sizeof p->fname - 1);
     p->layout = (u8)layout;
     p->blend = (u16)blend;
+    p->cat = program_category(vname);
+    p->dbg_skip = program_skip_bits(p);
     p->used = 1;
     GFX_LOGI("program %d: %s + %s layout %d blend %d (vdef %u B, fdef %u B%s%s)", free_slot, vname, fname, layout, blend,
              sceGxmProgramGetDefaultUniformBufferSize(p->vgxp), sceGxmProgramGetDefaultUniformBufferSize(p->fgxp),

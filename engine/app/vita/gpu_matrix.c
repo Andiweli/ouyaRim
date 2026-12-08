@@ -1,0 +1,466 @@
+/* GPU attribution matrix (E5), see gpu_matrix.h and docs/perf/E5_GPU_MATRIX.md. Owner: E5 (perf/gfx). */
+#include "app/vita/gpu_matrix.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/profile.h"
+#include "gfx/gfx.h"
+#include "platform/platform.h"
+#include "world/world.h"
+
+#define MAX_POSES 8
+#define MAX_SAMPLES 64
+#define DEG (3.14159265358979f / 180.f)
+
+typedef struct Pose {
+    char name[32];
+    f32 pos[3], yaw, pitch, hour; /* eye position, degrees (osk-view / capture.txt convention) */
+    u32 weather;
+} Pose;
+
+typedef struct Variant {
+    const char *name;
+    u32 flags;       /* OSK_GFX_DBG_* */
+    u8 legacy;       /* run1 timing method: vblank 2, sample every 6th frame, display queue not drained */
+    const char *what;
+} Variant;
+
+/* Order: cheap structural variants first, the drift check (baseline_end) last. */
+static const Variant k_variants[] = {
+    {"baseline", 0, 0, "normal renderer (clean timing: vblank 0, display queue drained before each sample)"},
+    {"baseline_run1", 0, 1, "normal renderer timed like hardware run 1 (vblank 2, every 6th frame, queue not drained)"},
+    {"clear_only", OSK_GFX_DBG_SKIP_ALL, 0, "no world/sky draws: scene + clear + overlay floor"},
+    {"flat_frag", OSK_GFX_DBG_FLAT_FRAG, 0, "all fragment programs constant colour: vertex + raster + HSR floor"},
+    {"half_res_viewport", OSK_GFX_DBG_QUARTER_VIEWPORT, 0, "480x272 viewport: same vertices, 1/4 of the pixels"},
+    {"flat_half_res", OSK_GFX_DBG_FLAT_FRAG | OSK_GFX_DBG_QUARTER_VIEWPORT, 0, "vertex-bound floor"},
+    {"no_discard", OSK_GFX_DBG_NO_DISCARD, 0, "alpha-test programs drawn opaque (no discard)"},
+    {"unlit_frag", OSK_GFX_DBG_UNLIT_FRAG, 0, "lit/terrain fragment -> 1 texture sample, no light/fog/grade"},
+    {"no_normalmap", OSK_GFX_DBG_NO_NORMALMAP, 0, "normal-mapped pairs -> per-vertex lit pairs"},
+    {"no_specular", OSK_GFX_DBG_NO_SPECULAR, 0, "litnm_spec -> litnm"},
+    {"terrain_1layer", OSK_GFX_DBG_TERRAIN_1LAYER, 0, "terrain base layer only (1 of 5 samples)"},
+    {"terrain_off", OSK_GFX_DBG_SKIP_TERRAIN, 0, "terrain not drawn"},
+    {"statics_off", OSK_GFX_DBG_SKIP_STATIC, 0, "full-detail static meshes not drawn"},
+    {"actors_off", OSK_GFX_DBG_SKIP_ACTORS, 0, "skinned meshes not drawn"},
+    {"lod_off", OSK_GFX_DBG_SKIP_LOD, 0, "object LOD not drawn"},
+    {"treelod_off", OSK_GFX_DBG_SKIP_TREELOD, 0, "tree LOD billboards not drawn"},
+    {"grass_off", OSK_GFX_DBG_SKIP_GRASS, 0, "grass not drawn"},
+    {"water_off", OSK_GFX_DBG_SKIP_WATER, 0, "water not drawn"},
+    {"sky_off", OSK_GFX_DBG_SKIP_SKY, 0, "sky dome + clouds not drawn"},
+    {"blended_off", OSK_GFX_DBG_SKIP_BLENDED, 0, "alpha-blended draws (effects, translucent) not drawn"},
+    {"discard_off", OSK_GFX_DBG_SKIP_DISCARD, 0, "alpha-tested draws not drawn"},
+    {"tex_tiny", OSK_GFX_DBG_TEX_TINY, 0, "every texture unit -> 8x8 white (no fetch bandwidth)"},
+    {"tex_lod_bias", OSK_GFX_DBG_TEX_LOD_BIAS, 0, "maximum LOD bias (coarse mips)"},
+    {"depth_store", OSK_GFX_DBG_DEPTH_FORCE_STORE, 0, "depth force store (store cost; partial-render probe control)"},
+    {"baseline_end", 0, 0, "normal renderer again (drift check)"},
+};
+#define NVAR (sizeof k_variants / sizeof k_variants[0])
+
+/* Default poses: the two benchmark routes' views plus W2's grass/tree LOD captures (docs/visual/W2_REPORT.md). */
+static const Pose k_default_poses[] = {
+    {"riverwood_bridge", {21600, -45600, -3}, 20, 0, 12, 0x81A},          /* bench route riverwood_bridge_idle */
+    {"whiterun_vista", {24500, -30500, 1600}, -15, -6, 12, 0x81A},        /* bench route whiterun_plains_vista */
+    {"meadow_grass", {14336, -22528, -3280}, 0, -8, 12, 0x81A},           /* W2 pose B: grass + tree LOD */
+    {"riverwood_overlook", {17500, -53500, 4600}, 30, -15, 12, 0x81A},    /* W2 pose A: ~1.9k tree LOD cards */
+};
+
+typedef enum Phase { PH_OFF, PH_IDLE, PH_POSE, PH_SETTLE, PH_VARIANT, PH_DONE } Phase;
+
+static struct {
+    Phase phase;
+    Pose poses[MAX_POSES];
+    u32 npose;
+    u8 var_on[NVAR];
+    u32 samples_want, warmup, passes, settle_max_frames;
+    const char *label;
+    FILE *csv;
+    u32 rows;
+    /* progress */
+    u32 pose, pass, var, frames;
+    u32 settle_stable, settle_ref_draws, settle_idle;
+    u32 settle_frame[MAX_POSES];
+    OskGfxAudit audit[MAX_POSES];
+    /* current variant */
+    u32 n, vframes;
+    f32 gpu[MAX_SAMPLES], scene[MAX_SAMPLES], cpu[MAX_SAMPLES];
+    u32 draws, tris, prog, tex, ub, terrain, transl, skin, skipped;
+    int probe_armed, probe;
+    int travel_sent;
+    u64 t0_us;
+} M;
+
+/* ------------------------------------------------------------------ setup */
+static int file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static void detect_label(void) { /* same rule as route.c */
+    char p[300];
+    snprintf(p, sizeof p, "%sbench_predicted", osk_data_root());
+    if (file_exists(p)) { M.label = "PREDICTED"; return; }
+    snprintf(p, sizeof p, "%sbench_emulator", osk_data_root());
+    if (file_exists(p)) { M.label = "EMULATOR"; return; }
+    if (file_exists("ur0:tai/config.txt") || file_exists("ux0:tai/config.txt")) { M.label = "HARDWARE"; return; }
+    M.label = "UNVERIFIED";
+}
+
+static int variant_index(const char *name) {
+    for (u32 i = 0; i < NVAR; i++)
+        if (!strcmp(k_variants[i].name, name)) return (int)i;
+    return -1;
+}
+
+int osk_gpu_matrix_init(void) {
+    char path[300];
+    snprintf(path, sizeof path, "%sgpu_matrix.txt", osk_data_root());
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    memset(&M, 0, sizeof M);
+    M.samples_want = 16;
+    M.warmup = 6;
+    M.passes = 2;
+    M.settle_max_frames = 1800;
+    int subset = 0;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        char *tok[10];
+        int nt = 0;
+        for (char *p = strtok(line, " \t\r\n"); p && nt < 10; p = strtok(NULL, " \t\r\n")) tok[nt++] = p;
+        if (!nt) continue;
+        if (!strcmp(tok[0], "samples") && nt >= 2) M.samples_want = (u32)atoi(tok[1]);
+        else if (!strcmp(tok[0], "warmup") && nt >= 2) M.warmup = (u32)atoi(tok[1]);
+        else if (!strcmp(tok[0], "passes") && nt >= 2) M.passes = (u32)atoi(tok[1]);
+        else if (!strcmp(tok[0], "settle_max_s") && nt >= 2) M.settle_max_frames = (u32)(atof(tok[1]) * 30.0);
+        else if (!strcmp(tok[0], "pose") && nt >= 8 && M.npose < MAX_POSES) {
+            Pose *p = &M.poses[M.npose++];
+            snprintf(p->name, sizeof p->name, "%s", tok[1]);
+            for (int k = 0; k < 3; k++) p->pos[k] = (f32)atof(tok[2 + k]);
+            p->yaw = (f32)atof(tok[5]);
+            p->pitch = (f32)atof(tok[6]);
+            p->hour = (f32)atof(tok[7]);
+            p->weather = nt >= 9 ? (u32)strtoul(tok[8], NULL, 16) : 0x81A;
+        } else if (!strcmp(tok[0], "variants")) {
+            for (int k = 1; k < nt; k++) {
+                int v = variant_index(tok[k]);
+                if (v < 0) { OSK_LOGW("gpu_matrix: unknown variant '%s'", tok[k]); continue; }
+                M.var_on[v] = 1;
+                subset = 1;
+            }
+        } else {
+            OSK_LOGW("gpu_matrix: unknown line '%s'", tok[0]);
+        }
+    }
+    fclose(f);
+    if (M.samples_want < 4) M.samples_want = 4;
+    if (M.samples_want > MAX_SAMPLES) M.samples_want = MAX_SAMPLES;
+    if (M.passes < 1) M.passes = 1;
+    if (M.settle_max_frames < 300) M.settle_max_frames = 300;
+    if (!M.npose) {
+        memcpy(M.poses, k_default_poses, sizeof k_default_poses);
+        M.npose = sizeof k_default_poses / sizeof k_default_poses[0];
+    }
+    if (!subset) memset(M.var_on, 1, sizeof M.var_on);
+    M.var_on[0] = 1; /* baseline is always measured */
+    detect_label();
+    u32 nv = 0;
+    for (u32 i = 0; i < NVAR; i++) nv += M.var_on[i];
+    OSK_LOGI("gpu_matrix: %u poses x %u variants x %u passes, %u samples each (warm-up %u), label %s", (unsigned)M.npose,
+             (unsigned)nv, (unsigned)M.passes, (unsigned)M.samples_want, (unsigned)M.warmup, M.label);
+    M.phase = PH_IDLE;
+    return 1;
+}
+
+int osk_gpu_matrix_running(void) { return M.phase >= PH_POSE && M.phase < PH_DONE; }
+
+/* ------------------------------------------------------------------ output */
+static int cmp_f32(const void *a, const void *b) {
+    f32 x = *(const f32 *)a, y = *(const f32 *)b;
+    return x < y ? -1 : x > y;
+}
+
+typedef struct St { f32 mean, med, p95, min, max; } St;
+static St stats(const f32 *v, u32 n) {
+    St s = {0, 0, 0, 0, 0};
+    if (!n) return s;
+    f32 t[MAX_SAMPLES];
+    memcpy(t, v, n * sizeof *t);
+    qsort(t, n, sizeof *t, cmp_f32);
+    double sum = 0;
+    for (u32 i = 0; i < n; i++) sum += t[i];
+    s.mean = (f32)(sum / n);
+    s.med = (n & 1) ? t[n / 2] : 0.5f * (t[n / 2 - 1] + t[n / 2]);
+    s.p95 = t[(n * 95 + 99) / 100 - 1];
+    s.min = t[0];
+    s.max = t[n - 1];
+    return s;
+}
+
+static void open_csv(void) {
+    char p[300];
+    snprintf(p, sizeof p, "%sgpu_matrix.csv", osk_data_root());
+    M.csv = fopen(p, "wb");
+    if (!M.csv) { OSK_LOGE("gpu_matrix: cannot write %s", p); return; }
+    fprintf(M.csv, "pose,variant,pass,flags,timing,samples,gpu_us_mean,gpu_us_median,gpu_us_p95,gpu_us_min,gpu_us_max,"
+                   "scene_us_mean,scene_us_median,cpu_submit_ms_mean,draws,tris,program_changes,texture_changes,ub_binds,"
+                   "terrain_draws,translucent_draws,skinned_draws,dbg_skipped,depth_probe_words,frames,label,build\n");
+    fflush(M.csv);
+}
+
+static void write_row(const Pose *p, const Variant *v) {
+    St g = stats(M.gpu, M.n), sc = stats(M.scene, M.n), c = stats(M.cpu, M.n);
+#ifdef OSK_BUILD_ID
+    const char *build = OSK_BUILD_ID;
+#else
+    const char *build = "";
+#endif
+    if (M.csv) {
+        fprintf(M.csv, "%s,%s,%u,%08x,%s,%u,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%s,%s\n",
+                p->name, v->name, (unsigned)M.pass, (unsigned)v->flags, v->legacy ? "run1" : "clean", (unsigned)M.n,
+                (double)(g.mean * 1000.f), (double)(g.med * 1000.f), (double)(g.p95 * 1000.f), (double)(g.min * 1000.f),
+                (double)(g.max * 1000.f), (double)(sc.mean * 1000.f), (double)(sc.med * 1000.f), (double)c.mean,
+                (unsigned)M.draws, (unsigned)M.tris, (unsigned)M.prog, (unsigned)M.tex, (unsigned)M.ub,
+                (unsigned)M.terrain, (unsigned)M.transl, (unsigned)M.skin, (unsigned)M.skipped, M.probe,
+                (unsigned)M.vframes, M.label, build);
+        fflush(M.csv);
+    }
+    M.rows++;
+    OSK_LOGI("gpu_matrix: %s %s pass %u [%s]: gpu med %.2f mean %.2f p95 %.2f ms | scene med %.2f ms | submit %.2f ms | "
+             "draws %u tris %u prog %u tex %u skipped %u | depth probe %d | n %u",
+             p->name, v->name, (unsigned)M.pass, M.label, (double)g.med, (double)g.mean, (double)g.p95, (double)sc.med,
+             (double)c.mean, (unsigned)M.draws, (unsigned)M.tris, (unsigned)M.prog, (unsigned)M.tex, (unsigned)M.skipped,
+             M.probe, (unsigned)M.n);
+}
+
+static void write_meta(void) {
+    char p[300];
+    snprintf(p, sizeof p, "%sgpu_matrix_meta.json", osk_data_root());
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fprintf(f, "{\n  \"schema\": \"osk-gpu-matrix/1\",\n  \"label\": \"%s\",\n", M.label);
+#ifdef OSK_BUILD_ID
+    fprintf(f, "  \"build\": \"%s\",\n", OSK_BUILD_ID);
+#endif
+    fprintf(f, "  \"samples\": %u,\n  \"warmup\": %u,\n  \"passes\": %u,\n  \"rows\": %u,\n  \"duration_s\": %.1f,\n",
+            (unsigned)M.samples_want, (unsigned)M.warmup, (unsigned)M.passes, (unsigned)M.rows,
+            (double)(osk_time_us() - M.t0_us) * 1e-6);
+    fprintf(f, "  \"variants\": [");
+    for (u32 i = 0, k = 0; i < NVAR; i++) {
+        if (!M.var_on[i]) continue;
+        fprintf(f, "%s\n    {\"name\": \"%s\", \"flags\": \"%08x\", \"timing\": \"%s\", \"what\": \"%s\"}", k++ ? "," : "",
+                k_variants[i].name, (unsigned)k_variants[i].flags, k_variants[i].legacy ? "run1" : "clean",
+                k_variants[i].what);
+    }
+    fprintf(f, "\n  ],\n  \"poses\": [");
+    for (u32 i = 0; i < M.npose; i++) {
+        const Pose *q = &M.poses[i];
+        const OskGfxAudit *a = &M.audit[i];
+        fprintf(f, "%s\n    {\"name\": \"%s\", \"pos\": [%.0f, %.0f, %.0f], \"yaw\": %.1f, \"pitch\": %.1f, \"hour\": %.2f, "
+                   "\"weather\": \"%08x\", \"settle_frame\": %u,\n     \"audit\": {\"textures\": %u, \"tex_no_mips\": %u, "
+                   "\"tex_partial_mips\": %u, \"tex_in_main\": %u, \"tex_kb_cdram\": %u, \"tex_kb_main\": %u, \"meshes\": %u, "
+                   "\"mesh_in_main\": %u, \"mesh_kb_cdram\": %u, \"mesh_kb_main\": %u, \"synth_meshes\": %u, \"synth_kb\": %u, "
+                   "\"terrains\": %u, \"terrain_in_main\": %u, \"terrain_kb_cdram\": %u, \"terrain_kb_main\": %u, "
+                   "\"display_kb\": %u, \"rings_kb\": %u, \"depth_kb\": %u, \"frame_ring_kb\": %u, \"patcher_kb\": %u, "
+                   "\"matblock_kb\": %u, \"pending_free_kb\": %u, \"other_kb\": %u, \"cdram_kb\": %u, \"cdram_used_kb\": %u, "
+                   "\"cdram_peak_kb\": %u, \"main_kb\": %u, \"main_used_kb\": %u, \"main_peak_kb\": %u, "
+                   "\"param_buffer_kb\": %u}}",
+                i ? "," : "", q->name, (double)q->pos[0], (double)q->pos[1], (double)q->pos[2], (double)q->yaw,
+                (double)q->pitch, (double)q->hour, (unsigned)q->weather, (unsigned)M.settle_frame[i], a->textures,
+                a->tex_no_mips, a->tex_partial_mips, a->tex_in_main, a->tex_kb_cdram, a->tex_kb_main, a->meshes,
+                a->mesh_in_main, a->mesh_kb_cdram, a->mesh_kb_main, a->synth_meshes, a->synth_kb, a->terrains,
+                a->terrain_in_main, a->terrain_kb_cdram, a->terrain_kb_main, a->display_kb, a->rings_kb, a->depth_kb,
+                a->frame_ring_kb, a->patcher_kb, a->matblock_kb, a->pending_free_kb, a->other_kb, a->pool_kb[0],
+                a->pool_used_kb[0], a->pool_peak_kb[0], a->pool_kb[1], a->pool_used_kb[1], a->pool_peak_kb[1],
+                a->param_buffer_kb);
+    }
+    fprintf(f, "\n  ]\n}\n");
+    fclose(f);
+}
+
+/* ------------------------------------------------------------------ state machine */
+static void apply_variant_gfx(const Variant *v) {
+    osk_gfx_set_debug(v->flags);
+    osk_gfx_set_vblank_interval(v->legacy ? 2 : 0);
+    osk_gfx_set_gpu_timing_ex(v->legacy ? 6 : 1, !v->legacy);
+}
+
+static void start_variant(void) {
+    while (M.var < NVAR && !M.var_on[M.var]) M.var++;
+    if (M.var >= NVAR) return;
+    M.n = M.vframes = 0;
+    M.probe_armed = 0;
+    M.probe = -1;
+    apply_variant_gfx(&k_variants[M.var]);
+}
+
+static void pin_pose(const Pose *p) {
+    f32 eye[3] = {p->pos[0], p->pos[1], p->pos[2]};
+    osk_app_set_camera(eye, p->yaw * DEG, p->pitch * DEG);
+    osk_app_set_time(p->hour);
+}
+
+static void start_pose(void) {
+    const Pose *p = &M.poses[M.pose];
+    osk_gfx_set_debug(0);
+    osk_gfx_set_gpu_timing_ex(0, 0);
+    osk_gfx_set_vblank_interval(2);
+    f32 feet[3] = {p->pos[0], p->pos[1], -1e10f}; /* player under the camera, snapped to the ground */
+    osk_app_teleport(feet, p->yaw * DEG);
+    osk_app_force_weather(p->weather);
+    pin_pose(p);
+    M.frames = M.settle_stable = M.settle_idle = M.settle_ref_draws = 0;
+    M.phase = PH_SETTLE;
+    OSK_LOGI("gpu_matrix: pose %u/%u %s (%.0f %.0f %.0f yaw %.1f pitch %.1f hour %.1f weather %08x)", (unsigned)M.pose + 1,
+             (unsigned)M.npose, p->name, (double)p->pos[0], (double)p->pos[1], (double)p->pos[2], (double)p->yaw,
+             (double)p->pitch, (double)p->hour, (unsigned)p->weather);
+}
+
+static void finish(void) {
+    osk_gfx_set_debug(0);
+    osk_gfx_set_gpu_timing_ex(0, 0);
+    osk_gfx_set_vblank_interval(2);
+    if (M.csv) fclose(M.csv);
+    M.csv = NULL;
+    write_meta();
+    M.phase = PH_DONE;
+    OSK_LOGI("gpu_matrix: done (%u rows, %.0f s) -> gpu_matrix.csv, gpu_matrix_meta.json", (unsigned)M.rows,
+             (double)(osk_time_us() - M.t0_us) * 1e-6);
+    osk_log_flush();
+}
+
+int osk_gpu_matrix_pre(const OskAppFrame *prev, OskInput *in, f32 *dt) {
+    if (M.phase == PH_OFF || M.phase == PH_DONE) return 0;
+    if (M.phase == PH_IDLE) {
+        /* routes may end inside an interior (riverwood_interior): travel back out to the first pose first */
+        if (prev && (prev->interior || prev->transition)) {
+            if (prev->interior && !prev->transition && !M.travel_sent) {
+                const Pose *p = &M.poses[0];
+                f32 pos[3] = {p->pos[0], p->pos[1], 0.f}; /* like route.c: start_pose snaps to the ground */
+                const int ok = osk_app_travel(0, 0, pos, p->yaw * DEG) == OSK_OK;
+                M.travel_sent = 1; /* once: on failure the poses still teleport (exterior world stays loaded) */
+                OSK_LOGI("gpu_matrix: leaving interior %08x (%s)", (unsigned)prev->location_form,
+                         ok ? "travel" : "travel failed");
+                if (!ok) goto start;
+            }
+            return 0;
+        }
+    start:
+        M.t0_us = osk_time_us();
+        open_csv();
+        M.pose = 0;
+        M.phase = PH_POSE;
+    }
+    if (M.phase == PH_POSE) start_pose();
+    memset(in, 0, sizeof *in);
+    pin_pose(&M.poses[M.pose]);
+    if (M.phase == PH_SETTLE) {
+        if (*dt > 0.1f) *dt = 0.1f;
+        return 1;
+    }
+    *dt = 0.f; /* measuring: frozen simulation (no NPC motion, clouds, water scroll) so every variant sees one scene */
+    return 1;
+}
+
+void osk_gpu_matrix_overlay(void) {
+    if (!osk_gpu_matrix_running()) return;
+    const Pose *p = &M.poses[M.pose];
+    if (M.phase == PH_SETTLE)
+        osk_gfx_debug_text(8, 8, 0xff80ffffu, "GPU MATRIX %u/%u %s: settling %u", (unsigned)M.pose + 1, (unsigned)M.npose,
+                           p->name, (unsigned)M.frames);
+    else if (M.var < NVAR)
+        osk_gfx_debug_text(8, 8, 0xff80ffffu, "GPU MATRIX %u/%u %s pass %u/%u: %s (%u/%u)", (unsigned)M.pose + 1,
+                           (unsigned)M.npose, p->name, (unsigned)M.pass + 1, (unsigned)M.passes, k_variants[M.var].name,
+                           (unsigned)M.n, (unsigned)M.samples_want);
+}
+
+static void settle_frame(void) {
+    const OskWorldStats *ws = osk_world_stats();
+    const OskRenderStats *rs = osk_gfx_stats();
+    M.frames++;
+    /* idle = nothing streaming. Requests still pending with nothing in flight are blocked by a residency budget
+     * (they will not load at this pose): counted as idle, reported in the log. */
+    int idle = ws && ws->res && !ws->res->in_flight && !ws->pending_cell_requests && !ws->cells_detail_queued;
+    M.settle_idle = idle ? M.settle_idle + 1 : 0;
+    u32 d = rs->draw_calls, ref = M.settle_ref_draws;
+    u32 tol = ref / 200 > 4 ? ref / 200 : 4;
+    if (idle && ref && (d > ref ? d - ref : ref - d) <= tol) M.settle_stable++;
+    else { M.settle_stable = 0; M.settle_ref_draws = d; }
+    int settled = M.frames >= 150 && M.settle_idle >= 30 && M.settle_stable >= 90;
+    if (!settled && M.frames < M.settle_max_frames) return;
+    if (!settled)
+        OSK_LOGW("gpu_matrix: %s not settled after %u frames (idle %u, stable %u); measuring anyway",
+                 M.poses[M.pose].name, (unsigned)M.frames, (unsigned)M.settle_idle, (unsigned)M.settle_stable);
+    M.settle_frame[M.pose] = M.frames;
+    OSK_LOGI("gpu_matrix: %s settled at frame %u (draws %u, residency pending %u blocked by budget)",
+             M.poses[M.pose].name, (unsigned)M.frames, (unsigned)d, ws && ws->res ? (unsigned)ws->res->pending : 0u);
+    if (ws && ws->res) {
+        const OskResStats *r = ws->res;
+        OSK_LOGI("gpu_matrix: residency mesh %u/%u KB (%u, ev %u) tex %u/%u KB (%u, ev %u) terrain %u/%u KB (%u, ev %u) "
+                 "stalls %u gpu_alloc_fail %u",
+                 r->type[0].resident_bytes >> 10, r->type[0].budget_bytes >> 10, r->type[0].resident_count,
+                 r->type[0].evictions, r->type[1].resident_bytes >> 10, r->type[1].budget_bytes >> 10,
+                 r->type[1].resident_count, r->type[1].evictions, r->type[2].resident_bytes >> 10,
+                 r->type[2].budget_bytes >> 10, r->type[2].resident_count, r->type[2].evictions, r->budget_stalls,
+                 r->gpu_alloc_failures);
+    }
+    OSK_LOGI("%s", osk_app_hud_text());
+    osk_gfx_audit(&M.audit[M.pose], M.pose == 0);
+    M.pass = 0;
+    M.var = 0;
+    M.phase = PH_VARIANT;
+    start_variant();
+}
+
+void osk_gpu_matrix_post(void) {
+    if (M.phase == PH_SETTLE) { settle_frame(); return; }
+    if (M.phase != PH_VARIANT) return;
+    const Variant *v = &k_variants[M.var];
+    const OskRenderStats *rs = osk_gfx_stats();
+    const OskGfxExtraStats *ex = osk_gfx_extra_stats();
+    if (ex->debug_flags != v->flags) return; /* flags apply from the next begin_frame */
+    M.vframes++;
+    if (M.vframes == M.warmup) { /* GPU idle after a sample frame: arm the partial-render probe for the next frame */
+        osk_gfx_depth_probe_arm();
+        M.probe_armed = 1;
+    } else if (M.probe_armed && M.vframes > M.warmup) {
+        int r = osk_gfx_depth_probe_result();
+        if (r >= 0) { M.probe = r; M.probe_armed = 0; }
+    }
+    if (M.vframes > M.warmup && rs->gpu_frame_ms > 0.f && M.n < MAX_SAMPLES) {
+        M.gpu[M.n] = rs->gpu_frame_ms;
+        M.scene[M.n] = ex->scene_ms > 0.f ? ex->scene_ms : 0.f;
+        M.cpu[M.n] = rs->cpu_submit_ms;
+        M.n++;
+        M.draws = rs->draw_calls;
+        M.tris = rs->triangles;
+        M.prog = rs->program_changes;
+        M.tex = rs->texture_changes;
+        M.ub = ex->ub_binds;
+        M.terrain = ex->terrain_draws;
+        M.transl = ex->translucent_draws;
+        M.skin = ex->skinned_draws;
+        M.skipped = ex->dbg_skipped_draws;
+    }
+    u32 cap = M.warmup + M.samples_want * (v->legacy ? 6u : 1u) * 3u + 60u;
+    if (M.n < M.samples_want && M.vframes < cap) return;
+    if (M.n < M.samples_want)
+        OSK_LOGW("gpu_matrix: %s %s: only %u samples in %u frames", M.poses[M.pose].name, v->name, (unsigned)M.n,
+                 (unsigned)M.vframes);
+    write_row(&M.poses[M.pose], v);
+    M.var++;
+    start_variant();
+    if (M.var < NVAR) return;
+    if (++M.pass < M.passes) {
+        M.var = 0;
+        start_variant();
+        return;
+    }
+    if (++M.pose < M.npose) { M.phase = PH_POSE; return; }
+    finish();
+}

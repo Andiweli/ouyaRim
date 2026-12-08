@@ -295,6 +295,40 @@ static void test_churn_no_leaks() {
     CHECK_EQ(g.errors, 0);
 }
 
+// T-E5: a cached (released, still resident) mesh keeps its textures acquired. When those pinned textures fill the
+// texture budget and the mesh budget has room, new textures used to stay pending forever (texture LRU empty, no mesh
+// eviction). The texture budget now evicts the oldest cached mesh to unpin its textures.
+static void test_texture_budget_unpins_cached_mesh() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    auto tsize = [](u64 k) { OskPak *p; const OskPakEntry *e = osk_assets_find(k, &p); return e ? e->size : 0u; };
+    // mesh 0: t0, t1, n100; mesh 2: t2, t3, n102 (same sizes) -> the budget holds exactly one mesh's textures
+    c.budget[OSK_RES_TEXTURE] = tsize(tkey(0)) + tsize(tkey(1)) + tsize(tkey(100));
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh a = osk_res_mesh_acquire(mkey(0), 10);
+    settle();
+    CHECK_EQ(osk_res_stats()->type[OSK_RES_TEXTURE].resident_count, 3);
+    OskGpuMesh ga = osk_res_mesh_gpu(a);
+    CHECK(ga != 0);
+    osk_res_release(a); // cached: mesh stays resident, its textures stay referenced
+    OskResMesh b = osk_res_mesh_acquire(mkey(2), 10);
+    settle();
+    OskGpuMesh gb = osk_res_mesh_gpu(b);
+    CHECK(gb != 0);
+    CHECK(g.mesh_tex[gb].size() == 2 && g.mesh_tex[gb][0].diffuse != 0 && g.mesh_tex[gb][1].diffuse != 0 &&
+          g.mesh_tex[gb][1].normal != 0);
+    CHECK_EQ(osk_res_stats()->pending, 0u);
+    CHECK(osk_res_stats()->type[OSK_RES_MESH].evictions >= 1);   // the cached mesh made room
+    CHECK_EQ(osk_res_stats()->type[OSK_RES_TEXTURE].evictions, 3u);
+    CHECK(osk_res_stats()->type[OSK_RES_TEXTURE].resident_bytes <= c.budget[OSK_RES_TEXTURE]);
+    CHECK_EQ(osk_res_mesh_gpu(a), 0); // stale: evicted
+    osk_res_release(b);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
 // The budget allows a load but the renderer heap is full: counted as gpu_alloc_failures (T-P2), retried
 // once the heap has room again.
 static void test_gpu_alloc_failure() {
@@ -332,6 +366,7 @@ int main() {
     test_mip_tail();
     test_budget_lru();
     test_gpu_alloc_failure();
+    test_texture_budget_unpins_cached_mesh();
     test_priority_cancel_fail();
     test_churn_no_leaks();
     osk_stream_shutdown();

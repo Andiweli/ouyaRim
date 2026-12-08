@@ -22,6 +22,9 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     gfx_matblock_stats(&out.mat_blocks_unique, &out.mat_block_refs, NULL, NULL);
     out.sort_us = g_gfx_extra.sort_us;
     out.draw_us = g_gfx_extra.draw_us;
+    out.scene_ms = g_gfx_extra.scene_ms;
+    out.debug_flags = g_gfx_extra.debug_flags;
+    out.dbg_skipped_draws = g_gfx_extra.dbg_skipped;
     return &out;
 }
 
@@ -78,6 +81,7 @@ static void set_state(int st) {
 static int s_terrain_draw;
 static void set_texture(int unit, const SceGxmTexture *t) {
     if (unit < 0 || unit > 4) return;
+    if (g_gfx.dbg & OSK_GFX_DBG_TEX_TINY) t = gfx_default_texture(); /* E5: no texture fetch bandwidth */
     if (g_gfx.cur_tex[unit] == t) return;
     sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)unit, t);
     g_gfx.cur_tex[unit] = t;
@@ -342,6 +346,10 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     OskGpuMesh h = gfx_sky_mesh(&prog);
     GfxMeshObj *m = gfx_mesh_get(h);
     if (!m || prog < 0 || !m->subs[0].mat_ub) return;
+    if (g_gfx.dbg) { /* E5 attribution variants */
+        if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; return; }
+        prog = gfx_dbg_program(prog);
+    }
     OskDrawItem it = {0};
     it.mesh = h;
     it.pass = OSK_PASS_SKY;
@@ -418,6 +426,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     s_frame_bound = 0;
     int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
+    const u32 dbg = g_gfx.dbg; /* E5 attribution variants (0 in normal play) */
     const f32 *last_world = (const f32 *)1; /* sentinel */
     const GfxMeshObj *last_mesh = NULL;
     int last_fold = -1;
@@ -434,11 +443,16 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             int prog = gfx_sub_program(d, pl_active);
             if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
             if (!frame_ub || !d->mat_ub) continue;
+            if (dbg) {
+                if (gfx_program(prog)->dbg_skip & dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+                prog = gfx_dbg_program(prog);
+            }
             abi_draw(it, m, d, prog, view, frame_ub);
             if (d->vb2) g_gfx_extra_building.terrain_draws++;
             if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
             continue;
         }
+        if (dbg && (p->dbg_skip & dbg)) { g_gfx_extra_building.dbg_skipped++; continue; }
         gfx_set_program(d->program);
         set_state(d->state);
         if (p->sampler_diffuse >= 0) set_texture(p->sampler_diffuse, gfx_texture_get(d->diffuse));

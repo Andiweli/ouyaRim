@@ -444,6 +444,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     m->subs_node = subs ? node : GFX_NONE;
     m->sub_count = h->submesh_count;
     m->layout = (u8)h->vertex_format;
+    m->synth = (u8)osk_synth_kind(h);
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
@@ -597,6 +598,29 @@ static void tex_sampling(SceGxmTexture *t, u32 mips) {
     sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
 }
 
+/* E5 TEX_LOD_BIAS variant: every streamed texture sampled with the coarsest LOD bias. GXM copies descriptors into
+ * the command stream when bound, so editing them between frames (GPU idle, see gfx_dbg_begin_frame) is safe. */
+#define GFX_LOD_BIAS_MAX 63u /* 6-bit field; sceGxmTextureInit's default is restored from s_tex_bias_orig */
+static int s_lod_bias_on;
+static u8 s_tex_bias_orig[GFX_MAX_TEXTURES];
+
+void gfx_textures_set_lod_bias(int on) {
+    s_lod_bias_on = on;
+    u32 n = 0;
+    for (u32 i = 0; i < GFX_MAX_TEXTURES; i++) {
+        GfxTextureObj *o = &s_tex[i];
+        if (!o->owned || !o->mem.ptr) continue;
+        if (on) {
+            s_tex_bias_orig[i] = (u8)sceGxmTextureGetLodBias(&o->tex);
+            sceGxmTextureSetLodBias(&o->tex, GFX_LOD_BIAS_MAX);
+        } else {
+            sceGxmTextureSetLodBias(&o->tex, s_tex_bias_orig[i]);
+        }
+        n++;
+    }
+    GFX_LOGI("dbg: LOD bias %s on %u textures", on ? "max" : "restored", n);
+}
+
 static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32 w, u32 h, u32 mips, u32 fmt) {
     OskGpuTexture handle = gfx_handles_alloc(&s_tex_h);
     if (!handle) { GFX_LOGE("texture handle pool full"); return 0; }
@@ -609,6 +633,11 @@ static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32
     o->height = (u16)h;
     o->mips = (u8)mips;
     o->format = (u8)fmt;
+    if (s_lod_bias_on && o->owned) { /* E5 variant active */
+        u32 idx = (u32)gfx_handles_index(&s_tex_h, handle);
+        s_tex_bias_orig[idx] = (u8)sceGxmTextureGetLodBias(&o->tex);
+        sceGxmTextureSetLodBias(&o->tex, GFX_LOD_BIAS_MAX);
+    }
     return handle;
 }
 
@@ -903,4 +932,97 @@ int gfx_resources_init(void) {
 void gfx_resources_shutdown(void) {
     free(s_cpu_arena);
     s_cpu_arena = NULL;
+}
+
+/* ---- E5: static audit + residency budgets ---------------------------------------------------------- */
+
+static u32 mem_kb(const GfxMem *m) {
+    if (!m->ptr || m->node == GFX_NONE || m->pool >= GFX_POOL_COUNT) return 0;
+    return g_gfx.pool[m->pool].nodes[m->node].size >> 10;
+}
+
+static u32 log2_floor(u32 v) {
+    u32 r = 0;
+    while (v > 1) { v >>= 1; r++; }
+    return r;
+}
+
+void gfx_resource_audit(OskGfxAudit *a, int log_details) {
+    u32 logged_nomip = 0, logged_main = 0;
+    for (u32 i = 0; i < GFX_MAX_TEXTURES; i++) {
+        const GfxTextureObj *o = &s_tex[i];
+        if (!o->owned || !o->mem.ptr) continue;
+        u32 kb = mem_kb(&o->mem), mn = o->width < o->height ? o->width : o->height;
+        u32 full = log2_floor(mn ? mn : 1) + 1;
+        a->textures++;
+        if (o->mem.pool == GFX_POOL_MAIN) {
+            a->tex_in_main++;
+            a->tex_kb_main += kb;
+            if (log_details && logged_main++ < 16)
+                GFX_LOGI("audit: texture in main memory: %ux%u fmt %u mips %u (%u KB)", o->width, o->height, o->format,
+                         o->mips, kb);
+        } else {
+            a->tex_kb_cdram += kb;
+        }
+        /* full chain = down to 1x1; UBC chains that stop at 4x4 (2 levels short) count as full */
+        if (o->mips <= 1 && mn > 8) { /* the 8x8 default white / flat-normal textures are not counted */
+            a->tex_no_mips++;
+            if (log_details && logged_nomip++ < 32)
+                GFX_LOGI("audit: texture without mips: %ux%u fmt %u (%u KB, %s)", o->width, o->height, o->format, kb,
+                         o->mem.pool == GFX_POOL_MAIN ? "main" : "CDRAM");
+        } else if (o->mips + 2 < full) {
+            a->tex_partial_mips++;
+        }
+    }
+    for (u32 i = 0; i < GFX_MAX_MESHES; i++) {
+        const GfxMeshObj *m = &s_mesh[i];
+        if (!m->subs || !m->mem.ptr || m->mem.node == GFX_NONE) continue; /* raw meshes (sky dome, bench) are not owned */
+        u32 kb = mem_kb(&m->mem) + mem_kb(&m->mat_mem);
+        int main = m->mem.pool == GFX_POOL_MAIN;
+        if (m->is_terrain) {
+            a->terrains++;
+            a->terrain_in_main += main;
+            if (main) a->terrain_kb_main += kb;
+            else a->terrain_kb_cdram += kb;
+        } else if (m->synth) {
+            a->synth_meshes++;
+            a->synth_kb += kb;
+        } else {
+            a->meshes++;
+            a->mesh_in_main += main;
+            if (main) a->mesh_kb_main += kb;
+            else a->mesh_kb_cdram += kb;
+            if (main && log_details && logged_main++ < 16)
+                GFX_LOGI("audit: mesh in main memory: %u submeshes, %u tris (%u KB)", m->sub_count, m->tri_count, kb);
+        }
+    }
+    a->matblock_kb = (s_mb.page_count * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
+}
+
+/* Residency budgets from the real pools. Reserves (KB): material pages not yet allocated (max 2 MB), W2 synthetic
+ * meshes (tree LOD blocks + grass chunks + water planes, outside the residency budgets; Vita3K audit: 0.75 MB at the
+ * Riverwood bridge, 1.5 MB in the Whiterun meadow), deferred frees in flight and fragmentation headroom (1/32 of the
+ * pools; the main pool keeps a large contiguous block for overflow). Terrain gets a fixed 5 MB (81 cells of OSKL ~ 2.8 MB measured on hardware), the rest is split 3:5
+ * mesh : texture (first hardware run, bridge: 21 MB mesh, 35 MB texture resident). */
+#define GFX_BUDGET_SYNTH_KB (4u << 10)
+#define GFX_BUDGET_TERRAIN_MB 5u
+void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
+    u32 total_kb = 0, used_kb = 0;
+    for (int i = 0; i < GFX_POOL_COUNT; i++) {
+        total_kb += g_gfx.pool[i].size >> 10;
+        used_kb += g_gfx.pool[i].range.used_bytes >> 10;
+    }
+    u32 mb_max_kb = (GFX_MB_MAX_PAGES * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
+    u32 mb_now_kb = (s_mb.page_count * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
+    u32 reserve_kb = (mb_max_kb - mb_now_kb) + GFX_BUDGET_SYNTH_KB + total_kb / 32;
+    u32 avail_kb = total_kb > used_kb + reserve_kb ? total_kb - used_kb - reserve_kb : 0;
+    u32 avail_mb = avail_kb >> 10;
+    u32 terr = GFX_BUDGET_TERRAIN_MB, rest = avail_mb > terr + 16 ? avail_mb - terr : 16;
+    *terrain_mb = terr;
+    *mesh_mb = rest * 3 / 8;
+    *texture_mb = rest - *mesh_mb;
+    GFX_LOGI("budgets: pools %u KB, gfx-held %u KB, reserve %u KB (material pages %u, synthetic %u, headroom %u) -> "
+             "mesh %u MB, texture %u MB, terrain %u MB",
+             total_kb, used_kb, reserve_kb, mb_max_kb - mb_now_kb, GFX_BUDGET_SYNTH_KB, total_kb / 32, *mesh_mb,
+             *texture_mb, *terrain_mb);
 }

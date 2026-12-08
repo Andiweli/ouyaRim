@@ -39,7 +39,10 @@ enum {
 };
 
 typedef struct OskGfxConfig {
-    u32 cdram_bytes;       /* CDRAM pool for display buffers + static meshes/textures (0 = default 64 MB) */
+    u32 cdram_bytes;       /* CDRAM pool for display buffers + static meshes/textures (0 = default: 80 MB, falling back
+                              to 72 / 64 MB if the allocation fails; 80 MiB of CDRAM was verified allocatable on
+                              hardware next to a 16 MiB parameter buffer, HARDWARE_CONSTRAINTS.md). Diagnostics file
+                              ux0:data/opensk/gfx_cdram_mb overrides the default. */
     u32 main_gpu_bytes;    /* uncached main-memory GPU pool: overflow + depth + rings (0 = default 32 MB) */
     u32 frame_ring_bytes;  /* per-frame dynamic data, per frame in flight (0 = default 256 KB) */
     u32 vblank_interval;   /* display callback waits this many vblanks per flip: 1 = 60 Hz cap, 2 = 30 Hz,
@@ -74,6 +77,11 @@ typedef struct OskGfxExtraStats {
     u32 mat_block_refs;      /* submeshes referencing them (unique < refs = blocks deduplicated) */
     u32 sort_us, draw_us;    /* osk_gfx_submit split: key build + sort, draw loop (sceKernelGetProcessTimeWide,
                                 1 us resolution; per-draw CPU cost = (sort_us + draw_us) / draw_calls on HARDWARE) */
+    /* E5 */
+    f32 scene_ms;            /* GPU timing sample frames: sceGxmBeginScene -> fragment done (GPU was idle at begin, so
+                                this is the whole frame incl. vertex work overlapped with CPU submission); -1 elsewhere */
+    u32 debug_flags;         /* OSK_GFX_DBG_* active this frame */
+    u32 dbg_skipped_draws;   /* draws dropped by debug skip flags */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -103,6 +111,77 @@ void osk_gfx_set_gpu_timing(u32 period);
  * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
  * font atlas' solid cell: no new program, no extra draw call. */
 void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
+
+/* ---- GPU attribution variants (E5, docs/perf/E5_GPU_MATRIX.md) ----
+ * Debug flags that change what the renderer draws so per-feature GPU cost can be measured on hardware without a
+ * second renderer. All off (0) in normal play; the cost when off is one AND per draw. Set with osk_gfx_set_debug();
+ * applied from the next osk_gfx_begin_frame. Skip flags drop draws by renderer category (program family), the
+ * program flags swap fragment (and for NO_NORMALMAP vertex) programs for cheaper twins with the same blend state,
+ * the rest change sampling / viewport / depth surface state. */
+enum {
+    OSK_GFX_DBG_SKIP_ALL = 1u << 0,        /* no world/sky draws: clear + overlay only (scene + display floor) */
+    OSK_GFX_DBG_SKIP_TERRAIN = 1u << 1,    /* terrain quadrants (splat) */
+    OSK_GFX_DBG_SKIP_STATIC = 1u << 2,     /* full-detail meshes: lit / litnm / litnm_spec / foliage programs (includes
+                                              rigid actor attachments, trees and alpha-tested statics) */
+    OSK_GFX_DBG_SKIP_ACTORS = 1u << 3,     /* skinned meshes (NPC bodies, heads, armour) */
+    OSK_GFX_DBG_SKIP_LOD = 1u << 4,        /* object LOD (lod_v / lodmsn programs) */
+    OSK_GFX_DBG_SKIP_TREELOD = 1u << 5,    /* W2 tree LOD billboard blocks */
+    OSK_GFX_DBG_SKIP_GRASS = 1u << 6,      /* W2 grass chunks */
+    OSK_GFX_DBG_SKIP_WATER = 1u << 7,      /* water planes and converted water shapes */
+    OSK_GFX_DBG_SKIP_SKY = 1u << 8,        /* built-in sky dome + cloud layers */
+    OSK_GFX_DBG_SKIP_BLENDED = 1u << 9,    /* every alpha-blended draw except water and sky (effects, translucent) */
+    OSK_GFX_DBG_SKIP_DISCARD = 1u << 10,   /* every alpha-tested (discard) draw */
+    OSK_GFX_DBG_FLAT_FRAG = 1u << 11,      /* every E-ABI fragment program -> constant colour (vertex-only proxy) */
+    OSK_GFX_DBG_NO_DISCARD = 1u << 12,     /* alpha-test fragment programs -> their opaque twin (same inputs) */
+    OSK_GFX_DBG_UNLIT_FRAG = 1u << 13,     /* lit families + terrain -> one diffuse sample, no light/fog/grade (discard
+                                              kept where the original discards) */
+    OSK_GFX_DBG_NO_NORMALMAP = 1u << 14,   /* litnm / litnm_spec / litnm_skin pairs -> per-vertex lit pairs */
+    OSK_GFX_DBG_NO_SPECULAR = 1u << 15,    /* litnm_spec -> litnm */
+    OSK_GFX_DBG_TERRAIN_1LAYER = 1u << 16, /* terrain: base layer only (lit + fog), 1 texture unit instead of 5 */
+    OSK_GFX_DBG_QUARTER_VIEWPORT = 1u << 17, /* viewport 480x272: same vertex work, 1/4 of the covered pixels */
+    OSK_GFX_DBG_TEX_TINY = 1u << 18,       /* every unit bound to the 8x8 white texture (no fetch bandwidth; alpha-tested
+                                              cards become solid) */
+    OSK_GFX_DBG_TEX_LOD_BIAS = 1u << 19,   /* streamed textures sampled with the maximum LOD bias (coarse mips) */
+    OSK_GFX_DBG_DEPTH_FORCE_STORE = 1u << 20 /* depth buffer stored to memory at scene end (cost of a depth store;
+                                                positive control for the partial-render probe) */
+};
+void osk_gfx_set_debug(u32 flags);
+u32 osk_gfx_debug(void);
+/* Display pacing at runtime (OskGfxConfig.vblank_interval). */
+void osk_gfx_set_vblank_interval(u32 vblanks);
+/* GPU timing samples (see osk_gfx_set_gpu_timing). clean = 1 also waits for the display queue to drain before the
+ * sample frame's scene begins, so no time is spent waiting for a display buffer (with vblank_interval > 0 the
+ * default sample can include that wait). */
+void osk_gfx_set_gpu_timing_ex(u32 period, int clean);
+
+/* Partial-render probe (E5): with no force store, GXM only writes the depth buffer's memory when the parameter buffer
+ * overflows mid-scene (a partial render: colour + depth stored and reloaded). arm() waits for the GPU, fills the
+ * depth memory with a sentinel; result() waits for the next frame begun after arm() and returns how many sampled
+ * words changed (0 = no partial render that frame), or -1 if that frame has not been submitted yet. */
+void osk_gfx_depth_probe_arm(void);
+int osk_gfx_depth_probe_result(void);
+
+/* Static GPU audit (E5): textures without a full mip chain, payloads that spilled to main memory, GPU pool usage by
+ * category, scene/depth setup. log_details = 1 also logs every non-mipmapped texture (first 32) and the first 16
+ * payloads in main memory. Walks every live mesh/texture (~0.1 ms per 1000 objects): diagnostics only. */
+typedef struct OskGfxAudit {
+    u32 textures, tex_no_mips, tex_partial_mips; /* no_mips: 1 level and min side > 4; partial: < full chain */
+    u32 tex_in_main, tex_kb_cdram, tex_kb_main;
+    u32 meshes, mesh_in_main, mesh_kb_cdram, mesh_kb_main; /* converted meshes (OSKM from the paks) */
+    u32 synth_meshes, synth_kb;                         /* W2 tree LOD / water / grass (outside residency budgets) */
+    u32 terrains, terrain_in_main, terrain_kb_cdram, terrain_kb_main;
+    u32 display_kb, rings_kb, depth_kb, frame_ring_kb, patcher_kb, matblock_kb, other_kb;
+    u32 pool_kb[2], pool_used_kb[2], pool_peak_kb[2], pool_largest_free_kb[2]; /* [0] CDRAM, [1] main */
+    u32 pending_free_kb;                                /* freed, waiting for the GPU fence */
+    u32 scenes_per_frame, depth_force_store, depth_force_load, color_bpp, param_buffer_kb;
+} OskGfxAudit;
+void osk_gfx_audit(OskGfxAudit *out, int log_details);
+
+/* Residency budgets derived from the real GPU pools (E5): pool capacity minus what gfx already holds (display
+ * buffers, rings, depth), minus reserves for shared material pages, W2 synthetic meshes and fragmentation headroom,
+ * split mesh / texture / terrain. Call after osk_gfx_init and pass the result to the asset layer so its budgets can
+ * never exceed what the renderer can allocate (the old fixed 48 + 64 + 6 MB exceeded the 96 MB of pools). */
+void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb);
 
 /* ---- Diagnostics / tooling (bench + loading screens) ---- */
 /* Frame counter of the frame being built (starts at 1) and last frame the GPU has finished. */

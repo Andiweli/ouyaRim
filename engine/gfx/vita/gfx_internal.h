@@ -23,7 +23,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 128
+#define GFX_MAX_PROGRAMS 192   /* E5 debug variants add fragment-program twins on demand */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -109,7 +109,19 @@ typedef struct GfxProgram {
     u8 has_vdefault, has_fdefault, discard;
     u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel */
     u8 tex_units;            /* number of fragment texture units sampled (ABI programs: 1..5) */
+    u8 cat;                  /* GFX_CAT_* (from the vertex program name), E5 attribution */
+    u32 dbg_skip;            /* OSK_GFX_DBG_* skip bits that drop draws with this program (E5) */
 } GfxProgram;
+
+/* Renderer categories of a program (E5 GPU attribution; see OSK_GFX_DBG_SKIP_*). */
+enum {
+    GFX_CAT_OTHER = 0, GFX_CAT_TERRAIN, GFX_CAT_STATIC, GFX_CAT_ACTOR, GFX_CAT_LOD, GFX_CAT_TREELOD, GFX_CAT_GRASS,
+    GFX_CAT_WATER, GFX_CAT_SKY, GFX_CAT_EFFECT, GFX_CAT_UI
+};
+/* E5: program to draw with under the active debug flags (the same index when no variant applies). */
+int gfx_dbg_program(int idx);
+/* E5: per-frame debug state switch (called by begin_frame). */
+void gfx_dbg_begin_frame(void);
 
 /* Returns program index or -1. Shaders are looked up by blob name ("<vname>" / "<fname>"). */
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend);
@@ -123,6 +135,8 @@ typedef struct GfxExtraStats {
     u32 ub_binds;            /* material uniform buffer rebinds */
     u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
     u32 terrain_draws, terrain_tex_binds;
+    f32 scene_ms;            /* E5: sample frames, BeginScene -> fragment done (-1 elsewhere) */
+    u32 debug_flags, dbg_skipped;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
@@ -186,6 +200,7 @@ typedef struct GfxMeshObj {
                                 carries its cell origin + z bias here instead of in the material block, so every
                                 quadrant with the same z step shares one block (E4) */
     u8 has_model_bias;
+    u8 synth;                /* OSK_SYNTH_* (W2 runtime-built meshes), 0 = converted */
 } GfxMeshObj;
 
 typedef struct GfxTextureObj {
@@ -267,6 +282,14 @@ typedef struct GfxState {
     int sort_legacy;          /* ux0:data/opensk/gfx_sort_legacy: pre-E4 mesh sort key (A/B) */
     u32 gpu_timing_period;    /* osk_gfx_set_gpu_timing / ux0:data/opensk/gfx_gpu_timing */
     int gpu_timing_frame;     /* the frame being built is a GPU timing sample */
+    /* E5 */
+    int gpu_timing_clean;     /* sample frames also drain the display queue first */
+    u64 begin_scene_us;       /* sceGxmBeginScene time of the frame being built */
+    u32 dbg, dbg_next;        /* OSK_GFX_DBG_* active this frame / requested */
+    u32 param_buffer_bytes;
+    u32 fixed_kb[2];          /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */
+    u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
+    u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
 } GfxState;
 
 extern GfxState g_gfx;
@@ -280,5 +303,9 @@ int gfx_text_init(void);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);
 void gfx_set_program(int idx);
+/* E5: texture descriptor table walk for debug sampling variants (gfx_resource.c). */
+void gfx_textures_set_lod_bias(int on);
+/* E5: adds live texture/mesh/terrain/material-page counts and sizes to *a (gfx_resource.c). */
+void gfx_resource_audit(OskGfxAudit *a, int log_details);
 
 #endif
