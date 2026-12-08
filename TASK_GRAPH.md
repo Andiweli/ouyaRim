@@ -57,7 +57,7 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | DONE (merged; needs E3 skinned shader for visuals) |
 | T-H2 | Soundscape: MUSC/MUST music sequencer, region/weather ambience, emitters, footsteps | H2 | engine/audio (+soundscape) , tools/oskc audio records | RUNNING |
 | T-Q1 | Quest/alias module + priority-1 Papyrus natives (stages, aliases, globals, factions, AVs, Enable/Disable, MoveTo) + alias fill data; VM VPK bench | Q1 | engine/quest, engine/script natives | DONE (merged) |
-| T-F4 | AI packages (PACK) for townsfolk schedules (sandbox/travel/sleep), creature anim sets, weapon/shield rigid attachments | F4 | engine/actor, tools/oskc | RUNNING |
+| T-F4 | AI packages (PACK) for townsfolk schedules (sandbox/travel/sleep), creature anim sets, weapon/shield rigid attachments | F4 | engine/actor, tools/oskc | DONE (merged; furniture, conditions, navmesh pending) |
 | T-B6 | Tree LOD (.btt) billboards, enable parents (XESP), WATR water, grass placement data | B6 | tools/oskc, world.h/mesh.h additive | DONE (merged) |
 | T-O1 | Draw-call reduction: offline per-cell static batching (+ optional mesh LOD), world runtime uses batches; before/after counts | O1 | tools/oskc/batch_*, engine/world draw building | RUNNING |
 | T-Q2 | Condition evaluation (CTDA), condition alias fills, story manager (SMQN/SMBN/SMEN) events, dialogue topics (DIAL/INFO) + minimal dialogue UI, quest ref state consumed by world/actors | Q2 | engine/quest, engine/dialogue (new), tools/oskc condition/dialogue records | RUNNING |

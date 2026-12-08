@@ -110,3 +110,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - B6 merged (contract v1.4, osk/landscape.h): tree LOD billboards OSKB (Tamriel 18,164 instances), enable parents
   (OskCellEnableParent, OSK_REFF_ENABLE_PARENT), water types OSKQ (+ cell water_form_id), procedural grass OSKG.
   Runtime consumers not written yet (world tree LOD + grass, enable parents, gfx water) -> T-W2.
+- F4 merged (contract osk/packages.h v1): PACK/ASCH/ADOR/ATTA tables in actor_records.osk, schedules for 731 enabled
+  scheduled actors (Riverwood townsfolk outside by day, home/inn at night), low simulation for unloaded actors, location
+  tracking (interiors), walk/run/turn, footstep event callback, rigid weapon/shield attachments (actors_static*.osk),
+  13 creature/humanoid anim sets. App passes env hour+day to actors. build_data.sh builds actors_static*.osk.
+  records.osk + actor_records.osk regenerated from main at 11:55 (74 tables).
+- scripts/vita3k_run.sh --window-shot captures the first window named Vita3K: Agent V's fork may be running its own
+  calibration VPK concurrently, so captures can show the wrong emulator (seen 11:56). TODO: match window title.

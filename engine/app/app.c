@@ -855,6 +855,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         return;
     }
     OSK_ZONE_BEGIN("actors");
+    if (A.env_ok) osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     osk_actors_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();

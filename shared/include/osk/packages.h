@@ -1,4 +1,4 @@
-/* AI packages + per-actor schedules (records.osk and actor_records.osk), contract v1 proposed by Agent F4.
+/* AI packages + per-actor schedules (records.osk and actor_records.osk), contract v1 (owner Agent F4, adopted 2026-12-08).
  * Same OSKR table layout as osk/records.h (OskRecTableHeader, sorted u32 key column, rows, u32 lists).
  *
  * Tables (pak type OSK_ASSET_RECORDS, key = osk_synth_key(RECORDS, 'RTAB', fourcc, 0)):

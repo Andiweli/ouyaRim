@@ -92,6 +92,15 @@ if [ "${OSK_SKIP_RECORDS:-0}" != 1 ]; then
   stage "7/7 records"
   sh "$ROOT/scripts/convert_records.sh" >/dev/null
 fi
+if [ "${OSK_SKIP_ACTORS:-0}" != 1 ] && [ -f "$OUT/actors_static_needed.txt" ]; then
+  stage "7/7 actor static attachments (weapons / shields, F4)"
+  SCRATCH="$OUT/.actors_static.scratch"; mkdir -p "$SCRATCH"   # osk-mesh writes textures_referenced.txt to --outdir
+  "$B/osk-mesh" --outdir "$SCRATCH" --data "$DATA" --list "$OUT/actors_static_needed.txt" \
+    --out "$OUT/actors_static.osk.tmp" --textures --tex-out "$OUT/actors_static_tex.osk.tmp" >/dev/null
+  publish actors_static.osk
+  publish actors_static_tex.osk
+  rm -rf "$SCRATCH"
+fi
 if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
   stage "7/7 audio (~30 s)"
   rm -rf "$OUT/.audio.tmp"
