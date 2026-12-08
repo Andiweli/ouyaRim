@@ -86,6 +86,12 @@ typedef struct OskWorldConfig {
     u32 occlusion_measure;    /* default 0 (read at init) */
     f32 occlusion_lod_px;     /* default 1.0 */
     u32 occlusion_width, occlusion_height; /* occlusion buffer; default 128 x 72 (max 320 x 192) */
+    /* T-W3: cells kept only by `hysteresis` (outside the wanted detail squares of the camera and the prediction)
+     * stay resident but are not drawn and do not hide object LOD blocks, so what is drawn depends only on the
+     * camera, not on where it came from (Skyrim uGridsToLoad 5 = detail_radius 2). 1 = draw them (pre-T-W3; HARDWARE
+     * riverwood_bridge after the routes: up to 24 extra detail cells, +650 draws). Switch: host
+     * OSK_WORLD_DRAW_KEEP_RING=1, Vita ux0:data/opensk/draw_keep_ring.txt (exists = 1). */
+    u32 draw_keep_ring;       /* default 0 */
 } OskWorldConfig;
 
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
@@ -132,6 +138,7 @@ typedef struct OskWorldStats {
     u32 pending_cell_requests;
     /* last build_draws */
     u32 cells_tested, cells_culled, cells_inside;
+    u32 cells_ring_hidden;    /* T-W3: ready cells kept only by hysteresis, not drawn (last build_draws) */
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
     u32 lod_active, lod_selected, lod_hidden, lod_culled;

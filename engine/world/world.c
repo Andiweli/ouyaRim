@@ -68,6 +68,9 @@ typedef struct CellSlot {
     u32 occ_first, occ_count;
     u32 *ref_stamp;        /* ref_count entries (inside soa) */
     u32 ref_total;
+    /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
+    u32 drawn_frame;
+    u8 reentered;
 } CellSlot;
 
 typedef struct LodActive {
@@ -730,6 +733,9 @@ static void lod_block_world(const OskWorldLodEntry *le, f32 w[12]) {
     }
 }
 
+typedef struct Rect { s32 x0, y0, x1, y1; } Rect;
+static int cell_detail_drawn(const CellSlot *s);
+
 static int lod_block_covered(u32 level, s32 bx, s32 by, u32 kind) {
     int any_detail = 0, all = 1;
     /* T-L1: only cells inside the grid can be loaded (loop clipped to it, so L16/L32 blocks are cheap). Terrain: a block
@@ -748,7 +754,7 @@ static int lod_block_covered(u32 level, s32 bx, s32 by, u32 kind) {
             if (kind == 0) {
                 if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
                 if (!s || !osk_res_terrain_gpu(s->terrain)) all = 0;
-            } else if (s && s->cstate == C_READY) {
+            } else if (s && s->cstate == C_READY && cell_detail_drawn(s)) {
                 any_detail = 1;
             }
         }
@@ -833,7 +839,6 @@ static void lod_update(void) {
 }
 
 /* ---------------- update ---------------- */
-typedef struct Rect { s32 x0, y0, x1, y1; } Rect;
 static inline int in_rect(const Rect *r, s32 x, s32 y) { return x >= r->x0 && x <= r->x1 && y >= r->y0 && y <= r->y1; }
 static Rect square(s32 cx, s32 cy, s32 rad) { Rect r = {cx - rad, cy - rad, cx + rad, cy + rad}; return r; }
 static Rect terrain_rect(s32 cx, s32 cy, s32 rad) {
@@ -850,6 +855,14 @@ static Rect terrain_rect(s32 cx, s32 cy, s32 rad) {
 static Rect rect_union(Rect a, Rect b) {
     Rect r = {a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1};
     return r;
+}
+
+/* T-W3: a ready exterior cell draws its refs (and hides its object LOD block) only inside the wanted detail
+ * squares; cells kept by hysteresis stay resident for a cheap return. */
+static int cell_detail_drawn(const CellSlot *s) {
+    if (W.mode != MODE_EXTERIOR || W.cfg.draw_keep_ring) return 1;
+    Rect wc = square(W.cx, W.cy, (s32)W.cfg.detail_radius), wp = square(W.px, W.py, (s32)W.cfg.detail_radius);
+    return in_rect(&wc, s->gx, s->gy) || in_rect(&wp, s->gx, s->gy);
 }
 
 #define MAX_CANDIDATES 64
@@ -1308,7 +1321,7 @@ static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
         /* T-P5: scale in only what would otherwise pop: a ref that was on screen while its mesh loaded (wf), or whose
          * cell became ready since the last build while the cell's box was in view. A ref whose mesh was already
          * drawable when it entered the view (turning, or loaded off screen) is drawn at full size at once. */
-        int pop = wf || (s->t_vis_loading && s->t_ready && s->t_ready >= W.build_t[W.frame & 511u]);
+        int pop = wf || (s->t_vis_loading && s->t_ready && s->t_ready >= W.build_t[W.frame & 511u]) || s->reentered;
         if (fade && s->sr[i] <= W.cfg.fade_max_radius) {
             if (pop || W.cfg.fade_unseen) W.stats.fade_starts++;
             else W.stats.fade_skipped_unseen++;
@@ -1488,7 +1501,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     W.build_t[(W.frame + 1u) & 511u] = t0; /* T-P5: stamp W.frame + 1 = the first-visible stamps of this build */
     u32 start = out->count;
     OskWorldStats *st = &W.stats;
-    st->cells_tested = st->cells_culled = st->cells_inside = 0;
+    st->cells_tested = st->cells_culled = st->cells_inside = st->cells_ring_hidden = 0;
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
@@ -1532,7 +1545,14 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             f32 mx[3] = {mn[0] + OSK_CELL_SIZE, mn[1] + OSK_CELL_SIZE, s->tz_max + 4096.0f};
             if (osk_frustum_aabb(&W.frustum, mn, mx) != OSK_CULL_OUT) s->t_vis_loading = t0;
         }
-        if (s->cstate == C_READY && s->nren) {
+        int ring_hidden = s->cstate == C_READY && s->nren && !cell_detail_drawn(s); /* T-W3: terrain still drawn */
+        st->cells_ring_hidden += (u32)ring_hidden;
+        if (s->cstate == C_READY && s->nren && !ring_hidden) {
+            /* T-W3: drawn again after a gap (left the wanted squares and came back): reset the per-mesh first-drawable
+             * frames so its refs scale in like a cell that just became ready, instead of popping over the LOD block */
+            s->reentered = s->drawn_frame && s->drawn_frame + 1u < W.frame;
+            if (s->reentered) memset(s->mesh_ready_frame, 0, s->mesh_count * sizeof(u32));
+            s->drawn_frame = W.frame;
             st->cells_tested++;
             int c = osk_frustum_aabb(&W.frustum, s->bmin, s->bmax);
             if (c == OSK_CULL_OUT) {
@@ -1996,6 +2016,21 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_max_radius = 160.0f;
     c->fade_grace_frames = 30;
     c->fade_unseen = 0;
+    c->draw_keep_ring = 0;
+#ifndef __vita__
+    {
+        const char *kr = getenv("OSK_WORLD_DRAW_KEEP_RING");
+        if (kr && *kr == '1') c->draw_keep_ring = 1;
+    }
+#else
+    {
+        FILE *kf = fopen("ux0:data/opensk/draw_keep_ring.txt", "r");
+        if (kf) {
+            c->draw_keep_ring = 1;
+            fclose(kf);
+        }
+    }
+#endif
 #ifndef __vita__
     { /* T-P5 A/B: OSK_WORLD_FADE_UNSEEN=1 scales in refs that never popped (pre-T-P5) */
         const char *fu = getenv("OSK_WORLD_FADE_UNSEEN");
