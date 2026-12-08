@@ -68,6 +68,10 @@ u32 osk_prof_total_frames(void);
 u32 osk_prof_total_hitches(void);
 int osk_prof_last_was_hitch(void);
 f32 osk_prof_last_frame_ms(void);
+/* cpu_ms of the last completed frame: osk_prof_frame_begin .. osk_prof_frame_end (0 before the first
+ * frame). Includes any wait the caller does between those calls (e.g. a display-buffer/vsync wait inside
+ * the gfx zone on the Vita); exclude such waits with zones if they matter. */
+f32 osk_prof_last_cpu_ms(void);
 /* Time of a zone in the last completed frame, 0 if unknown. */
 f32 osk_prof_zone_last_ms(const char *name);
 

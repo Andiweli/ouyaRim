@@ -44,6 +44,9 @@ typedef struct Route {
     int time_lock;
     u32 weather;     /* 0 = climate default */
     f32 duration;    /* recorded seconds; 0 = last waypoint time */
+    f32 lookahead;   /* walk: carrot distance ahead of the path projection (units) */
+    f32 stuck_s;     /* walk: give up when the player makes no progress for this long (0 = never) */
+    u32 interior;    /* CELL form id: play the route inside this interior (osk_app_travel); 0 = exterior */
     Waypoint wp[MAX_WP];
     u32 wp_count;
 } Route;
@@ -55,6 +58,7 @@ enum {
     C_DRAWS, C_TRIS, C_PROG, C_TEX, C_VISIBLE, C_REFS_PENDING, C_CELLS_QUEUED,
     C_MESH_KB, C_TEX_KB, C_TERRAIN_KB, C_GPU_KB, C_MAIN_KB,
     C_STREAM_KB, C_STREAM_QUEUE, C_STREAM_STALLS, C_CELL_HEAP_STALLS, C_BUDGET_STALLS, C_RES_FAIL, C_ALLOC_FAIL,
+    C_GPU_ALLOC_FAIL,
     C_DRAWS_OVERFLOW, C_GPU_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -63,7 +67,7 @@ static const char *const COLS[C_COUNT] = {
     "draw_calls", "triangles", "program_changes", "texture_changes", "visible_objects", "refs_pending",
     "cells_queued", "mesh_resident_kb", "tex_resident_kb", "terrain_resident_kb", "gpu_mem_used_kb",
     "mem_main_used_kb", "stream_read_kb", "stream_queue", "stream_stalls", "cell_heap_stalls",
-    "budget_stalls", "res_failures", "alloc_failures", "draws_overflow", "gpu_us", "cam_x", "cam_y", "cam_z", "track_err"};
+    "budget_stalls", "res_failures", "alloc_failures", "gpu_alloc_failures", "draws_overflow", "gpu_us", "cam_x", "cam_y", "cam_z", "track_err"};
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
 #define ZONE_LAST C_GFX_SUBMIT
@@ -89,11 +93,17 @@ static struct {
     u32 seg;          /* walk mode: path progress (segment index) */
     int arrived;
     f32 arrive_t;
+    f32 stuck_pos[2], stuck_t; /* walk: last position that counted as progress, seconds since */
+    int blocked;               /* walk: ended early by the stuck detector */
+    f32 blocked_pos[2];
+    int was_interior;          /* the app's last frame was inside an interior */
+    int travel, travel_snap;   /* waiting for an osk_app_travel; snap to the ground when it completes */
+    f32 travel_t;
     f32 err_max, err_sum;
     /* counter baselines */
     u64 bytes0, failed0, requests0;
     u32 late_hist0, res_fail0, heap_stall0;
-    u32 prev_late, prev_res_fail, prev_heap_stall;
+    u32 prev_late, prev_res_fail, prev_heap_stall, prev_gpu_alloc_fail;
     u64 prev_bytes;
     u32 late_total, alloc_total;
     u32 mem_peak_kb[3];
@@ -138,6 +148,8 @@ static int parse_file(const char *path) {
             r->warmup = 5.f;
             r->hour = -1.f;
             r->time_lock = 1;
+            r->lookahead = 80.f;
+            r->stuck_s = 3.f;
             continue;
         }
         if (!r) { OSK_LOGW("route: %s:%u: '%s' before any 'route' line", path, (unsigned)line_no, tok[0]); continue; }
@@ -148,6 +160,9 @@ static int parse_file(const char *path) {
         else if (!strcmp(tok[0], "time_lock") && nt >= 2) r->time_lock = !strcmp(tok[1], "on") || !strcmp(tok[1], "1");
         else if (!strcmp(tok[0], "weather") && nt >= 2) r->weather = (u32)strtoul(tok[1], NULL, 16);
         else if (!strcmp(tok[0], "duration") && nt >= 2) r->duration = strtof(tok[1], NULL);
+        else if (!strcmp(tok[0], "interior") && nt >= 2) r->interior = (u32)strtoul(tok[1], NULL, 16);
+        else if (!strcmp(tok[0], "lookahead") && nt >= 2) r->lookahead = strtof(tok[1], NULL);
+        else if (!strcmp(tok[0], "stuck") && nt >= 2) r->stuck_s = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "requires") && nt >= 2) snprintf(r->requires, sizeof r->requires, "%s", tok[1]);
         else if (!strcmp(tok[0], "wp") && nt >= 5) {
             if (r->wp_count == MAX_WP) { OSK_LOGW("route: %s: too many waypoints", r->name); continue; }
@@ -178,6 +193,7 @@ static int parse_file(const char *path) {
         if (q->duration <= 0) q->duration = q->wp[q->wp_count - 1].t;
         if (q->duration <= 0) q->duration = 10.f;
         if (q->dt < 0 || q->dt > 0.1f) q->dt = 1.f / 30.f;
+        if (q->lookahead < 16.f) q->lookahead = 16.f;
         if (kept != i) R.routes[kept] = *q;
         kept++;
     }
@@ -195,8 +211,7 @@ static int file_exists(const char *path) {
 
 /* Features a route may `require`. Add a name here when the app gains the hook it needs. */
 static int has_feature(const char *name) {
-    (void)name;
-    return 0; /* "interior" (doors / interior cells) is not exposed by app.h yet */
+    return !strcmp(name, "interior"); /* T-P2: interior routes via osk_app_travel ("interior CELL") */
 }
 
 static void detect_label(void) {
@@ -402,8 +417,9 @@ static f32 steer_walk(const Route *r, OskInput *in, const f32 p[3], f32 new_yaw,
         dist = sqrtf((p[0] - proj[0]) * (p[0] - proj[0]) + (p[1] - proj[1]) * (p[1] - proj[1]));
         break;
     }
-    /* carrot 200 units ahead of the projection along the polyline */
-    f32 carrot[2] = {proj[0], proj[1]}, left = 200.f;
+    /* carrot `lookahead` units ahead of the projection along the polyline. Short: with static
+     * collision a long carrot cuts corners into walls (riverwood_walk stuck at 200, T-P2). */
+    f32 carrot[2] = {proj[0], proj[1]}, left = r->lookahead;
     for (u32 i = R.seg; i + 1 < r->wp_count && left > 0; i++) {
         const f32 *b = w[i + 1].pos;
         f32 ex = b[0] - carrot[0], ey = b[1] - carrot[1], l = sqrtf(ex * ex + ey * ey);
@@ -445,6 +461,7 @@ static void counters_baseline(void) {
     R.prev_late = late;
     R.prev_bytes = st ? st->bytes_total : 0;
     R.prev_res_fail = rs ? rs->failures : 0;
+    R.prev_gpu_alloc_fail = rs ? rs->gpu_alloc_failures : 0;
     R.prev_heap_stall = w ? w->cell_heap_stalls : 0;
     R.bytes0 = R.prev_bytes;
     R.failed0 = st ? st->failed_total : 0;
@@ -470,6 +487,9 @@ static void record(const OskAppFrame *prev, f32 track_err) {
     row[C_AUDIO] = zone("audio");
     row[C_GFX] = zone("gfx");
     f32 sim = zone("frame_sim");
+    /* no frame_sim zone (osk-sim): the profiler's frame begin..end, which wraps exactly osk_app_frame
+     * there (the old zone sum missed the actors/quest zones) */
+    if (sim <= 0) sim = osk_prof_last_cpu_ms();
     if (sim <= 0) sim = row[C_STREAM] + row[C_GAME] + row[C_RESIDENCY] + row[C_WORLD] + row[C_AUDIO];
     row[C_CPU_MS] = sim + row[C_GFX];
     if (w) {
@@ -506,11 +526,14 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         u32 f = rs->failures;
         row[C_RES_FAIL] = (f32)(f - R.prev_res_fail);
         R.prev_res_fail = f;
+        u32 ga = rs->gpu_alloc_failures;
+        row[C_GPU_ALLOC_FAIL] = (f32)(ga - R.prev_gpu_alloc_fail);
+        R.prev_gpu_alloc_fail = ga;
     }
     /* alloc_failures: memory that was needed and not available this frame = world cell heap full
-     * (OSKC load deferred) + draw list overflow. GPU heap exhaustion is folded into the residency
-     * manager's budget_stalls (not separable without a resource.c counter). */
-    row[C_ALLOC_FAIL] = row[C_CELL_HEAP_STALLS] + (row[C_DRAWS_OVERFLOW] > 0 ? 1.f : 0.f);
+     * (OSKC load deferred) + draw list overflow + renderer heap allocations that failed although the
+     * residency budget allowed them (gpu_alloc_failures, OskResStats, T-P2). */
+    row[C_ALLOC_FAIL] = row[C_CELL_HEAP_STALLS] + (row[C_DRAWS_OVERFLOW] > 0 ? 1.f : 0.f) + row[C_GPU_ALLOC_FAIL];
     R.alloc_total += (u32)row[C_ALLOC_FAIL];
     row[C_MAIN_KB] = (f32)(osk_mem_total_used() >> 10);
     if (st) {
@@ -666,8 +689,12 @@ static void write_results(const Route *r) {
         fprintf(f, "%s\"%s\": {\"used\": %u, \"peak\": %u}", t ? ", " : "", osk_mem_tag_name((OskMemTag)t),
                 (unsigned)(osk_mem_used((OskMemTag)t) >> 10), (unsigned)(osk_mem_peak((OskMemTag)t) >> 10));
     fprintf(f, "},\n");
-    fprintf(f, "  \"tracking\": {\"max_err\": %.1f, \"avg_err\": %.1f, \"arrived\": %d}\n}\n", (double)R.err_max,
+    fprintf(f, "  \"tracking\": {\"max_err\": %.1f, \"avg_err\": %.1f, \"arrived\": %d", (double)R.err_max,
             n ? (double)(R.err_sum / (f32)n) : 0.0, r->free_cam ? 1 : R.arrived);
+    if (R.blocked)
+        fprintf(f, ", \"blocked\": {\"x\": %.0f, \"y\": %.0f, \"segment\": %u, \"t_s\": %.2f}", (double)R.blocked_pos[0],
+                (double)R.blocked_pos[1], (unsigned)R.seg, (double)R.t);
+    fprintf(f, "}\n}\n");
     fclose(f);
     OSK_LOGI("route: %s [%s] %u frames  frame avg %.2f p50 %.2f p95 %.2f p99 %.2f low1 %.2f low0.1 %.2f ms  "
              "cpu avg %.2f p95 %.2f  hitches %u  late %u  allocfail %u  track max %.0f",
@@ -678,13 +705,18 @@ static void write_results(const Route *r) {
 }
 
 /* ------------------------------------------------------------------ state machine */
-static void start_route(const Route *r) {
+/* Returns 0 if the route cannot start (interior cell not in the mounted paks). */
+static int start_route(const Route *r) {
     R.t = 0;
     R.frames = 0;
     R.settle_frames = 0;
     R.free_enabled = 0;
     R.seg = 0;
     R.arrived = 0;
+    R.blocked = 0;
+    R.stuck_t = 0;
+    R.stuck_pos[0] = r->wp[0].pos[0];
+    R.stuck_pos[1] = r->wp[0].pos[1];
     R.err_max = R.err_sum = 0;
     R.rec = 0;
     free(R.rows);
@@ -699,15 +731,34 @@ static void start_route(const Route *r) {
     f32 yaw, pitch;
     path_look(r, 0, &yaw, &pitch);
     f32 feet[3] = {w0->pos[0], w0->pos[1], Z_GROUND};
-    osk_app_teleport(feet, yaw);
+    R.travel = R.travel_snap = 0;
+    R.travel_t = 0;
+    if (r->interior) {
+        /* interiors have no terrain to snap to: the first waypoint's Z is the floor height */
+        f32 p[3] = {w0->pos[0], w0->pos[1], w0->pos[2] > -1e9f ? w0->pos[2] : 0.f};
+        if (osk_app_travel(0, r->interior, p, yaw) != OSK_OK) {
+            OSK_LOGW("route: %s: interior %08x not in the mounted paks", r->name, (unsigned)r->interior);
+            return 0;
+        }
+        R.travel = 1;
+    } else if (R.was_interior) {
+        /* back outside (previous route ended in an interior): travel to the current world, then snap */
+        f32 p[3] = {w0->pos[0], w0->pos[1], 0.f};
+        if (osk_app_travel(0, 0, p, yaw) == OSK_OK) R.travel = R.travel_snap = 1;
+        else osk_app_teleport(feet, yaw);
+    } else {
+        osk_app_teleport(feet, yaw);
+    }
     if (r->hour >= 0) osk_app_set_time(r->hour);
     osk_app_force_weather(r->weather);
-    OSK_LOGI("route: start %s (%s, %u waypoints, %.1f s, dt %s)", r->name, r->free_cam ? "free" : "walk",
-             (unsigned)r->wp_count, (double)r->duration, r->dt > 0 ? "fixed" : "real");
+    OSK_LOGI("route: start %s (%s, %u waypoints, %.1f s, dt %s%s)", r->name, r->free_cam ? "free" : "walk",
+             (unsigned)r->wp_count, (double)r->duration, r->dt > 0 ? "fixed" : "real", r->interior ? ", interior" : "");
+    return 1;
 }
 
 OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (R.phase == PH_DONE) return OSK_ROUTE_OFF;
+    if (prev) R.was_interior = prev->interior != 0;
     if (R.phase == PH_INIT) {
         if (!load_routes()) { R.phase = PH_DONE; return OSK_ROUTE_OFF; }
         R.cur = 0;
@@ -733,7 +784,12 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
             R.cur++;
             continue;
         }
-        start_route(r);
+        if (!start_route(r)) {
+            write_skip(r, "interior not found");
+            R.skipped++;
+            R.cur++;
+            continue;
+        }
         R.phase = PH_SETTLE;
     }
 
@@ -746,6 +802,25 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (have) cam_angles(&prev->view, &yaw, &pitch);
     if (r->time_lock && r->hour >= 0) osk_app_set_time(r->hour);
 
+    if (R.phase == PH_SETTLE && R.travel) {
+        /* osk_app_travel: fade out, load, fade in (player frozen). The warm-up starts on arrival. The
+         * location check also rejects the stale frame from before the travel began. */
+        R.travel_t += step;
+        int done = have && prev->transition == OSK_APP_TRANSITION_NONE && (prev->interior != 0) == (r->interior != 0);
+        if (!done && R.travel_t < 60.f) return OSK_ROUTE_RUNNING;
+        if (!done) OSK_LOGW("route: %s: travel did not complete in %.0f s", r->name, (double)R.travel_t);
+        if (R.travel_snap) {
+            f32 ty, tp, feet[3] = {r->wp[0].pos[0], r->wp[0].pos[1], Z_GROUND};
+            path_look(r, 0, &ty, &tp);
+            osk_app_teleport(feet, ty);
+        }
+        OSK_LOGI("route: %s: in %s after %.1f s", r->name, r->interior ? "the interior" : "the world", (double)R.travel_t);
+        R.travel = R.travel_snap = 0;
+        R.t = 0;
+        R.frames = 0;
+        return OSK_ROUTE_RUNNING;
+    }
+
     if (R.phase == PH_SETTLE) {
         /* standing at the first waypoint (walk mode) while streaming settles; free routes then fly
          * the camera to the start pose */
@@ -755,7 +830,16 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
         path_look(r, 0, &ty, &tp);
         if (have) { f32 ny, np; steer_look(in, step, yaw, pitch, ty, r->free_cam ? 0 : tp, &ny, &np); }
         f32 hold = r->free_cam ? 1.0f : r->warmup;
+        /* Also wait (up to 30 s more) until the arrival is ready: no loading transition and the static
+         * collision around the player resident. The warm-up is sim time; with slow storage (hwsim,
+         * a real memory card) the IO may not have caught up yet and the player would start frozen or
+         * without walls. */
+        int ready = have && prev->transition == OSK_APP_TRANSITION_NONE && prev->static_cells_pending == 0;
+        if (R.t >= hold && !ready && R.t < hold + 30.f) return OSK_ROUTE_RUNNING;
         if (R.t >= hold) {
+            if (!ready) OSK_LOGW("route: %s: arrival not ready after %.0f s, starting anyway", r->name, (double)R.t);
+            else if (R.t > hold + 1.5f * step)
+                OSK_LOGI("route: %s: warm-up extended to %.2f s waiting for streaming", r->name, (double)R.t);
             if (r->free_cam) {
                 osk_app_set_free_camera(1);
                 R.free_enabled = 1;
@@ -809,9 +893,23 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
             track_err = sqrtf(dx * dx + dy * dy + dz * dz);
         }
     }
+    /* walk: no progress (< 32 units) for stuck_s seconds = blocked by collision; end the route now
+     * instead of running into the timeout. Sim time, so the result does not depend on the clock. */
+    if (!r->free_cam && have && R.frames > 0 && !R.arrived && r->stuck_s > 0) {
+        f32 dx = prev->player_pos[0] - R.stuck_pos[0], dy = prev->player_pos[1] - R.stuck_pos[1];
+        if (dx * dx + dy * dy > 32.f * 32.f) {
+            R.stuck_pos[0] = prev->player_pos[0];
+            R.stuck_pos[1] = prev->player_pos[1];
+            R.stuck_t = 0;
+        } else if ((R.stuck_t += step) >= r->stuck_s && !R.blocked) {
+            R.blocked = 1;
+            R.blocked_pos[0] = prev->player_pos[0];
+            R.blocked_pos[1] = prev->player_pos[1];
+        }
+    }
     int finished = 0;
     if (r->free_cam) finished = R.frames > 0 && R.t >= r->duration - 1e-4f;
-    else finished = R.frames > 0 && ((R.arrived && R.t >= r->duration) || R.t >= r->duration * 1.5f + 10.f);
+    else finished = R.frames > 0 && ((R.arrived && R.t >= r->duration) || R.t >= r->duration * 1.5f + 10.f || R.blocked);
 
     if (!r->free_cam && have) {
         f32 ty, tp, ny, np;
@@ -828,7 +926,11 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     }
     if (R.frames > 0) record(prev, track_err);
     if (finished) {
-        if (!r->free_cam && !R.arrived) OSK_LOGW("route: %s: walk timed out before the last waypoint", r->name);
+        if (!r->free_cam && R.blocked)
+            OSK_LOGW("route: %s: walk blocked at %.0f %.0f (segment %u, no progress for %.1f s, t %.1f s)", r->name,
+                     (double)R.blocked_pos[0], (double)R.blocked_pos[1], (unsigned)R.seg, (double)r->stuck_s, (double)R.t);
+        else if (!r->free_cam && !R.arrived)
+            OSK_LOGW("route: %s: walk timed out before the last waypoint", r->name);
         write_results(r);
         free(R.rows);
         R.rows = NULL;

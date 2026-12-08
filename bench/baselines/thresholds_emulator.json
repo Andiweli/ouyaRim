@@ -87,5 +87,9 @@
  "alloc_failures": {
   "rel": 0.0,
   "abs": 0.002
+ },
+ "gpu_alloc_failures": {
+  "rel": 0.0,
+  "abs": 0.002
  }
 }

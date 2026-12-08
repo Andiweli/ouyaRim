@@ -48,6 +48,7 @@ DEFAULTS = {
     "mesh_resident_kb": (+1, 0.05, 1024),
     "terrain_resident_kb": (+1, 0.05, 512),
     "alloc_failures": (+1, 0.0, 0.002),
+    "gpu_alloc_failures": (+1, 0.0, 0.002),
     "res_failures": (+1, 0.0, 0.002),
     "draws_overflow": (+1, 0.0, 0.5),
     "refs_pending": (0, 0.25, 5),

@@ -1,14 +1,29 @@
-# Walk-through: run along Riverwood's street (blacksmith -> trader -> Sleeping Giant Inn -> north exit),
-# looking where the player goes. Exercises detail-cell streaming at running speed (370 u/s).
+# Walk-through: run (370 u/s) along Riverwood's main street from the blacksmith side, past the trader and
+# the Sleeping Giant Inn, to the north exit, looking where the player goes. Exercises detail-cell
+# streaming at running speed, static collision and footsteps.
+# T-P2 (2026-12-08): re-authored for static collision (R1). The original 5-waypoint line started inside a
+# prop and ran into the cabbage cart / boardwalk edge at (21530, -45477), where the player wedged and the
+# route timed out (identically on host, stock Vita3K and hwsim). These waypoints come from an A* over a
+# 40-unit occupancy probe of the collision world (capsule placement test), simplified to straight
+# segments that keep >= 1 cell of clearance; they arrive with lookahead 48, 80 and 140.
 route riverwood_walk
 mode walk
 dt 0.0333333
 warmup 6
 hour 12
 weather 0x0000081A
-duration 16
-wp 0     20700  -45400  ground  path  0
-wp 3.0   21700  -45450  ground  path  0
-wp 6.5   22600  -44550  ground  path  0
-wp 9.5   23000  -43500  ground  path  0
-wp 14.5  23600  -41800  ground  path  0
+duration 14
+lookahead 80
+wp 0.00 21300 -45420 ground path 0
+wp 2.38 21980 -44860 ground path 0
+wp 3.68 22460 -44900 ground path 0
+wp 4.12 22620 -44900 ground path 0
+wp 5.09 22660 -44540 ground path 0
+wp 5.63 22820 -44420 ground path 0
+wp 6.83 22860 -43980 ground path 0
+wp 7.90 23140 -43700 ground path 0
+wp 8.88 23180 -43340 ground path 0
+wp 9.43 23140 -43140 ground path 0
+wp 10.73 23100 -42660 ground path 0
+wp 11.76 23220 -42300 ground path 0
+wp 13.45 23620 -41820 ground path 0
