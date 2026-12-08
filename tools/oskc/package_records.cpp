@@ -1,0 +1,627 @@
+// AI packages + schedules + door links + weapon attachments. See package_records.h and shared/include/osk/packages.h.
+#include "package_records.h"
+
+#include <osk/anim.h>
+#include <osk/cell_ext.h>
+#include <osk/hash.h>
+#include <osk/packages.h>
+#include <osk/pak.h>
+#include <osk/world.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace osk {
+namespace packages {
+
+using esm::Record;
+using esm::RecordData;
+using esm::Subrecord;
+using esm::tag;
+
+namespace {
+
+void appendf(std::string &s, const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n > 0) s.append(buf, std::min<size_t>((size_t)n, sizeof buf - 1));
+}
+inline u32 rd32(const u8 *p) { u32 v; std::memcpy(&v, p, 4); return v; }
+inline u16 rd16(const u8 *p) { u16 v; std::memcpy(&v, p, 2); return v; }
+inline f32 rdf(const u8 *p) { f32 v; std::memcpy(&v, p, 4); return v; }
+size_t align_up(size_t v, size_t a) { return (v + a - 1) & ~(a - 1); }
+std::string zstr(const Subrecord &s) { return std::string((const char *)s.data, strnlen((const char *)s.data, s.size)); }
+u64 rtab_key(u32 fourcc) { return osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0); }
+u32 mix(u32 h) { h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16; return h; }
+
+// Same OSKR layout as records_convert / actor_records (kept local, those builders are file-private).
+struct TableBuilder {
+    u32 type, row_size;
+    u16 key_kind = OSK_REC_KEY_FORM_ID;
+    std::vector<std::pair<u32, std::vector<u8>>> rows;
+    std::vector<u32> lists;
+    TableBuilder(u32 t, u32 rs) : type(t), row_size(rs) {}
+    OskRecList list(const std::vector<u32> &flat, u32 width) {
+        OskRecList l{};
+        if (flat.empty()) return l;
+        l.count = (u32)(flat.size() / width);
+        while (lists.size() % width) lists.push_back(0);
+        l.first = (u32)(lists.size() / width);
+        lists.insert(lists.end(), flat.begin(), flat.end());
+        return l;
+    }
+    template <typename Row> void add(u32 key, const Row &r) {
+        std::vector<u8> b(sizeof(Row));
+        std::memcpy(b.data(), &r, sizeof(Row));
+        rows.emplace_back(key, std::move(b));
+    }
+    world::Payload payload(u64 key, const std::string &name) {
+        std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        OskRecTableHeader h{};
+        h.magic = OSK_RECORDS_MAGIC;
+        h.version = OSK_RECORDS_VERSION;
+        h.key_kind = key_kind;
+        h.rec_type = type;
+        h.count = (u32)rows.size();
+        h.row_size = row_size;
+        size_t off = align_up(sizeof h, 16);
+        h.keys_offset = (u32)off;
+        off = align_up(off + rows.size() * 4, 16);
+        h.rows_offset = (u32)off;
+        off = align_up(off + rows.size() * row_size, 16);
+        h.lists_offset = (u32)off;
+        h.lists_count = (u32)lists.size();
+        off = align_up(off + lists.size() * 4, 16);
+        world::Payload p;
+        p.key = key;
+        p.type = OSK_ASSET_RECORDS;
+        p.name = name;
+        p.bytes.assign(off, 0);
+        std::memcpy(p.bytes.data(), &h, sizeof h);
+        for (size_t i = 0; i < rows.size(); i++) {
+            std::memcpy(p.bytes.data() + h.keys_offset + i * 4, &rows[i].first, 4);
+            std::memcpy(p.bytes.data() + h.rows_offset + i * row_size, rows[i].second.data(), row_size);
+        }
+        if (!lists.empty()) std::memcpy(p.bytes.data() + h.lists_offset, lists.data(), lists.size() * 4);
+        return p;
+    }
+};
+
+struct Pack {
+    u32 form = 0;
+    std::string edid;
+    u32 pkdt_flags = 0;
+    u8 type = 0, speed = 0;
+    s8 month = -1, dow = -1, hour = -1, minute = 0;
+    u8 date = 0;
+    s32 duration = 0;
+    u32 tmpl = 0;
+    u32 quest = 0;
+    bool has_loc = false, has_target = false, has_tree = false;
+    s32 loc_type = -1, loc_radius = 0;
+    u32 loc_form = 0;          // resolved
+    s32 target_type = -1;
+    u32 target_form = 0;
+    std::vector<std::string> procs;  // procedure types of the tree (PNAM after a branch ANAM)
+    std::vector<std::array<u32, 4>> conds;
+};
+
+int proc_class(const std::vector<std::string> &procs) {
+    auto has = [&](const char *n) {
+        for (auto &p : procs)
+            if (strcasecmp(p.c_str(), n) == 0) return true;
+        return false;
+    };
+    if (has("Sleep")) return OSK_PROC_SLEEP;
+    if (has("Eat")) return OSK_PROC_EAT;
+    if (has("Sit")) return OSK_PROC_SIT;
+    if (has("Sandbox")) return OSK_PROC_SANDBOX;
+    if (has("UseIdleMarker")) return OSK_PROC_IDLE_MARKER;
+    if (has("Patrol")) return OSK_PROC_PATROL;
+    if (has("Wander")) return OSK_PROC_WANDER;
+    if (has("Follow") || has("FollowTo")) return OSK_PROC_FOLLOW;
+    if (has("Escort")) return OSK_PROC_ESCORT;
+    if (has("Travel")) return OSK_PROC_TRAVEL;
+    if (has("Wait") || has("HoldPosition") || has("StayAtLocation") || has("KeepAnEyeOn")) return OSK_PROC_WAIT;
+    return procs.empty() ? OSK_PROC_NONE : OSK_PROC_OTHER;
+}
+
+struct RefPos {
+    bool ok = false;
+    u32 cell = 0, world = 0;
+    f32 pos[3] = {0, 0, 0};
+};
+
+}  // namespace
+
+bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<std::string> &static_meshes,
+                      Stats *stats_out) {
+    Stats S;
+    std::string &rep = A.report;
+    auto ref = [&](const Record &r, u32 local) -> u32 { return local ? lo.resolve(r.plugin, local) : 0; };
+    const char *dbg_env = std::getenv("OSK_PACK_DEBUG");  // NPC_ form id (hex): print its schedule resolution
+
+    // ---- pass 1: PACK, NPC_ (packages + inventory), FLST, WEAP, LVLI ----
+    std::unordered_map<u32, Pack> packs;
+    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; std::vector<u32> items; std::string edid; };
+    std::unordered_map<u32, Npc> npcs;
+    std::unordered_map<u32, std::vector<u32>> flst, lvli;
+    struct Weap { std::string model; u8 anim = 0; };
+    std::unordered_map<u32, Weap> weaps;
+    RecordData d;
+    for (const Record &r : lo.records()) {
+        if (lo.winner(r.form_id) != &r || r.deleted()) continue;
+        const u32 t = r.type;
+        if (t != tag("PACK") && t != tag("NPC_") && t != tag("FLST") && t != tag("WEAP") && t != tag("LVLI")) continue;
+        if (!lo.read(r, d)) continue;
+        if (t == tag("PACK")) {
+            Pack p;
+            p.form = r.form_id;
+            p.edid = d.zstring(tag("EDID"));
+            int phase = 0;  // 0 data input values, 1 procedure tree (after XNAM), 2 data input names (UNAM after tree)
+            bool after_branch = false;
+            for (const auto &s : d.subs()) {
+                if (s.type == tag("PKDT") && s.size >= 8) {
+                    p.pkdt_flags = rd32(s.data);
+                    p.type = s.data[4];
+                    p.speed = s.data[6];
+                } else if (s.type == tag("PSDT") && s.size >= 12) {
+                    p.month = (s8)s.data[0];
+                    p.dow = (s8)s.data[1];
+                    p.date = s.data[2];
+                    p.hour = (s8)s.data[3];
+                    p.minute = (s8)s.data[4];
+                    std::memcpy(&p.duration, s.data + 8, 4);
+                } else if (s.type == tag("CTDA") && s.size >= 24 && phase == 0) {
+                    u32 fn = rd16(s.data + 8) | ((u32)s.data[0] << 16);
+                    p.conds.push_back({fn, rd32(s.data + 12), rd32(s.data + 16), rd32(s.data + 4)});
+                } else if (s.type == tag("QNAM") && s.size >= 4 && phase == 0) {
+                    p.quest = ref(r, rd32(s.data));
+                } else if (s.type == tag("PKCU") && s.size >= 8) {
+                    p.tmpl = ref(r, rd32(s.data + 4));
+                } else if (s.type == tag("XNAM")) {
+                    if (phase == 0) phase = 1;
+                } else if (phase == 0 && s.type == tag("PLDT") && s.size >= 12 && !p.has_loc) {
+                    p.has_loc = true;
+                    p.loc_type = (s32)rd32(s.data);
+                    u32 u = rd32(s.data + 4);
+                    p.loc_form = (p.loc_type == OSK_PLOC_NEAR_REF || p.loc_type == OSK_PLOC_IN_CELL || p.loc_type == OSK_PLOC_OBJECT_ID)
+                                     ? ref(r, u) : u;
+                    std::memcpy(&p.loc_radius, s.data + 8, 4);
+                } else if (phase == 0 && s.type == tag("PTDA") && s.size >= 12 && !p.has_target) {
+                    p.has_target = true;
+                    p.target_type = (s32)rd32(s.data);
+                    u32 u = rd32(s.data + 4);
+                    p.target_form = (p.target_type == 0 || p.target_type == 1) ? ref(r, u) : u;
+                } else if (phase >= 1 && s.type == tag("ANAM")) {
+                    after_branch = true;
+                    p.has_tree = true;
+                } else if (phase == 1 && s.type == tag("PNAM") && after_branch) {
+                    p.procs.push_back(zstr(s));
+                    after_branch = false;
+                } else if (phase == 1 && s.type == tag("UNAM")) {
+                    phase = 2;
+                }
+            }
+            packs[r.form_id] = std::move(p);
+        } else if (t == tag("NPC_")) {
+            Npc n;
+            n.edid = d.zstring(tag("EDID"));
+            if (const Subrecord *s = d.find(tag("TPLT")); s && s->size >= 4) n.tplt = ref(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("ACBS")); s && s->size >= 20) n.tflags = rd16(s->data + 18);
+            if (const Subrecord *s = d.find(tag("DPLT")); s && s->size >= 4) n.dplt = ref(r, rd32(s->data));
+            for (const auto &s : d.subs()) {
+                if (s.type == tag("PKID") && s.size >= 4) n.pkid.push_back(ref(r, rd32(s.data)));
+                else if (s.type == tag("CNTO") && s.size >= 4) n.items.push_back(ref(r, rd32(s.data)));
+            }
+            npcs[r.form_id] = std::move(n);
+        } else if (t == tag("FLST")) {
+            std::vector<u32> v;
+            for (const auto &s : d.subs())
+                if (s.type == tag("LNAM") && s.size >= 4) v.push_back(ref(r, rd32(s.data)));
+            flst[r.form_id] = std::move(v);
+        } else if (t == tag("WEAP")) {
+            Weap w;
+            w.model = d.zstring(tag("MODL"));
+            if (!w.model.empty()) w.model = esm::normalize_asset_path(w.model, "meshes/");
+            if (const Subrecord *s = d.find(tag("DNAM")); s && s->size >= 1) w.anim = s->data[0];
+            weaps[r.form_id] = std::move(w);
+        } else {
+            std::vector<u32> v;
+            for (const auto &s : d.subs())
+                if (s.type == tag("LVLO") && s.size >= 8) v.push_back(ref(r, rd32(s.data + 4)));
+            lvli[r.form_id] = std::move(v);
+        }
+    }
+
+    // Template resolution: procedure tree, location and target fall back to the template chain.
+    for (auto &kv : packs) {
+        Pack &p = kv.second;
+        if (p.type == 19 || (!p.tmpl && p.has_tree)) S.templates += p.type == 19;
+        const Pack *cur = &p;
+        for (int depth = 0; depth < 8 && cur; depth++) {
+            if (p.procs.empty() && !cur->procs.empty()) p.procs = cur->procs;
+            if (!p.has_loc && cur->has_loc) { p.has_loc = true; p.loc_type = cur->loc_type; p.loc_form = cur->loc_form; p.loc_radius = cur->loc_radius; }
+            if (!p.has_target && cur->has_target) { p.has_target = true; p.target_type = cur->target_type; p.target_form = cur->target_form; }
+            if (!cur->tmpl) break;
+            auto it = packs.find(cur->tmpl);
+            cur = it == packs.end() ? nullptr : &it->second;
+        }
+    }
+
+    // ---- ACHR rows (from the table actors::convert_actors built) ----
+    const world::Payload *achr_pl = nullptr;
+    for (auto &pl : A.payloads)
+        if (pl.key == rtab_key(OSK_FOURCC('A', 'C', 'H', 'R'))) achr_pl = &pl;
+    if (!achr_pl) { appendf(rep, "\n== packages (F4) ==\nno ACHR table: skipped\n"); return false; }
+    const OskRecTableHeader *ah = (const OskRecTableHeader *)achr_pl->bytes.data();
+    const u32 *akeys = (const u32 *)(achr_pl->bytes.data() + ah->keys_offset);
+    const OskRecActorRef *arows = (const OskRecActorRef *)(achr_pl->bytes.data() + ah->rows_offset);
+
+    // ---- reference positions (lazy) ----
+    std::unordered_map<u32, RefPos> refpos;
+    auto ref_pos = [&](u32 form) -> RefPos {
+        auto it = refpos.find(form);
+        if (it != refpos.end()) return it->second;
+        RefPos rp;
+        const Record *r = form ? lo.winner(form) : nullptr;
+        RecordData rd;
+        if (r && (r->type == tag("REFR") || r->type == tag("ACHR")) && lo.read(*r, rd))
+            if (const Subrecord *s = rd.find(tag("DATA")); s && s->size >= 12) {
+                rp.ok = true;
+                for (int i = 0; i < 3; i++) rp.pos[i] = rdf(s->data + 4 * i);
+                rp.world = r->parent_world;
+                rp.cell = r->parent_world ? 0 : r->parent_cell;
+            }
+        refpos[form] = rp;
+        return rp;
+    };
+    // Linked ref (XLKR) of an ACHR: first entry.
+    auto linked_ref = [&](u32 achr) -> u32 {
+        const Record *r = lo.winner(achr);
+        RecordData rd;
+        if (!r || !lo.read(*r, rd)) return 0;
+        for (const auto &s : rd.subs())
+            if (s.type == tag("XLKR") && s.size >= 8) return ref(*r, rd32(s.data + 4));
+            else if (s.type == tag("XLKR") && s.size >= 4) return ref(*r, rd32(s.data));
+        return 0;
+    };
+    // CELL info: interior flag + exterior grid.
+    struct CellInfo { bool ok = false, interior = false; s32 gx = 0, gy = 0; u32 world = 0; };
+    std::unordered_map<u32, CellInfo> cellinfo;
+    auto cell_info = [&](u32 form) -> CellInfo {
+        auto it = cellinfo.find(form);
+        if (it != cellinfo.end()) return it->second;
+        CellInfo ci;
+        const Record *r = form ? lo.winner(form) : nullptr;
+        RecordData rd;
+        if (r && r->type == tag("CELL") && lo.read(*r, rd)) {
+            ci.ok = true;
+            if (const Subrecord *s = rd.find(tag("DATA")); s && s->size >= 1) ci.interior = (s->data[0] & 1) != 0;
+            if (const Subrecord *s = rd.find(tag("XCLC")); s && s->size >= 8) { ci.gx = (s32)rd32(s->data); ci.gy = (s32)rd32(s->data + 4); }
+            ci.world = r->parent_world;
+        }
+        cellinfo[form] = ci;
+        return ci;
+    };
+
+    // ---- door teleports (all XTEL doors; filtered to the cells schedules use below) ----
+    struct Door { u32 ref = 0, cell = 0, world = 0, dest = 0; f32 dpos[3], drot[3]; u32 xtel_flags = 0; bool locked = false; };
+    std::unordered_map<u32, Door> doors;
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("REFR") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+        if (!lo.read(r, d)) continue;
+        const Subrecord *x = d.find(tag("XTEL"));
+        if (!x || x->size < 28) continue;
+        Door dr;
+        dr.ref = r.form_id;
+        dr.world = r.parent_world;
+        dr.cell = r.parent_world ? 0 : r.parent_cell;
+        dr.dest = ref(r, rd32(x->data));
+        for (int i = 0; i < 3; i++) { dr.dpos[i] = rdf(x->data + 4 + 4 * i); dr.drot[i] = rdf(x->data + 16 + 4 * i); }
+        if (x->size >= 32) dr.xtel_flags = rd32(x->data + 28);
+        dr.locked = d.find(tag("XLOC")) != nullptr;
+        doors[r.form_id] = dr;
+    }
+    // Entry point of an interior cell: the teleport marker of a door leading into it (first by form id).
+    std::unordered_map<u32, u32> cell_entry_door;  // interior cell -> door whose XTEL lands there
+    for (auto &kv : doors) {
+        auto pit = doors.find(kv.second.dest);
+        if (pit == doors.end() || pit->second.world) continue;  // destination door must be in an interior
+        u32 c = pit->second.cell;
+        auto e = cell_entry_door.find(c);
+        if (e == cell_entry_door.end() || kv.first < e->second) cell_entry_door[c] = kv.first;
+    }
+
+    // ---- per-NPC package lists (TPLT "use AI packages" 0x20, "use default package list" 0x400) ----
+    auto npc_packages = [&](u32 npc, u32 *used_npc) {
+        std::vector<u32> out;
+        const Npc *n = nullptr;
+        u32 cur = npc;
+        for (int i = 0; i < 8; i++) {
+            auto it = npcs.find(cur);
+            if (it == npcs.end()) break;
+            n = &it->second;
+            if (!(n->tflags & 0x20) || !n->tplt || !npcs.count(n->tplt)) break;
+            cur = n->tplt;
+        }
+        if (!n) return out;
+        *used_npc = cur;
+        out = n->pkid;
+        const Npc *dn = &npcs[npc];
+        u32 dcur = npc;
+        for (int i = 0; i < 8 && (dn->tflags & 0x400) && dn->tplt && npcs.count(dn->tplt); i++) { dcur = dn->tplt; dn = &npcs[dcur]; }
+        if (dn->dplt)
+            for (u32 p : flst[dn->dplt])
+                if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+        return out;
+    };
+
+    // ---- ASCH ----
+    TableBuilder sched_t(OSK_FOURCC('A', 'S', 'C', 'H'), sizeof(OskRecActorSched));
+    std::set<u32> used_packs, used_cells;
+    u32 dbg = dbg_env ? (u32)std::strtoul(dbg_env, nullptr, 16) : 0;
+    for (u32 i = 0; i < ah->count; i++) {
+        const OskRecActorRef &a = arows[i];
+        const u32 achr = akeys[i];
+        if (!a.npc || !(a.flags & OSK_ACTOR_F_HAS_LOOK)) continue;
+        u32 used_npc = a.npc;
+        std::vector<u32> plist = npc_packages(a.npc, &used_npc);
+        if (plist.empty()) continue;
+        std::vector<u32> flat;
+        bool any_loc = false, moves = false;
+        u32 lref = 0;
+        bool lref_done = false;
+        for (u32 pf : plist) {
+            auto pit = packs.find(pf);
+            if (pit == packs.end()) continue;
+            const Pack &p = pit->second;
+            OskRecSchedEntry e{};
+            e.package = pf;
+            e.radius = p.loc_radius > 0 ? (f32)p.loc_radius : 512.f;
+            RefPos rp;
+            switch (p.has_loc ? p.loc_type : -1) {
+            case OSK_PLOC_NEAR_REF:
+                rp = ref_pos(p.loc_form);
+                break;
+            case OSK_PLOC_NEAR_EDITOR:
+                rp.ok = true;
+                std::memcpy(rp.pos, a.pos, sizeof rp.pos);
+                rp.world = a.world;
+                rp.cell = a.world ? 0 : a.cell;
+                break;
+            case OSK_PLOC_NEAR_LINKED_REF:
+                if (!lref_done) { lref = linked_ref(achr); lref_done = true; }
+                rp = ref_pos(lref);
+                break;
+            case OSK_PLOC_IN_CELL: {
+                CellInfo ci = cell_info(p.loc_form);
+                if (ci.ok && !ci.interior) {
+                    rp.ok = true;
+                    rp.world = ci.world;
+                    rp.pos[0] = ((f32)ci.gx + 0.5f) * OSK_CELL_SIZE;
+                    rp.pos[1] = ((f32)ci.gy + 0.5f) * OSK_CELL_SIZE;
+                    rp.pos[2] = a.pos[2];
+                } else if (ci.ok) {
+                    if (!a.world && a.cell == p.loc_form) {  // the actor's own cell: its placement
+                        rp.ok = true;
+                        std::memcpy(rp.pos, a.pos, sizeof rp.pos);
+                        rp.cell = a.cell;
+                    } else if (auto ed = cell_entry_door.find(p.loc_form); ed != cell_entry_door.end()) {
+                        rp.ok = true;
+                        std::memcpy(rp.pos, doors[ed->second].dpos, sizeof rp.pos);
+                        rp.cell = p.loc_form;
+                        e.flags |= OSK_SCHED_F_FROM_DOOR;
+                    }
+                }
+                break;
+            }
+            case OSK_PLOC_NEAR_CURRENT: case OSK_PLOC_NEAR_SELF: case OSK_PLOC_OBJECT_TYPE: case OSK_PLOC_AT_PACKAGE_LOC:
+            case -1:
+                e.flags |= OSK_SCHED_F_STAY;
+                break;
+            case OSK_PLOC_OBJECT_ID:
+                rp = ref_pos(p.loc_form);  // usually a base object: stays unresolved -> stay
+                if (!rp.ok) e.flags |= OSK_SCHED_F_STAY;
+                break;
+            default:
+                break;  // aliases: unresolved
+            }
+            if (rp.ok) {
+                std::memcpy(e.pos, rp.pos, sizeof e.pos);
+                e.cell = rp.cell;
+                e.world = rp.world;
+                if (e.world) e.flags |= OSK_SCHED_F_EXTERIOR;
+                any_loc = true;
+                used_cells.insert(e.world ? 0 : e.cell);
+                bool other_cell = e.world != a.world || (!e.world && e.cell != a.cell);
+                f32 dx = e.pos[0] - a.pos[0], dy = e.pos[1] - a.pos[1];
+                if (other_cell || dx * dx + dy * dy > 1024.f * 1024.f) moves = true;
+            } else if (!(e.flags & OSK_SCHED_F_STAY)) {
+                S.entries_unresolved++;
+                if (dbg == a.npc) std::fprintf(stderr, "  [unresolved] %08X %s loc %d %08X\n", pf, p.edid.c_str(), p.loc_type, p.loc_form);
+                continue;  // unresolved location (alias, missing ref): the runtime cannot run it
+            } else {
+                S.entries_stay++;
+            }
+            used_packs.insert(pf);
+            const u32 *w = (const u32 *)&e;
+            flat.insert(flat.end(), w, w + 8);
+            S.sched_entries++;
+            if (dbg == a.npc)
+                std::fprintf(stderr, "ACHR %08X npc %08X(%s) pack %08X %-40s proc %d hour %d dur %d dow %d loc %d %08X -> cell %08X world %X (%.0f %.0f %.0f) r %.0f fl %x conds %zu quest %08X\n",
+                             achr, a.npc, npcs[a.npc].edid.c_str(), pf, p.edid.c_str(), proc_class(p.procs), p.hour, p.duration, p.dow,
+                             p.loc_type, p.loc_form, e.cell, e.world, e.pos[0], e.pos[1], e.pos[2], e.radius, e.flags, p.conds.size(), p.quest);
+        }
+        if (!any_loc) continue;
+        OskRecActorSched row{};
+        row.npc = used_npc;
+        row.flags = moves ? OSK_ASCH_F_MOVES : 0;
+        row.entries = sched_t.list(flat, 8);
+        sched_t.add(achr, row);
+        used_cells.insert(a.world ? 0 : a.cell);
+        S.sched_actors++;
+        S.sched_moving += moves;
+    }
+    used_cells.erase(0);
+
+    // ---- PACK rows (only packages some schedule uses; template-resolved) ----
+    TableBuilder pack_t(OSK_FOURCC('P', 'A', 'C', 'K'), sizeof(OskRecPackage));
+    for (u32 pf : used_packs) {
+        const Pack &p = packs[pf];
+        OskRecPackage r{};
+        r.proc = (u8)proc_class(p.procs);
+        r.loc_type = p.has_loc ? (u8)p.loc_type : (u8)OSK_PLOC_NONE;
+        r.speed = p.speed;
+        r.month = p.month;
+        r.day_of_week = p.dow;
+        r.date = p.date;
+        r.hour = p.hour;
+        r.minute = p.minute;
+        r.duration = p.duration;
+        r.loc_form = p.loc_form;
+        r.loc_radius = p.loc_radius;
+        r.target_form = p.target_form;
+        r.target_type = p.has_target ? p.target_type : -1;
+        r.template_form = p.tmpl;
+        r.pkdt_flags = p.pkdt_flags;
+        if (!p.conds.empty()) r.flags |= OSK_PACKF_CONDITIONS;
+        if (p.quest) r.flags |= OSK_PACKF_QUEST;
+        if (p.tmpl) r.flags |= OSK_PACKF_TEMPLATE;
+        if (p.type == 19) r.flags |= OSK_PACKF_IS_TEMPLATE;
+        if (p.loc_type == OSK_PLOC_ALIAS_REF || p.loc_type == OSK_PLOC_ALIAS_LOC || p.target_type == 4) r.flags |= OSK_PACKF_ALIAS;
+        std::vector<u32> cf;
+        for (auto &c : p.conds) cf.insert(cf.end(), c.begin(), c.end());
+        r.conditions = pack_t.list(cf, 4);
+        pack_t.add(pf, r);
+        S.packs++;
+        S.proc_count[r.proc]++;
+        S.with_conditions += !p.conds.empty();
+        S.quest_owned += p.quest != 0;
+        S.alias += (r.flags & OSK_PACKF_ALIAS) != 0;
+    }
+
+    // ---- ADOR: doors with either side in a schedule cell, plus their partners ----
+    TableBuilder door_t(OSK_FOURCC('A', 'D', 'O', 'R'), sizeof(OskDoorLink));
+    std::set<u32> door_set;
+    for (auto &kv : doors) {
+        const Door &dr = kv.second;
+        auto pit = doors.find(dr.dest);
+        if (pit == doors.end()) continue;
+        bool src_used = !dr.world && used_cells.count(dr.cell);
+        bool dst_used = !pit->second.world && used_cells.count(pit->second.cell);
+        if (src_used || dst_used) { door_set.insert(kv.first); door_set.insert(dr.dest); }
+    }
+    for (u32 df : door_set) {
+        const Door &dr = doors[df];
+        auto pit = doors.find(dr.dest);
+        OskDoorLink l{};
+        l.ref_form_id = df;
+        l.ref_index = 0xFFFF;
+        l.dest_door_form_id = dr.dest;
+        if (pit == doors.end()) {
+            l.flags |= OSK_DOORLINK_DEST_UNRESOLVED;
+        } else {
+            const Door &pd = pit->second;
+            l.dest_world_form_id = pd.world;
+            l.dest_cell_form_id = pd.world ? lo.winner(pd.ref)->parent_cell : pd.cell;
+            if (!pd.world) {
+                l.flags |= OSK_DOORLINK_DEST_INTERIOR;
+                l.dest_cell_key = osk_synth_key(OSK_ASSET_CELL, 0, pd.cell, 0);
+            } else {
+                l.dest_grid_x = (s16)std::floor(dr.dpos[0] / OSK_CELL_SIZE);
+                l.dest_grid_y = (s16)std::floor(dr.dpos[1] / OSK_CELL_SIZE);
+                l.dest_cell_key = osk_synth_key(OSK_ASSET_CELL, pd.world, (u32)(s32)l.dest_grid_x, (u32)(s32)l.dest_grid_y);
+                l.flags |= OSK_DOORLINK_DEST_PERSISTENT_CELL;
+            }
+        }
+        if (dr.xtel_flags & 1) l.flags |= OSK_DOORLINK_NO_ALARM;
+        if (dr.locked) l.flags |= OSK_DOORLINK_LOCKED;
+        std::memcpy(l.dest_pos, dr.dpos, sizeof l.dest_pos);
+        std::memcpy(l.dest_rot, dr.drot, sizeof l.dest_rot);
+        door_t.add(df, l);
+        S.doors++;
+    }
+
+    // ---- ATTA: one sheathed weapon per placed NPC look (inventory after the TPLT inventory chain) ----
+    TableBuilder att_t(OSK_FOURCC('A', 'T', 'T', 'A'), sizeof(OskRecList));
+    std::set<std::string> att_meshes;
+    std::unordered_set<u32> att_done;
+    auto bone_for = [](u8 anim) -> const char * {
+        switch (anim) {
+        case 1: return "WeaponSword";
+        case 2: return "WeaponDagger";
+        case 3: return "WeaponAxe";
+        case 4: return "WeaponMace";
+        case 5: case 6: return "WeaponBack";
+        case 7: return "WeaponBow";
+        case 9: return "WeaponCrossBow";
+        default: return nullptr;  // hand-to-hand, staff (held, no sheath node)
+        }
+    };
+    for (u32 i = 0; i < ah->count; i++) {
+        const OskRecActorRef &a = arows[i];
+        if (!a.npc || !(a.flags & OSK_ACTOR_F_HAS_LOOK) || !att_done.insert(a.npc).second) continue;
+        u32 cur = a.npc;
+        for (int k = 0; k < 8; k++) {  // TPLT "use inventory" 0x100
+            auto it = npcs.find(cur);
+            if (it == npcs.end() || !(it->second.tflags & 0x100) || !it->second.tplt || !npcs.count(it->second.tplt)) break;
+            cur = it->second.tplt;
+        }
+        auto nit = npcs.find(cur);
+        if (nit == npcs.end()) continue;
+        u32 best = 0;
+        for (u32 item : nit->second.items) {
+            u32 f = item;
+            for (int depth = 0; depth < 8 && lvli.count(f); depth++) {
+                const auto &v = lvli[f];
+                if (v.empty()) { f = 0; break; }
+                f = v[mix(a.npc + (u32)depth * 977u) % v.size()];
+            }
+            auto w = weaps.find(f);
+            if (w != weaps.end() && !w->second.model.empty() && bone_for(w->second.anim)) { best = f; break; }
+        }
+        if (!best) continue;
+        const Weap &w = weaps[best];
+        u64 k = osk_path_key(w.model.c_str());
+        std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash(bone_for(w.anim)), best};
+        att_t.add(a.npc, att_t.list(flat, 4));
+        att_meshes.insert(w.model);
+        S.attach_npcs++;
+    }
+    S.attach_meshes = (int)att_meshes.size();
+    static_meshes.assign(att_meshes.begin(), att_meshes.end());
+
+    A.payloads.push_back(pack_t.payload(rtab_key(OSK_FOURCC('P', 'A', 'C', 'K')), "records:PACK"));
+    A.payloads.push_back(sched_t.payload(rtab_key(OSK_FOURCC('A', 'S', 'C', 'H')), "records:ASCH"));
+    A.payloads.push_back(door_t.payload(rtab_key(OSK_FOURCC('A', 'D', 'O', 'R')), "records:ADOR"));
+    A.payloads.push_back(att_t.payload(rtab_key(OSK_FOURCC('A', 'T', 'T', 'A')), "records:ATTA"));
+
+    static const char *kProc[] = {"none", "sandbox", "travel", "sleep", "eat", "sit", "idle marker", "patrol", "wander",
+                                  "follow", "escort", "wait", "other"};
+    appendf(rep, "\n== packages (F4) ==\n");
+    appendf(rep, "PACK: %d used by schedules (%d with conditions, %d quest-owned, %d alias); classes:", S.packs, S.with_conditions,
+            S.quest_owned, S.alias);
+    for (int i = 0; i < 13; i++)
+        if (S.proc_count[i]) appendf(rep, " %s %d", kProc[i], S.proc_count[i]);
+    appendf(rep, "\nASCH: %d scheduled actors (%d move between cells or > 1024 u), %d entries (%d stay), %d unresolved entries dropped\n",
+            S.sched_actors, S.sched_moving, S.sched_entries, S.entries_stay, S.entries_unresolved);
+    appendf(rep, "ADOR: %d door links (cells used by schedules: %zu); XTEL doors in load order %zu\n", S.doors, used_cells.size(), doors.size());
+    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon, %d unique weapon meshes\n", S.attach_npcs, S.attach_meshes);
+    if (stats_out) *stats_out = S;
+    return true;
+}
+
+}  // namespace packages
+}  // namespace osk

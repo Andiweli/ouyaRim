@@ -1,5 +1,6 @@
 // Gameplay record tables. See records_convert.h and shared/include/osk/records.h.
 #include "records_convert.h"
+#include "package_records.h"
 #include "quest_records.h"
 
 #include <osk/hash.h>
@@ -778,6 +779,8 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     pool(fourcc("STRL"), "records:STRL", c.strl);
     // F3: actor placements + resolved appearance (tools/oskc/actor_records.cpp)
     actors::convert_actors(lo, st, opt.archive_files, out.actors);
+    // F4: AI packages, schedules, door links, weapon attachments (tools/oskc/package_records.cpp)
+    packages::convert_packages(lo, out.actors, out.actors.static_meshes_needed);
     for (auto &p : out.actors.payloads) { out.actors.payload_keys.insert(p.key); out.counts[p.name.substr(8)] = (int)p.bytes.size(); out.payloads.push_back(std::move(p)); }
     out.actors.payloads.clear();
     rep += out.actors.report;

@@ -410,6 +410,9 @@ int main(int argc, char **argv) {
         for (const auto &m : res.actors.meshes_needed) list += m + "\n";
         write_text(out_dir + "/actors_meshes_needed.txt", list);
         write_text(out_dir + "/actors_placements.csv", res.actors.placements_csv);
+        std::string slist;  // F4: static attachment meshes (weapons) -> osk-mesh --list
+        for (const auto &m : res.actors.static_meshes_needed) slist += m + "\n";
+        write_text(out_dir + "/actors_static_needed.txt", slist);
     }
     std::printf("wrote %s: %zu tables, %zu bytes; unresolved refs %d, string failures %d in %.2fs (report %s/records_report.txt)\n",
                 out.c_str(), res.payloads.size(), bytes, res.unresolved_refs, res.string_failures, secs(), out_dir.c_str());

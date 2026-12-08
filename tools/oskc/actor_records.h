@@ -27,6 +27,7 @@ struct Result {
     std::vector<world::Payload> payloads;
     std::set<u64> payload_keys;              // keys of the payloads above (filled when moved into records.osk)
     std::vector<std::string> meshes_needed;  // every skinned .nif referenced by an 'NPCA' row (sorted, unique)
+    std::vector<std::string> static_meshes_needed;  // F4: rigid attachments ('ATTA' weapons), static .nif
     std::string placements_csv;              // ref,base,npc,world,gx,gy,x,y,z,flags,edid,meshes
     std::string report;
     Stats stats;
