@@ -8,6 +8,7 @@
 ## Execution mode switch (2026-12-08 16:00, user-scheduled)
 ULTRA -> ECONOMY: `execution_mode: ECONOMY`, `parallel_agents: true`, `max_concurrent_agents: 2` (AGENT_CONFIG.md).
 Running agents (P4) finish normally; from now on at most 2 delegated agents at once, only high-value independent tasks.
+2026-12-09: the user raised the limit to 3 concurrent agents ("Parallel agents can go up to 3").
 
 ## Unattended Vita runs (2026-12-08)
 `scripts/vita_auto.sh` builds, deploys over WiFi (vitacompanion FTP + command port), runs, waits, collects, imports

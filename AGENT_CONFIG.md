@@ -7,7 +7,7 @@ changes apply at the next safe scheduling boundary (running agents finish or che
 ```yaml
 execution_mode: ECONOMY
 parallel_agents: true
-max_concurrent_agents: 2
+max_concurrent_agents: 3  # user, 2026-12-09: "Parallel agents can go up to 3"
 parallel_research: true
 parallel_implementation: true
 parallel_testing: true
