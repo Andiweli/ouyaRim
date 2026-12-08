@@ -63,6 +63,8 @@ typedef struct OskGameSettings {
     /* button masks (defaults are SceCtrl bits) */
     u32 btn_jump, btn_sprint, btn_sneak, btn_walk, btn_view;
     u32 btn_zoom_in, btn_zoom_out, btn_free_up, btn_free_down, btn_free_fast;
+    u32 btn_attack, btn_block, btn_ready; /* G1 combat: R, L, square (the Vita app also moves sprint to circle and the
+                                             view toggle to d-pad left, see main_vita.c) */
 } OskGameSettings;
 
 void osk_game_settings_defaults(OskGameSettings *s);

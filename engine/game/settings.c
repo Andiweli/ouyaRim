@@ -73,6 +73,9 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->btn_free_up = 0x0200;   /* R */
     s->btn_free_down = 0x0100; /* L */
     s->btn_free_fast = 0x4000; /* cross */
+    s->btn_attack = 0x0200;    /* R */
+    s->btn_block = 0x0100;     /* L */
+    s->btn_ready = 0x8000;     /* square */
 }
 
 int osk_game_settings_set_gmst(OskGameSettings *s, const char *editor_id, f32 value) {

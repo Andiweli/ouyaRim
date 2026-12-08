@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define OSK_PAK_MAX_MOUNTS 16
+#define OSK_PAK_MAX_MOUNTS 24 /* G1: 16 were all used on main (app 7, audio 4, actor 6, ...); player paks need more */
 
 typedef struct OskPak OskPak;
 

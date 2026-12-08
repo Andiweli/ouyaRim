@@ -238,6 +238,7 @@ static int load_routes(void) {
     detect_label();
     osk_game_settings_defaults(&R.gs);
     R.gs.stick_y_down_positive = 0; /* as app.c */
+    R.gs.btn_sprint = 0x2000;       /* as app.c combat mapping (G1): CIRCLE sprints, L blocks */
     OSK_LOGI("route: %s: %u route(s), label %s, output %s", path, (unsigned)R.route_count, R.label,
              R.out_dir[0] ? R.out_dir : "./");
     return R.route_count > 0;

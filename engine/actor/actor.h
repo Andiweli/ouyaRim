@@ -124,6 +124,9 @@ typedef struct OskActorInfo {
     u32 furn_kind;           /* OSK_FURN_* of the reserved furniture */
     u32 furn_ref;            /* its REFR form id */
     u32 path_points;         /* navmesh waypoints of the current move */
+    u8 combat;               /* G1: 0 none, 1 stagger, 2 dead, 3 attacking, 4 chasing */
+    u8 dead;                 /* G1: killed (death clip, stays on the ground) */
+    u8 pad_g1[2];
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
 
@@ -140,6 +143,22 @@ int osk_actors_sim_info(u32 ref_id, OskActorSimInfo *out);
 /* H3: NPC_ whose traits (race, sex, voice type) actor `ref_id` uses (LVLN picks and traits templates resolved
  * offline, NPCA.traits_npc), loaded or not. 0 when the actor tables do not know the ref. */
 u32 osk_actors_traits_npc(u32 ref_id);
+
+/* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
+ * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit
+ * event. Killed actors are remembered (64 refs) and respawn dead. */
+enum { OSK_ACTOR_CMD_NONE = 0, OSK_ACTOR_CMD_STAGGER = 1, OSK_ACTOR_CMD_DIE = 2, OSK_ACTOR_CMD_ATTACK = 3 };
+/* Plays a reaction on a loaded actor (DIE is also remembered for unloaded refs). NONE clears combat. Returns 1 if the
+ * actor is loaded and alive. */
+int osk_actors_command(u32 ref_id, u32 cmd);
+/* Hostile behaviour: run towards target (feet position, refreshed every frame by the caller) and attack within reach.
+ * target NULL or reach <= 0 stops it. */
+void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
+/* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
+typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
+void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
+/* Forgets killed actors and clears combat state (debug / new game). */
+void osk_actors_revive_all(void);
 
 #ifdef __cplusplus
 }

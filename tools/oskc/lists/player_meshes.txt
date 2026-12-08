@@ -1,0 +1,12 @@
+# G1: player meshes not in actors_npc.osk (1st-person arms). osk-skin --list <this> --out player_skin.osk
+meshes/armor/iron/male/1stpersoncuirasslight_1.nif
+meshes/actors/character/character assets/1stpersonmalehands_1.nif
+meshes/actors/character/character assets/1stpersonmalebody_1.nif
+meshes/armor/iron/male/gauntlets_1.nif
+meshes/armor/iron/male/cuirasslight_1.nif
+meshes/armor/iron/male/boots_1.nif
+meshes/armor/iron/male/helmet.nif
+meshes/actors/character/character assets/malebody_1.nif
+meshes/actors/character/character assets/malehands_1.nif
+meshes/actors/character/character assets/malefeet_1.nif
+meshes/actors/character/character assets/malehead.nif

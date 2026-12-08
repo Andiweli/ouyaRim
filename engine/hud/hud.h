@@ -1,0 +1,74 @@
+/* engine/hud (Agent G1): Skyrim-style HUD layout (compass strip with direction letters and markers, health/magicka/
+ * stamina bars that fade out when full, crosshair, activation prompt, enemy health bar, objective line).
+ * Platform-free: osk_hud_build() turns game state into a list of screen-space rects + text lines (960x544 pixels,
+ * colours 0xAABBGGRR like osk_gfx_debug_text). The Vita app draws them with osk_gfx_rect() / osk_gfx_debug_text();
+ * host tests inspect the list directly. No allocation; state (fade timers) lives in OskHud. */
+#ifndef OSK_ENGINE_HUD_H
+#define OSK_ENGINE_HUD_H
+
+#include <osk/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define OSK_HUD_W 960
+#define OSK_HUD_H 544
+#define OSK_HUD_MAX_RECTS 96
+#define OSK_HUD_MAX_TEXTS 24
+#define OSK_HUD_MAX_MARKERS 16
+#define OSK_HUD_TEXT_LEN 64
+#define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
+#define OSK_HUD_GLYPH_H 16
+
+enum { OSK_HUD_MARK_QUEST = 0, OSK_HUD_MARK_ENEMY = 1, OSK_HUD_MARK_DOOR = 2 };
+
+typedef struct OskHudMarker {
+    f32 bearing;   /* world direction from the player, radians (0 = +Y north, clockwise) */
+    u8 kind;       /* OSK_HUD_MARK_* */
+    u8 pad[3];
+} OskHudMarker;
+
+typedef struct OskHudInput {
+    f32 dt;
+    f32 view_yaw;                 /* camera heading, radians (0 = north, clockwise) */
+    f32 av[3];                    /* health, magicka, stamina fractions 0..1 */
+    u8 crosshair;                 /* 1: draw the crosshair (first person or aiming) */
+    u8 in_combat;                 /* bars stay visible in combat */
+    u8 hidden;                    /* nothing at all (menus, loading) */
+    u8 dead;
+    const char *prompt;           /* activation prompt ("~ Open door"), NULL none */
+    const char *objective;        /* active quest objective line, NULL none */
+    const char *enemy_name;       /* enemy health bar (last target hit), NULL none */
+    f32 enemy_health;             /* 0..1 */
+    const OskHudMarker *markers;
+    u32 marker_count;
+} OskHudInput;
+
+typedef struct OskHudRect { s16 x, y, w, h; u32 rgba; } OskHudRect;
+typedef struct OskHudText { s16 x, y; u32 rgba; char text[OSK_HUD_TEXT_LEN]; } OskHudText;
+
+typedef struct OskHudList {
+    OskHudRect rects[OSK_HUD_MAX_RECTS];
+    OskHudText texts[OSK_HUD_MAX_TEXTS];
+    u32 rect_count, text_count;
+} OskHudList;
+
+typedef struct OskHud {
+    f32 bar_alpha[3];    /* current opacity of each bar */
+    f32 full_t[3];       /* seconds the bar has been full */
+    f32 last[3];
+    f32 enemy_t;         /* seconds since the enemy bar was last fed */
+} OskHud;
+
+void osk_hud_init(OskHud *h);
+/* Builds this frame's primitives (draw order = list order: rects, then texts). */
+void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *out);
+/* Compass helper (exposed for tests): screen x of a bearing, or -1 when outside the strip. */
+int osk_hud_compass_x(f32 view_yaw, f32 bearing);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
