@@ -61,5 +61,6 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-B6 | Tree LOD (.btt) billboards, enable parents (XESP), WATR water, grass placement data | B6 | tools/oskc, world.h/mesh.h additive | RUNNING |
 | T-O1 | Draw-call reduction: offline per-cell static batching (+ optional mesh LOD), world runtime uses batches; before/after counts | O1 | tools/oskc/batch_*, engine/world draw building | RUNNING |
 | T-Q2 | Condition evaluation (CTDA), condition alias fills, story manager (SMQN/SMBN/SMEN) events, dialogue topics (DIAL/INFO) + minimal dialogue UI, quest ref state consumed by world/actors | Q2 | engine/quest, engine/dialogue (new), tools/oskc condition/dialogue records | RUNNING |
+| T-U1 | Save/load (engine/save, chunked + CRC, atomic), menus (engine/ui: pause, journal, map, settings), title screen | U1 | engine/save, engine/ui (new), app helpers, main_vita glue | RUNNING |
 | T-P0 | Deterministic benchmark routes, per-run JSON (HOST/EMULATOR/HARDWARE labels), baselines + regression compare, hwsim hook | P0 | engine/app/route.*, bench/routes, bench/baselines, scripts/bench_slice.sh | RUNNING |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |
