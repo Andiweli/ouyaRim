@@ -5,6 +5,10 @@
   presets, no-GL guard, contract test: DONE and building (`ctest --preset host` passes, Vita configure/build OK).
 - Wave 1 agents launched on branches `wave1/*` (see TASK_GRAPH.md).
 
+## Execution mode switch (2026-12-08 16:00, user-scheduled)
+ULTRA -> ECONOMY: `execution_mode: ECONOMY`, `parallel_agents: true`, `max_concurrent_agents: 2` (AGENT_CONFIG.md).
+Running agents (P4) finish normally; from now on at most 2 delegated agents at once, only high-value independent tasks.
+
 ## Environment facts
 - VitaSDK: `~/vitasdk` (gcc 15.2.0, built 2026-05-24). `VITASDK` is not exported by default; the root
   CMake falls back to `~/vitasdk`.
