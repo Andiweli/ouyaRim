@@ -64,6 +64,12 @@ Steps:
    about 13 s after launch: every thread frozen, no crash dump, log and heartbeat.txt stop (2026-12-08).
 5. OpenSK-Vita must be installed once from the VPK (title OSKV00001). After that only `eboot.bin` is replaced.
 
+Known failure (2026-12-09 09:38): `launch OSKV00001` answered "Launched." but the app was not running seconds later
+(`kill` answered "cannot kill the app"), no log.txt even with `log_sync`, no crash dump, the user saw a black screen.
+The last known-good eboot (bc90a18, which ran routes at 08:20) failed the same way, so the cause was the Vita's state,
+not the build. vita_auto reports it as `hang` with an empty result folder. Look at the screen (a system dialog?) and
+power-cycle the Vita by hand; do not use vitacompanion `reboot` unattended (a non-Ensō unit loses the plugin).
+
 Undo: delete the line from `ur0:tai/config.txt` and reboot. If a plugin ever stops the shell from starting, boot
 while holding L (Ensō / HENkaku safe boot skips plugins). Then remove the line.
 
