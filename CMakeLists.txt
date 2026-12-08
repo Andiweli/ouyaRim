@@ -41,12 +41,13 @@ else()
 endif()
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
-# Build id recorded in benchmark summaries (P0). Evaluated at configure time.
-execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-                OUTPUT_VARIABLE OSK_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-if(OSK_GIT_HASH)
-  add_compile_definitions(OSK_BUILD_ID="${OSK_GIT_HASH}")
-endif()
+# Build id recorded in benchmark summaries and the GPU matrix (P0). Generated on every build (cmake/build_id.cmake):
+# a configure-time id went stale between re-configures and mislabelled HARDWARE run 3.
+set(OSK_BUILD_ID_H ${CMAKE_BINARY_DIR}/generated/osk_build_id.h)
+add_custom_target(osk_build_id ALL
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${OSK_BUILD_ID_H} -P ${CMAKE_SOURCE_DIR}/cmake/build_id.cmake
+  BYPRODUCTS ${OSK_BUILD_ID_H} VERBATIM)
+include_directories(${CMAKE_BINARY_DIR}/generated)
 
 # Engine modules (portable ones build on host too, for tests).
 add_subdirectory(engine)

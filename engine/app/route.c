@@ -2,6 +2,7 @@
 #include "app/route.h"
 
 #include <ctype.h>
+#include "osk_build_id.h" /* generated per build: OSK_BUILD_ID */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

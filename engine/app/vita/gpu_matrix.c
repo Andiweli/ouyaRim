@@ -2,6 +2,7 @@
 #include "app/vita/gpu_matrix.h"
 
 #include <math.h>
+#include "osk_build_id.h" /* generated per build: OSK_BUILD_ID */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

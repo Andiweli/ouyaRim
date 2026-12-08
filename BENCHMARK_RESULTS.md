@@ -468,6 +468,28 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — HARDWARE run 3: repeat of build fe290ed (not the E6 build)
+
+The new VPK was installed on the wrong storage card, so the Vita ran run 2's engine (summaries and matrix report
+build `fe290ed`; installed eboot 403,014 B vs the f72ad43 eboot 466,595 B). Paks were the current ones, including
+E6 meshes.osk; the fe290ed engine ignores its LOD table. Data: bench/hardware/engine_20261208_run3_fe290ed_repeat/.
+
+- **Repeatability:** matrix bridge baseline 68.19 ms (spread 0.06) vs run 2's 68.4 ms. Same draws (1858) and
+  triangles (912,451). Matrix numbers repeat to within 0.3%.
+- **bridge_idle route: run 2 understated it.** Run 3 plays riverwood_approach first, so the bridge is fully streamed
+  when bridge_idle starts.
+
+| bridge_idle | frame avg | p50 | p95 | draws | tris | visible objects | refs pending (max) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| run 2 | 42.75 | 50.01 | 50.10 | 1100 | 607,945 | 467 | 308 |
+| run 3 | 62.83 | 66.73 | 78.70 | 1793 | 888,227 | 864 | 0 |
+
+  Run 3's 62.8 ms is the representative full-scene cost. Other routes are within ±2% of run 2.
+- **New route riverwood_approach:** avg 51.64 ms, p95 66.78, p99 139.58, 32 hitches, 16 late requests.
+- **Build id fix:** OSK_BUILD_ID was set at CMake configure time and could go stale between re-configures. It is now
+  generated on every build (cmake/build_id.cmake → build/*/generated/osk_build_id.h, "+" suffix for uncommitted
+  changes).
+
 ## 2026-12-08 — T-S1: streaming texture readiness (HOST + EMULATOR; hardware estimate from hwcal 0.3.0, not measured)
 - **Hypothesis:**
   - White pop-in comes from refs drawing while their textures are still streaming (white fallback).
