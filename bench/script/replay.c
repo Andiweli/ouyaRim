@@ -13,6 +13,7 @@
 
 #include "core/log.h"
 #include "core/profile.h"
+#include "dialogue/dialogue.h"
 #include "quest/quest_internal.h"
 
 static int cmp_u32(const void *a, const void *b) {
@@ -21,11 +22,17 @@ static int cmp_u32(const void *a, const void *b) {
 }
 
 /* stage log: which stages of the target quest were set by scripts vs by the replay */
-static struct { u32 quest; int forcing; u32 n; u32 stage[512]; u8 forced[512]; u32 other_stages; } g_log;
+/* forced: 0 script (scenes, fragments, cascades), 1 forced by the replay, 2 during a simulated player topic choice */
+static struct { u32 quest; int forcing; u32 n; u32 stage[512]; u8 forced[512]; u32 timeouts[512]; u32 other_stages; OskQuestSys *qs; } g_log;
 static void on_stage(void *user, u32 quest, u32 stage) {
     (void)user;
     if (quest != g_log.quest) { g_log.other_stages++; return; }
-    if (g_log.n < 512) { g_log.stage[g_log.n] = stage; g_log.forced[g_log.n] = (u8)g_log.forcing; g_log.n++; }
+    if (g_log.n < 512) {
+        g_log.stage[g_log.n] = stage;
+        g_log.forced[g_log.n] = (u8)g_log.forcing;
+        g_log.timeouts[g_log.n] = g_log.qs ? g_log.qs->q2.scene_phase_timeouts : 0;
+        g_log.n++;
+    }
 }
 
 void osk_replay_default(OskReplayConfig *c) {
@@ -37,6 +44,42 @@ void osk_replay_default(OskReplayConfig *c) {
     c->max_frames = 60 * 60 * 20;
     c->start_game_quests = 1;
     c->vm_mem_kb = 6144;
+    c->scene_phase_timeout = 20.f;
+    c->talk = 1;
+}
+
+/* Simulated player: talk to the target quest's filled actor aliases and pick the first available topic that belongs
+ * to the quest and was not picked before. Returns 1 if a line started. */
+static u32 g_picked[256], g_npicked;
+static int replay_talk(OskQuestSys *qs, u32 quest) {
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0) return 0;
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < q->aliases.count; i++) {
+        if (a[i].kind != OSK_QALIAS_REF) continue;
+        u32 actor = qs->alias_fill[q->aliases.first + i];
+        const OskRecRefLoc *l = actor ? osk_q_refl(qs, actor) : NULL;
+        if (!l || !(l->flags & OSK_REFL_ACTOR)) continue;
+        if (!osk_dialogue_begin(actor)) continue;
+        /* skip the greeting */
+        OskDialogueInput skip = {0, 0, 0, 0, 1};
+        for (int k = 0; k < 64 && osk_dialogue_active() && osk_dialogue_view()->speaking; k++) osk_dialogue_update(0.1f, &skip);
+        const OskDialogueView *v = osk_dialogue_view();
+        for (u32 c = 0; osk_dialogue_active() && c < v->nchoices; c++) {
+            const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
+            if (!d || d->quest != quest) continue;
+            int seen = 0;
+            for (u32 k = 0; k < g_npicked; k++) seen |= g_picked[k] == v->choice_topic[c];
+            if (seen) continue;
+            if (g_npicked < 256) g_picked[g_npicked++] = v->choice_topic[c];
+            OSK_LOGI("replay: player talks to %s (%08x), picks \"%s\"", v->speaker_name, (unsigned)actor, v->choices[c]);
+            osk_dialogue_choose(c);
+            return 1;
+        }
+        osk_dialogue_end();
+    }
+    return 0;
 }
 
 int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
@@ -47,6 +90,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     ac.start_game_quests = rc->start_game_quests;
     ac.assume_loaded = 1;
     ac.vm_mem_kb = rc->vm_mem_kb;
+    ac.instant_scenes = rc->instant_scenes;
+    ac.scene_phase_timeout = rc->scene_phase_timeout;
     u64 t_init = osk_time_us();
     if (osk_quest_init(&ac) != OSK_OK) { OSK_LOGE("replay: quest init failed (data root '%s')", rc->data_root); return -1; }
     res->init_ms = (f32)(osk_time_us() - t_init) / 1000.f;
@@ -61,10 +106,16 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     osk_script_stats(vm, &s0);
     memset(&g_log, 0, sizeof g_log);
     g_log.quest = rc->quest;
+    g_log.qs = qs;
     OskQuestHooks hk;
     memset(&hk, 0, sizeof hk);
     hk.stage = on_stage;
     osk_quest_sys_set_hooks(qs, &hk);
+    OskDialogueConfig dc;
+    osk_dialogue_default_config(&dc);
+    dc.use_audio = 0;
+    osk_dialogue_init(qs, &dc);
+    g_npicked = 0;
     /* frame 0: start-game quests already queued their OnInit; start the target */
     osk_quest_start(qs, rc->quest);
     const f32 dt = 1.f / 60.f;
@@ -80,6 +131,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         OskScriptStats a, b;
         osk_script_stats(vm, &a);
         osk_quest_update(dt, pos, rc->budget_us);
+        if (osk_dialogue_active()) {
+            OskDialogueInput none = {0, 0, 0, 0, 0};
+            osk_dialogue_update(dt, &none);
+            /* the simulated player leaves once the line is over */
+            if (!osk_dialogue_view()->speaking) osk_dialogue_end();
+            g_log.forcing = osk_dialogue_active() ? 2 : 0;
+        } else if (g_log.forcing == 2) g_log.forcing = 0;
         osk_script_stats(vm, &b);
         u32 us = (u32)(osk_time_us() - t0);
         if (frame_us) frame_us[f] = us;
@@ -88,10 +146,21 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (b.instructions != a.instructions) { active_us += us; active_frames++; }
         if (b.instructions - a.instructions > res->max_frame_instr) res->max_frame_instr = (u32)(b.instructions - a.instructions);
         s32 st = osk_quest_get_stage(qs, rc->quest);
+        /* a scene of the target quest is playing: the game is busy, not stalled */
+        int busy_scene = 0;
+        for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+            const OskRecScen *sc = qs->scenes[k].scene && qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, qs->scenes[k].scene) : NULL;
+            if (sc && sc->quest == rc->quest) busy_scene = 1;
+        }
+        if (busy_scene) still = 0;
         if (st != last_stage) {
             last_stage = st;
             still = 0;
-        } else if (++still >= rc->stall_frames) {
+        } else if (++still >= rc->stall_frames && rc->talk && !osk_dialogue_active() && replay_talk(qs, rc->quest)) {
+            res->talks++;
+            g_log.forcing = 2;
+            still = 0;
+        } else if (still >= rc->stall_frames && !osk_dialogue_active()) {
             /* force the first defined stage above the current one that is not done yet */
             u32 k = next_forced;
             while (k < nst && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, rc->quest, sg[k].index))) k++;
@@ -121,7 +190,40 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     res->minstr_per_s = active_us ? (f32)((double)instr / (double)active_us) : 0.f; /* over frames that ran code */
     res->active_frames = active_frames;
     res->active_ms = (f32)active_us / 1000.f;
-    for (u32 i = 0; i < g_log.n; i++) res->stages_by_script += !g_log.forced[i];
+    int clean = 1; /* no forcing and no scene phase timeout so far */
+    for (u32 i = 0; i < g_log.n; i++) {
+        if (g_log.forced[i] == 1 || g_log.timeouts[i] > 0) clean = 0;
+        res->stages_by_script += g_log.forced[i] != 1;
+        res->stages_by_dialogue += g_log.forced[i] == 2;
+        res->stages_natural += g_log.forced[i] == 0;
+        res->stages_natural_strict += clean && g_log.forced[i] == 0;
+    }
+    {
+        OskQuestQ2Stats q2;
+        osk_quest_q2_stats(qs, &q2);
+        OskDialogueStats ds;
+        osk_dialogue_stats(&ds);
+        res->scenes_started = q2.scenes_started;
+        res->scenes_finished = q2.scenes_finished;
+        res->scene_lines = q2.scene_lines;
+        res->scene_timeouts = q2.scene_phase_timeouts;
+        res->alias_cond_filled = q2.alias_cond_filled;
+        res->alias_cond_failed = q2.alias_cond_failed;
+        res->alias_event_filled = q2.alias_event_filled;
+        res->cond_evals = q2.cond_evals;
+        res->cond_unknown = q2.cond_unknown;
+        res->story_events = q2.story_events;
+        res->story_started = q2.story_quests_started;
+        res->alias_fill_us_max = q2.alias_fill_us_max;
+        res->dialogue_list_us_max = ds.list_us_max;
+        OSK_LOGI("replay Q2: stages natural %u (%u before the first forcing / scene phase timeout), during simulated topic choice %u (%u talks), forced %u | scenes %u started %u "
+                 "finished, %u lines, %u phase timeouts | condition aliases %u filled %u failed (max %u us), event aliases %u | "
+                 "conditions %u evaluated, %u unknown | story events %u, quests started by them %u",
+                 res->stages_natural, res->stages_natural_strict, res->stages_by_dialogue, res->talks, res->stages_forced, res->scenes_started,
+                 res->scenes_finished, res->scene_lines, res->scene_timeouts, res->alias_cond_filled, res->alias_cond_failed,
+                 res->alias_fill_us_max, res->alias_event_filled, res->cond_evals, res->cond_unknown, res->story_events,
+                 res->story_started);
+    }
     res->other_quest_stages = g_log.other_stages;
     if (frame_us && f) {
         qsort(frame_us, f, sizeof(u32), cmp_u32);
@@ -158,9 +260,9 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         char line[2048];
         u32 o = 0;
         for (u32 i = 0; i < g_log.n && o + 16 < sizeof line; i++)
-            o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], g_log.forced[i] ? "f" : "");
+            o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], g_log.forced[i] == 1 ? "f" : g_log.forced[i] == 2 ? "d" : "");
         line[o] = 0;
-        OSK_LOGI("  stage order (f = forced by the replay):%s", line);
+        OSK_LOGI("  stage order (f = forced by the replay, d = during a simulated topic choice):%s", line);
         if (g_log.n > 8) {
             o = 0;
             for (u32 i = g_log.n - 8; i < g_log.n; i++)
@@ -193,6 +295,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         OSK_LOGI("replay: save %u bytes, load %s", n, res->save_ok ? "ok" : "FAILED");
         free(buf);
     }
+    osk_dialogue_shutdown();
     osk_quest_shutdown();
     return 0;
 }
@@ -246,6 +349,77 @@ int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *res)
              "(incl. native calls, class loads and quest bookkeeping), classes %u",
              res->quests, res->stages, (unsigned long long)res->instructions, (unsigned long long)res->native_calls, res->errors,
              (double)res->busy_ms, (double)res->minstr_per_s, res->classes);
+    osk_quest_shutdown();
+    return 0;
+}
+
+/* Dialogue demo over real data: starts the start-game quests, finds the actor named `name` (REFL actor with that NPC_
+ * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path and whether
+ * voices.osk (in data_root) has that key. */
+#include "asset/pak.h"
+int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
+    OskQuestAppConfig ac;
+    osk_quest_app_default_config(&ac);
+    ac.data_root = data_root;
+    ac.assume_loaded = 1;
+    if (osk_quest_init(&ac) != OSK_OK) return -1;
+    OskQuestSys *qs = osk_quest_app_sys();
+    for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
+    char vp[512];
+    snprintf(vp, sizeof vp, "%svoices.osk", data_root);
+    OskPak *voices = osk_pak_mount(vp);
+    OskDialogueConfig dc;
+    osk_dialogue_default_config(&dc);
+    dc.use_audio = 0;
+    if (osk_dialogue_init(qs, &dc) != OSK_OK) { osk_quest_shutdown(); return -1; }
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 actor = 0;
+    for (u32 i = 0; i < h->count && !actor; i++)
+        if ((rows[i].flags & OSK_REFL_ACTOR) && !strcmp(osk_quest_ref_name(qs, keys[i]), name)) actor = keys[i];
+    if (!actor) { printf("no actor named %s\n", name); osk_dialogue_shutdown(); osk_quest_shutdown(); return -1; }
+    printf("talk: %s = ACHR %08x, voice type %08x\n", name, (unsigned)actor, (unsigned)osk_quest_voice_type(qs, actor));
+    u64 t0 = osk_time_us();
+    int ok = osk_dialogue_begin(actor);
+    printf("talk: begin %d in %u us (HOST)\n", ok, (unsigned)(osk_time_us() - t0));
+    OskDialogueInput skip = {0, 0, 0, 0, 1};
+    for (u32 step = 0; step <= steps && osk_dialogue_active(); step++) {
+        const OskDialogueView *v = osk_dialogue_view();
+        for (int k = 0; k < 16 && osk_dialogue_active() && v->speaking; k++) {
+            char path[256] = "";
+            u64 key = 0;
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, v->info);
+            if (in) {
+                const OskRecInfo *src = (!in->responses.count && in->shared) ? (const OskRecInfo *)osk_rec_find(qs->t.info, in->shared) : in;
+                const OskRecInfoResponse *r = src ? (const OskRecInfoResponse *)osk_rec_list(qs->t.info, src->responses, 4) : NULL;
+                if (r) key = osk_dialogue_voice_key(v->info, r[0].number, actor, path, sizeof path);
+            }
+            printf("  %s [INFO %08x]: \"%s\"\n      voice %s %s\n", v->speaker_name, (unsigned)v->info, v->line, path[0] ? path : "(none)",
+                   key ? (voices && osk_pak_find(voices, key) ? "(in voices.osk)" : "(not in voices.osk)") : "");
+            osk_dialogue_update(0.1f, &skip);
+        }
+        if (!osk_dialogue_active()) break;
+        printf("  choices (%u):", v->nchoices);
+        for (u32 c = 0; c < v->nchoices; c++) printf(" [%u] %s;", c, v->choices[c]);
+        printf("\n");
+        if (step == steps || !v->nchoices) break;
+        osk_dialogue_choose(step % v->nchoices);
+        for (int i = 0; i < 4; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0); /* fragments run on the VM */
+    }
+    for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
+    OskDialogueStats ds;
+    osk_dialogue_stats(&ds);
+    OskQuestStats qst;
+    osk_quest_sys_stats(qs, &qst);
+    u32 forms[512];
+    u32 nt = osk_quest_list_touched(qs, forms, 512);
+    for (u32 i = 0; i < nt; i++)
+        if (osk_quest_is_running(qs, forms[i]) && osk_quest_get_stage(qs, forms[i]) > 0 && !strncmp(osk_quest_edid(qs, forms[i]), "MS", 2))
+            printf("talk: running %s stage %d\n", osk_quest_edid(qs, forms[i]), osk_quest_get_stage(qs, forms[i]));
+    printf("talk: lines %u, topic list max %u us, greeting pick max %u us (HOST)\n", ds.lines, ds.list_us_max, ds.pick_us_max);
+    if (voices) osk_pak_unmount(voices);
+    osk_dialogue_shutdown();
     osk_quest_shutdown();
     return 0;
 }

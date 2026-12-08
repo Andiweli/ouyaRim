@@ -102,6 +102,8 @@ OskScriptInst osk_script_instance_find(const OskScriptVM *vm, u32 form_id, u16 a
 /* Sets a property by name (auto properties write the backing variable; full properties are skipped). */
 OskResult osk_script_instance_set_property(OskScriptVM *vm, OskScriptInst inst, u32 prop_name_id, OskScriptValue v);
 OskResult osk_script_instance_get_var(const OskScriptVM *vm, OskScriptInst inst, u32 var_name_id, OskScriptValue *out);
+/* First instance attached to (form, alias) with a variable of that name (any script class). */
+OskResult osk_script_form_get_var(const OskScriptVM *vm, u32 form_id, u16 alias, u32 var_name_id, OskScriptValue *out);
 u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst inst);
 /* Instantiates every script the bindings attach to form_id (alias scripts of quests too), applying VMAD property
  * values. Returns the number of instances created. */
@@ -114,6 +116,9 @@ const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id
 /* Starts the fragment function bound to (form, kind, index) (quest stage, dialogue begin/end, ...).
  * Returns the stack id (>0) or 0 if no fragment / no instance. */
 u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index);
+/* Same with arguments (topic info fragments take ObjectReference akSpeakerRef). */
+u32 osk_script_run_fragment_args(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index,
+                                 const OskScriptValue *args, u32 argc);
 
 /* ---- events & calls ---- */
 static inline OskScriptValue osk_script_obj(u32 form_id, u16 alias) {

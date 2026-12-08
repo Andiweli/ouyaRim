@@ -16,6 +16,7 @@
 #include "core/profile.h"
 
 #define MAX_HELD 64
+/* (Q2) held tables: records 16 + scripts 2 */
 
 static struct {
     int ok;
@@ -86,7 +87,8 @@ void osk_quest_app_default_config(OskQuestAppConfig *cfg) {
     cfg->detail_radius = 2;
     cfg->vm_mem_kb = 4096;
     cfg->start_game_quests = 1;
-    cfg->instant_scenes = 1;
+    cfg->instant_scenes = 0;          /* Q2: timed scenes (falls back to instant without SCEN data) */
+    cfg->scene_phase_timeout = 20.f;
     cfg->timescale = 20.f;
 }
 
@@ -117,6 +119,15 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.npc = table(OSK_FOURCC('N', 'P', 'C', '_'));
     qc.tables.fact = table(OSK_FOURCC('F', 'A', 'C', 'T'));
     qc.tables.strp = table(OSK_FOURCC('S', 'T', 'R', 'P'));
+    /* Q2: conditions, dialogue, scenes, story manager (absent in older records.osk: features stay off) */
+    qc.tables.cndp = table(OSK_FOURCC('C', 'N', 'D', 'P'));
+    qc.tables.qcnd = table(OSK_FOURCC('Q', 'C', 'N', 'D'));
+    qc.tables.dial = table(OSK_FOURCC('D', 'I', 'A', 'L'));
+    qc.tables.info = table(OSK_FOURCC('I', 'N', 'F', 'O'));
+    qc.tables.scen = table(OSK_FOURCC('S', 'C', 'E', 'N'));
+    qc.tables.smnd = table(OSK_FOURCC('S', 'M', 'N', 'D'));
+    qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
+    qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;
@@ -139,7 +150,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.detail_radius = cfg->detail_radius;
     qc.timescale = cfg->timescale;
     qc.assume_loaded = cfg->assume_loaded;
-    qc.instant_scenes = cfg->instant_scenes;
+    qc.instant_scenes = cfg->instant_scenes && !qc.tables.scen ? 1 : cfg->instant_scenes;
+    qc.scene_phase_timeout = cfg->scene_phase_timeout;
     G.qs_mem_size = osk_quest_sys_mem_size(&qc);
     G.qs_mem = malloc(G.qs_mem_size);
     if (!G.qs_mem) return OSK_ERR_NOMEM;

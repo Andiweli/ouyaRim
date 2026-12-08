@@ -124,10 +124,65 @@ scripts/vita3k_run.sh --vpk build/vita/bench/script/osk_script_bench.vpk \
   --log script_bench_log.txt --done-marker SCRIPT_BENCH_DONE --seconds 300
 ```
 
+## Q2: conditions, story manager, scenes, dialogue (2026-12-08)
+Contract: `shared/include/osk/records_dialogue.h` (PROPOSED, records v1.4). New tables in records.osk:
+'CNDP' (condition pool, 32 B OskRecCond), 'QCND' (per quest: dialogue/event conditions, condition aliases with a
+fill hint, log and target condition blocks), 'DIAL', 'INFO' (responses, voice "plugin:stem", choices), 'SCEN'
+(phases, actions), 'SMND' (story manager nodes), 'VTYP', and the 'STRD' string pool. Converter:
+tools/oskc/dialogue_records.cpp (called from records_convert.cpp), with a census of CTDA functions in records_report.txt.
+
+- **Conditions** (engine/quest/quest_cond.c): OR binds to the next condition, groups are AND-ed. Run-on subject,
+  target, reference, alias, event data, quest alias. Globals as values. About 30 functions are simulated (GetIsID,
+  GetStage(Done), GetInFaction, GetIsVoiceType, GetIsAliasRef, GetVMQuestVariable, GetGlobalValue, keyword and location
+  functions, IsSceneActionComplete, GetEventData, ...). Functions with world state we don't simulate return 0. Unknown
+  functions pass (`cond_unknown_pass`), except in strict mode, used for dialogue and scene line selection.
+- **Condition aliases** are filled at quest start: event data first, then LCTN (locations) or REFL (refs) with a
+  prefilter from the hint (base form, keyword, location, actor). Disabled, dead and already-used refs are skipped, and
+  "closest" is honoured.
+- **Story manager** (quest_story.c): `osk_quest_story_event()` walks SMEN, then its children in sibling order, checks
+  node conditions, and starts quests whose QCND event conditions pass. `Keyword.SendStoryEvent(AndWait)` sends SCPT;
+  dialogue sends ADIA. The app does not send CLOC/KILL yet (needs world location and combat).
+- **Scenes** (quest_scene.c): timed phases. Dialogue actions pick an INFO and run its BEGIN/END fragments with
+  akSpeakerRef. A line lasts as long as the `scene_line` hook says, else 0.5 s + 0.07 s/char. Phase completion
+  conditions are checked, and a phase timeout (20 s default) is counted. Scenes flagged "begin on quest start" start
+  automatically. `GetOwningQuest()` on scene and INFO fragments now returns the owning quest (it returned self before,
+  which turned every fragment SetStage into a no-op).
+- **Dialogue** (engine/dialogue/): `osk_dialogue_begin(ref)` sends ADIA and picks the best HELO greeting (quest
+  priority, then DIAL priority), falling back to IDLE. `update()` takes D-pad/CROSS/CIRCLE input. Topic choices come
+  from TCLT links, else from the top-level branch list. Voice is played positionally (OSK_SCAT_VOICE) from voices.osk
+  as `sound/voice/<plugin>/<voicetype>/<stem>_<n>.fuz`. App: CROSS with no door target talks to the actor within
+  200 units inside a 25° cone. main_vita.c draws the speaker, the wrapped line and the choice list, or a scene subtitle.
+  Opt-in demo: ux0:data/opensk/dialogue_demo.txt holding an ACHR id in hex starts a talk at frame 600 and auto-advances.
+
+Measurements (HOST, osk-quest-replay MQ101 on the real data):
+
+| run | stages | natural (strict) | forced |
+|---|---|---|---|
+| Q1 baseline | 111/124 | 5 | 106 |
+| Q2 default (timed scenes, 20 s phase timeout) | 89/124, completed | 27 (2) | 62 |
+| Q2 `--instant-scenes` | 104/124 | 27 | 77 |
+
+"Strict" counts stages reached before the first forced stage or scene phase timeout. Remaining MQ101 stages wait on
+AI packages, trigger volumes and combat.
+
+Other HOST numbers:
+- osk-records total time: 0.4-0.8 s.
+- Dialogue init: 0.45 ms. begin (greeting pick): 0.3-0.7 ms. Topic list: up to 0.4 ms.
+- Condition alias fill: up to 2.8 ms per alias.
+
+Demos (HOST): `osk-quest-replay --talk "Lucan Valerius"` starts MS13 at stage 10 ("Retrieve the Golden Claw")
+through the INFO fragment. `--talk Alvor` shows the Riverwood greeting and forge topics, with voices found in
+voices.osk.
+
+EMULATOR: Vita3K ran the main VPK with the demo on Alvor (00013482). The lines render on screen and the run has no new
+crash markers. Results are in build/vita3k_results/q2_dialogue (not committed). Voice playback was not checked there.
+
 ## Known gaps
-- Conditions (CTDA) are not evaluated: alias "find matching" fills, log entry conditions, objective target conditions.
-- No story manager (ENAM quests and `Keyword.SendStoryEvent` do nothing). Scenes, dialogue, AI, combat and animation
-  are instant or no-ops.
+- Story events from the world (CLOC, KILL, ...) are not sent by the app yet. Packages, triggers and combat are not
+  simulated, so many stages still need forcing in the replay.
+- Generic dialogue voices are not in voices.osk (only some voice subsets were converted).
+- Dialogue does not freeze the player or turn the actor. There is no audio clip-duration API yet (lines use estimated
+  durations).
 - Inventory is a count store. AddItem does not create real items and RemoveAllItems is unbound (default handler).
 - `MoveTo` on the player calls the `player_moved` hook, which the app does not wire yet. Ref state is not yet read
   by world/actor (enable state, positions). Those modules can call `osk_quest_ref_disabled/position`.

@@ -157,3 +157,10 @@ named new field/flag rather than changing existing layouts.
   range), appended at the end of exterior OSKC payloads by `osk-batch`. Batch meshes are ordinary OSKM with synthetic
   keys (osk::batch::batch_mesh_key). Only rendering is batched; runtimes fall back to the refs when a batch mesh is
   missing. Delivered as an overlay pak (world_tamriel_batched.osk, optional mount after world_tamriel.osk).
+- **Records v1.4 addition (Q2, 2026-12-08; PROPOSED, new header shared/include/osk/records_dialogue.h):** tables
+  'CNDP' (OskRecCond 32 B, condition lists = OskRecCondRef first/count), 'QCND' (per-quest dialogue/event conditions,
+  OskRecQuestAliasCond with fill hints, log/target condition blocks), 'DIAL', 'INFO' (responses, voice key, TCLT choices),
+  'SCEN' (phases, actions), 'SMND' (SMQN/SMBN/SMEN nodes), 'VTYP', and the 'STRD' string pool. Same RTAB layout as the
+  other record tables. New runtime module engine/dialogue (osk_dialogue_*). quest.h gained osk_quest_cond_eval,
+  osk_quest_story_event, osk_quest_scene_*, a `scene_line` hook and the `osk_quest_sys_set_player_location` setter.
+  Details: docs/quest/README.md (Q2 section).

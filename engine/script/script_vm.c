@@ -615,6 +615,20 @@ OskResult osk_script_instance_get_var(const OskScriptVM *vm, OskScriptInst h, u3
     return OSK_OK;
 }
 
+/* Q2: first instance on (form, alias) that has a variable with that name (condition GetVMQuestVariable). */
+OskResult osk_script_form_get_var(const OskScriptVM *vm, u32 form_id, u16 alias, u32 name, OskScriptValue *out) {
+    if (name == OSK_SCR_NONE) return OSK_ERR_NOT_FOUND;
+    u32 *head = objmap_slot((OskScriptVM *)vm, form_id, alias, 0);
+    if (!head) return OSK_ERR_NOT_FOUND;
+    for (u32 h = *head; h; h = vm->inst[h - 1].next) {
+        Instance *in = &vm->inst[h - 1];
+        if (!in->cls) continue;
+        int s = var_slot_by_name(in->cls, name);
+        if (s >= 0) { *out = in->vars[s]; return OSK_OK; }
+    }
+    return OSK_ERR_NOT_FOUND;
+}
+
 u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst h) {
     Instance *in = inst_get(vm, h);
     return in ? in->state : 0;
@@ -1381,6 +1395,11 @@ u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_fo
 }
 
 u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index) {
+    return osk_script_run_fragment_args(vm, bindings, form_id, kind, index, NULL, 0);
+}
+
+u32 osk_script_run_fragment_args(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index,
+                                 const OskScriptValue *args, u32 argc) {
     const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
     if (!f) return 0;
     const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)bindings + f->frag_off);
@@ -1389,7 +1408,7 @@ u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, 
         OskScriptInst inst = find_instance(vm, form_id, 0, fr[i].class_name);
         if (!inst) inst = osk_script_instance_create(vm, form_id, 0, fr[i].class_name);
         if (!inst) return 0;
-        return osk_script_call(vm, inst, fr[i].func_name, NULL, 0);
+        return osk_script_call(vm, inst, fr[i].func_name, args, argc);
     }
     return 0;
 }

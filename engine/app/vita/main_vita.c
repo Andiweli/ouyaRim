@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "dialogue/dialogue.h"
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
 #include "platform/input.h"
@@ -70,6 +71,17 @@ int main(void) {
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");
+        if (frame == 600) { /* Q2 demo (opt-in): talk to the ACHR named in dialogue_demo.txt */
+            FILE *df = fopen("ux0:data/opensk/dialogue_demo.txt", "r");
+            unsigned demo_ref = 0;
+            if (df) { if (fscanf(df, "%x", &demo_ref) != 1) demo_ref = 0; fclose(df); }
+            if (demo_ref) OSK_LOGI("dialogue demo: talk to %08x -> %d", demo_ref, osk_dialogue_begin(demo_ref));
+        }
+        if (frame > 600 && osk_dialogue_active() && frame % 240 == 0) { /* demo: confirm (next line / first topic) */
+            in.pressed |= OSK_BTN_CROSS;
+            const OskDialogueView *dv = osk_dialogue_view();
+            if (!dv->speaking && dv->nchoices > 1 && (frame / 240) % 2) in.pressed |= OSK_BTN_DOWN;
+        }
         F = osk_app_frame(&in, dt);
         OSK_ZONE_END();
 
@@ -100,6 +112,27 @@ int main(void) {
         }
         if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE)
             osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
+        { /* Q2: conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
+            const OskDialogueView *dv = osk_dialogue_view();
+            if (dv->active) {
+                int y = 330;
+                osk_gfx_debug_text(16, y, 0xff40e0ffu, "%s", dv->speaker_name);
+                const char *t = dv->line;
+                for (y += 20; *t && y < 520; y += 18) {
+                    int n = 0, cut = 0;
+                    while (t[n] && n < 76) { if (t[n] == ' ') cut = n; n++; }
+                    if (t[n] && cut) n = cut;
+                    osk_gfx_debug_text(16, y, 0xffffffffu, "%.*s", n, t);
+                    t += n;
+                    while (*t == ' ') t++;
+                }
+                for (u32 i = 0; !dv->speaking && i < dv->nchoices && y < 530; i++, y += 18)
+                    osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
+                                       (int)i == dv->selected ? ">" : " ", dv->choices[i]);
+            } else if (dv->subtitle) {
+                osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
+            }
+        }
         osk_gfx_end_frame();
         OSK_ZONE_END();
         osk_prof_frame_end();

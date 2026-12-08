@@ -1,0 +1,87 @@
+/* Story manager: SMEN/SMBN/SMQN node tree ('SMND', osk/records_dialogue.h). Owner: Q2.
+ * An event walks the tree below the SMEN node of its type: children in sibling order (SNAM = previous sibling),
+ * node conditions evaluated with the event data, quest nodes start the first eligible quests (not running, run-once
+ * respected, QUST event conditions true). Fill-from-event aliases take the event's refs/locations. The event is
+ * consumed by the first quest node that started a quest unless that node "shares event" (quest flag 0x2). */
+#include "quest/quest_internal.h"
+
+#include "core/log.h"
+
+static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
+
+typedef struct SmView { u32 n; const u32 *keys; const OskRecSmnd *rows; } SmView;
+
+static SmView view(const OskQuestSys *qs) {
+    SmView v = {0, 0, 0};
+    if (!qs->t.smnd) return v;
+    v.n = hdr(qs->t.smnd)->count;
+    v.keys = (const u32 *)((const u8 *)qs->t.smnd + hdr(qs->t.smnd)->keys_offset);
+    v.rows = (const OskRecSmnd *)((const u8 *)qs->t.smnd + hdr(qs->t.smnd)->rows_offset);
+    return v;
+}
+
+static int child_after(const SmView *v, u32 parent, u32 prev) {
+    for (u32 i = 0; i < v->n; i++) if (v->rows[i].parent == parent && v->rows[i].prev == prev) return (int)i;
+    return -1;
+}
+
+/* returns 1 when the event was consumed */
+static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEvent *ev, u32 *started, int depth) {
+    if (depth > 12) return 0;
+    u32 prev = 0;
+    for (int guard = 0; guard < 256; guard++) {
+        int ci = child_after(v, node, prev);
+        if (ci < 0) break;
+        const OskRecSmnd *c = &v->rows[ci];
+        u32 form = v->keys[ci];
+        prev = form;
+        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0};
+        if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
+        if (c->type == OSK_SM_BRANCH) {
+            if (run_node(qs, v, form, ev, started, depth + 1)) return 1;
+            continue;
+        }
+        if (c->type != OSK_SM_QUEST) continue;
+        const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+        u32 n_here = 0;
+        for (u32 i = 0; i < c->quests.count; i++) {
+            if (c->max_quests && n_here >= c->max_quests) break;
+            if (osk_quest_is_running(qs, q[i])) continue;
+            const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
+            OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0};
+            if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
+            const OskStoryEvent *saved = qs->cur_event;
+            qs->cur_event = ev;
+            int ok = osk_quest_start(qs, q[i]);
+            qs->cur_event = saved;
+            if (ok && osk_quest_is_running(qs, q[i])) {
+                n_here++;
+                (*started)++;
+                qs->q2.story_quests_started++;
+                OSK_LOGI("quest: story event %c%c%c%c started %s", (char)ev->type, (char)(ev->type >> 8),
+                         (char)(ev->type >> 16), (char)(ev->type >> 24), osk_quest_edid(qs, q[i]));
+            }
+        }
+        if (n_here && !((c->flags >> 16) & 0x2)) return 1;
+    }
+    return 0;
+}
+
+u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
+    SmView v = view(qs);
+    u32 started = 0;
+    qs->q2.story_events++;
+    for (u32 i = 0; i < v.n; i++) {
+        if (v.rows[i].type != OSK_SM_EVENT || v.rows[i].event != ev->type) continue;
+        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0};
+        if (!osk_quest_cond_eval(qs, v.rows[i].cond, &ctx)) continue;
+        run_node(qs, &v, v.keys[i], ev, &started, 0);
+    }
+    return started;
+}
+
+u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc) {
+    qs->player_location = new_loc;
+    OskStoryEvent ev = {OSK_FOURCC('C', 'L', 'O', 'C'), OSK_PLAYER_REF, 0, old_loc, new_loc, 0, 0, 0};
+    return osk_quest_story_event(qs, &ev);
+}

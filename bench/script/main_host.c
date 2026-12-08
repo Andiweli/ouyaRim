@@ -1,6 +1,6 @@
 /* osk-quest-replay (HOST): quest stage replay over real converted data. Owner: Q1.
  *   osk-quest-replay [--data DIR/] [--quest 0x0003372B] [--budget 1500] [--stall 240] [--no-start-game]
- *                    [--frames N] [--verbose] [--save-check] [--quiet]
+ *                    [--frames N] [--verbose] [--save-check] [--quiet] [--instant-scenes] [--no-talk] [--scene-timeout S]
  *   osk-quest-replay --storm N   every stage fragment of the first N quests with fragments (throughput)
  * Numbers printed are HOST measurements (desktop CPU), not Vita numbers. */
 #include "replay.h"
@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
     snprintf(root, sizeof root, "%s/OpenSK-Vita-data/", home ? home : ".");
     c.data_root = root;
     int quiet = 0, storm = 0;
+    const char *talk = NULL;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *n = i + 1 < argc ? argv[i + 1] : "";
@@ -33,10 +34,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--verbose")) c.verbose = 1;
         else if (!strcmp(a, "--save-check")) c.save_check = 1;
         else if (!strcmp(a, "--quiet")) quiet = 1;
+        else if (!strcmp(a, "--instant-scenes")) c.instant_scenes = 1;
+        else if (!strcmp(a, "--no-talk")) c.talk = 0;
+        else if (!strcmp(a, "--scene-timeout")) { c.scene_phase_timeout = (f32)atof(n); i++; }
         else if (!strcmp(a, "--storm")) { storm = atoi(n); i++; }
+        else if (!strcmp(a, "--talk")) { talk = n; i++; }
         else { fprintf(stderr, "unknown argument %s\n", a); return 2; }
     }
     if (quiet) osk_log_set_level(OSK_LOG_WARN);
+    if (talk) return osk_replay_talk(c.data_root, talk, 4) == 0 ? 0 : 1;
     if (storm) {
         OskStormResult s;
         if (osk_replay_storm(c.data_root, (u32)storm, &s) != 0) return 1;
@@ -53,5 +59,10 @@ int main(int argc, char **argv) {
            (unsigned long long)r.instructions, r.errors, (double)r.minstr_per_s, (double)r.frame_us_avg, r.frame_us_p50,
            r.frame_us_p99, r.frame_us_max, c.budget_us, r.quests_started, r.objectives_shown, (double)r.init_ms,
            c.save_check ? (r.save_ok ? " | save/load ok" : " | save/load FAILED") : "");
+    printf("HOST replay Q2: natural %u (strict %u), during simulated topic choice %u (%u talks), forced %u | scenes %u/%u, %u lines, "
+           "%u phase timeouts | cond aliases %u/%u (max %u us) | conditions %u (%u unknown) | dialogue list max %u us\n",
+           r.stages_natural, r.stages_natural_strict, r.stages_by_dialogue, r.talks, r.stages_forced, r.scenes_finished, r.scenes_started, r.scene_lines,
+           r.scene_timeouts, r.alias_cond_filled, r.alias_cond_filled + r.alias_cond_failed, r.alias_fill_us_max, r.cond_evals,
+           r.cond_unknown, r.dialogue_list_us_max);
     return 0;
 }

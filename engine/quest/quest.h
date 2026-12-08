@@ -14,6 +14,7 @@
 #ifndef OSK_QUEST_H
 #define OSK_QUEST_H
 
+#include <osk/records_dialogue.h>
 #include <osk/records_quest.h>
 #include <osk/types.h>
 
@@ -28,6 +29,8 @@ typedef struct OskQuestSys OskQuestSys;
 /* records.osk payloads (each the start of an OSKR table payload, used in place). Any may be NULL. */
 typedef struct OskQuestTables {
     const void *qust, *glob, *refl, *lctn, *fdir, *npc, *fact, *strp;
+    /* Q2 (osk/records_dialogue.h): conditions, quest condition blocks, dialogue, scenes, story manager */
+    const void *cndp, *qcnd, *dial, *info, *scen, *smnd, *vtyp, *strd;
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
@@ -43,6 +46,9 @@ typedef struct OskQuestHooks {
     void (*player_moved)(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell); /* MoveTo on the player */
     void (*objective)(void *user, u32 quest, u32 objective, int state, const char *text); /* state: 1 shown 2 done 3 failed */
     void (*stage)(void *user, u32 quest, u32 stage);            /* after a stage is set (before its fragment runs) */
+    /* Q2: a scene dialogue action wants `speaker` to say INFO `info` (topic `topic`). Returns the line duration in
+     * seconds (voice clip length); <= 0 lets the scene use a text-length estimate. */
+    f32 (*scene_line)(void *user, u32 speaker, u32 topic, u32 info);
     void *user;
 } OskQuestHooks;
 
@@ -60,6 +66,11 @@ typedef struct OskQuestConfig {
     int instant_scenes;        /* 1: Scene.Start runs the scene's begin, phase and end fragments at once (no dialogue/AI yet) */
     f32 timescale;             /* game seconds per real second (20) */
     f32 start_game_days;       /* GetCurrentGameTime at start */
+    /* Q2 */
+    int cond_unknown_pass;     /* 1 (default): a condition with a function the evaluator does not know passes */
+    f32 scene_phase_timeout;   /* seconds a scene phase waits for completion conditions (0 = forever); counted */
+    u32 player_race;           /* GetPCIsRace (default NordRace 0x00013746) */
+    int player_female;         /* GetPCIsSex */
 } OskQuestConfig;
 
 void osk_quest_default_config(OskQuestConfig *cfg);
@@ -71,6 +82,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg);
 void osk_quest_sys_destroy(OskQuestSys *qs);
 /* Replace the presentation/notification hooks (UI, audio and tools install theirs after create). */
 void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks);
+void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out);
 
 /* VM hooks (pass in OskScriptConfig, host_user = system pointer, set after create via osk_quest_vm_bind_user). */
 int osk_quest_vm_form_is_a(void *user, u32 form_id, u16 alias, u32 class_name_id);
@@ -106,6 +118,66 @@ const char *osk_quest_edid(const OskQuestSys *qs, u32 quest);
  * tokens substituted. Returns 0 when none. */
 int osk_quest_active_objective(const OskQuestSys *qs, char *buf, u32 cap, u32 *quest_out);
 
+/* ---- Q2: conditions (CTDA), story manager, scenes ---- */
+typedef struct OskCondCtx {
+    u32 quest;          /* owning quest (aliases, "use aliases" parameters) */
+    u32 subject, target;/* refs (0x14 = player) */
+    const struct OskStoryEvent *event; /* run on event data / GetEventData (may be NULL) */
+    u32 dialogue_actor; /* IsInDialogueWithPlayer: the actor currently talking with the player */
+    int strict;         /* 1: functions the evaluator does not know FAIL (dialogue selection); 0: cfg.cond_unknown_pass */
+} OskCondCtx;
+/* Evaluates a condition run with Skyrim semantics (OR binds to the next condition, groups AND-ed). Empty = true. */
+int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx);
+const OskRecCond *osk_quest_cond_at(const OskQuestSys *qs, u32 index);
+/* The player's current location (LCTN) from the world layer (GetInCurrentLoc on the player, CLOC events). */
+void osk_quest_sys_set_player_location(OskQuestSys *qs, u32 location);
+u32 osk_quest_player_location(const OskQuestSys *qs);
+/* The voice type (VTYP) of a reference's NPC_ base, following "use traits" templates. 0 = unknown. */
+u32 osk_quest_voice_type(const OskQuestSys *qs, u32 ref);
+/* Name of a reference's base (NPC_ FULL), "" if unknown. */
+const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref);
+
+typedef struct OskStoryEvent {
+    u32 type;           /* fourcc as in SMEN ENAM: 'SCPT' script, 'CLOC' change location, 'ADIA' actor dialogue, 'KILL' ... */
+    u32 ref1, ref2;     /* R1, R2 */
+    u32 loc1, loc2;     /* L1, L2 */
+    u32 keyword;        /* K1 */
+    s32 value1, value2; /* V1, V2 */
+} OskStoryEvent;
+/* Runs the story manager tree for an event: returns the number of quests started. */
+u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
+/* Convenience: the player entered `new_loc` (CLOC). */
+u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
+
+/* Scenes (when instant_scenes == 0): sequential phases, dialogue/timer/package actions, phase and action fragments. */
+int osk_quest_scene_start(OskQuestSys *qs, u32 scene);
+void osk_quest_scene_stop(OskQuestSys *qs, u32 scene);
+int osk_quest_scene_playing(const OskQuestSys *qs, u32 scene);
+int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_index);
+int osk_quest_actor_in_scene(const OskQuestSys *qs, u32 ref);
+/* Advances scenes by dt (called from osk_quest_sys_update). */
+void osk_quest_scenes_update(OskQuestSys *qs, f32 dt);
+/* Records that `actor` talked to the player (GetTalkedToPC) and the say-once state of `info`. */
+void osk_quest_note_dialogue(OskQuestSys *qs, u32 actor, u32 info);
+int osk_quest_info_said(const OskQuestSys *qs, u32 info);
+
+/* Accessors for engine/dialogue (tables are owned by the system's creator). */
+const OskQuestTables *osk_quest_tables(const OskQuestSys *qs);
+OskScriptVM *osk_quest_vm(const OskQuestSys *qs);
+const void *osk_quest_bindings(const OskQuestSys *qs);
+const char *osk_quest_strp(const OskQuestSys *qs, u32 off);   /* 'STRP' */
+const char *osk_quest_strd(const OskQuestSys *qs, u32 off);   /* 'STRD' */
+u32 osk_quest_priority(const OskQuestSys *qs, u32 quest);
+
+typedef struct OskQuestQ2Stats {
+    u32 cond_evals, cond_unknown, cond_unknown_funcs_seen;
+    u32 alias_cond_filled, alias_cond_failed, alias_event_filled;
+    u32 story_events, story_quests_started;
+    u32 scenes_started, scenes_finished, scene_lines, scene_phase_timeouts;
+    u32 alias_fill_us_max;
+} OskQuestQ2Stats;
+void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out);
+
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
@@ -131,7 +203,8 @@ typedef struct OskQuestAppConfig {
     u32 new_game_quest;        /* 0 = none */
     int start_game_quests;     /* 1: start start-game-enabled quests at init */
     int assume_loaded;         /* replays without a world: Is3DLoaded always true */
-    int instant_scenes;        /* default 1 (see OskQuestConfig) */
+    int instant_scenes;        /* default 0 since Q2 (timed scenes); 1 = Q1 instant scenes */
+    f32 scene_phase_timeout;   /* default 20 s (see OskQuestConfig) */
     f32 timescale;
 } OskQuestAppConfig;
 void osk_quest_app_default_config(OskQuestAppConfig *cfg);

@@ -37,7 +37,23 @@ typedef struct RefState {
 } RefState;
 
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
-enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED };
+enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
+       KV_SAID, KV_TALKED, KV_SCENE_DONE };
+
+/* Q2 scenes */
+#define OSK_Q_MAX_SCENES 16
+#define OSK_Q_SCENE_ACTIONS 128
+enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2 };
+typedef struct SceneRun {
+    u32 scene;              /* 0 = free */
+    s32 phase;              /* current phase index */
+    f32 phase_time;
+    u8 phase_started;
+    u8 pad[3];
+    u8 act[OSK_Q_SCENE_ACTIONS];      /* SA_* per action (table order) */
+    f32 act_left[OSK_Q_SCENE_ACTIONS];/* seconds left for a running dialogue/timer action */
+    u32 act_info[OSK_Q_SCENE_ACTIONS];/* INFO being said (end fragment) */
+} SceneRun;
 typedef struct KvSlot {
     u64 key;
     u32 val;
@@ -74,6 +90,15 @@ struct OskQuestSys {
     u32 n_oninit, n_ondeath, n_onactivate;
     u32 cls_actor, cls_objectreference, cls_quest, cls_referencealias, cls_locationalias, cls_alias;
     u32 logged_present;      /* bit per presentation native kind logged */
+    /* Q2 */
+    u32 ncond;
+    const OskRecCond *conds;
+    u32 player_location;
+    u32 rng;
+    const OskStoryEvent *cur_event; /* while a story event starts quests (fill-from-event aliases, event conditions) */
+    SceneRun scenes[OSK_Q_MAX_SCENES];
+    OskQuestQ2Stats q2;
+    u32 unknown_funcs[16];   /* first unknown condition functions seen (log once) */
 };
 
 /* table helpers */
@@ -90,5 +115,12 @@ u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
 int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
+/* Q2 */
+void osk_q2_init(OskQuestSys *qs);
+int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */
+/* Fills a condition / find-matching / from-event alias; returns the form or 0. */
+u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
+void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
+const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 
 #endif

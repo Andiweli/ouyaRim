@@ -2,6 +2,7 @@
 #include "records_convert.h"
 #include "package_records.h"
 #include "quest_records.h"
+#include "dialogue_records.h"
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -724,6 +725,10 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         qs.set_cur = [&](u32 type, u32 form) { c.cur_type = type; c.cur_form = form; };
         qs.note = [&](const Record &r, const std::string &edid) { note(r, edid); };
         convert_quest_tables(lo, qs, quest_payloads, out.counts, rep);
+        // Q2: conditions, dialogue, scenes, story manager (dialogue_records.cpp)
+        DialogueOptions dop;
+        dop.archive_files = &opt.archive_files;
+        convert_dialogue_tables(lo, qs, dop, quest_payloads, out.counts, rep);
     }
 
     // ---- aux tables ----
