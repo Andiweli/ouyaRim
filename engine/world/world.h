@@ -9,6 +9,11 @@
  * Beyond the terrain region, Skyrim LOD blocks (OskWorldLodEntry, levels 4/8/16/32) are selected
  * quadtree-style by distance.
  *
+ * Static batches (O1, osk/world.h v1.4): an exterior OSKC may carry an OskCellBatchTable. Batched refs are kept in a
+ * second SoA segment that is only culled when a batch falls back (mesh missing/failed); otherwise each batch is
+ * culled as one sphere and drawn as one mesh (its LOD beyond lod_distance). Meshes of batched refs are not acquired
+ * unless their batch falls back.
+ *
  * Spatial DB: per loaded cell, renderable refs in SoA (x/y/z/r padded to 4, mesh index, source ref
  * index for the converter's 3x4 matrix). Visibility: frustum vs cell AABB, then 4-wide sphere culling
  * with a projected-size threshold. Draws reference matrices inside the cell payload, which stays
@@ -50,6 +55,8 @@ typedef struct OskWorldConfig {
     f32 min_screen_px;        /* size culling: projected radius threshold in pixels; default 1.0 */
     f32 viewport_height;      /* default 544 */
     u32 cell_stream_priority; /* stream priority for OSKC reads (above res stream_priority_base) */
+    u32 batches_enabled;      /* O1: draw OSKC static batches (osk/world.h v1.4) instead of their refs; default 1 */
+    u32 batch_lod_enabled;    /* O1: use a batch's simplified mesh beyond OskCellBatch.lod_distance; default 1 */
 } OskWorldConfig;
 
 typedef struct OskWorldStats {
@@ -73,6 +80,11 @@ typedef struct OskWorldStats {
     u32 ext_failures;         /* OSKX payloads missing/invalid although the cell flags announced one */
     u32 rooms_visible, rooms_total; /* interior room/portal culling (last build_draws, 0 when unused) */
     u32 refs_culled_room;
+    /* O1 static batches (last build_draws, except the two totals) */
+    u32 batches_tested, batches_visible, batch_draws, batch_lod; /* batch_lod = visible batches drawn with the LOD */
+    u32 refs_batched;         /* refs of tested cells represented by batches (not culled individually) */
+    u32 batch_fallbacks;      /* total: batches whose mesh was missing/failed -> refs drawn individually */
+    u32 batch_failures;       /* total: malformed batch tables ignored */
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;

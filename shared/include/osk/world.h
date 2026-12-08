@@ -197,4 +197,48 @@ typedef struct OskTerrainHeader {
     u32 reserved[4];
 } OskTerrainHeader;
 
+/* ---------------- Static batches (contract v1.4 addition, Agent O1, 2026-12-08; no layout above changes) ----------
+ * Exterior cells only. Produced by `osk-batch` (tools/oskc/batch_build.cpp) as a post-pass over the world pak.
+ * A batch = small static refs of one cell sub-square (quadrant by default) merged in world space into one OSKM
+ * (one vertex format, one submesh per distinct material), geometry stored relative to the batch centre: draw it
+ * with OskCellBatch.world (identity rotation, translation = centre).
+ *
+ * Location: the LAST u32 of OskCellHeader (word 38, byte 152: `reserved[3]`, B6's v1.4 `reserved`) holds the
+ * payload offset of an OskCellBatchTable (16-aligned), 0 = no batches. The table, its OskCellBatch[] and the u16 ref
+ * list are appended at the END of the OSKC payload (after every other section), so a tool can strip them by
+ * truncating at that offset. Every listed ref has OSK_REFF_BATCHED.
+ *
+ * OSK_REFF_BATCHED (OskCellRef.flags bit 10): the ref's rendering is merged into one of the cell's batches. The ref
+ * keeps its collision / activation / door / light role (only rendering is batched). Runtimes draw the batch and skip
+ * the ref, and draw the ref itself when the batch mesh is unavailable (missing / failed). */
+#define OSK_REFF_BATCHED (1u << 10)
+#define OSK_CELL_BATCH_MAGIC OSK_FOURCC('O', 'S', 'B', 'T')
+#define OSK_CELL_BATCH_WORD 38u /* u32 index of the batch table offset inside OskCellHeader */
+OSK_STATIC_ASSERT(sizeof(OskCellHeader) == 160, "OskCellHeader size");
+
+static inline u32 osk_cell_batch_table_offset(const OskCellHeader *h) {
+    return ((const u32 *)(const void *)h)[OSK_CELL_BATCH_WORD];
+}
+
+typedef struct OskCellBatchTable {
+    u32 magic;          /* OSK_CELL_BATCH_MAGIC */
+    u32 batch_count;    /* OskCellBatch entries following this header */
+    u32 ref_offset;     /* payload offset of the u16 ref index list (indices into the OSKC ref table) */
+    u32 ref_count;      /* entries in that list (sum of OskCellBatch.ref_count) */
+} OskCellBatchTable;    /* 16 B, followed by OskCellBatch[batch_count] */
+
+typedef struct OskCellBatch {
+    u64 mesh_key;       /* OSK_ASSET_MESH (synthetic key, payload in the world pak) */
+    u64 lod_key;        /* simplified version of mesh_key (same materials/submesh order), 0 = none */
+    f32 world[12];      /* row-major 3x4 batch->world (identity rotation | centre) */
+    f32 sphere[4];      /* world-space bounding sphere of the batched geometry */
+    f32 lod_distance;   /* draw lod_key when the camera is farther than this from the sphere centre (units) */
+    u32 ref_first;      /* first entry in the ref index list */
+    u16 ref_count;      /* refs merged */
+    u16 flags;          /* reserved, 0 */
+    u32 tri_count;      /* triangles of mesh_key (statistics) */
+} OskCellBatch;         /* 96 B */
+OSK_STATIC_ASSERT(sizeof(OskCellBatchTable) == 16, "OskCellBatchTable size");
+OSK_STATIC_ASSERT(sizeof(OskCellBatch) == 96, "OskCellBatch size");
+
 #endif

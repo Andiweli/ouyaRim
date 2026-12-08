@@ -30,6 +30,12 @@ typedef struct CellSlot {
     u32 nren, n4;
     f32 *sx, *sy, *sz, *sr;
     u16 *ref_mesh, *ref_src;
+    /* O1 static batches: SoA = [nunb unbatched | pad][batched | pad]; n4a = start of the batched segment */
+    u16 *ref_batch;        /* per SoA entry: batch index, 0xFFFF = drawn individually */
+    u32 nunb, n4a, nbatch;
+    const OskCellBatch *batches;
+    OskResMesh *batch_res, *batch_lod_res;
+    u8 *batch_fallback;    /* 1 = batch mesh unavailable: its refs are drawn individually */
     OskResMesh *mesh_res;
     u32 mesh_count;
     u8 *soa;
@@ -180,6 +186,10 @@ static void free_detail_memory(CellSlot *s) {
     if (s->mesh_res) {
         for (u32 i = 0; i < s->mesh_count; i++)
             if (s->mesh_res[i]) osk_res_release(s->mesh_res[i]);
+        for (u32 i = 0; i < s->nbatch; i++) {
+            if (s->batch_res[i]) osk_res_release(s->batch_res[i]);
+            if (s->batch_lod_res[i]) osk_res_release(s->batch_lod_res[i]);
+        }
     }
     oskshim_heap_free(W.cell_heap, s->soa);
     oskshim_heap_free(W.cell_heap, s->payload);
@@ -191,7 +201,50 @@ static void free_detail_memory(CellSlot *s) {
     s->mesh_res = NULL;
     s->refs = NULL;
     s->nren = s->n4 = s->mesh_count = 0;
+    s->nunb = s->n4a = s->nbatch = 0;
+    s->batches = NULL;
+    s->batch_res = s->batch_lod_res = NULL;
+    s->batch_fallback = NULL;
+    s->ref_batch = NULL;
     memset(&s->info, 0, sizeof s->info);
+}
+
+/* A batch whose meshes are missing / failed: acquire the individual meshes of its refs and draw them instead. */
+static void batch_fallback(CellSlot *s, u32 b) {
+    if (s->batch_fallback[b]) return;
+    s->batch_fallback[b] = 1;
+    W.stats.batch_fallbacks++;
+    const OskCellHeader *h = (const OskCellHeader *)s->payload;
+    const u64 *mesh_keys = (const u64 *)(s->payload + h->mesh_offset);
+    for (u32 k = s->n4a; k < s->n4; k++) {
+        if (s->ref_batch[k] != b) continue;
+        u16 m = s->ref_mesh[k];
+        if (m < s->mesh_count && !s->mesh_res[m] && mesh_keys[m]) {
+            f32 dx = s->sx[k] - W.cam[0], dy = s->sy[k] - W.cam[1], dz = s->sz[k] - W.cam[2];
+            s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[k], W.proj_scale, 1.0f));
+        }
+    }
+}
+
+/* Keeps the batch version(s) needed at camera distance `dist` acquired: the full mesh near, the LOD far, both inside
+ * a +-15% band around lod_distance (no pop while the other version streams in). */
+static void batch_select(CellSlot *s, u32 b, f32 dist) {
+    const OskCellBatch *cb = &s->batches[b];
+    int lod_ok = cb->lod_key && W.cfg.batch_lod_enabled;
+    int need_full = !lod_ok || dist < cb->lod_distance * 1.15f;
+    int need_lod = lod_ok && dist > cb->lod_distance * 0.85f;
+    f32 p = osk_res_priority(dist, cb->sphere[3], W.proj_scale, 1.0f);
+    if (need_full && !s->batch_res[b]) s->batch_res[b] = osk_res_mesh_acquire(cb->mesh_key, p);
+    if (need_lod && !s->batch_lod_res[b]) s->batch_lod_res[b] = osk_res_mesh_acquire(cb->lod_key, p);
+    /* release the unneeded version once the needed one is drawable */
+    if (!need_full && s->batch_res[b] && osk_res_mesh_gpu(s->batch_lod_res[b])) {
+        osk_res_release(s->batch_res[b]);
+        s->batch_res[b] = 0;
+    }
+    if (!need_lod && s->batch_lod_res[b] && osk_res_mesh_gpu(s->batch_res[b])) {
+        osk_res_release(s->batch_lod_res[b]);
+        s->batch_lod_res[b] = 0;
+    }
 }
 
 static int parse_cell(u32 idx) {
@@ -206,19 +259,58 @@ static int parse_cell(u32 idx) {
     }
     const OskCellRef *refs = (const OskCellRef *)(s->payload + h->ref_offset);
     const u64 *mesh_keys = (const u64 *)(s->payload + h->mesh_offset);
-    u32 nren = 0;
+    /* O1 static batches (osk/world.h v1.4): validated table, else the cell is drawn ref by ref */
+    const OskCellBatchTable *bt = NULL;
+    u32 nbatch = 0;
+    if (W.mode == MODE_EXTERIOR && W.cfg.batches_enabled && h->ref_count <= W.cfg.max_refs_per_cell) {
+        u32 toff = osk_cell_batch_table_offset(h);
+        if (toff && !(toff & 15u) && (u64)toff + sizeof(OskCellBatchTable) <= size) {
+            bt = (const OskCellBatchTable *)(s->payload + toff);
+            if (bt->magic == OSK_CELL_BATCH_MAGIC && bt->batch_count && bt->batch_count <= 0xFFFEu &&
+                (u64)toff + sizeof *bt + (u64)bt->batch_count * sizeof(OskCellBatch) <= size && !(bt->ref_offset & 1u) &&
+                (u64)bt->ref_offset + (u64)bt->ref_count * 2 <= size) {
+                nbatch = bt->batch_count;
+            } else {
+                W.stats.batch_failures++;
+                bt = NULL;
+            }
+        }
+    }
+    const OskCellBatch *batches = nbatch ? (const OskCellBatch *)(bt + 1) : NULL;
+    /* source ref -> batch (W.scratch is free during parsing; ref_count <= max_refs_per_cell checked above) */
+    u16 *src_batch = W.scratch;
+    if (nbatch) {
+        const u16 *list = (const u16 *)(s->payload + bt->ref_offset);
+        for (u32 i = 0; i < h->ref_count; i++) src_batch[i] = 0xFFFFu;
+        for (u32 b = 0; b < nbatch; b++) {
+            const OskCellBatch *cb = &batches[b];
+            if ((u64)cb->ref_first + cb->ref_count > bt->ref_count) continue; /* bad batch: its refs stay individual */
+            for (u32 j = 0; j < cb->ref_count; j++) {
+                u16 ri = list[cb->ref_first + j];
+                if (ri < h->ref_count && (refs[ri].flags & OSK_REFF_BATCHED)) src_batch[ri] = (u16)b;
+            }
+        }
+    }
+#define REF_RENDERABLE(r) ((r)->mesh_index < h->mesh_count && !((r)->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) && (r)->sphere[3] > 0)
+    u32 nren = 0, nbat = 0;
     for (u32 i = 0; i < h->ref_count; i++) {
         const OskCellRef *r = &refs[i];
-        if (r->mesh_index < h->mesh_count && !(r->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) && r->sphere[3] > 0)
-            nren++;
+        if (!REF_RENDERABLE(r)) continue;
+        nren++;
+        nbat += nbatch && src_batch[i] != 0xFFFFu;
     }
     if (nren > W.cfg.max_refs_per_cell) {
         OSK_LOGW("world: cell (%d,%d) has %u renderable refs, clamped to %u", s->gx, s->gy, nren,
                  W.cfg.max_refs_per_cell);
         nren = W.cfg.max_refs_per_cell;
     }
-    u32 n4 = OSK_ALIGN_UP(nren, 4u);
-    size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 2 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh);
+    if (nbat > nren) nbat = nren;
+    /* SoA layout: [unbatched refs | pad to 4][batched refs | pad to 4]. Without batches the second segment is empty. */
+    u32 nunb = nren - nbat;
+    u32 n4a = OSK_ALIGN_UP(nunb, 4u);
+    u32 n4 = n4a + OSK_ALIGN_UP(nbat, 4u);
+    size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
+                   (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -231,35 +323,57 @@ static int parse_cell(u32 idx) {
     s->sr = s->sz + n4;
     s->ref_mesh = (u16 *)(s->sr + n4);
     s->ref_src = s->ref_mesh + n4;
-    s->mesh_res = (OskResMesh *)OSK_ALIGN_UP((uintptr_t)(s->ref_src + n4), (uintptr_t)8);
+    s->ref_batch = s->ref_src + n4;
+    s->mesh_res = (OskResMesh *)OSK_ALIGN_UP((uintptr_t)(s->ref_batch + n4), (uintptr_t)8);
+    s->batch_res = s->mesh_res + h->mesh_count;
+    s->batch_lod_res = s->batch_res + nbatch;
+    s->batch_fallback = (u8 *)(s->batch_lod_res + nbatch);
     s->mesh_count = h->mesh_count;
     s->refs = refs;
-    memset(s->mesh_res, 0, h->mesh_count * sizeof(OskResMesh));
-    u32 k = 0;
-    for (u32 i = 0; i < h->ref_count && k < nren; i++) {
+    s->batches = batches;
+    s->nbatch = nbatch;
+    memset(s->mesh_res, 0, (h->mesh_count + 2u * nbatch) * sizeof(OskResMesh));
+    memset(s->batch_fallback, 0, nbatch);
+    u32 ka = 0, kb = n4a;
+    for (u32 i = 0; i < h->ref_count && ka + (kb - n4a) < nren; i++) {
         const OskCellRef *r = &refs[i];
-        if (!(r->mesh_index < h->mesh_count && !(r->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) && r->sphere[3] > 0))
-            continue;
+        if (!REF_RENDERABLE(r)) continue;
+        u16 b = nbatch ? src_batch[i] : 0xFFFFu;
+        u32 k;
+        if (b != 0xFFFFu) {
+            if (kb - n4a >= nbat) continue;
+            k = kb++;
+        } else {
+            if (ka >= nunb) continue;
+            k = ka++;
+        }
         s->sx[k] = r->sphere[0];
         s->sy[k] = r->sphere[1];
         s->sz[k] = r->sphere[2];
         s->sr[k] = r->sphere[3];
         s->ref_mesh[k] = r->mesh_index;
         s->ref_src[k] = (u16)i;
-        k++;
+        s->ref_batch[k] = b;
     }
-    for (; k < n4; k++) {
-        s->sx[k] = s->sy[k] = s->sz[k] = 0;
-        s->sr[k] = OSK_CULL_PAD_RADIUS;
-        s->ref_mesh[k] = 0;
-        s->ref_src[k] = 0;
+#undef REF_RENDERABLE
+    for (u32 k = 0; k < n4; k++) {
+        if ((k >= ka && k < n4a) || k >= kb) {
+            s->sx[k] = s->sy[k] = s->sz[k] = 0;
+            s->sr[k] = OSK_CULL_PAD_RADIUS;
+            s->ref_mesh[k] = 0;
+            s->ref_src[k] = 0;
+            s->ref_batch[k] = 0xFFFFu;
+        }
     }
-    s->nren = nren;
+    s->nren = ka + (kb - n4a);
+    s->nunb = ka;
+    s->n4a = n4a;
     s->n4 = n4;
-    /* acquire each used mesh with the max projected-size priority over its refs */
+    /* acquire each mesh used by an unbatched ref with the max projected-size priority over its refs (meshes of batched
+     * refs are only acquired if their batch fails, see batch_fallback) */
     for (u32 m = 0; m < h->mesh_count; m++) {
         f32 best = -1;
-        for (u32 j = 0; j < nren; j++) {
+        for (u32 j = 0; j < ka; j++) {
             if (s->ref_mesh[j] != m) continue;
             f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
             f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
@@ -267,12 +381,21 @@ static int parse_cell(u32 idx) {
         }
         if (best >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best);
     }
+    for (u32 b = 0; b < nbatch; b++) {
+        const OskCellBatch *cb = &batches[b];
+        f32 dx = cb->sphere[0] - W.cam[0], dy = cb->sphere[1] - W.cam[1], dz = cb->sphere[2] - W.cam[2];
+        f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+        (void)d;
+        if (!cb->mesh_key) batch_fallback(s, b);
+        else batch_select(s, b, d);
+    }
     memcpy(s->bmin, h->bounds_min, sizeof s->bmin);
     memcpy(s->bmax, h->bounds_max, sizeof s->bmax);
     if (!(s->bmin[0] <= s->bmax[0] && s->bmin[1] <= s->bmax[1] && s->bmin[2] <= s->bmax[2])) {
         s->bmin[0] = s->bmin[1] = s->bmin[2] = 1e30f;
         s->bmax[0] = s->bmax[1] = s->bmax[2] = -1e30f;
-        for (u32 j = 0; j < nren; j++) {
+        for (u32 j = 0; j < n4; j++) {
+            if (s->sr[j] < 0) continue; /* padding */
             f32 c[3] = {s->sx[j], s->sy[j], s->sz[j]};
             for (int a = 0; a < 3; a++) {
                 if (c[a] - s->sr[j] < s->bmin[a]) s->bmin[a] = c[a] - s->sr[j];
@@ -864,6 +987,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->cells_tested = st->cells_culled = st->cells_inside = 0;
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = 0;
+    st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
 
     osk_frustum_from_matrix(&W.frustum, v->view_proj);
     f32 fov = v->fov_y > 0.01f ? v->fov_y : 1.134f;
@@ -894,24 +1018,70 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             } else {
                 st->cells_inside += c == OSK_CULL_IN;
                 cp.test_planes = c == OSK_CULL_IN ? 0 : 6;
-                u32 sc = 0;
-                u32 nv = osk_cull_spheres(s->sx, s->sy, s->sz, s->sr, s->n4, &cp, W.scratch, &sc);
-                st->refs_tested += s->nren;
-                st->refs_visible += nv;
-                st->refs_culled_size += sc;
-                st->refs_culled_frustum += s->nren - nv - sc;
-                for (u32 k = 0; k < nv; k++) {
-                    u32 i = W.scratch[k];
-                    if (rooms_on && s->ref_room && s->ref_room[i] != ROOM_NONE && !W.room_visible[s->ref_room[i]]) {
-                        st->refs_culled_room++;
+                /* O1 static batches: draw resident batches; a batch that is not drawable yet (loading) hides its
+                 * refs like any loading mesh, a failed one falls back to its refs. */
+                u32 any_fallback = 0;
+                for (u32 b = 0; b < s->nbatch; b++) {
+                    const OskCellBatch *cb = &s->batches[b];
+                    if (!s->batch_fallback[b] &&
+                        ((s->batch_res[b] && osk_res_state(s->batch_res[b]) == OSK_RES_FAILED) ||
+                         (s->batch_lod_res[b] && osk_res_state(s->batch_lod_res[b]) == OSK_RES_FAILED)))
+                        batch_fallback(s, b); /* batch payload missing / bad: draw its refs */
+                    if (s->batch_fallback[b]) {
+                        any_fallback = 1;
                         continue;
                     }
-                    OskResMesh m = s->mesh_res[s->ref_mesh[i]];
-                    f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
+                    st->batches_tested++;
+                    f32 dx = cb->sphere[0] - cp.cam[0], dy = cb->sphere[1] - cp.cam[1], dz = cb->sphere[2] - cp.cam[2];
                     f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
-                    osk_res_touch(m, osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f));
-                    emit_mesh(out, m, s->refs[s->ref_src[i]].world, dist, v, 0);
+                    batch_select(s, b, dist);
+                    if (cp.test_planes && osk_frustum_sphere(&W.frustum, cb->sphere, cb->sphere[3]) == OSK_CULL_OUT) continue;
+                    if (cb->sphere[3] * cb->sphere[3] < cp.size_k * dist * dist) continue;
+                    f32 prio = osk_res_priority(dist, cb->sphere[3], W.proj_scale, 1.0f);
+                    OskResMesh full = s->batch_res[b], lod = s->batch_lod_res[b];
+                    if (full) osk_res_touch(full, prio);
+                    if (lod) osk_res_touch(lod, prio);
+                    int want_lod = lod && W.cfg.batch_lod_enabled && dist > cb->lod_distance;
+                    OskResMesh m = want_lod ? lod : full;
+                    if (!m || !osk_res_mesh_gpu(m)) m = m == full ? lod : full; /* whichever version is resident */
+                    if (!m || !osk_res_mesh_gpu(m)) {
+                        st->refs_pending++;
+                        continue;
+                    }
+                    st->batches_visible++;
+                    st->batch_lod += m == lod;
+                    u32 before = out->count;
+                    emit_mesh(out, m, cb->world, dist, v, 0);
+                    st->batch_draws += out->count - before;
                 }
+                /* refs: the unbatched segment always, the batched segment only when some batch fell back */
+                u32 seg_n4[2] = {s->n4a, any_fallback ? s->n4 - s->n4a : 0};
+                u32 seg_off[2] = {0, s->n4a};
+                for (u32 sg = 0; sg < 2; sg++) {
+                    if (!seg_n4[sg]) continue;
+                    u32 o = seg_off[sg];
+                    u32 sc = 0;
+                    u32 nv = osk_cull_spheres(s->sx + o, s->sy + o, s->sz + o, s->sr + o, seg_n4[sg], &cp, W.scratch, &sc);
+                    u32 nreal = sg == 0 ? s->nunb : s->nren - s->nunb;
+                    st->refs_tested += nreal;
+                    st->refs_culled_size += sc;
+                    st->refs_culled_frustum += nreal - nv - sc;
+                    for (u32 k = 0; k < nv; k++) {
+                        u32 i = W.scratch[k] + o;
+                        if (sg == 1 && !s->batch_fallback[s->ref_batch[i]]) continue; /* drawn by its batch */
+                        st->refs_visible++;
+                        if (rooms_on && s->ref_room && s->ref_room[i] != ROOM_NONE && !W.room_visible[s->ref_room[i]]) {
+                            st->refs_culled_room++;
+                            continue;
+                        }
+                        OskResMesh m = s->mesh_res[s->ref_mesh[i]];
+                        f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
+                        f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                        osk_res_touch(m, osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f));
+                        emit_mesh(out, m, s->refs[s->ref_src[i]].world, dist, v, 0);
+                    }
+                }
+                st->refs_batched += s->nren - s->nunb;
             }
         }
         if (s->terrain) {
@@ -1120,6 +1290,8 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->lod_switch_cells[1] = 16;
     c->lod_switch_cells[2] = 32;
     c->lod_linger_frames = 30;
+    c->batches_enabled = 1;
+    c->batch_lod_enabled = 1;
     c->max_lod_active = 512;
     c->cell_heap_bytes = 12u << 20;
     c->max_cell_requests = 4;
