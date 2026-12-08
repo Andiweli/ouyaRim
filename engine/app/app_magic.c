@@ -64,10 +64,14 @@ static struct {
     f32 auto_step, auto_t, auto_phase_t;
     int auto_equipped_sc, auto_candle_done;
     f32 target_dist;
+    f32 freeze_t;            /* capture aid: magic + fx frozen (world keeps running) so 1 s window shots catch events */
+    u32 freezes;
+    u8 freeze_pending;
     /* stats / logs */
     u32 frame, sounds_played, sounds_missing, hits_logged;
     u32 missing_sndr[16], missing_n;
     u32 frame_us, frame_us_max;
+    u32 lights, peak_lights;  /* magic point lights merged this frame / max (of 4 total) */
     u32 busy_frames;         /* frames with a cast, projectile, wave or visual effect alive */
     u64 busy_us;
     u32 peak_draws, peak_tris;
@@ -127,6 +131,7 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
         osk_actors_knockback(id, v, M.m.gmst.knockback_time);
     }
     if (M.on_hit) M.on_hit(id, npc, e);
+    if (M.autoplay && e->first) M.freeze_pending = 1; /* first contact of a stream / bolt / wave: capture freeze */
     if (e->first || e->killed || e->archetype == OSK_MGEF_ARCH_STAGGER || (M.hits_logged++ % 60) == 0) {
         OskCombatant *c = osk_combatant_get(id);
         OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s%s -> health %.0f%s", (unsigned)id,
@@ -348,6 +353,7 @@ static void automagic_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
         M.auto_equipped_sc = (int)sc;
         M.auto_phase_t = 0.f;
         M.auto_candle_done = 0;
+        M.freezes = 0;
         static const u32 right[SC_COUNT] = {SPL_FLAMES, SPL_SPARKS, SPL_FIREBOLT, SPL_FLAMES, 0, SPL_CANDLELIGHT};
         equip(1, right[sc] ? spell_index(right[sc]) : -1);
         equip(0, sc == SC_HEALING ? spell_index(SPL_HEALING) : -1);
@@ -356,10 +362,11 @@ static void automagic_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
     M.auto_phase_t += dt;
     f32 t = M.auto_phase_t;
     int near = M.target_dist < 900.f;
+    if (M.target_dist < 450.f) in->ly = 0.f; /* stand off: streams and bolts stay in view */
     if (!ready) return; /* autoplay raises the hands first (SQUARE press) */
     switch (sc) {
     case SC_FLAMES:
-    case SC_SPARKS: if (near && fmodf(t, 5.f) < 3.5f) in->buttons |= s->btn_attack; break;
+    case SC_SPARKS: if (near && fmodf(t, 3.f) < 1.f) in->buttons |= s->btn_attack; break; /* 1 s bursts */
     case SC_FIREBOLT: if (near && fmodf(t, 1.8f) < 0.8f) in->buttons |= s->btn_attack; break;
     case SC_HEALING:
         if (fmodf(t, 6.f) < 3.f) in->buttons |= s->btn_block; /* heal 3 s, flames 2 s */
@@ -370,14 +377,14 @@ static void automagic_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
         break;
     case SC_CANDLE:
         if (!M.auto_candle_done && t > 1.f) {
-            if (t < 2.f) in->buttons |= s->btn_attack;
-            else M.auto_candle_done = 1, equip(1, spell_index(SPL_FLAMES));
+            if (t < 2.f) in->buttons |= s->btn_attack; /* charge 0.5 s, release at 2 s, switch to Flames at 2.5 s */
+            else if (t >= 2.5f) M.auto_candle_done = 1, equip(1, spell_index(SPL_FLAMES));
         } else if (M.auto_candle_done && near && fmodf(t, 5.f) < 3.f) in->buttons |= s->btn_attack;
         break;
     }
 }
 
-void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready) {
+void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready, int autoplay) {
     if (!M.ok || !in) return;
     if (M.menu) {
         menu_input(in);
@@ -401,7 +408,7 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
     /* SQUARE: tap = draw / sheathe (on release), hold = shout. automagic: autoplay's SQUARE (draw) passes through and
      * only the scripted hold (sq_down 2) shouts. */
     if (M.have_shout && M.m.shout) {
-        if (M.autoplay) {
+        if (M.autoplay || autoplay) { /* scripted input (G1 autocombat holds SQUARE to draw): no shout from SQUARE */
             if (M.sq_down == 2 && (M.sq_t += dt) > 2.f) M.sq_down = 0, M.sq_t = 0.f;
         } else if (in->buttons & s->btn_ready) {
             if (!M.sq_down) M.sq_t = 0.f;
@@ -424,6 +431,8 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
 static void merge_lights(OskFrameView *v, f32 fade) {
     f32 ml[4][8];
     u32 n = osk_magic_lights(&M.m, ml, 3); /* up to 3 magic lights; at least one world light slot stays */
+    M.lights = n;
+    if (n > M.peak_lights) M.peak_lights = n;
     if (!n) return;
     f32 k = fade <= 0.f ? 1.f : fade >= 1.f ? 0.f : 1.f - fade;
     u32 world = v->point_light_count;
@@ -460,6 +469,7 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     OskMagicFrameIn in;
     memset(&in, 0, sizeof in);
     in.dt = f->dt;
+    if (M.freeze_t > 0.f) M.freeze_t -= f->dt, in.dt = 0.f;
     int ctl = f->controllable && !f->dead;
     in.held[0] = (u8)(ctl && M.held[0]);
     in.held[1] = (u8)(ctl && M.held[1]);
@@ -479,7 +489,18 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     memcpy(in.skill, M.skill, sizeof in.skill);
     in.caster_av = M.pav;
     osk_magic_update(&M.m, &in);
-    osk_magic_fx_update(&M.m, f->dt);
+    osk_magic_fx_update(&M.m, in.dt);
+    if (M.autoplay && M.freeze_t <= 0.f && M.freezes < 3) { /* automagic: hold the moment for the window captures */
+        int mid = 0;
+        for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
+            mid |= M.m.proj[i].live && M.m.proj[i].kind == 0 && M.m.proj[i].travelled > 0.45f * M.target_dist && M.freezes == 0;
+        if (mid || M.freeze_pending) {
+            M.freeze_t = 3.f;
+            M.freezes++;
+            OSK_LOGI("magic: automagic freeze 3 s (%s)", mid ? "projectile in flight" : "first contact");
+        }
+    }
+    M.freeze_pending = 0;
     osk_magic_fx_build_draws(view, draws);
     merge_lights(view, f->fade);
     M.frame_us = (u32)(osk_time_us() - t0);
@@ -502,13 +523,14 @@ const char *app_magic_status(void) {
     snprintf(M.status, sizeof M.status,
              "magic: L %s R %s st %u/%u shout cd %.1f | casts %u fizz %u proj %u hit %u wave %u | active %u live %u | "
              "dmg %.0f heal %.0f | frame %u us max %u, busy %u frames avg %.1f us | fx draws %u tris %u px %.0f (-%u), "
-             "peak %u/%u/%.0f | snd %u (-%u)",
+             "peak %u/%u/%.0f | lights %u (max %u) light %.0f s | snd %u (-%u)",
              M.equipped[0] >= 0 ? M.spells[M.equipped[0]].name : "-", M.equipped[1] >= 0 ? M.spells[M.equipped[1]].name : "-",
              M.m.hand[0].state, M.m.hand[1].state, (double)M.m.shout_cooldown, st->casts, st->fizzles, st->projectiles_fired,
              st->projectile_hits, st->wave_hits, st->active, st->live_projectiles, (double)st->damage_dealt,
              (double)st->healed, M.frame_us, M.frame_us_max, M.busy_frames,
              M.busy_frames ? (double)M.busy_us / (double)M.busy_frames : 0.0, fx->draws, fx->tris, (double)fx->est_px,
-             fx->dropped_budget, M.peak_draws, M.peak_tris, (double)M.peak_px, M.sounds_played, M.sounds_missing);
+             fx->dropped_budget, M.peak_draws, M.peak_tris, (double)M.peak_px, M.lights, M.peak_lights, (double)osk_magic_light_remaining(&M.m, NULL), M.sounds_played,
+             M.sounds_missing);
     return M.status;
 }
 

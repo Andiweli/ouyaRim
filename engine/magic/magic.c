@@ -451,7 +451,8 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         c->cast_t = 0.f;
         c->last_target = 0;
         if (!conc) play(m, s->sounds[OSK_MGEF_SND_CHARGE], c->origin, 0);
-        /* fallthrough: zero charge time casts this frame */
+        /* zero charge time casts this frame */
+        /* fall through */
     case OSK_MAGIC_ST_CHARGING:
         if (!held) { c->state = OSK_MAGIC_ST_IDLE; break; }
         if (c->t < s->charge_time) break;

@@ -57,8 +57,8 @@ void app_magic_shutdown(void);
 int app_magic_autoplay(void); /* automagic.txt present */
 /* Raw pad -> casting state. Runs on the (possibly autoplay) input before osk_pcombat_filter_input: removes the
  * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while
- * the menu is open. */
-void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready);
+ * the menu is open. autoplay: scripted input (G1 autocombat), SQUARE passes through untouched. */
+void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready, int autoplay);
 /* SELECT held >= 0.5 s (main_vita): toggles the magic menu. */
 void app_magic_menu_toggle(void);
 int app_magic_menu_open(void);

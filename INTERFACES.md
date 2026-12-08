@@ -303,3 +303,36 @@ named new field/flag rather than changing existing layouts.
     - `osk_ui_open_inventory()`, `osk_ui_open_container(ref, base, kind, owned, name, auto_close_s)`,
       `OskUiItemListener` + `osk_ui_set_item_listener`, `osk_ui_inventory_stats`.
   - Details: docs/inventory/README.md.
+- **Records v1.5 + magic runtime (T-M1, 2026-12-08, additive; details docs/magic/README.md):**
+  - New header `shared/include/osk/records_magic.h`, with layout sizes asserted. It adds nine RTAB tables to records.osk,
+    each with the same layout as the other record tables (sorted u32 form keys, rows, u32 lists, 'STRP' strings):
+    - 'SPEL' (`OskRecSpel` 64 B: SPIT cost/type/cast/delivery/charge, ETYP, MDOB, effects list {mgef, magnitude, area,
+      duration}, `cond_mask` = effects with CTDA conditions);
+    - 'MGEF' (`OskRecMgef` 160 B: DATA flags/base cost/assoc/skill/resist AV/archetype/AVs/projectile/explosion/
+      cast+delivery/taper/lights/art, SNDD six sound slots, `conditions` = CTDA count);
+    - 'ENCH' 44 B, 'SHOU' 52 B (three words, spells and recovery times), 'WOOP' 8 B, 'PROJ' 72 B, 'LIGH' 64 B,
+      'ARTO' 16 B, 'EXPL' 64 B.
+    - Written by `osk-records` (tools/oskc/magic_records.cpp); `osk-records dump --table SPEL|MGEF|...` prints them.
+    - Live records.osk: 91 tables (SPEL 827, MGEF 957, ENCH 604, SHOU 75, WOOP 81, PROJ 134, LIGH 435, ARTO 201,
+      EXPL 143).
+  - New module **engine/magic** (`osk_magic`, pure C, no allocation, no actor/gfx/audio dependency):
+    - `magic.h` holds the GMSTs, formulas (`osk_magic_effect_cost/skill_cost/resist_mult`) and the runtime
+      `OskMagic`. Its API is `osk_magic_init/equip/set_shout/set_targets/update/cancel/apply_spell/lights/
+      light_remaining/restore_light`; hooks `OskMagicHooks` {target, hit, raycast, sound, sound_stop}; save blob
+      `OskMagicSave` + `osk_magic_save_fill/parse/apply`.
+    - `magic_data.h` (`osk_magic_data_open`, `osk_magic_load_spell/load_shout/resist_from_spells/load_light`) resolves
+      spells from records.osk.
+    - `magic_fx.h` (`osk_magic_fx_init/update/build_draws/stats`) holds the glow-disc visuals: runtime OSKM meshes
+      created through `OskGpuApi`, EFFECT material, additive, translucent pass.
+  - `engine/actor/actor.h`: `osk_actors_knockback(ref, vel[2], time)`, a ground slide that decays linearly and stops at
+    walls and ledges. It also moves corpses.
+  - `engine/game/player_body.h`:
+    - `osk_body_set_magic_hands(left, right)` hides the drawn weapon (right) or the shield (left) of a spell hand.
+    - `osk_body_hand_pos(hand, out)` returns the world position of the SHIELD/WEAPON bone of the drawn rig.
+  - `engine/save/save.h`: `OSK_SAVE_CHUNK_MAGIC 'MAGC'` v1 (layout in docs/save/SAVE_FORMAT.md).
+  - `engine/app/app.h`: `osk_app_magic_menu()` (toggle) and `osk_app_magic_menu_open()`; main_vita opens the menu on
+    a 0.5 s SELECT hold.
+  - The glue lives in the new `engine/app/app_magic.{h,c}`, compiled into osk / osk-sim and into the two app tests
+    that build app.c (tests/app.cmake, tests/save.cmake).
+  - Input: spell hands take R/L away from attack/block, and SQUARE becomes tap = draw, hold = shout. The new capture
+    trigger `automagic.txt` needs autocombat.txt; on host, use `OSK_AUTOMAGIC`.

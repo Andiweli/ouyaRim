@@ -275,6 +275,9 @@ typedef struct OskMagicSave {
     u32 known[OSK_MAGIC_SAVE_KNOWN]; /* SPEL forms known */
 } OskMagicSave;              /* 104 B */
 #define OSK_MAGIC_SAVE_VERSION 1
+#ifndef __cplusplus
+_Static_assert(sizeof(OskMagicSave) == 104, "MAGC layout (docs/save/SAVE_FORMAT.md)");
+#endif
 /* Snapshot of the runtime part (hands, shout, cooldown, Light) + the caller's known-spell list (truncated to 16). */
 void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMagicSave *out);
 /* Validates a chunk payload (size, version, known_count, finite cooldown/remaining). Returns 1 and fills `out`. */
