@@ -190,6 +190,11 @@ void osk_quest_app_default_config(OskQuestAppConfig *cfg) {
     cfg->instant_scenes = 0;          /* Q2: timed scenes (falls back to instant without SCEN data) */
     cfg->scene_phase_timeout = 20.f;
     cfg->timescale = 20.f;
+    cfg->start_slice_us = 400;
+    { /* OSK_QUEST_START_SLICE=<us> (HOST A/B; 0 = synchronous) */
+        const char *e = getenv("OSK_QUEST_START_SLICE");
+        if (e && *e) cfg->start_slice_us = (u32)strtoul(e, NULL, 10);
+    }
 }
 
 OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
@@ -269,6 +274,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.assume_loaded = cfg->assume_loaded;
     qc.instant_scenes = cfg->instant_scenes && !qc.tables.scen ? 1 : cfg->instant_scenes;
     qc.scene_phase_timeout = cfg->scene_phase_timeout;
+    qc.start_slice_us = cfg->start_slice_us;
     G.qs_mem_size = osk_quest_sys_mem_size(&qc);
     G.qs_mem = malloc(G.qs_mem_size);
     if (!G.qs_mem) return OSK_ERR_NOMEM;

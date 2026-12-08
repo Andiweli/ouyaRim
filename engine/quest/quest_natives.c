@@ -105,7 +105,9 @@ static int q_all_objectives(OskScriptCall *c, void *u, u32 bit) {
 static int q_complete_all(OskScriptCall *c, void *u) { return q_all_objectives(c, u, OSK_QOBJ_COMPLETED); }
 static int q_fail_all(OskScriptCall *c, void *u) { return q_all_objectives(c, u, OSK_QOBJ_FAILED); }
 static int q_get_alias(OskScriptCall *c, void *u) {
-    (void)u;
+    OskQuestSys *qs = QS(u);
+    int qi = osk_q_index(qs, self_form(c));
+    if (qi >= 0 && (qs->qstate[qi].flags & QS_STARTING)) osk_q_start_complete(qs, qi); /* T-QSPIKE: filled first */
     c->ret = osk_script_obj(self_form(c), (u16)(ai(c, 0, 0) + 1));
     return OSK_SCRIPT_DONE;
 }
@@ -636,7 +638,13 @@ static u32 story_from_call(OskScriptCall *c, OskQuestSys *qs) {
     return osk_quest_story_event(qs, &ev);
 }
 static int kw_send_story_event(OskScriptCall *c, void *u) { story_from_call(c, QS(u)); return done(c); }
-static int kw_send_story_event_wait(OskScriptCall *c, void *u) { return ret_b(c, story_from_call(c, QS(u)) != 0); }
+/* SendStoryEventAndWait is latent in the game: it returns once the started quests are up (aliases filled). */
+static int kw_send_story_event_wait(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 n = story_from_call(c, qs);
+    if (n && osk_q_start_wait(qs, c->stack)) return OSK_SCRIPT_LATENT; /* resumed with true by the start queue */
+    return ret_b(c, n != 0);
+}
 
 /* ---------------------------------------------------------------- presentation (hooks, logged once) */
 enum { PK_MESSAGE, PK_FADE, PK_SOUND, PK_MUSIC, PK_IMOD, PK_WEATHER, PK_SHAKE, PK_UI, PK_FX, PK_ANIM, PK_COUNT };

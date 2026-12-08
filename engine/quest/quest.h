@@ -85,6 +85,10 @@ typedef struct OskQuestConfig {
     f32 scene_phase_timeout;   /* seconds a scene phase waits for completion conditions (0 = forever); counted */
     u32 player_race;           /* GetPCIsRace (default NordRace 0x00013746) */
     int player_female;         /* GetPCIsSex */
+    /* T-QSPIKE: story-manager quest starts fill their aliases in time slices: at most this many us of start work per
+     * osk_quest_sys_update period (the event's own call included); the quest is running at once, OnInit and the
+     * startup stage follow when its aliases are filled. 0 (default) = synchronous, as before. */
+    u32 start_slice_us;
 } OskQuestConfig;
 
 void osk_quest_default_config(OskQuestConfig *cfg);
@@ -160,7 +164,10 @@ typedef struct OskStoryEvent {
     u32 keyword;        /* K1 */
     s32 value1, value2; /* V1, V2 */
 } OskStoryEvent;
-/* Runs the story manager tree for an event: returns the number of quests started. */
+/* Runs the story manager tree for an event: returns the number of quests started. With
+ * OskQuestConfig.start_slice_us > 0 the started quests are running at return, but their alias fills, OnInit and
+ * startup stage may complete in later osk_quest_sys_update calls (Skyrim starts story-manager quests asynchronously
+ * too). Scripts that touch a starting quest (SetStage, Start, Stop, GetAlias) finish its start first. */
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
 /* Convenience: the player entered `new_loc` (CLOC). */
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
@@ -190,9 +197,19 @@ typedef struct OskQuestQ2Stats {
     u32 alias_cond_filled, alias_cond_failed, alias_event_filled;
     u32 story_events, story_quests_started;
     u32 scenes_started, scenes_finished, scene_lines, scene_phase_timeouts;
-    u32 alias_fill_us_max;
+    u32 alias_fill_us_max;      /* longest single alias fill (all its slices) */
+    /* T-QSPIKE time-sliced starts */
+    u32 starts_deferred;        /* story-manager starts that did not finish in the event's own call */
+    u32 start_updates_max;      /* most update periods one start took */
+    u32 start_us_max;           /* longest total fill time of one start (all slices) */
+    u32 start_run_us_max;       /* longest single run of the start queue (one slice) */
 } OskQuestQ2Stats;
 void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out);
+/* T-QSPIKE: change OskQuestConfig.start_slice_us after create, from the next osk_quest_sys_update on (0 = synchronous;
+ * finishes pending starts). */
+void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us);
+/* Quests still starting (alias fills pending). */
+u32 osk_quest_starts_pending(const OskQuestSys *qs);
 
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
@@ -389,6 +406,7 @@ typedef struct OskQuestAppConfig {
     int instant_scenes;        /* default 0 since Q2 (timed scenes); 1 = Q1 instant scenes */
     f32 scene_phase_timeout;   /* default 20 s (see OskQuestConfig) */
     f32 timescale;
+    u32 start_slice_us;        /* T-QSPIKE: OskQuestConfig.start_slice_us (default 400; 0 = synchronous starts) */
 } OskQuestAppConfig;
 void osk_quest_app_default_config(OskQuestAppConfig *cfg);
 OskResult osk_quest_init(const OskQuestAppConfig *cfg);

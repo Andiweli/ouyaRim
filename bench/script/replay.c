@@ -569,6 +569,11 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         osk_script_stats(vm, &b);
         u32 us = (u32)(osk_time_us() - t0);
         if (frame_us) frame_us[f] = us;
+        {
+            static s32 slow_us = -2; /* OSK_REPLAY_SLOW=<us>: log every frame at least that long */
+            if (slow_us == -2) { const char *e = getenv("OSK_REPLAY_SLOW"); slow_us = e && *e ? atoi(e) : -1; }
+            if (slow_us >= 0 && us >= (u32)slow_us) OSK_LOGI("SLOW frame %u: %u us", (unsigned)f, (unsigned)us);
+        }
         busy_us += us;
         instr += b.instructions - a.instructions;
         if (b.instructions != a.instructions) { active_us += us; active_frames++; }
@@ -684,6 +689,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                  res->scenes_finished, res->scene_lines, res->scene_timeouts, res->alias_cond_filled, res->alias_cond_failed,
                  res->alias_fill_us_max, res->alias_event_filled, res->cond_evals, res->cond_unknown, res->story_events,
                  res->story_started);
+        OSK_LOGI("replay starts (T-QSPIKE): deferred %u, most updates for one start %u, longest start %u us of fills, longest "
+                 "start slice %u us", q2.starts_deferred, q2.start_updates_max, q2.start_us_max, q2.start_run_us_max);
         OskQuestQ3Stats q3;
         osk_quest_q3_stats(qs, &q3);
         res->scene_heard = ds.scene_heard;
@@ -716,6 +723,11 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                  (unsigned)g_bot.world, (unsigned)g_bot.cell);
     res->other_quest_stages = g_log.other_stages;
     if (frame_us && f) {
+        const char *dump = getenv("OSK_REPLAY_FRAMES"); /* T-QSPIKE: raw per-frame us (u32 LE) for cross-run analysis */
+        if (dump && *dump) {
+            FILE *fp = fopen(dump, "ab");
+            if (fp) { fwrite(&f, 4, 1, fp); fwrite(frame_us, 4, f, fp); fclose(fp); }
+        }
         qsort(frame_us, f, sizeof(u32), cmp_u32);
         res->frame_us_p50 = frame_us[f / 2];
         res->frame_us_p99 = frame_us[(u32)((u64)f * 99 / 100)];
