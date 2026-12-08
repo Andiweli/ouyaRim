@@ -194,3 +194,15 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   (1.65 ms running -> 5.35 ms wedged; fixed route 0.52 ms EMULATOR). **Re-stage the Vita** (VPK + `cat
   bench/routes/*.route > route.txt`, 5 routes incl. interior) for the next HARDWARE run. Baselines updated only for
   walk + interior; others drift from merges (lead re-baseline).
+- T-Q3 (branch t3/quest-dialogue-integration): quest <-> world integration. Scene lines show/voice only when the speaker
+  is loaded and within 1500 units of the player (scenes still advance; Vita3K: 0 heard / 26 silent from far-away town
+  scenes while standing in Riverwood). osk_quest_load resets the VM (osk_script_reset) and globals to record values; the
+  app.c GLOB workaround is gone; running script threads are saved (STK2) and restored, so the real-data save round trip
+  is byte-identical (the test_app_save KNOWN ISSUE is now an assertion). GameHour/GameDay/GameMonth/GameYear/
+  GameDaysPassed follow the env clock, script writes move it. Objective text with <Alias=...> names, objective
+  targets (live/moved/placed positions, location marker outside the player's space) and HUD compass quest markers;
+  the ui journal uses the quest module's QUST/STRP (2.47 MB less resident). CLOC from the player's location (OSKX
+  XLCN, else soundscape OSSC) and KILL from player combat kills. Three-state ref enable (scripts can Enable initially
+  disabled persistent refs in world + actors), actors honour quest Disable/MoveTo (small hook in engine/actor, A1).
+  GetIsVoiceType/GetIsRace/GetIsSex use the traits NPC_. MQ101 replay counts unchanged (the replay has no player
+  movement or kills). Details: docs/quest/README.md (Q3).

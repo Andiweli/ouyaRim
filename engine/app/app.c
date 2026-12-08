@@ -1521,6 +1521,19 @@ static void quest_world_frame(void) {
         Q3.location_set = 1;
         osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
     }
+    if ((A.frame_index % 1800u) == 900u) { /* Q3 status (correctness evidence in emulator/hardware logs) */
+        OskQuestQ3Stats q3;
+        OskDialogueStats ds;
+        osk_quest_q3_stats(qs, &q3);
+        osk_dialogue_stats(&ds);
+        u32 near = 0;
+        for (u32 i = 0; i < Q3.ntargets; i++) near += Q3.targets[i].in_player_space;
+        OSK_LOGI("quest: Q3 location %08x (%u changes, %u quests started) | targets %u (%u in player space) | scene lines "
+                 "heard %u silent %u | kills %u | clock days %.3f (%u script writes)", (unsigned)Q3.location,
+                 (unsigned)q3.loc_changes, (unsigned)q3.loc_quests_started, (unsigned)Q3.ntargets, (unsigned)near,
+                 (unsigned)ds.scene_heard, (unsigned)ds.scene_unheard, (unsigned)q3.kills, osk_quest_game_days(qs),
+                 (unsigned)q3.clock_script_writes);
+    }
 }
 static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
 static void quest_step(f32 dt, const OskInput *in) {

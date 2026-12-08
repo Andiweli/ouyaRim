@@ -170,8 +170,8 @@ named new field/flag rather than changing existing layouts.
 - **Landscape runtime (W2, 2026-12-08; engine APIs only, no contract change):** world.h: `OskWorldConfig.gpu`
   (synthetic meshes; NULL disables tree LOD + water planes), `tree_lod_enabled`, `tree_lod_cells` (16), `water_enabled`,
   `landscape_heap_bytes`; stats `refs_hidden_enable`, `tree_*`, `water_draws`; `osk_world_set_ref_state_fn(fn, user)`
-  (fn(form) -> 1 disabled / 0 enabled / -1 unknown; only 1 overrides the initial state; evaluated for PERSISTENT and
-  ENABLE_PARENT refs, every 30 frames),
+  (fn(form) -> 1 disabled / 0 enabled / -1 unknown; Q3: 1 and 0 both override the initial state and enable parents; evaluated
+  for PERSISTENT and ENABLE_PARENT refs, every 30 frames),
   `osk_world_ref_enabled(cell_id, ref_index)`, `osk_world_water_table()` (OSKQ, read at open). Enable parents: child
   hidden = parent hidden XOR OPPOSITE, parent looked up in its own cell, then across ready cells by form id, then the
   callback, then its own DISABLED flag. New module engine/grass (`osk_grass_init/frame/stats/shutdown`, budgets in
@@ -215,3 +215,27 @@ named new field/flag rather than changing existing layouts.
   `osk-records` exits 3 without writing if records.osk or actor_records.osk would lose an existing entry/table kind
   (`--no-keep-existing`, or a converter that no longer produces a table); `--allow-drop` overrides
   (tools/oskc/records_guard.h).
+- **Quest/world integration (Q3, 2026-12-08; engine APIs + one save-blob section, no records change):**
+  `engine/quest/quest.h`: `osk_quest_ref_enable_state(qs, ref)` -> `OSK_QREF_DEFAULT` (-1, follow the placement) /
+  `OSK_QREF_ENABLED` (0) / `OSK_QREF_DISABLED` (1), enable-parent chains included; `osk_quest_ref_moved(qs, ref, pos, rot,
+  world, cell)` (MoveTo/SetPosition/PlaceAtMe); `OskQuestWorldFns {ref_position, actor_traits_npc, user}` +
+  `osk_quest_sys_set_world_fns` (live positions for markers; traits NPC_ for GetIsVoiceType/GetIsRace/GetIsSex);
+  `osk_quest_actor_killed(qs, victim, killer)` (dead flag, GetDeadCount, OnDeath to the ref and its aliases, 'KILL' story
+  event R1 killer / R2 victim / L1 location); `osk_quest_sys_sync_clock(qs, &game_days)` (writes GameHour, GameDaysPassed,
+  GameDay/Month/Year from the GLOB record date; returns 1 with the new time when scripts wrote GameHour/GameDaysPassed)
+  and `osk_quest_game_days`; `osk_quest_objective_text(qs, quest, obj, buf, cap)` (<Alias=...> substituted);
+  `OskQuestTarget` + `osk_quest_objective_targets` / `osk_quest_active_targets` (HUD quest first, `active` flag,
+  `approx` = location marker, `in_player_space`); `osk_quest_q3_stats`; app singleton `osk_quest_set_player_space(world,
+  interior_cell)`. `osk_quest_load` now resets the VM and globals before restoring.
+  `engine/script/script_vm.h`: `osk_script_reset(vm)` (drops instances, threads, events, timers; keeps classes, natives,
+  clock); stats `stacks_restored`, `stacks_dropped_on_load`. Save blob: 'STK2' section (restorable threads: state, wait
+  left, pending value, frames by class + function index/name + pc/base + instance, registers) replaces 'STAK' (still read
+  and skipped); documented in shared/include/osk/script.h. Threads whose class/function no longer matches are dropped
+  (counted).
+  `engine/dialogue/dialogue.h`: `OskDialogueConfig.scene_hearing_radius` (1500), `osk_dialogue_set_listener(pos, world,
+  cell)` (call per frame; init clears it; unset = every scene line is heard), stats `scene_heard/scene_unheard`.
+  `engine/actor/actor.h` (A1-owned, additive): `OskActorRefState {enable, moved, pos, heading, world, cell}` +
+  `osk_actors_set_ref_state_fn(fn, user)`.
+  `engine/audio/soundscape.h`: `osk_soundscape_cell_location(world, gx, gy, interior_cell)` (LCTN from OSSC).
+  `engine/ui`: the journal reads `osk_quest_tables(qs)->qust` + `osk_quest_objective_text`; no QUST/STRP copy.
+  Details: docs/quest/README.md (Q3 section).
