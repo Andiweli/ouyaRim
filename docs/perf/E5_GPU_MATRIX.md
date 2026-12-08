@@ -182,7 +182,7 @@ also lists the offending textures and payloads. It logs three `[gfx] audit:` lin
 
 | check | result | evidence |
 |---|---|---|
-| Full mip chains | **0 streamed textures without mips.** 2 textures have a short chain (`partial chain 2`: more than 2 levels short of the full chain; sizes logged). The only no-mip textures are the 8x8 built-ins (default/white), which can't minify, so they no longer count | EMULATOR audit lines; same converter output as hardware |
+| Full mip chains | **0 streamed textures without mips and 0 with a short chain** (more than 2 levels short of 1x1; up to 32 and 8 offenders are logged). The only exceptions are the 8x8 built-in textures (default white, flat normal), which are excluded | EMULATOR audit lines; same converter output as hardware |
 | Textures, VBs and IBs in CDRAM | everything is in CDRAM **until the CDRAM pool is full**; then payloads spill into the main pool. At the default bridge pose with fresh streaming nothing is in main. At the meadow pose and at the end of the flythrough, 25-94 textures (4.0-10.6 MB) and 9-87 meshes (0.5-4.0 MB) are in main (lists logged). Microbenchmark: textures in main sample +68% slower, VBs +31% | EMULATOR audit; HARDWARE_CONSTRAINTS.md |
 | Depth not stored or loaded across scenes | **yes**: S8D24 tiled depth, no force load and no force store, background-depth clear. Memory is touched only on partial renders, which the probe checks on hardware | init log + audit line |
 | Scenes per frame | **1** (the frame never splits into more than one scene; the parameter buffer is 16 MB) | audit line |
@@ -190,7 +190,7 @@ also lists the offending textures and payloads. It logs three `[gfx] audit:` lin
 
 Fixes made:
 - the audit itself (a new runtime counter);
-- the no-mips threshold, so the 8x8 built-ins no longer show up (2 → 0);
+- the no-mips and short-chain thresholds, so the 8x8 built-ins no longer show up (no mips 2 → 0, short chain 2 → 0);
 - the memory items below.
 
 The main-memory spill is a placement trade-off, not a clear bug. The matrix's `tex_tiny` and `tex_lod_bias` variants

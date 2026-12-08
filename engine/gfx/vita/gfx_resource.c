@@ -970,7 +970,10 @@ void gfx_resource_audit(OskGfxAudit *a, int log_details) {
             if (log_details && logged_nomip++ < 32)
                 GFX_LOGI("audit: texture without mips: %ux%u fmt %u (%u KB, %s)", o->width, o->height, o->format, kb,
                          o->mem.pool == GFX_POOL_MAIN ? "main" : "CDRAM");
-        } else if (o->mips + 2 < full) {
+        } else if (mn > 8 && (u32)o->mips + 2 < full) {
+            if (log_details && a->tex_partial_mips < 8)
+                GFX_LOGI("audit: texture with a short mip chain: %ux%u fmt %u mips %u of %u", o->width, o->height,
+                         o->format, (u32)o->mips, full);
             a->tex_partial_mips++;
         }
     }

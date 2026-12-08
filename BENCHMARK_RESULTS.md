@@ -435,7 +435,7 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   - Residency bug: after the routes, every pose had 106-160 requests stuck behind pinned textures (tex
     53,099/53,248 KB, 6 texture evictions in total). whiterun_vista drew 471 instead of 668 draws, meadow 442
     instead of 1072. After the fix: 0 pending, and the fresh-launch counts exactly (1190/668/1072/1218).
-  - Audit: 1 scene/frame; depth has no force load/store; 0 streamed textures without mips (2 short chains). When
+  - Audit: 1 scene/frame; depth has no force load/store; 0 streamed textures without mips or with short chains (the 8x8 built-ins are excluded). When
     CDRAM is full, up to 94 textures (10.6 MB) and 87 meshes (6.8 MB) spill into main memory (peak breakdown in the
     doc).
 - **Decision:** merge. Then have the user run the staged VPK (routes + matrix in one launch, ~15 min; instructions
