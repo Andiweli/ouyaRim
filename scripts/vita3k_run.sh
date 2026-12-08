@@ -17,8 +17,9 @@
 #                        repeatable, PNGs land in the results folder as window_<SECS>s.png
 #   --title-screen       OpenSK: show the title screen at boot (default: write ux0:data/opensk/autostart.txt
 #                        for the run so the app boots straight into the game; removed afterwards)
-#   --surface-sync       run with a private config copy that enables surface sync, so the app's own
+#   --surface-sync       enable surface sync in the run's private config copy, so the app's own
 #                        framebuffer dumps (BMP) contain the image (the shared config.yml is untouched)
+# Emulator audio is always muted (private config copy with audio-volume 0).
 #
 # Exit: 0 ok | 1 crash marker or emulator failure | 2 usage/setup | 3 emulator busy |
 #       4 the app wrote no log | 5 --done-marker never seen
@@ -37,7 +38,7 @@ LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
 CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
 
 die() { echo "vita3k_run: $*" >&2; exit 2; }
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 title_screen=0 autostart_made=0 surface_sync=0 vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
 data=()
@@ -166,11 +167,14 @@ fi
 touch "$out/.start"
 
 # --- run ---------------------------------------------------------------------------------
-cfg_args=()
-if [ "$surface_sync" = 1 ]; then
-  sed -e 's/^disable-surface-sync: .*/disable-surface-sync: false/' \
-    "$(dirname "$VITA3K_FS")/config.yml" > "$out/vita3k_config.yml" && cfg_args=(-c "$out/vita3k_config.yml")
-fi
+# Always run from a private config copy with emulator audio muted (audio-volume 0: the user works next to these runs;
+# the app's audio code still runs, only the emulator output is silent). The shared config.yml is never modified here.
+ss_expr='s/^audio-volume: .*/audio-volume: 0/'
+[ "$surface_sync" = 1 ] && ss_expr='s/^disable-surface-sync: .*/disable-surface-sync: false/'
+sed -e "$ss_expr" -e 's/^audio-volume: .*/audio-volume: 0/' \
+  "$(dirname "$VITA3K_FS")/config.yml" > "$out/vita3k_config.yml" || die "cannot write private config"
+grep -q '^audio-volume: 0$' "$out/vita3k_config.yml" || echo 'audio-volume: 0' >> "$out/vita3k_config.yml"
+cfg_args=(-c "$out/vita3k_config.yml")
 "$VITA3K_BIN" ${cfg_args[@]+"${cfg_args[@]}"} --frontend sdl -r "$title" > "$out/vita3k.out" 2>&1 &
 emu_pid=$!
 start=$SECONDS
