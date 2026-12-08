@@ -97,6 +97,121 @@ void sphere_of(const V *v, size_t n, const f32 *mn_in, const f32 *mx_in, f32 *ou
     out[3] = std::sqrt(r2);
 }
 
+// 3x4 row-major affine helpers (column vectors)
+void m34_mul(const f32 *a, const f32 *b, f32 *r) {
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) r[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j];
+        r[i * 4 + 3] = a[i * 4] * b[3] + a[i * 4 + 1] * b[7] + a[i * 4 + 2] * b[11] + a[i * 4 + 3];
+    }
+}
+bool m34_inverse(const f32 *m, f32 *r) {
+    f32 a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+    f32 A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    f32 det = a * A + b * B + c * C;
+    if (std::fabs(det) < 1e-20f) return false;
+    f32 id = 1.f / det;
+    f32 R[9] = {A * id, -(b * i - c * h) * id, (b * f - c * e) * id,
+                B * id, (a * i - c * g) * id, -(a * f - c * d) * id,
+                C * id, -(a * h - b * g) * id, (a * e - b * d) * id};
+    for (int k = 0; k < 3; k++) {
+        r[k * 4 + 0] = R[k * 3 + 0]; r[k * 4 + 1] = R[k * 3 + 1]; r[k * 4 + 2] = R[k * 3 + 2];
+        r[k * 4 + 3] = -(R[k * 3 + 0] * m[3] + R[k * 3 + 1] * m[7] + R[k * 3 + 2] * m[11]);
+    }
+    return true;
+}
+
+// Skinned shape in a static mesh (tree wind bones, cloth banners, cobwebs, posed dead animals): assembles triangles
+// from the skin partitions when the shape data has none, and measures the NIF's own node pose,
+// p' = sum_b w_b * BoneWorld_b * SkinToBone_b * inverse(ShapeWorld) * p (same chain as skin.cpp, where it reproduces
+// the bind pose of actor meshes to 0.0000 units). With apply_pose the posed positions replace the bind (shape-space)
+// positions; by default the bind pose is kept because the node pose of trees / banners is far from bind (up to
+// 1273 units for pines) and has not been verified against the game. Returns the max |posed - bind|.
+f32 bake_skinned_static(NifGeom &g, bool apply_pose) {
+    const NifSkin &sk = g.skin;
+    size_t nv = g.pos.size() / 3;
+    if (g.tris.empty()) {
+        for (const NifSkinPartition &p : sk.parts)
+            for (u32 t : p.tris) g.tris.push_back(t < p.vmap.size() ? p.vmap[t] : 0);
+        // drop degenerates introduced by remapping
+        std::vector<u32> keep;
+        for (size_t i = 0; i + 2 < g.tris.size(); i += 3) {
+            u32 a = g.tris[i], b = g.tris[i + 1], c = g.tris[i + 2];
+            if (a == b || b == c || a == c || a >= nv || b >= nv || c >= nv) continue;
+            keep.insert(keep.end(), {a, b, c});
+        }
+        g.tris.swap(keep);
+    }
+    // per-vertex influences (nif bone, weight)
+    std::vector<std::vector<std::pair<u16, f32>>> inf(nv);
+    if (!sk.vertex_weights.empty()) {
+        for (size_t i = 0; i < nv && i < sk.vertex_weights.size(); i++) inf[i] = sk.vertex_weights[i];
+    } else {
+        for (const NifSkinPartition &p : sk.parts) {
+            u32 wpv = p.weights_per_vertex;
+            if (!wpv || p.weights.size() < p.vmap.size() * wpv || p.bone_idx.size() < p.vmap.size() * wpv) continue;
+            for (size_t v = 0; v < p.vmap.size(); v++) {
+                u32 gv = p.vmap[v];
+                if (gv >= nv || !inf[gv].empty()) continue;
+                for (u32 k = 0; k < wpv; k++) {
+                    f32 w = p.weights[v * wpv + k];
+                    u8 bi = p.bone_idx[v * wpv + k];
+                    if (w > 0.f && bi < p.bones.size()) inf[gv].push_back({p.bones[bi], w});
+                }
+            }
+        }
+    }
+    f32 winv[12];
+    if (!m34_inverse(sk.shape_world, winv)) return 0.f;
+    std::vector<std::array<f32, 12>> skin_m(sk.bone_names.size());
+    std::vector<u8> ok(sk.bone_names.size(), 0);
+    for (size_t b = 0; b < sk.bone_names.size(); b++) {
+        if (b >= sk.bone_world_valid.size() || !sk.bone_world_valid[b] || b >= sk.skin_to_bone.size()) continue;
+        f32 t[12];
+        m34_mul(sk.bone_world[b].data(), sk.skin_to_bone[b].data(), t);
+        m34_mul(t, winv, skin_m[b].data());
+        ok[b] = 1;
+    }
+    f32 max_d = 0.f;
+    for (size_t i = 0; i < nv; i++) {
+        f32 acc[3] = {0, 0, 0}, wsum = 0;
+        bool good = !inf[i].empty();
+        for (auto &bw : inf[i]) {
+            if (bw.first >= ok.size() || !ok[bw.first]) { good = false; break; }
+            const f32 *m = skin_m[bw.first].data();
+            const f32 *p = &g.pos[i * 3];
+            for (int k = 0; k < 3; k++) acc[k] += bw.second * (m[k * 4] * p[0] + m[k * 4 + 1] * p[1] + m[k * 4 + 2] * p[2] + m[k * 4 + 3]);
+            wsum += bw.second;
+        }
+        if (!good || wsum <= 0.f) continue;
+        f32 np[3];
+        for (int k = 0; k < 3; k++) np[k] = acc[k] / wsum;
+        if (!apply_pose) {
+            for (int k = 0; k < 3; k++) max_d = std::max(max_d, std::fabs(np[k] - g.pos[i * 3 + k]));
+            continue;
+        }
+        // rotate normals / tangents with the dominant bone (approximation; identity at bind pose)
+        u16 dom = inf[i][0].first;
+        f32 dw = inf[i][0].second;
+        for (auto &bw : inf[i]) if (bw.second > dw) { dw = bw.second; dom = bw.first; }
+        const f32 *m = skin_m[dom].data();
+        auto rot = [&](std::vector<f32> &v) {
+            if (v.size() < (i + 1) * 3) return;
+            f32 *d = &v[i * 3], o[3];
+            for (int k = 0; k < 3; k++) o[k] = m[k * 4] * d[0] + m[k * 4 + 1] * d[1] + m[k * 4 + 2] * d[2];
+            f32 l = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+            if (l > 1e-12f) for (int k = 0; k < 3; k++) d[k] = o[k] / l;
+        };
+        rot(g.nrm);
+        rot(g.tan);
+        rot(g.bitan);
+        for (int k = 0; k < 3; k++) {
+            max_d = std::max(max_d, std::fabs(np[k] - g.pos[i * 3 + k]));
+            g.pos[i * 3 + k] = np[k];
+        }
+    }
+    return max_d;
+}
+
 }  // namespace
 
 ShapeClass classify_shape(const NifGeom &g) {
@@ -277,8 +392,26 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
 bool convert_nif(const u8 *data, size_t size, const std::string &path, const MeshOptions &opt, MeshResult &out,
                  std::string &err) {
     NifFile nif;
-    if (!nif_parse(data, size, nif, err)) return false;
-    return build_mesh(nif, path, opt, out, err);
+    NifParseOptions po;
+    po.skinned = opt.bake_skinned;
+    if (!nif_parse(data, size, po, nif, err)) {
+        if (!po.skinned) return false;
+        po.skinned = false;  // unsupported skin data: retry skipping skinned shapes
+        if (!nif_parse(data, size, po, nif, err)) return false;
+    }
+    if (po.skinned) {
+        for (NifGeom &g : nif.geoms) {
+            if (!g.skinned) continue;
+            f32 d = bake_skinned_static(g, opt.skinned_node_pose);
+            out.stats.skinned_baked++;
+            out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
+        }
+    }
+    MeshStats pre = out.stats;
+    if (!build_mesh(nif, path, opt, out, err)) return false;
+    out.stats.skinned_baked = pre.skinned_baked;
+    out.stats.skinned_pose_max_offset = pre.skinned_pose_max_offset;
+    return true;
 }
 
 bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &opt, MeshResult &out, std::string &err) {
@@ -301,6 +434,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     struct Pending { const NifGeom *g; u16 batch; };
     std::vector<Pending> pend;
     std::map<std::pair<u16, u16>, u16> batch_of;  // (material, submesh flags) -> batch
+    u32 cloud_shapes = 0;                          // BSSkyShaderProperty cloud shapes seen (sky_layer)
     for (const NifGeom &g : nif.geoms) {
         if (g.tris.empty()) continue;
         if (opt.skip_non_render) {
@@ -311,12 +445,12 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         u16 subflags = 0;
         if (g.billboard) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes++; }
         if (g.has_controller || g.parent_animated) { subflags |= OSK_SUBMESH_ANIMATED; st.animated_shapes++; }
+        if (g.skinned) subflags |= OSK_SUBMESH_SKIN_BAKED;
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
-        if ((m.flags & OSK_MAT_SKY) && m.sky_object == 3 && g.name.size() >= 3 && std::isdigit((unsigned char)g.name[0]) &&
-            std::isdigit((unsigned char)g.name[1]) && g.name[2] == '_') {
-            int nn = (g.name[0] - '0') * 10 + (g.name[1] - '0');
-            if (nn >= 1) m.sky_layer = (u8)(nn - 1);  // distinct material per layer -> one submesh per layer
+        if ((m.flags & OSK_MAT_SKY) && m.sky_object == 3) {
+            // cloud shapes: one layer per shape in scene-graph order (distinct material -> one submesh per layer)
+            m.sky_layer = (u8)std::min<u32>(cloud_shapes++, 255);
         }
         st.shader_blocks[g.mat.shader_block.empty() ? "<none>" : g.mat.shader_block]++;
         u16 mi = 0xFFFF;

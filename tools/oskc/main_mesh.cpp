@@ -65,6 +65,8 @@ int main(int argc, char **argv) {
         else if (a == "--report") report = next();
         else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
         else if (a == "--no-optimize") opt.optimize = false;
+        else if (a == "--skinned-node-pose") opt.skinned_node_pose = true;
+        else if (a == "--no-skinned") opt.bake_skinned = false;
         else if (a == "--textures") textures = true;
         else if (a == "--tex-out") tex_out = next();
         else if (a == "--tangents") {
@@ -126,7 +128,10 @@ int main(int argc, char **argv) {
                                        "REFRACTION", "EFFECT_FALLOFF", "SOFT_EFFECT", "EFFECT_LIT", "PALETTE_COLOR",
                                        "PALETTE_ALPHA", "SOFT_LIGHT", "RIM_LIGHT", "SHADER_ANIM"};
     const int kFlagNames = (int)(sizeof flag_names / sizeof flag_names[0]);
-    u64 skip_editor = 0, skip_emitter = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0;
+    u64 skip_editor = 0, skip_emitter = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0;
+    f32 baked_max_off = 0;
+    std::string baked_max_path;
+    std::vector<std::string> posed_list;  // baked skinned meshes whose NIF pose differs from bind (> 1 unit)
     std::vector<std::string> nonrender_list;
     static const char *class_names[] = {"LIT", "LIT_NM", "FOLIAGE", "EFFECT", "SKIN", "HAIR", "WATER", "SKY", "LOD"};
 
@@ -201,6 +206,9 @@ int main(int argc, char **argv) {
             refraction += s.refraction_materials;
             animated += s.animated_shapes;
             billboard += s.billboard_shapes;
+            baked += s.skinned_baked;
+            if (s.skinned_pose_max_offset > baked_max_off) { baked_max_off = s.skinned_pose_max_offset; baked_max_path = it.path; }
+            if (s.skinned_pose_max_offset > 1.f) posed_list.push_back(it.path + fmt(" (%.1f)", s.skinned_pose_max_offset));
             nm_meshes += s.vertex_format == OSK_VF_STATIC_NM;
             split_meshes += s.submeshes > s.materials;
             for (auto &kv : s.shader_blocks) shader_blocks[kv.first] += kv.second;
@@ -336,6 +344,10 @@ int main(int argc, char **argv) {
              (unsigned long long)skip_editor, (unsigned long long)skip_emitter, nonrender_list.size());
     t += fmt("refraction materials %llu, shapes in ANIMATED submeshes %llu, BILLBOARD shapes %llu\n",
              (unsigned long long)refraction, (unsigned long long)animated, (unsigned long long)billboard);
+    t += fmt("skinned shapes baked to static (SKIN_BAKED, bind pose) %llu; NIF node pose vs bind: max %.3f units (%s); "
+             "meshes whose node pose is > 1 unit away from bind (%zu, not applied):\n",
+             (unsigned long long)baked, baked_max_off, baked_max_path.c_str(), posed_list.size());
+    for (auto &pl : posed_list) t += "  " + pl + "\n";
     t += "material flags (materials):\n";
     for (auto &kv : mat_flags) t += fmt("  %-26s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
     t += "shader classes (materials):\n";

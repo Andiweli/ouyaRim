@@ -26,6 +26,10 @@ struct MeshOptions {
     // material gets OSK_MAT_MODEL_SPACE_NORMALS and the mesh stays STATIC (no tangents).
     bool lod_drop_normal_maps = false;
     bool skip_non_render = true;                   // drop EditorMarker / emitter shapes (ShapeClass::Skip*)
+    // Skinned shapes in static meshes (pine trees, banners, cobwebs, dead animals) are baked with the NIF's own
+    // node pose into static geometry (OSK_SUBMESH_SKIN_BAKED). Actors go through osk-skin instead.
+    bool bake_skinned = true;
+    bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (unverified, see report)
 };
 
 struct MeshStats {
@@ -57,6 +61,8 @@ struct MeshStats {
     u32 refraction_materials = 0;     // OSK_MAT_REFRACTION
     u32 animated_shapes = 0;          // shapes in OSK_SUBMESH_ANIMATED submeshes
     u32 billboard_shapes = 0;
+    u32 skinned_baked = 0;            // skinned shapes baked to static (convert_nif)
+    f32 skinned_pose_max_offset = 0;  // max |posed - shape-space| of baked vertices (0 = bind pose)
     std::map<std::string, u32> shader_blocks;
     std::map<std::string, u32> unhandled_blocks;
     std::map<std::string, u32> block_types;

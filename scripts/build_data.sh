@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-command offline conversion of everything the vertical slice uses (owner: lead; B5 2026-12-08).
-# Reads the user's Skyrim LE install read-only; writes paks to $OSK_DATA_OUT (default ../OpenSK-Vita-data).
+# Reads the user's Skyrim LE install read-only; writes paks to $OSK_DATA_OUT (default ~/OpenSK-Vita-data).
 #
 # Every pak is written under a temporary name and renamed into place when complete (other agents and Vita3K read
 # the paks concurrently). Skip slow stages with OSK_SKIP_AUDIO=1, OSK_SKIP_ANIM=1, OSK_SKIP_COLLISION=1,
@@ -16,7 +16,10 @@
 #  7. collision.osk, records.osk, audio
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${OSK_DATA_OUT:-$(cd "$ROOT/.." && pwd)/OpenSK-Vita-data}"
+# default: the shared data dir (also from git worktrees, whose parent is not the project parent)
+if [ -n "${OSK_DATA_OUT:-}" ]; then OUT="$OSK_DATA_OUT"
+elif [ -d "$HOME/OpenSK-Vita-data" ]; then OUT="$HOME/OpenSK-Vita-data"
+else OUT="$(cd "$ROOT/.." && pwd)/OpenSK-Vita-data"; fi
 DATA="${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}"
 B="$ROOT/build/host/tools/oskc"
 export OSK_DATA_OUT="$OUT" SKYRIM_DATA="$DATA"

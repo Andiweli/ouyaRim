@@ -1,6 +1,7 @@
 // B4 host tests: Havok collision -> OSKH, and skinned NIF -> OSKM SKINNED. All inputs are synthesised
 // in memory (tiny NIF byte buffers); no Bethesda data is read.
 #include "collision.h"
+#include "mesh.h"
 #include "nif.h"
 #include "skin.h"
 #include "util.h"
@@ -593,6 +594,27 @@ static void test_skin_basic(int &fails) {
     CHECK(half == 1);
     CHECK(quarter == 1);
     CHECK(sh->skel_bone_offset == 0);  // no OSKS binding requested
+
+    // v1.3 static bake: the same skinned NIF through the STATIC pipeline (osk-mesh) -> one SKIN_BAKED submesh at
+    // the bind pose (shape transform baked: x + 1), triangles taken from the skin partition.
+    {
+        MeshOptions mo;
+        MeshResult mr;
+        CHECK(convert_nif(nifb.data(), nifb.size(), "meshes/test/banner.nif", mo, mr, err));
+        CHECK(validate_oskm(mr.payload.data(), mr.payload.size()).empty());
+        OskMeshHeader mh;
+        std::memcpy(&mh, mr.payload.data(), sizeof mh);
+        OskSubmesh msm;
+        std::memcpy(&msm, mr.payload.data() + mh.submesh_offset, sizeof msm);
+        CHECK(mh.vertex_format != OSK_VF_SKINNED && mh.submesh_count == 1 && msm.index_count == 6);
+        CHECK(msm.flags & OSK_SUBMESH_SKIN_BAKED);
+        CHECK(mr.stats.skinned_baked == 1 && mr.stats.skinned_pose_max_offset < 1e-3f);
+        CHECK(mh.bounds_min[0] > 0.5f && mh.bounds_max[0] < 11.5f);
+        MeshOptions mo2;
+        mo2.bake_skinned = false;
+        MeshResult mr2;
+        CHECK(!convert_nif(nifb.data(), nifb.size(), "meshes/test/banner.nif", mo2, mr2, err));
+    }
 
     // v1.3 skeleton binding: synthetic OSKS with names {"NPC Root [Root]", "bone 1 [b1]", "Other"} -> mesh bone 0
     // ("Bone 0 [B0]") unresolved, mesh bone 1 resolves case-insensitively to skeleton bone 1.

@@ -101,11 +101,14 @@ enum { OSK_CLAMP_S = 1u << 0, OSK_CLAMP_T = 1u << 1 };
 /* OskSubmesh.flags */
 enum {
     OSK_SUBMESH_BILLBOARD = 1u << 0, /* came from NiBillboardNode: geometry stored static, runtime may face camera */
-    OSK_SUBMESH_ANIMATED = 1u << 1   /* [v1.3] the shape or an ancestor node has a controller (transform/visibility/
+    OSK_SUBMESH_ANIMATED = 1u << 1,  /* [v1.3] the shape or an ancestor node has a controller (transform/visibility/
                                         morph, NiBSAnimationNode; e.g. birds, bats, catapult arms, shrine rings,
                                         sharpening wheels): stored at the bind pose. Sequence managers alone (doors,
                                         chests: NiControllerManager / NiMultiTargetTransformController) do not set
                                         it. Informational: draw at the bind pose unless the runtime animates it. */
+    OSK_SUBMESH_SKIN_BAKED = 1u << 2 /* [v1.3] from a skinned shape in a static NIF (pine-tree wind bones, cloth
+                                        banners, cobwebs, dead animals): baked at the skin BIND pose into static
+                                        geometry. Draw as static. */
 };
 
 /* Shapes the converter DROPS since v1.3 (never drawn by Skyrim in game, counted in meshes_report):
@@ -148,10 +151,10 @@ typedef struct OskMaterial {
     u8 effect_lighting; /* [v1.3] EFFECT: BSEffectShaderProperty lighting influence 0..255 (see OSK_MAT_EFFECT_LIT) */
     u8 sky_object;     /* [v1.3] SKY (BSSkyShaderProperty) sky object type: 0 texture, 1 sun glare, 2 sky (dome),
                           3 clouds, 5 stars, 7 moon/stars mask; 0 otherwise */
-    u8 sky_layer;      /* [v1.3] SKY clouds (sky_object 3): cloud layer from the shape-name prefix "NN_" of
-                          meshes/sky/clouds.nif as NN - 1 (0..28), matching OskEnvCloud.layer (WTHR ?0TX). The
-                          1-based prefix -> 0-based layer mapping is inferred (29 prefixes = 29 WTHR layers),
-                          not verified in game. 0 otherwise. */
+    u8 sky_layer;      /* [v1.3] SKY clouds (sky_object 3): index of the cloud shape in scene-graph order within the
+                          NIF (meshes/sky/clouds.nif: 29 shapes "01_CDUpper_04" .. "15_...", sorted by name = 29
+                          WTHR cloud layers ?0TX, OskEnvCloud.layer 0..28). Shape index == WTHR layer is inferred
+                          from the matching count, not verified in game. 0 otherwise. */
     u16 param_h[2];    /* [v1.3] half floats. LIT/LIT_NM/FOLIAGE/SKIN/HAIR: [0] LightingEffect1 (soft-light wrap),
                           [1] LightingEffect2 (rim power), always stored (OSK_MAT_SOFT_LIGHT / RIM_LIGHT say whether
                           Skyrim enables the term). EFFECT: [0] soft falloff depth (units), [1] 0. */
