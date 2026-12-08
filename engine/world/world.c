@@ -131,6 +131,7 @@ typedef struct WorldState {
     /* lod */
     LodActive *lod_active;
     u32 lod_active_count;
+    s32 lod_root[4]; /* LOD quadtree root rect (cells, inclusive): the grid widened to every terrain/object LOD entry */
     s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
     /* frame */
     u32 frame;
@@ -837,8 +838,8 @@ static void lod_update(void) {
         x0 = align_down((s32)floorf(sel.cam_x - rad), 32), y0 = align_down((s32)floorf(sel.cam_y - rad), 32);
         x1 = (s32)ceilf(sel.cam_x + rad), y1 = (s32)ceilf(sel.cam_y + rad);
     } else {
-        x0 = align_down(W.min_x, 32), y0 = align_down(W.min_y, 32);
-        x1 = W.min_x + W.grid_w - 1, y1 = W.min_y + W.grid_h - 1;
+        x0 = align_down(W.lod_root[0], 32), y0 = align_down(W.lod_root[1], 32);
+        x1 = W.lod_root[2], y1 = W.lod_root[3];
     }
     for (s32 by = y0; by <= y1; by += 32)
         for (s32 bx = x0; bx <= x1; bx += 32)
@@ -1943,6 +1944,20 @@ OskResult osk_world_open(u64 world_key) {
     W.grid_w = h->max_x - h->min_x + 1;
     W.grid_h = h->max_y - h->min_y + 1;
     u32 ncell = h->cell_count, nlod = h->lod_count;
+    W.lod_root[0] = W.min_x, W.lod_root[1] = W.min_y;
+    W.lod_root[2] = h->max_x, W.lod_root[3] = h->max_y;
+    /* The converter writes LOD blocks for a margin around the converted cells (and a child world using its parent's LOD,
+     * WhiterunWorld -> Tamriel, has a tiny grid): root over all of them, or the tree LOD (same margin) floats over a
+     * horizon without terrain. */
+    for (u32 i = 0; i < nlod; i++) {
+            const OskWorldLodEntry *l = &W.lods[i];
+            if (l->kind > 1 || !l->level) continue;
+            s32 lx1 = l->grid_x + (s32)l->level - 1, ly1 = l->grid_y + (s32)l->level - 1;
+            if (l->grid_x < W.lod_root[0]) W.lod_root[0] = l->grid_x;
+            if (l->grid_y < W.lod_root[1]) W.lod_root[1] = l->grid_y;
+            if (lx1 > W.lod_root[2]) W.lod_root[2] = lx1;
+            if (ly1 > W.lod_root[3]) W.lod_root[3] = ly1;
+        }
     size_t gbytes = (size_t)W.grid_w * (size_t)W.grid_h * sizeof(u32);
     size_t bytes = gbytes + ncell * sizeof(u16) + 8 + nlod * (sizeof(u32) * 2 + sizeof(u64) + 2 * sizeof(f32)) + 64;
     W.derived_mem = (u8 *)oskshim_alloc(bytes);
@@ -2003,8 +2018,10 @@ OskResult osk_world_open(u64 world_key) {
     W.stats.open_us = (u32)(oskshim_time_us() - t_open);
     W.stats.index_bytes = e->size;
     W.stats.derived_bytes = (u32)bytes;
-    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s %u KB + %u KB derived, %u prefetched, %u us)",
-             h->editor_id, ncell, nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", e->size >> 10,
+    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, LOD roots x[%d..%d] y[%d..%d], index %s %u KB + %u KB "
+             "derived, %u prefetched, %u us)",
+             h->editor_id, ncell, nlod, W.grid_w, W.grid_h, W.lod_root[0], W.lod_root[2], W.lod_root[1], W.lod_root[3],
+             W.index_resident ? "resident" : "read", e->size >> 10,
              (u32)(bytes >> 10), W.widx_prefetched, W.stats.open_us);
     W.last_world_key = world_key;
     return OSK_OK;
