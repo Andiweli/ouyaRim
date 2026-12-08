@@ -12,6 +12,8 @@
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
 //            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
 //            [--vs-legacy]   (T-V3: pre-T-V3 litnm vertex maths, renormalised tangent frame; default = current shaders)
+//            [--mesh-overlay meshes_lodblk.osk] [--lodblk-off]   (T-D1: extra mesh pak after meshes.osk, e.g. the LOD
+//            blocks with v1.5 levels; with --mesh-lod-px they use their levels unless --lodblk-off)
 //            [--no-tree-lod] [--no-watr]   (v1.4 landscape data: tree LOD billboards, WATR water parameters)
 //            [--grass [--grass-spacing U] [--grass-radius U]]   (v1.4 OSKG procedural grass, reference expansion)
 //            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
@@ -376,6 +378,8 @@ struct Options {
     float lod_dist[3] = {20480.f, 32768.f, 1e9f};
     bool vs_legacy = false;      // T-V3 --vs-legacy: renormalised NM tangent frame (pre-T-V3 litnm_v / litnm_spec_v)
     float mesh_lod_px = 0.f;     // T-E6 --mesh-lod-px: per-mesh LOD (osk/mesh.h v1.5) threshold in pixels; 0 = full detail
+    bool lodblk_lod = true;      // T-D1: distant LOD blocks use their v1.5 levels too when they have them
+                                 // (meshes_lodblk.osk via --mesh-overlay); --lodblk-off = full detail (runtime A/B)
 };
 
 struct DeferredDraw {
@@ -626,7 +630,7 @@ struct Viewer {
     void draw_mesh(Raster &r, const Camera &cam, const OskMeshHeader *m, const float *wm, bool lod_mesh = false,
                    const Texture *lod_normal = nullptr) {
         cur_lod = 0; cur_lod_table = nullptr;
-        if (opt.mesh_lod_px > 0.f && !lod_mesh) {  // same selection as gfx_submit.c / osk-sim (no hysteresis: one frame)
+        if (opt.mesh_lod_px > 0.f && (!lod_mesh || opt.lodblk_lod)) {  // same selection as gfx_submit.c / osk-sim (no hysteresis: one frame)
             u32 sz = 0;
             if (paks.get(cur_mesh_key, &sz) == (const u8 *)m && (cur_lod_table = osk_meshlod_table(m, sz))) {
                 float ps = cam.h * 0.5f / cam.tan_y, cp[3] = {cam.pos.x, cam.pos.y, cam.pos.z};
@@ -989,6 +993,7 @@ struct Viewer {
 
 int main(int argc, char **argv) {
     std::string data = "/Users/jwalr/OpenSK-Vita-data", out = "view.png", weather = "SkyrimClearFF";
+    std::string mesh_overlay; // T-D1 --mesh-overlay
     Camera cam{};
     cam.w = 960; cam.h = 544;
     float yaw_deg = 0, pitch_deg = -10, fov_deg = 65.f;
@@ -1027,6 +1032,8 @@ int main(int argc, char **argv) {
         else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
         else if (a == "--mesh-lod-px") vw.opt.mesh_lod_px = (float)atof(next());
+        else if (a == "--mesh-overlay") mesh_overlay = next();  // T-D1: extra mesh pak mounted after meshes.osk
+        else if (a == "--lodblk-off") vw.opt.lodblk_lod = false; // T-D1
         else if (a == "--vs-legacy") vw.opt.vs_legacy = true;
         else if (a == "--no-tree-lod") vw.opt.tree_lod = false;
         else if (a == "--no-watr") vw.opt.watr = false;
@@ -1050,13 +1057,15 @@ int main(int argc, char **argv) {
         else if (a == "--measure-tiling") { mt_x = atoi(next()); mt_y = atoi(next()); measure = true; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
     }
-    PakView world, meshes, textures;
+    PakView world, meshes, textures, overlay;
     bool hw = world.open(data + "/world_tamriel.osk");
     bool hm = meshes.open(data + "/meshes.osk");
     bool ht = textures.open(data + "/textures.osk");
-    std::printf("paks: world=%d meshes=%d textures=%d\n", hw, hm, ht);
+    bool ho = !mesh_overlay.empty() && overlay.open(mesh_overlay);
+    std::printf("paks: world=%d meshes=%d textures=%d overlay=%d\n", hw, hm, ht, ho);
     if (hw) vw.paks.paks.push_back(&world);
     if (hm) vw.paks.paks.push_back(&meshes);
+    if (ho) vw.paks.paks.push_back(&overlay);
     if (ht) vw.paks.paks.push_back(&textures);
     if (!hw) { std::fprintf(stderr, "no world pak\n"); return 1; }
     if (measure) return measure_tiling(vw, world_form, mt_x, mt_y, out);

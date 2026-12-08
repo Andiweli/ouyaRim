@@ -145,14 +145,17 @@ int gfx_text_init(void) {
         o[0] = b; o[1] = (u16)(b + 1); o[2] = (u16)(b + 2);
         o[3] = (u16)(b + 2); o[4] = (u16)(b + 1); o[5] = (u16)(b + 3);
     }
-    /* clear triangle: 3 x f32[2] covering the screen + u16 indices at byte 24 */
+    /* clear triangle: 3 x f32[2] covering the screen + u16 indices at byte 24; T-D1: 3 zero indices at byte 32 */
     GfxMem cm;
-    if (gfx_mem_alloc(32, 16, GFX_POOL_CDRAM, &cm) < 0) return -1;
+    if (gfx_mem_alloc(48, 16, GFX_POOL_CDRAM, &cm) < 0) return -1;
     float *cv = (float *)cm.ptr;
     cv[0] = -1.0f; cv[1] = -1.0f; cv[2] = 3.0f; cv[3] = -1.0f; cv[4] = -1.0f; cv[5] = 3.0f;
     u16 *ci = (u16 *)cm.ptr + 12;
     ci[0] = 0; ci[1] = 1; ci[2] = 2;
+    u16 *zi = (u16 *)cm.ptr + 16;
+    zi[0] = zi[1] = zi[2] = 0;
     g_gfx.clear_tri = cm.ptr;
+    g_gfx.zero_idx = zi;
     return 0;
 }
 

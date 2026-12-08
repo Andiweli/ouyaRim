@@ -423,6 +423,11 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         GFX_LOGI("mesh LOD threshold %.1f px", (double)g_gfx.mesh_lod_px);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
         if (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) GFX_LOGI("diag: T-V3 legacy static vertex programs (gfx_vs_legacy)");
+        /* T-D1 A/B: distant LOD blocks always at full detail (pre-T-D1), whole run */
+        if (sceIoGetstat("ux0:data/opensk/gfx_lodblk_off", &st) >= 0) {
+            g_gfx.dbg_sticky |= OSK_GFX_DBG_LODBLK_LOD_OFF;
+            GFX_LOGI("diag: T-D1 LOD blocks at full detail (gfx_lodblk_off)");
+        }
         gfx_drawblock_selftime();
     }
 

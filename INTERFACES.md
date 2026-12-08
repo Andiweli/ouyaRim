@@ -676,3 +676,26 @@ named new field/flag rather than changing existing layouts.
     - `vcs_draw(handle, kind, payload, it, mesh_lod)` in engine/app/host/vcache_stats.h now simulates the mesh-LOD
       index range that is drawn.
     - `OSK_VCACHE_SPLIT_SOFT=1` splits foliage_v into `:soft` / `:nosoft`.
+- **LOD-block mesh levels + per-draw cost variants (T-D1-DRAWS, 2026-12-08; no pak format change):**
+  - Converter: `osk-mesh --lod-blocks` also gives the .btr/.bto LOD-block meshes v1.5 per-mesh LOD levels
+    (`OSK_MESH_F_LODS` + `OskMeshLodTable`, same as refs). Targets are 80% / 60% of the indices
+    (`MeshOptions::lod_block_ratio`), with a ≥ 5% gain each (`lod_block_min_gain`). On .btr, `meshopt_SimplifyLockBorder`
+    keeps block edges fixed.
+  - Overlay pak `meshes_lodblk.osk` (built by `scripts/build_lodblk.sh`, never into ~/OpenSK-Vita-data):
+    - It holds only the LOD-block meshes, under the same names as in meshes.osk.
+    - `engine/app/app.c` mounts it after `meshes.osk` when the file exists, so its entries win (`osk_assets_find`
+      searches the last mounted pak first). Without it nothing changes.
+  - `engine/gfx/gfx.h` debug flags:
+    - `OSK_GFX_DBG_DRAW_DUP` (1u << 26), `OSK_GFX_DBG_DRAW_SPLIT` (1u << 27), `OSK_GFX_DBG_DRAW_CPU_PAD` (1u << 28):
+      per-draw cost probes (matrix variants `draw_dup`, `draw_split`, `draw_cpu_pad`). Extra draws count in
+      `draw_calls`.
+    - `OSK_GFX_DBG_LODBLK_LOD_OFF` (1u << 29): LOD blocks at level 0 (matrix variant `lodblk_lod_off`). Vita file
+      `ux0:data/opensk/gfx_lodblk_off` (any content) keeps it on for the whole run; host osk-sim `OSK_LODBLK_OFF=1`.
+  - `OskGfxExtraStats` adds `dbg_extra_draws`, `split_unique_verts`, `split_extra_verts` (one measured frame after
+    DRAW_SPLIT turns on), `lodblk_lod_draws`, `lodblk_tris_saved`.
+  - The GXM clear allocation grows from 32 to 48 bytes and holds 3 zero u16 indices (`g_gfx.zero_idx`, DRAW_DUP).
+  - HOST only:
+    - The osk-sim mock applies mesh LOD levels to LOD blocks too.
+    - `OSK_MOCK_DRAW_DUMP=<csv>` writes the replayed draw list every 30th frame; `scripts/draw_dump_report.py`
+      summarises it.
+    - `osk-view --mesh-overlay PATH` adds an overlay mesh pak; `--lodblk-off` is the A/B switch.

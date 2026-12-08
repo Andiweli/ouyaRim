@@ -2194,6 +2194,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     mount("world_whiterun.osk"); /* WhiterunWorld (city interior worldspace) */
     mount("interiors.osk");      /* interior OSKC + OSKX */
     mount("meshes.osk");
+    { /* T-D1: optional overlay of the distant LOD blocks (.btr/.bto) with v1.5 per-mesh LOD levels (osk-mesh --lod-blocks,
+       * scripts/build_lodblk.sh), mounted after meshes.osk so its entries win. Absent = LOD blocks at full detail.
+       * Runtime A/B with the overlay present: ux0:data/opensk/gfx_lodblk_off / host OSK_LODBLK_OFF=1. */
+        char path[512];
+        snprintf(path, sizeof path, "%smeshes_lodblk.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (LOD block levels)", path);
+        }
+    }
     mount("textures.osk");
     { /* T-S1: texture mip-tail sidecar (osk-textail, osk/textail.h): optional, loaded by osk_res_init */
         char path[512];

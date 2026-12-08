@@ -22,6 +22,10 @@ void gfx_dbg_begin_frame(void) {
         sceGxmDepthStencilSurfaceSetForceStoreMode(&g_gfx.depth, (now & OSK_GFX_DBG_DEPTH_FORCE_STORE)
                                                                      ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED
                                                                      : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+    if ((diff & now) & OSK_GFX_DBG_DRAW_SPLIT) { /* T-D1: count shared vertices of this frame's split draws */
+        g_gfx.split_measure_frame = g_gfx.frame;
+        g_gfx.split_unique_verts = g_gfx.split_extra_verts = 0;
+    }
     GFX_LOGI("dbg: flags %08x -> %08x (frame %u)", (unsigned)old, (unsigned)now, (unsigned)g_gfx.frame);
 }
 

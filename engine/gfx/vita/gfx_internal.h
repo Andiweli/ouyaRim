@@ -147,6 +147,7 @@ typedef struct GfxExtraStats {
     f32 scene_ms;            /* E5: sample frames, BeginScene -> fragment done (-1 elsewhere) */
     u32 debug_flags, dbg_skipped;
     u32 wait_begin_us, wait_end_us, stall_us, stall_chunks, stall_gpu_done, max_chunk_us, gpu_busy_at_submit; /* T-P3 */
+    u32 dbg_extra_draws, lodblk_lod_draws, lodblk_tris_saved; /* T-D1 */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -295,6 +296,9 @@ typedef struct GfxState {
     /* built-in programs */
     int prog_clear, prog_text, prog_fade;
     void *clear_tri;     /* static clear triangle vertices */
+    const u16 *zero_idx; /* T-D1: 3 zero indices (degenerate triangle of OSK_GFX_DBG_DRAW_DUP) */
+    u32 split_measure_frame;            /* T-D1: frame whose DRAW_SPLIT draws count shared vertices (0 = none) */
+    u32 split_unique_verts, split_extra_verts; /* T-D1: result of that frame (persistent) */
     f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
 
     /* diagnostics (E4) */

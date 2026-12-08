@@ -40,6 +40,11 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.gpu_busy_at_submit = g_gfx_extra.gpu_busy_at_submit;
     out.programs_created = g_gfx_programs_created;
     out.program_us = g_gfx_program_us;
+    out.dbg_extra_draws = g_gfx_extra.dbg_extra_draws;
+    out.split_unique_verts = g_gfx.split_unique_verts;
+    out.split_extra_verts = g_gfx.split_extra_verts;
+    out.lodblk_lod_draws = g_gfx_extra.lodblk_lod_draws;
+    out.lodblk_tris_saved = g_gfx_extra.lodblk_tris_saved;
     return &out;
 }
 
@@ -364,6 +369,11 @@ void gfx_drawblock_selftime(void) {
              (double)sum);
 }
 
+static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
+                                 const OskFrameView *view);
+static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
+                     const OskFrameView *view, const u16 *ib, u32 dd);
+
 /* One draw with an E-ABI program: frame block (buffer 0), material block (buffer 1), per-draw uModel
  * (camera-relative 3x4 world) [+ uBones palette] in the vertex default uniform buffer. State, program,
  * texture and uniform-buffer binds are filtered against the cache (the sort groups them). */
@@ -396,8 +406,30 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         set_texture(1, gfx_texture_get(d->layer[0]));
     }
     s_terrain_draw = 0;
+    if (p->bones.param) g_gfx_extra_building.skinned_draws++;
+    write_vertex_default(it, m, d, p, view);
+    sceGxmSetVertexStream(ctx, 0, d->vb);
+    const u16 *ib = d->ib;
+    if (d->vb2) {
+        sceGxmSetVertexStream(ctx, 1, d->vb2);
+        if (g_gfx.dbg & OSK_GFX_DBG_TERRAIN_ROWMAJOR) ib += d->index_count; /* pre-E6 row-major copy (gfx_resource.c) */
+    }
+    const u32 dd = g_gfx.dbg & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD);
+    if (dd) {
+        dbg_draw(it, m, d, p, view, ib, dd);
+    } else {
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, d->index_count);
+        st->draw_calls++;
+    }
+    st->triangles += d->index_count / 3;
+}
+
+/* Per-draw vertex default uniform buffer: T-V3 block, or the legacy camera-relative uModel [+ uBones palette]. Each
+ * call reserves a new buffer (one per sceGxmDraw). */
+static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
+                                 const OskFrameView *view) {
     void *vb;
-    sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
+    sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb);
     if (p->draw.param) { /* T-V3 per-draw block: terrain's model_bias is its dequantisation bias (terrain_create) */
         static const f32 k_one[3] = {1, 1, 1}, k_zero[3] = {0, 0, 0};
         const f32 *S = m ? m->pos_scale : k_one;
@@ -426,18 +458,57 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
             } else {
                 for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
             }
-            g_gfx_extra_building.skinned_draws++;
         }
     }
-    sceGxmSetVertexStream(ctx, 0, d->vb);
-    const u16 *ib = d->ib;
-    if (d->vb2) {
-        sceGxmSetVertexStream(ctx, 1, d->vb2);
-        if (g_gfx.dbg & OSK_GFX_DBG_TERRAIN_ROWMAJOR) ib += d->index_count; /* pre-E6 row-major copy (gfx_resource.c) */
+}
+
+/* T-D1: distinct vertices referenced by idx[0..n) (frame-stamp set; u16 indices). */
+static u32 count_unique(const u16 *idx, u32 n) {
+    static u32 stamp[65536], gen;
+    if (++gen == 0) { memset(stamp, 0, sizeof stamp); gen = 1; }
+    u32 u = 0;
+    for (u32 i = 0; i < n; i++)
+        if (stamp[idx[i]] != gen) { stamp[idx[i]] = gen; u++; }
+    return u;
+}
+
+/* T-D1 per-draw cost variants (OSK_GFX_DBG_DRAW_DUP / DRAW_SPLIT / DRAW_CPU_PAD, gfx.h). The first vertex block is
+ * already written and the streams are set. */
+static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
+                     const OskFrameView *view, const u16 *ib, u32 dd) {
+    SceGxmContext *ctx = g_gfx.ctx;
+    OskRenderStats *st = &g_gfx.stats_building;
+    u32 n = d->index_count;
+    if ((dd & OSK_GFX_DBG_DRAW_SPLIT) && n >= 6) {
+        u32 n1 = n / 6 * 3; /* first half, whole triangles */
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, n1);
+        write_vertex_default(it, m, d, p, view);
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib + n1, n - n1);
+        st->draw_calls += 2;
+        g_gfx_extra_building.dbg_extra_draws++;
+        if (g_gfx.split_measure_frame == g_gfx.frame) { /* once per switch: CPU reads of the index buffers */
+            u32 uf = count_unique(ib, n), u1 = count_unique(ib, n1), u2 = count_unique(ib + n1, n - n1);
+            g_gfx.split_unique_verts += uf;
+            g_gfx.split_extra_verts += u1 + u2 - uf;
+        }
+        return;
     }
-    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, d->index_count);
+    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, n);
     st->draw_calls++;
-    st->triangles += d->index_count / 3;
+    if (dd & OSK_GFX_DBG_DRAW_DUP) { /* same state, new vertex block, one degenerate triangle (no coverage) */
+        write_vertex_default(it, m, d, p, view);
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, g_gfx.zero_idx, 3);
+        st->draw_calls++;
+        g_gfx_extra_building.dbg_extra_draws++;
+    } else if ((dd & OSK_GFX_DBG_DRAW_CPU_PAD) && p->draw.param) { /* control: the extra block build, no draw */
+        static f32 scratch[OSK_D_COUNT_EYE * 4];
+        static const f32 k_one[3] = {1, 1, 1}, k_zero[3] = {0, 0, 0};
+        const f32 *S = m ? m->pos_scale : k_one;
+        const f32 *B = m ? (m->has_model_bias ? m->model_bias : m->pos_bias) : k_zero;
+        u32 rows = p->draw.comps / 4u;
+        osk_drawblock_build(scratch, rows < OSK_D_COUNT_EYE ? rows : OSK_D_COUNT_EYE, &s_dbf, it->world, S, B);
+        __asm__ volatile("" : : "r"(scratch) : "memory");
+    }
 }
 
 static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
@@ -487,7 +558,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
         s_pl[i] = 0;
         s_lod[i] = 0;
-        if (mesh_lod) {
+        if (mesh_lod && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF))) { /* T-D1: LOD blocks A/B */
             const GfxMeshObj *m = gfx_mesh_get(it->mesh);
             if (m && m->lod_levels && it->submesh < m->sub_count) s_lod[i] = (u8)draw_mesh_lod(it, m, view, proj_scale);
         }
@@ -590,6 +661,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 lod_d.index_count = rg->index_count;
                 g_gfx_extra_building.mesh_lod_draws[lod - 1]++;
                 g_gfx_extra_building.mesh_lod_tris_saved += (d->index_count - rg->index_count) / 3;
+                if (it->lod) { /* T-D1: distant LOD block at a per-mesh LOD level (meshes_lodblk.osk) */
+                    g_gfx_extra_building.lodblk_lod_draws++;
+                    g_gfx_extra_building.lodblk_tris_saved += (d->index_count - rg->index_count) / 3;
+                }
                 d = &lod_d;
             }
             if (!frame_ub || !d->mat_ub) continue;

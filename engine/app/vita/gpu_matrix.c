@@ -69,6 +69,12 @@ static const Variant k_variants[] = {
     {"mesh_lod_off", OSK_GFX_DBG_MESH_LOD_OFF, 0, "pre-E6: per-mesh LOD levels off (full-detail statics at every distance)"},
     /* T-V3 A/B: positive = what the per-draw block saves (GPU vertex time; CPU per draw goes the other way) */
     {"vs_legacy", OSK_GFX_DBG_VS_LEGACY, 0, "pre-T-V3 static vertex programs (uModel world-space path, *_legacy_v)"},
+    /* T-D1 per-draw GPU cost: (variant - baseline) / extra draws (the CSV draws column includes them) */
+    {"draw_dup", OSK_GFX_DBG_DRAW_DUP, 0, "T-D1: +1 draw per draw (same state, own vertex block, degenerate triangle)"},
+    {"draw_split", OSK_GFX_DBG_DRAW_SPLIT, 0, "T-D1: every draw split in two index halves (same tris/pixels, +1 draw)"},
+    {"draw_cpu_pad", OSK_GFX_DBG_DRAW_CPU_PAD, 0, "T-D1 control: draw_dup's extra vertex-block build on the CPU, no draw"},
+    /* T-D1 A/B: positive = what the LOD-block levels save (needs meshes_lodblk.osk; ~0 without it) */
+    {"lodblk_lod_off", OSK_GFX_DBG_LODBLK_LOD_OFF, 0, "T-D1: distant LOD blocks at full detail (meshes_lodblk.osk levels off)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -104,6 +110,7 @@ static struct {
     u32 n, vframes;
     f32 gpu[MAX_SAMPLES], scene[MAX_SAMPLES], cpu[MAX_SAMPLES];
     u32 draws, tris, prog, tex, ub, terrain, transl, skin, skipped;
+    u32 extra_draws, lodblk_draws, lodblk_saved; /* T-D1 (log line only; the CSV schema is unchanged) */
     int probe_armed, probe;
     u32 travel_frames;
     u64 t0_us;
@@ -259,6 +266,15 @@ static void write_row(const Pose *p, const Variant *v) {
              p->name, v->name, (unsigned)M.pass, M.label, (double)g.med, (double)g.mean, (double)g.p95, (double)sc.med,
              (double)c.mean, (unsigned)M.draws, (unsigned)M.tris, (unsigned)M.prog, (unsigned)M.tex, (unsigned)M.skipped,
              M.probe, (unsigned)M.n);
+    /* T-D1: per-draw cost inputs (extra draws of draw_dup / draw_split, shared vertices of the split halves) and the
+     * LOD-block levels in use */
+    const OskGfxExtraStats *ex = osk_gfx_extra_stats();
+    OSK_LOGI("gpu_matrix: %s %s pass %u: T-D1 extra draws %u | split verts %u shared %u | lod-block level draws %u "
+             "tris saved %u",
+             p->name, v->name, (unsigned)M.pass, (unsigned)M.extra_draws,
+             (unsigned)((v->flags & OSK_GFX_DBG_DRAW_SPLIT) ? ex->split_unique_verts : 0u),
+             (unsigned)((v->flags & OSK_GFX_DBG_DRAW_SPLIT) ? ex->split_extra_verts : 0u), (unsigned)M.lodblk_draws,
+             (unsigned)M.lodblk_saved);
 }
 
 static void write_meta(void) {
@@ -495,6 +511,9 @@ void osk_gpu_matrix_post(void) {
         M.transl = ex->translucent_draws;
         M.skin = ex->skinned_draws;
         M.skipped = ex->dbg_skipped_draws;
+        M.extra_draws = ex->dbg_extra_draws;
+        M.lodblk_draws = ex->lodblk_lod_draws;
+        M.lodblk_saved = ex->lodblk_tris_saved;
     }
     u32 cap = M.warmup + M.samples_want * (v->legacy ? 6u : 1u) * 3u + 60u;
     if (M.n < M.samples_want && M.vframes < cap) return;

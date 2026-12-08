@@ -668,7 +668,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             else kept_tris += s.idx.size() / 3;
             tot_v += s.verts.size();
         }
-        if (opt.optimize && opt.lod_levels && !lod && !subs.empty() && tot_tris >= opt.lod_min_tris) {
+        const bool block = lod && opt.lod_blocks && (ends_with(path, ".btr") || ends_with(path, ".bto"));  // T-D1
+        const unsigned simp_flags = meshopt_SimplifyErrorAbsolute | (block && ends_with(path, ".btr") ? meshopt_SimplifyLockBorder : 0u);
+        const f32 min_gain = block ? opt.lod_block_min_gain : opt.lod_min_gain;
+        if (opt.optimize && opt.lod_levels && (!lod || block) && !subs.empty() && tot_tris >= opt.lod_min_tris) {
             std::vector<f32> pos(tot_v * 3), att(tot_v * 6);  // att: normal xyz + vertex colour rgb (baked AO)
             std::vector<u32> owner(tot_v), base(subs.size()), idx;
             f32 bmn[3] = {1e30f, 1e30f, 1e30f}, bmx[3] = {-1e30f, -1e30f, -1e30f};
@@ -693,15 +696,15 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             u32 levels = std::min<u32>(opt.lod_levels, OSK_MESH_MAX_LODS);
             for (u32 L = 0; L < levels && ext > 0; L++) {
                 f32 e = 0;
-                size_t tgt = (size_t)(idx.size() * opt.lod_ratio[L]) / 3 * 3;
+                size_t tgt = (size_t)(idx.size() * (block ? opt.lod_block_ratio[L] : opt.lod_ratio[L])) / 3 * 3;
                 const f32 w = opt.lod_normal_weight, nw[6] = {w, w, w, w, w, w};
                 size_t r = opt.lod_normal_weight > 0
                                ? meshopt_simplifyWithAttributes(outi.data(), prev.data(), prev.size(), pos.data(), tot_v, 12,
                                                                 att.data(), 24, nw, 6, nullptr, tgt, opt.lod_error[L] * ext,
-                                                                meshopt_SimplifyErrorAbsolute, &e)
+                                                                simp_flags, &e)
                                : meshopt_simplify(outi.data(), prev.data(), prev.size(), pos.data(), tot_v, 12, tgt,
-                                                  opt.lod_error[L] * ext, meshopt_SimplifyErrorAbsolute, &e);
-                if ((f32)r > (1.0f - opt.lod_min_gain) * (f32)prev.size()) break;  // not worth a level
+                                                  opt.lod_error[L] * ext, simp_flags, &e);
+                if ((f32)r > (1.0f - min_gain) * (f32)prev.size()) break;  // not worth a level
                 std::vector<std::vector<u32>> per(subs.size());
                 bool cross = false;
                 for (size_t t = 0; t + 2 < r; t += 3) {

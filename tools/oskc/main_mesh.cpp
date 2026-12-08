@@ -2,7 +2,7 @@
 // followed by conversion of the referenced texture closure into textures.osk.
 //   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
-//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--no-weld] [--overdraw]
+//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-weld] [--overdraw]
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
@@ -66,6 +66,7 @@ int main(int argc, char **argv) {
         else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
         else if (a == "--no-optimize") opt.optimize = false;
         else if (a == "--no-lod") opt.lod_levels = 0;                                    // T-E6
+        else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
         else if (a == "--no-weld") opt.weld = false;                                     // T-E6
         else if (a == "--lod-normal-weight") opt.lod_normal_weight = (f32)std::atof(next().c_str()); // T-E6

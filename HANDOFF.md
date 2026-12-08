@@ -543,3 +543,41 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       transforms do not use soft light).
     - litnm_spec_v is 48.
     - lit / terrain / lodmsn are at the model knee, so further cuts there save ~nothing.
+- **T-D1-DRAWS (branch t3/add-task-graph-row): per-draw GPU cost is NOT the approach lever; LOD-block mesh levels as an
+  opt-in overlay pak. HARDWARE A/B pending.**
+  - Details: BENCHMARK_RESULTS "T-D1-DRAWS", INTERFACES "LOD-block mesh levels + per-draw cost variants",
+    docs/perf/E5_GPU_MATRIX.md (variants `draw_dup`, `draw_split`, `draw_cpu_pad`, `lodblk_lod_off`).
+  - PREDICTED per-draw GPU cost 0.61 µs (hwcal tiny_uniform_per_draw slope) ≈ 1.3 ms ≈ 4% at the approach peak's
+    ~2,100 draws.
+  - LOD-block levels: the 99 .btr/.bto LOD-block draws carried 34% of the peak's tris at full detail.
+    - `osk-mesh --lod-blocks` gives them 80% / 60% mesh LOD levels, in the overlay `meshes_lodblk.osk`.
+    - HOST/EMULATOR: −34…−36k tris at the approach peak (−5.6%), −24k on the approach and bridge routes; same draws.
+    - PREDICTED −0.8 ms GPU at the peak, −0.6 at the bridge.
+    - Images: identical at approach/bridge; ≥ 59 dB elsewhere.
+    - +2.5–3 MB resident meshes.
+  - Build the overlay (never into ~/OpenSK-Vita-data):
+    - `scripts/build_lodblk.sh` writes `~/OpenSK-Vita-data-td1/meshes_lodblk.osk` (92.7 MB).
+    - It needs the Skyrim Data dir (read-only) and the meshes_needed lists in `$OSK_DATA_IN`; see the script header.
+    - Rebuild it whenever meshes.osk is regenerated: the overlay replaces those 668 meshes, so it must match.
+  - USB copy (92.7 MB is too big for Vita WiFi): VitaShell USB mode, then
+    `OSK_DATA=~/OpenSK-Vita-data-td1 scripts/stage_vita_hw.sh /Volumes/<vita> --no-routes --pak meshes_lodblk.osk`.
+  - Check the log for `app: mounted ux0:data/opensk/meshes_lodblk.osk (LOD block levels)`.
+  - HARDWARE commands (lead, after merge):
+    1. Per-draw cost + LOD-block levels in the matrix (approach peak + bridge):
+       ```
+       scripts/vita_auto.sh --no-routes --tag td1_matrix --file gpu_matrix.txt="$(printf 'variants baseline draw_dup draw_split draw_cpu_pad lodblk_lod_off flat_half_res baseline_end\npose approach_peak 14931 -48534 895 62 -5 12\npose riverwood_bridge 21600 -45600 -3 20 0 12')"
+       ```
+       - The per-draw cost works without the overlay; `lodblk_lod_off` reads 0 then.
+       - In `gpu_matrix_report.md`, read the `T-D1 fixed per-draw cost` (draw_dup), `T-D1 per-draw cost incl.
+         per-tile state` (draw_split), control (draw_cpu_pad) and `T-D1 LOD-block levels` lines.
+       - In the log, read the `T-D1 extra draws … | split verts … shared …` lines.
+       - Material if draw_split × draws > 10% of baseline GPU.
+    2. Route A/B, LOD-block levels (needs the overlay on the Vita):
+       `scripts/vita_auto.sh --no-matrix --file gfx_lodblk_off=1 --tag td1_lodblk_off`, then
+       `scripts/vita_auto.sh --no-matrix --no-build --tag td1_lodblk_on`.
+       - Compare riverwood_approach `gpu_us`, `gxm_stall_ms` and hitches at t = 6–11 s, and the `triangles`,
+         `mesh_lod_tris_saved` and `mesh_resident_kb` columns.
+  - If HARDWARE does not confirm it, delete `ux0:data/opensk/meshes_lodblk.osk` from the Vita: every later run mounts
+    it while it is there.
+  - Next lever at the approach peak is fragment cost (alpha-test `discard`: HARDWARE `no_discard` −5…−6 ms), not draw
+    count.

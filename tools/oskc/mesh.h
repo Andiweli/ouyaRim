@@ -39,6 +39,15 @@ struct MeshOptions {
     f32 lod_ratio[2] = {0.5f, 0.2f};     // target triangle fraction of full detail
     f32 lod_error[2] = {0.02f, 0.06f};   // error cap, fraction of the mesh's largest AABB extent
     u32 lod_min_tris = 64;               // meshes below this get no LODs
+    // T-D1: also give the distant LOD blocks (.btr terrain, .bto objects) v1.5 LOD levels (--lod-blocks). The runtime
+    // selects them by the same projected-error rule (distance to the block's bounding sphere). .btr borders are locked
+    // (meshopt_SimplifyLockBorder): neighbouring blocks share their edge vertices, so seams stay crack-free.
+    // Block levels are gentler than the statics' {0.5, 0.2}: a LOD block is already coarse, and at 50 % its error is
+    // 5-12 px at the distances where it is drawn (never selected at 2 px); 80 % / 60 % are selected (T-D1 sweep:
+    // {0.7, 0.45} and {0.85, 0.7} saved fewer triangles at the riverwood_approach peak).
+    bool lod_blocks = false;
+    f32 lod_block_ratio[2] = {0.8f, 0.6f};
+    f32 lod_block_min_gain = 0.05f;
     f32 lod_min_gain = 0.15f;            // a level must remove at least this fraction of the previous level
     f32 lod_normal_weight = 0.1f;        // vertex normals + colours (baked AO) in the simplification metric: an
                                          // attribute change of d counts as d * weight * extent of error, so shading

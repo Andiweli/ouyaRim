@@ -100,6 +100,13 @@ typedef struct OskGfxExtraStats {
     u32 mesh_lod_tris_saved; /* triangles not drawn thanks to per-mesh LODs */
     u32 pl_draws;            /* draws that used a point-light program variant: only draws whose bounding sphere meets a
                                 frame point light's radius (the light terms are exactly 0 outside it) */
+    /* T-D1 */
+    u32 dbg_extra_draws;     /* draws added by OSK_GFX_DBG_DRAW_DUP / DRAW_SPLIT this frame (included in draw_calls) */
+    u32 split_unique_verts;  /* DRAW_SPLIT, measured on the first frame after the flag turned on (persistent): distinct
+                                vertices referenced per world draw, summed */
+    u32 split_extra_verts;   /* ... vertices referenced by both halves of a split draw (shaded twice), summed */
+    u32 lodblk_lod_draws;    /* distant LOD block draws (OskDrawItem.lod != 0) at a per-mesh LOD level */
+    u32 lodblk_tris_saved;   /* triangles those LOD block draws saved */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -174,7 +181,22 @@ enum {
      * terrain_v, lodmsn_v) -> their pre-T-V3 uModel twins (*_legacy_v, same varyings). Also forced for a whole run by
      * ux0:data/opensk/gfx_vs_legacy (any content), which ORs it into every frame's flags (osk_gfx_set_debug cannot
      * clear it). */
-    OSK_GFX_DBG_VS_LEGACY = 1u << 25
+    OSK_GFX_DBG_VS_LEGACY = 1u << 25,
+    /* T-D1 per-draw GPU cost (gpu_matrix variants draw_dup / draw_split / draw_cpu_pad; never set in normal play):
+     *   DRAW_DUP     every world draw is followed by one extra draw with the same state, its own per-draw vertex
+     *                block (reserved + rebuilt like a real draw) and one degenerate triangle (indices 0,0,0: no
+     *                coverage). (draw_dup - baseline) / extra draws = fixed per-draw cost (vertex/tiling side).
+     *   DRAW_SPLIT   every world draw of >= 2 triangles is drawn as two draws over its two index halves, each with its
+     *                own vertex block: same triangles and pixels, one more draw (fixed + per-tile state cost). Vertices
+     *                shared by both halves are shaded twice; OskGfxExtraStats.split_* counts them.
+     *   DRAW_CPU_PAD control: the extra vertex-block build of DRAW_DUP into CPU scratch, no extra draw. If GPU time
+     *                moves here, part of the GPU work overlaps CPU submission and dup/split must be read against it. */
+    OSK_GFX_DBG_DRAW_DUP = 1u << 26,
+    OSK_GFX_DBG_DRAW_SPLIT = 1u << 27,
+    OSK_GFX_DBG_DRAW_CPU_PAD = 1u << 28,
+    /* T-D1 A/B: distant LOD blocks (OskDrawItem.lod != 0) at full detail even when their mesh has v1.5 LOD levels
+     * (meshes_lodblk.osk); also forced for a whole run by ux0:data/opensk/gfx_lodblk_off (any content) */
+    OSK_GFX_DBG_LODBLK_LOD_OFF = 1u << 29
 };
 void osk_gfx_set_debug(u32 flags);
 /* T-E6: per-mesh LOD threshold (osk/mesh.h v1.5). A mesh draws LOD level l when that level's object-space error,

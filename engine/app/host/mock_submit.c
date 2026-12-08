@@ -7,6 +7,7 @@
 #include <osk/mesh.h>
 #include <osk/world.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,8 +91,15 @@ static f32 mock_lod_px(void) {
     if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : 2.0f; }
     return v;
 }
+/* T-D1: OSK_LODBLK_OFF=1 = distant LOD blocks at full detail (mirror of OSK_GFX_DBG_LODBLK_LOD_OFF / gfx_lodblk_off) */
+static int mock_lodblk_off(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("OSK_LODBLK_OFF"); v = e && *e == '1'; }
+    return v;
+}
 static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
     if (!g_view || !lt || mock_lod_px() <= 0.f) return 0;
+    if (it->lod && mock_lodblk_off()) return 0;
     f32 ps = 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f));
     return osk_meshlod_select_cached(&g_lod_cache, it->world, it->mesh, lt->error, lt->level_count,
                                       osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, ps), mock_lod_px());
@@ -181,6 +189,17 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     s64 cur_prog = -1, cur_state = -1;
     u32 cur_tex[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
     u64 cur_mat = ~0ull;
+    /* T-D1: OSK_MOCK_DRAW_DUMP=<file.csv> writes the replayed draw list in submit order (every 30th frame, overwritten:
+     * the file holds the last one) for offline draw-count analysis (scripts/draw_dump_report.py). */
+    static const char *dump_path;
+    static int dump_init;
+    static u32 dump_frame;
+    if (!dump_init) { dump_init = 1; dump_path = getenv("OSK_MOCK_DRAW_DUMP"); }
+    FILE *dump = NULL;
+    if (dump_path && *dump_path && (dump_frame++ % 30u) == 29u) {
+        dump = fopen(dump_path, "w");
+        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count\n");
+    }
     for (u32 k = 0; k < list->count; k++) {
         const OskDrawItem *it = &list->items[rec[k].idx];
         if (it->mesh >= MS_MAX) continue;
@@ -215,7 +234,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if ((flags & OSK_MAT_NORMAL_MAP) || sc == OSK_SHADER_LIT_NM) tex[1] = t ? t->normal : 0;
             tris = sm->index_count / 3;
             const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
-            lv = it->lod ? 0 : mock_mesh_lod(it, h, lt);
+            lv = mock_mesh_lod(it, h, lt); /* T-D1: LOD blocks too (meshes_lodblk.osk) */
             if (lv) {
                 const OskMeshLodRange *rg = &osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh];
                 out->mesh_lod_tris_saved += tris - rg->index_count / 3;
@@ -242,6 +261,33 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 out->terrain_binds += o->kind == 2;
                 cur_tex[u] = tex[u];
             }
+        if (dump) {
+            const f32 *W = it->world;
+            f32 wx = W ? W[3] : 0.f, wy = W ? W[7] : 0.f, wz = W ? W[11] : 0.f, rad = 0.f, full = (f32)tris;
+            u32 vc = 0;
+            if (o->kind == 1) {
+                const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
+                const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+                f32 sc = W ? sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]) : 1.f;
+                if (W) { /* sphere centre in world space */
+                    wx += W[0] * h->sphere[0] + W[1] * h->sphere[1] + W[2] * h->sphere[2];
+                    wy += W[4] * h->sphere[0] + W[5] * h->sphere[1] + W[6] * h->sphere[2];
+                    wz += W[8] * h->sphere[0] + W[9] * h->sphere[1] + W[10] * h->sphere[2];
+                }
+                rad = h->sphere[3] * sc;
+                full = (f32)(sm->index_count / 3);
+                vc = h->vertex_count;
+            }
+            f32 dist = 0.f;
+            if (g_view) {
+                f32 dx = wx - g_view->cam_pos[0], dy = wy - g_view->cam_pos[1], dz = wz - g_view->cam_pos[2];
+                dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            }
+            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u\n", k, it->mesh,
+                    it->submesh, (u32)(rec[k].key >> OSK_SORT_PASS_SHIFT), o->kind, it->lod, lv, tris, (double)full,
+                    (long long)prog, (long long)state, tex[0], tex[1], (unsigned long long)mat, (double)wx, (double)wy,
+                    (double)wz, (double)dist, (double)rad, vc);
+        }
         vcs_draw(it->mesh, o->kind, o->payload, it, lv);
         if (o->kind == 2) out->terrain_draws++;
         else if (it->lod) { out->lod_draws++; out->lod_tris += tris; }
@@ -249,6 +295,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         out->draws++;
         out->triangles += tris;
     }
+    if (dump) fclose(dump);
 }
 
 /* T-O1 occlusion oracle helpers */
@@ -267,7 +314,7 @@ u32 mock_submit_item_tris(const OskDrawItem *it) {
     if (it->submesh >= h->submesh_count) return 0;
     const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
     const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
-    u32 lv = it->lod ? 0 : mock_mesh_lod(it, h, lt);
+    u32 lv = mock_mesh_lod(it, h, lt); /* T-D1: LOD blocks too (meshes_lodblk.osk) */
     if (lv) return osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
     return sm->index_count / 3;
 }

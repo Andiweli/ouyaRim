@@ -148,10 +148,31 @@ def report(rows, meta):
         for v, what in (("pl_framewide", "E6 per-draw point-light variants (pre-E6 frame-wide minus E6)"),
                         ("terrain_rowmajor", "E6 terrain band index order (row-major minus band)"),
                         ("mesh_lod_off", "E6 per-mesh LOD (full detail minus LOD)"),
-                        ("vs_legacy", "T-V3 per-draw block static vertex programs (legacy minus T-V3)")):
+                        ("vs_legacy", "T-V3 per-draw block static vertex programs (legacy minus T-V3)"),
+                        ("lodblk_lod_off", "T-D1 LOD-block levels (full-detail blocks minus levels)")):
             g = get(v)
             if g is not None:
                 lines.append(f"{what}: {ms(g - base):+.2f} ms saved ({100 * (g - base) / base:+.0f}%) [{v}]")
+        # T-D1 per-draw GPU cost: extra draws are in the draws column; us per extra draw
+        try:
+            bd = int(first(rows, pose, "baseline", "draws"))
+        except (TypeError, ValueError):
+            bd = None
+        for v, what in (("draw_dup", "fixed per-draw cost (same state, degenerate triangle)"),
+                        ("draw_split", "per-draw cost incl. per-tile state (draw split in two; + shared vertices)")):
+            g = get(v)
+            try:
+                vd = int(first(rows, pose, v, "draws"))
+            except (TypeError, ValueError):
+                vd = None
+            if g is not None and bd and vd and vd > bd:
+                lines.append(f"T-D1 {what}: {g - base:+.0f} us for {vd - bd} extra draws = "
+                             f"{(g - base) / (vd - bd):.2f} us/draw -> {(g - base) / (vd - bd) * bd / 1000:.2f} ms "
+                             f"({100 * (g - base) / (vd - bd) * bd / base:.0f}%) of this pose's {bd} draws [{v}]")
+        g = get("draw_cpu_pad")
+        if g is not None:
+            lines.append(f"T-D1 control (draw_dup's CPU block build, no draw): {ms(g - base):+.2f} ms "
+                         "(~0 = GPU time does not depend on CPU submit time; else read dup/split against it) [draw_cpu_pad]")
         r1 = get("baseline_run1")
         if r1 is not None:
             lines.append(f"run-1 timing method vs clean: {ms(r1):.2f} vs {ms(base):.2f} ms "

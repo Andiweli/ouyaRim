@@ -1721,3 +1721,137 @@ time is 33–35 ms with 2,000–2,400 draws at t = 6–11 s, where the camera is
 5×5 detail square. Experiment (HOST, not committed): drawing only the camera's wanted square and not the prediction
 square removes up to ~45% of draws at t = 0, 3–5, 8 and 13 s but not at the 6–9 s peak, and the cells entering the
 camera square then pop (no scale-in). **Rejected.**
+
+## 2026-12-08 — T-D1-DRAWS: per-draw GPU cost at the approach peak + LOD-block mesh levels (HOST + EMULATOR + PREDICTED; no hardware)
+
+Task id T-D1 from the lead; the T-D1 row in TASK_GRAPH is the pak mount, so this row is T-D1-DRAWS.
+
+**Hypothesis.** At the riverwood_approach peak (t = 6–11 s, HARDWARE 33–35 ms GPU, 2,000–2,400 draws, 600–670k tris)
+a large part of the GPU time is fixed per-draw overhead, so fewer draws would cut the `gxm_stall` hitches.
+
+**Measurement 1: per-draw GPU cost from existing HARDWARE data.**
+- hwcal `gpu.draws.tiny_uniform_per_draw` (bench/hardware/hwcal_20261208_134710.json, 444 MHz; one uniform write +
+  one tiny draw per draw), slope from 1,000 to 4,000 draws:
+  - vertex/TA tail (1909 − 1246) / 3000 = **0.22 µs/draw**;
+  - fragment part of the tail ((3809 − 1909) − (1970 − 1246)) / 3000 = **0.39 µs/draw**;
+  - GPU tail total (3809 − 1970) / 3000 = **0.61 µs/draw**.
+  - (The other hwcal file, hwcal_20261208_121658, gives 0.61 µs/draw too.)
+- At the approach peak, 2,094 draws (EMULATOR window mean) × 0.61 µs = **1.3 ms ≈ 3.7–3.9% of 33–35 ms**.
+  - Real draws also change programs, textures and fragment state, so the per-tile state cost can be higher.
+  - Even at 2× (1.2 µs/draw) it is 2.6 ms ≈ 7.5%.
+- **PREDICTED:** per-draw overhead is below 10% of the approach-peak GPU time. Cutting draws alone is not the lever.
+- The matrix data cannot separate it on its own:
+  - `flat_half_res` regressed over poses gives 0.9–3.3 µs/draw;
+  - route sampled frames give 0.75–3.6 µs/draw.
+  - In both, draws, tris and covered pixels grow together, so the bootstrap intervals are wide.
+- New matrix variants measure it directly on HARDWARE (same scene, same pixels, one changed term each):
+
+| variant | flag | what changes | reads |
+|---|---|---|---|
+| `draw_dup` | DRAW_DUP | after every world draw, a new vertex block + one degenerate 3-index draw (`g_gfx.zero_idx`, rejected before raster) | pure fixed per-draw cost: (draw_dup − baseline) / extra draws |
+| `draw_split` | DRAW_SPLIT | every world draw split into two draws over its index halves (new block before the second) | per-draw cost with the real state + vertex stream; the split re-transforms the vertices the halves share (log: `split verts … shared …`) |
+| `draw_cpu_pad` | DRAW_CPU_PAD | only the CPU half of draw_dup (block built into scratch, no GXM call) | control: CPU-side cost of the extra block |
+
+- `gpu_matrix_report.py` prints, per pose, `T-D1 per-draw GPU: X us/draw` = (variant − baseline) / (extra draws) from
+  the CSV, and the cost extrapolated to that pose's draws (ms and % of baseline).
+- EMULATOR check of the variants (approach_peak pose, timings not quoted):
+  - baseline 2,151 draws / 621,766 tris;
+  - draw_dup 4,302 draws (2,151 extra);
+  - draw_split 4,298 draws (2,147 extra; 677,137 split verts, 10,161 shared = 1.5%);
+  - draw_cpu_pad 2,151 draws;
+  - tris unchanged in all of them.
+  - Only the 3 known Vita3K "write protected region" lines appeared.
+
+**Measurement 2: what the approach peak is made of (HOST mock submit, settled pose 14931 −48534 895 yaw 62 pitch −5,
+`scripts/draw_dump_report.py`).**
+
+| part | draws | tris |
+|---|---|---|
+| refs (mesh LOD 0/1/2 = 540/391/858) | 1,789 | 327,136 |
+| LOD blocks (.btr/.bto, drawn at full detail before T-D1) | 99 | 196,183 |
+| terrain | 114 | 58,368 |
+| total | 2,002 | 581,687 |
+
+- 792 draws (40%) have ≤ 64 tris, together 21.5k tris (3.7%).
+- Submit-order changes: material 642, texture 260, program 48, state 54.
+- Merging refs per cell + pass + program + state + textures is bounded at 1,789 → 371 draws. That needs pre-transformed
+  static batches (memory) and at 0.61 µs/draw saves at most ~0.9 ms. Not pursued.
+- Size cull 1 → 4 px removes 151 draws and 13k tris (≈ 0.1 + 0.3 ms PREDICTED) and drops visible small objects.
+  Rejected.
+- The 99 LOD-block draws are 34% of the tris with 5% of the draws, and they had no mesh LOD levels: `osk-mesh` skipped
+  LOD meshes in the simplifier. That is the cheapest real lever left after T-O1, T-W3, T-LOD2 and T-V3.
+
+**Implementation (LOD-block mesh levels).**
+- `osk-mesh --lod-blocks` (tools/oskc mesh.cpp / main_mesh.cpp):
+  - adds 2 mesh LOD levels (v1.5 per-mesh LOD tables, same format as refs) to the .btr/.bto LOD-block meshes;
+  - target 80% / 60% of the indices;
+  - `meshopt_SimplifyLockBorder` on terrain blocks (.btr), so block edges stay watertight with their neighbours;
+  - a level is kept only if it saves ≥ 5%.
+  - Sweep at the approach peak: 50%/20% was never selected at 2 px (level-1 error 5–12 px); 70%/45% and 85%/70%
+    saved less.
+- `scripts/build_lodblk.sh` builds a separate overlay pak `meshes_lodblk.osk` with only those 668 meshes.
+  - Default output ~/OpenSK-Vita-data-td1; the script refuses ~/OpenSK-Vita-data.
+  - 92.7 MB; levels 0/1/2 = 2/2/664 meshes; level 1 = 80.4% and level 2 = 61.0% of the tris.
+  - Vertex, submesh, material and base-index data are byte-identical to meshes.osk (all 668 checked); only the LOD
+    table is new.
+- app.c mounts `meshes_lodblk.osk` after `meshes.osk` when it exists (last mounted wins); log
+  `app: mounted …meshes_lodblk.osk (LOD block levels)`. Without the file nothing changes.
+- gfx selects block levels with the same 2 px rule as refs (`gfx_meshlod.h`).
+- **A/B switch:**
+  - debug flag `OSK_GFX_DBG_LODBLK_LOD_OFF` (1u << 29): LOD blocks at level 0 (pre-T-D1);
+  - Vita file `ux0:data/opensk/gfx_lodblk_off` (sticky for the run; log `diag: T-D1 LOD blocks at full detail`);
+  - gpu_matrix variant `lodblk_lod_off` (report "saved" row);
+  - host `OSK_LODBLK_OFF=1` (osk-sim mock);
+  - `osk-view --mesh-overlay PATH --lodblk-off`.
+- `OskGfxExtraStats` adds `lodblk_lod_draws` and `lodblk_tris_saved`; the matrix log prints them.
+
+**Test.**
+- Host + Vita builds; ctest 60/60; check_no_gl OK.
+- HOST poses (osk-sim mock, 240 frames, LOD blocks on / off):
+
+| pose | tris on / off | Δ tris | image (osk-view on vs off) |
+|---|---|---|---|
+| approach_peak | 547,067 / 581,687 | −34,620 (−6.0%) | identical |
+| riverwood_bridge | 463,738 / 490,034 | −26,296 (−5.4%) | identical |
+| whiterun_vista | 357,382 / 375,047 | −17,665 (−4.7%) | 59.0 dB, 1.18% px differ (faint distant terrain shading) |
+| meadow_grass | 280,211 / 295,823 | −15,612 (−5.3%) | 73.1 dB, 0.019% px |
+| riverwood_overlook | 376,319 / 399,827 | −23,508 (−5.9%) | 59.4 dB, 0.10% px |
+
+- Draw counts are unchanged at every pose.
+- HOST routes (osk-sim, route avg of mock submit):
+
+| route | tris on / off (no overlay) | Δ |
+|---|---|---|
+| riverwood_approach | 452,803 / 477,191 (477,335) | −24.4k (−5.1%) |
+| riverwood_bridge_idle | 431,851 / 456,335 (456,335) | −24.5k (−5.4%) |
+| whiterun_plains_vista | 327,912 / 340,735 (340,735) | −12.8k (−3.8%) |
+| riverwood_whiterun_flythrough | 406,895 / 422,889 (422,762) | −16.0k (−3.8%) |
+
+  - `OSK_LODBLK_OFF=1` matches the run without the overlay within 0.03% (streaming timing), so the switch is a
+    faithful A/B.
+  - Mesh resident +2.5–3.0 MB with the overlay (approach window 25,140 → 28,180 KB; bridge 20,163 → 22,662;
+    vista 14,887 → 16,974; flythrough 31,324 → 34,489 avg). That is inside the 31,744 KB mesh budget (EMULATOR
+    matrix: 23,957 KB at approach_peak).
+- EMULATOR (Vita3K via scripts/vita3k_run.sh, muted; device code path; counts only):
+  - approach route, t = 6–11 s window (151 frames):
+    - lodblk on: 2,094 draws, 603,760 tris, max 644,500;
+    - `gfx_lodblk_off`: 2,094 draws, 639,798 tris, max 681,599;
+    - Δ −36.0k tris (−5.6%).
+  - Matrix approach_peak: `lod-block level draws 27, tris saved 34,620`, the same as HOST.
+
+**PREDICTED hardware.**
+- Cost per triangle: 21–24 ns.
+  - 21 ns/tri from the HARDWARE `mesh_lod_off` variant;
+  - 24 ns/tri from HARDWARE `lod_off` (3.80 ms / 155.8k LOD tris, including their fill).
+- Saving: approach peak −36k tris → **−0.76…−0.86 ms GPU (~2.3–2.5% of 33–35 ms)**; bridge −0.55…−0.63 ms; overlook
+  −0.49…−0.56; vista −0.37…−0.42; meadow −0.33…−0.37.
+- No CPU change (same draw count; level selection is the existing per-draw rule).
+
+**Decision.**
+- Per-draw overhead is **not material** (PREDICTED ≈ 1.3 ms ≈ 4% at 2,094 draws). The `draw_dup` / `draw_split`
+  variants confirm or refute that on HARDWARE.
+- The LOD-block levels are a small, image-neutral GPU cut (−0.8 ms PREDICTED at the peak). Kept as an opt-in overlay
+  pak until HARDWARE confirms it.
+- The approach peak is 600k+ tris and alpha-tested foliage. The HARDWARE matrix puts `no_discard` at −5 to −6 ms, so
+  the next real lever is fragment cost of alpha-tested draws (e.g. front-to-back order inside the alpha-test pass,
+  or fewer discard layers), not draw count.

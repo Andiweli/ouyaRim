@@ -94,6 +94,10 @@ layout and blend state, built through the shader patcher on first use. The remap
 | `no_point_lights_unlit` (T-P3) | NO_POINT_LIGHTS + UNLIT_FRAG | lighting/fog/grade ALU floor without the point-light programs |
 | `flat_no_blend` (T-P3) | FLAT_FRAG + SKIP_BLENDED | constant colour without blended draws: vertex + raster floor without FX overdraw (compare with `flat_frag`) |
 | `vs_legacy` (T-V3) | VS_LEGACY | pre-T-V3 static vertex programs (`*_legacy_v`, uModel world-space path). **vs_legacy − baseline = GPU ms saved by T-V3** |
+| `draw_dup` (T-D1) | DRAW_DUP | after every world draw: a new vertex block + one degenerate 3-index draw (rejected before raster). **(draw_dup − baseline) / extra draws = fixed GPU cost per draw** |
+| `draw_split` (T-D1) | DRAW_SPLIT | every world draw split in two over its index halves: per-draw cost with real state and vertex streams (also re-transforms the shared vertices; the log prints `split verts … shared …`) |
+| `draw_cpu_pad` (T-D1) | DRAW_CPU_PAD | CPU half of draw_dup only (block built into scratch, no GXM call): control for draw_dup |
+| `lodblk_lod_off` (T-D1) | LODBLK_LOD_OFF | LOD blocks at full detail even when `meshes_lodblk.osk` gives them mesh LOD levels. **lodblk_lod_off − baseline = GPU ms saved by the LOD-block levels** (0 without the overlay) |
 | `baseline_end` | — | the normal renderer again: drift over the run (thermal, streaming) |
 
 **Partial-render probe:** the depth buffer is written to memory only on a parameter-buffer partial render or when
@@ -126,6 +130,8 @@ terrain_draws,translucent_draws,skinned_draws,dbg_skipped,depth_probe_words,fram
 - `gpu_matrix_meta.json` holds the config, the variant list with descriptions, and per pose the settle frame and the
   GPU memory audit at settle.
 - `log.txt` gets one `gpu_matrix: <pose> <variant> pass N [LABEL]: gpu med … | depth probe …` line per row.
+- T-D1: a second line per row, `gpu_matrix: <pose> <variant> pass N: T-D1 extra draws … | split verts … shared … |
+  lod-block level draws … tris saved …` (the CSV schema is unchanged).
 
 ### Report
 
@@ -144,6 +150,8 @@ then derives these splits:
 - run-1 timing method vs clean;
 - drift;
 - the probe verdict.
+- T-D1: `T-D1 per-draw GPU` lines for `draw_dup` / `draw_split` ((variant − baseline) / extra draws, both from the CSV
+  draws column, and that cost extrapolated to the pose's draws) and a `draw_cpu_pad` control line.
 
 It ends with a summary table over the poses, and warns when the label is not HARDWARE.
 
