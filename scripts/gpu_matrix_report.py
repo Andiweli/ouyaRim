@@ -138,7 +138,10 @@ def report(rows, meta):
                         ("unlit_frag", "lighting/fog/grade in lit fragment programs"),
                         ("no_normalmap", "normal mapping"), ("no_specular", "specular"),
                         ("terrain_1layer", "terrain layers 2-5"), ("tex_tiny", "texture fetch bandwidth"),
-                        ("tex_lod_bias", "fine mips (coarse LOD bias saves)")):
+                        ("tex_lod_bias", "fine mips (coarse LOD bias saves)"),
+                        ("no_point_lights", "point lights (T-P3)"),
+                        ("no_point_lights_unlit", "point lights + lighting/fog/grade (T-P3)"),
+                        ("flat_no_blend", "fragment shading + blended draws (T-P3)")):
             g = get(v)
             if g is not None:
                 lines.append(f"{what}: {ms(base - g):+.2f} ms ({100 * (base - g) / base:+.0f}%) [{v}]")

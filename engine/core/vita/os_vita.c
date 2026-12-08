@@ -91,3 +91,31 @@ const char *osk_os_default_log_path(void)
 {
     return "ux0:data/opensk/log.txt";
 }
+
+typedef struct OsThreadArgs { int (*fn)(void *); void *arg; } OsThreadArgs;
+
+static int os_thread_entry(SceSize args, void *argp)
+{
+    (void)args;
+    OsThreadArgs a = *(OsThreadArgs *)argp;
+    return a.fn(a.arg);
+}
+
+int osk_os_thread_start(const char *name, int (*fn)(void *), void *arg)
+{
+    /* 0x10000100 = default user priority; +24 = below the game, stream IO and audio threads */
+    SceUID id = sceKernelCreateThread(name, os_thread_entry, 0x10000100 + 24, 16 * 1024, 0, 0, NULL);
+    if (id < 0)
+        return -1;
+    OsThreadArgs a = {fn, arg}; /* copied onto the new thread's stack by sceKernelStartThread */
+    if (sceKernelStartThread(id, sizeof a, &a) < 0) {
+        sceKernelDeleteThread(id);
+        return -1;
+    }
+    return 0;
+}
+
+void osk_os_sleep_us(u32 us)
+{
+    sceKernelDelayThread(us);
+}

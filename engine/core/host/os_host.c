@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -89,4 +90,37 @@ void osk_os_file_close(int fd)
 const char *osk_os_default_log_path(void)
 {
     return NULL;
+}
+
+typedef struct OsThreadArgs { int (*fn)(void *); void *arg; } OsThreadArgs;
+
+static void *os_thread_entry(void *p)
+{
+    OsThreadArgs a = *(OsThreadArgs *)p;
+    free(p);
+    a.fn(a.arg);
+    return NULL;
+}
+
+int osk_os_thread_start(const char *name, int (*fn)(void *), void *arg)
+{
+    (void)name;
+    OsThreadArgs *a = (OsThreadArgs *)malloc(sizeof *a);
+    if (!a)
+        return -1;
+    a->fn = fn;
+    a->arg = arg;
+    pthread_t t;
+    if (pthread_create(&t, NULL, os_thread_entry, a) != 0) {
+        free(a);
+        return -1;
+    }
+    pthread_detach(t);
+    return 0;
+}
+
+void osk_os_sleep_us(u32 us)
+{
+    struct timespec ts = {(time_t)(us / 1000000u), (long)(us % 1000000u) * 1000};
+    nanosleep(&ts, NULL);
 }

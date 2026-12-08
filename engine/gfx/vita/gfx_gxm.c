@@ -404,10 +404,14 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         SceIoStat st;
         if (sceIoGetstat("ux0:data/opensk/gfx_world_order", &st) >= 0) g_gfx.cfg.flags |= OSK_GFX_F_WORLD_ORDER;
         if (sceIoGetstat("ux0:data/opensk/gfx_sort_legacy", &st) >= 0) g_gfx.sort_legacy = 1;
-        /* sampled GPU timing for route runs on hardware: the file holds the period in frames (empty = 30) */
+        /* sampled GPU timing for route runs on hardware: the file holds the period in frames (empty = 30).
+         * T-P3: clean samples (display queue drained first) - without it a vsync-bound scene reads ~one display
+         * interval (riverwood_interior 30.6 ms on HARDWARE run 1/2) instead of its GPU time; gfx_gpu_timing_raw
+         * keeps the old method for A/B. Sampled frames are flagged (route CSV gpu_sampled) and excluded from
+         * hitch_attribution.window_unsampled. */
         int timing_file = 0;
         u32 period = diag_file_u32("gfx_gpu_timing", 30, &timing_file);
-        if (timing_file) osk_gfx_set_gpu_timing(period);
+        if (timing_file) osk_gfx_set_gpu_timing_ex(period, sceIoGetstat("ux0:data/opensk/gfx_gpu_timing_raw", &st) < 0);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
     }
 
@@ -449,11 +453,16 @@ void osk_gfx_shutdown(void) {
 void osk_gfx_begin_frame(void) {
     if (!g_gfx.initialised || g_gfx.in_scene) return;
     g_gfx.frame_t0 = gfx_time_us();
+    u64 wait_t0 = g_gfx.frame_t0, dbg_us = 0;
     poll_completed();
     /* The ring segment for this frame was last used by frame - GFX_FRAMES_IN_FLIGHT. */
     if (g_gfx.frame > GFX_FRAMES_IN_FLIGHT) wait_frame(g_gfx.frame - GFX_FRAMES_IN_FLIGHT);
     retire_frees();
-    gfx_dbg_begin_frame(); /* E5 debug variants: switch state between frames (waits for the GPU only on a change) */
+    {
+        u64 d0 = gfx_time_us();
+        gfx_dbg_begin_frame(); /* E5 debug variants: switch state between frames (waits for the GPU only on a change) */
+        dbg_us = gfx_time_us() - d0;
+    }
     g_gfx.ring_seg = (u8 *)g_gfx.ring_mem.ptr + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.ring_seg_size;
     g_gfx.ring_used = 0;
     /* Sampled GPU timing (osk_gfx_set_gpu_timing): drain the previous frame so the GPU is idle when this frame's
@@ -472,6 +481,7 @@ void osk_gfx_begin_frame(void) {
     g_gfx.begin_scene_us = gfx_time_us();
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
+    g_gfx_extra_building.wait_begin_us = (u32)(gfx_time_us() - wait_t0 - dbg_us); /* T-P3 */
     g_gfx.in_scene = 1;
     /* D3D-style clip z (D-007): NDC z in [0, 1] maps 1:1 to depth; y flipped for window space */
     if (g_gfx.dbg & OSK_GFX_DBG_QUARTER_VIEWPORT) /* E5: same geometry into a 480x272 corner (fill vs vertex split) */
@@ -492,6 +502,7 @@ void osk_gfx_end_frame(void) {
     n.address = &g_gfx.notify[g_gfx.frame % GFX_NOTIFY_SLOTS];
     n.value = g_gfx.frame;
     *n.address = 0; /* slot was last used GFX_NOTIFY_SLOTS frames ago (long completed) */
+    u64 end_t0 = gfx_time_us();
     sceGxmEndScene(g_gfx.ctx, NULL, &n);
     g_gfx.end_scene_us = gfx_time_us();
     g_gfx.in_scene = 0;
@@ -501,6 +512,7 @@ void osk_gfx_end_frame(void) {
     d.address = g_gfx.disp_mem[g_gfx.back].ptr;
     d.vblanks = g_gfx.cfg.vblank_interval;
     sceGxmDisplayQueueAddEntry(g_gfx.disp_sync[g_gfx.front], g_gfx.disp_sync[g_gfx.back], &d);
+    g_gfx_extra_building.wait_end_us = (u32)(gfx_time_us() - end_t0); /* T-P3 */
     g_gfx.front = g_gfx.back;
     g_gfx.back = (g_gfx.back + 1) % GFX_DISPLAY_BUFFERS;
 

@@ -182,6 +182,9 @@ static u32 program_skip_bits(const GfxProgram *p) {
     return b;
 }
 
+u32 g_gfx_programs_created, g_gfx_program_us;
+static int program_create(int free_slot, const char *vname, const char *fname, int layout, int blend);
+
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend) {
     int free_slot = -1;
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
@@ -190,6 +193,15 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
         if (p->layout == layout && p->blend == blend && !strcmp(p->vname, vname) && !strcmp(p->fname, fname)) return i;
     }
     if (free_slot < 0 || layout <= 0 || layout >= GFX_VL_COUNT || !k_layouts[layout].stride) return -1;
+    /* T-P3: lazy creations run on the game thread (residency zone): count and time them */
+    u64 t0 = gfx_time_us();
+    int r = program_create(free_slot, vname, fname, layout, blend);
+    g_gfx_program_us += (u32)(gfx_time_us() - t0);
+    if (r >= 0) g_gfx_programs_created++;
+    return r;
+}
+
+static int program_create(int free_slot, const char *vname, const char *fname, int layout, int blend) {
     GfxProgram *p = &s_prog[free_slot];
     memset(p, 0, sizeof *p);
     if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fname, &p->fgxp, &p->fid) < 0) return -1;

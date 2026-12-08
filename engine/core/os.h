@@ -25,6 +25,11 @@ int osk_os_file_create(const char *path);
 int osk_os_file_write(int fd, const void *data, u32 size);
 void osk_os_file_close(int fd);
 
+/* Background thread for core services (T-P3 log writer): low priority, any core, small stack, never joined.
+ * Returns 0 on success. */
+int osk_os_thread_start(const char *name, int (*fn)(void *), void *arg);
+void osk_os_sleep_us(u32 us);
+
 /* Default log sink path, or NULL for none. */
 const char *osk_os_default_log_path(void);
 

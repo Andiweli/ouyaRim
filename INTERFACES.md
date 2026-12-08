@@ -375,3 +375,35 @@ named new field/flag rather than changing existing layouts.
     that build app.c (tests/app.cmake, tests/save.cmake).
   - Input: spell hands take R/L away from attack/block, and SQUARE becomes tap = draw, hold = shout. The new capture
     trigger `automagic.txt` needs autocombat.txt; on host, use `OSK_AUTOMAGIC`.
+- **Hitch attribution + interior matrix (T-P3, 2026-12-08; additive, no format change):**
+  - `engine/core/log.h`: `osk_log_set_async(on)` — log file writes go to a writer thread (two 16 KB buffers; a busy
+    writer defers a soft flush, errors and `osk_log_flush` still write/drain synchronously). `OskLogStats {flushes,
+    handoffs, blocking_flushes, max_blocking_us, blocking_us}` + `osk_log_stats()`. main_vita enables it unless
+    `ux0:data/opensk/log_sync` exists (A/B); host stays synchronous.
+  - `engine/core/os.h`: `osk_os_thread_start(name, fn, arg)` (detached helper thread; Vita 16 KB stack) and
+    `osk_os_sleep_us(us)`.
+  - `engine/platform/file.h`: `osk_file_mark_game_thread()` + `OskFileSyncStats {reads, opens, max_us, bytes, us}` /
+    `osk_file_game_thread_stats()` — `osk_file_open` / `osk_file_read_at` calls made on the marked thread are timed
+    and counted (route.c marks the game thread at route init). Other threads pay one thread-id compare.
+  - `engine/gfx/gfx.h` `OskGfxExtraStats` appended (per frame unless noted): `wait_begin_us` (begin_frame waits,
+    incl. a timing sample's drain), `wait_end_us` (EndScene → display queue), `stall_us` / `stall_chunks` (32-draw
+    chunks of the draw loop that took > 1 ms = sceGxm blocked on a full ring), `stall_gpu_done` (stalled chunks during
+    which a GPU frame completed), `max_chunk_us`, `gpu_busy_at_submit`, `programs_created` / `program_us`
+    (cumulative lazy shader-patcher program creation). New debug flag `OSK_GFX_DBG_NO_POINT_LIGHTS` (1 << 21).
+  - Route GPU timing samples (`gfx_gpu_timing`) now drain the display queue first (clean, like the matrix); file
+    `ux0:data/opensk/gfx_gpu_timing_raw` restores the run-1/2 method.
+  - `engine/game/rec_lookup.h`: `OskRecLookup` gained `res`, `res_off`, `res_size`, `keys_shared`. Opened tables are
+    held in RAM (shared, refcounted): whole payload when <= `OSK_REC_RESIDENT_FULL_KB` (512), else rows only for keyed
+    tables <= `OSK_REC_RESIDENT_ROWS_KB` (1280; NPC_). `osk_rec_lookup_resident_bytes()`. STRP stays on the card.
+    Semantics unchanged; reads that hit RAM do no IO.
+  - `engine/inventory/item_db.c`: `osk_items_kind` for ALCH reads only the row (no name / effects).
+  - `engine/actor/actor.c`: furniture clips load through `osk_stream` (async); a furniture use waits (state
+    "loading") until its 3 clips arrive.
+  - Route CSV (appended columns): `actors_ms`, `combat_ms`, `items_ms`, `grass_ms`, `quest_ms`, `untracked_ms`
+    (frame_sim minus all zones), `gpu_sampled`, `gfx_wait_ms`, `gxm_stall_ms`, `gxm_stall_chunks`, `stall_gpu_done`,
+    `max_chunk_us`, `gpu_busy_at_submit`, `programs_created`, `program_ms`, `sync_io`, `sync_io_kb`, `sync_io_ms`,
+    `log_block_ms`. Summary JSON gained `hitch_attribution {window_unsampled, hitch_classes, zones, sync_io_total,
+    programs_created}`.
+  - gpu_matrix.txt: `pose … [WEATHER] [cell=CELL]` (interior pose, cell-local eye; travels in/out), up to 10 poses;
+    default pose 5 `riverwood_inn`; variants `no_point_lights`, `no_point_lights_unlit`, `flat_no_blend`; meta JSON
+    poses gained `cell`.

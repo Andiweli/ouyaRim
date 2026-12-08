@@ -13,6 +13,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/settings.h"
+#include "platform/file.h"
 #include "platform/platform.h"
 #include "world/world.h"
 #ifdef __vita__
@@ -62,7 +63,13 @@ enum {
     C_DRAWS_OVERFLOW, C_GPU_US, C_UB_BINDS, C_SORT_US, C_DRAW_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR,
     /* T-S1 streaming readiness (additive) */
     C_REFS_PLACEHOLDER, C_REFS_WAIT_TEX, C_REFS_LOW_MIP, C_REFS_FADING, C_SCENE_COMPLETE, C_INCOMPLETE_MS,
-    C_GATE_WAITING, C_RES_REQUESTS, C_TAIL_HITS, C_TEX_UPGRADES, C_TEX_DOWNGRADES, C_COUNT
+    C_GATE_WAITING, C_RES_REQUESTS, C_TAIL_HITS, C_TEX_UPGRADES, C_TEX_DOWNGRADES,
+    /* T-P3 hitch attribution (additive): the app zones run 1-2 lacked, the CPU time no zone covers, GPU timing
+     * sample flag, CPU blocked on GPU/display, draw-loop sceGxm stalls, lazy program creation, synchronous file IO
+     * and log writes on the game thread */
+    C_ACTORS, C_COMBAT, C_ITEMS, C_GRASS, C_QUEST, C_UNTRACKED, C_GPU_SAMPLED, C_GFX_WAIT, C_GXM_STALL,
+    C_GXM_STALL_CHUNKS, C_STALL_GPU_DONE, C_MAX_CHUNK_US, C_GPU_BUSY_AT_SUBMIT, C_PROGRAMS, C_PROGRAM_MS,
+    C_SYNC_IO, C_SYNC_IO_KB, C_SYNC_IO_MS, C_LOG_BLOCK_MS, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -72,7 +79,15 @@ static const char *const COLS[C_COUNT] = {
     "mem_main_used_kb", "stream_read_kb", "stream_queue", "stream_stalls", "cell_heap_stalls",
     "budget_stalls", "res_failures", "alloc_failures", "gpu_alloc_failures", "draws_overflow", "gpu_us", "ub_binds", "sort_us", "draw_us", "cam_x", "cam_y", "cam_z", "track_err",
     "refs_placeholder", "refs_wait_tex", "refs_low_mip", "refs_fading", "scene_complete", "incomplete_ms",
-    "gate_waiting", "res_requests", "tail_hits", "tex_upgrades", "tex_downgrades"};
+    "gate_waiting", "res_requests", "tail_hits", "tex_upgrades", "tex_downgrades",
+    "actors_ms", "combat_ms", "items_ms", "grass_ms", "quest_ms", "untracked_ms", "gpu_sampled", "gfx_wait_ms",
+    "gxm_stall_ms", "gxm_stall_chunks", "stall_gpu_done", "max_chunk_us", "gpu_busy_at_submit", "programs_created",
+    "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms"};
+/* columns written with 3 decimals (times in ms) */
+static int col_is_ms(u32 c) {
+    return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
+           c == C_GXM_STALL || c == C_PROGRAM_MS || c == C_SYNC_IO_MS || c == C_LOG_BLOCK_MS;
+}
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
 #define ZONE_LAST C_GFX_SUBMIT
@@ -110,6 +125,8 @@ static struct {
     u32 late_hist0, res_fail0, heap_stall0;
     u32 prev_late, prev_res_fail, prev_heap_stall, prev_gpu_alloc_fail;
     u32 prev_requests, prev_tail_hits, prev_upgrades, prev_downgrades; /* T-S1 */
+    u32 prev_programs, prev_program_us, prev_sync_reads, prev_sync_opens; /* T-P3 */
+    u64 prev_sync_bytes, prev_sync_us, prev_log_us;
     u64 prev_bytes;
     u32 late_total, alloc_total;
     u32 mem_peak_kb[3];
@@ -475,6 +492,18 @@ static void counters_baseline(void) {
     R.requests0 = st ? st->requests_total : 0;
     R.late_total = R.alloc_total = 0;
     memset(R.mem_peak_kb, 0, sizeof R.mem_peak_kb);
+    { /* T-P3 cumulative counters */
+        const OskFileSyncStats *fs = osk_file_game_thread_stats();
+        R.prev_sync_reads = fs->reads;
+        R.prev_sync_opens = fs->opens;
+        R.prev_sync_bytes = fs->bytes;
+        R.prev_sync_us = fs->us;
+        R.prev_log_us = osk_log_stats()->blocking_us;
+#ifdef __vita__
+        const OskGfxExtraStats *gx = osk_gfx_extra_stats();
+        if (gx) { R.prev_programs = gx->programs_created; R.prev_program_us = gx->program_us; }
+#endif
+    }
 }
 
 static void record(const OskAppFrame *prev, f32 track_err) {
@@ -579,6 +608,43 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_CAM_Y] = prev->view.cam_pos[1];
         row[C_CAM_Z] = prev->view.cam_pos[2];
     }
+    { /* T-P3 hitch attribution */
+        row[C_ACTORS] = zone("actors");
+        row[C_COMBAT] = zone("combat");
+        row[C_ITEMS] = zone("items");
+        row[C_GRASS] = zone("grass");
+        row[C_QUEST] = zone("quest");
+        f32 zsum = row[C_STREAM] + row[C_GAME] + row[C_RESIDENCY] + row[C_WORLD] + row[C_AUDIO] + row[C_ACTORS] +
+                   row[C_COMBAT] + row[C_ITEMS] + row[C_GRASS] + row[C_QUEST]; /* env is nested in game */
+        row[C_UNTRACKED] = sim > zsum ? sim - zsum : 0.f;
+        row[C_GPU_SAMPLED] = row[C_GPU_US] > 0 ? 1.f : 0.f;
+#ifdef __vita__
+        const OskGfxExtraStats *gx3 = osk_gfx_extra_stats();
+        if (gx3) {
+            row[C_GFX_WAIT] = (f32)(gx3->wait_begin_us + gx3->wait_end_us) * 1e-3f;
+            row[C_GXM_STALL] = (f32)gx3->stall_us * 1e-3f;
+            row[C_GXM_STALL_CHUNKS] = (f32)gx3->stall_chunks;
+            row[C_STALL_GPU_DONE] = (f32)gx3->stall_gpu_done;
+            row[C_MAX_CHUNK_US] = (f32)gx3->max_chunk_us;
+            row[C_GPU_BUSY_AT_SUBMIT] = (f32)gx3->gpu_busy_at_submit;
+            row[C_PROGRAMS] = (f32)(gx3->programs_created - R.prev_programs);
+            row[C_PROGRAM_MS] = (f32)(gx3->program_us - R.prev_program_us) * 1e-3f;
+            R.prev_programs = gx3->programs_created;
+            R.prev_program_us = gx3->program_us;
+        }
+#endif
+        const OskFileSyncStats *fs = osk_file_game_thread_stats();
+        row[C_SYNC_IO] = (f32)((fs->reads - R.prev_sync_reads) + (fs->opens - R.prev_sync_opens));
+        row[C_SYNC_IO_KB] = (f32)((fs->bytes - R.prev_sync_bytes) >> 10);
+        row[C_SYNC_IO_MS] = (f32)(fs->us - R.prev_sync_us) * 1e-3f;
+        R.prev_sync_reads = fs->reads;
+        R.prev_sync_opens = fs->opens;
+        R.prev_sync_bytes = fs->bytes;
+        R.prev_sync_us = fs->us;
+        const OskLogStats *ls = osk_log_stats();
+        row[C_LOG_BLOCK_MS] = (f32)(ls->blocking_us - R.prev_log_us) * 1e-3f;
+        R.prev_log_us = ls->blocking_us;
+    }
     row[C_TRACK_ERR] = track_err;
     if (track_err > R.err_max) R.err_max = track_err;
     R.err_sum += track_err;
@@ -617,6 +683,76 @@ static void stats_of(u32 col, f32 *scratch, Stats *s) {
     for (u32 i = 0; i < n; i++) s->hitches += scratch[i] > 1.5f * s->p50;
 }
 
+/* T-P3: "hitch_attribution" summary block.
+ *  - window_unsampled: frame statistics without the GPU timing sample frames (gfx_gpu_timing drains the GPU before
+ *    and after a sampled frame: those frames are measurement artefacts, 100-117 ms on HARDWARE run 2);
+ *  - hitch classes (frame > 1.5 x median of all frames), first match wins: gpu_sample, sync_io (>= 2 ms of
+ *    synchronous file IO on the game thread), log_write (>= 2 ms blocking log write), cpu_sim (simulation > 12 ms),
+ *    gxm_stall (draw loop blocked > 5 ms = GPU backpressure), gpu_wait (begin/end frame waits > 5 ms = GPU-bound
+ *    frame or display queue), other;
+ *  - per-zone avg/p95/max for the zones added in T-P3. */
+static void write_hitch_attribution(FILE *f, f32 *scratch) {
+    u32 n = R.rec, m = 0;
+    if (!n) return;
+    for (u32 i = 0; i < n; i++)
+        if (R.rows[(size_t)i * C_COUNT + C_GPU_SAMPLED] <= 0) scratch[m++] = R.rows[(size_t)i * C_COUNT + C_FRAME_MS];
+    double sum = 0;
+    for (u32 i = 0; i < m; i++) sum += scratch[i];
+    qsort(scratch, m, sizeof *scratch, cmp_f32);
+    f32 p50 = 0, p95 = 0, p99 = 0, mx = 0;
+    u32 h = 0;
+    if (m) {
+        p50 = (m & 1) ? scratch[m / 2] : 0.5f * (scratch[m / 2 - 1] + scratch[m / 2]);
+        p95 = scratch[(m * 95 + 99) / 100 - 1];
+        p99 = scratch[(m * 99 + 99) / 100 - 1];
+        mx = scratch[m - 1];
+        for (u32 i = 0; i < m; i++) h += scratch[i] > 1.5f * p50;
+    }
+    fprintf(f, "  \"hitch_attribution\": {\n    \"window_unsampled\": {\"frames\": %u, \"avg_ms\": %.3f, \"p50_ms\": %.3f, "
+               "\"p95_ms\": %.3f, \"p99_ms\": %.3f, \"max_ms\": %.3f, \"hitches\": %u},\n",
+            m, m ? sum / m : 0.0, (double)p50, (double)p95, (double)p99, (double)mx, h);
+    /* median of all frames for the hitch threshold (same as the "window" block) */
+    for (u32 i = 0; i < n; i++) scratch[i] = R.rows[(size_t)i * C_COUNT + C_FRAME_MS];
+    qsort(scratch, n, sizeof *scratch, cmp_f32);
+    f32 med = (n & 1) ? scratch[n / 2] : 0.5f * (scratch[n / 2 - 1] + scratch[n / 2]);
+    enum { H_SAMPLE, H_SYNC_IO, H_LOG, H_CPU, H_STALL, H_WAIT, H_OTHER, H_N };
+    static const char *const hn[H_N] = {"gpu_sample", "sync_io", "log_write", "cpu_sim", "gxm_stall", "gpu_wait", "other"};
+    u32 cls[H_N] = {0};
+    for (u32 i = 0; i < n; i++) {
+        const f32 *row = &R.rows[(size_t)i * C_COUNT];
+        if (row[C_FRAME_MS] <= 1.5f * med) continue;
+        f32 sim = row[C_CPU_MS] - row[C_GFX_SUBMIT];
+        int c = row[C_GPU_SAMPLED] > 0         ? H_SAMPLE
+                : row[C_SYNC_IO_MS] >= 2.f     ? H_SYNC_IO
+                : row[C_LOG_BLOCK_MS] >= 2.f   ? H_LOG
+                : sim > 12.f                   ? H_CPU
+                : row[C_GXM_STALL] > 5.f       ? H_STALL
+                : row[C_GFX_WAIT] > 5.f        ? H_WAIT
+                                               : H_OTHER;
+        cls[c]++;
+    }
+    fprintf(f, "    \"hitch_classes\": {");
+    for (int c = 0; c < H_N; c++) fprintf(f, "%s\"%s\": %u", c ? ", " : "", hn[c], cls[c]);
+    fprintf(f, "},\n    \"zones\": {");
+    static const u32 zc[] = {C_ACTORS, C_COMBAT, C_ITEMS, C_GRASS, C_QUEST, C_UNTRACKED, C_GFX_WAIT, C_GXM_STALL,
+                             C_PROGRAM_MS, C_SYNC_IO_MS, C_LOG_BLOCK_MS};
+    for (u32 k = 0; k < sizeof zc / sizeof zc[0]; k++) {
+        Stats zs;
+        stats_of(zc[k], scratch, &zs);
+        char zn[32];
+        snprintf(zn, sizeof zn, "%s", COLS[zc[k]]);
+        zn[strlen(zn) - 3] = 0; /* strip _ms */
+        fprintf(f, "%s\n      \"%s\": {\"avg_ms\": %.3f, \"p95_ms\": %.3f, \"max_ms\": %.3f}", k ? "," : "", zn,
+                (double)zs.avg, (double)zs.p95, (double)zs.max);
+    }
+    double io = 0, prog = 0;
+    for (u32 i = 0; i < n; i++) {
+        io += R.rows[(size_t)i * C_COUNT + C_SYNC_IO];
+        prog += R.rows[(size_t)i * C_COUNT + C_PROGRAMS];
+    }
+    fprintf(f, "\n    },\n    \"sync_io_total\": %.0f, \"programs_created\": %.0f\n  },\n", io, prog);
+}
+
 static void out_path(char *buf, size_t n, const char *name, const char *suffix) {
     snprintf(buf, n, "%sbench_%s_%s", R.out_dir, name, suffix);
 }
@@ -637,6 +773,9 @@ static void write_results(const Route *r) {
     out_path(p, sizeof p, r->name, "frames.csv");
     FILE *f = fopen(p, "wb");
     if (f) {
+        /* T-P3: one large buffer (HARDWARE run 2 spent ~8 s per route writing ~300 KB with the default buffer) */
+        static char csv_buf[64 * 1024];
+        setvbuf(f, csv_buf, _IOFBF, sizeof csv_buf);
         fprintf(f, "frame,t_s");
         for (u32 c = 0; c < C_COUNT; c++) fprintf(f, ",%s", COLS[c]);
         fprintf(f, "\n");
@@ -644,7 +783,7 @@ static void write_results(const Route *r) {
             const f32 *row = &R.rows[(size_t)i * C_COUNT];
             fprintf(f, "%u,%.4f", (unsigned)i, (double)((f32)i * (r->dt > 0 ? r->dt : 0)));
             for (u32 c = 0; c < C_COUNT; c++) {
-                if (c <= C_GFX_SUBMIT && c != C_HITCH) fprintf(f, ",%.3f", (double)row[c]);
+                if (col_is_ms(c)) fprintf(f, ",%.3f", (double)row[c]);
                 else if (c >= C_CAM_X && c <= C_TRACK_ERR) fprintf(f, ",%.1f", (double)row[c]);
                 else fprintf(f, ",%.0f", (double)row[c]);
             }
@@ -744,6 +883,7 @@ static void write_results(const Route *r) {
                     ws->appear_big_events ? (double)ws->appear_big_frames_sum / ws->appear_big_events : 0.0,
                     ws->appear_big_frames_max);
     }
+    write_hitch_attribution(f, scratch);
     fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",
             (unsigned)R.mem_peak_kb[0], (unsigned)R.mem_peak_kb[1], (unsigned)R.mem_peak_kb[2]);
     fprintf(f, "  \"mem_tags_kb\": {");
@@ -823,6 +963,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (prev) R.was_interior = prev->interior != 0;
     if (R.phase == PH_INIT) {
         if (!load_routes()) { R.phase = PH_DONE; return OSK_ROUTE_OFF; }
+        osk_file_mark_game_thread(); /* T-P3: count synchronous file IO issued by this (the game) thread */
         R.cur = 0;
         R.phase = PH_NEXT;
     }

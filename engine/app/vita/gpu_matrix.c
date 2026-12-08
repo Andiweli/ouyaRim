@@ -12,7 +12,7 @@
 #include "platform/platform.h"
 #include "world/world.h"
 
-#define MAX_POSES 8
+#define MAX_POSES 10
 #define MAX_SAMPLES 64
 #define DEG (3.14159265358979f / 180.f)
 
@@ -20,6 +20,7 @@ typedef struct Pose {
     char name[32];
     f32 pos[3], yaw, pitch, hour; /* eye position, degrees (osk-view / capture.txt convention) */
     u32 weather;
+    u32 cell; /* T-P3: interior CELL form id (pos = cell-local eye), 0 = exterior */
 } Pose;
 
 typedef struct Variant {
@@ -55,19 +56,27 @@ static const Variant k_variants[] = {
     {"tex_tiny", OSK_GFX_DBG_TEX_TINY, 0, "every texture unit -> 8x8 white (no fetch bandwidth)"},
     {"tex_lod_bias", OSK_GFX_DBG_TEX_LOD_BIAS, 0, "maximum LOD bias (coarse mips)"},
     {"depth_store", OSK_GFX_DBG_DEPTH_FORCE_STORE, 0, "depth force store (store cost; partial-render probe control)"},
+    {"no_point_lights", OSK_GFX_DBG_NO_POINT_LIGHTS, 0, "frame point lights off: _pl programs -> base programs (T-P3)"},
+    {"no_point_lights_unlit", OSK_GFX_DBG_NO_POINT_LIGHTS | OSK_GFX_DBG_UNLIT_FRAG, 0,
+     "point lights off + unlit fragment: lighting/fog/grade ALU floor (T-P3)"},
+    {"flat_no_blend", OSK_GFX_DBG_FLAT_FRAG | OSK_GFX_DBG_SKIP_BLENDED, 0,
+     "constant colour, no blended draws: vertex + raster floor without FX overdraw (T-P3)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
 
 /* Default poses: the two benchmark routes' views plus W2's grass/tree LOD captures (docs/visual/W2_REPORT.md). */
 static const Pose k_default_poses[] = {
-    {"riverwood_bridge", {21600, -45600, -3}, 20, 0, 12, 0x81A},          /* bench route riverwood_bridge_idle */
-    {"whiterun_vista", {24500, -30500, 1600}, -15, -6, 12, 0x81A},        /* bench route whiterun_plains_vista */
-    {"meadow_grass", {14336, -22528, -3280}, 0, -8, 12, 0x81A},           /* W2 pose B: grass + tree LOD */
-    {"riverwood_overlook", {17500, -53500, 4600}, 30, -15, 12, 0x81A},    /* W2 pose A: ~1.9k tree LOD cards */
+    {"riverwood_bridge", {21600, -45600, -3}, 20, 0, 12, 0x81A, 0},       /* bench route riverwood_bridge_idle */
+    {"whiterun_vista", {24500, -30500, 1600}, -15, -6, 12, 0x81A, 0},     /* bench route whiterun_plains_vista */
+    {"meadow_grass", {14336, -22528, -3280}, 0, -8, 12, 0x81A, 0},        /* W2 pose B: grass + tree LOD */
+    {"riverwood_overlook", {17500, -53500, 4600}, 30, -15, 12, 0x81A, 0}, /* W2 pose A: ~1.9k tree LOD cards */
+    /* T-P3: bench route riverwood_interior (Sleeping Giant Inn, cell-local), its heaviest HARDWARE run 2 view
+     * (frame 53: 137k tris); last, so the matrix ends inside without travelling back out */
+    {"riverwood_inn", {-285, -168, 118}, -60, -5, 12, 0x81A, 0x133C6},
 };
 
-typedef enum Phase { PH_OFF, PH_IDLE, PH_POSE, PH_SETTLE, PH_VARIANT, PH_DONE } Phase;
+typedef enum Phase { PH_OFF, PH_IDLE, PH_POSE, PH_TRAVEL, PH_SETTLE, PH_VARIANT, PH_DONE } Phase;
 
 static struct {
     Phase phase;
@@ -88,7 +97,7 @@ static struct {
     f32 gpu[MAX_SAMPLES], scene[MAX_SAMPLES], cpu[MAX_SAMPLES];
     u32 draws, tris, prog, tex, ub, terrain, transl, skin, skipped;
     int probe_armed, probe;
-    int travel_sent;
+    u32 travel_frames;
     u64 t0_us;
 } M;
 
@@ -145,7 +154,12 @@ int osk_gpu_matrix_init(void) {
             p->yaw = (f32)atof(tok[5]);
             p->pitch = (f32)atof(tok[6]);
             p->hour = (f32)atof(tok[7]);
-            p->weather = nt >= 9 ? (u32)strtoul(tok[8], NULL, 16) : 0x81A;
+            p->weather = 0x81A;
+            p->cell = 0;
+            for (int k = 8; k < nt; k++) { /* [weather] [cell=CELL]: interior pose, pos cell-local */
+                if (!strncmp(tok[k], "cell=", 5)) p->cell = (u32)strtoul(tok[k] + 5, NULL, 16);
+                else p->weather = (u32)strtoul(tok[k], NULL, 16);
+            }
         } else if (!strcmp(tok[0], "variants")) {
             for (int k = 1; k < nt; k++) {
                 int v = variant_index(tok[k]);
@@ -262,7 +276,7 @@ static void write_meta(void) {
         const Pose *q = &M.poses[i];
         const OskGfxAudit *a = &M.audit[i];
         fprintf(f, "%s\n    {\"name\": \"%s\", \"pos\": [%.0f, %.0f, %.0f], \"yaw\": %.1f, \"pitch\": %.1f, \"hour\": %.2f, "
-                   "\"weather\": \"%08x\", \"settle_frame\": %u,\n     \"audit\": {\"textures\": %u, \"tex_no_mips\": %u, "
+                   "\"weather\": \"%08x\", \"cell\": \"%08x\", \"settle_frame\": %u,\n     \"audit\": {\"textures\": %u, \"tex_no_mips\": %u, "
                    "\"tex_partial_mips\": %u, \"tex_in_main\": %u, \"tex_kb_cdram\": %u, \"tex_kb_main\": %u, \"meshes\": %u, "
                    "\"mesh_in_main\": %u, \"mesh_kb_cdram\": %u, \"mesh_kb_main\": %u, \"synth_meshes\": %u, \"synth_kb\": %u, "
                    "\"terrains\": %u, \"terrain_in_main\": %u, \"terrain_kb_cdram\": %u, \"terrain_kb_main\": %u, "
@@ -271,7 +285,7 @@ static void write_meta(void) {
                    "\"cdram_peak_kb\": %u, \"main_kb\": %u, \"main_used_kb\": %u, \"main_peak_kb\": %u, "
                    "\"param_buffer_kb\": %u}}",
                 i ? "," : "", q->name, (double)q->pos[0], (double)q->pos[1], (double)q->pos[2], (double)q->yaw,
-                (double)q->pitch, (double)q->hour, (unsigned)q->weather, (unsigned)M.settle_frame[i], a->textures,
+                (double)q->pitch, (double)q->hour, (unsigned)q->weather, (unsigned)q->cell, (unsigned)M.settle_frame[i], a->textures,
                 a->tex_no_mips, a->tex_partial_mips, a->tex_in_main, a->tex_kb_cdram, a->tex_kb_main, a->meshes,
                 a->mesh_in_main, a->mesh_kb_cdram, a->mesh_kb_main, a->synth_meshes, a->synth_kb, a->terrains,
                 a->terrain_in_main, a->terrain_kb_cdram, a->terrain_kb_main, a->display_kb, a->rings_kb, a->depth_kb,
@@ -305,20 +319,45 @@ static void pin_pose(const Pose *p) {
     osk_app_set_time(p->hour);
 }
 
-static void start_pose(void) {
+/* T-P3: 1 when the app is at the pose's location (its interior cell, or any exterior) and no travel runs */
+static int at_location(const OskAppFrame *prev, const Pose *p) {
+    if (!prev || prev->transition != OSK_APP_TRANSITION_NONE) return 0;
+    return p->cell ? (prev->interior && prev->location_form == p->cell) : !prev->interior;
+}
+
+/* Interior poses travel into their cell (osk_app_travel, as a door would; interiors have no terrain: the player
+ * stands at z = 0 under the camera, like the route's first waypoint); exterior poses after an interior travel back
+ * out. Returns 1 if a travel started. */
+static int travel_to(const OskAppFrame *prev, const Pose *p) {
+    if (at_location(prev, p)) return 0;
+    f32 pos[3] = {p->pos[0], p->pos[1], 0.f};
+    OskResult r = osk_app_travel(0, p->cell, pos, p->yaw * DEG);
+    OSK_LOGI("gpu_matrix: %s: travel to %s %08x (%s)", p->name, p->cell ? "interior" : "exterior",
+             (unsigned)(p->cell ? p->cell : 0u), r == OSK_OK ? "started" : "failed");
+    return r == OSK_OK;
+}
+
+static void start_pose(const OskAppFrame *prev) {
     const Pose *p = &M.poses[M.pose];
     osk_gfx_set_debug(0);
     osk_gfx_set_gpu_timing_ex(0, 0);
     osk_gfx_set_vblank_interval(2);
-    f32 feet[3] = {p->pos[0], p->pos[1], -1e10f}; /* player under the camera, snapped to the ground */
-    osk_app_teleport(feet, p->yaw * DEG);
+    if (M.phase == PH_POSE && travel_to(prev, p)) {
+        M.travel_frames = 0;
+        M.phase = PH_TRAVEL;
+        return;
+    }
+    if (!p->cell) {
+        f32 feet[3] = {p->pos[0], p->pos[1], -1e10f}; /* player under the camera, snapped to the ground */
+        osk_app_teleport(feet, p->yaw * DEG);
+    }
     osk_app_force_weather(p->weather);
     pin_pose(p);
     M.frames = M.settle_stable = M.settle_idle = M.settle_ref_draws = 0;
     M.phase = PH_SETTLE;
-    OSK_LOGI("gpu_matrix: pose %u/%u %s (%.0f %.0f %.0f yaw %.1f pitch %.1f hour %.1f weather %08x)", (unsigned)M.pose + 1,
-             (unsigned)M.npose, p->name, (double)p->pos[0], (double)p->pos[1], (double)p->pos[2], (double)p->yaw,
-             (double)p->pitch, (double)p->hour, (unsigned)p->weather);
+    OSK_LOGI("gpu_matrix: pose %u/%u %s (%.0f %.0f %.0f yaw %.1f pitch %.1f hour %.1f weather %08x cell %08x)",
+             (unsigned)M.pose + 1, (unsigned)M.npose, p->name, (double)p->pos[0], (double)p->pos[1], (double)p->pos[2],
+             (double)p->yaw, (double)p->pitch, (double)p->hour, (unsigned)p->weather, (unsigned)p->cell);
 }
 
 static void finish(void) {
@@ -337,27 +376,24 @@ static void finish(void) {
 int osk_gpu_matrix_pre(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (M.phase == PH_OFF || M.phase == PH_DONE) return 0;
     if (M.phase == PH_IDLE) {
-        /* routes may end inside an interior (riverwood_interior): travel back out to the first pose first */
-        if (prev && (prev->interior || prev->transition)) {
-            if (prev->interior && !prev->transition && !M.travel_sent) {
-                const Pose *p = &M.poses[0];
-                f32 pos[3] = {p->pos[0], p->pos[1], 0.f}; /* like route.c: start_pose snaps to the ground */
-                const int ok = osk_app_travel(0, 0, pos, p->yaw * DEG) == OSK_OK;
-                M.travel_sent = 1; /* once: on failure the poses still teleport (exterior world stays loaded) */
-                OSK_LOGI("gpu_matrix: leaving interior %08x (%s)", (unsigned)prev->location_form,
-                         ok ? "travel" : "travel failed");
-                if (!ok) goto start;
-            }
-            return 0;
-        }
-    start:
+        /* wait for a running travel to end (routes may end inside an interior: each pose travels to its own
+         * location, see travel_to) */
+        if (prev && prev->transition != OSK_APP_TRANSITION_NONE) return 0;
         M.t0_us = osk_time_us();
         open_csv();
         M.pose = 0;
         M.phase = PH_POSE;
     }
-    if (M.phase == PH_POSE) start_pose();
+    if (M.phase == PH_POSE) start_pose(prev);
     memset(in, 0, sizeof *in);
+    if (M.phase == PH_TRAVEL) { /* fade out, load, fade in; the location check rejects the frame before it began */
+        const Pose *p = &M.poses[M.pose];
+        if (!at_location(prev, p) && ++M.travel_frames < 60u * 30u) return 1;
+        if (!at_location(prev, p))
+            OSK_LOGW("gpu_matrix: %s: travel did not complete in %u frames", p->name, (unsigned)M.travel_frames);
+        OSK_LOGI("gpu_matrix: %s: arrived after %u frames", p->name, (unsigned)M.travel_frames);
+        start_pose(prev); /* phase is PH_TRAVEL: no second travel */
+    }
     pin_pose(&M.poses[M.pose]);
     if (M.phase == PH_SETTLE) {
         if (*dt > 0.1f) *dt = 0.1f;
@@ -370,7 +406,10 @@ int osk_gpu_matrix_pre(const OskAppFrame *prev, OskInput *in, f32 *dt) {
 void osk_gpu_matrix_overlay(void) {
     if (!osk_gpu_matrix_running()) return;
     const Pose *p = &M.poses[M.pose];
-    if (M.phase == PH_SETTLE)
+    if (M.phase == PH_TRAVEL)
+        osk_gfx_debug_text(8, 8, 0xff80ffffu, "GPU MATRIX %u/%u %s: travelling %u", (unsigned)M.pose + 1,
+                           (unsigned)M.npose, p->name, (unsigned)M.travel_frames);
+    else if (M.phase == PH_SETTLE)
         osk_gfx_debug_text(8, 8, 0xff80ffffu, "GPU MATRIX %u/%u %s: settling %u", (unsigned)M.pose + 1, (unsigned)M.npose,
                            p->name, (unsigned)M.frames);
     else if (M.var < NVAR)

@@ -94,9 +94,11 @@ u8 osk_items_kind(u32 form) {
     if (inv_tab_has(T_ARMO, form)) return OSK_ITEM_ARMOR;
     if (inv_tab_has(T_MISC, form)) return OSK_ITEM_MISC;
     if (inv_tab_has(T_ALCH, form)) {
-        OskItemInfo i;
-        osk_items_get(form, &i); /* food / poison flags need the row (cached) */
-        return i.kind;
+        /* food / poison flags need the row. T-P3: the row alone (resident table, no IO), not osk_items_get: its name
+         * (STRP, a ~3 ms card read) and effect lists are not needed here, and cell setup asks for every ALCH ref */
+        OskRecAlch al;
+        if (!osk_rec_lookup_row(&D.t[T_ALCH], form, &al, sizeof al)) return OSK_ITEM_MISC;
+        return (al.flags & 0x20000u) ? OSK_ITEM_POISON : (al.flags & 0x2u) ? OSK_ITEM_FOOD : OSK_ITEM_POTION;
     }
     if (inv_tab_has(T_INGR, form)) return OSK_ITEM_INGREDIENT;
     if (inv_tab_has(T_BOOK, form)) return OSK_ITEM_BOOK;

@@ -82,6 +82,19 @@ typedef struct OskGfxExtraStats {
                                 this is the whole frame incl. vertex work overlapped with CPU submission); -1 elsewhere */
     u32 debug_flags;         /* OSK_GFX_DBG_* active this frame */
     u32 dbg_skipped_draws;   /* draws dropped by debug skip flags */
+    /* T-P3 hitch attribution (always on; ~50 timer reads per frame) */
+    u32 wait_begin_us;       /* osk_gfx_begin_frame: frame-ring fence wait + sceGxmBeginScene (+ the drain of a GPU
+                                timing sample frame): CPU blocked on the GPU / display */
+    u32 wait_end_us;         /* osk_gfx_end_frame: sceGxmEndScene + sceGxmDisplayQueueAddEntry (pending-flip limit),
+                                excluding the GPU timing sample wait */
+    u32 stall_us;            /* draw loop: time in 32-draw chunks that took > 1 ms (our per-draw code is ~3-4 us, so
+                                such a chunk = a blocking sceGxm call: VDM / vertex ring full = GPU backpressure) */
+    u32 stall_chunks;        /* chunks counted in stall_us */
+    u32 stall_gpu_done;      /* stall chunks during which an earlier frame finished on the GPU (backpressure proof) */
+    u32 max_chunk_us;        /* slowest 32-draw chunk */
+    u32 gpu_busy_at_submit;  /* 1 = the previous frame was still on the GPU when the draw loop started */
+    u32 programs_created;    /* cumulative: shader patcher program pairs created (lazy, on the game thread) */
+    u32 program_us;          /* cumulative time in those creations */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -142,8 +155,10 @@ enum {
     OSK_GFX_DBG_TEX_TINY = 1u << 18,       /* every unit bound to the 8x8 white texture (no fetch bandwidth; alpha-tested
                                               cards become solid) */
     OSK_GFX_DBG_TEX_LOD_BIAS = 1u << 19,   /* streamed textures sampled with the maximum LOD bias (coarse mips) */
-    OSK_GFX_DBG_DEPTH_FORCE_STORE = 1u << 20 /* depth buffer stored to memory at scene end (cost of a depth store;
+    OSK_GFX_DBG_DEPTH_FORCE_STORE = 1u << 20, /* depth buffer stored to memory at scene end (cost of a depth store;
                                                 positive control for the partial-render probe) */
+    OSK_GFX_DBG_NO_POINT_LIGHTS = 1u << 21  /* T-P3: frame point lights dropped: _pl program twins -> base programs, light
+                                               slots zeroed (interior torch/fire cost) */
 };
 void osk_gfx_set_debug(u32 flags);
 u32 osk_gfx_debug(void);

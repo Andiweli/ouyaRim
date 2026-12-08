@@ -137,8 +137,10 @@ typedef struct GfxExtraStats {
     u32 terrain_draws, terrain_tex_binds;
     f32 scene_ms;            /* E5: sample frames, BeginScene -> fragment done (-1 elsewhere) */
     u32 debug_flags, dbg_skipped;
+    u32 wait_begin_us, wait_end_us, stall_us, stall_chunks, stall_gpu_done, max_chunk_us, gpu_busy_at_submit; /* T-P3 */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
+extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
 GfxProgram *gfx_program(int idx);
 int gfx_programs_init(void);

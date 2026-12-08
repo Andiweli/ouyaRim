@@ -317,6 +317,12 @@ static void autoui_frame(OskInput *in, f32 dt) {
 int main(void) {
     if (osk_platform_init() != OSK_OK) return 1;
     osk_log_set_file("ux0:data/opensk/log.txt");
+    { /* T-P3: log file writes on a writer thread (a synchronous 16 KB flush cost 12-16 ms on HARDWARE run 2);
+       * ux0:data/opensk/log_sync restores synchronous writes for A/B */
+        FILE *ls = fopen("ux0:data/opensk/log_sync", "rb");
+        if (ls) fclose(ls);
+        else osk_log_set_async(1);
+    }
     OSK_LOGI("OpenSK Vita starting");
     osk_platform_set_clocks(444, 222, 222);
 

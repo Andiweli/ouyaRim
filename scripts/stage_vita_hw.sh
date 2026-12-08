@@ -9,7 +9,8 @@
 #   --paks    copies converted paks from $OSK_DATA (default /Users/jwalr/OpenSK-Vita-data) whose size differs
 #             (temp name + rename; personal-use copy to the user's own device, never redistributed);
 #             voices_generic.osk (841 MB) only with --voices
-#   always removes bench_emulator / bench_predicted markers (they would mislabel a hardware run)
+#   always removes bench_emulator / bench_predicted markers (they would mislabel a hardware run) and the T-P3 A/B
+#   markers log_sync / gfx_gpu_timing_raw; with routes, creates gfx_gpu_timing (30) if missing
 # Collect afterwards: copy ux0:data/opensk/{log.txt,bench_*,gpu_matrix*}.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +28,9 @@ cp "$VPK" "$VOL/OpenSKVita.vpk"
 if [ "$routes" = 1 ]; then cat "$ROOT"/bench/routes/*.route > "$D/route.txt"; else rm -f "$D/route.txt"; fi
 if [ "$matrix" = 1 ]; then : > "$D/gpu_matrix.txt"; else rm -f "$D/gpu_matrix.txt"; fi
 rm -rf "$D/bench_emulator" "$D/bench_predicted"
+# T-P3: route GPU timing samples on (period 30, clean method); A/B markers off (async log, clean timing)
+if [ "$routes" = 1 ] && [ ! -e "$D/gfx_gpu_timing" ]; then echo 30 > "$D/gfx_gpu_timing"; fi
+rm -f "$D/log_sync" "$D/gfx_gpu_timing_raw"
 if [ "$paks" = 1 ]; then
   SRC="${OSK_DATA:-/Users/jwalr/OpenSK-Vita-data}"
   for f in "$SRC"/*.osk; do

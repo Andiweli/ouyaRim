@@ -14,8 +14,12 @@ The mode is on when `ux0:data/opensk/gpu_matrix.txt` exists. Like `route.txt`, t
 sequence is:
 
 1. Any `route.txt` routes run first, unchanged.
-2. If the routes ended inside an interior, the app travels back out to the world.
-3. For each pose, the app teleports the player under the pose, pins a free camera, the hour (12:00) and a clear
+2. Each pose travels to its location first (T-P3): an interior pose (`cell=`) travels into its cell through the
+   loading state, as a door would; an exterior pose after an interior (a route or the previous pose ended inside)
+   travels back out to the world. The screen shows `travelling`; the log shows `travel to …` and `arrived after N
+   frames`.
+3. For each pose, the app teleports the player under the pose (interior poses: the player stands at z = 0 where the
+   travel placed it), pins a free camera, the hour (12:00) and a clear
    weather (0x81A), and waits for streaming to settle. Settled means:
    - at least 150 frames have passed;
    - for 30 frames, nothing is in flight and no cell or detail work is queued;
@@ -46,7 +50,8 @@ samples 16          # GPU-timed frames per variant (4..64)
 warmup 6            # frames discarded after a variant switch
 passes 2            # full variant cycles per pose
 settle_max_s 60     # give up waiting for streaming after this many seconds
-pose NAME X Y Z YAW PITCH HOUR [WEATHER_HEX]   # replaces the default poses (repeatable, up to 8)
+pose NAME X Y Z YAW PITCH HOUR [WEATHER_HEX] [cell=CELL_HEX]   # replaces the default poses (repeatable, up to 10);
+                    # cell= makes it an interior pose: X Y Z is the cell-local eye
 variants baseline clear_only flat_frag ...     # subset of the variants below (default: all)
 ```
 
@@ -58,6 +63,7 @@ Default poses (Tamriel; YAW = degrees clockwise from north):
 | `whiterun_vista` | 24500 -30500 1600 | -15 / -6 | the `whiterun_plains_vista` view: terrain LOD, object LOD, tree LOD |
 | `meadow_grass` | 14336 -22528 -3280 | 0 / -8 | W2's grass capture spot: grass + tree LOD cards in view |
 | `riverwood_overlook` | 17500 -53500 4600 | 30 / -15 | looking down on Riverwood from the mountain: everything at once |
+| `riverwood_inn` (T-P3) | cell 0x133C6, -285 -168 118 (cell-local) | -60 / -5 | Sleeping Giant Inn, the `riverwood_interior` route's heaviest HARDWARE run 2 view (frame 53, 137k tris): 4 point lights, fire FX, actors. Last, so the run ends inside |
 
 ### Variants (all are gfx debug flags, `OSK_GFX_DBG_*` in gfx.h; no renderer fork)
 
@@ -84,6 +90,9 @@ layout and blend state, built through the shader patcher on first use. The remap
 | `tex_tiny` | TEX_TINY | every texture unit → the 8x8 default texture: **texture fetch bandwidth and cache misses** |
 | `tex_lod_bias` | TEX_LOD_BIAS | maximum LOD bias on every texture (coarse mips): fine-mip bandwidth. The original bias is restored afterwards |
 | `depth_store` | DEPTH_FORCE_STORE | depth force-store on: store cost, and the **positive control** of the partial-render probe |
+| `no_point_lights` (T-P3) | NO_POINT_LIGHTS | frame point lights dropped: `*_pl` program twins → base programs, light slots zeroed. **Point-light cost** (interior torches/fire; exterior poses have none, so it reads ≈ 0 there) |
+| `no_point_lights_unlit` (T-P3) | NO_POINT_LIGHTS + UNLIT_FRAG | lighting/fog/grade ALU floor without the point-light programs |
+| `flat_no_blend` (T-P3) | FLAT_FRAG + SKIP_BLENDED | constant colour without blended draws: vertex + raster floor without FX overdraw (compare with `flat_frag`) |
 | `baseline_end` | — | the normal renderer again: drift over the run (thermal, streaming) |
 
 **Partial-render probe:** the depth buffer is written to memory only on a parameter-buffer partial render or when
@@ -153,8 +162,8 @@ One launch runs a fresh route set (P2's fixed routes, 5 routes including the int
    - Leave `gfx_cdram_mb` and `gfx_param_buffer_mb` absent (defaults).
 5. **Run.** Plug in or charge the Vita, start OpenSK Vita, and do not touch it.
    - The routes take about 3 minutes.
-   - The matrix then shows `GPU MATRIX …` at the top left and takes roughly 8-12 minutes on hardware: 4 poses × 2
-     passes × 25 variants, about 1.5 s per variant, ~5 s for `baseline_run1`, plus settling.
+   - The matrix then shows `GPU MATRIX …` at the top left and takes roughly 10-15 minutes on hardware: 5 poses × 2
+     passes × 28 variants, about 1.5 s per variant, ~5 s for `baseline_run1`, plus settling and one interior travel.
    - The run is over when the overlay disappears and the HUD comes back. It should take about 15 minutes in total;
      wait up to 25 minutes before deciding it is stuck.
 6. **Bring back** from `ux0:data/opensk/`:

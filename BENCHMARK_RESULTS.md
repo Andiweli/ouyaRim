@@ -524,3 +524,109 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   - **Next lever:** pak locality ordering by cell plus an IO elevator to coalesce adjacent reads (estimated ~28%
     less IO; needs a meshes/textures re-layout), and lower-detail mesh LODs for distant refs to cut transfer.
   - Verify time to complete on HARDWARE with the riverwood_approach route.
+
+## 2026-12-08 — T-P3: hardware hitch attribution + interior GPU (HARDWARE run 2 analysed offline; fixes HOST + EMULATOR)
+- **Hypotheses:**
+  1. The route hitches (p99 100-117 ms on HARDWARE run 2) come from streaming / cell work.
+  2. gfx_submit spikes are CPU work in the draw loop.
+  3. The interior's 30.6 ms GPU at 90k tris / 273 draws is point lights, fog or blended FX overdraw.
+- **Analysis (HARDWARE run 2 CSVs + log.txt, offline):** hitch = frame > 1.5 × route median.
+
+| route | median | hitches | GPU-timing sample frames | CPU sim > 12 ms | draw-loop stall (submit > 10 ms) | GPU/display wait | p99 all | p99 without sample frames | hitches without samples |
+|---|---|---|---|---|---|---|---|---|---|
+| riverwood_bridge_idle | 50.0 | 29 | 29 | 0 | 0 | 0 | 110.4 | 64.7 | 0 |
+| riverwood_walk | 33.4 | 34 | 11 | 2 | 7 | 14 | 101.7 | 66.8 | 23 |
+| riverwood_whiterun_flythrough | 33.4 | 49 | 18 | 1 | 21 | 9 | 106.6 | 66.7 | 38 |
+| whiterun_plains_vista | 40.1 | 37 | 15 | 0 | 22 | 0 | 100.4 | 66.7 | 22 |
+| riverwood_interior | 33.4 | 2 | 0 | 0 | 0 | 2 | 44.8 | 33.4 | 2 |
+
+  - **The 100-117 ms p99 is a measurement artefact.** Every 30th frame is a `gfx_gpu_timing` sample: begin_frame
+    drains the previous frame and end_frame waits for completion, so the sample frame is serialised. Without those
+    frames p99 is 64.7-66.8 ms and the bridge has 0 hitches. Hypothesis 1 REJECTED for the p99.
+  - **gfx_submit spikes are GPU backpressure, not CPU work.** corr(gfx_submit, draw_us) = 1.00, sort time is flat,
+    and spikes happen only above ~600k tris (vista 700-800k tris: submit p50 34.8 ms; flythrough 800-900k: 34.3 ms).
+    No correlation with stream_read_kb, cells_queued, refs_pending, uploads or program changes. sceGxmDraw blocks on a
+    full VDM/vertex ring while the GPU is still busy with the previous frame (the bridge pose already overflows the
+    parameter buffer). Hypothesis 2 REJECTED → reported to E6 (geometry). New columns `gxm_stall_ms`,
+    `stall_gpu_done` and `gpu_busy_at_submit` will confirm on the next run.
+  - **Log flushes block the game thread 12-16 ms.** The `[gfx] stats` → `stats2` timestamp gaps are 12-16 ms
+    (19.399→19.411, 32.345→32.357, 45.291→45.307 s). Both interior hitches (f261, f561) are exactly 300 frames apart:
+    the frame%300 log burst plus a synchronous 16 KB sceIoWrite.
+  - **Unattributed CPU spikes are synchronous card reads on the game thread.** Frames whose simulation time is not
+    covered by any run-2 zone (8-55 ms; flythrough 47 frames > 5 ms) match the frames where HOST, with the new
+    counters, issues synchronous reads:
+    - flythrough f104, 116, 130, 239, 269, 270, 440, 449, 469, 652, 659, 677 (55 ms), 694, 729;
+    - bridge f87 (42 ms, 195 KB) and f274 (30 ms, 285 KB);
+    - interior f40 and f43.
+
+    The other spikes fall in zones run 2 did not record (actors, combat, items, grass, quest); they are now columns.
+    Sources (HOST call stacks):
+    - cb_register NPC_/RACE row reads on the first sight of an NPC;
+    - osk_items_get rows and STRP names (cell setup asks `osk_items_kind` for every ALCH ref);
+    - furniture clip loads (40-98 KB × 3 per use, ~7-10 ms each on the card);
+    - Papyrus class loads;
+    - grass tables on a world change.
+
+    On the card each small random read costs ~3.3 ms (hwcal 0.3.0).
+  - **Stream zone spikes** (bridge f36 18 ms, flythrough f20 12.6 ms) are in the stream pump. Reported to S1.
+- **Implementation:**
+  - **Instrumentation** (cheap, always on; one compare per file call on other threads; ~20 per-frame counters):
+    - route CSV columns for the app zones missing in run 2, plus `untracked_ms`, `gpu_sampled`, `gfx_wait_ms`
+      (begin/end-frame waits), `gxm_stall_ms` / `_chunks` / `stall_gpu_done` / `max_chunk_us` (32-draw chunks over
+      1 ms), `gpu_busy_at_submit`, `programs_created` / `program_ms` (lazy shader patcher), `sync_io` / `_kb` / `_ms`
+      (game-thread file IO), `log_block_ms`;
+    - a summary `hitch_attribution` block: the window without sample frames, hitch classes and zone stats.
+  - **Fixes:**
+    - async log writer thread (A/B file `log_sync`);
+    - record tables held in RAM (~2.4 MB: whole tables ≤ 512 KB, NPC_ rows 1.1 MB; STRP stays on the card);
+    - furniture clips through `osk_stream` (async);
+    - `osk_items_kind` reads only the ALCH row;
+    - route GPU samples drain the display queue (clean) so they measure GPU time (A/B file `gfx_gpu_timing_raw`);
+    - a CSV write buffer (run 2 took ~8 s per route to write ~300 KB).
+  - **Matrix:**
+    - interior pose `riverwood_inn` (Sleeping Giant Inn 0x133C6, route frame 53 view, 137k tris), with travel in and
+      out;
+    - variants `no_point_lights`, `no_point_lights_unlit` and `flat_no_blend`.
+- **Measurement (HOST, osk-sim, synchronous game-thread file calls per route; before = the counters on the run-2
+  code paths, before the fixes):**
+
+| route | sync file calls before | after | frames with sync IO before | after |
+|---|---|---|---|---|
+| riverwood_approach | 57 | 0 | 17 | 0 |
+| riverwood_bridge_idle | 6 (480 KB) | 0 | 2 | 0 |
+| riverwood_interior | 10 | 0 | 2 | 0 |
+| riverwood_walk | 10 (480 KB) | 0 | 4 | 0 |
+| riverwood_whiterun_flythrough | 100 (577 KB) | 0 | 28 | 0 |
+| whiterun_plains_vista | 0 | 0 | 0 | 0 |
+
+  HOST frame times are paced by the mock GPU and do not change (p50 37.3-38.1 ms both runs). The fixes remove card
+  reads that HOST serves from page cache in microseconds.
+- **Measurement (EMULATOR, Vita3K, correctness/counters only):**
+  - Routes (interior, then walk):
+    - `log_block_ms` 0 on every frame: the frame%300 bursts go to the writer thread;
+    - sync IO interior 0, walk 3 calls in 2 frames (quest zone active: Papyrus class loads, not fixed here);
+    - interior 269 draws / 88.6k tris, matching HARDWARE 273 / 90k;
+    - 0 allocation failures, 0 hitches.
+  - Matrix (`gpu_matrix.txt`: riverwood_inn + riverwood_bridge, 6 variants, 1 pass):
+    - travel into the inn took 32 frames; settled at 438 draws / 153k tris, 4 point lights;
+    - the variants applied (actors_off skips 60 draws, blended_off 37);
+    - travel back out took 623 frames, then the bridge pose was measured;
+    - `gpu_matrix: done (12 rows)`. EMULATOR GPU ms are not quoted.
+- **Interior findings:**
+  - **Rooms 0/0 is correct.** The converted cell has no room or portal markers: 5 primitives, all XPRM boxes. The
+    new log line reads `world: interior 000133c6: no room culling (5 prims: rooms 0 portals 0 …)`. R1 culling works
+    where markers exist (Bleak Falls Temple). Nothing to fix in the culling.
+  - **The 30.6 ms is most likely a display wait, not GPU work.** The HARDWARE interior GPU samples are flat at
+    31.3-32.2 ms whatever the load (55k-136k tris, 162-417 draws), while frames lock at 33.4 ms with CPU 3.7 ms. The
+    run-1/2 sample method did not drain the display queue, so in a vsync-bound scene a sample reads about one display
+    interval. The two samples taken right after the log-flush frames (display queue already drained) read 22.8 ms
+    (f262) and 14.0 ms (f562). True interior GPU time is therefore probably ~14-23 ms. Hypothesis 3 is untested; the
+    next run's clean route samples and the interior matrix pose (point lights, unlit, blended, flat) will settle it.
+- **Decision:** ACCEPTED (fixes); HARDWARE confirmation pending.
+  - Expected on the next HARDWARE run:
+    - window p99 ≈ 66 ms, and less where GPU-bound;
+    - no 12-16 ms log stalls;
+    - no 8-55 ms sync-read spikes (except Papyrus class loads → Q3);
+    - submit stalls unchanged until E6 cuts geometry.
+  - Owners: GPU backpressure > 600k tris → E6; stream pump spikes → S1; Papyrus `load_class` on the game thread
+    and grass tables on a world change → Q3 / W2.

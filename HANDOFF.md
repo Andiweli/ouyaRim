@@ -326,3 +326,33 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     Force stagger + knockback. Magic adds 6–12 frame draws. Sounds were checked in the logs (muted).
   - **Open:** a HARDWARE pass; perks, dual casting, NPC casters and spell tomes.
   - Details: docs/magic/README.md.
+- T-P3 hardware hitch attribution + interior GPU (branch t3/hardware-hitch-interior-profiler):
+  - **HARDWARE run 2, analysed offline:**
+    - The p99 of 100-117 ms is the `gfx_gpu_timing` sample frames (every 30th frame is serialised). Without them,
+      p99 is 64.7-66.8 ms and the bridge has 0 hitches.
+    - gfx_submit spikes are GPU backpressure above ~600k tris (corr with draw_us = 1.00; no stream or residency
+      link). Reported to E6.
+    - Log flushes block 12-16 ms (synchronous 16 KB write every 300 frames).
+    - Unattributed 8-55 ms CPU spikes are synchronous card reads on the game thread: NPC_/RACE rows, item rows and
+      STRP names, furniture clips (40-98 KB × 3), Papyrus class loads.
+  - **Fixes:**
+    - async log writer (`log_sync` = A/B);
+    - record tables resident (~2.4 MB);
+    - async furniture clips;
+    - `osk_items_kind` ALCH reads the row only;
+    - clean route GPU samples (`gfx_gpu_timing_raw` = A/B);
+    - CSV write buffer.
+  - **Results:** HOST game-thread sync file calls per route went from 0-100 to 0 on all 6 routes. EMULATOR shows
+    `log_block_ms` 0.
+  - **Instrumentation:** ~20 new route CSV columns plus a summary `hitch_attribution` block (GPU-sample flag, gfx
+    waits, sceGxm draw-loop stalls, program creation, sync IO, log blocking, the missing app zones, untracked
+    time).
+  - **Interior:**
+    - ROOMS 0/0 is correct: the inn has no room or portal markers (now logged).
+    - The 30.6 ms GPU is most likely a display wait of the run-1/2 sample method. Samples taken after a drain read
+      14.0 and 22.8 ms.
+    - New matrix pose `riverwood_inn` (travels in and out) and variants `no_point_lights`,
+      `no_point_lights_unlit`, `flat_no_blend`. EMULATOR-verified.
+  - **Next HARDWARE run:** `scripts/stage_vita_hw.sh /Volumes/<vita> --matrix --paks` (all routes plus the default
+    matrix, now 5 poses × 28 variants, ~20 min). Details: BENCHMARK_RESULTS.md T-P3.
+  - **Open:** Papyrus `load_class` sync reads (Q3); stream pump spikes (S1); GPU backpressure > 600k tris (E6).

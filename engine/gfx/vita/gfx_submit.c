@@ -25,6 +25,15 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.scene_ms = g_gfx_extra.scene_ms;
     out.debug_flags = g_gfx_extra.debug_flags;
     out.dbg_skipped_draws = g_gfx_extra.dbg_skipped;
+    out.wait_begin_us = g_gfx_extra.wait_begin_us;
+    out.wait_end_us = g_gfx_extra.wait_end_us;
+    out.stall_us = g_gfx_extra.stall_us;
+    out.stall_chunks = g_gfx_extra.stall_chunks;
+    out.stall_gpu_done = g_gfx_extra.stall_gpu_done;
+    out.max_chunk_us = g_gfx_extra.max_chunk_us;
+    out.gpu_busy_at_submit = g_gfx_extra.gpu_busy_at_submit;
+    out.programs_created = g_gfx_programs_created;
+    out.program_us = g_gfx_program_us;
     return &out;
 }
 
@@ -244,6 +253,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     for (int i = 0; i < 3; i++) f->v[OSK_F_SUN_DISC_DIR][i] = v->env_valid ? v->sun_disc_dir[i] : v->sun_dir[i];
     /* point lights (camera-relative position, w = 1/radius); unused slots stay zero = no contribution */
     u32 npl = v->point_light_count < OSK_MAX_POINT_LIGHTS ? v->point_light_count : OSK_MAX_POINT_LIGHTS;
+    if (g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS) npl = 0;
     for (u32 l = 0; l < npl; l++) {
         const f32 *pl = v->point_lights[l];
         float *dp = f->v[OSK_F_POINT_LIGHT + 2 * l], *dc = f->v[OSK_F_POINT_LIGHT + 2 * l + 1];
@@ -364,7 +374,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u64 t0 = gfx_time_us();
     OskRenderStats *st = &g_gfx.stats_building;
     u32 n = list->count < GFX_MAX_DRAWS ? list->count : GFX_MAX_DRAWS;
-    int pl_active = view->point_light_count > 0;
+    int pl_active = view->point_light_count > 0 && !(g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS);
     /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order
      * irrelevant for overdraw, so the opaque passes (OPAQUE, TERRAIN, ALPHA_TEST) are re-keyed by what costs
      * CPU/GPU state. Sky, water and translucent keep the producer's keys (translucent: strict back-to-front).
@@ -431,8 +441,26 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     const GfxMeshObj *last_mesh = NULL;
     int last_fold = -1;
     float mvp[16], sun_obj[4];
+    /* T-P3: 32-draw chunk timer. A chunk > 1 ms means a sceGxm call blocked (ring full); record whether an earlier
+     * frame completed on the GPU meanwhile (= the CPU was waiting for the GPU to drain). */
+    u32 chunk_done0 = osk_gfx_completed_frame();
+    g_gfx_extra_building.gpu_busy_at_submit = chunk_done0 + 1 < g_gfx.frame;
+    u64 chunk_t0 = t_draw;
 
     for (u32 k = 0; k < n; k++) {
+        if ((k & 31u) == 31u) {
+            u64 now = gfx_time_us();
+            u32 cu = (u32)(now - chunk_t0);
+            u32 done = osk_gfx_completed_frame();
+            if (cu > g_gfx_extra_building.max_chunk_us) g_gfx_extra_building.max_chunk_us = cu;
+            if (cu > 1000u) {
+                g_gfx_extra_building.stall_us += cu;
+                g_gfx_extra_building.stall_chunks++;
+                if (done != chunk_done0) g_gfx_extra_building.stall_gpu_done++;
+            }
+            chunk_t0 = now;
+            chunk_done0 = done;
+        }
         const OskDrawItem *it = &list->items[order[k]];
         GfxMeshObj *m = gfx_mesh_get(it->mesh);
         if (!m || it->submesh >= m->sub_count) continue;

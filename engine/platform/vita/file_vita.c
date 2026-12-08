@@ -2,10 +2,31 @@
 
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 
 #define SCE_ERRNO_ENOENT_CODE ((int)0x80010002)
 
+static SceUID s_game_thread = -1;
+static OskFileSyncStats s_sync;
+
+static OskResult open_file(OskFile *f, const char *path);
+
 OskResult osk_file_open(OskFile *f, const char *path)
+{
+    if (!(s_game_thread >= 0 && sceKernelGetThreadId() == s_game_thread))
+        return open_file(f, path);
+    u64 t0 = sceKernelGetProcessTimeWide();
+    OskResult r = open_file(f, path);
+    u32 us = (u32)(sceKernelGetProcessTimeWide() - t0);
+    s_sync.opens++;
+    s_sync.us += us;
+    if (us > s_sync.max_us)
+        s_sync.max_us = us;
+    return r;
+}
+
+static OskResult open_file(OskFile *f, const char *path)
 {
     f->fd = -1;
     f->size = 0;
@@ -22,7 +43,28 @@ OskResult osk_file_open(OskFile *f, const char *path)
     return OSK_OK;
 }
 
+
+void osk_file_mark_game_thread(void) { s_game_thread = sceKernelGetThreadId(); }
+const OskFileSyncStats *osk_file_game_thread_stats(void) { return &s_sync; }
+
+static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size);
+
 s64 osk_file_read_at(OskFile *f, u64 offset, void *dst, size_t size)
+{
+    if (s_game_thread < 0 || sceKernelGetThreadId() != s_game_thread)
+        return read_at(f, offset, dst, size);
+    u64 t0 = sceKernelGetProcessTimeWide();
+    s64 r = read_at(f, offset, dst, size);
+    u32 us = (u32)(sceKernelGetProcessTimeWide() - t0);
+    s_sync.reads++;
+    s_sync.bytes += r > 0 ? (u64)r : 0;
+    s_sync.us += us;
+    if (us > s_sync.max_us)
+        s_sync.max_us = us;
+    return r;
+}
+
+static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
 {
     u8 *p = dst;
     size_t done = 0;

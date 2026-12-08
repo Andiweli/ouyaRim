@@ -28,6 +28,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/collision.h"
+#include "platform/thread.h"
 #include "world/world.h"
 
 #define MAX_ACTORS 64
@@ -155,7 +156,14 @@ typedef struct FurnClip {
     u32 bytes;                  /* A1: payload bytes owned (0 when shared) */
     u8 ok, shared;              /* shared: mem belongs to another set's FurnClip (same shared-folder clip) */
     u8 shared_key;              /* A1: key is the shared-folder path (another set may own the same clip) */
+    /* T-P3: async load (the A1 sync read stalled the game thread ~7-10 ms per clip on the HARDWARE memory card) */
+    u8 pend_state;              /* FP_* */
+    u8 pend_drop;               /* location changed while in flight: free on completion */
+    void *pend;                 /* payload being read / read, not bound yet */
+    u32 pend_size;
+    OskStreamId pend_id;
 } FurnClip;
+enum { FP_NONE = 0, FP_FLIGHT = 1, FP_READY = 2, FP_FAILED = 3 };
 
 typedef struct AnimSet {
     u64 skel_key;
@@ -168,7 +176,7 @@ typedef struct AnimSet {
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
     FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
-    u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable */
+    u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
 } AnimSet;
@@ -391,28 +399,32 @@ static void load_furn_clips(AnimSet *S, int female) {
              female ? "female" : "male");
 }
 
-/* Binds one furniture clip (shared-folder clips reuse the other human set's copy when it is loaded and matches). */
-static void furn_clip_load(AnimSet *S, FurnClip *fc) {
-    if (fc->ok || !fc->key) return;
-    if (fc->shared_key)
-        for (u32 si = 0; si < G.set_count; si++) {
-            const AnimSet *o = &G.sets[si];
-            if (o == S || !o->furn) continue;
-            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
-                const FurnClip *oc = &o->furn[k];
-                if (oc->ok && !oc->shared && oc->key == fc->key && osk_anim_clip_matches(&oc->clip, &S->skel)) {
-                    *fc = *oc;
-                    fc->shared = 1;
-                    fc->bytes = 0;
-                    return;
-                }
+/* Shared-folder clips reuse the other human set's copy when it is loaded and matches. Returns 1 if bound. */
+static int furn_clip_share(AnimSet *S, FurnClip *fc) {
+    if (!fc->shared_key) return 0;
+    for (u32 si = 0; si < G.set_count; si++) {
+        const AnimSet *o = &G.sets[si];
+        if (o == S || !o->furn) continue;
+        for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
+            const FurnClip *oc = &o->furn[k];
+            if (oc->ok && !oc->shared && oc->key == fc->key && osk_anim_clip_matches(&oc->clip, &S->skel)) {
+                FurnClip keep = *fc;
+                *fc = *oc;
+                fc->shared = 1;
+                fc->bytes = 0;
+                fc->pend_state = keep.pend_state; /* FP_NONE here (shared clips are bound before any read) */
+                fc->pend_drop = 0;
+                fc->pend = NULL;
+                fc->pend_size = 0;
+                return 1;
             }
         }
-    u32 size = 0;
-    size_t before = G.tracked;
-    void *p = load_payload(fc->key, &size);
-    G.tracked = before; /* accounted by track() below */
-    if (!p) return;
+    }
+    return 0;
+}
+
+/* Binds a read payload (takes ownership of p). */
+static void furn_clip_bind(AnimSet *S, FurnClip *fc, void *p, u32 size) {
     if (osk_anim_clip_bind(&fc->clip, p, size) != OSK_OK || !osk_anim_clip_matches(&fc->clip, &S->skel)) { free(p); return; }
     fc->mem = p;
     fc->bytes = size;
@@ -433,17 +445,90 @@ static void furn_clip_load(AnimSet *S, FurnClip *fc) {
     }
 }
 
-/* 1 when the use's loop clip is ready. Loads enter/loop/exit on first use (at most one use per update: a sync read of
- * 3 clips, ~20-80 KB). */
+static void furn_clip_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    FurnClip *fc = (FurnClip *)user;
+    (void)id;
+    if (r != OSK_OK || fc->pend_drop) {
+        free(dst);
+        fc->pend = NULL;
+        fc->pend_state = fc->pend_drop ? FP_NONE : FP_FAILED;
+        fc->pend_drop = 0;
+        return;
+    }
+    fc->pend_size = size;
+    fc->pend_state = FP_READY;
+}
+
+/* T-P3: starts the async read of one clip (or binds a shared copy). */
+static void furn_clip_request(AnimSet *S, FurnClip *fc) {
+    if (fc->ok || !fc->key || fc->pend_state == FP_FLIGHT) return;
+    if (furn_clip_share(S, fc)) return;
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(fc->key, &pak);
+    if (!e) { fc->pend_state = FP_FAILED; return; }
+    void *p = malloc(e->size + 16);
+    if (!p) { fc->pend_state = FP_FAILED; return; }
+    fc->pend = p;
+    fc->pend_drop = 0;
+    fc->pend_state = FP_FLIGHT;
+    fc->pend_id = osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, furn_clip_done, fc);
+    if (!fc->pend_id) { free(p); fc->pend = NULL; fc->pend_state = FP_NONE; } /* stream queue full: retry later */
+}
+
+/* 1 when the use's loop clip is ready. A1 loaded enter/loop/exit synchronously on first use; T-P3 requests them
+ * through the stream (one use per update) and binds them once all three reads completed (0 until then). */
 static int furn_use_ready(AnimSet *S, int use) {
     if (!S->furn || use < 0 || use >= FU_COUNT) return 0;
     if (S->furn_loaded[use] == 1) return S->furn[use * FC_COUNT + FC_LOOP].ok;
     if (S->furn_loaded[use] == 2 || !S->furn[use * FC_COUNT + FC_LOOP].key) return 0;
-    if (G.furn_loads >= 1) return 0; /* budget: try again next update */
-    G.furn_loads++;
-    for (int c = 0; c < FC_COUNT; c++) furn_clip_load(S, &S->furn[use * FC_COUNT + c]);
-    S->furn_loaded[use] = S->furn[use * FC_COUNT + FC_LOOP].ok ? 1 : 2;
+    FurnClip *fcs = &S->furn[use * FC_COUNT];
+    if (S->furn_loaded[use] == 0) {
+        if (G.furn_loads >= 1) return 0; /* budget: one use per update */
+        G.furn_loads++;
+        for (int c = 0; c < FC_COUNT; c++) furn_clip_request(S, &fcs[c]);
+        S->furn_loaded[use] = 3;
+    }
+    for (int c = 0; c < FC_COUNT; c++) { /* retry requests the stream queue refused */
+        if (fcs[c].pend_state == FP_FLIGHT) return 0;
+        if (!fcs[c].ok && fcs[c].key && fcs[c].pend_state == FP_NONE) { furn_clip_request(S, &fcs[c]); return 0; }
+    }
+    for (int c = 0; c < FC_COUNT; c++) {
+        FurnClip *fc = &fcs[c];
+        if (fc->pend_state == FP_READY) {
+            void *p = fc->pend;
+            fc->pend = NULL;
+            furn_clip_bind(S, fc, p, fc->pend_size);
+        }
+        fc->pend_state = FP_NONE;
+    }
+    S->furn_loaded[use] = fcs[FC_LOOP].ok ? 1 : 2;
     return S->furn_loaded[use] == 1;
+}
+
+/* T-P3: in-flight / unbound reads at a location change (drop) or shutdown (wait). */
+static void furn_cancel_pending(int wait) {
+    for (u32 i = 0; i < G.set_count; i++) {
+        AnimSet *S = &G.sets[i];
+        if (!S->furn) continue;
+        for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
+            FurnClip *fc = &S->furn[k];
+            if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
+            else if (fc->pend_state == FP_FLIGHT) {
+                int c = osk_stream_cancel(fc->pend_id);
+                if (c == 1 || c < 0) { if (c == 1) free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
+                else fc->pend_drop = 1; /* the callback frees it */
+            } else fc->pend_state = FP_NONE;
+        }
+    }
+    if (!wait) return;
+    for (u32 spin = 0; spin < 20000; spin++) {
+        int busy = 0;
+        for (u32 i = 0; i < G.set_count && !busy; i++)
+            for (int k = 0; G.sets[i].furn && k < FU_COUNT * FC_COUNT && !busy; k++) busy = G.sets[i].furn[k].pend_state == FP_FLIGHT;
+        if (!busy) return;
+        osk_stream_pump(1000);
+        osk_thread_sleep_us(100);
+    }
 }
 
 /* Location change (no actor loaded): drop every furniture clip. Shared copies go first, then the owners. */
@@ -1667,6 +1752,7 @@ static void set_location(OskSchedLoc loc) {
     /* actors were standing in the old location: actor_release already wrote loc = old G.loc */
     G.loc = loc;
     memset(G.reserve, 0, sizeof G.reserve);
+    furn_cancel_pending(0); /* T-P3: in-flight clip reads are dropped on completion */
     furn_unload_all(); /* A1: furniture clips are loaded again for what the new location uses */
     if (G.nav_ok) osk_nav_set_location(loc.world, loc.cell);
     if (loc.world && loc.world != G.actc_world) {
@@ -1835,6 +1921,7 @@ void osk_actors_shutdown(void) {
         for (int k = 0; k <= CLIP_COUNT; k++) free(G.sets[i].mem[k]);
     free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
+    furn_cancel_pending(1); /* T-P3: wait for in-flight clip reads (their callbacks write into G.sets[].furn) */
     furn_unload_all();
     for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
     if (G.nav_ok) osk_nav_shutdown();

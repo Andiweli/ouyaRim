@@ -891,7 +891,10 @@ static void build_rooms(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskWorldCell *c = &s->info;
     W.room_count = W.portal_count = 0;
-    if (!c->prim_count) return;
+    if (!c->prim_count) {
+        OSK_LOGI("world: interior %08x: no room culling (no markers in the cell)", c->form_id);
+        return;
+    }
     for (u32 i = 0; i < c->prim_count && W.room_count < OSK_WORLD_MAX_ROOMS; i++) {
         const OskCellPrim *p = &c->prims[i];
         if (p->kind != OSK_PRIM_ROOM) continue;
@@ -909,6 +912,12 @@ static void build_rooms(u32 idx) {
         W.portal_count++;
     }
     if (!W.room_count || !W.portal_count) {
+        /* T-P3: say why there is no room culling (ROOMS 0/0 on the HUD): marker kinds present in the cell */
+        u32 nk[6] = {0};
+        for (u32 i = 0; i < c->prim_count; i++) nk[c->prims[i].kind < 6 ? c->prims[i].kind : 0]++;
+        OSK_LOGI("world: interior %08x: no room culling (%u prims: rooms %u portals %u planes %u multibounds %u other %u)",
+                 c->form_id, c->prim_count, nk[OSK_PRIM_ROOM], nk[OSK_PRIM_PORTAL], nk[OSK_PRIM_PLANE],
+                 nk[OSK_PRIM_MULTIBOUND], nk[OSK_PRIM_OTHER]);
         W.room_count = W.portal_count = 0;
         return;
     }

@@ -2,10 +2,39 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+static pthread_t s_game_thread;
+static int s_game_thread_set;
+static OskFileSyncStats s_sync;
+
+static u64 now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000u + (u64)ts.tv_nsec / 1000u;
+}
+
+static OskResult open_file(OskFile *f, const char *path);
+
 OskResult osk_file_open(OskFile *f, const char *path)
+{
+    if (!(s_game_thread_set && pthread_equal(pthread_self(), s_game_thread)))
+        return open_file(f, path);
+    u64 t0 = now_us();
+    OskResult r = open_file(f, path);
+    u32 us = (u32)(now_us() - t0);
+    s_sync.opens++;
+    s_sync.us += us;
+    if (us > s_sync.max_us)
+        s_sync.max_us = us;
+    return r;
+}
+
+static OskResult open_file(OskFile *f, const char *path)
 {
     f->fd = -1;
     f->size = 0;
@@ -22,7 +51,29 @@ OskResult osk_file_open(OskFile *f, const char *path)
     return OSK_OK;
 }
 
+
+void osk_file_mark_game_thread(void) { s_game_thread = pthread_self(); s_game_thread_set = 1; }
+const OskFileSyncStats *osk_file_game_thread_stats(void) { return &s_sync; }
+
+
+static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size);
+
 s64 osk_file_read_at(OskFile *f, u64 offset, void *dst, size_t size)
+{
+    if (!s_game_thread_set || !pthread_equal(pthread_self(), s_game_thread))
+        return read_at(f, offset, dst, size);
+    u64 t0 = now_us();
+    s64 r = read_at(f, offset, dst, size);
+    u32 us = (u32)(now_us() - t0);
+    s_sync.reads++;
+    s_sync.bytes += r > 0 ? (u64)r : 0;
+    s_sync.us += us;
+    if (us > s_sync.max_us)
+        s_sync.max_us = us;
+    return r;
+}
+
+static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
 {
     u8 *p = dst;
     size_t done = 0;
