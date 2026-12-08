@@ -95,12 +95,13 @@ struck become hostile.
 | CIRCLE (hold) | sprint (drains stamina; masked below 1 stamina); also leaves dialogue |
 | CROSS | activate: open a door or talk |
 | D-pad down / left / up / right | sneak / toggle 1st and 3rd person / zoom in / zoom out |
-| SELECT | free camera (unchanged) |
-| START | unchanged (debug text HUD; reserved for U1's pause menu) |
+| SELECT (tap) | free camera (unchanged) |
+| START | U1 pause menu; SELECT+START debug text, L+START quick save, R+START quick load |
 
 `app.c combat_init` changes `btn_sprint` to CIRCLE and `btn_view` to d-pad LEFT. The other buttons use the
 `OskGameSettings` defaults (`btn_attack`, `btn_block` and `btn_ready` are new). `route.c` mirrors the sprint button. While a Q2
-conversation is active, player input is masked and the HUD is hidden.
+conversation is active, player input is masked and the HUD is hidden. While U1's pause menu is open, the game HUD is not drawn and
+combat gets dt 0. `autocombat.txt` also skips the title screen.
 
 ## HUD
 
@@ -132,7 +133,8 @@ text.
 
 ## Measurements
 
-HOST, Apple M4 Pro, osk-sim, real data. The run used autocombat spawned at the wolf for 1800 frames, measured after 60 warm-up frames:
+HOST, Apple M4 Pro, osk-sim, real data. The run used autocombat spawned at the wolf for 1800 frames, measured after 60 warm-up frames.
+These are pre-rebase numbers. After the rebase, a 1200-frame 3rd-person run measured avg 0.0088 ms and p99 0.021 ms.
 
 | | avg | median | p95 | p99 | max |
 |---|---|---|---|---|---|
@@ -159,7 +161,10 @@ The captures are kept in the data folder (`captures/g1_combat_{1,2}`) and are ne
 - **Run 2** (`21300 -33600 0 3`, 3rd person) captured the fight in 3rd person:
   - sword and shield, a swing in progress, the WOLF enemy bar dropping and a red enemy marker on the compass;
   - after the kill, the empty enemy bar, the corpse on the ground, health at 96 and stamina regenerating.
-- Both runs end with `status=timeout` and runner exit 1. The cause is the `EXC_BAD_ACCESS` / "write protected region"
+- **Run 3** used the same file after rebasing onto main 1b24d11 (U1 menus/save, F5 navigation, E4). It produced the same fight log
+  (two light attacks, a bite of 5.4 raw / 4.1 taken, a power-attack kill). The title screen was skipped, and the 3rd-person
+  capture shows the player with sword and shield facing the wolf.
+- All three runs end with `status=timeout` and runner exit 1. The cause is the `EXC_BAD_ACCESS` / "write protected region"
   lines that Vita3K prints at startup; they also appear in the earlier runs from main (slice1, slice10, slice11, slice13). The app logged until the run
   was stopped.
 
@@ -169,6 +174,8 @@ The captures are kept in the data folder (`captures/g1_combat_{1,2}`) and are ne
 - NPC armour is 0, because worn NPC armour is not summed yet.
 - The block formula and the stagger rule are assumptions (see above).
 - Creatures with no death clip in their set fall back to their idle pose when they die.
+- Nothing combat-related is saved yet: player health, magicka and stamina, dead NPC refs (`osk_actors_revive_all` exists for
+  load) and hostility. This needs a G1 chunk in U1's save format, or a hook that is called on load.
 - Player death respawns the player after 6 s at the same place. This is a placeholder until U1's save/load exists.
 - The 1st-person stagger clip moves the arms and camera bone, but the view camera does not follow it.
 - In the Vita3K captures, part of the iron helmet / head renders white (untextured). The texture lookup for `helmet.nif`
