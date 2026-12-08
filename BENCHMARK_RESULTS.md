@@ -488,8 +488,18 @@ Comparison: run 3 (fe290ed engine, same paks; the full-scene repeat).
   include LOD1's restored distant ground.
 - **Per-draw point lights:** `pl_framewide` (the old frame-wide light programs) costs +12.2 ms at the bridge.
 - **Mesh LODs:** `mesh_lod_off` costs +6.7 ms at the bridge and +2.3 to +2.8 ms at meadow and overlook.
-- **Terrain order, open question:** `terrain_rowmajor` (the pre-E6 terrain index order) is **6.1 ms faster** at
-  the bridge (spread 0.52) but 0.4 to 1.3 ms slower at the other four poses. Follow-up below.
+- **Terrain order:** in this run `terrain_rowmajor` (the pre-E6 terrain index order) was 6.1 ms faster at the
+  bridge (spread 0.52) and 0.4 to 1.3 ms slower at the other four poses. **Resolved by run 6b**
+  (bd4ebda repro, bench/hardware/engine_20261208_1747_bd4ebda_repro): row-major is +2.83 ms at the bridge, +0.57
+  vista, +0.36 meadow, +0.41 overlook, −0.01 inn. Run 5's bridge row did not reproduce, so the E6 order stays.
+  Matrix baselines in 6b: bridge 44.08, vista 22.69, meadow 22.66, overlook 27.60, inn 17.24 ms (run 5:
+  44.51 / 22.59 / 22.52 / 27.81 / 17.42).
+- **Intermittent GPU crash:** run 6 (bd4ebda) hit a GPU crash (psp2core GPUCRASH) in the matrix at
+  riverwood_overlook when switching to `pl_framewide`, after all routes completed. The Vita powered off. The same
+  binary ran cleanly in run 6b, so it does not reproduce reliably: 1 crash in 3 matrix runs (a4bf0af 0/1,
+  bd4ebda 1/2). The dump's GPU_INFO register block is undocumented; the CPU threads show no fault. The dump is
+  kept in build/vita_deployed/bd4ebda/. Next step: keep sampling with unattended runs; if it recurs, compare the
+  pose and variant.
 - **Bridge split:** fragment 9.7 ms, pixel-proportional 13.1 ms, floor 1.05 ms. The vertex-bound floor dropped
   from 46.9 to 29.4 ms (flat_half_res − clear_only).
 - **Interior (riverwood_inn):** GPU 17.4 ms; the route is locked at the 30 Hz cap (p50 33.37, p95 33.40). The
