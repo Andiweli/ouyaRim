@@ -176,6 +176,10 @@ OskResMesh osk_res_mesh_acquire(u64 key, f32 priority);
 OskResTexture osk_res_texture_acquire(u64 key, f32 priority);
 OskResTerrain osk_res_terrain_acquire(u64 key, f32 priority);
 void osk_res_release(OskResHandle h);
+/* T-CHARGEN: mesh from a CPU-built OSKM payload (copied into a renderer allocation, textures acquired as usual).
+ * Never cached or evicted; freed on its last release. `key` must be unused (e.g. a synthetic key per build).
+ * Returns 0 when over budget / out of slots / bad payload. */
+OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 priority);
 /* Marks the resource as wanted this frame with `priority` (max over the frame is kept). */
 void osk_res_touch(OskResHandle h, f32 priority);
 

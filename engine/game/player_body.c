@@ -19,7 +19,7 @@
 #include "core/profile.h"
 
 #define BMAX_BONES 128
-#define BMAX_MESH 8
+#define BMAX_MESH 16 /* T-CHARGEN: armour + race skin + up to 9 head parts */
 
 enum {
     CL_IDLE = 0, CL_IDLE_ARMED, CL_WALK, CL_WALK_ARMED, CL_RUN, CL_RUN_ARMED, CL_SPRINT, CL_JUMP, CL_FALL, CL_LAND,
@@ -194,11 +194,31 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
     return (int)n;
 }
 
+/* T-CHARGEN: meshes built on the CPU (osk_res_mesh_from_memory, synthetic key) read their skin palette from the
+ * original pak entry they were made from. */
+#define BMAX_ALIAS 32
+static struct { u64 key, src; } g_alias[BMAX_ALIAS];
+
+void osk_body_alias_mesh(u64 key, u64 src_key) {
+    int free_i = -1;
+    for (int i = 0; i < BMAX_ALIAS; i++) {
+        if (g_alias[i].key == key) { g_alias[i].src = src_key; if (!src_key) g_alias[i].key = 0; return; }
+        if (!g_alias[i].key && free_i < 0) free_i = i;
+    }
+    if (src_key && free_i >= 0) g_alias[free_i].key = key, g_alias[free_i].src = src_key;
+}
+
+static u64 alias_src(u64 key) {
+    for (int i = 0; i < BMAX_ALIAS; i++)
+        if (g_alias[i].key == key) return g_alias[i].src;
+    return key;
+}
+
 static int skin_load_key(BSkin *s, const OskAnimSkeleton *sk, u64 key) {
     memset(s, 0, sizeof *s);
     s->key = key;
     OskPak *pak = NULL;
-    const OskPakEntry *e = osk_assets_find(s->key, &pak);
+    const OskPakEntry *e = osk_assets_find(alias_src(key), &pak);
     OskMeshHeader h;
     if (!e || e->size < sizeof h || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h) return 0;
     if (h.magic != OSK_MESH_MAGIC || !(h.flags & OSK_MESH_F_SKINNED) || h.vertex_format != OSK_VF_SKINNED ||

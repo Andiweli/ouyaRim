@@ -715,3 +715,45 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
          try `--file gfx_inst.txt=64` (small meshes only), or set `GFX_INST_DEFAULT_TRIS` to 0.
     3. Look at the bridge and the approach on screen with instancing on. Nothing should differ from `gfx_inst.txt=0`
        (EMULATOR: only cloud and sway animation differed).
+- **T-CHARGEN (branch t3/race-menu-character-creator): race menu / character creation. HOST + EMULATOR verified;
+  HARDWARE look and timing pending.**
+  - Details: BENCHMARK_RESULTS "T-CHARGEN", INTERFACES "Character creation / race menu".
+  - Data (personal use, never committed; nothing in ~/OpenSK-Vita-data or ~/OpenSK-Vita-data-hud is written):
+    1. `build/host/tools/oskc/osk-chargen --data "<Skyrim>/Data" --out ~/OpenSK-Vita-data-chargen` writes
+       chargen.osk (26.8 MB) + chargen_tex.osk (23.5 MB), about 10 s.
+    2. `build/host/tools/oskc/osk-hud bake-racemenu "<Skyrim>/Data" ~/OpenSK-Vita-data-chargen/racemenu.osk`
+       writes 4.5 MB.
+  - Copy all three into `ux0:data/opensk/`. Either:
+    - USB (VitaShell USB mode), or
+    - WiFi, 55 MB total (under the 64 MB cap, but slow):
+      `--upload ~/OpenSK-Vita-data-chargen/chargen.osk --upload ~/OpenSK-Vita-data-chargen/chargen_tex.osk --upload ~/OpenSK-Vita-data-chargen/racemenu.osk`
+      on the first vita_auto run below. Uploaded files stay on the Vita.
+  - HARDWARE commands:
+    1. Scripted tour (unattended; ~55 s; ends with run_done.txt):
+       `scripts/vita_auto.sh --no-matrix --no-routes --tag chargen_tour --file autoracemenu.txt=1`
+       - The tour does: races up/down (Argonian … Khajiit, Nord), female/male, preset, skin tone, weight, hair, nose
+         type/height/length, eyes, Done → confirm → name "TE".
+       - Results go to bench/hardware/…_chargen_tour/ and include rm_shot_NN.bmp (15 captures).
+       - Read in log.txt:
+         - `racemenu: art` (load);
+         - `chargen: built N meshes (V verts, KB, morphs) read+morph µs, upload µs` for each rebuild (HARDWARE CPU
+           morph cost);
+         - `racemenu: frames … avg/max ms, layout µs` (menu frame cost);
+         - `chargen: race menu closed, look TE`.
+    2. Manual check, with the files copied and no trigger:
+       - Title → New Game opens the menu over the world.
+       - Settings → CHARACTER (RACE MENU) reopens it in game.
+       - Make a look, Done, give it a name, then save and load: the look comes back (CHGN chunk).
+       - Check that 3rd person shows the new head and body, and that the helmet is back on after the menu.
+  - EMULATOR recipe (shared Vita3K ux0):
+    1. `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk --data ~/OpenSK-Vita-data-chargen/chargen.osk --data ~/OpenSK-Vita-data-chargen/chargen_tex.osk --data ~/OpenSK-Vita-data-chargen/racemenu.osk --data <scratch>/autoracemenu.txt --seconds 300 --surface-sync --done-marker "race menu closed" --out <scratch>/emu --window-shot 22 --window-shot 42 --window-shot 62`
+    2. Delete chargen.osk, chargen_tex.osk, racemenu.osk, autoracemenu.txt and rm_shot_*.bmp from ux0:data/opensk.
+    - In-app BMPs are black under Vita3K; use the window shots.
+  - Known gaps:
+    - No system IME (the built-in keyboard is used).
+    - Beast races use the human body textures; beast 1st-person hands are not converted.
+    - Tints are per vertex.
+    - The NAM9 sign is unverified.
+    - No age or facial-hair colour.
+    - Confirm and name dialogs are plain boxes.
+    - The MQ101 hook (`Game.ShowRaceMenu` → `osk_app_request_race_menu(1)`) is for T-QUEST to wire.

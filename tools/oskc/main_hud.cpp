@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -733,6 +734,158 @@ void bake_steps(Interface &ui, const SwfMovie &mv, const std::string &name, cons
     }
 }
 
+// Packs sprites (image 0, RGBA art atlas) and fonts (image 1, A8 glyph atlas) into one OSKU file.
+int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char *out_path, const char *preview) {
+    // Pack: image 0 = RGBA art atlas, image 1 = A8 glyph atlas.
+    const int AW = 1024;
+    std::vector<int> order(sp.size());
+    for (size_t i = 0; i < sp.size(); i++) order[i] = (int)i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return sp[a].img.h > sp[b].img.h; });
+    Packer pk(AW);
+    std::vector<std::pair<int, int>> at(sp.size());
+    for (int i : order)
+        if (sp[i].img.w && !pk.place(sp[i].img.w + 1, sp[i].img.h + 1, at[i].first, at[i].second)) {
+            fprintf(stderr, "osk-hud: %s does not fit (%d px wide)\n", sp[i].name.c_str(), sp[i].img.w);
+            return 1;
+        }
+    int AH = 1;
+    while (AH < pk.height()) AH <<= 1;
+    std::vector<u8> art((size_t)AW * AH * 4, 0);
+    for (size_t i = 0; i < sp.size(); i++)
+        for (int y = 0; y < sp[i].img.h; y++)
+            memcpy(&art[((size_t)(at[i].second + y) * AW + at[i].first) * 4], &sp[i].img.px[(size_t)y * sp[i].img.w * 4],
+                   (size_t)sp[i].img.w * 4);
+    const int GW = 512;
+    Packer gp(GW);
+    std::vector<OskHudGlyph> glyphs;
+    std::vector<OskHudFont> font_tab;
+    struct GPos {
+        size_t f, g;
+        int x, y;
+    };
+    std::vector<GPos> gpos;
+    for (size_t f = 0; f < fonts.size(); f++)
+        for (size_t g = 0; g < fonts[f].glyphs.size(); g++) {
+            const Img &b = fonts[f].bitmaps[g];
+            int x = 0, y = 0;
+            if (b.w && !gp.place(b.w + 1, b.h + 1, x, y)) return 1;
+            gpos.push_back({f, g, x, y});
+        }
+    int GH = 1;
+    while (GH < gp.height()) GH <<= 1;
+    std::vector<u8> gat((size_t)GW * GH, 0);
+    size_t gi = 0;
+    for (size_t f = 0; f < fonts.size(); f++) {
+        OskHudFont of{};
+        snprintf(of.name, sizeof of.name, "%s", fonts[f].sym.c_str());
+        of.size_px = (u16)std::lround(fonts[f].size);
+        of.image = 1;
+        of.first_glyph = (u32)glyphs.size();
+        of.glyph_count = (u32)fonts[f].glyphs.size();
+        of.ascent = fonts[f].ascent;
+        of.descent = fonts[f].descent;
+        of.line_height = fonts[f].line;
+        for (size_t g = 0; g < fonts[f].glyphs.size(); g++, gi++) {
+            OskHudGlyph og = fonts[f].glyphs[g];
+            const Img &b = fonts[f].bitmaps[g];
+            og.u = (u16)gpos[gi].x;
+            og.v = (u16)gpos[gi].y;
+            for (int y = 0; y < b.h; y++) memcpy(&gat[(size_t)(og.v + y) * GW + og.u], &b.px[(size_t)y * b.w], b.w);
+            glyphs.push_back(og);
+        }
+        font_tab.push_back(of);
+    }
+    // File.
+    std::vector<OskHudSprite> stab;
+    for (size_t i = 0; i < sp.size(); i++) {
+        OskHudSprite s{};
+        snprintf(s.name, sizeof s.name, "%s", sp[i].name.c_str());
+        s.image = 0;
+        s.fill_mode = sp[i].fill_mode;
+        s.u = (u16)at[i].first;
+        s.v = (u16)at[i].second;
+        s.w = (u16)sp[i].img.w;
+        s.h = (u16)sp[i].img.h;
+        s.x = sp[i].x;
+        s.y = sp[i].y;
+        s.fill_x0 = sp[i].fill_x0;
+        s.fill_x1 = sp[i].fill_x1;
+        memcpy(s.aux, sp[i].aux, sizeof s.aux);
+        stab.push_back(s);
+    }
+    std::sort(stab.begin(), stab.end(), [](const OskHudSprite &a, const OskHudSprite &b) { return strcmp(a.name, b.name) < 0; });
+    std::vector<u8> file(sizeof(OskHudFile));
+    auto align = [&](size_t a) {
+        while (file.size() % a) file.push_back(0);
+    };
+    auto append = [&](const void *p, size_t n) {
+        size_t o = file.size();
+        file.insert(file.end(), (const u8 *)p, (const u8 *)p + n);
+        return (u32)o;
+    };
+    OskHudFile hdr{};
+    hdr.magic = OSK_HUD_FILE_MAGIC;
+    hdr.version = OSK_HUD_FILE_VERSION;
+    hdr.stage_scale = kScale;
+    hdr.stage_y = kStageY;
+    for (auto &s : stab)
+        if (!strcmp(s.name, "compass_strip")) {
+            hdr.compass_px_per_rad = s.aux[2];
+            hdr.compass_north_x = s.aux[3];
+        }
+    OskHudImage imgs[2] = {};
+    imgs[0].width = (u16)AW;
+    imgs[0].height = (u16)AH;
+    imgs[0].format = OSK_HUD_IMG_RGBA8;
+    imgs[0].filter = 1;
+    imgs[1].width = (u16)GW;
+    imgs[1].height = (u16)GH;
+    imgs[1].format = OSK_HUD_IMG_A8;
+    imgs[1].filter = 0;
+    align(4);
+    hdr.images_off = (u32)file.size();
+    file.resize(file.size() + sizeof imgs);
+    align(4);
+    hdr.sprites_off = append(stab.data(), stab.size() * sizeof(OskHudSprite));
+    hdr.sprite_count = (u16)stab.size();
+    align(4);
+    hdr.fonts_off = append(font_tab.data(), font_tab.size() * sizeof(OskHudFont));
+    hdr.font_count = (u16)font_tab.size();
+    align(4);
+    hdr.glyphs_off = append(glyphs.data(), glyphs.size() * sizeof(OskHudGlyph));
+    hdr.glyph_count = (u32)glyphs.size();
+    align(128);
+    imgs[0].data_off = append(art.data(), art.size());
+    imgs[0].data_size = (u32)art.size();
+    align(128);
+    imgs[1].data_off = append(gat.data(), gat.size());
+    imgs[1].data_size = (u32)gat.size();
+    hdr.image_count = 2;
+    memcpy(&file[hdr.images_off], imgs, sizeof imgs);
+    memcpy(file.data(), &hdr, sizeof hdr);
+    FILE *f = fopen(out_path, "wb");
+    if (!f || fwrite(file.data(), 1, file.size(), f) != file.size()) {
+        fprintf(stderr, "osk-hud: cannot write %s\n", out_path);
+        if (f) fclose(f);
+        return 1;
+    }
+    fclose(f);
+    printf("%s: %zu bytes, %zu sprites, art %dx%d, %zu fonts, %zu glyphs, glyph atlas %dx%d\n", out_path, file.size(),
+           stab.size(), AW, AH, font_tab.size(), glyphs.size(), GW, GH);
+    for (auto &s : stab)
+        printf("  sprite %-22s %3ux%-3u at (%6.1f, %6.1f) fill %u %.0f..%.0f\n", s.name, s.w, s.h, s.x, s.y, s.fill_mode,
+               s.fill_x0, s.fill_x1);
+    if (preview) {
+        std::vector<unsigned char> rgb((size_t)AW * AH * 3);
+        for (size_t i = 0; i < (size_t)AW * AH; i++) {
+            float a = art[i * 4 + 3] / 255.f;
+            for (int c = 0; c < 3; c++) rgb[i * 3 + c] = (unsigned char)(art[i * 4 + c] * a + 0x40 * (1 - a));
+        }
+        osk::png_write(preview, AW, AH, rgb.data());
+    }
+    return 0;
+}
+
 int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     SwfMovie *mv = ui.movie("exported/hudmenu.gfx");
     if (!mv) return 1;
@@ -887,154 +1040,236 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
         BakedFont bf;
         if (bake_font(ui, r.sym, r.stage_px * kScale, bf, r.upper_only)) fonts.push_back(std::move(bf));
     }
-    // Pack: image 0 = RGBA art atlas, image 1 = A8 glyph atlas.
-    const int AW = 1024;
-    std::vector<int> order(sp.size());
-    for (size_t i = 0; i < sp.size(); i++) order[i] = (int)i;
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return sp[a].img.h > sp[b].img.h; });
-    Packer pk(AW);
-    std::vector<std::pair<int, int>> at(sp.size());
-    for (int i : order)
-        if (sp[i].img.w && !pk.place(sp[i].img.w + 1, sp[i].img.h + 1, at[i].first, at[i].second)) {
-            fprintf(stderr, "osk-hud: %s does not fit (%d px wide)\n", sp[i].name.c_str(), sp[i].img.w);
-            return 1;
+    return write_art(sp, fonts, out_path, preview);
+}
+
+// ------------------------------------------------------------------ race menu (T-CHARGEN)
+// World matrix, colour transform and id of a named instance path, with per-instance frame overrides (no HUD locks).
+bool walk_instance(const SwfMovie &mv, const std::string &path, const std::map<std::string, u32> &frames, SwfMatrix &world,
+                   SwfCxform &cx, u16 &id) {
+    const SwfSprite *sp = &mv.root;
+    SwfMatrix m;
+    SwfCxform c;
+    size_t start = 0;
+    u32 frame = 0;
+    for (;;) {
+        size_t dot = path.find('.', start);
+        std::string part = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        if (!sp || sp->frames.empty()) return false;
+        const auto &dl = sp->frames[std::min<size_t>(frame, sp->frames.size() - 1)];
+        const SwfPlace *hit = nullptr;
+        for (auto &kv : dl)
+            if (kv.second.name == part) hit = &kv.second;
+        if (!hit) return false;
+        m = m.mul(hit->m);
+        c = c.mul_with(hit->cx);
+        auto f = frames.find(part);
+        frame = f == frames.end() ? 0 : f->second;
+        if (dot == std::string::npos) {
+            world = m;
+            cx = c;
+            id = hit->id;
+            return true;
         }
-    int AH = 1;
-    while (AH < pk.height()) AH <<= 1;
-    std::vector<u8> art((size_t)AW * AH * 4, 0);
-    for (size_t i = 0; i < sp.size(); i++)
-        for (int y = 0; y < sp[i].img.h; y++)
-            memcpy(&art[((size_t)(at[i].second + y) * AW + at[i].first) * 4], &sp[i].img.px[(size_t)y * sp[i].img.w * 4],
-                   (size_t)sp[i].img.w * 4);
-    const int GW = 512;
-    Packer gp(GW);
-    std::vector<OskHudGlyph> glyphs;
-    std::vector<OskHudFont> font_tab;
-    struct GPos {
-        size_t f, g;
-        int x, y;
+        auto s = mv.sprites.find(hit->id);
+        sp = s == mv.sprites.end() ? nullptr : &s->second;
+        start = dot + 1;
+    }
+}
+
+// Text anchor for edit text `id` placed with `world` (see bake_text_anchor); the colour's alpha includes `alpha`.
+void anchor_at(const SwfMovie &mv, const std::string &name, const SwfMatrix &world, u16 id, float alpha,
+               std::vector<Placed> &out) {
+    auto et = mv.edit_texts.find(id);
+    if (et == mv.edit_texts.end()) {
+        fprintf(stderr, "osk-hud: racemenu text %s is not an edit text\n", name.c_str());
+        return;
+    }
+    Placed p;
+    p.name = name;
+    const SwfRect &b = et->second.bounds;
+    u8 align = et->second.align;
+    if (et->second.text.find("align=\"center\"") != std::string::npos) align = 2;
+    else if (et->second.text.find("align=\"right\"") != std::string::npos) align = 1;
+    u32 col = et->second.rgba;
+    u32 a = (u32)std::lround((float)(col >> 24) * std::min(1.f, std::max(0.f, alpha)));
+    col = (col & 0x00FFFFFFu) | (a << 24);
+    float ax, ay, bx, by;
+    SwfMatrix sm = screen_matrix().mul(world);
+    sm.apply(b.xmin, b.ymin, ax, ay);
+    sm.apply(b.xmax, b.ymax, bx, by);
+    p.x = ax - kMargin;
+    p.y = ay - kMargin;
+    p.aux[0] = bx - ax;
+    p.aux[1] = by - ay;
+    p.aux[2] = et->second.height / 20.f * kScale * world.d;  // list entries are not scaled; keep the stage size
+    p.aux[3] = align;
+    memcpy(&p.fill_x0, &col, 4);
+    out.push_back(std::move(p));
+}
+
+// Sprite of a named instance (children in `hide` not drawn); aux[3] = the instance's accumulated alpha.
+bool rm_sprite(Interface &ui, const SwfMovie &mv, const std::string &name, const std::string &path,
+               const std::map<std::string, u32> &frames, const std::vector<std::string> &hide, std::vector<Placed> &out,
+               u32 frame = 0) {
+    SwfMatrix w;
+    SwfCxform cx;
+    u16 id;
+    if (!walk_instance(mv, path, frames, w, cx, id)) {
+        fprintf(stderr, "osk-hud: racemenu %s: %s not found\n", name.c_str(), path.c_str());
+        return false;
+    }
+    SwfDrawOpts opt;
+    opt.frame = frame;
+    opt.hide = hide;
+    Placed p;
+    p.name = name;
+    if (!render_cropped(ui, mv, id, w, opt, p.img, p.x, p.y)) return false;  // nothing visible (text-only clip)
+    p.aux[3] = cx.mul[3];
+    out.push_back(std::move(p));
+    return true;
+}
+
+// A CenteredList's static slots: <prefix>_t<i> (TopHalf.Entry<i>), <prefix>_s (SelectedEntry), <prefix>_b<i>
+// (BottomHalf.Entry<i>): the entry art without its text (and slider thumb) + "text_<slot>" anchors. Sliders (wide
+// list) also record the thumb's centre x range at value 0 / 1 and centre y in aux[0..2] of the slot sprite.
+void rm_list(Interface &ui, const SwfMovie &mv, const std::string &prefix, const std::string &list, int half_count,
+             const std::map<std::string, u32> &frames, std::vector<Placed> &out) {
+    std::vector<std::pair<std::string, std::string>> slots;
+    for (int i = 0; i < half_count; i++) slots.push_back({"t" + std::to_string(i), "TopHalf.Entry" + std::to_string(i)});
+    slots.push_back({"s", "SelectedEntry"});
+    for (int i = 0; i < half_count; i++) slots.push_back({"b" + std::to_string(i), "BottomHalf.Entry" + std::to_string(i)});
+    for (auto &sl : slots) {
+        std::string path = list + "." + sl.second, nm = prefix + "_" + sl.first;
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (!walk_instance(mv, path, frames, w, cx, id)) {
+            fprintf(stderr, "osk-hud: racemenu slot %s missing\n", path.c_str());
+            continue;
+        }
+        bool have = rm_sprite(ui, mv, nm, path, frames, {"textField", "thumb"}, out);
+        if (!have) {  // keep an (empty) slot record so the engine knows the alpha
+            Placed p;
+            p.name = nm;
+            p.aux[3] = cx.mul[3];
+            out.push_back(std::move(p));
+        }
+        Placed &slot = out.back();
+        SwfMatrix tw, kw;
+        SwfCxform tcx, kcx;
+        u16 tid, kid;
+        if (walk_instance(mv, path + ".SliderInstance.track", frames, tw, tcx, tid) &&
+            walk_instance(mv, path + ".SliderInstance.thumb", frames, kw, kcx, kid)) {
+            SwfRect tb, kb;
+            swf_bounds(mv, tid, 0, ui, tb);
+            swf_bounds(mv, kid, 0, ui, kb);
+            float tx0, ty0, tx1, ty1, kx0, ky0, kx1, ky1;
+            screen_matrix().mul(tw).apply(tb.xmin, tb.ymin, tx0, ty0);
+            screen_matrix().mul(tw).apply(tb.xmax, tb.ymax, tx1, ty1);
+            screen_matrix().mul(kw).apply(kb.xmin, kb.ymin, kx0, ky0);
+            screen_matrix().mul(kw).apply(kb.xmax, kb.ymax, kx1, ky1);
+            float half = (kx1 - kx0) * 0.5f;
+            slot.aux[0] = tx0 - kMargin + half;
+            slot.aux[1] = tx1 - kMargin - half;
+            slot.aux[2] = (ky0 + ky1) * 0.5f - kMargin;
+        }
+        u16 xid;
+        SwfMatrix xw;
+        SwfCxform xcx;
+        if (walk_instance(mv, path + ".textField", frames, xw, xcx, xid)) anchor_at(mv, "text_" + nm, xw, xid, xcx.mul[3], out);
+    }
+}
+
+void rm_button(Interface &ui, const SwfMovie &mv, const std::string &exp, std::vector<Placed> &out) {
+    auto e = mv.exports.find(exp);
+    if (e == mv.exports.end()) {
+        fprintf(stderr, "osk-hud: racemenu button %s not exported\n", exp.c_str());
+        return;
+    }
+    Placed p;
+    p.name = "btn_" + exp;
+    SwfDrawOpts opt;
+    if (render_cropped(ui, mv, e->second, SwfMatrix(), opt, p.img, p.x, p.y)) out.push_back(std::move(p));
+}
+
+int cmd_bake_racemenu(Interface &ui, const char *out_path, const char *preview) {
+    SwfMovie *mv = ui.movie("exported/racesex_menu.gfx");
+    if (!mv) return 1;
+    const std::string B = "RaceSexMenuBaseInstance.", P = B + "RaceSexPanelsInstance.";
+    const std::string C = B + "CagetoryLockBaseInstance.CategoryInstance";
+    std::vector<Placed> sp;
+    // RaceSexPanels timeline: the narrow (race list) panel is in place between NarrowPanelIn (35) and
+    // narrowPanel2Hide (65), the wide (slider) panel between WidePanelIn (87) and widePanel2Hide (117).
+    const std::map<std::string, u32> narrow = {{"RaceSexPanelsInstance", 50}}, wide = {{"RaceSexPanelsInstance", 100}};
+    rm_sprite(ui, *mv, "rm_cat_bar", C, {}, {"List_mc", "ButtonHintLeftInstance", "ButtonHintRightInstance"}, sp);
+    rm_list(ui, *mv, "rm_cat", C + ".List_mc", 7, {}, sp);
+    for (const char *h : {"ButtonHintLeftInstance", "ButtonHintRightInstance"}) {
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, C + "." + h + ".textField", {}, w, cx, id))
+            anchor_at(*mv, std::string("text_rm_hint_") + (h[10] == 'L' ? "l" : "r"), w, id, cx.mul[3], sp);
+    }
+    rm_sprite(ui, *mv, "rm_narrow_bg", P + "PanelTwoNarrowInstance", narrow, {"List_mc"}, sp);
+    rm_list(ui, *mv, "rm_nar", P + "PanelTwoNarrowInstance.List_mc", 7, narrow, sp);
+    rm_sprite(ui, *mv, "rm_wide_bg", P + "PanelTwoWideInstance", wide, {"List_mc"}, sp);
+    rm_list(ui, *mv, "rm_wide", P + "PanelTwoWideInstance.List_mc", 6, wide, sp);
+    rm_sprite(ui, *mv, "rm_thumb", P + "PanelTwoWideInstance.List_mc.SelectedEntry.SliderInstance.thumb", wide, {}, sp);
+    {
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, P + "RaceDescriptionInstance.RaceTextInstance", narrow, w, cx, id))
+            anchor_at(*mv, "text_rm_desc", w, id, cx.mul[3], sp);
+    }
+    rm_sprite(ui, *mv, "rm_desc_bg", P + "RaceDescriptionInstance", narrow, {"RaceTextInstance"}, sp);
+    rm_sprite(ui, *mv, "rm_bottom_bar", B + "BottomBarInstance", {}, {"ButtonsInstance", "PlayerInfo_mc"}, sp);
+    struct A {
+        const char *name, *path;
     };
-    std::vector<GPos> gpos;
-    for (size_t f = 0; f < fonts.size(); f++)
-        for (size_t g = 0; g < fonts[f].glyphs.size(); g++) {
-            const Img &b = fonts[f].bitmaps[g];
-            int x = 0, y = 0;
-            if (b.w && !gp.place(b.w + 1, b.h + 1, x, y)) return 1;
-            gpos.push_back({f, g, x, y});
-        }
-    int GH = 1;
-    while (GH < gp.height()) GH <<= 1;
-    std::vector<u8> gat((size_t)GW * GH, 0);
-    size_t gi = 0;
-    for (size_t f = 0; f < fonts.size(); f++) {
-        OskHudFont of{};
-        snprintf(of.name, sizeof of.name, "%s", fonts[f].sym.c_str());
-        of.size_px = (u16)std::lround(fonts[f].size);
-        of.image = 1;
-        of.first_glyph = (u32)glyphs.size();
-        of.glyph_count = (u32)fonts[f].glyphs.size();
-        of.ascent = fonts[f].ascent;
-        of.descent = fonts[f].descent;
-        of.line_height = fonts[f].line;
-        for (size_t g = 0; g < fonts[f].glyphs.size(); g++, gi++) {
-            OskHudGlyph og = fonts[f].glyphs[g];
-            const Img &b = fonts[f].bitmaps[g];
-            og.u = (u16)gpos[gi].x;
-            og.v = (u16)gpos[gi].y;
-            for (int y = 0; y < b.h; y++) memcpy(&gat[(size_t)(og.v + y) * GW + og.u], &b.px[(size_t)y * b.w], b.w);
-            glyphs.push_back(og);
-        }
-        font_tab.push_back(of);
+    for (const A &a : {A{"text_rm_btn_x", "BottomBarInstance.ButtonsInstance.XButtonInstance.textField"},
+                       A{"text_rm_btn_b", "BottomBarInstance.ButtonsInstance.BackInstance.textField"},
+                       A{"text_rm_name", "BottomBarInstance.PlayerInfo_mc.PlayerName"},
+                       A{"text_rm_race", "BottomBarInstance.PlayerInfo_mc.PlayerRace"}}) {
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, B + a.path, {}, w, cx, id)) anchor_at(*mv, a.name, w, id, cx.mul[3], sp);
+        else fprintf(stderr, "osk-hud: racemenu %s missing\n", a.path);
     }
-    // File.
-    std::vector<OskHudSprite> stab;
-    for (size_t i = 0; i < sp.size(); i++) {
-        OskHudSprite s{};
-        snprintf(s.name, sizeof s.name, "%s", sp[i].name.c_str());
-        s.image = 0;
-        s.fill_mode = sp[i].fill_mode;
-        s.u = (u16)at[i].first;
-        s.v = (u16)at[i].second;
-        s.w = (u16)sp[i].img.w;
-        s.h = (u16)sp[i].img.h;
-        s.x = sp[i].x;
-        s.y = sp[i].y;
-        s.fill_x0 = sp[i].fill_x0;
-        s.fill_x1 = sp[i].fill_x1;
-        memcpy(s.aux, sp[i].aux, sizeof s.aux);
-        stab.push_back(s);
-    }
-    std::sort(stab.begin(), stab.end(), [](const OskHudSprite &a, const OskHudSprite &b) { return strcmp(a.name, b.name) < 0; });
-    std::vector<u8> file(sizeof(OskHudFile));
-    auto align = [&](size_t a) {
-        while (file.size() % a) file.push_back(0);
-    };
-    auto append = [&](const void *p, size_t n) {
-        size_t o = file.size();
-        file.insert(file.end(), (const u8 *)p, (const u8 *)p + n);
-        return (u32)o;
-    };
-    OskHudFile hdr{};
-    hdr.magic = OSK_HUD_FILE_MAGIC;
-    hdr.version = OSK_HUD_FILE_VERSION;
-    hdr.stage_scale = kScale;
-    hdr.stage_y = kStageY;
-    for (auto &s : stab)
-        if (!strcmp(s.name, "compass_strip")) {
-            hdr.compass_px_per_rad = s.aux[2];
-            hdr.compass_north_x = s.aux[3];
+    {  // the static "$NAME" / "$RACE" captions (unnamed edit texts in PlayerInfo_mc), left to right
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, B + "BottomBarInstance.PlayerInfo_mc", {}, w, cx, id)) {
+            std::vector<std::pair<float, const SwfPlace *>> caps;
+            for (auto &kv : mv->sprites.at(id).frames[0])
+                if (kv.second.name.empty() && mv->edit_texts.count(kv.second.id)) caps.push_back({kv.second.m.tx, &kv.second});
+            std::sort(caps.begin(), caps.end(), [](auto &a, auto &b) { return a.first < b.first; });
+            for (size_t i = 0; i < caps.size() && i < 2; i++)
+                anchor_at(*mv, i ? "text_rm_cap_race" : "text_rm_cap_name", w.mul(caps[i].second->m), caps[i].second->id,
+                          cx.mul[3], sp);
         }
-    OskHudImage imgs[2] = {};
-    imgs[0].width = (u16)AW;
-    imgs[0].height = (u16)AH;
-    imgs[0].format = OSK_HUD_IMG_RGBA8;
-    imgs[0].filter = 1;
-    imgs[1].width = (u16)GW;
-    imgs[1].height = (u16)GH;
-    imgs[1].format = OSK_HUD_IMG_A8;
-    imgs[1].filter = 0;
-    align(4);
-    hdr.images_off = (u32)file.size();
-    file.resize(file.size() + sizeof imgs);
-    align(4);
-    hdr.sprites_off = append(stab.data(), stab.size() * sizeof(OskHudSprite));
-    hdr.sprite_count = (u16)stab.size();
-    align(4);
-    hdr.fonts_off = append(font_tab.data(), font_tab.size() * sizeof(OskHudFont));
-    hdr.font_count = (u16)font_tab.size();
-    align(4);
-    hdr.glyphs_off = append(glyphs.data(), glyphs.size() * sizeof(OskHudGlyph));
-    hdr.glyph_count = (u32)glyphs.size();
-    align(128);
-    imgs[0].data_off = append(art.data(), art.size());
-    imgs[0].data_size = (u32)art.size();
-    align(128);
-    imgs[1].data_off = append(gat.data(), gat.size());
-    imgs[1].data_size = (u32)gat.size();
-    hdr.image_count = 2;
-    memcpy(&file[hdr.images_off], imgs, sizeof imgs);
-    memcpy(file.data(), &hdr, sizeof hdr);
-    FILE *f = fopen(out_path, "wb");
-    if (!f || fwrite(file.data(), 1, file.size(), f) != file.size()) {
-        fprintf(stderr, "osk-hud: cannot write %s\n", out_path);
-        if (f) fclose(f);
-        return 1;
     }
-    fclose(f);
-    printf("%s: %zu bytes, %zu sprites, art %dx%d, %zu fonts, %zu glyphs, glyph atlas %dx%d\n", out_path, file.size(),
-           stab.size(), AW, AH, font_tab.size(), glyphs.size(), GW, GH);
-    for (auto &s : stab)
-        printf("  sprite %-22s %3ux%-3u at (%6.1f, %6.1f) fill %u %.0f..%.0f\n", s.name, s.w, s.h, s.x, s.y, s.fill_mode,
-               s.fill_x0, s.fill_x1);
-    if (preview) {
-        std::vector<unsigned char> rgb((size_t)AW * AH * 3);
-        for (size_t i = 0; i < (size_t)AW * AH; i++) {
-            float a = art[i * 4 + 3] / 255.f;
-            for (int c = 0; c < 3; c++) rgb[i * 3 + c] = (unsigned char)(art[i * 4 + c] * a + 0x40 * (1 - a));
+    for (const char *b : {"PS3_X", "PS3_B", "PS3_A", "PS3_LB", "PS3_RB"}) rm_button(ui, *mv, b, sp);
+    // Fonts: every anchor size of $EverywhereMediumFont (the movie's only font) in screen px.
+    std::set<int> sizes;
+    for (auto &p : sp)
+        if (p.name.rfind("text_", 0) == 0) sizes.insert((int)std::lround(p.aux[2] * 2.f));  // half-px buckets
+    std::vector<BakedFont> fonts;
+    for (int s2 : sizes) {
+        BakedFont bf;
+        if (bake_font(ui, "$EverywhereMediumFont", s2 * 0.5f, bf)) fonts.push_back(std::move(bf));
+    }
+    for (auto &p : sp)
+        if (p.name.rfind("text_", 0) == 0) {
+            u32 c;
+            memcpy(&c, &p.fill_x0, 4);
+            printf("text %-20s at (%6.1f, %6.1f) %5.1fx%-5.1f font %4.1f px align %.0f colour %08x\n", p.name.c_str(), p.x,
+                   p.y, p.aux[0], p.aux[1], p.aux[2], p.aux[3], c);
         }
-        osk::png_write(preview, AW, AH, rgb.data());
-    }
-    return 0;
+    return write_art(sp, fonts, out_path, preview);
 }
 
 }  // namespace
@@ -1045,7 +1280,8 @@ int main(int argc, char **argv) {
                 "usage: osk-hud info <data-dir> <movie>\n"
                 "       osk-hud render <data-dir> <movie> <export|id|root> <out.png> [--scale s] [--frame n]\n"
                 "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
-                "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n");
+                "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n"
+                "       osk-hud bake-racemenu <data-dir> <out racemenu.osk> [atlas-preview.png]\n");
         return 2;
     }
     Interface ui;
@@ -1054,6 +1290,7 @@ int main(int argc, char **argv) {
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
+    if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     fprintf(stderr, "osk-hud: unknown command %s\n", cmd.c_str());
     return 2;
 }

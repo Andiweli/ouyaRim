@@ -173,7 +173,7 @@ static const char *k_pause[P_COUNT] = {"RESUME", "QUICK SAVE", "SAVE GAME", "LOA
                                        "SETTINGS", "QUIT TO TITLE"};
 enum { T_CONTINUE, T_NEW, T_LOAD, T_SETTINGS, T_COUNT };
 static const char *k_title[T_COUNT] = {"CONTINUE", "NEW GAME", "LOAD GAME", "SETTINGS"};
-enum { S_TIMESCALE, S_HUD, S_INVERT, S_MUSIC, S_BACK, S_COUNT };
+enum { S_TIMESCALE, S_HUD, S_INVERT, S_MUSIC, S_CHARACTER, S_BACK, S_COUNT }; /* S_CHARACTER: T-CHARGEN race menu */
 
 static int nav(Menu *m, u32 pressed, int count) {
     if (count <= 0) return 0;
@@ -321,6 +321,10 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     case OSK_UI_SETTINGS: {
         int s = nav(m, pressed, S_COUNT);
         int d = right - left, changed = 0;
+        if (ok && s == S_CHARACTER) {
+            ev.action = OSK_UI_ACT_RACE_MENU;
+            break;
+        }
         if (ok && s != S_BACK && !d) d = 1;
         if (d) {
             OskUiSettings *st = &U.settings;
@@ -526,8 +530,9 @@ static void draw_settings(const OskUiDraw *d) {
     snprintf(rows[S_HUD], 64, "DEBUG HUD        $ %-4s;", s->hud ? "ON" : "OFF");
     snprintf(rows[S_INVERT], 64, "INVERT LOOK Y    $ %-4s;", s->invert_y ? "ON" : "OFF");
     snprintf(rows[S_MUSIC], 64, "MUSIC VOLUME     $ %3d%%;", (int)lroundf(s->music_volume * 100.f));
+    snprintf(rows[S_CHARACTER], 64, "CHARACTER (RACE MENU)");
     snprintf(rows[S_BACK], 64, "BACK");
-    const char *items[S_COUNT] = {rows[0], rows[1], rows[2], rows[3], rows[4]};
+    const char *items[S_COUNT] = {rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]};
     draw_list_menu(d, "SETTINGS", items, S_COUNT, U.m[OSK_UI_SETTINGS].sel, NULL, "$; CHANGE");
 }
 

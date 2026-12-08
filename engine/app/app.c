@@ -42,6 +42,7 @@
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
+#include "app/app_chargen.h"
 #include "world/world.h"
 #include <osk/emittance.h>
 
@@ -1864,6 +1865,8 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     for (u32 i = 0; i < es->worn_count && be.count_3rd < 6; i++) {
         OskItemInfo it;
         osk_items_get(es->worn[i], &it);
+        /* T-CHARGEN: the race menu shows the bare head (helmets/hoods/circlets come back when it closes) */
+        if (osk_app_race_menu_open() && (it.biped & 0x1003u)) continue;
         u64 k = osk_items_armor_model(es->worn[i], 0);
         if (!items_mesh_exists(k)) k = items_iron_fallback(es->worn[i]);
         if (!items_mesh_exists(k)) {
@@ -1876,10 +1879,13 @@ static void items_body_equipment(const OskInvEquipStats *es) {
         if (b & 4u) cuirass = es->worn[i];
         if (b & 8u) gauntlets = es->worn[i];
     }
-    if (!(covered & 4u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malebody_1.nif");
-    if (!(covered & 8u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
-    if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
-    be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
+    /* T-CHARGEN: the player's look (race skin + morphed head parts) when one is set, else the default Nord */
+    if (!app_chargen_body(be.meshes_3rd, &be.count_3rd, 16, covered)) {
+        if (!(covered & 4u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malebody_1.nif");
+        if (!(covered & 8u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
+        if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
+        be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
+    }
     u64 k1 = cuirass ? osk_items_armor_model(cuirass, 1) : 0;
     if (!items_mesh_exists(k1) && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
     if (!items_mesh_exists(k1)) k1 = osk_path_key(ITEMS_CA "1stpersonmalebody_1.nif");
@@ -1894,6 +1900,14 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     if (es->shield && osk_items_get(es->shield, &sh) && items_mesh_exists(sh.model_key)) be.shield_key = sh.model_key;
     else if (es->shield == 0x00012EB6u) be.shield_key = osk_path_key("meshes/armor/iron/shield.nif");
     osk_body_set_equipment(&be);
+}
+
+/* T-CHARGEN: re-applies the worn set to the body (the player's look changed). */
+void osk_app_refresh_body(void) {
+    if (!IT.ok) return;
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    items_body_equipment(&es);
 }
 
 static void items_apply_equipment(void) {
@@ -2347,6 +2361,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     mount("interiors.osk");      /* interior OSKC + OSKX */
     mount("meshes.osk");
+    app_chargen_init(A.cfg.data_root); /* T-CHARGEN: optional chargen.osk + chargen_tex.osk */
     { /* T-D1: optional overlay of the distant LOD blocks (.btr/.bto) with v1.5 per-mesh LOD levels (osk-mesh --lod-blocks,
        * scripts/build_lodblk.sh), mounted after meshes.osk so its entries win. Absent = LOD blocks at full detail.
        * Runtime A/B with the overlay present: ux0:data/opensk/gfx_lodblk_off / host OSK_LODBLK_OFF=1. */
@@ -2489,6 +2504,27 @@ void osk_app_set_free_camera(int on) {
     }
 }
 
+/* T-CHARGEN race menu: free camera pinned in front of the player's face (looking back at it, race height); off
+ * restores the previous camera mode. */
+static int s_rm_cam; /* race menu camera on: the player still simulates (lands, idles) under the free camera */
+
+void osk_app_race_menu_camera(int on) {
+    static u32 saved_mode;
+    static int active;
+    s_rm_cam = on;
+    if (on) {
+        if (!active) saved_mode = (u32)A.camera.mode, active = 1;
+        f32 p[3];
+        osk_player_render_pos(&A.player, p);
+        f32 h = A.player.heading, fx = sinf(h), fy = cosf(h);
+        f32 eye[3] = {p[0] + fx * 70.f, p[1] + fy * 70.f, p[2] + 117.f * app_chargen_height()};
+        osk_app_set_camera(eye, h + 3.14159265f, -0.06f);
+    } else if (active) {
+        A.camera.mode = (OskCameraMode)saved_mode;
+        active = 0;
+    }
+}
+
 /* W2 capture mode: fixed free camera (eye position, radians as osk-view: yaw 0 = north, clockwise). */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch) {
     A.camera.mode = OSK_CAMERA_FREE;
@@ -2537,6 +2573,18 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OskInput pin;
         if (!frozen) osk_player_update(&A.player, combat_filter_input(in, &pin), dt, A.col); /* G1: stamina/death mask */
         osk_camera_update(&A.camera, &A.player, A.col, dt);
+    } else if (s_rm_cam) {
+        /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
+         * player poses in the fall clip, arms out); the race menu sets the camera itself */
+        if (!DR.interior) col_update(A.player.pos, 0);
+        scol_update(A.player.pos);
+        if (A.snap_pending && snap_to_ground(A.player.pos)) {
+            osk_player_place(&A.player, A.player.pos, A.player.heading);
+            A.snap_pending = 0;
+        }
+        OskInput none;
+        memset(&none, 0, sizeof none);
+        if (!frozen) osk_player_update(&A.player, &none, dt, A.col);
     } else {
         scol_update(A.camera.pos);
         osk_camera_free_move(&A.camera, in, dt);
@@ -2663,6 +2711,7 @@ void osk_app_shutdown(void) {
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
     items_shutdown();
     combat_shutdown();
+    app_chargen_shutdown(); /* after the body: the morphed meshes' last references */
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
     osk_dialogue_shutdown();
@@ -2890,6 +2939,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     combat_save(&w); /* A1: ACTR + CMBT */
     items_save(&w);  /* I1: INVT + WITM + LOOT */
     app_magic_save(&w); /* M1: MAGC */
+    app_chargen_save(&w); /* T-CHARGEN: CHGN (the player's look) */
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -2940,6 +2990,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
     app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */
+    app_chargen_load(&img); /* T-CHARGEN: CHGN (absent = the default body) */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
         memcpy(&SV.env, ep, sizeof SV.env);
