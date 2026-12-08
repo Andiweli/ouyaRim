@@ -260,3 +260,46 @@ named new field/flag rather than changing existing layouts.
   - `OskPlayer` gains `blk_*` fields for the blocked-move cache. They are internal; `osk_player_place` clears them.
   - New pak **actors_npc_tex.osk** (OSK_ASSET_TEXTURE, NPC and FaceGen textures), mounted by the actor module after
     actors_npc.osk. Built by `scripts/build_actor_tex.sh` (build_data.sh stage 4b).
+- **Items / inventory (T-I1, 2026-12-08, additive):**
+  - New module `engine/inventory/inventory.h` (`osk_inventory`, deps core/asset/world/game). Pure C; fixed static
+    storage of about 202 KB, no per-frame allocation. It covers:
+    - Item db: `osk_items_init` (16 OSKR tables: WEAP/ARMO/AMMO/MISC/KEYM/BOOK/ALCH/INGR/SLGM/CONT/LVLI/OTFT/NPC_/STRP
+      plus ARMA/ASTR from actor_records.osk), `osk_items_kind`, `osk_items_get` (`OskItemInfo`, 512-entry cache),
+      `osk_items_armor_model(armo, first_person)` (ARMA path key, `_1` weight variant, `1stperson` prefix),
+      `osk_item_effect_av` (restore MGEFs only).
+    - Inventories: `OskInvStack {form, count, flags EQUIPPED/QUEST/STOLEN, kind}`, `OskInventory` with
+      `osk_inv_add/remove/count/find/weight/list(category)/transfer`.
+    - Player: `osk_inv_player()` (256 stacks), `osk_inv_player_reset()` (G1 iron set + sword + shield, equipped),
+      `osk_inv_equip(form, on)` (slot rules; bows/staves/crossbows → `OSK_ERR_UNSUPPORTED`), `osk_inv_equip_stats`,
+      `osk_inv_equip_revision`, `osk_inv_use` (potions/food/ingredients), `osk_inv_effects_tick`.
+    - Loot: `osk_loot_seed(ref)`, `osk_loot_resolve_lvli/container/npc` (deterministic per seed), and the
+      container store `osk_loot_open(ref, base, kind)` / `osk_loot_touch`.
+    - World items: `osk_witems_cell_event` (index of the loaded cells), `osk_witems_pick(eye, dir, reach,
+      occluder)`, `osk_witems_take`, the taken set (`osk_witems_is_taken/set_taken/revision`), dropped piles
+      (`osk_witems_drop`, `osk_witems_dropped`) and `osk_witems_set_player`.
+    - Save blobs: `osk_inv_save/load`, `osk_witems_save/load`, `osk_loot_save/load`.
+  - `engine/world/world.h`: `OskWorldRefCandidateFn` + `osk_world_set_ref_candidate_fn(fn, user)` (refs for which the
+    ref-state callback is consulted besides persistent / enable-parent refs; evaluated once per ref on cell READY) and
+    `osk_world_ref_state_changed()` (re-evaluate masks on the next update). Semantics of existing calls unchanged.
+  - `engine/quest/quest.h`:
+    - `OskQuestItemFns {count, add, user}` + `osk_quest_sys_set_item_fns(qs, fns)`: AddItem/RemoveItem/GetItemCount and
+      the GetItemCount/GetGold conditions go to the app's inventory for the player. Other containers, and returns < 0,
+      fall back to the KV_ITEM store. RemoveItem honours akOtherContainer.
+    - `osk_quest_item_acquired(qs, item, count, owner, container, acquire_type)` fires the 'AIPL' story event.
+  - `engine/game/player_body.h`: `OskBodyEquip` + `osk_body_set_equipment(&e)` (3rd/1st-person skinned mesh keys,
+    weapon/shield keys; meshes kept by key, loads only new ones).
+  - `engine/game/rec_lookup.c`: 'ASTR' (string pool) opens without a key column, like 'STRP'.
+  - `engine/save/save.h`: `OSK_SAVE_CHUNK_INVENTORY 'INVT'`, `OSK_SAVE_CHUNK_WORLD_ITEMS 'WITM'` and
+    `OSK_SAVE_CHUNK_LOOT 'LOOT'` (layouts in docs/save/SAVE_FORMAT.md).
+  - `engine/app/app.h`:
+    - `OskAppLootRequest {ref, base, kind, owned, name, auto_close_s}` + `osk_app_take_loot_request`: CROSS on a
+      container or corpse; the glue opens the UI.
+    - `osk_app_item_acquired(form, count, container, stolen)`.
+    - `OskAppItemInfo` + `osk_app_item_info()` (target, prompt, timings).
+    - `osk_app_items_autoloot(on)`.
+  - `engine/ui/ui.h`:
+    - Screens `OSK_UI_INVENTORY` and `OSK_UI_CONTAINER` (added before `OSK_UI_SCREEN_COUNT`). Pause menu entry
+      INVENTORY at index 4; JOURNAL, MAP, SETTINGS and QUIT each move down one.
+    - `osk_ui_open_inventory()`, `osk_ui_open_container(ref, base, kind, owned, name, auto_close_s)`,
+      `OskUiItemListener` + `osk_ui_set_item_listener`, `osk_ui_inventory_stats`.
+  - Details: docs/inventory/README.md.

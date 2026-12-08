@@ -25,12 +25,19 @@ rejected (unit test flips every byte). Unknown chunks are skipped.
 | `MAPD` v1 | ui | discovered map locations (LCTN form ids) |
 | `ACTR` v1 | actor (`osk_actors_save`) | `OSAC` magic, version 1, dead_count, pos_count; `u32 dead[dead_count]` (dead actor refs); `pos_count` x 28 B `{ref, world, cell, pos[3], heading}` for loaded actors (a dead one at the spot it fell, a seated one at the furniture's approach point) and remembered unloaded ones that moved away from their placement |
 | `CMBT` v1 | app (G1 combat) | `SaveCombat` 76 B: player health/magicka/stamina current + base, weapon form, 5 armour forms (informational: the iron set is fixed), weapon_drawn, dead (always restored as 0), hits dealt/taken, kills, combatant_count, combatant_size; then combatant_count raw `OskCombatant` (skipped when combatant_size differs from the build's struct; restored with IN_COMBAT cleared) |
+| `INVT` v1 | app (I1, `osk_inv_save`) | `OSIN` magic, version 1, stack_count n (<= 256), effect_count m (<= 8); n x 12 B `OskInvStack {u32 form, s32 count, u16 flags (1 equipped, 2 quest, 4 stolen), u8 kind, u8 pad}` (the player inventory, equipped flags included); m x 16 B active consumable effects `{u32 av (0 health, 1 magicka, 2 stamina), f32 per_second, f32 seconds_left, f32 instant}`. On load kinds are refreshed from this build's tables and counts <= 0 become 1. A save without `INVT` gets the starting inventory (G1 iron set + sword + shield) |
+| `WITM` v1 | app (I1, `osk_witems_save`) | `OSWI` magic, version 1, taken_count t (<= 4096), dropped_count d (<= 64); `u32 taken[t]` (picked-up item REFR form ids, strictly ascending; a non-ascending list is rejected); d x 32 B `OskDroppedItem {u32 form, s32 count, f32 pos[3], u32 world, u32 cell, u16 flags, u16 used}` (piles the player dropped; world/cell = current space, interior cell or 0) |
+| `LOOT` v1 | app (I1, `osk_loot_save`) | `OSLT` magic, version 1, container_count c (<= 96); c x `{u32 ref, u32 base, u32 kind (0 container, 1 corpse, 2 pile), u32 stack_count s (<= 48)}` + s x 12 B `OskInvStack`: only containers/corpses the player changed; untouched ones re-resolve from their CONT/NPC_ + LVLI records with the per-ref seed, so they are not stored. The whole blob is validated before anything is applied |
 | `THMB` | — | reserved for a thumbnail (not written) |
 | `SETT` v1 | ui | settings (own file `settings.oss`) |
 
 Mid-door saves store the destination. Actors (T-A1): `ACTR` restores dead refs and moved/fallen positions; on load
 every actor despawns and respawns from its placement or saved position, schedules re-evaluate, furniture use and
 combat targets reset (combatant hostility comes from `CMBT`). A save without `ACTR` revives everyone.
+Items (T-I1): taken refs stay hidden (engine/world ref-state callback), changed containers and corpses keep their
+contents, and dropped piles come back in their space. Equipment is re-applied to combat stats and body meshes on the
+next frame. Typical sizes: INVT 16 + 12 B per stack, WITM 16 + 4 B per taken ref, LOOT 12 + 16 B + 12 B per stack
+for each changed container (see docs/inventory/README.md).
 
 ## Files and threads
 - Vita `ux0:data/opensk/saves/{quicksave,slot1..3,settings}.oss`; osk-sim: any directory (`--save-test DIR`).
@@ -54,13 +61,13 @@ it fits inside a 33 ms frame but is not free; if real hardware is slower, split 
 fades), quest/script step skipped; streaming, visibility and rendering continue. Play time accumulates only unpaused.
 
 ## Menus (engine/ui)
-Title (Continue / New Game / Load / Settings), pause (Resume, Quick Save, Save, Load, Journal, Map, Settings, Quit to
-title), save/load slot lists, journal, map, settings (time scale, HUD, invert Y, music volume). Rendering = gfx debug
+Title (Continue / New Game / Load / Settings), pause (Resume, Quick Save, Save, Load, Inventory, Journal, Map,
+Settings, Quit to title), save/load slot lists, journal, map, settings (time scale, HUD, invert Y, music volume). Rendering = gfx debug
 text only: panels are lines of spaces (each debug-text call draws a 50 % black backing box, one quad per row),
 selection bars are rows of glyph 127 (solid cell). Records for journal/map are streamed on the IO thread
 (QUST/STRP kept, LCTN+REFL reduced to 301 Tamriel/Whiterun location markers, 9-10 ms in Vita3K).
 
-Controls (Vita): START pause; SELECT tap free camera; SELECT+START HUD; L+START quick save; R+START quick load;
+Controls (Vita): START pause; SELECT tap free camera; SELECT hold (0.35 s) inventory (I1); SELECT+START HUD; L+START quick save; R+START quick load;
 D-pad/CROSS/CIRCLE in menus; map: D-pad pan, L/R zoom, SQUARE centre, TRIANGLE show undiscovered.
 
 Opt-in menu tour for emulator captures: `ux0:data/opensk/autoui.txt` (first number = seconds per screen).
@@ -68,5 +75,7 @@ Captures: OpenSK-Vita-data/captures/u1_vita3k_*.png.
 
 ## Tests
 `test_save` (format, corruption, files, .bak, worker, UI navigation/drawing/settings), `test_app_save` (synthetic
-paks: exterior + interior round trip, pause, corrupt image rejected), `save_roundtrip_real` (osk-sim --save-test
-on the real paks; skipped without them).
+paks: exterior + interior round trip, pause, corrupt image rejected; I1: inventory / taken ref / changed container
+survive, later changes do not), `save_roundtrip_real` (osk-sim --save-test on the real paks; skipped without them;
+I1: takes a loose item and empties a container before saving, perturbs them, compares INVT/WITM/LOOT CRCs after the
+load), `test_inventory` (blob round trips and corrupt input for INVT/WITM/LOOT).

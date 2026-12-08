@@ -261,3 +261,20 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - **HARDWARE run 2 (14:04-14:11, build fe290ed):** GPU matrix says vertex/geometry-bound (fragment shading 8-9.5 ms;
   statics 35-73%, vertex floor 13.5-46 ms; bridge pose 912k tris overflows the 16 MB parameter buffer). Routes 0 GPU alloc
   failures. Raw bench/hardware/engine_20261208_run2/. T-E6 steered. Vita: route.txt + gpu_matrix.txt removed.
+- T-I1 (branch t3/core-item-gameplay):
+  - **New module engine/inventory:** item db over the existing record paks (no new tables, no build_data/osk-records
+    run). Player inventory with counts, weight and gold; starts with G1's iron set plus sword and shield. Equip drives
+    the combat stats and the player_body meshes.
+  - **World items:** CROSS picks up loose items. Taken refs stay hidden across cell reloads and saves.
+  - **Loot:** containers resolve CONT + LVLI with a deterministic per-ref seed. Dead actors can be looted. Ownership is
+    only a steal marker, and XOWN is not in the data yet.
+  - **UI:** inventory screen (pause menu INVENTORY, which shifts JOURNAL/MAP/SETTINGS/QUIT down one; or SELECT hold)
+    and a container transfer screen. Potions and food are usable.
+  - **Save:** INVT, WITM and LOOT chunks. Quest AddItem/RemoveItem/GetItemCount use the real inventory, and pickups
+    fire the AIPL story event.
+  - **HOST:** pick ~1 us, activation 3-6 us, Alvor's chest 31 stacks in 52-59 us warm (up to ~1 ms cold), UI build
+    max 6 us, ~202 KB static.
+  - **EMULATOR:** cabbage pickup (taken item disappears), barrel transfer screen, Wolf Pelt from a dead wolf,
+    inventory screen. Captures via autoloot.txt.
+  - **Open:** a HARDWARE check of the first-open sync row reads.
+  - Details: docs/inventory/README.md.
