@@ -331,7 +331,7 @@ named new field/flag rather than changing existing layouts.
     - `osk_body_hand_pos(hand, out)` returns the world position of the SHIELD/WEAPON bone of the drawn rig.
   - `engine/save/save.h`: `OSK_SAVE_CHUNK_MAGIC 'MAGC'` v1 (layout in docs/save/SAVE_FORMAT.md).
   - `engine/app/app.h`: `osk_app_magic_menu()` (toggle) and `osk_app_magic_menu_open()`; main_vita opens the menu on
-    a 0.5 s SELECT hold.
+    SELECT + SQUARE (a SELECT hold alone stays I1's inventory) and closes it on SELECT.
   - The glue lives in the new `engine/app/app_magic.{h,c}`, compiled into osk / osk-sim and into the two app tests
     that build app.c (tests/app.cmake, tests/save.cmake).
   - Input: spell hands take R/L away from attack/block, and SQUARE becomes tap = draw, hold = shout. The new capture

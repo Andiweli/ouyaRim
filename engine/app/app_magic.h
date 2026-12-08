@@ -5,8 +5,8 @@
  *
  * Controls (main_vita.c header): a hand holding a spell casts it with that hand's button (R right / L left) instead of
  * attacking / blocking; SQUARE tap = draw / sheathe (raise hands), SQUARE hold >= 0.25 s = shout (hold longer for
- * more words); SELECT hold >= 0.5 s opens the magic menu (D-pad up/down pick, L / R put the spell in that hand,
- * CROSS = right hand (shout entry: sets the shout, "Sword and shield" restores melee), CIRCLE / SELECT close).
+ * more words); SELECT + SQUARE opens the magic menu (D-pad up/down pick, L / R put the spell in that hand,
+ * CROSS = right hand (shout entry: sets the shout, "Sword and shield" restores melee), CIRCLE / START / SELECT close).
  * Starting loadout: sword and shield in hand (G1), Flames, Sparks, Firebolt, Healing, Candlelight known, Unrelenting
  * Force (3 words) in the voice slot.
  *
@@ -59,7 +59,7 @@ int app_magic_autoplay(void); /* automagic.txt present */
  * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while
  * the menu is open. autoplay: scripted input (G1 autocombat), SQUARE passes through untouched. */
 void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready, int autoplay);
-/* SELECT held >= 0.5 s (main_vita): toggles the magic menu. */
+/* SELECT + SQUARE (main_vita; SELECT alone held = I1 inventory): toggles the magic menu. */
 void app_magic_menu_toggle(void);
 int app_magic_menu_open(void);
 /* Simulation + visuals + magic point lights (merged into view->point_lights, max 4). */

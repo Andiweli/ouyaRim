@@ -278,3 +278,23 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     inventory screen. Captures via autoloot.txt.
   - **Open:** a HARDWARE check of the first-open sync row reads.
   - Details: docs/inventory/README.md.
+- T-M1 (branch t3/data-driven-magic-system):
+  - **Records v1.5:** nine magic tables (SPEL/MGEF/ENCH/SHOU/WOOP/PROJ/LIGH/ARTO/EXPL) in records.osk, described in
+    shared/include/osk/records_magic.h. records.osk in OpenSK-Vita-data was rebuilt with osk-records only, not
+    build_data.
+  - **New module engine/magic:**
+    - cost and resist come from GMSTs;
+    - casting: fire and forget and concentration;
+    - delivery: self, missile, stream, beam and cone;
+    - also burn, Light and the shout (words, cooldown).
+    - glow-disc fx stay under a 40-draw / 30000 px² cap, and fire spells add up to 3 of the 4 frame point lights.
+  - **App glue (engine/app/app_magic.c):**
+    - R / L casts the spell in that hand; a SQUARE hold shouts;
+    - SELECT + SQUARE opens the magic menu (SELECT hold alone stays I1's inventory);
+    - NPC hits give hostility, stagger, knockback and death through combat;
+    - the MAGC save chunk is round-trip tested in test_magic.
+  - **HOST:** magic zone 0.3–0.8 µs per active frame, worst frame 114 µs, at most 25 draws / 200 tris.
+  - **EMULATOR:** captures of Flames on a wolf, the Firebolt kill, Healing (+15 health, from the log) and the Unrelenting
+    Force stagger + knockback. Magic adds 6–12 frame draws. Sounds were checked in the logs (muted).
+  - **Open:** a HARDWARE pass; perks, dual casting, NPC casters and spell tomes.
+  - Details: docs/magic/README.md.

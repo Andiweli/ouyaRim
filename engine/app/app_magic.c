@@ -28,7 +28,6 @@
 static const u32 kStarter[] = {SPL_FLAMES, SPL_SPARKS, SPL_FIREBOLT, SPL_HEALING, SPL_CANDLELIGHT};
 #define MAX_SPELLS 16
 #define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
-#define MENU_HOLD_S 0.5f    /* SELECT hold (main_vita) */
 #define RES_CACHE 48
 
 enum { SC_FLAMES = 0, SC_SPARKS, SC_FIREBOLT, SC_HEALING, SC_FORCE, SC_CANDLE, SC_COUNT };
@@ -579,7 +578,7 @@ void app_magic_hud(OskHudList *l) {
             }
             hud_text(l, x, y, sel ? 0xff40ffffu : 0xffc0c0c0u, b);
         }
-        hud_text(l, x, y + 8, 0xff909090u, "L/R: hand  X: right  O: close");
+        hud_text(l, x, y + 8, 0xff909090u, "L/R: hand  X: right  O/SELECT: close");
         return;
     }
     /* equipped spells above the magicka (left) / stamina (right) bars, shout cooldown under the compass */

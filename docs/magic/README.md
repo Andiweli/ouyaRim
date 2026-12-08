@@ -98,9 +98,10 @@ converted.
   - R = right hand and L = left hand, instead of attack and block.
   - Pressing R or L with the hands down raises them first.
   - SQUARE tap = draw / sheathe (sent on release); SQUARE hold ≥ 0.25 s = shout.
-- **Menu:** hold SELECT 0.5 s.
+- **Menu:** SELECT + SQUARE: hold SELECT and press SQUARE within 0.35 s, because a longer SELECT hold alone opens
+  I1's inventory.
   - D-pad picks; L / R puts the spell in that hand; CROSS = right hand / pick the shout / "Sword and shield".
-  - CIRCLE or a SELECT tap closes it.
+  - CIRCLE, START or SELECT closes it.
   - It is drawn into the G1 HUD list, so there is no new draw path. The world keeps running while it is open
     (Skyrim pauses).
 - **Body:** a spell hand hides the drawn sword (right) or the shield (left). Spells cast from the WEAPON / SHIELD bone
@@ -129,26 +130,45 @@ and draw counts, never speed. No HARDWARE numbers yet.
 ### HOST
 - `test_magic` bench (Flames held + a Firebolt every 0.8 s against 32 capsules, magic update + fx update):
   0.51–0.59 µs per frame.
-- `osk-sim` on real data (`OSK_AUTOCOMBAT=1 OSK_AUTOMAGIC=<scenario> --x 21300 --y -33600 --still --fast`, Riverwood
+- `osk-sim` on real data (`OSK_AUTOCOMBAT=1 OSK_AUTOMAGIC=<scenario> --x 21300 --y -33600 --still --fast --frames 1800`, Riverwood
   wolf).
   - "Active frames" are frames with a cast, a projectile or any magic sprite, including the idle hand glow. The
     `magic` zone covers update, fx and draws.
   - Peak = most magic draws / triangles / estimated blended px² in one frame.
 
-| Scenario | Outcome | Active-frame cost (avg) | Peak draws / tris / px² |
-|---|---|---|---|
-| Flames | wolf (22 HP) killed by the stream + burn, 2 sounds | 0.5 µs | 12 / 96 / 29715 |
-| Sparks | wolf killed (health + magicka) | 0.5 µs | 13 / 104 / 28681 |
-| Firebolt | one bolt: 25 fire damage, 22 health removed (all the wolf had), killed | 0.4 µs | 7 / 56 / 16009 |
-| Healing | +8 health restored (player was at 92), Flames in the other hand | 0.6 µs | 16 / 128 / 29954 |
-| Unrelenting Force (Dah) | wave hit: 10 damage, stagger, knockback; 45 s cooldown | 0.9 µs | 6 / 48 / 24429 |
-| Candlelight | 60 s orb (2 magic lights with Flames), then Flames | 0.5 µs | 12 / 96 / 29890 |
+| Scenario | Outcome | Active-frame cost (avg) | Max frame | Peak draws / tris / px² |
+|---|---|---|---|---|
+| Flames | wolf (22 HP) killed by the stream + burn (3 bursts), 6 sounds | 0.5 µs | 62 µs | 12 / 96 / 29750 |
+| Sparks | wolf killed (health + magicka), 6 sounds | 0.4 µs | 30 µs | 13 / 104 / 28367 |
+| Firebolt | one bolt: 25 fire damage, 22 health removed (all the wolf had), killed | 0.3 µs | 36 µs | 7 / 56 / 15316 |
+| Healing | Healing (left) + Flames (right): wolf killed, 37 health restored over the run while the wolf bit | 0.8 µs | 114 µs | 25 / 200 / 29995 |
+| Unrelenting Force (Dah) | wave hit: 10 damage, stagger, knockback; 45 s cooldown counts down | 0.5 µs | 32 µs | 6 / 48 / 24429 |
+| Candlelight | orb cast (60 s, 2 magic lights alongside Flames), then Flames kills the wolf | 0.6 µs | 56 µs | 16 / 128 / 29643 |
 
-The largest single magic frame on HOST was 103 µs (the first wave frame). Magic adds at most 16 draws and 128
-triangles per frame, and the fill estimate stays under the 30000 px² budget (0 dropped in these runs).
+Runs: `--frames 1800` after the rebase on T-I1 (inventory merged). Cost = the `magic` zone over frames with magic
+activity. The largest single magic frame on HOST was 114 µs. Magic adds at most 25 draws and 200 triangles per frame
+(the 40-draw fx cap is not reached), and the fill estimate stays under the 30000 px² budget (0 dropped in these runs).
 
 ### EMULATOR
-See "Captures" below (filled from the Vita3K runs).
+Runs: Vita3K through scripts/vita3k_run.sh (muted), first person, `autocombat.txt` "21300 -33600 0 1" plus
+`automagic.txt`, Riverwood wolf at about 400 u. The draw counts below come from the on-screen GPU line (whole frame)
+and from the `magic:` status line (magic draws only). They are not speed numbers. The PNGs are kept outside git in
+`OpenSK-Vita-data/captures/`.
+
+| Scenario | Capture | What it shows | Frame draws (cast vs no cast) | Magic peak draws / tris / px² (log) |
+|---|---|---|---|---|
+| Flames on a wolf | `m1_vita3k_flames_wolf.png` | stream glows from the right hand to the wolf, which flinches; the wolf dies in the third burst | 415 vs 409 | 12 / 96 / 29706 |
+| Firebolt hit | `m1_vita3k_firebolt_hit.png` | impact burst on the wolf as it collapses (25 damage, 22 removed, KILLED) | — | 7 / 56 / 15497 |
+| Healing | `m1_vita3k_healing_flames.png` | Healing (left) + Flames (right); the log shows 15 health restored after two bites (92 → 98) | 414–419 | 15 / 120 / 29992 |
+| Unrelenting Force | `m1_vita3k_force_stagger.png` | the wave's discs and the wolf knocked back mid-stagger (10 damage, STAGGER +knockback, cooldown 45 s) | 416 vs 410 | 6 / 48 / 24429 |
+| Flames, 3rd person | `m1_vita3k_flames_3rd.png` | hand glow before the cast | 443 vs 431 | — |
+
+- The Force shot comes from the build before the rebase onto T-I1. The magic code was the same apart from the capture
+  freeze delay for streams and the menu gesture.
+- In first person the Healing glow sits on the left hand below the view, so the Healing evidence is the log line, not
+  the picture.
+- Fire spells used 1–2 magic point lights (`lights ... (max 2)`), within the 3 magic slots of the 4 frame lights.
+- Magic sounds resolved on EMULATOR as on HOST (`snd N (-0)`: 0 missing). Audio was muted, so this is from the log.
 
 ## Known gaps
 - No perks, so perk-gated effects are skipped. No ward / absorb / summon / paralysis / fear / invisibility / cloak

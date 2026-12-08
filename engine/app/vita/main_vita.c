@@ -16,8 +16,9 @@
  *                    R+START quick load (U1)
  *   SELECT (tap)     free camera (L/R = down/up, CROSS = fast)
  *   SELECT (hold)    inventory (I1; also in the pause menu). CROSS on a container / corpse opens the transfer screen
- *   SELECT + SQUARE  magic menu (M1; D-pad up/down pick, L / R put the spell in that hand, CROSS = right hand /
- *                    pick the shout / "Sword and shield" restores melee, CIRCLE or SELECT closes; the world keeps running)
+ *   SELECT + SQUARE  magic menu (M1; press SQUARE within 0.35 s of SELECT): D-pad up/down pick, L / R put the spell
+ *                    in that hand, CROSS = right hand / pick the shout / "Sword and shield" restores melee; CIRCLE,
+ *                    START or SELECT closes it (the world keeps running)
  * Game HUD (engine/hud, drawn with osk_gfx_rect + osk_gfx_debug_text when no menu is open): compass with enemy
  * markers, health/magicka/stamina bars that fade when full, enemy health bar, crosshair (1st person), activation
  * prompt, active quest objective.
@@ -415,9 +416,10 @@ int main(void) {
         }
 
         if (!osk_ui_active() && osk_app_magic_menu_open()) {
-            /* M1 magic menu: it owns the pad (app_magic.c); SELECT also closes it, START does not open the pause menu */
+            /* M1 magic menu: it owns the pad (app_magic.c closes it on CIRCLE / START); SELECT also closes it, and no
+             * free camera / inventory / pause menu opens underneath */
             if (in.pressed & OSK_BTN_SELECT) osk_app_magic_menu(), S.sel_chord = 1;
-            in.pressed &= ~(u32)(OSK_BTN_SELECT | OSK_BTN_START);
+            in.pressed &= ~(u32)OSK_BTN_SELECT;
         } else if (!osk_ui_active()) {
             /* SELECT tap = free camera (on release, unless START was chorded); START = pause / chords */
             if (in.pressed & OSK_BTN_SELECT) S.sel_chord = 0;
