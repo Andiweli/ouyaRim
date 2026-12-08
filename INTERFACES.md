@@ -848,8 +848,10 @@ named new field/flag rather than changing existing layouts.
     objectives): title "STATUS: NAME" in 55-stage-px letters laid out like ShowQuestUpdate (one AnimatedLetter per
     24 fps frame, 65-frame fade in / hold / fade out), then the objective lines slide into ObjectiveLine positions
     one..three (24-frame slide + fade, hold to frame 115, 10-frame fade out).
-  - hud.osk gains anchors `text_quest_letter`, `quest_origin`, `text_objective` and the $EverywhereMediumFont 24 and 55
-    (upper-case only) sizes; glyph atlas 512x1024 (+256 KB), file 1.6 MB. Older hud.osk files still load (no quest
+  - hud.osk gains anchors `text_quest_letter`, `quest_origin`, `text_objective`, `text_sneak`, sprites `sneak_0..8`
+    (eye closed .. open) and the $EverywhereMediumFont 24 size; glyph atlas 512x1024 (+256 KB), file 1.6 MB. Text
+    anchor font sizes include the parent clips' scale (the quest letters are 55 px fields in a ~0.56 clip: 23 px; the
+    letter spacing uses the unscaled widths, hence the original's wide spacing). Older hud.osk files still load (no quest
     anchors: no notes drawn).
   - App: the journal is diffed every 15 frames: "Started: <quest>" (GMST sHUDStarted) with the newly displayed
     objectives when a named quest gets its first displayed objective, objective-only notes for later objectives,

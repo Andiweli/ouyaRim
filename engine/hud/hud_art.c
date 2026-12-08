@@ -188,7 +188,9 @@ int osk_hud_anchor_text(OskHudList *o, const char *anchor, u32 rgba, const char 
 
 /* ---- quest update notes (HUDMenu QuestNotification, movie at 24 fps; timings from the clips' timelines):
  * - title: ShowQuestUpdate lays the letters out centred on QuestUpdateBaseInstance (letter width = line metrics width
- *   - 5, spaces 15 stage px; first letter clip at -W/2 - EndPosition 104) and starts one AnimatedLetter per frame;
+ *   of the 55 px letter field - 5, spaces 15 stage px; first letter clip at -W/2 - EndPosition 104) and starts one
+ *   AnimatedLetter per frame. The letter clips are scaled ~0.56 while the spacing uses the unscaled widths, which gives
+ *   the original's wide letter spacing;
  *   each plays 65 frames: alpha 0 -> 1 over 15, hold, FadeOut at frame 50 -> 0 at 65.
  * - objectives (after the title's letters are gone): ObjectiveLine OutToPositionOne slides up 84.2 stage px while
  *   fading in over 24 frames, holds to frame 115, then PostionOneToOut fades out over 10 frames. Lines two and three
@@ -219,7 +221,7 @@ static void note_title(OskHudList *o, const char *title, f32 frame) {
     f32 w[OSK_HUD_TEXT_LEN * 2], total = 0.f;
     for (u32 k = 0; k < n; k++) {
         const OskHudGlyph *g = glyph(f, (unsigned char)up[k]);
-        f32 adv = g ? g->advance_q4 / 16.f / sc : 0.f;
+        f32 adv = g && f->size_px > 0.f ? g->advance_q4 / 16.f * 55.f / f->size_px : 0.f; /* at the field's 55 px */
         w[k] = (up[k] == ' ' || adv <= 0.f) ? 15.f : adv - 5.f;
         total += w[k];
     }

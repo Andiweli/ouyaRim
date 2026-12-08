@@ -682,7 +682,7 @@ void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::st
     auto et = mv.edit_texts.find(id);
     if (et != mv.edit_texts.end()) {
         b = et->second.bounds;
-        fs = et->second.height / 20.f * kScale;
+        fs = et->second.height / 20.f * kScale * std::sqrt(std::fabs(w.a * w.d - w.b * w.c));  // parents' scale too
         align = et->second.align;
         col = et->second.rgba;
         // HTML default text carries the real alignment
@@ -819,6 +819,10 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     bake_meter(ui, *mv, "enemy", R + "EnemyHealth_mc", 0, "", 0, 199, {"BracketsInstance"}, sp);
     bake_instance(ui, *mv, "enemy_brackets", R + "EnemyHealth_mc.BracketsInstance", 99, {}, {"RolloverNameInstance"}, sp);
     bake_steps(ui, *mv, "shout", R + "CompassShoutMeterHolder.ShoutMeterInstance", 2, 149, 8, sp);
+    // Sneak eye: StealthMeterInstance.SneakAnimInstance 'invisible' (frame 0, closed) .. 'visible' (frame 99, open),
+    // the detection level picks the step; [HIDDEN] / [CAUTION] / [DETECTED] in SneakTextInstance under it.
+    bake_steps(ui, *mv, "sneak", R + "StealthMeterInstance.SneakAnimInstance", 0, 99, 9, sp);
+    bake_text_anchor(*mv, "text_sneak", R + "StealthMeterInstance.SneakTextHolder.SneakTextClip.SneakTextInstance", sp);
     bake_instance(ui, *mv, "crosshair", R + "Crosshair", 0, {}, {}, sp);
     bake_instance(ui, *mv, "crosshair_target", R + "Crosshair", 1, {}, {}, sp);
     bake_text_anchor(*mv, "text_rollover", R + "RolloverNameInstance", sp);
@@ -872,12 +876,12 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
         float stage_px;
         bool upper_only;
     };
-    // 55: quest update title letters (AnimatedLetter LetterTextInstance, upper-cased by ShowNotification);
-    // 24: objective lines (ObjectiveLine TextFieldInstance)
+    // 24: objective lines (ObjectiveLine TextFieldInstance). The quest title letters (55 px fields in a clip scaled
+    // ~0.56) use the 32 one.
     const FontReq reqs[] = {{"$EverywhereMediumFont", 22, false}, {"$EverywhereMediumFont", 20, false},
                             {"$EverywhereMediumFont", 16, false}, {"$EverywhereFont", 24, false},
                             {"$EverywhereBoldFont", 26, false},   {"$EverywhereMediumFont", 32, false},
-                            {"$EverywhereMediumFont", 24, false}, {"$EverywhereMediumFont", 55, true}};
+                            {"$EverywhereMediumFont", 24, false}};
     std::vector<BakedFont> fonts;
     for (auto &r : reqs) {
         BakedFont bf;
