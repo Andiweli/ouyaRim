@@ -84,8 +84,13 @@ ftp_quote() { cf -o /dev/null "$@" "$FTP/"; }                          # -Q comm
 ftp_rm() { ftp_quote -Q "*DELE $1" >/dev/null 2>&1 || true; }
 ftp_put_text() { printf '%s' "$2" | cf -T - "$FTP/$1"; }
 ftp_put() { # atomic-ish: upload to .part, then replace (sceIoRename does not overwrite)
-  local src="$1" dst="$2"
-  cf -T "$src" "$FTP/$dst.part" || return 1
+  local src="$1" dst="$2" try=1
+  ftp_rm "$dst.part"
+  until cf -C - -T "$src" "$FTP/$dst.part"; do    # flaky WiFi: resume (SIZE + APPE) up to 8 times
+    [ $try -ge 8 ] && return 1
+    log "upload interrupted, resuming ($try/8)"; try=$((try + 1)); sleep 5
+  done
+  [ "$(ftp_size "$dst.part")" = "$(stat -Lf %z "$src")" ] || { log "size mismatch after upload of $dst"; return 1; }
   ftp_quote -Q "*DELE $dst" -Q "RNFR $dst.part" -Q "RNTO $dst" || return 1
 }
 
