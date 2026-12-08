@@ -2050,6 +2050,13 @@ world index pak). Whole-game data needs:
 - The runner's exit code 1 comes from Vita3K's "write protected region was valid" messages, which appear in 48 of the
   56 earlier OpenSK Vita3K runs; the app finished and exited normally.
 
+**Measurement 5: slice regression check, HOST** (`scripts/bench_slice.sh host --compare`, slice paks, default host
+budgets).
+- 4 of 5 routes: OK.
+- riverwood_interior flags `tex_resident_kb` +35.1% (28,269 vs 20,930 KB, baseline fe290ed). The merge-base build
+  (before T-WORLD) gives exactly the same value, so this is older baseline drift, not this task. The baseline was not
+  updated.
+
 **Decision.**
 - Keep the full set as an opt-in data folder (`data_root.txt`); the slice stays the default.
 - Shared mesh/texture budget: ON by default. It is neutral on the routes and removes all stall frames at dense
