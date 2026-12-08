@@ -865,6 +865,17 @@ static int evict_for(u32 type) {
     return evict_one(OSK_RES_MESH) || evict_one(OSK_RES_TERRAIN);
 }
 
+u32 osk_res_drop_cached(void) {
+    if (!R.initialized) return 0;
+    u32 n = 0;
+    /* meshes and terrain first: their texture dependencies go to the texture LRU when the last user is dropped */
+    while (evict_one(OSK_RES_MESH)) n++;
+    while (evict_one(OSK_RES_TERRAIN)) n++;
+    while (evict_one(OSK_RES_TEXTURE)) n++;
+    R.stats.cache_drops += n;
+    return n;
+}
+
 static u32 downgrade_lowest(f32 below, u32 need);
 
 /* Issue-order priority (T-S1): decays with the updates since the last touch, so pending requests of refs that left

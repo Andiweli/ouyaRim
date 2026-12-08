@@ -253,6 +253,34 @@ static void test_shared_budget() {
     CHECK_EQ(g.errors, 0);
 }
 
+/* T-WORLD: osk_res_drop_cached frees every cached (released) mesh and texture at once and leaves referenced ones. */
+static void test_drop_cached() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh h[6];
+    for (int i = 0; i < 6; i++) h[i] = osk_res_mesh_acquire(mkey(i), 10);
+    settle();
+    for (int i = 0; i < 6; i++) CHECK_EQ(osk_res_state(h[i]), OSK_RES_RESIDENT);
+    const u32 tex_before = osk_res_stats()->type[OSK_RES_TEXTURE].resident_count;
+    CHECK(tex_before > 0);
+    for (int i = 1; i < 6; i++) osk_res_release(h[i]); /* h[0] stays referenced */
+    u32 n = osk_res_drop_cached();
+    CHECK(n >= 5); /* 5 meshes + the textures only they used */
+    CHECK_EQ(osk_res_stats()->cache_drops, n);
+    CHECK_EQ(osk_res_stats()->type[OSK_RES_MESH].resident_count, 1u);
+    CHECK_EQ(osk_res_state(h[0]), OSK_RES_RESIDENT);
+    CHECK(osk_res_mesh_gpu(h[0]) != 0);
+    const u32 tex_after = osk_res_stats()->type[OSK_RES_TEXTURE].resident_count;
+    CHECK(tex_after > 0 && tex_after < tex_before); /* h[0]'s textures stay */
+    CHECK_EQ(osk_res_drop_cached(), 0u);
+    osk_res_release(h[0]);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
 static void test_budget_lru() {
     MockGpu g;
     OskResConfig c = base_cfg(g, true);
@@ -487,6 +515,7 @@ int main() {
     test_mip_tail();
     test_budget_lru();
     test_shared_budget();
+    test_drop_cached();
     test_gpu_alloc_failure();
     test_texture_budget_unpins_cached_mesh();
     test_priority_cancel_fail();

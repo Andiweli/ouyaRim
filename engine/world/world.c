@@ -157,6 +157,7 @@ typedef struct WorldState {
     u8 portal_rooms[OSK_WORLD_MAX_PORTALS][2]; /* room index or 0xFF (outside / unknown) */
     f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
     u8 room_visible[OSK_WORLD_MAX_ROOMS];
+    u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
 } WorldState;
 
 typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occlusion test */
@@ -1761,8 +1762,6 @@ void osk_world_close(void) {
     W.mode = MODE_CLOSED;
 }
 
-static int cmp_u64(u64 a, u64 b) { return a < b ? -1 : a > b; }
-
 /* ---------------- T-P4 resident worldspace indexes ---------------- */
 static WorldIdx *widx_find(u64 key) {
     for (u32 i = 0; i < W.widx_count; i++)
@@ -1890,6 +1889,11 @@ static void lod_heapsort(u64 *k, u32 *v, u32 n) {
 OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
+    if (W.cfg.drop_cache_on_switch && W.last_world_key && W.last_world_key != world_key) {
+        const u64 t_drop = oskshim_time_us();
+        u32 n = osk_res_drop_cached();
+        OSK_LOGI("world: switch, dropped %u cached residency items (%u us)", n, (u32)(oskshim_time_us() - t_drop));
+    }
     const u64 t_open = oskshim_time_us();
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(world_key, &pak);
@@ -1984,6 +1988,7 @@ OskResult osk_world_open(u64 world_key) {
     OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s %u KB + %u KB derived, %u prefetched, %u us)",
              h->editor_id, ncell, nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", e->size >> 10,
              (u32)(bytes >> 10), W.widx_prefetched, W.stats.open_us);
+    W.last_world_key = world_key;
     return OSK_OK;
 }
 
@@ -2041,6 +2046,21 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_grace_frames = 30;
     c->fade_unseen = 0;
     c->draw_keep_ring = 0;
+    c->drop_cache_on_switch = 1;
+#ifndef __vita__
+    {
+        const char *kc = getenv("OSK_WORLD_KEEP_CACHE");
+        if (kc && *kc == '1') c->drop_cache_on_switch = 0;
+    }
+#else
+    {
+        FILE *kc = fopen("ux0:data/opensk/world_keep_cache.txt", "r");
+        if (kc) {
+            c->drop_cache_on_switch = 0;
+            fclose(kc);
+        }
+    }
+#endif
 #ifndef __vita__
     {
         const char *kr = getenv("OSK_WORLD_DRAW_KEEP_RING");

@@ -82,13 +82,13 @@ static const Variant k_variants[] = {
 
 /* Default poses: the two benchmark routes' views plus W2's grass/tree LOD captures (docs/visual/W2_REPORT.md). */
 static const Pose k_default_poses[] = {
-    {"riverwood_bridge", {21600, -45600, -3}, 20, 0, 12, 0x81A, 0},       /* bench route riverwood_bridge_idle */
-    {"whiterun_vista", {24500, -30500, 1600}, -15, -6, 12, 0x81A, 0},     /* bench route whiterun_plains_vista */
-    {"meadow_grass", {14336, -22528, -3280}, 0, -8, 12, 0x81A, 0},        /* W2 pose B: grass + tree LOD */
-    {"riverwood_overlook", {17500, -53500, 4600}, 30, -15, 12, 0x81A, 0}, /* W2 pose A: ~1.9k tree LOD cards */
+    {"riverwood_bridge", {21600, -45600, -3}, 20, 0, 12, 0x81A, 0, 0},       /* bench route riverwood_bridge_idle */
+    {"whiterun_vista", {24500, -30500, 1600}, -15, -6, 12, 0x81A, 0, 0},     /* bench route whiterun_plains_vista */
+    {"meadow_grass", {14336, -22528, -3280}, 0, -8, 12, 0x81A, 0, 0},        /* W2 pose B: grass + tree LOD */
+    {"riverwood_overlook", {17500, -53500, 4600}, 30, -15, 12, 0x81A, 0, 0}, /* W2 pose A: ~1.9k tree LOD cards */
     /* T-P3: bench route riverwood_interior (Sleeping Giant Inn, cell-local), its heaviest HARDWARE run 2 view
      * (frame 53: 137k tris); last, so the matrix ends inside without travelling back out */
-    {"riverwood_inn", {-285, -168, 118}, -60, -5, 12, 0x81A, 0x133C6},
+    {"riverwood_inn", {-285, -168, 118}, -60, -5, 12, 0x81A, 0x133C6, 0},
 };
 
 typedef enum Phase { PH_OFF, PH_IDLE, PH_POSE, PH_TRAVEL, PH_SETTLE, PH_VARIANT, PH_DONE } Phase;
