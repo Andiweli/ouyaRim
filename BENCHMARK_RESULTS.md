@@ -1668,3 +1668,29 @@ Rejected or kept-out experiments are in SHADER_STATS:
   - log line = CPU cost per draw.
 - If the CPU cost on HARDWARE is above ~1 µs per draw, fold the frame terms into fewer NEON ops or build the block
   only on draws whose world matrix changed. Most statics never move.
+
+## 2026-12-08 — T-W3 same-build HARDWARE A/B (bea8a8c, mesh LOD 2.0 px): new baseline
+
+Full runs (routes then matrix), same eboot; B adds `--file draw_keep_ring.txt=1` (pre-T-W3 behaviour).
+Results: bench/hardware/engine_20261208_2041_bea8a8c_head_full (A), engine_20261208_2050_bea8a8c_w3_keepring (B).
+
+| matrix pose (GPU median) | B keep ring | **A T-W3 (new baseline)** |
+|---|---|---|
+| riverwood_bridge | 39.14 ms, 1,859 draws, 625k tris | **27.86 ms**, 1,176 draws, 492k tris |
+| whiterun_vista | 22.02 | 21.88 |
+| meadow_grass | 21.39 | 21.41 |
+| riverwood_overlook | 24.18 | 24.20 |
+| riverwood_inn | 17.05 | 16.60 |
+
+| route | B avg / unsampled avg, p99, max / unsampled hitches / draws | A |
+|---|---|---|
+| riverwood_bridge_idle | 38.22 / 35.46, 51.43, 58.51 / 64 / 1,794 | **34.53 / 32.24, 33.41, 50.05 / 1 / 1,140** |
+| whiterun_plains_vista | 39.42 / 36.97, 54.03, 62.35 / 62 / 1,736 | **34.17 / 32.11, 50.02, 50.08 / 4 / 736** |
+| riverwood_approach | 40.81 / 38.26, 70.01, 75.97 / 132 / 1,578 | 40.18 / 37.65, 76.00, 77.41 / 104 / 1,504 |
+| riverwood_walk | 36.30 / 34.10, 50.08, 66.73 / 22 | 35.62 / 33.41, 50.08, 66.76 / 13 |
+| riverwood_whiterun_flythrough | 37.93 / 35.50, 66.73, 91.71 / 47 | 38.04 / 35.70, 66.73, 66.77 / 47 |
+| riverwood_interior | 33.70 | 33.70 |
+
+0 allocation failures in both. **Decision: confirmed** (−11.3 ms GPU at the bridge pose in a same-build A/B). All five
+matrix poses are now under 28 ms GPU; route frame time is no longer GPU-bound at the bridge. The remaining route
+cost above 33.4 ms is in approach / flythrough (streaming bursts; see T-P5 / T-R2).
