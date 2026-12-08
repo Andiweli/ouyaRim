@@ -1,4 +1,4 @@
-/* Actor placement + appearance tables (records.osk), proposed format v1; owner Agent F3.
+/* Actor placement + appearance tables (records.osk), contract v1 (owner Agent F3, adopted 2026-12-08).
  * Same OSKR table layout as osk/records.h (OskRecTableHeader, sorted u32 key column, rows, u32 lists).
  *
  * Tables (pak type OSK_ASSET_RECORDS):

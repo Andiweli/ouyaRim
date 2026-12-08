@@ -54,8 +54,9 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-R1 | REFR collision (OSKH) streaming, OSKX doors/lights, door transitions, interior lighting, point-light selection, portals | R1 | engine/world, engine/app (separate funcs), engine/game/collision (additive) | RUNNING |
 | T-B5 | Converter fidelity (effect fade, skip flags, wrap/rim, LOD normals, LOD atlas), sky mesh+textures, interior/Whiterun/actor coverage, bone palettes -> skeleton indices | B5 | tools/oskc, mesh.h/skin.h reserved fields, scripts/convert_*, build_data.sh | RUNNING |
 | T-E3 | Renderer fidelity: translucent/effect pass, sky dome+clouds, point lights, GPU skinning, Vita3K vs osk-view diff | E3 | engine/gfx, engine/shaders, bench/gxm, docs/visual | RUNNING |
-| T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | RUNNING |
+| T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | DONE (merged; needs E3 skinned shader for visuals) |
 | T-H2 | Soundscape: MUSC/MUST music sequencer, region/weather ambience, emitters, footsteps | H2 | engine/audio (+soundscape) , tools/oskc audio records | RUNNING |
 | T-Q1 | Quest/alias module + priority-1 Papyrus natives (stages, aliases, globals, factions, AVs, Enable/Disable, MoveTo) + alias fill data; VM VPK bench | Q1 | engine/quest, engine/script natives | RUNNING |
+| T-F4 | AI packages (PACK) for townsfolk schedules (sandbox/travel/sleep), creature anim sets, weapon/shield rigid attachments | — | engine/actor, tools/oskc | READY |
 | T-P0 | Deterministic benchmark routes, per-run JSON (HOST/EMULATOR/HARDWARE labels), baselines + regression compare, hwsim hook | P0 | engine/app/route.*, bench/routes, bench/baselines, scripts/bench_slice.sh | RUNNING |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |

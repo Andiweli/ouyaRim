@@ -115,3 +115,8 @@ named new field/flag rather than changing existing layouts.
   layout; exterior door destinations live in persistent world cells, so the destination grid = grid of the XTEL position.
   records.osk = OSKR tables keyed `osk_synth_key(OSK_ASSET_RECORDS, 'RTAB', fourcc, 0)`, sorted u32 key column + rows.
   WhiterunWorld uses Tamriel's LAND/LOD (PNAM 0x7F); OskWorldHeader.reserved[0..2] = parent, PNAM, LOD world.
+- **Actors (F3, contract osk/actors.h v1):** ACHR placements, NPCA resolved appearance (mesh key list), ACTC per-cell
+  actor index (exterior key kind OSK_REC_KEY_GRID = 2 via osk_rec_grid_key, interiors by cell id). Skinned FaceGen
+  meshes: header bounds are not world-meaningful; actor module culls with its own sphere.
+- **Soundscape (H2, contract osk/soundscape.h v1):** OSSC table in soundscape.osk (music types/tracks, regions, weather
+  sounds, cells, emitters, footsteps by havok material CRC).

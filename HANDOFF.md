@@ -72,3 +72,9 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - H2 merged: soundscape.osk (OSSC, osk/soundscape.h) + engine/audio/soundscape.c: Skyrim music types/tracks (town music
   via location keyword, [M]), region/weather ambience, 8306 emitters, footsteps (material = dirt until collision hits
   carry triangle materials). OSK_AUDIO_MAX_PAKS raised to 8. Pending: combat trigger, interior cell attach hook (R1).
+- F3 merged: engine/actor (24-actor pool, skeleton+skin+anim, distance-based update rate, jobs, wander/face player),
+  ACHR/NPCA/ARMA/HDPT/ACTC tables (osk/actors.h, grid key kind 2) in actor_records.osk, actors_npc.osk (2,091 skinned
+  meshes). FaceGen heads need no special case (B4's offset was a dummy-bone artefact); skinned FaceGen OSKM bounds are
+  NOT world-meaningful (never cull with them). Riverwood exterior: 3 guards; townsfolk need AI packages.
+- Shared Vita3K ux0:data/opensk: several agents copy test paks there (world_tamriel.osk, records.osk, actor paks are
+  currently copies, not symlinks). Before a lead verification run, re-link to /Users/jwalr/OpenSK-Vita-data.
