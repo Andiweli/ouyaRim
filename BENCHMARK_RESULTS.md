@@ -468,6 +468,49 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — HARDWARE run 5 (a4bf0af): first unattended run; E6 + S1 + P3 + LOD1 + crash fix
+
+Fully automated with scripts/vita_auto.sh: WiFi deploy, run, collect, import. No crash. Routes, then the matrix,
+496.7 s in total; the Vita stayed muted (mute.txt). Data: bench/hardware/engine_20261208_1643_a4bf0af/.
+Comparison: run 3 (fe290ed engine, same paks; the full-scene repeat).
+
+**GPU matrix baseline (ms, clean timing)**
+
+| pose | run 3 (fe290ed) | run 5 (a4bf0af) | Δ |
+|---|---:|---:|---:|
+| riverwood_bridge | 68.19 (912k tris) | 44.51 (747k tris) | −23.7 (−35%) |
+| whiterun_vista | 23.27 | 22.59 | −0.7 |
+| meadow_grass | 24.87 | 22.52 | −2.4 |
+| riverwood_overlook | 30.45 | 27.81 | −2.6 |
+| riverwood_inn | — | 17.42 (new pose) | |
+
+- **E6 was predicted at about −11 ms at the bridge (PREDICTED); measured −23.7 ms (HARDWARE).** The bridge counts
+  include LOD1's restored distant ground.
+- **Per-draw point lights:** `pl_framewide` (the old frame-wide light programs) costs +12.2 ms at the bridge.
+- **Mesh LODs:** `mesh_lod_off` costs +6.7 ms at the bridge and +2.3 to +2.8 ms at meadow and overlook.
+- **Terrain order, open question:** `terrain_rowmajor` (the pre-E6 terrain index order) is **6.1 ms faster** at
+  the bridge (spread 0.52) but 0.4 to 1.3 ms slower at the other four poses. Follow-up below.
+- **Bridge split:** fragment 9.7 ms, pixel-proportional 13.1 ms, floor 1.05 ms. The vertex-bound floor dropped
+  from 46.9 to 29.4 ms (flat_half_res − clear_only).
+- **Interior (riverwood_inn):** GPU 17.4 ms; the route is locked at the 30 Hz cap (p50 33.37, p95 33.40). The
+  earlier "interior GPU cost" was the display wait.
+
+**Routes (frame ms)**
+
+| route | run 3 avg / p50 / p99 | run 5 avg / p50 / p99 | tris run 3 → 5 | hitches 3 → 5 |
+|---|---|---|---|---|
+| riverwood_approach | 51.64 / 50.04 / 139.6 | 45.38 / 42.15 / 136.1 | 739k → 624k | 32 → 44 |
+| riverwood_bridge_idle | 62.83 / 66.73 / 168.9 | **41.68 / 33.39** / 136.1 | 888k → 716k | 30 → 36 |
+| riverwood_interior | 33.37 / 33.37 / 44.6 | 33.70 / 33.37 / 84.2 | 90k → 65k | 0 → 22 |
+| riverwood_walk | 42.48 / 33.40 / 101.3 | 40.66 / 33.37 / 130.6 | 625k → 548k | 41 → 63 |
+| riverwood_whiterun_flythrough | 40.59 / 33.39 / 100.7 | 37.77 / 33.37 / 123.7 | 645k → 505k | 46 → 48 |
+| whiterun_plains_vista | 40.95 / 40.30 / 99.5 | 40.70 / 35.72 / 118.7 | 664k → 521k | 36 → 44 |
+
+- The bridge now holds the 30 Hz cap at the median (p50 33.4 ms, was 66.7).
+- **Regression: tail latency.** p99 got worse on 4 of 6 routes (up to +30 ms), and hitches rose (walk 41 → 63,
+  interior 0 → 22). Candidates: S1 progressive mip upgrades and downgrades, and LOD switching. Assigned to P4
+  (game-thread IO + stream pump spikes) and the follow-up below. Not explained yet.
+
 ## 2026-12-08 — HARDWARE run 4 (f72ad43): crash after riverwood_interior, fixed
 
 Data abort on the main thread when riverwood_walk loaded the exterior after the inn (dump
