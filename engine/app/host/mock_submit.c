@@ -1,4 +1,5 @@
 #include "mock_submit.h"
+#include "vcache_stats.h"
 
 #include <osk/mesh.h>
 #include <osk/world.h>
@@ -48,6 +49,7 @@ void mock_submit_terrain(u32 h, const void *payload, const OskGpuTexture lt[4][5
 
 void mock_submit_forget(u32 h) {
     if (h >= MS_MAX) return;
+    vcs_forget(h);
     free(g_obj[h].tex);
     memset(&g_obj[h], 0, sizeof g_obj[h]);
 }
@@ -211,6 +213,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 out->terrain_binds += o->kind == 2;
                 cur_tex[u] = tex[u];
             }
+        vcs_draw(it->mesh, o->kind, o->payload, it);
         if (o->kind == 2) out->terrain_draws++;
         else if (it->lod) { out->lod_draws++; out->lod_tris += tris; }
         else { out->ref_draws++; out->ref_tris += tris; }

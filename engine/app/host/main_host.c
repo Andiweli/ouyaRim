@@ -42,6 +42,7 @@
 #include <osk/world.h>
 
 #include "mock_submit.h"
+#include "vcache_stats.h"
 #include "world/world.h"
 
 #include <math.h>
@@ -689,6 +690,7 @@ int main(int argc, char **argv) {
         }
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
+        vcs_frame(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
         if (f >= frames / 2) { /* second half: streaming settled */
             ms_sum[0] += ms_last.draws; ms_sum[1] += ms_last.triangles; ms_sum[2] += ms_last.texture_binds;
@@ -739,6 +741,7 @@ int main(int argc, char **argv) {
         printf("HOST items: taken refs in loaded cells: %u hidden, %u still visible%s\n", hidden, visible,
                visible ? " (FAIL)" : "");
     }
+    vcs_write();
     osk_prof_report();
     if (csv) osk_prof_export_csv(csv);
     if (json) osk_prof_export_json(json);

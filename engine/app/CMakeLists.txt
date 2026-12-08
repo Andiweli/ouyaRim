@@ -20,6 +20,10 @@ if(VITA)
       VERSION ${VITA_VERSION} NAME ${VITA_APP_NAME})
   endif()
 else()
-  add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c)
+  # T-E6: host/vcache_stats.cpp (OSK_VCACHE_STATS=out.json) simulates post-transform caches with meshoptimizer.
+  file(GLOB app_meshopt CONFIGURE_DEPENDS ${OSK_ROOT}/third_party/meshoptimizer/src/*.cpp)
+  add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/host/vcache_stats.cpp ${app_meshopt})
+  target_include_directories(osk-sim PRIVATE ${OSK_ROOT}/third_party/meshoptimizer/src)
   target_link_libraries(osk-sim PRIVATE osk_ui osk_inventory osk_save osk_actor osk_anim osk_dialogue osk_quest osk_script osk_magic osk_game osk_combat osk_hud osk_env osk_audio osk_grass osk_world osk_asset osk_platform osk_core m)
 endif()
