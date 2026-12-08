@@ -412,9 +412,10 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         int timing_file = 0;
         u32 period = diag_file_u32("gfx_gpu_timing", 30, &timing_file);
         if (timing_file) osk_gfx_set_gpu_timing_ex(period, sceIoGetstat("ux0:data/opensk/gfx_gpu_timing_raw", &st) < 0);
-        /* T-E6 per-mesh LOD threshold, tenths of a pixel (default 10 = 1.0 px; 0 in the file keeps the default, use
-         * the OSK_GFX_DBG_MESH_LOD_OFF matrix variant or osk_gfx_set_mesh_lod(0) for full detail) */
+        /* T-E6 per-mesh LOD threshold, tenths of a pixel (default 10 = 1.0 px); gfx_mesh_lod_off (any content) = full
+         * detail (A/B captures; the gpu matrix uses its mesh_lod_off variant instead) */
         g_gfx.mesh_lod_px = (f32)diag_file_u32("gfx_mesh_lod_px", 10, NULL) * 0.1f;
+        if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
         GFX_LOGI("mesh LOD threshold %.1f px", (double)g_gfx.mesh_lod_px);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
     }

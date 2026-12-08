@@ -69,7 +69,9 @@ enum {
      * and log writes on the game thread */
     C_ACTORS, C_COMBAT, C_ITEMS, C_GRASS, C_QUEST, C_UNTRACKED, C_GPU_SAMPLED, C_GFX_WAIT, C_GXM_STALL,
     C_GXM_STALL_CHUNKS, C_STALL_GPU_DONE, C_MAX_CHUNK_US, C_GPU_BUSY_AT_SUBMIT, C_PROGRAMS, C_PROGRAM_MS,
-    C_SYNC_IO, C_SYNC_IO_KB, C_SYNC_IO_MS, C_LOG_BLOCK_MS, C_COUNT
+    C_SYNC_IO, C_SYNC_IO_KB, C_SYNC_IO_MS, C_LOG_BLOCK_MS,
+    /* T-E6 (additive, Vita gfx only) */
+    C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -82,7 +84,8 @@ static const char *const COLS[C_COUNT] = {
     "gate_waiting", "res_requests", "tail_hits", "tex_upgrades", "tex_downgrades",
     "actors_ms", "combat_ms", "items_ms", "grass_ms", "quest_ms", "untracked_ms", "gpu_sampled", "gfx_wait_ms",
     "gxm_stall_ms", "gxm_stall_chunks", "stall_gpu_done", "max_chunk_us", "gpu_busy_at_submit", "programs_created",
-    "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms"};
+    "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms",
+    "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -562,6 +565,9 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_UB_BINDS] = (f32)gx->ub_binds;
         row[C_SORT_US] = (f32)gx->sort_us;
         row[C_DRAW_US] = (f32)gx->draw_us;
+        row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
+        row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
+        row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
     }
 #endif
     if (rs) {
