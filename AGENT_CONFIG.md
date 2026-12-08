@@ -26,6 +26,10 @@ use_git_worktrees: true
 
 `parallel_agents: false` disables all delegation regardless of mode.
 
+**User rule (2026-12-08): emulator audio must never be audible.** The user works in meetings next to these runs.
+Launch Vita3K only through `scripts/vita3k_run.sh` (private config copy, `audio-volume: 0`) or, for the hwsim fork,
+`hwsim/tools/hwsim-run` with a muted config. Never raise `audio-volume` in any Vita3K config.
+
 ## How delegation actually runs (tooling facts)
 - Children are launched with T3 `delegate_task` (Claude provider), `isolation: worktree`, each on its own
   branch created from `main`. The lead merges branches into `main`.
