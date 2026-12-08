@@ -76,6 +76,8 @@ ADRINSTAL (Adrenaline installer), Easy_Plugins, AutoBoot, and a crash dump of PS
 application (Adrenaline / a PSP title / AutoBoot target) holds the foreground, so launching OSKV00001 opens a system
 "close the other application?" dialog nobody answers. Not closed remotely (vitacompanion `destroy` would end someone
 else's app). Fix by hand: close the other app on the Vita, check AutoBoot is not set, then rerun vita_auto.
+NEVER send vitacompanion `destroy` (close all applications): tried once at 10:40 to clear the suspected foreground
+app, the command did not return and the Vita powered off (the user restarted it by hand).
 
 Undo: delete the line from `ur0:tai/config.txt` and reboot. If a plugin ever stops the shell from starting, boot
 while holding L (Ensō / HENkaku safe boot skips plugins). Then remove the line.
