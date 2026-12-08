@@ -366,6 +366,20 @@ int main(int argc, char **argv) {
     std::snprintf(tail, sizeof tail, "\ntiming: %.2fs total; %zu payloads, %zu bytes\n", secs(), res.payloads.size(), bytes);
     res.report += tail;
     write_text(out_dir + "/records_report.txt", res.report);
+    {   // F3: actor tables also as a standalone pak (actor_records.osk, written atomically) so the runtime keeps working
+        // whichever records.osk build is current; then the mesh list (input of osk-skin --list) + placements CSV
+        std::string ap = out_dir + "/actor_records.osk", tmp = ap + ".tmp";
+        PakWriter aw;
+        bool ok = aw.open(tmp, 0xF3000001u);
+        for (const auto &pl : res.payloads)
+            if (ok && res.actors.payload_keys.count(pl.key)) ok = aw.add(pl.key, pl.type, pl.bytes.data(), pl.bytes.size(), pl.name);
+        if (ok && aw.finish() && std::rename(tmp.c_str(), ap.c_str()) == 0) std::printf("wrote %s\n", ap.c_str());
+        else std::fprintf(stderr, "warning: cannot write %s\n", ap.c_str());
+        std::string list;
+        for (const auto &m : res.actors.meshes_needed) list += m + "\n";
+        write_text(out_dir + "/actors_meshes_needed.txt", list);
+        write_text(out_dir + "/actors_placements.csv", res.actors.placements_csv);
+    }
     std::printf("wrote %s: %zu tables, %zu bytes; unresolved refs %d, string failures %d in %.2fs (report %s/records_report.txt)\n",
                 out.c_str(), res.payloads.size(), bytes, res.unresolved_refs, res.string_failures, secs(), out_dir.c_str());
     return 0;

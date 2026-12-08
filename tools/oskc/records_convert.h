@@ -1,6 +1,7 @@
 // Gameplay records -> OSKR tables (shared/include/osk/records.h). Owner: B3.
 #pragma once
 
+#include "actor_records.h"
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_convert.h"
@@ -28,6 +29,7 @@ struct Result {
     std::string report;
     std::map<std::string, int> counts;   // rows per table
     int unresolved_refs = 0, string_failures = 0;
+    actors::Result actors;               // F3: ACHR/NPCA/ARMA/HDPT/ACTC tables (already appended to payloads)
 };
 
 // `st` may be null (non-localized test plugins).

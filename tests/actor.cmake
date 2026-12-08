@@ -1,0 +1,9 @@
+# F3: actor tables converter (synthetic) + engine/actor runtime against converted data (skips without data).
+if(TARGET oskc_lib)
+  osk_add_test(oskc_actor_test ${CMAKE_CURRENT_SOURCE_DIR}/oskc_actor_test.cpp LIBS oskc_lib)
+endif()
+if(TARGET osk_actor)
+  find_package(ZLIB REQUIRED)
+  osk_add_test(test_actor_data ${CMAKE_CURRENT_SOURCE_DIR}/actor_data_test.cpp LIBS osk_actor osk_game osk_asset osk_platform osk_core ZLIB::ZLIB)
+  target_compile_options(test_actor_data PRIVATE -O2)
+endif()

@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "actor/actor.h"
 #include "audio/audio.h"
 #include "env/env.h"
 #include "game/camera.h"
@@ -213,6 +214,23 @@ static void audio_frame(const OskFrameView *v, f32 hour) {
     }
 }
 
+/* ------------------------------------------------------------------ actors (F3, engine/actor) */
+/* F == NULL: init (load time). Otherwise update + append skinned draw items to F->draws. */
+static void actors_frame(OskAppFrame *F, f32 dt) {
+    if (!F) {
+        OskActorConfig ac;
+        osk_actors_default_config(&ac);
+        ac.data_root = A.cfg.data_root;
+        ac.world_form_id = A.cfg.world_form_id;
+        osk_actors_init(&ac);
+        return;
+    }
+    OSK_ZONE_BEGIN("actors");
+    osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
+    osk_actors_build_draws(&F->view, &F->draws);
+    OSK_ZONE_END();
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -284,6 +302,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         A.camera.pos[2] = spawn[2] + 600.f;
     }
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
+    actors_frame(NULL, 0.f); /* F3: actors init */
     return OSK_OK;
 }
 
@@ -376,6 +395,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     osk_world_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
 
+    actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
+
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
@@ -414,6 +435,7 @@ const char *osk_app_hud_text(void) {
 }
 
 void osk_app_shutdown(void) {
+    osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
     osk_world_shutdown();
     osk_res_shutdown();
