@@ -1855,3 +1855,39 @@ a large part of the GPU time is fixed per-draw overhead, so fewer draws would cu
 - The approach peak is 600k+ tris and alpha-tested foliage. The HARDWARE matrix puts `no_discard` at −5 to −6 ms, so
   the next real lever is fragment cost of alpha-tested draws (e.g. front-to-back order inside the alpha-test pass,
   or fewer discard layers), not draw count.
+
+## 2026-12-09 — Unattended-run "hangs" were Vita auto-standby (not an engine bug)
+
+From 21:41 on 2026-12-08 every unattended run stopped ~13 s after launch, whatever the pose (approach_peak,
+riverwood_bridge, a3826f7 and later builds alike): log.txt and the new heartbeat.txt stopped together, the
+high-priority watchdog never fired, no psp2core was written, a second `launch` did not restart the app (still
+alive, suspended), and the Vita stayed reachable. The last run that power-ticked ended ~21:07; the Vita's shortest
+auto-standby is 30 min; the engine's first `sceKernelPowerTick` came at frame 300 (the freezes were at frame ~133).
+vitacompanion's `nosleep` is off until `nosleep on` is sent (VITA_AUTOMATION.md wrongly said it was on).
+**Fix (abdec76):** vita_auto sends `nosleep on` + `screen on` before every launch; the engine ticks at boot, every 60
+frames and every 5 s from the unattended heartbeat thread. The next run passed the old freeze point and completed.
+Runs engine_20261208_{2147,2156,2203,2226,2247,2319,2354}_* and engine_20261209_0010_* are these suspended runs (no
+measurements). The watchdog (main loop stuck 45 s → deliberate fault → psp2core with all threads, vita_core.py --all)
+and heartbeat.txt stay for unattended runs.
+
+## 2026-12-09 — T-D1 per-draw GPU cost (HARDWARE, abdec76, matrix-only)
+
+Results: bench/hardware/engine_20261209_0048_abdec76_td1_matrix. No meshes_lodblk.osk on the Vita (lodblk_lod_off =
+baseline, as expected).
+
+| pose | baseline GPU | draw_dup (+1 empty draw per draw) | draw_split (each draw in two) | draw_cpu_pad (CPU only) | drift |
+|---|---|---|---|---|---|
+| approach_peak (2,154 draws, 656k tris) | 36.52 ms | 33.26 (−1.51 µs/draw) | 35.30 (−0.57 µs/draw) | 36.38 | +0.04 |
+| riverwood_bridge (1,168 draws, 483k tris) | 28.32 | 31.23 (+2.49 µs/draw) | 32.30 (+3.41 µs/draw) | 26.87 (−1.45) | −1.44 |
+
+- The estimates disagree in sign between poses, and at the bridge the CPU-only control moves GPU time by as much as the
+  drift: the GPU timestamps also follow CPU submit pacing (submit 8 → 10.7 ms, 13.7 → 21 ms with the extra draws).
+  A stable per-draw cost cannot be read from this method. Upper bound: ~10–14% of bridge GPU time; at approach_peak
+  doubling the draws did not raise GPU time.
+- approach_peak (static pose) is 36.5 ms GPU, over budget; `flat_half_res` gives 24.5 ms, so ~12 ms scales with
+  pixels/fragment work. The fragment side (alpha-tested foliage: HARDWARE `no_discard` −5 to −6 ms earlier) is the
+  lever there, not draw count.
+
+**Decision.** Draw-count reduction is not pursued for now. The T-D1 probes stay in the matrix (off by default). The
+LOD-block levels (meshes_lodblk.osk, PREDICTED −0.8 ms at the peak) are still unmeasured: they need the 92.7 MB overlay
+copied by USB.

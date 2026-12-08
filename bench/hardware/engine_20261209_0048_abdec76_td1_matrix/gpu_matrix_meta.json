@@ -1,0 +1,25 @@
+{
+  "schema": "osk-gpu-matrix/1",
+  "label": "HARDWARE",
+  "build": "abdec76",
+  "samples": 16,
+  "warmup": 6,
+  "passes": 2,
+  "rows": 28,
+  "duration_s": 52.8,
+  "variants": [
+    {"name": "baseline", "flags": "00000000", "timing": "clean", "what": "normal renderer (clean timing: vblank 0, display queue drained before each sample)"},
+    {"name": "flat_half_res", "flags": "00020800", "timing": "clean", "what": "vertex-bound floor"},
+    {"name": "draw_dup", "flags": "04000000", "timing": "clean", "what": "T-D1: +1 draw per draw (same state, own vertex block, degenerate triangle)"},
+    {"name": "draw_split", "flags": "08000000", "timing": "clean", "what": "T-D1: every draw split in two index halves (same tris/pixels, +1 draw)"},
+    {"name": "draw_cpu_pad", "flags": "10000000", "timing": "clean", "what": "T-D1 control: draw_dup's extra vertex-block build on the CPU, no draw"},
+    {"name": "lodblk_lod_off", "flags": "20000000", "timing": "clean", "what": "T-D1: distant LOD blocks at full detail (meshes_lodblk.osk levels off)"},
+    {"name": "baseline_end", "flags": "00000000", "timing": "clean", "what": "normal renderer again (drift check)"}
+  ],
+  "poses": [
+    {"name": "approach_peak", "pos": [14931, -48534, 895], "yaw": 62.0, "pitch": -5.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 254,
+     "audit": {"textures": 452, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 31358, "tex_kb_main": 0, "meshes": 416, "mesh_in_main": 0, "mesh_kb_cdram": 21153, "mesh_kb_main": 0, "synth_meshes": 66, "synth_kb": 705, "terrains": 108, "terrain_in_main": 0, "terrain_kb_cdram": 2700, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 104, "pending_free_kb": 0, "other_kb": 677, "cdram_kb": 81920, "cdram_used_kb": 62817, "cdram_peak_kb": 62818, "main_kb": 32768, "main_used_kb": 8312, "main_peak_kb": 8312, "param_buffer_kb": 16384}},
+    {"name": "riverwood_bridge", "pos": [21600, -45600, -3], "yaw": 20.0, "pitch": 0.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 150,
+     "audit": {"textures": 486, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 40285, "tex_kb_main": 0, "meshes": 434, "mesh_in_main": 0, "mesh_kb_cdram": 22508, "mesh_kb_main": 0, "synth_meshes": 70, "synth_kb": 791, "terrains": 108, "terrain_in_main": 0, "terrain_kb_cdram": 2700, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 104, "pending_free_kb": 0, "other_kb": 709, "cdram_kb": 81920, "cdram_used_kb": 73217, "cdram_peak_kb": 73247, "main_kb": 32768, "main_used_kb": 8312, "main_peak_kb": 8312, "param_buffer_kb": 16384}}
+  ]
+}
