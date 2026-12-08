@@ -2846,3 +2846,64 @@ scratch worktree only).
 - **Decision:** keep. These are Skyrim's terms, and the cost is bounded to skin and eye pixels. The face front at noon
   stays mostly ambient-lit, as in Skyrim's formula. Its cool tone comes from the cyan DALC ambient and the unapplied
   HDR sunlight scale (2.70), both env follow-ups.
+
+## 2026-12-09 — HARDWARE: main 217be1e routes + instancing A/B + GPU attribution matrix (lead)
+
+Results folders:
+- bench/hardware/engine_20261209_1039_217be1e_merged_main (routes)
+- bench/hardware/engine_20261209_1044_217be1e_inst_off (routes, gfx_inst.txt=0)
+- bench/hardware/engine_20261209_1051_217be1e_gpumatrix (GPU matrix, 5 poses)
+
+The Vita data was the slice paks from before T-FXANIM / T-CHARS / T-CHARS2, so their data-side changes are not
+in these numbers. Their code-side program changes are.
+
+**Routes (unsampled frames: GPU-timing sample frames excluded; ms; hitches = frames over the 33.4 ms vsync):**
+
+| route | 08:20 bc90a18 avg / p99 / hitches | 10:39 217be1e avg / p99 / hitches | 10:44 inst off avg / p99 / hitches |
+|---|---|---|---|
+| riverwood_approach | 32.47 / 41.40 / 0 | 33.32 / 50.08 / 15 | 32.87 / 53.33 / 12 |
+| riverwood_bridge_idle | 32.21 / 33.41 / 0 | 32.24 / 33.42 / 0 | 32.24 / 33.41 / 0 |
+| riverwood_interior | 31.90 / 33.41 / 0 | 32.01 / 33.41 / 0 | — |
+| riverwood_walk | 32.16 / 33.93 / 0 | 32.31 / 42.10 / 0 | 32.41 / 50.00 / 3 |
+| riverwood_whiterun_flythrough | 32.74 / 50.06 / 13 | 34.30 / 50.09 / 46 | 33.60 / 50.08 / 29 |
+| whiterun_plains_vista | 31.99 / 33.87 / 2 | 32.10 / 49.75 / 0 | 32.13 / 49.73 / 3 |
+
+- Hitch class: every new hitch is `gpu_wait`, plus 1 `cpu_sim` on the approach.
+- CPU per frame (217be1e): 4.9 ms (interior) to 16.0 ms (approach).
+- Sampled GPU time on the flythrough: median 24.5 ms → 25.6 ms, p90 27.0 → 31.8, max 31.7 → 38.1.
+- The slow frames sit in the first 10 s (Riverwood / the river), where triangles rose by about 55k.
+
+**Instancing (T-M2) on Vita:**
+- GPU-neutral: matrix inst_off −0.04 ms; flythrough sampled GPU median 25.6 on vs 25.9 off.
+- Saves 0.3–0.8 ms CPU per frame on the routes.
+- Route hitch counts move both ways (flythrough 46 → 29 off, walk / vista 0 → 3 off), which is within run-to-run noise at this GPU load.
+- Decision: keep it on.
+
+**GPU matrix, riverwood_bridge (same pose as the 06:36 49bf0a7 matrix):**
+- Baseline 26.43 ms / 483k tris → 27.53 ms / 539k tris.
+- riverwood_overlook: 22.88 ms / 403k → 24.14 ms / 460k.
+- That is about 1.2 ms for about 56k triangles, matching the matrix's own LOD cost (lod_off: −4.6 ms for −199k tris, about 23 µs per 1k tris).
+- Cause: e21477d (LOD quadtree rooted over every LOD block: the floating-tree fix).
+
+**HOST check of that cause (osk-sim flythrough, triangles avg):**
+- Current: 431k.
+- Object LOD (kind 1) limited to the old grid roots: 340k.
+- LOD radius 61 cells (Skyrim fBlockMaximumDistance 250000): 442k; 40 cells: 440k.
+- So the extra triangles are object LOD just outside the slice grid, which is visible from Whiterun and Riverwood.
+- Decision: keep them (fidelity) and recover GPU time elsewhere.
+
+**Largest GPU levers by the matrix, riverwood_bridge 27.5 ms:**
+
+| lever | cost | variant |
+|---|---|---|
+| all alpha-tested draws | 8.5 ms | discard_off |
+| discard instruction alone | 6.7 ms | no_discard |
+| lit fragment lighting | 5.8 ms | unlit_frag |
+| normal mapping | 4.6 ms | no_normalmap |
+| object LOD | 4.6 ms | lod_off |
+| point lights | 1.8 ms | — |
+| actors | 1.5 ms | — |
+| sky | 0.6 ms | — |
+
+- Vertex + raster floor is 15.3 ms (flat_half_res − clear).
+- CDRAM is 81.6 / 81.9 MB at the vista pose and 79.7 at the overlook: near full. New texture data (T-CHARS2 derived skin maps, sky) needs budget checks.
