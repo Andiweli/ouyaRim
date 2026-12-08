@@ -46,7 +46,7 @@ typedef struct OskWorldConfig {
     u32 lod_align_terrain;    /* default 1 */
     u32 lod_enabled;          /* default 1 */
     f32 lod_switch_cells[3];  /* recurse into level 4/8/16 children when the block is closer than this
-                                 (cells, xy distance); default {8, 16, 32}. T-L1: any value is safe: blocks
+                                 (cells, xy distance); default {5, 8, 32} (was {8, 16, 32}; HARDWARE A/B). T-L1: any value is safe: blocks
                                  above L4 that overlap the loaded cells always split (world/lod_select.h) */
     f32 lod_radius_cells;     /* T-L1: 0 (default) = LOD roots are the L32 blocks over the converted grid; > 0 = every
                                  L32 block whose nearest xy distance is below this (cells), i.e. LOD beyond the grid */

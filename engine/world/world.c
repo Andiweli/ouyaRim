@@ -1583,8 +1583,8 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->prefetch_max_cells = 1.5f;
     c->lod_align_terrain = 1;
     c->lod_enabled = 1;
-    c->lod_switch_cells[0] = 8;
-    c->lod_switch_cells[1] = 16;
+    c->lod_switch_cells[0] = 5; /* HARDWARE A/B 2026-12-08 (bd4ebda): {5,8,32} vs {8,16,32} -0.3..-2.7 ms GPU on all poses */
+    c->lod_switch_cells[1] = 8;
     c->lod_switch_cells[2] = 32;
     c->lod_radius_cells = 0.0f;
     c->lod_linger_frames = 30;

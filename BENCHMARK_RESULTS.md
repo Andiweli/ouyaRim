@@ -468,6 +468,33 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — HARDWARE A/B: LOD switch {5,8,32} vs {8,16,32} (bd4ebda) → new default
+
+Same binary and paks. The control is run 6b (engine_20261208_1747_bd4ebda_repro); the test is
+engine_20261208_1756_bd4ebda_lod5832 (`--file lod_switch_cells.txt="5 8 32"`).
+
+| matrix pose | {8,16,32} ms | {5,8,32} ms | Δ |
+|---|---:|---:|---:|
+| riverwood_bridge | 44.08 | 41.34 | −2.74 |
+| whiterun_vista | 22.69 | 22.15 | −0.54 |
+| meadow_grass | 22.66 | 21.81 | −0.85 |
+| riverwood_overlook | 27.60 | 25.34 | −2.26 |
+| riverwood_inn | 17.24 | 16.97 | −0.27 |
+
+| route (unsampled frames) | avg ms | p99 ms | tris |
+|---|---|---|---|
+| riverwood_approach | 42.41 → 42.48 | 66.76 → 72.86 | 625k → 561k |
+| riverwood_bridge_idle | 38.85 → 36.83 | 50.09 → 51.03 | 717k → 655k |
+| riverwood_interior | 31.98 → 32.01 | 33.41 → 33.41 | 65k → 65k |
+| riverwood_walk | 38.05 → 36.06 | 66.74 → 66.73 | 548k → 478k |
+| riverwood_whiterun_flythrough | 35.52 → 35.20 | 58.10 → 50.09 | 505k → 471k |
+| whiterun_plains_vista | 38.30 → 39.37 | 64.41 → 58.53 | 521k → 488k |
+
+**Decision:** default `lod_switch_cells` = {5, 8, 32} (engine/world/world.c). GPU time is lower at every pose.
+Route averages are lower or within ±1 ms (single runs). T-LOD1's selection invariants hold for any setting
+(test_world_lod_select). Not checked: L8/L16 popping in motion; this needs a visual review on hardware or Vita3K
+video. `lod_switch_cells.txt` "8 16 32" restores the old setting.
+
 ## 2026-12-08 — HARDWARE run 5 (a4bf0af): first unattended run; E6 + S1 + P3 + LOD1 + crash fix
 
 Fully automated with scripts/vita_auto.sh: WiFi deploy, run, collect, import. No crash. Routes, then the matrix,
