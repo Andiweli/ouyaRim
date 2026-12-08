@@ -1,0 +1,18 @@
+# T-WORLD (whole-map data only, ~/OpenSK-Vita-data-full): horse-pace streaming in Eastmarch. Free camera ~500 units
+# above the highest terrain of the 3x3 cells around each waypoint, ~1100 u/s (a galloping horse in the T-S1 sense),
+# from the Whiterun/Eastmarch border down to the Windhelm stables: ~36,000 units, 9 cells crossed, none of them in the
+# Riverwood slice. Pair with OSK_STREAM_SIM=card (host) / stream_sim.txt (Vita) for card-like IO.
+route eastmarch_gallop
+mode free
+dt 0.0333333
+warmup 6
+hour 12
+weather 0x0000081A
+duration 33
+#  t      x       y      z      yaw   pitch (offset added to the flight-path pitch)
+wp 0      105000  8000   -4561  path  0
+wp 8.38   112000  14000  -4389  path  0
+wp 17.47  120000  20000  -5916  path  0
+wp 25.6   128000  24000  -9136  path  0
+wp 32.36  135000  26500  -8790  path  0
+wp 33     135000  26500  -8790  0     -3

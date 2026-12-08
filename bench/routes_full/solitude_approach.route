@@ -1,0 +1,17 @@
+# T-WORLD (whole-map data only): horse-pace approach to Solitude from the south-west (Haafingar), ~1100 u/s, ~500
+# units above the terrain, ending under the arch looking at the city: LOD of the arch + city shell, detail cells of
+# the sawmill / docks area. ~33,000 units, 8 cells crossed.
+route solitude_approach
+mode free
+dt 0.0333333
+warmup 6
+hour 12
+weather 0x0000081A
+duration 31
+#  t      x       y       z      yaw   pitch
+wp 0      -96000  82000   -6254  path  0
+wp 8.13   -88000  86000   -8873  path  0
+wp 16.26  -80000  90000   -8904  path  0
+wp 24.08  -73000  95000   -4954  path  0
+wp 29.9   -68000  99000   -4096  path  0
+wp 31     -68000  99000   -4096  45    -5

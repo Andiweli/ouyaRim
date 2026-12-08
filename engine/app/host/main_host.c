@@ -632,6 +632,8 @@ int main(int argc, char **argv) {
     if (have_xy) { cfg.spawn[0] = x; cfg.spawn[1] = y; cfg.spawn[2] = z; }
     if (have_heading) cfg.spawn_heading = heading;
     if (world) cfg.world_form_id = world;
+    if (getenv("OSK_BUDGETS")) /* T-WORLD: residency budgets in MB "mesh tex terrain", e.g. the Vita's "31 52 5" */
+        sscanf(getenv("OSK_BUDGETS"), "%u %u %u", &cfg.budget_mesh_mb, &cfg.budget_texture_mb, &cfg.budget_terrain_mb);
     if (getenv("OSK_LOD_SWITCH")) /* T-E6: LOD switch distances (cells), e.g. "5 8 32"; T-L1: optional 4th = LOD radius */
         sscanf(getenv("OSK_LOD_SWITCH"), "%f %f %f %f", &cfg.lod_switch_cells[0], &cfg.lod_switch_cells[1],
                &cfg.lod_switch_cells[2], &cfg.lod_radius_cells);
@@ -686,7 +688,7 @@ int main(int argc, char **argv) {
     memset(&occ_acc, 0, sizeof occ_acc);
     OskRouteState route = OSK_ROUTE_OFF;
     /* T-WORLD summary: peaks over the run */
-    u32 pk_res[3] = {0, 0, 0}, pk_cell_heap = 0, pk_incomplete_ms = 0, pk_lod_active = 0, first_complete_ms = 0;
+    u32 pk_res[3] = {0, 0, 0}, pk_cell_heap = 0, pk_incomplete_ms = 0, pk_lod_active = 0, first_complete_ms = 0, stall_frames = 0;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
@@ -730,6 +732,7 @@ int main(int argc, char **argv) {
             if (ws->cell_heap_used > pk_cell_heap) pk_cell_heap = ws->cell_heap_used;
             if (ws->incomplete_ms > pk_incomplete_ms) pk_incomplete_ms = ws->incomplete_ms;
             if (ws->lod_active > pk_lod_active) pk_lod_active = ws->lod_active;
+            if (ws->res && ws->res->budget_stalls) stall_frames++;
             if (!first_complete_ms && ws->complete_events) first_complete_ms = ws->last_complete_ms ? ws->last_complete_ms : 1;
         }
         if (F->draws.count > max_draws) max_draws = F->draws.count;
@@ -802,12 +805,12 @@ int main(int argc, char **argv) {
         }
         printf("T-WORLD summary: world %08x mode %d open %u us index %u KB derived %u KB | peak resident mesh %u KB tex %u KB "
                "terrain %u KB | cell heap peak %u KB stalls %u | lod active peak %u | res failures %u gpu alloc failures %u "
-               "budget stalls %u | first scene complete %u ms, longest incomplete streak %u ms, cell late events %u (max %u ms) | "
+               "budget-stall frames %u borrows %u | first scene complete %u ms, longest incomplete streak %u ms, cell late events %u (max %u ms) | "
                "paks %u, TOC entries %u = %u KB\n",
                (unsigned)osk_world_current_form(), osk_world_mode(), ws->open_us, ws->index_bytes >> 10, ws->derived_bytes >> 10,
                pk_res[0] >> 10, pk_res[1] >> 10, pk_res[2] >> 10, pk_cell_heap >> 10, ws->cell_heap_stalls, pk_lod_active,
                ws->res ? ws->res->failures : 0, ws->res ? ws->res->gpu_alloc_failures : 0,
-               ws->res ? ws->res->budget_stalls : 0, first_complete_ms, pk_incomplete_ms, ws->cell_late_events,
+               stall_frames, ws->res ? ws->res->budget_borrows : 0, first_complete_ms, pk_incomplete_ms, ws->cell_late_events,
                ws->cell_late_us_max / 1000, osk_pak_mount_count(), entries, (unsigned)(toc >> 10));
     }
     if (autoloot) {

@@ -895,18 +895,59 @@ static f32 eff_priority(const ResSlot *s) {
     return decayed_priority(s) * class_weight(s);
 }
 
+static u64 res_used(u32 type) {
+    const OskResTypeStats *ts = &R.stats.type[type];
+    return (u64)ts->resident_bytes + ts->in_flight_bytes;
+}
+
 static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left, f32 priority) {
     OskResTypeStats *ts = &R.stats.type[type];
-    while ((u64)ts->resident_bytes + ts->in_flight_bytes + bytes > R.cfg.budget[type]) {
-        if (*evictions_left && evict_for(type)) {
-            (*evictions_left)--;
-            continue;
+    if (!R.cfg.shared_mesh_texture || type == OSK_RES_TERRAIN) {
+        while ((u64)ts->resident_bytes + ts->in_flight_bytes + bytes > R.cfg.budget[type]) {
+            if (*evictions_left && evict_for(type)) {
+                (*evictions_left)--;
+                continue;
+            }
+            /* textures: nothing cached left -> drop low-importance full chains back to their tail */
+            u64 over = (u64)ts->resident_bytes + ts->in_flight_bytes + bytes - R.cfg.budget[type];
+            if (type != OSK_RES_TEXTURE || !downgrade_lowest(priority * 0.5f, (u32)over)) return 0;
         }
-        /* textures: nothing cached left -> drop low-importance full chains back to their tail */
-        u64 over = (u64)ts->resident_bytes + ts->in_flight_bytes + bytes - R.cfg.budget[type];
-        if (type != OSK_RES_TEXTURE || !downgrade_lowest(priority * 0.5f, (u32)over)) return 0;
+        return 1;
     }
-    return 1;
+    /* T-WORLD shared mesh + texture budget: both come out of the same renderer pools (osk_gfx_suggest_budgets splits
+     * them 3:5), and dense places (Windhelm / Helgen on the whole map) need more meshes than the mesh share while
+     * textures sit below theirs. A type may exceed its own budget by up to a quarter of the other's, never the sum.
+     * Over its own budget, its own cached entries go first; over the sum, the borrower's cached entries go first. */
+    const u32 other = type == OSK_RES_MESH ? OSK_RES_TEXTURE : OSK_RES_MESH;
+    const u64 total = (u64)R.cfg.budget[OSK_RES_MESH] + R.cfg.budget[OSK_RES_TEXTURE];
+    const u64 cap = (u64)R.cfg.budget[type] + R.cfg.budget[other] / 4u;
+    for (;;) {
+        u64 own = res_used(type) + bytes, comb = res_used(OSK_RES_MESH) + res_used(OSK_RES_TEXTURE) + bytes;
+        int own_ok = own <= R.cfg.budget[type], comb_ok = comb <= total;
+        if (own_ok && comb_ok) return 1;
+        if (*evictions_left) {
+            int ev = 0;
+            if (!own_ok) ev = evict_for(type);
+            if (!ev && !comb_ok) {
+                int other_borrows = res_used(other) > R.cfg.budget[other];
+                ev = other_borrows ? (evict_one(other) || evict_for(type)) : (evict_for(type) || evict_one(other));
+            }
+            if (ev) {
+                (*evictions_left)--;
+                continue;
+            }
+        }
+        if (comb_ok && own <= cap) { /* nothing cached to give back: borrow */
+            R.stats.budget_borrows++;
+            return 1;
+        }
+        /* textures over budget, or a mesh blocked by borrowed texture memory: drop low-importance full chains back to
+         * their tail */
+        u64 over = !comb_ok ? comb - total : own - cap;
+        if ((type == OSK_RES_TEXTURE || !comb_ok) && downgrade_lowest(priority * 0.5f, (u32)(over > 0xFFFFFFFFu ? 0xFFFFFFFFu : over)))
+            continue;
+        return 0;
+    }
 }
 
 static void *gpu_alloc(u32 type, u32 size, void **cookie) {
@@ -1356,6 +1397,23 @@ void osk_res_default_config(OskResConfig *cfg) {
     cfg->stale_decay_frames = 8.0f;
     cfg->visible_boost = 64.0f;       /* T-P5 (HOST card sweep 4/16/64: 64 best, 3 runs) */
     cfg->max_upgrades_in_flight = 4;  /* T-P5 */
+    /* T-WORLD: mesh and texture budgets shared (see ensure_budget). A/B: HOST OSK_RES_SHARED=0, Vita
+     * ux0:data/opensk/res_shared_budget.txt = "0". */
+    cfg->shared_mesh_texture = 1;
+    {
+#ifndef __vita__
+        const char *sh = getenv("OSK_RES_SHARED");
+        if (sh && *sh == '0') cfg->shared_mesh_texture = 0;
+#else
+        FILE *shf = fopen("ux0:data/opensk/res_shared_budget.txt", "r");
+        if (shf) {
+            int c = fgetc(shf);
+            if (c == '0') cfg->shared_mesh_texture = 0;
+            fclose(shf);
+        }
+#endif
+        if (!cfg->shared_mesh_texture) OSK_LOGW("res: separate mesh / texture budgets (res_shared_budget 0)");
+    }
     /* Measurement knob (T-S1 before/after): pre-T-S1 behaviour = no draw gate, no issue-order decay (textures_tail.osk
      * is still used if mounted). HOST: OSK_RES_LEGACY=1. Vita/EMULATOR: ux0:data/opensk/res_legacy.txt exists. */
 #ifndef __vita__

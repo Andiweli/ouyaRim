@@ -425,6 +425,23 @@ int main(void) {
     osk_app_default_config(&ac);
     ac.gpu = osk_gfx_gpu_api();
     ac.data_root = osk_data_root();
+    { /* T-WORLD: ux0:data/opensk/data_root.txt = another pak folder, e.g. "ux0:data/opensk_full/" for the whole-game
+       * data set (scripts/build_data_full.sh), so the slice paks in ux0:data/opensk stay untouched. Routes, the GPU
+       * matrix, logs and the main_vita triggers stay in ux0:data/opensk; app-level triggers (autodoor/autoloot/
+       * autocombat.txt) are read from the pak folder. */
+        static char root[256];
+        FILE *rf = fopen("ux0:data/opensk/data_root.txt", "r");
+        if (rf) {
+            if (fgets(root, sizeof root - 1, rf)) {
+                size_t n = strcspn(root, "\r\n \t");
+                root[n] = 0;
+                if (n && root[n - 1] != '/') { root[n] = '/'; root[n + 1] = 0; }
+                if (n) ac.data_root = root;
+            }
+            fclose(rf);
+            OSK_LOGI("app: pak folder %s (data_root.txt)", ac.data_root);
+        }
+    }
     /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
     osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
     { /* T-E6: LOD switch distances (cells) for hardware A/B, e.g. "5 8 32"; T-L1: optional 4th = LOD radius (cells) */

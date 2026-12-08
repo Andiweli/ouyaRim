@@ -6,7 +6,9 @@
 #
 #   scripts/world_full_sweep.sh [--data DIR/] [--frames N] [--only NAME[,NAME]] [--jobs N] [--out DIR]
 #
-# Defaults: --data ~/OpenSK-Vita-data-full/, 450 frames (15 s real time), OSK_STREAM_SIM=card, 3 runs in parallel.
+# Defaults: --data ~/OpenSK-Vita-data-full/, 450 frames (15 s real time), OSK_STREAM_SIM=card, the Vita residency
+# budgets OSK_BUDGETS="31 52 5" (MB mesh / texture / terrain, osk_gfx_suggest_budgets with the 80 MB CDRAM pool),
+# 3 runs in parallel.
 # Logs per location in --out (default: a temp dir, printed). HOST numbers only (Mac), never Vita timings.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,7 +62,7 @@ run_one() {
   local name=$1 world=$2 x=$3 y=$4 z=$5 yaw=$6 pitch=$7 hour=$8
   local wargs=()
   [ "$world" != 0 ] && wargs=(--world "$world")
-  OSK_STREAM_SIM=${OSK_STREAM_SIM:-card} "$SIM" --data "$DATA" "${wargs[@]}" --pose "$x" "$y" "$z" "$yaw" "$pitch" "$hour" 0 \
+  OSK_BUDGETS=${OSK_BUDGETS:-31 52 5} OSK_STREAM_SIM=${OSK_STREAM_SIM:-card} "$SIM" --data "$DATA" ${wargs[@]+"${wargs[@]}"} --pose "$x" "$y" "$z" "$yaw" "$pitch" "$hour" 0 \
     --frames "$FRAMES" > "$OUT/$name.log" 2>&1 || echo "EXIT $?" >> "$OUT/$name.log"
 }
 
@@ -74,8 +76,8 @@ while read -r name world x y z yaw pitch hour; do
 done <<< "$LOCATIONS"
 wait
 
-echo "| location | world | draws | tris | lod draws / tris | peak mesh / tex / terrain MB | cell heap KB | missing payloads | first complete ms | longest incomplete ms | late cells (max ms) |"
-echo "|---|---|---|---|---|---|---|---|---|---|---|"
+echo "| location | world | draws | tris | lod draws / tris | peak mesh / tex / terrain MB | cell heap KB | missing payloads | first complete ms | longest incomplete ms | late cells (max ms) | budget-stall frames |"
+echo "|---|---|---|---|---|---|---|---|---|---|---|---|"
 while read -r name world x y z yaw pitch hour; do
   [ -z "$name" ] && continue
   f="$OUT/$name.log"
@@ -89,12 +91,12 @@ def g(p, d='?'):
     return m.groups() if m else None
 avg = g(r'HOST mock submit avg \(last \d+ frames\): draws (\d+) tris (\d+)')
 lod = re.findall(r'lod draws (\d+) tris (\d+)', t)
-s = g(r'T-WORLD summary: .*peak resident mesh (\d+) KB tex (\d+) KB terrain (\d+) KB \| cell heap peak (\d+) KB.*res failures (\d+) gpu alloc failures (\d+).*first scene complete (\d+) ms, longest incomplete streak (\d+) ms, cell late events (\d+) \(max (\d+) ms\)')
+s = g(r'T-WORLD summary: .*peak resident mesh (\d+) KB tex (\d+) KB terrain (\d+) KB \| cell heap peak (\d+) KB.*res failures (\d+) gpu alloc failures (\d+) budget-stall frames (\d+) borrows \d+ \| first scene complete (\d+) ms, longest incomplete streak (\d+) ms, cell late events (\d+) \(max (\d+) ms\)')
 missing = len(set(re.findall(r'res: ([0-9a-f]+) \(type \d\) failed: not found', t)))
 if not avg or not s:
-    print(f"| {name} | {world} | FAILED (see {f}) |||||||||"); sys.exit()
+    print(f"| {name} | {world} | FAILED (see {f}) ||||||||||"); sys.exit()
 mb = lambda k: f"{int(k)/1024:.1f}"
-print(f"| {name} | {world} | {avg[0]} | {avg[1]} | {lod[-1][0]} / {lod[-1][1]} | {mb(s[0])} / {mb(s[1])} / {mb(s[2])} | {s[3]} | {missing} | {s[6]} | {s[7]} | {s[8]} ({s[9]}) |")
+print(f"| {name} | {world} | {avg[0]} | {avg[1]} | {lod[-1][0]} / {lod[-1][1]} | {mb(s[0])} / {mb(s[1])} / {mb(s[2])} | {s[3]} | {missing} | {s[7]} | {s[8]} | {s[9]} ({s[10]}) | {s[6]} |")
 EOF
 done <<< "$LOCATIONS"
 echo
