@@ -1,4 +1,4 @@
-# Interface contracts (v1, mesh/skin v1.3, world/landscape v1.4)
+# Interface contracts (v1, mesh v1.5, skin v1.3, world/landscape v1.4)
 
 Contract files (change only via the lead; bump the version noted here):
 - `shared/include/osk/{types,hash,pak,mesh,texture,world}.h` — on-disk formats, v1.
@@ -407,3 +407,53 @@ named new field/flag rather than changing existing layouts.
   - gpu_matrix.txt: `pose … [WEATHER] [cell=CELL]` (interior pose, cell-local eye; travels in/out), up to 10 poses;
     default pose 5 `riverwood_inn`; variants `no_point_lights`, `no_point_lights_unlit`, `flat_no_blend`; meta JSON
     poses gained `cell`.
+- **Mesh contract v1.5 + vertex-cost interfaces (T-E6, 2026-12-08; additive, OSK_MESH_VERSION unchanged):**
+  - `shared/include/osk/mesh.h`: `OSK_MESH_F_LODS` (header flag 0x0002, statics only) and `header.reserved[0]` = byte
+    offset (16-aligned) of an `OskMeshLodTable {magic 'OSKD', u16 level_count (1..OSK_MESH_MAX_LODS = 2),
+    u16 submesh_count, f32 error[2], u32 reserved[2]}` (24 B), followed by `OskMeshLodRange {u32 index_first,
+    u32 index_count}[level][submesh]`.
+    - LOD indices sit after the base indices in the same 16-bit index block and are submesh-local like the base ones.
+    - `header.index_count` stays the base count, so readers that ignore the flag draw full detail (old engines load
+      the new pak unchanged).
+    - An empty range means the submesh vanishes at that level.
+    - `error[l]` is the object-space geometric error (units) of level l + 1, non-decreasing. It includes vertex
+      normal/colour deviation (meshopt_simplifyWithAttributes, weight 0.1 × mesh extent).
+    - Translucent submeshes (alpha blend / effect / water) repeat their base indices at every level.
+    - Skinned meshes keep using reserved[0] for the skin block and never carry LODs.
+  - Converter (osk-mesh) defaults:
+    - Exact weld (meshopt_generateVertexRemap over all 16 attribute floats), then optimizeVertexCache, then
+      optimizeVertexFetch.
+    - The overdraw pass is dropped: TBDR HSR, and it cost cache efficiency.
+    - LODs are 2 levels (ratio 0.5 / 0.2, error cap 2% / 6% of the largest AABB extent, min 64 tris, a level must
+      remove >= 15%). They are simplified jointly across submeshes, so seams are kept and there are 0 cross-submesh
+      triangles, and every level is vertex-cache ordered.
+    - Flags: `--no-lod`, `--lod-levels N`, `--lod-normal-weight W`, `--no-weld`, `--overdraw`.
+  - `engine/gfx/gfx_meshlod.h` (header-only, shared by gfx_submit.c, osk-sim's mock submit and osk-view):
+    - `osk_meshlod_k` (projection factor: distance to the bounding sphere's surface, largest column scale).
+    - `osk_meshlod_select[_cached]`: finest level with projected error < threshold. Hysteresis: coarsen below
+      thr × 0.75, stay while < thr; state is keyed by (world matrix pointer, mesh), 4096-entry direct-mapped.
+    - `osk_meshlod_table` (validated against the payload size), `osk_meshlod_ranges`.
+  - `engine/gfx/gfx.h`:
+    - `osk_gfx_set_mesh_lod(f32 px)`: default 1.0 px, 0 = off.
+    - Diag files `ux0:data/opensk/gfx_mesh_lod_px` (tenths of a pixel) and `gfx_mesh_lod_off`.
+    - Debug flags `OSK_GFX_DBG_PL_FRAMEWIDE` (1<<22), `OSK_GFX_DBG_TERRAIN_ROWMAJOR` (1<<23),
+      `OSK_GFX_DBG_MESH_LOD_OFF` (1<<24); T-P3's `OSK_GFX_DBG_NO_POINT_LIGHTS` (1<<21) also disables E6's per-draw selection. Each restores the pre-E6 behaviour; matching gpu_matrix variants
+      `pl_framewide`, `terrain_rowmajor`, `mesh_lod_off`.
+    - `OskGfxExtraStats` adds `pl_draws`, `mesh_lod_draws[2]`, `mesh_lod_tris_saved`.
+  - Renderer behaviour:
+    - Point-light program variants are now chosen per draw: only draws whose world bounding sphere touches a frame
+      light sphere use them, and the attenuation is exactly 0 outside the radius.
+    - The terrain index buffer is drawn in 4-quad column bands (ACMR 1.06 → 0.66).
+  - `engine/app/app.h`: `OskAppConfig.lod_switch_cells[3]` (0 = world default {8,16,32}).
+    - osk-sim reads `OSK_LOD_SWITCH="a b c"`; Vita reads `ux0:data/opensk/lod_switch_cells.txt`.
+    - Coarser values expose LOD-block artifacts (see BENCHMARK_RESULTS T-E6), so the default is unchanged.
+  - osk-sim:
+    - `--pose X Y Z YAW PITCH HOUR WEATHER` (gpu_matrix poses).
+    - `OSK_VCACHE_STATS=out.json` [`OSK_VCACHE_SKIP`, `OSK_VCACHE_LOD`, `OSK_VCACHE_LOD_PERSUB`]: post-transform
+      cache, VS program, distance/px and LOD simulation (bench/vcache/vcache_report.py).
+    - `OSK_MESH_LOD_PX` (mock LOD threshold).
+    - "HOST mock submit route avg" line for route runs.
+  - Tools:
+    - `osk-vcache [--names f] [--top N] [--json f] pak...`: per-pak ACMR/ATVR under FIFO 16/24/32 and LRU 16/32.
+    - `osk-view --mesh-lod-px N`.
+  - Route CSV appended columns: `pl_draws`, `mesh_lod_draws`, `mesh_lod_tris_saved` (Vita gfx).

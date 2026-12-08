@@ -356,3 +356,15 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **Next HARDWARE run:** `scripts/stage_vita_hw.sh /Volumes/<vita> --matrix --paks` (all routes plus the default
     matrix, now 5 poses × 28 variants, ~20 min). Details: BENCHMARK_RESULTS.md T-P3.
   - **Open:** Papyrus `load_class` sync reads (Q3); stream pump spikes (S1); GPU backpressure > 600k tris (E6).
+- T-E6 (branch t3/mesh-cache-optimization, vertex cost):
+  - **meshes.osk republished** (only pak changed; old one kept as meshes.osk.pre-e6, an APFS clone). Exact weld, no
+    overdraw pass, and v1.5 per-mesh LODs on 3,077 of 7,902 meshes. Size 343 → 357 MB.
+  - **Runtime:** LOD by projected error (1 px, hysteresis); point-light programs per draw (only lit draws); terrain
+    band index order.
+  - **HOST triangles:** −14% bridge pose, −10 to −26% on other poses and routes. Visual diff at 1 px: PSNR 44-55 dB
+    (osk-view); Vita3K shows no artifacts.
+  - **PREDICTED bridge (HARDWARE scene):** about −11 ms of the 46 ms vertex floor. Breakdown in BENCHMARK_RESULTS.
+  - **Next hardware run:** the matrix includes `pl_framewide`, `terrain_rowmajor` and `mesh_lod_off`. Also try
+    `gfx_param_buffer_mb` 32 vs 16.
+  - **Finding for the world owner:** a coarser .bto switch (lod_switch_cells.txt "6 12 32" / "5 8 32") draws floating
+    LOD geometry. Keep {8,16,32}.

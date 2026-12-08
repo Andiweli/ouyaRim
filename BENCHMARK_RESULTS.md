@@ -630,3 +630,92 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
     - submit stalls unchanged until E6 cuts geometry.
   - Owners: GPU backpressure > 600k tris → E6; stream pump spikes → S1; Papyrus `load_class` on the game thread
     and grass tables on a world change → Q3 / W2.
+## 2026-12-08 — T-E6: vertex cost (HOST + EMULATOR measured; hardware ms PREDICTED from hwcal 0.3.0 + run-2 matrix)
+
+Hypothesis: HARDWARE run 2 showed the GPU is vertex-bound (bridge 68.4 ms, vertex floor 46 ms, 912k tris). Vertex time
+is proportional to transformed vertices × VS cost (hwcal: shuffled 15.9 vs ordered 5.5 ms; ns/transform ≈
+max(11.1, 2.4 + 0.283 × USSE instr)). The run-2 residual fit adds ≈ 14 ns per triangle. Fewer transforms (cache order,
+LOD) and cheaper programs cut it.
+
+- **Cache audit (HOST, osk-vcache, cache size assumption FIFO 16; 24/32 and LRU 16/32 also in the JSON).**
+  - meshes.osk (7,902 meshes, 14.1M tris), ACMR before → after: 0.925 → 0.892 (exact-weld floor 0.877; FIFO 32
+    0.864). Exact weld merged 298,684 vertices.
+  - .btr terrain-LOD chunks were unwelded (1.25 → 0.53 vertices/tri possible).
+  - Actor paks are already good: actors_npc 0.767, actors_static 0.891, player_skin 0.756, actors 0.759. Weld gains
+    only 0.8%, so they are **not regenerated**.
+  - Terrain (17×17 quadrant grids): row-major order 1.062. With 4-quad column bands it is 0.664 for any FIFO/LRU
+    of 12 or more (−38% transforms).
+- **Draw-weighted (HOST, bridge pose, OSK_VCACHE_STATS; VS ms PREDICTED for the HOST scene):** a point light is
+  active on every frame.
+  - The frame-wide pl variants cost 16.37 ms; per-draw pl variants cost 12.22 ms (−4.15).
+  - Adding terrain bands gives 11.68; adding weld gives 11.40.
+  - EMULATOR bridge_idle: only 29 of 1,139 draws still use a pl program.
+- **Distance / screen size (HOST):** statics sit mostly at 2-8k units and 8-64 px radius.
+  - A < 2 px small-object cull saves ~0.6k tris: negligible. Keep min_screen_px = 1.
+- **Per-mesh LODs (HOST, osk-sim mock with the gfx selection, 1.0 px, main 96f256e + new meshes.osk):**
+
+| route / pose | tris LOD off → on | saved |
+|---|---|---|
+| riverwood_approach | 737,339 → 567,856 | −23.0% |
+| riverwood_bridge_idle | 596,452 → 510,953 | −14.3% |
+| riverwood_interior | 94,091 → 69,918 | −25.7% |
+| riverwood_walk | 573,483 → 474,153 | −17.3% |
+| riverwood_whiterun_flythrough | 652,144 → 488,109 | −25.2% |
+| whiterun_plains_vista | 403,457 → 364,236 | −9.7% |
+| pose bridge / vista / meadow / overlook | 635,490 / 409,120 / 424,193 / 603,382 → 546,100 / 368,468 / 312,907 / 475,395 | −14.1 / −9.9 / −26.2 / −21.2% |
+
+  - `OSK_MESH_LOD_PX=0` reproduces the pre-LOD counts exactly (draws and tris).
+  - Converter result: 0/1/2 levels on 4,825 / 525 / 2,552 meshes. In the LOD meshes, 4.28M tris → L1 56.4% →
+    L2 36.1%.
+- **Visual (osk-view, 9 views at 960×544, same pak, LOD off vs 1 px):**
+  - PSNR 44.6-54.9 dB; 0.04-0.64% of pixels differ by > 8, and 0.01-0.11% by > 24 (worst: overlook).
+  - Crops show the residue is sub-pixel foliage speckle.
+  - Two artifacts were found and fixed before publishing:
+    - Translucent glow cards vanished. They are now never simplified.
+    - Posts lost their baked vertex-colour AO. Normals and colours are now in the simplification metric.
+  - Old pak vs new pak with LOD off (weld/order only): PSNR 57-99 dB.
+  - Vita3K (overlook capture, LOD on vs off): no artifacts. The difference is cloud animation plus speckle.
+- **NM vertex shader:**
+  - Applied: one normalisation factor for normal + tangent. litnm_spec_v 69 → 62, litnm_pl2_v 93 → 91,
+    litnm_v 51 → 50, litnm_skin_v 107 → 106, litnm_skin_pl2_v 158 → 155. Vita3K before/after on static NM surfaces is
+    identical; the remaining diff is clouds and actors.
+  - Rejected: a scalar fog varying. VS −1 to −9, but fragment programs +1 to +2 instructions per pixel. Experiment
+    rows are in docs/visual/SHADER_STATS.md.
+- **Coarser .bto selection (HOST + EMULATOR):**
+
+| lod_switch_cells | bridge tris | overlook tris | vista / meadow tris |
+|---|---|---|---|
+| 8 16 32 (default) | 546,100 | 475,395 | 368,468 / 312,907 |
+| 6 12 32 | 522,656 | 439,368 | 374,256 / 317,518 |
+| 5 8 32 | 498,585 | 413,380 | 374,256 / 311,089 |
+
+  - Vita3K at the overlook pose shows floating LOD-block geometry with "6 12 32" (a shard) and "5 8 32" (a band
+    across the sky). osk-view does not reproduce it with either pak.
+  - **Rejected** until the world/LOD owner fixes block selection at those levels. The override stays available
+    (OSK_LOD_SWITCH / lod_switch_cells.txt).
+- **EMULATOR (Vita3K, correctness):** bridge_idle route, 901 frames:
+  - Second half: draws 1,139, tris 530,568, pl_draws 29, mesh_lod_draws 376, saved 89,390.
+  - 0 hitches, 0 allocation failures, log `mesh LOD threshold 1.0 px`.
+  - Vita3K's 3 "write protected region was valid" markers also appear in every other agent's runs.
+- **PREDICTED vs the HARDWARE run-2 bridge row (HARDWARE scene = HOST × 1.436: 27 vs 20 ready cells; other poses
+  match HOST within 1%):**
+  - Per-draw point-light programs: −6.0 ms VS. The pl2 varyings are also gone from most NM draws, part of the
+    −14.1 ms no_normalmap row.
+  - Terrain band order: −0.8 ms at the bridge, about −0.5 ms at the other poses.
+  - Weld / cache order: −0.4 ms.
+  - Per-mesh LOD: about 128k HARDWARE tris × 26-32 ns = −3.3 to −4.1 ms at the bridge.
+    - Overlook −3.3 to −4.1 ms, meadow −2.9 to −3.6 ms, vista −1.1 to −1.3 ms (of their 13.5-20 ms vertex floors).
+  - NM normalisation: −0.1 to −0.3 ms.
+  - **Total at the bridge: about −11 ms of the 46 ms vertex floor (68.4 → ~57 ms)**, before any partial-render
+    change.
+  - About 784k tris remain, and per vertex the output is smaller than with the pl2 programs. The 16 MB parameter
+    buffer may stop overflowing.
+- **Hardware run to stage:**
+  - The gpu_matrix variants `pl_framewide`, `terrain_rowmajor` and `mesh_lod_off` measure each E6 saving directly
+    (report lines "E6 ... saved").
+  - Run the matrix twice, with `gfx_param_buffer_mb` 16 (default) and 32, and compare the bridge depth probe and
+    baseline. If 16 no longer partial-renders with E6, keep 16 (less memory).
+  - Route CSVs carry `pl_draws`, `mesh_lod_draws` and `mesh_lod_tris_saved`.
+- **Memory:** meshes.osk +4.2% (LOD indices). Resident mesh bytes rise by at most that much, inside the 31 MB budget
+  on the routes (HOST mesh_resident unchanged within noise).
+- **Decision:** ACCEPTED (meshes.osk republished; default 1.0 px).
