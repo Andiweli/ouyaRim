@@ -1146,7 +1146,7 @@ const char *osk_app_hud_text(void) {
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
              "time %05.2f  weather %08x%s\n"
-             "%s %08x  static col %u inst (%u pend)  plights %u  %s",
+             "%s %08x  static col %u inst (%u pend)  plights %u  rooms %u/%u (-%u refs)  %s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
              (int)floorf(A.frame.view.cam_pos[0] / OSK_CELL_SIZE), (int)floorf(A.frame.view.cam_pos[1] / OSK_CELL_SIZE),
              A.camera.mode == OSK_CAMERA_FREE ? "free" : (A.camera.mode == OSK_CAMERA_THIRD ? "3rd" : "1st"),
@@ -1158,7 +1158,8 @@ const char *osk_app_hud_text(void) {
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
              (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)",
              DR.interior ? "interior" : "world", (unsigned)A.frame.location_form, (unsigned)A.frame.static_instances,
-             (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, door_hud);
+             (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, w->rooms_visible,
+             w->rooms_total, w->refs_culled_room, door_hud);
     return A.hud;
 }
 

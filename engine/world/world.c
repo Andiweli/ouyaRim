@@ -698,10 +698,11 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
 /* ---------------- interior rooms / portals (R1) ----------------
  * RoomMarker / PortalMarker primitives (OSKX OskCellPrim) give oriented boxes. XPRM bounds are treated as
  * HALF extents (unverified, B3): if they are full extents the boxes are twice as large, which only makes
- * the culling more conservative. Each renderable ref is assigned to the first room box that contains its
- * sphere centre (refs larger than 1.5x the room's largest half extent, or outside every room, are always
- * drawn). Per frame: camera room -> flood fill through portals whose box intersects the view frustum
- * (no portal-frustum narrowing yet). Camera outside every room -> no culling. */
+ * the culling more conservative. Each renderable ref is assigned to the room box that contains its sphere
+ * centre; refs larger than 1.5x the room's largest half extent, outside every room or inside several room
+ * boxes are always drawn (Bleak Falls Temple: 6 of 2195 refs are in overlapping boxes, consistent with half
+ * extents). Per frame: camera room -> flood fill through portals whose box intersects the view frustum (no
+ * portal-frustum narrowing yet). Camera outside every room -> no culling. */
 static void obb_from(const f32 *m, const f32 ext[3], f32 out[16], f32 aabb[6]) {
     out[0] = m[3];
     out[1] = m[7];
@@ -771,15 +772,19 @@ static void build_rooms(u32 idx) {
     for (u32 k = 0; k < s->n4; k++) {
         s->ref_room[k] = ROOM_NONE;
         if (k >= s->nren) continue;
-        for (u32 r = 0; r < W.room_count; r++) {
+        u32 hits = 0, room = ROOM_NONE;
+        for (u32 r = 0; r < W.room_count && hits < 2; r++) {
             const f32 *o = W.room_obb[r];
             f32 maxh = o[12] > o[13] ? o[12] : o[13];
             if (o[14] > maxh) maxh = o[14];
             if (s->sr[k] <= 1.5f * maxh && obb_contains(o, s->sx[k], s->sy[k], s->sz[k])) {
-                s->ref_room[k] = (u8)r;
-                assigned++;
-                break;
+                room = r;
+                hits++;
             }
+        }
+        if (hits == 1) { /* inside several (possibly oversized) room boxes: ambiguous, always drawn */
+            s->ref_room[k] = (u8)room;
+            assigned++;
         }
     }
     OSK_LOGI("world: interior %08x rooms %u portals %u, %u/%u refs in rooms", c->form_id, W.room_count,
