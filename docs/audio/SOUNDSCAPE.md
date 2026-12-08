@@ -99,7 +99,11 @@ the first frame (pak mount + table read). Renders: `~/OpenSK-Vita-data/captures/
 (derived audio, not committed). Day render: mean -28.7 dB, max -10.7 dB; storm: mean -22.2 dB, max -4.2 dB.
 The 900 s run shows MUSTownDay05 -> MUSTownDay01 -> MUSTownDay02 and the switch to MUSExploreNight01 after 22:00.
 
-EMULATOR: see the final report of the branch (Vita3K log lines `soundscape: ...`).
+EMULATOR (Vita3K, `scripts/vita3k_run.sh`, full app at the Riverwood spawn, player idle, 141 s, correctness only):
+soundscape.osk mounted as the 4th audio pak, table loaded (50 types, 258 tracks, 842 cells, 8306 emitters),
+music `MUSTownTest / MUSTownDay05` at 12:00, 2 region beds, 12 region one-shots, 3-5 voices, 1-2 streams,
+0 underruns. Logged update peak 3.4-4.3 ms and mixer peak 2.7-3.3 ms are emulator figures (the update peak
+includes the first-frame table read); no emitter within range of the spawn point, no footsteps (idle).
 
 ## Known limits
 - Combat flag has no producer yet (no AI); interiors need `interior_cell` or the cell-attach hook.
