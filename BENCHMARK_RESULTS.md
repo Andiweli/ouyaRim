@@ -2680,3 +2680,133 @@ The HANDOFF commands record both.
   - Stage ~/OpenSK-Vita-data-fxanim/meshes.osk (as meshes.osk, or as the meshes_lodblk.osk overlay).
   - Next: a HARDWARE gfx_matanim_off A/B for the CPU cost; identify the dark column at Whiterun (sky / weather
     layer?); particle smoke (NiParticleSystem chimneys) is still non-render.
+
+## 2026-12-09 — T-QSPIKE: quest-system frame spikes (HOST + PREDICTED; no emulator timing, no hardware)
+
+Branch t3/reduce-quest-frame-spikes (base 4f31f01). Data: `~/OpenSK-Vita-data-helgen` (read only). "Before" = the
+merge-base binary built from a scratch worktree on the same data. Goal: no frame spends more than ~2 ms HOST in quest
+code (target < 1 ms). Worst case before: one MQ101 KILL event starts WIKill03/04/05 in one frame, 12.9 ms HOST, of
+which the WIKill05 alias fill is 5.3 ms.
+
+**Method.**
+- The machine was heavily loaded (load average 9–21 during the runs), so single runs show random multi-ms frames that
+  are not in the code.
+- `OSK_REPLAY_FRAMES=<file>` (new) writes per-frame quest µs. For each frame, the minimum over 5 runs is kept: noise
+  only adds time, so a spike that exists in the code is in every run.
+- Every alias fill result (`OSK_FILL_TRACE=1`, all fills) was diffed against the base binary for all 11 quests:
+  identical, except where noted under the trade-offs.
+
+**(a) Cheaper alias fills.**
+- Hypothesis: the WIKill fills are slow because "first match" / "closest" searches with failing conditions walk all
+  55,828 REFL rows and evaluate the full condition list for each.
+- Implementation (engine/quest/quest_cond.c, quest.c):
+  - actor-only candidate list (10,512 rows) when a three-valued prefilter shows the conditions cannot pass for a
+    non-actor;
+  - an 8-entry REFL lookup memo;
+  - a local used-alias list;
+  - HasRefType (type, ref) sorted index: membership by binary search, and an AND-level `HasRefType == 1` on the
+    subject enumerates only that type's refs (form-id order = table order, so the first match is unchanged).
+- Test: chain replay, fill diff.
+- Measurement (HOST, chain, minimum per frame over 5 runs): KILL frame 12,027 → 4,671 µs; average 15.5 → 14.5 µs.
+  MS11WuunferthArrest alias #2: 823 → 550 µs (HasRefType candidates).
+- Decision: keep. Not enough on its own: WIKill05 still costs ~3 ms of fills.
+
+**(b) Spread quest starts across frames.**
+- Hypothesis: the story manager does not need the quest to be fully started in the frame the event arrives, as long as
+  node selection, event consumption, max_quests and run-once are decided at once against the event data.
+- Implementation:
+  - `osk_q_start_deferred`: the story manager decides as before and the quest becomes RUNNING at once, but alias fills
+    run as a queued, resumable job (QS_STARTING). Each update has a wall-clock budget (`start_slice_us`, app default
+    400 µs, env `OSK_QUEST_START_SLICE`; 0 = synchronous as before), checked every 16 candidates.
+  - Then scripts are attached, OnInit runs, start scenes and the startup stage follow, in the same order as before.
+  - Quest.Start and SendStoryEventAndWait become latent: they return when the start has finished, with the same result.
+  - SetStage / Start / Stop / GetAlias / OnDeath-to-alias / save finish a pending start synchronously first.
+- Test: ctest (new dialogue_test block: pending start, no double start, sliced fill, SetStage and save flush), chain
+  replay, fill diff.
+- Measurement (HOST, chain, minimum per frame over 5 runs): max 4,671 → 449 µs; WIKill05 finishes over 8 updates
+  (3,181 µs of fills), WIKill03 over 4. 3 of 5 single runs had max ≤ 505 µs; the other two had random-frame host noise.
+- Decision: keep.
+
+**(c) Bound the periodic passes.**
+- Hypothesis: the trigger check (every 6th frame, max 76–115 µs) and the 1 s alias load scan (max 137–144 µs) are the
+  next-largest periodic costs.
+- Implementation (engine/quest/quest_ai.c):
+  - triggers: round-robin over the player + 96 AI slots, a share each update, so each ref is still checked every 0.1 s;
+  - load scan: the scan frame only builds the list; load events go out over the next 8 updates (≤ 24 per update).
+- Measurement (HOST, chain): trigger pass per update avg 2.6 µs, max 29–54 µs; scan + load step max 38–74 µs. Chain
+  p99 (minimum per frame) 56 → 40 µs.
+- Decision: keep. MQ101 now ends at frame 51043 instead of 50999 (deterministic; load events are a few frames later).
+
+**Measurement 1: chain MQ101 → MQ102A → MQ102, HOST, quest µs per frame.**
+
+| Build | Single runs avg / p99 / max | Minimum per frame over 5 runs: avg / p99 / max |
+|---|---|---|
+| Before (4f31f01) | 16.3–19.1 / 63–80 / 12,027–13,800 | 15.5 / 59 / **12,027** (frame 23944, the KILL event) |
+| (a) | 15.1–17.7 / 59–79 / 4,671–5,416 | 14.5 / 57 / 4,671 |
+| (a)+(b) | 14.9–17.6 / 58–76 / 453–8,173 | 14.3 / 56 / 449 |
+| (a)+(b)+(c) | 16.3–16.4 / 44–46 / 448–4,590 | 15.0 / 40 / 446 |
+| Final (f2caee2) | 16.3–16.7 / 44–47 / 1,227–4,191 | 15.0 / 40 / **449** |
+
+The final build's single-run maxima are noise frames: a different frame each run, absent from the per-frame minimum.
+
+**Measurement 2: natural / forced stages, all 11 replay quests, HOST.** Identical before and after:
+MQ101 82/0 (c1), MQ102A 6/11 (c1), MQ102 5/16 (c1), MQ103 3/7 (c1), MS13 1/15 (c1), MS14 2/16 (c1),
+MS11 4/16 (c1), Favor104 2/3 (c1), Favor017 2/2 (c0), FavorJobsBeggars 0/0 (c0), FreeformRiverwood01 1/5 (c0).
+Chain: MQ101 82/0, MQ102A 4/9, MQ102 3/14 (same as before).
+
+**Measurement 3: per quest, single runs, HOST, quest µs avg / p99 / max.**
+
+| Quest | Before | After |
+|---|---|---|
+| MQ101 | 20.4 / 72 / 13,277 | 19.2 / 48 / 443 |
+| MQ102A | 6.2 / 47 / 426 | 6.6 / 25 / 287 |
+| MQ102 | 6.2 / 48 / 354 | 6.5 / 33 / 218 |
+| MQ103 | 15.2 / 58 / 461 | 14.6 / 42 / 192 |
+| MS13 | 14.6 / 57 / 312 | 14.7 / 44 / 184 |
+| MS14 | 11.4 / 53 / 309 | 11.3 / 37 / 378 |
+| MS11 | 14.7 / 58 / 1,049 | 13.8 / 41 / 812 (final build, minimum per frame over 5 runs: 12.9 / 38 / 501) |
+| Favor104 | 30.1 / 86 / 359 | 30.4 / 73 / 216 |
+| Favor017 | 34.8 / 124 / 332 | 35.4 / 112 / 311 |
+| FavorJobsBeggars | 42.7 / 132 / 360 | 40.7 / 125 / 178 |
+| FreeformRiverwood01 | 25.8 / 85 / 305 | 25.9 / 76 / 182 |
+
+"After" is the (a)+(b)+(c) build in a calmer period. The final build's single runs, taken while the machine was busier,
+match it within noise except for one noise frame each in MQ101/MQ102A/MS11. MS11's 501 µs is its Start() of
+MS11WuunferthArrest, now latent (it was 785 µs before HasRefType candidates and the latent Quest.Start).
+
+**Measurement 4: live intro, `osk-sim --new-game --frames 150000 --fast`, HOST.**
+Three runs each, alternating base and new; all six reach MQ101 "Make your way to the Keep" (stage 160, where osk-sim
+stops). Quest µs per update from the app's shutdown line (the base binary got the same counters, patched into the
+scratch worktree only).
+
+| Run | Before avg / peak, updates > 1 ms / > 2 ms | After avg / peak, updates > 1 ms / > 2 ms |
+|---|---|---|
+| 1 | 17.6 / 11,735, 2 / 2 | 17.8 / 499, 0 / 0 |
+| 2 | 17.4 / 12,154, 5 / 5 | 17.1 / 1,334, 1 / 0 |
+| 3 | 17.1 / 12,305, 1 / 1 | 17.9 / 724, 0 / 0 |
+
+- After: 6 deferred starts per run. WIChangeLocation01/02 and WIKill03/05 take 4–8 updates (WIKill05: 8 updates,
+  3,099–3,181 µs of fills); the other two finish within one update. The longest single slice is 514–534 µs.
+- Run 2's 1,334 µs update was 1,259 µs in scenes (scene code is unchanged). It was not in runs 1 and 3, so it looks
+  like host noise, but that is not proven.
+
+**PREDICTED HARDWARE.** Not measured. With the Vita CPU 5–8× slower than HOST:
+- the start slice is wall-clock, so it stays 400 µs; with ~100 µs HOST of other quest work (×8), the worst quest frame
+  is ~1.2 ms;
+- a WIKill-sized start (~3 ms HOST of fills, ~24 ms on Vita) completes over ~60 frames (~1–2 s at 30–40 fps);
+- watch the app's `quest: updates N avg X us peak P us, over 1 ms N, over 2 ms N` shutdown line and the first 32
+  `quest: update N us (scenes, starts, AI, scripts)` lines (HANDOFF).
+
+**Trade-offs.**
+- A story-manager or Quest.Start start is RUNNING at once but completes over several updates: until then its aliases
+  are partly filled and OnInit / the startup stage have not run. Other scripts, AI alias packages, dialogue conditions
+  and QAFC can see that partial state. GetAlias, SetStage, Start, Stop, OnDeath to an alias and save finish it first.
+- Start completion is tied to wall-clock time, so the frame on which it completes can vary between runs (the VM budget
+  already varies the same way). The replay's stage counts did not change.
+- Trigger checks are staggered per ref (each still every 0.1 s); alias load events arrive up to 8 updates later.
+- GetIsVoiceType with a FLST parameter on a non-actor subject is now 0 (was unknown → passes). No fill changed in
+  the 11 quests.
+- Alias flag 0x20 "In Loaded Area" is still not honoured.
+
+**Decision.** Keep all three. The quest system's worst frame in the replay goes from 12.0 ms to 0.45 ms HOST (target
+< 1 ms met on HOST). Next: confirm on HARDWARE; if the slice is too long there, lower `OSK_QUEST_START_SLICE`.

@@ -89,8 +89,10 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         const OskRecQust *q = &qs->qrows[qi];
         const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
         for (u32 i = 0; i < q->aliases.count; i++)
-            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == victim)
+            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == victim) {
+                if (qs->qstate[qi].flags & QS_STARTING) osk_q_start_complete(qs, (int)qi); /* T-QSPIKE: scripts attach */
                 osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_ondeath, &who, 1);
+            }
     }
 }
 

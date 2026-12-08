@@ -12,7 +12,8 @@
 #define OSK_DYN_REF_BASE 0xFF000000u
 
 enum { /* QState.flags */
-    QS_RUNNING = 1, QS_COMPLETED = 2, QS_FAILED = 4, QS_ACTIVE = 8, QS_STARTED = 16, QS_TOUCHED = 32, QS_ATTACHED = 64
+    QS_RUNNING = 1, QS_COMPLETED = 2, QS_FAILED = 4, QS_ACTIVE = 8, QS_STARTED = 16, QS_TOUCHED = 32, QS_ATTACHED = 64,
+    QS_STARTING = 128 /* T-QSPIKE: running, aliases still filling in a start job (no OnInit / startup stage yet) */
 };
 
 typedef struct QState {
@@ -100,6 +101,33 @@ typedef struct AiAnimReg {
     f32 age;
 } AiAnimReg;
 
+/* T-QSPIKE: a condition alias search that can stop at a deadline and continue later (osk_q2_fill_alias_step) */
+typedef struct QFillScan {
+    const void *mine;   /* OskRecQuestAliasCond being filled (NULL = not started) */
+    u8 active, actors_only, closest, write_cache;
+    u32 reftype;        /* != 0: candidates are the refs of this location ref type (AND-level HasRefType == 1) */
+    u32 cursor;         /* next index in the candidate list (actor rows or all REFL rows) */
+    u32 found, key, cn;
+    f32 best;
+    u32 us;             /* time spent so far */
+    f32 cd[32];         /* the 32 nearest matches (closest searches; fill cache) */
+    u32 cand[32];
+} QFillScan;
+/* T-QSPIKE: quest start in progress (story manager starts with OskQuestConfig.start_slice_us > 0) */
+#define OSK_Q_START_JOBS 16
+#define OSK_Q_START_WAITERS 8
+typedef struct QStartJob {
+    s32 qi;
+    u32 seq;            /* order of creation (SendStoryEventAndWait waits for every job up to its event's last) */
+    u32 gen;            /* fill cache generation of this start */
+    OskStoryEvent ev;   /* event that started the quest (fill-from-event aliases, event conditions) */
+    u8 has_ev, pass;
+    u16 alias;          /* next alias (fill_aliases order: pass, index) */
+    u32 updates;        /* frames (job runs) it took */
+    u32 us;             /* time spent filling */
+    QFillScan scan;
+} QStartJob;
+
 typedef struct KvSlot {
     u64 key;
     u32 val;
@@ -129,9 +157,22 @@ struct OskQuestSys {
     /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions
      * (WIKill05: 20 aliases, one ref scan); valid while fill_gen is unchanged (quest_cond.c) */
     u32 fill_gen;
+    u32 fill_gen_next;      /* allocator for fill_gen values (a deferred start keeps its own across frames) */
     struct { u32 gen, key, n, full; u32 cand[32]; } fill_cache[4];
     u32 fill_cache_next;
-    u32 *lcrt;              /* HasRefType: (ref, ref type) pairs of every location, sorted by ref on first use */
+    /* T-QSPIKE: time-sliced quest starts (quest.c) */
+    QStartJob start_jobs[OSK_Q_START_JOBS]; /* FIFO */
+    u32 nstart_jobs, start_seq;
+    s32 start_left_us;      /* start work left in this update period */
+    u8 start_busy, pad_start[3];
+    struct { u32 stack, seq; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait threads */
+    u32 nstart_waiters;
+    u32 upd_us[4];          /* last osk_quest_sys_update: scenes, start queue, AI, script VM (us) */
+    /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
+    u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */
+    u32 nactor_rows;
+    struct { u32 form; const OskRecRefLoc *row; } refl_memo[8]; /* osk_q_refl: recent lookups (the table is immutable) */
+    u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted on first use */
     u32 nlcrt;
     u8 lcrt_built;
     u8 vt_memo_list;        /* GetIsVoiceType: last parameter was a FLST (unknown) */
@@ -183,11 +224,14 @@ struct OskQuestSys {
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
     struct { u32 slot, pkg, qi; } qapk[OSK_Q_QAPK]; /* QAPK flattened: alias slot, package, quest (table + list order) */
     u32 nqapk;
-    f32 trig_t;
     AiAnimReg anim[OSK_Q_ANIM_REGS];
     AiLoad load[OSK_Q_LOAD_MAX];
     u32 nload;
-    u8 load_backlog;        /* load transitions left for the next update (rate limit) */
+    u8 load_backlog;        /* load transitions left over in this pass (rate limit): another pass follows */
+    u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
+    u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
+    f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
+    u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
@@ -204,6 +248,12 @@ int osk_q_index(const OskQuestSys *qs, u32 quest);  /* row index or -1 */
 const char *osk_q_str(const OskQuestSys *qs, u32 off);
 RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
+/* Seeds the osk_q_refl memo with a row the caller already has (alias fill scans). */
+static inline void osk_q_refl_prime(OskQuestSys *qs, u32 form, const OskRecRefLoc *row) {
+    u32 k = (form ^ (form >> 3) ^ (form >> 7)) & 7u;
+    qs->refl_memo[k].form = form;
+    qs->refl_memo[k].row = row;
+}
 u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
@@ -224,6 +274,16 @@ void osk_q2_init(OskQuestSys *qs);
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */
 /* Fills a condition / find-matching / from-event alias; returns the form or 0. */
 u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
+/* Same, resumable: returns 1 with *out set when done, 0 when deadline (osk_time_us, 0 = none) passed first; call again
+ * with the same scan state to continue. At least one candidate is checked per call. */
+int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out);
+/* T-QSPIKE quest start jobs (quest.c) */
+int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* story manager start; 1 = starting */
+void osk_q_start_jobs_run(OskQuestSys *qs);            /* runs queued starts until start_left_us is used up */
+void osk_q_start_complete(OskQuestSys *qs, int qi);    /* finishes a STARTING quest now (scripts touched it) */
+void osk_q_start_complete_all(OskQuestSys *qs);
+int osk_q_start_wait(OskQuestSys *qs, u32 stack);      /* SendStoryEventAndWait: 1 = registered (latent) */
+int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent (resumed true) */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 

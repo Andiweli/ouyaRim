@@ -50,11 +50,9 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
             const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
             OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0};
             if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
-            const OskStoryEvent *saved = qs->cur_event;
-            qs->cur_event = ev;
-            int ok = osk_quest_start(qs, q[i]);
-            qs->cur_event = saved;
-            if (ok && osk_quest_is_running(qs, q[i])) {
+            /* T-QSPIKE: whether a quest starts does not depend on its alias fills (optional or not, as before), so the
+             * walk decides here and the fills may finish in later updates (OskQuestConfig.start_slice_us) */
+            if (osk_q_start_deferred(qs, q[i], ev)) {
                 n_here++;
                 (*started)++;
                 qs->q2.story_quests_started++;

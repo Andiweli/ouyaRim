@@ -14,9 +14,37 @@
 #include <math.h>
 #include <string.h>
 
-static int cmp_pair(const void *a, const void *b) {
-    u32 x = *(const u32 *)a, y = *(const u32 *)b;
-    return x < y ? -1 : x > y;
+static int cmp_pair(const void *a, const void *b) { /* (ref type, ref) */
+    const u32 *x = (const u32 *)a, *y = (const u32 *)b;
+    if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+    return x[1] < y[1] ? -1 : x[1] > y[1];
+}
+/* HasRefType index: (ref type, ref) pairs of every location's LCSR list, sorted on first use. */
+static void lcrt_ensure(OskQuestSys *qs) {
+    if (qs->lcrt_built || !qs->nlcrt || !qs->t.lctn) return;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.lctn;
+    const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
+    u32 n = 0;
+    for (u32 i = 0; i < h->count; i++) {
+        const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
+        for (u32 k = 0; k < rows[i].refs.count && n < qs->nlcrt; k++, n++) {
+            qs->lcrt[2 * n] = e[2 * k];
+            qs->lcrt[2 * n + 1] = e[2 * k + 1];
+        }
+    }
+    qsort(qs->lcrt, n, 8, cmp_pair);
+    qs->nlcrt = n;
+    qs->lcrt_built = 1;
+}
+/* First pair index with type >= `type` (and ref >= `ref`). */
+static u32 lcrt_lower(const OskQuestSys *qs, u32 type, u32 ref) {
+    u32 lo = 0, hi = qs->nlcrt;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        const u32 *m = &qs->lcrt[2 * mid];
+        if (m[0] < type || (m[0] == type && m[1] < ref)) lo = mid + 1; else hi = mid;
+    }
+    return lo;
 }
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
 static int tab_ok(const void *t, u32 fourcc, u32 row) {
@@ -147,7 +175,12 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
             qs->vt_memo_form = p1;
             qs->vt_memo_list = osk_q_fdir(qs, p1) != OSK_FOURCC('V', 'T', 'Y', 'P') && qs->t.vtyp && !osk_rec_find(qs->t.vtyp, p1);
         }
-        if (qs->vt_memo_list) return 0; /* FLST of voice types: unknown */
+        if (qs->vt_memo_list) { /* FLST of voice types: unknown, except that a non-actor reference has no voice type */
+            const OskRecRefLoc *l = subj && subj != OSK_PLAYER_REF ? osk_q_refl(qs, subj) : NULL;
+            if (subj && (!l || (l->flags & OSK_REFL_ACTOR))) return 0;
+            *v = 0;
+            return 1;
+        }
         *v = (f32)(subj && osk_quest_voice_type(qs, subj) == p1);
         return 1;
     }
@@ -215,25 +248,10 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_HAS_REF_TYPE: case OSK_CF_LOCATION_HAS_REF_TYPE: {
         int has = 0;
-        if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (ref, type) index: binary search */
-            if (!qs->lcrt_built) {
-                const OskRecTableHeader *h = hdr(qs->t.lctn);
-                const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
-                u32 n = 0;
-                for (u32 i = 0; i < h->count; i++) {
-                    const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
-                    for (u32 k = 0; k < rows[i].refs.count && n < qs->nlcrt; k++, n++) {
-                        qs->lcrt[2 * n] = e[2 * k + 1];
-                        qs->lcrt[2 * n + 1] = e[2 * k];
-                    }
-                }
-                qsort(qs->lcrt, n, 8, cmp_pair);
-                qs->nlcrt = n;
-                qs->lcrt_built = 1;
-            }
-            u32 lo = 0, hi = qs->nlcrt;
-            while (lo < hi) { u32 mid = (lo + hi) / 2; if (qs->lcrt[2 * mid] < subj) lo = mid + 1; else hi = mid; }
-            for (; lo < qs->nlcrt && qs->lcrt[2 * lo] == subj && !has; lo++) has = qs->lcrt[2 * lo + 1] == p1;
+        if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (type, ref) index: binary search */
+            lcrt_ensure(qs);
+            u32 k = lcrt_lower(qs, p1, subj);
+            has = k < qs->nlcrt && qs->lcrt[2 * k] == p1 && qs->lcrt[2 * k + 1] == subj;
             *v = (f32)has;
             return 1;
         }
@@ -392,26 +410,78 @@ static int alias_already_used(const OskQuestSys *qs, int qi, u32 form) {
     return 0;
 }
 
-/* 1 when the conditions can only pass for an actor: an AND-level condition on the subject whose function is 0 for
- * anything else (GetInFaction, GetIsRace, ...) and whose comparison fails at 0. Lets the fill skip ~all ref rows. */
-static int conds_need_actor(const OskQuestSys *qs, OskRecCondRef ref) {
+/* 1 when the conditions can only pass for an actor. Evaluates the list three-valued (pass / fail / unknown) for a
+ * generic non-actor reference: functions that read actor data (factions, race, sex, voice type, relationship rank,
+ * class, essential, level) have a fixed value for any non-actor in func_value; everything else is unknown. If the
+ * AND of the OR groups fails, the fill skips the ~45k non-actor rows (T-QSPIKE; was AND-level checks only). */
+static int conds_need_actor(OskQuestSys *qs, OskRecCondRef ref) {
     if (!ref.count || ref.first + ref.count > qs->ncond) return 0;
     const OskRecCond *c = qs->conds + ref.first;
+    int group = 0, in_group = 0; /* group: 1 pass, 0 fail, -1 unknown */
     for (u32 i = 0; i < ref.count; i++) {
-        if ((c[i].flags & (OSK_COND_F_OR | OSK_COND_F_SWAP | OSK_COND_F_USE_GLOBAL)) || (i && (c[i - 1].flags & OSK_COND_F_OR))) continue;
-        if (c[i].run_on != OSK_COND_RUN_SUBJECT) continue;
-        switch (c[i].func) {
-        case OSK_CF_GET_IN_FACTION: case OSK_CF_GET_IS_RACE: case OSK_CF_GET_IS_SEX: case OSK_CF_GET_IS_VOICE_TYPE: break;
-        default: continue;
+        int r = -1;
+        if (c[i].run_on == OSK_COND_RUN_SUBJECT && !(c[i].flags & (OSK_COND_F_SWAP | OSK_COND_F_USE_PACKDATA))) {
+            int known = 1;
+            f32 v = 0.f;
+            switch (c[i].func) {
+            case OSK_CF_GET_IN_FACTION: case OSK_CF_GET_IS_RACE: case OSK_CF_GET_IS_VOICE_TYPE: case OSK_CF_GET_IS_CLASS:
+            case OSK_CF_IS_ESSENTIAL: case OSK_CF_GET_RELATIONSHIP_RANK: v = 0.f; break;
+            case OSK_CF_GET_FACTION_RANK: v = -1.f; break;
+            case OSK_CF_GET_LEVEL: v = 1.f; break;
+            case OSK_CF_GET_IS_SEX: v = (f32)(c[i].param1 == 0); break; /* no NPC_: "male" */
+            default: known = 0; break;
+            }
+            if (known) {
+                f32 k = (c[i].flags & OSK_COND_F_USE_GLOBAL) ? osk_quest_global(qs, c[i].value.glob) : c[i].value.f;
+                switch (c[i].op) {
+                case OSK_COND_EQ: r = v == k; break;
+                case OSK_COND_NE: r = v != k; break;
+                case OSK_COND_GT: r = v > k; break;
+                case OSK_COND_GE: r = v >= k; break;
+                case OSK_COND_LT: r = v < k; break;
+                case OSK_COND_LE: r = v <= k; break;
+                default: r = 0; break;
+                }
+            }
         }
+        if (!in_group) group = r;
+        else if (group == 1 || r == 1) group = 1;
+        else if (group == 0 && r == 0) group = 0;
+        else group = -1;
+        in_group = 1;
+        if (!(c[i].flags & OSK_COND_F_OR)) {
+            if (group == 0) return 1;
+            in_group = 0;
+        }
+    }
+    return in_group && group == 0;
+}
+
+/* T-QSPIKE: an AND-level "HasRefType(T) == 1" on the subject limits the candidates to the refs listed with type T in
+ * some location: a range of the (type, ref) index, in ref order = REFL table order. Returns T, or 0. */
+static u32 conds_reftype(OskQuestSys *qs, OskRecCondRef ref) {
+    if (!qs->nlcrt || !ref.count || ref.first + ref.count > qs->ncond) return 0;
+    const OskRecCond *c = qs->conds + ref.first;
+    for (u32 i = 0; i < ref.count; i++) {
+        if ((c[i].flags & (OSK_COND_F_OR | OSK_COND_F_SWAP | OSK_COND_F_USE_GLOBAL | OSK_COND_F_USE_PACKDATA)) ||
+            (i && (c[i - 1].flags & OSK_COND_F_OR)))
+            continue;
+        if (c[i].func != OSK_CF_HAS_REF_TYPE || c[i].run_on != OSK_COND_RUN_SUBJECT || !c[i].param1) continue;
         f32 k = c[i].value.f;
-        int zero_passes = c[i].op == OSK_COND_EQ ? k == 0.f : c[i].op == OSK_COND_NE ? k != 0.f : c[i].op == OSK_COND_GT ? 0.f > k
-                        : c[i].op == OSK_COND_GE ? 0.f >= k : c[i].op == OSK_COND_LT ? 0.f < k : c[i].op == OSK_COND_LE ? 0.f <= k : 1;
-        if (!zero_passes) return 1;
+        int p0, p1;
+        switch (c[i].op) {
+        case OSK_COND_EQ: p0 = 0.f == k; p1 = 1.f == k; break;
+        case OSK_COND_NE: p0 = 0.f != k; p1 = 1.f != k; break;
+        case OSK_COND_GT: p0 = 0.f > k; p1 = 1.f > k; break;
+        case OSK_COND_GE: p0 = 0.f >= k; p1 = 1.f >= k; break;
+        case OSK_COND_LT: p0 = 0.f < k; p1 = 1.f < k; break;
+        case OSK_COND_LE: p0 = 0.f <= k; p1 = 1.f <= k; break;
+        default: p0 = 1; p1 = 1; break;
+        }
+        if (!p0 && p1) return c[i].param1;
     }
     return 0;
 }
-
 /* Cache key of an alias search (0 = not cacheable: a condition reads an alias that is still empty, so the result
  * can change while this quest's aliases fill). */
 static u32 fill_key(const OskQuestSys *qs, u32 quest, const OskRecQuestAliasCond *m) {
@@ -431,110 +501,179 @@ static u32 fill_key(const OskQuestSys *qs, u32 quest, const OskRecQuestAliasCond
     return h ? h : 1;
 }
 
-u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
-    u32 quest = qs->qkeys[qi];
-    const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
-    if (!qc) return 0;
-    const OskRecQuestAliasCond *ac = (const OskRecQuestAliasCond *)osk_rec_list(qs->t.qcnd, qc->aliases, 8);
-    const OskRecQuestAliasCond *mine = NULL;
-    for (u32 i = 0; i < qc->aliases.count; i++) if (ac[i].alias_id == a->id && ac[i].kind == a->kind) { mine = &ac[i]; break; }
-    if (!mine) return 0;
-    /* fill from the story event that started the quest */
-    if (mine->event_data && qs->cur_event) {
-        u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
-        if (f) { qs->q2.alias_event_filled++; return f; }
+static void fill_trace(OskQuestSys *qs, u32 quest, const OskRecQuestAlias *a, const OskRecQuestAliasCond *mine, u32 us, u32 found) {
+    static s32 trace_us = -2; /* OSK_FILL_TRACE=<us>: log fills slower than that (empty or 1: 3000) */
+    if (trace_us == -2) {
+        const char *e = getenv("OSK_FILL_TRACE");
+        trace_us = e ? (*e ? atoi(e) : 3000) : -1;
+        if (trace_us == 1) trace_us = 3000;
     }
-    if (!mine->cond.count) return 0;
-    u64 t0 = osk_time_us();
-    OskCondCtx ctx = {quest, 0, OSK_PLAYER_REF, qs->cur_event, 0};
-    if (mine->cond.first + mine->cond.count <= qs->ncond) { /* an AND-level condition that ignores the subject and fails
-                                                              * fails for every candidate: no scan */
-        const OskRecCond *c = qs->conds + mine->cond.first;
-        for (u32 i = 0; i < mine->cond.count; i++) {
-            if ((c[i].flags & OSK_COND_F_OR) || (i && (c[i - 1].flags & OSK_COND_F_OR))) continue;
-            switch (c[i].func) {
-            case OSK_CF_GET_GLOBAL_VALUE: case OSK_CF_GET_QUEST_RUNNING: case OSK_CF_GET_STAGE: case OSK_CF_GET_STAGE_DONE:
-            case OSK_CF_GET_QUEST_COMPLETED: break;
-            default: continue;
-            }
-            if (c[i].run_on != OSK_COND_RUN_SUBJECT && c[i].run_on != OSK_COND_RUN_REFERENCE) continue;
-            if (!eval_one(qs, &c[i], &ctx)) { qs->q2.alias_cond_failed++; return 0; }
-        }
-    }
-    u32 found = 0;
-    if (a->kind == OSK_QALIAS_LOC) {
-        if (qs->t.lctn) {
-            const OskRecTableHeader *h = hdr(qs->t.lctn);
-            const u32 *keys = (const u32 *)((const u8 *)qs->t.lctn + h->keys_offset);
-            for (u32 i = 0; i < h->count && !found; i++) {
-                ctx.subject = keys[i];
-                if (osk_quest_cond_eval(qs, mine->cond, &ctx)) found = keys[i];
-            }
-        }
-    } else if (qs->t.refl) {
-        const OskRecTableHeader *h = hdr(qs->t.refl);
-        const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
-        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
-        int closest = (mine->flags & 0x2000) != 0, allow_dead = (mine->flags & 0x10) != 0,
-            allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
-        f32 best = 1e30f;
-        const int actors_only = mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD || conds_need_actor(qs, mine->cond);
-        const u32 key = closest ? fill_key(qs, quest, mine) : 0; /* first-match searches stop early: no cache */
-        __typeof__(&qs->fill_cache[0]) fc = NULL;
-        for (u32 k = 0; key && k < 4; k++)
-            if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == key) fc = &qs->fill_cache[k];
-        if (fc) { /* same search earlier in this start: first candidate no alias took yet */
-            for (u32 k = 0; k < fc->n && !found; k++) if (!alias_already_used(qs, qi, fc->cand[k])) found = fc->cand[k];
-            if (found || fc->full) goto done;
-            found = 0; /* every cached candidate used and the list was capped: full scan */
-        }
-        f32 cd[32];
-        u32 cn = 0;
-        for (u32 i = 0; i < h->count; i++) {
-            const OskRecRefLoc *r = &rows[i];
-            if (actors_only && !(r->flags & OSK_REFL_ACTOR)) continue;
-            if (mine->hint == OSK_QAHINT_BASE && r->base != mine->hint_form) continue;
-            if ((mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD) && !(r->flags & OSK_REFL_ACTOR)) continue;
-            if (mine->hint == OSK_QAHINT_LOCATION && !loc_is_or_child(qs, r->location, mine->hint_form)) continue;
-            u32 f = keys[i];
-            if (!allow_disabled && osk_quest_ref_disabled(qs, f)) continue;
-            if (!allow_dead && (r->flags & OSK_REFL_ACTOR) && ref_dead(qs, f)) continue;
-            if (alias_already_used(qs, qi, f)) continue;
-            ctx.subject = f;
-            if (!osk_quest_cond_eval(qs, mine->cond, &ctx)) continue;
-            if (!closest) { found = f; break; }
-            f32 d = dist3(r->pos, qs->player_pos);
-            if (key && !fc) { /* keep the 32 nearest matches for the next identical alias of this start */
-                u32 at = cn < 32 ? cn++ : 32;
-                if (at == 32) { if (d >= cd[31]) goto pick; at = 31; }
-                while (at > 0 && cd[at - 1] > d) { cd[at] = cd[at - 1]; qs->fill_cache[qs->fill_cache_next].cand[at] = qs->fill_cache[qs->fill_cache_next].cand[at - 1]; at--; }
-                cd[at] = d;
-                qs->fill_cache[qs->fill_cache_next].cand[at] = f;
-            }
-        pick:
-            if (d < best) { best = d; found = f; }
-        }
-        if (key && !fc) {
-            __typeof__(&qs->fill_cache[0]) e = &qs->fill_cache[qs->fill_cache_next];
-            qs->fill_cache_next = (qs->fill_cache_next + 1) & 3;
-            e->gen = qs->fill_gen;
-            e->key = key;
-            e->n = cn;
-            e->full = cn < 32; /* 1 = the list holds every match */
-        }
-    }
-done:
-    u32 us = (u32)(osk_time_us() - t0);
-    if (us > 3000 && getenv("OSK_FILL_TRACE")) {
-        const OskRecCond *c0 = qs->conds + mine->cond.first;
-        for (u32 k = 0; k < mine->cond.count; k++)
-            OSK_LOGW("FILL %s #%u kind %u hint %u/%08x flags %x: cond %u func %u run %u fl %x p1 %x p2 %x op %u v %g", osk_quest_edid(qs, quest), a->id, a->kind, mine->hint, mine->hint_form, mine->flags, k, c0[k].func, c0[k].run_on, c0[k].flags, c0[k].param1, c0[k].param2, c0[k].op, (double)c0[k].value.f);
-        OSK_LOGW("FILL %s #%u: %u us found %08x", osk_quest_edid(qs, quest), a->id, us, found);
-    }
-    if (us > qs->q2.alias_fill_us_max) qs->q2.alias_fill_us_max = us;
+    if (trace_us < 0 || us < (u32)trace_us) return;
+    const OskRecCond *c0 = qs->conds + mine->cond.first;
+    for (u32 k = 0; k < mine->cond.count; k++)
+        OSK_LOGW("FILL %s #%u kind %u hint %u/%08x flags %x: cond %u func %u run %u fl %x p1 %x p2 %x op %u v %g", osk_quest_edid(qs, quest),
+                 a->id, a->kind, mine->hint, mine->hint_form, mine->flags, k, c0[k].func, c0[k].run_on, c0[k].flags, c0[k].param1,
+                 c0[k].param2, c0[k].op, (double)c0[k].value.f);
+    OSK_LOGW("FILL %s #%u: %u us found %08x", osk_quest_edid(qs, quest), a->id, us, found);
+}
+
+static int fill_end(OskQuestSys *qs, u32 quest, const OskRecQuestAlias *a, QFillScan *sc, u64 t0, u32 found, u32 *out) {
+    const OskRecQuestAliasCond *mine = (const OskRecQuestAliasCond *)sc->mine;
+    sc->us += (u32)(osk_time_us() - t0);
+    fill_trace(qs, quest, a, mine, sc->us, found);
+    if (sc->us > qs->q2.alias_fill_us_max) qs->q2.alias_fill_us_max = sc->us;
     if (found) qs->q2.alias_cond_filled++;
     else qs->q2.alias_cond_failed++;
-    return found;
+    sc->active = 0;
+    *out = found;
+    return 1;
+}
+
+u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
+    QFillScan sc;
+    memset(&sc, 0, sizeof sc);
+    u32 f = 0;
+    osk_q2_fill_alias_step(qs, qi, a, &sc, 0, &f);
+    return f;
+}
+
+int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out) {
+    u32 quest = qs->qkeys[qi];
+    *out = 0;
+    u64 t0 = osk_time_us();
+    OskCondCtx ctx = {quest, 0, OSK_PLAYER_REF, qs->cur_event, 0};
+    const OskRecQuestAliasCond *mine = (const OskRecQuestAliasCond *)sc->mine;
+    if (!sc->active) {
+        memset(sc, 0, sizeof *sc);
+        mine = NULL;
+        const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+        if (!qc) return 1;
+        const OskRecQuestAliasCond *ac = (const OskRecQuestAliasCond *)osk_rec_list(qs->t.qcnd, qc->aliases, 8);
+        for (u32 i = 0; i < qc->aliases.count; i++) if (ac[i].alias_id == a->id && ac[i].kind == a->kind) { mine = &ac[i]; break; }
+        if (!mine) return 1;
+        sc->mine = mine;
+        /* fill from the story event that started the quest */
+        if (mine->event_data && qs->cur_event) {
+            u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
+            if (f) { qs->q2.alias_event_filled++; *out = f; return 1; }
+        }
+        if (!mine->cond.count) return 1;
+        if (mine->cond.first + mine->cond.count <= qs->ncond) { /* an AND-level condition that ignores the subject and
+                                                                  * fails fails for every candidate: no scan */
+            const OskRecCond *c = qs->conds + mine->cond.first;
+            for (u32 i = 0; i < mine->cond.count; i++) {
+                if ((c[i].flags & OSK_COND_F_OR) || (i && (c[i - 1].flags & OSK_COND_F_OR))) continue;
+                switch (c[i].func) {
+                case OSK_CF_GET_GLOBAL_VALUE: case OSK_CF_GET_QUEST_RUNNING: case OSK_CF_GET_STAGE: case OSK_CF_GET_STAGE_DONE:
+                case OSK_CF_GET_QUEST_COMPLETED: break;
+                default: continue;
+                }
+                if (c[i].run_on != OSK_COND_RUN_SUBJECT && c[i].run_on != OSK_COND_RUN_REFERENCE) continue;
+                if (!eval_one(qs, &c[i], &ctx)) { qs->q2.alias_cond_failed++; return 1; }
+            }
+        }
+        if (a->kind == OSK_QALIAS_LOC) { /* ~640 locations: one pass */
+            u32 found = 0;
+            if (qs->t.lctn) {
+                const OskRecTableHeader *h = hdr(qs->t.lctn);
+                const u32 *keys = (const u32 *)((const u8 *)qs->t.lctn + h->keys_offset);
+                for (u32 i = 0; i < h->count && !found; i++) {
+                    ctx.subject = keys[i];
+                    if (osk_quest_cond_eval(qs, mine->cond, &ctx)) found = keys[i];
+                }
+            }
+            return fill_end(qs, quest, a, sc, t0, found, out);
+        }
+        if (!qs->t.refl) return fill_end(qs, quest, a, sc, t0, 0, out);
+        sc->closest = (mine->flags & 0x2000) != 0;
+        sc->actors_only = mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD || conds_need_actor(qs, mine->cond);
+        sc->key = sc->closest ? fill_key(qs, quest, mine) : 0; /* first-match searches stop early: no cache */
+        __typeof__(&qs->fill_cache[0]) fc = NULL;
+        for (u32 k = 0; sc->key && k < 4; k++)
+            if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == sc->key) fc = &qs->fill_cache[k];
+        if (fc) { /* same search earlier in this start: first candidate no alias took yet */
+            u32 found = 0;
+            for (u32 k = 0; k < fc->n && !found; k++) if (!alias_already_used(qs, qi, fc->cand[k])) found = fc->cand[k];
+            if (found || fc->full) return fill_end(qs, quest, a, sc, t0, found, out);
+            /* every cached candidate used and the list was capped: full scan, no new cache entry */
+        }
+        sc->write_cache = sc->key && !fc;
+        sc->best = 1e30f;
+        sc->reftype = conds_reftype(qs, mine->cond);
+        sc->active = 1;
+    }
+    /* ---- the reference scan (resumable) */
+    const OskRecTableHeader *h = hdr(qs->t.refl);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    const int allow_dead = (mine->flags & 0x10) != 0, allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
+    u32 rt_first = 0, rt_n = 0; /* reftype: index range of the type (static data: a suspended scan keeps only cursor) */
+    if (sc->reftype) {
+        lcrt_ensure(qs);
+        rt_first = lcrt_lower(qs, sc->reftype, 0);
+        rt_n = (sc->reftype == 0xFFFFFFFFu ? qs->nlcrt : lcrt_lower(qs, sc->reftype + 1, 0)) - rt_first;
+    }
+    const u32 n = sc->reftype ? rt_n : sc->actors_only ? qs->nactor_rows : h->count;
+    /* forms the quest's aliases hold now (no reuse within a quest) */
+    const OskRecQust *q = &qs->qrows[qi];
+    u32 used[64], nused = 0;
+    int used_all = q->aliases.count <= 64;
+    for (u32 i = 0; used_all && i < q->aliases.count; i++) {
+        u32 f = qs->alias_fill[q->aliases.first + i];
+        if (f) used[nused++] = f;
+    }
+    const u32 start = sc->cursor;
+    for (; sc->cursor < n; sc->cursor++) {
+        if (deadline && sc->cursor != start && !(sc->cursor & 15) && osk_time_us() >= deadline) {
+            sc->us += (u32)(osk_time_us() - t0);
+            return 0;
+        }
+        u32 row;
+        if (sc->reftype) {
+            const u32 k = rt_first + sc->cursor, ref = qs->lcrt[2 * k + 1];
+            if (sc->cursor && qs->lcrt[2 * k - 1] == ref) continue; /* listed by several locations */
+            const OskRecRefLoc *rr = (const OskRecRefLoc *)osk_rec_find(qs->t.refl, ref);
+            if (!rr) continue; /* not a script-relevant ref: the table scan would not see it either */
+            row = (u32)(rr - rows);
+        } else row = sc->actors_only ? qs->actor_rows[sc->cursor] : sc->cursor;
+        const OskRecRefLoc *r = &rows[row];
+        if (sc->actors_only && !(r->flags & OSK_REFL_ACTOR)) continue;
+        if (mine->hint == OSK_QAHINT_BASE && r->base != mine->hint_form) continue;
+        if ((mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD) && !(r->flags & OSK_REFL_ACTOR)) continue;
+        if (mine->hint == OSK_QAHINT_LOCATION && !loc_is_or_child(qs, r->location, mine->hint_form)) continue;
+        u32 f = keys[row];
+        osk_q_refl_prime(qs, f, r); /* the checks below look the subject up by form: no binary search */
+        if (!allow_disabled && osk_quest_ref_disabled(qs, f)) continue;
+        if (!allow_dead && (r->flags & OSK_REFL_ACTOR) && ref_dead(qs, f)) continue;
+        if (used_all) {
+            u32 k = 0;
+            while (k < nused && used[k] != f) k++;
+            if (k < nused) continue;
+        } else if (alias_already_used(qs, qi, f)) continue;
+        ctx.subject = f;
+        if (!osk_quest_cond_eval(qs, mine->cond, &ctx)) continue;
+        if (!sc->closest) { sc->found = f; break; }
+        f32 d = dist3(r->pos, qs->player_pos);
+        if (sc->write_cache) { /* keep the 32 nearest matches for the next identical alias of this start */
+            u32 at = sc->cn < 32 ? sc->cn++ : 32;
+            if (at == 32) { if (d >= sc->cd[31]) goto pick; at = 31; }
+            while (at > 0 && sc->cd[at - 1] > d) { sc->cd[at] = sc->cd[at - 1]; sc->cand[at] = sc->cand[at - 1]; at--; }
+            sc->cd[at] = d;
+            sc->cand[at] = f;
+        }
+    pick:
+        if (d < sc->best) { sc->best = d; sc->found = f; }
+    }
+    if (sc->write_cache) {
+        __typeof__(&qs->fill_cache[0]) e = &qs->fill_cache[qs->fill_cache_next];
+        qs->fill_cache_next = (qs->fill_cache_next + 1) & 3;
+        e->gen = qs->fill_gen;
+        e->key = sc->key;
+        e->n = sc->cn;
+        e->full = sc->cn < 32; /* 1 = the list holds every match */
+        memcpy(e->cand, sc->cand, sizeof e->cand);
+    }
+    return fill_end(qs, quest, a, sc, t0, sc->found, out);
 }
 
 void osk_quest_note_dialogue(OskQuestSys *qs, u32 actor, u32 info) {

@@ -853,3 +853,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     (PREDICTED fragment cost per skin pixel 7 -> 22/23 instructions, 1 -> 2/4 textures).
   - Open: skin soft/rim lighting (_sk map) and FaceGen specular, eye cubemaps, seated hand/skirt interpenetration,
     single-pixel alpha-test flecks on clothing, textures_tail for facetints.
+- **T-QSPIKE (branch t3/reduce-quest-frame-spikes): quest-system frame spikes. HOST verified; HARDWARE pending. Not
+  merged.**
+  - Details: BENCHMARK_RESULTS.md "T-QSPIKE", docs/quest/README.md "T-QSPIKE", INTERFACES "Quest start slicing".
+  - Replay worst quest frame 12.0 ms -> 0.45 ms HOST (MQ101 KILL event starting WIKill03/04/05). Story-manager and
+    Quest.Start starts now fill aliases at 400 µs per update; no data change, no save-format change.
+  - HARDWARE to do (intro: `ux0:data/opensk/intro.txt`): in the log, read the shutdown line `quest: updates N avg X us
+    peak P us, over 1 ms N, over 2 ms N | starts deferred ...` and the `quest: update N us (scenes .., starts ..,
+    AI .., scripts ..)` lines (first 32 updates over 1 ms). `quest: <EDID> start finished over N updates` shows how
+    long starts take. If the starts part alone is over ~1 ms, lower the slice (`OSK_QUEST_START_SLICE` is env-only;
+    on Vita change the default in engine/quest/quest_app.c).

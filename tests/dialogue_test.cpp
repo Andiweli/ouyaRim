@@ -328,6 +328,33 @@ int main() {
         osk_dialogue_stats(&ds);
         CHECK(ds.scene_unheard == ds0.scene_unheard + 3 && ds.scene_heard == ds0.scene_heard + 1);
     }
+    // T-QSPIKE: time-sliced story-manager start. The slice is set without an update since, so no start time is left in
+    // this update period: the walk still decides (returns 1, quest running), the fills wait for the next updates.
+    {
+        osk_quest_stop(qs, Q_EVENT);
+        CHECK(!osk_quest_is_running(qs, Q_EVENT) && osk_quest_alias_ref(qs, Q_EVENT, 0) == 0);
+        osk_quest_sys_set_start_slice(qs, 1);
+        CHECK(osk_quest_story_event(qs, &ev) == 1);
+        CHECK(osk_quest_is_running(qs, Q_EVENT) && osk_quest_starts_pending(qs) == 1);
+        CHECK(osk_quest_alias_ref(qs, Q_EVENT, 0) == 0);  // not filled yet
+        CHECK(osk_quest_story_event(qs, &ev) == 0);       // already starting: not started twice
+        for (int i = 0; i < 100 && osk_quest_starts_pending(qs); i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+        // SetStage on a starting quest finishes the start first (aliases filled, then the stage)
+        osk_quest_stop(qs, Q_EVENT);
+        osk_quest_sys_set_start_slice(qs, 1);  // no start time left until the next update
+        CHECK(osk_quest_story_event(qs, &ev) == 1 && osk_quest_starts_pending(qs) == 1);
+        osk_quest_set_stage(qs, Q_EVENT, 0);
+        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+        // a save never holds a half-started quest
+        osk_quest_stop(qs, Q_EVENT);
+        osk_quest_sys_set_start_slice(qs, 1);
+        CHECK(osk_quest_story_event(qs, &ev) == 1 && osk_quest_starts_pending(qs) == 1);
+        static unsigned char save_buf[1 << 20];
+        CHECK(osk_quest_save(qs, save_buf, sizeof save_buf) > 0);
+        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+        osk_quest_sys_set_start_slice(qs, 0);
+    }
     osk_dialogue_shutdown();
     // Q3: with the game's actor_position callback, an actor that is not loaded is never heard
     {

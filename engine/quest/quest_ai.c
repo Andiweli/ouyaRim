@@ -813,14 +813,23 @@ static void load_event(OskQuestSys *qs, const AiLoad *l, int loaded) {
     if (loaded) qs->ai_st.load_events++; else qs->ai_st.unload_events++;
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE load %s quest %s alias %u ref %08X", loaded ? "on" : "off", osk_quest_edid(qs, l->quest), l->alias, l->ref);
 }
-#define LOAD_EVENTS_PER_SCAN 24 /* transitions per scan (<= 3 VM events each): a new game loads ~300 at once */
-static void load_scan(OskQuestSys *qs) {
+#define LOAD_EVENTS_PER_SCAN 24 /* transitions per update (<= 3 VM events each): a new game loads ~300 at once */
+#define LOAD_PASS_FRAMES 8      /* T-QSPIKE: a load pass walks the quest list over this many updates */
+/* Starts a pass over the running quests' scripted aliases (every AI_SCAN_PERIOD); load_pass_step walks it. */
+static void load_pass_begin(OskQuestSys *qs) {
     if (!qs->bind) return;
-    u32 sent = 0;
-    qs->load_backlog = 0;
     for (u32 i = 0; i < qs->nload; i++) qs->load[i].seen = 0;
-    u32 cur = 0; /* entries were appended in this walk order: the next one usually matches */
-    for (u32 qi = 0; qi < qs->nquest; qi++) {
+    qs->load_qi = 0;
+    qs->load_cur = 0;
+    qs->load_backlog = 0;
+    qs->load_active = 1;
+}
+static void load_pass_step(OskQuestSys *qs) {
+    if (!qs->load_active) return;
+    u32 sent = 0;
+    const u32 end = qs->load_qi + qs->nquest / LOAD_PASS_FRAMES + 1 < qs->nquest ? qs->load_qi + qs->nquest / LOAD_PASS_FRAMES + 1 : qs->nquest;
+    u32 cur = qs->load_cur; /* entries were appended in this walk order: the next one usually matches */
+    for (u32 qi = qs->load_qi; qi < end; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
         if (!bf) continue;
@@ -846,17 +855,22 @@ static void load_scan(OskQuestSys *qs) {
             if (!ref || !osk_q_refl(qs, ref) || ref == OSK_PLAYER_REF) continue; /* refs with a known placement only */
             int now = osk_q_ref_loaded(qs, ref); /* the cell: disabled refs get OnCellLoad too, not OnLoad */
             if (now != l->loaded) {
-                if (sent >= LOAD_EVENTS_PER_SCAN) { qs->load_backlog = 1; continue; } /* next update */
+                if (sent >= LOAD_EVENTS_PER_SCAN) { qs->load_backlog = 1; continue; } /* next pass */
                 sent++;
                 l->loaded = (u8)now;
                 load_event(qs, l, now);
             }
         }
     }
-    for (u32 i = 0; i < qs->nload;) {
+    qs->load_qi = end;
+    qs->load_cur = cur;
+    if (end < qs->nquest) return;
+    for (u32 i = 0; i < qs->nload;) { /* entries of quests that stopped (or lost the script) */
         if (qs->load[i].seen) { i++; continue; }
         qs->load[i] = qs->load[--qs->nload];
     }
+    qs->load_active = 0;
+    if (qs->load_backlog) load_pass_begin(qs); /* transitions over the cap: walk again from the next update */
 }
 
 /* ---------------------------------------------------------------- triggers */
@@ -1038,11 +1052,19 @@ static void qafc_build(OskQuestSys *qs) {
     }
     if (dropped) OSK_LOGW("quest AI: %u alias factions over the %u cap ignored", dropped, OSK_Q_QAFC);
 }
-static void triggers_update(OskQuestSys *qs) {
+/* T-QSPIKE: every slot (the player, each tracked actor) is checked once per TRIG_PERIOD as before, but a share of the
+ * slots per update (round robin) instead of all of them every 6th frame. */
+static void triggers_update(OskQuestSys *qs, f32 dt) {
     if (!qs->ntrig_grid) return;
-    trig_check_ref(qs, OSK_PLAYER_REF);
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
-        const AiActor *a = &qs->ai[i];
+    const u32 slots = 1 + OSK_Q_AI_MAX;
+    qs->trig_acc += (f32)slots * dt / TRIG_PERIOD;
+    u32 n = qs->trig_acc >= (f32)slots ? slots : (u32)qs->trig_acc;
+    qs->trig_acc = n == slots ? 0.f : qs->trig_acc - (f32)n;
+    for (u32 k = 0; k < n; k++) {
+        u32 s = qs->trig_rr;
+        qs->trig_rr = (s + 1) % slots;
+        if (s == 0) { trig_check_ref(qs, OSK_PLAYER_REF); continue; }
+        const AiActor *a = &qs->ai[s - 1];
         if (!a->ref || a->ref == OSK_PLAYER_REF) continue;
         trig_check_ref(qs, a->ref);
         if (a->mount && !ai_find(qs, a->mount)) trig_check_ref(qs, a->mount); /* untracked horse under a rider */
@@ -1217,8 +1239,20 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     if (qs->t.pkai) {
-        if ((qs->ai_scan_t -= dt) <= 0.f) { qs->ai_scan_t = AI_SCAN_PERIOD; scan(qs); load_scan(qs); }
-        else if (qs->load_backlog) load_scan(qs);
+        u64 ts = osk_time_us();
+        int ran = 1;
+        if ((qs->ai_scan_t -= dt) <= 0.f) { /* the load pass walks from the next update on (not in the scan's frame) */
+            qs->ai_scan_t = AI_SCAN_PERIOD;
+            scan(qs);
+            if (!qs->load_active) load_pass_begin(qs);
+        } else if (qs->load_active) load_pass_step(qs);
+        else ran = 0;
+        if (ran) {
+            u32 sus = (u32)(osk_time_us() - ts);
+            qs->ai_st.scan_runs++;
+            qs->ai_st.scan_us_sum += sus;
+            if (sus > qs->ai_st.scan_us_max) qs->ai_st.scan_us_max = sus;
+        }
         u32 evals = 0;
         for (u32 n = 0; n < OSK_Q_AI_MAX; n++) {
             AiActor *a = &qs->ai[(qs->ai_rr + n) % OSK_Q_AI_MAX];
@@ -1232,7 +1266,14 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
         qs->ai_rr = (qs->ai_rr + 7u) % OSK_Q_AI_MAX;
     }
     if (qs->ntethers || qs->nriders) vehicles_update(qs);
-    if ((qs->trig_t -= dt) <= 0.f) { qs->trig_t = TRIG_PERIOD; triggers_update(qs); }
+    if (qs->ntrig_grid) {
+        u64 tt = osk_time_us();
+        triggers_update(qs, dt);
+        u32 tus = (u32)(osk_time_us() - tt);
+        qs->ai_st.trig_runs++;
+        qs->ai_st.trig_us_sum += tus;
+        if (tus > qs->ai_st.trig_us_max) qs->ai_st.trig_us_max = tus;
+    }
     anim_update(qs, dt);
     ai_trace(qs, dt);
     u32 us = (u32)(osk_time_us() - t0);
@@ -1736,6 +1777,9 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->nload = 0;
     qs->ntrig_in = 0;
     qs->ai_scan_t = 0.f;
+    qs->load_active = qs->load_backlog = 0;
+    qs->trig_acc = 0.f;
+    qs->trig_rr = 0;
     qs->player_controls = 0;
     qs->player_ai_driven = 0;
     qs->race_menu_open = 0;

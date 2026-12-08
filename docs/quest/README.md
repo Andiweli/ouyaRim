@@ -344,6 +344,27 @@ EMULATOR (Vita3K, muted, Helgen paks linked for the run): the cart ride through 
 captain's "Get these prisoners out of the carts" line; MQ101 0 → 70 in a 300 s run (emulator speed, not a
 measurement).
 
+## T-QSPIKE: quest frame spikes (2026-12-09)
+
+Measurements: BENCHMARK_RESULTS.md "T-QSPIKE". Replay worst quest frame 12.0 ms -> 0.45 ms HOST.
+
+- Starts (quest.c): `osk_q_start_deferred` (story manager) and `osk_q_start_script` (Quest.Start) mark the quest
+  RUNNING | STARTING and queue a `QStartJob` (max 16; when full, or with `start_slice_us` 0, the start is synchronous).
+  Node selection, event consumption, max_quests and run-once are decided immediately, as before. `osk_q_start_jobs_run`
+  runs the queue in order within the update's budget, at the event and again at the start of each update. A job fills
+  aliases in order with a resumable scan (`osk_q2_fill_alias_step`, deadline checked every 16 candidates, at least one
+  candidate per call), then attaches scripts, sends OnInit, starts start-with-quest scenes and sets the startup stage.
+  Waiting threads (SendStoryEventAndWait, Quest.Start) resume with true when their jobs are done.
+- Synchronous flush: SetStage, Start, Stop, GetAlias, OnDeath to an alias of the quest, and save.
+- Fills (quest_cond.c): candidates come from (1) the (type, ref) range when the conditions contain an AND-level
+  `HasRefType == 1` on the subject, (2) the actor rows when a non-actor cannot pass (three-valued evaluation), else (3)
+  all REFL rows. All three run in form-id order, so "first match" picks the same ref.
+- AI (quest_ai.c): triggers are checked round-robin (player + 96 slots, each every 0.1 s); the 1 s alias scan sends its
+  load events over the next 8 updates.
+- Logs: `quest: <EDID> start finished over N updates (alias fills X us)`; quest_app logs `quest: update N us (scenes,
+  starts, AI, scripts)` for the first 32 updates over 1 ms and a shutdown summary `quest: updates N avg X us peak P us,
+  over 1 ms N, over 2 ms N | starts deferred ...`.
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
@@ -352,8 +373,9 @@ measurement).
   and OnCombatStateChanged when an NPC engages or drops the player; NPC-vs-NPC combat and hits on the player are not
   reported. StopCombat does not calm an app combatant that is already hostile.
 - Story events sent: CLOC, KILL (player kills and script Kill()), SCPT, ADIA. Other event types are not sent.
-- A story-event quest start can still cost up to ~12 ms HOST in one frame (MQ101: three WIKill quests started by one
-  KILL event; failing first-match alias searches scan every actor). Time-slicing story events is the next step.
+- (T-QSPIKE) Story-manager and Quest.Start starts finish over several updates (400 µs per update). Until then the
+  quest is RUNNING with partly filled aliases, before OnInit and its startup stage. Alias flag 0x20 "In Loaded Area" is
+  not honoured.
 - osk-sim cannot walk: the live intro stops where MQ101 gives the player control (stage 160).
 - Vehicles: the cart has no wheels/animation of its own (it is moved as a ref); seat offsets come from the positions
   at SetVehicle time.
