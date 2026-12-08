@@ -4,7 +4,10 @@
 #
 # Every pak is written under a temporary name and renamed into place when complete (other agents and Vita3K read
 # the paks concurrently). Skip slow stages with OSK_SKIP_AUDIO=1, OSK_SKIP_ANIM=1, OSK_SKIP_COLLISION=1,
-# OSK_SKIP_RECORDS=1.
+# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1. Only publish paks whose converter you changed (and only from a
+# branch that is up to date with main): a stage run from an older converter overwrites newer shared data.
+# The world passes also write the v1.4 landscape payloads (tree LOD, water, grass; tools/oskc/B6_FORMAT_NOTES.md) and
+# list the tree LOD atlas, water noise textures and grass meshes for stage 5.
 #
 # Order matters:
 #  1. world passes (Tamriel region, interiors, WhiterunWorld): cells + the *_meshes_needed / *_textures_needed lists
@@ -39,9 +42,11 @@ world_passes() {
 stage "1/7 world passes (lists)"
 world_passes
 
-stage "2/7 env"
-"$B/osk-env" --data "$DATA" --out "$OUT/env.osk.tmp" >/dev/null
-publish env.osk
+if [ "${OSK_SKIP_ENV:-0}" != 1 ]; then
+  stage "2/7 env"
+  "$B/osk-env" --data "$DATA" --out "$OUT/env.osk.tmp" >/dev/null
+  publish env.osk
+fi
 
 if [ "${OSK_SKIP_ANIM:-0}" != 1 ]; then
   stage "3/7 anims"
@@ -49,9 +54,11 @@ if [ "${OSK_SKIP_ANIM:-0}" != 1 ]; then
   publish anims.osk
 fi
 
-stage "4/7 actors (skinned)"
-"$B/osk-skin" --outdir "$OUT" --data "$DATA" --default-set --anims "$OUT/anims.osk" --out "$OUT/actors.osk.tmp" >/dev/null
-publish actors.osk
+if [ "${OSK_SKIP_ACTORS:-0}" != 1 ]; then
+  stage "4/7 actors (skinned)"
+  "$B/osk-skin" --outdir "$OUT" --data "$DATA" --default-set --anims "$OUT/anims.osk" --out "$OUT/actors.osk.tmp" >/dev/null
+  publish actors.osk
+fi
 
 stage "5/7 meshes + textures"
 LISTS=""

@@ -63,7 +63,9 @@ struct RefOut {
     bool has_light = false;
     OskCellLight light{};
     OskCellLightExt light_ext{};
-    bool enable_parent = false;
+    bool enable_parent = false;  // XESP present
+    u32 enable_parent_form = 0;  // resolved parent ref (XESP @0)
+    u8 enable_parent_flags = 0;  // XESP @4: 0x01 opposite, 0x02 pop in
     bool is_map_marker = false;
     std::string marker_name;
     u8 marker_type = 0;
@@ -94,6 +96,7 @@ bool decode_ref(const esm::LoadOrder &lo, const esm::Record &r, const esm::Recor
 struct Accum {
     std::map<std::string, int> base_type_hist, unknown_hist, nomodel_hist;
     int no_model_total = 0, unknown_total = 0, marker_total = 0, light_total = 0, estimated_total = 0;
+    int enable_parent_total = 0, enable_parent_opposite = 0, enable_parent_same_cell = 0;
     std::set<std::string> meshes;
     std::string refs_csv;   // appended when want_csv
     bool want_csv = true;

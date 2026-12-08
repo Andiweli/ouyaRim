@@ -22,8 +22,8 @@ are stored in the repo; the tests in `tests/oskc_world_test.cpp` build synthetic
 
 ## References
 - DATA = pos[3], rot[3] (radians). XSCL = uniform scale. Record flags used: 0x400 persistent, 0x800 initially
-  disabled, 0x8000 visible when distant. XESP (enable parent) is counted in the report but not stored, because
-  v1 has no field for it.
+  disabled, 0x8000 visible when distant. XESP (enable parent) is stored since contract v1.4 (B6): flag
+  OSK_REFF_ENABLE_PARENT + the cell's OskCellEnableParent table (B6_FORMAT_NOTES.md).
 - **Euler convention:** `R = Rx(-rx) · Ry(-ry) · Rz(-rz)`, with column vectors and the standard counter-clockwise
   `Rk`. The object rotates about Z first, then Y, then X, each clockwise. The world matrix is `[s·R | pos]`,
   row-major 3x4. The closed form is in `world_math.h`.
@@ -68,7 +68,8 @@ are stored in the repo; the tests in `tests/oskc_world_test.cpp` build synthetic
 ## Distant LOD (BSA listing)
 - `meshes/terrain/tamriel/tamriel.L.X.Y.btr`: 2304/576/144/36 blocks for L = 4/8/16/32.
 - `meshes/terrain/tamriel/objects/tamriel.L.X.Y.bto`: 515/151/48/0 blocks.
-- `meshes/terrain/tamriel/trees/*.btt`: 330 blocks, not NIFs and not indexed in v1.
+- `meshes/terrain/tamriel/trees/*.btt`: 329 blocks + `tamriel.lst`, not NIFs. Indexed since v1.4 as LOD kind 2 (OSKB
+  billboard blocks, B6_FORMAT_NOTES.md).
 - Textures: `textures/terrain/tamriel/tamriel.L.X.Y{,_n}.dds` (one pair per .btr) and the objects atlas
   `textures/terrain/tamriel/objects/tamriel.objects{,_n}.dds`.
 

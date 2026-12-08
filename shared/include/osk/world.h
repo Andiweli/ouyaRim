@@ -1,4 +1,4 @@
-/* World payloads v1: world index, cells, terrain. CONTRACT FILE.
+/* World payloads v1: world index, cells, terrain. CONTRACT FILE. (contract v1.4: reserved fields only, sizes asserted)
  *
  * Coordinates: Skyrim world units, right-handed, Z up. Exterior cell (x,y) covers
  * [x*4096, (x+1)*4096) x [y*4096, (y+1)*4096). REFR rotations are Skyrim's Euler radians;
@@ -36,10 +36,14 @@ typedef struct OskWorldLodEntry {
     s16 grid_x, grid_y; /* south-west cell of the LOD block */
     u8 level;           /* 4, 8, 16, 32 (cells per side) */
     u8 kind;            /* 0 = terrain .btr (vertices local to the block's SW corner: world = v + (grid_x*4096, grid_y*4096, 0)),
-                           1 = objects .bto (vertices already in world space), 2 = trees .btt (reserved) */
+                           1 = objects .bto (vertices already in world space),
+                           2 = trees .btt [v1.4]: mesh_key is NOT a mesh but the key of an OSKB tree-billboard block
+                               (osk/landscape.h, osk_treelod_key; pak entry type OSK_ASSET_WORLD, stored in the world
+                               pak). Runtimes that only draw kinds 0/1 must ignore kind 2. */
     u16 reserved;
-    u64 mesh_key;       /* OSK_ASSET_MESH key */
+    u64 mesh_key;       /* OSK_ASSET_MESH key (kind 0/1); OSKB block key (kind 2) */
 } OskWorldLodEntry;     /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskWorldLodEntry) == 16, "OskWorldLodEntry size");
 
 typedef struct OskWorldHeader {
     u32 magic;          /* OSK_WORLD_MAGIC */
@@ -54,8 +58,10 @@ typedef struct OskWorldHeader {
     u32 cell_offset;    /* OskWorldCellEntry[] */
     u32 lod_count;
     u32 lod_offset;     /* OskWorldLodEntry[] */
-    u32 reserved[4];
+    u32 reserved[4];    /* B3: [0] parent world (WNAM), [1] PNAM use-parent flags, [2] world whose LOD blocks the LOD
+                           entries reference; [3] unused. Water / tree LOD / grass tables: osk/landscape.h [v1.4]. */
 } OskWorldHeader;
+OSK_STATIC_ASSERT(sizeof(OskWorldHeader) == 92, "OskWorldHeader size");
 
 /* ---------------- Cell ---------------- */
 enum {
@@ -75,6 +81,8 @@ enum {
     OSK_REFF_CONTAINER = 1u << 6,
     OSK_REFF_FLORA = 1u << 7,       /* TREE/FLOR: foliage */
     OSK_REFF_MARKER = 1u << 8,      /* editor marker, never rendered */
+    OSK_REFF_ENABLE_PARENT = 1u << 9, /* [v1.4] ref has an XESP enable parent: entry in the cell's OskCellEnableParent
+                                         table (OskCellHeader.enable_parent_offset) */
     OSK_REFF_SPHERE_ESTIMATED = 1u << 15 /* sphere is a placeholder (mesh bounds unknown at conversion) */
 };
 
@@ -98,6 +106,22 @@ typedef struct OskCellLight {
     u8 color[4];        /* rgb, [3] = low 8 bits of LIGH flags */
     f32 fade;
 } OskCellLight;         /* 28 B */
+
+/* [v1.4] XESP enable parent. Skyrim enables/disables a child ref together with its parent REFR/ACHR: the child is
+ * enabled iff parent_enabled XOR (flags & OSK_ENABLE_PARENT_OPPOSITE). The parent may live in another cell (often the
+ * world's persistent cell, which the converter distributes by position) or be an actor; resolve by form id.
+ * Table sorted by ref_index (16-byte aligned section of the OSKC payload). */
+enum {
+    OSK_ENABLE_PARENT_OPPOSITE = 1u << 0, /* XESP flag 0x01 "Set Enable State to Opposite of Parent" */
+    OSK_ENABLE_PARENT_POP_IN = 1u << 1    /* XESP flag 0x02 "Pop In" (no fade when the state changes) */
+};
+typedef struct OskCellEnableParent {
+    u32 ref_index;        /* index into this cell's OskCellRef table */
+    u32 parent_form_id;   /* load-order-resolved form id of the parent reference */
+    u32 flags;            /* OSK_ENABLE_PARENT_* (XESP flags byte) */
+    u32 parent_ref_index; /* parent's index in this cell's ref table, 0xFFFFFFFF if it is not in this cell */
+} OskCellEnableParent;  /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskCellEnableParent) == 16, "OskCellEnableParent size");
 
 typedef struct OskCellHeader {
     u32 magic;          /* OSK_CELL_MAGIC */
@@ -123,8 +147,14 @@ typedef struct OskCellHeader {
     f32 fog_near, fog_far;
     u32 lighting_template;  /* LTMP form id */
     char editor_id[32];
-    u32 reserved[4];
+    /* [v1.4] (were reserved[0..2], zero in older paks) */
+    u32 enable_parent_count;  /* OskCellEnableParent[] entries */
+    u32 enable_parent_offset; /* from payload start, 16-aligned, 0 if count == 0 */
+    u32 water_form_id;        /* WATR form id of this cell's water: CELL XCWT, else the world default (WRLD NAM2);
+                                 0 = none/unknown. Parameters: OSKQ water table (osk/landscape.h) */
+    u32 reserved;
 } OskCellHeader;
+OSK_STATIC_ASSERT(sizeof(OskCellHeader) == 160, "OskCellHeader size");
 
 /* ---------------- Terrain (one exterior cell) ----------------
  * LAND = 33x33 vertex grid over the cell (spacing 128 units). The converter splits it into the 4

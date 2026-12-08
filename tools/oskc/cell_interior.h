@@ -40,6 +40,8 @@ struct InteriorResult {
     std::string report, refs_csv;
     int total_refs = 0, total_rendered = 0;
     std::vector<std::string> missing;  // requested editor ids / form ids that were not found
+    std::set<std::string> extra_textures;  // [B6] water noise textures (OSKQ table, world 0)
+    int water_types = 0, enable_parents = 0;
 };
 
 bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, InteriorResult &out, std::string *err);

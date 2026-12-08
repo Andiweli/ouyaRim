@@ -10,6 +10,8 @@
 //            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--no-hdr] [--flat-ambient]
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
 //            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
+//            [--no-tree-lod] [--no-watr]   (v1.4 landscape data: tree LOD billboards, WATR water parameters)
+//            [--grass [--grass-spacing U] [--grass-radius U]]   (v1.4 OSKG procedural grass, reference expansion)
 //            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
 //   --fov is Skyrim's fDefaultWorldFOV (horizontal degrees at 4:3, Hor+), default 65, as the game camera.
 // Paks read from DIR: world_tamriel.osk, meshes.osk, textures.osk; weather from DIR/env_dump.txt.
@@ -20,6 +22,7 @@
 #include "weather.h"
 
 #include <osk/hash.h>
+#include <osk/landscape.h>
 #include <osk/mesh.h>
 #include <osk/texture.h>
 #include <osk/world.h>
@@ -140,15 +143,19 @@ static float blend_factor(int f, const float s[4], const float d[3], int ch) {
     }
 }
 
-// Water material block stand-in (WATR records are not converted yet): values chosen to look like
-// Skyrim's default river water; reflection colour = the weather's horizon colour.
+// Water material block. Defaults = the pre-v1.4 stand-in (no OSKQ table); with an OSKQ water table (contract v1.4) the
+// WATR values of the cell's water type are used (see Viewer::water_params for the mapping, an approximation of Skyrim's
+// water shader: depth fog over the scene behind the surface, fresnel reflection of the reflection colour, sun specular).
 struct WaterParams {
     V3 shallow = v3(0.12f, 0.19f, 0.19f), deep = v3(0.04f, 0.08f, 0.09f), refl = v3(0.6f, 0.7f, 0.8f);
     float r0 = 0.1f, min_alpha = 0.55f, refl_amount = 0.8f, spec_power = 250.f, spec_scale = 1.f;
+    bool watr = false;                                   // parameters come from a WATR record
+    float fog_near = 0.f, fog_far = 1.f, fog_amount = 1.f; // depth fog through the water (units along the view ray)
 };
 
 struct Raster {
     WaterParams water;
+    mutable float water_thick = 1e30f;  // P_WATER: distance from the water surface to the scene behind it (view ray)
     Frame *fb;
     const Camera *cam;
     const ShFrame *F;
@@ -235,6 +242,12 @@ struct Raster {
                 float p0 = w0 * iz[0] * z, p1 = w1 * iz[1] * z, p2 = w2 * iz[2] * z;
                 for (int i = 0; i < NV; i++) var[i] = p0 * a.v[i] + p1 * b.v[i] + p2 * c.v[i];
                 float out[4];
+                if (s.prog == P_WATER) {
+                    // view-ray length / view z at this pixel (perspective-correct camera-space position)
+                    V3 cp = a.c * p0 + b.c * p1 + c.c * p2;
+                    float k = std::sqrt(dot(cp, cp)) / std::max(1e-3f, cp.z);
+                    water_thick = dz >= 1e29f ? 1e30f : (dz - z) * k;
+                }
                 if (!shade(s, var, mips, out)) continue;
                 float *o = &fb->rgb[((size_t)y * fb->w + x) * 3];
                 if (s.blend) {
@@ -321,12 +334,22 @@ struct Raster {
             float x = 1.f - sat(dot(n, vdir)), x2 = x * x;
             float f = W.r0 + (1.f - W.r0) * x2 * x2 * x;
             V3 amb = v3(F->ambient[0][2] + F->ambient[0][3], F->ambient[1][2] + F->ambient[1][3], F->ambient[2][2] + F->ambient[2][3]);
-            c = mul(lerp3(W.shallow, W.deep, f), amb + F->sun_color * sat(dot(n, F->sun_dir)));
-            c = lerp3(c, W.refl, f * W.refl_amount);
             V3 rr = n * (2.f * dot(n, vdir)) - vdir;
-            c = c + F->sun_color * (std::pow(sat(dot(rr, F->sun_dir)), W.spec_power) * W.spec_scale);
+            if (W.watr) {
+                // depth fog through the water column behind the surface, then fresnel reflection on top
+                float fogf = sat((water_thick - W.fog_near) / std::max(1.f, W.fog_far - W.fog_near)) * W.fog_amount;
+                c = mul(lerp3(W.shallow, W.deep, fogf), amb + F->sun_color * sat(dot(n, F->sun_dir)));
+                c = lerp3(c, W.refl, f * W.refl_amount);
+                c = c + F->sun_color * (std::pow(sat(dot(rr, F->sun_dir)), W.spec_power) * W.spec_scale);
+                a = std::max(W.min_alpha, fogf);
+                a = a + (1.f - a) * f * W.refl_amount;
+            } else {
+                c = mul(lerp3(W.shallow, W.deep, f), amb + F->sun_color * sat(dot(n, F->sun_dir)));
+                c = lerp3(c, W.refl, f * W.refl_amount);
+                c = c + F->sun_color * (std::pow(sat(dot(rr, F->sun_dir)), W.spec_power) * W.spec_scale);
+                a = W.min_alpha + (1.f - W.min_alpha) * f;
+            }
             c = sh_grade(*F, sh_apply_fog(c, vv3(v + 6), v[9]));
-            a = W.min_alpha + (1.f - W.min_alpha) * f;
         } break;
         }
         out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = a;
@@ -337,6 +360,10 @@ struct Raster {
 // ---------------------------------------------------------------- scene
 struct Options {
     bool use_tex = true, nm = true, lod = true, blend = true, stats = false;
+    bool tree_lod = true, watr = true;  // v1.4 landscape data (--no-tree-lod, --no-watr)
+    bool grass = false;                 // --grass: expand the OSKG description near the camera (B6 reference algorithm)
+    float grass_spacing = 0.f, grass_radius = 0.f;  // 0 = OskGrassHeader recommended values
+    bool grass_match = false;           // --grass-match-density: probability x (spacing / 20)^2 (Skyrim's instance count)
     bool heuristics = true;      // E2 name/alpha skip heuristics (--no-heuristic-skips: trust converter v1.3 flags only)
     float terrain_uv = 24.f;     // texture repeats per cell side = 12 per quadrant (docs/visual/TERRAIN_UV.md)
     float near_radius = 4096.f;  // litnm tier radius (SKYRIM_RENDERING.md tiers: initially 1 cell)
@@ -589,7 +616,7 @@ struct Viewer {
     }
 
     // Cell water plane (OSK_CELLF_HAS_WATER at water_height), drawn as two triangles in the translucent pass.
-    struct WaterQuad { float dist; int cx, cy; float z; };
+    struct WaterQuad { float dist; int cx, cy; float z; u32 water_form; };
     std::vector<WaterQuad> water_quads;
     void draw_water_quads(Raster &r, const Camera &cam) {
         std::sort(water_quads.begin(), water_quads.end(), [](const WaterQuad &a, const WaterQuad &b) { return a.dist > b.dist; });
@@ -598,7 +625,10 @@ struct Viewer {
         st.id = (int)recs.size();
         recs.push_back({0, 0, OSK_MAT_WATER, P_WATER, 6, 7, 0, 0});
         const int S = 8;  // subdivide so per-vertex fog/eye interpolation stays close to per-pixel
+        WaterParams saved = r.water;
         for (const WaterQuad &q : water_quads) {
+            r.water = saved;
+            water_params(q.water_form, r.water);
             Vert g[S + 1][S + 1];
             for (int j = 0; j <= S; j++)
                 for (int i = 0; i <= S; i++) {
@@ -616,6 +646,194 @@ struct Viewer {
                     r.tri(g[j][i], g[j][i + 1], g[j + 1][i + 1], st);
                     r.tri(g[j][i], g[j + 1][i + 1], g[j + 1][i], st);
                 }
+        }
+        r.water = saved;
+    }
+
+    // ---- v1.4 water table (OSKQ) ----
+    const OskWaterHeader *wtab = nullptr;
+    u32 lod_water_form = 0;
+    int water_watr_used = 0;
+    void load_water(u32 world_form) {
+        u32 sz;
+        auto *h = (const OskWaterHeader *)paks.get(osk_water_table_key(world_form), &sz);
+        if (h && h->magic == OSK_WATER_MAGIC && opt.watr) { wtab = h; lod_water_form = h->lod_water_form_id ? h->lod_water_form_id : h->default_water_form_id; }
+    }
+    const OskWaterType *water_type(u32 form) const {
+        if (!wtab || !form) return nullptr;
+        const OskWaterType *t = (const OskWaterType *)((const u8 *)wtab + wtab->type_offset);
+        for (u32 i = 0; i < wtab->type_count; i++) if (t[i].form_id == form) return &t[i];
+        return nullptr;
+    }
+    // WATR -> WaterParams (osk-view approximation; the mapping is documented in B6_FORMAT_NOTES.md)
+    void water_params(u32 form, WaterParams &w) {
+        const OskWaterType *t = water_type(form);
+        if (!t) return;
+        water_watr_used++;
+        auto col = [](const u8 *c) { return v3(c[0] / 255.f, c[1] / 255.f, c[2] / 255.f); };
+        w.watr = true;
+        w.shallow = col(t->shallow_color);
+        w.deep = col(t->deep_color);
+        w.refl = col(t->reflection_color);
+        w.r0 = t->fresnel;
+        w.refl_amount = t->reflectivity;
+        w.min_alpha = t->opacity / 100.f;
+        w.fog_near = t->fog_above_near;
+        w.fog_far = t->fog_above_far;
+        w.fog_amount = t->fog_above_amount;
+        w.spec_power = t->sun_specular_power > 0 ? t->sun_specular_power : 250.f;
+        w.spec_scale = t->sun_specular_magnitude;
+    }
+
+    // ---- v1.4 procedural grass (OSKG): reference expansion of the algorithm documented in osk/landscape.h ----
+    struct GrassStats { int points = 0, instances = 0, cells = 0; u64 tris = 0; } grass_stats;
+    std::deque<std::vector<float>> grass_mats;
+    static u32 ghash(u32 a, u32 b, u32 c) {
+        u32 v[3] = {a, b, c};
+        return (u32)osk_fnv1a64(v, sizeof v, OSK_FNV64_OFFSET);
+    }
+    static float gfrac(u32 h) { return (h & 0xFFFFFF) / 16777216.f; }
+    void draw_grass(Raster &r, const Camera &cam, u32 world_form) {
+        u32 sz;
+        auto *h = (const OskGrassHeader *)paks.get(osk_grass_table_key(world_form), &sz);
+        if (!h || h->magic != OSK_GRASS_MAGIC) { std::printf("grass: no OSKG table\n"); return; }
+        const u8 *b = (const u8 *)h;
+        const OskGrassType *types = (const OskGrassType *)(b + h->type_offset);
+        const OskGrassSet *sets = (const OskGrassSet *)(b + h->set_offset);
+        const u16 *list = (const u16 *)(b + h->list_offset);
+        const OskGrassCell *cells = (const OskGrassCell *)(b + h->cell_offset);
+        const float S = opt.grass_spacing > 0 ? opt.grass_spacing : h->recommended_spacing;
+        const float R = opt.grass_radius > 0 ? opt.grass_radius : h->recommended_radius;
+        const float pk = opt.grass_match ? (S / OSK_GRASS_SKYRIM_SPACING) * (S / OSK_GRASS_SKYRIM_SPACING) : 1.f;
+        for (u32 ci = 0; ci < h->cell_count; ci++) {
+            const OskGrassCell &gc = cells[ci];
+            const float x0 = gc.grid_x * OSK_CELL_SIZE, y0 = gc.grid_y * OSK_CELL_SIZE;
+            float dx = std::max({x0 - cam.pos.x, 0.f, cam.pos.x - (x0 + OSK_CELL_SIZE)});
+            float dy = std::max({y0 - cam.pos.y, 0.f, cam.pos.y - (y0 + OSK_CELL_SIZE)});
+            if (dx * dx + dy * dy > R * R) continue;
+            auto *th = (const OskTerrainHeader *)paks.get(
+                osk_synth_key(OSK_ASSET_TERRAIN, h->terrain_world_form_id, (u32)(s32)gc.grid_x, (u32)(s32)gc.grid_y), &sz);
+            if (!th || th->magic != OSK_TERRAIN_MAGIC) continue;
+            grass_stats.cells++;
+            const int n = (int)(OSK_CELL_SIZE / S);
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++) {
+                    float lx = (i + 0.5f) * S, ly = (j + 0.5f) * S;
+                    float wx = x0 + lx, wy = y0 + ly;
+                    if ((wx - cam.pos.x) * (wx - cam.pos.x) + (wy - cam.pos.y) * (wy - cam.pos.y) > R * R) continue;
+                    grass_stats.points++;
+                    int q = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
+                    const OskTerrainQuad &qd = th->quad[q];
+                    float qx = (lx - (q & 1) * 2048.f) / 128.f, qy = (ly - (q >> 1) * 2048.f) / 128.f;
+                    int ix = std::min(15, (int)qx), iy = std::min(15, (int)qy);
+                    float fx = qx - ix, fy = qy - iy;
+                    const u8 *vb = (const u8 *)th + qd.vertex_offset;
+                    const u8 *wb = (const u8 *)th + qd.weight_offset;
+                    auto bil = [&](auto f) {
+                        return (f(ix, iy) * (1 - fx) + f(ix + 1, iy) * fx) * (1 - fy) + (f(ix, iy + 1) * (1 - fx) + f(ix + 1, iy + 1) * fx) * fy;
+                    };
+                    float w[5];
+                    float rest = 1.f;
+                    for (int k = 0; k < 4; k++) {
+                        w[k + 1] = (k + 1 < qd.layer_count) ? bil([&](int a, int c) { return wb[(c * 17 + a) * 4 + k] / 255.f; }) : 0.f;
+                        rest -= w[k + 1];
+                    }
+                    w[0] = std::max(0.f, rest);
+                    // terrain normal (slope) from the vertex normals
+                    float nz = bil([&](int a, int c) { return ((const s8 *)(vb + (c * 17 + a) * 16 + 8))[2] / 127.f; });
+                    float slope_deg = std::acos(std::min(1.f, std::max(-1.f, nz))) * 180.f / (float)M_PI;
+                    u32 hp = ghash(gc.seed, (u32)i, (u32)j);
+                    float u = gfrac(hp);  // one roll per point, walked through the candidate types
+                    float acc = 0.f;
+                    const OskGrassType *pick = nullptr;
+                    for (int k = 0; k < 5 && !pick; k++) {
+                        u16 si = gc.set[q][k];
+                        if (si == OSK_GRASS_NONE || w[k] <= 0.f) continue;
+                        for (u16 t = 0; t < sets[si].count; t++) {
+                            const OskGrassType &gt = types[list[sets[si].first + t]];
+                            acc += w[k] * gt.density / 100.f * pk;
+                            if (u < acc) { pick = &gt; break; }
+                        }
+                    }
+                    if (!pick || slope_deg < pick->min_slope || slope_deg > pick->max_slope) continue;
+                    if (pick->units_from_water) continue;  // needs the water test (not modelled here): skip water grasses
+                    auto *m = (const OskMeshHeader *)paks.get(pick->mesh_key);
+                    if (!m || m->magic != OSK_MESH_MAGIC) { missing_mesh++; continue; }
+                    u32 h2 = ghash(hp, 1, 2), h3 = ghash(hp, 3, 4), h4 = ghash(hp, 5, 6);
+                    float px = wx + (gfrac(h2) * 2 - 1) * pick->position_range, py = wy + (gfrac(h3) * 2 - 1) * pick->position_range;
+                    float plx = std::min(4095.f, std::max(0.f, px - x0)), ply = std::min(4095.f, std::max(0.f, py - y0));
+                    int q2 = (plx >= 2048.f ? 1 : 0) + (ply >= 2048.f ? 2 : 0);
+                    float qx2 = (plx - (q2 & 1) * 2048.f) / 128.f, qy2 = (ply - (q2 >> 1) * 2048.f) / 128.f;
+                    ix = std::min(15, (int)qx2); iy = std::min(15, (int)qy2); fx = qx2 - ix; fy = qy2 - iy;
+                    vb = (const u8 *)th + th->quad[q2].vertex_offset;
+                    float z = bil([&](int a, int c) { return ((const s16 *)(vb + (c * 17 + a) * 16))[2] * th->pos_scale[2] + th->pos_bias[2]; });
+                    float sc = 1.f + (gfrac(h4) * 2 - 1) * pick->height_range;
+                    float rot = gfrac(ghash(hp, 7, 8)) * 2.f * (float)M_PI, cr = std::cos(rot) * sc, sr = std::sin(rot) * sc;
+                    float wm[12] = {cr, -sr, 0, px, sr, cr, 0, py, 0, 0, sc, z};
+                    grass_mats.push_back(std::vector<float>(wm, wm + 12));
+                    cur_mesh_key = pick->mesh_key; cur_form = pick->form_id;
+                    u64 before = r.tris_in;
+                    draw_mesh(r, cam, m, grass_mats.back().data());
+                    grass_stats.tris += r.tris_in - before;
+                    grass_stats.instances++;
+                }
+        }
+    }
+
+    // ---- v1.4 tree LOD (OSKB blocks, OskWorldLodEntry kind 2): camera-facing quads turning about Z ----
+    struct TreeStats { int blocks = 0, instances = 0, hidden_cells = 0; } tree_stats;
+    void draw_tree_lod(Raster &r, const Camera &cam, const OskWorldHeader *wh) {
+        const OskWorldLodEntry *le = (const OskWorldLodEntry *)((const u8 *)wh + wh->lod_offset);
+        for (u32 i = 0; i < wh->lod_count; i++) {
+            if (le[i].kind != 2) continue;
+            u32 sz;
+            auto *h = (const OskTreeLodHeader *)paks.get(le[i].mesh_key, &sz);
+            if (!h || h->magic != OSK_TREELOD_MAGIC) { missing_mesh++; continue; }
+            const u8 *b = (const u8 *)h;
+            const OskTreeLodType *types = (const OskTreeLodType *)(b + h->type_offset);
+            const OskTreeLodInstance *in = (const OskTreeLodInstance *)(b + h->instance_offset);
+            const u32 *refs = (const u32 *)(b + h->ref_offset);
+            const OskTreeLodCell *cells = (const OskTreeLodCell *)(b + h->cell_offset);
+            DrawState st;
+            st.prog = P_LOD;
+            st.tex[0] = texture(h->atlas_key);
+            st.alpha_test = true;
+            st.alpha_ref = 0.5f;
+            st.two_sided = true;
+            tree_stats.blocks++;
+            for (u32 c = 0; c < h->cell_count; c++) {
+                if (loaded_cells.count({cells[c].grid_x, cells[c].grid_y})) { tree_stats.hidden_cells++; continue; }
+                for (u32 k = cells[c].first; k < cells[c].first + cells[c].count; k++) {
+                    const OskTreeLodInstance &t = in[k];
+                    const OskTreeLodType &ty = types[t.type];
+                    float sc = t.scale_q / 64.f, hw = ty.width * sc * 0.5f, hh = ty.height * sc;
+                    V3 p = v3(t.pos[0], t.pos[1], t.pos[2]);
+                    V3 to = cam.pos - p;
+                    to.z = 0;
+                    float l = std::sqrt(dot(to, to));
+                    V3 right = l > 1e-3f ? v3(-to.y / l, to.x / l, 0) : v3(1, 0, 0);
+                    V3 n = v3(0, 0, 1);
+                    V3 lt = sh_vertex_light(F, n, v3(0, 0, 0));
+                    V3 corner[4] = {p - right * hw, p + right * hw, p + right * hw + v3(0, 0, hh), p - right * hw + v3(0, 0, hh)};
+                    float uv[4][2] = {{ty.uv_min[0], ty.uv_max[1]}, {ty.uv_max[0], ty.uv_max[1]}, {ty.uv_max[0], ty.uv_min[1]}, {ty.uv_min[0], ty.uv_min[1]}};
+                    Vert vs[4];
+                    for (int j = 0; j < 4; j++) {
+                        Vert &o = vs[j];
+                        o.c = cam.to_cam(corner[j]);
+                        std::memset(o.v, 0, sizeof o.v);
+                        o.v[0] = uv[j][0]; o.v[1] = uv[j][1];
+                        o.v[2] = lt.x; o.v[3] = lt.y; o.v[4] = lt.z; o.v[5] = 1.f;
+                        Fog fg = sh_fog(F, cam.clip_len(o.c));
+                        o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
+                    }
+                    st.id = (int)recs.size();
+                    recs.push_back({h->atlas_key, t.type, 0, P_LOD, 0, 0, 128, refs[k]});
+                    recs.back().dkey = h->atlas_key;
+                    r.tri(vs[0], vs[1], vs[2], st);
+                    r.tri(vs[0], vs[2], vs[3], st);
+                    tree_stats.instances++;
+                }
+            }
         }
     }
 
@@ -709,6 +927,7 @@ struct Viewer {
             cur_mesh_key = e->mesh_key; cur_form = 0;
             draw_mesh(r, cam, m, lod_mats.back().data(), true, nmt);
         };
+        if (opt.tree_lod) draw_tree_lod(r, cam, wh);
         for (int kind = 0; kind < 2; kind++) {
             // roots: blocks with no coarser block containing them
             for (auto &kv : idx) {
@@ -769,6 +988,12 @@ int main(int argc, char **argv) {
         else if (a == "--no-nm") vw.opt.nm = false;
         else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
+        else if (a == "--no-tree-lod") vw.opt.tree_lod = false;
+        else if (a == "--no-watr") vw.opt.watr = false;
+        else if (a == "--grass") vw.opt.grass = true;
+        else if (a == "--grass-match-density") vw.opt.grass_match = true;
+        else if (a == "--grass-spacing") vw.opt.grass_spacing = (float)atof(next());
+        else if (a == "--grass-radius") vw.opt.grass_radius = (float)atof(next());
         else if (a == "--no-blend") vw.opt.blend = false;
         else if (a == "--stats") vw.opt.stats = true;
         else if (a == "--weather") weather = next();
@@ -848,6 +1073,8 @@ int main(int argc, char **argv) {
     Raster r{};
     r.fb = &fb; r.cam = &cam; r.F = &vw.F;
     r.water.refl = vw.F.sky[1];
+    vw.load_water(world_form);
+    vw.water_params(vw.lod_water_form, r.water);  // default for .btr LOD water shapes (OSK_MAT_WATER)
     auto t0 = std::chrono::steady_clock::now();
     int cells = 0, refs = 0;
     for (int cy = ccy - radius; cy <= ccy + radius; cy++) {
@@ -860,7 +1087,7 @@ int main(int argc, char **argv) {
             cells++;
             if (ch->flags & OSK_CELLF_HAS_WATER) {
                 float dx = (cx + 0.5f) * OSK_CELL_SIZE - cam.pos.x, dy = (cy + 0.5f) * OSK_CELL_SIZE - cam.pos.y;
-                vw.water_quads.push_back({dx * dx + dy * dy, cx, cy, ch->water_height});
+                vw.water_quads.push_back({dx * dx + dy * dy, cx, cy, ch->water_height, ch->water_form_id});
             }
             const u8 *cb = (const u8 *)ch;
             const OskCellRef *rf = (const OskCellRef *)(cb + ch->ref_offset);
@@ -876,6 +1103,7 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (vw.opt.grass) vw.draw_grass(r, cam, world_form);
     if (vw.opt.lod) vw.draw_lod(r, cam, world_form, "tamriel");
     vw.draw_water_quads(r, cam);
     vw.flush_translucent(r, cam);
@@ -895,6 +1123,13 @@ int main(int argc, char **argv) {
                     vw.lod_stats.blocks[0], vw.lod_stats.blocks[1], vw.lod_stats.blocks[2], vw.lod_stats.blocks[3],
                     vw.lod_stats.obj_blocks[0], vw.lod_stats.obj_blocks[1], vw.lod_stats.obj_blocks[2], vw.lod_stats.obj_blocks[3],
                     vw.lod_stats.missing_nm);
+    if (vw.opt.lod && vw.opt.tree_lod)
+        std::printf("tree lod: %d blocks, %d billboards drawn, %d cells hidden (loaded)\n", vw.tree_stats.blocks, vw.tree_stats.instances,
+                    vw.tree_stats.hidden_cells);
+    std::printf("water: OSKQ table %s, %d water draws with WATR parameters\n", vw.wtab ? "yes" : "no", vw.water_watr_used);
+    if (vw.opt.grass)
+        std::printf("grass: %d cells, %d candidate points, %d instances, %llu triangles submitted\n", vw.grass_stats.cells,
+                    vw.grass_stats.points, vw.grass_stats.instances, (unsigned long long)vw.grass_stats.tris);
     for (auto &pk : picks) {
         if (pk.first < 0 || pk.second < 0 || pk.first >= fb.w || pk.second >= fb.h) continue;
         int id = fb.id[(size_t)pk.second * fb.w + pk.first];

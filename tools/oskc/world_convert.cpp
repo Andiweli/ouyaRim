@@ -2,6 +2,7 @@
 #include "world_convert.h"
 
 #include "cell_build.h"
+#include "landscape_convert.h"
 #include "terrain_convert.h"
 #include "world_math.h"
 
@@ -66,6 +67,7 @@ struct CellInfo {
     std::string edid, name;
     f32 water = 0;
     bool has_water_height = false;
+    u32 xcwt = 0;  // [B6] CELL XCWT water type
     u8 ambient[4] = {}, directional[4] = {}, fog_near[4] = {}, fog_far[4] = {};
     f32 fog_near_d = 0, fog_far_d = 0;
     u32 ltmp = 0;
@@ -156,6 +158,17 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         if (s->size >= 2) use_parent |= (u16)(s->data[1] << 8);
     }
     if (const auto *s = wd.find(tag("DATA")); s && s->size >= 1) wrld_flags = s->data[0];
+    // [B6] water: NAM2 default water type, NAM3 LOD water type, NAM4 LOD water height (UESP WRLD layout; NAM3/NAM4 are
+    // read only if present). Use-parent water (PNAM 0x08) takes the parent's NAM2.
+    u32 world_water = 0, lod_water = 0;
+    f32 lod_water_height = 0;
+    bool have_lod_water_height = false;
+    auto read_water = [&](const RecordData &x, u16 plugin) {
+        if (const auto *s = x.find(tag("NAM2")); s && s->size >= 4) { u32 v; std::memcpy(&v, s->data, 4); world_water = lo.resolve(plugin, v); }
+        if (const auto *s = x.find(tag("NAM3")); s && s->size >= 4) { u32 v; std::memcpy(&v, s->data, 4); lod_water = lo.resolve(plugin, v); }
+        if (const auto *s = x.find(tag("NAM4")); s && s->size >= 4) { std::memcpy(&lod_water_height, s->data, 4); have_lod_water_height = true; }
+    };
+    read_water(wd, wrld->plugin);
     if (parent_world) {
         const Record *pr = lo.winner(parent_world);
         RecordData pd;
@@ -167,6 +180,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 std::memcpy(&default_water, pdn->data + 4, 4);
             }
             if (use_parent & 0x02) { lod_world = parent_world; lod_edid = parent_edid; }
+            if (use_parent & 0x08) { world_water = 0; lod_water = 0; have_lod_water_height = false; read_water(pd, pr->plugin); }
         }
     }
     appendf(rep, "== OSK world conversion report ==\nworld %s form 0x%08X (from %s) default land %.1f water %.1f\n",
@@ -241,6 +255,11 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 f32 w;
                 std::memcpy(&w, s->data, 4);
                 if (std::fabs(w) < 1e8f) { ci.water = w; ci.has_water_height = true; }
+            }
+            if (const auto *s = d.find(tag("XCWT")); s && s->size >= 4) {
+                u32 v;
+                std::memcpy(&v, s->data, 4);
+                ci.xcwt = lo.resolve(r.plugin, v);
             }
             if (const auto *s = d.find(tag("XCLL")); s && s->size >= 20) {
                 std::memcpy(ci.ambient, s->data, 4);
@@ -352,7 +371,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         refs.push_back(ro);
     }
     appendf(rep, "persistent refs in world: %d, assigned to region cells by position: %d; temporary refs whose position lies outside their cell: %d; "
-                 "refs without DATA: %d; refs with enable parent (XESP, not stored in v1): %d\n",
+                 "refs without DATA: %d; refs with enable parent (XESP): %d\n",
             persistent_seen, out.total_persistent_reassigned, grid_mismatch, no_data, enable_parents);
 
     appendf(rep, "region refs by winning plugin:");
@@ -399,6 +418,13 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     std::map<std::pair<int, int>, std::vector<f32>> heights;  // for the euler check
     std::vector<OskWorldCellEntry> index;
     cell::Accum acc;
+    // [B6] water types used by the region, grass sets per terrain layer
+    std::set<u32> water_used;
+    if (world_water) water_used.insert(world_water);
+    if (lod_water) water_used.insert(lod_water);
+    int cells_with_water = 0, cells_xcwt = 0, cells_water_above_default = 0, grass_dropped_quads = 0;
+    landscape::GrassBuilder grass;
+    std::vector<double> grass_est;  // expected instances per grass cell at Skyrim spacing
     int dropped_hist[16] = {}, layer_hist[8] = {};
     f32 hmin = FLT_MAX, hmax = -FLT_MAX;
     acc.refs_csv = "form_id,base_form_id,base_type,base_edid,cell_x,cell_y,flags,model,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,scale\n";
@@ -437,6 +463,13 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             ch.fog_near = ci.fog_near_d;
             ch.fog_far = ci.fog_far_d;
             ch.lighting_template = ci.ltmp;
+            ch.water_form_id = ci.xcwt ? ci.xcwt : world_water;
+            if (ci.xcwt) cells_xcwt++;
+            if (ch.flags & OSK_CELLF_HAS_WATER) {
+                cells_with_water++;
+                if (ch.water_form_id) water_used.insert(ch.water_form_id);
+                if (ch.water_height > default_water) cells_water_above_default++;
+            }
             std::snprintf(ch.editor_id, sizeof ch.editor_id, "%s", ci.edid.c_str());
             cs.water = ch.water_height;
             f32 bmin[3] = {gx * OSK_CELL_SIZE, gy * OSK_CELL_SIZE, FLT_MAX};
@@ -472,6 +505,49 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                         cs.dropped[q] = ts.dropped_layers[q];
                         dropped_hist[std::min(15, ts.dropped_layers[q])]++;
                         layer_hist[std::min(7, ts.layer_count[q])]++;
+                    }
+                    if (opt.grass) {
+                        OskGrassCell gc{};
+                        gc.grid_x = (s16)gx;
+                        gc.grid_y = (s16)gy;
+                        gc.seed = landscape::grass_cell_seed(terrain_world, gx, gy);
+                        bool any = false;
+                        for (int q = 0; q < 4; q++) {
+                            for (int k = 0; k < OSK_TERRAIN_QUAD_LAYERS; k++) {
+                                gc.set[q][k] = OSK_GRASS_NONE;
+                                if (k >= ts.layer_count[q]) continue;
+                                gc.set[q][k] = grass.set_for_ltex(lo, ts.slot_ltex[q][k]);
+                                if (gc.set[q][k] != OSK_GRASS_NONE) any = true;
+                            }
+                            for (u32 dl : ts.dropped_ltex[q])
+                                if (grass.set_for_ltex(lo, dl) != OSK_GRASS_NONE) { grass_dropped_quads++; break; }
+                        }
+                        if (any) {
+                            grass.cells.push_back(gc);
+                            // cost estimate: expected instances in this cell at Skyrim's candidate spacing
+                            // (OSK_GRASS_SKYRIM_SPACING) = sum over quadrants/slots of mean layer weight x sum(density)/100
+                            const u8 *tb = out.payloads.back().bytes.data();
+                            const OskTerrainHeader *th = (const OskTerrainHeader *)tb;
+                            double exp = 0;
+                            const double cand = (2048.0 / OSK_GRASS_SKYRIM_SPACING) * (2048.0 / OSK_GRASS_SKYRIM_SPACING);
+                            for (int q = 0; q < 4; q++) {
+                                double wsum[5] = {};
+                                const u8 *wq = tb + th->quad[q].weight_offset;
+                                for (int v = 0; v < kQuadVerts; v++) {
+                                    double rest = 1.0;
+                                    for (int k = 0; k < 4; k++) { double w = wq[v * 4 + k] / 255.0; wsum[k + 1] += w; rest -= w; }
+                                    wsum[0] += std::max(0.0, rest);
+                                }
+                                for (int k = 0; k < OSK_TERRAIN_QUAD_LAYERS; k++) {
+                                    if (gc.set[q][k] == OSK_GRASS_NONE) continue;
+                                    const OskGrassSet &gs = grass.sets[gc.set[q][k]];
+                                    double dens = 0;
+                                    for (u16 j = 0; j < gs.count; j++) dens += grass.types[grass.list[gs.first + j]].density / 100.0;
+                                    exp += wsum[k] / kQuadVerts * dens * cand;
+                                }
+                            }
+                            grass_est.push_back(exp);
+                        }
                     }
                     std::vector<f32> hv(land.heights, land.heights + kLandGrid * kLandGrid);
                     if (!land.has_heights) std::fill(hv.begin(), hv.end(), default_land);
@@ -536,7 +612,9 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     // ---- LOD index ------------------------------------------------------------------------------
     std::vector<OskWorldLodEntry> lods;
     int lod_total[2][4] = {};
-    int tree_lod_blocks = 0;
+    int tree_lod_blocks = 0, tree_blocks_out = 0, tree_lod_failed = 0;
+    size_t tree_bytes = 0;
+    landscape::TreeLodStats tree_stats;
     {
         const std::string wl = lower(lod_edid);
         const std::string pre_t = "meshes/terrain/" + wl + "/" + wl + ".";
@@ -584,8 +662,54 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 }
             }
         }
-        for (const auto &f : opt.archive_files)
-            if (f.compare(0, pre_tree.size(), pre_tree) == 0) tree_lod_blocks++;
+        // [B6] tree LOD (.btt) -> OSKB blocks, OskWorldLodEntry kind 2
+        std::vector<landscape::LstEntry> lst;
+        const std::string lst_path = pre_tree + wl + ".lst";
+        const std::string atlas_path = "textures/terrain/" + wl + "/trees/" + wl + "treelod.dds";
+        bool have_lst = false;
+        if (opt.tree_lod && opt.read_archive && have_archive.count(lst_path)) {
+            std::vector<u8> b;
+            std::string e;
+            if (opt.read_archive(lst_path, b) && landscape::parse_lst(b.data(), b.size(), lst, &e)) have_lst = true;
+            else appendf(rep, "tree LOD: %s unreadable (%s)\n", lst_path.c_str(), e.c_str());
+        }
+        const u64 atlas_key = osk_path_key(atlas_path.c_str());
+        for (const auto &f : opt.archive_files) {
+            if (f.compare(0, pre_tree.size(), pre_tree) != 0) continue;
+            int L, x, y;
+            char ext[8] = {};
+            if (std::sscanf(f.c_str() + pre_tree.size() + wl.size() + 1, "%d.%d.%d.%3s", &L, &x, &y, ext) != 4 ||
+                f.compare(pre_tree.size(), wl.size() + 1, wl + ".") != 0 || std::strcmp(ext, "btt") != 0)
+                continue;
+            tree_lod_blocks++;
+            if (!have_lst) continue;
+            int m = opt.tree_lod_margin;
+            if (x + L - 1 < opt.min_x - m || x > opt.max_x + m || y + L - 1 < opt.min_y - m || y > opt.max_y + m) continue;
+            std::vector<u8> b;
+            std::vector<landscape::BttInstance> inst;
+            std::string e;
+            if (!opt.read_archive(f, b) || !landscape::parse_btt(b.data(), b.size(), inst, &e)) {
+                tree_lod_failed++;
+                appendf(rep, "tree LOD: %s failed (%s)\n", f.c_str(), e.c_str());
+                continue;
+            }
+            Payload p;
+            landscape::build_treelod_payload(lst, inst, lod_world, (u32)L, x, y, atlas_key, p.bytes, tree_stats);
+            p.key = osk_treelod_key(lod_world, (u32)L, x, y);
+            p.type = OSK_ASSET_WORLD;
+            p.name = "treelod:" + f;
+            OskWorldLodEntry le{};
+            le.grid_x = (s16)x;
+            le.grid_y = (s16)y;
+            le.level = (u8)L;
+            le.kind = 2;
+            le.mesh_key = p.key;
+            lods.push_back(le);
+            out.payloads.push_back(std::move(p));
+            tree_blocks_out++;
+            tree_bytes += out.payloads.back().bytes.size();
+        }
+        if (tree_blocks_out && have_archive.count(atlas_path)) out.textures.insert(atlas_path);
         std::sort(lods.begin(), lods.end(), [](const OskWorldLodEntry &a, const OskWorldLodEntry &b) {
             if (a.kind != b.kind) return a.kind < b.kind;
             if (a.level != b.level) return a.level < b.level;
@@ -594,6 +718,63 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         });
         out.lod_entries = (int)lods.size();
     }
+
+    // ---- [B6] water table + grass table -------------------------------------------------------------
+    std::string water_rep;
+    if (opt.water) {
+        std::vector<OskWaterType> wt;
+        for (u32 f : water_used) {
+            const Record *r = lo.winner(f);
+            RecordData x;
+            if (!r || r->type != tag("WATR") || !lo.read(*r, x)) { appendf(water_rep, "  WATR 0x%08X: not found\n", f); continue; }
+            OskWaterType t;
+            std::vector<std::string> noise;
+            landscape::decode_watr(lo, *r, x, t, noise);
+            for (const auto &n : noise) if (!n.empty()) out.textures.insert(n);
+            appendf(water_rep, "  WATR 0x%08X %-24s opacity %u flags 0x%02X shallow %u,%u,%u deep %u,%u,%u refl %u,%u,%u fog above %.0f..%.0f x%.2f "
+                               "under %.0f..%.0f x%.2f reflectivity %.2f fresnel %.3f sunspec %.0f/%.2f noise uv %.0f,%.0f,%.0f amp %.2f,%.2f,%.2f\n",
+                    t.form_id, t.editor_id, t.opacity, t.flags, t.shallow_color[0], t.shallow_color[1], t.shallow_color[2], t.deep_color[0],
+                    t.deep_color[1], t.deep_color[2], t.reflection_color[0], t.reflection_color[1], t.reflection_color[2], t.fog_above_near,
+                    t.fog_above_far, t.fog_above_amount, t.fog_under_near, t.fog_under_far, t.fog_under_amount, t.reflectivity, t.fresnel,
+                    t.sun_specular_power, t.sun_specular_magnitude, t.noise_uv_scale[0], t.noise_uv_scale[1], t.noise_uv_scale[2],
+                    t.noise_amplitude[0], t.noise_amplitude[1], t.noise_amplitude[2]);
+            appendf(water_rep, "      noise textures %s | %s | %s; refraction %.1f reflection %.2f spec %.0f/r%.0f/b%.2f depth %.2f,%.2f,%.2f,%.2f "
+                               "wind dir %.0f,%.0f,%.0f speed %.2f,%.2f,%.2f velocity %.1f,%.1f,%.1f\n",
+                    noise[0].c_str(), noise[1].c_str(), noise[2].c_str(), t.refraction_magnitude, t.reflection_magnitude, t.specular_power,
+                    t.specular_radius, t.specular_brightness, t.depth[0], t.depth[1], t.depth[2], t.depth[3], t.noise_wind_dir[0],
+                    t.noise_wind_dir[1], t.noise_wind_dir[2], t.noise_wind_speed[0], t.noise_wind_speed[1], t.noise_wind_speed[2],
+                    t.linear_velocity[0], t.linear_velocity[1], t.linear_velocity[2]);
+            wt.push_back(t);
+        }
+        landscape::WaterWorld ww;
+        ww.world_form_id = W;
+        ww.wrld_flags = wrld_flags;
+        ww.default_water = world_water;
+        ww.lod_water = lod_water;
+        ww.default_water_height = default_water;
+        ww.lod_water_height = have_lod_water_height ? lod_water_height : default_water;
+        Payload p;
+        landscape::build_water_payload(ww, wt, p.bytes);
+        p.key = osk_water_table_key(W);
+        p.type = OSK_ASSET_WORLD;
+        p.name = "water:" + world_edid;
+        out.payloads.push_back(std::move(p));
+        out.water_types = (int)wt.size();
+    }
+    if (opt.grass) {
+        Payload p;
+        grass.build(W, terrain_world, opt.grass_spacing, opt.grass_radius, p.bytes);
+        p.key = osk_grass_table_key(W);
+        p.type = OSK_ASSET_WORLD;
+        p.name = "grass:" + world_edid;
+        out.payloads.push_back(std::move(p));
+        for (const auto &m : grass.models) if (!m.empty()) out.meshes.insert(m);
+        out.grass_types = (int)grass.types.size();
+        out.grass_cells = (int)grass.cells.size();
+    }
+    out.tree_lod_blocks = tree_blocks_out;
+    out.tree_lod_instances = tree_stats.instances;
+    out.enable_parents = acc.enable_parent_total;
 
     // ---- world index payload ----------------------------------------------------------------------
     {
@@ -696,7 +877,38 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     appendf(rep, "LOD meshes available in archives: btr L4/8/16/32 = %d/%d/%d/%d, bto = %d/%d/%d/%d\n", lod_total[0][0],
             lod_total[0][1], lod_total[0][2], lod_total[0][3], lod_total[1][0], lod_total[1][1], lod_total[1][2],
             lod_total[1][3]);
-    appendf(rep, "tree LOD blocks (.btt, not indexed in v1: no OskWorldLodEntry kind): %d\n", tree_lod_blocks);
+    appendf(rep, "tree LOD (.btt -> OSKB, LOD kind 2): %d blocks in archives, %d converted (margin %d cells, %d failed), %d instances, "
+                 "%d cells, %d unknown-type instances dropped, %zu bytes; atlas %s\n",
+            tree_lod_blocks, tree_blocks_out, opt.tree_lod_margin, tree_lod_failed, tree_stats.instances, tree_stats.cells,
+            tree_stats.unknown_type, tree_bytes, out.textures.count("textures/terrain/" + lower(lod_edid) + "/trees/" + lower(lod_edid) + "treelod.dds") ? "listed" : "NOT listed");
+    appendf(rep, "enable parents (XESP, stored v1.4): %d refs (opposite %d, parent in same cell %d)\n", acc.enable_parent_total,
+            acc.enable_parent_opposite, acc.enable_parent_same_cell);
+    appendf(rep, "water: world NAM2 0x%08X, LOD water NAM3 0x%08X height %s%.1f; cells with water %d (XCWT override %d, water height above %.0f: %d); %d WATR types\n",
+            world_water, lod_water, have_lod_water_height ? "" : "(default) ", have_lod_water_height ? lod_water_height : default_water,
+            cells_with_water, cells_xcwt, default_water, cells_water_above_default, out.water_types);
+    rep += water_rep;
+    appendf(rep, "grass: %zu GRAS types, %zu LTEX grass sets, %zu cells with grass; quadrants whose dropped terrain layers carried grass: %d; "
+                 "GRAS not found %d\n", grass.types.size(), grass.sets.size(), grass.cells.size(), grass_dropped_quads, grass.gras_missing);
+    if (!grass_est.empty()) {
+        std::vector<double> e = grass_est;
+        std::sort(e.begin(), e.end());
+        double sum = 0;
+        for (double v : e) sum += v;
+        const double mean = sum / e.size();
+        const double vita_area = M_PI * opt.grass_radius * opt.grass_radius / (OSK_CELL_SIZE * OSK_CELL_SIZE);  // in cells
+        const double k = (OSK_GRASS_SKYRIM_SPACING / opt.grass_spacing) * (OSK_GRASS_SKYRIM_SPACING / opt.grass_spacing);
+        appendf(rep, "grass cost (estimate from GRAS density x terrain layer weights): expected instances per grass cell at Skyrim spacing %.0f: "
+                     "mean %.0f, median %.0f, max %.0f; Vita budget (spacing %.0f, radius %.0f = %.2f cells, density kept = probability x %.3f): "
+                     "mean %.0f, max %.0f instances in view range\n",
+                OSK_GRASS_SKYRIM_SPACING, mean, e[e.size() / 2], e.back(), opt.grass_spacing, opt.grass_radius, vita_area, k,
+                mean * vita_area * k, e.back() * vita_area * k);
+    }
+    for (size_t i = 0; i < grass.types.size(); i++) {
+        const OskGrassType &g = grass.types[i];
+        appendf(rep, "  GRAS 0x%08X %-28s density %3u slope %2u..%2u water %u/%u pos %.0f height %.2f color %.2f wave %.1f flags 0x%X %s\n", g.form_id,
+                g.editor_id, g.density, g.min_slope, g.max_slope, g.units_from_water, g.water_mode, g.position_range, g.height_range,
+                g.color_range, g.wave_period, g.flags, grass.models[i].c_str());
+    }
     if (!opt.archive_files.empty()) {
         std::set<std::string> have(opt.archive_files.begin(), opt.archive_files.end());
         std::vector<std::string> miss_m, miss_t;

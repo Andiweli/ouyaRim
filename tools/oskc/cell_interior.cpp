@@ -1,5 +1,6 @@
 // Interior cell conversion. See cell_interior.h.
 #include "cell_interior.h"
+#include "landscape_convert.h"
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -114,6 +115,7 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
     DoorStats ds;
     Accum acc;
     acc.refs_csv = "cell_form_id,form_id,base_form_id,base_type,base_edid,cell_x,cell_y,flags,model,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,scale\n";
+    std::set<u32> water_used;
     int no_data = 0, negative_xrds = 0, enable_parents = 0, lighting_template_used = 0, lighting_template_missing = 0,
         lighting_none = 0;
 
@@ -168,6 +170,12 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
             if (std::fabs(w) < 1e8f) ch.water_height = w;
         }
         if (dflags & 0x2) ch.flags |= OSK_CELLF_HAS_WATER;
+        if (const auto *s = cd.find(tag("XCWT")); s && s->size >= 4) {  // [B6] water type (0 = engine default)
+            u32 v;
+            std::memcpy(&v, s->data, 4);
+            ch.water_form_id = lo.resolve(cr->plugin, v);
+            if (dflags & 0x2) water_used.insert(ch.water_form_id);
+        }
         std::memcpy(ch.ambient, lt.ambient, 4);
         std::memcpy(ch.directional, lt.directional, 4);
         std::memcpy(ch.fog_near_color, lt.fog_near_color, 4);
@@ -259,10 +267,32 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
     }
     out.meshes = acc.meshes;
     out.refs_csv = std::move(acc.refs_csv);
+    out.enable_parents = acc.enable_parent_total;
+    {  // [B6] OSKQ water table for interiors (world 0)
+        std::vector<OskWaterType> wt;
+        for (u32 f : water_used) {
+            const Record *r = lo.winner(f);
+            RecordData x;
+            if (!r || r->type != tag("WATR") || !lo.read(*r, x)) continue;
+            OskWaterType t;
+            std::vector<std::string> noise;
+            landscape::decode_watr(lo, *r, x, t, noise);
+            for (const auto &n : noise) if (!n.empty()) out.extra_textures.insert(n);
+            wt.push_back(t);
+        }
+        landscape::WaterWorld ww;
+        world::Payload p;
+        landscape::build_water_payload(ww, wt, p.bytes);
+        p.key = osk_water_table_key(0);
+        p.type = OSK_ASSET_WORLD;
+        p.name = "water:interiors";
+        out.payloads.push_back(std::move(p));
+        out.water_types = (int)wt.size();
+    }
 
     // ---- report ---------------------------------------------------------------------------------
     appendf(rep, "\ncells: %zu, refs: %d (rendered %d, markers %d, base without model %d, unknown base type %d, lights %d), "
-                 "spheres estimated: %d, refs without DATA: %d, enable-parent refs: %d, light refs with XRDS <= 0 (ignored): %d\n",
+                 "spheres estimated: %d, refs without DATA: %d, enable-parent refs (XESP, stored v1.4): %d, light refs with XRDS <= 0 (ignored): %d\n",
             out.cells.size(), out.total_refs, out.total_rendered, acc.marker_total, acc.no_model_total, acc.unknown_total,
             acc.light_total, acc.estimated_total, no_data, enable_parents, negative_xrds);
     appendf(rep, "lighting: template fields used in %d cells, template missing %d, no lighting %d\n", lighting_template_used,

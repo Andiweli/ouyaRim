@@ -50,6 +50,9 @@ struct TerrainBuildStats {
     int dropped_layers[4] = {};
     int source_layers[4] = {};   // additional layers in source (before dropping)
     std::vector<std::string> textures;  // normalised diffuse paths referenced
+    // [B6] LTEX form id per stored layer slot (0 = base, 1..4 = layer_keys[1..4]); 0 = default texture / unused.
+    u32 slot_ltex[4][OSK_TERRAIN_QUAD_LAYERS] = {};
+    std::vector<u32> dropped_ltex[4];   // LTEX ids of the layers that were dropped (beyond the 4 strongest)
 };
 
 // Map an LTEX form id (0 = default) to a normalised diffuse texture path ("textures/landscape/dirt02.dds").

@@ -185,6 +185,10 @@ bool build_terrain_payload(const LandData &land, u32 world_form_id, int gx, int 
         for (size_t k = 0; k < tot.size() && keep.size() < 4; k++) keep.push_back(tot[k].second);
         std::sort(keep.begin(), keep.end());  // draw order
         OskTerrainQuad &tq = hd.quad[q];
+        st.slot_ltex[q][0] = lq.has_base ? lq.base_ltex : 0;
+        for (size_t k = 0; k < keep.size(); k++) st.slot_ltex[q][1 + k] = layers[keep[k]]->ltex;
+        for (size_t i = 0; i < n; i++)
+            if (std::find(keep.begin(), keep.end(), i) == keep.end()) st.dropped_ltex[q].push_back(layers[i]->ltex);
         std::string bt = resolve(lq.has_base ? lq.base_ltex : 0);
         tq.layer_keys[0] = bt.empty() ? 0 : osk_path_key(bt.c_str());
         if (!bt.empty()) st.textures.push_back(bt);

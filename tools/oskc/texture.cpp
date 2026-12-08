@@ -113,8 +113,13 @@ bool is_lod_objects_atlas(const std::string &p) {
     return f.find(".objects.dds") != std::string::npos || f.find(".objects_n.dds") != std::string::npos;
 }
 
+bool is_tree_lod_atlas(const std::string &p) {
+    return starts_with(p, "textures/terrain/") && p.find("/trees/") != std::string::npos && ends_with(p, "treelod.dds");
+}
+
 u32 tex_cap_for(const std::string &p, OskTexClass c, const TexOptions &o) {
     if (is_lod_objects_atlas(p)) return o.lod_objects_atlas_cap;
+    if (is_tree_lod_atlas(p)) return o.tree_lod_atlas_cap;
     if (c == OSK_TEXCLASS_LOD && starts_with(p, "textures/lod/")) return o.lod_atlas_cap;
     return o.cap[c];
 }

@@ -131,7 +131,12 @@ bool decode_ref(const esm::LoadOrder &lo, const Record &r, const RecordData &d, 
     if (r.flags & esm::REC_INITIALLY_DISABLED) fl |= OSK_REFF_DISABLED;
     if (r.flags & esm::REC_VISIBLE_DISTANT) fl |= OSK_REFF_VISIBLE_DISTANT;
     if (ro.is_map_marker) fl |= OSK_REFF_MARKER;
-    if (d.find(tag("XESP"))) ro.enable_parent = true;
+    if (const auto *s = d.find(tag("XESP")); s && s->size >= 4) {
+        ro.enable_parent = true;
+        ro.enable_parent_form = lo.resolve(r.plugin, rd32(s->data));
+        ro.enable_parent_flags = s->size >= 5 ? s->data[4] : 0;
+        fl |= OSK_REFF_ENABLE_PARENT;
+    }
     ro.r.flags = fl;
     world::skyrim_ref_matrix(ro.r.pos, ro.r.rot, scale, ro.r.world);
     ro.r.mesh_index = 0xFFFF;
@@ -303,6 +308,35 @@ void serialize_cell(OskCellHeader &ch, std::vector<RefOut *> &rlist, const world
         std::memcpy(outb.data() + ch.mesh_offset + i * 8, &k, 8);
     }
     if (!clights.empty()) std::memcpy(outb.data() + ch.light_offset, clights.data(), clights.size() * sizeof(OskCellLight));
+    // [v1.4] XESP enable parents (refs are stored in rlist order, sorted by form id)
+    std::vector<OskCellEnableParent> eps;
+    for (size_t i = 0; i < rlist.size(); i++) {
+        const RefOut *ro = rlist[i];
+        if (!ro->enable_parent) continue;
+        OskCellEnableParent ep{};
+        ep.ref_index = (u32)i;
+        ep.parent_form_id = ro->enable_parent_form;
+        ep.flags = ro->enable_parent_flags;
+        ep.parent_ref_index = 0xFFFFFFFFu;
+        auto it = std::lower_bound(rlist.begin(), rlist.end(), ep.parent_form_id,
+                                   [](const RefOut *a, u32 f) { return a->r.form_id < f; });
+        if (it != rlist.end() && (*it)->r.form_id == ep.parent_form_id) {
+            ep.parent_ref_index = (u32)(it - rlist.begin());
+            acc.enable_parent_same_cell++;
+        }
+        acc.enable_parent_total++;
+        if (ep.flags & OSK_ENABLE_PARENT_OPPOSITE) acc.enable_parent_opposite++;
+        eps.push_back(ep);
+    }
+    ch.enable_parent_count = (u32)eps.size();
+    ch.enable_parent_offset = 0;
+    if (!eps.empty()) {
+        size_t eoff = outb.size();  // already 16-aligned
+        ch.enable_parent_offset = (u32)eoff;
+        outb.resize(align_up(eoff + eps.size() * sizeof(OskCellEnableParent), 16), 0);
+        std::memcpy(outb.data() + eoff, eps.data(), eps.size() * sizeof(OskCellEnableParent));
+    }
+    std::memcpy(outb.data(), &ch, sizeof ch);
 }
 
 // ---------------------------------------------------------------------------------------------
