@@ -633,3 +633,12 @@ named new field/flag rather than changing existing layouts.
       `OSK_OCC_REF_SRC`, `OSK_OCC_CREDIT`, `OSK_OCC_PLANAR_MIN`.
   - gpu_matrix variant `occlusion_off` (a no-op unless the run enables occlusion).
   - Route CSV columns `occ_refs_culled`, `occ_draws_culled`, `occ_boxes`, `occ_us`.
+
+- **Drawn scene independent of camera history (T-W3, 2026-12-08, additive):** `engine/world/world.h`
+  `OskWorldConfig.draw_keep_ring` (default 0): exterior cells kept only by `hysteresis` (outside the wanted detail
+  squares of the camera and the prediction) stay resident but are not drawn and do not hide object LOD blocks; their
+  terrain still draws. A cell drawn again after a gap scales in (T-S1/T-P5 fade). 1 = pre-T-W3 (draw every ready
+  cell). Switch: host `OSK_WORLD_DRAW_KEEP_RING=1`, Vita `ux0:data/opensk/draw_keep_ring.txt`. `OskWorldStats` gains
+  `cells_ring_hidden` (last build_draws).
+- **Per-mesh LOD threshold default 2.0 px (T-LOD2, 2026-12-08):** `osk_gfx_set_mesh_lod` / Vita `gfx_mesh_lod_px`
+  default 20 (tenths); osk-sim mock and `OskWorldConfig.occlusion_lod_px` follow.

@@ -1531,3 +1531,29 @@ in like a cell that just became ready. `OskWorldStats.cells_ring_hidden`. A/B sw
 **Measurement (HOST).** bridge_idle after approach: 1,770 → **1,115** draws (cold start 1,116); with
 `OSK_WORLD_DRAW_KEEP_RING=1` 1,770 again. Route set vs baselines: no regression beyond thresholds (vista draws −5.9%).
 59/59 tests, check_no_gl OK.
+
+**Measurement (HARDWARE, full run = routes then matrix, 1041b0b, mesh LOD 1.0 px; vs the 7c9bef2 full runs 8a/8b).**
+Results: bench/hardware/engine_20261208_2032_1041b0b_w3_on.
+
+| matrix pose (GPU median) | 7c9bef2 full1 / full2 | 1041b0b T-W3 |
+|---|---|---|
+| riverwood_bridge | 42.73 / 41.15 ms, 1,859 draws, 683k tris | **28.61 ms**, 1,176 draws, 522k tris |
+| whiterun_vista | 22.17 / 22.24 | 22.19 |
+| meadow_grass | 21.84 / 21.70 | 21.74 |
+| riverwood_overlook | 25.32 / 25.53 | 25.36 |
+| riverwood_inn | 16.73 / 16.88 | 16.82 |
+
+| route (frame ms) | 7c9bef2 full1 avg / p50 / unsampled avg, p99, max | T-W3 | draws |
+|---|---|---|---|
+| riverwood_approach | 45.73 / 40.69 / 43.10, 76.12, 86.38 | 42.60 / **33.38** / 39.90, 71.10, 74.20 | 1,580 → 1,506 |
+| riverwood_bridge_idle | 39.64 / 33.37 | 37.76 / 33.37 | 1,794 → 1,140 |
+| whiterun_plains_vista | 43.05 / 33.42 / unsampled hitches 130 | **34.20** / 33.37 / 6 | 1,736 → 736 |
+| riverwood_walk / flythrough | 37.57 / 37.81 | 38.04 / 37.58 | unchanged |
+
+- The approach "unsampled hitches" count rises 89 → 126 only because its median fell from 40.7 to 33.4 ms: the hitch
+  threshold is 1.5 × median, so ordinary 50 ms (one missed vsync) frames now count. avg, p99 and max all dropped.
+- 0 allocation failures on every route.
+
+**Decision.** Adopted (default `draw_keep_ring` 0). The bridge pose in normal play is now ≈ 28–29 ms GPU at 1.0 px,
+under the 33 ms target, and the earlier "41 ms bridge" was this history-dependent extra ring. A same-build A/B
+(`--file draw_keep_ring.txt=1`) at HEAD follows.

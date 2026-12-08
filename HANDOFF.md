@@ -505,3 +505,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Optional HARDWARE confirmation: copy the table to `~/OpenSK-Vita-data/occluders.osk` (a new file), then run
       `scripts/vita_auto.sh --pak occluders.osk --file occlusion.txt=1 --tag o1_occ`. Compare matrix `baseline` vs
       `occlusion_off`, and the route `occ_us` / `world_ms` columns.
+
+- **T-W3 + T-LOD2 (lead, 2026-12-08): the 41 ms bridge was history-dependent.** Matrix-only (cold) runs drew the bridge
+  at 28.6 ms, full runs (after the routes) at 41–43 ms: hysteresis cells (7×7 kept, 5×5 wanted) drew all their refs
+  and hid their L4 object LOD. Now they stay resident but are not drawn (`draw_keep_ring` 0). HARDWARE full run:
+  bridge 28.61 ms, vista route 43.05 → 34.20 ms avg. Mesh LOD default 2.0 px (−1.0 ms bridge/overlook, PSNR ≥ 42.8 dB).
+  - The matrix scene used to depend on whether routes ran first; it no longer does. Compare new runs only with runs
+    from 1041b0b on.
+  - Remaining checks: LOD/ring transitions in motion on the Vita screen (pop at 2–3 cells when a cell leaves or
+    re-enters the wanted squares; re-entry scales in).
