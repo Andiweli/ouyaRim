@@ -843,6 +843,7 @@ static void audio_init(void) {
         mounted += osk_audio_mount(path) == OSK_OK;
     }
     A.audio_ok = 1;
+    osk_soundscape_preload(A.cfg.data_root); /* T-P4: not a sync read in the first frame */
     OSK_LOGI("app: audio ok, %d/4 packs", mounted);
 }
 

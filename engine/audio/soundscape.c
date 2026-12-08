@@ -209,6 +209,12 @@ static void init_from_pak(const char *root)
     S.owned = blob;
 }
 
+void osk_soundscape_preload(const char *data_root)
+{
+    if (osk_audio_state && !S.tried)
+        init_from_pak(data_root);
+}
+
 void osk_soundscape_shutdown(void)
 {
     if (S.enabled) {

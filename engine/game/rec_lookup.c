@@ -137,6 +137,16 @@ u32 osk_rec_lookup_list(const OskRecLookup *t, OskRecList l, u32 eu, u32 *out, u
     return rec_read(t, off, out, bytes) ? n : 0;
 }
 
+int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 eu, u32 cap, u32 *off, u32 *bytes) {
+    if (!t->ok || !l.count || !eu || !cap) return -1;
+    u32 n = l.count < cap ? l.count : cap;
+    const OskPakEntry *e = (const OskPakEntry *)t->entry;
+    *off = t->hdr.lists_offset + l.first * eu * 4u;
+    *bytes = n * eu * 4u;
+    if ((u64)*off + *bytes > e->size) return -1;
+    return t->res && *off >= t->res_off && (u64)*off + *bytes <= (u64)t->res_off + t->res_size;
+}
+
 int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap) {
     if (!pool->ok || !cap) return 0;
     const OskPakEntry *e = (const OskPakEntry *)pool->entry;

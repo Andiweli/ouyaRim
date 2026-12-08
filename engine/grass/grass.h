@@ -8,7 +8,8 @@
  * quantised to the chunk, so a chunk costs one draw per grass type and no per-frame CPU work besides culling.
  * grass_v fades blades into the alpha test over the last `fade_band` units of the radius.
  *
- * Inputs: OSKG table and GRAS meshes (read synchronously at open: ~10 KB + 26 small meshes), the cell's OSKL terrain
+ * Inputs: OSKG table and GRAS meshes (T-P4: streamed at open, ~10 KB + 26 small meshes, drawing starts when all have
+ * arrived; kept while the player is in an interior so the way back out reads nothing), the cell's OSKL terrain
  * payload (async read into a staging heap) for layer weights, heights and normals. Water grasses (units_from_water
  * != 0) are skipped like osk-view (the cell water height is not available to this module yet).
  * Budgets: max_chunks resident, max_instances / max_verts per chunk, max_builds_per_frame, max_tris_drawn
@@ -55,7 +56,7 @@ typedef struct OskGrassStats {
 void osk_grass_default_config(OskGrassConfig *cfg);
 OskResult osk_grass_init(const OskGrassConfig *cfg);
 void osk_grass_shutdown(void);
-/* One frame: (re)opens the OSKG table when world_form changes (0 = interior / closed: no grass), builds chunks that
+/* One frame: (re)opens the OSKG table when world_form changes (0 = interior: no grass, chunks freed, table kept), builds chunks that
  * entered the radius, releases far ones, appends draws to out. */
 void osk_grass_frame(const OskFrameView *view, OskDrawList *out, u32 world_form);
 const OskGrassStats *osk_grass_stats(void);

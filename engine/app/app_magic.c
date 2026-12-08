@@ -10,6 +10,7 @@
 #include "actor/actor.h"
 #include "audio/audio.h"
 #include "core/log.h"
+#include "asset/stream.h"
 #include "core/profile.h"
 #include "game/collision.h"
 #include "game/player_body.h"
@@ -53,7 +54,8 @@ static struct {
     /* menu */
     int menu, menu_sel;
     /* NPC resistances (race + NPC ability spells), by actor ref */
-    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; } rc[RES_CACHE];
+    /* T-P4: NPC_ spell lists are outside the resident NPC_ rows: streamed on first sight (was 1 sync read) */
+    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending; } rc[RES_CACHE];
     u32 rc_n;
     u32 cap_npc[OSK_MAGIC_MAX_TARGETS], cap_ref[OSK_MAGIC_MAX_TARGETS], cap_n;
     OskRecLookup npc, race;
@@ -80,24 +82,56 @@ static struct {
 } M;
 
 /* ------------------------------------------------------------------ hooks */
-static const f32 *npc_resist(u32 ref) {
+static int rc_find(u32 ref) {
     for (u32 i = 0; i < M.rc_n; i++)
-        if (M.rc[i].ref == ref) return M.rc[i].res;
-    return NULL;
+        if (M.rc[i].ref == ref) return (int)i;
+    return -1;
 }
 
-static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight (load-time reads, at most once per ref) */
-    if (npc_resist(ref) || !M.data.ok) return;
+static const f32 *npc_resist(u32 ref) {
+    int i = rc_find(ref);
+    return i >= 0 && !M.rc[i].pending ? M.rc[i].res : NULL;
+}
+
+/* T-P4: the NPC's own spell list arrived (race spells were copied from the resident RACE table at request time) */
+static void npc_list_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    (void)dst;
+    u32 slot = (u32)(uintptr_t)user;
+    if (slot >= RES_CACHE || M.rc[slot].sid != id || !M.rc[slot].pending) return; /* slot reused: buffer is in M */
+    M.rc[slot].sid = 0;
+    M.rc[slot].pending = 0;
+    if (r != OSK_OK) return;
+    u32 kn = size / 4u, k = M.rc[slot].race_k;
+    memmove(M.rc[slot].forms + kn, M.rc[slot].forms + 12, k * 4u); /* [npc list | race list] */
+    if (kn + k) osk_magic_resist_from_spells(&M.data, M.rc[slot].forms, kn + k, M.rc[slot].res);
+}
+
+static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once per ref */
+    if (rc_find(ref) >= 0 || !M.data.ok) return;
     u32 slot = M.rc_n < RES_CACHE ? M.rc_n++ : (ref % RES_CACHE);
+    if (M.rc[slot].pending && M.rc[slot].sid && osk_stream_cancel(M.rc[slot].sid) == 0) return; /* read running into it */
     M.rc[slot].ref = ref;
+    M.rc[slot].pending = 0;
+    M.rc[slot].sid = 0;
     memset(M.rc[slot].res, 0, sizeof M.rc[slot].res);
     OskRecNpc n;
     OskRecRace r;
-    u32 forms[24], k = 0;
-    if (osk_rec_lookup_row(&M.npc, npc_id, &n, sizeof n)) {
-        k += osk_rec_lookup_list(&M.npc, n.spells, 1, forms, 12);
-        if (osk_rec_lookup_row(&M.race, n.race, &r, sizeof r)) k += osk_rec_lookup_list(&M.race, r.spells, 1, forms + k, 12);
+    u32 *forms = M.rc[slot].forms, k = 0, kr = 0, off = 0, bytes = 0;
+    if (!osk_rec_lookup_row(&M.npc, npc_id, &n, sizeof n)) return;
+    if (osk_rec_lookup_row(&M.race, n.race, &r, sizeof r)) kr = osk_rec_lookup_list(&M.race, r.spells, 1, forms + 12, 12);
+    int res = osk_rec_lookup_list_range(&M.npc, n.spells, 1, 12, &off, &bytes);
+    if (res == 0) { /* not resident: stream the list, resist stays 0 until it lands (a few frames) */
+        M.rc[slot].race_k = kr;
+        M.rc[slot].pending = 1;
+        M.rc[slot].sid = osk_stream_request_entry((const OskPak *)M.npc.pak, (const OskPakEntry *)M.npc.entry, off, forms,
+                                                  bytes, 0x7ffffc00u, npc_list_done, (void *)(uintptr_t)slot);
+        if (M.rc[slot].sid) return;
+        M.rc[slot].pending = 0; /* pool full: resist from the race spells only */
+    } else if (res == 1) {
+        k = osk_rec_lookup_list(&M.npc, n.spells, 1, forms, 12);
     }
+    memmove(forms + k, forms + 12, kr * 4u);
+    k += kr;
     if (k) osk_magic_resist_from_spells(&M.data, forms, k, M.rc[slot].res);
 }
 
@@ -311,6 +345,9 @@ void app_magic_init(const AppMagicInit *in) {
 
 void app_magic_shutdown(void) {
     if (!M.data.ok && !M.ok) return;
+    for (u32 i = 0; i < RES_CACHE; i++) /* T-P4: list reads in flight write into M.rc */
+        if (M.rc[i].pending && M.rc[i].sid && osk_stream_cancel(M.rc[i].sid) == 0)
+            for (int spin = 0; M.rc[i].pending && spin < 100000; spin++) osk_stream_pump(1000);
     osk_magic_cancel(&M.m);
     osk_magic_fx_shutdown();
     osk_rec_lookup_close(&M.npc);

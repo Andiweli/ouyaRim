@@ -37,6 +37,10 @@ int osk_rec_lookup_row(const OskRecLookup *t, u32 key, void *out, u32 cap);
 int osk_rec_lookup_row_at(const OskRecLookup *t, u32 index, void *out, u32 cap);
 /* Copies list entries (entry_u32s words each) of `l` into out (at most cap_entries). Returns entries copied. */
 u32 osk_rec_lookup_list(const OskRecLookup *t, OskRecList l, u32 entry_u32s, u32 *out, u32 cap_entries);
+/* T-P4: payload byte range [*off, *off + *bytes) of list l (at most cap_entries). Returns 1 when it is resident
+ * (osk_rec_lookup_list copies it without a pak read), 0 when osk_rec_lookup_list would read the pak (game-thread
+ * callers stream the range instead: t->pak / t->entry, osk_stream_request_entry), -1 for an empty / bad list. */
+int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 entry_u32s, u32 cap_entries, u32 *off, u32 *bytes);
 /* NUL-terminated string at `off` of a string pool table ('STRP'): copies up to cap-1 bytes. */
 int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap);
 

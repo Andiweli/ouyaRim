@@ -13,3 +13,11 @@ if(TARGET osk-sim AND Python3_Interpreter_FOUND)
             ${OSK_ROOT}/bench/routes/riverwood_approach.route ${CMAKE_BINARY_DIR}/stream_readiness_tmp)
   set_tests_properties(stream_readiness_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+# T-P4: no synchronous game-thread file read after init on the walk, flythrough and interior routes (HOST, memory-card
+# storage model, paced, ~40 s; every frame from route start counts). Skipped (77) without the converted paks.
+if(TARGET osk-sim AND Python3_Interpreter_FOUND)
+  add_test(NAME sync_io_real
+    COMMAND ${Python3_EXECUTABLE} ${OSK_ROOT}/tests/sync_io_test.py $<TARGET_FILE:osk-sim>
+            ${OSK_ROOT}/bench/routes ${CMAKE_BINARY_DIR}/sync_io_tmp)
+  set_tests_properties(sync_io_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()

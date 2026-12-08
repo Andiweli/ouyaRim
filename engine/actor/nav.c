@@ -585,7 +585,7 @@ void osk_nav_set_location(u32 world, u32 cell) {
     N.search_active = 0;
     N.world = world;
     N.cell = world ? 0u : cell;
-    if (!world && cell) slot_load(0, cell, 1);
+    if (!world && cell) slot_load(0, cell, 0); /* T-P4: streamed (was a sync read on the game thread) */
 }
 
 OskResult osk_nav_load_memory(const void *payload, u32 size) {

@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "asset/pak.h"
+#include "asset/stream.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -68,24 +69,112 @@ static void *table(u32 fourcc) {
     return hold(read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL));
 }
 
-/* Class payloads: demand loaded with a synchronous read (classes are small, a few KB; v1 never unloads). Kept on
- * a list (16-byte link header keeps the payload 16-byte aligned) and freed at shutdown. */
+/* Class payloads: demand loaded, never unloaded (v1). Kept on a list (16-byte link header keeps the payload 16-byte
+ * aligned) and freed at shutdown.
+ * T-P4: after init the VM loads classes asynchronously: class_request streams the payload (osk_stream, IO thread) and
+ * the VM suspends / queues whatever needed it (script_vm.h); load_class then returns the resident copy. Synchronous
+ * reads remain for init (start-game quests), save flushes and loads. */
 typedef struct ClassNode { struct ClassNode *next; u32 size; u32 pad[2]; } ClassNode;
 static ClassNode *g_classes;
+#define CLS_CAP 4096u /* > VM max_classes (1024 default) */
+enum { CE_NONE = 0, CE_PENDING, CE_READY, CE_MISSING };
+typedef struct ClassEnt { u32 name; u8 state; OskStreamId sid; ClassNode *node, *pend; } ClassEnt;
+static ClassEnt *g_cls; /* open addressing by name id */
+static struct { u32 requests, sync_loads, sync_after_init, failed; int after_init; } g_cst;
+
+static ClassEnt *cls_ent(u32 name, int create) {
+    if (!g_cls) {
+        if (!create) return NULL;
+        g_cls = (ClassEnt *)calloc(CLS_CAP, sizeof(ClassEnt));
+        if (!g_cls) return NULL;
+        osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)(CLS_CAP * sizeof(ClassEnt)));
+    }
+    u32 m = CLS_CAP - 1;
+    for (u32 i = (name * 2654435761u) & m, n = 0; n < CLS_CAP; i = (i + 1) & m, n++) {
+        if (g_cls[i].name == name && g_cls[i].state) return &g_cls[i];
+        if (!g_cls[i].state) {
+            if (!create) return NULL;
+            g_cls[i].name = name;
+            return &g_cls[i];
+        }
+    }
+    return NULL;
+}
+
+static void cls_keep(ClassEnt *c, ClassNode *n, u32 size) {
+    n->next = g_classes;
+    n->size = size;
+    g_classes = n;
+    osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)size);
+    c->node = n;
+    c->state = CE_READY;
+}
+
+static void on_class(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    ClassNode *n = (ClassNode *)dst - 1;
+    ClassEnt *c = cls_ent((u32)(uintptr_t)user, 0);
+    if (!c || c->state != CE_PENDING || c->sid != id) { free(n); return; } /* cancelled */
+    c->sid = 0;
+    c->pend = NULL;
+    if (r != OSK_OK) { free(n); c->state = CE_MISSING; g_cst.failed++; return; }
+    cls_keep(c, n, size);
+}
+
+static int class_request(void *user, u32 name_id, u64 key) {
+    (void)user;
+    ClassEnt *c = cls_ent(name_id, 1);
+    if (!c) return 1; /* table full: synchronous load */
+    if (c->state == CE_READY || c->state == CE_MISSING) return 1;
+    if (c->state == CE_PENDING) return 0;
+    const OskPakEntry *e = G.scr ? osk_pak_find(G.scr, key) : NULL;
+    if (!e) { c->state = CE_MISSING; return 1; }
+    ClassNode *n = (ClassNode *)malloc(sizeof(ClassNode) + e->size);
+    if (!n) return 1;
+    c->sid = osk_stream_request_entry(G.scr, e, 0, n + 1, e->size, 0x7ffffe80u, on_class, (void *)(uintptr_t)name_id);
+    if (!c->sid) { free(n); return 0; } /* pool full: ask again next time */
+    c->pend = n;
+    c->state = CE_PENDING;
+    g_cst.requests++;
+    return 0;
+}
+
 static const void *load_class(void *user, u32 name_id, u64 key, u32 *size) {
     (void)user;
-    (void)name_id;
+    ClassEnt *c = cls_ent(name_id, 1);
+    if (c && c->state == CE_PENDING) { /* needed now (save flush): take it from the IO thread or read it here */
+        if (osk_stream_cancel(c->sid) == 1) { /* not started: no callback, the buffer is ours */
+            free(c->pend);
+            c->pend = NULL;
+            c->sid = 0;
+            c->state = CE_NONE;
+        } else {
+            for (int spin = 0; c->state == CE_PENDING && spin < 200000; spin++) osk_stream_pump(1000);
+        }
+    }
+    if (c && c->state == CE_READY) { *size = c->node->size; return c->node + 1; }
+    if (c && c->state == CE_MISSING) return NULL;
     const OskPakEntry *e = G.scr ? osk_pak_find(G.scr, key) : NULL;
     if (!e) return NULL;
     ClassNode *n = (ClassNode *)malloc(sizeof(ClassNode) + e->size);
     if (!n) return NULL;
     if (osk_pak_read_sync(G.scr, e, 0, n + 1, e->size) != (s64)e->size) { free(n); return NULL; }
-    n->next = g_classes;
-    n->size = e->size;
-    g_classes = n;
-    osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
+    g_cst.sync_loads++;
+    if (g_cst.after_init) g_cst.sync_after_init++;
+    if (c) cls_keep(c, n, e->size);
+    else {
+        n->next = g_classes;
+        n->size = e->size;
+        g_classes = n;
+        osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
+    }
     *size = e->size;
     return n + 1;
+}
+
+void osk_quest_class_load_stats(u32 *requests, u32 *sync_loads, u32 *sync_after_init) {
+    if (requests) *requests = g_cst.requests;
+    if (sync_loads) *sync_loads = g_cst.sync_loads;
+    if (sync_after_init) *sync_after_init = g_cst.sync_after_init;
 }
 
 void osk_quest_app_default_config(OskQuestAppConfig *cfg) {
@@ -147,6 +236,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     sc.mem_size = G.vm_mem_size;
     sc.max_events = 1024;
     sc.load_class = load_class;
+    sc.class_request = class_request; /* T-P4: used once async classes are on (end of init) */
     sc.form_is_a = osk_quest_vm_form_is_a;
     sc.attach_on_demand = osk_quest_vm_attach_on_demand;
     sc.host_user = &G.vmu;
@@ -172,6 +262,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     if (cfg->start_game_quests) osk_quest_sys_start_game(G.qs, cfg->new_game_quest);
     else if (cfg->new_game_quest) osk_quest_start(G.qs, cfg->new_game_quest);
     G.ok = 1;
+    /* T-P4: from here on class loads are streamed (the stream must be up; tools without it stay synchronous) */
+    g_cst.after_init = 1;
+    if (osk_stream_initialized()) osk_script_set_async_classes(G.vm, 1);
     OSK_LOGI("quest: init %.1f ms, data %u KB, VM %u KB, state %u KB", (double)(osk_time_us() - t0) / 1000.0,
              (unsigned)(G.held_bytes >> 10), (unsigned)(G.vm_mem_size >> 10), (unsigned)(G.qs_mem_size >> 10));
     return OSK_OK;
@@ -212,6 +305,17 @@ void osk_quest_shutdown(void) {
     free(G.qs_mem);
     if (G.rec) osk_pak_unmount(G.rec);
     if (G.scr) osk_pak_unmount(G.scr);
+    if (g_cls) { /* T-P4: reads in flight write into class nodes */
+        for (u32 i = 0; i < CLS_CAP; i++)
+            if (g_cls[i].state == CE_PENDING) {
+                if (osk_stream_cancel(g_cls[i].sid) == 1) free(g_cls[i].pend); /* not started: no callback */
+                else for (int spin = 0; g_cls[i].state == CE_PENDING && spin < 200000; spin++) osk_stream_pump(1000);
+            }
+        osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)(CLS_CAP * sizeof(ClassEnt)));
+        free(g_cls);
+        g_cls = NULL;
+    }
+    memset(&g_cst, 0, sizeof g_cst);
     while (g_classes) {
         ClassNode *n = g_classes;
         g_classes = n->next;

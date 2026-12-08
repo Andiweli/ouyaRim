@@ -48,6 +48,9 @@ typedef struct OskSoundscapeStats {
 /* Optional explicit init with a table already in memory (tests); `table` must stay valid. */
 OskResult osk_soundscape_init_table(const void *table, u32 size);
 void osk_soundscape_update(const OskSoundscapeInput *in);
+/* T-P4: mounts soundscape.osk and loads its table now (app init, after osk_audio_init) instead of on the first
+ * osk_soundscape_update (a synchronous pak read on the game thread in the first frame). Safe to call once. */
+void osk_soundscape_preload(const char *data_root);
 /* Stops every voice the soundscape owns and forgets the table (also done by osk_audio_shutdown). */
 void osk_soundscape_shutdown(void);
 void osk_soundscape_get_stats(OskSoundscapeStats *out);

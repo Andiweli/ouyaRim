@@ -60,6 +60,8 @@ typedef struct OskStreamStats {
     u32 latency_hist[OSK_STREAM_LAT_BUCKETS]; /* request -> read complete */
     u32 last_pump_callbacks;
     u32 last_pump_us;
+    u32 last_pump_max_cb_us; /* T-P4: slowest single completion callback of the last pump / of the session */
+    u32 max_cb_us;
 } OskStreamStats;
 
 void osk_stream_default_config(OskStreamConfig *cfg);
@@ -88,6 +90,8 @@ u32 osk_stream_pump(u32 budget_us);
 
 /* Test/loading-screen control: while paused the IO thread starts no new reads. */
 void osk_stream_pause(int paused);
+/* T-P4: 1 after osk_stream_init (and before shutdown): callers with a synchronous fallback (tools, tests) check it. */
+int osk_stream_initialized(void);
 /* 1 when nothing is queued, in flight or awaiting pump. */
 int osk_stream_idle(void);
 const OskStreamStats *osk_stream_stats(void);

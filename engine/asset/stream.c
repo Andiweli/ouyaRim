@@ -7,6 +7,40 @@
 #include "asset/asset_shim.h"
 #include "asset/pak_internal.h"
 
+#if !defined(__vita__)
+#include <dlfcn.h>
+/* T-P4 host profiling: OSK_STREAM_PROFILE=1 keeps per-callback-function count / total / max on the main thread and
+ * prints them at osk_stream_shutdown (find which completion handler costs the stream zone). */
+typedef struct CbProf { OskStreamCallback fn; u32 n; u64 us; u32 max_us; } CbProf;
+static CbProf s_prof[32];
+static int s_prof_on = -1;
+static void prof_add(OskStreamCallback fn, u32 us) {
+    if (s_prof_on < 0) s_prof_on = getenv("OSK_STREAM_PROFILE") != NULL;
+    if (!s_prof_on) return;
+    for (int i = 0; i < 32; i++) {
+        if (s_prof[i].fn && s_prof[i].fn != fn) continue;
+        s_prof[i].fn = fn;
+        s_prof[i].n++;
+        s_prof[i].us += us;
+        if (us > s_prof[i].max_us) s_prof[i].max_us = us;
+        return;
+    }
+}
+static void prof_dump(void) {
+    if (s_prof_on <= 0) return;
+    for (int i = 0; i < 32 && s_prof[i].fn; i++) {
+        Dl_info di;
+        const char *nm = dladdr((void *)(uintptr_t)s_prof[i].fn, &di) && di.dli_sname ? di.dli_sname : "?";
+        fprintf(stderr, "[stream_profile] %-28s %6u calls  total %8.2f ms  avg %7.1f us  max %6u us\n", nm, s_prof[i].n,
+                (double)s_prof[i].us / 1000.0, s_prof[i].n ? (double)s_prof[i].us / s_prof[i].n : 0.0, s_prof[i].max_us);
+    }
+    memset(s_prof, 0, sizeof s_prof);
+}
+#else
+#define prof_add(fn, us) ((void)0)
+#define prof_dump() ((void)0)
+#endif
+
 enum { REQ_FREE = 0, REQ_QUEUED, REQ_READING, REQ_DONE };
 
 typedef struct StreamReq {
@@ -251,6 +285,7 @@ OskResult osk_stream_init(const OskStreamConfig *cfg) {
 
 void osk_stream_shutdown(void) {
     if (!S.initialized) return;
+    prof_dump();
     oskshim_mutex_lock(&S.lock);
     S.shutdown = 1;
     oskshim_mutex_unlock(&S.lock);
@@ -355,7 +390,7 @@ void osk_stream_set_priority(OskStreamId id, u32 priority) {
 u32 osk_stream_pump(u32 budget_us) {
     if (!S.initialized) return 0;
     u64 t0 = oskshim_time_us();
-    u32 ran = 0;
+    u32 ran = 0, max_cb = 0;
     for (;;) {
         oskshim_mutex_lock(&S.lock);
         if (S.ring_count == 0) {
@@ -374,9 +409,14 @@ u32 osk_stream_pump(u32 budget_us) {
         req_free(idx);
         S.stats.completed_total++;
         oskshim_mutex_unlock(&S.lock);
+        u64 tc = oskshim_time_us();
         if (cb) cb(user, id, res, dst, size);
+        u64 te = oskshim_time_us();
+        u32 cus = (u32)(te - tc);
+        if (cus > max_cb) max_cb = cus;
+        prof_add(cb, cus);
         ran++;
-        if (oskshim_time_us() - t0 >= budget_us) break;
+        if (te - t0 >= budget_us) break;
     }
     u64 now = oskshim_time_us();
     oskshim_mutex_lock(&S.lock);
@@ -391,6 +431,8 @@ u32 osk_stream_pump(u32 budget_us) {
     oskshim_mutex_unlock(&S.lock);
     S.stats.last_pump_callbacks = ran;
     S.stats.last_pump_us = (u32)(now - t0);
+    S.stats.last_pump_max_cb_us = max_cb;
+    if (max_cb > S.stats.max_cb_us) S.stats.max_cb_us = max_cb;
     return ran;
 }
 
@@ -401,6 +443,8 @@ void osk_stream_pause(int paused) {
     oskshim_mutex_unlock(&S.lock);
     if (!paused) oskshim_sema_signal(&S.wake);
 }
+
+int osk_stream_initialized(void) { return S.initialized; }
 
 int osk_stream_idle(void) {
     if (!S.initialized) return 1;

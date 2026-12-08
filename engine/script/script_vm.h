@@ -12,6 +12,16 @@
  * - Natives are bound by name at runtime (osk_script_bind_native); the VM itself only implements the handful it
  *   needs for its own semantics (Wait, Register/UnregisterForUpdate, Debug.Trace, Random*, GetCurrentRealTime).
  *   Unbound natives call the default handler (logs once per native, returns the type default).
+ * - T-P4 async class loading (optional): with OskScriptConfig.class_request set and osk_script_set_async_classes(vm, 1),
+ *   a class that is not resident is requested from the loader instead of read synchronously. Nothing waits on it:
+ *     - a script thread whose instruction needs it (static call, method/property on a class with no instance, a cast or
+ *       call on an object whose scripts are still attaching) is suspended and re-runs that instruction later;
+ *     - engine calls that would create instances (osk_script_attach_bound*, osk_script_run_fragment*) are queued per
+ *       object (form id) when one of their classes is missing, and every later event / attach / fragment for that
+ *       object queues behind them, so per-object order is kept (attach -> OnInit -> stage fragment). The queue runs
+ *       at the start of osk_script_run as classes arrive. Engine-side state (quest stages, aliases) is not delayed.
+ *   osk_script_save flushes the queue first (synchronous loads: saving is a blocking operation anyway);
+ *   osk_script_load and osk_script_reset run synchronously / clear it.
  * Not thread safe: call from the game thread. */
 #ifndef OSK_SCRIPT_VM_H
 #define OSK_SCRIPT_VM_H
@@ -52,9 +62,15 @@ typedef struct OskScriptConfig {
      * retries the lookup. Called at most once per lookup. */
     int (*attach_on_demand)(void *user, OskScriptVM *vm, u32 form_id, u16 alias);
     int auto_state_begin_event; /* 1: send OnBeginState when an instance starts in its auto state (unverified) */
+    /* T-P4: optional asynchronous class request. Returns 1 when load_class can now return the payload without
+     * blocking (resident, or known to be missing), 0 while the read is in flight (it starts the read on the first
+     * call; repeated calls must be cheap). Used only while async classes are on (osk_script_set_async_classes). */
+    int (*class_request)(void *user, u32 class_name_id, u64 key);
+    u32 max_deferred;           /* T-P4: queued engine calls waiting for classes, default 128 (full: run synchronously) */
 } OskScriptConfig;
 
 enum { OSK_SCRIPT_DONE = 0, OSK_SCRIPT_LATENT = 1, OSK_SCRIPT_ERROR = -1 };
+#define OSK_SCRIPT_STACK_DEFERRED 0xFFFF0000u /* T-P4: fragment queued (see osk_script_run_fragment) */
 
 typedef struct OskScriptCall {
     OskScriptVM *vm;
@@ -80,6 +96,13 @@ typedef struct OskScriptStats {
     size_t heap_used, heap_peak, mem_total;
     size_t fixed_bytes; /* tables carved at create (instances, stacks, events, strings...) */
     u32 stacks_restored, stacks_dropped_on_load; /* Q3: script threads restored from saves / dropped (class changed) */
+    /* T-P4 async classes */
+    u32 classes_pending;     /* requested, not resident yet (now) */
+    u32 class_requests;      /* classes requested asynchronously (total) */
+    u32 class_suspends;      /* script instructions suspended on a missing class / attaching object (total) */
+    u32 stacks_class_wait;   /* script threads suspended on classes (now) */
+    u32 deferred_now, deferred_peak; /* queued engine calls (now / peak) */
+    u32 deferred_total, deferred_forced_sync; /* queued (total) / queue full, ran synchronously (total) */
 } OskScriptStats;
 
 OskScriptVM *osk_script_vm_create(const OskScriptConfig *cfg, const void *index, u32 index_size);
@@ -115,7 +138,8 @@ u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_fo
 u32 osk_script_attach_reference(OskScriptVM *vm, const void *bindings, u32 ref_form_id, u32 base_form_id);
 const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id);
 /* Starts the fragment function bound to (form, kind, index) (quest stage, dialogue begin/end, ...).
- * Returns the stack id (>0) or 0 if no fragment / no instance. */
+ * Returns the stack id (>0) or 0 if no fragment / no instance; OSK_SCRIPT_STACK_DEFERRED when the call was queued
+ * for a class still loading (T-P4; nonzero, not a live stack id). */
 u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index);
 /* Same with arguments (topic info fragments take ObjectReference akSpeakerRef). */
 u32 osk_script_run_fragment_args(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index,
@@ -165,6 +189,13 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size);
 /* Q3: drops all runtime state (instances + variables, stacks, queued events, timers, dynamic strings/arrays); keeps
  * loaded classes, bound natives and the VM clock. Call before osk_script_load to restore a save into a used VM. */
 void osk_script_reset(OskScriptVM *vm);
+
+/* T-P4: async class loading on/off (needs OskScriptConfig.class_request; off = every load is synchronous, the
+ * behaviour before T-P4). Turn it on after init (start-game quests load synchronously). */
+void osk_script_set_async_classes(OskScriptVM *vm, int on);
+/* T-P4: runs every queued engine call now, loading their classes synchronously, and wakes threads suspended on
+ * classes. Called by osk_script_save; returns the number of calls run. */
+u32 osk_script_flush_deferred(OskScriptVM *vm);
 
 void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
 /* Runtime error histogram by kind (static strings). Returns the number of kinds written. */
