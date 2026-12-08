@@ -33,6 +33,7 @@
  * eye position/angles as osk-view --x --y --z --yaw --pitch), the title is skipped, the free camera is pinned there,
  * time of day held, weather forced, HUD / prompts / dialogue text and input off; the log says "capture: settled" once
  * streaming is idle (window captures, compare with osk-view via img-diff). */
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
 #include "app/route.h"
@@ -332,6 +333,27 @@ static int watchdog_fn(void *arg) {
     return 0;
 }
 
+/* Unattended runs: heartbeat.txt every 5 s (raw sceIo, own thread, so a stuck heartbeat cannot stop the watchdog):
+ * uptime, main-loop frame and log writer counters. Tells "main loop alive, logging stuck" from "whole process frozen"
+ * when log.txt stops growing (vita_auto keeps the last one). */
+static int heartbeat_fn(void *arg) {
+    (void)arg;
+    for (;;) {
+        osk_thread_sleep_us(5000000);
+        const OskLogStats *ls = osk_log_stats();
+        char msg[192];
+        int n = snprintf(msg, sizeof msg, "build %s\nuptime_s %.1f\nframe %u\nlog_flushes %u\nlog_handoffs %u\n"
+                         "log_blocking %u\n", OSK_BUILD_ID, (double)osk_time_us() * 1e-6, (unsigned)g_wd_frame,
+                         (unsigned)ls->flushes, (unsigned)ls->handoffs, (unsigned)ls->blocking_flushes);
+        SceUID fd = sceIoOpen("ux0:data/opensk/heartbeat.txt", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (fd >= 0) {
+            sceIoWrite(fd, msg, (SceSize)n);
+            sceIoClose(fd);
+        }
+    }
+    return 0;
+}
+
 static void auto_run_check(OskRouteState route, int gm) {
     if (AUTO.done || !(AUTO.had_route || gm)) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
@@ -468,6 +490,8 @@ int main(void) {
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
     if (AUTO.auto_exit && !osk_thread_create("osk_watchdog", watchdog_fn, NULL, OSK_PRIO_HIGH, OSK_CORE_ALL, 0))
         OSK_LOGW("auto: watchdog thread not started");
+    if (AUTO.auto_exit && !osk_thread_create("osk_heartbeat", heartbeat_fn, NULL, OSK_PRIO_LOW, OSK_CORE_ALL, 0))
+        OSK_LOGW("auto: heartbeat thread not started");
     if (file_present("ux0:data/opensk/mute.txt")) {
         osk_audio_set_master_volume(0.f);
         OSK_LOGI("auto: mute.txt present, master volume 0");

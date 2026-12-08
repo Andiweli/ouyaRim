@@ -194,7 +194,7 @@ log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
 suffix=""; [ "$status" = done ] || suffix="_$status"
 OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${tag}${suffix}"
 mkdir -p "$OUT"
-for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|log\.txt)$' || true); do
+for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|heartbeat\.txt|log\.txt)$' || true); do
   if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
 done
 if [ ! -f "$OUT/log.txt" ] && [ -f "$LIVE/log.txt" ]; then
