@@ -142,5 +142,9 @@ if [ "${OSK_SKIP_VOICES_GENERIC:-0}" != 1 ]; then
     --actor-records "$OUT/actor_records.osk" --exclude-pak "$OUT/voices.osk" \
     --budget-mb "${OSK_VOICES_GENERIC_BUDGET_MB:-900}" >/dev/null
 fi
+# textures_tail.osk (S1): smallest mips of every texture pak, must follow any texture pak rebuild (stale entries are
+# ignored at runtime, so a missed rebuild only loses the no-white fallback for the changed textures)
+stage "9/9 texture tails (textures_tail.osk, S1)"
+"$B/osk-textail" --out "$OUT/textures_tail.osk" "$OUT/actors_static_tex.osk" "$OUT/actors_npc_tex.osk" "$OUT/textures.osk" >/dev/null
 stage "done"
 ls -la "$OUT"/*.osk
