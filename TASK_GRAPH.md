@@ -66,4 +66,5 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-W2 | Runtime for B6 data: tree LOD billboards, procedural grass module, enable parents (+ quest ref state), water rendering from OSKQ; HUD-off fixed capture mode; osk-view parity fixes | W2 | engine/world (LOD/enable), engine/grass (new), engine/gfx water/billboard | RUNNING |
 | T-F5 | NAVM/NAVI navmesh + A* pathfinding, furniture markers (sit/sleep/work) for schedules | F5 | engine/actor, tools/oskc navmesh/furniture, navmesh.osk | RUNNING |
 | T-G1 | Player body (3rd/1st person), stats + regen, melee combat + damage API, HUD (compass/bars/crosshair) | G1 | engine/game, engine/hud (new), osk_gfx_rect | RUNNING |
+| T-E4 | GPU state efficiency: terrain sort by layer set + bind cache, shared material UBs, distant terrain LOD texture, per-draw/GPU timing instrumentation | E4 | engine/gfx, engine/shaders, world terrain emission | RUNNING |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |
