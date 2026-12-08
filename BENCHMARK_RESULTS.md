@@ -2224,3 +2224,33 @@ budgets).
 - Open questions for HARDWARE:
   - card streaming at speed (cold-start settle of 5–11 s under the card model);
   - frame time at Solitude, Morthal and Markarth city (1,232–1,912 draws).
+
+## 2026-12-09 — T-SPIKE on HARDWARE: frame-cost governor + sliced grass builds (same-build A/B, 6ed4702)
+
+Hypothesis (T-SPIKE PREDICTED): the governor removes about half of the late frames on the GPU-bound routes; sliced
+grass builds cut the flythrough grass spike from ~10 ms to ≤ 3 ms.
+Runs, one session on the charger, in order (bench/hardware/engine_20261209_*_6ed4702_*):
+spike_gov_off (`gfx_governor.txt=0`), spike_gov_on (default: budget 34, 1–6 px, LOD ×2), spike_gov_agg (`34 8 3`),
+spike_grass_whole (`grass_slice.txt=0`, governor default), spike_gov_off2 (control again; it brackets the drift).
+
+Unsampled frames (no GPU timing samples) — avg ms / p99 ms / max ms / hitches (> 1.5 × median), draws avg:
+
+| route | off | on (default) | aggressive | off2 |
+|---|---|---|---|---|
+| riverwood_approach | 36.71 / 70.78 / 71.86 / **83**, 1506 | 32.57 / 44.53 / 52.20 / **2**, 1305 | 32.38 / 42.15 / 50.09 / **1**, 1215 | 35.87 / 63.26 / 66.77 / **67**, 1506 |
+| riverwood_whiterun_flythrough | 34.11 / 50.09 / 68.66 / **25**, 1444 | 32.84 / 50.05 / 66.78 / **15**, 1297 | 32.48 / 50.05 / 50.05 / **5**, 1246 | 33.96 / 50.08 / 54.41 / **36**, 1444 |
+| riverwood_walk | 32.92 / 50.08 / 50.09 / **10**, 1149 | 32.15 / 33.97 / 46.16 / **0**, 1051 | 32.23 / 39.87 / 50.05 / **1**, 1007 | 33.16 / 50.05 / 50.09 / **10**, 1149 |
+| whiterun_plains_vista | 31.96 / 33.41 / 50.05 / 1, 736 | 32.02 / 33.91 / 50.08 / 3, 736 | 32.00 / 33.90 / 50.04 / 0, 736 | 32.00 / 33.87 / 50.06 / 1, 736 |
+| riverwood_bridge_idle | 32.22 / 33.42 / 45.63 / 0, 1140 | 32.22 / 33.41 / 45.24 / 0 | 32.22 / 33.41 / 45.67 / 0 | 32.22 / 33.41 / 45.75 / 0 |
+| riverwood_interior | 31.88 / 33.41 / 33.92 / 0, 269 | 31.90 / 33.41 / 33.96 / 0 | 31.88 / 33.40 / 33.87 / 0 | 31.88 / 33.40 / 33.93 / 0 |
+
+Grass zone (hitch_attribution.zones.grass, flythrough): max 2.23 (off) / 2.35 (on, sliced) / **10.43 (whole builds)** /
+2.31 (off2) ms; p95 1.6 sliced vs 2.8 whole. Approach 1.8 vs 4.4 ms, walk 1.6 vs 3.1 ms.
+
+Measurement: the governor beats the prediction. Approach unsampled hitches 83 / 67 → 2, walk 10 / 10 → 0, flythrough
+25 / 36 → 15 (aggressive 5). Approach p99 70.8 → 44.5 ms, unsampled avg −3.3 to −4.1 ms. vista / bridge / interior are
+unchanged (bridge draws identical: never over budget). The governor culls on every frame of approach / flythrough
+(145–200 draws avg), on 406 of 421 walk frames. Grass slicing does what it predicted: max 10.4 → 2.4 ms.
+Decision: keep both on by default. The remaining M1 misses are flythrough 50 ms frames (15) and vista (1–3).
+Next: compare the aggressive setting's visual cost (8 px objects, LOD ×3) with screenshots of the approach before
+making it the default; T-M2 (per-draw CPU, draw merging) for the rest.
