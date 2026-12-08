@@ -3,6 +3,7 @@
 #include "util.h"
 
 #include <osk/skin.h>
+#include <osk/anim.h>
 
 #include <osk/hash.h>
 #include <osk/mesh.h>
@@ -10,6 +11,7 @@
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -506,6 +508,19 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     sh.palette_index_offset = OSK_ALIGN_UP(sh.palette_offset + (u32)(sizeof(OskSkinSubmesh) * subs.size()), 16u);
     sh.palette_index_count = (u32)total_pal;
     u32 total = OSK_ALIGN_UP(sh.palette_index_offset + 2u * (u32)total_pal, 16u);
+    std::vector<u16> skel_bone;
+    if (opt.skel_binding) {
+        for (auto &b : bones) {
+            u16 sbi = resolve_skel_bone(*opt.skel_binding, b.name);
+            skel_bone.push_back(sbi);
+            if (sbi == OSK_ANIM_NO_BONE) { st.osks_unresolved++; st.osks_unresolved_names.push_back(b.name); }
+            else st.osks_resolved++;
+        }
+        sh.skel_bone_offset = total;
+        sh.skeleton_key_lo = (u32)opt.skel_binding->skeleton_key;
+        sh.skeleton_key_hi = (u32)(opt.skel_binding->skeleton_key >> 32);
+        total = OSK_ALIGN_UP(total + 2u * (u32)bones.size(), 16u);
+    }
     h.reserved[0] = skin_off;
     for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
     out.payload.assign(total, 0);
@@ -584,6 +599,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         np += (u32)bones[b].name.size() + 1;
         st.bone_names.push_back(bones[b].name);
     }
+    if (!skel_bone.empty()) std::memcpy(P + sh.skel_bone_offset, skel_bone.data(), skel_bone.size() * 2);
     out.materials = mats;
     st.submeshes = (u32)subs.size();
     st.vertices = (u32)total_v;
@@ -656,7 +672,65 @@ std::string validate_skinned_oskm(const u8 *p, size_t n) {
                 if (vx[28 + k] && vx[24 + k] >= ss.palette_count) return "bone index outside palette";
         }
     }
+    if (sh.skel_bone_offset) {
+        if ((sh.skel_bone_offset & 15) || sh.skel_bone_offset + 2ull * sh.bone_count > n) return "skel_bone out of range";
+        for (u32 b = 0; b < sh.bone_count; b++) {
+            u16 sb;
+            std::memcpy(&sb, p + sh.skel_bone_offset + b * 2, 2);
+            if (sb != OSK_ANIM_NO_BONE && sb >= OSK_ANIM_MAX_BONES) return "skel_bone index out of range";
+        }
+        if (!sh.skeleton_key_lo && !sh.skeleton_key_hi) return "skel_bone without skeleton key";
+    }
     return std::string();
+}
+
+bool parse_osks(const u8 *p, size_t n, u64 key, SkelBinding &out, std::string &err) {
+    out = SkelBinding();
+    out.skeleton_key = key;
+    if (n < sizeof(OskSkelHeader)) { err = "short OSKS"; return false; }
+    OskSkelHeader h;
+    std::memcpy(&h, p, sizeof h);
+    if (h.magic != OSK_SKEL_MAGIC || h.version != OSK_SKEL_VERSION) { err = "bad OSKS magic/version"; return false; }
+    u32 nb = h.bone_count;
+    if (!nb || nb > OSK_ANIM_MAX_BONES || h.lookup_offset + (u64)nb * sizeof(OskSkelNameLookup) > n ||
+        h.name_hash_offset + 4ull * nb > n) {
+        err = "OSKS tables out of range";
+        return false;
+    }
+    for (u32 i = 0; i < nb; i++) {
+        OskSkelNameLookup lk;
+        std::memcpy(&lk, p + h.lookup_offset + i * sizeof lk, sizeof lk);
+        if (lk.bone >= nb) { err = "OSKS lookup bone out of range"; return false; }
+        out.by_hash[lk.hash].push_back(lk.bone);
+    }
+    out.names.assign(nb, std::string());
+    if ((h.flags & OSK_SKEL_F_HAS_NAMES) && h.names_offset && h.names_offset + 4ull * nb <= n) {
+        for (u32 i = 0; i < nb; i++) {
+            u32 no;
+            std::memcpy(&no, p + h.names_offset + i * 4, 4);
+            size_t o = (size_t)h.names_offset + no;
+            if (o >= n) continue;
+            size_t e = o;
+            while (e < n && p[e]) e++;
+            out.names[i].assign((const char *)p + o, e - o);
+        }
+    }
+    return true;
+}
+
+u16 resolve_skel_bone(const SkelBinding &b, const std::string &name) {
+    auto it = b.by_hash.find(osk_anim_name_hash(name.c_str()));
+    if (it == b.by_hash.end()) return OSK_ANIM_NO_BONE;
+    auto lower = [](std::string s) {
+        for (auto &c : s) c = (char)std::tolower((unsigned char)c);
+        return s;
+    };
+    std::string ln = lower(name);
+    for (u16 bi : it->second) {
+        const std::string &sn = bi < b.names.size() ? b.names[bi] : std::string();
+        if (sn.empty() || lower(sn) == ln) return bi;  // no names stored: trust the hash
+    }
+    return OSK_ANIM_NO_BONE;
 }
 
 }  // namespace oska

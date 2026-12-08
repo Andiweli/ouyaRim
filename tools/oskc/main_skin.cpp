@@ -3,6 +3,7 @@
 //   osk-skin [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]... [--default-set]
 //            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize]
 #include "bsa.h"
+#include "pak_read.h"
 #include "skin.h"
 #include "texture_driver.h"
 #include "util.h"
@@ -47,6 +48,17 @@ static const char *kDefaultSet[] = {
     "meshes/armor/iron/f/boots_0.nif",
     "meshes/armor/iron/f/gauntlets_0.nif",
     "meshes/armor/iron/f/helmet.nif",
+    // common villager clothes (Riverwood / Whiterun NPC outfits)
+    "meshes/clothes/farmclothes01/torsom_0.nif",
+    "meshes/clothes/farmclothes01/torsom_1.nif",
+    "meshes/clothes/farmclothes01/torsof_0.nif",
+    "meshes/clothes/farmclothes01/torsof_1.nif",
+    "meshes/clothes/farmclothes01/bootsm_0.nif",
+    "meshes/clothes/farmclothes01/bootsm_1.nif",
+    "meshes/clothes/farmclothes01/shoesf_0.nif",
+    "meshes/clothes/farmclothes01/shoesf_1.nif",
+    "meshes/clothes/farmclothes02/f/dress_0.nif",
+    "meshes/clothes/farmclothes02/f/dress_1.nif",
     "meshes/actors/canine/character assets wolf/wolf.nif",
     "meshes/actors/draugr/character assets/draugrmale.nif",
     "meshes/actors/draugr/character assets/draugrfemale.nif",
@@ -60,7 +72,7 @@ static std::string norm_mesh_path(const std::string &s) {
 }
 
 int main(int argc, char **argv) {
-    std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, report;
+    std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, report, anims;
     std::vector<std::string> bsas, lists, prefixes, paths;
     bool default_set = false;
     unsigned threads = std::thread::hardware_concurrency();
@@ -77,6 +89,7 @@ int main(int argc, char **argv) {
         else if (a == "--list") lists.push_back(next());
         else if (a == "--prefix") prefixes.push_back(norm_mesh_path(next()));
         else if (a == "--default-set") default_set = true;
+        else if (a == "--anims") anims = next();
         else if (a == "--out") out = next();
         else if (a == "--report") report = next();
         else if (a == "--palette") opt.max_palette = (u32)std::atoi(next().c_str());
@@ -85,7 +98,7 @@ int main(int argc, char **argv) {
         else if (a[0] != '-') paths.push_back(norm_mesh_path(a));
         else {
             std::fprintf(stderr, "usage: osk-skin [--outdir D] [--data D|--bsa B...] [--list F] [--prefix P] [--default-set] "
-                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [mesh.nif ...]\n");
+                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [mesh.nif ...]\n");
             return 2;
         }
     }
@@ -130,6 +143,14 @@ int main(int argc, char **argv) {
             if (ends_with(c, "/skeleton.nif") && c.find("character assets") != std::string::npos) return c;
         return std::string();
     };
+    // OSKS skeletons (anims.osk, F2) for the v1.3 skeleton-index palette binding; key = skeleton .nif -> .hkx
+    if (anims.empty()) anims = outdir + "/anims.osk";
+    PakReader anims_pak;
+    std::string anims_err;
+    bool have_anims = anims_pak.open(anims, &anims_err);
+    if (!have_anims) std::fprintf(stderr, "note: no OSKS binding (%s)\n", anims_err.c_str());
+    std::map<std::string, SkelBinding> bindings;  // by skeleton .nif path
+    std::map<std::string, std::string> binding_note;
     std::map<std::string, std::map<std::string, std::array<f32, 12>>> skeletons;
     std::map<std::string, std::string> skel_of;
     for (auto &p : paths) {
@@ -143,6 +164,19 @@ int main(int argc, char **argv) {
         std::string e;
         if (set.extract(sp, d, &e) && nif_parse(d.data(), d.size(), po, sn, e)) skeletons[sp] = sn.node_world_by_name;
         else skeletons[sp] = {};
+        if (have_anims) {
+            std::string hk = sp.substr(0, sp.size() - 4) + ".hkx";
+            u64 key = osk_path_key(hk.c_str());
+            std::vector<u8> pd;
+            SkelBinding sb;
+            std::string pe;
+            if (anims_pak.read(key, pd, &pe) && parse_osks(pd.data(), pd.size(), key, sb, pe)) {
+                bindings[sp] = std::move(sb);
+                binding_note[sp] = hk;
+            } else {
+                binding_note[sp] = hk + " NOT BOUND (" + pe + ")";
+            }
+        }
     }
 
     Timer timer;
@@ -163,6 +197,8 @@ int main(int argc, char **argv) {
         SkinOptions o = opt;
         auto sk = skeletons.find(skel_of[it.path]);
         if (sk != skeletons.end() && !sk->second.empty()) o.skeleton = &sk->second;
+        auto bd = bindings.find(skel_of[it.path]);
+        if (bd != bindings.end()) o.skel_binding = &bd->second;
         it.ok = convert_skinned_nif(d.data(), d.size(), it.path, o, it.res, it.err);
         if (it.ok) {
             std::vector<u32> al((it.res.payload.size() + 3) / 4);
@@ -194,14 +230,22 @@ int main(int argc, char **argv) {
                  "truncated %u  unweighted %u\n  bind check: max %.4f mean %.5f units  invbind-vs-node %.2e  "
                  "overall!=I %u  bones w/o node %u  dup binds %u  weight quant err %.4f  pos quant err %.4f\n"
                  "  skeleton check (%s): max %.4f mean %.5f units, bones missing %u\n"
-                 "  body parts (id:submeshes) %s  %zu bytes\n",
+                 "  body parts (id:submeshes) %s  %zu bytes\n"
+                 "  OSKS binding (%s): resolved %u, unresolved %u%s%s\n",
                  it.path.c_str(), s.skinned_geoms, s.static_geoms_ignored, s.partitions, s.partitions_split,
                  s.no_partition_geoms, s.submeshes, s.bones, s.max_palette, s.src_max_partition_bones, s.vertices,
                  s.src_vertices, s.indices / 3, s.src_triangles, s.max_weights_per_vertex, s.weights_truncated,
                  s.unweighted_vertices, s.bind_check_max_err, s.bind_check_mean_err, s.invbind_vs_node_max_err,
                  s.overall_not_identity, s.bones_without_node, s.duplicate_bone_binds, s.weight_quant_max_err,
                  s.quant_max_err, skel_of[it.path].c_str(), s.skel_check_max_err, s.skel_check_mean_err,
-                 s.skel_missing_bones, bp.c_str(), it.res.payload.size());
+                 s.skel_missing_bones, bp.c_str(), it.res.payload.size(),
+                 binding_note.count(skel_of[it.path]) ? binding_note[skel_of[it.path]].c_str() : "none", s.osks_resolved,
+                 s.osks_unresolved, s.osks_unresolved ? ": " : "", [&]() {
+                     static thread_local std::string u;
+                     u.clear();
+                     for (size_t k = 0; k < s.osks_unresolved_names.size(); k++) u += (k ? ", " : "") + s.osks_unresolved_names[k];
+                     return u.c_str();
+                 }());
         std::string names;
         for (size_t b = 0; b < s.bone_names.size(); b++)
             names += (b ? ",\"" : "\"") + json_escape(s.bone_names[b]) + "\"";

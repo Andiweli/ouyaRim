@@ -99,6 +99,17 @@ bool MeshPakBounds::open(const std::string &path, std::string *err) {
         spheres_[e.key] = {mh.sphere[0], mh.sphere[1], mh.sphere[2], mh.sphere[3]};
     }
     std::fclose(f);
+    std::string dir = ".";
+    if (size_t sl = path.find_last_of('/'); sl != std::string::npos) dir = path.substr(0, sl);
+    if (FILE *nf = std::fopen((dir + "/meshes_nonrender.txt").c_str(), "rb")) {
+        char line[1024];
+        while (std::fgets(line, sizeof line, nf)) {
+            std::string l(line);
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            if (!l.empty()) nonrender_.insert(osk_path_key(l.c_str()));
+        }
+        std::fclose(nf);
+    }
     return true;
 }
 
@@ -170,7 +181,9 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     MeshPakBounds bounds;
     if (!opt.mesh_pak.empty()) {
         std::string e;
-        if (bounds.open(opt.mesh_pak, &e)) appendf(rep, "mesh pak %s: %zu mesh spheres\n", opt.mesh_pak.c_str(), bounds.size());
+        if (bounds.open(opt.mesh_pak, &e))
+            appendf(rep, "mesh pak %s: %zu mesh spheres, %zu editor-only meshes (refs become markers)\n",
+                    opt.mesh_pak.c_str(), bounds.size(), bounds.nonrender_count());
         else appendf(rep, "mesh pak %s: NOT USED (%s)\n", opt.mesh_pak.c_str(), e.c_str());
     } else {
         appendf(rep, "mesh pak: none (bounding spheres are placeholders, flag 0x%04X)\n", OSK_REFF_SPHERE_ESTIMATED);

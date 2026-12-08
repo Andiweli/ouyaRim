@@ -1,26 +1,98 @@
 #!/bin/sh
-# Full offline conversion of the vertical-slice region (owner: lead). ~3 s warm on an M-series Mac.
-# Reads the user's Skyrim LE install read-only; writes paks to $OSK_DATA_OUT (default ../OpenSK-Vita-data).
+# One-command offline conversion of everything the vertical slice uses (owner: lead; B5 2026-12-08).
+# Reads the user's Skyrim LE install read-only; writes paks to $OSK_DATA_OUT (default ~/OpenSK-Vita-data).
+#
+# Every pak is written under a temporary name and renamed into place when complete (other agents and Vita3K read
+# the paks concurrently). Skip slow stages with OSK_SKIP_AUDIO=1, OSK_SKIP_ANIM=1, OSK_SKIP_COLLISION=1,
+# OSK_SKIP_RECORDS=1.
+#
+# Order matters:
+#  1. world passes (Tamriel region, interiors, WhiterunWorld): cells + the *_meshes_needed / *_textures_needed lists
+#  2. env.osk (+ env_textures_needed.txt: sky / cloud textures)
+#  3. anims.osk (OSKS skeletons; osk-skin binds palettes to them)
+#  4. actors.osk (skinned NPC body / head / armour / clothes; + actors_textures_referenced.txt)
+#  5. meshes.osk + textures.osk from all lists + sky meshes (+ meshes_nonrender.txt)
+#  6. world passes again: reference spheres from the real mesh bounds, editor-only meshes become markers
+#  7. collision.osk, records.osk, audio
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${OSK_DATA_OUT:-$(cd "$ROOT/.." && pwd)/OpenSK-Vita-data}"
+# default: the shared data dir (also from git worktrees, whose parent is not the project parent)
+if [ -n "${OSK_DATA_OUT:-}" ]; then OUT="$OSK_DATA_OUT"
+elif [ -d "$HOME/OpenSK-Vita-data" ]; then OUT="$HOME/OpenSK-Vita-data"
+else OUT="$(cd "$ROOT/.." && pwd)/OpenSK-Vita-data"; fi
+DATA="${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}"
 B="$ROOT/build/host/tools/oskc"
+export OSK_DATA_OUT="$OUT" SKYRIM_DATA="$DATA"
 cmake --preset host >/dev/null && cmake --build --preset host >/dev/null
 mkdir -p "$OUT"
-# 1) world pass: cells/terrain/LOD index + needed lists (spheres refined if meshes.osk exists)
-OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
-# 2) meshes + textures for the region
-"$B/osk-mesh" --outdir "$OUT" --list "$OUT/meshes_needed.txt" \
-  --prefix meshes/architecture/whiterun --prefix meshes/landscape --prefix meshes/clutter \
-  --prefix meshes/plants --prefix meshes/terrain/tamriel \
-  --textures --tex-list "$OUT/textures_needed.txt"
-# 3) weather / climate / imagespace (env.osk)
-"$B/osk-env" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT/env.osk"
-# 4) audio (sounds/music/voices, ~30 s; skip with OSK_SKIP_AUDIO=1)
-if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
-  "$B/osk-audio" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT"
-  "$B/osk-soundscape" --data "${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Skyrim/Data}" --out "$OUT" --music "$OUT/music.osk"
+T0=$(date +%s)
+stage() { echo "== [$(( $(date +%s) - T0 ))s] $*"; }
+# publish NAME: move $OUT/NAME.tmp over $OUT/NAME (atomic rename on the same filesystem)
+publish() { mv -f "$OUT/$1.tmp" "$OUT/$1"; }
+
+world_passes() {
+  sh "$ROOT/scripts/convert_world.sh" >/dev/null
+  sh "$ROOT/scripts/convert_interiors.sh" >/dev/null
+  sh "$ROOT/scripts/convert_whiterun.sh" >/dev/null
+}
+
+stage "1/7 world passes (lists)"
+world_passes
+
+stage "2/7 env"
+"$B/osk-env" --data "$DATA" --out "$OUT/env.osk.tmp" >/dev/null
+publish env.osk
+
+if [ "${OSK_SKIP_ANIM:-0}" != 1 ]; then
+  stage "3/7 anims"
+  "$B/osk-anim" convert "$DATA/Skyrim - Animations.bsa" "$OUT/anims.osk.tmp" "$OUT/anims_report.md" >/dev/null
+  publish anims.osk
 fi
-# 5) second world pass so reference spheres use the real mesh bounds
-OSK_DATA_OUT="$OUT" sh "$ROOT/scripts/convert_world.sh"
+
+stage "4/7 actors (skinned)"
+"$B/osk-skin" --outdir "$OUT" --data "$DATA" --default-set --anims "$OUT/anims.osk" --out "$OUT/actors.osk.tmp" >/dev/null
+publish actors.osk
+
+stage "5/7 meshes + textures"
+LISTS=""
+for l in meshes_needed.txt interiors_meshes_needed.txt whiterunworld_meshes_needed.txt; do
+  [ -f "$OUT/$l" ] && LISTS="$LISTS --list $OUT/$l"
+done
+TLISTS=""
+for l in textures_needed.txt interiors_textures_needed.txt whiterunworld_textures_needed.txt env_textures_needed.txt \
+         actors_textures_referenced.txt; do
+  [ -f "$OUT/$l" ] && TLISTS="$TLISTS --tex-list $OUT/$l"
+done
+# shellcheck disable=SC2086
+"$B/osk-mesh" --outdir "$OUT" --data "$DATA" $LISTS \
+  --prefix meshes/architecture/whiterun --prefix meshes/landscape --prefix meshes/clutter \
+  --prefix meshes/plants --prefix meshes/terrain/tamriel --prefix meshes/sky \
+  --out "$OUT/meshes.osk.tmp" --textures --tex-out "$OUT/textures.osk.tmp" $TLISTS
+publish meshes.osk
+publish textures.osk
+
+stage "6/7 world passes (real bounds, editor-only meshes -> markers)"
+world_passes
+
+if [ "${OSK_SKIP_COLLISION:-0}" != 1 ]; then
+  stage "7/7 collision"
+  # shellcheck disable=SC2086
+  "$B/osk-collision" --outdir "$OUT" --data "$DATA" $LISTS --prefix meshes/architecture/whiterun \
+    --prefix meshes/landscape --out "$OUT/collision.osk.tmp" >/dev/null
+  publish collision.osk
+fi
+if [ "${OSK_SKIP_RECORDS:-0}" != 1 ]; then
+  stage "7/7 records"
+  sh "$ROOT/scripts/convert_records.sh" >/dev/null
+fi
+if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
+  stage "7/7 audio (~30 s)"
+  rm -rf "$OUT/.audio.tmp"
+  "$B/osk-audio" --data "$DATA" --out "$OUT/.audio.tmp" >/dev/null
+  for f in "$OUT"/.audio.tmp/*; do mv -f "$f" "$OUT/"; done
+  rmdir "$OUT/.audio.tmp"
+  stage "7/7 soundscape"
+  "$B/osk-soundscape" --data "$DATA" --out "$OUT" --music "$OUT/music.osk" >/dev/null # writes temp + rename itself
+fi
+stage "done"
 ls -la "$OUT"/*.osk

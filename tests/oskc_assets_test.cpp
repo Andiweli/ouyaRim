@@ -13,6 +13,7 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -585,17 +586,244 @@ static void test_nif_and_mesh() {
     std::memcpy(&hb, mb.payload.data(), sizeof hb);
     CHECK(hb.submesh_count >= 2);
     CHECK(hb.index_count == 2u * 199u * 199u * 6u && hb.vertex_count >= 80000u);
-    // LOD path -> OSK_SHADER_LOD, normal map dropped, STATIC format
+    // LOD path -> OSK_SHADER_LOD; v1.3: normal map kept as model-space, mesh stays STATIC (no tangents)
     MeshResult ml;
     CHECK(build_mesh(nf, "meshes/terrain/tamriel/tamriel.4.0.0.btr", opt, ml, err));
     OskMeshHeader hl;
     std::memcpy(&hl, ml.payload.data(), sizeof hl);
     OskMaterial lm;
     std::memcpy(&lm, ml.payload.data() + hl.material_offset, sizeof lm);
-    CHECK(hl.vertex_format == OSK_VF_STATIC && lm.shader_class == OSK_SHADER_LOD && lm.normal_key == 0);
+    CHECK(hl.vertex_format == OSK_VF_STATIC && lm.shader_class == OSK_SHADER_LOD);
+    CHECK(lm.normal_key == osk_path_key("textures/architecture/test/wall_n.dds"));
+    CHECK((lm.flags & OSK_MAT_NORMAL_MAP) && (lm.flags & OSK_MAT_MODEL_SPACE_NORMALS));
+    CHECK(ml.stats.lod_normal_maps_kept == 1 && ml.stats.lod_normal_maps_dropped == 0);
+    // legacy option still drops them
+    MeshOptions od = opt;
+    od.lod_drop_normal_maps = true;
+    MeshResult mld;
+    CHECK(build_mesh(nf, "meshes/terrain/tamriel/tamriel.4.0.0.btr", od, mld, err));
+    std::memcpy(&lm, mld.payload.data() + hl.material_offset, sizeof lm);
+    CHECK(lm.normal_key == 0 && mld.stats.lod_normal_maps_dropped == 1);
     // corrupt input: truncated NIF must fail cleanly
     NifFile bad;
     CHECK(!nif_parse(bytes.data(), bytes.size() / 2, bad, err));
+}
+
+// ---------------------------------------------------------------- contract v1.3 (B5)
+static s32 add_effect_shader(NifBuilder &nb, u32 f1, u32 f2, const std::string &src, const std::string &grey) {
+    W e;
+    nb.net(e, "");
+    e.u32_(f1); e.u32_(f2);
+    e.f(0); e.f(0); e.f(1); e.f(1);
+    e.sized(src);
+    e.u8_(3);                      // clamp
+    e.u8_(200); e.u8_(0); e.u8_(0); // lighting influence, env min lod, unknown
+    e.f(1.f); e.f(0.342f); e.f(1.f); e.f(0.f);  // falloff start/stop angle, start/stop opacity
+    e.f(1); e.f(0.5f); e.f(0.25f); e.f(0.75f);  // emissive rgba
+    e.f(1.5f);                     // emissive multiple
+    e.f(2048.f);                   // soft falloff depth
+    e.sized(grey);
+    return nb.add("BSEffectShaderProperty", e);
+}
+
+static s32 add_quad(NifBuilder &nb, const std::string &name, s32 shader, s32 alpha, s32 ctlr = -1, f32 x = 0) {
+    std::vector<f32> pos = {x, 0, 0, x + 10, 0, 0, x, 10, 0, x + 10, 10, 0};
+    W d;
+    geom_data_common(d, pos, false, true);
+    d.u16_(2); d.u32_(6); d.u8_(1);
+    for (u16 t : {0, 1, 2, 2, 1, 3}) d.u16_(t);
+    d.u16_(0);
+    s32 db = nb.add("NiTriShapeData", d);
+    const f32 zero[3] = {0, 0, 0};
+    W ts;
+    nb.net(ts, name);
+    ts.b.resize(ts.b.size() - 4);
+    ts.s32_(ctlr);
+    ts.u32_(0x0E);
+    for (int i = 0; i < 3; i++) ts.f(zero[i]);
+    const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (f32 v : I) ts.f(v);
+    ts.f(1); ts.s32_(-1);
+    ts.s32_(db); ts.s32_(-1); ts.u32_(0); ts.s32_(-1); ts.u8_(0); ts.s32_(shader); ts.s32_(alpha);
+    return nb.add("NiTriShape", ts);
+}
+
+static s32 add_node(NifBuilder &nb, const std::string &type, const std::string &name, std::vector<s32> ch, s32 ctlr = -1) {
+    W n;
+    nb.net(n, name);
+    n.b.resize(n.b.size() - 4);
+    n.s32_(ctlr);
+    n.u32_(0x0E);
+    for (int i = 0; i < 3; i++) n.f(0);
+    const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (f32 v : I) n.f(v);
+    n.f(1); n.s32_(-1);
+    n.u32_((u32)ch.size());
+    for (s32 c : ch) n.s32_(c);
+    n.u32_(0);
+    return nb.add(type, n);
+}
+
+static s32 add_ctlr(NifBuilder &nb, const std::string &type, s32 next) {
+    W c;
+    c.s32_(next);  // NiTimeController::next (rest of the block is skipped via the size table)
+    c.u16_(0); c.f(1); c.f(0); c.f(0); c.f(1); c.s32_(-1);
+    return nb.add(type, c);
+}
+
+static void test_v13_materials() {
+    NifBuilder nb;
+    nb.blocks.push_back({nb.type_index("BSFadeNode"), {}});
+    // 1) refraction-only lighting shape (diffuse == normal, SLSF1 Refraction) with soft + rim lighting
+    s32 refr = add_shader(nb, "textures\\effects\\vaportilenormal_n.dds", "textures\\effects\\vaportilenormal_n.dds",
+                          SLSF1_REFRACTION, SLSF2_ZBUFFER_WRITE | SLSF2_SOFT_LIGHTING | SLSF2_RIM_LIGHTING);
+    s32 s_refr = add_quad(nb, "Heat", refr, -1);
+    // 2) EditorMarker node with an untextured effect shape (dropped)
+    s32 em_sh = add_effect_shader(nb, 0x80000000u, 0x21, "", "");
+    s32 s_em = add_quad(nb, "Preview", em_sh, -1);
+    s32 n_em = add_node(nb, "NiNode", "EditorMarker", {s_em});
+    // 3) cloud-like effect: falloff, soft effect, palette alpha, effect lighting; shader has a controller
+    s32 fx = add_effect_shader(nb, SLSF1_USE_FALLOFF | SLSF1_SOFT_EFFECT | SLSF1_GREYSCALE_TO_PALETTE_ALPHA |
+                                       SLSF1_VERTEX_ALPHA, SLSF2_EFFECT_LIGHTING | SLSF2_VERTEX_COLORS,
+                               "textures\\sky\\skyrimcloudsheet01.dds", "textures\\sky\\skyrimcloudlut.dds");
+    {  // give the effect shader a controller (NiObjectNET controller ref at +8 after name + 0 extra)
+        s32 c = add_ctlr(nb, "BSEffectShaderPropertyFloatController", -1);
+        std::memcpy(nb.blocks[(size_t)fx].data.data() + 8, &c, 4);
+    }
+    s32 s_fx = add_quad(nb, "Cloud", fx, -1, -1, 20);
+    // 4) a node animated by its own NiTransformController -> ANIMATED; 5) a node under a sequence manager only
+    s32 lit = add_shader(nb, "textures\\clutter\\test\\bird.dds", "", 0, SLSF2_ZBUFFER_WRITE);
+    s32 s_anim = add_quad(nb, "Bird", lit, -1, -1, 40);
+    s32 n_anim = add_node(nb, "NiNode", "BirdNode", {s_anim}, add_ctlr(nb, "NiTransformController", -1));
+    s32 lit2 = add_shader(nb, "textures\\clutter\\test\\door.dds", "", 0, SLSF2_ZBUFFER_WRITE);
+    s32 s_door = add_quad(nb, "Door", lit2, -1, -1, 60);
+    s32 mgr = add_ctlr(nb, "NiControllerManager", add_ctlr(nb, "NiMultiTargetTransformController", -1));
+    s32 n_door = add_node(nb, "NiNode", "DoorNode", {s_door}, mgr);
+    s32 n_bb = add_node(nb, "NiBillboardNode", "BB", {add_quad(nb, "Card", lit2, -1, -1, 80)});
+    W root;
+    {
+        std::vector<s32> ch = {s_refr, n_em, s_fx, n_anim, n_door, n_bb};
+        W tmp;
+        nb.net(tmp, "Root");
+        tmp.u32_(0x0E);
+        for (int i = 0; i < 3; i++) tmp.f(0);
+        const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (f32 v : I) tmp.f(v);
+        tmp.f(1); tmp.s32_(-1);
+        tmp.u32_((u32)ch.size());
+        for (s32 c : ch) tmp.s32_(c);
+        tmp.u32_(0);
+        root = tmp;
+    }
+    nb.blocks[0].data = root.b;
+    std::vector<u8> bytes = nb.finish(0);
+    NifFile nf;
+    std::string err;
+    CHECK(nif_parse(bytes.data(), bytes.size(), nf, err));
+    if (!err.empty()) std::fprintf(stderr, "  nif err: %s\n", err.c_str());
+    CHECK(nf.stats.size_mismatch == 0);
+    CHECK(nf.geoms.size() == 6);
+    CHECK(nf.stats.editor_markers == 1);
+    MeshOptions opt;
+    MeshResult mr;
+    CHECK(build_mesh(nf, "meshes/test/v13.nif", opt, mr, err));
+    CHECK(validate_oskm(mr.payload.data(), mr.payload.size()).empty());
+    CHECK(mr.stats.skipped_editor_markers == 1);
+    OskMeshHeader h;
+    std::memcpy(&h, mr.payload.data(), sizeof h);
+    std::vector<OskMaterial> mats(h.material_count);
+    std::memcpy(mats.data(), mr.payload.data() + h.material_offset, sizeof(OskMaterial) * mats.size());
+    std::vector<OskSubmesh> subs(h.submesh_count);
+    std::memcpy(subs.data(), mr.payload.data() + h.submesh_offset, sizeof(OskSubmesh) * subs.size());
+    CHECK(h.submesh_count == 5);  // refraction, cloud, bird, door, billboard card (editor marker dropped)
+    int seen = 0;
+    for (const OskSubmesh &sm : subs) {
+        const OskMaterial &m = mats[sm.material];
+        if (m.flags & OSK_MAT_REFRACTION) {
+            seen |= 1;
+            CHECK(!(sm.flags & (OSK_SUBMESH_ANIMATED | OSK_SUBMESH_BILLBOARD)));
+            CHECK((m.flags & OSK_MAT_SOFT_LIGHT) && (m.flags & OSK_MAT_RIM_LIGHT));
+            CHECK(std::fabs(f16_to_f32(m.param_h[0]) - 0.3f) < 1e-3f && std::fabs(f16_to_f32(m.param_h[1]) - 2.f) < 1e-3f);
+            CHECK(std::fabs(m.env_scale - 1.f) < 1e-6f);  // refraction strength (add_shader writes 1)
+        } else if (m.flags & OSK_MAT_EFFECT) {
+            seen |= 2;
+            CHECK(m.flags & OSK_MAT_EFFECT_FALLOFF);
+            CHECK(std::fabs(m.specular[0] - 1.f) < 1e-6f && std::fabs(m.specular[1] - 0.342f) < 1e-6f);
+            CHECK(std::fabs(m.specular[2] - 1.f) < 1e-6f && std::fabs(m.specular[3] - 0.f) < 1e-6f);
+            CHECK((m.flags & OSK_MAT_SOFT_EFFECT) && std::fabs(f16_to_f32(m.param_h[0]) - 2048.f) < 1e-3f);
+            CHECK((m.flags & OSK_MAT_EFFECT_LIT) && m.effect_lighting == 200);
+            CHECK((m.flags & OSK_MAT_PALETTE_ALPHA) && !(m.flags & OSK_MAT_PALETTE_COLOR));
+            CHECK(m.env_mask_key == osk_path_key("textures/sky/skyrimcloudlut.dds"));
+            CHECK(m.diffuse_key == osk_path_key("textures/sky/skyrimcloudsheet01.dds"));
+            CHECK(m.flags & OSK_MAT_SHADER_ANIM);
+            CHECK(std::fabs(m.alpha - 0.75f) < 1e-6f);
+        } else if (m.diffuse_key == osk_path_key("textures/clutter/test/bird.dds")) {
+            seen |= 4;
+            CHECK(sm.flags == OSK_SUBMESH_ANIMATED);
+        } else if (sm.flags & OSK_SUBMESH_BILLBOARD) {
+            seen |= 8;
+        } else if (m.diffuse_key == osk_path_key("textures/clutter/test/door.dds")) {
+            seen |= 16;
+            CHECK(sm.flags == 0);  // sequence manager only: not ANIMATED
+        }
+    }
+    CHECK(seen == 31);
+    CHECK(mr.textures.count("textures/sky/skyrimcloudlut.dds") == 1);
+    // a NIF whose only shape is an EditorMarker -> "no renderable geometry" (osk-mesh lists it in meshes_nonrender.txt)
+    NifFile only = nf;
+    only.geoms.erase(std::remove_if(only.geoms.begin(), only.geoms.end(), [](const NifGeom &g) { return !g.editor_marker; }),
+                     only.geoms.end());
+    MeshResult mo;
+    CHECK(!build_mesh(only, "meshes/test/marker.nif", opt, mo, err) && err == "no renderable geometry");
+
+    // sky: BSSkyShaderProperty shapes "01_x" / "02_y" with the same shader -> two cloud-layer submeshes
+    NifBuilder sb;
+    sb.blocks.push_back({sb.type_index("NiNode"), {}});
+    W sky;
+    sb.net(sky, "");
+    sky.u32_(0x80000000u); sky.u32_(SLSF2_ZBUFFER_WRITE | SLSF2_VERTEX_COLORS);
+    sky.f(0); sky.f(0); sky.f(1); sky.f(1);
+    sky.sized("textures\\sky\\skyrimclouds01.dds");
+    sky.u32_(3);
+    s32 skysh = sb.add("BSSkyShaderProperty", sky);
+    s32 c1 = add_quad(sb, "01_CDUpper", skysh, -1), c2 = add_quad(sb, "02_CDUpper_E", skysh, -1, -1, 20);
+    W sr;
+    {
+        sb.net(sr, "Clouds.nif");
+        sr.u32_(0x0E);
+        for (int i = 0; i < 3; i++) sr.f(0);
+        const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (f32 v : I) sr.f(v);
+        sr.f(1); sr.s32_(-1);
+        sr.u32_(2); sr.s32_(c1); sr.s32_(c2); sr.u32_(0);
+    }
+    sb.blocks[0].data = sr.b;
+    std::vector<u8> sbytes = sb.finish(0);
+    NifFile snf;
+    CHECK(nif_parse(sbytes.data(), sbytes.size(), snf, err));
+    CHECK(snf.stats.size_mismatch == 0);
+    MeshResult smr;
+    CHECK(build_mesh(snf, "meshes/sky/clouds.nif", opt, smr, err));
+    OskMeshHeader shh;
+    std::memcpy(&shh, smr.payload.data(), sizeof shh);
+    CHECK(shh.submesh_count == 2 && shh.material_count == 2);
+    for (u32 i = 0; i < shh.material_count; i++) {
+        OskMaterial m;
+        std::memcpy(&m, smr.payload.data() + shh.material_offset + i * sizeof m, sizeof m);
+        CHECK(m.shader_class == OSK_SHADER_SKY && (m.flags & OSK_MAT_SKY) && (m.flags & OSK_MAT_NO_ZWRITE));
+        CHECK(m.sky_object == 3 && m.sky_layer == i);
+        CHECK(m.diffuse_key == osk_path_key("textures/sky/skyrimclouds01.dds"));
+        CHECK(m.flags & OSK_MAT_VERTEX_COLOR);
+    }
+
+    // LOD objects atlas cap
+    TexOptions to;
+    CHECK(is_lod_objects_atlas("textures/terrain/tamriel/objects/tamriel.objects.dds"));
+    CHECK(is_lod_objects_atlas("textures/terrain/tamriel/objects/tamriel.objects_n.dds"));
+    CHECK(!is_lod_objects_atlas("textures/terrain/tamriel/tamriel.4.0.0.dds"));
+    CHECK(tex_cap_for("textures/terrain/tamriel/objects/tamriel.objects.dds", OSK_TEXCLASS_LOD, to) >= 1024);
+    CHECK(tex_cap_for("textures/terrain/tamriel/objects/tamriel.objects_n.dds", OSK_TEXCLASS_NORMAL, to) >= 1024);
+    CHECK(tex_cap_for("textures/terrain/tamriel/tamriel.4.0.0.dds", OSK_TEXCLASS_LOD, to) == to.cap[OSK_TEXCLASS_LOD]);
 }
 
 int main() {
@@ -604,6 +832,7 @@ int main() {
     test_swizzle();
     test_texture();
     test_nif_and_mesh();
+    test_v13_materials();
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
         return 1;

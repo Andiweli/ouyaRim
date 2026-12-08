@@ -1,12 +1,14 @@
 // B4 host tests: Havok collision -> OSKH, and skinned NIF -> OSKM SKINNED. All inputs are synthesised
 // in memory (tiny NIF byte buffers); no Bethesda data is read.
 #include "collision.h"
+#include "mesh.h"
 #include "nif.h"
 #include "skin.h"
 #include "util.h"
 
 #include <osk/collision.h>
 #include <osk/skin.h>
+#include <osk/anim.h>
 
 extern "C" {
 #include "game/collision.h"
@@ -16,6 +18,7 @@ extern "C" {
 #include <osk/mesh.h>
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -590,6 +593,74 @@ static void test_skin_basic(int &fails) {
     }
     CHECK(half == 1);
     CHECK(quarter == 1);
+    CHECK(sh->skel_bone_offset == 0);  // no OSKS binding requested
+
+    // v1.3 static bake: the same skinned NIF through the STATIC pipeline (osk-mesh) -> one SKIN_BAKED submesh at
+    // the bind pose (shape transform baked: x + 1), triangles taken from the skin partition.
+    {
+        MeshOptions mo;
+        MeshResult mr;
+        CHECK(convert_nif(nifb.data(), nifb.size(), "meshes/test/banner.nif", mo, mr, err));
+        CHECK(validate_oskm(mr.payload.data(), mr.payload.size()).empty());
+        OskMeshHeader mh;
+        std::memcpy(&mh, mr.payload.data(), sizeof mh);
+        OskSubmesh msm;
+        std::memcpy(&msm, mr.payload.data() + mh.submesh_offset, sizeof msm);
+        CHECK(mh.vertex_format != OSK_VF_SKINNED && mh.submesh_count == 1 && msm.index_count == 6);
+        CHECK(msm.flags & OSK_SUBMESH_SKIN_BAKED);
+        CHECK(mr.stats.skinned_baked == 1 && mr.stats.skinned_pose_max_offset < 1e-3f);
+        CHECK(mh.bounds_min[0] > 0.5f && mh.bounds_max[0] < 11.5f);
+        MeshOptions mo2;
+        mo2.bake_skinned = false;
+        MeshResult mr2;
+        CHECK(!convert_nif(nifb.data(), nifb.size(), "meshes/test/banner.nif", mo2, mr2, err));
+    }
+
+    // v1.3 skeleton binding: synthetic OSKS with names {"NPC Root [Root]", "bone 1 [b1]", "Other"} -> mesh bone 0
+    // ("Bone 0 [B0]") unresolved, mesh bone 1 resolves case-insensitively to skeleton bone 1.
+    {
+        const char *names[3] = {"NPC Root [Root]", "bone 1 [b1]", "Other"};
+        std::vector<u8> os(512, 0);
+        OskSkelHeader kh{};
+        kh.magic = OSK_SKEL_MAGIC; kh.version = OSK_SKEL_VERSION; kh.bone_count = 3; kh.bone_stride = 4;
+        kh.flags = OSK_SKEL_F_HAS_NAMES; kh.com_bone = OSK_ANIM_NO_BONE;
+        kh.name_hash_offset = 64; kh.lookup_offset = 80; kh.names_offset = 112;
+        std::vector<OskSkelNameLookup> lk(3);
+        u32 noff = 12;
+        for (u16 i = 0; i < 3; i++) {
+            u32 hh = osk_anim_name_hash(names[i]);
+            std::memcpy(os.data() + 64 + i * 4, &hh, 4);
+            lk[i] = {hh, i, 0};
+            std::memcpy(os.data() + 112 + i * 4, &noff, 4);
+            std::memcpy(os.data() + 112 + noff, names[i], std::strlen(names[i]) + 1);
+            noff += (u32)std::strlen(names[i]) + 1;
+        }
+        std::sort(lk.begin(), lk.end(), [](const OskSkelNameLookup &x, const OskSkelNameLookup &y) { return x.hash < y.hash; });
+        std::memcpy(os.data() + 80, lk.data(), sizeof(OskSkelNameLookup) * 3);
+        kh.total_size = (u32)os.size();
+        std::memcpy(os.data(), &kh, sizeof kh);
+        SkelBinding sb;
+        std::string pe;
+        u64 skey = osk_path_key("meshes/test/skeleton.hkx");
+        CHECK(parse_osks(os.data(), os.size(), skey, sb, pe));
+        CHECK(resolve_skel_bone(sb, "NPC ROOT [ROOT]") == 0);
+        CHECK(resolve_skel_bone(sb, "missing") == OSK_ANIM_NO_BONE);
+        SkinOptions ob;
+        ob.skel_binding = &sb;
+        SkinResult rb;
+        CHECK(convert_skinned_nif(nifb.data(), nifb.size(), "meshes/test/body.nif", ob, rb, err));
+        std::vector<u32> alb((rb.payload.size() + 3) / 4);
+        std::memcpy(alb.data(), rb.payload.data(), rb.payload.size());
+        const u8 *pb = (const u8 *)alb.data();
+        CHECK(validate_skinned_oskm(pb, rb.payload.size()).empty());
+        const OskMeshHeader *hb = (const OskMeshHeader *)pb;
+        const OskSkinHeader *shb = (const OskSkinHeader *)(pb + hb->reserved[0]);
+        CHECK(shb->skel_bone_offset != 0 && (shb->skel_bone_offset & 15) == 0);
+        CHECK(((u64)shb->skeleton_key_hi << 32 | shb->skeleton_key_lo) == skey);
+        const u16 *skb = (const u16 *)(pb + shb->skel_bone_offset);
+        CHECK(skb[0] == OSK_ANIM_NO_BONE && skb[1] == 1);
+        CHECK(rb.stats.osks_resolved == 1 && rb.stats.osks_unresolved == 1);
+    }
 
     // palette split: 6 bones, each vertex bound to its own bone, 2 triangles, palette limit 4 -> 2 submeshes
     std::vector<std::array<f32, 3>> p6 = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {5, 0, 0}, {6, 0, 0}, {5, 1, 0}};

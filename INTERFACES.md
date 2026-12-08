@@ -1,4 +1,4 @@
-# Interface contracts (v1)
+# Interface contracts (v1, mesh/skin v1.3)
 
 Contract files (change only via the lead; bump the version noted here):
 - `shared/include/osk/{types,hash,pak,mesh,texture,world}.h` — on-disk formats, v1.
@@ -120,3 +120,15 @@ named new field/flag rather than changing existing layouts.
   meshes: header bounds are not world-meaningful; actor module culls with its own sphere.
 - **Soundscape (H2, contract osk/soundscape.h v1):** OSSC table in soundscape.osk (music types/tracks, regions, weather
   sounds, cells, emitters, footsteps by havok material CRC).
+- **Contracts v1.3 (B5, 2026-12-08; mesh.h + skin.h, reserved fields only, layout sizes unchanged):**
+  OskMaterial flags `OSK_MAT_REFRACTION` (17, refraction-only: SKIP without a distortion pass; env_scale = strength),
+  `OSK_MAT_EFFECT_FALLOFF` (18, specular[0..3] = start/stop cosine, start/stop opacity), `OSK_MAT_SOFT_EFFECT` (19,
+  param_h[0] = soft depth), `OSK_MAT_EFFECT_LIT` (20, effect_lighting 0..255), `OSK_MAT_PALETTE_COLOR/ALPHA` (21/22,
+  palette key in env_mask_key), `OSK_MAT_SOFT_LIGHT/RIM_LIGHT` (23/24, param_h[0]/[1] = LightingEffect1/2, always
+  stored for lit materials), `OSK_MAT_SHADER_ANIM` (25). Fields (from `reserved_b[3]`/`reserved`): `effect_lighting`,
+  `sky_object`, `sky_layer`, `u16 param_h[2]` (half floats). OskSubmesh flags `OSK_SUBMESH_ANIMATED` (1),
+  `OSK_SUBMESH_SKIN_BAKED` (2); `OSK_SUBMESH_BILLBOARD` is now actually set. Converter drops `EditorMarker*` shapes and
+  NiPSysMeshEmitter source shapes; meshes left empty are listed in `meshes_nonrender.txt` and osk-world flags refs to
+  them OSK_REFF_MARKER. LOD (.btr/.bto) normal maps are kept as model-space (STATIC format, no tangents). OskSkinHeader
+  `reserved[0..2]` -> `skel_bone_offset` (u16 OSKS bone per mesh bone, 0xFFFF = absent), `skeleton_key_lo/hi`.
+  Details, sky asset keys and runtime requests: tools/oskc/B5_FORMAT_NOTES.md.

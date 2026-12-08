@@ -11,4 +11,6 @@ if [ ! -x "$BIN" ]; then
   cmake --preset host >/dev/null && cmake --build --preset host --target osk-records
 fi
 mkdir -p "$OUT_DIR"
-"$BIN" --data "$DATA" --out "$OUT_DIR/records.osk" "$@"
+"$BIN" --data "$DATA" --out "$OUT_DIR/records.osk.tmp" "$@"
+# atomic publish (other agents / Vita3K read the paks concurrently)
+if [ -f "$OUT_DIR/records.osk.tmp" ]; then mv -f "$OUT_DIR/records.osk.tmp" "$OUT_DIR/records.osk"; fi

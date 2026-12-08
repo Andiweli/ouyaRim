@@ -220,6 +220,8 @@ int main(int argc, char **argv) {
         std::string stem = out;
         if (size_t sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
         if (size_t dot = stem.find_last_of('.'); dot != std::string::npos) stem = stem.substr(0, dot);
+        // "interiors.osk.tmp" (atomic publish by the scripts) -> "interiors"
+        if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".osk") == 0) stem = stem.substr(0, stem.size() - 4);
         bool ok = write_text(out_dir + "/" + stem + "_meshes_needed.txt", ml) && write_text(out_dir + "/" + stem + "_textures_needed.txt", tl) &&
                   write_text(out_dir + "/" + stem + "_report.txt", ir.report) && write_text(out_dir + "/" + stem + "_refs.csv", ir.refs_csv);
         if (!ok) { std::fprintf(stderr, "error: writing reports\n"); return 1; }

@@ -14,6 +14,8 @@ struct TexOptions {
     u32 cap[8] = {512 /*DEFAULT*/, 1024 /*HERO*/, 512 /*ARCH*/, 512 /*TERRAIN*/, 512 /*FOLIAGE*/,
                   256 /*LOD*/, 0 /*UI*/, 256 /*NORMAL*/};
     u32 lod_atlas_cap = 512;  // textures/lod/* object LOD atlases (class LOD)
+    // textures/terrain/<ws>/objects/<ws>.objects{,_n}.dds: the one atlas shared by every .bto (E2 request 5)
+    u32 lod_objects_atlas_cap = 1024;
     bool generate_rgba_mips = true;  // box-filter mips for uncompressed POT sources without a chain
 };
 
@@ -29,6 +31,7 @@ struct TexResult {
 };
 
 OskTexClass tex_class_for_path(const std::string &norm_path);
+bool is_lod_objects_atlas(const std::string &norm_path);
 const char *tex_class_name(u32 c);
 u32 tex_cap_for(const std::string &norm_path, OskTexClass c, const TexOptions &o);
 

@@ -19,6 +19,18 @@
  * e.g. "NPC L Thigh [LThg]". The skeleton converter (F2, OSKS) must expose the same hash per skeleton bone.
  * Several mesh bones may share a hash if different shapes bound the same node with different bind matrices.
  *
+ * Skeleton binding [v1.3, B5 2026-12-08] (F2/B4 request): when the converter knew the actor's skeleton, it also
+ * stores the OSKS bone index of every mesh bone:
+ *   skel_bone_offset  -> u16 skel_bone[bone_count] (16-aligned, from payload start); OSK_ANIM_NO_BONE (0xFFFF) when
+ *                        the bone is absent from that skeleton (e.g. armour extra bones, weapon/shield nodes);
+ *   skeleton_key_lo/hi = lo/hi 32 bits of the OSKS pak key (osk_path_key of the skeleton .hkx in anims.osk).
+ * Resolution: osk_anim_name_hash(mesh bone name) (FNV-1a 32, ASCII-lowercased; anim.h) looked up in the OSKS
+ * OskSkelNameLookup table, confirmed against the OSKS name when present. skel_bone_offset == 0: not resolved
+ * (runtime falls back to the hash lookup). For submesh s, palette entry j uses skeleton bone
+ * skel_bone[mesh_bone[s.palette_first + j]], so M_j = Pose_model[skel_bone[...]] * inv_bind[mesh_bone[...]].
+ * A mesh shared between skeletons (armour on male/female) is resolved against ONE skeleton (the converter's
+ * pick, see actors_report); the runtime must re-resolve by hash when it binds to a different skeleton_key.
+ *
  * Palette limit: OSK_SKIN_MAX_PALETTE bones per draw (see docs/skin/README.md for the GXM rationale);
  * Skyrim partitions larger than that are split by triangles.
  */
@@ -44,7 +56,9 @@ typedef struct OskSkinHeader {
     u32 palette_offset;       /* OskSkinSubmesh[submesh_count], parallel to OskSubmesh[] */
     u32 palette_index_offset; /* u16 mesh_bone[palette_index_count] */
     u32 palette_index_count;
-    u32 reserved[3];
+    u32 skel_bone_offset;     /* [v1.3] u16 skel_bone[bone_count] or 0 (was reserved[0]) */
+    u32 skeleton_key_lo;      /* [v1.3] OSKS pak key, low 32 bits (was reserved[1]) */
+    u32 skeleton_key_hi;      /* [v1.3] high 32 bits (was reserved[2]) */
 } OskSkinHeader;              /* 48 B */
 OSK_STATIC_ASSERT(sizeof(OskSkinHeader) == 48, "OskSkinHeader size");
 
