@@ -58,8 +58,10 @@ Steps:
    plugins.
 2. Reboot the Vita.
 3. Connect the Vita to the same WiFi network as the Mac.
-4. Optional: Settings → System → Power Save Settings → standby off. vitacompanion's `nosleep` already prevents
-   auto-suspend.
+4. Optional: Settings → System → Power Save Settings → standby off (the shortest choice is 30 min). vita_auto sends
+   vitacompanion `nosleep on` + `screen on` before every launch, and the engine power-ticks at boot, every 60 frames
+   and (unattended runs) from its heartbeat thread. Without that, after 30 idle minutes the Vita suspended the app
+   about 13 s after launch: every thread frozen, no crash dump, log and heartbeat.txt stop (2026-12-08).
 5. OpenSK-Vita must be installed once from the VPK (title OSKV00001). After that only `eboot.bin` is replaced.
 
 Undo: delete the line from `ur0:tai/config.txt` and reboot. If a plugin ever stops the shell from starting, boot

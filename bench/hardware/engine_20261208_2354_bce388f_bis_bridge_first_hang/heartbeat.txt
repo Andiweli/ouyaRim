@@ -1,0 +1,6 @@
+build bce388f
+uptime_s 11.5
+frame 133
+log_flushes 7
+log_handoffs 7
+log_blocking 0

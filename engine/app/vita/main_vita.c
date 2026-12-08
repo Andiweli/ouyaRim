@@ -340,6 +340,7 @@ static int heartbeat_fn(void *arg) {
     (void)arg;
     for (;;) {
         osk_thread_sleep_us(5000000);
+        osk_platform_keep_awake(); /* auto-standby suspends the whole app (loading has no frames) */
         const OskLogStats *ls = osk_log_stats();
         char msg[192];
         int n = snprintf(msg, sizeof msg, "build %s\nuptime_s %.1f\nframe %u\nlog_flushes %u\nlog_handoffs %u\n"
@@ -488,6 +489,7 @@ int main(void) {
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
+    osk_platform_keep_awake();
     if (AUTO.auto_exit && !osk_thread_create("osk_watchdog", watchdog_fn, NULL, OSK_PRIO_HIGH, OSK_CORE_ALL, 0))
         OSK_LOGW("auto: watchdog thread not started");
     if (AUTO.auto_exit && !osk_thread_create("osk_heartbeat", heartbeat_fn, NULL, OSK_PRIO_LOW, OSK_CORE_ALL, 0))
@@ -694,10 +696,10 @@ int main(void) {
         osk_log_tick();
         g_wd_frame++;
         auto_run_check(route, gm);
-        if (++frame % 300 == 0) {
+        if (++frame % 60 == 0) osk_platform_keep_awake(); /* was every 300: the first tick came after the standby */
+        if (frame % 300 == 0) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
-            osk_platform_keep_awake();
         }
         if (route != OSK_ROUTE_RUNNING && !gm && (frame == 150 || frame == 900 || frame == 1800)) { /* verification captures (front buffer) */
             char shot[96];
