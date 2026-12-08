@@ -172,7 +172,8 @@ named new field/flag rather than changing existing layouts.
   `osk_world_ref_enabled(cell_id, ref_index)`, `osk_world_water_table()` (OSKQ, read at open). Enable parents: child
   hidden = parent hidden XOR OPPOSITE, parent looked up in its own cell, then across ready cells by form id, then the
   callback, then its own DISABLED flag. New module engine/grass (`osk_grass_init/frame/stats/shutdown`, budgets in
-  OskGrassConfig: radius 1536, max_chunks 16, max_tris_drawn 20000 nearest-first). gfx.h:
+  OskGrassConfig: radius 1280, fade_band 256, far_density 0.35 beyond density_lod_distance 384, max_chunks 16,
+  max_tris_drawn 12000 nearest-first). gfx.h:
   `osk_gfx_set_water_types(table)` (call per frame or after world open; rebuilds live water material blocks).
   Synthetic OSKM convention (engine/world/synth_mesh.h): kind in `OskMeshHeader.reserved[1]` (1 tree LOD -> treelod_v,
   2 water plane, 3 grass -> grass_v); any OSK_MAT_WATER material now uses water_v/water_f with its OSKQ type (synthetic

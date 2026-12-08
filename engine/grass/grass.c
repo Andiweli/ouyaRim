@@ -709,7 +709,15 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         if (chunk_build(c) && !c->empty) builds++;
     }
     u32 resident = 0, nvis = 0;
-    struct { Chunk *c; f32 d, t, rd; } vis[G_MAX_CHUNKS];
+    struct { Chunk *c; f32 pd, t, rd; int far; } vis[G_MAX_CHUNKS];
+    /* budget priority: distance from a point 512 units ahead of the camera (view forward = -row 2 of the view
+     * matrix, xy), so chunks in front win over chunks behind / beside when several touch the camera */
+    f32 fx = -v->view[8], fy = -v->view[9], fl = sqrtf(fx * fx + fy * fy);
+    f32 ahead[3] = {v->cam_pos[0], v->cam_pos[1], v->cam_pos[2]};
+    if (fl > 1e-4f) {
+        ahead[0] += fx / fl * 512.f;
+        ahead[1] += fy / fl * 512.f;
+    }
     for (u32 i = 0; i < G_MAX_CHUNKS; i++) {
         Chunk *c = &G.ch[i];
         if (!c->used || !c->mesh) continue;
@@ -743,25 +751,34 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
         f32 t = (dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
-        /* insertion by distance: the tri budget keeps the nearest chunks */
+        /* insertion by priority distance: the tri budget favours chunks near / in front of the camera */
+        f32 pd = rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f,
+                           (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f, 2048.f, ahead);
         u32 k = nvis++;
-        while (k > 0 && vis[k - 1].d > dist) { vis[k] = vis[k - 1]; k--; }
+        while (k > 0 && vis[k - 1].pd > pd) { vis[k] = vis[k - 1]; k--; }
         vis[k].c = c;
-        vis[k].d = dist;
+        vis[k].pd = pd;
         vis[k].t = t;
         vis[k].rd = rd;
     }
     G.st.chunks_resident = resident;
+    /* levels: density LOD by distance (a chunk whose nearest point is beyond density_lod_distance draws only its
+     * tier-0 blades); over the frame cap, thin the lowest-priority full chunks first, drop chunks only after that */
+    u32 total = 0;
+    for (u32 n = 0; n < nvis; n++) {
+        vis[n].far = G.cfg.density_lod_distance > 0.f && vis[n].rd > G.cfg.density_lod_distance;
+        total += vis[n].far ? vis[n].c->tris_far : vis[n].c->tris;
+    }
+    for (u32 n = nvis; G.cfg.max_tris_drawn && total > G.cfg.max_tris_drawn && n-- > 1;)
+        if (!vis[n].far) {
+            total -= vis[n].c->tris - vis[n].c->tris_far;
+            vis[n].far = 1;
+        }
     for (u32 n = 0; n < nvis; n++) {
         Chunk *c = vis[n].c;
         f32 t = vis[n].t;
-        /* density LOD: a chunk whose nearest point is beyond density_lod_distance draws only its tier-0 blades */
-        int far = G.cfg.density_lod_distance > 0.f && vis[n].rd > G.cfg.density_lod_distance;
+        int far = vis[n].far;
         u32 ctris = far ? c->tris_far : c->tris;
-        if (G.cfg.max_tris_drawn && n > 0 && !far && G.st.tris_drawn + ctris > G.cfg.max_tris_drawn) {
-            far = 1; /* over budget: thin to far density before dropping the chunk */
-            ctris = c->tris_far;
-        }
         if (!ctris) continue;
         if (G.cfg.max_tris_drawn && n > 0 && G.st.tris_drawn + ctris > G.cfg.max_tris_drawn) {
             G.st.chunks_over_budget++;

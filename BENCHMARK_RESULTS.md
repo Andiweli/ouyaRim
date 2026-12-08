@@ -285,6 +285,12 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   Pose A (above Riverwood): main 1,133 draws / 588,461 tris → W2 1,187 / 590,088 (21 tree blocks, 1,893 billboards,
   3 water, 8 ep-hidden, grass 62 inst / 2,292 tris). Max grass chunk build in emulation: 7.9 ms (HOST 583 µs).
   Emulated frame avg 33.2-33.3 ms in all runs (vsync-bound in Vita3K, meaningless for cost).
+- **Follow-up (after the first HARDWARE microbenchmarks: alpha-test ≈ 446 µs per full-screen layer, ~15× opaque):**
+  grass defaults tightened to radius 1280, alpha band 256, density LOD (35 % of blades in chunks beyond 384 units,
+  thinning lowest-priority chunks before dropping any under the cap; priority = distance from a point 512 u ahead of
+  the camera), cap 12 k tris. HOST pose B: **385 inst / 10,416 tris / 4 chunks (3 thinned)** (was 659 / 17,394 / 4), max
+  chunk build 276 µs desktop. EMULATOR pose B (final VPK): 395 inst / 9,880 tris / 4 chunks (3 thinned), draws 1,049,
+  tris 408,661, max chunk build 7.2 ms emulated; pose A: draws 1,186, tris 587,850, grass 25 inst / 918 tris.
 - **Decision:** keep. Extra draws +27-39 and grass within the 15-20 k triangle target after the budget change; tree LOD
   billboards cost ~2 k quads for 16-cell coverage. Not decided by this data: real Vita cost of 1.5-2 k alpha-tested
   billboards and 17 k alpha-tested grass triangles (fill rate, alpha-test overdraw) and of a grass chunk build on the
