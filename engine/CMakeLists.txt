@@ -11,6 +11,14 @@ osk_add_module(game     DEPS osk_core osk_world)
 osk_add_module(actor    DEPS osk_core osk_platform osk_asset osk_anim osk_game HOST_LIBS m VITA_LIBS m)
 osk_add_module(env      DEPS osk_core HOST_LIBS m VITA_LIBS m)
 osk_add_module(audio    DEPS osk_core osk_platform VITA_LIBS SceAudio_stub HOST_LIBS m)
+osk_add_module(save     DEPS osk_core osk_platform)
+osk_add_module(ui       DEPS osk_core osk_asset osk_quest osk_save)
+# Save header build hash (informational): git hash prefix at configure time.
+execute_process(COMMAND git rev-parse --short=8 HEAD WORKING_DIRECTORY ${OSK_ROOT}
+  OUTPUT_VARIABLE OSK_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(TARGET osk_save AND OSK_GIT_HASH MATCHES "^[0-9a-f]+$")
+  target_compile_definitions(osk_save PRIVATE OSK_SAVE_GIT_HASH=0x${OSK_GIT_HASH}u)
+endif()
 osk_add_module(gfx      VITA_ONLY DEPS osk_core osk_platform osk_asset
   VITA_LIBS SceGxm_stub SceDisplay_stub SceSysmem_stub SceProcessmgr_stub SceLibKernel_stub)
 add_subdirectory(shaders)

@@ -1,0 +1,175 @@
+/* Save games (engine/save). Owner: U1.
+ *
+ * File format "OSKV" v1 (little endian, docs/save/SAVE_FORMAT.md):
+ *   OskSaveHeader (128 B, own CRC32)                     summary for slot lists: build, playtime, location, label
+ *   chunk*: OskSaveChunk (16 B: fourcc, version, size, CRC32 of the first 12 header bytes + payload) + payload
+ *           zero-padded to 4 B
+ * The reader validates the header CRC, the file size and every chunk CRC before anything is applied, so a torn
+ * or bit-flipped file is rejected as a whole. Unknown chunks are skipped (forward compatible); a chunk with a newer
+ * version than the reader knows is the consumer's call (osk_save_find returns the version).
+ *
+ * Producers (app layer, UI) append chunks with an OskSaveWriter over a caller buffer, then finish with the
+ * header metadata. Serialisation happens on the game thread (bounded, measured); file IO happens on the save
+ * worker thread (save_io.c): temp file + rename, with a .bak fallback on platforms whose rename cannot replace.
+ *
+ * Slots: OSK_SAVE_SLOT_QUICK (quicksave.oss) and 1..3 (slotN.oss) under the save directory
+ * (Vita ux0:data/opensk/saves/, host <data root>saves/ or any directory given to osk_save_io_init). */
+#ifndef OSK_SAVE_H
+#define OSK_SAVE_H
+
+#include <osk/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define OSK_SAVE_MAGIC OSK_FOURCC('O', 'S', 'K', 'V')
+#define OSK_SAVE_VERSION 1u
+#define OSK_SAVE_ALIGN 4u
+
+typedef struct OskSaveHeader {
+    u32 magic;          /* OSK_SAVE_MAGIC */
+    u16 version;        /* OSK_SAVE_VERSION */
+    u16 header_size;    /* sizeof(OskSaveHeader) */
+    u32 file_size;      /* header + chunks */
+    u32 chunk_count;
+    u32 build_hash;     /* engine build (git hash prefix); informational, not a compatibility gate */
+    u32 flags;          /* OSK_SAVEF_* */
+    u64 timestamp;      /* wall clock, seconds since 1970 (0 = unknown) */
+    u64 playtime_ms;    /* accumulated unpaused play time */
+    u32 world_form;     /* current/last exterior world */
+    u32 interior_cell;  /* 0 = exterior */
+    f32 pos[3];         /* player feet */
+    f32 game_hour;
+    u32 game_day;
+    char label[48];     /* human readable location, NUL terminated */
+    u32 save_index;     /* monotonically increasing per session/profile (newest wins for "Continue") */
+    u32 reserved;
+    u32 header_crc;     /* CRC32 of the header with this field = 0 */
+} OskSaveHeader;
+OSK_STATIC_ASSERT(sizeof(OskSaveHeader) == 128, "OskSaveHeader size");
+
+enum { OSK_SAVEF_QUICK = 1u << 0, OSK_SAVEF_NEW_GAME = 1u << 1 };
+
+typedef struct OskSaveChunk {
+    u32 fourcc;
+    u32 version;
+    u32 size;           /* payload bytes (without padding) */
+    u32 crc;            /* CRC32 over fourcc, version, size, then the payload */
+} OskSaveChunk;
+
+/* Chunk ids used by the engine. */
+#define OSK_SAVE_CHUNK_PLAYER OSK_FOURCC('P', 'L', 'Y', 'R')   /* app: position, heading, camera */
+#define OSK_SAVE_CHUNK_LOCATION OSK_FOURCC('L', 'O', 'C', 'N') /* app: world / interior */
+#define OSK_SAVE_CHUNK_ENV OSK_FOURCC('E', 'N', 'V', 'T')      /* app: clock, weather selection */
+#define OSK_SAVE_CHUNK_QUEST OSK_FOURCC('Q', 'U', 'S', 'T')    /* osk_quest_save blob (quests, globals, refs, VM) */
+#define OSK_SAVE_CHUNK_MAP OSK_FOURCC('M', 'A', 'P', 'D')      /* ui: discovered map markers */
+#define OSK_SAVE_CHUNK_THUMB OSK_FOURCC('T', 'H', 'M', 'B')    /* optional thumbnail (reserved, not written yet) */
+
+u32 osk_crc32(u32 crc, const void *data, size_t size); /* crc = 0 to start; standard reflected 0xEDB88320 */
+u32 osk_save_build_hash(void);
+
+/* ---- writer ---- */
+typedef struct OskSaveWriter {
+    u8 *buf;
+    u32 cap, used;
+    u32 chunks;
+    u32 open_at;        /* offset of the open chunk header, 0 = none */
+    int overflow;
+} OskSaveWriter;
+
+typedef struct OskSaveMeta {
+    u64 playtime_ms;
+    u32 world_form, interior_cell;
+    f32 pos[3];
+    f32 game_hour;
+    u32 game_day;
+    u32 flags;
+    u32 save_index;
+    const char *label;
+} OskSaveMeta;
+
+void osk_save_writer_init(OskSaveWriter *w, void *buf, u32 cap);
+/* Appends a complete chunk. */
+void osk_save_put(OskSaveWriter *w, u32 fourcc, u32 version, const void *data, u32 size);
+/* In-place chunk: returns where the payload goes (NULL on overflow) and how much room is left; close it with
+ * osk_save_end(w, bytes_written). Only one open chunk at a time. */
+u8 *osk_save_begin(OskSaveWriter *w, u32 fourcc, u32 version, u32 *room);
+void osk_save_end(OskSaveWriter *w, u32 size);
+/* Writes the header. Returns the image size, 0 on overflow (buffer too small). */
+u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *meta);
+
+/* ---- reader ---- */
+typedef struct OskSaveImage {
+    const u8 *base;
+    u32 size;
+    const OskSaveHeader *hdr;
+} OskSaveImage;
+
+/* Validates header, sizes and every chunk CRC. OSK_ERR_FORMAT on any mismatch. */
+OskResult osk_save_parse(const void *data, u32 size, OskSaveImage *out);
+/* Header only (slot lists read just the first 128 bytes). */
+OskResult osk_save_check_header(const void *data, u32 size);
+const void *osk_save_find(const OskSaveImage *img, u32 fourcc, u32 *size, u32 *version);
+
+/* ---- files (synchronous; called by the worker, by tools and host tests) ---- */
+/* Atomic replace: writes `path`.tmp, then renames over `path` (see save_fs_*.c for the per-platform rename). */
+OskResult osk_save_write_file(const char *path, const void *data, u32 size);
+/* Reads and validates a whole save (falls back to `path`.bak when the main file is missing or corrupt).
+ * Returns the size, or a negative OskResult; OSK_ERR_FORMAT = corrupt. */
+s64 osk_save_read_file(const char *path, void *buf, u32 cap);
+OskResult osk_save_read_header(const char *path, OskSaveHeader *out);
+OskResult osk_save_remove_file(const char *path);
+/* Platform layer (save_fs_vita.c / save_fs_host.c). */
+OskResult osk_savefs_mkdir(const char *path);              /* OK if it exists */
+OskResult osk_savefs_replace(const char *tmp, const char *dst); /* rename tmp -> dst, replacing dst */
+OskResult osk_savefs_remove(const char *path);             /* OK if missing */
+OskResult osk_savefs_write(const char *path, const void *data, u32 size); /* create/truncate + write + close */
+u64 osk_savefs_now(void);                                  /* seconds since 1970, 0 unknown */
+
+/* ---- slots + worker thread (save_io.c) ---- */
+#define OSK_SAVE_SLOT_QUICK 0
+#define OSK_SAVE_SLOTS 4    /* quick + 3 manual */
+#define OSK_SAVE_SLOT_SETTINGS OSK_SAVE_SLOTS /* settings.oss: WRITE/READ only, not listed by SCAN */
+
+typedef struct OskSaveSlotInfo {
+    int valid;          /* 1 = header readable and consistent */
+    int corrupt;        /* file exists but failed validation */
+    OskSaveHeader hdr;
+} OskSaveSlotInfo;
+
+enum { OSK_SAVE_OP_NONE = 0, OSK_SAVE_OP_WRITE, OSK_SAVE_OP_READ, OSK_SAVE_OP_SCAN, OSK_SAVE_OP_DELETE };
+
+typedef struct OskSaveIoResult {
+    int op;             /* OSK_SAVE_OP_* that completed */
+    int slot;
+    OskResult result;
+    const void *data;   /* READ: validated image (owned by the io module, valid until the next request) */
+    u32 size;
+    u32 io_us;          /* worker wall time for the job (platform clock) */
+} OskSaveIoResult;
+
+/* dir must end with '/'; created if missing. Starts the worker thread. read_cap = largest loadable save. */
+OskResult osk_save_io_init(const char *dir, u32 read_cap);
+void osk_save_io_shutdown(void);
+const char *osk_save_io_dir(void);
+void osk_save_slot_path(int slot, char *out, size_t cap);
+int osk_save_io_busy(void);
+/* Queue a job (one at a time; OSK_ERR_BUSY while the worker is busy). WRITE copies the image into the module's
+ * buffer, so the caller may reuse `image` immediately. */
+OskResult osk_save_io_write(int slot, const void *image, u32 size);
+OskResult osk_save_io_read(int slot);
+OskResult osk_save_io_scan(void);
+OskResult osk_save_io_delete(int slot);
+/* Main thread: returns 1 once per completed job. */
+int osk_save_io_poll(OskSaveIoResult *out);
+/* Last scan results (valid after a SCAN or WRITE completed). */
+const OskSaveSlotInfo *osk_save_io_slot(int slot);
+/* Newest valid slot by save_index then timestamp, -1 if none. */
+int osk_save_io_latest(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

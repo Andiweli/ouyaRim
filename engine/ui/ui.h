@@ -1,0 +1,146 @@
+/* Menus (engine/ui): title screen, pause menu, save/load slot lists, journal, map, settings. Owner: U1.
+ *
+ * Portable C11; renders only through a text callback (Vita: osk_gfx_debug_text, 12x16 px glyphs on an 18 px
+ * line pitch, 960x544 screen; host tests: a recorder). Panels use the debug text's translucent backing box: a
+ * line of N spaces draws one 50 % black quad N*12+4 px wide and no glyphs, so a panel costs one quad per row.
+ * The debug font has no ',' or '\'' glyphs: strings are sanitised (',' -> '.', '\'' -> '`'). Button glyphs: '~'
+ * cross, '}' circle, '@' '&' '$' ';' d-pad up/down/left/right.
+ *
+ * The UI never performs game actions itself: osk_ui_update returns an OskUiEvent and the caller (main glue) runs
+ * it (save/load through engine/save + osk_app_*). Journal and map data come from records.osk tables streamed
+ * asynchronously by ui_records.c (QUST/STRP kept for the journal, LCTN/REFL reduced to map markers).
+ * Game thread only. */
+#ifndef OSK_UI_H
+#define OSK_UI_H
+
+#include <osk/types.h>
+
+#include "platform/input.h"
+#include "save/save.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct OskQuestSys;
+
+typedef enum OskUiScreen {
+    OSK_UI_NONE = 0,   /* in game */
+    OSK_UI_TITLE,
+    OSK_UI_PAUSE,
+    OSK_UI_SAVE,
+    OSK_UI_LOAD,
+    OSK_UI_JOURNAL,
+    OSK_UI_MAP,
+    OSK_UI_SETTINGS,
+    OSK_UI_CONFIRM_QUIT,
+    OSK_UI_SCREEN_COUNT
+} OskUiScreen;
+
+typedef enum OskUiAction {
+    OSK_UI_ACT_NONE = 0,
+    OSK_UI_ACT_RESUME,          /* menu closed: unpause */
+    OSK_UI_ACT_NEW_GAME,
+    OSK_UI_ACT_CONTINUE,        /* load the latest save (slot = osk_save_io_latest()) */
+    OSK_UI_ACT_SAVE,            /* slot */
+    OSK_UI_ACT_LOAD,            /* slot */
+    OSK_UI_ACT_QUIT_TITLE,
+    OSK_UI_ACT_OPTIONS_CHANGED  /* osk_ui_settings() changed: apply */
+} OskUiAction;
+
+typedef struct OskUiEvent {
+    OskUiAction action;
+    int slot;
+} OskUiEvent;
+
+typedef struct OskUiSettings {
+    f32 timescale;     /* game seconds per real second */
+    int hud;           /* debug HUD visible */
+    int invert_y;
+    f32 music_volume;  /* 0..1 */
+} OskUiSettings;
+
+typedef struct OskUiContext {
+    f32 player_pos[3];
+    f32 player_heading;        /* radians, 0 = north (+Y), clockwise */
+    u32 world_form;            /* current/last exterior world */
+    u32 interior_cell;         /* 0 = exterior */
+    f32 hour;
+    u32 day;
+    u64 playtime_ms;
+    struct OskQuestSys *quests; /* NULL = quests disabled */
+    int io_busy;               /* a save/load is in flight */
+} OskUiContext;
+
+typedef struct OskUiDraw {
+    void (*text)(void *user, int x, int y, u32 rgba, const char *s); /* one line, <= 80 chars */
+    void *user;
+} OskUiDraw;
+
+void osk_ui_init(void);
+void osk_ui_shutdown(void);
+/* Opens a screen (TITLE at boot, PAUSE on START). OSK_UI_NONE closes every menu. */
+void osk_ui_open(OskUiScreen s);
+OskUiScreen osk_ui_screen(void);
+int osk_ui_active(void);                /* any menu open (the game should be paused) */
+OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *ctx, f32 dt);
+void osk_ui_draw(const OskUiDraw *d, const OskUiContext *ctx);
+OskUiSettings *osk_ui_settings(void);
+void osk_ui_message(const char *msg, f32 seconds); /* transient status line (also drawn in game) */
+/* Draws only the status line (in game, when no menu is open). */
+void osk_ui_draw_status(const OskUiDraw *d);
+
+/* Settings persistence (a SETT chunk in its own small file, same container format). */
+u32 osk_ui_settings_image(void *buf, u32 cap);
+int osk_ui_settings_from_image(const void *data, u32 size);
+
+/* ---- records-backed data (ui_records.c) ---- */
+/* Starts streaming QUST/STRP/LCTN/REFL from the mounted records.osk (call after the app has initialised the
+ * stream system). Returns 0 if records.osk is not mounted. Completion runs inside osk_stream_pump. */
+int osk_ui_records_load(void);
+int osk_ui_records_ready(void);
+void osk_ui_records_shutdown(void);  /* waits for in-flight reads (pumps the stream) */
+
+typedef struct OskUiMarker {
+    u32 location;      /* LCTN form id */
+    u32 ref;           /* marker REFR */
+    u32 world;
+    f32 pos[2];
+    u8 discovered;
+    char name[39];
+} OskUiMarker;
+/* Discovers markers within the radius (Skyrim-like: walking near a location reveals it). Cheap (call per frame). */
+void osk_ui_map_update(const f32 player_pos[3], u32 world, int interior);
+u32 osk_ui_map_markers(const OskUiMarker **out);
+const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
+void osk_ui_map_reset_discovered(void);
+/* Map discoveries <-> save chunk (OSK_SAVE_CHUNK_MAP). Discoveries made before the records arrive are kept. */
+void osk_ui_map_write_chunk(OskSaveWriter *w);
+void osk_ui_map_read_chunk(const OskSaveImage *img);
+
+/* Journal: quests with displayed objectives (running first, then completed). */
+typedef struct OskUiJournalQuest {
+    u32 form;
+    u8 completed;
+    u8 objective_count;
+    char name[48];
+} OskUiJournalQuest;
+typedef struct OskUiJournalObjective {
+    u32 index;
+    u8 state;          /* OSK_QOBJ_* bits */
+    char text[96];
+} OskUiJournalObjective;
+u32 osk_ui_journal_build(struct OskQuestSys *qs, OskUiJournalQuest *out, u32 cap);
+u32 osk_ui_journal_objectives(struct OskQuestSys *qs, u32 quest, OskUiJournalObjective *out, u32 cap);
+
+/* "Riverwood" (nearest map marker within 12000 units), "INTERIOR xxxxxxxx" or "CELL x y". */
+void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c);
+
+/* Shared string helper: copies with the debug-font sanitising rules. */
+void osk_ui_sanitize(char *dst, u32 cap, const char *src);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,111 @@
+// App-level save/load round trip on the R1 synthetic paks (owner U1): exterior and interior saves restore the
+// location and the exact player position through the loading state; pause freezes the simulation; a corrupt image
+// is rejected without touching the game. (No env/quest paks here: clock/weather/quests are covered on real data by
+// `osk-sim --save-test`, ctest save_roundtrip_real.)
+#define main app_world_test_main
+#include "app_world_test.cpp"
+#undef main
+
+static const OskAppFrame *finish_load(OskInput *in) {
+    const OskAppFrame *F = nullptr;
+    for (int i = 0; i < 3000; i++) {
+        F = run(in, 1);
+        if (i > 0 && (F->transition == OSK_APP_TRANSITION_FADE_IN || F->transition == OSK_APP_TRANSITION_NONE)) break;
+    }
+    return F;
+}
+
+int main() {
+    std::string dir = test_tmp_path("u1save/");
+    mkdir(dir.c_str(), 0755);
+    build_paks(dir);
+    OskGpuApi api{};
+    api.mesh_alloc = m_alloc, api.mesh_alloc_cancel = m_cancel, api.mesh_create = m_mesh, api.mesh_destroy = m_destroy;
+    api.texture_alloc = m_alloc, api.texture_alloc_cancel = m_cancel, api.texture_create = m_tex, api.texture_destroy = m_destroy;
+    api.terrain_alloc = m_alloc, api.terrain_alloc_cancel = m_cancel, api.terrain_create = m_terr, api.terrain_destroy = m_destroy;
+    api.mesh_set_textures = m_mset, api.terrain_set_textures = m_tset;
+    OskAppConfig cfg;
+    osk_app_default_config(&cfg);
+    cfg.gpu = &api;
+    cfg.data_root = dir.c_str();
+    cfg.no_audio = 1;
+    cfg.spawn[0] = 5700.f, cfg.spawn[1] = MID, cfg.spawn[2] = -1e10f;
+    cfg.spawn_heading = 1.5708f;
+    CHECK_EQ(osk_app_init(&cfg), OSK_OK);
+    OskInput in{};
+    const OskAppFrame *F = until_idle(&in, 0);
+    in.ly = 1.f;
+    F = run(&in, 60);
+    in.ly = 0.f;
+    F = run(&in, 20);
+    // pause: input and time do nothing
+    osk_app_pause(1);
+    f32 p0[3] = {F->player_pos[0], F->player_pos[1], F->player_pos[2]};
+    f32 t0 = F->view.time_seconds;
+    in.ly = 1.f;
+    F = run(&in, 30);
+    in.ly = 0.f;
+    CHECK(F->player_pos[0] == p0[0] && F->player_pos[1] == p0[1] && F->player_pos[2] == p0[2]);
+    CHECK(F->view.time_seconds == t0);
+    CHECK(osk_app_playtime_ms() > 0);
+    u64 play_ms = osk_app_playtime_ms();
+    // exterior save
+    std::vector<u8> a(4u << 20), b(4u << 20);
+    OskSaveMeta m{};
+    m.label = "EXTERIOR";
+    u32 na = osk_app_save_state(a.data(), (u32)a.size(), &m, nullptr, nullptr);
+    CHECK(na > 0);
+    CHECK_EQ(osk_app_save_state(a.data(), 64, &m, nullptr, nullptr), 0); // too small
+    na = osk_app_save_state(a.data(), (u32)a.size(), &m, nullptr, nullptr);
+    osk_app_pause(0);
+    // through the door, interior save
+    F = run(&in, 2);
+    u32 done = F->transitions_done;
+    in.pressed = OSK_BTN_CROSS;
+    F = run(&in, 1);
+    in.pressed = 0;
+    F = until_idle(&in, done);
+    CHECK_EQ(F->interior, 1);
+    F = run(&in, 10);
+    f32 pi[3] = {F->player_pos[0], F->player_pos[1], F->player_pos[2]};
+    u32 nb = osk_app_save_state(b.data(), (u32)b.size(), nullptr, nullptr, nullptr);
+    CHECK(nb > 0);
+    OskSaveImage im;
+    CHECK_EQ(osk_save_parse(b.data(), nb, &im), OSK_OK);
+    CHECK_EQ(im.hdr->interior_cell, INTERIOR);
+    // load the exterior save from inside
+    osk_app_pause(1);
+    CHECK_EQ(osk_app_load_state(a.data(), na), OSK_OK);
+    F = finish_load(&in);
+    CHECK_EQ(F->interior, 0);
+    CHECK_EQ(F->location_form, WORLD);
+    for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - p0[k]) < 0.01f);
+    CHECK_EQ(osk_app_playtime_ms(), play_ms); // restored from the header
+    std::printf("load exterior: pos %.2f %.2f %.2f (saved %.2f %.2f %.2f)\n", F->player_pos[0], F->player_pos[1],
+                F->player_pos[2], p0[0], p0[1], p0[2]);
+    osk_app_pause(0);
+    F = run(&in, 30);
+    // load the interior save from outside
+    osk_app_pause(1);
+    CHECK_EQ(osk_app_load_state(b.data(), nb), OSK_OK);
+    F = finish_load(&in);
+    CHECK_EQ(F->interior, 1);
+    CHECK_EQ(F->location_form, INTERIOR);
+    for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - pi[k]) < 0.01f);
+    std::printf("load interior: pos %.2f %.2f %.2f (saved %.2f %.2f %.2f)\n", F->player_pos[0], F->player_pos[1],
+                F->player_pos[2], pi[0], pi[1], pi[2]);
+    osk_app_pause(0);
+    F = until_idle(&in, F->transitions_done - 1);
+    CHECK_EQ(F->transition, OSK_APP_TRANSITION_NONE);
+    // corrupt image: rejected, nothing happens
+    a[na - 8] ^= 0x10;
+    u32 before = F->transitions_done;
+    CHECK_EQ(osk_app_load_state(a.data(), na), OSK_ERR_FORMAT);
+    F = run(&in, 5);
+    CHECK_EQ(F->transition, OSK_APP_TRANSITION_NONE);
+    CHECK_EQ(F->transitions_done, before);
+    CHECK_EQ(F->interior, 1);
+    osk_app_shutdown();
+    std::printf("app_save_test: %s (%d failures)\n", g_failures ? "FAILED" : "OK", g_failures);
+    return g_failures ? 1 : 0;
+}
