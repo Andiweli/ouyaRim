@@ -206,6 +206,7 @@ enum { TRAVEL_NONE = 0, TRAVEL_HOME, TRAVEL_DOOR, TRAVEL_VANISH };
 
 typedef struct Actor {
     u32 ref_id, npc_id;
+    u8 skin_tint[4], hair_tint[4]; /* T-CHARS: OskDrawItem.actor_tint for SKIN / HAIR class submeshes ([3] = 0 none) */
     u8 active, set, mode, on_terrain;
     u8 visible, anim_due, model_valid, mesh_count;
     u8 travel, after_turn, attach_count, speed_class;
@@ -352,6 +353,17 @@ static f32 wrap_pi(f32 a) {
 
 static const OskRecActorRef *achr_row(u32 id) { return G.achr ? (const OskRecActorRef *)osk_rec_find(G.achr, id) : NULL; }
 static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcLook *)osk_rec_find(G.npca, id) : NULL; }
+
+/* T-CHARS: per-draw actor colours from the look (NPCA rows of 64 B; older 56 B tables have none). Skin = QNAM (scale 1)
+ * for SKIN-class shapes; hair = HCLF (scale 2, osk/actors.h) for HAIR-class shapes of head-part looks only: FaceGen hair
+ * already carries the same colour as its NIF tint. */
+static void look_tints(Actor *a, const OskRecNpcLook *L) {
+    memset(a->skin_tint, 0, sizeof a->skin_tint);
+    memset(a->hair_tint, 0, sizeof a->hair_tint);
+    if (!G.npca || ((const OskRecTableHeader *)G.npca)->row_size < sizeof(OskRecNpcLook)) return;
+    if (L->skin_color[3]) { memcpy(a->skin_tint, L->skin_color, 3); a->skin_tint[3] = 1; }
+    if (L->hair_color[3] && !(L->flags & OSK_LOOK_F_FACEGEN)) { memcpy(a->hair_tint, L->hair_color, 3); a->hair_tint[3] = 2; }
+}
 
 static int clip_try(const char *const *names, int n, void **mem, OskAnimClip *out, const OskAnimSkeleton *s) {
     for (int i = 0; i < n && names[i]; i++) {
@@ -904,6 +916,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         }
     }
     a->scale = r->scale * (L->height > 0.f ? L->height : 1.f);
+    look_tints(a, L);
     a->radius = 100.f * a->scale;
     a->rng = ref_id * 2654435761u + 1u;
     a->timer = 1.f + 4.f * rng_f(&a->rng);
@@ -2180,10 +2193,14 @@ static void mat34_mul(const f32 *a, const f32 *b, f32 *o) { /* o = a * b (3x4 af
     }
 }
 
-static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones) {
+static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
+                const Actor *a) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
+    memset(it->actor_tint, 0, sizeof it->actor_tint);
+    if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
+    else if (a && sub->shader == OSK_SHADER_HAIR) memcpy(it->actor_tint, a->hair_tint, 4);
     u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -2234,7 +2251,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
-                if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first])) goto done;
+                if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a)) goto done;
             }
         }
         /* rigid attachments: world = actor_world * model[bone] */
@@ -2247,7 +2264,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (!aw) goto done;
             mat34_mul(w, a->model[a->att_bone[k]], aw);
             for (u32 j = 0; j < n; j++) {
-                if (!emit(out, g, &subs[j], d, aw, NULL)) goto done;
+                if (!emit(out, g, &subs[j], d, aw, NULL, NULL)) goto done;
                 attach++;
             }
         }

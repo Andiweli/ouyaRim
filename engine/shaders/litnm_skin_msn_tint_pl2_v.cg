@@ -1,0 +1,6 @@
+/* T-CHARS: litnm_skin_msn_tint_v + point lights (OSK_PL2). Pair with litnm_tint_pl2_f. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_TINT 1
+#define OSK_PL2 1
+#include "inc_litnm_vert.cg"

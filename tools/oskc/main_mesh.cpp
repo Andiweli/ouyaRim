@@ -140,7 +140,7 @@ int main(int argc, char **argv) {
     std::string baked_max_path;
     std::vector<std::string> posed_list;  // baked skinned meshes whose NIF pose differs from bind (> 1 unit)
     std::vector<std::string> nonrender_list;
-    static const char *class_names[] = {"LIT", "LIT_NM", "FOLIAGE", "EFFECT", "SKIN", "HAIR", "WATER", "SKY", "LOD"};
+    static const char *class_names[] = {"LIT", "LIT_NM", "FOLIAGE", "EFFECT", "SKIN", "HAIR", "WATER", "SKY", "LOD", "FACEGEN"};
 
     std::string json = "{\n  \"meshes\": [\n";
     bool first = true;
@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
             for (auto &m : it.res.materials) {
                 for (int b = 0; b < kFlagNames; b++)
                     if (m.flags & (1u << b)) mat_flags[flag_names[b]]++;
-                shader_classes[m.shader_class < 9 ? class_names[m.shader_class] : "?"]++;
+                shader_classes[m.shader_class < 10 ? class_names[m.shader_class] : "?"]++;
             }
             for (auto &t : it.res.textures) tex_closure.insert(t);
             json += std::string(first ? "" : ",\n") +

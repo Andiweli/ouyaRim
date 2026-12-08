@@ -83,6 +83,7 @@ struct MeshStats {
     double dot_tan_sum = 0, dot_bitan_sum = 0;
     u32 tangents_from_source = 0, tangents_computed = 0;
     u32 model_space_normals = 0;
+    u32 facegen_materials = 0;   // [v1.6] OSK_SHADER_FACEGEN (FaceGen head with a tint texture)
     u32 lod_normal_maps_dropped = 0;
     u32 lod_normal_maps_kept = 0;
     u32 skipped_editor_markers = 0, skipped_emitter_meshes = 0, skipped_no_shader = 0;  // shapes dropped (never drawn in game)

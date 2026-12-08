@@ -1,4 +1,4 @@
-# Interface contracts (v1, mesh v1.5, skin v1.3, world/landscape v1.4)
+# Interface contracts (v1, mesh v1.6, skin v1.3, world/landscape v1.4)
 
 Contract files (change only via the lead; bump the version noted here):
 - `shared/include/osk/{types,hash,pak,mesh,texture,world}.h` — on-disk formats, v1.
@@ -1059,3 +1059,37 @@ named new field/flag rather than changing existing layouts.
     - `osk-quest-replay --then <quest>` chains quests.
     - Env `OSK_REPLAY_WATCH=<ref>`, `OSK_QG_TRACE`, `OSK_VEH_TRACE`, `OSK_FILL_TRACE` (alias fills over 3 ms).
     - `scripts/build_helgen_data.sh` builds the Tamriel y −25..0 region data dir with the existing converters.
+
+- **Actor shading (T-CHARS, 2026-12-09; mesh v1.6 + actors NPCA look row v2, both additive, layouts unchanged):**
+  - Mesh v1.6 (`shared/include/osk/mesh.h`, block "[v1.6] actor shading"):
+    - New shader class `OSK_SHADER_FACEGEN = 9`: a type-4 FaceGen head WITH a facetint texture (texture set slot 6).
+      `glow_key` = facetint, `env_key` = detail map (slot 3, 0 = none). Type 4 without a facetint keeps LIT / LIT_NM.
+    - SKIN (type 5) and HAIR (type 6) store the NIF tint colour as bytes `min(round(c*128),255)` in
+      `effect_lighting/sky_object/sky_layer` (r/g/b; range 0..1.99, FaceGen hair tints are 2 x HCLF / 255).
+      0,0,0 = no tint (pre-v1.6 data). Read with `osk_material_tint()`.
+    - Older engines meeting class 9 have no matching program; ship engine and paks together.
+  - `OskRecNpcLook` (`shared/include/osk/actors.h`) grows 56 -> 64 B (`OSK_REC_NPC_LOOK_V1_SIZE` = 56): appended
+    `skin_color[4]` (NPC_ QNAM x 255, [3] = 1 when present) and `hair_color[4]` (HCLF -> CLFM CNAM rgb, [3] = 1).
+    Readers MUST step rows by the table's `row_size` (osk-package and engine already do) and use the new fields only when
+    `row_size >= 64`.
+  - `OskDrawItem.actor_tint[4]` (`engine/common/draw.h`, in tail padding, size unchanged): every producer zeroes it.
+    `[3] == 0` = none; colour = rgb x [3] / 255 (actor.c: skin scale 1 from QNAM, hair scale 2 from HCLF; FaceGen
+    looks keep their baked NIF hair tint). Only SKIN and HAIR subs of an actor's own meshes get it (not attachments).
+    Independent of `OskDrawItem.tint` (external emittance), which is unchanged.
+  - Shader ABI (`engine/shaders/shader_abi.h`, pairings listed there; gfx side `engine/gfx/gfx_actorshade.h`):
+    - New programs `lit_skin_hair_v/_pl4_v`, `litnm_skin_msn_v/_pl2_v`, `litnm_skin_tint_v/_pl2_v`,
+      `litnm_skin_msn_tint_v/_pl2_v`, `litnm_facegen_f/_pl2_f`, `litnm_tint_f/_pl2_f`.
+    - Vertex uniform `uTint` (float4; rgb = per-actor colour, w = 1 valid, 0 = none) on the HAIR / SKIN-tint programs,
+      written from `actor_tint` in the uModel path only (skinned draws).
+    - Material block `OSK_M_EXTRA0`: HAIR = material tint rgb; FACEGEN = x 1 when a detail map is bound.
+    - Samplers `uFaceTint` (TEXUNIT2) and `uDetail` (TEXUNIT3) on the FACEGEN fragment programs.
+    - Selection (Vita `abi_pair`, skinned): FACEGEN+msn -> litnm_skin_msn_v + litnm_facegen_f; SKIN with a normal map ->
+      litnm_skin(_msn)_tint_v + litnm_tint_f; HAIR with tint bytes and no normal map -> lit_skin_hair_v; any other
+      model-space-normal (`_msn`) skinned material -> litnm_skin_msn_v (before: vertex-lit lit_skin_v).
+  - Converter: `osk-mesh/osk-skin` parse every BSLightingShaderProperty type-specific trailing field (types 1, 5, 6, 7,
+    11, 14, 16; `check_consumed` now verifies the shader block size); `MeshStats.facegen_materials`; `osk-nifdump` prints
+    `tint`. `osk-records` reads NPC_ HCLF/QNAM and CLFM CNAM (`looks_skin_color`, `looks_hair_color`).
+    `osk-skin` gives shapes without NIF vertex normals (FaceGen heads, bodies, hands: model-space normal maps) smooth
+    area-weighted normals (`smooth_normals`, report `generated normals`) instead of (0,0,1); no format change.
+  - Tests: `test_oskc_assets` (actor materials), `oskc_actor_test` (look row 64 B, colours, template inheritance),
+    `test_gfx_actorshade` (material block, uTint, CPU reference of the three formulas).

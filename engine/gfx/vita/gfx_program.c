@@ -269,6 +269,11 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     resolve_uniform(p->vgxp, "uModel", &p->model);
     resolve_uniform(p->vgxp, "uDraw", &p->draw);
     resolve_uniform(p->vgxp, "uBones", &p->bones);
+    resolve_uniform(p->vgxp, "uTint", &p->tint); /* T-CHARS */
+    if (p->tint.param && (!p->tint.f32 || p->tint.comps < 4)) {
+        GFX_LOGE("program %s: uTint must be a float4 in the default uniform buffer", vname);
+        p->tint.param = NULL;
+    }
     if (p->bones.param && (!p->bones.f32 || sceGxmProgramParameterGetArraySize(p->bones.param) < OSK_SKIN_PALETTE * 3)) {
         GFX_LOGE("program %s: uBones must be float4[%d] in the default uniform buffer", vname, OSK_SKIN_PALETTE * 3);
         p->bones.param = NULL;
@@ -300,6 +305,8 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     if (p->sampler_normal < 0) p->sampler_normal = resolve_sampler(p->fgxp, "uNormalMap");
     p->sampler_glow = resolve_sampler(p->fgxp, "uGlow");
     p->sampler_font = resolve_sampler(p->fgxp, "uFont");
+    p->sampler_facetint = resolve_sampler(p->fgxp, "uFaceTint");
+    p->sampler_detail = resolve_sampler(p->fgxp, "uDetail");
     p->has_vdefault = sceGxmProgramGetDefaultUniformBufferSize(p->vgxp) != 0;
     p->has_fdefault = sceGxmProgramGetDefaultUniformBufferSize(p->fgxp) != 0;
     p->discard = sceGxmProgramIsDiscardUsed(p->fgxp) ? 1 : 0;
@@ -387,6 +394,19 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_pl2_v", "litnm_pl2_f", 3, 1},
     {"litnm_skin_v", "litnm_f", 3, 0},
     {"litnm_skin_v", "litnm_f", 3, 1},
+    /* T-CHARS actor programs (gfx_resource.c abi_pair: HAIR, FACEGEN, SKIN tint, model-space normals) */
+    {"lit_skin_hair_v", "lit_at_f", 3, 0},
+    {"lit_skin_hair_v", "lit_at_f", 3, 1},
+    {"lit_skin_hair_pl4_v", "lit_at_f", 3, 0},
+    {"lit_skin_hair_pl4_v", "lit_at_f", 3, 1},
+    {"litnm_skin_msn_v", "litnm_facegen_f", 3, 0},
+    {"litnm_skin_msn_pl2_v", "litnm_facegen_pl2_f", 3, 0},
+    {"litnm_skin_msn_v", "litnm_f", 3, 0},
+    {"litnm_skin_msn_pl2_v", "litnm_pl2_f", 3, 0},
+    {"litnm_skin_msn_tint_v", "litnm_tint_f", 3, 0},
+    {"litnm_skin_msn_tint_pl2_v", "litnm_tint_pl2_f", 3, 0},
+    {"litnm_skin_tint_v", "litnm_tint_f", 3, 0},
+    {"litnm_skin_tint_pl2_v", "litnm_tint_pl2_f", 3, 0},
     {"litnm_spec_v", "litnm_spec_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
     {"litnm_v", "litnm_f", 2, 0},

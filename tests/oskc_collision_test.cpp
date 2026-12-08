@@ -681,4 +681,38 @@ static void test_skin_basic(int &fails) {
     (void)f0;
 }
 
-void run_skin_tests(int &fails) { test_skin_basic(fails); }
+// T-CHARS: geometry without NIF normals (model-space-normal heads/bodies) gets smooth area-weighted normals, welded
+// across vertices that share a position (UV seams), instead of the old constant (0, 0, 1).
+static void test_smooth_normals(int &fails) {
+    (void)fails;
+    // a unit "roof": two quads meeting at the ridge x = 0 at 45 degrees; the ridge vertices are duplicated (UV seam)
+    const std::vector<f32> pos = {
+        -1, 0, 0,  0, 0, 1,  0, 1, 1,  -1, 1, 0,   // left slope, normal (-1, 0, 1)/sqrt2
+        0, 0, 1,  1, 0, 0,  1, 1, 0,  0, 1, 1,     // right slope (ridge vertices 4, 7 duplicate 1, 2)
+    };
+    const std::vector<u32> tris = {0, 1, 3, 1, 2, 3, 4, 5, 6, 4, 6, 7};  // each ridge position: 2+2 or 1+1 faces
+    std::vector<f32> n = smooth_normals(pos, tris);
+    CHECK(n.size() == pos.size());
+    const f32 s = 0.70710678f;
+    // outer edges keep their face normal (cross(e0, e1) orientation of the CCW triangles)
+    NEAR(std::fabs(n[0 * 3 + 0]), s, 1e-4);
+    NEAR(std::fabs(n[0 * 3 + 2]), s, 1e-4);
+    // the ridge (both copies) is the average: straight up / down along z, identical across the seam
+    for (int v : {1, 2, 4, 7}) {
+        NEAR(n[v * 3 + 0], 0.0, 1e-4);
+        NEAR(n[v * 3 + 1], 0.0, 1e-4);
+        NEAR(std::fabs(n[v * 3 + 2]), 1.0, 1e-4);
+    }
+    NEAR(n[1 * 3 + 2], n[4 * 3 + 2], 1e-6);
+    // orientation consistent with the face winding: left slope normal z and ridge z share a sign
+    CHECK((n[0 * 3 + 2] > 0) == (n[1 * 3 + 2] > 0));
+    // unused vertex -> fallback (0, 0, 1)
+    std::vector<f32> n2 = smooth_normals({0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 5, 5}, {0, 1, 2});
+    NEAR(n2[3 * 3 + 2], 1.0, 1e-6);
+    NEAR(std::fabs(n2[0 * 3 + 2]), 1.0, 1e-6);
+}
+
+void run_skin_tests(int &fails) {
+    test_skin_basic(fails);
+    test_smooth_normals(fails);
+}

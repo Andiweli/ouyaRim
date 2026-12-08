@@ -73,7 +73,13 @@ typedef struct OskRecNpcLook {
     OskRecStr name;     /* FULL (debug), offset into 'ASTR' */
     u32 covered;        /* union of outfit biped slots */
     OskRecList meshes;  /* entry = 4 u32 (see above) */
-} OskRecNpcLook;        /* 56 B */
+    /* ---- appended T-CHARS (2026-12-09): present only when the table's row_size >= 64 (osk_rec_npc_look_colors) ---- */
+    u8 skin_color[4];   /* traits NPC_ QNAM "texture lighting" rgb * 255; [3] = 1 valid, 0 = none. The actor's skin
+                           colour T for SKIN-class (BSLightingShaderProperty type 5) shapes, osk/mesh.h [v1.6] */
+    u8 hair_color[4];   /* traits NPC_ HCLF -> CLFM CNAM rgb; [3] = 1 valid. HAIR-class tint = 2 * rgb / 255 (FaceGen hair
+                           shapes carry exactly that as their NIF tint); used for head-part (non-FaceGen) looks */
+} OskRecNpcLook;        /* 64 B (56 B before T-CHARS) */
+#define OSK_REC_NPC_LOOK_V1_SIZE 56u
 
 typedef struct OskRecArma {
     u64 model_key[2];   /* biped models, male (MOD2) / female (MOD3), path as stored; 0 = none */
@@ -97,12 +103,12 @@ typedef struct OskRecHdpt {
 
 #if defined(__cplusplus)
 static_assert(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
-static_assert(sizeof(OskRecNpcLook) == 56, "OskRecNpcLook");
+static_assert(sizeof(OskRecNpcLook) == 64, "OskRecNpcLook");
 static_assert(sizeof(OskRecArma) == 48, "OskRecArma");
 static_assert(sizeof(OskRecHdpt) == 24, "OskRecHdpt");
 #else
 OSK_STATIC_ASSERT(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
-OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == 56, "OskRecNpcLook");
+OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == 64, "OskRecNpcLook");
 #endif
 
 #endif

@@ -693,7 +693,25 @@ private:
                 m.specular_strength = r.f32_();
                 m.lighting_effect[0] = r.f32_();
                 m.lighting_effect[1] = r.f32_();
-                if (m.shader_type == 1 && r.left() >= 4) m.env_scale = r.f32_();
+                switch (m.shader_type) {  // type-specific trailing fields (nif.xml, BSVER 83)
+                case 1: m.env_scale = r.f32_(); break;                         // environment map scale
+                case 5: case 6:                                                // skin tint / hair tint colour
+                    for (f32 &v : m.tint_color) v = r.f32_();
+                    m.has_tint = true;
+                    break;
+                case 7: m.parallax[0] = r.f32_(); m.parallax[1] = r.f32_(); break;  // max passes, scale
+                case 11:                                                       // multi-layer parallax
+                    for (f32 &v : m.parallax) v = r.f32_();
+                    m.env_scale = r.f32_();
+                    break;
+                case 14: for (f32 &v : m.sparkle) v = r.f32_(); break;         // sparkle snow parameters
+                case 16:                                                       // eye envmap
+                    m.env_scale = r.f32_();
+                    for (f32 &v : m.eye_center) v = r.f32_();
+                    break;
+                default: break;
+                }
+                check_consumed(r, shader);
                 if (valid(ts) && type(ts) == "BSShaderTextureSet") {
                     Reader tr = block(ts);
                     u32 n = tr.u32_();

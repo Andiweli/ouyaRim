@@ -19,6 +19,7 @@ namespace actors {
 struct Stats {
     int achr = 0, achr_deleted = 0, achr_unresolved = 0, achr_levelled = 0, achr_disabled = 0, achr_enabled = 0;
     int looks = 0, looks_facegen = 0, looks_head_parts = 0, looks_no_skeleton = 0, looks_no_meshes = 0;
+    int looks_skin_color = 0, looks_hair_color = 0;  // T-CHARS: QNAM / HCLF resolved
     int arma = 0, hdpt = 0, cell_tables = 0;
     int mesh_refs = 0, mesh_paths_missing = 0;
 };

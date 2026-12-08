@@ -39,6 +39,8 @@ struct SkinStats {
     u32 src_vertices = 0, src_triangles = 0, max_weights_per_vertex = 0;
     u32 weights_truncated = 0;        // vertices with > 4 non-zero influences (kept the 4 largest)
     u32 unweighted_vertices = 0;      // vertices with no influence (bound to palette[0] with weight 255)
+    u32 generated_normal_geoms = 0;   // T-CHARS: geoms without NIF vertex normals (model-space-normal heads/bodies)
+                                      // that got smooth area-weighted normals (smooth_normals) instead of (0,0,1)
     u32 overall_not_identity = 0;     // NiSkinData overall transforms that are not identity
     u32 bones_without_node = 0;       // bone refs whose node world is unknown (no bind-pose check)
     u32 duplicate_bone_binds = 0;     // same bone name bound with different inverse-bind matrices
@@ -70,6 +72,10 @@ bool convert_skinned_nif(const u8 *data, size_t size, const std::string &norm_pa
                          SkinResult &out, std::string &err);
 // Structural validation of a skinned OSKM (validate_oskm + skin section). Empty string when valid.
 std::string validate_skinned_oskm(const u8 *p, size_t n);
+// Smooth vertex normals (area-weighted face normals summed over vertices that share a position, so UV seams stay
+// smooth) for geometry without normals. pos xyz, tris = triangle list. Returns nv * 3 floats; a vertex without
+// usable faces gets (0, 0, 1).
+std::vector<f32> smooth_normals(const std::vector<f32> &pos, const std::vector<u32> &tris);
 u64 bone_name_hash(const std::string &name);
 
 }  // namespace oska

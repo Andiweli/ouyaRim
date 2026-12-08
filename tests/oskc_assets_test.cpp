@@ -869,6 +869,102 @@ static void test_shape_classes() {
     CHECK(classify_shape(g, true) == ShapeClass::SkipEditorMarker);
 }
 
+// T-CHARS [v1.6]: BSLightingShaderProperty type-specific trailing fields (nif.xml) + actor materials.
+static s32 add_typed_shader(NifBuilder &nb, u32 type, const std::vector<std::string> &tex, u32 f1, u32 f2,
+                            const std::vector<f32> &trailing) {
+    W ts;
+    ts.u32_(9);
+    for (int i = 0; i < 9; i++) ts.sized(i < (int)tex.size() ? tex[(size_t)i] : "");
+    s32 tsb = nb.add("BSShaderTextureSet", ts);
+    W sp;
+    sp.u32_(type);
+    nb.net(sp, "");
+    sp.u32_(f1); sp.u32_(f2);
+    sp.f(0); sp.f(0); sp.f(1); sp.f(1);
+    sp.s32_(tsb);
+    sp.f(0); sp.f(0); sp.f(0); sp.f(1);
+    sp.u32_(3);
+    sp.f(1); sp.f(0); sp.f(30); sp.f(1); sp.f(1); sp.f(1); sp.f(3); sp.f(0.4f); sp.f(2);
+    for (f32 v : trailing) sp.f(v);
+    return nb.add("BSLightingShaderProperty", sp);
+}
+
+static void test_actor_materials() {
+    NifBuilder nb;
+    nb.blocks.push_back({nb.type_index("BSFadeNode"), {}});
+    const u32 msn = 1u << 12, vc = SLSF2_VERTEX_COLORS | SLSF2_ZBUFFER_WRITE;
+    s32 hair = add_typed_shader(nb, 6, {"textures\\actors\\character\\hair\\hairlong.dds", "textures\\actors\\character\\hair\\hairlong_n.dds"},
+                                0, vc, {0.549f, 0.588f, 0.667f});
+    s32 skin = add_typed_shader(nb, 5, {"textures\\actors\\character\\female\\femalebody_1.dds", "textures\\actors\\character\\female\\femalebody_1_msn.dds"},
+                                msn, vc, {1.f, 1.f, 1.f});
+    s32 face = add_typed_shader(nb, 4, {"Actors\\Character\\Female\\FemaleHead.dds", "Actors\\Character\\FemaleOld\\FemaleHead_msn.dds",
+                                        "Actors\\Character\\Female\\FemaleHead_sk.dds", "Actors\\Character\\Male\\BlankDetailmap.dds", "", "",
+                                        "data\\Textures\\Actors\\Character\\FaceGenData\\FaceTint\\Skyrim.esm\\00035533.dds"},
+                                msn, vc, {});
+    s32 face_plain = add_typed_shader(nb, 4, {"textures\\actors\\character\\male\\malehead.dds", "textures\\actors\\character\\male\\malehead_msn.dds"},
+                                      msn, vc, {});
+    s32 eye = add_typed_shader(nb, 16, {"textures\\actors\\character\\eyes\\eyebrown.dds", "textures\\actors\\character\\eyes\\eyebrown_n.dds"},
+                               0, vc, {1.3f, 1, 2, 3, 4, 5, 6});
+    s32 envs = add_typed_shader(nb, 1, {"textures\\x\\metal.dds"}, 0, vc, {0.75f});
+    s32 plx = add_typed_shader(nb, 7, {"textures\\x\\wall.dds"}, 0, vc, {4.f, 0.05f});
+    s32 mlp = add_typed_shader(nb, 11, {"textures\\x\\ice.dds"}, 0, vc, {0.1f, 0.2f, 3.f, 4.f, 0.5f});
+    s32 snow = add_typed_shader(nb, 14, {"textures\\x\\snow.dds"}, 0, vc, {1, 2, 3, 4});
+    std::vector<s32> shaders = {hair, skin, face, face_plain, eye, envs, plx, mlp, snow};
+    std::vector<s32> ch;
+    for (size_t i = 0; i < shaders.size(); i++) ch.push_back(add_quad(nb, "S" + std::to_string(i), shaders[i], -1, -1, 20.f * (f32)i));
+    W root;
+    nb.net(root, "Root");
+    root.u32_(0x0E);
+    for (int i = 0; i < 3; i++) root.f(0);
+    const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (f32 v : I) root.f(v);
+    root.f(1); root.s32_(-1);
+    root.u32_((u32)ch.size());
+    for (s32 c : ch) root.s32_(c);
+    root.u32_(0);
+    nb.blocks[0].data = root.b;
+    std::vector<u8> bytes = nb.finish(0);
+    NifFile nf;
+    std::string err;
+    CHECK(nif_parse(bytes.data(), bytes.size(), nf, err));
+    CHECK(nf.stats.size_mismatch == 0);  // every trailing field consumed
+    CHECK(nf.geoms.size() == shaders.size());
+    if (nf.geoms.size() != shaders.size()) return;
+    const NifMaterial &mh = nf.geoms[0].mat, &ms = nf.geoms[1].mat, &me = nf.geoms[4].mat;
+    CHECK(mh.has_tint && std::fabs(mh.tint_color[1] - 0.588f) < 1e-6f);
+    CHECK(ms.has_tint && std::fabs(ms.tint_color[2] - 1.f) < 1e-6f);
+    CHECK(!nf.geoms[2].mat.has_tint);
+    CHECK(std::fabs(me.env_scale - 1.3f) < 1e-6f && me.eye_center[0] == 1.f && me.eye_center[5] == 6.f);
+    CHECK(std::fabs(nf.geoms[5].mat.env_scale - 0.75f) < 1e-6f);
+    CHECK(nf.geoms[6].mat.parallax[0] == 4.f && std::fabs(nf.geoms[6].mat.parallax[1] - 0.05f) < 1e-6f);
+    CHECK(nf.geoms[7].mat.parallax[3] == 4.f && std::fabs(nf.geoms[7].mat.env_scale - 0.5f) < 1e-6f);
+    CHECK(nf.geoms[8].mat.sparkle[3] == 4.f);
+    // materials
+    MeshOptions o;
+    MeshStats st;
+    std::vector<std::string> tex;
+    OskMaterial h = build_material(mh, true, false, o, tex, st);
+    CHECK(h.shader_class == OSK_SHADER_HAIR && h.effect_lighting == 70 && h.sky_object == 75 && h.sky_layer == 85);
+    f32 rgb[3];
+    osk_material_tint(&h, rgb);
+    CHECK(std::fabs(rgb[0] - 70.f / 128.f) < 1e-6f);
+    OskMaterial sk = build_material(ms, true, false, o, tex, st);
+    CHECK(sk.shader_class == OSK_SHADER_SKIN && sk.effect_lighting == 128 && (sk.flags & OSK_MAT_MODEL_SPACE_NORMALS));
+    tex.clear();
+    OskMaterial f = build_material(nf.geoms[2].mat, true, false, o, tex, st);
+    CHECK(f.shader_class == OSK_SHADER_FACEGEN && (f.flags & OSK_MAT_MODEL_SPACE_NORMALS) && !(f.flags & OSK_MAT_GLOW));
+    CHECK(f.glow_key == osk_path_key("textures/actors/character/facegendata/facetint/skyrim.esm/00035533.dds"));
+    CHECK(f.env_key == osk_path_key("textures/actors/character/male/blankdetailmap.dds"));
+    CHECK(std::count(tex.begin(), tex.end(), "textures/actors/character/facegendata/facetint/skyrim.esm/00035533.dds") == 1);
+    CHECK(st.facegen_materials == 1);
+    osk_material_tint(&f, rgb);
+    CHECK(rgb[0] == 1.f && rgb[2] == 1.f);  // FACEGEN: no tint bytes
+    OskMaterial fp = build_material(nf.geoms[3].mat, true, false, o, tex, st);
+    CHECK(fp.shader_class == OSK_SHADER_LIT_NM && fp.glow_key == 0);  // type 4 without a tint texture
+    OskMaterial e = build_material(me, true, false, o, tex, st);
+    CHECK(e.shader_class == OSK_SHADER_LIT_NM && e.effect_lighting == 0);
+}
+
 int main() {
     test_util();
     test_bsa();
@@ -877,6 +973,7 @@ int main() {
     test_nif_and_mesh();
     test_v13_materials();
     test_shape_classes();
+    test_actor_materials();
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
         return 1;

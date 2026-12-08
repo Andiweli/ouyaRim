@@ -1,0 +1,5 @@
+/* T-CHARS: skinned model-space normal map + per-draw actor skin colour (SKIN class: bodies, hands). Pair with litnm_tint_f. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_TINT 1
+#include "inc_litnm_vert.cg"

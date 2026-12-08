@@ -227,7 +227,7 @@ int main(int argc, char **argv) {
         for (auto &kv : s.body_parts) bp += fmt("%s%u:%u", bp.empty() ? "" : " ", kv.first, kv.second);
         t += fmt("%s\n  geoms %u (static ignored %u)  partitions %u (split %u, none %u)  submeshes %u  bones %u  "
                  "palette max %u (src partition max %u)\n  verts %u (src %u) tris %u (src %u)  max weights/vertex %u  "
-                 "truncated %u  unweighted %u\n  bind check: max %.4f mean %.5f units  invbind-vs-node %.2e  "
+                 "truncated %u  unweighted %u  generated normals %u\n  bind check: max %.4f mean %.5f units  invbind-vs-node %.2e  "
                  "overall!=I %u  bones w/o node %u  dup binds %u  weight quant err %.4f  pos quant err %.4f\n"
                  "  skeleton check (%s): max %.4f mean %.5f units, bones missing %u\n"
                  "  body parts (id:submeshes) %s  %zu bytes\n"
@@ -235,7 +235,7 @@ int main(int argc, char **argv) {
                  it.path.c_str(), s.skinned_geoms, s.static_geoms_ignored, s.partitions, s.partitions_split,
                  s.no_partition_geoms, s.submeshes, s.bones, s.max_palette, s.src_max_partition_bones, s.vertices,
                  s.src_vertices, s.indices / 3, s.src_triangles, s.max_weights_per_vertex, s.weights_truncated,
-                 s.unweighted_vertices, s.bind_check_max_err, s.bind_check_mean_err, s.invbind_vs_node_max_err,
+                 s.unweighted_vertices, s.generated_normal_geoms, s.bind_check_max_err, s.bind_check_mean_err, s.invbind_vs_node_max_err,
                  s.overall_not_identity, s.bones_without_node, s.duplicate_bone_binds, s.weight_quant_max_err,
                  s.quant_max_err, skel_of[it.path].c_str(), s.skel_check_max_err, s.skel_check_mean_err,
                  s.skel_missing_bones, bp.c_str(), it.res.payload.size(),

@@ -323,6 +323,22 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
         if (m.shader_type == 5) cls = OSK_SHADER_SKIN;
         else if (m.shader_type == 6) cls = OSK_SHADER_HAIR;
         else if (flags & OSK_MAT_NORMAL_MAP) cls = OSK_SHADER_LIT_NM;
+        // [v1.6] SKIN / HAIR tint colour bytes (mesh.h "[v1.6] actor shading")
+        if ((m.shader_type == 5 || m.shader_type == 6) && m.has_tint) {
+            u8 *t[3] = {&r.effect_lighting, &r.sky_object, &r.sky_layer};
+            for (int k = 0; k < 3; k++) {
+                f32 v = m.tint_color[k] * 128.f + 0.5f;  // range 0 .. 1.99 (mesh.h [v1.6])
+                *t[k] = (u8)(v < 0.f ? 0.f : v > 255.f ? 255.f : v);
+            }
+            if (!(r.effect_lighting | r.sky_object | r.sky_layer)) r.sky_layer = 1;  // black tint != "no tint"
+        }
+        // [v1.6] FaceGen head with its tint texture (slot 6): facetint in glow_key, detail map (slot 3) in env_key.
+        if (m.shader_type == 4 && !norm_texture_path(m.textures[6]).empty()) {
+            cls = OSK_SHADER_FACEGEN;
+            r.glow_key = key(m.textures[6]);
+            r.env_key = norm_texture_path(m.textures[3]).empty() ? 0 : key(m.textures[3]);
+            st.facegen_materials++;
+        }
         bool lod_shader = m.shader_type == 9 || m.shader_type == 13 || m.shader_type == 15 || m.shader_type == 18 ||
                           m.shader_type == 19 || (f2 & (SLSF2_LOD_LANDSCAPE | SLSF2_LOD_OBJECTS | SLSF2_HD_LOD_OBJECTS));
         if (lod || lod_shader) cls = OSK_SHADER_LOD;

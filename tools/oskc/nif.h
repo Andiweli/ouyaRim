@@ -30,6 +30,16 @@ struct NifMaterial {
     f32 env_scale = 1;
     f32 refraction_strength = 0;
     f32 lighting_effect[2] = {0, 0};  // BSLightingShaderProperty LightingEffect1 (soft light wrap), 2 (rim power)
+    // Shader-type specific trailing fields (nif.xml BSLightingShaderProperty, Skyrim BSVER 83):
+    //   1 env map: env_scale; 5 skin tint: tint_color; 6 hair tint: tint_color; 7 parallax occ: parallax[0..1] =
+    //   max passes, scale; 11 multi-layer parallax: parallax[0..3] = inner thickness, refraction scale, inner uv
+    //   scale u, v + env_scale = env map strength; 14 sparkle snow: sparkle[4]; 16 eye env: env_scale = eye cubemap
+    //   scale, eye_center[0..2] left / [3..5] right reflection centre.
+    bool has_tint = false;              // type 5 / 6: tint_color read
+    f32 tint_color[3] = {1, 1, 1};
+    f32 parallax[4] = {0, 0, 0, 0};
+    f32 sparkle[4] = {0, 0, 0, 0};
+    f32 eye_center[6] = {0, 0, 0, 0, 0, 0};
     bool has_controller = false;      // the shader property has a controller (animated UV/colour/alpha)
     // effect shader
     std::string effect_source, effect_greyscale;

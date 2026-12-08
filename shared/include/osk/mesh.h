@@ -1,5 +1,6 @@
 /* OSKM GPU-ready mesh payload v1 (contract v1.3: material/submesh flags only, layout unchanged; v1.5 (T-E6): optional
- * per-mesh LOD index ranges, see OskMeshLodTable below, layout of the base sections unchanged). CONTRACT FILE.
+ * per-mesh LOD index ranges, see OskMeshLodTable below, layout of the base sections unchanged; v1.6 (T-CHARS): shader
+ * class FACEGEN + SKIN/HAIR tint bytes, layout unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -135,8 +136,24 @@ typedef enum OskShaderClass {
     OSK_SHADER_HAIR = 5,
     OSK_SHADER_WATER = 6,
     OSK_SHADER_SKY = 7,
-    OSK_SHADER_LOD = 8       /* distant LOD (.btr/.bto), cheapest path */
+    OSK_SHADER_LOD = 8,      /* distant LOD (.btr/.bto), cheapest path */
+    OSK_SHADER_FACEGEN = 9   /* [v1.6] BSLightingShaderProperty type 4 (FaceGen head) WITH a FaceGen tint texture (texture
+                                set slot 6): glow_key = facetint texture, env_key = detail map (slot 3, 0 = none), see
+                                "[v1.6] actor shading" below. Type 4 without a tint texture keeps LIT / LIT_NM. */
 } OskShaderClass;
+
+/* ---- [v1.6] actor shading (T-CHARS, 2026-12-09) ----
+ * Shader classes SKIN (BSLightingShaderProperty type 5, skin tint) and HAIR (type 6, hair tint) store the NIF's tint colour
+ * (nif.xml "Skin Tint Color" / "Hair Tint Color", Color3) as bytes min(round(c * 128), 255) (range 0 .. 1.99: FaceGen hair
+ * tints are 2 * the NPC's HCLF colour / 255, so light hair exceeds 1) in the three u8 fields after clamp_mode, which are
+ * EFFECT / SKY only otherwise: effect_lighting = r, sky_object = g, sky_layer = b (osk_material_tint).
+ * Converters before v1.6 wrote 0, 0, 0 there; readers treat 0,0,0 as "no tint" (white).
+ * Shading (reconstruction of Skyrim's BSLightingShader, Community Shaders package/Shaders/Lighting.hlsl):
+ *   HAIR     base.rgb *= lerp(1, tint, vertex colour green)  (the vertex colour is the tint mask, not a multiplier)
+ *   SKIN     base.rgb = c*c + 2*T*c*(1 - c)  (FACEGEN_RGB_TINT, overall ~1.01 scale dropped), T = the ACTOR's skin colour
+ *            (NPC_ QNAM, per draw); the NIF value (white on vanilla bodies) is NOT used as T.
+ *   FACEGEN  base.rgb = (c*c + 2*t*c*(1 - c)) * detail, t = facetint texture, detail = 3.984375 * (detail map + 1/255)
+ *            (1 without a detail map). */
 
 typedef struct OskMaterial {
     u64 diffuse_key;   /* texture key (osk_path_key of the .dds path), 0 = none (white) */
@@ -156,18 +173,31 @@ typedef struct OskMaterial {
     f32 alpha;         /* material alpha */
     f32 env_scale;
     u8 clamp_mode;     /* OSK_CLAMP_* bits, 0 = wrap both */
-    u8 effect_lighting; /* [v1.3] EFFECT: BSEffectShaderProperty lighting influence 0..255 (see OSK_MAT_EFFECT_LIT) */
+    u8 effect_lighting; /* [v1.3] EFFECT: BSEffectShaderProperty lighting influence 0..255 (see OSK_MAT_EFFECT_LIT).
+                           [v1.6] SKIN / HAIR: tint red (osk_material_tint) */
     u8 sky_object;     /* [v1.3] SKY (BSSkyShaderProperty) sky object type: 0 texture, 1 sun glare, 2 sky (dome),
-                          3 clouds, 5 stars, 7 moon/stars mask; 0 otherwise */
+                          3 clouds, 5 stars, 7 moon/stars mask; [v1.6] SKIN / HAIR: tint green; 0 otherwise */
     u8 sky_layer;      /* [v1.3] SKY clouds (sky_object 3): index of the cloud shape in scene-graph order within the
                           NIF (meshes/sky/clouds.nif: 29 shapes "01_CDUpper_04" .. "15_...", sorted by name = 29
                           WTHR cloud layers ?0TX, OskEnvCloud.layer 0..28). Shape index == WTHR layer is inferred
-                          from the matching count, not verified in game. 0 otherwise. */
+                          from the matching count, not verified in game. [v1.6] SKIN / HAIR: tint blue. 0 otherwise. */
     u16 param_h[2];    /* [v1.3] half floats. LIT/LIT_NM/FOLIAGE/SKIN/HAIR: [0] LightingEffect1 (soft-light wrap),
                           [1] LightingEffect2 (rim power), always stored (OSK_MAT_SOFT_LIGHT / RIM_LIGHT say whether
                           Skyrim enables the term). EFFECT: [0] soft falloff depth (units), [1] 0. */
 } OskMaterial;
 OSK_STATIC_ASSERT(sizeof(OskMaterial) == 112, "OskMaterial size");
+
+/* [v1.6] SKIN / HAIR tint colour (see "[v1.6] actor shading"); white for other classes and pre-v1.6 data. */
+static inline void osk_material_tint(const OskMaterial *m, f32 rgb[3]) {
+    if ((m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_HAIR) &&
+        (m->effect_lighting | m->sky_object | m->sky_layer)) {
+        rgb[0] = m->effect_lighting / 128.0f;
+        rgb[1] = m->sky_object / 128.0f;
+        rgb[2] = m->sky_layer / 128.0f;
+    } else {
+        rgb[0] = rgb[1] = rgb[2] = 1.0f;
+    }
+}
 
 typedef struct OskSubmesh {
     u32 vertex_first;   /* first vertex of this submesh's range */

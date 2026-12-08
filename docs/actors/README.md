@@ -454,3 +454,70 @@ code.
 - The NPC armour map uses ARMA → first matching ARMO, so a shared addon (for example a guard armour variant) can pick a
   sibling's rating.
 - actors_npc_tex.osk is 108 MB at a hero cap of 512. The Vita budget for it has not been checked on hardware.
+
+# Character shading (T-CHARS, 2026-12-09)
+
+Lead report on NPC_ 00035533 (ref 00035534, Riverwood porch, brown farm dress): grey-green untinted hair and brows, pale
+grey face, a neck seam, white flecks on the clothing, skin showing through the dress when seated. Contract changes:
+INTERFACES.md "Actor shading (T-CHARS)". Formulas are reconstructions of Skyrim's BSLightingShader from the public
+Community Shaders project (package/Shaders/Lighting.hlsl); no OpenSKY code was used.
+
+## Root causes and fixes
+1. **Hair / brows (type 6).** The converter never read the type-specific trailing fields of BSLightingShaderProperty,
+   so the hair tint was lost and the hair drew vertex colour x texture. Skyrim uses the vertex colour as a tint MASK:
+   `colour *= lerp(1, tint, vc.g)`. Data check: a FaceGen hair NIF's tint is exactly 2 x the NPC's HCLF colour / 255
+   (her HCLF = CLFM 000A0437 #464b55, NIF tint 0.549/0.588/0.667). Fix: all trailing fields parsed (types 1, 5, 6, 7,
+   11, 14, 16) with a consumed-size check, tint stored as mesh v1.6 tint bytes, new `lit_skin_hair_v`; head-part looks
+   (no FaceGen NIF) take the HCLF colour per draw.
+2. **Face (type 4).** The FaceGen tint texture (texture set slot 6, facegendata/facetint/...) was never packed nor
+   sampled, and model-space-normal (`_msn`) skinned shapes fell back to the vertex-lit program. Fix: class FACEGEN,
+   `litnm_skin_msn_v + litnm_facegen_f`: `(c*c + 2*t*c*(1-c)) * 3.984375*(detail + 1/255)`.
+3. **Neck seam (type 5).** Body/hands are SKIN with FaceGen_RGB_Tint: Skyrim tints them with the NPC's QNAM skin
+   colour (`c*c + 2*T*c*(1-c)`); we drew the raw texture while the face carried the facetint. Fix: NPCA look row
+   `skin_color`, per-draw `OskDrawItem.actor_tint` -> `uTint`, `litnm_skin_(msn_)tint_v + litnm_tint_f`.
+4. **Normal-less MSN shapes (found while measuring).** FaceGen heads, bodies and hands have no vertex normals in the
+   NIF (they use the model-space map); osk-skin wrote (0,0,1) for every vertex, so the old vertex-lit path lit whole
+   heads as if facing the noon sun (flat, white, warm) and the new path's ambient was wrong. Fix: `smooth_normals`
+   (area-weighted, welded across UV seams); 1,622 of 2,091 NPC meshes affected. Check (HOST, real data): generated
+   normals vs the decoded `_msn` (n = tex.xzy*2-1): mean dot 0.989 on the dress BODY, 0.70 on the elder head (sampled
+   against the non-elder map); the other axis conventions score 0.07-0.29.
+5. **White flecks (issue 4): diagnosed, not changed.** EMULATOR: single Vita pixels of neutral light grey
+   (e.g. 152,144,132) at the sleeve cuffs / bodice, flickering frame to frame, identical in the old and new builds. The
+   dress shell 'Farm02FBodyLarge' is alpha-tested (threshold 128, double-sided, DXT3); its alpha map has frayed hems and
+   cuffs plus isolated specks, and its RGB is dark brown everywhere (no white texels, so no colour bleed). The flecks
+   are those holes showing the bright background (chair, sunlit wall). Options if wanted: coverage-preserving alpha
+   mips in osk-tex, or a lower threshold for clothing.
+6. **Skin through the dress when seated (issue 5): diagnosed, not changed.** The patches are her hands (fingers
+   visible) and the dress's internal BODY wrists resting on the lap and partly sunk into the skirt shell; the dress
+   covers body slot 32 so the naked body is not drawn, and its alpha map is opaque over the lap. Interpenetration of
+   the sit idle pose with the skirt weights; present before and after.
+
+## Evidence (EMULATOR, Vita3K, muted; captures in the agent scratchpad only, never committed)
+Route `chars_closeup` (free camera, hour 12, weather 0x81A), old build e428a65 + stock paks vs this branch + paks in
+`~/OpenSK-Vita-data-chars`:
+- Hair: beige-grey -> dark grey-blue (her HCLF); top-of-head samples 149,138,120 -> 89,86,78.
+- Face: before = flat, bright, warm (every vertex lit as facing up into the sun), face vs neck mismatch. After =
+  per-pixel normal-mapped face (nose, lips, eye sockets visible), no face/neck seam, facetint + detail combined.
+  In shade she now takes the same cool ambient as every surface under the porch (cheek chroma 0.348/0.337/0.315 vs
+  wall 0.336/0.351/0.312); upward-facing skin (chest) stays warm. Predicted albedo from the textures (HOST, CPU
+  reference): cheek ~0.47/0.41/0.38.
+- Program creation (log): `litnm_skin_msn_v + litnm_facegen_f`, `litnm_skin_msn_tint_v + litnm_tint_f`,
+  `litnm_skin_tint_v + litnm_tint_f` and pl2 twins for layout 3; no program errors. Route frame avg 33.33 ms in both
+  builds (Vita3K, correctness only, not performance).
+
+## GPU cost (PREDICTED from gxpstat instruction counts; HARDWARE not measured)
+| program | before | after |
+|---|---|---|
+| head / body / hands vertex | lit_skin_v 87 | litnm_skin_msn_v 109, litnm_skin_msn_tint_v 110 (pl2: 160/161) |
+| head fragment | lit_f 7, 1 texture | litnm_facegen_f 23, 4 textures (pl2 44) |
+| body / hands fragment | lit_f 7, 1 texture | litnm_tint_f 22, 2 textures (pl2 42) |
+| hair vertex | lit_skin_v 87 | lit_skin_hair_v 89 (pl4 166) |
+Per draw: +16 B vertex default buffer (uTint) on skin/hair draws. Data: actors_npc_tex.osk 108 -> 173 MB (1,422
+facetints + 5 detail maps added); mesh paks unchanged in size.
+
+## Open gaps
+- Skin in shade lacks Skyrim's soft lighting (wrap through the `_sk` subsurface map, SLSF2 Soft_Lighting) and rim
+  lighting, which keep Skyrim skin warm away from the sun. FaceGen specular (`_S` map) is not used.
+- Eyes (type 16) draw without the eye cubemap reflection; mouth/teeth are plain lit.
+- textures_tail.osk has no low tails for the new facetints (they load whole).
+- HARDWARE look and cost not measured.

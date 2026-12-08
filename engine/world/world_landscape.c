@@ -107,6 +107,7 @@ static int push(OskDrawList *out, OskWorldStats *st, u64 key, OskGpuMesh mesh, u
     }
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
+    memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sort_key = key;
     it->mesh = mesh;
     it->submesh = sub;

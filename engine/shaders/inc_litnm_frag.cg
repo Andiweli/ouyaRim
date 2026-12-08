@@ -2,7 +2,12 @@
  * Skyrim (technique 0x1 / 0x401 disassembly): n = normalize(TBN * (2*tex-1));
  *   light = DirectionalAmbient(n) + Emit + Sun * sat(n.L) [+ point lights];
  *   colour = diffuse * light * vc [+ pow(sat(n.H), gloss) * Sun * normal.a * SpecularColor]
- * Approximation: ambient uses the vertex normal (it is low frequency). */
+ * Approximation: ambient uses the vertex normal (it is low frequency).
+ * T-CHARS base-colour options (mesh.h [v1.6]; formulas from the Community Shaders reconstruction of Skyrim's lighting
+ * shader, package/Shaders/Lighting.hlsl GetFacegenBaseColor / GetFacegenRGBTintBaseColor):
+ *   OSK_FACEGEN  c = (c*c + 2*t*c*(1 - c)) * detail; t = FaceGen tint texture (uFaceTint, unit 2), detail =
+ *                3.984375 * (detail map (uDetail, unit 3) + (1/255, 0, 1/255)), or 1 when material EXTRA0.x = 0
+ *   OSK_TINT     c = c*c + 2*T*c*(1 - c) with the actor skin colour T = vTint.rgb, applied when vTint.w = 1 */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2,
@@ -13,10 +18,29 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
 #ifdef OSK_PL2
            half3 vL0 : TEXCOORD5, half3 vL1 : TEXCOORD6,
 #endif
+#ifdef OSK_TINT
+           half4 vTint : TEXCOORD7,
+#endif
+#ifdef OSK_FACEGEN
+           uniform sampler2D uFaceTint : TEXUNIT2,
+           uniform sampler2D uDetail : TEXUNIT3,
+#endif
            uniform sampler2D uDiffuse : TEXUNIT0,
            uniform sampler2D uNormal : TEXUNIT1) : COLOR
 {
     half4 d = (half4)tex2D(uDiffuse, vUV);
+#ifdef OSK_FACEGEN
+    {
+        half3 ft = (half3)tex2D(uFaceTint, vUV).rgb;
+        half3 det = (half3)tex2D(uDetail, vUV).rgb;
+        det = lerp(half3(1.0, 1.0, 1.0), (half)3.984375 * (det + half3(0.00392156886, 0.0, 0.00392156886)),
+                   (half)uMat[OSK_M_EXTRA0].x);
+        d.rgb = d.rgb * (d.rgb + (half)2.0 * ft * ((half)1.0 - d.rgb)) * det;
+    }
+#endif
+#ifdef OSK_TINT
+    d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
+#endif
     half4 nm = (half4)tex2D(uNormal, vUV);
     half3 n = normalize(nm.xyz * 2.0 - 1.0);
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
