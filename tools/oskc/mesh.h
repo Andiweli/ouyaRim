@@ -22,7 +22,10 @@ enum class TangentSource { Auto, Computed, Source };
 struct MeshOptions {
     bool optimize = true;
     TangentSource tangents = TangentSource::Auto;  // Auto: use NIF tangents when present, else compute
-    bool lod_drop_normal_maps = true;              // OSK_SHADER_LOD meshes: no normal map, STATIC format
+    // OSK_SHADER_LOD meshes: drop normal maps. Default (v1.3): keep them; LOD normal maps are model-space, so the
+    // material gets OSK_MAT_MODEL_SPACE_NORMALS and the mesh stays STATIC (no tangents).
+    bool lod_drop_normal_maps = false;
+    bool skip_non_render = true;                   // drop EditorMarker / emitter shapes (ShapeClass::Skip*)
 };
 
 struct MeshStats {
@@ -49,6 +52,11 @@ struct MeshStats {
     u32 tangents_from_source = 0, tangents_computed = 0;
     u32 model_space_normals = 0;
     u32 lod_normal_maps_dropped = 0;
+    u32 lod_normal_maps_kept = 0;
+    u32 skipped_editor_markers = 0, skipped_emitter_meshes = 0;  // shapes dropped (never drawn in game)
+    u32 refraction_materials = 0;     // OSK_MAT_REFRACTION
+    u32 animated_shapes = 0;          // shapes in OSK_SUBMESH_ANIMATED submeshes
+    u32 billboard_shapes = 0;
     std::map<std::string, u32> shader_blocks;
     std::map<std::string, u32> unhandled_blocks;
     std::map<std::string, u32> block_types;
@@ -61,6 +69,16 @@ struct MeshResult {
     std::vector<OskMaterial> materials;
     MeshStats stats;
 };
+
+// Render classification of one NIF shape (E2 converter request 2). SKIP_* shapes are never drawn by Skyrim in
+// game and are dropped by the converter (counted in MeshStats::skipped_*).
+enum class ShapeClass {
+    Render,
+    SkipEditorMarker,  // under an "EditorMarker" node: Creation Kit-only preview geometry
+    SkipEmitterMesh,   // source shape of a NiPSysMeshEmitter (particles spawn on it; never drawn itself)
+};
+ShapeClass classify_shape(const NifGeom &g);
+const char *shape_class_name(ShapeClass c);
 
 bool is_lod_mesh_path(const std::string &norm_path);
 OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, const MeshOptions &o,

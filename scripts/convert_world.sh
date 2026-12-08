@@ -12,6 +12,8 @@ if [ ! -x "$BIN" ]; then
   cmake --preset host >/dev/null && cmake --build --preset host --target osk-world
 fi
 mkdir -p "$OUT_DIR"
-"$BIN" --data "$DATA" --world Tamriel --out "$OUT_DIR/world_tamriel.osk" "$@"
+"$BIN" --data "$DATA" --world Tamriel --out "$OUT_DIR/world_tamriel.osk.tmp" "$@"
+# atomic publish (other agents / Vita3K read the paks concurrently)
+if [ -f "$OUT_DIR/world_tamriel.osk.tmp" ]; then mv -f "$OUT_DIR/world_tamriel.osk.tmp" "$OUT_DIR/world_tamriel.osk"; fi
 echo "reports: $OUT_DIR/world_tamriel_report.txt $OUT_DIR/world_tamriel_refs.csv"
 echo "lists:   $OUT_DIR/meshes_needed.txt $OUT_DIR/textures_needed.txt"

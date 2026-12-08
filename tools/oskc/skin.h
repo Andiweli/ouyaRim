@@ -12,12 +12,25 @@
 
 namespace oska {
 
+// OSKS skeleton (anims.osk) bone lookup used to store skeleton bone indices per mesh bone (osk/skin.h v1.3).
+struct SkelBinding {
+    u64 skeleton_key = 0;                     // pak key of the OSKS
+    std::map<u32, std::vector<u16>> by_hash;  // osk_anim_name_hash -> bone(s)
+    std::vector<std::string> names;           // per bone, empty when the OSKS has no names
+};
+// Parses an OSKS payload. Returns false (and err) when malformed.
+bool parse_osks(const u8 *p, size_t n, u64 key, SkelBinding &out, std::string &err);
+// Resolves one mesh bone name; OSK_ANIM_NO_BONE (0xFFFF) when absent.
+u16 resolve_skel_bone(const SkelBinding &b, const std::string &name);
+
 struct SkinOptions {
     u32 max_palette = 64;   // bones per draw (<= OSK_SKIN_MAX_PALETTE)
     bool optimize = true;
     // Optional reference skeleton (node name -> bind-pose world, e.g. character assets/skeleton.nif): used only
     // for the skeleton bind check below.
     const std::map<std::string, std::array<f32, 12>> *skeleton = nullptr;
+    // Optional OSKS binding: fills OskSkinHeader.skel_bone_offset / skeleton_key (v1.3).
+    const SkelBinding *skel_binding = nullptr;
 };
 
 struct SkinStats {
@@ -34,6 +47,8 @@ struct SkinStats {
     f32 skel_check_max_err = -1;      // same check with the reference skeleton's bind pose (-1 = not run)
     f32 skel_check_mean_err = 0;
     u32 skel_missing_bones = 0;       // mesh bones absent from the reference skeleton
+    u32 osks_resolved = 0, osks_unresolved = 0;  // mesh bones mapped to OSKS skeleton indices (v1.3)
+    std::vector<std::string> osks_unresolved_names;
     f32 invbind_vs_node_max_err = 0;  // max |InvBind - inverse(BoneWorld)| element difference
     f32 weight_quant_max_err = 0;     // max |w_u8/255 - w| after renormalisation
     f32 quant_max_err = 0;

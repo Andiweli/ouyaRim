@@ -9,7 +9,7 @@
 //            [--radius N] [--w 960 --h 544] [--out file.png]
 //            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--no-hdr] [--flat-ambient]
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
-//            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]...
+//            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
 //            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
 //   --fov is Skyrim's fDefaultWorldFOV (horizontal degrees at 4:3, Hor+), default 65, as the game camera.
 // Paks read from DIR: world_tamriel.osk, meshes.osk, textures.osk; weather from DIR/env_dump.txt.
@@ -337,9 +337,10 @@ struct Raster {
 // ---------------------------------------------------------------- scene
 struct Options {
     bool use_tex = true, nm = true, lod = true, blend = true, stats = false;
+    bool heuristics = true;      // E2 name/alpha skip heuristics (--no-heuristic-skips: trust converter v1.3 flags only)
     float terrain_uv = 24.f;     // texture repeats per cell side = 12 per quadrant (docs/visual/TERRAIN_UV.md)
     float near_radius = 4096.f;  // litnm tier radius (SKYRIM_RENDERING.md tiers: initially 1 cell)
-    float foliage_wrap = 0.5f;   // soft-light wrap (OskMaterial lacks LightingEffectParams; assumed)
+    float foliage_wrap = 0.5f;   // soft-light wrap fallback when the material has no OSK_MAT_SOFT_LIGHT (v1.3 param_h[0])
     // split distances L8->L4, L16->L8, L32->L16 (block-centre distance). Skyrim LE in-game LOD uses L4/8/16
     // (fBlockLevel0Distance 20480, fBlockLevel1Distance 32768); L32 is the world-map level, so always split it.
     float lod_dist[3] = {20480.f, 32768.f, 1e9f};
@@ -417,13 +418,16 @@ struct Viewer {
         // (a) refraction-only heat shimmer: BSLightingShader with the normal map bound as diffuse
         //     (e.g. campfire01landburning.nif sub 0 = effects/vaportilenormal_n.dds); Skyrim draws it as a
         //     screen-space refraction, never as an opaque surface. OskMaterial has no refraction flag yet.
-        if (!(mat.flags & OSK_MAT_EFFECT) && mat.diffuse_key && mat.diffuse_key == mat.normal_key) { skipped_refraction++; return; }
+        // Contract v1.3: the converter flags refraction-only surfaces (OSK_MAT_REFRACTION) and drops EditorMarker /
+        // emitter shapes; the heuristics below only matter for paks converted before v1.3.
+        if (mat.flags & OSK_MAT_REFRACTION) { skipped_refraction++; return; }
+        if (opt.heuristics && !(mat.flags & OSK_MAT_EFFECT) && mat.diffuse_key && mat.diffuse_key == mat.normal_key) { skipped_refraction++; return; }
         // (b) FX meshes from meshes/effects/ using BSEffectShader without NiAlphaProperty: particle emitters and
         //     animated one-shots (fxbirdflockfleepine, fxpinedroppings) whose static geometry is not what the game shows.
         //     Same for any BSEffectShader shape without NiAlphaProperty (helper geometry such as the untextured beam in
         //     sky/clouddistant01.nif sub 1 and the flight path in critters/fchawk/fchawkwithnest.nif sub 2).
         //     Also untextured BSEffectShader shapes (furniture placement previews: cartfurnhorse01/cartfurndriver01).
-        if ((mat.flags & OSK_MAT_EFFECT) && (!(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) || !mat.diffuse_key)) {
+        if (opt.heuristics && (mat.flags & OSK_MAT_EFFECT) && (!(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) || !mat.diffuse_key)) {
             skipped_fx++; return;
         }
         if (translucent && !deferred_pass) {
@@ -510,7 +514,8 @@ struct Viewer {
             switch (prog) {
             case P_LIT: case P_FOLIAGE: case P_LOD: {
                 V3 l = sh_vertex_light(F, n, emit);
-                if (prog == P_FOLIAGE) l = l + sh_soft_light(F, n, opt.foliage_wrap);
+                if (prog == P_FOLIAGE)
+                    l = l + sh_soft_light(F, n, (mat.flags & OSK_MAT_SOFT_LIGHT) ? half_to_float(mat.param_h[0]) : opt.foliage_wrap);
                 float alpha = (prog == P_FOLIAGE || prog == P_LOD) ? mat_alpha : vca * mat_alpha;
                 V3 lv = mul(l, vc);
                 o.v[2] = lv.x; o.v[3] = lv.y; o.v[4] = lv.z; o.v[5] = alpha;
@@ -541,7 +546,15 @@ struct Viewer {
             case P_EFFECT: case P_EFFECT_ADD: {
                 // effect_v: colour = vertex colour (rgba, always) * EMIT (base colour rgb, a = alpha)
                 V3 ec = mul(v3(col[0] / 255.f, col[1] / 255.f, col[2] / 255.f), emit);
-                o.v[2] = ec.x; o.v[3] = ec.y; o.v[4] = ec.z; o.v[5] = col[3] / 255.f * mat_alpha;
+                float fa = 1.f;
+                if (mat.flags & OSK_MAT_EFFECT_FALLOFF) {
+                    // v1.3 falloff (mesh.h): f = sat((|N.V| - stop) / (start - stop)), alpha *= lerp(stopOp, startOp, f)
+                    float ndv = std::fabs(dot(n, norm(cam.pos - wp)));
+                    float den = mat.specular[0] - mat.specular[1];
+                    float f = std::fabs(den) > 1e-6f ? std::min(1.f, std::max(0.f, (ndv - mat.specular[1]) / den)) : 1.f;
+                    fa = mat.specular[3] + (mat.specular[2] - mat.specular[3]) * f;
+                }
+                o.v[2] = ec.x; o.v[3] = ec.y; o.v[4] = ec.z; o.v[5] = col[3] / 255.f * mat_alpha * fa;
                 o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
             } break;
             case P_WATER: {
@@ -754,6 +767,7 @@ int main(int argc, char **argv) {
         else if (a == "--lod-dist") std::sscanf(next(), "%f,%f,%f", &vw.opt.lod_dist[0], &vw.opt.lod_dist[1], &vw.opt.lod_dist[2]);
         else if (a == "--no-tex") vw.opt.use_tex = false;
         else if (a == "--no-nm") vw.opt.nm = false;
+        else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
         else if (a == "--no-blend") vw.opt.blend = false;
         else if (a == "--stats") vw.opt.stats = true;

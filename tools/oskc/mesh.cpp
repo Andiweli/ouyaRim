@@ -7,6 +7,7 @@
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -80,6 +81,7 @@ void compute_uv_frames(const NifGeom &g, std::vector<f32> &T, std::vector<f32> &
 
 struct Batch {
     u16 material;
+    u16 subflags;  // OSK_SUBMESH_*
     std::vector<V> verts;
     std::vector<u32> idx;
 };
@@ -96,6 +98,21 @@ void sphere_of(const V *v, size_t n, const f32 *mn_in, const f32 *mx_in, f32 *ou
 }
 
 }  // namespace
+
+ShapeClass classify_shape(const NifGeom &g) {
+    if (g.editor_marker) return ShapeClass::SkipEditorMarker;
+    if (g.emitter_mesh) return ShapeClass::SkipEmitterMesh;
+    return ShapeClass::Render;
+}
+
+const char *shape_class_name(ShapeClass c) {
+    switch (c) {
+    case ShapeClass::Render: return "render";
+    case ShapeClass::SkipEditorMarker: return "skip (editor marker)";
+    case ShapeClass::SkipEmitterMesh: return "skip (particle emitter mesh)";
+    }
+    return "?";
+}
 
 bool is_lod_mesh_path(const std::string &p) {
     return ends_with(p, ".btr") || ends_with(p, ".bto") || starts_with(p, "meshes/terrain/") ||
@@ -128,6 +145,7 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
         if ((f1 & SLSF1_VERTEX_ALPHA) && has_colors) flags |= OSK_MAT_VERTEX_ALPHA;
         if (f1 & (SLSF1_DECAL | SLSF1_DYNAMIC_DECAL)) flags |= OSK_MAT_DECAL;
         if (!(f2 & SLSF2_ZBUFFER_WRITE)) flags |= OSK_MAT_NO_ZWRITE;
+        if (m.has_controller) flags |= OSK_MAT_SHADER_ANIM;
     }
     if (m.kind == NifMaterial::LIGHTING) {
         r.diffuse_key = key(m.textures[0]);
@@ -136,14 +154,28 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
             st.lod_normal_maps_dropped++;
             nm = false;
         }
+        // Refraction-only: SLSF1 Refraction (bit 15; heat waves, "Refract" shapes) or diffuse == normal map.
+        // Fire_Refraction (bit 16) alone appears on real surfaces (wisp crystal, Nocturnal goo) and is ignored.
+        bool refraction = (f1 & SLSF1_REFRACTION) != 0 ||
+                          (r.diffuse_key && nm && norm_texture_path(m.textures[0]) == norm_texture_path(m.textures[1]));
         if (nm) {
             r.normal_key = key(m.textures[1]);
             flags |= OSK_MAT_NORMAL_MAP;
-            if (f1 & SLSF1_MODEL_SPACE_NORMALS) {
+            // Distant LOD (.btr terrain, .bto object atlas) normal maps are model-space.
+            if ((f1 & SLSF1_MODEL_SPACE_NORMALS) || lod) {
                 flags |= OSK_MAT_MODEL_SPACE_NORMALS;
                 st.model_space_normals++;
             }
+            if (lod) st.lod_normal_maps_kept++;
         }
+        if (refraction) {
+            flags |= OSK_MAT_REFRACTION;
+            st.refraction_materials++;
+        }
+        if (f2 & SLSF2_SOFT_LIGHTING) flags |= OSK_MAT_SOFT_LIGHT;
+        if (f2 & SLSF2_RIM_LIGHTING) flags |= OSK_MAT_RIM_LIGHT;
+        r.param_h[0] = f32_to_f16(m.lighting_effect[0]);
+        r.param_h[1] = f32_to_f16(m.lighting_effect[1]);
         if ((f2 & SLSF2_GLOW_MAP) || m.shader_type == 2) {
             if (!m.textures[2].empty()) r.glow_key = key(m.textures[2]);
             flags |= OSK_MAT_GLOW;
@@ -169,7 +201,7 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
         for (int k = 0; k < 3; k++) r.emissive[k] = m.emissive[k];
         r.emissive[3] = m.emissive_mult;
         r.alpha = m.alpha;
-        r.env_scale = m.env_scale;
+        r.env_scale = (refraction && !(flags & OSK_MAT_ENV_MAP)) ? m.refraction_strength : m.env_scale;
         if (m.shader_type == 5) cls = OSK_SHADER_SKIN;
         else if (m.shader_type == 6) cls = OSK_SHADER_HAIR;
         else if (flags & OSK_MAT_NORMAL_MAP) cls = OSK_SHADER_LIT_NM;
@@ -183,8 +215,37 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
         r.emissive[3] = m.emissive_mult;
         r.alpha = m.effect_emissive[3];
         cls = OSK_SHADER_EFFECT;
+        if (f1 & SLSF1_USE_FALLOFF) {
+            flags |= OSK_MAT_EFFECT_FALLOFF;
+            for (int k = 0; k < 4; k++) r.specular[k] = m.effect_falloff[k];
+        }
+        if ((f1 & SLSF1_SOFT_EFFECT) && m.effect_soft_depth > 0.f) {
+            flags |= OSK_MAT_SOFT_EFFECT;
+            r.param_h[0] = f32_to_f16(m.effect_soft_depth);
+        }
+        if (f2 & SLSF2_EFFECT_LIGHTING) flags |= OSK_MAT_EFFECT_LIT;
+        r.effect_lighting = m.effect_lighting_influence;
+        if (f1 & (SLSF1_GREYSCALE_TO_PALETTE_COLOR | SLSF1_GREYSCALE_TO_PALETTE_ALPHA)) {
+            u64 pk = key(m.effect_greyscale);
+            if (pk) {
+                r.env_mask_key = pk;
+                if (f1 & SLSF1_GREYSCALE_TO_PALETTE_COLOR) flags |= OSK_MAT_PALETTE_COLOR;
+                if (f1 & SLSF1_GREYSCALE_TO_PALETTE_ALPHA) flags |= OSK_MAT_PALETTE_ALPHA;
+            }
+        }
     } else if (m.kind == NifMaterial::OTHER) {
-        if (m.shader_block.find("Sky") != std::string::npos) { flags |= OSK_MAT_SKY; cls = OSK_SHADER_SKY; }
+        if (m.shader_block == "BSSkyShaderProperty") {
+            flags |= OSK_MAT_SKY;
+            cls = OSK_SHADER_SKY;
+            r.diffuse_key = key(m.sky_source);
+            r.sky_object = (u8)std::min<u32>(m.sky_object_type, 255);
+            r.uv_offset[0] = m.uv_offset[0]; r.uv_offset[1] = m.uv_offset[1];
+            r.uv_scale[0] = m.uv_scale[0]; r.uv_scale[1] = m.uv_scale[1];
+            if ((f2 & SLSF2_VERTEX_COLORS) && has_colors) flags |= OSK_MAT_VERTEX_COLOR;
+            if ((f1 & SLSF1_VERTEX_ALPHA) && has_colors) flags |= OSK_MAT_VERTEX_ALPHA;
+            if (m.has_controller) flags |= OSK_MAT_SHADER_ANIM;
+            flags |= OSK_MAT_NO_ZWRITE;
+        } else if (m.shader_block.find("Sky") != std::string::npos) { flags |= OSK_MAT_SKY; cls = OSK_SHADER_SKY; }
         else if (m.shader_block.find("Water") != std::string::npos) { flags |= OSK_MAT_WATER; cls = OSK_SHADER_WATER; }
         if (lod) cls = OSK_SHADER_LOD;
     } else if (lod) {
@@ -237,12 +298,26 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     std::vector<std::vector<std::string>> mat_tex;
     bool any_nm = false;
     std::vector<u8> uv_shift_ok;  // per material: bit0 = u may shift by integers, bit1 = v
-    struct Pending { const NifGeom *g; u16 mat; };
+    struct Pending { const NifGeom *g; u16 batch; };
     std::vector<Pending> pend;
+    std::map<std::pair<u16, u16>, u16> batch_of;  // (material, submesh flags) -> batch
     for (const NifGeom &g : nif.geoms) {
         if (g.tris.empty()) continue;
+        if (opt.skip_non_render) {
+            ShapeClass sc = classify_shape(g);
+            if (sc == ShapeClass::SkipEditorMarker) { st.skipped_editor_markers++; continue; }
+            if (sc == ShapeClass::SkipEmitterMesh) { st.skipped_emitter_meshes++; continue; }
+        }
+        u16 subflags = 0;
+        if (g.billboard) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes++; }
+        if (g.has_controller || g.parent_animated) { subflags |= OSK_SUBMESH_ANIMATED; st.animated_shapes++; }
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
+        if ((m.flags & OSK_MAT_SKY) && m.sky_object == 3 && g.name.size() >= 3 && std::isdigit((unsigned char)g.name[0]) &&
+            std::isdigit((unsigned char)g.name[1]) && g.name[2] == '_') {
+            int nn = (g.name[0] - '0') * 10 + (g.name[1] - '0');
+            if (nn >= 1) m.sky_layer = (u8)(nn - 1);  // distinct material per layer -> one submesh per layer
+        }
         st.shader_blocks[g.mat.shader_block.empty() ? "<none>" : g.mat.shader_block]++;
         u16 mi = 0xFFFF;
         for (size_t i = 0; i < mats.size(); i++)
@@ -251,7 +326,6 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             if (mats.size() >= 0xFFFE) { err = "too many materials"; return false; }
             mi = (u16)mats.size();
             mats.push_back(m);
-            batches.push_back(Batch{mi, {}, {}});
             // integer UV shifts are invisible under wrap addressing when uv' = uv*scale + offset keeps
             // integer steps integral (integer scale)
             auto integral = [](f32 v) { return std::fabs(v - std::round(v)) < 1e-6f; };
@@ -261,16 +335,27 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             if ((cm == 1 || cm == 3) && integral(m.uv_scale[1])) ok |= 2;  // T wraps
             uv_shift_ok.push_back(ok);
         }
+        auto bk = std::make_pair(mi, subflags);
+        auto bi = batch_of.find(bk);
+        if (bi == batch_of.end()) {
+            bi = batch_of.emplace(bk, (u16)batches.size()).first;
+            batches.push_back(Batch{mi, subflags, {}, {}});
+        }
         for (auto &t : tex) out.textures.insert(t);
-        if (m.flags & OSK_MAT_NORMAL_MAP) any_nm = true;
-        pend.push_back({&g, mi});
+        // Model-space LOD normal maps need no tangents (the mesh stays STATIC); everything else with a normal map
+        // keeps the STATIC_NM tangent frame (runtime LIT_NM programs expect it).
+        if ((m.flags & OSK_MAT_NORMAL_MAP) && !(lod && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS))) any_nm = true;
+        pend.push_back({&g, bi->second});
     }
-    if (pend.empty()) { err = "no static geometry"; return false; }
+    if (pend.empty()) {
+        err = (st.skipped_editor_markers || st.skipped_emitter_meshes) ? "no renderable geometry" : "no static geometry";
+        return false;
+    }
     st.geoms = (u32)pend.size();
 
     for (const Pending &pg : pend) {
         const NifGeom &g = *pg.g;
-        Batch &b = batches[pg.mat];
+        Batch &b = batches[pg.batch];
         size_t nv = g.pos.size() / 3;
         st.src_vertices += (u32)nv;
         st.src_triangles += (u32)(g.tris.size() / 3);
@@ -348,20 +433,20 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     }
 
     // ---- split + optimise
-    struct Sub { u16 mat; std::vector<V> verts; std::vector<u32> idx; };
+    struct Sub { u16 mat; u16 subflags; std::vector<V> verts; std::vector<u32> idx; };
     std::vector<Sub> subs;
     const u32 kMaxV = 65535;
     for (Batch &b : batches) {
         if (b.idx.empty()) continue;
         std::vector<u32> remap(b.verts.size(), 0xFFFFFFFFu);
-        Sub cur{b.material, {}, {}};
+        Sub cur{b.material, b.subflags, {}, {}};
         std::vector<u32> touched;
         for (size_t i = 0; i + 2 < b.idx.size(); i += 3) {
             u32 need = 0;
             for (int k = 0; k < 3; k++) need += remap[b.idx[i + k]] == 0xFFFFFFFFu;
             if (cur.verts.size() + need > kMaxV) {
                 subs.push_back(std::move(cur));
-                cur = Sub{b.material, {}, {}};
+                cur = Sub{b.material, b.subflags, {}, {}};
                 for (u32 t : touched) remap[t] = 0xFFFFFFFFu;
                 touched.clear();
             }
@@ -468,6 +553,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         sm.index_first = ifirst;
         sm.index_count = (u32)s.idx.size();
         sm.material = s.mat;
+        sm.flags = s.subflags;
         std::vector<V> deq(s.verts.size());
         f32 smn[3] = {1e30f, 1e30f, 1e30f}, smx[3] = {-1e30f, -1e30f, -1e30f};
         for (size_t i = 0; i < s.verts.size(); i++) {

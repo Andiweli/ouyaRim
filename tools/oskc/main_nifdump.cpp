@@ -1,0 +1,78 @@
+// osk-nifdump: prints what the NIF reader sees in one or more NIFs (shapes, materials, scene-graph context,
+// converter render classification). Debug tool; reads the Skyrim install read-only.
+//   osk-nifdump [--data DIR] [--skinned] [--blocks] meshes/foo/bar.nif ...
+#include "bsa.h"
+#include "mesh.h"
+#include "nif.h"
+#include "texture_driver.h"
+#include "util.h"
+
+#include <cstdio>
+
+using namespace oska;
+
+int main(int argc, char **argv) {
+    std::string data = default_skyrim_data_dir();
+    std::vector<std::string> paths;
+    bool skinned = false, blocks = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--data" && i + 1 < argc) data = argv[++i];
+        else if (a == "--skinned") skinned = true;
+        else if (a == "--blocks") blocks = true;
+        else if (a[0] != '-') paths.push_back(a);
+        else {
+            std::fprintf(stderr, "usage: osk-nifdump [--data DIR] [--skinned] [--blocks] mesh.nif ...\n");
+            return 2;
+        }
+    }
+    BsaSet set;
+    std::string err;
+    if (!set.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    for (std::string p : paths) {
+        p = norm_path(p);
+        if (!starts_with(p, "meshes/")) p = "meshes/" + p;
+        std::vector<u8> d;
+        if (!set.extract(p, d, &err)) { std::printf("%s: missing (%s)\n", p.c_str(), err.c_str()); continue; }
+        NifFile nif;
+        NifParseOptions po;
+        po.skinned = skinned;
+        if (!nif_parse(d.data(), d.size(), po, nif, err)) { std::printf("%s: parse error %s\n", p.c_str(), err.c_str()); continue; }
+        std::printf("%s: %zu shapes, %zu blocks\n", p.c_str(), nif.geoms.size(), nif.blocks.type_of.size());
+        if (blocks)
+            for (size_t b = 0; b < nif.blocks.type_of.size(); b++)
+                std::printf("  [%zu] %s (%u B)\n", b, nif.blocks.type((s32)b).c_str(), nif.blocks.sizes[b]);
+        for (const NifGeom &g : nif.geoms) {
+            const NifMaterial &m = g.mat;
+            std::printf("  shape [%u] %s '%s' parent '%s' v %zu t %zu%s%s%s%s%s%s%s\n", g.block_index, g.block_type.c_str(),
+                        g.name.c_str(), g.parent_name.c_str(), g.pos.size() / 3, g.tris.size() / 3,
+                        g.has_controller ? " CTLR" : "", g.parent_animated ? " PARENT_ANIM" : "",
+                        g.editor_marker ? " EDITOR_MARKER" : "", g.emitter_mesh ? " EMITTER_MESH" : "",
+                        g.under_particle_node ? " PARTICLE_NODE" : "", g.billboard ? " BILLBOARD" : "",
+                        g.col.empty() ? "" : " vcol");
+            std::printf("    shader %s type %u f1 %08x f2 %08x ctlr %d clamp %u alpha %.3f\n",
+                        m.shader_block.empty() ? "<none>" : m.shader_block.c_str(), m.shader_type, m.flags1, m.flags2,
+                        m.has_controller, m.clamp_mode, m.alpha);
+            if (m.kind == NifMaterial::LIGHTING) {
+                for (int i = 0; i < 9; i++)
+                    if (!m.textures[i].empty()) std::printf("    tex%d %s\n", i, m.textures[i].c_str());
+                std::printf("    emit %.3f %.3f %.3f x%.3f refr %.3f gloss %.1f spec x%.3f lfx %.3f %.3f\n", m.emissive[0],
+                            m.emissive[1], m.emissive[2], m.emissive_mult, m.refraction_strength, m.glossiness,
+                            m.specular_strength, m.lighting_effect[0], m.lighting_effect[1]);
+            } else if (m.kind == NifMaterial::EFFECT) {
+                std::printf("    source '%s' greyscale '%s' emit %.3f %.3f %.3f %.3f x%.3f\n", m.effect_source.c_str(),
+                            m.effect_greyscale.c_str(), m.effect_emissive[0], m.effect_emissive[1], m.effect_emissive[2],
+                            m.effect_emissive[3], m.emissive_mult);
+                std::printf("    lighting influence %u env min lod %u falloff %.3f %.3f %.3f %.3f soft depth %.2f\n",
+                            m.effect_lighting_influence, m.effect_env_min_lod, m.effect_falloff[0], m.effect_falloff[1],
+                            m.effect_falloff[2], m.effect_falloff[3], m.effect_soft_depth);
+            } else if (!m.sky_source.empty() || m.shader_block == "BSSkyShaderProperty") {
+                std::printf("    sky source '%s' object type %u\n", m.sky_source.c_str(), m.sky_object_type);
+            }
+            if (m.has_alpha_prop) std::printf("    alpha flags %04x threshold %u\n", m.alpha_flags, m.alpha_threshold);
+            ShapeClass sc = classify_shape(g);
+            std::printf("    -> converter: %s\n", shape_class_name(sc));
+        }
+    }
+    return 0;
+}

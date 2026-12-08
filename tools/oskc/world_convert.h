@@ -68,9 +68,14 @@ public:
     bool loaded() const { return !spheres_.empty(); }
     bool sphere(u64 key, f32 out[4]) const;
     size_t size() const { return spheres_.size(); }
+    // Meshes listed in <pak dir>/meshes_nonrender.txt (written by osk-mesh): every shape is editor-only
+    // (EditorMarker / particle emitter source), so refs to them are treated as markers.
+    bool nonrender(u64 key) const { return nonrender_.count(key) != 0; }
+    size_t nonrender_count() const { return nonrender_.size(); }
 
 private:
     std::map<u64, std::array<f32, 4>> spheres_;
+    std::set<u64> nonrender_;
 };
 
 }  // namespace world

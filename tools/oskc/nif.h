@@ -28,9 +28,19 @@ struct NifMaterial {
     f32 specular[3] = {1, 1, 1};
     f32 specular_strength = 1;
     f32 env_scale = 1;
+    f32 refraction_strength = 0;
+    f32 lighting_effect[2] = {0, 0};  // BSLightingShaderProperty LightingEffect1 (soft light wrap), 2 (rim power)
+    bool has_controller = false;      // the shader property has a controller (animated UV/colour/alpha)
     // effect shader
     std::string effect_source, effect_greyscale;
     f32 effect_emissive[4] = {1, 1, 1, 1};
+    u8 effect_lighting_influence = 0;  // 0..255
+    u8 effect_env_min_lod = 0;
+    f32 effect_falloff[4] = {1, 1, 1, 1};  // start angle, stop angle, start opacity, stop opacity (raw: cosines)
+    f32 effect_soft_depth = 0;             // soft falloff depth (units)
+    // sky shader (BSSkyShaderProperty)
+    std::string sky_source;
+    u32 sky_object_type = 0;  // 0 texture, 1 sunglare, 2 sky, 3 clouds, 5 stars, 7 moon/stars mask
     // NiAlphaProperty
     bool has_alpha_prop = false;
     u16 alpha_flags = 0;
@@ -80,6 +90,14 @@ struct NifGeom {
     u32 degenerate_dropped = 0;  // from strips/lists
     bool from_strips = false;
     bool tangent_from_extra = false;
+    bool has_controller = false;     // the shape itself has a self-animating controller (morph, transform, vis)
+    bool parent_animated = false;    // an ancestor has one (or is a NiBSAnimationNode); sequence managers
+                                     // (NiControllerManager / NiMultiTargetTransformController) do not count
+    bool editor_marker = false;      // the shape or an ancestor is named "EditorMarker*" (CK-only geometry)
+    bool emitter_mesh = false;       // referenced by a NiPSysMeshEmitter (emitter source shape)
+    bool under_particle_node = false; // ancestor is NiBSParticleNode / BSMasterParticleSystem
+    bool billboard = false;          // ancestor is NiBillboardNode
+    std::string parent_name;         // direct parent node name
     NifMaterial mat;
     bool skinned = false;
     NifSkin skin;  // valid when skinned
@@ -93,6 +111,8 @@ struct NifStats {
     u32 hidden_skipped = 0;
     u32 particle_skipped = 0;
     u32 geom_no_data = 0;
+    u32 editor_markers = 0;          // shapes under EditorMarker nodes (flagged, see NifGeom::editor_marker)
+    u32 emitter_meshes = 0;          // shapes referenced by NiPSysMeshEmitter
     u32 size_mismatch = 0;       // parsed blocks whose consumed size != block size table entry
     std::vector<std::string> size_mismatch_types;
 };
@@ -141,21 +161,34 @@ bool nif_parse(const u8 *data, size_t size, const NifParseOptions &opt, NifFile 
 enum : u32 {
     SLSF1_SPECULAR = 1u << 0,
     SLSF1_SKINNED = 1u << 1,
+    SLSF1_TEMP_REFRACTION = 1u << 2,
     SLSF1_VERTEX_ALPHA = 1u << 3,
+    SLSF1_GREYSCALE_TO_PALETTE_COLOR = 1u << 4,
+    SLSF1_GREYSCALE_TO_PALETTE_ALPHA = 1u << 5,
+    SLSF1_USE_FALLOFF = 1u << 6,
     SLSF1_ENVMAP = 1u << 7,
     SLSF1_MODEL_SPACE_NORMALS = 1u << 12,
     SLSF1_LANDSCAPE = 1u << 14,
+    SLSF1_REFRACTION = 1u << 15,
+    SLSF1_FIRE_REFRACTION = 1u << 16,
     SLSF1_EYE_ENVMAP = 1u << 17,
     SLSF1_OWN_EMIT = 1u << 22,
     SLSF1_DECAL = 1u << 26,
     SLSF1_DYNAMIC_DECAL = 1u << 27,
+    SLSF1_SOFT_EFFECT = 1u << 30,
     SLSF2_ZBUFFER_WRITE = 1u << 0,
     SLSF2_LOD_LANDSCAPE = 1u << 1,
     SLSF2_LOD_OBJECTS = 1u << 2,
     SLSF2_DOUBLE_SIDED = 1u << 4,
     SLSF2_VERTEX_COLORS = 1u << 5,
     SLSF2_GLOW_MAP = 1u << 6,
+    SLSF2_BILLBOARD = 1u << 13,
+    SLSF2_CLOUD_LOD = 1u << 20,
+    SLSF2_SOFT_LIGHTING = 1u << 25,
+    SLSF2_RIM_LIGHTING = 1u << 26,
+    SLSF2_BACK_LIGHTING = 1u << 27,
     SLSF2_TREE_ANIM = 1u << 29,
+    SLSF2_EFFECT_LIGHTING = 1u << 30,
     SLSF2_HD_LOD_OBJECTS = 1u << 31,
 };
 

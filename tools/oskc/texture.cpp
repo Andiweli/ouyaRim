@@ -105,7 +105,16 @@ const char *tex_class_name(u32 c) {
     return c < 8 ? n[c] : "?";
 }
 
+bool is_lod_objects_atlas(const std::string &p) {
+    // textures/terrain/<ws>/objects/<ws>.objects.dds and its _n
+    if (!starts_with(p, "textures/terrain/") || p.find("/objects/") == std::string::npos) return false;
+    size_t s = p.find_last_of('/');
+    std::string f = p.substr(s + 1);
+    return f.find(".objects.dds") != std::string::npos || f.find(".objects_n.dds") != std::string::npos;
+}
+
 u32 tex_cap_for(const std::string &p, OskTexClass c, const TexOptions &o) {
+    if (is_lod_objects_atlas(p)) return o.lod_objects_atlas_cap;
     if (c == OSK_TEXCLASS_LOD && starts_with(p, "textures/lod/")) return o.lod_atlas_cap;
     return o.cap[c];
 }

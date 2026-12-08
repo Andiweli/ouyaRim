@@ -11,5 +11,7 @@ if [ ! -x "$BIN" ]; then
   cmake --preset host >/dev/null && cmake --build --preset host --target osk-world
 fi
 mkdir -p "$OUT_DIR"
-"$BIN" --data "$DATA" --world WhiterunWorld --min-x 4 --max-x 7 --min-y -3 --max-y 0 --out "$OUT_DIR/world_whiterun.osk" "$@"
+"$BIN" --data "$DATA" --world WhiterunWorld --min-x 4 --max-x 7 --min-y -3 --max-y 0 --out "$OUT_DIR/world_whiterun.osk.tmp" "$@"
+# atomic publish (other agents / Vita3K read the paks concurrently)
+if [ -f "$OUT_DIR/world_whiterun.osk.tmp" ]; then mv -f "$OUT_DIR/world_whiterun.osk.tmp" "$OUT_DIR/world_whiterun.osk"; fi
 echo "report: $OUT_DIR/world_whiterunworld_report.txt"

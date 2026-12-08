@@ -79,7 +79,9 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
     world::MeshPakBounds bounds;
     if (!opt.mesh_pak.empty()) {
         std::string e;
-        if (bounds.open(opt.mesh_pak, &e)) appendf(rep, "mesh pak %s: %zu mesh spheres\n", opt.mesh_pak.c_str(), bounds.size());
+        if (bounds.open(opt.mesh_pak, &e))
+            appendf(rep, "mesh pak %s: %zu mesh spheres, %zu editor-only meshes (refs become markers)\n",
+                    opt.mesh_pak.c_str(), bounds.size(), bounds.nonrender_count());
         else appendf(rep, "mesh pak %s: NOT USED (%s)\n", opt.mesh_pak.c_str(), e.c_str());
     } else {
         appendf(rep, "mesh pak: none (bounding spheres are placeholders, radius %.0f, flag 0x%04X)\n", opt.placeholder_radius,

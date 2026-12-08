@@ -122,7 +122,12 @@ int main(int argc, char **argv) {
     std::vector<std::string> fail_list, missing_list, empty_list, validate_fail;
     static const char *flag_names[] = {"ALPHA_TEST", "ALPHA_BLEND", "TWO_SIDED", "VERTEX_COLOR", "VERTEX_ALPHA",
                                        "NORMAL_MAP", "GLOW", "ENV_MAP", "SPECULAR", "EFFECT", "TREE_ANIM", "DECAL",
-                                       "NO_ZWRITE", "SKY", "WATER", "HAS_SKIN_TINT", "MODEL_SPACE_NORMALS(ext)"};
+                                       "NO_ZWRITE", "SKY", "WATER", "HAS_SKIN_TINT", "MODEL_SPACE_NORMALS",
+                                       "REFRACTION", "EFFECT_FALLOFF", "SOFT_EFFECT", "EFFECT_LIT", "PALETTE_COLOR",
+                                       "PALETTE_ALPHA", "SOFT_LIGHT", "RIM_LIGHT", "SHADER_ANIM"};
+    const int kFlagNames = (int)(sizeof flag_names / sizeof flag_names[0]);
+    u64 skip_editor = 0, skip_emitter = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0;
+    std::vector<std::string> nonrender_list;
     static const char *class_names[] = {"LIT", "LIT_NM", "FOLIAGE", "EFFECT", "SKIN", "HAIR", "WATER", "SKY", "LOD"};
 
     std::string json = "{\n  \"meshes\": [\n";
@@ -159,8 +164,12 @@ int main(int argc, char **argv) {
             collision += s.collision_objects;
             hidden += s.hidden_skipped;
             particles += s.particle_skipped;
+            skip_editor += s.skipped_editor_markers;
+            skip_emitter += s.skipped_emitter_meshes;
             if (!it.ok) {
-                if (it.err == "no static geometry") {
+                if (it.err == "no renderable geometry") {
+                    nonrender_list.push_back(it.path);
+                } else if (it.err == "no static geometry") {
                     empty++;
                     empty_list.push_back(it.path + fmt(" (skinned %u, particles %u)", s.skinned_skipped, s.particle_skipped));
                 } else {
@@ -188,6 +197,10 @@ int main(int argc, char **argv) {
             computed += s.tangents_computed;
             msn += s.model_space_normals;
             lod_nm_drop += s.lod_normal_maps_dropped;
+            lod_nm_kept += s.lod_normal_maps_kept;
+            refraction += s.refraction_materials;
+            animated += s.animated_shapes;
+            billboard += s.billboard_shapes;
             nm_meshes += s.vertex_format == OSK_VF_STATIC_NM;
             split_meshes += s.submeshes > s.materials;
             for (auto &kv : s.shader_blocks) shader_blocks[kv.first] += kv.second;
@@ -213,7 +226,7 @@ int main(int argc, char **argv) {
             uv_err_1024 += s.uv_half_max_err > 1.f / 1024.f;
             if (s.uv_clamped) uv_clamped_list.push_back(it.path + fmt(" (%u)", s.uv_clamped));
             for (auto &m : it.res.materials) {
-                for (int b = 0; b < 17; b++)
+                for (int b = 0; b < kFlagNames; b++)
                     if (m.flags & (1u << b)) mat_flags[flag_names[b]]++;
                 shader_classes[m.shader_class < 9 ? class_names[m.shader_class] : "?"]++;
             }
@@ -223,13 +236,15 @@ int main(int argc, char **argv) {
                         "\"src_v\":%u,\"src_t\":%u,\"degenerate\":%u,\"zero_area\":%u,\"index_errors\":%u,"
                         "\"skinned\":%u,\"collision\":%u,\"quant_err\":%.5g,\"quant_step\":[%.5g,%.5g,%.5g],"
                         "\"uv_min\":[%.4g,%.4g],\"uv_max\":[%.4g,%.4g],\"uv_half_err\":%.4g,\"bounds_err\":%.5g,"
-                        "\"src_min\":[%.3f,%.3f,%.3f],\"src_max\":[%.3f,%.3f,%.3f],\"tex\":%zu,\"bytes\":%zu}",
+                        "\"src_min\":[%.3f,%.3f,%.3f],\"src_max\":[%.3f,%.3f,%.3f],\"tex\":%zu,\"bytes\":%zu,"
+                        "\"animated_shapes\":%u,\"editor_markers_dropped\":%u,\"refraction\":%u}",
                         json_escape(it.path).c_str(), s.vertex_format, s.vertices, s.indices, s.submeshes, s.materials,
                         s.geoms, s.src_vertices, s.src_triangles, s.degenerate_dropped, s.zero_area_tris,
                         s.index_errors, s.skinned_skipped, s.collision_objects, s.quant_max_err, s.quant_step[0],
                         s.quant_step[1], s.quant_step[2], s.uv_min[0], s.uv_min[1], s.uv_max[0], s.uv_max[1],
                         s.uv_half_max_err, s.bounds_err, s.src_min[0], s.src_min[1], s.src_min[2], s.src_max[0],
-                        s.src_max[1], s.src_max[2], it.res.textures.size(), it.res.payload.size());
+                        s.src_max[1], s.src_max[2], it.res.textures.size(), it.res.payload.size(), s.animated_shapes,
+                        s.skipped_editor_markers, s.refraction_materials);
             first = false;
         }
         std::fprintf(stderr, "\r  meshes %zu/%zu", std::min(paths.size(), c0 + cn), paths.size());
@@ -242,6 +257,11 @@ int main(int argc, char **argv) {
     std::string closure_txt;
     for (auto &t : tex_closure) closure_txt += t + "\n";
     write_text(outdir + "/textures_referenced.txt", closure_txt);
+    // meshes whose only shapes are never drawn in game (EditorMarker / emitter): osk-world treats refs to them as
+    // markers (no draw) when this list sits next to the mesh pak.
+    std::string nonrender_txt;
+    for (auto &n : nonrender_list) nonrender_txt += n + "\n";
+    write_text(outdir + "/meshes_nonrender.txt", nonrender_txt);
 
     auto jlist = [](const std::vector<std::string> &v) {
         std::string s = "[";
@@ -309,8 +329,13 @@ int main(int argc, char **argv) {
              "nif 'Tangents') = %.4f, dot(.., nif 'Bitangents') = %.4f\n",
              (unsigned long long)from_src, (unsigned long long)computed, (unsigned long long)tan_cmp,
              tan_cmp ? dot_t / tan_cmp : 0.0, tan_cmp ? dot_b / tan_cmp : 0.0);
-    t += fmt("model-space normal maps %llu, LOD normal maps dropped %llu, textures referenced %zu\n",
-             (unsigned long long)msn, (unsigned long long)lod_nm_drop, tex_closure.size());
+    t += fmt("model-space normal maps %llu, LOD normal maps kept (model space) %llu, dropped %llu, textures referenced %zu\n",
+             (unsigned long long)msn, (unsigned long long)lod_nm_kept, (unsigned long long)lod_nm_drop, tex_closure.size());
+    t += fmt("non-render shapes dropped: EditorMarker %llu, particle emitter meshes %llu; meshes with nothing left "
+             "(meshes_nonrender.txt) %zu\n",
+             (unsigned long long)skip_editor, (unsigned long long)skip_emitter, nonrender_list.size());
+    t += fmt("refraction materials %llu, shapes in ANIMATED submeshes %llu, BILLBOARD shapes %llu\n",
+             (unsigned long long)refraction, (unsigned long long)animated, (unsigned long long)billboard);
     t += "material flags (materials):\n";
     for (auto &kv : mat_flags) t += fmt("  %-26s %llu\n", kv.first.c_str(), (unsigned long long)kv.second);
     t += "shader classes (materials):\n";
@@ -325,6 +350,8 @@ int main(int argc, char **argv) {
     for (auto &f : fail_list) t += "  " + f + "\n";
     t += fmt("missing (%zu):\n", missing_list.size());
     for (size_t i = 0; i < missing_list.size() && i < 200; i++) t += "  " + missing_list[i] + "\n";
+    t += fmt("no renderable geometry (%zu):\n", nonrender_list.size());
+    for (auto &n : nonrender_list) t += "  " + n + "\n";
     t += fmt("no static geometry (%zu):\n", empty_list.size());
     for (size_t i = 0; i < empty_list.size() && i < 100; i++) t += "  " + empty_list[i] + "\n";
     write_text(report + ".txt", t);

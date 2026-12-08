@@ -1,4 +1,4 @@
-/* OSKM GPU-ready mesh payload v1. CONTRACT FILE.
+/* OSKM GPU-ready mesh payload v1 (contract v1.3: material/submesh flags only, layout unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -69,7 +69,29 @@ enum {
     OSK_MAT_SKY = 1u << 13,
     OSK_MAT_WATER = 1u << 14,
     OSK_MAT_HAS_SKIN_TINT = 1u << 15,
-    OSK_MAT_MODEL_SPACE_NORMALS = 1u << 16 /* normal map is model-space (_msn), no tangents */
+    OSK_MAT_MODEL_SPACE_NORMALS = 1u << 16, /* normal map is model-space (_msn), no tangents */
+    /* ---- contract v1.3 (B5, 2026-12-08): fields marked [v1.3] below; layout sizes unchanged ---- */
+    OSK_MAT_REFRACTION = 1u << 17,      /* refraction-only surface (SLSF1 Refraction, bit 15, on a lighting shader, or
+                                           diffuse == normal map; e.g. campfire/torch/forge heat shimmer). Skyrim draws it
+                                           only as a screen-space distortion: a runtime without a distortion pass must
+                                           SKIP it. env_scale = refraction strength. */
+    OSK_MAT_EFFECT_FALLOFF = 1u << 18,  /* EFFECT, SLSF1 Use_Falloff: specular[0..3] = falloff start, falloff stop
+                                           (cosines of the view angle, compared with |dot(N, V)|), start opacity, stop
+                                           opacity. f = sat((|N.V| - stop) / (start - stop));
+                                           alpha *= lerp(stop_opacity, start_opacity, f). (Formula from community
+                                           reconstructions of Skyrim's effect shader, not verified on LE binaries.) */
+    OSK_MAT_SOFT_EFFECT = 1u << 19,     /* EFFECT, SLSF1 Soft_Effect: soft-particle depth fade,
+                                           alpha *= sat((scene_depth - frag_depth) / param_h[0]) (units) */
+    OSK_MAT_EFFECT_LIT = 1u << 20,      /* EFFECT, SLSF2 Effect_Lighting: colour *= lerp(1, scene light (ambient + sun),
+                                           effect_lighting / 255) */
+    OSK_MAT_PALETTE_COLOR = 1u << 21,   /* EFFECT, greyscale-to-palette colour: rgb comes from the palette texture
+                                           (key in env_mask_key) indexed by the source texture's grey value (u);
+                                           the v convention is unverified (use v = 0.5) */
+    OSK_MAT_PALETTE_ALPHA = 1u << 22,   /* EFFECT, greyscale-to-palette alpha: alpha from the palette, same lookup */
+    OSK_MAT_SOFT_LIGHT = 1u << 23,      /* LIT, SLSF2 Soft_Lighting: wrap term, param_h[0] = LightingEffect1 */
+    OSK_MAT_RIM_LIGHT = 1u << 24,       /* LIT, SLSF2 Rim_Lighting: rim power param_h[1] = LightingEffect2 */
+    OSK_MAT_SHADER_ANIM = 1u << 25      /* the shader property has a controller (UV scroll, colour/alpha fade, e.g.
+                                           clouds, fire). Stored values are the rest state. */
 };
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
@@ -77,7 +99,20 @@ enum {
 enum { OSK_CLAMP_S = 1u << 0, OSK_CLAMP_T = 1u << 1 };
 
 /* OskSubmesh.flags */
-enum { OSK_SUBMESH_BILLBOARD = 1u << 0 /* came from NiBillboardNode: geometry stored static, runtime may face camera */ };
+enum {
+    OSK_SUBMESH_BILLBOARD = 1u << 0, /* came from NiBillboardNode: geometry stored static, runtime may face camera */
+    OSK_SUBMESH_ANIMATED = 1u << 1   /* [v1.3] the shape or an ancestor node has a controller (transform/visibility/
+                                        morph, NiBSAnimationNode; e.g. birds, bats, catapult arms, shrine rings,
+                                        sharpening wheels): stored at the bind pose. Sequence managers alone (doors,
+                                        chests: NiControllerManager / NiMultiTargetTransformController) do not set
+                                        it. Informational: draw at the bind pose unless the runtime animates it. */
+};
+
+/* Shapes the converter DROPS since v1.3 (never drawn by Skyrim in game, counted in meshes_report):
+ *  - shapes named "EditorMarker*" or under such a node (Creation Kit previews: furniture horses/drivers, FX bird
+ *    and pine-dropping volumes, cloud placement beams, critter paths);
+ *  - shapes referenced by a NiPSysMeshEmitter (particle emitter source meshes).
+ * Particle systems (NiParticleSystem) were never converted. */
 
 /* Coarse shader class, picks the GXP program family (see engine/shaders). */
 typedef enum OskShaderClass {
@@ -110,8 +145,16 @@ typedef struct OskMaterial {
     f32 alpha;         /* material alpha */
     f32 env_scale;
     u8 clamp_mode;     /* OSK_CLAMP_* bits, 0 = wrap both */
-    u8 reserved_b[3];
-    u32 reserved;
+    u8 effect_lighting; /* [v1.3] EFFECT: BSEffectShaderProperty lighting influence 0..255 (see OSK_MAT_EFFECT_LIT) */
+    u8 sky_object;     /* [v1.3] SKY (BSSkyShaderProperty) sky object type: 0 texture, 1 sun glare, 2 sky (dome),
+                          3 clouds, 5 stars, 7 moon/stars mask; 0 otherwise */
+    u8 sky_layer;      /* [v1.3] SKY clouds (sky_object 3): cloud layer from the shape-name prefix "NN_" of
+                          meshes/sky/clouds.nif as NN - 1 (0..28), matching OskEnvCloud.layer (WTHR ?0TX). The
+                          1-based prefix -> 0-based layer mapping is inferred (29 prefixes = 29 WTHR layers),
+                          not verified in game. 0 otherwise. */
+    u16 param_h[2];    /* [v1.3] half floats. LIT/LIT_NM/FOLIAGE/SKIN/HAIR: [0] LightingEffect1 (soft-light wrap),
+                          [1] LightingEffect2 (rim power), always stored (OSK_MAT_SOFT_LIGHT / RIM_LIGHT say whether
+                          Skyrim enables the term). EFFECT: [0] soft falloff depth (units), [1] 0. */
 } OskMaterial;
 OSK_STATIC_ASSERT(sizeof(OskMaterial) == 112, "OskMaterial size");
 

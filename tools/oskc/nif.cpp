@@ -2,6 +2,7 @@
 
 #include "util.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -42,7 +43,25 @@ struct AVObject {
     Xf local;
     std::vector<s32> extra;
     s32 collision = -1;
+    s32 controller = -1;
 };
+
+// Scene-graph context inherited by children.
+struct Ctx {
+    bool animated = false;   // an ancestor has a controller
+    bool editor = false;     // under an "EditorMarker" node
+    bool particle = false;   // under NiBSParticleNode / BSMasterParticleSystem
+    bool billboard = false;  // under NiBillboardNode
+    std::string parent;
+};
+
+bool is_editor_marker_name(const std::string &n) {
+    static const char kEM[] = "editormarker";
+    if (n.size() < sizeof kEM - 1) return false;
+    for (size_t i = 0; i + 1 < sizeof kEM; i++)
+        if (std::tolower((unsigned char)n[i]) != kEM[i]) return false;
+    return true;
+}
 
 struct GeomData {
     std::vector<f32> pos, nrm, tan, bitan, uv, col;
@@ -64,7 +83,8 @@ public:
         std::vector<s32> roots;
         for (u32 i = 0; i < nroots && i < 4096; i++) roots.push_back(r.s32_());
         out_.blocks.roots = roots;
-        for (s32 root : roots) visit(root, Xf(), 0, false);
+        collect_emitter_meshes();
+        for (s32 root : roots) visit(root, Xf(), 0, false, Ctx());
         if (opt_.skinned) resolve_skin_bones();
     }
 
@@ -81,6 +101,42 @@ private:
     std::vector<std::string> strings_;
     size_t footer_ = 0;
     std::set<s32> visiting_;
+    std::set<s32> emitter_meshes_;  // geometry blocks referenced by NiPSysMeshEmitter
+
+    // NiPSysMeshEmitter (20.2.0.7): NiPSysModifier (name, order, target, active = 13 B) + NiPSysEmitter
+    // (speed, speed var, declination, decl var, planar angle, planar var, colour4, radius, radius var,
+    // life span, life var = 56 B) then u32 num meshes + refs.
+    // True when the controller chain starting at c animates the object itself (NiTransformController,
+    // NiVisController, NiGeomMorpherController, ...). Sequence managers (NiControllerManager,
+    // NiMultiTargetTransformController: doors, chests, levers) only play named sequences on demand and leave the
+    // object at its bind pose, so they do not count. NiTimeController starts with the next-controller ref.
+    bool animates_self(s32 c) const {
+        for (int guard = 0; valid(c) && guard < 32; guard++) {
+            const std::string &t = type(c);
+            if (t != "NiControllerManager" && t != "NiMultiTargetTransformController") return true;
+            if (sizes_[(size_t)c] < 4) return false;
+            Reader r = block(c);
+            c = r.s32_();
+        }
+        return false;
+    }
+
+    void collect_emitter_meshes() {
+        for (size_t b = 0; b < type_of_.size(); b++) {
+            if (types_[type_of_[b]] != "NiPSysMeshEmitter") continue;
+            try {
+                Reader r = block((s32)b);
+                r.skip(13 + 56);
+                u32 n = r.u32_();
+                if (n > 4096) continue;
+                for (u32 i = 0; i < n; i++) {
+                    s32 m = r.s32_();
+                    if (valid(m)) emitter_meshes_.insert(m);
+                }
+            } catch (const std::exception &) {
+            }
+        }
+    }
 
     const std::string &type(s32 b) const { return types_[type_of_[(size_t)b]]; }
     bool valid(s32 b) const { return b >= 0 && (size_t)b < type_of_.size(); }
@@ -160,7 +216,7 @@ private:
         u32 nextra = r.u32_();
         if (nextra > 100000) throw ParseError("bad extra data count");
         for (u32 i = 0; i < nextra; i++) o.extra.push_back(r.s32_());
-        r.s32_();  // controller
+        o.controller = r.s32_();
     }
 
     void read_av(Reader &r, AVObject &o) {
@@ -194,7 +250,7 @@ private:
         return t == "NiTriShape" || t == "NiTriStrips" || t == "BSLODTriShape" || t == "BSSegmentedTriShape";
     }
 
-    void visit(s32 b, const Xf &parent, int depth, bool hidden) {
+    void visit(s32 b, const Xf &parent, int depth, bool hidden, const Ctx &ctx) {
         if (!valid(b) || depth > 64) return;
         if (visiting_.count(b)) return;
         visiting_.insert(b);
@@ -203,10 +259,10 @@ private:
             if (t == "RootCollisionNode" || t == "NiCamera" || t == "AvoidNode") {
                 if (!hidden) out_.stats.unhandled[t]++;
             } else {
-                node(b, parent, depth, hidden);
+                node(b, parent, depth, hidden, ctx);
             }
         } else if (is_geom_type(t)) {
-            if (!hidden) geom(b, parent);
+            if (!hidden) geom(b, parent, ctx);
             else if (opt_.collision) geom_collision_only(b, parent);
         } else if (hidden) {
         } else {
@@ -235,7 +291,7 @@ private:
         record_collision(b, o, Xf::mul(parent, o.local), true);
     }
 
-    void node(s32 b, const Xf &parent, int depth, bool hidden) {
+    void node(s32 b, const Xf &parent, int depth, bool hidden, const Ctx &pctx) {
         Reader r = block(b);
         AVObject o;
         read_av(r, o);
@@ -268,10 +324,16 @@ private:
             else ch.clear();
         }
         if (t == "NiBillboardNode" && !hidden) out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
-        for (s32 c : ch) visit(c, w, depth + 1, hidden);
+        Ctx ctx = pctx;
+        ctx.parent = o.name;
+        if (animates_self(o.controller) || t == "NiBSAnimationNode") ctx.animated = true;
+        if (is_editor_marker_name(o.name)) ctx.editor = true;
+        if (t == "NiBSParticleNode" || t == "BSMasterParticleSystem") ctx.particle = true;
+        if (t == "NiBillboardNode") ctx.billboard = true;
+        for (s32 c : ch) visit(c, w, depth + 1, hidden, ctx);
     }
 
-    void geom(s32 b, const Xf &parent) {
+    void geom(s32 b, const Xf &parent, const Ctx &ctx) {
         Reader r = block(b);
         AVObject o;
         read_av(r, o);
@@ -307,6 +369,15 @@ private:
         g.block_index = (u32)b;
         g.degenerate_dropped = gd.degenerate;
         g.from_strips = gd.strips;
+        g.has_controller = animates_self(o.controller);
+        g.parent_animated = ctx.animated;
+        g.editor_marker = ctx.editor || is_editor_marker_name(o.name);
+        g.emitter_mesh = emitter_meshes_.count(b) != 0;
+        g.under_particle_node = ctx.particle;
+        g.billboard = ctx.billboard;
+        g.parent_name = ctx.parent;
+        if (g.editor_marker) out_.stats.editor_markers++;
+        if (g.emitter_mesh) out_.stats.emitter_meshes++;
         // tangents from NiBinaryExtraData "Tangent space (binormal & tangent vectors)" if not in data
         if (gd.tan.empty() && !gd.nrm.empty()) {
             for (s32 e : o.extra) {
@@ -606,6 +677,7 @@ private:
                 m.kind = NifMaterial::LIGHTING;
                 m.shader_type = r.u32_();
                 read_net(r, net);
+                m.has_controller = net.controller >= 0;
                 m.flags1 = r.u32_();
                 m.flags2 = r.u32_();
                 m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
@@ -615,11 +687,12 @@ private:
                 m.emissive_mult = r.f32_();
                 m.clamp_mode = r.u32_();
                 m.alpha = r.f32_();
-                r.f32_();  // refraction strength
+                m.refraction_strength = r.f32_();
                 m.glossiness = r.f32_();
                 for (f32 &v : m.specular) v = r.f32_();
                 m.specular_strength = r.f32_();
-                r.f32_(); r.f32_();  // lighting effect 1/2
+                m.lighting_effect[0] = r.f32_();
+                m.lighting_effect[1] = r.f32_();
                 if (m.shader_type == 1 && r.left() >= 4) m.env_scale = r.f32_();
                 if (valid(ts) && type(ts) == "BSShaderTextureSet") {
                     Reader tr = block(ts);
@@ -632,18 +705,33 @@ private:
             } else if (t == "BSEffectShaderProperty") {
                 m.kind = NifMaterial::EFFECT;
                 read_net(r, net);
+                m.has_controller = net.controller >= 0;
                 m.flags1 = r.u32_();
                 m.flags2 = r.u32_();
                 m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
                 m.uv_scale[0] = r.f32_(); m.uv_scale[1] = r.f32_();
                 m.effect_source = sized_string(r);
                 m.clamp_mode = r.u8_();
-                r.skip(3);       // lighting influence, env min lod, unknown
-                r.skip(16);      // falloff angles/opacities
+                m.effect_lighting_influence = r.u8_();
+                m.effect_env_min_lod = r.u8_();
+                r.u8_();         // unknown
+                for (f32 &v : m.effect_falloff) v = r.f32_();
                 for (f32 &v : m.effect_emissive) v = r.f32_();
                 m.emissive_mult = r.f32_();
-                r.f32_();        // soft falloff depth
+                m.effect_soft_depth = r.f32_();
                 m.effect_greyscale = sized_string(r);
+                check_consumed(r, shader);
+            } else if (t == "BSSkyShaderProperty") {
+                // NiObjectNET, flags1, flags2, uv offset, uv scale, source texture (sized string), sky object type
+                m.kind = NifMaterial::OTHER;
+                read_net(r, net);
+                m.has_controller = net.controller >= 0;
+                m.flags1 = r.u32_();
+                m.flags2 = r.u32_();
+                m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
+                m.uv_scale[0] = r.f32_(); m.uv_scale[1] = r.f32_();
+                m.sky_source = sized_string(r);
+                m.sky_object_type = r.u32_();
                 check_consumed(r, shader);
             } else {
                 m.kind = NifMaterial::OTHER;

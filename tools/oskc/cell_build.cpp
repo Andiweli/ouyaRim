@@ -223,6 +223,8 @@ void serialize_cell(OskCellHeader &ch, std::vector<RefOut *> &rlist, const world
             cs.lights++;
             acc.light_total++;
         }
+        if (b.kind == BK_RENDER && !b.model.empty() && bounds.nonrender(osk_path_key(b.model.c_str())))
+            ro->r.flags |= OSK_REFF_MARKER;  // every shape of the model is editor-only (osk-mesh meshes_nonrender.txt)
         bool marker = (ro->r.flags & OSK_REFF_MARKER) != 0;
         if (marker) { cs.markers++; acc.marker_total++; }
         else if (b.kind == BK_UNKNOWN) {
