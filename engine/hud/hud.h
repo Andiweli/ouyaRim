@@ -69,6 +69,16 @@ typedef struct OskHudList {
     u32 quad_count;
 } OskHudList;
 
+/* Quest update notification (HUDMenu QuestNotification): an animated title ("STARTED: UNBOUND"), then up to three
+ * objective lines that slide in under it. */
+#define OSK_HUD_NOTES 4
+#define OSK_HUD_NOTE_OBJ 3
+typedef struct OskHudNote {
+    char title[OSK_HUD_TEXT_LEN * 2];                 /* "" = objectives only (ShowNotification with no text) */
+    char obj[OSK_HUD_NOTE_OBJ][OSK_HUD_TEXT_LEN * 2];
+    u8 obj_count;
+} OskHudNote;
+
 typedef struct OskHud {
     f32 bar_alpha[3];    /* current opacity of each bar */
     f32 full_t[3];       /* seconds the bar has been full */
@@ -79,6 +89,9 @@ typedef struct OskHud {
     char last_objective[OSK_HUD_TEXT_LEN * 2];
     f32 loc_t;
     char last_location[OSK_HUD_TEXT_LEN];
+    OskHudNote notes[OSK_HUD_NOTES]; /* FIFO, notes[0] showing */
+    u32 note_count;
+    f32 note_t;          /* seconds into notes[0] */
 } OskHud;
 
 void osk_hud_init(OskHud *h);
@@ -95,6 +108,12 @@ f32 osk_hud_text_width(const char *font, f32 px, const char *s);
 int osk_hud_text(OskHudList *o, const char *font, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s);
 /* Same, in a baked text box of the original layout ("text_subtitle", "text_rollover", ...; colour 0 = the box's). */
 int osk_hud_anchor_text(OskHudList *o, const char *anchor, u32 rgba, const char *s);
+/* Queues a quest update: `status` ("Started", "Completed", "Failed"; GMST sHUDStarted/sHUDCompleted/sHUDFailed) and
+ * the quest name make the title "STATUS: NAME" (NULL/"" status = the name alone; NULL/"" name = objectives only), then
+ * up to OSK_HUD_NOTE_OBJ new objective texts. Objectives-only updates join a queued note that has room. Shown one at a
+ * time with the original timing (baked HUD only; the rect HUD shows the objective line). Returns 0, -1 when full. */
+int osk_hud_quest_update(OskHud *h, const char *quest_name, const char *status, const char *const *objectives,
+                         u32 objective_count);
 /* Builds this frame's primitives (draw order = list order: rects, then texts). */
 void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *out);
 /* Compass helper (exposed for tests): screen x of a bearing, or -1 when outside the strip. */

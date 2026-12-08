@@ -843,3 +843,15 @@ named new field/flag rather than changing existing layouts.
 - 2026-12-09 HUD location banner: `osk_quest_location_name(qs, lctn)` (LCTN FULL, "" if unnamed). The app passes the
   player's current location name as `OskHudInput.location` (top-right banner on each change to a named location, as
   HUDMenu `SetLocationName`); log line `location: <form> "<name>"`.
+- 2026-12-09 HUD quest updates (HUDMenu QuestNotification, replaces the top-left objective message of T-HUD v1):
+  - `osk_hud_quest_update(hud, quest_name, status, objectives, count)` queues a note (`OSK_HUD_NOTES` 4, up to 3
+    objectives): title "STATUS: NAME" in 55-stage-px letters laid out like ShowQuestUpdate (one AnimatedLetter per
+    24 fps frame, 65-frame fade in / hold / fade out), then the objective lines slide into ObjectiveLine positions
+    one..three (24-frame slide + fade, hold to frame 115, 10-frame fade out).
+  - hud.osk gains anchors `text_quest_letter`, `quest_origin`, `text_objective` and the $EverywhereMediumFont 24 and 55
+    (upper-case only) sizes; glyph atlas 512x1024 (+256 KB), file 1.6 MB. Older hud.osk files still load (no quest
+    anchors: no notes drawn).
+  - App: the journal is diffed every 15 frames: "Started: <quest>" (GMST sHUDStarted) with the newly displayed
+    objectives when a named quest gets its first displayed objective, objective-only notes for later objectives,
+    "Completed: <quest>" (sHUDCompleted) on completion. Reset on save load. Log: `hud: quest update "..."`.
+  - HOST debug: `OSK_QUEST_SET=<quest hex>:<stage>[,...]` (osk-sim) starts the quest and sets the stage at frame 120.

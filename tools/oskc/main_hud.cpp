@@ -607,7 +607,7 @@ struct BakedFont {
     std::vector<Img> bitmaps;  // per glyph A8
 };
 
-bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &bf) {
+bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &bf, bool upper_only = false) {
     const SwfMovie *owner = nullptr;
     const SwfFont *f = ui.font_symbol(sym, &owner);
     if (!f) {
@@ -624,6 +624,7 @@ bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &
     for (auto &g : f->glyphs) order.push_back(&g);
     std::sort(order.begin(), order.end(), [](const SwfGlyph *a, const SwfGlyph *b) { return a->code < b->code; });
     for (const SwfGlyph *g : order) {
+        if (upper_only && ((g->code >= 'a' && g->code <= 'z') || g->code > 0x7E)) continue;  // upper-cased titles
         OskHudGlyph og{};
         og.code = g->code;
         og.advance_q4 = (u16)std::lround(std::max(0.f, g->advance * k * 16.f));
@@ -664,10 +665,11 @@ bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &
 
 // Text anchors: "text_<name>" sprites with no pixels (w = h = 0): x, y = screen top-left of the edit text box,
 // aux = {box width, box height, font px, align (0 left 1 right 2 centre)}; fill_x0 = colour (as float bits).
-void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::string &path, std::vector<Placed> &out) {
+void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::string &path, std::vector<Placed> &out,
+                      const std::map<std::string, u32> &frames = {}) {
     SwfMatrix w;
     u16 id;
-    if (!find_instance(mv, path, w, id, {})) {
+    if (!find_instance(mv, path, w, id, frames)) {
         fprintf(stderr, "osk-hud: text %s: instance %s not found\n", name.c_str(), path.c_str());
         return;
     }
@@ -825,6 +827,14 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     bake_text_anchor(*mv, "text_location", R + "LocationLockBase.LocationNameBase.LocationTextBase.LocationTextInstance", sp);
     bake_text_anchor(*mv, "text_subtitle", R + "SubtitleTextHolder.textField", sp);
     bake_text_anchor(*mv, "text_messages", R + "MessagesBlock", sp);
+    // Quest updates (QuestNotification): the letter box of the AnimatedLetter clip as authored (x -23 in
+    // QuestUpdateBaseInstance; ShowLetter re-places each duplicate's _x), the QuestUpdateBaseInstance origin, and the
+    // objective text box at rest in position one (ObjectiveLine frame 24 = end of the OutToPositionOne slide).
+    bake_text_anchor(*mv, "text_quest_letter", R + "QuestUpdateBaseInstance.AnimatedLetter_mc.Letter_mc.LetterTextInstance", sp);
+    bake_text_anchor(*mv, "quest_origin", R + "QuestUpdateBaseInstance", sp);
+    bake_text_anchor(*mv, "text_objective",
+                     R + "QuestUpdateBaseInstance.ObjectiveLineInstance.ObjectiveTextFieldInstance.TextFieldInstance", sp,
+                     {{"ObjectiveLineInstance", 24}});
     // Button art (Scaleform external images): PS3 face buttons for prompts.
     for (auto &kv : mv->images) {
         const std::string &n = kv.second.export_name;
@@ -860,13 +870,18 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     struct FontReq {
         const char *sym;
         float stage_px;
+        bool upper_only;
     };
-    const FontReq reqs[] = {{"$EverywhereMediumFont", 22}, {"$EverywhereMediumFont", 20}, {"$EverywhereMediumFont", 16},
-                            {"$EverywhereFont", 24},       {"$EverywhereBoldFont", 26},   {"$EverywhereMediumFont", 32}};
+    // 55: quest update title letters (AnimatedLetter LetterTextInstance, upper-cased by ShowNotification);
+    // 24: objective lines (ObjectiveLine TextFieldInstance)
+    const FontReq reqs[] = {{"$EverywhereMediumFont", 22, false}, {"$EverywhereMediumFont", 20, false},
+                            {"$EverywhereMediumFont", 16, false}, {"$EverywhereFont", 24, false},
+                            {"$EverywhereBoldFont", 26, false},   {"$EverywhereMediumFont", 32, false},
+                            {"$EverywhereMediumFont", 24, false}, {"$EverywhereMediumFont", 55, true}};
     std::vector<BakedFont> fonts;
     for (auto &r : reqs) {
         BakedFont bf;
-        if (bake_font(ui, r.sym, r.stage_px * kScale, bf)) fonts.push_back(std::move(bf));
+        if (bake_font(ui, r.sym, r.stage_px * kScale, bf, r.upper_only)) fonts.push_back(std::move(bf));
     }
     // Pack: image 0 = RGBA art atlas, image 1 = A8 glyph atlas.
     const int AW = 1024;

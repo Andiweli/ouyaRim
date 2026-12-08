@@ -1262,6 +1262,79 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     return tmp;
 }
 
+/* ---- HUD quest updates (HUDMenu QuestNotification): the journal is diffed twice a second. A named quest whose first
+ * objective is displayed shows "Started: <name>" (GMST sHUDStarted) with its displayed objectives; a newly displayed
+ * objective of a known quest shows the objective alone; a quest that completes shows "Completed: <name>"
+ * (sHUDCompleted). The first poll after init / load only records the state. */
+#define QN_QUESTS 128
+#define QN_OBJ 32
+static struct {
+    int init;
+    u32 n;
+    struct { u32 form; u8 done, nobj; u16 obj[QN_OBJ]; } q[QN_QUESTS];
+} QN;
+
+static void qn_push(const char *name, const char *status, const char *const *objs, u32 n) {
+    OSK_LOGI("hud: quest update \"%s%s%s\" + %u objective(s)%s%s", status ? status : "", status ? ": " : "", name ? name : "",
+             (unsigned)n, n ? ": " : "", n ? objs[0] : "");
+    osk_hud_quest_update(&CB.hud, name, status, objs, n);
+}
+
+static void quest_notes_poll(OskQuestSys *qs) {
+    const void *qt = osk_quest_tables(qs)->qust;
+    if (!qt) return;
+    static u32 forms[2048];
+    u32 nt = osk_quest_list_touched(qs, forms, 2048);
+    for (u32 i = 0; i < nt; i++) {
+        const OskRecQust *q = (const OskRecQust *)osk_rec_find(qt, forms[i]);
+        if (!q || !q->name) continue; /* unnamed quests never show in the journal */
+        int done = osk_quest_is_completed(qs, forms[i]);
+        const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_rec_list(qt, q->objectives, 8);
+        u16 shown[QN_OBJ];
+        u32 ns = 0;
+        for (u32 k = 0; k < q->objectives.count && ns < QN_OBJ; k++) {
+            int st = osk_quest_objective_state(qs, forms[i], o[k].index);
+            if (st > 0 && (st & OSK_QOBJ_DISPLAYED)) shown[ns++] = (u16)o[k].index;
+        }
+        u32 e = 0;
+        while (e < QN.n && QN.q[e].form != forms[i]) e++;
+        if (e == QN.n) {
+            if (!ns && !done) continue; /* not in the journal yet */
+            if (QN.n == QN_QUESTS) continue;
+            QN.n++;
+            memset(&QN.q[e], 0, sizeof QN.q[e]);
+            QN.q[e].form = forms[i];
+            if (QN.init) {
+                QN.q[e].done = (u8)done; /* new + already done: "Completed" below */
+                if (done) { qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0); }
+            } else {
+                QN.q[e].done = (u8)done;
+            }
+        }
+        char txt[OSK_HUD_NOTE_OBJ][OSK_HUD_TEXT_LEN * 2];
+        const char *objs[OSK_HUD_NOTE_OBJ];
+        u32 nn = 0;
+        int started = QN.init && QN.q[e].nobj == 0 && ns > 0 && !done;
+        for (u32 k = 0; k < ns; k++) {
+            u32 m = 0;
+            while (m < QN.q[e].nobj && QN.q[e].obj[m] != shown[k]) m++;
+            if (m < QN.q[e].nobj) continue;
+            if (QN.q[e].nobj < QN_OBJ) QN.q[e].obj[QN.q[e].nobj++] = shown[k];
+            int st = osk_quest_objective_state(qs, forms[i], shown[k]);
+            if (!QN.init || done || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) || nn == OSK_HUD_NOTE_OBJ) continue;
+            if (osk_quest_objective_text(qs, forms[i], shown[k], txt[nn], sizeof txt[nn]) && txt[nn][0]) {
+                objs[nn] = txt[nn];
+                nn++;
+            }
+        }
+        if (started) qn_push(osk_quest_name(qs, forms[i]), "Started", objs, nn);
+        else if (nn) qn_push(NULL, NULL, objs, nn);
+        if (QN.init && done && !QN.q[e].done) qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0);
+        QN.q[e].done = (u8)done;
+    }
+    QN.init = 1;
+}
+
 static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!CB.ok) return;
     OSK_ZONE_BEGIN("combat");
@@ -1359,6 +1432,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE) snprintf(CB.prompt, sizeof CB.prompt, "~ Open door");
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
+    {
+        OskQuestSys *qs = osk_quest_app_sys();
+        if (qs && (CB.frame % 15u) == 0) quest_notes_poll(qs);
+    }
     OskHudInput hi;
     memset(&hi, 0, sizeof hi);
     hi.dt = dt;
@@ -2781,6 +2858,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
         r = OSK_ERR_FORMAT;
     }
+    memset(&QN, 0, sizeof QN); /* HUD quest updates: the loaded journal is not news */
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
     app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */

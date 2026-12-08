@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* glyph quads in the quest update band (centre top, below the compass) */
+static int in_band(const OskHudQuad *q) { return q->image == 1 && q->y > 60.f && q->y < 200.f && q->x > 250.f && q->x < 710.f; }
+
 static u8 *load(const char *path, u32 *size) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -135,6 +138,62 @@ int main(void) {
     CHECK(osk_hud_text_width("$EverywhereMediumFont", 16.f, "Riverwood") > 30.f);
     in.view_yaw = 0.7f;
     osk_hud_build(&hud, &in, &list);
+    /* quest update: "STARTED: BEFORE THE STORM" letters (one per 24 fps frame, 65 frames each), then the objective
+     * line slides in for 126 frames, then nothing */
+    {
+        u32 base = 0;
+        for (u32 i = 0; i < list.quad_count; i++) base += in_band(&list.quads[i]);
+        CHECK(base == 0); /* nothing else draws glyphs in the quest update band */
+        const char *objs[1] = {"Talk to Hadvar in Riverwood"};
+        CHECK(osk_hud_quest_update(&hud, "Before the Storm", "Started", objs, 1) == 0);
+        CHECK(osk_hud_quest_update(&hud, NULL, NULL, NULL, 0) == 0); /* nothing to show: ignored */
+        CHECK(hud.note_count == 1);
+        in.dt = 1.f / 24.f;
+        u32 title_peak = 0, obj_peak = 0;
+        f32 title_y0 = 1e9f, title_y1 = -1e9f, obj_y0 = 1e9f, obj_x0 = 1e9f, obj_x1 = -1e9f, t_x0 = 1e9f, t_x1 = -1e9f;
+        const u32 title_len = (u32)strlen("Started: Before the Storm");
+        for (u32 f = 0; f < title_len + 65 + 126 + 4; f++) {
+            osk_hud_build(&hud, &in, &list);
+            u32 extra = 0;
+            for (u32 i = 0; i < list.quad_count; i++) extra += in_band(&list.quads[i]);
+            if (f < title_len + 64) {
+                if (extra > title_peak) title_peak = extra;
+                for (u32 i = 0; i < list.quad_count; i++) {
+                    const OskHudQuad *q = &list.quads[i];
+                    if (!in_band(q)) continue;
+                    if (q->y < title_y0) title_y0 = q->y;
+                    if (q->y + q->h > title_y1) title_y1 = q->y + q->h;
+                    if (q->x < t_x0) t_x0 = q->x;
+                    if (q->x + q->w > t_x1) t_x1 = q->x + q->w;
+                }
+            } else if (f > title_len + 65 + 30 && f < title_len + 65 + 110) {
+                if (extra > obj_peak) obj_peak = extra;
+                for (u32 i = 0; i < list.quad_count; i++) {
+                    const OskHudQuad *q = &list.quads[i];
+                    if (!in_band(q)) continue;
+                    if (q->y < obj_y0) obj_y0 = q->y;
+                    if (q->x < obj_x0) obj_x0 = q->x;
+                    if (q->x + q->w > obj_x1) obj_x1 = q->x + q->w;
+                }
+            }
+        }
+        printf("quest update: title %u glyphs y %.1f..%.1f x %.1f..%.1f, objective %u glyphs top %.1f x %.1f..%.1f\n",
+               title_peak, title_y0, title_y1, t_x0, t_x1, obj_peak, obj_y0, obj_x0, obj_x1);
+        CHECK(title_peak == 22);                                      /* letters, no spaces */
+        CHECK(obj_peak == 23);
+        CHECK(title_y0 > 100.f && title_y1 < 170.f);                  /* original: letter clip top at stage 151.7 */
+        CHECK(obj_y0 > 90.f && obj_y0 < 110.f);                       /* original: position one, stage y 123 */
+        CHECK(fabsf((obj_x0 + obj_x1) * 0.5f - OSK_HUD_W * 0.5f) < 8.f); /* centred */
+        CHECK(fabsf((t_x0 + t_x1) * 0.5f - OSK_HUD_W * 0.5f) < 24.f);
+        u32 left = 0;
+        for (u32 i = 0; i < list.quad_count; i++) left += in_band(&list.quads[i]);
+        CHECK(hud.note_count == 0 && left == 0);
+        const char *pt = getenv("OSK_HUD_PREVIEW_NOTE_FRAME"); /* preview at this frame of a fresh note */
+        if (pt) {
+            osk_hud_quest_update(&hud, "Before the Storm", "Started", objs, 1);
+            for (int f = 0; f <= atoi(pt); f++) osk_hud_build(&hud, &in, &list);
+        }
+    }
     const char *pv = getenv("OSK_HUD_PREVIEW");
     if (pv) {
         float *img = (float *)malloc(sizeof(float) * OSK_HUD_W * OSK_HUD_H * 3);

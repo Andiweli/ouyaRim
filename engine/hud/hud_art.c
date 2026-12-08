@@ -186,6 +186,104 @@ int osk_hud_anchor_text(OskHudList *o, const char *anchor, u32 rgba, const char 
     return 0;
 }
 
+/* ---- quest update notes (HUDMenu QuestNotification, movie at 24 fps; timings from the clips' timelines):
+ * - title: ShowQuestUpdate lays the letters out centred on QuestUpdateBaseInstance (letter width = line metrics width
+ *   - 5, spaces 15 stage px; first letter clip at -W/2 - EndPosition 104) and starts one AnimatedLetter per frame;
+ *   each plays 65 frames: alpha 0 -> 1 over 15, hold, FadeOut at frame 50 -> 0 at 65.
+ * - objectives (after the title's letters are gone): ObjectiveLine OutToPositionOne slides up 84.2 stage px while
+ *   fading in over 24 frames, holds to frame 115, then PostionOneToOut fades out over 10 frames. Lines two and three
+ *   rest 27.5 / 55 stage px lower (PositionTwo / PositionThree). */
+#define MEDIUM "$EverywhereMediumFont"
+#define NOTE_FPS 24.f
+#define LETTER_FRAMES 65.f
+#define OBJ_FRAMES 126.f
+
+static f32 letter_alpha(f32 f) {
+    if (f < 0.f || f >= LETTER_FRAMES - 1.f) return 0.f;
+    if (f < 15.f) return f / 15.f;
+    if (f < 49.f) return 1.f;
+    return 1.f - (f - 49.f) / 15.f;
+}
+
+static f32 title_frames(const char *t) { return t[0] ? (f32)strlen(t) - 1.f + LETTER_FRAMES : 0.f; }
+
+static void note_title(OskHudList *o, const char *title, f32 frame) {
+    const OskHudSprite *L = sprite("text_quest_letter");
+    const OskHudFont *f = L ? font(MEDIUM, L->aux[2]) : NULL;
+    if (!f) return;
+    const f32 sc = A.hdr->stage_scale > 0.f ? A.hdr->stage_scale : 0.75f;
+    char up[OSK_HUD_TEXT_LEN * 2];
+    u32 n = 0;
+    for (; title[n] && n < sizeof up - 1; n++) up[n] = (char)(title[n] >= 'a' && title[n] <= 'z' ? title[n] - 32 : title[n]);
+    up[n] = 0;
+    f32 w[OSK_HUD_TEXT_LEN * 2], total = 0.f;
+    for (u32 k = 0; k < n; k++) {
+        const OskHudGlyph *g = glyph(f, (unsigned char)up[k]);
+        f32 adv = g ? g->advance_q4 / 16.f / sc : 0.f;
+        w[k] = (up[k] == ' ' || adv <= 0.f) ? 15.f : adv - 5.f;
+        total += w[k];
+    }
+    f32 cx = -0.5f * total - 104.f; /* stage px in QuestUpdateBaseInstance; the authored clip sits at x -23 */
+    for (u32 k = 0; k < n; k++) {
+        if (k) cx += 0.5f * (w[k - 1] + w[k]);
+        f32 a = letter_alpha(frame - (f32)k);
+        if (a <= 0.f || up[k] == ' ') continue;
+        char one[2] = {up[k], 0};
+        text_box(o, MEDIUM, L->aux[2], L->x + (cx + 23.f) * sc, L->y, L->aux[0], 2, alpha_mul(0xFFFFFFFFu, a), one);
+    }
+}
+
+static void note_objectives(OskHudList *o, const OskHudNote *nt, f32 frame) {
+    const OskHudSprite *T = sprite("text_objective");
+    if (!T || frame < 0.f || frame >= OBJ_FRAMES) return;
+    const f32 sc = A.hdr->stage_scale > 0.f ? A.hdr->stage_scale : 0.75f;
+    f32 a = frame < 24.f ? frame / 24.f : frame < 116.f ? 1.f : 1.f - (frame - 116.f) / 10.f;
+    f32 dy = frame < 24.f ? 84.2f * (1.f - frame / 24.f) : 0.f;
+    for (u32 k = 0; k < nt->obj_count; k++)
+        text_box(o, MEDIUM, T->aux[2], T->x, T->y + (dy + 27.5f * (f32)k) * sc, T->aux[0], 2, alpha_mul(0xFFFFFFFFu, a),
+                 nt->obj[k]);
+}
+
+static void quest_notes(OskHud *h, f32 dt, OskHudList *o) {
+    while (h->note_count) {
+        const OskHudNote *nt = &h->notes[0];
+        f32 frame = h->note_t * NOTE_FPS, tf = title_frames(nt->title);
+        f32 end = tf + (nt->obj_count ? OBJ_FRAMES : 0.f);
+        if (frame < end) {
+            if (frame < tf) note_title(o, nt->title, frame);
+            else note_objectives(o, nt, frame - tf);
+            h->note_t += dt;
+            return;
+        }
+        memmove(&h->notes[0], &h->notes[1], sizeof h->notes[0] * (h->note_count - 1));
+        h->note_count--;
+        h->note_t = 0.f;
+    }
+}
+
+int osk_hud_quest_update(OskHud *h, const char *quest_name, const char *status, const char *const *objectives,
+                         u32 objective_count) {
+    int has_title = quest_name && *quest_name;
+    if (!has_title && !objective_count) return 0;
+    OskHudNote *nt = NULL;
+    if (!has_title && h->note_count) { /* objectives-only: join the last queued note that has room (not one on screen) */
+        OskHudNote *last = &h->notes[h->note_count - 1];
+        if ((h->note_count > 1 || h->note_t == 0.f) && last->obj_count + objective_count <= OSK_HUD_NOTE_OBJ) nt = last;
+    }
+    if (!nt) {
+        if (h->note_count >= OSK_HUD_NOTES) return -1;
+        nt = &h->notes[h->note_count++];
+        memset(nt, 0, sizeof *nt);
+        if (has_title) {
+            if (status && *status) snprintf(nt->title, sizeof nt->title, "%s: %s", status, quest_name);
+            else snprintf(nt->title, sizeof nt->title, "%s", quest_name);
+        }
+    }
+    for (u32 k = 0; k < objective_count && nt->obj_count < OSK_HUD_NOTE_OBJ; k++)
+        if (objectives[k] && *objectives[k]) snprintf(nt->obj[nt->obj_count++], sizeof nt->obj[0], "%s", objectives[k]);
+    return 0;
+}
+
 static f32 wrap_pi(f32 a) {
     while (a > PI_F) a -= 2.f * PI_F;
     while (a < -PI_F) a += 2.f * PI_F;
@@ -216,7 +314,6 @@ static void meter(OskHudList *o, const char *name, f32 frac, f32 alpha) {
     spr(o, f, 0, 0, x0, x1, alpha);
 }
 
-#define MEDIUM "$EverywhereMediumFont"
 
 void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 bar_alpha[3]) {
     /* ---- compass */
@@ -303,22 +400,8 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     meter(o, "magicka", in->av[1], bar_alpha[1]);
     meter(o, "health", in->av[0], bar_alpha[0]);
     meter(o, "stamina", in->av[2], bar_alpha[2]);
-    /* ---- objective notifications (top-left messages, 4 s + 1 s fade) */
-    const char *obj = in->objective ? in->objective : "";
-    if (strncmp(obj, h->last_objective, sizeof h->last_objective - 1)) {
-        snprintf(h->last_objective, sizeof h->last_objective, "%s", obj);
-        if (*obj) {
-            snprintf(h->msg, sizeof h->msg, "%s", obj);
-            h->msg_t = 0.f;
-        }
-    } else {
-        h->msg_t += in->dt;
-    }
-    if (h->msg[0] && h->msg_t < 5.f) {
-        const OskHudSprite *m = sprite("text_messages");
-        f32 a = h->msg_t < 4.f ? 1.f : 5.f - h->msg_t;
-        if (m) text_box(o, MEDIUM, 16.5f, m->x, m->y, 600.f, 0, alpha_mul(0xFFFFFFFFu, a), h->msg);
-    }
+    /* ---- quest updates (centre top: animated title, then the objectives; replaces the old top-left objective line) */
+    quest_notes(h, in->dt, o);
     /* ---- location banner (top right, 3 s + 1 s fade) */
     const char *loc = in->location ? in->location : "";
     if (strncmp(loc, h->last_location, sizeof h->last_location - 1)) {

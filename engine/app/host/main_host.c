@@ -706,6 +706,20 @@ int main(int argc, char **argv) {
             osk_app_set_camera(eye, pose[3] * 0.017453293f, pose[4] * 0.017453293f);
             osk_app_set_time(pose[5]);
         }
+        if (f == 120 && getenv("OSK_QUEST_SET")) { /* debug: "<quest form hex>:<stage>[,...]" set at frame 120 */
+            const char *qp = getenv("OSK_QUEST_SET");
+            while (qp && *qp) {
+                char *end;
+                u32 q = (u32)strtoul(qp, &end, 16);
+                u32 st = *end == ':' ? (u32)strtoul(end + 1, &end, 10) : 0;
+                OskQuestSys *qs = osk_quest_app_sys();
+                if (qs) {
+                    if (!osk_quest_is_running(qs, q)) osk_quest_start(qs, q);
+                    printf("quest set %08x stage %u: %d\n", (unsigned)q, (unsigned)st, osk_quest_set_stage(qs, q, st));
+                }
+                qp = *end == ',' ? end + 1 : NULL;
+            }
+        }
         F = osk_app_frame(&in, dt);
         osk_prof_frame_end();
         if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */
