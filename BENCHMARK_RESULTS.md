@@ -144,3 +144,86 @@ Labels: **HOST** (osk-sim, mock GPU), **EMULATOR** (Vita3K), **PREDICTED** (hwsi
 - **Decision:** not usable for decisions until (1) the calibration VPK has run on a real Vita and held-out errors are
   in hwsim ACCURACY.md, and (2) the walk timeout under hwsim is understood (T-P2). The GPU-bound direction agrees
   with O1/E4's draw/bind focus but is not evidence of it.
+
+## 2026-12-08 — E4: terrain layer-set sort, shared material blocks, distant-terrain LOD texture study, submit/GPU instrumentation (HOST + EMULATOR; no hardware)
+Branch t3/terrain-material-batching. Builds: baseline = main c1e416d; "E4" = c1e416d + E4 (VPK e4_v2; the committed
+greedy pass was then rewritten to cache the unit tuples, same order, re-verified on bridge idle). Vita3K: stock
+~/vita3k via `scripts/bench_slice.sh vita3k --no-build` (all P0 routes, one session each), gfx `stats`/`stats2` log lines
+every 300 frames (counters are bit-identical between runs at the same frame index; route CSV has no UB column).
+HOST: osk-sim mock submit (`--still --frames 450`, Riverwood bridge spawn, last 225 frames; `--frames 900` walk).
+
+**H1 — terrain sorted by layer set + per-unit bind cache cuts texture binds >= 40 %.**
+- *Implementation:* gfx_submit.c re-keys terrain `pass | program | layer0 | layer1 | layer2 | hash(layer3,layer4)`
+  (was `program | diffuse | mesh handle | depth`), then reorders the terrain run greedily (window 16: next quadrant =
+  the one changing the fewest of the 5 units). The per-unit bind cache already existed (units are context state, kept
+  across programs); E4 only counts terrain binds separately. `ux0:data/opensk/gfx_sort_legacy` = old key (A/B).
+- *Measurement — EMULATOR (Vita3K counts; draws/tris identical in every row):*
+
+| route / frame | tex binds base -> E4 | terrain tex binds base -> E4 | UB binds base -> E4 |
+|---|---|---|---|
+| bridge idle f300-900 | 804 -> **615 (-23.5 %)** | 583 -> **393 (-33 %)** (198 quadrants) | 673 -> **453 (-33 %)** |
+| walk f1500-2100 | 436 -> 289 (-34 %) | — -> 163 (140 quadrants) | 510 -> 374 (-27 %) |
+| flythrough f2400 / f2700 | 786 -> 609 (-23 %) / 978 -> 798 (-18 %) | | 690 -> 467 / 724 -> 485 (-32 / -33 %) |
+| vista f3900 / f4200 | 958 -> 750 (-22 %) / 819 -> 582 (-29 %) | | 765 -> 528 / 587 -> 383 (-31 / -35 %) |
+| route avg tex chg (summary) | bridge 804 -> 615, walk 428 -> 283, fly 695 -> 558, vista 859 -> 637 | | |
+
+  Split (bridge idle): layer-set key alone 583 -> 463 terrain binds (e4_v1 run), greedy window 463 -> 393.
+  Base terrain number from the legacy-key A/B run (same E4 VPK, `gfx_sort_legacy`): 583 terrain / 805 total.
+- *Measurement — HOST mock (bridge spawn):* producer order (O1's model, `OSK_MOCK_SORT=producer`) 1,090 binds / terrain
+  851 -> E4 key 697 / 461 -> E4 key + greedy **622 / 386** (-43 % vs producer order). O1's "851 of 1,059" was measured
+  against producer order; E3's renderer already grouped terrain by diffuse, so the real baseline was 583.
+- *Decision:* **partly confirmed; keep.** -18..-34 % total texture binds per route (terrain -33 %), short of the 40 %
+  target against the real (already diffuse-sorted) renderer. The rest is structural: Skyrim assigns layer slots per
+  quadrant, so the same texture sits in different units in neighbouring quadrants (e.g. grass in unit 2 here, unit 4
+  there). Next lever = converter: canonical slot assignment (a texture keeps one slot within a region; empty weight
+  channels where absent), see interface requests. Greedy cost: emulated sort time rose ~100-300 us/frame in v2 (v3
+  caches the tuples); Vita3K CPU time is not hardware: check `sort_us` on a real Vita and drop the window if it costs
+  more than the ~70 binds it saves.
+
+**H2 — content-hashed shared material blocks + sort by block cuts UB rebinds >= 40 % and saves memory.**
+- *Implementation:* `engine/gfx/gfx_matpool.[ch]` (content hash, refcount, zero-ref blocks stay findable, reuse only
+  after the release frame retired; 64-block CDRAM pages; host test `test_gfx_matpool`). Every mesh/terrain submesh
+  acquires its OskShMaterial from it; the mesh key groups by block id instead of mesh handle. Terrain: the cell origin
+  and z bias moved from the block (POS_BIAS) to the per-draw uModel translation (`GfxMeshObj.model_bias`, computed as
+  bias - cam_pos on the CPU), so all quadrants with the 0.25 z step share **one** block.
+- *Measurement — EMULATOR:* UB binds -27..-38 % on every route (table above). Legacy-key A/B with shared blocks: 445
+  (so sharing, mostly terrain 198 -> ~1, does the work; the E4 texture-major key gives back 8). Blocks at the bridge
+  spawn: 1,322 submesh refs -> 679 unique (11 pages = 88 KB instead of 165 KB); 1,553 refs -> 715 unique later in the
+  run. Meshes alone dedupe only ~24 %: OskShMaterial carries each mesh's pos_scale/pos_bias, so different meshes
+  rarely match. HOST mock: 672 -> 460.
+- *Decision:* **partly confirmed; keep.** -33 % UB binds (target 40 %), memory saving negligible (~80 KB). Further
+  sharing needs the dequantisation out of the material block for meshes too (needs shader changes: normals, skinning
+  and tree sway use the dequantised object position) — not worth it before hardware shows UB binds cost anything.
+  Also untested: abi_draw rebinds the material UB after every program change (cur_mat_ub reset); GXM keeps UB
+  bindings across programs, so <= 31 more binds could go, but only after a hardware check.
+
+**H3 — distant terrain (beyond the detail ring) with Skyrim's pre-baked LOD terrain texture instead of the splat.**
+- *Test (parity study only, no engine change):* osk-view `--terrain-radius` (new) renders splat terrain to radius 4 vs
+  splat to radius 2 + level-4/8 LOD terrain (tamriel.L.x.y.dds) beyond, refs radius 2 in both. Captures:
+  OpenSK-Vita-data/captures/oskview_e4_h3_{bridge,vista}_{splat,lodtex,diff}.png.
+- *Measurement (HOST software renderer):* bridge PSNR 30.6 dB / SSIM-lite 0.962; vista 27.0 dB / 0.891. Differences are
+  confined to distant mountain faces: the 24-repeat splat smears on steep slopes, the LOD bake shows rock/snow detail
+  closer to Skyrim (proxy overstates the difference: LOD geometry and tree-LOD billboards also change). Counting:
+  with terrain_radius 4 / detail 2, ~56 of the 81 terrain cells (69 %) are outside the detail ring; at the bridge
+  ~140 of 198 visible quadrants would switch to 1 texture and 1 sample (vs 5 binds-worth and 5 samples per pixel).
+- *Decision:* **promising, not implemented.** Needs a contract change (per-terrain LOD texture + uv rect, a
+  `terrain_lod` program, and the world keeping the covering level-4 LOD texture resident while full terrain is
+  drawn). Interface request filed below. Expect terrain binds -> ~60 and much less terrain fragment ALU.
+
+**H4 — per-draw CPU submit cost + GPU time from route runs.**
+- *Implementation:* osk_gfx_submit splits `sort_us` (key build + radix + greedy) and `draw_us` (draw loop)
+  (sceKernelGetProcessTimeWide; the A9 PMU cycle counter is not user-readable on retail firmware), exposed in
+  `osk_gfx_extra_stats()` and the `stats2` log line with us/draw. Sampled GPU timing: `osk_gfx_set_gpu_timing(N)` or
+  file `ux0:data/opensk/gfx_gpu_timing` (contents N, empty = 30): every N frames the previous frame is drained and the
+  sample frame waited for after EndScene; `gpu_us` in the route CSV is set on sample frames only (0 elsewhere).
+- *Instrumentation check — EMULATOR (not Vita performance):* 1.6-4.8 "us/draw" in Vita3K (sort 50-460 us, draw loop
+  1.4-3.9 ms for 420-1,850 draws); gpu sampling produced 30 samples on the 901-frame bridge route (Vita3K GPU time is
+  meaningless). On a real Vita: copy the routes as usual plus `gfx_gpu_timing`, then
+  `(sort_us + draw_us) / draws` from log.txt `stats2` lines and `gpu_us` > 0 rows of frames.csv. Note route frame-time
+  stats include the 1-in-N sample frames (they stall the CPU): use N >= 30 or exclude them.
+- *Decision:* adopt; first hardware run should report us/draw and gpu_us (T-P1) before any further draw-count work.
+
+**Visual regression:** Vita3K window at 40 s, bridge idle, baseline vs E4 (OpenSK-Vita-data/captures/
+vita3k_e4_{before,after,diff}_40s.png): PSNR 24.3 dB / SSIM-lite 0.978 with the whole difference in animated clouds,
+HUD text and moving NPCs; terrain and statics pixel-identical (the model_bias change is exact). Raw:
+build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committed).

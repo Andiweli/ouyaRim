@@ -149,37 +149,41 @@ static int radix_sort(u32 n) {
  * next GFX_TERRAIN_GREEDY_WINDOW that changes the fewest of the 5 texture units (ties keep key order). Key order
  * alone leaves units 3/4 changing on most draws; the window costs ~window*5 compares per terrain draw. */
 #define GFX_TERRAIN_GREEDY_WINDOW 16u
+#define GFX_TERRAIN_GREEDY_MAX 1024u
 static void terrain_greedy(const OskDrawList *list, const u64 *keys, u16 *order, u32 n) {
+    static OskGpuTexture tex[GFX_TERRAIN_GREEDY_MAX][5]; /* unit tuples of the terrain run, in `order` positions */
     u32 a = 0;
     while (a < n && (u32)(keys[a] >> OSK_SORT_PASS_SHIFT) < OSK_PASS_TERRAIN) a++;
     u32 b = a;
     while (b < n && (u32)(keys[b] >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
-    if (b - a < 3) return;
-    OskGpuTexture cur[5] = {0, 0, 0, 0, 0};
+    if (b - a < 3 || b - a > GFX_TERRAIN_GREEDY_MAX) return;
     for (u32 i = a; i < b; i++) {
+        const OskDrawItem *it = &list->items[order[i]];
+        const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+        OskGpuTexture *t = tex[i - a];
+        if (m && it->submesh < m->sub_count) {
+            const GfxSubDraw *d = &m->subs[it->submesh];
+            t[0] = d->diffuse; t[1] = d->layer[0]; t[2] = d->layer[1]; t[3] = d->layer[2]; t[4] = d->layer[3];
+        } else {
+            memset(t, 0, sizeof tex[0]);
+        }
+    }
+    for (u32 i = a + 1; i < b; i++) {
+        const OskGpuTexture *cur = tex[i - 1 - a];
         u32 best = i, best_c = 6, lim = i + GFX_TERRAIN_GREEDY_WINDOW < b ? i + GFX_TERRAIN_GREEDY_WINDOW : b;
-        if (i > a) {
-            for (u32 j = i; j < lim && best_c; j++) {
-                const OskDrawItem *it = &list->items[order[j]];
-                const GfxMeshObj *m = gfx_mesh_get(it->mesh);
-                if (!m || it->submesh >= m->sub_count) continue;
-                const GfxSubDraw *d = &m->subs[it->submesh];
-                u32 c = (d->diffuse != cur[0]) + (d->layer[0] != cur[1]) + (d->layer[1] != cur[2]) +
-                        (d->layer[2] != cur[3]) + (d->layer[3] != cur[4]);
-                if (c < best_c) { best_c = c; best = j; }
-            }
+        for (u32 j = i; j < lim && best_c; j++) {
+            const OskGpuTexture *t = tex[j - a];
+            u32 c = (t[0] != cur[0]) + (t[1] != cur[1]) + (t[2] != cur[2]) + (t[3] != cur[3]) + (t[4] != cur[4]);
+            if (c < best_c) { best_c = c; best = j; }
         }
         if (best != i) { /* keep the skipped run in key order: rotate [i, best] right by one */
             u16 pick = order[best];
+            OskGpuTexture pt[5];
+            memcpy(pt, tex[best - a], sizeof pt);
             memmove(&order[i + 1], &order[i], (best - i) * sizeof *order);
+            memmove(tex[i + 1 - a], tex[i - a], (best - i) * sizeof tex[0]);
             order[i] = pick;
-        }
-        const OskDrawItem *it = &list->items[order[i]];
-        const GfxMeshObj *m = gfx_mesh_get(it->mesh);
-        if (m && it->submesh < m->sub_count) {
-            const GfxSubDraw *d = &m->subs[it->submesh];
-            cur[0] = d->diffuse;
-            for (int l = 0; l < 4; l++) cur[l + 1] = d->layer[l];
+            memcpy(tex[i - a], pt, sizeof pt);
         }
     }
 }
