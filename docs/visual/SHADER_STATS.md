@@ -50,29 +50,44 @@ the greyscale palette is a dependent read.)
 (T-E6, 2026-12-08: litnm_* rows regenerated after the shared tangent/normal normalisation in inc_litnm_vert.cg;
 every other row recompiled unchanged.)
 
+(T-V3, 2026-12-08, gxpstat.py on the CMake build's GXP output: the 7 static-geometry programs `lit_v`, `lod_v`,
+`foliage_v`, `litnm_v`, `litnm_spec_v`, `terrain_v` and `lodmsn_v` read a per-draw block `uDraw[8]` (`uDraw[9]` for
+litnm_spec_v) built on the CPU. It holds the clip rows with position dequantisation folded in, the sun and ambient
+rows in object space, and the object-space eye for spec. Primary instr before → after: lit 37→30, lod 37→29,
+foliage 67→55, litnm 50→34, litnm_spec 62→48, terrain 39→30, lodmsn 38→31. § rows are the pre-T-V3 programs, kept
+byte-identical as A/B twins (`OSK_GFX_DBG_VS_LEGACY`, file `gfx_vs_legacy`, gpu_matrix variant `vs_legacy`). All
+other rows are unchanged.)
+
 | program | USSE instr (primary) | secondary instr | temps | PA | SA | tex non-dep | tex dep | uniforms (default buffer) |
 |---|---|---|---|---|---|---|---|---|
 | effect_v | 39 | 19 | 0 | 16 | 65 | 0 | 0 | uModel[3] |
 | foliage_pl4_v | 131 | 44 | 12 | 16 | 108 | 0 | 0 | uModel[3] |
-| foliage_v | 67 | 23 | 0 | 16 | 87 | 0 | 0 | uModel[3] |
+| foliage_v | 55 | 28 | 0 | 16 | 75 | 0 | 0 | uDraw[8] |
 | lit_pl4_v | 96 | 42 | 7 | 16 | 111 | 0 | 0 | uModel[3] |
 | lit_skin_pl4_v | 155 | 49 | 8 | 24 | 113 | 0 | 0 | uBones[192], uModel[3] |
 | lit_skin_v | 87 | 18 | 48 | 24 | 77 | 0 | 0 | uBones[192], uModel[3] |
 | grass_v ‡ | 44 | 19 | 0 | 16 | 79 | 0 | 0 | uModel[3] |
-| lit_v | 37 | 18 | 0 | 16 | 77 | 0 | 0 | uModel[3] |
+| lit_v | 30 | 14 | 0 | 16 | 57 | 0 | 0 | uDraw[8] |
 | litnm_pl2_v | 91 | 39 | 3 | 20 | 105 | 0 | 0 | uModel[3] |
 | litnm_skin_pl2_v | 155 | 45 | 8 | 28 | 105 | 0 | 0 | uBones[192], uModel[3] |
 | litnm_skin_v | 106 | 17 | 48 | 28 | 79 | 0 | 0 | uBones[192], uModel[3] |
-| litnm_spec_v | 62 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
-| litnm_v | 50 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
-| lod_v | 37 | 14 | 0 | 16 | 79 | 0 | 0 | uModel[3] |
-| lodmsn_v | 38 | 28 | 0 | 16 | 82 | 0 | 0 | uModel[3] |
+| litnm_spec_v | 48 | 14 | 0 | 20 | 65 | 0 | 0 | uDraw[9] |
+| litnm_v | 34 | 13 | 0 | 20 | 57 | 0 | 0 | uDraw[8] |
+| lod_v | 29 | 10 | 0 | 16 | 61 | 0 | 0 | uDraw[8] |
+| lodmsn_v | 31 | 13 | 0 | 16 | 62 | 0 | 0 | uDraw[8] |
 | sky_v | 20 | 11 | 0 | 8 | 39 | 0 | 0 | uModel[3] |
 | skycloud_v | 26 | 13 | 0 | 8 | 50 | 0 | 0 | uModel[3] |
-| terrain_v | 39 | 14 | 0 | 16 | 83 | 0 | 0 | uModel[3] |
+| terrain_v | 30 | 14 | 0 | 16 | 59 | 0 | 0 | uDraw[8] |
 | treelod_v ‡ | 36 | 24 | 0 | 16 | 75 | 0 | 0 | uModel[3] |
 | ui_v | 7 | 3 | 0 | 12 | 6 | 0 | 0 | - |
 | water_v ‡ | 30 | 19 | 0 | 4 | 59 | 0 | 0 | uModel[3] |
+| *foliage_legacy_v* § | 67 | 23 | 0 | 16 | 87 | 0 | 0 | uModel[3] |
+| *lit_legacy_v* § | 37 | 18 | 0 | 16 | 77 | 0 | 0 | uModel[3] |
+| *litnm_legacy_v* § | 50 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
+| *litnm_spec_legacy_v* § | 62 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
+| *lod_legacy_v* § | 37 | 14 | 0 | 16 | 79 | 0 | 0 | uModel[3] |
+| *lodmsn_legacy_v* § | 38 | 28 | 0 | 16 | 82 | 0 | 0 | uModel[3] |
+| *terrain_legacy_v* § | 39 | 14 | 0 | 16 | 83 | 0 | 0 | uModel[3] |
 
 ‡ W2 (2026-12-08, gxpstat.py on the CMake build's GXP output): `treelod_v` (tree LOD billboards, camera-facing
 expansion in the vertex shader, pairs with lit_at_f), `grass_v` (inc_lit_vert with a distance fade into the alpha
@@ -85,7 +100,8 @@ Skinned programs (E3): `uBones[192]` (64 bones x 3 rows) sits in the vertex defa
 so what it means for dynamically indexed default-buffer arrays is unverified. Rewriting the blend as a sequential
 accumulation or a loop did not change it (86/84 instr, still 48). Needs on-device timing before choosing a variant.
 
-The only default-buffer (per-draw copied) uniforms are `uModel[3]` (48 B, vertex) and, in skinned programs, `uBones`;
+The only default-buffer (per-draw copied) uniforms are `uModel[3]` (48 B, vertex), `uDraw[8|9]` (T-V3, 128/144 B,
+static programs) and, in skinned programs, `uBones`;
 everything else comes from the frame block (BUFFER[0]) and material block (BUFFER[1]), see
 `engine/shaders/shader_abi.h`.
 
@@ -98,6 +114,15 @@ everything else comes from the frame block (BUFFER[0]) and material block (BUFFE
 | uniforms in BUFFER[0] vs default buffer (trivial test VS) | primary 8 = 8; secondary 3→6; per-draw copied bytes 128→48 | frame/material data in uniform buffers |
 | T-E6: fog as a scalar varying (fog colour lerp moved per pixel) | VS −1…−9 (lit_v 37→36, litnm_v 51→47, lodmsn_v 38→33, foliage_pl4_v 131→123); FS +1…+2 (lit_f 7→9, lit_at_f 11→12, terrain_f 17→18); 1 fewer fragment PA | rejected: no VS/FS overlap on SGX543, so +1–2 instr per pixel at 960×544 costs about what the VS saves |
 | T-E6: one normalisation factor for normal + tangent (inc_litnm_vert) | litnm_spec_v 69→62, litnm_pl2_v 93→91, litnm_v 51→50, litnm_skin_v 107→106, litnm_skin_pl2_v 158→155; FS unchanged | **applied** (uniform scale; tangent length error < 0.5% from s8 quantisation) |
+| T-V3: per-draw block `uDraw` (clip rows × dequant folded on CPU, lighting in object space) | lit_v 37→30, lod_v 37→29, foliage_v 67→55, litnm_v 50→34, litnm_spec_v 62→48, terrain_v 39→30, lodmsn_v 38→31; secondary mostly smaller (lodmsn 28→13); foliage secondary 23→28 | **applied** (output equal up to float rounding; HOST osk-view PSNR ≥ 63.9 dB, 0 px > 8) |
+| T-V3: `normalize(aNormal)` in the block programs | 0 instr in lit_v / terrain_v / lodmsn_v (hidden in latency) | kept there |
+| T-V3: litnm normal + tangent renormalisation | litnm_v 34→40, litnm_spec_v 48→56 with it | **dropped** (converter normals are unit; s8 error ≤ 0.7%) |
+| T-V3: litnm Newton-step renormalisation instead of rsq | litnm_v 41 | rejected |
+| T-V3: litnm_spec without normalising h | litnm_spec_v 48→45 | rejected (changes the highlight shape at grazing angles) |
+| T-V3: MVP + world-normal variant of lit_v (no folded dequant) | lit_v 32 | superseded by uDraw (30) |
+| T-V3: fog cost | ~11 instr (pow 4, length 2) of every static VS | kept: fog power varies 0.3–1.0 by weather |
+| T-V3: half precision (`half` temporaries) | no change in primary counts | not used |
+| T-V3: foliage without the soft-light wrap term | foliage_v 55→46 | not implemented (could be a per-material "nosoft" variant; bridge split soft 35k / nosoft 45k transforms) |
 
 ## Reference: Skyrim LE's own pixel shaders (D3D9 instruction counts, for scale)
 

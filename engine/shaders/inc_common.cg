@@ -37,6 +37,24 @@ float4 osk_clip(float3 wp)
                   dot(uFrame[OSK_F_VIEWPROJ + 2], p), dot(uFrame[OSK_F_VIEWPROJ + 3], p));
 }
 
+/* T-V3 per-draw block (shader_abi.h PER-DRAW BLOCK). A program using it defines OSK_DN (OSK_D_COUNT or
+ * OSK_D_COUNT_EYE) before including inc_common.cg and declares `uniform float4 uDraw[OSK_DN]`. */
+#ifdef OSK_DN
+float4 osk_d_clip(float4 uDraw[OSK_DN], float3 q)
+{
+    float4 p = float4(q, 1.0);
+    return float4(dot(uDraw[OSK_D_CLIP + 0], p), dot(uDraw[OSK_D_CLIP + 1], p), dot(uDraw[OSK_D_CLIP + 2], p),
+                  dot(uDraw[OSK_D_CLIP + 3], p));
+}
+
+/* osk_ambient with the object-space rows: n is the object-space normal. */
+float3 osk_d_ambient(float4 uDraw[OSK_DN], float3 n)
+{
+    float4 n1 = float4(n, 1.0);
+    return float3(dot(uDraw[OSK_D_AMB + 0], n1), dot(uDraw[OSK_D_AMB + 1], n1), dot(uDraw[OSK_D_AMB + 2], n1));
+}
+#endif
+
 /* Skyrim fog, exactly as its vertex shaders compute it:
  *   f = min(pow(saturate(len * FogParam.y - FogParam.x), FogParam.z), FogParam.w)
  *   colour = lerp(FogNearColor, FogFarColor, f), factor = f

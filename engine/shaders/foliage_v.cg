@@ -1,3 +1,3 @@
 /* Foliage: Skyrim tree sway + soft-light wrap, per-vertex lighting. Pair with lit_at_f. */
 #define OSK_TREE 1
-#include "inc_lit_vert.cg"
+#include "inc_lit_obj.cg"

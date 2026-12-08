@@ -396,6 +396,10 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     pp.fragmentUsseOffset = foff;
     CHECK(sceGxmShaderPatcherCreate(&pp, &g_gfx.patcher), "sceGxmShaderPatcherCreate");
 
+    {   /* T-V3 A/B: pre-T-V3 static vertex programs for the whole run (OSK_GFX_DBG_VS_LEGACY); before the prewarm */
+        SceIoStat st;
+        if (sceIoGetstat("ux0:data/opensk/gfx_vs_legacy", &st) >= 0) g_gfx.dbg_sticky |= OSK_GFX_DBG_VS_LEGACY;
+    }
     if (gfx_programs_init() < 0) return OSK_ERR_GPU;
     if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_text_init() < 0) return OSK_ERR_GPU;
@@ -418,6 +422,8 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
         GFX_LOGI("mesh LOD threshold %.1f px", (double)g_gfx.mesh_lod_px);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
+        if (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) GFX_LOGI("diag: T-V3 legacy static vertex programs (gfx_vs_legacy)");
+        gfx_drawblock_selftime();
     }
 
     g_gfx.stats.gpu_frame_ms = -1.0f;

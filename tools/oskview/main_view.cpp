@@ -11,6 +11,7 @@
 //            (W2: defaults follow engine/env: DALC opposite-axis ambient, no IMGS sun scale, env's contrast pivot)
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
 //            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
+//            [--vs-legacy]   (T-V3: pre-T-V3 litnm vertex maths, renormalised tangent frame; default = current shaders)
 //            [--no-tree-lod] [--no-watr]   (v1.4 landscape data: tree LOD billboards, WATR water parameters)
 //            [--grass [--grass-spacing U] [--grass-radius U]]   (v1.4 OSKG procedural grass, reference expansion)
 //            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
@@ -373,6 +374,7 @@ struct Options {
     // split distances L8->L4, L16->L8, L32->L16 (block-centre distance). Skyrim LE in-game LOD uses L4/8/16
     // (fBlockLevel0Distance 20480, fBlockLevel1Distance 32768); L32 is the world-map level, so always split it.
     float lod_dist[3] = {20480.f, 32768.f, 1e9f};
+    bool vs_legacy = false;      // T-V3 --vs-legacy: renormalised NM tangent frame (pre-T-V3 litnm_v / litnm_spec_v)
     float mesh_lod_px = 0.f;     // T-E6 --mesh-lod-px: per-mesh LOD (osk/mesh.h v1.5) threshold in pixels; 0 = full detail
 };
 
@@ -556,6 +558,13 @@ struct Viewer {
             case P_LITNM: {
                 const s8 *tq = (const s8 *)(v + 20);
                 V3 t = norm(xf(v3(tq[0] / 127.f, tq[1] / 127.f, tq[2] / 127.f), 0.f));
+                if (!opt.vs_legacy) {
+                    // T-V3 litnm_v / litnm_spec_v: the object-space s8 normal and tangent as stored (not renormalised);
+                    // rotated here only because osk-view lights in world space (dot products are rotation invariant)
+                    float rs = wm ? 1.f / std::sqrt(wm[0] * wm[0] + wm[4] * wm[4] + wm[8] * wm[8]) : 1.f;
+                    n = xf(on, 0.f) * rs;
+                    t = xf(v3(tq[0] / 127.f, tq[1] / 127.f, tq[2] / 127.f), 0.f) * rs;
+                }
                 V3 b = cross(n, t) * (tq[3] < 0 ? -1.f : 1.f);
                 V3 L = F.sun_dir;
                 V3 amb = mul(sh_ambient(F, n) + emit, vc);
@@ -1018,6 +1027,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
         else if (a == "--mesh-lod-px") vw.opt.mesh_lod_px = (float)atof(next());
+        else if (a == "--vs-legacy") vw.opt.vs_legacy = true;
         else if (a == "--no-tree-lod") vw.opt.tree_lod = false;
         else if (a == "--no-watr") vw.opt.watr = false;
         else if (a == "--grass") vw.opt.grass = true;

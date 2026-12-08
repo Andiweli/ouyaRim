@@ -1480,3 +1480,115 @@ on the CPU within ≤ 1.5 ms/frame (444 MHz) should remove a large share of stat
   - HOST: osk-sim stdout (`OSK_OCC_ORACLE`, `OSK_OCC_VERBOSE`) and route CSVs.
   - EMULATOR: gpu_matrix.csv + route CSVs, in the agent scratchpad (not committed; regenerate with the commands in
     HANDOFF.md T-O1).
+
+## 2026-12-08 — T-V3: cheaper static vertex programs (HOST + EMULATOR + PREDICTED; no hardware)
+
+**Hypothesis.**
+- riverwood_bridge is ≈ 41 ms GPU on HARDWARE (target 33 ms) and vertex-bound.
+- The calibrated vertex model is ns per vertex transform ≈ max(11.1, 2.4 + 0.283 × USSE instr); the knee is
+  ≈ 31 instr.
+- Every static program was above the knee (37–67 instr). Per-vertex work that only depends on the draw can be moved
+  to the CPU, once per draw (~1100 draws):
+  - world × viewProj;
+  - position dequantisation (scale/bias);
+  - moving the sun / ambient / eye into the object's frame.
+- Expected: ≥ 7 instr less per program, and ≈ 1–2 ms GPU at the bridge.
+
+**Step 1: which programs transform the vertices (HOST, osk-sim `--pose`, `OSK_VCACHE_STATS`, FIFO-16 post-transform
+cache, frames 290–300).**
+- vcache stats now simulate the mesh-LOD index range that is actually drawn, so these counts are post-E6.
+
+| HOST pose | draws on the 7 programs | their transforms per frame | share of all VS transforms | top programs (transforms) |
+|---|---|---|---|---|
+| bridge | 1031 | 488,957 | 90% | lodmsn 185k, foliage 80k, terrain 67k, litnm_spec 62k, litnm 57k, lit 38k |
+| overlook | 1089 | 477,774 | 95% | lodmsn 184k, litnm 67k, foliage 67k, litnm_spec 64k, lit 52k, terrain 43k |
+| meadow | 985 | 296,520 | 88% | lodmsn 108k, litnm 50k, litnm_spec 46k, terrain 41k, foliage 34k, lit 18k |
+| vista | 598 | 369,882 | 95% | lodmsn 145k, foliage 74k, terrain 71k, litnm 70k |
+
+- `lod_v` has no draws at these poses.
+- Bridge foliage split (`OSK_VCACHE_SPLIT_SOFT=1`): 35k transforms with soft light, 45k without.
+
+**Implementation (all in engine/shaders + engine/gfx; contract in INTERFACES "Per-draw vertex block").**
+- Per-draw block `uDraw[8]` (`uDraw[9]` for litnm_spec_v), built on the CPU (`engine/gfx/gfx_drawblock.h`, NEON):
+  - clip rows = viewProj(camera-relative) × [R·diag(S) | T − cam + R·B], so the VS does 4 dot products on the raw
+    s16 position;
+  - sun and ambient rows in object space (Rᵀ·x / |R|);
+  - for spec, the eye in quantised object space.
+- litnm / litnm_spec no longer renormalise the normal and tangent. Converter normals are unit length; s8
+  quantisation error ≤ 0.7%.
+- foliage:
+  - the sway phase and displacement are computed in quantised space;
+  - the soft-light wrap is a vectorised float2 smoothstep, with wrap clamped ≥ 0 (same result as the old saturate).
+- terrain: uv is one planar mad per axis.
+- lodmsn: the light direction comes straight from the block.
+- The pre-T-V3 programs are kept as byte-identical `*_legacy_v` twins for the A/B:
+  - debug flag `OSK_GFX_DBG_VS_LEGACY`;
+  - Vita file `ux0:data/opensk/gfx_vs_legacy` (sticky for the run);
+  - gpu_matrix variant `vs_legacy`;
+  - osk-view `--vs-legacy`.
+
+**Measurement: instruction counts (gxpstat.py on the CMake GXPs; details in docs/visual/SHADER_STATS.md).**
+
+| program | primary instr before → after | secondary | SA | default-buffer bytes per draw |
+|---|---|---|---|---|
+| lit_v | 37 → 30 | 18 → 14 | 77 → 57 | 48 → 128 |
+| lod_v | 37 → 29 | 14 → 10 | 79 → 61 | 48 → 128 |
+| foliage_v | 67 → 55 | 23 → 28 | 87 → 75 | 48 → 128 |
+| litnm_v | 50 → 34 | 17 → 13 | 77 → 57 | 48 → 128 |
+| litnm_spec_v | 62 → 48 | 17 → 14 | 77 → 65 | 48 → 144 |
+| terrain_v | 39 → 30 | 14 → 14 | 83 → 59 | 48 → 128 |
+| lodmsn_v | 38 → 31 | 28 → 13 | 82 → 62 | 48 → 128 |
+
+Rejected or kept-out experiments are in SHADER_STATS:
+- normalising h in spec would cost 3 instr;
+- fog (~11 instr) stays because fog power varies 0.3–1.0 by weather;
+- half precision changes nothing;
+- foliage without soft light would be 46 instr (possible later per-material variant).
+
+**Measurement: PREDICTED GPU saving (vertex model × HOST transforms per program).**
+
+| PREDICTED | VS ms saved (HOST scene) | HARDWARE scene | biggest rows (ms, HOST scene) |
+|---|---|---|---|
+| riverwood_bridge | 1.36 | **≈ 1.96** (× 1.436 bridge scene factor) | lodmsn 0.367, foliage 0.271, litnm 0.256, litnm_spec 0.244, terrain 0.157, lit 0.068 |
+| riverwood_overlook | 1.34 | ≈ 1.34 (E6: other poses within 1% of HOST) | lodmsn 0.365, litnm 0.304, litnm_spec 0.255, foliage 0.227 |
+| meadow | 0.87 | ≈ 0.87 | litnm 0.227, lodmsn 0.214, litnm_spec 0.183 |
+| whiterun_vista | 1.05 | ≈ 1.05 | litnm 0.315, lodmsn 0.286, foliage 0.250 |
+
+- Bridge: 41 ms → ≈ 39 ms PREDICTED. On its own this does not reach 33 ms.
+- lit / terrain / lodmsn now sit at or just above the knee (30–31 instr ≈ 11.1–11.2 ns). Further instruction cuts in
+  those programs would save almost nothing under this model.
+- What is left above the knee: foliage 55, litnm_spec 48, litnm 34.
+
+**Measurement: CPU cost of the block.**
+- HOST: 5.4 ns per draw (Apple arm64 NEON, tests/gfx_test_drawblock.c).
+- EMULATOR: Vita3K self-timer 0.69–0.73 µs per draw. This is JIT time and does not predict the A9.
+- PREDICTED: ~0.3–0.5 µs per draw on the 444 MHz A9 (~190 compiled instructions, no NEON → core stalls), so
+  ≈ +0.3–0.5 ms CPU per frame at ~1031 block draws.
+- The real figure is in the HARDWARE log line `T-V3 per-draw block: X us per draw`.
+- Uniform upload grows by 80–96 B per draw (≈ 90 KB per frame), against a 4 MB vertex ring.
+
+**Test: correctness.**
+- `test_gfx_drawblock` compares the block with the old world-space path. Max error relative to magnitude:
+  - clip 2.2e-7, N·L 3.0e-7, ambient 2.4e-7, tangent-space sun 3.6e-7;
+  - tangent-space half vector 2.0e-4;
+  - NEON vs scalar reference 1.7e-5.
+- HOST osk-view at 960×544, new vs `--vs-legacy` (CPU mirror of the shading model), 9 views:
+  - PSNR 63.95–94.28 dB, **0.000% of pixels > 8 and > 24**, max diff 1–2 levels;
+  - views: bridge_back 71.10, bridge_pose 65.81, mountain_west 73.55, overlook_pose 94.28, riverwood_bridge 70.47,
+    riverwood_centre 63.95, riverwood_wide 73.64, valley_west 75.19, whiterun_approach 66.22.
+- EMULATOR (Vita3K via scripts/vita3k_run.sh, muted, capture.txt poses, window shots at 50/65 s), new vs legacy:
+  - **Bridge**, with the first-person body, NPC and sky masked: 51.56 dB, 0.039% > 8, 0.014% > 24. Same-run noise
+    (two shots of one run) is 31.5 / 34.3 dB. Unmasked it is 24.9 dB: animated helmet, NPC and clouds.
+  - **Overlook**, unmasked: 45.59 dB, 0.188% > 8, 0.097% > 24. With the sky masked: 47.53 dB, 0.086% / 0.045%.
+    Same-run noise is 46.9 dB.
+  - The legacy run prewarmed its 12 legacy programs. Both runs were free of errors and settled normally.
+- ctest all pass; `scripts/check_no_gl.sh` OK; host + Vita builds have no warnings.
+
+**Decision.**
+- **Applied as the default.** The output is equal within float rounding, and the PREDICTED GPU saving is ≈ 2.0 ms at
+  the bridge for ≈ 0.3–0.5 ms PREDICTED CPU.
+- HARDWARE confirmation, commands in HANDOFF T-V3:
+  - matrix `vs_legacy` − `baseline` = GPU saved;
+  - log line = CPU cost per draw.
+- If the CPU cost on HARDWARE is above ~1 µs per draw, fold the frame terms into fewer NEON ops or build the block
+  only on draws whose world matrix changed. Most statics never move.

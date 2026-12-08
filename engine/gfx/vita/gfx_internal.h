@@ -106,10 +106,11 @@ typedef struct GfxProgram {
     GfxUniform vu[GFX_UV_COUNT];
     GfxUniform fu[GFX_UF_COUNT];
     GfxUniform model;        /* E ABI: per-draw uModel[3] (camera-relative 3x4 world) */
+    GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     u8 has_vdefault, has_fdefault, discard;
-    u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel */
+    u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel or uDraw */
     u8 tex_units;            /* number of fragment texture units sampled (ABI programs: 1..5) */
     u8 cat;                  /* GFX_CAT_* (from the vertex program name), E5 attribution */
     u32 dbg_skip;            /* OSK_GFX_DBG_* skip bits that drop draws with this program (E5) */
@@ -122,6 +123,10 @@ enum {
 };
 /* E5: program to draw with under the active debug flags (the same index when no variant applies). */
 int gfx_dbg_program(int idx);
+/* T-V3: pre-T-V3 twin of a per-draw-block vertex program ("lit_v" -> "lit_legacy_v"), NULL for any other name. */
+const char *gfx_dbg_legacy_vs(const char *vs);
+/* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
+void gfx_drawblock_selftime(void);
 /* E5: per-frame debug state switch (called by begin_frame). */
 void gfx_dbg_begin_frame(void);
 
@@ -300,6 +305,7 @@ typedef struct GfxState {
     int gpu_timing_clean;     /* sample frames also drain the display queue first */
     u64 begin_scene_us;       /* sceGxmBeginScene time of the frame being built */
     u32 dbg, dbg_next;        /* OSK_GFX_DBG_* active this frame / requested */
+    u32 dbg_sticky;           /* OSK_GFX_DBG_* ORed into every frame (T-V3: gfx_vs_legacy file) */
     u32 param_buffer_bytes;
     u32 fixed_kb[2];          /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */

@@ -633,3 +633,37 @@ named new field/flag rather than changing existing layouts.
       `OSK_OCC_REF_SRC`, `OSK_OCC_CREDIT`, `OSK_OCC_PLANAR_MIN`.
   - gpu_matrix variant `occlusion_off` (a no-op unless the run enables occlusion).
   - Route CSV columns `occ_refs_culled`, `occ_draws_culled`, `occ_boxes`, `occ_us`.
+- **Per-draw vertex block for static programs (T-V3, 2026-12-08; shader ABI change inside engine/gfx + engine/shaders,
+  no data format change):**
+  - `engine/shaders/shader_abi.h`:
+    - The static vertex programs `lit_v`, `lod_v`, `foliage_v`, `litnm_v`, `terrain_v` and `lodmsn_v` declare
+      `uniform float4 uDraw[OSK_D_COUNT]` (8 rows, 128 B). `litnm_spec_v` declares `uDraw[OSK_D_COUNT_EYE]` (9 rows,
+      144 B). They no longer read `uModel`.
+    - Row layout: `OSK_D_CLIP` 0..3 = rows of `viewProj(camera-relative) × [R·diag(S) | T − cam + R·B]`, so clip =
+      dot(row, float4(q, 1)) straight from the s16 position `q`. Then `OSK_D_SUN` 4 = Rᵀ·sun / |R| (w = 0),
+      `OSK_D_AMB` 5..7 = (Rᵀ·row.xyz / |R|, row.w), and `OSK_D_EYE` 8 = Rᵀ(cam − T) / |R|² − B (spec only).
+    - R is the 3×3 world rotation·scale, T its translation, S = `pos_scale`, and B = `model_bias` (or `pos_bias`).
+    - Lighting runs in object space, which is exact for rotations and uniform scale; dot products are unchanged.
+    - Other programs (effect, sky, water, grass, treelod, skinned, `*_pl*` point-light variants) keep `uModel[3]`.
+    - A program declares `uModel` or `uDraw`, never both. gfx_program.c validates uDraw as exactly 32 or 36
+      components.
+    - `terrain_v` reads only the planar uv terms of the terrain material block (`EXTRA0.x/.w`, `EXTRA1.y/.w`).
+    - The litnm programs no longer renormalise the normal and tangent (converter normals are unit length).
+  - `engine/gfx/gfx_drawblock.h` (new, header-only):
+    - `OskDrawBlockFrame`, built once per frame by `osk_drawblock_frame()`.
+    - `osk_drawblock_build(out, nvec, frame, world, S, B)` uses NEON when `__ARM_NEON`; otherwise it calls
+      `osk_drawblock_build_ref` (scalar).
+    - `tests/gfx_test_drawblock.c` checks it against the old world-space path.
+  - A/B switch to the pre-T-V3 programs:
+    - The `*_legacy_v` twins in OSK_PROGRAM_LIST are byte-identical to the old programs and exist only for this A/B.
+    - `engine/gfx/gfx.h` debug flag `OSK_GFX_DBG_VS_LEGACY` (1u << 25) swaps them in through the E5 program-twin
+      mechanism (`gfx_dbg_legacy_vs`).
+    - Vita file `ux0:data/opensk/gfx_vs_legacy` (any content, read at gfx init): the flag stays on for the whole run
+      (`g_gfx.dbg_sticky`) and the twins are prewarmed.
+    - gpu_matrix variant `vs_legacy`; gpu_matrix_report.py "saved" row.
+    - osk-view `--vs-legacy` (CPU mirror of the old litnm normalisation).
+  - Diag: the Vita log line `T-V3 per-draw block: X us per draw` (gfx_drawblock_selftime, logged at gfx init).
+  - HOST only:
+    - `vcs_draw(handle, kind, payload, it, mesh_lod)` in engine/app/host/vcache_stats.h now simulates the mesh-LOD
+      index range that is drawn.
+    - `OSK_VCACHE_SPLIT_SOFT=1` splits foliage_v into `:soft` / `:nosoft`.

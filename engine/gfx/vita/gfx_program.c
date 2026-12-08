@@ -248,14 +248,18 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     for (int i = 0; i < GFX_UV_COUNT; i++) resolve_uniform(p->vgxp, k_vu_names[i], &p->vu[i]);
     for (int i = 0; i < GFX_UF_COUNT; i++) resolve_uniform(p->fgxp, k_fu_names[i], &p->fu[i]);
     resolve_uniform(p->vgxp, "uModel", &p->model);
+    resolve_uniform(p->vgxp, "uDraw", &p->draw);
     resolve_uniform(p->vgxp, "uBones", &p->bones);
     if (p->bones.param && (!p->bones.f32 || sceGxmProgramParameterGetArraySize(p->bones.param) < OSK_SKIN_PALETTE * 3)) {
         GFX_LOGE("program %s: uBones must be float4[%d] in the default uniform buffer", vname, OSK_SKIN_PALETTE * 3);
         p->bones.param = NULL;
     }
-    p->abi = p->model.param != NULL;
-    if (p->abi && (!p->model.f32 || p->model.comps < 12)) {
-        GFX_LOGE("program %s: uModel must be float4[3] in the default uniform buffer", vname);
+    p->abi = p->model.param != NULL || p->draw.param != NULL;
+    if ((p->model.param && (!p->model.f32 || p->model.comps < 12)) ||
+        (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4))) ||
+        (p->model.param && p->draw.param)) {
+        GFX_LOGE("program %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer", vname,
+                 OSK_D_COUNT, OSK_D_COUNT_EYE);
         sceGxmShaderPatcherReleaseFragmentProgram(g_gfx.patcher, p->fp);
         sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
         return -1;
@@ -354,6 +358,10 @@ static void programs_prewarm(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) {
         if (!osk_shader_blob(k_prewarm[i].vs, NULL) || !osk_shader_blob(k_prewarm[i].fs, NULL)) continue;
         if (gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0) made++;
+        /* T-V3 A/B run (gfx_vs_legacy): the legacy twins are what will be drawn */
+        const char *lv = (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) ? gfx_dbg_legacy_vs(k_prewarm[i].vs) : NULL;
+        if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
+            made++;
     }
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;

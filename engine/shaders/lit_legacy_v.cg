@@ -1,0 +1,2 @@
+/* T-V3 A/B twin of lit_v (pre-T-V3 uModel path, OSK_GFX_DBG_VS_LEGACY). Static lit, per-vertex sun + directional ambient + fog (far/mid tier BSLightingShader). */
+#include "inc_lit_vert.cg"

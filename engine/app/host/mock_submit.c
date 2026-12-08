@@ -189,6 +189,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         s64 prog, state = 0;
         u32 tris;
         u64 mat = ~0ull;
+        u32 lv = 0;
         if (o->kind == 2) {
             const OskTerrainHeader *th = (const OskTerrainHeader *)o->payload;
             if (it->submesh > 3) continue;
@@ -214,7 +215,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if ((flags & OSK_MAT_NORMAL_MAP) || sc == OSK_SHADER_LIT_NM) tex[1] = t ? t->normal : 0;
             tris = sm->index_count / 3;
             const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
-            u32 lv = it->lod ? 0 : mock_mesh_lod(it, h, lt);
+            lv = it->lod ? 0 : mock_mesh_lod(it, h, lt);
             if (lv) {
                 const OskMeshLodRange *rg = &osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh];
                 out->mesh_lod_tris_saved += tris - rg->index_count / 3;
@@ -241,7 +242,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 out->terrain_binds += o->kind == 2;
                 cur_tex[u] = tex[u];
             }
-        vcs_draw(it->mesh, o->kind, o->payload, it);
+        vcs_draw(it->mesh, o->kind, o->payload, it, lv);
         if (o->kind == 2) out->terrain_draws++;
         else if (it->lod) { out->lod_draws++; out->lod_tris += tris; }
         else { out->ref_draws++; out->ref_tris += tris; }
