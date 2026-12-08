@@ -1278,6 +1278,11 @@ static void qn_push(const char *name, const char *status, const char *const *obj
     OSK_LOGI("hud: quest update \"%s%s%s\" + %u objective(s)%s%s", status ? status : "", status ? ": " : "", name ? name : "",
              (unsigned)n, n ? ": " : "", n ? objs[0] : "");
     osk_hud_quest_update(&CB.hud, name, status, objs, n);
+    /* the sounds the original plays with them (ShowNotification aSoundID / ShowObjectives "UIObjectiveNew") */
+    const char *snd = !status ? "UIObjectiveNew" : !strcmp(status, "Completed") ? "UIQuestComplete" : "UIQuestNew";
+    const OskSoundDesc *d = osk_audio_find_desc_by_name(snd);
+    if (d) osk_audio_play_desc(d, NULL, 1.f);
+    else OSK_LOGW("hud: sound %s not in the sound bank", snd);
 }
 
 static void quest_notes_poll(OskQuestSys *qs) {
