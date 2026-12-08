@@ -2,6 +2,7 @@
 // overdraw + fetch optimisation, s16 position quantisation, half UVs, tangents.
 #pragma once
 
+#include "matanim.h"
 #include "nif.h"
 
 #include <osk/mesh.h>
@@ -45,6 +46,7 @@ struct MeshOptions {
     // Block levels are gentler than the statics' {0.5, 0.2}: a LOD block is already coarse, and at 50 % its error is
     // 5-12 px at the distances where it is drawn (never selected at 2 px); 80 % / 60 % are selected (T-D1 sweep:
     // {0.7, 0.45} and {0.85, 0.7} saved fewer triangles at the riverwood_approach peak).
+    bool matanim = true;  // T-FXANIM [v1.6]: write material animation tracks (--no-matanim: rest state only, pre-v1.6 output)
     bool lod_blocks = false;
     f32 lod_block_ratio[2] = {0.8f, 0.6f};
     f32 lod_block_min_gain = 0.05f;
@@ -91,6 +93,8 @@ struct MeshStats {
     u32 billboard_shapes = 0;
     u32 skinned_baked = 0;            // skinned shapes baked to static (convert_nif)
     f32 skinned_pose_max_offset = 0;  // max |posed - shape-space| of baked vertices (0 = bind pose)
+    MatAnimStats matanim;             // T-FXANIM [v1.6] shader controllers -> material animation tracks
+    u32 matanim_materials = 0;        // materials with tracks (OskMatAnimMaterial entries written)
     std::map<std::string, u32> shader_blocks;
     std::map<std::string, u32> unhandled_blocks;
     std::map<std::string, u32> block_types;

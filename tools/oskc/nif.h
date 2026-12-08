@@ -13,6 +13,34 @@
 
 namespace oska {
 
+// One shader-property controller (T-FXANIM): BSEffectShaderPropertyFloatController / ...ColorController,
+// BSLightingShaderPropertyFloatController / ...ColorController on the shader property, or
+// BSNiAlphaPropertyTestRefController on the NiAlphaProperty. Layouts from nif.xml (20.2.0.7):
+//   NiTimeController: next ref, flags u16, frequency, phase, start time, stop time, target ptr (26 B)
+//   NiSingleInterpController: + interpolator ref; BS*ShaderProperty*Controller: + controlled variable/colour u32
+//   NiFloatInterpolator: value f32, data ref -> NiFloatData; NiPoint3Interpolator: value f32[3], data ref -> NiPosData
+//   NiFloatData / NiPosData KeyGroup: num keys u32, [key type u32], keys (time, value[, fwd, bwd] | [, t, b, c])
+struct NifShaderAnim {
+    enum Source : u8 { EFFECT_FLOAT, EFFECT_COLOR, LIGHTING_FLOAT, LIGHTING_COLOR, ALPHA_TEST_REF };
+    Source source = EFFECT_FLOAT;
+    std::string ctlr_type;    // block type name
+    u32 variable = 0;         // EffectShaderControlledVariable / LightingShaderControlledVariable / ...Color
+    u16 flags = 0;            // NiTimeController flags: bit 0 app-init, bits 1-2 cycle type, bit 3 active
+    f32 frequency = 1, phase = 0, start = 0, stop = 0;
+    u32 ncomp = 1;            // 1 (float) or 3 (colour)
+    f32 value[3] = {0, 0, 0}; // interpolator pose value (used when there are no keys)
+    u32 key_type = 0;         // 1 linear, 2 quadratic, 3 TBC, 5 constant (0 = no keys)
+    // keys: per key time then value[ncomp], then (quadratic) fwd[ncomp] bwd[ncomp] or (TBC) t, b, c
+    std::vector<f32> keys;
+    u32 key_count = 0;
+    std::string interp_type;  // interpolator block type ("" = none)
+    std::string sequence;     // manager-controlled (NiBlend*Interpolator): the NiControllerSequence that supplied the
+                              // interpolator and the timing (cycle / frequency / start / stop); "" = own interpolator
+    u32 cycle() const { return (flags >> 1) & 3u; }  // 0 loop, 1 reverse (ping-pong), 2 clamp
+    bool active() const { return (flags & 8u) != 0; }
+    u32 key_floats() const { return 1 + ncomp * (key_type == 2 ? 3 : 1) + (key_type == 3 ? 3 : 0); }
+};
+
 struct NifMaterial {
     enum Kind { NONE, LIGHTING, EFFECT, OTHER } kind = NONE;
     std::string shader_block;  // block type name of the shader property
@@ -31,6 +59,8 @@ struct NifMaterial {
     f32 refraction_strength = 0;
     f32 lighting_effect[2] = {0, 0};  // BSLightingShaderProperty LightingEffect1 (soft light wrap), 2 (rim power)
     bool has_controller = false;      // the shader property has a controller (animated UV/colour/alpha)
+    std::vector<NifShaderAnim> anims; // T-FXANIM: parsed shader / alpha-test-ref controllers (chain order)
+    u32 anim_unparsed = 0;            // controllers in the chain that are not shader float/colour controllers
     // effect shader
     std::string effect_source, effect_greyscale;
     f32 effect_emissive[4] = {1, 1, 1, 1};

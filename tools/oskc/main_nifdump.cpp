@@ -82,6 +82,21 @@ int main(int argc, char **argv) {
                 std::printf("    sky source '%s' object type %u\n", m.sky_source.c_str(), m.sky_object_type);
             }
             if (m.has_alpha_prop) std::printf("    alpha flags %04x threshold %u\n", m.alpha_flags, m.alpha_threshold);
+            for (const NifShaderAnim &a : m.anims) {  // T-FXANIM
+                std::printf("    anim %s var %u flags %04x (cycle %u%s) freq %.3f phase %.3f start %.3f stop %.3f interp %s "
+                            "value %.3f keys %u type %u%s%s\n",
+                            a.ctlr_type.c_str(), a.variable, a.flags, a.cycle(), a.active() ? " active" : " INACTIVE",
+                            a.frequency, a.phase, a.start, a.stop, a.interp_type.empty() ? "<none>" : a.interp_type.c_str(),
+                            a.value[0], a.key_count, a.key_type, a.sequence.empty() ? "" : " sequence ",
+                            a.sequence.c_str());
+                const u32 kf = a.key_floats();
+                for (u32 k = 0; k < a.key_count && k < 12; k++) {
+                    std::printf("      key t %.3f v", a.keys[k * kf]);
+                    for (u32 j = 1; j < kf; j++) std::printf(" %.4f", a.keys[k * kf + j]);
+                    std::printf("\n");
+                }
+            }
+            if (m.anim_unparsed) std::printf("    anim: %u other controllers\n", m.anim_unparsed);
             ShapeClass sc = classify_shape(g, is_lod_mesh_path(p));
             std::printf("    -> converter: %s\n", shape_class_name(sc));
         }

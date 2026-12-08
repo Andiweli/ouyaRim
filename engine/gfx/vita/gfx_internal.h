@@ -132,6 +132,13 @@ const char *gfx_dbg_legacy_vs(const char *vs);
 int gfx_program_inst(int idx);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
+/* T-FXANIM (osk/mesh.h v1.6, gfx/gfx_matanim.h): this frame's material block of an animated submesh (d->anim != 0):
+ * built once per frame per slot into the frame ring from the rest block + the material's tracks at the clock set by
+ * gfx_matanim_set_clock (OskFrameView.time_seconds); `fallback` when the ring is full. */
+const void *gfx_matanim_ub(u16 anim, const void *fallback);
+void gfx_matanim_set_clock(f32 seconds);
+u32 gfx_matanim_live(void);
+void gfx_matanim_selftime(void);
 /* E5: per-frame debug state switch (called by begin_frame). */
 void gfx_dbg_begin_frame(void);
 
@@ -156,6 +163,7 @@ typedef struct GfxExtraStats {
     u32 wait_begin_us, wait_end_us, stall_us, stall_chunks, stall_gpu_done, max_chunk_us, gpu_busy_at_submit; /* T-P3 */
     u32 dbg_extra_draws, lodblk_lod_draws, lodblk_tris_saved; /* T-D1 */
     OskGovStats gov;         /* T-SPIKE frame-cost governor (gfx/gfx_governor.h) */
+    u32 matanim_evals;       /* T-FXANIM: animated material blocks evaluated this frame */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -195,6 +203,7 @@ typedef struct GfxSubDraw {
     s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
     u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
+    u16 anim;                /* T-FXANIM: 1 + material animation slot (gfx_matanim_ub), 0 = static material */
     f32 sphere[4];           /* T-E6: object-space bounding sphere (OskSubmesh.sphere) for the per-draw point-light test;
                                 w < 0 = unknown (skinned: bind-space bounds are not world-meaningful) -> always lit */
 } GfxSubDraw;

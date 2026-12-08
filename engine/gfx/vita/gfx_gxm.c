@@ -460,6 +460,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
                      (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "");
         }
         gfx_drawblock_selftime();
+        gfx_matanim_selftime(); /* T-FXANIM */
     }
 
     g_gfx.stats.gpu_frame_ms = -1.0f;
@@ -590,11 +591,11 @@ void osk_gfx_end_frame(void) {
                  g_gfx_skipped_submeshes, (double)s->cpu_submit_ms,
                  (g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER) ? " (world order)" : (g_gfx.sort_legacy ? " (legacy sort)" : ""));
         GFX_LOGI("stats2 f%u: terrain draws %u tex %u | matblocks unique %u refs %u cached %u pages %u | sort %u us draw %u us "
-                 "(%.2f us/draw) gpu %.2f ms",
+                 "(%.2f us/draw) gpu %.2f ms | matanim %u evals %u live",
                  g_gfx.frame, g_gfx_extra.terrain_draws, g_gfx_extra.terrain_tex_binds, mb_u, mb_r, mb_z, mb_p,
                  g_gfx_extra.sort_us, g_gfx_extra.draw_us,
                  s->draw_calls ? (double)(g_gfx_extra.sort_us + g_gfx_extra.draw_us) / s->draw_calls : 0.0,
-                 (double)s->gpu_frame_ms);
+                 (double)s->gpu_frame_ms, g_gfx_extra.matanim_evals, gfx_matanim_live());
     }
     /* E5 static audit once a minute (first one with per-object details): mip chains, main-memory spill, pool use */
     if (g_gfx.frame % 1800 == 0) osk_gfx_audit(NULL, g_gfx.frame == 1800);

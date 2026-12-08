@@ -1059,3 +1059,46 @@ named new field/flag rather than changing existing layouts.
     - `osk-quest-replay --then <quest>` chains quests.
     - Env `OSK_REPLAY_WATCH=<ref>`, `OSK_QG_TRACE`, `OSK_VEH_TRACE`, `OSK_FILL_TRACE` (alias fills over 3 ms).
     - `scripts/build_helgen_data.sh` builds the Tamriel y −25..0 region data dir with the existing converters.
+- **Material animation: effect / lighting shader controllers (T-FXANIM, 2026-12-09; OSKM contract v1.6, additive,
+  old paks load unchanged):**
+  - `shared/include/osk/mesh.h` v1.6:
+    - `OskMeshHeader.flags & OSK_MESH_F_MATANIM` (0x0004) ⇒ `reserved[1]` = offset of an `OskMatAnimTable`
+      (16 B), then `OskMatAnimMaterial[material_count]` (8 B), `OskMatAnimTrack[track_count]` (40 B),
+      `OskMatAnimKey[key_count]` (16 B: time + value[3]).
+    - One track = one controller: target (`OSK_MATANIM_*`: UV offset/scale U/V, emissive multiple, alpha, emissive
+      colour, effect falloff start/stop/opacities, specular colour/strength, glossiness, alpha-test ref), cycle
+      (loop / reverse / clamp), frequency, phase, start, stop, ≤ 32 piecewise-linear keys.
+    - Evaluation rule and the block derivation are in the header comment. `OskMaterial` stays 112 B and keeps the
+      rest state, so readers that ignore the flag draw exactly what they drew before.
+    - Synthetic meshes keep their kind in `reserved[1]` with the flag clear: `osk_synth_kind()` now returns 0 when the
+      flag is set (engine/world/synth_mesh.h).
+  - Converter (`tools/oskc`):
+    - `nif.cpp` parses BSEffectShaderPropertyFloat/ColorController, BSLightingShaderPropertyFloat/ColorController
+      and BSNiAlphaPropertyTestRefController (`NifMaterial::anims`, `NifShaderAnim`): NiTimeController timing,
+      controlled variable, NiFloatInterpolator → NiFloatData / NiPoint3Interpolator → NiPosData keys.
+    - Manager-controlled controllers (NiBlend*Interpolator, flag 0x20) take the interpolator and the timing of the
+      NiControllerSequence that binds them ("Idle" preferred).
+    - `matanim.{h,cpp}`: variable → target map (nif.xml enums), resampling of linear / quadratic (Hermite: left key's
+      2nd tangent, right key's 1st) / TBC / constant keys to ≤ 32 linear keys within 0.5 % of the curve's range;
+      falloff angles converted from degrees to the cosines OskMaterial stores. Dropped (counted in meshes_report):
+      refraction strength, env-map scale, constants equal to the rest value.
+    - Materials are deduplicated on (OskMaterial, tracks). Animated UV scale disables the integer UV re-centring for
+      that axis.
+    - `osk-mesh --no-matanim` writes pre-v1.6 output. `osk-nifdump` prints every controller with its keys.
+  - Runtime:
+    - `engine/gfx/gfx_matanim.h` (header-only, shared by Vita, osk-sim and the test): `osk_matanim_table`,
+      `osk_matanim_find`, `osk_matanim_time`, `osk_matanim_value`, `osk_matanim_eval(block, rest material, tracks, n,
+      keys, clock)`.
+    - Vita (`gfx_resource.c`): each animated submesh gets a slot (≤ 512; CPU copies of the rest material, rest block,
+      tracks and keys). `GfxSubDraw.anim` (in former padding, struct size unchanged).
+    - `gfx_submit.c abi_bind` binds `gfx_matanim_ub()`: a frame-ring copy of the block evaluated once per frame per
+      slot at `OskFrameView.time_seconds`. External emittance tints that copy. Instanced runs share one mesh +
+      submesh, so they share the block too.
+    - `OskGfxExtraStats.matanim_evals` / `matanim_live`; stats2 log line `matanim N evals M live`; init log
+      `T-FXANIM material animation block: X us ... per material per frame`.
+    - A/B: `ux0:data/opensk/gfx_matanim_off` (Vita) / `OSK_MATANIM_OFF=1` (osk-sim) draws the rest state.
+    - osk-sim mock submit: an animated draw binds its own block (material binds), `MockSubmitStats.matanim_evals /
+      matanim_ns`, run summary line `T-FXANIM HOST material animation: ...`.
+  - Data: rebuild meshes.osk with the current osk-mesh (the slice command takes about 1 s). Branch data:
+    `~/OpenSK-Vita-data-fxanim/meshes.osk`.
+  - Test: `test_oskc_matanim` (tests/matanim.cmake).

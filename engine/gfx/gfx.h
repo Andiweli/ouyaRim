@@ -117,6 +117,9 @@ typedef struct OskGfxExtraStats {
     /* T-SPIKE */
     OskGovStats gov;         /* frame-cost governor (gfx/gfx_governor.h): threshold, LOD multiplier, culled/shrunk draws,
                                 predicted cost of the whole list and of what was drawn */
+    /* T-FXANIM */
+    u32 matanim_evals;       /* animated material blocks evaluated this frame (one per drawn animated submesh) */
+    u32 matanim_live;        /* animated submeshes of live meshes (material animation slots in use) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 

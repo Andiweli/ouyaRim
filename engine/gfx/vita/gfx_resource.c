@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <psp2/io/stat.h>
+
 #include <math.h>
 
 #include <osk/landscape.h>
@@ -19,6 +21,7 @@
 #include "gfx_internal.h"
 #include "world/synth_mesh.h"
 #include "gfx/gfx_meshlod.h"
+#include "gfx/gfx_matanim.h"
 
 enum { PEND_FREE = 0, PEND_MESH, PEND_TEX, PEND_TERRAIN };
 
@@ -81,11 +84,134 @@ void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 
     if (pages) *pages = s_mb.page_count;
 }
 
+/* ---- T-FXANIM material animation slots (osk/mesh.h v1.6, gfx/gfx_matanim.h) ----------------------------------
+ * One slot per animated submesh of a live mesh: CPU copies of the rest OskMaterial and rest block, the material's tracks
+ * and keys (in the mesh's CPU arena node, after the draw records), and this frame's block in the frame ring. */
+#define GFX_MAX_MATANIM 512
+typedef struct GfxMatAnimSlot {
+    OskMaterial rest;
+    f32 base[8][4];               /* rest OskShMaterial (OSK_M_COUNT float4) */
+    const OskMatAnimTrack *tracks; /* the material's tracks (CPU copy) */
+    const OskMatAnimKey *keys;    /* the mesh's key array (CPU copy), indexed by track.key_first */
+    const void *ub;               /* block of frame `frame` (frame ring) */
+    u32 frame;
+    u16 track_count, next_free;   /* next_free: 1 + next free slot, 0 = end */
+} GfxMatAnimSlot;
+static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
+static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
+static u32 s_anim_init, s_anim_live, s_anim_full_logged, s_anim_off;
+static f32 s_anim_clock;
+
+static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, const OskMatAnimTrack *tracks, u32 n,
+                         const OskMatAnimKey *keys) {
+    if (!s_anim_init) {
+        for (u32 i = 0; i < GFX_MAX_MATANIM; i++) s_anim[i].next_free = (u16)(i + 2u < GFX_MAX_MATANIM + 1u ? i + 2u : 0u);
+        s_anim_free = 1;
+        s_anim_init = 1;
+    }
+    if (!s_anim_free) {
+        if (!s_anim_full_logged++) GFX_LOGE("T-FXANIM: %u material animation slots in use, new ones stay static", GFX_MAX_MATANIM);
+        return 0;
+    }
+    u16 id = s_anim_free;
+    GfxMatAnimSlot *a = &s_anim[id - 1];
+    s_anim_free = a->next_free;
+    a->rest = *rest;
+    memcpy(a->base, blk, sizeof a->base);
+    a->tracks = tracks;
+    a->keys = keys;
+    a->track_count = (u16)n;
+    a->ub = NULL;
+    a->frame = 0;
+    a->next_free = 0;
+    s_anim_live++;
+    return id;
+}
+
+static void matanim_free(u16 id) {
+    if (!id || id > GFX_MAX_MATANIM) return;
+    GfxMatAnimSlot *a = &s_anim[id - 1];
+    a->ub = NULL; /* frame-ring memory: nothing to fence */
+    a->tracks = NULL;
+    a->next_free = s_anim_free;
+    s_anim_free = id;
+    s_anim_live--;
+}
+
+void gfx_matanim_set_clock(f32 seconds) { s_anim_clock = seconds; }
+u32 gfx_matanim_live(void) { return s_anim_live; }
+
+const void *gfx_matanim_ub(u16 id, const void *fallback) {
+    if (!id || id > GFX_MAX_MATANIM || s_anim_off) return fallback;
+    GfxMatAnimSlot *a = &s_anim[id - 1];
+    if (a->frame == g_gfx.frame && a->ub) return a->ub;
+    OskShMaterial *b = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+    if (!b) return fallback;
+    f32 tmp[8][4]; /* built in cached memory, written to the uncached ring once */
+    memcpy(tmp, a->base, sizeof tmp);
+    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, s_anim_clock);
+    memcpy(b, tmp, sizeof tmp);
+    a->ub = b;
+    a->frame = g_gfx.frame;
+    g_gfx_extra_building.matanim_evals++;
+    return b;
+}
+
+/* CPU cost of one animated material block (cached-memory build, no ring write), logged once at init. Cases: a two-track
+ * UV scroll (rapids: linear V + 2-key U), and a 4-track material with full 32-key curves (worst case the converter
+ * writes). */
+void gfx_matanim_selftime(void) {
+    SceIoStat st; /* A/B: ux0:data/opensk/gfx_matanim_off draws every material at its rest state (pre-T-FXANIM look) */
+    s_anim_off = sceIoGetstat("ux0:data/opensk/gfx_matanim_off", &st) >= 0;
+    if (s_anim_off) GFX_LOGI("T-FXANIM material animation OFF (gfx_matanim_off)");
+    static OskMatAnimTrack tr[4];
+    static OskMatAnimKey keys[4 * OSK_MATANIM_MAX_KEYS];
+    OskMaterial m;
+    memset(&m, 0, sizeof m);
+    m.flags = OSK_MAT_EFFECT | OSK_MAT_EFFECT_FALLOFF;
+    m.shader_class = OSK_SHADER_EFFECT;
+    m.uv_scale[0] = m.uv_scale[1] = 1.0f;
+    m.emissive[0] = m.emissive[1] = m.emissive[2] = m.emissive[3] = m.alpha = 1.0f;
+    static const u8 tg[4] = {OSK_MATANIM_UV_OFFSET_V, OSK_MATANIM_UV_OFFSET_U, OSK_MATANIM_ALPHA, OSK_MATANIM_FALLOFF_STOP};
+    for (u32 t = 0; t < 4; t++) {
+        memset(&tr[t], 0, sizeof tr[t]);
+        tr[t].target = tg[t];
+        tr[t].components = 1;
+        tr[t].frequency = 1.0f;
+        tr[t].stop = 5.333f + (f32)t;
+        tr[t].key_first = (u16)(t * OSK_MATANIM_MAX_KEYS);
+        for (u32 k = 0; k < OSK_MATANIM_MAX_KEYS; k++) {
+            keys[t * OSK_MATANIM_MAX_KEYS + k].time = tr[t].stop * (f32)k / (f32)(OSK_MATANIM_MAX_KEYS - 1);
+            keys[t * OSK_MATANIM_MAX_KEYS + k].value[0] = (f32)((k * 7u) % 5u) * 0.2f;
+        }
+    }
+    f32 blk[8][4], sum = 0.0f;
+    memset(blk, 0, sizeof blk);
+    double us[2];
+    for (int v = 0; v < 2; v++) {
+        u32 nt = v ? 4u : 2u;
+        tr[0].key_count = tr[1].key_count = (u16)(v ? OSK_MATANIM_MAX_KEYS : 2u);
+        tr[2].key_count = tr[3].key_count = OSK_MATANIM_MAX_KEYS;
+        u64 t0 = gfx_time_us();
+        for (int i = 0; i < 2048; i++) {
+            f32 tmp[8][4];
+            memcpy(tmp, blk, sizeof tmp);
+            osk_matanim_eval(tmp, &m, tr, nt, keys, (f32)i * 0.0333f);
+            sum += tmp[OSK_M_UV][3] + tmp[OSK_M_EMIT][3];
+        }
+        us[v] = (double)(gfx_time_us() - t0) / 2048.0;
+    }
+    GFX_LOGI("T-FXANIM material animation block: %.3f us (2-track UV scroll), %.3f us (4 tracks x 32 keys) per material "
+             "per frame (2048 evals; checksum %.1f)", us[0], us[1], (double)sum);
+}
+
 static void subs_release_blocks(GfxSubDraw *subs, u32 n) {
     for (u32 i = 0; i < n; i++) {
         gfx_matblock_release(subs[i].mat_slot);
         subs[i].mat_slot = GFX_MAT_SLOT_NONE;
         subs[i].mat_ub = NULL;
+        matanim_free(subs[i].anim); /* T-FXANIM */
+        subs[i].anim = 0;
     }
 }
 static GfxMem s_terrain_ib_mem;
@@ -403,7 +529,10 @@ static void api_mesh_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie
 static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
     u32 off;
     *node = gfx_range_alloc(&s_cpu_range, count * (u32)sizeof(GfxSubDraw) + extra, 8, &off);
-    return *node == GFX_NONE ? NULL : (GfxSubDraw *)(s_cpu_arena + off);
+    if (*node == GFX_NONE) return NULL;
+    GfxSubDraw *subs = (GfxSubDraw *)(s_cpu_arena + off);
+    for (u32 i = 0; i < count; i++) subs[i].anim = 0; /* T-FXANIM: only api_mesh_create sets it */
+    return subs;
 }
 
 GfxMeshTable g_gfx_mesh_tab;
@@ -435,11 +564,22 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         GFX_LOGE("mesh_create: invalid OSKM payload (%d)", v);
         return 0; /* caller cancels the allocation */
     }
-    u32 node;
+    u32 node = GFX_NONE;
     /* T-E6 [v1.5] per-mesh LOD table (converted statics; never skinned or synthetic) */
     const OskMeshLodTable *lt = osk_synth_kind(h) ? NULL : osk_meshlod_table(h, p->size);
     const u32 lod_bytes = lt ? (u32)lt->level_count * lt->submesh_count * (u32)sizeof(OskMeshLodRange) : 0u;
-    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes) : NULL;
+    /* T-FXANIM [v1.6] material animation: tracks + keys copied after the LOD ranges (CPU reads every frame) */
+    const OskMatAnimTable *at = h->material_count ? osk_matanim_table(h, p->size) : NULL;
+    const u32 anim_bytes = at ? osk_matanim_data_bytes(at) : 0u;
+    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes + anim_bytes) : NULL;
+    const OskMatAnimTrack *anim_tracks = NULL;
+    const OskMatAnimKey *anim_keys = NULL;
+    if (subs && anim_bytes) {
+        u8 *dst = (u8 *)(subs + h->submesh_count) + lod_bytes;
+        memcpy(dst, osk_matanim_tracks(at), anim_bytes);
+        anim_tracks = (const OskMatAnimTrack *)dst;
+        anim_keys = (const OskMatAnimKey *)(anim_tracks + at->track_count);
+    }
     if (h->submesh_count && !subs) { GFX_LOGE("mesh_create: CPU draw-record arena full"); return 0; }
     OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
     if (!handle) {
@@ -516,7 +656,12 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->layer[0] = palette_texture(d, textures);
         OskShMaterial blk;
         build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));
+        d->anim = 0;
         d->mat_ub = gfx_matblock_acquire(&blk, &d->mat_slot);
+        if (d->mat_ub && anim_tracks && d->program >= 0) { /* T-FXANIM */
+            const OskMatAnimMaterial *am = osk_matanim_find(at, sm[i].material);
+            if (am) d->anim = matanim_alloc(mt, &blk, anim_tracks + am->track_first, am->track_count, anim_keys);
+        }
         if (!d->mat_ub) {
             subs_release_blocks(subs, i);
             gfx_range_free(&s_cpu_range, node);
