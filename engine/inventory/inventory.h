@@ -1,0 +1,294 @@
+/* Core item gameplay (engine/inventory, Agent I1): item database, inventories (player + containers + corpses),
+ * equipment -> combat stats, consumables, levelled-list loot, world item pickup and save blobs.
+ *
+ * Pure C11, game thread only. Fixed storage (no per-frame allocation): the player inventory holds
+ * OSK_INV_PLAYER_CAP stacks, the container store OSK_CONT_MAX opened containers/corpses of OSK_CONT_STACKS stacks,
+ * the taken-ref set OSK_WITEMS_TAKEN_MAX refs, the pickable index OSK_WITEMS_INDEX_MAX refs of the loaded cells.
+ * The only allocations are the record key columns at osk_items_init (load time).
+ *
+ * Records: rows come from records.osk (WEAP ARMO AMMO MISC KEYM BOOK ALCH INGR SLGM CONT LVLI OTFT NPC_ STRP) and
+ * actor_records.osk (ARMA, ASTR) through engine/game/rec_lookup (key columns resident, single-row synchronous reads),
+ * cached in a 512-entry item cache. Without the tables (synthetic test paks) every API keeps working with what it
+ * knows (unknown forms are MISC with weight 0 and their hex id as name).
+ *
+ * Loot (osk_loot_*): CONT CNTO lists, NPC_ inventories (CNTO, "use inventory" templates), outfits (OTFT) and death
+ * items resolved through LVLI with a deterministic seed per reference (xorshift32 of the ref id), so an untouched
+ * container always shows the same contents and only containers the player changed are stored and saved.
+ *
+ * World items (osk_witems_*): loose WEAP/ARMO/AMMO/MISC/INGR/ALCH/BOOK/KEYM/SLGM refs and CONT refs of the loaded
+ * cells are indexed when a cell becomes ready (one pass per cell); activation picks along the view ray against
+ * their reference spheres. Taken refs are kept in a sorted set (saved) and reported to engine/world as disabled
+ * through the app's ref-state callback (osk_world_set_ref_candidate_fn makes world consult it for these refs). */
+#ifndef OSK_INVENTORY_H
+#define OSK_INVENTORY_H
+
+#include <osk/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct OskWorldCell;
+struct OskCellRef;
+
+#define OSK_FORM_GOLD 0x0000000Fu   /* MISC Gold001 */
+#define OSK_FORM_PLAYER 0x00000014u /* PlayerRef */
+
+/* ------------------------------------------------------------------ item database */
+typedef enum OskItemKind {
+    OSK_ITEM_NONE = 0,
+    OSK_ITEM_WEAPON,
+    OSK_ITEM_ARMOR,      /* ARMO: armour, clothing, jewellery, shields */
+    OSK_ITEM_AMMO,
+    OSK_ITEM_POTION,     /* ALCH without the food/poison flags */
+    OSK_ITEM_FOOD,       /* ALCH flag 0x2 */
+    OSK_ITEM_POISON,     /* ALCH flag 0x20000 */
+    OSK_ITEM_INGREDIENT,
+    OSK_ITEM_BOOK,
+    OSK_ITEM_KEY,
+    OSK_ITEM_SOULGEM,
+    OSK_ITEM_MISC,
+    OSK_ITEM_GOLD,
+    OSK_ITEM_KIND_COUNT
+} OskItemKind;
+
+/* Inventory screen categories. */
+typedef enum OskItemCategory {
+    OSK_ICAT_ALL = 0,
+    OSK_ICAT_WEAPONS,    /* weapons + ammo */
+    OSK_ICAT_APPAREL,
+    OSK_ICAT_POTIONS,    /* potions + poisons */
+    OSK_ICAT_FOOD,
+    OSK_ICAT_INGREDIENTS,
+    OSK_ICAT_BOOKS,
+    OSK_ICAT_KEYS,
+    OSK_ICAT_MISC,       /* misc, soul gems, gold */
+    OSK_ICAT_COUNT
+} OskItemCategory;
+
+typedef struct OskItemEffect {
+    u32 mgef;            /* MGEF form id */
+    f32 magnitude;
+    u32 duration;        /* seconds (0 = instant) */
+} OskItemEffect;
+
+typedef struct OskItemInfo {
+    u32 form;
+    u32 fourcc;          /* record type ('WEAP', ...), 0 unknown */
+    u8 kind;             /* OskItemKind */
+    u8 anim_type;        /* WEAP DNAM animation type (0 h2h, 1 sword, 2 dagger, 3 axe, 4 mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow) */
+    u8 effect_count;
+    u8 playable;         /* 0 for non-playable armour addons / skins (never shown) */
+    u32 flags;           /* ALCH ENIT flags, BOOK DATA flags, AMMO flags */
+    char name[44];
+    f32 weight;
+    s32 value;
+    f32 damage;          /* WEAP DATA damage, AMMO damage */
+    f32 reach, speed;    /* WEAP */
+    f32 armor_rating;    /* ARMO DNAM / 100 */
+    u32 biped;           /* ARMO biped slots (bit 2 body, 0 head, 1 hair, 3 hands, 7 feet, 9 shield, ...) */
+    u32 armor_type;      /* 0 light, 1 heavy, 2 clothing */
+    u32 addon;           /* first ARMA (3rd-person model) */
+    u64 model_key;       /* world model */
+    OskItemEffect effects[3];
+} OskItemInfo;
+
+/* Opens the record tables from the mounted paks (records.osk, actor_records.osk). Returns OSK_OK even when tables
+ * are missing (reduced functionality, logged once). Idempotent. */
+OskResult osk_items_init(void);
+void osk_items_shutdown(void);
+/* Kind of a form from the resident key columns (no IO). OSK_ITEM_NONE = not an item (or unknown). */
+u8 osk_items_kind(u32 form);
+int osk_items_is_container(u32 base_form); /* CONT */
+int osk_items_is_npc(u32 base_form);       /* NPC_ */
+/* Row data (cached; the first lookup of a form reads one row + its name). Returns 1 when the form is a known item;
+ * unknown forms still fill a MISC placeholder and return 0. */
+int osk_items_get(u32 form, OskItemInfo *out);
+const char *osk_item_kind_name(u8 kind);
+const char *osk_item_category_name(u32 cat);
+int osk_item_in_category(u8 kind, u32 cat);
+/* Container base data: name + CONT flags. Returns 1 when found. */
+int osk_items_container_info(u32 cont_form, char *name, u32 cap, u32 *flags);
+/* Display name of an NPC_ (FULL). */
+int osk_items_npc_name(u32 npc_form, char *name, u32 cap);
+/* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
+ * mounted paks. Returns 0 when unknown. */
+u64 osk_items_armor_model(u32 armo_form, int first_person);
+
+typedef struct OskItemDbStats {
+    u32 tables;          /* tables opened */
+    u32 cache_hits, cache_misses, row_reads;
+    u32 key_bytes;       /* resident key columns */
+} OskItemDbStats;
+void osk_items_stats(OskItemDbStats *out);
+
+/* ------------------------------------------------------------------ inventories */
+enum {
+    OSK_INVF_EQUIPPED = 1u << 0,
+    OSK_INVF_QUEST = 1u << 1,  /* quest item: cannot be dropped / stored */
+    OSK_INVF_STOLEN = 1u << 2  /* taken from an owned container / ref (no crime system yet: marker only) */
+};
+
+typedef struct OskInvStack {
+    u32 form;
+    s32 count;
+    u16 flags;           /* OSK_INVF_* */
+    u8 kind;             /* OskItemKind */
+    u8 pad;
+} OskInvStack;           /* 12 B */
+
+typedef struct OskInventory {
+    OskInvStack *s;
+    u16 n, cap;
+    u32 revision;        /* bumped on every change */
+} OskInventory;
+
+void osk_inv_init(OskInventory *inv, OskInvStack *storage, u32 cap);
+void osk_inv_clear(OskInventory *inv);
+/* Adds count (> 0) of form. Stacks merge by form + STOLEN/QUEST flags. Returns the count added (0 when full). */
+s32 osk_inv_add(OskInventory *inv, u32 form, s32 count, u16 flags);
+/* Removes up to count; unequips and drops the stack at 0. Returns the count removed. */
+s32 osk_inv_remove(OskInventory *inv, u32 form, s32 count);
+s32 osk_inv_count(const OskInventory *inv, u32 form);
+int osk_inv_find(const OskInventory *inv, u32 form); /* first stack index, -1 */
+f32 osk_inv_weight(const OskInventory *inv);         /* gold weighs 0 */
+/* Stack indices of a category, sorted (equipped first, then by name). Returns the count. */
+u32 osk_inv_list(const OskInventory *inv, u32 category, u16 *out, u32 cap);
+/* Moves count of stack `idx` from src to dst (keeps the stolen flag; equipped is cleared). Returns moved. */
+s32 osk_inv_transfer(OskInventory *src, u32 idx, s32 count, OskInventory *dst, u16 add_flags);
+
+/* ---- the player ---- */
+#define OSK_INV_PLAYER_CAP 256
+OskInventory *osk_inv_player(void);
+/* Starting gear (G1's set): Iron Sword, Iron Armor, Iron Gauntlets, Iron Boots, Iron Helmet, Iron Shield, all equipped. */
+void osk_inv_player_reset(void);
+
+typedef struct OskInvEquipStats {
+    u32 weapon;          /* WEAP form (0 = unarmed) */
+    f32 weapon_damage, weapon_weight, weapon_reach, weapon_speed;
+    u32 weapon_anim;
+    u32 shield;          /* ARMO form with biped bit 9 (0 none) */
+    f32 armor_rating;    /* sum of worn ARMO (shield included) */
+    u32 armor_pieces;    /* worn armour pieces with a rating (fArmorBaseFactor) */
+    f32 equip_weight;    /* weapon + worn apparel */
+    u32 worn[8];         /* worn ARMO forms (excluding the shield) */
+    u32 worn_count;
+    u32 revision;
+} OskInvEquipStats;
+
+/* Equips (on = 1) or unequips a stack's form. Weapons: melee only (anim 0..6, staffs/bows: OSK_ERR_UNSUPPORTED);
+ * two-handed weapons unequip the shield and the reverse. Armour: anything sharing a biped slot is unequipped.
+ * Returns OSK_OK, OSK_ERR_NOT_FOUND (not carried) or OSK_ERR_UNSUPPORTED. */
+OskResult osk_inv_equip(u32 form, int on);
+int osk_inv_is_equipped(u32 form);
+void osk_inv_equip_stats(OskInvEquipStats *out);
+u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes */
+
+/* Consumables: drinks/eats one (potion, food, ingredient) and starts its restore effects. Returns OSK_OK,
+ * OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable). */
+OskResult osk_inv_use(u32 form);
+/* Advances active restore effects; adds this frame's health/magicka/stamina restore amounts to delta[3]. Instant
+ * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
+u32 osk_inv_effects_tick(f32 dt, f32 delta[3]);
+/* Restore actor value of a magic effect: 0 health, 1 magicka, 2 stamina, -1 not a restore effect. */
+int osk_item_effect_av(u32 mgef);
+
+/* ------------------------------------------------------------------ loot (CONT / NPC_ / OTFT / LVLI) */
+u32 osk_loot_seed(u32 ref);  /* deterministic per-ref seed */
+/* Resolves a levelled item list `count` times into out (player level `level`, default 1). Returns stacks added. */
+u32 osk_loot_resolve_lvli(u32 lvli, s32 count, u32 *seed, u32 level, OskInventory *out);
+/* Adds an item or levelled list entry (LVLI resolved, others added as-is). */
+u32 osk_loot_add_entry(u32 form, s32 count, u32 *seed, u32 level, OskInventory *out);
+u32 osk_loot_resolve_container(u32 cont_form, u32 seed, u32 level, OskInventory *out);
+/* NPC_ inventory (CNTO, following "use inventory" templates), worn outfit (DOFT) and death item (INAM). */
+u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
+
+/* Container / corpse store: only contents that were opened live here; untouched containers are re-resolved. */
+#define OSK_CONT_MAX 96
+#define OSK_CONT_STACKS 48
+enum { OSK_CONT_KIND_CONTAINER = 0, OSK_CONT_KIND_CORPSE = 1, OSK_CONT_KIND_PILE = 2 };
+/* Opens (resolving on first use) the contents of a container ref (base = CONT form) or a dead actor (base = NPC_).
+ * NULL when the store is full of modified containers. */
+OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind);
+/* Marks the container as changed by the player (kept + saved). */
+void osk_loot_touch(u32 ref);
+u32 osk_loot_stored(void);   /* modified containers in the store */
+
+/* ------------------------------------------------------------------ world items */
+#define OSK_WITEMS_TAKEN_MAX 4096
+#define OSK_WITEMS_INDEX_MAX 1536
+#define OSK_WITEMS_DROPPED_MAX 64
+
+enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4 };
+
+typedef struct OskWorldItemTarget {
+    u32 type;            /* OSK_WTARGET_* */
+    u32 ref;             /* REFR / ACHR form id (dropped: 0xFF000000 | slot) */
+    u32 base;            /* item / CONT / NPC_ form */
+    u8 kind;             /* OskItemKind (items) */
+    u8 owned;            /* owned by someone else: taking = stealing (marker only) */
+    u16 pad;
+    s32 count;
+    f32 dist;            /* along the ray */
+    f32 pos[3];
+} OskWorldItemTarget;
+
+void osk_witems_reset(void);              /* clears the taken set, dropped items and the container store */
+/* Cell listener hook (app forwards engine/world READY/UNLOADING events): indexes pickable refs. */
+void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
+/* engine/world candidate predicate: 1 when the ref is a pickable item (world then asks the ref-state callback). */
+int osk_witems_ref_candidate(const struct OskCellRef *r);
+int osk_witems_is_taken(u32 ref);
+/* Nearest pickable along the ray within reach that is not behind an occluder: `occluder` = distance of the first
+ * static-collision hit along the ray (pass a large value when unknown); hits within max(1.5 r, 40) units before the
+ * target's centre do not occlude (its own collision, the cart / basket / shelf it lies in). Items, containers and
+ * dropped items; corpses are picked by the caller (actors). */
+int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out);
+/* Picks up an ITEM / DROPPED target into the player inventory and marks the ref taken. Returns the count taken. */
+s32 osk_witems_take(const OskWorldItemTarget *t);
+/* Marks a ref taken / not taken (scripts, tests). */
+void osk_witems_set_taken(u32 ref, int taken);
+u32 osk_witems_taken_count(void);
+u32 osk_witems_revision(void);            /* changes when the taken set changes (app re-evaluates world masks) */
+/* Drops count of a player stack on the ground in front of the player (osk_witems_set_player). Quest items stay.
+ * Returns the count dropped. Dropped piles are pickable, drawn by the app and saved. */
+s32 osk_witems_drop(u32 stack_idx, s32 count);
+typedef struct OskDroppedItem {
+    u32 form;
+    s32 count;
+    f32 pos[3];
+    u32 world, cell;
+    u16 flags;           /* OSK_INVF_STOLEN kept */
+    u16 used;
+} OskDroppedItem;
+const OskDroppedItem *osk_witems_dropped(u32 i); /* i < OSK_WITEMS_DROPPED_MAX, NULL if free */
+/* The player's feet position, heading and space (world = exterior world or 0, cell = interior cell or 0): dropped
+ * item placement and picking. The app calls it every frame. */
+void osk_witems_set_player(const f32 pos[3], f32 heading, u32 world, u32 cell);
+
+typedef struct OskWitemsStats {
+    u32 indexed, indexed_items, indexed_containers, index_overflow;
+    u32 taken, dropped, containers_stored;
+    u32 picks, pick_tests;
+    u32 last_pick_us, last_index_us;
+} OskWitemsStats;
+void osk_witems_stats(OskWitemsStats *out);
+
+/* ------------------------------------------------------------------ save blobs (engine/save chunks, app writes) */
+/* 'INVT' v1: player inventory + active effects. 'WITM' v1: taken refs + dropped items. 'LOOT' v1: modified
+ * containers. Layouts: docs/save/SAVE_FORMAT.md. Each returns bytes written (0 = does not fit). */
+u32 osk_inv_save(void *dst, u32 cap);
+OskResult osk_inv_load(const void *src, u32 size);
+u32 osk_witems_save(void *dst, u32 cap);
+OskResult osk_witems_load(const void *src, u32 size);
+u32 osk_loot_save(void *dst, u32 cap);
+OskResult osk_loot_load(const void *src, u32 size);
+
+/* Memory used by the module's fixed storage (bytes, excluding the record key columns). */
+u32 osk_inventory_static_bytes(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

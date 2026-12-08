@@ -12,11 +12,12 @@
  *   START            pause menu (D-pad + CROSS/CIRCLE); SELECT+START debug text, L+START quick save,
  *                    R+START quick load (U1)
  *   SELECT (tap)     free camera (L/R = down/up, CROSS = fast)
+ *   SELECT (hold)    inventory (I1; also in the pause menu). CROSS on a container / corpse opens the transfer screen
  * Game HUD (engine/hud, drawn with osk_gfx_rect + osk_gfx_debug_text when no menu is open): compass with enemy
  * markers, health/magicka/stamina bars that fade when full, enemy health bar, crosshair (1st person), activation
  * prompt, active quest objective.
  * Boot: title screen (Continue / New Game / Load / Settings) over the paused Riverwood spawn, skipped (straight
- * into the game) when ux0:data/opensk/route.txt, autostart.txt, dialogue_demo.txt or autocombat.txt exists
+ * into the game) when ux0:data/opensk/route.txt, autostart.txt, dialogue_demo.txt, autocombat.txt or autoloot.txt exists
  * (benchmarks, Vita3K checks, demos, G1 combat captures).
  * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk); saves go to
  * ux0:data/opensk/saves/ (engine/save: worker thread, temp + rename, CRC per chunk).
@@ -173,6 +174,12 @@ static void handle_io(void) {
         }
 }
 
+/* I1: container transfers -> quest story event + log (engine/ui cannot call the app) */
+static void ui_item_acquired(void *u, u32 form, s32 count, u32 ref, int stolen) {
+    (void)u;
+    osk_app_item_acquired(form, count, ref, stolen);
+}
+
 static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     switch (ev.action) {
     case OSK_UI_ACT_RESUME: osk_app_pause(0); break;
@@ -209,6 +216,9 @@ static const AutoStep k_tour[] = {
     {1.f, OSK_BTN_CROSS, 0, "saving slot 1"},
     {1.f, OSK_BTN_CIRCLE, 0, ""},
     {0.2f, OSK_BTN_DOWN, 0, ""}, {0.1f, OSK_BTN_DOWN, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "inventory"},     /* I1 */
+    {1.f, OSK_BTN_CIRCLE, 0, ""},
+    {0.2f, OSK_BTN_DOWN, 0, ""},
     {0.2f, OSK_BTN_CROSS, 0, "journal"},
     {1.f, OSK_BTN_CIRCLE, 0, ""},
     {0.2f, OSK_BTN_DOWN, 0, ""},
@@ -218,7 +228,7 @@ static const AutoStep k_tour[] = {
     {0.2f, OSK_BTN_DOWN, 0, ""},
     {0.2f, OSK_BTN_CROSS, 0, "settings"},
     {1.f, OSK_BTN_CIRCLE, 0, ""},
-    {0.2f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""},
+    {0.2f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""},
     {0.2f, OSK_BTN_CROSS, 0, "load screen"},
     {0.5f, OSK_BTN_DOWN, 0, ""},
     {0.5f, OSK_BTN_CROSS, 0, "loading slot 1"},
@@ -257,7 +267,8 @@ static void capture_load(void) {
 static int boot_skip_title(void) {
     static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
-                                        "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt"};
+                                        "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
+                                        "ux0:data/opensk/autoloot.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -335,6 +346,10 @@ int main(void) {
     S.img = (u8 *)malloc(IMG_CAP);
     S.newgame = (u8 *)malloc(IMG_CAP);
     osk_ui_init();
+    {
+        const OskUiItemListener il = {ui_item_acquired, NULL};
+        osk_ui_set_item_listener(&il);
+    }
     if (osk_save_io_init(SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
     {
         char path[256];
@@ -413,6 +428,13 @@ int main(void) {
                 }
                 in.pressed &= ~(u32)OSK_BTN_START;
             }
+            static f32 sel_hold; /* I1: SELECT held 0.35 s = inventory (the release is then not a free-camera tap) */
+            sel_hold = (in.buttons & OSK_BTN_SELECT) ? sel_hold + dt : 0.f;
+            if (sel_hold >= 0.35f && !S.sel_chord && F && F->transition == OSK_APP_TRANSITION_NONE) {
+                osk_ui_open_inventory();
+                osk_app_pause(1);
+                S.sel_chord = 1;
+            }
             static u32 prev_buttons;
             if ((prev_buttons & OSK_BTN_SELECT) && !(in.buttons & OSK_BTN_SELECT) && !S.sel_chord) {
                 free_cam = !free_cam;
@@ -442,6 +464,10 @@ int main(void) {
         }
         F = osk_app_frame(&in, dt);
         OSK_ZONE_END();
+        OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game) */
+        if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
+            osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
+            osk_app_pause(1);
         ui_context(&ctx, F);
         if (!osk_app_is_paused()) {
             osk_ui_map_update(F->player_pos, ctx.world_form, (int)F->interior);

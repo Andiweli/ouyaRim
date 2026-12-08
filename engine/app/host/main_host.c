@@ -4,7 +4,7 @@
  *   osk-sim [--data DIR/] [--frames N] [--free] [--fly] [--x X --y Y [--z Z]] [--heading H] [--world FORMID]
  *           [--still] [--activate FRAME]... [--travel WORLD|0 INTERIOR X Y Z HEADING] [--door-test riverwood|whiterun]
  *           [--csv out.csv] [--json out.json] [--save FILE] [--load FILE] [--save-test DIR]
- *           [--probe X0 Y0 X1 Y1 STEP [--probe-interior CELL]]
+ *           [--probe X0 Y0 X1 Y1 STEP [--probe-interior CELL]] [--autoloot]
  *   --still       no scripted movement (stand and look)
  *   --activate F  press CROSS at frame F (door under the crosshair)
  *   --travel      teleport through the loading state at frame 0 (INTERIOR != 0 opens that interior cell)
@@ -20,12 +20,15 @@
  *                 (exterior: on the terrain; --probe-interior: at z 8 inside that CELL, travelled to first) and
  *                 prints rows "MAP <y> <cells>" (north first): '.' free, '#' pushed out > 8 units (collision),
  *                 'v'/'^' fell/rose > 40 units (interiors). bench/routes/plan_walk.py turns it into waypoints.
+ *   --autoloot    I1 item capture script headless (as autoloot.txt): take the nearest item, open the nearest
+ *                 container, search the nearest corpse; transfer screens are emulated (take all). Prints HOST timings.
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/app.h"
 #include "app/route.h"
 #include "actor/actor.h"
+#include "inventory/inventory.h"
 #include "quest/quest.h"
 #include "save/save.h"
 #include "core/log.h"
@@ -225,6 +228,7 @@ typedef struct StateDigest {
     u32 quest_bytes, quest_crc; /* quest module state (quests, stages, objectives, aliases, globals, refs, values) */
     u32 vm_bytes, vm_crc;       /* embedded script VM blob (osk_script_save) */
     u32 running;
+    u32 inv_crc, witems_crc, loot_crc; /* I1: INVT / WITM / LOOT blobs */
 } StateDigest;
 
 static void digest(StateDigest *d, const OskAppFrame *F) {
@@ -234,6 +238,15 @@ static void digest(StateDigest *d, const OskAppFrame *F) {
     d->location = F->location_form;
     d->hour = F->hour;
     d->weather = F->weather_form_id;
+    {
+        static u8 ib[256u << 10];
+        u32 n = osk_inv_save(ib, sizeof ib);
+        d->inv_crc = osk_crc32(0, ib, n);
+        n = osk_witems_save(ib, sizeof ib);
+        d->witems_crc = osk_crc32(0, ib, n);
+        n = osk_loot_save(ib, sizeof ib);
+        d->loot_crc = osk_crc32(0, ib, n);
+    }
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) {
         static u8 qb[4u << 20];
@@ -264,9 +277,10 @@ static void digest(StateDigest *d, const OskAppFrame *F) {
 }
 
 static void print_digest(const char *what, const StateDigest *d) {
-    printf("[%s] %s %08x pos %.2f %.2f %.2f hour %.4f weather %08x quests running %u state %u B crc %08x vm %u B crc %08x\n",
+    printf("[%s] %s %08x pos %.2f %.2f %.2f hour %.4f weather %08x quests running %u state %u B crc %08x vm %u B crc %08x "
+           "items inv %08x witm %08x loot %08x\n",
            what, d->interior ? "interior" : "world", d->location, d->pos[0], d->pos[1], d->pos[2], d->hour, d->weather,
-           d->running, d->quest_bytes, d->quest_crc, d->vm_bytes, d->vm_crc);
+           d->running, d->quest_bytes, d->quest_crc, d->vm_bytes, d->vm_crc, d->inv_crc, d->witems_crc, d->loot_crc);
 }
 
 static int digest_equal(const StateDigest *a, const StateDigest *b) {
@@ -275,6 +289,7 @@ static int digest_equal(const StateDigest *a, const StateDigest *b) {
     ok &= a->interior == b->interior && a->location == b->location;
     ok &= fabsf(a->hour - b->hour) < 1e-3f && a->weather == b->weather;
     ok &= a->quest_bytes == b->quest_bytes && a->quest_crc == b->quest_crc;
+    ok &= a->inv_crc == b->inv_crc && a->witems_crc == b->witems_crc && a->loot_crc == b->loot_crc;
     return ok;
 }
 
@@ -316,6 +331,59 @@ static int load_file(const char *path, int realtime) {
     digest(&d, F);
     print_digest("loaded", &d);
     return 0;
+}
+
+/* I1: emulates the transfer screen headlessly (take everything); returns the stacks moved. */
+static u32 sim_loot(const OskAppLootRequest *r) {
+    u64 t0 = osk_time_us();
+    OskInventory *c = osk_loot_open(r->ref, r->base, r->kind);
+    u32 open_us = (u32)(osk_time_us() - t0), moved = 0, stacks = c ? c->n : 0;
+    t0 = osk_time_us();
+    while (c && c->n) {
+        OskInvStack s = c->s[c->n - 1];
+        s32 n = osk_inv_transfer(c, (u32)(c->n - 1), s.count, osk_inv_player(), r->owned ? OSK_INVF_STOLEN : 0);
+        if (n <= 0) break;
+        osk_app_item_acquired(s.form, n, r->ref, (int)r->owned);
+        moved++;
+    }
+    if (moved) osk_loot_touch(r->ref);
+    printf("HOST loot %s %08x (%s): open+resolve %u us, %u stacks, take all %u us\n",
+           r->kind == OSK_CONT_KIND_CORPSE ? "corpse" : "container", (unsigned)r->ref, r->name, open_us, stacks,
+           (unsigned)(osk_time_us() - t0));
+    return moved;
+}
+
+/* I1: takes the nearest loose item and empties the nearest container (direct API, no aiming); 0 if none found. */
+static int sim_take_nearby(const f32 pos[3], u32 *item_ref, u32 *cont_ref) {
+    const OskWorldCell *cells[64];
+    u32 nc = osk_world_ready_cells(cells, 64);
+    f32 bi = 1e12f, bc = 1e12f;
+    OskWorldItemTarget ti, tc;
+    memset(&ti, 0, sizeof ti);
+    memset(&tc, 0, sizeof tc);
+    for (u32 c = 0; c < nc; c++)
+        for (u32 r = 0; r < cells[c]->ref_count; r++) {
+            const OskCellRef *ref = &cells[c]->refs[r];
+            if ((ref->flags & OSK_REFF_MARKER) || !osk_world_ref_enabled(cells[c]->id, r)) continue;
+            f32 dx = ref->pos[0] - pos[0], dy = ref->pos[1] - pos[1], d2 = dx * dx + dy * dy;
+            if (osk_items_is_container(ref->base_form_id)) {
+                if (d2 < bc) bc = d2, tc.type = OSK_WTARGET_CONTAINER, tc.ref = ref->form_id, tc.base = ref->base_form_id;
+            } else if (osk_items_kind(ref->base_form_id) != OSK_ITEM_NONE && !osk_witems_is_taken(ref->form_id)) {
+                if (d2 < bi) bi = d2, ti.type = OSK_WTARGET_ITEM, ti.ref = ref->form_id, ti.base = ref->base_form_id, ti.count = 1;
+            }
+        }
+    if (!ti.type || !tc.type) return 0;
+    if (osk_witems_take(&ti) <= 0) return 0;
+    OskAppLootRequest lr;
+    memset(&lr, 0, sizeof lr);
+    lr.ref = tc.ref, lr.base = tc.base, lr.kind = OSK_CONT_KIND_CONTAINER;
+    snprintf(lr.name, sizeof lr.name, "save-test");
+    sim_loot(&lr);
+    *item_ref = ti.ref;
+    *cont_ref = tc.ref;
+    printf("items: took %08x (base %08x), emptied container %08x (base %08x)\n", (unsigned)ti.ref, (unsigned)ti.base,
+           (unsigned)tc.ref, (unsigned)tc.base);
+    return 1;
 }
 
 static int save_test(const char *dir, int realtime, int frames) {
@@ -361,6 +429,11 @@ static int save_test(const char *dir, int realtime, int frames) {
             printf("actors: none loaded (actor check skipped)\n");
         }
     }
+    /* I1: take a loose item and loot a container before saving: both must come back after the load */
+    u32 item_ref = 0, cont_ref = 0;
+    int have_items = sim_take_nearby(F->player_pos, &item_ref, &cont_ref);
+    if (!have_items) printf("items: no loose item + container loaded (item check skipped)\n");
+    F = step(&in, realtime);
     /* 3. save through the worker */
     OskQuestSys *qs = osk_quest_app_sys();
     digest(&saved, F);
@@ -394,6 +467,12 @@ static int save_test(const char *dir, int realtime, int frames) {
         if (nt) osk_quest_stop(qs, forms[0]);
     }
     osk_actors_revive_all(); /* A1: perturb the actor state too */
+    if (have_items) { /* I1: perturb inventory / taken refs / containers */
+        osk_witems_set_taken(item_ref, 0);
+        osk_inv_add(osk_inv_player(), OSK_FORM_GOLD, 1234, 0);
+        OskInventory *c = osk_loot_open(cont_ref, 0, OSK_CONT_KIND_CONTAINER);
+        if (c) osk_inv_add(c, OSK_FORM_GOLD, 99, 0);
+    }
     for (int i = 0; i < 90; i++) F = step(&in, realtime);
     digest(&perturbed, F);
     print_digest("perturbed", &perturbed);
@@ -411,7 +490,12 @@ static int save_test(const char *dir, int realtime, int frames) {
     digest(&loaded, F);
     print_digest("loaded", &loaded);
     if (!digest_equal(&saved, &loaded)) { printf("FAIL: loaded state differs from the saved state\n"); fails++; }
-    else printf("round trip: player/location/time/weather/quest state identical\n");
+    else printf("round trip: player/location/time/weather/quest/inventory/taken/container state identical\n");
+    if (have_items) {
+        if (!osk_witems_is_taken(item_ref)) { printf("FAIL: taken item ref back after load\n"); fails++; }
+        else printf("items: %08x still taken, %u taken refs, %u stored containers, %u stacks carried\n", (unsigned)item_ref,
+                    osk_witems_taken_count(), osk_loot_stored(), (unsigned)osk_inv_player()->n);
+    }
     if (victim) { /* A1: dead again, respawned where it fell */
         for (int i = 0; i < 120; i++) F = step(&in, realtime);
         OskActorState st;
@@ -475,6 +559,7 @@ int main(int argc, char **argv) {
     int do_probe = 0;
     u32 probe_interior = 0;
     const char *save_path = NULL, *load_path = NULL, *save_test_dir = NULL;
+    int autoloot = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -498,6 +583,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_path = argv[++i];
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--save-test") && i + 1 < argc) save_test_dir = argv[++i];
+        else if (!strcmp(argv[i], "--autoloot")) { autoloot = 1; still = 1; }
         else if (!strcmp(argv[i], "--travel") && i + 6 < argc) {
             travel = 1;
             travel_world = (u32)strtoul(argv[++i], NULL, 0);
@@ -561,6 +647,7 @@ int main(int argc, char **argv) {
     }
     if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
         fprintf(stderr, "travel destination not found\n");
+    if (autoloot) osk_app_items_autoloot(1);
 
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
@@ -586,6 +673,19 @@ int main(int argc, char **argv) {
         if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */
             u64 el = osk_time_us() - fs;
             if (el < 33333) osk_thread_sleep_us((u32)(33333 - el));
+        }
+        OskAppLootRequest lr;
+        if (osk_app_take_loot_request(&lr)) sim_loot(&lr);
+        if (autoloot && f == 600) { /* stands in for autocombat: kill the nearest live actor for the corpse step */
+            OskActorState as[64];
+            u32 na = osk_actors_list(as, 64), victim = 0;
+            f32 best = 4000.f * 4000.f;
+            for (u32 i = 0; i < na; i++) {
+                f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
+                if (!as[i].dead && dx * dx + dy * dy < best) best = dx * dx + dy * dy, victim = as[i].ref_id;
+            }
+            if (victim) osk_actors_command(victim, OSK_ACTOR_CMD_DIE);
+            printf("autoloot: killed %08x (%.0f units away) for the corpse step\n", (unsigned)victim, (double)sqrtf(best));
         }
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
@@ -619,6 +719,26 @@ int main(int argc, char **argv) {
            secs * 1000.0 / frames, (double)sum_draws / frames, max_draws);
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",
            g_creates[0], g_creates[1], g_creates[2], g_bytes / 1048576.0, g_peak / 1048576.0, g_bad_magic);
+    if (autoloot) {
+        const OskAppItemInfo *ii = osk_app_item_info();
+        OskWitemsStats ws;
+        osk_witems_stats(&ws);
+        printf("HOST items: %u activations, last activation %u us, items_frame last %u us max %u us, pick %u us (%u index "
+               "entries), %u taken, %u stacks carried, static storage %u KB\n", ii->activations, ii->last_activate_us,
+               ii->frame_us, ii->max_frame_us, ii->pick_us, ws.indexed, ws.taken, (unsigned)osk_inv_player()->n,
+               osk_inventory_static_bytes() >> 10);
+        /* taken refs must be hidden by the world ref masks */
+        const OskWorldCell *cells[64];
+        u32 nc = osk_world_ready_cells(cells, 64), hidden = 0, visible = 0;
+        for (u32 c = 0; c < nc; c++)
+            for (u32 r = 0; r < cells[c]->ref_count; r++)
+                if (osk_witems_is_taken(cells[c]->refs[r].form_id)) {
+                    if (osk_world_ref_enabled(cells[c]->id, r)) visible++;
+                    else hidden++;
+                }
+        printf("HOST items: taken refs in loaded cells: %u hidden, %u still visible%s\n", hidden, visible,
+               visible ? " (FAIL)" : "");
+    }
     osk_prof_report();
     if (csv) osk_prof_export_csv(csv);
     if (json) osk_prof_export_json(json);

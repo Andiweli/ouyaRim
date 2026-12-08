@@ -11,12 +11,13 @@ osk_add_module(quest    DEPS osk_core osk_script osk_asset)
 osk_add_module(combat   DEPS osk_core HOST_LIBS m VITA_LIBS m)
 osk_add_module(hud      DEPS osk_core)
 osk_add_module(game     DEPS osk_core osk_world osk_anim osk_combat)
+osk_add_module(inventory DEPS osk_core osk_asset osk_world osk_game) # I1: items, inventories, loot, world pickups
 osk_add_module(actor    DEPS osk_core osk_platform osk_asset osk_anim osk_game HOST_LIBS m VITA_LIBS m)
 osk_add_module(env      DEPS osk_core HOST_LIBS m VITA_LIBS m)
 osk_add_module(audio    DEPS osk_core osk_platform VITA_LIBS SceAudio_stub HOST_LIBS m)
 osk_add_module(dialogue DEPS osk_core osk_quest osk_script osk_audio)
 osk_add_module(save     DEPS osk_core osk_platform)
-osk_add_module(ui       DEPS osk_core osk_asset osk_quest osk_save)
+osk_add_module(ui       DEPS osk_core osk_asset osk_quest osk_save osk_inventory)
 # Save header build hash (informational): git hash prefix at configure time.
 execute_process(COMMAND git rev-parse --short=8 HEAD WORKING_DIRECTORY ${OSK_ROOT}
   OUTPUT_VARIABLE OSK_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)

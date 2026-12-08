@@ -33,6 +33,7 @@
 #include "game/player_combat.h"
 #include "game/rec_lookup.h"
 #include "hud/hud.h"
+#include "inventory/inventory.h"
 #include "game/settings.h"
 #include "grass/grass.h"
 #include "platform/file.h"
@@ -435,6 +436,7 @@ static void scol_listener(void *user, int event, const OskWorldCell *c) {
 /* World cell listener (one per world): static collision + soundscape interior attach/detach. */
 static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
     scol_listener(user, event, c);
+    osk_witems_cell_event(event == OSK_WORLD_CELL_READY, c); /* I1: pickable item / container index */
     if (c->interior) {
         if (event == OSK_WORLD_CELL_READY) osk_soundscape_on_cell_attached(c->form_id);
         else if (event == OSK_WORLD_CELL_UNLOADING) osk_soundscape_on_cell_detached(c->form_id);
@@ -898,7 +900,7 @@ static struct {
     OskHud hud;
     OskHudList list;
     OskHudMarker markers[OSK_HUD_MAX_MARKERS];
-    char prompt[48], objective[96], enemy[48];
+    char prompt[64], objective[96], enemy[48];
     u32 enemy_ref;
     f32 enemy_t;
     OskCombatCapsule caps[64];
@@ -917,6 +919,7 @@ static struct {
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
+static const char *items_prompt(void);                              /* I1 (items section) */
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
@@ -1303,7 +1306,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!qs || !osk_quest_active_objective(qs, CB.objective, sizeof CB.objective, NULL)) CB.objective[0] = 0;
     }
     if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE) snprintf(CB.prompt, sizeof CB.prompt, "~ Open door");
-    else CB.prompt[0] = 0;
+    else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
     OskHudInput hi;
     memset(&hi, 0, sizeof hi);
@@ -1433,6 +1436,7 @@ static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
 }
 static int app_ref_state(void *user, u32 form) { /* W2 + Q3: script enable state (-1 default, 0 enabled, 1 disabled) */
     (void)user;
+    if (osk_witems_is_taken(form)) return 1; /* I1: picked-up items stay gone */
     const OskQuestSys *qs = osk_quest_app_sys();
     return qs ? osk_quest_ref_enable_state(qs, form) : -1;
 }
@@ -1580,6 +1584,531 @@ static void quest_step(f32 dt, const OskInput *in) {
     }
 }
 
+/* ------------------------------------------------------------------ items (I1, engine/inventory)
+ * items_init(): item tables, the starting inventory (G1's iron set, equipped), world hooks (pickable refs are
+ * ref-state candidates; taken refs report disabled through app_ref_state), quest item hooks (AddItem / RemoveItem /
+ * GetItemCount / GetItemCount+GetGold conditions on the player). items_frame() (before combat_frame, which shows the
+ * prompt): equipment -> combat stats + body meshes, consumable effects -> actor values, the activation target (loose
+ * item / container along the view ray within fActivatePickLength and not behind static collision, or a corpse from
+ * the actor pick; doors win, living actors are left to the talk pick), CROSS takes an item / requests the transfer
+ * screen for a container or corpse (osk_app_take_loot_request), dropped piles are drawn. Optional capture script
+ * (<data_root>autoloot.txt, emulator captures): see items_autoloot(). */
+#define ITEMS_NOTICE_S 2.5f
+#define ITEMS_HEAD_MESH "meshes/actors/character/facegendata/facegeom/skyrim.esm/0001bcd8.nif"
+#define ITEMS_CA "meshes/actors/character/character assets/"
+static struct {
+    int ok;
+    OskWorldItemTarget target;
+    u32 corpse_ref, corpse_npc;
+    char prompt[64], notice[64];
+    f32 notice_t;
+    u32 equip_rev, witems_rev;
+    OskAppLootRequest req;
+    int have_req;
+    OskInput in;
+    OskResMesh drop_res[OSK_WITEMS_DROPPED_MAX];
+    u64 drop_key[OSK_WITEMS_DROPPED_MAX];
+    u32 frame, activations;
+    OskAppItemInfo info;
+    f32 unarmed_damage, unarmed_reach;
+    /* autoloot capture script */
+    int autoloot;
+    f32 auto_t, auto_next;
+    u32 auto_step, auto_ref;
+} IT;
+
+static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as engine/ui) */
+    for (; *s; s++) {
+        if (*s == ',') *s = '.';
+        else if (*s == '\'') *s = '`';
+        else if ((unsigned char)*s < 32 || (unsigned char)*s > 126) *s = ' ';
+    }
+}
+
+static void items_notice(const char *what, s32 n, const char *verb) {
+    if (n > 1) snprintf(IT.notice, sizeof IT.notice, "%s (%d) %s", what, (int)n, verb);
+    else snprintf(IT.notice, sizeof IT.notice, "%s %s", what, verb);
+    items_sanitize(IT.notice);
+    IT.notice_t = ITEMS_NOTICE_S;
+}
+
+static s32 items_q_count(void *u, u32 container, u32 item) {
+    (void)u;
+    return container == OSK_FORM_PLAYER ? osk_inv_count(osk_inv_player(), item) : -1;
+}
+static s32 items_q_add(void *u, u32 container, u32 item, s32 n) {
+    (void)u;
+    if (container != OSK_FORM_PLAYER) return -1;
+    OskItemInfo it;
+    osk_items_get(item, &it);
+    s32 done = n > 0 ? osk_inv_add(osk_inv_player(), item, n, 0) : osk_inv_remove(osk_inv_player(), item, -n);
+    if (done > 0) items_notice(it.name, done, n > 0 ? "added" : "removed");
+    OSK_LOGI("items: script %s %d x %08x (%s) -> player", n > 0 ? "AddItem" : "RemoveItem", (int)(n > 0 ? n : -n),
+             (unsigned)item, it.name);
+    return done;
+}
+static int items_candidate(void *u, const OskCellRef *r) { (void)u; return osk_witems_ref_candidate(r); }
+
+static u64 items_iron_fallback(u32 form) { /* G1 meshes when the ARMA rows are unavailable */
+    switch (form) {
+    case 0x00012E49u: return osk_path_key("meshes/armor/iron/male/cuirasslight_1.nif");
+    case 0x00012E46u: return osk_path_key("meshes/armor/iron/male/gauntlets_1.nif");
+    case 0x00012E4Bu: return osk_path_key("meshes/armor/iron/male/boots_1.nif");
+    case 0x00012E4Du: return osk_path_key("meshes/armor/iron/male/helmet.nif");
+    default: return 0;
+    }
+}
+
+static int items_mesh_exists(u64 k) { return k && osk_assets_find(k, NULL) != NULL; }
+
+/* Body meshes for the worn set: armour models that exist in the mounted paks, naked body parts for uncovered
+ * body/hands/feet slots, the FaceGen head; 1st person: the cuirass's 1stperson model (else bare arms) + gauntlets. */
+static void items_body_equipment(const OskInvEquipStats *es) {
+    OskBodyEquip be;
+    memset(&be, 0, sizeof be);
+    u32 covered = 0, cuirass = 0, gauntlets = 0;
+    for (u32 i = 0; i < es->worn_count && be.count_3rd < 6; i++) {
+        OskItemInfo it;
+        osk_items_get(es->worn[i], &it);
+        u64 k = osk_items_armor_model(es->worn[i], 0);
+        if (!items_mesh_exists(k)) k = items_iron_fallback(es->worn[i]);
+        if (!items_mesh_exists(k)) {
+            OSK_LOGW("items: no body mesh for %s (%08x): slot shows the body", it.name, (unsigned)es->worn[i]);
+            continue;
+        }
+        be.meshes_3rd[be.count_3rd++] = k;
+        u32 b = it.biped ? it.biped : (es->worn[i] == 0x00012E49u ? 4u : es->worn[i] == 0x00012E46u ? 8u : es->worn[i] == 0x00012E4Bu ? 0x80u : 1u);
+        covered |= b;
+        if (b & 4u) cuirass = es->worn[i];
+        if (b & 8u) gauntlets = es->worn[i];
+    }
+    if (!(covered & 4u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malebody_1.nif");
+    if (!(covered & 8u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
+    if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
+    be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
+    u64 k1 = cuirass ? osk_items_armor_model(cuirass, 1) : 0;
+    if (!items_mesh_exists(k1) && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
+    if (!items_mesh_exists(k1)) k1 = osk_path_key(ITEMS_CA "1stpersonmalebody_1.nif");
+    be.meshes_1st[be.count_1st++] = k1;
+    u64 kh = gauntlets ? osk_items_armor_model(gauntlets, 0) : 0;
+    if (!items_mesh_exists(kh) && gauntlets) kh = items_iron_fallback(gauntlets);
+    if (!items_mesh_exists(kh)) kh = osk_path_key(ITEMS_CA "1stpersonmalehands_1.nif");
+    be.meshes_1st[be.count_1st++] = kh;
+    OskItemInfo w, sh;
+    if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) be.weapon_key = w.model_key;
+    else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
+    if (es->shield && osk_items_get(es->shield, &sh) && items_mesh_exists(sh.model_key)) be.shield_key = sh.model_key;
+    else if (es->shield == 0x00012EB6u) be.shield_key = osk_path_key("meshes/armor/iron/shield.nif");
+    osk_body_set_equipment(&be);
+}
+
+static void items_apply_equipment(void) {
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    IT.equip_rev = es.revision;
+    if (!CB.ok) return;
+    OskPlayerCombat *pc = &CB.pc;
+    if (es.weapon) {
+        pc->weapon.weapon_damage = es.weapon_damage;
+        pc->weapon_weight = es.weapon_weight;
+        pc->weapon_reach = es.weapon_reach;
+    } else { /* unarmed: race unarmed damage / reach */
+        pc->weapon.weapon_damage = IT.unarmed_damage;
+        pc->weapon_weight = 0.f;
+        pc->weapon_reach = IT.unarmed_reach;
+    }
+    pc->def.armor_rating = es.armor_rating;
+    pc->def.armor_pieces = es.armor_pieces;
+    pc->def.shield = es.shield != 0;
+    pc->equip_weight = es.equip_weight;
+    items_body_equipment(&es);
+    OSK_LOGI("items: equipment weapon %08x dmg %.0f reach %.2f | armour %.0f (%u pcs, %.0f%% reduction) shield %08x | "
+             "equip weight %.1f", (unsigned)es.weapon, (double)pc->weapon.weapon_damage, (double)pc->weapon_reach,
+             (double)es.armor_rating, es.armor_pieces,
+             (double)(100.f * osk_combat_armor_reduction(es.armor_rating, es.armor_pieces, &CB.gmst)), (unsigned)es.shield,
+             (double)es.equip_weight);
+}
+
+static void items_autoloot_load(void) {
+    char path[512];
+    OskFile f;
+    snprintf(path, sizeof path, "%sautoloot.txt", A.cfg.data_root);
+    if (osk_file_open(&f, path) != OSK_OK) return;
+    char buf[32] = {0};
+    s64 n = osk_file_read_at(&f, 0, buf, sizeof buf - 1);
+    osk_file_close(&f);
+    IT.autoloot = 1;
+    IT.auto_next = 6.f;
+    if (n > 0 && strstr(buf, "corpse")) IT.auto_step = 6; /* "corpse": only the corpse step (with autocombat) */
+    OSK_LOGI("items: autoloot capture script on%s", IT.auto_step ? " (corpse only)" : "");
+}
+
+void osk_app_items_autoloot(int on) {
+    IT.autoloot = on;
+    IT.auto_t = 0.f, IT.auto_next = 6.f, IT.auto_step = 0;
+    OSK_LOGI("items: autoloot capture script %s", on ? "on" : "off");
+}
+
+static void items_init(void) {
+    memset(&IT, 0, sizeof IT);
+    osk_items_init();
+    osk_witems_reset();
+    osk_inv_player_reset();
+    IT.unarmed_damage = 4.f;
+    IT.unarmed_reach = 0.7f;
+    if (CB.ok) {
+        OskRecRace r;
+        if (osk_rec_lookup_row(&CB.race, CB_FORM_NORD_RACE, &r, sizeof r)) {
+            if (r.unarmed_damage > 0.f) IT.unarmed_damage = r.unarmed_damage;
+            if (r.unarmed_reach > 0.f) IT.unarmed_reach = r.unarmed_reach;
+        }
+    }
+    osk_world_set_ref_state_fn(app_ref_state, NULL); /* also without quests: taken refs must disappear */
+    osk_world_set_ref_candidate_fn(items_candidate, NULL);
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) {
+        OskQuestItemFns f = {items_q_count, items_q_add, NULL};
+        osk_quest_sys_set_item_fns(qs, &f);
+    }
+    IT.ok = 1;
+    items_apply_equipment();
+    items_autoloot_load();
+    OskItemDbStats ds;
+    osk_items_stats(&ds);
+    OSK_LOGI("items: %u stacks carried (%.1f weight), %u record tables, static storage %u KB", (unsigned)osk_inv_player()->n,
+             (double)osk_inv_weight(osk_inv_player()), ds.tables, osk_inventory_static_bytes() >> 10);
+}
+
+static void items_shutdown(void) {
+    if (!IT.ok) return;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++)
+        if (IT.drop_res[i]) osk_res_release(IT.drop_res[i]);
+    if (osk_quest_app_sys()) osk_quest_sys_set_item_fns(osk_quest_app_sys(), NULL);
+    osk_world_set_ref_candidate_fn(NULL, NULL);
+    osk_items_shutdown();
+    memset(&IT, 0, sizeof IT);
+}
+
+/* Activation target for this frame (none while a door is targeted, in transitions, free camera, dialogue, dead). */
+static void items_target(const OskFrameView *v) {
+    memset(&IT.target, 0, sizeof IT.target);
+    IT.corpse_ref = IT.corpse_npc = 0;
+    if (DR.target || DR.phase != OSK_APP_TRANSITION_NONE || A.camera.mode == OSK_CAMERA_FREE || osk_dialogue_active() ||
+        (CB.ok && CB.pc.dead))
+        return;
+    f32 fwd[3], eye[3];
+    osk_camera_basis(&A.camera, fwd, NULL, NULL);
+    memcpy(eye, A.player.pos, sizeof eye);
+    eye[2] += osk_player_eye_height(&A.player);
+    if (A.camera.mode == OSK_CAMERA_THIRD) { /* as door_find_target: start where the view ray passes the head */
+        f32 rel[3] = {eye[0] - v->cam_pos[0], eye[1] - v->cam_pos[1], eye[2] - v->cam_pos[2]};
+        f32 along = rel[0] * fwd[0] + rel[1] * fwd[1] + rel[2] * fwd[2];
+        if (along < 0) along = 0;
+        for (int i = 0; i < 3; i++) eye[i] = v->cam_pos[i] + fwd[i] * along;
+    }
+    f32 reach = A.settings.activate_length;
+    OskRayHit hit;
+    f32 occluder = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit) ? hit.distance : 1e9f;
+    osk_witems_pick(eye, fwd, reach, occluder, &IT.target);
+    OskActorPick pk;
+    u32 ref = osk_actors_pick(eye, fwd, reach, OSK_ACTOR_PICK_DEAD, &pk);
+    if (ref && osk_actors_is_dead(ref) && pk.dist <= occluder + 16.f &&
+        (IT.target.type == OSK_WTARGET_NONE || pk.dist < IT.target.dist)) {
+        memset(&IT.target, 0, sizeof IT.target);
+        IT.target.type = OSK_WTARGET_CORPSE;
+        IT.target.ref = ref;
+        IT.target.base = pk.npc_id;
+        IT.target.dist = pk.dist;
+        memcpy(IT.target.pos, pk.pos, sizeof IT.target.pos);
+    }
+}
+
+static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
+    out[0] = 0;
+    if (t->type == OSK_WTARGET_CONTAINER) osk_items_container_info(t->base, out, cap, NULL);
+    else if (t->type == OSK_WTARGET_CORPSE) {
+        if (!osk_items_npc_name(t->base, out, cap)) snprintf(out, cap, "Body");
+    } else {
+        OskItemInfo it;
+        osk_items_get(t->base, &it);
+        snprintf(out, cap, "%s", it.name);
+    }
+    if (!out[0]) snprintf(out, cap, t->type == OSK_WTARGET_CONTAINER ? "Container" : "Item");
+    items_sanitize(out);
+}
+
+static void items_activate(void) {
+    const OskWorldItemTarget *t = &IT.target;
+    char name[48];
+    items_target_name(t, name, sizeof name);
+    IT.activations++;
+    if (t->type == OSK_WTARGET_ITEM || t->type == OSK_WTARGET_DROPPED) {
+        u64 t0 = osk_time_us();
+        s32 n = osk_witems_take(t);
+        u32 us = (u32)(osk_time_us() - t0);
+        if (n <= 0) { items_notice("Inventory full:", 0, name); return; }
+        items_notice(name, n, t->owned ? "stolen" : "added");
+        u32 started = 0;
+        if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
+            started = osk_quest_item_acquired(osk_quest_app_sys(), t->base, n, 0, 0, t->owned ? 1 : 4);
+        OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
+                 name, (int)n, (unsigned)t->ref, (unsigned)t->base, us, started, (unsigned)osk_inv_player()->n,
+                 (double)osk_inv_weight(osk_inv_player()));
+        return;
+    }
+    memset(&IT.req, 0, sizeof IT.req);
+    IT.req.ref = t->ref;
+    IT.req.base = t->base;
+    IT.req.kind = t->type == OSK_WTARGET_CORPSE ? OSK_CONT_KIND_CORPSE : OSK_CONT_KIND_CONTAINER;
+    IT.req.owned = t->owned;
+    snprintf(IT.req.name, sizeof IT.req.name, "%s", name);
+    IT.req.auto_close_s = IT.autoloot ? 4.f : 0.f;
+    IT.have_req = 1;
+    OSK_LOGI("items: %s %s (ref %08x base %08x)", t->type == OSK_WTARGET_CORPSE ? "search" : "open", name,
+             (unsigned)t->ref, (unsigned)t->base);
+}
+
+int osk_app_take_loot_request(OskAppLootRequest *out) {
+    if (!IT.have_req) return 0;
+    *out = IT.req;
+    IT.have_req = 0;
+    return 1;
+}
+
+void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
+    OskItemInfo it;
+    osk_items_get(form, &it);
+    u32 started = 0;
+    if (osk_quest_app_sys()) started = osk_quest_item_acquired(osk_quest_app_sys(), form, count, 0, container_ref, stolen ? 1 : 0);
+    OSK_LOGI("items: transfer %s x%d from %08x%s, %u quests started; carrying %u stacks %.1f weight", it.name, (int)count,
+             (unsigned)container_ref, stolen ? " (stolen)" : "", started, (unsigned)osk_inv_player()->n,
+             (double)osk_inv_weight(osk_inv_player()));
+}
+
+const OskAppItemInfo *osk_app_item_info(void) { return &IT.info; }
+
+static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w) {
+    if (out->count >= out->capacity) return 0;
+    OskDrawItem *it = &out->items[out->count++];
+    u32 pass = sub->pass;
+    u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
+    u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
+    it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
+                   ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu : 0u);
+    it->mesh = g;
+    it->submesh = sub->submesh;
+    it->pass = (u8)pass;
+    it->lod = 0;
+    it->world = w;
+    it->bones = NULL;
+    return 1;
+}
+
+/* Dropped piles: the item's world model at the pile position (meshes from the mounted paks, residency managed). */
+static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
+        const OskDroppedItem *d = osk_witems_dropped(i);
+        u64 key = 0;
+        if (d && d->world == world && d->cell == cell) {
+            OskItemInfo it;
+            osk_items_get(d->form, &it);
+            key = items_mesh_exists(it.model_key) ? it.model_key : 0;
+        }
+        if (key != IT.drop_key[i]) {
+            if (IT.drop_res[i]) osk_res_release(IT.drop_res[i]);
+            IT.drop_res[i] = key ? osk_res_mesh_acquire(key, 1e5f) : 0;
+            IT.drop_key[i] = key;
+        }
+        if (!IT.drop_res[i] || !F->draws.items) continue;
+        const OskResSubmeshInfo *subs = NULL;
+        u32 n = 0;
+        OskGpuMesh g = osk_res_mesh_draw_info(IT.drop_res[i], &subs, &n, NULL);
+        osk_res_touch(IT.drop_res[i], 1e5f);
+        if (!g) continue;
+        f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+        if (!w) continue;
+        const f32 m[12] = {1, 0, 0, d->pos[0], 0, 1, 0, d->pos[1], 0, 0, 1, d->pos[2]};
+        memcpy(w, m, sizeof m);
+        for (u32 k = 0; k < n; k++) items_emit(&F->draws, g, &subs[k], w);
+    }
+}
+
+/* autoloot.txt (emulator captures, opt-in): from t=6 s take the nearest loose item within 1500 units (teleported
+ * next to it), then open the nearest container (the glue shows the transfer screen, which takes everything and
+ * closes after OskAppLootRequest.auto_close_s), then search the nearest corpse within 4000 units (autocombat kills
+ * one first). Each target: approach, aim 1 s later (prompt visible), CROSS 3 s later. Logs "autoloot: <step>". */
+static void items_autoloot(OskInput *in, f32 dt) {
+    if (!IT.autoloot || IT.auto_step >= 9 || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    IT.auto_t += dt;
+    if (IT.auto_t < IT.auto_next) return;
+    OskWitemsStats ws;
+    osk_witems_stats(&ws);
+    f32 best = 1e12f, pos[3] = {0, 0, 0};
+    /* 3 phases per target: approach (teleport), aim (the prompt shows), CROSS */
+    const u32 phase = IT.auto_step % 3u;
+    u32 want = IT.auto_step < 3 ? OSK_WTARGET_ITEM : IT.auto_step < 6 ? OSK_WTARGET_CONTAINER : OSK_WTARGET_CORPSE;
+    int found = 0;
+    if (want == OSK_WTARGET_CORPSE) {
+        OskActorState as[64];
+        u32 na = osk_actors_list(as, 64);
+        for (u32 i = 0; i < na; i++) {
+            if (!as[i].dead) continue;
+            f32 dx = as[i].pos[0] - A.player.pos[0], dy = as[i].pos[1] - A.player.pos[1], d2 = dx * dx + dy * dy;
+            if (d2 < best && d2 < 4000.f * 4000.f) best = d2, memcpy(pos, as[i].pos, sizeof pos), found = 1;
+        }
+    } else {
+        const OskWorldCell *cells[64];
+        u32 nc = osk_world_ready_cells(cells, 64);
+        for (u32 c = 0; c < nc; c++)
+            for (u32 r = 0; r < cells[c]->ref_count; r++) {
+                const OskCellRef *ref = &cells[c]->refs[r];
+                int is_cont = osk_items_is_container(ref->base_form_id) != 0;
+                int is_item = !is_cont && osk_items_kind(ref->base_form_id) != OSK_ITEM_NONE;
+                if ((want == OSK_WTARGET_ITEM ? !is_item : !is_cont) || (ref->flags & OSK_REFF_MARKER)) continue;
+                if (osk_witems_is_taken(ref->form_id) || !osk_world_ref_enabled(cells[c]->id, r)) continue;
+                f32 dx = ref->pos[0] - A.player.pos[0], dy = ref->pos[1] - A.player.pos[1], d2 = dx * dx + dy * dy;
+                if (d2 < best && d2 < 1500.f * 1500.f && fabsf(ref->pos[2] - A.player.pos[2]) < 200.f)
+                    best = d2, memcpy(pos, ref->sphere, sizeof pos), found = 1;
+            }
+    }
+    if (!found) { /* retry later (cells / the fight may not be ready yet) */
+        IT.auto_next = IT.auto_t + 2.f;
+        if (phase == 0 && IT.auto_t > 90.f) IT.auto_step += 3;
+        return;
+    }
+    if (phase == 0) { /* stand 90 units away, facing it */
+        f32 dx = pos[0] - A.player.pos[0], dy = pos[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
+        if (d > 110.f) {
+            f32 p[3] = {pos[0] - dx / d * 90.f, pos[1] - dy / d * 90.f, -2e9f};
+            osk_app_teleport(p, atan2f(dx, dy));
+        }
+        A.camera.yaw = atan2f(dx, dy);
+        if (A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST; /* the aim below is from the eye */
+        IT.auto_next = IT.auto_t + 1.f;
+        OSK_LOGI("autoloot: approach %s at %.0f %.0f %.0f", want == OSK_WTARGET_ITEM ? "item" : want == OSK_WTARGET_CONTAINER ? "container" : "corpse",
+                 (double)pos[0], (double)pos[1], (double)pos[2]);
+    } else { /* aim (pitch at the target from where the player stands); phase 2 also presses CROSS */
+        f32 eye_z = A.player.pos[2] + osk_player_eye_height(&A.player);
+        f32 dx = pos[0] - A.player.pos[0], dy = pos[1] - A.player.pos[1];
+        if (A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
+        A.camera.yaw = atan2f(dx, dy);
+        A.camera.pitch = atan2f(pos[2] + (want == OSK_WTARGET_CORPSE ? 20.f : 0.f) - eye_z, sqrtf(dx * dx + dy * dy));
+        if (phase == 2) {
+            in->pressed |= OSK_BTN_CROSS;
+            IT.auto_next = IT.auto_t + (want == OSK_WTARGET_ITEM ? 6.f : 10.f);
+        } else {
+            IT.auto_next = IT.auto_t + 3.f;
+        }
+        OSK_LOGI("autoloot: %s the %s (%s)", phase == 2 ? "CROSS at" : "aim at",
+                 want == OSK_WTARGET_ITEM ? "item" : want == OSK_WTARGET_CONTAINER ? "container" : "corpse",
+                 IT.prompt[0] ? IT.prompt : "no prompt yet");
+    }
+    IT.auto_step++;
+}
+
+static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
+    if (!IT.ok) return in;
+    u64 t0 = osk_time_us();
+    OSK_ZONE_BEGIN("items");
+    IT.frame++;
+    if (osk_inv_equip_revision() != IT.equip_rev) items_apply_equipment();
+    f32 d[3] = {0.f, 0.f, 0.f};
+    osk_inv_effects_tick(dt, d);
+    if (CB.ok && (d[0] > 0.f || d[1] > 0.f || d[2] > 0.f) && !CB.pc.dead)
+        for (int k = 0; k < 3; k++) {
+            CB.pc.av.cur[k] += d[k];
+            if (CB.pc.av.cur[k] > CB.pc.av.base[k]) CB.pc.av.cur[k] = CB.pc.av.base[k];
+        }
+    if (osk_witems_revision() != IT.witems_rev) {
+        IT.witems_rev = osk_witems_revision();
+        osk_world_ref_state_changed(); /* taken refs vanish on the next world update */
+    }
+    u32 world = DR.interior ? 0 : DR.cur_world, cell = DR.interior ? DR.interior_cell : 0;
+    osk_witems_set_player(A.player.pos, A.player.heading, world, cell);
+    IT.notice_t -= dt;
+    IT.in = in ? *in : (OskInput){0};
+    if (!app_paused()) items_autoloot(&IT.in, dt);
+    u64 tp = osk_time_us();
+    items_target(&F->view);
+    u32 pick_us = (u32)(osk_time_us() - tp);
+    const OskWorldItemTarget *t = &IT.target;
+    if (t->type != OSK_WTARGET_NONE) {
+        char name[48];
+        items_target_name(t, name, sizeof name);
+        const char *verb = t->type == OSK_WTARGET_CONTAINER ? "Open" : t->type == OSK_WTARGET_CORPSE ? "Search"
+                           : t->owned ? "Steal" : "Take";
+        if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~ %s %.40s (%d)", verb, name, (int)t->count);
+        else snprintf(IT.prompt, sizeof IT.prompt, "~ %s %.47s", verb, name);
+    } else if (IT.notice_t > 0.f) {
+        snprintf(IT.prompt, sizeof IT.prompt, "%s", IT.notice);
+    } else {
+        IT.prompt[0] = 0;
+    }
+    u64 ta = osk_time_us();
+    u32 act_us = 0;
+    if ((IT.in.pressed & OSK_BTN_CROSS) && t->type != OSK_WTARGET_NONE && !app_paused()) {
+        items_activate();
+        IT.in.pressed &= ~(u32)OSK_BTN_CROSS; /* not also a talk */
+        act_us = (u32)(osk_time_us() - ta);
+    }
+    items_draws(F, world, cell);
+    OSK_ZONE_END();
+    IT.info.frame_us = (u32)(osk_time_us() - t0);
+    if (IT.info.frame_us > IT.info.max_frame_us) IT.info.max_frame_us = IT.info.frame_us;
+    IT.info.pick_us = pick_us;
+    if (act_us) IT.info.last_activate_us = act_us;
+    IT.info.target_type = t->type;
+    IT.info.target_ref = t->ref;
+    IT.info.target_base = t->base;
+    IT.info.activations = IT.activations;
+    snprintf(IT.info.prompt, sizeof IT.info.prompt, "%s", IT.prompt);
+    if ((IT.frame % 1800u) == 900u) {
+        OskWitemsStats ws;
+        OskItemDbStats ds;
+        osk_witems_stats(&ws);
+        osk_items_stats(&ds);
+        OSK_LOGI("items: index %u (%u items, %u containers, %u overflow) | taken %u dropped %u stored %u | carrying %u "
+                 "stacks %.1f weight %d gold | cache %u hits %u misses %u row reads | frame %u us (max %u)",
+                 ws.indexed, ws.indexed_items, ws.indexed_containers, ws.index_overflow, ws.taken, ws.dropped,
+                 ws.containers_stored, (unsigned)osk_inv_player()->n, (double)osk_inv_weight(osk_inv_player()),
+                 (int)osk_inv_count(osk_inv_player(), OSK_FORM_GOLD), ds.cache_hits, ds.cache_misses, ds.row_reads,
+                 IT.info.frame_us, IT.info.max_frame_us);
+    }
+    return in ? &IT.in : NULL;
+}
+
+static const char *items_prompt(void) { return IT.ok ? IT.prompt : ""; }
+
+static void items_save(OskSaveWriter *w) {
+    if (!IT.ok) return;
+    static const u32 ids[3] = {OSK_SAVE_CHUNK_INVENTORY, OSK_SAVE_CHUNK_WORLD_ITEMS, OSK_SAVE_CHUNK_LOOT};
+    for (int i = 0; i < 3; i++) {
+        u32 room = 0;
+        u8 *dst = osk_save_begin(w, ids[i], 1, &room);
+        u32 n = !dst ? 0 : i == 0 ? osk_inv_save(dst, room) : i == 1 ? osk_witems_save(dst, room) : osk_loot_save(dst, room);
+        osk_save_end(w, n);
+        if (!n) w->overflow = 1;
+    }
+}
+
+static void items_load(const OskSaveImage *img) {
+    if (!IT.ok) return;
+    u32 sz = 0;
+    osk_witems_reset(); /* taken set, dropped piles, container store */
+    const void *p = osk_save_find(img, OSK_SAVE_CHUNK_WORLD_ITEMS, &sz, NULL);
+    if (p && osk_witems_load(p, sz) != OSK_OK) OSK_LOGW("items: WITM chunk invalid (ignored)");
+    p = osk_save_find(img, OSK_SAVE_CHUNK_LOOT, &sz, NULL);
+    if (p && osk_loot_load(p, sz) != OSK_OK) OSK_LOGW("items: LOOT chunk invalid (ignored)");
+    p = osk_save_find(img, OSK_SAVE_CHUNK_INVENTORY, &sz, NULL);
+    if (!p || osk_inv_load(p, sz) != OSK_OK) {
+        if (p) OSK_LOGW("items: INVT chunk invalid: starting inventory");
+        osk_inv_player_reset(); /* saves made before I1: the G1 starting set */
+    }
+    IT.equip_rev = 0; /* re-applied on the next frame */
+    IT.have_req = 0;
+    IT.notice_t = 0.f;
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -1680,6 +2209,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     actors_frame(NULL, 0.f); /* F3: actors init */
     quest_step(-1.f, NULL);  /* Q1: quests init (+ Q2 dialogue) */
     combat_init();           /* G1: player body, combat, HUD */
+    items_init();            /* I1: item tables, starting inventory, world item hooks */
     if (!cfg->free_camera) { /* hold the player until the spawn cell's static collision is in place */
         DR.phase = OSK_APP_TRANSITION_LOADING;
         DR.load_start_us = osk_time_us();
@@ -1808,6 +2338,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_END();
 
     actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
+    in = items_frame(F, in, dt); /* I1: equipment/effects, item + container + corpse activation (consumes CROSS) */
     combat_frame(F, in, dt); /* G1: player body + combat + HUD */
 
     OSK_ZONE_BEGIN("audio");
@@ -1873,6 +2404,7 @@ const char *osk_app_hud_text(void) {
 void osk_app_shutdown(void) {
     for (u32 k = 0; k < 2; k++)
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
+    items_shutdown();
     combat_shutdown();
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
@@ -2096,6 +2628,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
         if (!n) w.overflow = 1;
     }
     combat_save(&w); /* A1: ACTR + CMBT */
+    items_save(&w);  /* I1: INVT + WITM + LOOT */
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -2143,6 +2676,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         r = OSK_ERR_FORMAT;
     }
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
+    items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
         memcpy(&SV.env, ep, sizeof SV.env);

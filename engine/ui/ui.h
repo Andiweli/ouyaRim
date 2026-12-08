@@ -35,6 +35,8 @@ typedef enum OskUiScreen {
     OSK_UI_MAP,
     OSK_UI_SETTINGS,
     OSK_UI_CONFIRM_QUIT,
+    OSK_UI_INVENTORY,  /* I1: player inventory (SELECT hold in game, or the pause menu) */
+    OSK_UI_CONTAINER,  /* I1: container / corpse transfer (osk_ui_open_container) */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -136,6 +138,29 @@ u32 osk_ui_journal_objectives(struct OskQuestSys *qs, u32 quest, OskUiJournalObj
 
 /* "Riverwood" (nearest map marker within 12000 units), "INTERIOR xxxxxxxx" or "CELL x y". */
 void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c);
+
+/* ---- inventory + container screens (ui_inventory.c, Agent I1) ----
+ * They operate on engine/inventory directly (equip/use/drop/transfer); the app observes the inventory and equipment
+ * revisions (combat stats, body visuals) and saves the result. CIRCLE/START close: back to the pause menu when the
+ * inventory was opened from it, otherwise back to the game (OSK_UI_ACT_RESUME). */
+typedef struct OskUiItemListener {
+    /* item moved from a container/corpse into the player inventory (quest 'AIPL' story event, ...) */
+    void (*acquired)(void *user, u32 form, s32 count, u32 container_ref, int stolen);
+    void *user;
+} OskUiItemListener;
+void osk_ui_set_item_listener(const OskUiItemListener *l);
+void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
+/* Opens the transfer screen for a container/corpse ref (osk_loot_open). owned: taking marks items stolen (marker
+ * only, no crime system). auto_close_s > 0 (captures): take everything and close after that many seconds.
+ * Returns 0 when the container store is full. */
+int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *name, f32 auto_close_s);
+typedef struct OskUiInvStats {
+    u32 builds;        /* list rebuilds (on inventory revision / category change) */
+    u32 last_build_us, max_build_us;
+    u32 last_draw_us, max_draw_us;
+    u32 transfers;
+} OskUiInvStats;
+void osk_ui_inventory_stats(OskUiInvStats *out);
 
 /* Shared string helper: copies with the debug-font sanitising rules. */
 void osk_ui_sanitize(char *dst, u32 cap, const char *src);

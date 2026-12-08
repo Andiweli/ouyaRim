@@ -101,6 +101,7 @@ struct OskQuestSys {
     u32 unknown_funcs[16];   /* first unknown condition functions seen (log once) */
     /* Q3 */
     OskQuestWorldFns wf;
+    OskQuestItemFns itf;     /* I1: real inventories */
     s32 clock_glob[6];       /* GLOB row of GameYear, GameMonth, GameDay, GameHour, GameDaysPassed, TimeScale (-1 none) */
     f32 clock_written[6];    /* values last written by osk_quest_sys_sync_clock */
     int clock_external;      /* sync_clock called: the game owns the clock */
@@ -133,5 +134,9 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
+
+/* I1: inventory hooks (quest_world.c): app inventory first, KV_ITEM fallback */
+s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
+void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
 
 #endif

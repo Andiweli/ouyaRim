@@ -93,6 +93,7 @@ typedef struct BRig {
 } BRig;
 
 typedef struct BStatic {
+    u64 key;
     OskResMesh res;
     f32 axis_tip[3]; /* blade tip in mesh space (largest bounds extent) */
     int ok;
@@ -193,9 +194,9 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
     return (int)n;
 }
 
-static int skin_load(BSkin *s, const OskAnimSkeleton *sk, const char *path) {
+static int skin_load_key(BSkin *s, const OskAnimSkeleton *sk, u64 key) {
     memset(s, 0, sizeof *s);
-    s->key = osk_path_key(path);
+    s->key = key;
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(s->key, &pak);
     OskMeshHeader h;
@@ -247,6 +248,10 @@ static int skin_load(BSkin *s, const OskAnimSkeleton *sk, const char *path) {
     return ok;
 }
 
+static int skin_load(BSkin *s, const OskAnimSkeleton *sk, const char *path) {
+    return skin_load_key(s, sk, osk_path_key(path));
+}
+
 static void rig_meshes(BRig *r, const char *const *list) {
     for (u32 i = 0; list && list[i] && r->skin_count < BMAX_MESH; i++) {
         if (skin_load(&r->skin[r->skin_count], &r->skel, list[i])) r->skin_count++;
@@ -254,15 +259,14 @@ static void rig_meshes(BRig *r, const char *const *list) {
     }
 }
 
-static void static_load(BStatic *s, const char *path) {
+static void static_load_key(BStatic *s, u64 key, const char *path) {
     memset(s, 0, sizeof *s);
-    if (!path || !*path) return;
-    u64 key = osk_path_key(path);
+    if (!key) return;
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(key, &pak);
     OskMeshHeader h;
     if (!e || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h || h.magic != OSK_MESH_MAGIC) {
-        OSK_LOGW("body: static mesh %s missing", path);
+        OSK_LOGW("body: static mesh %s missing", path ? path : "(by key)");
         return;
     }
     int ax = 0;
@@ -274,6 +278,12 @@ static void static_load(BStatic *s, const char *path) {
     s->axis_tip[ax] = best;
     s->res = osk_res_mesh_acquire(key, 1e6f);
     s->ok = 1;
+    s->key = key;
+}
+
+static void static_load(BStatic *s, const char *path) {
+    if (!path || !*path) { memset(s, 0, sizeof *s); return; }
+    static_load_key(s, osk_path_key(path), path);
 }
 
 void osk_body_default_config(OskBodyConfig *cfg) {
@@ -338,6 +348,65 @@ void osk_body_shutdown(void) {
     free(B.pa);
     if (B.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)B.tracked);
     memset(&B, 0, sizeof B);
+}
+
+/* ------------------------------------------------------------------ equipment (I1) */
+static void skin_free(BSkin *s) {
+    if (s->res) osk_res_release(s->res);
+    B.tracked -= s->entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * s->submesh_count;
+    free(s->subs); free(s->entry_skel); free(s->entry_inv);
+    memset(s, 0, sizeof *s);
+}
+
+/* Keeps skins already in `keys`, frees the others, loads the missing ones (order = keys order). Returns loaded. */
+static u32 rig_set(BRig *r, const u64 *keys, u32 n) {
+    if (!r->ok) return 0;
+    BSkin old[BMAX_MESH];
+    u32 nold = r->skin_count;
+    memcpy(old, r->skin, sizeof(BSkin) * nold);
+    u8 kept[BMAX_MESH] = {0};
+    r->skin_count = 0;
+    u32 loaded = 0;
+    for (u32 i = 0; i < n && r->skin_count < BMAX_MESH; i++) {
+        if (!keys[i]) continue;
+        int dup = 0;
+        for (u32 k = 0; k < r->skin_count; k++) dup |= r->skin[k].key == keys[i];
+        if (dup) continue;
+        int found = -1;
+        for (u32 k = 0; k < nold && found < 0; k++)
+            if (!kept[k] && old[k].key == keys[i]) found = (int)k;
+        if (found >= 0) {
+            kept[found] = 1;
+            r->skin[r->skin_count++] = old[found];
+        } else if (skin_load_key(&r->skin[r->skin_count], &r->skel, keys[i])) {
+            r->skin_count++;
+            loaded++;
+        } else {
+            OSK_LOGW("body: equipment mesh %016llx missing or not skinned", (unsigned long long)keys[i]);
+        }
+    }
+    for (u32 k = 0; k < nold; k++)
+        if (!kept[k]) skin_free(&old[k]);
+    return loaded;
+}
+
+void osk_body_set_equipment(const OskBodyEquip *e) {
+    if (!B.ok || !e) return;
+    size_t before = B.tracked;
+    u32 l3 = rig_set(&B.r3, e->meshes_3rd, e->count_3rd < BMAX_MESH ? e->count_3rd : BMAX_MESH);
+    u32 l1 = rig_set(&B.r1, e->meshes_1st, e->count_1st < BMAX_MESH ? e->count_1st : BMAX_MESH);
+    if (B.weapon.key != e->weapon_key) {
+        if (B.weapon.res) osk_res_release(B.weapon.res);
+        static_load_key(&B.weapon, e->weapon_key, NULL);
+    }
+    if (B.shield.key != e->shield_key) {
+        if (B.shield.res) osk_res_release(B.shield.res);
+        static_load_key(&B.shield, e->shield_key, NULL);
+    }
+    B.blade_ok = 0;
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)B.tracked - (ptrdiff_t)before);
+    OSK_LOGI("body: equipment 3rd %u meshes (%u new), 1st %u (%u new), weapon %s, shield %s", B.r3.skin_count, l3,
+             B.r1.skin_count, l1, B.weapon.ok ? "yes" : "none", B.shield.ok ? "yes" : "none");
 }
 
 /* ------------------------------------------------------------------ timing API */

@@ -14,6 +14,41 @@ void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns) {
     else memset(&qs->wf, 0, sizeof qs->wf);
 }
 
+void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns) {
+    if (!qs) return;
+    if (fns) qs->itf = *fns;
+    else memset(&qs->itf, 0, sizeof qs->itf);
+}
+
+s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
+    if (qs->itf.count) {
+        s32 n = qs->itf.count(qs->itf.user, container, item);
+        if (n >= 0) return n;
+    }
+    u32 *k = osk_q_kv(qs, KV_ITEM, container, item, 0);
+    return k && (s32)*k > 0 ? (s32)*k : 0;
+}
+
+void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count) {
+    if (qs->itf.add && qs->itf.add(qs->itf.user, container, item, count) >= 0) return;
+    u32 *v = osk_q_kv(qs, KV_ITEM, container, item, 1);
+    if (v) *v = (u32)((s32)*v + count);
+}
+
+u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type) {
+    if (!qs) return 0;
+    OskStoryEvent ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = OSK_FOURCC('A', 'I', 'P', 'L');
+    ev.ref1 = owner;
+    ev.ref2 = container;
+    ev.loc1 = osk_quest_player_location(qs);
+    ev.keyword = item;
+    ev.value1 = acquire_type;
+    ev.value2 = count;
+    return osk_quest_story_event(qs, &ev);
+}
+
 void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out) { *out = qs->q3; }
 
 const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref) {

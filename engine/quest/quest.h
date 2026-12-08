@@ -204,6 +204,21 @@ typedef struct OskQuestWorldFns {
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
+/* I1: real inventories behind AddItem / RemoveItem / GetItemCount (natives) and the GetItemCount / GetGold
+ * conditions. count(): items of `item` held by `container`, -1 = not handled (the quest module's own per-ref counts
+ * are used, as before). add(): count > 0 adds, < 0 removes; returns the amount changed, or -1 = not handled. The app
+ * handles the player (0x14) through engine/inventory. */
+typedef struct OskQuestItemFns {
+    s32 (*count)(void *user, u32 container, u32 item);
+    s32 (*add)(void *user, u32 container, u32 item, s32 count);
+    void *user;
+} OskQuestItemFns;
+void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
+/* I1: the player picked up / took `item` x count (story manager 'AIPL' event: R1 owner, R2 original container
+ * (0 = picked up from the world), L1 player location, K1 slot = the item form, V1 acquire type (Skyrim: 4 pick up,
+ * 5 container, 6 dead body, 1 steal), V2 count). Returns the quests started. */
+u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type);
+
 /* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
  * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 killer,
  * R2 victim, L1 the victim's location (player location fallback)). Returns the quests the event started; a victim

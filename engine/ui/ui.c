@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "quest/quest.h"
+#include "ui/ui_internal.h"
 
 /* Layout: 960x544, 12 px glyph advance, 18 px line pitch (gfx debug text). */
 #define GW 12
@@ -53,6 +54,7 @@ static struct {
     int map_scale;
     f32 map_center[2];
     int map_follow, map_all;
+    OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
 } U;
 
 /* ------------------------------------------------------------------ helpers */
@@ -97,6 +99,10 @@ static void bar(const OskUiDraw *d, int x, int y, int cols) {
     b[cols] = 0;
     d->text(d->user, x, y, C_BAR, b);
 }
+
+/* shared with ui_inventory.c (ui_internal.h) */
+void ui_panel(const OskUiDraw *d, int x, int y, int cols, int rows, int layers) { panel(d, x, y, cols, rows, layers); }
+void ui_bar(const OskUiDraw *d, int x, int y, int cols) { bar(d, x, y, cols); }
 
 static void fmt_playtime(char *out, size_t cap, u64 ms) {
     u64 m = ms / 60000u;
@@ -150,6 +156,11 @@ static void enter(OskUiScreen s) {
     if ((s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_TITLE) && !osk_save_io_busy()) osk_save_io_scan();
 }
 
+void ui_enter_screen(OskUiScreen s, OskUiScreen back) {
+    U.inv_back = back;
+    enter(s);
+}
+
 void osk_ui_open(OskUiScreen s) {
     if (s == OSK_UI_PAUSE) U.m[s].sel = 0;
     if (s == OSK_UI_TITLE) U.m[s].sel = osk_save_io_latest() >= 0 ? 0 : 1;
@@ -157,9 +168,9 @@ void osk_ui_open(OskUiScreen s) {
 }
 
 /* ------------------------------------------------------------------ menus */
-enum { P_RESUME, P_QUICKSAVE, P_SAVE, P_LOAD, P_JOURNAL, P_MAP, P_SETTINGS, P_QUIT, P_COUNT };
-static const char *k_pause[P_COUNT] = {"RESUME", "QUICK SAVE", "SAVE GAME", "LOAD GAME", "JOURNAL", "MAP", "SETTINGS",
-                                       "QUIT TO TITLE"};
+enum { P_RESUME, P_QUICKSAVE, P_SAVE, P_LOAD, P_INVENTORY, P_JOURNAL, P_MAP, P_SETTINGS, P_QUIT, P_COUNT };
+static const char *k_pause[P_COUNT] = {"RESUME", "QUICK SAVE", "SAVE GAME", "LOAD GAME", "INVENTORY", "JOURNAL", "MAP",
+                                       "SETTINGS", "QUIT TO TITLE"};
 enum { T_CONTINUE, T_NEW, T_LOAD, T_SETTINGS, T_COUNT };
 static const char *k_title[T_COUNT] = {"CONTINUE", "NEW GAME", "LOAD GAME", "SETTINGS"};
 enum { S_TIMESCALE, S_HUD, S_INVERT, S_MUSIC, S_BACK, S_COUNT };
@@ -208,6 +219,14 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     }
     int ok = (pressed & OSK_BTN_CROSS) != 0, back = (pressed & OSK_BTN_CIRCLE) != 0;
     int left = (pressed & OSK_BTN_LEFT) != 0, right = (pressed & OSK_BTN_RIGHT) != 0;
+    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) { /* I1 (ui_inventory.c) */
+        int start = (pressed & OSK_BTN_START) != 0;
+        if (start || ui_inv_update(U.screen, pressed, dt)) {
+            if (U.inv_back == OSK_UI_PAUSE && !start) enter(OSK_UI_PAUSE);
+            else { U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_RESUME; }
+        }
+        return ev;
+    }
     if ((pressed & OSK_BTN_START) && U.root == OSK_UI_PAUSE) { /* START always resumes from an in-game menu */
         U.screen = OSK_UI_NONE;
         ev.action = OSK_UI_ACT_RESUME;
@@ -242,6 +261,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
             break;
         case P_SAVE: enter(OSK_UI_SAVE); break;
         case P_LOAD: enter(OSK_UI_LOAD); break;
+        case P_INVENTORY: ui_inv_enter(OSK_UI_INVENTORY); ui_enter_screen(OSK_UI_INVENTORY, OSK_UI_PAUSE); break;
         case P_JOURNAL: enter(OSK_UI_JOURNAL); break;
         case P_MAP: enter(OSK_UI_MAP); break;
         case P_SETTINGS: enter(OSK_UI_SETTINGS); break;
@@ -546,6 +566,8 @@ void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
     case OSK_UI_JOURNAL: draw_journal(d, c); break;
     case OSK_UI_MAP: draw_map(d, c); break;
     case OSK_UI_SETTINGS: draw_settings(d); break;
+    case OSK_UI_INVENTORY:
+    case OSK_UI_CONTAINER: ui_inv_draw(U.screen, d); break;
     case OSK_UI_CONFIRM_QUIT: {
         static const char *yn[2] = {"NO - KEEP PLAYING", "YES - QUIT TO TITLE"};
         draw_list_menu(d, "QUIT TO TITLE?", yn, 2, U.m[OSK_UI_CONFIRM_QUIT].sel, NULL, "UNSAVED PROGRESS WILL BE LOST");

@@ -24,6 +24,7 @@
 typedef struct EnableCell {
     const OskWorldCell *cell;
     u8 *mask;                       /* ref_count bytes, 1 = hidden; NULL when the cell has no candidates */
+    u8 *cand;                       /* I1: ref_count bytes after mask, 1 = candidate (computed once per cell) */
     const OskCellEnableParent *ep;  /* enable parent table (bounds-checked) */
     u32 ep_count;
     u32 hidden;
@@ -37,16 +38,37 @@ static struct {
     OskShimHeap *heap;
     OskWorldRefStateFn fn;
     void *user;
+    OskWorldRefCandidateFn cand_fn; /* I1: extra candidates (pickable items) */
+    void *cand_user;
     int dirty;
     u32 last_eval;
     u32 hidden_total;
 } E;
 
+static void cell_setup(EnableCell *ec);
+
+static void setup_all(void) { /* candidate sets depend on the installed callbacks: rebuild for loaded cells */
+    if (!E.init) return;
+    for (u32 ci = 0; ci < E.max_cells; ci++)
+        if (E.cells[ci].cell) cell_setup(&E.cells[ci]);
+}
+
 void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user) {
     E.fn = fn;
     E.user = user;
     E.dirty = 1;
+    setup_all();
 }
+
+/* I1: pickable items (taken refs disappear through the state callback) are candidates besides persistent refs. */
+void osk_world_set_ref_candidate_fn(OskWorldRefCandidateFn fn, void *user) {
+    E.cand_fn = fn;
+    E.cand_user = user;
+    E.dirty = 1;
+    setup_all();
+}
+
+void osk_world_ref_state_changed(void) { E.dirty = 1; }
 
 OskResult we_init(u32 max_cells) {
     memset(&E, 0, sizeof E);
@@ -74,7 +96,29 @@ void we_shutdown(void) {
 static int candidate(const OskCellRef *r) {
     if (r->flags & OSK_REFF_MARKER) return 0;
     if (r->flags & OSK_REFF_ENABLE_PARENT) return 1;
-    return E.fn && (r->flags & OSK_REFF_PERSISTENT);
+    if (E.fn && (r->flags & OSK_REFF_PERSISTENT)) return 1;
+    return E.fn && E.cand_fn && E.cand_fn(E.cand_user, r);
+}
+
+/* Candidate flags + hidden mask of a ready cell (once per cell, or when the callbacks change). */
+static void cell_setup(EnableCell *ec) {
+    const OskWorldCell *c = ec->cell;
+    if (ec->mask) oskshim_heap_free(E.heap, ec->mask);
+    ec->mask = ec->cand = NULL;
+    ec->hidden = 0;
+    u32 n = 0, rc = c->ref_count ? c->ref_count : 1;
+    u8 *tmp = NULL;
+    for (u32 i = 0; i < c->ref_count; i++) {
+        if (!candidate(&c->refs[i])) continue;
+        if (!tmp) {
+            tmp = (u8 *)oskshim_heap_alloc(E.heap, 2u * rc);
+            if (!tmp) { OSK_LOGW("world: enable-state heap full (cell %08x)", (unsigned)c->form_id); return; }
+            memset(tmp, 0, 2u * rc);
+        }
+        tmp[rc + i] = 1;
+        n++;
+    }
+    if (n) ec->mask = tmp, ec->cand = tmp + rc;
 }
 
 void we_cell_event(u32 id, const OskWorldCell *c, int ready, u32 payload_size) {
@@ -94,13 +138,7 @@ void we_cell_event(u32 id, const OskWorldCell *c, int ready, u32 payload_size) {
         ec->ep = (const OskCellEnableParent *)((const u8 *)h + h->enable_parent_offset);
         ec->ep_count = h->enable_parent_count;
     }
-    u32 n = 0;
-    for (u32 i = 0; i < c->ref_count; i++) n += candidate(&c->refs[i]);
-    if (n) {
-        ec->mask = (u8 *)oskshim_heap_alloc(E.heap, c->ref_count ? c->ref_count : 1);
-        if (ec->mask) memset(ec->mask, 0, c->ref_count);
-        else OSK_LOGW("world: enable-state heap full (cell %08x)", (unsigned)c->form_id);
-    }
+    cell_setup(ec);
     E.dirty = 1;
 }
 
@@ -173,8 +211,7 @@ void we_update(u32 frame) {
         if (!ec->cell || !ec->mask) continue;
         ec->hidden = 0;
         for (u32 i = 0; i < ec->cell->ref_count; i++) {
-            const OskCellRef *r = &ec->cell->refs[i];
-            u8 h = candidate(r) ? (u8)ref_hidden(ci, i, 0) : 0;
+            u8 h = ec->cand[i] ? (u8)ref_hidden(ci, i, 0) : 0;
             ec->mask[i] = h;
             ec->hidden += h;
         }

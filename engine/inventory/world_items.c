@@ -1,0 +1,324 @@
+/* World items: pickable ref index of the loaded cells, taken set, activation picking, dropped items and the WITM
+ * save blob (see inventory.h). Agent I1. */
+#include "inventory/inventory.h"
+#include "inventory/inv_internal.h"
+
+#include <osk/world.h>
+
+#include <math.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/profile.h"
+#include "world/world.h"
+
+typedef struct IndexEnt {
+    u32 cell_id;
+    u32 ref, base;
+    u16 ref_index;
+    u8 type;          /* OSK_WTARGET_ITEM / CONTAINER */
+    u8 kind;
+    f32 sphere[4];
+} IndexEnt;           /* 36 B */
+
+static struct {
+    IndexEnt idx[OSK_WITEMS_INDEX_MAX];
+    u32 nidx;
+    u32 taken[OSK_WITEMS_TAKEN_MAX]; /* sorted */
+    u32 ntaken;
+    u32 revision;
+    OskDroppedItem drop[OSK_WITEMS_DROPPED_MAX];
+    u32 space_world, space_cell;
+    f32 player_pos[3], player_heading;
+    OskWitemsStats st;
+} W;
+
+void osk_witems_reset(void) {
+    u32 nidx = W.nidx;
+    static IndexEnt keep[OSK_WITEMS_INDEX_MAX]; /* the index describes loaded cells: survives a reset */
+    memcpy(keep, W.idx, sizeof(IndexEnt) * nidx);
+    u32 sw = W.space_world, sc = W.space_cell, rev = W.revision;
+    f32 pp[3] = {W.player_pos[0], W.player_pos[1], W.player_pos[2]}, ph = W.player_heading;
+    memset(&W, 0, sizeof W);
+    memcpy(W.idx, keep, sizeof(IndexEnt) * nidx);
+    W.nidx = nidx;
+    W.space_world = sw, W.space_cell = sc;
+    memcpy(W.player_pos, pp, sizeof pp), W.player_heading = ph;
+    W.revision = rev + 1;
+    inv_loot_reset();
+}
+
+u32 osk_inventory_static_bytes(void) {
+    return (u32)(sizeof W + OSK_INV_PLAYER_CAP * sizeof(OskInvStack) +
+                 OSK_CONT_MAX * (OSK_CONT_STACKS * sizeof(OskInvStack) + 32u) + 512u * (sizeof(OskItemInfo) + 8u));
+}
+
+/* ------------------------------------------------------------------ taken set */
+static int taken_pos(u32 ref, u32 *pos) {
+    u32 lo = 0, hi = W.ntaken;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (W.taken[mid] < ref) lo = mid + 1;
+        else hi = mid;
+    }
+    *pos = lo;
+    return lo < W.ntaken && W.taken[lo] == ref;
+}
+
+int osk_witems_is_taken(u32 ref) {
+    u32 p;
+    return ref && taken_pos(ref, &p);
+}
+
+void osk_witems_set_taken(u32 ref, int taken) {
+    u32 p;
+    int have = taken_pos(ref, &p);
+    if (taken && !have) {
+        if (W.ntaken >= OSK_WITEMS_TAKEN_MAX) { OSK_LOGW("items: taken-ref set full (%u)", OSK_WITEMS_TAKEN_MAX); return; }
+        memmove(&W.taken[p + 1], &W.taken[p], (W.ntaken - p) * 4u);
+        W.taken[p] = ref;
+        W.ntaken++;
+        W.revision++;
+    } else if (!taken && have) {
+        memmove(&W.taken[p], &W.taken[p + 1], (W.ntaken - p - 1) * 4u);
+        W.ntaken--;
+        W.revision++;
+    }
+}
+
+u32 osk_witems_taken_count(void) { return W.ntaken; }
+u32 osk_witems_revision(void) { return W.revision; }
+
+/* ------------------------------------------------------------------ index */
+int osk_witems_ref_candidate(const OskCellRef *r) {
+    if (r->flags & OSK_REFF_MARKER) return 0;
+    return osk_items_kind(r->base_form_id) != OSK_ITEM_NONE;
+}
+
+void osk_witems_cell_event(int ready, const OskWorldCell *c) {
+    if (!c) return;
+    u64 t0 = osk_time_us();
+    u32 w = 0;
+    for (u32 i = 0; i < W.nidx; i++) /* drop the cell's entries (also on READY: the id may be reused) */
+        if (W.idx[i].cell_id != c->id) W.idx[w++] = W.idx[i];
+    W.nidx = w;
+    if (ready) {
+        for (u32 i = 0; i < c->ref_count && i < 0xFFFFu; i++) {
+            const OskCellRef *r = &c->refs[i];
+            if ((r->flags & OSK_REFF_MARKER) || !(r->sphere[3] > 0.f)) continue;
+            u8 type = 0, kind = 0;
+            if ((r->flags & OSK_REFF_CONTAINER) || osk_items_is_container(r->base_form_id)) type = OSK_WTARGET_CONTAINER;
+            else if ((kind = osk_items_kind(r->base_form_id)) != OSK_ITEM_NONE) type = OSK_WTARGET_ITEM;
+            if (!type) continue;
+            if (W.nidx >= OSK_WITEMS_INDEX_MAX) { W.st.index_overflow++; continue; }
+            IndexEnt *e = &W.idx[W.nidx++];
+            e->cell_id = c->id;
+            e->ref = r->form_id;
+            e->base = r->base_form_id;
+            e->ref_index = (u16)i;
+            e->type = type;
+            e->kind = kind;
+            memcpy(e->sphere, r->sphere, sizeof e->sphere);
+        }
+    }
+    W.st.indexed = W.nidx;
+    W.st.last_index_us = (u32)(osk_time_us() - t0);
+}
+
+/* ------------------------------------------------------------------ picking */
+void osk_witems_set_player(const f32 pos[3], f32 heading, u32 world, u32 cell) {
+    memcpy(W.player_pos, pos, sizeof W.player_pos);
+    W.player_heading = heading;
+    W.space_world = world;
+    W.space_cell = cell;
+}
+
+/* Ray (unit dir) vs sphere: distance along the ray to the closest approach if the ray passes within r. */
+static int ray_sphere(const f32 o[3], const f32 d[3], const f32 c[3], f32 r, f32 *t_out, f32 *miss_out) {
+    f32 v[3] = {c[0] - o[0], c[1] - o[1], c[2] - o[2]};
+    f32 t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+    if (t < -r) return 0;
+    f32 p[3] = {o[0] + d[0] * t - c[0], o[1] + d[1] * t - c[1], o[2] + d[2] * t - c[2]};
+    f32 m2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    if (m2 > r * r) return 0;
+    *t_out = t;
+    *miss_out = sqrtf(m2) / (r > 1e-3f ? r : 1e-3f);
+    return 1;
+}
+
+int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out) {
+    u64 t0 = osk_time_us();
+    memset(out, 0, sizeof *out);
+    f32 best = 1e30f;
+    W.st.picks++;
+    for (u32 i = 0; i < W.nidx; i++) {
+        const IndexEnt *e = &W.idx[i];
+        if (e->type == OSK_WTARGET_ITEM && osk_witems_is_taken(e->ref)) continue;
+        W.st.pick_tests++;
+        /* small items get a forgiving radius; big containers are capped so the aim matters */
+        f32 r = e->sphere[3];
+        if (r < 14.f) r = 14.f;
+        if (r > 64.f) r = 64.f;
+        f32 t, miss;
+        if (!ray_sphere(eye, dir, e->sphere, r, &t, &miss)) continue;
+        f32 near_t = t - r * 0.5f;
+        /* static collision in front only occludes when it is clearly before the target: hits near the target are
+         * its support / container / own collision (items in carts, baskets, on shelves) */
+        f32 slack = r * 1.5f > 40.f ? r * 1.5f : 40.f;
+        if (near_t > reach || occluder < t - slack) continue;
+        if (osk_world_cell(e->cell_id) && !osk_world_ref_enabled(e->cell_id, e->ref_index)) continue; /* script-disabled / enable parent */
+        f32 score = t + miss * 24.f; /* prefer what the crosshair is on */
+        if (score >= best) continue;
+        best = score;
+        out->type = e->type;
+        out->ref = e->ref;
+        out->base = e->base;
+        out->kind = e->kind;
+        out->count = 1;
+        out->dist = t;
+        memcpy(out->pos, e->sphere, sizeof out->pos);
+    }
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
+        const OskDroppedItem *d = &W.drop[i];
+        if (!d->used || d->world != W.space_world || d->cell != W.space_cell) continue;
+        W.st.pick_tests++;
+        f32 c[3] = {d->pos[0], d->pos[1], d->pos[2] + 8.f}, t, miss;
+        if (!ray_sphere(eye, dir, c, 20.f, &t, &miss) || t - 10.f > reach || occluder < t - 40.f) continue;
+        f32 score = t + miss * 24.f;
+        if (score >= best) continue;
+        best = score;
+        out->type = OSK_WTARGET_DROPPED;
+        out->ref = 0xFF000000u | i;
+        out->base = d->form;
+        out->kind = osk_items_kind(d->form);
+        out->count = d->count;
+        out->dist = t;
+        memcpy(out->pos, d->pos, sizeof out->pos);
+    }
+    W.st.last_pick_us = (u32)(osk_time_us() - t0);
+    return out->type != OSK_WTARGET_NONE;
+}
+
+s32 osk_witems_take(const OskWorldItemTarget *t) {
+    OskInventory *inv = osk_inv_player();
+    if (t->type == OSK_WTARGET_ITEM) {
+        if (osk_witems_is_taken(t->ref)) return 0;
+        s32 n = osk_inv_add(inv, t->base, t->count > 0 ? t->count : 1, t->owned ? OSK_INVF_STOLEN : 0);
+        if (n > 0) osk_witems_set_taken(t->ref, 1);
+        return n;
+    }
+    if (t->type == OSK_WTARGET_DROPPED) {
+        u32 i = t->ref & 0xFFFFu;
+        if (i >= OSK_WITEMS_DROPPED_MAX || !W.drop[i].used) return 0;
+        OskDroppedItem *d = &W.drop[i];
+        s32 n = osk_inv_add(inv, d->form, d->count, d->flags);
+        if (n > 0) {
+            d->count -= n;
+            if (d->count <= 0) memset(d, 0, sizeof *d);
+            W.revision++;
+        }
+        return n;
+    }
+    return 0;
+}
+
+s32 osk_witems_drop(u32 idx, s32 count) {
+    OskInventory *inv = osk_inv_player();
+    const u32 world = W.space_world, cell = W.space_cell;
+    f32 pos[3] = {W.player_pos[0] + sinf(W.player_heading) * 48.f, W.player_pos[1] + cosf(W.player_heading) * 48.f,
+                  W.player_pos[2]};
+    if (idx >= inv->n || count <= 0) return 0;
+    OskInvStack s = inv->s[idx];
+    if (s.flags & OSK_INVF_QUEST) return 0;
+    if (count > s.count) count = s.count;
+    OskDroppedItem *d = NULL;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX && !d; i++) /* merge with a pile of the same item right here */
+        if (W.drop[i].used && W.drop[i].form == s.form && W.drop[i].world == world && W.drop[i].cell == cell &&
+            fabsf(W.drop[i].pos[0] - pos[0]) < 1.f && fabsf(W.drop[i].pos[1] - pos[1]) < 1.f)
+            d = &W.drop[i];
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX && !d; i++)
+        if (!W.drop[i].used) d = &W.drop[i];
+    if (!d) return 0;
+    if (!d->used) {
+        memset(d, 0, sizeof *d);
+        d->used = 1;
+        d->form = s.form;
+        memcpy(d->pos, pos, sizeof d->pos);
+        d->world = world;
+        d->cell = cell;
+        d->flags = (u16)(s.flags & OSK_INVF_STOLEN);
+    }
+    s32 n = osk_inv_remove(inv, s.form, count);
+    d->count += n;
+    if (d->count <= 0) memset(d, 0, sizeof *d);
+    W.revision++;
+    return n;
+}
+
+const OskDroppedItem *osk_witems_dropped(u32 i) {
+    return i < OSK_WITEMS_DROPPED_MAX && W.drop[i].used ? &W.drop[i] : NULL;
+}
+
+void osk_witems_stats(OskWitemsStats *o) {
+    W.st.indexed = W.nidx;
+    W.st.indexed_items = W.st.indexed_containers = 0;
+    for (u32 i = 0; i < W.nidx; i++) {
+        W.st.indexed_items += W.idx[i].type == OSK_WTARGET_ITEM;
+        W.st.indexed_containers += W.idx[i].type == OSK_WTARGET_CONTAINER;
+    }
+    W.st.taken = W.ntaken;
+    W.st.dropped = 0;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) W.st.dropped += W.drop[i].used;
+    W.st.containers_stored = osk_loot_stored();
+    *o = W.st;
+}
+
+/* ------------------------------------------------------------------ WITM blob */
+#define WITM_MAGIC OSK_FOURCC('O', 'S', 'W', 'I')
+u32 osk_witems_save(void *dst, u32 cap) {
+    u32 nd = 0;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) nd += W.drop[i].used;
+    u32 need = 16u + W.ntaken * 4u + nd * (u32)sizeof(OskDroppedItem);
+    if (cap < need) return 0;
+    u8 *p = (u8 *)dst;
+    u32 magic = WITM_MAGIC, ver = 1;
+    INV_PUT(p, magic);
+    INV_PUT(p, ver);
+    INV_PUT(p, W.ntaken);
+    INV_PUT(p, nd);
+    memcpy(p, W.taken, W.ntaken * 4u);
+    p += W.ntaken * 4u;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++)
+        if (W.drop[i].used) { memcpy(p, &W.drop[i], sizeof W.drop[i]); p += sizeof W.drop[i]; }
+    return (u32)(p - (u8 *)dst);
+}
+
+OskResult osk_witems_load(const void *src, u32 size) {
+    const u8 *p = (const u8 *)src;
+    u32 magic, ver, nt, nd;
+    if (size < 16) return OSK_ERR_FORMAT;
+    INV_GET(p, magic);
+    INV_GET(p, ver);
+    INV_GET(p, nt);
+    INV_GET(p, nd);
+    if (magic != WITM_MAGIC || ver != 1 || nt > OSK_WITEMS_TAKEN_MAX || nd > OSK_WITEMS_DROPPED_MAX ||
+        size < 16u + nt * 4u + nd * sizeof(OskDroppedItem))
+        return OSK_ERR_FORMAT;
+    for (u32 i = 1; i < nt; i++) { /* must be strictly ascending */
+        u32 a, b;
+        memcpy(&a, p + (i - 1) * 4u, 4);
+        memcpy(&b, p + i * 4u, 4);
+        if (a >= b) return OSK_ERR_FORMAT;
+    }
+    memcpy(W.taken, p, nt * 4u);
+    W.ntaken = nt;
+    p += nt * 4u;
+    memset(W.drop, 0, sizeof W.drop);
+    for (u32 i = 0; i < nd; i++) {
+        memcpy(&W.drop[i], p, sizeof W.drop[i]);
+        W.drop[i].used = 1;
+        p += sizeof W.drop[i];
+    }
+    W.revision++;
+    return OSK_OK;
+}

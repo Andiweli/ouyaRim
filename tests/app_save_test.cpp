@@ -6,6 +6,7 @@
 #include "app_world_test.cpp"
 #undef main
 #include "actor/actor.h"
+#include "inventory/inventory.h"
 #include "save/save.h"
 
 static const OskAppFrame *finish_load(OskInput *in) {
@@ -56,6 +57,15 @@ int main() {
     osk_actors_revive_all();
     osk_actors_command(kDeadA, OSK_ACTOR_CMD_DIE);
     CHECK(osk_actors_is_dead(kDeadA));
+    // I1: inventory, taken refs and a modified container go into INVT / WITM / LOOT
+    const u32 kItem = 0x00ABD001u, kTakenRef = 0x00ABD100u, kChestRef = 0x00ABD200u;
+    OskInventory *pinv = osk_inv_player();
+    CHECK_EQ(osk_inv_add(pinv, kItem, 3, OSK_INVF_STOLEN), 3);
+    osk_witems_set_taken(kTakenRef, 1);
+    OskInventory *chest = osk_loot_open(kChestRef, 0x00ABD201u, OSK_CONT_KIND_CONTAINER);
+    CHECK(chest != nullptr);
+    if (chest) CHECK_EQ(osk_inv_add(chest, kItem, 7, 0), 7);
+    osk_loot_touch(kChestRef);
     // exterior save
     std::vector<u8> a(4u << 20), b(4u << 20);
     OskSaveMeta m{};
@@ -71,11 +81,19 @@ int main() {
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_ACTORS, &asz, nullptr) != nullptr && asz >= 16 + 4);
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, nullptr) != nullptr);
         std::printf("A1 chunks: ACTR %u bytes, CMBT %u bytes\n", asz, csz);
+        u32 isz = 0, wsz = 0, lsz = 0;
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_INVENTORY, &isz, nullptr) != nullptr);
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_WORLD_ITEMS, &wsz, nullptr) != nullptr);
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_LOOT, &lsz, nullptr) != nullptr);
+        std::printf("I1 chunks: INVT %u bytes, WITM %u bytes, LOOT %u bytes\n", isz, wsz, lsz);
         // malformed blob: rejected, state unchanged
         u8 junk[20] = {1, 2, 3};
         CHECK_EQ(osk_actors_load(junk, sizeof junk), OSK_ERR_FORMAT);
         CHECK(osk_actors_is_dead(kDeadA));
     }
+    osk_inv_remove(pinv, kItem, 3); // I1: changes after the exterior save must not survive loading it
+    osk_witems_set_taken(kTakenRef, 0);
+    if (chest) osk_inv_clear(chest);
     osk_actors_command(kDeadB, OSK_ACTOR_CMD_DIE); // after the exterior save: must not survive loading it
     osk_actors_revive_all();
     osk_actors_command(kDeadB, OSK_ACTOR_CMD_DIE);
@@ -105,6 +123,17 @@ int main() {
     CHECK_EQ(osk_app_playtime_ms(), play_ms); // restored from the header
     CHECK(osk_actors_is_dead(kDeadA));          // A1: killed before the save
     CHECK(!osk_actors_is_dead(kDeadB));         // killed after it
+    CHECK_EQ(osk_inv_count(osk_inv_player(), kItem), 3); // I1
+    {
+        int si = osk_inv_find(osk_inv_player(), kItem);
+        CHECK(si >= 0 && (osk_inv_player()->s[si].flags & OSK_INVF_STOLEN));
+    }
+    CHECK(osk_witems_is_taken(kTakenRef));
+    CHECK_EQ(osk_loot_stored(), 1);
+    {
+        OskInventory *c2 = osk_loot_open(kChestRef, 0x00ABD201u, OSK_CONT_KIND_CONTAINER);
+        CHECK(c2 && osk_inv_count(c2, kItem) == 7);
+    }
     std::printf("load exterior: pos %.2f %.2f %.2f (saved %.2f %.2f %.2f)\n", F->player_pos[0], F->player_pos[1],
                 F->player_pos[2], p0[0], p0[1], p0[2]);
     osk_app_pause(0);
@@ -116,6 +145,12 @@ int main() {
     CHECK_EQ(F->interior, 1);
     CHECK_EQ(F->location_form, INTERIOR);
     for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - pi[k]) < 0.01f);
+    CHECK_EQ(osk_inv_count(osk_inv_player(), kItem), 0); // I1: saved after the perturbation
+    CHECK(!osk_witems_is_taken(kTakenRef));
+    {
+        OskInventory *c3 = osk_loot_open(kChestRef, 0x00ABD201u, OSK_CONT_KIND_CONTAINER);
+        CHECK(c3 && osk_inv_count(c3, kItem) == 0);
+    }
     std::printf("load interior: pos %.2f %.2f %.2f (saved %.2f %.2f %.2f)\n", F->player_pos[0], F->player_pos[1],
                 F->player_pos[2], pi[0], pi[1], pi[2]);
     osk_app_pause(0);

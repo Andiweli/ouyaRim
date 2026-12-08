@@ -17,7 +17,8 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
         return 0;
     t->pak = pak;
     t->entry = e;
-    if (t->hdr.key_kind != 0xFFFF && t->hdr.rec_type != OSK_FOURCC('S', 'T', 'R', 'P') && t->hdr.count) {
+    if (t->hdr.key_kind != 0xFFFF && t->hdr.rec_type != OSK_FOURCC('S', 'T', 'R', 'P') &&
+        t->hdr.rec_type != OSK_FOURCC('A', 'S', 'T', 'R') && t->hdr.count) { /* string pools have no key column */
         u32 n = t->hdr.count * 4u;
         if (t->hdr.keys_offset + n > e->size) return 0;
         t->keys = (u32 *)malloc(n);

@@ -110,4 +110,28 @@ typedef struct OskAppCombatInfo {
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
 
+/* ---- items (I1, engine/inventory) ---- */
+/* Container / corpse transfer requested with CROSS. Returns 1 once per request; the glue opens the transfer screen
+ * (engine/ui) on osk_loot_open(ref, base, kind) and pauses. kind = OSK_CONT_KIND_* (inventory.h). */
+typedef struct OskAppLootRequest {
+    u32 ref, base, kind;
+    u32 owned;                 /* owned by someone else: taking = stealing (marker only) */
+    char name[48];
+    f32 auto_close_s;          /* > 0: autoloot capture script (take all + close after that many seconds) */
+} OskAppLootRequest;
+int osk_app_take_loot_request(OskAppLootRequest *out);
+/* The transfer screen moved an item from a container/corpse into the player inventory: fires the quest 'AIPL'
+ * story event (acquire type 1 steal / 0 container) and logs it. */
+void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen);
+/* Turns the autoloot capture script on (as <data_root>autoloot.txt does; osk-sim --autoloot). */
+void osk_app_items_autoloot(int on);
+typedef struct OskAppItemInfo {
+    u32 target_type, target_ref, target_base; /* OSK_WTARGET_* under the crosshair */
+    char prompt[64];
+    u32 frame_us, max_frame_us; /* items_frame cost (platform clock) */
+    u32 pick_us, last_activate_us;
+    u32 activations;
+} OskAppItemInfo;
+const OskAppItemInfo *osk_app_item_info(void);
+
 #endif

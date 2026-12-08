@@ -374,21 +374,24 @@ static int r_activate(OskScriptCall *c, void *u) {
     }
     return ret_b(c, !blocked || ab(c, 1, 0));
 }
-/* minimal inventory: count deltas per (container, item) */
+/* inventory: the app's real inventories for the refs it handles (I1: the player), else count deltas per (container, item) */
 static int r_add_item(OskScriptCall *c, void *u) {
-    u32 *v = osk_q_kv(QS(u), KV_ITEM, sref(QS(u), c), aform(c, 0), 1);
-    if (v) *v = (u32)((s32)*v + ai(c, 1, 1));
+    s32 n = ai(c, 1, 1);
+    if (n > 0) osk_q_item_add(QS(u), sref(QS(u), c), aform(c, 0), n);
     return done(c);
 }
 static int r_remove_item(OskScriptCall *c, void *u) {
-    u32 *v = osk_q_kv(QS(u), KV_ITEM, sref(QS(u), c), aform(c, 0), 1);
-    if (v) *v = (u32)((s32)*v - ai(c, 1, 1));
+    OskQuestSys *qs = QS(u);
+    u32 self = sref(qs, c), item = aform(c, 0);
+    s32 n = ai(c, 1, 1), have = osk_q_item_count(qs, self, item);
+    if (n > have && qs->itf.count && qs->itf.count(qs->itf.user, self, item) >= 0) n = have; /* real inventories never go negative */
+    if (n > 0) osk_q_item_add(qs, self, item, -n);
+    u32 other = c->argc > 3 && c->args[3].type == OSK_SCR_T_OBJECT ? c->args[3].v.u : 0; /* akOtherContainer */
+    if (other && n > 0) osk_q_item_add(qs, other, item, n);
     return done(c);
 }
 static int r_item_count(OskScriptCall *c, void *u) {
-    u32 *v = osk_q_kv(QS(u), KV_ITEM, sref(QS(u), c), aform(c, 0), 0);
-    s32 n = v ? (s32)*v : 0;
-    return ret_i(c, n > 0 ? n : 0);
+    return ret_i(c, osk_q_item_count(QS(u), sref(QS(u), c), aform(c, 0)));
 }
 
 /* ---------------------------------------------------------------- Actor */

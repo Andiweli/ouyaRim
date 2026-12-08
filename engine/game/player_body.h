@@ -72,6 +72,18 @@ void osk_body_update(const OskBodyFrame *f, f32 dt);
 u32 osk_body_build_draws(const OskFrameView *view, OskDrawList *out);
 const OskBodyStats *osk_body_stats(void);
 
+/* I1: equipment visuals. 3rd person: skinned meshes (worn armour + body parts for uncovered slots + head), 1st
+ * person: arms; weapon / shield static meshes (key 0 = none). Pieces already loaded are kept; others are released and
+ * the new ones loaded synchronously (menus / load time). Missing meshes are skipped (logged). */
+typedef struct OskBodyEquip {
+    u64 meshes_3rd[8];
+    u32 count_3rd;
+    u64 meshes_1st[8];
+    u32 count_1st;
+    u64 weapon_key, shield_key;
+} OskBodyEquip;
+void osk_body_set_equipment(const OskBodyEquip *e);
+
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);
 /* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration. */

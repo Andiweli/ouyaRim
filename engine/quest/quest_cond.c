@@ -248,8 +248,8 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_DAY_OF_WEEK: *v = (f32)(((u32)qs->game_days + 1u) % 7u); return 1; /* new game: Morndas, 17 Last Seed */
-    case OSK_CF_GET_ITEM_COUNT: { u32 *k = osk_q_kv(qs, KV_ITEM, subj, p1, 0); *v = k ? (f32)(s32)*k : 0.f; return 1; }
-    case OSK_CF_GET_GOLD: { u32 *k = osk_q_kv(qs, KV_ITEM, subj, 0xF, 0); *v = k ? (f32)(s32)*k : 0.f; return 1; }
+    case OSK_CF_GET_ITEM_COUNT: *v = (f32)osk_q_item_count(qs, subj, p1); return 1; /* I1: real inventory for the player */
+    case OSK_CF_GET_GOLD: *v = (f32)osk_q_item_count(qs, subj, 0xF); return 1;
     case OSK_CF_GET_RELATIONSHIP_RANK: {
         u32 *k = osk_q_kv(qs, KV_REL, subj, RP(p1), 0);
         *v = k ? (f32)((s32)*k - 1000) : 0.f;

@@ -193,6 +193,13 @@ void osk_world_set_portal_culling(int enabled);
  * Called on the main thread from osk_world_update. */
 typedef int (*OskWorldRefStateFn)(void *user, u32 form_id);
 void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user);
+/* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
+ * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
+ * either callback is installed). */
+typedef int (*OskWorldRefCandidateFn)(void *user, const OskCellRef *ref);
+void osk_world_set_ref_candidate_fn(OskWorldRefCandidateFn fn, void *user);
+/* I1: re-evaluate the ref masks on the next osk_world_update (instead of waiting up to 30 updates). */
+void osk_world_ref_state_changed(void);
 /* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
 /* OSKQ water table of the open world (interiors.osk table for interiors), NULL when absent. Valid until the next
