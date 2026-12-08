@@ -157,6 +157,7 @@ typedef struct WorldState {
     u8 portal_rooms[OSK_WORLD_MAX_PORTALS][2]; /* room index or 0xFF (outside / unknown) */
     f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
     u8 room_visible[OSK_WORLD_MAX_ROOMS];
+    u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
 } WorldState;
 
 typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occlusion test */
@@ -1761,8 +1762,6 @@ void osk_world_close(void) {
     W.mode = MODE_CLOSED;
 }
 
-static int cmp_u64(u64 a, u64 b) { return a < b ? -1 : a > b; }
-
 /* ---------------- T-P4 resident worldspace indexes ---------------- */
 static WorldIdx *widx_find(u64 key) {
     for (u32 i = 0; i < W.widx_count; i++)
@@ -1866,9 +1865,36 @@ static u8 *widx_get(const OskPak *pak, const OskPakEntry *e, u64 key) {
     return m;
 }
 
+static void lod_sift(u64 *k, u32 *v, u32 root, u32 n) {
+    for (;;) {
+        u32 c = 2 * root + 1;
+        if (c >= n) return;
+        if (c + 1 < n && k[c + 1] > k[c]) c++;
+        if (k[root] >= k[c]) return;
+        u64 tk = k[root]; k[root] = k[c]; k[c] = tk;
+        u32 tv = v[root]; v[root] = v[c]; v[c] = tv;
+        root = c;
+    }
+}
+static void lod_heapsort(u64 *k, u32 *v, u32 n) {
+    if (n < 2) return;
+    for (u32 i = n / 2; i-- > 0;) lod_sift(k, v, i, n);
+    for (u32 end = n - 1; end > 0; end--) {
+        u64 tk = k[0]; k[0] = k[end]; k[end] = tk;
+        u32 tv = v[0]; v[0] = v[end]; v[end] = tv;
+        lod_sift(k, v, 0, end);
+    }
+}
+
 OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
+    if (W.cfg.drop_cache_on_switch && W.last_world_key && W.last_world_key != world_key) {
+        const u64 t_drop = oskshim_time_us();
+        u32 n = osk_res_drop_cached();
+        OSK_LOGI("world: switch, dropped %u cached residency items (%u us)", n, (u32)(oskshim_time_us() - t_drop));
+    }
+    const u64 t_open = oskshim_time_us();
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(world_key, &pak);
     if (!e || e->type != OSK_ASSET_WORLD) {
@@ -1929,18 +1955,16 @@ OskResult osk_world_open(u64 world_key) {
         if (x < 0 || y < 0 || x >= W.grid_w || y >= W.grid_h) continue;
         W.grid[(u32)y * (u32)W.grid_w + (u32)x] = i + 1;
     }
-    /* LOD lookup: insertion sort of (key, index) - load time only, counts are small (thousands) */
+    /* LOD lookup: (key, index) sorted by key. T-WORLD: the whole map has thousands of entries (Tamriel 2,973), so
+     * a heap sort (O(n log n), no allocation) replaced the insertion sort. */
     for (u32 i = 0; i < nlod; i++) {
         const OskWorldLodEntry *l = &W.lods[i];
-        u64 k = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
-        u32 j = i;
-        while (j > 0 && cmp_u64(W.lod_keys[j - 1], k) > 0) {
-            W.lod_keys[j] = W.lod_keys[j - 1];
-            W.lod_sorted[j] = W.lod_sorted[j - 1];
-            j--;
-        }
-        W.lod_keys[j] = k;
-        W.lod_sorted[j] = i;
+        W.lod_keys[i] = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
+        W.lod_sorted[i] = i;
+    }
+    lod_heapsort(W.lod_keys, W.lod_sorted, nlod);
+    for (u32 i = 0; i < nlod; i++) {
+        const OskWorldLodEntry *l = &W.lods[i];
         /* vertical bounds from the cells the block covers */
         f32 zmn = 1e30f, zmx = -1e30f;
         for (s32 y = l->grid_y; y < l->grid_y + l->level; y++)
@@ -1958,8 +1982,13 @@ OskResult osk_world_open(u64 world_key) {
         W.lod_z[i * 2 + 1] = zmx;
     }
     wl_open(h, W.lods, W.world_form, 0);
-    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s, %u prefetched)", h->editor_id, ncell,
-             nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", W.widx_prefetched);
+    W.stats.open_us = (u32)(oskshim_time_us() - t_open);
+    W.stats.index_bytes = e->size;
+    W.stats.derived_bytes = (u32)bytes;
+    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s %u KB + %u KB derived, %u prefetched, %u us)",
+             h->editor_id, ncell, nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", e->size >> 10,
+             (u32)(bytes >> 10), W.widx_prefetched, W.stats.open_us);
+    W.last_world_key = world_key;
     return OSK_OK;
 }
 
@@ -2017,6 +2046,21 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_grace_frames = 30;
     c->fade_unseen = 0;
     c->draw_keep_ring = 0;
+    c->drop_cache_on_switch = 1;
+#ifndef __vita__
+    {
+        const char *kc = getenv("OSK_WORLD_KEEP_CACHE");
+        if (kc && *kc == '1') c->drop_cache_on_switch = 0;
+    }
+#else
+    {
+        FILE *kc = fopen("ux0:data/opensk/world_keep_cache.txt", "r");
+        if (kc) {
+            c->drop_cache_on_switch = 0;
+            fclose(kc);
+        }
+    }
+#endif
 #ifndef __vita__
     {
         const char *kr = getenv("OSK_WORLD_DRAW_KEEP_RING");

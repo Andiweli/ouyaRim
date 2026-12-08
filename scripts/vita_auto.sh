@@ -31,9 +31,14 @@
 #   --upload ~/OpenSK-Vita-data-hud/hud.osk); it stays on the Vita.
 # --file NAME=CONTENT writes an extra trigger into ux0:data/opensk/ for this run only (A/B experiments, e.g.
 #   --file lod_switch_cells.txt="5 8 32" --tag lod5832); --tag is appended to the result folder name.
+# T-WORLD whole-game data (paks staged by USB: scripts/stage_vita_hw.sh --full): data_root.txt is removed before every
+#   run (slice paks by default); add --file data_root.txt=ux0:data/opensk_full/ and OSK_ROUTES_DIR=bench/routes_full to
+#   run on the whole-game paks.
 # Labels: results are HARDWARE. Never edit them by hand; BENCHMARK_RESULTS entries are written from the outputs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# T-WORLD: route folder (default bench/routes; whole-map routes: OSK_ROUTES_DIR=bench/routes_full)
+RDIR="${OSK_ROUTES_DIR:-bench/routes}"; case "$RDIR" in /*) ;; *) RDIR="$ROOT/$RDIR" ;; esac
 TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
@@ -162,8 +167,8 @@ if [ -n "$old" ]; then
 fi
 ftp_rm "$R/log.txt"
 for f in bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
-         autocombat.txt autoloot.txt automagic.txt autoui.txt; do ftp_rm "$R/$f"; done
-if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$ROOT"/bench/routes/*.route)"; else ftp_rm "$R/route.txt"; fi
+         autocombat.txt autoloot.txt automagic.txt autoui.txt data_root.txt; do ftp_rm "$R/$f"; done
+if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$RDIR"/*.route)"; else ftp_rm "$R/route.txt"; fi
 if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/gpu_matrix.txt"; fi
 [ "$routes" = 1 ] && [ -z "$(ftp_size "$R/gfx_gpu_timing")" ] && ftp_put_text "$R/gfx_gpu_timing" "30"
 ftp_put_text "$R/autoexit.txt" "1"

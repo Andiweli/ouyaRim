@@ -787,3 +787,56 @@ named new field/flag rather than changing existing layouts.
   - GXM rings (`engine/gfx/vita/gfx_gxm.c`, read at gfx init, KB): `ux0:data/opensk/gfx_vdm_ring_kb` (default SDK
     128), `gfx_vertex_ring_kb` (default 4096), `gfx_fragment_ring_kb` (default 1024). Log `diag: rings ...` when
     changed. Defaults unchanged.
+
+- **Whole-game world data (T-WORLD, 2026-12-09; no on-disk format change, world/landscape stays v1.4):**
+  - Every existing pak (the ~/OpenSK-Vita-data slice) still loads unchanged. The full set is a new folder,
+    `~/OpenSK-Vita-data-full` (`scripts/build_data_full.sh`; it refuses to write into ~/OpenSK-Vita-data).
+  - Size limits checked for the full set (largest pak textures.osk 745 MB, largest folder 4.06 GB):
+    - `OskPakHeader.toc_offset/names_offset` and `OskPakEntry.offset` are u64.
+    - Payload `size` is u32, so one payload is limited to 4 GB; the largest in the full set is 12 MB (a music track).
+    - The PakWriter position is u64. Vita reads use `sceIoPread` (SceOff 64-bit) and `SceIoStat.st_size` (64-bit).
+    - Nothing needs a version bump.
+  - `osk-world` (tools/oskc/main_world.cpp) new options:
+    - `--list-worlds`: every WRLD with its parent, use-parent flags, cell/ref counts and grid bounds.
+    - `--whole`: the world's full XCLC bounds instead of `--x/--y`.
+    - `--worlds A,B` / `--all-worlds` / `--exclude-worlds A,B`: several worldspaces into ONE pak. Indexes are keyed per
+      world (`osk_synth_key`), so the runtime needs no change.
+    - `--exclude-pak P` (repeatable): skip payloads whose key is already in P (child worlds reuse Tamriel's terrain).
+    - Report/list names for several worlds use the `--out` stem: `worlds.osk` → `world_worlds_report.txt`,
+      `worlds_meshes_needed.txt`.
+  - World index rule: a .btr terrain LOD block whose diffuse `textures/terrain/<w>/<w>.L.X.Y.dds` is missing from the
+    BSAs is no longer indexed. It is counted in the report ("terrain LOD blocks dropped: diffuse texture not in the
+    archives"). Vanilla LE ships 191 such Markarth-area .btr files; before this rule they drew with the white
+    fallback texture.
+  - Engine (runtime structs, not on disk):
+    - `OskWorldStats` gains `open_us, index_bytes, derived_bytes`, inserted before `res`/`stream`, so code that uses
+      the struct needs a rebuild.
+    - `osk_world_open` sorts the LOD index with a heap sort (was O(n²); 2,973 Tamriel LOD entries).
+    - `OskResConfig.shared_mesh_texture` (default 1) and `OskResStats.budget_borrows`:
+      - Mesh and texture share `budget[MESH] + budget[TEXTURE]`.
+      - A type may go over its own budget by up to a quarter of the other type's budget, only while the sum fits.
+      - Cached (unreferenced) items are evicted before borrowing.
+      - Terrain keeps its own budget.
+      - A/B: HOST `OSK_RES_SHARED=0`, Vita `ux0:data/opensk/res_shared_budget.txt` = `0`.
+    - `osk_pak_mounted(i)`: the i-th mounted pak, or NULL; used by the osk-sim TOC summary.
+    - `osk_res_drop_cached()` (returns the count; `OskResStats.cache_drops` is the running total) frees every
+      unreferenced resident mesh, terrain and texture at once.
+      - `OskWorldConfig.drop_cache_on_switch` (default 1, appended) calls it in `osk_world_open` once the old cells are
+        released, when the world differs from the last exterior opened. Interiors and re-opening the same world keep
+        the cache.
+      - Reason: piecemeal LRU eviction after long-range travel fragments the CDRAM pool (EMULATOR, after three Tamriel
+        teleports: 12.8 MB free, largest block 472 KB, 99 failed GPU allocations at WindhelmWorld; with the drop: 0).
+      - A/B: host `OSK_WORLD_KEEP_CACHE=1`, Vita `ux0:data/opensk/world_keep_cache.txt` (exists = keep the cache).
+    - `engine/app/app.c` mounts `world_whiterun.osk` and the new `worlds.osk` (all other worldspaces) when present.
+  - Vita `ux0:data/opensk/data_root.txt` (main_vita.c): its first token is the pak folder, e.g.
+    `ux0:data/opensk_full/`. App-level triggers (autodoor/autoloot/autocombat.txt) are read from that folder too.
+    Routes, the GPU matrix, logs and the main_vita triggers stay in ux0:data/opensk.
+  - Route files (route.c): `world HEX` (WRLD form id) starts the route in that exterior worldspace through
+    `osk_app_travel`; `requires world` marks a route that needs this. gpu_matrix poses take `world=HEX`.
+  - Routes for the whole map are in `bench/routes_full/`, selected with `OSK_ROUTES_DIR` in vita_auto.sh,
+    stage_vita_hw.sh and bench_slice.sh (default `bench/routes`).
+  - HOST only:
+    - osk-sim `OSK_BUDGETS="mesh tex terrain"` (MB; e.g. the Vita's `31 52 5`).
+    - At exit osk-sim prints a `T-WORLD summary:` line (world open, index size, peak residency, stall frames, borrows,
+      first complete scene, longest incomplete streak, late cells, pak TOC size).
+    - `scripts/world_full_sweep.sh` runs it at 21 locations.

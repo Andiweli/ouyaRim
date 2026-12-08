@@ -49,6 +49,7 @@ typedef struct Route {
     f32 lookahead;   /* walk: carrot distance ahead of the path projection (units) */
     f32 stuck_s;     /* walk: give up when the player makes no progress for this long (0 = never) */
     u32 interior;    /* CELL form id: play the route inside this interior (osk_app_travel); 0 = exterior */
+    u32 world;       /* T-WORLD: exterior worldspace form id (city worlds, Blackreach, ...); 0 = the app's start world */
     Waypoint wp[MAX_WP];
     u32 wp_count;
 } Route;
@@ -129,6 +130,7 @@ static struct {
     int blocked;               /* walk: ended early by the stuck detector */
     f32 blocked_pos[2];
     int was_interior;          /* the app's last frame was inside an interior */
+    u32 cur_world, start_world; /* T-WORLD: exterior world of the last frame / of the first exterior frame */
     int travel, travel_snap;   /* waiting for an osk_app_travel; snap to the ground when it completes */
     f32 travel_t;
     f32 err_max, err_sum;
@@ -204,6 +206,7 @@ static int parse_file(const char *path) {
         else if (!strcmp(tok[0], "weather") && nt >= 2) r->weather = (u32)strtoul(tok[1], NULL, 16);
         else if (!strcmp(tok[0], "duration") && nt >= 2) r->duration = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "interior") && nt >= 2) r->interior = (u32)strtoul(tok[1], NULL, 16);
+        else if (!strcmp(tok[0], "world") && nt >= 2) r->world = (u32)strtoul(tok[1], NULL, 16);
         else if (!strcmp(tok[0], "lookahead") && nt >= 2) r->lookahead = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "stuck") && nt >= 2) r->stuck_s = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "requires") && nt >= 2) snprintf(r->requires, sizeof r->requires, "%s", tok[1]);
@@ -254,7 +257,8 @@ static int file_exists(const char *path) {
 
 /* Features a route may `require`. Add a name here when the app gains the hook it needs. */
 static int has_feature(const char *name) {
-    return !strcmp(name, "interior"); /* T-P2: interior routes via osk_app_travel ("interior CELL") */
+    return !strcmp(name, "interior") || /* T-P2: interior routes via osk_app_travel ("interior CELL") */
+           !strcmp(name, "world");      /* T-WORLD: routes in other exterior worldspaces ("world WRLD") */
 }
 
 static void detect_label(void) {
@@ -1124,6 +1128,7 @@ static int start_route(const Route *r) {
     f32 feet[3] = {w0->pos[0], w0->pos[1], Z_GROUND};
     R.travel = R.travel_snap = 0;
     R.travel_t = 0;
+    const u32 want_world = r->world ? r->world : R.start_world; /* T-WORLD */
     if (r->interior) {
         /* interiors have no terrain to snap to: the first waypoint's Z is the floor height */
         f32 p[3] = {w0->pos[0], w0->pos[1], w0->pos[2] > -1e9f ? w0->pos[2] : 0.f};
@@ -1132,11 +1137,14 @@ static int start_route(const Route *r) {
             return 0;
         }
         R.travel = 1;
-    } else if (R.was_interior) {
-        /* back outside (previous route ended in an interior): travel to the current world, then snap */
+    } else if (R.was_interior || (want_world && want_world != R.cur_world)) {
+        /* back outside (previous route ended in an interior) or into another worldspace (T-WORLD): travel, then snap */
         f32 p[3] = {w0->pos[0], w0->pos[1], 0.f};
-        if (osk_app_travel(0, 0, p, yaw) == OSK_OK) R.travel = R.travel_snap = 1;
-        else osk_app_teleport(feet, yaw);
+        if (osk_app_travel(want_world, 0, p, yaw) == OSK_OK) R.travel = R.travel_snap = 1;
+        else {
+            if (want_world) OSK_LOGW("route: %s: world %08x not in the mounted paks", r->name, (unsigned)want_world);
+            osk_app_teleport(feet, yaw);
+        }
     } else {
         osk_app_teleport(feet, yaw);
     }
@@ -1150,6 +1158,10 @@ static int start_route(const Route *r) {
 OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (R.phase == PH_DONE) return OSK_ROUTE_OFF;
     if (prev) R.was_interior = prev->interior != 0;
+    if (prev && !prev->interior) {
+        R.cur_world = prev->location_form;
+        if (!R.start_world) R.start_world = prev->location_form;
+    }
     if (R.phase == PH_INIT) {
         if (!load_routes()) { R.phase = PH_DONE; return OSK_ROUTE_OFF; }
         osk_file_mark_game_thread(); /* T-P3: count synchronous file IO issued by this (the game) thread */

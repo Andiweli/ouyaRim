@@ -1,0 +1,19 @@
+# T-WORLD (whole-map data only): a city worldspace (RiftenWorld 0x16BB4, parent Tamriel LOD). The route travels into
+# the world through the loading state (like a city gate door), then the free camera flies ~1,400 units above the
+# streets at ~700 u/s in a loop over the city cells (x 42..43, y -25..-23: canal, market, Mistveil Keep) and holds
+# a view back over the city.
+route riften_city_flyover
+requires world
+world 0x00016BB4
+mode free
+dt 0.0333333
+warmup 8
+hour 12
+weather 0x0000081A
+duration 28
+#  t      x       y        z      yaw   pitch
+wp 0      172500  -101500  12500  path  -10
+wp 12.9   173500  -92500   12500  path  -10
+wp 19     177000  -95000   12500  path  -10
+wp 26.3   176000  -100000  12500  path  -10
+wp 28     176000  -100000  12500  315   -8

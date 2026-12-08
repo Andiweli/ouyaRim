@@ -15,6 +15,14 @@
 //   interiors_textures_needed.txt (texture slots of those meshes, read from the BSAs' NIFs), interiors_report.txt,
 //   interiors_refs.csv.
 //   osk-world --data <Data> --list-interiors        prints every interior cell (form id, editor id, name).
+//
+// T-WORLD (whole map):
+//   osk-world --data <Data> --list-worlds           prints every worldspace (cells, refs, grid bounds, parent, PNAM).
+//   osk-world --data <Data> --world Tamriel --whole  converts the world's full cell bounds.
+//   osk-world --data <Data> --all-worlds [--exclude-worlds A,B] [--worlds A,B] [--exclude-pak world_tamriel.osk]
+//             --out worlds.osk                      every exterior worldspace (or the listed ones) into one pak, each
+//             with its full bounds; payloads whose key is in an --exclude-pak are skipped (parent-world terrain / tree
+//             LOD of child worlds). Lists/reports use the --out stem: worlds_meshes_needed.txt, world_worlds_report.txt.
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_bsa_list.h"
@@ -22,6 +30,7 @@
 #include "cell_interior.h"
 #include "bsa.h"
 #include "nif.h"
+#include "pak_read.h"
 
 #include "common/pak_writer.h"
 
@@ -119,6 +128,10 @@ int main(int argc, char **argv) {
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
     bool no_lod = false, interiors = false, all_interiors = false, list_int = false, out_set = false, radius_set = false;
+    bool list_worlds = false, whole = false, all_worlds = false; // T-WORLD
+    std::vector<std::string> world_list;
+    std::set<std::string> world_excl;
+    std::vector<std::string> exclude_paks;
     std::vector<std::string> cells_arg;
     std::vector<u32> cell_ids;
     for (int i = 1; i < argc; i++) {
@@ -137,6 +150,12 @@ int main(int argc, char **argv) {
         else if (a == "--interiors") interiors = true;
         else if (a == "--all-interiors") { interiors = true; all_interiors = true; }
         else if (a == "--list-interiors") list_int = true;
+        else if (a == "--list-worlds") list_worlds = true;
+        else if (a == "--whole") whole = true;
+        else if (a == "--worlds") { for (auto &c : split_csv(next())) world_list.push_back(c); }
+        else if (a == "--all-worlds") all_worlds = true;
+        else if (a == "--exclude-pak") exclude_paks.push_back(next());
+        else if (a == "--exclude-worlds") { for (auto &c : split_csv(next())) world_excl.insert(c); }
         else if (a == "--cells") { interiors = true; for (auto &c : split_csv(next())) cells_arg.push_back(c); }
         else if (a == "--cell-ids") { interiors = true; for (auto &c : split_csv(next())) cell_ids.push_back((u32)std::strtoul(c.c_str(), nullptr, 16)); }
         else if (a == "--mesh-pak") opt.mesh_pak = next();
@@ -192,6 +211,12 @@ int main(int argc, char **argv) {
     std::printf("indexed %llu records, %llu groups in %.2fs; %zu strings\n", (unsigned long long)lo.stats_records(),
                 (unsigned long long)lo.stats_groups(), t_index, st.size());
 
+    if (list_worlds) {
+        for (const auto &w : world::list_worlds(lo))
+            std::printf("0x%08X %-32s cells %5d refs %6d grid x[%d..%d] y[%d..%d] parent 0x%08X pnam 0x%04X %s\n", w.form_id,
+                        w.edid.c_str(), w.cells, w.refs, w.min_x, w.max_x, w.min_y, w.max_y, w.parent, w.use_parent, w.name.c_str());
+        return 0;
+    }
     if (list_int) {
         for (const auto &e : cell::list_interiors(lo)) std::printf("0x%08X %-48s %s\n", e.form_id, e.edid.c_str(), e.name.c_str());
         return 0;
@@ -263,38 +288,91 @@ int main(int argc, char **argv) {
             opt.read_archive = [&](const std::string &path, std::vector<u8> &buf) { return lod_bsas.extract(path, buf); };
         else std::fprintf(stderr, "warning: tree LOD disabled: %s\n", e.c_str());
     }
-    world::Result res;
-    if (!world::convert_world(lo, opt, res, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-    double t_conv = secs();
-
+    // T-WORLD: one or many worldspaces into one pak. --whole / --all-worlds take each world's full cell bounds.
+    std::vector<std::string> worlds = world_list;
+    const auto infos = world::list_worlds(lo);
+    if (all_worlds)
+        for (const auto &w : infos)
+            if (w.cells > 0 && !world_excl.count(w.edid)) worlds.push_back(w.edid);
+    if (worlds.empty()) worlds.push_back(opt.world);
+    if (worlds.size() > 1) whole = true;
+    std::set<u64> exclude_keys; // payloads already in another pak (e.g. Tamriel terrain / tree LOD of child worlds)
+    for (const auto &xp : exclude_paks) {
+        oska::PakReader pr;
+        std::string e;
+        if (!pr.open(xp, &e)) { std::fprintf(stderr, "error: --exclude-pak %s: %s\n", xp.c_str(), e.c_str()); return 1; }
+        for (const auto &en : pr.entries()) exclude_keys.insert(en.key);
+        std::printf("exclude pak %s: %zu keys\n", xp.c_str(), pr.entries().size());
+    }
     PakWriter w;
     if (!w.open(out, 0xB2000001u)) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
-    size_t bytes = 0;
-    for (const auto &pl : res.payloads) {
-        if (!w.add(pl.key, pl.type, pl.bytes.data(), pl.bytes.size(), pl.name))
-            std::fprintf(stderr, "warning: duplicate/failed payload %s\n", pl.name.c_str());
-        bytes += pl.bytes.size();
+    size_t bytes = 0, excluded = 0;
+    std::set<std::string> all_meshes, all_textures;
+    std::string all_report, all_csv;
+    double t_conv = t_index;
+    for (const auto &wname : worlds) {
+        world::Options o = opt;
+        o.world = wname;
+        if (whole) {
+            const world::WorldInfo *wi = nullptr;
+            for (const auto &x : infos) if (x.edid == wname) wi = &x;
+            if (!wi || wi->cells == 0) { std::fprintf(stderr, "error: worldspace %s has no exterior cells\n", wname.c_str()); return 1; }
+            o.min_x = wi->min_x; o.max_x = wi->max_x; o.min_y = wi->min_y; o.max_y = wi->max_y;
+        }
+        world::Result res;
+        if (!world::convert_world(lo, o, res, &err)) { std::fprintf(stderr, "error: %s: %s\n", wname.c_str(), err.c_str()); return 1; }
+        size_t wb = 0;
+        for (const auto &pl : res.payloads) {
+            if (exclude_keys.count(pl.key)) { excluded++; continue; }
+            if (!w.add(pl.key, pl.type, pl.bytes.data(), pl.bytes.size(), pl.name)) {
+                if (worlds.size() == 1) std::fprintf(stderr, "warning: duplicate/failed payload %s\n", pl.name.c_str());
+                continue;
+            }
+            wb += pl.bytes.size();
+        }
+        bytes += wb;
+        all_meshes.insert(res.meshes.begin(), res.meshes.end());
+        all_textures.insert(res.textures.begin(), res.textures.end());
+        all_report += res.report;
+        if (all_csv.empty()) all_csv = res.refs_csv;
+        else if (size_t nl = res.refs_csv.find('\n'); nl != std::string::npos) all_csv += res.refs_csv.substr(nl + 1);
+        t_conv = secs();
+        std::printf("world %s x[%d..%d] y[%d..%d]: %zu payloads, %zu bytes (%zu cells, %d refs, %d rendered, %d LOD entries), "
+                    "%zu meshes, %zu textures; tree LOD %d blocks, %d enable parents\n",
+                    wname.c_str(), o.min_x, o.max_x, o.min_y, o.max_y, res.payloads.size(), wb, res.cells.size(), res.total_refs,
+                    res.total_rendered, res.lod_entries, res.meshes.size(), res.textures.size(), res.tree_lod_blocks,
+                    res.enable_parents);
     }
     if (!w.finish()) { std::fprintf(stderr, "error: pak write failed\n"); return 1; }
 
     std::string ml, tl;
-    for (const auto &m : res.meshes) ml += m + "\n";
-    for (const auto &t : res.textures) tl += t + "\n";
-    std::string wl = opt.world;
+    for (const auto &m : all_meshes) ml += m + "\n";
+    for (const auto &t : all_textures) tl += t + "\n";
+    // report / list names: single world as before (Tamriel: meshes_needed.txt, others <world>_meshes_needed.txt);
+    // several worlds: the --out stem (worlds.osk -> worlds_meshes_needed.txt, world_worlds_report.txt)
+    std::string wl = worlds.size() == 1 ? worlds[0] : std::string();
+    if (wl.empty()) {
+        wl = out;
+        if (size_t sl = wl.find_last_of('/'); sl != std::string::npos) wl = wl.substr(sl + 1);
+        while (true) {
+            size_t dot = wl.find_last_of('.');
+            if (dot == std::string::npos) break;
+            std::string ext = wl.substr(dot);
+            if (ext != ".osk" && ext != ".tmp") break;
+            wl = wl.substr(0, dot);
+        }
+    }
     for (auto &c : wl) c = (char)std::tolower((unsigned char)c);
     char timing[256];
-    std::snprintf(timing, sizeof timing, "\ntiming: index %.2fs, convert %.2fs, total %.2fs; payloads %zu (%zu bytes)\n", t_index,
-                  t_conv - t_index, secs(), res.payloads.size(), bytes);
-    res.report += timing;
+    std::snprintf(timing, sizeof timing, "\ntiming: index %.2fs, convert %.2fs, total %.2fs; payloads %zu (%zu bytes, %zu excluded)\n",
+                  t_index, t_conv - t_index, secs(), w.entry_count(), bytes, excluded);
+    all_report += timing;
     const std::string list_prefix = wl == "tamriel" ? std::string() : wl + "_";
     bool ok = write_text(out_dir + "/" + list_prefix + "meshes_needed.txt", ml) && write_text(out_dir + "/" + list_prefix + "textures_needed.txt", tl) &&
-              write_text(out_dir + "/world_" + wl + "_report.txt", res.report) &&
-              write_text(out_dir + "/world_" + wl + "_refs.csv", res.refs_csv);
+              write_text(out_dir + "/world_" + wl + "_report.txt", all_report) &&
+              write_text(out_dir + "/world_" + wl + "_refs.csv", all_csv);
     if (!ok) { std::fprintf(stderr, "error: writing reports\n"); return 1; }
-    std::printf("wrote %s: %zu payloads (%zu cells, %d refs, %d rendered, %d LOD entries), %zu meshes, %zu textures in %.2fs\n",
-                out.c_str(), res.payloads.size(), res.cells.size(), res.total_refs, res.total_rendered, res.lod_entries,
-                res.meshes.size(), res.textures.size(), secs());
-    std::printf("landscape: tree LOD %d blocks / %d instances, %d water types, %d grass types over %d cells, %d enable parents\n",
-                res.tree_lod_blocks, res.tree_lod_instances, res.water_types, res.grass_types, res.grass_cells, res.enable_parents);
+    std::printf("wrote %s: %zu payloads from %zu world(s), %zu bytes, %zu meshes, %zu textures in %.2fs\n", out.c_str(),
+                w.entry_count(), worlds.size(), bytes, all_meshes.size(), all_textures.size(), secs());
     return 0;
 }

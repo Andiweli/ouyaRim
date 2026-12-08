@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run benchmark routes (bench/routes/*.route) on the real Riverwood slice and summarise/compare.
+# Run benchmark routes ($RD/*.route) on the real Riverwood slice and summarise/compare.
 #
 #   scripts/bench_slice.sh host   [ROUTE...] [options]   osk-sim (mock GPU), label HOST
 #   scripts/bench_slice.sh vita3k [ROUTE...] [options]   OpenSKVita.vpk in Vita3K, label EMULATOR
@@ -14,6 +14,8 @@
 #   --no-build           do not (re)build osk-sim / the VPK
 #   --fast               host: do not pace to 30 Hz (frame times become CPU times; IO gets less time)
 #   --data DIR/          paks folder for host runs (default $OSK_DATA_DIR or ~/OpenSK-Vita-data/)
+# Route folder: $OSK_ROUTES_DIR (default bench/routes; T-WORLD whole-map routes: bench/routes_full + --data
+# ~/OpenSK-Vita-data-full/).
 #
 # Result folder: <out>/<route>/{frames.csv,summary.json,meta.json}, <out>/summary.md.
 # Exit: 0 ok | 1 regression or failed run | 2 usage | 3 target unavailable (no paks / no hwsim-run).
@@ -47,12 +49,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$data_dir" in */) ;; *) data_dir="$data_dir/" ;; esac
+RD=${OSK_ROUTES_DIR:-bench/routes}
 
 if [ ${#routes[@]} -eq 0 ] || [ "${routes[0]}" = all ]; then
   routes=()
-  for f in bench/routes/*.route; do routes+=("$(basename "$f" .route)"); done
+  for f in $RD/*.route; do routes+=("$(basename "$f" .route)"); done
 fi
-for r in "${routes[@]}"; do [ -f "bench/routes/$r.route" ] || die "no route bench/routes/$r.route"; done
+for r in "${routes[@]}"; do [ -f "$RD/$r.route" ] || die "no route $RD/$r.route"; done
 
 out=${out:-build/bench/$(date +%Y%m%d-%H%M%S)-$target}
 mkdir -p "$out" || die "cannot create $out"
@@ -65,7 +68,7 @@ route_seconds() {
   local total=0 r
   for r in "$@"; do
     total=$(awk -v t="$total" '$1=="warmup"{w=$2} $1=="duration"{d=$2} $1=="mode"&&$2=="free"{f=12}
-      END{printf "%d", t + (w==""?5:w) + (d==""?30:d) * 1.6 + 12 + f}' "bench/routes/$r.route")
+      END{printf "%d", t + (w==""?5:w) + (d==""?30:d) * 1.6 + 12 + f}' "$RD/$r.route")
   done
   echo "$total"
 }
@@ -119,7 +122,7 @@ host)
   for r in "${routes[@]}"; do
     echo "--- host: $r"
     # One process per route: every route starts from a cold, identical state.
-    OSK_ROUTE="bench/routes/$r.route" OSK_ROUTE_OUT="$out" "$sim" --data "$data_dir" --frames 1 \
+    OSK_ROUTE="$RD/$r.route" OSK_ROUTE_OUT="$out" "$sim" --data "$data_dir" --frames 1 \
       ${extra[@]+"${extra[@]}"} > "$out/$r.log" 2>&1 || { echo "bench_slice: $r: osk-sim failed (see $out/$r.log)" >&2; rc=1; }
     grep -E "route: (skip|$r \[)|W route" "$out/$r.log" | sed 's/^\[[ 0-9.]*\] //'
   done
@@ -134,7 +137,7 @@ vita3k|hwsim)
   [ -f "$vpk" ] || die "no $vpk (build first)"
   stage="$out/stage"
   mkdir -p "$stage"
-  for r in "${routes[@]}"; do cat "bench/routes/$r.route"; echo; done > "$stage/route.txt"
+  for r in "${routes[@]}"; do cat "$RD/$r.route"; echo; done > "$stage/route.txt"
   secs=$(( $(route_seconds "${routes[@]}") + 60 ))
   if [ "$target" = vita3k ]; then
     echo "EMULATOR run by scripts/bench_slice.sh" > "$stage/bench_emulator"

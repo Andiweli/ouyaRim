@@ -631,3 +631,50 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
          bridge unchanged.
   - If HARDWARE rejects the governor: ship with `osk_gov_defaults` budget 0 (or leave it as an opt-in file). The route
     columns and policy header stay as tooling.
+
+- **T-WORLD (branch t3/scale-tamriel-world-data): the whole Skyrim open world, interiors and other worldspaces as a
+  separate data set. HOST + EMULATOR verified; HARDWARE pending (needs a ~3.2 GB USB copy).**
+  - Details: BENCHMARK_RESULTS "T-WORLD", INTERFACES "Whole-game world data", bench/routes_full/README.md.
+  - Data (personal use, never committed; ~/OpenSK-Vita-data stays the slice and is never written):
+    - `scripts/build_data_full.sh` writes `~/OpenSK-Vita-data-full` (≈ 25 s with warm converter caches).
+      - It needs the Skyrim LE Data dir (read-only), plus ~/OpenSK-Vita-data for the region-independent paks, which
+        it APFS-clones (records, scripts, actors*, anims, sounds, music, voices*, env, soundscape, player_*).
+      - Stages can be skipped: `OSK_SKIP_MESHES/COLLISION/NAVMESH/CLONE/RELAYOUT=1`.
+    - The T-R2 re-layout (stage 8, `relayout_paks.sh --publish`) has not been run on the full set yet. Run
+      `OSK_SKIP_MESHES=1 OSK_SKIP_COLLISION=1 OSK_SKIP_NAVMESH=1 OSK_SKIP_CLONE=1 scripts/build_data_full.sh` once
+      before a HARDWARE streaming comparison.
+  - HOST checks:
+    - `scripts/world_full_sweep.sh --jobs 4`: 21 locations, Vita budgets, card model.
+    - `OSK_ROUTES_DIR=bench/routes_full OSK_BUDGETS="31 52 5" OSK_STREAM_SIM=card scripts/bench_slice.sh host --data ~/OpenSK-Vita-data-full/`.
+  - USB staging: VitaShell → START → USB mode, then
+    `scripts/stage_vita_hw.sh /Volumes/<vita> --full --paks --matrix`.
+    - It copies the paks into `ux0:data/opensk_full/` (3.22 GB; add `--voices` for voices_generic.osk, +841 MB).
+    - It writes `ux0:data/opensk/data_root.txt` and the bench/routes_full routes. The slice in ux0:data/opensk is
+      untouched.
+    - Check the free space on ux0 first.
+    - Expect `world: opened ... (11186 cells, ...)` in log.txt. If it says 168 cells, the slice paks were mounted
+      (no data_root.txt).
+  - HARDWARE commands (after the USB copy; vita_auto removes data_root.txt before every run, so pass it each time):
+    1. Whole-map routes (eastmarch_gallop, solitude_approach, riften_city_flyover):
+       `OSK_ROUTES_DIR=bench/routes_full scripts/vita_auto.sh --no-matrix --tag tworld_routes --file data_root.txt=ux0:data/opensk_full/`
+    2. Matrix at new regions:
+       ```
+       scripts/vita_auto.sh --no-routes --tag tworld_matrix --file data_root.txt=ux0:data/opensk_full/ --file gpu_matrix.txt="$(printf 'variants baseline flat_half_res lod_off treelod_off discard_off baseline_end\npose throat_vista 56368 -48511 36779 0 -10 12\npose solitude_ext -78244 91173 -13457 45 -3 12\npose windhelm_city 135026 35597 -12220 90 -3 12 world=1691D\npose helgen 18350 -79481 9454 0 -5 12\npose markarth_city -174024 5256 -3072 240 -3 12 world=16D71\npose riverwood_bridge 21600 -45600 -3 20 0 12')"
+       ```
+    3. Shared-budget A/B (repeat 1 with `--file res_shared_budget.txt=0 --tag tworld_routes_sep`). Compare
+       `budget_stalls`, `placeholder draws`, cell settle and `incomplete` time on eastmarch_gallop and riften_city_flyover.
+    4. Slice regression check (the shared budget is the default on the slice too): `scripts/vita_auto.sh --tag tworld_slice`
+       vs the last slice run, with no data_root.txt.
+    5. World-switch cache drop A/B: rerun the matrix in 2 with `--file world_keep_cache.txt=1 --tag tworld_keepcache`.
+       In the log, compare `gpu_alloc_fail` and `largest free` (the gfx audit line) at windhelm_city and markarth_city.
+       EMULATOR, keeping the cache: 99 failures at Windhelm city; with the drop (default): 0.
+  - Read: `world: opened` (cells, index KB, open µs), `res:` budget lines, `gpu_matrix: residency` (mesh/tex/terrain
+    vs budget), route summaries (cell settle, late, sync_io).
+  - EMULATOR recipe (shared Vita3K ux0; remove everything afterwards):
+    1. `mkdir ".../Vita3K/fs/ux0/data/opensk_full"` and symlink `~/OpenSK-Vita-data-full/*.osk` into it.
+    2. Run `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk --data <dir>/gpu_matrix.txt:gpu_matrix.txt
+       --data <dir>/data_root.txt:data_root.txt --data <dir>/autoexit.txt:autoexit.txt --done-marker "gpu_matrix: done"`.
+    3. Delete `gpu_matrix.txt`, `data_root.txt`, `autoexit.txt` and `run_done.txt` from ux0:data/opensk, and the
+       opensk_full folder.
+  - Known gaps: voices_generic and actors/soundscape are the slice's whole-game converters, cloned rather than
+    rebuilt. Coverage outside the slice has not been checked. More in BENCHMARK_RESULTS "T-WORLD".

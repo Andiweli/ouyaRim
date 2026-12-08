@@ -379,7 +379,10 @@ static void test_convert(const std::string &tmpdir) {
     opt.min_x = 0; opt.max_x = 1; opt.min_y = -1; opt.max_y = 0;
     opt.archive_files = {"meshes/terrain/tamriel/tamriel.4.0.-4.btr", "meshes/terrain/tamriel/objects/tamriel.4.0.-4.bto",
                          "meshes/terrain/tamriel/tamriel.4.100.100.btr", "meshes/terrain/tamriel/tamriel.32.-64.-64.btr",
-                         "meshes/terrain/tamriel/tamriel.4.0.-4.dds", "meshes/terrain/other/other.4.0.0.btr"};
+                         "meshes/terrain/tamriel/tamriel.4.0.-4.dds", "meshes/terrain/other/other.4.0.0.btr",
+                         // T-WORLD: terrain LOD blocks need their diffuse in the archives; tamriel.8.0.-8 has none
+                         "textures/terrain/tamriel/tamriel.4.0.-4.dds", "textures/terrain/tamriel/tamriel.32.-64.-64.dds",
+                         "textures/terrain/tamriel/tamriel.4.100.100.dds", "meshes/terrain/tamriel/tamriel.8.0.-8.btr"};
     opt.lod_margin[0] = 8;
     world::Result res;
     std::string err;
@@ -513,6 +516,8 @@ static void test_convert(const std::string &tmpdir) {
           le[0].mesh_key == osk_path_key("meshes/terrain/tamriel/tamriel.4.0.-4.btr"));
     CHECK(le[2].kind == 1 && le[2].level == 4);
     CHECK(res.meshes.count("meshes/terrain/tamriel/objects/tamriel.4.0.-4.bto"));
+    CHECK(!res.meshes.count("meshes/terrain/tamriel/tamriel.8.0.-8.btr")); // T-WORLD: no diffuse -> not indexed
+    CHECK(res.report.find("terrain LOD blocks dropped: diffuse texture not in the archives: 1") != std::string::npos);
     CHECK(res.textures.count("textures/landscape/grass01.dds") && res.textures.count("textures/landscape/grass01_n.dds"));
     CHECK(res.refs_csv.find("0x01000001,0x00000102,TREE") != std::string::npos);
 

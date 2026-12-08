@@ -92,6 +92,11 @@ typedef struct OskWorldConfig {
      * riverwood_bridge after the routes: up to 24 extra detail cells, +650 draws). Switch: host
      * OSK_WORLD_DRAW_KEEP_RING=1, Vita ux0:data/opensk/draw_keep_ring.txt (exists = 1). */
     u32 draw_keep_ring;       /* default 0 */
+    /* T-WORLD: osk_world_open of a different exterior worldspace than the last one frees every cached residency item
+     * (osk_res_drop_cached) once the old cells are released, so the new world starts from coalesced GPU pools.
+     * Interiors and re-opening the same world keep the cache. Switch: host OSK_WORLD_KEEP_CACHE=1, Vita
+     * ux0:data/opensk/world_keep_cache.txt (exists = keep). */
+    u32 drop_cache_on_switch; /* default 1 */
 } OskWorldConfig;
 
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
@@ -199,6 +204,9 @@ typedef struct OskWorldStats {
                                  the slab, 4 camera in keep-out, 5 a contributor LOD level coarser than the inset is
                                  drawable, 6 contributor in view but not drawn, 7 off screen / near plane, 8 frame
                                  ref in view but not drawn (loading, fading, hidden, size-culled) */
+    /* T-WORLD: last osk_world_open (exterior): wall time incl. a synchronous index read, OSKW payload size, derived
+     * lookup tables (grid, LOD keys/order/z bounds) */
+    u32 open_us, index_bytes, derived_bytes;
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;
