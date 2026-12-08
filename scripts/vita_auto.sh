@@ -16,7 +16,8 @@
 #   3. kill OSKV00001, upload eboot.bin into ux0:app/OSKV00001/ (no VPK reinstall), --paks uploads changed paks
 #   4. archive leftover results on the Vita, write the triggers: route.txt, gpu_matrix.txt, autoexit.txt, mute.txt
 #   5. launch OSKV00001, then poll every 20 s: run_done.txt = finished; a new ux0:data/psp2core-*.psp2dmp = crash;
-#      log.txt not growing for 5 min = hang; --timeout (default 45 min)
+#      log.txt not growing for 5 min = hang; Vita unreachable for 2 min = offline; --timeout (default 45 min);
+#      log.txt is mirrored to build/vita_deployed/<id>/live/ while it grows
 #   6. download results to bench/hardware/engine_<date>_<id>[_crash|_hang]/; finished runs are imported
 #      (bench_slice.sh import + gpu_matrix_report.py), crashes are symbolised (scripts/vita_core.py)
 #   7. remove the triggers (a manual launch goes to the title screen again with sound), kill the app, silent macOS
@@ -63,7 +64,7 @@ if [ -z "$ip" ] || ! cmd_ok; then
   me=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
   [ -n "$me" ] || die "no local IPv4 address (WiFi off?)"
   net=${me%.*}
-  ip=$(seq 1 254 | xargs -P 64 -I{} sh -c "nc -z -G 1 $net.{} $CMD_PORT >/dev/null 2>&1 && echo $net.{}" | head -1)
+  ip=$( (seq 1 254 | xargs -P 64 -I{} sh -c "nc -z -G 1 $net.{} $CMD_PORT >/dev/null 2>&1 && echo $net.{}" || true) | head -1)
   [ -n "$ip" ] || die "no Vita with vitacompanion found on $net.0/24 (Vita on WiFi? plugin installed? see docs/VITA_AUTOMATION.md)"
   echo "$ip" > "$ROOT/.vita_ip"
   log "found the Vita at $ip (saved to .vita_ip)"
@@ -142,7 +143,8 @@ dumps_before=$(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp
 # ---- 5: run ----
 log "launching $TITLE (routes=$routes matrix=$matrix, timeout ${timeout_min} min)"
 cmd "launch $TITLE" >/dev/null
-t0=$(date +%s) last_size=-1 last_change=$t0 status=""
+t0=$(date +%s) last_size=-1 last_change=$t0 status="" offline=0
+LIVE="$ROOT/build/vita_deployed/$id/live"; mkdir -p "$LIVE"; rm -f "$LIVE/log.txt"   # log mirrored while running
 sleep 30
 while :; do
   now=$(date +%s)
@@ -151,7 +153,12 @@ while :; do
                       <(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' | sort) | head -1)
   if [ -n "$new_dump" ]; then sleep 10; status=crash; break; fi
   size=$(ftp_size "$R/log.txt"); size=${size:-0}
-  if [ "$size" != "$last_size" ]; then last_size=$size last_change=$now; fi
+  if [ "$size" != "$last_size" ]; then
+    last_size=$size last_change=$now
+    ftp_get "$R/log.txt" "$LIVE/log.txt.part" 2>/dev/null && mv "$LIVE/log.txt.part" "$LIVE/log.txt" || true
+  fi
+  cmd_ok || { offline=$((offline + 1)); [ "$offline" -ge 6 ] && { status=offline; break; }; }
+  cmd_ok && offline=0
   if [ $((now - last_change)) -ge 300 ]; then status=hang; break; fi
   if [ $((now - t0)) -ge $((timeout_min * 60)) ]; then status=timeout; break; fi
   printf '\r[vita_auto] running %3d min, log %6d KB ' $(((now - t0) / 60)) $((size / 1024))
@@ -167,6 +174,9 @@ mkdir -p "$OUT"
 for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|log\.txt)$' || true); do
   if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
 done
+if [ ! -f "$OUT/log.txt" ] && [ -f "$LIVE/log.txt" ]; then
+  cp "$LIVE/log.txt" "$OUT/log.txt"; log "Vita unreachable at collection: kept the log mirrored during the run"
+fi
 if [ "$status" = crash ]; then
   ftp_get "/ux0:/data/$new_dump" "$OUT/$new_dump" || true
   python3 "$ROOT/scripts/vita_core.py" "$OUT/$new_dump" "$DEP/osk" > "$OUT/crash.txt" 2>&1 || true
