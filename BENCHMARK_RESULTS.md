@@ -468,6 +468,35 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — T-R2 HARDWARE A/B: coalescing off vs on, re-laid-out paks (e7f9d51)
+
+The 7 re-laid-out paks were copied over USB (md5 verified). Runs: engine_20261208_1834_e7f9d51_r2_coal_off
+(`stream_coalesce.txt` 0) and engine_20261208_1840_e7f9d51_r2_coal_on. Old-layout, no-coalescing reference:
+run 6b (bd4ebda repro).
+
+| route | device reads off → on | IO busy ms | cell settle avg / p90 ms | late |
+|---|---|---|---|---|
+| riverwood_approach | 1244 → 934 (−25%) | 6153 → 5802 (−6%) | 2437 / 6025 → 2331 / 5799 | 2 → 2 |
+| riverwood_whiterun_flythrough | 1336 → 1058 (−21%) | 6569 → 6264 (−5%) | 197 / 454 → 188 / 488 | 0 → 5 |
+| riverwood_walk | 77 → 60 | 454 → 433 | 173 / 200 → 167 / 201 | 0 → 0 |
+
+Appear latency for big objects (≥8 px) on riverwood_approach, from visible to drawable, frames at 30 Hz:
+
+| | avg / max frames | incomplete_ms_max |
+|---|---|---|
+| old layout, no coalescing (6b) | 49.2 / 125 | 6945 |
+| new layout, coalescing off | 48.6 / 113 | 6160 |
+| new layout, coalescing on | 45.3 / 113 | 5934 |
+
+- **Decision:** keep both (coalescing on by default, new layout). The gains are real but small on HARDWARE:
+  −21 to −25% device reads but only −5 to −6% IO busy. The card's per-read fixed cost on these reads is lower
+  than the 3.3 ms hwcal random-read figure: 310 fewer reads saved 0.35 s, so about 1.1 ms each. Frame times
+  unchanged within noise.
+- **The pop-in is not IO-bound.** Big objects still take about 45 frames (1.5 s) on average to appear after
+  becoming visible; 209 events took 64 frames or more. On approach, IO is busy for 5.8 s of a 22 s route. The
+  remaining latency is in queueing, priority, the mesh → texture dependency chain and the draw gate. That is the
+  next pop-in task.
+
 ## 2026-12-08 — T-R2 on HARDWARE, first look (aa0a0da, coalescing on, mostly old pak layout)
 
 The planned A/B did not run. WiFi pak upload broke on meshes.osk (Vita FTP measured 3–75 KB/s); only
