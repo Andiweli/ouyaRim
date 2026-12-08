@@ -437,7 +437,8 @@ named new field/flag rather than changing existing layouts.
     - `osk_gfx_set_mesh_lod(f32 px)`: default 1.0 px, 0 = off.
     - Diag files `ux0:data/opensk/gfx_mesh_lod_px` (tenths of a pixel) and `gfx_mesh_lod_off`.
     - Debug flags `OSK_GFX_DBG_PL_FRAMEWIDE` (1<<22), `OSK_GFX_DBG_TERRAIN_ROWMAJOR` (1<<23),
-      `OSK_GFX_DBG_MESH_LOD_OFF` (1<<24); T-P3's `OSK_GFX_DBG_NO_POINT_LIGHTS` (1<<21) also disables E6's per-draw selection. Each restores the pre-E6 behaviour; matching gpu_matrix variants
+      `OSK_GFX_DBG_MESH_LOD_OFF` (1<<24); bit 21 is T-P3's `OSK_GFX_DBG_NO_POINT_LIGHTS`. Each E6 flag restores the
+      pre-E6 behaviour; matching gpu_matrix variants
       `pl_framewide`, `terrain_rowmajor`, `mesh_lod_off`.
     - `OskGfxExtraStats` adds `pl_draws`, `mesh_lod_draws[2]`, `mesh_lod_tris_saved`.
   - Renderer behaviour:
