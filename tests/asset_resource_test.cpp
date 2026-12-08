@@ -77,17 +77,23 @@ static void test_deps_late_binding() {
     osk_res_update();
     CHECK_EQ(osk_res_state(m), OSK_RES_QUEUED);
     osk_stream_pause(0);
-    // pump until the mesh payload completes; textures are only acquired then -> placeholders
+    // pump until the mesh payload completes; textures are only acquired then -> created with placeholders, but the
+    // draw gate (T-S1) hides it until every texture is resident
     for (int i = 0; i < 2000 && osk_res_state(m) != OSK_RES_RESIDENT; i++) { osk_stream_pump(1000); oskshim_sleep_us(50); }
+    CHECK_EQ(osk_res_mesh_gpu(m), 0);
+    CHECK_EQ(osk_res_draw_state(m), (u32)OSK_RES_DRAW_WAIT_TEX);
+    CHECK_EQ(osk_res_mesh_draw_info(m, nullptr, nullptr, nullptr), 0);
+    CHECK_EQ(osk_res_stats()->gate_waiting, 1);
+    settle();
     OskGpuMesh gm = osk_res_mesh_gpu(m);
     CHECK(gm != 0);
-    CHECK(g.mesh_tex[gm].size() == 2 && g.mesh_tex[gm][0].diffuse == 0);  // placeholder
+    CHECK_EQ(osk_res_draw_state(m), (u32)OSK_RES_DRAW_FULL);
+    CHECK_EQ(osk_res_stats()->gate_waiting, 0);
     const OskResSubmeshInfo *subs; u32 n; f32 sph[4];
     CHECK_EQ(osk_res_mesh_draw_info(m, &subs, &n, sph), gm);
     CHECK_EQ(n, 2);
     if (n == 2) { CHECK_EQ(subs[0].pass, OSK_PASS_OPAQUE); CHECK_EQ(subs[1].pass, OSK_PASS_ALPHA_TEST); }
     CHECK(sph[3] == 50.f);
-    settle();
     CHECK(g.rebinds >= 1);
     CHECK(g.mesh_tex[gm][0].diffuse != 0 && g.mesh_tex[gm][1].diffuse != 0 && g.mesh_tex[gm][1].normal != 0);
     CHECK(g.mesh_tex[gm][0].diffuse == g.mesh_tex[gm][1].diffuse ? false : true);
@@ -107,6 +113,31 @@ static void test_deps_late_binding() {
     osk_res_release(m);
     osk_res_release(m2);
     osk_res_release(t);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
+// draw_gate = 0: the pre-T-S1 behaviour (drawable with placeholder textures as soon as the payload is resident)
+static void test_gate_off_placeholder() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    c.draw_gate = 0;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResMesh m = osk_res_mesh_acquire(mkey(0), 100);
+    for (int i = 0; i < 4000 && osk_res_state(m) != OSK_RES_RESIDENT; i++) {
+        osk_stream_pump(1000);
+        osk_res_update();
+        oskshim_sleep_us(50);
+    }
+    OskGpuMesh gm = osk_res_mesh_gpu(m);
+    CHECK(gm != 0);
+    CHECK(g.mesh_tex[gm].size() == 2 && g.mesh_tex[gm][0].diffuse == 0); // placeholder
+    CHECK_EQ(osk_res_draw_state(m), (u32)OSK_RES_DRAW_WAIT_TEX);
+    settle();
+    CHECK_EQ(osk_res_draw_state(m), (u32)OSK_RES_DRAW_FULL);
+    osk_res_release(m);
     osk_res_shutdown();
     CHECK_EQ(g.live_count(), 0);
     CHECK_EQ(g.errors, 0);
@@ -362,6 +393,7 @@ int main() {
     osk_stream_default_config(&sc);
     CHECK_EQ(osk_stream_init(&sc), OSK_OK);
     test_deps_late_binding();
+    test_gate_off_placeholder();
     test_deps_v1_wait();
     test_mip_tail();
     test_budget_lru();

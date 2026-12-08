@@ -59,7 +59,10 @@ enum {
     C_MESH_KB, C_TEX_KB, C_TERRAIN_KB, C_GPU_KB, C_MAIN_KB,
     C_STREAM_KB, C_STREAM_QUEUE, C_STREAM_STALLS, C_CELL_HEAP_STALLS, C_BUDGET_STALLS, C_RES_FAIL, C_ALLOC_FAIL,
     C_GPU_ALLOC_FAIL,
-    C_DRAWS_OVERFLOW, C_GPU_US, C_UB_BINDS, C_SORT_US, C_DRAW_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR, C_COUNT
+    C_DRAWS_OVERFLOW, C_GPU_US, C_UB_BINDS, C_SORT_US, C_DRAW_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR,
+    /* T-S1 streaming readiness (additive) */
+    C_REFS_PLACEHOLDER, C_REFS_WAIT_TEX, C_REFS_LOW_MIP, C_REFS_FADING, C_SCENE_COMPLETE, C_INCOMPLETE_MS,
+    C_GATE_WAITING, C_RES_REQUESTS, C_TAIL_HITS, C_TEX_UPGRADES, C_TEX_DOWNGRADES, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -67,7 +70,9 @@ static const char *const COLS[C_COUNT] = {
     "draw_calls", "triangles", "program_changes", "texture_changes", "visible_objects", "refs_pending",
     "cells_queued", "mesh_resident_kb", "tex_resident_kb", "terrain_resident_kb", "gpu_mem_used_kb",
     "mem_main_used_kb", "stream_read_kb", "stream_queue", "stream_stalls", "cell_heap_stalls",
-    "budget_stalls", "res_failures", "alloc_failures", "gpu_alloc_failures", "draws_overflow", "gpu_us", "ub_binds", "sort_us", "draw_us", "cam_x", "cam_y", "cam_z", "track_err"};
+    "budget_stalls", "res_failures", "alloc_failures", "gpu_alloc_failures", "draws_overflow", "gpu_us", "ub_binds", "sort_us", "draw_us", "cam_x", "cam_y", "cam_z", "track_err",
+    "refs_placeholder", "refs_wait_tex", "refs_low_mip", "refs_fading", "scene_complete", "incomplete_ms",
+    "gate_waiting", "res_requests", "tail_hits", "tex_upgrades", "tex_downgrades"};
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
 #define ZONE_LAST C_GFX_SUBMIT
@@ -104,6 +109,7 @@ static struct {
     u64 bytes0, failed0, requests0;
     u32 late_hist0, res_fail0, heap_stall0;
     u32 prev_late, prev_res_fail, prev_heap_stall, prev_gpu_alloc_fail;
+    u32 prev_requests, prev_tail_hits, prev_upgrades, prev_downgrades; /* T-S1 */
     u64 prev_bytes;
     u32 late_total, alloc_total;
     u32 mem_peak_kb[3];
@@ -502,6 +508,12 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         u32 hs = w->cell_heap_stalls;
         row[C_CELL_HEAP_STALLS] = (f32)(hs - R.prev_heap_stall);
         R.prev_heap_stall = hs;
+        row[C_REFS_PLACEHOLDER] = (f32)w->refs_placeholder;
+        row[C_REFS_WAIT_TEX] = (f32)w->refs_wait_tex;
+        row[C_REFS_LOW_MIP] = (f32)w->refs_low_mip;
+        row[C_REFS_FADING] = (f32)w->refs_fading;
+        row[C_SCENE_COMPLETE] = (f32)w->scene_complete;
+        row[C_INCOMPLETE_MS] = (f32)w->incomplete_ms;
     }
 #ifdef __vita__
     const OskRenderStats *g = osk_gfx_stats();
@@ -536,6 +548,15 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         u32 ga = rs->gpu_alloc_failures;
         row[C_GPU_ALLOC_FAIL] = (f32)(ga - R.prev_gpu_alloc_fail);
         R.prev_gpu_alloc_fail = ga;
+        row[C_GATE_WAITING] = (f32)rs->gate_waiting;
+        row[C_RES_REQUESTS] = (f32)(rs->requests_issued - R.prev_requests);
+        R.prev_requests = rs->requests_issued;
+        row[C_TAIL_HITS] = (f32)(rs->tail_hits - R.prev_tail_hits);
+        R.prev_tail_hits = rs->tail_hits;
+        row[C_TEX_UPGRADES] = (f32)(rs->tex_upgrades - R.prev_upgrades);
+        R.prev_upgrades = rs->tex_upgrades;
+        row[C_TEX_DOWNGRADES] = (f32)(rs->tex_downgrades - R.prev_downgrades);
+        R.prev_downgrades = rs->tex_downgrades;
     }
     /* alloc_failures: memory that was needed and not available this frame = world cell heap full
      * (OSKC load deferred) + draw list overflow + renderer heap allocations that failed although the
@@ -624,7 +645,7 @@ static void write_results(const Route *r) {
             fprintf(f, "%u,%.4f", (unsigned)i, (double)((f32)i * (r->dt > 0 ? r->dt : 0)));
             for (u32 c = 0; c < C_COUNT; c++) {
                 if (c <= C_GFX_SUBMIT && c != C_HITCH) fprintf(f, ",%.3f", (double)row[c]);
-                else if (c >= C_CAM_X) fprintf(f, ",%.1f", (double)row[c]);
+                else if (c >= C_CAM_X && c <= C_TRACK_ERR) fprintf(f, ",%.1f", (double)row[c]);
                 else fprintf(f, ",%.0f", (double)row[c]);
             }
             fprintf(f, "\n");
@@ -689,6 +710,40 @@ static void write_results(const Route *r) {
             st ? (unsigned long long)((st->bytes_total - R.bytes0) >> 10) : 0ull,
             st ? (unsigned long long)(st->failed_total - R.failed0) : 0ull);
     fprintf(f, "  \"alloc_failures\": %u,\n", (unsigned)R.alloc_total);
+    { /* T-S1 streaming readiness: placeholder (white fallback) draws must be 0; time to scene complete */
+        double ph = 0, wt = 0, lm = 0, req = 0, tails = 0, up = 0, down = 0;
+        u32 ph_frames = 0, complete = 0, inc_max = 0, wt_max = 0;
+        for (u32 i = 0; i < n; i++) {
+            const f32 *row = &R.rows[(size_t)i * C_COUNT];
+            ph += row[C_REFS_PLACEHOLDER];
+            ph_frames += row[C_REFS_PLACEHOLDER] > 0;
+            wt += row[C_REFS_WAIT_TEX];
+            if ((u32)row[C_REFS_WAIT_TEX] > wt_max) wt_max = (u32)row[C_REFS_WAIT_TEX];
+            lm += row[C_REFS_LOW_MIP];
+            complete += row[C_SCENE_COMPLETE] > 0;
+            if ((u32)row[C_INCOMPLETE_MS] > inc_max) inc_max = (u32)row[C_INCOMPLETE_MS];
+            req += row[C_RES_REQUESTS];
+            tails += row[C_TAIL_HITS];
+            up += row[C_TEX_UPGRADES];
+            down += row[C_TEX_DOWNGRADES];
+        }
+        const OskWorldStats *ws = osk_world_stats();
+        fprintf(f, "  \"readiness\": {\"placeholder_draws\": %.0f, \"placeholder_frames\": %u, \"wait_tex_avg\": %.1f, "
+                   "\"wait_tex_max\": %u, \"low_mip_avg\": %.1f, \"complete_frames\": %u, \"incomplete_ms_max\": %u, "
+                   "\"last_complete_ms\": %u, \"res_requests\": %.0f, \"tail_hits\": %.0f, \"tex_upgrades\": %.0f, "
+                   "\"tex_downgrades\": %.0f},\n",
+                ph, ph_frames, n ? wt / n : 0.0, wt_max, n ? lm / n : 0.0, complete, inc_max,
+                ws ? ws->last_complete_ms : 0u, req, tails, up, down);
+        if (ws)
+            fprintf(f, "  \"appear\": {\"note\": \"totals since init: refs visible before drawable, frames to drawable\", "
+                       "\"events\": %u, \"avg_frames\": %.2f, \"max_frames\": %u, \"hist_lt2_lt4_lt8_lt16_lt32_lt64_ge64\": "
+                       "[%u, %u, %u, %u, %u, %u, %u], \"big_ge8px\": {\"events\": %u, \"avg_frames\": %.2f, \"max_frames\": %u}},\n",
+                    ws->appear_events, ws->appear_events ? (double)ws->appear_frames_sum / ws->appear_events : 0.0,
+                    ws->appear_frames_max, ws->appear_hist[0], ws->appear_hist[1], ws->appear_hist[2], ws->appear_hist[3],
+                    ws->appear_hist[4], ws->appear_hist[5], ws->appear_hist[6], ws->appear_big_events,
+                    ws->appear_big_events ? (double)ws->appear_big_frames_sum / ws->appear_big_events : 0.0,
+                    ws->appear_big_frames_max);
+    }
     fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",
             (unsigned)R.mem_peak_kb[0], (unsigned)R.mem_peak_kb[1], (unsigned)R.mem_peak_kb[2]);
     fprintf(f, "  \"mem_tags_kb\": {");

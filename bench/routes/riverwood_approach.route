@@ -1,0 +1,19 @@
+# Streaming readiness (T-S1): free camera from 4 cells south-west of Riverwood (Helgen road side) into the
+# village at ~1100 u/s (horse gallop pace), ~150-900 units above the road, then a 180 degree turn in the
+# village (new view direction: refs behind the camera become visible). Short warmup: Riverwood's detail cells
+# are NOT loaded when recording starts, so the route measures streamed-in appearance: refs_placeholder (white
+# fallback draws, must be 0), refs_wait_tex, scene_complete / incomplete_ms (time to scene complete).
+route riverwood_approach
+mode free
+dt 0.0333333
+warmup 2
+hour 12
+weather 0x0000081A
+duration 22
+#  t      x      y       z      yaw   pitch
+wp 0      8000   -52000  1500   path  -5
+wp 7      15000  -48500  900    path  -5
+wp 14     21500  -45000  450    path  -5
+wp 16     21900  -44800  350    path  -5
+wp 18     21900  -44800  350    225   -5
+wp 22     21900  -44800  350    225   -5

@@ -14,6 +14,7 @@
 #define OSK_WORLD_MAX_ROOMS 254
 #define OSK_WORLD_MAX_PORTALS 512
 #define ROOM_NONE 0xFFu
+#define FADE_MTX_MAX 512u /* T-S1: fading refs per build (more draw unscaled) */
 
 enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING };
 enum { MODE_CLOSED = 0, MODE_EXTERIOR, MODE_INTERIOR };
@@ -38,6 +39,9 @@ typedef struct CellSlot {
     OskResMesh *batch_res, *batch_lod_res;
     u8 *batch_fallback;    /* 1 = batch mesh unavailable: its refs are drawn individually */
     OskResMesh *mesh_res;
+    u32 *mesh_ready_frame; /* T-S1: W.frame + 1 when the mesh was first seen drawable (0 = not yet), fade-in */
+    u32 *mesh_wait_frame;  /* T-S1: W.frame + 1 when a ref of the mesh was first visible but not drawable */
+    u32 *mesh_wait_last;   /* T-S1: last W.frame + 1 it was seen visible + not drawable (a gap restarts the wait) */
     u32 mesh_count;
     u8 *soa;
     f32 bmin[3], bmax[3];
@@ -93,6 +97,11 @@ typedef struct WorldState {
     u32 lod_active_count;
     /* frame */
     u32 frame;
+    u32 open_frame;         /* W.frame at the last osk_world_open* (fade grace) */
+    f32 (*fade_mtx)[12];    /* T-S1: per-build scaled matrices of fading refs (valid until the next update) */
+    u32 fade_mtx_count;
+    u64 incomplete_t0;      /* wall clock start of the current incomplete streak */
+    u32 incomplete_f0;
     f32 cam[3];
     f32 proj_scale;
     s32 cx, cy, px, py;
@@ -320,7 +329,7 @@ static int parse_cell(u32 idx) {
     u32 n4a = OSK_ALIGN_UP(nunb, 4u);
     u32 n4 = n4a + OSK_ALIGN_UP(nbat, 4u);
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
-                   (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16;
+                   3 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -335,14 +344,17 @@ static int parse_cell(u32 idx) {
     s->ref_src = s->ref_mesh + n4;
     s->ref_batch = s->ref_src + n4;
     s->mesh_res = (OskResMesh *)OSK_ALIGN_UP((uintptr_t)(s->ref_batch + n4), (uintptr_t)8);
-    s->batch_res = s->mesh_res + h->mesh_count;
+    s->mesh_ready_frame = (u32 *)(s->mesh_res + h->mesh_count);
+    s->mesh_wait_frame = s->mesh_ready_frame + h->mesh_count;
+    s->mesh_wait_last = s->mesh_wait_frame + h->mesh_count;
+    s->batch_res = (OskResMesh *)(s->mesh_wait_last + h->mesh_count);
     s->batch_lod_res = s->batch_res + nbatch;
     s->batch_fallback = (u8 *)(s->batch_lod_res + nbatch);
     s->mesh_count = h->mesh_count;
     s->refs = refs;
     s->batches = batches;
     s->nbatch = nbatch;
-    memset(s->mesh_res, 0, (h->mesh_count + 2u * nbatch) * sizeof(OskResMesh));
+    memset(s->mesh_res, 0, (4u * h->mesh_count + 2u * nbatch) * sizeof(OskResMesh)); /* + ready/wait frames */
     memset(s->batch_fallback, 0, nbatch);
     u32 ka = 0, kb = n4a;
     for (u32 i = 0; i < h->ref_count && ka + (kb - n4a) < nren; i++) {
@@ -976,21 +988,66 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
     return 1;
 }
 
-static void emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 lod) {
+/* Returns 1 when drawn. */
+static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 lod) {
     const OskResSubmeshInfo *subs;
     u32 n;
     OskGpuMesh g = osk_res_mesh_draw_info(m, &subs, &n, NULL);
+    u32 ds = osk_res_draw_state(m);
     if (!g) {
         W.stats.refs_pending++;
-        return;
+        W.stats.refs_wait_tex += ds == OSK_RES_DRAW_WAIT_TEX;
+        return 0;
     }
+    W.stats.refs_placeholder += ds == OSK_RES_DRAW_WAIT_TEX; /* only possible with the draw gate off */
+    W.stats.refs_low_mip += ds == OSK_RES_DRAW_LOW_MIP;
     for (u32 i = 0; i < n; i++) {
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
                        subs[i].submesh, subs[i].pass, world))
-            return;
+            return 1;
         out->items[out->count - 1].lod = lod;
         if (lod) W.stats.draws_lod++;
     }
+    return 1;
+}
+
+/* T-S1 fade-in: world matrix for ref SoA entry i of cell s using mesh mi (scaled while its mesh just appeared). */
+static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
+    u32 *rf = &s->mesh_ready_frame[mi];
+    if (!*rf) {
+        int fade = W.cfg.fade_frames && W.fade_mtx && W.frame - W.open_frame >= W.cfg.fade_grace_frames;
+        *rf = fade ? W.frame + 1u : 1u; /* 1 = appeared during the grace period: no fade */
+        u32 wf = s->mesh_wait_frame[mi];
+        if (wf && s->mesh_wait_last[mi] + 1u < W.frame + 1u) wf = 0; /* not visible last frame: no visible wait */
+        if (wf) { /* appear latency: visible -> drawable (continuously visible) */
+            u32 lat = W.frame + 1u - wf;
+            W.stats.appear_events++;
+            W.stats.appear_frames_sum += lat;
+            if (lat > W.stats.appear_frames_max) W.stats.appear_frames_max = lat;
+            f32 dx = s->sx[i] - W.cam[0], dy = s->sy[i] - W.cam[1], dz = s->sz[i] - W.cam[2];
+            if (osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[i], W.proj_scale, 1.0f) >= 8.0f) {
+                W.stats.appear_big_events++; /* >= 8 px projected radius: a noticeable pop */
+                W.stats.appear_big_frames_sum += lat;
+                if (lat > W.stats.appear_big_frames_max) W.stats.appear_big_frames_max = lat;
+            }
+            W.stats.appear_hist[lat < 2 ? 0 : lat < 4 ? 1 : lat < 8 ? 2 : lat < 16 ? 3 : lat < 32 ? 4 : lat < 64 ? 5 : 6]++;
+        }
+    }
+    if (*rf == 1u || s->sr[i] > W.cfg.fade_max_radius) return world;
+    u32 age = W.frame + 1u - *rf;
+    if (age >= W.cfg.fade_frames || W.fade_mtx_count >= FADE_MTX_MAX) return world;
+    f32 t = (f32)(age + 1u) / (f32)(W.cfg.fade_frames + 1u);
+    f32 k = 1.0f - (1.0f - t) * (1.0f - t); /* ease-out */
+    f32 *m = W.fade_mtx[W.fade_mtx_count++];
+    const f32 c[3] = {s->sx[i], s->sy[i], s->sz[i]};
+    for (int r = 0; r < 3; r++) {
+        m[r * 4 + 0] = world[r * 4 + 0] * k;
+        m[r * 4 + 1] = world[r * 4 + 1] * k;
+        m[r * 4 + 2] = world[r * 4 + 2] * k;
+        m[r * 4 + 3] = world[r * 4 + 3] * k + c[r] * (1.0f - k);
+    }
+    W.stats.refs_fading++;
+    return m;
 }
 
 u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
@@ -1002,6 +1059,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
+    st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = 0;
+    W.fade_mtx_count = 0;
 
     osk_frustum_from_matrix(&W.frustum, v->view_proj);
     f32 fov = v->fov_y > 0.01f ? v->fov_y : 1.134f;
@@ -1094,11 +1153,19 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             st->refs_culled_room++;
                             continue;
                         }
-                        OskResMesh m = s->mesh_res[s->ref_mesh[i]];
+                        u32 mi = s->ref_mesh[i];
+                        OskResMesh m = s->mesh_res[mi];
                         f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
                         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
                         osk_res_touch(m, osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f));
-                        emit_mesh(out, m, s->refs[s->ref_src[i]].world, dist, v, 0);
+                        const f32 *wm = s->refs[s->ref_src[i]].world;
+                        if (m && osk_res_mesh_gpu(m)) wm = fade_world(s, i, mi, wm);
+                        else if (m && !s->mesh_ready_frame[mi]) {
+                            if (!s->mesh_wait_frame[mi] || s->mesh_wait_last[mi] + 1u < W.frame + 1u)
+                                s->mesh_wait_frame[mi] = W.frame + 1u; /* (re)start: first visible, or after a gap */
+                            s->mesh_wait_last[mi] = W.frame + 1u;
+                        }
+                        emit_mesh(out, m, wm, dist, v, 0);
                     }
                 }
                 st->refs_batched += s->nren - s->nunb;
@@ -1134,6 +1201,24 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         emit_mesh(out, la->mesh, NULL, sqrtf(dx * dx + dy * dy), v, (u8)le->level);
     }
     wl_build_draws(v, &W.frustum, out, st); /* W2: tree LOD billboards + water planes */
+    /* T-S1 time to scene complete: streak of builds with visible objects not drawable or cells/terrain loading */
+    u64 now = oskshim_time_us();
+    int complete = st->refs_pending == 0 && st->cells_detail_queued == 0 && st->pending_cell_requests == 0 &&
+                   st->cells_terrain_resident >= st->cells_terrain;
+    if (!complete) {
+        if (st->scene_complete || !W.incomplete_t0) {
+            W.incomplete_t0 = now;
+            W.incomplete_f0 = W.frame;
+        }
+        st->incomplete_ms = (u32)((now - W.incomplete_t0) / 1000u);
+        st->incomplete_frames = W.frame - W.incomplete_f0;
+    } else if (!st->scene_complete && W.incomplete_t0) {
+        st->last_complete_ms = (u32)((now - W.incomplete_t0) / 1000u);
+        st->last_complete_frames = W.frame - W.incomplete_f0;
+        st->complete_events++;
+        st->incomplete_ms = st->incomplete_frames = 0;
+    }
+    st->scene_complete = (u32)complete;
     st->build_us = (u32)(oskshim_time_us() - t0);
     return out->count - start;
 }
@@ -1240,6 +1325,8 @@ OskResult osk_world_open(u64 world_key) {
     p += nlod * sizeof(u32);
     W.entry_slot = (u16 *)p;
     W.mode = MODE_EXTERIOR;
+    W.open_frame = W.frame;
+    W.incomplete_t0 = 0;
     for (u32 i = 0; i < ncell; i++) {
         const OskWorldCellEntry *c = &W.cells_idx[i];
         s32 x = c->grid_x - W.min_x, y = c->grid_y - W.min_y;
@@ -1284,6 +1371,8 @@ OskResult osk_world_open_interior(u32 cell_form_id) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
     W.mode = MODE_INTERIOR;
+    W.open_frame = W.frame;
+    W.incomplete_t0 = 0;
     W.interior_form = cell_form_id;
     W.terrain_world = 0;
     W.room_count = W.portal_count = 0;
@@ -1326,6 +1415,9 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->tree_lod_enabled = 1;
     c->tree_lod_cells = 16.0f;
     c->water_enabled = 1;
+    c->fade_frames = 8;
+    c->fade_max_radius = 160.0f;
+    c->fade_grace_frames = 30;
 }
 
 OskResult osk_world_init(const OskWorldConfig *cfg) {
@@ -1348,11 +1440,13 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     W.lod_active = (LodActive *)oskshim_alloc(sizeof(LodActive) * (W.cfg.max_lod_active + 1));
     W.cell_heap_mem = (u8 *)oskshim_alloc(W.cfg.cell_heap_bytes);
     W.cell_heap = W.cell_heap_mem ? oskshim_heap_create(W.cell_heap_mem, W.cfg.cell_heap_bytes) : NULL;
+    W.fade_mtx = W.cfg.fade_frames ? (f32(*)[12])oskshim_alloc(sizeof(f32) * 12 * FADE_MTX_MAX) : NULL; /* optional */
     if (!W.cells || !W.scratch || !W.lod_active || !W.cell_heap) {
         oskshim_free(W.cells);
         oskshim_free(W.scratch);
         oskshim_free(W.lod_active);
         oskshim_free(W.cell_heap_mem);
+        oskshim_free(W.fade_mtx);
         memset(&W, 0, sizeof W);
         return OSK_ERR_NOMEM;
     }
@@ -1376,6 +1470,7 @@ void osk_world_shutdown(void) {
     oskshim_free(W.scratch);
     oskshim_free(W.lod_active);
     oskshim_free(W.cell_heap_mem);
+    oskshim_free(W.fade_mtx);
     memset(&W, 0, sizeof W);
 }
 

@@ -1,5 +1,7 @@
 #include "asset/stream.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "asset/asset_shim.h"
@@ -152,12 +154,18 @@ static void io_thread(void *arg) {
         u32 size = r->size;
         u64 off = r->offset;
         u32 delay = S.cfg.debug_read_delay_us;
+        u64 sim_us = S.cfg.sim_fixed_us || S.cfg.sim_us_per_kib
+                         ? S.cfg.sim_fixed_us + (((u64)size * S.cfg.sim_us_per_kib) >> 10) : 0;
         oskshim_mutex_unlock(&S.lock);
 
         u64 t0 = oskshim_time_us();
         if (delay) oskshim_sleep_us(delay);
         s64 got = oskshim_file_read_at(file, dst, size, off);
         u64 t1 = oskshim_time_us();
+        if (sim_us && t1 - t0 < sim_us) { /* storage model: pad the read to the modelled media time */
+            oskshim_sleep_us((u32)(sim_us - (t1 - t0)));
+            t1 = oskshim_time_us();
+        }
 
         oskshim_mutex_lock(&S.lock);
         r->result = (got == (s64)size) ? OSK_OK : OSK_ERR_IO;
@@ -181,6 +189,29 @@ void osk_stream_default_config(OskStreamConfig *cfg) {
     cfg->io_priority = -16;
     cfg->io_core_mask = 1u << 1;
     cfg->io_stack_size = 16 * 1024;
+#ifndef __vita__
+    const char *sim = getenv("OSK_STREAM_SIM");
+    if (sim && *sim) {
+        unsigned a = 0, b = 0;
+        if (!strcmp(sim, "card")) a = 3300, b = 82;
+        else if (sscanf(sim, "%u,%u", &a, &b) < 1) a = b = 0;
+        cfg->sim_fixed_us = a;
+        cfg->sim_us_per_kib = b;
+    }
+#else
+    /* EMULATOR testing: Vita3K reads from the host disk; ux0:data/opensk/stream_sim.txt ("fixed_us us_per_kib",
+     * e.g. "3300 82") applies the memory-card model so streaming looks like hardware. Delete it after the run. */
+    FILE *f = fopen("ux0:data/opensk/stream_sim.txt", "r");
+    if (f) {
+        unsigned a = 0, b = 0;
+        if (fscanf(f, "%u %u", &a, &b) >= 1) {
+            cfg->sim_fixed_us = a;
+            cfg->sim_us_per_kib = b;
+            OSK_LOGW("stream: storage model %u us + %u us/KiB per read (stream_sim.txt)", a, b);
+        }
+        fclose(f);
+    }
+#endif
 }
 
 OskResult osk_stream_init(const OskStreamConfig *cfg) {

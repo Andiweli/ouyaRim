@@ -23,6 +23,21 @@
  *    loading is enabled: a texture first loads only mips whose size <= tex_tail_max_dim, then
  *    upgrades to the full chain once its priority reaches tex_upgrade_priority.
  *
+ * Draw readiness gate (T-S1, default on): a resident mesh/terrain is not reported drawable (osk_res_mesh_gpu,
+ * osk_res_terrain_gpu, osk_res_mesh_draw_info return 0) until every texture it references is resident (a mip tail
+ * counts) or failed, so the renderer's white fallback never shows for a texture that is still streaming.
+ *
+ * Mip-tail sidecar (T-S1, osk/textail.h): when a mounted pak holds the OSTT entry (textures_tail.osk), it is read
+ * once at init (~2.4 MB CPU memory) and every texture acquire creates the texture from its 16x16 tail at once (memcpy,
+ * no storage read). Better levels are then read in priority order (progressive mips: only the levels the projected
+ * size needs, one contiguous range at the end of the payload, see tex_dim_per_priority; upgrades queue behind reads
+ * that make objects drawable); under texture budget pressure low-priority textures are downgraded back to their
+ * tail (screen-importance eviction) before an upgrade is refused. Without the sidecar the header + tail read path
+ * above is used.
+ *
+ * Request order: pending requests are issued by priority decayed with the frames since their last touch (refs that
+ * left the view lose to visible ones; see stale_decay_frames).
+ *
  * Memory: all tables are allocated in osk_res_init(); per-mesh draw info and dependency lists come
  * from a fixed CPU heap (meta_heap_bytes). No heap traffic from acquire/touch/update. Main thread only.
  */
@@ -72,6 +87,12 @@ typedef struct OskResConfig {
     f32 tex_upgrade_priority;    /* tail -> full when priority >= this */
     u32 tex_wait_frames;         /* v1 mode: max frames a mesh waits for its textures */
     u32 stream_priority_base;    /* added to every stream priority (lets world cells outrank meshes) */
+    /* T-S1 */
+    u32 draw_gate;               /* 1 (default): not drawable until all texture deps are resident/failed */
+    f32 tail_upgrade_priority;   /* sidecar tails: no upgrade read below this priority (default 2) */
+    f32 tex_dim_per_priority;    /* progressive mips: wanted level = smallest with max(w,h) >= priority * this
+                                    (default 8; priority = projected radius px x slot weight); 0 = full chains */
+    f32 stale_decay_frames;      /* issue order: priority * max(0.25, 1 / (1 + age / this)); 0 disables (default 8) */
 } OskResConfig;
 
 /* Cached per-submesh draw info (CPU side, so visibility never reads GPU memory). */
@@ -105,7 +126,20 @@ typedef struct OskResStats {
     u32 meta_heap_used;
     u32 gpu_alloc_failures; /* total: the renderer's *_alloc returned NULL although the budget allowed it
                                (GPU heap exhausted/fragmented); also counted in budget_stalls */
+    /* T-S1 */
+    u32 gate_waiting;       /* resident meshes/terrain held back by the draw gate (textures still loading) */
+    u32 tail_entries;       /* sidecar entries loaded (0 = no textures_tail.osk) */
+    u32 tail_bytes;         /* sidecar CPU memory */
+    u32 tail_hits;          /* total textures created from a sidecar tail (no storage read) */
+    u32 tail_stale;         /* total sidecar entries rejected: the mounted pak entry differs (rebuild the sidecar) */
+    u32 tex_downgrades;     /* total full textures dropped back to their tail under budget pressure */
+    u32 requests_issued;    /* total stream requests issued by the residency manager */
 } OskResStats;
+
+/* Draw state of a mesh/terrain handle (T-S1): 0 = payload not resident (or failed/stale handle), 1 = payload resident
+ * but some texture is still loading (drawing it now would show the placeholder), 2 = drawable with at least one
+ * texture still at its low-resolution mip tail, 3 = drawable at full resolution. */
+enum { OSK_RES_DRAW_NONE = 0, OSK_RES_DRAW_WAIT_TEX = 1, OSK_RES_DRAW_LOW_MIP = 2, OSK_RES_DRAW_FULL = 3 };
 
 void osk_res_default_config(OskResConfig *cfg);
 OskResult osk_res_init(const OskResConfig *cfg);
@@ -128,6 +162,9 @@ OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);
 OskResState osk_res_state(OskResHandle h);
 u32 osk_res_texture_first_mip(OskResTexture h); /* resident base level (0 = full chain) */
+u32 osk_res_draw_state(OskResHandle h);         /* OSK_RES_DRAW_* (ignores the draw gate setting) */
+/* (Re)loads the mip-tail sidecar from the mounted paks (osk_res_init does this once). Returns entries loaded. */
+u32 osk_res_load_tails(void);
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);

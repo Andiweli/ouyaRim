@@ -65,6 +65,13 @@ typedef struct OskWorldConfig {
     f32 tree_lod_cells;       /* load tree LOD blocks closer than this (cells, xy); default 16 */
     u32 water_enabled;        /* default 1: cell water planes with OSKQ water types */
     u32 landscape_heap_bytes; /* staging heap for OSKB reads; default 512 KB */
+    /* T-S1: appearance of streamed refs. A ref whose mesh just became drawable is scaled in about its sphere centre
+     * over fade_frames updates (ease-out) when its radius <= fade_max_radius; larger refs, batches and LOD pop.
+     * No alpha (alpha test/blend cost ~15x opaque fill on hardware). fade_frames 0 disables. The first
+     * fade_grace_frames updates after osk_world_open* never fade (initial load). */
+    u32 fade_frames;          /* default 8 (~0.27 s at 30 Hz) */
+    f32 fade_max_radius;      /* default 160 units */
+    u32 fade_grace_frames;    /* default 30 */
 } OskWorldConfig;
 
 typedef struct OskWorldStats {
@@ -97,6 +104,22 @@ typedef struct OskWorldStats {
     u32 refs_hidden_enable;   /* refs skipped: disabled through an enable parent or the ref state callback */
     u32 tree_blocks, tree_blocks_culled, tree_instances, tree_cells_hidden;
     u32 water_draws;
+    /* T-S1 streaming readiness (last build_draws unless noted). "Objects" = refs, batches and LOD blocks. */
+    u32 refs_placeholder;     /* objects drawn while a texture was still loading (white fallback): 0 with the gate */
+    u32 refs_wait_tex;        /* visible objects hidden because their textures are loading (subset of refs_pending) */
+    u32 refs_low_mip;         /* objects drawn with at least one texture at its low-res mip tail */
+    u32 refs_fading;          /* refs drawn scaled-in */
+    u32 scene_complete;       /* 1 = every visible object drawable and no cell/terrain load outstanding */
+    u32 incomplete_ms;        /* current incomplete streak (wall clock), 0 when complete */
+    u32 incomplete_frames;
+    u32 last_complete_ms;     /* duration of the last incomplete streak that ended (time to scene complete) */
+    u32 last_complete_frames;
+    u32 complete_events;      /* total streaks that ended */
+    /* appear latency (totals since init): refs (per cell mesh) that were visible before they were drawable; frames
+     * from first visible to drawable. hist buckets: <2, <4, <8, <16, <32, <64, >=64 frames */
+    u32 appear_events, appear_frames_sum, appear_frames_max;
+    u32 appear_hist[7];
+    u32 appear_big_events, appear_big_frames_sum, appear_big_frames_max; /* same, refs >= 8 px projected radius */
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;

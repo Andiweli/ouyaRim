@@ -35,6 +35,12 @@ typedef struct OskStreamConfig {
     u32 io_core_mask;        /* default: core 1 */
     u32 io_stack_size;
     u32 debug_read_delay_us; /* tests: simulated media latency per read */
+    /* T-S1 storage model (HOST simulation of the Vita memory card): each read takes at least
+     * sim_fixed_us + size_KiB * sim_us_per_kib (the IO thread sleeps the difference). HARDWARE hwcal 0.3.0 random
+     * reads fit ~3300 us + ~82 us/KiB (4 KiB 3.3 ms, 64 KiB 6.8 ms, 256 KiB 22.7 ms, 1 MiB 87.9 ms). Host builds read
+     * the env var OSK_STREAM_SIM="fixed_us,us_per_kib" (or "card" = 3300,82) in osk_stream_default_config. 0 = off. */
+    u32 sim_fixed_us;
+    u32 sim_us_per_kib;
 } OskStreamConfig;
 
 typedef struct OskStreamStats {
