@@ -71,6 +71,23 @@ void osk_app_teleport(const f32 pos[3], f32 heading);
 void osk_app_set_free_camera(int on);
 /* Fixed free camera at an eye position (capture mode, W2): yaw/pitch in radians, osk-view convention. */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch);
+/* T-CHARGEN: the player's look (race, sex, face, name; engine/chargen). Set = morph + upload the head and race skin
+ * once and switch the body to them; NULL / race 0 = the default Nord body. Saved in the CHGN chunk. */
+struct OskCgLook;
+struct OskCgBuilt;
+void osk_app_set_player_look(const struct OskCgLook *look);
+const struct OskCgLook *osk_app_player_look(void);          /* NULL when none */
+const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */
+int osk_app_chargen_available(void);                        /* chargen.osk mounted and valid */
+void osk_app_refresh_body(void);
+/* Race menu camera: pinned in front of the player's face; 0 restores the previous camera. */
+void osk_app_race_menu_camera(int on);
+/* Race menu requests: anything (New Game, Settings > Character, a quest's Game.ShowRaceMenu) asks; the platform app
+ * takes the request, shows engine/ui/racemenu and reports the close. No-ops without chargen data. */
+void osk_app_request_race_menu(int new_game);
+int osk_app_take_race_menu_request(int *new_game);
+void osk_app_race_menu_closed(void);
+int osk_app_race_menu_open(void);
 /* Time of day / weather controls (no-ops without env.osk). */
 void osk_app_set_time(f32 hour);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */

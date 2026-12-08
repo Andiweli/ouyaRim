@@ -48,7 +48,8 @@ typedef enum OskUiAction {
     OSK_UI_ACT_SAVE,            /* slot */
     OSK_UI_ACT_LOAD,            /* slot */
     OSK_UI_ACT_QUIT_TITLE,
-    OSK_UI_ACT_OPTIONS_CHANGED  /* osk_ui_settings() changed: apply */
+    OSK_UI_ACT_OPTIONS_CHANGED, /* osk_ui_settings() changed: apply */
+    OSK_UI_ACT_RACE_MENU        /* T-CHARGEN: Settings > Character: open the race menu (the app closes this UI) */
 } OskUiAction;
 
 typedef struct OskUiEvent {

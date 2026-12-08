@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -731,143 +732,8 @@ void bake_steps(Interface &ui, const SwfMovie &mv, const std::string &name, cons
     }
 }
 
-int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
-    SwfMovie *mv = ui.movie("exported/hudmenu.gfx");
-    if (!mv) return 1;
-    const std::string R = "HUDMovieBaseInstance.";
-    std::vector<Placed> sp;
-    std::vector<std::string> no_hide;
-    // Compass: frame (strip hidden), direction strip (unmasked), mask window.
-    bake_instance(ui, *mv, "compass_frame", R + "CompassShoutMeterHolder.Compass", 0, {}, {"DirectionRect", "CompassMask_mc"},
-                  sp);
-    {
-        SwfMatrix cw, dw0, dw1, mw;
-        u16 cid, did, mid;
-        find_instance(*mv, R + "CompassShoutMeterHolder.Compass", cw, cid, {});
-        const SwfSprite &cs = mv->sprites.at(cid);
-        const SwfPlace *d0 = nullptr, *d1 = nullptr, *mk = nullptr;
-        for (auto &kv : cs.frames[0])
-            if (kv.second.name == "DirectionRect") d0 = &kv.second;
-            else if (kv.second.name == "CompassMask_mc") mk = &kv.second;
-        if (cs.frames.size() > 1)
-            for (auto &kv : cs.frames[1])
-                if (kv.second.name == "DirectionRect") d1 = &kv.second;
-        if (d0 && mk) {
-            did = d0->id;
-            dw0 = cw.mul(d0->m);
-            Placed strip;
-            SwfDrawOpts opt;
-            opt.hide = {"MarkerHolder", "QuestHolder"};
-            SwfRect sb;
-            swf_bounds(*mv, did, 0, ui, sb);
-            float lx, ly;
-            screen_matrix().mul(dw0).apply(sb.xmin, sb.ymin, lx, ly);
-            float shift = -(lx - kMargin);  // strip left edge -> canvas x = kMargin
-            int cw_px = (int)((sb.xmax - sb.xmin) / 20.f * kScale) + 2 * kMargin;
-            if (render_cropped(ui, *mv, did, dw0, opt, strip.img, strip.x, strip.y, -1, -1, cw_px, shift)) {
-                strip.name = "compass_strip";
-                // scroll rate: DirectionRect x at frame Zero vs ThreeSixty
-                float x0 = d0->m.tx, x1 = d1 ? d1->m.tx : x0;
-                float px_per_rad = std::fabs(x1 - x0) / 20.f * kScale / 6.2831853f;
-                SwfRect mb;
-                mid = mk->id;
-                mw = cw.mul(mk->m);
-                swf_bounds(*mv, mid, 0, ui, mb);
-                float ax, ay, bx, by;
-                screen_matrix().mul(mw).apply(mb.xmin, mb.ymin, ax, ay);
-                screen_matrix().mul(mw).apply(mb.xmax, mb.ymax, bx, by);
-                strip.aux[0] = ax - kMargin;
-                strip.aux[1] = bx - kMargin;
-                strip.aux[2] = px_per_rad;
-                // north: strip x of the frame-0 placement under the window centre
-                float centre = (strip.aux[0] + strip.aux[1]) * 0.5f;
-                strip.aux[3] = centre - strip.x;
-                printf("compass strip %dx%d at (%.0f, %.0f) window %.1f..%.1f px/rad %.2f north_x %.1f (dx %.1f px)\n",
-                       strip.img.w, strip.img.h, strip.x, strip.y, strip.aux[0], strip.aux[1], px_per_rad, strip.aux[3],
-                       (x1 - x0) / 20.f * kScale);
-                sp.push_back(std::move(strip));
-            }
-            // Compass markers ('Compass Marker' symbol frames: Quest 0, QuestDoor 1, Enemy 3, location types 4..70,
-            // undiscovered 71..): drawn at the strip origin; aux[0] = sprite x - marker origin x (screen px).
-            auto ex = mv->exports.find("Compass Marker");
-            if (ex != mv->exports.end()) {
-                float ox, oy;
-                screen_matrix().mul(dw0).apply(0, 0, ox, oy);
-                ox -= kMargin;
-                const SwfSprite &ms = mv->sprites.at(ex->second);
-                std::vector<std::pair<std::string, u32>> want = {{"marker_quest", 0}, {"marker_questdoor", 1}, {"marker_enemy", 3}};
-                for (u32 f = 4; f < ms.frames.size() && f < 71; f++) want.push_back({"marker_loc_" + std::to_string(f - 4), f});
-                for (auto &w : want) {
-                    Placed mp;
-                    SwfDrawOpts mo;
-                    mo.frame = w.second;
-                    if (!render_cropped(ui, *mv, ex->second, dw0, mo, mp.img, mp.x, mp.y)) continue;
-                    mp.name = w.first;
-                    mp.aux[0] = mp.x - ox;
-                    sp.push_back(std::move(mp));
-                }
-                printf("compass markers: %zu frames, origin (%.1f, %.1f)\n", ms.frames.size(), ox, oy - kMargin);
-            }
-        }
-    }
-    std::vector<std::string> flash = {"MagickaFlashInstance", "StaminaFlashInstance"};
-    bake_meter(ui, *mv, "health", R + "Health", 99, "HealthLeft", 0, 199, flash, sp);
-    bake_meter(ui, *mv, "magicka", R + "Magica", 39, "MagickaMeter_mc", 0, 199, flash, sp);
-    bake_meter(ui, *mv, "stamina", R + "Stamina", 39, "StaminaMeter_mc", 0, 199, flash, sp);
-    bake_meter(ui, *mv, "enemy", R + "EnemyHealth_mc", 0, "", 0, 199, {"BracketsInstance"}, sp);
-    bake_instance(ui, *mv, "enemy_brackets", R + "EnemyHealth_mc.BracketsInstance", 99, {}, {"RolloverNameInstance"}, sp);
-    bake_steps(ui, *mv, "shout", R + "CompassShoutMeterHolder.ShoutMeterInstance", 2, 149, 8, sp);
-    bake_instance(ui, *mv, "crosshair", R + "Crosshair", 0, {}, {}, sp);
-    bake_instance(ui, *mv, "crosshair_target", R + "Crosshair", 1, {}, {}, sp);
-    bake_text_anchor(*mv, "text_rollover", R + "RolloverNameInstance", sp);
-    bake_text_anchor(*mv, "text_activate", R + "ActivateButton_tf", sp);
-    bake_text_anchor(*mv, "text_enemy", R + "EnemyHealth_mc.BracketsInstance.RolloverNameInstance", sp);
-    bake_text_anchor(*mv, "text_location", R + "LocationLockBase.LocationNameBase.LocationTextBase.LocationTextInstance", sp);
-    bake_text_anchor(*mv, "text_subtitle", R + "SubtitleTextHolder.textField", sp);
-    bake_text_anchor(*mv, "text_messages", R + "MessagesBlock", sp);
-    // Button art (Scaleform external images): PS3 face buttons for prompts.
-    for (auto &kv : mv->images) {
-        const std::string &n = kv.second.export_name;
-        if (n.rfind("PS3_", 0) != 0) continue;
-        const SwfBitmap *bm = ui.bitmap(*mv, kv.first);
-        if (!bm) continue;
-        Placed p;
-        p.name = "btn_" + n.substr(0, n.size() - 4);
-        int w = std::max(1, (int)std::lround(bm->w * kScale)), h = std::max(1, (int)std::lround(bm->h * kScale));
-        p.img.w = w;
-        p.img.h = h;
-        p.img.px.assign((size_t)w * h * 4, 0);
-        for (int y = 0; y < h; y++)  // box filter downscale
-            for (int x = 0; x < w; x++) {
-                float acc[4] = {0, 0, 0, 0}, n2 = 0;
-                int sx0 = x * (int)bm->w / w, sx1 = std::max(sx0 + 1, (x + 1) * (int)bm->w / w);
-                int sy0 = y * (int)bm->h / h, sy1 = std::max(sy0 + 1, (y + 1) * (int)bm->h / h);
-                for (int yy = sy0; yy < sy1; yy++)
-                    for (int xx = sx0; xx < sx1; xx++) {
-                        const u8 *s = &bm->rgba[((size_t)yy * bm->w + xx) * 4];
-                        float a = s[3] / 255.f;
-                        for (int c = 0; c < 3; c++) acc[c] += s[c] * a;
-                        acc[3] += a;
-                        n2++;
-                    }
-                u8 *o = &p.img.px[((size_t)y * w + x) * 4];
-                for (int c = 0; c < 3; c++) o[c] = (u8)(acc[3] > 0 ? acc[c] / acc[3] : 0);
-                o[3] = (u8)std::lround(acc[3] / n2 * 255.f);
-            }
-        sp.push_back(std::move(p));
-    }
-    // Fonts used by the HUD texts (sizes = stage sizes * 0.75).
-    struct FontReq {
-        const char *sym;
-        float stage_px;
-    };
-    const FontReq reqs[] = {{"$EverywhereMediumFont", 22}, {"$EverywhereMediumFont", 20}, {"$EverywhereMediumFont", 16},
-                            {"$EverywhereFont", 24},       {"$EverywhereBoldFont", 26},   {"$EverywhereMediumFont", 32}};
-    std::vector<BakedFont> fonts;
-    for (auto &r : reqs) {
-        BakedFont bf;
-        if (bake_font(ui, r.sym, r.stage_px * kScale, bf)) fonts.push_back(std::move(bf));
-    }
+// Packs sprites (image 0, RGBA art atlas) and fonts (image 1, A8 glyph atlas) into one OSKU file.
+int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char *out_path, const char *preview) {
     // Pack: image 0 = RGBA art atlas, image 1 = A8 glyph atlas.
     const int AW = 1024;
     std::vector<int> order(sp.size());
@@ -1018,6 +884,375 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     return 0;
 }
 
+int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
+    SwfMovie *mv = ui.movie("exported/hudmenu.gfx");
+    if (!mv) return 1;
+    const std::string R = "HUDMovieBaseInstance.";
+    std::vector<Placed> sp;
+    std::vector<std::string> no_hide;
+    // Compass: frame (strip hidden), direction strip (unmasked), mask window.
+    bake_instance(ui, *mv, "compass_frame", R + "CompassShoutMeterHolder.Compass", 0, {}, {"DirectionRect", "CompassMask_mc"},
+                  sp);
+    {
+        SwfMatrix cw, dw0, dw1, mw;
+        u16 cid, did, mid;
+        find_instance(*mv, R + "CompassShoutMeterHolder.Compass", cw, cid, {});
+        const SwfSprite &cs = mv->sprites.at(cid);
+        const SwfPlace *d0 = nullptr, *d1 = nullptr, *mk = nullptr;
+        for (auto &kv : cs.frames[0])
+            if (kv.second.name == "DirectionRect") d0 = &kv.second;
+            else if (kv.second.name == "CompassMask_mc") mk = &kv.second;
+        if (cs.frames.size() > 1)
+            for (auto &kv : cs.frames[1])
+                if (kv.second.name == "DirectionRect") d1 = &kv.second;
+        if (d0 && mk) {
+            did = d0->id;
+            dw0 = cw.mul(d0->m);
+            Placed strip;
+            SwfDrawOpts opt;
+            opt.hide = {"MarkerHolder", "QuestHolder"};
+            SwfRect sb;
+            swf_bounds(*mv, did, 0, ui, sb);
+            float lx, ly;
+            screen_matrix().mul(dw0).apply(sb.xmin, sb.ymin, lx, ly);
+            float shift = -(lx - kMargin);  // strip left edge -> canvas x = kMargin
+            int cw_px = (int)((sb.xmax - sb.xmin) / 20.f * kScale) + 2 * kMargin;
+            if (render_cropped(ui, *mv, did, dw0, opt, strip.img, strip.x, strip.y, -1, -1, cw_px, shift)) {
+                strip.name = "compass_strip";
+                // scroll rate: DirectionRect x at frame Zero vs ThreeSixty
+                float x0 = d0->m.tx, x1 = d1 ? d1->m.tx : x0;
+                float px_per_rad = std::fabs(x1 - x0) / 20.f * kScale / 6.2831853f;
+                SwfRect mb;
+                mid = mk->id;
+                mw = cw.mul(mk->m);
+                swf_bounds(*mv, mid, 0, ui, mb);
+                float ax, ay, bx, by;
+                screen_matrix().mul(mw).apply(mb.xmin, mb.ymin, ax, ay);
+                screen_matrix().mul(mw).apply(mb.xmax, mb.ymax, bx, by);
+                strip.aux[0] = ax - kMargin;
+                strip.aux[1] = bx - kMargin;
+                strip.aux[2] = px_per_rad;
+                // north: strip x of the frame-0 placement under the window centre
+                float centre = (strip.aux[0] + strip.aux[1]) * 0.5f;
+                strip.aux[3] = centre - strip.x;
+                printf("compass strip %dx%d at (%.0f, %.0f) window %.1f..%.1f px/rad %.2f north_x %.1f (dx %.1f px)\n",
+                       strip.img.w, strip.img.h, strip.x, strip.y, strip.aux[0], strip.aux[1], px_per_rad, strip.aux[3],
+                       (x1 - x0) / 20.f * kScale);
+                sp.push_back(std::move(strip));
+            }
+            // Compass markers ('Compass Marker' symbol frames: Quest 0, QuestDoor 1, Enemy 3, location types 4..70,
+            // undiscovered 71..): drawn at the strip origin; aux[0] = sprite x - marker origin x (screen px).
+            auto ex = mv->exports.find("Compass Marker");
+            if (ex != mv->exports.end()) {
+                float ox, oy;
+                screen_matrix().mul(dw0).apply(0, 0, ox, oy);
+                ox -= kMargin;
+                const SwfSprite &ms = mv->sprites.at(ex->second);
+                std::vector<std::pair<std::string, u32>> want = {{"marker_quest", 0}, {"marker_questdoor", 1}, {"marker_enemy", 3}};
+                for (u32 f = 4; f < ms.frames.size() && f < 71; f++) want.push_back({"marker_loc_" + std::to_string(f - 4), f});
+                for (auto &w : want) {
+                    Placed mp;
+                    SwfDrawOpts mo;
+                    mo.frame = w.second;
+                    if (!render_cropped(ui, *mv, ex->second, dw0, mo, mp.img, mp.x, mp.y)) continue;
+                    mp.name = w.first;
+                    mp.aux[0] = mp.x - ox;
+                    sp.push_back(std::move(mp));
+                }
+                printf("compass markers: %zu frames, origin (%.1f, %.1f)\n", ms.frames.size(), ox, oy - kMargin);
+            }
+        }
+    }
+    std::vector<std::string> flash = {"MagickaFlashInstance", "StaminaFlashInstance"};
+    bake_meter(ui, *mv, "health", R + "Health", 99, "HealthLeft", 0, 199, flash, sp);
+    bake_meter(ui, *mv, "magicka", R + "Magica", 39, "MagickaMeter_mc", 0, 199, flash, sp);
+    bake_meter(ui, *mv, "stamina", R + "Stamina", 39, "StaminaMeter_mc", 0, 199, flash, sp);
+    bake_meter(ui, *mv, "enemy", R + "EnemyHealth_mc", 0, "", 0, 199, {"BracketsInstance"}, sp);
+    bake_instance(ui, *mv, "enemy_brackets", R + "EnemyHealth_mc.BracketsInstance", 99, {}, {"RolloverNameInstance"}, sp);
+    bake_steps(ui, *mv, "shout", R + "CompassShoutMeterHolder.ShoutMeterInstance", 2, 149, 8, sp);
+    bake_instance(ui, *mv, "crosshair", R + "Crosshair", 0, {}, {}, sp);
+    bake_instance(ui, *mv, "crosshair_target", R + "Crosshair", 1, {}, {}, sp);
+    bake_text_anchor(*mv, "text_rollover", R + "RolloverNameInstance", sp);
+    bake_text_anchor(*mv, "text_activate", R + "ActivateButton_tf", sp);
+    bake_text_anchor(*mv, "text_enemy", R + "EnemyHealth_mc.BracketsInstance.RolloverNameInstance", sp);
+    bake_text_anchor(*mv, "text_location", R + "LocationLockBase.LocationNameBase.LocationTextBase.LocationTextInstance", sp);
+    bake_text_anchor(*mv, "text_subtitle", R + "SubtitleTextHolder.textField", sp);
+    bake_text_anchor(*mv, "text_messages", R + "MessagesBlock", sp);
+    // Button art (Scaleform external images): PS3 face buttons for prompts.
+    for (auto &kv : mv->images) {
+        const std::string &n = kv.second.export_name;
+        if (n.rfind("PS3_", 0) != 0) continue;
+        const SwfBitmap *bm = ui.bitmap(*mv, kv.first);
+        if (!bm) continue;
+        Placed p;
+        p.name = "btn_" + n.substr(0, n.size() - 4);
+        int w = std::max(1, (int)std::lround(bm->w * kScale)), h = std::max(1, (int)std::lround(bm->h * kScale));
+        p.img.w = w;
+        p.img.h = h;
+        p.img.px.assign((size_t)w * h * 4, 0);
+        for (int y = 0; y < h; y++)  // box filter downscale
+            for (int x = 0; x < w; x++) {
+                float acc[4] = {0, 0, 0, 0}, n2 = 0;
+                int sx0 = x * (int)bm->w / w, sx1 = std::max(sx0 + 1, (x + 1) * (int)bm->w / w);
+                int sy0 = y * (int)bm->h / h, sy1 = std::max(sy0 + 1, (y + 1) * (int)bm->h / h);
+                for (int yy = sy0; yy < sy1; yy++)
+                    for (int xx = sx0; xx < sx1; xx++) {
+                        const u8 *s = &bm->rgba[((size_t)yy * bm->w + xx) * 4];
+                        float a = s[3] / 255.f;
+                        for (int c = 0; c < 3; c++) acc[c] += s[c] * a;
+                        acc[3] += a;
+                        n2++;
+                    }
+                u8 *o = &p.img.px[((size_t)y * w + x) * 4];
+                for (int c = 0; c < 3; c++) o[c] = (u8)(acc[3] > 0 ? acc[c] / acc[3] : 0);
+                o[3] = (u8)std::lround(acc[3] / n2 * 255.f);
+            }
+        sp.push_back(std::move(p));
+    }
+    // Fonts used by the HUD texts (sizes = stage sizes * 0.75).
+    struct FontReq {
+        const char *sym;
+        float stage_px;
+    };
+    const FontReq reqs[] = {{"$EverywhereMediumFont", 22}, {"$EverywhereMediumFont", 20}, {"$EverywhereMediumFont", 16},
+                            {"$EverywhereFont", 24},       {"$EverywhereBoldFont", 26},   {"$EverywhereMediumFont", 32}};
+    std::vector<BakedFont> fonts;
+    for (auto &r : reqs) {
+        BakedFont bf;
+        if (bake_font(ui, r.sym, r.stage_px * kScale, bf)) fonts.push_back(std::move(bf));
+    }
+    return write_art(sp, fonts, out_path, preview);
+}
+
+// ------------------------------------------------------------------ race menu (T-CHARGEN)
+// World matrix, colour transform and id of a named instance path, with per-instance frame overrides (no HUD locks).
+bool walk_instance(const SwfMovie &mv, const std::string &path, const std::map<std::string, u32> &frames, SwfMatrix &world,
+                   SwfCxform &cx, u16 &id) {
+    const SwfSprite *sp = &mv.root;
+    SwfMatrix m;
+    SwfCxform c;
+    size_t start = 0;
+    u32 frame = 0;
+    for (;;) {
+        size_t dot = path.find('.', start);
+        std::string part = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        if (!sp || sp->frames.empty()) return false;
+        const auto &dl = sp->frames[std::min<size_t>(frame, sp->frames.size() - 1)];
+        const SwfPlace *hit = nullptr;
+        for (auto &kv : dl)
+            if (kv.second.name == part) hit = &kv.second;
+        if (!hit) return false;
+        m = m.mul(hit->m);
+        c = c.mul_with(hit->cx);
+        auto f = frames.find(part);
+        frame = f == frames.end() ? 0 : f->second;
+        if (dot == std::string::npos) {
+            world = m;
+            cx = c;
+            id = hit->id;
+            return true;
+        }
+        auto s = mv.sprites.find(hit->id);
+        sp = s == mv.sprites.end() ? nullptr : &s->second;
+        start = dot + 1;
+    }
+}
+
+// Text anchor for edit text `id` placed with `world` (see bake_text_anchor); the colour's alpha includes `alpha`.
+void anchor_at(const SwfMovie &mv, const std::string &name, const SwfMatrix &world, u16 id, float alpha,
+               std::vector<Placed> &out) {
+    auto et = mv.edit_texts.find(id);
+    if (et == mv.edit_texts.end()) {
+        fprintf(stderr, "osk-hud: racemenu text %s is not an edit text\n", name.c_str());
+        return;
+    }
+    Placed p;
+    p.name = name;
+    const SwfRect &b = et->second.bounds;
+    u8 align = et->second.align;
+    if (et->second.text.find("align=\"center\"") != std::string::npos) align = 2;
+    else if (et->second.text.find("align=\"right\"") != std::string::npos) align = 1;
+    u32 col = et->second.rgba;
+    u32 a = (u32)std::lround((float)(col >> 24) * std::min(1.f, std::max(0.f, alpha)));
+    col = (col & 0x00FFFFFFu) | (a << 24);
+    float ax, ay, bx, by;
+    SwfMatrix sm = screen_matrix().mul(world);
+    sm.apply(b.xmin, b.ymin, ax, ay);
+    sm.apply(b.xmax, b.ymax, bx, by);
+    p.x = ax - kMargin;
+    p.y = ay - kMargin;
+    p.aux[0] = bx - ax;
+    p.aux[1] = by - ay;
+    p.aux[2] = et->second.height / 20.f * kScale * world.d;  // list entries are not scaled; keep the stage size
+    p.aux[3] = align;
+    memcpy(&p.fill_x0, &col, 4);
+    out.push_back(std::move(p));
+}
+
+// Sprite of a named instance (children in `hide` not drawn); aux[3] = the instance's accumulated alpha.
+bool rm_sprite(Interface &ui, const SwfMovie &mv, const std::string &name, const std::string &path,
+               const std::map<std::string, u32> &frames, const std::vector<std::string> &hide, std::vector<Placed> &out,
+               u32 frame = 0) {
+    SwfMatrix w;
+    SwfCxform cx;
+    u16 id;
+    if (!walk_instance(mv, path, frames, w, cx, id)) {
+        fprintf(stderr, "osk-hud: racemenu %s: %s not found\n", name.c_str(), path.c_str());
+        return false;
+    }
+    SwfDrawOpts opt;
+    opt.frame = frame;
+    opt.hide = hide;
+    Placed p;
+    p.name = name;
+    if (!render_cropped(ui, mv, id, w, opt, p.img, p.x, p.y)) return false;  // nothing visible (text-only clip)
+    p.aux[3] = cx.mul[3];
+    out.push_back(std::move(p));
+    return true;
+}
+
+// A CenteredList's static slots: <prefix>_t<i> (TopHalf.Entry<i>), <prefix>_s (SelectedEntry), <prefix>_b<i>
+// (BottomHalf.Entry<i>): the entry art without its text (and slider thumb) + "text_<slot>" anchors. Sliders (wide
+// list) also record the thumb's centre x range at value 0 / 1 and centre y in aux[0..2] of the slot sprite.
+void rm_list(Interface &ui, const SwfMovie &mv, const std::string &prefix, const std::string &list, int half_count,
+             const std::map<std::string, u32> &frames, std::vector<Placed> &out) {
+    std::vector<std::pair<std::string, std::string>> slots;
+    for (int i = 0; i < half_count; i++) slots.push_back({"t" + std::to_string(i), "TopHalf.Entry" + std::to_string(i)});
+    slots.push_back({"s", "SelectedEntry"});
+    for (int i = 0; i < half_count; i++) slots.push_back({"b" + std::to_string(i), "BottomHalf.Entry" + std::to_string(i)});
+    for (auto &sl : slots) {
+        std::string path = list + "." + sl.second, nm = prefix + "_" + sl.first;
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (!walk_instance(mv, path, frames, w, cx, id)) {
+            fprintf(stderr, "osk-hud: racemenu slot %s missing\n", path.c_str());
+            continue;
+        }
+        bool have = rm_sprite(ui, mv, nm, path, frames, {"textField", "thumb"}, out);
+        if (!have) {  // keep an (empty) slot record so the engine knows the alpha
+            Placed p;
+            p.name = nm;
+            p.aux[3] = cx.mul[3];
+            out.push_back(std::move(p));
+        }
+        Placed &slot = out.back();
+        SwfMatrix tw, kw;
+        SwfCxform tcx, kcx;
+        u16 tid, kid;
+        if (walk_instance(mv, path + ".SliderInstance.track", frames, tw, tcx, tid) &&
+            walk_instance(mv, path + ".SliderInstance.thumb", frames, kw, kcx, kid)) {
+            SwfRect tb, kb;
+            swf_bounds(mv, tid, 0, ui, tb);
+            swf_bounds(mv, kid, 0, ui, kb);
+            float tx0, ty0, tx1, ty1, kx0, ky0, kx1, ky1;
+            screen_matrix().mul(tw).apply(tb.xmin, tb.ymin, tx0, ty0);
+            screen_matrix().mul(tw).apply(tb.xmax, tb.ymax, tx1, ty1);
+            screen_matrix().mul(kw).apply(kb.xmin, kb.ymin, kx0, ky0);
+            screen_matrix().mul(kw).apply(kb.xmax, kb.ymax, kx1, ky1);
+            float half = (kx1 - kx0) * 0.5f;
+            slot.aux[0] = tx0 - kMargin + half;
+            slot.aux[1] = tx1 - kMargin - half;
+            slot.aux[2] = (ky0 + ky1) * 0.5f - kMargin;
+        }
+        u16 xid;
+        SwfMatrix xw;
+        SwfCxform xcx;
+        if (walk_instance(mv, path + ".textField", frames, xw, xcx, xid)) anchor_at(mv, "text_" + nm, xw, xid, xcx.mul[3], out);
+    }
+}
+
+void rm_button(Interface &ui, const SwfMovie &mv, const std::string &exp, std::vector<Placed> &out) {
+    auto e = mv.exports.find(exp);
+    if (e == mv.exports.end()) {
+        fprintf(stderr, "osk-hud: racemenu button %s not exported\n", exp.c_str());
+        return;
+    }
+    Placed p;
+    p.name = "btn_" + exp;
+    SwfDrawOpts opt;
+    if (render_cropped(ui, mv, e->second, SwfMatrix(), opt, p.img, p.x, p.y)) out.push_back(std::move(p));
+}
+
+int cmd_bake_racemenu(Interface &ui, const char *out_path, const char *preview) {
+    SwfMovie *mv = ui.movie("exported/racesex_menu.gfx");
+    if (!mv) return 1;
+    const std::string B = "RaceSexMenuBaseInstance.", P = B + "RaceSexPanelsInstance.";
+    const std::string C = B + "CagetoryLockBaseInstance.CategoryInstance";
+    std::vector<Placed> sp;
+    // RaceSexPanels timeline: the narrow (race list) panel is in place between NarrowPanelIn (35) and
+    // narrowPanel2Hide (65), the wide (slider) panel between WidePanelIn (87) and widePanel2Hide (117).
+    const std::map<std::string, u32> narrow = {{"RaceSexPanelsInstance", 50}}, wide = {{"RaceSexPanelsInstance", 100}};
+    rm_sprite(ui, *mv, "rm_cat_bar", C, {}, {"List_mc", "ButtonHintLeftInstance", "ButtonHintRightInstance"}, sp);
+    rm_list(ui, *mv, "rm_cat", C + ".List_mc", 7, {}, sp);
+    for (const char *h : {"ButtonHintLeftInstance", "ButtonHintRightInstance"}) {
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, C + "." + h + ".textField", {}, w, cx, id))
+            anchor_at(*mv, std::string("text_rm_hint_") + (h[10] == 'L' ? "l" : "r"), w, id, cx.mul[3], sp);
+    }
+    rm_sprite(ui, *mv, "rm_narrow_bg", P + "PanelTwoNarrowInstance", narrow, {"List_mc"}, sp);
+    rm_list(ui, *mv, "rm_nar", P + "PanelTwoNarrowInstance.List_mc", 7, narrow, sp);
+    rm_sprite(ui, *mv, "rm_wide_bg", P + "PanelTwoWideInstance", wide, {"List_mc"}, sp);
+    rm_list(ui, *mv, "rm_wide", P + "PanelTwoWideInstance.List_mc", 6, wide, sp);
+    rm_sprite(ui, *mv, "rm_thumb", P + "PanelTwoWideInstance.List_mc.SelectedEntry.SliderInstance.thumb", wide, {}, sp);
+    {
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, P + "RaceDescriptionInstance.RaceTextInstance", narrow, w, cx, id))
+            anchor_at(*mv, "text_rm_desc", w, id, cx.mul[3], sp);
+    }
+    rm_sprite(ui, *mv, "rm_desc_bg", P + "RaceDescriptionInstance", narrow, {"RaceTextInstance"}, sp);
+    rm_sprite(ui, *mv, "rm_bottom_bar", B + "BottomBarInstance", {}, {"ButtonsInstance", "PlayerInfo_mc"}, sp);
+    struct A {
+        const char *name, *path;
+    };
+    for (const A &a : {A{"text_rm_btn_x", "BottomBarInstance.ButtonsInstance.XButtonInstance.textField"},
+                       A{"text_rm_btn_b", "BottomBarInstance.ButtonsInstance.BackInstance.textField"},
+                       A{"text_rm_name", "BottomBarInstance.PlayerInfo_mc.PlayerName"},
+                       A{"text_rm_race", "BottomBarInstance.PlayerInfo_mc.PlayerRace"}}) {
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, B + a.path, {}, w, cx, id)) anchor_at(*mv, a.name, w, id, cx.mul[3], sp);
+        else fprintf(stderr, "osk-hud: racemenu %s missing\n", a.path);
+    }
+    {  // the static "$NAME" / "$RACE" captions (unnamed edit texts in PlayerInfo_mc), left to right
+        SwfMatrix w;
+        SwfCxform cx;
+        u16 id;
+        if (walk_instance(*mv, B + "BottomBarInstance.PlayerInfo_mc", {}, w, cx, id)) {
+            std::vector<std::pair<float, const SwfPlace *>> caps;
+            for (auto &kv : mv->sprites.at(id).frames[0])
+                if (kv.second.name.empty() && mv->edit_texts.count(kv.second.id)) caps.push_back({kv.second.m.tx, &kv.second});
+            std::sort(caps.begin(), caps.end(), [](auto &a, auto &b) { return a.first < b.first; });
+            for (size_t i = 0; i < caps.size() && i < 2; i++)
+                anchor_at(*mv, i ? "text_rm_cap_race" : "text_rm_cap_name", w.mul(caps[i].second->m), caps[i].second->id,
+                          cx.mul[3], sp);
+        }
+    }
+    for (const char *b : {"PS3_X", "PS3_B", "PS3_A", "PS3_LB", "PS3_RB"}) rm_button(ui, *mv, b, sp);
+    // Fonts: every anchor size of $EverywhereMediumFont (the movie's only font) in screen px.
+    std::set<int> sizes;
+    for (auto &p : sp)
+        if (p.name.rfind("text_", 0) == 0) sizes.insert((int)std::lround(p.aux[2] * 2.f));  // half-px buckets
+    std::vector<BakedFont> fonts;
+    for (int s2 : sizes) {
+        BakedFont bf;
+        if (bake_font(ui, "$EverywhereMediumFont", s2 * 0.5f, bf)) fonts.push_back(std::move(bf));
+    }
+    for (auto &p : sp)
+        if (p.name.rfind("text_", 0) == 0) {
+            u32 c;
+            memcpy(&c, &p.fill_x0, 4);
+            printf("text %-20s at (%6.1f, %6.1f) %5.1fx%-5.1f font %4.1f px align %.0f colour %08x\n", p.name.c_str(), p.x,
+                   p.y, p.aux[0], p.aux[1], p.aux[2], p.aux[3], c);
+        }
+    return write_art(sp, fonts, out_path, preview);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1026,7 +1261,8 @@ int main(int argc, char **argv) {
                 "usage: osk-hud info <data-dir> <movie>\n"
                 "       osk-hud render <data-dir> <movie> <export|id|root> <out.png> [--scale s] [--frame n]\n"
                 "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
-                "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n");
+                "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n"
+                "       osk-hud bake-racemenu <data-dir> <out racemenu.osk> [atlas-preview.png]\n");
         return 2;
     }
     Interface ui;
@@ -1035,6 +1271,7 @@ int main(int argc, char **argv) {
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
+    if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     fprintf(stderr, "osk-hud: unknown command %s\n", cmd.c_str());
     return 2;
 }

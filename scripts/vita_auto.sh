@@ -167,7 +167,7 @@ if [ -n "$old" ]; then
 fi
 ftp_rm "$R/log.txt"
 for f in bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
-         autocombat.txt autoloot.txt automagic.txt autoui.txt data_root.txt; do ftp_rm "$R/$f"; done
+         autocombat.txt autoloot.txt automagic.txt autoui.txt autoracemenu.txt data_root.txt; do ftp_rm "$R/$f"; done
 if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$RDIR"/*.route)"; else ftp_rm "$R/route.txt"; fi
 if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/gpu_matrix.txt"; fi
 [ "$routes" = 1 ] && [ -z "$(ftp_size "$R/gfx_gpu_timing")" ] && ftp_put_text "$R/gfx_gpu_timing" "30"
@@ -210,7 +210,7 @@ log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
 suffix=""; [ "$status" = done ] || suffix="_$status"
 OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${tag}${suffix}"
 mkdir -p "$OUT"
-for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|heartbeat\.txt|log\.txt)$' || true); do
+for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|heartbeat\.txt|log\.txt|rm_shot_[0-9]+\.bmp)$' || true); do
   if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
 done
 if [ ! -f "$OUT/log.txt" ] && [ -f "$LIVE/log.txt" ]; then

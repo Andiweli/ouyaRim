@@ -840,3 +840,71 @@ named new field/flag rather than changing existing layouts.
     - At exit osk-sim prints a `T-WORLD summary:` line (world open, index size, peak residency, stall frames, borrows,
       first complete scene, longest incomplete streak, late cells, pak TOC size).
     - `scripts/world_full_sweep.sh` runs it at 21 locations.
+
+- **Character creation / race menu (T-CHARGEN, 2026-12-09; new data files, additive APIs, no change to existing pak
+  formats):**
+  - Data, never committed (derived from the user's Skyrim):
+    - `osk-chargen [--data DIR] --out DIR [--no-textures]` writes `chargen.osk` + `chargen_tex.osk`
+      (`osk-chargen dump` lists races, parts and presets).
+    - `osk-hud bake-racemenu <Skyrim Data> <out racemenu.osk>` writes the menu art.
+    - All three go into `ux0:data/opensk/`. Without chargen.osk the race menu requests are no-ops and the body stays
+      the default Nord.
+  - `shared/include/osk/chargen.h` (OSKG contract v1):
+    - `osk_cg_index_key()`: OskCgIndex holding races, head parts, presets, colours, tint layers and labels.
+    - `osk_cg_mesh_key(model_id)`: skinned OSKM.
+    - `osk_cg_morph_key(model_id)`: OskCgMorphHeader, with deltas remapped to the OSKM vertices.
+    - `osk_cg_tint_key(race, sex)`: per-vertex tint mask samples.
+    - Race skins use their normal path keys.
+    - Morph: `p = oskm_pos + Σ w·scale·delta[remap]`. Sources are the race morph (w = 1), two morphs per slider
+      (`OSK_CG_SLIDER_MORPHS`) and the type morphs (NoseType/EyesType/LipType, 0 = base).
+    - Sliders `OSK_CG_S_*` follow the GMST order sRSMSex..sRSMForeheadColor. Categories `OSK_CG_CAT_*` run from RACE
+      to MOUTH.
+    - The per-category slider grouping is reconstructed from the menu (not stored in the movie).
+  - `engine/chargen/chargen.h`:
+    - `OskCgLook {race form, female, v[OSK_CG_S_COUNT], name[32]}`. Values are a list index (types, parts, presets,
+      colours) or −100..100 (morphs and tint strength).
+    - Look API: `osk_cg_look_default/preset/set/valid`, `osk_cg_slider_info`, `osk_cg_slider_value_text`.
+    - `osk_cg_build(look, &built)` reads the parts, morphs on the CPU, applies skin/hair colour and tint layers as
+      vertex colour, patches TNAM textures, and uploads each mesh once with `osk_res_mesh_from_memory` under
+      `osk_synth_key(MESH,'CGBL',serial,i)`. `OskCgBuilt` carries keys, source keys, biped slots and timings.
+    - `osk_cg_built_release` frees the meshes.
+    - Save chunk `OSK_CG_SAVE_CHUNK` ('CHGN', v1) = the raw OskCgLook (no chunk = default body).
+  - `engine/asset/resource.h`: `osk_res_mesh_from_memory(key, payload, size, priority)` makes a resident mesh from
+    an in-memory OSKM. It is never cached; the last release frees it at once.
+  - `engine/game/player_body.h`:
+    - `osk_body_alias_mesh(key, src_key)`: a synthetic mesh key reads its skin palette from `src_key`'s pak entry.
+    - `OskBodyEquip` meshes go up to 16.
+  - `engine/hud/hud_view.h`: `OskHudView` (`osk_hud_view_init(file, size, image_base)`, `_sprite`, `_sprite_at`,
+    `_text_width`, `_text` with word wrap, `osk_hud_rect`). It draws any OSKU file into an OskHudList.
+    hud_art.c is unchanged.
+  - `engine/ui/racemenu.h`:
+    - Lifecycle: `osk_racemenu_create/open(look, new_game)/update(input, dt)/build(list)/close`.
+    - States: `OSK_RM_EDIT → CONFIRM → NAME → DONE`.
+    - Controls:
+      - L/R: category.
+      - Up/Down: slider.
+      - Left/Right: value, with auto-repeat.
+      - Square/START: Done.
+      - Circle: back to RACE.
+      - Cross: confirm or key.
+    - Look access: `osk_racemenu_take_dirty` (rebuild the look) and `osk_racemenu_look`.
+    - Name entry: `osk_racemenu_take_ime_request` + `osk_racemenu_name_result` for a system IME, or
+      `osk_racemenu_use_osk` for the built-in keyboard.
+    - racemenu.osk sprite names: `rm_cat_*`, `rm_nar_*` / `rm_wide_*` lists, `rm_thumb`, `rm_bottom_bar`,
+      `btn_PS3_*`, and `text_rm_*` anchors.
+  - `engine/app/app.h`:
+    - `osk_app_set_player_look(look|NULL)`, `osk_app_player_look`, `osk_app_player_look_meshes`,
+      `osk_app_chargen_available`, `osk_app_refresh_body`.
+    - `osk_app_race_menu_camera(on)`: free camera 70 units in front of the face. The player keeps simulating with
+      no input.
+    - Requests: `osk_app_request_race_menu(new_game)`, `osk_app_take_race_menu_request`,
+      `osk_app_race_menu_closed`, `osk_app_race_menu_open`.
+    - While the menu is open, worn head/hair/circlet armour is not drawn.
+    - The UI action `OSK_UI_ACT_RACE_MENU` is Settings > CHARACTER. New Game resets the look and requests the menu.
+    - **T-QUEST hook:** `Game.ShowRaceMenu` should call `osk_app_request_race_menu(1)`. The intro continues when the
+      platform calls `osk_app_race_menu_closed()`; poll `osk_app_race_menu_open()`.
+  - Vita triggers:
+    - `ux0:data/opensk/autoracemenu.txt`: skip the title and run the scripted tour. Writes `rm_shot_NN.bmp`; when
+      it finishes, writes `run_done.txt` (`racemenu 1`) and exits with autoexit.
+    - `racemenu: frames ... avg/max ms, layout µs` every 60 frames, and `chargen: built ... read+morph/upload µs` per
+      rebuild.

@@ -2224,3 +2224,101 @@ budgets).
 - Open questions for HARDWARE:
   - card streaming at speed (cold-start settle of 5–11 s under the card model);
   - frame time at Solitude, Morthal and Markarth city (1,232–1,912 draws).
+
+## 2026-12-09 — T-CHARGEN: race menu / character creation (HOST + EMULATOR; no hardware)
+
+Branch t3/race-menu-character-creator. Data: `~/OpenSK-Vita-data-chargen` (never committed; derived from the user's
+Skyrim.esm, Meshes/Textures/Interface BSAs).
+
+**Hypothesis.** The RaceSex menu fits the Vita without a GPU morph path. FaceGen morphs are applied on the CPU once
+per slider change: one look is ~6k vertices, so a rebuild plus a one-time upload should cost a few ms. That is fine
+for a menu running at 30 fps, and the game frame pays nothing. The menu art replays racesex_menu.gfx through a
+second OSKU file. hud.osk and the HUD code path stay as they are.
+
+**Implementation.**
+- Converters:
+  - `osk-chargen --out DIR`: chargen.osk (index, head-part meshes, morph payloads, tint samples, race skins) and
+    chargen_tex.osk.
+  - `osk-hud bake-racemenu <Data> <out>`: racemenu.osk. hud.osk output is byte-identical to the previous baker.
+- Engine:
+  - `engine/chargen` (look, sliders, CPU morph + build).
+  - `engine/ui/racemenu` (menu state machine + layout).
+  - `engine/hud/hud_view` (generic OSKU drawing).
+  - `osk_res_mesh_from_memory`.
+  - player_body alias meshes.
+  - app_chargen (look → body, save chunk, menu requests).
+  - The Vita menu loop.
+  - Details are in INTERFACES "Character creation".
+
+**Converter (HOST):**
+- Content:
+  - 10 races, 714 head parts, 200 presets, 167 colours, 577 tint layers.
+  - 461 meshes (0 failed), 120 morph payloads, index 333,555 bytes, 250 textures.
+- Morph vertex matching (.tri → OSKM):
+  - Max error ≤ 0.224 units.
+  - Loose matches (> 0.05): femalehead 24, malehead 2, mouthhuman 96, mouthorcfemale 181, khajiitbeardalpha 10
+    (2 unmatched).
+- File sizes:
+
+  | File | Size | Notes |
+  |---|---|---|
+  | chargen.osk | 26.8 MB | |
+  | chargen_tex.osk | 23.5 MB | 60.1 MB of DDS → 22.4 MB OSKT; 87 UBC1, 40 UBC2, 123 UBC3 |
+  | racemenu.osk | 4.48 MB | 105 sprites, 5 fonts (11.2–19.4 px), 1024² RGBA art atlas + 512² A8 glyph atlas |
+
+**HOST (`test_chargen`, MockGpu, real data):**
+- Every race × sex builds 8–13 meshes (3–4 skins), 5.3k–7.3k vertices, 221–300 KB of vertex data.
+- Build cost per look (read + morph + upload): 0.1–0.3 ms with a warm file cache; worst 3.0 ms on a cold first run.
+- One look's resident meshes are freed after release.
+- Slider check (nose length +1, jaw width −1): 307 of 929 face vertices move, max 0.63 units.
+- Every preset stays in range.
+- Menu layout: 280 quads, 0.06–0.08 ms.
+
+**EMULATOR (Vita3K, muted runner, build with this branch; correctness only, timings are emulator timings):**
+- Run 4 (final): `autoracemenu.txt` tour, 34 look rebuilds.
+
+  | Measure | Result |
+  |---|---|
+  | Build (all 34) | avg 5.95 ms, min 3.10 ms, max 14.5 ms (the first build: read+morph 10.0 ms, upload 3.5 ms) |
+  | Read + morph | avg 5.53 ms |
+  | Upload | avg 0.36 ms |
+  | Largest look | 10 meshes, 7,182 vertices, 297 KB (Khajiit) |
+  | Menu frames | avg 33.3–33.7 ms (30 Hz vsync); max 36–48 ms, except 118 ms in the first second (art upload + first build) |
+  | Layout | 229–444 µs with 262–324 quads (edit categories); 55–101 µs with 73–146 quads (dialogs) |
+  | Startup | racemenu.osk loaded (4,476,032 bytes); chargen index 325 KB resident |
+
+- Window captures (scratch only) show:
+  - the original art and fonts;
+  - High Elf and Orc heads in front of the camera, with hair, brows, eyes, tints and textures;
+  - preset/skin/weight sliders, nose sliders and the name keyboard;
+  - "race menu closed, look TE" at the end.
+- In-app BMP captures (`rm_shot_NN.bmp`) are black under Vita3K, the same as the existing shot_*.bmp. They are
+  expected to work on hardware.
+- Crash markers: 3 "write protected region was valid" lines at boot, also present in earlier runs on main (Vita3K).
+
+**Fixes found by the EMULATOR runs:**
+1. The worn iron helmet hid the head: head/hair/circlet armour is skipped while the menu is open and restored on
+   close.
+2. The body stood in the fall pose (arms out, head tilted). The race menu's free camera stopped the player
+   simulation, so a player who had not landed yet (New Game, boot) never became grounded. The player now keeps
+   simulating with no input under the menu camera.
+
+**Memory (from the files and logs; not a resident-texture measurement):**
+- racemenu art: 4 MB + 256 KB of CDRAM UI images, loaded only when the menu first opens; the file is kept in RAM.
+- chargen index: 325 KB of RAM.
+- One look: ~0.2–0.3 MB of mesh vertex/index memory (F_MEMORY residency, freed on the next rebuild).
+- Look textures stream through the normal texture budget from chargen_tex.osk.
+
+**Decision.** Keep: the CPU morph plus one upload is cheap enough (EMULATOR avg 6 ms per change, only on a change),
+and the menu runs at the vsync rate in the emulator. HARDWARE should confirm the build cost and the menu frame
+time. Expect the CPU morph to be slower on hardware than on HOST; there is no prediction model for it.
+
+**Gaps.**
+- No system IME dialog: the on-screen keyboard fallback is used.
+- Beast races use the human body textures; their 1st-person hands are not converted.
+- Tint layers are per-vertex colour, not composited per pixel.
+- The NAM9 (NPC face morph) sign convention is unverified.
+- Age and facial-hair colour are not offered.
+- Normals are not recomputed after morphing.
+- The confirm and name dialogs are plain boxes, not the original TextEntry/MessageBox art.
+- The save chunk has no HOST round-trip test through a real save, because that needs the chargen data.
