@@ -468,6 +468,18 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — T-R2 on HARDWARE, first look (aa0a0da, coalescing on, mostly old pak layout)
+
+The planned A/B did not run. WiFi pak upload broke on meshes.osk (Vita FTP measured 3–75 KB/s); only
+collision.osk and interiors.osk had the new layout. This run has coalescing on, the {5,8,32} LOD default, and
+mostly old-layout paks. It is not a clean A/B. Data: bench/hardware/engine_20261208_1812_aa0a0da_r2_coal_on.
+- Coalescing works on hardware:
+  - riverwood_approach: 1,001 device reads, of which 147 were merged (359 requests); 49.0 MB read, 0.8 MB of it
+    gap bytes; IO busy 5.6 s (about 8.7 MB/s effective). Cell settle avg 2,327 ms, p90 5,705 ms.
+  - whiterun_flythrough: 1,125 reads, 162 merged (372 requests); cell settle avg 195 ms, p90 487 ms.
+- 0 alloc failures; late requests 1 (approach) and 3 (flythrough).
+- **Next:** copy the 7 re-laid-out paks over USB, then run coalescing off vs on (docs/VITA_AUTOMATION.md).
+
 ## 2026-12-08 — HARDWARE A/B: LOD switch {5,8,32} vs {8,16,32} (bd4ebda) → new default
 
 Same binary and paks. The control is run 6b (engine_20261208_1747_bd4ebda_repro); the test is
