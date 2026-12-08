@@ -20,6 +20,7 @@
 #define OSK_APP_ROUTE_H
 
 #include "app/app.h"
+#include "gfx/gfx_governor.h"
 
 typedef enum OskRouteState {
     OSK_ROUTE_OFF = 0,      /* no route file, or all routes finished earlier */
@@ -28,5 +29,9 @@ typedef enum OskRouteState {
 } OskRouteState;
 
 OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt);
+
+/* T-SPIKE, HOST only (osk-sim): the mock submit's draw calls, triangles and frame-cost governor stats for the frame just
+ * built (call after mock_submit_frame). Fills the draw_calls / triangles / gov_* columns the Vita build takes from gfx. */
+void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov);
 
 #endif

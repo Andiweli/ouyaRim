@@ -1,6 +1,7 @@
 #include "mock_submit.h"
 #include "vcache_stats.h"
 #include "gfx/gfx_meshlod.h"
+#include "gfx/gfx_governor.h"
 
 #include <math.h>
 
@@ -97,13 +98,36 @@ static int mock_lodblk_off(void) {
     if (v < 0) { const char *e = getenv("OSK_LODBLK_OFF"); v = e && *e == '1'; }
     return v;
 }
-static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
-    if (!g_view || !lt || mock_lod_px() <= 0.f) return 0;
+static f32 mock_proj_scale(void) { return 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f)); }
+static u32 mock_mesh_lod_px(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt, f32 px) {
+    if (!g_view || !lt || px <= 0.f) return 0;
     if (it->lod && mock_lodblk_off()) return 0;
-    f32 ps = 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f));
     return osk_meshlod_select_cached(&g_lod_cache, it->world, it->mesh, lt->error, lt->level_count,
-                                      osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, ps), mock_lod_px());
+                                      osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px);
 }
+static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
+    return mock_mesh_lod_px(it, h, lt, mock_lod_px());
+}
+
+/* T-SPIKE frame-cost governor (gfx/gfx_governor.h, same decisions as gfx_submit.c). OSK_GOVERNOR unset = on with the
+ * defaults, "0" = off (pre-T-SPIKE), else "budget_ms [max_px [lod_max [min_px]]]" (mirror of gfx_governor.txt). */
+static OskGov g_gov;
+static int mock_gov_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        OskGovConfig c;
+        osk_gov_defaults(&c);
+        const char *e = getenv("OSK_GOVERNOR");
+        if (e && *e) osk_gov_parse(&c, e);
+        osk_gov_init(&g_gov, &c);
+        v = c.budget_ms > 0.f;
+        fprintf(stderr, "mock submit: frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max)\n",
+                v ? "on" : "off", (double)c.budget_ms, (double)g_gov.cfg.min_px, (double)g_gov.cfg.max_px,
+                (double)g_gov.cfg.lod_max);
+    }
+    return v;
+}
+const OskGovStats *mock_submit_governor(void) { return &g_gov.last; }
 
 typedef struct SortRec { u64 key; u32 idx; } SortRec;
 static int cmp_rec(const void *a, const void *b) {
@@ -116,15 +140,69 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     memset(out, 0, sizeof *out);
     if (!list || !list->count) return;
     static SortRec *rec;
+    static u8 *s_lv, *s_keep;
     static u32 rec_cap;
     if (list->count > rec_cap) {
         free(rec);
+        free(s_lv);
+        free(s_keep);
         rec_cap = list->count * 2;
         rec = (SortRec *)malloc(sizeof *rec * rec_cap);
+        s_lv = (u8 *)malloc(rec_cap);
+        s_keep = (u8 *)malloc(rec_cap);
     }
-    int producer = mock_producer_sort();
+    /* T-SPIKE pass A (mirror of gfx_submit.c): per-mesh LOD level, projected radius, triangles -> governor */
+    osk_gov_begin(&g_gov, mock_gov_on());
+    static f32 *s_r;
+    static u32 *s_tris, r_cap;
+    if (list->count > r_cap) {
+        free(s_r);
+        free(s_tris);
+        r_cap = rec_cap;
+        s_r = (f32 *)malloc(sizeof *s_r * r_cap);
+        s_tris = (u32 *)malloc(sizeof *s_tris * r_cap);
+    }
+    const f32 gov_lod = osk_gov_lod_px(&g_gov, mock_lod_px());
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
+        s_lv[i] = 0;
+        s_keep[i] = 0;
+        s_r[i] = -1.f;
+        if (it->mesh >= MS_MAX) continue;
+        const MsObj *o = &g_obj[it->mesh];
+        if (o->kind == 2) {
+            if (it->submesh > 3) continue;
+            s_tris[i] = ((const OskTerrainHeader *)o->payload)->index_count / 3;
+        } else if (o->kind == 1) {
+            const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
+            if (it->submesh >= h->submesh_count) continue;
+            const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+            const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
+            u32 lv = mock_mesh_lod_px(it, h, lt, gov_lod);
+            s_lv[i] = (u8)lv;
+            u32 tris = sm->index_count / 3;
+            if (lv) tris = osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
+            s_tris[i] = tris;
+            u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
+            if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
+                s_r[i] = h->sphere[3] * osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale());
+            if (lv && !tris) { s_keep[i] = 1; continue; } /* empty LOD level: no draw (counted as saved below) */
+        } else {
+            continue;
+        }
+        s_keep[i] = 2;
+        osk_gov_add(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i]);
+    }
+    osk_gov_resolve(&g_gov);
+    for (u32 i = 0; i < list->count; i++)
+        if (s_keep[i] == 2 && osk_gov_scale(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i]) <= 0.f) s_keep[i] = 0;
+    osk_gov_end(&g_gov);
+    out->gov = g_gov.last;
+    int producer = mock_producer_sort();
+    u32 nrec = 0;
+    for (u32 i = 0; i < list->count; i++) {
+        const OskDrawItem *it = &list->items[i];
+        if (!s_keep[i]) continue;
         u64 key = it->sort_key;
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
         if (!producer && pass < OSK_PASS_SKY && it->mesh < MS_MAX) {
@@ -153,10 +231,11 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 }
             }
         }
-        rec[i].key = key;
-        rec[i].idx = i;
+        rec[nrec].key = key;
+        rec[nrec].idx = i;
+        nrec++;
     }
-    qsort(rec, list->count, sizeof *rec, cmp_rec);
+    qsort(rec, nrec, sizeof *rec, cmp_rec);
     /* gfx_submit.c terrain_greedy: each next terrain quadrant = the candidate among the next `window` (16; env
      * OSK_MOCK_TERRAIN_GREEDY overrides, 0 = whole run, -1 = off) that changes the fewest of the 5 units. */
     const char *greedy = getenv("OSK_MOCK_TERRAIN_GREEDY");
@@ -164,9 +243,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     if (gwin >= 0 && !producer) {
         u32 win = (u32)gwin;
         u32 a = 0;
-        while (a < list->count && (u32)(rec[a].key >> OSK_SORT_PASS_SHIFT) != OSK_PASS_TERRAIN) a++;
+        while (a < nrec && (u32)(rec[a].key >> OSK_SORT_PASS_SHIFT) != OSK_PASS_TERRAIN) a++;
         u32 b = a;
-        while (b < list->count && (u32)(rec[b].key >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
+        while (b < nrec && (u32)(rec[b].key >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
         u32 cur[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
         for (u32 i = a; i < b; i++) {
             u32 best = i, best_c = 99, lim = win && i + win < b ? i + win : b;
@@ -200,7 +279,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         dump = fopen(dump_path, "w");
         if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count\n");
     }
-    for (u32 k = 0; k < list->count; k++) {
+    for (u32 k = 0; k < nrec; k++) {
         const OskDrawItem *it = &list->items[rec[k].idx];
         if (it->mesh >= MS_MAX) continue;
         const MsObj *o = &g_obj[it->mesh];
@@ -234,7 +313,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if ((flags & OSK_MAT_NORMAL_MAP) || sc == OSK_SHADER_LIT_NM) tex[1] = t ? t->normal : 0;
             tris = sm->index_count / 3;
             const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
-            lv = mock_mesh_lod(it, h, lt); /* T-D1: LOD blocks too (meshes_lodblk.osk) */
+            lv = s_lv[rec[k].idx]; /* pass A (T-D1: LOD blocks too, meshes_lodblk.osk; T-SPIKE: governor LOD multiplier) */
             if (lv) {
                 const OskMeshLodRange *rg = &osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh];
                 out->mesh_lod_tris_saved += tris - rg->index_count / 3;
