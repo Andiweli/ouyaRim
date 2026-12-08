@@ -89,3 +89,8 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   (Riverwood<->Sleeping Giant Inn, WhiterunWorld<->Breezehome), interior lighting (env.osk, XCLL fallback), 4 point
   lights/frame, Bleak Falls Temple room culling (5/34 rooms visible, 1,492 refs culled). osk-sim --door-test.
   Load times HOST 0.04-1.4 s, EMULATOR 0.03-0.7 s. HUD drawn line by line (gfx debug text caps at 255 chars/call).
+- Q1 merged: engine/quest (module `quest`): 1,815 quests, 334 start-game quests started at init (41 ms in Vita3K),
+  159 natives, aliases (6,018/12,894 filled offline; condition fills pending), save/load; QUST/GLOB/REFL/LCTN tables
+  (osk/records_quest.h, records v1.3; records.osk now 12.4 MB, osk-records keeps existing entries). MQ101 replay
+  completes but 106/124 stages had to be forced (no scenes/dialogue/AI/conditions). scripts.osk must be linked in
+  Vita3K ux0 (done). Vita3K capture: captures/vita3k_riverwood_quests.png.
