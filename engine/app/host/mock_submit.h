@@ -8,11 +8,13 @@
 
 #include "common/draw.h"
 #include "common/gpu_api.h"
+#include "gfx/gfx_governor.h"
 
 typedef struct MockSubmitStats {
     u32 draws, triangles, texture_binds, program_changes, material_binds, state_changes;
     u32 terrain_draws, terrain_binds, lod_draws, lod_tris, ref_draws, ref_tris;
     u32 mesh_lod_draws[2], mesh_lod_tris_saved; /* T-E6 per-mesh LODs (osk/mesh.h v1.5) */
+    OskGovStats gov;                            /* T-SPIKE frame-cost governor (gfx/gfx_governor.h) */
 } MockSubmitStats;
 
 /* Mock GPU hooks: remember a mesh/terrain payload and its texture handles. */
@@ -28,5 +30,7 @@ const void *mock_submit_payload(u32 handle, u32 *kind);
 u32 mock_submit_item_tris(const OskDrawItem *it);
 /* Replays `list` (not modified). */
 void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out);
+/* T-SPIKE: governor stats of the last mock_submit_frame. */
+const OskGovStats *mock_submit_governor(void);
 
 #endif

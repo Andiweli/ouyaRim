@@ -74,7 +74,9 @@ enum {
     /* T-E6 (additive, Vita gfx only) */
     C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_STREAM_CB_US, C_STREAM_LOCK_US,
     /* T-O1 occlusion culling (additive) */
-    C_OCC_REFS, C_OCC_DRAWS, C_OCC_BOXES, C_OCC_US, C_COUNT
+    C_OCC_REFS, C_OCC_DRAWS, C_OCC_BOXES, C_OCC_US,
+    /* T-SPIKE frame-cost governor (additive; gfx/gfx_governor.h; HOST from osk-sim's mock submit) */
+    C_GOV_PX, C_GOV_LOD, C_GOV_CULLED, C_GOV_CULLED_TRIS, C_GOV_SCALED, C_GOV_PRED_MS, C_GOV_KEPT_MS, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -89,11 +91,14 @@ static const char *const COLS[C_COUNT] = {
     "gxm_stall_ms", "gxm_stall_chunks", "stall_gpu_done", "max_chunk_us", "gpu_busy_at_submit", "programs_created",
     "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms",
     "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us",
-    "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us"};
+    "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us",
+    "gov_cull_px", "gov_lod_mult", "gov_culled_draws", "gov_culled_tris", "gov_scaled_draws", "gov_pred_ms",
+    "gov_kept_ms"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
-           c == C_GXM_STALL || c == C_PROGRAM_MS || c == C_SYNC_IO_MS || c == C_LOG_BLOCK_MS;
+           c == C_GXM_STALL || c == C_PROGRAM_MS || c == C_SYNC_IO_MS || c == C_LOG_BLOCK_MS || c == C_GOV_PX ||
+           c == C_GOV_LOD || c == C_GOV_PRED_MS || c == C_GOV_KEPT_MS;
 }
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
@@ -530,6 +535,26 @@ static void counters_baseline(void) {
     }
 }
 
+/* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
+static struct { int set; u32 draws, tris; OskGovStats gov; } s_host_submit;
+void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov) {
+    s_host_submit.set = 1;
+    s_host_submit.draws = draws;
+    s_host_submit.tris = tris;
+    if (gov) s_host_submit.gov = *gov;
+    else memset(&s_host_submit.gov, 0, sizeof s_host_submit.gov);
+}
+
+static void put_gov(f32 *row, const OskGovStats *g) {
+    row[C_GOV_PX] = g->cull_px;
+    row[C_GOV_LOD] = g->lod_mult;
+    row[C_GOV_CULLED] = (f32)g->culled_draws;
+    row[C_GOV_CULLED_TRIS] = (f32)g->culled_tris;
+    row[C_GOV_SCALED] = (f32)g->scaled_draws;
+    row[C_GOV_PRED_MS] = g->pred_ms;
+    row[C_GOV_KEPT_MS] = g->kept_ms;
+}
+
 static void record(const OskAppFrame *prev, f32 track_err) {
     if (R.rec >= R.capacity) return;
     f32 *row = &R.rows[(size_t)R.rec * C_COUNT];
@@ -597,6 +622,13 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
+        put_gov(row, &gx->gov); /* T-SPIKE */
+    }
+#else
+    if (s_host_submit.set) { /* T-SPIKE: HOST draws/triangles = mock submit (actual draws, after LOD + governor) */
+        row[C_DRAWS] = (f32)s_host_submit.draws;
+        row[C_TRIS] = (f32)s_host_submit.tris;
+        put_gov(row, &s_host_submit.gov);
     }
 #endif
     if (rs) {
@@ -822,6 +854,37 @@ static void write_hitch_attribution(FILE *f, f32 *scratch) {
             (unsigned)(fsr->reads + fsr->opens - R.route_sync0), prog); /* T-P4: sync_io_route includes settle/travel */
 }
 
+/* T-SPIKE: "governor" summary block (gfx/gfx_governor.h): how often and how hard the frame-cost governor acted, and
+ * the predicted frame cost (HARDWARE-fitted model) of the whole list vs what was drawn. */
+static void write_governor(FILE *f, f32 *scratch) {
+    u32 n = R.rec, active = 0, over_pred = 0, over_kept = 0;
+    if (!n) return;
+    double culled = 0, culled_tris = 0, scaled = 0, lod = 0;
+    f32 px_max = 0, lod_max = 0;
+    for (u32 i = 0; i < n; i++) {
+        const f32 *row = &R.rows[(size_t)i * C_COUNT];
+        if (row[C_GOV_CULLED] > 0) active++;
+        culled += row[C_GOV_CULLED];
+        culled_tris += row[C_GOV_CULLED_TRIS];
+        scaled += row[C_GOV_SCALED];
+        lod += row[C_GOV_LOD];
+        if (row[C_GOV_PX] > px_max) px_max = row[C_GOV_PX];
+        if (row[C_GOV_LOD] > lod_max) lod_max = row[C_GOV_LOD];
+        over_pred += row[C_GOV_PRED_MS] > 34.f;
+        over_kept += row[C_GOV_KEPT_MS] > 34.f;
+    }
+    Stats ps, ks;
+    stats_of(C_GOV_PRED_MS, scratch, &ps);
+    stats_of(C_GOV_KEPT_MS, scratch, &ks);
+    fprintf(f, "  \"governor\": {\"note\": \"T-SPIKE frame-cost governor; pred = whole list, kept = drawn (model ms)\", "
+               "\"frames_culling\": %u, \"culled_draws_avg\": %.1f, \"culled_tris_avg\": %.0f, \"scaled_draws_avg\": %.1f, "
+               "\"cull_px_max\": %.2f, \"lod_mult_avg\": %.3f, \"lod_mult_max\": %.2f, "
+               "\"pred_ms\": {\"avg\": %.2f, \"p95\": %.2f, \"max\": %.2f, \"frames_over_34\": %u}, "
+               "\"kept_ms\": {\"avg\": %.2f, \"p95\": %.2f, \"max\": %.2f, \"frames_over_34\": %u}},\n",
+            active, culled / n, culled_tris / n, scaled / n, (double)px_max, lod / n, (double)lod_max, (double)ps.avg,
+            (double)ps.p95, (double)ps.max, over_pred, (double)ks.avg, (double)ks.p95, (double)ks.max, over_kept);
+}
+
 static void out_path(char *buf, size_t n, const char *name, const char *suffix) {
     snprintf(buf, n, "%sbench_%s_%s", R.out_dir, name, suffix);
 }
@@ -1007,6 +1070,7 @@ static void write_results(const Route *r) {
         }
     }
     write_hitch_attribution(f, scratch);
+    write_governor(f, scratch);
     fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",
             (unsigned)R.mem_peak_kb[0], (unsigned)R.mem_peak_kb[1], (unsigned)R.mem_peak_kb[2]);
     fprintf(f, "  \"mem_tags_kb\": {");

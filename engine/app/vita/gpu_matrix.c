@@ -75,6 +75,8 @@ static const Variant k_variants[] = {
     {"draw_cpu_pad", OSK_GFX_DBG_DRAW_CPU_PAD, 0, "T-D1 control: draw_dup's extra vertex-block build on the CPU, no draw"},
     /* T-D1 A/B: positive = what the LOD-block levels save (needs meshes_lodblk.osk; ~0 without it) */
     {"lodblk_lod_off", OSK_GFX_DBG_LODBLK_LOD_OFF, 0, "T-D1: distant LOD blocks at full detail (meshes_lodblk.osk levels off)"},
+    /* T-SPIKE: negative = what the frame-cost governor saves at the pose (gov_* log line: threshold, culled draws) */
+    {"governor", OSK_GFX_DBG_GOVERNOR, 0, "T-SPIKE: frame-cost governor on (normal play default; off for the other variants)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -388,6 +390,7 @@ static void start_pose(const OskAppFrame *prev) {
 
 static void finish(void) {
     osk_gfx_set_debug(0);
+    osk_gfx_set_governor(1);
     osk_gfx_set_gpu_timing_ex(0, 0);
     osk_gfx_set_vblank_interval(2);
     if (M.csv) fclose(M.csv);
@@ -406,6 +409,7 @@ int osk_gpu_matrix_pre(const OskAppFrame *prev, OskInput *in, f32 *dt) {
          * location, see travel_to) */
         if (prev && prev->transition != OSK_APP_TRANSITION_NONE) return 0;
         M.t0_us = osk_time_us();
+        osk_gfx_set_governor(0); /* T-SPIKE: poses measure the full scene; variant "governor" turns it on */
         open_csv();
         M.pose = 0;
         M.phase = PH_POSE;

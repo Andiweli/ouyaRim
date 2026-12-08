@@ -3,8 +3,11 @@
 #include <math.h>
 #include <string.h>
 
+#include <psp2/io/fcntl.h>
+
 #include "gfx_internal.h"
 #include "gfx/gfx_drawblock.h"
+#include "gfx/gfx_governor.h"
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
 
@@ -45,6 +48,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.split_extra_verts = g_gfx.split_extra_verts;
     out.lodblk_lod_draws = g_gfx_extra.lodblk_lod_draws;
     out.lodblk_tris_saved = g_gfx_extra.lodblk_tris_saved;
+    out.gov = g_gfx_extra.gov;
     return &out;
 }
 
@@ -53,13 +57,38 @@ static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
 static u8 s_lod[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, per-mesh LOD level (0 = full detail) */
 static OskMeshLodCache s_lod_cache;
+/* T-SPIKE frame-cost governor (gfx/gfx_governor.h): per draw-list item projected radius (px, < 0 = not eligible),
+ * triangles it draws, and draw scale (255 = as is, 1..254 = shrunk; culled items never reach the draw loop) */
+static f32 s_rpx[GFX_MAX_DRAWS];
+static u32 s_tris[GFX_MAX_DRAWS];
+static u8 s_scale[GFX_MAX_DRAWS];
+static OskGov s_gov;
+static int s_gov_ready, s_gov_enabled = 1;
 
 void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
+
+/* ux0:data/opensk/gfx_governor.txt: "0" = off for the whole run, else "budget_ms [max_px [lod_max [min_px]]]" */
+static void gov_load(void) {
+    OskGovConfig c;
+    osk_gov_defaults(&c);
+    SceUID fd = sceIoOpen("ux0:data/opensk/gfx_governor.txt", SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        char buf[96] = {0};
+        sceIoRead(fd, buf, sizeof buf - 1);
+        sceIoClose(fd);
+        osk_gov_parse(&c, buf);
+    }
+    osk_gov_init(&s_gov, &c);
+    GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max%s)",
+             c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.min_px, (double)s_gov.cfg.max_px,
+             (double)s_gov.cfg.lod_max, fd >= 0 ? ", gfx_governor.txt" : "");
+    s_gov_ready = 1;
+}
 
 /* T-E6: per-mesh LOD level of a draw (gfx/gfx_meshlod.h), from the mesh sphere's distance and the ref's scale. */
-static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, const OskFrameView *v, f32 proj_scale) {
-    return osk_meshlod_select_cached(&s_lod_cache, it->world, it->mesh, m->lod_err, m->lod_levels,
-                                     osk_meshlod_k(it->world, m->sphere, v->cam_pos, proj_scale), g_gfx.mesh_lod_px);
+static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, f32 k, f32 px) {
+    return osk_meshlod_select_cached(&s_lod_cache, it->world, it->mesh, m->lod_err, m->lod_levels, k, px);
 }
 
 /* T-E6: does any frame point light reach this draw? Point-light terms are saturate(1 - d^2/r^2) (inc_common.cg,
@@ -552,16 +581,51 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u64 t_sort = gfx_time_us();
     int rekey = !(g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER);
     int legacy = gfx_sort_legacy();
+    /* T-SPIKE pass A: per-mesh LOD level (moved here), projected radius and triangles of every item -> governor
+     * (same decisions as osk-sim's mock submit, gfx/gfx_governor.h) */
+    if (!s_gov_ready) gov_load();
+    osk_gov_begin(&s_gov, s_gov_enabled || (g_gfx.dbg & OSK_GFX_DBG_GOVERNOR));
+    const f32 lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
+    for (u32 i = 0; i < n; i++) {
+        const OskDrawItem *it = &list->items[i];
+        u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
+        s_lod[i] = 0;
+        s_rpx[i] = -1.0f;
+        s_tris[i] = 0;
+        s_scale[i] = 255;
+        const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+        if (!m || it->submesh >= m->sub_count) continue;
+        const GfxSubDraw *d = &m->subs[it->submesh];
+        u32 tris = d->index_count / 3;
+        int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones &&
+                   !d->vb2;
+        int want_lod = mesh_lod && m->lod_levels && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
+        if (want_lod || elig) {
+            f32 k = osk_meshlod_k(it->world, m->sphere, view->cam_pos, proj_scale);
+            if (want_lod) {
+                u32 lv = draw_mesh_lod(it, m, k, lod_px);
+                s_lod[i] = (u8)lv;
+                if (lv) tris = m->lod_ranges[(lv - 1) * m->sub_count + it->submesh].index_count / 3;
+            }
+            if (elig) s_rpx[i] = m->sphere[3] * k;
+        }
+        s_tris[i] = tris;
+        if (!tris) continue; /* empty LOD level: no draw (counted as saved in the draw loop) */
+        osk_gov_add(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], tris);
+    }
+    osk_gov_resolve(&s_gov);
+    u32 kept = 0;
     for (u32 i = 0; i < n; i++) {
         const OskDrawItem *it = &list->items[i];
         u64 key = it->sort_key;
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
-        s_pl[i] = 0;
-        s_lod[i] = 0;
-        if (mesh_lod && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF))) { /* T-D1: LOD blocks A/B */
-            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
-            if (m && m->lod_levels && it->submesh < m->sub_count) s_lod[i] = (u8)draw_mesh_lod(it, m, view, proj_scale);
+        if (s_rpx[i] >= 0.0f && s_tris[i]) { /* T-SPIKE: drop / shrink */
+            f32 sc = osk_gov_scale(&s_gov, 1, s_rpx[i], s_tris[i]);
+            if (sc <= 0.0f) continue;
+            s_scale[i] = sc < 1.0f ? (u8)(sc * 254.0f + 0.5f) : 255;
+            if (!s_scale[i]) s_scale[i] = 1;
         }
+        s_pl[i] = 0;
         if (npl) {
             const GfxMeshObj *m = gfx_mesh_get(it->mesh);
             if (m && it->submesh < m->sub_count && m->subs[it->submesh].program_pl >= 0)
@@ -585,9 +649,14 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 }
             }
         }
-        s_keys[0][i] = key;
-        s_idx[0][i] = (u16)i;
+        s_keys[0][kept] = key;
+        s_idx[0][kept] = (u16)i;
+        kept++;
     }
+    osk_gov_end(&s_gov);
+    g_gfx_extra_building.gov = s_gov.last;
+    const u32 n_all = n;
+    n = kept;
     int sorted = radix_sort(n);
     u16 *order = s_idx[sorted];
     if (rekey && !legacy) terrain_greedy(list, s_keys[sorted], order, n);
@@ -673,7 +742,16 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 prog = gfx_dbg_program(prog);
             }
             if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
-            abi_draw(it, m, d, prog, view, frame_ub);
+            u8 gsc = s_scale[order[k]];
+            if (gsc < 255) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
+                OskDrawItem sit = *it;
+                f32 sw[12];
+                osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
+                sit.world = sw;
+                abi_draw(&sit, m, d, prog, view, frame_ub);
+            } else {
+                abi_draw(it, m, d, prog, view, frame_ub);
+            }
             if (d->vb2) g_gfx_extra_building.terrain_draws++;
             if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
             continue;
@@ -759,6 +837,6 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     }
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
     g_gfx_extra_building.draw_us += (u32)(gfx_time_us() - t_draw);
-    st->visible_objects += n;
+    st->visible_objects += n_all;
     st->cpu_submit_ms += (float)(gfx_time_us() - t0) / 1000.0f;
 }

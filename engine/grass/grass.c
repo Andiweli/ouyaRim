@@ -3,6 +3,8 @@
 #include "grass/grass.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <osk/hash.h>
@@ -93,6 +95,24 @@ static struct {
     u32 meshes_pending;
 } G;
 
+/* T-SPIKE: a chunk build in progress (one at a time; phase 2 is time-sliced over frames, OskGrassConfig.build_slice_us) */
+typedef struct Grp { u16 type, sub; u32 inst_first, inst_count, inst0, vfirst, vcount, ifirst, icount; } Grp;
+static Grp s_grp[G_MAX_SUBS];
+static OskMaterialTextures s_btex[G_MAX_SUBS];
+static struct {
+    Chunk *c;                /* NULL = none */
+    u8 *mem;
+    void *cookie;
+    OskSynthLayout lay;
+    u32 ngrp;
+    Inst *dst;
+    f32 bias[3], inv[3], mn[3], mx[3];
+    u32 gi, ii, vo, io;      /* next group / instance, output vertex / index cursors */
+    u32 tris, inst_total, tris_far, inst_far;
+    u32 us, steps;
+    u32 phase, row, ni, us_begin; /* phase 0 = expanding (next placement row, instances so far), 1 = vertices */
+} BS;
+
 void osk_grass_default_config(OskGrassConfig *c) {
     memset(c, 0, sizeof *c);
     c->enabled = 1;
@@ -107,6 +127,7 @@ void osk_grass_default_config(OskGrassConfig *c) {
     c->max_builds_per_frame = 1;
     c->max_tris_drawn = 12000;
     c->staging_bytes = 256u << 10;
+    c->build_slice_us = 1500;
 }
 
 /* ---------------------------------------------------------------- open / close */
@@ -124,6 +145,10 @@ static void tc_drop(TCache *t) {
 }
 
 static void chunk_free(Chunk *c) {
+    if (BS.c == c) { /* T-SPIKE: sliced build in progress */
+        if (BS.phase == 1 && G.cfg.gpu) G.cfg.gpu->mesh_alloc_cancel(G.cfg.gpu->user, BS.cookie);
+        BS.c = NULL;
+    }
     if (c->mesh && G.cfg.gpu) G.cfg.gpu->mesh_destroy(G.cfg.gpu->user, c->mesh);
     G.st.gpu_bytes -= c->bytes;
     memset(c, 0, sizeof *c);
@@ -418,12 +443,20 @@ static void inst_matrix(f32 m[12], f32 rot, f32 sc, const f32 n[3], int tilt, f3
     m[11] = pz;
 }
 
-/* Expands one cell quadrant into G.inst. Returns the instance count. */
-static u32 expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32 max_inst) {
+/* Expands one cell quadrant into G.inst, rows *row.. of the placement grid, appending at *ni. T-SPIKE: stops after a
+ * row once budget_us (0 = no limit) has passed since t0 and returns 0; 1 = quadrant done. Same instances in the same
+ * order however it is sliced. */
+static int expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32 max_inst, u32 *row, u32 *ni_io,
+                  u64 t0, u32 budget_us) {
     const f32 S = G.S, x0 = (f32)gc->grid_x * OSK_CELL_SIZE, y0 = (f32)gc->grid_y * OSK_CELL_SIZE;
     const int n = (int)(OSK_CELL_SIZE / S);
-    u32 ni = 0;
-    for (int j = 0; j < n; j++)
+    u32 ni = *ni_io;
+    for (int j = (int)*row; j < n; j++) {
+        if (budget_us && j > (int)*row && (u32)(oskshim_time_us() - t0) >= budget_us) {
+            *row = (u32)j;
+            *ni_io = ni;
+            return 0;
+        }
         for (int i = 0; i < n; i++) {
             f32 lx = ((f32)i + 0.5f) * S, ly = ((f32)j + 0.5f) * S;
             int qq = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
@@ -485,7 +518,10 @@ static u32 expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32
             in->tier = gfrac(ghash(hp, 9, 10)) < G.cfg.far_density ? 0 : 1;
             inst_matrix(in->m, rot, sc, n2, (gt->flags & OSK_GRASSF_FIT_TO_SLOPE) != 0, px, py, z);
         }
-    return ni;
+    }
+    *row = (u32)n;
+    *ni_io = ni;
+    return 1;
 }
 
 /* ---------------------------------------------------------------- chunk build */
@@ -498,15 +534,27 @@ static int types_textures_ready(void) {
     return 1;
 }
 
-/* 1 built (or empty), 0 retry later. */
-static int chunk_build(Chunk *c) {
+/* T-SPIKE: a chunk build runs in BS over one or more frames (chunk_build_step):
+ *   phase 0  expand (terrain sampling per placement point; sliced by rows)
+ *   layout   sort, group, bounds, GPU allocation + header (one go, after the last expand row)
+ *   phase 1  vertex generation (sliced every 8 instances), then mesh_create.
+ * Starts c's build. 0 = not now (terrain or textures not ready), 2 = started. */
+static int chunk_build_begin(Chunk *c) {
     const OskGrassCell *gc = &G.cells[c->cell];
-    const OskTerrainHeader *th = terrain_get(gc->grid_x, gc->grid_y);
-    if (!th) return 0;
+    if (!terrain_get(gc->grid_x, gc->grid_y)) return 0;
     if (!types_textures_ready()) return 0;
-    u64 t0 = oskshim_time_us();
-    u32 ni = expand(gc, c->q, th, G.cfg.max_instances_per_chunk);
     c->built = 1;
+    BS.c = c;
+    BS.phase = 0;
+    BS.row = BS.ni = 0;
+    BS.us = BS.us_begin = BS.steps = 0;
+    return 2;
+}
+
+/* Layout after the last expand row. 0 = GPU allocation failed (c retried later), 1 = done (empty or no groups),
+ * 2 = vertex generation pending (phase 1). */
+static int chunk_build_layout(Chunk *c) {
+    u32 ni = BS.ni;
     if (!ni) {
         c->empty = 1;
         G.st.chunks_empty++;
@@ -521,8 +569,6 @@ static int chunk_build(Chunk *c) {
         cnt0[G.inst[i].type] += G.inst[i].tier == 0;
     }
     /* groups = (type, source submesh); vertex budget */
-    typedef struct Grp { u16 type, sub; u32 inst_first, inst_count, inst0, vfirst, vcount, ifirst, icount; } Grp;
-    static Grp grp[G_MAX_SUBS];
     u32 ngrp = 0, nv = 0, nidx = 0, s = 0;
     for (u32 t = 0; t < G.ntypes; t++) {
         start[t] = s;
@@ -558,7 +604,7 @@ static int chunk_build(Chunk *c) {
                 G.st.skipped_budget += cnt[t];
                 continue;
             }
-            Grp *g = &grp[ngrp++];
+            Grp *g = &s_grp[ngrp++];
             g->type = (u16)t;
             g->sub = (u16)k;
             g->inst_first = start[t];
@@ -595,113 +641,210 @@ static int chunk_build(Chunk *c) {
     }
     OskMeshHeader *h = (OskMeshHeader *)mem;
     osk_synth_header(h, &lay, OSK_SYNTH_GRASS, ngrp, ngrp, nv, nidx);
-    f32 bias[3], inv[3];
+    { /* zero the 16-byte alignment gaps between sections (never read; keeps the payload deterministic) */
+        u32 ends[4] = {lay.submesh_offset + ngrp * 2 * (u32)sizeof(OskSubmesh), lay.material_offset + ngrp * (u32)sizeof(OskMaterial),
+                       lay.vertex_offset + nv * (u32)sizeof(OskSynthVert), lay.index_offset + nidx * 2u};
+        u32 next[4] = {lay.material_offset, lay.vertex_offset, lay.index_offset, lay.size};
+        for (int k = 0; k < 4; k++)
+            if (next[k] > ends[k]) memset(mem + ends[k], 0, next[k] - ends[k]);
+    }
     for (int a = 0; a < 3; a++) {
-        bias[a] = (mn[a] + mx[a]) * 0.5f;
+        BS.bias[a] = (mn[a] + mx[a]) * 0.5f;
         f32 half = (mx[a] - mn[a]) * 0.5f + 1.f;
         h->pos_scale[a] = half / 32767.f;
-        h->pos_bias[a] = bias[a];
-        inv[a] = 32767.f / half;
+        h->pos_bias[a] = BS.bias[a];
+        BS.inv[a] = 32767.f / half;
         h->bounds_min[a] = mn[a];
         h->bounds_max[a] = mx[a];
-        h->sphere[a] = bias[a];
+        h->sphere[a] = BS.bias[a];
     }
     f32 ex = mx[0] - mn[0], ey = mx[1] - mn[1], ez = mx[2] - mn[2];
     h->sphere[3] = 0.5f * sqrtf(ex * ex + ey * ey + ez * ez);
-    OskSubmesh *osm = (OskSubmesh *)(mem + lay.submesh_offset);
-    OskMaterial *omat = (OskMaterial *)(mem + lay.material_offset);
-    OskSynthVert *ov = (OskSynthVert *)(mem + lay.vertex_offset);
-    u16 *oi = (u16 *)(mem + lay.index_offset);
-    static OskMaterialTextures tex[G_MAX_SUBS];
-    u32 tris = 0, inst_total = 0, tris_far = 0, inst_far = 0;
-    for (u32 gi = 0; gi < ngrp; gi++) {
-        const Grp *g = &grp[gi];
-        const GType *gty = &G.gt[g->type];
-        const OskMeshHeader *mh = gty->mh;
-        const u8 *mb = (const u8 *)mh;
-        const OskSubmesh *sm = &((const OskSubmesh *)(mb + mh->submesh_offset))[g->sub];
-        const OskMaterial *srcm = &((const OskMaterial *)(mb + mh->material_offset))[sm->material];
-        u32 stride = mh->vertex_stride;
-        const u8 *sv = mb + mh->vertex_offset + (size_t)sm->vertex_first * stride;
-        const u16 *si = (const u16 *)(mb + mh->index_offset) + sm->index_first;
-        { /* submesh 2gi = tier-0 blades (drawn at every distance), 2gi+1 = tier-1 blades (near chunks only) */
-            u32 per_i = g->icount / g->inst_count, per_v = g->vcount / g->inst_count;
-            OskSubmesh *a = &osm[2 * gi], *b = &osm[2 * gi + 1];
-            memset(a, 0, sizeof *a * 2);
-            a->vertex_first = g->vfirst;
-            a->vertex_count = g->inst0 * per_v;
-            a->index_first = g->ifirst;
-            a->index_count = g->inst0 * per_i;
-            b->vertex_first = g->vfirst; /* indices are relative to the group's first vertex */
-            b->vertex_count = g->vcount;
-            b->index_first = g->ifirst + a->index_count;
-            b->index_count = g->icount - a->index_count;
-            a->material = b->material = (u16)gi;
-            memcpy(a->sphere, h->sphere, sizeof a->sphere);
-            memcpy(b->sphere, h->sphere, sizeof b->sphere);
-            tris_far += a->index_count / 3;
-            inst_far += g->inst0;
-        }
-        omat[gi] = *srcm;
-        omat[gi].flags = (srcm->flags & (OSK_MAT_VERTEX_COLOR)) | OSK_MAT_ALPHA_TEST | OSK_MAT_TWO_SIDED;
-        if (!omat[gi].alpha_ref) omat[gi].alpha_ref = 128;
-        omat[gi].shader_class = OSK_SHADER_FOLIAGE;
-        omat[gi].alpha = 1.f;
-        omat[gi].env_scale = G.R;
-        omat[gi].specular[3] = G.cfg.fade_band;
-        memset(&tex[gi], 0, sizeof tex[gi]);
-        tex[gi].diffuse = gty->tex[sm->material] ? osk_res_texture_gpu(gty->tex[sm->material]) : 0;
-        f32 ps[3] = {mh->pos_scale[0], mh->pos_scale[1], mh->pos_scale[2]};
-        f32 pb[3] = {mh->pos_bias[0], mh->pos_bias[1], mh->pos_bias[2]};
-        u32 vo = g->vfirst, io = g->ifirst;
-        for (u32 ii = 0; ii < g->inst_count; ii++) {
-            const f32 *m = dst[g->inst_first + ii].m;
-            f32 isc = 1.f / sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
-            u32 local = (vo - g->vfirst);
-            for (u32 v = 0; v < sm->vertex_count; v++) {
-                const u8 *s0 = sv + (size_t)v * stride;
-                const s16 *q = (const s16 *)s0;
-                f32 p[3] = {q[0] * ps[0] + pb[0], q[1] * ps[1] + pb[1], q[2] * ps[2] + pb[2]};
-                OskSynthVert *o = &ov[vo++];
-                for (int a = 0; a < 3; a++) {
-                    f32 w = m[a * 4] * p[0] + m[a * 4 + 1] * p[1] + m[a * 4 + 2] * p[2] + m[a * 4 + 3];
-                    o->pos[a] = osk_synth_q16(w, bias[a], inv[a]);
-                }
-                o->pos[3] = 0;
-                const s8 *sn = (const s8 *)(s0 + 8);
-                for (int a = 0; a < 3; a++) {
-                    f32 w = (m[a * 4] * sn[0] + m[a * 4 + 1] * sn[1] + m[a * 4 + 2] * sn[2]) * isc;
-                    o->nrm[a] = (s8)(w > 127.f ? 127 : w < -127.f ? -127 : (int)w);
-                }
-                o->nrm[3] = 0;
-                memcpy(o->uv, s0 + 12, 4);
-                memcpy(o->col, s0 + 16, 4);
-            }
-            for (u32 x = 0; x < sm->index_count; x++) oi[io++] = (u16)(si[x] + local);
-        }
-        tris += g->icount / 3;
-        inst_total += g->inst_count;
+    memcpy(BS.mn, mn, sizeof mn);
+    memcpy(BS.mx, mx, sizeof mx);
+    BS.mem = mem;
+    BS.cookie = cookie;
+    BS.lay = lay;
+    BS.ngrp = ngrp;
+    BS.dst = dst;
+    BS.gi = BS.ii = BS.vo = BS.io = 0;
+    BS.tris = BS.inst_total = BS.tris_far = BS.inst_far = 0;
+    BS.phase = 1;
+    return 2;
+}
+
+/* Submesh pair + material + textures of group gi (first instance of the group). */
+static void chunk_build_group(u32 gi) {
+    const Grp *g = &s_grp[gi];
+    const GType *gty = &G.gt[g->type];
+    const OskMeshHeader *mh = gty->mh;
+    const u8 *mb = (const u8 *)mh;
+    const OskSubmesh *sm = &((const OskSubmesh *)(mb + mh->submesh_offset))[g->sub];
+    const OskMaterial *srcm = &((const OskMaterial *)(mb + mh->material_offset))[sm->material];
+    const OskMeshHeader *h = (const OskMeshHeader *)BS.mem;
+    OskSubmesh *osm = (OskSubmesh *)(BS.mem + BS.lay.submesh_offset);
+    OskMaterial *omat = (OskMaterial *)(BS.mem + BS.lay.material_offset);
+    { /* submesh 2gi = tier-0 blades (drawn at every distance), 2gi+1 = tier-1 blades (near chunks only) */
+        u32 per_i = g->icount / g->inst_count, per_v = g->vcount / g->inst_count;
+        OskSubmesh *a = &osm[2 * gi], *b = &osm[2 * gi + 1];
+        memset(a, 0, sizeof *a * 2);
+        a->vertex_first = g->vfirst;
+        a->vertex_count = g->inst0 * per_v;
+        a->index_first = g->ifirst;
+        a->index_count = g->inst0 * per_i;
+        b->vertex_first = g->vfirst; /* indices are relative to the group's first vertex */
+        b->vertex_count = g->vcount;
+        b->index_first = g->ifirst + a->index_count;
+        b->index_count = g->icount - a->index_count;
+        a->material = b->material = (u16)gi;
+        memcpy(a->sphere, h->sphere, sizeof a->sphere);
+        memcpy(b->sphere, h->sphere, sizeof b->sphere);
+        BS.tris_far += a->index_count / 3;
+        BS.inst_far += g->inst0;
     }
-    OskGpuMesh gm = G.cfg.gpu->mesh_create(G.cfg.gpu->user, cookie, tex);
+    omat[gi] = *srcm;
+    omat[gi].flags = (srcm->flags & (OSK_MAT_VERTEX_COLOR)) | OSK_MAT_ALPHA_TEST | OSK_MAT_TWO_SIDED;
+    if (!omat[gi].alpha_ref) omat[gi].alpha_ref = 128;
+    omat[gi].shader_class = OSK_SHADER_FOLIAGE;
+    omat[gi].alpha = 1.f;
+    omat[gi].env_scale = G.R;
+    omat[gi].specular[3] = G.cfg.fade_band;
+    memset(&s_btex[gi], 0, sizeof s_btex[gi]);
+    s_btex[gi].diffuse = gty->tex[sm->material] ? osk_res_texture_gpu(gty->tex[sm->material]) : 0;
+    BS.vo = g->vfirst;
+    BS.io = g->ifirst;
+}
+
+/* One instance of group gi: transformed, re-quantised vertices + rebased indices. */
+static void chunk_build_instance(u32 gi, u32 ii) {
+    const Grp *g = &s_grp[gi];
+    const OskMeshHeader *mh = G.gt[g->type].mh;
+    const u8 *mb = (const u8 *)mh;
+    const OskSubmesh *sm = &((const OskSubmesh *)(mb + mh->submesh_offset))[g->sub];
+    u32 stride = mh->vertex_stride;
+    const u8 *sv = mb + mh->vertex_offset + (size_t)sm->vertex_first * stride;
+    const u16 *si = (const u16 *)(mb + mh->index_offset) + sm->index_first;
+    OskSynthVert *ov = (OskSynthVert *)(BS.mem + BS.lay.vertex_offset);
+    u16 *oi = (u16 *)(BS.mem + BS.lay.index_offset);
+    f32 ps[3] = {mh->pos_scale[0], mh->pos_scale[1], mh->pos_scale[2]};
+    f32 pb[3] = {mh->pos_bias[0], mh->pos_bias[1], mh->pos_bias[2]};
+    const f32 *m = BS.dst[g->inst_first + ii].m;
+    f32 isc = 1.f / sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+    u32 vo = BS.vo, io = BS.io;
+    u32 local = (vo - g->vfirst);
+    for (u32 v = 0; v < sm->vertex_count; v++) {
+        const u8 *s0 = sv + (size_t)v * stride;
+        const s16 *q = (const s16 *)s0;
+        f32 p[3] = {q[0] * ps[0] + pb[0], q[1] * ps[1] + pb[1], q[2] * ps[2] + pb[2]};
+        OskSynthVert *o = &ov[vo++];
+        for (int a = 0; a < 3; a++) {
+            f32 w = m[a * 4] * p[0] + m[a * 4 + 1] * p[1] + m[a * 4 + 2] * p[2] + m[a * 4 + 3];
+            o->pos[a] = osk_synth_q16(w, BS.bias[a], BS.inv[a]);
+        }
+        o->pos[3] = 0;
+        const s8 *sn = (const s8 *)(s0 + 8);
+        for (int a = 0; a < 3; a++) {
+            f32 w = (m[a * 4] * sn[0] + m[a * 4 + 1] * sn[1] + m[a * 4 + 2] * sn[2]) * isc;
+            o->nrm[a] = (s8)(w > 127.f ? 127 : w < -127.f ? -127 : (int)w);
+        }
+        o->nrm[3] = 0;
+        memcpy(o->uv, s0 + 12, 4);
+        memcpy(o->col, s0 + 16, 4);
+    }
+    for (u32 x = 0; x < sm->index_count; x++) oi[io++] = (u16)(si[x] + local);
+    BS.vo = vo;
+    BS.io = io;
+}
+
+/* T-SPIKE: advances BS's chunk build by up to budget_us (0 = to the end): expand rows (checked per row), then the
+ * layout, then vertex generation (checked every 8 instances), then the GPU mesh. Returns 1 when the chunk finished
+ * (drawable, empty, or dropped for a retry), 0 = more next frame. */
+static u32 s_logged_step;
+static int chunk_build_step(u32 budget_us) {
+    Chunk *c = BS.c;
+    u64 t0 = oskshim_time_us();
+    u32 n = 0;
+    BS.steps++;
+    if (BS.phase == 0) { /* BS.us gets this step's whole time once, wherever the step ends */
+        const OskGrassCell *gc = &G.cells[c->cell];
+        const OskTerrainHeader *th = terrain_get(gc->grid_x, gc->grid_y);
+        int done = th && expand(gc, c->q, th, G.cfg.max_instances_per_chunk, &BS.row, &BS.ni, t0, budget_us);
+        if (!done) {
+            u32 us = (u32)(oskshim_time_us() - t0);
+            BS.us += us;
+            BS.us_begin += us;
+            if (us > G.st.max_step_us) G.st.max_step_us = us;
+            if (th) return 0;
+            c->built = 0; /* terrain dropped from the grass cache mid-build: start over later */
+            BS.c = NULL;
+            return 1;
+        }
+        int r = chunk_build_layout(c);
+        u32 us = (u32)(oskshim_time_us() - t0);
+        BS.us_begin += us;
+        if (BS.us_begin > G.st.max_begin_us) G.st.max_begin_us = BS.us_begin;
+        if (r != 2) {
+            BS.us += us;
+            if (us > G.st.max_step_us) G.st.max_step_us = us;
+            BS.c = NULL;
+            return 1;
+        }
+    }
+    while (BS.gi < BS.ngrp) {
+        const Grp *g = &s_grp[BS.gi];
+        if (BS.ii == 0) chunk_build_group(BS.gi);
+        chunk_build_instance(BS.gi, BS.ii);
+        if (++BS.ii >= g->inst_count) {
+            BS.tris += g->icount / 3;
+            BS.inst_total += g->inst_count;
+            BS.gi++;
+            BS.ii = 0;
+        }
+        if (budget_us && (++n & 7u) == 0 && BS.gi < BS.ngrp && (u32)(oskshim_time_us() - t0) >= budget_us) {
+            u32 us = (u32)(oskshim_time_us() - t0);
+            BS.us += us;
+            if (us > G.st.max_step_us) G.st.max_step_us = us;
+            return 0;
+        }
+    }
+    BS.c = NULL;
+#ifndef __vita__
+    if (getenv("OSK_GRASS_HASH")) { /* T-SPIKE test: sliced builds must produce the same payload as whole builds */
+        u64 hh = 1469598103934665603ull;
+        for (u32 k = 0; k < BS.lay.size; k++) hh = (hh ^ BS.mem[k]) * 1099511628211ull;
+        OSK_LOGI("grass: chunk %d,%d q%u built: %u bytes, hash %016llx, %u steps", c->gx, c->gy, (unsigned)c->q,
+                 (unsigned)BS.lay.size, (unsigned long long)hh, (unsigned)BS.steps);
+    }
+#endif
+    OskGpuMesh gm = G.cfg.gpu->mesh_create(G.cfg.gpu->user, BS.cookie, s_btex);
+    u32 us = (u32)(oskshim_time_us() - t0);
+    if (us > G.st.max_step_us) G.st.max_step_us = us;
+    BS.us += us;
     if (!gm) {
-        G.cfg.gpu->mesh_alloc_cancel(G.cfg.gpu->user, cookie);
+        G.cfg.gpu->mesh_alloc_cancel(G.cfg.gpu->user, BS.cookie);
         c->empty = 1;
         return 1;
     }
     c->mesh = gm;
-    c->bytes = lay.size;
-    c->nsub = (u16)(ngrp * 2);
-    c->instances_far = inst_far;
-    c->tris_far = tris_far;
-    c->instances = inst_total;
-    c->tris = tris;
-    memcpy(c->bmin, mn, sizeof mn);
-    memcpy(c->bmax, mx, sizeof mx);
-    G.st.gpu_bytes += lay.size;
+    c->bytes = BS.lay.size;
+    c->nsub = (u16)(BS.ngrp * 2);
+    c->instances_far = BS.inst_far;
+    c->tris_far = BS.tris_far;
+    c->instances = BS.inst_total;
+    c->tris = BS.tris;
+    memcpy(c->bmin, BS.mn, sizeof BS.mn);
+    memcpy(c->bmax, BS.mx, sizeof BS.mx);
+    G.st.gpu_bytes += BS.lay.size;
     G.st.chunks_built++;
-    u32 us = (u32)(oskshim_time_us() - t0);
-    G.st.last_build_us = us;
-    if (us > G.st.max_build_us) G.st.max_build_us = us;
+    G.st.last_build_us = BS.us;
+    G.st.last_build_steps = BS.steps;
+    if (BS.us > G.st.max_build_us || G.st.max_step_us > s_logged_step) { /* new maxima only (rare) */
+        s_logged_step = G.st.max_step_us;
+        OSK_LOGI("grass: build %u us in %u frame(s) (step max %u us, begin max %u us, slice %u us)", (unsigned)BS.us,
+                 (unsigned)BS.steps, (unsigned)G.st.max_step_us, (unsigned)G.st.max_begin_us,
+                 (unsigned)G.cfg.build_slice_us);
+    }
+    if (BS.us > G.st.max_build_us) G.st.max_build_us = BS.us;
     return 1;
 }
 
@@ -780,10 +923,19 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     if (!G.h || G.loading || !G.cfg.enabled) return;
     select_chunks(v->cam_pos);
     u32 builds = 0;
+    if (BS.c) { /* T-SPIKE: continue the sliced build first */
+        chunk_build_step(G.cfg.build_slice_us);
+        builds = G.cfg.max_builds_per_frame; /* one build's time per frame */
+    }
     for (u32 i = 0; i < G_MAX_CHUNKS && builds < G.cfg.max_builds_per_frame; i++) {
         Chunk *c = &G.ch[i];
         if (!c->used || c->built) continue;
-        if (chunk_build(c) && !c->empty) builds++;
+        int r = chunk_build_begin(c);
+        if (r == 2) {
+            r = chunk_build_step(G.cfg.build_slice_us);
+            if (!r) break; /* more next frame */
+        }
+        if (r && !c->empty) builds++;
     }
     u32 resident = 0, nvis = 0;
     struct { Chunk *c; f32 pd, t, rd; int far; } vis[G_MAX_CHUNKS];
@@ -886,6 +1038,7 @@ const OskGrassStats *osk_grass_stats(void) { return &G.st; }
 OskResult osk_grass_init(const OskGrassConfig *cfg) {
     if (G.init) return OSK_ERR_BUSY;
     memset(&G, 0, sizeof G);
+    s_logged_step = 0;
     if (cfg) G.cfg = *cfg;
     else osk_grass_default_config(&G.cfg);
     if (G.cfg.max_chunks > G_MAX_CHUNKS) G.cfg.max_chunks = G_MAX_CHUNKS;
@@ -893,6 +1046,21 @@ OskResult osk_grass_init(const OskGrassConfig *cfg) {
     if (!G.cfg.max_verts_per_chunk || G.cfg.max_verts_per_chunk > 65535u * G_MAX_SUBS) G.cfg.max_verts_per_chunk = 16384;
     if (!G.cfg.max_builds_per_frame) G.cfg.max_builds_per_frame = 1;
     if (!G.cfg.staging_bytes) G.cfg.staging_bytes = 256u << 10;
+    { /* T-SPIKE A/B: grass build time slice (us; 0 = whole chunk per frame) */
+        long v = -1;
+#ifndef __vita__
+        const char *e = getenv("OSK_GRASS_SLICE_US");
+        if (e && *e) v = strtol(e, NULL, 10);
+#else
+        FILE *f = fopen("ux0:data/opensk/grass_slice.txt", "r");
+        if (f) {
+            if (fscanf(f, "%ld", &v) != 1) v = -1;
+            fclose(f);
+        }
+#endif
+        if (v >= 0 && v <= 100000) G.cfg.build_slice_us = (u32)v;
+        if (v >= 0) OSK_LOGI("grass: build time slice %u us (override)", (unsigned)G.cfg.build_slice_us);
+    }
     if (!G.cfg.gpu) G.cfg.enabled = 0;
     G.inst = (Inst *)oskshim_alloc(sizeof(Inst) * G.cfg.max_instances_per_chunk * 2);
     G.heap_mem = (u8 *)oskshim_alloc(G.cfg.staging_bytes);

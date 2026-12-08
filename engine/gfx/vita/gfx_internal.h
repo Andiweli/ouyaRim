@@ -148,6 +148,7 @@ typedef struct GfxExtraStats {
     u32 debug_flags, dbg_skipped;
     u32 wait_begin_us, wait_end_us, stall_us, stall_chunks, stall_gpu_done, max_chunk_us, gpu_busy_at_submit; /* T-P3 */
     u32 dbg_extra_draws, lodblk_lod_draws, lodblk_tris_saved; /* T-D1 */
+    OskGovStats gov;         /* T-SPIKE frame-cost governor (gfx/gfx_governor.h) */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */

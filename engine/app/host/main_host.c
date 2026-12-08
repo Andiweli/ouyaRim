@@ -738,6 +738,7 @@ int main(int argc, char **argv) {
         vcs_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
+        osk_route_set_host_submit(ms_last.draws, ms_last.triangles, &ms_last.gov); /* T-SPIKE route columns */
         if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
             const f32 *const *cw = NULL;
             const u32 *cm = NULL;
@@ -770,6 +771,10 @@ int main(int argc, char **argv) {
                    ms_last.texture_binds, ms_last.program_changes, ms_last.material_binds, ms_last.state_changes,
                    ms_last.terrain_draws, ms_last.terrain_binds, ms_last.lod_draws, ms_last.lod_tris, ms_last.ref_draws,
                    ms_last.ref_tris, ms_last.mesh_lod_draws[0], ms_last.mesh_lod_draws[1], ms_last.mesh_lod_tris_saved);
+            printf("governor: cull radius %.2f px, LOD x%.2f, culled %u draws / %u tris, shrinking %u, predicted %.1f -> "
+                   "%.1f ms (model)\n", (double)ms_last.gov.cull_px, (double)ms_last.gov.lod_mult, ms_last.gov.culled_draws,
+                   ms_last.gov.culled_tris, ms_last.gov.scaled_draws, (double)ms_last.gov.pred_ms,
+                   (double)ms_last.gov.kept_ms);
             const OskWorldStats *ws = osk_world_stats();
             printf("world batches: tested %u visible %u (lod %u) draws %u, refs batched %u, fallbacks %u, bad tables %u, "
                    "res mesh %.1f MB\n", ws->batches_tested, ws->batches_visible, ws->batch_lod, ws->batch_draws,

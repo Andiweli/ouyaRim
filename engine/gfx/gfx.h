@@ -19,6 +19,7 @@
 #ifndef OSK_GFX_H
 #define OSK_GFX_H
 
+#include "gfx/gfx_governor.h"
 #include "common/draw.h"
 
 #include <osk/landscape.h>
@@ -107,6 +108,9 @@ typedef struct OskGfxExtraStats {
     u32 split_extra_verts;   /* ... vertices referenced by both halves of a split draw (shaded twice), summed */
     u32 lodblk_lod_draws;    /* distant LOD block draws (OskDrawItem.lod != 0) at a per-mesh LOD level */
     u32 lodblk_tris_saved;   /* triangles those LOD block draws saved */
+    /* T-SPIKE */
+    OskGovStats gov;         /* frame-cost governor (gfx/gfx_governor.h): threshold, LOD multiplier, culled/shrunk draws,
+                                predicted cost of the whole list and of what was drawn */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -202,7 +206,10 @@ enum {
     OSK_GFX_DBG_DRAW_CPU_PAD = 1u << 28,
     /* T-D1 A/B: distant LOD blocks (OskDrawItem.lod != 0) at full detail even when their mesh has v1.5 LOD levels
      * (meshes_lodblk.osk); also forced for a whole run by ux0:data/opensk/gfx_lodblk_off (any content) */
-    OSK_GFX_DBG_LODBLK_LOD_OFF = 1u << 29
+    OSK_GFX_DBG_LODBLK_LOD_OFF = 1u << 29,
+    /* T-SPIKE: frame-cost governor on for this frame even when osk_gfx_set_governor(0) turned it off (gpu_matrix variant
+     * "governor": the matrix measures the full scene by default) */
+    OSK_GFX_DBG_GOVERNOR = 1u << 30
 };
 void osk_gfx_set_debug(u32 flags);
 /* T-E6: per-mesh LOD threshold (osk/mesh.h v1.5). A mesh draws LOD level l when that level's object-space error,
@@ -210,6 +217,12 @@ void osk_gfx_set_debug(u32 flags);
  * A/B 2026-12-08: -1.0 ms bridge/overlook vs 1.0, PSNR 42.8-52.8 dB; 3.0 rejected: 37.2 dB at the bridge);
  * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
 void osk_gfx_set_mesh_lod(f32 px);
+/* T-SPIKE frame-cost governor (gfx/gfx_governor.h): keeps the predicted GPU-side frame cost (HARDWARE-fitted model) under
+ * a budget by dropping / shrinking the smallest static objects on screen, then coarsening per-mesh LODs. On by default
+ * (budget 34 ms, radius 1..6 px, LOD x2 max); ux0:data/opensk/gfx_governor.txt = "0" turns it off for the whole run
+ * (pre-T-SPIKE renderer), "budget_ms [max_px [lod_max [min_px]]]" changes it. osk_gfx_set_governor(0) suspends it
+ * (gpu_matrix), 1 resumes the file/default setting. */
+void osk_gfx_set_governor(int on);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

@@ -741,3 +741,49 @@ named new field/flag rather than changing existing layouts.
     terrain height as the fallback; standing actors re-probe once a second.
   - `OskActorStats` gains `ground_checked/ground_sunk/ground_floating/ground_sunk_max/ground_float_max` (audit every
     30 frames). HOST `osk-sim`: `OSK_GROUND_AUDIT=1` prints the totals at exit.
+
+- **Frame-cost governor, sliced grass builds, GXM ring knobs (T-SPIKE, 2026-12-09; additive, no data format or shader
+  change):**
+  - `engine/gfx/gfx_governor.h` (new, header-only, shared by Vita gfx_submit.c and osk-sim's mock submit so HOST and
+    Vita make the same decisions from the same draw list):
+    - Cost model (HARDWARE fit, c79ae2a route GPU samples): `cost_ms = 7.2 + 8.54 µs × draws + 35.4 ns × tris`
+      (`osk_gov_cost`).
+    - Per frame: `osk_gov_begin(g, on)`, `osk_gov_add(g, eligible, r_px, tris)` per item (after the per-mesh LOD
+      choice), `osk_gov_resolve(g)`, `osk_gov_scale(...)` per item (0 = drop, (0,1) = shrink about the bounding-sphere
+      centre with `osk_gov_scale_world`, 1 = unchanged), `osk_gov_end(g)`. `osk_gov_lod_px(g, base)` multiplies the
+      per-mesh LOD threshold.
+    - Eligible: static full-detail meshes (no LOD blocks, no bones, no second vertex stream) in the opaque and
+      alpha-test passes. `r_px` = bounding-sphere radius × `osk_meshlod_k`.
+    - Policy: smallest radius threshold (0.25 px bins, [min_px, max_px]) whose removal brings the prediction to the
+      budget; rises ≤ 0.5 px/frame, falls ≤ 0.05 px/frame and only when the LOD multiplier is back at 1; objects in
+      [thr, 1.5 thr] shrink to zero at thr (no pop). Past max_px the per-mesh LOD multiplier rises 0.1/frame up to
+      lod_max and falls 0.02/frame under budget × 0.95. min_px objects are always dropped while on.
+    - Defaults (`osk_gov_defaults`): budget 34 ms, min_px 1, max_px 6, lod_max 2.
+    - `tests/gfx_test_governor.c` covers the policy.
+  - `engine/gfx/gfx.h`:
+    - `osk_gfx_set_governor(int on)`: 0 suspends, 1 resumes the file/default setting (gpu_matrix suspends it for the
+      whole matrix and resumes it at the end, so matrix variants keep measuring the full scene).
+    - `OSK_GFX_DBG_GOVERNOR` (1u << 30): governor on for that frame even when suspended (gpu_matrix variant
+      `governor`).
+    - `OskGfxExtraStats.gov` (`OskGovStats`: cull_px, lod_mult, pred_ms, kept_ms, draws, tris, eligible, culled_draws,
+      culled_tris, scaled_draws) for the last submitted frame.
+  - A/B: Vita `ux0:data/opensk/gfx_governor.txt` (read at the first submit): `0` = off for the whole run (pre-T-SPIKE
+    renderer), or `budget_ms [max_px [lod_max [min_px]]]`. Log line `T-SPIKE frame-cost governor on (...)` / `off`.
+    Host osk-sim `OSK_GOVERNOR` (unset = defaults, `0` = off, else the same fields); log `mock submit: frame-cost
+    governor ...`.
+  - Route CSV (additive columns): `gov_cull_px`, `gov_lod_mult`, `gov_culled_draws`, `gov_culled_tris`,
+    `gov_scaled_draws`, `gov_pred_ms`, `gov_kept_ms`. Route summary: new `governor` block (frames_culling,
+    culled_draws_avg, culled_tris_avg, scaled_draws_avg, cull_px_max, lod_mult_avg/max, pred_ms and kept_ms
+    avg/p95/max/frames_over_34), written after `hitch_attribution`.
+  - `engine/app/route.h`: `osk_route_set_host_submit(draws, tris, gov)` (osk-sim calls it after `mock_submit_frame`).
+    HOST route `draw_calls` / `triangles` are now the mock submit's actual draws (after mesh LOD + governor) instead
+    of the world draw list. `mock_submit_governor()` returns the mock's last `OskGovStats`.
+  - Grass (`engine/grass/grass.h`): `OskGrassConfig.build_slice_us` (default 1500; 0 = whole chunk in one frame, the
+    pre-T-SPIKE behaviour). A chunk's vertex generation resumes across frames within the slice; the payload is
+    byte-identical (HOST `OSK_GRASS_HASH=1` logs an FNV hash per chunk). A chunk freed mid-build cancels its
+    allocation. A/B: host `OSK_GRASS_SLICE_US`, Vita `ux0:data/opensk/grass_slice.txt` (µs). Stats:
+    `last_build_us` / `max_build_us` (summed over the build's frames), `last_build_steps`, `max_step_us`,
+    `max_begin_us`.
+  - GXM rings (`engine/gfx/vita/gfx_gxm.c`, read at gfx init, KB): `ux0:data/opensk/gfx_vdm_ring_kb` (default SDK
+    128), `gfx_vertex_ring_kb` (default 4096), `gfx_fragment_ring_kb` (default 1024). Log `diag: rings ...` when
+    changed. Defaults unchanged.
