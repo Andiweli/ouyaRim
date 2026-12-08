@@ -10,13 +10,19 @@
 #include <osk/hash.h>
 #include <osk/records_dialogue.h>
 
+extern "C" {
+#include "audio/audio.h" // C header without extern "C" guards
+}
+#include "common/pak_writer.h"
 #include "dialogue/dialogue.h"
 #include "quest/quest.h"
 #include "script/script_vm.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 using namespace osk;
 namespace esm = osk::esm;
@@ -129,6 +135,35 @@ static const void *table(Env &e, const char *t) {
     return nullptr;
 }
 static const void *no_class(void *, u32, u64, u32 *) { return nullptr; }
+
+// H3: silent mono IMA ADPCM payload of `frames` frames (valid OskSoundHeader + zero blocks).
+static std::vector<u8> silent_sound(u32 rate, u32 frames) {
+    u32 blocks = (frames + OSK_SOUND_BLOCK_FRAMES - 1) / OSK_SOUND_BLOCK_FRAMES;
+    std::vector<u8> p(sizeof(OskSoundHeader) + (size_t)blocks * OSK_SOUND_BLOCK_BYTES, 0);
+    OskSoundHeader h = {};
+    h.magic = OSK_SOUND_MAGIC;
+    h.version = OSK_SOUND_VERSION;
+    h.header_size = sizeof h;
+    h.codec = OSK_SOUND_IMA_ADPCM;
+    h.channels = 1;
+    h.sample_rate = rate;
+    h.num_frames = frames;
+    h.block_bytes = OSK_SOUND_BLOCK_BYTES;
+    h.block_frames = OSK_SOUND_BLOCK_FRAMES;
+    h.data_offset = sizeof h;
+    h.data_size = blocks * OSK_SOUND_BLOCK_BYTES;
+    std::memcpy(p.data(), &h, sizeof h);
+    return p;
+}
+
+static void audio_step(int grains) {
+    static s16 out[2 * 512];
+    for (int i = 0; i < grains; i++) {
+        while (osk_audio_pump_io()) {
+        }
+        osk_audio_render(out, 512);
+    }
+}
 
 int main() {
     Env e;
@@ -258,6 +293,55 @@ int main() {
     osk_quest_q2_stats(qs, &st);
     CHECK(st.alias_cond_filled == 1 && st.alias_event_filled == 1 && st.scenes_finished == 1 && st.cond_unknown == 0);
     osk_dialogue_shutdown();
+
+    // H3: line timing from the voice clip. Greeting voice = 1.5 s clip in a synthetic voice pak; mixer unthreaded.
+    {
+        const char *tmp = std::getenv("TMPDIR");
+        std::string vp = std::string(tmp ? tmp : ".") + "/osk_dialogue_voice_test.osk";
+        const char *hello = "sound/voice/q.esm/malenord/testdialoguequest_testhello_00000b60_1.fuz";
+        std::vector<u8> snd = silent_sound(22050, 33075); // 1.5 s
+        osk::PakWriter w;
+        CHECK(w.open(vp) && w.add(osk_path_key(hello), OSK_ASSET_SOUND, snd.data(), snd.size(), hello) && w.finish());
+        OskAudioConfig ac = {};
+        ac.memory_bytes = 2u << 20;
+        CHECK(osk_audio_init(&ac) == OSK_OK && osk_audio_mount(vp.c_str()) == OSK_OK);
+        CHECK_NEAR(osk_audio_clip_duration(osk_path_key(hello)), 1.5, 1e-5);
+        OskAudioListener l = {};
+        u32 lw, lc;
+        osk_quest_ref_position(qs, ACHR_A, l.pos, &lw, &lc); // listener at the speaker: positional voice audible
+        l.pos[2] += 110.f;
+        l.forward[1] = 1.f;
+        l.up[2] = 1.f;
+        osk_audio_update(&l);
+        osk_dialogue_default_config(&dc);
+        CHECK(osk_dialogue_init(qs, &dc) == OSK_OK);
+        CHECK(osk_dialogue_begin(ACHR_A) == 1);
+        v = osk_dialogue_view();
+        CHECK(v->speaking && v->info == I_HELLO && v->line_timed_by_clip == 1);
+        CHECK_NEAR(v->line_seconds, 1.5 + dc.voice_pad_seconds, 1e-4);
+        CHECK(v->voice_playing && v->voice_state == OSK_VOICE_PENDING);
+        osk_dialogue_update(0.5f, nullptr); // data not loaded yet: the line clock holds
+        CHECK(v->speaking && v->voice_state == OSK_VOICE_PENDING);
+        audio_step(1);
+        osk_dialogue_update(0.f, nullptr);
+        CHECK(v->voice_state == OSK_VOICE_PLAYING);
+        int frames = 0;
+        f32 t = 0.f;
+        while (osk_dialogue_view()->speaking && frames < 600) { // 1/60 s frames, mixer kept in step (512/48000 s grains)
+            osk_dialogue_update(1.f / 60.f, nullptr);
+            t += 1.f / 60.f;
+            while ((f32)frames * 512.f / 48000.f < t) { audio_step(1); frames++; }
+        }
+        // the line ends at clip + pad (1.8 s) after the voice started, not at the 0.5 s spent waiting for data
+        CHECK(t > 1.75f && t < 1.9f);
+        OskDialogueStats ds;
+        osk_dialogue_stats(&ds);
+        CHECK(ds.timed_by_clip >= 1 && ds.voices_started == 1);
+        osk_dialogue_end();
+        osk_dialogue_shutdown();
+        osk_audio_shutdown();
+        std::remove(vp.c_str());
+    }
     osk_script_vm_destroy(e.vm);
     std::printf("dialogue_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

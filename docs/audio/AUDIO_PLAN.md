@@ -52,7 +52,7 @@ only about 0.3 dB (HOST).
 
 Voice selection: INFO → DIAL → quest editor id, default prefixes `DialogueRiverwood`,
 `DialogueWhiterun`, `MQ101`, `MQ102`, `MQ103`, `FreeformRiverwood` (`--voice-quest`,
-`--voice-prefix`, `--all-voices` change it). Generic NPC dialogue is **not** included by default.
+`--voice-prefix`, `--all-voices` change it). Generic NPC dialogue is **not** included by default in voices.osk; the slice's generic lines are in voices_generic.osk (section 8).
 
 ```
 osk-audio --data "<Skyrim>/Data" --out ~/OpenSK-Vita-data
@@ -128,3 +128,52 @@ End-to-end check (HOST, `audio_render` against ffmpeg's decode of the original):
 * The pack TOC is held resident (32 B/entry). All 61k voices with lip data would need about 4 MB;
   that needs a paged TOC or per-quest voice packs.
 * `engine/audio` has its own small pak mount; move to `engine/asset` once that exists.
+
+## 8. Slice voice coverage and clip timing (Agent H3)
+
+**Hypothesis.** Q2 found generic NPC lines missing because voices.osk only holds a few quests' folders. Choosing files
+from the dialogue tables (who is placed in the slice, their voice types, what each INFO's conditions allow) instead of
+folder globs would cover what the slice's actors can say, at a size that fits on a memory card.
+
+**Implementation.** `osk-audio --slice-voices` (tools/oskc/voice_select.{h,cpp}) reads records.osk + actor_records.osk:
+* slice actors: ACHRs in Tamriel grid x 3..6, y -13..-9 (Riverwood) and all of WhiterunWorld, plus ACHRs in the interior
+  cells that hold a unique/location-ref actor of RiverwoodLocation / WhiterunLocation or a child location (32 cells),
+  plus those actors. Voice type = the actor module's resolution (ACHR.npc -> NPCA.traits_npc -> VTCK).
+* lines: each voiced INFO, per slice voice type, kept unless its speaker-static conditions are definitely false for
+  every slice actor of that type. Evaluated: GetIsID, GetIsReference, GetIsSex, GetIsRace, GetIsVoiceType (VTYP only;
+  form lists count as "may pass"), GetInCurrentLoc / GetIsEditorLocation (false outside the slice location tree),
+  GetInWorldspace, GetIsAliasRef against aliases with a fixed fill (forced ref / unique actor / external), INFO ANAM
+  speaker, the owning quest's dialogue conditions, and for scene topics the scene actions' actor aliases. Everything else
+  "may pass", so the set is a superset of what the runtime can choose.
+* paths use the runtime recipe of `osk_dialogue_voice_key`; files missing from the archives and keys already in
+  voices.osk are skipped. Same codec / rate as voices.osk (IMA ADPCM, 22.05 kHz mono). Lip payloads are left out (no
+  lip-sync consumer yet; `--lip` keeps them). Written as voices_generic.osk.tmp and renamed.
+* priority order for `--budget-mb`: lines of start-game quests, then story-manager quests, then script-started quests.
+
+**Measurement (HOST, Apple M4 Pro, 2026-12-08, records.osk 12:12 / actor_records.osk current):**
+
+| Step | Count |
+|---|---|
+| slice actors | 267 refs, 46 voice types (1 actor without a voice type) |
+| voiced INFOs / speakable by a slice voice type | 27 905 / 8 444 |
+| candidate files / in the archives / already in voices.osk / converted | 182 107 / 27 497 / 2 079 / 25 418 |
+| source FUZ | 495.2 MB (start-game quests 303.4, story manager 121.1, other 70.6) |
+| converted | 25 418 files, 0 failed, 74 412 s of audio, **837.8 MB ADPCM** (SNR 25.7 dB), 124 s wall |
+| lip payloads (only with `--lip`) | 25 384, 99.5 MB |
+| voices_generic.osk on disk (no lip) | **840.9 MB** |
+
+Selection alone takes about 1 s. Before the alias/scene filters the same selection gave 30 342 files / 631 MB source;
+expanding levelled actors to every possible NPC_ (not what the runtime does) gave 30 651.
+
+**Decision.** Keep the full selection: budget default 900 MB (`OSK_VOICES_GENERIC_BUDGET_MB`), which the selection
+fits. A tighter card budget drops from the tail: 600 MB keeps all start-game quest lines (about 513 MB, estimated
+from the 1.69 output/source ratio, not measured) plus part of the story-manager lines. Lowering the voice rate would
+be the next lever (16 kHz is about 0.73x) but changes quality; not done.
+
+**Runtime.** `osk_audio_clip_duration(key)` reads num_frames / sample_rate from the 48-byte payload header (resident
+cache or one pread, cached). `osk_audio_voice_state(v)`: PENDING / PLAYING / DONE. Dialogue lines last
+clip + 0.3 s from the moment the voice starts playing. HOST replay (`osk-quest-replay --talk <name>`) prints each line's
+pak, clip and line length: Alvor, Orgnar, Hulda, Whiterun Guard, Hod, Sigrid, Dorthe, Frodnar, Embry, Hilde, Sven,
+Gerdur, Ysolda, Belethor, Adrianne Avenicci, Heimskr, Brenuin, Delphine, Faendal: every line found (voices.osk or
+voices_generic.osk), every line timed by its clip. Before H3: Orgnar 2 / Hulda 5 lines missing, Whiterun guards had no
+voice type at all.

@@ -1,8 +1,12 @@
 // osk-audio: Skyrim sounds, music and voices -> sounds.osk / music.osk / voices.osk (IMA ADPCM).
+// --slice-voices (H3): voices_generic.osk = every voice line the slice's actors can speak (voice_select.h), minus the
+// files already in voices.osk, same codec/rate as voices.osk.
 #include "audio_encode.h"
 #include "bsa.h"
 #include "common/pak_writer.h"
+#include "pak_read.h"
 #include "sound_records.h"
+#include "voice_select.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <sys/stat.h>
 #include <thread>
@@ -31,6 +36,11 @@ struct Options {
     std::vector<std::string> voice_quests = {"dialogueriverwood", "dialoguewhiterun", "mq101", "mq102", "mq103",
                                              "freeformriverwood"};
     std::vector<std::string> voice_prefixes;
+    // --slice-voices
+    bool slice = false, dry_run = false, slice_lip = false;
+    double budget_mb = 0; // --budget-mb: cap on the slice pak's sound payload bytes (0 = none)
+    std::string records, actor_records, slice_pak = "voices_generic.osk";
+    std::vector<std::string> exclude_paks, slice_locations;
 };
 
 enum class Kind { Sound, Music, Voice };
@@ -49,7 +59,8 @@ struct Result {
 };
 
 struct Stats {
-    size_t files = 0, failed = 0, loops = 0, lips = 0;
+    size_t files = 0, failed = 0, loops = 0, lips = 0, over_budget = 0;
+    u64 over_budget_source = 0;
     u64 source = 0, output = 0, lip_bytes = 0;
     double seconds = 0, signal = 0, noise = 0, wall = 0;
     std::map<std::string, size_t> shapes;  // "rate/channels" -> count
@@ -124,7 +135,7 @@ Result convert(const Options &o, const oska::BsaSet &bsa, const std::string &pat
 
 bool convert_pack(const Options &o, const oska::BsaSet &bsa, const std::vector<std::string> &paths, Kind kind,
                   const std::unordered_map<std::string, FileInfo> &info, const std::string &pak_name,
-                  const std::vector<u8> *bank, Stats &st, FILE *log) {
+                  const std::vector<u8> *bank, Stats &st, FILE *log, u64 budget = 0, bool keep_lip = true) {
     auto t0 = std::chrono::steady_clock::now();
     osk::PakWriter pak;
     const std::string pak_path = o.out + "/" + pak_name;
@@ -157,12 +168,18 @@ bool convert_pack(const Options &o, const oska::BsaSet &bsa, const std::vector<s
                 std::fprintf(log, "FAILED %s: %s\n", p.c_str(), r.error.c_str());
                 continue;
             }
+            if (budget && st.output + r.sound.size() > budget) { // paths come in priority order: drop the tail
+                st.over_budget++;
+                st.over_budget_source += r.source_bytes;
+                std::fprintf(log, "OVER BUDGET %s\n", p.c_str());
+                continue;
+            }
             if (!pak.add(osk_path_key(p.c_str()), OSK_ASSET_SOUND, r.sound.data(), r.sound.size(), p)) {
                 std::fprintf(log, "FAILED %s: duplicate key or write error\n", p.c_str());
                 st.failed++;
                 continue;
             }
-            if (!r.lip.empty()) {
+            if (keep_lip && !r.lip.empty()) {
                 std::string lip = p.substr(0, p.size() - 4) + ".lip";
                 pak.add(osk_path_key(lip.c_str()), OSK_ASSET_RAW, r.lip.data(), r.lip.size(), lip);
                 st.lips++;
@@ -187,6 +204,7 @@ void report(FILE *f, const char *name, const Stats &s) {
     std::fprintf(f, "%s: %zu files, %zu failed, %.0f s of audio, source %.1f MB -> %.1f MB ADPCM", name, s.files,
                  s.failed, s.seconds, s.source / 1e6, s.output / 1e6);
     if (s.lips) std::fprintf(f, " + %zu lip payloads %.1f MB", s.lips, s.lip_bytes / 1e6);
+    if (s.over_budget) std::fprintf(f, ", %zu files over budget (source %.1f MB) left out", s.over_budget, s.over_budget_source / 1e6);
     std::fprintf(f, ", %zu looping, SNR %.1f dB, wall %.1f s\n", s.loops,
                  s.noise > 0 ? 10 * std::log10(s.signal / s.noise) : 0.0, s.wall);
     for (const auto &kv : s.shapes) std::fprintf(f, "    %-14s %zu\n", kv.first.c_str(), kv.second);
@@ -201,8 +219,122 @@ int usage() {
                  "  --voice-prefix <path-pfx>      additionally take voice files under this path\n"
                  "  --all-voices\n"
                  "  --sfx-rate N (32000) --music-rate N (22050) --voice-rate N (22050)   maximum rates\n"
-                 "  --beam N (4)  --jobs N  --ffmpeg <path>\n");
+                 "  --beam N (4)  --jobs N  --ffmpeg <path>\n"
+                 "slice voices (H3): osk-audio --data <Data> --out <dir> --slice-voices --records <records.osk>\n"
+                 "  [--actor-records <actor_records.osk>] [--exclude-pak <voices.osk>]... [--slice-location <LCTN edid>]...\n"
+                 "  [--slice-pak voices_generic.osk] [--budget-mb N] [--lip] [--dry-run]   writes <dir>/<slice-pak> (temp + rename)\n"
+                 "  priority when over budget: lines of start-game quests, then story-manager quests, then the rest\n");
     return 2;
+}
+
+// --slice-voices: select from the records, drop files the archives lack or the excluded paks already hold, convert.
+int run_slice(const Options &o) {
+    auto t0 = std::chrono::steady_clock::now();
+    std::string err;
+    VoiceSelectConfig vc;
+    vc.records = o.records;
+    vc.actor_records = o.actor_records;
+    if (!o.slice_locations.empty()) vc.locations = o.slice_locations;
+    VoiceSelectResult sel;
+    if (!select_slice_voices(vc, sel, &err)) {
+        std::fprintf(stderr, "slice voices: %s\n", err.c_str());
+        return 1;
+    }
+    oska::BsaSet bsa;
+    if (!bsa.open_data_dir(o.data, {"Voices", "VoicesExtra"}, &err)) {
+        std::fprintf(stderr, "BSA: %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<std::unique_ptr<oska::PakReader>> excl;
+    for (const auto &p : o.exclude_paks) {
+        excl.emplace_back(new oska::PakReader);
+        if (!excl.back()->open(p, &err)) {
+            std::fprintf(stderr, "exclude pak %s: %s\n", p.c_str(), err.c_str());
+            return 1;
+        }
+    }
+    std::vector<std::string> paths, tags;
+    size_t not_in_archive = 0, excluded = 0;
+    u64 source_bytes = 0;
+    std::map<std::string, std::pair<size_t, u64>> per_vt; // voice type dir -> files, source bytes
+    for (size_t i = 0; i < sel.paths.size(); i++) {
+        const std::string &p = sel.paths[i];
+        const auto *f = bsa.find(p);
+        if (!f) { not_in_archive++; continue; }
+        u64 key = osk_path_key(p.c_str());
+        bool have = false;
+        for (const auto &x : excl) have |= x->find(key) != nullptr;
+        if (have) { excluded++; continue; }
+        paths.push_back(p);
+        tags.push_back(sel.tags[i]);
+        u64 sz = f->size; // stored size (voice BSAs are uncompressed)
+        source_bytes += sz;
+        size_t a = p.find('/', 12), b = a == std::string::npos ? a : p.find('/', a + 1);
+        auto &e = per_vt[b == std::string::npos ? "?" : p.substr(a + 1, b - a - 1)];
+        e.first++;
+        e.second += sz;
+    }
+    // priority order (the budget drops the tail): start-game quests (S), story-manager quests (E), others (O, N)
+    {
+        auto prio = [](const std::string &tag) {
+            char c = tag.empty() ? 'N' : tag.back();
+            return c == 'S' ? 0 : c == 'E' ? 1 : c == 'O' ? 2 : 3;
+        };
+        std::vector<size_t> idx(paths.size());
+        for (size_t i = 0; i < idx.size(); i++) idx[i] = i;
+        std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return prio(tags[a]) < prio(tags[b]); });
+        std::vector<std::string> p2, t2;
+        for (size_t i : idx) { p2.push_back(paths[i]); t2.push_back(tags[i]); }
+        paths.swap(p2);
+        tags.swap(t2);
+    }
+    FILE *log = std::fopen((o.out + "/" + o.slice_pak + "_report.txt").c_str(), "w");
+    if (!log) return 1;
+    for (FILE *f : {stdout, log}) {
+        std::fprintf(f, "%s", sel.report.c_str());
+        std::fprintf(f, "files: %zu candidates, %zu not in the archives, %zu already in excluded paks, %zu to convert "
+                        "(source %.1f MB FUZ)\n",
+                     sel.paths.size(), not_in_archive, excluded, paths.size(), source_bytes / 1e6);
+        for (const auto &kv : per_vt)
+            std::fprintf(f, "    %-28s %6zu files %8.1f MB source\n", kv.first.c_str(), kv.second.first, kv.second.second / 1e6);
+        std::map<char, std::pair<size_t, u64>> per_class;
+        for (size_t i = 0; i < paths.size(); i++) {
+            auto &e = per_class[tags[i].empty() ? 'N' : tags[i].back()];
+            e.first++;
+            e.second += bsa.find(paths[i])->size;
+        }
+        std::fprintf(f, "by owning quest (S start-game, E story manager, O other, N none):");
+        for (const auto &kv : per_class)
+            std::fprintf(f, " %c %zu files %.1f MB;", kv.first, kv.second.first, kv.second.second / 1e6);
+        std::fprintf(f, "\n");
+    }
+    {
+        FILE *lst = std::fopen((o.out + "/" + o.slice_pak + "_list.txt").c_str(), "w");
+        if (lst) {
+            for (size_t i = 0; i < paths.size(); i++) std::fprintf(lst, "%s %s %u\n", paths[i].c_str(), tags[i].c_str(), bsa.find(paths[i])->size);
+            std::fclose(lst);
+        }
+    }
+    if (o.dry_run) {
+        std::fclose(log);
+        return 0;
+    }
+    Stats st;
+    std::unordered_map<std::string, FileInfo> none;
+    const std::string tmp = o.slice_pak + ".tmp";
+    bool ok = convert_pack(o, bsa, paths, Kind::Voice, none, tmp, nullptr, st, log, (u64)(o.budget_mb * 1e6), o.slice_lip);
+    report(stdout, o.slice_pak.c_str(), st);
+    report(log, o.slice_pak.c_str(), st);
+    std::fclose(log);
+    if (!ok || std::rename((o.out + "/" + tmp).c_str(), (o.out + "/" + o.slice_pak).c_str()) != 0) {
+        std::fprintf(stderr, "cannot publish %s\n", o.slice_pak.c_str());
+        return 1;
+    }
+    struct stat sb;
+    if (!stat((o.out + "/" + o.slice_pak).c_str(), &sb))
+        std::printf("%s: %.1f MB on disk, %.1f s wall\n", o.slice_pak.c_str(), sb.st_size / 1e6,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return st.failed ? 1 : 0;
 }
 
 }  // namespace
@@ -236,12 +368,22 @@ int main(int argc, char **argv) {
         else if (a == "--voice-rate") o.voice_rate = (u32)std::atoi(value().c_str());
         else if (a == "--beam") o.beam = std::atoi(value().c_str());
         else if (a == "--jobs") o.jobs = (unsigned)std::atoi(value().c_str());
+        else if (a == "--slice-voices") o.slice = true;
+        else if (a == "--dry-run") o.dry_run = true;
+        else if (a == "--records") o.records = value();
+        else if (a == "--actor-records") o.actor_records = value();
+        else if (a == "--exclude-pak") o.exclude_paks.push_back(value());
+        else if (a == "--slice-location") o.slice_locations.push_back(value());
+        else if (a == "--slice-pak") o.slice_pak = value();
+        else if (a == "--budget-mb") o.budget_mb = std::atof(value().c_str());
+        else if (a == "--lip") o.slice_lip = true;
         else return usage();
     }
     if (o.data.empty() || o.out.empty()) return usage();
     for (u32 rate : {o.sfx_rate, o.music_rate, o.voice_rate})
         if (rate < 8000 || rate > 48000) return usage();
     mkdir(o.out.c_str(), 0755);
+    if (o.slice) return o.records.empty() ? usage() : run_slice(o);
 
     std::string err;
     oska::BsaSet bsa;

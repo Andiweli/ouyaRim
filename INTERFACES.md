@@ -181,3 +181,24 @@ named new field/flag rather than changing existing layouts.
   app.h: `osk_app_set_camera(pos, yaw, pitch)` (free camera). Vita capture mode: ux0:data/opensk/capture.txt =
   "x y z yaw_deg pitch_deg hour weather_hex" (osk-view `--pos/--yaw/--pitch/--hour/--weather`), HUD off, logs
   "capture: settled at frame N". Details: docs/visual/W2_REPORT.md.
+- **Audio clip duration + voice life cycle, slice voices (H3, 2026-12-08; engine API only, no format change):**
+  `engine/audio/audio.h`: `f32 osk_audio_clip_duration(u64 key)` = num_frames / sample_rate of the payload's OskSoundHeader
+  (no decode, loops not expanded; < 0 if the key is in no mounted pack). Answered from the resident cache, else one
+  synchronous 48-byte pread of the header, cached in a 128-entry table (cleared on every mount; reads counted in
+  `OskAudioStats.clip_header_reads`). Game thread. `int osk_audio_voice_state(OskVoice)` -> `OSK_VOICE_NONE` (handle 0) /
+  `PENDING` (accepted, data not arrived) / `PLAYING` (mixer started it; set by the mixer via `start_gen[]`) / `DONE` (played
+  out, stopped, stolen, load failed, or slot reused). engine/dialogue times each response by its clip
+  (`clip + OskDialogueConfig.voice_pad_seconds`, default 0.3 s), starts the clock when the voice is PLAYING (waits at most 1 s
+  for data), never ends a line while its voice is audible, and falls back to the text estimate without a clip; scene lines
+  (`scene_line` hook) return the summed clip lengths. View fields `line_seconds`, `line_timed_by_clip`, `voice_state`; stats
+  `timed_by_clip/timed_by_text/voices_started`. Log lines `dialogue: voice start <path> (<s>) at (x y z) -> queued|...` and
+  `dialogue: voice playing after N ms`.
+  Voice type of a speaker: `OskDialogueConfig.actor_traits_npc` (app: `osk_actors_traits_npc(ref)` = ACHR.npc -> NPCA.traits_npc,
+  new in engine/actor) -> NPC_ VTCK, else the quest system's REFL walk (which returns 0 for levelled/LVLN-templated actors such
+  as Whiterun guards). `osk_dialogue_voice_type(ref)` exposes it.
+  **voices_generic.osk** (OSK_ASSET_SOUND, same IMA ADPCM 22.05 kHz mono as voices.osk, no lip payloads): every voice line the
+  slice's actors can speak that voices.osk lacks, chosen from the records v1.4 tables by `osk-audio --slice-voices`
+  (tools/oskc/voice_select.h: slice actors from ACHR regions + Riverwood/Whiterun LCTN trees, voice type via NPCA traits,
+  speaker-static CTDA filter incl. fixed quest aliases and scene speakers). Mounted by the app after voices.osk (5 of 8 audio
+  pak slots with soundscape.osk). Built by build_data.sh stage 8 (`OSK_SKIP_VOICES_GENERIC=1`, budget
+  `OSK_VOICES_GENERIC_BUDGET_MB`, default 900).

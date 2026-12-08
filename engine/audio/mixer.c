@@ -154,6 +154,7 @@ static void try_start(OskAudio *a, u32 slot)
     v->gl = (s32)((f32)v->tl * f);
     v->gr = (s32)((f32)v->tr * f);
     v->state = VOICE_PLAY;
+    atomic_store_explicit(&a->start_gen[slot], v->gen, memory_order_release);
 }
 
 /* Reads `n` source frames. `skip` advances without decoding (silent voices). Returns frames

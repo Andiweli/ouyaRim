@@ -354,9 +354,29 @@ int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *res)
 }
 
 /* Dialogue demo over real data: starts the start-game quests, finds the actor named `name` (REFL actor with that NPC_
- * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path and whether
- * voices.osk (in data_root) has that key. */
+ * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path, which voice pak holds it
+ * and the line length (clip duration from the audio module, H3). The audio module runs unthreaded (no device) with
+ * voices.osk + voices_generic.osk mounted, so durations are the runtime's own lookup. */
 #include "asset/pak.h"
+#include "audio/audio.h"
+#include <osk/actors.h>
+
+/* Same voice-type source as the app (osk_actors_traits_npc): ACHR.npc -> NPCA.traits_npc from actor_records.osk. */
+static void *g_achr, *g_npca;
+static void *load_table(OskPak *p, u32 fourcc) {
+    const OskPakEntry *e = p ? osk_pak_find(p, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
+    void *m = e ? malloc(e->size) : NULL;
+    if (m && osk_pak_read_sync(p, e, 0, m, e->size) != (s64)e->size) { free(m); m = NULL; }
+    return m;
+}
+static u32 replay_traits_npc(void *user, u32 ref) {
+    (void)user;
+    const OskRecActorRef *r = g_achr ? (const OskRecActorRef *)osk_rec_find(g_achr, ref) : NULL;
+    if (!r || !r->npc) return 0;
+    const OskRecNpcLook *l = g_npca ? (const OskRecNpcLook *)osk_rec_find(g_npca, r->npc) : NULL;
+    return l && l->traits_npc ? l->traits_npc : r->npc;
+}
+
 int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     OskQuestAppConfig ac;
     osk_quest_app_default_config(&ac);
@@ -365,12 +385,29 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     if (osk_quest_init(&ac) != OSK_OK) return -1;
     OskQuestSys *qs = osk_quest_app_sys();
     for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
-    char vp[512];
-    snprintf(vp, sizeof vp, "%svoices.osk", data_root);
-    OskPak *voices = osk_pak_mount(vp);
+    static const char *const vpaks[2] = {"voices.osk", "voices_generic.osk"};
+    OskPak *voices[2] = {NULL, NULL};
+    OskAudioConfig acfg = {0};
+    acfg.threaded = 0;
+    int audio = osk_audio_init(&acfg) == OSK_OK;
+    for (int i = 0; i < 2; i++) {
+        char vp[512];
+        snprintf(vp, sizeof vp, "%s%s", data_root, vpaks[i]);
+        voices[i] = osk_pak_mount(vp);
+        if (voices[i] && audio) osk_audio_mount(vp);
+    }
+    {
+        char ap[512];
+        snprintf(ap, sizeof ap, "%sactor_records.osk", data_root);
+        OskPak *arp = osk_pak_mount(ap);
+        g_achr = load_table(arp, OSK_FOURCC('A', 'C', 'H', 'R'));
+        g_npca = load_table(arp, OSK_FOURCC('N', 'P', 'C', 'A'));
+        if (arp) osk_pak_unmount(arp);
+    }
     OskDialogueConfig dc;
     osk_dialogue_default_config(&dc);
     dc.use_audio = 0;
+    dc.actor_traits_npc = replay_traits_npc;
     if (osk_dialogue_init(qs, &dc) != OSK_OK) { osk_quest_shutdown(); return -1; }
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
@@ -379,24 +416,36 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     for (u32 i = 0; i < h->count && !actor; i++)
         if ((rows[i].flags & OSK_REFL_ACTOR) && !strcmp(osk_quest_ref_name(qs, keys[i]), name)) actor = keys[i];
     if (!actor) { printf("no actor named %s\n", name); osk_dialogue_shutdown(); osk_quest_shutdown(); return -1; }
-    printf("talk: %s = ACHR %08x, voice type %08x\n", name, (unsigned)actor, (unsigned)osk_quest_voice_type(qs, actor));
+    printf("talk: %s = ACHR %08x, voice type %08x (quest REFL walk %08x)\n", name, (unsigned)actor,
+           (unsigned)osk_dialogue_voice_type(actor), (unsigned)osk_quest_voice_type(qs, actor));
     u64 t0 = osk_time_us();
     int ok = osk_dialogue_begin(actor);
     printf("talk: begin %d in %u us (HOST)\n", ok, (unsigned)(osk_time_us() - t0));
     OskDialogueInput skip = {0, 0, 0, 0, 1};
+    u32 found = 0, missing = 0;
     for (u32 step = 0; step <= steps && osk_dialogue_active(); step++) {
         const OskDialogueView *v = osk_dialogue_view();
+        u32 last_info = 0, resp = 0;
         for (int k = 0; k < 16 && osk_dialogue_active() && v->speaking; k++) {
             char path[256] = "";
             u64 key = 0;
+            resp = v->info == last_info ? resp + 1 : 0;
+            last_info = v->info;
             const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, v->info);
             if (in) {
                 const OskRecInfo *src = (!in->responses.count && in->shared) ? (const OskRecInfo *)osk_rec_find(qs->t.info, in->shared) : in;
                 const OskRecInfoResponse *r = src ? (const OskRecInfoResponse *)osk_rec_list(qs->t.info, src->responses, 4) : NULL;
-                if (r) key = osk_dialogue_voice_key(v->info, r[0].number, actor, path, sizeof path);
+                if (r && resp < src->responses.count) key = osk_dialogue_voice_key(v->info, r[resp].number, actor, path, sizeof path);
             }
-            printf("  %s [INFO %08x]: \"%s\"\n      voice %s %s\n", v->speaker_name, (unsigned)v->info, v->line, path[0] ? path : "(none)",
-                   key ? (voices && osk_pak_find(voices, key) ? "(in voices.osk)" : "(not in voices.osk)") : "");
+            const char *where = "(not in a voice pak)";
+            for (int i = 0; i < 2 && key; i++)
+                if (voices[i] && osk_pak_find(voices[i], key)) { where = vpaks[i]; break; }
+            if (key && strcmp(where, "(not in a voice pak)")) found++;
+            else if (key) missing++;
+            printf("  %s [INFO %08x]: \"%s\"\n      voice %s %s%s | clip %.2f s, line %.2f s (%s)\n", v->speaker_name,
+                   (unsigned)v->info, v->line, path[0] ? path : "(none)", key ? "in " : "", key ? where : "",
+                   (double)(key ? osk_audio_clip_duration(key) : -1.f), (double)v->line_seconds,
+                   v->line_timed_by_clip ? "clip" : "text estimate");
             osk_dialogue_update(0.1f, &skip);
         }
         if (!osk_dialogue_active()) break;
@@ -407,6 +456,7 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
         osk_dialogue_choose(step % v->nchoices);
         for (int i = 0; i < 4; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0); /* fragments run on the VM */
     }
+    printf("talk: voice files found %u, missing %u\n", found, missing);
     for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
     OskDialogueStats ds;
     osk_dialogue_stats(&ds);
@@ -417,8 +467,14 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     for (u32 i = 0; i < nt; i++)
         if (osk_quest_is_running(qs, forms[i]) && osk_quest_get_stage(qs, forms[i]) > 0 && !strncmp(osk_quest_edid(qs, forms[i]), "MS", 2))
             printf("talk: running %s stage %d\n", osk_quest_edid(qs, forms[i]), osk_quest_get_stage(qs, forms[i]));
-    printf("talk: lines %u, topic list max %u us, greeting pick max %u us (HOST)\n", ds.lines, ds.list_us_max, ds.pick_us_max);
-    if (voices) osk_pak_unmount(voices);
+    printf("talk: lines %u (timed by clip %u, by text %u), topic list max %u us, greeting pick max %u us (HOST)\n", ds.lines,
+           ds.timed_by_clip, ds.timed_by_text, ds.list_us_max, ds.pick_us_max);
+    for (int i = 0; i < 2; i++)
+        if (voices[i]) osk_pak_unmount(voices[i]);
+    if (audio) osk_audio_shutdown();
+    free(g_achr);
+    free(g_npca);
+    g_achr = g_npca = NULL;
     osk_dialogue_shutdown();
     osk_quest_shutdown();
     return 0;

@@ -428,6 +428,60 @@ int osk_audio_is_playing(OskVoice h)
     return lookup(h, &slot) != NULL;
 }
 
+int osk_audio_voice_state(OskVoice h)
+{
+    OskAudio *a = osk_audio_state;
+    if (!h)
+        return OSK_VOICE_NONE;
+    u32 slot;
+    if (!a || !lookup(h, &slot))
+        return OSK_VOICE_DONE;
+    return atomic_load_explicit(&a->start_gen[slot], memory_order_acquire) == a->game[slot].gen ? OSK_VOICE_PLAYING
+                                                                                                 : OSK_VOICE_PENDING;
+}
+
+static f32 header_seconds(const OskSoundHeader *h, u32 payload_size)
+{
+    if (h->magic != OSK_SOUND_MAGIC || h->version != OSK_SOUND_VERSION || !h->sample_rate || !h->num_frames ||
+        (u64)h->data_offset + h->data_size > payload_size)
+        return -1.0f;
+    return (f32)((double)h->num_frames / (double)h->sample_rate);
+}
+
+f32 osk_audio_clip_duration(u64 key)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a || !key)
+        return -1.0f;
+    u32 h = (u32)(key ^ (key >> 29) ^ (key >> 47)) & (OSK_AUDIO_DUR_CACHE - 1);
+    if (a->dur_cache[h].key == key)
+        return a->dur_cache[h].seconds;
+    OskAudioPak *pak;
+    const OskPakEntry *e = osk_audio_pak_find(key, &pak);
+    if (!e || e->size < sizeof(OskSoundHeader))
+        return -1.0f;
+    f32 sec = -1.0f;
+    for (u32 i = 0; i < OSK_AUDIO_CACHE_SLOTS; i++) { /* resident: no IO */
+        OskCacheEntry *c = &a->cache[i];
+        if (c->key == key && atomic_load_explicit(&c->state, memory_order_acquire) == CACHE_READY) {
+            sec = header_seconds((const OskSoundHeader *)c->data, c->size);
+            break;
+        }
+    }
+    if (sec < 0.0f) {
+        OskSoundHeader sh;
+        if (osk_file_read_at(&pak->file, e->offset, &sh, sizeof sh) != (s64)sizeof sh)
+            return -1.0f;
+        a->dur_reads++;
+        sec = header_seconds(&sh, e->size);
+    }
+    if (sec >= 0.0f) {
+        a->dur_cache[h].key = key;
+        a->dur_cache[h].seconds = sec;
+    }
+    return sec;
+}
+
 void osk_audio_update(const OskAudioListener *listener)
 {
     OskAudio *a = osk_audio_state;
@@ -630,4 +684,5 @@ void osk_audio_get_stats(OskAudioStats *out)
     osk_heap_stats(a->heap, &hs);
     out->memory_used = (u32)hs.used;
     out->memory_bytes = (u32)a->block.size;
+    out->clip_header_reads = a->dur_reads;
 }

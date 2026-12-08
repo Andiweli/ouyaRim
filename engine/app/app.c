@@ -826,15 +826,16 @@ static void sky_textures_frame(OskAppFrame *F) {
 /* ------------------------------------------------------------------ audio */
 static void audio_init(void) {
     if (osk_audio_init(NULL) != OSK_OK) { OSK_LOGW("app: audio init failed"); return; }
-    static const char *packs[] = {"sounds.osk", "music.osk", "voices.osk"};
+    /* voices_generic.osk (H3): slice voice lines not in voices.osk; soundscape.osk is mounted by the soundscape (5/8) */
+    static const char *packs[] = {"sounds.osk", "music.osk", "voices.osk", "voices_generic.osk"};
     int mounted = 0;
-    for (u32 i = 0; i < 3; i++) {
+    for (u32 i = 0; i < 4; i++) {
         char path[512];
         snprintf(path, sizeof path, "%s%s", A.cfg.data_root, packs[i]);
         mounted += osk_audio_mount(path) == OSK_OK;
     }
     A.audio_ok = 1;
-    OSK_LOGI("app: audio ok, %d/3 packs", mounted);
+    OSK_LOGI("app: audio ok, %d/4 packs", mounted);
 }
 
 /* Listener + soundscape (engine/audio/soundscape.h). */
@@ -964,6 +965,7 @@ static int app_ref_state(void *user, u32 form) { /* W2: quest-disabled refs hide
     const OskQuestSys *qs = osk_quest_app_sys();
     return qs && osk_quest_ref_disabled(qs, form) ? 1 : -1;
 }
+static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -977,6 +979,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         OskDialogueConfig dc;
         osk_dialogue_default_config(&dc);
         dc.actor_position = dialogue_actor_pos;
+        dc.actor_traits_npc = dialogue_traits_npc;
         if (osk_dialogue_init(osk_quest_app_sys(), &dc) != OSK_OK) OSK_LOGW("app: dialogue disabled");
         return;
     }

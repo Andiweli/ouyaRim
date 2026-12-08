@@ -180,9 +180,11 @@ crash markers. Results are in build/vita3k_results/q2_dialogue (not committed). 
 ## Known gaps
 - Story events from the world (CLOC, KILL, ...) are not sent by the app yet. Packages, triggers and combat are not
   simulated, so many stages still need forcing in the replay.
-- Generic dialogue voices are not in voices.osk (only some voice subsets were converted).
-- Dialogue does not freeze the player or turn the actor. There is no audio clip-duration API yet (lines use estimated
-  durations).
+- (H3) Generic dialogue voices for the slice's actors are in voices_generic.osk (see docs/audio/AUDIO_PLAN.md section 8);
+  line timing uses the clip length (osk_audio_clip_duration) with the text estimate as fallback.
+- Dialogue does not freeze the player or turn the actor. Conditions using GetIsVoiceType still go through the quest
+  system's REFL walk, which has no voice type for levelled / LVLN-templated actors (dialogue's own voice-file lookup uses
+  osk_actors_traits_npc since H3).
 - Inventory is a count store. AddItem does not create real items and RemoveAllItems is unbound (default handler).
 - `MoveTo` on the player calls the `player_moved` hook, which the app does not wire yet. Ref state is not yet read
   by world/actor (enable state, positions). Those modules can call `osk_quest_ref_disabled/position`.

@@ -8,6 +8,9 @@
  *   say(info)     -> responses one at a time: text from 'STRD', voice "sound/voice/<plugin>/<voice type>/<stem>_<n>.fuz"
  *                    -> osk_path_key -> osk_audio_play at the speaker's position (voices.osk); begin fragment
  *                    (akSpeakerRef) before the first response, end fragment after the last; say-once / talked-to-PC.
+ *                    Line timing (H3): the voice clip's real length (osk_audio_clip_duration) + voice_pad_seconds; the
+ *                    clock starts when the mixer starts the voice (osk_audio_voice_state, at most 1 s wait for data) and
+ *                    the line never ends while its voice is still audible. Text estimate when there is no clip.
  *   goodbye flag or Cancel ends the conversation.
  * Also the quest system's scene_line hook (scene dialogue actions show a subtitle and play their voice).
  * Game thread only. One conversation at a time. */
@@ -28,8 +31,12 @@ typedef struct OskDialogueConfig {
     int use_audio;        /* 1: play voice lines with engine/audio (osk_audio_play) */
     f32 chars_per_second; /* subtitle time when no voice plays (default 14) */
     f32 min_line_seconds; /* default 1.5 */
+    f32 voice_pad_seconds; /* pause after a voiced response (default 0.3) */
     /* where a reference is (actors move; quest ref state is the fallback). Optional. */
     int (*actor_position)(void *user, u32 ref, f32 pos[3]);
+    /* H3: NPC_ whose traits (voice type) the actor uses, e.g. osk_actors_traits_npc (levelled actors and LVLN traits
+     * templates are resolved there). Optional; 0 or unset = the quest system's REFL base / NPC_ template walk. */
+    u32 (*actor_traits_npc)(void *user, u32 ref);
     void *user;
 } OskDialogueConfig;
 
@@ -46,6 +53,9 @@ typedef struct OskDialogueView {
     u32 info, topic;             /* INFO being said, its topic */
     u64 voice_key;               /* voice file key of the current response (0 = none) */
     int voice_playing;           /* osk_audio_play accepted the key */
+    int voice_state;             /* OSK_VOICE_* of the current response's voice */
+    f32 line_seconds;            /* planned length of the current response */
+    int line_timed_by_clip;      /* 1: line_seconds comes from the voice clip, 0: text estimate */
     u32 nchoices;
     const char *choices[OSK_DIALOGUE_MAX_CHOICES];
     u32 choice_topic[OSK_DIALOGUE_MAX_CHOICES];
@@ -57,6 +67,8 @@ typedef struct OskDialogueView {
 typedef struct OskDialogueStats {
     u32 conversations, lines, voiced_lines, voice_missing, fragments, topics_listed, greetings_missing;
     u32 list_us_max, pick_us_max;
+    u32 timed_by_clip, timed_by_text; /* responses whose length came from the clip / the text estimate */
+    u32 voices_started;               /* voices that reached OSK_VOICE_PLAYING */
 } OskDialogueStats;
 
 void osk_dialogue_default_config(OskDialogueConfig *cfg);
@@ -78,6 +90,7 @@ void osk_dialogue_stats(OskDialogueStats *out);
 /* Helpers (also used by tools/tests). */
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */
 u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *path_out, u32 cap);
+u32 osk_dialogue_voice_type(u32 speaker);                      /* VTYP used for the speaker's voice files */
 u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap); /* available top-level topics */
 
 #ifdef __cplusplus

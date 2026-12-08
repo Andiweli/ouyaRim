@@ -13,6 +13,7 @@
 #include <stdatomic.h>
 
 #define OSK_AUDIO_QUEUE 512u /* commands, power of two */
+#define OSK_AUDIO_DUR_CACHE 128u /* clip-duration cache entries, power of two */
 #define OSK_AUDIO_SCRATCH (OSK_AUDIO_MAX_GRAIN * 4u + 8u)
 
 typedef struct OskAudioPak {
@@ -110,6 +111,9 @@ typedef struct OskAudio {
 
     OskGameVoice game[OSK_AUDIO_VOICES];
     atomic_uint done_gen[OSK_AUDIO_VOICES]; /* mixer: last finished generation per slot */
+    atomic_uint start_gen[OSK_AUDIO_VOICES]; /* mixer: last generation that reached PLAY per slot */
+    struct { u64 key; f32 seconds; } dur_cache[OSK_AUDIO_DUR_CACHE]; /* main thread: clip durations */
+    u32 dur_reads; /* main thread: header reads done by osk_audio_clip_duration */
     OskVoice music;
     u64 music_key;
     f32 master, category_volume[OSK_SCAT_COUNT];

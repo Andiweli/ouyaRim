@@ -233,6 +233,44 @@ static void test_mixer_sum_and_clamp(const char *pak)
     CHECK(osk_mem_used(OSK_MEM_AUDIO) == 0);
 }
 
+/* H3: clip duration from the payload header (no decode) and the voice life cycle PENDING -> PLAYING -> DONE. */
+static void test_duration_and_voice_state(const char *pak)
+{
+    init_audio(pak, 1024);
+    CHECK(osk_audio_clip_duration(osk_path_key("nope.wav")) < 0);
+    CHECK(osk_audio_clip_duration(0) < 0);
+    NEAR(osk_audio_clip_duration(KEY_DC), 4000.0 / 48000.0, 1e-6);
+    NEAR(osk_audio_clip_duration(KEY_LOOP), 3000.0 / 22050.0, 1e-6); /* loops not expanded */
+    NEAR(osk_audio_clip_duration(KEY_LONG), 40000.0 / 32000.0, 1e-6);
+    OskAudioStats st;
+    osk_audio_get_stats(&st);
+    CHECK(st.clip_header_reads == 3);
+    NEAR(osk_audio_clip_duration(KEY_LONG), 1.25, 1e-6); /* cached: no new read */
+    osk_audio_get_stats(&st);
+    CHECK(st.clip_header_reads == 3);
+
+    CHECK(osk_audio_voice_state(0) == OSK_VOICE_NONE);
+    OskVoice v = osk_audio_play(KEY_LOUD, NULL);
+    CHECK(osk_audio_voice_state(v) == OSK_VOICE_PENDING); /* nothing loaded or mixed yet */
+    step();
+    CHECK(osk_audio_voice_state(v) == OSK_VOICE_PLAYING);
+    /* resident now: answered from the cache */
+    NEAR(osk_audio_clip_duration(KEY_LOUD), 4000.0 / 48000.0, 1e-6);
+    osk_audio_get_stats(&st);
+    CHECK(st.clip_header_reads == 3);
+    for (int i = 0; i < 10; i++) /* 4000 frames at 48 kHz = 7.8 grains of 512 */
+        step();
+    CHECK(osk_audio_voice_state(v) == OSK_VOICE_DONE);
+    OskVoice w = osk_audio_play(KEY_DC, NULL);
+    step();
+    osk_audio_stop(w, 0.0f);
+    step();
+    CHECK(osk_audio_voice_state(w) == OSK_VOICE_DONE);
+    CHECK(osk_audio_voice_state(v) == OSK_VOICE_DONE); /* old handle stays DONE after slot reuse */
+    osk_audio_shutdown();
+    CHECK(osk_audio_clip_duration(KEY_DC) < 0); /* no audio state */
+}
+
 /* Renders `grains` buffers of one voice. */
 static void capture(const char *pak, u32 chunk, int stream, f32 pitch, s16 *dst, u32 grains)
 {
@@ -378,6 +416,7 @@ int main(void)
     test_stream_ring();
     write_fixture(pak);
     test_mixer_sum_and_clamp(pak);
+    test_duration_and_voice_state(pak);
     test_stream_matches_resident(pak);
     test_voices_music_descriptors(pak);
     test_threaded(pak);

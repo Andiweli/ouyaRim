@@ -137,6 +137,10 @@ typedef struct OskActorSimInfo {
 } OskActorSimInfo;
 int osk_actors_sim_info(u32 ref_id, OskActorSimInfo *out);
 
+/* H3: NPC_ whose traits (race, sex, voice type) actor `ref_id` uses (LVLN picks and traits templates resolved
+ * offline, NPCA.traits_npc), loaded or not. 0 when the actor tables do not know the ref. */
+u32 osk_actors_traits_npc(u32 ref_id);
+
 #ifdef __cplusplus
 }
 #endif

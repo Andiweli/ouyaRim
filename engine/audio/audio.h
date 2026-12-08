@@ -53,6 +53,7 @@ typedef struct OskAudioStats {
     u32 mix_us_last, mix_us_peak; /* time spent in one osk_audio_render call */
     u64 mix_us_total;
     u32 cache_bytes, cache_sounds, memory_used, memory_bytes;
+    u32 clip_header_reads; /* synchronous header reads by osk_audio_clip_duration */
 } OskAudioStats;
 
 OskResult osk_audio_init(const OskAudioConfig *cfg); /* NULL = defaults, threaded */
@@ -76,6 +77,18 @@ void osk_audio_set_volume(OskVoice v, f32 volume);
 void osk_audio_set_pitch(OskVoice v, f32 pitch);
 void osk_audio_set_position(OskVoice v, const f32 pos[3]);
 int osk_audio_is_playing(OskVoice v);
+
+/* Life cycle of a voice handle (H3). PENDING: accepted, data not arrived yet (nothing audible). PLAYING: the mixer
+ * started it. DONE: it played out, was stopped or stolen, or its data failed to load (a handle whose slot was reused
+ * is DONE too). NONE: handle 0. Stays DONE for that handle forever, so polling once per frame is enough. */
+enum { OSK_VOICE_NONE = 0, OSK_VOICE_PENDING = 1, OSK_VOICE_PLAYING = 2, OSK_VOICE_DONE = 3 };
+int osk_audio_voice_state(OskVoice v);
+
+/* Length in seconds of a sound in a mounted pack (num_frames / sample_rate of its OskSoundHeader; no decode, loops
+ * not expanded). < 0 if the key is in no mounted pack or its header is invalid. Answered from the resident cache when
+ * the sound is loaded, else by one synchronous 48-byte read of the payload header (pread; the result is cached in a
+ * small table), so it is cheap enough to call once per dialogue line. Game thread. */
+f32 osk_audio_clip_duration(u64 key);
 
 /* Descriptor playback (Skyrim SNDR/SOUN): random variant, pitch/volume variance, attenuation,
  * looping and category come from the record. `pos` NULL = non-positional. */

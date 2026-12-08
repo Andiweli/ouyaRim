@@ -4,8 +4,8 @@
 #
 # Every pak is written under a temporary name and renamed into place when complete (other agents and Vita3K read
 # the paks concurrently). Skip slow stages with OSK_SKIP_AUDIO=1, OSK_SKIP_ANIM=1, OSK_SKIP_COLLISION=1,
-# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1, OSK_SKIP_NAVMESH=1. Only publish paks whose converter you changed (and only from a
-# branch that is up to date with main): a stage run from an older converter overwrites newer shared data.
+# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1, OSK_SKIP_NAVMESH=1, OSK_SKIP_VOICES_GENERIC=1. Only publish
+# paks whose converter you changed (and only from a branch that is up to date with main): a stage run from an older converter overwrites newer shared data.
 # The world passes also write the v1.4 landscape payloads (tree LOD, water, grass; tools/oskc/B6_FORMAT_NOTES.md) and
 # list the tree LOD atlas, water noise textures and grass meshes for stage 5.
 #
@@ -17,6 +17,9 @@
 #  5. meshes.osk + textures.osk from all lists + sky meshes (+ meshes_nonrender.txt)
 #  6. world passes again: reference spheres from the real mesh bounds, editor-only meshes become markers
 #  7. collision.osk, records.osk, audio
+#  8. voices_generic.osk (H3): every voice line the slice's actors can speak that voices.osk lacks, selected from the
+#     records v1.4 dialogue tables + actor tables (needs records.osk, actor_records.osk, voices.osk from earlier stages);
+#     budget OSK_VOICES_GENERIC_BUDGET_MB (default 900, 0 = none; full selection 838 MB HOST-measured), no lip payloads. Report: voices_generic.osk_report.txt
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # default: the shared data dir (also from git worktrees, whose parent is not the project parent)
@@ -126,6 +129,13 @@ if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
   rmdir "$OUT/.audio.tmp"
   stage "7/7 soundscape"
   "$B/osk-soundscape" --data "$DATA" --out "$OUT" --music "$OUT/music.osk" >/dev/null # writes temp + rename itself
+fi
+if [ "${OSK_SKIP_VOICES_GENERIC:-0}" != 1 ]; then
+  stage "8/8 slice voices (voices_generic.osk, ~2 min)"
+  # osk-audio writes voices_generic.osk.tmp and renames it into place itself; voices.osk is only read
+  "$B/osk-audio" --data "$DATA" --out "$OUT" --slice-voices --records "$OUT/records.osk" \
+    --actor-records "$OUT/actor_records.osk" --exclude-pak "$OUT/voices.osk" \
+    --budget-mb "${OSK_VOICES_GENERIC_BUDGET_MB:-900}" >/dev/null
 fi
 stage "done"
 ls -la "$OUT"/*.osk

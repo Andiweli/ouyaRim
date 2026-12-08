@@ -37,6 +37,7 @@ OskResult osk_audio_mount(const char *path)
     }
     p->count = h.entry_count;
     a->pak_count++;
+    memset(a->dur_cache, 0, sizeof a->dur_cache); /* a later pack may shadow a cached key */
 
     OskAudioPak *owner;
     const OskPakEntry *e = osk_audio_pak_find(OSK_SOUND_BANK_KEY, &owner);

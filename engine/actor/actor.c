@@ -1899,3 +1899,12 @@ int osk_actors_sim_info(u32 ref, OskActorSimInfo *o) {
     o->loaded = a != NULL;
     return 1;
 }
+
+/* H3: NPC_ whose traits (race / sex / voice type) the actor uses: ACHR.npc (the LVLN pick) -> NPCA.traits_npc (the end
+ * of the "use traits" template chain, LVLN templates resolved offline). Falls back to ACHR.npc, 0 if unknown. */
+u32 osk_actors_traits_npc(u32 ref) {
+    const OskRecActorRef *r = achr_row(ref);
+    if (!r || !r->npc) return 0;
+    const OskRecNpcLook *l = look_row(r->npc);
+    return l && l->traits_npc ? l->traits_npc : r->npc;
+}

@@ -32,8 +32,9 @@ static struct {
     int state;
     u32 speaker, info, topic, resp, nresp;
     const OskRecInfoResponse *resps;
-    f32 left, elapsed;
+    f32 left, elapsed, wait;
     OskVoice voice;
+    int voice_seen_playing;
     OskDialogueView view;
     char name[64];
     char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
@@ -55,6 +56,7 @@ void osk_dialogue_default_config(OskDialogueConfig *cfg) {
     cfg->use_audio = 1;
     cfg->chars_per_second = 14.f;
     cfg->min_line_seconds = 1.5f;
+    cfg->voice_pad_seconds = 0.3f;
 }
 
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info);
@@ -166,11 +168,21 @@ u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
 }
 
 /* ---------------------------------------------------------------- voice */
+u32 osk_dialogue_voice_type(u32 speaker) {
+    if (!D.ok) return 0;
+    if (D.cfg.actor_traits_npc && D.t->npc) {
+        u32 n = D.cfg.actor_traits_npc(D.cfg.user, speaker);
+        const OskRecNpc *r = n ? (const OskRecNpc *)osk_rec_find(D.t->npc, n) : NULL;
+        if (r && r->voice) return r->voice;
+    }
+    return osk_quest_voice_type(D.qs, speaker);
+}
+
 u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *path_out, u32 cap) {
     const OskRecInfo *in = info_of(info);
     if (in && !in->voice && in->shared) { info = in->shared; in = info_of(info); } /* shared info: its files */
     if (!in || !in->voice) return 0;
-    u32 vt = osk_quest_voice_type(D.qs, speaker);
+    u32 vt = osk_dialogue_voice_type(speaker);
     const OskRecVtyp *v = vt && D.t->vtyp ? (const OskRecVtyp *)osk_rec_find(D.t->vtyp, vt) : NULL;
     if (!v) return 0;
     const char *stem = osk_quest_strd(D.qs, in->voice);
@@ -195,10 +207,26 @@ static f32 text_seconds(const char *t) {
     return s < D.cfg.min_line_seconds ? D.cfg.min_line_seconds : s;
 }
 
+/* Planned length of one response: the voice clip's real length when its key is in a mounted pack, else the text
+ * estimate. */
+static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, int *by_clip) {
+    u64 key = osk_dialogue_voice_key(info, r->number, speaker, NULL, 0);
+    f32 clip = key ? osk_audio_clip_duration(key) : -1.f;
+    if (by_clip) *by_clip = clip > 0;
+    if (clip > 0) return clip + D.cfg.voice_pad_seconds;
+    return text_seconds(osk_quest_strd(D.qs, r->text));
+}
+
 static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out) {
-    u64 key = osk_dialogue_voice_key(info, number, speaker, NULL, 0);
+    char path[256];
+    u64 key = osk_dialogue_voice_key(info, number, speaker, path, sizeof path);
     if (key_out) *key_out = key;
-    if (!key) { D.st.voice_missing++; return 0; }
+    if (!key) {
+        D.st.voice_missing++;
+        OSK_LOGI("dialogue: INFO %08x response %u has no voice file for speaker %08x", (unsigned)info, (unsigned)number,
+                 (unsigned)speaker);
+        return 0;
+    }
     if (!D.cfg.use_audio) return 0;
     OskPlayParams p;
     osk_audio_default_params(&p);
@@ -211,6 +239,9 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out) {
     OskVoice v = osk_audio_play(key, &p);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
+    f32 clip = osk_audio_clip_duration(key);
+    OSK_LOGI("dialogue: voice start %s (%.2f s) at (%.0f %.0f %.0f) -> %s", path, (double)clip, (double)p.pos[0], (double)p.pos[1],
+             (double)p.pos[2], v ? "queued" : clip < 0 ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
     return v;
 }
 
@@ -218,11 +249,17 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out) {
 static void start_response(void) {
     const OskRecInfoResponse *r = &D.resps[D.resp];
     D.view.line = osk_quest_strd(D.qs, r->text);
-    D.left = text_seconds(D.view.line);
+    D.left = response_seconds(D.info, r, D.speaker, &D.view.line_timed_by_clip);
+    D.view.line_seconds = D.left;
+    if (D.view.line_timed_by_clip) D.st.timed_by_clip++;
+    else D.st.timed_by_text++;
     D.elapsed = 0;
+    D.wait = 0;
     if (D.voice) osk_audio_stop(D.voice, 0.05f);
     D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key);
+    D.voice_seen_playing = 0;
     D.view.voice_playing = D.voice != 0;
+    D.view.voice_state = D.voice ? OSK_VOICE_PENDING : OSK_VOICE_NONE;
     D.st.lines++;
 }
 
@@ -346,10 +383,22 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
         if (D.sub_left <= 0) { D.sub_text[0] = 0; D.sub_speaker[0] = 0; }
     }
     if (D.state == ST_SAYING) {
-        D.left -= dt;
+        int vs = D.voice ? osk_audio_voice_state(D.voice) : OSK_VOICE_NONE;
+        D.view.voice_state = vs;
+        if (vs == OSK_VOICE_PLAYING && !D.voice_seen_playing) {
+            D.voice_seen_playing = 1;
+            D.st.voices_started++;
+            OSK_LOGI("dialogue: voice playing after %.0f ms (line %.2f s, %s)", (double)(D.wait * 1000.f), (double)D.view.line_seconds,
+                     D.view.line_timed_by_clip ? "clip length" : "text estimate");
+        }
+        /* the line clock starts with the audio: hold while the voice data is still loading (at most 1 s) */
+        int hold = vs == OSK_VOICE_PENDING && D.wait < 1.f;
+        if (hold) D.wait += dt;
+        else D.left -= dt;
         D.elapsed += dt;
-        int voice_on = D.voice && osk_audio_is_playing(D.voice);
-        int next = (in && (in->skip || in->confirm)) || (D.left <= 0 && !voice_on) || (voice_on == 0 && D.voice && D.elapsed > 0.3f && D.left <= 0);
+        int voice_on = vs == OSK_VOICE_PENDING || vs == OSK_VOICE_PLAYING;
+        /* never cut an audible voice (pitch/latency); give up 3 s past the plan in case a voice never ends */
+        int next = (in && (in->skip || in->confirm)) || (D.left <= 0 && !voice_on) || D.left < -3.f;
         if (in && in->cancel) { osk_dialogue_end(); return; }
         if (next) {
             if (D.voice && voice_on) osk_audio_stop(D.voice, 0.05f);
@@ -373,7 +422,8 @@ const OskDialogueView *osk_dialogue_view(void) {
 
 void osk_dialogue_stats(OskDialogueStats *out) { *out = D.st; }
 
-/* Scene dialogue action: subtitle + voice; duration = text estimate (the audio API does not report clip length). */
+/* Scene dialogue action: subtitle + voice of the first response; duration = sum of the responses' clip lengths (text
+ * estimate for responses without a clip). */
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     (void)user;
     (void)topic;
@@ -387,7 +437,7 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     D.sub_text[0] = 0;
     for (u32 i = 0; i < in->responses.count; i++) {
         const char *t = osk_quest_strd(D.qs, r[i].text);
-        total += text_seconds(t);
+        total += response_seconds(info, &r[i], speaker, NULL);
         if (o + 2 < sizeof D.sub_text) o += (size_t)snprintf(D.sub_text + o, sizeof D.sub_text - o, "%s%s", i ? " " : "", t);
     }
     snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, speaker));
