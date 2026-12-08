@@ -99,6 +99,10 @@ void osk_gfx_fade(f32 alpha);
  * by ux0:data/opensk/gfx_gpu_timing (contents = period, empty = 30). OSK_GFX_F_GPU_SYNC_TIMING still times every
  * frame. */
 void osk_gfx_set_gpu_timing(u32 period);
+/* Filled screen-space rectangle (pixels, 960x544, colour 0xAABBGGRR, alpha blended), queued with the debug text and
+ * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
+ * font atlas' solid cell: no new program, no extra draw call. */
+void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
 
 /* ---- Diagnostics / tooling (bench + loading screens) ---- */
 /* Frame counter of the frame being built (starts at 1) and last frame the GPU has finished. */

@@ -25,9 +25,14 @@
 #include "audio/soundscape.h"
 #include "dialogue/dialogue.h"
 #include "env/env.h"
+#include "combat/combat.h"
 #include "game/camera.h"
 #include "game/collision.h"
 #include "game/player.h"
+#include "game/player_body.h"
+#include "game/player_combat.h"
+#include "game/rec_lookup.h"
+#include "hud/hud.h"
 #include "game/settings.h"
 #include "grass/grass.h"
 #include "platform/file.h"
@@ -873,6 +878,436 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
     OSK_ZONE_END();
 }
 
+/* ------------------------------------------------------------------ player body, combat, HUD (Agent G1)
+ * combat_init(): GMSTs + player gear/race from records.osk, body (player_body.c), NPC attack callback, HUD.
+ * combat_filter_input(): masks sprint/movement for the player controller. combat_frame(): body pose + draws, player
+ * combat state, NPC combatants (stats from NPC_/RACE/ATTA/WEAP on first sight), swing hit detection (blade sweep from
+ * the 3rd-person WEAPON bone, swing-arc fallback), hostile chase/attack-back, HUD list. Optional autoplay
+ * (<data_root>autocombat.txt, emulator captures): walks to the nearest actor and fights it. */
+#define CB_FORM_IRON_SWORD 0x00012EB7u
+#define CB_FORM_NORD_RACE 0x00013746u
+static const u32 kPlayerArmor[] = {0x00012E49u /* iron cuirass */, 0x00012E46u /* gauntlets */, 0x00012E4Bu /* boots */,
+                                   0x00012E4Du /* helmet */, 0x00012EB6u /* iron shield */};
+
+static struct {
+    int ok, autoplay;
+    OskCombatGmst gmst;
+    OskPlayerCombat pc;
+    OskRecLookup npc, race, weap, armo, atta, gmst_tab, strp;
+    OskHud hud;
+    OskHudList list;
+    OskHudMarker markers[OSK_HUD_MAX_MARKERS];
+    char prompt[48], objective[96], enemy[48];
+    u32 enemy_ref;
+    f32 enemy_t;
+    OskCombatCapsule caps[64];
+    u32 cap_ref[64], cap_n;
+    u8 swing_hit[64];
+    u32 swing_ref[64], swing_n;
+    f32 hilt_prev[3], tip_prev[3];
+    int blade_prev, window_open, swing_power;
+    u32 arc_tests;
+    u32 kills, npc_hits;
+    OskInput in;
+    int have_in;
+    f32 auto_t, auto_atk_t, auto_best, auto_stuck;
+    u32 auto_ref, auto_skip[8], auto_skip_n;
+    u32 frame;
+} CB;
+
+static void cb_npc_hit_player(void *user, u32 ref);
+
+static void combat_init(void) {
+    memset(&CB, 0, sizeof CB);
+    osk_combat_gmst_defaults(&CB.gmst);
+    osk_combatants_reset();
+    osk_pcombat_init(&CB.pc);
+    osk_hud_init(&CB.hud);
+    /* records (records.osk + actor_records.osk are mounted by actors init) */
+    if (osk_rec_lookup_open(&CB.gmst_tab, OSK_FOURCC('G', 'M', 'S', 'T'))) {
+        for (u32 i = 0; i < osk_combat_gmst_count(); i++) {
+            OskRecGmst g;
+            const char *nm = osk_combat_gmst_name(i);
+            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(nm), &g, sizeof g) && g.type == 'f')
+                osk_combat_gmst_set(&CB.gmst, nm, g.v.f);
+        }
+        osk_rec_lookup_close(&CB.gmst_tab);
+    }
+    osk_rec_lookup_open(&CB.npc, OSK_FOURCC('N', 'P', 'C', '_'));
+    osk_rec_lookup_open(&CB.race, OSK_FOURCC('R', 'A', 'C', 'E'));
+    osk_rec_lookup_open(&CB.weap, OSK_FOURCC('W', 'E', 'A', 'P'));
+    osk_rec_lookup_open(&CB.armo, OSK_FOURCC('A', 'R', 'M', 'O'));
+    osk_rec_lookup_open(&CB.atta, OSK_FOURCC('A', 'T', 'T', 'A'));
+    osk_rec_lookup_open(&CB.strp, OSK_FOURCC('S', 'T', 'R', 'P'));
+    OskPlayerCombat *pc = &CB.pc;
+    OskRecWeap w;
+    if (osk_rec_lookup_row(&CB.weap, CB_FORM_IRON_SWORD, &w, sizeof w)) {
+        pc->weapon.weapon_damage = (f32)w.damage;
+        pc->weapon_weight = w.item.weight;
+        pc->weapon_reach = w.reach > 0.f ? w.reach : 1.f;
+    }
+    pc->equip_weight = pc->weapon_weight;
+    pc->def.armor_rating = 0.f;
+    pc->def.armor_pieces = 0;
+    for (u32 i = 0; i < sizeof kPlayerArmor / sizeof kPlayerArmor[0]; i++) {
+        OskRecArmo a;
+        if (!osk_rec_lookup_row(&CB.armo, kPlayerArmor[i], &a, sizeof a)) continue;
+        pc->def.armor_rating += a.armor_rating;
+        pc->def.armor_pieces++;
+        pc->equip_weight += a.item.weight;
+    }
+    if (!pc->def.armor_pieces) pc->def.armor_rating = 25.f + 10.f + 10.f + 15.f + 20.f, pc->def.armor_pieces = 5; /* iron set, UESP */
+    OskRecRace r;
+    if (osk_rec_lookup_row(&CB.race, CB_FORM_NORD_RACE, &r, sizeof r)) { /* skill boosts: AV 6 one-handed, 9 block */
+        f32 oneh = 15.f, block = 15.f;
+        for (int i = 0; i < 7; i++) {
+            if (r.skill_boosts[i * 2] == 6) oneh += r.skill_boosts[i * 2 + 1];
+            if (r.skill_boosts[i * 2] == 9) block += r.skill_boosts[i * 2 + 1];
+        }
+        pc->weapon.skill = oneh;
+        pc->def.block_skill = block;
+        if (r.regen_health > 0.f) pc->av.rate[0] = r.regen_health;
+        if (r.regen_magicka > 0.f) pc->av.rate[1] = r.regen_magicka;
+        if (r.regen_stamina > 0.f) pc->av.rate[2] = r.regen_stamina;
+    }
+    OskBodyConfig bc;
+    osk_body_default_config(&bc);
+    bc.data_root = A.cfg.data_root;
+    osk_body_init(&bc);
+    osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    char path[512], buf[64];
+    OskFile f;
+    snprintf(path, sizeof path, "%sautocombat.txt", A.cfg.data_root);
+    if (osk_file_open(&f, path) == OSK_OK) {
+        s64 n = osk_file_read_at(&f, 0, buf, sizeof buf - 1);
+        osk_file_close(&f);
+        CB.autoplay = n >= 0 ? 1 : 0;
+    }
+#if defined(OSK_HOST)
+    if (getenv("OSK_AUTOCOMBAT")) CB.autoplay = 1;
+#endif
+    if (CB.autoplay) OSK_LOGI("combat: autoplay on");
+    CB.ok = 1;
+    OSK_LOGI("combat: %u GMSTs from records, sword dmg %.0f w %.1f reach %.2f, armour %.0f (%u pcs, %.0f%% reduction), "
+             "one-handed %.0f block %.0f, regen %.1f/%.1f/%.1f %%/s, power attack %.0f stamina, sprint %.1f/s",
+             CB.gmst.loaded, (double)pc->weapon.weapon_damage, (double)pc->weapon_weight, (double)pc->weapon_reach,
+             (double)pc->def.armor_rating, pc->def.armor_pieces,
+             (double)(100.f * osk_combat_armor_reduction(pc->def.armor_rating, pc->def.armor_pieces, &CB.gmst)),
+             (double)pc->weapon.skill, (double)pc->def.block_skill, (double)pc->av.rate[0], (double)pc->av.rate[1],
+             (double)pc->av.rate[2], (double)osk_combat_power_attack_cost(pc->weapon_weight, &CB.gmst),
+             (double)osk_combat_sprint_drain(pc->equip_weight, &CB.gmst));
+}
+
+static void combat_shutdown(void) {
+    if (!CB.ok) return;
+    osk_body_shutdown();
+    osk_rec_lookup_close(&CB.npc); osk_rec_lookup_close(&CB.race); osk_rec_lookup_close(&CB.weap);
+    osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.atta); osk_rec_lookup_close(&CB.strp);
+    CB.ok = 0;
+}
+
+/* Stats of an NPC on first sight: NPC_ health (DNAM base + ACBS offset, race start health when 0), weapon = first ATTA
+ * WEAP (else race unarmed damage), One-handed skill DNAM[0], hostile when AIDT aggression >= 1. */
+static OskCombatant *cb_register(u32 ref, u32 npc_id) {
+    OskCombatant *c = osk_combatant_get(ref);
+    if (c) return c;
+    c = osk_combatant_add(ref);
+    if (!c) return NULL;
+    OskRecNpc n;
+    OskRecRace r;
+    int have_n = osk_rec_lookup_row(&CB.npc, npc_id, &n, sizeof n);
+    int have_r = have_n && osk_rec_lookup_row(&CB.race, n.race, &r, sizeof r);
+    f32 h = have_n ? (f32)n.health + (f32)n.health_offset : 50.f;
+    if (h < 10.f && have_r) h = r.start_health + (have_n ? (f32)n.health_offset : 0.f);
+    if (h < 10.f) h = 50.f;
+    osk_av_init(&c->av, h, have_n ? (f32)n.magicka : 50.f, have_n && n.stamina ? (f32)n.stamina : 50.f);
+    c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
+    c->attack.skill = have_n ? (f32)n.skill_values[0] : 15.f;
+    c->reach = (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
+    if (CB.atta.ok) {
+        OskRecList l;
+        u32 e[4 * 4];
+        if (osk_rec_lookup_row(&CB.atta, npc_id, &l, sizeof l)) {
+            u32 k = osk_rec_lookup_list(&CB.atta, l, 4, e, 4);
+            OskRecWeap w;
+            for (u32 i = 0; i < k; i++)
+                if (e[i * 4 + 3] && osk_rec_lookup_row(&CB.weap, e[i * 4 + 3], &w, sizeof w) && w.damage) {
+                    c->attack.weapon_damage = (f32)w.damage;
+                    c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
+                    break;
+                }
+        }
+    }
+    if (have_n && n.ai[0] >= 1) c->flags |= OSK_CBT_F_HOSTILE;
+    if (have_n && (n.acbs_flags & 0x2)) c->flags |= OSK_CBT_F_ESSENTIAL;
+    c->def.block_skill = have_n ? (f32)n.skill_values[3] : 0.f;
+    return c;
+}
+
+static void cb_name(u32 npc_id, char *out, u32 cap) {
+    OskRecNpc n;
+    out[0] = 0;
+    if (osk_rec_lookup_row(&CB.npc, npc_id, &n, sizeof n)) osk_rec_lookup_str(&CB.strp, n.name, out, cap);
+    if (!out[0]) snprintf(out, cap, "%08X", (unsigned)npc_id);
+}
+
+static void cb_npc_hit_player(void *user, u32 ref) {
+    (void)user;
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        if (CB.cap_ref[i] != ref) continue;
+        const f32 *p = CB.caps[i].feet;
+        f32 dx = A.player.pos[0] - p[0], dy = A.player.pos[1] - p[1];
+        if (dx * dx + dy * dy > (c->reach + 60.f) * (c->reach + 60.f) || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
+        OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
+        OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)ref, (double)r.raw,
+                 (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
+        return;
+    }
+}
+
+/* Capsules of loaded actors from their model-space bone origins (height = highest bone, radius = widest). */
+static void cb_gather(void) {
+    CB.cap_n = 0;
+    OskActorInfo ai;
+    for (u32 i = 0; i < 64 && CB.cap_n < 64; i++) {
+        if (!osk_actors_debug_info(i, &ai) || !ai.model) continue;
+        f32 top = 0.f, rad = 0.f;
+        for (u32 b = 0; b < ai.bone_count; b++) {
+            const f32 *m = ai.model + b * 12;
+            if (m[11] > top) top = m[11];
+            f32 r = sqrtf(m[3] * m[3] + m[7] * m[7]);
+            if (r > rad && r < 200.f) rad = r;
+        }
+        OskCombatCapsule *c = &CB.caps[CB.cap_n];
+        memcpy(c->feet, ai.pos, sizeof c->feet);
+        c->height = (top > 30.f ? top : 100.f) * ai.scale + 8.f;
+        c->radius = rad * ai.scale;
+        if (c->radius < 18.f) c->radius = 18.f;
+        if (c->radius > 70.f) c->radius = 70.f;
+        if (c->height < 2.f * c->radius) c->height = 2.f * c->radius;
+        c->id = ai.npc_id;
+        CB.cap_ref[CB.cap_n++] = ai.ref_id;
+        OskCombatant *cb = cb_register(ai.ref_id, ai.npc_id);
+        if (cb && ai.dead) cb->flags |= OSK_CBT_F_DEAD; /* respawned dead */
+    }
+}
+
+static void cb_apply_hits(const u8 *hit, int power) {
+    u32 n = 0;
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        if (!hit[i]) continue;
+        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        int dup = 0;
+        for (u32 k = 0; k < CB.swing_n; k++) dup |= CB.swing_ref[k] == c->ref_id;
+        if (dup) continue;
+        if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = c->ref_id;
+        OskHit h = CB.pc.weapon;
+        h.power = (u8)power;
+        OskDefense d = c->def;
+        d.blocking = 0;
+        OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
+        if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
+        c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE; /* attacked: fights back */
+        c->last_hit_t = 0.f;
+        c->hits_taken++;
+        CB.npc_hits++;
+        n++;
+        if (r.killed) {
+            c->flags |= OSK_CBT_F_DEAD;
+            osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
+            CB.kills++;
+        } else if (r.stagger || power) {
+            osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+        }
+        CB.enemy_ref = c->ref_id;
+        CB.enemy_t = 0.f;
+        cb_name(CB.caps[i].id, CB.enemy, sizeof CB.enemy);
+        OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
+                 power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
+    }
+    if (n) osk_pcombat_swing_done(&CB.pc, n);
+}
+
+/* autoplay (emulator captures without a controller): 3rd person, walk to the nearest live actor, fight */
+static void cb_autoplay(OskInput *in, f32 dt) {
+    CB.auto_t += dt;
+    in->buttons = in->pressed = 0;
+    in->lx = in->ly = in->rx = in->ry = 0.f;
+    if (CB.auto_t < 4.f || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    if (A.camera.mode == OSK_CAMERA_FIRST && CB.auto_t > 20.f) A.camera.mode = OSK_CAMERA_THIRD; /* 1st person first */
+    int best = -1;
+    f32 bd = 1e12f;
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        int skip = 0;
+        for (u32 k = 0; k < 8; k++) skip |= CB.auto_skip[k] == CB.cap_ref[i];
+        if (skip) continue;
+        f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = dx * dx + dy * dy;
+        if (d < bd && d < 4000.f * 4000.f) bd = d, best = (int)i;
+    }
+    if (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) { in->buttons = in->pressed = A.settings.btn_ready; return; }
+    if (best < 0) return;
+    f32 dx = CB.caps[best].feet[0] - A.player.pos[0], dy = CB.caps[best].feet[1] - A.player.pos[1];
+    f32 want = atan2f(dx, dy), dh = want - A.camera.yaw;
+    while (dh > 3.14159265f) dh -= 6.28318531f;
+    while (dh < -3.14159265f) dh += 6.28318531f;
+    A.camera.yaw += dh * (dt * 4.f > 1.f ? 1.f : dt * 4.f);
+    A.camera.pitch = -0.1f;
+    f32 d = sqrtf(bd);
+    if (CB.cap_ref[best] != CB.auto_ref || d < CB.auto_best - 20.f) CB.auto_ref = CB.cap_ref[best], CB.auto_best = d, CB.auto_stuck = 0.f;
+    else if ((CB.auto_stuck += dt) > 4.f && d > osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f) { /* unreachable: next one */
+        CB.auto_skip[CB.auto_skip_n++ % 8] = CB.auto_ref;
+        CB.auto_ref = 0;
+        return;
+    }
+    if ((CB.frame % 150) == 0)
+        OSK_LOGI("combat: autoplay target %08x at %.0f u (player %.0f %.0f %.0f)", (unsigned)CB.cap_ref[best], (double)d,
+                 (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
+    if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius) { in->ly = d > 600.f ? 1.f : 0.6f; return; }
+    CB.auto_atk_t += dt;
+    if (CB.auto_atk_t > 1.1f) { /* every 3rd swing is a power attack (hold) */
+        static u32 k;
+        CB.auto_atk_t = (++k % 3) == 0 ? -0.5f : 0.f;
+        in->buttons = in->pressed = A.settings.btn_attack;
+    } else if (CB.auto_atk_t < 0.f) {
+        in->buttons = A.settings.btn_attack; /* holding: power attack */
+    }
+}
+
+static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
+    if (!CB.ok) return in;
+    *tmp = in ? *in : (OskInput){0};
+    if (CB.autoplay) cb_autoplay(tmp, A.frame.dt);
+    osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
+    CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
+    CB.have_in = 1;
+    return tmp;
+}
+
+static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
+    if (!CB.ok) return;
+    OSK_ZONE_BEGIN("combat");
+    CB.frame++;
+    if (CB.have_in) in = &CB.in; /* filtered this frame by combat_filter_input */
+    CB.have_in = 0;
+    int free_cam = A.camera.mode == OSK_CAMERA_FREE, frozen = DR.phase != OSK_APP_TRANSITION_NONE;
+    osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, &A.player, frozen ? 0.f : dt, &CB.gmst);
+    osk_combatants_update(dt, &CB.gmst);
+    cb_gather();
+    /* body */
+    OskBodyFrame bf;
+    memset(&bf, 0, sizeof bf);
+    osk_player_render_pos(&A.player, bf.pos);
+    bf.heading = A.player.heading;
+    bf.speed = sqrtf(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1]);
+    bf.grounded = A.player.grounded || A.player.wedged;
+    bf.jumped = A.player.jumped;
+    bf.sprinting = A.player.sprinting;
+    bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
+    bf.weapon_drawn = CB.pc.weapon_drawn;
+    memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
+    bf.yaw = A.camera.yaw;
+    bf.pitch = A.camera.pitch;
+    bf.action = CB.pc.action;
+    bf.action_t = CB.pc.action_t;
+    osk_body_update(&bf, dt);
+    osk_body_build_draws(&F->view, &F->draws);
+    /* swing: blade sweep while the window is open, swing-arc test when it closes without a blade hit */
+    int power = 0, open = osk_pcombat_swing_window(&CB.pc, &power);
+    f32 hilt[3] = {0, 0, 0}, tip[3] = {0, 0, 0};
+    int blade = osk_body_blade(hilt, tip) && !bf.first_person;
+    if (open) {
+        if (!CB.window_open) CB.swing_n = 0, CB.swing_power = power;
+        u8 hit[64] = {0};
+        if (blade && CB.blade_prev && osk_combat_sweep_blade(CB.hilt_prev, CB.tip_prev, hilt, tip, 8.f, CB.caps, CB.cap_n, 4, hit))
+            cb_apply_hits(hit, power);
+    } else if (CB.window_open && CB.swing_n == 0) {
+        u8 hit[64] = {0};
+        f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 80.f};
+        osk_combat_arc_hits(o, A.player.heading, osk_pcombat_reach(&CB.pc, &CB.gmst), 0.87f, CB.caps, CB.cap_n, hit);
+        cb_apply_hits(hit, CB.swing_power);
+        osk_pcombat_swing_done(&CB.pc, 0);
+        CB.arc_tests++;
+    }
+    CB.window_open = open;
+    memcpy(CB.hilt_prev, hilt, sizeof hilt);
+    memcpy(CB.tip_prev, tip, sizeof tip);
+    CB.blade_prev = blade;
+    /* hostile NPCs: chase + attack back while the player is alive and near */
+    u32 nm = 0;
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (!c) continue;
+        f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
+        int alive = !(c->flags & OSK_CBT_F_DEAD);
+        int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam &&
+                     (d < 1024.f || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < 3000.f));
+        if (engage) {
+            c->flags |= OSK_CBT_F_IN_COMBAT;
+            CB.pc.combat_t = 0.f;
+            osk_actors_set_combat_target(c->ref_id, A.player.pos, c->reach * 0.8f + CB.caps[i].radius);
+        } else if (c->flags & OSK_CBT_F_IN_COMBAT) {
+            osk_actors_set_combat_target(c->ref_id, NULL, 0.f);
+            if (!alive || CB.pc.dead) c->flags &= ~OSK_CBT_F_IN_COMBAT;
+        }
+        if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && nm < OSK_HUD_MAX_MARKERS && d > 1.f)
+            CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
+    }
+    /* HUD */
+    CB.enemy_t += dt;
+    if ((CB.frame % 30) == 1) {
+        OskQuestSys *qs = osk_quest_app_sys();
+        if (!qs || !osk_quest_active_objective(qs, CB.objective, sizeof CB.objective, NULL)) CB.objective[0] = 0;
+    }
+    if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE) snprintf(CB.prompt, sizeof CB.prompt, "~ Open door");
+    else CB.prompt[0] = 0;
+    OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
+    OskHudInput hi;
+    memset(&hi, 0, sizeof hi);
+    hi.dt = dt;
+    hi.view_yaw = A.camera.yaw;
+    for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
+    hi.crosshair = A.camera.mode == OSK_CAMERA_FIRST;
+    hi.in_combat = CB.pc.in_combat;
+    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING;
+    hi.dead = CB.pc.dead;
+    hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
+    hi.objective = CB.objective[0] ? CB.objective : NULL;
+    hi.enemy_name = en ? CB.enemy : NULL;
+    hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
+    hi.markers = CB.markers;
+    hi.marker_count = nm;
+    osk_hud_build(&CB.hud, &hi, &CB.list);
+    if ((CB.frame % 300) == 1) {
+        const OskBodyStats *bs = osk_body_stats();
+        OSK_LOGI("combat: hp %.0f mp %.0f sp %.0f %s action %u drawn %u | npcs %u hits %u kills %u | body %u/%u meshes "
+                 "ready, %u draws, update %u us", (double)CB.pc.av.cur[0], (double)CB.pc.av.cur[1], (double)CB.pc.av.cur[2],
+                 CB.pc.dead ? "DEAD" : "", CB.pc.action, CB.pc.weapon_drawn, CB.cap_n, CB.npc_hits, CB.kills,
+                 bs->meshes_ready, bs->meshes, bs->draws, bs->update_us);
+    }
+    OSK_ZONE_END();
+}
+
+const OskHudList *osk_app_hud(void) { return CB.ok ? &CB.list : NULL; }
+
+const OskAppCombatInfo *osk_app_combat_info(void) {
+    static OskAppCombatInfo ci;
+    memset(&ci, 0, sizeof ci);
+    for (int k = 0; k < 3; k++) ci.av[k] = CB.pc.av.cur[k], ci.av_max[k] = CB.pc.av.base[k];
+    ci.action = CB.pc.action;
+    ci.weapon_drawn = CB.pc.weapon_drawn;
+    ci.dead = CB.pc.dead;
+    ci.npc_hits = CB.npc_hits;
+    ci.kills = CB.kills;
+    ci.hits_taken = CB.pc.hits_taken;
+    ci.combatants = CB.cap_n;
+    return &ci;
+}
+
 /* ------------------------------------------------------------------ door autoscript (R1, debug)
  * Opt-in, for emulator/device runs without a controller: if <data_root>autodoor.txt exists it holds
  * "riverwood|whiterun [enter_after_s] [exit_after_s]". The player spawns on that door's exterior marker facing
@@ -1111,6 +1546,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
     actors_frame(NULL, 0.f); /* F3: actors init */
     quest_step(-1.f, NULL);  /* Q1: quests init (+ Q2 dialogue) */
+    combat_init();           /* G1: player body, combat, HUD */
     if (!cfg->free_camera) { /* hold the player until the spawn cell's static collision is in place */
         DR.phase = OSK_APP_TRANSITION_LOADING;
         DR.load_start_us = osk_time_us();
@@ -1179,7 +1615,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             A.snap_pending = 0;
         }
         A.player.view_yaw = A.camera.yaw;
-        if (!frozen) osk_player_update(&A.player, in, dt, A.col);
+        OskInput pin;
+        if (!frozen) osk_player_update(&A.player, combat_filter_input(in, &pin), dt, A.col); /* G1: stamina/death mask */
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else {
         scol_update(A.camera.pos);
@@ -1238,6 +1675,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_END();
 
     actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
+    combat_frame(F, in, dt); /* G1: player body + combat + HUD */
 
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour);
@@ -1302,6 +1740,7 @@ const char *osk_app_hud_text(void) {
 void osk_app_shutdown(void) {
     for (u32 k = 0; k < 2; k++)
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
+    combat_shutdown();
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
     osk_dialogue_shutdown();

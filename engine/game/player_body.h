@@ -1,0 +1,87 @@
+/* Player character body (Agent G1): third-person skinned character (Nord male in iron armour by default) and
+ * first-person arms, animated from anims.osk / player_anims.osk, with the equipped weapon and shield drawn rigidly on
+ * the WEAPON / SHIELD (or sheathed WeaponSword) bones.
+ *
+ * Data: skeletons + clips by Skyrim path (anims.osk: 3rd person; player_anims.osk: 1st-person set, built from
+ * tools/oskc/lists/player_anims_1st.txt), skinned meshes from actors_npc.osk / player_skin.osk
+ * (tools/oskc/lists/player_meshes.txt), weapon/shield static meshes from actors_static.osk. Everything is loaded
+ * synchronously at init (load time); GPU meshes go through the residency manager. Missing pieces only disable that
+ * piece (the module logs once and keeps running).
+ *
+ * Frame: osk_body_update(&frame, dt) after the player/camera update, osk_body_build_draws() after the world draws.
+ * Animation: locomotion (idle / walk / run / sprint, phase-synchronised, blended by ground speed; jump / fall / land)
+ * on the whole body, actions (attack, power attack, block, stagger, equip) on the upper body (bones under
+ * "NPC Spine [Spn0]"), death on the whole body. Combat timing (osk_body_action_*) comes from the 3rd-person clips so
+ * gameplay does not depend on the camera mode. */
+#ifndef OSK_GAME_PLAYER_BODY_H
+#define OSK_GAME_PLAYER_BODY_H
+
+#include "common/draw.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum OskBodyAction {
+    OSK_BODY_ACT_NONE = 0,
+    OSK_BODY_ACT_ATTACK_R,   /* light attack, right swing */
+    OSK_BODY_ACT_ATTACK_L,   /* light attack, left swing (alternates) */
+    OSK_BODY_ACT_POWER,      /* standing power attack */
+    OSK_BODY_ACT_BLOCK,      /* block idle (held) */
+    OSK_BODY_ACT_BLOCK_HIT,  /* block impact */
+    OSK_BODY_ACT_STAGGER,    /* hit reaction */
+    OSK_BODY_ACT_EQUIP,      /* draw weapon */
+    OSK_BODY_ACT_UNEQUIP,    /* sheathe */
+    OSK_BODY_ACT_DEATH,      /* whole body, holds the last frame */
+    OSK_BODY_ACT_COUNT
+} OskBodyAction;
+
+typedef struct OskBodyConfig {
+    const char *data_root;   /* for mounting player_anims.osk / player_skin.osk / actors paks ("" = cwd) */
+    const char *const *meshes_3rd; /* NULL-terminated skinned mesh paths (NULL = default Nord male, iron armour) */
+    const char *const *meshes_1st; /* NULL = default (iron 1st-person cuirass + gauntlets) */
+    const char *weapon_mesh; /* static NIF path (default meshes/weapons/iron/longsword.nif) */
+    const char *shield_mesh; /* default meshes/armor/iron/shield.nif ("" = none) */
+    int mount_paks;          /* 1 (default) */
+} OskBodyConfig;
+
+typedef struct OskBodyFrame {
+    f32 pos[3];              /* feet (render-interpolated) */
+    f32 heading;             /* body facing, radians (0 = +Y, clockwise) */
+    f32 speed;               /* horizontal ground speed, units/s */
+    u8 grounded, jumped, sprinting, first_person;
+    u8 weapon_drawn, hidden, pad[2];
+    f32 eye[3];              /* camera eye (first person arms) */
+    f32 yaw, pitch;          /* camera angles (first person arms) */
+    u32 action;              /* OskBodyAction */
+    f32 action_t;            /* seconds since the action started (3rd-person clip time) */
+} OskBodyFrame;
+
+typedef struct OskBodyStats {
+    u32 ok3, ok1;            /* skeleton + idle loaded for 3rd / 1st person */
+    u32 clips3, clips1;      /* clips loaded */
+    u32 meshes, meshes_ready, meshes_failed;
+    u32 draws, palette_bones;
+    u32 update_us, build_us; /* last frame (HOST or target clock) */
+} OskBodyStats;
+
+void osk_body_default_config(OskBodyConfig *cfg);
+OskResult osk_body_init(const OskBodyConfig *cfg);
+void osk_body_shutdown(void);
+void osk_body_update(const OskBodyFrame *f, f32 dt);
+u32 osk_body_build_draws(const OskFrameView *view, OskDrawList *out);
+const OskBodyStats *osk_body_stats(void);
+
+/* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
+f32 osk_body_action_duration(u32 action);
+/* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration. */
+f32 osk_body_action_hit_time(u32 action);
+/* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).
+ * Returns 0 when unavailable. */
+int osk_body_blade(f32 hilt[3], f32 tip[3]);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

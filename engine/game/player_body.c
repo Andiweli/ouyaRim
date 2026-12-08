@@ -1,0 +1,625 @@
+/* Player body: see player_body.h (Agent G1). */
+#include "game/player_body.h"
+
+#include <osk/hash.h>
+#include <osk/mesh.h>
+#include <osk/skin.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "anim/anim.h"
+#include "asset/pak.h"
+#include "asset/resource.h"
+#include "core/frame.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/profile.h"
+
+#define BMAX_BONES 128
+#define BMAX_MESH 8
+
+enum {
+    CL_IDLE = 0, CL_IDLE_ARMED, CL_WALK, CL_WALK_ARMED, CL_RUN, CL_RUN_ARMED, CL_SPRINT, CL_JUMP, CL_FALL, CL_LAND,
+    CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER, CL_EQUIP, CL_UNEQUIP, CL_DEATH, CL_COUNT
+};
+/* action -> clip */
+static const int kActClip[OSK_BODY_ACT_COUNT] = {-1, CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER,
+                                                  CL_EQUIP, CL_UNEQUIP, CL_DEATH};
+
+#define H3 "meshes/actors/character/animations/"
+#define H1 "meshes/actors/character/_1stperson/animations/"
+static const char *const kClips3[CL_COUNT][3] = {
+    {H3 "male/mt_idle.hkx", H3 "mt_idle.hkx", NULL}, {H3 "1hm_idle.hkx", NULL, NULL},
+    {H3 "male/mt_walkforward.hkx", H3 "mt_walkforward.hkx", NULL}, {H3 "1hm_walkforward.hkx", NULL, NULL},
+    {H3 "male/mt_runforward.hkx", H3 "mt_runforward.hkx", NULL}, {H3 "1hm_runforward.hkx", NULL, NULL},
+    {H3 "mt_sprintforwardsword.hkx", NULL, NULL}, {H3 "mt_jump.hkx", NULL, NULL}, {H3 "mt_jumpfall.hkx", NULL, NULL},
+    {H3 "mt_jumpland.hkx", NULL, NULL}, {H3 "1hm_attackright.hkx", NULL, NULL}, {H3 "1hm_attackleft.hkx", NULL, NULL},
+    {H3 "1hm_attackpower.hkx", NULL, NULL}, {H3 "1hm_blockidle.hkx", NULL, NULL}, {H3 "1hm_blockhit.hkx", NULL, NULL},
+    {H3 "1hm_staggerbacksmall.hkx", NULL, NULL}, {H3 "1hm_equip.hkx", NULL, NULL}, {H3 "1hm_unequip.hkx", NULL, NULL},
+    {H3 "deathanimationa.hkx", H3 "1hm_staggerbacklargest.hkx", NULL},
+};
+static const char *const kClips1[CL_COUNT][3] = {
+    {H1 "mt_idle.hkx", NULL, NULL}, {H1 "1hm_idle.hkx", NULL, NULL}, {H1 "1hm_1stp_walk.hkx", NULL, NULL},
+    {H1 "1hm_walkforward.hkx", NULL, NULL}, {H1 "1hm_1stp_run.hkx", NULL, NULL}, {H1 "1hm_runforward.hkx", NULL, NULL},
+    {H1 "mt_sprintforwardsword.hkx", H1 "mt_sprintforward.hkx", NULL}, {H1 "mt_jump.hkx", NULL, NULL},
+    {H1 "mt_jumpfall.hkx", NULL, NULL}, {H1 "mt_jumpland.hkx", NULL, NULL}, {H1 "1hm_attackright.hkx", NULL, NULL},
+    {H1 "1hm_attackleft.hkx", NULL, NULL}, {H1 "1hm_attackpower.hkx", NULL, NULL}, {H1 "1hm_blockidle.hkx", NULL, NULL},
+    {H1 "1hm_blockhit.hkx", NULL, NULL}, {H1 "1hm_staggerbacksmall.hkx", NULL, NULL}, {H1 "1hm_equip.hkx", NULL, NULL},
+    {NULL, NULL, NULL}, {NULL, NULL, NULL},
+};
+#undef H3
+#undef H1
+
+#define CA "meshes/actors/character/character assets/"
+static const char *const kMeshes3[] = {
+    "meshes/armor/iron/male/cuirasslight_1.nif", "meshes/armor/iron/male/gauntlets_1.nif",
+    "meshes/armor/iron/male/boots_1.nif", "meshes/armor/iron/male/helmet.nif",
+    "meshes/actors/character/facegendata/facegeom/skyrim.esm/0001bcd8.nif", /* a Nord male FaceGen head (converted) */
+    NULL};
+static const char *const kMeshes1[] = {
+    "meshes/armor/iron/male/1stpersoncuirasslight_1.nif", "meshes/armor/iron/male/gauntlets_1.nif", NULL};
+#undef CA
+
+typedef struct BSkin {
+    u64 key;
+    OskResMesh res;
+    u16 submesh_count;
+    u32 entries;
+    OskSkinSubmesh *subs;
+    u16 *entry_skel;
+    OskAnimMat34 *entry_inv;
+    OskAnimMat34 *pal; /* this frame (frame memory) */
+} BSkin;
+
+typedef struct BRig {
+    int ok;
+    OskAnimSkeleton skel;
+    void *skel_mem;
+    OskAnimClip clip[CL_COUNT];
+    void *clip_mem[CL_COUNT];
+    u8 have[CL_COUNT];
+    f32 hit_t[CL_COUNT];
+    u8 upper[BMAX_BONES];
+    int weapon_bone, shield_bone, sheath_bone, cam_bone;
+    f32 walk_speed, run_speed;
+    BSkin skin[BMAX_MESH];
+    u32 skin_count;
+    OskAnimMat34 model[BMAX_BONES];
+    f32 world[12];
+    int model_valid;
+} BRig;
+
+typedef struct BStatic {
+    OskResMesh res;
+    f32 axis_tip[3]; /* blade tip in mesh space (largest bounds extent) */
+    int ok;
+} BStatic;
+
+static struct {
+    int ok;
+    OskBodyConfig cfg;
+    BRig r3, r1;
+    BStatic weapon, shield;
+    OskAnimPose *pa, *pb, *pc;
+    f32 t_idle, phase, t_air, t_land, walk_w, run_w, sprint_w, air_w, land_w, act_w;
+    u32 last_action;
+    u8 was_grounded, first_person, hidden, weapon_drawn;
+    f32 hilt[3], tip[3];
+    int blade_ok;
+    OskBodyStats st;
+    size_t tracked;
+} B;
+
+/* ------------------------------------------------------------------ loading */
+static void *load_payload(u64 key, u32 *size_out) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!e) return NULL;
+    void *p = malloc(e->size + 16);
+    if (!p) return NULL;
+    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) { free(p); return NULL; }
+    B.tracked += e->size;
+    if (size_out) *size_out = e->size;
+    return p;
+}
+
+static int find_bone(const OskAnimSkeleton *s, const char *name) { return osk_anim_skeleton_find(s, osk_anim_name_hash(name)); }
+
+static f32 clip_speed(const OskAnimClip *c, const OskAnimSkeleton *s) {
+    if (c->duration <= 0.f) return 0.f;
+    f32 d[3] = {0, 0, 0}, yaw = 0.f;
+    osk_anim_root_motion(c, s, 0.f, c->duration * 0.999f, 1, d, &yaw);
+    return sqrtf(d[0] * d[0] + d[1] * d[1]) / (c->duration * 0.999f);
+}
+
+static void hit_event(void *user, const OskAnimEvent *ev, const char *text) {
+    f32 *out = (f32 *)user;
+    if (text && (!strcmp(text, "HitFrame") || !strcmp(text, "hitframe")) && *out < 0.f) *out = ev->time;
+}
+
+static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3]) {
+    memset(r, 0, sizeof *r);
+    r->weapon_bone = r->shield_bone = r->sheath_bone = r->cam_bone = -1;
+    u32 size = 0;
+    r->skel_mem = load_payload(osk_path_key(skeleton), &size);
+    if (!r->skel_mem || osk_anim_skeleton_bind(&r->skel, r->skel_mem, size) != OSK_OK || r->skel.bone_count > BMAX_BONES) {
+        OSK_LOGW("body: skeleton %s missing/invalid", skeleton);
+        free(r->skel_mem);
+        r->skel_mem = NULL;
+        return 0;
+    }
+    for (int c = 0; c < CL_COUNT; c++) {
+        r->hit_t[c] = -1.f;
+        for (int k = 0; k < 3 && clips[c][k]; k++) {
+            void *p = load_payload(osk_path_key(clips[c][k]), &size);
+            if (!p) continue;
+            if (osk_anim_clip_bind(&r->clip[c], p, size) == OSK_OK && osk_anim_clip_matches(&r->clip[c], &r->skel)) {
+                r->clip_mem[c] = p;
+                r->have[c] = 1;
+                osk_anim_events(&r->clip[c], 0.f, r->clip[c].duration, 0, hit_event, &r->hit_t[c]);
+                break;
+            }
+            free(p);
+        }
+    }
+    if (!r->have[CL_IDLE] && r->have[CL_IDLE_ARMED]) { /* 1st person: armed idle doubles as idle */
+        r->clip[CL_IDLE] = r->clip[CL_IDLE_ARMED];
+        r->have[CL_IDLE] = 1;
+    }
+    if (!r->have[CL_IDLE]) { OSK_LOGW("body: no idle clip for %s", skeleton); return 0; }
+    r->weapon_bone = find_bone(&r->skel, "WEAPON");
+    r->shield_bone = find_bone(&r->skel, "SHIELD");
+    r->sheath_bone = find_bone(&r->skel, "WeaponSword");
+    r->cam_bone = find_bone(&r->skel, "Camera1st [Cam1]");
+    /* upper body = descendants of the first spine bone (parents are stored before children) */
+    int spine = find_bone(&r->skel, "NPC Spine [Spn0]");
+    for (u32 b = 0; b < r->skel.bone_count; b++) {
+        int p = r->skel.parent[b];
+        r->upper[b] = (u8)((int)b == spine || (p >= 0 && r->upper[p]));
+    }
+    r->walk_speed = r->have[CL_WALK] ? clip_speed(&r->clip[CL_WALK], &r->skel) : 0.f;
+    r->run_speed = r->have[CL_RUN] ? clip_speed(&r->clip[CL_RUN], &r->skel) : 0.f;
+    if (r->walk_speed < 10.f) r->walk_speed = 82.5f; /* male mt_walkforward root motion (docs/anim) */
+    if (r->run_speed < r->walk_speed * 1.2f) r->run_speed = 351.f;
+    u32 n = 0;
+    for (int c = 0; c < CL_COUNT; c++) n += r->have[c];
+    r->ok = 1;
+    OSK_LOGI("body: %s: %u bones, %u/%d clips, walk %.0f run %.0f u/s, weapon bone %d shield %d cam %d", skeleton,
+             r->skel.bone_count, n, CL_COUNT, (double)r->walk_speed, (double)r->run_speed, r->weapon_bone, r->shield_bone,
+             r->cam_bone);
+    return (int)n;
+}
+
+static int skin_load(BSkin *s, const OskAnimSkeleton *sk, const char *path) {
+    memset(s, 0, sizeof *s);
+    s->key = osk_path_key(path);
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(s->key, &pak);
+    OskMeshHeader h;
+    if (!e || e->size < sizeof h || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h) return 0;
+    if (h.magic != OSK_MESH_MAGIC || !(h.flags & OSK_MESH_F_SKINNED) || h.vertex_format != OSK_VF_SKINNED ||
+        h.reserved[0] == 0 || h.reserved[0] >= e->size)
+        return 0;
+    u32 base = h.reserved[0], n = e->size - base;
+    u8 *raw = (u8 *)malloc(n);
+    if (!raw || osk_pak_read_sync(pak, e, base, raw, n) != (s64)n) { free(raw); return 0; }
+    const OskSkinHeader *sh = (const OskSkinHeader *)raw;
+    int ok = sh->magic == OSK_SKIN_MAGIC && sh->submesh_count == h.submesh_count && sh->bone_name_offset >= base &&
+             sh->inv_bind_offset >= base && sh->palette_offset >= base && sh->palette_index_offset >= base &&
+             sh->palette_index_offset - base + 2u * sh->palette_index_count <= n &&
+             sh->palette_offset - base + 12u * sh->submesh_count <= n && sh->inv_bind_offset - base + 48u * sh->bone_count <= n &&
+             sh->bone_name_offset - base + 4u * sh->bone_count <= n;
+    if (ok) {
+        s->submesh_count = sh->submesh_count;
+        s->entries = sh->palette_index_count;
+        s->subs = (OskSkinSubmesh *)malloc(sizeof(OskSkinSubmesh) * s->submesh_count);
+        s->entry_skel = (u16 *)malloc(2u * s->entries + 2);
+        s->entry_inv = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * s->entries + 4);
+        ok = s->subs && s->entry_skel && s->entry_inv;
+    }
+    if (ok) {
+        memcpy(s->subs, raw + (sh->palette_offset - base), sizeof(OskSkinSubmesh) * s->submesh_count);
+        const u16 *mesh_bone = (const u16 *)(raw + (sh->palette_index_offset - base));
+        const u32 *name_off = (const u32 *)(raw + (sh->bone_name_offset - base));
+        const f32 *inv = (const f32 *)(raw + (sh->inv_bind_offset - base));
+        u16 root = sk->hdr->root_bone < sk->bone_count ? sk->hdr->root_bone : 0;
+        for (u32 j = 0; j < s->entries; j++) {
+            u32 b = mesh_bone[j];
+            u16 bone = root;
+            if (b < sh->bone_count && name_off[b] >= base && name_off[b] - base < n) {
+                int k = osk_anim_skeleton_find(sk, osk_anim_name_hash((const char *)(raw + (name_off[b] - base))));
+                if (k >= 0) bone = (u16)k;
+            }
+            s->entry_skel[j] = bone;
+            memcpy(s->entry_inv[j], b < sh->bone_count ? inv + b * 12 : inv, sizeof(OskAnimMat34));
+        }
+        B.tracked += s->entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * s->submesh_count;
+        s->res = osk_res_mesh_acquire(s->key, 1e6f);
+    }
+    free(raw);
+    if (!ok) {
+        free(s->subs); free(s->entry_skel); free(s->entry_inv);
+        memset(s, 0, sizeof *s);
+    }
+    return ok;
+}
+
+static void rig_meshes(BRig *r, const char *const *list) {
+    for (u32 i = 0; list && list[i] && r->skin_count < BMAX_MESH; i++) {
+        if (skin_load(&r->skin[r->skin_count], &r->skel, list[i])) r->skin_count++;
+        else OSK_LOGW("body: skinned mesh %s missing or not skinned", list[i]);
+    }
+}
+
+static void static_load(BStatic *s, const char *path) {
+    memset(s, 0, sizeof *s);
+    if (!path || !*path) return;
+    u64 key = osk_path_key(path);
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    OskMeshHeader h;
+    if (!e || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h || h.magic != OSK_MESH_MAGIC) {
+        OSK_LOGW("body: static mesh %s missing", path);
+        return;
+    }
+    int ax = 0;
+    f32 best = 0.f;
+    for (int i = 0; i < 3; i++) {
+        f32 ext = fabsf(h.bounds_max[i]) > fabsf(h.bounds_min[i]) ? h.bounds_max[i] : h.bounds_min[i];
+        if (fabsf(ext) > fabsf(best)) { best = ext; ax = i; }
+    }
+    s->axis_tip[ax] = best;
+    s->res = osk_res_mesh_acquire(key, 1e6f);
+    s->ok = 1;
+}
+
+void osk_body_default_config(OskBodyConfig *cfg) {
+    memset(cfg, 0, sizeof *cfg);
+    cfg->data_root = "";
+    cfg->weapon_mesh = "meshes/weapons/iron/longsword.nif";
+    cfg->shield_mesh = "meshes/armor/iron/shield.nif";
+    cfg->mount_paks = 1;
+}
+
+static void mount(const char *root, const char *name) {
+    char path[512];
+    snprintf(path, sizeof path, "%s%s", root ? root : "", name);
+    if (osk_pak_mount(path)) OSK_LOGI("body: mounted %s", path);
+}
+
+OskResult osk_body_init(const OskBodyConfig *cfg) {
+    memset(&B, 0, sizeof B);
+    B.cfg = *cfg;
+    if (cfg->mount_paks) {
+        mount(cfg->data_root, "player_anims.osk"); /* 1st-person skeleton + clips (G1) */
+        mount(cfg->data_root, "player_skin.osk");  /* 1st-person arm meshes + player armour (G1) */
+        if (!osk_assets_find(osk_path_key("meshes/actors/character/character assets/skeleton.hkx"), NULL))
+            mount(cfg->data_root, "anims.osk");
+    }
+    B.pa = (OskAnimPose *)malloc(sizeof(OskAnimPose) * 3);
+    if (!B.pa) return OSK_ERR_NOMEM;
+    B.pb = B.pa + 1;
+    B.pc = B.pa + 2;
+    B.tracked += sizeof(OskAnimPose) * 3;
+    B.st.clips3 = (u32)rig_load(&B.r3, "meshes/actors/character/character assets/skeleton.hkx", kClips3);
+    B.st.clips1 = (u32)rig_load(&B.r1, "meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx", kClips1);
+    B.st.ok3 = (u32)B.r3.ok;
+    B.st.ok1 = (u32)B.r1.ok;
+    if (B.r3.ok) rig_meshes(&B.r3, cfg->meshes_3rd ? cfg->meshes_3rd : kMeshes3);
+    if (B.r1.ok) rig_meshes(&B.r1, cfg->meshes_1st ? cfg->meshes_1st : kMeshes1);
+    static_load(&B.weapon, cfg->weapon_mesh);
+    static_load(&B.shield, cfg->shield_mesh);
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)B.tracked);
+    B.ok = B.r3.ok || B.r1.ok;
+    B.last_action = OSK_BODY_ACT_COUNT;
+    OSK_LOGI("body: 3rd %s (%u meshes), 1st %s (%u meshes), weapon %s, shield %s, %u KB", B.r3.ok ? "ok" : "missing",
+             B.r3.skin_count, B.r1.ok ? "ok" : "missing", B.r1.skin_count, B.weapon.ok ? "ok" : "missing",
+             B.shield.ok ? "ok" : "missing", (unsigned)(B.tracked >> 10));
+    return OSK_OK;
+}
+
+static void rig_free(BRig *r) {
+    for (u32 i = 0; i < r->skin_count; i++) {
+        if (r->skin[i].res) osk_res_release(r->skin[i].res);
+        free(r->skin[i].subs); free(r->skin[i].entry_skel); free(r->skin[i].entry_inv);
+    }
+    for (int c = 0; c < CL_COUNT; c++) free(r->clip_mem[c]);
+    free(r->skel_mem);
+}
+
+void osk_body_shutdown(void) {
+    rig_free(&B.r3);
+    rig_free(&B.r1);
+    if (B.weapon.res) osk_res_release(B.weapon.res);
+    if (B.shield.res) osk_res_release(B.shield.res);
+    free(B.pa);
+    if (B.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)B.tracked);
+    memset(&B, 0, sizeof B);
+}
+
+/* ------------------------------------------------------------------ timing API */
+f32 osk_body_action_duration(u32 a) {
+    static const f32 kFallback[OSK_BODY_ACT_COUNT] = {0.f, 0.9f, 0.9f, 1.5f, 1.f, 0.6f, 1.0f, 1.0f, 1.0f, 2.5f};
+    if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE) return 0.f;
+    int c = kActClip[a];
+    if (B.r3.ok && B.r3.have[c]) return B.r3.clip[c].duration;
+    return kFallback[a];
+}
+
+f32 osk_body_action_hit_time(u32 a) {
+    if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE) return 0.f;
+    int c = kActClip[a];
+    if (B.r3.ok && B.r3.have[c] && B.r3.hit_t[c] >= 0.f) return B.r3.hit_t[c];
+    return 0.4f * osk_body_action_duration(a);
+}
+
+int osk_body_blade(f32 hilt[3], f32 tip[3]) {
+    if (!B.blade_ok) return 0;
+    memcpy(hilt, B.hilt, sizeof B.hilt);
+    memcpy(tip, B.tip, sizeof B.tip);
+    return 1;
+}
+
+const OskBodyStats *osk_body_stats(void) { return &B.st; }
+
+/* ------------------------------------------------------------------ animation */
+static f32 approach(f32 v, f32 target, f32 rate, f32 dt) {
+    f32 s = rate * dt;
+    return v < target ? (v + s > target ? target : v + s) : (v - s < target ? target : v - s);
+}
+
+/* out[b] = nlerp(out[b], src[b], w) only for masked bones. */
+static void blend_masked(OskAnimPose *out, const OskAnimPose *src, f32 w, const u8 *mask, u32 n) {
+    for (u32 b = 0; b < n; b++) {
+        if (!mask[b]) continue;
+        f32 d = out->qx[b] * src->qx[b] + out->qy[b] * src->qy[b] + out->qz[b] * src->qz[b] + out->qw[b] * src->qw[b];
+        f32 s = d < 0.f ? -w : w, iw = 1.f - w;
+        f32 x = out->qx[b] * iw + src->qx[b] * s, y = out->qy[b] * iw + src->qy[b] * s;
+        f32 z = out->qz[b] * iw + src->qz[b] * s, q = out->qw[b] * iw + src->qw[b] * s;
+        f32 l = sqrtf(x * x + y * y + z * z + q * q);
+        l = l > 1e-8f ? 1.f / l : 0.f;
+        out->qx[b] = x * l, out->qy[b] = y * l, out->qz[b] = z * l, out->qw[b] = q * l;
+        out->tx[b] += (src->tx[b] - out->tx[b]) * w;
+        out->ty[b] += (src->ty[b] - out->ty[b]) * w;
+        out->tz[b] += (src->tz[b] - out->tz[b]) * w;
+        out->s[b] += (src->s[b] - out->s[b]) * w;
+    }
+}
+
+static void sample_into(const BRig *r, int c, f32 t, int loop, OskAnimPose *p) {
+    osk_anim_pose_bind(&r->skel, p);
+    osk_anim_sample(&r->clip[c], osk_anim_time(&r->clip[c], t, loop), p);
+}
+
+/* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
+static void rig_pose(BRig *r, const OskBodyFrame *f, int armed) {
+    u32 n = r->skel.bone_count;
+    int idle = armed && r->have[CL_IDLE_ARMED] ? CL_IDLE_ARMED : CL_IDLE;
+    int walk = armed && r->have[CL_WALK_ARMED] ? CL_WALK_ARMED : CL_WALK;
+    int run = armed && r->have[CL_RUN_ARMED] ? CL_RUN_ARMED : CL_RUN;
+    sample_into(r, idle, B.t_idle, 1, B.pa);
+    if (r->have[walk] && B.walk_w > 0.f) {
+        const OskAnimClip *wc = &r->clip[walk];
+        sample_into(r, walk, B.phase * wc->duration, 1, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, B.walk_w, n);
+        if (r->have[run] && B.run_w > 0.f) {
+            sample_into(r, run, B.phase * r->clip[run].duration, 1, B.pb);
+            osk_anim_blend(B.pa, B.pa, B.pb, B.run_w * B.walk_w, n);
+            if (r->have[CL_SPRINT] && B.sprint_w > 0.f) {
+                sample_into(r, CL_SPRINT, B.phase * r->clip[CL_SPRINT].duration, 1, B.pb);
+                osk_anim_blend(B.pa, B.pa, B.pb, B.sprint_w * B.walk_w, n);
+            }
+        }
+    }
+    if (B.air_w > 0.f && (r->have[CL_JUMP] || r->have[CL_FALL])) {
+        int c = (B.t_air < (r->have[CL_JUMP] ? r->clip[CL_JUMP].duration : 0.f) || !r->have[CL_FALL]) ? CL_JUMP : CL_FALL;
+        f32 t = c == CL_JUMP ? B.t_air : B.t_air - (r->have[CL_JUMP] ? r->clip[CL_JUMP].duration : 0.f);
+        sample_into(r, c, t, c == CL_FALL, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, B.air_w, n);
+    }
+    if (B.land_w > 0.f && r->have[CL_LAND]) {
+        sample_into(r, CL_LAND, B.t_land, 0, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, B.land_w, n);
+    }
+    u32 a = f->action;
+    if (a > OSK_BODY_ACT_NONE && a < OSK_BODY_ACT_COUNT && B.act_w > 0.f) {
+        int c = kActClip[a];
+        if (r->have[c]) {
+            f32 d3 = osk_body_action_duration(a), d = r->clip[c].duration;
+            f32 t = d3 > 0.f ? f->action_t * d / d3 : f->action_t;
+            sample_into(r, c, t, a == OSK_BODY_ACT_BLOCK, B.pb);
+            if (a == OSK_BODY_ACT_DEATH) osk_anim_blend(B.pa, B.pa, B.pb, B.act_w, n);
+            else blend_masked(B.pa, B.pb, B.act_w, r->upper, n);
+        }
+    }
+    osk_anim_model_matrices(&r->skel, B.pa, r->model);
+    r->model_valid = 1;
+}
+
+static void mat34_mul(const f32 *a, const f32 *b, f32 *o) {
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c];
+        o[r * 4 + 3] = a[r * 4] * b[3] + a[r * 4 + 1] * b[7] + a[r * 4 + 2] * b[11] + a[r * 4 + 3];
+    }
+}
+
+static void mat34_point(const f32 *m, const f32 p[3], f32 o[3]) {
+    for (int r = 0; r < 3; r++) o[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+}
+
+static void heading_world(f32 *w, f32 heading, const f32 pos[3]) {
+    f32 c = cosf(heading), s = sinf(heading);
+    w[0] = c;  w[1] = s; w[2] = 0;  w[3] = pos[0];
+    w[4] = -s; w[5] = c; w[6] = 0;  w[7] = pos[1];
+    w[8] = 0;  w[9] = 0; w[10] = 1; w[11] = pos[2];
+}
+
+void osk_body_update(const OskBodyFrame *f, f32 dt) {
+    if (!B.ok) return;
+    u64 t0 = osk_time_us();
+    B.first_person = f->first_person;
+    B.hidden = f->hidden;
+    B.weapon_drawn = f->weapon_drawn;
+    /* locomotion weights from ground speed (3rd-person clip speeds) */
+    const BRig *L = B.r3.ok ? &B.r3 : &B.r1;
+    f32 ws = L->walk_speed, rs = L->run_speed, sp = f->grounded ? f->speed : 0.f;
+    f32 want_walk = sp < 5.f ? 0.f : sp >= ws ? 1.f : sp / ws;
+    f32 want_run = sp <= ws ? 0.f : sp >= rs ? 1.f : (sp - ws) / (rs - ws);
+    f32 want_sprint = f->sprinting && sp > rs ? 1.f : 0.f;
+    B.walk_w = approach(B.walk_w, want_walk, 6.f, dt);
+    B.run_w = approach(B.run_w, want_run, 4.f, dt);
+    B.sprint_w = approach(B.sprint_w, want_sprint, 4.f, dt);
+    if (f->jumped || (!f->grounded && B.was_grounded)) B.t_air = f->jumped ? 0.f : 1e3f; /* walked off a ledge: fall loop */
+    if (!f->grounded) B.t_air += dt;
+    if (f->grounded && !B.was_grounded) B.t_land = 0.f, B.land_w = 1.f;
+    B.t_land += dt;
+    if (B.t_land > 0.35f) B.land_w = approach(B.land_w, 0.f, 4.f, dt);
+    B.air_w = approach(B.air_w, f->grounded ? 0.f : 1.f, 8.f, dt);
+    B.was_grounded = f->grounded;
+    /* clocks */
+    B.t_idle += dt;
+    const OskAnimClip *wc = L->have[CL_WALK] ? &L->clip[CL_WALK] : &L->clip[CL_IDLE];
+    const OskAnimClip *rc = L->have[CL_RUN] ? &L->clip[CL_RUN] : wc;
+    f32 cycle = wc->duration + (rc->duration - wc->duration) * B.run_w;
+    if (cycle > 0.f && B.walk_w > 0.f) {
+        /* playback rate follows actual speed vs the blended clip speed so feet do not slide */
+        f32 clip_v = ws + (rs - ws) * B.run_w;
+        f32 rate = clip_v > 1.f && sp > 1.f ? sp / clip_v : 1.f;
+        if (rate > 1.6f) rate = 1.6f;
+        if (rate < 0.5f) rate = 0.5f;
+        B.phase += dt * rate / cycle;
+        B.phase -= floorf(B.phase);
+    }
+    /* action blend in/out */
+    if (f->action != B.last_action) {
+        if (B.last_action == OSK_BODY_ACT_COUNT || f->action == OSK_BODY_ACT_DEATH) B.act_w = f->action ? 1.f : 0.f;
+        B.last_action = f->action;
+    }
+    f32 want_act = f->action != OSK_BODY_ACT_NONE ? 1.f : 0.f;
+    if (f->action != OSK_BODY_ACT_NONE && f->action != OSK_BODY_ACT_BLOCK && f->action != OSK_BODY_ACT_DEATH) {
+        f32 d = osk_body_action_duration(f->action);
+        if (d > 0.f && f->action_t > d - 0.12f) want_act = 0.f; /* ease out at the end */
+    }
+    B.act_w = approach(B.act_w, want_act, 8.f, dt);
+    int armed = f->weapon_drawn;
+    if (B.r3.ok) {
+        rig_pose(&B.r3, f, armed);
+        heading_world(B.r3.world, f->heading, f->pos);
+        /* blade from the WEAPON bone (drawn) */
+        B.blade_ok = 0;
+        if (B.weapon.ok && armed && B.r3.weapon_bone >= 0) {
+            f32 wm[12], o[3] = {0, 0, 0};
+            mat34_mul(B.r3.world, B.r3.model[B.r3.weapon_bone], wm);
+            mat34_point(wm, o, B.hilt);
+            mat34_point(wm, B.weapon.axis_tip, B.tip);
+            B.blade_ok = 1;
+        }
+    }
+    if (B.r1.ok && f->first_person) {
+        rig_pose(&B.r1, f, 1);
+        /* first person: skeleton placed so that the camera bone sits at the eye, rotated by yaw then pitch */
+        f32 cam[3] = {0.f, 0.f, 120.f};
+        if (B.r1.cam_bone >= 0) cam[0] = B.r1.model[B.r1.cam_bone][3], cam[1] = B.r1.model[B.r1.cam_bone][7], cam[2] = B.r1.model[B.r1.cam_bone][11];
+        f32 cy = cosf(f->yaw), sy = sinf(f->yaw), cp = cosf(f->pitch), spp = sinf(f->pitch);
+        /* R = Ryaw * Rpitch: Rpitch about +X (forward +Y tilts to +Z for pitch > 0) */
+        f32 R[9] = {cy, sy * cp, -sy * spp, -sy, cy * cp, -cy * spp, 0.f, spp, cp};
+        f32 *w = B.r1.world;
+        for (int r = 0; r < 3; r++) {
+            w[r * 4 + 0] = R[r * 3 + 0];
+            w[r * 4 + 1] = R[r * 3 + 1];
+            w[r * 4 + 2] = R[r * 3 + 2];
+            w[r * 4 + 3] = f->eye[r] - (R[r * 3] * cam[0] + R[r * 3 + 1] * cam[1] + R[r * 3 + 2] * cam[2]);
+        }
+    }
+    /* palettes (frame memory) for the rig that will be drawn */
+    BRig *dr = f->first_person ? &B.r1 : &B.r3;
+    B.st.palette_bones = 0;
+    B.st.meshes = B.st.meshes_ready = B.st.meshes_failed = 0;
+    for (int k = 0; k < 2; k++) {
+        BRig *r = k ? &B.r1 : &B.r3;
+        for (u32 m = 0; m < r->skin_count; m++) {
+            BSkin *s = &r->skin[m];
+            s->pal = NULL;
+            B.st.meshes++;
+            osk_res_touch(s->res, 1e6f);
+            if (osk_res_mesh_gpu(s->res)) B.st.meshes_ready++;
+            else if (osk_res_state(s->res) == OSK_RES_FAILED) B.st.meshes_failed++;
+            if (r != dr || !r->model_valid || f->hidden || !osk_res_mesh_gpu(s->res)) continue;
+            s->pal = (OskAnimMat34 *)osk_frame_alloc(sizeof(OskAnimMat34) * (s->entries ? s->entries : 1), 16);
+            if (!s->pal) continue;
+            osk_anim_skin_matrices((const OskAnimMat34 *)r->model, s->entry_skel, (const OskAnimMat34 *)s->entry_inv,
+                                   s->entries, s->pal);
+            B.st.palette_bones += s->entries;
+        }
+    }
+    if (B.weapon.res) osk_res_touch(B.weapon.res, 1e6f);
+    if (B.shield.res) osk_res_touch(B.shield.res, 1e6f);
+    B.st.update_us = (u32)(osk_time_us() - t0);
+}
+
+/* ------------------------------------------------------------------ draws */
+static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
+    if (out->count >= out->capacity) return 0;
+    OskDrawItem *it = &out->items[out->count++];
+    u32 pass = sub->pass;
+    u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
+    u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
+    u32 dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu : 0u;
+    it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
+                   ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
+    it->mesh = g;
+    it->submesh = sub->submesh;
+    it->pass = (u8)pass;
+    it->lod = 0;
+    it->world = w;
+    it->bones = bones;
+    return 1;
+}
+
+static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone) {
+    if (!s->ok || !s->res) return;
+    const OskResSubmeshInfo *subs = NULL;
+    u32 n = 0;
+    OskGpuMesh g = osk_res_mesh_draw_info(s->res, &subs, &n, NULL);
+    if (!g) return;
+    f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+    if (!w) return;
+    mat34_mul(rig_world, bone, w);
+    for (u32 k = 0; k < n; k++)
+        if (emit(out, g, &subs[k], w, NULL)) B.st.draws++;
+}
+
+u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
+    (void)v;
+    B.st.draws = 0;
+    if (!B.ok || !out || B.hidden) return 0;
+    u64 t0 = osk_time_us();
+    int fp = B.first_person;
+    BRig *r = fp ? &B.r1 : &B.r3;
+    if (!r->ok || !r->model_valid) return 0;
+    if (fp && !B.weapon_drawn) return 0; /* Skyrim hides the arms in first person while the weapon is sheathed */
+    f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+    if (!w) return 0;
+    memcpy(w, r->world, sizeof r->world);
+    for (u32 m = 0; m < r->skin_count; m++) {
+        BSkin *s = &r->skin[m];
+        if (!s->pal) continue;
+        const OskResSubmeshInfo *subs = NULL;
+        u32 n = 0;
+        OskGpuMesh g = osk_res_mesh_draw_info(s->res, &subs, &n, NULL);
+        if (!g) continue;
+        for (u32 k = 0; k < n; k++) {
+            u32 sm = subs[k].submesh;
+            if (sm >= s->submesh_count || s->subs[sm].palette_count == 0) continue;
+            if (emit(out, g, &subs[k], w, (const f32 *)s->pal[s->subs[sm].palette_first])) B.st.draws++;
+        }
+    }
+    int wb = B.weapon_drawn ? r->weapon_bone : r->sheath_bone;
+    if (wb >= 0) emit_static(out, &B.weapon, w, r->model[wb]);
+    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp)) emit_static(out, &B.shield, w, r->model[r->shield_bone]);
+    B.st.build_us = (u32)(osk_time_us() - t0);
+    return B.st.draws;
+}

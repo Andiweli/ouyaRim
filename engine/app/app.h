@@ -98,5 +98,15 @@ typedef struct OskAppOptions {
     f32 music_volume;  /* 0..1, OSK_SCAT_MUSIC */
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
+/* G1: player combat + HUD. The HUD list (screen-space rects + text, engine/hud) for this frame; NULL before init. */
+struct OskHudList;
+const struct OskHudList *osk_app_hud(void);
+typedef struct OskAppCombatInfo {
+    f32 av[3], av_max[3];      /* player health, magicka, stamina */
+    u32 action;                /* OskBodyAction */
+    u32 weapon_drawn, dead;
+    u32 npc_hits, kills, hits_taken, combatants;
+} OskAppCombatInfo;
+const OskAppCombatInfo *osk_app_combat_info(void);
 
 #endif

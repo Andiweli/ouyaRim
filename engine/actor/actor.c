@@ -102,7 +102,23 @@ static const AnimSetDesc kSetDescs[] = {
 #undef H
 #undef C
 
-enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_COUNT };
+enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK, CLIP_STAGGER, CLIP_DEATH, CLIP_COUNT };
+
+/* G1 combat clips per skeleton (attack, stagger, death); first key present wins. */
+typedef struct CombatClipDesc { const char *skeleton; const char *attack[2], *stagger[2], *death[2]; } CombatClipDesc;
+#define H "meshes/actors/character/animations/"
+#define C "meshes/actors/canine/animations/"
+static const CombatClipDesc kCombatClips[] = {
+    {"meshes/actors/character/character assets/skeleton.hkx", {H "1hm_attackright.hkx", H "h2h_attackright.hkx"},
+     {H "1hm_staggerbacksmall.hkx", NULL}, {H "deathanimationa.hkx", H "1hm_staggerbacklargest.hkx"}},
+    {"meshes/actors/character/character assets female/skeleton_female.hkx", {H "1hm_attackright.hkx", NULL},
+     {H "1hm_staggerbacksmall.hkx", NULL}, {H "deathanimationa.hkx", NULL}},
+    {"meshes/actors/canine/character assets wolf/skeleton.hkx", {C "attack1.hkx", C "attack2.hkx"}, {C "staggerbacksmall.hkx", C "recoil.hkx"},
+     {C "death.hkx", NULL}},
+    {"meshes/actors/canine/character assets dog/skeleton.hkx", {C "attack1.hkx", NULL}, {C "staggerbacksmall.hkx", NULL}, {C "death.hkx", NULL}},
+};
+#undef H
+#undef C
 
 /* F5: furniture clips (human skeletons only), per furniture "use": enter, loop, exit. Paths are tried with the
  * skeleton's sex folder first ("female/" or "male/"), then the shared animations folder. All are in anims.osk already
@@ -189,6 +205,10 @@ typedef struct Actor {
     f32 t_idle, t_walk;
     u32 rng;
     u32 last_anim_frame;
+    u8 combat, combat_dead, combat_hit_fired, pad_c; /* G1: combat command / death / attack hit event fired */
+    f32 combat_t;                  /* G1: time in the current combat clip */
+    f32 combat_target[3], combat_reach; /* G1: hostile target (player) + melee reach, reach 0 = none */
+    f32 combat_cool;               /* G1: seconds until the next attack */
     u32 door_ref;                  /* TRAVEL_DOOR: door to go through */
     OskSchedLoc door_next;
     f32 door_exit[3], door_heading;
@@ -245,6 +265,10 @@ static struct {
     const OskFrameView *view;      /* this update's view (visibility probe for the low simulation) */
     OskActorEventFn event_fn;
     void *event_user;
+    OskActorAttackFn attack_fn;    /* G1 */
+    void *attack_user;
+    u32 dead_refs[64];             /* G1: actors killed (respawn dead, stay on the ground) */
+    u32 dead_next;
     Remember remember[REMEMBER];
     u32 remember_next;
     AnimSet sets[MAX_SETS];
@@ -392,6 +416,12 @@ static int set_for(u64 skel_key, int load) {
     const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
     S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(tl, 1, &S->mem[CLIP_TURN_L], &S->clip[CLIP_TURN_L], &S->skel));
     S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(tr, 1, &S->mem[CLIP_TURN_R], &S->clip[CLIP_TURN_R], &S->skel));
+    for (u32 i = 0; i < sizeof kCombatClips / sizeof kCombatClips[0]; i++) /* G1 */
+        if (!strcmp(kCombatClips[i].skeleton, d->skeleton)) {
+            S->have[CLIP_ATTACK] = (u8)clip_try(kCombatClips[i].attack, 2, &S->mem[CLIP_ATTACK], &S->clip[CLIP_ATTACK], &S->skel);
+            S->have[CLIP_STAGGER] = (u8)clip_try(kCombatClips[i].stagger, 2, &S->mem[CLIP_STAGGER], &S->clip[CLIP_STAGGER], &S->skel);
+            S->have[CLIP_DEATH] = (u8)clip_try(kCombatClips[i].death, 2, &S->mem[CLIP_DEATH], &S->clip[CLIP_DEATH], &S->skel);
+        }
     S->walk_speed = S->have[CLIP_WALK] ? clip_speed(&S->clip[CLIP_WALK], &S->skel) : 0.f;
     S->run_speed = S->have[CLIP_RUN] ? clip_speed(&S->clip[CLIP_RUN], &S->skel) : 0.f;
     if (S->walk_speed < 10.f) S->walk_speed = 80.f;   /* clip without root motion: Skyrim walk speed */
@@ -677,6 +707,8 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         }
     }
     a->active = 1;
+    for (u32 k = 0; k < 64; k++) /* G1: killed actors come back lying on the ground */
+        if (G.dead_refs[k] == ref_id) { a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f; }
     if (sm) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
     return 1;
 }
@@ -1192,9 +1224,12 @@ static int pick_wander(Actor *a, const OskCollisionWorld *col) {
     return 1;
 }
 
+static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt);
+
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
+    if (combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
     /* schedule: re-pick the package every 2 s */
     if (sm && (a->sched_t -= dt) <= 0.f) {
         a->sched_t = 2.f;
@@ -1442,6 +1477,14 @@ static void anim_job(void *arg) {
                     osk_anim_sample(&fc->clip, a->furn_t, b->pb);
                     osk_anim_blend(b->pa, b->pa, b->pb, a->furn_w, S->skel.bone_count);
                 }
+            }
+            if (a->combat && a->combat < 4 && S->have[a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK]) {
+                int c = a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK; /* G1 combat clip */
+                f32 w = a->combat == 2 ? 1.f : a->combat_t < 0.15f ? a->combat_t / 0.15f
+                        : a->combat_t > S->clip[c].duration - 0.15f ? (S->clip[c].duration - a->combat_t) / 0.15f : 1.f;
+                osk_anim_pose_bind(&S->skel, b->pb);
+                osk_anim_sample(&S->clip[c], osk_anim_time(&S->clip[c], a->combat_t, 0), b->pb);
+                osk_anim_blend(b->pa, b->pa, b->pb, w < 0.f ? 0.f : w > 1.f ? 1.f : w, S->skel.bone_count);
             }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
             a->model_valid = 1;
@@ -1878,6 +1921,8 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
     o->furn_kind = a->furn_kind;
     o->furn_ref = a->furn_state ? a->furn_ref : 0;
     o->path_points = a->path_n;
+    o->combat = a->combat;
+    o->dead = a->combat_dead;
     return 1;
 }
 
@@ -1898,4 +1943,127 @@ int osk_actors_sim_info(u32 ref, OskActorSimInfo *o) {
     o->proc = p ? p->proc : 0;
     o->loaded = a != NULL;
     return 1;
+}
+
+/* ------------------------------------------------------------------ G1 combat hooks (see actor.h) */
+static Actor *find_actor(u32 ref) {
+    if (!G.ok) return NULL;
+    for (u32 i = 0; i < G.cfg.max_actors; i++)
+        if (G.actors[i].active && G.actors[i].ref_id == ref) return &G.actors[i];
+    return NULL;
+}
+
+/* combat: 0 none, 1 stagger, 2 dead, 3 attack, 4 chase (locomotion towards the target). Returns 1 when the regular
+ * behaviour must not run this frame. */
+static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
+    const AnimSet *S = &G.sets[a->set];
+    if ((a->combat || a->combat_dead) && a->furn_state) furn_cancel(a); /* F5 furniture: fights stand up first */
+    if (a->combat_dead) {
+        a->combat = 2;
+        a->combat_t += dt;
+        a->walk_w = a->run_w = a->turn_w = 0.f;
+        a->speed = 0.f;
+        return 1;
+    }
+    if (a->combat == 1 || a->combat == 3) {
+        int c = a->combat == 1 ? CLIP_STAGGER : CLIP_ATTACK;
+        f32 dur = S->have[c] ? S->clip[c].duration : 0.6f;
+        if (a->combat == 3 && !a->combat_hit_fired && a->combat_t >= dur * 0.45f) {
+            a->combat_hit_fired = 1;
+            if (G.attack_fn) G.attack_fn(G.attack_user, a->ref_id);
+        }
+        a->combat_t += dt;
+        a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
+        a->speed = 0.f;
+        if (a->combat_t >= dur) { a->combat = a->combat_reach > 0.f ? 4 : 0; a->combat_t = 0.f; }
+        if (a->combat_reach > 0.f) { /* keep facing the target */
+            f32 dh = wrap_pi(atan2f(a->combat_target[0] - a->pos[0], a->combat_target[1] - a->pos[1]) - a->heading), turn = 4.f * dt;
+            a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
+        }
+        return 1;
+    }
+    if (a->combat_reach <= 0.f) { if (a->combat == 4) a->combat = 0; return 0; }
+    /* chase: turn + run towards the target, attack within reach */
+    a->combat = 4;
+    if (a->combat_cool > 0.f) a->combat_cool -= dt;
+    f32 dx = a->combat_target[0] - a->pos[0], dy = a->combat_target[1] - a->pos[1], d = sqrtf(dx * dx + dy * dy);
+    f32 dh = wrap_pi(atan2f(dx, dy) - a->heading), turn = 5.f * dt;
+    a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
+    a->mode = MODE_FACE;
+    if (d <= a->combat_reach) {
+        a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
+        a->run_w = approach(a->run_w, 0.f, dt * 4.f);
+        a->speed = 0.f;
+        if (a->combat_cool <= 0.f && fabsf(dh) < 0.6f && S->have[CLIP_ATTACK]) {
+            a->combat = 3;
+            a->combat_t = 0.f;
+            a->combat_hit_fired = 0;
+            a->combat_cool = 1.2f + 1.3f * rng_f(&a->rng);
+        }
+        a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+        return 1;
+    }
+    /* move (same ground rules as walking: terrain/static ground, obstacle ray) */
+    int can = S->have[CLIP_WALK] && col;
+    a->walk_w = approach(a->walk_w, can ? 1.f : 0.f, dt * 4.f);
+    a->run_w = approach(a->run_w, S->have[CLIP_RUN] && d > a->combat_reach * 2.f ? 1.f : 0.3f, dt * 3.f);
+    a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+    if (!can) return 1;
+    const OskAnimClip *wc = &S->clip[CLIP_WALK], *rc = S->have[CLIP_RUN] ? &S->clip[CLIP_RUN] : wc;
+    f32 rw = S->have[CLIP_RUN] ? a->run_w : 0.f;
+    f32 cycle = wc->duration + (rc->duration - wc->duration) * rw;
+    a->phase += cycle > 0.f ? dt / cycle : 0.f;
+    a->phase -= floorf(a->phase);
+    a->t_walk = a->phase * wc->duration;
+    f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * rw) * a->walk_w * a->scale;
+    f32 step = v * dt;
+    if (step > d - a->combat_reach * 0.8f) step = d - a->combat_reach * 0.8f;
+    if (step <= 0.f || fabsf(dh) > 1.2f) { a->speed = 0.f; return 1; }
+    f32 sx = sinf(a->heading), cy = cosf(a->heading);
+    f32 nx = a->pos[0] + sx * step, ny = a->pos[1] + cy * step;
+    int ok = 0;
+    f32 gz = ground_z(col, nx, ny, a->pos[2], &ok);
+    OskRayHit hit;
+    f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx, cy, 0.f};
+    if (!ok || fabsf(gz - a->pos[2]) > 40.f || osk_collision_raycast(col, o, dir, step + 24.f, &hit)) { a->speed = 0.f; return 1; }
+    a->pos[0] = nx, a->pos[1] = ny, a->pos[2] = gz;
+    a->speed = v;
+    return 1;
+}
+
+int osk_actors_command(u32 ref, u32 cmd) {
+    Actor *a = find_actor(ref);
+    if (cmd == OSK_ACTOR_CMD_DIE) { /* remembered even when not loaded */
+        int known = 0;
+        for (u32 k = 0; k < 64; k++) known |= G.dead_refs[k] == ref;
+        if (!known) G.dead_refs[G.dead_next++ % 64] = ref;
+    }
+    if (!a || a->combat_dead) return 0;
+    switch (cmd) {
+    case OSK_ACTOR_CMD_STAGGER: if (a->combat == 3 || a->combat <= 1 || a->combat == 4) { a->combat = 1; a->combat_t = 0.f; } return 1;
+    case OSK_ACTOR_CMD_DIE: a->combat = 2; a->combat_dead = 1; a->combat_t = 0.f; a->combat_reach = 0.f; return 1;
+    case OSK_ACTOR_CMD_ATTACK: if (a->combat != 1) { a->combat = 3; a->combat_t = 0.f; a->combat_hit_fired = 0; } return 1;
+    default: a->combat = 0; a->combat_reach = 0.f; return 1;
+    }
+}
+
+void osk_actors_set_combat_target(u32 ref, const f32 target[3], f32 reach) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead) return;
+    if (!target || reach <= 0.f) { a->combat_reach = 0.f; return; }
+    memcpy(a->combat_target, target, sizeof a->combat_target);
+    a->combat_reach = reach;
+}
+
+void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user) {
+    G.attack_fn = fn;
+    G.attack_user = user;
+}
+
+void osk_actors_revive_all(void) {
+    memset(G.dead_refs, 0, sizeof G.dead_refs);
+    for (u32 i = 0; i < MAX_ACTORS; i++) {
+        Actor *a = &G.actors[i];
+        a->combat = 0, a->combat_dead = 0, a->combat_reach = 0.f;
+    }
 }

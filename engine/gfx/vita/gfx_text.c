@@ -201,6 +201,12 @@ void osk_gfx_debug_text(int x, int y, u32 rgba, const char *fmt, ...) {
     }
 }
 
+void osk_gfx_rect(int x, int y, int w, int h, u32 rgba) {
+    if (!g_gfx.in_scene || w <= 0 || h <= 0) return;
+    const float u = (15 * CELL_W + 1.0f) / ATLAS_W, v = (5 * CELL_H + 1.0f) / ATLAS_H; /* solid cell 95 */
+    emit_quad((float)x, (float)y, (float)w, (float)h, u, v, u, v, rgba);
+}
+
 void gfx_text_flush(void) {
     if (!s_quads || !s_verts) return;
     GfxProgram *p = gfx_program(g_gfx.prog_text);
