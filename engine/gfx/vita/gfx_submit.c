@@ -8,6 +8,18 @@
 
 #define GFX_MAX_DRAWS 16384
 
+GfxExtraStats g_gfx_extra, g_gfx_extra_building;
+const OskGfxExtraStats *osk_gfx_extra_stats(void) {
+    static OskGfxExtraStats out;
+    out.skipped_submeshes = g_gfx_skipped_submeshes;
+    out.sky_draws = g_gfx_extra.sky_draws;
+    out.skinned_draws = g_gfx_extra.skinned_draws;
+    out.translucent_draws = g_gfx_extra.translucent_draws;
+    out.point_lights = g_gfx_extra.point_lights;
+    out.ub_binds = g_gfx_extra.ub_binds;
+    return &out;
+}
+
 static u64 s_keys[2][GFX_MAX_DRAWS];
 static u16 s_idx[2][GFX_MAX_DRAWS];
 
@@ -152,9 +164,20 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     f->v[OSK_F_WIND][0] = f->v[OSK_F_WIND][3] = v->time_seconds;
     static const float sky[3][4] = {{0.30f, 0.45f, 0.70f, 0}, {0.70f, 0.75f, 0.80f, 0}, {0.45f, 0.50f, 0.55f, 0}};
     memcpy(f->v[OSK_F_SKY_COLOR], sky, sizeof sky);
-    const float sky_params[4] = {1.0f, 0.9995f, 0.999f, 0.3f}, disc[4] = {1.0f, 0.95f, 0.85f, 8.0f};
+    /* sun disc: same constants as tools/oskview/shade.h ShFrame (sky_params, sun_glow_exp) */
+    const float sky_params[4] = {1.0f, 0.99996f, 0.9997f, 0.25f}, disc[4] = {1.0f, 0.95f, 0.85f, 64.0f};
     memcpy(f->v[OSK_F_SKY_PARAMS], sky_params, 16);
     memcpy(f->v[OSK_F_SUN_DISC], disc, 16);
+    for (int i = 0; i < 3; i++) f->v[OSK_F_SUN_DISC_DIR][i] = v->env_valid ? v->sun_disc_dir[i] : v->sun_dir[i];
+    /* point lights (camera-relative position, w = 1/radius); unused slots stay zero = no contribution */
+    u32 npl = v->point_light_count < OSK_MAX_POINT_LIGHTS ? v->point_light_count : OSK_MAX_POINT_LIGHTS;
+    for (u32 l = 0; l < npl; l++) {
+        const f32 *pl = v->point_lights[l];
+        float *dp = f->v[OSK_F_POINT_LIGHT + 2 * l], *dc = f->v[OSK_F_POINT_LIGHT + 2 * l + 1];
+        dp[0] = pl[0] - c[0]; dp[1] = pl[1] - c[1]; dp[2] = pl[2] - c[2];
+        dp[3] = pl[3] > 1e-3f ? 1.0f / pl[3] : 0.0f;
+        dc[0] = pl[4]; dc[1] = pl[5]; dc[2] = pl[6]; dc[3] = 0.0f;
+    }
     if (v->env_valid) { /* D-009: full environment from engine/env */
         for (int i = 0; i < 3; i++) {
             memcpy(f->v[OSK_F_AMBIENT + i], v->ambient_matrix[i], 16);
@@ -176,6 +199,77 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     f->v[OSK_F_SCREEN][3] = 1.0f;
 }
 
+/* ---- E ABI draw ------------------------------------------------------------------------------- */
+
+static int s_frame_bound;
+
+/* One draw with an E-ABI program: frame block (buffer 0), material block (buffer 1), per-draw uModel
+ * (camera-relative 3x4 world) [+ uBones palette] in the vertex default uniform buffer. State, program,
+ * texture and uniform-buffer binds are filtered against the cache (the sort groups them). */
+static void abi_draw(const OskDrawItem *it, const GfxSubDraw *d, int prog, const OskFrameView *view, const OskShFrame *frame_ub) {
+    SceGxmContext *ctx = g_gfx.ctx;
+    OskRenderStats *st = &g_gfx.stats_building;
+    GfxProgram *p = gfx_program(prog);
+    if (prog != g_gfx.cur_program || !s_frame_bound) {
+        gfx_set_program(prog);
+        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+        g_gfx.cur_mat_ub = NULL;
+        s_frame_bound = 1;
+    }
+    set_state(d->state);
+    if (d->mat_ub != g_gfx.cur_mat_ub) {
+        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
+        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
+        g_gfx.cur_mat_ub = d->mat_ub;
+        g_gfx_extra_building.ub_binds++;
+    }
+    if (p->tex_units) set_texture(0, gfx_texture_get(d->diffuse));
+    if (d->vb2) {
+        for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
+    } else if (p->sampler_normal >= 0) {
+        set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
+    } else if (p->tex_units > 1) { /* second plain sampler (sky cloud layer 1) */
+        set_texture(1, gfx_texture_get(d->layer[0]));
+    }
+    const f32 *W = it->world ? it->world : k_identity34;
+    void *vb;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
+    float *u = (float *)vb + p->model.offset;
+    const float *cp = view->cam_pos;
+    u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = W[3] - cp[0];
+    u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = W[7] - cp[1];
+    u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = W[11] - cp[2];
+    if (p->bones.param) {
+        /* palette rows: uBones[j*3 + r] = row r of bone j (osk/skin.h); bind pose (identity) without a palette */
+        float *bo = (float *)vb + p->bones.offset;
+        u32 nb = d->bone_count ? d->bone_count : 1;
+        if (it->bones) {
+            memcpy(bo, it->bones, nb * 12 * sizeof(float));
+        } else {
+            for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
+        }
+        g_gfx_extra_building.skinned_draws++;
+    }
+    sceGxmSetVertexStream(ctx, 0, d->vb);
+    if (d->vb2) sceGxmSetVertexStream(ctx, 1, d->vb2);
+    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
+    st->draw_calls++;
+    st->triangles += d->index_count / 3;
+}
+
+static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
+    int prog;
+    OskGpuMesh h = gfx_sky_mesh(&prog);
+    GfxMeshObj *m = gfx_mesh_get(h);
+    if (!m || prog < 0 || !m->subs[0].mat_ub) return;
+    OskDrawItem it = {0};
+    it.mesh = h;
+    it.pass = OSK_PASS_SKY;
+    abi_draw(&it, &m->subs[0], prog, view, frame_ub);
+    g_gfx_extra_building.sky_draws++;
+}
+
 /* ---- submit ----------------------------------------------------------------------------------- */
 
 void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
@@ -183,8 +277,27 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u64 t0 = gfx_time_us();
     OskRenderStats *st = &g_gfx.stats_building;
     u32 n = list->count < GFX_MAX_DRAWS ? list->count : GFX_MAX_DRAWS;
+    int pl_active = view->point_light_count > 0;
+    /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order
+     * irrelevant for overdraw, so the opaque passes (OPAQUE, TERRAIN, ALPHA_TEST) are re-keyed by what costs
+     * CPU/GPU state: pass(4) | program(7) | diffuse texture(13) | mesh = material block group(16) | the
+     * producer's depth(24) as the tie-break. Sky, water and translucent keep the producer's keys
+     * (translucent: strict back-to-front). Alpha-tested (discard) draws defeat HSR either way. */
+    int rekey = !(g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER);
     for (u32 i = 0; i < n; i++) {
-        s_keys[0][i] = list->items[i].sort_key;
+        const OskDrawItem *it = &list->items[i];
+        u64 key = it->sort_key;
+        u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
+        if (rekey && pass < OSK_PASS_SKY) {
+            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+            if (m && it->submesh < m->sub_count) {
+                const GfxSubDraw *d = &m->subs[it->submesh];
+                int prog = (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+                key = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40) |
+                      ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
+            }
+        }
+        s_keys[0][i] = key;
         s_idx[0][i] = (u16)i;
     }
     int sorted = radix_sort(n);
@@ -204,7 +317,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     SceGxmContext *ctx = g_gfx.ctx;
     OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
     if (frame_ub) build_frame_block(frame_ub, view);
-    int frame_bound = 0;
+    s_frame_bound = 0;
+    int sky_done = 0;
+    g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     const f32 *last_world = (const f32 *)1; /* sentinel */
     const GfxMeshObj *last_mesh = NULL;
     int last_fold = -1;
@@ -218,40 +333,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         if (d->program < 0 || !d->index_count) continue;
         GfxProgram *p = gfx_program(d->program);
         if (p->abi) {
-            /* E ABI: frame block (buffer 0), material block (buffer 1), uModel = camera-relative world */
+            int prog = (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+            if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
             if (!frame_ub || !d->mat_ub) continue;
-            if (d->program != g_gfx.cur_program || !frame_bound) {
-                gfx_set_program(d->program);
-                sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
-                sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
-                g_gfx.cur_mat_ub = NULL;
-                frame_bound = 1;
-            }
-            set_state(d->state);
-            if (d->mat_ub != g_gfx.cur_mat_ub) {
-                sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
-                sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
-                g_gfx.cur_mat_ub = d->mat_ub;
-            }
-            if (p->tex_units) set_texture(0, gfx_texture_get(d->diffuse));
-            if (d->vb2) {
-                for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
-            } else if (p->sampler_normal >= 0) {
-                set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
-            }
-            const f32 *W = it->world ? it->world : k_identity34;
-            void *vb;
-            sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
-            float *u = (float *)vb + p->model.offset;
-            const float *cp = view->cam_pos;
-            u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = W[3] - cp[0];
-            u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = W[7] - cp[1];
-            u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = W[11] - cp[2];
-            sceGxmSetVertexStream(ctx, 0, d->vb);
-            if (d->vb2) sceGxmSetVertexStream(ctx, 1, d->vb2);
-            sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
-            st->draw_calls++;
-            st->triangles += d->index_count / 3;
+            abi_draw(it, d, prog, view, frame_ub);
+            if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
             continue;
         }
         gfx_set_program(d->program);
@@ -332,6 +418,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         st->draw_calls++;
         st->triangles += d->index_count / 3;
     }
+    if (!sky_done && frame_ub) draw_sky(view, frame_ub);
     st->visible_objects += n;
     st->cpu_submit_ms += (float)(gfx_time_us() - t0) / 1000.0f;
 }

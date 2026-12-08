@@ -24,6 +24,7 @@
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
 #include "real.h"
+#include "skin.h"
 
 #define DATA_DIR "ux0:data/opensk"
 #define PAK_PATH "app0:bench/test.osk"
@@ -238,6 +239,7 @@ static struct {
     OskGpuMesh cube, cube_b, sphere, sphere_f32, terrain;
     OskGpuMesh quad_ubc1, quad_rgba8, quad_leaves, quad_leaves_alpha, quad_grad_ubc1, quad_grad_rgba8, quad_wide, quad_tall;
     OskGpuMesh quad_tail, quad_tail_only, quad_uniform;
+    OskGpuMesh skin, skin_nm;
     OskGpuTexture grad_ubc1, grad_rgba8, tail2, tail_only1;
     u32 sphere_tris;
 } A;
@@ -251,6 +253,7 @@ static void add_item(OskGpuMesh m, u64 key, int world) {
     it->pass = 0;
     it->lod = 0;
     it->world = world >= 0 ? s_worlds[world] : NULL;
+    it->bones = NULL;
 }
 
 /* grid of n objects in the XY plane, camera fitted */
@@ -378,6 +381,37 @@ static void scene_3d(OskFrameView *v, float t) {
     make_view(v, eye, at, 1.0f, 20.0f, 9000.0f);
 }
 
+/* E3 verification: 6 skinned tubes (3 per-vertex lit, 3 normal mapped) bending with per-draw palettes, on
+ * the cube field, lit by 2 coloured point lights when `lights` (point-light program variants) + sky dome. */
+static float s_palettes[8][BENCH_SKIN_BONES * 12];
+static void scene_skin(OskFrameView *v, float t, int lights) {
+    s_list.count = 0;
+    int n = 0;
+    world_trs(s_worlds[n], 1, 1, 1, -2048, -2048, -100);
+    for (u16 q = 0; q < 4; q++) {
+        add_item(A.terrain, 1000 + q, n);
+        s_items[s_list.count - 1].submesh = q;
+    }
+    n++;
+    for (int i = 0; i < 9; i++) {
+        world_trs(s_worlds[n], 1, 1, 1, -700 + (i % 3) * 700, 500 + (i / 3) * 400, 50);
+        add_item(A.cube, (u64)(10 + i), n++);
+    }
+    for (int i = 0; i < 6; i++) {
+        world_trs(s_worlds[n], 1, 1, 1, -750 + i * 300, 0, -100);
+        bench_skin_pose(s_palettes[i], t * 2.0f + i * 0.7f);
+        add_item(i < 3 ? A.skin : A.skin_nm, (u64)(100 + i), n++);
+        s_items[s_list.count - 1].bones = s_palettes[i];
+    }
+    float eye[3] = {sinf(t * 0.3f) * 400, -1900, 700}, at[3] = {0, 200, 200};
+    make_view(v, eye, at, 1.0f, 20.0f, 9000.0f);
+    v->ambient_color[0] = v->ambient_color[1] = v->ambient_color[2] = lights ? 0.08f : 0.30f;
+    v->sun_color[0] = v->sun_color[1] = v->sun_color[2] = lights ? 0.15f : 1.0f;
+    v->point_light_count = lights ? 2 : 0;
+    const float pl[2][8] = {{-450, -150, 250, 700, 1.6f, 0.4f, 0.2f, 0}, {450, -150, 250, 700, 0.2f, 0.5f, 1.6f, 0}};
+    memcpy(v->point_lights, pl, sizeof pl);
+}
+
 static const char *const k_real_meshes[] = {
     "meshes/architecture/whiterun/wrbuildings/wrbreezehome01.nif",
     "meshes/architecture/farmhouse/farmhouse02.nif",
@@ -464,6 +498,9 @@ int main(void) {
     A.quad_tail = load_mesh("bench/quad_grad_ubc1.nif", A.tail2);
     A.quad_tail_only = load_mesh("bench/quad_grad_rgba8.nif", A.tail_only1);
     A.terrain = load_terrain(A.grad_ubc1);
+    A.skin = bench_skin_mesh(api, A.grad_rgba8, 0);
+    A.skin_nm = bench_skin_mesh(api, A.grad_ubc1, 1);
+    blog("skinned tubes: %s %s\n", A.skin ? "ok" : "FAILED", A.skin_nm ? "ok" : "FAILED");
     blog("assets loaded in %.1f ms\n", (now_us() - tl) / 1000.0);
 
     OskFrameView view;
@@ -486,6 +523,18 @@ int main(void) {
         osk_gfx_end_frame();
     }
     shot("scene3d");
+    for (int pass = 0; pass < 2; pass++) {
+        for (int f = 0; f < 30; f++) {
+            scene_skin(&view, 0.6f + f * 0.05f, pass);
+            osk_gfx_begin_frame();
+            osk_gfx_submit(&view, &s_list);
+            hud("SKIN", pass ? "SKINNED + 2 POINT LIGHTS" : "SKINNED TUBES + SKY");
+            const OskGfxExtraStats *xs = osk_gfx_extra_stats();
+            osk_gfx_debug_text(8, 48, 0xFF80FFFF, "SKIN DRAWS %u PL %u SKY %u", xs->skinned_draws, xs->point_lights, xs->sky_draws);
+            osk_gfx_end_frame();
+        }
+        shot(pass ? "skin_pl" : "skin");
+    }
 
     {
         /* verification-only mode (Vita3K surface dumps): ux0:data/opensk/bench_gxm_quick exists */
@@ -493,18 +542,20 @@ int main(void) {
         if (sceIoGetstat(DATA_DIR "/bench_gxm_quick", &st) >= 0) {
             /* hold each verification scene on screen so the host can capture the emulator window */
             s_real_count = bench_real_load(api, DATA_DIR "/bench_gxm", k_real_meshes, OSK_ARRAY_COUNT(k_real_meshes), s_real, blog);
-            for (int phase = 0; phase < 3; phase++) {
-                if (phase == 2 && !s_real_count) break;
-                blog("SHOW %s\n", phase == 2 ? "real" : phase ? "scene3d" : "gallery");
+            for (int phase = 0; phase < 5; phase++) {
+                if (phase == 2 && !s_real_count) continue;
+                blog("SHOW %s\n", phase >= 3 ? (phase == 4 ? "skin_pl" : "skin") : phase == 2 ? "real" : phase ? "scene3d" : "gallery");
                 u64 t_end = now_us() + 5000000;
                 int f = 0;
                 while (now_us() < t_end) {
-                    if (phase == 2) scene_real(&view, 0.3f + f * 0.002f);
+                    if (phase >= 3) scene_skin(&view, 0.3f + f * 0.02f, phase == 4);
+                    else if (phase == 2) scene_real(&view, 0.3f + f * 0.002f);
                     else if (phase) scene_3d(&view, 0.6f + f * 0.002f);
                     else scene_gallery(&view);
                     osk_gfx_begin_frame();
                     osk_gfx_submit(&view, &s_list);
-                    if (phase == 2) hud("REAL", "CONVERTED SKYRIM MESHES (B1 PAKS)");
+                    if (phase >= 3) hud("SKIN", phase == 4 ? "SKINNED + 2 POINT LIGHTS" : "SKINNED TUBES + SKY");
+                    else if (phase == 2) hud("REAL", "CONVERTED SKYRIM MESHES (B1 PAKS)");
                     else if (phase) hud("SCENE3D", "TERRAIN+CUBES+SPHERE");
                     else
                         for (int i = 0; i < 8; i++)

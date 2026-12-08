@@ -34,8 +34,10 @@
  *   aNormal   s8  x4  S8N   offset 8
  *   aUV       f16 x2  F16   offset 12 (STATIC/NM)
  *   aColor    u8  x4  U8N   offset 16 (STATIC/NM), 12 (TERRAIN)
- *   aTangent  s8  x4  S8N   offset 20 (STATIC_NM), w = bitangent sign
- *   aWeights  u8  x4  U8N   stream 1 (terrain splat weights of layers 1..4, world.h)
+ *   aTangent  s8  x4  S8N   offset 20 (STATIC_NM, SKINNED), w = bitangent sign
+ *   aWeights  u8  x4  U8N   stream 1 (terrain splat weights of layers 1..4, world.h);
+ *                           SKINNED: offset 28, bone weights (sum to 255/255)
+ *   aBones    u8  x4  U8    offset 24 (SKINNED), palette indices, NOT normalised (shader sees 0..63)
  *   UI:  aPos f32 x2 (pixels) offset 0, aUV f32 x2 offset 8, aColor u8 x4 offset 16 (stride 20)
  *
  * TEXTURE UNITS (fragment samplers; non-dependent reads only unless noted)
@@ -74,8 +76,12 @@
 #define OSK_F_GRADE 22        /* 22..24: affine colour grade rows, out.c = dot(row_c, float4(c, 1)) */
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb} */
+#define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_COUNT 64        /* reserved size (1 KiB) */
 #define OSK_MAX_POINT_LIGHTS 4
+/* Skinned programs: palette uBones[OSK_SKIN_PALETTE * 3] (3x4 rows per bone, skin space -> object space)
+ * in the VERTEX DEFAULT uniform buffer, written per draw after uModel (osk/skin.h OSK_SKIN_MAX_PALETTE). */
+#define OSK_SKIN_PALETTE 64
 
 /* ---- OskShMaterial float4 slots (BUFFER[1]) ---- */
 #define OSK_M_POS_SCALE 0     /* xyz mesh pos_scale, w 0 */
@@ -100,7 +106,8 @@
     X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
     X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
     X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(water_v) X(water_f)                              \
-    X(effect_v) X(effect_f) X(effect_add_f) X(blob_f) X(ui_v) X(ui_f)
+    X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(blob_f) X(ui_v) X(ui_f)                 \
+    X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v)
 
 /* Valid vertex -> fragment pairings (varyings match exactly):
  *   lit_v | lit_pl4_v | lod_v             -> lit_f (opaque) | lit_at_f (alpha test)
@@ -108,7 +115,9 @@
  *   litnm_v -> litnm_f, litnm_spec_v -> litnm_spec_f, litnm_pl2_v -> litnm_pl2_f
  *   terrain_v -> terrain_f, lodmsn_v -> lodmsn_f
  *   sky_v -> sky_f, skycloud_v -> skycloud_f, water_v -> water_f
- *   effect_v -> effect_f | effect_add_f | blob_f, ui_v -> ui_f
+ *   effect_v -> effect_f | effect_add_f | effect_at_f | blob_f, ui_v -> ui_f
+ *   lit_skin_v | lit_skin_pl4_v -> lit_f | lit_at_f, litnm_skin_v -> litnm_f,
+ *   litnm_skin_pl2_v -> litnm_pl2_f   (OSK_VF_SKINNED)
  * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uTex. */
 
 #ifndef OSK_ABI_CG

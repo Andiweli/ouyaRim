@@ -17,6 +17,8 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 
+#include <psp2/io/stat.h>
+
 #include "gfx_internal.h"
 
 GfxState g_gfx;
@@ -356,6 +358,11 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (gfx_programs_init() < 0) return OSK_ERR_GPU;
     if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_text_init() < 0) return OSK_ERR_GPU;
+    if (gfx_sky_init() < 0) return OSK_ERR_NOMEM;
+    {   /* diagnostics: A/B the state sort without rebuilding (file presence = producer order) */
+        SceIoStat st;
+        if (sceIoGetstat("ux0:data/opensk/gfx_world_order", &st) >= 0) g_gfx.cfg.flags |= OSK_GFX_F_WORLD_ORDER;
+    }
 
     g_gfx.stats.gpu_frame_ms = -1.0f;
     g_gfx.initialised = 1;
@@ -399,6 +406,7 @@ void osk_gfx_begin_frame(void) {
     g_gfx.ring_used = 0;
 
     memset(&g_gfx.stats_building, 0, sizeof g_gfx.stats_building);
+    memset(&g_gfx_extra_building, 0, sizeof g_gfx_extra_building);
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
     g_gfx.in_scene = 1;
@@ -442,6 +450,13 @@ void osk_gfx_end_frame(void) {
     s->gpu_mem_used_kb = used >> 10;
     s->gpu_mem_total_kb = (g_gfx.pool[0].size + g_gfx.pool[1].size) >> 10;
     g_gfx.stats = *s;
+    g_gfx_extra = g_gfx_extra_building;
+    if (g_gfx.frame % 300 == 0) /* counters are exact; ms are only meaningful on hardware (EMULATOR in Vita3K) */
+        GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u submit %.2f ms%s",
+                 g_gfx.frame, s->draw_calls, s->triangles, s->program_changes, s->texture_changes, g_gfx_extra.ub_binds,
+                 g_gfx_extra.translucent_draws, g_gfx_extra.skinned_draws, g_gfx_extra.sky_draws, g_gfx_extra.point_lights,
+                 g_gfx_skipped_submeshes, (double)s->cpu_submit_ms,
+                 (g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER) ? " (world order)" : "");
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }

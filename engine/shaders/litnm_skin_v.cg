@@ -1,0 +1,3 @@
+/* litnm_v for OSK_VF_SKINNED (palette skinning of position, normal, tangent). Pair with litnm_f. */
+#define OSK_SKIN 1
+#include "inc_litnm_vert.cg"
