@@ -1,0 +1,242 @@
+{
+ "schema": "osk-bench/1",
+ "route": "riverwood_walk",
+ "label": "EMULATOR",
+ "platform": "vita",
+ "mode": "walk",
+ "dt_fixed": 0.033333,
+ "duration_s": 16.0,
+ "total_frames": 481,
+ "total_hitches": 0,
+ "window": {
+  "frames": 481,
+  "avg_ms": 33.335,
+  "median_ms": 33.342,
+  "p50_ms": 33.342,
+  "p95_ms": 36.418,
+  "p99_ms": 37.092,
+  "min_ms": 29.324,
+  "max_ms": 37.404,
+  "low1_ms": 37.237,
+  "low01_ms": 37.404,
+  "avg_fps": 30.0,
+  "low1_fps": 26.85,
+  "low01_fps": 26.74,
+  "hitches": 0
+ },
+ "cpu": {
+  "avg_ms": 3.032,
+  "p50_ms": 2.946,
+  "p95_ms": 4.629,
+  "p99_ms": 5.139,
+  "max_ms": 8.323,
+  "low1_ms": 5.959,
+  "low01_ms": 8.323
+ },
+ "history_frames": 481,
+ "zones": {
+  "stream": {
+   "avg_ms": 0.006,
+   "p95_ms": 0.007,
+   "max_ms": 0.419
+  },
+  "game": {
+   "avg_ms": 0.137,
+   "p95_ms": 0.228,
+   "max_ms": 0.932
+  },
+  "env": {
+   "avg_ms": 0.046,
+   "p95_ms": 0.071,
+   "max_ms": 0.18
+  },
+  "residency": {
+   "avg_ms": 0.003,
+   "p95_ms": 0.019,
+   "max_ms": 0.098
+  },
+  "world": {
+   "avg_ms": 0.673,
+   "p95_ms": 1.057,
+   "max_ms": 1.839
+  },
+  "audio": {
+   "avg_ms": 0.021,
+   "p95_ms": 0.031,
+   "max_ms": 0.439
+  },
+  "gfx": {
+   "avg_ms": 32.453,
+   "p95_ms": 35.628,
+   "max_ms": 36.663
+  },
+  "gfx_submit": {
+   "avg_ms": 2.189,
+   "p95_ms": 3.384,
+   "max_ms": 7.067
+  }
+ },
+ "counters": {
+  "draw_calls": {
+   "avg": 1076.098,
+   "max": 1461.0
+  },
+  "triangles": {
+   "avg": 592592.625,
+   "max": 757358.0
+  },
+  "program_changes": {
+   "avg": 33.632,
+   "max": 47.0
+  },
+  "texture_changes": {
+   "avg": 752.842,
+   "max": 978.0
+  },
+  "visible_objects": {
+   "avg": 509.341,
+   "max": 720.0
+  },
+  "refs_pending": {
+   "avg": 0.035,
+   "max": 9.0
+  },
+  "cells_queued": {
+   "avg": 0.01,
+   "max": 4.0
+  },
+  "mesh_resident_kb": {
+   "avg": 20620.068,
+   "max": 20733.0
+  },
+  "tex_resident_kb": {
+   "avg": 28550.234,
+   "max": 29208.0
+  },
+  "terrain_resident_kb": {
+   "avg": 2799.0,
+   "max": 2799.0
+  },
+  "gpu_mem_used_kb": {
+   "avg": 66613.664,
+   "max": 67383.0
+  },
+  "mem_main_used_kb": {
+   "avg": 172085.0,
+   "max": 172085.0
+  },
+  "stream_read_kb": {
+   "avg": 5.314,
+   "max": 512.0
+  },
+  "stream_queue": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "stream_stalls": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "cell_heap_stalls": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "budget_stalls": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "res_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "alloc_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "draws_overflow": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "gpu_us": {
+   "avg": 0.0,
+   "max": 0.0
+  }
+ },
+ "stream": {
+  "late_threshold_ms": 256,
+  "late_requests": 0,
+  "requests": 54,
+  "read_kb": 2567,
+  "failed": 0
+ },
+ "alloc_failures": 0,
+ "resident_peak_kb": {
+  "mesh": 20733,
+  "texture": 29208,
+  "terrain": 2799
+ },
+ "mem_tags_kb": {
+  "core": {
+   "used": 163984,
+   "peak": 163984
+  },
+  "render": {
+   "used": 0,
+   "peak": 0
+  },
+  "geometry": {
+   "used": 0,
+   "peak": 0
+  },
+  "texture": {
+   "used": 0,
+   "peak": 0
+  },
+  "anim": {
+   "used": 0,
+   "peak": 0
+  },
+  "audio": {
+   "used": 6144,
+   "peak": 6144
+  },
+  "world": {
+   "used": 172,
+   "peak": 172
+  },
+  "actors": {
+   "used": 0,
+   "peak": 0
+  },
+  "physics": {
+   "used": 1785,
+   "peak": 1785
+  },
+  "script": {
+   "used": 0,
+   "peak": 0
+  },
+  "stream": {
+   "used": 0,
+   "peak": 0
+  },
+  "temp": {
+   "used": 0,
+   "peak": 0
+  }
+ },
+ "tracking": {
+  "max_err": 60.5,
+  "avg_err": 3.6,
+  "arrived": 1
+ },
+ "baseline_meta": {
+  "label": "EMULATOR",
+  "target": "vita3k",
+  "build": "88e0669-dirty",
+  "date": "2026-12-08T11:44:30",
+  "machine": "arm64 Darwin 27.0.0",
+  "paced_30hz": true,
+  "note": "EMULATOR: Vita3K on the development Mac; correctness and counters only, never hardware performance"
+ }
+}

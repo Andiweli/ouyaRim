@@ -2,8 +2,11 @@
  * Runs the real pipeline (paks -> stream -> residency -> world -> game -> draw list) against a mock
  * GPU (heap memory) along a scripted walk/flight, then prints stats and exports profiler CSV/JSON.
  *   osk-sim [--data DIR/] [--frames N] [--free] [--fly] [--x X --y Y] [--csv out.csv] [--json out.json]
+ * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
+ * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/app.h"
+#include "app/route.h"
 #include "core/log.h"
 #include "core/profile.h"
 #include "platform/platform.h"
@@ -79,15 +82,19 @@ int main(int argc, char **argv) {
 
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
-    for (int f = 0; f < frames; f++) {
+    const OskAppFrame *F = NULL;
+    OskRouteState route = OSK_ROUTE_OFF;
+    for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
         OskInput in = {0};
         in.ly = 1.0f;                       /* push forward */
         if (!fly) in.buttons = (f / 300) % 2 ? 0 : 0; /* walk/run alternate (reserved) */
         in.rx = (f % 600) < 60 ? 0.6f : 0.f; /* periodic turn */
         if (fly) in.ly = 1.0f;
+        f32 dt = 1.f / 30.f;
+        if ((route = osk_route_tick(F, &in, &dt)) == OSK_ROUTE_FINISHED) break;
         u64 fs = osk_time_us();
         osk_prof_frame_begin();
-        const OskAppFrame *F = osk_app_frame(&in, 1.f / 30.f);
+        F = osk_app_frame(&in, dt);
         osk_prof_frame_end();
         if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */
             u64 el = osk_time_us() - fs;
@@ -98,6 +105,7 @@ int main(int argc, char **argv) {
         if (f % 300 == 0 || f == frames - 1) printf("--- frame %d ---\n%s\n", f, osk_app_hud_text());
     }
     double secs = (double)(osk_time_us() - t0) / 1e6;
+    frames = (int)osk_prof_total_frames();
     printf("\nHOST: %d frames in %.2f s (%.3f ms/frame CPU incl. IO pump), draws avg %.0f max %u\n", frames, secs,
            secs * 1000.0 / frames, (double)sum_draws / frames, max_draws);
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",

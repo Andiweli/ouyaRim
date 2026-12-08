@@ -1,0 +1,12 @@
+# LOD vista: camera 1200 units above the ridge north of Riverwood, slow pan over the Whiterun plains
+# (Whiterun is at about yaw -15). Most of the view is terrain LOD and object LOD beyond the detail ring.
+route whiterun_plains_vista
+mode free
+dt 0.0333333
+warmup 8
+hour 12
+weather 0x0000081A
+duration 20
+wp 0   24500  -30500  1600  -50  -6
+wp 10  24500  -30500  1600   20  -6
+wp 20  24500  -30500  1600  -15  -6

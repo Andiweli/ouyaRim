@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Compare two benchmark runs and fail on regressions. File formats: see README.md.
 
-  bench_compare.py BASELINE CANDIDATE [--skip N] [--thresholds FILE]
+  bench_compare.py BASELINE CANDIDATE [--skip N] [--thresholds FILE] [--allow-label-mismatch]
   bench_compare.py --self-test
 
 BASELINE/CANDIDATE: a profiler .json, a profiler .csv, or a directory holding one of each.
+Route results (scripts/bench_slice.sh, engine/app/route.c) carry a "label" (HOST / EMULATOR /
+PREDICTED / HARDWARE); runs with different labels are not compared unless --allow-label-mismatch.
 Exit: 0 no regression, 1 regression, 2 unusable input.
 """
 import argparse
@@ -24,7 +26,10 @@ DEFAULTS = {
     "p95_ms": (+1, 0.07, 1.0),
     "p99_ms": (+1, 0.10, 2.0),
     "low1_ms": (+1, 0.10, 2.0),
+    "low01_ms": (+1, 0.15, 3.0),
     "cpu_ms": (+1, 0.07, 0.5),
+    "cpu_p95_ms": (+1, 0.10, 0.5),
+    "cpu_p99_ms": (+1, 0.15, 1.0),
     "avg_fps": (0, 0.05, 1.0),
     "low1_fps": (0, 0.10, 1.0),
     "hitches_per_1000": (+1, 0.0, 1.0),
@@ -37,12 +42,30 @@ DEFAULTS = {
     "mem_main_used_kb": (+1, 0.05, 1024),
     "stream_kib_s": (0, 0.20, 100),
     "stream_stalls": (+1, 0.0, 0.002),
+    # route.c counters (bench/routes/README.md)
+    "program_changes": (+1, 0.10, 5),
+    "texture_changes": (+1, 0.10, 10),
+    "mesh_resident_kb": (+1, 0.05, 1024),
+    "terrain_resident_kb": (+1, 0.05, 512),
+    "alloc_failures": (+1, 0.0, 0.002),
+    "res_failures": (+1, 0.0, 0.002),
+    "draws_overflow": (+1, 0.0, 0.5),
+    "refs_pending": (0, 0.25, 5),
     "counter:*": (0, 0.20, 1),
 }
 
 
+# CSV columns that describe the run rather than measure it.
+NOT_METRICS = {"frame", "frame_ms", "hitch", "t_s", "cam_x", "cam_y", "cam_z", "track_err"}
+
+
 class BadInput(Exception):
     pass
+
+
+def percentile(sorted_values, pct):
+    n = len(sorted_values)
+    return sorted_values[(n * pct + 99) // 100 - 1]
 
 
 def frame_stats(ms):
@@ -53,7 +76,9 @@ def frame_stats(ms):
     median = s[n // 2] if n & 1 else (s[n // 2 - 1] + s[n // 2]) / 2
     slow = (n + 99) // 100
     low1 = sum(s[-slow:]) / slow
+    slow01 = (n + 999) // 1000
     return {
+        "low01_ms": sum(s[-slow01:]) / slow01,
         "avg_ms": avg,
         "median_ms": median,
         "p95_ms": s[(n * 95 + 99) // 100 - 1],
@@ -84,10 +109,13 @@ def from_csv(path, skip):
     out = frame_stats(columns["frame_ms"])
     for name, values in columns.items():
         mean = sum(values) / len(values)
-        if name in ("frame", "frame_ms", "hitch"):
+        if name in NOT_METRICS:
             continue
         if name == "cpu_ms":
             out["cpu_ms"] = mean
+            ordered = sorted(values)
+            out["cpu_p95_ms"] = percentile(ordered, 95)
+            out["cpu_p99_ms"] = percentile(ordered, 99)
         elif name.endswith("_ms"):
             out["zone:" + name[:-3]] = mean
         else:
@@ -106,6 +134,13 @@ def from_json(path):
         if frames <= 0:
             raise BadInput(f"{path}: window has no frames")
         out["hitches_per_1000"] = 1000 * window["hitches"] / frames
+        if "low01_ms" in window:
+            out["low01_ms"] = float(window["low01_ms"])
+        cpu = doc.get("cpu")
+        if cpu:
+            out["cpu_ms"] = float(cpu["avg_ms"])
+            out["cpu_p95_ms"] = float(cpu["p95_ms"])
+            out["cpu_p99_ms"] = float(cpu["p99_ms"])
         for name, zone in doc.get("zones", {}).items():
             out["zone:" + name] = float(zone["avg_ms"])
         for name, counter in doc.get("counters", {}).items():
@@ -113,6 +148,20 @@ def from_json(path):
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise BadInput(f"{path}: not a profiler summary ({e!r})")
     return out, frames
+
+
+def label_of(path):
+    """Result label (HOST/EMULATOR/PREDICTED/HARDWARE...) from a route summary, or None."""
+    path = pathlib.Path(path)
+    candidates = sorted(path.glob("*.json")) if path.is_dir() else [path.with_suffix(".json"), path]
+    for p in candidates:
+        try:
+            doc = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and "label" in doc:
+            return str(doc["label"])
+    return None
 
 
 def load(path, skip):
@@ -178,11 +227,13 @@ def compare(base, cand, rules):
     return rows, regressions, warnings
 
 
-def run(base_path, cand_path, skip=0, thresholds=None):
+def run(base_path, cand_path, skip=0, thresholds=None, allow_label_mismatch=False):
     rules = dict(DEFAULTS)
     try:
         if thresholds:
             for name, v in json.loads(pathlib.Path(thresholds).read_text()).items():
+                if name.startswith("_"):  # comments
+                    continue
                 direction = rule_for(name, rules)[0]
                 rules[name] = (direction, float(v["rel"]), float(v["abs"]))
         base, base_n = load(base_path, skip)
@@ -190,8 +241,14 @@ def run(base_path, cand_path, skip=0, thresholds=None):
     except (BadInput, OSError, ValueError, KeyError, TypeError) as e:
         print(f"bench_compare: {e}", file=sys.stderr)
         return 2
+    base_label, cand_label = label_of(base_path), label_of(cand_path)
+    if base_label and cand_label and base_label != cand_label and not allow_label_mismatch:
+        print(f"bench_compare: label mismatch: baseline {base_label}, candidate {cand_label} "
+              "(different platforms are not comparable; --allow-label-mismatch to override)", file=sys.stderr)
+        return 2
     rows, regressions, warnings = compare(base, cand, rules)
-    print(f"baseline {base_path} ({base_n} frames)\ncandidate {cand_path} ({cand_n} frames)\n")
+    print(f"baseline {base_path} ({base_n} frames, {base_label or 'unlabelled'})\n"
+          f"candidate {cand_path} ({cand_n} frames, {cand_label or 'unlabelled'})\n")
     print(f"{'metric':28}{'baseline':>13}{'candidate':>13}{'delta':>9}")
     for name, b, c, pct, status in rows:
         print(f"{name:28}{b:13.3f}{c:13.3f}{pct:>9}  {status}")
@@ -201,6 +258,8 @@ def run(base_path, cand_path, skip=0, thresholds=None):
         summary = pathlib.Path(p) / "summary.txt"
         if summary.is_file() and "Vita3K" in summary.read_text(errors="replace"):
             warnings.append(f"{p} is a Vita3K run: its timings are not performance evidence")
+    for label in {base_label, cand_label} & {"EMULATOR", "PREDICTED", "UNVERIFIED"}:
+        warnings.append(f"{label} result: timings are not hardware performance evidence")
     for w in warnings:
         print(f"warning: {w}")
     if regressions:
@@ -254,6 +313,28 @@ def self_test():
         t = pathlib.Path(d) / "t.json"
         t.write_text(json.dumps({"zone:cull": {"rel": 2.0, "abs": 5.0}}))
         assert code(a, b, 0, t) == 0
+        # route summaries: labels, 0.1% low, cpu block, pose columns ignored
+        summary["zones"]["cull"]["avg_ms"] = 1.0
+        summary.update(label="HOST", cpu={"avg_ms": 1.0, "p95_ms": 1.5, "p99_ms": 2.0})
+        summary["window"]["low01_ms"] = 36.0
+        h = pathlib.Path(d) / "h.json"
+        h.write_text(json.dumps(summary))
+        assert code(h, h) == 0
+        summary["label"] = "EMULATOR"
+        e = pathlib.Path(d) / "e.json"
+        e.write_text(json.dumps(summary))
+        assert code(h, e) == 2 and code(h, e, 0, None, True) == 0
+        summary.update(label="HOST", cpu={"avg_ms": 1.0, "p95_ms": 3.0, "p99_ms": 2.0})
+        c = pathlib.Path(d) / "c.json"
+        c.write_text(json.dumps(summary))
+        assert code(h, c) == 1
+        lines = ["frame,t_s,frame_ms,cpu_ms,hitch,cam_x,track_err"]
+        p1 = pathlib.Path(d) / "pose1.csv"
+        p1.write_text("\n".join(lines + [f"{i},{i/30},33,1,0,{i},0" for i in range(200)]) + "\n")
+        p2 = pathlib.Path(d) / "pose2.csv"
+        p2.write_text("\n".join(lines + [f"{i},{i/30},33,1,0,{5*i},90" for i in range(200)]) + "\n")
+        assert code(p1, p2) == 0
+        assert frame_stats([1.0] * 999 + [100.0])["low01_ms"] == 100.0
     print("bench_compare self-test: OK")
     return 0
 
@@ -265,13 +346,15 @@ def main():
     ap.add_argument("candidate", nargs="?")
     ap.add_argument("--skip", type=int, default=0, help="drop the first N CSV frames (warm-up)")
     ap.add_argument("--thresholds", help='JSON: {"metric": {"rel": 0.1, "abs": 1.0}}')
+    ap.add_argument("--allow-label-mismatch", action="store_true",
+                    help="compare runs from different platforms (HOST vs EMULATOR ...)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
     if not args.baseline or not args.candidate or args.skip < 0:
         ap.error("need BASELINE and CANDIDATE")
-    return run(args.baseline, args.candidate, args.skip, args.thresholds)
+    return run(args.baseline, args.candidate, args.skip, args.thresholds, args.allow_label_mismatch)
 
 
 if __name__ == "__main__":

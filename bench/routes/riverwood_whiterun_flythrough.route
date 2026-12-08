@@ -1,0 +1,21 @@
+# Streaming stress: free camera ~600 units above the Riverwood -> Whiterun road at ~2000 u/s
+# (about 4x a galloping horse), facing the direction of flight. ~50,000 units, 12 cells crossed.
+route riverwood_whiterun_flythrough
+mode free
+dt 0.0333333
+warmup 6
+hour 12
+weather 0x0000081A
+duration 27
+#  t      x      y       z       yaw   pitch (offset added to the flight-path pitch)
+wp 0      22000  -44800   450    path  0
+wp 2.9    24283  -39517   300    path  0
+wp 5.3    26000  -35000   900    path  0
+wp 7.55   28000  -31000   400    path  0
+wp 9.35   30000  -28000  -1100   path  0
+wp 12.5   32000  -22000  -2600   path  0
+wp 16.45  34320  -14425  -4000   path  0
+wp 18.9   30000  -12000  -3600   path  0
+wp 21.15  26000  -10000  -3000   path  0
+wp 23.3   22000   -8500  -3000   path  0
+wp 24.9   19000   -7500  -3000   path  0

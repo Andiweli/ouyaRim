@@ -1,0 +1,14 @@
+# Walk-through: run along Riverwood's street (blacksmith -> trader -> Sleeping Giant Inn -> north exit),
+# looking where the player goes. Exercises detail-cell streaming at running speed (370 u/s).
+route riverwood_walk
+mode walk
+dt 0.0333333
+warmup 6
+hour 12
+weather 0x0000081A
+duration 16
+wp 0     20700  -45400  ground  path  0
+wp 3.0   21700  -45450  ground  path  0
+wp 6.5   22600  -44550  ground  path  0
+wp 9.5   23000  -43500  ground  path  0
+wp 14.5  23600  -41800  ground  path  0
