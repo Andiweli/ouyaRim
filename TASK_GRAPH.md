@@ -59,5 +59,6 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-Q1 | Quest/alias module + priority-1 Papyrus natives (stages, aliases, globals, factions, AVs, Enable/Disable, MoveTo) + alias fill data; VM VPK bench | Q1 | engine/quest, engine/script natives | RUNNING |
 | T-F4 | AI packages (PACK) for townsfolk schedules (sandbox/travel/sleep), creature anim sets, weapon/shield rigid attachments | F4 | engine/actor, tools/oskc | RUNNING |
 | T-B6 | Tree LOD (.btt) billboards, enable parents (XESP), WATR water, grass placement data | B6 | tools/oskc, world.h/mesh.h additive | RUNNING |
+| T-O1 | Draw-call reduction: offline per-cell static batching (+ optional mesh LOD), world runtime uses batches; before/after counts | O1 | tools/oskc/batch_*, engine/world draw building | RUNNING |
 | T-P0 | Deterministic benchmark routes, per-run JSON (HOST/EMULATOR/HARDWARE labels), baselines + regression compare, hwsim hook | P0 | engine/app/route.*, bench/routes, bench/baselines, scripts/bench_slice.sh | RUNNING |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |
