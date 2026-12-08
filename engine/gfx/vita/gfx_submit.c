@@ -17,6 +17,11 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.translucent_draws = g_gfx_extra.translucent_draws;
     out.point_lights = g_gfx_extra.point_lights;
     out.ub_binds = g_gfx_extra.ub_binds;
+    out.terrain_draws = g_gfx_extra.terrain_draws;
+    out.terrain_tex_binds = g_gfx_extra.terrain_tex_binds;
+    gfx_matblock_stats(&out.mat_blocks_unique, &out.mat_block_refs, NULL, NULL);
+    out.sort_us = g_gfx_extra.sort_us;
+    out.draw_us = g_gfx_extra.draw_us;
     return &out;
 }
 
@@ -68,12 +73,16 @@ static void set_state(int st) {
     g_gfx.cur_state = st;
 }
 
+/* Per-unit bind cache: GXM fragment texture units are context state that survives program changes, so a unit is
+ * only rebound when the descriptor differs from the last one bound to it (across draws and programs). */
+static int s_terrain_draw;
 static void set_texture(int unit, const SceGxmTexture *t) {
     if (unit < 0 || unit > 4) return;
     if (g_gfx.cur_tex[unit] == t) return;
     sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)unit, t);
     g_gfx.cur_tex[unit] = t;
     g_gfx.stats_building.texture_changes++;
+    g_gfx_extra_building.terrain_tex_binds += (u32)s_terrain_draw;
 }
 
 /* ---- clear ------------------------------------------------------------------------------------ */
@@ -134,6 +143,45 @@ static int radix_sort(u32 n) {
         src = dst;
     }
     return src;
+}
+
+/* Terrain pass refinement (E4): after the key sort, walk the terrain run and pick as next quadrant the one among the
+ * next GFX_TERRAIN_GREEDY_WINDOW that changes the fewest of the 5 texture units (ties keep key order). Key order
+ * alone leaves units 3/4 changing on most draws; the window costs ~window*5 compares per terrain draw. */
+#define GFX_TERRAIN_GREEDY_WINDOW 16u
+static void terrain_greedy(const OskDrawList *list, const u64 *keys, u16 *order, u32 n) {
+    u32 a = 0;
+    while (a < n && (u32)(keys[a] >> OSK_SORT_PASS_SHIFT) < OSK_PASS_TERRAIN) a++;
+    u32 b = a;
+    while (b < n && (u32)(keys[b] >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
+    if (b - a < 3) return;
+    OskGpuTexture cur[5] = {0, 0, 0, 0, 0};
+    for (u32 i = a; i < b; i++) {
+        u32 best = i, best_c = 6, lim = i + GFX_TERRAIN_GREEDY_WINDOW < b ? i + GFX_TERRAIN_GREEDY_WINDOW : b;
+        if (i > a) {
+            for (u32 j = i; j < lim && best_c; j++) {
+                const OskDrawItem *it = &list->items[order[j]];
+                const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+                if (!m || it->submesh >= m->sub_count) continue;
+                const GfxSubDraw *d = &m->subs[it->submesh];
+                u32 c = (d->diffuse != cur[0]) + (d->layer[0] != cur[1]) + (d->layer[1] != cur[2]) +
+                        (d->layer[2] != cur[3]) + (d->layer[3] != cur[4]);
+                if (c < best_c) { best_c = c; best = j; }
+            }
+        }
+        if (best != i) { /* keep the skipped run in key order: rotate [i, best] right by one */
+            u16 pick = order[best];
+            memmove(&order[i + 1], &order[i], (best - i) * sizeof *order);
+            order[i] = pick;
+        }
+        const OskDrawItem *it = &list->items[order[i]];
+        const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+        if (m && it->submesh < m->sub_count) {
+            const GfxSubDraw *d = &m->subs[it->submesh];
+            cur[0] = d->diffuse;
+            for (int l = 0; l < 4; l++) cur[l + 1] = d->layer[l];
+        }
+    }
 }
 
 /* ---- matrices --------------------------------------------------------------------------------- */
@@ -223,7 +271,8 @@ static int s_frame_bound;
 /* One draw with an E-ABI program: frame block (buffer 0), material block (buffer 1), per-draw uModel
  * (camera-relative 3x4 world) [+ uBones palette] in the vertex default uniform buffer. State, program,
  * texture and uniform-buffer binds are filtered against the cache (the sort groups them). */
-static void abi_draw(const OskDrawItem *it, const GfxSubDraw *d, int prog, const OskFrameView *view, const OskShFrame *frame_ub) {
+static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
+                     const OskShFrame *frame_ub) {
     SceGxmContext *ctx = g_gfx.ctx;
     OskRenderStats *st = &g_gfx.stats_building;
     GfxProgram *p = gfx_program(prog);
@@ -241,6 +290,7 @@ static void abi_draw(const OskDrawItem *it, const GfxSubDraw *d, int prog, const
         g_gfx.cur_mat_ub = d->mat_ub;
         g_gfx_extra_building.ub_binds++;
     }
+    s_terrain_draw = d->vb2 != NULL;
     if (p->tex_units) set_texture(0, gfx_texture_get(d->diffuse));
     if (d->vb2) {
         for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
@@ -249,14 +299,22 @@ static void abi_draw(const OskDrawItem *it, const GfxSubDraw *d, int prog, const
     } else if (p->tex_units > 1) { /* second plain sampler (sky cloud layer 1) */
         set_texture(1, gfx_texture_get(d->layer[0]));
     }
+    s_terrain_draw = 0;
     const f32 *W = it->world ? it->world : k_identity34;
     void *vb;
     sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
     float *u = (float *)vb + p->model.offset;
     const float *cp = view->cam_pos;
-    u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = W[3] - cp[0];
-    u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = W[7] - cp[1];
-    u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = W[11] - cp[2];
+    float t0 = W[3] - cp[0], t1 = W[7] - cp[1], t2 = W[11] - cp[2];
+    if (m && m->has_model_bias) { /* terrain: cell origin + z bias (see gfx_resource.c terrain_create) */
+        const float *b = m->model_bias;
+        t0 += W[0] * b[0] + W[1] * b[1] + W[2] * b[2];
+        t1 += W[4] * b[0] + W[5] * b[1] + W[6] * b[2];
+        t2 += W[8] * b[0] + W[9] * b[1] + W[10] * b[2];
+    }
+    u[0] = W[0]; u[1] = W[1]; u[2] = W[2];  u[3] = t0;
+    u[4] = W[4]; u[5] = W[5]; u[6] = W[6];  u[7] = t1;
+    u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = t2;
     if (p->bones.param) {
         /* palette rows: uBones[j*3 + r] = row r of bone j (osk/skin.h); bind pose (identity) without a palette */
         float *bo = (float *)vb + p->bones.offset;
@@ -283,7 +341,7 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     OskDrawItem it = {0};
     it.mesh = h;
     it.pass = OSK_PASS_SKY;
-    abi_draw(&it, &m->subs[0], prog, view, frame_ub);
+    abi_draw(&it, m, &m->subs[0], prog, view, frame_ub);
     g_gfx_extra_building.sky_draws++;
 }
 
@@ -297,10 +355,17 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     int pl_active = view->point_light_count > 0;
     /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order
      * irrelevant for overdraw, so the opaque passes (OPAQUE, TERRAIN, ALPHA_TEST) are re-keyed by what costs
-     * CPU/GPU state: pass(4) | program(7) | diffuse texture(13) | mesh = material block group(16) | the
-     * producer's depth(24) as the tie-break. Sky, water and translucent keep the producer's keys
-     * (translucent: strict back-to-front). Alpha-tested (discard) draws defeat HSR either way. */
+     * CPU/GPU state. Sky, water and translucent keep the producer's keys (translucent: strict back-to-front).
+     * Alpha-tested (discard) draws defeat HSR either way. Keys (E4):
+     *   meshes : pass(4) | program(7) | diffuse(13) | shared material block id(14) | producer depth(24)
+     *   terrain: pass(4) | program(7) | layer0(13) | layer1(13) | layer2(13) | hash(layer3, layer4)(14)
+     *            -> quadrants with the same layer set are adjacent and units 0..2 change in lexicographic
+     *               order (the producer only gave distance, which bound ~4 of 5 units per quadrant).
+     * Texture fields are the low 13 bits of the handle (index + 1). Ties keep producer order (stable sort).
+     * ux0:data/opensk/gfx_sort_legacy restores the pre-E4 mesh key (diffuse | mesh handle) for A/B runs. */
+    u64 t_sort = gfx_time_us();
     int rekey = !(g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER);
+    int legacy = gfx_sort_legacy();
     for (u32 i = 0; i < n; i++) {
         const OskDrawItem *it = &list->items[i];
         u64 key = it->sort_key;
@@ -310,15 +375,27 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             if (m && it->submesh < m->sub_count) {
                 const GfxSubDraw *d = &m->subs[it->submesh];
                 int prog = gfx_sub_program(d, pl_active);
-                key = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40) |
-                      ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
+                u64 hi = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
+                if (legacy) {
+                    key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
+                } else if (d->vb2) {
+                    u32 l34 = (d->layer[2] & 0x1FFFu) * 0x9E37u ^ (d->layer[3] & 0x1FFFu);
+                    key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 27) | ((u64)(d->layer[1] & 0x1FFFu) << 14) |
+                          (u64)((l34 ^ (l34 >> 14)) & 0x3FFFu);
+                } else {
+                    u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x2000u | (it->mesh & 0x1FFFu));
+                    key = hi | ((u64)(grp & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
+                }
             }
         }
         s_keys[0][i] = key;
         s_idx[0][i] = (u16)i;
     }
     int sorted = radix_sort(n);
-    const u16 *order = s_idx[sorted];
+    u16 *order = s_idx[sorted];
+    if (rekey && !legacy) terrain_greedy(list, s_keys[sorted], order, n);
+    u64 t_draw = gfx_time_us();
+    g_gfx_extra_building.sort_us += (u32)(t_draw - t_sort);
 
     /* per-frame constants */
     const float *vp = view->view_proj;
@@ -353,7 +430,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             int prog = gfx_sub_program(d, pl_active);
             if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
             if (!frame_ub || !d->mat_ub) continue;
-            abi_draw(it, d, prog, view, frame_ub);
+            abi_draw(it, m, d, prog, view, frame_ub);
+            if (d->vb2) g_gfx_extra_building.terrain_draws++;
             if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
             continue;
         }
@@ -436,6 +514,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         st->triangles += d->index_count / 3;
     }
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
+    g_gfx_extra_building.draw_us += (u32)(gfx_time_us() - t_draw);
     st->visible_objects += n;
     st->cpu_submit_ms += (float)(gfx_time_us() - t0) / 1000.0f;
 }

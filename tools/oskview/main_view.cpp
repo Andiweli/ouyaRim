@@ -6,7 +6,7 @@
 // the maths lives in shade.h. Not a runtime path.
 //
 //   osk-view [--data DIR] [--x X --y Y --z Z | --cell CX CY] [--yaw DEG --pitch DEG --fov DEG]
-//            [--radius N] [--w 960 --h 544] [--out file.png]
+//            [--radius N] [--terrain-radius N] [--w 960 --h 544] [--out file.png]
 //            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--no-hdr] [--flat-ambient]
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
 //            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
@@ -956,7 +956,7 @@ int main(int argc, char **argv) {
     cam.w = 960; cam.h = 544;
     float yaw_deg = 0, pitch_deg = -10, fov_deg = 65.f;
     bool have_pos = false, have_cell = false, have_sun = false, have_hour = false, no_weather = false;
-    int cell_x = 0, cell_y = 0, radius = 2, mt_x = 0, mt_y = 0;
+    int cell_x = 0, cell_y = 0, radius = 2, mt_x = 0, mt_y = 0, terrain_radius = -1;
     bool measure = false;
     float eye = -1.f;
     std::vector<std::pair<int, int>> picks;
@@ -977,6 +977,7 @@ int main(int argc, char **argv) {
         else if (a == "--pitch") pitch_deg = (float)atof(next());
         else if (a == "--fov") fov_deg = (float)atof(next());
         else if (a == "--radius") radius = atoi(next());
+        else if (a == "--terrain-radius") terrain_radius = atoi(next()); // E4: terrain ring wider than the ref radius
         else if (a == "--w") cam.w = atoi(next());
         else if (a == "--h") cam.h = atoi(next());
         else if (a == "--world") world_form = (u32)strtoul(next(), nullptr, 0);
@@ -1077,11 +1078,16 @@ int main(int argc, char **argv) {
     vw.water_params(vw.lod_water_form, r.water);  // default for .btr LOD water shapes (OSK_MAT_WATER)
     auto t0 = std::chrono::steady_clock::now();
     int cells = 0, refs = 0;
-    for (int cy = ccy - radius; cy <= ccy + radius; cy++) {
-        for (int cx = ccx - radius; cx <= ccx + radius; cx++) {
+    if (terrain_radius < 0) terrain_radius = radius;
+    const int loop_r = std::max(radius, terrain_radius);
+    for (int cy = ccy - loop_r; cy <= ccy + loop_r; cy++) {
+        for (int cx = ccx - loop_r; cx <= ccx + loop_r; cx++) {
             u32 sz;
-            auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)cx, (u32)cy), &sz);
+            const bool in_t = std::abs(cx - ccx) <= terrain_radius && std::abs(cy - ccy) <= terrain_radius;
+            const bool in_r = std::abs(cx - ccx) <= radius && std::abs(cy - ccy) <= radius;
+            auto *th = in_t ? (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)cx, (u32)cy), &sz) : nullptr;
             if (th && th->magic == OSK_TERRAIN_MAGIC) { vw.draw_terrain(r, cam, th); vw.loaded_cells.insert({cx, cy}); }
+            if (!in_r) continue;
             auto *ch = (const OskCellHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_CELL, world_form, (u32)cx, (u32)cy), &sz);
             if (!ch || ch->magic != OSK_CELL_MAGIC) continue;
             cells++;

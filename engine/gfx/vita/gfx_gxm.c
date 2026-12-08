@@ -17,6 +17,7 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 
 #include "gfx_internal.h"
@@ -362,6 +363,17 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     {   /* diagnostics: A/B the state sort without rebuilding (file presence = producer order) */
         SceIoStat st;
         if (sceIoGetstat("ux0:data/opensk/gfx_world_order", &st) >= 0) g_gfx.cfg.flags |= OSK_GFX_F_WORLD_ORDER;
+        if (sceIoGetstat("ux0:data/opensk/gfx_sort_legacy", &st) >= 0) g_gfx.sort_legacy = 1;
+        /* sampled GPU timing for route runs on hardware: the file holds the period in frames (empty = 30) */
+        SceUID fd = sceIoOpen("ux0:data/opensk/gfx_gpu_timing", SCE_O_RDONLY, 0);
+        if (fd >= 0) {
+            char buf[16] = {0};
+            sceIoRead(fd, buf, sizeof buf - 1);
+            sceIoClose(fd);
+            u32 period = (u32)strtoul(buf, NULL, 10);
+            osk_gfx_set_gpu_timing(period ? period : 30);
+        }
+        if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
     }
 
     g_gfx.stats.gpu_frame_ms = -1.0f;
@@ -404,6 +416,14 @@ void osk_gfx_begin_frame(void) {
     retire_frees();
     g_gfx.ring_seg = (u8 *)g_gfx.ring_mem.ptr + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.ring_seg_size;
     g_gfx.ring_used = 0;
+    /* Sampled GPU timing (osk_gfx_set_gpu_timing): drain the previous frame so the GPU is idle when this frame's
+     * scene is submitted; end_frame then waits for this frame alone. Perturbs only the sampled frame. */
+    g_gfx.gpu_timing_frame = 0;
+    if (g_gfx.gpu_timing_period && !(g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) &&
+        g_gfx.frame % g_gfx.gpu_timing_period == 0) {
+        wait_frame(g_gfx.frame - 1);
+        g_gfx.gpu_timing_frame = 1;
+    }
 
     memset(&g_gfx.stats_building, 0, sizeof g_gfx.stats_building);
     memset(&g_gfx_extra_building, 0, sizeof g_gfx_extra_building);
@@ -440,7 +460,7 @@ void osk_gfx_end_frame(void) {
 
     OskRenderStats *s = &g_gfx.stats_building;
     s->gpu_frame_ms = -1.0f;
-    if (g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) {
+    if ((g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) || g_gfx.gpu_timing_frame) {
         g_gfx.frame++;
         wait_frame(g_gfx.frame - 1);
         s->gpu_frame_ms = (float)(gfx_time_us() - g_gfx.end_scene_us) / 1000.0f;
@@ -452,12 +472,26 @@ void osk_gfx_end_frame(void) {
     s->gpu_mem_total_kb = (g_gfx.pool[0].size + g_gfx.pool[1].size) >> 10;
     g_gfx.stats = *s;
     g_gfx_extra = g_gfx_extra_building;
-    if (g_gfx.frame % 300 == 0) /* counters are exact; ms are only meaningful on hardware (EMULATOR in Vita3K) */
+    if (g_gfx.frame % 300 == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
+        u32 mb_u, mb_r, mb_z, mb_p;
+        gfx_matblock_stats(&mb_u, &mb_r, &mb_z, &mb_p);
         GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u submit %.2f ms%s",
                  g_gfx.frame, s->draw_calls, s->triangles, s->program_changes, s->texture_changes, g_gfx_extra.ub_binds,
                  g_gfx_extra.translucent_draws, g_gfx_extra.skinned_draws, g_gfx_extra.sky_draws, g_gfx_extra.point_lights,
                  g_gfx_skipped_submeshes, (double)s->cpu_submit_ms,
-                 (g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER) ? " (world order)" : "");
+                 (g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER) ? " (world order)" : (g_gfx.sort_legacy ? " (legacy sort)" : ""));
+        GFX_LOGI("stats2 f%u: terrain draws %u tex %u | matblocks unique %u refs %u cached %u pages %u | sort %u us draw %u us "
+                 "(%.2f us/draw) gpu %.2f ms",
+                 g_gfx.frame, g_gfx_extra.terrain_draws, g_gfx_extra.terrain_tex_binds, mb_u, mb_r, mb_z, mb_p,
+                 g_gfx_extra.sort_us, g_gfx_extra.draw_us,
+                 s->draw_calls ? (double)(g_gfx_extra.sort_us + g_gfx_extra.draw_us) / s->draw_calls : 0.0,
+                 (double)s->gpu_frame_ms);
+    }
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }
+
+void osk_gfx_set_gpu_timing(u32 period) {
+    g_gfx.gpu_timing_period = period;
+    GFX_LOGI("gpu timing: %s (period %u frames)", period ? "sampled" : "off", period);
+}

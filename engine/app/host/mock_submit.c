@@ -52,6 +52,30 @@ void mock_submit_forget(u32 h) {
     memset(&g_obj[h], 0, sizeof g_obj[h]);
 }
 
+/* Program id interning: the approximate program value -> small id for the sort key (gfx uses 7 bits). */
+static s64 g_prog_vals[128];
+static u32 g_prog_n;
+static u32 prog_id(s64 v) {
+    for (u32 i = 0; i < g_prog_n; i++) if (g_prog_vals[i] == v) return i;
+    if (g_prog_n < 128) { g_prog_vals[g_prog_n] = v; return g_prog_n++; }
+    return 127;
+}
+
+static u64 fnv64(const void *d, size_t n, u64 h) {
+    const u8 *b = (const u8 *)d;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+/* Sort/material model (E4, mirrors gfx_submit.c): OSK_MOCK_SORT=producer keeps the producer's keys and per-submesh
+ * material blocks (the O1 model); default = gfx's re-key (program | diffuse | shared block, terrain by layer set)
+ * with content-shared material blocks (meshes: material + dequantisation; terrain: one block per z step). */
+static int mock_producer_sort(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("OSK_MOCK_SORT"); v = e && !strcmp(e, "producer"); }
+    return v;
+}
+
 typedef struct SortRec { u64 key; u32 idx; } SortRec;
 static int cmp_rec(const void *a, const void *b) {
     const SortRec *x = (const SortRec *)a, *y = (const SortRec *)b;
@@ -69,8 +93,70 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         rec_cap = list->count * 2;
         rec = (SortRec *)malloc(sizeof *rec * rec_cap);
     }
-    for (u32 i = 0; i < list->count; i++) { rec[i].key = list->items[i].sort_key; rec[i].idx = i; }
+    int producer = mock_producer_sort();
+    for (u32 i = 0; i < list->count; i++) {
+        const OskDrawItem *it = &list->items[i];
+        u64 key = it->sort_key;
+        u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
+        if (!producer && pass < OSK_PASS_SKY && it->mesh < MS_MAX) {
+            const MsObj *o = &g_obj[it->mesh];
+            if (o->kind == 2 && it->submesh < 4) {
+                const OskGpuTexture *t = o->terr[it->submesh];
+                u32 l34 = (t[3] & 0x1FFFu) * 0x9E37u ^ (t[4] & 0x1FFFu);
+                key = ((u64)pass << 60) | ((u64)prog_id(1000) << 53) | ((u64)(t[0] & 0x1FFFu) << 40) |
+                      ((u64)(t[1] & 0x1FFFu) << 27) | ((u64)(t[2] & 0x1FFFu) << 14) | ((l34 ^ (l34 >> 14)) & 0x3FFFu);
+            } else if (o->kind == 1) {
+                const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
+                if (it->submesh < h->submesh_count) {
+                    const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+                    const OskMaterial *mt = sm->material < h->material_count
+                                                ? (const OskMaterial *)(o->payload + h->material_offset) + sm->material
+                                                : NULL;
+                    u32 flags = mt ? mt->flags : 0, sc = mt ? mt->shader_class : 0;
+                    s64 prog = (s64)(sc | (h->vertex_format << 8) | (!!(flags & OSK_MAT_ALPHA_TEST) << 16) |
+                                     (!!(flags & OSK_MAT_ALPHA_BLEND) << 17) |
+                                     (mt ? ((u32)mt->blend_src << 18 | (u32)mt->blend_dst << 22) : 0));
+                    u32 diffuse = o->tex && mt ? o->tex[sm->material].diffuse : 0;
+                    u64 mh = fnv64(h->pos_scale, sizeof h->pos_scale, fnv64(h->pos_bias, sizeof h->pos_bias, 1469598103934665603ull));
+                    if (mt) mh = fnv64(mt, sizeof *mt, mh);
+                    key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
+                          ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
+                }
+            }
+        }
+        rec[i].key = key;
+        rec[i].idx = i;
+    }
     qsort(rec, list->count, sizeof *rec, cmp_rec);
+    /* gfx_submit.c terrain_greedy: each next terrain quadrant = the candidate among the next `window` (16; env
+     * OSK_MOCK_TERRAIN_GREEDY overrides, 0 = whole run, -1 = off) that changes the fewest of the 5 units. */
+    const char *greedy = getenv("OSK_MOCK_TERRAIN_GREEDY");
+    int gwin = greedy && *greedy ? atoi(greedy) : 16;
+    if (gwin >= 0 && !producer) {
+        u32 win = (u32)gwin;
+        u32 a = 0;
+        while (a < list->count && (u32)(rec[a].key >> OSK_SORT_PASS_SHIFT) != OSK_PASS_TERRAIN) a++;
+        u32 b = a;
+        while (b < list->count && (u32)(rec[b].key >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
+        u32 cur[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
+        for (u32 i = a; i < b; i++) {
+            u32 best = i, best_c = 99, lim = win && i + win < b ? i + win : b;
+            for (u32 j = i; j < lim; j++) {
+                const OskDrawItem *it = &list->items[rec[j].idx];
+                const OskGpuTexture *t = g_obj[it->mesh].terr[it->submesh];
+                u32 c = 0;
+                for (int u = 0; u < 5; u++) c += t[u] != cur[u];
+                if (c < best_c) { best_c = c; best = j; }
+            }
+            if (best != i) {
+                SortRec pick = rec[best];
+                memmove(&rec[i + 1], &rec[i], (best - i) * sizeof *rec);
+                rec[i] = pick;
+            }
+            const OskDrawItem *it = &list->items[rec[i].idx];
+            memcpy(cur, g_obj[it->mesh].terr[it->submesh], sizeof cur);
+        }
+    }
     s64 cur_prog = -1, cur_state = -1;
     u32 cur_tex[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
     u64 cur_mat = ~0ull;
@@ -88,6 +174,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             prog = 1000;
             for (int l = 0; l < 5; l++) tex[l] = o->terr[it->submesh][l];
             tris = th->index_count / 3;
+            /* producer model: 4 private blocks per terrain; E4: one shared block per z step */
+            if (producer) mat = ((u64)it->mesh << 16) | it->submesh;
+            else { u32 zs; memcpy(&zs, &th->pos_scale[2], 4); mat = (1ull << 63) | zs; }
         } else if (o->kind == 1) {
             const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
             if (it->submesh >= h->submesh_count) continue;
@@ -103,7 +192,13 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             tex[0] = t ? t->diffuse : 0;
             if ((flags & OSK_MAT_NORMAL_MAP) || sc == OSK_SHADER_LIT_NM) tex[1] = t ? t->normal : 0;
             tris = sm->index_count / 3;
-            mat = ((u64)it->mesh << 16) | it->submesh;
+            if (producer) {
+                mat = ((u64)it->mesh << 16) | it->submesh;
+            } else { /* content-shared block: same material + dequantisation -> same block */
+                mat = fnv64(h->pos_scale, sizeof h->pos_scale, fnv64(h->pos_bias, sizeof h->pos_bias, 1469598103934665603ull));
+                if (mt) mat = fnv64(mt, sizeof *mt, mat);
+                mat &= ~(1ull << 63);
+            }
         } else {
             continue;
         }
