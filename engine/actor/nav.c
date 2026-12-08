@@ -1,0 +1,783 @@
+/* engine/actor/nav: see nav.h. Owner: Agent F5. */
+#include "actor/nav.h"
+
+#include <osk/actors.h>
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "asset/pak.h"
+#include "asset/stream.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/profile.h"
+
+#define MAX_SLOTS 64
+#define SLOT_SHIFT 20
+#define TRI_MASK ((1u << SLOT_SHIFT) - 1u)
+#define NODE_CAP 8192           /* A* nodes per search (hash table 2x) */
+#define HASH_CAP 16384
+#define MAX_TICKETS 32
+#define CACHE_ENTRIES 16
+#define CORRIDOR_MAX 256
+
+enum { SLOT_FREE = 0, SLOT_LOADING, SLOT_READY, SLOT_FAILED };
+
+typedef struct Slot {
+    u64 key;
+    u32 world, cell;
+    u8 state;
+    u8 *data;
+    u32 size;
+    const OskNavHeader *h;
+    const f32 *verts;
+    const OskNavTri *tris;
+    const OskNavLink *links;
+    const OskNavFurn *furn;
+    const OskNavMarker *markers;
+    const u32 *grid, *grid_tris;
+    OskStreamId sid;
+} Slot;
+
+typedef struct Node {
+    u32 id;                     /* slot << SLOT_SHIFT | tri */
+    s32 parent;                 /* node index, -1 start */
+    f32 g, f;
+    f32 pos[3];                 /* entry point (edge midpoint), start point for the start node */
+    u8 closed;
+} Node;
+
+enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED };
+
+typedef struct Ticket {
+    u8 state;
+    u16 gen;
+    f32 from[3], to[3];
+    u32 n;
+    f32 pts[OSK_NAV_MAX_PATH][3];
+} Ticket;
+
+typedef struct CacheEntry {
+    u32 start, goal, len, stamp;
+    u32 tris[CORRIDOR_MAX];
+} CacheEntry;
+
+static struct {
+    int ok;
+    OskNavConfig cfg;
+    u32 world, cell;            /* location */
+    Slot slots[MAX_SLOTS];
+    /* search */
+    Node *nodes;
+    u32 node_count;
+    s32 *hash;                  /* node index or -1 */
+    u32 *heap;
+    u32 heap_n;
+    int search_active;
+    u32 search_ticket;
+    u32 goal_id;
+    f32 goal_pos[3];
+    u32 search_expansions;
+    u32 corridor[CORRIDOR_MAX];
+    u32 corridor_len;
+    Ticket tickets[MAX_TICKETS];
+    CacheEntry cache[CACHE_ENTRIES];
+    u32 cache_stamp;
+    OskNavStats stats;
+    size_t tracked;
+} N;
+
+/* ------------------------------------------------------------------ slots */
+static void slot_bind(Slot *s) {
+    const OskNavHeader *h = (const OskNavHeader *)s->data;
+    if (s->size < sizeof(OskNavHeader) || h->magic != OSK_NAV_MAGIC || h->version != OSK_NAV_VERSION ||
+        h->tri_count > TRI_MASK || h->grid_tris_offset + 4ull * h->grid_tri_count > s->size) {
+        s->state = SLOT_FAILED;
+        return;
+    }
+    s->h = h;
+    s->verts = (const f32 *)(s->data + h->verts_offset);
+    s->tris = (const OskNavTri *)(s->data + h->tris_offset);
+    s->links = (const OskNavLink *)(s->data + h->links_offset);
+    s->furn = (const OskNavFurn *)(s->data + h->furn_offset);
+    s->markers = (const OskNavMarker *)(s->data + h->markers_offset);
+    s->grid = (const u32 *)(s->data + h->grid_offset);
+    s->grid_tris = (const u32 *)(s->data + h->grid_tris_offset);
+    s->state = SLOT_READY;
+    N.stats.tris_loaded += h->tri_count;
+}
+
+static void cache_clear(void) { memset(N.cache, 0, sizeof N.cache); }
+
+static void slot_free(Slot *s) {
+    if (s->state == SLOT_LOADING && s->sid) {
+        if (osk_stream_cancel(s->sid) == 0) { s->key = 0; return; } /* the callback will run: it frees data */
+    }
+    if (s->state == SLOT_READY && s->h) N.stats.tris_loaded -= s->h->tri_count;
+    if (s->data) { free(s->data); N.tracked -= s->size; osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)s->size); N.stats.bytes -= s->size; }
+    memset(s, 0, sizeof *s);
+    cache_clear();
+    if (N.search_active && N.tickets[N.search_ticket].state == TK_RUNNING) N.tickets[N.search_ticket].state = TK_QUEUED;
+    N.search_active = 0; /* ids may point into this slot: restart the running ticket */
+}
+
+static void slot_loaded(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    Slot *s = (Slot *)user;
+    (void)size;
+    if (s->sid != id || s->key == 0) { /* cancelled while in flight */
+        free(dst);
+        if (s->sid == id) { N.tracked -= s->size; osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)s->size); N.stats.bytes -= s->size; memset(s, 0, sizeof *s); }
+        return;
+    }
+    s->sid = 0;
+    if (r != OSK_OK) { s->state = SLOT_FAILED; OSK_LOGW("nav: cell %08x/%08x read failed (%d)", (unsigned)s->world, (unsigned)s->cell, (int)r); return; }
+    slot_bind(s);
+    if (s->state != SLOT_READY) OSK_LOGW("nav: cell %08x/%08x payload invalid", (unsigned)s->world, (unsigned)s->cell);
+}
+
+static Slot *slot_find(u64 key) {
+    for (u32 i = 0; i < N.cfg.max_cells; i++)
+        if (N.slots[i].key == key && N.slots[i].state != SLOT_FREE) return &N.slots[i];
+    return NULL;
+}
+
+static Slot *slot_alloc(void) {
+    for (u32 i = 0; i < N.cfg.max_cells; i++)
+        if (N.slots[i].state == SLOT_FREE && N.slots[i].key == 0) return &N.slots[i];
+    return NULL;
+}
+
+/* sync = 1: read now (interiors); else stream. Returns the slot (may be LOADING) or NULL. */
+static Slot *slot_load(u32 world, u32 cell, int sync) {
+    u64 key = osk_nav_cell_key(world, cell);
+    Slot *s = slot_find(key);
+    if (s) return s;
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!e) return NULL;
+    s = slot_alloc();
+    if (!s) return NULL;
+    s->data = (u8 *)malloc(e->size + 16);
+    if (!s->data) return NULL;
+    s->key = key;
+    s->world = world;
+    s->cell = cell;
+    s->size = e->size;
+    N.tracked += e->size;
+    N.stats.bytes += e->size;
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)e->size);
+    if (sync) {
+        if (osk_pak_read_sync(pak, e, 0, s->data, e->size) != (s64)e->size) { s->state = SLOT_FAILED; return s; }
+        slot_bind(s);
+        return s;
+    }
+    s->state = SLOT_LOADING;
+    s->sid = osk_stream_request_entry(pak, e, 0, s->data, e->size, 0x7ffff000u, slot_loaded, s);
+    if (!s->sid) { free(s->data); N.tracked -= s->size; N.stats.bytes -= s->size; osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)s->size); memset(s, 0, sizeof *s); return NULL; }
+    return s;
+}
+
+/* ------------------------------------------------------------------ geometry helpers */
+static const f32 *vtx(const Slot *s, u32 v) { return s->verts + 3 * v; }
+
+static f32 cross2(const f32 *o, const f32 *a, const f32 *b) {
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+}
+
+static int tri_contains(const Slot *s, u32 t, const f32 p[3], f32 *z) {
+    const OskNavTri *tr = &s->tris[t];
+    const f32 *a = vtx(s, tr->v[0]), *b = vtx(s, tr->v[1]), *c = vtx(s, tr->v[2]);
+    f32 d0 = cross2(a, b, p), d1 = cross2(b, c, p), d2 = cross2(c, a, p);
+    if (!((d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0))) return 0;
+    f32 area = d0 + d1 + d2;
+    if (fabsf(area) < 1e-6f) { *z = (a[2] + b[2] + c[2]) / 3.f; return 1; }
+    *z = (d1 * a[2] + d2 * b[2] + d0 * c[2]) / area; /* barycentric: weight of a = area(b,c,p) */
+    return 1;
+}
+
+static void tri_centroid(const Slot *s, u32 t, f32 out[3]) {
+    const OskNavTri *tr = &s->tris[t];
+    for (int k = 0; k < 3; k++) out[k] = (vtx(s, tr->v[0])[k] + vtx(s, tr->v[1])[k] + vtx(s, tr->v[2])[k]) / 3.f;
+}
+
+/* Locate p: containing triangle with the closest height (within 160 u), else the nearest centroid within 128 u. */
+static int locate(const f32 p[3], u32 *id, f32 *zout) {
+    u32 best = 0xFFFFFFFFu;
+    f32 best_dz = 160.f, best_z = p[2];
+    f32 near_d2 = 128.f * 128.f;
+    u32 near_id = 0xFFFFFFFFu;
+    for (u32 si = 0; si < N.cfg.max_cells; si++) {
+        const Slot *s = &N.slots[si];
+        if (s->state != SLOT_READY || !s->h->grid_w) continue;
+        const OskNavHeader *h = s->h;
+        if (p[0] < h->bmin[0] - 128.f || p[1] < h->bmin[1] - 128.f || p[0] > h->bmax[0] + 128.f || p[1] > h->bmax[1] + 128.f) continue;
+        s32 gx = (s32)floorf((p[0] - h->bmin[0]) / h->grid_cell), gy = (s32)floorf((p[1] - h->bmin[1]) / h->grid_cell);
+        for (s32 y = gy - 1; y <= gy + 1; y++)
+            for (s32 x = gx - 1; x <= gx + 1; x++) {
+                if (x < 0 || y < 0 || x >= h->grid_w || y >= h->grid_h) continue;
+                u32 b = (u32)y * h->grid_w + (u32)x;
+                int centre = x == gx && y == gy;
+                for (u32 k = s->grid[b]; k < s->grid[b + 1]; k++) {
+                    u32 t = s->grid_tris[k];
+                    f32 z;
+                    if (centre && tri_contains(s, t, p, &z)) {
+                        f32 dz = fabsf(z - p[2]);
+                        if (dz < best_dz) { best_dz = dz; best = (si << SLOT_SHIFT) | t; best_z = z; }
+                    } else if (best == 0xFFFFFFFFu) {
+                        f32 c[3];
+                        tri_centroid(s, t, c);
+                        f32 dx = c[0] - p[0], dy = c[1] - p[1], dz = c[2] - p[2];
+                        f32 d2 = dx * dx + dy * dy;
+                        if (fabsf(dz) < 160.f && d2 < near_d2) { near_d2 = d2; near_id = (si << SLOT_SHIFT) | t; }
+                    }
+                }
+            }
+    }
+    if (best == 0xFFFFFFFFu && near_id != 0xFFFFFFFFu) {
+        best = near_id;
+        f32 c[3];
+        tri_centroid(&N.slots[near_id >> SLOT_SHIFT], near_id & TRI_MASK, c);
+        best_z = c[2];
+    }
+    if (best == 0xFFFFFFFFu) return 0;
+    *id = best;
+    if (zout) *zout = best_z;
+    return 1;
+}
+
+/* Neighbour of triangle id across edge k (resolving external links to resident cells). */
+static u32 neighbour(u32 id, int k) {
+    const Slot *s = &N.slots[id >> SLOT_SHIFT];
+    s32 n = s->tris[id & TRI_MASK].n[k];
+    if (n >= 0) return (id & ~TRI_MASK) | (u32)n;
+    if (n == -1) return 0xFFFFFFFFu;
+    u32 li = (u32)(-2 - n);
+    if (li >= s->h->link_count) return 0xFFFFFFFFu;
+    const OskNavLink *l = &s->links[li];
+    if (l->target_tri == OSK_NAV_NONE) return 0xFFFFFFFFu;
+    u64 key = osk_nav_cell_key(l->target_world, l->target_cell);
+    for (u32 si = 0; si < N.cfg.max_cells; si++) {
+        const Slot *t = &N.slots[si];
+        if (t->key == key && t->state == SLOT_READY) return l->target_tri < t->h->tri_count ? (si << SLOT_SHIFT) | l->target_tri : 0xFFFFFFFFu;
+    }
+    return 0xFFFFFFFFu;
+}
+
+static void edge_points(u32 id, int k, f32 a[3], f32 b[3]) {
+    const Slot *s = &N.slots[id >> SLOT_SHIFT];
+    const OskNavTri *t = &s->tris[id & TRI_MASK];
+    memcpy(a, vtx(s, t->v[k]), 12);
+    memcpy(b, vtx(s, t->v[(k + 1) % 3]), 12);
+}
+
+static f32 cost_factor(u32 id) {
+    u16 f = N.slots[id >> SLOT_SHIFT].tris[id & TRI_MASK].flags;
+    return (f & OSK_NAVT_WATER) ? 3.f : (f & OSK_NAVT_PREFERRED) ? 0.8f : 1.f;
+}
+
+/* ------------------------------------------------------------------ A* */
+static u32 hash_u32(u32 x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+
+static s32 node_find(u32 id, int create) {
+    u32 h = hash_u32(id) & (HASH_CAP - 1);
+    for (;;) {
+        s32 ni = N.hash[h];
+        if (ni < 0) {
+            if (!create || N.node_count >= NODE_CAP) return -1;
+            ni = (s32)N.node_count++;
+            N.hash[h] = ni;
+            Node *n = &N.nodes[ni];
+            memset(n, 0, sizeof *n);
+            n->id = id;
+            n->parent = -1;
+            n->g = 1e30f;
+            return ni;
+        }
+        if (N.nodes[ni].id == id) return ni;
+        h = (h + 1) & (HASH_CAP - 1);
+    }
+}
+
+static void heap_push(u32 ni) {
+    u32 i = N.heap_n++;
+    N.heap[i] = ni;
+    while (i > 0) {
+        u32 p = (i - 1) >> 1;
+        if (N.nodes[N.heap[p]].f <= N.nodes[N.heap[i]].f) break;
+        u32 t = N.heap[p]; N.heap[p] = N.heap[i]; N.heap[i] = t;
+        i = p;
+    }
+}
+
+static u32 heap_pop(void) {
+    u32 top = N.heap[0];
+    N.heap[0] = N.heap[--N.heap_n];
+    u32 i = 0;
+    for (;;) {
+        u32 l = 2 * i + 1, r = l + 1, m = i;
+        if (l < N.heap_n && N.nodes[N.heap[l]].f < N.nodes[N.heap[m]].f) m = l;
+        if (r < N.heap_n && N.nodes[N.heap[r]].f < N.nodes[N.heap[m]].f) m = r;
+        if (m == i) break;
+        u32 t = N.heap[m]; N.heap[m] = N.heap[i]; N.heap[i] = t;
+        i = m;
+    }
+    return top;
+}
+
+static f32 dist3(const f32 *a, const f32 *b) {
+    f32 dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+static int search_begin(u32 start, const f32 from[3], u32 goal, const f32 to[3]) {
+    memset(N.hash, 0xFF, sizeof(s32) * HASH_CAP);
+    N.node_count = 0;
+    N.heap_n = 0;
+    N.goal_id = goal;
+    memcpy(N.goal_pos, to, 12);
+    N.search_expansions = 0;
+    s32 ni = node_find(start, 1);
+    Node *n = &N.nodes[ni];
+    n->g = 0.f;
+    memcpy(n->pos, from, 12);
+    n->f = dist3(from, to);
+    heap_push((u32)ni);
+    N.search_active = 1;
+    return 1;
+}
+
+/* Runs up to `budget` expansions. Returns 1 found (corridor filled), -1 failed, 0 continue. */
+static int search_step(u32 budget, u32 *used) {
+    u32 done = 0;
+    while (done < budget) {
+        if (!N.heap_n || N.search_expansions >= N.cfg.max_expansions) { N.search_active = 0; *used += done; return -1; }
+        u32 ci = heap_pop();
+        Node *c = &N.nodes[ci];
+        if (c->closed) continue;
+        c->closed = 1;
+        done++;
+        N.search_expansions++;
+        if (c->id == N.goal_id) {
+            u32 len = 0;
+            for (s32 k = (s32)ci; k >= 0 && len < CORRIDOR_MAX; k = N.nodes[k].parent) N.corridor[len++] = N.nodes[k].id;
+            for (u32 i = 0; i < len / 2; i++) { u32 t = N.corridor[i]; N.corridor[i] = N.corridor[len - 1 - i]; N.corridor[len - 1 - i] = t; }
+            N.corridor_len = len;
+            N.search_active = 0;
+            *used += done;
+            return len < CORRIDOR_MAX ? 1 : -1;
+        }
+        u32 cid = c->id;
+        f32 cpos[3];
+        memcpy(cpos, c->pos, 12);
+        f32 cg = c->g;
+        for (int k = 0; k < 3; k++) {
+            u32 nb = neighbour(cid, k);
+            if (nb == 0xFFFFFFFFu) continue;
+            f32 a[3], b[3], mid[3];
+            edge_points(cid, k, a, b);
+            for (int j = 0; j < 3; j++) mid[j] = 0.5f * (a[j] + b[j]);
+            f32 g = cg + dist3(cpos, mid) * cost_factor(cid);
+            s32 ni = node_find(nb, 1);
+            if (ni < 0) { N.search_active = 0; *used += done; return -1; } /* node pool exhausted */
+            Node *n = &N.nodes[ni];
+            if (n->closed || g >= n->g) continue;
+            n->g = g;
+            n->parent = (s32)ci;
+            memcpy(n->pos, mid, 12);
+            n->f = g + (nb == N.goal_id ? dist3(mid, N.goal_pos) : dist3(mid, N.goal_pos) * 0.8f);
+            heap_push((u32)ni);
+        }
+    }
+    *used += done;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ funnel */
+static int shared_edge(u32 a, u32 b, f32 l[3], f32 r[3]) {
+    for (int k = 0; k < 3; k++)
+        if (neighbour(a, k) == b) {
+            f32 p[3], q[3], c[3];
+            edge_points(a, k, p, q);
+            tri_centroid(&N.slots[a >> SLOT_SHIFT], a & TRI_MASK, c);
+            if (cross2(c, p, q) > 0.f) { memcpy(r, p, 12); memcpy(l, q, 12); }
+            else { memcpy(r, q, 12); memcpy(l, p, 12); }
+            /* shrink by the agent radius */
+            f32 dx = l[0] - r[0], dy = l[1] - r[1], len = sqrtf(dx * dx + dy * dy);
+            f32 sh = N.cfg.agent_radius < len * 0.5f - 1.f ? N.cfg.agent_radius : (len * 0.5f - 1.f > 0.f ? len * 0.5f - 1.f : 0.f);
+            if (len > 1e-3f) {
+                f32 ux = dx / len, uy = dy / len;
+                r[0] += ux * sh; r[1] += uy * sh;
+                l[0] -= ux * sh; l[1] -= uy * sh;
+            }
+            return 1;
+        }
+    return 0;
+}
+
+static int veq(const f32 *a, const f32 *b) { f32 dx = a[0] - b[0], dy = a[1] - b[1]; return dx * dx + dy * dy < 0.01f; }
+
+static u32 funnel(const u32 *cor, u32 len, const f32 from[3], const f32 to[3], f32 out[][3], u32 max) {
+    static f32 L[CORRIDOR_MAX + 1][3], R[CORRIDOR_MAX + 1][3];
+    u32 np = 0;
+    for (u32 i = 0; i + 1 < len; i++)
+        if (shared_edge(cor[i], cor[i + 1], L[np], R[np])) np++;
+    memcpy(L[np], to, 12);
+    memcpy(R[np], to, 12);
+    np++;
+    u32 n = 0;
+    f32 apex[3], left[3], right[3];
+    memcpy(apex, from, 12); memcpy(left, from, 12); memcpy(right, from, 12);
+    u32 li = 0, ri = 0;
+    for (u32 i = 0; i < np && n < max; i++) {
+        const f32 *l = L[i], *r = R[i];
+        /* right side */
+        if (cross2(apex, right, r) >= 0.f) {
+            if (veq(apex, right) || cross2(apex, left, r) < 0.f) { memcpy(right, r, 12); ri = i; }
+            else {
+                memcpy(out[n++], left, 12);
+                memcpy(apex, left, 12);
+                memcpy(right, apex, 12);
+                ri = li;
+                i = li;
+                continue;
+            }
+        }
+        /* left side */
+        if (cross2(apex, left, l) <= 0.f) {
+            if (veq(apex, left) || cross2(apex, right, l) > 0.f) { memcpy(left, l, 12); li = i; }
+            else {
+                memcpy(out[n++], right, 12);
+                memcpy(apex, right, 12);
+                memcpy(left, apex, 12);
+                li = ri;
+                i = ri;
+                continue;
+            }
+        }
+    }
+    if (n < max && (n == 0 || !veq(out[n - 1], to))) memcpy(out[n++], to, 12);
+    return n;
+}
+
+/* 2D walk along a -> b through triangle neighbours starting in `start`: 1 when the segment stays on the navmesh. */
+static int seg_on_mesh(u32 start, const f32 a[3], const f32 b[3]) {
+    u32 t = start;
+    f32 last = -1.f;
+    for (int step = 0; step < 512; step++) {
+        const Slot *s = &N.slots[t >> SLOT_SHIFT];
+        f32 z;
+        if (tri_contains(s, t & TRI_MASK, b, &z)) return fabsf(z - b[2]) < 96.f;
+        const OskNavTri *tr = &s->tris[t & TRI_MASK];
+        int exit_k = -1;
+        f32 best = last;
+        for (int k = 0; k < 3; k++) {
+            const f32 *p = vtx(s, tr->v[k]), *q = vtx(s, tr->v[(k + 1) % 3]);
+            f32 rx = b[0] - a[0], ry = b[1] - a[1], sx = q[0] - p[0], sy = q[1] - p[1];
+            f32 den = rx * sy - ry * sx;
+            if (fabsf(den) < 1e-9f) continue;
+            f32 px = p[0] - a[0], py = p[1] - a[1];
+            f32 ts = (px * sy - py * sx) / den, us = (px * ry - py * rx) / den;
+            if (us < -1e-4f || us > 1.0001f || ts <= best + 1e-6f || ts > 1.0001f) continue;
+            best = ts;
+            exit_k = k;
+        }
+        if (exit_k < 0) return 0;
+        u32 nb = neighbour(t, exit_k);
+        if (nb == 0xFFFFFFFFu) return 0;
+        last = best;
+        t = nb;
+    }
+    return 0;
+}
+
+/* Drops waypoints that a straight walk on the navmesh can skip (corridors from A* over edge midpoints are not always
+ * the one that contains the straight line). */
+static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n) {
+    if (n < 2) return n;
+    f32 cur[3];
+    u32 cur_tri = start_tri, out = 0;
+    memcpy(cur, from, 12);
+    u32 i = 0;
+    while (i < n) {
+        u32 far = i;
+        for (u32 j = n - 1; j > i; j--)
+            if (seg_on_mesh(cur_tri, cur, pts[j])) { far = j; break; }
+        memcpy(pts[out], pts[far], 12);
+        memcpy(cur, pts[far], 12);
+        out++;
+        if (far + 1 >= n) break;
+        u32 id;
+        if (!locate(cur, &id, NULL)) { /* keep the rest as is */
+            for (u32 k = far + 1; k < n; k++) memcpy(pts[out++], pts[k], 12);
+            break;
+        }
+        cur_tri = id;
+        i = far + 1;
+    }
+    return out;
+}
+
+/* ------------------------------------------------------------------ cache */
+static CacheEntry *cache_get(u32 s, u32 g) {
+    for (u32 i = 0; i < CACHE_ENTRIES; i++)
+        if (N.cache[i].len && N.cache[i].start == s && N.cache[i].goal == g) { N.cache[i].stamp = ++N.cache_stamp; return &N.cache[i]; }
+    return NULL;
+}
+
+static void cache_put(u32 s, u32 g, const u32 *cor, u32 len) {
+    CacheEntry *e = &N.cache[0];
+    for (u32 i = 1; i < CACHE_ENTRIES; i++)
+        if (N.cache[i].stamp < e->stamp) e = &N.cache[i];
+    e->start = s;
+    e->goal = g;
+    e->len = len;
+    e->stamp = ++N.cache_stamp;
+    memcpy(e->tris, cor, len * 4);
+}
+
+/* ------------------------------------------------------------------ API */
+void osk_nav_default_config(OskNavConfig *c) {
+    memset(c, 0, sizeof *c);
+    c->max_cells = 32;
+    c->ext_radius = 2;
+    c->expansions_per_frame = 1024;
+    c->max_expansions = 6000;
+    c->agent_radius = 24.f;
+    c->loads_per_update = 2;
+}
+
+OskResult osk_nav_init(const OskNavConfig *cfg) {
+    osk_nav_shutdown();
+    memset(&N, 0, sizeof N);
+    if (cfg) N.cfg = *cfg;
+    else osk_nav_default_config(&N.cfg);
+    if (!N.cfg.max_cells || N.cfg.max_cells > MAX_SLOTS) N.cfg.max_cells = N.cfg.max_cells ? MAX_SLOTS : 32;
+    if (!N.cfg.expansions_per_frame) N.cfg.expansions_per_frame = 1024;
+    if (!N.cfg.max_expansions || N.cfg.max_expansions > NODE_CAP) N.cfg.max_expansions = N.cfg.max_expansions ? NODE_CAP : 6000;
+    if (!N.cfg.loads_per_update) N.cfg.loads_per_update = 2;
+    N.nodes = (Node *)malloc(sizeof(Node) * NODE_CAP);
+    N.hash = (s32 *)malloc(sizeof(s32) * HASH_CAP);
+    N.heap = (u32 *)malloc(sizeof(u32) * NODE_CAP * 3);
+    if (!N.nodes || !N.hash || !N.heap) { osk_nav_shutdown(); return OSK_ERR_NOMEM; }
+    N.tracked = sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP + sizeof(u32) * NODE_CAP * 3;
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)N.tracked);
+    N.ok = 1;
+    return OSK_OK;
+}
+
+void osk_nav_shutdown(void) {
+    if (!N.ok) return;
+    for (u32 i = 0; i < MAX_SLOTS; i++)
+        if (N.slots[i].state != SLOT_FREE || N.slots[i].key) slot_free(&N.slots[i]);
+    free(N.nodes); free(N.hash); free(N.heap);
+    osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)(sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP + sizeof(u32) * NODE_CAP * 3));
+    memset(&N, 0, sizeof N);
+}
+
+void osk_nav_set_location(u32 world, u32 cell) {
+    if (!N.ok) return;
+    if (N.world == world && N.cell == (world ? 0u : cell) && (world || cell)) return;
+    for (u32 i = 0; i < N.cfg.max_cells; i++)
+        if (N.slots[i].state != SLOT_FREE) slot_free(&N.slots[i]);
+    for (u32 i = 0; i < MAX_TICKETS; i++)
+        if (N.tickets[i].state == TK_QUEUED || N.tickets[i].state == TK_RUNNING) N.tickets[i].state = TK_FAILED;
+    N.search_active = 0;
+    N.world = world;
+    N.cell = world ? 0u : cell;
+    if (!world && cell) slot_load(0, cell, 1);
+}
+
+OskResult osk_nav_load_memory(const void *payload, u32 size) {
+    if (!N.ok) return OSK_ERR_GENERIC;
+    for (u32 i = 0; i < N.cfg.max_cells; i++)
+        if (N.slots[i].state != SLOT_FREE) slot_free(&N.slots[i]);
+    Slot *s = &N.slots[0];
+    s->data = (u8 *)malloc(size + 16);
+    if (!s->data) return OSK_ERR_NOMEM;
+    memcpy(s->data, payload, size);
+    s->size = size;
+    N.tracked += size;
+    N.stats.bytes += size;
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)size);
+    const OskNavHeader *h = (const OskNavHeader *)payload;
+    s->world = h->world;
+    s->cell = h->cell;
+    s->key = osk_nav_cell_key(h->world, h->cell);
+    slot_bind(s);
+    N.world = h->world;
+    N.cell = h->world ? 0u : h->cell;
+    return s->state == SLOT_READY ? OSK_OK : OSK_ERR_FORMAT;
+}
+
+static void stream_cells(const f32 focus[3]) {
+    if (!N.world || !focus) return;
+    s32 cx = (s32)floorf(focus[0] / OSK_CELL_SIZE), cy = (s32)floorf(focus[1] / OSK_CELL_SIZE), R = N.cfg.ext_radius;
+    /* drop far cells */
+    for (u32 i = 0; i < N.cfg.max_cells; i++) {
+        Slot *s = &N.slots[i];
+        if (s->state == SLOT_FREE) continue;
+        s32 gx = (s16)(s->cell >> 16), gy = (s16)(s->cell & 0xFFFF);
+        if (s->world != N.world || abs(gx - cx) > R + 1 || abs(gy - cy) > R + 1) slot_free(s);
+    }
+    u32 issued = 0;
+    for (s32 r = 0; r <= R && issued < N.cfg.loads_per_update; r++) /* nearest rings first */
+        for (s32 y = cy - r; y <= cy + r && issued < N.cfg.loads_per_update; y++)
+            for (s32 x = cx - r; x <= cx + r && issued < N.cfg.loads_per_update; x++) {
+                if (abs(x - cx) != r && abs(y - cy) != r) continue;
+                u64 key = osk_nav_cell_key(N.world, osk_rec_grid_key(x, y));
+                if (slot_find(key) || !osk_assets_find(key, NULL)) continue;
+                if (slot_load(N.world, osk_rec_grid_key(x, y), 0)) issued++;
+            }
+}
+
+static void ticket_finish(Ticket *t, const u32 *cor, u32 len) {
+    t->n = shortcut(cor[0], t->from, t->pts, funnel(cor, len, t->from, t->to, t->pts, OSK_NAV_MAX_PATH));
+    t->state = t->n ? TK_DONE : TK_FAILED;
+}
+
+void osk_nav_update(const f32 focus[3]) {
+    if (!N.ok) return;
+    u64 t0 = osk_time_us();
+    stream_cells(focus);
+    u32 used = 0;
+    while (used < N.cfg.expansions_per_frame) {
+        if (!N.search_active) { /* start the next queued ticket */
+            Ticket *t = NULL;
+            u32 ti = 0;
+            for (u32 i = 0; i < MAX_TICKETS; i++)
+                if (N.tickets[i].state == TK_QUEUED) { t = &N.tickets[i]; ti = i; break; }
+            if (!t) break;
+            u32 s, g;
+            f32 zs, zg;
+            N.stats.queries++;
+            if (!locate(t->from, &s, &zs) || !locate(t->to, &g, &zg)) { t->state = TK_FAILED; N.stats.queries_failed++; continue; }
+            t->from[2] = zs;
+            t->to[2] = zg;
+            const CacheEntry *ce = cache_get(s, g);
+            if (ce) { N.stats.cache_hits++; ticket_finish(t, ce->tris, ce->len); continue; }
+            if (s == g) { u32 c1[1] = {s}; ticket_finish(t, c1, 1); continue; }
+            t->state = TK_RUNNING;
+            N.search_ticket = ti;
+            search_begin(s, t->from, g, t->to);
+        }
+        Ticket *t = &N.tickets[N.search_ticket];
+        int r = search_step(N.cfg.expansions_per_frame - used, &used);
+        if (r == 0) break;
+        if (t->state != TK_RUNNING) continue; /* cancelled meanwhile */
+        if (r > 0) {
+            u32 s = N.corridor[0], g = N.corridor[N.corridor_len - 1];
+            cache_put(s, g, N.corridor, N.corridor_len);
+            ticket_finish(t, N.corridor, N.corridor_len);
+        } else {
+            t->state = TK_FAILED;
+            N.stats.queries_failed++;
+        }
+    }
+    N.stats.expansions_last = used;
+    u32 q = 0, loaded = 0, pending = 0;
+    for (u32 i = 0; i < MAX_TICKETS; i++) q += N.tickets[i].state == TK_QUEUED || N.tickets[i].state == TK_RUNNING;
+    for (u32 i = 0; i < N.cfg.max_cells; i++) { loaded += N.slots[i].state == SLOT_READY; pending += N.slots[i].state == SLOT_LOADING; }
+    N.stats.queue = q;
+    N.stats.cells_loaded = loaded;
+    N.stats.cells_pending = pending;
+    N.stats.update_us = (u32)(osk_time_us() - t0);
+}
+
+int osk_nav_locate(const f32 p[3], f32 *out_z) {
+    u32 id;
+    return N.ok && locate(p, &id, out_z);
+}
+
+u32 osk_nav_request(const f32 from[3], const f32 to[3]) {
+    if (!N.ok) return 0;
+    u32 a, b;
+    if (!locate(from, &a, NULL) || !locate(to, &b, NULL)) return 0;
+    for (u32 i = 0; i < MAX_TICKETS; i++) {
+        Ticket *t = &N.tickets[i];
+        if (t->state != TK_FREE) continue;
+        t->state = TK_QUEUED;
+        t->gen++;
+        if (!t->gen) t->gen = 1;
+        memcpy(t->from, from, 12);
+        memcpy(t->to, to, 12);
+        t->n = 0;
+        return ((u32)t->gen << 8) | (i + 1);
+    }
+    return 0;
+}
+
+static Ticket *ticket_of(u32 tk) {
+    u32 i = (tk & 0xFF) - 1;
+    if (!tk || i >= MAX_TICKETS || N.tickets[i].gen != (u16)(tk >> 8)) return NULL;
+    return &N.tickets[i];
+}
+
+int osk_nav_poll(u32 tk, f32 pts[][3], u32 max, u32 *n) {
+    Ticket *t = ticket_of(tk);
+    if (!t || t->state == TK_FREE) return -1;
+    if (t->state == TK_QUEUED || t->state == TK_RUNNING) return 0;
+    if (t->state == TK_FAILED) { t->state = TK_FREE; return -1; }
+    u32 k = t->n < max ? t->n : max;
+    memcpy(pts, t->pts, (size_t)k * 12);
+    *n = k;
+    t->state = TK_FREE;
+    return 1;
+}
+
+void osk_nav_cancel(u32 tk) {
+    Ticket *t = ticket_of(tk);
+    if (t) t->state = TK_FREE;
+}
+
+u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
+    if (!N.ok) return 0;
+    u64 t0 = osk_time_us();
+    u32 s, g;
+    f32 a[3], b[3];
+    memcpy(a, from, 12);
+    memcpy(b, to, 12);
+    N.stats.queries++;
+    if (!locate(a, &s, &a[2]) || !locate(b, &g, &b[2])) { N.stats.queries_failed++; return 0; }
+    u32 n = 0;
+    if (s == g) {
+        u32 c1[1] = {s};
+        n = funnel(c1, 1, a, b, pts, max);
+    } else {
+        int was = N.search_active; /* a synchronous query aborts a running ticket search: requeue it */
+        if (was && N.tickets[N.search_ticket].state == TK_RUNNING) N.tickets[N.search_ticket].state = TK_QUEUED;
+        search_begin(s, a, g, b);
+        u32 used = 0;
+        int r;
+        while ((r = search_step(N.cfg.max_expansions, &used)) == 0) {}
+        if (r > 0) n = shortcut(s, a, pts, funnel(N.corridor, N.corridor_len, a, b, pts, max));
+        else N.stats.queries_failed++;
+    }
+    u32 us = (u32)(osk_time_us() - t0);
+    if (us > N.stats.max_query_us) N.stats.max_query_us = us;
+    return n;
+}
+
+u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView *out, u32 max) {
+    u32 n = 0;
+    if (!N.ok) return 0;
+    f32 r2 = radius * radius;
+    for (u32 si = 0; si < N.cfg.max_cells && n < max; si++) {
+        const Slot *s = &N.slots[si];
+        if (s->state != SLOT_READY) continue;
+        for (u32 i = 0; i < s->h->furn_count && n < max; i++) {
+            const OskNavFurn *f = &s->furn[i];
+            if (f->flags & OSK_FURNF_DISABLED) continue;
+            if (kind_mask && !(kind_mask & (1u << f->kind))) continue;
+            f32 dx = f->pos[0] - p[0], dy = f->pos[1] - p[1], dz = f->pos[2] - p[2];
+            if (dx * dx + dy * dy > r2 || fabsf(dz) > 384.f) continue;
+            out[n].furn = f;
+            out[n].markers = s->markers + f->marker_first;
+            out[n].cell_slot = si;
+            n++;
+        }
+    }
+    return n;
+}
+
+const OskNavStats *osk_nav_stats(void) { return &N.stats; }

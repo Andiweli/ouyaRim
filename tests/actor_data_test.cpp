@@ -12,11 +12,13 @@
 #include <string>
 #include <sys/stat.h>
 #include <vector>
+#include <unistd.h>
 
 #include "oskview/png_io.h"
 
 extern "C" {
 #include "actor/actor.h"
+#include "actor/nav.h"
 #include "asset/pak.h"
 #include "asset/resource.h"
 #include "asset/stream.h"
@@ -342,6 +344,29 @@ static int count_loaded_scheduled(int print) {
     return n;
 }
 
+// F5: navmesh cells stream on the IO thread: give it wall time (the frame loop itself does not sleep).
+static void wait_nav(int ms) {
+    for (int i = 0; i < ms && (osk_nav_stats()->cells_pending || i < 20); i++) { osk_stream_pump(20000); usleep(1000); }
+}
+
+static const char *kFurnName[] = {"other", "chair", "bench", "bed", "bedroll", "lean", "forge", "anvil", "grindstone", "chop",
+                                  "tanning", "cook", "alchemy", "enchant", "workbench"};
+static int g_furn_seen[16];
+// F5: actors using furniture right now (state 3 entering .. 5 leaving); prints them.
+static int count_furniture(const char *when) {
+    int n = 0;
+    std::printf("  furniture %s:", when);
+    for (u32 i = 0; i < 64; i++) {
+        OskActorInfo ai;
+        if (!osk_actors_debug_info(i, &ai) || ai.furn_state < 3) continue;
+        n++;
+        g_furn_seen[ai.furn_kind & 15]++;
+        std::printf(" %08X:%s(%u)", ai.ref_id, kFurnName[ai.furn_kind % 15], ai.furn_state);
+    }
+    std::printf("  -> %d\n", n);
+    return n;
+}
+
 static u32 g_events = 0, g_foot = 0;
 static void on_event(void *, u32, const char *ev, const f32 *) {
     g_events++;
@@ -374,7 +399,18 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     CHECK(osk_actors_sim_info(0x1348A, &si) && si.world == 0x3C);                           // Hod: sawmill sandbox
     CHECK(osk_actors_sim_info(0x1348C, &si) && si.world == 0x3C);                           // Faendal: FaendalWork7x12
     CHECK(osk_actors_sim_info(0x13491, &si) && si.cell == 0x133C6);                         // Sven: plays at the inn
-    run_frames(600, v, player, col, &dl);
+    for (int k = 0; k < 6; k++) { run_frames(100, v, player, col, &dl); wait_nav(200); }
+    run_frames(1200, v, player, col, &dl); // 20 s: walk to furniture, enter
+    int noon_furn = count_furniture("riverwood 12:00 after 30 s");
+    {
+        const OskActorStats *as = osk_actors_stats();
+        std::printf("riverwood 12:00 nav: requests %u paths %u failed %u, furniture picks %u entered %u, nav update %u us, "
+                    "%u cells resident\n", as->nav_requests, as->nav_paths, as->nav_failed, as->furn_picks, as->furn_entered,
+                    as->nav_us, osk_nav_stats()->cells_loaded);
+        CHECK(as->nav_paths > 0 && osk_nav_stats()->cells_loaded >= 9);
+        CHECK(as->furn_picks > 0);
+    }
+    (void)noon_furn;
     std::printf("riverwood 12:00: active %u (scheduled loaded %u of %u) visible %u draws %u (rigid %u) events %u (footsteps %u) "
                 "sim %u us update %u us\n", st->active, st->sched_loaded, st->sched_actors, st->visible, st->draws, st->attachments,
                 g_events, g_foot, st->sim_us, st->update_us);
@@ -390,7 +426,19 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     run_frames(1, v, player, col, &dl);
     u64 jump_us = osk_time_us() - t0;
     u32 jump_sim = st->sim_us;
-    run_frames(900, v, player, col, &dl); // 15 s: loaded actors walk to their door or vanish out of view
+    for (int k = 0; k < 9; k++) { // 15 s: loaded actors walk to their door or vanish out of view
+        run_frames(100, v, player, col, &dl);
+        for (u32 i = 0; i < 64; i++) {
+            OskActorInfo ai;
+            if (osk_actors_debug_info(i, &ai) && ai.ref_id == 0x13482)
+            {
+                f32 tz = 0, n[3];
+                int ok = osk_collision_terrain_height(col, ai.pos[0], ai.pos[1], &tz, n);
+                std::printf("    alvor t+%d: pos %.0f %.0f %.0f mode %u speed %.0f path %u furn %u/%u terrain %d %.0f walk %.2f\n", (k + 1) * 100, ai.pos[0], ai.pos[1],
+                            ai.pos[2], ai.mode, ai.speed, ai.path_points, ai.furn_state, ai.furn_kind, ok, tz, ai.walk_w);
+            }
+        }
+    }
     print_town("23:30 after 15 s");
     std::printf("riverwood 23:30: active %u scheduled loaded %u, transitions %u, time-jump frame %llu us (sim %u us)\n", st->active,
                 st->sched_loaded, st->sched_transitions - tr0, (unsigned long long)jump_us, jump_sim);
@@ -409,6 +457,9 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     make_view(iv, ieye, iat);
     f32 iplayer[3] = {-300.f, -200.f, 0.f};
     run_frames(120, iv, iplayer, nullptr, &dl);
+    run_frames(1800, iv, iplayer, nullptr, &dl); // F5: 30 s: patrons walk to chairs / benches and sit down
+    int inn_furn = count_furniture("Sleeping Giant Inn 21:30 after 32 s");
+    CHECK(inn_furn >= 2);
     print_town("21:30 inside the Sleeping Giant Inn");
     std::printf("inn: location cell %08X active %u scheduled loaded %u\n", st->location_cell, st->active, st->sched_loaded);
     CHECK(st->location_cell == 0x133C6);
@@ -420,6 +471,30 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     osk_actors_set_location(0x3C, 0);
     run_frames(2, v, player, col, &dl);
     CHECK(osk_actors_sim_info(0x13482, &si) && !si.loaded && si.cell == 0x133C6);
+    // F5: 23:30 in Gerdur's house (0x133C7): Gerdur's sleep package puts her in a bed.
+    osk_actors_set_game_time(23.5f, 0);
+    run_frames(2, v, player, col, &dl);
+    osk_actors_set_location(0, 0x133C7);
+    run_frames(1800, iv, iplayer, nullptr, &dl);
+    int sleepers = 0;
+    for (u32 i = 0; i < 64; i++) {
+        OskActorInfo ai;
+        if (osk_actors_debug_info(i, &ai) && ai.furn_state >= 3 && (ai.furn_kind == OSK_FURN_BED || ai.furn_kind == OSK_FURN_BEDROLL)) sleepers++;
+    }
+    count_furniture("Gerdur's house 23:30 after 30 s");
+    for (u32 i = 0; i < 64; i++) {
+        OskActorInfo ai;
+        if (osk_actors_debug_info(i, &ai))
+            std::printf("    house: %08X pos %.0f %.0f %.0f mode %u package %08X furn %u/%u path %u\n", ai.ref_id, ai.pos[0], ai.pos[1],
+                        ai.pos[2], ai.mode, ai.package, ai.furn_state, ai.furn_kind, ai.path_points);
+    }
+    std::printf("    house nav: %u cells %u tris\n", osk_nav_stats()->cells_loaded, osk_nav_stats()->tris_loaded);
+    CHECK(sleepers >= 1);
+    std::printf("furniture kinds used during the test:");
+    for (int k = 0; k < 15; k++) if (g_furn_seen[k]) std::printf(" %s", kFurnName[k]);
+    std::printf("\n");
+    osk_actors_set_location(0x3C, 0);
+    run_frames(2, v, player, col, &dl);
     osk_actors_shutdown();
 }
 

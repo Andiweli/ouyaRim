@@ -2,6 +2,7 @@
  * location tracking, locomotion speeds, turning, events, rigid attachments). */
 #include "actor/actor.h"
 #include "actor/schedule.h"
+#include "actor/nav.h"
 
 #include <osk/actors.h>
 #include <osk/packages.h>
@@ -39,6 +40,8 @@
 #define SPAWN_CANDIDATES 128
 #define MAX_ATTACH 4          /* rigid attachments per actor */
 #define REMEMBER 64           /* last positions of despawned unscheduled actors */
+#define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
+#define MAX_RESERVE 96        /* F5: furniture marker reservations */
 
 /* ------------------------------------------------------------------ animation sets (per skeleton) */
 typedef struct AnimSetDesc {
@@ -101,6 +104,40 @@ static const AnimSetDesc kSetDescs[] = {
 
 enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_COUNT };
 
+/* F5: furniture clips (human skeletons only), per furniture "use": enter, loop, exit. Paths are tried with the
+ * skeleton's sex folder first ("female/" or "male/"), then the shared animations folder. All are in anims.osk already
+ * (F2's "animations/ *" wildcard lines). */
+enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, FU_BEDROLL, FU_LEAN_WALL, FU_LEAN_TABLE,
+       FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT, FU_COUNT };
+enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_COUNT };
+static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
+    {"chair_frontentervar1", "chair_idlebasevar2", "chair_frontexit"},
+    {"chair_leftenter", "chair_idlebasevar2", "chair_leftexit"},
+    {"chair_rightenter", "chair_idlebasevar2", "chair_rightexit"},
+    {"bed_leftenter", "bed_leftsleep", "bed_leftexit"},
+    {"bed_rightenter", "bed_rightsleep", "bed_rightexit"},
+    {"bedroll_frontenter", "bedroll_frontsleep", "bedroll_frontexit"},
+    {"wall_idlebackenter", "wall_idlebackloop", "wall_idlebackexit"},
+    {"idleleantable_enter", "idleleantable", "idleleantable_exit"},
+    {"railleanenter", "railleanidle", "railleanexit"},
+    {"blacksmith_enter", "blacksmithforgehammer", "blacksmithforgeexit"},
+    {"blacksmithanvilenter", "blacksmithanvilhammer", "blacksmithanvilexit"},
+    {"blacksmithsharpeningwheelenter", "blacksmithsharpeningwheelspin", "blacksmithsharpeningwheelexit"},
+    {"animobjectchopstart", "animobjectchoploop", "animobjectchopstop"},
+    {"craftingtanningentera", "craftingtanningidlea", "craftingtanningexita"},
+    {"craftingcookingpotenter", "craftingcookingpotstir", "craftingcookingpotexit"},
+    {"craftingalchemybenchenter", "craftingalchemybenchidle", "craftingalchemybenchexit"},
+    {"craftingenchantingbenchenter", "craftingenchantingbenchidle", "craftingenchantingbenchexit"},
+};
+
+typedef struct FurnClip {
+    OskAnimClip clip;
+    void *mem;
+    f32 dpos[2], dyaw;          /* root motion over the whole clip (model space, +Y forward; yaw about +Z) */
+    f32 pelvis_z;               /* pelvis height above the root at t = 0 (loop clips: sitting on the root vs above) */
+    u8 ok;
+} FurnClip;
+
 typedef struct AnimSet {
     u64 skel_key;
     int ok;
@@ -111,6 +148,7 @@ typedef struct AnimSet {
     f32 turn_rate;              /* rad/s used when turning in place */
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
+    FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
 } AnimSet;
 
 /* ------------------------------------------------------------------ skin cache (CPU side of a skinned mesh) */
@@ -159,7 +197,26 @@ typedef struct Actor {
     OskAnimMat34 *model;           /* MAX_BONES persistent model matrices */
     OskResMesh att_res[MAX_ATTACH];
     u16 att_bone[MAX_ATTACH];
+    /* F5: navmesh path */
+    u32 nav_ticket;                /* pending path request, 0 none */
+    u8 path_n, path_i, path_wait, furn_state;
+    f32 path[PATH_MAX_PTS][3];
+    f32 goal[3];                   /* final destination of the current move */
+    f32 path_t;                    /* time waiting for the path */
+    /* F5: furniture use */
+    u8 furn_use, furn_marker, furn_kind, pending_apply;
+    u8 proc;                       /* procedure class of the active package (0 none) */
+    s16 furn_res;                  /* reservation slot, -1 none */
+    u32 furn_ref;
+    f32 furn_pos[3], furn_heading; /* marker */
+    f32 furn_from[3], furn_from_h; /* enter start / exit end pose */
+    f32 furn_t, furn_timer, furn_w;
+    u8 furn_clip;                  /* FC_* playing */
 } Actor;
+
+enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
+
+typedef struct Reserve { u32 furn_ref; u8 marker; u32 actor_ref; } Reserve;
 
 typedef struct JobBatch {
     u32 first, count;
@@ -201,6 +258,8 @@ static struct {
     u32 frame;
     OskActorStats stats;
     size_t tracked;
+    int nav_ok;                    /* F5: osk_nav initialised */
+    Reserve reserve[MAX_RESERVE];
 } G;
 
 /* ------------------------------------------------------------------ helpers */
@@ -254,6 +313,40 @@ static f32 clip_speed(const OskAnimClip *c, const OskAnimSkeleton *s) {
     return sqrtf(d[0] * d[0] + d[1] * d[1]) / (c->duration * 0.999f);
 }
 
+/* F5: furniture clips for a human set (sex folder first, then the shared folder). */
+static void load_furn_clips(AnimSet *S, int female) {
+    S->furn = (FurnClip *)calloc(FU_COUNT * FC_COUNT, sizeof(FurnClip));
+    if (!S->furn) return;
+    G.tracked += sizeof(FurnClip) * FU_COUNT * FC_COUNT;
+    u32 loaded = 0;
+    for (int u = 0; u < FU_COUNT; u++)
+        for (int c = 0; c < FC_COUNT; c++) {
+            FurnClip *fc = &S->furn[u * FC_COUNT + c];
+            char a[160], b[160], d[160];
+            snprintf(a, sizeof a, "meshes/actors/character/animations/%s/%s.hkx", female ? "female" : "male", kFurnClips[u][c]);
+            snprintf(b, sizeof b, "meshes/actors/character/animations/%s/%s.hkx", female ? "male" : "female", kFurnClips[u][c]);
+            snprintf(d, sizeof d, "meshes/actors/character/animations/%s.hkx", kFurnClips[u][c]);
+            const char *names[3] = {a, d, b};
+            /* the same shared clip binds to both human skeletons: reuse the male set's copy when present */
+            if (!clip_try(names, 3, &fc->mem, &fc->clip, &S->skel)) continue;
+            fc->ok = 1;
+            loaded++;
+            f32 dp[3] = {0, 0, 0}, yaw = 0.f;
+            osk_anim_root_motion(&fc->clip, &S->skel, 0.f, fc->clip.duration * 0.999f, 0, dp, &yaw);
+            fc->dpos[0] = dp[0];
+            fc->dpos[1] = dp[1];
+            fc->dyaw = yaw;
+            int pel = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Pelvis [Pelv]"));
+            if (pel >= 0 && G.poses && G.model_mem) {
+                osk_anim_pose_bind(&S->skel, &G.poses[0]);
+                osk_anim_sample(&fc->clip, 0.f, &G.poses[0]);
+                osk_anim_model_matrices(&S->skel, &G.poses[0], G.model_mem);
+                fc->pelvis_z = G.model_mem[pel][11];
+            }
+        }
+    OSK_LOGI("actor: %u/%u furniture clips for the %s set", loaded, FU_COUNT * FC_COUNT, female ? "female" : "male");
+}
+
 /* Returns the set index for a skeleton .hkx key, loading it on first use (init only). -1 = unavailable. */
 static int set_for(u64 skel_key, int load) {
     for (u32 i = 0; i < G.set_count; i++)
@@ -296,6 +389,7 @@ static int set_for(u64 skel_key, int load) {
     if (S->turn_rate < 0.5f || S->turn_rate > 6.f) S->turn_rate = S->turn_clip_rate = 2.0f;
     if (S->turn_rate < 1.5f) S->turn_rate = 1.5f; /* human 60-degree turns rotate 0.5 rad/s: play them faster */
     S->ok = 1;
+    if (strstr(d->skeleton, "actors/character/character assets")) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
     OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %.0f u/s, run %s %.0f u/s, turn %s %.1f rad/s)", d->skeleton,
              S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration, (double)S->walk_speed, S->have[CLIP_RUN] ? "yes" : "no",
              (double)S->run_speed, (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) ? "yes" : "no", (double)S->turn_rate);
@@ -460,7 +554,15 @@ static s16 sim_index(u32 ref) {
     return i < G.sim_count && G.sims[i].row ? (s16)i : (s16)-1;
 }
 
+static void reserve_drop(Actor *a);
+
 static void actor_release(Actor *a) {
+    reserve_drop(a);
+    if (a->nav_ticket) osk_nav_cancel(a->nav_ticket);
+    if (a->furn_state >= FS_ENTER) { /* despawned while using furniture: the low state stands up at the marker */
+        memcpy(a->pos, a->furn_from, sizeof a->pos);
+        a->heading = a->furn_from_h;
+    }
     for (u32 m = 0; m < a->mesh_count; m++) {
         if (a->res[m]) osk_res_release(a->res[m]);
         if (a->skin[m] >= 0 && G.skins[a->skin[m]].refs) G.skins[a->skin[m]].refs--;
@@ -483,6 +585,7 @@ static void actor_release(Actor *a) {
     memset(a, 0, sizeof *a);
     a->model = model;
     a->sim = -1;
+    a->furn_res = -1;
 }
 
 static void apply_entry(Actor *a, int entry);
@@ -497,6 +600,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->set = (u8)set;
     a->sim = sim_index(ref_id);
     a->entry = -1;
+    a->furn_res = -1;
     memcpy(a->pos, r->pos, sizeof a->pos);
     memcpy(a->home, r->pos, sizeof a->home);
     a->heading = r->rot[2];
@@ -651,6 +755,8 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
 /* ------------------------------------------------------------------ schedules (F4) */
 static u32 sched_allow(void) { return G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0u; }
 
+static f32 approach(f32 v, f32 target, f32 k) { return v + (target - v) * (k > 1.f ? 1.f : k); }
+
 static int sim_visible(void *user, const f32 pos[3]) {
     (void)user;
     if (!G.view) return 0;
@@ -660,20 +766,318 @@ static int sim_visible(void *user, const f32 pos[3]) {
     return sphere_visible(G.view, c, 100.f);
 }
 
+/* ------------------------------------------------------------------ F5: navmesh moves */
+/* Starts a move to (x, y, z): asks engine/actor/nav for a path; without navmesh at either end the actor walks
+ * straight (F4 behaviour). The waypoints replace a->target one by one. */
+static void move_to(Actor *a, f32 x, f32 y, f32 z) {
+    a->goal[0] = x; a->goal[1] = y; a->goal[2] = z;
+    a->target[0] = x; a->target[1] = y;
+    a->path_n = a->path_i = 0;
+    a->path_wait = 0;
+    a->path_t = 0.f;
+    if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+    if (!G.nav_ok) return;
+    f32 to[3] = {x, y, z};
+    a->nav_ticket = osk_nav_request(a->pos, to);
+    if (a->nav_ticket) { a->path_wait = 1; G.stats.nav_requests++; }
+}
+
+static void path_poll(Actor *a) {
+    if (!a->nav_ticket) return;
+    f32 pts[OSK_NAV_MAX_PATH][3];
+    u32 n = 0;
+    int r = osk_nav_poll(a->nav_ticket, pts, OSK_NAV_MAX_PATH, &n);
+    if (r == 0) return;
+    a->nav_ticket = 0;
+    a->path_wait = 0;
+    if (r < 0 || !n) { G.stats.nav_failed++; return; } /* straight walk to the goal */
+    if (n > PATH_MAX_PTS) n = PATH_MAX_PTS; /* the rest is re-planned from the last kept point */
+    memcpy(a->path, pts, (size_t)n * 12);
+    a->path_n = (u8)n;
+    a->path_i = 0;
+    a->target[0] = a->path[0][0];
+    a->target[1] = a->path[0][1];
+    G.stats.nav_paths++;
+}
+
+/* Next waypoint; returns 0 at the end of the path (re-plans when the path was truncated short of the goal). */
+static int path_next(Actor *a) {
+    if (a->path_i + 1 < a->path_n) {
+        a->path_i++;
+        a->target[0] = a->path[a->path_i][0];
+        a->target[1] = a->path[a->path_i][1];
+        return 1;
+    }
+    f32 dx = a->goal[0] - a->pos[0], dy = a->goal[1] - a->pos[1];
+    if (a->path_n && dx * dx + dy * dy > 96.f * 96.f) { move_to(a, a->goal[0], a->goal[1], a->goal[2]); return 1; }
+    return 0;
+}
+
+/* Ground under (x, y): terrain / static collision, else the navmesh. */
+static f32 ground_any(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
+    f32 z = ground_z(col, x, y, z_hint, ok);
+    if (!G.nav_ok) return z;
+    /* the navmesh also covers platforms, bridges and floors the terrain probe misses: trust it when it is close to
+     * where the actor stands and the terrain is not */
+    f32 p[3] = {x, y, z_hint}, nz;
+    if (osk_nav_locate(p, &nz) && fabsf(nz - z_hint) < 48.f && (!*ok || fabsf(z - nz) > 24.f)) { *ok = 1; return nz; }
+    return *ok ? z : z_hint;
+}
+
+/* ------------------------------------------------------------------ F5: furniture */
+static int reserve_find(u32 ref, u8 m) {
+    for (int i = 0; i < MAX_RESERVE; i++)
+        if (G.reserve[i].furn_ref == ref && G.reserve[i].marker == m) return i;
+    return -1;
+}
+
+static void reserve_drop(Actor *a) {
+    if (a->furn_res >= 0 && a->furn_res < MAX_RESERVE && G.reserve[a->furn_res].actor_ref == a->ref_id)
+        memset(&G.reserve[a->furn_res], 0, sizeof(Reserve));
+    a->furn_res = -1;
+}
+
+static s16 reserve_take(u32 ref, u8 m, u32 actor) {
+    if (reserve_find(ref, m) >= 0) return -1;
+    for (int i = 0; i < MAX_RESERVE; i++)
+        if (!G.reserve[i].furn_ref) { G.reserve[i].furn_ref = ref; G.reserve[i].marker = m; G.reserve[i].actor_ref = actor; return (s16)i; }
+    return -1;
+}
+
+static u32 furn_kinds_for(u8 proc) {
+    switch (proc) {
+    case OSK_PROC_SLEEP: return (1u << OSK_FURN_BED) | (1u << OSK_FURN_BEDROLL);
+    case OSK_PROC_SIT: case OSK_PROC_EAT: return (1u << OSK_FURN_CHAIR) | (1u << OSK_FURN_BENCH);
+    case OSK_PROC_SANDBOX: case OSK_PROC_IDLE_MARKER:
+        return (1u << OSK_FURN_CHAIR) | (1u << OSK_FURN_BENCH) | (1u << OSK_FURN_LEAN) | (1u << OSK_FURN_FORGE) |
+               (1u << OSK_FURN_ANVIL) | (1u << OSK_FURN_GRINDSTONE) | (1u << OSK_FURN_CHOP) | (1u << OSK_FURN_TANNING) |
+               (1u << OSK_FURN_COOK) | (1u << OSK_FURN_ALCHEMY) | (1u << OSK_FURN_ENCHANT) | (1u << OSK_FURN_WORKBENCH);
+    default: return 0;
+    }
+}
+
+/* Clip set + approach side for a marker. side: 0 front, 1 behind, 2 right, 3 left. */
+static int furn_use_for(u8 kind, const OskNavMarker *m, int *side) {
+    u16 e = m->entry;
+    *side = (e & OSK_FURN_ENTRY_FRONT) ? 0 : (e & OSK_FURN_ENTRY_BEHIND) ? 1 : (e & OSK_FURN_ENTRY_RIGHT) ? 2 : 3;
+    switch (kind) {
+    case OSK_FURN_CHAIR: case OSK_FURN_BENCH:
+        if (e & OSK_FURN_ENTRY_FRONT) { *side = 0; return FU_SIT_FRONT; }
+        if (e & OSK_FURN_ENTRY_LEFT) { *side = 3; return FU_SIT_LEFT; }
+        if (e & OSK_FURN_ENTRY_RIGHT) { *side = 2; return FU_SIT_RIGHT; }
+        return FU_SIT_FRONT;
+    case OSK_FURN_BED:
+        if (e & OSK_FURN_ENTRY_RIGHT) { *side = 2; return FU_BED_RIGHT; }
+        *side = 3;
+        return FU_BED_LEFT;
+    case OSK_FURN_BEDROLL: return FU_BEDROLL;
+    case OSK_FURN_LEAN: return m->type == OSK_FURN_MARK_LEAN ? FU_LEAN_WALL : FU_LEAN_TABLE;
+    case OSK_FURN_FORGE: case OSK_FURN_WORKBENCH: return FU_FORGE;
+    case OSK_FURN_ANVIL: return FU_ANVIL;
+    case OSK_FURN_GRINDSTONE: return FU_GRIND;
+    case OSK_FURN_CHOP: return FU_CHOP;
+    case OSK_FURN_TANNING: return FU_TANNING;
+    case OSK_FURN_COOK: return FU_COOK;
+    case OSK_FURN_ALCHEMY: return FU_ALCHEMY;
+    case OSK_FURN_ENCHANT: return FU_ENCHANT;
+    default: return -1;
+    }
+}
+
+static const FurnClip *furn_clip(const Actor *a, int c) {
+    const AnimSet *S = &G.sets[a->set];
+    if (!S->furn || a->furn_use >= FU_COUNT) return NULL;
+    const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + c];
+    return fc->ok ? fc : NULL;
+}
+
+/* world offset of a model-space displacement (x right, y forward) for heading h */
+static void local_to_world(f32 h, f32 dx, f32 dy, f32 out[2]) {
+    out[0] = dx * cosf(h) + dy * sinf(h);
+    out[1] = -dx * sinf(h) + dy * cosf(h);
+}
+
+/* Picks a free furniture marker near `around` for the kinds in mask, reserves it and starts walking there.
+ * Owned furniture: prefers the actor's own (XOWN = its NPC). Returns 1 when a marker was taken. */
+static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, const OskCollisionWorld *col) {
+    if (!G.nav_ok || !mask || !G.sets[a->set].furn) return 0;
+    OskNavFurnView fv[64];
+    u32 n = osk_nav_furniture(around, radius, mask, fv, 64);
+    int best_i = -1, best_m = 0;
+    f32 best = 1e30f;
+    for (u32 i = 0; i < n; i++)
+        for (u32 m = 0; m < fv[i].furn->marker_count; m++) {
+            const OskNavMarker *mk = &fv[i].markers[m];
+            if (reserve_find(fv[i].furn->ref, (u8)m) >= 0) continue;
+            int side;
+            int use = furn_use_for(fv[i].furn->kind, mk, &side);
+            if (use < 0 || !G.sets[a->set].furn[use * FC_COUNT + FC_LOOP].ok) continue;
+            f32 dx = mk->pos[0] - a->pos[0], dy = mk->pos[1] - a->pos[1];
+            f32 score = dx * dx + dy * dy;
+            if (fv[i].furn->owner && fv[i].furn->owner == a->npc_id) score *= 0.01f;   /* own bed / chair */
+            score *= 0.5f + rng_f(&a->rng);                                            /* spread actors over spots */
+            if (score < best) { best = score; best_i = (int)i; best_m = (int)m; }
+        }
+    if (best_i < 0) return 0;
+    const OskNavFurn *f = fv[best_i].furn;
+    const OskNavMarker *mk = &fv[best_i].markers[best_m];
+    s16 res = reserve_take(f->ref, (u8)best_m, a->ref_id);
+    if (res < 0) return 0;
+    int side;
+    reserve_drop(a);
+    a->furn_res = res;
+    a->furn_use = (u8)furn_use_for(f->kind, mk, &side);
+    a->furn_kind = f->kind;
+    a->furn_ref = f->ref;
+    a->furn_marker = (u8)best_m;
+    memcpy(a->furn_pos, mk->pos, sizeof a->furn_pos);
+    a->furn_heading = mk->heading;
+    /* the enter pose: undo the enter clip's root motion from the marker; clips without root motion start one step
+     * away on the entry side, facing the marker heading */
+    const FurnClip *ec = furn_clip(a, FC_ENTER), *lc = furn_clip(a, FC_LOOP);
+    if (lc && lc->pelvis_z > 25.f && a->furn_kind != OSK_FURN_BED && a->furn_kind != OSK_FURN_BEDROLL) {
+        /* the loop clip sits above its root: the root stays on the floor under the marker */
+        int ok = 0;
+        f32 gz = ground_any(col, mk->pos[0], mk->pos[1], mk->pos[2] - 20.f, &ok);
+        if (ok && gz < mk->pos[2]) a->furn_pos[2] = gz;
+    }
+    f32 dl = ec ? sqrtf(ec->dpos[0] * ec->dpos[0] + ec->dpos[1] * ec->dpos[1]) : 0.f;
+    if (ec && dl > 8.f) {
+        a->furn_from_h = wrap_pi(mk->heading + ec->dyaw);
+        f32 w[2];
+        local_to_world(wrap_pi(mk->heading + 0.5f * ec->dyaw), ec->dpos[0], ec->dpos[1], w);
+        a->furn_from[0] = a->furn_pos[0] - w[0];
+        a->furn_from[1] = a->furn_pos[1] - w[1];
+    } else {
+        static const f32 kDir[4][2] = {{0.f, 1.f}, {0.f, -1.f}, {1.f, 0.f}, {-1.f, 0.f}};
+        f32 w[2];
+        local_to_world(mk->heading, kDir[side][0] * 64.f, kDir[side][1] * 64.f, w);
+        a->furn_from[0] = a->furn_pos[0] + w[0];
+        a->furn_from[1] = a->furn_pos[1] + w[1];
+        a->furn_from_h = mk->heading;
+    }
+    int ok = 0;
+    f32 gz = ground_any(col, a->furn_from[0], a->furn_from[1], a->furn_pos[2], &ok);
+    a->furn_from[2] = ok ? gz : a->pos[2];
+    a->furn_state = FS_GOTO;
+    a->mode = MODE_WALK;
+    a->hidden_t = a->blocked_t = 0.f;
+    move_to(a, a->furn_from[0], a->furn_from[1], a->furn_from[2]);
+    G.stats.furn_picks++;
+    return 1;
+}
+
+static void furn_start_exit(Actor *a) {
+    const FurnClip *xc = furn_clip(a, FC_EXIT);
+    f32 dl = xc ? sqrtf(xc->dpos[0] * xc->dpos[0] + xc->dpos[1] * xc->dpos[1]) : 0.f;
+    if (xc && dl > 8.f) { /* the exit end pose follows the clip's root motion */
+        a->furn_from_h = wrap_pi(a->furn_heading - xc->dyaw);
+        f32 w[2];
+        local_to_world(wrap_pi(a->furn_heading - 0.5f * xc->dyaw), xc->dpos[0], xc->dpos[1], w);
+        a->furn_from[0] = a->furn_pos[0] + w[0];
+        a->furn_from[1] = a->furn_pos[1] + w[1];
+    }
+    a->furn_state = FS_EXIT;
+    a->furn_clip = FC_EXIT;
+    a->furn_t = 0.f;
+}
+
+static void furn_cancel(Actor *a) {
+    reserve_drop(a);
+    a->furn_state = FS_NONE;
+    a->furn_w = 0.f;
+}
+
+/* Furniture states after the walk. Returns 1 while the actor is busy with its marker. */
+static int furn_update(Actor *a, f32 dt) {
+    const FurnClip *c;
+    f32 dur, s;
+    switch (a->furn_state) {
+    case FS_ALIGN: { /* turn to the enter pose, then step onto it */
+        f32 dh = wrap_pi(a->furn_from_h - a->heading), turn = 3.0f * dt;
+        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
+        if (fabsf(dh) < 0.15f) {
+            memcpy(a->pos, a->furn_from, sizeof a->pos);
+            a->heading = a->furn_from_h;
+            a->furn_state = FS_ENTER;
+            a->furn_clip = FC_ENTER;
+            a->furn_t = 0.f;
+            G.stats.furn_entered++;
+            if (!furn_clip(a, FC_ENTER)) { a->furn_state = FS_LOOP; a->furn_clip = FC_LOOP; }
+        }
+        return 1;
+    }
+    case FS_ENTER:
+        c = furn_clip(a, FC_ENTER);
+        dur = c ? c->clip.duration : 0.5f;
+        a->furn_t += dt;
+        a->furn_w = approach(a->furn_w, 1.f, dt * 5.f);
+        s = dur > 0.f ? a->furn_t / dur : 1.f;
+        if (s > 1.f) s = 1.f;
+        for (int k = 0; k < 3; k++) a->pos[k] = a->furn_from[k] + (a->furn_pos[k] - a->furn_from[k]) * s;
+        a->heading = wrap_pi(a->furn_from_h + wrap_pi(a->furn_heading - a->furn_from_h) * s);
+        if (a->furn_t >= dur) {
+            a->furn_state = FS_LOOP;
+            a->furn_clip = FC_LOOP;
+            a->furn_t = 0.f;
+            a->furn_timer = 20.f + 40.f * rng_f(&a->rng); /* sandbox: use it for a while */
+        }
+        return 1;
+    case FS_LOOP:
+        a->furn_w = approach(a->furn_w, 1.f, dt * 5.f);
+        memcpy(a->pos, a->furn_pos, sizeof a->pos);
+        a->heading = a->furn_heading;
+        c = furn_clip(a, FC_LOOP);
+        a->furn_t = c ? osk_anim_time(&c->clip, a->furn_t + dt, 1) : 0.f;
+        if (a->furn_timer > 0.f && (a->furn_timer -= dt) <= 0.f) furn_start_exit(a);
+        return 1;
+    case FS_EXIT:
+        c = furn_clip(a, FC_EXIT);
+        dur = c ? c->clip.duration : 0.5f;
+        a->furn_t += dt;
+        s = dur > 0.f ? a->furn_t / dur : 1.f;
+        if (s > 1.f) s = 1.f;
+        for (int k = 0; k < 3; k++) a->pos[k] = a->furn_pos[k] + (a->furn_from[k] - a->furn_pos[k]) * s;
+        a->heading = wrap_pi(a->furn_heading + wrap_pi(a->furn_from_h - a->furn_heading) * s);
+        if (s > 0.8f) a->furn_w = approach(a->furn_w, 0.f, dt * 6.f);
+        if (a->furn_t >= dur) {
+            furn_cancel(a);
+            a->mode = MODE_IDLE;
+            a->timer = 2.f + 4.f * rng_f(&a->rng);
+            if (a->pending_apply) { a->pending_apply = 0; apply_entry(a, a->entry); }
+        }
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* New package for a loaded actor: where to wander, or where to go. */
 static void apply_entry(Actor *a, int entry) {
+    if (a->furn_state == FS_ENTER || a->furn_state == FS_LOOP) { /* stand up first, then follow the new package */
+        a->entry = (s16)entry;
+        a->pending_apply = 1;
+        furn_start_exit(a);
+        return;
+    }
+    if (a->furn_state == FS_EXIT) { a->entry = (s16)entry; a->pending_apply = 1; return; }
+    if (a->furn_state) furn_cancel(a);
     a->entry = (s16)entry;
     a->travel = TRAVEL_NONE;
+    a->proc = 0;
     const OskSimActor *sm = sim_of(a);
     const OskRecSchedEntry *e = sm && entry >= 0 ? osk_sched_entry(&G.sched, sm->row, (u32)entry) : NULL;
     if (!e) return;
     const OskRecPackage *p = osk_sched_package(&G.sched, e->package);
     u8 proc = p ? p->proc : OSK_PROC_SANDBOX;
     a->speed_class = p ? p->speed : 0;
+    a->proc = proc;
     f32 rad = e->radius;
     switch (proc) {
-    case OSK_PROC_SLEEP: case OSK_PROC_SIT: case OSK_PROC_EAT: case OSK_PROC_WAIT: case OSK_PROC_IDLE_MARKER:
-        rad = 64.f; break; /* no furniture use yet: stand near the spot */
+    case OSK_PROC_SLEEP: case OSK_PROC_SIT: case OSK_PROC_EAT:
+        rad = rad < 256.f ? 256.f : rad > 1024.f ? 1024.f : rad; break; /* F5: furniture within this radius */
+    case OSK_PROC_WAIT: case OSK_PROC_IDLE_MARKER:
+        rad = 64.f; break;
     case OSK_PROC_TRAVEL: rad = 96.f; break;
     default: rad = rad < 128.f ? 128.f : rad > 1024.f ? 1024.f : rad; break;
     }
@@ -688,7 +1092,7 @@ static void apply_entry(Actor *a, int entry) {
         f32 ap[3];
         a->door_ref = osk_sched_route(&G.sched, G.loc, a->pos, dst, ap, &a->door_next, a->door_exit, &a->door_heading);
         a->travel = a->door_ref ? TRAVEL_DOOR : TRAVEL_VANISH;
-        if (a->door_ref) { a->target[0] = ap[0]; a->target[1] = ap[1]; memcpy(a->home, ap, sizeof a->home); }
+        if (a->door_ref) { memcpy(a->home, ap, sizeof a->home); move_to(a, ap[0], ap[1], ap[2]); }
         a->mode = MODE_TRAVEL;
         a->hidden_t = a->blocked_t = 0.f;
         return;
@@ -697,11 +1101,11 @@ static void apply_entry(Actor *a, int entry) {
     f32 dx = e->pos[0] - a->pos[0], dy = e->pos[1] - a->pos[1];
     if (dx * dx + dy * dy > rad * rad) {
         a->travel = TRAVEL_HOME;
-        a->target[0] = e->pos[0];
-        a->target[1] = e->pos[1];
         a->mode = MODE_TRAVEL;
         a->hidden_t = a->blocked_t = 0.f;
+        move_to(a, e->pos[0], e->pos[1], e->pos[2]);
     }
+    if (proc == OSK_PROC_SLEEP || proc == OSK_PROC_SIT || proc == OSK_PROC_EAT) a->timer = 0.f; /* look for furniture now */
 }
 
 /* Go through the door / vanish: hand the actor to the low simulation at the other side and free the slot. */
@@ -746,7 +1150,6 @@ static void anim_event(void *user, const OskAnimEvent *ev, const char *text) {
     G.stats.events++;
 }
 
-static f32 approach(f32 v, f32 target, f32 k) { return v + (target - v) * (k > 1.f ? 1.f : k); }
 
 /* Picks a wander target around home; returns 1 when accepted. */
 static int pick_wander(Actor *a, const OskCollisionWorld *col) {
@@ -757,11 +1160,18 @@ static int pick_wander(Actor *a, const OskCollisionWorld *col) {
     f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 48.f * a->scale};
     OskRayHit hit;
     int ok = 0;
+    if (G.nav_ok) { /* F5: any navmesh spot within the radius (the path goes around obstacles) */
+        f32 p[3] = {tx, ty, a->home[2]}, nz;
+        if (len >= 32.f && osk_nav_locate(p, &nz) && fabsf(nz - a->home[2]) < 160.f) { move_to(a, tx, ty, nz); return 1; }
+        f32 here[3] = {a->pos[0], a->pos[1], a->pos[2]};
+        if (osk_nav_locate(here, NULL)) return 0; /* on the navmesh: only navmesh targets */
+    }
     f32 tz = ground_z(col, tx, ty, a->pos[2], &ok);
-    if (len < 32.f || !ok || fabsf(tz - a->pos[2]) > len * 0.6f || osk_collision_raycast(col, o, dir, len + 32.f, &hit))
+    if (len < 32.f || !ok || fabsf(tz - a->pos[2]) > len * 0.6f || !col || osk_collision_raycast(col, o, dir, len + 32.f, &hit))
         return 0;
-    a->target[0] = tx;
-    a->target[1] = ty;
+    move_to(a, tx, ty, tz);
+    a->path_wait = 0;
+    if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
     return 1;
 }
 
@@ -775,22 +1185,43 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (e >= 0 && e != a->entry) apply_entry(a, e);
         if (a->entry >= 0) sm->entry = a->entry;
     }
+    a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
+    if (a->furn_state >= FS_ALIGN) { /* F5: sitting / sleeping / working: the furniture clips drive the pose */
+        furn_update(a, dt);
+        a->walk_w = 0.f;
+        a->speed = 0.f;
+        a->run_w = approach(a->run_w, 0.f, dt * 4.f);
+        a->turn_w = approach(a->turn_w, 0.f, dt * 6.f);
+        a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+        return;
+    }
     f32 px = player[0] - a->pos[0], py = player[1] - a->pos[1];
     f32 pd = sqrtf(px * px + py * py);
-    if (a->mode != MODE_TRAVEL && pd < G.cfg.face_player_radius && fabsf(player[2] - a->pos[2]) < 256.f) a->mode = MODE_FACE;
+    /* (a sleepy NPC heading for bed does not stop to stare at the player) */
+    if (a->mode != MODE_TRAVEL && !a->furn_state && a->proc != OSK_PROC_SLEEP && pd < G.cfg.face_player_radius &&
+        fabsf(player[2] - a->pos[2]) < 256.f)
+        a->mode = MODE_FACE;
     f32 want_w = 0.f, want_run = 0.f, want_turn = 0.f;
-    int can_walk = a->on_terrain && col && S->have[CLIP_WALK];
+    int can_walk = S->have[CLIP_WALK] && ((a->on_terrain && col) || (G.nav_ok && osk_nav_locate(a->pos, NULL)));
     switch (a->mode) {
     case MODE_IDLE:
         a->timer -= dt;
         if (a->timer <= 0.f) {
             if (!can_walk || a->home_radius <= 0.f) { a->timer = 5.f; break; }
+            { /* F5: furniture: sleep / sit / eat packages always look for it, sandboxing actors half of the time */
+                u32 mask = furn_kinds_for(a->proc);
+                int need = a->proc != OSK_PROC_SANDBOX && a->proc != OSK_PROC_IDLE_MARKER;
+                int want = mask && (need ? 1 : rng_f(&a->rng) < 0.6f);
+                /* sleep / sit / eat inside: any free bed / seat of the cell (package locations "in cell" resolve to the
+                 * entrance door's marker, often far from the beds) */
+                f32 r = need && G.loc.cell ? 1e5f : a->home_radius + 128.f;
+                if (want && furn_pick(a, need && G.loc.cell ? a->pos : a->home, r, mask, col)) break;
+            }
             if (!pick_wander(a, col)) { a->timer = 0.5f + rng_f(&a->rng); break; } /* blocked or steep: retry soon */
             a->mode = MODE_WALK;
         }
         break;
     case MODE_TRAVEL:
-        a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
         if (a->travel == TRAVEL_VANISH) { /* no door route: disappear once nobody looks */
             if (a->hidden_t > 0.5f) {
                 const OskRecSchedEntry *e = osk_sched_entry(&G.sched, sm->row, (u32)a->entry);
@@ -801,30 +1232,70 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         }
         /* fallthrough */
     case MODE_WALK: {
+        path_poll(a);
         f32 dx = a->target[0] - a->pos[0], dy = a->target[1] - a->pos[1];
         f32 d = sqrtf(dx * dx + dy * dy);
         int travel = a->mode == MODE_TRAVEL;
-        f32 arrive = travel ? (a->travel == TRAVEL_DOOR ? 80.f : 48.f) : 24.f;
+        int last = a->path_i + 1 >= a->path_n;   /* heading for the goal itself (or no path) */
+        f32 arrive = !last ? 40.f : travel ? (a->travel == TRAVEL_DOOR ? 80.f : 48.f) : a->furn_state == FS_GOTO ? 16.f : 24.f;
         /* "teleport when out of view": a travelling actor nobody sees skips the walk */
-        int snap = travel && (a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
-        if (d < arrive || snap) {
+        int snap = (travel || a->furn_state == FS_GOTO) &&
+                   (a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
+        if (!snap && d < arrive && path_next(a)) break; /* next waypoint */
+        if (a->path_wait && !snap) { /* path not ready: stop here (give up after 2 s: straight walk) */
+            if ((a->path_t += dt) > 2.f) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; a->path_wait = 0; G.stats.nav_failed++; }
+            else if (a->walk_w < 0.05f) break;
+        }
+        else if (d < arrive || snap) {
+            if (a->furn_state == FS_GOTO) { /* F5: at the enter pose (or skipped there out of view) */
+                if (snap) { /* nobody looks: already in place */
+                    memcpy(a->pos, a->furn_pos, sizeof a->pos);
+                    a->heading = a->furn_heading;
+                    a->furn_state = FS_LOOP;
+                    a->furn_clip = FC_LOOP;
+                    a->furn_w = 1.f;
+                    a->furn_t = 0.f;
+                    a->furn_timer = 20.f + 40.f * rng_f(&a->rng);
+                    G.stats.furn_entered++;
+                } else {
+                    a->furn_state = FS_ALIGN;
+                }
+                a->walk_w = 0.f;
+                a->path_n = 0;
+                break;
+            }
             if (travel && a->travel == TRAVEL_DOOR) {
                 actor_leave(a, a->door_next, a->door_exit, a->door_heading);
                 return;
             }
             if (snap) {
-                a->pos[0] = a->target[0];
-                a->pos[1] = a->target[1];
+                a->pos[0] = a->goal[0];
+                a->pos[1] = a->goal[1];
                 int ok = 0;
-                f32 gz = ground_z(col, a->pos[0], a->pos[1], a->home[2], &ok);
+                f32 gz = ground_any(col, a->pos[0], a->pos[1], a->goal[2], &ok);
                 a->pos[2] = ok ? gz : a->home[2];
             }
+            a->path_n = 0;
             a->mode = MODE_IDLE;
             a->travel = TRAVEL_NONE;
             a->timer = 3.f + 6.f * rng_f(&a->rng);
             break;
         }
         if (!can_walk) { a->mode = MODE_IDLE; a->timer = 2.f; break; }
+        { /* F5 local avoidance: steer away from other actors close ahead */
+            f32 ax = 0.f, ay = 0.f;
+            for (u32 j = 0; j < G.cfg.max_actors; j++) {
+                const Actor *o = &G.actors[j];
+                if (o == a || !o->active) continue;
+                f32 ox = a->pos[0] - o->pos[0], oy = a->pos[1] - o->pos[1], od2 = ox * ox + oy * oy;
+                if (od2 > 90.f * 90.f || od2 < 1.f || fabsf(o->pos[2] - a->pos[2]) > 100.f) continue;
+                if (ox * dx + oy * dy > 0.f) continue; /* behind us */
+                f32 w = (90.f * 90.f - od2) / (90.f * 90.f * sqrtf(od2));
+                ax += ox * w;
+                ay += oy * w;
+            }
+            if (ax != 0.f || ay != 0.f) { dx = dx / (d + 1e-3f) + ax * 0.8f; dy = dy / (d + 1e-3f) + ay * 0.8f; }
+        }
         f32 dh = wrap_pi(atan2f(dx, dy) - a->heading);
         if (fabsf(dh) > 1.0f && a->walk_w < 0.2f && (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) {
             a->after_turn = a->mode; /* turn in place before stepping off */
@@ -893,8 +1364,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         OskRayHit hit;
         f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx, cy, 0.f};
         int ok = 0;
-        f32 gz = ground_z(col, nx, ny, a->pos[2], &ok);
-        if (!ok || fabsf(gz - a->pos[2]) > 40.f || (col && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
+        f32 gz = ground_any(col, nx, ny, a->pos[2], &ok);
+        /* on a navmesh path the navmesh already routes around static geometry: the collision probe is only used for
+         * straight walks (furniture exits can start inside a station's collision hull) */
+        if (!ok || fabsf(gz - a->pos[2]) > 40.f || (col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
             if (a->mode == MODE_TRAVEL) {
                 a->blocked_t += dt; /* keep trying (and snap once out of view) */
                 a->walk_w = 0.f;
@@ -945,6 +1418,14 @@ static void anim_job(void *arg) {
                     osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
                 }
             }
+            if (a->furn_w > 0.f && S->furn && a->furn_use < FU_COUNT) { /* F5: furniture clip over the locomotion pose */
+                const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + a->furn_clip];
+                if (fc->ok) {
+                    osk_anim_pose_bind(&S->skel, b->pb);
+                    osk_anim_sample(&fc->clip, a->furn_t, b->pb);
+                    osk_anim_blend(b->pa, b->pa, b->pb, a->furn_w, S->skel.bone_count);
+                }
+            }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
             a->model_valid = 1;
             b->animated++;
@@ -972,6 +1453,8 @@ static void set_location(OskSchedLoc loc) {
         if (G.actors[i].active) actor_release(&G.actors[i]);
     /* actors were standing in the old location: actor_release already wrote loc = old G.loc */
     G.loc = loc;
+    memset(G.reserve, 0, sizeof G.reserve);
+    if (G.nav_ok) osk_nav_set_location(loc.world, loc.cell);
     if (loc.world && loc.world != G.actc_world) {
         if (G.actc) { G.tracked -= G.actc_size; free(G.actc); }
         G.actc = load_actc(loc.world, &G.actc_size);
@@ -1059,6 +1542,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_if("actors_npc.osk", 0);
         mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
         mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
+        mount_if("navmesh.osk", osk_nav_cell_key(0x3C, osk_rec_grid_key(5, -11))); /* F5: navmeshes + furniture */
     }
     G.achr = load_payload(rtab(OSK_FOURCC('A', 'C', 'H', 'R')), &G.achr_size);
     G.npca = load_payload(rtab(OSK_FOURCC('N', 'P', 'C', 'A')), &G.npca_size);
@@ -1109,6 +1593,12 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         }
     }
     if (G.asch) sims_init();
+    { /* F5: navigation (navmesh.osk); without it actors walk straight as before */
+        OskNavConfig nc;
+        osk_nav_default_config(&nc);
+        G.nav_ok = osk_nav_init(&nc) == OSK_OK;
+        if (G.nav_ok) osk_nav_set_location(G.loc.world, G.loc.cell);
+    }
     G.tracked += G.actc_int_size + G.pack_size + G.asch_size + G.ador_size + G.atta_size;
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)G.tracked);
     G.ok = 1;
@@ -1128,6 +1618,12 @@ void osk_actors_shutdown(void) {
         for (int k = 0; k <= CLIP_COUNT; k++) free(G.sets[i].mem[k]);
     free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
+    for (u32 i = 0; i < G.set_count; i++)
+        if (G.sets[i].furn) {
+            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) free(G.sets[i].furn[k].mem);
+            free(G.sets[i].furn);
+        }
+    if (G.nav_ok) osk_nav_shutdown();
     free(G.heap_mem); free(G.model_mem); free(G.poses);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
@@ -1166,9 +1662,15 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     skin_pump();
     sim_update();
     spawn_update(cam, col);
+    if (G.nav_ok) { /* F5: stream navmesh cells around the camera, run queued path searches (budgeted) */
+        osk_nav_update(cam);
+        st->nav_us = osk_nav_stats()->update_us;
+    }
     st->active = st->visible = st->skipped_lod = st->skipped_offscreen = 0;
     st->meshes_resident = st->meshes_pending = st->meshes_failed = 0;
     st->sched_loaded = 0;
+    st->furn_in_use = 0;
+    st->path_following = 0;
     st->location_world = G.loc.world;
     st->location_cell = G.loc.cell;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
@@ -1179,6 +1681,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
         st->active++;
+        st->furn_in_use += a->furn_state >= FS_ENTER;
+        st->path_following += a->path_n > 0 && (a->mode == MODE_WALK || a->mode == MODE_TRAVEL);
         st->sched_loaded += a->sim >= 0;
         f32 c[3] = {a->pos[0], a->pos[1], a->pos[2] + 0.6f * a->radius};
         a->visible = (u8)sphere_visible(v, c, a->radius);
@@ -1352,6 +1856,10 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
     o->run_w = a->run_w;
     o->turn_w = a->turn_w;
     o->attach_count = a->attach_count;
+    o->furn_state = a->furn_state;
+    o->furn_kind = a->furn_kind;
+    o->furn_ref = a->furn_state ? a->furn_ref : 0;
+    o->path_points = a->path_n;
     return 1;
 }
 
