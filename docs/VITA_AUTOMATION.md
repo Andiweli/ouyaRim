@@ -69,6 +69,13 @@ Known failure (2026-12-09 09:38): `launch OSKV00001` answered "Launched." but th
 The last known-good eboot (bc90a18, which ran routes at 08:20) failed the same way, so the cause was the Vita's state,
 not the build. vita_auto reports it as `hang` with an empty result folder. Look at the screen (a system dialog?) and
 power-cycle the Vita by hand; do not use vitacompanion `reboot` unattended (a non-Ensō unit loses the plugin).
+Again at 10:12 on build 3c431ee, after the user closed the stuck app: the log stayed at 0 KB and the run ended "offline"
+(WiFi dropped for 2 min, the Vita answered again a minute later). The Vita's ux0 now has apps and data installed between
+08:50 and 09:40 the same morning (Vita clock 11 h behind): OMWV00001 + ux0:data/openmw, SPRMRWRLD + ux0:data/smworld,
+ADRINSTAL (Adrenaline installer), Easy_Plugins, AutoBoot, and a crash dump of PSP title NPEZ00104. Likely cause: another
+application (Adrenaline / a PSP title / AutoBoot target) holds the foreground, so launching OSKV00001 opens a system
+"close the other application?" dialog nobody answers. Not closed remotely (vitacompanion `destroy` would end someone
+else's app). Fix by hand: close the other app on the Vita, check AutoBoot is not set, then rerun vita_auto.
 
 Undo: delete the line from `ur0:tai/config.txt` and reboot. If a plugin ever stops the shell from starting, boot
 while holding L (Ensō / HENkaku safe boot skips plugins). Then remove the line.
