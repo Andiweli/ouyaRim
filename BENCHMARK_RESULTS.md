@@ -229,3 +229,20 @@ HOST: osk-sim mock submit (`--still --frames 450`, Riverwood bridge spawn, last 
 vita3k_e4_{before,after,diff}_40s.png): PSNR 24.3 dB / SSIM-lite 0.978 with the whole difference in animated clouds,
 HUD text and moving NPCs; terrain and statics pixel-identical (the model_bias change is exact). Raw:
 build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committed).
+
+## 2026-12-08 — First real-hardware data: calibration microbenchmarks (HARDWARE)
+- **Hypothesis:** synthetic GXM/CPU/memory microbenchmarks on a retail Vita give per-operation costs to (a) calibrate
+  the hwsim fork and (b) rank engine optimisations before the engine itself runs on hardware.
+- **Implementation:** Vita HW Calibration 0.2.0 (OSKB00001, Vita3K-hwsim repo), full mode, run by the user.
+- **Test:** Vita model code 0x10000, firmware 3.73, 444/222/222/166 MHz, battery 92% not charging, 740 s, 276 results,
+  1 error (storage test file creation hit a full memory card: storage throughput incomplete).
+  Raw: bench/hardware/hwcal_20261208_121658.json.
+- **Measurement (HARDWARE):** summary table in HARDWARE_CONSTRAINTS.md "Measured on hardware 2026-12-08". Key:
+  CPU 1.0-1.7 us per draw and ~2.5 us per texture or program switch; GPU opaque overdraw nearly free (~30 us per
+  full-screen layer, HSR), alpha blend ~485 us and alpha-test discard ~446 us per layer; non-mipmapped minification
+  5-8x slower than mipmapped; ~11 ns per small triangle; VB or textures in main memory +31% / +68% vs CDRAM;
+  4-weight skinning 2.4x a basic VS; depth store across scenes +1.1 ms per 4 layers.
+- **Decision:** E4's bind reductions (-23% tex binds, -33% UB binds) are worth ~0.5 ms CPU per frame at measured
+  costs: keep. Grass/foliage alpha test is the main fill risk (W2 steered). Audit that every texture has mips and
+  that VBs/textures land in CDRAM. hwsim refit against this data: T-V2 (held-out median error of the old model
+  79.6%, i.e. earlier PREDICTED numbers are not trustworthy). Engine route run on the Vita: staged (T-P1).

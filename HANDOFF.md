@@ -139,3 +139,18 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   voices with generic dialogue folders.
 - T-P2 launched: hwsim walk-timeout investigation, osk_prof_last_cpu_ms, gpu_alloc_failures, interior route hook,
   osk-records table-drop protection.
+- U1 merged: engine/save (OSKV v1 saves, CRC per chunk, worker-thread IO, .bak fallback on Vita), engine/ui (title,
+  pause, quick save + 3 slots, journal, map, settings). Lead: title screen is skipped when ux0:data/opensk/route.txt,
+  autostart.txt or dialogue_demo.txt exists; scripts/vita3k_run.sh writes autostart.txt by default (--title-screen to
+  see the title). Open: script VM reset in osk_quest_load, globals reset, objective alias text API, actor
+  save/load, osk_gfx_rect + ',' and apostrophe glyphs, real map-marker table.
+- F5 merged (osk/navmesh.h v1 proposed): navmesh.osk (198 cells, 3.8 MB), budgeted A*, furniture use (sit, sleep,
+  lean, chop, tanning rack). actor.c mounts navmesh.osk itself. Open: furniture clips (~3 MB) on demand, door
+  triangles, idle markers, interior static collision for actors.
+- E4 merged: terrain sorted by layer set + reorder window (tex binds -18..-34%), shared material UB pool
+  (gfx_matpool, UB binds -27..-38%), submit sort/draw split, sampled GPU timing (ux0:data/opensk/gfx_gpu_timing).
+  Open: H3 distant-terrain LOD texture (contract change), converter fixed layer slots, route CSV ub_binds/sort/draw.
+- **First real hardware data (12:29):** the user ran the calibration VPK on a Vita (FW 3.73). Raw in
+  bench/hardware/, summary in HARDWARE_CONSTRAINTS.md + BENCHMARK_RESULTS.md. Old hwsim model held-out error 79.6% ->
+  T-V2 refit. Engine VPK (build in scratch hw_build.txt) + all paks + route.txt (4 routes) + gfx_gpu_timing=30
+  copied to the Vita's ux0:data/opensk (VPK at ux0:/OpenSKVita.vpk) for the first engine HARDWARE run (T-P1).

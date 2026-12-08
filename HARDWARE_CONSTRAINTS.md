@@ -98,10 +98,44 @@ own probe before depending on it.
 | newlib condition variables lose wakeups | `SV:DECISIONS.md` D-029, D-057 |
 | Display, GXM transfers, audio and file reads survive one power-button sleep/wake | `MM:evidence/README.md` |
 
+## Measured on hardware 2026-12-08 (HARDWARE, calibration microbenchmarks)
+
+Vita model code 0x10000 (not PS TV), firmware 3.73, clocks 444/222/222/166 MHz, battery 92% not charging.
+Source: Vita HW Calibration 0.2.0 (Vita3K-hwsim repo), raw `bench/hardware/hwcal_20261208_121658.json`.
+Microbenchmarks only (synthetic scenes, 960x544 = 522,240 px per layer), not the engine. Per-layer GPU costs
+are slopes between the 1- and 16-layer runs; GXM periods are pipelined scene periods. The file also holds a
+second GPU pass at scaled clocks (333/222/166/111, t > 608 s): not used in this table.
+
+| Item | Measured | Engine implication |
+|---|---|---|
+| CPU submit per draw (draw only / + uniform setdata / + memcpy uniform) | 0.45 / 1.71 / 1.04 us | ~1,100 draws ~= 1.1-1.9 ms CPU; prefer memcpy'd uniform blocks over per-draw setdata |
+| CPU submit per texture switch / fragment-program switch (incl. draw) | 2.49 / 2.46 us | ~600-800 binds ~= 1.5-2 ms CPU: E4's bind reductions matter on hardware |
+| GPU, tiny draws (100 / 1,000 / 4,000 per scene) | 0.61 / 1.81 / 6.91 ms period | ~1.7 us per draw, CPU-submit bound |
+| Opaque full-screen layer, no depth / depth any order | ~30 us each (747 us -> 1,191 us for 1 -> 16) | HSR removes opaque overdraw: draw order is irrelevant for opaque |
+| Alpha-blend full-screen layer | ~485 us each | ~16x opaque |
+| **Alpha-test (discard) full-screen layer** | ~446 us each (1,495 us at 1 layer) | **as expensive as blending**: foliage/grass/hair cutouts are the fill risk |
+| Textured opaque layer (same depth) | ~29 us each | |
+| Fragment ALU, full screen, 4 / 16 / 64 MAD (half / float) | 1.84 / 5.73 / 21.6 ms; 1.75 / 5.31 / 19.7 ms | ~0.3 ms per MAD per screen; half precision is NOT faster |
+| Texture sampling 1:1, RGBA8 / UBC1 / UBC3 / PVRT4 | 1.65 / 1.32 / 1.34 / 1.32 ms | compressed ~20% cheaper |
+| **Minify 4x without mips** RGBA8 swizzled / linear / UBC1 vs with mips | 12.6 / 8.7 / 1.97 ms vs 1.61 / 1.33 ms | every texture must be mipmapped |
+| 2048^2 RGBA8 minify 2x, texture in CDRAM vs main | 12.6 vs 21.1 ms | textures in CDRAM where possible |
+| Triangles: 4 x 124k small tris (f32 or s16f16), culled or not | ~5.5 ms (~11 ns/tri) | ~600k tris ~= 6.6 ms GPU vertex; cull before submit |
+| Same with VB in main memory | 7.2 ms (+31%) | vertex buffers in CDRAM |
+| VS: basic / 8 / 32 / 128 MAD; 4-weight skinning 32 bones | 5.5 / 5.6 / 11.4 / 38.6 ms; 13.4 ms (2.4x basic) | skin only what is visible/near |
+| Depth buffer: on-chip / force store / force load+store (4 layers) | 0.82 / 1.91 / 3.28 ms | never store depth across scenes |
+| Scene (render target) overhead, full RT pipelined | ~0.52 ms per scene; empty scene wall 0.73 ms | minimise scenes per frame |
+| endScene -> finish/notification | ~0.77 ms | |
+| CPU: int add / mul latency, VFP add / div latency, branch mispredict | 2.3 / 9.2, 11.5 / 36 ns, ~15 ns | |
+| CPU memory latency (pointer chase) L1 <= 32 KiB / L2 to ~1 MiB / DRAM | ~9 / ~56 / ~250-280 ns | cache-friendly layouts (SoA, compact nodes) matter |
+| memcpy main cached 1 MiB / 8 MiB | 599 / 220 MB/s | |
+| lwmutex uncontended / SceUID mutex / sema signal+wait | 0.29 / 11.4 / 8.9 us | use lwmutex in hot paths |
+| sceKernelDelayThread(1 us) | ~396 us | never sleep for short waits |
+| zlib / lz4 decompress (64 KiB chunks) | 21.6 / 31.5 MB/s output | decompression is CPU-expensive: prefer in-place payloads |
+
 ## Still to measure (needs a physical Vita)
 
-Sequential read throughput; free pools with `ATTRIBUTE2=12`; draw-call and triangle throughput; shader
-cost per format and alpha test; render target switch cost.
+Sequential storage read throughput (calibration storage test was cut short: card full); free pools with
+`ATTRIBUTE2=12` in the engine; engine route frame times (T-P1).
 
 ## Agent C measurements (Vita3K = EMULATOR; R = retail 3.65 results from ~/MoreMem-Vita, not re-run)
 | Item | Documented/reported | Vita3K (EMULATOR) |
