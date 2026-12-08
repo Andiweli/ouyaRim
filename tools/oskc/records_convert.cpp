@@ -755,6 +755,11 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     pool(fourcc("STRP"), "records:STRP", c.strp);
     pool(fourcc("EDST"), "records:EDST", c.edst);
     pool(fourcc("STRL"), "records:STRL", c.strl);
+    // F3: actor placements + resolved appearance (tools/oskc/actor_records.cpp)
+    actors::convert_actors(lo, st, opt.archive_files, out.actors);
+    for (auto &p : out.actors.payloads) { out.actors.payload_keys.insert(p.key); out.counts[p.name.substr(8)] = (int)p.bytes.size(); out.payloads.push_back(std::move(p)); }
+    out.actors.payloads.clear();
+    rep += out.actors.report;
 
     // ---- report ----
     appendf(rep, "\nrows per table (pools: bytes):\n");
