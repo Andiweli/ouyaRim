@@ -41,6 +41,12 @@ else()
 endif()
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+# Build id recorded in benchmark summaries (P0). Evaluated at configure time.
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE OSK_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(OSK_GIT_HASH)
+  add_compile_definitions(OSK_BUILD_ID="${OSK_GIT_HASH}")
+endif()
 
 # Engine modules (portable ones build on host too, for tests).
 add_subdirectory(engine)

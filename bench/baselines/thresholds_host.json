@@ -1,0 +1,21 @@
+{
+  "_comment": "HOST (osk-sim) route compares. Frame times are 30 Hz sleep pacing on a shared Mac: informational. CPU zones are tens of microseconds and other agents share the machine: loose. Counters: tight.",
+  "avg_ms": {"rel": 0.25, "abs": 5.0},
+  "median_ms": {"rel": 0.25, "abs": 5.0},
+  "p95_ms": {"rel": 1.0, "abs": 20.0},
+  "p99_ms": {"rel": 1.0, "abs": 30.0},
+  "low1_ms": {"rel": 1.0, "abs": 30.0},
+  "low01_ms": {"rel": 1.0, "abs": 50.0},
+  "hitches_per_1000": {"rel": 1.0, "abs": 50.0},
+  "cpu_ms": {"rel": 0.75, "abs": 0.25},
+  "cpu_p95_ms": {"rel": 1.0, "abs": 0.5},
+  "cpu_p99_ms": {"rel": 1.5, "abs": 1.0},
+  "zone:*": {"rel": 1.0, "abs": 0.25},
+  "draw_calls": {"rel": 0.10, "abs": 20},
+  "tex_resident_kb": {"rel": 0.10, "abs": 2048},
+  "mesh_resident_kb": {"rel": 0.10, "abs": 2048},
+  "terrain_resident_kb": {"rel": 0.10, "abs": 512},
+  "mem_main_used_kb": {"rel": 0.05, "abs": 1024},
+  "stream_stalls": {"rel": 0.0, "abs": 0.005},
+  "alloc_failures": {"rel": 0.0, "abs": 0.002}
+}

@@ -1,0 +1,10 @@
+# Noise floor: stand at the app's default spawn by the Riverwood bridge, fixed view, no input.
+route riverwood_bridge_idle
+mode walk
+dt 0.0333333
+warmup 6
+hour 12
+weather 0x0000081A        # SkyrimClear (env.osk WTHR); fixed so lighting/fog are identical across runs
+duration 30
+#  t   x      y       z       yaw(deg)  pitch(deg)
+wp 0   21600  -45600  ground  20        0

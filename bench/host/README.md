@@ -17,6 +17,17 @@ only the last 600. `--skip` drops warm-up frames (CSV only).
 **Only compare runs of the same scene, build type and machine.** Vita3K timings are not performance
 evidence; use them only to check that the pipeline works and that counters such as draw calls match.
 
+## Route benchmarks
+
+`scripts/bench_slice.sh {host|vita3k|hwsim|import}` runs `bench/routes/*.route` and writes one folder
+per route (`frames.csv`, `summary.json`, `meta.json`); `--compare` checks against
+`bench/baselines/<route>.<host|emulator>.json` with `bench/baselines/thresholds_<host|emulator>.json`.
+Route files carry a `"label"` (HOST / EMULATOR / PREDICTED / HARDWARE / UNVERIFIED): runs with
+different labels are refused unless `--allow-label-mismatch`. Route summaries add `low01_ms`
+(0.1% low: mean of the slowest 0.1% of frames, at least one) and a `cpu` block (`cpu_p95_ms`,
+`cpu_p99_ms` are compared); the CSV columns `t_s`, `cam_*` and `track_err` describe the run and are
+ignored. Column list: bench/routes/README.md.
+
 ## File formats
 
 These are what `osk_prof_export_csv` / `osk_prof_export_json` write (`engine/core/profile.c`, core
@@ -61,7 +72,10 @@ The app should publish these with `osk_prof_counter` every frame:
 | `gpu_mem_used_kb` | `OskRenderStats.gpu_mem_used_kb` | fail on +5% and +1 MiB |
 | `mem_main_used_kb` | main-memory budget use | fail on +5% and +1 MiB |
 | `stream_read_kb` | KiB read this frame; reported as `stream_kib_s` | warn on ±20% |
-| `stream_stalls` | streaming stalls this frame | fail on +0.002 per frame (average) |
+| `stream_stalls` | streaming stalls this frame (routes: requests completing >= 256 ms late) | fail on +0.002 per frame (average) |
+| `program_changes`, `texture_changes` | `OskRenderStats` state changes | fail on +10% and +5 / +10 |
+| `mesh_resident_kb`, `terrain_resident_kb` | residency per type | fail on +5% and +1 MiB / +512 KiB |
+| `alloc_failures`, `res_failures` | route counters (bench/routes/README.md) | fail on +0.002 per frame |
 
 Other counters are listed and only warned about. A counter or zone present on one side only is a
 warning, so read the warnings: a metric that disappears cannot fail.

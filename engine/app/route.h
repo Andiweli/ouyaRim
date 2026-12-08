@@ -1,0 +1,32 @@
+/* Benchmark route playback (owner: perf agent P0). Drives the integration app through scripted
+ * camera/player routes and records one row per frame, then writes
+ *   <out>bench_<route>_frames.csv     one row per recorded frame (bench/host/README.md CSV schema)
+ *   <out>bench_<route>_summary.json   summary (bench/host/README.md JSON schema + route extras)
+ * Route files: bench/routes/README.md. Results are labelled automatically:
+ *   HOST (osk-sim), EMULATOR (Vita3K: marker file written by scripts/bench_slice.sh), PREDICTED (hwsim
+ *   fork marker), HARDWARE (a Vita with taiHEN config present), UNVERIFIED (a Vita build that could not
+ *   tell; never quote these as hardware numbers).
+ *
+ * Where routes come from:
+ *   host: $OSK_ROUTE (file), output folder $OSK_ROUTE_OUT (default ./), $OSK_ROUTE_ONLY (one name).
+ *   Vita: <data root>route.txt (ux0:data/opensk/route.txt); output into the data root. No file = off.
+ * A route file may hold several routes; they run one after another (a playlist).
+ *
+ * Integration: call once per frame, after the input poll and BEFORE osk_prof_frame_begin /
+ * osk_app_frame. `prev` is the frame returned by the previous osk_app_frame (NULL on the first call).
+ * While a route runs, *in is replaced and *dt is set to the route's fixed step (if it has one).
+ * Main thread only. No allocation while recording (rows are allocated when a route starts). */
+#ifndef OSK_APP_ROUTE_H
+#define OSK_APP_ROUTE_H
+
+#include "app/app.h"
+
+typedef enum OskRouteState {
+    OSK_ROUTE_OFF = 0,      /* no route file, or all routes finished earlier */
+    OSK_ROUTE_RUNNING = 1,  /* a route owns the input this frame */
+    OSK_ROUTE_FINISHED = 2  /* returned once, on the call after the last route completed */
+} OskRouteState;
+
+OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt);
+
+#endif

@@ -2,8 +2,10 @@
  * platform -> gfx (SceGxm) -> app (world streaming, player, camera) -> draw list -> gfx submit.
  * Controls: left stick move, right stick look, SELECT toggles free camera, START toggles HUD,
  *           L/R in free camera = down/up (game settings), TRIANGLE toggles 1st/3rd person.
- * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk). */
+ * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk).
+ * Benchmark: if ux0:data/opensk/route.txt exists its routes auto-run first (route.h, PERFORMANCE_BASELINE.md). */
 #include "app/app.h"
+#include "app/route.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -54,6 +56,7 @@ int main(void) {
     int hud = 1, free_cam = 0;
     u64 last = osk_time_us();
     u32 frame = 0;
+    const OskAppFrame *F = NULL;
     for (;;) {
         u64 now = osk_time_us();
         f32 dt = (f32)(now - last) * 1e-6f;
@@ -61,12 +64,13 @@ int main(void) {
 
         OskInput in;
         osk_input_poll(&in);
+        OskRouteState route = osk_route_tick(F, &in, &dt);
         if (in.pressed & OSK_BTN_SELECT) { free_cam = !free_cam; osk_app_set_free_camera(free_cam); }
         if (in.pressed & OSK_BTN_START) hud = !hud;
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");
-        const OskAppFrame *F = osk_app_frame(&in, dt);
+        F = osk_app_frame(&in, dt);
         OSK_ZONE_END();
 
         OSK_ZONE_BEGIN("gfx");
@@ -106,12 +110,12 @@ int main(void) {
             osk_prof_report();
             osk_platform_keep_awake();
         }
-        if (frame == 150 || frame == 900 || frame == 1800) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && (frame == 150 || frame == 900 || frame == 1800)) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
         }
-        if (frame == 1800) { /* one minute in: export the profile for regression tooling */
+        if (route != OSK_ROUTE_RUNNING && frame == 1800) { /* one minute in: export the profile for regression tooling */
             osk_prof_export_csv("ux0:data/opensk/frames.csv");
             osk_prof_export_json("ux0:data/opensk/frames.json");
             osk_mem_report();

@@ -1,0 +1,9 @@
+# Interior: Sleeping Giant Inn. Needs an app hook to enter an interior cell (doors, R1). Until a build
+# reports the "interior" feature (route.c has_feature) the route is skipped and recorded as such.
+route riverwood_interior
+requires interior
+mode walk
+dt 0.0333333
+warmup 4
+duration 20
+wp 0   0  0  ground  0  0

@@ -1,0 +1,851 @@
+/* Benchmark route playback, see route.h and bench/routes/README.md. Owner: perf agent P0. */
+#include "app/route.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "asset/resource.h"
+#include "asset/stream.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/profile.h"
+#include "game/settings.h"
+#include "platform/platform.h"
+#include "world/world.h"
+#ifdef __vita__
+#include "gfx/gfx.h"
+#endif
+
+#define MAX_ROUTES 16
+#define MAX_WP 64
+#define NAME_MAX_LEN 48
+#define FILE_MAX (64 * 1024)
+#define LATE_BUCKET 9        /* stream latency histogram bucket 9 = [256, 512) ms */
+#define LATE_MS 256          /* a request is "late" when it completes >= 256 ms (~8 frames at 30 Hz) */
+#define DEG (3.14159265358979f / 180.f)
+#define PI_F 3.14159265358979f
+#define YAW_PATH 1e9f        /* waypoint yaw token "path": face the direction of travel */
+#define Z_GROUND -1e10f
+
+typedef struct Waypoint {
+    f32 t, pos[3], yaw, pitch; /* yaw/pitch in radians, yaw 0 = north (+y), clockwise */
+} Waypoint;
+
+typedef struct Route {
+    char name[NAME_MAX_LEN];
+    char requires[NAME_MAX_LEN];
+    int free_cam;
+    f32 dt;          /* fixed sim step; 0 = real frame dt */
+    f32 warmup;      /* seconds at the start pose before recording */
+    f32 hour;        /* < 0: leave the clock alone */
+    int time_lock;
+    u32 weather;     /* 0 = climate default */
+    f32 duration;    /* recorded seconds; 0 = last waypoint time */
+    Waypoint wp[MAX_WP];
+    u32 wp_count;
+} Route;
+
+/* Per-frame record. Column order = COLS below. */
+enum {
+    C_FRAME_MS, C_CPU_MS, C_HITCH,
+    C_STREAM, C_GAME, C_ENV, C_RESIDENCY, C_WORLD, C_AUDIO, C_GFX, C_GFX_SUBMIT,
+    C_DRAWS, C_TRIS, C_PROG, C_TEX, C_VISIBLE, C_REFS_PENDING, C_CELLS_QUEUED,
+    C_MESH_KB, C_TEX_KB, C_TERRAIN_KB, C_GPU_KB, C_MAIN_KB,
+    C_STREAM_KB, C_STREAM_QUEUE, C_STREAM_STALLS, C_CELL_HEAP_STALLS, C_BUDGET_STALLS, C_RES_FAIL, C_ALLOC_FAIL,
+    C_DRAWS_OVERFLOW, C_GPU_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR, C_COUNT
+};
+static const char *const COLS[C_COUNT] = {
+    "frame_ms", "cpu_ms", "hitch",
+    "stream_ms", "game_ms", "env_ms", "residency_ms", "world_ms", "audio_ms", "gfx_ms", "gfx_submit_ms",
+    "draw_calls", "triangles", "program_changes", "texture_changes", "visible_objects", "refs_pending",
+    "cells_queued", "mesh_resident_kb", "tex_resident_kb", "terrain_resident_kb", "gpu_mem_used_kb",
+    "mem_main_used_kb", "stream_read_kb", "stream_queue", "stream_stalls", "cell_heap_stalls",
+    "budget_stalls", "res_failures", "alloc_failures", "draws_overflow", "gpu_us", "cam_x", "cam_y", "cam_z", "track_err"};
+/* zones reported in the JSON "zones" block (index range in the row) */
+#define ZONE_FIRST C_STREAM
+#define ZONE_LAST C_GFX_SUBMIT
+#define COUNTER_FIRST C_DRAWS
+#define COUNTER_LAST C_GPU_US
+
+typedef enum Phase { PH_INIT, PH_NEXT, PH_SETTLE, PH_APPROACH, PH_RECORD, PH_DONE } Phase;
+
+static struct {
+    Phase phase;
+    Route routes[MAX_ROUTES];
+    u32 route_count, cur, ran, skipped;
+    char out_dir[256];
+    const char *label;
+    OskGameSettings gs;
+    /* current route */
+    f32 t;            /* sim seconds in the phase */
+    u32 frames;       /* frames simulated in the phase */
+    u32 settle_frames;
+    int free_enabled;
+    f32 *rows;        /* capacity * C_COUNT */
+    u32 capacity, rec;
+    u32 seg;          /* walk mode: path progress (segment index) */
+    int arrived;
+    f32 arrive_t;
+    f32 err_max, err_sum;
+    /* counter baselines */
+    u64 bytes0, failed0, requests0;
+    u32 late_hist0, res_fail0, heap_stall0;
+    u32 prev_late, prev_res_fail, prev_heap_stall;
+    u64 prev_bytes;
+    u32 late_total, alloc_total;
+    u32 mem_peak_kb[3];
+} R;
+
+/* ------------------------------------------------------------------ parsing */
+static int parse_yaw(const char *tok, f32 *out) {
+    if (!strcmp(tok, "path")) { *out = YAW_PATH; return 1; }
+    char *end;
+    *out = strtof(tok, &end) * DEG;
+    return end != tok;
+}
+
+static int parse_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char *buf = (char *)malloc(FILE_MAX + 1);
+    if (!buf) { fclose(f); return 0; }
+    size_t n = fread(buf, 1, FILE_MAX, f);
+    fclose(f);
+    buf[n] = 0;
+    Route *r = NULL;
+    u32 line_no = 0;
+    for (char *line = buf, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        line_no++;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        char *tok[8];
+        int nt = 0;
+        for (char *p = strtok(line, " \t\r"); p && nt < 8; p = strtok(NULL, " \t\r")) tok[nt++] = p;
+        if (!nt) continue;
+        if (!strcmp(tok[0], "route") && nt >= 2) {
+            if (R.route_count == MAX_ROUTES) { OSK_LOGW("route: more than %d routes, rest ignored", MAX_ROUTES); break; }
+            r = &R.routes[R.route_count++];
+            memset(r, 0, sizeof *r);
+            snprintf(r->name, sizeof r->name, "%s", tok[1]);
+            for (char *c = r->name; *c; c++)
+                if (!isalnum((unsigned char)*c) && *c != '_' && *c != '-') *c = '_';
+            r->dt = 1.f / 30.f;
+            r->warmup = 5.f;
+            r->hour = -1.f;
+            r->time_lock = 1;
+            continue;
+        }
+        if (!r) { OSK_LOGW("route: %s:%u: '%s' before any 'route' line", path, (unsigned)line_no, tok[0]); continue; }
+        if (!strcmp(tok[0], "mode") && nt >= 2) r->free_cam = !strcmp(tok[1], "free");
+        else if (!strcmp(tok[0], "dt") && nt >= 2) r->dt = strtof(tok[1], NULL);
+        else if (!strcmp(tok[0], "warmup") && nt >= 2) r->warmup = strtof(tok[1], NULL);
+        else if (!strcmp(tok[0], "hour") && nt >= 2) r->hour = strtof(tok[1], NULL);
+        else if (!strcmp(tok[0], "time_lock") && nt >= 2) r->time_lock = !strcmp(tok[1], "on") || !strcmp(tok[1], "1");
+        else if (!strcmp(tok[0], "weather") && nt >= 2) r->weather = (u32)strtoul(tok[1], NULL, 16);
+        else if (!strcmp(tok[0], "duration") && nt >= 2) r->duration = strtof(tok[1], NULL);
+        else if (!strcmp(tok[0], "requires") && nt >= 2) snprintf(r->requires, sizeof r->requires, "%s", tok[1]);
+        else if (!strcmp(tok[0], "wp") && nt >= 5) {
+            if (r->wp_count == MAX_WP) { OSK_LOGW("route: %s: too many waypoints", r->name); continue; }
+            Waypoint *w = &r->wp[r->wp_count];
+            w->t = strtof(tok[1], NULL);
+            w->pos[0] = strtof(tok[2], NULL);
+            w->pos[1] = strtof(tok[3], NULL);
+            w->pos[2] = !strcmp(tok[4], "ground") ? Z_GROUND : strtof(tok[4], NULL);
+            w->yaw = YAW_PATH;
+            w->pitch = 0;
+            if (nt >= 6 && !parse_yaw(tok[5], &w->yaw)) w->yaw = YAW_PATH;
+            if (nt >= 7) w->pitch = strtof(tok[6], NULL) * DEG;
+            if (r->wp_count && w->t <= r->wp[r->wp_count - 1].t) {
+                OSK_LOGW("route: %s:%u: waypoint times must increase", path, (unsigned)line_no);
+                continue;
+            }
+            r->wp_count++;
+        } else {
+            OSK_LOGW("route: %s:%u: unknown directive '%s'", path, (unsigned)line_no, tok[0]);
+        }
+    }
+    free(buf);
+    /* drop routes without waypoints */
+    u32 kept = 0;
+    for (u32 i = 0; i < R.route_count; i++) {
+        Route *q = &R.routes[i];
+        if (!q->wp_count) { OSK_LOGW("route: %s has no waypoints, ignored", q->name); continue; }
+        if (q->duration <= 0) q->duration = q->wp[q->wp_count - 1].t;
+        if (q->duration <= 0) q->duration = 10.f;
+        if (q->dt < 0 || q->dt > 0.1f) q->dt = 1.f / 30.f;
+        if (kept != i) R.routes[kept] = *q;
+        kept++;
+    }
+    R.route_count = kept;
+    return 1;
+}
+
+#ifdef __vita__
+static int file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+#endif
+
+/* Features a route may `require`. Add a name here when the app gains the hook it needs. */
+static int has_feature(const char *name) {
+    (void)name;
+    return 0; /* "interior" (doors / interior cells) is not exposed by app.h yet */
+}
+
+static void detect_label(void) {
+#ifdef __vita__
+    char p[300];
+    snprintf(p, sizeof p, "%sbench_predicted", osk_data_root());
+    if (file_exists(p)) { R.label = "PREDICTED"; return; }
+    snprintf(p, sizeof p, "%sbench_emulator", osk_data_root());
+    if (file_exists(p)) { R.label = "EMULATOR"; return; }
+    /* Homebrew on a retail Vita runs under taiHEN; Vita3K has no tai config. */
+    if (file_exists("ur0:tai/config.txt") || file_exists("ux0:tai/config.txt")) { R.label = "HARDWARE"; return; }
+    R.label = "UNVERIFIED";
+#else
+    R.label = "HOST";
+#endif
+}
+
+static int load_routes(void) {
+    char path[300];
+#ifdef __vita__
+    snprintf(path, sizeof path, "%sroute.txt", osk_data_root());
+    snprintf(R.out_dir, sizeof R.out_dir, "%s", osk_data_root());
+    const char *only = NULL;
+#else
+    const char *env = getenv("OSK_ROUTE");
+    if (!env || !*env) return 0;
+    snprintf(path, sizeof path, "%s", env);
+    const char *out = getenv("OSK_ROUTE_OUT");
+    if (out && *out) snprintf(R.out_dir, sizeof R.out_dir, "%s%s", out, out[strlen(out) - 1] == '/' ? "" : "/");
+    const char *only = getenv("OSK_ROUTE_ONLY");
+#endif
+    if (!parse_file(path)) return 0;
+    if (only && *only) {
+        u32 kept = 0;
+        for (u32 i = 0; i < R.route_count; i++)
+            if (!strcmp(R.routes[i].name, only)) R.routes[kept++] = R.routes[i];
+        R.route_count = kept;
+    }
+    detect_label();
+    osk_game_settings_defaults(&R.gs);
+    R.gs.stick_y_down_positive = 0; /* as app.c */
+    OSK_LOGI("route: %s: %u route(s), label %s, output %s", path, (unsigned)R.route_count, R.label,
+             R.out_dir[0] ? R.out_dir : "./");
+    return R.route_count > 0;
+}
+
+/* ------------------------------------------------------------------ path evaluation */
+static f32 wrap_pi(f32 a) {
+    a = fmodf(a + PI_F, 2 * PI_F);
+    if (a < 0) a += 2 * PI_F;
+    return a - PI_F;
+}
+
+/* Position at time t (linear between waypoints, clamped). */
+static void path_pos(const Route *r, f32 t, f32 out[3]) {
+    const Waypoint *w = r->wp;
+    if (r->wp_count == 1 || t <= w[0].t) { memcpy(out, w[0].pos, 12); return; }
+    for (u32 i = 1; i < r->wp_count; i++) {
+        if (t <= w[i].t) {
+            f32 u = (t - w[i - 1].t) / (w[i].t - w[i - 1].t);
+            for (int k = 0; k < 3; k++) out[k] = w[i - 1].pos[k] + (w[i].pos[k] - w[i - 1].pos[k]) * u;
+            return;
+        }
+    }
+    memcpy(out, w[r->wp_count - 1].pos, 12);
+}
+
+/* Look direction at time t. Explicit yaw/pitch interpolate (shortest arc); "path" faces the motion
+ * over the next second (or keeps the last explicit/segment direction when stationary). */
+static void path_look(const Route *r, f32 t, f32 *yaw, f32 *pitch) {
+    const Waypoint *w = r->wp;
+    u32 i = 1;
+    while (i < r->wp_count && t > w[i].t) i++;
+    const Waypoint *a = &w[i - 1 < r->wp_count ? i - 1 : r->wp_count - 1];
+    const Waypoint *b = i < r->wp_count ? &w[i] : a;
+    if (t <= w[0].t) { a = b = &w[0]; }
+    f32 u = (b != a && b->t > a->t) ? (t - a->t) / (b->t - a->t) : 0;
+    if (u < 0) u = 0;
+    if (u > 1) u = 1;
+    *pitch = a->pitch + (b->pitch - a->pitch) * u;
+    if (a->yaw != YAW_PATH && b->yaw != YAW_PATH) {
+        *yaw = wrap_pi(a->yaw + wrap_pi(b->yaw - a->yaw) * u);
+        return;
+    }
+    f32 p0[3], p1[3];
+    path_pos(r, t, p0);
+    path_pos(r, t + 1.f, p1);
+    f32 dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+    f32 h = sqrtf(dx * dx + dy * dy);
+    if (h < 1.f) { /* stationary: face along the route's first moving segment */
+        for (u32 k = 1; k < r->wp_count; k++) {
+            dx = r->wp[k].pos[0] - r->wp[k - 1].pos[0];
+            dy = r->wp[k].pos[1] - r->wp[k - 1].pos[1];
+            if (dx * dx + dy * dy > 1.f) break;
+        }
+        *yaw = atan2f(dx, dy);
+        return;
+    }
+    *yaw = atan2f(dx, dy);
+    if (r->free_cam && a->yaw == YAW_PATH && r->wp[0].pos[2] > -1e9f) *pitch = atan2f(dz, h) + *pitch;
+}
+
+/* ------------------------------------------------------------------ stick model (camera.c look_curve) */
+static f32 curve(f32 v) {
+    const OskGameSettings *s = &R.gs;
+    f32 a = fabsf(v);
+    if (!(a > s->stick_deadzone)) return 0;
+    a = (a - s->stick_deadzone) / (1.0f - s->stick_deadzone);
+    if (a > 1) a = 1;
+    a = powf(a, s->look_response);
+    return v < 0 ? -a : a;
+}
+/* Stick value whose curve() output is `a` (|a| <= 1). */
+static f32 inv_curve(f32 a) {
+    const OskGameSettings *s = &R.gs;
+    if (a > 1) a = 1;
+    if (a < -1) a = -1;
+    f32 m = fabsf(a);
+    if (m < 1e-6f) return 0;
+    f32 v = s->stick_deadzone + (1.0f - s->stick_deadzone) * powf(m, 1.0f / s->look_response);
+    if (v > 1) v = 1;
+    return a < 0 ? -v : v;
+}
+
+static void cam_angles(const OskFrameView *v, f32 *yaw, f32 *pitch) {
+    /* view row 2 = -forward (camera.c osk_camera_frame_view) */
+    f32 fx = -v->view[8], fy = -v->view[9], fz = -v->view[10];
+    *yaw = atan2f(fx, fy);
+    *pitch = asinf(fz < -1 ? -1 : fz > 1 ? 1 : fz);
+}
+
+/* Right stick that turns the camera from (yaw,pitch) to (ty,tp) in one step of dt (rate limited).
+ * Returns the predicted angles after the step. */
+static void steer_look(OskInput *in, f32 dt, f32 yaw, f32 pitch, f32 ty, f32 tp, f32 *ny, f32 *np) {
+    const OskGameSettings *s = &R.gs;
+    if (dt <= 0) { *ny = yaw; *np = pitch; return; }
+    f32 ax = wrap_pi(ty - yaw) / (s->look_speed_x * dt);
+    f32 ay = (tp - pitch) / (s->look_speed_y * dt);
+    if (s->invert_y) ay = -ay;
+    in->rx = inv_curve(ax);
+    in->ry = inv_curve(ay);
+    *ny = wrap_pi(yaw + curve(in->rx) * s->look_speed_x * dt);
+    f32 cy = curve(in->ry);
+    if (s->invert_y) cy = -cy;
+    *np = pitch + cy * s->look_speed_y * dt;
+    if (*np > s->pitch_limit) *np = s->pitch_limit;
+    if (*np < -s->pitch_limit) *np = -s->pitch_limit;
+}
+
+/* Free camera: sticks + L/R/CROSS that move cam from `pos` to `target` in one step (camera.c
+ * osk_camera_free_move with the post-look angles). */
+static void steer_free(OskInput *in, f32 dt, const f32 pos[3], const f32 target[3], f32 yaw, f32 pitch) {
+    const OskGameSettings *s = &R.gs;
+    f32 d[3] = {target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]};
+    f32 len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dt <= 0 || len < 0.01f) return;
+    f32 sy = sinf(yaw), cy = cosf(yaw), sp = sinf(pitch), cp = cosf(pitch);
+    f32 fwd[3] = {sy * cp, cy * cp, sp}, right[3] = {cy, -sy, 0};
+    f32 best = 1e30f, bx = 0, by = 0;
+    int bz = 0, bfast = 0;
+    for (int fast = 0; fast <= 1; fast++) {
+        f32 step = s->free_speed * (fast ? s->free_fast_mult : 1.f) * dt;
+        for (int z = -1; z <= 1; z++) {
+            f32 r[3] = {d[0], d[1], d[2] - (f32)z * step};
+            f32 y = (r[0] * fwd[0] + r[1] * fwd[1] + r[2] * fwd[2]) / step;
+            f32 x = (r[0] * right[0] + r[1] * right[1]) / step;
+            y = y > 1 ? 1 : y < -1 ? -1 : y;
+            x = x > 1 ? 1 : x < -1 ? -1 : x;
+            f32 e[3];
+            for (int k = 0; k < 3; k++) e[k] = r[k] - (fwd[k] * y + right[k] * x) * step;
+            f32 err = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+            if (err < best - 1e-3f) { best = err; bx = x; by = y; bz = z; bfast = fast; }
+        }
+    }
+    in->lx = inv_curve(bx);
+    in->ly = inv_curve(by); /* stick_y_down_positive = 0 in the app */
+    if (bfast) in->buttons |= s->btn_free_fast;
+    if (bz > 0) in->buttons |= s->btn_free_up;
+    if (bz < 0) in->buttons |= s->btn_free_down;
+}
+
+/* Walk mode: path following by projection (collision makes exact timing impossible). Returns the
+ * distance of the player from the path. */
+static f32 steer_walk(const Route *r, OskInput *in, const f32 p[3], f32 new_yaw, f32 *look_yaw) {
+    const OskGameSettings *s = &R.gs;
+    const Waypoint *w = r->wp;
+    if (r->wp_count < 2) { /* stand still */
+        if (!R.arrived) { R.arrived = 1; R.arrive_t = R.t; }
+        return 0;
+    }
+    /* advance the segment while the player is past its end */
+    f32 dist = 0, proj[2] = {w[0].pos[0], w[0].pos[1]};
+    for (;;) {
+        u32 i = R.seg;
+        const f32 *a = w[i].pos, *b = w[i + 1].pos;
+        f32 ex = b[0] - a[0], ey = b[1] - a[1], l2 = ex * ex + ey * ey;
+        f32 u = l2 > 0 ? ((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l2 : 1;
+        if (u > 1 && R.seg + 2 < r->wp_count) { R.seg++; continue; }
+        if (u < 0) u = 0;
+        if (u > 1) u = 1;
+        proj[0] = a[0] + ex * u;
+        proj[1] = a[1] + ey * u;
+        dist = sqrtf((p[0] - proj[0]) * (p[0] - proj[0]) + (p[1] - proj[1]) * (p[1] - proj[1]));
+        break;
+    }
+    /* carrot 200 units ahead of the projection along the polyline */
+    f32 carrot[2] = {proj[0], proj[1]}, left = 200.f;
+    for (u32 i = R.seg; i + 1 < r->wp_count && left > 0; i++) {
+        const f32 *b = w[i + 1].pos;
+        f32 ex = b[0] - carrot[0], ey = b[1] - carrot[1], l = sqrtf(ex * ex + ey * ey);
+        if (l >= left) { carrot[0] += ex / l * left; carrot[1] += ey / l * left; left = 0; }
+        else { carrot[0] = b[0]; carrot[1] = b[1]; left -= l; }
+    }
+    const f32 *end = w[r->wp_count - 1].pos;
+    f32 to_end = sqrtf((end[0] - p[0]) * (end[0] - p[0]) + (end[1] - p[1]) * (end[1] - p[1]));
+    if (R.seg + 2 >= r->wp_count && to_end < 48.f) {
+        if (!R.arrived) { R.arrived = 1; R.arrive_t = R.t; }
+        return dist;
+    }
+    f32 dx = carrot[0] - p[0], dy = carrot[1] - p[1], l = sqrtf(dx * dx + dy * dy);
+    if (l < 1.f) return dist;
+    dx /= l;
+    dy /= l;
+    *look_yaw = atan2f(dx, dy);
+    /* gait from the segment's scheduled speed */
+    const Waypoint *a = &w[R.seg], *b = &w[R.seg + 1];
+    f32 sx = b->pos[0] - a->pos[0], syy = b->pos[1] - a->pos[1];
+    f32 speed = sqrtf(sx * sx + syy * syy) / (b->t - a->t);
+    f32 mag = speed > 200.f ? 1.f : 0.5f;
+    if (speed > 435.f) in->buttons |= s->btn_sprint;
+    f32 fy = sinf(new_yaw), fc = cosf(new_yaw);
+    in->ly = (dx * fy + dy * fc) * mag;  /* forward = (sin yaw, cos yaw) */
+    in->lx = (dx * fc - dy * fy) * mag;  /* right   = (cos yaw, -sin yaw) */
+    return dist;
+}
+
+/* ------------------------------------------------------------------ recording */
+static f32 zone(const char *n) { return osk_prof_zone_last_ms(n); }
+
+static void counters_baseline(void) {
+    const OskWorldStats *w = osk_world_stats();
+    const OskStreamStats *st = w ? w->stream : NULL;
+    const OskResStats *rs = w ? w->res : NULL;
+    u32 late = 0;
+    if (st) for (u32 b = LATE_BUCKET; b < OSK_STREAM_LAT_BUCKETS; b++) late += st->latency_hist[b];
+    R.prev_late = late;
+    R.prev_bytes = st ? st->bytes_total : 0;
+    R.prev_res_fail = rs ? rs->failures : 0;
+    R.prev_heap_stall = w ? w->cell_heap_stalls : 0;
+    R.bytes0 = R.prev_bytes;
+    R.failed0 = st ? st->failed_total : 0;
+    R.requests0 = st ? st->requests_total : 0;
+    R.late_total = R.alloc_total = 0;
+    memset(R.mem_peak_kb, 0, sizeof R.mem_peak_kb);
+}
+
+static void record(const OskAppFrame *prev, f32 track_err) {
+    if (R.rec >= R.capacity) return;
+    f32 *row = &R.rows[(size_t)R.rec * C_COUNT];
+    memset(row, 0, sizeof(f32) * C_COUNT);
+    const OskWorldStats *w = osk_world_stats();
+    const OskStreamStats *st = w ? w->stream : NULL;
+    const OskResStats *rs = w ? w->res : NULL;
+    row[C_FRAME_MS] = osk_prof_last_frame_ms();
+    row[C_HITCH] = (f32)osk_prof_last_was_hitch();
+    row[C_STREAM] = zone("stream");
+    row[C_GAME] = zone("game");
+    row[C_ENV] = zone("env");
+    row[C_RESIDENCY] = zone("residency");
+    row[C_WORLD] = zone("world");
+    row[C_AUDIO] = zone("audio");
+    row[C_GFX] = zone("gfx");
+    f32 sim = zone("frame_sim");
+    if (sim <= 0) sim = row[C_STREAM] + row[C_GAME] + row[C_RESIDENCY] + row[C_WORLD] + row[C_AUDIO];
+    row[C_CPU_MS] = sim + row[C_GFX];
+    if (w) {
+        row[C_DRAWS] = (f32)w->draws;
+        row[C_VISIBLE] = (f32)w->refs_visible;
+        row[C_REFS_PENDING] = (f32)w->refs_pending;
+        row[C_CELLS_QUEUED] = (f32)w->cells_detail_queued;
+        row[C_DRAWS_OVERFLOW] = (f32)w->draws_overflow;
+        u32 hs = w->cell_heap_stalls;
+        row[C_CELL_HEAP_STALLS] = (f32)(hs - R.prev_heap_stall);
+        R.prev_heap_stall = hs;
+    }
+#ifdef __vita__
+    const OskRenderStats *g = osk_gfx_stats();
+    if (g) {
+        row[C_DRAWS] = (f32)g->draw_calls;
+        row[C_TRIS] = (f32)g->triangles;
+        row[C_PROG] = (f32)g->program_changes;
+        row[C_TEX] = (f32)g->texture_changes;
+        row[C_GPU_KB] = (f32)g->gpu_mem_used_kb;
+        row[C_GFX_SUBMIT] = g->cpu_submit_ms;
+        row[C_GPU_US] = g->gpu_frame_ms > 0 ? g->gpu_frame_ms * 1000.f : 0;
+        /* the gfx zone includes waiting for a free display buffer (vsync): count submit only */
+        row[C_CPU_MS] = sim + g->cpu_submit_ms;
+    }
+#endif
+    if (rs) {
+        row[C_MESH_KB] = (f32)(rs->type[OSK_RES_MESH].resident_bytes >> 10);
+        row[C_TEX_KB] = (f32)(rs->type[OSK_RES_TEXTURE].resident_bytes >> 10);
+        row[C_TERRAIN_KB] = (f32)(rs->type[OSK_RES_TERRAIN].resident_bytes >> 10);
+        for (int k = 0; k < 3; k++)
+            if ((u32)row[C_MESH_KB + k] > R.mem_peak_kb[k]) R.mem_peak_kb[k] = (u32)row[C_MESH_KB + k];
+        row[C_BUDGET_STALLS] = (f32)rs->budget_stalls;
+        u32 f = rs->failures;
+        row[C_RES_FAIL] = (f32)(f - R.prev_res_fail);
+        R.prev_res_fail = f;
+    }
+    /* alloc_failures: memory that was needed and not available this frame = world cell heap full
+     * (OSKC load deferred) + draw list overflow. GPU heap exhaustion is folded into the residency
+     * manager's budget_stalls (not separable without a resource.c counter). */
+    row[C_ALLOC_FAIL] = row[C_CELL_HEAP_STALLS] + (row[C_DRAWS_OVERFLOW] > 0 ? 1.f : 0.f);
+    R.alloc_total += (u32)row[C_ALLOC_FAIL];
+    row[C_MAIN_KB] = (f32)(osk_mem_total_used() >> 10);
+    if (st) {
+        row[C_STREAM_KB] = (f32)((st->bytes_total - R.prev_bytes) >> 10);
+        R.prev_bytes = st->bytes_total;
+        row[C_STREAM_QUEUE] = (f32)(st->queued + st->in_flight);
+        u32 late = 0;
+        for (u32 b = LATE_BUCKET; b < OSK_STREAM_LAT_BUCKETS; b++) late += st->latency_hist[b];
+        row[C_STREAM_STALLS] = (f32)(late - R.prev_late);
+        R.late_total += late - R.prev_late;
+        R.prev_late = late;
+    }
+    if (prev) {
+        row[C_CAM_X] = prev->view.cam_pos[0];
+        row[C_CAM_Y] = prev->view.cam_pos[1];
+        row[C_CAM_Z] = prev->view.cam_pos[2];
+    }
+    row[C_TRACK_ERR] = track_err;
+    if (track_err > R.err_max) R.err_max = track_err;
+    R.err_sum += track_err;
+    R.rec++;
+}
+
+static int cmp_f32(const void *a, const void *b) {
+    f32 x = *(const f32 *)a, y = *(const f32 *)b;
+    return x < y ? -1 : x > y;
+}
+
+typedef struct Stats { f32 avg, p50, p95, p99, min, max, low1, low01; u32 hitches; } Stats;
+
+/* Same definitions as engine/core/profile.c and bench/host/bench_compare.py: median of the two
+ * middle values, nearest-rank p95/p99, low = mean of the slowest 1% / 0.1% (at least one frame),
+ * hitch = frame > 1.5 x median. */
+static void stats_of(u32 col, f32 *scratch, Stats *s) {
+    u32 n = R.rec;
+    memset(s, 0, sizeof *s);
+    if (!n) return;
+    double sum = 0;
+    for (u32 i = 0; i < n; i++) { scratch[i] = R.rows[(size_t)i * C_COUNT + col]; sum += scratch[i]; }
+    qsort(scratch, n, sizeof *scratch, cmp_f32);
+    s->avg = (f32)(sum / n);
+    s->p50 = (n & 1) ? scratch[n / 2] : 0.5f * (scratch[n / 2 - 1] + scratch[n / 2]);
+    s->p95 = scratch[(n * 95 + 99) / 100 - 1];
+    s->p99 = scratch[(n * 99 + 99) / 100 - 1];
+    s->min = scratch[0];
+    s->max = scratch[n - 1];
+    u32 k1 = (n + 99) / 100, k01 = (n + 999) / 1000;
+    double a = 0, b = 0;
+    for (u32 i = 0; i < k1; i++) a += scratch[n - 1 - i];
+    for (u32 i = 0; i < k01; i++) b += scratch[n - 1 - i];
+    s->low1 = (f32)(a / k1);
+    s->low01 = (f32)(b / k01);
+    for (u32 i = 0; i < n; i++) s->hitches += scratch[i] > 1.5f * s->p50;
+}
+
+static void out_path(char *buf, size_t n, const char *name, const char *suffix) {
+    snprintf(buf, n, "%sbench_%s_%s", R.out_dir, name, suffix);
+}
+
+static void write_skip(const Route *r, const char *why) {
+    char p[400];
+    out_path(p, sizeof p, r->name, "summary.json");
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fprintf(f, "{\n  \"schema\": \"osk-bench/1\",\n  \"route\": \"%s\",\n  \"label\": \"%s\",\n  \"skipped\": \"%s\"\n}\n",
+            r->name, R.label, why);
+    fclose(f);
+}
+
+static void write_results(const Route *r) {
+    char p[400];
+    u32 n = R.rec;
+    out_path(p, sizeof p, r->name, "frames.csv");
+    FILE *f = fopen(p, "wb");
+    if (f) {
+        fprintf(f, "frame,t_s");
+        for (u32 c = 0; c < C_COUNT; c++) fprintf(f, ",%s", COLS[c]);
+        fprintf(f, "\n");
+        for (u32 i = 0; i < n; i++) {
+            const f32 *row = &R.rows[(size_t)i * C_COUNT];
+            fprintf(f, "%u,%.4f", (unsigned)i, (double)((f32)i * (r->dt > 0 ? r->dt : 0)));
+            for (u32 c = 0; c < C_COUNT; c++) {
+                if (c <= C_GFX_SUBMIT && c != C_HITCH) fprintf(f, ",%.3f", (double)row[c]);
+                else if (c >= C_CAM_X) fprintf(f, ",%.1f", (double)row[c]);
+                else fprintf(f, ",%.0f", (double)row[c]);
+            }
+            fprintf(f, "\n");
+        }
+        fclose(f);
+    } else {
+        OSK_LOGE("route: cannot write %s", p);
+    }
+
+    f32 *scratch = (f32 *)malloc(sizeof(f32) * (n ? n : 1));
+    if (!scratch) return;
+    Stats fs, cs, zs;
+    stats_of(C_FRAME_MS, scratch, &fs);
+    stats_of(C_CPU_MS, scratch, &cs);
+    const OskWorldStats *w = osk_world_stats();
+    const OskStreamStats *st = w ? w->stream : NULL;
+    out_path(p, sizeof p, r->name, "summary.json");
+    f = fopen(p, "wb");
+    if (!f) { OSK_LOGE("route: cannot write %s", p); free(scratch); return; }
+    fprintf(f, "{\n  \"schema\": \"osk-bench/1\",\n  \"route\": \"%s\",\n  \"label\": \"%s\",\n", r->name, R.label);
+#ifdef __vita__
+    fprintf(f, "  \"platform\": \"vita\",\n");
+#else
+    fprintf(f, "  \"platform\": \"host\",\n");
+#endif
+#ifdef OSK_BUILD_ID
+    fprintf(f, "  \"build\": \"%s\",\n", OSK_BUILD_ID);
+#endif
+    fprintf(f, "  \"mode\": \"%s\",\n  \"dt_fixed\": %.6f,\n  \"duration_s\": %.3f,\n", r->free_cam ? "free" : "walk",
+            (double)r->dt, (double)r->duration);
+    fprintf(f, "  \"total_frames\": %u,\n  \"total_hitches\": %u,\n", (unsigned)n, (unsigned)fs.hitches);
+    fprintf(f, "  \"window\": {\"frames\": %u, \"avg_ms\": %.3f, \"median_ms\": %.3f, \"p50_ms\": %.3f, "
+               "\"p95_ms\": %.3f, \"p99_ms\": %.3f, \"min_ms\": %.3f, \"max_ms\": %.3f, \"low1_ms\": %.3f, "
+               "\"low01_ms\": %.3f, \"avg_fps\": %.2f, \"low1_fps\": %.2f, \"low01_fps\": %.2f, \"hitches\": %u},\n",
+            (unsigned)n, (double)fs.avg, (double)fs.p50, (double)fs.p50, (double)fs.p95, (double)fs.p99,
+            (double)fs.min, (double)fs.max, (double)fs.low1, (double)fs.low01,
+            fs.avg > 0 ? 1000.0 / fs.avg : 0.0, fs.low1 > 0 ? 1000.0 / fs.low1 : 0.0,
+            fs.low01 > 0 ? 1000.0 / fs.low01 : 0.0, (unsigned)fs.hitches);
+    fprintf(f, "  \"cpu\": {\"avg_ms\": %.3f, \"p50_ms\": %.3f, \"p95_ms\": %.3f, \"p99_ms\": %.3f, \"max_ms\": %.3f, "
+               "\"low1_ms\": %.3f, \"low01_ms\": %.3f},\n",
+            (double)cs.avg, (double)cs.p50, (double)cs.p95, (double)cs.p99, (double)cs.max, (double)cs.low1,
+            (double)cs.low01);
+    fprintf(f, "  \"history_frames\": %u,\n  \"zones\": {", (unsigned)n);
+    for (u32 c = ZONE_FIRST; c <= ZONE_LAST; c++) {
+        stats_of(c, scratch, &zs);
+        char zn[32];
+        snprintf(zn, sizeof zn, "%s", COLS[c]);
+        zn[strlen(zn) - 3] = 0; /* strip _ms */
+        fprintf(f, "%s\n    \"%s\": {\"avg_ms\": %.3f, \"p95_ms\": %.3f, \"max_ms\": %.3f}", c > ZONE_FIRST ? "," : "",
+                zn, (double)zs.avg, (double)zs.p95, (double)zs.max);
+    }
+    fprintf(f, "\n  },\n  \"counters\": {");
+    for (u32 c = COUNTER_FIRST; c <= COUNTER_LAST; c++) {
+        stats_of(c, scratch, &zs);
+        fprintf(f, "%s\n    \"%s\": {\"avg\": %.3f, \"max\": %.3f}", c > COUNTER_FIRST ? "," : "", COLS[c],
+                (double)zs.avg, (double)zs.max);
+    }
+    fprintf(f, "\n  },\n");
+    fprintf(f, "  \"stream\": {\"late_threshold_ms\": %d, \"late_requests\": %u, \"requests\": %llu, "
+               "\"read_kb\": %llu, \"failed\": %llu},\n",
+            LATE_MS, (unsigned)R.late_total, st ? (unsigned long long)(st->requests_total - R.requests0) : 0ull,
+            st ? (unsigned long long)((st->bytes_total - R.bytes0) >> 10) : 0ull,
+            st ? (unsigned long long)(st->failed_total - R.failed0) : 0ull);
+    fprintf(f, "  \"alloc_failures\": %u,\n", (unsigned)R.alloc_total);
+    fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",
+            (unsigned)R.mem_peak_kb[0], (unsigned)R.mem_peak_kb[1], (unsigned)R.mem_peak_kb[2]);
+    fprintf(f, "  \"mem_tags_kb\": {");
+    for (u32 t = 0; t < OSK_MEM_COUNT; t++)
+        fprintf(f, "%s\"%s\": {\"used\": %u, \"peak\": %u}", t ? ", " : "", osk_mem_tag_name((OskMemTag)t),
+                (unsigned)(osk_mem_used((OskMemTag)t) >> 10), (unsigned)(osk_mem_peak((OskMemTag)t) >> 10));
+    fprintf(f, "},\n");
+    fprintf(f, "  \"tracking\": {\"max_err\": %.1f, \"avg_err\": %.1f, \"arrived\": %d}\n}\n", (double)R.err_max,
+            n ? (double)(R.err_sum / (f32)n) : 0.0, r->free_cam ? 1 : R.arrived);
+    fclose(f);
+    OSK_LOGI("route: %s [%s] %u frames  frame avg %.2f p50 %.2f p95 %.2f p99 %.2f low1 %.2f low0.1 %.2f ms  "
+             "cpu avg %.2f p95 %.2f  hitches %u  late %u  allocfail %u  track max %.0f",
+             r->name, R.label, (unsigned)n, (double)fs.avg, (double)fs.p50, (double)fs.p95, (double)fs.p99,
+             (double)fs.low1, (double)fs.low01, (double)cs.avg, (double)cs.p95, (unsigned)fs.hitches,
+             (unsigned)R.late_total, (unsigned)R.alloc_total, (double)R.err_max);
+    free(scratch);
+}
+
+/* ------------------------------------------------------------------ state machine */
+static void start_route(const Route *r) {
+    R.t = 0;
+    R.frames = 0;
+    R.settle_frames = 0;
+    R.free_enabled = 0;
+    R.seg = 0;
+    R.arrived = 0;
+    R.err_max = R.err_sum = 0;
+    R.rec = 0;
+    free(R.rows);
+    f32 step = r->dt > 0 ? r->dt : 1.f / 60.f;
+    /* walk routes may run past the schedule (timeout = 1.5x + 10 s) */
+    f32 secs = r->free_cam ? r->duration : r->duration * 1.5f + 10.f;
+    R.capacity = (u32)(secs / step) + 64;
+    R.rows = (f32 *)malloc(sizeof(f32) * C_COUNT * R.capacity);
+    if (!R.rows) R.capacity = 0;
+    osk_app_set_free_camera(0);
+    const Waypoint *w0 = &r->wp[0];
+    f32 yaw, pitch;
+    path_look(r, 0, &yaw, &pitch);
+    f32 feet[3] = {w0->pos[0], w0->pos[1], Z_GROUND};
+    osk_app_teleport(feet, yaw);
+    if (r->hour >= 0) osk_app_set_time(r->hour);
+    osk_app_force_weather(r->weather);
+    OSK_LOGI("route: start %s (%s, %u waypoints, %.1f s, dt %s)", r->name, r->free_cam ? "free" : "walk",
+             (unsigned)r->wp_count, (double)r->duration, r->dt > 0 ? "fixed" : "real");
+}
+
+OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
+    if (R.phase == PH_DONE) return OSK_ROUTE_OFF;
+    if (R.phase == PH_INIT) {
+        if (!load_routes()) { R.phase = PH_DONE; return OSK_ROUTE_OFF; }
+        R.cur = 0;
+        R.phase = PH_NEXT;
+    }
+    for (;;) {
+        if (R.phase != PH_NEXT) break;
+        if (R.cur >= R.route_count) {
+            free(R.rows);
+            R.rows = NULL;
+            R.phase = PH_DONE;
+            OSK_LOGI("route: all done (%u run, %u skipped)", (unsigned)R.ran, (unsigned)R.skipped);
+            osk_log_flush();
+            return OSK_ROUTE_FINISHED;
+        }
+        const Route *r = &R.routes[R.cur];
+        if (r->requires[0] && !has_feature(r->requires)) {
+            OSK_LOGW("route: skip %s (requires %s)", r->name, r->requires);
+            char why[80];
+            snprintf(why, sizeof why, "requires %s", r->requires);
+            write_skip(r, why);
+            R.skipped++;
+            R.cur++;
+            continue;
+        }
+        start_route(r);
+        R.phase = PH_SETTLE;
+    }
+
+    const Route *r = &R.routes[R.cur];
+    f32 step = r->dt > 0 ? r->dt : *dt;
+    memset(in, 0, sizeof *in);
+    *dt = step;
+    int have = prev != NULL;
+    f32 yaw = 0, pitch = 0;
+    if (have) cam_angles(&prev->view, &yaw, &pitch);
+    if (r->time_lock && r->hour >= 0) osk_app_set_time(r->hour);
+
+    if (R.phase == PH_SETTLE) {
+        /* standing at the first waypoint (walk mode) while streaming settles; free routes then fly
+         * the camera to the start pose */
+        R.t += step;
+        R.frames++;
+        f32 ty, tp;
+        path_look(r, 0, &ty, &tp);
+        if (have) { f32 ny, np; steer_look(in, step, yaw, pitch, ty, r->free_cam ? 0 : tp, &ny, &np); }
+        f32 hold = r->free_cam ? 1.0f : r->warmup;
+        if (R.t >= hold) {
+            if (r->free_cam) {
+                osk_app_set_free_camera(1);
+                R.free_enabled = 1;
+                R.phase = PH_APPROACH;
+                R.t = 0;
+            } else {
+                R.phase = PH_RECORD;
+                R.t = 0;
+                R.frames = 0;
+                counters_baseline();
+            }
+        }
+        return OSK_ROUTE_RUNNING;
+    }
+
+    if (R.phase == PH_APPROACH) {
+        R.t += step;
+        f32 target[3], ty, tp, ny = yaw, np = pitch;
+        path_pos(r, 0, target);
+        path_look(r, 0, &ty, &tp);
+        if (have) {
+            steer_look(in, step, yaw, pitch, ty, tp, &ny, &np);
+            steer_free(in, step, prev->view.cam_pos, target, ny, np);
+        }
+        f32 err = 1e9f;
+        if (have) {
+            f32 dx = target[0] - prev->view.cam_pos[0], dy = target[1] - prev->view.cam_pos[1],
+                dz = target[2] - prev->view.cam_pos[2];
+            err = sqrtf(dx * dx + dy * dy + dz * dz) + fabsf(wrap_pi(ty - yaw)) * 100.f + fabsf(tp - pitch) * 100.f;
+        }
+        /* start recording once near the start pose (25 units, yaw/pitch weighted 100/rad) and the warm-up
+         * time has passed (or after a 20 s cap) */
+        if ((err < 25.f && R.t >= r->warmup) || R.t > r->warmup + 20.f) {
+            if (err >= 25.f) OSK_LOGW("route: %s: start pose not reached (err %.0f)", r->name, (double)err);
+            R.phase = PH_RECORD;
+            R.t = 0;
+            R.frames = 0;
+            counters_baseline();
+        }
+        return OSK_ROUTE_RUNNING;
+    }
+
+    /* PH_RECORD: record the frame that just finished (it belongs to the route from the second call) */
+    f32 track_err = 0;
+    if (have && R.frames > 0) {
+        f32 want[3];
+        path_pos(r, R.t, want);
+        if (r->free_cam) {
+            f32 dx = want[0] - prev->view.cam_pos[0], dy = want[1] - prev->view.cam_pos[1],
+                dz = want[2] - prev->view.cam_pos[2];
+            track_err = sqrtf(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    int finished = 0;
+    if (r->free_cam) finished = R.frames > 0 && R.t >= r->duration - 1e-4f;
+    else finished = R.frames > 0 && ((R.arrived && R.t >= r->duration) || R.t >= r->duration * 1.5f + 10.f);
+
+    if (!r->free_cam && have) {
+        f32 ty, tp, ny, np;
+        path_look(r, R.t, &ty, &tp);
+        f32 look_yaw = ty;
+        /* walk: predict the post-look yaw first using the path yaw, then steer toward the carrot */
+        f32 walk_yaw = ty;
+        OskInput tmp = *in;
+        track_err = steer_walk(r, &tmp, prev->player_pos, yaw, &walk_yaw);
+        if (r->wp[R.seg].yaw == YAW_PATH || (R.seg + 1 < r->wp_count && r->wp[R.seg + 1].yaw == YAW_PATH))
+            look_yaw = walk_yaw;
+        steer_look(in, step, yaw, pitch, look_yaw, tp, &ny, &np);
+        if (!finished) steer_walk(r, in, prev->player_pos, ny, &walk_yaw);
+    }
+    if (R.frames > 0) record(prev, track_err);
+    if (finished) {
+        if (!r->free_cam && !R.arrived) OSK_LOGW("route: %s: walk timed out before the last waypoint", r->name);
+        write_results(r);
+        free(R.rows);
+        R.rows = NULL;
+        R.ran++;
+        R.cur++;
+        R.phase = PH_NEXT;
+        memset(in, 0, sizeof *in);
+        return OSK_ROUTE_RUNNING; /* the next call starts the next route (or reports FINISHED) */
+    }
+    if (r->free_cam && have) {
+        f32 target[3], ty, tp, ny, np;
+        path_pos(r, R.t + step, target);
+        path_look(r, R.t + step, &ty, &tp);
+        steer_look(in, step, yaw, pitch, ty, tp, &ny, &np);
+        steer_free(in, step, prev->view.cam_pos, target, ny, np);
+    }
+    R.t += step;
+    R.frames++;
+    return OSK_ROUTE_RUNNING;
+}

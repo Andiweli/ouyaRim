@@ -1,0 +1,91 @@
+{
+ "_comment": "EMULATOR (Vita3K) route compares. Timings are not performance evidence: limits only catch a broken run (roughly 2x). GPU-side counters (draws, triangles, state changes, residency) were bit-identical across two Vita3K runs and are checked tightly.",
+ "avg_ms": {
+  "rel": 0.5,
+  "abs": 10.0
+ },
+ "median_ms": {
+  "rel": 0.5,
+  "abs": 10.0
+ },
+ "p95_ms": {
+  "rel": 3.0,
+  "abs": 100.0
+ },
+ "p99_ms": {
+  "rel": 5.0,
+  "abs": 200.0
+ },
+ "low1_ms": {
+  "rel": 5.0,
+  "abs": 200.0
+ },
+ "low01_ms": {
+  "rel": 10.0,
+  "abs": 500.0
+ },
+ "hitches_per_1000": {
+  "rel": 5.0,
+  "abs": 200.0
+ },
+ "cpu_ms": {
+  "rel": 1.0,
+  "abs": 5.0
+ },
+ "cpu_p95_ms": {
+  "rel": 1.0,
+  "abs": 8.0
+ },
+ "cpu_p99_ms": {
+  "rel": 2.0,
+  "abs": 15.0
+ },
+ "zone:*": {
+  "rel": 1.0,
+  "abs": 3.0
+ },
+ "draw_calls": {
+  "rel": 0.1,
+  "abs": 20
+ },
+ "triangles": {
+  "rel": 0.1,
+  "abs": 20000
+ },
+ "program_changes": {
+  "rel": 0.15,
+  "abs": 5
+ },
+ "texture_changes": {
+  "rel": 0.1,
+  "abs": 20
+ },
+ "tex_resident_kb": {
+  "rel": 0.1,
+  "abs": 2048
+ },
+ "mesh_resident_kb": {
+  "rel": 0.1,
+  "abs": 2048
+ },
+ "terrain_resident_kb": {
+  "rel": 0.1,
+  "abs": 512
+ },
+ "gpu_mem_used_kb": {
+  "rel": 0.1,
+  "abs": 4096
+ },
+ "mem_main_used_kb": {
+  "rel": 0.05,
+  "abs": 1024
+ },
+ "stream_stalls": {
+  "rel": 0.0,
+  "abs": 0.02
+ },
+ "alloc_failures": {
+  "rel": 0.0,
+  "abs": 0.002
+ }
+}
