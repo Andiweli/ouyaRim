@@ -919,6 +919,7 @@ static struct {
     f32 auto_t, auto_atk_t, auto_best, auto_stuck;
     u32 auto_ref, auto_skip[8], auto_skip_n;
     u32 frame;
+    char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
@@ -1369,6 +1370,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
+    hi.location = CB.location[0] ? CB.location : NULL;
     hi.enemy_name = en ? CB.enemy : NULL;
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
@@ -1572,6 +1574,8 @@ static void quest_world_frame(void) {
         Q3.location = loc;
         Q3.location_set = 1;
         osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
+        snprintf(CB.location, sizeof CB.location, "%s", osk_quest_location_name(qs, loc));
+        OSK_LOGI("location: %08x \"%s\"", (unsigned)loc, CB.location);
     }
     if ((A.frame_index % 1800u) == 900u) { /* Q3 status (correctness evidence in emulator/hardware logs) */
         OskQuestQ3Stats q3;

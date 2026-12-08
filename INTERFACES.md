@@ -840,3 +840,6 @@ named new field/flag rather than changing existing layouts.
     - At exit osk-sim prints a `T-WORLD summary:` line (world open, index size, peak residency, stall frames, borrows,
       first complete scene, longest incomplete streak, late cells, pak TOC size).
     - `scripts/world_full_sweep.sh` runs it at 21 locations.
+- 2026-12-09 HUD location banner: `osk_quest_location_name(qs, lctn)` (LCTN FULL, "" if unnamed). The app passes the
+  player's current location name as `OskHudInput.location` (top-right banner on each change to a named location, as
+  HUDMenu `SetLocationName`); log line `location: <form> "<name>"`.

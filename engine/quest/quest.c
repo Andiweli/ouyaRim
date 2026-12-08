@@ -899,3 +899,10 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     for (u32 i = 0; i < qs->nquest; i++) if (qs->qstate[i].flags & QS_STARTED) qs->qstate[i].flags |= QS_ATTACHED;
     return osk_script_load(qs->vm, r.p + r.pos, vm_bytes);
 }
+
+const char *osk_quest_location_name(const OskQuestSys *qs, u32 location) {
+    if (!qs || !qs->t.lctn || !location) return "";
+    const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, location);
+    const char *n = l && l->name ? osk_q_str(qs, l->name) : NULL;
+    return n ? n : "";
+}
