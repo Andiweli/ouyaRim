@@ -520,6 +520,19 @@ static void test_gc(Env &e) {
     CHECK(all);
 }
 
+#include <chrono>
+static void bench(Env &e) {
+    // HOST interpreter throughput on a tight arithmetic/branch loop (SumTo: 5 instructions per iteration).
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    OskScriptValue a = osk_script_int(400000);
+    osk_script_call(e.vm, in, nm(e, "SumTo"), &a, 1);
+    auto t0 = std::chrono::steady_clock::now();
+    u64 n = osk_script_run(e.vm, 0, 0, 0);
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("HOST bench: %llu instructions in %.3f ms = %.1f M instr/s (tight loop, no natives)\n",
+                (unsigned long long)n, s * 1000, n / s / 1e6);
+}
+
 int main() {
     test_reader();
     Env e;
@@ -527,6 +540,7 @@ int main() {
     test_compiler(e);
     test_vm(e);
     test_gc(e);
+    bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");
     return 0;

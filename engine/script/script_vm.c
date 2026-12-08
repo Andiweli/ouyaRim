@@ -118,6 +118,8 @@ struct OskScriptVM {
     double time;
     OskScriptStats st;
     u32 err_logged;
+    const char *err_kind[16];
+    u32 err_kind_n[16];
     void (*trace)(void *, u32, u32, u32);
     void *trace_user;
     u32 bn[OSK_SCR_BN_COUNT];
@@ -513,6 +515,14 @@ static OskScriptInst find_instance(const OskScriptVM *vm, u32 form, u16 alias, u
     return 0;
 }
 
+/* lookup used by script code: may ask the engine to attach scripts on demand */
+static OskScriptInst find_instance_rt(OskScriptVM *vm, u32 form, u16 alias, u32 class_name) {
+    OskScriptInst h = find_instance(vm, form, alias, class_name);
+    if (!h && vm->cfg.attach_on_demand && form && vm->cfg.attach_on_demand(vm->cfg.host_user, vm, form, alias))
+        h = find_instance(vm, form, alias, class_name);
+    return h;
+}
+
 OskScriptInst osk_script_instance_find(const OskScriptVM *vm, u32 form_id, u16 alias, u32 class_name_id) {
     return find_instance(vm, form_id, alias, class_name_id);
 }
@@ -689,6 +699,10 @@ static OskScriptValue to_string(OskScriptVM *vm, OskScriptValue v) {
 
 static void rt_error(OskScriptVM *vm, const Frame *fr, const char *what, u32 name) {
     vm->st.errors++;
+    for (u32 k = 0; k < 16; k++) {
+        if (!vm->err_kind[k]) vm->err_kind[k] = what;
+        if (vm->err_kind[k] == what) { vm->err_kind_n[k]++; break; }
+    }
     if (vm->err_logged < 32) {
         vm->err_logged++;
         OSK_LOGW("script error: %s '%s' in %s.%s @%u", what, name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "",
@@ -923,7 +937,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                     /* A script class needs an instance of it (or a subclass) on the object, else None.
                      * Engine base types (classes that declare natives: Form, Actor, Quest...) ask the engine. */
                     const OskScrClassDir *d = class_dir(vm, t->class_name);
-                    if (find_instance(vm, x.v.u, x.aux, t->class_name)) y = x;
+                    if (find_instance_rt(vm, x.v.u, x.aux, t->class_name)) y = x;
                     else if (d && (d->flags & OSK_SCR_CF_NATIVE_BASE) &&
                              (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, x.v.u, x.aux, t->class_name)))
                         y = x;
@@ -993,7 +1007,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                 inst = (self.v.u == fr->self.v.u && self.aux == fr->self.aux && fr->inst &&
                         class_is_a(inst_get(vm, fr->inst)->cls, scls))
                            ? fr->inst
-                           : find_instance(vm, self.v.u, self.aux, scls);
+                           : find_instance_rt(vm, self.v.u, self.aux, scls);
                 Instance *in = inst_get(vm, inst);
                 f = in ? find_method(in->cls, in->state, fname, &owner) : NULL;
                 if (!f) {
@@ -1033,8 +1047,11 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                 break;
             }
             u32 scls = typeref(fr->cls, aux)->class_name;
-            OskScriptInst inst = (obj.v.u == fr->self.v.u && obj.aux == fr->self.aux && fr->inst) ? fr->inst
-                                 : find_instance(vm, obj.v.u, obj.aux, scls);
+            /* several scripts can share one object (quest + its fragment script): the static type picks one */
+            OskScriptInst inst = (obj.v.u == fr->self.v.u && obj.aux == fr->self.aux && fr->inst &&
+                                  class_is_a(inst_get(vm, fr->inst)->cls, scls))
+                                     ? fr->inst
+                                     : find_instance_rt(vm, obj.v.u, obj.aux, scls);
             Instance *in = inst_get(vm, inst);
             ClassRT *owner = NULL;
             ClassRT *c = in ? in->cls : load_class(vm, scls, 0);
@@ -1634,6 +1651,12 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
 
 void osk_script_vm_destroy(OskScriptVM *vm) {
     if (vm) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)vm->mem_total);
+}
+
+u32 osk_script_error_kinds(const OskScriptVM *vm, const char **what, u32 *count, u32 cap) {
+    u32 n = 0;
+    for (u32 k = 0; k < 16 && vm->err_kind[k] && n < cap; k++, n++) { what[n] = vm->err_kind[k]; count[n] = vm->err_kind_n[k]; }
+    return n;
 }
 
 void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *, u32, u32, u32), void *user) {

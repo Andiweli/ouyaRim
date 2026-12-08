@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -267,6 +268,300 @@ int write_census(const script::Compiler &c, std::string &rep) {
     return 0;
 }
 
+
+#if OSK_SCRIPT_HAVE_VM
+// ---------------------------------------------------------------------------------------------------------
+// Host runner: loads scripts.osk, runs real scripts with stub natives (no engine).
+#include "script/script_vm.h"
+extern "C" {
+#include "core/log.h"
+}
+#include <chrono>
+
+struct PakMem {
+    std::vector<u8> bytes;
+    const OskPakEntry *toc = nullptr;
+    u32 n = 0;
+    const u8 *find(u64 key, u32 *size) const {
+        u32 lo = 0, hi = n;
+        while (lo < hi) { u32 m = (lo + hi) / 2; if (toc[m].key < key) lo = m + 1; else hi = m; }
+        if (lo >= n || toc[lo].key != key) return nullptr;
+        *size = toc[lo].size;
+        return bytes.data() + toc[lo].offset;
+    }
+};
+
+static PakMem g_pak;  // loaded once per process
+struct Runner {
+    PakMem &pak = g_pak;
+    std::vector<u8> mem;
+    OskScriptVM *vm = nullptr;
+    const u8 *bind = nullptr;
+    bool trace = false;
+    std::map<u32, std::vector<int>> stages;  // quest -> stages set
+    std::map<u32, int> cur_stage;
+    std::map<std::string, size_t> fn_entered;
+    u32 fake_ref = 0xFE000000u;
+    std::set<u32> tried;
+};
+
+static const void *rn_loader(void *u, u32, u64 key, u32 *size) { return ((Runner *)u)->pak.find(key, size); }
+static void rn_trace(void *u, u32 cls, u32 fn, u32 depth) {
+    Runner *r = (Runner *)u;
+    std::string k = std::string(osk_script_name_str(r->vm, cls)) + "." + osk_script_name_str(r->vm, fn);
+    r->fn_entered[k]++;
+    if (r->trace) std::printf("%*s-> %s\n", (int)depth * 2, "", k.c_str());
+}
+// Default stub: object-returning natives hand back a fake reference so scripts keep going.
+static int rn_default(OskScriptCall *c, void *u) {
+    Runner *r = (Runner *)u;
+    if (r->trace) {
+        char b[96];
+        std::printf("      native %s(%u args)\n", osk_script_native_label(c->vm, c->native_id, b, sizeof b), c->argc);
+    }
+    if (c->ret.type == OSK_SCR_T_OBJECT) c->ret = osk_script_obj(r->fake_ref++, 0);
+    return OSK_SCRIPT_DONE;
+}
+static int rn_none(OskScriptCall *c, void *) { c->ret = osk_script_obj(0, 0); return OSK_SCRIPT_DONE; }
+static int rn_player(OskScriptCall *c, void *) { c->ret = osk_script_obj(0x14, 0); return OSK_SCRIPT_DONE; }
+static int rn_owning_quest(OskScriptCall *c, void *) { c->ret = osk_script_obj(c->self.v.u, 0); return OSK_SCRIPT_DONE; }
+static int rn_set_stage(OskScriptCall *c, void *u) {
+    Runner *r = (Runner *)u;
+    u32 q = c->self.v.u;
+    int st = c->argc ? c->args[0].v.i : 0;
+    r->stages[q].push_back(st);
+    r->cur_stage[q] = st;
+    if (r->trace) std::printf("      [quest %08X] SetStage(%d)\n", q, st);
+    u32 sid = osk_script_run_fragment(c->vm, r->bind, q, OSK_SCR_FK_STAGE, (u16)st);
+    (void)sid;
+    c->ret = osk_script_bool(1);
+    return OSK_SCRIPT_DONE;
+}
+static int rn_get_stage(OskScriptCall *c, void *u) {
+    Runner *r = (Runner *)u;
+    c->ret = osk_script_int(r->cur_stage[c->self.v.u]);
+    return OSK_SCRIPT_DONE;
+}
+static int rn_stage_done(OskScriptCall *c, void *u) {
+    Runner *r = (Runner *)u;
+    auto &v = r->stages[c->self.v.u];
+    int st = c->argc ? c->args[0].v.i : -1;
+    c->ret = osk_script_bool(std::find(v.begin(), v.end(), st) != v.end());
+    return OSK_SCRIPT_DONE;
+}
+static int rn_get_ref(OskScriptCall *c, void *u) {
+    // alias object (quest, alias+1) -> a stable fake reference per alias
+    c->ret = osk_script_obj(0xFD000000u | ((c->self.v.u & 0xFFFF) << 8) | (c->self.aux & 0xFF), 0);
+    return OSK_SCRIPT_DONE;
+}
+
+static int rn_attach(void *u, OskScriptVM *vm, u32 form, u16 alias) {
+    Runner *r = (Runner *)u;
+    if (alias || !r->bind) return 0;
+    if (!r->tried.insert(form).second) return 0;
+    return osk_script_attach_bound(vm, r->bind, form) > 0;
+}
+
+static bool runner_open(Runner &r, size_t vm_mem) {
+    if (r.pak.bytes.empty() && !oska::read_file(g_out, r.pak.bytes)) {
+        std::fprintf(stderr, "cannot read %s (run convert first)\n", g_out.c_str());
+        return false;
+    }
+    const OskPakHeader *h = (const OskPakHeader *)r.pak.bytes.data();
+    if (h->magic != OSK_PAK_MAGIC) return false;
+    r.pak.toc = (const OskPakEntry *)(r.pak.bytes.data() + h->toc_offset);
+    r.pak.n = h->entry_count;
+    u32 isz = 0, bsz = 0;
+    const u8 *ix = r.pak.find(osk_scr_index_key(), &isz);
+    r.bind = r.pak.find(osk_scr_bindings_key(), &bsz);
+    if (!ix) return false;
+    r.mem.resize(vm_mem);
+    OskScriptConfig cfg{};
+    cfg.mem = r.mem.data();
+    cfg.mem_size = r.mem.size();
+    cfg.load_class = rn_loader;
+    cfg.loader_user = &r;
+    cfg.attach_on_demand = rn_attach;
+    cfg.host_user = &r;
+    r.vm = osk_script_vm_create(&cfg, ix, isz);
+    if (!r.vm) return false;
+    osk_script_bind_default(r.vm, rn_default, &r);
+    osk_script_set_trace(r.vm, rn_trace, &r);
+    osk_script_bind_native(r.vm, "Game", "GetPlayer", rn_player, &r);
+    for (const char *cl : {"Alias", "TopicInfo", "Scene", "Package"})
+        osk_script_bind_native(r.vm, cl, "GetOwningQuest", rn_owning_quest, &r);
+    osk_script_bind_native(r.vm, "Quest", "SetCurrentStageID", rn_set_stage, &r);
+    osk_script_bind_native(r.vm, "Quest", "GetCurrentStageID", rn_get_stage, &r);
+    osk_script_bind_native(r.vm, "Quest", "IsStageDone", rn_stage_done, &r);
+    osk_script_bind_native(r.vm, "ReferenceAlias", "GetReference", rn_get_ref, &r);
+    osk_script_bind_native(r.vm, "ObjectReference", "GetLinkedRef", rn_none, &r);
+    return true;
+}
+
+static void runner_drain(Runner &r, int max_steps, f32 dt) {
+    for (int i = 0; i < max_steps; i++) {
+        osk_script_run(r.vm, i ? dt : 0.0f, 0, 1000000);
+        OskScriptStats st;
+        osk_script_stats(r.vm, &st);
+        if (!st.stacks_live) break;
+    }
+}
+
+static void runner_report(Runner &r, u64 instr0, double sec) {
+    OskScriptStats st;
+    osk_script_stats(r.vm, &st);
+    std::printf("executed %llu instructions, %llu script calls, %llu native calls (%u unbound), %u runtime errors, "
+                "%u classes loaded, %u instances, heap %zu B, stacks live %u (waiting %u), %.3f ms host\n",
+                (unsigned long long)(st.instructions - instr0), (unsigned long long)st.script_calls,
+                (unsigned long long)st.native_calls, st.unbound_native_calls, st.errors, st.classes_loaded, st.instances,
+                st.heap_used, st.stacks_live, st.stacks_waiting, sec * 1000);
+    std::vector<std::pair<u32, u32>> calls;
+    for (u32 i = 0; i < osk_script_native_count(r.vm); i++)
+        if (osk_script_native_calls(r.vm, i)) calls.push_back({osk_script_native_calls(r.vm, i), i});
+    std::sort(calls.rbegin(), calls.rend());
+    std::printf("natives called:");
+    char b[96];
+    for (auto &c : calls) std::printf(" %s x%u%s,", osk_script_native_label(r.vm, c.second, b, sizeof b), c.first,
+                                      osk_script_native_bound(r.vm, c.second) ? "" : "(stub)");
+    std::printf("\n");
+}
+
+static u32 parse_u32(const std::string &s) { return (u32)std::strtoul(s.c_str(), nullptr, 0); }
+
+// osk-script run --form 0x... [--event OnActivate] [--quest 0x... --stage N] [--trace]
+static int cmd_run(const std::vector<std::string> &a) {
+    Runner r;
+    u32 form = 0, quest = 0;
+    int stage = -1;
+    std::string event = "OnInit", find;
+    for (size_t i = 1; i < a.size(); i++) {
+        if (a[i] == "--form" && i + 1 < a.size()) form = parse_u32(a[++i]);
+        else if (a[i] == "--quest" && i + 1 < a.size()) quest = parse_u32(a[++i]);
+        else if (a[i] == "--stage" && i + 1 < a.size()) stage = std::atoi(a[++i].c_str());
+        else if (a[i] == "--all-stages") stage = -2;
+        else if (a[i] == "--event" && i + 1 < a.size()) event = a[++i];
+        else if (a[i] == "--trace") r.trace = true;
+        else if (a[i] == "--find" && i + 1 < a.size()) find = a[++i];
+    }
+    if (!runner_open(r, 16u << 20)) return 1;
+    if (!find.empty()) {  // list forms whose VMAD attaches class `find`
+        u32 cid = osk_script_name(r.vm, find.c_str());
+        const OskScrBindHeader *bh = (const OskScrBindHeader *)r.bind;
+        const OskScrBindForm *fs = (const OskScrBindForm *)(r.bind + bh->form_off);
+        int shown = 0;
+        for (u32 i = 0; i < bh->form_count && shown < 20; i++) {
+            const OskScrBindAttach *at = (const OskScrBindAttach *)(r.bind + fs[i].attach_off);
+            for (u32 k = 0; k < fs[i].attach_count; k++)
+                if (at[k].class_name == cid) { std::printf("%08X kind %u props %u\n", fs[i].form_id, fs[i].kind, at[k].prop_count); shown++; }
+        }
+        return 0;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    if (form) {
+        u32 n = osk_script_attach_bound(r.vm, r.bind, form);
+        std::printf("form %08X: %u script instance(s) attached from VMAD\n", form, n);
+        u32 ev = osk_script_name(r.vm, event.c_str());
+        OskScriptValue player = osk_script_obj(0x14, 0);
+        if (ev == OSK_SCR_NONE) { std::printf("unknown event name %s\n", event.c_str()); return 1; }
+        osk_script_send_event(r.vm, osk_script_obj(form, 0), ev, &player, pex::lower(event) == "oninit" ? 0 : 1);
+    }
+    if (quest) {
+        u32 n = osk_script_attach_bound(r.vm, r.bind, quest);
+        std::printf("quest %08X: %u script instance(s) attached (quest + aliases)\n", quest, n);
+        if (stage == -2) {  // every stage fragment in ascending order, draining (with waits) between stages
+            const OskScrBindForm *bf = osk_script_bindings_find(r.bind, quest);
+            std::vector<u16> st;
+            const OskScrBindFrag *fr = bf ? (const OskScrBindFrag *)(r.bind + bf->frag_off) : nullptr;
+            for (u32 k = 0; bf && k < bf->frag_count; k++)
+                if (fr[k].kind == OSK_SCR_FK_STAGE) st.push_back(fr[k].index);
+            std::sort(st.begin(), st.end());
+            u32 e0 = 0;
+            for (u16 sg : st) {
+                r.stages[quest].push_back(sg);
+                r.cur_stage[quest] = sg;
+                u32 sid = osk_script_run_fragment(r.vm, r.bind, quest, OSK_SCR_FK_STAGE, sg);
+                runner_drain(r, 400, 0.25f);
+                OskScriptStats ss;
+                osk_script_stats(r.vm, &ss);
+                std::printf("  stage %4u: %s, errors so far %u\n", sg, sid ? (osk_script_stack_alive(r.vm, sid) ? "still waiting" : "ran") : "no fragment", ss.errors);
+                e0 = ss.errors;
+            }
+            (void)e0;
+        }
+        if (stage >= 0) {
+            u32 sid = osk_script_run_fragment(r.vm, r.bind, quest, OSK_SCR_FK_STAGE, (u16)stage);
+            std::printf("stage %d fragment %s\n", stage, sid ? "started" : "not found");
+            r.stages[quest].push_back(stage);
+            r.cur_stage[quest] = stage;
+        }
+    }
+    runner_drain(r, 600, 0.1f);
+    double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    runner_report(r, 0, sec);
+    std::printf("script functions entered:");
+    for (auto &kv : r.fn_entered) std::printf(" %s x%zu,", kv.first.c_str(), kv.second);
+    std::printf("\n");
+    return 0;
+}
+
+// Runs every quest stage fragment of every quest once (fresh VM per quest, stub natives) and reports how many
+// complete without a VM runtime error; measures host interpreter throughput.
+static int cmd_census_run() {
+    Runner probe;
+    if (!runner_open(probe, 4u << 20)) return 1;
+    const OskScrBindHeader *bh = (const OskScrBindHeader *)probe.bind;
+    const OskScrBindForm *forms = (const OskScrBindForm *)(probe.bind + bh->form_off);
+    size_t quests = 0, frags = 0, ok = 0, err = 0, stuck = 0, runaway = 0;
+    u64 instr = 0;
+    double busy = 0;
+    std::map<std::string, size_t> err_quests, err_kinds;
+    for (u32 i = 0; i < bh->form_count; i++) {
+        if (forms[i].kind != OSK_SCR_BK_QUST || !forms[i].frag_count) continue;
+        quests++;
+        Runner r;
+        if (!runner_open(r, 2u << 20)) return 1;
+        osk_log_set_level(OSK_LOG_FATAL);
+        osk_script_attach_bound(r.vm, r.bind, forms[i].form_id);
+        const OskScrBindFrag *fr = (const OskScrBindFrag *)(r.bind + forms[i].frag_off);
+        for (u32 k = 0; k < forms[i].frag_count; k++) {
+            if (fr[k].kind != OSK_SCR_FK_STAGE) continue;
+            frags++;
+            OskScriptStats s0, s1;
+            osk_script_stats(r.vm, &s0);
+            auto t0 = std::chrono::steady_clock::now();
+            u32 sid = osk_script_run_fragment(r.vm, r.bind, forms[i].form_id, OSK_SCR_FK_STAGE, fr[k].index);
+            u64 cap = 0;
+            for (int step = 0; step < 400 && sid && osk_script_stack_alive(r.vm, sid) && cap < 2000000; step++)
+                cap += osk_script_run(r.vm, step ? 0.25f : 0.0f, 0, 200000);
+            osk_script_run(r.vm, 0, 0, 200000);
+            if (cap >= 2000000) runaway++;
+            busy += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            osk_script_stats(r.vm, &s1);
+            instr += s1.instructions - s0.instructions;
+            if (sid && osk_script_stack_alive(r.vm, sid)) stuck++;
+            else if (!sid) err_kinds["fragment not started (no instance/function)"]++;
+            else if (s1.errors == s0.errors && sid) ok++;
+            else {
+                err++;
+                if (std::getenv("OSK_CENSUS_VERBOSE") && err <= 8)
+                    std::printf("  error: quest %08X stage %u\n", forms[i].form_id, fr[k].index);
+            }
+        }
+        const char *w[16];
+        u32 cnt[16];
+        u32 nk = osk_script_error_kinds(r.vm, w, cnt, 16);
+        for (u32 k = 0; k < nk; k++) err_kinds[w[k]] += cnt[k];
+    }
+    std::printf("HOST census-run: %zu quests, %zu stage fragments: %zu completed cleanly, %zu with VM runtime errors "
+                "(None receivers etc. under stub natives), %zu still waiting after 100 s; %llu instructions in %.3f s "
+                "busy => %.1f M instr/s (HOST, incl. stub native calls); %zu hit the 2M-instruction cap (loops on stubbed state)\n",
+                quests, frags, ok, err, stuck, (unsigned long long)instr, busy, instr / busy / 1e6, runaway);
+    std::printf("runtime error kinds (all fragments):\n");
+    for (auto &kv : err_kinds) std::printf("  %6zu  %s\n", kv.second, kv.first.c_str());
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     std::vector<std::string> pos;
     for (int i = 1; i < argc; i++) {
@@ -281,6 +576,10 @@ int main(int argc, char **argv) {
     }
     if (pos[0] == "parse") return cmd_parse();
     if (pos[0] == "convert") return cmd_convert();
+#if OSK_SCRIPT_HAVE_VM
+    if (pos[0] == "run") return cmd_run(pos);
+    if (pos[0] == "census-run") return cmd_census_run();
+#endif
     if (pos[0] == "dump" && pos.size() > 1) return cmd_dump(pos[1]);
     std::fprintf(stderr, "unknown command\n");
     return 2;

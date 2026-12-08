@@ -47,6 +47,10 @@ typedef struct OskScriptConfig {
     /* Optional engine type check used by casts to native base types (Actor, Quest...). NULL = always succeeds. */
     int (*form_is_a)(void *user, u32 form_id, u16 alias, u32 class_name_id);
     void *host_user;
+    /* Optional: called when script code needs an instance on (form, alias) that does not exist (cast or call to a
+     * script type). The engine may create instances (e.g. osk_script_attach_bound) and return nonzero; the VM then
+     * retries the lookup. Called at most once per lookup. */
+    int (*attach_on_demand)(void *user, OskScriptVM *vm, u32 form_id, u16 alias);
     int auto_state_begin_event; /* 1: send OnBeginState when an instance starts in its auto state (unverified) */
 } OskScriptConfig;
 
@@ -148,6 +152,8 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap);
 OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size);
 
 void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
+/* Runtime error histogram by kind (static strings). Returns the number of kinds written. */
+u32 osk_script_error_kinds(const OskScriptVM *vm, const char **what, u32 *count, u32 cap);
 /* Per-call trace hook (host tools): called for every script function entered. */
 void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *user, u32 class_name, u32 func_name, u32 depth), void *user);
 
