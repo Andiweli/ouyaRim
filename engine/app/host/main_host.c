@@ -707,6 +707,19 @@ int main(int argc, char **argv) {
             u64 el = osk_time_us() - fs;
             if (el < 33333) osk_thread_sleep_us((u32)(33333 - el));
         }
+        if (getenv("OSK_GROUND_AUDIT")) { /* actor feet vs walkable surface (OskActorStats ground_*) */
+            static u32 gc, gs, gf;
+            static f32 gsm, gfm;
+            const OskActorStats *as = osk_actors_stats();
+            if (as->ground_checked && (f % 30) == 0) {
+                gc += as->ground_checked, gs += as->ground_sunk, gf += as->ground_floating;
+                if (as->ground_sunk_max > gsm) gsm = as->ground_sunk_max;
+                if (as->ground_float_max > gfm) gfm = as->ground_float_max;
+            }
+            if (f + 1 == frames)
+                printf("ground audit: %u actor checks, sunk %u (max %.1f), floating %u (max %.1f)\n", gc, gs, (double)gsm, gf,
+                       (double)gfm);
+        }
         OskAppLootRequest lr;
         if (osk_app_take_loot_request(&lr)) sim_loot(&lr);
         if (autoloot && f == 600) { /* stands in for autocombat: kill the nearest live actor for the corpse step */

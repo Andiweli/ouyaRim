@@ -735,3 +735,9 @@ named new field/flag rather than changing existing layouts.
   - Vita subtitles use `osk_hud_text` (original font, `text_subtitle` box) when the art is loaded.
   - HOST test: `test_hud_art` uses the real file when present and skips otherwise. With `OSK_HUD_PREVIEW=<ppm>` it
     writes a composite to scratch.
+
+- 2026-12-09 actor grounding:
+  - `ground_z` takes the first walkable surface (terrain or static collision) under a 32-unit step above the feet,
+    terrain height as the fallback; standing actors re-probe once a second.
+  - `OskActorStats` gains `ground_checked/ground_sunk/ground_floating/ground_sunk_max/ground_float_max` (audit every
+    30 frames). HOST `osk-sim`: `OSK_GROUND_AUDIT=1` prints the totals at exit.

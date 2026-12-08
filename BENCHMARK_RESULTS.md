@@ -1917,3 +1917,47 @@ the 2026-12-08 20:59 run (26.5) but was 28.3 at 00:48. The Vita ran out of power
 reported it "back on"), so the 00:48–01:16 runs were most likely on a nearly flat battery: their absolute ms are
 ~1.8–4.5 ms high; their within-run deltas still hold. **approach_peak is ≈ 31.9 ms GPU, under the 33 ms budget.**
 Keep the Vita on the charger for absolute numbers; always compare within one run.
+
+## 2026-12-09 — Baked original HUD on HARDWARE (same-build A/B, 70565ab)
+
+Hypothesis: the baked HUD (hud.osk art + glyph quads on the text pass) costs < 0.5 ms on the Vita.
+Runs: bench/hardware/engine_20261209_0736_70565ab_hudart (baked HUD) then engine_20261209_0741_70565ab_hudrect
+(`hud_rect.txt=1`: old rect HUD), same eboot and session, back to back. engine_20261209_0732_211a80d_hudart is the
+first baked-HUD run (approach 82 → 89 unsampled hitches across the 211a80d/70565ab pair: run-to-run noise).
+
+| route | avg ms art / rect | unsampled avg art / rect | unsampled hitches art / rect |
+|---|---|---|---|
+| riverwood_approach | 39.32 / 38.62 | 36.78 / 36.08 | 82 / 66 |
+| riverwood_whiterun_flythrough | 36.91 / 36.19 | 34.54 / 33.88 | 43 / 28 |
+| riverwood_walk | 35.15 / 35.15 | 32.98 / 32.94 | 13 / 9 |
+| riverwood_bridge_idle | 34.50 / 34.50 | 32.23 / 32.23 | 0 / 0 |
+| riverwood_interior | 33.53 / 33.59 | 31.84 / 31.91 | 0 / 0 |
+| whiterun_plains_vista | 33.98 / 33.98 | 31.95 / 31.94 | 1 / 0 |
+
+Measurement: no cost where the GPU has headroom (bridge, interior, vista identical); +0.7 ms avg on the two GPU-bound
+routes (approach, flythrough), where every extra blended pixel lands on a frame already over budget. Run order is not
+counterbalanced (art ran first), so part of it may be drift. Decision: keep the baked HUD (the goal requires the
+original look); its cost goes into the T-SPIKE frame-cost governor budget rather than a HUD cut. Follow-up: trim the
+art quads (the compass frame and meter backgrounds are mostly transparent texels).
+
+## 2026-12-09 — Actors grounded on the walkable surface they stand on (HOST)
+
+Hypothesis: NPCs "clip into the ground" because `ground_z` took the terrain height first, so an actor standing on a
+plank walkway, dock, bridge or porch was put on the terrain under it; and placed actors whose floor streamed in later
+were never re-grounded.
+Implementation (engine/actor/actor.c): `ground_z` casts down from 32 units above the feet and takes the first walkable
+hit (normal z > 0.5; steep hits such as rails are skipped, up to 3), with the terrain height (only if not above the
+step) as the fallback. Standing actors (idle / face / turn, no path, no furniture, no combat) re-probe once a second,
+staggered; near their placement spot they probe from the placed z. The 48-unit snap limit stays (64 pulled Alvor off
+his forge platform: test_actor_data caught it).
+Measurement (new ground audit: every 30 frames, a ray 40 up / 80 down per actor; `OskActorStats.ground_*`,
+`OSK_GROUND_AUDIT=1 osk-sim --data ~/OpenSK-Vita-data/ --frames 1800`, Riverwood spawn):
+
+| | actor checks | sunk > 2 units | floating > 4 units |
+|---|---|---|---|
+| before | 492 | 168 (max 37.8) | 21 |
+| after | 476 | 4 (max 36.4) | 0 |
+
+The 4 left are single-sample transients (an actor stepping off a walkway edge), each seen once in 60 samples.
+Cost: one extra ray per standing actor per second plus one audit ray per actor per 30 frames (stats only).
+Decision: keep. HARDWARE check pending in the next run (look at Riverwood's sawmill walkway and the bridge).

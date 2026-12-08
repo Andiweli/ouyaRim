@@ -89,6 +89,12 @@ typedef struct OskActorStats {
     u32 mem_bytes;           /* everything tracked under OSK_MEM_ACTORS by this module now */
     u32 armor_map;           /* ARMA -> ARMO armour entries (osk_actors_armor) */
     u32 talking;             /* ref in dialogue (0 none) */
+    /* ground contact audit (every 30 frames, standing actors with collision): feet vs the highest walkable surface
+     * found by a down ray from 40 units above the feet (terrain + statics) */
+    u32 ground_checked;
+    u32 ground_sunk;         /* feet > 2 units below the surface */
+    u32 ground_floating;     /* feet > 4 units above the surface (and < 40) */
+    f32 ground_sunk_max, ground_float_max;
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
