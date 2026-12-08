@@ -1302,14 +1302,20 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
     if (qs->n_onactivate == OSK_SCR_NONE) return !blocked;
     OskScriptValue who = osk_script_obj(actor, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, target, 0);
+    /* a container / door that the activation opens also gets OnOpen (defaultSetStageAliasScript TriggerType 9: MQ101
+     * 257 when the player opens the equipment chest); actors and locked refs do not open */
+    int opens = !blocked && qs->n_onopen != OSK_SCR_NONE && !is_actor(qs, target) && !(r && (r->flags & RS_LOCKED_SET) && (r->flags & RS_LOCKED));
     osk_script_send_event(qs->vm, osk_script_obj(target, 0), qs->n_onactivate, &who, 1);
+    if (opens) osk_script_send_event(qs->vm, osk_script_obj(target, 0), qs->n_onopen, &who, 1);
     for (u32 qi = 0; qi < qs->nquest; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskRecQust *q = &qs->qrows[qi];
         const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
         for (u32 i = 0; i < q->aliases.count; i++)
-            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == target)
+            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == target) {
                 osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_onactivate, &who, 1);
+                if (opens) osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_onopen, &who, 1);
+            }
     }
     return !blocked;
 }
@@ -1504,6 +1510,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_oncombatstatechanged = osk_script_name(qs->vm, "oncombatstatechanged");
     qs->n_onhit = osk_script_name(qs->vm, "onhit");
     qs->n_onload = osk_script_name(qs->vm, "onload");
+    qs->n_onopen = osk_script_name(qs->vm, "onopen");
     qs->n_oncellload = osk_script_name(qs->vm, "oncellload");
     qs->n_oncellattach = osk_script_name(qs->vm, "oncellattach");
     qs->n_onunload = osk_script_name(qs->vm, "onunload");

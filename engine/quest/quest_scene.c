@@ -244,3 +244,28 @@ void osk_q2_quest_started(OskQuestSys *qs, u32 quest) {
     for (u32 i = 0; i < h->count; i++)
         if (rows[i].quest == quest && (rows[i].flags & 0x1)) osk_quest_scene_start(qs, keys[i]);
 }
+
+/* Simulated player (replay bot): a running scene of `quest` (0 = any) whose current phase waits on GetDistance between
+ * the player and an actor ("come here": MQ101 KeepIntroScene, Hadvar cuts the bonds). Returns that actor (0 = none)
+ * and the distance the condition wants. */
+u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within) {
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        if (!s || (quest && s->quest != quest) || r->phase < 0 || r->phase >= (s32)s->phases.count || !r->phase_started) continue;
+        const OskRecScenePhase *p = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, s->phases, 6) + r->phase;
+        const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
+        for (u32 i = 0; c && i < p->done.count; i++) {
+            if (c[i].func != 1 /* GetDistance */ || (c[i].op != OSK_COND_LT && c[i].op != OSK_COND_LE)) continue;
+            u32 subj = c[i].run_on == OSK_COND_RUN_ALIAS && c[i].param3 >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)c[i].param3)
+                     : c[i].run_on == OSK_COND_RUN_REFERENCE ? c[i].reference
+                     : c[i].run_on == OSK_COND_RUN_SUBJECT ? OSK_PLAYER_REF : 0;
+            u32 other = subj == OSK_PLAYER_REF ? c[i].param1 : c[i].param1 == OSK_PLAYER_REF ? subj : 0;
+            if (!other || other == OSK_PLAYER_REF) continue;
+            if (within) *within = (c[i].flags & OSK_COND_F_USE_GLOBAL) ? 128.f : c[i].value.f;
+            return other;
+        }
+    }
+    return 0;
+}
+

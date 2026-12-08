@@ -336,6 +336,9 @@ u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nque
                                     const f32 pos[3], f32 max_dist, f32 out_pos[3]);
 /* A teleport door ('DOOR' row) and where it leads; 0 when `door` is not one or is locked (XLOC / Lock()). */
 int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
+/* A running scene of `quest` (0 = any) waiting for the player to come within *within of an actor (GetDistance done
+ * condition): that actor, 0 = none. */
+u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within);
 /* The nearest teleport door in space (world, cell) within max_dist of pos (0 = none) and its position. */
 u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]);
 /* Trigger volumes containing `ref` (player included), up to cap. */

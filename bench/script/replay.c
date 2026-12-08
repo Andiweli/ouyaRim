@@ -287,6 +287,16 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             return;
         }
     }
+    /* a scene of the quest waits for the player to come over ("come here, let me get those bonds off") */
+    {
+        f32 within = 0, p[3];
+        u32 w = 0, c = 0, who = osk_quest_scene_player_goal(qs, quest, &within);
+        if (who && osk_quest_ref_position(qs, who, p, &w, &c)) {
+            f32 r = within > 32.f ? within * 0.5f : 16.f;
+            bot_walk(qs, p, c ? 0 : w, c, r, 300.f, dt);
+            return;
+        }
+    }
     /* the actor that just talked to the player ("follow me!") walks off: go with it */
     if (g_bot.lead) {
         OskQuestAiDirective ld;

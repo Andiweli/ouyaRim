@@ -159,7 +159,7 @@ struct OskQuestSys {
     AiLoad load[OSK_Q_LOAD_MAX];
     u32 nload;
     u8 load_backlog;        /* load transitions left for the next update (rate limit) */
-    u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach;
+    u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
     u8 player_ai_driven, race_menu_open, camera, pad_ai;
