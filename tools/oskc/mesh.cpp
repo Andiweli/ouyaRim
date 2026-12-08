@@ -215,9 +215,10 @@ f32 bake_skinned_static(NifGeom &g, bool apply_pose) {
 
 }  // namespace
 
-ShapeClass classify_shape(const NifGeom &g) {
+ShapeClass classify_shape(const NifGeom &g, bool lod) {
     if (g.editor_marker) return ShapeClass::SkipEditorMarker;
     if (g.emitter_mesh) return ShapeClass::SkipEmitterMesh;
+    if (!lod && g.mat.shader_block.empty()) return ShapeClass::SkipNoShader;
     return ShapeClass::Render;
 }
 
@@ -226,6 +227,7 @@ const char *shape_class_name(ShapeClass c) {
     case ShapeClass::Render: return "render";
     case ShapeClass::SkipEditorMarker: return "skip (editor marker)";
     case ShapeClass::SkipEmitterMesh: return "skip (particle emitter mesh)";
+    case ShapeClass::SkipNoShader: return "skip (no shader property)";
     }
     return "?";
 }
@@ -439,9 +441,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     for (const NifGeom &g : nif.geoms) {
         if (g.tris.empty()) continue;
         if (opt.skip_non_render) {
-            ShapeClass sc = classify_shape(g);
+            ShapeClass sc = classify_shape(g, lod);
             if (sc == ShapeClass::SkipEditorMarker) { st.skipped_editor_markers++; continue; }
             if (sc == ShapeClass::SkipEmitterMesh) { st.skipped_emitter_meshes++; continue; }
+            if (sc == ShapeClass::SkipNoShader) { st.skipped_no_shader++; continue; }
         }
         u16 subflags = 0;
         if (g.billboard) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes++; }
@@ -483,7 +486,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         pend.push_back({&g, bi->second});
     }
     if (pend.empty()) {
-        err = (st.skipped_editor_markers || st.skipped_emitter_meshes) ? "no renderable geometry" : "no static geometry";
+        err = (st.skipped_editor_markers || st.skipped_emitter_meshes || st.skipped_no_shader) ? "no renderable geometry" : "no static geometry";
         return false;
     }
     st.geoms = (u32)pend.size();

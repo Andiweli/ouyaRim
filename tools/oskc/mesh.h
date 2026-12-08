@@ -85,7 +85,7 @@ struct MeshStats {
     u32 model_space_normals = 0;
     u32 lod_normal_maps_dropped = 0;
     u32 lod_normal_maps_kept = 0;
-    u32 skipped_editor_markers = 0, skipped_emitter_meshes = 0;  // shapes dropped (never drawn in game)
+    u32 skipped_editor_markers = 0, skipped_emitter_meshes = 0, skipped_no_shader = 0;  // shapes dropped (never drawn in game)
     u32 refraction_materials = 0;     // OSK_MAT_REFRACTION
     u32 animated_shapes = 0;          // shapes in OSK_SUBMESH_ANIMATED submeshes
     u32 billboard_shapes = 0;
@@ -110,8 +110,10 @@ enum class ShapeClass {
     Render,
     SkipEditorMarker,  // under an "EditorMarker" node: Creation Kit-only preview geometry
     SkipEmitterMesh,   // source shape of a NiPSysMeshEmitter (particles spawn on it; never drawn itself)
+    SkipNoShader,      // no BS*ShaderProperty: Skyrim's renderer never draws it (waterfall/rapids "CurrentPlane" havok
+                       // helpers, ...). Exception: in .btr/.bto LOD files these are the flat LOD water planes (lod=true).
 };
-ShapeClass classify_shape(const NifGeom &g);
+ShapeClass classify_shape(const NifGeom &g, bool lod = false);
 const char *shape_class_name(ShapeClass c);
 
 bool is_lod_mesh_path(const std::string &norm_path);

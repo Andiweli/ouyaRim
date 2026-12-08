@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
                 std::printf("    sky source '%s' object type %u\n", m.sky_source.c_str(), m.sky_object_type);
             }
             if (m.has_alpha_prop) std::printf("    alpha flags %04x threshold %u\n", m.alpha_flags, m.alpha_threshold);
-            ShapeClass sc = classify_shape(g);
+            ShapeClass sc = classify_shape(g, is_lod_mesh_path(p));
             std::printf("    -> converter: %s\n", shape_class_name(sc));
         }
     }

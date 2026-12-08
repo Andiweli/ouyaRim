@@ -599,6 +599,7 @@ static void test_skin_basic(int &fails) {
     // the bind pose (shape transform baked: x + 1), triangles taken from the skin partition.
     {
         MeshOptions mo;
+        mo.skip_non_render = false;  // the synthetic NIF has no shader property (ShapeClass::SkipNoShader)
         MeshResult mr;
         CHECK(convert_nif(nifb.data(), nifb.size(), "meshes/test/banner.nif", mo, mr, err));
         CHECK(validate_oskm(mr.payload.data(), mr.payload.size()).empty());

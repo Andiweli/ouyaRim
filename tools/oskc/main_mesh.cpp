@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
                                        "REFRACTION", "EFFECT_FALLOFF", "SOFT_EFFECT", "EFFECT_LIT", "PALETTE_COLOR",
                                        "PALETTE_ALPHA", "SOFT_LIGHT", "RIM_LIGHT", "SHADER_ANIM"};
     const int kFlagNames = (int)(sizeof flag_names / sizeof flag_names[0]);
-    u64 skip_editor = 0, skip_emitter = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0;
+    u64 skip_editor = 0, skip_emitter = 0, skip_noshader = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0;
     f32 baked_max_off = 0;
     std::string baked_max_path;
     std::vector<std::string> posed_list;  // baked skinned meshes whose NIF pose differs from bind (> 1 unit)
@@ -178,6 +178,7 @@ int main(int argc, char **argv) {
             particles += s.particle_skipped;
             skip_editor += s.skipped_editor_markers;
             skip_emitter += s.skipped_emitter_meshes;
+            skip_noshader += s.skipped_no_shader;
             if (!it.ok) {
                 if (it.err == "no renderable geometry") {
                     nonrender_list.push_back(it.path);
@@ -361,9 +362,10 @@ int main(int argc, char **argv) {
              tan_cmp ? dot_t / tan_cmp : 0.0, tan_cmp ? dot_b / tan_cmp : 0.0);
     t += fmt("model-space normal maps %llu, LOD normal maps kept (model space) %llu, dropped %llu, textures referenced %zu\n",
              (unsigned long long)msn, (unsigned long long)lod_nm_kept, (unsigned long long)lod_nm_drop, tex_closure.size());
-    t += fmt("non-render shapes dropped: EditorMarker %llu, particle emitter meshes %llu; meshes with nothing left "
-             "(meshes_nonrender.txt) %zu\n",
-             (unsigned long long)skip_editor, (unsigned long long)skip_emitter, nonrender_list.size());
+    t += fmt("non-render shapes dropped: EditorMarker %llu, particle emitter meshes %llu, no shader property %llu; meshes with "
+             "nothing left (meshes_nonrender.txt) %zu\n",
+             (unsigned long long)skip_editor, (unsigned long long)skip_emitter, (unsigned long long)skip_noshader,
+             nonrender_list.size());
     t += fmt("refraction materials %llu, shapes in ANIMATED submeshes %llu, BILLBOARD shapes %llu\n",
              (unsigned long long)refraction, (unsigned long long)animated, (unsigned long long)billboard);
     t += fmt("skinned shapes baked to static (SKIN_BAKED, bind pose) %llu; NIF node pose vs bind: max %.3f units (%s); "

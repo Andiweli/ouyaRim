@@ -857,6 +857,18 @@ static void test_v13_materials() {
     CHECK(tex_cap_for("textures/terrain/tamriel/tamriel.4.0.0.dds", OSK_TEXCLASS_LOD, to) == to.cap[OSK_TEXCLASS_LOD]);
 }
 
+// Shapes without a BS*ShaderProperty are never drawn by Skyrim (waterfall "CurrentPlane" havok helpers rendered as
+// white quads before); in .btr/.bto files they are the flat LOD water planes and must stay.
+static void test_shape_classes() {
+    NifGeom g;
+    CHECK(classify_shape(g) == ShapeClass::SkipNoShader);
+    CHECK(classify_shape(g, true) == ShapeClass::Render);
+    g.mat.shader_block = "BSEffectShaderProperty";
+    CHECK(classify_shape(g) == ShapeClass::Render);
+    g.editor_marker = true;
+    CHECK(classify_shape(g, true) == ShapeClass::SkipEditorMarker);
+}
+
 int main() {
     test_util();
     test_bsa();
@@ -864,6 +876,7 @@ int main() {
     test_texture();
     test_nif_and_mesh();
     test_v13_materials();
+    test_shape_classes();
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
         return 1;
