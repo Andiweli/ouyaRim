@@ -1,0 +1,114 @@
+/* Host test: T-SPIKE frame-cost governor policy (engine/gfx/gfx_governor.h). Off = no change; on = threshold reaches
+ * the budget with rate limits, shrink band is continuous, LOD multiplier only rises at max_px and falls back first,
+ * detail returns slowly, scale_world keeps the sphere centre fixed, parse fills fields in order. */
+#include <math.h>
+#include <stdio.h>
+
+#include "gfx/gfx_governor.h"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+/* A frame: `big` draws of `bt` tris at 20 px plus `small` draws of 100 tris spread evenly over (0, 6) px. */
+static void frame(OskGov *g, int on, u32 big, u32 bt, u32 small) {
+    osk_gov_begin(g, on);
+    for (u32 i = 0; i < big; i++) osk_gov_add(g, 1, 20.0f, bt);
+    for (u32 i = 0; i < small; i++) osk_gov_add(g, 1, 6.0f * ((f32)i + 0.5f) / (f32)small, 100);
+    osk_gov_resolve(g);
+    for (u32 i = 0; i < big; i++) osk_gov_scale(g, 1, 20.0f, bt);
+    for (u32 i = 0; i < small; i++) osk_gov_scale(g, 1, 6.0f * ((f32)i + 0.5f) / (f32)small, 100);
+    osk_gov_end(g);
+}
+
+int main(void) {
+    OskGovConfig c;
+    osk_gov_defaults(&c);
+    OskGov g;
+    osk_gov_init(&g, &c);
+
+    /* cost model */
+    CHECK(fabsf(osk_gov_cost(&c, 1000, 300000) - (7.2f + 8.54f + 10.62f)) < 1e-3f);
+
+    /* off: nothing culled or scaled, LOD multiplier 1, pred == kept */
+    frame(&g, 0, 1200, 200, 1200);
+    CHECK(g.last.culled_draws == 0 && g.last.scaled_draws == 0 && g.last.eligible == 0);
+    CHECK(g.last.lod_mult == 1.0f && g.last.pred_ms == g.last.kept_ms);
+    CHECK(osk_gov_lod_px(&g, 3.0f) == 3.0f);
+    CHECK(osk_gov_scale(&g, 1, 0.1f, 10) == 1.0f);
+
+    /* on, light frame (well under budget): only the min_px floor applies */
+    frame(&g, 1, 100, 200, 200);
+    CHECK(g.last.cull_px == c.min_px);
+    CHECK(g.last.lod_mult == 1.0f);
+    CHECK(g.last.kept_ms <= g.last.pred_ms);
+
+    /* on, heavy frame: threshold rises at most rise_px per frame until the kept cost reaches the budget */
+    osk_gov_init(&g, &c);
+    f32 prev = c.min_px;
+    int reached = 0;
+    for (int f = 0; f < 40; f++) {
+        frame(&g, 1, 1000, 200, 1200); /* pred = 7.2 + 18.79 + 11.33 = 37.32 ms */
+        CHECK(g.last.cull_px <= prev + c.rise_px + 1e-4f);
+        prev = g.last.cull_px;
+        if (g.last.kept_ms <= c.budget_ms) reached = 1;
+    }
+    CHECK(fabsf(g.last.pred_ms - 37.32f) < 0.05f);
+    CHECK(reached);
+    CHECK(g.last.lod_mult == 1.0f); /* reachable by culling: LOD untouched */
+    CHECK(g.last.culled_draws > 0);
+
+    /* overload that culling cannot fix: threshold pins at max_px, LOD multiplier climbs to lod_max */
+    for (int f = 0; f < 60; f++) frame(&g, 1, 1600, 400, 600); /* 50.8 ms, 43.5 after every small draw */
+    CHECK(fabsf(g.last.cull_px - c.max_px) < 1e-4f);
+    CHECK(fabsf(g.last.lod_mult - c.lod_max) < 1e-4f);
+    CHECK(osk_gov_lod_px(&g, 3.0f) > 3.0f);
+
+    /* load drops: LOD multiplier falls back to 1 before the cull threshold relaxes; relaxing is slow */
+    f32 cull_at_drop = g.cull_px;
+    int f_lod1 = -1, f_relax = -1;
+    for (int f = 0; f < 400; f++) {
+        frame(&g, 1, 100, 200, 200);
+        if (f_lod1 < 0 && g.last.lod_mult == 1.0f) f_lod1 = f;
+        if (f_relax < 0 && g.last.cull_px < cull_at_drop - 1e-4f) f_relax = f;
+    }
+    CHECK(f_lod1 >= 0 && f_relax >= f_lod1);
+    CHECK(fabsf(g.last.cull_px - c.min_px) < 1e-4f);
+
+    /* shrink band: continuous from 0 at thr to 1 at thr * (1 + band); below 5% counts as culled */
+    g.cull_px = 4.0f;
+    g.on = 1;
+    CHECK(osk_gov_scale(&g, 1, 3.9f, 1) == 0.0f);
+    CHECK(fabsf(osk_gov_scale(&g, 1, 5.0f, 1) - 0.5f) < 1e-4f);
+    CHECK(osk_gov_scale(&g, 1, 6.0f, 1) == 1.0f);
+    CHECK(osk_gov_scale(&g, 0, 0.5f, 1) == 1.0f); /* ineligible never touched */
+
+    /* scale_world: sphere centre maps to the same world point, axes scale by s */
+    f32 W[12] = {0, -2, 0, 10, 2, 0, 0, 20, 0, 0, 2, 30}, ctr[3] = {1, 2, 3}, out[12];
+    osk_gov_scale_world(out, W, ctr, 0.25f);
+    for (int r = 0; r < 3; r++) {
+        f32 a = W[r * 4] * ctr[0] + W[r * 4 + 1] * ctr[1] + W[r * 4 + 2] * ctr[2] + W[r * 4 + 3];
+        f32 b = out[r * 4] * ctr[0] + out[r * 4 + 1] * ctr[1] + out[r * 4 + 2] * ctr[2] + out[r * 4 + 3];
+        CHECK(fabsf(a - b) < 1e-4f);
+        CHECK(fabsf(out[r * 4 + 1] - W[r * 4 + 1] * 0.25f) < 1e-6f);
+    }
+
+    /* parse */
+    OskGovConfig p;
+    osk_gov_defaults(&p);
+    CHECK(osk_gov_parse(&p, "0\n") == 1 && p.budget_ms == 0.0f);
+    osk_gov_defaults(&p);
+    CHECK(osk_gov_parse(&p, "25 8 3 0.5") == 4);
+    CHECK(p.budget_ms == 25.0f && p.max_px == 8.0f && p.lod_max == 3.0f && p.min_px == 0.5f);
+    osk_gov_init(&g, &p);
+    osk_gov_begin(&g, 1);
+    CHECK(g.on);
+    osk_gov_defaults(&p);
+    p.budget_ms = 0.0f;
+    osk_gov_init(&g, &p);
+    osk_gov_begin(&g, 1);
+    CHECK(!g.on); /* budget 0 = off even when enabled */
+
+    if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
+    printf("test_gfx_governor: OK\n");
+    return 0;
+}
