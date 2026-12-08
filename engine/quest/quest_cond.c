@@ -313,7 +313,7 @@ static int eval_one(OskQuestSys *qs, const OskRecCond *c, const OskCondCtx *ctx)
             if (qs->unknown_funcs[i] == c->func) break;
             if (!qs->unknown_funcs[i]) { qs->unknown_funcs[i] = c->func; qs->q2.cond_unknown_funcs_seen++; break; }
         }
-        return qs->cfg.cond_unknown_pass;
+        return ctx && ctx->strict ? 0 : qs->cfg.cond_unknown_pass;
     }
     f32 cmp = (c->flags & OSK_COND_F_USE_GLOBAL) ? osk_quest_global(qs, c->value.glob) : c->value.f;
     switch (c->op) {

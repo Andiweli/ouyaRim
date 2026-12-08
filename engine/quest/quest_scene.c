@@ -56,7 +56,7 @@ static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker) {
     const OskRecDial *d = qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, topic) : NULL;
     if (!d || !qs->t.info) return 0;
     const u32 *infos = osk_rec_list(qs->t.dial, d->infos, 1);
-    OskCondCtx ctx = {d->quest ? d->quest : quest, speaker, OSK_PLAYER_REF, NULL, 0};
+    OskCondCtx ctx = {d->quest ? d->quest : quest, speaker, OSK_PLAYER_REF, NULL, 0, 1};
     for (u32 i = 0; i < d->infos.count; i++) {
         const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, infos[i]);
         if (!in) continue;

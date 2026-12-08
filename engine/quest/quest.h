@@ -124,6 +124,7 @@ typedef struct OskCondCtx {
     u32 subject, target;/* refs (0x14 = player) */
     const struct OskStoryEvent *event; /* run on event data / GetEventData (may be NULL) */
     u32 dialogue_actor; /* IsInDialogueWithPlayer: the actor currently talking with the player */
+    int strict;         /* 1: functions the evaluator does not know FAIL (dialogue selection); 0: cfg.cond_unknown_pass */
 } OskCondCtx;
 /* Evaluates a condition run with Skyrim semantics (OR binds to the next condition, groups AND-ed). Empty = true. */
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx);

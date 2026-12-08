@@ -48,5 +48,6 @@ typedef struct OskStormResult {
 void osk_replay_default(OskReplayConfig *c);
 int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *r);
 int osk_replay_run(const OskReplayConfig *c, OskReplayResult *r);
+int osk_replay_talk(const char *data_root, const char *npc_name, u32 steps);
 
 #endif

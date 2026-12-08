@@ -21,6 +21,7 @@
 #include "actor/actor.h"
 #include "audio/audio.h"
 #include "audio/soundscape.h"
+#include "dialogue/dialogue.h"
 #include "env/env.h"
 #include "game/camera.h"
 #include "game/collision.h"
@@ -935,10 +936,19 @@ static void autoscript_frame(f32 dt) {
     if (AS.stage == 1 && DR.done == AS.done_seen) AS.t = 0; /* count exit time from arrival */
 }
 
-/* ------------------------------------------------------------------ quests (Q1) */
-/* The single integration point of engine/quest: init (records.osk + scripts.osk, start-game quests) when dt < 0,
- * otherwise one frame of scripts under the 1.5 ms budget. Missing paks only disable quests. */
-static void quest_step(f32 dt) {
+/* ------------------------------------------------------------------ quests (Q1) + dialogue (Q2) */
+/* The single integration point of engine/quest + engine/dialogue: init (records.osk + scripts.osk, start-game quests,
+ * dialogue tables) when dt < 0, otherwise one frame of scripts under the 1.5 ms budget, then dialogue: CROSS with no
+ * door targeted talks to the actor in front of the camera (within 200 units, 25 degrees); while talking the D-pad
+ * picks a topic, CROSS confirms / skips a line, CIRCLE leaves. Missing paks only disable quests/dialogue. */
+static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
+    (void)user;
+    OskActorInfo ai;
+    for (u32 i = 0; i < 64; i++)
+        if (osk_actors_debug_info(i, &ai) && ai.ref_id == ref) { memcpy(pos, ai.pos, 12); return 1; }
+    return 0;
+}
+static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
         osk_quest_app_default_config(&qc);
@@ -946,12 +956,44 @@ static void quest_step(f32 dt) {
         qc.world_form_id = A.cfg.world_form_id;
         qc.detail_radius = A.cfg.detail_radius;
         qc.timescale = A.cfg.timescale;
-        if (osk_quest_init(&qc) != OSK_OK) OSK_LOGW("app: quests disabled");
+        if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
+        OskDialogueConfig dc;
+        osk_dialogue_default_config(&dc);
+        dc.actor_position = dialogue_actor_pos;
+        if (osk_dialogue_init(osk_quest_app_sys(), &dc) != OSK_OK) OSK_LOGW("app: dialogue disabled");
         return;
     }
     OSK_ZONE_BEGIN("quest");
     osk_quest_update(dt, A.player.pos, 1500);
     OSK_ZONE_END();
+    OskDialogueInput di;
+    memset(&di, 0, sizeof di);
+    u32 pr = in ? in->pressed : 0;
+    di.up = (pr & OSK_BTN_UP) != 0;
+    di.down = (pr & OSK_BTN_DOWN) != 0;
+    di.confirm = (pr & OSK_BTN_CROSS) != 0;
+    di.cancel = (pr & OSK_BTN_CIRCLE) != 0;
+    if (!osk_dialogue_active() && (pr & OSK_BTN_CROSS) && !DR.target && DR.phase == OSK_APP_TRANSITION_NONE) {
+        f32 fwd[3], eye[3];
+        osk_camera_basis(&A.camera, fwd, NULL, NULL);
+        memcpy(eye, A.player.pos, sizeof eye);
+        u32 best = 0;
+        f32 best_d = 200.f;
+        OskActorInfo ai;
+        for (u32 i = 0; i < 64; i++) {
+            if (!osk_actors_debug_info(i, &ai)) continue;
+            f32 d[3] = {ai.pos[0] - eye[0], ai.pos[1] - eye[1], 0.f};
+            f32 len = sqrtf(d[0] * d[0] + d[1] * d[1]);
+            f32 fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
+            if (len > best_d || len < 1.f || fl < 1e-3f) continue;
+            if ((d[0] * fwd[0] + d[1] * fwd[1]) / (len * fl) < 0.906f) continue; /* cos 25 deg */
+            best = ai.ref_id;
+            best_d = len;
+        }
+        if (best && osk_dialogue_begin(best)) OSK_LOGI("app: talking to %08x", (unsigned)best);
+        di.confirm = 0;
+    }
+    osk_dialogue_update(dt, &di);
 }
 
 /* ------------------------------------------------------------------ init */
@@ -1044,7 +1086,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
     actors_frame(NULL, 0.f); /* F3: actors init */
-    quest_step(-1.f);        /* Q1: quests init */
+    quest_step(-1.f, NULL);  /* Q1: quests init (+ Q2 dialogue) */
     if (!cfg->free_camera) { /* hold the player until the spawn cell's static collision is in place */
         DR.phase = OSK_APP_TRANSITION_LOADING;
         DR.load_start_us = osk_time_us();
@@ -1164,7 +1206,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
-    quest_step(dt);
+    quest_step(dt, in);
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;
@@ -1222,6 +1264,7 @@ void osk_app_shutdown(void) {
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
+    osk_dialogue_shutdown();
     osk_quest_shutdown();
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
     for (u32 spin = 0; SC.inflight && spin < 20000; spin++) { /* drain collision reads into the heap */

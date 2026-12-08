@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
     snprintf(root, sizeof root, "%s/OpenSK-Vita-data/", home ? home : ".");
     c.data_root = root;
     int quiet = 0, storm = 0;
+    const char *talk = NULL;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *n = i + 1 < argc ? argv[i + 1] : "";
@@ -37,9 +38,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-talk")) c.talk = 0;
         else if (!strcmp(a, "--scene-timeout")) { c.scene_phase_timeout = (f32)atof(n); i++; }
         else if (!strcmp(a, "--storm")) { storm = atoi(n); i++; }
+        else if (!strcmp(a, "--talk")) { talk = n; i++; }
         else { fprintf(stderr, "unknown argument %s\n", a); return 2; }
     }
     if (quiet) osk_log_set_level(OSK_LOG_WARN);
+    if (talk) return osk_replay_talk(c.data_root, talk, 4) == 0 ? 0 : 1;
     if (storm) {
         OskStormResult s;
         if (osk_replay_storm(c.data_root, (u32)storm, &s) != 0) return 1;

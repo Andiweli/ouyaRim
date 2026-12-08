@@ -107,7 +107,7 @@ static int quest_ok(u32 quest, u32 speaker) {
     if (!osk_quest_is_running(D.qs, quest)) return 0;
     const OskRecQcnd *qc = D.t->qcnd ? (const OskRecQcnd *)osk_rec_find(D.t->qcnd, quest) : NULL;
     if (!qc || !qc->dialogue.count) return 1;
-    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker};
+    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1};
     return osk_quest_cond_eval(D.qs, qc->dialogue, &ctx);
 }
 
@@ -118,7 +118,7 @@ static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) 
         const OskRecRefLoc *l = D.t->refl ? (const OskRecRefLoc *)osk_rec_find(D.t->refl, speaker) : NULL;
         if (l && l->base != in->speaker) return 0;
     }
-    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker};
+    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1};
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
 

@@ -352,3 +352,74 @@ int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *res)
     osk_quest_shutdown();
     return 0;
 }
+
+/* Dialogue demo over real data: starts the start-game quests, finds the actor named `name` (REFL actor with that NPC_
+ * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path and whether
+ * voices.osk (in data_root) has that key. */
+#include "asset/pak.h"
+int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
+    OskQuestAppConfig ac;
+    osk_quest_app_default_config(&ac);
+    ac.data_root = data_root;
+    ac.assume_loaded = 1;
+    if (osk_quest_init(&ac) != OSK_OK) return -1;
+    OskQuestSys *qs = osk_quest_app_sys();
+    for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
+    char vp[512];
+    snprintf(vp, sizeof vp, "%svoices.osk", data_root);
+    OskPak *voices = osk_pak_mount(vp);
+    OskDialogueConfig dc;
+    osk_dialogue_default_config(&dc);
+    dc.use_audio = 0;
+    if (osk_dialogue_init(qs, &dc) != OSK_OK) { osk_quest_shutdown(); return -1; }
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 actor = 0;
+    for (u32 i = 0; i < h->count && !actor; i++)
+        if ((rows[i].flags & OSK_REFL_ACTOR) && !strcmp(osk_quest_ref_name(qs, keys[i]), name)) actor = keys[i];
+    if (!actor) { printf("no actor named %s\n", name); osk_dialogue_shutdown(); osk_quest_shutdown(); return -1; }
+    printf("talk: %s = ACHR %08x, voice type %08x\n", name, (unsigned)actor, (unsigned)osk_quest_voice_type(qs, actor));
+    u64 t0 = osk_time_us();
+    int ok = osk_dialogue_begin(actor);
+    printf("talk: begin %d in %u us (HOST)\n", ok, (unsigned)(osk_time_us() - t0));
+    OskDialogueInput skip = {0, 0, 0, 0, 1};
+    for (u32 step = 0; step <= steps && osk_dialogue_active(); step++) {
+        const OskDialogueView *v = osk_dialogue_view();
+        for (int k = 0; k < 16 && osk_dialogue_active() && v->speaking; k++) {
+            char path[256] = "";
+            u64 key = 0;
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, v->info);
+            if (in) {
+                const OskRecInfo *src = (!in->responses.count && in->shared) ? (const OskRecInfo *)osk_rec_find(qs->t.info, in->shared) : in;
+                const OskRecInfoResponse *r = src ? (const OskRecInfoResponse *)osk_rec_list(qs->t.info, src->responses, 4) : NULL;
+                if (r) key = osk_dialogue_voice_key(v->info, r[0].number, actor, path, sizeof path);
+            }
+            printf("  %s [INFO %08x]: \"%s\"\n      voice %s %s\n", v->speaker_name, (unsigned)v->info, v->line, path[0] ? path : "(none)",
+                   key ? (voices && osk_pak_find(voices, key) ? "(in voices.osk)" : "(not in voices.osk)") : "");
+            osk_dialogue_update(0.1f, &skip);
+        }
+        if (!osk_dialogue_active()) break;
+        printf("  choices (%u):", v->nchoices);
+        for (u32 c = 0; c < v->nchoices; c++) printf(" [%u] %s;", c, v->choices[c]);
+        printf("\n");
+        if (step == steps || !v->nchoices) break;
+        osk_dialogue_choose(step % v->nchoices);
+        for (int i = 0; i < 4; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0); /* fragments run on the VM */
+    }
+    for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
+    OskDialogueStats ds;
+    osk_dialogue_stats(&ds);
+    OskQuestStats qst;
+    osk_quest_sys_stats(qs, &qst);
+    u32 forms[512];
+    u32 nt = osk_quest_list_touched(qs, forms, 512);
+    for (u32 i = 0; i < nt; i++)
+        if (osk_quest_is_running(qs, forms[i]) && osk_quest_get_stage(qs, forms[i]) > 0 && !strncmp(osk_quest_edid(qs, forms[i]), "MS", 2))
+            printf("talk: running %s stage %d\n", osk_quest_edid(qs, forms[i]), osk_quest_get_stage(qs, forms[i]));
+    printf("talk: lines %u, topic list max %u us, greeting pick max %u us (HOST)\n", ds.lines, ds.list_us_max, ds.pick_us_max);
+    if (voices) osk_pak_unmount(voices);
+    osk_dialogue_shutdown();
+    osk_quest_shutdown();
+    return 0;
+}
