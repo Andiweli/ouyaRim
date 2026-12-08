@@ -173,7 +173,8 @@ enum {
 };
 void osk_gfx_set_debug(u32 flags);
 /* T-E6: per-mesh LOD threshold (osk/mesh.h v1.5). A mesh draws LOD level l when that level's object-space error,
- * projected at the draw's distance, is below `px` pixels (hysteresis 25%, gfx/gfx_meshlod.h). Default 1.0;
+ * projected at the draw's distance, is below `px` pixels (hysteresis 25%, gfx/gfx_meshlod.h). Default 2.0 (HARDWARE
+ * A/B 2026-12-08: -1.0 ms bridge/overlook vs 1.0, PSNR 42.8-52.8 dB; 3.0 rejected: 37.2 dB at the bridge);
  * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
 void osk_gfx_set_mesh_lod(f32 px);
 u32 osk_gfx_debug(void);

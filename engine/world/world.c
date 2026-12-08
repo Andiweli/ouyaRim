@@ -2047,7 +2047,7 @@ void osk_world_default_config(OskWorldConfig *c) {
 #endif
     c->occlusion_enabled = 1;
     c->occlusion_measure = 0;
-    c->occlusion_lod_px = 1.0f;
+    c->occlusion_lod_px = 2.0f;
     c->occlusion_width = 128;
     c->occlusion_height = 72;
 }

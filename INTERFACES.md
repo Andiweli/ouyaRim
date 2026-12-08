@@ -434,7 +434,7 @@ named new field/flag rather than changing existing layouts.
       thr × 0.75, stay while < thr; state is keyed by (world matrix pointer, mesh), 4096-entry direct-mapped.
     - `osk_meshlod_table` (validated against the payload size), `osk_meshlod_ranges`.
   - `engine/gfx/gfx.h`:
-    - `osk_gfx_set_mesh_lod(f32 px)`: default 1.0 px, 0 = off.
+    - `osk_gfx_set_mesh_lod(f32 px)`: default 2.0 px since T-LOD2 (was 1.0), 0 = off. Vita `gfx_mesh_lod_px` = tenths of a pixel.
     - Diag files `ux0:data/opensk/gfx_mesh_lod_px` (tenths of a pixel) and `gfx_mesh_lod_off`.
     - Debug flags `OSK_GFX_DBG_PL_FRAMEWIDE` (1<<22), `OSK_GFX_DBG_TERRAIN_ROWMAJOR` (1<<23),
       `OSK_GFX_DBG_MESH_LOD_OFF` (1<<24); bit 21 is T-P3's `OSK_GFX_DBG_NO_POINT_LIGHTS`. Each E6 flag restores the

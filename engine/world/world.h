@@ -84,7 +84,7 @@ typedef struct OskWorldConfig {
      * a box is skipped where LOD could move its contributors' surfaces by more than its inset. */
     u32 occlusion_enabled;    /* default 1 (read at init: loads the table if mounted; the app default is off, T-O1) */
     u32 occlusion_measure;    /* default 0 (read at init) */
-    f32 occlusion_lod_px;     /* default 1.0 */
+    f32 occlusion_lod_px;     /* default 2.0 (= the renderer default, T-LOD2) */
     u32 occlusion_width, occlusion_height; /* occlusion buffer; default 128 x 72 (max 320 x 192) */
     /* T-W3: cells kept only by `hysteresis` (outside the wanted detail squares of the camera and the prediction)
      * stay resident but are not drawn and do not hide object LOD blocks, so what is drawn depends only on the

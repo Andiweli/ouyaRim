@@ -81,13 +81,13 @@ static int mock_producer_sort(void) {
     return v;
 }
 
-/* T-E6 per-mesh LOD (mirror of gfx_submit.c draw_mesh_lod; threshold OSK_MESH_LOD_PX, default 1.0, 0 = off) */
+/* T-E6 per-mesh LOD (mirror of gfx_submit.c draw_mesh_lod; threshold OSK_MESH_LOD_PX, default 2.0 (T-LOD2), 0 = off) */
 static const OskFrameView *g_view;
 static OskMeshLodCache g_lod_cache;
 void mock_submit_set_view(const OskFrameView *view) { g_view = view; }
 static f32 mock_lod_px(void) {
     static f32 v = -1.f;
-    if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : 1.0f; }
+    if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : 2.0f; }
     return v;
 }
 static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {

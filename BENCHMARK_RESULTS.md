@@ -1480,3 +1480,54 @@ on the CPU within ≤ 1.5 ms/frame (444 MHz) should remove a large share of stat
   - HOST: osk-sim stdout (`OSK_OCC_ORACLE`, `OSK_OCC_VERBOSE`) and route CSVs.
   - EMULATOR: gpu_matrix.csv + route CSVs, in the agent scratchpad (not committed; regenerate with the commands in
     HANDOFF.md T-O1).
+
+## 2026-12-08 — T-LOD2: per-mesh LOD threshold (HARDWARE A/B, e3b7ab0)
+
+**Hypothesis.** The vertex floor scales with drawn tris (~26–33 ns/tri on HARDWARE). Raising the E6 per-mesh LOD
+threshold from 1.0 px to 2–3 px cuts tris at an acceptable image cost.
+
+**Test.** Three matrix-only runs (`scripts/vita_auto.sh --no-routes --file gfx_mesh_lod_px=N`), same eboot, log line
+`mesh LOD threshold N px` checked in each. Results: bench/hardware/engine_20261208_{2003,2008,2013}_e3b7ab0_lodpx{10,20,30}.
+Image cost: osk-view at the four exterior matrix poses, 960×544, `--mesh-lod-px 1/2/3`, img-diff (HOST, not committed).
+
+**Measurement (HARDWARE GPU median, mean of 2 passes; baseline_end within 0.05 ms).** These matrix-only runs start
+cold, so the bridge scene is 521k tris, not the 683k of the full runs (see T-W3 below).
+
+| pose | 1.0 px | 2.0 px | 3.0 px | PSNR 1→2 / 1→3 (dB) |
+|---|---|---|---|---|
+| riverwood_bridge | 28.61 ms / 521,111 tris | 27.63 / 491,378 | 27.16 / 471,215 | 42.8 / 37.2 |
+| riverwood_overlook | 25.45 / 443,229 | 24.39 / 402,467 | 24.39 / 391,582 | 44.4 / 42.8 |
+| whiterun_vista | 22.15 / 389,868 | 21.88 / 376,896 | 21.63 / 362,807 | 52.8 / 48.7 |
+| meadow_grass | 21.84 / 314,923 | 21.52 / 295,518 | 21.13 / 285,034 | 51.1 / 45.0 |
+| riverwood_inn | 17.09 / 110,654 | 16.76 / 99,352 | 16.47 / 92,893 | — |
+
+- Slope: ≈ 33 ns per removed tri at the bridge (0.98 ms / 29.7k), consistent with the E6 estimate.
+- Image: the 1→2 px difference is on silhouettes of mid-distance statics (gate posts, rocks); at 2× zoom 1 and 2 px are
+  indistinguishable. 3 px visibly thins the bridge gate post. 1→2 px PSNR is in the range E6 accepted for 1 px vs off
+  (44.6–54.9 dB).
+
+**Decision.** Default **2.0 px** (Vita `gfx_mesh_lod_px` default 20; osk-sim mock and the occlusion LOD bound follow).
+1.0 px stays available with `--file gfx_mesh_lod_px=10`. 3.0 px rejected (image cost, +0.5 ms more at most).
+Not yet checked: LOD switching in motion on the Vita screen (hysteresis 25%, gfx_meshlod.h).
+
+## 2026-12-08 — T-W3: drawn scene independent of camera history (hysteresis cells)
+
+**Hypothesis.** The matrix-only runs above drew the bridge with 1,168 draws / 521k tris (28.6 ms), the full runs
+(matrix after the routes) 1,859 / 683k (41–43 ms) at the same pose. Only the bridge pose differs; terrain draws are
+equal (198). Cells kept only by `hysteresis` (detail_radius 2 + 1 = 7×7 kept, 5×5 wanted) after the routes stay
+C_READY and draw every ref at full detail, and also hide the L4 object LOD block they sit in. So the frame cost
+depends on where the camera came from, and in normal play (after any walk) up to 24 extra detail cells are drawn.
+
+**Test (HOST, deterministic).** osk-sim `riverwood_bridge_idle` alone vs after `riverwood_approach` in one process
+(same camera 21600 −45600 −3): 1,116 draws / 467 visible objects vs **1,770 / 864** (the HARDWARE full run had
+1,794 / 864 on that route). Same mesh residency difference (20.2 vs 27.1 MB).
+
+**Implementation.** `cell_detail_drawn()`: an exterior C_READY cell draws its refs and counts for object-LOD hiding
+only inside the wanted squares (camera and prediction, detail_radius). Hysteresis cells stay resident (cheap return,
+no IO) and keep drawing terrain. A cell drawn again after a gap resets its per-mesh first-drawable frames and scales
+in like a cell that just became ready. `OskWorldStats.cells_ring_hidden`. A/B switch `OskWorldConfig.draw_keep_ring`
+(host `OSK_WORLD_DRAW_KEEP_RING=1`, Vita `ux0:data/opensk/draw_keep_ring.txt`) restores the old behaviour.
+
+**Measurement (HOST).** bridge_idle after approach: 1,770 → **1,115** draws (cold start 1,116); with
+`OSK_WORLD_DRAW_KEEP_RING=1` 1,770 again. Route set vs baselines: no regression beyond thresholds (vista draws −5.9%).
+59/59 tests, check_no_gl OK.
