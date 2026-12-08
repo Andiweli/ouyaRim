@@ -726,6 +726,14 @@ int main(int argc, char **argv) {
             u64 el = osk_time_us() - fs;
             if (el < 33333) osk_thread_sleep_us((u32)(33333 - el));
         }
+        if (getenv("OSK_ACTOR_DUMP") && f == (u32)atoi(getenv("OSK_ACTOR_DUMP"))) { /* loaded actors at frame N */
+            OskActorState as[64];
+            u32 na = osk_actors_list(as, 64);
+            for (u32 k = 0; k < na; k++)
+                printf("actor %08x npc %08x pos %.0f %.0f %.0f heading %.0f deg world %08x cell %08x\n", as[k].ref_id,
+                       as[k].npc_id, (double)as[k].pos[0], (double)as[k].pos[1], (double)as[k].pos[2],
+                       (double)(as[k].heading * 57.29578f), as[k].world, as[k].cell);
+        }
         if (getenv("OSK_GROUND_AUDIT")) { /* actor feet vs walkable surface (OskActorStats ground_*) */
             static u32 gc, gs, gf;
             static f32 gsm, gfm;
