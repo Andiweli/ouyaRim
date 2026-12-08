@@ -35,7 +35,8 @@ named new field/flag rather than changing existing layouts.
   `heap.h` (TLSF-style general heap on a provided block: `osk_heap_create/alloc/free/stats`).
 - `jobs.h`: `osk_jobs_init(workers)`, `osk_jobs_submit(fn, arg, OskJobCounter*)`, `osk_jobs_wait(counter)`.
 - `profile.h`: `osk_time_us()`, `OSK_ZONE_BEGIN(name)/OSK_ZONE_END()`, `osk_prof_frame_begin/end()`,
-  `osk_prof_counter(name, value)`, hitch detection, `osk_prof_export_csv(path)`.
+  `osk_prof_counter(name, value)`, hitch detection, `osk_prof_export_csv(path)`, `osk_prof_last_frame_ms()`,
+  `osk_prof_last_cpu_ms()` (T-P2: begin..end of the last frame; includes any wait inside that span).
 - `math.h`: `OskVec3/OskVec4/OskMat4` + NEON paths (`mat4_mul`, `transform_points`, `sphere_vs_frustum_x4`).
 
 ### platform (owner C) — `engine/platform/` (+ `vita/`, `host/`)
@@ -55,7 +56,9 @@ named new field/flag rather than changing existing layouts.
   `osk_stream_pump(u32 budget_us)` runs completions on the main thread.
 - `resource.h`: residency manager over `OskGpuApi`: `osk_res_mesh_acquire(key, priority) -> OskResMesh`,
   `osk_res_mesh_gpu(handle) -> OskGpuMesh` (0 while loading), `osk_res_release`, budgets per tag,
-  LRU eviction, texture dependency resolution, placeholder textures.
+  LRU eviction, texture dependency resolution, placeholder textures. `OskResStats.gpu_alloc_failures` (T-P2, appended):
+  running total of renderer `*_alloc` calls that returned NULL although the residency budget allowed the load (GPU
+  pool exhausted/fragmented; also counted in the per-update `budget_stalls`; the load is retried).
 
 ### world (owner D) — `engine/world/`
 - `world.h`: `osk_world_open(world_key)`, `osk_world_update(cam_pos, cam_vel)` (grid streaming,
@@ -181,3 +184,13 @@ named new field/flag rather than changing existing layouts.
   app.h: `osk_app_set_camera(pos, yaw, pitch)` (free camera). Vita capture mode: ux0:data/opensk/capture.txt =
   "x y z yaw_deg pitch_deg hour weather_hex" (osk-view `--pos/--yaw/--pitch/--hour/--weather`), HUD off, logs
   "capture: settled at frame N". Details: docs/visual/W2_REPORT.md.
+- **Routes + tools (T-P2, 2026-12-08):** route files gained `interior CELL` (play inside an interior via
+  `osk_app_travel`; first waypoint Z = floor; the next exterior route travels back out and snaps to the ground),
+  `lookahead N` (walk carrot, default 80, was a fixed 200) and `stuck S` (walk: end the route when the player gains
+  < 32 units in S seconds, default 3; summary `tracking.blocked {x, y, segment, t_s}`). Settle waits for
+  transition NONE + `static_cells_pending == 0` (up to 30 s past warm-up). `has_feature("interior")` = 1. CSV/JSON
+  counters added: `gpu_alloc_failures` (also summed into `alloc_failures`), `ub_binds`, `sort_us`, `draw_us`
+  (OskGfxExtraStats, Vita). Host `cpu_ms` = `osk_prof_last_cpu_ms()` (was the sum of five zones, missing actors/quest).
+  `osk-records` exits 3 without writing if records.osk or actor_records.osk would lose an existing entry/table kind
+  (`--no-keep-existing`, or a converter that no longer produces a table); `--allow-drop` overrides
+  (tools/oskc/records_guard.h).

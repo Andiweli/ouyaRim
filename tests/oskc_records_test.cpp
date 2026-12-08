@@ -6,6 +6,8 @@
 #include "cell_build.h"
 #include "cell_interior.h"
 #include "records_convert.h"
+#include "records_guard.h"
+#include "common/pak_writer.h"
 #include "strings_table.h"
 #include "world_convert.h"
 
@@ -380,9 +382,67 @@ static void test_records() {
     CHECK(g2 && std::string(pstr(r2, g2->v.s)) == "Loc Setting");
 }
 
+// T-P2: osk-records refuses to drop table kinds the existing output pak holds (records_guard.h).
+static void write_tables(const std::string &path, const std::vector<u32> &fourccs, bool extra_raw) {
+    PakWriter w;
+    CHECK(w.open(path, 0xB3000002u));
+    for (u32 fc : fourccs) {
+        OskRecTableHeader h{};
+        h.magic = OSK_RECORDS_MAGIC;
+        h.version = OSK_RECORDS_VERSION;
+        h.rec_type = fc;
+        CHECK(w.add(rec::table_key(fc), OSK_ASSET_RECORDS, &h, sizeof h));
+    }
+    if (extra_raw) {  // an entry that is not a records table (named by key in the report)
+        const u8 junk[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        CHECK(w.add(0x1234ull, OSK_ASSET_RECORDS, junk, sizeof junk));
+    }
+    CHECK(w.finish());
+}
+
+static void test_records_guard() {
+    const u32 QUST = OSK_FOURCC('Q', 'U', 'S', 'T'), DIAL = OSK_FOURCC('D', 'I', 'A', 'L'), WEAP = OSK_FOURCC('W', 'E', 'A', 'P');
+    char tmpl[] = "/tmp/osk_guard_XXXXXX";
+    const char *dir = mkdtemp(tmpl);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    std::string pak = std::string(dir) + "/records.osk";
+    std::set<u64> produced = {rec::table_key(WEAP), rec::table_key(DIAL)};
+    auto writes = [&](u64 k) { return produced.count(k) != 0; };
+    // no existing output: nothing to protect
+    std::string err;
+    CHECK(rec::entries_dropped(pak, writes, &err).empty() && err.empty());
+    // existing output has QUST (+ a non-table entry) that this run does not produce (--no-keep-existing case)
+    write_tables(pak, {WEAP, QUST, DIAL}, true);
+    auto d = rec::entries_dropped(pak, writes, &err);
+    CHECK(err.empty());
+    CHECK(d.size() == 2);
+    if (d.size() == 2) {
+        CHECK(d[0].fourcc == QUST || d[1].fourcc == QUST);
+        std::string desc = rec::describe_dropped(d);
+        CHECK(desc.find("QUST") != std::string::npos);
+        CHECK(desc.find("key 0x0000000000001234") != std::string::npos);
+        CHECK(desc.find("WEAP") == std::string::npos);
+    }
+    // keep-existing mode (default): every old key is written again -> nothing dropped
+    CHECK(rec::entries_dropped(pak, [](u64) { return true; }).empty());
+    // the run produces everything the pak holds -> nothing dropped
+    produced.insert(rec::table_key(QUST));
+    produced.insert(0x1234ull);
+    CHECK(rec::entries_dropped(pak, writes).empty());
+    // not a pak: reported, nothing listed
+    FILE *f = std::fopen(pak.c_str(), "wb");
+    if (f) { std::fputs("not a pak", f); std::fclose(f); }
+    err.clear();
+    CHECK(rec::entries_dropped(pak, writes, &err).empty() && !err.empty());
+    std::remove(pak.c_str());
+    rmdir(dir);
+}
+
 int main() {
     test_interiors();
     test_records();
+    test_records_guard();
     std::printf("oskc_records_test: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

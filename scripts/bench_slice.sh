@@ -177,6 +177,9 @@ vita3k|hwsim)
     fi
     echo "PREDICTED run by scripts/bench_slice.sh (provisional hwsim coefficients)" > "$stage/bench_predicted"
     cp "$stage/route.txt" "$stage/bench_predicted" "$pdata/" || die "cannot stage route.txt in $pdata"
+    # hwsim-run's --done-files check reads data/opensk/log.txt: a previous run's log (which ends with
+    # "route: all done") would end this run within seconds, before the app rewrites the file (T-P2).
+    rm -f "$pdata/log.txt"
     trap 'rm -f "$pdata/route.txt" "$pdata/bench_predicted"' EXIT
     mkdir -p "$out/raw"
     echo "--- hwsim: ${routes[*]} (timeout ${secs}s)"

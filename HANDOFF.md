@@ -162,3 +162,18 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
 - **First engine HARDWARE run (12:40, build 63efb34):** GPU-bound, sampled GPU frame 35-44 ms, CPU 8.5-19 ms; 30 fps
   only on the walk route. GPU pools 95.9/96 MB in the flythrough. Raw bench/hardware/engine_20261208_run1/.
   Vita still has ux0:data/opensk/route.txt (routes rerun on each launch until deleted).
+- T-P2 (branch t3/riverwood-route-timeout): riverwood_walk timeout = **route geometry vs R1 static collision**, not
+  hwsim. hwsim, stock Vita3K (E4, c1e416d), host **and the 12:40 HARDWARE run** give the identical player path, stuck at
+  (21531, -45478) between a
+  cabbage cart and the boardwalk edge; the "arrives in 16 s" baseline was built before R1 (88e0669). No hwsim model
+  change needed. Fixes: route re-authored (14 s, arrives HOST/EMULATOR/PREDICTED, 421 frames, paths within 0.3 units),
+  route.c lookahead/stuck detector/arrival gate/`interior CELL` (riverwood_interior runs: 661 frames), Vita demos no
+  longer inject input into routes (Q2's dialogue_demo.txt in the shared Vita3K ux0 made routes sneak),
+  osk_prof_last_cpu_ms, OskResStats.gpu_alloc_failures (+ route column; flythrough hits it on 80% of frames in Vita3K:
+  GPU pools full), E4 columns ub_binds/sort_us/draw_us, osk-records refuses to drop existing tables (exit 3,
+  --allow-drop), `osk-sim --probe` + bench/routes/plan_walk.py for authoring walk routes. bench_slice.sh hwsim deletes
+  the stale data/opensk/log.txt (hwsim-run's --done-files matched the previous run's "route: all done"; hwsim owner:
+  consider ignoring done-file content older than the launch). The hardware walk route's 5 ms game zone is the wedge
+  (1.65 ms running -> 5.35 ms wedged; fixed route 0.52 ms EMULATOR). **Re-stage the Vita** (VPK + `cat
+  bench/routes/*.route > route.txt`, 5 routes incl. interior) for the next HARDWARE run. Baselines updated only for
+  walk + interior; others drift from merges (lead re-baseline).

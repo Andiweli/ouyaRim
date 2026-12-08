@@ -358,7 +358,9 @@ int main(void) {
         OskInput in;
         osk_input_poll(&in);
         OskRouteState route = osk_route_tick(F, &in, &dt);
-        autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
+        /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
+        int route_owns_input = route == OSK_ROUTE_RUNNING;
+        if (!route_owns_input) autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
         if (CAP.on) { /* pinned camera, no input, held time of day */
             memset(&in, 0, sizeof in);
             osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
@@ -405,13 +407,13 @@ int main(void) {
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");
-        if (frame == 600) { /* Q2 demo (opt-in): talk to the ACHR named in dialogue_demo.txt */
+        if (frame == 600 && !route_owns_input) { /* Q2 demo (opt-in): talk to the ACHR named in dialogue_demo.txt */
             FILE *df = fopen("ux0:data/opensk/dialogue_demo.txt", "r");
             unsigned demo_ref = 0;
             if (df) { if (fscanf(df, "%x", &demo_ref) != 1) demo_ref = 0; fclose(df); }
             if (demo_ref) OSK_LOGI("dialogue demo: talk to %08x -> %d", demo_ref, osk_dialogue_begin(demo_ref));
         }
-        if (frame > 600 && osk_dialogue_active() && frame % 240 == 0) { /* demo: confirm (next line / first topic) */
+        if (frame > 600 && !route_owns_input && osk_dialogue_active() && frame % 240 == 0) { /* demo: confirm (next line / first topic) */
             in.pressed |= OSK_BTN_CROSS;
             const OskDialogueView *dv = osk_dialogue_view();
             if (!dv->speaking && dv->nchoices > 1 && (frame / 240) % 2) in.pressed |= OSK_BTN_DOWN;

@@ -324,3 +324,64 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   fly/vista (likely CPU blocking on the GPU) and the 5 ms game zone in the walk route need investigation. W2 (tree
   LOD cards, grass, water; merged after this build) adds alpha-tested fill and must be measured on hardware before
   its defaults stay on.
+## 2026-12-08 — T-P2: riverwood_walk timeout root cause + route fixes (HOST + EMULATOR + PREDICTED; no hardware)
+- **Hypotheses:** the walk route times out under the hwsim fork (1021 frames, "walk timed out before the last
+  waypoint") but arrives in stock Vita3K (P0 baseline, 481 frames) because (H1) the app/route mixes the guest clock
+  (simulated by hwsim) with the fixed 1/30 s step, (H2) collision/terrain is not resident in time with slower
+  simulated storage, or (H3) steering assumes a frame rate.
+- **Test 1 (root cause):** compared player/camera positions per frame. The hwsim run (build 22895ec, PREDICTED), E4's
+  two *stock Vita3K* runs on c1e416d (EMULATOR, build/bench/e4_{before,after}_vita3k in E4's worktree) and osk-sim on
+  512affb (HOST) are **identical frame by frame**: frame 0 at (20729.3, -45422.2), deflected south-east at frame 64,
+  stuck at (21530.8, -45477.5) from frame 71 to the timeout. The P0 baseline that arrived was built on 88e0669, which
+  predates R1's static Havok collision (b0bb549). An occupancy probe of the collision world (now `osk-sim --probe`)
+  and osk-view renders show what blocks: the first waypoint (20700, -45400) is inside a prop (the player is pushed
+  36 units on spawn and stands ~55 units higher), and the first segment runs into a cabbage cart next to the raised
+  boardwalk edge east of the blacksmith; the player slides along the cart and wedges between the two.
+  **H1-H3 rejected:** the sim path reads no clock (only stats timers and the door-load timeout use osk_time_us); the
+  same inputs give the same path on host, Vita3K and hwsim. **Cause: route geometry vs R1 static collision** (an
+  engine-side route bug, not a hwsim model issue). The stock Vita3K "16 s" number was from a build without collision.
+  **HARDWARE confirms it:** the first engine run on the Vita (bench/hardware/engine_20261208_run1, build 63efb34)
+  wedges at the same (21530.8, -45477.5) from frame 71, and its "5 ms game zone in the walk route" is the wedge: the
+  `game` zone averages 1.65 ms over frames 0-69 (running) and 5.35 ms over frames 70-1020 (player controller pushing
+  into the cart every substep; E4's stuck Vita3K run: 1.31 -> 3.04 ms). With the fixed route the walk's `game` zone
+  averages 0.52 ms (EMULATOR) / 0.66 ms (PREDICTED). A wedged player costing ~3.7 ms/frame on hardware is worth a look
+  by the gameplay owner (player.c stuck/depenetration path).
+- **Implementation:** riverwood_walk re-authored from the probe (A* over 40-unit cells with a clearance penalty,
+  simplified to 12 straight segments; `bench/routes/plan_walk.py` reproduces the waypoints exactly), 14 s at 370 u/s,
+  start in the street. route.c: walk carrot `lookahead` directive (default 80, was a fixed 200 that cut corners into
+  props), `stuck` detector (no 32-unit progress in 3 s ends the route with "walk blocked at X Y", summary
+  `tracking.blocked`), settle waits for transition NONE + no collision cell pending (slow-storage guard, H2 made
+  impossible rather than just absent), `interior CELL` routes via osk_app_travel (riverwood_interior now runs), Vita
+  main demos (autoui / Q2 dialogue_demo.txt) no longer inject input while a route runs.
+- **Test 2:** host runs with lookahead 48 / 80 / 140: all arrive, 421 frames (track max 11 / 51 / 79 units).
+  Vita3K playlist (all 5 routes) and an hwsim run of the walk route.
+- **Measurement** (builds 730c7fa + working tree = this branch's commit; Apple M4 Pro; stock Vita3K ~/vita3k; hwsim fork
+  @ 9c336ff9 with provisional coefficients):
+
+| route | label | frames | arrived | path vs host (max xy) | frame avg / p99 (ms) | cpu avg / p95 (ms) | draws | late req | alloc fail |
+|---|---|---|---|---|---|---|---|---|---|
+| riverwood_walk | HOST | 421 | yes | — | 37.54 / 41.77 (30 Hz sleep pacing) | 0.277 / 0.436 | 1102 items | 0 | 0 |
+| riverwood_walk | EMULATOR | 421 | yes | 0.28 units | 33.34 / 37.18 | 4.61 / 6.45 | 1127 | 0 | 0 |
+| riverwood_walk | PREDICTED (provisional) | 421 | yes | 0.28 units | 34.12 / 50.05 | 10.95 / 14.06 | 1132 | 0 | 0 |
+| riverwood_interior | HOST | 661 | yes | — | 36.79 / 40.47 | 0.188 / 0.374 | 248 items | 0 | 0 |
+| riverwood_interior | EMULATOR | 661 | yes | 0.00 units | 33.34 / 36.98 | 2.05 / 3.14 | 272 | 0 | 0 |
+
+  PREDICTED run summary (hwsim-run, whole session incl. boot): GPU-bound, GPU 24.4 ms/frame vs CPU core0 10.7 ms,
+  memcard 2229 reads / 100.1 MiB, 2156 storage stalls in 185 frames, main memory peak 198.5/256 MiB. Uncalibrated
+  model (T-V2 refit pending): not hardware performance. Raw: build/bench/p2_{host,vita3k2,hwsim}/.
+- **Side findings:** (1) A first Vita3K run of this branch was contaminated: Q2's `dialogue_demo.txt` in the shared
+  Vita3K ux0 started a scripted dialogue at frame 600 and pressed CROSS/DOWN every 240 frames into route input (DOWN =
+  sneak: the walk ran crouched, eye 38 units lower, and diverged by up to 98.7 units). Fixed (demo guard); numbers
+  above are from the clean rerun. (2) The new `gpu_alloc_failures` counter (renderer pool full although the residency
+  budget allowed the load; previously hidden in `budget_stalls`) is non-zero on riverwood_whiterun_flythrough in
+  Vita3K: 739 failures in 648 of 811 frames, GPU pools at 98,193 / 98,304 KB (64 MB CDRAM + 32 MB main). P0's own
+  EMULATOR baseline already showed `budget_stalls` 1.0 on every whiterun_plains_vista frame with the pool at 97.9 MB.
+  The residency budgets exceed what the gfx pools can hold: a budget/pool sizing task for the gfx/asset owners.
+  (3) hwsim runs launched from bench_slice.sh could end after ~5 s: hwsim-run's `--done-files data/opensk/log.txt`
+  check matched the previous run's log (ending in "route: all done") before the app rewrote it. bench_slice.sh now
+  deletes that log before launching.
+- **Decision:** keep the fix. New HOST + EMULATOR baselines **only** for riverwood_walk (route changed) and
+  riverwood_interior (new). Other routes not re-baselined: they differ from P0's baselines because of merges since
+  then (e.g. bridge_idle, a route this work does not touch: mesh +12.6%, tex +28.3%, GPU pool +15.8%, main memory +25%
+  in Vita3K), and flythrough's `alloc_failures` is now non-zero by definition (finding 2). The lead should re-baseline
+  them once the wave settles. No hardware claims.

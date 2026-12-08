@@ -4,6 +4,7 @@
  *   osk-sim [--data DIR/] [--frames N] [--free] [--fly] [--x X --y Y [--z Z]] [--heading H] [--world FORMID]
  *           [--still] [--activate FRAME]... [--travel WORLD|0 INTERIOR X Y Z HEADING] [--door-test riverwood|whiterun]
  *           [--csv out.csv] [--json out.json] [--save FILE] [--load FILE] [--save-test DIR]
+ *           [--probe X0 Y0 X1 Y1 STEP [--probe-interior CELL]]
  *   --still       no scripted movement (stand and look)
  *   --activate F  press CROSS at frame F (door under the crosshair)
  *   --travel      teleport through the loading state at frame 0 (INTERIOR != 0 opens that interior cell)
@@ -15,6 +16,10 @@
  *   --save-test D headless round trip: play, save to D/slot1.oss through the save worker, perturb the state
  *                 (teleport, time, weather, quest stage), load, compare; then corrupt the file and check it is
  *                 rejected. Exit code 0 = pass.
+ *   --probe       occupancy map for authoring walk routes (T-P2): places the player capsule on every grid point
+ *                 (exterior: on the terrain; --probe-interior: at z 8 inside that CELL, travelled to first) and
+ *                 prints rows "MAP <y> <cells>" (north first): '.' free, '#' pushed out > 8 units (collision),
+ *                 'v'/'^' fell/rose > 40 units (interiors). bench/routes/plan_walk.py turns it into waypoints.
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
@@ -114,6 +119,39 @@ static void print_location(const char *what, const OskAppFrame *F) {
             if (!realtime) osk_thread_sleep_us(500); /* give IO time */ \
         }                                                              \
     } while (0)
+
+/* --probe: see the header comment. */
+static int probe_grid(const f32 box[5], u32 interior) {
+    OskInput in = {0};
+    const OskAppFrame *F = NULL;
+    for (int i = 0; i < 60; i++) { F = step(&in, 0); osk_thread_sleep_us(2000); }
+    if (interior) {
+        f32 a[3] = {box[0], box[1], 8.f};
+        if (osk_app_travel(0, interior, a, 0) != OSK_OK) { fprintf(stderr, "probe: interior %08x not found\n", interior); return 1; }
+        for (int k = 0; k < 3000 && (F->transition != OSK_APP_TRANSITION_NONE || !F->interior); k++) {
+            F = step(&in, 0);
+            osk_thread_sleep_us(300);
+        }
+    }
+    printf("MAP # x0 %.0f y0 %.0f step %.0f interior %08x: '.' free '#' pushed 'v' fell '^' rose\n", (double)box[0],
+           (double)box[3], (double)box[4], (unsigned)interior);
+    for (f32 y = box[3]; y >= box[1]; y -= box[4]) {
+        char row[1024];
+        int n = 0;
+        for (f32 x = box[0]; x <= box[2] && n < (int)sizeof row - 1; x += box[4]) {
+            f32 p[3] = {x, y, interior ? 8.f : -1e10f};
+            osk_app_teleport(p, 0);
+            int k = 0;
+            do { F = step(&in, 0); osk_thread_sleep_us(300); } while ((F->static_cells_pending || k < 3) && ++k < 200);
+            f32 dx = F->player_pos[0] - x, dy = F->player_pos[1] - y, dz = F->player_pos[2] - p[2];
+            row[n++] = dx * dx + dy * dy > 64.f ? '#' : (interior && dz < -40.f) ? 'v' : (interior && dz > 40.f) ? '^' : '.';
+        }
+        row[n] = 0;
+        printf("MAP %7.0f %s\n", (double)y, row);
+        fflush(stdout);
+    }
+    return 0;
+}
 
 /* Door round trip. Returns 0 on success. */
 static int door_test(int realtime, f32 walk_heading) {
@@ -394,6 +432,9 @@ int main(int argc, char **argv) {
     u32 travel_world = 0, travel_int = 0;
     f32 travel_pos[3] = {0, 0, 0}, travel_h = 0;
     const char *door = NULL;
+    f32 probe[5] = {0};
+    int do_probe = 0;
+    u32 probe_interior = 0;
     const char *save_path = NULL, *load_path = NULL, *save_test_dir = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
@@ -411,6 +452,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--still")) still = 1;
         else if (!strcmp(argv[i], "--activate") && i + 1 < argc) { if (nact < 16) activate[nact++] = atoi(argv[++i]); else i++; }
         else if (!strcmp(argv[i], "--door-test") && i + 1 < argc) door = argv[++i];
+        else if (!strcmp(argv[i], "--probe") && i + 5 < argc) {
+            for (int k = 0; k < 5; k++) probe[k] = (f32)atof(argv[++i]);
+            do_probe = probe[4] > 0;
+        } else if (!strcmp(argv[i], "--probe-interior") && i + 1 < argc) probe_interior = (u32)strtoul(argv[++i], NULL, 16);
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_path = argv[++i];
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--save-test") && i + 1 < argc) save_test_dir = argv[++i];
@@ -421,6 +466,9 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 3; k++) travel_pos[k] = (f32)atof(argv[++i]);
             travel_h = (f32)atof(argv[++i]);
         }
+    }
+    if (do_probe && !probe_interior && !have_xy) { /* spawn in the middle of the probed box */
+        x = 0.5f * (probe[0] + probe[2]); y = 0.5f * (probe[1] + probe[3]); have_xy = 1;
     }
     f32 door_walk_heading = 0;
     if (door) {
@@ -461,6 +509,11 @@ int main(int argc, char **argv) {
         return rc;
     }
     if (load_path && load_file(load_path, realtime)) { osk_app_shutdown(); return 1; }
+    if (do_probe) {
+        int rc = probe_grid(probe, probe_interior);
+        osk_app_shutdown();
+        return rc;
+    }
     if (door) {
         int rc = door_test(realtime, door_walk_heading);
         osk_prof_report();

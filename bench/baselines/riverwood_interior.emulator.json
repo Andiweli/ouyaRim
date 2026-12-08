@@ -1,0 +1,259 @@
+{
+ "schema": "osk-bench/1",
+ "route": "riverwood_interior",
+ "label": "EMULATOR",
+ "platform": "vita",
+ "build": "17c8b34",
+ "mode": "walk",
+ "dt_fixed": 0.033333,
+ "duration_s": 22.0,
+ "total_frames": 661,
+ "total_hitches": 0,
+ "window": {
+  "frames": 661,
+  "avg_ms": 33.336,
+  "median_ms": 33.368,
+  "p50_ms": 33.368,
+  "p95_ms": 36.432,
+  "p99_ms": 36.977,
+  "min_ms": 28.957,
+  "max_ms": 37.389,
+  "low1_ms": 37.133,
+  "low01_ms": 37.389,
+  "avg_fps": 30.0,
+  "low1_fps": 26.93,
+  "low01_fps": 26.75,
+  "hitches": 0
+ },
+ "cpu": {
+  "avg_ms": 2.046,
+  "p50_ms": 1.998,
+  "p95_ms": 3.14,
+  "p99_ms": 3.848,
+  "max_ms": 8.118,
+  "low1_ms": 5.4,
+  "low01_ms": 8.118
+ },
+ "history_frames": 661,
+ "zones": {
+  "stream": {
+   "avg_ms": 0.007,
+   "p95_ms": 0.016,
+   "max_ms": 0.046
+  },
+  "game": {
+   "avg_ms": 0.462,
+   "p95_ms": 1.002,
+   "max_ms": 1.691
+  },
+  "env": {
+   "avg_ms": 0.078,
+   "p95_ms": 0.113,
+   "max_ms": 0.283
+  },
+  "residency": {
+   "avg_ms": 0.008,
+   "p95_ms": 0.06,
+   "max_ms": 0.205
+  },
+  "world": {
+   "avg_ms": 0.235,
+   "p95_ms": 0.342,
+   "max_ms": 0.685
+  },
+  "audio": {
+   "avg_ms": 0.024,
+   "p95_ms": 0.045,
+   "max_ms": 1.274
+  },
+  "gfx": {
+   "avg_ms": 32.052,
+   "p95_ms": 35.315,
+   "max_ms": 36.629
+  },
+  "gfx_submit": {
+   "avg_ms": 0.835,
+   "p95_ms": 1.397,
+   "max_ms": 6.918
+  }
+ },
+ "counters": {
+  "draw_calls": {
+   "avg": 272.051,
+   "max": 419.0
+  },
+  "triangles": {
+   "avg": 90101.523,
+   "max": 137078.0
+  },
+  "program_changes": {
+   "avg": 16.287,
+   "max": 28.0
+  },
+  "texture_changes": {
+   "avg": 109.523,
+   "max": 160.0
+  },
+  "visible_objects": {
+   "avg": 134.12,
+   "max": 215.0
+  },
+  "refs_pending": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "cells_queued": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "mesh_resident_kb": {
+   "avg": 25703.0,
+   "max": 25703.0
+  },
+  "tex_resident_kb": {
+   "avg": 47102.793,
+   "max": 48330.0
+  },
+  "terrain_resident_kb": {
+   "avg": 2799.0,
+   "max": 2799.0
+  },
+  "gpu_mem_used_kb": {
+   "avg": 90239.07,
+   "max": 91472.0
+  },
+  "mem_main_used_kb": {
+   "avg": 215104.484,
+   "max": 215105.0
+  },
+  "stream_read_kb": {
+   "avg": 5.014,
+   "max": 341.0
+  },
+  "stream_queue": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "stream_stalls": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "cell_heap_stalls": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "budget_stalls": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "res_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "alloc_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "gpu_alloc_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "draws_overflow": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "gpu_us": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "ub_binds": {
+   "avg": 158.109,
+   "max": 243.0
+  },
+  "sort_us": {
+   "avg": 58.764,
+   "max": 249.0
+  },
+  "draw_us": {
+   "avg": 775.486,
+   "max": 6831.0
+  }
+ },
+ "stream": {
+  "late_threshold_ms": 256,
+  "late_requests": 0,
+  "requests": 33,
+  "read_kb": 3332,
+  "failed": 0
+ },
+ "alloc_failures": 0,
+ "resident_peak_kb": {
+  "mesh": 25703,
+  "texture": 48330,
+  "terrain": 2799
+ },
+ "mem_tags_kb": {
+  "core": {
+   "used": 170523,
+   "peak": 174529
+  },
+  "render": {
+   "used": 0,
+   "peak": 0
+  },
+  "geometry": {
+   "used": 0,
+   "peak": 0
+  },
+  "texture": {
+   "used": 0,
+   "peak": 0
+  },
+  "anim": {
+   "used": 0,
+   "peak": 0
+  },
+  "audio": {
+   "used": 6144,
+   "peak": 6144
+  },
+  "world": {
+   "used": 172,
+   "peak": 172
+  },
+  "actors": {
+   "used": 7192,
+   "peak": 7531
+  },
+  "physics": {
+   "used": 4236,
+   "peak": 4236
+  },
+  "script": {
+   "used": 26836,
+   "peak": 26836
+  },
+  "stream": {
+   "used": 0,
+   "peak": 0
+  },
+  "temp": {
+   "used": 0,
+   "peak": 0
+  }
+ },
+ "tracking": {
+  "max_err": 77.8,
+  "avg_err": 7.3,
+  "arrived": 1
+ },
+ "baseline_meta": {
+  "label": "EMULATOR",
+  "target": "vita3k",
+  "build": "730c7fa-dirty",
+  "date": "2026-12-08T12:49:27",
+  "machine": "arm64 Darwin 27.0.0",
+  "paced_30hz": true,
+  "note": "EMULATOR: Vita3K on the development Mac; correctness and counters only, never hardware performance"
+ }
+}
