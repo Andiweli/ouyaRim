@@ -516,8 +516,110 @@ Per draw: +16 B vertex default buffer (uTint) on skin/hair draws. Data: actors_n
 facetints + 5 detail maps added); mesh paks unchanged in size.
 
 ## Open gaps
-- Skin in shade lacks Skyrim's soft lighting (wrap through the `_sk` subsurface map, SLSF2 Soft_Lighting) and rim
+- (T-CHARS2 below adds soft lighting, `_S` specular, eye cubemaps and facetint tails.) Skin in shade lacks Skyrim's soft lighting (wrap through the `_sk` subsurface map, SLSF2 Soft_Lighting) and rim
   lighting, which keep Skyrim skin warm away from the sun. FaceGen specular (`_S` map) is not used.
 - Eyes (type 16) draw without the eye cubemap reflection; mouth/teeth are plain lit.
 - textures_tail.osk has no low tails for the new facetints (they load whole).
+- HARDWARE look and cost not measured.
+
+# Skin soft light, skin specular, eye glint (T-CHARS2, 2026-12-09)
+
+Lead/user report after T-CHARS: skin (face, neck, hands) reads ashen grey, no eye glint. Contract changes: INTERFACES.md
+"Actor shading v1.8 (T-CHARS2)". Reference: Skyrim LE's own pixel shaders (Skyrim - Shaders.bsa, lighting techniques
+FaceGen p800c07, SkinTint pa00c07, Eye p2000c01), disassembled locally from the user's install. Only the formulas were
+reconstructed; nothing was copied from OpenSKY or other engines.
+
+## What Skyrim does (disassembly)
+- FaceGen / SkinTint: `light = sun*sat(n.L) + soft + DirectionalAmbient(n) + Emit`, with
+  `soft = sat(smoothstep(sat((n.L + w)/(1 + w))) - smoothstep(sat(n.L))) * sun * _sk.rgb`
+  (w = LightingEffect1, 0.3-0.4 on vanilla skin). `colour = base*light*vc + pow(sat(n.H), gloss) * sun * _s.r *
+  SpecularStrength * SpecularColor`. The MSN alpha is NOT used. SkinTint also scales base by (1.01172, 0.996094, 1.01172).
+- Eye (type 16, Eye_Environment_Mapping): the soft term and specular as above, plus
+  `texCUBE(EyeCubeMap, reflect(V about the eye normal)) * lerp(normal.a, EnvMask.r, ...) * env scale`, added times
+  the same diffuse light.
+
+## Root cause of the grey skin
+1. **Missing terms (fixed).** T-CHARS never converted or bound the `_sk` subsurface map (slot 2) or the `_s` specular
+   map (slot 7), so skin had no soft light and no sheen. Formula, tint and gamma matched Skyrim already (the tint is
+   T-CHARS' CPU-checked formula; the engine works in gamma space like Skyrim LE).
+2. **Hand/body `_s` comes from the race skin TXST, not the NIF (fixed).** femalehands_1.nif has no slot 7. Skyrim.esm's skin
+   TXST records pair `FemaleHands_1_sk.dds` with `FemaleHands_1_S.dds`, so the converter uses the `_sk` sibling
+   `<name>_s.dds` when slot 7 is empty. A missing `_s` means no specular. The first EMULATOR "after" run used
+   alpha 255 for a missing map, which gave chrome-like hands: fixed.
+3. **What remains is lighting, not skin shading (not changed, outside this task).** At 12:00 the SkyrimClear sun is
+   nearly overhead (0.264,-0.254,0.931). Her face front has n.L of about -0.36, so Skyrim's formula gives about zero soft
+   light there: the face front is lit by the directional ambient only. That ambient is strongly cyan in the weather data
+   (wall facing east 105,145,151). Base albedo of the cheek (HOST, textures + FaceGen formula) is about 0.46/0.40/0.37;
+   times the cyan ambient it is about 0.19/0.23/0.22 before grading, i.e. neutral-cyan. Skyrim also scales the sun by the
+   imagespace HDR sunlight scale (2.70 at noon, not applied here: docs/env/WEATHER_NOTES.md), which makes the sun,
+   the soft light and the specular about 2.7x stronger against the ambient on lit skin. Candidates for env work:
+   apply the HDR sunlight scale (global look change), and re-check the DALC colours against the PC game.
+
+## Implementation
+- Converter: per skin material (types 4/5 with Soft/Rim lighting or MSN+Specular), one derived RGBA8 texture
+  `<sk>|<s>`: rgb = `_sk`, a = `_s` red (0 without one), level 0 = larger source capped at 256, full box mip chain
+  (`tools/oskc/subspec.cpp`; osk-tex builds it from both BSA entries). Type 16 with the eye flag: class EYE, cube in
+  `env_key`, mask in `env_mask_key`. `--no-subsurface` (osk-mesh / osk-skin) writes pre-v1.8 materials.
+- Runtime: `OskMaterialTextures.extra` (5th material dependency), 12 new programs (`*_ss_*`, `litnm_skin_eye_v`,
+  `litnm_eye_f`). The soft-light multiplier and the specular half-vector are computed per vertex; the fragment does
+  one more fetch, a multiply-add and the specular pow. The eye cube lookup uses a per-vertex world reflection vector
+  (non-dependent fetch). The eye program is used only when the cube texture is resident.
+- A/B switches: `ux0:data/opensk/gfx_skinss_off` (skin back to the T-CHARS programs), `gfx_eyeenv_off` (eyes back to
+  litnm). Logged at boot: `T-CHARS2 skin soft light + specular on|OFF ..., eye env map on|OFF`.
+- Mip tails: rebuilding `textures_tail.osk` with the new actors_npc_tex.osk gives the facetints and the derived
+  textures low tails (7,734 tails, before 6,269).
+
+## Data (personal use, never committed; new dir ~/OpenSK-Vita-data-chars2 only)
+```
+B=build/host/tools/oskc; O=~/OpenSK-Vita-data-chars2; C=~/OpenSK-Vita-data-chars; D="<Skyrim>/Data"
+cp $C/actors_meshes_needed.txt $O/
+$B/osk-skin --outdir <s>/npc --data "$D" --list $O/actors_meshes_needed.txt --anims ~/OpenSK-Vita-data/anims.osk \
+    --out $O/actors_npc.osk --report $O/actors_npc_report
+$B/osk-skin --outdir <s>/def --data "$D" --default-set --anims ~/OpenSK-Vita-data/anims.osk --out $O/actors.osk
+$B/osk-skin --outdir <s>/pl --data "$D" --list tools/oskc/lists/player_meshes.txt --out $O/player_skin.osk \
+    --report $O/player_skin_report
+cat <s>/{npc,def,pl}/actors_textures_referenced.txt | sort -u > $O/actors_npc_textures_referenced.txt
+$B/osk-tex --outdir <s>/tex --data "$D" --list $O/actors_npc_textures_referenced.txt --cap hero=512 \
+    --out $O/actors_npc_tex.osk --report $O/actors_npc_tex_report
+$B/osk-textail --out $O/textures_tail.osk ~/OpenSK-Vita-data/actors_static_tex.osk $O/actors_npc_tex.osk \
+    ~/OpenSK-Vita-data/textures.osk
+```
+Stage: actors_npc.osk, actors_npc_tex.osk (181 MB; 2,389 textures, 25 derived RGBA8), actors.osk, player_skin.osk,
+textures_tail.osk from the new dir, plus T-CHARS' actor_records.osk (~/OpenSK-Vita-data-chars). The EMULATOR runs used
+a private folder `ux0:data/opensk_chars2/` (symlinks) selected by `ux0:data/opensk/data_root.txt` for the run only.
+
+## Evidence (EMULATOR, Vita3K muted; captures in the agent scratchpad only)
+Same build and data, A/B with the two trigger files, route `chars2_closeup` (NPC_ 00035533 seated on the Riverwood
+porch, hour 12, SkyrimClear); window shots at 38/41/44 s, 30x30 window-pixel patches:
+
+| patch | before (T-CHARS shading) | after (T-CHARS2) |
+|---|---|---|
+| cheek, 38 s | 64.4, 63.7, 57.6 | 67.9, 65.9, 59.3 |
+| cheek, 41 s | 62.5, 60.8, 54.2 | 66.1, 62.9, 56.0 |
+| cheek, 44 s | 59.4, 57.6, 50.1 | 61.0, 58.4, 50.9 |
+| back of hand, 38 s | 44.2, 41.6, 34.8 | 47.3, 43.4, 36.4 |
+| back of hand, 41 s | 45.3, 41.5, 34.3 | 47.3, 42.4, 35.1 |
+
+- Skin is slightly brighter and warmer (R +1.6..+3.6, R-B +0.8..+1.8 levels). The face front stays mostly ambient-lit (see root cause 3).
+- Eyes: before = flat dark irises; after = a small light catchlight in each eye in every close-up frame.
+- Hands/chest: soft sheen from `_s`; no chrome highlights after the missing-`_s` fix.
+- Log: all 7 new program pairs created, no program errors; the route ran 1,801 frames in all runs (frame avg 33.33 ms
+  in Vita3K: correctness only, not performance).
+
+## Cost (PREDICTED from gxpstat; HARDWARE not measured)
+| program | before (T-CHARS) | after |
+|---|---|---|
+| head fragment | litnm_facegen_f 23 instr, 4 tex (pl2 44) | litnm_facegen_ss_f 35, 5 tex (pl2 55) |
+| body / hands fragment | litnm_tint_f 22, 2 tex (pl2 42) | litnm_tint_ss_f 34, 3 tex (pl2 55) |
+| skin vertex | litnm_skin_msn_v 109 / msn_tint 110 (pl2 161) | *_ss_v 149 / 150 (pl2 201/202) |
+| eye vertex / fragment | litnm_skin_msn_v 109 / litnm_f 17, 2 tex | litnm_skin_eye_v 137 / litnm_eye_f 32, 4 tex (cube non-dependent) |
+
+About +12 fragment instructions and +1 fetch per skin pixel. A close-up face filling 10 % of the 960x544 screen
+(~52k px) adds about 0.6 M instructions per frame. Crowds at normal distance cover far fewer pixels. Data:
++25 derived RGBA8 textures (~0.35 MB each with mips).
+
+## Open gaps
+- Apply the HDR sunlight scale and re-check the DALC colours (env).
+- Rim lighting (SLSF2 Rim_Lighting, not set on vanilla skin) is not implemented.
+- No shadows on actors, so the soft-light terminator follows the unshadowed sun.
 - HARDWARE look and cost not measured.

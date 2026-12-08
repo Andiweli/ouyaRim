@@ -111,6 +111,8 @@ typedef struct GfxProgram {
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
+    s8 sampler_subspec, sampler_env, sampler_envmask; /* T-CHARS2: uSubSpec (layer[2]), uEnv (cube, layer[3]),
+                                                        uEnvMask (layer[2]) */
     u8 has_vdefault, has_fdefault, discard;
     u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel or uDraw */
     u8 tex_units;            /* number of fragment texture units sampled (ABI programs: 1..5) */
@@ -141,6 +143,7 @@ const void *gfx_matanim_ub(u16 anim, const void *fallback);
 void gfx_matanim_set_clock(f32 seconds);
 u32 gfx_matanim_live(void);
 void gfx_matanim_selftime(void);
+void gfx_actorshade_init(void); /* T-CHARS2: reads the A/B trigger files into g_gfx_actorshade_flags */
 /* E5: per-frame debug state switch (called by begin_frame). */
 void gfx_dbg_begin_frame(void);
 
@@ -202,22 +205,27 @@ typedef struct GfxSubDraw {
     u16 material;            /* index into the mesh's OskMaterial[] (late texture binding) */
     s16 program_pl;          /* point-light variant of `program` (used when the frame has point lights), -1 = none */
     u16 bone_count;          /* skinned: palette size of this submesh (osk/skin.h OskSkinSubmesh.palette_count) */
-    s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
+    s16 program_pal;         /* T-CHARS2: or the eye env-map variant (xtex EYE), used while layer[3] holds the cube;
+                                greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
     u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
-    u8 facegen;              /* T-CHARS: OSK_SHADER_FACEGEN submesh: layer[0] = facetint (OskMaterialTextures.glow),
-                                layer[1] = detail map (OskMaterialTextures.env); fills padding, size unchanged */
+    u8 xtex;                 /* GFX_XTEX_*: extra texture layers of actor materials (fills padding, size unchanged):
+                                FACEGEN (T-CHARS): layer[0] = facetint (OskMaterialTextures.glow), layer[1] = detail map
+                                (.env); T-CHARS2 (mesh v1.8): layer[2] = subsurface + specular (.extra) for FACEGEN /
+                                SKIN; EYE: layer[2] = env mask (.extra), layer[3] = eye cube map (.env) */
     u16 anim;                /* T-FXANIM: 1 + material animation slot (gfx_matanim_ub), 0 = static material */
     f32 sphere[4];           /* T-E6: object-space bounding sphere (OskSubmesh.sphere) for the per-draw point-light test;
                                 w < 0 = unknown (skinned: bind-space bounds are not world-meaningful) -> always lit */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
+enum { GFX_XTEX_NONE = 0, GFX_XTEX_FACEGEN = 1, GFX_XTEX_SKIN = 2, GFX_XTEX_EYE = 3 };
 
 /* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
  * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */
 static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
-    if (d->program_pal >= 0 && d->layer[0]) return d->program_pal;
+    /* texture-gated variant: palette effect (layer[0] = palette) or T-CHARS2 eye (layer[3] = eye cube map) */
+    if (d->program_pal >= 0 && d->layer[d->xtex == GFX_XTEX_EYE ? 3 : 0]) return d->program_pal;
     return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
 }
 

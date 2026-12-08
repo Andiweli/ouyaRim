@@ -1,7 +1,8 @@
 /* OSKM GPU-ready mesh payload v1 (contract v1.3: material/submesh flags only, layout unchanged; v1.5 (T-E6): optional
  * per-mesh LOD index ranges, see OskMeshLodTable below, layout of the base sections unchanged; v1.6 (T-CHARS): shader
  * class FACEGEN + SKIN/HAIR tint bytes, layout unchanged; v1.7 (T-FXANIM): optional
- * material animation tracks, see OskMatAnimTable below, layout of the base sections unchanged). CONTRACT FILE.
+ * material animation tracks, see OskMatAnimTable below, layout of the base sections unchanged; v1.8 (T-CHARS2): skin
+ * subsurface / specular texture (OSK_MAT_SUBSURFACE) + shader class EYE, layout unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -100,9 +101,11 @@ enum {
     OSK_MAT_PALETTE_ALPHA = 1u << 22,   /* EFFECT, greyscale-to-palette alpha: alpha from the palette, same lookup */
     OSK_MAT_SOFT_LIGHT = 1u << 23,      /* LIT, SLSF2 Soft_Lighting: wrap term, param_h[0] = LightingEffect1 */
     OSK_MAT_RIM_LIGHT = 1u << 24,       /* LIT, SLSF2 Rim_Lighting: rim power param_h[1] = LightingEffect2 */
-    OSK_MAT_SHADER_ANIM = 1u << 25      /* the shader property has a controller (UV scroll, colour/alpha fade, e.g.
+    OSK_MAT_SHADER_ANIM = 1u << 25,     /* the shader property has a controller (UV scroll, colour/alpha fade, e.g.
                                            clouds, fire). Stored values are the rest state. [v1.7] The tracks the
                                            converter could map are in the mesh's OskMatAnimTable (OSK_MESH_F_MATANIM). */
+    OSK_MAT_SUBSURFACE = 1u << 26       /* [v1.8] SKIN / FACEGEN: env_mask_key = the derived subsurface + specular
+                                           texture (see "[v1.8] skin subsurface / specular" below) */
 };
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
@@ -139,9 +142,12 @@ typedef enum OskShaderClass {
     OSK_SHADER_WATER = 6,
     OSK_SHADER_SKY = 7,
     OSK_SHADER_LOD = 8,      /* distant LOD (.btr/.bto), cheapest path */
-    OSK_SHADER_FACEGEN = 9   /* [v1.6] BSLightingShaderProperty type 4 (FaceGen head) WITH a FaceGen tint texture (texture
+    OSK_SHADER_FACEGEN = 9,  /* [v1.6] BSLightingShaderProperty type 4 (FaceGen head) WITH a FaceGen tint texture (texture
                                 set slot 6): glow_key = facetint texture, env_key = detail map (slot 3, 0 = none), see
                                 "[v1.6] actor shading" below. Type 4 without a tint texture keeps LIT / LIT_NM. */
+    OSK_SHADER_EYE = 10      /* [v1.8] BSLightingShaderProperty type 16 (Eye_Environment_Mapping): env_key = eye cube map
+                                (slot 4), env_mask_key = environment mask (slot 5, 0 = none), env_scale = eye cubemap
+                                scale. Readers that do not know the class draw it as before (normal-mapped skinned). */
 } OskShaderClass;
 
 /* ---- [v1.6] actor shading (T-CHARS, 2026-12-09) ----
@@ -157,12 +163,26 @@ typedef enum OskShaderClass {
  *   FACEGEN  base.rgb = (c*c + 2*t*c*(1 - c)) * detail, t = facetint texture, detail = 3.984375 * (detail map + 1/255)
  *            (1 without a detail map). */
 
+/* ---- [v1.8] skin subsurface / specular + eyes (T-CHARS2, 2026-12-09) ----
+ * Skyrim LE's FaceGen (technique 4) and SkinTint (5) pixel shaders (Skyrim - Shaders.bsa lighting/059 p800c07,
+ * pa00c07, disassembled) add two terms to the base colour combine of [v1.6]:
+ *   soft light  light += DirLightColor * sat(smoothstep(sat((N.L + w) / (1 + w))) - smoothstep(sat(N.L))) * SubSurface.rgb
+ *               (w = LightingEffect1 = param_h[0], only with SLSF2 Soft_Lighting; SubSurface = texture set slot 2, _sk)
+ *   specular    colour += pow(sat(N.H), gloss) * DirLightColor * Specular.r * strength * SpecularColor
+ *               (model-space normal shapes: Specular = slot 7, _s; tangent-space normal shapes: normal map alpha)
+ * Both maps travel as ONE derived texture: OskMaterial.env_mask_key = osk_path_key("<sk path>|<s path>") (normalised
+ * texture paths joined by '|', either side may be empty), flag OSK_MAT_SUBSURFACE. osk-tex builds it as RGBA8
+ * (rgb = _sk, black without one; a = _s red, 0 = no specular without one), level 0 = the larger source size capped at 256.
+ * Eyes (class EYE, technique 16 p2000c01): colour += cube(reflect(-V, N)) * mask * env_scale * diffuse light, mask =
+ * env mask red (slot 5), else the normal map alpha. */
+
 typedef struct OskMaterial {
     u64 diffuse_key;   /* texture key (osk_path_key of the .dds path), 0 = none (white) */
     u64 normal_key;
     u64 glow_key;
     u64 env_key;
-    u64 env_mask_key;
+    u64 env_mask_key;  /* env map mask / effect palette; [v1.8] SKIN / FACEGEN with OSK_MAT_SUBSURFACE: derived subsurface +
+                          specular texture; EYE: env mask */
     u32 flags;         /* OSK_MAT_* */
     u8 shader_class;   /* OskShaderClass */
     u8 alpha_ref;      /* 0..255 */

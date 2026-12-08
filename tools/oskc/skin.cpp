@@ -212,6 +212,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     std::vector<Sub> subs;
     MeshStats mst;
     MeshOptions mo;
+    mo.skin_subsurface = opt.subsurface;
     double bind_err_sum = 0, skel_err_sum = 0;
     u64 bind_err_n = 0, skel_err_n = 0;
 

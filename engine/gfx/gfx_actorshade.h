@@ -5,6 +5,8 @@
  *   HAIR    lit_skin_hair_v(+_pl4) -> lit_at_f / lit_f      colour *= lerp(1, tint, vertex green)
  *   FACEGEN litnm_skin_msn_v(+_pl2) -> litnm_facegen_f(+_pl2) base = (c*c + 2*t*c*(1 - c)) * detail
  *   SKIN    litnm_skin_(msn_)tint_v(+_pl2) -> litnm_tint_f(+_pl2) base = c*c + 2*T*c*(1 - c), T = actor skin colour
+ * T-CHARS2 (mesh.h [v1.8], Skyrim LE p800c07 / pa00c07 / p2000c01): with OSK_MAT_SUBSURFACE the FACEGEN / SKIN programs
+ * are the *_ss_* twins (soft light through _sk, _s specular); EYE: litnm_skin_eye_v -> litnm_eye_f (cube map).
  * Formulas: Community Shaders reconstruction of Skyrim's BSLightingShader, package/Shaders/Lighting.hlsl
  * (GetFacegenBaseColor, GetFacegenRGBTintBaseColor, HAIR), cross-checked against the data: an NPC's FaceGen hair NIF tint
  * is exactly 2 * its HCLF colour / 255, and the facetint texture averages its QNAM skin colour (0.87 for NPC_ 00035533).
@@ -16,6 +18,17 @@
 #include <osk/types.h>
 
 #include "shaders/shader_abi.h"
+
+/* T-CHARS2 (mesh.h [v1.8]) A/B switches, g_gfx_actorshade_flags (Vita: gfx_resource.c gfx_actorshade_init). */
+#define OSK_GFX_ACTORSHADE_NO_SS 1u  /* skin without soft light / specular (T-CHARS programs) */
+#define OSK_GFX_ACTORSHADE_NO_EYE 2u /* eyes without the cube map */
+extern u32 g_gfx_actorshade_flags;
+
+/* Does a SKIN / FACEGEN material carry the [v1.8] subsurface + specular texture? */
+static inline int osk_actorshade_subsurface(const OskMaterial *m) {
+    return (m->flags & OSK_MAT_SUBSURFACE) && m->env_mask_key &&
+           (m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_FACEGEN);
+}
 
 /* Material block EXTRA0 for the actor classes (shader_abi.h OSK_M_EXTRA0; other classes untouched, returns 0).
  *   HAIR    EXTRA0 = (NIF hair tint rgb, 0)                       (lit_skin_hair_v)
@@ -30,6 +43,12 @@ static inline int osk_actorshade_block(f32 extra0[4], const OskMaterial *m) {
     if (m->shader_class == OSK_SHADER_FACEGEN) {
         extra0[0] = m->env_key ? 1.0f : 0.0f;
         extra0[1] = extra0[2] = extra0[3] = 0.0f;
+        return 1;
+    }
+    if (m->shader_class == OSK_SHADER_EYE) { /* [v1.8] litnm_eye_f: env scale, 1 = mask from the env mask texture */
+        extra0[0] = m->env_scale;
+        extra0[1] = m->env_mask_key ? 1.0f : 0.0f;
+        extra0[2] = extra0[3] = 0.0f;
         return 1;
     }
     return 0;
@@ -62,5 +81,13 @@ static inline f32 osk_actorshade_ref_facegen(f32 c, f32 facetint, f32 detail_tex
     return osk_actorshade_ref_rgb_tint(c, facetint) * osk_actorshade_ref_detail(detail_texel, has_detail, channel);
 }
 static inline f32 osk_actorshade_ref_hair(f32 tint, f32 vertex_green) { return 1.0f + (tint - 1.0f) * vertex_green; }
+/* T-CHARS2: Skyrim soft-light multiplier, sat(smoothstep(sat((ndl + w) / (1 + w))) - smoothstep(sat(ndl))) */
+static inline f32 osk_actorshade_ref_soft(f32 ndl, f32 wrap) {
+    f32 s = (ndl + wrap) / (1.0f + wrap), c = ndl;
+    s = s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
+    c = c < 0.0f ? 0.0f : c > 1.0f ? 1.0f : c;
+    f32 v = s * s * (3.0f - 2.0f * s) - c * c * (3.0f - 2.0f * c);
+    return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+}
 
 #endif

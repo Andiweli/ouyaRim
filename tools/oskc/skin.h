@@ -31,6 +31,7 @@ struct SkinOptions {
     const std::map<std::string, std::array<f32, 12>> *skeleton = nullptr;
     // Optional OSKS binding: fills OskSkinHeader.skel_bone_offset / skeleton_key (v1.3).
     const SkelBinding *skel_binding = nullptr;
+    bool subsurface = true;  // T-CHARS2 [v1.8] MeshOptions::skin_subsurface (--no-subsurface)
 };
 
 struct SkinStats {

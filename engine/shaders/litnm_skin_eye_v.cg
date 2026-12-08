@@ -1,0 +1,6 @@
+/* T-CHARS2: eye (class EYE, Skyrim technique 16): skinned tangent-space normal map, sun specular half vector,
+ * world reflection vector for the eye cube map. Pair with litnm_eye_f. */
+#define OSK_SKIN 1
+#define OSK_SPEC 1
+#define OSK_EYE 1
+#include "inc_litnm_vert.cg"

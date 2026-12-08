@@ -7,7 +7,12 @@
  * shader, package/Shaders/Lighting.hlsl GetFacegenBaseColor / GetFacegenRGBTintBaseColor):
  *   OSK_FACEGEN  c = (c*c + 2*t*c*(1 - c)) * detail; t = FaceGen tint texture (uFaceTint, unit 2), detail =
  *                3.984375 * (detail map (uDetail, unit 3) + (1/255, 0, 1/255)), or 1 when material EXTRA0.x = 0
- *   OSK_TINT     c = c*c + 2*T*c*(1 - c) with the actor skin colour T = vTint.rgb, applied when vTint.w = 1 */
+ *   OSK_TINT     c = c*c + 2*T*c*(1 - c) with the actor skin colour T = vTint.rgb, applied when vTint.w = 1
+ * T-CHARS2 (mesh.h [v1.8]; Skyrim LE p800c07 / pa00c07 / p2000c01 disassembly):
+ *   OSK_SS       subsurface + specular texture uSubSpec (rgb = _sk, a = _s; unit 4 with OSK_FACEGEN, else 2):
+ *                light += vSoft * ss.rgb (soft light), colour += pow(sat(n.H), gloss) * ss.a * sun * SpecularColor (no _s: a = 0);
+ *                SKIN: the RGB-tint result is scaled by (1.01171875, 0.99609375, 1.01171875) like Skyrim
+ *   OSK_EYE      colour += cube(uEnv, vRefl) * lerp(nm.a, envmask, EXTRA0.y) * EXTRA0.x (env scale) * diffuse light */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2,
@@ -21,9 +26,22 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
 #ifdef OSK_TINT
            half4 vTint : TEXCOORD7,
 #endif
+#ifdef OSK_SS
+           half3 vSoft : TEXCOORD8, half3 vHalfSS : TEXCOORD9,
+#endif
+#ifdef OSK_EYE
+           half3 vRefl : TEXCOORD6,
+           uniform samplerCUBE uEnv : TEXUNIT2,
+           uniform sampler2D uEnvMask : TEXUNIT3,
+#endif
 #ifdef OSK_FACEGEN
            uniform sampler2D uFaceTint : TEXUNIT2,
            uniform sampler2D uDetail : TEXUNIT3,
+#ifdef OSK_SS
+           uniform sampler2D uSubSpec : TEXUNIT4,
+#endif
+#elif defined(OSK_SS)
+           uniform sampler2D uSubSpec : TEXUNIT2,
 #endif
            uniform sampler2D uDiffuse : TEXUNIT0,
            uniform sampler2D uNormal : TEXUNIT1) : COLOR
@@ -39,7 +57,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
     }
 #endif
 #ifdef OSK_TINT
+#ifdef OSK_SS
+    d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)) *
+                            half3(1.01171875, 0.99609375, 1.01171875), vTint.a);
+#else
     d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
+#endif
 #endif
     half4 nm = (half4)tex2D(uNormal, vUV);
     half3 n = normalize(nm.xyz * 2.0 - 1.0);
@@ -52,12 +75,30 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
         direct += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate(1.0 - d1) * saturate(dot(n, vL1) * rsqrt(max(d1, 0.0001))));
     }
 #endif
+#ifdef OSK_SS
+    half4 ss = (half4)tex2D(uSubSpec, vUV);
+    direct += vSoft * ss.rgb;                       /* soft light through the subsurface map */
+#endif
     half3 c = d.rgb * (vAmb.rgb + vVC * direct);
+#ifdef OSK_SS
+    {
+        half nh = saturate(dot(n, normalize(vHalfSS)));
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a;  /* MSN: _s only, no normal alpha */
+        c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
+    }
+#endif
 #ifdef OSK_SPEC
     {
         half nh = saturate(dot(n, normalize(vHalfTS)));
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a;
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
+    }
+#endif
+#ifdef OSK_EYE
+    {
+        half3 env = (half3)texCUBE(uEnv, vRefl).rgb;
+        half mask = lerp(nm.a, (half)tex2D(uEnvMask, vUV).r, (half)uMat[OSK_M_EXTRA0].y) * (half)uMat[OSK_M_EXTRA0].x;
+        c += env * mask * (vAmb.rgb + vVC * direct);
     }
 #endif
     c = osk_grade(osk_apply_fog(c, vFog));

@@ -137,7 +137,7 @@ OskGpuMesh bench_skin_mesh(const OskGpuApi *api, OskGpuTexture diffuse, int norm
             *ib++ = a; *ib++ = c; *ib++ = e;
             *ib++ = a; *ib++ = e; *ib++ = d;
         }
-    OskMaterialTextures tex = {diffuse, 0, 0, 0};
+    OskMaterialTextures tex = {diffuse, 0, 0, 0, 0};
     OskGpuMesh m = api->mesh_create(api->user, cookie, &tex);
     if (!m) api->mesh_alloc_cancel(api->user, cookie);
     return m;

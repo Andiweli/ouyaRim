@@ -853,3 +853,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     (PREDICTED fragment cost per skin pixel 7 -> 22/23 instructions, 1 -> 2/4 textures).
   - Open: skin soft/rim lighting (_sk map) and FaceGen specular, eye cubemaps, seated hand/skirt interpenetration,
     single-pixel alpha-test flecks on clothing, textures_tail for facetints.
+- **T-CHARS2 (branch t3/fix-character-skin-eyes): skin soft light + `_s` specular, eye cubemap glint, facetint mip
+  tails. HOST + EMULATOR verified; HARDWARE pending. Not merged.**
+  - Details, data recipe, A/B numbers and cost: docs/actors/README.md "Skin soft light, skin specular, eye glint
+    (T-CHARS2)"; contract INTERFACES "Actor shading v1.8 (T-CHARS2)".
+  - Data: ~/OpenSK-Vita-data-chars2 (actors_npc, actors_npc_tex, actors, player_skin, textures_tail) + T-CHARS'
+    actor_records.osk. Old engines must not get these paks (class 10).
+  - Remaining grey on shaded faces is lighting: cyan DALC ambient and the unapplied HDR sunlight scale (env).

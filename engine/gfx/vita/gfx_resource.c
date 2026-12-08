@@ -158,6 +158,19 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     return b;
 }
 
+/* T-CHARS2 A/B (mesh.h [v1.8]): ux0:data/opensk/gfx_skinss_off draws skin with the T-CHARS programs (no soft light /
+ * specular), gfx_eyeenv_off draws eyes without the cube map. Read before any mesh is created. */
+u32 g_gfx_actorshade_flags;
+void gfx_actorshade_init(void) {
+    SceIoStat st;
+    g_gfx_actorshade_flags = 0;
+    if (sceIoGetstat("ux0:data/opensk/gfx_skinss_off", &st) >= 0) g_gfx_actorshade_flags |= OSK_GFX_ACTORSHADE_NO_SS;
+    if (sceIoGetstat("ux0:data/opensk/gfx_eyeenv_off", &st) >= 0) g_gfx_actorshade_flags |= OSK_GFX_ACTORSHADE_NO_EYE;
+    GFX_LOGI("T-CHARS2 skin soft light + specular %s, eye env map %s",
+             (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS) ? "OFF (gfx_skinss_off)" : "on",
+             (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_EYE) ? "OFF (gfx_eyeenv_off)" : "on");
+}
+
 /* CPU cost of one animated material block (cached-memory build, no ring write), logged once at init. Cases: a two-track
  * UV scroll (rapids: linear V + 2-key U), and a 4-track material with full 32-key curves (worst case the converter
  * writes). */
@@ -294,10 +307,18 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
          * program instead of the vertex-lit fallback; FACEGEN combines the facetint + detail maps, SKIN takes the
          * actor's skin colour per draw (uTint), HAIR tints by the vertex-green mask. */
         int msn = (m->flags & OSK_MAT_NORMAL_MAP) && (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) && !at;
-        if (m->shader_class == OSK_SHADER_FACEGEN && msn) { *vs = "litnm_skin_msn_v"; *fs = "litnm_facegen_f"; return; }
+        /* T-CHARS2 (mesh.h [v1.8]): soft light through the _sk subsurface map + _s specular when the derived texture
+         * is present (older paks keep the T-CHARS programs) */
+        int ss = osk_actorshade_subsurface(m) && !(g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS);
+        if (m->shader_class == OSK_SHADER_FACEGEN && msn) {
+            *vs = ss ? "litnm_skin_msn_ss_v" : "litnm_skin_msn_v";
+            *fs = ss ? "litnm_facegen_ss_f" : "litnm_facegen_f";
+            return;
+        }
         if (m->shader_class == OSK_SHADER_SKIN && (msn || nm)) {
-            *vs = msn ? "litnm_skin_msn_tint_v" : "litnm_skin_tint_v";
-            *fs = "litnm_tint_f";
+            if (ss) *vs = msn ? "litnm_skin_msn_tint_ss_v" : "litnm_skin_tint_ss_v";
+            else *vs = msn ? "litnm_skin_msn_tint_v" : "litnm_skin_tint_v";
+            *fs = ss ? "litnm_tint_ss_f" : "litnm_tint_f";
             return;
         }
         /* hair tint only with v1.6 tint bytes: older paks keep the vertex-colour multiply (lit_skin_v) */
@@ -343,6 +364,10 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     }
     else if (!strcmp(vs, "litnm_skin_msn_tint_v")) { *pvs = "litnm_skin_msn_tint_pl2_v"; *pfs = "litnm_tint_pl2_f"; }
     else if (!strcmp(vs, "litnm_skin_tint_v")) { *pvs = "litnm_skin_tint_pl2_v"; *pfs = "litnm_tint_pl2_f"; }
+    /* T-CHARS2 */
+    else if (!strcmp(vs, "litnm_skin_msn_ss_v")) { *pvs = "litnm_skin_msn_ss_pl2_v"; *pfs = "litnm_facegen_ss_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_msn_tint_ss_v")) { *pvs = "litnm_skin_msn_tint_ss_pl2_v"; *pfs = "litnm_tint_ss_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_tint_ss_v")) { *pvs = "litnm_skin_tint_ss_pl2_v"; *pfs = "litnm_tint_ss_pl2_f"; }
     else if (!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) { *pvs = "litnm_pl2_v"; *pfs = "litnm_pl2_f"; }
 }
 
@@ -395,13 +420,34 @@ static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextu
     return (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
 }
 
-/* Extra texture layers of a submesh: palette (greyscale-to-palette effects) or T-CHARS FaceGen facetint + detail. */
+/* T-CHARS2 eye env map program (class EYE, mesh.h [v1.8]); -1 = none. Used per draw only while the cube map is bound
+ * (gfx_sub_program, like the palette variant), so a pending cube never meets the cube sampler. */
+static s16 eye_program(const OskMaterial *m, int layout, int base_program) {
+    if (base_program < 0 || layout != OSK_VF_SKINNED || m->shader_class != OSK_SHADER_EYE || !m->env_key ||
+        !(m->flags & OSK_MAT_NORMAL_MAP) || (m->flags & (OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_ALPHA_TEST)) ||
+        (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) || (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_EYE))
+        return -1;
+    int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
+    if (!has_blob("litnm_skin_eye_v") || !has_blob("litnm_eye_f")) return -1;
+    return (s16)gfx_program_get("litnm_skin_eye_v", "litnm_eye_f", layout, blend);
+}
+
+/* Extra texture layers of a submesh: palette (greyscale-to-palette effects), T-CHARS FaceGen facetint + detail,
+ * T-CHARS2 subsurface + specular (FACEGEN / SKIN) and the eye cube + mask (GfxSubDraw.xtex). */
 static void extra_textures(GfxSubDraw *d, const OskMaterialTextures *textures) {
-    if (d->facegen) {
-        d->layer[0] = textures ? textures[d->material].glow : 0; /* facetint (mesh.h [v1.6] FACEGEN glow_key) */
-        d->layer[1] = textures ? textures[d->material].env : 0;  /* detail map (env_key) */
-    } else {
-        d->layer[0] = palette_texture(d, textures);
+    const OskMaterialTextures *t = textures ? &textures[d->material] : NULL;
+    switch (d->xtex) {
+    case GFX_XTEX_FACEGEN:
+        d->layer[0] = t ? t->glow : 0;  /* facetint (mesh.h [v1.6] FACEGEN glow_key) */
+        d->layer[1] = t ? t->env : 0;   /* detail map (env_key) */
+        d->layer[2] = t ? t->extra : 0; /* [v1.8] subsurface + specular (env_mask_key) */
+        break;
+    case GFX_XTEX_SKIN: d->layer[2] = t ? t->extra : 0; break;
+    case GFX_XTEX_EYE:
+        d->layer[2] = t ? t->extra : 0; /* env mask (env_mask_key) */
+        d->layer[3] = t ? t->env : 0;   /* eye cube map (env_key) */
+        break;
+    default: d->layer[0] = palette_texture(d, textures); break;
     }
 }
 
@@ -684,12 +730,18 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             d->bone_count = (u16)(bc > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : bc);
         }
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program) : -1;
+        if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
         if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
         d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
-        d->facegen = h->material_count && mt->shader_class == OSK_SHADER_FACEGEN;
+        d->xtex = GFX_XTEX_NONE;
+        if (h->material_count && h->vertex_format == OSK_VF_SKINNED) {
+            if (mt->shader_class == OSK_SHADER_FACEGEN) d->xtex = GFX_XTEX_FACEGEN;
+            else if (mt->shader_class == OSK_SHADER_SKIN && osk_actorshade_subsurface(mt)) d->xtex = GFX_XTEX_SKIN;
+            else if (d->program_pal >= 0 && mt->shader_class == OSK_SHADER_EYE) d->xtex = GFX_XTEX_EYE;
+        }
         extra_textures(d, textures);
         OskShMaterial blk;
         build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));

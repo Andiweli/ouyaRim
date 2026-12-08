@@ -475,6 +475,11 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         /* T-CHARS FaceGen: facetint + detail map (white fallback = neutral tint 1 / detail off via material EXTRA0.x) */
         if (p->sampler_facetint >= 0) set_texture(p->sampler_facetint, gfx_texture_get(d->layer[0]));
         if (p->sampler_detail >= 0) set_texture(p->sampler_detail, gfx_texture_get(d->layer[1]));
+        /* T-CHARS2: subsurface + specular (black / white fallbacks never happen: the programs are chosen only with
+         * the texture key present), eye cube + mask */
+        if (p->sampler_subspec >= 0) set_texture(p->sampler_subspec, gfx_texture_get(d->layer[2]));
+        if (p->sampler_envmask >= 0) set_texture(p->sampler_envmask, gfx_texture_get(d->layer[2]));
+        if (p->sampler_env >= 0) set_texture(p->sampler_env, gfx_texture_get(d->layer[3]));
     } else if (p->tex_units > 1) { /* second plain sampler (sky cloud layer 1) */
         set_texture(1, gfx_texture_get(d->layer[0]));
     }

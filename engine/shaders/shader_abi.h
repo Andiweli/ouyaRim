@@ -62,9 +62,9 @@
  * TEXTURE UNITS (fragment samplers; non-dependent reads only unless noted)
  *   0 diffuse / terrain layer 0 (base) / sky cloud layer 0 / water normals / UI / effect base
  *   1 normal map / terrain layer 1 / cloud layer 1 / effect palette (dependent read, effect_pal*_f)
- *   2 glow (reserved) / terrain layer 2
- *   3 terrain layer 3
- *   4 terrain layer 4
+ *   2 glow (reserved) / terrain layer 2 / FaceGen tint / skin subsurface+specular (litnm_tint_ss*) / eye cube map
+ *   3 terrain layer 3 / FaceGen detail / eye env mask
+ *   4 terrain layer 4 / FaceGen subsurface+specular (litnm_facegen_ss*)
  */
 #ifndef OSK_SHADER_ABI_H
 #define OSK_SHADER_ABI_H
@@ -115,7 +115,7 @@
 #define OSK_M_POS_BIAS 1      /* xyz mesh pos_bias, w 1 (so p = aPos*scale + bias has w = 1) */
 #define OSK_M_EMIT 2          /* rgb emissive * multiplier (Skyrim EmitColor), a material alpha */
 #define OSK_M_SPEC 3          /* rgb specular colour * strength (SpecularColor * MaterialData.y), a glossiness */
-#define OSK_M_PARAMS 4        /* x alpha ref (0..1), y tree sway amplitude, z soft-light wrap,
+#define OSK_M_PARAMS 4        /* x alpha ref (0..1), y tree sway amplitude, z soft-light wrap (foliage, T-CHARS2 skin),
                                   w rim power (Skyrim LightingEffectParams.xy).
                                   Effects: y = 1 when OSK_MAT_PALETTE_ALPHA (alpha from the palette),
                                   z = Effect_Lighting influence 0..1 (OSK_MAT_EFFECT_LIT, else 0) */
@@ -129,6 +129,7 @@
  *              EXTRA0 = normal scroll velocity in uv/s (layer0 xy, layer1 zw; water_v multiplies by WIND.w),
  *              EXTRA1 = x spec power, y normal amplitude, z sun spec scale, w 0.
  *              Filled from the OSKQ water type (W2, gfx_resource.c water_block) when the table is set.
+ * Eye block (litnm_eye_f, T-CHARS2): EXTRA0.x = eye cubemap scale, EXTRA0.y = 1 mask from uEnvMask (else normal alpha).
  * Tree LOD block (treelod_v): EXTRA0.x = max half width of the block's billboards (units).
  * Grass block (grass_v): EXTRA0.x = fade_end / fade_band, EXTRA0.y = 1 / fade_band. */
 
@@ -145,7 +146,10 @@
     X(lit_inst_v) X(foliage_inst_v) X(lod_inst_v) X(litnm_inst_v) X(litnm_spec_inst_v) X(lodmsn_inst_v)    \
     X(lit_skin_hair_v) X(lit_skin_hair_pl4_v) X(litnm_skin_msn_v) X(litnm_skin_msn_pl2_v)                  \
     X(litnm_skin_tint_v) X(litnm_skin_tint_pl2_v) X(litnm_skin_msn_tint_v) X(litnm_skin_msn_tint_pl2_v)    \
-    X(litnm_facegen_f) X(litnm_facegen_pl2_f) X(litnm_tint_f) X(litnm_tint_pl2_f)
+    X(litnm_facegen_f) X(litnm_facegen_pl2_f) X(litnm_tint_f) X(litnm_tint_pl2_f)                          \
+    X(litnm_skin_msn_ss_v) X(litnm_skin_msn_ss_pl2_v) X(litnm_skin_msn_tint_ss_v) X(litnm_skin_msn_tint_ss_pl2_v)  \
+    X(litnm_skin_tint_ss_v) X(litnm_skin_tint_ss_pl2_v) X(litnm_facegen_ss_f) X(litnm_facegen_ss_pl2_f)      \
+    X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_eye_f)
 /* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
  * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
  * *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
@@ -166,7 +170,13 @@
  *   lit_skin_hair_v | lit_skin_hair_pl4_v -> lit_f | lit_at_f          (HAIR tint, uTint)
  *   litnm_skin_msn_v -> litnm_f | litnm_facegen_f, litnm_skin_msn_pl2_v -> litnm_pl2_f | litnm_facegen_pl2_f
  *   litnm_skin_tint_v | litnm_skin_msn_tint_v -> litnm_tint_f, *_tint_pl2_v -> litnm_tint_pl2_f   (SKIN tint, uTint)
- * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail.
+ *   T-CHARS2 (mesh v1.8: OSK_MAT_SUBSURFACE skin, class EYE; inc_litnm_vert/frag OSK_SS, OSK_EYE):
+ *   litnm_skin_msn_ss_v -> litnm_facegen_ss_f, litnm_skin_msn_ss_pl2_v -> litnm_facegen_ss_pl2_f
+ *   litnm_skin_msn_tint_ss_v | litnm_skin_tint_ss_v -> litnm_tint_ss_f, *_tint_ss_pl2_v -> litnm_tint_ss_pl2_f
+ *   litnm_skin_eye_v -> litnm_eye_f
+ * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail,
+ * uSubSpec (T-CHARS2: unit 4 in litnm_facegen_ss*, unit 2 in litnm_tint_ss*), uEnv (samplerCUBE, unit 2) + uEnvMask (unit 3)
+ * in litnm_eye_f. Varyings TEXCOORD8 vSoft / TEXCOORD9 vHalfSS (OSK_SS), TEXCOORD6 vRefl (OSK_EYE).
  * Vertex uniform uTint (float4: rgb = per-actor colour, w = 1 valid / 0 none -> HAIR: material tint, SKIN: untinted)
  * on the HAIR and SKIN tint programs (gfx_actorshade.h osk_actorshade_tint_uniform). */
 

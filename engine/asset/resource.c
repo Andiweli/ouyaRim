@@ -40,7 +40,7 @@ typedef struct ResMeta {
     f32 sphere[4];
     f32 bounds[6]; /* T-L1: object-space AABB (min xyz, max xyz) from the mesh header */
     OskResSubmeshInfo *subs;
-    u32 *deps; /* texture handles: mesh = material_count*4 (diffuse, normal, glow, env); terrain = 20 */
+    u32 *deps; /* texture handles: mesh = material_count*RES_MAT_DEPS (diffuse, normal, glow, env, extra); terrain = 20 */
 } ResMeta;
 
 typedef struct ResSlot {
@@ -522,6 +522,15 @@ u32 osk_res_draw_state(OskResHandle h) {
 }
 
 /* ---------------- dependency binding ---------------- */
+/* Texture dependencies per mesh material: diffuse, normal, glow, env (or palette), extra (T-CHARS2, mesh v1.8). */
+#define RES_MAT_DEPS 5
+static u64 res_material_extra_key(const OskMaterial *m) {
+    if ((m->flags & OSK_MAT_SUBSURFACE) && (m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_FACEGEN))
+        return m->env_mask_key;
+    if (m->shader_class == OSK_SHADER_EYE) return m->env_mask_key;
+    return 0;
+}
+
 static u32 dep_ready(u32 h) {
     ResSlot *d = slot_of(h, NULL);
     return !d || d->state == OSK_RES_RESIDENT || d->state == OSK_RES_FAILED;
@@ -530,10 +539,11 @@ static u32 dep_ready(u32 h) {
 static void build_mesh_textures(const ResMeta *m) {
     for (u32 i = 0; i < m->material_count; i++) {
         OskMaterialTextures *t = &R.mat_scratch[i];
-        t->diffuse = osk_res_texture_gpu(m->deps[i * 4 + 0]);
-        t->normal = osk_res_texture_gpu(m->deps[i * 4 + 1]);
-        t->glow = osk_res_texture_gpu(m->deps[i * 4 + 2]);
-        t->env = osk_res_texture_gpu(m->deps[i * 4 + 3]);
+        t->diffuse = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 0]);
+        t->normal = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 1]);
+        t->glow = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 2]);
+        t->env = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 3]);
+        t->extra = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 4]);
     }
 }
 
@@ -627,7 +637,7 @@ static int on_mesh_payload(u32 idx) {
         (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size)
         return 0;
     u32 nsub = h->submesh_count, nmat = h->material_count;
-    size_t bytes = sizeof(ResMeta) + nsub * sizeof(OskResSubmeshInfo) + nmat * 4 * sizeof(u32);
+    size_t bytes = sizeof(ResMeta) + nsub * sizeof(OskResSubmeshInfo) + nmat * RES_MAT_DEPS * sizeof(u32);
     ResMeta *m = (ResMeta *)oskshim_heap_alloc(R.meta_heap, bytes);
     if (!m) {
         OSK_LOGE("res: meta heap exhausted (%u used)", (u32)oskshim_heap_used(R.meta_heap));
@@ -636,7 +646,7 @@ static int on_mesh_payload(u32 idx) {
     memset(m, 0, bytes);
     m->submesh_count = (u16)nsub;
     m->material_count = (u16)nmat;
-    m->dep_count = (u16)(nmat * 4);
+    m->dep_count = (u16)(nmat * RES_MAT_DEPS);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
     memcpy(m->bounds, h->bounds_min, sizeof(f32) * 3);
     memcpy(m->bounds + 3, h->bounds_max, sizeof(f32) * 3);
@@ -648,15 +658,17 @@ static int on_mesh_payload(u32 idx) {
         /* slot 3: palette texture (env_mask_key) for greyscale-to-palette effects (contract v1.3, E3), else env */
         const u64 slot3 = (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) ? mats[i].env_mask_key
                                                                                             : mats[i].env_key;
-        const u64 keys[4] = {mats[i].diffuse_key, mats[i].normal_key, mats[i].glow_key, slot3};
-        for (u32 k = 0; k < 4; k++)
-            m->deps[i * 4 + k] = keys[k] ? osk_res_texture_acquire(keys[k], s->priority) : 0;
+        /* slot 4 (T-CHARS2, mesh v1.8): derived skin subsurface + specular texture / eye env mask (env_mask_key) */
+        const u64 slot4 = res_material_extra_key(&mats[i]);
+        const u64 keys[RES_MAT_DEPS] = {mats[i].diffuse_key, mats[i].normal_key, mats[i].glow_key, slot3, slot4};
+        for (u32 k = 0; k < RES_MAT_DEPS; k++)
+            m->deps[i * RES_MAT_DEPS + k] = keys[k] ? osk_res_texture_acquire(keys[k], s->priority) : 0;
     }
     const OskSubmesh *subs = (const OskSubmesh *)(p + h->submesh_offset);
     for (u32 i = 0; i < nsub; i++) {
         u32 mi = subs[i].material < nmat ? subs[i].material : 0;
         const OskMaterial *mt = nmat ? &mats[mi] : NULL;
-        u32 tex = nmat ? (m->deps[mi * 4] & IDX_MASK) : IDX_MASK;
+        u32 tex = nmat ? (m->deps[mi * RES_MAT_DEPS] & IDX_MASK) : IDX_MASK;
         m->subs[i].submesh = (u16)i;
         m->subs[i].pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         m->subs[i].shader = mt ? mt->shader_class : OSK_SHADER_LIT;

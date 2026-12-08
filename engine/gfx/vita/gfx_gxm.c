@@ -461,6 +461,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         }
         gfx_drawblock_selftime();
         gfx_matanim_selftime(); /* T-FXANIM */
+        gfx_actorshade_init(); /* T-CHARS2 A/B switches */
     }
 
     g_gfx.stats.gpu_frame_ms = -1.0f;

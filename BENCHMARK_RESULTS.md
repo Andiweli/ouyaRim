@@ -2680,3 +2680,39 @@ The HANDOFF commands record both.
   - Stage ~/OpenSK-Vita-data-fxanim/meshes.osk (as meshes.osk, or as the meshes_lodblk.osk overlay).
   - Next: a HARDWARE gfx_matanim_off A/B for the CPU cost; identify the dark column at Whiterun (sky / weather
     layer?); particle smoke (NiParticleSystem chimneys) is still non-render.
+
+## 2026-12-09 — T-CHARS2: skin soft light, skin specular, eye glint (HOST + EMULATOR + PREDICTED; no hardware)
+
+- **Hypothesis:** skin reads ashen grey because the FaceGen / SkinTint shading lacks Skyrim's soft light through the
+  `_sk` map and the `_s` specular. Adding both, plus the type-16 eye cubemap, costs about +12 fragment instructions and
+  one fetch per skin pixel if the soft multiplier and the half vector come from the vertex shader.
+- **Reference:** Skyrim LE's own FaceGen / SkinTint / Eye pixel shaders, disassembled locally. Formulas are in
+  docs/actors/README.md "T-CHARS2".
+- **Test (HOST):** ctest 67/67 (test_oskc_assets: materials, `_s` sibling, derived texture; test_gfx_actorshade:
+  gating, eye block, soft-light reference soft(0, 0.4) = 0.198). The Vita build is clean. check_no_gl OK.
+- **EMULATOR A/B** (Vita3K muted, same build and data `~/OpenSK-Vita-data-chars2`; "before" = the gfx_skinss_off +
+  gfx_eyeenv_off triggers; route chars2_closeup, NPC_ 00035533 seated on the Riverwood porch, 12:00 SkyrimClear;
+  30x30 window-pixel patch means):
+
+  | patch / shot | before | after |
+  |---|---|---|
+  | cheek 38 s | 64.4, 63.7, 57.6 | 67.9, 65.9, 59.3 |
+  | cheek 41 s | 62.5, 60.8, 54.2 | 66.1, 62.9, 56.0 |
+  | cheek 44 s | 59.4, 57.6, 50.1 | 61.0, 58.4, 50.9 |
+  | hand 38 s | 44.2, 41.6, 34.8 | 47.3, 43.4, 36.4 |
+  | hand 41 s | 45.3, 41.5, 34.3 | 47.3, 42.4, 35.1 |
+
+  - Eyes: catchlights visible after, flat dark irises before.
+  - A first "after" run gave chrome-like hands: a missing `_s` defaulted to a full mask, and the hands NIF has no slot 7.
+    Fixed with the TXST `_s` sibling and "missing = no specular", then re-run.
+  - Route frame avg 33.33 ms in every run. This is Vita3K, correctness only.
+- **PREDICTED cost (gxpstat):**
+  - head fragment 23 -> 35 instructions (4 -> 5 textures);
+  - body/hands fragment 22 -> 34 (2 -> 3);
+  - skin vertex 109/110 -> 149/150;
+  - eyes litnm_f 17 -> litnm_eye_f 32 (cube fetch non-dependent).
+  - A face covering 10 % of the screen: about +0.6 M fragment instructions per frame.
+  - HARDWARE not measured.
+- **Decision:** keep. These are Skyrim's terms, and the cost is bounded to skin and eye pixels. The face front at noon
+  stays mostly ambient-lit, as in Skyrim's formula. Its cool tone comes from the cyan DALC ambient and the unapplied
+  HDR sunlight scale (2.70), both env follow-ups.
