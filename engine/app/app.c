@@ -28,6 +28,7 @@
 #include "game/settings.h"
 #include "platform/file.h"
 #include "platform/thread.h"
+#include "quest/quest.h"
 #include "world/world.h"
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
@@ -57,7 +58,7 @@ static struct {
     int snap_pending;
     f32 last_cam[3];
     int have_last_cam;
-    char hud[1024];
+    char hud[1280];
     u32 frame_index;
     OskEnv env;
     OskEnvState env_state;
@@ -915,6 +916,25 @@ static void autoscript_frame(f32 dt) {
     if (AS.stage == 1 && DR.done == AS.done_seen) AS.t = 0; /* count exit time from arrival */
 }
 
+/* ------------------------------------------------------------------ quests (Q1) */
+/* The single integration point of engine/quest: init (records.osk + scripts.osk, start-game quests) when dt < 0,
+ * otherwise one frame of scripts under the 1.5 ms budget. Missing paks only disable quests. */
+static void quest_step(f32 dt) {
+    if (dt < 0.f) {
+        OskQuestAppConfig qc;
+        osk_quest_app_default_config(&qc);
+        qc.data_root = A.cfg.data_root;
+        qc.world_form_id = A.cfg.world_form_id;
+        qc.detail_radius = A.cfg.detail_radius;
+        qc.timescale = A.cfg.timescale;
+        if (osk_quest_init(&qc) != OSK_OK) OSK_LOGW("app: quests disabled");
+        return;
+    }
+    OSK_ZONE_BEGIN("quest");
+    osk_quest_update(dt, A.player.pos, 1500);
+    OSK_ZONE_END();
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -995,6 +1015,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
     actors_frame(NULL, 0.f); /* F3: actors init */
+    quest_step(-1.f);        /* Q1: quests init */
     if (!cfg->free_camera) { /* hold the player until the spawn cell's static collision is in place */
         DR.phase = OSK_APP_TRANSITION_LOADING;
         DR.load_start_us = osk_time_us();
@@ -1113,6 +1134,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
+    quest_step(dt);
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;
@@ -1148,7 +1170,7 @@ const char *osk_app_hud_text(void) {
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
              "time %05.2f  weather %08x%s\n"
-             "%s %08x  static col %u inst (%u pend)  plights %u  rooms %u/%u (-%u refs)  %s",
+             "%s %08x  static col %u inst (%u pend)  plights %u  rooms %u/%u (-%u refs)  %s\n%s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
              (int)floorf(A.frame.view.cam_pos[0] / OSK_CELL_SIZE), (int)floorf(A.frame.view.cam_pos[1] / OSK_CELL_SIZE),
              A.camera.mode == OSK_CAMERA_FREE ? "free" : (A.camera.mode == OSK_CAMERA_THIRD ? "3rd" : "1st"),
@@ -1161,13 +1183,14 @@ const char *osk_app_hud_text(void) {
              (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)",
              DR.interior ? "interior" : "world", (unsigned)A.frame.location_form, (unsigned)A.frame.static_instances,
              (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, w->rooms_visible,
-             w->rooms_total, w->refs_culled_room, door_hud);
+             w->rooms_total, w->refs_culled_room, door_hud, osk_quest_hud_text());
     return A.hud;
 }
 
 void osk_app_shutdown(void) {
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
+    osk_quest_shutdown();
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
     for (u32 spin = 0; SC.inflight && spin < 20000; spin++) { /* drain collision reads into the heap */
         osk_stream_pump(1000);

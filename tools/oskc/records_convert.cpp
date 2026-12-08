@@ -1,5 +1,6 @@
 // Gameplay record tables. See records_convert.h and shared/include/osk/records.h.
 #include "records_convert.h"
+#include "quest_records.h"
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -705,6 +706,25 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         note(r, edid);
     });
 
+    // ---- quests, globals, script-relevant refs, locations (Q1, quest_records.cpp) ----
+    std::vector<world::Payload> quest_payloads;
+    {
+        QuestSink qs;
+        qs.strp = [&](const std::string &x) { return c.strp.add(x); };
+        qs.strl = [&](const std::string &x) { return c.strl.add(x); };
+        qs.lstr = [&](const Record &r, const Subrecord &s) -> std::string {
+            const esm::Plugin &p = *lo.plugins()[r.plugin];
+            if (!p.localized()) return std::string((const char *)s.data, strnlen((const char *)s.data, s.size));
+            std::string o;
+            if (s.size >= 4 && rd32(s.data) && st) st->find(p.name, rd32(s.data), o);
+            return o;
+        };
+        qs.ref = [&](const Record &r, u32 local, const char *field) { return c.ref(r, local, field); };
+        qs.set_cur = [&](u32 type, u32 form) { c.cur_type = type; c.cur_form = form; };
+        qs.note = [&](const Record &r, const std::string &edid) { note(r, edid); };
+        convert_quest_tables(lo, qs, quest_payloads, out.counts, rep);
+    }
+
     // ---- aux tables ----
     Table<u32> edid_t(fourcc("EDID")), edhx(fourcc("EDHX")), fdir(fourcc("FDIR"));
     edhx.key_kind = OSK_REC_KEY_EDID_HASH;
@@ -743,6 +763,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(edid_t.payload("records:EDID"), "EDID", edid_t.rows.size());
     push(edhx.payload("records:EDHX"), "EDHX", edhx.rows.size());
     push(fdir.payload("records:FDIR"), "FDIR", fdir.rows.size());
+    for (auto &qp : quest_payloads) out.payloads.push_back(std::move(qp));
     auto pool = [&](u32 t, const char *name, const StrPool &p) {
         world::Payload pl;
         pl.key = table_key(t);

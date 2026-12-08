@@ -1,0 +1,758 @@
+/* Papyrus natives backed by the quest runtime (CENSUS.md priority 1 + presentation no-ops). Owner: Q1.
+ * Receivers: quests are (quest form, 0); aliases are (quest form, alias id + 1); everything else is a form id. */
+#include "quest/quest_internal.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "core/log.h"
+
+const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 bit, int on);
+
+#define QS(u) ((OskQuestSys *)(u))
+
+static s32 ai(const OskScriptCall *c, u32 i, s32 def) {
+    if (i >= c->argc) return def;
+    OskScriptValue v = c->args[i];
+    return v.type == OSK_SCR_T_FLOAT ? (s32)v.v.f : v.v.i;
+}
+static f32 af(const OskScriptCall *c, u32 i, f32 def) {
+    if (i >= c->argc) return def;
+    OskScriptValue v = c->args[i];
+    return v.type == OSK_SCR_T_FLOAT ? v.v.f : (f32)v.v.i;
+}
+static int ab(const OskScriptCall *c, u32 i, int def) { return i < c->argc ? c->args[i].v.i != 0 : def; }
+static u32 aform(const OskScriptCall *c, u32 i) {
+    return i < c->argc && c->args[i].type == OSK_SCR_T_OBJECT ? c->args[i].v.u : 0;
+}
+static u16 aalias(const OskScriptCall *c, u32 i) {
+    return i < c->argc && c->args[i].type == OSK_SCR_T_OBJECT ? c->args[i].aux : 0;
+}
+static u32 self_form(const OskScriptCall *c) { return c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0; }
+static int ret_b(OskScriptCall *c, int b) { c->ret = osk_script_bool(b); return OSK_SCRIPT_DONE; }
+static int ret_i(OskScriptCall *c, s32 i) { c->ret = osk_script_int(i); return OSK_SCRIPT_DONE; }
+static int ret_f(OskScriptCall *c, f32 f) { c->ret = osk_script_float(f); return OSK_SCRIPT_DONE; }
+static int ret_o(OskScriptCall *c, u32 f) { c->ret = osk_script_obj(f, 0); return OSK_SCRIPT_DONE; }
+static int done(OskScriptCall *c) { (void)c; return OSK_SCRIPT_DONE; }
+
+/* An argument that is an alias object resolves to its filled reference. */
+static u32 aref(OskQuestSys *qs, const OskScriptCall *c, u32 i) {
+    u32 f = aform(c, i);
+    u16 al = aalias(c, i);
+    return al ? osk_quest_alias_ref(qs, f, (u32)(al - 1)) : f;
+}
+static u32 sref(OskQuestSys *qs, const OskScriptCall *c) {
+    u32 f = self_form(c);
+    return c->self.aux ? osk_quest_alias_ref(qs, f, (u32)(c->self.aux - 1)) : f;
+}
+
+/* ---------------------------------------------------------------- Quest */
+static int q_set_stage(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
+static int q_get_stage(OskScriptCall *c, void *u) { return ret_i(c, osk_quest_get_stage(QS(u), self_form(c))); }
+static int q_stage_done(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_stage_done(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
+static int q_start(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_start(QS(u), self_form(c))); }
+static int q_stop(OskScriptCall *c, void *u) { osk_quest_stop(QS(u), self_form(c)); return done(c); }
+static int q_is_running(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_running(QS(u), self_form(c))); }
+static int q_is_stopped(OskScriptCall *c, void *u) { return ret_b(c, !osk_quest_is_running(QS(u), self_form(c))); }
+static int q_false(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 0); }
+static int q_is_completed(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_completed(QS(u), self_form(c))); }
+static int q_is_active(OskScriptCall *c, void *u) {
+    int qi = osk_q_index(QS(u), self_form(c));
+    return ret_b(c, qi >= 0 && (QS(u)->qstate[qi].flags & QS_ACTIVE));
+}
+static int q_set_active(OskScriptCall *c, void *u) {
+    int qi = osk_q_index(QS(u), self_form(c));
+    if (qi >= 0) {
+        if (ab(c, 0, 1)) QS(u)->qstate[qi].flags |= QS_ACTIVE;
+        else QS(u)->qstate[qi].flags &= (u16)~QS_ACTIVE;
+    }
+    return done(c);
+}
+static int q_complete(OskScriptCall *c, void *u) {
+    int qi = osk_q_index(QS(u), self_form(c));
+    if (qi >= 0) QS(u)->qstate[qi].flags |= QS_COMPLETED | QS_TOUCHED;
+    return done(c);
+}
+static int q_obj_displayed(OskScriptCall *c, void *u) {
+    osk_q_objective_set(QS(u), self_form(c), (u32)ai(c, 0, 0), OSK_QOBJ_DISPLAYED, ab(c, 1, 1));
+    return done(c);
+}
+static int q_obj_completed(OskScriptCall *c, void *u) {
+    osk_q_objective_set(QS(u), self_form(c), (u32)ai(c, 0, 0), OSK_QOBJ_COMPLETED, ab(c, 1, 1));
+    return done(c);
+}
+static int q_obj_failed(OskScriptCall *c, void *u) {
+    osk_q_objective_set(QS(u), self_form(c), (u32)ai(c, 0, 0), OSK_QOBJ_FAILED, ab(c, 1, 1));
+    return done(c);
+}
+static int q_is_obj(OskScriptCall *c, u32 bit, void *u) {
+    int s = osk_quest_objective_state(QS(u), self_form(c), (u32)ai(c, 0, 0));
+    return ret_b(c, s > 0 && (s & (int)bit));
+}
+static int q_is_obj_displayed(OskScriptCall *c, void *u) { return q_is_obj(c, OSK_QOBJ_DISPLAYED, u); }
+static int q_is_obj_completed(OskScriptCall *c, void *u) { return q_is_obj(c, OSK_QOBJ_COMPLETED, u); }
+static int q_is_obj_failed(OskScriptCall *c, void *u) { return q_is_obj(c, OSK_QOBJ_FAILED, u); }
+static int q_all_objectives(OskScriptCall *c, void *u, u32 bit) {
+    OskQuestSys *qs = QS(u);
+    int qi = osk_q_index(qs, self_form(c));
+    if (qi < 0) return done(c);
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8);
+    for (u32 i = 0; i < q->objectives.count; i++)
+        if (qs->obj_state[q->objectives.first + i] & OSK_QOBJ_DISPLAYED) osk_q_objective_set(qs, self_form(c), o[i].index, bit, 1);
+    return done(c);
+}
+static int q_complete_all(OskScriptCall *c, void *u) { return q_all_objectives(c, u, OSK_QOBJ_COMPLETED); }
+static int q_fail_all(OskScriptCall *c, void *u) { return q_all_objectives(c, u, OSK_QOBJ_FAILED); }
+static int q_get_alias(OskScriptCall *c, void *u) {
+    (void)u;
+    c->ret = osk_script_obj(self_form(c), (u16)(ai(c, 0, 0) + 1));
+    return OSK_SCRIPT_DONE;
+}
+static int q_reset(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    int qi = osk_q_index(qs, self_form(c));
+    if (qi < 0) return done(c);
+    const OskRecQust *q = &qs->qrows[qi];
+    osk_quest_stop(qs, self_form(c));
+    for (u32 i = 0; i < q->stages.count; i++) qs->stage_done[(q->stages.first + i) >> 3] &= (u8)~(1u << ((q->stages.first + i) & 7));
+    memset(&qs->obj_state[q->objectives.first], 0, q->objectives.count);
+    qs->qstate[qi].stage = 0;
+    qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
+    return done(c);
+}
+static int q_priority(OskScriptCall *c, void *u) {
+    int qi = osk_q_index(QS(u), self_form(c));
+    return ret_i(c, qi >= 0 ? QS(u)->qrows[qi].priority : 0);
+}
+static int q_update_instance_global(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 1); }
+static int owning_quest(OskScriptCall *c, void *u) { (void)u; return ret_o(c, self_form(c)); }
+
+/* ---------------------------------------------------------------- aliases */
+static int ra_get_ref(OskScriptCall *c, void *u) { return ret_o(c, sref(QS(u), c)); }
+static int ra_force(OskScriptCall *c, void *u) {
+    osk_quest_alias_force(QS(u), self_form(c), (u32)(c->self.aux ? c->self.aux - 1 : 0), aref(QS(u), c, 0));
+    return done(c);
+}
+static int ra_clear(OskScriptCall *c, void *u) {
+    osk_quest_alias_force(QS(u), self_form(c), (u32)(c->self.aux ? c->self.aux - 1 : 0), 0);
+    return done(c);
+}
+
+/* ---------------------------------------------------------------- Game / globals / forms */
+static int g_player(OskScriptCall *c, void *u) { (void)u; return ret_o(c, OSK_PLAYER_REF); }
+static int g_get_form(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = (u32)ai(c, 0, 0);
+    int known = f == OSK_PLAYER_REF || osk_q_fdir(qs, f) || osk_q_refl(qs, f) || osk_q_index(qs, f) >= 0 || !qs->t.fdir;
+    return ret_o(c, known ? f : 0);
+}
+static int g_get_form_from_file(OskScriptCall *c, void *u) {
+    (void)u;
+    const char *file = c->argc > 1 ? osk_script_string_get(c->vm, c->args[1]) : "";
+    u32 id = (u32)ai(c, 0, 0) & 0x00FFFFFFu;
+    /* load order: Skyrim.esm = 0x00, Update.esm = 0x01; other plugins are not loaded */
+    if (!strcmp(file, "Skyrim.esm") || !strcmp(file, "skyrim.esm")) return ret_o(c, id);
+    if (!strcmp(file, "Update.esm") || !strcmp(file, "update.esm")) return ret_o(c, 0x01000000u | id);
+    return ret_o(c, 0);
+}
+static int glob_get(OskScriptCall *c, void *u) { return ret_f(c, osk_quest_global(QS(u), self_form(c))); }
+static int glob_set(OskScriptCall *c, void *u) { osk_quest_set_global(QS(u), self_form(c), af(c, 0, 0)); return done(c); }
+static int g_game_time(OskScriptCall *c, void *u) { return ret_f(c, (f32)QS(u)->game_days); }
+static int g_wait_game_time(OskScriptCall *c, void *u) {
+    f32 ts = QS(u)->cfg.timescale > 0 ? QS(u)->cfg.timescale : 20.f;
+    return osk_script_call_wait(c, af(c, 0, 0) * 3600.f / ts);
+}
+static int g_true(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 1); }
+
+/* Keywords of a form (base object tables that carry KWDA). */
+static int form_keywords(const OskQuestSys *qs, u32 form, const u32 **out, u32 *n) {
+    u32 t = osk_q_fdir(qs, form);
+    *n = 0;
+    if (!t) return 0;
+    if (t == OSK_FOURCC('N', 'P', 'C', '_') && qs->t.npc) {
+        const OskRecNpc *r = (const OskRecNpc *)osk_rec_find(qs->t.npc, form);
+        if (r) { *out = osk_q_list(qs->t.npc, r->keywords, 1); *n = r->keywords.count; return 1; }
+    }
+    if (t == OSK_FOURCC('L', 'C', 'T', 'N') && qs->t.lctn) {
+        const OskRecLctn *r = (const OskRecLctn *)osk_rec_find(qs->t.lctn, form);
+        if (r) { *out = osk_q_list(qs->t.lctn, r->keywords, 1); *n = r->keywords.count; return 1; }
+    }
+    return 0;
+}
+static int f_has_keyword(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c), kw = aform(c, 0);
+    if (!kw) return ret_b(c, 0);
+    const u32 *k = NULL;
+    u32 n = 0;
+    if (!form_keywords(qs, f, &k, &n)) {
+        u32 base = osk_q_ref_base(qs, f);
+        if (base) form_keywords(qs, base, &k, &n);
+    }
+    for (u32 i = 0; i < n; i++) if (k[i] == kw) return ret_b(c, 1);
+    return ret_b(c, 0);
+}
+
+/* ---------------------------------------------------------------- ObjectReference */
+static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
+    RefState *r = osk_q_ref(qs, ref, 1);
+    if (!r) return 0;
+    r->flags |= RS_DISABLED_SET;
+    if (dis) r->flags |= RS_DISABLED;
+    else r->flags &= ~RS_DISABLED;
+    return 1;
+}
+static int r_enable(OskScriptCall *c, void *u) { set_disabled(QS(u), sref(QS(u), c), 0); return done(c); }
+static int r_disable(OskScriptCall *c, void *u) { set_disabled(QS(u), sref(QS(u), c), 1); return done(c); }
+static int r_is_disabled(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_ref_disabled(QS(u), sref(QS(u), c))); }
+static int r_is_enabled(OskScriptCall *c, void *u) { return ret_b(c, !osk_quest_ref_disabled(QS(u), sref(QS(u), c))); }
+static int r_is_3d_loaded(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    return ret_b(c, f && !osk_quest_ref_disabled(qs, f) && osk_q_ref_loaded(qs, f));
+}
+static int r_delete(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) r->flags |= RS_DELETED;
+    return done(c);
+}
+static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int match_rot) {
+    f32 p[3], rot[3];
+    u32 w = 0, cl = 0;
+    if (!ref || !osk_q_ref_loc(qs, target, p, rot, &w, &cl)) return;
+    for (int i = 0; i < 3; i++) p[i] += off ? off[i] : 0.f;
+    if (ref == OSK_PLAYER_REF) {
+        if (qs->cfg.hooks.player_moved) qs->cfg.hooks.player_moved(qs->cfg.hooks.user, p, match_rot ? rot[2] : 0.f, w, cl);
+        memcpy(qs->player_pos, p, 12);
+        qs->player_world = w;
+        qs->player_cell = cl;
+        return;
+    }
+    RefState *r = osk_q_ref(qs, ref, 1);
+    if (!r) return;
+    f32 old_rot[3];
+    if (!osk_q_ref_loc(qs, ref, NULL, old_rot, NULL, NULL)) memset(old_rot, 0, 12);
+    r->flags |= RS_MOVED;
+    memcpy(r->pos, p, 12);
+    memcpy(r->rot, match_rot ? rot : old_rot, 12);
+    r->world = w;
+    r->cell = cl;
+}
+static int r_move_to(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    f32 off[3] = {af(c, 1, 0), af(c, 2, 0), af(c, 3, 0)};
+    move_ref(qs, sref(qs, c), aref(qs, c, 0), off, ab(c, 4, 1));
+    return done(c);
+}
+static int r_move_to_editor(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    RefState *r = osk_q_ref(qs, sref(qs, c), 0);
+    if (r) r->flags &= ~RS_MOVED;
+    return done(c);
+}
+static int r_place_at_me(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = osk_q_place(qs, aform(c, 0), sref(qs, c));
+    if (f && ab(c, 3, 0)) set_disabled(qs, f, 1);
+    return ret_o(c, f);
+}
+static int r_get_distance(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    f32 a[3], b[3];
+    u32 wa = 0, wb = 0, ca = 0, cb = 0;
+    if (!osk_q_ref_loc(qs, sref(qs, c), a, NULL, &wa, &ca) || !osk_q_ref_loc(qs, aref(qs, c, 0), b, NULL, &wb, &cb) || wa != wb ||
+        ca != cb)
+        return ret_f(c, 1e9f);
+    f32 dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return ret_f(c, sqrtf(dx * dx + dy * dy + dz * dz));
+}
+static int r_pos(OskScriptCall *c, void *u, int axis, int rot) {
+    OskQuestSys *qs = QS(u);
+    f32 p[3] = {0}, r[3] = {0};
+    osk_q_ref_loc(qs, sref(qs, c), p, r, NULL, NULL);
+    return ret_f(c, rot ? r[axis] * 57.29578f : p[axis]);
+}
+static int r_pos_x(OskScriptCall *c, void *u) { return r_pos(c, u, 0, 0); }
+static int r_pos_y(OskScriptCall *c, void *u) { return r_pos(c, u, 1, 0); }
+static int r_pos_z(OskScriptCall *c, void *u) { return r_pos(c, u, 2, 0); }
+static int r_ang_x(OskScriptCall *c, void *u) { return r_pos(c, u, 0, 1); }
+static int r_ang_y(OskScriptCall *c, void *u) { return r_pos(c, u, 1, 1); }
+static int r_ang_z(OskScriptCall *c, void *u) { return r_pos(c, u, 2, 1); }
+static int r_set_position(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    RefState *r = osk_q_ref(qs, f, 1);
+    if (!r) return done(c);
+    if (!(r->flags & RS_MOVED)) osk_q_ref_loc(qs, f, r->pos, r->rot, &r->world, &r->cell);
+    r->flags |= RS_MOVED;
+    for (int i = 0; i < 3; i++) r->pos[i] = af(c, (u32)i, 0);
+    return done(c);
+}
+static int r_set_angle(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    RefState *r = osk_q_ref(qs, f, 1);
+    if (!r) return done(c);
+    if (!(r->flags & RS_MOVED)) osk_q_ref_loc(qs, f, r->pos, r->rot, &r->world, &r->cell);
+    r->flags |= RS_MOVED;
+    for (int i = 0; i < 3; i++) r->rot[i] = af(c, (u32)i, 0) / 57.29578f;
+    return done(c);
+}
+static int r_linked_ref(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const OskRecRefLoc *l = osk_q_refl(qs, sref(qs, c));
+    u32 kw = aform(c, 0);
+    if (!l) return ret_o(c, 0);
+    const u32 *e = osk_q_list(qs->t.refl, l->linked, 2);
+    for (u32 i = 0; i < l->linked.count; i++) if (e[2 * i] == kw) return ret_o(c, e[2 * i + 1]);
+    return ret_o(c, 0);
+}
+static int r_base_object(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
+static int r_parent_cell(OskScriptCall *c, void *u) {
+    u32 cl = 0, w = 0;
+    osk_q_ref_loc(QS(u), sref(QS(u), c), NULL, NULL, &w, &cl);
+    return ret_o(c, cl);
+}
+static int r_current_location(OskScriptCall *c, void *u) {
+    const OskRecRefLoc *l = osk_q_refl(QS(u), sref(QS(u), c));
+    return ret_o(c, l ? l->location : 0);
+}
+static int r_flag_set(OskScriptCall *c, void *u, u32 flag, int on) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) { if (on) r->flags |= flag; else r->flags &= ~flag; }
+    return done(c);
+}
+static int r_block_activation(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_BLOCK_ACT, ab(c, 0, 1)); }
+static int r_is_activation_blocked(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
+    return ret_b(c, r && (r->flags & RS_BLOCK_ACT));
+}
+static int r_lock(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) { r->flags |= RS_LOCKED_SET; if (ab(c, 0, 1)) r->flags |= RS_LOCKED; else r->flags &= ~RS_LOCKED; }
+    return done(c);
+}
+static int r_is_locked(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
+    return ret_b(c, r && (r->flags & RS_LOCKED));
+}
+static int r_set_lock_level(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) r->lock_level = ai(c, 0, 0);
+    return done(c);
+}
+static int r_get_lock_level(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
+    return ret_i(c, r ? r->lock_level : 0);
+}
+static int r_set_open(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_OPEN, ab(c, 0, 1)); }
+static int r_open_state(OskScriptCall *c, void *u) { /* 1 open, 3 closed */
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
+    return ret_i(c, r && (r->flags & RS_OPEN) ? 1 : 3);
+}
+static int r_activate(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    RefState *r = osk_q_ref(qs, f, 0);
+    int blocked = r && (r->flags & RS_BLOCK_ACT);
+    if (qs->n_onactivate != OSK_SCR_NONE) {
+        OskScriptValue who = osk_script_obj(aref(qs, c, 0), 0);
+        osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
+        osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
+    }
+    return ret_b(c, !blocked || ab(c, 1, 0));
+}
+/* minimal inventory: count deltas per (container, item) */
+static int r_add_item(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_ITEM, sref(QS(u), c), aform(c, 0), 1);
+    if (v) *v = (u32)((s32)*v + ai(c, 1, 1));
+    return done(c);
+}
+static int r_remove_item(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_ITEM, sref(QS(u), c), aform(c, 0), 1);
+    if (v) *v = (u32)((s32)*v - ai(c, 1, 1));
+    return done(c);
+}
+static int r_item_count(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_ITEM, sref(QS(u), c), aform(c, 0), 0);
+    s32 n = v ? (s32)*v : 0;
+    return ret_i(c, n > 0 ? n : 0);
+}
+
+/* ---------------------------------------------------------------- Actor */
+static u32 av_key(OskScriptCall *c) {
+    const char *s = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    return osk_rec_edid_hash(s);
+}
+static f32 av_default(OskQuestSys *qs, u32 actor, u32 key) {
+    u32 base = osk_q_ref_base(qs, actor);
+    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    if (key == osk_rec_edid_hash("health")) return n ? (f32)n->health + 50.f : 100.f;
+    if (key == osk_rec_edid_hash("magicka")) return n ? (f32)n->magicka + 50.f : 100.f;
+    if (key == osk_rec_edid_hash("stamina")) return n ? (f32)n->stamina + 50.f : 100.f;
+    if (n) {
+        static const char *ai_names[5] = {"aggression", "confidence", "energy", "morality", "mood"};
+        for (int i = 0; i < 5; i++) if (key == osk_rec_edid_hash(ai_names[i])) return (f32)n->ai[i];
+    }
+    return 0.f;
+}
+static f32 av_get(OskQuestSys *qs, u32 actor, u32 key) {
+    u32 *v = osk_q_kv(qs, KV_AV, actor, key, 0);
+    if (!v) return av_default(qs, actor, key);
+    f32 f;
+    memcpy(&f, v, 4);
+    return f;
+}
+static void av_set(OskQuestSys *qs, u32 actor, u32 key, f32 f) {
+    u32 *v = osk_q_kv(qs, KV_AV, actor, key, 1);
+    if (v) memcpy(v, &f, 4);
+}
+static int a_get_av(OskScriptCall *c, void *u) { return ret_f(c, av_get(QS(u), sref(QS(u), c), av_key(c))); }
+static int a_set_av(OskScriptCall *c, void *u) { av_set(QS(u), sref(QS(u), c), av_key(c), af(c, 1, 0)); return done(c); }
+static int a_mod_av(OskScriptCall *c, void *u) {
+    u32 a = sref(QS(u), c), k = av_key(c);
+    av_set(QS(u), a, k, av_get(QS(u), a, k) + af(c, 1, 0));
+    return done(c);
+}
+static int a_damage_av(OskScriptCall *c, void *u) {
+    u32 a = sref(QS(u), c), k = av_key(c);
+    av_set(QS(u), a, k, av_get(QS(u), a, k) - af(c, 1, 0));
+    return done(c);
+}
+static int a_is_dead(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
+    return ret_b(c, r && (r->flags & RS_DEAD));
+}
+static int a_kill(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    RefState *r = osk_q_ref(qs, f, 1);
+    if (r && !(r->flags & RS_DEAD)) {
+        r->flags |= RS_DEAD;
+        if (qs->n_ondeath != OSK_SCR_NONE) {
+            OskScriptValue killer = osk_script_obj(aref(qs, c, 0), 0);
+            osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_ondeath, &killer, 1);
+        }
+    }
+    return done(c);
+}
+static int a_resurrect(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_DEAD, 0); }
+static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
+/* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
+static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
+    u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 0);
+    if (v && *v) return (s32)*v - 1000;
+    u32 base = osk_q_ref_base(qs, actor);
+    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    if (n) {
+        const u32 *e = osk_q_list(qs->t.npc, n->factions, 2);
+        for (u32 i = 0; i < n->factions.count; i++) if (e[2 * i] == faction) return (s32)e[2 * i + 1];
+    }
+    return -2; /* not a member */
+}
+static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
+    u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);
+    if (v) *v = (u32)(rank + 1000);
+}
+static int a_in_faction(OskScriptCall *c, void *u) { return ret_b(c, faction_rank(QS(u), sref(QS(u), c), aform(c, 0)) >= 0); }
+static int a_faction_rank(OskScriptCall *c, void *u) {
+    s32 r = faction_rank(QS(u), sref(QS(u), c), aform(c, 0));
+    return ret_i(c, r < -1 ? -2 : r);
+}
+static int a_add_faction(OskScriptCall *c, void *u) {
+    if (faction_rank(QS(u), sref(QS(u), c), aform(c, 0)) < 0) faction_set(QS(u), sref(QS(u), c), aform(c, 0), 0);
+    return done(c);
+}
+static int a_remove_faction(OskScriptCall *c, void *u) { faction_set(QS(u), sref(QS(u), c), aform(c, 0), -1); return done(c); }
+static int a_set_faction_rank(OskScriptCall *c, void *u) { faction_set(QS(u), sref(QS(u), c), aform(c, 0), ai(c, 1, 0)); return done(c); }
+static int a_mod_faction_rank(OskScriptCall *c, void *u) {
+    s32 r = faction_rank(QS(u), sref(QS(u), c), aform(c, 0));
+    if (r >= 0) faction_set(QS(u), sref(QS(u), c), aform(c, 0), r + ai(c, 1, 0));
+    return done(c);
+}
+static int a_set_rel(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_REL, sref(QS(u), c), aref(QS(u), c, 0), 1);
+    if (v) *v = (u32)(ai(c, 1, 0) + 1000);
+    return done(c);
+}
+static int a_get_rel(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_REL, sref(QS(u), c), aref(QS(u), c, 0), 0);
+    return ret_i(c, v ? (s32)*v - 1000 : 0);
+}
+static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_RESTRAINED, ab(c, 0, 1)); }
+static int a_ghost(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_GHOST, ab(c, 0, 1)); }
+static int a_combat_target(OskScriptCall *c, void *u) { (void)u; return ret_o(c, 0); }
+static int a_sit_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); }
+
+/* Faction reactions: 0 neutral, 1 enemy, 2 ally, 3 friend */
+static int fa_set_reaction(OskQuestSys *qs, u32 a, u32 b, u32 r) {
+    u32 *v = osk_q_kv(qs, KV_REACTION, a, b, 1);
+    if (v) *v = r + 1;
+    return 0;
+}
+static int fa_set_enemy(OskScriptCall *c, void *u) {
+    u32 a = self_form(c), b = aform(c, 0);
+    fa_set_reaction(QS(u), a, b, ab(c, 1, 0) ? 0 : 1);
+    fa_set_reaction(QS(u), b, a, ab(c, 2, 0) ? 0 : 1);
+    return done(c);
+}
+static int fa_set_ally(OskScriptCall *c, void *u) {
+    u32 a = self_form(c), b = aform(c, 0);
+    fa_set_reaction(QS(u), a, b, ab(c, 1, 0) ? 3 : 2);
+    fa_set_reaction(QS(u), b, a, ab(c, 2, 0) ? 3 : 2);
+    return done(c);
+}
+static int fa_get_reaction(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 a = self_form(c), b = aform(c, 0);
+    u32 *v = osk_q_kv(qs, KV_REACTION, a, b, 0);
+    if (v) return ret_i(c, (s32)*v - 1);
+    const OskRecFact *f = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, a) : NULL;
+    if (f) {
+        const u32 *e = osk_q_list(qs->t.fact, f->relations, 3);
+        for (u32 i = 0; i < f->relations.count; i++) if (e[3 * i] == b) return ret_i(c, (s32)e[3 * i + 2]);
+    }
+    return ret_i(c, 0);
+}
+
+/* ---------------------------------------------------------------- Location */
+static int loc_get_kwdata(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_LOCKW, self_form(c), aform(c, 0), 0);
+    f32 f = 0;
+    if (v) memcpy(&f, v, 4);
+    return ret_f(c, f);
+}
+static int loc_set_kwdata(OskScriptCall *c, void *u) {
+    u32 *v = osk_q_kv(QS(u), KV_LOCKW, self_form(c), aform(c, 0), 1);
+    f32 f = af(c, 1, 0);
+    if (v) memcpy(v, &f, 4);
+    return done(c);
+}
+static int loc_is_loaded(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, self_form(c)) : NULL;
+    return ret_b(c, qs->cfg.assume_loaded || (l && l->marker && osk_q_ref_loaded(qs, l->marker)));
+}
+static int loc_is_child(OskScriptCall *c, void *u) { /* self.IsChild(other): other is an ancestor of self? (Location.IsChild(akOther): self is a child of akOther) */
+    OskQuestSys *qs = QS(u);
+    u32 f = self_form(c), anc = aform(c, 0);
+    for (int d = 0; f && d < 16 && qs->t.lctn; d++) {
+        const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, f);
+        if (!l) break;
+        if (l->parent == anc) return ret_b(c, 1);
+        f = l->parent;
+    }
+    return ret_b(c, 0);
+}
+static int loc_is_cleared(OskScriptCall *c, void *u) { return ret_b(c, osk_q_kv(QS(u), KV_CLEARED, self_form(c), 0, 0) != NULL); }
+static int loc_set_cleared(OskScriptCall *c, void *u) {
+    if (ab(c, 0, 1)) osk_q_kv(QS(u), KV_CLEARED, self_form(c), 0, 1);
+    return done(c);
+}
+
+/* ---------------------------------------------------------------- Scene (instant mode) */
+static int sc_start(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 sc = self_form(c);
+    if (!qs->cfg.instant_scenes || !qs->bind) return done(c);
+    qs->st.scenes_instant++;
+    osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_BEGIN, 0);
+    const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, sc);
+    if (bf) {
+        const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)qs->bind + bf->frag_off);
+        for (u32 ph = 0; ph < 64; ph++) {
+            int any = 0;
+            for (u32 i = 0; i < bf->frag_count; i++) {
+                if (fr[i].index != ph) continue;
+                if (fr[i].kind == OSK_SCR_FK_PHASE_BEGIN || fr[i].kind == OSK_SCR_FK_PHASE_END) any = 1;
+            }
+            if (!any) continue;
+            osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_PHASE_BEGIN, (u16)ph);
+            osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_PHASE_END, (u16)ph);
+        }
+    }
+    osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_END, 0);
+    return done(c);
+}
+
+/* ---------------------------------------------------------------- presentation (hooks, logged once) */
+enum { PK_MESSAGE, PK_FADE, PK_SOUND, PK_MUSIC, PK_IMOD, PK_WEATHER, PK_SHAKE, PK_UI, PK_FX, PK_ANIM, PK_COUNT };
+static void present_log(OskQuestSys *qs, int kind, OskScriptCall *c) {
+    qs->st.presentation_calls++;
+    if (qs->logged_present & (1u << kind)) return;
+    qs->logged_present |= 1u << kind;
+    char b[96];
+    OSK_LOGI("quest: presentation native %s (no-op unless a hook is set; logged once per kind)",
+             osk_script_native_label(c->vm, c->native_id, b, sizeof b));
+}
+#define HOOK(qs, name) ((qs)->cfg.hooks.name)
+static int p_notification(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MESSAGE, c);
+    if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, 0, c->argc ? osk_script_string_get(c->vm, c->args[0]) : "", 0);
+    return done(c);
+}
+static int p_messagebox(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MESSAGE, c);
+    if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, 0, c->argc ? osk_script_string_get(c->vm, c->args[0]) : "", 2);
+    return done(c);
+}
+static int p_message_show(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MESSAGE, c);
+    if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, self_form(c), "", 3);
+    return ret_i(c, 0); /* first button */
+}
+static int p_message_help(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MESSAGE, c);
+    if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, self_form(c), "", 1);
+    return done(c);
+}
+static int p_fade(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_FADE, c);
+    if (HOOK(qs, fade)) HOOK(qs, fade)(qs->cfg.hooks.user, ab(c, 0, 1), af(c, 2, 1.f));
+    return done(c);
+}
+static int p_sound_play(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_SOUND, c);
+    if (HOOK(qs, sound)) HOOK(qs, sound)(qs->cfg.hooks.user, self_form(c), aref(qs, c, 0));
+    return ret_i(c, 1);
+}
+static int p_music_add(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MUSIC, c);
+    if (HOOK(qs, music)) HOOK(qs, music)(qs->cfg.hooks.user, self_form(c), 1);
+    return done(c);
+}
+static int p_music_remove(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MUSIC, c);
+    if (HOOK(qs, music)) HOOK(qs, music)(qs->cfg.hooks.user, self_form(c), 0);
+    return done(c);
+}
+static int p_imod_apply(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_IMOD, c);
+    if (HOOK(qs, imagespace)) HOOK(qs, imagespace)(qs->cfg.hooks.user, self_form(c), af(c, 0, 1.f));
+    return done(c);
+}
+static int p_imod_remove(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_IMOD, c);
+    if (HOOK(qs, imagespace)) HOOK(qs, imagespace)(qs->cfg.hooks.user, self_form(c), 0.f);
+    return done(c);
+}
+static int p_weather(OskScriptCall *c, void *u, int mode) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_WEATHER, c);
+    if (HOOK(qs, weather)) HOOK(qs, weather)(qs->cfg.hooks.user, self_form(c), mode);
+    return done(c);
+}
+static int p_weather_force(OskScriptCall *c, void *u) { return p_weather(c, u, 1); }
+static int p_weather_set(OskScriptCall *c, void *u) { return p_weather(c, u, 2); }
+static int p_weather_release(OskScriptCall *c, void *u) { return p_weather(c, u, 0); }
+static int p_shake(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_SHAKE, c);
+    if (HOOK(qs, camera_shake)) HOOK(qs, camera_shake)(qs->cfg.hooks.user, af(c, 1, 0.5f), af(c, 2, 0.f));
+    return done(c);
+}
+static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); return done(c); }
+static int p_fx(OskScriptCall *c, void *u) { present_log(QS(u), PK_FX, c); return done(c); }
+static int p_anim_bool(OskScriptCall *c, void *u) { present_log(QS(u), PK_ANIM, c); return ret_b(c, 1); }
+
+/* ---------------------------------------------------------------- bind table */
+typedef struct NativeDef { const char *cls, *fn; OskScriptNativeFn f; } NativeDef;
+
+static const NativeDef kNatives[] = {
+    {"Quest", "SetCurrentStageID", q_set_stage}, {"Quest", "GetCurrentStageID", q_get_stage},
+    {"Quest", "IsStageDone", q_stage_done}, {"Quest", "GetStageDone", q_stage_done},
+    {"Quest", "Start", q_start}, {"Quest", "Stop", q_stop}, {"Quest", "IsRunning", q_is_running},
+    {"Quest", "IsStopped", q_is_stopped}, {"Quest", "IsStarting", q_false}, {"Quest", "IsStopping", q_false},
+    {"Quest", "IsCompleted", q_is_completed}, {"Quest", "IsActive", q_is_active}, {"Quest", "SetActive", q_set_active},
+    {"Quest", "CompleteQuest", q_complete}, {"Quest", "SetObjectiveDisplayed", q_obj_displayed},
+    {"Quest", "SetObjectiveCompleted", q_obj_completed}, {"Quest", "SetObjectiveFailed", q_obj_failed},
+    {"Quest", "IsObjectiveDisplayed", q_is_obj_displayed}, {"Quest", "IsObjectiveCompleted", q_is_obj_completed},
+    {"Quest", "IsObjectiveFailed", q_is_obj_failed}, {"Quest", "CompleteAllObjectives", q_complete_all},
+    {"Quest", "FailAllObjectives", q_fail_all}, {"Quest", "GetAlias", q_get_alias}, {"Quest", "Reset", q_reset},
+    {"Quest", "GetPriority", q_priority}, {"Quest", "UpdateCurrentInstanceGlobal", q_update_instance_global},
+    {"Quest", "ModObjectiveGlobal", q_update_instance_global},
+    {"Alias", "GetOwningQuest", owning_quest}, {"TopicInfo", "GetOwningQuest", owning_quest},
+    {"Scene", "GetOwningQuest", owning_quest}, {"Package", "GetOwningQuest", owning_quest},
+    {"ReferenceAlias", "GetReference", ra_get_ref}, {"ReferenceAlias", "ForceRefTo", ra_force},
+    {"ReferenceAlias", "Clear", ra_clear}, {"LocationAlias", "GetLocation", ra_get_ref},
+    {"LocationAlias", "ForceLocationTo", ra_force}, {"LocationAlias", "Clear", ra_clear},
+    {"Game", "GetPlayer", g_player}, {"Game", "GetForm", g_get_form}, {"Game", "GetFormFromFile", g_get_form_from_file},
+    {"GlobalVariable", "GetValue", glob_get}, {"GlobalVariable", "SetValue", glob_set},
+    {"Utility", "GetCurrentGameTime", g_game_time}, {"Utility", "WaitGameTime", g_wait_game_time},
+    {"Game", "UsingGamepad", g_true},
+    {"Form", "HasKeyword", f_has_keyword}, {"Location", "HasKeyword", f_has_keyword},
+    {"ObjectReference", "Enable", r_enable}, {"ObjectReference", "Disable", r_disable},
+    {"ObjectReference", "EnableNoWait", r_enable}, {"ObjectReference", "DisableNoWait", r_disable},
+    {"ObjectReference", "IsDisabled", r_is_disabled}, {"ObjectReference", "IsEnabled", r_is_enabled},
+    {"ObjectReference", "Is3DLoaded", r_is_3d_loaded}, {"ObjectReference", "Delete", r_delete},
+    {"ObjectReference", "MoveTo", r_move_to}, {"ObjectReference", "MoveToMyEditorLocation", r_move_to_editor},
+    {"ObjectReference", "PlaceAtMe", r_place_at_me}, {"ObjectReference", "GetDistance", r_get_distance},
+    {"ObjectReference", "GetPositionX", r_pos_x}, {"ObjectReference", "GetPositionY", r_pos_y},
+    {"ObjectReference", "GetPositionZ", r_pos_z}, {"ObjectReference", "GetAngleX", r_ang_x},
+    {"ObjectReference", "GetAngleY", r_ang_y}, {"ObjectReference", "GetAngleZ", r_ang_z},
+    {"ObjectReference", "SetPosition", r_set_position}, {"ObjectReference", "SetAngle", r_set_angle},
+    {"ObjectReference", "GetLinkedRef", r_linked_ref}, {"ObjectReference", "GetBaseObject", r_base_object},
+    {"ObjectReference", "GetParentCell", r_parent_cell}, {"ObjectReference", "GetCurrentLocation", r_current_location},
+    {"ObjectReference", "BlockActivation", r_block_activation}, {"ObjectReference", "IsActivationBlocked", r_is_activation_blocked},
+    {"ObjectReference", "Lock", r_lock}, {"ObjectReference", "IsLocked", r_is_locked},
+    {"ObjectReference", "SetLockLevel", r_set_lock_level}, {"ObjectReference", "GetLockLevel", r_get_lock_level},
+    {"ObjectReference", "SetOpen", r_set_open}, {"ObjectReference", "GetOpenState", r_open_state},
+    {"ObjectReference", "Activate", r_activate}, {"ObjectReference", "AddItem", r_add_item},
+    {"ObjectReference", "RemoveItem", r_remove_item}, {"ObjectReference", "GetItemCount", r_item_count},
+    {"ObjectReference", "PlayAnimationAndWait", p_anim_bool}, {"ObjectReference", "PlayAnimation", p_anim_bool},
+    {"ObjectReference", "PlayGamebryoAnimation", p_anim_bool}, {"Actor", "PlayIdle", p_anim_bool},
+    {"Actor", "GetActorValue", a_get_av}, {"Actor", "SetActorValue", a_set_av}, {"Actor", "ModActorValue", a_mod_av},
+    {"Actor", "DamageActorValue", a_damage_av}, {"Actor", "RestoreActorValue", a_mod_av},
+    {"Actor", "GetBaseActorValue", a_get_av}, {"Actor", "IsDead", a_is_dead}, {"Actor", "Kill", a_kill},
+    {"Actor", "KillEssential", a_kill}, {"Actor", "Resurrect", a_resurrect}, {"Actor", "GetActorBase", a_actor_base},
+    {"Actor", "GetLeveledActorBase", a_actor_base}, {"Actor", "IsInFaction", a_in_faction},
+    {"Actor", "GetFactionRank", a_faction_rank}, {"Actor", "AddToFaction", a_add_faction},
+    {"Actor", "RemoveFromFaction", a_remove_faction}, {"Actor", "SetFactionRank", a_set_faction_rank},
+    {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
+    {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost},
+    {"Actor", "GetCombatTarget", a_combat_target}, {"Actor", "GetSitState", a_sit_state},
+    {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},
+    {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
+    {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},
+    {"Location", "IsCleared", loc_is_cleared}, {"Location", "SetCleared", loc_set_cleared},
+    {"Scene", "Start", sc_start}, {"Scene", "ForceStart", sc_start}, {"Scene", "IsPlaying", q_false},
+    {"Debug", "Notification", p_notification}, {"Debug", "MessageBox", p_messagebox},
+    {"Message", "Show", p_message_show}, {"Message", "ShowAsHelpMessage", p_message_help},
+    {"Message", "ResetHelpMessage", p_ui}, {"Game", "FadeOutGame", p_fade},
+    {"Sound", "Play", p_sound_play}, {"Sound", "PlayAndWait", p_anim_bool}, {"Sound", "StopInstance", p_fx},
+    {"MusicType", "Add", p_music_add}, {"MusicType", "Remove", p_music_remove},
+    {"ImageSpaceModifier", "Apply", p_imod_apply}, {"ImageSpaceModifier", "ApplyCrossFade", p_imod_apply},
+    {"ImageSpaceModifier", "PopTo", p_imod_apply}, {"ImageSpaceModifier", "Remove", p_imod_remove},
+    {"ImageSpaceModifier", "RemoveCrossFade", p_imod_remove},
+    {"Weather", "ForceActive", p_weather_force}, {"Weather", "SetActive", p_weather_set},
+    {"Weather", "ReleaseOverride", p_weather_release},
+    {"Game", "ShakeCamera", p_shake}, {"Game", "ShakeController", p_shake},
+    {"Game", "ShowTitleSequenceMenu", p_ui}, {"Game", "HideTitleSequenceMenu", p_ui}, {"Game", "StartTitleSequence", p_ui},
+    {"Game", "SetHudCartMode", p_ui}, {"Game", "ShowFirstPersonGeometry", p_ui}, {"Game", "AddAchievement", p_ui},
+    {"Game", "RequestAutoSave", p_ui}, {"Game", "RequestSave", p_ui}, {"Game", "PrecacheCharGen", p_ui},
+    {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui}, {"Game", "EnablePlayerControls", p_ui},
+    {"Game", "DisablePlayerControls", p_ui}, {"Game", "SetPlayerAIDriven", p_ui}, {"Game", "ForceFirstPerson", p_ui},
+    {"Game", "ForceThirdPerson", p_ui}, {"Game", "ShowRaceMenu", p_ui},
+    {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_fx},
+    {"VisualEffect", "Stop", p_fx}, {"ObjectReference", "AddToMap", p_fx}, {"Actor", "EvaluatePackage", p_fx},
+};
+
+void osk_q_bind_natives(OskQuestSys *qs) {
+    u32 bound = 0, missing = 0;
+    for (u32 i = 0; i < sizeof kNatives / sizeof kNatives[0]; i++) {
+        if (osk_script_bind_native(qs->vm, kNatives[i].cls, kNatives[i].fn, kNatives[i].f, qs) == OSK_OK) bound++;
+        else missing++;
+    }
+    OSK_LOGI("quest: %u natives bound (%u not declared by the converted scripts)", bound, missing);
+}

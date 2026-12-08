@@ -6,6 +6,7 @@
 //                    | --stats
 #include "esm_reader.h"
 #include "records_convert.h"
+#include <osk/records_quest.h>
 #include "strings_table.h"
 #include "world_bsa_list.h"
 
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <unistd.h>
 #include <map>
 #include <string>
 #include <vector>
@@ -146,6 +148,16 @@ static const std::map<u32, std::vector<Field>> &fields() {
         {fourcc_of("CLAS"), {FS(OskRecClas, name), FC(OskRecClas, teaches), FB(OskRecClas, max_training), FA(OskRecClas, skill_weights, 'B', 18),
                              FB(OskRecClas, health_weight), FB(OskRecClas, magicka_weight), FB(OskRecClas, stamina_weight),
                              FB(OskRecClas, flags), FF(OskRecClas, bleedout), FU(OskRecClas, voice_points)}},
+        // Q1 quest tables (osk/records_quest.h)
+        {fourcc_of("QUST"), {FS(OskRecQust, name), FS(OskRecQust, edid), FH(OskRecQust, flags), FB(OskRecQust, priority), FB(OskRecQust, type),
+                             FX(OskRecQust, event), FE(OskRecQust, stages, 4), FE(OskRecQust, logs, 4), FE(OskRecQust, objectives, 8),
+                             FE(OskRecQust, targets, 2), FE(OskRecQust, aliases, 16), FE(OskRecQust, globals, 1)}},
+        {fourcc_of("GLOB"), {FF(OskRecGlob, value), FB(OskRecGlob, type), FB(OskRecGlob, flags)}},
+        {fourcc_of("REFL"), {FX(OskRecRefLoc, base), FX(OskRecRefLoc, cell), FX(OskRecRefLoc, world), FA(OskRecRefLoc, pos, 'F', 3),
+                             FA(OskRecRefLoc, rot, 'F', 3), FF(OskRecRefLoc, scale), FX(OskRecRefLoc, flags), FX(OskRecRefLoc, enable_parent),
+                             FX(OskRecRefLoc, enable_flags), FX(OskRecRefLoc, location), FE(OskRecRefLoc, linked, 2)}},
+        {fourcc_of("LCTN"), {FS(OskRecLctn, name), FX(OskRecLctn, parent), FX(OskRecLctn, marker), FE(OskRecLctn, keywords, 1),
+                             FE(OskRecLctn, refs, 2), FE(OskRecLctn, uniques, 2)}},
     };
     return m;
 }
@@ -310,6 +322,7 @@ int main(int argc, char **argv) {
     if (argc >= 2 && std::strcmp(argv[1], "dump") == 0) return dump_main(argc, argv);
     std::string data_dir, out = kDefaultOut, lang = "English", plugins_arg = "Skyrim.esm,Update.esm";
     rec::Options opt;
+    bool keep_existing = true;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -318,6 +331,7 @@ int main(int argc, char **argv) {
         else if (a == "--lang") lang = next();
         else if (a == "--plugins") plugins_arg = next();
         else if (a == "--no-book-text") opt.book_text = false;
+        else if (a == "--no-keep-existing") keep_existing = false;
         else {
             std::fprintf(stderr,
                          "usage: osk-records --data <Skyrim Data> [--out records.osk] [--lang English] [--plugins a.esm,b.esm] [--no-book-text]\n"
@@ -352,14 +366,31 @@ int main(int argc, char **argv) {
     }
     rec::Result res;
     if (!rec::convert_records(lo, &st, opt, res, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    // Atomic write (other agents/tools read records.osk concurrently): temp file + rename. Entries of the existing
+    // records.osk that this converter does not produce (tables added by other converters) are carried over unless
+    // --no-keep-existing is given.
+    std::string tmp = out + ".tmp." + std::to_string((long)getpid());
     PakWriter w;
-    if (!w.open(out, 0xB3000002u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
+    if (!w.open(tmp, 0xB3000002u)) { std::fprintf(stderr, "cannot write %s\n", tmp.c_str()); return 1; }
     size_t bytes = 0;
     for (const auto &pl : res.payloads) {
         if (!w.add(pl.key, pl.type, pl.bytes.data(), pl.bytes.size(), pl.name)) std::fprintf(stderr, "warning: duplicate %s\n", pl.name.c_str());
         bytes += pl.bytes.size();
     }
-    if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
+    int kept = 0;
+    if (keep_existing) {
+        Pak old;
+        if (old.open(out)) {
+            for (const auto &e : old.toc) {
+                if (w.contains(e.key)) continue;
+                const std::vector<u8> *b = old.get(e.key);
+                if (b && w.add(e.key, e.type, b->data(), b->size(), "", e.flags, e.raw_size)) kept++;
+            }
+        }
+    }
+    if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); std::remove(tmp.c_str()); return 1; }
+    if (std::rename(tmp.c_str(), out.c_str()) != 0) { std::fprintf(stderr, "rename %s failed\n", tmp.c_str()); return 1; }
+    if (kept) std::printf("kept %d entries of the previous %s that this converter does not produce\n", kept, out.c_str());
     std::string out_dir = ".";
     if (size_t s = out.find_last_of('/'); s != std::string::npos) out_dir = out.substr(0, s);
     char tail[160];
