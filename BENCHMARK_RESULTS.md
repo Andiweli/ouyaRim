@@ -835,8 +835,8 @@ Hypotheses:
 1. The sync reads that P3 left open (Papyrus classes, grass tables, M1 magic, water/nav tables) can all be served
    asynchronously or kept resident, with no change to quest, save (STK2) or gameplay semantics.
 2. The HARDWARE run-2 stream-zone spikes (bridge f36 18.1 ms, flythrough f20 12.6 ms) are not IO in the pump. They
-   are lazy GXM shader-patcher program creation (~4 ms each) inside `api_mesh_create`, which runs in stream
-   completion callbacks.
+   are lazy GXM shader-patcher program creation (estimated ~4 ms each from the run-2 log) inside
+   `api_mesh_create`, which runs in stream completion callbacks.
 
 - **Before (HOST, base b9d49df, `OSK_SYNC_IO_TRACE=1`).** Game-thread sync file calls from route start, including
   settle/travel frames that the CSV does not record:
@@ -902,8 +902,25 @@ Hypotheses:
 - **Decision:**
   - Hypothesis 1 CONFIRMED: game-thread sync IO after init is 0 on every route (HOST and EMULATOR), and ctest guards
     it.
-  - Hypothesis 2 is supported by the HARDWARE log, but exact log↔CSV alignment is not possible. The prewarm removes
-    lazy creation for all programs those routes used.
-  - **HARDWARE confirmation pending:** the next run should show stream-zone max ≤ ~1 ms on bridge/flythrough and
-    `programs_created` 0 after the first frame. The prewarm table needs a refresh when shaders or content add
-    programs; the `programs_created` / `program_ms` columns show any that are missing.
+  - Hypothesis 2 WEAKENED, root cause OPEN. HARDWARE run 3 (merged during this task; same build fe290ed) logs
+    program creations 4 at a time within 1-3 ms (≤ ~1 ms each, not the ~4 ms estimated from run 2). Its stream
+    spikes moved: approach f27 8.9 ms / f110 8.3 ms with only 58 / 26 KB read, and bridge has none. The run-2/3
+    CSVs have no wall clock (`t_s` is sim time), so spikes cannot be matched to log lines.
+  - The prewarm stays: 1.7 ms at init, and it removes up to ~1 ms per program from stream callbacks. EMULATOR shows
+    `programs_created` 0 on every route.
+  - Remaining candidates:
+    - a heavy cell's `on_cell_read`: parse + enable + listeners. HOST maxima over 107 cells are parse 0.43 ms,
+      enable 0.16 ms and listener 0.16 ms, which could be several ms on the Vita CPU;
+    - a queue-lock wait while the IO thread is preempted.
+    The pump budget (1.5 ms) cannot split a single callback.
+  - **New instrumentation for the next HARDWARE run:**
+    - route CSV `stream_max_cb_us` / `stream_lock_us`;
+    - `OskStreamStats` `last_pump_lock_us` / `max_lock_us` / `slow_events`;
+    - log line `stream: slow callback|lock wait N us (cb ADDR ref ADDR, B, result)` for anything ≥ 3 ms (first
+      64). Symbolise with addr − ref + `nm` address of `osk_stream_pump` in the ELF.
+    - HOST check: one 6.3 ms `on_cell_read` was logged during a settle once and did not reproduce (host
+      scheduling).
+    - EMULATOR walk/interior: max callback 0.36 ms, lock wait 0.20 ms.
+  - The next HARDWARE run decides between them. If it is cell callbacks, defer cell-ready work to a budgeted
+    per-frame queue. The prewarm table needs a refresh when shaders or content add programs; `programs_created` /
+    `program_ms` show any that are missing.

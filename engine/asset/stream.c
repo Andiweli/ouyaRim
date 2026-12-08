@@ -387,12 +387,25 @@ void osk_stream_set_priority(OskStreamId id, u32 priority) {
     oskshim_mutex_unlock(&S.lock);
 }
 
+/* T-P4: HARDWARE stream-zone spikes (8-18 ms in runs 2/3) are not visible on HOST or EMULATOR: log the slow
+ * callback (address + reference address of osk_stream_pump, symbolise offline: addr - ref + nm(osk_stream_pump)) or
+ * the slow lock wait, so the next hardware run names the culprit. Main thread only. */
+static void slow_event(const char *what, OskStreamCallback cb, u32 us, u32 size, int res) {
+    if (++S.stats.slow_events > 64) return;
+    OSK_LOGW("stream: slow %s %u us (cb %p ref %p, %u B, result %d)", what, us, (void *)(uintptr_t)cb,
+             (void *)(uintptr_t)&osk_stream_pump, size, res);
+}
+
 u32 osk_stream_pump(u32 budget_us) {
     if (!S.initialized) return 0;
     u64 t0 = oskshim_time_us();
-    u32 ran = 0, max_cb = 0;
+    u32 ran = 0, max_cb = 0, max_lock = 0;
     for (;;) {
+        u64 tl = oskshim_time_us();
         oskshim_mutex_lock(&S.lock);
+        u32 lus = (u32)(oskshim_time_us() - tl);
+        if (lus > max_lock) max_lock = lus;
+        if (lus >= OSK_STREAM_SLOW_US) slow_event("lock wait", NULL, lus, 0, 0);
         if (S.ring_count == 0) {
             oskshim_mutex_unlock(&S.lock);
             break;
@@ -414,6 +427,7 @@ u32 osk_stream_pump(u32 budget_us) {
         u64 te = oskshim_time_us();
         u32 cus = (u32)(te - tc);
         if (cus > max_cb) max_cb = cus;
+        if (cus >= OSK_STREAM_SLOW_US) slow_event("callback", cb, cus, size, (int)res);
         prof_add(cb, cus);
         ran++;
         if (te - t0 >= budget_us) break;
@@ -433,6 +447,8 @@ u32 osk_stream_pump(u32 budget_us) {
     S.stats.last_pump_us = (u32)(now - t0);
     S.stats.last_pump_max_cb_us = max_cb;
     if (max_cb > S.stats.max_cb_us) S.stats.max_cb_us = max_cb;
+    S.stats.last_pump_lock_us = max_lock;
+    if (max_lock > S.stats.max_lock_us) S.stats.max_lock_us = max_lock;
     return ran;
 }
 

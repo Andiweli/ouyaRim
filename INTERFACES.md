@@ -491,7 +491,11 @@ named new field/flag rather than changing existing layouts.
     - `osk_quest_class_load_stats(&requests, &sync_loads, &sync_after_init)`.
   - `engine/asset/stream.h`:
     - `osk_stream_initialized()`.
-    - `OskStreamStats.last_pump_max_cb_us` / `max_cb_us` (slowest single completion callback).
+    - `OskStreamStats.last_pump_max_cb_us` / `max_cb_us` (slowest single completion callback),
+      `last_pump_lock_us` / `max_lock_us` (longest queue-lock wait) and `slow_events`.
+    - `OSK_STREAM_SLOW_US` (3 ms): a callback or lock wait that long logs `stream: slow callback|lock wait N us (cb ADDR
+      ref ADDR, size, result)`, first 64. Symbolise: addr − ref + ELF address of `osk_stream_pump`.
+    - Route CSV appended columns `stream_max_cb_us`, `stream_lock_us`.
     - Host only: `OSK_STREAM_PROFILE=1` dumps the per-callback count/total/max at shutdown.
   - Grass (`engine/grass/grass.h`):
     - The table and meshes for a world load asynchronously; grass draws nothing until they arrive.

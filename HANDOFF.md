@@ -405,8 +405,11 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - worldspace indexes (resident, door-destination worlds prefetched);
     - soundscape (preloaded);
     - magic NPC_ spell lists (streamed).
-  - **Stream spikes:** HARDWARE run-2 spikes match lazy GXM program creation (~4 ms each) in stream callbacks. 51
-    programs are now prewarmed at gfx init (1.7 ms). EMULATOR shows `programs_created` 0 on every route.
+  - **Stream spikes: root cause OPEN.**
+    - 51 GXM programs are prewarmed at gfx init (1.7 ms). EMULATOR shows `programs_created` 0 on every route.
+    - HARDWARE run 3 shows program creation is ≤ ~1 ms each, so it does not explain 8-18 ms spikes.
+    - Remaining candidates: heavy `on_cell_read` callbacks, or queue-lock waits.
   - **Guards:** ctest `sync_io_real` (~40 s) and the `test_app_world` door-trip check.
-  - **Next HARDWARE run:** check stream-zone max on bridge/flythrough and `programs_created`.
+  - **Next HARDWARE run:** read the `stream: slow …` log lines (callback address, symbolise against the ELF) and the
+    CSV `stream_max_cb_us` / `stream_lock_us` columns. These name the culprit.
   - Details: BENCHMARK_RESULTS.md T-P4.

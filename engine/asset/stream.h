@@ -62,7 +62,15 @@ typedef struct OskStreamStats {
     u32 last_pump_us;
     u32 last_pump_max_cb_us; /* T-P4: slowest single completion callback of the last pump / of the session */
     u32 max_cb_us;
+    u32 last_pump_lock_us;   /* T-P4: longest wait for the queue lock in the last pump / of the session (IO thread
+                                held it: preempted or slow queue work) */
+    u32 max_lock_us;
+    u32 slow_events;         /* callbacks or lock waits >= OSK_STREAM_SLOW_US (each logged, first 64) */
 } OskStreamStats;
+
+/* T-P4: a completion callback or queue-lock wait this long is logged as "stream: slow ..." with the callback address
+ * and a reference address (osk_stream_pump) for offline symbolisation against the ELF. */
+#define OSK_STREAM_SLOW_US 3000u
 
 void osk_stream_default_config(OskStreamConfig *cfg);
 OskResult osk_stream_init(const OskStreamConfig *cfg);
