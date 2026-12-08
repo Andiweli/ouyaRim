@@ -116,4 +116,4 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   13 creature/humanoid anim sets. App passes env hour+day to actors. build_data.sh builds actors_static*.osk.
   records.osk + actor_records.osk regenerated from main at 11:55 (74 tables).
 - scripts/vita3k_run.sh --window-shot captures the first window named Vita3K: Agent V's fork may be running its own
-  calibration VPK concurrently, so captures can show the wrong emulator (seen 11:56). TODO: match window title.
+  calibration VPK concurrently; winid now matches the window title (title id), fixed 11:58.

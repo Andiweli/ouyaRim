@@ -172,7 +172,7 @@ emu_rc=""
 shots_done=" "
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 winid_bin="$ROOT_DIR/build/vita3k_results/winid"
-if [ ${#shots[@]} -gt 0 ] && [ ! -x "$winid_bin" ]; then
+if [ ${#shots[@]} -gt 0 ] && { [ ! -x "$winid_bin" ] || [ "$ROOT_DIR/bench/gxm/tools/winid.swift" -nt "$winid_bin" ]; }; then
   mkdir -p "$(dirname "$winid_bin")" && swiftc -O -o "$winid_bin" "$ROOT_DIR/bench/gxm/tools/winid.swift" 2>/dev/null
 fi
 while [ $((SECONDS - start)) -lt "$seconds" ]; do
@@ -180,7 +180,7 @@ while [ $((SECONDS - start)) -lt "$seconds" ]; do
   for t in ${shots[@]+"${shots[@]}"}; do
     case "$shots_done" in *" $t "*) continue ;; esac
     if [ $((SECONDS - start)) -ge "$t" ]; then
-      wid=$("$winid_bin" Vita3K 2>/dev/null)
+      wid=$("$winid_bin" Vita3K "$title" 2>/dev/null)
       [ -n "$wid" ] && screencapture -x -o -l "$wid" "$out/window_${t}s.png" 2>/dev/null
       shots_done="$shots_done$t "
     fi
