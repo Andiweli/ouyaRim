@@ -15,6 +15,10 @@ typedef struct MockSubmitStats {
     u32 terrain_draws, terrain_binds, lod_draws, lod_tris, ref_draws, ref_tris;
     u32 mesh_lod_draws[2], mesh_lod_tris_saved; /* T-E6 per-mesh LODs (osk/mesh.h v1.5) */
     OskGovStats gov;                            /* T-SPIKE frame-cost governor (gfx/gfx_governor.h) */
+    u32 blk_builds;                             /* T-V3b block cache estimate: runs of drawn non-skinned mesh / terrain
+                                                   items with the same (world, mesh) in producer order */
+    u32 inst_draws, inst_items;                 /* T-M2 static instancing (OSK_INST, gfx_submit.c rule): instanced
+                                                   draws and the items they drew; draws counts each instanced draw once */
 } MockSubmitStats;
 
 /* Mock GPU hooks: remember a mesh/terrain payload and its texture handles. */

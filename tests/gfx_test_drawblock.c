@@ -39,7 +39,7 @@ static void rnd_world(f32 *W, f32 s, const f32 *t) {
 static f32 relerr(f32 a, f32 b, f32 scale) { return fabsf(a - b) / (scale > 1e-6f ? scale : 1e-6f); }
 
 int main(void) {
-    f32 maxe_clip = 0, maxe_ndl = 0, maxe_amb = 0, maxe_ts = 0, maxe_h = 0, maxe_neon = 0;
+    f32 maxe_clip = 0, maxe_ndl = 0, maxe_amb = 0, maxe_ts = 0, maxe_h = 0, maxe_neon = 0, maxe_v1 = 0;
     for (int trial = 0; trial < 2000; trial++) {
         /* frame: camera far from the origin (Skyrim coordinates), perspective view_proj made camera-relative */
         f32 cam[3] = {rnds() * 200000.f, rnds() * 200000.f, rnds() * 8000.f};
@@ -65,15 +65,23 @@ int main(void) {
         f32 S[3] = {0.001f + rnd() * 0.05f, 0.001f + rnd() * 0.05f, 0.001f + rnd() * 0.05f};
         f32 B[3] = {rnds() * 300.f, rnds() * 300.f, rnds() * 300.f};
         if (!Wp) { B[0] += cam[0]; B[1] += cam[1]; B[2] += cam[2]; } /* terrain: absolute model_bias near the camera */
-        f32 blk[36], blk_ref[36];
+        f32 blk[36], blk_ref[36], blk_v1[36], blk8[36];
+        for (int i = 0; i < 36; i++) blk8[i] = 12345.0f;
         osk_drawblock_build(blk, 9, &F, Wp, S, B);
+        osk_drawblock_build(blk8, 8, &F, Wp, S, B);
+        osk_drawblock_build_v1(blk_v1, 9, &F, Wp, S, B);
         osk_drawblock_build_ref(blk_ref, 9, &F, Wp, S, B);
         for (int i = 0; i < 36; i++) { /* relative to the float4's magnitude (operation order differs) */
             const f32 *row = blk_ref + (i & ~3);
             f32 mag = fabsf(row[0]) + fabsf(row[1]) + fabsf(row[2]) + fabsf(row[3]);
             f32 e = relerr(blk[i], blk_ref[i], mag);
             if (e > maxe_neon) maxe_neon = e;
+            e = relerr(blk_v1[i], blk_ref[i], mag);
+            if (e > maxe_v1) maxe_v1 = e;
         }
+        CHECK(blk[35] == 0.0f && blk[19] == 0.0f);           /* eye.w, sun.w */
+        for (int i = 0; i < 32; i++) CHECK(blk8[i] == blk[i]); /* nvec 8: the same 8 rows ... */
+        for (int i = 32; i < 36; i++) CHECK(blk8[i] == 12345.0f); /* ... and nothing past them */
         static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         const f32 *M = Wp ? Wp : I;
         f32 sc = sqrtf(M[0] * M[0] + M[4] * M[4] + M[8] * M[8]);
@@ -132,8 +140,9 @@ int main(void) {
         }
     }
     printf("drawblock: max error clip %.2e (rel. to |clip|), N.L %.2e, ambient %.2e, TS sun %.2e, TS half %.2e, "
-           "fast vs ref %.2e (%s)\n",
+           "fast vs ref %.2e, T-V3 v1 vs ref %.2e (%s)\n",
            (double)maxe_clip, (double)maxe_ndl, (double)maxe_amb, (double)maxe_ts, (double)maxe_h, (double)maxe_neon,
+           (double)maxe_v1,
 #ifdef OSK_DRAWBLOCK_NEON
            "NEON"
 #else
@@ -145,7 +154,8 @@ int main(void) {
     CHECK(maxe_amb < 1e-5f);
     CHECK(maxe_ts < 1e-5f);
     CHECK(maxe_h < 1e-3f); /* far cameras: -wp is ~1e4 units, the old path itself rounds there */
-    CHECK(maxe_neon < 1e-4f); /* both are roundings of the same sums (fused vs separate multiply-add, cancellation of
+    CHECK(maxe_neon < 1e-4f);
+    CHECK(maxe_v1 < 1e-4f); /* both are roundings of the same sums (fused vs separate multiply-add, cancellation of
                                  the ~2e5 camera offset); the old-path checks above are the accuracy criterion */
 
     /* HOST cost per draw (label HOST; the Vita logs its own figure at gfx init, gfx_gxm.c) */
@@ -163,14 +173,21 @@ int main(void) {
         }
         f32 S[3] = {0.01f, 0.01f, 0.01f}, B[3] = {1, 2, 3};
         struct timespec a, b;
-        clock_gettime(CLOCK_MONOTONIC, &a);
-        for (int it = 0; it < ITER; it++)
-            for (int i = 0; i < NW; i++) osk_drawblock_build(out[i], 8, &F, Ws[i], S, B);
-        clock_gettime(CLOCK_MONOTONIC, &b);
-        double ns = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / (double)(NW * ITER);
+        double ns[2];
         f32 chk = 0;
-        for (int i = 0; i < NW; i++) chk += out[i][0];
-        printf("drawblock: HOST %.1f ns per draw (%d draws, checksum %g)\n", ns, NW * ITER, (double)chk);
+        for (int v = 0; v < 2; v++) {
+            clock_gettime(CLOCK_MONOTONIC, &a);
+            for (int it = 0; it < ITER; it++)
+                for (int i = 0; i < NW; i++) {
+                    if (v) osk_drawblock_build_v1(out[i], 8, &F, Ws[i], S, B);
+                    else osk_drawblock_build(out[i], 8, &F, Ws[i], S, B);
+                }
+            clock_gettime(CLOCK_MONOTONIC, &b);
+            ns[v] = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / (double)(NW * ITER);
+            for (int i = 0; i < NW; i++) chk += out[i][0];
+        }
+        printf("drawblock: HOST %.1f ns per draw (T-V3 v1 %.1f; %d draws, checksum %g)\n", ns[0], ns[1], NW * ITER,
+               (double)chk);
     }
     if (fails) printf("%d failure(s)\n", fails);
     else printf("drawblock: all checks passed\n");

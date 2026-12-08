@@ -114,6 +114,8 @@ typedef struct GfxProgram {
     u8 tex_units;            /* number of fragment texture units sampled (ABI programs: 1..5) */
     u8 cat;                  /* GFX_CAT_* (from the vertex program name), E5 attribution */
     u32 dbg_skip;            /* OSK_GFX_DBG_* skip bits that drop draws with this program (E5) */
+    u8 inst_rows;            /* T-M2 instanced twin: block rows from per-instance attributes iD0.. (0 = not a twin) */
+    s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
 } GfxProgram;
 
 /* Renderer categories of a program (E5 GPU attribution; see OSK_GFX_DBG_SKIP_*). */
@@ -125,6 +127,9 @@ enum {
 int gfx_dbg_program(int idx);
 /* T-V3: pre-T-V3 twin of a per-draw-block vertex program ("lit_v" -> "lit_legacy_v"), NULL for any other name. */
 const char *gfx_dbg_legacy_vs(const char *vs);
+/* T-M2: instanced twin (same fragment program / layout / blend, *_inst_v vertex program) of a per-draw-block program,
+ * created on first use (prewarmed with its original); -1 when the program has none. */
+int gfx_program_inst(int idx);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
 /* E5: per-frame debug state switch (called by begin_frame). */
@@ -143,6 +148,8 @@ typedef struct GfxExtraStats {
     u32 pl_draws;            /* T-E6: draws that used a point-light program variant (a light sphere reaches them) */
     u32 ub_binds;            /* material uniform buffer rebinds */
     u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
+    u32 prep_us, blk_builds; /* T-V3b: key-build passes of sort_us; per-draw blocks built */
+    u32 inst_draws, inst_items; /* T-M2: instanced draws, the items they drew */
     u32 terrain_draws, terrain_tex_binds;
     f32 scene_ms;            /* E5: sample frames, BeginScene -> fragment done (-1 elsewhere) */
     u32 debug_flags, dbg_skipped;
@@ -218,7 +225,9 @@ typedef struct GfxMeshObj {
     u8 synth;                /* OSK_SYNTH_* (W2 runtime-built meshes), 0 = converted */
     /* T-E6 [v1.5] per-mesh LODs (osk/mesh.h OskMeshLodTable, selected per draw in gfx_submit.c) */
     u8 lod_levels;           /* 0 = none */
-    const OskMeshLodRange *lod_ranges; /* [level][sub] into lod_ib */
+    const OskMeshLodRange *lod_ranges; /* [level][sub] into lod_ib: T-V3b cached CPU copy (CPU arena, after subs[]) when
+                                          it could be allocated, else lod_ranges_gpu */
+    const OskMeshLodRange *lod_ranges_gpu; /* the payload's own table (CDRAM: ~uncached CPU reads; pre-T-V3b) */
     const u16 *lod_ib;       /* the payload's index array (header.index_offset) */
     f32 lod_err[OSK_MESH_MAX_LODS];
     f32 sphere[4];           /* object-space mesh sphere (LOD distance) */
@@ -240,6 +249,24 @@ void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 
 int gfx_resources_init(void);
 void gfx_resources_shutdown(void);
 GfxMeshObj *gfx_mesh_get(OskGpuMesh h);
+/* T-V3b: the mesh table for inline lookups in the submit loops (same checks as gfx_handles_index; set by
+ * gfx_resources_init) and the slot address of a handle without validation (prefetch hints only). */
+typedef struct GfxMeshTable {
+    GfxMeshObj *obj;
+    const u16 *gen;
+    u32 cap;
+} GfxMeshTable;
+extern GfxMeshTable g_gfx_mesh_tab;
+static inline GfxMeshObj *gfx_mesh_fast(OskGpuMesh h) {
+    u32 idx = h & 0xFFFFFu;
+    if (!idx || idx > g_gfx_mesh_tab.cap) return NULL;
+    idx--;
+    if ((g_gfx_mesh_tab.gen[idx] & 0xFFFu) != (h >> 20)) return NULL;
+    return &g_gfx_mesh_tab.obj[idx];
+}
+static inline const void *gfx_mesh_slot_hint(OskGpuMesh h) {
+    return &g_gfx_mesh_tab.obj[((h & 0xFFFFFu) - 1u) & (GFX_MAX_MESHES - 1u)];
+}
 const SceGxmTexture *gfx_texture_get(OskGpuTexture h); /* falls back to the default texture */
 const SceGxmTexture *gfx_default_texture(void);
 const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h); /* falls back to a flat normal */
@@ -316,7 +343,27 @@ typedef struct GfxState {
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
     u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
+    u32 v3b;                  /* T-V3b submit CPU parts enabled for the run (GFX_V3B_*; ux0:data/opensk/gfx_v3b.txt) */
+    u32 inst_max_tris;        /* T-M2 instancing for the run: max triangles per instance (0 = off; gfx_inst.txt) */
 } GfxState;
+
+/* T-V3b submit CPU path (gfx_submit.c). Each part on its own bit so one file A/Bs any of them; the per-frame debug flag
+ * OSK_GFX_DBG_V3B_OFF (gpu_matrix variant v3b_off) turns all of them off for a frame = the T-V3 submit path. */
+enum {
+    GFX_V3B_BUILDER = 1u,     /* per-draw block: T-V3b NEON builder (else the T-V3 one) */
+    GFX_V3B_BLOCK_CACHE = 2u, /* blocks built once per (world, mesh, governor scale) run in key-build order into cached
+                                 memory; the draw loop copies them into the default uniform buffer */
+    GFX_V3B_PREFETCH = 4u,    /* PLD hints in the key-build pass and the draw loop */
+    GFX_V3B_LOD_CPU = 8u,     /* per-mesh LOD ranges read from the cached CPU copy, not the CDRAM payload */
+    GFX_V3B_ALL = 15u
+};
+
+/* T-M2 static instancing (gfx_submit.c): default max triangles per instance; instance blocks leave at least
+ * GFX_INST_RING_RESERVE bytes of the frame ring for later users (text: ~123 KB); at most GFX_INST_RUN_MAX instances per
+ * sceGxmDrawInstanced (<= 49,152 indices at 256 triangles). Needs the T-V3b block cache (GFX_V3B_BLOCK_CACHE). */
+#define GFX_INST_DEFAULT_TRIS 256u
+#define GFX_INST_RING_RESERVE (128u << 10)
+#define GFX_INST_RUN_MAX 64u
 
 extern GfxState g_gfx;
 static inline int gfx_sort_legacy(void) { return g_gfx.sort_legacy; }

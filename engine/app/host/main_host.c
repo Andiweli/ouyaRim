@@ -768,6 +768,7 @@ int main(int argc, char **argv) {
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
         osk_route_set_host_submit(ms_last.draws, ms_last.triangles, &ms_last.gov); /* T-SPIKE route columns */
+        osk_route_set_host_blocks(ms_last.blk_builds, ms_last.inst_draws, ms_last.inst_items); /* T-V3b / T-M2 */
         if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
             const f32 *const *cw = NULL;
             const u32 *cm = NULL;

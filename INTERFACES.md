@@ -877,3 +877,56 @@ named new field/flag rather than changing existing layouts.
     `osk_env_tod_weights` each frame. gfx (Vita `abi_draw`): a tinted draw binds a frame copy of its material block
     with EMIT rgb x tint. Mock dump column `tint`. HOST: `OSK_EMITTANCE=path` overrides `<data_root>/emittance.osk`.
   - Test `test_world_emit`.
+
+- **Submit CPU cuts + static instancing (T-V3b / T-M2, 2026-12-09; additive, shader ABI unchanged for existing programs,
+  no data format change):**
+  - T-V3b submit path (`engine/gfx/vita/gfx_submit.c`), each part on its own bit of `g_gfx.v3b` (`GFX_V3B_*`,
+    gfx_internal.h):
+    - 1 `BUILDER`: `osk_drawblock_build` (gfx_drawblock.h) is a new NEON builder (frame light rows pre-transposed in
+      `OskDrawBlockFrame.lk/lw`, column-wise clip / light, transposed stores; no NEON spills). The T-V3 builder stays as
+      `osk_drawblock_build_v1` for the A/B. Same output within 2e-5 (tests/gfx_test_drawblock.c checks both against
+      the scalar reference and that `nvec = 8` writes exactly 8 rows).
+    - 2 `BLOCK_CACHE`: blocks are built once per (world, mesh, governor scale) run in the key-build pass (pass B) into
+      cached memory (`s_blk`, up to 4,096 per frame); the draw loop copies the 128/144 B into the default uniform
+      buffer. Items past the cap or without a block build at draw time as before.
+    - 4 `PREFETCH`: PLD hints in pass A (item +8, mesh slot / world / LOD-cache slot +4, submesh +2) and the draw loop
+      (item, submesh record, cached block of the draw 3 ahead). Pass A resolves each item's mesh / submesh once
+      (`gfx_mesh_fast`, same checks as `gfx_handles_index`); later passes use the stored pointers.
+    - 8 `LOD_CPU`: per-mesh LOD ranges are read from a CPU copy stored after the submesh records
+      (`GfxMeshObj.lod_ranges`; the CDRAM original is `lod_ranges_gpu`).
+    - Vita `ux0:data/opensk/gfx_v3b.txt` (read at gfx init; C integer, e.g. `0`, `0xF`): parts for the whole run,
+      default all. Log `diag: T-V3b submit parts 0x..`.
+    - `OSK_GFX_DBG_V3B_OFF` (1u << 31, the last free debug bit): all parts off for that frame (= the T-V3 submit path,
+      and instancing, which needs the block cache). gpu_matrix variant `v3b_off`.
+    - Selftime log at gfx init: `T-V3b per-draw block: build X us, cached-block copy Y us per draw (T-V3 Z us; run
+      parts 0x..)`.
+  - T-M2 static instancing:
+    - Shaders: `inc_common.cg` macros `OSK_DRAW_PARAMS` / `OSK_DRAW_LOAD` replace the `uniform float4 uDraw[...]`
+      parameter of the block programs. Without `OSK_INST` they expand to the same uniform, so every existing GXP is
+      unchanged (byte-identical apart from the 4 header bytes at offset 16 that change with any edit of an included
+      file). New twins `lit_inst_v`, `foliage_inst_v`, `lod_inst_v`, `litnm_inst_v`, `litnm_spec_inst_v`,
+      `lodmsn_inst_v` (`#define OSK_INST 1` + the original) take the block rows as per-instance attributes `iD0..iD7`
+      (`iD8` = eye for litnm_spec). Same USSE instruction count (±3), PA 16/20 → 48/56, SA 57–75 → 25–43.
+    - gfx_program.c: attributes named `iD0..` map to F32×4 at 16 B × row on the stream after the layout's (stream 1
+      for the static layouts), stride 16 × rows, `SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT`. `GfxProgram.inst_rows`;
+      `gfx_program_inst(idx)` returns the twin of a uDraw program (same fragment program / layout / blend; created on
+      first use, prewarmed with every prewarmed original; log `programs: N of M prewarmed + K instanced twins`).
+    - Submit: a candidate is an opaque or alpha-test item with a cached block, at most `inst_max_tris` triangles
+      after its LOD level, no second vertex stream, no bones, a program with a twin (point-light variants have none)
+      and no E5 program swap. Its key's low 24 bits (producer depth; opaque order is free on the TBDR) become
+      mesh index (13) | submesh (8) | LOD level (3), so a group is adjacent after the sort. A run of ≥ 2 equal-key
+      candidates of one (mesh, submesh, LOD) — at most 64 — is one `sceGxmDrawInstanced(TRIS, U16, ib, ic × r, ic)`
+      with the blocks copied into the frame ring. When the ring would keep less than 128 KB free (text uses ~123 KB),
+      the run draws item by item.
+    - Switches: Vita `ux0:data/opensk/gfx_inst.txt` = max triangles per instance (`0` = off; default 256; read at
+      gfx init, log `T-M2 instancing on (max 256 tris per instance)`); `osk_gfx_set_instancing(0/1)` suspends /
+      resumes (gpu_matrix variant `inst_off`); osk-sim `OSK_INST` (same values, mock mirror in mock_submit.c).
+      Not with the T-D1 per-draw cost variants (draw_dup / draw_split / draw_cpu_pad) or `gfx_sort_legacy`.
+    - `draw_calls` counts an instanced draw once. The governor still predicts per item (it over-estimates frames
+      with many instanced items, i.e. it may cull a little more than needed; no change to its decisions otherwise).
+  - Stats / route CSV (additive): `OskGfxExtraStats.prep_us` (key-build passes inside `sort_us`), `blk_builds`,
+    `inst_draws`, `inst_items`; route columns `sort_prep_us`, `blk_builds`, `inst_draws`, `inst_items` (HOST: mock
+    estimates via `osk_route_set_host_blocks(blk_builds, inst_draws, inst_items)`).
+  - HOST only: osk-sim `OSK_MOCK_DRAW_STATS=1` prints a `T-M2 draw structure` line at exit (block runs, unique refs,
+    same-ref merge, instancing potential, state-free draws, ≤ 64-tri draws).
+  - scripts/bench_slice.sh `--emu-file N=TEXT` (vita3k): stage `ux0:data/opensk/N` for the run, removed afterwards.

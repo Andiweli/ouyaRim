@@ -678,3 +678,40 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
        opensk_full folder.
   - Known gaps: voices_generic and actors/soundscape are the slice's whole-game converters, cloned rather than
     rebuilt. Coverage outside the slice has not been checked. More in BENCHMARK_RESULTS "T-WORLD".
+
+- **T-V3b + T-M2 static instancing (branch t3/reduce-draw-cost): submit CPU per draw and draw count. HOST + EMULATOR
+  done, HARDWARE A/B pending.**
+  - Details: BENCHMARK_RESULTS "T-V3b submit CPU + T-M2 static instancing", INTERFACES "Submit CPU cuts + static
+    instancing".
+  - Defaults now: all T-V3b parts on (`gfx_v3b.txt` bits 1 builder, 2 block cache, 4 prefetch, 8 LOD ranges), and
+    instancing on for items ≤ 256 tris.
+  - PREDICTED: bridge −0.9 to −1.15 ms CPU submit (T-V3b); −1.5 to −4.4 ms model cost on the exterior routes
+    (instancing; −0.5 to −2.4 ms if instanced triangles cost 2× on the GPU). HOST draws: bridge 1,140 → 789, approach
+    1,326 → 811.
+  - HARDWARE commands (lead, one session, Vita on the charger; compare only runs from this session):
+    1. Routes, control first, then the default, then each part alone, then the control again:
+       ```
+       scripts/vita_auto.sh --no-matrix --file gfx_v3b.txt=0 --file gfx_inst.txt=0 --tag m2_off
+       scripts/vita_auto.sh --no-matrix --no-build --tag m2_on
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_inst.txt=0 --tag m2_v3b_only
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_v3b.txt=0x3 --tag m2_v3b_noprefetch
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_v3b.txt=0 --file gfx_inst.txt=0 --tag m2_off2
+       ```
+       - Log lines: `diag: T-V3b submit parts 0x..`, `T-M2 instancing on (max 256 tris per instance)` (or `off`,
+         `gfx_inst.txt`), `programs: 51 of 51 prewarmed + 11 instanced twins`.
+       - Also the selftime line `T-V3b per-draw block: build X us, cached-block copy Y us per draw (T-V3 Z; ...)`.
+         PREDICTED build 0.5–1.0 µs and copy ~0.1 µs on HARDWARE; T-V3 measured 1.35.
+       - Compare per route: `sort_us`, `sort_prep_us`, `draw_us`, `(sort_us + draw_us) / draw_calls`, `draw_calls`,
+         `inst_draws` / `inst_items`, `blk_builds`, `gfx_wait_ms`, `gxm_stall_ms`, frame p50/p99, unsampled hitches,
+         and the GPU samples (`gpu_frame_ms`).
+       - Expected bridge: draw_calls 1,140 → ~790, inst_draws ~120, blk_builds ~530. CPU per draw well under the
+         HARDWARE T-V3 4.4 µs (draw loop) + 2.4 µs (sort).
+    2. Matrix (GPU time per pose with each part off):
+       ```
+       scripts/vita_auto.sh --no-routes --tag m2_matrix --file gpu_matrix.txt="$(printf 'variants baseline inst_off v3b_off baseline_end\npose approach_peak 14931 -48534 895 62 -5 12\npose riverwood_bridge 21600 -45600 -3 20 0 12\npose whiterun_vista 24500 -30500 1600 -15 -6 12')"
+       ```
+       - `inst_off` minus `baseline` = what instancing saves; `v3b_off` turns both T-V3b and instancing off.
+       - If `inst_off` is faster on the GPU (the per-instance attributes cost more per vertex than the draws saved),
+         try `--file gfx_inst.txt=64` (small meshes only), or set `GFX_INST_DEFAULT_TRIS` to 0.
+    3. Look at the bridge and the approach on screen with instancing on. Nothing should differ from `gfx_inst.txt=0`
+       (EMULATOR: only cloud and sway animation differed).

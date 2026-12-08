@@ -78,6 +78,9 @@ static const Variant k_variants[] = {
     {"lodblk_lod_off", OSK_GFX_DBG_LODBLK_LOD_OFF, 0, "T-D1: distant LOD blocks at full detail (meshes_lodblk.osk levels off)"},
     /* T-SPIKE: negative = what the frame-cost governor saves at the pose (gov_* log line: threshold, culled draws) */
     {"governor", OSK_GFX_DBG_GOVERNOR, 0, "T-SPIKE: frame-cost governor on (normal play default; off for the other variants)"},
+    /* T-V3b: positive = what the T-V3b submit CPU path saves (submit CPU ms; GPU scene time where submission paces it) */
+    {"v3b_off", OSK_GFX_DBG_V3B_OFF, 0, "T-V3b off: T-V3 block builder per draw, no block cache / prefetch, LOD ranges from CDRAM"},
+    {"inst_off", 0, 0, "T-M2 static instancing off (one draw per item)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -331,6 +334,7 @@ static void write_meta(void) {
 static void apply_variant_gfx(const Variant *v) {
     osk_gfx_set_debug(v->flags);
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
+    osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
     osk_gfx_set_vblank_interval(v->legacy ? 2 : 0);
     osk_gfx_set_gpu_timing_ex(v->legacy ? 6 : 1, !v->legacy);
 }
@@ -399,6 +403,7 @@ static void start_pose(const OskAppFrame *prev) {
 static void finish(void) {
     osk_gfx_set_debug(0);
     osk_gfx_set_governor(1);
+    osk_gfx_set_instancing(1);
     osk_gfx_set_gpu_timing_ex(0, 0);
     osk_gfx_set_vblank_interval(2);
     if (M.csv) fclose(M.csv);

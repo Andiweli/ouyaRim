@@ -433,6 +433,32 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx.dbg_sticky |= OSK_GFX_DBG_LODBLK_LOD_OFF;
             GFX_LOGI("diag: T-D1 LOD blocks at full detail (gfx_lodblk_off)");
         }
+        /* T-V3b: submit CPU parts for the run, GFX_V3B_* bit mask ("0" = the T-V3 submit path, "0xF" = all; default all) */
+        g_gfx.v3b = GFX_V3B_ALL;
+        {
+            SceUID fd = sceIoOpen("ux0:data/opensk/gfx_v3b.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                char buf[16] = {0};
+                sceIoRead(fd, buf, sizeof buf - 1);
+                sceIoClose(fd);
+                g_gfx.v3b = (u32)strtoul(buf, NULL, 0) & GFX_V3B_ALL;
+                GFX_LOGI("diag: T-V3b submit parts 0x%X (gfx_v3b.txt; 1 builder, 2 block cache, 4 prefetch, 8 LOD ranges)",
+                         (unsigned)g_gfx.v3b);
+            }
+        }
+        /* T-M2: static instancing for the run, max triangles per instance ("0" = off; default GFX_INST_DEFAULT_TRIS) */
+        g_gfx.inst_max_tris = GFX_INST_DEFAULT_TRIS;
+        {
+            SceUID fd = sceIoOpen("ux0:data/opensk/gfx_inst.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                char buf[16] = {0};
+                sceIoRead(fd, buf, sizeof buf - 1);
+                sceIoClose(fd);
+                g_gfx.inst_max_tris = (u32)strtoul(buf, NULL, 0);
+            }
+            GFX_LOGI("T-M2 instancing %s (max %u tris per instance%s)", g_gfx.inst_max_tris ? "on" : "off",
+                     (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "");
+        }
         gfx_drawblock_selftime();
     }
 
