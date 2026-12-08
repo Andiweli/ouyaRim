@@ -69,7 +69,7 @@ shots_done=""
 while [ $((SECONDS - start)) -lt "$timeout" ]; do
   sleep 1
   # QUICK mode: capture the emulator window while each verification scene is held on screen
-  for ph in gallery scene3d real; do
+  for ph in gallery scene3d real skin skin_pl; do
     case " $shots_done " in *" $ph "*) continue ;; esac
     if grep -aq "SHOW $ph" "$data/bench_gxm_log.txt" 2>/dev/null; then
       sleep 2

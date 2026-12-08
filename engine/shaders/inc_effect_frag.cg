@@ -1,13 +1,31 @@
 /* inc_effect_frag.cg - unlit effect fragment. Not a program.
  * Skyrim's effect PS: base texture * BaseColor * vertex colour, fog lerp (greyscale palette,
  * soft depth fade and membrane rim are dropped on Vita).
- * Options: OSK_ADDITIVE  additive blending: fog fades the effect out instead of tinting it. */
+ * Options: OSK_ADDITIVE    additive blending: fog fades the effect out instead of tinting it.
+ *          OSK_ALPHA_TEST  discard unless alpha > ref (opaque-pass effects without blending).
+ *          OSK_PALETTE     greyscale-to-palette (OSK_MAT_PALETTE_COLOR): rgb = palette(base.g, 0.5).rgb,
+ *                          and with PARAMS.y = 1 (PALETTE_ALPHA) a = palette(base.a, 0.5).a. Dependent
+ *                          reads; the v = 0.5 row is the converter's documented guess. */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOORD2,
-           uniform sampler2D uBase : TEXUNIT0) : COLOR
+           uniform sampler2D uBase : TEXUNIT0
+#ifdef OSK_PALETTE
+         , uniform sampler2D uPalette : TEXUNIT1
+#endif
+           ) : COLOR
 {
-    half4 c = (half4)tex2D(uBase, vUV) * vColor;
+    half4 b = (half4)tex2D(uBase, vUV);
+#ifdef OSK_PALETTE
+    b.rgb = (half3)tex2D(uPalette, float2(b.g, 0.5)).rgb;
+    if (uMat[OSK_M_PARAMS].y > 0.5)
+        b.a = (half)tex2D(uPalette, float2(b.a, 0.5)).a;
+#endif
+    half4 c = b * vColor;
+#ifdef OSK_ALPHA_TEST
+    if (c.a <= (half)uMat[OSK_M_PARAMS].x)
+        discard;
+#endif
 #ifdef OSK_ADDITIVE
     c.rgb = osk_grade(c.rgb) * (1.0 - vFog.a);
 #else

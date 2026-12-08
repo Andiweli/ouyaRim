@@ -1,0 +1,3 @@
+/* Unlit effect, alpha tested (BSEffectShader with NiAlphaProperty test only), opaque pass. */
+#define OSK_ALPHA_TEST 1
+#include "inc_effect_frag.cg"

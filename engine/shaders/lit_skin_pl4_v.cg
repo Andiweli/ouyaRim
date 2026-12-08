@@ -1,0 +1,4 @@
+/* lit_skin_v + 4 frame point lights per vertex (actors in interiors). Pair with lit_f / lit_at_f. */
+#define OSK_SKIN 1
+#define OSK_PL4 1
+#include "inc_lit_vert.cg"

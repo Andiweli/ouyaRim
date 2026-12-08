@@ -4,12 +4,16 @@
  * Options: OSK_SPEC  output the tangent-space half vector (specular)
  *          OSK_PL2   frame point lights 0,1 per pixel (tangent-space vectors pre-divided by the
  *                    radius so half precision never overflows), lights 2,3 per vertex
+ *          OSK_SKIN  OSK_VF_SKINNED: palette skinning (uBones) of position, normal and tangent
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
  *           TEXCOORD6 light 1 (PL2). */
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
+#ifdef OSK_SKIN
+          float4 aBones, float4 aWeights,
+#endif
           uniform float4 uModel[3],
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
@@ -26,13 +30,25 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
           )
 {
+#ifdef OSK_SKIN
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    float4 op = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    op = float4(dot(r0, op), dot(r1, op), dot(r2, op), 1.0);
+    float3 on = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+    float3 ot = float3(dot(r0.xyz, aTangent.xyz), dot(r1.xyz, aTangent.xyz), dot(r2.xyz, aTangent.xyz));
+    float3 wp = float3(dot(uModel[0], op), dot(uModel[1], op), dot(uModel[2], op));
+#else
+    float3 on = aNormal;
+    float3 ot = aTangent.xyz;
     float3 wp = osk_world_pos(aPos, uModel);
+#endif
     float4 cpos = osk_clip(wp);
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
 
-    float3 n = normalize(osk_world_dir(aNormal, uModel));
-    float3 t = normalize(osk_world_dir(aTangent.xyz, uModel));
+    float3 n = normalize(osk_world_dir(on, uModel));
+    float3 t = normalize(osk_world_dir(ot, uModel));
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
     vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(n, l));

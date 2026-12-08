@@ -23,7 +23,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 64
+#define GFX_MAX_PROGRAMS 128
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -75,6 +75,8 @@ enum {
 };
 
 enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4 };
+/* Any other NiAlphaProperty src/dst pair (0..10 each, NiAlphaProperty::AlphaFunction) as a blend id. */
+#define GFX_BLEND_NI(src, dst) (0x100 | (((src) & 0xF) << 4) | ((dst) & 0xF))
 
 /* Cached default-uniform locations: offset in 32-bit words, or -1 when the program lacks it. */
 enum {
@@ -88,12 +90,13 @@ typedef struct GfxUniform {
     const SceGxmProgramParameter *param;
     s16 offset;  /* words; valid only when f32 */
     u8 f32;      /* direct-write fast path allowed */
-    u8 comps;    /* component count * array size */
+    u16 comps;   /* component count * array size */
 } GfxUniform;
 
 typedef struct GfxProgram {
     char vname[32], fname[32];
-    u8 layout, blend, used, fold_dequant;
+    u8 layout, used, fold_dequant;
+    u16 blend;               /* GFX_BLEND_* or GFX_BLEND_NI(src, dst) */
     SceGxmShaderPatcherId vid, fid;
     const SceGxmProgram *vgxp, *fgxp;
     SceGxmVertexProgram *vp;
@@ -101,6 +104,7 @@ typedef struct GfxProgram {
     GfxUniform vu[GFX_UV_COUNT];
     GfxUniform fu[GFX_UF_COUNT];
     GfxUniform model;        /* E ABI: per-draw uModel[3] (camera-relative 3x4 world) */
+    GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     u8 has_vdefault, has_fdefault, discard;
     u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel */
@@ -109,6 +113,17 @@ typedef struct GfxProgram {
 
 /* Returns program index or -1. Shaders are looked up by blob name ("<vname>" / "<fname>"). */
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend);
+/* Program/texture/draw counters that OskRenderStats has no field for (logged + HUD). */
+typedef struct GfxExtraStats {
+    u32 skipped_fx;          /* submeshes never drawn: refraction-only / emitter / editor shapes (heuristic) */
+    u32 sky_draws;           /* built-in sky dome draws */
+    u32 skinned_draws;
+    u32 translucent_draws;
+    u32 point_lights;        /* frame point lights bound */
+    u32 ub_binds;            /* material uniform buffer rebinds */
+} GfxExtraStats;
+extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
+extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
 GfxProgram *gfx_program(int idx);
 int gfx_programs_init(void);
 void gfx_programs_shutdown(void);
@@ -139,7 +154,18 @@ typedef struct GfxSubDraw {
     const void *mat_ub;      /* E ABI: OskShMaterial block in GPU memory (uniform buffer 1) */
     OskGpuTexture layer[4];  /* terrain layers 1..4 (layer 0 = diffuse) */
     u16 material;            /* index into the mesh's OskMaterial[] (late texture binding) */
+    s16 program_pl;          /* point-light variant of `program` (used when the frame has point lights), -1 = none */
+    u16 bone_count;          /* skinned: palette size of this submesh (osk/skin.h OskSkinSubmesh.palette_count) */
+    s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
+                                holds the palette texture (OskMaterialTextures.env); -1 = none */
 } GfxSubDraw;
+
+/* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
+ * variant when the frame has point lights, else the base program. */
+static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
+    if (d->program_pal >= 0 && d->layer[0]) return d->program_pal;
+    return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+}
 
 typedef struct GfxMeshObj {
     GfxMem mem;              /* payload (header + tables + vertices + indices) */
@@ -172,6 +198,10 @@ const u16 *gfx_terrain_indices(u32 *count);
 /* Single-submesh mesh over caller-owned GPU memory (bench / built-in geometry). */
 OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, int layout, int program,
                                OskGpuTexture diffuse, u16 state, float alpha_ref);
+/* Built-in sky dome (gfx_sky.c): created at init, drawn by submit at the start of OSK_PASS_SKY. */
+int gfx_sky_init(void);
+/* Returns the dome mesh and the program to draw it with this frame (cloud variant when textures are set). */
+OskGpuMesh gfx_sky_mesh(int *program);
 
 /* ---- Global state ----------------------------------------------------------------------------- */
 typedef struct GfxState {
@@ -214,8 +244,9 @@ typedef struct GfxState {
     const void *cur_mat_ub;
 
     /* built-in programs */
-    int prog_clear, prog_text;
+    int prog_clear, prog_text, prog_fade;
     void *clear_tri;     /* static clear triangle vertices */
+    f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
 } GfxState;
 
 extern GfxState g_gfx;
@@ -223,6 +254,7 @@ extern GfxState g_gfx;
 /* submit/text internals */
 void gfx_state_reset(void);
 void gfx_clear_screen(void);
+void gfx_fade_screen(void);
 int gfx_text_init(void);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);

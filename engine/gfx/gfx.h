@@ -30,8 +30,10 @@ enum {
                                             (serialises CPU/GPU: benchmarks/diagnostics only) */
     OSK_GFX_F_NO_CLEAR = 1u << 1,        /* skip the colour clear (sky covers the screen) */
     OSK_GFX_F_FRONT_CW = 1u << 2,        /* front faces are clockwise in NDC (default: counter-clockwise) */
-    OSK_GFX_F_BRINGUP_SHADERS = 1u << 3  /* ignore Agent E's material programs; draw everything with the
+    OSK_GFX_F_BRINGUP_SHADERS = 1u << 3, /* ignore Agent E's material programs; draw everything with the
                                             bring-up shaders (debug / A-B comparisons) */
+    OSK_GFX_F_WORLD_ORDER = 1u << 4      /* use the producer's sort keys verbatim (default: opaque, terrain and
+                                            alpha-test passes are re-keyed by program/texture/mesh, see submit) */
 };
 
 typedef struct OskGfxConfig {
@@ -58,6 +60,23 @@ void osk_gfx_end_frame(void);
 
 /* Stats of the last completed osk_gfx_end_frame(). */
 const OskRenderStats *osk_gfx_stats(void);
+/* Renderer counters OskRenderStats has no field for (last completed frame). */
+typedef struct OskGfxExtraStats {
+    u32 skipped_submeshes;   /* submeshes disabled at mesh creation (refraction/emitter/editor heuristic, total live+dead) */
+    u32 sky_draws, skinned_draws, translucent_draws;
+    u32 point_lights;        /* point lights bound this frame (0 = no-point-light program variants) */
+    u32 ub_binds;            /* material uniform-buffer rebinds */
+} OskGfxExtraStats;
+const OskGfxExtraStats *osk_gfx_extra_stats(void);
+
+/* Sky: the renderer draws a built-in dome (OskFrameView sky/sun/cloud fields) at the start of OSK_PASS_SKY.
+ * Cloud layers are added when both textures are set (e.g. the current WTHR cloud textures, resolved by the
+ * asset layer); 0, 0 disables them. Handles must stay alive while set. */
+void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1);
+
+/* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
+ * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
+void osk_gfx_fade(f32 alpha);
 
 /* ---- Diagnostics / tooling (bench + loading screens) ---- */
 /* Frame counter of the frame being built (starts at 1) and last frame the GPU has finished. */

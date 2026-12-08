@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "shaders/embed_shaders.h"
+#include "shaders/shader_abi.h"
 #include "gfx_internal.h"
 
 typedef struct VAttr {
@@ -15,7 +16,7 @@ typedef struct VAttr {
 typedef struct VLayout {
     u16 stride, stride2;     /* stream 0 / stream 1 strides */
     u8 count;
-    VAttr a[6];
+    VAttr a[7];
 } VLayout;
 
 static const VLayout k_layouts[GFX_VL_COUNT] = {
@@ -24,9 +25,10 @@ static const VLayout k_layouts[GFX_VL_COUNT] = {
     [GFX_VL_STATIC_NM] = {24, 0, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
                                  {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
                                  {"aTangent", 20, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}}},
-    [GFX_VL_SKINNED] = {32, 0, 6, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+    [GFX_VL_SKINNED] = {32, 0, 7, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
                                {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
-                               {"aTangent", 20, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aWeights", 28, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
+                               {"aTangent", 20, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aBones", 24, SCE_GXM_ATTRIBUTE_FORMAT_U8, 4},
+                               {"aWeights", 28, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
     /* terrain: stream 1 = per-vertex splat weights of layers 1..4 (world.h weight_offset) */
     [GFX_VL_TERRAIN] = {16, 4, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
                                   {"aColor", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}, {"aWeights", 0, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}}},
@@ -53,7 +55,7 @@ typedef struct Registered {
     SceGxmShaderPatcherId id;
 } Registered;
 
-static Registered s_reg[64];
+static Registered s_reg[96];
 static u32 s_reg_count;
 static GfxProgram s_prog[GFX_MAX_PROGRAMS];
 
@@ -99,7 +101,7 @@ static void resolve_uniform(const SceGxmProgram *gxp, const char *name, GfxUnifo
     u->offset = (s16)sceGxmProgramParameterGetResourceIndex(p);
     u->f32 = sceGxmProgramParameterGetType(p) == SCE_GXM_PARAMETER_TYPE_F32;
     u32 arr = sceGxmProgramParameterGetArraySize(p);
-    u->comps = (u8)(sceGxmProgramParameterGetComponentCount(p) * (arr ? arr : 1));
+    u->comps = (u16)(sceGxmProgramParameterGetComponentCount(p) * (arr ? arr : 1));
 }
 
 static s8 resolve_sampler(const SceGxmProgram *gxp, const char *name) {
@@ -108,10 +110,27 @@ static s8 resolve_sampler(const SceGxmProgram *gxp, const char *name) {
     return (s8)sceGxmProgramParameterGetResourceIndex(p);
 }
 
+/* NiAlphaProperty::AlphaFunction -> GXM factor: 0 ONE 1 ZERO 2 SRC_COLOR 3 INV_SRC_COLOR 4 DEST_COLOR
+ * 5 INV_DEST_COLOR 6 SRC_ALPHA 7 INV_SRC_ALPHA 8 DEST_ALPHA 9 INV_DEST_ALPHA 10 SRC_ALPHA_SATURATE */
+static SceGxmBlendFactor ni_factor(int f) {
+    static const SceGxmBlendFactor k[11] = {
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_SRC_COLOR,
+        SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, SCE_GXM_BLEND_FACTOR_DST_COLOR,
+        SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_COLOR, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+        SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA,
+        SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, SCE_GXM_BLEND_FACTOR_SRC_ALPHA_SATURATE};
+    return (f >= 0 && f <= 10) ? k[f] : SCE_GXM_BLEND_FACTOR_ONE;
+}
+
 static void blend_info(int blend, SceGxmBlendInfo *b) {
     memset(b, 0, sizeof *b);
     b->colorMask = SCE_GXM_COLOR_MASK_ALL;
     b->colorFunc = b->alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    if (blend & 0x100) {
+        b->colorSrc = b->alphaSrc = ni_factor((blend >> 4) & 0xF);
+        b->colorDst = b->alphaDst = ni_factor(blend & 0xF);
+        return;
+    }
     switch (blend) {
     case GFX_BLEND_ADD:
         b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
@@ -188,6 +207,11 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
     for (int i = 0; i < GFX_UV_COUNT; i++) resolve_uniform(p->vgxp, k_vu_names[i], &p->vu[i]);
     for (int i = 0; i < GFX_UF_COUNT; i++) resolve_uniform(p->fgxp, k_fu_names[i], &p->fu[i]);
     resolve_uniform(p->vgxp, "uModel", &p->model);
+    resolve_uniform(p->vgxp, "uBones", &p->bones);
+    if (p->bones.param && (!p->bones.f32 || sceGxmProgramParameterGetArraySize(p->bones.param) < OSK_SKIN_PALETTE * 3)) {
+        GFX_LOGE("program %s: uBones must be float4[%d] in the default uniform buffer", vname, OSK_SKIN_PALETTE * 3);
+        p->bones.param = NULL;
+    }
     p->abi = p->model.param != NULL;
     if (p->abi && (!p->model.f32 || p->model.comps < 12)) {
         GFX_LOGE("program %s: uModel must be float4[3] in the default uniform buffer", vname);
@@ -212,7 +236,7 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
     strncpy(p->vname, vname, sizeof p->vname - 1);
     strncpy(p->fname, fname, sizeof p->fname - 1);
     p->layout = (u8)layout;
-    p->blend = (u8)blend;
+    p->blend = (u16)blend;
     p->used = 1;
     GFX_LOGI("program %d: %s + %s layout %d blend %d (vdef %u B, fdef %u B%s%s)", free_slot, vname, fname, layout, blend,
              sceGxmProgramGetDefaultUniformBufferSize(p->vgxp), sceGxmProgramGetDefaultUniformBufferSize(p->fgxp),
@@ -226,6 +250,8 @@ int gfx_programs_init(void) {
     GFX_LOGI("%u embedded GXP programs", n);
     g_gfx.prog_clear = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
     g_gfx.prog_text = gfx_program_get("bringup_text_v", "bringup_text_f", GFX_VL_TEXT, GFX_BLEND_ALPHA);
+    /* osk_gfx_fade overlay: the clear program with alpha blending (optional: -1 disables the fade) */
+    g_gfx.prog_fade = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
     return (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) ? 0 : -1;
 }
 

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <osk/skin.h>
 #include <osk/world.h>
 
 #include "gfx/gfx_texlayout.h"
@@ -48,23 +49,68 @@ static int has_blob(const char *n) { return osk_shader_blob(n, NULL) != NULL; }
 
 static int blend_from_ni(u8 src, u8 dst) {
     /* NiAlphaProperty: 0 ONE 1 ZERO 2 SRC_COLOR 3 INV_SRC_COLOR 4 DEST_COLOR 5 INV_DEST_COLOR
-     * 6 SRC_ALPHA 7 INV_SRC_ALPHA 8 DEST_ALPHA 9 INV_DEST_ALPHA 10 SRC_ALPHA_SATURATE */
+     * 6 SRC_ALPHA 7 INV_SRC_ALPHA 8 DEST_ALPHA 9 INV_DEST_ALPHA 10 SRC_ALPHA_SATURATE.
+     * The common pairs map onto the shared ids (fewer distinct fragment programs); every other pair is
+     * reproduced exactly with GFX_BLEND_NI. */
+    if (src == 6 && dst == 7) return GFX_BLEND_ALPHA;
     if (src == 6 && dst == 0) return GFX_BLEND_ADD_ALPHA;
     if (src == 0 && dst == 0) return GFX_BLEND_ADD;
     if (src == 4 && dst == 1) return GFX_BLEND_MUL;
-    return GFX_BLEND_ALPHA;
+    if (src > 10 || dst > 10) return GFX_BLEND_ALPHA;
+    return GFX_BLEND_NI(src, dst);
+}
+
+static int blend_is_additive(int blend) {
+    return blend == GFX_BLEND_ADD || blend == GFX_BLEND_ADD_ALPHA || ((blend & 0x100) && (blend & 0xF) == 0);
+}
+
+/* Submeshes that Skyrim never draws as surfaces (counted in osk_gfx_extra_stats().skipped_submeshes):
+ *  (a) OSK_MAT_REFRACTION (contract v1.3): refraction-only heat shimmer; there is no distortion pass yet.
+ *      The diffuse == normal test stays as a fallback for paks converted before v1.3.
+ *  (b) BSSkyShaderProperty shapes (OSK_MAT_SKY): sky-dome parts. sky_v treats geometry as directions
+ *      weighted by vertex colour, which these meshes do not carry, so the built-in dome (gfx_sky.c) replaces
+ *      them. TODO: draw meshes/sky/clouds.nif layers (sky_layer) once cloud textures are resolved.
+ * Editor markers and particle-emitter source shapes are dropped by the converter since v1.3, so the
+ * earlier osk-view-style effect heuristics (no NiAlphaProperty / untextured) are gone. */
+u32 g_gfx_skipped_submeshes;
+static int material_skipped(const OskMaterial *m) {
+    if ((m->flags & OSK_MAT_SKY) || m->shader_class == OSK_SHADER_SKY) return 1;
+    if (m->flags & OSK_MAT_REFRACTION) return 1;
+    if (!(m->flags & OSK_MAT_EFFECT) && m->diffuse_key && m->diffuse_key == m->normal_key) return 1;
+    return 0;
+}
+
+static f32 half_to_f32(u16 h) {
+    u32 s = (u32)(h & 0x8000u) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF, u;
+    if (!e) { /* zero / subnormal */
+        f32 v = (f32)m * (1.0f / 16777216.0f);
+        return s ? -v : v;
+    }
+    if (e == 31) u = s | 0x7F800000u | (m << 13);
+    else u = s | ((e + 112) << 23) | (m << 13);
+    f32 f;
+    memcpy(&f, &u, 4);
+    return f;
 }
 
 /* E program pairing for a material (see the pairing table in shader_abi.h). */
 static void abi_pair(const OskMaterial *m, int layout, int blend, const char **vs, const char **fs) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
-    int nm = layout == OSK_VF_STATIC_NM && (m->flags & OSK_MAT_NORMAL_MAP) && !at;
+    int nm = (layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) && (m->flags & OSK_MAT_NORMAL_MAP) && !at &&
+             !(m->flags & OSK_MAT_MODEL_SPACE_NORMALS);
+    if ((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) {
+        *vs = "effect_v";
+        if (blend == GFX_BLEND_NONE) *fs = "effect_at_f";
+        else *fs = blend_is_additive(blend) ? "effect_add_f" : "effect_f";
+        return;
+    }
+    if (layout == OSK_VF_SKINNED) { /* actors: skin / hair / armour */
+        *vs = nm ? "litnm_skin_v" : "lit_skin_v";
+        *fs = nm ? "litnm_f" : (at ? "lit_at_f" : "lit_f");
+        return;
+    }
     switch (m->shader_class) {
     case OSK_SHADER_FOLIAGE: *vs = "foliage_v"; *fs = at ? "lit_at_f" : "lit_f"; return;
-    case OSK_SHADER_EFFECT:
-        *vs = "effect_v";
-        *fs = (blend == GFX_BLEND_ADD || blend == GFX_BLEND_ADD_ALPHA) ? "effect_add_f" : "effect_f";
-        return;
     case OSK_SHADER_WATER: *vs = "water_v"; *fs = "water_f"; return;
     case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
     case OSK_SHADER_LOD:
@@ -79,9 +125,21 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
     }
 }
 
-static int material_program(const OskMaterial *m, int layout, u16 *state) {
+/* Point-light variant of a pairing (interiors). NULL vs = no variant (the base program is used). */
+static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const char **pfs) {
+    *pvs = NULL;
+    *pfs = fs;
+    if (!strcmp(vs, "lit_v")) *pvs = "lit_pl4_v";
+    else if (!strcmp(vs, "foliage_v")) *pvs = "foliage_pl4_v";
+    else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
+    else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_f"; }
+    else if (!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) { *pvs = "litnm_pl2_v"; *pfs = "litnm_pl2_f"; }
+}
+
+static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *program_pl) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
     int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
+    *program_pl = -1;
     if (m->shader_class == OSK_SHADER_WATER && blend == GFX_BLEND_NONE) blend = GFX_BLEND_ALPHA;
     *state = 0;
     if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
@@ -93,11 +151,33 @@ static int material_program(const OskMaterial *m, int layout, u16 *state) {
         const char *vs, *fs;
         abi_pair(m, layout, blend, &vs, &fs);
         if (has_blob(vs) && has_blob(fs)) p = gfx_program_get(vs, fs, layout, blend);
+        if (p >= 0) {
+            const char *pvs, *pfs;
+            abi_pair_pl(vs, fs, &pvs, &pfs);
+            if (pvs && has_blob(pvs) && has_blob(pfs)) *program_pl = (s16)gfx_program_get(pvs, pfs, layout, blend);
+        }
         if (p < 0 && (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM)) /* generic lit fallback */
             p = gfx_program_get("lit_v", at ? "lit_at_f" : "lit_f", layout, blend);
     }
     if (p < 0) p = gfx_program_get("bringup_static_v", at ? "bringup_alphatest_f" : "bringup_static_f", layout, blend);
     return p;
+}
+
+/* Greyscale-to-palette variant of a blended effect (OSK_MAT_PALETTE_COLOR), -1 = none. Selected per draw
+ * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
+ * raw greyscale texture * BaseColor. */
+static s16 palette_program(const OskMaterial *m, int layout, int base_program) {
+    if (base_program < 0 || !(m->flags & OSK_MAT_PALETTE_COLOR) || !(m->flags & OSK_MAT_ALPHA_BLEND) ||
+        (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
+        return -1;
+    int blend = blend_from_ni(m->blend_src, m->blend_dst);
+    const char *fs = blend_is_additive(blend) ? "effect_pal_add_f" : "effect_pal_f";
+    if (!has_blob("effect_v") || !has_blob(fs)) return -1;
+    return (s16)gfx_program_get("effect_v", fs, layout, blend);
+}
+
+static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
+    return (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
 }
 
 /* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
@@ -106,18 +186,45 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = pos_bias[i]; }
     b->v[OSK_M_POS_BIAS][3] = 1.0f;
     f32 emult = m->emissive[3];
+    int effect = (m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT;
     for (int i = 0; i < 3; i++) {
-        b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
+        /* Effects: EMIT is Skyrim's BaseColor * BaseColorScale (effect_v multiplies the texture by it), so
+         * it must not depend on GLOW; it was 0 for every effect before, which drew them black. */
+        if (effect) b->v[OSK_M_EMIT][i] = m->emissive[i] * (emult > 0.0f ? emult : 1.0f);
+        else b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
         b->v[OSK_M_SPEC][i] = (m->flags & OSK_MAT_SPECULAR) ? m->specular[i] : 0.0f;
     }
     b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
     b->v[OSK_M_PARAMS][1] = (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) ? 1.0f : 0.0f;
+    if (effect) b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
     b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
     b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;
     b->v[OSK_M_UV][2] = m->uv_offset[0];
     b->v[OSK_M_UV][3] = m->uv_offset[1];
+    /* effect view-angle falloff (shader_abi.h Effect block), disabled = (0, 1, 1, 1) */
+    b->v[OSK_M_EXTRA0][0] = 0.0f;
+    b->v[OSK_M_EXTRA0][1] = b->v[OSK_M_EXTRA0][2] = b->v[OSK_M_EXTRA0][3] = 1.0f;
+    if (effect && (m->flags & OSK_MAT_EFFECT_FALLOFF)) {
+        /* contract v1.3: specular[0..3] = falloff start cos, stop cos, start opacity, stop opacity */
+        f32 cs = m->specular[0], ce = m->specular[1], d = cs - ce;
+        if (d > 1e-4f || d < -1e-4f) {
+            b->v[OSK_M_EXTRA0][0] = 1.0f / d;
+            b->v[OSK_M_EXTRA0][1] = -ce / d;
+        } else { /* degenerate range: step at the start angle */
+            b->v[OSK_M_EXTRA0][0] = 1e4f;
+            b->v[OSK_M_EXTRA0][1] = -cs * 1e4f;
+        }
+        b->v[OSK_M_EXTRA0][2] = m->specular[2];
+        b->v[OSK_M_EXTRA0][3] = m->specular[3];
+    }
+    if (effect) { /* effects reuse specular[] for falloff: no specular colour */
+        b->v[OSK_M_SPEC][0] = b->v[OSK_M_SPEC][1] = b->v[OSK_M_SPEC][2] = 0.0f;
+    } else if (m->flags & OSK_MAT_SOFT_LIGHT) {
+        /* soft-light wrap (LightingEffect1, contract v1.3), consumed by the foliage programs */
+        b->v[OSK_M_PARAMS][2] = half_to_f32(m->param_h[0]);
+    }
     if (m->shader_class == OSK_SHADER_WATER) { /* defaults until WATR records reach the format (E's request 4) */
         const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.55f};
         const f32 refl[4] = {0.45f, 0.55f, 0.65f, 0.5f}, extra1[4] = {64.0f, 1.0f, 1.0f, 0.0f};
@@ -230,17 +337,36 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
     static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
+    /* skinned meshes: per-submesh palette sizes (osk/skin.h) */
+    const OskSkinSubmesh *skin_sub = NULL;
+    if (h->vertex_format == OSK_VF_SKINNED && (h->flags & OSK_MESH_F_SKINNED) && h->reserved[0] &&
+        (u64)h->reserved[0] + sizeof(OskSkinHeader) <= p->size && !(h->reserved[0] & 3)) {
+        const OskSkinHeader *sk = (const OskSkinHeader *)(base + h->reserved[0]);
+        if (sk->magic == OSK_SKIN_MAGIC && sk->version == OSK_SKIN_VERSION && sk->submesh_count == h->submesh_count &&
+            !(sk->palette_offset & 3) && (u64)sk->palette_offset + (u64)sk->submesh_count * sizeof(OskSkinSubmesh) <= p->size)
+            skin_sub = (const OskSkinSubmesh *)(base + sk->palette_offset);
+        else
+            GFX_LOGE("mesh_create: skinned mesh with an invalid OskSkinHeader (bind pose only)");
+    }
     for (u32 i = 0; i < h->submesh_count; i++) {
         GfxSubDraw *d = &subs[i];
         const OskMaterial *mt = h->material_count ? &mat[sm[i].material] : &k_default_mat;
         d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
         d->ib = (const u16 *)(base + h->index_offset) + sm[i].index_first;
         d->index_count = sm[i].index_count;
-        d->program = (s16)material_program(mt, h->vertex_format, &d->state);
+        d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl);
+        d->bone_count = 0;
+        if (h->vertex_format == OSK_VF_SKINNED) {
+            u32 bc = skin_sub ? skin_sub[i].palette_count : 1;
+            d->bone_count = (u16)(bc > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : bc);
+        }
+        d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program) : -1;
+        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
         d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
+        d->layer[0] = palette_texture(d, textures);
         build_material_block(&blocks[i], mt, h->pos_scale, h->pos_bias);
         d->mat_ub = &blocks[i];
         m->tri_count += sm[i].index_count / 3;
@@ -269,6 +395,7 @@ static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterial
     for (u32 k = 0; k < m->sub_count; k++) {
         m->subs[k].diffuse = textures[m->subs[k].material].diffuse;
         m->subs[k].normal = textures[m->subs[k].material].normal;
+        m->subs[k].layer[0] = palette_texture(&m->subs[k], textures);
     }
 }
 
@@ -464,20 +591,24 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         d->ib = (const u16 *)s_terrain_ib_mem.ptr;
         d->index_count = s_terrain_ib_count;
         d->program = (s16)prog;
+        d->program_pl = d->program_pal = -1;
         d->diffuse = layer_tex ? layer_tex[q][0] : 0;
         for (int l = 0; l < 4; l++) d->layer[l] = layer_tex ? layer_tex[q][l + 1] : 0;
-        /* material block: dequantisation + layer uv rows (q.xyz,1) -> world xy / tile (tiling scale is
-         * still to be measured, docs/visual VALIDATION.md; 512 units per repeat for now) */
+        /* material block: dequantisation + layer uv rows (q.xyz,1) -> uv, 24 repeats per cell side
+         * (docs/visual/TERRAIN_UV.md, same as osk-view --terrain-uv 24): u = (x - cell_x0) * 24/4096,
+         * v = -(y - cell_y0) * 24/4096 (texture v grows south). */
         OskShMaterial *b = &blocks[q];
         memset(b, 0, sizeof *b);
         for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = h->pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = h->pos_bias[i]; }
         b->v[OSK_M_POS_BIAS][3] = 1.0f;
         b->v[OSK_M_EMIT][3] = 1.0f;
         b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f;
-        b->v[OSK_M_EXTRA0][0] = m->uv_xform[0];
-        b->v[OSK_M_EXTRA0][3] = m->uv_xform[2];
-        b->v[OSK_M_EXTRA1][1] = m->uv_xform[1];
-        b->v[OSK_M_EXTRA1][3] = m->uv_xform[3];
+        const f32 uvs = 24.0f / (f32)OSK_CELL_SIZE;
+        const f32 x0 = (f32)h->grid_x * (f32)OSK_CELL_SIZE, y0 = (f32)h->grid_y * (f32)OSK_CELL_SIZE;
+        b->v[OSK_M_EXTRA0][0] = h->pos_scale[0] * uvs;
+        b->v[OSK_M_EXTRA0][3] = (h->pos_bias[0] - x0) * uvs;
+        b->v[OSK_M_EXTRA1][1] = -h->pos_scale[1] * uvs;
+        b->v[OSK_M_EXTRA1][3] = -(h->pos_bias[1] - y0) * uvs;
         d->mat_ub = b;
         m->tri_count += s_terrain_ib_count / 3;
     }
@@ -508,6 +639,7 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
     d->state = state;
     d->diffuse = diffuse;
     d->alpha_ref = alpha_ref;
+    d->program_pl = d->program_pal = -1;
     m->tri_count = index_count / 3;
     return handle;
 }

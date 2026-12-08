@@ -3,17 +3,18 @@
  * into the sky pass avoids two blended layers over most of the screen. */
 #include "inc_common.cg"
 
-half4 main(half3 vColor : TEXCOORD0, half3 vDir : TEXCOORD1
+half4 main(half3 vColor : TEXCOORD0, float3 vDir : TEXCOORD1
 #ifdef OSK_CLOUDS
            , float2 vCloud0 : TEXCOORD2, float2 vCloud1 : TEXCOORD3
            , uniform sampler2D uCloud0 : TEXUNIT0, uniform sampler2D uCloud1 : TEXUNIT1
 #endif
            ) : COLOR
 {
-    half4 sp = (half4)uFrame[OSK_F_SKY_PARAMS];
-    half mu = dot(normalize(vDir), (half3)uFrame[OSK_F_SUN_DIR].xyz);
-    half disc = smoothstep(sp.z, sp.y, mu);
-    half glow = (half)pow(saturate((float)mu), uFrame[OSK_F_SUN_DISC].w) * sp.w;
+    /* float: the disc's cos thresholds (0.9997..0.99996) are below half precision's step at 1.0 */
+    float4 sp = uFrame[OSK_F_SKY_PARAMS];
+    float mu = dot(normalize(vDir), uFrame[OSK_F_SUN_DISC_DIR].xyz);
+    half disc = (half)smoothstep(sp.z, sp.y, mu);
+    half glow = (half)(pow(saturate(mu), uFrame[OSK_F_SUN_DISC].w) * sp.w);
     half3 c = vColor + (half3)uFrame[OSK_F_SUN_DISC].rgb * (disc + glow);
 #ifdef OSK_CLOUDS
     {
