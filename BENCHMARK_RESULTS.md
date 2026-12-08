@@ -2479,3 +2479,15 @@ time. Expect the CPU morph to be slower on hardware than on HOST; there is no pr
 - Normals are not recomputed after morphing.
 - The confirm and name dialogs are plain boxes, not the original TextEntry/MessageBox art.
 - The save chunk has no HOST round-trip test through a real save, because that needs the chargen data.
+
+## 2026-12-09 External emittance (white LOD-window dashes) — EMULATOR + HOST
+
+- Hypothesis: the white dashes above Whiterun come from WRLODWindowGlow01 ("WhiterunLODlights"), an additive
+  BSEffectShaderProperty flagged External_Emittance. Its XEMI region weather's Sunlight row is black by day, so the
+  original hides it in daylight; we drew it at its stored emissive colour.
+- HOST (osk-sim flythrough, mock draw dump frame 900, hour 12): the window draw carries tint 000000ff (black, active).
+  World: 5213 emittance refs loaded.
+- EMULATOR (Vita3K, same flythrough, window shots 20-44 s, emittance.osk staged): no white dashes or glowing wall slits
+  above Whiterun (before: dashes in the 38 s and 44 s shots, governor on and off). Cost: one 128 B frame-ring copy per
+  tinted draw (a handful per frame); not measured on HARDWARE.
+- Decision: keep. Stage `~/OpenSK-Vita-data-emit/emittance.osk` to `ux0:data/opensk/emittance.osk`.
