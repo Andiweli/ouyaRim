@@ -16,8 +16,8 @@
 #define MAX_SLOTS 64
 #define SLOT_SHIFT 20
 #define TRI_MASK ((1u << SLOT_SHIFT) - 1u)
-#define NODE_CAP 8192           /* A* nodes per search (hash table 2x) */
-#define HASH_CAP 16384
+#define NODE_CAP 4096           /* A* nodes per search (hash table 2x) */
+#define HASH_CAP 8192
 #define MAX_TICKETS 32
 #define CACHE_ENTRIES 16
 #define CORRIDOR_MAX 256
@@ -542,7 +542,7 @@ void osk_nav_default_config(OskNavConfig *c) {
     c->max_cells = 32;
     c->ext_radius = 2;
     c->expansions_per_frame = 1024;
-    c->max_expansions = 6000;
+    c->max_expansions = 4000;
     c->agent_radius = 24.f;
     c->loads_per_update = 2;
 }
@@ -554,7 +554,7 @@ OskResult osk_nav_init(const OskNavConfig *cfg) {
     else osk_nav_default_config(&N.cfg);
     if (!N.cfg.max_cells || N.cfg.max_cells > MAX_SLOTS) N.cfg.max_cells = N.cfg.max_cells ? MAX_SLOTS : 32;
     if (!N.cfg.expansions_per_frame) N.cfg.expansions_per_frame = 1024;
-    if (!N.cfg.max_expansions || N.cfg.max_expansions > NODE_CAP) N.cfg.max_expansions = N.cfg.max_expansions ? NODE_CAP : 6000;
+    if (!N.cfg.max_expansions || N.cfg.max_expansions > NODE_CAP) N.cfg.max_expansions = N.cfg.max_expansions ? NODE_CAP : 4000;
     if (!N.cfg.loads_per_update) N.cfg.loads_per_update = 2;
     N.nodes = (Node *)malloc(sizeof(Node) * NODE_CAP);
     N.hash = (s32 *)malloc(sizeof(s32) * HASH_CAP);

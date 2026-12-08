@@ -361,7 +361,7 @@ static int count_furniture(const char *when) {
         if (!osk_actors_debug_info(i, &ai) || ai.furn_state < 3) continue;
         n++;
         g_furn_seen[ai.furn_kind & 15]++;
-        std::printf(" %08X:%s(%u)", ai.ref_id, kFurnName[ai.furn_kind % 15], ai.furn_state);
+        std::printf(" %08X:%s(%u)@%.0f,%.0f,%.0f", ai.ref_id, kFurnName[ai.furn_kind % 15], ai.furn_state, ai.pos[0], ai.pos[1], ai.pos[2]);
     }
     std::printf("  -> %d\n", n);
     return n;

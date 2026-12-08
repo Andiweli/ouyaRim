@@ -25,7 +25,7 @@ typedef struct OskNavConfig {
     u32 max_cells;               /* payload slots (default 32, max 64) */
     s32 ext_radius;              /* exterior: load cells within this many grid cells of the focus (default 2 -> 5x5) */
     u32 expansions_per_frame;    /* A* node expansions per osk_nav_update (default 1024) */
-    u32 max_expansions;          /* per query before giving up (default 6000) */
+    u32 max_expansions;          /* per query before giving up (default 4000, max 4096 = node pool) */
     f32 agent_radius;            /* portal shrink (default 24) */
     u32 loads_per_update;        /* exterior cell stream requests issued per update (default 2) */
 } OskNavConfig;

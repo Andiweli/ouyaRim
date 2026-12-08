@@ -135,7 +135,8 @@ typedef struct FurnClip {
     void *mem;
     f32 dpos[2], dyaw;          /* root motion over the whole clip (model space, +Y forward; yaw about +Z) */
     f32 pelvis_z;               /* pelvis height above the root at t = 0 (loop clips: sitting on the root vs above) */
-    u8 ok;
+    u64 key;                    /* source clip key */
+    u8 ok, shared;              /* shared: mem belongs to another set's FurnClip (same shared-folder clip) */
 } FurnClip;
 
 typedef struct AnimSet {
@@ -327,8 +328,24 @@ static void load_furn_clips(AnimSet *S, int female) {
             snprintf(b, sizeof b, "meshes/actors/character/animations/%s/%s.hkx", female ? "male" : "female", kFurnClips[u][c]);
             snprintf(d, sizeof d, "meshes/actors/character/animations/%s.hkx", kFurnClips[u][c]);
             const char *names[3] = {a, d, b};
-            /* the same shared clip binds to both human skeletons: reuse the male set's copy when present */
-            if (!clip_try(names, 3, &fc->mem, &fc->clip, &S->skel)) continue;
+            /* a shared-folder clip binds to both human skeletons: reuse another set's copy when it matches */
+            const FurnClip *other = NULL;
+            for (u32 si = 0; si < G.set_count && !other; si++) {
+                const AnimSet *o = &G.sets[si];
+                if (o == S || !o->furn) continue;
+                const FurnClip *oc = &o->furn[u * FC_COUNT + c];
+                if (oc->ok && !oc->shared && oc->key == osk_path_key(d) && osk_anim_clip_matches(&oc->clip, &S->skel)) other = oc;
+            }
+            if (other && !osk_assets_find(osk_path_key(a), NULL)) {
+                *fc = *other;
+                fc->shared = 1;
+                loaded++;
+                continue;
+            }
+            fc->key = 0;
+            for (int k = 0; k < 3 && !fc->key; k++)
+                if (clip_try(&names[k], 1, &fc->mem, &fc->clip, &S->skel)) fc->key = osk_path_key(names[k]);
+            if (!fc->key) continue;
             fc->ok = 1;
             loaded++;
             f32 dp[3] = {0, 0, 0}, yaw = 0.f;
@@ -1620,7 +1637,8 @@ void osk_actors_shutdown(void) {
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
     for (u32 i = 0; i < G.set_count; i++)
         if (G.sets[i].furn) {
-            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) free(G.sets[i].furn[k].mem);
+            for (int k = 0; k < FU_COUNT * FC_COUNT; k++)
+                if (!G.sets[i].furn[k].shared) free(G.sets[i].furn[k].mem);
             free(G.sets[i].furn);
         }
     if (G.nav_ok) osk_nav_shutdown();
