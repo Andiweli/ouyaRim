@@ -104,8 +104,9 @@ const char *osk_app_hud_text(void);
  * Riverwood debug start (no MQ101; the world/player state is whatever the caller restored, e.g. the boot snapshot).
  * Callers reset the rest of the session first (Vita: the New Game snapshot; osk-sim: fresh process). */
 void osk_app_new_game(int intro);
-/* T-NEWGAME: Game.ShowRaceMenu placeholder (character creation): open while a script waits for it. Input while open:
- * D-pad left/right race, CROSS accept (closes it and lets MQ101 continue). Quests and the world are paused meanwhile. */
+/* T-NEWGAME: Game.ShowRaceMenu opens the T-CHARGEN race menu (osk_app_request_race_menu(1)); the script continues when
+ * the platform reports the close (osk_app_race_menu_closed). Without chargen data this placeholder opens instead:
+ * D-pad left/right race, CROSS accept (closes it and lets MQ101 continue); quests and the world wait meanwhile. */
 typedef struct OskAppRaceMenu {
     int open;
     u32 race;                  /* RACE form id of the selection */

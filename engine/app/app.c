@@ -954,6 +954,8 @@ static void cb_npc_hit_player(void *user, u32 ref);
 static const char *items_prompt(void);                              /* I1 (items section) */
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
+static void quest_on_hit(u32 victim);                                /* T-QUEST: player hit an NPC */
+static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
 /* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
@@ -1180,6 +1182,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
         c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE; /* attacked: fights back */
         c->last_hit_t = 0.f;
         c->hits_taken++;
+        quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
         CB.npc_hits++;
         n++;
         if (r.killed) {
@@ -1204,7 +1207,7 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || ((c->flags & OSK_CBT_F_DEAD) && !e->killed)) return;
     if (e->hostile) c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE, c->last_hit_t = 0.f;
-    if (e->first) c->hits_taken++, CB.npc_hits++;
+    if (e->first) c->hits_taken++, CB.npc_hits++, quest_on_hit(ref);
     if (e->killed) {
         c->flags |= OSK_CBT_F_DEAD;
         osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
@@ -1442,15 +1445,23 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
+        if (alive && !(c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
+            OskQuestSys *qs = osk_quest_app_sys();
+            if (qs && osk_quest_actor_hostile(qs, c->ref_id)) c->flags |= OSK_CBT_F_HOSTILE;
+        }
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam &&
                      (d < 1024.f || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < 3000.f));
         if (engage) {
+            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
             osk_actors_set_combat_target(c->ref_id, A.player.pos, c->reach * 0.8f + CB.caps[i].radius);
         } else if (c->flags & OSK_CBT_F_IN_COMBAT) {
             osk_actors_set_combat_target(c->ref_id, NULL, 0.f);
-            if (!alive || CB.pc.dead) c->flags &= ~OSK_CBT_F_IN_COMBAT;
+            if (!alive || CB.pc.dead) {
+                c->flags &= ~OSK_CBT_F_IN_COMBAT;
+                if (alive) quest_on_combat(c->ref_id, 0);
+            }
         }
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && nm < OSK_HUD_MAX_MARKERS && d > 1.f)
             CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
@@ -1685,6 +1696,14 @@ static int q3_player_location(u32 *loc) {
 static void quest_on_kill(u32 victim, u32 killer) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_actor_killed(qs, victim, killer);
+}
+static void quest_on_hit(u32 victim) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_hit(qs, victim, 0x14u, 0);
+}
+static void quest_on_combat(u32 actor, int state) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_combat_state(qs, actor, state ? 0x14u : 0u, state);
 }
 static u32 quest_markers(OskHudMarker *out, u32 cap) {
     OskQuestSys *qs = osk_quest_app_sys();

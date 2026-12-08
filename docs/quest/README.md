@@ -264,10 +264,97 @@ Tests (HOST):
 - test_app_save: VM equality assertion.
 - No actor-module test: the actor tests need the real paks. The actor hook is exercised only by the app.
 
+## T-QUEST / T-NEWGAME: AI packages, triggers, vehicles, New Game (2026-12-09)
+
+Data: `quest_ai.osk` from `osk-questai --data <Skyrim Data> --out <data>/quest_ai.osk` (0.5 s HOST, 4.4 MB; format
+`shared/include/osk/records_ai.h`). Optional: without it, packages and trigger volumes are off, as before.
+
+| Table | Contents (current Skyrim.esm + Update.esm) |
+|---|---|
+| PKAI | 5961 packages with their procedure trees resolved through the template chain (21288 leaves, 89635 inputs) |
+| AICN | 32317 conditions (package, procedure and leaf conditions) in the OskRecCond layout |
+| QAPK | alias packages: 365 quests, 4125 entries |
+| SCAP | scene action packages: 560 scenes, 2987 entries |
+| NPKG | NPC_ package lists (4032 NPCs) |
+| TRIG | 3356 trigger volumes (box / sphere) with ref and base scripts |
+| DOOR | 1722 teleport doors (both ends) |
+| AREF | 13835 refs the procedures use (idle markers, furniture, markers) |
+| HRSE | 35 horse bases (ride-horse flag) |
+| QAFC | alias factions (ALFC): 140 quests, 1215 entries |
+
+Runtime (`engine/quest/quest_ai.c`, called from `osk_quest_sys_update`):
+- Tracked actors (up to 96): actors that fill an alias with packages, actors of a running scene's package action,
+  and the player while AI-driven.
+  - Stack: scene package action > alias packages (quest priority, then list order) > the NPC's own packages.
+  - Conditions and schedules are re-evaluated every 0.5 s, at most 16 actors per update (EvaluatePackage: at once).
+  - Procedures: travel, patrol, escort, follow(-to), sit, sleep, use idle marker, activate, acquire, hold, wait,
+    guard, sandbox, wander, force greet, use weapon/magic. Movement is logical (straight line at package speed,
+    door hops through DOOR). Live positions win when the game reports one.
+  - Events: OnPackageStart / End / Change and the PF fragments.
+- Trigger volumes every 0.1 s on a grid: OnTriggerEnter/Leave (TriggerActor, faction filters via ALFC).
+- Script events sent to the ref's scripts and to the alias scripts of every running quest holding the ref:
+  - activation (OnActivate, OnOpen), OnHit, OnCombatStateChanged, OnDeath / Kill();
+  - first-touch OnLoad, emulated animation events (OnAnimationEvent).
+- Natives:
+  - Actor.StartCombat / StopCombat / GetCombatTarget;
+  - Enable/DisablePlayerControls, SetPlayerAIDriven, ForceFirst/ThirdPerson (`player_controls` hook);
+  - Game.ShowRaceMenu (`race_menu` hook);
+  - Actor.SetVehicle and ObjectReference.TetherToHorse.
+- Vehicles: a tethered cart keeps its offset to the horse and turns with the horse's heading. Riders keep their seat
+  offset and are not stepped by packages. `ExitCartEnd` releases a rider. The player's seat is
+  `osk_quest_player_vehicle`, which the game places the player on every frame.
+- Player MoveTo: the `player_moved` hook teleports (same space) or travels (other space). The quest keeps the target
+  as the player position until the game reports a position within 512 units (at most 900 updates), so fragments right
+  after the MoveTo (MQ101 SetVehicle) see the new position.
+- Condition alias fill cost (story-event quest starts):
+  - conditions that need an actor skip non-actor rows;
+  - the aliases of one start with identical "closest" conditions share one scan (32 nearest candidates);
+  - an AND condition that ignores the subject (GetGlobalValue, GetStage...) is checked once;
+  - HasRefType uses a sorted (ref, type) index in the quest arena (9931 pairs, 79 KB).
+  - ALFC alias factions apply to actors only (markers used to pass GetInFaction).
+
+App side (`engine/app/app.c`, T-NEWGAME):
+- `osk_app_new_game(intro)`: quests and dialogue start from scratch, then MQ101 starts at stage 0 (intro = 1).
+- Hooks:
+  - player_moved: teleport or travel.
+  - player_controls: masks pad input and switches the camera.
+  - race_menu: `osk_app_request_race_menu(1)` (T-CHARGEN menu; MQ101 continues when the platform reports the close);
+    without chargen.osk, a placeholder (D-pad race, CROSS).
+  - message / fade: log only.
+- Positions: actors tracked by the quest AI belong to the quest. `q3_ref_position` reports none for them. The actor
+  module walks loaded ones to their quest position (navmesh path, `osk_actors_set_directive`), teleports when more
+  than 512 units off, and spawns quest-moved actors in the current location (`osk_actors_set_visitors`).
+- Vita: New Game → `osk_app_new_game(1)`. `ux0:data/opensk/riverwood_start.txt` keeps the old Riverwood start (and
+  opens the race menu at once). `intro.txt` boots straight into the intro and accepts the race menu after 5 s.
+- osk-sim: `--new-game` (stand still) and `--race-accept S`.
+
+HOST replay (osk-quest-replay, simulated player; `--then` chains quests):
+- MQ101 runs from stage 0 to 1000 with 82 natural stages, 0 forced, 9 scene phase timeouts.
+- The chain MQ101 → MQ102A → MQ102 ends in Riverwood. MQ102A: 4 natural / 9 forced; MQ102: 3 natural / 14 forced.
+  They wait on Hadvar's escort chatter triggers, which a straight-line walk misses (see Known gaps).
+
+Live app, HOST (`osk-sim --data ~/OpenSK-Vita-data-helgen/ --new-game --fast`):
+- MQ101 plays 0 → 160 with nothing forced: the cart ride, Helgen, the race menu, the execution scene and the
+  dragon attack.
+- At 160 the player gets movement back ("follow Hadvar/Ralof"). osk-sim stands still, so it stops there; a player
+  (or the replay bot) carries it to 1000.
+
+EMULATOR (Vita3K, muted, Helgen paks linked for the run): the cart ride through the forest, then Helgen with the
+captain's "Get these prisoners out of the carts" line; MQ101 0 → 70 in a 300 s run (emulator speed, not a
+measurement).
+
 ## Known gaps
-- Story events from the world: only CLOC (player location) and KILL (player combat kills) are sent. Script `Kill()`,
-  NPC-vs-NPC deaths, trigger volumes and the other event types (SCPT and ADIA aside) are not. Packages and triggers are not
-  simulated, so many stages still need forcing in the replay. The replay itself moves no player and kills nothing.
+- T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
+  app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
+  still force stages (FriendTravelChatter triggers). In the app, loaded actors use the navmesh; unloaded ones do not.
+- Combat is abstract in the replay (hits + kill after a few seconds). The app's combat sends no OnHit /
+  OnCombatStateChanged to the quest yet; StartCombat only marks hostility.
+- Story events sent: CLOC, KILL (player kills and script Kill()), SCPT, ADIA. Other event types are not sent.
+- A story-event quest start can still cost up to ~12 ms HOST in one frame (MQ101: three WIKill quests started by one
+  KILL event; failing first-match alias searches scan every actor). Time-slicing story events is the next step.
+- osk-sim cannot walk: the live intro stops where MQ101 gives the player control (stage 160).
+- Vehicles: the cart has no wheels/animation of its own (it is moved as a ref); seat offsets come from the positions
+  at SetVehicle time.
 - (H3) Generic dialogue voices for the slice's actors are in voices_generic.osk (see docs/audio/AUDIO_PLAN.md section 8);
   line timing uses the clip length (osk_audio_clip_duration) with the text estimate as fallback.
 - Dialogue does not freeze the player or turn the actor. (Q3: GetIsVoiceType/GetIsRace/GetIsSex use the traits NPC_.)
@@ -277,7 +364,5 @@ Tests (HOST):
 - Actor hook: quest state is polled every 15 frames. MoveTo into another location releases the actor; it reappears
   when the player gets there. Actor positions are not in the save beyond the quest's moved state.
 - Inventory is a count store. AddItem does not create real items and RemoveAllItems is unbound (default handler).
-- `MoveTo` on the player calls the `player_moved` hook, which the app does not wire yet. (Q3: world and actors read the
-  quest enable state and moved positions.)
 - Class payloads are read with synchronous pak reads when first used (at init, 523 classes for the start-game
   quests). Later first uses can cause a small hitch on Vita.
