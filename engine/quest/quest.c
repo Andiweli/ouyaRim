@@ -274,7 +274,14 @@ int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) {
         if (r && (r->flags & RS_DELETED)) return invert ? OSK_QREF_ENABLED : OSK_QREF_DISABLED;
         if (r && (r->flags & RS_DISABLED_SET)) return ((r->flags & RS_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
         const OskRecRefLoc *l = osk_q_refl(qs, ref);
-        if (!l || !l->enable_parent) return OSK_QREF_DEFAULT;
+        if (!l) return OSK_QREF_DEFAULT;
+        if (!l->enable_parent) {
+            /* root of an XESP chain: its initial state decides the children (CWWhiterunAttackSiegeEnabler starts
+             * disabled, so the siege smoke parented to it via CWOutsideFires is hidden at game start). A ref without
+             * an enable parent keeps its own flag (DEFAULT). */
+            if (!depth) return OSK_QREF_DEFAULT;
+            return ((l->flags & OSK_REFL_INITIALLY_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
+        }
         invert ^= (int)(l->enable_flags & 1); /* child = parent XOR opposite */
         ref = l->enable_parent;
     }
