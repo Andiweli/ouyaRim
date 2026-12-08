@@ -12,6 +12,7 @@
 #include "records_convert.h"
 #include "records_guard.h"
 #include <osk/records_quest.h>
+#include <osk/records_magic.h>
 #include "strings_table.h"
 #include "world_bsa_list.h"
 
@@ -155,6 +156,41 @@ static const std::map<u32, std::vector<Field>> &fields() {
         {fourcc_of("CLAS"), {FS(OskRecClas, name), FC(OskRecClas, teaches), FB(OskRecClas, max_training), FA(OskRecClas, skill_weights, 'B', 18),
                              FB(OskRecClas, health_weight), FB(OskRecClas, magicka_weight), FB(OskRecClas, stamina_weight),
                              FB(OskRecClas, flags), FF(OskRecClas, bleedout), FU(OskRecClas, voice_points)}},
+        // M1 magic tables (osk/records_magic.h)
+        {fourcc_of("SPEL"), {FS(OskRecSpel, name), FU(OskRecSpel, base_cost), FX(OskRecSpel, flags), FB(OskRecSpel, type),
+                             FB(OskRecSpel, cast_type), FB(OskRecSpel, delivery), FF(OskRecSpel, charge_time),
+                             FF(OskRecSpel, cast_duration), FF(OskRecSpel, range), FX(OskRecSpel, half_cost_perk),
+                             FX(OskRecSpel, equip_type), FX(OskRecSpel, menu_object), FS(OskRecSpel, desc), FE(OskRecSpel, effects, 4),
+                             FE(OskRecSpel, keywords, 1), FX(OskRecSpel, cond_mask)}},
+        {fourcc_of("MGEF"), {FS(OskRecMgef, name), FX(OskRecMgef, flags), FF(OskRecMgef, base_cost), FX(OskRecMgef, assoc_item),
+                             FD(OskRecMgef, skill), FD(OskRecMgef, resist_av), FX(OskRecMgef, casting_light), FF(OskRecMgef, taper_weight),
+                             FX(OskRecMgef, hit_shader), FX(OskRecMgef, enchant_shader), FU(OskRecMgef, min_skill), FU(OskRecMgef, area),
+                             FF(OskRecMgef, cast_time), FF(OskRecMgef, taper_curve), FF(OskRecMgef, taper_duration),
+                             FF(OskRecMgef, second_av_weight), FU(OskRecMgef, archetype), FD(OskRecMgef, actor_value),
+                             FX(OskRecMgef, projectile), FX(OskRecMgef, explosion), FB(OskRecMgef, cast_type), FB(OskRecMgef, delivery),
+                             FB(OskRecMgef, sound_level), FB(OskRecMgef, conditions), FD(OskRecMgef, second_av), FX(OskRecMgef, casting_art), FX(OskRecMgef, hit_art),
+                             FX(OskRecMgef, impact_data), FF(OskRecMgef, skill_usage_mult), FX(OskRecMgef, dual_cast),
+                             FX(OskRecMgef, enchant_art), FX(OskRecMgef, equip_ability), FX(OskRecMgef, perk),
+                             FA(OskRecMgef, sounds, 'X', 6), FE(OskRecMgef, keywords, 1)}},
+        {fourcc_of("ENCH"), {FS(OskRecEnch, name), FD(OskRecEnch, cost), FX(OskRecEnch, flags), FB(OskRecEnch, cast_type),
+                             FB(OskRecEnch, delivery), FB(OskRecEnch, type), FD(OskRecEnch, charge), FF(OskRecEnch, charge_time),
+                             FX(OskRecEnch, base_enchantment), FX(OskRecEnch, worn_restrictions), FE(OskRecEnch, effects, 4), FX(OskRecEnch, cond_mask)}},
+        {fourcc_of("SHOU"), {FS(OskRecShou, name), FX(OskRecShou, menu_object), FS(OskRecShou, desc), FA(OskRecShou, words, 'X', 3),
+                             FA(OskRecShou, spells, 'X', 3), FA(OskRecShou, recovery, 'F', 3)}},
+        {fourcc_of("WOOP"), {FS(OskRecWoop, name), FS(OskRecWoop, translation)}},
+        {fourcc_of("PROJ"), {FS(OskRecProj, name), FS(OskRecProj, model), FH(OskRecProj, flags), FH(OskRecProj, type),
+                             FF(OskRecProj, gravity), FF(OskRecProj, speed), FF(OskRecProj, range), FX(OskRecProj, light),
+                             FX(OskRecProj, muzzle_light), FX(OskRecProj, explosion), FX(OskRecProj, sound), FF(OskRecProj, fade_duration),
+                             FF(OskRecProj, impact_force), FF(OskRecProj, cone_spread), FF(OskRecProj, collision_radius),
+                             FF(OskRecProj, lifetime), FF(OskRecProj, relaunch_interval)}},
+        {fourcc_of("LIGH"), {FS(OskRecLigh, name), FS(OskRecLigh, model), FD(OskRecLigh, time), FU(OskRecLigh, radius),
+                             FA(OskRecLigh, color, 'B', 4), FX(OskRecLigh, flags), FF(OskRecLigh, falloff), FF(OskRecLigh, fov),
+                             FF(OskRecLigh, flicker_period), FF(OskRecLigh, flicker_intensity), FF(OskRecLigh, flicker_movement),
+                             FF(OskRecLigh, fade), FX(OskRecLigh, sound)}},
+        {fourcc_of("ARTO"), {FS(OskRecArto, model), FU(OskRecArto, art_type)}},
+        {fourcc_of("EXPL"), {FS(OskRecExpl, name), FS(OskRecExpl, model), FX(OskRecExpl, enchantment), FX(OskRecExpl, light),
+                             FX(OskRecExpl, sound1), FX(OskRecExpl, sound2), FX(OskRecExpl, spawn_projectile), FF(OskRecExpl, force),
+                             FF(OskRecExpl, damage), FF(OskRecExpl, radius), FX(OskRecExpl, flags)}},
         // Q1 quest tables (osk/records_quest.h)
         {fourcc_of("QUST"), {FS(OskRecQust, name), FS(OskRecQust, edid), FH(OskRecQust, flags), FB(OskRecQust, priority), FB(OskRecQust, type),
                              FX(OskRecQust, event), FE(OskRecQust, stages, 4), FE(OskRecQust, logs, 4), FE(OskRecQust, objectives, 8),
