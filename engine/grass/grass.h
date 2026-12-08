@@ -27,14 +27,17 @@ typedef struct OskGrassConfig {
     const OskGpuApi *gpu;         /* NULL disables grass */
     u32 enabled;                  /* default 1 */
     f32 spacing;                  /* candidate grid (units); 0 = OSKG recommended (64) */
-    f32 radius;                   /* grass radius (units); default 1536; 0 = OSKG recommended (2048) */
-    f32 fade_band;                /* fade over the last N units of the radius; default 512 */
+    f32 radius;                   /* grass radius (units); default 1280; 0 = OSKG recommended (2048) */
+    f32 fade_band;                /* alpha fade over the last N units of the radius; default 256 (narrow: alpha-tested
+                                   * fill costs ~15x opaque on hardware, distance thinning is done by density LOD) */
+    f32 far_density;              /* density LOD: fraction of blades kept in far chunks (hashed per blade); 0.35 */
+    f32 density_lod_distance;     /* chunks whose nearest point is beyond this draw only those blades; 384 */
     f32 density_scale;            /* probability multiplier k (1 = budget mode, (S/20)^2 = density-matched) */
     u32 max_chunks;               /* resident chunks (<= 32); default 16 */
     u32 max_instances_per_chunk;  /* default 768 */
     u32 max_verts_per_chunk;      /* default 16384 */
     u32 max_builds_per_frame;     /* default 1 */
-    u32 max_tris_drawn;           /* per-frame cap, nearest chunks first (whole chunks); default 20000; 0 = none */
+    u32 max_tris_drawn;           /* per-frame cap, nearest chunks first (whole chunks); default 12000; 0 = none */
     u32 staging_bytes;            /* terrain read staging heap; default 256 KB */
 } OskGrassConfig;
 
@@ -46,6 +49,7 @@ typedef struct OskGrassStats {
     u32 gpu_bytes;                /* synthetic mesh payloads resident */
     u32 skipped_water, skipped_budget;
     u32 chunks_over_budget;       /* visible chunks dropped this frame by max_tris_drawn */
+    u32 chunks_far;               /* chunks drawn at far density this frame */
 } OskGrassStats;
 
 void osk_grass_default_config(OskGrassConfig *cfg);

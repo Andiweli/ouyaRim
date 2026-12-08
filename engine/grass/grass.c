@@ -39,7 +39,8 @@ typedef struct Chunk {
     OskGpuMesh mesh;
     u32 bytes;
     u32 instances, tris;
-    u16 nsub;
+    u32 instances_far, tris_far; /* density LOD: tier-0 blades only */
+    u16 nsub;               /* 2 per group: [tier 0 | tier 1] */
     f32 bmin[3], bmax[3];
     u32 last_frame;
 } Chunk;
@@ -55,6 +56,7 @@ typedef struct TCache {
 
 typedef struct Inst { /* expansion scratch */
     u16 type;
+    u16 tier;              /* density LOD: 0 = kept at distance, 1 = near only */
     f32 m[12];
 } Inst;
 
@@ -83,14 +85,16 @@ static struct {
 void osk_grass_default_config(OskGrassConfig *c) {
     memset(c, 0, sizeof *c);
     c->enabled = 1;
-    c->radius = 1536.f;
-    c->fade_band = 512.f;
+    c->radius = 1280.f;
+    c->fade_band = 256.f;
+    c->far_density = 0.35f;
+    c->density_lod_distance = 384.f;
     c->density_scale = 1.f;
     c->max_chunks = 16;
     c->max_instances_per_chunk = 768;
     c->max_verts_per_chunk = 16384;
     c->max_builds_per_frame = 1;
-    c->max_tris_drawn = 20000;
+    c->max_tris_drawn = 12000;
     c->staging_bytes = 256u << 10;
 }
 
@@ -403,6 +407,7 @@ static u32 expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32
             terr_normal(&t2, n2);
             Inst *in = &G.inst[ni++];
             in->type = (u16)pick;
+            in->tier = gfrac(ghash(hp, 9, 10)) < G.cfg.far_density ? 0 : 1;
             inst_matrix(in->m, rot, sc, n2, (gt->flags & OSK_GRASSF_FIT_TO_SLOPE) != 0, px, py, z);
         }
     return ni;
@@ -433,30 +438,40 @@ static int chunk_build(Chunk *c) {
         return 1;
     }
     /* counting sort by type */
-    static u32 cnt[G_MAX_TYPES], start[G_MAX_TYPES];
+    static u32 cnt[G_MAX_TYPES], cnt0[G_MAX_TYPES], start[G_MAX_TYPES];
     memset(cnt, 0, sizeof cnt);
-    for (u32 i = 0; i < ni; i++) cnt[G.inst[i].type]++;
+    memset(cnt0, 0, sizeof cnt0);
+    for (u32 i = 0; i < ni; i++) {
+        cnt[G.inst[i].type]++;
+        cnt0[G.inst[i].type] += G.inst[i].tier == 0;
+    }
     /* groups = (type, source submesh); vertex budget */
-    typedef struct Grp { u16 type, sub; u32 inst_first, inst_count, vfirst, vcount, ifirst, icount; } Grp;
+    typedef struct Grp { u16 type, sub; u32 inst_first, inst_count, inst0, vfirst, vcount, ifirst, icount; } Grp;
     static Grp grp[G_MAX_SUBS];
     u32 ngrp = 0, nv = 0, nidx = 0, s = 0;
     for (u32 t = 0; t < G.ntypes; t++) {
         start[t] = s;
         s += cnt[t];
     }
-    /* stable reorder into the upper half of the instance scratch */
+    /* stable reorder into the upper half of the instance scratch: by type, tier-0 blades first within a type */
     Inst *dst = G.inst + G.cfg.max_instances_per_chunk;
     {
-        static u32 pos[G_MAX_TYPES];
-        memcpy(pos, start, sizeof pos);
-        for (u32 i = 0; i < ni; i++) dst[pos[G.inst[i].type]++] = G.inst[i];
+        static u32 pos0[G_MAX_TYPES], pos1[G_MAX_TYPES];
+        for (u32 t = 0; t < G.ntypes; t++) {
+            pos0[t] = start[t];
+            pos1[t] = start[t] + cnt0[t];
+        }
+        for (u32 i = 0; i < ni; i++) {
+            const Inst *in = &G.inst[i];
+            dst[in->tier ? pos1[in->type]++ : pos0[in->type]++] = *in;
+        }
     }
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
     for (u32 t = 0; t < G.ntypes; t++) {
         if (!cnt[t]) continue;
         const OskMeshHeader *mh = G.gt[t].mh;
         const OskSubmesh *sm = (const OskSubmesh *)((const u8 *)mh + mh->submesh_offset);
-        for (u32 k = 0; k < mh->submesh_count && ngrp < G_MAX_SUBS; k++) {
+        for (u32 k = 0; k < mh->submesh_count && ngrp < G_MAX_SUBS / 2; k++) {
             if (sm[k].material >= G_MAX_MATS) continue;
             u32 icount = cnt[t];
             u32 per_v = sm[k].vertex_count;
@@ -473,6 +488,7 @@ static int chunk_build(Chunk *c) {
             g->sub = (u16)k;
             g->inst_first = start[t];
             g->inst_count = icount;
+            g->inst0 = cnt0[t] < icount ? cnt0[t] : icount;
             g->vfirst = nv;
             g->vcount = icount * per_v;
             g->ifirst = nidx;
@@ -495,7 +511,7 @@ static int chunk_build(Chunk *c) {
         G.st.chunks_empty++;
         return 1;
     }
-    OskSynthLayout lay = osk_synth_layout(ngrp, ngrp, nv, nidx);
+    OskSynthLayout lay = osk_synth_layout(ngrp * 2, ngrp, nv, nidx);
     void *cookie = NULL;
     u8 *mem = (u8 *)G.cfg.gpu->mesh_alloc(G.cfg.gpu->user, lay.size, &cookie);
     if (!mem) {
@@ -522,7 +538,7 @@ static int chunk_build(Chunk *c) {
     OskSynthVert *ov = (OskSynthVert *)(mem + lay.vertex_offset);
     u16 *oi = (u16 *)(mem + lay.index_offset);
     static OskMaterialTextures tex[G_MAX_SUBS];
-    u32 tris = 0, inst_total = 0;
+    u32 tris = 0, inst_total = 0, tris_far = 0, inst_far = 0;
     for (u32 gi = 0; gi < ngrp; gi++) {
         const Grp *g = &grp[gi];
         const GType *gty = &G.gt[g->type];
@@ -533,13 +549,24 @@ static int chunk_build(Chunk *c) {
         u32 stride = mh->vertex_stride;
         const u8 *sv = mb + mh->vertex_offset + (size_t)sm->vertex_first * stride;
         const u16 *si = (const u16 *)(mb + mh->index_offset) + sm->index_first;
-        memset(&osm[gi], 0, sizeof osm[gi]);
-        osm[gi].vertex_first = g->vfirst;
-        osm[gi].vertex_count = g->vcount;
-        osm[gi].index_first = g->ifirst;
-        osm[gi].index_count = g->icount;
-        osm[gi].material = (u16)gi;
-        memcpy(osm[gi].sphere, h->sphere, sizeof osm[gi].sphere);
+        { /* submesh 2gi = tier-0 blades (drawn at every distance), 2gi+1 = tier-1 blades (near chunks only) */
+            u32 per_i = g->icount / g->inst_count, per_v = g->vcount / g->inst_count;
+            OskSubmesh *a = &osm[2 * gi], *b = &osm[2 * gi + 1];
+            memset(a, 0, sizeof *a * 2);
+            a->vertex_first = g->vfirst;
+            a->vertex_count = g->inst0 * per_v;
+            a->index_first = g->ifirst;
+            a->index_count = g->inst0 * per_i;
+            b->vertex_first = g->vfirst; /* indices are relative to the group's first vertex */
+            b->vertex_count = g->vcount;
+            b->index_first = g->ifirst + a->index_count;
+            b->index_count = g->icount - a->index_count;
+            a->material = b->material = (u16)gi;
+            memcpy(a->sphere, h->sphere, sizeof a->sphere);
+            memcpy(b->sphere, h->sphere, sizeof b->sphere);
+            tris_far += a->index_count / 3;
+            inst_far += g->inst0;
+        }
         omat[gi] = *srcm;
         omat[gi].flags = (srcm->flags & (OSK_MAT_VERTEX_COLOR)) | OSK_MAT_ALPHA_TEST | OSK_MAT_TWO_SIDED;
         if (!omat[gi].alpha_ref) omat[gi].alpha_ref = 128;
@@ -588,7 +615,9 @@ static int chunk_build(Chunk *c) {
     }
     c->mesh = gm;
     c->bytes = lay.size;
-    c->nsub = (u16)ngrp;
+    c->nsub = (u16)(ngrp * 2);
+    c->instances_far = inst_far;
+    c->tris_far = tris_far;
     c->instances = inst_total;
     c->tris = tris;
     memcpy(c->bmin, mn, sizeof mn);
@@ -666,7 +695,7 @@ static void select_chunks(const f32 cam[3]) {
 void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     if (!G.init || !v || !out) return;
     G.frame++;
-    G.st.chunks_drawn = G.st.instances_drawn = G.st.tris_drawn = G.st.draws = G.st.chunks_over_budget = 0;
+    G.st.chunks_drawn = G.st.instances_drawn = G.st.tris_drawn = G.st.draws = G.st.chunks_over_budget = G.st.chunks_far = 0;
     if (world_form != G.world) {
         if (world_form) grass_open(world_form);
         else grass_close();
@@ -680,7 +709,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         if (chunk_build(c) && !c->empty) builds++;
     }
     u32 resident = 0, nvis = 0;
-    struct { Chunk *c; f32 d, t; } vis[G_MAX_CHUNKS];
+    struct { Chunk *c; f32 d, t, rd; } vis[G_MAX_CHUNKS];
     for (u32 i = 0; i < G_MAX_CHUNKS; i++) {
         Chunk *c = &G.ch[i];
         if (!c->used || !c->mesh) continue;
@@ -688,9 +717,9 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         f32 dx = (c->bmin[0] + c->bmax[0]) * 0.5f - v->cam_pos[0], dy = (c->bmin[1] + c->bmax[1]) * 0.5f - v->cam_pos[1];
         f32 dz = (c->bmin[2] + c->bmax[2]) * 0.5f - v->cam_pos[2];
         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f, (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f,
-                      2048.f, v->cam_pos) > G.R)
-            continue;
+        f32 rd = rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f,
+                           (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f, 2048.f, v->cam_pos);
+        if (rd > G.R) continue;
         /* frustum: sphere around the chunk AABB against the clip planes of view_proj */
         f32 cxy[3] = {(c->bmin[0] + c->bmax[0]) * 0.5f, (c->bmin[1] + c->bmax[1]) * 0.5f, (c->bmin[2] + c->bmax[2]) * 0.5f};
         f32 ex = c->bmax[0] - c->bmin[0], ey = c->bmax[1] - c->bmin[1], ez = c->bmax[2] - c->bmin[2];
@@ -720,17 +749,26 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         vis[k].c = c;
         vis[k].d = dist;
         vis[k].t = t;
+        vis[k].rd = rd;
     }
     G.st.chunks_resident = resident;
     for (u32 n = 0; n < nvis; n++) {
         Chunk *c = vis[n].c;
         f32 t = vis[n].t;
-        if (G.cfg.max_tris_drawn && n > 0 && G.st.tris_drawn + c->tris > G.cfg.max_tris_drawn) {
+        /* density LOD: a chunk whose nearest point is beyond density_lod_distance draws only its tier-0 blades */
+        int far = G.cfg.density_lod_distance > 0.f && vis[n].rd > G.cfg.density_lod_distance;
+        u32 ctris = far ? c->tris_far : c->tris;
+        if (G.cfg.max_tris_drawn && n > 0 && !far && G.st.tris_drawn + ctris > G.cfg.max_tris_drawn) {
+            far = 1; /* over budget: thin to far density before dropping the chunk */
+            ctris = c->tris_far;
+        }
+        if (!ctris) continue;
+        if (G.cfg.max_tris_drawn && n > 0 && G.st.tris_drawn + ctris > G.cfg.max_tris_drawn) {
             G.st.chunks_over_budget++;
             continue;
         }
         u64 key = ((u64)OSK_PASS_ALPHA_TEST << OSK_SORT_PASS_SHIFT) | (u64)(u32)(t * 16777215.f);
-        for (u16 s = 0; s < c->nsub; s++) {
+        for (u16 s = 0; s < c->nsub; s += (u16)(far ? 2 : 1)) {
             if (out->count >= out->capacity) break;
             OskDrawItem *it = &out->items[out->count++];
             it->sort_key = key;
@@ -743,8 +781,9 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
             G.st.draws++;
         }
         G.st.chunks_drawn++;
-        G.st.instances_drawn += c->instances;
-        G.st.tris_drawn += c->tris;
+        G.st.chunks_far += far;
+        G.st.instances_drawn += far ? c->instances_far : c->instances;
+        G.st.tris_drawn += ctris;
     }
 }
 

@@ -1277,7 +1277,7 @@ const char *osk_app_hud_text(void) {
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
-             "trees %u blk %u inst (-%u cells)  water %u  ep-hidden %u  grass %u inst %u tris %u chunks (-%u) build max %u us\n"
+             "trees %u blk %u inst (-%u cells)  water %u  ep-hidden %u  grass %u inst %u tris %u chunks (%u far, -%u) build max %u us\n"
              "time %05.2f  weather %08x%s\n"
              "%s %08x  static col %u inst (%u pend)  plights %u  rooms %u/%u (-%u refs)  %s\n%s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
@@ -1291,7 +1291,7 @@ const char *osk_app_hud_text(void) {
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
              w->tree_blocks - w->tree_blocks_culled, w->tree_instances, w->tree_cells_hidden, w->water_draws,
              w->refs_hidden_enable, osk_grass_stats()->instances_drawn, osk_grass_stats()->tris_drawn,
-             osk_grass_stats()->chunks_drawn, osk_grass_stats()->chunks_over_budget, osk_grass_stats()->max_build_us,
+             osk_grass_stats()->chunks_drawn, osk_grass_stats()->chunks_far, osk_grass_stats()->chunks_over_budget, osk_grass_stats()->max_build_us,
              (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)",
              DR.interior ? "interior" : "world", (unsigned)A.frame.location_form, (unsigned)A.frame.static_instances,
              (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, w->rooms_visible,
