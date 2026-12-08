@@ -59,7 +59,7 @@ enum {
     C_MESH_KB, C_TEX_KB, C_TERRAIN_KB, C_GPU_KB, C_MAIN_KB,
     C_STREAM_KB, C_STREAM_QUEUE, C_STREAM_STALLS, C_CELL_HEAP_STALLS, C_BUDGET_STALLS, C_RES_FAIL, C_ALLOC_FAIL,
     C_GPU_ALLOC_FAIL,
-    C_DRAWS_OVERFLOW, C_GPU_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR, C_COUNT
+    C_DRAWS_OVERFLOW, C_GPU_US, C_UB_BINDS, C_SORT_US, C_DRAW_US, C_CAM_X, C_CAM_Y, C_CAM_Z, C_TRACK_ERR, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -67,12 +67,12 @@ static const char *const COLS[C_COUNT] = {
     "draw_calls", "triangles", "program_changes", "texture_changes", "visible_objects", "refs_pending",
     "cells_queued", "mesh_resident_kb", "tex_resident_kb", "terrain_resident_kb", "gpu_mem_used_kb",
     "mem_main_used_kb", "stream_read_kb", "stream_queue", "stream_stalls", "cell_heap_stalls",
-    "budget_stalls", "res_failures", "alloc_failures", "gpu_alloc_failures", "draws_overflow", "gpu_us", "cam_x", "cam_y", "cam_z", "track_err"};
+    "budget_stalls", "res_failures", "alloc_failures", "gpu_alloc_failures", "draws_overflow", "gpu_us", "ub_binds", "sort_us", "draw_us", "cam_x", "cam_y", "cam_z", "track_err"};
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
 #define ZONE_LAST C_GFX_SUBMIT
 #define COUNTER_FIRST C_DRAWS
-#define COUNTER_LAST C_GPU_US
+#define COUNTER_LAST C_DRAW_US
 
 typedef enum Phase { PH_INIT, PH_NEXT, PH_SETTLE, PH_APPROACH, PH_RECORD, PH_DONE } Phase;
 
@@ -514,6 +514,12 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_GPU_US] = g->gpu_frame_ms > 0 ? g->gpu_frame_ms * 1000.f : 0;
         /* the gfx zone includes waiting for a free display buffer (vsync): count submit only */
         row[C_CPU_MS] = sim + g->cpu_submit_ms;
+    }
+    const OskGfxExtraStats *gx = osk_gfx_extra_stats(); /* E4: material UB rebinds, submit split timers */
+    if (gx) {
+        row[C_UB_BINDS] = (f32)gx->ub_binds;
+        row[C_SORT_US] = (f32)gx->sort_us;
+        row[C_DRAW_US] = (f32)gx->draw_us;
     }
 #endif
     if (rs) {
