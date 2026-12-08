@@ -21,13 +21,15 @@ half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOO
 #ifdef OSK_PALETTE
     /* palette row v = base colour (vertex colour x BaseColor x scale): the gradients run dark -> light down v
      * (GradAmbFog01 black -> white), so a fixed v = 0.5 turned chimney smoke into dense mid-grey columns. Alpha-only
-     * palettes (SkyrimCloudLUT on sky/clouddistant*: u < 0.5 -> 0) make cloud banks wispy; without the lookup they
-     * drew as solid grey columns. The palette result is not multiplied by the colour again. */
-    half3 prgb = (half3)tex2D(uPalette, float2(b.g, saturate(vColor.r))).rgb;
-    half pa = (half)tex2D(uPalette, float2(b.a, saturate(vColor.a))).a;
-    half4 c;
-    c.rgb = uMat[OSK_M_PARAMS].w > 0.5 ? prgb : b.rgb * vColor.rgb;
-    c.a = uMat[OSK_M_PARAMS].y > 0.5 ? pa : b.a * vColor.a;
+     * palettes (SkyrimCloudLUT on sky/clouddistant*: u < 0.5 -> 0) thin the distant cloud banks out; they were
+     * ignored before. The palette result is not multiplied by the colour again. */
+    /* uniform branches: each dependent read runs only for the materials that use it (one read for the common
+     * colour-only or alpha-only palettes, as before this change for colour-only) */
+    half4 c = b * vColor;
+    if (uMat[OSK_M_PARAMS].w > 0.5)
+        c.rgb = (half3)tex2D(uPalette, float2(b.g, saturate(vColor.r))).rgb;
+    if (uMat[OSK_M_PARAMS].y > 0.5)
+        c.a = (half)tex2D(uPalette, float2(b.a, saturate(vColor.a))).a;
 #else
     half4 c = b * vColor;
 #endif
