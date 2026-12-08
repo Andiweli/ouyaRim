@@ -255,3 +255,6 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   (osk_gfx_suggest_budgets: mesh 31 / tex 52 / terrain 5 MB; Vita3K flythrough alloc failures 705 -> 0), resource.c fix
   (cached meshes pinned textures -> stuck requests), mip audit clean. scripts/stage_vita_hw.sh stages a hardware run
   (`--matrix --paks`). Next HARDWARE run: routes (5) + matrix, ~15 min.
+- User report 14:0x: streaming pop-in looks broken (objects appear white, then textured; scene fills slowly). Cause:
+  refs draw once the mesh is resident, missing textures use the white fallback; FIFO-ish request order. T-S1 launched
+  (draw-readiness gate / low-mip fallback, fade-in, importance-ordered requests + prefetch, throughput, counters).
