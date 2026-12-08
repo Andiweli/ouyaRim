@@ -8,6 +8,7 @@
 
 #include "asset/asset_shim.h"
 #include "world/cull.h"
+#include "world/lod_select.h"
 #include "world/world_landscape.h"
 
 #define NONE 0xFFFFFFFFu
@@ -60,6 +61,7 @@ typedef struct LodActive {
     u32 entry;
     OskResMesh mesh;
     u32 selected_frame;
+    f32 world[12]; /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation */
 } LodActive;
 
 typedef struct WorldState {
@@ -95,6 +97,7 @@ typedef struct WorldState {
     /* lod */
     LodActive *lod_active;
     u32 lod_active_count;
+    s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
     /* frame */
     u32 frame;
     u32 open_frame;         /* W.frame at the last osk_world_open* (fade grace) */
@@ -623,11 +626,29 @@ static void unload_detail(u32 idx) {
 }
 
 /* ---------------- LOD ---------------- */
+/* T-L1: world matrix of a LOD block. Kind 0 (.btr) vertices are local to the block's SW corner; kind 1 (.bto) are
+ * already in world space (identity). */
+static void lod_block_world(const OskWorldLodEntry *le, f32 w[12]) {
+    memset(w, 0, 12 * sizeof(f32));
+    w[0] = w[5] = w[10] = 1.0f;
+    if (le->kind == 0) {
+        w[3] = (f32)le->grid_x * OSK_CELL_SIZE;
+        w[7] = (f32)le->grid_y * OSK_CELL_SIZE;
+    }
+}
+
 static int lod_block_covered(u32 level, s32 bx, s32 by, u32 kind) {
-    if (level > 8) return 0;
     int any_detail = 0, all = 1;
-    for (s32 y = by; y < by + (s32)level; y++)
-        for (s32 x = bx; x < bx + (s32)level; x++) {
+    /* T-L1: only cells inside the grid can be loaded (loop clipped to it, so L16/L32 blocks are cheap). Terrain: a block
+     * reaching outside the grid has cells without real terrain, so it is never fully replaced (it used to be hidden,
+     * leaving a hole, e.g. the L4 row y -16..-14 below the region edge y -13). */
+    s32 x0 = bx > W.min_x ? bx : W.min_x, y0 = by > W.min_y ? by : W.min_y;
+    s32 x1 = bx + (s32)level < W.min_x + W.grid_w ? bx + (s32)level : W.min_x + W.grid_w;
+    s32 y1 = by + (s32)level < W.min_y + W.grid_h ? by + (s32)level : W.min_y + W.grid_h;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    if (kind == 0 && (x0 != bx || y0 != by || x1 != bx + (s32)level || y1 != by + (s32)level)) all = 0; /* part outside the grid */
+    for (s32 y = y0; y < y1; y++)
+        for (s32 x = x0; x < x1; x++) {
             u32 e = grid_entry(x, y);
             if (e == NONE) continue;
             const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
@@ -661,6 +682,7 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
             LodActive *la = &W.lod_active[W.lod_active_count++];
             la->entry = e;
             la->mesh = m;
+            lod_block_world(&W.lods[e], la->world);
             a = W.lod_active_count;
             W.lod_active_idx[e] = a;
         }
@@ -668,25 +690,14 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
     }
 }
 
-static f32 block_dist_cells(s32 bx, s32 by, u32 level) {
-    f32 cx = W.cam[0] / OSK_CELL_SIZE, cy = W.cam[1] / OSK_CELL_SIZE;
-    f32 dx = cx < bx ? (f32)bx - cx : cx > bx + (f32)level ? cx - (f32)bx - (f32)level : 0;
-    f32 dy = cy < by ? (f32)by - cy : cy > by + (f32)level ? cy - (f32)by - (f32)level : 0;
-    return sqrtf(dx * dx + dy * dy);
+static int lod_has(void *user, u32 level, s32 x, s32 y, u32 kind) {
+    (void)user;
+    return lod_find(level, x, y, kind) != NONE;
 }
 
-static void lod_select_block(u32 level, s32 bx, s32 by) {
-    f32 d = block_dist_cells(bx, by, level);
-    u32 si = level == 8 ? 0 : level == 16 ? 1 : 2;
-    if (level > 4 && d < W.cfg.lod_switch_cells[si]) {
-        s32 h = (s32)level / 2;
-        lod_select_block(level / 2, bx, by);
-        lod_select_block(level / 2, bx + h, by);
-        lod_select_block(level / 2, bx, by + h);
-        lod_select_block(level / 2, bx + h, by + h);
-        return;
-    }
-    lod_emit(level, bx, by, d);
+static void lod_emit_cb(void *user, u32 level, s32 x, s32 y, f32 dist_cells) {
+    (void)user;
+    lod_emit(level, x, y, dist_cells);
 }
 
 static void lod_release(u32 i) {
@@ -700,9 +711,28 @@ static void lod_release(u32 i) {
 static void lod_update(void) {
     W.stats.lod_selected = W.stats.lod_hidden = 0;
     if (!W.cfg.lod_enabled || W.mode != MODE_EXTERIOR || !W.hdr->lod_count) return;
-    s32 x0 = align_down(W.min_x, 32), y0 = align_down(W.min_y, 32);
-    for (s32 by = y0; by <= W.min_y + W.grid_h - 1; by += 32)
-        for (s32 bx = x0; bx <= W.min_x + W.grid_w - 1; bx += 32) lod_select_block(32, bx, by);
+    OskLodSelect sel;
+    memset(&sel, 0, sizeof sel);
+    sel.cam_x = W.cam[0] / OSK_CELL_SIZE;
+    sel.cam_y = W.cam[1] / OSK_CELL_SIZE;
+    memcpy(sel.switch_cells, W.cfg.lod_switch_cells, sizeof sel.switch_cells);
+    sel.near_x0 = W.lod_near[0], sel.near_y0 = W.lod_near[1], sel.near_x1 = W.lod_near[2], sel.near_y1 = W.lod_near[3];
+    sel.has = lod_has;
+    sel.emit = lod_emit_cb;
+    /* roots: the L32 blocks over the converted grid, or (lod_radius_cells > 0) every L32 block closer than that */
+    f32 rad = W.cfg.lod_radius_cells;
+    s32 x0, y0, x1, y1;
+    if (rad > 0.0f) {
+        x0 = align_down((s32)floorf(sel.cam_x - rad), 32), y0 = align_down((s32)floorf(sel.cam_y - rad), 32);
+        x1 = (s32)ceilf(sel.cam_x + rad), y1 = (s32)ceilf(sel.cam_y + rad);
+    } else {
+        x0 = align_down(W.min_x, 32), y0 = align_down(W.min_y, 32);
+        x1 = W.min_x + W.grid_w - 1, y1 = W.min_y + W.grid_h - 1;
+    }
+    for (s32 by = y0; by <= y1; by += 32)
+        for (s32 bx = x0; bx <= x1; bx += 32)
+            if (!(rad > 0.0f) || osk_lod_block_dist(sel.cam_x, sel.cam_y, bx, by, 32) < rad)
+                osk_lod_select_block(&sel, 32, bx, by);
     for (u32 i = 0; i < W.lod_active_count;) {
         if (W.frame - W.lod_active[i].selected_frame > W.cfg.lod_linger_frames) lod_release(i);
         else i++;
@@ -721,6 +751,11 @@ static Rect terrain_rect(s32 cx, s32 cy, s32 rad) {
         r.x1 = align_down(r.x1, 4) + 3;
         r.y1 = align_down(r.y1, 4) + 3;
     }
+    return r;
+}
+
+static Rect rect_union(Rect a, Rect b) {
+    Rect r = {a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1};
     return r;
 }
 
@@ -820,6 +855,10 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             }
             if (!s->terrain && (s->cstate == C_NONE || (s->cstate == C_MISSING && !keep_d))) slot_free(i);
         }
+        /* T-L1: every cell that may hold resident terrain or refs (keep regions + prediction): no LOD block above L4
+         * may overlap it, whatever lod_switch_cells says */
+        Rect nr = rect_union(rect_union(kt_c, wt_p), rect_union(kd_c, wd_p));
+        W.lod_near[0] = nr.x0, W.lod_near[1] = nr.y0, W.lod_near[2] = nr.x1, W.lod_near[3] = nr.y1;
         lod_update();
     }
     wl_update(cam_pos, W.frame);
@@ -1202,12 +1241,23 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         const OskWorldLodEntry *le = &W.lods[la->entry];
         f32 mn[3] = {(f32)le->grid_x * OSK_CELL_SIZE, (f32)le->grid_y * OSK_CELL_SIZE, W.lod_z[la->entry * 2]};
         f32 mx[3] = {mn[0] + le->level * OSK_CELL_SIZE, mn[1] + le->level * OSK_CELL_SIZE, W.lod_z[la->entry * 2 + 1]};
+        /* T-L1: the cell index only bounds blocks inside the converted region (elsewhere default land height +- one
+         * cell), and .bto objects (mountains) rise far above it or reach past the footprint: widen the box by the
+         * mesh's AABB, so a visible block is never culled */
+        f32 bmn[3], bmx[3];
+        if (osk_res_mesh_bounds(la->mesh, bmn, bmx) && bmn[0] <= bmx[0]) {
+            const f32 off[3] = {la->world[3], la->world[7], 0.0f};
+            for (u32 k = 0; k < 3; k++) {
+                if (bmn[k] + off[k] < mn[k]) mn[k] = bmn[k] + off[k];
+                if (bmx[k] + off[k] > mx[k]) mx[k] = bmx[k] + off[k];
+            }
+        }
         if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) {
             st->lod_culled++;
             continue;
         }
         f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
-        emit_mesh(out, la->mesh, NULL, sqrtf(dx * dx + dy * dy), v, (u8)le->level);
+        emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level);
     }
     wl_build_draws(v, &W.frustum, out, st); /* W2: tree LOD billboards + water planes */
     /* T-S1 time to scene complete: streak of builds with visible objects not drawable or cells/terrain loading */
@@ -1411,6 +1461,7 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->lod_switch_cells[0] = 8;
     c->lod_switch_cells[1] = 16;
     c->lod_switch_cells[2] = 32;
+    c->lod_radius_cells = 0.0f;
     c->lod_linger_frames = 30;
     c->batches_enabled = 1;
     c->batch_lod_enabled = 1;

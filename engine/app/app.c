@@ -2225,8 +2225,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
-    OSK_LOGI("app: object LOD switch cells %.1f %.1f %.1f", (double)wc.lod_switch_cells[0], (double)wc.lod_switch_cells[1],
-             (double)wc.lod_switch_cells[2]);
+    if (cfg->lod_radius_cells > 0.0f) wc.lod_radius_cells = cfg->lod_radius_cells;
+    OSK_LOGI("app: object LOD switch cells %.1f %.1f %.1f, radius %.1f", (double)wc.lod_switch_cells[0],
+             (double)wc.lod_switch_cells[1], (double)wc.lod_switch_cells[2], (double)wc.lod_radius_cells);
     if ((r = osk_world_init(&wc)) != OSK_OK) { OSK_LOGE("app: world init failed (%d)", (int)r); return r; }
     if ((r = osk_world_open(osk_synth_key(OSK_ASSET_WORLD, cfg->world_form_id, 0, 0))) != OSK_OK) {
         OSK_LOGE("app: world %08x open failed (%d)", (unsigned)cfg->world_form_id, (int)r);

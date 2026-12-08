@@ -447,7 +447,7 @@ named new field/flag rather than changing existing layouts.
     - The terrain index buffer is drawn in 4-quad column bands (ACMR 1.06 → 0.66).
   - `engine/app/app.h`: `OskAppConfig.lod_switch_cells[3]` (0 = world default {8,16,32}).
     - osk-sim reads `OSK_LOD_SWITCH="a b c"`; Vita reads `ux0:data/opensk/lod_switch_cells.txt`.
-    - Coarser values expose LOD-block artifacts (see BENCHMARK_RESULTS T-E6), so the default is unchanged.
+    - Coarser values exposed LOD-block artifacts in T-E6; root cause fixed in T-L1 (below), any value is now safe.
   - osk-sim:
     - `--pose X Y Z YAW PITCH HOUR WEATHER` (gpu_matrix poses).
     - `OSK_VCACHE_STATS=out.json` [`OSK_VCACHE_SKIP`, `OSK_VCACHE_LOD`, `OSK_VCACHE_LOD_PERSUB`]: post-transform
@@ -458,3 +458,19 @@ named new field/flag rather than changing existing layouts.
     - `osk-vcache [--names f] [--top N] [--json f] pak...`: per-pak ACMR/ATVR under FIFO 16/24/32 and LRU 16/32.
     - `osk-view --mesh-lod-px N`.
   - Route CSV appended columns: `pl_draws`, `mesh_lod_draws`, `mesh_lod_tris_saved` (Vita gfx).
+- **T-L1 distant LOD selection (engine/world, branch t3/fix-distant-lod-selection):**
+  - Draw items of LOD blocks now always carry a world matrix (`OskDrawItem.world != NULL`, `lod` = level): identity
+    rotation, translation = (grid_x, grid_y) * OSK_CELL_SIZE for kind 0 (.btr, block-local vertices per osk/world.h),
+    0 for kind 1 (.bto). Before, every .btr block was drawn at the world origin.
+  - `engine/world/lod_select.h` (new, header-only): `OskLodSelect` + `osk_lod_select_block()` is the quadtree world.c
+    runs. Rules: split below `lod_switch_cells`, **always split blocks above L4 that overlap the loaded-cell rect**
+    (terrain/detail keep regions + prediction), never split when a terrain child is missing (no holes). One quadtree for
+    .btr and .bto (matched levels).
+  - `lod_block_covered`: blocks of every level are tested (loop clipped to the grid); terrain blocks reaching outside
+    the converted grid are never treated as fully replaced (they were hidden: holes in all L4/L8 terrain LOD outside
+    the region).
+  - LOD frustum culling uses the union of the footprint box and the mesh AABB (`osk_res_mesh_bounds()`, new in
+    engine/asset/resource.h: object-space AABB from the mesh header, 0 until the metadata is parsed).
+  - `OskWorldConfig.lod_radius_cells` (default 0 = roots are the L32 blocks over the converted grid, unchanged);
+    > 0 = every L32 block closer than that (LOD beyond the grid). `OskAppConfig.lod_radius_cells`; the override takes an
+    optional 4th value (`OSK_LOD_SWITCH="a b c r"`, `lod_switch_cells.txt`).

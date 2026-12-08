@@ -377,3 +377,19 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     `gfx_param_buffer_mb` 32 vs 16.
   - **Finding for the world owner:** a coarser .bto switch (lod_switch_cells.txt "6 12 32" / "5 8 32") draws floating
     LOD geometry. Keep {8,16,32}.
+- T-L1 (branch t3/fix-distant-lod-selection, distant LOD selection):
+  - **Root cause of the floating LOD:** terrain LOD blocks (.btr, block-local vertices) were drawn with no world
+    matrix, so every one landed at the world origin. osk-view adds the offset, which is why it never reproduced it.
+    Fixed: LodActive.world.
+  - **Also fixed:**
+    - Terrain LOD blocks outside the converted grid were treated as covered, i.e. hidden (holes in all L4/L8
+      distant ground).
+    - New world/lod_select.h rule: blocks above L4 never overlap loaded cells, and no split into missing terrain.
+    - LOD frustum boxes include the mesh AABB (mountains were culled).
+  - **Tests:** test_world_lod_select (invariants), world_stream LOD matrix check.
+  - **HOST:** the default gains +5 to +10% triangles (previously missing geometry). "5 8 32" is now artifact-free in
+    Vita3K and gives −4.7 to −5.4% on the Riverwood routes vs the old default.
+    - **Proposed new default {5,8,32}, not applied** (motion popping unverified; needs a hardware A/B).
+  - **New knob:** `lod_radius_cells` (4th override value, default 0) draws LOD beyond the grid. Cost is in
+    BENCHMARK_RESULTS T-L1.
+  - **Open:** the animated vertical streaks in the horizon sky band are not LOD.
