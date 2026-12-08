@@ -2,16 +2,19 @@
  * Sequential phases. Entering a phase: start conditions (false = phase skipped), phase-begin fragment, start the
  * actions whose start phase it is. Dialogue actions pick the first INFO of their topic whose conditions pass for the
  * speaker (the actor alias), run its begin fragment (akSpeakerRef), last the line's duration (hook: voice clip length;
- * else a text-length estimate) and run its end fragment. Timer actions last their timer. Package actions do not block
- * (no AI yet) and stop at their end phase. A phase ends when its completion conditions pass (if it has any) or when
+ * else a text-length estimate) and run its end fragment. Timer actions last their timer. Package actions (T-QUEST,
+ * quest_ai.c) run the action's package on its actor and complete when the package completes; a package that can
+ * complete (travel, patrol, sit, activate ...) blocks its end phase until then, an ongoing one (hold, sandbox, follow)
+ * stops at its end phase. Without quest_ai.osk package actions do not block (Q2 behaviour). A phase ends when its completion conditions pass (if it has any) or when
  * every dialogue/timer action ending in it is done; cfg.scene_phase_timeout bounds the wait (counted in stats). */
 #include "quest/quest_internal.h"
 
 #include "core/log.h"
 
+#include <stdlib.h>
 #include <string.h>
 
-static int g_trace = 0;
+static int g_trace = -1;
 static const OskRecScen *scen(const OskQuestSys *qs, u32 scene) {
     return qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, scene) : NULL;
 }
@@ -34,7 +37,8 @@ int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_ind
     if (!r) return osk_q_kv((OskQuestSys *)qs, KV_SCENE_DONE, scene, 0, 0) != NULL; /* finished scene: all complete */
     const OskRecSceneAction *a = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
     for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
-        if (a[i].index == action_index) return r->act[i] == SA_DONE;
+        if (a[i].index == action_index)
+            return r->act[i] == SA_DONE || (r->act[i] == SA_RUNNING && a[i].type == OSK_SCEN_ACT_PACKAGE && r->act_left[i] < 0.f);
     return 0;
 }
 
@@ -105,6 +109,7 @@ static void start_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 
 static void finish_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a) {
     if (r->act[i] != SA_RUNNING) { r->act[i] = SA_DONE; return; }
     r->act[i] = SA_DONE;
+    if (a->type == OSK_SCEN_ACT_PACKAGE) osk_q_ai_scene_action_end(qs, r->scene, i);
     if (r->act_info[i] && qs->bind) {
         u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
         OskScriptValue arg = osk_script_obj(speaker, 0);
@@ -142,6 +147,9 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     qs->q2.scenes_started++;
     OSK_LOGI("quest: scene %08X start (quest %s, %u phases, %u actions)", (unsigned)scene, osk_quest_edid(qs, s->quest),
              (unsigned)s->phases.count, (unsigned)s->actions.count);
+    if (s->actions.count > OSK_Q_SCENE_ACTIONS)
+        OSK_LOGW("quest: scene %08X has %u actions, only the first %u run", (unsigned)scene, (unsigned)s->actions.count,
+                 (unsigned)OSK_Q_SCENE_ACTIONS);
     if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, scene, OSK_SCR_FK_BEGIN, 0);
     return 1;
 }
@@ -167,22 +175,49 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
             if (!r->scene) return;
         }
         r->phase_time += dt;
-        int busy = 0;
+        int busy = 0, busy_timed = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
             if (r->act[i] != SA_RUNNING) continue;
-            if (a[i].type == OSK_SCEN_ACT_PACKAGE) continue;
+            if (a[i].type == OSK_SCEN_ACT_PACKAGE) {
+                int blocking = 0, st = osk_q_ai_scene_action(qs, r->scene, i, &a[i], &blocking);
+                /* complete: the actor keeps its (finished) package until the action's end phase, as in Skyrim */
+                if (st == 1) r->act_left[i] = -1.f;
+                else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) busy = 1;
+                continue;
+            }
             r->act_left[i] -= dt;
             if (r->act_left[i] <= 0) finish_action(qs, r, s, i, &a[i]);
-            else if (a[i].end_phase == (u32)r->phase) busy = 1;
+            else if (a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
         }
         dt = 0;
         int done;
         if (p->done.count) done = osk_quest_cond_eval(qs, p->done, &ctx);
         else done = !busy;
-        if (!done && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
+        /* the quest's actors still travelling (the cart ride waits on its horses reaching road triggers): no timeout,
+         * up to OSK_Q_SCENE_TRAVEL_CAP x the timeout */
+        int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
+                         r->phase_time >= qs->cfg.scene_phase_timeout &&
+                         r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP && osk_q_ai_quest_travelling(qs, s->quest);
+        if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;
-            OSK_LOGI("quest: scene %08X phase %d timed out", (unsigned)r->scene, (int)r->phase);
+            OSK_LOGI("quest: scene %08X phase %d timed out (%.1f s)", (unsigned)r->scene, (int)r->phase, (double)r->phase_time);
+            if (g_trace) {
+                if (p->done.count) {
+                    const OskRecCond *c = osk_quest_cond_at(qs, p->done.first);
+                    for (u32 k = 0; c && k < p->done.count; k++)
+                        OSK_LOGI("TRACE   done cond func %u p1 %08X p2 %08X run %u ref %08X p3 %d op %u value %g", c[k].func,
+                                 c[k].param1, c[k].param2, c[k].run_on, c[k].reference, c[k].param3, c[k].op, (double)c[k].value.f);
+                }
+                for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
+                    if (r->act[i] != SA_RUNNING || a[i].end_phase != (u32)r->phase) continue;
+                    char buf[256];
+                    u32 actor = a[i].actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) : 0;
+                    osk_q_ai_debug(qs, actor, buf, sizeof buf);
+                    OSK_LOGI("TRACE   busy action %u type %u alias %d actor %08X left %.1f | %s", a[i].index, a[i].type,
+                             a[i].actor, actor, (double)r->act_left[i], buf);
+                }
+            }
         }
         if (!done) return;
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
@@ -195,6 +230,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
 }
 
 void osk_quest_scenes_update(OskQuestSys *qs, f32 dt) {
+    if (g_trace < 0) { const char *e = getenv("OSK_QUEST_TRACE"); g_trace = e && e[0] == '1'; }
     for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++)
         if (qs->scenes[i].scene) step_scene(qs, &qs->scenes[i], dt);
 }
@@ -207,4 +243,55 @@ void osk_q2_quest_started(OskQuestSys *qs, u32 quest) {
     const OskRecScen *rows = (const OskRecScen *)((const u8 *)qs->t.scen + h->rows_offset);
     for (u32 i = 0; i < h->count; i++)
         if (rows[i].quest == quest && (rows[i].flags & 0x1)) osk_quest_scene_start(qs, keys[i]);
+}
+
+/* Simulated player (replay bot): a running scene of `quest` (0 = any) whose current phase waits on GetDistance between
+ * the player and an actor ("come here": MQ101 KeepIntroScene, Hadvar cuts the bonds). Returns that actor (0 = none)
+ * and the distance the condition wants. */
+u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within) {
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        if (!s || (quest && s->quest != quest) || r->phase < 0 || r->phase >= (s32)s->phases.count || !r->phase_started) continue;
+        const OskRecScenePhase *p = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, s->phases, 6) + r->phase;
+        const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
+        for (u32 i = 0; c && i < p->done.count; i++) {
+            if (c[i].func != 1 /* GetDistance */ || (c[i].op != OSK_COND_LT && c[i].op != OSK_COND_LE)) continue;
+            u32 subj = c[i].run_on == OSK_COND_RUN_ALIAS && c[i].param3 >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)c[i].param3)
+                     : c[i].run_on == OSK_COND_RUN_REFERENCE ? c[i].reference
+                     : c[i].run_on == OSK_COND_RUN_SUBJECT ? OSK_PLAYER_REF : 0;
+            u32 other = subj == OSK_PLAYER_REF ? c[i].param1 : c[i].param1 == OSK_PLAYER_REF ? subj : 0;
+            if (!other || other == OSK_PLAYER_REF) continue;
+            if (within) *within = (c[i].flags & OSK_COND_F_USE_GLOBAL) ? 128.f : c[i].value.f;
+            return other;
+        }
+    }
+    return 0;
+}
+
+
+int osk_quest_scene_waiting_stage(OskQuestSys *qs, u32 quest, u32 *wait_quest, u32 *wait_stage) {
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        if (!s || (quest && s->quest != quest) || r->phase < 0 || r->phase >= (s32)s->phases.count || !r->phase_started) continue;
+        const OskRecScenePhase *p = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, s->phases, 6) + r->phase;
+        const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
+        for (u32 i = 0; c && i < p->done.count; i++) {
+            /* GetStageDone(quest, stage) == 1, or GetStage >= stage */
+            if (c[i].func == OSK_CF_GET_STAGE_DONE && c[i].op == OSK_COND_EQ && c[i].value.f == 1.f && !osk_quest_stage_done(qs, c[i].param1, c[i].param2)) {
+                *wait_quest = c[i].param1;
+                *wait_stage = c[i].param2;
+                return 1;
+            }
+            if (c[i].func == OSK_CF_GET_STAGE && c[i].op == OSK_COND_GE && !(c[i].flags & OSK_COND_F_USE_GLOBAL) &&
+                c[i].run_on == OSK_COND_RUN_SUBJECT && c[i].param1 &&
+                osk_quest_stage_done(qs, c[i].param1, (u32)c[i].value.f) == 0) {
+                *wait_quest = c[i].param1;
+                *wait_stage = (u32)c[i].value.f;
+                return 1;
+            }
+        }
+    }
+    return 0;
 }

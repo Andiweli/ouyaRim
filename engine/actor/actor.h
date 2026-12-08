@@ -81,6 +81,7 @@ typedef struct OskActorStats {
     u32 nav_requests, nav_paths, nav_failed; /* path tickets since init */
     u32 nav_us;              /* osk_nav_update (cell streaming + budgeted A*) last update */
     u32 path_following;      /* actors walking a navmesh path this update */
+    u32 quest_directed;      /* T-QUEST: walks started by quest package directives (osk_actors_set_directive) */
     u32 furn_picks, furn_entered; /* furniture markers reserved / entered since init */
     u32 furn_in_use;         /* actors sitting / sleeping / working this update */
     /* A1 */
@@ -180,8 +181,8 @@ void osk_actors_revive_all(void);
  * moved: a script moved the actor (MoveTo/SetPosition): pos/heading in world (exterior, cell 0) or interior cell.
  * Spawning skips disabled actors, spawns script-enabled initially-disabled placements, places moved actors at the
  * quest position; loaded actors are re-checked every 15 updates (disabled -> despawn, moved -> teleport, moved to
- * another location -> despawn). Not covered yet: actors moved INTO the current location from another one, and
- * scheduled actors that start disabled (no low-simulation state is created for them). */
+ * another location -> despawn). Actors moved INTO the current location from another one spawn when the app lists them
+ * (osk_actors_set_visitors). Not covered yet: scheduled actors that start disabled (no low-simulation state). */
 typedef struct OskActorRefState {
     s8 enable;
     u8 moved;
@@ -233,6 +234,19 @@ int osk_actors_is_dead(u32 ref_id);
  * resumes its package (travel re-planned, schedule re-checked at once). */
 void osk_actors_set_talking(u32 ref_id, const f32 listener[3]);
 u32 osk_actors_talking(void); /* ref currently talking, 0 none */
+/* T-QUEST: quest AI package directives (engine/quest osk_quest_ai_directive) for loaded actors. While a directive is
+ * set the actor's own schedule is suspended: it walks to `goal` (navmesh path, package speed 0 walk 1 jog 2 run 3 fast
+ * walk) and stays within `radius`; a moving goal (follow / escort the player) is re-planned every 128 units. kind 0 or
+ * d == NULL clears it (the schedule is re-picked at once). Unknown / unloaded refs are ignored. */
+typedef struct OskActorDirective {
+    u8 kind, speed, pad[2]; /* kind: 0 none, 1 go to / stay at goal */
+    f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
+    f32 radius;
+} OskActorDirective;
+void osk_actors_set_directive(u32 ref_id, const OskActorDirective *d);
+/* T-QUEST: refs a quest moved into the current location from another one (the ref state reports them moved here):
+ * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */
+void osk_actors_set_visitors(const u32 *refs, u32 n);
 
 /* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,
  * base records preferred over enchanted templates). rating = sum of ARMO armour ratings, pieces = items with a

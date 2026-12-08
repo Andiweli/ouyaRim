@@ -2491,3 +2491,125 @@ time. Expect the CPU morph to be slower on hardware than on HOST; there is no pr
   above Whiterun (before: dashes in the 38 s and 44 s shots, governor on and off). Cost: one 128 B frame-ring copy per
   tinted draw (a handful per frame); not measured on HARDWARE.
 - Decision: keep. Stage `~/OpenSK-Vita-data-emit/emittance.osk` to `ux0:data/opensk/emittance.osk`.
+
+## 2026-12-09 — T-QUEST / T-NEWGAME: AI packages, triggers, vehicles, New Game intro (HOST + EMULATOR; no hardware)
+
+Branch t3/quest-ai-intro-flow. Data: `~/OpenSK-Vita-data-helgen`: the shared paks plus quest_ai.osk and the Tamriel
+region x 0..11, y −25..0 (scripts/build_helgen_data.sh, 5 s HOST). Nothing in it is committed.
+
+**Hypothesis.** Most forced stages are stages whose trigger is not dialogue: AI packages finishing, trigger volumes,
+activation, combat and death events, scene phases waiting on those, and the player being moved or ridden by scripts.
+Simulating packages logically (no animation, straight-line walks, door hops) and sending the matching Papyrus events
+to the ref and its alias scripts should let MQ101 run without forcing. The cost should stay well under the 1.5 ms
+quest budget if work is time-sliced: 16 evaluations per update, triggers every 0.1 s, alias scan every 1 s.
+
+**Implementation.**
+- `osk-questai` → quest_ai.osk (records_ai.h).
+- engine/quest/quest_ai.c: package stack, procedures, trigger grid, animation-event emulation, vehicles, combat
+  events.
+- App:
+  - New Game, player MoveTo/controls/camera/race menu hooks;
+  - quest-owned actor positions → actor directives + visitors.
+- Replay bot:
+  - walks to scene goals, set-stage triggers and doors, follows greeters, trades hits;
+  - `--then` chain.
+- Details: docs/quest/README.md "T-QUEST / T-NEWGAME".
+
+**Test.**
+- osk-quest-replay, 400000-frame cap, same data dir for both binaries.
+- "Before" = the merge-base binary (115c651) on the same data: no AI runtime, forced = stages the replay had to set.
+- ctest 65/65.
+- osk-sim `--new-game`.
+- Vita3K via the scripts/vita3k_run.sh path, muted.
+
+**Measurement 1: HOST replay, natural / forced stages.**
+- "c" = the quest completed within the cap.
+- Frame µs = the replay's quest system per frame (VM + AI + scenes), HOST.
+
+| Quest | Before nat / forced (c) | After nat / forced (c) | After frame µs avg / p99 / max |
+|---|---|---|---|
+| MQ101 Unbound | 27 / 62 (1) | **82 / 0** (1) | 21.2 / 77 / 12903 |
+| MQ102A (Hadvar path) | 6 / 11 (1) | 6 / 11 (1) | 6.7 / 50 / 546 |
+| MQ102 Before the Storm | 4 / 18 (1) | 5 / 16 (1) | 6.5 / 49 / 358 |
+| MQ103 Bleak Falls Barrow | 3 / 7 (1) | 3 / 7 (1) | 16.5 / 68 / 1680 |
+| MS13 Golden Claw | 1 / 15 (1) | 1 / 15 (1) | 15.2 / 66 / 380 |
+| MS14 Laid to Rest | 1 / 17 (1) | 2 / 16 (1) | 11.9 / 56 / 447 |
+| MS11 Blood on the Ice | 4 / 16 (1) | 4 / 16 (1) | 15.3 / 66 / 1077 (before: max 251203) |
+| Favor104 (radiant favour) | 2 / 3 (1) | 2 / 3 (1) | 31.7 / 98 / 399 |
+| Favor017 (favour) | 2 / 2 (0) | 2 / 2 (0) | 38.1 / 131 / 384 |
+| FavorJobsBeggars (favour) | 0 / 0 (0) | 0 / 0 (0) | 44.4 / 143 / 337 |
+| FreeformRiverwood01 (misc) | 1 / 5 (0) | 1 / 5 (0) | 27.7 / 88 / 339 |
+
+- Chain MQ101 → MQ102A → MQ102 (`--then`):
+  - MQ101: 82 natural / 0 forced, ends at frame 50999 (850 s game).
+  - MQ102A: 4 / 9.
+  - MQ102: 3 / 14, ends in Riverwood.
+  - Frame avg 17.5 µs, p99 71, max 12520.
+- MQ101 before vs after:
+  - Before, 62 stages were forced: cart ride, execution, keep, cave, bear, exit.
+  - After: 0 forced and 9 scene phase timeouts. Those are ambient scenes plus DEDBB phase 9, which waits on stage 200 (the
+    player's Hadvar/Ralof choice, where the replay takes the other branch).
+- Other quests: the AI helps only MS14 and MQ102 by one stage. Their remaining forced stages are dialogue choices,
+  combat in dungeons (no abstract fights outside scene waits), escort chatter triggers missed by straight-line walks,
+  and objectives that need item pickups.
+
+**Measurement 2: worst frames (alias fills on story-event quest starts), HOST.**
+
+| Case | Before this pass | After |
+|---|---|---|
+| MQ101 one KILL event starting WIKill03/04/05 | 193 ms (WIKill05 fill 171 ms) | 12.9 ms (WIKill05 5.3 ms) |
+| MS11 MS11WuunferthArrest #2 (HasRefType) | 38.7 ms | 1.1 ms |
+
+Changes:
+- actor-only conditions skip non-actor rows;
+- identical "closest" alias searches of one start share one scan;
+- a failing subject-free AND condition skips the scan;
+- sorted HasRefType index;
+- GetIsVoiceType FLST memo.
+
+Side effect: ALFC alias factions no longer make markers pass GetInFaction. WIKill05 had filled MQ101PlayerMarker6
+(an XMarker) as a "witness"; it now fills actors.
+
+**Measurement 3: live app CPU, HOST.**
+- Setup: `osk-sim --data ~/OpenSK-Vita-data-helgen --new-game --frames 150000 --fast`; the HUD line's quest script µs, 49 samples per run.
+- The MQ101 intro is running:
+
+| Build | Quest update avg | Max sample | Peak |
+|---|---|---|---|
+| First app build (after the T-CHARGEN merge) | 318 µs | 805 µs | 11.8 ms |
+| Trigger / alias-package / position fixes, last run before the commit | 196 µs | 533 µs | 11.6 ms |
+| Committed build 96c552d, rerun | 167 µs | 505 µs | 11.5 ms |
+
+- `sample` of the committed build, in osk-sim samples (inclusive):
+  - osk_quest_ai_update 678;
+  - trigger volume checks (trig_check_ref) 397;
+  - alias load scan (load_scan) 177.
+- Triggers are still the largest part of the AI update.
+- The peak is the same story-event start as Measurement 2.
+
+**Measurement 4: memory, HOST, same on Vita.**
+- Quest state block: 462 KB → 758 KB (the `quest: ... state` log line).
+- Loaded quest data: +4.5 MB (quest_ai.osk is read whole).
+
+**Measurement 5: EMULATOR (correctness only; Vita3K speed is not a measurement).**
+- Setup:
+  - intro.txt boot; the Helgen paks + quest_ai.osk + chargen paks linked into ux0 for the run only, then restored;
+  - three `|C|` write-protect lines, the same count as other agents' normal runs.
+- 300 s run: the cart ride through the forest with the other prisoners, then Helgen with "Imperial Captain: Get these
+  prisoners out of the carts. Move it!"; MQ101 0 → 70.
+- 420 s run with chargen data:
+  - "Wait. You there. Step forward.";
+  - Game.ShowRaceMenu opens the T-CHARGEN race menu at 321.7 s, accepted by the test hook after 5 s;
+  - MQ101 continues to 82.
+- No crash.
+
+**PREDICTED HARDWARE.** Not measured; no hardware run in this task. What to watch:
+- the story-event quest start peak: 12.9 ms HOST, expected several times longer on the Vita CPU;
+- the quest update average (196 µs HOST in the intro).
+The HANDOFF commands record both.
+
+**Decision.**
+- Keep: MQ101 runs unforced in the replay and plays in the live app up to the point where the player gets control.
+- Next:
+  - time-slice story-event quest starts (one start per update) before shipping the intro on hardware;
+  - escort/follow walks on the navmesh in the logical simulation (MQ102A chatter triggers).

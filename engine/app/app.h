@@ -98,6 +98,24 @@ int osk_app_activate(void);
 OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading);
 /* Short multi-line HUD text (stats), valid until the next call. */
 const char *osk_app_hud_text(void);
+/* T-NEWGAME: a truly new game. Quests (and dialogue) are re-initialised from scratch (start-game quests queued again);
+ * intro = 1 also starts MQ101 at stage 0, whose fragments put the player on the prisoner cart near Helgen
+ * (Game.GetPlayer().MoveTo -> travel), drive the cart ride (AI-driven player), open the race menu, ... intro = 0 is the
+ * Riverwood debug start (no MQ101; the world/player state is whatever the caller restored, e.g. the boot snapshot).
+ * Callers reset the rest of the session first (Vita: the New Game snapshot; osk-sim: fresh process). */
+void osk_app_new_game(int intro);
+/* T-NEWGAME: Game.ShowRaceMenu opens the T-CHARGEN race menu (osk_app_request_race_menu(1)); the script continues when
+ * the platform reports the close (osk_app_race_menu_closed). Without chargen data this placeholder opens instead:
+ * D-pad left/right race, CROSS accept (closes it and lets MQ101 continue); quests and the world wait meanwhile. */
+typedef struct OskAppRaceMenu {
+    int open;
+    u32 race;                  /* RACE form id of the selection */
+    const char *race_name;
+    u32 index, count;
+} OskAppRaceMenu;
+const OskAppRaceMenu *osk_app_race_menu(void);
+/* Accept the race menu (also what CROSS does while it is open). */
+void osk_app_race_menu_accept(void);
 void osk_app_shutdown(void);
 
 /* ---- pause / save / load (U1, engine/save format; see the section at the end of app.c) ---- */

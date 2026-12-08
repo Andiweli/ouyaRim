@@ -757,3 +757,70 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - No age or facial-hair colour.
     - Confirm and name dialogs are plain boxes.
     - The MQ101 hook (`Game.ShowRaceMenu` → `osk_app_request_race_menu(1)`) is for T-QUEST to wire.
+
+- 2026-12-09 T-QUEST / T-NEWGAME (branch t3/quest-ai-intro-flow, not merged):
+  - What was added:
+    - quest AI packages, trigger volumes, vehicles (cart/horse/riders) and combat → quest events;
+    - New Game plays MQ101 from stage 0: cart ride, Helgen, race menu (T-CHARGEN) via `Game.ShowRaceMenu`, execution,
+      Alduin;
+    - `riverwood_start.txt` keeps the old debug start: Riverwood, then the race menu at once.
+  - Details: docs/quest/README.md "T-QUEST / T-NEWGAME", INTERFACES "Quest AI packages…", BENCHMARK_RESULTS
+    2026-12-09 T-QUEST.
+  - Results: HOST + EMULATOR only (MQ101 82 natural / 0 forced in the replay; app intro to stage 160 in osk-sim).
+    No HARDWARE run yet.
+  - Data (personal use, never committed; ~/OpenSK-Vita-data is not written). `<Skyrim>` =
+    `~/Library/Application Support/Steam/steamapps/common/Skyrim`.
+    1. `scripts/build_helgen_data.sh`
+       - Uses the existing tools (osk-world, osk-mesh, osk-collision, osk-navmesh, osk-textail).
+       - Converts Tamriel cells x 0..11, y −25..0 (Helgen to Whiterun) into `~/OpenSK-Vita-data-helgen`, about 5 s
+         HOST.
+       - Every other pak is a symlink to ~/OpenSK-Vita-data.
+    2. `build/host/tools/oskc/osk-questai --data "<Skyrim>/Data" --out ~/OpenSK-Vita-data-helgen/quest_ai.osk`
+       (4.4 MB, 0.5 s).
+    3. Chargen paks: the T-CHARGEN steps above, then link them:
+       `ln -s ~/OpenSK-Vita-data-chargen/{chargen,chargen_tex,racemenu}.osk ~/OpenSK-Vita-data-helgen/`.
+       Without them, a placeholder race box is shown.
+  - Staging (USB). The helgen meshes.osk (364 MB) and textures.osk (596 MB) are over the 64 MB WiFi cap.
+    1. `OSK_DATA=~/OpenSK-Vita-data-helgen scripts/stage_vita_hw.sh /Volumes/<vita> --no-routes --paks`
+       - Copies every changed pak, following the links: quest_ai.osk, the chargen paks, and the larger
+         world_tamriel / meshes / textures / collision / navmesh / textures_tail paks.
+       - The region contains the Riverwood slice, so routes still work.
+       - Go back to the slice paks with the same command without `OSK_DATA`.
+    2. Install the VPK it copies, from VitaShell.
+  - HARDWARE commands:
+    1. Unattended intro run (WiFi; deploys eboot.bin only, paks already staged):
+       `scripts/vita_auto.sh --no-matrix --no-routes --tag intro --file intro.txt=600`
+       - `intro.txt` boots straight into New Game.
+       - The race menu is accepted after 5 s.
+       - After 600 s of game time (first number in the file; frame dt is clamped to 0.1 s), the app logs
+         `intro: done after …` and writes run_done.txt (`intro 1`). vita_auto then collects the results.
+       - Read in bench/hardware/…_intro/log.txt:
+         - `intro: frame N MQ101 stage S MQ102 stage S` every 600 frames: the stage progression. EMULATOR reached
+           70 at 300 s and 82 at 420 s.
+         - The HUD `quests running … script N us (peak N)` lines: quest CPU on HARDWARE. HOST was 167 µs avg,
+           11.5 ms peak.
+         - `chargen: race menu closed`.
+         - Any `W script error`.
+    2. Manual check, paks staged, no trigger file:
+       - Title → New Game: the cart ride starts.
+       - "Step forward" opens the race menu. After Done, the execution scene continues, then the dragon.
+       - Control returns in the keep (stage 160).
+       - Walk out with Ralof or Hadvar: MQ101 should complete at the Helgen exit and MQ102 start. The replay does this;
+         the app has not been walked that far yet (osk-sim cannot walk).
+    3. Old debug start: `riverwood_start.txt` (any content) in ux0:data/opensk.
+  - HOST checks:
+    - Replay: `build/host/bench/script/osk-quest-replay --data ~/OpenSK-Vita-data-helgen/ --quest 0x3372B --then 0x2BF9C --then 0x4E50D --frames 400000`.
+      - Other quests: `--quest 0x<id>`, e.g. MQ103 D0800, MS13 39645, MS14 25F3E, Favor104 6FD35.
+      - Read the `HOST replay Q2:` line for natural / forced.
+    - Live app: `build/host/engine/app/osk-sim --data ~/OpenSK-Vita-data-helgen/ --new-game --frames 150000 --fast`.
+  - EMULATOR recipe (shared ux0; restore everything afterwards):
+    1. Take /tmp/osk_vita3k.lock.
+    2. Point the six region paks in Vita3K's ux0:data/opensk at the helgen dir.
+    3. Link quest_ai.osk and the chargen paks there.
+    4. Write intro.txt (`40` for a short run).
+    5. Run `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk --seconds 420 --out <scratch>/emu`.
+    6. Restore the links and remove intro.txt, quest_ai.osk and the chargen links.
+  - Known gaps: docs/quest/README.md "Known gaps".
+    - Packages are simulated logically, with straight walks and no real AI combat.
+    - Story-event quest starts can take 12.9 ms HOST in one frame; time-slicing is the next step.
+    - Other quests are still mostly forced at dialogue choices and dungeon combat.

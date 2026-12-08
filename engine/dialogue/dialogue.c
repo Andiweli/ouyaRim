@@ -90,6 +90,7 @@ static int scene_audible(u32 speaker) {
 }
 
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info);
+static int force_greet_hook(void *user, u32 actor, u32 topic);
 
 OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     osk_dialogue_shutdown();
@@ -118,6 +119,7 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     osk_quest_sys_get_hooks(qs, &hk);
     D.prev_hooks = hk;
     hk.scene_line = scene_line_hook;
+    hk.force_greet = force_greet_hook;
     osk_quest_sys_set_hooks(qs, &hk);
     D.ok = 1;
     OSK_LOGI("dialogue: %u topics, %u top-level, %u hello, %u idle (%.2f ms)", n, D.ntop, D.nhello, D.nidle,
@@ -391,6 +393,28 @@ int osk_dialogue_begin(u32 actor) {
     D.st.greetings_missing++;
     enter_choosing(NULL);
     return D.state != ST_IDLE;
+}
+
+int osk_dialogue_begin_topic(u32 actor, u32 topic) {
+    u32 info = D.ok && topic ? osk_dialogue_pick_info(topic, actor) : 0;
+    if (!info) return osk_dialogue_begin(actor);
+    if (D.state != ST_IDLE) osk_dialogue_end();
+    memset(&D.view, 0, sizeof D.view);
+    D.speaker = actor;
+    snprintf(D.name, sizeof D.name, "%s", osk_quest_ref_name(D.qs, actor));
+    D.view.active = 1;
+    D.view.speaker = actor;
+    D.view.speaker_name = D.name;
+    D.view.line = "";
+    D.st.conversations++;
+    OskStoryEvent ev = {OSK_FOURCC('A', 'D', 'I', 'A'), PLAYER_REF, actor, osk_quest_player_location(D.qs), 0, 0, 0, 0};
+    osk_quest_story_event(D.qs, &ev);
+    return say(topic, info);
+}
+static int force_greet_hook(void *user, u32 actor, u32 topic) {
+    (void)user;
+    if (D.state != ST_IDLE) return 0; /* the player is talking already: the greeter waits its turn */
+    return osk_dialogue_begin_topic(actor, topic);
 }
 
 void osk_dialogue_end(void) {

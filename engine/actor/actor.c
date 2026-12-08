@@ -249,6 +249,9 @@ typedef struct Actor {
     u8 furn_clip;                  /* FC_* playing */
     u8 q_moved;                    /* Q3: quest MoveTo position applied (q_pos) */
     f32 q_pos[3];
+    /* T-QUEST: quest AI package directive (osk_actors_set_directive): overrides the schedule while set */
+    u8 q_dir, q_speed, q_furn, pad_q;
+    f32 q_goal[3], q_radius, q_req[3];
     /* A1 */
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
     u8 talking, collapse, talk_mode, pad_a1;
@@ -985,6 +988,30 @@ static void cand_from_list(const void *tab, const OskRecList *l, const f32 cam[3
     }
 }
 
+/* T-QUEST: actors a quest moved into this location from elsewhere (osk_actors_set_visitors) */
+#define MAX_VISITORS 64
+static u32 g_visitors[MAX_VISITORS], g_nvisitors;
+void osk_actors_set_visitors(const u32 *refs, u32 n) {
+    if (n > MAX_VISITORS) n = MAX_VISITORS;
+    memcpy(g_visitors, refs, n * sizeof(u32));
+    g_nvisitors = n;
+}
+static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
+    for (u32 k = 0; k < g_nvisitors; k++) {
+        u32 id = g_visitors[k];
+        const OskRecActorRef *r = achr_row(id);
+        if (!r || !(r->flags & OSK_ACTOR_F_HAS_LOOK) || is_spawned(id)) continue;
+        OskActorRefState qst;
+        ref_state(id, &qst);
+        if (!qst.moved || !ref_state_here(&qst)) continue;
+        if (!((r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) ? qst.enable != 1 : qst.enable == 0)) continue;
+        f32 dx = qst.pos[0] - cam[0], dy = qst.pos[1] - cam[1], d2 = dx * dx + dy * dy;
+        int dup = 0;
+        for (u32 i = 0; i < *nc && !dup; i++) dup = cand[i].id == id;
+        if (d2 <= r2 && !dup) cand_add(cand, nc, id, d2);
+    }
+}
+
 static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     int interior = G.loc.cell != 0;
     f32 sr2 = interior ? 1e12f : G.cfg.spawn_radius * G.cfg.spawn_radius, dr2 = G.cfg.despawn_radius * G.cfg.despawn_radius;
@@ -1008,6 +1035,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
                 if (l) cand_from_list(G.actc, l, cam, sr2, cand, &nc);
             }
     }
+    cand_from_visitors(cam, sr2, cand, &nc); /* T-QUEST */
     for (u32 i = 0; i < G.sim_count; i++) { /* scheduled actors whose low state is here */
         const OskSimActor *sm = &G.sims[i];
         if (!sm->row || sm->slot || !osk_sched_loc_eq(sm->loc, G.loc)) continue;
@@ -1476,6 +1504,27 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     OskSimActor *sm = sim_of(a);
     if (combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
     if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
+    /* T-QUEST: a quest package directs this actor: walk there (navmesh path), then stay around it */
+    if (a->q_dir) {
+        f32 gx = a->q_goal[0] - a->pos[0], gy = a->q_goal[1] - a->pos[1];
+        f32 rx = a->q_goal[0] - a->q_req[0], ry = a->q_goal[1] - a->q_req[1];
+        int far = gx * gx + gy * gy > a->q_radius * a->q_radius;
+        int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
+        if (far && (a->furn_state == FS_NONE || a->furn_state == FS_GOTO) && (a->mode != MODE_TRAVEL || moved)) {
+            if (a->furn_state) furn_cancel(a);
+            memcpy(a->home, a->q_goal, sizeof a->home);
+            memcpy(a->q_req, a->q_goal, sizeof a->q_req);
+            a->home_radius = a->q_radius < 256.f ? a->q_radius : 256.f;
+            a->travel = TRAVEL_HOME;
+            a->mode = MODE_TRAVEL;
+            a->speed_class = a->q_speed;
+            a->hidden_t = a->blocked_t = 0.f;
+            move_to(a, a->q_goal[0], a->q_goal[1], a->q_goal[2]);
+            G.stats.quest_directed++;
+        } else if (far && a->furn_state >= FS_ENTER && a->furn_state != FS_EXIT) {
+            furn_start_exit(a); /* stand up and go */
+        }
+    } else
     /* schedule: re-pick the package every 2 s */
     if (sm && (a->sched_t -= dt) <= 0.f) {
         a->sched_t = 2.f;
@@ -1983,6 +2032,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
             if (qst.moved && (!a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
+                f32 dx = qst.pos[0] - a->pos[0], dy = qst.pos[1] - a->pos[1];
+                if (a->q_dir && a->q_moved && dx * dx + dy * dy < 512.f * 512.f) { /* a quest package walks it: follow */
+                    memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
+                    continue;
+                }
                 memcpy(a->pos, qst.pos, sizeof a->pos);
                 memcpy(a->home, qst.pos, sizeof a->home);
                 memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
@@ -2600,6 +2654,23 @@ void osk_actors_set_talking(u32 ref, const f32 listener[3]) {
 }
 
 u32 osk_actors_talking(void) { return G.talk_ref; }
+
+void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead) return;
+    if (!d || !d->kind) {
+        if (!a->q_dir) return;
+        a->q_dir = 0; /* back to the schedule (re-picked at once) */
+        a->sched_t = 0.f;
+        a->entry = -1;
+        return;
+    }
+    if (!a->q_dir) a->q_req[0] = a->q_req[1] = 1e30f;
+    a->q_dir = d->kind;
+    a->q_speed = d->speed;
+    memcpy(a->q_goal, d->goal, sizeof a->q_goal);
+    a->q_radius = d->radius > 32.f ? d->radius : 32.f;
+}
 
 /* Talking: stand (or stay seated) and face the listener; nothing else of the package runs. */
 static void talk_behave(Actor *a, f32 dt) {

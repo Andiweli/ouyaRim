@@ -530,6 +530,7 @@ static struct {
 /* U1 pause/save hooks (implemented in the pause / save / load section at the end of the file). */
 static void save_after_switch(void);
 static const OskInput *pause_filter(const OskInput *in, f32 *dt);
+static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32 *dt); /* T-QUEST (quest section) */
 static int app_paused(void);
 static void save_reset(void);
 
@@ -953,6 +954,8 @@ static void cb_npc_hit_player(void *user, u32 ref);
 static const char *items_prompt(void);                              /* I1 (items section) */
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
+static void quest_on_hit(u32 victim);                                /* T-QUEST: player hit an NPC */
+static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
 /* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
@@ -1179,6 +1182,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
         c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE; /* attacked: fights back */
         c->last_hit_t = 0.f;
         c->hits_taken++;
+        quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
         CB.npc_hits++;
         n++;
         if (r.killed) {
@@ -1203,7 +1207,7 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || ((c->flags & OSK_CBT_F_DEAD) && !e->killed)) return;
     if (e->hostile) c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE, c->last_hit_t = 0.f;
-    if (e->first) c->hits_taken++, CB.npc_hits++;
+    if (e->first) c->hits_taken++, CB.npc_hits++, quest_on_hit(ref);
     if (e->killed) {
         c->flags |= OSK_CBT_F_DEAD;
         osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
@@ -1441,15 +1445,23 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
+        if (alive && !(c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
+            OskQuestSys *qs = osk_quest_app_sys();
+            if (qs && osk_quest_actor_hostile(qs, c->ref_id)) c->flags |= OSK_CBT_F_HOSTILE;
+        }
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam &&
                      (d < 1024.f || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < 3000.f));
         if (engage) {
+            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
             osk_actors_set_combat_target(c->ref_id, A.player.pos, c->reach * 0.8f + CB.caps[i].radius);
         } else if (c->flags & OSK_CBT_F_IN_COMBAT) {
             osk_actors_set_combat_target(c->ref_id, NULL, 0.f);
-            if (!alive || CB.pc.dead) c->flags &= ~OSK_CBT_F_IN_COMBAT;
+            if (!alive || CB.pc.dead) {
+                c->flags &= ~OSK_CBT_F_IN_COMBAT;
+                if (alive) quest_on_combat(c->ref_id, 0);
+            }
         }
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && nm < OSK_HUD_MAX_MARKERS && d > 1.f)
             CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
@@ -1641,7 +1653,15 @@ static struct {
     int location_set;
 } Q3;
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
-    if (!dialogue_actor_pos(user, ref, pos)) return 0;
+    { /* an actor a quest package runs is the quest's: it moves it (logical position); the actor module follows (T-QUEST) */
+        OskQuestAiDirective qd;
+        const OskQuestSys *qs = osk_quest_app_sys();
+        if (qs && osk_quest_ai_directive(qs, ref, &qd)) return 0;
+    }
+    OskActorState as;
+    if (!osk_actors_get(ref, &as)) return 0;
+    memcpy(pos, as.pos, sizeof as.pos);
+    (void)user;
     *world = DR.interior ? 0 : DR.cur_world;
     *cell = DR.interior ? DR.interior_cell : 0;
     return 1;
@@ -1676,6 +1696,14 @@ static int q3_player_location(u32 *loc) {
 static void quest_on_kill(u32 victim, u32 killer) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_actor_killed(qs, victim, killer);
+}
+static void quest_on_hit(u32 victim) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_hit(qs, victim, 0x14u, 0);
+}
+static void quest_on_combat(u32 actor, int state) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_combat_state(qs, actor, state ? 0x14u : 0u, state);
 }
 static u32 quest_markers(OskHudMarker *out, u32 cap) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -1730,6 +1758,231 @@ static void quest_world_frame(void) {
     }
 }
 static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
+
+static void quest_step(f32 dt, const OskInput *in);
+/* ---- T-QUEST / T-NEWGAME: script hooks (player MoveTo, controls, race menu, messages, fades) + package directives */
+#define QG_DIRECTED 96
+static const struct { u32 form; const char *name; } kRaces[] = {
+    {0x13746, "Nord"}, {0x13748, "Redguard"}, {0x13741, "Breton"}, {0x13744, "Imperial"}, {0x13740, "Argonian"},
+    {0x13743, "Khajiit"}, {0x13742, "Dark Elf"}, {0x13745, "High Elf"}, {0x13749, "Wood Elf"}, {0x13747, "Orc"},
+};
+static struct {
+    u32 controls;          /* OSK_QCTL_* disabled by scripts */
+    int ai_driven;
+    int race_wait;              /* Game.ShowRaceMenu waiting for the T-CHARGEN menu: 1 requested, 2 open */
+    OskAppRaceMenu race;
+    u32 race_sel;
+    u32 directed[QG_DIRECTED], ndirected; /* actors given a directive last frame */
+    u32 moves;             /* player MoveTo hooks */
+} QG;
+static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
+    (void)user;
+    QG.moves++;
+    u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
+    if (!cell && !world) world = DR.cur_world;
+    if (cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
+        osk_app_teleport(pos, rot_z);
+        OSK_LOGI("quest: player MoveTo (%.0f %.0f %.0f) here", (double)pos[0], (double)pos[1], (double)pos[2]);
+        return;
+    }
+    OskResult r = osk_app_travel(cell ? 0 : world, cell, pos, rot_z);
+    OSK_LOGI("quest: player MoveTo (%.0f %.0f %.0f) world %08x cell %08x: %s", (double)pos[0], (double)pos[1],
+             (double)pos[2], (unsigned)world, (unsigned)cell, r == OSK_OK ? "travel" : "no such location");
+}
+static void qg_player_controls(void *user, u32 disabled, int ai_driven, int camera) {
+    (void)user;
+    QG.controls = disabled;
+    QG.ai_driven = ai_driven;
+    if (camera == 1 && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
+    else if (camera == 2 && A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD;
+}
+static void qg_race_menu(void *user) {
+    (void)user;
+    if (osk_app_chargen_available()) { /* T-CHARGEN race menu (engine/ui/racemenu, opened by the platform app) */
+        QG.race_wait = 1;
+        osk_app_request_race_menu(1);
+        OSK_LOGI("quest: Game.ShowRaceMenu -> race menu requested");
+        return;
+    }
+    QG.race.open = 1; /* no chargen data: placeholder (D-pad race, CROSS) */
+    QG.race.count = (u32)(sizeof kRaces / sizeof kRaces[0]);
+    QG.race.index = QG.race_sel;
+    QG.race.race = kRaces[QG.race_sel].form;
+    QG.race.race_name = kRaces[QG.race_sel].name;
+    OSK_LOGI("quest: race menu opened (placeholder character creation)");
+}
+const OskAppRaceMenu *osk_app_race_menu(void) { return &QG.race; }
+void osk_app_race_menu_accept(void) {
+    if (!QG.race.open) return;
+    QG.race.open = 0;
+    OSK_LOGI("quest: race menu closed: %s (%08x)", QG.race.race_name, (unsigned)QG.race.race);
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_race_menu_done(qs);
+}
+static void qg_message(void *user, u32 form, const char *text, int kind) {
+    (void)user;
+    (void)form;
+    if (text && *text) OSK_LOGI("quest: %s: %s", kind == 1 ? "help" : kind == 2 ? "message box" : "notification", text);
+}
+static void qg_fade(void *user, int fade_out, f32 seconds) {
+    (void)user;
+    OSK_LOGI("quest: fade %s (%.1f s)", fade_out ? "out" : "in", (double)seconds);
+}
+static void qg_install_hooks(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return;
+    OskQuestHooks hk;
+    osk_quest_sys_get_hooks(qs, &hk);
+    hk.player_moved = qg_player_moved;
+    hk.player_controls = qg_player_controls;
+    hk.race_menu = qg_race_menu;
+    hk.message = qg_message;
+    hk.fade = qg_fade;
+    osk_quest_sys_set_hooks(qs, &hk);
+}
+static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32 *dt) {
+    if (QG.race.open) { /* menu mode: the world waits; D-pad picks, CROSS accepts */
+        u32 pr = in ? in->pressed : 0;
+        if (pr & (OSK_BTN_LEFT | OSK_BTN_RIGHT)) {
+            QG.race_sel = (QG.race_sel + (pr & OSK_BTN_RIGHT ? 1u : QG.race.count - 1u)) % QG.race.count;
+            QG.race.index = QG.race_sel;
+            QG.race.race = kRaces[QG.race_sel].form;
+            QG.race.race_name = kRaces[QG.race_sel].name;
+        }
+        if (pr & OSK_BTN_CROSS) osk_app_race_menu_accept();
+        *dt = 0.f;
+        memset(tmp, 0, sizeof *tmp);
+        return tmp;
+    }
+    if (!in || (!QG.controls && !QG.ai_driven)) return in;
+    *tmp = *in;
+    if ((QG.controls & OSK_QCTL_MOVEMENT) || QG.ai_driven) {
+        tmp->lx = tmp->ly = 0.f;
+        tmp->buttons &= ~(u32)(OSK_BTN_TRIANGLE | OSK_BTN_CIRCLE | OSK_BTN_DOWN);
+    }
+    if (QG.controls & OSK_QCTL_FIGHTING) tmp->buttons &= ~(u32)(OSK_BTN_R | OSK_BTN_L | OSK_BTN_SQUARE);
+    if ((QG.controls & OSK_QCTL_ACTIVATE) && !osk_dialogue_active()) tmp->buttons &= ~(u32)OSK_BTN_CROSS;
+    if (QG.controls & OSK_QCTL_LOOKING) tmp->rx = tmp->ry = 0.f;
+    if (QG.controls & OSK_QCTL_CAMSWITCH) tmp->buttons &= ~(u32)OSK_BTN_LEFT;
+    if (QG.controls & OSK_QCTL_MENU) tmp->buttons &= ~(u32)(OSK_BTN_START | OSK_BTN_SELECT);
+    tmp->pressed &= tmp->buttons;
+    return tmp;
+}
+/* Quest packages of loaded actors -> engine/actor directives (walk there on the navmesh, stay); the AI-driven player
+ * (MQ101 cart ride, "follow me" walks) is moved along its package at package speed. */
+static void qg_directives(f32 dt) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return;
+    if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
+    else if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
+        QG.race_wait = 0;
+        osk_quest_race_menu_done(qs);
+        OSK_LOGI("quest: race menu closed, MQ101 continues");
+    }
+    OskQuestAiDirective d[QG_DIRECTED];
+    u32 n = osk_quest_ai_directives(qs, d, QG_DIRECTED);
+    u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
+    u32 now[QG_DIRECTED], nnow = 0;
+    f32 seat[3];
+    if (osk_quest_player_vehicle(qs, seat) && DR.phase == OSK_APP_TRANSITION_NONE) { /* MQ101: on the prisoner cart */
+        f32 dx = seat[0] - A.player.pos[0], dy = seat[1] - A.player.pos[1];
+        osk_player_place(&A.player, seat, dx * dx + dy * dy > 1.f ? atan2f(dx, dy) : A.player.heading);
+    }
+    if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0) {
+        OskQuestAiStats st;
+        osk_quest_ai_stats(qs, &st);
+        f32 vs[3];
+        int veh = osk_quest_player_vehicle(qs, vs);
+        OSK_LOGI("QG vehicle %d seat (%.0f %.0f %.0f) phase %d", veh, (double)vs[0], (double)vs[1], (double)vs[2], (int)DR.phase);
+        OSK_LOGI("QG %u directives, ai tracked %u, ai_driven %d ctl %x, player (%.0f %.0f %.0f) w %08x c %08x", (unsigned)n,
+                 (unsigned)st.tracked, QG.ai_driven, (unsigned)QG.controls, (double)A.player.pos[0], (double)A.player.pos[1],
+                 (double)A.player.pos[2], (unsigned)here_world, (unsigned)here_cell);
+    }
+    for (u32 i = 0; i < n; i++) {
+        int here = d[i].cell ? d[i].cell == here_cell : (!here_cell && d[i].world == here_world);
+        if (d[i].ref == 0x14u) {
+            if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
+                OSK_LOGI("QG player pkg %08x proc %u done %d ai %d here %d goal (%.0f %.0f %.0f) w %08x c %08x at (%.0f %.0f %.0f) ctl %x",
+                         (unsigned)d[i].package, d[i].proc, d[i].done, QG.ai_driven, here, (double)d[i].goal[0],
+                         (double)d[i].goal[1], (double)d[i].goal[2], (unsigned)d[i].world, (unsigned)d[i].cell,
+                         (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (unsigned)QG.controls);
+            if (!QG.ai_driven || !here || DR.phase != OSK_APP_TRANSITION_NONE) continue;
+            f32 dx = d[i].goal[0] - A.player.pos[0], dy = d[i].goal[1] - A.player.pos[1], dist = sqrtf(dx * dx + dy * dy);
+            f32 r = d[i].radius > 32.f ? d[i].radius : 32.f;
+            if (dist <= r) continue;
+            static const f32 kSpd[4] = {90.f, 180.f, 330.f, 130.f}; /* walk jog run fast-walk (units/s) */
+            f32 step = kSpd[d[i].speed & 3] * dt;
+            if (step > dist - r) step = dist - r;
+            f32 p[3] = {A.player.pos[0] + dx / dist * step, A.player.pos[1] + dy / dist * step, A.player.pos[2]};
+            osk_player_place(&A.player, p, atan2f(dx, dy));
+            continue;
+        }
+        if (!here || nnow >= QG_DIRECTED) continue;
+        f32 ap[3];
+        OskActorState as;
+        int known = osk_actors_get(d[i].ref, &as) && as.loaded; /* loaded actors walk; the rest are the quest's */
+        if (known) memcpy(ap, as.pos, sizeof ap);
+        if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0) {
+            f32 ddx = d[i].goal[0] - A.player.pos[0], ddy = d[i].goal[1] - A.player.pos[1];
+            if (ddx * ddx + ddy * ddy < 8000.f * 8000.f)
+                OSK_LOGI("QG  %08x pkg %08x proc %u done %d goal (%.0f %.0f) actor %d at (%.0f %.0f)", (unsigned)d[i].ref,
+                         (unsigned)d[i].package, d[i].proc, d[i].done, (double)d[i].goal[0], (double)d[i].goal[1], known,
+                         known ? (double)ap[0] : 0.0, known ? (double)ap[1] : 0.0);
+        }
+        if (!known) continue;
+        OskActorDirective ad;
+        memset(&ad, 0, sizeof ad);
+        ad.kind = 1;
+        ad.speed = d[i].speed;
+        { /* walk to where the quest has it (its logical position follows the package), else the package goal */
+            f32 lp[3], lr[3];
+            u32 lw = 0, lc = 0;
+            if (osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
+                memcpy(ad.goal, lp, sizeof ad.goal);
+                ad.radius = 48.f;
+            } else {
+                memcpy(ad.goal, d[i].goal, sizeof ad.goal);
+                ad.radius = d[i].radius;
+            }
+        }
+        osk_actors_set_directive(d[i].ref, &ad);
+        now[nnow++] = d[i].ref;
+    }
+    if ((A.frame_index % 30u) == 0) { /* quest-moved actors here (cart riders, Hadvar, ...) may spawn */
+        u32 vis[64], nv = 0;
+        for (u32 i = 0; i < n && nv < 64; i++) {
+            f32 p[3], rot[3];
+            u32 w = 0, c = 0;
+            if (d[i].ref == 0x14u || !osk_quest_ref_moved(qs, d[i].ref, p, rot, &w, &c)) continue;
+            if (c ? c != here_cell : (here_cell || w != here_world)) continue;
+            vis[nv++] = d[i].ref;
+        }
+        osk_actors_set_visitors(vis, nv);
+    }
+    for (u32 i = 0; i < QG.ndirected; i++) { /* no package any more: back to the schedule */
+        int still = 0;
+        for (u32 k = 0; k < nnow && !still; k++) still = now[k] == QG.directed[i];
+        if (!still) osk_actors_set_directive(QG.directed[i], NULL);
+    }
+    memcpy(QG.directed, now, nnow * sizeof(u32));
+    QG.ndirected = nnow;
+}
+void osk_app_new_game(int intro) {
+    for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
+    memset(&QG, 0, sizeof QG);
+    if (osk_quest_app_sys()) {
+        osk_dialogue_shutdown();
+        osk_quest_shutdown();
+    }
+    quest_step(-1.f, NULL); /* fresh quest state: start-game quests queued again */
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (intro && qs) {
+        osk_quest_start(qs, 0x0003372Bu); /* MQ101 "Unbound": stage 0 fragments move the player onto the cart */
+        OSK_LOGI("app: new game: MQ101 started (stage %d)", osk_quest_get_stage(qs, 0x0003372Bu));
+    } else {
+        OSK_LOGI("app: new game: %s", qs ? "Riverwood debug start (no intro)" : "quests unavailable");
+    }
+}
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -1744,6 +1997,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         memset(&Q3, 0, sizeof Q3);
+        qg_install_hooks(); /* T-QUEST: before dialogue, which keeps them and adds its own */
         OskDialogueConfig dc;
         osk_dialogue_default_config(&dc);
         dc.actor_position = dialogue_actor_pos;
@@ -1754,6 +2008,7 @@ static void quest_step(f32 dt, const OskInput *in) {
     OSK_ZONE_BEGIN("quest");
     quest_world_frame(); /* Q3 */
     osk_quest_update(dt, A.player.pos, 1500);
+    qg_directives(dt); /* T-QUEST */
     OSK_ZONE_END();
     OskDialogueInput di;
     memset(&di, 0, sizeof di);
@@ -2551,6 +2806,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
     in = pause_filter(in, &dt); /* U1: paused = no input, simulation dt 0 (rendering continues) */
+    OskInput qin;
+    in = quest_filter_input(in, &qin, &dt); /* T-QUEST: controls disabled by scripts, race menu */
     OskAppFrame *F = &A.frame;
     F->dt = dt;
     osk_frame_next();

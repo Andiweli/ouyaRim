@@ -6,6 +6,7 @@
 
 #include <osk/records.h>
 #include <osk/records_quest.h>
+#include <osk/records_ai.h>
 
 #define OSK_PLAYER_REF 0x14u
 #define OSK_DYN_REF_BASE 0xFF000000u
@@ -38,11 +39,11 @@ typedef struct RefState {
 
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
 enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
-       KV_SAID, KV_TALKED, KV_SCENE_DONE };
+       KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
-#define OSK_Q_SCENE_ACTIONS 128
+#define OSK_Q_SCENE_ACTIONS 320 /* MQ101 execution scene: 251 actions */
 enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2 };
 typedef struct SceneRun {
     u32 scene;              /* 0 = free */
@@ -54,6 +55,51 @@ typedef struct SceneRun {
     f32 act_left[OSK_Q_SCENE_ACTIONS];/* seconds left for a running dialogue/timer action */
     u32 act_info[OSK_Q_SCENE_ACTIONS];/* INFO being said (end fragment) */
 } SceneRun;
+/* T-QUEST: AI package runtime (quest_ai.c) */
+#define OSK_Q_AI_MAX 96
+#define OSK_Q_TRIG_IN 128
+#define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
+#define OSK_Q_TETHERS 8        /* ObjectReference.TetherToHorse carts */
+#define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
+#define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
+#define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
+#define OSK_Q_ANIM_REGS 48
+enum { AI_SRC_NONE = 0, AI_SRC_NPC = 1, AI_SRC_ALIAS = 2, AI_SRC_SCENE = 3 };
+typedef struct AiActor {
+    u32 ref;            /* 0 = free */
+    u32 pkg;            /* running package (0 none) */
+    u32 quest;          /* quest the package belongs to (alias / scene owner; package QNAM) */
+    u32 scene;          /* scene action giving the package (src SCENE) */
+    s16 scene_act;      /* action row index in the scene */
+    u8 src, leaf;       /* AI_SRC_*, current leaf */
+    u8 done, proc, moving, seen;  /* package complete; OSK_AIPROC_* of the leaf; moving logically; tracked this scan */
+    u8 speed, kind, live, mounted; /* ...; mounted: this actor is the horse of a tracked rider */
+    f32 t, eval_t;      /* time in the leaf, time until the next re-evaluation */
+    u32 target;         /* target / furniture / patrol node ref */
+    u32 node;           /* patrol: current node */
+    f32 goal[3];
+    u32 goal_world, goal_cell;
+    f32 radius;
+    u32 done_pkg;       /* last completed package (kept done while it stays selected) */
+    u32 mount;          /* horse ridden for a "Ride Horse if Possible?" package (moves with the rider) */
+    u8 used, pad_u[3];  /* furniture / idle marker: OnActivate already sent to the target; force greet: greeted */
+    u32 topic;          /* force greet: DIAL to open with */
+    u32 qapk_gen;       /* alias_gen the list below was built for (0 = never) */
+    u16 qapk_n, qapk_idx[15]; /* qs->qapk entries whose alias this actor fills, ascending; n > 15 = scan them all */
+} AiActor;
+typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
+typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
+#define OSK_Q_LOAD_MAX 512
+typedef struct AiLoad { u32 quest, ref; u16 alias; u8 loaded, seen; } AiLoad; /* scripted alias: its ref's load state */
+typedef struct AiAnimReg {
+    OskScriptValue recv;    /* script object registered (quest / alias / ref) */
+    u32 sender;             /* ref whose animation graph sends the event */
+    u32 name;               /* VM name id of the event (lower case) */
+    u32 str;                /* event name as registered (for the OnAnimationEvent argument), index in anim_names */
+    f32 left;               /* > 0: delivery countdown armed */
+    f32 age;
+} AiAnimReg;
+
 typedef struct KvSlot {
     u64 key;
     u32 val;
@@ -79,6 +125,17 @@ struct OskQuestSys {
     KvSlot *kv;
     u32 kv_cap, kv_used;
     u32 next_dyn;
+    u32 alias_gen;          /* bumped on every alias_fill change (AiActor qapk lists) */
+    /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions
+     * (WIKill05: 20 aliases, one ref scan); valid while fill_gen is unchanged (quest_cond.c) */
+    u32 fill_gen;
+    struct { u32 gen, key, n, full; u32 cand[32]; } fill_cache[4];
+    u32 fill_cache_next;
+    u32 *lcrt;              /* HasRefType: (ref, ref type) pairs of every location, sorted by ref on first use */
+    u32 nlcrt;
+    u8 lcrt_built;
+    u8 vt_memo_list;        /* GetIsVoiceType: last parameter was a FLST (unknown) */
+    u32 vt_memo_form;
     /* world */
     f32 player_pos[3];
     u32 player_world, player_cell;
@@ -106,6 +163,38 @@ struct OskQuestSys {
     f32 clock_written[6];    /* values last written by osk_quest_sys_sync_clock */
     int clock_external;      /* sync_clock called: the game owns the clock */
     OskQuestQ3Stats q3;
+    /* T-QUEST */
+    AiActor ai[OSK_Q_AI_MAX];
+    f32 ai_scan_t;
+    u32 ai_rr;               /* round-robin cursor for time slicing */
+    AiTrigIn trig_in[OSK_Q_TRIG_IN];
+    u32 ntrig_in;
+    AiTrigCell trig_grid[OSK_Q_TRIG_GRID];
+    u32 ntrig_grid;
+    struct { u32 faction, slot; u32 qi; } qafc[OSK_Q_QAFC]; /* QAFC by faction: alias slot (alias_fill index), quest */
+    u32 nqafc;
+    /* SetVehicle / TetherToHorse: offsets in the vehicle's frame at attach time (vehicle heading h0) */
+    struct { u32 rider, vehicle; f32 off[3], h0; } riders[OSK_Q_RIDERS];
+    u32 nriders;
+    struct { u32 cart, horse; f32 off[3], h0, heading, last[3]; } tethers[OSK_Q_TETHERS];
+    u32 ntethers;
+    f32 player_vehicle_pos[3];
+    u32 player_vehicle;
+    u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
+    struct { u32 slot, pkg, qi; } qapk[OSK_Q_QAPK]; /* QAPK flattened: alias slot, package, quest (table + list order) */
+    u32 nqapk;
+    f32 trig_t;
+    AiAnimReg anim[OSK_Q_ANIM_REGS];
+    AiLoad load[OSK_Q_LOAD_MAX];
+    u32 nload;
+    u8 load_backlog;        /* load transitions left for the next update (rate limit) */
+    u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
+    char anim_names[OSK_Q_ANIM_REGS][32];
+    u32 player_controls;
+    u8 player_ai_driven, race_menu_open, camera, pad_ai;
+    u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_onanimationevent;
+    u32 n_oncombatstatechanged, n_onhit;
+    OskQuestAiStats ai_st;
 };
 enum { QCLK_YEAR = 0, QCLK_MONTH, QCLK_DAY, QCLK_HOUR, QCLK_DAYS_PASSED, QCLK_TIMESCALE };
 
@@ -119,6 +208,9 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
+int osk_q_alias_faction(OskQuestSys *qs, u32 actor, u32 faction); /* QAFC (quest_ai.c) */
+void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle); /* Actor.SetVehicle (quest_ai.c), 0 = get off */
+void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse);        /* ObjectReference.TetherToHorse */
 u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
@@ -134,6 +226,22 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
+
+/* T-QUEST */
+int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */
+int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx);
+void osk_q_ai_bind_natives(OskQuestSys *qs);
+void osk_q_ai_init(OskQuestSys *qs);
+void osk_q_ai_reset(OskQuestSys *qs);
+/* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
+int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
+void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
+/* 1 while a tracked actor of `quest` is moving with an unfinished package (scene phase timeouts wait for it). */
+int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
+#define OSK_Q_SCENE_TRAVEL_CAP 15.f
+void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
+int osk_q_trig_row(const OskQuestSys *qs, u32 form);   /* TRIG row index or -1 */
+void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: package, leaf, goal, distance */
 
 /* I1: inventory hooks (quest_world.c): app inventory first, KV_ITEM fallback */
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);

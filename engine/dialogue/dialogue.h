@@ -84,6 +84,9 @@ void osk_dialogue_shutdown(void);
 
 /* Starts a conversation with `actor` (ACHR form). Returns 1 if the actor has something to say or a topic. */
 int osk_dialogue_begin(u32 actor);
+/* Starts a conversation with `actor` opening on `topic` (Force Greet); falls back to osk_dialogue_begin when no INFO
+ * of the topic passes for the actor. */
+int osk_dialogue_begin_topic(u32 actor, u32 topic);
 /* Q3: where the player hears from (feet position; world = exterior worldspace or 0, cell = interior or 0). Until it
  * is called every scene line counts as heard (tools without a world). */
 void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell);

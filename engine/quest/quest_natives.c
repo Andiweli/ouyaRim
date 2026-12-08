@@ -136,6 +136,10 @@ static int owning_quest(OskScriptCall *c, void *u) {
         const OskRecDial *d = in && qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic) : NULL;
         if (d) return ret_o(c, d->quest);
     }
+    if (qs->t.pkai) { /* Package: QNAM (quest_ai.osk PKAI) */
+        const OskRecPkai *p = (const OskRecPkai *)osk_rec_find(qs->t.pkai, f);
+        if (p) return ret_o(c, p->quest);
+    }
     return ret_o(c, f);
 }
 
@@ -238,6 +242,7 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
         memcpy(qs->player_pos, p, 12);
         qs->player_world = w;
         qs->player_cell = cl;
+        qs->player_move_pending = 900; /* the game's teleport / load takes frames: keep the target until it lands */
         return;
     }
     RefState *r = osk_q_ref(qs, ref, 1);
@@ -441,7 +446,8 @@ static int a_is_dead(OskScriptCall *c, void *u) {
 static int a_kill(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = sref(qs, c);
-    osk_q_actor_died(qs, f, aref(qs, c, 0)); /* Q3: shared with combat kills (also OnDeath on alias scripts) */
+    /* Q3: shared with combat kills (OnDeath on the ref + alias scripts); T-QUEST: + the story manager 'KILL' event */
+    osk_quest_actor_killed(qs, f, aref(qs, c, 0));
     return done(c);
 }
 static int a_resurrect(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_DEAD, 0); }
@@ -450,6 +456,10 @@ static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_b
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 0);
     if (v && *v) return (s32)*v - 1000;
+    if (osk_q_alias_faction(qs, actor, faction)) { /* ALFC applies to actors only (a marker alias has none) */
+        const OskRecRefLoc *l = actor == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, actor);
+        if (!l || (l->flags & OSK_REFL_ACTOR)) return 0;
+    }
     u32 base = osk_q_ref_base(qs, actor);
     const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
     if (n) {
@@ -490,7 +500,33 @@ static int a_get_rel(OskScriptCall *c, void *u) {
 }
 static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_RESTRAINED, ab(c, 0, 1)); }
 static int a_ghost(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_GHOST, ab(c, 0, 1)); }
-static int a_combat_target(OskScriptCall *c, void *u) { (void)u; return ret_o(c, 0); }
+static int a_combat_target(OskScriptCall *c, void *u) {
+    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
+    return ret_o(c, t ? *t : 0);
+}
+/* StartCombat / StopCombat: the combat target is quest state (the replay bot and the app's combat read it through
+ * osk_quest_actor_hostile); OnCombatStateChanged reaches the actor and its alias scripts (MQ101EnemyScript) */
+static int a_set_vehicle(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c);
+    if (f) osk_q_set_vehicle(QS(u), f, aref(QS(u), c, 0));
+    return done(c);
+}
+static int r_tether(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c);
+    if (f) osk_q_tether(QS(u), f, aref(QS(u), c, 0));
+    return done(c);
+}
+static int a_start_combat(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c), t = aref(QS(u), c, 0);
+    if (f && t) osk_quest_actor_combat_state(QS(u), f, t, 1);
+    return done(c);
+}
+static int a_stop_combat(OskScriptCall *c, void *u) {
+    u32 f = sref(QS(u), c);
+    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, f, 0, 0);
+    if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0);
+    return done(c);
+}
 static int a_sit_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); }
 
 /* Faction reactions: 0 neutral, 1 enemy, 2 ally, 3 friend */
@@ -747,7 +783,9 @@ static const NativeDef kNatives[] = {
     {"Actor", "RemoveFromFaction", a_remove_faction}, {"Actor", "SetFactionRank", a_set_faction_rank},
     {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
     {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost},
-    {"Actor", "GetCombatTarget", a_combat_target}, {"Actor", "GetSitState", a_sit_state},
+    {"Actor", "GetCombatTarget", a_combat_target},
+    {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
+    {"Actor", "SetVehicle", a_set_vehicle}, {"ObjectReference", "TetherToHorse", r_tether}, {"Actor", "GetSitState", a_sit_state},
     {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},
     {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},

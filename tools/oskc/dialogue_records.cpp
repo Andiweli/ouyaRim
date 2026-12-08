@@ -249,6 +249,37 @@ void flat_push(std::vector<u32> &dst, const void *p, size_t bytes) {
 
 }  // namespace
 
+// T-QUEST: one CTDA -> OskRecCond with the same parameter resolution as the dialogue pool (used by osk-questai for
+// package conditions). Returns false when the subrecord is too short.
+bool ctda_to_cond(const esm::LoadOrder &lo, const esm::Record &r, const esm::Subrecord &s, OskRecCond &c) {
+    if (s.size < 28) return false;
+    c = OskRecCond{};
+    u8 type = s.data[0];
+    c.op = (u8)(type >> 5);
+    c.flags = (u8)(type & 0x1F);
+    c.func = rd16(s.data + 8);
+    u32 raw1 = rd32(s.data + 12), raw2 = rd32(s.data + 16);
+    c.run_on = (u8)rd32(s.data + 20);
+    c.reference = rd32(s.data + 24) ? lo.resolve(r.plugin, rd32(s.data + 24)) : 0;
+    c.param3 = s.size >= 32 ? (s32)rd32(s.data + 28) : -1;
+    if (c.flags & OSK_COND_F_USE_GLOBAL) c.value.glob = lo.resolve(r.plugin, rd32(s.data + 4));
+    else c.value.f = rdf(s.data + 4);
+    const FuncInfo *fi = func_info(c.func);
+    auto conv = [&](u32 raw, char k) -> u32 {
+        if (k == 'F' || (k == 'R' && !(c.flags & OSK_COND_F_USE_ALIASES))) return raw ? lo.resolve(r.plugin, raw) : 0;
+        return raw;
+    };
+    if (fi) {
+        c.param1 = conv(raw1, fi->p1);
+        c.param2 = conv(raw2, fi->p2);
+        c.kind = OSK_CONDK_FORMS;
+    } else {
+        c.param1 = raw1;
+        c.param2 = raw2;
+    }
+    return true;
+}
+
 void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const DialogueOptions &opt,
                              std::vector<world::Payload> &out, std::map<std::string, int> &counts, std::string &rep) {
     Conv cv(lo, sink);

@@ -1,6 +1,7 @@
 /* osk-quest-replay (HOST): quest stage replay over real converted data. Owner: Q1.
  *   osk-quest-replay [--data DIR/] [--quest 0x0003372B] [--budget 1500] [--stall 240] [--no-start-game]
  *                    [--frames N] [--verbose] [--save-check] [--quiet] [--instant-scenes] [--no-talk] [--scene-timeout S]
+ *                    [--no-bot] [--start 0xREF]   (T-QUEST: simulated player on by default)
  *   osk-quest-replay --storm N   every stage fragment of the first N quests with fragments (throughput)
  * Numbers printed are HOST measurements (desktop CPU), not Vita numbers. */
 #include "replay.h"
@@ -36,6 +37,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--quiet")) quiet = 1;
         else if (!strcmp(a, "--instant-scenes")) c.instant_scenes = 1;
         else if (!strcmp(a, "--no-talk")) c.talk = 0;
+        else if (!strcmp(a, "--no-bot")) c.bot = 0;
+        else if (!strcmp(a, "--then")) { if (c.nthen < 4) c.then[c.nthen++] = (u32)strtoul(n, NULL, 0); i++; }
+        else if (!strcmp(a, "--start")) { c.start_ref = (u32)strtoul(n, NULL, 0); i++; }
         else if (!strcmp(a, "--scene-timeout")) { c.scene_phase_timeout = (f32)atof(n); i++; }
         else if (!strcmp(a, "--storm")) { storm = atoi(n); i++; }
         else if (!strcmp(a, "--talk")) { talk = n; i++; }

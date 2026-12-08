@@ -22,6 +22,8 @@
  *                 (exterior: on the terrain; --probe-interior: at z 8 inside that CELL, travelled to first) and
  *                 prints rows "MAP <y> <cells>" (north first): '.' free, '#' pushed out > 8 units (collision),
  *                 'v'/'^' fell/rose > 40 units (interiors). bench/routes/plan_walk.py turns it into waypoints.
+ *   --new-game    T-NEWGAME: start a new game with the intro (MQ101 from stage 0: cart ride to Helgen ...), no
+ *                 scripted movement; --race-accept S accepts the placeholder race menu after S seconds (default 5)
  *   --autoloot    I1 item capture script headless (as autoloot.txt): take the nearest item, open the nearest
  *                 container, search the nearest corpse; transfer screens are emulated (take all). Prints HOST timings.
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
@@ -566,6 +568,8 @@ int main(int argc, char **argv) {
     u32 probe_interior = 0;
     const char *save_path = NULL, *load_path = NULL, *save_test_dir = NULL;
     int autoloot = 0;
+    int new_game = 0; /* T-NEWGAME: --new-game = MQ101 intro from stage 0 (player input: none) */
+    f32 race_accept_s = 5.f; /* --race-accept S: accept the placeholder race menu after S seconds */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
@@ -595,6 +599,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--save-test") && i + 1 < argc) save_test_dir = argv[++i];
         else if (!strcmp(argv[i], "--autoloot")) { autoloot = 1; still = 1; }
+        else if (!strcmp(argv[i], "--new-game")) { new_game = 1; still = 1; }
+        else if (!strcmp(argv[i], "--race-accept") && i + 1 < argc) race_accept_s = (f32)atof(argv[++i]);
         else if (!strcmp(argv[i], "--travel") && i + 6 < argc) {
             travel = 1;
             travel_world = (u32)strtoul(argv[++i], NULL, 0);
@@ -674,6 +680,9 @@ int main(int argc, char **argv) {
     if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
         fprintf(stderr, "travel destination not found\n");
     if (autoloot) osk_app_items_autoloot(1);
+    if (new_game) osk_app_new_game(1);
+    f32 race_open_t = 0.f;
+    int sim_rm_open = 0;
 
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
@@ -705,6 +714,14 @@ int main(int argc, char **argv) {
             f32 eye[3] = {pose[0], pose[1], pose[2]};
             osk_app_set_camera(eye, pose[3] * 0.017453293f, pose[4] * 0.017453293f);
             osk_app_set_time(pose[5]);
+        }
+        if (osk_app_race_menu()->open) { /* T-NEWGAME: the simulated player accepts the placeholder race menu */
+            if ((race_open_t += dt) >= race_accept_s) { in.pressed |= OSK_BTN_CROSS; race_open_t = 0.f; }
+        }
+        { /* T-CHARGEN race menu requests (New Game / Game.ShowRaceMenu): osk-sim has no menu UI, closed after --race-accept */
+            int ng = 0;
+            if (osk_app_take_race_menu_request(&ng)) { sim_rm_open = 1; race_open_t = 0.f; printf("race menu requested (%s)\n", ng ? "new game" : "settings"); }
+            if (sim_rm_open && (race_open_t += dt) >= race_accept_s) { osk_app_race_menu_closed(); sim_rm_open = 0; race_open_t = 0.f; }
         }
         if (f == 120 && getenv("OSK_QUEST_SET")) { /* debug: "<quest form hex>:<stage>[,...]" set at frame 120 */
             const char *qp = getenv("OSK_QUEST_SET");

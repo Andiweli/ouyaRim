@@ -452,7 +452,7 @@ static int cmd_run(const std::vector<std::string> &a) {
         for (u32 i = 0; i < bh->form_count && shown < 20; i++) {
             const OskScrBindAttach *at = (const OskScrBindAttach *)(r.bind + fs[i].attach_off);
             for (u32 k = 0; k < fs[i].attach_count; k++)
-                if (at[k].class_name == cid) { std::printf("%08X kind %u props %u\n", fs[i].form_id, fs[i].kind, at[k].prop_count); shown++; }
+                if (at[k].class_name == cid) { std::printf("%08X kind %u props %u alias %u\n", fs[i].form_id, fs[i].kind, at[k].prop_count, at[k].alias); shown++; }
         }
         return 0;
     }

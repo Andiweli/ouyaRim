@@ -144,6 +144,8 @@ u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, 
 /* Same with arguments (topic info fragments take ObjectReference akSpeakerRef). */
 u32 osk_script_run_fragment_args(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index,
                                  const OskScriptValue *args, u32 argc);
+/* Quest stage fragment of one log entry (`log` < 0 = the first fragment of the stage, as osk_script_run_fragment). */
+u32 osk_script_run_fragment_log(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index, s32 log);
 
 /* ---- events & calls ---- */
 static inline OskScriptValue osk_script_obj(u32 form_id, u16 alias) {

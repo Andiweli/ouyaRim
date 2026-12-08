@@ -31,6 +31,10 @@ typedef struct OskQuestTables {
     const void *qust, *glob, *refl, *lctn, *fdir, *npc, *fact, *strp;
     /* Q2 (osk/records_dialogue.h): conditions, quest condition blocks, dialogue, scenes, story manager */
     const void *cndp, *qcnd, *dial, *info, *scen, *smnd, *vtyp, *strd;
+    /* T-QUEST (quest_ai.osk, osk/records_ai.h): AI packages + condition pool, alias / scene / NPC package lists,
+     * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
+     * actions do not block, as before). */
+    const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
@@ -49,6 +53,16 @@ typedef struct OskQuestHooks {
     /* Q2: a scene dialogue action wants `speaker` to say INFO `info` (topic `topic`). Returns the line duration in
      * seconds (voice clip length); <= 0 lets the scene use a text-length estimate. */
     f32 (*scene_line)(void *user, u32 speaker, u32 topic, u32 info);
+    /* T-QUEST: Game.ShowRaceMenu. The game opens its character creation menu and calls osk_quest_race_menu_done()
+     * when it closes; the quest system does not pause itself (the app stops calling osk_quest_update while the menu
+     * is open, as Skyrim's menu mode does). Without the hook the menu counts as closed at once. */
+    void (*race_menu)(void *user);
+    /* T-QUEST: Disable/EnablePlayerControls, SetPlayerAIDriven, ForceFirst/ThirdPerson: the new control state
+     * (osk_quest_player_controls). */
+    void (*player_controls)(void *user, u32 disabled_mask, int ai_driven, int camera);
+    /* T-QUEST: a Force Greet package reached the player: start a conversation with `actor` opening on `topic`
+     * (DIAL, 0 = its greeting). Returns 1 if it started. Installed by osk_dialogue_init. */
+    int (*force_greet)(void *user, u32 actor, u32 topic);
     void *user;
 } OskQuestHooks;
 
@@ -268,6 +282,96 @@ typedef struct OskQuestStats {
 void osk_quest_sys_stats(const OskQuestSys *qs, OskQuestStats *out);
 /* Iterate quests that ran: returns form ids of quests with state (running or stages set), up to cap. */
 u32 osk_quest_list_touched(const OskQuestSys *qs, u32 *forms, u32 cap);
+
+/* A running scene of `quest` (0 = any) whose current phase waits on GetStageDone(q, s) / GetStage(q) >= s: 1 + q, s. */
+int osk_quest_scene_waiting_stage(OskQuestSys *qs, u32 quest, u32 *wait_quest, u32 *wait_stage);
+/* The pending set-stage trigger for exactly (quest, stage) nearest `pos` in that space (0 none). */
+u32 osk_quest_stage_trigger(OskQuestSys *qs, u32 quest, u32 stage, u32 world, u32 cell, const f32 pos[3], f32 max_dist,
+                            f32 out_pos[3]);
+
+/* ---- T-QUEST: AI packages (engine/quest/quest_ai.c), trigger volumes, animation events, player control ----
+ * Actors that fill aliases with packages (QAPK), actors of running scene package actions (SCAP) and the player while
+ * AI-driven get a package stack: scene action package > alias packages (highest quest priority first, list order) >
+ * the NPC's own packages (NPKG). Conditions (AICN pool) and schedules are evaluated; the package runs its procedure
+ * tree (sequence: leaves in order, conditions per leaf). Procedures move the actor towards a goal: logically when the
+ * game does not report a live position for it (world fns ref_position), else the game walks it from the directive
+ * (osk_quest_ai_directives). Travel / patrol / escort / follow-to / sit / sleep / use idle marker / activate / acquire
+ * complete; hold / wait / guard / sandbox / wander / follow do not. A completed package sends OnPackageEnd, runs its
+ * PF fragment (OnEnd), and completes the scene package action that runs it. UseWeapon/UseMagic on an actor kill it
+ * after a few seconds (abstract combat, counted). Re-evaluated every 0.5 s (EvaluatePackage: at once), time-sliced:
+ * at most 16 actors per update. */
+enum {
+    OSK_QAI_DIR_NONE = 0,   /* no quest package (the game's own schedule runs) */
+    OSK_QAI_DIR_GOTO = 1,   /* walk / run to goal (arrival radius) */
+    OSK_QAI_DIR_HOLD = 2,   /* stay around goal (radius), no wandering beyond it */
+    OSK_QAI_DIR_FOLLOW = 3, /* keep near `target` (goal = its position) */
+    OSK_QAI_DIR_USE = 4     /* at goal: use furniture / idle marker `target` */
+};
+typedef struct OskQuestAiDirective {
+    u32 ref, package, target;
+    u8 kind, proc, speed, done;   /* proc: OSK_AIPROC_*; speed: PKDT 0 walk 1 jog 2 run 3 fast walk; done: package complete */
+    f32 goal[3];
+    u32 world, cell;              /* goal space (exterior world / interior cell) */
+    f32 radius;
+} OskQuestAiDirective;
+/* Directives of every tracked actor (the player included when AI-driven), up to cap. */
+u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap);
+int osk_quest_ai_directive(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *out); /* 0 = not tracked */
+u32 osk_quest_ai_current_package(const OskQuestSys *qs, u32 ref);                       /* 0 = none */
+void osk_quest_ai_evaluate(OskQuestSys *qs, u32 ref);                                  /* EvaluatePackage */
+/* Advances packages, trigger volumes and emulated animation events by dt (called by osk_quest_sys_update). */
+void osk_quest_ai_update(OskQuestSys *qs, f32 dt);
+/* Player control state set by scripts: OSK_QCTL_* bits of disabled controls. */
+enum { OSK_QCTL_MOVEMENT = 1, OSK_QCTL_FIGHTING = 2, OSK_QCTL_CAMSWITCH = 4, OSK_QCTL_LOOKING = 8, OSK_QCTL_SNEAKING = 16,
+       OSK_QCTL_MENU = 32, OSK_QCTL_ACTIVATE = 64, OSK_QCTL_JOURNAL = 128 };
+u32 osk_quest_player_controls(const OskQuestSys *qs);
+int osk_quest_player_ai_driven(const OskQuestSys *qs);
+/* T-QUEST: Actor.SetVehicle on the player (MQ101 prisoner cart): 1 + where the player sits now (the cart follows its
+ * horse, ObjectReference.TetherToHorse); the game places the player there each frame. 0 = not riding. */
+int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]);
+int osk_quest_race_menu_open(const OskQuestSys *qs);
+void osk_quest_race_menu_done(OskQuestSys *qs);
+/* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
+ * the alias scripts holding it; blocked activation is reported (returns 0). */
+int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
+/* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
+ * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
+ * and where it leads. */
+u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], u32 to_world, u32 to_cell,
+                         f32 door_pos[3], f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
+/* Simulated player (HOST replay bot): an enabled set-stage trigger volume in space (world, cell) within max_dist of
+ * pos whose script (myQuest / stage / prereqStageOPT properties, no TriggerActor other than the player) would set a
+ * not-yet-done stage of one of `quests` now; the lowest such stage, then the nearest. Returns the trigger ref
+ * (0 = none) and its centre. */
+u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, u32 world, u32 cell,
+                                    const f32 pos[3], f32 max_dist, f32 out_pos[3]);
+/* A teleport door ('DOOR' row) and where it leads; 0 when `door` is not one or is locked (XLOC / Lock()). */
+int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
+/* A running scene of `quest` (0 = any) waiting for the player to come within *within of an actor (GetDistance done
+ * condition): that actor, 0 = none. */
+u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within);
+/* The nearest teleport door in space (world, cell) within max_dist of pos (0 = none) and its position. */
+u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]);
+/* Trigger volumes containing `ref` (player included), up to cap. */
+u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
+/* Combat events from the game (or the replay's abstract fights): OnHit on the victim, OnCombatStateChanged
+ * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
+void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
+void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
+/* An actor hostile to the player (aggressive + an enemy faction reaction with a faction the player is in). */
+int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
+typedef struct OskQuestAiStats {
+    u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;
+    u32 evals, cond_evals, moves_logical, moves_live, door_hops;
+    u32 trig_enter, trig_leave, trig_checks;
+    u32 force_greets, hits;
+    u32 anim_regs, anim_events_emulated;
+    u32 abstract_kills, activations, mounts;
+    u32 update_us_max, update_us_last;
+    u32 scene_pkg_blocking, scene_pkg_done;
+    u32 load_events, unload_events;   /* OnLoad/OnCellLoad/OnCellAttach (and Unload/Detach) sent to scripted aliases */
+} OskQuestAiStats;
+void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out);
 
 /* ---- persistence: quest state + globals + ref/value stores + the VM blob (osk_script_save) ---- */
 u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap);         /* bytes written, 0 if too small */

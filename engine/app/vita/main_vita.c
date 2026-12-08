@@ -191,6 +191,8 @@ static u32 rm_buttons(u32 b) {
     return o;
 }
 
+static int s_intro_test; /* ux0:data/opensk/intro.txt: boot into New Game, race menu accepted after 5 s */
+
 /* Returns 1 while the race menu owns the pad (and the screen). */
 static int rm_frame(const OskInput *in, f32 dt) {
     if (!RM.open) {
@@ -234,7 +236,7 @@ static int rm_frame(const OskInput *in, f32 dt) {
                  (double)(RM.dt_sum / (f32)RM.frames * 1000.f), (double)(RM.dt_max * 1000.f), ms->build_us, ms->quads, ms->rects);
         RM.dt_max = 0.f;
     }
-    if (osk_racemenu_state(s_rm) == OSK_RM_DONE) {
+    if (osk_racemenu_state(s_rm) == OSK_RM_DONE || (s_intro_test && !RM.tour && RM.t > 5.f)) { /* intro.txt: accept after 5 s */
         osk_app_set_player_look((const struct OskCgLook *)osk_racemenu_look(s_rm));
         osk_racemenu_close(s_rm);
         osk_app_race_menu_camera(0);
@@ -326,6 +328,8 @@ static void start_load(int slot) {
     }
 }
 
+static int file_present(const char *path);
+
 static void apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
     if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return; }
@@ -381,12 +385,19 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     switch (ev.action) {
     case OSK_UI_ACT_RESUME: osk_app_pause(0); break;
     case OSK_UI_ACT_NEW_GAME:
-        if (S.played) apply_image(S.newgame, S.newgame_size, "NEW GAME");
+        if (S.played) apply_image(S.newgame, S.newgame_size, "NEW GAME"); /* world / player / inventory as at boot */
         else { osk_ui_open(OSK_UI_NONE); osk_app_pause(0); }
         osk_ui_map_reset_discovered();
-        S.played = 1;
-        osk_app_set_player_look(NULL);   /* T-CHARGEN: a new character */
-        osk_app_request_race_menu(1);    /* opens the race menu (no-op without chargen data) */
+        /* T-NEWGAME: fresh quest state + the MQ101 intro (cart ride, race menu, Helgen); riverwood_start.txt = the old
+         * Riverwood debug start (no intro) */
+        {
+            const int intro = !file_present("ux0:data/opensk/riverwood_start.txt");
+            osk_app_new_game(intro);
+            S.played = 1;
+            osk_app_set_player_look(NULL); /* T-CHARGEN: a new character */
+            /* the intro opens the race menu itself (MQ101 Game.ShowRaceMenu in Helgen); the debug start opens it now */
+            if (!intro) osk_app_request_race_menu(1);
+        }
         break;
     case OSK_UI_ACT_RACE_MENU: /* T-CHARGEN: Settings > Character */
         osk_ui_open(OSK_UI_NONE);
@@ -473,7 +484,7 @@ static int boot_skip_title(void) {
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
                                         "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
                                         "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt",
-                                        "ux0:data/opensk/autoracemenu.txt"};
+                                        "ux0:data/opensk/autoracemenu.txt", "ux0:data/opensk/intro.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -498,6 +509,8 @@ static int file_present(const char *path) {
 
 static struct {
     int had_route, routes_done, auto_exit, done;
+    int intro, intro_done; /* intro.txt: finished after intro_s seconds (first number in the file, default 600) */
+    f32 intro_s, intro_t;
 } AUTO;
 
 /* Unattended runs (autoexit.txt): a watchdog thread forces a core dump when the main loop stops advancing for
@@ -550,7 +563,8 @@ static int heartbeat_fn(void *arg) {
 
 static void auto_run_check(OskRouteState route, int gm) {
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro)) return;
+    if (AUTO.intro && !AUTO.intro_done) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
     if (AUTO.had_route && !AUTO.routes_done) return;
     if (gm && !osk_gpu_matrix_done()) return;
@@ -558,8 +572,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     AUTO.done = 1;
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
@@ -744,6 +758,21 @@ int main(void) {
         OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
     }
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
+    const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
+    if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
+        FILE *t = fopen("ux0:data/opensk/intro.txt", "r");
+        float secs = 0.f;
+        if (t) {
+            if (fscanf(t, "%f", &secs) != 1) secs = 0.f;
+            fclose(t);
+        }
+        AUTO.intro = 1;
+        AUTO.intro_s = secs >= 10.f ? secs : 600.f;
+        OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
+        osk_app_new_game(1);
+        S.played = 1;
+    }
+    f32 race_open_s = 0.f;
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
     osk_platform_keep_awake();
@@ -770,6 +799,21 @@ int main(void) {
 
         OskInput in;
         osk_input_poll(&in);
+        if (intro_test) { /* placeholder race menu: accept after 5 s; MQ101 stage in the log every 10 s */
+            const OskAppRaceMenu *rm = osk_app_race_menu();
+            race_open_s = rm && rm->open ? race_open_s + dt : 0.f;
+            if (race_open_s > 5.f) osk_app_race_menu_accept();
+            AUTO.intro_t += dt > 0.1f ? 0.1f : dt;
+            if (!AUTO.intro_done && AUTO.intro_t >= AUTO.intro_s && osk_quest_app_sys()) {
+                AUTO.intro_done = 1;
+                OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
+                         (unsigned)frame, osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu),
+                         osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
+            }
+            if (frame % 600u == 0 && osk_quest_app_sys())
+                OSK_LOGI("intro: frame %u MQ101 stage %d MQ102 stage %d", (unsigned)frame,
+                         osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu), osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
+        }
         /* G1 combat captures (autocombat.txt) own the input: benchmark routes are skipped for that run */
         OskRouteState route = osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
@@ -945,6 +989,14 @@ int main(void) {
                     else
                         osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
                 }
+            }
+            const OskAppRaceMenu *rm = osk_app_race_menu(); /* T-NEWGAME placeholder character creation */
+            if (rm && rm->open) {
+                osk_gfx_rect(300, 200, 360, 110, 0xc0000000u);
+                osk_gfx_debug_text(324, 214, 0xff40e0ffu, "CHOOSE YOUR RACE");
+                osk_gfx_debug_text(324, 244, 0xffffffffu, "<  %s  >   (%u/%u)", rm->race_name ? rm->race_name : "?",
+                                   (unsigned)rm->index + 1u, (unsigned)rm->count);
+                osk_gfx_debug_text(324, 274, 0xffc0c0c0u, "LEFT/RIGHT choose   X accept");
             }
             osk_ui_draw_status(&ud);
         }
