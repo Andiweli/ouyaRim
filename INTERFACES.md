@@ -857,3 +857,23 @@ named new field/flag rather than changing existing layouts.
     objectives when a named quest gets its first displayed objective, objective-only notes for later objectives,
     "Completed: <quest>" (sHUDCompleted) on completion. Reset on save load. Log: `hud: quest update "..."`.
   - HOST debug: `OSK_QUEST_SET=<quest hex>:<stage>[,...]` (osk-sim) starts the quest and sets the stage at frame 120.
+- 2026-12-09 HUD sneak eye (HUDMenu StealthMeterInstance): `engine/game/stealth.{h,c}` gives `osk_stealth_detection(in,
+  observers, n)` 0..1 from the ESM stealth GMSTs (fSneakMaxDistance 2500 x fSneakExteriorDistanceMult 2.1, view cone
+  vs heard-only fSneakSoundLosMult, light fSneakLightMult/ExteriorMult by daylight, movement still/walk/sprint,
+  fSneakSkillMult, fSneakBaseValue; combat = 1) and `osk_stealth_label` (sSneakHidden < 0.4 <= sSneakCaution < 0.8 <=
+  sSneakDetected). OskHudInput gains `sneaking`, `detection`, `sneak_label`; the eye uses sprites `sneak_0..8` and
+  anchor `text_sneak` with the 5-frame FadeIn/FadeOut. The app smooths detection (rise 1.5/s, fall 0.5/s) over loaded,
+  alive actors. Test `test_game_stealth`.
+- 2026-12-09 external emittance (glitch: white dashes above Whiterun by day). Skyrim tints shapes flagged SLSF1
+  External_Emittance (bit 29) by the REFR's XEMI target: a LIGH colour, or a REGN whose weather Sunlight row follows the
+  time of day (WRLODWindowGlow01 -> FXLightRegionInvertWindowWhiterun: black by day, 178 at sunset, 255 at night).
+  - Contract `shared/include/osk/emittance.h` (OSKE v1, optional `emittance.osk`, one entry `env/emittance.bin`):
+    curves (4 time-of-day rgb keys) + refs sorted by form id. Built by `osk-emittance --data <Skyrim/Data>`, which keeps
+    only refs whose base mesh has an External_Emittance shape (5213 refs, 160 curves on Skyrim LE + Update; 13 REGNs
+    without weather data fall back to the FXLightRegionSunlight curve, kind REGION_FALLBACK, unverified assumption).
+  - `OskDrawItem` gains `u8 tint[4]` (32 B on Vita, was 24): every producer zeroes it; `[3] != 0` = tinted. The world
+    (`world_emit.c`: `osk_world_emit_set/update/lookup`) tints the draws of listed refs that are drawn individually
+    (batched refs are counted in `OskWorldStats.emit_batched`, `draws_emit` per build). The app blends the curves with
+    `osk_env_tod_weights` each frame. gfx (Vita `abi_draw`): a tinted draw binds a frame copy of its material block
+    with EMIT rgb x tint. Mock dump column `tint`. HOST: `OSK_EMITTANCE=path` overrides `<data_root>/emittance.osk`.
+  - Test `test_world_emit`.

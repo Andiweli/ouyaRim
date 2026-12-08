@@ -36,12 +36,14 @@
 #include "hud/hud.h"
 #include "inventory/inventory.h"
 #include "game/settings.h"
+#include "game/stealth.h"
 #include "grass/grass.h"
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
 #include "world/world.h"
+#include <osk/emittance.h>
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
  * terrain lives in GPU memory). Fixed slots, no per-frame allocation. */
@@ -781,6 +783,29 @@ static void apply_fade(OskFrameView *v, f32 fade) {
 
 
 /* ------------------------------------------------------------------ environment */
+static void *s_emit_payload;
+
+/* External emittance (osk/emittance.h): window glows and other XEMI refs follow the time of day. */
+static void emit_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_EMIT_KEY_PATH), &pak);
+    if (!e) { OSK_LOGI("app: no emittance.osk, XEMI glows untinted"); return; }
+    s_emit_payload = malloc(e->size);
+    if (!s_emit_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    int n = osk_pak_read_sync(pak, e, 0, s_emit_payload, e->size) == (s64)e->size
+                ? osk_world_emit_set(s_emit_payload, e->size) : -1;
+    if (n < 0) OSK_LOGW("app: emittance payload invalid");
+    else OSK_LOGI("app: external emittance: %d refs", n);
+}
+
+static void emit_frame(void) {
+    if (!osk_world_emit_count()) return;
+    f32 w[OSK_TOD_COUNT] = {0, 1, 0, 0};
+    if (A.env_ok) osk_env_tod_weights(osk_env_current_climate(&A.env), A.env_state.hour, w);
+    osk_world_emit_update(w);
+}
+
 static void env_init_from_pak(void) {
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_ENV_KEY_PATH), &pak);
@@ -919,6 +944,7 @@ static struct {
     f32 auto_t, auto_atk_t, auto_best, auto_stuck;
     u32 auto_ref, auto_skip[8], auto_skip_n;
     u32 frame;
+    f32 detection;       /* sneak eye level (smoothed) */
     char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
 } CB;
 
@@ -1457,6 +1483,35 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
     hi.marker_count = nm;
+    if (A.player.sneaking) { /* sneak eye: detection by the loaded actors (engine/game/stealth.h) */
+        OskActorState as[64];
+        OskStealthObserver ob[64];
+        u32 na = osk_actors_list(as, 64), no = 0;
+        for (u32 i = 0; i < na; i++) {
+            if (as[i].dead || !as[i].loaded) continue;
+            memcpy(ob[no].pos, as[i].pos, sizeof ob[no].pos);
+            ob[no++].heading = as[i].heading;
+        }
+        OskStealthIn si;
+        memset(&si, 0, sizeof si);
+        memcpy(si.player, A.player.pos, sizeof si.player);
+        si.speed = sqrtf(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1]);
+        si.sprinting = A.player.sprinting;
+        si.exterior = !DR.interior;
+        si.in_combat = CB.pc.in_combat;
+        f32 hr = A.env_ok ? (f32)A.env.hour : 12.f; /* daylight: ramps 5-7 h and 18-20 h */
+        si.daylight = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
+        si.sneak_skill = 15.f; /* starting Sneak of most races (no skill progression yet) */
+        f32 target = osk_stealth_detection(&si, ob, no);
+        /* the eye opens quickly and closes slowly, as detection builds and decays */
+        if (target > CB.detection) CB.detection = fminf(target, CB.detection + 1.5f * dt);
+        else CB.detection = fmaxf(target, CB.detection - 0.5f * dt);
+    } else {
+        CB.detection = 0.f;
+    }
+    hi.sneaking = A.player.sneaking && !free_cam;
+    hi.detection = CB.detection;
+    hi.sneak_label = osk_stealth_label(CB.detection);
     osk_hud_build(&CB.hud, &hi, &CB.list);
     if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
     if ((CB.frame % 300) == 1) {
@@ -2029,6 +2084,7 @@ const OskAppItemInfo *osk_app_item_info(void) { return &IT.info; }
 static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
+    memset(it->tint, 0, sizeof it->tint);
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -2322,6 +2378,18 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("env.osk");
+    { /* optional external-emittance table (osk/emittance.h, osk-emittance); HOST: OSK_EMITTANCE=path overrides */
+        char path[512];
+        snprintf(path, sizeof path, "%semittance.osk", A.cfg.data_root);
+#if !defined(__vita__)
+        if (getenv("OSK_EMITTANCE")) snprintf(path, sizeof path, "%s", getenv("OSK_EMITTANCE"));
+#endif
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
+        }
+    }
     mount("collision.osk");      /* OSKH static collision (B4) */
 
     OskStreamConfig sc;
@@ -2362,6 +2430,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
 
     env_init_from_pak();
+    emit_init_from_pak();
     if (!cfg->no_audio) audio_init();
 
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 8192, .max_bucket_nodes = 32768};
@@ -2499,6 +2568,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
     if (DR.interior) F->view.interior = 1;
     else if (!A.env_ok) F->view.interior = 0;
+    emit_frame();
     fill_point_lights(&F->view);
     apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();
@@ -2611,6 +2681,9 @@ void osk_app_shutdown(void) {
     free(A.col_mem);
     free(A.prof_mem);
     free(A.env_payload);
+    osk_world_emit_set(NULL, 0);
+    free(s_emit_payload);
+    s_emit_payload = NULL;
     osk_frame_shutdown();
     free(A.frame_mem);
 }

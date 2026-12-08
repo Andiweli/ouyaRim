@@ -68,6 +68,7 @@ typedef struct CellSlot {
     u32 occ_first, occ_count;
     u32 *ref_stamp;        /* ref_count entries (inside soa) */
     u32 ref_total;
+    u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
     u32 drawn_frame;
     u8 reentered;
@@ -165,6 +166,7 @@ typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occ
     OskResMesh m;
     f32 dist;
     u16 slot, i;
+    const u8 *tint;        /* external emittance, NULL = none */
 } OccCand;
 #define OCC_CAND_MAX 4096u
 
@@ -477,6 +479,15 @@ static int parse_cell(u32 idx) {
         (void)d;
         if (!cb->mesh_key) batch_fallback(s, b);
         else batch_select(s, b, d);
+    }
+    s->has_emit = 0;
+    if (osk_world_emit_count()) { /* external emittance: tinted when drawn individually (batched refs are not) */
+        for (u32 j = 0; j < s->nren; j++) {
+            u32 k = j < ka ? j : n4a + (j - ka);
+            if (!osk_world_emit_lookup(refs[s->ref_src[k]].form_id)) continue;
+            if (k < n4a) s->has_emit = 1;
+            else W.stats.emit_batched++;
+        }
     }
     memcpy(s->bmin, h->bounds_min, sizeof s->bmin);
     memcpy(s->bmax, h->bounds_max, sizeof s->bmax);
@@ -1152,6 +1163,7 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
         return 0;
     }
     OskDrawItem *it = &out->items[out->count++];
+    memset(it->tint, 0, sizeof it->tint);
     it->sort_key = key;
     it->mesh = mesh;
     it->submesh = sub;
@@ -1164,7 +1176,8 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
 }
 
 /* Returns 1 when drawn. */
-static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 lod) {
+static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 lod,
+                     const u8 *tint) {
     const OskResSubmeshInfo *subs;
     u32 n;
     OskGpuMesh g = osk_res_mesh_draw_info(m, &subs, &n, NULL);
@@ -1181,6 +1194,10 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
                        subs[i].submesh, subs[i].pass, world))
             return 1;
         out->items[out->count - 1].lod = lod;
+        if (tint) {
+            memcpy(out->items[out->count - 1].tint, tint, 4);
+            W.stats.draws_emit++;
+        }
         if (lod) W.stats.draws_lod++;
     }
     return 1;
@@ -1447,7 +1464,7 @@ static void occ_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 ncand
                 }
             }
         }
-        emit_mesh(out, c->m, c->wm, c->dist, v, 0);
+        emit_mesh(out, c->m, c->wm, c->dist, v, 0, c->tint);
     }
     st->occ_us = (u32)(oskshim_time_us() - t0);
 }
@@ -1504,7 +1521,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     OskWorldStats *st = &W.stats;
     st->cells_tested = st->cells_culled = st->cells_inside = st->cells_ring_hidden = 0;
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
-    st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = 0;
+    st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
     st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = 0;
     st->occ_boxes_considered = st->occ_boxes_used = st->occ_refs_tested = st->occ_refs_culled = st->occ_draws_culled = 0;
@@ -1594,7 +1611,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                     st->batches_visible++;
                     st->batch_lod += m == lod;
                     u32 before = out->count;
-                    emit_mesh(out, m, cb->world, dist, v, 0);
+                    emit_mesh(out, m, cb->world, dist, v, 0, NULL);
                     st->batch_draws += out->count - before;
                 }
                 /* refs: the unbatched segment always, the batched segment only when some batch fell back */
@@ -1634,6 +1651,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 s->mesh_wait_frame[mi] = W.frame + 1u; /* (re)start: first visible, or after a gap */
                             s->mesh_wait_last[mi] = W.frame + 1u;
                         }
+                        const u8 *tint = s->has_emit ? osk_world_emit_lookup(s->refs[s->ref_src[i]].form_id) : NULL;
                         if (occ_on) { /* T-O1: stamp full-scale drawable refs (occluder contributors), defer emission */
                             const OskResSubmeshInfo *dsubs;
                             u32 dn;
@@ -1641,11 +1659,11 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 s->ref_stamp[s->ref_src[i]] = WO.build;
                             if (ncand < OCC_CAND_MAX) {
                                 OccCand *c = &WO.cand[ncand++];
-                                c->wm = wm, c->m = m, c->dist = dist, c->slot = (u16)ci, c->i = (u16)i;
+                                c->wm = wm, c->m = m, c->dist = dist, c->slot = (u16)ci, c->i = (u16)i, c->tint = tint;
                                 continue;
                             }
                         }
-                        emit_mesh(out, m, wm, dist, v, 0);
+                        emit_mesh(out, m, wm, dist, v, 0, tint);
                     }
                 }
                 st->refs_batched += s->nren - s->nunb;
@@ -1690,7 +1708,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             continue;
         }
         f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
-        emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level);
+        emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL);
     }
     wl_build_draws(v, &W.frustum, out, st); /* W2: tree LOD billboards + water planes */
     /* T-S1 time to scene complete: streak of builds with visible objects not drawable or cells/terrain loading */

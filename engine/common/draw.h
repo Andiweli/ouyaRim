@@ -36,7 +36,9 @@ typedef struct OskDrawItem {
     const f32 *bones;     /* skinned (OSK_VF_SKINNED) only: the submesh palette as 3x4 row-major
                            * matrices (skin space -> object space, inverse bind applied), in the order of
                            * the submesh's OskSkinSubmesh palette range; frame memory. NULL = static. */
-} OskDrawItem;            /* 28 B on Vita */
+    u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
+                           * (emissive / effect base colour) is multiplied by tint[0..2] / 255. Producers zero it. */
+} OskDrawItem;            /* 32 B on Vita */
 
 typedef struct OskDrawList {
     OskDrawItem *items;

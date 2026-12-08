@@ -269,15 +269,18 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     u32 cur_tex[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
     u64 cur_mat = ~0ull;
     /* T-D1: OSK_MOCK_DRAW_DUMP=<file.csv> writes the replayed draw list in submit order (every 30th frame, overwritten:
-     * the file holds the last one) for offline draw-count analysis (scripts/draw_dump_report.py). */
+     * the file holds the last one, or one file per dump with %u in the path) for offline draw-count analysis (scripts/draw_dump_report.py). */
     static const char *dump_path;
     static int dump_init;
     static u32 dump_frame;
     if (!dump_init) { dump_init = 1; dump_path = getenv("OSK_MOCK_DRAW_DUMP"); }
     FILE *dump = NULL;
     if (dump_path && *dump_path && (dump_frame++ % 30u) == 29u) {
-        dump = fopen(dump_path, "w");
-        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count\n");
+        char pth[512]; /* a "%u" in the path keeps every dump (frame number), else the file holds the last one */
+        if (strstr(dump_path, "%u")) snprintf(pth, sizeof pth, dump_path, (unsigned)dump_frame);
+        else snprintf(pth, sizeof pth, "%s", dump_path);
+        dump = fopen(pth, "w");
+        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count,mat_flags,diffuse_key,tint\n");
     }
     for (u32 k = 0; k < nrec; k++) {
         const OskDrawItem *it = &list->items[rec[k].idx];
@@ -343,10 +346,16 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         if (dump) {
             const f32 *W = it->world;
             f32 wx = W ? W[3] : 0.f, wy = W ? W[7] : 0.f, wz = W ? W[11] : 0.f, rad = 0.f, full = (f32)tris;
-            u32 vc = 0;
+            u32 vc = 0, mflags = 0;
+            u64 dkey = 0;
             if (o->kind == 1) {
                 const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
                 const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+                if (sm->material < h->material_count) {
+                    const OskMaterial *dm = (const OskMaterial *)(o->payload + h->material_offset) + sm->material;
+                    mflags = dm->flags;
+                    dkey = dm->diffuse_key;
+                }
                 f32 sc = W ? sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]) : 1.f;
                 if (W) { /* sphere centre in world space */
                     wx += W[0] * h->sphere[0] + W[1] * h->sphere[1] + W[2] * h->sphere[2];
@@ -362,10 +371,11 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 f32 dx = wx - g_view->cam_pos[0], dy = wy - g_view->cam_pos[1], dz = wz - g_view->cam_pos[2];
                 dist = sqrtf(dx * dx + dy * dy + dz * dz);
             }
-            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u\n", k, it->mesh,
+            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u,%x,%llx,%02x%02x%02x%02x\n", k, it->mesh,
                     it->submesh, (u32)(rec[k].key >> OSK_SORT_PASS_SHIFT), o->kind, it->lod, lv, tris, (double)full,
                     (long long)prog, (long long)state, tex[0], tex[1], (unsigned long long)mat, (double)wx, (double)wy,
-                    (double)wz, (double)dist, (double)rad, vc);
+                    (double)wz, (double)dist, (double)rad, vc, mflags, (unsigned long long)dkey, it->tint[0], it->tint[1],
+                    it->tint[2], it->tint[3]);
         }
         vcs_draw(it->mesh, o->kind, o->payload, it, lv);
         if (o->kind == 2) out->terrain_draws++;

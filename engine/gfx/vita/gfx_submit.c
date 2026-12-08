@@ -419,10 +419,19 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         s_frame_bound = 1;
     }
     set_state(d->state);
-    if (d->mat_ub != g_gfx.cur_mat_ub) {
-        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
-        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
-        g_gfx.cur_mat_ub = d->mat_ub;
+    const void *mat_ub = d->mat_ub;
+    if (it->tint[3]) { /* external emittance (osk/emittance.h): a frame copy of the material block, EMIT rgb tinted */
+        OskShMaterial *t = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+        if (t) {
+            memcpy(t, d->mat_ub, sizeof *t);
+            for (int c = 0; c < 3; c++) t->v[OSK_M_EMIT][c] *= (f32)it->tint[c] * (1.0f / 255.0f);
+            mat_ub = t;
+        }
+    }
+    if (mat_ub != g_gfx.cur_mat_ub) {
+        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, mat_ub);
+        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, mat_ub);
+        g_gfx.cur_mat_ub = mat_ub;
         g_gfx_extra_building.ub_binds++;
     }
     s_terrain_draw = d->vb2 != NULL;

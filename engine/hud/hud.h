@@ -48,6 +48,9 @@ typedef struct OskHudInput {
     u8 has_shout;
     const char *location;         /* location name banner when entering (T-HUD art only), NULL none */
     const char *subtitle;         /* dialogue subtitle line, NULL none */
+    int sneaking;                 /* sneak eye shown (T-HUD art only) */
+    f32 detection;                /* 0 hidden .. 1 detected (engine/game/stealth.h) */
+    const char *sneak_label;      /* "[HIDDEN]" / "[CAUTION]" / "[DETECTED]", NULL none */
 } OskHudInput;
 
 typedef struct OskHudRect { s16 x, y, w, h; u32 rgba; } OskHudRect;
@@ -92,6 +95,7 @@ typedef struct OskHud {
     OskHudNote notes[OSK_HUD_NOTES]; /* FIFO, notes[0] showing */
     u32 note_count;
     f32 note_t;          /* seconds into notes[0] */
+    f32 sneak_a;         /* sneak eye opacity (StealthMeterInstance FadeIn / FadeOut, 5 frames each) */
 } OskHud;
 
 void osk_hud_init(OskHud *h);

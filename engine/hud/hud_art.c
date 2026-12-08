@@ -402,6 +402,19 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     meter(o, "magicka", in->av[1], bar_alpha[1]);
     meter(o, "health", in->av[0], bar_alpha[0]);
     meter(o, "stamina", in->av[2], bar_alpha[2]);
+    /* ---- sneak eye above the crosshair: SneakAnimInstance 'invisible' .. 'visible' by detection, the status text
+     * under it; the meter fades in / out over 5 frames of the 24 fps movie */
+    {
+        f32 target = in->sneaking && !in->dead ? 1.f : 0.f, rate = in->dt * 24.f / 5.f;
+        h->sneak_a = h->sneak_a < target ? fminf(target, h->sneak_a + rate) : fmaxf(target, h->sneak_a - rate);
+        if (h->sneak_a > 0.f) {
+            f32 dl = in->detection < 0.f ? 0.f : in->detection > 1.f ? 1.f : in->detection;
+            char n[16];
+            snprintf(n, sizeof n, "sneak_%d", (int)(dl * 8.f + 0.5f));
+            spr_full(o, sprite(n), h->sneak_a);
+            if (in->sneak_label) text_anchor(o, "text_sneak", MEDIUM, 0, h->sneak_a, in->sneak_label);
+        }
+    }
     /* ---- quest updates (centre top: animated title, then the objectives; replaces the old top-left objective line) */
     quest_notes(h, in->dt, o);
     /* ---- location banner (top right, 3 s + 1 s fade) */

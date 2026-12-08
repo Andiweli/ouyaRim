@@ -146,6 +146,8 @@ typedef struct OskWorldStats {
     u32 cells_ring_hidden;    /* T-W3: ready cells kept only by hysteresis, not drawn (last build_draws) */
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
+    u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
+    u32 emit_batched;         /* cumulative: emittance refs inside static batches (drawn untinted) */
     u32 lod_active, lod_selected, lod_hidden, lod_culled;
     u32 build_us, update_us;  /* measured with the platform clock on the running device */
     u32 cells_with_ext;       /* ready cells that carry an OSKX side table */
@@ -321,6 +323,15 @@ const OskWaterHeader *osk_world_water_table(void);
 u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes);
 /* T-O1: runtime switch (gpu_matrix variant occlusion_off); takes effect at the next build_draws. */
 void osk_world_set_occlusion(int enabled);
+
+/* External emittance (osk/emittance.h, world_emit.c): `payload` (OSK_EMIT_KEY_PATH entry) must outlive the world;
+ * NULL clears. Returns the ref count, -1 when invalid. Cells parsed afterwards tint the draws of listed refs
+ * (OskDrawItem.tint). osk_world_emit_update blends the curves with the time-of-day weights (sunrise, day, sunset,
+ * night; env OskEnvState.tod_weight) once per frame. lookup: current rgb + [3] = 255, NULL = not listed. */
+int osk_world_emit_set(const void *payload, u32 size);
+u32 osk_world_emit_count(void);
+void osk_world_emit_update(const f32 tod_weight[4]);
+const u8 *osk_world_emit_lookup(u32 ref_form_id);
 
 #ifdef __cplusplus
 }
