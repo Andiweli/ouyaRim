@@ -145,6 +145,11 @@ def report(rows, meta):
             g = get(v)
             if g is not None:
                 lines.append(f"{what}: {ms(base - g):+.2f} ms ({100 * (base - g) / base:+.0f}%) [{v}]")
+        for v, what in (("pl_framewide", "E6 per-draw point-light variants (pre-E6 frame-wide minus E6)"),
+                        ("terrain_rowmajor", "E6 terrain band index order (row-major minus band)")):
+            g = get(v)
+            if g is not None:
+                lines.append(f"{what}: {ms(g - base):+.2f} ms saved ({100 * (g - base) / base:+.0f}%) [{v}]")
         r1 = get("baseline_run1")
         if r1 is not None:
             lines.append(f"run-1 timing method vs clean: {ms(r1):.2f} vs {ms(base):.2f} ms "

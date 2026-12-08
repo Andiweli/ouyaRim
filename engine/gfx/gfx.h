@@ -95,6 +95,9 @@ typedef struct OskGfxExtraStats {
     u32 gpu_busy_at_submit;  /* 1 = the previous frame was still on the GPU when the draw loop started */
     u32 programs_created;    /* cumulative: shader patcher program pairs created (lazy, on the game thread) */
     u32 program_us;          /* cumulative time in those creations */
+    /* T-E6 */
+    u32 pl_draws;            /* draws that used a point-light program variant: only draws whose bounding sphere meets a
+                                frame point light's radius (the light terms are exactly 0 outside it) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -157,8 +160,13 @@ enum {
     OSK_GFX_DBG_TEX_LOD_BIAS = 1u << 19,   /* streamed textures sampled with the maximum LOD bias (coarse mips) */
     OSK_GFX_DBG_DEPTH_FORCE_STORE = 1u << 20, /* depth buffer stored to memory at scene end (cost of a depth store;
                                                 positive control for the partial-render probe) */
-    OSK_GFX_DBG_NO_POINT_LIGHTS = 1u << 21  /* T-P3: frame point lights dropped: _pl program twins -> base programs, light
+    OSK_GFX_DBG_NO_POINT_LIGHTS = 1u << 21, /* T-P3: frame point lights dropped: _pl program twins -> base programs, light
                                                slots zeroed (interior torch/fire cost) */
+    /* T-E6 A/B flags: restore the pre-E6 behaviour (normal play = off = the cheaper E6 path) */
+    OSK_GFX_DBG_PL_FRAMEWIDE = 1u << 22,     /* every draw with a point-light variant uses it whenever the frame has a
+                                                point light (pre-E6), instead of only draws a light sphere reaches */
+    OSK_GFX_DBG_TERRAIN_ROWMAJOR = 1u << 23  /* terrain quadrants use the row-major index order (pre-E6; post-transform
+                                                cache ACMR 1.06) instead of the 4-quad column bands (0.66) */
 };
 void osk_gfx_set_debug(u32 flags);
 u32 osk_gfx_debug(void);

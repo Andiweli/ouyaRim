@@ -16,6 +16,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.skinned_draws = g_gfx_extra.skinned_draws;
     out.translucent_draws = g_gfx_extra.translucent_draws;
     out.point_lights = g_gfx_extra.point_lights;
+    out.pl_draws = g_gfx_extra.pl_draws;
     out.ub_binds = g_gfx_extra.ub_binds;
     out.terrain_draws = g_gfx_extra.terrain_draws;
     out.terrain_tex_binds = g_gfx_extra.terrain_tex_binds;
@@ -39,6 +40,34 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
 
 static u64 s_keys[2][GFX_MAX_DRAWS];
 static u16 s_idx[2][GFX_MAX_DRAWS];
+static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
+
+/* T-E6: does any frame point light reach this draw? Point-light terms are saturate(1 - d^2/r^2) (inc_common.cg,
+ * inc_litnm_frag.cg), exactly 0 outside the light sphere, so a draw whose bounding sphere misses every light sphere
+ * renders identically with the base program, which is 1.7-2.6x cheaper per vertex (lit_v 37 vs lit_pl4_v 96 USSE
+ * instructions, foliage 67 vs 131, litnm 51/69 vs 93) and has fewer varyings (litnm_f vs litnm_pl2_f). */
+static int draw_point_lit(const OskDrawItem *it, const GfxSubDraw *d, const OskFrameView *v, u32 nl) {
+    if (d->sphere[3] < 0.0f) return 1; /* unknown bounds (skinned) */
+    const f32 *W = it->world;
+    f32 c[3], r = d->sphere[3];
+    if (W) {
+        for (int k = 0; k < 3; k++) c[k] = W[k * 4] * d->sphere[0] + W[k * 4 + 1] * d->sphere[1] + W[k * 4 + 2] * d->sphere[2] + W[k * 4 + 3];
+        f32 s2 = 0.0f; /* largest column length (refs are uniformly scaled; max keeps it conservative) */
+        for (int k = 0; k < 3; k++) {
+            f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
+            if (l2 > s2) s2 = l2;
+        }
+        r *= sqrtf(s2);
+    } else {
+        c[0] = d->sphere[0]; c[1] = d->sphere[1]; c[2] = d->sphere[2];
+    }
+    for (u32 l = 0; l < nl; l++) {
+        const f32 *L = v->point_lights[l];
+        f32 dx = c[0] - L[0], dy = c[1] - L[1], dz = c[2] - L[2], rr = r + L[3];
+        if (dx * dx + dy * dy + dz * dz < rr * rr) return 1;
+    }
+    return 0;
+}
 
 /* ---- state cache ------------------------------------------------------------------------------ */
 
@@ -345,8 +374,12 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         g_gfx_extra_building.skinned_draws++;
     }
     sceGxmSetVertexStream(ctx, 0, d->vb);
-    if (d->vb2) sceGxmSetVertexStream(ctx, 1, d->vb2);
-    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
+    const u16 *ib = d->ib;
+    if (d->vb2) {
+        sceGxmSetVertexStream(ctx, 1, d->vb2);
+        if (g_gfx.dbg & OSK_GFX_DBG_TERRAIN_ROWMAJOR) ib += d->index_count; /* pre-E6 row-major copy (gfx_resource.c) */
+    }
+    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, d->index_count);
     st->draw_calls++;
     st->triangles += d->index_count / 3;
 }
@@ -374,7 +407,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u64 t0 = gfx_time_us();
     OskRenderStats *st = &g_gfx.stats_building;
     u32 n = list->count < GFX_MAX_DRAWS ? list->count : GFX_MAX_DRAWS;
-    int pl_active = view->point_light_count > 0 && !(g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS);
+    u32 npl = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
+    int pl_framewide = (g_gfx.dbg & OSK_GFX_DBG_PL_FRAMEWIDE) != 0;
+    if (g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS) npl = 0; /* T-P3 */
     /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order
      * irrelevant for overdraw, so the opaque passes (OPAQUE, TERRAIN, ALPHA_TEST) are re-keyed by what costs
      * CPU/GPU state. Sky, water and translucent keep the producer's keys (translucent: strict back-to-front).
@@ -392,11 +427,17 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         const OskDrawItem *it = &list->items[i];
         u64 key = it->sort_key;
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
+        s_pl[i] = 0;
+        if (npl) {
+            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+            if (m && it->submesh < m->sub_count && m->subs[it->submesh].program_pl >= 0)
+                s_pl[i] = (u8)(pl_framewide || draw_point_lit(it, &m->subs[it->submesh], view, npl));
+        }
         if (rekey && pass < OSK_PASS_SKY) {
             const GfxMeshObj *m = gfx_mesh_get(it->mesh);
             if (m && it->submesh < m->sub_count) {
                 const GfxSubDraw *d = &m->subs[it->submesh];
-                int prog = gfx_sub_program(d, pl_active);
+                int prog = gfx_sub_program(d, s_pl[i]);
                 u64 hi = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
                 if (legacy) {
                     key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
@@ -468,7 +509,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         if (d->program < 0 || !d->index_count) continue;
         GfxProgram *p = gfx_program(d->program);
         if (p->abi) {
-            int prog = gfx_sub_program(d, pl_active);
+            int pl = s_pl[order[k]];
+            int prog = gfx_sub_program(d, pl);
+            if (pl && prog == d->program_pl) g_gfx_extra_building.pl_draws++;
             if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
             if (!frame_ub || !d->mat_ub) continue;
             if (dbg) {

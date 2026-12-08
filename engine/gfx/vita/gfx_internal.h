@@ -132,6 +132,7 @@ typedef struct GfxExtraStats {
     u32 skinned_draws;
     u32 translucent_draws;
     u32 point_lights;        /* frame point lights bound */
+    u32 pl_draws;            /* T-E6: draws that used a point-light program variant (a light sphere reaches them) */
     u32 ub_binds;            /* material uniform buffer rebinds */
     u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
     u32 terrain_draws, terrain_tex_binds;
@@ -177,12 +178,14 @@ typedef struct GfxSubDraw {
     s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
     u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
+    f32 sphere[4];           /* T-E6: object-space bounding sphere (OskSubmesh.sphere) for the per-draw point-light test;
+                                w < 0 = unknown (skinned: bind-space bounds are not world-meaningful) -> always lit */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
 
 /* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
- * variant when the frame has point lights, else the base program. */
+ * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */
 static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
     if (d->program_pal >= 0 && d->layer[0]) return d->program_pal;
     return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;

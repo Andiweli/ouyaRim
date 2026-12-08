@@ -6,6 +6,8 @@
  *           [--csv out.csv] [--json out.json] [--save FILE] [--load FILE] [--save-test DIR]
  *           [--probe X0 Y0 X1 Y1 STEP [--probe-interior CELL]] [--autoloot]
  *   --still       no scripted movement (stand and look)
+ *   --pose X Y Z YAW PITCH HOUR WEATHER   fixed camera like ux0:data/opensk/gpu_matrix.txt poses (degrees; WEATHER form
+ *                 id as a decimal or 0 = keep); with OSK_VCACHE_STATS=out.json for per-draw vertex statistics (T-E6)
  *   --activate F  press CROSS at frame F (door under the crosshair)
  *   --travel      teleport through the loading state at frame 0 (INTERIOR != 0 opens that interior cell)
  *   --door-test   scripted round trip through a real door (Riverwood Sleeping Giant Inn 0x133C6 or Whiterun
@@ -549,7 +551,8 @@ int main(int argc, char **argv) {
     const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
     f32 x = 0, y = 0, z = -1e10f, heading = 0.35f;
-    int have_xy = 0, still = 0, have_heading = 0;
+    int have_xy = 0, still = 0, have_heading = 0, have_pose = 0;
+    f32 pose[7] = {0};
     int activate[16], nact = 0;
     u32 world = 0;
     int travel = 0;
@@ -575,6 +578,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--heading") && i + 1 < argc) { heading = (f32)atof(argv[++i]); have_heading = 1; }
         else if (!strcmp(argv[i], "--world") && i + 1 < argc) world = (u32)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--still")) still = 1;
+        else if (!strcmp(argv[i], "--pose") && i + 7 < argc) { /* T-E6: gpu_matrix pose (eye x y z, yaw/pitch deg, hour, weather) */
+            for (int k = 0; k < 7; k++) pose[k] = (f32)atof(argv[++i]);
+            have_pose = 1; still = 1; free_cam = 1;
+            x = pose[0]; y = pose[1]; z = pose[2]; have_xy = 1;
+        }
         else if (!strcmp(argv[i], "--activate") && i + 1 < argc) { if (nact < 16) activate[nact++] = atoi(argv[++i]); else i++; }
         else if (!strcmp(argv[i], "--door-test") && i + 1 < argc) door = argv[++i];
         else if (!strcmp(argv[i], "--probe") && i + 5 < argc) {
@@ -646,6 +654,11 @@ int main(int argc, char **argv) {
         osk_app_shutdown();
         return rc;
     }
+    if (have_pose) { /* same calls as engine/app/vita/gpu_matrix.c start_pose/pin_pose */
+        f32 feet[3] = {pose[0], pose[1], -1e10f};
+        osk_app_teleport(feet, pose[3] * 0.017453293f);
+        if (pose[6] != 0.f) osk_app_force_weather((u32)pose[6]);
+    }
     if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
         fprintf(stderr, "travel destination not found\n");
     if (autoloot) osk_app_items_autoloot(1);
@@ -669,6 +682,11 @@ int main(int argc, char **argv) {
         if ((route = osk_route_tick(F, &in, &dt)) == OSK_ROUTE_FINISHED) break;
         u64 fs = osk_time_us();
         osk_prof_frame_begin();
+        if (have_pose) {
+            f32 eye[3] = {pose[0], pose[1], pose[2]};
+            osk_app_set_camera(eye, pose[3] * 0.017453293f, pose[4] * 0.017453293f);
+            osk_app_set_time(pose[5]);
+        }
         F = osk_app_frame(&in, dt);
         osk_prof_frame_end();
         if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */

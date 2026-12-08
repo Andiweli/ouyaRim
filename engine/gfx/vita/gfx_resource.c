@@ -469,6 +469,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
         d->ib = (const u16 *)(base + h->index_offset) + sm[i].index_first;
         d->index_count = sm[i].index_count;
+        memcpy(d->sphere, sm[i].sphere, sizeof d->sphere);
+        if (h->vertex_format == OSK_VF_SKINNED || !(d->sphere[3] > 0.0f)) d->sphere[3] = -1.0f; /* always point-lit */
         d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl, osk_synth_kind(h));
         d->bone_count = 0;
         if (h->vertex_format == OSK_VF_SKINNED) {
@@ -915,11 +917,22 @@ int gfx_resources_init(void) {
     tex_sampling(&t, 1);
     s_default_normal = tex_register(&t, &nm, 8, 8, 1, OSK_TEX_RGBA8);
 
-    /* shared 17x17 terrain quadrant topology: 16x16 quads, 512 triangles, CCW seen from +Z */
+    /* shared 17x17 terrain quadrant topology: 16x16 quads, 512 triangles, CCW seen from +Z (same triangles and diagonal
+     * as the converter's OSKL indices). T-E6 order: 4-quad-wide column bands, rows within a band, so the previous row's
+     * 5 vertices are still in the post-transform cache: ACMR 0.66 for any FIFO/LRU cache of >= 12 entries vs 1.06 for
+     * row-major (the 17-vertex rows do not fit a 16-entry cache). The row-major copy follows at +index_count
+     * (OSK_GFX_DBG_TERRAIN_ROWMAJOR A/B). */
     const u32 n = OSK_TERRAIN_QUAD_VERTS, quads = n - 1;
     s_terrain_ib_count = quads * quads * 6;
-    if (gfx_mem_alloc(s_terrain_ib_count * 2, 16, GFX_POOL_CDRAM, &s_terrain_ib_mem) < 0) return -1;
+    if (gfx_mem_alloc(s_terrain_ib_count * 2 * 2, 16, GFX_POOL_CDRAM, &s_terrain_ib_mem) < 0) return -1;
     u16 *ib = (u16 *)s_terrain_ib_mem.ptr;
+    for (u32 x0 = 0; x0 < quads; x0 += 4)
+        for (u32 y = 0; y < quads; y++)
+            for (u32 x = x0; x < x0 + 4 && x < quads; x++) {
+                u16 a = (u16)(y * n + x), b = (u16)(a + 1), c = (u16)(a + n), d = (u16)(c + 1);
+                *ib++ = a; *ib++ = b; *ib++ = d;
+                *ib++ = a; *ib++ = d; *ib++ = c;
+            }
     for (u32 y = 0; y < quads; y++)
         for (u32 x = 0; x < quads; x++) {
             u16 a = (u16)(y * n + x), b = (u16)(a + 1), c = (u16)(a + n), d = (u16)(c + 1);

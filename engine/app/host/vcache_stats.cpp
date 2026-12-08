@@ -22,8 +22,9 @@ namespace {
 enum { M_F16, M_F24, M_F32, M_L16, M_L32, NM };
 const char *k_model_name[NM] = {"fifo16", "fifo24", "fifo32", "lru16", "lru32"};
 // Index orders: as stored (cur), meshopt vertex-cache (vc), meshopt FIFO-16 (fifo16).
-enum { O_CUR, O_VC, O_FIFO16, NO };
-const char *k_order_name[NO] = {"cur", "vc", "fifo16"};
+enum { O_CUR, O_VC, O_FIFO16, O_WELD, O_BAND, NO };
+// weld = exact weld of byte-identical vertices + meshopt vertex cache (meshes); band = terrain banded order (gfx)
+const char *k_order_name[NO] = {"cur", "vc", "fifo16", "weld", "band"};
 
 struct Sim {
     double t[NO][NM];
@@ -74,7 +75,7 @@ void sim_all(const u32 *idx, size_t n, double out[NM]) {
     out[M_L32] = sim_lru(idx, n, 32);
 }
 
-void simulate(const std::vector<u32> &idx, u32 nv, Sim &s) {
+void simulate(const std::vector<u32> &idx, u32 nv, Sim &s, const u8 *vb = nullptr, u32 stride = 0) {
     s.tris = (u32)(idx.size() / 3);
     std::vector<u8> used(nv, 0);
     s.uverts = 0;
@@ -86,6 +87,16 @@ void simulate(const std::vector<u32> &idx, u32 nv, Sim &s) {
     sim_all(o.data(), o.size(), s.t[O_VC]);
     meshopt_optimizeVertexCacheFifo(o.data(), idx.data(), idx.size(), nv, 16);
     sim_all(o.data(), o.size(), s.t[O_FIFO16]);
+    if (vb && stride) {
+        std::vector<u32> remap(nv), wi(idx.size());
+        size_t uw = meshopt_generateVertexRemap(remap.data(), idx.data(), idx.size(), vb, nv, stride);
+        meshopt_remapIndexBuffer(wi.data(), idx.data(), idx.size(), remap.data());
+        meshopt_optimizeVertexCache(o.data(), wi.data(), wi.size(), uw);
+        sim_all(o.data(), o.size(), s.t[O_WELD]);
+    } else {
+        std::memcpy(s.t[O_WELD], s.t[O_VC], sizeof s.t[O_WELD]);
+    }
+    std::memcpy(s.t[O_BAND], s.t[O_CUR], sizeof s.t[O_BAND]);
 }
 
 struct SubInfo {
@@ -117,7 +128,8 @@ struct Acc {
     }
 };
 std::map<std::string, Acc> g_acc;
-u64 g_frames = 0, g_pl_frames = 0;
+u64 g_frames = 0, g_pl_frames = 0, g_seen = 0;
+bool g_on = false;  // frame counted (after OSK_VCACHE_SKIP warm-up frames)
 OskFrameView g_view;
 
 int material_skipped(const OskMaterial *m) {  // gfx_resource.c material_skipped
@@ -195,7 +207,8 @@ SubInfo &sub_info(MeshInfo &mi, u32 si, u32 lod) {
     else s.cat = "static_opaque";
     const u16 *ix = (const u16 *)(P + h->index_offset) + sm->index_first;
     std::vector<u32> idx(ix, ix + sm->index_count);
-    simulate(idx, sm->vertex_count, s.sim);
+    simulate(idx, sm->vertex_count, s.sim, P + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride,
+             h->vertex_stride);
     return s;
 }
 
@@ -281,12 +294,16 @@ void vcs_forget(u32 handle) {
 void vcs_frame(const OskFrameView *view) {
     if (!vcs_enabled()) return;
     g_view = *view;
+    static long skip = -1;
+    if (skip < 0) { const char *e = getenv("OSK_VCACHE_SKIP"); skip = e ? atol(e) : 0; }
+    g_on = (long)(g_seen++) >= skip;
+    if (!g_on) return;
     g_frames++;
     if (view->point_light_count) g_pl_frames++;
 }
 
 void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it) {
-    if (!vcs_enabled() || !payload) return;
+    if (!vcs_enabled() || !payload || !g_on) return;
     if (kind == 2) {
         if (!g_terrain_sim_done) {  // gfx_resource.c shared 17x17 topology (a b d, a d c per quad, row-major)
             std::vector<u32> idx;
@@ -297,6 +314,16 @@ void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it) 
                     idx.insert(idx.end(), {a, b, d, a, d, c});
                 }
             simulate(idx, n * n, g_terrain_sim);
+            // banded order (4-quad-wide column bands, rows within a band): what gfx_resource.c emits since T-E6
+            std::vector<u32> band;
+            for (u32 x0 = 0; x0 < q; x0 += 4)
+                for (u32 y = 0; y < q; y++)
+                    for (u32 x = x0; x < x0 + 4 && x < q; x++) {
+                        u32 a = y * n + x, b = a + 1, c = a + n, d = c + 1;
+                        band.insert(band.end(), {a, b, d, a, d, c});
+                    }
+            for (int m = 0; m < NM; m++) g_terrain_sim.t[O_BAND][m] = 0;
+            sim_all(band.data(), band.size(), g_terrain_sim.t[O_BAND]);
             g_terrain_sim_done = true;
         }
         const OskTerrainHeader *th = (const OskTerrainHeader *)payload;
