@@ -129,3 +129,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   30 fps, GPU-bound 26.1 ms GPU vs 12.2 ms CPU, main mem peak 198.5/256 MiB, 394 storage stalls. Under hwsim the walk
   route times out before the last waypoint (stock Vita3K arrives in 16 s; same missing-asset warnings in both) ->
   investigate (T-P2).
+- Q2 merged (records v1.4 proposed, osk/records_dialogue.h): CTDA conditions + aliases, story manager, timed scenes,
+  dialogue topics/lines (70,866 conditions, 15,037 topics, 31,465 lines), engine/dialogue (greeting, topics, voice at
+  actor), CROSS talks to actor in 200 u / 25 deg cone, Vita dialogue UI. MQ101 HOST replay: 27 natural stages (Q1: 5),
+  quest completes. GetOwningQuest on scene/topic fragments fixed. records.osk republished 12:12 (82 tables, 25.4 MB).
+  convert_records.sh fixed to target the live records.osk (osk-records keeps existing entries + writes atomically).
+  Open requests: osk_actors_pick + player freeze in dialogue + actors consume osk_quest_ref_disabled/position (F-next);
+  world player location + location-change story events + trigger volumes (W-next); audio clip duration; re-convert
+  voices with generic dialogue folders.
+- T-P2 launched: hwsim walk-timeout investigation, osk_prof_last_cpu_ms, gpu_alloc_failures, interior route hook,
+  osk-records table-drop protection.
