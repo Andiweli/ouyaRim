@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "asset/asset_shim.h"
+#include "asset/lowk.h"
 #include "asset/pak.h"
 #include "asset/stream.h"
 #include "common/draw.h"
@@ -983,15 +984,7 @@ static u32 downgrade_lowest(f32 below, u32 need) {
         f32 age = (f32)(R.frame - s->touch_frame);
         f32 p = s->refcount ? s->priority / (1.0f + age * 0.125f) : 0.0f;
         if (p >= below) continue;
-        u32 j = n < K ? n++ : K - 1;
-        if (n == K && j == K - 1 && p >= cp[K - 1]) continue;
-        while (j > 0 && cp[j - 1] > p) {
-            cand[j] = cand[j - 1];
-            cp[j] = cp[j - 1];
-            j--;
-        }
-        cand[j] = i;
-        cp[j] = p;
+        n = osk_lowk_insert(cand, cp, n, K, i, p);
     }
     u32 freed = 0;
     for (u32 c = 0; c < n && freed < need; c++) {

@@ -468,6 +468,20 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
 
+## 2026-12-08 — HARDWARE run 4 (f72ad43): crash after riverwood_interior, fixed
+
+Data abort on the main thread when riverwood_walk loaded the exterior after the inn (dump
+psp2core-1796707067, module osk text at 0x81009000; resolved against a rebuild of f72ad43).
+- **Root cause:** `downgrade_lowest` (T-S1 texture downgrade, engine/asset/resource.c). Its top-8 insertion compared
+  the 8th candidate with `cp[7]` while that slot was still unwritten. When the comparison `continue`d, `n` had
+  already become 8 but `cand[7]` was never written. The downgrade loop then indexed `R.slots` with stack garbage
+  (`cand[7] = 0x820c07c0` in the dump). It needs 8 or more downgrade candidates under texture budget pressure, which
+  HOST and Vita3K never reached.
+- **Fix:** engine/asset/lowk.h `osk_lowk_insert`, the same pattern as the other top-k scans (compare before
+  claiming a slot). Test test_asset_lowk fails on the old code (3,372 failures) and passes on the fix.
+- Routes before the crash: riverwood_approach, riverwood_bridge_idle, riverwood_interior completed. Partial data
+  was not imported; the full run repeats with the fix.
+
 ## 2026-12-08 — HARDWARE run 3: repeat of build fe290ed (not the E6 build)
 
 The new VPK was installed on the wrong storage card, so the Vita ran run 2's engine (summaries and matrix report
