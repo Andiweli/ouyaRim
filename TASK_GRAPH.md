@@ -90,3 +90,30 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-V3b | Cut the T-V3 per-draw vertex block CPU cost (HARDWARE 1.35 µs/draw, ~1.1 ms/frame at the bridge) to < 0.5 µs | — | engine/gfx/vita (gfx_submit.c, draw block) | TODO |
 | T-D1-DRAWS | Per-draw GPU cost at the riverwood_approach elevated views (task id T-D1 from the lead; T-D1 above is the pak mount): HARDWARE hwcal slope 0.61 µs/draw = PREDICTED ≈ 1.3 ms (4%) at ~2,100 draws, not material; matrix variants draw_dup / draw_split / draw_cpu_pad (+ report lines) to confirm on HARDWARE; LOD-block mesh levels (osk-mesh --lod-blocks, overlay meshes_lodblk.osk, gfx_lodblk_off / lodblk_lod_off / OSK_LODBLK_OFF A/B), HOST/EMULATOR −36k tris (−5.6%) at the peak, PREDICTED −0.8 ms GPU; draw_dump_report.py | lead | engine/gfx (gfx.h, vita submit/debug/gxm/text/internal), engine/app (app.c mount, vita gpu_matrix, host mock_submit), tools/oskc mesh, tools/oskview, scripts (build_lodblk.sh, draw_dump_report.py, gpu_matrix_report.py) | DONE (merged; HARDWARE abdec76: per-draw cost not separable (−1.5…+3.4 µs/draw, GPU time follows CPU submit pacing), not pursued; LOD-block overlay unmeasured: needs USB copy) |
 | T-F1 | Alpha-tested (discard) fragment cost: alpha-test pass order (distance bands) + depth prepass experiment | lead + agent (interrupted twice) | branch t3/alpha-tested-foliage (WIP, not merged) | REJECTED (HARDWARE 49bf0a7: order ±0.15 ms, prepass +3.4…+9.3 ms); discard cost real (−4.7…−8.8 ms) → future: fewer distant alpha-tested fragments |
+
+## Goal 2026-12-09: full game parity on the Vita
+User goal (verbatim): "Continue working until all of the open world works, all quests work, all frametime spikes are
+resolved, we have a smooth (M1 -> 30fps, M2 -> 40fps, M3 -> 60fps), and we can start budgeting in more advanced
+graphical features. Make sure the HUD looks the same as it would in game, and the game looks and feels as close as
+possible to the original."
+
+Frame-rate milestones. All are HARDWARE measurements on a charged Vita, in one session, on every bench route and every
+gpu_matrix pose, with unsampled frames only:
+
+| Milestone | Frame budget | Acceptance |
+|---|---|---|
+| M1 | 33.3 ms (30 fps, vblank interval 2) | p99 ≤ 33.3 ms and 0 unsampled hitches (> 1.5 × median) on every route; every pose's GPU and CPU < 33.3 ms |
+| M2 | 25.0 ms (40 fps) | p95 ≤ 25 ms on every route and pose. The Vita display is fixed at 60 Hz, so 40 fps means alternating 1/2-vblank presentation (judder). M2 ships as an opt-in pacing mode, and its main value is headroom: at 30 fps, a 25 ms frame leaves ~8 ms for advanced features |
+| M3 | 16.7 ms (60 fps, vblank interval 1) | p95 ≤ 16.7 ms on every route and pose; needs a reduced-feature profile (draw distance, LOD, foliage) |
+
+"Budgeting advanced features" starts when M2 is met at the default settings. Each feature, such as shadows, SSAO-lite,
+better water or more grass, then gets a measured ms cost that must fit inside the M1 budget.
+
+| ID | Objective | Owner | Status |
+|---|---|---|---|
+| T-WORLD | Whole Tamriel + city worldspaces + all interiors converted (~/OpenSK-Vita-data-full), engine world scaling | agent | IN PROGRESS |
+| T-SPIKE | Remove route frame-time spikes (gxm_stall back-pressure, streaming bursts), GPU cost governor | agent | IN PROGRESS |
+| T-HUD | Original-looking HUD: convert Skyrim Interface (SWF bitmaps/shapes, fonts) offline to textured quads + glyph atlas | — | TODO (next free slot) |
+| T-QUEST | Quests progress without forced stages: dialogue topics/conditions, AI packages, scenes, triggers, combat progression | — | TODO |
+| T-M2 | 25 ms frame: distant alpha-tested fragment reduction, T-V3b CPU, LOD-block overlay A/B | — | TODO |
+| T-M3 | 60 fps profile | — | TODO |
