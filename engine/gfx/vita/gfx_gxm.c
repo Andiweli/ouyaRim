@@ -292,9 +292,14 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     gfx_defer_init(&g_gfx.defer, s_defer_storage, GFX_DEFER_CAP);
 
     /* ---- context ---- */
-    const u32 vdm_size = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
-    const u32 vert_size = 4u << 20;  /* default uniform buffers for thousands of draws */
-    const u32 frag_size = 1u << 20;
+    /* T-SPIKE A/B: ring sizes in KB from ux0:data/opensk/gfx_vdm_ring_kb / gfx_vertex_ring_kb / gfx_fragment_ring_kb
+     * (HARDWARE: the approach's gxm_stall frames block in sceGxmDraw with the GPU still on the previous frame; larger
+     * rings test whether ring space, rather than GPU throughput, is what blocks). Defaults unchanged. */
+    const u32 vdm_size = OSK_ALIGN_UP(diag_file_u32("gfx_vdm_ring_kb", SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE >> 10, NULL), 4) << 10;
+    const u32 vert_size = OSK_ALIGN_UP(diag_file_u32("gfx_vertex_ring_kb", 4096, NULL), 4) << 10; /* default uniform buffers */
+    const u32 frag_size = OSK_ALIGN_UP(diag_file_u32("gfx_fragment_ring_kb", 1024, NULL), 4) << 10;
+    if (vdm_size != SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE || vert_size != (4u << 20) || frag_size != (1u << 20))
+        GFX_LOGI("diag: rings VDM %u KB, vertex %u KB, fragment %u KB", vdm_size >> 10, vert_size >> 10, frag_size >> 10);
     GfxMem vdm, vring, fring;
     if (gfx_mem_alloc(vdm_size, 4096, GFX_POOL_MAIN, &vdm) || gfx_mem_alloc(vert_size, 4096, GFX_POOL_MAIN, &vring) ||
         gfx_mem_alloc(frag_size, 4096, GFX_POOL_MAIN, &fring)) {
