@@ -227,3 +227,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Riverwood noon: active 15-16, visible 1-9, animated 1-4, 49-50 meshes ready, 0 pending, 0 failed.
     - Autoplay killed 4 NPCs.
   - Details: docs/actors/README.md (A1 section).
+- A1 merged: root cause of white actors = build_data stage 4 overwrote the actor texture list (759 of 920 NPC textures
+  never packed) -> scripts/build_actor_tex.sh + actors_npc_tex.osk (108 MB, copied to the Vita 13:40); osk_actors_pick/
+  get/list/position/is_dead; dialogue freezes the player and turns the speaker; ACTR + CMBT save chunks; NPC armour
+  from outfits; lazy furniture clips (-1.9..2.4 MB); player stuck-against-prop cost fixed (osk_collision_revision).
+- V2 done (Vita3K-hwsim 648518a0): held-out error 10.7%; engine GPU still predicted 0.53-0.63x hardware (lower bound).
+  hwsim launches always muted (run_fork.sh). Calibration VPK 0.3.0 staged on the Vita (ux0:/VitaHWCalibration_030.vpk,
+  reuses ux0:data/hwcal/stream.bin).
+- User rule 13:2x: emulator audio always muted (shared Vita3K config audio-volume 0, vita3k_run.sh private muted
+  config, AGENT_CONFIG.md rule).

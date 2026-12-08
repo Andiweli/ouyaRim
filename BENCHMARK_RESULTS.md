@@ -385,3 +385,24 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   then (e.g. bridge_idle, a route this work does not touch: mesh +12.6%, tex +28.3%, GPU pool +15.8%, main memory +25%
   in Vita3K), and flythrough's `alloc_failures` is now non-zero by definition (finding 2). The lead should re-baseline
   them once the wave settles. No hardware claims.
+
+## 2026-12-08 — hwsim calibrated against hardware; engine end-to-end check (PREDICTED, calibrated)
+- **Hypothesis:** refitting the hwsim fork to the real calibration run (bench/hardware/hwcal_20261208_121658.json)
+  makes it predict the engine's hardware route results.
+- **Implementation:** Vita3K-hwsim 648518a0 (T-V2): split VFP register tracking, physically indexed L2, all CPU/kernel/
+  thread/memory coefficients and GPU per-draw/discard/submit terms fitted; profile vita-default.json.
+- **Measurement:** held-out median error 79.6% -> **10.7%** (n=55, p90 34.6%; GPU 2.5%, CPU 19.2%, memory 11.5%).
+  Engine build 63efb34, not fitted to the engine run:
+
+| route | PRED frame / CPU / GPU (ms) | HARDWARE frame / CPU / GPU (ms) |
+|---|---|---|
+| riverwood_bridge_idle | 33.4 / 9.6 / 23.1 | 43.2 / 8.5 / 44.0 |
+| riverwood_walk | 33.4 / 12.6 / 20.2 | 33.4 / 12.1 / 34.6 |
+| riverwood_whiterun_flythrough | 33.5 / 10.1 / 23.3 | 38.6 / 12.4 / 36.8 |
+| whiterun_plains_vista | 33.4 / 11.1 / 21.7 | 40.6 / 19.4 / 37.6 |
+
+- **Decision:** CPU predictions usable (within ±18% on 3 of 4 routes); **engine GPU predictions are a lower bound
+  (0.53-0.63x hardware)**. The model is vertex-bound on our shaders; candidate causes (vertex/fragment stage overlap,
+  vertex-cache hit rate on real meshes, per-tile cost of large triangles, indexed constant reads) are probed by
+  calibration VPK 0.3.0 (staged on the Vita as ux0:/VitaHWCalibration_030.vpk). Until then, GPU decisions come from
+  HARDWARE runs only (T-E5 matrix).
