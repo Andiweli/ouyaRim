@@ -146,8 +146,10 @@ Labels: **HOST** (osk-sim, mock GPU), **EMULATOR** (Vita3K), **PREDICTED** (hwsi
   with O1/E4's draw/bind focus but is not evidence of it.
 
 ## 2026-12-08 — E4: terrain layer-set sort, shared material blocks, distant-terrain LOD texture study, submit/GPU instrumentation (HOST + EMULATOR; no hardware)
-Branch t3/terrain-material-batching. Builds: baseline = main c1e416d; "E4" = c1e416d + E4 (VPK e4_v2; the committed
-greedy pass was then rewritten to cache the unit tuples, same order, re-verified on bridge idle). Vita3K: stock
+Branch t3/terrain-material-batching. Builds: baseline = main c1e416d; "E4" = c1e416d + E4 (VPK e4_v2). The final commit
+(rebased on fe910e0) caches the greedy unit tuples; its bridge-idle check gave tex 608 / terrain 386 / UB 455 (v2:
+615 / 393 / 453; draws/tris identical) — the order is not bit-identical to v2, the cause was not isolated (base also
+moved). Vita3K: stock
 ~/vita3k via `scripts/bench_slice.sh vita3k --no-build` (all P0 routes, one session each), gfx `stats`/`stats2` log lines
 every 300 frames (counters are bit-identical between runs at the same frame index; route CSV has no UB column).
 HOST: osk-sim mock submit (`--still --frames 450`, Riverwood bridge spawn, last 225 frames; `--frames 900` walk).
@@ -174,8 +176,8 @@ HOST: osk-sim mock submit (`--still --frames 450`, Riverwood bridge spawn, last 
   against producer order; E3's renderer already grouped terrain by diffuse, so the real baseline was 583.
 - *Decision:* **partly confirmed; keep.** -18..-34 % total texture binds per route (terrain -33 %), short of the 40 %
   target against the real (already diffuse-sorted) renderer. The rest is structural: Skyrim assigns layer slots per
-  quadrant, so the same texture sits in different units in neighbouring quadrants (e.g. grass in unit 2 here, unit 4
-  there). Next lever = converter: canonical slot assignment (a texture keeps one slot within a region; empty weight
+  quadrant, so the same texture can sit in different units in neighbouring quadrants (slot order comes from the
+  converter per quadrant). Next lever = converter: canonical slot assignment (a texture keeps one slot within a region; empty weight
   channels where absent), see interface requests. Greedy cost: emulated sort time rose ~100-300 us/frame in v2 (v3
   caches the tuples); Vita3K CPU time is not hardware: check `sort_us` on a real Vita and drop the window if it costs
   more than the ~70 binds it saves.
