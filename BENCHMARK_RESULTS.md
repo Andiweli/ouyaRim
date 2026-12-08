@@ -71,3 +71,62 @@ Labels: **HOST** (osk-sim, mock GPU), **EMULATOR** (Vita3K), **PREDICTED** (hwsi
   residency (budgets 48/64 MB) with up to 97 visible refs waiting for meshes: the first thing to measure on
   hardware is whether the memory card keeps up (late requests > 0, refs_pending). No hardware claims made.
   How to run on a Vita: PERFORMANCE_BASELINE.md "Benchmarking on a real Vita".
+
+## 2026-12-08 — O1: offline static batching + batch LOD (HOST + EMULATOR; no hardware)
+- **Hypothesis:** merging small static refs per cell (same material, opaque / alpha-test, no animation / billboard /
+  effect / skin, below a size threshold) into per-cell world-space batch meshes cuts Riverwood draws AND texture binds
+  by >= 2x without significantly increasing triangles or memory; meshoptimizer LODs for distant batches cut triangles.
+- **Implementation (branch t3/cell-mesh-batching-lod):** `osk-batch` (tools/oskc/batch_build.cpp, main_batch.cpp), a
+  post-pass over world_tamriel.osk: per exterior cell, eligible refs (ref flags; ESM veto: STAT or non-harvestable TREE
+  base, no VMAD on ref/base, no XESP; mesh: STATIC/STATIC_NM, no BILLBOARD/ANIMATED submesh, no blend / effect /
+  refraction / sky / water / decal / no-zwrite / shader-anim material; radius <= R) are grouped per sub-square (split x
+  split) and vertex format, transformed to world space (relative to the batch centre), re-quantised, one submesh per
+  byte-identical material, plus a meshopt_simplify LOD (35 % target, 2 % error, unused vertices dropped) used beyond
+  6144 units. Contract v1.4 addition (osk/world.h end block, no layout change): OSK_REFF_BATCHED (bit 10),
+  OskCellBatchTable + OskCellBatch appended to the OSKC payload, located by the last header word. `--overlay` writes
+  only batched cells + batch meshes (world_tamriel_batched.osk, mounted by the app after world_tamriel.osk when
+  present). engine/world: batched refs live in a second SoA segment that is culled only when a batch falls back; each
+  batch is culled as one sphere and drawn with its full mesh near / LOD far (+-15 % acquire band); missing / failed
+  batch meshes fall back to the refs (test_batch). osk-sim gained a mock submit replay (sort + redundant-state filter:
+  draws / tris / texture binds / program changes / material-UB binds; approximate program ids).
+- **Test:** Riverwood bridge spawn (pos 21600 -45600, 12:00), osk-sim `--still --frames 300` (avg of the last 150 frames)
+  and `--frames 900` scripted walk (last 450 frames); Vita3K: one VPK (main 6907b44 with E3's renderer + O1, i.e. 36d68f2's
+  content before its rebase onto e53a02f), 50-75 s idle at spawn, with and without the overlay in ux0 (copied under its own name, removed afterwards).
+  Variants: R = 512 split 2 ("r512s2"), R = 1024 split 1 ("r1024s1"); sweep up to R = inf.
+- **Region totals (osk-batch, 168 cells):** r512s2: 4,639 of 8,557 meshed refs batched into 391 batches; their 6,591
+  submesh draws -> 2,618 batch submeshes (2.5x); batch meshes 68 MB / 2.29 M tris + LODs 34 MB. r1024s1: 5,143 refs,
+  7,572 -> 1,780 (4.3x), 81 MB + 40 MB LOD. Overlay pak ~109 MB (the batches duplicate instanced geometry). 0.4-0.8 s.
+- **Measurement — HOST (osk-sim, mock GPU; counts only, CPU times are desktop):**
+
+| scene | variant | draws | triangles | tex binds (mock) | material-UB binds (mock) | resident mesh MB | world build us |
+|---|---|---|---|---|---|---|---|
+| spawn idle | baseline | 1,082 | 600,312 | 1,059 | 428 | 19.5 | 26-35 |
+| spawn idle | r512s2 | 878 (-19 %) | 618,583 (+3 %) | 1,073 | 523 | 27.2 | 31-83 |
+| spawn idle | r1024s1 | 801 (-26 %) | 660,534 (+10 %) | 1,073 | 462 | 27.3 | 26-74 |
+| spawn idle | R=inf s1 | 792 (-27 %) | 698,676 (+16 %) | 1,073 | 483 | 29.5 | 61 |
+| walk (avg) | baseline | 479 | 258,120 | 258 | 197 | 19.5 | 49 |
+| walk (avg) | r512s2 | 407 (-15 %) | 302,498 (+17 %) | 268 | 260 | 27.5 | 54 |
+| walk (avg) | r1024s1 | 372 (-22 %) | 356,448 (+38 %) | 276 | 238 | 27.6 | 51 |
+
+  Where the binds come from (mock, baseline spawn): terrain 198 draws / **851 of 1,059 texture binds** (5 layers per
+  quadrant, terrain sort key = distance only); refs 845 draws / ~208 binds (the sort key already groups by diffuse);
+  LOD 39 draws / 183 k tris. World build times vary 2-3x between identical host runs (noise).
+- **Measurement — EMULATOR (Vita3K, gfx stats from the app log; counts valid, timings are not hardware):**
+
+| variant | draws | triangles | program changes | texture changes | material UB binds | res mesh / tex MB | world build (emulated) |
+|---|---|---|---|---|---|---|---|
+| baseline | 1,083 | 601,656 | 27 | 784 | 627 | 19.5 / 30.3 | 1,022 us |
+| r512s2 overlay | 879 (-19 %) | 619,927 (+3 %) | 27 | 792 | 722 (+15 %) | 27.2 / 32.2 | 396 us |
+
+  Raw: build/vita3k_results/o1_{baseline,batched}/log.txt, build/bench/o1/ (not committed). Both runs ran the full
+  time (the 4 Vita3K write-protect notices appear in both). No visual capture: the window shot caught another emulator
+  instance (fixed on main since by 4e7a770); geometry is covered by test_batch (vertex = ref world matrix * source).
+- **Decision:** hypothesis **rejected** as stated. Draws drop 15-27 % (not 2x), texture binds do not drop at all
+  (terrain dominates them and refs were already grouped by texture), triangles rise 3-38 % (coarser culling; the
+  batch LOD only partly offsets it), resident mesh memory rises ~8 MB (+40 %) because batching duplicates instanced
+  geometry, and material-UB binds rise (each batch submesh has its own material block). Keep the code (stage, contract,
+  runtime path, fallback) but do NOT switch: build_data.sh builds the overlay only with OSK_BATCH=1 and otherwise
+  deletes a stale one; nothing was published to the shared data dir. Revisit when real-hardware CPU submit cost per
+  draw is known (T-P1): ~200 fewer draws is worth ~8 MB only if per-draw CPU cost is high. Bigger levers found:
+  terrain texture binds (sort terrain quadrants by layer set, or fewer/merged distant terrain draws) and material-UB
+  dedupe (identical OskShMaterial blocks shared across meshes).

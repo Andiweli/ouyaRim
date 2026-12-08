@@ -22,8 +22,8 @@ constexpr u32 kBatchTag = 0x0B47C000u; // synth-key namespace for batch meshes
 // depth state, anything animated or view-dependent in a way a world-space merge could change.
 constexpr u32 kRejectMat = OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_REFRACTION | OSK_MAT_SKY | OSK_MAT_WATER |
                            OSK_MAT_SHADER_ANIM | OSK_MAT_DECAL | OSK_MAT_NO_ZWRITE | OSK_MAT_HAS_SKIN_TINT;
-// bit 9 = B6's v1.4 OSK_REFF_ENABLE_PARENT (XESP): such refs toggle with their parent, never merge them.
-constexpr u16 kRejectRef = (1u << 9) | OSK_REFF_PERSISTENT | OSK_REFF_DISABLED | OSK_REFF_LIGHT | OSK_REFF_DOOR | OSK_REFF_ACTIVATOR |
+// OSK_REFF_ENABLE_PARENT (XESP): such refs toggle with their parent, never merge them.
+constexpr u16 kRejectRef = OSK_REFF_ENABLE_PARENT | OSK_REFF_PERSISTENT | OSK_REFF_DISABLED | OSK_REFF_LIGHT | OSK_REFF_DOOR | OSK_REFF_ACTIVATOR |
                            OSK_REFF_CONTAINER | OSK_REFF_MARKER | OSK_REFF_SPHERE_ESTIMATED;
 
 struct MeshView {
@@ -262,7 +262,7 @@ u64 write_mesh(const Group &g, const std::vector<std::vector<u32>> &idx_lists, c
 }
 
 
-u32 &table_word(OskCellHeader &h) { return ((u32 *)(void *)&h)[OSK_CELL_BATCH_WORD]; }
+u32 &table_word(OskCellHeader &h) { return h.reserved; } // word OSK_CELL_BATCH_WORD (asserted in world.h)
 
 } // namespace
 

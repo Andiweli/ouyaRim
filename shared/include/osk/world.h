@@ -203,7 +203,7 @@ typedef struct OskTerrainHeader {
  * (one vertex format, one submesh per distinct material), geometry stored relative to the batch centre: draw it
  * with OskCellBatch.world (identity rotation, translation = centre).
  *
- * Location: the LAST u32 of OskCellHeader (word 38, byte 152: `reserved[3]`, B6's v1.4 `reserved`) holds the
+ * Location: the LAST u32 of OskCellHeader (word 38, byte 152: OskCellHeader.reserved since v1.4) holds the
  * payload offset of an OskCellBatchTable (16-aligned), 0 = no batches. The table, its OskCellBatch[] and the u16 ref
  * list are appended at the END of the OSKC payload (after every other section), so a tool can strip them by
  * truncating at that offset. Every listed ref has OSK_REFF_BATCHED.
@@ -214,7 +214,7 @@ typedef struct OskTerrainHeader {
 #define OSK_REFF_BATCHED (1u << 10)
 #define OSK_CELL_BATCH_MAGIC OSK_FOURCC('O', 'S', 'B', 'T')
 #define OSK_CELL_BATCH_WORD 38u /* u32 index of the batch table offset inside OskCellHeader */
-OSK_STATIC_ASSERT(sizeof(OskCellHeader) == 160, "OskCellHeader size");
+OSK_STATIC_ASSERT(offsetof(OskCellHeader, reserved) == OSK_CELL_BATCH_WORD * 4u, "batch table word");
 
 static inline u32 osk_cell_batch_table_offset(const OskCellHeader *h) {
     return ((const u32 *)(const void *)h)[OSK_CELL_BATCH_WORD];

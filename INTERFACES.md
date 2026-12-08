@@ -151,3 +151,9 @@ named new field/flag rather than changing existing layouts.
   per-blade instances; algorithm in landscape.h, reference implementation osk-view `--grass`). Measured facts (.btt/.lst
   layout, positions = TREE REFR positions, the .btt rotation float is NOT the ref rotation, WATR DNAM offsets, grass cost)
   and runtime requests: tools/oskc/B6_FORMAT_NOTES.md.
+- **Contract v1.4 addition (O1, 2026-12-08; world.h end block, no layout change):** static batches. OskCellRef flag
+  OSK_REFF_BATCHED (bit 10); OskCellHeader.reserved (word 38) = payload offset of an OskCellBatchTable ('OSBT', count,
+  u16 ref list offset/count) followed by OskCellBatch[] (96 B: mesh_key, lod_key, 3x4 world, sphere, lod_distance, ref
+  range), appended at the end of exterior OSKC payloads by `osk-batch`. Batch meshes are ordinary OSKM with synthetic
+  keys (osk::batch::batch_mesh_key). Only rendering is batched; runtimes fall back to the refs when a batch mesh is
+  missing. Delivered as an overlay pak (world_tamriel_batched.osk, optional mount after world_tamriel.osk).

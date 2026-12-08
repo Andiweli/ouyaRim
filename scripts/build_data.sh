@@ -81,6 +81,17 @@ publish textures.osk
 stage "6/7 world passes (real bounds, editor-only meshes -> markers)"
 world_passes
 
+# O1 static batching overlay (osk/world.h v1.4; BENCHMARK_RESULTS.md 2026-12-08 O1). Opt-in: the app mounts
+# world_tamriel_batched.osk after world_tamriel.osk whenever it exists, so it must always match the world pak it was
+# built from. Without OSK_BATCH=1 a previous overlay is removed (it would shadow the freshly converted cells).
+if [ "${OSK_BATCH:-0}" = 1 ]; then
+  stage "6b/7 static batches (osk-batch --overlay)"
+  "$B/osk-batch" --world "$OUT/world_tamriel.osk" --meshes "$OUT/meshes.osk" --data "$DATA" --overlay \
+    --out "$OUT/world_tamriel_batched.osk" --report "$OUT/world_tamriel_batch_report.txt" >/dev/null # temp + rename itself
+else
+  rm -f "$OUT/world_tamriel_batched.osk"
+fi
+
 if [ "${OSK_SKIP_COLLISION:-0}" != 1 ]; then
   stage "7/7 collision"
   # shellcheck disable=SC2086
