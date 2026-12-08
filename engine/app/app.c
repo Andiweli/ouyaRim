@@ -971,6 +971,12 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_prof_init(A.prof_mem, prof_bytes);
 
     mount("world_tamriel.osk");
+    { /* O1: optional static-batch overlay (osk-batch --overlay, osk/world.h v1.4): batched cells + batch meshes, mounted
+       * after the world pak so its cells win. Absent = unbatched rendering. */
+        char path[512];
+        snprintf(path, sizeof path, "%sworld_tamriel_batched.osk", A.cfg.data_root);
+        if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (static batches)", path);
+    }
     mount("world_whiterun.osk"); /* WhiterunWorld (city interior worldspace) */
     mount("interiors.osk");      /* interior OSKC + OSKX */
     mount("meshes.osk");

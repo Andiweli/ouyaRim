@@ -2,8 +2,11 @@
 //
 //   osk-batch --world world_tamriel.osk --meshes meshes.osk --out world_tamriel_batched.osk
 //             [--data <Skyrim Data>] [--plugins Skyrim.esm,Update.esm] [--max-radius 512] [--split 2]
-//             [--min-refs 2] [--no-lod] [--lod-ratio 0.35] [--lod-distance 6144] [--report out.txt]
+//             [--min-refs 2] [--no-lod] [--lod-ratio 0.35] [--lod-distance 6144] [--report out.txt] [--overlay]
 //
+// --overlay writes only the cells that got batches plus the batch meshes: a pak meant to be mounted AFTER the
+// world pak it was built from (later mounts win), e.g. world_tamriel_batched.osk next to world_tamriel.osk.
+// It must be rebuilt whenever the world pak is (scripts/build_data.sh does).
 // Copies every payload of --world, replacing exterior OSKC cells with batched versions (a batched input is
 // stripped first, so the pass is idempotent) and adding the batch OSKM payloads. With --data the Skyrim install
 // is opened READ-ONLY to veto refs that can change at runtime: only STAT and non-harvestable TREE bases (no PFIG),
@@ -54,6 +57,7 @@ static bool read_names(const std::string &path, std::unordered_map<u64, std::str
 int main(int argc, char **argv) {
     std::string in, meshes_path, out, data_dir, report, plugins = "Skyrim.esm,Update.esm";
     batch::Options opt;
+    bool overlay = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> const char * {
@@ -73,6 +77,7 @@ int main(int argc, char **argv) {
         else if (a == "--lod-ratio") opt.lod_ratio = (f32)std::atof(next());
         else if (a == "--lod-distance") opt.lod_distance = (f32)std::atof(next());
         else if (a == "--report") report = next();
+        else if (a == "--overlay") overlay = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); usage(); return 2; }
     }
@@ -152,6 +157,7 @@ int main(int argc, char **argv) {
         auto nit = names.find(e.key);
         std::string name = nit != names.end() ? nit->second : std::string();
         if (e.type == OSK_ASSET_MESH && b.size() >= 4 && names.count(e.key) && name.rfind("batch/", 0) == 0) continue; // old batch
+        bool batched = false;
         if (e.type == OSK_ASSET_CELL) {
             stripped += batch::strip_cell(b);
             std::vector<batch::MeshOut> ms;
@@ -161,8 +167,10 @@ int main(int argc, char **argv) {
                 std::fprintf(stderr, "error: %s: batch table invalid: %s\n", name.c_str(), err.c_str());
                 invalid++;
             }
+            batched = !ms.empty();
             for (auto &m : ms) batch_meshes.push_back(std::move(m));
         }
+        if (overlay && !batched) continue;
         if (!w.add(e.key, e.type, b.data(), b.size(), name, e.flags)) std::fprintf(stderr, "warning: duplicate %s\n", name.c_str());
         out_bytes += b.size();
     }
@@ -180,14 +188,14 @@ int main(int argc, char **argv) {
     char buf[2048];
     std::snprintf(buf, sizeof buf,
                   "osk-batch %s -> %s (%.2fs)\n"
-                  "options: max_radius %.0f split %d min_refs %d max_tris %u lod %d (ratio %.2f, distance %.0f), esm filter %s\n"
+                  "options: %s max_radius %.0f split %d min_refs %d max_tris %u lod %d (ratio %.2f, distance %.0f), esm filter %s\n"
                   "cells %d (batched %d, re-batched/stripped %d)\n"
                   "refs with mesh %d: eligible %d, batched %d into %d batches (%d submeshes)\n"
                   "rejected: flags %d radius %d filter %d mesh %d material %d tris %d small-group %d\n"
                   "batched refs: %d submesh draws -> %d batch submeshes (%.2fx)\n"
                   "batch meshes: %.2f MB, %llu tris; LOD meshes %.2f MB, %llu tris\n"
                   "pak bytes: in %.2f MB, out %.2f MB\n",
-                  in.c_str(), out.c_str(), secs(), opt.max_radius, opt.split, opt.min_refs, opt.max_tris_per_ref, (int)opt.lod,
+                  in.c_str(), out.c_str(), secs(), overlay ? "overlay" : "full copy", opt.max_radius, opt.split, opt.min_refs, opt.max_tris_per_ref, (int)opt.lod,
                   opt.lod_ratio, opt.lod_distance, have_esm ? "on" : "off", st.cells, st.cells_batched, stripped, st.refs,
                   st.refs_eligible, st.refs_batched, st.batches, st.submeshes, st.rejected_flags, st.rejected_radius,
                   st.rejected_filter, st.rejected_mesh, st.rejected_material, st.rejected_tris, st.rejected_group,
