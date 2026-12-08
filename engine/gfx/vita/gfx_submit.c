@@ -435,7 +435,7 @@ static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
 /* One draw with an E-ABI program: frame block (buffer 0), material block (buffer 1), per-draw uModel
  * (camera-relative 3x4 world) [+ uBones palette] in the vertex default uniform buffer. State, program,
  * texture and uniform-buffer binds are filtered against the cache (the sort groups them). */
-static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *frame_ub) {
+static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *frame_ub, const u8 *tint) {
     SceGxmContext *ctx = g_gfx.ctx;
     GfxProgram *p = gfx_program(prog);
     if (prog != g_gfx.cur_program || !s_frame_bound) {
@@ -447,11 +447,11 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
     }
     set_state(d->state);
     const void *mat_ub = d->mat_ub;
-    if (it->tint[3]) { /* external emittance (osk/emittance.h): a frame copy of the material block, EMIT rgb tinted */
+    if (tint && tint[3]) { /* external emittance (osk/emittance.h): a frame copy of the material block, EMIT rgb tinted */
         OskShMaterial *t = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
         if (t) {
             memcpy(t, d->mat_ub, sizeof *t);
-            for (int c = 0; c < 3; c++) t->v[OSK_M_EMIT][c] *= (f32)it->tint[c] * (1.0f / 255.0f);
+            for (int c = 0; c < 3; c++) t->v[OSK_M_EMIT][c] *= (f32)tint[c] * (1.0f / 255.0f);
             mat_ub = t;
         }
     }
@@ -478,7 +478,7 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
     OskRenderStats *st = &g_gfx.stats_building;
-    GfxProgram *p = abi_bind(d, prog, frame_ub);
+    GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
     sceGxmSetVertexStream(ctx, 0, d->vb);
@@ -662,7 +662,7 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
     if (!buf) return 0;
     for (u32 j = 0; j < r; j++) copy_block(buf + j * rows * 4u, s_blk[s_blk_of[ord[j]] - 1], rows);
     SceGxmContext *ctx = g_gfx.ctx;
-    abi_bind(d, tw, frame_ub);
+    abi_bind(d, tw, frame_ub, NULL); /* tinted draws are never instanced */
     sceGxmSetVertexStream(ctx, 0, d->vb);
     sceGxmSetVertexStream(ctx, 1, buf);
     sceGxmDrawInstanced(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, ic * r, ic);
