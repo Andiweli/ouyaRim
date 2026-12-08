@@ -26,6 +26,7 @@
 #include "game/collision.h"
 #include "game/player.h"
 #include "game/settings.h"
+#include "platform/file.h"
 #include "platform/thread.h"
 #include "world/world.h"
 
@@ -831,10 +832,86 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
     OSK_ZONE_END();
 }
 
+/* ------------------------------------------------------------------ door autoscript (R1, debug)
+ * Opt-in, for emulator/device runs without a controller: if <data_root>autodoor.txt exists it holds
+ * "riverwood|whiterun [enter_after_s] [exit_after_s]". The player spawns on that door's exterior marker facing
+ * the door (Sleeping Giant Inn 0x133C6 / Breezehome 0x165A8), activates it after enter_after_s seconds of
+ * free play, turns around inside after exit_after_s and activates the exit door. Read once at init. */
+static struct {
+    int on, stage;
+    f32 t, enter_s, exit_s, sweep;
+    u32 done_seen;
+} AS;
+
+static void autoscript_load(OskAppConfig *cfg) {
+    char path[512], buf[128];
+    OskFile f;
+    memset(&AS, 0, sizeof AS);
+    snprintf(path, sizeof path, "%sautodoor.txt", cfg->data_root);
+    if (osk_file_open(&f, path) != OSK_OK) return;
+    s64 n = osk_file_read_at(&f, 0, buf, sizeof buf - 1);
+    osk_file_close(&f);
+    if (n <= 0) return;
+    buf[n] = 0;
+    char which[32] = "riverwood";
+    float a = 3.f, b = 6.f;
+    sscanf(buf, "%31s %f %f", which, &a, &b);
+    AS.enter_s = a;
+    AS.exit_s = b;
+    AS.on = 1;
+    if (!strcmp(which, "whiterun")) { /* Breezehome door 0x1A6F9, exterior marker */
+        cfg->world_form_id = 0x1A26F;
+        cfg->spawn[0] = 21895.f, cfg->spawn[1] = -7884.f, cfg->spawn[2] = -3511.f;
+        cfg->spawn_heading = -0.30f + 3.14159265f;
+    } else { /* Riverwood: Sleeping Giant Inn door 0x13424, exterior marker */
+        cfg->world_form_id = 0x3C;
+        cfg->spawn[0] = 23260.f, cfg->spawn[1] = -44476.f, cfg->spawn[2] = -8.f;
+        cfg->spawn_heading = -0.84f + 3.14159265f;
+    }
+    cfg->free_camera = 0;
+    OSK_LOGI("autodoor: %s, enter after %.1f s, exit after %.1f s", which, (double)a, (double)b);
+}
+
+static void autoscript_frame(f32 dt) {
+    if (!AS.on || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    AS.t += dt;
+    switch (AS.stage) {
+    case 0: /* outside, facing the door */
+        if (AS.t >= AS.enter_s && osk_app_activate()) {
+            OSK_LOGI("autodoor: entering");
+            AS.done_seen = DR.done;
+            AS.stage = 1;
+        }
+        break;
+    case 1: /* inside: wait, then turn around and look for the exit door */
+        if (DR.done == AS.done_seen) break;
+        if (AS.t < AS.exit_s) break;
+        A.camera.yaw += 3.14159265f;
+        A.player.heading = A.camera.yaw;
+        AS.stage = 2;
+        AS.sweep = 0;
+        break;
+    case 2:
+        if (DR.target && DR.interior) {
+            OSK_LOGI("autodoor: leaving through %08x", (unsigned)DR.target_ref);
+            osk_app_activate();
+            AS.stage = 3;
+        } else if ((AS.sweep += dt) > 0.25f) {
+            AS.sweep = 0;
+            A.camera.yaw += 0.2f;
+        }
+        break;
+    default: break;
+    }
+    if (AS.stage == 1 && DR.done == AS.done_seen) AS.t = 0; /* count exit time from arrival */
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
     A.cfg = *cfg;
+    autoscript_load(&A.cfg);
+    cfg = &A.cfg;
 
     osk_mem_set_budget(OSK_MEM_TEMP, 4u << 20);
     size_t frame_bytes = 2u << 20;
@@ -978,6 +1055,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     door_loading_check();
     if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
     else DR.target = NULL, DR.target_ref = DR.target_dest = 0;
+    autoscript_frame(dt);
     if (DR.interior && !DR.env_interior) {
         fill_interior_lighting(&F->view);
         F->view.time_seconds += dt;
