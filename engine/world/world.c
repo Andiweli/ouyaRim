@@ -1866,9 +1866,31 @@ static u8 *widx_get(const OskPak *pak, const OskPakEntry *e, u64 key) {
     return m;
 }
 
+static void lod_sift(u64 *k, u32 *v, u32 root, u32 n) {
+    for (;;) {
+        u32 c = 2 * root + 1;
+        if (c >= n) return;
+        if (c + 1 < n && k[c + 1] > k[c]) c++;
+        if (k[root] >= k[c]) return;
+        u64 tk = k[root]; k[root] = k[c]; k[c] = tk;
+        u32 tv = v[root]; v[root] = v[c]; v[c] = tv;
+        root = c;
+    }
+}
+static void lod_heapsort(u64 *k, u32 *v, u32 n) {
+    if (n < 2) return;
+    for (u32 i = n / 2; i-- > 0;) lod_sift(k, v, i, n);
+    for (u32 end = n - 1; end > 0; end--) {
+        u64 tk = k[0]; k[0] = k[end]; k[end] = tk;
+        u32 tv = v[0]; v[0] = v[end]; v[end] = tv;
+        lod_sift(k, v, 0, end);
+    }
+}
+
 OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
+    const u64 t_open = oskshim_time_us();
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(world_key, &pak);
     if (!e || e->type != OSK_ASSET_WORLD) {
@@ -1929,18 +1951,16 @@ OskResult osk_world_open(u64 world_key) {
         if (x < 0 || y < 0 || x >= W.grid_w || y >= W.grid_h) continue;
         W.grid[(u32)y * (u32)W.grid_w + (u32)x] = i + 1;
     }
-    /* LOD lookup: insertion sort of (key, index) - load time only, counts are small (thousands) */
+    /* LOD lookup: (key, index) sorted by key. T-WORLD: the whole map has thousands of entries (Tamriel 2,973), so
+     * a heap sort (O(n log n), no allocation) replaced the insertion sort. */
     for (u32 i = 0; i < nlod; i++) {
         const OskWorldLodEntry *l = &W.lods[i];
-        u64 k = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
-        u32 j = i;
-        while (j > 0 && cmp_u64(W.lod_keys[j - 1], k) > 0) {
-            W.lod_keys[j] = W.lod_keys[j - 1];
-            W.lod_sorted[j] = W.lod_sorted[j - 1];
-            j--;
-        }
-        W.lod_keys[j] = k;
-        W.lod_sorted[j] = i;
+        W.lod_keys[i] = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
+        W.lod_sorted[i] = i;
+    }
+    lod_heapsort(W.lod_keys, W.lod_sorted, nlod);
+    for (u32 i = 0; i < nlod; i++) {
+        const OskWorldLodEntry *l = &W.lods[i];
         /* vertical bounds from the cells the block covers */
         f32 zmn = 1e30f, zmx = -1e30f;
         for (s32 y = l->grid_y; y < l->grid_y + l->level; y++)
@@ -1958,8 +1978,12 @@ OskResult osk_world_open(u64 world_key) {
         W.lod_z[i * 2 + 1] = zmx;
     }
     wl_open(h, W.lods, W.world_form, 0);
-    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s, %u prefetched)", h->editor_id, ncell,
-             nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", W.widx_prefetched);
+    W.stats.open_us = (u32)(oskshim_time_us() - t_open);
+    W.stats.index_bytes = e->size;
+    W.stats.derived_bytes = (u32)bytes;
+    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s %u KB + %u KB derived, %u prefetched, %u us)",
+             h->editor_id, ncell, nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", e->size >> 10,
+             (u32)(bytes >> 10), W.widx_prefetched, W.stats.open_us);
     return OSK_OK;
 }
 

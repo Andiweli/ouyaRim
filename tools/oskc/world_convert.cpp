@@ -651,6 +651,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     // ---- LOD index ------------------------------------------------------------------------------
     std::vector<OskWorldLodEntry> lods;
     int lod_total[2][4] = {};
+    int lod_no_texture = 0;
     int tree_lod_blocks = 0, tree_blocks_out = 0, tree_lod_failed = 0;
     size_t tree_bytes = 0;
     landscape::TreeLodStats tree_stats;
@@ -676,6 +677,12 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             lod_total[kind][li]++;
             int m = opt.lod_margin[li];
             if (x + L - 1 < opt.min_x - m || x > opt.max_x + m || y + L - 1 < opt.min_y - m || y > opt.max_y + m) continue;
+            if (kind == 0) { // T-WORLD: vanilla ships some .btr blocks without their diffuse (MarkarthWorld: all 277); they
+                             // would draw with the white fallback texture, so they are left out of the index
+                char t[160];
+                std::snprintf(t, sizeof t, "textures/terrain/%s/%s.%d.%d.%d.dds", wl.c_str(), wl.c_str(), L, x, y);
+                if (!have_archive.count(t)) { lod_no_texture++; continue; }
+            }
             OskWorldLodEntry e{};
             e.grid_x = (s16)x;
             e.grid_y = (s16)y;
@@ -916,6 +923,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     appendf(rep, "LOD meshes available in archives: btr L4/8/16/32 = %d/%d/%d/%d, bto = %d/%d/%d/%d\n", lod_total[0][0],
             lod_total[0][1], lod_total[0][2], lod_total[0][3], lod_total[1][0], lod_total[1][1], lod_total[1][2],
             lod_total[1][3]);
+    if (lod_no_texture) appendf(rep, "terrain LOD blocks dropped: diffuse texture not in the archives: %d\n", lod_no_texture);
     appendf(rep, "tree LOD (.btt -> OSKB, LOD kind 2): %d blocks in archives, %d converted (margin %d cells, %d failed), %d instances, "
                  "%d cells, %d unknown-type instances dropped, %zu bytes; atlas %s\n",
             tree_lod_blocks, tree_blocks_out, opt.tree_lod_margin, tree_lod_failed, tree_stats.instances, tree_stats.cells,

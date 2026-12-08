@@ -103,6 +103,7 @@ const OskPakEntry *osk_pak_entries(const OskPak *pak) { return pak ? pak->entrie
 u32 osk_pak_build_id(const OskPak *pak) { return pak ? pak->header.build_id : 0; }
 const char *osk_pak_path(const OskPak *pak) { return pak ? pak->path : NULL; }
 u32 osk_pak_mount_count(void) { return g_mount_count; }
+OskPak *osk_pak_mounted(u32 i) { return i < g_mount_count ? g_mounts[i] : NULL; }
 
 s64 osk_pak_read_sync(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size) {
     if (!pak || !e || (u64)offset + size > e->size) return OSK_ERR_GENERIC;

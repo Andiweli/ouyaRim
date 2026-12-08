@@ -2191,7 +2191,18 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (static batches)", path);
         }
     }
-    mount("world_whiterun.osk"); /* WhiterunWorld (city interior worldspace) */
+    { /* WhiterunWorld (city worldspace) of the slice; the whole-game data set (T-WORLD, scripts/build_data_full.sh) has
+       * every exterior worldspace except Tamriel in worlds.osk instead. Either may be absent. */
+        char path[512];
+        static const char *const kWorldPaks[] = {"world_whiterun.osk", "worlds.osk"};
+        for (u32 k = 0; k < 2; k++) {
+            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, kWorldPaks[k]);
+            OskFile probe;
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s", path);
+        }
+    }
     mount("interiors.osk");      /* interior OSKC + OSKX */
     mount("meshes.osk");
     { /* T-D1: optional overlay of the distant LOD blocks (.btr/.bto) with v1.5 per-mesh LOD levels (osk-mesh --lod-blocks,

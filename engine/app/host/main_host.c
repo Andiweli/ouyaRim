@@ -47,6 +47,7 @@
 #include "occ_oracle.h"
 #include "vcache_stats.h"
 #include "world/world.h"
+#include "asset/pak.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -684,6 +685,8 @@ int main(int argc, char **argv) {
     OccOracleResult occ_acc;
     memset(&occ_acc, 0, sizeof occ_acc);
     OskRouteState route = OSK_ROUTE_OFF;
+    /* T-WORLD summary: peaks over the run */
+    u32 pk_res[3] = {0, 0, 0}, pk_cell_heap = 0, pk_incomplete_ms = 0, pk_lod_active = 0, first_complete_ms = 0;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
@@ -719,6 +722,15 @@ int main(int argc, char **argv) {
             }
             if (victim) osk_actors_command(victim, OSK_ACTOR_CMD_DIE);
             printf("autoloot: killed %08x (%.0f units away) for the corpse step\n", (unsigned)victim, (double)sqrtf(best));
+        }
+        {
+            const OskWorldStats *ws = osk_world_stats();
+            for (int k = 0; k < 3 && ws->res; k++)
+                if (ws->res->type[k].resident_bytes > pk_res[k]) pk_res[k] = ws->res->type[k].resident_bytes;
+            if (ws->cell_heap_used > pk_cell_heap) pk_cell_heap = ws->cell_heap_used;
+            if (ws->incomplete_ms > pk_incomplete_ms) pk_incomplete_ms = ws->incomplete_ms;
+            if (ws->lod_active > pk_lod_active) pk_lod_active = ws->lod_active;
+            if (!first_complete_ms && ws->complete_events) first_complete_ms = ws->last_complete_ms ? ws->last_complete_ms : 1;
         }
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
@@ -778,6 +790,26 @@ int main(int argc, char **argv) {
            secs * 1000.0 / frames, (double)sum_draws / frames, max_draws);
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",
            g_creates[0], g_creates[1], g_creates[2], g_bytes / 1048576.0, g_peak / 1048576.0, g_bad_magic);
+    {
+        const OskWorldStats *ws = osk_world_stats();
+        u64 toc = 0;
+        u32 entries = 0;
+        for (u32 i = 0;; i++) { /* pak TOCs resident in CPU memory */
+            OskPak *pk = osk_pak_mounted(i);
+            if (!pk) break;
+            entries += osk_pak_entry_count(pk);
+            toc += (u64)osk_pak_entry_count(pk) * sizeof(OskPakEntry);
+        }
+        printf("T-WORLD summary: world %08x mode %d open %u us index %u KB derived %u KB | peak resident mesh %u KB tex %u KB "
+               "terrain %u KB | cell heap peak %u KB stalls %u | lod active peak %u | res failures %u gpu alloc failures %u "
+               "budget stalls %u | first scene complete %u ms, longest incomplete streak %u ms, cell late events %u (max %u ms) | "
+               "paks %u, TOC entries %u = %u KB\n",
+               (unsigned)osk_world_current_form(), osk_world_mode(), ws->open_us, ws->index_bytes >> 10, ws->derived_bytes >> 10,
+               pk_res[0] >> 10, pk_res[1] >> 10, pk_res[2] >> 10, pk_cell_heap >> 10, ws->cell_heap_stalls, pk_lod_active,
+               ws->res ? ws->res->failures : 0, ws->res ? ws->res->gpu_alloc_failures : 0,
+               ws->res ? ws->res->budget_stalls : 0, first_complete_ms, pk_incomplete_ms, ws->cell_late_events,
+               ws->cell_late_us_max / 1000, osk_pak_mount_count(), entries, (unsigned)(toc >> 10));
+    }
     if (autoloot) {
         const OskAppItemInfo *ii = osk_app_item_info();
         OskWitemsStats ws;

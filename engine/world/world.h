@@ -199,6 +199,9 @@ typedef struct OskWorldStats {
                                  the slab, 4 camera in keep-out, 5 a contributor LOD level coarser than the inset is
                                  drawable, 6 contributor in view but not drawn, 7 off screen / near plane, 8 frame
                                  ref in view but not drawn (loading, fading, hidden, size-culled) */
+    /* T-WORLD: last osk_world_open (exterior): wall time incl. a synchronous index read, OSKW payload size, derived
+     * lookup tables (grid, LOD keys/order/z bounds) */
+    u32 open_us, index_bytes, derived_bytes;
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;

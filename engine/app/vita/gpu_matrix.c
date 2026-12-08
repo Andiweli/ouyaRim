@@ -22,6 +22,7 @@ typedef struct Pose {
     f32 pos[3], yaw, pitch, hour; /* eye position, degrees (osk-view / capture.txt convention) */
     u32 weather;
     u32 cell; /* T-P3: interior CELL form id (pos = cell-local eye), 0 = exterior */
+    u32 world; /* T-WORLD: exterior worldspace form id (world=WRLD), 0 = the start world */
 } Pose;
 
 typedef struct Variant {
@@ -171,8 +172,10 @@ int osk_gpu_matrix_init(void) {
             p->hour = (f32)atof(tok[7]);
             p->weather = 0x81A;
             p->cell = 0;
-            for (int k = 8; k < nt; k++) { /* [weather] [cell=CELL]: interior pose, pos cell-local */
+            p->world = 0;
+            for (int k = 8; k < nt; k++) { /* [weather] [cell=CELL]: interior pose, pos cell-local; [world=WRLD] (T-WORLD) */
                 if (!strncmp(tok[k], "cell=", 5)) p->cell = (u32)strtoul(tok[k] + 5, NULL, 16);
+                else if (!strncmp(tok[k], "world=", 6)) p->world = (u32)strtoul(tok[k] + 6, NULL, 16);
                 else p->weather = (u32)strtoul(tok[k], NULL, 16);
             }
         } else if (!strcmp(tok[0], "variants")) {
@@ -346,9 +349,13 @@ static void pin_pose(const Pose *p) {
 }
 
 /* T-P3: 1 when the app is at the pose's location (its interior cell, or any exterior) and no travel runs */
+static u32 s_start_world; /* T-WORLD: first exterior world seen (poses without world= return to it) */
 static int at_location(const OskAppFrame *prev, const Pose *p) {
     if (!prev || prev->transition != OSK_APP_TRANSITION_NONE) return 0;
-    return p->cell ? (prev->interior && prev->location_form == p->cell) : !prev->interior;
+    if (!prev->interior && !s_start_world) s_start_world = prev->location_form;
+    if (p->cell) return prev->interior && prev->location_form == p->cell;
+    u32 want = p->world ? p->world : s_start_world;
+    return !prev->interior && (!want || prev->location_form == want);
 }
 
 /* Interior poses travel into their cell (osk_app_travel, as a door would; interiors have no terrain: the player
@@ -357,9 +364,10 @@ static int at_location(const OskAppFrame *prev, const Pose *p) {
 static int travel_to(const OskAppFrame *prev, const Pose *p) {
     if (at_location(prev, p)) return 0;
     f32 pos[3] = {p->pos[0], p->pos[1], 0.f};
-    OskResult r = osk_app_travel(0, p->cell, pos, p->yaw * DEG);
+    u32 world = p->cell ? 0 : (p->world ? p->world : s_start_world);
+    OskResult r = osk_app_travel(world, p->cell, pos, p->yaw * DEG);
     OSK_LOGI("gpu_matrix: %s: travel to %s %08x (%s)", p->name, p->cell ? "interior" : "exterior",
-             (unsigned)(p->cell ? p->cell : 0u), r == OSK_OK ? "started" : "failed");
+             (unsigned)(p->cell ? p->cell : world), r == OSK_OK ? "started" : "failed");
     return r == OSK_OK;
 }
 
