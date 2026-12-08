@@ -6,6 +6,7 @@
 
 #include "common/draw.h"
 #include "platform/input.h"
+#include "save/save.h"
 
 typedef struct OskAppConfig {
     const OskGpuApi *gpu;      /* gfx (Vita) or mock (host) */
@@ -72,5 +73,28 @@ OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3],
 /* Short multi-line HUD text (stats), valid until the next call. */
 const char *osk_app_hud_text(void);
 void osk_app_shutdown(void);
+
+/* ---- pause / save / load (U1, engine/save format; see the section at the end of app.c) ---- */
+/* Paused: rendering inputs keep updating (streaming, visibility, env evaluation) but the simulation clock stops:
+ * no input reaches the player/camera/doors, env clock, weather, actors and door fades get dt 0, quests/scripts do
+ * not run. Play time only accumulates while unpaused. */
+void osk_app_pause(int paused);
+int osk_app_is_paused(void);
+u64 osk_app_playtime_ms(void);
+/* Extra chunks (e.g. UI map discoveries) appended after the app's PLYR/LOCN/ENVT/QUST chunks. */
+typedef void (*OskAppSaveExtraFn)(void *user, OskSaveWriter *w);
+/* Serialises the game state into `buf` (game thread, no IO). meta: label/flags/save_index (the rest is filled
+ * by the app); may be NULL. Returns the image size, 0 if `cap` is too small. */
+u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta, OskAppSaveExtraFn extra, void *user);
+/* Validates the image (CRC of every chunk), restores quest state immediately and travels to the saved location
+ * through the loading state; clock/weather/camera are restored at the switch. OSK_ERR_FORMAT = corrupt (nothing
+ * applied), OSK_ERR_NOT_FOUND = saved location not converted. Callers read their own chunks with osk_save_parse. */
+OskResult osk_app_load_state(const void *data, u32 size);
+typedef struct OskAppOptions {
+    f32 timescale;     /* game seconds per real second (< 0 = unchanged) */
+    int invert_y;      /* right stick look */
+    f32 music_volume;  /* 0..1, OSK_SCAT_MUSIC */
+} OskAppOptions;
+void osk_app_apply_options(const OskAppOptions *o);
 
 #endif

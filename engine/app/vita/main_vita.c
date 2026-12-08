@@ -1,8 +1,13 @@
-/* OpenSK Vita entry point (owner: lead). Riverwood vertical slice:
+/* OpenSK Vita entry point (owner: lead; menu/save glue: U1). Riverwood vertical slice:
  * platform -> gfx (SceGxm) -> app (world streaming, player, camera) -> draw list -> gfx submit.
- * Controls: left stick move, right stick look, SELECT toggles free camera, START toggles HUD,
+ * Controls: left stick move, right stick look, START pause menu (D-pad + CROSS/CIRCLE),
+ *           SELECT (tap) toggles free camera, SELECT+START toggles the HUD, L+START quick save, R+START quick load,
  *           L/R in free camera = down/up (game settings), TRIANGLE toggles 1st/3rd person.
- * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk).
+ * Boot: title screen (Continue / New Game / Load / Settings) over the paused Riverwood spawn, skipped (straight
+ * into the game) when ux0:data/opensk/route.txt, autostart.txt or dialogue_demo.txt exists (benchmarks, Vita3K
+ * checks, demos).
+ * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk); saves go to
+ * ux0:data/opensk/saves/ (engine/save: worker thread, temp + rename, CRC per chunk).
  * Benchmark: if ux0:data/opensk/route.txt exists its routes auto-run first (route.h, PERFORMANCE_BASELINE.md). */
 #include "app/app.h"
 #include "app/route.h"
@@ -12,16 +17,243 @@
 #include "dialogue/dialogue.h"
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
+#include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
+#include "quest/quest.h"
+#include "save/save.h"
+#include "ui/ui.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* newlib heap for engine CPU-side allocations (pools, metadata, collision, audio, env). GPU memory is
  * separate (gfx pools). Extended memory mode (ATTRIBUTE2=12) leaves room; see HARDWARE_CONSTRAINTS.md. */
 int _newlib_heap_size_user = 160 * 1024 * 1024;
 
+#define SAVE_DIR "ux0:data/opensk/saves/"
+#define IMG_CAP (4u << 20) /* largest save image (Riverwood after the opening: ~0.25 MB) */
+
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
+
+static void ui_text(void *user, int x, int y, u32 rgba, const char *s) {
+    (void)user;
+    osk_gfx_debug_text(x, y, rgba, "%s", s);
+}
+
+/* ------------------------------------------------------------------ session (U1) */
+static struct {
+    u8 *img;              /* serialisation buffer */
+    u8 *newgame;          /* state right after init = "New Game" */
+    u32 newgame_size;
+    u32 save_index;
+    int played;           /* unpaused frames since boot / last new game */
+    int settings_dirty;
+    int pending_slot;     /* slot of an in-flight READ (-1 none) */
+    int pending_save;     /* slot of an in-flight WRITE (-1 none) */
+    u32 last_ser_us;
+    u64 sel_down_us;
+    int sel_chord;        /* START pressed while SELECT was held */
+} S;
+
+static void map_extra(void *user, OskSaveWriter *w) {
+    (void)user;
+    osk_ui_map_write_chunk(w);
+}
+
+static void ui_context(OskUiContext *c, const OskAppFrame *F) {
+    memset(c, 0, sizeof *c);
+    memcpy(c->player_pos, F->player_pos, sizeof c->player_pos);
+    /* camera forward in world space = -row 2 of the view matrix (right-handed view looking down -Z) */
+    f32 fx = -F->view.view[8], fy = -F->view.view[9]; /* row 2 */
+    c->player_heading = atan2f(fx, fy);
+    c->world_form = F->interior ? 0x3C : F->location_form;
+    c->interior_cell = F->interior ? F->location_form : 0;
+    c->hour = F->hour;
+    c->playtime_ms = osk_app_playtime_ms();
+    c->quests = osk_quest_app_sys();
+    c->io_busy = osk_save_io_busy() || S.pending_slot >= 0 || S.pending_save >= 0;
+}
+
+static void apply_settings(void) {
+    const OskUiSettings *st = osk_ui_settings();
+    OskAppOptions o = {st->timescale, st->invert_y, st->music_volume};
+    osk_app_apply_options(&o);
+}
+
+static void do_save(int slot, const OskUiContext *c) {
+    char label[48];
+    osk_ui_location_label(label, sizeof label, c);
+    OskSaveMeta m;
+    memset(&m, 0, sizeof m);
+    m.label = label;
+    m.save_index = ++S.save_index;
+    m.flags = slot == OSK_SAVE_SLOT_QUICK ? OSK_SAVEF_QUICK : 0;
+    u64 t0 = osk_time_us();
+    u32 n = osk_app_save_state(S.img, IMG_CAP, &m, map_extra, NULL);
+    S.last_ser_us = (u32)(osk_time_us() - t0);
+    if (!n) { osk_ui_message("SAVE FAILED: STATE TOO LARGE", 3.f); return; }
+    if (osk_save_io_write(slot, S.img, n) != OSK_OK) { osk_ui_message("SAVE BUSY - TRY AGAIN", 2.f); return; }
+    S.pending_save = slot;
+    osk_ui_message("SAVING...", 10.f);
+}
+
+static void start_load(int slot) {
+    if (osk_save_io_read(slot) == OSK_OK) {
+        S.pending_slot = slot;
+        osk_ui_message("LOADING...", 10.f);
+    } else {
+        osk_ui_message("LOAD BUSY - TRY AGAIN", 2.f);
+    }
+}
+
+static void apply_image(const void *data, u32 size, const char *what) {
+    OskResult r = osk_app_load_state(data, size);
+    if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return; }
+    if (r == OSK_ERR_FORMAT) { osk_ui_message("SAVE IS CORRUPT", 3.f); return; }
+    OskSaveImage img;
+    if (osk_save_parse(data, size, &img) == OSK_OK) osk_ui_map_read_chunk(&img);
+    osk_ui_open(OSK_UI_NONE);
+    osk_app_pause(0);
+    S.played = 1;
+    char msg[64];
+    snprintf(msg, sizeof msg, "LOADED %s", what);
+    osk_ui_message(msg, 2.5f);
+}
+
+static void handle_io(void) {
+    OskSaveIoResult r;
+    if (!osk_save_io_poll(&r)) return;
+    if (r.op == OSK_SAVE_OP_WRITE && r.slot != OSK_SAVE_SLOT_SETTINGS) {
+        char msg[96];
+        if (r.result == OSK_OK)
+            snprintf(msg, sizeof msg, "SAVED %s (%u KB)", r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME", r.size >> 10);
+        else
+            snprintf(msg, sizeof msg, "SAVE FAILED (%d)", (int)r.result);
+        osk_ui_message(msg, 2.5f);
+        OSK_LOGI("save: slot %d %u bytes: serialise %u us (game thread), write %u us (worker) -> %d", r.slot, r.size,
+                 S.last_ser_us, r.io_us, (int)r.result);
+        S.pending_save = -1;
+    } else if (r.op == OSK_SAVE_OP_READ && r.slot != OSK_SAVE_SLOT_SETTINGS) {
+        OSK_LOGI("save: read slot %d %u bytes in %u us (worker) -> %d", r.slot, r.size, r.io_us, (int)r.result);
+        S.pending_slot = -1;
+        if (r.result == OSK_OK) {
+            u64 t0 = osk_time_us();
+            apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
+            OSK_LOGI("save: apply %u us (game thread)", (unsigned)(osk_time_us() - t0));
+        } else {
+            osk_ui_message(r.result == OSK_ERR_FORMAT ? "SAVE IS CORRUPT" : "LOAD FAILED", 3.f);
+        }
+    }
+    if (r.op != OSK_SAVE_OP_READ) /* scans happen after writes/deletes too: keep save_index ahead of every slot */
+        for (int s = 0; s < OSK_SAVE_SLOTS; s++) {
+            const OskSaveSlotInfo *si = osk_save_io_slot(s);
+            if (si->valid && si->hdr.save_index > S.save_index) S.save_index = si->hdr.save_index;
+        }
+}
+
+static void handle_event(OskUiEvent ev, const OskUiContext *c) {
+    switch (ev.action) {
+    case OSK_UI_ACT_RESUME: osk_app_pause(0); break;
+    case OSK_UI_ACT_NEW_GAME:
+        if (S.played) apply_image(S.newgame, S.newgame_size, "NEW GAME");
+        else { osk_ui_open(OSK_UI_NONE); osk_app_pause(0); }
+        osk_ui_map_reset_discovered();
+        S.played = 1;
+        break;
+    case OSK_UI_ACT_CONTINUE:
+    case OSK_UI_ACT_LOAD: start_load(ev.slot); break;
+    case OSK_UI_ACT_SAVE: do_save(ev.slot, c); break;
+    case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
+    case OSK_UI_ACT_OPTIONS_CHANGED:
+        apply_settings();
+        S.settings_dirty = 1;
+        break;
+    default: break;
+    }
+}
+
+/* ------------------------------------------------------------------ menu tour (opt-in, emulator captures)
+ * If ux0:data/opensk/autoui.txt exists, a scripted controller walks through every menu with a pause of
+ * <hold> seconds (first number in the file, default 5) on each screen, logging "autoui: <step>". */
+typedef struct AutoStep { f32 wait; u32 press; f32 ly; const char *label; } AutoStep;
+static const AutoStep k_tour[] = {
+    {0.f, 0, 0, "title"},
+    {1.f, OSK_BTN_CROSS, 0, "new game"},       /* default selection: New Game (no saves) */
+    {0.f, 0, 1.f, "walk"},
+    {1.f, 0, 0, "stop"},
+    {0.f, OSK_BTN_START, 0, "pause menu"},
+    {1.f, OSK_BTN_DOWN, 0, ""}, {0.1f, OSK_BTN_DOWN, 0, ""},
+    {0.3f, OSK_BTN_CROSS, 0, "save screen"},
+    {1.f, OSK_BTN_CROSS, 0, "saving slot 1"},
+    {1.f, OSK_BTN_CIRCLE, 0, ""},
+    {0.2f, OSK_BTN_DOWN, 0, ""}, {0.1f, OSK_BTN_DOWN, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "journal"},
+    {1.f, OSK_BTN_CIRCLE, 0, ""},
+    {0.2f, OSK_BTN_DOWN, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "map"},
+    {0.5f, OSK_BTN_TRIANGLE, 0, "map: show all"},
+    {1.f, OSK_BTN_CIRCLE, 0, ""},
+    {0.2f, OSK_BTN_DOWN, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "settings"},
+    {1.f, OSK_BTN_CIRCLE, 0, ""},
+    {0.2f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""}, {0.1f, OSK_BTN_UP, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "load screen"},
+    {0.5f, OSK_BTN_DOWN, 0, ""},
+    {0.5f, OSK_BTN_CROSS, 0, "loading slot 1"},
+    {1.f, 0, 0, "in game after load"},
+    {0.f, OSK_BTN_START, 0, ""},
+    {0.3f, OSK_BTN_UP, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "quit confirm"},
+    {1.f, OSK_BTN_DOWN, 0, ""},
+    {0.2f, OSK_BTN_CROSS, 0, "title with continue"},
+    {1.f, 0, 0, "done"},
+};
+
+static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
+
+static int boot_skip_title(void) {
+    static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
+                                        "ux0:data/opensk/dialogue_demo.txt"};
+    for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
+        OskFile f;
+        if (osk_file_open(&f, files[i]) == OSK_OK) {
+            osk_file_close(&f);
+            OSK_LOGI("boot: %s present, skipping the title screen", files[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void autoui_load(void) {
+    OskFile f;
+    memset(&AT, 0, sizeof AT);
+    AT.hold = 5.f;
+    if (osk_file_open(&f, "ux0:data/opensk/autoui.txt") != OSK_OK) return;
+    char buf[32] = {0};
+    if (osk_file_read_at(&f, 0, buf, sizeof buf - 1) > 0) AT.hold = (f32)atof(buf) > 0 ? (f32)atof(buf) : 5.f;
+    osk_file_close(&f);
+    AT.on = 1;
+    AT.next = 8.f; /* let the title settle */
+    OSK_LOGI("autoui: menu tour, %.1f s per screen", (double)AT.hold);
+}
+
+static void autoui_frame(OskInput *in, f32 dt) {
+    if (!AT.on || AT.step >= OSK_ARRAY_COUNT(k_tour)) return;
+    AT.t += dt;
+    in->ly = AT.ly;
+    if (AT.t < AT.next) return;
+    const AutoStep *s = &k_tour[AT.step++];
+    in->pressed |= s->press;
+    AT.ly = s->ly;
+    if (s->label[0]) OSK_LOGI("autoui: %s (t=%.1f s)", s->label, (double)AT.t);
+    const AutoStep *n = AT.step < OSK_ARRAY_COUNT(k_tour) ? &k_tour[AT.step] : NULL;
+    AT.next = AT.t + (n ? n->wait * AT.hold : 0.f);
+    if (n && n->wait < 1.f && n->wait > 0.f) AT.next = AT.t + n->wait; /* navigation taps: fixed delay */
+}
 
 int main(void) {
     if (osk_platform_init() != OSK_OK) return 1;
@@ -54,10 +286,43 @@ int main(void) {
         return 1;
     }
 
-    int hud = 1, free_cam = 0;
+    /* ---- session: saves, settings, menus, New Game snapshot ---- */
+    memset(&S, 0, sizeof S);
+    S.pending_slot = S.pending_save = -1;
+    S.img = (u8 *)malloc(IMG_CAP);
+    S.newgame = (u8 *)malloc(IMG_CAP);
+    osk_ui_init();
+    if (osk_save_io_init(SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
+    {
+        char path[256];
+        snprintf(path, sizeof path, "%ssettings.oss", SAVE_DIR);
+        s64 n = S.img ? osk_save_read_file(path, S.img, IMG_CAP) : -1; /* load time: small sync read */
+        if (n > 0 && osk_ui_settings_from_image(S.img, (u32)n)) OSK_LOGI("save: settings loaded");
+        apply_settings();
+    }
+    osk_ui_records_load();
+    {
+        OskSaveMeta m;
+        memset(&m, 0, sizeof m);
+        m.label = "NEW GAME";
+        m.flags = OSK_SAVEF_NEW_GAME;
+        u64 t0 = osk_time_us();
+        S.newgame_size = S.newgame ? osk_app_save_state(S.newgame, IMG_CAP, &m, NULL, NULL) : 0;
+        OSK_LOGI("save: new-game snapshot %u bytes in %u us", (unsigned)S.newgame_size, (unsigned)(osk_time_us() - t0));
+    }
+    osk_save_io_scan();
+    if (!boot_skip_title()) {
+        osk_ui_open(OSK_UI_TITLE);
+        osk_app_pause(1);
+    }
+    autoui_load();
+
+    int free_cam = 0;
     u64 last = osk_time_us();
     u32 frame = 0;
     const OskAppFrame *F = NULL;
+    OskUiContext ctx;
+    memset(&ctx, 0, sizeof ctx);
     for (;;) {
         u64 now = osk_time_us();
         f32 dt = (f32)(now - last) * 1e-6f;
@@ -66,8 +331,45 @@ int main(void) {
         OskInput in;
         osk_input_poll(&in);
         OskRouteState route = osk_route_tick(F, &in, &dt);
-        if (in.pressed & OSK_BTN_SELECT) { free_cam = !free_cam; osk_app_set_free_camera(free_cam); }
-        if (in.pressed & OSK_BTN_START) hud = !hud;
+        autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
+        handle_io();
+        if (S.settings_dirty && !osk_save_io_busy()) {
+            u32 n = osk_ui_settings_image(S.img, IMG_CAP);
+            if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
+        }
+
+        if (!osk_ui_active()) {
+            /* SELECT tap = free camera (on release, unless START was chorded); START = pause / chords */
+            if (in.pressed & OSK_BTN_SELECT) S.sel_chord = 0;
+            if (in.pressed & OSK_BTN_START) {
+                if (in.buttons & OSK_BTN_SELECT) {
+                    osk_ui_settings()->hud = !osk_ui_settings()->hud;
+                    S.sel_chord = 1;
+                    S.settings_dirty = 1;
+                } else if (in.buttons & OSK_BTN_L) {
+                    if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
+                } else if (in.buttons & OSK_BTN_R) {
+                    const OskSaveSlotInfo *qi = osk_save_io_slot(OSK_SAVE_SLOT_QUICK);
+                    if (qi && qi->valid) start_load(OSK_SAVE_SLOT_QUICK);
+                    else osk_ui_message("NO QUICK SAVE", 2.f);
+                } else {
+                    osk_ui_open(OSK_UI_PAUSE);
+                    osk_app_pause(1);
+                }
+                in.pressed &= ~(u32)OSK_BTN_START;
+            }
+            static u32 prev_buttons;
+            if ((prev_buttons & OSK_BTN_SELECT) && !(in.buttons & OSK_BTN_SELECT) && !S.sel_chord) {
+                free_cam = !free_cam;
+                osk_app_set_free_camera(free_cam);
+            }
+            prev_buttons = in.buttons;
+        } else {
+            OskUiEvent ev = osk_ui_update(&in, &ctx, dt > 0.1f ? 0.1f : dt);
+            handle_event(ev, &ctx);
+            in.pressed = 0; /* menu input never reaches the game */
+        }
+        if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");
@@ -84,54 +386,68 @@ int main(void) {
         }
         F = osk_app_frame(&in, dt);
         OSK_ZONE_END();
+        ui_context(&ctx, F);
+        if (!osk_app_is_paused()) {
+            osk_ui_map_update(F->player_pos, ctx.world_form, (int)F->interior);
+            S.played = 1;
+        }
 
         OSK_ZONE_BEGIN("gfx");
         osk_gfx_begin_frame();
         osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* weather cloud layers (0 = dome only) */
         osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
-        osk_gfx_fade(F->fade); /* door / loading transitions: black overlay under the HUD */
-        if (hud) {
-            /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
-             * draw the HUD one line per call so long HUDs are not truncated. */
-            const OskRenderStats *rs = osk_gfx_stats();
-            const char *ht = osk_app_hud_text();
-            int y = 8;
-            while (*ht) {
-                const char *nl = ht;
-                while (*nl && *nl != '\n') nl++;
-                int n = (int)(nl - ht);
-                if (n > 78) n = 78; /* 960 px / 12 px */
-                osk_gfx_debug_text(8, y, 0xffffffffu, "%.*s", n, ht);
-                y += 18;
-                ht = *nl ? nl + 1 : nl;
-            }
-            osk_gfx_debug_text(8, y + 4, 0xff80ffffu, "gpu: draws %u tris %u prog %u tex %u", rs->draw_calls,
-                               rs->triangles, rs->program_changes, rs->texture_changes);
-            osk_gfx_debug_text(8, y + 22, 0xff80ffffu, "submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
-                               (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
-        }
-        if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE)
-            osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
-        { /* Q2: conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
-            const OskDialogueView *dv = osk_dialogue_view();
-            if (dv->active) {
-                int y = 330;
-                osk_gfx_debug_text(16, y, 0xff40e0ffu, "%s", dv->speaker_name);
-                const char *t = dv->line;
-                for (y += 20; *t && y < 520; y += 18) {
-                    int n = 0, cut = 0;
-                    while (t[n] && n < 76) { if (t[n] == ' ') cut = n; n++; }
-                    if (t[n] && cut) n = cut;
-                    osk_gfx_debug_text(16, y, 0xffffffffu, "%.*s", n, t);
-                    t += n;
-                    while (*t == ' ') t++;
+        /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
+        f32 fade = F->fade;
+        if (osk_ui_active() && fade < 0.45f) fade = 0.45f;
+        osk_gfx_fade(fade);
+        OskUiDraw ud = {ui_text, NULL};
+        if (osk_ui_active()) {
+            osk_ui_draw(&ud, &ctx);
+        } else {
+            if (osk_ui_settings()->hud) {
+                /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
+                 * draw the HUD one line per call so long HUDs are not truncated. */
+                const OskRenderStats *rs = osk_gfx_stats();
+                const char *ht = osk_app_hud_text();
+                int y = 8;
+                while (*ht) {
+                    const char *nl = ht;
+                    while (*nl && *nl != '\n') nl++;
+                    int n = (int)(nl - ht);
+                    if (n > 78) n = 78; /* 960 px / 12 px */
+                    osk_gfx_debug_text(8, y, 0xffffffffu, "%.*s", n, ht);
+                    y += 18;
+                    ht = *nl ? nl + 1 : nl;
                 }
-                for (u32 i = 0; !dv->speaking && i < dv->nchoices && y < 530; i++, y += 18)
-                    osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
-                                       (int)i == dv->selected ? ">" : " ", dv->choices[i]);
-            } else if (dv->subtitle) {
-                osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
+                osk_gfx_debug_text(8, y + 4, 0xff80ffffu, "gpu: draws %u tris %u prog %u tex %u", rs->draw_calls,
+                                   rs->triangles, rs->program_changes, rs->texture_changes);
+                osk_gfx_debug_text(8, y + 22, 0xff80ffffu, "submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
+                                   (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
             }
+            if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE)
+                osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
+            { /* Q2: conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
+                const OskDialogueView *dv = osk_dialogue_view();
+                if (dv->active) {
+                    int y = 330;
+                    osk_gfx_debug_text(16, y, 0xff40e0ffu, "%s", dv->speaker_name);
+                    const char *t = dv->line;
+                    for (y += 20; *t && y < 520; y += 18) {
+                        int n = 0, cut = 0;
+                        while (t[n] && n < 76) { if (t[n] == ' ') cut = n; n++; }
+                        if (t[n] && cut) n = cut;
+                        osk_gfx_debug_text(16, y, 0xffffffffu, "%.*s", n, t);
+                        t += n;
+                        while (*t == ' ') t++;
+                    }
+                    for (u32 i = 0; !dv->speaking && i < dv->nchoices && y < 530; i++, y += 18)
+                        osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
+                                           (int)i == dv->selected ? ">" : " ", dv->choices[i]);
+                } else if (dv->subtitle) {
+                    osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
+                }
+            }
+            osk_ui_draw_status(&ud);
         }
         osk_gfx_end_frame();
         OSK_ZONE_END();

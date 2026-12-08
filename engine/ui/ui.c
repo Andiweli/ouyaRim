@@ -1,0 +1,583 @@
+/* Menus: state machine, navigation and text rendering. See ui.h. Owner: U1. */
+#include "ui/ui.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "quest/quest.h"
+
+/* Layout: 960x544, 12 px glyph advance, 18 px line pitch (gfx debug text). */
+#define GW 12
+#define LH 18
+#define SCREEN_W 960
+#define SCREEN_H 544
+
+#define C_WHITE 0xffffffffu
+#define C_GOLD 0xff40d0ffu
+#define C_DIM 0xff909090u
+#define C_RED 0xff5050ffu
+#define C_GREEN 0xff60ff60u
+#define C_TITLE 0xff80e8ffu
+#define C_BAR 0x90603818u
+
+#define MAX_JQ 64
+#define MAX_JO 16
+
+static const f32 k_timescales[] = {1.f, 5.f, 10.f, 20.f, 40.f, 100.f, 500.f};
+static const f32 k_map_scales[] = {256.f, 512.f, 1024.f, 2048.f, 4096.f, 8192.f};
+
+typedef struct Menu {
+    int sel, scroll;
+} Menu;
+
+static struct {
+    OskUiScreen screen, root; /* root: TITLE or PAUSE (where CIRCLE returns to) */
+    Menu m[OSK_UI_SCREEN_COUNT];
+    OskUiSettings settings;
+    char msg[96];
+    f32 msg_t;
+    /* d-pad auto repeat */
+    u32 held;
+    f32 repeat_t;
+    /* save confirm */
+    int confirm_slot;
+    /* journal cache (rebuilt when the journal opens) */
+    OskUiJournalQuest jq[MAX_JQ];
+    u32 njq;
+    OskUiJournalObjective jo[MAX_JO];
+    u32 njo;
+    u32 jo_quest;
+    /* map view */
+    int map_scale;
+    f32 map_center[2];
+    int map_follow, map_all;
+} U;
+
+/* ------------------------------------------------------------------ helpers */
+void osk_ui_sanitize(char *dst, u32 cap, const char *src) {
+    u32 n = 0;
+    if (!cap) return;
+    for (; src && *src && n + 1 < cap; src++) {
+        char c = *src;
+        if (c == ',') c = '.';
+        else if (c == '\'') c = '`';
+        else if (c == ';') c = ':';           /* ';' is the d-pad-right glyph */
+        else if ((unsigned char)c < 32 || (unsigned char)c > 126) c = ' ';
+        dst[n++] = c;
+    }
+    dst[n] = 0;
+}
+
+static void textf(const OskUiDraw *d, int x, int y, u32 rgba, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
+static void textf(const OskUiDraw *d, int x, int y, u32 rgba, const char *fmt, ...) {
+    char buf[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (buf[0]) d->text(d->user, x, y, rgba, buf);
+}
+
+/* Translucent panel: one backing quad per row (a line of spaces draws no glyphs). layers 2 = 75 % black. */
+static void panel(const OskUiDraw *d, int x, int y, int cols, int rows, int layers) {
+    char sp[96];
+    if (cols > 95) cols = 95;
+    memset(sp, ' ', (size_t)cols);
+    sp[cols] = 0;
+    for (int l = 0; l < layers; l++)
+        for (int r = 0; r < rows; r++) d->text(d->user, x, y + r * LH, 0, sp);
+}
+
+static void bar(const OskUiDraw *d, int x, int y, int cols) {
+    char b[96];
+    if (cols > 95) cols = 95;
+    memset(b, 0x7f, (size_t)cols); /* glyph 127 = solid cell */
+    b[cols] = 0;
+    d->text(d->user, x, y, C_BAR, b);
+}
+
+static void fmt_playtime(char *out, size_t cap, u64 ms) {
+    u64 m = ms / 60000u;
+    snprintf(out, cap, "%uH %02uM", (unsigned)(m / 60u), (unsigned)(m % 60u));
+}
+
+static void fmt_clock(char *out, size_t cap, f32 hour, u32 day) {
+    int h = (int)hour, mi = (int)((hour - (f32)h) * 60.f);
+    snprintf(out, cap, "DAY %u %02d:%02d", (unsigned)(day + 1), h % 24, mi % 60);
+}
+
+void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
+    f32 dist = 0;
+    const OskUiMarker *m = c->interior_cell ? NULL : osk_ui_map_nearest(c->player_pos, c->world_form, 0, &dist);
+    if (c->interior_cell) snprintf(out, cap, "INTERIOR %08X", (unsigned)c->interior_cell);
+    else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->name);
+    else snprintf(out, cap, "CELL %d %d", (int)floorf(c->player_pos[0] / 4096.f), (int)floorf(c->player_pos[1] / 4096.f));
+}
+
+/* ------------------------------------------------------------------ state */
+void osk_ui_init(void) {
+    memset(&U, 0, sizeof U);
+    U.settings.timescale = 20.f;
+    U.settings.hud = 1;
+    U.settings.invert_y = 0;
+    U.settings.music_volume = 0.8f;
+    U.map_scale = 3;
+    U.map_follow = 1;
+    U.confirm_slot = -1;
+}
+
+void osk_ui_shutdown(void) { osk_ui_records_shutdown(); }
+
+OskUiSettings *osk_ui_settings(void) { return &U.settings; }
+OskUiScreen osk_ui_screen(void) { return U.screen; }
+int osk_ui_active(void) { return U.screen != OSK_UI_NONE; }
+
+void osk_ui_message(const char *msg, f32 seconds) {
+    osk_ui_sanitize(U.msg, sizeof U.msg, msg);
+    U.msg_t = seconds;
+}
+
+static void enter(OskUiScreen s) {
+    U.screen = s;
+    U.confirm_slot = -1;
+    if (s == OSK_UI_TITLE || s == OSK_UI_PAUSE) U.root = s;
+    if (s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_JOURNAL || s == OSK_UI_SETTINGS || s == OSK_UI_CONFIRM_QUIT)
+        U.m[s].sel = U.m[s].scroll = 0;
+    if (s == OSK_UI_JOURNAL) U.njq = 0, U.jo_quest = 0, U.njo = 0; /* rebuilt on the next update */
+    if (s == OSK_UI_MAP) U.map_follow = 1;
+    if ((s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_TITLE) && !osk_save_io_busy()) osk_save_io_scan();
+}
+
+void osk_ui_open(OskUiScreen s) {
+    if (s == OSK_UI_PAUSE) U.m[s].sel = 0;
+    if (s == OSK_UI_TITLE) U.m[s].sel = osk_save_io_latest() >= 0 ? 0 : 1;
+    enter(s);
+}
+
+/* ------------------------------------------------------------------ menus */
+enum { P_RESUME, P_QUICKSAVE, P_SAVE, P_LOAD, P_JOURNAL, P_MAP, P_SETTINGS, P_QUIT, P_COUNT };
+static const char *k_pause[P_COUNT] = {"RESUME", "QUICK SAVE", "SAVE GAME", "LOAD GAME", "JOURNAL", "MAP", "SETTINGS",
+                                       "QUIT TO TITLE"};
+enum { T_CONTINUE, T_NEW, T_LOAD, T_SETTINGS, T_COUNT };
+static const char *k_title[T_COUNT] = {"CONTINUE", "NEW GAME", "LOAD GAME", "SETTINGS"};
+enum { S_TIMESCALE, S_HUD, S_INVERT, S_MUSIC, S_BACK, S_COUNT };
+
+static int nav(Menu *m, u32 pressed, int count) {
+    if (count <= 0) return 0;
+    if (pressed & OSK_BTN_UP) m->sel = (m->sel + count - 1) % count;
+    if (pressed & OSK_BTN_DOWN) m->sel = (m->sel + 1) % count;
+    if (m->sel >= count) m->sel = count - 1;
+    return m->sel;
+}
+
+static int slot_rows(int load) { return load ? OSK_SAVE_SLOTS : OSK_SAVE_SLOTS - 1; }
+static int row_slot(int load, int row) { return load ? row : row + 1; } /* save list hides the quick slot */
+
+static int timescale_index(f32 ts) {
+    int best = 0;
+    for (int i = 0; i < (int)(sizeof k_timescales / sizeof k_timescales[0]); i++)
+        if (fabsf(k_timescales[i] - ts) < fabsf(k_timescales[best] - ts)) best = i;
+    return best;
+}
+
+static void journal_refresh(const OskUiContext *c) {
+    if (!U.njq && c->quests) U.njq = osk_ui_journal_build(c->quests, U.jq, MAX_JQ);
+    Menu *m = &U.m[OSK_UI_JOURNAL];
+    if (U.njq && m->sel < (int)U.njq && U.jq[m->sel].form != U.jo_quest) {
+        U.jo_quest = U.jq[m->sel].form;
+        U.njo = osk_ui_journal_objectives(c->quests, U.jo_quest, U.jo, MAX_JO);
+    }
+}
+
+OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
+    OskUiEvent ev = {OSK_UI_ACT_NONE, 0};
+    if (U.msg_t > 0.f) U.msg_t -= dt;
+    if (U.screen == OSK_UI_NONE || !in) return ev;
+    /* d-pad auto repeat (0.35 s, then every 0.1 s) */
+    const u32 dpad = OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT;
+    u32 pressed = in->pressed;
+    u32 h = in->buttons & dpad;
+    if (h && h == U.held) {
+        U.repeat_t -= dt;
+        if (U.repeat_t <= 0.f) { pressed |= h; U.repeat_t = 0.1f; }
+    } else {
+        U.held = h;
+        U.repeat_t = 0.35f;
+    }
+    int ok = (pressed & OSK_BTN_CROSS) != 0, back = (pressed & OSK_BTN_CIRCLE) != 0;
+    int left = (pressed & OSK_BTN_LEFT) != 0, right = (pressed & OSK_BTN_RIGHT) != 0;
+    if ((pressed & OSK_BTN_START) && U.root == OSK_UI_PAUSE) { /* START always resumes from an in-game menu */
+        U.screen = OSK_UI_NONE;
+        ev.action = OSK_UI_ACT_RESUME;
+        return ev;
+    }
+    Menu *m = &U.m[U.screen];
+    switch (U.screen) {
+    case OSK_UI_TITLE: {
+        int s = nav(m, pressed, T_COUNT);
+        if (ok) {
+            if (s == T_CONTINUE && osk_save_io_latest() >= 0 && !c->io_busy) {
+                ev.action = OSK_UI_ACT_CONTINUE;
+                ev.slot = osk_save_io_latest();
+            } else if (s == T_NEW) {
+                ev.action = OSK_UI_ACT_NEW_GAME;
+            } else if (s == T_LOAD) {
+                enter(OSK_UI_LOAD);
+            } else if (s == T_SETTINGS) {
+                enter(OSK_UI_SETTINGS);
+            }
+        }
+        break;
+    }
+    case OSK_UI_PAUSE: {
+        int s = nav(m, pressed, P_COUNT);
+        if (back) { U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_RESUME; break; }
+        if (!ok) break;
+        switch (s) {
+        case P_RESUME: U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_RESUME; break;
+        case P_QUICKSAVE:
+            if (!c->io_busy) { ev.action = OSK_UI_ACT_SAVE; ev.slot = OSK_SAVE_SLOT_QUICK; }
+            break;
+        case P_SAVE: enter(OSK_UI_SAVE); break;
+        case P_LOAD: enter(OSK_UI_LOAD); break;
+        case P_JOURNAL: enter(OSK_UI_JOURNAL); break;
+        case P_MAP: enter(OSK_UI_MAP); break;
+        case P_SETTINGS: enter(OSK_UI_SETTINGS); break;
+        case P_QUIT: enter(OSK_UI_CONFIRM_QUIT); break;
+        default: break;
+        }
+        break;
+    }
+    case OSK_UI_SAVE:
+    case OSK_UI_LOAD: {
+        int load = U.screen == OSK_UI_LOAD;
+        int before = m->sel;
+        int r = nav(m, pressed, slot_rows(load));
+        if (r != before) U.confirm_slot = -1;
+        if (back) { enter(U.root); break; }
+        if (!ok || c->io_busy) break;
+        int slot = row_slot(load, r);
+        const OskSaveSlotInfo *si = osk_save_io_slot(slot);
+        if (load) {
+            if (si && si->valid) { ev.action = OSK_UI_ACT_LOAD; ev.slot = slot; }
+            else osk_ui_message(si && si->corrupt ? "SAVE IS CORRUPT" : "EMPTY SLOT", 2.f);
+        } else if (si && (si->valid || si->corrupt) && U.confirm_slot != slot) {
+            U.confirm_slot = slot; /* second CROSS overwrites */
+        } else {
+            ev.action = OSK_UI_ACT_SAVE;
+            ev.slot = slot;
+            U.confirm_slot = -1;
+        }
+        break;
+    }
+    case OSK_UI_JOURNAL: {
+        journal_refresh(c);
+        nav(m, pressed, (int)U.njq);
+        if (m->sel < m->scroll) m->scroll = m->sel;
+        if (m->sel >= m->scroll + 10) m->scroll = m->sel - 9;
+        journal_refresh(c);
+        if (back) enter(U.root);
+        break;
+    }
+    case OSK_UI_MAP: {
+        f32 step = k_map_scales[U.map_scale] * 4.f;
+        if (pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT | OSK_BTN_UP | OSK_BTN_DOWN)) {
+            if (U.map_follow) { U.map_center[0] = c->player_pos[0]; U.map_center[1] = c->player_pos[1]; }
+            U.map_follow = 0;
+            if (pressed & OSK_BTN_LEFT) U.map_center[0] -= step;
+            if (pressed & OSK_BTN_RIGHT) U.map_center[0] += step;
+            if (pressed & OSK_BTN_UP) U.map_center[1] += step * 1.5f;
+            if (pressed & OSK_BTN_DOWN) U.map_center[1] -= step * 1.5f;
+        }
+        if ((pressed & OSK_BTN_L) && U.map_scale > 0) U.map_scale--;
+        if ((pressed & OSK_BTN_R) && U.map_scale < (int)(sizeof k_map_scales / sizeof k_map_scales[0]) - 1) U.map_scale++;
+        if (pressed & OSK_BTN_SQUARE) U.map_follow = 1;
+        if (pressed & OSK_BTN_TRIANGLE) U.map_all = !U.map_all;
+        if (back) enter(U.root);
+        break;
+    }
+    case OSK_UI_SETTINGS: {
+        int s = nav(m, pressed, S_COUNT);
+        int d = right - left, changed = 0;
+        if (ok && s != S_BACK && !d) d = 1;
+        if (d) {
+            OskUiSettings *st = &U.settings;
+            switch (s) {
+            case S_TIMESCALE: {
+                int i = timescale_index(st->timescale) + d, n = (int)(sizeof k_timescales / sizeof k_timescales[0]);
+                st->timescale = k_timescales[i < 0 ? 0 : i >= n ? n - 1 : i];
+                changed = 1;
+                break;
+            }
+            case S_HUD: st->hud = !st->hud; changed = 1; break;
+            case S_INVERT: st->invert_y = !st->invert_y; changed = 1; break;
+            case S_MUSIC: {
+                int v = (int)lroundf(st->music_volume * 10.f) + d;
+                st->music_volume = (f32)(v < 0 ? 0 : v > 10 ? 10 : v) / 10.f;
+                changed = 1;
+                break;
+            }
+            default: break;
+            }
+        }
+        if (changed) ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
+        if (back || (ok && s == S_BACK)) enter(U.root);
+        break;
+    }
+    case OSK_UI_CONFIRM_QUIT: {
+        int s = nav(m, pressed, 2);
+        if (back || (ok && s == 0)) enter(OSK_UI_PAUSE);
+        else if (ok && s == 1) {
+            enter(OSK_UI_TITLE);
+            U.m[OSK_UI_TITLE].sel = osk_save_io_latest() >= 0 ? 0 : 1;
+            ev.action = OSK_UI_ACT_QUIT_TITLE;
+        }
+        break;
+    }
+    default: break;
+    }
+    return ev;
+}
+
+/* ------------------------------------------------------------------ drawing */
+#define PX 216 /* default panel: 44 columns centred */
+#define PCOLS 44
+
+static void header(const OskUiDraw *d, int y, const char *title) {
+    textf(d, PX + (PCOLS * GW - (int)strlen(title) * GW) / 2, y, C_TITLE, "%s", title);
+}
+
+static void item(const OskUiDraw *d, int x, int y, int cols, int selected, int enabled, const char *s) {
+    if (selected) bar(d, x - 6, y, cols);
+    textf(d, x, y, !enabled ? C_DIM : selected ? C_GOLD : C_WHITE, "%s%s", selected ? "> " : "  ", s);
+}
+
+static void footer(const OskUiDraw *d, int y, const char *s) { textf(d, PX + 6, y, C_DIM, "%s", s); }
+
+static void draw_list_menu(const OskUiDraw *d, const char *title, const char *const *items, int n, int sel,
+                           const int *enabled, const char *sub) {
+    int rows = n + 6 + (sub ? 1 : 0);
+    int y0 = (SCREEN_H - rows * LH) / 2;
+    panel(d, PX, y0, PCOLS, rows, 2);
+    header(d, y0 + LH, title);
+    int y = y0 + 2 * LH + 6;
+    if (sub) { textf(d, PX + (PCOLS * GW - (int)strlen(sub) * GW) / 2, y, C_DIM, "%s", sub); y += LH; }
+    y += LH / 2;
+    for (int i = 0; i < n; i++, y += LH) item(d, PX + 24, y, PCOLS - 3, i == sel, enabled ? enabled[i] : 1, items[i]);
+    footer(d, y + LH / 2, "~ SELECT   } BACK   @& MOVE");
+}
+
+static void slot_line(char *out, size_t cap, int slot, const OskSaveSlotInfo *si, int confirm) {
+    char name[12];
+    if (slot == OSK_SAVE_SLOT_QUICK) snprintf(name, sizeof name, "QUICK");
+    else snprintf(name, sizeof name, "SLOT %d", slot);
+    if (confirm) { snprintf(out, cap, "%-7s OVERWRITE? PRESS ~ AGAIN", name); return; }
+    if (!si || (!si->valid && !si->corrupt)) { snprintf(out, cap, "%-7s - EMPTY -", name); return; }
+    if (si->corrupt) { snprintf(out, cap, "%-7s CORRUPT (WILL NOT LOAD)", name); return; }
+    char clock[24], play[16], label[17];
+    fmt_clock(clock, sizeof clock, si->hdr.game_hour, si->hdr.game_day);
+    fmt_playtime(play, sizeof play, si->hdr.playtime_ms);
+    osk_ui_sanitize(label, sizeof label, si->hdr.label);
+    snprintf(out, cap, "%-7s %-16s %s %s", name, label, clock, play);
+}
+
+static void draw_slots(const OskUiDraw *d, const OskUiContext *c, int load) {
+    int n = slot_rows(load), rows = n + 7;
+    int x = 120, cols = 60, y0 = (SCREEN_H - rows * LH) / 2;
+    panel(d, x, y0, cols, rows, 2);
+    const char *t = load ? "LOAD GAME" : "SAVE GAME";
+    textf(d, x + (cols * GW - (int)strlen(t) * GW) / 2, y0 + LH, C_TITLE, "%s", t);
+    int y = y0 + 3 * LH;
+    for (int r = 0; r < n; r++, y += LH) {
+        int slot = row_slot(load, r);
+        const OskSaveSlotInfo *si = osk_save_io_slot(slot);
+        char line[96];
+        slot_line(line, sizeof line, slot, si, !load && U.confirm_slot == slot);
+        int en = load ? (si && si->valid) : 1;
+        item(d, x + 24, y, cols - 3, r == U.m[U.screen].sel, en, line);
+    }
+    y += LH / 2;
+    textf(d, x + 30, y, C_DIM, "%s", c->io_busy ? "WORKING..." : load ? "~ LOAD   } BACK" : "~ SAVE   } BACK");
+}
+
+static void draw_journal(const OskUiDraw *d, const OskUiContext *c) {
+    int x = 96, cols = 64, rows = 26, y0 = 40;
+    panel(d, x, y0, cols, rows, 2);
+    textf(d, x + (cols * GW - 7 * GW) / 2, y0 + LH, C_TITLE, "JOURNAL");
+    int y = y0 + 3 * LH;
+    if (!c->quests) { textf(d, x + 24, y, C_DIM, "QUESTS ARE DISABLED (NO RECORDS.OSK)"); return; }
+    if (!osk_ui_records_ready()) { textf(d, x + 24, y, C_DIM, "LOADING JOURNAL..."); return; }
+    if (!U.njq) { textf(d, x + 24, y, C_DIM, "NO ACTIVE QUESTS"); return; }
+    const Menu *m = &U.m[OSK_UI_JOURNAL];
+    for (int i = m->scroll; i < (int)U.njq && i < m->scroll + 10; i++, y += LH) {
+        char line[80];
+        snprintf(line, sizeof line, "%-44s %s", U.jq[i].name, U.jq[i].completed ? "DONE" : U.jq[i].objective_count ? "" : "...");
+        item(d, x + 24, y, cols - 3, i == m->sel, !U.jq[i].completed, line);
+    }
+    y = y0 + 14 * LH;
+    textf(d, x + 24, y, C_TITLE, "OBJECTIVES");
+    y += LH + 4;
+    if (!U.njo && m->sel < (int)U.njq && c->quests)
+        textf(d, x + 24, y, C_DIM, "IN PROGRESS - STAGE %d (NO OBJECTIVE SHOWN YET)", osk_quest_get_stage(c->quests, U.jq[m->sel].form));
+    for (u32 i = 0; i < U.njo && i < 9; i++, y += LH) {
+        const OskUiJournalObjective *o = &U.jo[i];
+        const char *box = (o->state & OSK_QOBJ_FAILED) ? "[!]" : (o->state & OSK_QOBJ_COMPLETED) ? "[X]" : "[ ]";
+        u32 col = (o->state & OSK_QOBJ_FAILED) ? C_RED : (o->state & OSK_QOBJ_COMPLETED) ? C_DIM : C_WHITE;
+        textf(d, x + 24, y, col, "%s %.56s", box, o->text);
+    }
+    textf(d, x + 24, y0 + (rows - 1) * LH - 4, C_DIM, "@& QUEST   } BACK   %u QUESTS", (unsigned)U.njq);
+}
+
+#define MAP_COLS 40
+#define MAP_ROWS 22
+
+static char marker_key(u32 i) { return i < 9 ? (char)('1' + i) : (char)('A' + (i - 9)); }
+
+static void draw_map(const OskUiDraw *d, const OskUiContext *c) {
+    int x0 = 48, y0 = 40, legend_x = x0 + MAP_COLS * GW + 24, cols = MAP_COLS + 32;
+    panel(d, x0 - 12, y0 - LH, cols, MAP_ROWS + 4, 2);
+    f32 scale = k_map_scales[U.map_scale], yscale = scale * (f32)LH / (f32)GW;
+    f32 cx = U.map_follow ? c->player_pos[0] : U.map_center[0], cy = U.map_follow ? c->player_pos[1] : U.map_center[1];
+    if (U.map_follow) U.map_center[0] = cx, U.map_center[1] = cy;
+    /* grid: a dot at every 4th column/row */
+    for (int r = 0; r < MAP_ROWS; r++) {
+        char row[MAP_COLS + 1];
+        for (int k = 0; k < MAP_COLS; k++) row[k] = (r % 4 == 0 && k % 4 == 0) ? '.' : ' ';
+        row[MAP_COLS] = 0;
+        d->text(d->user, x0, y0 + r * LH, 0xff505050u, row);
+    }
+    /* markers by distance from the view centre, keyed 1..9 A..Z in the legend */
+    const OskUiMarker *mk;
+    u32 nm = osk_ui_map_markers(&mk);
+    const OskUiMarker *shown[35];
+    f32 sd[35];
+    u32 ns = 0;
+    for (u32 i = 0; i < nm; i++) {
+        const OskUiMarker *m = &mk[i];
+        if (m->world != c->world_form || (!m->discovered && !U.map_all)) continue;
+        f32 dx = (m->pos[0] - cx) / scale, dy = (cy - m->pos[1]) / yscale;
+        if (fabsf(dx) >= MAP_COLS / 2 || fabsf(dy) >= MAP_ROWS / 2) continue;
+        f32 dist = dx * dx + dy * dy;
+        u32 at = ns < 35 ? ns++ : 35;
+        while (at > 0 && sd[at - 1] > dist) {
+            if (at < 35) shown[at] = shown[at - 1], sd[at] = sd[at - 1];
+            at--;
+        }
+        if (at < 35) shown[at] = m, sd[at] = dist;
+    }
+    for (u32 i = 0; i < ns; i++) {
+        const OskUiMarker *m = shown[i];
+        int col = (int)floorf((m->pos[0] - cx) / scale + MAP_COLS / 2), row = (int)floorf((cy - m->pos[1]) / yscale + MAP_ROWS / 2);
+        char k[2] = {marker_key(i), 0};
+        d->text(d->user, x0 + col * GW, y0 + row * LH, m->discovered ? C_GOLD : C_DIM, k);
+        if (i < 22) {
+            f32 ddx = m->pos[0] - c->player_pos[0], ddy = m->pos[1] - c->player_pos[1];
+            textf(d, legend_x, y0 + (int)i * LH, m->discovered ? C_WHITE : C_DIM, "%c %-18.18s %4.0fM", k[0], m->name,
+                  (double)(sqrtf(ddx * ddx + ddy * ddy) / 70.f));
+        }
+    }
+    if (!ns) textf(d, legend_x, y0, C_DIM, "%s", osk_ui_records_ready() ? "NO LOCATIONS NEARBY" : "LOADING MAP...");
+    /* player arrow (quadrant of the heading) */
+    if (!c->interior_cell) {
+        f32 px = (c->player_pos[0] - cx) / scale + MAP_COLS / 2, py = (cy - c->player_pos[1]) / yscale + MAP_ROWS / 2;
+        if (px >= 0 && px < MAP_COLS && py >= 0 && py < MAP_ROWS) {
+            f32 hd = fmodf(c->player_heading, 6.2831853f);
+            if (hd < 0) hd += 6.2831853f;
+            int q = (int)floorf((hd + 0.785398f) / 1.570796f) & 3;
+            static const char arrows[4] = {'@', ';', '&', '$'}; /* north, east, south, west */
+            char a[2] = {arrows[q], 0};
+            d->text(d->user, x0 + (int)px * GW, y0 + (int)py * LH, C_GREEN, a);
+        }
+    }
+    char loc[48];
+    osk_ui_location_label(loc, sizeof loc, c);
+    textf(d, x0, y0 + MAP_ROWS * LH + 6, C_DIM, "%s  1 CHAR = %.0f M  %s", loc, (double)(scale / 70.f),
+          c->interior_cell ? "(INTERIOR: SHOWING LAST EXTERIOR)" : "");
+    textf(d, x0, y0 + MAP_ROWS * LH + 6 + LH, C_DIM, "@&$; PAN  L/R ZOOM  [] CENTRE  ^ %s  } BACK",
+          U.map_all ? "DISCOVERED ONLY" : "SHOW ALL");
+}
+
+static void draw_settings(const OskUiDraw *d) {
+    const OskUiSettings *s = &U.settings;
+    char rows[S_COUNT][64];
+    snprintf(rows[S_TIMESCALE], 64, "TIME SCALE       $ %-4.0f;", (double)s->timescale);
+    snprintf(rows[S_HUD], 64, "DEBUG HUD        $ %-4s;", s->hud ? "ON" : "OFF");
+    snprintf(rows[S_INVERT], 64, "INVERT LOOK Y    $ %-4s;", s->invert_y ? "ON" : "OFF");
+    snprintf(rows[S_MUSIC], 64, "MUSIC VOLUME     $ %3d%%;", (int)lroundf(s->music_volume * 100.f));
+    snprintf(rows[S_BACK], 64, "BACK");
+    const char *items[S_COUNT] = {rows[0], rows[1], rows[2], rows[3], rows[4]};
+    draw_list_menu(d, "SETTINGS", items, S_COUNT, U.m[OSK_UI_SETTINGS].sel, NULL, "$; CHANGE");
+}
+
+void osk_ui_draw_status(const OskUiDraw *d) {
+    if (U.msg_t > 0.f && U.msg[0]) textf(d, (SCREEN_W - (int)strlen(U.msg) * GW) / 2, SCREEN_H - 48, C_GOLD, "%s", U.msg);
+}
+
+void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
+    char sub[80], clock[24], play[16], loc[48];
+    switch (U.screen) {
+    case OSK_UI_TITLE: {
+        int latest = osk_save_io_latest();
+        int en[T_COUNT] = {latest >= 0 && !c->io_busy, 1, 1, 1};
+        if (latest >= 0) {
+            const OskSaveSlotInfo *si = osk_save_io_slot(latest);
+            char label[24];
+            osk_ui_sanitize(label, sizeof label, si->hdr.label);
+            fmt_playtime(play, sizeof play, si->hdr.playtime_ms);
+            snprintf(sub, sizeof sub, "LAST SAVE: %s  %s", label, play);
+        } else {
+            snprintf(sub, sizeof sub, "NO SAVED GAMES");
+        }
+        draw_list_menu(d, "O P E N S K   V I T A", k_title, T_COUNT, U.m[OSK_UI_TITLE].sel, en, sub);
+        textf(d, (SCREEN_W - 46 * GW) / 2, 40, C_DIM, "NATIVE GXM ENGINE - SKYRIM CONTENT CONVERTED");
+        break;
+    }
+    case OSK_UI_PAUSE:
+        osk_ui_location_label(loc, sizeof loc, c);
+        fmt_clock(clock, sizeof clock, c->hour, c->day);
+        fmt_playtime(play, sizeof play, c->playtime_ms);
+        snprintf(sub, sizeof sub, "%.18s  %s  %s", loc, clock, play);
+        draw_list_menu(d, "PAUSED", k_pause, P_COUNT, U.m[OSK_UI_PAUSE].sel, NULL, sub);
+        break;
+    case OSK_UI_SAVE: draw_slots(d, c, 0); break;
+    case OSK_UI_LOAD: draw_slots(d, c, 1); break;
+    case OSK_UI_JOURNAL: draw_journal(d, c); break;
+    case OSK_UI_MAP: draw_map(d, c); break;
+    case OSK_UI_SETTINGS: draw_settings(d); break;
+    case OSK_UI_CONFIRM_QUIT: {
+        static const char *yn[2] = {"NO - KEEP PLAYING", "YES - QUIT TO TITLE"};
+        draw_list_menu(d, "QUIT TO TITLE?", yn, 2, U.m[OSK_UI_CONFIRM_QUIT].sel, NULL, "UNSAVED PROGRESS WILL BE LOST");
+        break;
+    }
+    default: break;
+    }
+    osk_ui_draw_status(d);
+}
+
+/* ------------------------------------------------------------------ settings file */
+#define CHUNK_SETTINGS OSK_FOURCC('S', 'E', 'T', 'T')
+
+u32 osk_ui_settings_image(void *buf, u32 cap) {
+    OskSaveWriter w;
+    osk_save_writer_init(&w, buf, cap);
+    osk_save_put(&w, CHUNK_SETTINGS, 1, &U.settings, sizeof U.settings);
+    OskSaveMeta m;
+    memset(&m, 0, sizeof m);
+    m.label = "settings";
+    return osk_save_finish(&w, &m);
+}
+
+int osk_ui_settings_from_image(const void *data, u32 size) {
+    OskSaveImage img;
+    if (osk_save_parse(data, size, &img) != OSK_OK) return 0;
+    u32 n = 0;
+    const void *p = osk_save_find(&img, CHUNK_SETTINGS, &n, NULL);
+    if (!p || n < sizeof(OskUiSettings)) return 0;
+    OskUiSettings s;
+    memcpy(&s, p, sizeof s);
+    if (!(s.timescale >= 0.f && s.timescale <= 10000.f) || !(s.music_volume >= 0.f && s.music_volume <= 1.f)) return 0;
+    U.settings = s;
+    return 1;
+}

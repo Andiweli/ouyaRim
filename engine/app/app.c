@@ -3,6 +3,8 @@
 
 #include <osk/collision.h>
 #include <osk/hash.h>
+#include <osk/records.h>
+#include <osk/records_quest.h>
 #include <osk/world.h>
 
 #include <math.h>
@@ -30,6 +32,7 @@
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
+#include "save/save.h"
 #include "world/world.h"
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
@@ -511,6 +514,12 @@ static struct {
     f32 fade;
 } DR;
 
+/* U1 pause/save hooks (implemented in the pause / save / load section at the end of the file). */
+static void save_after_switch(void);
+static const OskInput *pause_filter(const OskInput *in, f32 *dt);
+static int app_paused(void);
+static void save_reset(void);
+
 static void col_reset_terrain(void);
 
 static void door_find_target(const OskFrameView *v) {
@@ -603,6 +612,7 @@ static int travel_switch(const Travel *d) {
     OSK_LOGI("app: entered %s %08x at %.0f %.0f %.0f", DR.interior ? "interior" : "world",
              (unsigned)(DR.interior ? DR.interior_cell : DR.cur_world), (double)d->pos[0], (double)d->pos[1],
              (double)d->pos[2]);
+    save_after_switch(); /* U1: restore saved env/camera after env_enter re-rolled the weather */
     return 1;
 }
 
@@ -999,6 +1009,7 @@ static void quest_step(f32 dt, const OskInput *in) {
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
+    save_reset(); /* U1 */
     A.cfg = *cfg;
     autoscript_load(&A.cfg);
     cfg = &A.cfg;
@@ -1127,6 +1138,7 @@ static void fill_lighting(OskFrameView *v) {
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
+    in = pause_filter(in, &dt); /* U1: paused = no input, simulation dt 0 (rendering continues) */
     OskAppFrame *F = &A.frame;
     F->dt = dt;
     osk_frame_next();
@@ -1206,7 +1218,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
-    quest_step(dt, in);
+    if (!app_paused()) quest_step(dt, in);
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;
@@ -1281,4 +1293,249 @@ void osk_app_shutdown(void) {
     free(A.env_payload);
     osk_frame_shutdown();
     free(A.frame_mem);
+}
+
+/* ------------------------------------------------------------------ pause / save / load (U1)
+ * Pause: osk_app_frame keeps streaming, visibility and rendering inputs alive but feeds no input and a zero
+ * simulation dt (player, camera, env clock, weather, actors, door fades) and skips the quest/script step.
+ * Save: PLYR + LOCN + ENVT + QUST chunks (engine/save format) plus caller chunks (UI map discoveries).
+ * Load: validates the whole image first, applies quest state, then travels to the saved location through the
+ * normal loading state (fade, stream, place); env clock/weather selection and camera pitch are restored right
+ * after the location switch (env_enter re-rolls the weather). Actors are not persisted (engine/actor has no
+ * state API yet: they respawn from the cell data). */
+typedef struct SavePlayer {
+    f32 pos[3];
+    f32 heading;
+    f32 cam_yaw, cam_pitch, cam_zoom;
+    u32 cam_mode;           /* OskCameraMode */
+    f32 free_pos[3];        /* free camera position (cam_mode == FREE) */
+    u32 sneaking;
+} SavePlayer;
+
+typedef struct SaveLocation {
+    u32 world;              /* current/last exterior world */
+    u32 interior_cell;      /* 0 = exterior */
+} SaveLocation;
+
+typedef struct SaveEnv {
+    double hour;
+    u32 day;
+    f32 timescale;
+    u64 seed;
+    s64 slot;
+    u32 weather, prev_weather; /* form ids (0 = none) */
+    f32 transition;
+    u32 forced;
+    f32 cloud_speed_scale;
+    f32 scroll[32][2];
+} SaveEnv;
+
+static struct {
+    int paused;
+    u64 play_us;
+    int pending_env, pending_cam;
+    SaveEnv env;
+    f32 cam_pitch;
+} SV;
+
+static void save_reset(void) { memset(&SV, 0, sizeof SV); }
+static int app_paused(void) { return SV.paused; }
+
+static const OskInput *pause_filter(const OskInput *in, f32 *dt) {
+    static const OskInput none = {0, 0, 0.f, 0.f, 0.f, 0.f};
+    if (!SV.paused) {
+        SV.play_us += (u64)(*dt * 1e6f);
+        return in;
+    }
+    *dt = 0.f;
+    return &none;
+}
+
+void osk_app_pause(int paused) { SV.paused = paused != 0; }
+int osk_app_is_paused(void) { return SV.paused; }
+u64 osk_app_playtime_ms(void) { return SV.play_us / 1000u; }
+
+void osk_app_apply_options(const OskAppOptions *o) {
+    if (A.env_ok && o->timescale >= 0.f) osk_env_set_timescale(&A.env, o->timescale);
+    A.settings.invert_y = o->invert_y ? 1 : 0;
+    if (A.audio_ok) osk_audio_set_category_volume(OSK_SCAT_MUSIC, o->music_volume < 0.f ? 0.f : o->music_volume);
+}
+
+static u32 env_weather_form(u32 index) {
+    if (!A.env_ok || index >= A.env.hdr->weathers.count) return 0;
+    return ((const OskEnvWeather *)(A.env.base + A.env.hdr->weathers.offset))[index].form_id;
+}
+
+static int env_weather_index(u32 form, u32 *out) {
+    const OskEnvWeather *w = form ? osk_env_find_weather(&A.env, form) : NULL;
+    if (!w) return 0;
+    *out = (u32)(w - (const OskEnvWeather *)(A.env.base + A.env.hdr->weathers.offset));
+    return 1;
+}
+
+u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSaveExtraFn extra, void *user) {
+    u64 t0 = osk_time_us();
+    OskSaveWriter w;
+    osk_save_writer_init(&w, buf, cap);
+    /* mid-door: save the destination (the switch has not happened yet) or the arrival */
+    int to_dest = DR.phase == OSK_APP_TRANSITION_FADE_OUT;
+    SavePlayer p;
+    memset(&p, 0, sizeof p);
+    memcpy(p.pos, to_dest ? DR.dest.pos : A.player.pos, sizeof p.pos);
+    p.heading = to_dest ? DR.dest.heading : A.player.heading;
+    p.cam_yaw = to_dest ? DR.dest.heading : A.camera.yaw;
+    p.cam_pitch = to_dest ? 0.f : A.camera.pitch;
+    p.cam_zoom = A.camera.zoom;
+    p.cam_mode = (u32)A.camera.mode;
+    memcpy(p.free_pos, A.camera.pos, sizeof p.free_pos);
+    p.sneaking = A.player.sneaking;
+    osk_save_put(&w, OSK_SAVE_CHUNK_PLAYER, 1, &p, sizeof p);
+    SaveLocation l;
+    memset(&l, 0, sizeof l);
+    l.world = to_dest ? DR.dest.world : DR.cur_world;
+    l.interior_cell = to_dest ? DR.dest.interior_cell : (DR.interior ? DR.interior_cell : 0);
+    osk_save_put(&w, OSK_SAVE_CHUNK_LOCATION, 1, &l, sizeof l);
+    if (A.env_ok) {
+        SaveEnv e;
+        memset(&e, 0, sizeof e);
+        e.hour = A.env.hour;
+        e.day = A.env.day;
+        e.timescale = A.env.timescale;
+        e.seed = A.env.seed;
+        e.slot = A.env.slot;
+        e.weather = env_weather_form(A.env.current);
+        e.prev_weather = env_weather_form(A.env.previous);
+        e.transition = A.env.transition;
+        e.forced = (u32)A.env.forced;
+        e.cloud_speed_scale = A.env.cloud_speed_scale;
+        memcpy(e.scroll, A.env.scroll, sizeof e.scroll);
+        osk_save_put(&w, OSK_SAVE_CHUNK_ENV, 1, &e, sizeof e);
+    }
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) {
+        u32 room = 0;
+        u8 *dst = osk_save_begin(&w, OSK_SAVE_CHUNK_QUEST, 1, &room);
+        u32 n = dst ? osk_quest_save(qs, dst, room) : 0;
+        if (!n) OSK_LOGE("app: quest state does not fit the save buffer (%u bytes left)", (unsigned)room);
+        osk_save_end(&w, n);
+        if (!n) w.overflow = 1;
+    }
+    if (extra) extra(user, &w);
+    OskSaveMeta m;
+    memset(&m, 0, sizeof m);
+    if (meta_in) m = *meta_in;
+    m.playtime_ms = osk_app_playtime_ms();
+    m.world_form = l.world;
+    m.interior_cell = l.interior_cell;
+    memcpy(m.pos, p.pos, sizeof m.pos);
+    m.game_hour = A.env_ok ? (f32)A.env.hour : A.frame.hour;
+    m.game_day = A.env_ok ? A.env.day : 0;
+    u32 size = osk_save_finish(&w, &m);
+    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s", (unsigned)size, (unsigned)w.chunks,
+             (unsigned)(osk_time_us() - t0), size ? "" : " - BUFFER TOO SMALL");
+    return size;
+}
+
+/* Interim workaround (interface request to Q1): osk_quest_load only re-applies the globals that differed from the
+ * record when the save was made, so globals changed after the save would survive a load. Reset every global to its
+ * GLOB record value first (records.osk 'GLOB' table, 8 KB, read once). */
+static void save_reset_globals(OskQuestSys *qs) {
+    static void *glob;
+    static u32 glob_size;
+    if (!glob) {
+        OskPak *pak = NULL;
+        const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('G', 'L', 'O', 'B'), 0), &pak);
+        if (!e || e->size < sizeof(OskRecTableHeader) || !(glob = malloc(e->size))) return;
+        if (osk_pak_read_sync(pak, e, 0, glob, e->size) != (s64)e->size) { free(glob); glob = NULL; return; }
+        glob_size = e->size;
+    }
+    const OskRecTableHeader *h = (const OskRecTableHeader *)glob;
+    if (h->magic != OSK_RECORDS_MAGIC || h->row_size < sizeof(OskRecGlob) ||
+        (u64)h->keys_offset + h->count * 4ull > glob_size || (u64)h->rows_offset + (u64)h->count * h->row_size > glob_size)
+        return;
+    const u32 *keys = (const u32 *)((const u8 *)glob + h->keys_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        const OskRecGlob *g = (const OskRecGlob *)((const u8 *)glob + h->rows_offset + (size_t)i * h->row_size);
+        if (osk_quest_global(qs, keys[i]) != g->value) osk_quest_set_global(qs, keys[i], g->value);
+    }
+}
+
+OskResult osk_app_load_state(const void *data, u32 size) {
+    u64 t0 = osk_time_us();
+    OskSaveImage img;
+    OskResult r = osk_save_parse(data, size, &img);
+    if (r != OSK_OK) { OSK_LOGW("app: save rejected (%d)", (int)r); return r; }
+    u32 psz = 0, lsz = 0, esz = 0, qsz = 0;
+    const SavePlayer *pp = (const SavePlayer *)osk_save_find(&img, OSK_SAVE_CHUNK_PLAYER, &psz, NULL);
+    const SaveLocation *lp = (const SaveLocation *)osk_save_find(&img, OSK_SAVE_CHUNK_LOCATION, &lsz, NULL);
+    const SaveEnv *ep = (const SaveEnv *)osk_save_find(&img, OSK_SAVE_CHUNK_ENV, &esz, NULL);
+    const void *qp = osk_save_find(&img, OSK_SAVE_CHUNK_QUEST, &qsz, NULL);
+    if (!pp || psz < sizeof(SavePlayer) || !lp || lsz < sizeof(SaveLocation)) return OSK_ERR_FORMAT;
+    SavePlayer p;
+    SaveLocation l;
+    memcpy(&p, pp, sizeof p); /* chunk payloads are only 4-byte aligned */
+    memcpy(&l, lp, sizeof l);
+    Travel d;
+    memset(&d, 0, sizeof d);
+    d.world = l.world ? l.world : A.cfg.world_form_id;
+    d.interior_cell = l.interior_cell;
+    memcpy(d.pos, p.pos, sizeof d.pos);
+    d.heading = p.heading;
+    if (!door_dest_exists(&d)) {
+        OSK_LOGW("app: saved location %08x/%08x is not in the mounted paks", (unsigned)l.world, (unsigned)l.interior_cell);
+        return OSK_ERR_NOT_FOUND;
+    }
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && qp) save_reset_globals(qs);
+    if (qs && qp && osk_quest_load(qs, qp, qsz) != OSK_OK) {
+        OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
+        r = OSK_ERR_FORMAT;
+    }
+    SV.pending_env = 0;
+    if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
+        memcpy(&SV.env, ep, sizeof SV.env);
+        SV.pending_env = 1;
+    }
+    SV.pending_cam = 1;
+    SV.cam_pitch = p.cam_pitch;
+    SV.play_us = img.hdr->playtime_ms * 1000u;
+    A.camera.zoom = p.cam_zoom;
+    A.player.sneaking = (u8)(p.sneaking != 0);
+    if (p.cam_mode == OSK_CAMERA_FREE) {
+        A.camera.mode = OSK_CAMERA_FREE;
+        memcpy(A.camera.pos, p.free_pos, sizeof A.camera.pos);
+    } else {
+        A.camera.mode = p.cam_mode == OSK_CAMERA_THIRD ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
+    }
+    if (d.interior_cell) DR.cur_world = d.world; /* exterior world to return to (travel_switch keeps it for interiors) */
+    travel_begin(&d);
+    DR.t = DOOR_FADE_S; /* the menu already covered the screen: switch on the next frame */
+    OSK_LOGI("app: loading save (%u bytes) -> %s %08x at %.0f %.0f %.0f, parse+apply %u us", (unsigned)size,
+             d.interior_cell ? "interior" : "world", (unsigned)(d.interior_cell ? d.interior_cell : d.world),
+             (double)d.pos[0], (double)d.pos[1], (double)d.pos[2], (unsigned)(osk_time_us() - t0));
+    return r == OSK_ERR_FORMAT ? OSK_ERR_FORMAT : OSK_OK;
+}
+
+static void save_after_switch(void) {
+    if (SV.pending_env && A.env_ok) {
+        const SaveEnv *e = &SV.env;
+        u32 cur = 0, prev = 0;
+        A.env.hour = e->hour >= 0.0 && e->hour < 24.0 ? e->hour : 12.0;
+        A.env.day = e->day;
+        A.env.timescale = e->timescale;
+        A.env.seed = e->seed;
+        if (env_weather_index(e->weather, &cur)) {
+            if (!env_weather_index(e->prev_weather, &prev)) prev = cur;
+            A.env.current = cur;
+            A.env.previous = prev;
+            A.env.transition = e->transition;
+            A.env.slot = e->slot;
+            A.env.forced = (int)e->forced;
+        } /* else: weather not in this env.osk -> keep the fresh roll for the saved hour */
+        A.env.cloud_speed_scale = e->cloud_speed_scale;
+        memcpy(A.env.scroll, e->scroll, sizeof A.env.scroll);
+        osk_env_evaluate(&A.env, &A.env_state);
+    }
+    if (SV.pending_cam) A.camera.pitch = SV.cam_pitch;
+    SV.pending_env = SV.pending_cam = 0;
 }

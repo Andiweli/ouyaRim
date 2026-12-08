@@ -15,6 +15,8 @@
 #   --lock-wait N        seconds to wait for the emulator to be free (default 900)
 #   --window-shot SECS   capture the emulator window (macOS screencapture) SECS after launch;
 #                        repeatable, PNGs land in the results folder as window_<SECS>s.png
+#   --title-screen       OpenSK: show the title screen at boot (default: write ux0:data/opensk/autostart.txt
+#                        for the run so the app boots straight into the game; removed afterwards)
 #   --surface-sync       run with a private config copy that enables surface sync, so the app's own
 #                        framebuffer dumps (BMP) contain the image (the shared config.yml is untouched)
 #
@@ -35,15 +37,16 @@ LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
 CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
 
 die() { echo "vita3k_run: $*" >&2; exit 2; }
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
-surface_sync=0 vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
+title_screen=0 autostart_made=0 surface_sync=0 vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
 data=()
 shots=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage 0 ;;
     --surface-sync) surface_sync=1; shift; continue ;;
+    --title-screen) title_screen=1; shift; continue ;;
     --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--log|--out|--lock-wait|--window-shot)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
     *) die "unknown argument: $1 (see --help)" ;;
@@ -102,6 +105,7 @@ kill_emu() {
 }
 cleanup() {
   kill_emu
+  [ "$autostart_made" = 1 ] && rm -f "$datadir/autostart.txt"
   [ "$have_lock" = 1 ] && rm -rf "$LOCK"
 }
 trap cleanup EXIT
@@ -156,6 +160,9 @@ for spec in ${data[@]+"${data[@]}"}; do
   mkdir -p "$(dirname "$datadir/${dest:-x}")"
   rsync -a "$src" "$datadir/$dest" || die "data copy failed: $src"
 done
+if [ "$title_screen" = 0 ] && [ ! -e "$datadir/autostart.txt" ]; then
+  echo "vita3k_run" > "$datadir/autostart.txt" && autostart_made=1
+fi
 touch "$out/.start"
 
 # --- run ---------------------------------------------------------------------------------
