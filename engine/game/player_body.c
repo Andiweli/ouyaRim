@@ -526,6 +526,35 @@ static void heading_world(f32 *w, f32 heading, const f32 pos[3]) {
     w[8] = 0;  w[9] = 0; w[10] = 1; w[11] = pos[2];
 }
 
+/* M1 magic: spell hands hide the drawn weapon (right) / shield (left); hand world positions = WEAPON / SHIELD bone
+ * origins of the rig being drawn (1st-person arms or 3rd-person body), refreshed by osk_body_update. */
+static struct {
+    u8 magic[2];
+    u8 ok[2];
+    f32 pos[2][3];
+} BH;
+
+void osk_body_set_magic_hands(int left, int right) { BH.magic[0] = left != 0, BH.magic[1] = right != 0; }
+
+int osk_body_hand_pos(int hand, f32 out[3]) {
+    if (hand < 0 || hand > 1 || !BH.ok[hand]) return 0;
+    memcpy(out, BH.pos[hand], sizeof BH.pos[hand]);
+    return 1;
+}
+
+static void body_hands_update(const BRig *r) {
+    BH.ok[0] = BH.ok[1] = 0;
+    if (!r || !r->ok || !r->model_valid) return;
+    for (int h = 0; h < 2; h++) {
+        int b = h ? r->weapon_bone : r->shield_bone;
+        if (b < 0) continue;
+        f32 wm[12], o[3] = {0, 0, 0};
+        mat34_mul(r->world, r->model[b], wm);
+        mat34_point(wm, o, BH.pos[h]);
+        BH.ok[h] = 1;
+    }
+}
+
 void osk_body_update(const OskBodyFrame *f, f32 dt) {
     if (!B.ok) return;
     u64 t0 = osk_time_us();
@@ -626,6 +655,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     }
     if (B.weapon.res) osk_res_touch(B.weapon.res, 1e6f);
     if (B.shield.res) osk_res_touch(B.shield.res, 1e6f);
+    body_hands_update(dr); /* M1 */
     B.st.update_us = (u32)(osk_time_us() - t0);
 }
 
@@ -687,8 +717,8 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
     }
     int wb = B.weapon_drawn ? r->weapon_bone : r->sheath_bone;
-    if (wb >= 0) emit_static(out, &B.weapon, w, r->model[wb]);
-    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp)) emit_static(out, &B.shield, w, r->model[r->shield_bone]);
+    if (wb >= 0 && !(B.weapon_drawn && BH.magic[1])) emit_static(out, &B.weapon, w, r->model[wb]); /* M1: spell in hand */
+    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone]);
     B.st.build_us = (u32)(osk_time_us() - t0);
     return B.st.draws;
 }

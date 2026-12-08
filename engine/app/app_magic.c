@@ -1,0 +1,629 @@
+/* App glue for engine/magic (Agent M1). See app_magic.h. */
+#include "app/app_magic.h"
+
+#include <osk/records.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "actor/actor.h"
+#include "audio/audio.h"
+#include "core/log.h"
+#include "core/profile.h"
+#include "game/collision.h"
+#include "game/player_body.h"
+#include "game/rec_lookup.h"
+#include "magic/magic_data.h"
+#include "magic/magic_fx.h"
+#include "platform/file.h"
+
+/* starter set (Skyrim.esm forms, records.osk v1.5) */
+#define SPL_FLAMES 0x00012FCDu
+#define SPL_SPARKS 0x0002DD2Au
+#define SPL_FIREBOLT 0x00012FD0u
+#define SPL_HEALING 0x00012FCCu
+#define SPL_CANDLELIGHT 0x00043324u
+#define SHO_UNRELENTING_FORCE 0x00013E07u
+static const u32 kStarter[] = {SPL_FLAMES, SPL_SPARKS, SPL_FIREBOLT, SPL_HEALING, SPL_CANDLELIGHT};
+#define MAX_SPELLS 16
+#define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
+#define RES_CACHE 48
+
+enum { SC_FLAMES = 0, SC_SPARKS, SC_FIREBOLT, SC_HEALING, SC_FORCE, SC_CANDLE, SC_COUNT };
+static const char *const kScenario[SC_COUNT] = {"flames", "sparks", "firebolt", "healing", "force", "candle"};
+
+static struct {
+    int ok, audio_ok;
+    OskMagic m;
+    OskMagicData data;
+    OskMagicSpell spells[MAX_SPELLS];
+    u32 spell_n;
+    OskMagicShout shout;
+    int have_shout;
+    int equipped[OSK_MAGIC_HANDS]; /* index into spells, -1 = weapon / shield */
+    OskActorValues *pav;
+    f32 skill[5];
+    f32 player_res[OSK_MAGIC_RES_COUNT];
+    AppMagicHitFn on_hit;
+    const OskCollisionWorld *col;
+    /* input */
+    u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
+    f32 sq_t;
+    /* menu */
+    int menu, menu_sel;
+    /* NPC resistances (race + NPC ability spells), by actor ref */
+    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; } rc[RES_CACHE];
+    u32 rc_n;
+    u32 cap_npc[OSK_MAGIC_MAX_TARGETS], cap_ref[OSK_MAGIC_MAX_TARGETS], cap_n;
+    OskRecLookup npc, race;
+    /* automagic */
+    int autoplay, auto_all;
+    u32 auto_sc;
+    f32 auto_step, auto_t, auto_phase_t;
+    int auto_equipped_sc, auto_candle_done;
+    f32 target_dist;
+    f32 freeze_t;            /* capture aid: magic + fx frozen (world keeps running) so 1 s window shots catch events */
+    u32 freezes;
+    u8 freeze_pending;
+    f32 freeze_delay;        /* streams: let the particles reach the target first */
+    /* stats / logs */
+    u32 frame, sounds_played, sounds_missing, hits_logged;
+    u32 missing_sndr[16], missing_n;
+    u32 frame_us, frame_us_max;
+    u32 lights, peak_lights;  /* magic point lights merged this frame / max (of 4 total) */
+    u32 busy_frames;         /* frames with a cast, projectile, wave or visual effect alive */
+    u64 busy_us;
+    u32 peak_draws, peak_tris;
+    f32 peak_px;
+    char status[384];
+} M;
+
+/* ------------------------------------------------------------------ hooks */
+static const f32 *npc_resist(u32 ref) {
+    for (u32 i = 0; i < M.rc_n; i++)
+        if (M.rc[i].ref == ref) return M.rc[i].res;
+    return NULL;
+}
+
+static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight (load-time reads, at most once per ref) */
+    if (npc_resist(ref) || !M.data.ok) return;
+    u32 slot = M.rc_n < RES_CACHE ? M.rc_n++ : (ref % RES_CACHE);
+    M.rc[slot].ref = ref;
+    memset(M.rc[slot].res, 0, sizeof M.rc[slot].res);
+    OskRecNpc n;
+    OskRecRace r;
+    u32 forms[24], k = 0;
+    if (osk_rec_lookup_row(&M.npc, npc_id, &n, sizeof n)) {
+        k += osk_rec_lookup_list(&M.npc, n.spells, 1, forms, 12);
+        if (osk_rec_lookup_row(&M.race, n.race, &r, sizeof r)) k += osk_rec_lookup_list(&M.race, r.spells, 1, forms + k, 12);
+    }
+    if (k) osk_magic_resist_from_spells(&M.data, forms, k, M.rc[slot].res);
+}
+
+static int h_target(void *user, u32 id, OskMagicTargetInfo *out) {
+    (void)user;
+    if (id == 0) {
+        if (!M.pav) return 0;
+        out->av = M.pav;
+        memcpy(out->resist, M.player_res, sizeof out->resist);
+        out->dead = M.pav->cur[OSK_AV_HEALTH] <= 0.f;
+        return 1;
+    }
+    OskCombatant *c = osk_combatant_get(id);
+    if (!c) return 0;
+    out->av = &c->av;
+    const f32 *r = npc_resist(id);
+    if (r) memcpy(out->resist, r, sizeof out->resist);
+    out->dead = (c->flags & OSK_CBT_F_DEAD) != 0;
+    out->essential = (c->flags & OSK_CBT_F_ESSENTIAL) != 0;
+    return 1;
+}
+
+static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
+    (void)user;
+    if (id == 0) return; /* self (healing): nothing for the app */
+    u32 npc = 0;
+    for (u32 i = 0; i < M.cap_n; i++)
+        if (M.cap_ref[i] == id) npc = M.cap_npc[i];
+    if (e->push[0] != 0.f || e->push[1] != 0.f) {
+        f32 v[2] = {e->push[0], e->push[1]};
+        osk_actors_knockback(id, v, M.m.gmst.knockback_time);
+    }
+    if (M.on_hit) M.on_hit(id, npc, e);
+    if (M.autoplay && e->first && !M.freeze_pending) { /* first contact of a stream / bolt / wave: capture freeze */
+        M.freeze_pending = 1;
+        M.freeze_delay = 0.f;
+        for (int h = 0; h < OSK_MAGIC_HANDS; h++)
+            if (M.m.hand[h].spell && M.m.hand[h].spell->form_id == e->spell && M.m.hand[h].spell->cast_type == OSK_CAST_CONCENTRATION)
+                M.freeze_delay = 0.6f;
+    }
+    if (e->first || e->killed || e->archetype == OSK_MGEF_ARCH_STAGGER || (M.hits_logged++ % 60) == 0) {
+        OskCombatant *c = osk_combatant_get(id);
+        OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s%s -> health %.0f%s", (unsigned)id,
+                 (unsigned)e->spell, (unsigned)e->mgef, e->archetype, e->first ? " first" : "", (double)e->damage,
+                 e->archetype == OSK_MGEF_ARCH_STAGGER ? " STAGGER" : "",
+                 (e->push[0] != 0.f || e->push[1] != 0.f) ? " +knockback" : "", c ? (double)c->av.cur[0] : -1.0,
+                 e->killed ? " KILLED" : "");
+    }
+}
+
+static int h_raycast(void *user, const f32 from[3], const f32 dir[3], f32 len, f32 *t) {
+    (void)user;
+    if (!M.col) return 0;
+    OskRayHit hit;
+    if (!osk_collision_raycast(M.col, from, dir, len, &hit)) return 0;
+    *t = hit.distance;
+    return 1;
+}
+
+static u32 h_sound(void *user, u32 sndr, const f32 pos[3], int loop) {
+    (void)user;
+    if (!sndr || !M.audio_ok) return 0;
+    const OskSoundDesc *d = osk_audio_find_desc(sndr);
+    if (!d) {
+        M.sounds_missing++;
+        for (u32 i = 0; i < M.missing_n; i++)
+            if (M.missing_sndr[i] == sndr) return 0;
+        if (M.missing_n < 16) M.missing_sndr[M.missing_n++] = sndr;
+        OSK_LOGW("magic: sound SNDR %08x not in the converted sound descriptors (silent)", (unsigned)sndr);
+        return 0;
+    }
+    OskVoice v = osk_audio_play_desc(d, pos, 1.f);
+    M.sounds_played++;
+    if (M.sounds_played <= 24 || (M.sounds_played % 50) == 0)
+        OSK_LOGI("magic: sound SNDR %08x%s -> voice %u (play #%u)", (unsigned)sndr, loop ? " (loop)" : "", (unsigned)v,
+                 M.sounds_played);
+    return v;
+}
+
+static void h_sound_stop(void *user, u32 voice) {
+    (void)user;
+    if (voice) osk_audio_stop((OskVoice)voice, 0.15f);
+}
+
+/* ------------------------------------------------------------------ spells */
+static int spell_index(u32 form) {
+    for (u32 i = 0; i < M.spell_n; i++)
+        if (M.spells[i].form_id == form) return (int)i;
+    if (!M.data.ok || M.spell_n >= MAX_SPELLS || !form) return -1;
+    if (!osk_magic_load_spell(&M.data, form, &M.spells[M.spell_n])) return -1;
+    return (int)M.spell_n++;
+}
+
+static void body_hands(void) {
+    osk_body_set_magic_hands(M.equipped[0] >= 0, M.equipped[1] >= 0);
+}
+
+static void equip(int hand, int idx) {
+    if (idx >= 0 && !osk_magic_equip(&M.m, hand, &M.spells[idx])) {
+        OSK_LOGW("magic: %s cannot go in the %s hand", M.spells[idx].name, hand ? "right" : "left");
+        return;
+    }
+    if (idx < 0) osk_magic_equip(&M.m, hand, NULL);
+    M.equipped[hand] = idx;
+    body_hands();
+    OSK_LOGI("magic: %s hand = %s", hand ? "right" : "left", idx >= 0 ? M.spells[idx].name : (hand ? "sword" : "shield"));
+}
+
+static void loadout_default(void) {
+    equip(0, -1);
+    equip(1, -1);
+    if (M.have_shout) osk_magic_set_shout(&M.m, &M.shout, 3);
+    OskMagicSave s;
+    memset(&s, 0, sizeof s);
+    osk_magic_save_apply(&M.m, &s, NULL);
+}
+
+/* ------------------------------------------------------------------ init */
+static void automagic_load(const char *root) {
+    char path[512], buf[96];
+    OskFile f;
+    snprintf(path, sizeof path, "%sautomagic.txt", root ? root : "");
+#if defined(OSK_HOST)
+    const char *env = getenv("OSK_AUTOMAGIC"); /* osk-sim: same content as the file, no file in the shared data dir */
+    if (env) {
+        snprintf(buf, sizeof buf, "%s", env);
+    } else
+#endif
+    {
+        if (osk_file_open(&f, path) != OSK_OK) return;
+        s64 n = osk_file_read_at(&f, 0, buf, sizeof buf - 1);
+        osk_file_close(&f);
+        buf[n > 0 ? n : 0] = 0;
+    }
+    char name[32] = "all";
+    float step = 20.f;
+    sscanf(buf, "%31s %f", name, &step);
+    M.autoplay = 1;
+    M.auto_all = !strcmp(name, "all");
+    M.auto_sc = SC_FLAMES;
+    for (u32 i = 0; i < SC_COUNT; i++)
+        if (!strcmp(name, kScenario[i])) M.auto_sc = i;
+    M.auto_step = step > 3.f ? step : 20.f;
+    M.auto_equipped_sc = -1;
+    OSK_LOGI("magic: automagic %s (%.0f s per step)", M.auto_all ? "all" : kScenario[M.auto_sc], (double)M.auto_step);
+}
+
+void app_magic_init(const AppMagicInit *in) {
+    memset(&M, 0, sizeof M);
+    M.equipped[0] = M.equipped[1] = -1;
+    M.pav = in->player_av;
+    M.on_hit = in->on_hit;
+    M.audio_ok = in->audio_ok;
+    OskMagicGmst g;
+    osk_magic_gmst_defaults(&g);
+    OskRecLookup gt;
+    if (osk_rec_lookup_open(&gt, OSK_FOURCC('G', 'M', 'S', 'T'))) {
+        for (u32 i = 0; i < osk_magic_gmst_count(); i++) {
+            OskRecGmst r;
+            const char *nm = osk_magic_gmst_name(i);
+            if (osk_rec_lookup_row(&gt, osk_rec_edid_hash(nm), &r, sizeof r) && r.type == 'f') osk_magic_gmst_set(&g, nm, r.v.f);
+        }
+        osk_rec_lookup_close(&gt);
+    }
+    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop};
+    osk_magic_init(&M.m, &h, &g);
+    if (!osk_magic_data_open(&M.data)) {
+        OSK_LOGW("magic: records.osk has no magic tables (records v1.5 needed): magic off");
+        return;
+    }
+    osk_rec_lookup_open(&M.npc, OSK_FOURCC('N', 'P', 'C', '_'));
+    osk_rec_lookup_open(&M.race, OSK_FOURCC('R', 'A', 'C', 'E'));
+    for (u32 i = 0; i < sizeof kStarter / sizeof kStarter[0]; i++)
+        if (spell_index(kStarter[i]) < 0) OSK_LOGW("magic: starter spell %08x not loaded", (unsigned)kStarter[i]);
+    M.have_shout = osk_magic_load_shout(&M.data, SHO_UNRELENTING_FORCE, &M.shout);
+    /* skills: 15 + race boosts (AV 18..22), ability resistances from the race spells (Nord: Resist Frost 50%) */
+    for (int k = 0; k < 5; k++) M.skill[k] = 15.f;
+    OskRecRace r;
+    if (in->player_race && osk_rec_lookup_row(&M.race, in->player_race, &r, sizeof r)) {
+        for (int i = 0; i < 7; i++) {
+            u8 av = r.skill_boosts[i * 2];
+            if (av >= OSK_AVI_ALTERATION && av <= OSK_AVI_RESTORATION) M.skill[av - OSK_AVI_ALTERATION] += r.skill_boosts[i * 2 + 1];
+        }
+        u32 forms[12];
+        u32 k = osk_rec_lookup_list(&M.race, r.spells, 1, forms, 12);
+        osk_magic_resist_from_spells(&M.data, forms, k, M.player_res);
+    }
+    OskMagicFxConfig fc;
+    osk_magic_fx_default_config(&fc);
+    osk_magic_fx_init(in->gpu, &fc);
+    automagic_load(in->data_root);
+    M.ok = 1;
+    loadout_default();
+    for (u32 i = 0; i < M.spell_n; i++) {
+        const OskMagicSpell *s = &M.spells[i];
+        OSK_LOGI("magic: %08x %-12s cost %.0f -> %.1f (skill %.0f) %s/%s charge %.2f fx %u proj %08x type %u light %.0f",
+                 (unsigned)s->form_id, s->name, (double)s->base_cost,
+                 (double)osk_magic_skill_cost(s->base_cost, s->skill >= 18 && s->skill <= 22 ? M.skill[s->skill - 18] : 0.f, &M.m.gmst),
+                 (double)(s->skill >= 18 && s->skill <= 22 ? M.skill[s->skill - 18] : 0.f),
+                 s->cast_type == OSK_CAST_CONCENTRATION ? "conc" : "ff", s->delivery == OSK_DELIVERY_SELF ? "self" : "aimed",
+                 (double)s->charge_time, s->fx, (unsigned)s->proj.form, s->proj.type,
+                 (double)(s->effect_light.radius > 0.f ? s->effect_light.radius : s->proj.light.radius));
+    }
+    if (M.have_shout)
+        OSK_LOGI("magic: shout %s (%s %s %s) recovery %.0f/%.0f/%.0f s", M.shout.name, M.shout.words[0], M.shout.words[1],
+                 M.shout.words[2], (double)M.shout.recovery[0], (double)M.shout.recovery[1], (double)M.shout.recovery[2]);
+    OSK_LOGI("magic: %u spells, %u GMSTs from records, skills alt %.0f des %.0f res %.0f, player resist frost %.0f%%",
+             M.spell_n, M.m.gmst.loaded, (double)M.skill[0], (double)M.skill[2], (double)M.skill[4],
+             (double)M.player_res[OSK_MAGIC_RES_FROST]);
+}
+
+void app_magic_shutdown(void) {
+    if (!M.data.ok && !M.ok) return;
+    osk_magic_cancel(&M.m);
+    osk_magic_fx_shutdown();
+    osk_rec_lookup_close(&M.npc);
+    osk_rec_lookup_close(&M.race);
+    osk_magic_data_close(&M.data);
+    M.ok = 0;
+}
+
+int app_magic_autoplay(void) { return M.autoplay; }
+const OskMagic *app_magic_state(void) { return &M.m; }
+
+/* ------------------------------------------------------------------ menu */
+static u32 menu_count(void) { return M.spell_n + (M.have_shout ? 1u : 0u) + 1u; } /* spells, shout, sword+shield */
+
+void app_magic_menu_toggle(void) {
+    if (!M.ok) return;
+    M.menu = !M.menu;
+    if (M.menu) osk_magic_cancel(&M.m);
+    OSK_LOGI("magic: menu %s", M.menu ? "open" : "closed");
+}
+int app_magic_menu_open(void) { return M.menu; }
+
+static void menu_input(const OskInput *in) {
+    u32 n = menu_count(), p = in->pressed;
+    if (p & OSK_BTN_UP) M.menu_sel = (M.menu_sel + (int)n - 1) % (int)n;
+    if (p & OSK_BTN_DOWN) M.menu_sel = (M.menu_sel + 1) % (int)n;
+    int sel = M.menu_sel;
+    int is_spell = sel < (int)M.spell_n, is_shout = M.have_shout && sel == (int)M.spell_n;
+    if (p & (OSK_BTN_L | OSK_BTN_R | OSK_BTN_CROSS)) {
+        int hand = (p & OSK_BTN_L) ? 0 : 1;
+        if (is_spell) equip(hand, sel);
+        else if (is_shout) osk_magic_set_shout(&M.m, &M.shout, 3);
+        else { equip(0, -1); equip(1, -1); }
+    }
+    if (p & (OSK_BTN_CIRCLE | OSK_BTN_START)) app_magic_menu_toggle();
+}
+
+/* ------------------------------------------------------------------ input */
+static void automagic_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready) {
+    M.auto_t += dt;
+    in->buttons &= ~(s->btn_attack | s->btn_block);
+    in->pressed &= ~(s->btn_attack | s->btn_block);
+    if (M.auto_t < 6.f) return;
+    u32 sc = M.auto_all ? (u32)((M.auto_t - 6.f) / M.auto_step) % SC_COUNT : M.auto_sc;
+    if ((int)sc != M.auto_equipped_sc) { /* equip for the step */
+        M.auto_equipped_sc = (int)sc;
+        M.auto_phase_t = 0.f;
+        M.auto_candle_done = 0;
+        M.freezes = 0;
+        static const u32 right[SC_COUNT] = {SPL_FLAMES, SPL_SPARKS, SPL_FIREBOLT, SPL_FLAMES, 0, SPL_CANDLELIGHT};
+        equip(1, right[sc] ? spell_index(right[sc]) : -1);
+        equip(0, sc == SC_HEALING ? spell_index(SPL_HEALING) : -1);
+        OSK_LOGI("magic: automagic step %s", kScenario[sc]);
+    }
+    M.auto_phase_t += dt;
+    f32 t = M.auto_phase_t;
+    int near = M.target_dist < 900.f;
+    if (M.target_dist < 450.f) in->ly = 0.f; /* stand off: streams and bolts stay in view */
+    if (!ready) return; /* autoplay raises the hands first (SQUARE press) */
+    switch (sc) {
+    case SC_FLAMES:
+    case SC_SPARKS: if (near && fmodf(t, 3.f) < 1.f) in->buttons |= s->btn_attack; break; /* 1 s bursts */
+    case SC_FIREBOLT: if (near && fmodf(t, 1.8f) < 0.8f) in->buttons |= s->btn_attack; break;
+    case SC_HEALING:
+        if (fmodf(t, 6.f) < 3.f) in->buttons |= s->btn_block; /* heal 3 s, flames 2 s */
+        else if (near && fmodf(t, 6.f) < 5.f) in->buttons |= s->btn_attack;
+        break;
+    case SC_FORCE: /* full shout (Fus Ro Dah: auto-fires at the third word) whenever ready, Fus when ready again */
+        if (near && M.m.shout_cooldown <= 0.f && M.sq_down != 2) M.sq_t = SHOUT_TAP_S, M.sq_down = 2;
+        break;
+    case SC_CANDLE:
+        if (!M.auto_candle_done && t > 1.f) {
+            if (t < 2.f) in->buttons |= s->btn_attack; /* charge 0.5 s, release at 2 s, switch to Flames at 2.5 s */
+            else if (t >= 2.5f) M.auto_candle_done = 1, equip(1, spell_index(SPL_FLAMES));
+        } else if (M.auto_candle_done && near && fmodf(t, 5.f) < 3.f) in->buttons |= s->btn_attack;
+        break;
+    }
+}
+
+void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready, int autoplay) {
+    if (!M.ok || !in) return;
+    if (M.menu) {
+        menu_input(in);
+        in->buttons = in->pressed = 0;
+        in->lx = in->ly = in->rx = in->ry = 0.f;
+        M.held[0] = M.held[1] = M.shout_held = 0;
+        M.sq_down = 0, M.sq_t = 0.f;
+        return;
+    }
+    if (M.autoplay) automagic_input(in, s, dt, ready);
+    /* spell hands: R / L cast instead of attack / block; pressing one with the hands down raises them first */
+    u32 mask = 0;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        u32 b = h ? s->btn_attack : s->btn_block;
+        M.held[h] = M.equipped[h] >= 0 && (in->buttons & b);
+        if (M.equipped[h] >= 0) {
+            if ((in->pressed & b) && !ready) in->pressed |= s->btn_ready;
+            mask |= b;
+        }
+    }
+    /* SQUARE: tap = draw / sheathe (on release), hold = shout. automagic: autoplay's SQUARE (draw) passes through and
+     * only the scripted hold (sq_down 2) shouts. */
+    if (M.have_shout && M.m.shout) {
+        if (M.autoplay || autoplay) { /* scripted input (G1 autocombat holds SQUARE to draw): no shout from SQUARE */
+            if (M.sq_down == 2 && (M.sq_t += dt) > 2.f) M.sq_down = 0, M.sq_t = 0.f;
+        } else if (in->buttons & s->btn_ready) {
+            if (!M.sq_down) M.sq_t = 0.f;
+            M.sq_down = 1;
+            M.sq_t += dt;
+            in->buttons &= ~s->btn_ready;
+            in->pressed &= ~s->btn_ready;
+        } else if (M.sq_down) {
+            if (M.sq_t < SHOUT_TAP_S) in->pressed |= s->btn_ready; /* tap: draw / sheathe */
+            M.sq_down = 0;
+            M.sq_t = 0.f;
+        }
+        M.shout_held = M.sq_down && M.sq_t >= SHOUT_TAP_S;
+    }
+    in->buttons &= ~mask;
+    in->pressed &= ~mask;
+}
+
+/* ------------------------------------------------------------------ frame */
+static void merge_lights(OskFrameView *v, f32 fade) {
+    f32 ml[4][8];
+    u32 n = osk_magic_lights(&M.m, ml, 3); /* up to 3 magic lights; at least one world light slot stays */
+    M.lights = n;
+    if (n > M.peak_lights) M.peak_lights = n;
+    if (!n) return;
+    f32 k = fade <= 0.f ? 1.f : fade >= 1.f ? 0.f : 1.f - fade;
+    u32 world = v->point_light_count;
+    u32 keep = world + n <= 4 ? world : 4 - n; /* world lights are sorted by priority: drop the tail */
+    for (u32 i = 0; i < n; i++) {
+        for (int c = 4; c < 7; c++) ml[i][c] *= k;
+        memcpy(v->point_lights[keep + i], ml[i], sizeof ml[i]);
+    }
+    v->point_light_count = keep + n;
+}
+
+void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws) {
+    if (!M.ok) return;
+    OSK_ZONE_BEGIN("magic");
+    u64 t0 = osk_time_us();
+    M.frame++;
+    M.col = (const OskCollisionWorld *)f->col;
+    /* targets: actor capsules (ids = refs); resistances cached on first sight */
+    u32 n = f->cap_n < OSK_MAGIC_MAX_TARGETS ? f->cap_n : OSK_MAGIC_MAX_TARGETS;
+    M.cap_n = n;
+    M.target_dist = 1e9f;
+    for (u32 i = 0; i < n; i++) {
+        M.cap_ref[i] = f->cap_ref[i];
+        M.cap_npc[i] = f->caps[i].id;
+        npc_resist_cache(f->cap_ref[i], f->caps[i].id);
+        OskCombatant *c = osk_combatant_get(f->cap_ref[i]);
+        if (c && !(c->flags & OSK_CBT_F_DEAD)) {
+            f32 dx = f->caps[i].feet[0] - f->feet[0], dy = f->caps[i].feet[1] - f->feet[1], d = sqrtf(dx * dx + dy * dy);
+            if (d < M.target_dist) M.target_dist = d;
+        }
+    }
+    osk_magic_set_targets(&M.m, f->caps, f->cap_ref, n);
+    if (f->dead && (M.m.hand[0].state || M.m.hand[1].state)) osk_magic_cancel(&M.m);
+    OskMagicFrameIn in;
+    memset(&in, 0, sizeof in);
+    in.dt = f->dt;
+    if (M.freeze_t > 0.f) M.freeze_t -= f->dt, in.dt = 0.f;
+    int ctl = f->controllable && !f->dead;
+    in.held[0] = (u8)(ctl && M.held[0]);
+    in.held[1] = (u8)(ctl && M.held[1]);
+    in.shout_held = (u8)(ctl && M.shout_held);
+    in.ready = (u8)f->ready;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        if (osk_body_hand_pos(h, in.hand[h])) continue;
+        f32 side = h ? 18.f : -18.f; /* no rig: in front of the eye */
+        for (int k = 0; k < 3; k++) in.hand[h][k] = f->eye[k] + f->fwd[k] * 40.f + f->right[k] * side;
+        in.hand[h][2] -= 25.f;
+    }
+    memcpy(in.aim_origin, f->eye, sizeof in.aim_origin);
+    memcpy(in.aim_dir, f->fwd, sizeof in.aim_dir);
+    memcpy(in.caster_pos, f->feet, sizeof in.caster_pos);
+    in.caster_heading = f->heading;
+    in.caster_height = f->eye_height;
+    memcpy(in.skill, M.skill, sizeof in.skill);
+    in.caster_av = M.pav;
+    osk_magic_update(&M.m, &in);
+    osk_magic_fx_update(&M.m, in.dt);
+    if (M.autoplay && M.freeze_t <= 0.f && M.freezes < 3) { /* automagic: hold the moment for the window captures */
+        int mid = 0;
+        for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
+            mid |= M.m.proj[i].live && M.m.proj[i].kind == 0 && M.m.proj[i].travelled > 0.45f * M.target_dist && M.freezes == 0;
+        if (M.freeze_pending && M.freeze_delay > 0.f) M.freeze_delay -= f->dt;
+        if (mid || (M.freeze_pending && M.freeze_delay <= 0.f)) {
+            M.freeze_pending = 0;
+            M.freeze_t = 3.f;
+            M.freezes++;
+            OSK_LOGI("magic: automagic freeze 3 s (%s)", mid ? "projectile in flight" : "first contact");
+        }
+    }
+    if (M.freeze_t > 0.f || M.freezes >= 3) M.freeze_pending = 0; /* contacts during a freeze do not queue another */
+    osk_magic_fx_build_draws(view, draws);
+    merge_lights(view, f->fade);
+    M.frame_us = (u32)(osk_time_us() - t0);
+    if (M.frame_us > M.frame_us_max) M.frame_us_max = M.frame_us;
+    const OskMagicFxStats *fx = osk_magic_fx_stats();
+    if (M.m.hand[0].state || M.m.hand[1].state || M.m.st.live_projectiles || fx->sprites) {
+        M.busy_frames++;
+        M.busy_us += M.frame_us;
+        if (fx->draws > M.peak_draws) M.peak_draws = fx->draws;
+        if (fx->tris > M.peak_tris) M.peak_tris = fx->tris;
+        if (fx->est_px > M.peak_px) M.peak_px = fx->est_px;
+    }
+    if ((M.frame % 300) == 2) OSK_LOGI("%s", app_magic_status());
+    OSK_ZONE_END();
+}
+
+const char *app_magic_status(void) {
+    const OskMagicStats *st = &M.m.st;
+    const OskMagicFxStats *fx = osk_magic_fx_stats();
+    snprintf(M.status, sizeof M.status,
+             "magic: L %s R %s st %u/%u shout cd %.1f | casts %u fizz %u proj %u hit %u wave %u | active %u live %u | "
+             "dmg %.0f heal %.0f | frame %u us max %u, busy %u frames avg %.1f us | fx draws %u tris %u px %.0f (-%u), "
+             "peak %u/%u/%.0f | lights %u (max %u) light %.0f s | snd %u (-%u)",
+             M.equipped[0] >= 0 ? M.spells[M.equipped[0]].name : "-", M.equipped[1] >= 0 ? M.spells[M.equipped[1]].name : "-",
+             M.m.hand[0].state, M.m.hand[1].state, (double)M.m.shout_cooldown, st->casts, st->fizzles, st->projectiles_fired,
+             st->projectile_hits, st->wave_hits, st->active, st->live_projectiles, (double)st->damage_dealt,
+             (double)st->healed, M.frame_us, M.frame_us_max, M.busy_frames,
+             M.busy_frames ? (double)M.busy_us / (double)M.busy_frames : 0.0, fx->draws, fx->tris, (double)fx->est_px,
+             fx->dropped_budget, M.peak_draws, M.peak_tris, (double)M.peak_px, M.lights, M.peak_lights, (double)osk_magic_light_remaining(&M.m, NULL), M.sounds_played,
+             M.sounds_missing);
+    return M.status;
+}
+
+/* ------------------------------------------------------------------ HUD */
+static void hud_text(OskHudList *l, int x, int y, u32 rgba, const char *s) {
+    if (l->text_count >= OSK_HUD_MAX_TEXTS) return;
+    OskHudText *t = &l->texts[l->text_count++];
+    t->x = (s16)x, t->y = (s16)y, t->rgba = rgba;
+    snprintf(t->text, sizeof t->text, "%s", s);
+}
+static void hud_rect(OskHudList *l, int x, int y, int w, int h, u32 rgba) {
+    if (l->rect_count >= OSK_HUD_MAX_RECTS) return;
+    OskHudRect *r = &l->rects[l->rect_count++];
+    r->x = (s16)x, r->y = (s16)y, r->w = (s16)w, r->h = (s16)h, r->rgba = rgba;
+}
+
+void app_magic_hud(OskHudList *l) {
+    if (!M.ok || !l) return;
+    char b[64];
+    if (M.menu) {
+        u32 n = menu_count();
+        int x = 300, y = 120, w = 360, h = 56 + (int)n * 20 + 24;
+        hud_rect(l, x - 12, y - 12, w + 24, h, 0xC0101010u);
+        hud_text(l, x, y, 0xff40e0ffu, "MAGIC");
+        y += 28;
+        for (u32 i = 0; i < n; i++, y += 20) {
+            int sel = (int)i == M.menu_sel;
+            const char *mark = "";
+            if (i < M.spell_n) {
+                int l_in = M.equipped[0] == (int)i, r_in = M.equipped[1] == (int)i;
+                mark = l_in && r_in ? " [L R]" : l_in ? " [L]" : r_in ? " [R]" : "";
+                snprintf(b, sizeof b, "%s %s%s", sel ? ">" : " ", M.spells[i].name, mark);
+            } else if (M.have_shout && i == M.spell_n) {
+                snprintf(b, sizeof b, "%s %s (shout)%s", sel ? ">" : " ", M.shout.name, M.m.shout == &M.shout ? " [V]" : "");
+            } else {
+                snprintf(b, sizeof b, "%s Sword and shield%s", sel ? ">" : " ", M.equipped[0] < 0 && M.equipped[1] < 0 ? " [L R]" : "");
+            }
+            hud_text(l, x, y, sel ? 0xff40ffffu : 0xffc0c0c0u, b);
+        }
+        hud_text(l, x, y + 8, 0xff909090u, "L/R: hand  X: right  O/SELECT: close");
+        return;
+    }
+    /* equipped spells above the magicka (left) / stamina (right) bars, shout cooldown under the compass */
+    if (M.equipped[0] >= 0) hud_text(l, 24, 500, 0xffe0e0e0u, M.spells[M.equipped[0]].name);
+    if (M.equipped[1] >= 0) {
+        const char *nm = M.spells[M.equipped[1]].name;
+        hud_text(l, OSK_HUD_W - 24 - (int)strlen(nm) * OSK_HUD_GLYPH_W, 500, 0xffe0e0e0u, nm);
+    }
+    f32 p = osk_magic_shout_progress(&M.m);
+    if (p > 0.f) {
+        int w = 120, x = OSK_HUD_W / 2 - w / 2, y = 512;
+        hud_rect(l, x - 1, y - 1, w + 2, 6, 0xA0303030u);
+        hud_rect(l, x, y, (int)((1.f - p) * (f32)w), 4, 0xE0D0D0FFu);
+    }
+}
+
+/* ------------------------------------------------------------------ save */
+void app_magic_save(OskSaveWriter *w) {
+    if (!M.ok) return;
+    u32 known[MAX_SPELLS];
+    for (u32 i = 0; i < M.spell_n; i++) known[i] = M.spells[i].form_id;
+    OskMagicSave s;
+    osk_magic_save_fill(&M.m, known, M.spell_n, &s);
+    osk_save_put(w, OSK_SAVE_CHUNK_MAGIC, OSK_MAGIC_SAVE_VERSION, &s, (u32)sizeof s);
+}
+
+void app_magic_load(const OskSaveImage *img) {
+    if (!M.ok) return;
+    osk_magic_cancel(&M.m);
+    M.menu = 0;
+    u32 sz = 0;
+    const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MAGIC, &sz, NULL);
+    OskMagicSave s;
+    if (!p) { loadout_default(); return; }
+    if (!osk_magic_save_parse(p, sz, &s)) {
+        OSK_LOGW("magic: MAGC chunk invalid (ignored, starting loadout)");
+        loadout_default();
+        return;
+    }
+    for (u32 i = 0; i < s.known_count; i++) spell_index(s.known[i]); /* learnt spells beyond the starter set */
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) equip(h, s.equipped[h] ? spell_index(s.equipped[h]) : -1);
+    if (M.have_shout && s.shout == M.shout.form_id) osk_magic_set_shout(&M.m, &M.shout, s.words_known ? s.words_known : 1);
+    else osk_magic_set_shout(&M.m, NULL, 0);
+    int li = s.light_spell ? spell_index(s.light_spell) : -1;
+    osk_magic_save_apply(&M.m, &s, li >= 0 ? &M.spells[li] : NULL);
+    OSK_LOGI("magic: loaded MAGC (L %08x R %08x, shout %08x cd %.1f, light %.0f s, %u known)", (unsigned)s.equipped[0],
+             (unsigned)s.equipped[1], (unsigned)s.shout, (double)s.shout_cooldown, (double)s.light_remaining, s.known_count);
+}

@@ -70,6 +70,7 @@ typedef struct OskSaveChunk {
 #define OSK_SAVE_CHUNK_INVENTORY OSK_FOURCC('I', 'N', 'V', 'T') /* I1: osk_inv_save (player inventory + effects) */
 #define OSK_SAVE_CHUNK_WORLD_ITEMS OSK_FOURCC('W', 'I', 'T', 'M') /* I1: osk_witems_save (taken refs, dropped items) */
 #define OSK_SAVE_CHUNK_LOOT OSK_FOURCC('L', 'O', 'O', 'T')     /* I1: osk_loot_save (containers/corpses the player changed) */
+#define OSK_SAVE_CHUNK_MAGIC OSK_FOURCC('M', 'A', 'G', 'C')    /* M1: OskMagicSave (known/equipped spells, shout cooldown, Light) */
 
 u32 osk_crc32(u32 crc, const void *data, size_t size); /* crc = 0 to start; standard reflected 0xEDB88320 */
 u32 osk_save_build_hash(void);

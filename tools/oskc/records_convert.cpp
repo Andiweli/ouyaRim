@@ -3,6 +3,7 @@
 #include "package_records.h"
 #include "quest_records.h"
 #include "dialogue_records.h"
+#include "magic_records.h"
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -729,6 +730,8 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         DialogueOptions dop;
         dop.archive_files = &opt.archive_files;
         convert_dialogue_tables(lo, qs, dop, quest_payloads, out.counts, rep);
+        // M1: spells, magic effects, enchantments, shouts, projectiles, lights, art objects, explosions (magic_records.cpp)
+        convert_magic_tables(lo, qs, quest_payloads, out.counts, rep);
     }
 
     // ---- aux tables ----

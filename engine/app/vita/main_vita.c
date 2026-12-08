@@ -2,9 +2,12 @@
  * platform -> gfx (SceGxm) -> app (world streaming, player, camera) -> draw list -> gfx submit.
  * Controls (G1 combat mapping; app.c combat_init sets sprint/view, the rest are OskGameSettings defaults):
  *   left stick       move                       right stick   look
- *   R                attack: tap = light swing (alternating right/left), hold 0.35 s = power attack (stamina)
- *   L                block (weapon drawn; blocks hits from the front +-60 degrees)
- *   SQUARE           draw / sheathe weapon (attacking while sheathed draws it)
+ *   R                attack: tap = light swing (alternating right/left), hold 0.35 s = power attack (stamina);
+ *                    with a spell in the right hand: cast it (M1: hold = charge / concentrate, release = fire)
+ *   L                block (weapon drawn; blocks hits from the front +-60 degrees); left-hand spell: cast it
+ *   SQUARE           tap: draw / sheathe weapon or raise / lower spell hands (attacking while sheathed draws it);
+ *                    hold >= 0.25 s: shout (M1, Unrelenting Force: release early = Fus, ~0.7 s = Fus Ro, a full
+ *                    hold fires Fus Ro Dah by itself; cooldown per SHOU recovery 15/20/45 s)
  *   TRIANGLE         jump                       CIRCLE (hold) sprint (drains stamina); leaves dialogue
  *   CROSS            activate: open door / talk (dialogue: confirm; D-pad up/down picks a topic)
  *   D-pad down       sneak                      D-pad left    1st / 3rd person
@@ -13,12 +16,16 @@
  *                    R+START quick load (U1)
  *   SELECT (tap)     free camera (L/R = down/up, CROSS = fast)
  *   SELECT (hold)    inventory (I1; also in the pause menu). CROSS on a container / corpse opens the transfer screen
+ *   SELECT + SQUARE  magic menu (M1; press SQUARE within 0.35 s of SELECT): D-pad up/down pick, L / R put the spell
+ *                    in that hand, CROSS = right hand / pick the shout / "Sword and shield" restores melee; CIRCLE,
+ *                    START or SELECT closes it (the world keeps running)
  * Game HUD (engine/hud, drawn with osk_gfx_rect + osk_gfx_debug_text when no menu is open): compass with enemy
  * markers, health/magicka/stamina bars that fade when full, enemy health bar, crosshair (1st person), activation
  * prompt, active quest objective.
  * Boot: title screen (Continue / New Game / Load / Settings) over the paused Riverwood spawn, skipped (straight
- * into the game) when ux0:data/opensk/route.txt, autostart.txt, dialogue_demo.txt, autocombat.txt or autoloot.txt exists
- * (benchmarks, Vita3K checks, demos, G1 combat captures).
+ * into the game) when ux0:data/opensk/route.txt, autostart.txt, dialogue_demo.txt, autocombat.txt, autoloot.txt or
+ * automagic.txt exists (benchmarks, Vita3K checks, demos, G1 combat / I1 loot / M1 magic captures; automagic.txt also
+ * needs autocombat.txt for the spawn).
  * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk); saves go to
  * ux0:data/opensk/saves/ (engine/save: worker thread, temp + rename, CRC per chunk).
  * Benchmark: if ux0:data/opensk/route.txt exists its routes auto-run first (route.h, PERFORMANCE_BASELINE.md).
@@ -268,7 +275,7 @@ static int boot_skip_title(void) {
     static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
                                         "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
-                                        "ux0:data/opensk/autoloot.txt"};
+                                        "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -394,7 +401,7 @@ int main(void) {
         OskRouteState route = osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
         int route_owns_input = route == OSK_ROUTE_RUNNING;
-        if (!route_owns_input) autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
+        if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
         const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
@@ -408,9 +415,20 @@ int main(void) {
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
         }
 
-        if (!osk_ui_active()) {
+        if (!osk_ui_active() && osk_app_magic_menu_open()) {
+            /* M1 magic menu: it owns the pad (app_magic.c closes it on CIRCLE / START); SELECT also closes it, and no
+             * free camera / inventory / pause menu opens underneath */
+            if (in.pressed & OSK_BTN_SELECT) osk_app_magic_menu(), S.sel_chord = 1;
+            in.pressed &= ~(u32)OSK_BTN_SELECT;
+        } else if (!osk_ui_active()) {
             /* SELECT tap = free camera (on release, unless START was chorded); START = pause / chords */
             if (in.pressed & OSK_BTN_SELECT) S.sel_chord = 0;
+            if ((in.pressed & OSK_BTN_SQUARE) && (in.buttons & OSK_BTN_SELECT) && F && F->transition == OSK_APP_TRANSITION_NONE) {
+                osk_app_magic_menu(); /* M1: SELECT + SQUARE = magic menu */
+                S.sel_chord = 1;
+                in.pressed &= ~(u32)OSK_BTN_SQUARE;
+                in.buttons &= ~(u32)OSK_BTN_SQUARE;
+            }
             if (in.pressed & OSK_BTN_START) {
                 if (in.buttons & OSK_BTN_SELECT) {
                     osk_ui_settings()->hud = !osk_ui_settings()->hud;

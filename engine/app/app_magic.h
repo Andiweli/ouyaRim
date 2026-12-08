@@ -1,0 +1,75 @@
+/* App glue for engine/magic (Agent M1), internal to engine/app: player spells + shout on top of G1 combat.
+ * app.c calls these from its combat section (combat_init / combat_filter_input / combat_frame / save + load); the
+ * combat bookkeeping that lives in app.c (hostility, death, quest kill events, enemy bar) is reached through the
+ * on_hit callback, so this file never touches app.c state.
+ *
+ * Controls (main_vita.c header): a hand holding a spell casts it with that hand's button (R right / L left) instead of
+ * attacking / blocking; SQUARE tap = draw / sheathe (raise hands), SQUARE hold >= 0.25 s = shout (hold longer for
+ * more words); SELECT + SQUARE opens the magic menu (D-pad up/down pick, L / R put the spell in that hand,
+ * CROSS = right hand (shout entry: sets the shout, "Sword and shield" restores melee), CIRCLE / START / SELECT close).
+ * Starting loadout: sword and shield in hand (G1), Flames, Sparks, Firebolt, Healing, Candlelight known, Unrelenting
+ * Force (3 words) in the voice slot.
+ *
+ * Capture mode: <data_root>automagic.txt ("flames|sparks|firebolt|healing|force|candle|all [seconds_per_step]")
+ * together with autocombat.txt (spawn + approach the nearest actor) scripts casting for emulator captures. */
+#ifndef OSK_APP_MAGIC_H
+#define OSK_APP_MAGIC_H
+
+#include "common/draw.h"
+#include "combat/combat.h"
+#include "game/settings.h"
+#include "hud/hud.h"
+#include "magic/magic.h"
+#include "platform/input.h"
+#include "save/save.h"
+
+struct OskCollisionWorld;
+
+/* NPC hit by a player spell (after the magic module applied damage): hostility, stagger / death reactions, quest
+ * kill event, enemy health bar. stagger = the hit carried a Stagger effect. */
+typedef void (*AppMagicHitFn)(u32 ref, u32 npc_id, const OskMagicHitEvent *e);
+
+typedef struct AppMagicInit {
+    const char *data_root;
+    const OskGpuApi *gpu;    /* NULL: no visuals */
+    OskActorValues *player_av;
+    u32 player_race;         /* RACE form (skills, abilities) */
+    int audio_ok;
+    AppMagicHitFn on_hit;
+} AppMagicInit;
+
+typedef struct AppMagicFrame {
+    f32 dt;
+    int controllable;        /* player in control: not frozen / free camera / dialogue / dead */
+    int ready;               /* hands raised (G1 weapon_drawn) */
+    int dead;
+    f32 fade;                /* location fade (magic lights darken with it) */
+    f32 feet[3], heading, eye_height;
+    f32 eye[3], fwd[3], right[3]; /* camera */
+    const struct OskCollisionWorld *col;
+    const OskCombatCapsule *caps;
+    const u32 *cap_ref;
+    u32 cap_n;
+} AppMagicFrame;
+
+void app_magic_init(const AppMagicInit *init);
+void app_magic_shutdown(void);
+int app_magic_autoplay(void); /* automagic.txt present */
+/* Raw pad -> casting state. Runs on the (possibly autoplay) input before osk_pcombat_filter_input: removes the
+ * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while
+ * the menu is open. autoplay: scripted input (G1 autocombat), SQUARE passes through untouched. */
+void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int ready, int autoplay);
+/* SELECT + SQUARE (main_vita; SELECT alone held = I1 inventory): toggles the magic menu. */
+void app_magic_menu_toggle(void);
+int app_magic_menu_open(void);
+/* Simulation + visuals + magic point lights (merged into view->point_lights, max 4). */
+void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws);
+/* Equipped spell names, shout cooldown, menu (appended to the G1 HUD list). */
+void app_magic_hud(OskHudList *list);
+void app_magic_save(OskSaveWriter *w);
+void app_magic_load(const OskSaveImage *img); /* no MAGC chunk = starting loadout */
+/* One-line summary for logs / osk-sim (valid until the next call). */
+const char *app_magic_status(void);
+const OskMagic *app_magic_state(void);
+
+#endif
