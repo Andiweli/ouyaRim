@@ -4,7 +4,7 @@
 #
 # Every pak is written under a temporary name and renamed into place when complete (other agents and Vita3K read
 # the paks concurrently). Skip slow stages with OSK_SKIP_AUDIO=1, OSK_SKIP_ANIM=1, OSK_SKIP_COLLISION=1,
-# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1. Only publish paks whose converter you changed (and only from a
+# OSK_SKIP_RECORDS=1, OSK_SKIP_ENV=1, OSK_SKIP_ACTORS=1, OSK_SKIP_NAVMESH=1. Only publish paks whose converter you changed (and only from a
 # branch that is up to date with main): a stage run from an older converter overwrites newer shared data.
 # The world passes also write the v1.4 landscape payloads (tree LOD, water, grass; tools/oskc/B6_FORMAT_NOTES.md) and
 # list the tree LOD atlas, water noise textures and grass meshes for stage 5.
@@ -111,6 +111,12 @@ if [ "${OSK_SKIP_ACTORS:-0}" != 1 ] && [ -f "$OUT/actors_static_needed.txt" ]; t
   publish actors_static.osk
   publish actors_static_tex.osk
   rm -rf "$SCRATCH"
+fi
+if [ "${OSK_SKIP_NAVMESH:-0}" != 1 ]; then
+  stage "7/7 navmesh + furniture markers (F5, ~1 s)"
+  # region worlds + interiors.osk cells + interiors reachable through their doors; reads furniture NIF markers
+  "$B/osk-navmesh" --data "$DATA" --interiors-pak "$OUT/interiors.osk" --out "$OUT/navmesh.osk.tmp" >/dev/null
+  publish navmesh.osk
 fi
 if [ "${OSK_SKIP_AUDIO:-0}" != 1 ]; then
   stage "7/7 audio (~30 s)"

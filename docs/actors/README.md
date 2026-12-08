@@ -262,3 +262,95 @@ also appear in E3's GXM-only runs (not actor-related). No timing claims from the
 - Weapon/shield placement relies on the static NIF origin matching the skeleton node (true for Skyrim weapons/shields);
   scabbards are part of the weapon NIF and always drawn. Torches at night are not modelled.
 - `actors_static_tex.osk` is 28 MB because it includes every texture of the 84 NIFs (1st-person shield variants too).
+
+# Navmesh paths + furniture (Agent F5)
+
+## Data: `navmesh.osk` (contract `shared/include/osk/navmesh.h`, proposed v1)
+
+One OSKR-typed payload per cell (pak type `OSK_ASSET_RECORDS`, key `osk_nav_cell_key(world, cell)`: exteriors
+`(WRLD, osk_rec_grid_key(gx, gy))`, interiors `(0, CELL)`), magic `OSKN`:
+
+| Section | Row | Notes |
+|---|---|---|
+| `OskNavMeshInfo` | 24 B | source NAVM form ids and their triangle / vertex ranges (all NAVMs of a cell are merged) |
+| vertices | 12 B | world space |
+| `OskNavTri` | 20 B | 3 u16 vertices, NVNM flags (preferred 0x40, water 0x200, door 0x400), 3 neighbours: `>= 0` local, `-1` none, `<= -2` external link |
+| `OskNavLink` | 24 B | external edge: target cell payload + payload-local triangle (resolved offline from the NVNM edge link's NAVM + triangle) |
+| `OskNavDoor` | 8 B | NVNM door triangles: door REFR (the 'ADOR' key) + triangle in front of it |
+| `OskNavFurn` | 36 B | furniture REFR: base FURN, position, heading, kind (`OSK_FURN_*`), XOWN owner, flags, marker range |
+| `OskNavMarker` | 24 B | world position + heading of each `BSFurnitureMarkerNode` entry, type (sit 1 / sleep 2 / lean 4), entry bits, nearest triangle |
+| grid | u32 | 256-unit XY buckets of triangles (point location) |
+
+Converter: `osk-navmesh --data <Skyrim/Data> [--out navmesh.osk] [--interiors-pak interiors.osk] [--cells ...]
+[--world EDID:minx:maxx:miny:maxy] [--no-door-interiors]`. Default region = Tamriel x 0..11, y -13..0, WhiterunWorld
+x 4..7, y -3..0, the interiors in `interiors.osk`, plus every interior whose teleport door leads out of those cells
+(2 hops: houses, shops, basements, where scheduled NPCs live). `scripts/build_data.sh` stage `OSK_SKIP_NAVMESH`.
+
+Verified NVNM layout (Skyrim LE v12, `navmesh_convert.cpp` header): edge links and door triangles are 10 bytes each;
+every converted NAVM passes the "bounds block encloses the vertices + indices in range" check (0 failures of 420).
+Edge links name the neighbouring NAVM + triangle, so cross-cell connectivity needs no NAVI; NAVI is only counted.
+Markers: offsets in the furniture NIF's root space, rotated with the REFR matrix; world heading = REFR rot z + marker
+heading, facing `(sin h, cos h)`: 390 sit markers have their front entry point on the navmesh with that convention
+vs 128 with the opposite one. Classification of the FURN kind uses EDID + model + keyword EDIDs (e.g. Riverwood's
+`CraftingBlacksmithForgeWR` = forge, `CraftingBlacksmithSharpeningWheel`, `WoodChoppingBlock`, `CraftingTanningRackMarker`).
+
+Stats (Skyrim LE, `navmesh_report.txt`): 198 cell payloads, 420 NAVM, 75,139 triangles, 64,521 vertices, 3.7 MB;
+169,463 internal edges, 4,695 external links resolved, 416 unresolved (target NAVM outside the region); 136 door
+triangles; 887 furniture refs / 1,086 markers (chairs 482, benches 119, beds 142, bedrolls 18, lean 61, forge 4,
+grindstone 5, chopping blocks 10, tanning 5, cooking 27, alchemy 8, enchanting 3, workbench 3); 0.8 s.
+
+## Runtime: `engine/actor/nav.{h,c}` + actor.c
+
+- **Residency**: interiors load their payload synchronously in `osk_nav_set_location` (behind the door fade);
+  exteriors stream the 5x5 cells around the camera via asset/stream (2 requests per update, cells beyond radius+1
+  dropped). 32 slots.
+- **A\***: node = triangle entered through an edge midpoint, cost = distance x (0.8 preferred, 3 water), heuristic =
+  straight distance; crosses cells through resolved links. One incremental search at a time, `expansions_per_frame`
+  (1024) per `osk_nav_update`, 4000 max per query, node pool 4096 (hash 8192). Corridor cache (16, by start/goal
+  triangle). Funnel string pulling over portals shrunk by the agent radius (24), then a navmesh segment walk drops
+  waypoints a straight line can skip (A* over midpoints does not always find the corridor holding the straight line).
+  Main thread: at these costs a job worker would not pay (see measurements).
+- **Steering** (actor.c): every move (`move_to`) asks for a ticket; the actor waits (max 2 s, then walks straight)
+  and follows up to 16 waypoints (re-plans from the last one if the path was longer). Local avoidance: steer away
+  from other actors within 90 units ahead. On a navmesh path the static-collision probe is not used (the navmesh
+  already routes around statics); ground = terrain/collision, or the navmesh height where they disagree by > 24 u
+  (platforms, porches, bridges). Wander targets are navmesh points. Travel to door approach points and package
+  locations uses paths; "teleport when out of view" is unchanged.
+- **Furniture**: per package class: sleep -> beds/bedrolls (whole cell inside; own bed by XOWN preferred), sit/eat ->
+  chairs/benches, sandbox / idle marker -> 60 % of idle picks use a chair, bench, lean marker or work station within
+  the sandbox radius. One reservation per marker (96 slots, cleared on location change). The actor paths to the enter
+  pose (the enter clip's root motion undone from the marker; clips without root motion: one step out on the entry
+  side), turns, plays enter -> loop -> exit (sandbox: 20-60 s; sleep/sit: until the package changes, then stands up
+  and follows the new package). Nobody looking for 1 s: it appears in place directly. Clips (all already in
+  anims.osk via F2's wildcard lines, no list change needed): chair front/left/right, bed left/right, bedroll, wall /
+  table / rail lean, forge, anvil, grindstone, chopping, tanning, cooking, alchemy, enchanting; 51 per sex, shared
+  folder clips loaded once for both human sets. Sit loops whose pelvis sits above the root keep the root on the
+  floor under the marker; beds use the marker height.
+
+### Verified on real data (`test_actor_data`, HOST)
+| When / where | Furniture in use |
+|---|---|
+| Riverwood 12:00 | Alvor at the tanning rack by his forge, Faendal at a woodchopping block, Hod leaning on a rail, a townsperson at the second tanning rack |
+| Sleeping Giant Inn 21:30 | Hod and another patron on benches, Sven on a chair, Delphine/Orgnar-side lean marker; Alvor stands up when his tavern package ends |
+| Gerdur's house 23:30 | Gerdur asleep in her bed (z 37 = mattress) |
+Riverwood noon: 34 path requests, 34 paths, 0 failures; Alvor walks home along the porch boardwalk at night.
+
+### Measurements (HOST, Apple M4 Pro, `test_actor_nav` / `test_actor_data`, 3 runs)
+| | |
+|---|---|
+| inn (379 tris): 290 queries between furniture entry points | 14-15 us mean, 34-46 us max |
+| Riverwood (20 cells, 9,469 tris): 30 queries, 22 across cell borders | 54-64 us mean, 223-244 us max |
+| 30 tickets at once, budget 1024 expansions/update | drained in 17 updates, `osk_nav_update` 86-95 us mean, 108-122 us max |
+| `osk_actors_update` Riverwood noon, 15 active, paths + furniture + avoidance | 21 us (F4: 11-16 us) |
+| memory (OSK_MEM_ACTORS) | nav pools 104 KB, resident Riverwood payloads 459 KB, furniture clips ~3 MB (actor total 6.9 MB, was 4.0 MB) |
+
+## Open issues (F5)
+- Furniture clips are loaded at init for both human sets (~3 MB): load them on first use per kind (stream) or only
+  the kinds present in the current location.
+- Enter/exit poses are interpolated from the clip's total root motion (no per-frame root motion), and there is no
+  crossfade between enter -> loop -> exit, so small pops are possible. Anim objects (mug, spoon, axe, hammer) are not
+  attached. Bench "behind" entries use the chair front-enter clip.
+- No crowd avoidance beyond a separation steer; actors do not re-plan around a blocking actor.
+- Doors: paths end at the ADOR approach point; NVNM door triangles are stored but not yet used to pick doors.
+- Idle markers (IDLM) are not converted; workbench/smelter use the forge hammering clip.
+- Exterior navmesh is streamed 5x5 around the camera; scheduled actors farther away walk straight / teleport.

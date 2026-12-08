@@ -77,6 +77,12 @@ typedef struct OskActorStats {
     u32 anim_us;             /* sum of job times (pose + matrices + palettes) */
     f32 anim_ns_per_actor;   /* anim_us / animated, smoothed */
     u32 build_us;
+    /* F5: navigation + furniture */
+    u32 nav_requests, nav_paths, nav_failed; /* path tickets since init */
+    u32 nav_us;              /* osk_nav_update (cell streaming + budgeted A*) last update */
+    u32 path_following;      /* actors walking a navmesh path this update */
+    u32 furn_picks, furn_entered; /* furniture markers reserved / entered since init */
+    u32 furn_in_use;         /* actors sitting / sleeping / working this update */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -114,6 +120,10 @@ typedef struct OskActorInfo {
     f32 speed;               /* current ground speed, units/s */
     f32 walk_w, run_w, turn_w;
     u32 attach_count;
+    u32 furn_state;          /* F5: 0 none, 1 walking to, 2 aligning, 3 entering, 4 using, 5 leaving */
+    u32 furn_kind;           /* OSK_FURN_* of the reserved furniture */
+    u32 furn_ref;            /* its REFR form id */
+    u32 path_points;         /* navmesh waypoints of the current move */
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
 

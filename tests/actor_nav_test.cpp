@@ -1,0 +1,308 @@
+// engine/actor/nav: synthetic navmesh (locate, A* around a wall, funnel, tickets under a budget) + real navmesh.osk
+// (Sleeping Giant Inn, Riverwood exterior cells streamed across cell borders) with HOST timings. The real-data part
+// skips when $OSK_DATA (default ~/OpenSK-Vita-data/) has no navmesh.osk.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+#include <array>
+#include <algorithm>
+
+extern "C" {
+#include "actor/nav.h"
+#include "asset/pak.h"
+#include "asset/stream.h"
+#include "core/profile.h"
+#include "platform/platform.h"
+}
+#include <osk/actors.h>
+
+static int g_fail = 0, g_checks = 0;
+#define CHECK(c)                                                                          \
+    do {                                                                                  \
+        g_checks++;                                                                       \
+        if (!(c)) { g_fail++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } \
+    } while (0)
+
+// Grid of W x H quads (2 triangles each, 100 u), with the quads where wall(x, y) is true left out.
+static std::vector<u8> build_grid(int W, int H, bool (*wall)(int, int)) {
+    std::vector<f32> verts;
+    for (int y = 0; y <= H; y++)
+        for (int x = 0; x <= W; x++) { verts.push_back(x * 100.f); verts.push_back(y * 100.f); verts.push_back(0.f); }
+    std::vector<OskNavTri> tris;
+    std::vector<int> quad_tri((size_t)W * H * 2, -1);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            if (wall(x, y)) continue;
+            u16 a = (u16)(y * (W + 1) + x), b = (u16)(a + 1), c = (u16)(a + W + 2), d = (u16)(a + W + 1);
+            quad_tri[(size_t)(y * W + x) * 2] = (int)tris.size();
+            tris.push_back({{a, b, c}, 0, {-1, -1, -1}});
+            quad_tri[(size_t)(y * W + x) * 2 + 1] = (int)tris.size();
+            tris.push_back({{a, c, d}, 0, {-1, -1, -1}});
+        }
+    // neighbours by shared edge (brute force)
+    for (size_t i = 0; i < tris.size(); i++)
+        for (int k = 0; k < 3; k++) {
+            u16 p = tris[i].v[k], q = tris[i].v[(k + 1) % 3];
+            for (size_t j = 0; j < tris.size() && tris[i].n[k] < 0; j++) {
+                if (j == i) continue;
+                for (int m = 0; m < 3; m++)
+                    if (tris[j].v[m] == q && tris[j].v[(m + 1) % 3] == p) { tris[i].n[k] = (s32)j; break; }
+            }
+        }
+    OskNavHeader h{};
+    h.magic = OSK_NAV_MAGIC;
+    h.version = OSK_NAV_VERSION;
+    h.world = 0;
+    h.cell = 0x1234;
+    h.vert_count = (u32)verts.size() / 3;
+    h.tri_count = (u32)tris.size();
+    h.grid_cell = 256.f;
+    h.bmin[0] = h.bmin[1] = 0.f;
+    h.bmax[0] = W * 100.f;
+    h.bmax[1] = H * 100.f;
+    h.grid_w = (u16)(std::ceil(h.bmax[0] / h.grid_cell) + 1);
+    h.grid_h = (u16)(std::ceil(h.bmax[1] / h.grid_cell) + 1);
+    std::vector<std::vector<u32>> b((size_t)h.grid_w * h.grid_h);
+    for (u32 i = 0; i < tris.size(); i++) {
+        f32 mn[2] = {1e9f, 1e9f}, mx[2] = {-1e9f, -1e9f};
+        for (int k = 0; k < 3; k++)
+            for (int j = 0; j < 2; j++) { f32 v = verts[tris[i].v[k] * 3 + j]; mn[j] = std::min(mn[j], v); mx[j] = std::max(mx[j], v); }
+        for (u32 y = (u32)(mn[1] / h.grid_cell); y <= (u32)(mx[1] / h.grid_cell) && y < h.grid_h; y++)
+            for (u32 x = (u32)(mn[0] / h.grid_cell); x <= (u32)(mx[0] / h.grid_cell) && x < h.grid_w; x++) b[y * h.grid_w + x].push_back(i);
+    }
+    std::vector<u32> gc{0}, gt;
+    for (auto &v : b) { gt.insert(gt.end(), v.begin(), v.end()); gc.push_back((u32)gt.size()); }
+    h.grid_tri_count = (u32)gt.size();
+    size_t off = 128;
+    auto place = [&](u32 &f, size_t n) { f = (u32)off; off = (off + n + 15) & ~(size_t)15; };
+    place(h.meshes_offset, 0);
+    place(h.verts_offset, verts.size() * 4);
+    place(h.tris_offset, tris.size() * sizeof(OskNavTri));
+    place(h.links_offset, 0);
+    place(h.doors_offset, 0);
+    place(h.furn_offset, 0);
+    place(h.markers_offset, 0);
+    place(h.grid_offset, gc.size() * 4);
+    place(h.grid_tris_offset, gt.size() * 4);
+    std::vector<u8> out(off, 0);
+    std::memcpy(out.data(), &h, sizeof h);
+    std::memcpy(out.data() + h.verts_offset, verts.data(), verts.size() * 4);
+    std::memcpy(out.data() + h.tris_offset, tris.data(), tris.size() * sizeof(OskNavTri));
+    std::memcpy(out.data() + h.grid_offset, gc.data(), gc.size() * 4);
+    std::memcpy(out.data() + h.grid_tris_offset, gt.data(), gt.size() * 4);
+    return out;
+}
+
+// A wall across x = 5 for y in 0..7 of a 10 x 10 grid: the path from the left to the right must go around its top end.
+static bool wall_x5(int x, int y) { return x == 5 && y < 8; }
+static bool no_wall(int, int) { return false; }
+
+static f32 path_len(const f32 from[3], f32 (*p)[3], u32 n) {
+    f32 L = 0, prev[3] = {from[0], from[1], from[2]};
+    for (u32 i = 0; i < n; i++) {
+        L += std::sqrt((p[i][0] - prev[0]) * (p[i][0] - prev[0]) + (p[i][1] - prev[1]) * (p[i][1] - prev[1]));
+        std::memcpy(prev, p[i], 12);
+    }
+    return L;
+}
+
+static void synthetic() {
+    OskNavConfig cfg;
+    osk_nav_default_config(&cfg);
+    cfg.agent_radius = 10.f;
+    CHECK(osk_nav_init(&cfg) == OSK_OK);
+    {   // open floor: one straight segment
+        std::vector<u8> pl = build_grid(10, 10, no_wall);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        f32 a[3] = {50, 50, 10}, b[3] = {950, 850, 0}, pts[OSK_NAV_MAX_PATH][3];
+        f32 z = -1;
+        CHECK(osk_nav_locate(a, &z) && std::fabs(z) < 0.01f);
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        for (u32 i = 0; i < n; i++) std::printf("  open pt %u: %.1f %.1f\n", i, (double)pts[i][0], (double)pts[i][1]);
+        CHECK(n == 1);
+        CHECK(n && std::fabs(pts[n - 1][0] - 950) < 0.1f && std::fabs(pts[n - 1][1] - 850) < 0.1f);
+        f32 off[3] = {5000, 5000, 0};
+        CHECK(!osk_nav_locate(off, nullptr));
+        CHECK(osk_nav_request(a, off) == 0); // no navmesh at the goal: caller falls back
+    }
+    {   // wall: path bends around (550, 800) corner, roughly the optimal length
+        std::vector<u8> pl = build_grid(10, 10, wall_x5);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        f32 a[3] = {250, 150, 0}, b[3] = {850, 150, 0}, pts[OSK_NAV_MAX_PATH][3];
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 2);
+        bool above = false;
+        for (u32 i = 0; i < n; i++) above |= pts[i][1] >= 790.f;
+        CHECK(above);
+        f32 L = path_len(a, pts, n);
+        f32 opt = std::sqrt(250.f * 250.f + 650.f * 650.f) * 2.f; // via the wall's top corner (500..600, 800)
+        std::printf("synthetic: wall path %u points, length %.0f (corner bound %.0f)\n", n, (double)L, (double)opt);
+        CHECK(L > opt * 0.95f && L < opt * 1.15f);
+        // segments never cross the wall cells (x in 500..600, y < 800)
+        f32 prev[3] = {a[0], a[1], a[2]};
+        bool crosses = false;
+        for (u32 i = 0; i < n; i++) {
+            for (int s = 1; s < 32; s++) {
+                f32 t = s / 32.f, x = prev[0] + (pts[i][0] - prev[0]) * t, y = prev[1] + (pts[i][1] - prev[1]) * t;
+                if (x > 501 && x < 599 && y < 799) crosses = true;
+            }
+            std::memcpy(prev, pts[i], 12);
+        }
+        CHECK(!crosses);
+        // tickets under a tiny budget: completes over several updates, then hits the corridor cache
+        cfg.expansions_per_frame = 4;
+        osk_nav_shutdown();
+        CHECK(osk_nav_init(&cfg) == OSK_OK);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        u32 tk = osk_nav_request(a, b);
+        CHECK(tk != 0);
+        int r = 0, frames = 0;
+        u32 m = 0;
+        f32 out[OSK_NAV_MAX_PATH][3];
+        while ((r = osk_nav_poll(tk, out, OSK_NAV_MAX_PATH, &m)) == 0 && frames < 1000) { osk_nav_update(nullptr); frames++; }
+        CHECK(r == 1 && m == n && frames > 3);
+        CHECK(osk_nav_stats()->expansions_last <= 4);
+        u32 tk2 = osk_nav_request(a, b);
+        osk_nav_update(nullptr);
+        CHECK(osk_nav_poll(tk2, out, OSK_NAV_MAX_PATH, &m) == 1 && osk_nav_stats()->cache_hits == 1);
+        std::printf("synthetic: ticket finished after %d updates of 4 expansions, cache hit on repeat\n", frames);
+    }
+    osk_nav_shutdown();
+}
+
+static std::string g_data;
+
+static void real_data() {
+    struct stat sb;
+    if (stat((g_data + "navmesh.osk").c_str(), &sb) != 0) { std::printf("real data: SKIP (no navmesh.osk)\n"); return; }
+    CHECK(osk_pak_mount((g_data + "navmesh.osk").c_str()) != nullptr);
+    OskNavConfig cfg;
+    osk_nav_default_config(&cfg);
+    CHECK(osk_nav_init(&cfg) == OSK_OK);
+    // --- Sleeping Giant Inn (0x133C6): every pair of furniture markers on the navmesh
+    osk_nav_set_location(0, 0x133C6);
+    const OskNavStats *st = osk_nav_stats();
+    std::printf("inn: %u cells, %u triangles, %llu bytes\n", st->cells_loaded, st->tris_loaded, (unsigned long long)st->bytes);
+    osk_nav_update(nullptr);
+    CHECK(st->cells_loaded == 1 && st->tris_loaded > 100);
+    OskNavFurnView fv[128];
+    f32 c0[3] = {0, 0, 0};
+    u32 nf = osk_nav_furniture(c0, 1e6f, 0, fv, 128);
+    u32 kinds[OSK_FURN_KIND_COUNT] = {};
+    for (u32 i = 0; i < nf; i++) kinds[fv[i].furn->kind]++;
+    std::printf("inn furniture: %u refs (chairs %u benches %u beds %u lean %u)\n", nf, kinds[OSK_FURN_CHAIR], kinds[OSK_FURN_BENCH],
+                kinds[OSK_FURN_BED], kinds[OSK_FURN_LEAN]);
+    CHECK(kinds[OSK_FURN_CHAIR] + kinds[OSK_FURN_BENCH] >= 6 && kinds[OSK_FURN_BED] >= 2);
+    std::vector<std::array<f32, 3>> spots;
+    for (u32 i = 0; i < nf; i++)
+        for (u32 m = 0; m < fv[i].furn->marker_count; m++) {
+            const OskNavMarker &mk = fv[i].markers[m];
+            f32 p[3] = {mk.pos[0] + std::sin(mk.heading) * 60.f, mk.pos[1] + std::cos(mk.heading) * 60.f, mk.pos[2]};
+            if (osk_nav_locate(p, nullptr)) spots.push_back({p[0], p[1], p[2]});
+        }
+    u32 ok = 0, total = 0;
+    double sum_us = 0, max_us = 0;
+    for (size_t i = 0; i < spots.size(); i++)
+        for (size_t j = 0; j < spots.size(); j += 3) {
+            if (i == j) continue;
+            f32 pts[OSK_NAV_MAX_PATH][3];
+            auto t0 = std::chrono::steady_clock::now();
+            u32 n = osk_nav_find_path(spots[i].data(), spots[j].data(), pts, OSK_NAV_MAX_PATH);
+            double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            sum_us += us;
+            max_us = us > max_us ? us : max_us;
+            total++;
+            ok += n > 0;
+        }
+    std::printf("inn HOST: %u path queries between furniture entry points, %u found, %.1f us mean, %.1f us max\n", total, ok,
+                total ? sum_us / total : 0.0, max_us);
+    CHECK(total > 20 && ok * 10 >= total * 8);
+    // --- Riverwood exterior: stream 5x5 cells around the town, paths across cell borders
+    osk_nav_set_location(0x3C, 0);
+    f32 focus[3] = {20000.f, -46000.f, 0.f};
+    for (int f = 0; f < 4000 && (st->cells_loaded < 9 || st->cells_pending); f++) { osk_stream_pump(20000); osk_nav_update(focus); usleep(1000); }
+    std::printf("riverwood: %u cells resident, %u triangles, %llu KB\n", st->cells_loaded, st->tris_loaded, (unsigned long long)(st->bytes >> 10));
+    CHECK(st->cells_loaded >= 9);
+    // forge area -> Sleeping Giant door area -> lumber mill: known-walkable town spots (x, y; z from the navmesh)
+    f32 spots_xy[][2] = {{19400.f, -45800.f}, {21700.f, -45300.f}, {17700.f, -47200.f}, {23400.f, -44300.f}, {20500.f, -48200.f},
+                         {16400.f, -45200.f}, {24600.f, -46900.f}};
+    std::vector<std::array<f32, 3>> ext;
+    for (auto &s : spots_xy) {
+        f32 p[3] = {s[0], s[1], 0.f}, z;
+        // probe heights: town is around z -200..400
+        for (f32 zz = -400.f; zz <= 1200.f; zz += 150.f) {
+            p[2] = zz;
+            if (osk_nav_locate(p, &z)) { p[2] = z; ext.push_back({p[0], p[1], p[2]}); break; }
+        }
+    }
+    std::printf("riverwood: %zu of %zu probe spots on the navmesh\n", ext.size(), sizeof spots_xy / sizeof spots_xy[0]);
+    CHECK(ext.size() >= 4);
+    ok = total = 0;
+    sum_us = max_us = 0;
+    u32 cross = 0;
+    for (size_t i = 0; i < ext.size(); i++)
+        for (size_t j = 0; j < ext.size(); j++) {
+            if (i == j) continue;
+            f32 pts[OSK_NAV_MAX_PATH][3];
+            auto t0 = std::chrono::steady_clock::now();
+            u32 n = osk_nav_find_path(ext[i].data(), ext[j].data(), pts, OSK_NAV_MAX_PATH);
+            double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            sum_us += us;
+            max_us = us > max_us ? us : max_us;
+            total++;
+            ok += n > 0;
+            if (n && (int)std::floor(ext[i][0] / 4096.f) != (int)std::floor(ext[j][0] / 4096.f)) cross++;
+        }
+    std::printf("riverwood HOST: %u path queries, %u found (%u across cell borders), %.1f us mean, %.1f us max\n", total, ok, cross,
+                total ? sum_us / total : 0.0, max_us);
+    CHECK(ok * 10 >= total * 7 && cross > 0);
+    // budgeted tickets: everything at once, default budget, frames until all done
+    std::vector<u32> tks;
+    for (size_t i = 0; i < ext.size(); i++)
+        for (size_t j = 0; j < ext.size(); j++)
+            if (i != j && tks.size() < 32) tks.push_back(osk_nav_request(ext[i].data(), ext[j].data()));
+    int frames = 0;
+    u32 pending = (u32)tks.size();
+    double upd_sum = 0, upd_max = 0;
+    std::vector<int> done(tks.size(), 0);
+    while (pending && frames < 600) {
+        osk_nav_update(focus);
+        upd_sum += st->update_us;
+        upd_max = st->update_us > upd_max ? st->update_us : upd_max;
+        frames++;
+        for (size_t k = 0; k < tks.size(); k++) {
+            if (done[k]) continue;
+            f32 pts[OSK_NAV_MAX_PATH][3];
+            u32 n;
+            int r = osk_nav_poll(tks[k], pts, OSK_NAV_MAX_PATH, &n);
+            if (r != 0) { done[k] = 1; pending--; }
+        }
+    }
+    std::printf("riverwood HOST tickets: %zu requests drained in %d updates (budget %u expansions), update %.1f us mean, %.1f us max, "
+                "cache hits %u\n", tks.size(), frames, cfg.expansions_per_frame, frames ? upd_sum / frames : 0.0, upd_max, st->cache_hits);
+    CHECK(pending == 0);
+    osk_nav_shutdown();
+}
+
+int main() {
+    synthetic();
+    const char *env = std::getenv("OSK_DATA");
+    g_data = env ? env : (std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/OpenSK-Vita-data/");
+    if (!g_data.empty() && g_data.back() != '/') g_data += '/';
+    osk_platform_init();
+    OskStreamConfig sc;
+    osk_stream_default_config(&sc);
+    if (osk_stream_init(&sc) == OSK_OK) {
+        real_data();
+        osk_stream_shutdown();
+    }
+    osk_pak_unmount_all();
+    std::printf("test_actor_nav: %d checks, %d failures\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}
