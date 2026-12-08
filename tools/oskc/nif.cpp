@@ -84,6 +84,7 @@ public:
         for (u32 i = 0; i < nroots && i < 4096; i++) roots.push_back(r.s32_());
         out_.blocks.roots = roots;
         collect_emitter_meshes();
+        collect_sequences();
         for (s32 root : roots) visit(root, Xf(), 0, false, Ctx());
         if (opt_.skinned) resolve_skin_bones();
     }
@@ -102,6 +103,10 @@ private:
     size_t footer_ = 0;
     std::set<s32> visiting_;
     std::set<s32> emitter_meshes_;  // geometry blocks referenced by NiPSysMeshEmitter
+    // T-FXANIM: controller block -> the interpolator a NiControllerSequence binds to it (manager-controlled shader
+    // controllers carry a NiBlend*Interpolator; the keys live in the sequence) and that sequence's timing.
+    struct SeqBind { s32 interp = -1; u32 cycle = 0; f32 frequency = 1, start = 0, stop = 0; std::string name; bool idle = false; };
+    std::map<s32, SeqBind> seq_bind_;
 
     // NiPSysMeshEmitter (20.2.0.7): NiPSysModifier (name, order, target, active = 13 B) + NiPSysEmitter
     // (speed, speed var, declination, decl var, planar angle, planar var, colour4, radius, radius var,
@@ -132,6 +137,48 @@ private:
                 for (u32 i = 0; i < n; i++) {
                     s32 m = r.s32_();
                     if (valid(m)) emitter_meshes_.insert(m);
+                }
+            } catch (const std::exception &) {
+            }
+        }
+    }
+
+    // NiControllerSequence (20.2.0.7, Skyrim): NiSequence name (string), num controlled blocks, array grow by,
+    // ControlledBlock[n] {interpolator ref, controller ref, priority u8, node name, property type, controller type,
+    // controller id, interpolator id (strings)} = 29 B each; then weight, text keys ref, cycle type u32, frequency,
+    // start time, stop time, manager ptr, accum root name, u16 anim note array count + refs.
+    // A controller bound by several sequences keeps the one named "Idle" (case-insensitive), else the first.
+    void collect_sequences() {
+        for (size_t b = 0; b < type_of_.size(); b++) {
+            if (types_[type_of_[b]] != "NiControllerSequence") continue;
+            try {
+                Reader r = block((s32)b);
+                SeqBind sb;
+                sb.name = str(r);
+                std::string lname = sb.name;
+                for (char &ch : lname) ch = (char)std::tolower((unsigned char)ch);
+                sb.idle = lname == "idle";
+                u32 n = r.u32_();
+                if (n > 4096) continue;
+                r.u32_();  // array grow by
+                std::vector<std::pair<s32, s32>> cb;  // (interpolator, controller)
+                for (u32 i = 0; i < n; i++) {
+                    s32 ip = r.s32_(), ct = r.s32_();
+                    r.skip(1 + 5 * 4);
+                    cb.emplace_back(ip, ct);
+                }
+                r.f32_();  // weight
+                r.s32_();  // text keys
+                sb.cycle = r.u32_();
+                sb.frequency = r.f32_();
+                sb.start = r.f32_();
+                sb.stop = r.f32_();
+                for (auto &pc : cb) {
+                    if (!valid(pc.second) || !valid(pc.first)) continue;
+                    SeqBind e = sb;
+                    e.interp = pc.first;
+                    auto it = seq_bind_.find(pc.second);
+                    if (it == seq_bind_.end() || (!it->second.idle && e.idle)) seq_bind_[pc.second] = e;
                 }
             } catch (const std::exception &) {
             }
@@ -667,6 +714,78 @@ private:
         }
     }
 
+    // T-FXANIM: shader-property controllers. Walks the NiTimeController chain from `c` and parses the float/colour
+    // controllers that drive shader values (see NifShaderAnim). Anything else in the chain is counted, not parsed.
+    void read_shader_controllers(s32 c, NifMaterial &m, bool alpha_prop) {
+        std::set<s32> seen;
+        for (int guard = 0; valid(c) && guard < 32 && seen.insert(c).second; guard++) {
+            const std::string &t = type(c);
+            NifShaderAnim a;
+            a.ctlr_type = t;
+            bool known = true;
+            if (t == "BSEffectShaderPropertyFloatController") a.source = NifShaderAnim::EFFECT_FLOAT;
+            else if (t == "BSEffectShaderPropertyColorController") a.source = NifShaderAnim::EFFECT_COLOR, a.ncomp = 3;
+            else if (t == "BSLightingShaderPropertyFloatController") a.source = NifShaderAnim::LIGHTING_FLOAT;
+            else if (t == "BSLightingShaderPropertyColorController") a.source = NifShaderAnim::LIGHTING_COLOR, a.ncomp = 3;
+            else if (t == "BSNiAlphaPropertyTestRefController") a.source = NifShaderAnim::ALPHA_TEST_REF;
+            else known = false;
+            if (alpha_prop != (known && a.source == NifShaderAnim::ALPHA_TEST_REF)) known = false;
+            s32 next = -1;
+            try {
+                Reader r = block(c);
+                next = r.s32_();
+                if (!known) { m.anim_unparsed++; c = next; continue; }
+                a.flags = r.u16_();
+                a.frequency = r.f32_();
+                a.phase = r.f32_();
+                a.start = r.f32_();
+                a.stop = r.f32_();
+                r.s32_();  // target
+                s32 interp = r.s32_();
+                if (a.source != NifShaderAnim::ALPHA_TEST_REF) a.variable = r.u32_();
+                check_consumed(r, c);
+                auto sb = seq_bind_.find(c);
+                if (sb != seq_bind_.end() && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 ||
+                                              (a.flags & 0x20u))) {  // manager controlled: the sequence drives it
+                    interp = sb->second.interp;
+                    a.sequence = sb->second.name;
+                    a.flags = (u16)((a.flags & ~6u) | ((sb->second.cycle & 3u) << 1));
+                    a.frequency = sb->second.frequency;
+                    a.phase = 0;
+                    a.start = sb->second.start;
+                    a.stop = sb->second.stop;
+                }
+                if (valid(interp)) read_anim_interpolator(interp, a);
+                m.anims.push_back(std::move(a));
+            } catch (const std::exception &) {
+                m.anim_unparsed++;
+            }
+            c = next;
+        }
+    }
+
+    void read_anim_interpolator(s32 interp, NifShaderAnim &a) {
+        a.interp_type = type(interp);
+        const bool want_float = a.ncomp == 1;
+        if (a.interp_type != (want_float ? "NiFloatInterpolator" : "NiPoint3Interpolator")) return;
+        Reader r = block(interp);
+        for (u32 k = 0; k < a.ncomp; k++) a.value[k] = r.f32_();
+        s32 data = r.s32_();
+        check_consumed(r, interp);
+        if (!valid(data) || type(data) != (want_float ? "NiFloatData" : "NiPosData")) return;
+        Reader dr = block(data);
+        u32 n = dr.u32_();
+        if (n == 0) return;
+        if (n > 4096) throw ParseError("bad key count");
+        a.key_type = dr.u32_();
+        if (a.key_type < 1 || a.key_type > 5 || a.key_type == 4) { a.key_type = 0; return; }
+        const u32 kf = a.key_floats();
+        a.keys.resize((size_t)n * kf);
+        dr.bytes(a.keys.data(), a.keys.size() * 4);
+        a.key_count = n;
+        check_consumed(dr, data);
+    }
+
     void read_material(s32 shader, s32 alpha, NifMaterial &m) {
         if (valid(shader)) {
             const std::string &t = type(shader);
@@ -678,6 +797,7 @@ private:
                 m.shader_type = r.u32_();
                 read_net(r, net);
                 m.has_controller = net.controller >= 0;
+                read_shader_controllers(net.controller, m, false);
                 m.flags1 = r.u32_();
                 m.flags2 = r.u32_();
                 m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
@@ -724,6 +844,7 @@ private:
                 m.kind = NifMaterial::EFFECT;
                 read_net(r, net);
                 m.has_controller = net.controller >= 0;
+                read_shader_controllers(net.controller, m, false);
                 m.flags1 = r.u32_();
                 m.flags2 = r.u32_();
                 m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
@@ -760,6 +881,7 @@ private:
             AVObject net;
             read_net(r, net);
             m.has_alpha_prop = true;
+            if (net.controller >= 0) read_shader_controllers(net.controller, m, true);
             m.alpha_flags = r.u16_();
             m.alpha_threshold = r.u8_();
             check_consumed(r, alpha);

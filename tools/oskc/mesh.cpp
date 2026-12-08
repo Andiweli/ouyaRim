@@ -446,6 +446,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
 
     // ---- materials + per-geometry vertices
     std::vector<OskMaterial> mats;
+    std::vector<std::vector<MatAnimTrack>> mat_anim;  // [material] T-FXANIM tracks
     std::vector<Batch> batches;
     std::vector<std::vector<std::string>> mat_tex;
     bool any_nm = false;
@@ -468,6 +469,11 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         if (g.skinned) subflags |= OSK_SUBMESH_SKIN_BAKED;
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
+        u32 anim_flags = 0;  // T-FXANIM [v1.7]: shader controllers -> tracks (part of the material's identity)
+        MatAnimStats anim_st;  // counted once per distinct material (below)
+        std::vector<MatAnimTrack> anim;
+        if (opt.matanim) anim = build_matanim_tracks(g.mat, m, anim_flags, anim_st);
+        m.flags |= anim_flags;
         if ((m.flags & OSK_MAT_SKY) && m.sky_object == 3) {
             // cloud shapes: one layer per shape in scene-graph order (distinct material -> one submesh per layer)
             m.sky_layer = (u8)std::min<u32>(cloud_shapes++, 255);
@@ -475,11 +481,13 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         st.shader_blocks[g.mat.shader_block.empty() ? "<none>" : g.mat.shader_block]++;
         u16 mi = 0xFFFF;
         for (size_t i = 0; i < mats.size(); i++)
-            if (!std::memcmp(&mats[i], &m, sizeof m)) { mi = (u16)i; break; }
+            if (!std::memcmp(&mats[i], &m, sizeof m) && mat_anim[i] == anim) { mi = (u16)i; break; }
         if (mi == 0xFFFF) {
             if (mats.size() >= 0xFFFE) { err = "too many materials"; return false; }
             mi = (u16)mats.size();
             mats.push_back(m);
+            mat_anim.push_back(anim);
+            st.matanim.add(anim_st);
             // integer UV shifts are invisible under wrap addressing when uv' = uv*scale + offset keeps
             // integer steps integral (integer scale)
             auto integral = [](f32 v) { return std::fabs(v - std::round(v)) < 1e-6f; };
@@ -487,6 +495,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             u8 ok = 0;
             if ((cm == 2 || cm == 3) && integral(m.uv_scale[0])) ok |= 1;  // S wraps
             if ((cm == 1 || cm == 3) && integral(m.uv_scale[1])) ok |= 2;  // T wraps
+            for (const MatAnimTrack &t : anim) {  // an animated UV scale makes integer shifts visible
+                if (t.t.target == OSK_MATANIM_UV_SCALE_U) ok &= ~1;
+                if (t.t.target == OSK_MATANIM_UV_SCALE_V) ok &= ~2;
+            }
             uv_shift_ok.push_back(ok);
         }
         auto bk = std::make_pair(mi, subflags);
@@ -797,6 +809,15 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         h.flags |= OSK_MESH_F_LODS;
         h.reserved[0] = lod_table_off;
     }
+    std::vector<u8> anim_table = write_matanim_table(mat_anim);  // T-FXANIM [v1.7]
+    u32 anim_off = 0;
+    if (!anim_table.empty()) {
+        anim_off = total;
+        total = OSK_ALIGN_UP(total + (u32)anim_table.size(), 16u);
+        h.flags |= OSK_MESH_F_MATANIM;
+        h.reserved[1] = anim_off;
+        for (const auto &v : mat_anim) st.matanim_materials += !v.empty();
+    }
     for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
     out.payload.assign(total, 0);
     u8 *P = out.payload.data();
@@ -892,6 +913,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
                 li += (u32)v.size();
             }
     }
+    if (anim_off) std::memcpy(P + anim_off, anim_table.data(), anim_table.size());
     std::memcpy(P, &h, sizeof h);
     std::memcpy(P + h.material_offset, mats.data(), sizeof(OskMaterial) * mats.size());
     out.materials = mats;
@@ -933,6 +955,10 @@ std::string validate_oskm(const u8 *p, size_t n) {
         isum += sm.index_count;
     }
     if (vsum != h.vertex_count || isum != h.index_count) return "submesh totals mismatch";
+    if (h.flags & OSK_MESH_F_MATANIM) {  // [v1.7]
+        std::string e = validate_matanim(p, n);
+        if (!e.empty()) return e;
+    }
     if (h.flags & OSK_MESH_F_LODS) {  // [v1.5]
         if (h.flags & OSK_MESH_F_SKINNED) return "lods on a skinned mesh";
         u32 to = h.reserved[0];

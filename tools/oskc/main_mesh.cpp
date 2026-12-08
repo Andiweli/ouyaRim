@@ -2,7 +2,7 @@
 // followed by conversion of the referenced texture closure into textures.osk.
 //   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
-//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-weld] [--overdraw]
+//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-weld] [--overdraw] [--no-matanim]
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
@@ -66,6 +66,7 @@ int main(int argc, char **argv) {
         else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
         else if (a == "--no-optimize") opt.optimize = false;
         else if (a == "--no-lod") opt.lod_levels = 0;                                    // T-E6
+        else if (a == "--no-matanim") opt.matanim = false;                               // T-FXANIM
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
         else if (a == "--no-weld") opt.weld = false;                                     // T-E6
@@ -136,6 +137,8 @@ int main(int argc, char **argv) {
                                        "PALETTE_ALPHA", "SOFT_LIGHT", "RIM_LIGHT", "SHADER_ANIM"};
     const int kFlagNames = (int)(sizeof flag_names / sizeof flag_names[0]);
     u64 skip_editor = 0, skip_emitter = 0, skip_noshader = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0;
+    MatAnimStats matanim;  // T-FXANIM [v1.7]
+    u64 matanim_meshes = 0, matanim_materials = 0;
     f32 baked_max_off = 0;
     std::string baked_max_path;
     std::vector<std::string> posed_list;  // baked skinned meshes whose NIF pose differs from bind (> 1 unit)
@@ -213,6 +216,9 @@ int main(int argc, char **argv) {
             lod_nm_kept += s.lod_normal_maps_kept;
             refraction += s.refraction_materials;
             animated += s.animated_shapes;
+            matanim.add(s.matanim);  // T-FXANIM
+            matanim_meshes += s.matanim_materials > 0;
+            matanim_materials += s.matanim_materials;
             billboard += s.billboard_shapes;
             baked += s.skinned_baked;
             if (s.skinned_pose_max_offset > baked_max_off) { baked_max_off = s.skinned_pose_max_offset; baked_max_path = it.path; }
@@ -308,6 +314,10 @@ int main(int argc, char **argv) {
     json += "  \"shader_blocks\": " + jmap(shader_blocks) + ",\n";
     json += "  \"material_flags\": " + jmap(mat_flags) + ",\n";
     json += "  \"shader_classes\": " + jmap(shader_classes) + ",\n";
+    json += fmt("  \"matanim\": {\"meshes\":%llu,\"materials\":%llu,\"tracks\":%u,\"keys\":%u,\"controllers\":%u,"
+                "\"dropped\":%u,\"resampled\":%u},\n",
+                (unsigned long long)matanim_meshes, (unsigned long long)matanim_materials, matanim.tracks, matanim.keys,
+                matanim.controllers, matanim.dropped, matanim.resampled);
     json += fmt("  \"tangent_validation\": {\"compared\":%llu,\"mean_dot_computed_dPdu_vs_nif_Tangents\":%.4f,"
                 "\"mean_dot_computed_dPdu_vs_nif_Bitangents\":%.4f,\"from_source\":%llu,\"computed\":%llu},\n",
                 (unsigned long long)tan_cmp, tan_cmp ? dot_t / tan_cmp : 0.0, tan_cmp ? dot_b / tan_cmp : 0.0,
@@ -368,6 +378,12 @@ int main(int argc, char **argv) {
              nonrender_list.size());
     t += fmt("refraction materials %llu, shapes in ANIMATED submeshes %llu, BILLBOARD shapes %llu\n",
              (unsigned long long)refraction, (unsigned long long)animated, (unsigned long long)billboard);
+    t += fmt("T-FXANIM [v1.7] material animation: %llu meshes, %llu materials, %u tracks, %u keys (%u resampled, %u needed a "
+             "coarser tolerance) from %u controllers; dropped %u:\n",
+             (unsigned long long)matanim_meshes, (unsigned long long)matanim_materials, matanim.tracks, matanim.keys,
+             matanim.resampled, matanim.tolerance_raised, matanim.controllers, matanim.dropped);
+    for (auto &kv : matanim.dropped_why) t += fmt("  dropped %-60s %u\n", kv.first.c_str(), kv.second);
+    for (auto &kv : matanim.targets) t += fmt("  track %-24s %u\n", kv.first.c_str(), kv.second);
     t += fmt("skinned shapes baked to static (SKIN_BAKED, bind pose) %llu; NIF node pose vs bind: max %.3f units (%s); "
              "meshes whose node pose is > 1 unit away from bind (%zu, not applied):\n",
              (unsigned long long)baked, baked_max_off, baked_max_path.c_str(), posed_list.size());

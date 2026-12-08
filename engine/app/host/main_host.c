@@ -687,6 +687,8 @@ int main(int argc, char **argv) {
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
     MockSubmitStats ms_last = {0};
+    u64 anim_evals = 0, anim_ns = 0, anim_frames = 0;
+    u32 anim_evals_max = 0, anim_ns_max = 0;
     double ms_sum[6] = {0}, rt_sum[3] = {0}; /* rt_*: whole-route averages (T-E6 mesh LOD) */
     u32 ms_frames = 0, rt_frames = 0;
     const OskAppFrame *F = NULL;
@@ -814,6 +816,13 @@ int main(int argc, char **argv) {
             ms_sum[3] += ms_last.program_changes; ms_sum[4] += ms_last.material_binds; ms_sum[5] += osk_world_stats()->build_us;
             ms_frames++;
         }
+        { /* T-FXANIM: animated material evaluations (HOST CPU, gfx/gfx_matanim.h) */
+            anim_evals += ms_last.matanim_evals;
+            anim_ns += ms_last.matanim_ns;
+            if (ms_last.matanim_evals > anim_evals_max) anim_evals_max = ms_last.matanim_evals;
+            if (ms_last.matanim_ns > anim_ns_max) anim_ns_max = ms_last.matanim_ns;
+            anim_frames++;
+        }
         if (route == OSK_ROUTE_RUNNING) {
             rt_sum[0] += ms_last.draws; rt_sum[1] += ms_last.triangles; rt_sum[2] += ms_last.mesh_lod_tris_saved;
             rt_frames++;
@@ -844,6 +853,11 @@ int main(int argc, char **argv) {
     if (rt_frames)
         printf("HOST mock submit route avg (%u frames): draws %.0f tris %.0f mesh lod saved %.0f tris\n", rt_frames,
                rt_sum[0] / rt_frames, rt_sum[1] / rt_frames, rt_sum[2] / rt_frames);
+    if (anim_frames)
+        printf("T-FXANIM HOST material animation: %llu frames, evals avg %.1f max %u per frame, eval CPU avg %.2f us max %.2f us "
+               "per frame (%.0f ns per eval)\n", (unsigned long long)anim_frames, (double)anim_evals / anim_frames,
+               anim_evals_max, (double)anim_ns / anim_frames / 1000.0, anim_ns_max / 1000.0,
+               anim_evals ? (double)anim_ns / anim_evals : 0.0);
     if (occ_acc.frames) occ_oracle_print("run", &occ_acc);
     double secs = (double)(osk_time_us() - t0) / 1e6;
     frames = (int)osk_prof_total_frames();

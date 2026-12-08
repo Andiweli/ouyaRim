@@ -1,6 +1,7 @@
 /* OSKM GPU-ready mesh payload v1 (contract v1.3: material/submesh flags only, layout unchanged; v1.5 (T-E6): optional
  * per-mesh LOD index ranges, see OskMeshLodTable below, layout of the base sections unchanged; v1.6 (T-CHARS): shader
- * class FACEGEN + SKIN/HAIR tint bytes, layout unchanged). CONTRACT FILE.
+ * class FACEGEN + SKIN/HAIR tint bytes, layout unchanged; v1.7 (T-FXANIM): optional
+ * material animation tracks, see OskMatAnimTable below, layout of the base sections unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -100,7 +101,8 @@ enum {
     OSK_MAT_SOFT_LIGHT = 1u << 23,      /* LIT, SLSF2 Soft_Lighting: wrap term, param_h[0] = LightingEffect1 */
     OSK_MAT_RIM_LIGHT = 1u << 24,       /* LIT, SLSF2 Rim_Lighting: rim power param_h[1] = LightingEffect2 */
     OSK_MAT_SHADER_ANIM = 1u << 25      /* the shader property has a controller (UV scroll, colour/alpha fade, e.g.
-                                           clouds, fire). Stored values are the rest state. */
+                                           clouds, fire). Stored values are the rest state. [v1.7] The tracks the
+                                           converter could map are in the mesh's OskMatAnimTable (OSK_MESH_F_MATANIM). */
 };
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
@@ -261,5 +263,101 @@ typedef struct OskMeshLodRange {
     u32 index_count;    /* multiple of 3 */
 } OskMeshLodRange;
 OSK_STATIC_ASSERT(sizeof(OskMeshLodRange) == 8, "OskMeshLodRange size");
+
+
+/* ---- [v1.7] material animation tracks (T-FXANIM, 2026-12-09) ----
+ * Skyrim animates shader values with controllers on the shader property (BSEffectShaderPropertyFloatController /
+ * ColorController, BSLightingShaderPropertyFloatController / ColorController) or the NiAlphaProperty
+ * (BSNiAlphaPropertyTestRefController): waterfalls, rapids and river foam scroll their UVs, smoke / fog / dust cards
+ * scroll and fade, candle and fire glows pulse their emissive multiple. The converter turns each into a TRACK: a
+ * piecewise-linear curve (keys resampled from the NIF's linear / quadratic / constant keys; falloff angles converted from
+ * degrees to the cosines OskMaterial stores) plus NiTimeController timing.
+ *
+ * OskMeshHeader.flags & OSK_MESH_F_MATANIM => header.reserved[1] = payload offset (16-byte aligned) of an
+ * OskMatAnimTable, followed by OskMatAnimMaterial[material_count], OskMatAnimTrack[track_count],
+ * OskMatAnimKey[key_count] (each array starts right after the previous one; all sizes are multiples of 4).
+ * Independent of OSK_MESH_F_LODS / OSK_MESH_F_SKINNED (which use reserved[0]). Paks written before v1.7 have the flag
+ * clear and reserved[1] = 0: they load unchanged and draw at the rest state, exactly as before. Runtime-built synthetic
+ * meshes (engine/world/synth_mesh.h) keep their kind in reserved[1] with the flag clear; readers must test the flag.
+ *
+ * Evaluation (runtime, once per frame per animated material, clock = OskFrameView.time_seconds):
+ *   t = clock * frequency + phase;            then by cycle, with span = stop - start:
+ *     LOOP     t = start + mod(t - start, span)               (span <= 0: t = start)
+ *     REVERSE  ping-pong: u = mod(t - start, 2 span); t = start + (u < span ? u : 2 span - u)
+ *     CLAMP    t = clamp(t, start, stop)
+ *   value = linear interpolation between the two keys around t (keys sorted by time; two keys with the same time make a
+ *   step; before the first / after the last key: that key's value).
+ * The material's animated state starts from its OskMaterial rest values; each track (in table order) overwrites its
+ * target field (see OSK_MATANIM_*); the uniform block is then derived from that state exactly as from the rest
+ * material. Untouched fields keep their rest values. Controllers are evaluated on the global clock (Skyrim's APP_TIME;
+ * one-shot CLAMP tracks therefore sit at their end value once the clock passed `stop`).
+ * Unsupported controlled variables (refraction strength, environment map scale) are dropped by the converter and
+ * counted in its report. */
+#define OSK_MESH_F_MATANIM 0x0004u   /* OskMeshHeader.flags: reserved[1] = OskMatAnimTable offset */
+#define OSK_MATANIM_MAGIC OSK_FOURCC('O', 'S', 'K', 'A')
+#define OSK_MATANIM_VERSION 1
+#define OSK_MATANIM_MAX_KEYS 32      /* keys per track (the converter resamples longer curves) */
+#define OSK_MATANIM_MAX_TRACKS 8     /* tracks per material */
+
+/* OskMatAnimTrack.target: the OskMaterial field the track drives (components 1 unless noted) */
+enum {
+    OSK_MATANIM_UV_OFFSET_U = 0,     /* uv_offset[0] */
+    OSK_MATANIM_UV_OFFSET_V = 1,     /* uv_offset[1] */
+    OSK_MATANIM_UV_SCALE_U = 2,      /* uv_scale[0] */
+    OSK_MATANIM_UV_SCALE_V = 3,      /* uv_scale[1] */
+    OSK_MATANIM_EMISSIVE_MULT = 4,   /* emissive[3] (effects: BaseColorScale; lit: emissive multiple) */
+    OSK_MATANIM_ALPHA = 5,           /* alpha (effects: base colour alpha) */
+    OSK_MATANIM_EMISSIVE_COLOR = 6,  /* emissive[0..2], 3 components */
+    OSK_MATANIM_FALLOFF_START = 7,   /* EFFECT falloff: specular[0] (cosine) */
+    OSK_MATANIM_FALLOFF_STOP = 8,    /* specular[1] (cosine) */
+    OSK_MATANIM_FALLOFF_START_OPACITY = 9,  /* specular[2] */
+    OSK_MATANIM_FALLOFF_STOP_OPACITY = 10,  /* specular[3] */
+    OSK_MATANIM_SPECULAR_COLOR = 11, /* LIT: specular[0..2] = value * aux[0] (aux[0] = rest specular strength), 3 comp. */
+    OSK_MATANIM_SPECULAR_STRENGTH = 12, /* LIT: specular[0..2] = aux[0..2] (rest specular colour) * value */
+    OSK_MATANIM_GLOSSINESS = 13,     /* LIT: specular[3] */
+    OSK_MATANIM_ALPHA_TEST_REF = 14, /* alpha_ref, 0..255 (only meaningful with OSK_MAT_ALPHA_TEST) */
+    OSK_MATANIM_TARGET_COUNT = 15
+};
+
+/* OskMatAnimTrack.cycle (NiTimeController cycle type) */
+enum { OSK_MATANIM_LOOP = 0, OSK_MATANIM_REVERSE = 1, OSK_MATANIM_CLAMP = 2 };
+
+typedef struct OskMatAnimTable {
+    u32 magic;              /* OSK_MATANIM_MAGIC */
+    u16 version;            /* OSK_MATANIM_VERSION */
+    u16 material_count;     /* animated materials (entries of OskMatAnimMaterial) */
+    u16 track_count;
+    u16 key_count;
+    u32 reserved;
+} OskMatAnimTable;          /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskMatAnimTable) == 16, "OskMatAnimTable size");
+
+typedef struct OskMatAnimMaterial {
+    u16 material;           /* index into OskMaterial[] (each animated material appears once) */
+    u16 track_first;        /* into OskMatAnimTrack[] */
+    u16 track_count;        /* 1..OSK_MATANIM_MAX_TRACKS */
+    u16 reserved;
+} OskMatAnimMaterial;       /* 8 B */
+OSK_STATIC_ASSERT(sizeof(OskMatAnimMaterial) == 8, "OskMatAnimMaterial size");
+
+typedef struct OskMatAnimTrack {
+    u8 target;              /* OSK_MATANIM_* */
+    u8 cycle;               /* OSK_MATANIM_LOOP / REVERSE / CLAMP */
+    u8 components;          /* 1 or 3 */
+    u8 flags;               /* 0 */
+    u16 key_first;          /* into OskMatAnimKey[] */
+    u16 key_count;          /* 1..OSK_MATANIM_MAX_KEYS */
+    f32 frequency, phase;   /* NiTimeController (or the owning NiControllerSequence) */
+    f32 start, stop;        /* seconds */
+    f32 aux[3];             /* target-specific rest data (SPECULAR_COLOR / SPECULAR_STRENGTH), else 0 */
+    u32 reserved;
+} OskMatAnimTrack;          /* 40 B */
+OSK_STATIC_ASSERT(sizeof(OskMatAnimTrack) == 40, "OskMatAnimTrack size");
+
+typedef struct OskMatAnimKey {
+    f32 time;               /* seconds, non-decreasing within a track */
+    f32 value[3];           /* scalar tracks use value[0] (value[1..2] = 0) */
+} OskMatAnimKey;            /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskMatAnimKey) == 16, "OskMatAnimKey size");
 
 #endif

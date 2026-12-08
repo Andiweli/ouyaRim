@@ -27,6 +27,8 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.mesh_lod_draws[1] = g_gfx_extra.mesh_lod_draws[1];
     out.mesh_lod_tris_saved = g_gfx_extra.mesh_lod_tris_saved;
     out.ub_binds = g_gfx_extra.ub_binds;
+    out.matanim_evals = g_gfx_extra.matanim_evals; /* T-FXANIM */
+    out.matanim_live = gfx_matanim_live();
     out.terrain_draws = g_gfx_extra.terrain_draws;
     out.terrain_tex_binds = g_gfx_extra.terrain_tex_binds;
     gfx_matblock_stats(&out.mat_blocks_unique, &out.mat_block_refs, NULL, NULL);
@@ -448,10 +450,12 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
     }
     set_state(d->state);
     const void *mat_ub = d->mat_ub;
+    if (d->anim) mat_ub = gfx_matanim_ub(d->anim, mat_ub); /* T-FXANIM: this frame's animated copy (same for a whole
+                                                             instanced run: one mesh + submesh, one clock) */
     if (tint && tint[3]) { /* external emittance (osk/emittance.h): a frame copy of the material block, EMIT rgb tinted */
         OskShMaterial *t = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
         if (t) {
-            memcpy(t, d->mat_ub, sizeof *t);
+            memcpy(t, mat_ub, sizeof *t);
             for (int c = 0; c < 3; c++) t->v[OSK_M_EMIT][c] *= (f32)tint[c] * (1.0f / 255.0f);
             mat_ub = t;
         }
@@ -712,6 +716,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
      *               order (the producer only gave distance, which bound ~4 of 5 units per quadrant).
      * Texture fields are the low 13 bits of the handle (index + 1). Ties keep producer order (stable sort).
      * ux0:data/opensk/gfx_sort_legacy restores the pre-E4 mesh key (diffuse | mesh handle) for A/B runs. */
+    gfx_matanim_set_clock(view->time_seconds); /* T-FXANIM */
     u64 t_sort = gfx_time_us();
     int rekey = !(g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER);
     int legacy = gfx_sort_legacy();

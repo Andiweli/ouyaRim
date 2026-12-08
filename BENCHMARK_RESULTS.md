@@ -2613,3 +2613,70 @@ The HANDOFF commands record both.
 - Next:
   - time-slice story-event quest starts (one start per update) before shipping the intro on hardware;
   - escort/follow walks on the navmesh in the logical simulation (MQ102A chatter triggers).
+
+## 2026-12-09 — T-FXANIM: animated effect / lighting shader controllers (HOST + EMULATOR; no hardware)
+
+- **Hypothesis:** waterfalls, rapids, river foam, smoke wisps and fog cards look frozen because osk-mesh drops the
+  shader float/colour controllers. Their curves can be resampled into a small per-material table and evaluated once
+  per frame per animated submesh into a frame-ring copy of the material block (the external-emittance path) for
+  well under 0.1 ms of CPU per frame, without changing OskMaterial or breaking old paks.
+- **Implementation** (branch t3/animate-effect-shaders; contract in INTERFACES.md "Material animation"):
+  - OSKM v1.6 side table (`OSK_MESH_F_MATANIM`, header.reserved[1]).
+  - Parser: tools/oskc/nif.cpp, including manager-controlled controllers via their NiControllerSequence ("Idle").
+  - Resampler: tools/oskc/matanim.cpp. Linear / quadratic Hermite / TBC / constant keys go to ≤ 32 linear keys
+    within 0.5 % of the curve's range.
+  - Runtime: engine/gfx/gfx_matanim.h + gfx_resource.c slots + gfx_submit.c abi_bind; osk-sim mock_submit
+    mirrors it.
+  - A/B switches: ux0:data/opensk/gfx_matanim_off / OSK_MATANIM_OFF=1 / osk-mesh --no-matanim.
+- **Data (HOST, osk-mesh on the slice → ~/OpenSK-Vita-data-fxanim/meshes.osk, 357,769,753 B):**
+  - 353 meshes with animated materials, 639 animated materials, 1548 tracks, 22,091 keys.
+  - 1333 tracks resampled; 619 needed a tolerance above 0.5 % to fit 32 keys.
+  - Dropped 348 controllers: 340 constant at the rest value, 7 refraction strength, 1 env-map scale.
+  - Tracks by target: U offset 349, V offset 340, U scale 186, V scale 167, falloff start opacity 157, falloff stop
+    144, emissive multiple 85, emissive colour 73, alpha 29, specular colour 12, alpha-test ref 5, specular
+    strength 1.
+- **Test (HOST):**
+  - test_oskc_matanim builds a synthetic NIF and checks parse, resampling, cycle math, the mesh table, eval values,
+    corrupt-table rejection and a pre-v1.6 payload. The NIF has a linear V scroll, a quadratic reverse-cycle U ease,
+    a falloff angle in degrees, and a manager-controlled alpha with an Idle sequence.
+  - ctest 66/66. The Vita build has no warnings in the touched files.
+- **Measurement:**
+  - **HOST unit test:** 36 ns per material eval (4 tracks); 112 ns worst case (8 tracks x 32 keys).
+  - **HOST osk-sim riverwood_whiterun_flythrough, same pak, animation on vs OSK_MATANIM_OFF=1, 1026 frames each:**
+
+    | Metric | On | Off |
+    |---|---|---|
+    | Evals per frame | avg 25.6, max 44 | — |
+    | Eval CPU per frame | avg 0.53 us, max 4.00 us (21 ns per eval) | — |
+    | Material binds | 508 | 491 |
+    | Draws | 785 | 786 |
+    | Tris | 441,668 | 442,368 |
+    | Route frame avg | 0.38 ms | 0.38 ms |
+
+    Animated draws bind their own block, so binds rise by 17 (+3.5 %). Instanced runs share one mesh + submesh,
+    hence one block, so instancing is unaffected.
+  - **EMULATOR microbench (Vita3K, init log; JIT timing, not hardware):** 0.73-0.80 us per material per frame for a
+    2-track UV scroll, 1.64-1.67 us for 4 tracks x 32 keys. At the stats2 counts (17-37 evals per frame) that is
+    about 12-60 us per frame in Vita3K. HARDWARE not measured.
+  - **EMULATOR visual, static camera** (scratch route: two fixed free-camera poses from the flythrough at t 8.9 s and
+    22.1 s, 8 s each; window shots one second apart; same build and pak, second run with gfx_matanim_off):
+
+    | View | Animation on (pixels changed, diff > 16) | gfx_matanim_off |
+    |---|---|---|
+    | Rapids, lower half | 227k-255k per second (mean diff 8.8-9.7) | 20-120 |
+    | Whiterun dark column over the plains district | 7.8k-11.8k | 8.8k-18.0k |
+    | Whiterun town | 0 | 0 |
+
+    The rapids water surface (xwhitewater01 / xfluidtile01 V and U scroll) moves in Vita3K. The Whiterun column
+    changes the same with and without animation; the change is continuous with the sky's clouds, so it is not a
+    controller-driven mesh. The smoke wisp meshes nearby (fxsmokewisps*, cloudtile V 33.8 s / U 60 s scroll) are
+    evaluated (HOST trace) but too faint in that pose to show in the diff. stats2 (EMULATOR): matanim 17-37 evals,
+    53-80 live slots; route frame avg 33.3 ms in both runs (vsync-locked; Vita3K is correctness only).
+  - Captures (scratchpad only, not committed): emu_static_after/ and emu_static_before/ (rapids window_23-29s,
+    Whiterun window_37-43s); flythrough emu_after/ and emu_before/ (27-33 s, 42-47 s).
+- **Decision:**
+  - Keep: the rapids animate, CPU cost is about 0.5 us per frame on HOST, the data is additive (old paks and
+    `--no-matanim` paks load unchanged), and instancing is untouched.
+  - Stage ~/OpenSK-Vita-data-fxanim/meshes.osk (as meshes.osk, or as the meshes_lodblk.osk overlay).
+  - Next: a HARDWARE gfx_matanim_off A/B for the CPU cost; identify the dark column at Whiterun (sky / weather
+    layer?); particle smoke (NiParticleSystem chimneys) is still non-render.

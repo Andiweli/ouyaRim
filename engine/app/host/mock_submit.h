@@ -19,6 +19,10 @@ typedef struct MockSubmitStats {
                                                    items with the same (world, mesh) in producer order */
     u32 inst_draws, inst_items;                 /* T-M2 static instancing (OSK_INST, gfx_submit.c rule): instanced
                                                    draws and the items they drew; draws counts each instanced draw once */
+    u32 matanim_evals;                          /* T-FXANIM: animated material blocks evaluated (one per drawn animated
+                                                   mesh + submesh per frame, the gfx_matanim_ub rule; each is a distinct
+                                                   material bind) */
+    u32 matanim_ns;                             /* HOST CPU time of those evaluations (gfx/gfx_matanim.h, ns) */
 } MockSubmitStats;
 
 /* Mock GPU hooks: remember a mesh/terrain payload and its texture handles. */

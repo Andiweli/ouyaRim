@@ -2,6 +2,7 @@
 #include "vcache_stats.h"
 #include "gfx/gfx_meshlod.h"
 #include "gfx/gfx_governor.h"
+#include "gfx/gfx_matanim.h"
 #include "world/synth_mesh.h"
 
 #include <math.h>
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define MS_MAX 65536
 
@@ -276,9 +278,46 @@ static int cmp_rec(const void *a, const void *b) {
     return x->idx < y->idx ? -1 : x->idx > y->idx;
 }
 
+/* T-FXANIM (gfx_resource.c gfx_matanim_ub): an animated submesh binds this frame's evaluated copy of its material
+ * block, built once per frame per (mesh, submesh). Returns the material-bind identity of the draw (distinct per animated
+ * submesh) and evaluates on first use this frame (HOST timing, same header as the Vita path). */
+#define MS_ANIM_SET 4096u /* power of two; per-frame (mesh, submesh) set */
+static u32 s_anim_key[MS_ANIM_SET], s_anim_stamp[MS_ANIM_SET], s_anim_frame;
+static u64 mock_matanim(const OskMeshHeader *h, u32 mesh, u32 submesh, const OskMaterial *mt, u32 mat_index,
+                        MockSubmitStats *out) {
+    static int off = -1; /* A/B: OSK_MATANIM_OFF=1 = rest state, like ux0:data/opensk/gfx_matanim_off on Vita */
+    if (off < 0) off = getenv("OSK_MATANIM_OFF") && *getenv("OSK_MATANIM_OFF") == '1';
+    if (off) return 0;
+    const OskMatAnimTable *at = osk_matanim_table(h, 0xFFFFFFF0u);
+    const OskMatAnimMaterial *am = at ? osk_matanim_find(at, mat_index) : NULL;
+    if (!am) return 0;
+    u32 key = (mesh << 8) ^ submesh ^ 0x9E3779B9u, slot = ((key * 2654435761u) >> 20) & (MS_ANIM_SET - 1u);
+    for (u32 probe = 0; probe < MS_ANIM_SET; probe++, slot = (slot + 1u) & (MS_ANIM_SET - 1u)) {
+        if (s_anim_stamp[slot] == s_anim_frame && s_anim_key[slot] == key) break; /* evaluated this frame */
+        if (s_anim_stamp[slot] != s_anim_frame) {
+            s_anim_stamp[slot] = s_anim_frame;
+            s_anim_key[slot] = key;
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            f32 blk[OSK_M_COUNT][4];
+            memset(blk, 0, sizeof blk);
+            osk_matanim_eval(blk, mt, osk_matanim_tracks(at) + am->track_first, am->track_count, osk_matanim_keys(at),
+                             g_view ? g_view->time_seconds : 0.0f);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            out->matanim_evals++;
+            out->matanim_ns += (u32)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec));
+            volatile f32 sink = blk[OSK_M_UV][3];
+            (void)sink;
+            break;
+        }
+    }
+    return (1ull << 62) | ((u64)mesh << 16) | submesh; /* own block: never shared with another draw */
+}
+
 void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     memset(out, 0, sizeof *out);
     if (!list || !list->count) return;
+    if (++s_anim_frame == 0) s_anim_frame = 1; /* T-FXANIM per-frame set */
     static SortRec *rec;
     static u8 *s_lv, *s_keep, *s_inst;
     static u32 rec_cap;
@@ -502,7 +541,11 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             } else { /* content-shared block: same material + dequantisation -> same block */
                 mat = fnv64(h->pos_scale, sizeof h->pos_scale, fnv64(h->pos_bias, sizeof h->pos_bias, 1469598103934665603ull));
                 if (mt) mat = fnv64(mt, sizeof *mt, mat);
-                mat &= ~(1ull << 63);
+                mat &= ~(3ull << 62);
+            }
+            if (mt && (h->flags & OSK_MESH_F_MATANIM)) { /* T-FXANIM: this frame's animated copy */
+                u64 am = mock_matanim(h, it->mesh, it->submesh, mt, sm->material, out);
+                if (am) mat = am;
             }
         } else {
             continue;

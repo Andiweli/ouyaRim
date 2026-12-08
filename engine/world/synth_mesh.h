@@ -2,8 +2,9 @@
  *
  * These meshes are written by engine/world and engine/grass into memory from OskGpuApi.mesh_alloc and created
  * with mesh_create exactly like converted meshes (no OskGpuApi change). They use the OSK_VF_STATIC layout and the
- * normal OSKM header/submesh/material tables. The renderer recognises them by OskMeshHeader.reserved[1] (always 0
- * in converted meshes; reserved[0] is the skin header offset) and picks dedicated programs:
+ * normal OSKM header/submesh/material tables. The renderer recognises them by OskMeshHeader.reserved[1] (0 in converted
+ * meshes unless OSK_MESH_F_MATANIM is set, when it is their material animation table offset (osk/mesh.h v1.6);
+ * reserved[0] is the skin header offset) and picks dedicated programs:
  *
  *   OSK_SYNTH_TREELOD (1)  treelod_v + lit_at_f. Per vertex: aPos = tree base (bottom corners) or base + height
  *                          (top corners); aNormal.x = -1 left / +1 right corner; aColor.a = half width / max half
@@ -70,7 +71,9 @@ static inline void osk_synth_header(OskMeshHeader *h, const OskSynthLayout *l, u
     h->reserved[1] = kind;
 }
 
-static inline u32 osk_synth_kind(const OskMeshHeader *h) { return h->reserved[1]; }
+static inline u32 osk_synth_kind(const OskMeshHeader *h) {
+    return (h->flags & OSK_MESH_F_MATANIM) ? 0u : h->reserved[1]; /* v1.6: reserved[1] = material animation table */
+}
 
 static inline u16 osk_f32_to_f16(f32 f) {
     u32 x;
