@@ -123,6 +123,45 @@ bool MeshPakBounds::sphere(u64 key, f32 out[4]) const {
 }
 
 // ---------------------------------------------------------------------------------------------
+std::vector<WorldInfo> list_worlds(const esm::LoadOrder &lo) {
+    std::vector<WorldInfo> v;
+    std::unordered_map<u32, size_t> idx;
+    RecordData d;
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("WRLD") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        WorldInfo w;
+        w.form_id = r.form_id;
+        w.edid = d.zstring(tag("EDID"));
+        w.name = lo.lstring(r, d, tag("FULL"));
+        if (const auto *s = d.find(tag("WNAM")); s && s->size >= 4) {
+            u32 pl;
+            std::memcpy(&pl, s->data, 4);
+            w.parent = lo.resolve(r.plugin, pl);
+        }
+        if (const auto *s = d.find(tag("PNAM")); s && s->size >= 1) w.use_parent = (u16)(s->data[0] | (s->size >= 2 ? s->data[1] << 8 : 0));
+        idx[w.form_id] = v.size();
+        v.push_back(w);
+    }
+    for (const Record &r : lo.records()) {
+        if (!r.parent_world || lo.winner(r.form_id) != &r || r.deleted()) continue;
+        auto it = idx.find(r.parent_world);
+        if (it == idx.end()) continue;
+        WorldInfo &w = v[it->second];
+        if (r.type == tag("REFR")) { w.refs++; continue; }
+        if (r.type != tag("CELL") || (r.flags & esm::REC_PERSISTENT) || !lo.read(r, d)) continue;
+        const auto *xclc = d.find(tag("XCLC"));
+        if (!xclc || xclc->size < 8) continue;
+        s32 gx, gy;
+        std::memcpy(&gx, xclc->data, 4);
+        std::memcpy(&gy, xclc->data + 4, 4);
+        if (w.cells++ == 0) { w.min_x = w.max_x = gx; w.min_y = w.max_y = gy; }
+        w.min_x = std::min(w.min_x, (int)gx); w.max_x = std::max(w.max_x, (int)gx);
+        w.min_y = std::min(w.min_y, (int)gy); w.max_y = std::max(w.max_y, (int)gy);
+    }
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------------
 bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, std::string *err) {
     auto fail = [&](const std::string &m) { if (err) *err = m; return false; };
     out = Result();

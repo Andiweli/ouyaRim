@@ -68,6 +68,16 @@ struct Result {
 
 bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, std::string *err);
 
+// T-WORLD: exterior worldspaces of a load order (winning, not deleted WRLD records).
+struct WorldInfo {
+    u32 form_id = 0, parent = 0;
+    u16 use_parent = 0;              // PNAM flags (0x01 land, 0x02 LOD, ...)
+    std::string edid, name;
+    int cells = 0, refs = 0;         // exterior cells with a grid (XCLC), winning REFRs
+    int min_x = 0, min_y = 0, max_x = -1, max_y = -1; // grid bounds of those cells (max < min: none)
+};
+std::vector<WorldInfo> list_worlds(const esm::LoadOrder &lo);
+
 // Bounding spheres from a meshes.osk (OSKP of OSKM payloads).
 class MeshPakBounds {
 public:
