@@ -406,3 +406,39 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   vertex-cache hit rate on real meshes, per-tile cost of large triangles, indexed constant reads) are probed by
   calibration VPK 0.3.0 (staged on the Vita as ux0:/VitaHWCalibration_030.vpk). Until then, GPU decisions come from
   HARDWARE runs only (T-E5 matrix).
+## 2026-12-08 — T-E5: GPU attribution matrix mode, static audit, GPU memory budgets (HOST + EMULATOR; hardware run staged)
+- **Hypothesis:** hardware run 1's 35-44 ms GPU frames come mostly from fragment work (alpha-tested fill, lighting,
+  texture fetch), partly from the timing method (vblank 2 and an undrained display queue add waits). The 96 MB pools
+  are overrun because the residency budgets (48+64+6 MB) exceed them.
+- **Implementation:** see docs/perf/E5_GPU_MATRIX.md.
+  - `gpu_matrix.txt` mode: 4 fixed poses, 25 variants as gfx debug flags (category skips, cheaper program twins,
+    1/4 viewport, 8x8 textures, LOD bias, depth force-store, run-1 timing), clean GPU timing, partial-render depth
+    probe, `gpu_matrix.csv` + meta JSON, and `scripts/gpu_matrix_report.py`.
+  - `osk_gfx_audit()`.
+  - 80 MB CDRAM, with a 72 → 64 fallback.
+  - `osk_gfx_suggest_budgets()`: 31/52/5 MB on 112 MB of pools.
+  - Residency fix: the texture budget evicts cached meshes that pin textures.
+- **Test:**
+  - HOST: ctest 49/49 (new case `test_texture_budget_unpins_cached_mesh`, which fails without the fix);
+    `bench_slice.sh host --compare` counts are identical to main f5de356 on 4 routes, and the flythrough is within
+    streaming noise. The compare FAILs vs bench/baselines happen on main too (baseline drift).
+  - EMULATOR: Vita3K, muted, one launch with route.txt (5 routes) + an empty gpu_matrix.txt.
+- **Measurement (EMULATOR, correctness only):**
+  - The full sequence completed: 5 routes in 152 s, travel out of the inn, then 200 matrix rows in 82 s, ending with
+    `gpu_matrix: done`. All twins built. Bridge skip counts: terrain 198, statics 811, actors 65, LOD 33, blended 70,
+    discard 402.
+  - The depth probe reads 0 for every variant including depth_store (Vita3K does not write depth back). It is only
+    meaningful on hardware.
+  - Emulator GPU times are not performance (flat_frag comes out slower than baseline).
+  - Flythrough GPU memory: main **705 gpu_alloc_failures**, peak 98,215/98,304 KB → E5 **0**, peak 102,116/114,688
+    KB. All 5 routes have 0 alloc failures.
+  - Residency bug: after the routes, every pose had 106-160 requests stuck behind pinned textures (tex
+    53,099/53,248 KB, 6 texture evictions in total). whiterun_vista drew 471 instead of 668 draws, meadow 442
+    instead of 1072. After the fix: 0 pending, and the fresh-launch counts exactly (1190/668/1072/1218).
+  - Audit: 1 scene/frame; depth has no force load/store; 0 streamed textures without mips (2 short chains). When
+    CDRAM is full, up to 94 textures (10.6 MB) and 87 meshes (6.8 MB) spill into main memory (peak breakdown in the
+    doc).
+- **Decision:** merge. Then have the user run the staged VPK (routes + matrix in one launch, ~15 min; instructions
+  in docs/perf/E5_GPU_MATRIX.md) and attribute the GPU time from HARDWARE rows before any shading optimisation. The
+  CDRAM-only placement trade-off waits for the `tex_tiny`/`tex_lod_bias` hardware rows. No hardware claims.
+

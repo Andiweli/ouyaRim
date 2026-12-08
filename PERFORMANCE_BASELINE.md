@@ -64,5 +64,11 @@ USB cable.
    build hash, battery/charging state, and the raw folder. Delete `route.txt` from the Vita afterwards, or
    the routes run again on the next launch.
 
+**GPU attribution matrix (T-E5).** In the same launch, put an empty `ux0:data/opensk/gpu_matrix.txt` next to
+`route.txt`. After the routes the app measures 25 renderer variants at 4 fixed poses (~8-12 more minutes; status line
+at the top left; done when the HUD returns). Bring back `gpu_matrix.csv`, `gpu_matrix_meta.json` and `log.txt` too, run
+`scripts/gpu_matrix_report.py <folder>`, and delete `gpu_matrix.txt` afterwards. Details and config:
+docs/perf/E5_GPU_MATRIX.md.
+
 Variance: run each route set at least twice and report both; with vsync at 30 Hz, `frame_ms` is quantised
 to 33.3 ms multiples, so watch the CPU zones, `gpu_us`, the 1%/0.1% lows and the hitch count.

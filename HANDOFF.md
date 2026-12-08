@@ -236,3 +236,17 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   reuses ux0:data/hwcal/stream.bin).
 - User rule 13:2x: emulator audio always muted (shared Vita3K config audio-volume 0, vita3k_run.sh private muted
   config, AGENT_CONFIG.md rule).
+- T-E5 (branch t3/gpu-attribution-matrix): GPU attribution matrix mode. `ux0:data/opensk/gpu_matrix.txt` runs after
+  route.txt: 4 fixed poses × 25 gfx debug variants (OSK_GFX_DBG_*, zero cost when off) × 2 passes, clean GPU timing,
+  partial-render depth probe. Outputs gpu_matrix.csv + gpu_matrix_meta.json; `scripts/gpu_matrix_report.py` turns them
+  into the attribution table.
+  - `osk_gfx_audit`: 1 scene/frame, no depth load/store, 0 streamed textures without mips; textures and meshes spill
+    to main memory only when CDRAM is full.
+  - CDRAM pool 80 MB (fallback 72/64; `gfx_cdram_mb`); main_vita derives residency budgets from the pools (31/52/5 MB).
+    Flythrough gpu_alloc_failures 705 → 0 (EMULATOR).
+  - Residency fix in engine/asset/resource.c: cached meshes pinned textures, so after the routes 106-160 requests were
+    stuck at every pose.
+  - Vita3K end to end: routes + 200 matrix rows in one launch.
+  - **Stage the Vita:** new VPK, `cat bench/routes/*.route > route.txt`, empty gpu_matrix.txt, ~15 min. Bring back
+    gpu_matrix.csv/json, log.txt and bench_*; see docs/perf/E5_GPU_MATRIX.md.
+

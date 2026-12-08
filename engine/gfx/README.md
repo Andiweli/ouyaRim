@@ -33,8 +33,13 @@ Bench hooks (not engine API): `gfx_bench.h`.
 
 Pools are single `sceKernelAllocMemBlock` blocks (`USER_CDRAM_RW`, 256 KB granularity; `USER_RW_UNCACHE`, 4 KB)
 mapped once with `sceGxmMapMemory` and sub-allocated by `GfxRange` (best fit, 128-byte payload alignment,
-metadata outside GPU memory). Sizes come from `OskGfxConfig` (defaults 64 MB CDRAM, 32 MB main) until the
-T-C2 memory probe gives real limits. `osk_gfx_stats()->gpu_mem_used_kb/total_kb` reports usage.
+metadata outside GPU memory). Sizes come from `OskGfxConfig`: CDRAM defaults to 80 MB with a fallback ladder of
+72 MB, then 64 MB (T-C2 verified 80 MiB on hardware next to a 16 MB parameter buffer; diagnostics file `gfx_cdram_mb`
+tries one size first), main 32 MB. `osk_gfx_stats()->gpu_mem_used_kb/total_kb` reports usage.
+`osk_gfx_suggest_budgets()` derives the residency budgets from the pools (pools − gfx-held − reserve → terrain 5 MB,
+mesh 3/8, texture 5/8 of the rest; 31/52/5 MB at 80+32 MB). main_vita uses it so the residency manager can never
+outgrow the pools (E5: 705 GPU allocation failures in the flythrough before). `osk_gfx_audit()` logs placement (per
+category, CDRAM vs main), textures without full mip chains, scenes per frame and depth mode (docs/perf/E5_GPU_MATRIX.md).
 
 ## Frame / fence model
 - 3 display buffers, `displayQueueMaxPendingCount = 2`, display callback flips with `SETBUF_NEXTFRAME` and
@@ -129,9 +134,25 @@ See the comment block at the top of `gfx_texlayout.h`; summary:
   `stats2` log line every 300 frames (sceKernelGetProcessTimeWide, 1 us resolution, summed over ~1000 draws).
   The Cortex-A9 PMU cycle counter is not readable from user mode on retail firmware, so it is not used.
 
+## Debug variants and GPU attribution (E5)
+
+- `osk_gfx_set_debug(OSK_GFX_DBG_*)` (gfx.h), applied at the next `begin_frame`:
+  - skip a program category (terrain, static, actor, LOD, tree LOD, grass, water, sky, blended, discard);
+  - swap programs for cheaper twins with the same layout and blend (flat colour, unlit, no normal map, no specular,
+    no discard, 1-layer terrain, built through the patcher on first use; `gfx_debug.c`, `dbg_*_f.cg`);
+  - a 1/4-area viewport, 8x8 textures, maximum LOD bias, depth force-store.
+
+  Categories come from the vertex shader name (`gfx_program.c`). When the flags are 0 the cost is one branch per draw.
+- `osk_gfx_set_gpu_timing_ex(period, clean)`: clean sampling also drains the display queue before the sample frame
+  and records `scene_ms` (BeginScene → done). `osk_gfx_set_vblank_interval(n)`.
+- `osk_gfx_depth_probe_arm()` / `osk_gfx_depth_probe_result()`: sentinel words in the depth buffer, to detect
+  parameter-buffer partial renders on hardware. Diagnostics file `gfx_param_buffer_mb` (default 16).
+- The driver is `engine/app/vita/gpu_matrix.c` (`ux0:data/opensk/gpu_matrix.txt`); the report is
+  `scripts/gpu_matrix_report.py`.
+
 ## Integration (engine/app)
 ```c
-OskGfxConfig cfg = {0};          /* defaults: 64 MB CDRAM, 32 MB main, 256 KB ring */
+OskGfxConfig cfg = {0};          /* defaults: 80 MB CDRAM (fallback 72/64), 32 MB main, 256 KB ring */
 cfg.vblank_interval = 2;         /* 30 Hz lock (1 = 60 Hz) */
 /* camera: D3D depth (depth_zero_to_one = 1); view.cam_pos = eye used for view (camera-relative ABI) */
 osk_gfx_init(&cfg);
