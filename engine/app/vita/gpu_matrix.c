@@ -197,6 +197,7 @@ int osk_gpu_matrix_init(void) {
 }
 
 int osk_gpu_matrix_running(void) { return M.phase >= PH_POSE && M.phase < PH_DONE; }
+int osk_gpu_matrix_done(void) { return M.phase == PH_DONE; }
 
 /* ------------------------------------------------------------------ output */
 static int cmp_f32(const void *a, const void *b) {

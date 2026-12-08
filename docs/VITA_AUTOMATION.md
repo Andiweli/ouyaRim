@@ -1,0 +1,71 @@
+# Unattended Vita hardware runs
+
+`scripts/vita_auto.sh` runs a HARDWARE benchmark on the real Vita over WiFi with nobody at the console:
+
+1. Builds the VPK, keeps the ELF in `build/vita_deployed/<build id>/` for crash decoding.
+2. Uploads `eboot.bin` into the installed app (`ux0:app/OSKV00001/`). With `--paks`, also uploads changed paks.
+3. Writes the triggers: `route.txt`, `gpu_matrix.txt`, `autoexit.txt`, `mute.txt`. Then it launches the app.
+4. Polls every 20 s:
+   - `run_done.txt` means finished.
+   - A new `ux0:data/psp2core-*.psp2dmp` means a crash.
+   - A log that hasn't grown for 5 min means a hang.
+5. Downloads everything to `bench/hardware/engine_<date>_<build>[_crash|_hang]/`.
+   - Finished runs are imported (route table plus `gpu_matrix_report.md`).
+   - Crash dumps are decoded with `scripts/vita_core.py` into `crash.txt`: thread, file:line, stack.
+6. Removes the triggers, so a manual launch shows the title screen with sound. Kills the app and shows a silent
+   macOS notification.
+
+```
+scripts/vita_auto.sh                 # build + routes + GPU matrix (~25 min)
+scripts/vita_auto.sh --no-matrix     # routes only (~6 min)
+scripts/vita_auto.sh --paks          # also upload changed paks (WiFi: large paks take minutes)
+```
+
+The build must be a clean commit. The build id comes from `cmake/build_id.cmake`; a "+" suffix means uncommitted
+changes, and the script refuses such builds unless `--allow-dirty` is passed. This keeps HARDWARE results labelled
+exactly.
+
+## One-time Vita setup (about 2 minutes)
+
+The tool is [vitacompanion](https://github.com/devnoname120/vitacompanion) 1.05 (MIT, user plugin only).
+- It runs an FTP server on port 1337 and a command server on port 1338 (launch / kill / reboot / screen).
+- It keeps the Vita from sleeping by default.
+- sha256 of the 1.05 `vitacompanion.suprx`: `be37ada2d77a02ef6b7b3f13457c00152c4d27f9c062b6c6fea18177739c00a8`.
+  It was copied to `ux0:data/vitacompanion/vitacompanion.suprx`.
+
+Steps:
+1. In VitaShell, open `ur0:tai/config.txt` (press X on it, then the text editor). Add this line directly under the
+   `*main` line, then save:
+   ```
+   ux0:data/vitacompanion/vitacompanion.suprx
+   ```
+   Do not create `ux0:tai/config.txt`. taiHEN would use it instead of `ur0:tai/config.txt` and drop the existing
+   plugins.
+2. Reboot the Vita.
+3. Connect the Vita to the same WiFi network as the Mac.
+4. Optional: Settings → System → Power Save Settings → standby off. vitacompanion's `nosleep` already prevents
+   auto-suspend.
+5. OpenSK-Vita must be installed once from the VPK (title OSKV00001). After that only `eboot.bin` is replaced.
+
+Undo: delete the line from `ur0:tai/config.txt` and reboot. If a plugin ever stops the shell from starting, boot
+while holding L (Ensō / HENkaku safe boot skips plugins). Then remove the line.
+
+The Mac finds the Vita by scanning the local /24 for port 1338 and saves the address in `.vita_ip` (git-ignored).
+`--ip` or `$VITA_IP` overrides it.
+
+## Engine triggers (ux0:data/opensk/)
+
+| file | effect |
+|---|---|
+| `route.txt` | benchmark routes (also skips the title screen) |
+| `gpu_matrix.txt` | GPU attribution matrix after the routes |
+| `autoexit.txt` | exit the app when every requested benchmark has finished |
+| `mute.txt` | master volume 0, so the Vita speaker stays silent during walk-away runs |
+| `run_done.txt` | written by the engine at completion (build id, status, seconds) |
+
+## Crash dumps
+
+`scripts/vita_core.py DUMP ELF` rebases addresses using the module segments in the dump. The loader puts the text
+at 0x81009000, not the ELF's 0x81000000. The output is the crashed thread, its stop reason, PC/LR as file:line,
+registers that point at module data symbols, and probable return addresses from the stack. It needs the ELF of the
+build that ran, which `vita_auto.sh` keeps per build id.

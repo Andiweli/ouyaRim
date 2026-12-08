@@ -9,6 +9,11 @@
 ULTRA -> ECONOMY: `execution_mode: ECONOMY`, `parallel_agents: true`, `max_concurrent_agents: 2` (AGENT_CONFIG.md).
 Running agents (P4) finish normally; from now on at most 2 delegated agents at once, only high-value independent tasks.
 
+## Unattended Vita runs (2026-12-08)
+`scripts/vita_auto.sh` builds, deploys over WiFi (vitacompanion FTP + command port), runs, waits, collects, imports
+and decodes crashes. Setup and triggers: docs/VITA_AUTOMATION.md. Engine triggers: autoexit.txt, mute.txt,
+run_done.txt (main_vita.c). The build id is now generated per build (cmake/build_id.cmake).
+
 ## Environment facts
 - VitaSDK: `~/vitasdk` (gcc 15.2.0, built 2026-05-24). `VITASDK` is not exported by default; the root
   CMake falls back to `~/vitasdk`.

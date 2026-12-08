@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Unattended HARDWARE benchmark run on a real PS Vita over WiFi: build, deploy, run, wait, collect, import.
+#
+#   scripts/vita_auto.sh [--ip IP] [--no-build] [--no-matrix] [--no-routes] [--paks [--voices]] [--timeout MIN]
+#                        [--sound] [--allow-dirty] [--dry-run]
+#
+# One-time Vita setup (see docs/VITA_AUTOMATION.md): vitacompanion 1.05 user plugin in ur0:tai/config.txt *main
+# (FTP server on port 1337, command server on port 1338, keeps the Vita awake), WiFi on, OpenSK installed once
+# from the VPK (title OSKV00001). The Vita IP is taken from --ip, $VITA_IP, or .vita_ip (git-ignored); without one
+# the local /24 is scanned for port 1338 and the result is saved to .vita_ip.
+#
+# Steps:
+#   1. build the VPK (cmake --build build/vita), check_no_gl; the build id must be a clean commit (no "+") so
+#      results are labelled exactly (--allow-dirty overrides)
+#   2. keep the ELF of the deployed build in build/vita_deployed/<id>/ (crash dumps are symbolised against it)
+#   3. kill OSKV00001, upload eboot.bin into ux0:app/OSKV00001/ (no VPK reinstall), --paks uploads changed paks
+#   4. archive leftover results on the Vita, write the triggers: route.txt, gpu_matrix.txt, autoexit.txt, mute.txt
+#   5. launch OSKV00001, then poll every 20 s: run_done.txt = finished; a new ux0:data/psp2core-*.psp2dmp = crash;
+#      log.txt not growing for 5 min = hang; --timeout (default 45 min)
+#   6. download results to bench/hardware/engine_<date>_<id>[_crash|_hang]/; finished runs are imported
+#      (bench_slice.sh import + gpu_matrix_report.py), crashes are symbolised (scripts/vita_core.py)
+#   7. remove the triggers (a manual launch goes to the title screen again with sound), kill the app, silent macOS
+#      notification
+# Labels: results are HARDWARE. Never edit them by hand; BENCHMARK_RESULTS entries are written from the outputs.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TITLE=OSKV00001
+FTP_PORT=1337 CMD_PORT=1338
+R=/ux0:/data/opensk
+ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ip) ip="$2"; shift ;;
+    --no-build) build=0 ;;
+    --no-matrix) matrix=0 ;;
+    --no-routes) routes=0 ;;
+    --paks) paks=1 ;;
+    --voices) voices=1 ;;
+    --timeout) timeout_min="$2"; shift ;;
+    --sound) mute=0 ;;
+    --allow-dirty) allow_dirty=1 ;;
+    --dry-run) dry=1 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+log() { printf '[vita_auto %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+die() { log "ERROR: $*"; notify "OpenSK Vita run failed: $*"; exit 1; }
+notify() { osascript -e "display notification \"$1\" with title \"OpenSK-Vita\"" >/dev/null 2>&1 || true; }
+
+# ---- Vita discovery / connectivity ----
+cmd() { printf '%s\n' "$*" | nc -w 5 "$ip" "$CMD_PORT" 2>/dev/null || true; }
+cmd_ok() { nc -z -G 3 "$ip" "$CMD_PORT" >/dev/null 2>&1; }
+if [ -z "$ip" ] && [ -f "$ROOT/.vita_ip" ]; then ip=$(tr -d ' \n' < "$ROOT/.vita_ip"); fi
+if [ -z "$ip" ] || ! cmd_ok; then
+  [ -n "$ip" ] && log "no vitacompanion at $ip:$CMD_PORT, scanning the local network"
+  me=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
+  [ -n "$me" ] || die "no local IPv4 address (WiFi off?)"
+  net=${me%.*}
+  ip=$(seq 1 254 | xargs -P 64 -I{} sh -c "nc -z -G 1 $net.{} $CMD_PORT >/dev/null 2>&1 && echo $net.{}" | head -1)
+  [ -n "$ip" ] || die "no Vita with vitacompanion found on $net.0/24 (Vita on WiFi? plugin installed? see docs/VITA_AUTOMATION.md)"
+  echo "$ip" > "$ROOT/.vita_ip"
+  log "found the Vita at $ip (saved to .vita_ip)"
+fi
+FTP="ftp://$ip:$FTP_PORT"
+cf() { curl -s -S --connect-timeout 10 --retry 2 --ftp-method nocwd "$@"; }
+ftp_ls() { cf "$FTP/$1/" 2>/dev/null || true; }                       # LIST output of a Vita directory
+ftp_size() { ftp_ls "$(dirname "$1")" | awk -v n="$(basename "$1")" '{ f=$9; for (i=10;i<=NF;i++) f=f" "$i; if (f==n) { print $5; exit } }'; }
+ftp_get() { cf -o "$2" "$FTP/$1"; }
+ftp_quote() { cf -o /dev/null "$@" "$FTP/"; }                          # -Q commands against the server root
+ftp_rm() { ftp_quote -Q "*DELE $1" >/dev/null 2>&1 || true; }
+ftp_put_text() { printf '%s' "$2" | cf -T - "$FTP/$1"; }
+ftp_put() { # atomic-ish: upload to .part, then replace (sceIoRename does not overwrite)
+  local src="$1" dst="$2"
+  cf -T "$src" "$FTP/$dst.part" || return 1
+  ftp_quote -Q "*DELE $dst" -Q "RNFR $dst.part" -Q "RNTO $dst" || return 1
+}
+
+log "Vita at $ip"
+[ "$dry" = 1 ] && log "dry run: no build, upload or launch" && ftp_ls "$R" | tail -5 && exit 0
+
+# ---- 1-2: build ----
+if [ "$build" = 1 ]; then
+  log "building the VPK"
+  cmake --build "$ROOT/build/vita" -j10 >/dev/null 2>&1 || cmake --build "$ROOT/build/vita" -j10 2>&1 | tail -20
+  "$ROOT/scripts/check_no_gl.sh" >/dev/null || die "check_no_gl failed"
+fi
+EBOOT="$ROOT/build/vita/engine/app/eboot.bin" ELF="$ROOT/build/vita/engine/app/osk"
+[ -f "$EBOOT" ] && [ -f "$ELF" ] || die "no Vita build (cmake --preset vita && cmake --build build/vita)"
+id=$(sed -n 's/^#define OSK_BUILD_ID "\(.*\)"/\1/p' "$ROOT/build/vita/generated/osk_build_id.h" 2>/dev/null)
+[ -n "$id" ] || die "no build id (build/vita/generated/osk_build_id.h)"
+case "$id" in *+) [ "$allow_dirty" = 1 ] || die "build $id has uncommitted changes: commit first (or --allow-dirty)" ;; esac
+DEP="$ROOT/build/vita_deployed/$id"
+mkdir -p "$DEP" && cp "$ELF" "$EBOOT" "$DEP/"
+log "build $id (ELF kept in build/vita_deployed/$id)"
+
+# ---- 3: deploy ----
+cmd "kill $TITLE" >/dev/null; sleep 2
+log "uploading eboot.bin"
+ftp_put "$EBOOT" "/ux0:/app/$TITLE/eboot.bin" || die "eboot upload failed"
+[ "$(ftp_size "/ux0:/app/$TITLE/eboot.bin")" = "$(stat -f %z "$EBOOT")" ] || die "eboot size mismatch after upload"
+if [ "$paks" = 1 ]; then
+  SRC="${OSK_DATA:-/Users/jwalr/OpenSK-Vita-data}"
+  listing=$(ftp_ls "$R")
+  for f in "$SRC"/*.osk; do
+    b=$(basename "$f"); case "$b" in *batched*) continue ;; voices_generic.osk) [ "$voices" = 1 ] || continue ;; esac
+    a=$(stat -Lf %z "$f")
+    c=$(printf '%s\n' "$listing" | awk -v n="$b" '$9==n {print $5}')
+    [ "$a" = "$c" ] && continue
+    log "uploading $b ($((a / 1048576)) MB)"
+    ftp_put "$f" "$R/$b" || die "upload of $b failed"
+  done
+fi
+
+# ---- 4: device prep ----
+listing=$(ftp_ls "$R")
+old=$(printf '%s\n' "$listing" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt)$' || true)
+if [ -n "$old" ]; then
+  arch="$R/old_$(date +%Y%m%d_%H%M%S)"
+  log "archiving $(echo "$old" | wc -l | tr -d ' ') leftover result files to ${arch#/}"
+  ftp_quote -Q "*MKD $arch" >/dev/null 2>&1 || true
+  for f in $old; do ftp_quote -Q "RNFR $R/$f" -Q "RNTO $arch/$f" >/dev/null 2>&1 || true; done
+fi
+ftp_rm "$R/log.txt"
+for f in bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
+         autocombat.txt autoloot.txt automagic.txt autoui.txt; do ftp_rm "$R/$f"; done
+if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$ROOT"/bench/routes/*.route)"; else ftp_rm "$R/route.txt"; fi
+if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/gpu_matrix.txt"; fi
+[ "$routes" = 1 ] && [ -z "$(ftp_size "$R/gfx_gpu_timing")" ] && ftp_put_text "$R/gfx_gpu_timing" "30"
+ftp_put_text "$R/autoexit.txt" "1"
+if [ "$mute" = 1 ]; then ftp_put_text "$R/mute.txt" "1"; else ftp_rm "$R/mute.txt"; fi
+[ "$routes" = 1 ] || [ "$matrix" = 1 ] || die "nothing to run (--no-routes and --no-matrix)"
+dumps_before=$(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' || true)
+
+# ---- 5: run ----
+log "launching $TITLE (routes=$routes matrix=$matrix, timeout ${timeout_min} min)"
+cmd "launch $TITLE" >/dev/null
+t0=$(date +%s) last_size=-1 last_change=$t0 status=""
+sleep 30
+while :; do
+  now=$(date +%s)
+  if [ -n "$(ftp_size "$R/run_done.txt")" ]; then status=done; break; fi
+  new_dump=$(comm -13 <(printf '%s\n' "$dumps_before" | sort) \
+                      <(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' | sort) | head -1)
+  if [ -n "$new_dump" ]; then sleep 10; status=crash; break; fi
+  size=$(ftp_size "$R/log.txt"); size=${size:-0}
+  if [ "$size" != "$last_size" ]; then last_size=$size last_change=$now; fi
+  if [ $((now - last_change)) -ge 300 ]; then status=hang; break; fi
+  if [ $((now - t0)) -ge $((timeout_min * 60)) ]; then status=timeout; break; fi
+  printf '\r[vita_auto] running %3d min, log %6d KB ' $(((now - t0) / 60)) $((size / 1024))
+  sleep 20
+done
+echo
+log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
+
+# ---- 6: collect ----
+suffix=""; [ "$status" = done ] || suffix="_$status"
+OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${suffix}"
+mkdir -p "$OUT"
+for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|log\.txt)$' || true); do
+  if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
+done
+if [ "$status" = crash ]; then
+  ftp_get "/ux0:/data/$new_dump" "$OUT/$new_dump" || true
+  python3 "$ROOT/scripts/vita_core.py" "$OUT/$new_dump" "$DEP/osk" > "$OUT/crash.txt" 2>&1 || true
+  cat "$OUT/crash.txt"
+fi
+if ls "$OUT"/bench_*_summary.json >/dev/null 2>&1; then
+  "$ROOT/scripts/bench_slice.sh" import "$OUT" --out "$OUT/summary" 2>&1 | sed -n '/^| route/,/^$/p'
+fi
+if [ -f "$OUT/gpu_matrix.csv" ]; then
+  python3 "$ROOT/scripts/gpu_matrix_report.py" "$OUT" -o "$OUT/gpu_matrix_report.md" >/dev/null && log "GPU matrix report: ${OUT#$ROOT/}/gpu_matrix_report.md"
+fi
+
+# ---- 7: cleanup ----
+for f in route.txt gpu_matrix.txt autoexit.txt mute.txt; do ftp_rm "$R/$f"; done
+cmd "kill $TITLE" >/dev/null
+log "results: ${OUT#$ROOT/} (label HARDWARE, build $id, status $status)"
+notify "OpenSK Vita run $status (build $id)"
+[ "$status" = done ]

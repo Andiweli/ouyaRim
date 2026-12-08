@@ -33,9 +33,12 @@
  * eye position/angles as osk-view --x --y --z --yaw --pitch), the title is skipped, the free camera is pinned there,
  * time of day held, weather forced, HUD / prompts / dialogue text and input off; the log says "capture: settled" once
  * streaming is idle (window captures, compare with osk-view via img-diff). */
+#include <psp2/kernel/processmgr.h>
 #include "app/app.h"
 #include "app/route.h"
 #include "app/vita/gpu_matrix.h"
+#include "audio/audio.h"
+#include "osk_build_id.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -287,6 +290,38 @@ static int boot_skip_title(void) {
     return 0;
 }
 
+/* ---- unattended HARDWARE runs (scripts/vita_auto.sh) ----
+ * mute.txt      master volume 0 (the Vita's own speaker stays silent during walk-away runs)
+ * autoexit.txt  exit the app once every requested benchmark (routes, GPU matrix) has finished
+ * run_done.txt  written at that point (build id, status, seconds) so the host can poll for completion */
+static int file_present(const char *path) {
+    OskFile f;
+    if (osk_file_open(&f, path) != OSK_OK) return 0;
+    osk_file_close(&f);
+    return 1;
+}
+
+static struct {
+    int had_route, routes_done, auto_exit, done;
+} AUTO;
+
+static void auto_run_check(OskRouteState route, int gm) {
+    if (AUTO.done || !(AUTO.had_route || gm)) return;
+    if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
+    if (AUTO.had_route && !AUTO.routes_done) return;
+    if (gm && !osk_gpu_matrix_done()) return;
+    AUTO.done = 1;
+    FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
+    if (f) {
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm);
+        fclose(f);
+    }
+    OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
+    osk_log_flush();
+    if (AUTO.auto_exit) sceKernelExitProcess(0);
+}
+
 static void autoui_load(void) {
     OskFile f;
     memset(&AT, 0, sizeof AT);
@@ -397,6 +432,13 @@ int main(void) {
     autoui_load();
     capture_load();
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
+    AUTO.had_route = file_present("ux0:data/opensk/route.txt");
+    AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
+    if (file_present("ux0:data/opensk/mute.txt")) {
+        osk_audio_set_master_volume(0.f);
+        OSK_LOGI("auto: mute.txt present, master volume 0");
+    }
+    remove("ux0:data/opensk/run_done.txt");
 
     int free_cam = 0;
     u64 last = osk_time_us();
@@ -592,6 +634,7 @@ int main(void) {
             }
         }
         osk_log_tick();
+        auto_run_check(route, gm);
         if (++frame % 300 == 0) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();

@@ -12,6 +12,8 @@
 int osk_gpu_matrix_init(void);
 /* 1 while the matrix owns camera, time, input and renderer flags (between its first pre() and the end). */
 int osk_gpu_matrix_running(void);
+/* 1 once every pose/variant has been measured and gpu_matrix.csv / gpu_matrix_meta.json are written. */
+int osk_gpu_matrix_done(void);
 /* Before osk_app_frame, once routes are finished: pins pose/time/weather, clears input, sets *dt (0 while measuring:
  * frozen scene). Returns 1 when the matrix owns this frame. */
 int osk_gpu_matrix_pre(const OskAppFrame *prev, OskInput *in, f32 *dt);
