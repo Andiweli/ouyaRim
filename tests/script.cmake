@@ -1,0 +1,21 @@
+# Papyrus runtime (owner S). engine/script is not yet an osk_add_module (lead adds:
+#   osk_add_module(script DEPS osk_core)
+# to engine/CMakeLists.txt); until then the host build compiles engine/script/*.c here.
+if(TARGET osk_script)
+  set(OSK_SCRIPT_LIB osk_script)
+else()
+  file(GLOB osk_script_srcs CONFIGURE_DEPENDS ${OSK_ROOT}/engine/script/*.c)
+  add_library(osk_script_host STATIC ${osk_script_srcs})
+  target_include_directories(osk_script_host PUBLIC ${OSK_ROOT}/engine ${OSK_SHARED_INCLUDE})
+  target_link_libraries(osk_script_host PUBLIC osk_core)
+  set(OSK_SCRIPT_LIB osk_script_host)
+endif()
+if(TARGET oskc_lib)
+  osk_add_test(test_script_pex_vm script_vm_test.cpp LIBS oskc_lib ${OSK_SCRIPT_LIB})
+endif()
+# Host runner/census tool: osk-script (tools/oskc/main_script.cpp) gets the VM linked in.
+if(TARGET osk-script)
+  target_link_libraries(osk-script PRIVATE ${OSK_SCRIPT_LIB})
+  target_include_directories(osk-script PRIVATE ${OSK_ROOT}/engine)
+  target_compile_definitions(osk-script PRIVATE OSK_SCRIPT_HAVE_VM=1)
+endif()

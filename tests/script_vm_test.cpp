@@ -1,0 +1,547 @@
+// Papyrus reader + compiler + VM tests on synthetic PEX bytes (owner S). No Bethesda data.
+#include "script_pex_builder.h"
+
+#include "oskc/pex.h"
+#include "oskc/script_compile.h"
+#include "script/script_vm.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace pexb;
+
+static int g_fail = 0;
+#define CHECK(c)                                                                 \
+    do {                                                                         \
+        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } \
+    } while (0)
+
+enum : u8 {
+    IADD = 0x01, FADD = 0x02, IMUL = 0x05, NOT_ = 0x0A, ASSIGN = 0x0D, CAST = 0x0E, CMP_EQ = 0x0F, CMP_LE = 0x11,
+    JMP = 0x14, JMPT = 0x15, JMPF = 0x16, CALLMETHOD = 0x17, CALLPARENT = 0x18, CALLSTATIC = 0x19, RET = 0x1A,
+    STRCAT = 0x1B, PROPGET = 0x1C, PROPSET = 0x1D, ACREATE = 0x1E, ALEN = 0x1F, AGET = 0x20, ASET = 0x21, AFIND = 0x22
+};
+
+static Fn native_fn(const std::string &name, const std::string &ret, std::vector<std::pair<std::string, std::string>> params,
+                    bool global) {
+    Fn f;
+    f.name = name;
+    f.ret = ret;
+    f.flags = (u8)(2 | (global ? 1 : 0));
+    f.params = std::move(params);
+    return f;
+}
+static Fn empty_fn(const std::string &name, std::vector<std::pair<std::string, std::string>> params = {}) {
+    Fn f;
+    f.name = name;
+    f.params = std::move(params);
+    return f;
+}
+static Ins report(V v) { return call(CALLSTATIC, {I("Test"), I("Report"), I("::NoneVar")}, {v}); }
+
+static std::vector<Obj> make_scripts() {
+    std::vector<Obj> v;
+    {  // Form: engine base type, as in vanilla (GotoState/GetState are script functions over ::state)
+        Obj o;
+        o.name = "Form";
+        State s;
+        s.fns.push_back(native_fn("GetFormID", "Int", {}, false));
+        s.fns.push_back(native_fn("RegisterForSingleUpdate", "None", {{"Float", "afInterval"}}, false));
+        Fn gs;
+        gs.name = "GotoState";
+        gs.params = {{"String", "newState"}};
+        gs.locals = {{"None", "::NoneVar"}};
+        gs.code = {call(CALLMETHOD, {I("onEndState"), I("self"), I("::NoneVar")}, {}),
+                   op(ASSIGN, {I("::state"), I("newState")}),
+                   call(CALLMETHOD, {I("onBeginState"), I("self"), I("::NoneVar")}, {})};
+        s.fns.push_back(gs);
+        Fn get;
+        get.name = "GetState";
+        get.ret = "String";
+        get.code = {op(RET, {I("::state")})};
+        s.fns.push_back(get);
+        for (const char *e : {"onBeginState", "onEndState", "OnInit", "OnUpdate"}) s.fns.push_back(empty_fn(e));
+        s.fns.push_back(empty_fn("OnActivate", {{"ObjectReference", "akActionRef"}}));
+        o.states.push_back(s);
+        v.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "ObjectReference";
+        o.parent = "Form";
+        State s;
+        s.fns.push_back(native_fn("Enable", "None", {{"Bool", "abFadeIn"}}, false));
+        o.states.push_back(s);
+        v.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "Utility";
+        State s;
+        s.fns.push_back(native_fn("Wait", "None", {{"Float", "afSeconds"}}, true));
+        o.states.push_back(s);
+        v.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "Game";
+        State s;
+        s.fns.push_back(native_fn("GetPlayer", "ObjectReference", {}, true));
+        o.states.push_back(s);
+        v.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "Test";
+        State s;
+        s.fns.push_back(native_fn("Report", "None", {{"Int", "v"}}, true));
+        s.fns.push_back(native_fn("ReportS", "None", {{"String", "v"}}, true));
+        o.states.push_back(s);
+        v.push_back(o);
+    }
+    {  // TestScript extends ObjectReference
+        Obj o;
+        o.name = "TestScript";
+        o.parent = "ObjectReference";
+        o.auto_state = "idle";
+        o.vars = {{"Int", "::Count_var", None()}, {"Int", "total", N(0)}, {"String", "msg", S("hello")}};
+        Prop p;
+        p.type = "Int";
+        p.name = "Count";
+        p.flags = 7;
+        p.autovar = "::Count_var";
+        o.props.push_back(p);
+        State d;
+        {
+            Fn f;  // Add(a, b) = (a + b) * 2
+            f.name = "Add";
+            f.ret = "Int";
+            f.params = {{"Int", "a"}, {"Int", "b"}};
+            f.locals = {{"Int", "::temp0"}};
+            f.code = {op(IADD, {I("::temp0"), I("a"), I("b")}), op(IMUL, {I("::temp0"), I("::temp0"), N(2)}),
+                      op(RET, {I("::temp0")})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // SumTo(n): loop
+            f.name = "SumTo";
+            f.ret = "Int";
+            f.params = {{"Int", "n"}};
+            f.locals = {{"Int", "i"}, {"Int", "s"}, {"Bool", "::t"}};
+            f.code = {op(ASSIGN, {I("i"), N(1)}),          op(ASSIGN, {I("s"), N(0)}),
+                      op(CMP_LE, {I("::t"), I("i"), I("n")}), op(JMPF, {I("::t"), N(4)}),
+                      op(IADD, {I("s"), I("s"), I("i")}),     op(IADD, {I("i"), I("i"), N(1)}),
+                      op(JMP, {N(-4)}),                       report(I("s")),
+                      op(RET, {I("s")})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // CallAdd: script -> script call
+            f.name = "CallAdd";
+            f.locals = {{"Int", "::temp0"}};
+            f.code = {call(CALLMETHOD, {I("Add"), I("self"), I("::temp0")}, {N(3), N(4)}), report(I("::temp0"))};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;
+            f.name = "OnInit";
+            f.code = {op(IADD, {I("total"), I("total"), N(100)})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // arrays
+            f.name = "Arrays";
+            f.locals = {{"Int[]", "arr"}, {"Int", "t"}, {"Int", "idx"}, {"Int", "len"}, {"Int", "r"}};
+            f.code = {op(ACREATE, {I("arr"), N(5)}),        op(ASET, {I("arr"), N(2), N(42)}),
+                      op(AGET, {I("t"), I("arr"), N(2)}),   op(AFIND, {I("arr"), I("idx"), N(42), N(0)}),
+                      op(ALEN, {I("len"), I("arr")}),       op(IMUL, {I("idx"), I("idx"), N(100)}),
+                      op(IMUL, {I("len"), I("len"), N(1000)}), op(IADD, {I("r"), I("t"), I("idx")}),
+                      op(IADD, {I("r"), I("r"), I("len")}), report(I("r"))};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // latent
+            f.name = "Latent";
+            f.code = {op(ASSIGN, {I("total"), N(1)}),
+                      call(CALLSTATIC, {I("utility"), I("Wait"), I("::NoneVar")}, {F(1.0f)}),
+                      op(ASSIGN, {I("total"), N(2)})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // strings
+            f.name = "Strs";
+            f.locals = {{"String", "::s"}, {"Bool", "::b"}};
+            f.code = {op(STRCAT, {I("::s"), S("a"), S("B")}), op(STRCAT, {I("::s"), I("::s"), N(7)}),
+                      call(CALLSTATIC, {I("Test"), I("ReportS"), I("::NoneVar")}, {I("::s")}),
+                      op(CMP_EQ, {I("::b"), I("::s"), S("AB7")}), op(CAST, {I("::temp_i"), I("::b")}),
+                      report(I("::temp_i"))};
+            f.locals.push_back({"Int", "::temp_i"});
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;
+            f.name = "OnUpdate";
+            f.code = {op(IADD, {I("total"), I("total"), N(1000)})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;
+            f.name = "StartTimer";
+            f.code = {call(CALLMETHOD, {I("RegisterForSingleUpdate"), I("self"), I("::NoneVar")}, {F(0.5f)})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // natives: Game.GetPlayer() (test-bound) + Form.GetFormID (VM builtin)
+            f.name = "PlayerId";
+            f.locals = {{"ObjectReference", "::p"}, {"Int", "::id"}};
+            f.code = {call(CALLSTATIC, {I("game"), I("GetPlayer"), I("::p")}, {}),
+                      call(CALLMETHOD, {I("GetFormID"), I("::p"), I("::id")}, {}), report(I("::id")),
+                      call(CALLMETHOD, {I("Enable"), I("::p"), I("::NoneVar")}, {B(true)})};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // property access through propget/propset + GetState
+            f.name = "Props";
+            f.locals = {{"Int", "::v"}, {"String", "::st"}};
+            f.code = {op(PROPSET, {I("Count"), I("self"), N(9)}), op(PROPGET, {I("Count"), I("self"), I("::v")}),
+                      report(I("::v")),
+                      call(CALLMETHOD, {I("GetState"), I("self"), I("::st")}, {}),
+                      call(CALLSTATIC, {I("Test"), I("ReportS"), I("::NoneVar")}, {I("::st")})};
+            d.fns.push_back(f);
+        }
+        o.states.push_back(d);
+        State idle;
+        idle.name = "idle";
+        {
+            Fn f;
+            f.name = "OnActivate";
+            f.params = {{"ObjectReference", "akActionRef"}};
+            f.code = {op(IADD, {I("::Count_var"), I("::Count_var"), N(1)}),
+                      call(CALLMETHOD, {I("GotoState"), I("self"), I("::NoneVar")}, {S("busy")})};
+            idle.fns.push_back(f);
+            Fn e;
+            e.name = "onEndState";
+            e.code = {op(IADD, {I("total"), I("total"), N(10)})};
+            idle.fns.push_back(e);
+        }
+        o.states.push_back(idle);
+        State busy;
+        busy.name = "Busy";
+        {
+            Fn f;
+            f.name = "OnActivate";
+            f.params = {{"ObjectReference", "akActionRef"}};
+            f.code = {op(IADD, {I("::Count_var"), I("::Count_var"), N(100)})};
+            busy.fns.push_back(f);
+            Fn b;
+            b.name = "onBeginState";
+            b.code = {op(IADD, {I("total"), I("total"), N(20)})};
+            busy.fns.push_back(b);
+        }
+        o.states.push_back(busy);
+        v.push_back(o);
+    }
+    {  // ChildScript: callparent + direct write of the parent's auto-property backing variable
+        Obj o;
+        o.name = "ChildScript";
+        o.parent = "TestScript";
+        State d;
+        Fn f;
+        f.name = "Add";
+        f.ret = "Int";
+        f.params = {{"Int", "a"}, {"Int", "b"}};
+        f.locals = {{"Int", "::temp0"}};
+        f.code = {call(CALLPARENT, {I("Add"), I("::temp0")}, {I("a"), I("b")}), op(IADD, {I("::temp0"), I("::temp0"), N(1)}),
+                  op(RET, {I("::temp0")})};
+        d.fns.push_back(f);
+        Fn bump;
+        bump.name = "Bump";
+        bump.code = {op(IADD, {I("::Count_var"), I("::Count_var"), N(7)})};
+        d.fns.push_back(bump);
+        o.states.push_back(d);
+        v.push_back(o);
+    }
+    return v;
+}
+
+struct Env {
+    script::Compiler comp;
+    std::vector<u8> index;
+    std::map<u32, const script::ClassInfo *> by_id;
+    std::vector<u8> mem;
+    OskScriptVM *vm = nullptr;
+    std::vector<s32> reports;
+    std::vector<std::string> sreports;
+};
+
+static const void *loader(void *user, u32 name, u64, u32 *size) {
+    Env *e = (Env *)user;
+    auto it = e->by_id.find(name);
+    if (it == e->by_id.end()) return nullptr;
+    *size = (u32)it->second->payload.size();
+    return it->second->payload.data();
+}
+static int n_report(OskScriptCall *c, void *u) {
+    ((Env *)u)->reports.push_back(c->argc ? c->args[0].v.i : -999);
+    return OSK_SCRIPT_DONE;
+}
+static int n_reports(OskScriptCall *c, void *u) {
+    ((Env *)u)->sreports.push_back(c->argc ? osk_script_string_get(c->vm, c->args[0]) : "");
+    return OSK_SCRIPT_DONE;
+}
+static int n_player(OskScriptCall *c, void *) {
+    c->ret = osk_script_obj(0x14, 0);
+    return OSK_SCRIPT_DONE;
+}
+static int g_enable_calls = 0;
+static int n_enable(OskScriptCall *c, void *) {
+    g_enable_calls += (c->self.v.u == 0x14 && c->argc == 1 && c->args[0].v.i == 1);
+    return OSK_SCRIPT_DONE;
+}
+
+static void test_reader() {
+    auto objs = make_scripts();
+    Writer w;
+    auto bytes = w.build(objs[5]);
+    pex::File f;
+    std::string err;
+    CHECK(pex::parse(bytes.data(), bytes.size(), f, &err));
+    CHECK(f.major == 3 && f.game_id == 1);
+    CHECK(f.objects.size() == 1);
+    CHECK(f.str(f.objects[0].name) == "TestScript");
+    CHECK(f.objects[0].vars.size() == 3 && f.objects[0].props.size() == 1 && f.objects[0].props[0].is_auto());
+    CHECK(f.objects[0].states.size() == 3);
+    // truncated / corrupted inputs fail cleanly
+    CHECK(!pex::parse(bytes.data(), bytes.size() - 3, f, &err));
+    auto bad = bytes;
+    bad[0] = 0;
+    CHECK(!pex::parse(bad.data(), bad.size(), f, &err));
+}
+
+static bool setup(Env &e, size_t mem = 4 << 20) {
+    for (auto &o : make_scripts()) {
+        Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        std::string err;
+        if (!pex::parse(bytes.data(), bytes.size(), *f, &err)) { std::printf("parse %s: %s\n", o.name.c_str(), err.c_str()); return false; }
+        e.comp.add(std::move(f));
+    }
+    std::string err;
+    if (!e.comp.compile(&err)) { std::printf("compile: %s\n", err.c_str()); return false; }
+    for (auto *c : e.comp.classes()) e.by_id[c->name_id] = c;
+    e.index = e.comp.index_payload();
+    e.mem.resize(mem);
+    OskScriptConfig cfg{};
+    cfg.mem = e.mem.data();
+    cfg.mem_size = e.mem.size();
+    cfg.max_instances = 64;
+    cfg.max_stacks = 8;
+    cfg.max_strings = 256;
+    cfg.max_arrays = 16;
+    cfg.load_class = loader;
+    cfg.loader_user = &e;
+    e.vm = osk_script_vm_create(&cfg, e.index.data(), (u32)e.index.size());
+    if (!e.vm) return false;
+    osk_script_bind_native(e.vm, "Test", "Report", n_report, &e);
+    osk_script_bind_native(e.vm, "Test", "ReportS", n_reports, &e);
+    osk_script_bind_native(e.vm, "Game", "GetPlayer", n_player, nullptr);
+    osk_script_bind_native(e.vm, "ObjectReference", "Enable", n_enable, nullptr);
+    return true;
+}
+
+static u32 nm(Env &e, const char *s) { return osk_script_name(e.vm, s); }
+static s32 var_i(Env &e, OskScriptInst in, const char *v) {
+    OskScriptValue x{};
+    if (osk_script_instance_get_var(e.vm, in, nm(e, v), &x)) return -12345;
+    return x.v.i;
+}
+
+static void test_compiler(Env &e) {
+    const auto &s = e.comp.stats();
+    CHECK(s.failed == 0);
+    // Game.GetPlayer / Utility.Wait / Test.Report / GetFormID / Enable resolve to native calls at convert time
+    CHECK(s.calls_native >= 8);
+    // GotoState/onEndState/Add stay dynamic
+    CHECK(s.calls_dynamic >= 3);
+    CHECK(osk_script_native_find(e.vm, "objectreference", "ENABLE") != OSK_SCR_NONE);
+    CHECK(osk_script_native_find(e.vm, "Form", "Nope") == OSK_SCR_NONE);
+}
+
+static void test_vm(Env &e) {
+    OskScriptInst in = osk_script_instance_create(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    CHECK(in != 0);
+    CHECK(osk_script_instance_state(e.vm, in) == nm(e, "idle"));
+    CHECK(var_i(e, in, "total") == 0);
+    OskScriptValue msg{};
+    CHECK(osk_script_instance_get_var(e.vm, in, nm(e, "msg"), &msg) == OSK_OK);
+    CHECK(std::strcmp(osk_script_string_get(e.vm, msg), "hello") == 0);
+
+    // events: OnInit
+    CHECK(osk_script_send_event(e.vm, osk_script_obj(0x1000, 0), nm(e, "OnInit"), nullptr, 0) == OSK_OK);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(var_i(e, in, "total") == 100);
+
+    // arithmetic + calls + branching
+    e.reports.clear();
+    osk_script_call(e.vm, in, nm(e, "CallAdd"), nullptr, 0);
+    OskScriptValue a = osk_script_int(10);
+    osk_script_call(e.vm, in, nm(e, "SumTo"), &a, 1);
+    osk_script_call(e.vm, in, nm(e, "Arrays"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 3);
+    if (e.reports.size() == 3) {
+        CHECK(e.reports[0] == 14);
+        CHECK(e.reports[1] == 55);
+        CHECK(e.reports[2] == 42 + 200 + 5000);
+    }
+
+    // states: idle.OnActivate -> count 1, GotoState("busy") -> idle.onEndState (+10), busy.onBeginState (+20)
+    OskScriptValue actor = osk_script_obj(0x14, 0);
+    osk_script_send_event(e.vm, osk_script_obj(0x1000, 0), nm(e, "OnActivate"), &actor, 1);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(var_i(e, in, "::count_var") == 1);
+    CHECK(var_i(e, in, "total") == 130);
+    CHECK(osk_script_instance_state(e.vm, in) == nm(e, "busy"));
+    osk_script_send_event(e.vm, osk_script_obj(0x1000, 0), nm(e, "OnActivate"), &actor, 1);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(var_i(e, in, "::count_var") == 101);
+
+    // properties + GetState through ::state
+    e.reports.clear();
+    e.sreports.clear();
+    osk_script_call(e.vm, in, nm(e, "Props"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 9);
+    CHECK(e.sreports.size() == 1 && e.sreports[0] == "busy");
+
+    // strings
+    e.reports.clear();
+    e.sreports.clear();
+    osk_script_call(e.vm, in, nm(e, "Strs"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.sreports.size() == 1 && e.sreports[0] == "aB7");
+    CHECK(e.reports.size() == 1 && e.reports[0] == 1);  // case-insensitive ==
+
+    // natives: bound Game.GetPlayer + builtin GetFormID + bound Enable
+    e.reports.clear();
+    osk_script_call(e.vm, in, nm(e, "PlayerId"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 0x14);
+    CHECK(g_enable_calls == 1);
+
+    // latent Utility.Wait(1.0)
+    u32 sid = osk_script_call(e.vm, in, nm(e, "Latent"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(var_i(e, in, "total") == 1);
+    CHECK(osk_script_stack_alive(e.vm, sid));
+    osk_script_run(e.vm, 0.5f, 0, 0);
+    CHECK(var_i(e, in, "total") == 1);
+    osk_script_run(e.vm, 0.6f, 0, 0);
+    CHECK(var_i(e, in, "total") == 2);
+    CHECK(!osk_script_stack_alive(e.vm, sid));
+
+    // RegisterForSingleUpdate -> OnUpdate once
+    osk_script_call(e.vm, in, nm(e, "StartTimer"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    osk_script_run(e.vm, 0.4f, 0, 0);
+    CHECK(var_i(e, in, "total") == 2);
+    osk_script_run(e.vm, 0.2f, 0, 0);
+    CHECK(var_i(e, in, "total") == 1002);
+    osk_script_run(e.vm, 1.0f, 0, 0);
+    CHECK(var_i(e, in, "total") == 1002);
+
+    // inheritance: callparent + parent var write
+    OskScriptInst ch = osk_script_instance_create(e.vm, 0x2000, 0, nm(e, "ChildScript"));
+    CHECK(ch != 0);
+    CHECK(osk_script_instance_state(e.vm, ch) == nm(e, "idle"));  // inherited auto state
+    e.reports.clear();
+    osk_script_call(e.vm, ch, nm(e, "CallAdd"), nullptr, 0);  // TestScript.CallAdd -> dynamic Add -> ChildScript.Add
+    osk_script_call(e.vm, ch, nm(e, "Bump"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 15);
+    CHECK(var_i(e, ch, "::count_var") == 7);
+
+    // instruction budget: SumTo(1000) needs > 100 instructions; it is resumed on the next run
+    e.reports.clear();
+    a = osk_script_int(1000);
+    osk_script_call(e.vm, in, nm(e, "SumTo"), &a, 1);
+    u64 n1 = osk_script_run(e.vm, 0, 0, 100);
+    CHECK(n1 == 100 && e.reports.empty());
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 500500);
+
+    // persistence round trip (instances, vars incl. strings, state, pending timer)
+    osk_script_call(e.vm, in, nm(e, "StartTimer"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    std::vector<u8> save(64 * 1024);
+    u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    Env e2;
+    CHECK(setup(e2));
+    CHECK(osk_script_load(e2.vm, save.data(), n) == OSK_OK);
+    OskScriptInst in2 = osk_script_instance_find(e2.vm, 0x1000, 0, osk_script_name(e2.vm, "TestScript"));
+    CHECK(in2 != 0);
+    CHECK(var_i(e2, in2, "total") == 1002);
+    CHECK(var_i(e2, in2, "::count_var") == 9);
+    CHECK(osk_script_instance_state(e2.vm, in2) == osk_script_name(e2.vm, "busy"));
+    OskScriptValue m2{};
+    osk_script_instance_get_var(e2.vm, in2, osk_script_name(e2.vm, "msg"), &m2);
+    CHECK(std::strcmp(osk_script_string_get(e2.vm, m2), "hello") == 0);
+    osk_script_run(e2.vm, 0.6f, 0, 0);  // restored timer fires OnUpdate
+    CHECK(var_i(e2, in2, "total") == 2002);
+
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(st.errors == 0);
+    std::printf("vm: %llu instructions, %llu native calls, %u classes loaded, heap %zu B\n",
+                (unsigned long long)st.instructions, (unsigned long long)st.native_calls, st.classes_loaded, st.heap_used);
+}
+
+static void test_gc(Env &e) {
+    // Many strcats on a tiny string table must recycle dynamic strings.
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    e.sreports.clear();
+    for (int i = 0; i < 400; i++) {
+        osk_script_call(e.vm, in, nm(e, "Strs"), nullptr, 0);
+        osk_script_run(e.vm, 0, 0, 0);
+    }
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(e.sreports.size() == 400);
+    CHECK(st.gc_runs > 0);
+    bool all = true;
+    for (auto &s : e.sreports) all = all && s == "aB7";
+    CHECK(all);
+}
+
+#include <chrono>
+static void bench(Env &e) {
+    // HOST interpreter throughput on a tight arithmetic/branch loop (SumTo: 5 instructions per iteration).
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    OskScriptValue a = osk_script_int(400000);
+    osk_script_call(e.vm, in, nm(e, "SumTo"), &a, 1);
+    auto t0 = std::chrono::steady_clock::now();
+    u64 n = osk_script_run(e.vm, 0, 0, 0);
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("HOST bench: %llu instructions in %.3f ms = %.1f M instr/s (tight loop, no natives)\n",
+                (unsigned long long)n, s * 1000, n / s / 1e6);
+}
+
+int main() {
+    test_reader();
+    Env e;
+    if (!setup(e)) { std::printf("setup failed\n"); return 1; }
+    test_compiler(e);
+    test_vm(e);
+    test_gc(e);
+    bench(e);
+    if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
+    std::printf("script tests OK\n");
+    return 0;
+}
