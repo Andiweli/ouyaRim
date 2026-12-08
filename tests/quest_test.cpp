@@ -13,6 +13,9 @@
 
 #include "quest/quest.h"
 #include "script/script_vm.h"
+extern "C" {
+#include "quest/quest_internal.h"  // Q3 tests: RefState flags (dead), osk_q_place (moved refs)
+}
 
 #include <cmath>
 #include <cstdio>
@@ -39,7 +42,10 @@ enum : u8 { CALLMETHOD = 0x17, RET = 0x1A };
 // ---------------------------------------------------------------- form ids
 enum : u32 {
     QUEST = 0xA00, GLOBV = 0xA10, GLOBC = 0xA11, NPC = 0xA20, KW = 0xA30, LCRT = 0xA31, LOC = 0xA40, FACTN = 0xA50,
-    WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70
+    WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70,
+    NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
+    // Q3: the game clock globals (Skyrim.esm form ids and record values)
+    G_YEAR = 0x35, G_MONTH = 0x36, G_DAY = 0x37, G_HOUR = 0x38, G_DAYS = 0x39, G_TIMESCALE = 0x3A
 };
 
 // ---------------------------------------------------------------- scripts
@@ -156,12 +162,21 @@ static Bytes vmad_quest() {
 static Bytes make_plugin() {
     Bytes glob = group(label_tag("GLOB"), 0,
                        cat({record("GLOB", 0, GLOBV, cat({sub("EDID", zs("MyGlobal")), sub("FNAM", Bytes{'s'}), sub("FLTV", pod(5.f))})),
-                            record("GLOB", 0x40, GLOBC, cat({sub("EDID", zs("ConstGlobal")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(1.5f))}))}));
+                            record("GLOB", 0x40, GLOBC, cat({sub("EDID", zs("ConstGlobal")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(1.5f))})),
+                            record("GLOB", 0, G_YEAR, cat({sub("EDID", zs("GameYear")), sub("FNAM", Bytes{'s'}), sub("FLTV", pod(201.f))})),
+                            record("GLOB", 0, G_MONTH, cat({sub("EDID", zs("GameMonth")), sub("FNAM", Bytes{'s'}), sub("FLTV", pod(7.f))})),
+                            record("GLOB", 0, G_DAY, cat({sub("EDID", zs("GameDay")), sub("FNAM", Bytes{'s'}), sub("FLTV", pod(17.f))})),
+                            record("GLOB", 0, G_HOUR, cat({sub("EDID", zs("GameHour")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(8.f))})),
+                            record("GLOB", 0, G_DAYS, cat({sub("EDID", zs("GameDaysPassed")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(1.f))})),
+                            record("GLOB", 0, G_TIMESCALE, cat({sub("EDID", zs("TimeScale")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(20.f))}))}));
     Bytes kywd = group(label_tag("KYWD"), 0, record("KYWD", 0, KW, sub("EDID", zs("LinkKW"))));
     Bytes fact = group(label_tag("FACT"), 0, record("FACT", 0, FACTN, cat({sub("EDID", zs("BanditFaction")), sub("DATA", pod((u32)0))})));
     Bytes npc = group(label_tag("NPC_"), 0,
-                      record("NPC_", 0, NPC, cat({sub("EDID", zs("BanditChief")), sub("FULL", zs("Bandit Chief")),
-                                                  sub("KWDA", pod((u32)KW)), sub("KSIZ", pod((u32)1))})));
+                      cat({record("NPC_", 0, NPC, cat({sub("EDID", zs("BanditChief")), sub("FULL", zs("Bandit Chief")),
+                                                       sub("KWDA", pod((u32)KW)), sub("KSIZ", pod((u32)1))})),
+                           // Q3: the traits NPC_ a leveled actor resolves to (game: osk_actors_traits_npc)
+                           record("NPC_", 0, NPC_TRAITS, cat({sub("EDID", zs("BanditTraits")), sub("VTCK", pod((u32)VTYP_A))}))}));
+    Bytes vtyp = group(label_tag("VTYP"), 0, record("VTYP", 0, VTYP_A, sub("EDID", zs("MaleBandit"))));
     Bytes lcsr = cat({pod((u32)LCRT), pod((u32)REF_MARKER), pod((u32)0x3C), pod((s16)0), pod((s16)0)});
     Bytes lctn = group(label_tag("LCTN"), 0,
                        record("LCTN", 0, LOC, cat({sub("EDID", zs("TestDungeon")), sub("FULL", zs("Test Dungeon")), sub("LCSR", lcsr)})));
@@ -194,7 +209,7 @@ static Bytes make_plugin() {
     Bytes wrld = record("WRLD", 0, 0x3C, cat({sub("EDID", zs("Tamriel"))}));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
     Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, STAT, sub("EDID", zs("Marker"))));
-    return cat({tes4(esm::REC_MASTER, {}), glob, kywd, fact, stat, npc, lctn, qust, wgroup});
+    return cat({tes4(esm::REC_MASTER, {}), glob, kywd, fact, stat, vtyp, npc, lctn, qust, wgroup});
 }
 
 // ---------------------------------------------------------------- fixture
@@ -286,6 +301,141 @@ static bool setup(Env &e) {
 
 static void run(Env &e, int frames = 4) { for (int i = 0; i < frames; i++) osk_quest_sys_update(e.qs, 1.f / 60.f, 0); }
 
+
+// ---------------------------------------------------------------- Q3
+static f32 g_live[3];
+static int g_live_on;
+static int live_pos(void *, u32 ref, f32 pos[3], u32 *world, u32 *cell) {
+    if (!g_live_on || ref != ACHR_BOSS) return 0;
+    std::memcpy(pos, g_live, 12);
+    *world = 0x3C;
+    *cell = 0;
+    return 1;
+}
+static u32 traits(void *, u32 ref) { return ref == ACHR_BOSS ? NPC_TRAITS : 0; }
+
+// objective text with <Alias=...> substituted; marker targets (QSTA alias 0 = the boss) from the REFL placement, the
+// game's live position, outside the player's space; the HUD quest's targets come first and are flagged active
+static void test_q3_objectives(Env &e) {
+    OskQuestSys *qs = e.qs;
+    char t[128];
+    CHECK(osk_quest_objective_text(qs, QUEST, 10, t, sizeof t) && std::strcmp(t, "Defeat Bandit Chief in Test Dungeon") == 0);
+    CHECK(!osk_quest_objective_text(qs, QUEST, 11, t, sizeof t) && t[0] == 0);
+    osk_quest_sys_set_player(qs, (const f32[3]){0, 0, 0}, 0x3C, 0);
+    OskQuestTarget tg[4];
+    CHECK(osk_quest_objective_targets(qs, QUEST, 10, tg, 4) == 1);
+    CHECK(tg[0].quest == QUEST && tg[0].objective == 10 && tg[0].alias_ref == ACHR_BOSS && tg[0].world == 0x3C && tg[0].cell == 0);
+    CHECK(tg[0].pos[0] == 100.f && tg[0].pos[1] == 200.f && !tg[0].approx && tg[0].in_player_space);
+    OskQuestWorldFns wf = {};
+    wf.ref_position = live_pos;
+    osk_quest_sys_set_world_fns(qs, &wf);
+    g_live_on = 1;
+    g_live[0] = 1234.f; g_live[1] = -55.f; g_live[2] = 7.f;
+    CHECK(osk_quest_objective_targets(qs, QUEST, 10, tg, 4) == 1 && tg[0].pos[0] == 1234.f && tg[0].pos[1] == -55.f);
+    g_live_on = 0;
+    CHECK(osk_quest_active_targets(qs, tg, 4) == 1 && tg[0].active == 1 && tg[0].quest == QUEST);
+    osk_quest_sys_set_player(qs, (const f32[3]){0, 0, 0}, 0x99, 0);  // another worldspace: not in the player's space
+    CHECK(osk_quest_objective_targets(qs, QUEST, 10, tg, 4) == 1 && !tg[0].in_player_space);
+    osk_quest_sys_set_world_fns(qs, nullptr);
+}
+
+static void test_q3(Env &e) {
+    OskQuestSys *qs = e.qs;
+    OskQuestQ3Stats q3;
+    // three-state enable: untouched refs follow their placement, script Disable/Enable is explicit, enable children
+    // follow the opposite of an explicit parent state
+    CHECK(osk_quest_ref_enable_state(qs, REF_CHEST) == OSK_QREF_DEFAULT);
+    CHECK(osk_quest_ref_enable_state(qs, ACHR_BOSS) == OSK_QREF_DISABLED);   // Disable() in the stage 10 fragment
+    CHECK(osk_quest_ref_enable_state(qs, REF_MARKER) == OSK_QREF_DISABLED);  // linked ref disabled
+    CHECK(osk_quest_ref_enable_state(qs, REF_CHILD) == OSK_QREF_ENABLED);    // opposite of its parent
+    {
+        RefState *r = osk_q_ref(qs, REF_MARKER, 0);
+        CHECK(r != nullptr);
+        if (r) r->flags = (r->flags & ~RS_DISABLED) | RS_DISABLED_SET;  // Enable()
+        CHECK(osk_quest_ref_enable_state(qs, REF_MARKER) == OSK_QREF_ENABLED);
+        CHECK(osk_quest_ref_enable_state(qs, REF_CHILD) == OSK_QREF_DISABLED);
+    }
+    // MoveTo / PlaceAtMe positions
+    f32 p[3], rot[3];
+    u32 w = 0, c = 0;
+    CHECK(!osk_quest_ref_moved(qs, REF_CHEST, p, rot, &w, &c));
+    u32 placed = osk_q_place(qs, STAT, REF_MARKER);
+    CHECK(placed && osk_quest_ref_moved(qs, placed, p, rot, &w, &c) && p[0] == 300.f && p[1] == 200.f && w == 0x3C && c == 0);
+
+    // kills: dead flag, GetDeadCount, KILL story event, counted once
+    osk_quest_q3_stats(qs, &q3);
+    u32 kills0 = q3.kills;
+    CHECK(osk_quest_actor_killed(qs, ACHR_BOSS, OSK_PLAYER_REF) == 0);  // no KILL story node in this plugin
+    const RefState *br = osk_q_ref(qs, ACHR_BOSS, 0);
+    CHECK(br && (br->flags & RS_DEAD));
+    const u32 *dc = osk_q_kv(qs, KV_ITEM, 0xDEADu, NPC, 0);
+    CHECK(dc && *dc == 1);
+    CHECK(osk_quest_actor_killed(qs, ACHR_BOSS, OSK_PLAYER_REF) == 0);  // already dead: nothing
+    osk_quest_q3_stats(qs, &q3);
+    CHECK(q3.kills == kills0 + 1 && q3.kill_events == kills0 + 1 && dc && *dc == 1);
+
+    // GetIsVoiceType & co. use the game's traits NPC_ (leveled / templated actors) before the REFL base
+    CHECK(osk_quest_voice_type(qs, ACHR_BOSS) == 0);  // BanditChief has no VTCK
+    OskQuestWorldFns wf = {};
+    wf.actor_traits_npc = traits;
+    osk_quest_sys_set_world_fns(qs, &wf);
+    CHECK(osk_quest_voice_type(qs, ACHR_BOSS) == VTYP_A);
+    osk_quest_sys_set_world_fns(qs, nullptr);
+
+    // clock: GameHour/GameDaysPassed/GameDay/Month/Year follow the game clock (day 0 = the GLOB record date)
+    double days = 0.5;
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 0);
+    CHECK(osk_quest_global(qs, G_HOUR) == 12.f && osk_quest_global(qs, G_DAYS) == 0.5f);
+    CHECK(osk_quest_global(qs, G_DAY) == 17.f && osk_quest_global(qs, G_MONTH) == 7.f && osk_quest_global(qs, G_YEAR) == 201.f);
+    days = 15.25;  // 17 Last Seed + 15 days = 1 Hearthfire
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 0 && days == 15.25);
+    CHECK(osk_quest_global(qs, G_HOUR) == 6.f && osk_quest_global(qs, G_DAY) == 1.f && osk_quest_global(qs, G_MONTH) == 8.f);
+    days = 365.0;  // one (non-leap) year later
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 0);
+    CHECK(osk_quest_global(qs, G_DAY) == 17.f && osk_quest_global(qs, G_MONTH) == 7.f && osk_quest_global(qs, G_YEAR) == 202.f);
+    // a script sets GameHour: the game clock follows (same day, new hour)
+    osk_quest_set_global(qs, G_HOUR, 20.f);
+    days = 365.01;
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 1);
+    CHECK(std::fabs(days - (365.0 + 20.0 / 24.0)) < 1e-6);
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 0);  // no new write
+    // a script sets GameDaysPassed
+    osk_quest_set_global(qs, G_DAYS, 400.25f);
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 1 && std::fabs(days - 400.25) < 1e-4);
+    // once the game drives the clock the quest system no longer advances it by itself
+    double gd = osk_quest_game_days(qs);
+    run(e, 60);
+    CHECK(osk_quest_game_days(qs) == gd);
+    osk_quest_q3_stats(qs, &q3);
+    CHECK(q3.clock_syncs == 6 && q3.clock_script_writes == 2);
+
+    // load: globals not in the save return to their record values, the VM is reset (no instances, threads or
+    // timers from before the load survive), and a loaded clock is not mistaken for a script write
+    osk_quest_set_global(qs, GLOBV, 5.f);  // record value: not written to the save
+    std::vector<u8> buf(1 << 20);
+    u32 n = osk_quest_save(qs, buf.data(), (u32)buf.size());
+    CHECK(n > 0);
+    OskScriptStats s0, s1;
+    osk_script_stats(e.vm, &s0);
+    osk_quest_set_global(qs, GLOBV, 42.f);
+    osk_quest_start(qs, QUEST);  // starting attaches/creates script state that is not in the save
+    run(e);
+    osk_quest_q3_stats(qs, &q3);
+    u32 loads0 = q3.loads, resets0 = q3.vm_resets;
+    CHECK(osk_quest_load(qs, buf.data(), n) == OSK_OK);
+    CHECK(osk_quest_global(qs, GLOBV) == 5.f);
+    CHECK(!osk_quest_is_running(qs, QUEST));
+    osk_script_stats(e.vm, &s1);
+    CHECK(s1.instances == s0.instances && s1.stacks_live == s0.stacks_live);
+    osk_quest_q3_stats(qs, &q3);
+    CHECK(q3.loads == loads0 + 1 && q3.vm_resets == resets0 + 1);
+    CHECK(std::fabs(osk_quest_global(qs, G_DAYS) - 400.25f) < 1e-3);
+    CHECK(osk_quest_sys_sync_clock(qs, &days) == 0);
+    // the dead flag and the explicit enable states come back with the save
+    br = osk_q_ref(qs, ACHR_BOSS, 0);
+    CHECK(br && (br->flags & RS_DEAD) && osk_quest_ref_enable_state(qs, REF_MARKER) == OSK_QREF_ENABLED);
+}
+
 // ---------------------------------------------------------------- tests
 static void test_tables(Env &e) {
     const void *qt = table(e, "QUST");
@@ -328,6 +478,7 @@ static void test_runtime(Env &e) {
     CHECK(osk_quest_active_objective(qs, hud, sizeof hud, &hq) && hq == QUEST);
     CHECK(std::strcmp(hud, "Defeat Bandit Chief in Test Dungeon") == 0);
     if (std::strcmp(hud, "Defeat Bandit Chief in Test Dungeon")) std::printf("  hud = '%s'\n", hud);
+    test_q3_objectives(e);
     // enable parent: child is the opposite of the marker (marker enabled -> child disabled)
     CHECK(!osk_quest_ref_disabled(qs, REF_MARKER) && osk_quest_ref_disabled(qs, REF_CHILD));
     CHECK(osk_quest_global(qs, GLOBV) == 5.f);
@@ -384,6 +535,7 @@ int main() {
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
     test_tables(e);
     test_runtime(e);
+    test_q3(e);
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

@@ -35,6 +35,7 @@ typedef struct OskReplayResult {
     f32 active_ms;
     /* Q2 */
     u32 stages_by_dialogue, stages_natural, stages_natural_strict, talks, scenes_started, scenes_finished, scene_lines, scene_timeouts;
+    u32 scene_heard, scene_unheard; /* Q3 */
     u32 alias_cond_filled, alias_cond_failed, alias_event_filled, cond_evals, cond_unknown, story_events, story_started;
     u32 alias_fill_us_max, dialogue_list_us_max;
 } OskReplayResult;

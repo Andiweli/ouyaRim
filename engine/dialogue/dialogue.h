@@ -38,6 +38,11 @@ typedef struct OskDialogueConfig {
      * templates are resolved there). Optional; 0 or unset = the quest system's REFL base / NPC_ template walk. */
     u32 (*actor_traits_npc)(void *user, u32 ref);
     void *user;
+    /* Q3: scene lines (scene_line hook) show their subtitle and play their voice only when the speaker is loaded
+     * (actor_position answers, when set) and within this distance of the listener (osk_dialogue_set_listener) in the
+     * same worldspace / interior. Other scene lines still run (fragments, timing) silently. Default 1500 units: an
+     * engine choice (Skyrim.esm has no subtitle distance GMST; fAIInDialogueModeWithPlayerDistance is 500). */
+    f32 scene_hearing_radius;
 } OskDialogueConfig;
 
 typedef struct OskDialogueInput {
@@ -69,6 +74,7 @@ typedef struct OskDialogueStats {
     u32 list_us_max, pick_us_max;
     u32 timed_by_clip, timed_by_text; /* responses whose length came from the clip / the text estimate */
     u32 voices_started;               /* voices that reached OSK_VOICE_PLAYING */
+    u32 scene_heard, scene_unheard;   /* Q3: scene lines shown/voiced vs. run silently (speaker not loaded / far) */
 } OskDialogueStats;
 
 void osk_dialogue_default_config(OskDialogueConfig *cfg);
@@ -78,6 +84,9 @@ void osk_dialogue_shutdown(void);
 
 /* Starts a conversation with `actor` (ACHR form). Returns 1 if the actor has something to say or a topic. */
 int osk_dialogue_begin(u32 actor);
+/* Q3: where the player hears from (feet position; world = exterior worldspace or 0, cell = interior or 0). Until it
+ * is called every scene line counts as heard (tools without a world). */
+void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell);
 void osk_dialogue_end(void);
 int osk_dialogue_active(void);
 /* Per frame: advances lines (voice end or subtitle time), handles input. */

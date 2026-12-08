@@ -45,22 +45,19 @@ const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest) {
     return qs->t.qcnd ? (const OskRecQcnd *)osk_rec_find(qs->t.qcnd, quest) : NULL;
 }
 
+/* NPC_ row of a reference's base. Levelled actors (base = LVLN, not in the NPC_ table) fall back to the NPC_ the
+ * game resolved for them (world fns actor_traits_npc, Q3) so name / keyword / essential checks see a real NPC_. */
 static const OskRecNpc *npc_of(const OskQuestSys *qs, u32 ref) {
     u32 base = osk_q_ref_base(qs, ref);
-    return base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    return n ? n : osk_q_traits_npc(qs, ref);
 }
 
+/* Q3: traits (race, sex, voice type) come from the traits NPC_: osk_actors_traits_npc through the world fns
+ * (levelled actors such as guards, LVLN traits templates), else the base NPC_ with its TPLT "use traits" chain. */
 u32 osk_quest_voice_type(const OskQuestSys *qs, u32 ref) {
-    const OskRecNpc *n = npc_of(qs, ref);
-    for (int d = 0; n && d < 8; d++) {
-        /* TPLT "use traits" (0x1) takes the voice type from the template */
-        if (n->template_form && (n->template_flags & 0x1) && qs->t.npc) {
-            const OskRecNpc *t = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
-            if (t) { n = t; continue; }
-        }
-        return n->voice;
-    }
-    return 0;
+    const OskRecNpc *n = osk_q_traits_npc(qs, ref);
+    return n ? n->voice : 0;
 }
 
 const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
@@ -145,10 +142,10 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)(subj && osk_quest_voice_type(qs, subj) == p1);
         return 1;
     }
-    case OSK_CF_GET_IS_RACE: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && n->race == p1); return 1; }
+    case OSK_CF_GET_IS_RACE: { const OskRecNpc *n = osk_q_traits_npc(qs, subj); *v = (f32)(n && n->race == p1); return 1; }
     case OSK_CF_GET_IS_CLASS: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && n->klass == p1); return 1; }
     case OSK_CF_GET_IS_SEX: {
-        const OskRecNpc *n = npc_of(qs, subj);
+        const OskRecNpc *n = osk_q_traits_npc(qs, subj);
         int female = subj == OSK_PLAYER_REF ? qs->cfg.player_female : (n ? (int)(n->acbs_flags & 1) : 0);
         *v = (f32)(female == (int)p1);
         return 1;

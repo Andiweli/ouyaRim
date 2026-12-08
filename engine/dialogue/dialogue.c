@@ -43,6 +43,10 @@ static struct {
     char sub_text[256];
     f32 sub_left;
     OskDialogueStats st;
+    /* Q3: listener for scene lines */
+    int have_listener;
+    f32 listener[3];
+    u32 listener_world, listener_cell;
 } D;
 
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
@@ -57,6 +61,32 @@ void osk_dialogue_default_config(OskDialogueConfig *cfg) {
     cfg->chars_per_second = 14.f;
     cfg->min_line_seconds = 1.5f;
     cfg->voice_pad_seconds = 0.3f;
+    cfg->scene_hearing_radius = 1500.f;
+}
+
+void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell) {
+    D.have_listener = 1;
+    memcpy(D.listener, pos, sizeof D.listener);
+    D.listener_world = world;
+    D.listener_cell = cell;
+}
+
+/* Q3: can the player hear `speaker`? Loaded actors (actor_position) are in the player's space by construction (the
+ * actor pool follows the player's location); without that callback the quest system's ref position decides. */
+static int scene_audible(u32 speaker) {
+    if (!D.have_listener) return 1;
+    if (!speaker || speaker == PLAYER_REF) return speaker == PLAYER_REF;
+    f32 p[3];
+    if (D.cfg.actor_position) {
+        if (!D.cfg.actor_position(D.cfg.user, speaker, p)) return 0; /* not loaded */
+    } else {
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_position(D.qs, speaker, p, &w, &c)) return 0;
+        if (D.listener_cell ? c != D.listener_cell : (c || w != D.listener_world)) return 0;
+    }
+    f32 r = D.cfg.scene_hearing_radius > 0 ? D.cfg.scene_hearing_radius : 1500.f;
+    f32 dx = p[0] - D.listener[0], dy = p[1] - D.listener[1], dz = p[2] - D.listener[2];
+    return dx * dx + dy * dy + dz * dz <= r * r;
 }
 
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info);
@@ -435,16 +465,23 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     if (!in || !in->responses.count) return 0;
     const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, in->responses, 4);
     f32 total = 0;
+    for (u32 i = 0; i < in->responses.count; i++) total += response_seconds(info, &r[i], speaker, NULL);
+    D.st.lines++;
+    /* Q3: scenes run everywhere (start-game scenes of other holds); only lines the player can hear are shown and
+     * voiced. The scene advances by the same duration either way. */
+    if (!scene_audible(speaker)) {
+        D.st.scene_unheard++;
+        return total;
+    }
+    D.st.scene_heard++;
     size_t o = 0;
     D.sub_text[0] = 0;
     for (u32 i = 0; i < in->responses.count; i++) {
         const char *t = osk_quest_strd(D.qs, r[i].text);
-        total += response_seconds(info, &r[i], speaker, NULL);
         if (o + 2 < sizeof D.sub_text) o += (size_t)snprintf(D.sub_text + o, sizeof D.sub_text - o, "%s%s", i ? " " : "", t);
     }
     snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, speaker));
     D.sub_left = total;
     if (D.state == ST_IDLE) play_voice(info, r[0].number, speaker, NULL, 1); /* first response's voice */
-    D.st.lines++;
     return total;
 }

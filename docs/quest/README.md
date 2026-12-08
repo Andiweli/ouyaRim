@@ -177,16 +177,107 @@ voices.osk.
 EMULATOR: Vita3K ran the main VPK with the demo on Alvor (00013482). The lines render on screen and the run has no new
 crash markers. Results are in build/vita3k_results/q2_dialogue (not committed). Voice playback was not checked there.
 
+## Q3: quest <-> world integration (2026-12-08)
+Branch t3/quest-dialogue-integration. New file engine/quest/quest_world.c; the APIs are listed in INTERFACES.md (Q3).
+
+1. **Scene lines need a listener in range.** The `scene_line` hook (engine/dialogue) shows the subtitle and plays the
+   voice only when the speaker is loaded (`actor_position` answers, in the app the actor pool) and is within
+   `scene_hearing_radius` (1500 units) of the listener that the app sets each frame (`osk_dialogue_set_listener`: the
+   player position, world, interior cell). Without `actor_position`, the quest ref position has to be in the same
+   world/cell. The hook still returns the line duration, so scenes advance at the same pace everywhere. 1500 is our own
+   choice: Skyrim.esm has no subtitle distance GMST (the nearest ones, fAIInDialogueModeWithPlayerDistance and
+   fAISocialRadiusToTriggerConversation, are both 500).
+2. **Quest load resets the VM and globals.** `osk_quest_load` clears scenes, sets every global back to its GLOB record
+   value (saves hold only the changed ones), calls `osk_script_reset`, then restores. The app.c GLOB workaround
+   (`save_reset_globals`) is gone. Running script threads are now saved as 'STK2' and restored (latent waits resume
+   as timed waits, engine-latent calls complete with their default result), so a save made while a fragment waits no
+   longer loses that thread. test_app_save asserts that the VM blob is identical after the round trip and that no
+   thread was dropped.
+   **Clock:** GameHour, GameDaysPassed, GameDay, GameMonth and GameYear (Skyrim.esm 0x35..0x3A) follow the env clock.
+   Env day 0 maps to the GameDay/GameMonth/GameYear record date (17 Last Seed 4E 201); GameDaysPassed = env days. Once the game drives the
+   clock, the quest system's own `game_days` stops advancing. A script write to GameHour or GameDaysPassed moves the
+   env clock (`osk_env_set_time`).
+3. **Objectives.** `osk_quest_objective_text` substitutes the filled alias names. `osk_quest_objective_targets` follows
+   QSTA targets, runs their QCND target conditions and resolves each target: the game's live actor position first
+   (world fns), then the moved or placed position, then REFL. A target outside the player's world or cell points at its
+   location's MNAM marker (`approx = 1`). Disabled and deleted targets are skipped, dead ones are kept.
+   `osk_quest_active_targets` lists the HUD quest first. The HUD compass shows the targets in the player's space
+   (refreshed every 30 frames). The ui journal uses the quest module's QUST/STRP tables and objective text, which saves
+   2,469,440 B resident (the QUST + STRP payload sizes in the live records.osk).
+4. **Story events from the world.** The app checks the player's location every 10 frames, outside transitions. The
+   location is the cell's OSKX XLCN, or the soundscape OSSC table for exterior cells without ext data. It is passed to
+   `osk_quest_player_changed_location` (CLOC + `set_player_location`). Player combat kills call
+   `osk_quest_actor_killed` (KILL story event). Script `Kill()` marks the actor dead and sends OnDeath, but sends no KILL
+   event.
+5. **Three-state enable.** `osk_quest_ref_enable_state` returns default, enabled or disabled. World: an explicit state
+   wins over the initial flag and enable parents, and persistent refs that start disabled are parsed as renderable when
+   a state source is installed (masked until enabled). Actors (A1's module, small hook): placements that start
+   disabled spawn once a script enables them. Disabled or moved-away actors are released (checked every 15 frames).
+   MoveTo inside the current location teleports the actor and resets its home and path.
+6. **Traits.** GetIsVoiceType, GetIsRace and GetIsSex (and the dialogue speaker filters) use the traits NPC_ from the
+   world fns (app: `osk_actors_traits_npc`; replay: ACHR -> NPCA from actor_records.osk). The fallback is the REFL base
+   NPC_ plus its TPLT "use traits" chain.
+
+Measurements (HOST, osk-quest-replay MQ101; records.osk from 12:12, not regenerated):
+
+| run | stages | natural (strict) | forced | scenes / lines / phase timeouts |
+|---|---|---|---|---|
+| before (f5de356) default | 89/124, completed | 27 (2) | 62 | 14/14, 106, 35 |
+| Q3 default | 89/124, completed | 27 (2) | 62 | 14/14, 106, 35 |
+| before `--instant-scenes` | 104/124 | 27 (2) | 77 | (instant count not recorded) |
+| Q3 `--instant-scenes` | 104/124, completed | 27 (2) | 77 | 0 timed; 7 instant |
+
+The counts did not change, as expected:
+- The replay neither moves a player nor kills anything, so no CLOC or KILL events fire.
+- It sets no listener, so every scene line counts as heard (106 heard, 0 silent).
+- The traits function does not change any MQ101 condition result: 23,300,499 conditions evaluated, 1,782,687 unknown,
+  identical before and after.
+- The save check is unchanged at 279,089 B. The replay saves with no live thread.
+
+Talks are identical to the baseline apart from the new hearing line:
+- Hod: voice type 00013ae6, greeting INFO 00016cf8 voiced from voices_generic, MS14 stage 1.
+- Alvor: 11 lines, all voiced and clip-timed.
+
+`--verbose` now prints marker targets. After MQ101: "CW00B obj 2: ref 0001b131 at (135075 38414 -12260) world 0001691d
+(location marker)".
+
+Real-data save round trip (HOST, `osk-sim --save-test` / ctest save_roundtrip_real):
+- Before: KNOWN ISSUE, VM blob 210053 -> 209964 B after load, because one thread waiting in
+  companionshousekeepingscript.setupcompanions was dropped.
+- Q3: identical (210205 B, 737 instances, 1 thread restored, 0 dropped).
+
+EMULATOR (Vita3K, correctness only; two 150 s autostart runs at the Riverwood spawn, results in the session scratchpad,
+not committed):
+- No new crash markers: the 3 boot `handle_access_violation` lines are the known ones.
+- Runs reach frame 4201.
+- `quest: player location 00000000 -> 00013163: CLOC event started 6 quests` (CRHoldExpansion, WIChangeLocation01-04/08).
+- Scene lines from the Morthal/Riften/Ivarstead/MG01/MS08 scenes: 0 heard, 26 silent at 95 s. The scenes still finish.
+- Quest clock: 0.521 days at 95 s, matching the env time (12.5 h).
+- No compass quest marker: a new game has no displayed objective with a target.
+
+Tests (HOST):
+- quest_test: three-state enable, ref_moved, actor_killed, traits voice type, clock calendar and script writes, load
+  resetting globals and the VM, objective text and targets (live, placed, other world, active).
+- dialogue_test: hearing far / near / other world / interior / not loaded.
+- script_vm_test: STK2 restore of a waiting thread and a budget-paused thread, identical re-save, osk_script_reset.
+- world_enable_test (new): world enable masks with default / enabled / disabled answers.
+- test_app_save: VM equality assertion.
+- No actor-module test: the actor tests need the real paks. The actor hook is exercised only by the app.
+
 ## Known gaps
-- Story events from the world (CLOC, KILL, ...) are not sent by the app yet. Packages, triggers and combat are not
-  simulated, so many stages still need forcing in the replay.
+- Story events from the world: only CLOC (player location) and KILL (player combat kills) are sent. Script `Kill()`,
+  NPC-vs-NPC deaths, trigger volumes and the other event types (SCPT and ADIA aside) are not. Packages and triggers are not
+  simulated, so many stages still need forcing in the replay. The replay itself moves no player and kills nothing.
 - (H3) Generic dialogue voices for the slice's actors are in voices_generic.osk (see docs/audio/AUDIO_PLAN.md section 8);
   line timing uses the clip length (osk_audio_clip_duration) with the text estimate as fallback.
-- Dialogue does not freeze the player or turn the actor. Conditions using GetIsVoiceType still go through the quest
-  system's REFL walk, which has no voice type for levelled / LVLN-templated actors (dialogue's own voice-file lookup uses
-  osk_actors_traits_npc since H3).
+- Dialogue does not freeze the player or turn the actor. (Q3: GetIsVoiceType/GetIsRace/GetIsSex use the traits NPC_.)
+- Quest markers: no door graph, so targets in another cell point at their location's world marker, and interior targets
+  without an exterior location marker are not shown. The compass shows only targets in the player's space. Markers on
+  the local map are not drawn yet.
+- Actor hook: quest state is polled every 15 frames. MoveTo into another location releases the actor; it reappears
+  when the player gets there. Actor positions are not in the save beyond the quest's moved state.
 - Inventory is a count store. AddItem does not create real items and RemoveAllItems is unbound (default handler).
-- `MoveTo` on the player calls the `player_moved` hook, which the app does not wire yet. Ref state is not yet read
-  by world/actor (enable state, positions). Those modules can call `osk_quest_ref_disabled/position`.
+- `MoveTo` on the player calls the `player_moved` hook, which the app does not wire yet. (Q3: world and actors read the
+  quest enable state and moved positions.)
 - Class payloads are read with synchronous pak reads when first used (at init, 523 classes for the start-game
   quests). Later first uses can cause a small hitch on Vita.

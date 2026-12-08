@@ -1,8 +1,9 @@
-/* Journal + map data for the menus, from records.osk tables streamed on the IO thread (no game-thread reads).
- *   QUST + STRP: kept resident for the journal (objective texts; quest state itself comes from engine/quest).
- *   LCTN + REFL: reduced at arrival to map markers (location name + MNAM marker position), then freed.
- * The quest module holds its own copies of QUST/STRP; an accessor would save ~2 MB (interface request).
- * Owner: U1. */
+/* Journal + map data for the menus.
+ *   Journal: the quest module's own QUST/STRP tables (osk_quest_tables / osk_quest_strp, Q3) and its objective text
+ *   API (alias names substituted); nothing is held here.
+ *   Map: LCTN + REFL + STRP streamed on the IO thread (no game-thread reads), reduced at arrival to map markers
+ *   (location name + MNAM marker position), then freed.
+ * Owner: U1 (Q3: journal on the quest module's tables, the ~2 MB resident duplicate is gone). */
 #include "ui/ui.h"
 
 #include <osk/hash.h>
@@ -22,11 +23,10 @@
 #include "platform/thread.h"
 #include "quest/quest.h"
 
-#define T_QUST 0
-#define T_STRP 1
-#define T_LCTN 2
-#define T_REFL 3
-#define T_COUNT 4
+#define T_STRP 0
+#define T_LCTN 1
+#define T_REFL 2
+#define T_COUNT 3
 #define MAX_MARKERS 768
 #define MAX_PENDING 768
 #define DISCOVER_RADIUS 3000.f
@@ -44,8 +44,7 @@ static struct {
     u32 npending;
 } R;
 
-static const u32 k_fourcc[T_COUNT] = {OSK_FOURCC('Q', 'U', 'S', 'T'), OSK_FOURCC('S', 'T', 'R', 'P'),
-                                      OSK_FOURCC('L', 'C', 'T', 'N'), OSK_FOURCC('R', 'E', 'F', 'L')};
+static const u32 k_fourcc[T_COUNT] = {OSK_FOURCC('S', 'T', 'R', 'P'), OSK_FOURCC('L', 'C', 'T', 'N'), OSK_FOURCC('R', 'E', 'F', 'L')};
 
 static int table_ok(int t) {
     if (R.state[t] != 2 || R.size[t] < sizeof(OskRecTableHeader)) return 0;
@@ -92,15 +91,15 @@ static void build_markers(void) {
         }
     }
     apply_pending();
-    for (int t = T_LCTN; t <= T_REFL; t++) { /* only needed for the reduction */
+    for (int t = 0; t < T_COUNT; t++) { /* only needed for the reduction */
         osk_mem_track(OSK_MEM_CORE, -(ptrdiff_t)R.size[t]);
         free(R.buf[t]);
         R.buf[t] = NULL;
         R.state[t] = 0;
     }
     R.built = 1;
-    OSK_LOGI("ui: records ready in %.1f ms: %u map markers, journal tables %s", (double)(osk_time_us() - R.t0) / 1000.0,
-             (unsigned)R.nmarkers, table_ok(T_QUST) && table_ok(T_STRP) ? "ok" : "missing");
+    OSK_LOGI("ui: records ready in %.1f ms: %u map markers (journal uses the quest module's tables)",
+             (double)(osk_time_us() - R.t0) / 1000.0, (unsigned)R.nmarkers);
 }
 
 static void on_read(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
@@ -218,40 +217,24 @@ void osk_ui_map_read_chunk(const OskSaveImage *img) {
 }
 
 /* ------------------------------------------------------------------ journal */
-static const OskRecQust *qust_row(u32 quest) {
-    return table_ok(T_QUST) ? (const OskRecQust *)osk_rec_find(R.buf[T_QUST], quest) : NULL;
-}
-
-/* "<Alias=Foo>" -> "Foo" (the quest module substitutes real names only for the HUD objective). */
-static void strip_alias_tokens(char *dst, u32 cap, const char *src) {
-    char tmp[256];
-    u32 n = 0;
-    while (*src && n + 1 < sizeof tmp) {
-        if (*src == '<') {
-            const char *eq = strchr(src, '='), *gt = strchr(src, '>');
-            if (eq && gt && eq < gt) {
-                for (const char *c = eq + 1; c < gt && n + 1 < sizeof tmp; c++) tmp[n++] = *c;
-                src = gt + 1;
-                continue;
-            }
-        }
-        tmp[n++] = *src++;
-    }
-    tmp[n] = 0;
-    osk_ui_sanitize(dst, cap, tmp);
+static const OskRecQust *qust_row(OskQuestSys *qs, u32 quest) {
+    const void *t = qs ? osk_quest_tables(qs)->qust : NULL;
+    return t ? (const OskRecQust *)osk_rec_find(t, quest) : NULL;
 }
 
 u32 osk_ui_journal_objectives(OskQuestSys *qs, u32 quest, OskUiJournalObjective *out, u32 cap) {
-    const OskRecQust *q = qust_row(quest);
-    if (!qs || !q) return 0;
-    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_rec_list(R.buf[T_QUST], q->objectives, 8);
+    const OskRecQust *q = qust_row(qs, quest);
+    if (!q) return 0;
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_rec_list(osk_quest_tables(qs)->qust, q->objectives, 8);
     u32 n = 0;
+    char text[256];
     for (u32 i = 0; i < q->objectives.count && n < cap; i++) {
         int st = osk_quest_objective_state(qs, quest, o[i].index);
         if (st < 0 || !(st & OSK_QOBJ_DISPLAYED)) continue;
         out[n].index = o[i].index;
         out[n].state = (u8)st;
-        strip_alias_tokens(out[n].text, sizeof out[n].text, strp(o[i].text));
+        osk_quest_objective_text(qs, quest, o[i].index, text, sizeof text); /* <Alias=X> -> filled names */
+        osk_ui_sanitize(out[n].text, sizeof out[n].text, text);
         if (!out[n].text[0]) snprintf(out[n].text, sizeof out[n].text, "OBJECTIVE %u", (unsigned)o[i].index);
         n++;
     }
@@ -259,7 +242,8 @@ u32 osk_ui_journal_objectives(OskQuestSys *qs, u32 quest, OskUiJournalObjective 
 }
 
 u32 osk_ui_journal_build(OskQuestSys *qs, OskUiJournalQuest *out, u32 cap) {
-    if (!qs || !table_ok(T_QUST)) return 0;
+    if (!qs || !osk_quest_tables(qs)->qust) return 0;
+    const void *qt = osk_quest_tables(qs)->qust;
     static u32 forms[2048];
     u32 nt = osk_quest_list_touched(qs, forms, 2048), n = 0;
     for (int pass = 0; pass < 3; pass++) { /* running with objectives, completed, then named in-progress quests */
@@ -267,7 +251,7 @@ u32 osk_ui_journal_build(OskQuestSys *qs, OskUiJournalQuest *out, u32 cap) {
             int done = osk_quest_is_completed(qs, forms[i]);
             int running = osk_quest_is_running(qs, forms[i]);
             if (pass == 0 ? !running || done : pass == 1 ? !done : !running || done) continue;
-            const OskRecQust *q = qust_row(forms[i]);
+            const OskRecQust *q = qust_row(qs, forms[i]);
             if (!q) continue;
             if (pass == 2) { /* no displayed objective yet: list named quests that advanced past stage 0 */
                 int shown_any = 0;
@@ -276,11 +260,11 @@ u32 osk_ui_journal_build(OskQuestSys *qs, OskUiJournalQuest *out, u32 cap) {
                 out[n].form = forms[i];
                 out[n].completed = 0;
                 out[n].objective_count = 0;
-                osk_ui_sanitize(out[n].name, sizeof out[n].name, strp(q->name));
+                osk_ui_sanitize(out[n].name, sizeof out[n].name, osk_quest_strp(qs, q->name));
                 n++;
                 continue;
             }
-            const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_rec_list(R.buf[T_QUST], q->objectives, 8);
+            const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_rec_list(qt, q->objectives, 8);
             u32 shown = 0;
             for (u32 k = 0; k < q->objectives.count; k++) {
                 int st = osk_quest_objective_state(qs, forms[i], o[k].index);
@@ -290,7 +274,7 @@ u32 osk_ui_journal_build(OskQuestSys *qs, OskUiJournalQuest *out, u32 cap) {
             out[n].form = forms[i];
             out[n].completed = (u8)(done != 0);
             out[n].objective_count = (u8)(shown > 255 ? 255 : shown);
-            osk_ui_sanitize(out[n].name, sizeof out[n].name, q->name ? strp(q->name) : osk_quest_name(qs, forms[i]));
+            osk_ui_sanitize(out[n].name, sizeof out[n].name, osk_quest_name(qs, forms[i]));
             n++;
         }
     }

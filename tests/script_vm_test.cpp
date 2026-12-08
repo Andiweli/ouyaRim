@@ -520,6 +520,68 @@ static void test_gc(Env &e) {
     CHECK(all);
 }
 
+
+// Q3: running threads survive save/load (STK2): a thread inside a latent Utility.Wait and a thread paused mid-function
+// by the instruction budget resume where they were. osk_script_reset drops every instance/thread/timer but keeps
+// the classes and natives.
+static void test_threads(Env &e) {
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    CHECK(in != 0);
+    osk_script_call(e.vm, in, nm(e, "Latent"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(var_i(e, in, "total") == 1);
+    e.reports.clear();
+    OskScriptValue a = osk_script_int(1000);
+    osk_script_call(e.vm, in, nm(e, "SumTo"), &a, 1);
+    CHECK(osk_script_run(e.vm, 0, 0, 100) == 100 && e.reports.empty());  // paused mid-loop
+    std::vector<u8> save(64 * 1024);
+    u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    Env e3;
+    CHECK(setup(e3));
+    CHECK(osk_script_load(e3.vm, save.data(), n) == OSK_OK);
+    OskScriptStats st;
+    osk_script_stats(e3.vm, &st);
+    CHECK(st.stacks_restored == 2 && st.stacks_dropped_on_load == 0 && st.stacks_live == 2);
+    // the saved VM saves to the same bytes
+    std::vector<u8> save2(64 * 1024);
+    u32 n2 = osk_script_save(e3.vm, save2.data(), (u32)save2.size());
+    CHECK(n2 == n && std::memcmp(save.data(), save2.data(), n) == 0);
+    OskScriptInst in3 = osk_script_instance_find(e3.vm, 0x1000, 0, osk_script_name(e3.vm, "TestScript"));
+    CHECK(in3 != 0);
+    osk_script_run(e3.vm, 0, 0, 0);
+    CHECK(e3.reports.size() == 1 && e3.reports[0] == 500500);  // the loop finished with its saved registers
+    CHECK(var_i(e3, in3, "total") == 1);
+    // the save also holds the OnUpdate timer registered by test_vm (0.5 s left): it fires first, then the wait ends
+    osk_script_run(e3.vm, 0.7f, 0, 0);
+    CHECK(var_i(e3, in3, "total") == 1001);
+    osk_script_run(e3.vm, 0.4f, 0, 0);
+    CHECK(var_i(e3, in3, "total") == 2);
+    osk_script_stats(e3.vm, &st);
+    CHECK(st.stacks_live == 0 && st.errors == 0);
+    // finish the original too
+    osk_script_run(e.vm, 1.1f, 0, 0);
+
+    // reset: nothing survives, classes stay usable
+    osk_script_call(e3.vm, in3, nm(e3, "Latent"), nullptr, 0);
+    osk_script_call(e3.vm, in3, nm(e3, "StartTimer"), nullptr, 0);
+    osk_script_run(e3.vm, 0, 0, 0);
+    osk_script_reset(e3.vm);
+    osk_script_stats(e3.vm, &st);
+    CHECK(st.instances == 0 && st.stacks_live == 0);
+    CHECK(osk_script_instance_find(e3.vm, 0x1000, 0, osk_script_name(e3.vm, "TestScript")) == 0);
+    osk_script_run(e3.vm, 2.f, 0, 0);  // no timer fires, no thread resumes
+    osk_script_stats(e3.vm, &st);
+    CHECK(st.errors == 0 && st.instances == 0);
+    OskScriptInst fresh = osk_script_instance_create(e3.vm, 0x1000, 0, osk_script_name(e3.vm, "TestScript"));
+    CHECK(fresh != 0 && var_i(e3, fresh, "total") == 0);
+    e3.reports.clear();
+    a = osk_script_int(10);
+    osk_script_call(e3.vm, fresh, nm(e3, "SumTo"), &a, 1);
+    osk_script_run(e3.vm, 0, 0, 0);
+    CHECK(e3.reports.size() == 1 && e3.reports[0] == 55);
+}
+
 #include <chrono>
 static void bench(Env &e) {
     // HOST interpreter throughput on a tight arithmetic/branch loop (SumTo: 5 instructions per iteration).
@@ -540,6 +602,7 @@ int main() {
     test_compiler(e);
     test_vm(e);
     test_gc(e);
+    test_threads(e);
     bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");

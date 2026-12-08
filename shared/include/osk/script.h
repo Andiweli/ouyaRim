@@ -323,8 +323,10 @@ typedef struct OskScrBindFrag {
  *   'INST' u32 count, {u32 form, u16 alias, u32 class(str), u32 state(str), u16 nvars, {u32 name(str), value}}
  *   'ARRY' u32 count, {u32 id, u8 elem, u32 n, value[n]}
  *   'TIMR' u32 count, {u32 inst, f32 remaining, f32 interval, u8 game_time}
- *   'STAK' u32 count, suspended stacks {u32 nframes, {u32 inst, class(str), func(str), u32 pc, u16 nregs,
- *          value[nregs]}, wait state}   (v1: written; restore of stacks is not implemented yet)
+ *   'STAK' u32 count, {u8 state, u32 nframes, {class(str), func(str), u32 pc}}   (v1, call chains only; read+skipped)
+ *   'STK2' u32 count, {u8 state, f32 wait_left, value pending, u32 nframes, {class(str), u32 func_index, func(str),
+ *          u32 pc, u32 reg_base, u32 inst_form, u16 inst_alias, inst_class(str), value self}, u32 nregs,
+ *          value[nregs]}   (Q3: written instead of STAK, restored by osk_script_load)
  * Values in a save: u8 type, then i32/f32/u8 or string index, or (form, alias) for objects, array id. */
 typedef struct OskScrSaveHeader {
     u32 magic, version, size, section_count;

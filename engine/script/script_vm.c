@@ -123,6 +123,7 @@ struct OskScriptVM {
     void (*trace)(void *, u32, u32, u32);
     void *trace_user;
     u32 bn[OSK_SCR_BN_COUNT];
+    int no_gc; /* Q3: set while osk_script_load restores values (half-built stacks are not GC roots yet) */
 };
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -324,6 +325,7 @@ static void mark_value(OskScriptVM *vm, const OskScriptValue *v) {
 }
 
 static void gc(OskScriptVM *vm) {
+    if (vm->no_gc) return;
     vm->st.gc_runs++;
     for (u32 i = 0; i < vm->cfg.max_strings; i++) vm->strs[i].mark = 0;
     for (u32 i = 0; i < vm->cfg.max_arrays; i++) vm->arrs[i].mark = 0;
@@ -1491,21 +1493,38 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
         w_bytes(&w, &rem, 4);
         w_bytes(&w, &iv, 4);
     }
-    /* STAK: v1 records only the call chain of suspended stacks (not restorable yet) */
+    /* STK2 (Q3): live script threads, restorable: state, wait left, pending result, frames (class, function index +
+     * name, pc, register base, instance (form, alias, class), self) and the registers in use. Replaces 'STAK' (v1
+     * call chains only; still read and skipped). */
     u32 ns = 0;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) ns += vm->stacks[i].state != ST_FREE;
-    w_u32(&w, OSK_FOURCC('S', 'T', 'A', 'K'));
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) ns += vm->stacks[i].state != ST_FREE && vm->stacks[i].nframes;
+    w_u32(&w, OSK_FOURCC('S', 'T', 'K', '2'));
     w_u32(&w, ns);
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
         Stack *st = &vm->stacks[i];
-        if (st->state == ST_FREE) continue;
+        if (st->state == ST_FREE || !st->nframes) continue;
         w_u8(&w, st->state);
+        f32 left = st->state == ST_WAIT_TIME ? (f32)(st->wake - vm->time) : 0.f;
+        w_bytes(&w, &left, 4);
+        w_value(&w, vm, st->pending);
         w_u32(&w, st->nframes);
         for (u32 f = 0; f < st->nframes; f++) {
-            w_str(&w, osk_script_name_str(vm, st->frames[f].cls->name));
-            w_str(&w, osk_script_name_str(vm, st->frames[f].fn->name));
-            w_u32(&w, st->frames[f].pc);
+            const Frame *fr = &st->frames[f];
+            Instance *in = inst_get(vm, fr->inst);
+            w_str(&w, osk_script_name_str(vm, fr->cls->name));
+            w_u32(&w, (u32)(fr->fn - funcs(fr->cls)));
+            w_str(&w, osk_script_name_str(vm, fr->fn->name));
+            w_u32(&w, fr->pc);
+            w_u32(&w, fr->base);
+            w_u32(&w, in ? in->form : 0);
+            w_u16(&w, in ? in->alias : 0);
+            w_str(&w, in ? osk_script_name_str(vm, in->cls->name) : "");
+            w_value(&w, vm, fr->self);
         }
+        const Frame *top = &st->frames[st->nframes - 1];
+        u32 nregs = top->base + top->fn->reg_count;
+        w_u32(&w, nregs);
+        for (u32 k = 0; k < nregs; k++) w_value(&w, vm, st->regs[k]);
     }
     if (w.overflow) return 0;
     ((OskScrSaveHeader *)out)->size = w.n;
@@ -1558,12 +1577,80 @@ static OskScriptValue r_value(R *r, OskScriptVM *vm) {
     return v;
 }
 
+/* One STK2 entry. Returns 1 when the thread was restored (0: entry consumed but dropped, e.g. a class changed). */
+static int load_stack(OskScriptVM *vm, R *r) {
+    u8 state = r_u8(r);
+    f32 left;
+    r_bytes(r, &left, 4);
+    OskScriptValue pending = r_value(r, vm);
+    u32 nf = r_u32(r);
+    int ok = nf > 0 && nf <= vm->cfg.max_frames && !r->bad;
+    u32 id = 0;
+    Stack *st = ok ? stack_alloc(vm, &id) : NULL;
+    if (st) st->state = ST_FREE; /* not live (GC, dispatch) until complete */
+    ok = st != NULL;
+    for (u32 f = 0; f < nf && !r->bad; f++) {
+        u16 l;
+        const char *cn = r_str(r, &l);
+        u32 cls_name = name_lookup(vm, cn, l);
+        u32 fidx = r_u32(r);
+        const char *fnn = r_str(r, &l);
+        u32 fn_name = name_lookup(vm, fnn, l);
+        u32 pc = r_u32(r), base = r_u32(r), iform = r_u32(r);
+        u16 ialias = r_u16(r);
+        const char *icn = r_str(r, &l);
+        u32 icls = l ? name_lookup(vm, icn, l) : OSK_SCR_NONE;
+        OskScriptValue self = r_value(r, vm);
+        if (!ok || f >= vm->cfg.max_frames) { ok = 0; continue; }
+        ClassRT *c = cls_name != OSK_SCR_NONE ? load_class(vm, cls_name, 0) : NULL;
+        const OskScrFunc *fn = NULL;
+        if (c && fidx < c->h->func_count && funcs(c)[fidx].name == fn_name) fn = &funcs(c)[fidx];
+        if (!fn) ok = 0;
+        if (ok && (pc >= fn->code_words || base + fn->reg_count > vm->cfg.stack_values)) ok = 0;
+        OskScriptInst inst = icls != OSK_SCR_NONE ? find_instance(vm, iform, ialias, icls) : 0;
+        if (icls != OSK_SCR_NONE && !inst) ok = 0;
+        if (!ok) continue;
+        Frame *fr = &st->frames[f];
+        fr->cls = c;
+        fr->fn = fn;
+        fr->pc = pc;
+        fr->base = base;
+        fr->inst = inst;
+        fr->self = self;
+    }
+    u32 nregs = r_u32(r);
+    if (ok && nregs > vm->cfg.stack_values) ok = 0;
+    for (u32 k = 0; k < nregs && !r->bad; k++) {
+        OskScriptValue v = r_value(r, vm);
+        if (ok) st->regs[k] = v;
+    }
+    if (!ok || r->bad) {
+        if (st) st->state = ST_FREE;
+        OSK_LOGW("script: a saved script thread could not be restored (scripts changed?)");
+        return 0;
+    }
+    st->nframes = nf;
+    st->pending = pending;
+    if (state == ST_WAIT_TIME) {
+        st->state = ST_WAIT_TIME;
+        st->wake = vm->time + (left > 0 ? left : 0);
+    } else if (state == ST_WAIT_LATENT) { /* the engine call it waited on is gone: complete it with its default result */
+        st->state = ST_WAIT_TIME;
+        st->wake = vm->time;
+    } else {
+        st->state = ST_READY;
+    }
+    vm->st.stacks_restored++;
+    return 1;
+}
+
 OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
     R r = {(const u8 *)data, size, 0, 0};
     OskScrSaveHeader h;
     r_bytes(&r, &h, sizeof h);
     if (r.bad || h.magic != OSK_SCR_MAGIC_SAVE || h.version != OSK_SCR_VERSION) return OSK_ERR_FORMAT;
     char name[256];
+    vm->no_gc = 1;
     for (u32 s = 0; s < h.section_count && !r.bad; s++) {
         u32 tag = r_u32(&r), count = r_u32(&r);
         for (u32 i = 0; i < count && !r.bad; i++) {
@@ -1596,6 +1683,8 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 u32 cls = name_lookup(vm, cn, l);
                 OskScriptInst inst = cls != OSK_SCR_NONE ? find_instance(vm, form, alias, cls) : 0;
                 if (inst) timer_set(vm, inst, rem, iv);
+            } else if (tag == OSK_FOURCC('S', 'T', 'K', '2')) {
+                if (!load_stack(vm, &r)) vm->st.stacks_dropped_on_load++;
             } else if (tag == OSK_FOURCC('S', 'T', 'A', 'K')) {
                 u16 l;
                 r_u8(&r);
@@ -1603,12 +1692,43 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 for (u32 f = 0; f < nf && !r.bad; f++) { r_str(&r, &l); r_str(&r, &l); r_u32(&r); }
                 /* v1: suspended stacks are not restored (needs register snapshot; see docs/script/README.md) */
             } else {
+                vm->no_gc = 0;
                 return OSK_ERR_FORMAT;
             }
         }
     }
     (void)name;
+    vm->no_gc = 0;
     return r.bad ? OSK_ERR_FORMAT : OSK_OK;
+}
+
+/* Q3: back to the state right after create + binds (classes, literal maps, natives and the clock stay): every
+ * instance (variables freed), the object map, all stacks (generation bumped so old stack ids die), queued events and
+ * timers go; a GC pass then frees every dynamic string and array (nothing references them any more). */
+void osk_script_reset(OskScriptVM *vm) {
+    if (!vm) return;
+    for (u32 i = 0; i < vm->inst_cap; i++) {
+        Instance *in = &vm->inst[i];
+        if (in->cls && in->vars) osk_heap_free(vm->heap, in->vars);
+        memset(in, 0, sizeof *in);
+    }
+    vm->inst_used = 0;
+    vm->inst_free_scan = 0;
+    memset(vm->objmap_key, 0, sizeof(u64) * vm->objmap_cap);
+    memset(vm->objmap_val, 0, sizeof(u32) * vm->objmap_cap);
+    for (u32 s = 0; s < vm->cfg.max_stacks; s++) {
+        Stack *st = &vm->stacks[s];
+        st->state = ST_FREE;
+        st->nframes = 0;
+        st->wake = 0;
+        st->pending = osk_script_none();
+        st->gen = (u16)(st->gen + 1);
+        if (!st->gen) st->gen = 1;
+    }
+    vm->rr = 0;
+    vm->ev_head = vm->ev_count = 0;
+    memset(vm->timers, 0, sizeof(Timer) * vm->cfg.max_timers);
+    gc(vm);
 }
 
 /* ------------------------------------------------------------------------------------------------ */

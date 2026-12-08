@@ -82,6 +82,11 @@ u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
 
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc) {
     qs->player_location = new_loc;
+    /* 'CLOC' event data (CK "Change Location Event"): R1 actor, L1 old location, L2 new location */
     OskStoryEvent ev = {OSK_FOURCC('C', 'L', 'O', 'C'), OSK_PLAYER_REF, 0, old_loc, new_loc, 0, 0, 0};
-    return osk_quest_story_event(qs, &ev);
+    u32 n = osk_quest_story_event(qs, &ev);
+    qs->q3.loc_changes++;
+    qs->q3.loc_quests_started += n;
+    OSK_LOGI("quest: player location %08x -> %08x: CLOC event started %u quests", (unsigned)old_loc, (unsigned)new_loc, (unsigned)n);
+    return n;
 }

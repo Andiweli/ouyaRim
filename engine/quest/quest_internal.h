@@ -99,7 +99,14 @@ struct OskQuestSys {
     SceneRun scenes[OSK_Q_MAX_SCENES];
     OskQuestQ2Stats q2;
     u32 unknown_funcs[16];   /* first unknown condition functions seen (log once) */
+    /* Q3 */
+    OskQuestWorldFns wf;
+    s32 clock_glob[6];       /* GLOB row of GameYear, GameMonth, GameDay, GameHour, GameDaysPassed, TimeScale (-1 none) */
+    f32 clock_written[6];    /* values last written by osk_quest_sys_sync_clock */
+    int clock_external;      /* sync_clock called: the game owns the clock */
+    OskQuestQ3Stats q3;
 };
+enum { QCLK_YEAR = 0, QCLK_MONTH, QCLK_DAY, QCLK_HOUR, QCLK_DAYS_PASSED, QCLK_TIMESCALE };
 
 /* table helpers */
 static inline const u32 *osk_q_list(const void *tab, OskRecList l, u32 w) { return osk_rec_list(tab, l, w); }
@@ -115,6 +122,10 @@ u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
 int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
+/* Q3 */
+void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer); /* dead flag, dead count, OnDeath to ref + aliases */
+void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap);
+const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref); /* NPC_ row giving race/sex/voice (world fns first) */
 /* Q2 */
 void osk_q2_init(OskQuestSys *qs);
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */

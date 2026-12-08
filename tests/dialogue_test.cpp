@@ -292,7 +292,67 @@ int main() {
     OskQuestQ2Stats st;
     osk_quest_q2_stats(qs, &st);
     CHECK(st.alias_cond_filled == 1 && st.alias_event_filled == 1 && st.scenes_finished == 1 && st.cond_unknown == 0);
+    // Q3: scene lines are shown/voiced only when the speaker (alias 0 = Alvor at (100,0,0) in world 0x3C) is within
+    // hearing range of the listener; the scene advances either way
+    {
+        OskDialogueStats ds0, ds;
+        osk_dialogue_stats(&ds0);
+        CHECK(ds0.scene_heard == 1 && ds0.scene_unheard == 0);  // no listener set: every line is heard
+        auto play_scene = [&](const char *what) {
+            for (int i = 0; i < 60 * 10; i++) osk_dialogue_update(1.f / 60.f, nullptr);  // earlier subtitles expire
+            CHECK(!osk_dialogue_view()->subtitle || !osk_dialogue_view()->subtitle[0]);
+            CHECK(osk_quest_scene_start(qs, SC) == 1);
+            bool sub = false;
+            for (int i = 0; i < 60 * 6; i++) {
+                osk_quest_sys_update(qs, 1.f / 60.f, 0);
+                osk_dialogue_update(1.f / 60.f, nullptr);
+                if (osk_dialogue_view()->subtitle && osk_dialogue_view()->subtitle[0]) sub = true;
+            }
+            CHECK(!osk_quest_scene_playing(qs, SC));  // finished
+            if (osk_quest_scene_playing(qs, SC)) std::printf("  scene still playing (%s)\n", what);
+            return sub;
+        };
+        const f32 far_pos[3] = {100.f + 5000.f, 0, 0}, near_pos[3] = {100.f + 400.f, 0, 0};
+        osk_dialogue_set_listener(far_pos, 0x3C, 0);
+        CHECK(!play_scene("far"));
+        osk_dialogue_stats(&ds);
+        CHECK(ds.scene_unheard == ds0.scene_unheard + 1 && ds.scene_heard == ds0.scene_heard);
+        osk_dialogue_set_listener(near_pos, 0x3C, 0);
+        CHECK(play_scene("near"));
+        osk_dialogue_stats(&ds);
+        CHECK(ds.scene_heard == ds0.scene_heard + 1);
+        osk_dialogue_set_listener(near_pos, 0x99, 0);  // same coordinates, another worldspace
+        CHECK(!play_scene("other world"));
+        osk_dialogue_set_listener(near_pos, 0, 0xCE11);  // in an interior
+        CHECK(!play_scene("interior"));
+        osk_dialogue_stats(&ds);
+        CHECK(ds.scene_unheard == ds0.scene_unheard + 3 && ds.scene_heard == ds0.scene_heard + 1);
+    }
     osk_dialogue_shutdown();
+    // Q3: with the game's actor_position callback, an actor that is not loaded is never heard
+    {
+        osk_dialogue_default_config(&dc);
+        dc.use_audio = 0;
+        static bool loaded;
+        dc.actor_position = [](void *, u32 ref, f32 pos[3]) -> int {
+            if (!loaded || ref != ACHR_A) return 0;
+            pos[0] = 100.f; pos[1] = 0; pos[2] = 0;
+            return 1;
+        };
+        CHECK(osk_dialogue_init(qs, &dc) == OSK_OK);
+        const f32 near_pos[3] = {150.f, 0, 0};
+        osk_dialogue_set_listener(near_pos, 0x3C, 0);
+        OskDialogueStats ds;
+        for (int pass = 0; pass < 2; pass++) {
+            loaded = pass == 1;
+            CHECK(osk_quest_scene_start(qs, SC) == 1);
+            for (int i = 0; i < 60 * 6; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+            CHECK(!osk_quest_scene_playing(qs, SC));
+        }
+        osk_dialogue_stats(&ds);
+        CHECK(ds.scene_unheard == 1 && ds.scene_heard == 1);
+        osk_dialogue_shutdown();
+    }
 
     // H3: line timing from the voice clip. Greeting voice = 1.5 s clip in a synthetic voice pak; mixer unthreaded.
     {

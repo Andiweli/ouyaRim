@@ -188,8 +188,9 @@ void osk_world_set_portal_culling(int enabled);
 
 /* ---------------- reference enable state (W2, contract v1.4 XESP) ----------------
  * External state source (the app wires the quest system; world does not depend on it): return 1 when `form_id` is
- * disabled, 0 when enabled, -1 when unknown. Only "disabled" answers override the converter's initial state and
- * enable-parent chains (see world_enable.c). Called on the main thread from osk_world_update. */
+ * disabled, 0 when enabled, -1 when unknown. Q3: both explicit answers override the converter's initial state and
+ * enable-parent chains (scripts can Enable() initially-disabled persistent refs); -1 keeps them (see world_enable.c).
+ * Called on the main thread from osk_world_update. */
 typedef int (*OskWorldRefStateFn)(void *user, u32 form_id);
 void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user);
 /* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
