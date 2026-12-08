@@ -121,6 +121,8 @@ typedef struct GfxExtraStats {
     u32 translucent_draws;
     u32 point_lights;        /* frame point lights bound */
     u32 ub_binds;            /* material uniform buffer rebinds */
+    u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
+    u32 terrain_draws, terrain_tex_binds;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
@@ -158,7 +160,10 @@ typedef struct GfxSubDraw {
     u16 bone_count;          /* skinned: palette size of this submesh (osk/skin.h OskSkinSubmesh.palette_count) */
     s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
+    u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
 } GfxSubDraw;
+
+#define GFX_MAT_SLOT_NONE 0xFFFFu
 
 /* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
  * variant when the frame has point lights, else the base program. */
@@ -177,6 +182,10 @@ typedef struct GfxMeshObj {
     f32 pos_scale[3], pos_bias[3];
     f32 uv_xform[4];         /* terrain only */
     u32 tri_count;
+    f32 model_bias[3];       /* added to the per-draw uModel translation (rotated by the draw's world): terrain
+                                carries its cell origin + z bias here instead of in the material block, so every
+                                quadrant with the same z step shares one block (E4) */
+    u8 has_model_bias;
 } GfxMeshObj;
 
 typedef struct GfxTextureObj {
@@ -185,6 +194,12 @@ typedef struct GfxTextureObj {
     u16 width, height;
     u8 mips, format, owned;
 } GfxTextureObj;
+
+/* Shared material blocks (gfx_resource.c over engine/gfx/gfx_matpool.c): identical OskShMaterial blocks are
+ * stored once. Acquire returns the GPU pointer (NULL when the pool is exhausted) and the block id. */
+const void *gfx_matblock_acquire(const void *block128, u16 *slot);
+void gfx_matblock_release(u16 slot);
+void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 *pages);
 
 int gfx_resources_init(void);
 void gfx_resources_shutdown(void);
@@ -247,9 +262,15 @@ typedef struct GfxState {
     int prog_clear, prog_text, prog_fade;
     void *clear_tri;     /* static clear triangle vertices */
     f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
+
+    /* diagnostics (E4) */
+    int sort_legacy;          /* ux0:data/opensk/gfx_sort_legacy: pre-E4 mesh sort key (A/B) */
+    u32 gpu_timing_period;    /* osk_gfx_set_gpu_timing / ux0:data/opensk/gfx_gpu_timing */
+    int gpu_timing_frame;     /* the frame being built is a GPU timing sample */
 } GfxState;
 
 extern GfxState g_gfx;
+static inline int gfx_sort_legacy(void) { return g_gfx.sort_legacy; }
 
 /* submit/text internals */
 void gfx_state_reset(void);

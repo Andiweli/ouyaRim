@@ -14,6 +14,7 @@ Bench hooks (not engine API): `gfx_bench.h`.
 | `vita/gfx_program.c` | embedded GXP registry, (vertex layout × blend) program cache, cached uniform/sampler locations |
 | `vita/gfx_resource.c` | `OskGpuApi`: in-place OSKM / OSKT / OSKL, material → program mapping, default texture |
 | `vita/gfx_submit.c` | radix sort by `sort_key`, redundant state filtering, per-draw uniforms |
+| `gfx_matpool.[ch]` | content-addressed refcounted pool for the 128 B material uniform blocks (portable, host-tested) |
 | `vita/gfx_text.c` | 5×7 bitmap font atlas + batched overlay (one draw per frame) |
 | `vita/gfx_bench.c` | bench hooks (raw meshes, off-screen scenes, framebuffer dump) |
 
@@ -108,6 +109,25 @@ See the comment block at the top of `gfx_texlayout.h`; summary:
 6. Cross-check with the converter: 5 Whiterun/farmhouse meshes (STATIC_NM, 44 submeshes) and their 26 swizzled
    UBC1/UBC3 textures from Agent B1's `textures.osk` render correctly in Vita3K through `OskGpuApi`
    (bench quick mode, `window_real.png`).
+
+## State sort, material blocks, diagnostics (E4)
+
+- Opaque passes are re-keyed in `osk_gfx_submit`: meshes `pass | program | diffuse | shared material block id |
+  producer depth`; terrain `pass | program | layer0 | layer1 | layer2 | hash(layer3, layer4)`, then the terrain run
+  is reordered greedily (window 16: next quadrant = the one changing the fewest of the 5 units). Texture units are
+  only rebound when the descriptor differs (per-unit cache across draws and programs).
+- Material blocks (`OskShMaterial`) are shared by content (`gfx_matblock_acquire/release`, 64-block CDRAM pages,
+  up to 16384 blocks). Released blocks stay findable and are recycled only after their last frame retired.
+  Terrain keeps the cell origin + z bias in `GfxMeshObj.model_bias` (added to the per-draw `uModel` translation),
+  so every quadrant with the same z step shares one block.
+- Diagnostics files in `ux0:data/opensk/` (read at init): `gfx_world_order` (producer keys), `gfx_sort_legacy`
+  (pre-E4 mesh key), `gfx_gpu_timing` (sampled GPU timing; contents = period in frames, empty = 30).
+- `osk_gfx_set_gpu_timing(period)`: every `period` frames the previous frame is drained and the sample frame is
+  waited for after `sceGxmEndScene`, so `gpu_frame_ms` (route CSV `gpu_us`, 0 on other frames) is that frame's GPU
+  time alone (EndScene -> fragment done; a lower bound if GXM kicked vertex work mid-scene). Only sample frames
+  stall. Per-draw CPU cost on hardware: `(sort_us + draw_us) / draws` from `osk_gfx_extra_stats()` or the
+  `stats2` log line every 300 frames (sceKernelGetProcessTimeWide, 1 us resolution, summed over ~1000 draws).
+  The Cortex-A9 PMU cycle counter is not readable from user mode on retail firmware, so it is not used.
 
 ## Integration (engine/app)
 ```c

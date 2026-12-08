@@ -11,6 +11,7 @@
 #include <osk/skin.h>
 #include <osk/world.h>
 
+#include "gfx/gfx_matpool.h"
 #include "gfx/gfx_texlayout.h"
 #include "gfx_internal.h"
 
@@ -35,6 +36,53 @@ static GfxRange s_cpu_range;
 static GfxRangeNode s_cpu_nodes[GFX_MAX_MESHES * 2];
 
 static OskGpuTexture s_default_tex, s_default_normal;
+
+/* ---- shared material blocks (E4) --------------------------------------------------------------- */
+/* Every E-ABI submesh used to own a private 128 B OskShMaterial, so the material uniform buffer was rebound on
+ * every mesh change even when the contents were identical. Blocks are now content-addressed and refcounted:
+ * 64-block pages (8 KB) are allocated from CDRAM on demand, up to GFX_MB_MAX_PAGES. */
+#define GFX_MB_PAGE_BLOCKS 64u
+#define GFX_MB_MAX_PAGES 256u /* 16384 blocks, 2 MB */
+static GfxMatPool s_mb;
+static u8 *s_mb_pages[GFX_MB_MAX_PAGES];
+static GfxMatSlot s_mb_slots[GFX_MB_MAX_PAGES * GFX_MB_PAGE_BLOCKS];
+static u32 s_mb_buckets[8192];
+
+static void *mb_page_alloc(void *user, u32 bytes) {
+    (void)user;
+    GfxMem m;
+    if (gfx_mem_alloc(bytes, 16, GFX_POOL_CDRAM, &m) < 0) return NULL;
+    return m.ptr; /* pages live for the renderer's lifetime */
+}
+
+const void *gfx_matblock_acquire(const void *block128, u16 *slot) {
+    u32 s = gfx_matpool_acquire(&s_mb, block128, g_gfx.frame, g_gfx.completed);
+    if (s == GFX_MATPOOL_NONE) {
+        *slot = GFX_MAT_SLOT_NONE;
+        return NULL;
+    }
+    *slot = (u16)s;
+    return gfx_matpool_ptr(&s_mb, s);
+}
+
+void gfx_matblock_release(u16 slot) {
+    if (slot != GFX_MAT_SLOT_NONE) gfx_matpool_release(&s_mb, slot, g_gfx.frame);
+}
+
+void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 *pages) {
+    if (unique_live) *unique_live = s_mb.unique_live;
+    if (refs_live) *refs_live = s_mb.refs_live;
+    if (zero_cached) *zero_cached = s_mb.zero_cached;
+    if (pages) *pages = s_mb.page_count;
+}
+
+static void subs_release_blocks(GfxSubDraw *subs, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+        gfx_matblock_release(subs[i].mat_slot);
+        subs[i].mat_slot = GFX_MAT_SLOT_NONE;
+        subs[i].mat_ub = NULL;
+    }
+}
 static GfxMem s_terrain_ib_mem;
 static u32 s_terrain_ib_count;
 
@@ -321,18 +369,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     m->layout = (u8)h->vertex_format;
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
-    m->mat_mem.node = GFX_NONE;
-    OskShMaterial *blocks = NULL;
-    if (h->submesh_count) {
-        if (gfx_mem_alloc(h->submesh_count * (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &m->mat_mem) < 0) {
-            if (subs) gfx_range_free(&s_cpu_range, node);
-            gfx_handles_free(&s_mesh_h, handle);
-            memset(m, 0, sizeof *m);
-            GFX_LOGE("mesh_create: no GPU memory for material blocks");
-            return 0;
-        }
-        blocks = (OskShMaterial *)m->mat_mem.ptr;
-    }
+    m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
     const u8 *base = (const u8 *)h;
     const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
@@ -367,8 +404,17 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
         d->layer[0] = palette_texture(d, textures);
-        build_material_block(&blocks[i], mt, h->pos_scale, h->pos_bias);
-        d->mat_ub = &blocks[i];
+        OskShMaterial blk;
+        build_material_block(&blk, mt, h->pos_scale, h->pos_bias);
+        d->mat_ub = gfx_matblock_acquire(&blk, &d->mat_slot);
+        if (!d->mat_ub) {
+            subs_release_blocks(subs, i);
+            gfx_range_free(&s_cpu_range, node);
+            gfx_handles_free(&s_mesh_h, handle);
+            memset(m, 0, sizeof *m);
+            GFX_LOGE("mesh_create: material block pool exhausted");
+            return 0;
+        }
         m->tri_count += sm[i].index_count / 3;
     }
     p->kind = PEND_FREE; /* memory ownership moves to the mesh */
@@ -379,9 +425,10 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) {
     int i = gfx_handles_index(&s_mesh_h, mesh);
     if (i < 0) return;
     GfxMeshObj *m = &s_mesh[i];
+    if (m->subs) subs_release_blocks(m->subs, m->sub_count); /* recycled after this frame retires */
     if (m->subs_node != GFX_NONE) gfx_range_free(&s_cpu_range, m->subs_node); /* CPU-only */
     gfx_mem_free_deferred(&m->mem);
-    gfx_mem_free_deferred(&m->mat_mem);
+    if (m->mat_mem.node != GFX_NONE) gfx_mem_free_deferred(&m->mat_mem);
     memset(m, 0, sizeof *m);
     gfx_handles_free(&s_mesh_h, mesh);
 }
@@ -573,17 +620,34 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
     m->uv_xform[1] = h->pos_scale[1] * tile;
     m->uv_xform[2] = h->pos_bias[0] * tile;
     m->uv_xform[3] = h->pos_bias[1] * tile;
-    if (gfx_mem_alloc(4 * (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &m->mat_mem) < 0) {
-        gfx_range_free(&s_cpu_range, node);
-        gfx_handles_free(&s_mesh_h, handle);
-        memset(m, 0, sizeof *m);
-        return 0;
-    }
+    m->mat_mem.node = GFX_NONE;
+    /* The cell origin and z bias go to the per-draw model translation (bias - cam_pos, computed on the CPU in
+     * abi_draw), not into the material block: the block then only depends on the z step, so all quadrants of all
+     * cells share one block (one UB bind for the whole terrain pass). Also better precision: the shader no
+     * longer adds the ~1e5 cell origin to q * scale in float. */
+    memcpy(m->model_bias, h->pos_bias, sizeof m->model_bias);
+    m->has_model_bias = 1;
     int prog = -1;
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && has_blob("terrain_v") && has_blob("terrain_f"))
         prog = gfx_program_get("terrain_v", "terrain_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
     if (prog < 0) prog = gfx_program_get("bringup_terrain_v", "bringup_static_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
-    OskShMaterial *blocks = (OskShMaterial *)m->mat_mem.ptr;
+    /* material block: dequantisation scale + layer uv rows (q.xyz,1) -> uv, 24 repeats per cell side
+     * (docs/visual/TERRAIN_UV.md, same as osk-view --terrain-uv 24): u = (x - cell_x0) * 24/4096,
+     * v = -(y - cell_y0) * 24/4096 (texture v grows south). Identical for the 4 quadrants. */
+    OskShMaterial blk;
+    memset(&blk, 0, sizeof blk);
+    for (int i = 0; i < 3; i++) blk.v[OSK_M_POS_SCALE][i] = h->pos_scale[i];
+    blk.v[OSK_M_POS_BIAS][3] = 1.0f; /* xyz bias -> model_bias */
+    blk.v[OSK_M_EMIT][3] = 1.0f;
+    blk.v[OSK_M_UV][0] = blk.v[OSK_M_UV][1] = 1.0f;
+    {
+        const f32 uvs = 24.0f / (f32)OSK_CELL_SIZE;
+        const f32 x0 = (f32)h->grid_x * (f32)OSK_CELL_SIZE, y0 = (f32)h->grid_y * (f32)OSK_CELL_SIZE;
+        blk.v[OSK_M_EXTRA0][0] = h->pos_scale[0] * uvs;
+        blk.v[OSK_M_EXTRA0][3] = (h->pos_bias[0] - x0) * uvs;
+        blk.v[OSK_M_EXTRA1][1] = -h->pos_scale[1] * uvs;
+        blk.v[OSK_M_EXTRA1][3] = -(h->pos_bias[1] - y0) * uvs;
+    }
     for (int q = 0; q < 4; q++) {
         GfxSubDraw *d = &subs[q];
         d->vb = (const u8 *)h + h->quad[q].vertex_offset;
@@ -594,22 +658,15 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         d->program_pl = d->program_pal = -1;
         d->diffuse = layer_tex ? layer_tex[q][0] : 0;
         for (int l = 0; l < 4; l++) d->layer[l] = layer_tex ? layer_tex[q][l + 1] : 0;
-        /* material block: dequantisation + layer uv rows (q.xyz,1) -> uv, 24 repeats per cell side
-         * (docs/visual/TERRAIN_UV.md, same as osk-view --terrain-uv 24): u = (x - cell_x0) * 24/4096,
-         * v = -(y - cell_y0) * 24/4096 (texture v grows south). */
-        OskShMaterial *b = &blocks[q];
-        memset(b, 0, sizeof *b);
-        for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = h->pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = h->pos_bias[i]; }
-        b->v[OSK_M_POS_BIAS][3] = 1.0f;
-        b->v[OSK_M_EMIT][3] = 1.0f;
-        b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f;
-        const f32 uvs = 24.0f / (f32)OSK_CELL_SIZE;
-        const f32 x0 = (f32)h->grid_x * (f32)OSK_CELL_SIZE, y0 = (f32)h->grid_y * (f32)OSK_CELL_SIZE;
-        b->v[OSK_M_EXTRA0][0] = h->pos_scale[0] * uvs;
-        b->v[OSK_M_EXTRA0][3] = (h->pos_bias[0] - x0) * uvs;
-        b->v[OSK_M_EXTRA1][1] = -h->pos_scale[1] * uvs;
-        b->v[OSK_M_EXTRA1][3] = -(h->pos_bias[1] - y0) * uvs;
-        d->mat_ub = b;
+        d->mat_ub = gfx_matblock_acquire(&blk, &d->mat_slot);
+        if (!d->mat_ub) {
+            subs_release_blocks(subs, (u32)q);
+            gfx_range_free(&s_cpu_range, node);
+            gfx_handles_free(&s_mesh_h, handle);
+            memset(m, 0, sizeof *m);
+            GFX_LOGE("terrain_create: material block pool exhausted");
+            return 0;
+        }
         m->tri_count += s_terrain_ib_count / 3;
     }
     p->kind = PEND_FREE;
@@ -640,6 +697,7 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
     d->diffuse = diffuse;
     d->alpha_ref = alpha_ref;
     d->program_pl = d->program_pal = -1;
+    d->mat_slot = GFX_MAT_SLOT_NONE;
     m->tri_count = index_count / 3;
     return handle;
 }
@@ -690,6 +748,8 @@ int gfx_resources_init(void) {
     s_cpu_arena = (u8 *)malloc(GFX_CPU_ARENA_BYTES);
     if (!s_cpu_arena) return -1;
     gfx_range_init(&s_cpu_range, GFX_CPU_ARENA_BYTES, s_cpu_nodes, OSK_ARRAY_COUNT(s_cpu_nodes));
+    gfx_matpool_init(&s_mb, (u32)sizeof(OskShMaterial), GFX_MB_PAGE_BLOCKS, GFX_MB_MAX_PAGES, s_mb_pages, s_mb_slots,
+                     s_mb_buckets, OSK_ARRAY_COUNT(s_mb_buckets), mb_page_alloc, NULL);
 
     /* default white texture (8x8 RGBA8) */
     GfxMem wm;

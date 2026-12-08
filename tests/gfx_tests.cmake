@@ -7,3 +7,4 @@ target_include_directories(test_gfx_testpak PRIVATE ${OSK_SHARED_INCLUDE} ${OSK_
 add_test(NAME test_gfx_testpak
   COMMAND sh -c "\"$1\" \"$3\" && \"$2\" \"$3\"" sh $<TARGET_FILE:gen_test_pak> $<TARGET_FILE:test_gfx_testpak>
           ${CMAKE_CURRENT_BINARY_DIR}/gfx_test.osk)
+osk_add_test(test_gfx_matpool ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_matpool.c ${OSK_ROOT}/engine/gfx/gfx_matpool.c)

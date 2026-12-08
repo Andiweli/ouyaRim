@@ -66,6 +66,12 @@ typedef struct OskGfxExtraStats {
     u32 sky_draws, skinned_draws, translucent_draws;
     u32 point_lights;        /* point lights bound this frame (0 = no-point-light program variants) */
     u32 ub_binds;            /* material uniform-buffer rebinds */
+    /* E4 */
+    u32 terrain_draws, terrain_tex_binds;  /* terrain quadrant draws and the texture binds they caused */
+    u32 mat_blocks_unique;   /* live shared material blocks (128 B each) */
+    u32 mat_block_refs;      /* submeshes referencing them (unique < refs = blocks deduplicated) */
+    u32 sort_us, draw_us;    /* osk_gfx_submit split: key build + sort, draw loop (sceKernelGetProcessTimeWide,
+                                1 us resolution; per-draw CPU cost = (sort_us + draw_us) / draw_calls on HARDWARE) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -77,6 +83,15 @@ void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1);
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
 void osk_gfx_fade(f32 alpha);
+
+/* Sampled GPU frame timing for benchmark routes on hardware (E4): every `period` frames (0 = off) the renderer
+ * drains the previous frame before building the sample frame and waits for that frame after its scene ends, so
+ * OskRenderStats.gpu_frame_ms (route CSV gpu_us) is set on sample frames only (-1 / 0 elsewhere) and measures
+ * sceGxmEndScene -> fragment completion of that frame alone (a lower bound if GXM kicked vertex work mid-scene).
+ * Only the sample frames are perturbed (CPU waits); other frames keep the normal pipelining. Also enabled at init
+ * by ux0:data/opensk/gfx_gpu_timing (contents = period, empty = 30). OSK_GFX_F_GPU_SYNC_TIMING still times every
+ * frame. */
+void osk_gfx_set_gpu_timing(u32 period);
 
 /* ---- Diagnostics / tooling (bench + loading screens) ---- */
 /* Frame counter of the frame being built (starts at 1) and last frame the GPU has finished. */
