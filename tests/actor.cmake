@@ -7,3 +7,7 @@ if(TARGET osk_actor)
   osk_add_test(test_actor_data ${CMAKE_CURRENT_SOURCE_DIR}/actor_data_test.cpp LIBS osk_actor osk_game osk_asset osk_platform osk_core ZLIB::ZLIB)
   target_compile_options(test_actor_data PRIVATE -O2)
 endif()
+# F4: PACK/ASCH/ADOR/ATTA converter + engine/actor/schedule.c runtime logic over the converted synthetic tables.
+if(TARGET oskc_lib)
+  osk_add_test(oskc_package_test ${CMAKE_CURRENT_SOURCE_DIR}/oskc_package_test.cpp ${OSK_ROOT}/engine/actor/schedule.c LIBS oskc_lib)
+endif()

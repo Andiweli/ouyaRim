@@ -1,0 +1,88 @@
+/* engine/actor/schedule: AI package selection, door routing and the low ("unloaded") schedule simulation used by
+ * engine/actor. Pure functions over the OSKR tables of osk/packages.h ('PACK', 'ASCH', 'ADOR'); no allocation, no
+ * engine dependencies, so it is unit-tested with synthetic tables (tests/actor_schedule_test.c). Owner: Agent F4.
+ *
+ * Model (v1):
+ *  - An actor's current package = the first entry of its 'ASCH' list (priority order) whose schedule covers the game
+ *    time and which is runnable: packages with conditions are skipped unless allowed (conditions are not evaluated
+ *    yet; quest-stage ones are false at game start anyway), so the NPC falls through to its unconditional routine.
+ *  - Schedule window: hour -1 = always; else [hour:minute, + duration) wrapping at 24 h; duration 0 = 1 hour.
+ *    Day of week / month / date filters as stored in PSDT.
+ *  - A location is (world, cell): exterior = (world, 0), interior = (0, cell).
+ *  - Travel between locations goes through 'ADOR' door links one hop at a time (interior -> exterior -> interior).
+ */
+#ifndef OSK_ACTOR_SCHEDULE_H
+#define OSK_ACTOR_SCHEDULE_H
+
+#include <osk/packages.h>
+#include <osk/cell_ext.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct OskSchedTables {
+    const void *pack;   /* 'PACK' payload (required) */
+    const void *asch;   /* 'ASCH' payload (required) */
+    const void *ador;   /* 'ADOR' payload (may be NULL: no door routing, actors teleport between locations) */
+} OskSchedTables;
+
+typedef struct OskSchedLoc {
+    u32 world;          /* exterior worldspace, 0 = interior */
+    u32 cell;           /* interior CELL, 0 = exterior */
+} OskSchedLoc;
+
+static inline int osk_sched_loc_eq(OskSchedLoc a, OskSchedLoc b) { return a.world == b.world && a.cell == b.cell; }
+
+enum { OSK_SCHED_ALLOW_CONDITIONAL = 1u << 0 };
+
+/* Day of week 0 = Sundas .. 6 = Loredas. */
+int osk_sched_window_active(const OskRecPackage *p, f32 hour, int day_of_week);
+
+/* Index of the active entry in row->entries, or -1 (no runnable package: keep doing what you do). */
+int osk_sched_pick(const OskSchedTables *t, const OskRecActorSched *row, f32 hour, int day_of_week, u32 allow);
+
+const OskRecSchedEntry *osk_sched_entry(const OskSchedTables *t, const OskRecActorSched *row, u32 i);
+const OskRecPackage *osk_sched_package(const OskSchedTables *t, u32 pack_form);
+static inline OskSchedLoc osk_sched_entry_loc(const OskRecSchedEntry *e) {
+    OskSchedLoc l = {e->world, e->world ? 0u : e->cell};
+    return l;
+}
+
+/* One door hop from `from` (actor at pos) toward `to`. Prefers a door leading straight to `to` (nearest to pos);
+ * otherwise, from an interior, any door to an exterior. Fills the approach point in `from` (walk here), the exit
+ * point/heading in `*next` (where the actor appears). Returns the door ref form id, 0 when there is no route. */
+u32 osk_sched_route(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3], OskSchedLoc to, f32 approach[3],
+                    OskSchedLoc *next, f32 exit_pos[3], f32 *exit_heading);
+
+/* Low simulation state of a scheduled actor while it is not in the loaded pool. */
+typedef struct OskSimActor {
+    u32 ref;            /* ACHR form id */
+    const OskRecActorSched *row;
+    OskSchedLoc loc;
+    f32 pos[3];
+    f32 heading;
+    s16 entry;          /* active entry index, -1 none */
+    u8 slot;            /* pool slot + 1 while loaded (the loaded actor owns pos/loc), 0 = low */
+    u8 flags;           /* OSK_SIM_F_* */
+} OskSimActor;
+
+enum { OSK_SIM_F_DEFERRED = 1u << 0 };  /* arrival was hidden-arrival deferred (destination visible) */
+
+/* Visibility probe for "teleport when out of view": returns 1 when `pos` in the player's current location would be
+ * visible (the sim then does not make an actor pop in there). NULL = never visible. */
+typedef int (*OskSchedVisibleFn)(void *user, const f32 pos[3]);
+
+/* Low step for one unloaded actor: picks the package for the time and, if its location differs from where the actor
+ * is, moves the actor there at once. Arriving inside `current` (the player's location) from elsewhere at a visible
+ * point: the actor appears at the exit of the door leading into `current` instead (it then walks over once loaded);
+ * with no door route the move is deferred until the point is out of view. Location-less packages are runnable only
+ * for "here" activities (sandbox, wander, wait, eat, sit, sleep, idle marker). Returns 1 when the actor moved. */
+int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int day_of_week, u32 allow, OskSchedLoc current,
+                       OskSchedVisibleFn visible, void *user);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

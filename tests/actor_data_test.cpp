@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <sys/stat.h>
 #include <vector>
@@ -83,7 +84,7 @@ static void load_terrain(OskCollisionWorld *col, s32 gx0, s32 gx1, s32 gy0, s32 
         }
 }
 
-static u32 g_draws_bad = 0, g_draws_total = 0;
+static u32 g_draws_bad = 0, g_draws_total = 0, g_draws_rigid = 0;
 static void run_frames(int n, const OskFrameView &v, const f32 player[3], const OskCollisionWorld *col, OskDrawList *dl) {
     for (int f = 0; f < n; f++) {
         osk_frame_next();
@@ -97,7 +98,8 @@ static void run_frames(int n, const OskFrameView &v, const f32 player[3], const 
         for (u32 i = 0; i < dl->count; i++) {
             g_draws_total++;
             const OskDrawItem &it = dl->items[i];
-            if (!it.bones || !it.world || !it.mesh) { g_draws_bad++; continue; }
+            if (!it.world || !it.mesh) { g_draws_bad++; continue; }
+            if (!it.bones) { g_draws_rigid++; continue; } /* F4: rigid attachment (weapon / shield) */
             for (int k = 0; k < 12; k++)
                 if (!std::isfinite(it.bones[k]) || std::fabs(it.bones[k]) > 1e5f) { g_draws_bad++; break; }
         }
@@ -246,7 +248,7 @@ static int riverwood(OskCollisionWorld *col) {
                 st->palette_bones, st->skin_cache_used, st->spawn_rejected_no_skeleton);
     CHECK(st->active >= 3);
     CHECK(st->draws > 0);
-    CHECK(st->meshes_pending == 0 && st->meshes_resident >= 3 * st->active);
+    CHECK(st->meshes_pending == 0 && st->meshes_resident >= st->active); // creatures (F4) have a single skinned mesh
     CHECK(g_draws_total > 0 && g_draws_bad == 0);
 
     int faced = 0, checked_heads = 0;
@@ -256,7 +258,9 @@ static int riverwood(OskCollisionWorld *col) {
         if (!osk_actors_debug_info(i, &ai)) continue;
         std::printf("  actor %08X npc %08X pos %.0f %.0f %.0f heading %.2f scale %.2f mode %u meshes ready %u failed %u of %u\n", ai.ref_id,
                     ai.npc_id, ai.pos[0], ai.pos[1], ai.pos[2], ai.heading, ai.scale, ai.mode, ai.meshes_ready, ai.meshes_failed, ai.mesh_count);
-        CHECK(ai.model != nullptr && ai.meshes_ready + ai.meshes_failed == ai.mesh_count && ai.meshes_ready >= 3);
+        // humans: body/hands/feet/head; creatures (F4): one mesh. Offscreen actors have no pose yet (model NULL).
+        CHECK(ai.meshes_ready + ai.meshes_failed == ai.mesh_count && ai.meshes_ready >= (ai.bone_count == 99 ? 3u : 1u));
+        CHECK(ai.model != nullptr || ai.bone_count != 99);
         if (ai.mode == 2) {
             f32 want = std::atan2(player[0] - ai.pos[0], player[1] - ai.pos[1]);
             f32 d = std::fabs(std::remainder(want - ai.heading, 6.2831853f));
@@ -278,6 +282,7 @@ static int riverwood(OskCollisionWorld *col) {
         for (u32 m = 0; m < L->meshes.count; m++) {
             std::vector<u8> P;
             if (!read_payload((u64)ml[m * 4] | ((u64)ml[m * 4 + 1] << 32), P)) continue;
+            if (!(((const OskMeshHeader *)P.data())->flags & OSK_MESH_F_SKINNED)) continue; /* shield: static (F4 rigid) */
             std::vector<std::pair<f32, f32>> zr;
             bool face = m == L->meshes.count - 1;
             size_t t0 = tris.size();
@@ -306,6 +311,118 @@ static int riverwood(OskCollisionWorld *col) {
     return 0;
 }
 
+// ---- F4: Riverwood schedules (AI packages): townsfolk outside by day, inside at night, inn in the evening ----
+struct Who { const char *name; u32 ref; };
+static const Who kTown[] = {{"Alvor", 0x13482}, {"Sigrid", 0x13483}, {"Gerdur", 0x13489}, {"Hod", 0x1348A},
+                            {"Faendal", 0x1348C}, {"Sven", 0x13491}};
+static const char *kProcName[] = {"none", "sandbox", "travel", "sleep", "eat", "sit", "idle marker", "patrol", "wander",
+                                  "follow", "escort", "wait", "other"};
+
+static void print_town(const char *when) {
+    std::printf("  %s:\n", when);
+    for (const Who &w : kTown) {
+        OskActorSimInfo si;
+        if (!osk_actors_sim_info(w.ref, &si)) { std::printf("    %-8s no schedule\n", w.name); continue; }
+        std::printf("    %-8s %s %08X pos %.0f %.0f %.0f package %08X (%s)%s\n", w.name, si.world ? "world" : "cell ",
+                    si.world ? si.world : si.cell, si.pos[0], si.pos[1], si.pos[2], si.package, kProcName[si.proc % 13],
+                    si.loaded ? " [loaded]" : "");
+    }
+}
+
+static int count_loaded_scheduled(int print) {
+    int n = 0;
+    for (u32 i = 0; i < 64; i++) {
+        OskActorInfo ai;
+        if (!osk_actors_debug_info(i, &ai) || !ai.package) continue;
+        n++;
+        if (print)
+            std::printf("    loaded %08X package %08X mode %u speed %.0f walk %.2f run %.2f turn %.2f attach %u\n", ai.ref_id,
+                        ai.package, ai.mode, ai.speed, ai.walk_w, ai.run_w, ai.turn_w, ai.attach_count);
+    }
+    return n;
+}
+
+static u32 g_events = 0, g_foot = 0;
+static void on_event(void *, u32, const char *ev, const f32 *) {
+    g_events++;
+    if (std::strncmp(ev, "Foot", 4) == 0 || std::strstr(ev, "FootStep") || std::strstr(ev, "Footstep")) g_foot++;
+}
+
+static void riverwood_schedules(OskCollisionWorld *col) {
+    OskActorConfig ac;
+    osk_actors_default_config(&ac);
+    ac.data_root = g_data.c_str();
+    CHECK(osk_actors_init(&ac) == OSK_OK);
+    const OskActorStats *st = osk_actors_stats();
+    if (!st->sched_actors) { std::printf("riverwood schedules: SKIP (actor_records.osk has no ASCH table)\n"); osk_actors_shutdown(); return; }
+    osk_actors_set_event_callback(on_event, nullptr);
+    load_terrain(col, 3, 6, -13, -10);
+    // Camera on the Riverwood main street looking north-east (forge, Sleeping Giant, Riverwood Trader).
+    f32 eye[3] = {19800.f, -46200.f, 250.f}, at[3] = {21000.f, -45200.f, -60.f};
+    f32 player[3] = {19800.f, -46200.f, -100.f};
+    OskFrameView v;
+    make_view(v, eye, at);
+    OskDrawList dl{};
+
+    osk_actors_set_game_time(12.f, 0);
+    run_frames(2, v, player, col, &dl); // first update evaluates every schedule
+    print_town("12:00 (after the first evaluation)");
+    OskActorSimInfo si;
+    CHECK(osk_actors_sim_info(0x13482, &si) && si.world == 0x3C && si.package == 0x1CB07); // Alvor: AlvorWork8x12 (forge)
+    CHECK(osk_actors_sim_info(0x13483, &si) && si.world == 0x3C);                           // Sigrid: garden / sweep
+    CHECK(osk_actors_sim_info(0x13489, &si) && si.cell == 0x133C7);                         // Gerdur: GerdurEatHome12x1
+    CHECK(osk_actors_sim_info(0x1348A, &si) && si.world == 0x3C);                           // Hod: sawmill sandbox
+    CHECK(osk_actors_sim_info(0x1348C, &si) && si.world == 0x3C);                           // Faendal: FaendalWork7x12
+    CHECK(osk_actors_sim_info(0x13491, &si) && si.cell == 0x133C6);                         // Sven: plays at the inn
+    run_frames(600, v, player, col, &dl);
+    std::printf("riverwood 12:00: active %u (scheduled loaded %u of %u) visible %u draws %u (rigid %u) events %u (footsteps %u) "
+                "sim %u us update %u us\n", st->active, st->sched_loaded, st->sched_actors, st->visible, st->draws, st->attachments,
+                g_events, g_foot, st->sim_us, st->update_us);
+    int day_loaded = count_loaded_scheduled(1);
+    CHECK(day_loaded >= 3); // Alvor, Sigrid, Hod, Faendal are outside within the spawn radius
+    CHECK(g_draws_bad == 0);
+    print_town("12:00 after 10 s");
+
+    // Night: 23:30 -> everyone heads home (AlvorTavernPackage ended at 23:00; DefaultSandboxHomeowner remains).
+    u32 tr0 = st->sched_transitions;
+    osk_actors_set_game_time(23.5f, 0);
+    u64 t0 = osk_time_us();
+    run_frames(1, v, player, col, &dl);
+    u64 jump_us = osk_time_us() - t0;
+    u32 jump_sim = st->sim_us;
+    run_frames(900, v, player, col, &dl); // 15 s: loaded actors walk to their door or vanish out of view
+    print_town("23:30 after 15 s");
+    std::printf("riverwood 23:30: active %u scheduled loaded %u, transitions %u, time-jump frame %llu us (sim %u us)\n", st->active,
+                st->sched_loaded, st->sched_transitions - tr0, (unsigned long long)jump_us, jump_sim);
+    CHECK(osk_actors_sim_info(0x13482, &si) && si.cell == 0x133C8 && !si.loaded); // Alvor at home (Alvor and Sigrid's House)
+    CHECK(osk_actors_sim_info(0x13489, &si) && si.cell == 0x133C7);                // Gerdur sleeps at home
+    CHECK(osk_actors_sim_info(0x1348C, &si) && si.cell == 0x133CA);                // Faendal at home
+    int night_loaded = count_loaded_scheduled(1);
+    CHECK(night_loaded < day_loaded);
+
+    // Evening in the Sleeping Giant Inn (0x133C6) at 21:30: Alvor (tavern 21-23), Hod (inn 19-22), Sven (inn 10-02).
+    osk_actors_set_game_time(21.5f, 0);
+    run_frames(2, v, player, col, &dl);
+    osk_actors_set_location(0, 0x133C6);
+    f32 ieye[3] = {-300.f, -200.f, 120.f}, iat[3] = {0.f, 200.f, 60.f};
+    OskFrameView iv;
+    make_view(iv, ieye, iat);
+    f32 iplayer[3] = {-300.f, -200.f, 0.f};
+    run_frames(120, iv, iplayer, nullptr, &dl);
+    print_town("21:30 inside the Sleeping Giant Inn");
+    std::printf("inn: location cell %08X active %u scheduled loaded %u\n", st->location_cell, st->active, st->sched_loaded);
+    CHECK(st->location_cell == 0x133C6);
+    CHECK(osk_actors_sim_info(0x13482, &si) && si.loaded && si.cell == 0x133C6); // Alvor at the inn
+    CHECK(osk_actors_sim_info(0x1348A, &si) && si.loaded);                        // Hod
+    CHECK(osk_actors_sim_info(0x13491, &si) && si.loaded);                        // Sven
+    CHECK(st->active >= 4);                                                       // + inn residents (Orgnar, Delphine)
+    // Leaving to the exterior: everyone in the inn despawns, the low simulation keeps them.
+    osk_actors_set_location(0x3C, 0);
+    run_frames(2, v, player, col, &dl);
+    CHECK(osk_actors_sim_info(0x13482, &si) && !si.loaded && si.cell == 0x133C6);
+    osk_actors_shutdown();
+}
+
 static void whiterun_bench(int workers) {
     OskActorConfig ac;
     osk_actors_default_config(&ac);
@@ -313,8 +430,11 @@ static void whiterun_bench(int workers) {
     ac.world_form_id = 0x1A26F;
     ac.max_actors = 24;
     ac.lod_dist[0] = ac.lod_dist[1] = ac.lod_dist[2] = 1e9f; /* worst case: every visible actor every frame */
+    ac.spawn_radius = 16000.f; /* F4: at noon part of the market is indoors (schedules); fill the pool from the whole city */
+    ac.despawn_radius = 17000.f;
     ac.jobs_per_update = workers ? 4 : 0;
     CHECK(osk_actors_init(&ac) == OSK_OK);
+    osk_actors_set_game_time(12.f, 0); /* F4: market hours (scheduled vendors are outside) */
     f32 eye[3] = {26500.f, 400.f, -900.f}, at[3] = {26500.f, 1600.f, -1450.f};
     OskFrameView v;
     make_view(v, eye, at);
@@ -376,6 +496,7 @@ int main() {
     osk_collision_set_exterior(col, 1);
 
     riverwood(col);
+    riverwood_schedules(col);
     whiterun_bench(0);
     osk_jobs_init(2);
     whiterun_bench(1);

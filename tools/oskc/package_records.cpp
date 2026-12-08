@@ -379,7 +379,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         u32 used_npc = a.npc;
         std::vector<u32> plist = npc_packages(a.npc, &used_npc);
         if (plist.empty()) continue;
-        std::vector<u32> flat;
+        std::vector<u32> flat, my_packs, my_cells;
+        int my_stay = 0, my_unresolved = 0;
         bool any_loc = false, moves = false;
         u32 lref = 0;
         bool lref_done = false;
@@ -444,27 +445,31 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                 e.world = rp.world;
                 if (e.world) e.flags |= OSK_SCHED_F_EXTERIOR;
                 any_loc = true;
-                used_cells.insert(e.world ? 0 : e.cell);
+                my_cells.push_back(e.world ? 0 : e.cell);
                 bool other_cell = e.world != a.world || (!e.world && e.cell != a.cell);
                 f32 dx = e.pos[0] - a.pos[0], dy = e.pos[1] - a.pos[1];
                 if (other_cell || dx * dx + dy * dy > 1024.f * 1024.f) moves = true;
             } else if (!(e.flags & OSK_SCHED_F_STAY)) {
-                S.entries_unresolved++;
+                my_unresolved++;
                 if (dbg == a.npc) std::fprintf(stderr, "  [unresolved] %08X %s loc %d %08X\n", pf, p.edid.c_str(), p.loc_type, p.loc_form);
                 continue;  // unresolved location (alias, missing ref): the runtime cannot run it
             } else {
-                S.entries_stay++;
+                my_stay++;
             }
-            used_packs.insert(pf);
+            my_packs.push_back(pf);
             const u32 *w = (const u32 *)&e;
             flat.insert(flat.end(), w, w + 8);
-            S.sched_entries++;
             if (dbg == a.npc)
                 std::fprintf(stderr, "ACHR %08X npc %08X(%s) pack %08X %-40s proc %d hour %d dur %d dow %d loc %d %08X -> cell %08X world %X (%.0f %.0f %.0f) r %.0f fl %x conds %zu quest %08X\n",
                              achr, a.npc, npcs[a.npc].edid.c_str(), pf, p.edid.c_str(), proc_class(p.procs), p.hour, p.duration, p.dow,
                              p.loc_type, p.loc_form, e.cell, e.world, e.pos[0], e.pos[1], e.pos[2], e.radius, e.flags, p.conds.size(), p.quest);
         }
-        if (!any_loc) continue;
+        if (!any_loc || !moves) continue;  // actors whose packages all stay near the placement: wander covers them
+        used_packs.insert(my_packs.begin(), my_packs.end());
+        used_cells.insert(my_cells.begin(), my_cells.end());
+        S.sched_entries += (int)my_packs.size();
+        S.entries_stay += my_stay;
+        S.entries_unresolved += my_unresolved;
         OskRecActorSched row{};
         row.npc = used_npc;
         row.flags = moves ? OSK_ASCH_F_MOVES : 0;
@@ -497,6 +502,10 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         r.template_form = p.tmpl;
         r.pkdt_flags = p.pkdt_flags;
         if (!p.conds.empty()) r.flags |= OSK_PACKF_CONDITIONS;
+        for (auto &c : p.conds) {  // GetQuestRunning / GetStage / GetStageDone: no quest runs at game start
+            u32 fn = c[0] & 0xFFFF;
+            if (fn == 56 || fn == 58 || fn == 59) r.flags |= OSK_PACKF_COND_STATIC_FALSE;
+        }
         if (p.quest) r.flags |= OSK_PACKF_QUEST;
         if (p.tmpl) r.flags |= OSK_PACKF_TEMPLATE;
         if (p.type == 19) r.flags |= OSK_PACKF_IS_TEMPLATE;
@@ -510,6 +519,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         S.with_conditions += !p.conds.empty();
         S.quest_owned += p.quest != 0;
         S.alias += (r.flags & OSK_PACKF_ALIAS) != 0;
+        S.static_false += (r.flags & OSK_PACKF_COND_STATIC_FALSE) != 0;
     }
 
     // ---- ADOR: doors with either side in a schedule cell, plus their partners ----
@@ -600,6 +610,23 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         att_meshes.insert(w.model);
         S.attach_npcs++;
     }
+    {   // NPCA shields (biped slot 0x200 without body 0x4): static NIFs drawn rigidly on the SHIELD node
+        std::unordered_map<u64, const std::string *> by_key;
+        for (const auto &m : A.meshes_needed) by_key[osk_path_key(m.c_str())] = &m;
+        for (auto &pl : A.payloads) {
+            if (pl.key != rtab_key(OSK_FOURCC('N', 'P', 'C', 'A'))) continue;
+            const OskRecTableHeader *nh = (const OskRecTableHeader *)pl.bytes.data();
+            const u32 *lists = (const u32 *)(pl.bytes.data() + nh->lists_offset);
+            const OskRecNpcLook *rows = (const OskRecNpcLook *)(pl.bytes.data() + nh->rows_offset);
+            for (u32 i = 0; i < nh->count; i++)
+                for (u32 k = 0; k < rows[i].meshes.count; k++) {
+                    const u32 *e = lists + (size_t)(rows[i].meshes.first + k) * 4;
+                    if (!(e[2] & 0x200u) || (e[2] & 0x4u)) continue;
+                    auto it = by_key.find((u64)e[0] | ((u64)e[1] << 32));
+                    if (it != by_key.end()) att_meshes.insert(*it->second);
+                }
+        }
+    }
     S.attach_meshes = (int)att_meshes.size();
     static_meshes.assign(att_meshes.begin(), att_meshes.end());
 
@@ -611,14 +638,25 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     static const char *kProc[] = {"none", "sandbox", "travel", "sleep", "eat", "sit", "idle marker", "patrol", "wander",
                                   "follow", "escort", "wait", "other"};
     appendf(rep, "\n== packages (F4) ==\n");
-    appendf(rep, "PACK: %d used by schedules (%d with conditions, %d quest-owned, %d alias); classes:", S.packs, S.with_conditions,
-            S.quest_owned, S.alias);
+    appendf(rep, "PACK: %d used by schedules (%d with conditions, %d of them quest-stage/running = false at start, %d quest-owned, "
+            "%d alias); classes:", S.packs, S.with_conditions, S.static_false, S.quest_owned, S.alias);
     for (int i = 0; i < 13; i++)
         if (S.proc_count[i]) appendf(rep, " %s %d", kProc[i], S.proc_count[i]);
+    {
+        std::map<u32, int> fh;
+        for (u32 pf : used_packs)
+            for (auto &c : packs[pf].conds) fh[c[0] & 0xFFFF]++;
+        std::vector<std::pair<int, u32>> v;
+        for (auto &kv : fh) v.push_back({kv.second, kv.first});
+        std::sort(v.rbegin(), v.rend());
+        appendf(rep, "\ncondition functions (index:count):");
+        for (size_t i = 0; i < v.size() && i < 24; i++) appendf(rep, " %u:%d", v[i].second, v[i].first);
+    }
     appendf(rep, "\nASCH: %d scheduled actors (%d move between cells or > 1024 u), %d entries (%d stay), %d unresolved entries dropped\n",
             S.sched_actors, S.sched_moving, S.sched_entries, S.entries_stay, S.entries_unresolved);
     appendf(rep, "ADOR: %d door links (cells used by schedules: %zu); XTEL doors in load order %zu\n", S.doors, used_cells.size(), doors.size());
-    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon, %d unique weapon meshes\n", S.attach_npcs, S.attach_meshes);
+    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon; %d static attachment meshes (weapons + NPCA shields) -> "
+            "actors_static_needed.txt\n", S.attach_npcs, S.attach_meshes);
     if (stats_out) *stats_out = S;
     return true;
 }

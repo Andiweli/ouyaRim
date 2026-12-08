@@ -1,4 +1,4 @@
-/* engine/actor: living NPCs (Agent F3). Spawns actors placed by ACHR records in the loaded exterior cells,
+/* engine/actor: living NPCs (Agent F3; AI packages, schedules, locomotion, attachments: Agent F4). Spawns actors placed by ACHR records in the loaded exterior cells,
  * binds skeleton (anims.osk OSKS) + skinned meshes (actors*.osk, OSK_VF_SKINNED), animates idle/walk with
  * engine/anim, runs a minimal behaviour (idle, wander on collision ground, face the player) and emits skinned
  * OskDrawItems (.bones = per-submesh palette in frame memory).
@@ -11,7 +11,20 @@
  *     osk_actors_build_draws(&view, &draws);                  // append skinned draw items
  * Animation + palette work is split into jobs (core/jobs.h); with no job workers it runs inline.
  * Memory: fixed pool allocated at init (OSK_MEM_ACTORS); per-frame palettes/world matrices from the frame
- * allocator; no heap traffic in the frame loop. */
+ * allocator; no heap traffic in the frame loop.
+ *
+ * F4 additions:
+ *  - AI packages ('PACK'/'ASCH'/'ADOR', osk/packages.h, logic in actor/schedule.h): every scheduled actor has a low
+ *    simulation state (location + position by schedule) that survives unloading; the loaded pool (24, max 64) is
+ *    unchanged. Loaded actors walk to their package location, and leave through door links (or vanish when out of
+ *    view) when the package is in another cell; unloaded actors appear at their package location, never in view.
+ *  - Location: follows engine/world (osk_world_mode / osk_world_current_form) every update; interiors spawn the cell's
+ *    actors (ACTC world 0) plus scheduled actors whose package is there. osk_actors_set_location() overrides (tests).
+ *  - Game time: OskFrameView.time_of_day (engine/env fills it) unless osk_actors_set_game_time() was called.
+ *  - Locomotion: idle / walk / run blended by speed (root-motion speeds of the clips), turning in place with turn
+ *    clips, creature sets (dog, deer/elk, horse, cow, goat, chicken, hare, mudcrab, troll, wolf, draugr).
+ *  - Anim events (footsteps) of locomotion clips through osk_actors_set_event_callback().
+ *  - Rigid attachments ('ATTA' weapons, NPCA shields): static meshes drawn with actor_world * model[bone]. */
 #ifndef OSK_ACTOR_H
 #define OSK_ACTOR_H
 
@@ -34,6 +47,10 @@ typedef struct OskActorConfig {
     f32 wander_radius;       /* max distance from the placement (default 384) */
     u32 jobs_per_update;     /* animation job batches (default 4; 0 = run on the calling thread) */
     int mount_paks;          /* 1 (default): mount records/anims/actors paks from data_root */
+    u32 sim_per_frame;       /* low-simulation actors re-evaluated per update (default 64; all on a time jump) */
+    f32 event_radius;        /* anim events (footsteps) are dispatched for actors closer than this (default 2048) */
+    int start_day_of_week;   /* day of week of GameDaysPassed 0 (0 Sundas..6 Loredas; default 0, unverified) */
+    int run_conditional_packages; /* 0 (default): skip packages with conditions (not evaluated yet) */
 } OskActorConfig;
 
 typedef struct OskActorStats {
@@ -49,6 +66,13 @@ typedef struct OskActorStats {
     u32 palette_bones;       /* palette matrices written this frame */
     u32 skin_cache_used;
     u32 spawn_rejected_no_skeleton; /* placements whose skeleton has no OSKS/clips in anims.osk */
+    u32 sched_actors;        /* actors with a schedule ('ASCH'), low simulation states */
+    u32 sched_loaded;        /* of those, currently in the pool */
+    u32 sched_transitions;   /* location changes (door hops / teleports) since init */
+    u32 attachments;         /* rigid attachment draws last build */
+    u32 events;              /* anim events dispatched last update */
+    u32 location_world, location_cell; /* current location (world for exteriors, cell for interiors) */
+    u32 sim_us;              /* low simulation time last update */
     u32 update_us;           /* osk_actors_update wall time (HOST or target) */
     u32 anim_us;             /* sum of job times (pose + matrices + palettes) */
     f32 anim_ns_per_actor;   /* anim_us / animated, smoothed */
@@ -67,16 +91,41 @@ void osk_actors_update(const OskFrameView *view, const f32 player[3], const stru
 u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 const OskActorStats *osk_actors_stats(void);
 
+/* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
+void osk_actors_set_game_time(f32 hour, u32 day);
+/* Forces the current location (world != 0: exterior worldspace; else interior cell). Once called, engine/world is
+ * no longer polled. Changing location despawns every loaded actor (their schedule state is kept). */
+void osk_actors_set_location(u32 world_form_id, u32 interior_cell);
+
+/* Anim events of loaded actors' locomotion clips (footsteps: "FootLeft", "FootRight", "SoundPlay.FSTWalk..."), main
+ * thread, during osk_actors_update. pos = actor feet. */
+typedef void (*OskActorEventFn)(void *user, u32 ref_id, const char *event, const f32 pos[3]);
+void osk_actors_set_event_callback(OskActorEventFn fn, void *user);
+
 /* Debug / tests: actor i (0..max_actors-1) state. Returns 0 when the slot is free. model points at the actor's
  * model-space bone matrices (3x4, bone_count of its skeleton). */
 typedef struct OskActorInfo {
     u32 ref_id, npc_id;
     f32 pos[3], heading, scale;
-    u32 mode;                /* 0 idle, 1 walk, 2 face player */
+    u32 mode;                /* 0 idle, 1 walk, 2 face player, 3 travel, 4 turn in place */
     u32 bone_count, mesh_count, meshes_ready, meshes_failed;
     const f32 *model;
+    u32 package;             /* active PACK form id (0 none) */
+    f32 speed;               /* current ground speed, units/s */
+    f32 walk_w, run_w, turn_w;
+    u32 attach_count;
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
+
+/* Schedule state of a scheduled actor (loaded or not). Returns 0 when ref has no schedule. */
+typedef struct OskActorSimInfo {
+    u32 world, cell;         /* location (world != 0: exterior) */
+    f32 pos[3];
+    u32 package;             /* active PACK form id (0 none) */
+    u32 proc;                /* OSK_PROC_* of that package */
+    int loaded;              /* in the pool */
+} OskActorSimInfo;
+int osk_actors_sim_info(u32 ref_id, OskActorSimInfo *out);
 
 #ifdef __cplusplus
 }

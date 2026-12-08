@@ -1,7 +1,10 @@
-/* engine/actor: see actor.h. Owner: Agent F3. */
+/* engine/actor: see actor.h. Owner: Agent F3 (pool, skinning, animation jobs); Agent F4 (packages, schedules,
+ * location tracking, locomotion speeds, turning, events, rigid attachments). */
 #include "actor/actor.h"
+#include "actor/schedule.h"
 
 #include <osk/actors.h>
+#include <osk/packages.h>
 #include <osk/hash.h>
 #include <osk/mesh.h>
 #include <osk/skin.h>
@@ -24,48 +27,90 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/collision.h"
+#include "world/world.h"
 
 #define MAX_ACTORS 64
-#define MAX_SETS 8
+#define MAX_SETS 16
 #define MAX_MESHES 8          /* skinned meshes per actor */
 #define MAX_BONES 128         /* skeleton bones per actor (humans 99) */
 #define MAX_JOBS 8
 #define SKIN_SLOTS 192
 #define SKIN_HEAP_BYTES (1024u * 1024u)
 #define SPAWN_CANDIDATES 128
+#define MAX_ATTACH 4          /* rigid attachments per actor */
+#define REMEMBER 64           /* last positions of despawned unscheduled actors */
 
 /* ------------------------------------------------------------------ animation sets (per skeleton) */
 typedef struct AnimSetDesc {
     const char *skeleton;
     const char *idle[3];
     const char *walk[3];
+    const char *run[2];
+    const char *turn_l, *turn_r;
 } AnimSetDesc;
 
-/* Clip choice per skeleton. First key present in the mounted paks wins. */
+#define H "meshes/actors/character/animations/"
+#define C "meshes/actors/canine/animations/"
+/* Clip choice per skeleton. First key present in the mounted paks wins. Creature sets (F4) need the matching
+ * osk-anim lines (tools/oskc/anim_build.cpp kDefaultList). */
 static const AnimSetDesc kSetDescs[] = {
-    {"meshes/actors/character/character assets/skeleton.hkx",
-     {"meshes/actors/character/animations/male/mt_idle.hkx", "meshes/actors/character/animations/mt_idle.hkx", NULL},
-     {"meshes/actors/character/animations/male/mt_walkforward.hkx", "meshes/actors/character/animations/mt_walkforward.hkx", NULL}},
-    {"meshes/actors/character/character assets female/skeleton_female.hkx",
-     {"meshes/actors/character/animations/female/mt_idle.hkx", "meshes/actors/character/animations/mt_idle.hkx", NULL},
-     {"meshes/actors/character/animations/female/mt_walkforward.hkx", "meshes/actors/character/animations/mt_walkforward.hkx", NULL}},
+    {"meshes/actors/character/character assets/skeleton.hkx", {H "male/mt_idle.hkx", H "mt_idle.hkx", NULL},
+     {H "male/mt_walkforward.hkx", H "mt_walkforward.hkx", NULL}, {H "male/mt_runforward.hkx", H "mt_runforward.hkx"},
+     H "mt_turnleft60.hkx", H "mt_turnright60.hkx"},
+    {"meshes/actors/character/character assets female/skeleton_female.hkx", {H "female/mt_idle.hkx", H "mt_idle.hkx", NULL},
+     {H "female/mt_walkforward.hkx", H "mt_walkforward.hkx", NULL}, {H "female/mt_runforward.hkx", H "mt_runforward.hkx"},
+     H "mt_turnleft60.hkx", H "mt_turnright60.hkx"},
     {"meshes/actors/canine/character assets wolf/skeleton.hkx",
-     {"meshes/actors/canine/animations/wolf/mt_idle.hkx", "meshes/actors/canine/animations/mt_idle_wolf.hkx",
-      "meshes/actors/canine/animations/mt_idle.hkx"},
-     {"meshes/actors/canine/animations/wolf/walkforward.hkx", "meshes/actors/canine/animations/walkforward_wolf.hkx",
-      "meshes/actors/canine/animations/walkforward.hkx"}},
+     {C "wolf/mt_idle.hkx", C "mt_idle_wolf.hkx", C "mt_idle.hkx"},
+     {C "wolf/walkforward.hkx", C "walkforward_wolf.hkx", C "walkforward.hkx"}, {C "runforward_wolf.hkx", C "runforward.hkx"},
+     C "turnloopingl.hkx", C "turnloopingr.hkx"},
+    {"meshes/actors/canine/character assets dog/skeleton.hkx", {C "mt_idle.hkx", NULL, NULL}, {C "walkforward.hkx", NULL, NULL},
+     {C "runforward.hkx", NULL}, C "turnloopingl.hkx", C "turnloopingr.hkx"},
     {"meshes/actors/draugr/character assets/skeleton.hkx",
-     {"meshes/actors/draugr/animations/mt_idle.hkx", NULL, NULL},
-     {"meshes/actors/draugr/animations/mt_walkforward.hkx", "meshes/actors/draugr/animations/walkforward.hkx", NULL}},
+     {"meshes/actors/draugr/animations/mtidle.hkx", "meshes/actors/draugr/animations/mt_idle.hkx", NULL},
+     {"meshes/actors/draugr/animations/mtforward.hkx", "meshes/actors/draugr/animations/mt_walkforward.hkx", NULL},
+     {"meshes/actors/draugr/animations/mtfastforward.hkx", NULL}, "meshes/actors/draugr/animations/mtturnleft90.hkx",
+     "meshes/actors/draugr/animations/mtturnright90.hkx"},
+    {"meshes/actors/deer/character assets/skeleton.hkx", {"meshes/actors/deer/animations/mt_idle.hkx", NULL, NULL},
+     {"meshes/actors/deer/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/deer/animations/runforward.hkx", NULL},
+     "meshes/actors/deer/animations/turncannedl90.hkx", NULL},
+    {"meshes/actors/horse/character assets/skeleton.hkx", {"meshes/actors/horse/animations/idle.hkx", NULL, NULL},
+     {"meshes/actors/horse/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/horse/animations/runforward.hkx", NULL},
+     "meshes/actors/horse/animations/turncannedl90.hkx", "meshes/actors/horse/animations/turncannedr90.hkx"},
+    {"meshes/actors/cow/character assets/skeleton.hkx", {"meshes/actors/cow/animations/mt_idle.hkx", NULL, NULL},
+     {"meshes/actors/cow/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/cow/animations/runforward.hkx", NULL},
+     "meshes/actors/cow/animations/turncannedl90.hkx", NULL},
+    {"meshes/actors/goat/character assets/skeleton.hkx", {"meshes/actors/goat/animations/mt_idle.hkx", NULL, NULL},
+     {"meshes/actors/goat/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/goat/animations/runforward.hkx", NULL}, NULL, NULL},
+    {"meshes/actors/ambient/chicken/character assets/skeleton.hkx",
+     {"meshes/actors/ambient/chicken/animations/mt_idle.hkx", NULL, NULL},
+     {"meshes/actors/ambient/chicken/animations/walkforward.hkx", NULL, NULL},
+     {"meshes/actors/ambient/chicken/animations/runforward.hkx", NULL}, NULL, NULL},
+    {"meshes/actors/ambient/hare/character assets/skeleton.hkx", {"meshes/actors/ambient/hare/animations/mt_idle.hkx", NULL, NULL},
+     {"meshes/actors/ambient/hare/animations/walkforward.hkx", NULL, NULL},
+     {"meshes/actors/ambient/hare/animations/runforward.hkx", NULL}, NULL, NULL},
+    {"meshes/actors/mudcrab/character assets/skeleton.hkx", {"meshes/actors/mudcrab/animations/mainidle.hkx", NULL, NULL},
+     {"meshes/actors/mudcrab/animations/forward_walk.hkx", NULL, NULL}, {"meshes/actors/mudcrab/animations/forward_run.hkx", NULL},
+     "meshes/actors/mudcrab/animations/turnleft90.hkx", NULL},
+    {"meshes/actors/troll/character assets/skeleton.hkx", {"meshes/actors/troll/animations/mtidle_standing.hkx", NULL, NULL},
+     {"meshes/actors/troll/animations/mtwalkforward.hkx", NULL, NULL}, {"meshes/actors/troll/animations/mtrunforward.hkx", NULL},
+     NULL, NULL},
 };
+#undef H
+#undef C
+
+enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_COUNT };
 
 typedef struct AnimSet {
     u64 skel_key;
     int ok;
     OskAnimSkeleton skel;
-    OskAnimClip idle, walk;
-    int have_walk;
-    void *mem[3];
+    OskAnimClip clip[CLIP_COUNT];
+    u8 have[CLIP_COUNT];
+    f32 walk_speed, run_speed;  /* root-motion ground speed of the walk / run cycle (units/s, scale 1) */
+    f32 turn_rate;              /* rad/s used when turning in place */
+    f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
+    void *mem[CLIP_COUNT + 1];
 } AnimSet;
 
 /* ------------------------------------------------------------------ skin cache (CPU side of a skinned mesh) */
@@ -88,21 +133,32 @@ typedef struct SkinSlot {
 } SkinSlot;
 
 /* ------------------------------------------------------------------ actors */
-enum { MODE_IDLE = 0, MODE_WALK = 1, MODE_FACE = 2 };
+enum { MODE_IDLE = 0, MODE_WALK = 1, MODE_FACE = 2, MODE_TRAVEL = 3, MODE_TURN = 4 };
+enum { TRAVEL_NONE = 0, TRAVEL_HOME, TRAVEL_DOOR, TRAVEL_VANISH };
 
 typedef struct Actor {
     u32 ref_id, npc_id;
     u8 active, set, mode, on_terrain;
     u8 visible, anim_due, model_valid, mesh_count;
+    u8 travel, after_turn, attach_count, speed_class;
+    s16 sim;                       /* index into G.sims (scheduled actors), -1 none */
+    s16 entry;                     /* active schedule entry */
     f32 pos[3], home[3], heading, scale, radius;
     f32 target[2], timer, walk_w, dist;
+    f32 run_w, turn_w, turn_dir, phase, t_turn, speed;
+    f32 home_radius, hidden_t, blocked_t, sched_t;
     f32 t_idle, t_walk;
     u32 rng;
     u32 last_anim_frame;
+    u32 door_ref;                  /* TRAVEL_DOOR: door to go through */
+    OskSchedLoc door_next;
+    f32 door_exit[3], door_heading;
     OskResMesh res[MAX_MESHES];
     s16 skin[MAX_MESHES];
     OskAnimMat34 *pal[MAX_MESHES]; /* this frame's palettes (frame memory), NULL = not drawn */
     OskAnimMat34 *model;           /* MAX_BONES persistent model matrices */
+    OskResMesh att_res[MAX_ATTACH];
+    u16 att_bone[MAX_ATTACH];
 } Actor;
 
 typedef struct JobBatch {
@@ -112,11 +168,27 @@ typedef struct JobBatch {
     u32 animated, bones;
 } JobBatch;
 
+typedef struct Remember { u32 ref; f32 pos[3], heading; } Remember;
+
 static struct {
     int ok;
     OskActorConfig cfg;
-    void *achr, *npca, *actc;
-    u32 achr_size, npca_size, actc_size;
+    void *achr, *npca, *actc, *actc_int, *pack, *asch, *ador, *atta;
+    u32 achr_size, npca_size, actc_size, actc_int_size, pack_size, asch_size, ador_size, atta_size;
+    u32 actc_world;                /* world the loaded 'actc' belongs to */
+    OskSchedTables sched;
+    OskSimActor *sims;             /* one per 'ASCH' row, same order (sorted by ACHR id) */
+    u32 sim_count, sim_cursor;
+    OskSchedLoc loc;               /* current location */
+    int loc_forced, time_forced;
+    f32 hour, last_eval_hour;
+    u32 day;
+    int dow;
+    const OskFrameView *view;      /* this update's view (visibility probe for the low simulation) */
+    OskActorEventFn event_fn;
+    void *event_user;
+    Remember remember[REMEMBER];
+    u32 remember_next;
     AnimSet sets[MAX_SETS];
     u32 set_count;
     SkinSlot skins[SKIN_SLOTS];
@@ -163,15 +235,23 @@ static f32 wrap_pi(f32 a) {
 static const OskRecActorRef *achr_row(u32 id) { return G.achr ? (const OskRecActorRef *)osk_rec_find(G.achr, id) : NULL; }
 static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcLook *)osk_rec_find(G.npca, id) : NULL; }
 
-static const OskAnimClip *clip_try(const char *const *names, void **mem, OskAnimClip *out, const OskAnimSkeleton *s) {
-    for (int i = 0; i < 3 && names[i]; i++) {
+static int clip_try(const char *const *names, int n, void **mem, OskAnimClip *out, const OskAnimSkeleton *s) {
+    for (int i = 0; i < n && names[i]; i++) {
         u32 size = 0;
         void *p = load_payload(osk_path_key(names[i]), &size);
         if (!p) continue;
-        if (osk_anim_clip_bind(out, p, size) == OSK_OK && osk_anim_clip_matches(out, s)) { *mem = p; return out; }
+        if (osk_anim_clip_bind(out, p, size) == OSK_OK && osk_anim_clip_matches(out, s)) { *mem = p; return 1; }
         free(p);
     }
-    return NULL;
+    return 0;
+}
+
+/* Ground speed of one loop of a locomotion clip from its root motion (0 when the clip has none). */
+static f32 clip_speed(const OskAnimClip *c, const OskAnimSkeleton *s) {
+    if (c->duration <= 0.f) return 0.f;
+    f32 d[3] = {0, 0, 0}, yaw = 0.f;
+    osk_anim_root_motion(c, s, 0.f, c->duration * 0.999f, 1, d, &yaw);
+    return sqrtf(d[0] * d[0] + d[1] * d[1]) / (c->duration * 0.999f);
 }
 
 /* Returns the set index for a skeleton .hkx key, loading it on first use (init only). -1 = unavailable. */
@@ -181,24 +261,44 @@ static int set_for(u64 skel_key, int load) {
     const AnimSetDesc *d = NULL;
     for (u32 i = 0; i < sizeof kSetDescs / sizeof kSetDescs[0]; i++)
         if (osk_path_key(kSetDescs[i].skeleton) == skel_key) d = &kSetDescs[i];
-    if (!d || !load || G.set_count >= MAX_SETS) return -1; /* no clip table for this skeleton (creatures, beast races) */
+    if (!d || !load || G.set_count >= MAX_SETS) return -1; /* no clip table for this skeleton (beast races, ...) */
     AnimSet *S = &G.sets[G.set_count++];
     memset(S, 0, sizeof *S);
     S->skel_key = skel_key;
     u32 size = 0;
-    S->mem[0] = load_payload(skel_key, &size);
-    if (!S->mem[0] || osk_anim_skeleton_bind(&S->skel, S->mem[0], size) != OSK_OK || S->skel.bone_count > MAX_BONES) {
+    S->mem[CLIP_COUNT] = load_payload(skel_key, &size);
+    if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size) != OSK_OK ||
+        S->skel.bone_count > MAX_BONES) {
         OSK_LOGW("actor: skeleton %s missing/invalid in anims.osk", d->skeleton);
         return -1;
     }
-    if (!clip_try(d->idle, &S->mem[1], &S->idle, &S->skel)) {
+    if (!clip_try(d->idle, 3, &S->mem[CLIP_IDLE], &S->clip[CLIP_IDLE], &S->skel)) {
         OSK_LOGW("actor: no idle clip for %s", d->skeleton);
         return -1;
     }
-    S->have_walk = clip_try(d->walk, &S->mem[2], &S->walk, &S->skel) != NULL;
+    S->have[CLIP_IDLE] = 1;
+    S->have[CLIP_WALK] = (u8)clip_try(d->walk, 3, &S->mem[CLIP_WALK], &S->clip[CLIP_WALK], &S->skel);
+    S->have[CLIP_RUN] = (u8)(S->have[CLIP_WALK] && clip_try(d->run, 2, &S->mem[CLIP_RUN], &S->clip[CLIP_RUN], &S->skel));
+    const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
+    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(tl, 1, &S->mem[CLIP_TURN_L], &S->clip[CLIP_TURN_L], &S->skel));
+    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(tr, 1, &S->mem[CLIP_TURN_R], &S->clip[CLIP_TURN_R], &S->skel));
+    S->walk_speed = S->have[CLIP_WALK] ? clip_speed(&S->clip[CLIP_WALK], &S->skel) : 0.f;
+    S->run_speed = S->have[CLIP_RUN] ? clip_speed(&S->clip[CLIP_RUN], &S->skel) : 0.f;
+    if (S->walk_speed < 10.f) S->walk_speed = 80.f;   /* clip without root motion: Skyrim walk speed */
+    if (S->have[CLIP_RUN] && S->run_speed < S->walk_speed * 1.2f) S->run_speed = S->walk_speed * 3.f;
+    if (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) {
+        const OskAnimClip *tc = S->have[CLIP_TURN_L] ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
+        f32 dp[3] = {0, 0, 0}, yaw = 0.f;
+        osk_anim_root_motion(tc, &S->skel, 0.f, tc->duration * 0.999f, 0, dp, &yaw);
+        S->turn_rate = tc->duration > 0.f ? fabsf(yaw) / tc->duration : 0.f;
+    }
+    S->turn_clip_rate = S->turn_rate;
+    if (S->turn_rate < 0.5f || S->turn_rate > 6.f) S->turn_rate = S->turn_clip_rate = 2.0f;
+    if (S->turn_rate < 1.5f) S->turn_rate = 1.5f; /* human 60-degree turns rotate 0.5 rad/s: play them faster */
     S->ok = 1;
-    OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %s)", d->skeleton, S->skel.bone_count, (double)S->idle.duration,
-             S->have_walk ? "yes" : "no");
+    OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %.0f u/s, run %s %.0f u/s, turn %s %.1f rad/s)", d->skeleton,
+             S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration, (double)S->walk_speed, S->have[CLIP_RUN] ? "yes" : "no",
+             (double)S->run_speed, (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) ? "yes" : "no", (double)S->turn_rate);
     return (int)(S - G.sets);
 }
 
@@ -318,13 +418,46 @@ static void skin_pump(void) {  /* re-issue requests refused by a full stream poo
     }
 }
 
+/* ------------------------------------------------------------------ visibility */
+static int sphere_visible(const OskFrameView *v, const f32 c[3], f32 r) {
+    const f32 *m = v->view_proj;
+    f32 cx = m[0] * c[0] + m[1] * c[1] + m[2] * c[2] + m[3];
+    f32 cy = m[4] * c[0] + m[5] * c[1] + m[6] * c[2] + m[7];
+    f32 cz = m[8] * c[0] + m[9] * c[1] + m[10] * c[2] + m[11];
+    f32 cw = m[12] * c[0] + m[13] * c[1] + m[14] * c[2] + m[15];
+    /* plane distances scaled by the row norms (conservative: |row| bound) */
+    f32 nl = sqrtf((m[12] + m[0]) * (m[12] + m[0]) + (m[13] + m[1]) * (m[13] + m[1]) + (m[14] + m[2]) * (m[14] + m[2]));
+    f32 nr = sqrtf((m[12] - m[0]) * (m[12] - m[0]) + (m[13] - m[1]) * (m[13] - m[1]) + (m[14] - m[2]) * (m[14] - m[2]));
+    f32 nb = sqrtf((m[12] + m[4]) * (m[12] + m[4]) + (m[13] + m[5]) * (m[13] + m[5]) + (m[14] + m[6]) * (m[14] + m[6]));
+    f32 nt = sqrtf((m[12] - m[4]) * (m[12] - m[4]) + (m[13] - m[5]) * (m[13] - m[5]) + (m[14] - m[6]) * (m[14] - m[6]));
+    f32 nn = sqrtf(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
+    if (cw + cx < -r * nl || cw - cx < -r * nr || cw + cy < -r * nb || cw - cy < -r * nt) return 0;
+    if (cz < -r * (nn > 0.f ? nn : 1.f) - 1.f) return 0; /* behind the near plane (z in [0,w]) */
+    return 1;
+}
+
 /* ------------------------------------------------------------------ spawn / despawn */
 static f32 ground_z(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
     *ok = 0;
     if (!col) return z_hint;
     f32 z, n[3];
     if (osk_collision_terrain_height(col, x, y, &z, n)) { *ok = 1; return z; }
+    /* interiors / platforms: static collision straight down from just above the hint */
+    OskRayHit hit;
+    f32 o[3] = {x, y, z_hint + 64.f}, d[3] = {0, 0, -1};
+    if (osk_collision_raycast(col, o, d, 256.f, &hit) && hit.normal[2] > 0.5f) { *ok = 1; return hit.point[2]; }
     return z_hint;
+}
+
+static OskSimActor *sim_of(const Actor *a) { return a->sim >= 0 ? &G.sims[a->sim] : NULL; }
+
+static s16 sim_index(u32 ref) {
+    if (!G.asch) return -1;
+    const OskRecActorSched *r = (const OskRecActorSched *)osk_rec_find(G.asch, ref);
+    if (!r) return -1;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)G.asch;
+    u32 i = (u32)(((const u8 *)r - ((const u8 *)G.asch + h->rows_offset)) / sizeof(OskRecActorSched));
+    return i < G.sim_count && G.sims[i].row ? (s16)i : (s16)-1;
 }
 
 static void actor_release(Actor *a) {
@@ -332,10 +465,27 @@ static void actor_release(Actor *a) {
         if (a->res[m]) osk_res_release(a->res[m]);
         if (a->skin[m] >= 0 && G.skins[a->skin[m]].refs) G.skins[a->skin[m]].refs--;
     }
+    for (u32 k = 0; k < a->attach_count; k++)
+        if (a->att_res[k]) osk_res_release(a->att_res[k]);
+    OskSimActor *sm = sim_of(a);
+    if (sm) { /* the low simulation takes over where the actor stands */
+        memcpy(sm->pos, a->pos, sizeof sm->pos);
+        sm->heading = a->heading;
+        sm->loc = G.loc;
+        sm->slot = 0;
+    } else if (a->active) {
+        Remember *r = &G.remember[G.remember_next++ % REMEMBER];
+        r->ref = a->ref_id;
+        memcpy(r->pos, a->pos, sizeof r->pos);
+        r->heading = a->heading;
+    }
     OskAnimMat34 *model = a->model;
     memset(a, 0, sizeof *a);
     a->model = model;
+    a->sim = -1;
 }
+
+static void apply_entry(Actor *a, int entry);
 
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, int set,
                        const OskCollisionWorld *col) {
@@ -345,27 +495,68 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->ref_id = ref_id;
     a->npc_id = r->npc;
     a->set = (u8)set;
+    a->sim = sim_index(ref_id);
+    a->entry = -1;
     memcpy(a->pos, r->pos, sizeof a->pos);
     memcpy(a->home, r->pos, sizeof a->home);
     a->heading = r->rot[2];
+    a->home_radius = G.cfg.wander_radius;
+    OskSimActor *sm = sim_of(a);
+    if (sm) {
+        memcpy(a->pos, sm->pos, sizeof a->pos);
+        a->heading = sm->heading;
+        sm->slot = (u8)(a - G.actors + 1);
+    } else {
+        for (u32 k = 0; k < REMEMBER; k++)
+            if (G.remember[k].ref == ref_id) {
+                memcpy(a->pos, G.remember[k].pos, sizeof a->pos);
+                a->heading = G.remember[k].heading;
+                G.remember[k].ref = 0;
+                break;
+            }
+    }
     a->scale = r->scale * (L->height > 0.f ? L->height : 1.f);
     a->radius = 100.f * a->scale;
     a->rng = ref_id * 2654435761u + 1u;
     a->timer = 1.f + 4.f * rng_f(&a->rng);
-    a->t_idle = rng_f(&a->rng) * G.sets[set].idle.duration;
+    a->t_idle = rng_f(&a->rng) * G.sets[set].clip[CLIP_IDLE].duration;
+    a->sched_t = 0.f;
     int ok = 0;
     f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &ok);
     a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
     if (a->on_terrain) a->pos[2] = gz;
+    const AnimSet *S = &G.sets[set];
     const u32 *ml = osk_rec_list(G.npca, L->meshes, 4);
-    u32 n = L->meshes.count < MAX_MESHES ? L->meshes.count : MAX_MESHES;
-    for (u32 i = 0; i < n; i++) {
+    for (u32 i = 0; i < L->meshes.count; i++) {
         u64 key = (u64)ml[i * 4] | ((u64)ml[i * 4 + 1] << 32);
+        u32 slots = ml[i * 4 + 2];
+        if ((slots & 0x200u) && !(slots & 0x4u)) { /* shield (biped slot 39): static NIF, rigid on the SHIELD node */
+            int b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SHIELD"));
+            if (b >= 0 && a->attach_count < MAX_ATTACH) {
+                a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
+                a->att_bone[a->attach_count++] = (u16)b;
+            }
+            continue;
+        }
+        if (a->mesh_count >= MAX_MESHES) continue;
         a->res[a->mesh_count] = osk_res_mesh_acquire(key, 1.0f);
         a->skin[a->mesh_count] = skin_acquire(key, (u8)set);
         a->mesh_count++;
     }
+    const OskRecList *att = G.atta ? (const OskRecList *)osk_rec_find(G.atta, r->npc) : NULL;
+    if (att) {
+        const u32 *al = osk_rec_list(G.atta, *att, 4);
+        for (u32 i = 0; i < att->count && a->attach_count < MAX_ATTACH; i++) {
+            int b = osk_anim_skeleton_find(&S->skel, al[i * 4 + 2]);
+            if (b < 0) continue;
+            u64 key = (u64)al[i * 4] | ((u64)al[i * 4 + 1] << 32);
+            if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
+            a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
+            a->att_bone[a->attach_count++] = (u16)b;
+        }
+    }
     a->active = 1;
+    if (sm) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
     return 1;
 }
 
@@ -377,35 +568,56 @@ static int is_spawned(u32 ref_id) {
 
 typedef struct Cand { u32 id; f32 d2; } Cand;
 
+static void cand_add(Cand *cand, u32 *nc, u32 id, f32 d2) {
+    if (*nc < SPAWN_CANDIDATES) { cand[*nc].id = id; cand[*nc].d2 = d2; (*nc)++; return; }
+    u32 worst = 0; /* full: replace the farthest candidate */
+    for (u32 i = 1; i < *nc; i++) if (cand[i].d2 > cand[worst].d2) worst = i;
+    if (d2 < cand[worst].d2) { cand[worst].id = id; cand[worst].d2 = d2; }
+}
+
+/* Non-scheduled placements of one ACTC row (scheduled actors spawn from their low state instead). */
+static void cand_from_list(const void *tab, const OskRecList *l, const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
+    const u32 *ids = osk_rec_list(tab, *l, 1);
+    for (u32 k = 0; k < l->count; k++) {
+        const OskRecActorRef *r = achr_row(ids[k]);
+        if (!r || !(r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) || !(r->flags & OSK_ACTOR_F_HAS_LOOK)) continue;
+        if (sim_index(ids[k]) >= 0) continue;
+        f32 dx = r->pos[0] - cam[0], dy = r->pos[1] - cam[1], d2 = dx * dx + dy * dy;
+        if (d2 > r2 || is_spawned(ids[k])) continue;
+        cand_add(cand, nc, ids[k], d2);
+    }
+}
+
 static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
-    f32 sr2 = G.cfg.spawn_radius * G.cfg.spawn_radius, dr2 = G.cfg.despawn_radius * G.cfg.despawn_radius;
+    int interior = G.loc.cell != 0;
+    f32 sr2 = interior ? 1e12f : G.cfg.spawn_radius * G.cfg.spawn_radius, dr2 = G.cfg.despawn_radius * G.cfg.despawn_radius;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
-        if (!a->active) continue;
+        if (!a->active || interior) continue;
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1];
         if (dx * dx + dy * dy > dr2) actor_release(a);
     }
-    if (!G.actc) return;
     Cand cand[SPAWN_CANDIDATES];
     u32 nc = 0;
-    s32 R = (s32)ceilf(G.cfg.spawn_radius / OSK_CELL_SIZE);
-    s32 cgx = (s32)floorf(cam[0] / OSK_CELL_SIZE), cgy = (s32)floorf(cam[1] / OSK_CELL_SIZE);
-    for (s32 gy = cgy - R; gy <= cgy + R; gy++) {
-        for (s32 gx = cgx - R; gx <= cgx + R; gx++) {
-            const OskRecList *l = (const OskRecList *)osk_rec_find(G.actc, osk_rec_grid_key(gx, gy));
-            if (!l) continue;
-            const u32 *ids = osk_rec_list(G.actc, *l, 1);
-            for (u32 k = 0; k < l->count; k++) {
-                const OskRecActorRef *r = achr_row(ids[k]);
-                if (!r || !(r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) || !(r->flags & OSK_ACTOR_F_HAS_LOOK)) continue;
-                f32 dx = r->pos[0] - cam[0], dy = r->pos[1] - cam[1], d2 = dx * dx + dy * dy;
-                if (d2 > sr2 || is_spawned(ids[k])) continue;
-                if (nc < SPAWN_CANDIDATES) { cand[nc].id = ids[k]; cand[nc].d2 = d2; nc++; }
+    if (interior) {
+        const OskRecList *l = G.actc_int ? (const OskRecList *)osk_rec_find(G.actc_int, G.loc.cell) : NULL;
+        if (l) cand_from_list(G.actc_int, l, cam, sr2, cand, &nc);
+    } else if (G.actc && G.actc_world == G.loc.world) {
+        s32 R = (s32)ceilf(G.cfg.spawn_radius / OSK_CELL_SIZE);
+        s32 cgx = (s32)floorf(cam[0] / OSK_CELL_SIZE), cgy = (s32)floorf(cam[1] / OSK_CELL_SIZE);
+        for (s32 gy = cgy - R; gy <= cgy + R; gy++)
+            for (s32 gx = cgx - R; gx <= cgx + R; gx++) {
+                const OskRecList *l = (const OskRecList *)osk_rec_find(G.actc, osk_rec_grid_key(gx, gy));
+                if (l) cand_from_list(G.actc, l, cam, sr2, cand, &nc);
             }
-        }
     }
-    /* nearest first (insertion sort, nc small) */
-    for (u32 i = 1; i < nc; i++) {
+    for (u32 i = 0; i < G.sim_count; i++) { /* scheduled actors whose low state is here */
+        const OskSimActor *sm = &G.sims[i];
+        if (!sm->row || sm->slot || !osk_sched_loc_eq(sm->loc, G.loc)) continue;
+        f32 dx = sm->pos[0] - cam[0], dy = sm->pos[1] - cam[1], d2 = dx * dx + dy * dy;
+        if (d2 <= sr2) cand_add(cand, &nc, sm->ref, d2);
+    }
+    for (u32 i = 1; i < nc; i++) { /* nearest first (insertion sort, nc small) */
         Cand c = cand[i];
         u32 j = i;
         while (j > 0 && cand[j - 1].d2 > c.d2) { cand[j] = cand[j - 1]; j--; }
@@ -414,7 +626,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     u32 spawned = 0;
     for (u32 i = 0; i < nc && spawned < 4; i++) { /* at most 4 spawns per frame (mesh acquire + skin reads) */
         const OskRecActorRef *r = achr_row(cand[i].id);
-        const OskRecNpcLook *L = look_row(r->npc);
+        const OskRecNpcLook *L = r ? look_row(r->npc) : NULL;
         if (!L) continue;
         int set = set_for(L->skeleton_hkx_key, 0);
         if (set < 0) continue;
@@ -436,98 +648,269 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     }
 }
 
+/* ------------------------------------------------------------------ schedules (F4) */
+static u32 sched_allow(void) { return G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0u; }
+
+static int sim_visible(void *user, const f32 pos[3]) {
+    (void)user;
+    if (!G.view) return 0;
+    f32 dx = pos[0] - G.view->cam_pos[0], dy = pos[1] - G.view->cam_pos[1];
+    if (dx * dx + dy * dy > 4000.f * 4000.f && !G.loc.cell) return 0; /* beyond 4000 an exterior arrival is hidden by distance */
+    f32 c[3] = {pos[0], pos[1], pos[2] + 60.f};
+    return sphere_visible(G.view, c, 100.f);
+}
+
+/* New package for a loaded actor: where to wander, or where to go. */
+static void apply_entry(Actor *a, int entry) {
+    a->entry = (s16)entry;
+    a->travel = TRAVEL_NONE;
+    const OskSimActor *sm = sim_of(a);
+    const OskRecSchedEntry *e = sm && entry >= 0 ? osk_sched_entry(&G.sched, sm->row, (u32)entry) : NULL;
+    if (!e) return;
+    const OskRecPackage *p = osk_sched_package(&G.sched, e->package);
+    u8 proc = p ? p->proc : OSK_PROC_SANDBOX;
+    a->speed_class = p ? p->speed : 0;
+    f32 rad = e->radius;
+    switch (proc) {
+    case OSK_PROC_SLEEP: case OSK_PROC_SIT: case OSK_PROC_EAT: case OSK_PROC_WAIT: case OSK_PROC_IDLE_MARKER:
+        rad = 64.f; break; /* no furniture use yet: stand near the spot */
+    case OSK_PROC_TRAVEL: rad = 96.f; break;
+    default: rad = rad < 128.f ? 128.f : rad > 1024.f ? 1024.f : rad; break;
+    }
+    if (e->flags & OSK_SCHED_F_STAY) { /* sandbox where we are */
+        memcpy(a->home, a->pos, sizeof a->home);
+        a->home_radius = rad < 384.f ? rad : 384.f;
+        return;
+    }
+    OskSchedLoc dst = osk_sched_entry_loc(e);
+    a->home_radius = rad;
+    if (!osk_sched_loc_eq(dst, G.loc)) { /* leave: through a door if there is one, else vanish out of view */
+        f32 ap[3];
+        a->door_ref = osk_sched_route(&G.sched, G.loc, a->pos, dst, ap, &a->door_next, a->door_exit, &a->door_heading);
+        a->travel = a->door_ref ? TRAVEL_DOOR : TRAVEL_VANISH;
+        if (a->door_ref) { a->target[0] = ap[0]; a->target[1] = ap[1]; memcpy(a->home, ap, sizeof a->home); }
+        a->mode = MODE_TRAVEL;
+        a->hidden_t = a->blocked_t = 0.f;
+        return;
+    }
+    memcpy(a->home, e->pos, sizeof a->home);
+    f32 dx = e->pos[0] - a->pos[0], dy = e->pos[1] - a->pos[1];
+    if (dx * dx + dy * dy > rad * rad) {
+        a->travel = TRAVEL_HOME;
+        a->target[0] = e->pos[0];
+        a->target[1] = e->pos[1];
+        a->mode = MODE_TRAVEL;
+        a->hidden_t = a->blocked_t = 0.f;
+    }
+}
+
+/* Go through the door / vanish: hand the actor to the low simulation at the other side and free the slot. */
+static void actor_leave(Actor *a, OskSchedLoc loc, const f32 pos[3], f32 heading) {
+    OskSimActor *sm = sim_of(a);
+    if (!sm) return;
+    memcpy(a->pos, pos, sizeof a->pos);
+    a->heading = heading;
+    actor_release(a);       /* writes pos/heading, loc = current */
+    sm->loc = loc;
+    G.stats.sched_transitions++;
+}
+
+static void sim_update(void) {
+    if (!G.sim_count) return;
+    u64 t0 = osk_time_us();
+    f32 dh = G.hour - G.last_eval_hour;
+    while (dh < -12.f) dh += 24.f;
+    while (dh > 12.f) dh -= 24.f;
+    u32 n = G.cfg.sim_per_frame ? G.cfg.sim_per_frame : 64;
+    int first = G.last_eval_hour < -50.f; /* first evaluation: place everyone, nothing is on screen yet */
+    if (fabsf(dh) > 0.25f || first) { n = G.sim_count; G.last_eval_hour = G.hour; } /* clock jump: everyone at once */
+    else if (G.sim_cursor + n >= G.sim_count) G.last_eval_hour = G.hour;
+    if (n > G.sim_count) n = G.sim_count;
+    for (u32 k = 0; k < n; k++) {
+        OskSimActor *sm = &G.sims[G.sim_cursor];
+        G.sim_cursor = (G.sim_cursor + 1) % G.sim_count;
+        if (!sm->row || sm->slot) continue;
+        OskSchedLoc before = sm->loc;
+        if (osk_sched_sim_step(&G.sched, sm, G.hour, G.dow, sched_allow(), G.loc, first ? NULL : sim_visible, NULL) &&
+            !osk_sched_loc_eq(before, sm->loc))
+            G.stats.sched_transitions++;
+    }
+    G.stats.sim_us = (u32)(osk_time_us() - t0);
+}
+
 /* ------------------------------------------------------------------ behaviour */
+static void anim_event(void *user, const OskAnimEvent *ev, const char *text) {
+    Actor *a = (Actor *)user;
+    (void)ev;
+    if (G.event_fn) G.event_fn(G.event_user, a->ref_id, text ? text : "", a->pos);
+    G.stats.events++;
+}
+
+static f32 approach(f32 v, f32 target, f32 k) { return v + (target - v) * (k > 1.f ? 1.f : k); }
+
+/* Picks a wander target around home; returns 1 when accepted. */
+static int pick_wander(Actor *a, const OskCollisionWorld *col) {
+    f32 ang = rng_f(&a->rng) * 6.2831853f, rad = (0.3f + 0.7f * rng_f(&a->rng)) * a->home_radius;
+    f32 tx = a->home[0] + sinf(ang) * rad, ty = a->home[1] + cosf(ang) * rad;
+    f32 dir[3] = {tx - a->pos[0], ty - a->pos[1], 0.f};
+    f32 len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
+    f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 48.f * a->scale};
+    OskRayHit hit;
+    int ok = 0;
+    f32 tz = ground_z(col, tx, ty, a->pos[2], &ok);
+    if (len < 32.f || !ok || fabsf(tz - a->pos[2]) > len * 0.6f || osk_collision_raycast(col, o, dir, len + 32.f, &hit))
+        return 0;
+    a->target[0] = tx;
+    a->target[1] = ty;
+    return 1;
+}
+
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
+    OskSimActor *sm = sim_of(a);
+    /* schedule: re-pick the package every 2 s */
+    if (sm && (a->sched_t -= dt) <= 0.f) {
+        a->sched_t = 2.f;
+        int e = osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, sched_allow());
+        if (e >= 0 && e != a->entry) apply_entry(a, e);
+        if (a->entry >= 0) sm->entry = a->entry;
+    }
     f32 px = player[0] - a->pos[0], py = player[1] - a->pos[1];
     f32 pd = sqrtf(px * px + py * py);
-    if (pd < G.cfg.face_player_radius && fabsf(player[2] - a->pos[2]) < 256.f) a->mode = MODE_FACE;
-    f32 want_w = 0.f;
+    if (a->mode != MODE_TRAVEL && pd < G.cfg.face_player_radius && fabsf(player[2] - a->pos[2]) < 256.f) a->mode = MODE_FACE;
+    f32 want_w = 0.f, want_run = 0.f, want_turn = 0.f;
+    int can_walk = a->on_terrain && col && S->have[CLIP_WALK];
     switch (a->mode) {
     case MODE_IDLE:
         a->timer -= dt;
         if (a->timer <= 0.f) {
-            if (!a->on_terrain || !col || !S->have_walk || G.cfg.wander_radius <= 0.f) { a->timer = 5.f; break; }
-            f32 ang = rng_f(&a->rng) * 6.2831853f, rad = (0.3f + 0.7f * rng_f(&a->rng)) * G.cfg.wander_radius;
-            f32 tx = a->home[0] + sinf(ang) * rad, ty = a->home[1] + cosf(ang) * rad;
-            f32 dir[3] = {tx - a->pos[0], ty - a->pos[1], 0.f};
-            f32 len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
-            f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 48.f * a->scale};
-            OskRayHit hit;
-            int ok = 0;
-            f32 tz = ground_z(col, tx, ty, a->pos[2], &ok);
-            if (len < 32.f || !ok || fabsf(tz - a->pos[2]) > len * 0.6f ||
-                osk_collision_raycast(col, o, dir, len + 32.f, &hit)) {
-                a->timer = 0.5f + rng_f(&a->rng); /* blocked or steep: try another target soon */
-                break;
-            }
-            a->target[0] = tx;
-            a->target[1] = ty;
+            if (!can_walk || a->home_radius <= 0.f) { a->timer = 5.f; break; }
+            if (!pick_wander(a, col)) { a->timer = 0.5f + rng_f(&a->rng); break; } /* blocked or steep: retry soon */
             a->mode = MODE_WALK;
         }
         break;
+    case MODE_TRAVEL:
+        a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
+        if (a->travel == TRAVEL_VANISH) { /* no door route: disappear once nobody looks */
+            if (a->hidden_t > 0.5f) {
+                const OskRecSchedEntry *e = osk_sched_entry(&G.sched, sm->row, (u32)a->entry);
+                actor_leave(a, osk_sched_entry_loc(e), e->pos, a->heading);
+                return;
+            }
+            break;
+        }
+        /* fallthrough */
     case MODE_WALK: {
         f32 dx = a->target[0] - a->pos[0], dy = a->target[1] - a->pos[1];
         f32 d = sqrtf(dx * dx + dy * dy);
-        if (d < 24.f) { a->mode = MODE_IDLE; a->timer = 3.f + 6.f * rng_f(&a->rng); break; }
-        f32 dh = wrap_pi(atan2f(dx, dy) - a->heading), turn = 2.5f * dt;
+        int travel = a->mode == MODE_TRAVEL;
+        f32 arrive = travel ? (a->travel == TRAVEL_DOOR ? 80.f : 48.f) : 24.f;
+        /* "teleport when out of view": a travelling actor nobody sees skips the walk */
+        int snap = travel && (a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
+        if (d < arrive || snap) {
+            if (travel && a->travel == TRAVEL_DOOR) {
+                actor_leave(a, a->door_next, a->door_exit, a->door_heading);
+                return;
+            }
+            if (snap) {
+                a->pos[0] = a->target[0];
+                a->pos[1] = a->target[1];
+                int ok = 0;
+                f32 gz = ground_z(col, a->pos[0], a->pos[1], a->home[2], &ok);
+                a->pos[2] = ok ? gz : a->home[2];
+            }
+            a->mode = MODE_IDLE;
+            a->travel = TRAVEL_NONE;
+            a->timer = 3.f + 6.f * rng_f(&a->rng);
+            break;
+        }
+        if (!can_walk) { a->mode = MODE_IDLE; a->timer = 2.f; break; }
+        f32 dh = wrap_pi(atan2f(dx, dy) - a->heading);
+        if (fabsf(dh) > 1.0f && a->walk_w < 0.2f && (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) {
+            a->after_turn = a->mode; /* turn in place before stepping off */
+            a->mode = MODE_TURN;
+            break;
+        }
+        f32 turn = 2.5f * dt;
         a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
         want_w = fabsf(dh) < 1.2f ? 1.f : 0.3f;
+        if (travel && S->have[CLIP_RUN]) { /* package speed: 0 walk, 1 jog, 2 run, 3 fast walk; long trips jog */
+            static const f32 kRun[4] = {0.f, 0.45f, 1.f, 0.2f};
+            want_run = kRun[a->speed_class & 3];
+            if (d > 1500.f && want_run < 0.45f) want_run = 0.45f;
+        }
+        break;
+    }
+    case MODE_TURN: {
+        f32 dx = a->target[0] - a->pos[0], dy = a->target[1] - a->pos[1];
+        f32 dh = wrap_pi(atan2f(dx, dy) - a->heading);
+        f32 turn = S->turn_rate * dt;
+        a->turn_dir = dh > 0.f ? 1.f : -1.f;
+        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
+        want_turn = 1.f;
+        if (fabsf(dh) < 0.3f) a->mode = a->after_turn ? a->after_turn : MODE_WALK;
         break;
     }
     case MODE_FACE: {
         f32 dh = wrap_pi(atan2f(px, py) - a->heading), turn = 3.0f * dt;
         a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
+        if (fabsf(dh) > 0.2f && (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) { want_turn = 1.f; a->turn_dir = dh > 0.f ? 1.f : -1.f; }
         if (pd > G.cfg.face_player_radius * 1.3f) { a->mode = MODE_IDLE; a->timer = 2.f + 3.f * rng_f(&a->rng); }
         break;
     }
     }
     f32 k = dt * 4.f;
-    a->walk_w += (want_w - a->walk_w) * (k > 1.f ? 1.f : k);
+    a->walk_w = approach(a->walk_w, want_w, k);
     if (a->walk_w < 0.01f && want_w == 0.f) a->walk_w = 0.f;
-    /* clocks + root motion */
-    a->t_idle = osk_anim_time(&S->idle, a->t_idle + dt, 1);
-    if (S->have_walk && a->walk_w > 0.f) {
-        f32 dpos[3] = {0, 0, 0}, dyaw = 0.f;
-        osk_anim_root_motion(&S->walk, &S->skel, a->t_walk, dt, 1, dpos, &dyaw);
-        f32 fwd = dpos[1];
-        if (fabsf(fwd) < 1e-4f) fwd = 80.f * dt; /* clip without root motion: Skyrim walk speed */
-        fwd *= a->walk_w * a->scale;
-        a->t_walk = osk_anim_time(&S->walk, a->t_walk + dt, 1);
+    a->run_w = approach(a->run_w, want_run, dt * 2.f);
+    if (a->run_w < 0.01f && want_run == 0.f) a->run_w = 0.f;
+    a->turn_w = approach(a->turn_w, want_turn, dt * 6.f);
+    if (a->turn_w < 0.01f && want_turn == 0.f) a->turn_w = 0.f;
+    /* clocks */
+    a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+    if (a->turn_w > 0.f) {
+        const OskAnimClip *tc = (a->turn_dir > 0.f ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
+        a->t_turn = osk_anim_time(tc, a->t_turn + dt * (S->turn_clip_rate > 0.f ? S->turn_rate / S->turn_clip_rate : 1.f), 1);
+    }
+    a->speed = 0.f;
+    if (S->have[CLIP_WALK] && a->walk_w > 0.f) {
+        const OskAnimClip *wc = &S->clip[CLIP_WALK], *rc = S->have[CLIP_RUN] ? &S->clip[CLIP_RUN] : wc;
+        f32 rw = S->have[CLIP_RUN] ? a->run_w : 0.f;
+        f32 cycle = wc->duration + (rc->duration - wc->duration) * rw; /* phase-synchronised walk/run */
+        f32 dphase = cycle > 0.f ? dt / cycle : 0.f;
+        /* footsteps: events of the dominant locomotion clip over this step */
+        if (G.event_fn && a->dist < G.cfg.event_radius && a->walk_w > 0.3f) {
+            const OskAnimClip *ec = rw > 0.5f ? rc : wc;
+            osk_anim_events(ec, a->phase * ec->duration, dphase * ec->duration, 1, anim_event, a);
+        }
+        a->phase += dphase;
+        a->phase -= floorf(a->phase);
+        a->t_walk = a->phase * wc->duration;
+        f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * rw) * a->walk_w * a->scale;
+        f32 fwd = v * dt;
         f32 sx = sinf(a->heading), cy = cosf(a->heading);
         f32 nx = a->pos[0] + sx * fwd, ny = a->pos[1] + cy * fwd;
         OskRayHit hit;
         f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx, cy, 0.f};
         int ok = 0;
         f32 gz = ground_z(col, nx, ny, a->pos[2], &ok);
-        if (!ok || (col && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
-            a->mode = MODE_IDLE; /* obstacle or unloaded terrain ahead */
-            a->timer = 1.f + 2.f * rng_f(&a->rng);
-            a->walk_w = 0.f;
+        if (!ok || fabsf(gz - a->pos[2]) > 40.f || (col && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
+            if (a->mode == MODE_TRAVEL) {
+                a->blocked_t += dt; /* keep trying (and snap once out of view) */
+                a->walk_w = 0.f;
+            } else {
+                a->mode = MODE_IDLE; /* obstacle or unloaded terrain ahead */
+                a->timer = 1.f + 2.f * rng_f(&a->rng);
+                a->walk_w = 0.f;
+            }
         } else {
             a->pos[0] = nx;
             a->pos[1] = ny;
             a->pos[2] = gz;
+            a->speed = v;
+            a->blocked_t = 0.f;
         }
     }
-}
-
-/* ------------------------------------------------------------------ visibility */
-static int sphere_visible(const OskFrameView *v, const f32 c[3], f32 r) {
-    const f32 *m = v->view_proj;
-    f32 cx = m[0] * c[0] + m[1] * c[1] + m[2] * c[2] + m[3];
-    f32 cy = m[4] * c[0] + m[5] * c[1] + m[6] * c[2] + m[7];
-    f32 cz = m[8] * c[0] + m[9] * c[1] + m[10] * c[2] + m[11];
-    f32 cw = m[12] * c[0] + m[13] * c[1] + m[14] * c[2] + m[15];
-    /* plane distances scaled by the row norms (conservative: |row| bound) */
-    f32 nl = sqrtf((m[12] + m[0]) * (m[12] + m[0]) + (m[13] + m[1]) * (m[13] + m[1]) + (m[14] + m[2]) * (m[14] + m[2]));
-    f32 nr = sqrtf((m[12] - m[0]) * (m[12] - m[0]) + (m[13] - m[1]) * (m[13] - m[1]) + (m[14] - m[2]) * (m[14] - m[2]));
-    f32 nb = sqrtf((m[12] + m[4]) * (m[12] + m[4]) + (m[13] + m[5]) * (m[13] + m[5]) + (m[14] + m[6]) * (m[14] + m[6]));
-    f32 nt = sqrtf((m[12] - m[4]) * (m[12] - m[4]) + (m[13] - m[5]) * (m[13] - m[5]) + (m[14] - m[6]) * (m[14] - m[6]));
-    f32 nn = sqrtf(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
-    if (cw + cx < -r * nl || cw - cx < -r * nr || cw + cy < -r * nb || cw - cy < -r * nt) return 0;
-    if (cz < -r * (nn > 0.f ? nn : 1.f) - 1.f) return 0; /* behind the near plane (z in [0,w]) */
-    return 1;
 }
 
 /* ------------------------------------------------------------------ animation jobs */
@@ -541,11 +924,26 @@ static void anim_job(void *arg) {
         const AnimSet *S = &G.sets[a->set];
         if (a->anim_due) {
             osk_anim_pose_bind(&S->skel, b->pa);
-            osk_anim_sample(&S->idle, a->t_idle, b->pa);
-            if (S->have_walk && a->walk_w > 0.f) {
+            osk_anim_sample(&S->clip[CLIP_IDLE], a->t_idle, b->pa);
+            if (a->turn_w > 0.f) {
+                int left = a->turn_dir > 0.f;
+                const OskAnimClip *tc = (left ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
                 osk_anim_pose_bind(&S->skel, b->pb);
-                osk_anim_sample(&S->walk, a->t_walk, b->pb);
-                osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
+                osk_anim_sample(tc, a->t_turn, b->pb);
+                osk_anim_blend(b->pa, b->pa, b->pb, a->turn_w, S->skel.bone_count);
+            }
+            if (S->have[CLIP_WALK] && a->walk_w > 0.f) {
+                osk_anim_pose_bind(&S->skel, b->pb);
+                osk_anim_sample(&S->clip[CLIP_WALK], a->phase * S->clip[CLIP_WALK].duration, b->pb);
+                if (S->have[CLIP_RUN] && a->run_w > 0.f) {
+                    /* pa = lerp(idle(+turn), walk, walk_w), then run on top (phase-synchronised) */
+                    osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
+                    osk_anim_pose_bind(&S->skel, b->pb);
+                    osk_anim_sample(&S->clip[CLIP_RUN], a->phase * S->clip[CLIP_RUN].duration, b->pb);
+                    osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w * a->run_w, S->skel.bone_count);
+                } else {
+                    osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
+                }
             }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
             a->model_valid = 1;
@@ -563,6 +961,35 @@ static void anim_job(void *arg) {
     b->us = osk_time_us() - t0;
 }
 
+/* ------------------------------------------------------------------ location + tables */
+static void *load_actc(u32 world, u32 *size) {
+    return load_payload(osk_synth_key(OSK_ASSET_RECORDS, OSK_ACTOR_KIND_CELLS, world, 0), size);
+}
+
+static void set_location(OskSchedLoc loc) {
+    if (osk_sched_loc_eq(loc, G.loc)) return;
+    for (u32 i = 0; i < G.cfg.max_actors; i++)
+        if (G.actors[i].active) actor_release(&G.actors[i]);
+    /* actors were standing in the old location: actor_release already wrote loc = old G.loc */
+    G.loc = loc;
+    if (loc.world && loc.world != G.actc_world) {
+        if (G.actc) { G.tracked -= G.actc_size; free(G.actc); }
+        G.actc = load_actc(loc.world, &G.actc_size);
+        G.actc_world = G.actc ? loc.world : 0;
+    }
+    OSK_LOGI("actor: location %s %08x", loc.cell ? "interior" : "world", (unsigned)(loc.cell ? loc.cell : loc.world));
+}
+
+static void poll_location(void) {
+    if (G.loc_forced) return;
+    int mode = osk_world_mode();
+    if (mode == 0) return; /* world closed (tests, load time): keep the configured world */
+    OskSchedLoc l = {0, 0};
+    if (mode == 2) l.cell = osk_world_current_form();
+    else l.world = osk_world_current_form();
+    set_location(l);
+}
+
 /* ------------------------------------------------------------------ API */
 void osk_actors_default_config(OskActorConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
@@ -578,6 +1005,9 @@ void osk_actors_default_config(OskActorConfig *cfg) {
     cfg->wander_radius = 384.f;
     cfg->jobs_per_update = 4;
     cfg->mount_paks = 1;
+    cfg->sim_per_frame = 64;
+    cfg->event_radius = 2048.f;
+    cfg->start_day_of_week = 0;
 }
 
 static void mount_if(const char *name, u64 probe_key) {
@@ -588,26 +1018,71 @@ static void mount_if(const char *name, u64 probe_key) {
     else OSK_LOGW("actor: missing pak %s", path);
 }
 
+static void sims_init(void) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)G.asch;
+    G.sim_count = h->count;
+    G.sims = (OskSimActor *)calloc(G.sim_count ? G.sim_count : 1, sizeof(OskSimActor));
+    if (!G.sims) { G.sim_count = 0; return; }
+    G.tracked += sizeof(OskSimActor) * G.sim_count;
+    const u32 *keys = (const u32 *)((const u8 *)G.asch + h->keys_offset);
+    const OskRecActorSched *rows = (const OskRecActorSched *)((const u8 *)G.asch + h->rows_offset);
+    u32 n = 0;
+    for (u32 i = 0; i < h->count; i++) {
+        const OskRecActorRef *r = achr_row(keys[i]);
+        if (!r || !(r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) || !(r->flags & OSK_ACTOR_F_HAS_LOOK)) continue;
+        OskSimActor *sm = &G.sims[i];
+        sm->ref = keys[i];
+        sm->row = &rows[i];
+        sm->loc.world = r->world;
+        sm->loc.cell = r->world ? 0 : r->cell;
+        memcpy(sm->pos, r->pos, sizeof sm->pos);
+        sm->heading = r->rot[2];
+        sm->entry = -1;
+        n++;
+    }
+    G.stats.sched_actors = n;
+}
+
 OskResult osk_actors_init(const OskActorConfig *cfg) {
     memset(&G, 0, sizeof G);
     G.cfg = *cfg;
     if (G.cfg.max_actors == 0 || G.cfg.max_actors > MAX_ACTORS) G.cfg.max_actors = G.cfg.max_actors ? MAX_ACTORS : 24;
     if (G.cfg.jobs_per_update > MAX_JOBS) G.cfg.jobs_per_update = MAX_JOBS;
+    if (G.cfg.event_radius <= 0.f) G.cfg.event_radius = 2048.f;
+    for (u32 i = 0; i < MAX_ACTORS; i++) G.actors[i].sim = -1;
     if (cfg->mount_paks) {
-        /* actor_records.osk (F3 tables only) overrides/extends records.osk */
+        /* actor_records.osk (F3/F4 tables only) overrides/extends records.osk */
         mount_if("records.osk", rtab(OSK_FOURCC('A', 'C', 'H', 'R')));
-        mount_if("actor_records.osk", rtab(OSK_FOURCC('A', 'C', 'H', 'R')));
+        mount_if("actor_records.osk", rtab(OSK_FOURCC('A', 'S', 'C', 'H')));
         mount_if("anims.osk", osk_path_key(kSetDescs[0].skeleton));
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
+        mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
+        mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
     }
     G.achr = load_payload(rtab(OSK_FOURCC('A', 'C', 'H', 'R')), &G.achr_size);
     G.npca = load_payload(rtab(OSK_FOURCC('N', 'P', 'C', 'A')), &G.npca_size);
-    G.actc = load_payload(osk_synth_key(OSK_ASSET_RECORDS, OSK_ACTOR_KIND_CELLS, cfg->world_form_id, 0), &G.actc_size);
-    if (!G.achr || !G.npca || !G.actc) {
+    G.actc = load_actc(cfg->world_form_id, &G.actc_size);
+    G.actc_world = G.actc ? cfg->world_form_id : 0;
+    G.actc_int = load_actc(0, &G.actc_int_size);
+    G.loc.world = cfg->world_form_id;
+    if (!G.achr || !G.npca || (!G.actc && !G.actc_int)) {
         OSK_LOGW("actor: actor tables missing (ACHR %p NPCA %p ACTC %p): no actors", G.achr, G.npca, G.actc);
         return OSK_OK;
     }
+    G.pack = load_payload(rtab(OSK_FOURCC('P', 'A', 'C', 'K')), &G.pack_size);
+    G.asch = load_payload(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), &G.asch_size);
+    G.ador = load_payload(rtab(OSK_FOURCC('A', 'D', 'O', 'R')), &G.ador_size);
+    G.atta = load_payload(rtab(OSK_FOURCC('A', 'T', 'T', 'A')), &G.atta_size);
+    if (!G.pack || !G.asch) {
+        OSK_LOGW("actor: no package tables (PACK %p ASCH %p): actors stay at their placements", G.pack, G.asch);
+        free(G.pack); free(G.asch); G.pack = G.asch = NULL;
+    }
+    G.sched.pack = G.pack;
+    G.sched.asch = G.asch;
+    G.sched.ador = G.ador;
+    G.hour = 12.f;
+    G.dow = G.cfg.start_day_of_week % 7;
     G.heap_mem = malloc(SKIN_HEAP_BYTES);
     G.model_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES * G.cfg.max_actors + 16);
     G.poses = (OskAnimPose *)malloc(sizeof(OskAnimPose) * 2 * MAX_JOBS + 16);
@@ -616,23 +1091,31 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * G.cfg.max_actors + sizeof(OskAnimPose) * 2 * MAX_JOBS;
     for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].model = G.model_mem + (size_t)i * MAX_BONES;
     for (u32 j = 0; j < MAX_JOBS; j++) { G.batches[j].pa = &G.poses[2 * j]; G.batches[j].pb = &G.poses[2 * j + 1]; }
-    /* index this world's placements, load the animation sets they need */
-    const OskRecTableHeader *ch = (const OskRecTableHeader *)G.actc;
-    const OskRecList *rows = (const OskRecList *)((const u8 *)G.actc + ch->rows_offset);
-    for (u32 c = 0; c < ch->count; c++) {
-        const u32 *ids = osk_rec_list(G.actc, rows[c], 1);
-        for (u32 k = 0; k < rows[c].count; k++) {
-            const OskRecActorRef *r = achr_row(ids[k]);
-            if (!r) continue;
-            G.stats.placements_world++;
-            const OskRecNpcLook *L = (r->flags & OSK_ACTOR_F_HAS_LOOK) ? look_row(r->npc) : NULL;
-            if (!L || set_for(L->skeleton_hkx_key, 1) < 0) G.stats.spawn_rejected_no_skeleton++;
+    /* index the placements of this world + interiors, load the animation sets they need */
+    const void *tabs[2] = {G.actc, G.actc_int};
+    for (int t = 0; t < 2; t++) {
+        if (!tabs[t]) continue;
+        const OskRecTableHeader *ch = (const OskRecTableHeader *)tabs[t];
+        const OskRecList *rows = (const OskRecList *)((const u8 *)tabs[t] + ch->rows_offset);
+        for (u32 c = 0; c < ch->count; c++) {
+            const u32 *ids = osk_rec_list(tabs[t], rows[c], 1);
+            for (u32 k = 0; k < rows[c].count; k++) {
+                const OskRecActorRef *r = achr_row(ids[k]);
+                if (!r) continue;
+                if (t == 0) G.stats.placements_world++;
+                const OskRecNpcLook *L = (r->flags & OSK_ACTOR_F_HAS_LOOK) ? look_row(r->npc) : NULL;
+                if (!L || set_for(L->skeleton_hkx_key, 1) < 0) G.stats.spawn_rejected_no_skeleton++;
+            }
         }
     }
+    if (G.asch) sims_init();
+    G.tracked += G.actc_int_size + G.pack_size + G.asch_size + G.ador_size + G.atta_size;
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)G.tracked);
     G.ok = 1;
-    OSK_LOGI("actor: %u placements in world %08x, %u anim sets, %u without skeleton/clips, %u KB", G.stats.placements_world,
-             (unsigned)cfg->world_form_id, G.set_count, G.stats.spawn_rejected_no_skeleton, (unsigned)(G.tracked >> 10));
+    G.last_eval_hour = -100.f; /* first update evaluates every schedule */
+    OSK_LOGI("actor: %u placements in world %08x, %u anim sets, %u without skeleton/clips, %u scheduled, %u KB",
+             G.stats.placements_world, (unsigned)cfg->world_form_id, G.set_count, G.stats.spawn_rejected_no_skeleton,
+             G.stats.sched_actors, (unsigned)(G.tracked >> 10));
     return OSK_OK;
 }
 
@@ -642,31 +1125,61 @@ void osk_actors_shutdown(void) {
             if (G.actors[i].active) actor_release(&G.actors[i]);
     }
     for (u32 i = 0; i < G.set_count; i++)
-        for (int k = 0; k < 3; k++) free(G.sets[i].mem[k]);
-    free(G.achr); free(G.npca); free(G.actc);
+        for (int k = 0; k <= CLIP_COUNT; k++) free(G.sets[i].mem[k]);
+    free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
+    free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
     free(G.heap_mem); free(G.model_mem); free(G.poses);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
+}
+
+void osk_actors_set_game_time(f32 hour, u32 day) {
+    G.time_forced = 1;
+    G.hour = hour;
+    G.day = day;
+    G.dow = (int)((day + (u32)G.cfg.start_day_of_week) % 7u);
+}
+
+void osk_actors_set_location(u32 world, u32 interior_cell) {
+    G.loc_forced = 1;
+    OskSchedLoc l = {world, world ? 0u : interior_cell};
+    if (G.ok) set_location(l);
+    else G.loc = l;
+}
+
+void osk_actors_set_event_callback(OskActorEventFn fn, void *user) {
+    G.event_fn = fn;
+    G.event_user = user;
 }
 
 void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskCollisionWorld *col, f32 dt) {
     if (!G.ok) return;
     u64 t0 = osk_time_us();
     G.frame++;
+    G.view = v;
+    if (!G.time_forced) G.hour = v->time_of_day;
+    poll_location();
     const f32 *cam = v->cam_pos;
     const f32 *player = player_in ? player_in : cam;
-    skin_pump();
-    spawn_update(cam, col);
     OskActorStats *st = &G.stats;
+    st->events = 0;
+    skin_pump();
+    sim_update();
+    spawn_update(cam, col);
     st->active = st->visible = st->skipped_lod = st->skipped_offscreen = 0;
     st->meshes_resident = st->meshes_pending = st->meshes_failed = 0;
+    st->sched_loaded = 0;
+    st->location_world = G.loc.world;
+    st->location_cell = G.loc.cell;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
         if (!a->active) continue;
-        st->active++;
-        behave(a, player, col, dt);
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        behave(a, player, col, dt);
+        if (!a->active) continue; /* went through a door */
+        st->active++;
+        st->sched_loaded += a->sim >= 0;
         f32 c[3] = {a->pos[0], a->pos[1], a->pos[2] + 0.6f * a->radius};
         a->visible = (u8)sphere_visible(v, c, a->radius);
         u32 interval = a->dist < G.cfg.lod_dist[0] ? 1u : a->dist < G.cfg.lod_dist[1] ? 2u : a->dist < G.cfg.lod_dist[2] ? 4u : 8u;
@@ -685,12 +1198,14 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         /* residency + palette memory for this frame */
         f32 prio = osk_res_priority(a->dist, a->radius, 427.f, 2.f);
+        for (u32 k = 0; k < a->attach_count; k++)
+            if (a->att_res[k]) osk_res_touch(a->att_res[k], prio);
         for (u32 m = 0; m < a->mesh_count; m++) {
             a->pal[m] = NULL;
             if (a->res[m]) osk_res_touch(a->res[m], prio);
             int ready = a->res[m] && osk_res_mesh_gpu(a->res[m]) && a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY;
             int failed = !a->res[m] || osk_res_state(a->res[m]) == OSK_RES_FAILED || a->skin[m] < 0 ||
-                         G.skins[a->skin[m]].state == SKIN_FAILED; /* e.g. shields/weapons: static, not skinned */
+                         G.skins[a->skin[m]].state == SKIN_FAILED;
             if (ready) st->meshes_resident++;
             else if (failed) st->meshes_failed++;
             else st->meshes_pending++;
@@ -724,59 +1239,87 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     for (u32 i = 0; i < SKIN_SLOTS; i++) used += G.skins[i].state != SKIN_FREE;
     st->skin_cache_used = used;
     st->update_us = (u32)(osk_time_us() - t0);
+    G.view = NULL;
     if (G.frame % 600 == 1)
-        OSK_LOGI("actor: frame %u active %u visible %u animated %u meshes %u ready %u pending %u failed, update %u us anim %u us "
-                 "(%.0f ns/actor)", G.frame, st->active, st->visible, st->animated, st->meshes_resident, st->meshes_pending,
-                 st->meshes_failed, st->update_us, st->anim_us, (double)st->anim_ns_per_actor);
+        OSK_LOGI("actor: frame %u loc %08x/%08x hour %.1f active %u (%u scheduled of %u) visible %u animated %u meshes %u ready "
+                 "%u pending %u failed, update %u us (sim %u) anim %u us (%.0f ns/actor)", G.frame, (unsigned)G.loc.world,
+                 (unsigned)G.loc.cell, (double)G.hour, st->active, st->sched_loaded, st->sched_actors, st->visible, st->animated,
+                 st->meshes_resident, st->meshes_pending, st->meshes_failed, st->update_us, st->sim_us, st->anim_us,
+                 (double)st->anim_ns_per_actor);
+}
+
+static void mat34_mul(const f32 *a, const f32 *b, f32 *o) { /* o = a * b (3x4 affine, column vectors) */
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c];
+        o[r * 4 + 3] = a[r * 4] * b[3] + a[r * 4 + 1] * b[7] + a[r * 4 + 2] * b[11] + a[r * 4 + 3];
+    }
+}
+
+static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones) {
+    if (out->count >= out->capacity) return 0;
+    OskDrawItem *it = &out->items[out->count++];
+    u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
+    u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
+    u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
+    it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
+                   ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
+    it->mesh = g;
+    it->submesh = sub->submesh;
+    it->pass = (u8)pass;
+    it->lod = 0;
+    it->world = w;
+    it->bones = bones;
+    return 1;
 }
 
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
     u64 t0 = osk_time_us();
-    u32 start = out->count;
+    u32 start = out->count, attach = 0;
     f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
         if (!a->active || !a->visible || !a->model_valid) continue;
-        f32 *w = NULL;
+        f32 t = (a->dist - v->z_near) / range;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        u32 d = (u32)(t * 16777215.0f);
+        f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+        if (!w) break;
+        f32 c = cosf(a->heading) * a->scale, s = sinf(a->heading) * a->scale;
+        w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
+        w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
+        w[8] = 0;  w[9] = 0; w[10] = a->scale; w[11] = a->pos[2];
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
-            if (!w) {
-                w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
-                if (!w) return out->count - start;
-                f32 c = cosf(a->heading) * a->scale, s = sinf(a->heading) * a->scale;
-                w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
-                w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
-                w[8] = 0;  w[9] = 0; w[10] = a->scale; w[11] = a->pos[2];
-            }
             const SkinSlot *sk = &G.skins[a->skin[m]];
-            f32 t = (a->dist - v->z_near) / range;
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            u32 d = (u32)(t * 16777215.0f);
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
-                if (out->count >= out->capacity) return out->count - start;
-                OskDrawItem *it = &out->items[out->count++];
-                u32 pass = subs[k].pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
-                u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : subs[k].shader;
-                u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : subs[k].material_sort;
-                it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
-                               ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
-                it->mesh = g;
-                it->submesh = (u16)sm;
-                it->pass = (u8)pass;
-                it->lod = 0;
-                it->world = w;
-                it->bones = (const f32 *)a->pal[m][sk->subs[sm].palette_first];
+                if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first])) goto done;
+            }
+        }
+        /* rigid attachments: world = actor_world * model[bone] */
+        for (u32 k = 0; k < a->attach_count; k++) {
+            const OskResSubmeshInfo *subs = NULL;
+            u32 n = 0;
+            OskGpuMesh g = a->att_res[k] ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
+            if (!g) continue;
+            f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+            if (!aw) goto done;
+            mat34_mul(w, a->model[a->att_bone[k]], aw);
+            for (u32 j = 0; j < n; j++) {
+                if (!emit(out, g, &subs[j], d, aw, NULL)) goto done;
+                attach++;
             }
         }
     }
+done:
     G.stats.draws = out->count - start;
+    G.stats.attachments = attach;
     G.stats.build_us = (u32)(osk_time_us() - t0);
     return G.stats.draws;
 }
@@ -801,5 +1344,32 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
                             G.skins[a->skin[m]].state == SKIN_FAILED;
     }
     o->model = a->model_valid ? (const f32 *)a->model : NULL;
+    const OskSimActor *sm = a->sim >= 0 ? &G.sims[a->sim] : NULL;
+    const OskRecSchedEntry *e = sm && a->entry >= 0 ? osk_sched_entry(&G.sched, sm->row, (u32)a->entry) : NULL;
+    o->package = e ? e->package : 0;
+    o->speed = a->speed;
+    o->walk_w = a->walk_w;
+    o->run_w = a->run_w;
+    o->turn_w = a->turn_w;
+    o->attach_count = a->attach_count;
+    return 1;
+}
+
+int osk_actors_sim_info(u32 ref, OskActorSimInfo *o) {
+    if (!G.ok) return 0;
+    s16 i = sim_index(ref);
+    if (i < 0) return 0;
+    const OskSimActor *sm = &G.sims[i];
+    memset(o, 0, sizeof *o);
+    const Actor *a = sm->slot ? &G.actors[sm->slot - 1] : NULL;
+    o->world = a ? G.loc.world : sm->loc.world;
+    o->cell = a ? G.loc.cell : sm->loc.cell;
+    memcpy(o->pos, a ? a->pos : sm->pos, sizeof o->pos);
+    int entry = a ? a->entry : sm->entry;
+    const OskRecSchedEntry *e = entry >= 0 ? osk_sched_entry(&G.sched, sm->row, (u32)entry) : NULL;
+    o->package = e ? e->package : 0;
+    const OskRecPackage *p = e ? osk_sched_package(&G.sched, e->package) : NULL;
+    o->proc = p ? p->proc : 0;
+    o->loaded = a != NULL;
     return 1;
 }
