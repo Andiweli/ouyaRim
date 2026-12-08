@@ -378,11 +378,11 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     return p;
 }
 
-/* Greyscale-to-palette variant of a blended effect (OSK_MAT_PALETTE_COLOR), -1 = none. Selected per draw
+/* Greyscale-to-palette variant of a blended effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Selected per draw
  * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
  * raw greyscale texture * BaseColor. */
 static s16 palette_program(const OskMaterial *m, int layout, int base_program) {
-    if (base_program < 0 || !(m->flags & OSK_MAT_PALETTE_COLOR) || !(m->flags & OSK_MAT_ALPHA_BLEND) ||
+    if (base_program < 0 || !(m->flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) || !(m->flags & OSK_MAT_ALPHA_BLEND) ||
         (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
         return -1;
     int blend = blend_from_ni(m->blend_src, m->blend_dst);
@@ -471,6 +471,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     if (effect) {
         b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
         b->v[OSK_M_PARAMS][2] = (m->flags & OSK_MAT_EFFECT_LIT) ? m->effect_lighting / 255.0f : 0.0f; /* effect_v */
+        b->v[OSK_M_PARAMS][3] = (m->flags & OSK_MAT_PALETTE_COLOR) ? 1.0f : 0.0f; /* effect_pal*_f */
     }
     b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
     b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;

@@ -1,4 +1,4 @@
-/* Unlit effect, additive, greyscale-to-palette colour (OSK_MAT_PALETTE_COLOR): fire, embers. */
+/* Unlit effect, additive, greyscale-to-palette colour and/or alpha (OSK_MAT_PALETTE_COLOR / _ALPHA): fire, embers. */
 #define OSK_ADDITIVE 1
 #define OSK_PALETTE 1
 #include "inc_effect_frag.cg"
