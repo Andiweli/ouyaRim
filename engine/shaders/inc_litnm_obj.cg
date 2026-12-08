@@ -16,7 +16,7 @@
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
-          uniform float4 uDraw[OSK_DN],
+          OSK_DRAW_PARAMS
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
@@ -28,6 +28,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
           )
 {
+    OSK_DRAW_LOAD
     float4 cpos = osk_d_clip(uDraw, aPos.xyz);
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;

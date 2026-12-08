@@ -396,11 +396,14 @@ static void pend_cancel(void *cookie, int kind) {
 static void *api_mesh_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_MESH); }
 static void api_mesh_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_MESH); }
 
-static GfxSubDraw *subs_alloc(u32 count, u32 *node) {
+/* `extra` bytes after the records (T-V3b: the per-mesh LOD ranges' CPU copy) */
+static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
     u32 off;
-    *node = gfx_range_alloc(&s_cpu_range, count * (u32)sizeof(GfxSubDraw), 8, &off);
+    *node = gfx_range_alloc(&s_cpu_range, count * (u32)sizeof(GfxSubDraw) + extra, 8, &off);
     return *node == GFX_NONE ? NULL : (GfxSubDraw *)(s_cpu_arena + off);
 }
+
+GfxMeshTable g_gfx_mesh_tab;
 
 static int validate_mesh(const OskMeshHeader *h, u32 size) {
     if (size < sizeof *h || h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION) return -1;
@@ -430,7 +433,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         return 0; /* caller cancels the allocation */
     }
     u32 node;
-    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node) : NULL;
+    /* T-E6 [v1.5] per-mesh LOD table (converted statics; never skinned or synthetic) */
+    const OskMeshLodTable *lt = osk_synth_kind(h) ? NULL : osk_meshlod_table(h, p->size);
+    const u32 lod_bytes = lt ? (u32)lt->level_count * lt->submesh_count * (u32)sizeof(OskMeshLodRange) : 0u;
+    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes) : NULL;
     if (h->submesh_count && !subs) { GFX_LOGE("mesh_create: CPU draw-record arena full"); return 0; }
     OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
     if (!handle) {
@@ -449,11 +455,15 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
-    {   /* T-E6 [v1.5] per-mesh LOD index ranges (converted statics; never skinned or synthetic) */
-        const OskMeshLodTable *lt = m->synth ? NULL : osk_meshlod_table(h, p->size);
+    {   /* T-E6 [v1.5] per-mesh LOD index ranges */
         if (lt) {
             m->lod_levels = (u8)lt->level_count;
-            m->lod_ranges = osk_meshlod_ranges(lt);
+            m->lod_ranges = m->lod_ranges_gpu = osk_meshlod_ranges(lt);
+            if (subs && lod_bytes) { /* T-V3b: cached copy after the draw records (one CDRAM read, at creation) */
+                OskMeshLodRange *cpu = (OskMeshLodRange *)(subs + h->submesh_count);
+                memcpy(cpu, m->lod_ranges_gpu, lod_bytes);
+                m->lod_ranges = cpu;
+            }
             m->lod_ib = (const u16 *)((const u8 *)h + h->index_offset);
             for (u32 l = 0; l < lt->level_count; l++) m->lod_err[l] = lt->error[l];
             for (u32 l = 0; l < (u32)lt->level_count * lt->submesh_count; l++) /* ranges must stay inside the payload */
@@ -767,7 +777,7 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
             return 0;
         }
     u32 node;
-    GfxSubDraw *subs = subs_alloc(4, &node);
+    GfxSubDraw *subs = subs_alloc(4, &node, 0);
     if (!subs) return 0;
     OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
     if (!handle) { gfx_range_free(&s_cpu_range, node); return 0; }
@@ -843,7 +853,7 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
 OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, int layout, int program,
                                OskGpuTexture diffuse, u16 state, float alpha_ref) {
     u32 node;
-    GfxSubDraw *d = subs_alloc(1, &node);
+    GfxSubDraw *d = subs_alloc(1, &node, 0);
     if (!d) return 0;
     OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
     if (!handle) { gfx_range_free(&s_cpu_range, node); return 0; }
@@ -910,6 +920,9 @@ void osk_gfx_resource_counts(u32 *meshes, u32 *textures, u32 *pending_frees) {
 
 int gfx_resources_init(void) {
     gfx_handles_init(&s_mesh_h, s_mesh_gen, s_mesh_free, GFX_MAX_MESHES);
+    g_gfx_mesh_tab.obj = s_mesh;
+    g_gfx_mesh_tab.gen = s_mesh_gen;
+    g_gfx_mesh_tab.cap = GFX_MAX_MESHES;
     gfx_handles_init(&s_tex_h, s_tex_gen, s_tex_free, GFX_MAX_TEXTURES);
     memset(s_pend, 0, sizeof s_pend);
     s_cpu_arena = (u8 *)malloc(GFX_CPU_ARENA_BYTES);

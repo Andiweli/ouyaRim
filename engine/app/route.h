@@ -33,5 +33,8 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt);
 /* T-SPIKE, HOST only (osk-sim): the mock submit's draw calls, triangles and frame-cost governor stats for the frame just
  * built (call after mock_submit_frame). Fills the draw_calls / triangles / gov_* columns the Vita build takes from gfx. */
 void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov);
+/* T-V3b / T-M2, HOST only: the mock submit's per-draw block builds, instanced draws and the items they drew for the
+ * frame (blk_builds / inst_draws / inst_items columns; call after osk_route_set_host_submit). */
+void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items);
 
 #endif

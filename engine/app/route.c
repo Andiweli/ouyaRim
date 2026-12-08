@@ -77,7 +77,9 @@ enum {
     /* T-O1 occlusion culling (additive) */
     C_OCC_REFS, C_OCC_DRAWS, C_OCC_BOXES, C_OCC_US,
     /* T-SPIKE frame-cost governor (additive; gfx/gfx_governor.h; HOST from osk-sim's mock submit) */
-    C_GOV_PX, C_GOV_LOD, C_GOV_CULLED, C_GOV_CULLED_TRIS, C_GOV_SCALED, C_GOV_PRED_MS, C_GOV_KEPT_MS, C_COUNT
+    C_GOV_PX, C_GOV_LOD, C_GOV_CULLED, C_GOV_CULLED_TRIS, C_GOV_SCALED, C_GOV_PRED_MS, C_GOV_KEPT_MS,
+    /* T-V3b / T-M2 (additive): key-build part of sort_us (Vita), per-draw blocks built (Vita; HOST: mock estimate) */
+    C_SORT_PREP_US, C_BLK_BUILDS, C_INST_DRAWS, C_INST_ITEMS, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -94,7 +96,7 @@ static const char *const COLS[C_COUNT] = {
     "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us",
     "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us",
     "gov_cull_px", "gov_lod_mult", "gov_culled_draws", "gov_culled_tris", "gov_scaled_draws", "gov_pred_ms",
-    "gov_kept_ms"};
+    "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -540,7 +542,12 @@ static void counters_baseline(void) {
 }
 
 /* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
-static struct { int set; u32 draws, tris; OskGovStats gov; } s_host_submit;
+static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items; OskGovStats gov; } s_host_submit;
+void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items) {
+    s_host_submit.blk_builds = blk_builds;
+    s_host_submit.inst_draws = inst_draws;
+    s_host_submit.inst_items = inst_items;
+}
 void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov) {
     s_host_submit.set = 1;
     s_host_submit.draws = draws;
@@ -623,6 +630,10 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_UB_BINDS] = (f32)gx->ub_binds;
         row[C_SORT_US] = (f32)gx->sort_us;
         row[C_DRAW_US] = (f32)gx->draw_us;
+        row[C_SORT_PREP_US] = (f32)gx->prep_us; /* T-V3b */
+        row[C_BLK_BUILDS] = (f32)gx->blk_builds;
+        row[C_INST_DRAWS] = (f32)gx->inst_draws; /* T-M2 */
+        row[C_INST_ITEMS] = (f32)gx->inst_items;
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
@@ -632,6 +643,9 @@ static void record(const OskAppFrame *prev, f32 track_err) {
     if (s_host_submit.set) { /* T-SPIKE: HOST draws/triangles = mock submit (actual draws, after LOD + governor) */
         row[C_DRAWS] = (f32)s_host_submit.draws;
         row[C_TRIS] = (f32)s_host_submit.tris;
+        row[C_BLK_BUILDS] = (f32)s_host_submit.blk_builds;
+        row[C_INST_DRAWS] = (f32)s_host_submit.inst_draws;
+        row[C_INST_ITEMS] = (f32)s_host_submit.inst_items;
         put_gov(row, &s_host_submit.gov);
     }
 #endif

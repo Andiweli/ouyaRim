@@ -30,6 +30,10 @@ typedef struct OskDrawBlockFrame {
     f32 sun[4];         /* world sun direction (unit), w 0 */
     f32 amb[3][4];      /* frame directional ambient rows (OSK_F_AMBIENT) */
     f32 cam[4];         /* absolute camera position, w 0 */
+    /* T-V3b: the 4 light vectors (sun, ambient rows 0..2) as columns, so the object-space rows come out of the same
+     * "frame columns x R" product as the clip rows: lk[k] = (sun[k], amb0[k], amb1[k], amb2[k]), lw = their w */
+    f32 lk[3][4];
+    f32 lw[4];          /* (0, amb0.w, amb1.w, amb2.w) */
 } OskDrawBlockFrame;
 
 /* vp_rows = the 4 OSK_F_VIEWPROJ rows, amb_rows = the 3 OSK_F_AMBIENT rows (frame block float4 slots). */
@@ -43,6 +47,12 @@ static inline void osk_drawblock_frame(OskDrawBlockFrame *f, const f32 (*vp_rows
         for (int c = 0; c < 4; c++) f->amb[i][c] = amb_rows[i][c];
     }
     f->sun[3] = f->cam[3] = 0.0f;
+    for (int k = 0; k < 3; k++) {
+        f->lk[k][0] = sun[k];
+        for (int j = 0; j < 3; j++) f->lk[k][j + 1] = amb_rows[j][k];
+    }
+    f->lw[0] = 0.0f;
+    for (int j = 0; j < 3; j++) f->lw[j + 1] = amb_rows[j][3];
 }
 
 /* Scalar reference. out = nvec float4 (OSK_D_COUNT = 8, or OSK_D_COUNT_EYE = 9 with the eye). */
@@ -80,9 +90,10 @@ static inline void osk_drawblock_build_ref(f32 *out, u32 nvec, const OskDrawBloc
     }
 }
 
-/* Fast path (NEON when available, else the reference). `out` may be write-combined GPU memory: written once,
- * sequentially, never read. */
-static inline void osk_drawblock_build(f32 *out, u32 nvec, const OskDrawBlockFrame *f, const f32 *W, const f32 S[3],
+/* T-V3 NEON path, kept for the T-V3b A/B (Vita file gfx_drawblock_v1, init selftime log). GCC routes its
+ * float32x4x4_t and the per-light loop through the stack (store -> NEON reload stalls on the Cortex-A9): HARDWARE
+ * 1.35 us per draw. */
+static inline void osk_drawblock_build_v1(f32 *out, u32 nvec, const OskDrawBlockFrame *f, const f32 *W, const f32 S[3],
                                        const f32 B[3]) {
 #ifdef OSK_DRAWBLOCK_NEON
     static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -143,6 +154,87 @@ static inline void osk_drawblock_build(f32 *out, u32 nvec, const OskDrawBlockFra
         const f32 b4[4] = {B[0], B[1], B[2], 0.0f};
         a = vnegq_f32(vmlaq_lane_f32(vld1q_f32(b4), a, is, 0));
         vst1q_f32(out + 32, vsetq_lane_f32(0.0f, a, 3));
+    }
+#else
+    osk_drawblock_build_ref(out, nvec, f, W, S, B);
+#endif
+}
+
+#ifdef OSK_DRAWBLOCK_NEON
+/* 4x4 transpose of the columns c0..c3 into 4 rows of out (16 floats): VTRN + 64-bit half stores. No float32x4x4_t /
+ * VST4 (GCC routes VST4 operands through the stack) and no VCOMBINE (register moves). */
+static inline void osk_drawblock_store_t(f32 *out, float32x4_t c0, float32x4_t c1, float32x4_t c2, float32x4_t c3) {
+    const float32x4x2_t a = vtrnq_f32(c0, c1), b = vtrnq_f32(c2, c3);
+    vst1_f32(out + 0, vget_low_f32(a.val[0]));
+    vst1_f32(out + 2, vget_low_f32(b.val[0]));
+    vst1_f32(out + 4, vget_low_f32(a.val[1]));
+    vst1_f32(out + 6, vget_low_f32(b.val[1]));
+    vst1_f32(out + 8, vget_high_f32(a.val[0]));
+    vst1_f32(out + 10, vget_high_f32(b.val[0]));
+    vst1_f32(out + 12, vget_high_f32(a.val[1]));
+    vst1_f32(out + 14, vget_high_f32(b.val[1]));
+}
+#endif
+
+/* T-V3b fast path (NEON when available, else the reference); same block as osk_drawblock_build_ref.
+ * Clip columns (VP * R, translation column) and object-space light columns (L * R / |R|) use the same by-lane
+ * multipliers R[k][c] (lanes of W's rows); each 4x4 is transposed into rows on the way out. Two phases (clip, then
+ * light) keep the live set inside the 16 q registers: nothing goes through the stack and no NEON lane is moved to a
+ * core register. `out` is written once, sequentially (cached or write-combined memory). */
+static inline void osk_drawblock_build(f32 *restrict out, u32 nvec, const OskDrawBlockFrame *restrict f,
+                                       const f32 *restrict W, const f32 *restrict S, const f32 *restrict B) {
+#ifdef OSK_DRAWBLOCK_NEON
+    static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    if (!W) W = I;
+    const float32x4_t r0 = vld1q_f32(W), r1 = vld1q_f32(W + 4), r2 = vld1q_f32(W + 8);
+    const float32x2_t r0l = vget_low_f32(r0), r0h = vget_high_f32(r0), r1l = vget_low_f32(r1), r1h = vget_high_f32(r1),
+                      r2l = vget_low_f32(r2), r2h = vget_high_f32(r2);
+    /* S and B as (x, y) + (z, z) pairs: 3-float arrays, no over-read */
+    const float32x2_t sl = vld1_f32(S), sh = vld1_dup_f32(S + 2), bl = vld1_f32(B), bh = vld1_dup_f32(B + 2);
+    /* translation column of W minus the camera (T - cam first: small, exact-ish): lane 3 of each row via VTRN */
+    const float32x4x2_t t01 = vtrnq_f32(r0, r1);                     /* val[1] high half = (T0, T1) */
+    const float32x2_t t2 = vext_f32(r2h, vdup_n_f32(0.0f), 1);       /* (T2, 0) */
+    const float32x4_t tc = vsubq_f32(vcombine_f32(vget_high_f32(t01.val[1]), t2), vld1q_f32(f->cam));
+    const float32x2_t tl = vget_low_f32(tc), th = vget_high_f32(tc);
+    /* phase 1: clip columns c = VP * R[:, c] * S[c], translation column */
+    {
+        const float32x4_t v0 = vld1q_f32(f->vp_col[0]), v1 = vld1q_f32(f->vp_col[1]), v2 = vld1q_f32(f->vp_col[2]);
+        float32x4_t c0 = vmulq_lane_f32(v0, r0l, 0), c1 = vmulq_lane_f32(v0, r0l, 1), c2 = vmulq_lane_f32(v0, r0h, 0);
+        float32x4_t c3 = vmlaq_lane_f32(vld1q_f32(f->vp_col[3]), v0, tl, 0); /* vp col 3 + VP * (T - cam) */
+        c0 = vmlaq_lane_f32(c0, v1, r1l, 0); c1 = vmlaq_lane_f32(c1, v1, r1l, 1); c2 = vmlaq_lane_f32(c2, v1, r1h, 0);
+        c3 = vmlaq_lane_f32(c3, v1, tl, 1);
+        c0 = vmlaq_lane_f32(c0, v2, r2l, 0); c1 = vmlaq_lane_f32(c1, v2, r2l, 1); c2 = vmlaq_lane_f32(c2, v2, r2h, 0);
+        c3 = vmlaq_lane_f32(c3, v2, th, 0);
+        c3 = vmlaq_lane_f32(c3, c0, bl, 0); /* + (VP R) * B */
+        c3 = vmlaq_lane_f32(c3, c1, bl, 1);
+        c3 = vmlaq_lane_f32(c3, c2, bh, 0);
+        osk_drawblock_store_t(out, vmulq_lane_f32(c0, sl, 0), vmulq_lane_f32(c1, sl, 1), vmulq_lane_f32(c2, sh, 0), c3);
+    }
+    /* 1/|R| from column 0 (lane 0 of r0^2 + r1^2 + r2^2), reciprocal square root estimate + 2 Newton steps */
+    float32x2_t sq = vmul_f32(r0l, r0l);
+    sq = vmla_f32(sq, r1l, r1l);
+    sq = vmla_f32(sq, r2l, r2l);
+    const float32x2_t s2 = vmax_f32(vdup_lane_f32(sq, 0), vdup_n_f32(1e-20f));
+    float32x2_t is = vrsqrte_f32(s2);
+    is = vmul_f32(is, vrsqrts_f32(vmul_f32(s2, is), is));
+    is = vmul_f32(is, vrsqrts_f32(vmul_f32(s2, is), is));
+    /* phase 2: object-space light columns l = Lk * R[:, c] / |R| (rows: sun, ambient 0..2) */
+    {
+        const float32x4_t k0 = vld1q_f32(f->lk[0]), k1 = vld1q_f32(f->lk[1]), k2 = vld1q_f32(f->lk[2]);
+        float32x4_t l0 = vmulq_lane_f32(k0, r0l, 0), l1 = vmulq_lane_f32(k0, r0l, 1), l2 = vmulq_lane_f32(k0, r0h, 0);
+        l0 = vmlaq_lane_f32(l0, k1, r1l, 0); l1 = vmlaq_lane_f32(l1, k1, r1l, 1); l2 = vmlaq_lane_f32(l2, k1, r1h, 0);
+        l0 = vmlaq_lane_f32(l0, k2, r2l, 0); l1 = vmlaq_lane_f32(l1, k2, r2l, 1); l2 = vmlaq_lane_f32(l2, k2, r2h, 0);
+        osk_drawblock_store_t(out + 16, vmulq_lane_f32(l0, is, 0), vmulq_lane_f32(l1, is, 0), vmulq_lane_f32(l2, is, 0),
+                              vld1q_f32(f->lw));
+    }
+    if (nvec > 8) { /* eye = R^T (cam - T) / |R|^2 - B = -((r0 t.x + r1 t.y + r2 t.z) |R|^-2 + B), lane 3 = 0 */
+        float32x4_t a = vmulq_lane_f32(r0, tl, 0);
+        a = vmlaq_lane_f32(a, r1, tl, 1);
+        a = vmlaq_lane_f32(a, r2, th, 0);
+        const float32x4_t b4 = vcombine_f32(bl, vext_f32(bh, vdup_n_f32(0.0f), 1)); /* (B0, B1, B2, 0) */
+        a = vnegq_f32(vmlaq_lane_f32(b4, a, vmul_f32(is, is), 0));
+        const uint32x4_t m3 = vcombine_u32(vdup_n_u32(~0u), vcreate_u32(0xFFFFFFFFull)); /* lanes 0..2 */
+        vst1q_f32(out + 32, vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(a), m3)));
     }
 #else
     osk_drawblock_build_ref(out, nvec, f, W, S, B);

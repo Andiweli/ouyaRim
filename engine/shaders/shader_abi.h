@@ -140,8 +140,11 @@
     X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(blob_f) X(ui_v) X(ui_f)                 \
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
     X(lit_legacy_v) X(lod_legacy_v) X(foliage_legacy_v) X(litnm_legacy_v) X(litnm_spec_legacy_v)             \
-    X(terrain_legacy_v) X(lodmsn_legacy_v)
-/* *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
+    X(terrain_legacy_v) X(lodmsn_legacy_v)                                                          \
+    X(lit_inst_v) X(foliage_inst_v) X(lod_inst_v) X(litnm_inst_v) X(litnm_spec_inst_v) X(lodmsn_inst_v)
+/* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
+ * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
+ * *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
  * HARDWARE A/B switch OSK_GFX_DBG_VS_LEGACY (gfx.h; gpu matrix variant vs_legacy, file ux0:data/opensk/gfx_vs_legacy).
  * They can be deleted once the A/B is decided. */
 

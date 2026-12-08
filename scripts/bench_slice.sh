@@ -14,6 +14,9 @@
 #   --no-build           do not (re)build osk-sim / the VPK
 #   --fast               host: do not pace to 30 Hz (frame times become CPU times; IO gets less time)
 #   --data DIR/          paks folder for host runs (default $OSK_DATA_DIR or ~/OpenSK-Vita-data/)
+#   --emu-file N=TEXT    vita3k: also stage ux0:data/opensk/N containing TEXT for the run (repeatable; A/B
+#                        trigger files such as gfx_v3b.txt=0); removed again when the run ends
+#   --emu-shot SECS      vita3k: capture the emulator window SECS after launch (repeatable; PNGs in OUT/raw)
 # Route folder: $OSK_ROUTES_DIR (default bench/routes; T-WORLD whole-map routes: bench/routes_full + --data
 # ~/OpenSK-Vita-data-full/).
 #
@@ -25,13 +28,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 
 die() { echo "bench_slice: $*" >&2; exit 2; }
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 [ $# -ge 1 ] || usage
 target=$1; shift
 case "$target" in host|vita3k|hwsim|import) ;; -h|--help) usage 0 ;; *) die "unknown target $target" ;; esac
 
-routes=() out="" compare=0 update=0 thresholds="" build=1 fast=0 import_dir=""
+routes=() out="" compare=0 update=0 thresholds="" build=1 fast=0 import_dir="" emu_files=() emu_shots=()
 data_dir=${OSK_DATA_DIR:-$HOME/OpenSK-Vita-data/}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,6 +45,8 @@ while [ $# -gt 0 ]; do
     --no-build) build=0 ;;
     --fast) fast=1 ;;
     --data) data_dir=$2; shift ;;
+    --emu-file) case "$2" in *=*) emu_files+=("$2") ;; *) die "--emu-file needs NAME=TEXT" ;; esac; shift ;;
+    --emu-shot) emu_shots+=(--window-shot "$2"); shift ;;
     -h|--help) usage 0 ;;
     -*) die "unknown option $1" ;;
     *) if [ "$target" = import ] && [ -z "$import_dir" ]; then import_dir=$1; else routes+=("$1"); fi ;;
@@ -138,15 +143,29 @@ vita3k|hwsim)
   stage="$out/stage"
   mkdir -p "$stage"
   for r in "${routes[@]}"; do cat "$RD/$r.route"; echo; done > "$stage/route.txt"
+  emu_data=() emu_names=()
+  for ef in ${emu_files[@]+"${emu_files[@]}"}; do
+    n=${ef%%=*}
+    case "$n" in ""|*/*|*..*) die "bad --emu-file name '$n'" ;; esac
+    printf '%s' "${ef#*=}" > "$stage/$n"
+    emu_data+=(--data "$stage/$n:$n")
+    emu_names+=("$n")
+  done
   secs=$(( $(route_seconds "${routes[@]}") + 60 ))
   if [ "$target" = vita3k ]; then
     echo "EMULATOR run by scripts/bench_slice.sh" > "$stage/bench_emulator"
     VITA3K_FS=${VITA3K_FS:-"$HOME/Library/Application Support/Vita3K/Vita3K/fs"}
     datadir="$VITA3K_FS/ux0/data/opensk"
     # route.txt must not outlive this run: other agents launch the same VPK in the shared Vita3K.
-    trap 'rm -f "$datadir/route.txt" "$datadir/bench_emulator" "$datadir"/bench_*_frames.csv "$datadir"/bench_*_summary.json' EXIT
+    cleanup_emu() {
+      rm -f "$datadir/route.txt" "$datadir/bench_emulator" "$datadir"/bench_*_frames.csv "$datadir"/bench_*_summary.json
+      for n in ${emu_names[@]+"${emu_names[@]}"}; do rm -f "$datadir/$n"; done
+    }
+    trap cleanup_emu EXIT
+    [ ${#emu_names[@]} -gt 0 ] && echo "--- vita3k: staged ${emu_names[*]}"
     echo "--- vita3k: ${routes[*]} (up to ${secs}s)"
     scripts/vita3k_run.sh --vpk "$vpk" --data "$stage/route.txt:route.txt" --data "$stage/bench_emulator:bench_emulator" \
+      ${emu_data[@]+"${emu_data[@]}"} ${emu_shots[@]+"${emu_shots[@]}"} \
       --done-marker 'route: all done' --seconds "$secs" --out "$out/raw"
     vrc=$?
     if [ $vrc != 0 ]; then

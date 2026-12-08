@@ -53,6 +53,26 @@ float3 osk_d_ambient(float4 uDraw[OSK_DN], float3 n)
     float4 n1 = float4(n, 1.0);
     return float3(dot(uDraw[OSK_D_AMB + 0], n1), dot(uDraw[OSK_D_AMB + 1], n1), dot(uDraw[OSK_D_AMB + 2], n1));
 }
+
+/* T-M2 instancing: OSK_DRAW_PARAMS declares the block in main's parameter list, OSK_DRAW_LOAD (first statement of
+ * main) makes the local uDraw array. Default: the uniform uDraw (default uniform buffer, one block per sceGxmDraw).
+ * OSK_INST (the *_inst_v twins): the block rows arrive as per-instance attributes iD0..iD7 (iD8 = eye) from vertex
+ * stream 1 with SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT (gfx_program.c), one block per instance of sceGxmDrawInstanced. */
+#ifdef OSK_INST
+#if OSK_DN > OSK_D_COUNT
+#define OSK_DRAW_PARAMS float4 iD0, float4 iD1, float4 iD2, float4 iD3, float4 iD4, float4 iD5, float4 iD6, float4 iD7, \
+                        float4 iD8,
+#define OSK_DRAW_LOAD float4 uDraw[OSK_DN]; uDraw[0] = iD0; uDraw[1] = iD1; uDraw[2] = iD2; uDraw[3] = iD3; \
+                      uDraw[4] = iD4; uDraw[5] = iD5; uDraw[6] = iD6; uDraw[7] = iD7; uDraw[8] = iD8;
+#else
+#define OSK_DRAW_PARAMS float4 iD0, float4 iD1, float4 iD2, float4 iD3, float4 iD4, float4 iD5, float4 iD6, float4 iD7,
+#define OSK_DRAW_LOAD float4 uDraw[OSK_DN]; uDraw[0] = iD0; uDraw[1] = iD1; uDraw[2] = iD2; uDraw[3] = iD3; \
+                      uDraw[4] = iD4; uDraw[5] = iD5; uDraw[6] = iD6; uDraw[7] = iD7;
+#endif
+#else
+#define OSK_DRAW_PARAMS uniform float4 uDraw[OSK_DN],
+#define OSK_DRAW_LOAD
+#endif
 #endif
 
 /* Skyrim fog, exactly as its vertex shaders compute it:

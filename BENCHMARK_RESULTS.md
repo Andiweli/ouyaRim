@@ -2224,3 +2224,132 @@ budgets).
 - Open questions for HARDWARE:
   - card streaming at speed (cold-start settle of 5–11 s under the card model);
   - frame time at Solitude, Morthal and Markarth city (1,232–1,912 draws).
+
+## 2026-12-09 — T-V3b submit CPU + T-M2 static instancing (HOST + EMULATOR + PREDICTED; no hardware)
+
+Branch `t3/reduce-draw-cost` (base 6ed4702). Goal (M2, 40 fps = 25 ms): cut the CPU cost per draw of the submit and the
+number of draws, with no visible change. Every part has an A/B switch (INTERFACES "Submit CPU cuts + static
+instancing"). HOST = osk-sim mock submit on the dev Mac (counts). EMULATOR = Vita3K (correctness; its CPU timings are
+JIT timings, indicative only). PREDICTED = the HARDWARE-fitted cost model `7.2 ms + 8.54 µs × draws + 35.4 ns × tris`
+(gfx_governor.h; scene = CPU submit + GPU tail). No HARDWARE numbers: the lead runs the commands in HANDOFF.
+
+### Hypothesis
+
+- HARDWARE c79ae2a / 70565ab at the bridge (1,140 draws): sort_us 2,770 (2.4 µs per item), draw_us 5,061 (4.4 µs
+  per draw, 3.3 before T-V3). The T-V3 block costs 1.35 µs per draw. The EMULATOR sort is much cheaper than the
+  HARDWARE one, so the passes look memory-latency bound (DRAM 250–280 ns on the A9), not ALU bound.
+- About half the draws are submeshes of a ref already drawn this frame. HOST `OSK_MOCK_DRAW_STATS=1`, bridge: 1,110
+  draws, 564 (world, mesh) block runs. So one block per run is enough.
+- Many draws repeat one small mesh. HOST: −437 draws at the bridge and −590 at the approach if every repeated
+  (mesh, submesh, LOD) drew once; −362 / −505 for those of ≤ 256 triangles. That is ~35–46k triangles per frame, about
+  9% of the scene.
+- Other merges are not worth it. Same-ref submesh merges (same state) save only −17 (bridge) / −29 (approach) draws.
+
+### Implementation
+
+- T-V3b (bits of `gfx_v3b.txt`, all on by default):
+  1. New NEON block builder. Light rows are pre-transposed per frame, the clip and light columns are computed in two
+     phases and written with transposed stores. The Vita disassembly is 169 instructions with no NEON spills.
+  2. Block cache: blocks are built in the key-build pass once per (world, mesh, governor scale) run into cached
+     memory. The draw loop then copies 128/144 B instead of rebuilding.
+  3. Prefetch: PLD hints in both passes. Mesh and submesh lookups happen once per item.
+  4. The per-mesh LOD range table gets a CPU copy; it was read from CDRAM per draw before.
+- T-M2 static instancing (`gfx_inst.txt`, default 256 triangles):
+  - Opaque and alpha-test items of one (mesh, submesh, LOD) are sorted next to each other. The key's depth bits are
+    unused on the TBDR.
+  - A run of 2–64 such items is one `sceGxmDrawInstanced`. The cached blocks go into the frame ring as per-instance
+    attributes, read by the `*_inst_v` twins of the six block programs.
+  - The twins have the same instruction count (±3). They use more PA registers (16/20 → 48/56) and fewer SA.
+  - Point-light variants, skinned, terrain, effects, water and sky are not instanced.
+
+### Test
+
+- tests/gfx_test_drawblock.c: new builder vs scalar reference 1.71e-5 max error, T-V3 builder 1.71e-5. `nvec = 8`
+  writes exactly 8 rows. HOST micro: 3.9 ns per block vs 9.9 ns (T-V3 builder).
+- Host ctest 62/62 pass. check_no_gl OK. The Vita build is clean.
+- Every existing GXP is byte-identical except the 4 header bytes at offset 16, which change for every program
+  including fragment programs that do not use the edited code. They track the include text, not the code.
+- EMULATOR: no GXM errors. Log: `programs: 51 of 51 prewarmed + 11 instanced twins`.
+- EMULATOR visual check, riverwood_bridge_idle window shots at the same wall-clock times (build/bench/m2_emu_inst_on
+  vs _off, raw/window_35s.png / window_45s.png):
+  - Instancing on vs off: PSNR 40.5 / 39.0 dB.
+  - The difference image is only cloud and foliage-sway animation; shot timing is wall-clock while the route time is
+    fixed-dt.
+  - The same run 10 s apart is 31.7 / 31.4 dB.
+  - No instanced static differs.
+
+### Measurement
+
+T-V3b, EMULATOR A/B (`--emu-file gfx_v3b.txt=0`, build/bench/m2_emu_v3b_on vs _off). Medians after warm-up, µs per
+frame:
+
+| route | draws | blocks built off → on | sort (prep) off | sort (prep) on | draw loop off → on | sort + draw off → on |
+|---|---|---|---|---|---|---|
+| riverwood_bridge_idle | 1,141 | 1,028 → 532 | 934 (785) | 936 (821) | 2,745 → 1,726 | 3,689 → 2,670 (−1,019) |
+| riverwood_approach | 1,328 | 1,000 → 544 | 1,067 (929) | 1,276 (1,162) | 2,947 → 2,085 | 4,071 → 3,392 (−679) |
+| riverwood_whiterun_flythrough | 1,253 | 1,105 → 511 | 830 (702) | 1,208 (1,077) | 2,724 → 2,352 | 3,551 → 3,578 (+27) |
+
+- EMULATOR selftime at gfx init (µs per draw): T-V3 builder 0.55–0.88, T-V3b builder 0.58–0.67, cached-block copy
+  0.05–0.08.
+- The emulator is noisy run to run. The same bridge config measured 2,670 µs here and 3,399 µs in the instancing
+  run below.
+- Flythrough is flat: the draw loop saving (−372) moved into the key-build pass (+375) on the emulator.
+
+T-M2 instancing, HOST (osk-sim, 6 slice routes, `OSK_INST=0` vs default; build/bench/m2_inst_off_host vs
+m2_inst_on_host2; per-frame means after the first 20% of frames). PREDICTED = cost model.
+
+| route | draws off | draws on | Δ draws | instanced draws / items | instanced tris | model off → on | PREDICTED Δ | pessimistic Δ |
+|---|---|---|---|---|---|---|---|---|
+| riverwood_approach | 1,326 | 811 | −515 (−39%) | 138 / 653 | 55.8k | 35.3 → 30.9 ms | −4.4 ms | −2.4 ms |
+| riverwood_bridge_idle | 1,140 | 789 | −351 (−31%) | 121 / 472 | 45.2k | 33.7 → 30.7 ms | −3.0 ms | −1.4 ms |
+| riverwood_walk | 1,045 | 661 | −384 (−37%) | 114 / 498 | 44.7k | 30.6 → 27.3 ms | −3.3 ms | −1.7 ms |
+| riverwood_whiterun_flythrough | 1,242 | 761 | −481 (−39%) | 140 / 621 | 53.5k | 30.2 → 26.1 ms | −4.1 ms | −2.2 ms |
+| whiterun_plains_vista | 783 | 605 | −178 (−23%) | 54 / 232 | 26.9k | 28.1 → 26.5 ms | −1.5 ms | −0.5 ms |
+| riverwood_interior | 250 | 244 | −6 (−3%) | 4 / 10 | 1.8k | 11.3 → 11.2 ms | −0.1 ms | 0.0 ms |
+
+- Triangles are unchanged (±0.2%, governor / LOD jitter).
+- "Pessimistic" assumes instanced triangles cost twice as much on the GPU. This covers the 8–9 extra F32×4
+  attributes per vertex (PA 48/56) the model cannot see: + instanced tris × 35.4 ns.
+
+EMULATOR instancing A/B (`--emu-file gfx_inst.txt=0`, build/bench/m2_emu_inst_on vs _off):
+
+| route | draws off → on | instanced draws / items | sort + draw median, µs (off → on) |
+|---|---|---|---|
+| riverwood_bridge_idle | 1,141 → 790 | 121 / 472 | 3,479 → 3,399 |
+| riverwood_approach | 1,328 → 824 | 136 / 586 | 3,430 → 3,574 |
+| riverwood_whiterun_flythrough | 1,251 → 824 | 133 / 591 | 3,656 → 3,056 |
+
+- EMULATOR draw counts match HOST at the bridge (790 vs 789). Approach and flythrough differ by EMULATOR streaming
+  timing.
+- Each instance needs one 128/144 B block copy into the ring. The emulator CPU totals are within its noise.
+
+### PREDICTED HARDWARE effect
+
+- T-V3b CPU at the bridge:
+  - Method: the HARDWARE T-V3 block cost (1.35 µs per draw) scaled by the measured ratios. New builder / T-V3 builder
+    = 0.39 (HOST) to 0.76 (EMULATOR); copy / build = 0.07 (EMULATOR).
+  - 532 builds × 0.53–1.03 µs + 1,141 copies × 0.1 µs = 0.40–0.66 ms, vs 1,141 × 1.35 = 1.54 ms.
+  - That is −0.9 to −1.15 ms of CPU submit per frame, i.e. 0.35–0.58 µs per draw for the block (target < 0.5).
+  - The prefetch and LOD-copy parts work on the memory-latency-bound passes. Their HARDWARE effect is not predicted;
+    use the per-bit A/B.
+  - On the critical path (scene ≈ CPU submit + GPU tail), the CPU saving is frame time.
+- Instancing: −1.5 to −4.4 ms per frame on the exterior routes, −1.4 to −2.4 ms with the pessimistic per-vertex
+  cost.
+  - The per-draw term of the model mixes CPU submit and GPU per-draw overhead. An instanced draw pays it once, plus r
+    block copies.
+- Together at the bridge: ~33.7 ms → ~29.5 ms model cost (instancing −3.0, T-V3b −0.9 to −1.15). The 25 ms M2 target
+  still needs the open T-M2 items (distant alpha-tested fragments, the LOD-block overlay).
+
+### Decision
+
+- Both are on by default: no HOST/EMULATOR regression and no visible change in the EMULATOR shots.
+- HARDWARE A/B decides (HANDOFF):
+  - matrix variants `v3b_off` (T-V3b and instancing off) and `inst_off`;
+  - route runs with `gfx_inst.txt=0` and `gfx_v3b.txt=0`.
+- If instancing raises GPU time on HARDWARE, set `GFX_INST_DEFAULT_TRIS` to 0 (or a lower triangle cap) and keep
+  the path as an opt-in.
+- Known limits:
+  - The governor still predicts cost per item, so it over-estimates frames with many instanced items and may cull a
+    little more than needed. Follow-up: give instanced items a lower per-item cost once HARDWARE measures it.
+  - Instance blocks keep 128 KB of the 256 KB frame ring free for text. Past ~990 instances per frame, runs draw item
+    by item. The approach uses ~650.
