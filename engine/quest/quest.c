@@ -33,6 +33,7 @@ void osk_quest_default_config(OskQuestConfig *cfg) {
     cfg->instant_scenes = 1;
     cfg->timescale = 20.f;
     cfg->start_game_days = 0.0f;
+    cfg->cond_unknown_pass = 1;
 }
 
 static u32 lists_entries(const void *t, u32 w) { return t ? hdr(t)->lists_count / w + 1 : 1; }
@@ -74,6 +75,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.npc && !table_ok(qs->t.npc, OSK_FOURCC('N', 'P', 'C', '_'), sizeof(OskRecNpc))) qs->t.npc = NULL;
     if (qs->t.fact && !table_ok(qs->t.fact, OSK_FOURCC('F', 'A', 'C', 'T'), sizeof(OskRecFact))) qs->t.fact = NULL;
     if (qs->t.strp && !table_ok(qs->t.strp, OSK_FOURCC('S', 'T', 'R', 'P'), 1)) qs->t.strp = NULL;
+    osk_q2_init(qs);
     if (qs->t.qust) {
         qs->nquest = hdr(qs->t.qust)->count;
         qs->qkeys = (const u32 *)((const u8 *)qs->t.qust + hdr(qs->t.qust)->keys_offset);
@@ -120,6 +122,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
 
 void osk_quest_sys_destroy(OskQuestSys *qs) { (void)qs; }
 void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks) { qs->cfg.hooks = *hooks; }
+void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out) { *out = qs->cfg.hooks; }
 
 /* ---------------------------------------------------------------- lookups */
 int osk_q_index(const OskQuestSys *qs, u32 quest) {
@@ -278,6 +281,7 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
 
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     qs->game_days += (double)dt * qs->cfg.timescale / 86400.0;
+    osk_quest_scenes_update(qs, dt);
     return osk_script_run(qs->vm, dt, budget_us, 0);
 }
 
@@ -346,6 +350,9 @@ static void fill_aliases(OskQuestSys *qs, int qi) {
                         f = osk_q_place(qs, a[i].create_obj, at_ref ? at_ref : OSK_PLAYER_REF);
                     }
                     break;
+                case OSK_QFILL_CONDITIONS: case OSK_QFILL_FROM_EVENT:
+                    if (pass == 0) f = osk_q2_fill_alias(qs, qi, &a[i]);
+                    break;
                 default: break;
                 }
             }
@@ -386,6 +393,7 @@ int osk_quest_start(OskQuestSys *qs, u32 quest) {
         s->flags |= QS_ATTACHED;
     }
     send_oninit(qs, qi);
+    osk_q2_quest_started(qs, quest);
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
     for (u32 i = 0; i < q->stages.count; i++)
         if (sg[i].flags & OSK_QSTAGE_F_START_UP) { osk_quest_set_stage(qs, quest, sg[i].index); break; }

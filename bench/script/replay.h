@@ -14,6 +14,11 @@ typedef struct OskReplayConfig {
     u32 vm_mem_kb;
     int verbose;
     int save_check;
+    /* Q2 */
+    int instant_scenes;      /* 1: Q1 instant scenes; 0 (default): timed scenes with dialogue actions */
+    f32 scene_phase_timeout; /* seconds a scene phase may wait for completion conditions (default 20, counted) */
+    int talk;                /* 1 (default): before forcing, the "player" picks a topic of the target quest from an
+                                actor alias (simulated choice; stages set during it are counted as by dialogue) */
 } OskReplayConfig;
 
 typedef struct OskReplayResult {
@@ -28,6 +33,10 @@ typedef struct OskReplayResult {
     u32 save_bytes, save_ok;
     u32 active_frames, stages_by_script, other_quest_stages, events_dropped;
     f32 active_ms;
+    /* Q2 */
+    u32 stages_by_dialogue, stages_natural, stages_natural_strict, talks, scenes_started, scenes_finished, scene_lines, scene_timeouts;
+    u32 alias_cond_filled, alias_cond_failed, alias_event_filled, cond_evals, cond_unknown, story_events, story_started;
+    u32 alias_fill_us_max, dialogue_list_us_max;
 } OskReplayResult;
 
 typedef struct OskStormResult {

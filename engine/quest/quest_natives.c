@@ -126,7 +126,18 @@ static int q_priority(OskScriptCall *c, void *u) {
     return ret_i(c, qi >= 0 ? QS(u)->qrows[qi].priority : 0);
 }
 static int q_update_instance_global(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 1); }
-static int owning_quest(OskScriptCall *c, void *u) { (void)u; return ret_o(c, self_form(c)); }
+/* Q2: scenes and topic infos belong to a quest (SCEN PNAM, INFO -> DIAL QNAM); quests/aliases are their own. */
+static int owning_quest(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = self_form(c);
+    if (qs->t.scen) { const OskRecScen *s = (const OskRecScen *)osk_rec_find(qs->t.scen, f); if (s) return ret_o(c, s->quest); }
+    if (qs->t.info) {
+        const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, f);
+        const OskRecDial *d = in && qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic) : NULL;
+        if (d) return ret_o(c, d->quest);
+    }
+    return ret_o(c, f);
+}
 
 /* ---------------------------------------------------------------- aliases */
 static int ra_get_ref(OskScriptCall *c, void *u) { return ret_o(c, sref(QS(u), c)); }
@@ -451,6 +462,7 @@ static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
     }
     return -2; /* not a member */
 }
+int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction) { return faction_rank(qs, actor, faction); }
 static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);
     if (v) *v = (u32)(rank + 1000);
@@ -552,10 +564,13 @@ static int loc_set_cleared(OskScriptCall *c, void *u) {
 }
 
 /* ---------------------------------------------------------------- Scene (instant mode) */
+static int sc_is_playing(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_scene_playing(QS(u), self_form(c))); }
+static int sc_stop(OskScriptCall *c, void *u) { osk_quest_scene_stop(QS(u), self_form(c)); return done(c); }
 static int sc_start(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 sc = self_form(c);
-    if (!qs->cfg.instant_scenes || !qs->bind) return done(c);
+    if (!qs->cfg.instant_scenes) { osk_quest_scene_start(qs, sc); return done(c); }
+    if (!qs->bind) return done(c);
     qs->st.scenes_instant++;
     osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_BEGIN, 0);
     const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, sc);
@@ -575,6 +590,21 @@ static int sc_start(OskScriptCall *c, void *u) {
     osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_END, 0);
     return done(c);
 }
+
+/* ---------------------------------------------------------------- story manager (Q2) */
+/* Keyword.SendStoryEvent(Location akLoc = None, ObjectReference akRef1 = None, ObjectReference akRef2 = None,
+ *                        int aiValue1 = 0, int aiValue2 = 0) */
+static u32 story_from_call(OskScriptCall *c, OskQuestSys *qs) {
+    OskStoryEvent ev = {OSK_FOURCC('S', 'C', 'P', 'T'), 0, 0, 0, 0, self_form(c), 0, 0};
+    ev.loc1 = aform(c, 0);
+    ev.ref1 = aref(qs, c, 1);
+    ev.ref2 = aref(qs, c, 2);
+    ev.value1 = ai(c, 3, 0);
+    ev.value2 = ai(c, 4, 0);
+    return osk_quest_story_event(qs, &ev);
+}
+static int kw_send_story_event(OskScriptCall *c, void *u) { story_from_call(c, QS(u)); return done(c); }
+static int kw_send_story_event_wait(OskScriptCall *c, void *u) { return ret_b(c, story_from_call(c, QS(u)) != 0); }
 
 /* ---------------------------------------------------------------- presentation (hooks, logged once) */
 enum { PK_MESSAGE, PK_FADE, PK_SOUND, PK_MUSIC, PK_IMOD, PK_WEATHER, PK_SHAKE, PK_UI, PK_FX, PK_ANIM, PK_COUNT };
@@ -726,7 +756,8 @@ static const NativeDef kNatives[] = {
     {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},
     {"Location", "IsCleared", loc_is_cleared}, {"Location", "SetCleared", loc_set_cleared},
-    {"Scene", "Start", sc_start}, {"Scene", "ForceStart", sc_start}, {"Scene", "IsPlaying", q_false},
+    {"Scene", "Start", sc_start}, {"Scene", "ForceStart", sc_start}, {"Scene", "IsPlaying", sc_is_playing}, {"Scene", "Stop", sc_stop},
+    {"Keyword", "SendStoryEvent", kw_send_story_event}, {"Keyword", "SendStoryEventAndWait", kw_send_story_event_wait},
     {"Debug", "Notification", p_notification}, {"Debug", "MessageBox", p_messagebox},
     {"Message", "Show", p_message_show}, {"Message", "ShowAsHelpMessage", p_message_help},
     {"Message", "ResetHelpMessage", p_ui}, {"Game", "FadeOutGame", p_fade},

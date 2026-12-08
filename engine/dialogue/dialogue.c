@@ -1,0 +1,398 @@
+/* Dialogue runtime. See dialogue.h. Owner: Q2. */
+#include "dialogue/dialogue.h"
+
+#include <osk/hash.h>
+#include <osk/records_dialogue.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "audio/audio.h"
+#include "core/log.h"
+#include "core/profile.h"
+#include "script/script_vm.h"
+
+#define PLAYER_REF 0x14u
+#define MAX_TOPLEVEL 4096
+#define MAX_HELLO 512
+
+enum { ST_IDLE, ST_SAYING, ST_CHOOSING };
+
+static struct {
+    int ok;
+    OskDialogueConfig cfg;
+    OskQuestSys *qs;
+    const OskQuestTables *t;
+    OskQuestHooks prev_hooks;
+    /* precomputed topic sets (DIAL row indices) */
+    u32 *toplevel, ntop;
+    u32 *hello, nhello, *idle, nidle;
+    /* conversation */
+    int state;
+    u32 speaker, info, topic, resp, nresp;
+    const OskRecInfoResponse *resps;
+    f32 left, elapsed;
+    OskVoice voice;
+    OskDialogueView view;
+    char name[64];
+    char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
+    /* scene subtitle */
+    char sub_speaker[64];
+    char sub_text[256];
+    f32 sub_left;
+    OskDialogueStats st;
+} D;
+
+static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
+static const OskRecDial *dial_row(u32 i) { return (const OskRecDial *)((const u8 *)D.t->dial + hdr(D.t->dial)->rows_offset) + i; }
+static u32 dial_key(u32 i) { return ((const u32 *)((const u8 *)D.t->dial + hdr(D.t->dial)->keys_offset))[i]; }
+static const OskRecInfo *info_of(u32 f) { return D.t->info ? (const OskRecInfo *)osk_rec_find(D.t->info, f) : NULL; }
+static const OskRecDial *dial_of(u32 f) { return D.t->dial ? (const OskRecDial *)osk_rec_find(D.t->dial, f) : NULL; }
+
+void osk_dialogue_default_config(OskDialogueConfig *cfg) {
+    memset(cfg, 0, sizeof *cfg);
+    cfg->use_audio = 1;
+    cfg->chars_per_second = 14.f;
+    cfg->min_line_seconds = 1.5f;
+}
+
+static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info);
+
+OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
+    osk_dialogue_shutdown();
+    if (!qs) return OSK_ERR_GENERIC;
+    D.qs = qs;
+    D.t = osk_quest_tables(qs);
+    if (cfg) D.cfg = *cfg;
+    else osk_dialogue_default_config(&D.cfg);
+    if (!D.t->dial || !D.t->info) { OSK_LOGW("dialogue: records.osk has no DIAL/INFO tables (re-run osk-records)"); return OSK_ERR_FORMAT; }
+    u64 t0 = osk_time_us();
+    u32 n = hdr(D.t->dial)->count;
+    D.toplevel = (u32 *)malloc(sizeof(u32) * MAX_TOPLEVEL);
+    D.hello = (u32 *)malloc(sizeof(u32) * MAX_HELLO);
+    D.idle = (u32 *)malloc(sizeof(u32) * MAX_HELLO);
+    if (!D.toplevel || !D.hello || !D.idle) { osk_dialogue_shutdown(); return OSK_ERR_NOMEM; }
+    for (u32 i = 0; i < n; i++) {
+        const OskRecDial *d = dial_row(i);
+        if (d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') && D.nhello < MAX_HELLO) D.hello[D.nhello++] = i;
+        else if (d->subtype == OSK_FOURCC('I', 'D', 'L', 'E') && D.nidle < MAX_HELLO) D.idle[D.nidle++] = i;
+        else if (d->subtype == OSK_FOURCC('C', 'U', 'S', 'T') && (d->branch_flags & OSK_DIAL_BRANCH_START) && (d->branch_flags & 0x1) &&
+                 D.ntop < MAX_TOPLEVEL)
+            D.toplevel[D.ntop++] = i;
+    }
+    /* keep the quest hooks, add ours */
+    OskQuestHooks hk;
+    osk_quest_sys_get_hooks(qs, &hk);
+    D.prev_hooks = hk;
+    hk.scene_line = scene_line_hook;
+    osk_quest_sys_set_hooks(qs, &hk);
+    D.ok = 1;
+    OSK_LOGI("dialogue: %u topics, %u top-level, %u hello, %u idle (%.2f ms)", n, D.ntop, D.nhello, D.nidle,
+             (double)(osk_time_us() - t0) / 1000.0);
+    return OSK_OK;
+}
+
+void osk_dialogue_shutdown(void) {
+    if (D.voice) osk_audio_stop(D.voice, 0.1f);
+    free(D.toplevel);
+    free(D.hello);
+    free(D.idle);
+    memset(&D, 0, sizeof D);
+}
+
+/* ---------------------------------------------------------------- selection */
+static int quest_ok(u32 quest, u32 speaker) {
+    if (!quest) return 1;
+    if (!osk_quest_is_running(D.qs, quest)) return 0;
+    const OskRecQcnd *qc = D.t->qcnd ? (const OskRecQcnd *)osk_rec_find(D.t->qcnd, quest) : NULL;
+    if (!qc || !qc->dialogue.count) return 1;
+    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker};
+    return osk_quest_cond_eval(D.qs, qc->dialogue, &ctx);
+}
+
+static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) {
+    if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(D.qs, info_form)) return 0;
+    if (in->speaker && osk_quest_tables(D.qs)->npc) {
+        /* ANAM speaker: the line belongs to that NPC_ base only */
+        const OskRecRefLoc *l = D.t->refl ? (const OskRecRefLoc *)osk_rec_find(D.t->refl, speaker) : NULL;
+        if (l && l->base != in->speaker) return 0;
+    }
+    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker};
+    return osk_quest_cond_eval(D.qs, in->cond, &ctx);
+}
+
+u32 osk_dialogue_pick_info(u32 topic, u32 speaker) {
+    if (!D.ok) return 0;
+    const OskRecDial *d = dial_of(topic);
+    if (!d || !quest_ok(d->quest, speaker)) return 0;
+    const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
+    for (u32 i = 0; i < d->infos.count; i++) {
+        const OskRecInfo *in = info_of(infos[i]);
+        if (in && info_ok(infos[i], in, d->quest, speaker)) return infos[i];
+    }
+    return 0;
+}
+
+static u32 pick_from_set(const u32 *set, u32 n, u32 speaker, u32 *topic_out) {
+    u32 best = 0, best_topic = 0;
+    s32 best_prio = -1;
+    f32 best_dprio = -1e9f;
+    for (u32 i = 0; i < n; i++) {
+        const OskRecDial *d = dial_row(set[i]);
+        s32 prio = (s32)osk_quest_priority(D.qs, d->quest);
+        if (prio < best_prio || (prio == best_prio && d->priority <= best_dprio)) continue;
+        u32 info = osk_dialogue_pick_info(dial_key(set[i]), speaker);
+        if (!info) continue;
+        best = info;
+        best_topic = dial_key(set[i]);
+        best_prio = prio;
+        best_dprio = d->priority;
+    }
+    if (topic_out) *topic_out = best_topic;
+    return best;
+}
+
+u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
+    u64 t0 = osk_time_us();
+    u32 n = 0;
+    for (u32 i = 0; i < D.ntop && n < cap; i++) {
+        u32 f = dial_key(D.toplevel[i]);
+        if (osk_dialogue_pick_info(f, speaker)) topics[n++] = f;
+    }
+    u32 us = (u32)(osk_time_us() - t0);
+    if (us > D.st.list_us_max) D.st.list_us_max = us;
+    return n;
+}
+
+/* ---------------------------------------------------------------- voice */
+u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *path_out, u32 cap) {
+    const OskRecInfo *in = info_of(info);
+    if (in && !in->voice && in->shared) { info = in->shared; in = info_of(info); } /* shared info: its files */
+    if (!in || !in->voice) return 0;
+    u32 vt = osk_quest_voice_type(D.qs, speaker);
+    const OskRecVtyp *v = vt && D.t->vtyp ? (const OskRecVtyp *)osk_rec_find(D.t->vtyp, vt) : NULL;
+    if (!v) return 0;
+    const char *stem = osk_quest_strd(D.qs, in->voice);
+    const char *colon = strchr(stem, ':');
+    if (!colon) return 0;
+    char path[256];
+    snprintf(path, sizeof path, "sound/voice/%.*s/%s/%s_%u.fuz", (int)(colon - stem), stem, osk_quest_strd(D.qs, v->edid), colon + 1,
+             (unsigned)response_number);
+    if (path_out && cap) snprintf(path_out, cap, "%s", path);
+    return osk_path_key(path);
+}
+
+static void speaker_pos(u32 ref, f32 pos[3]) {
+    pos[0] = pos[1] = pos[2] = 0;
+    if (D.cfg.actor_position && D.cfg.actor_position(D.cfg.user, ref, pos)) return;
+    u32 w, c;
+    osk_quest_ref_position(D.qs, ref, pos, &w, &c);
+}
+
+static f32 text_seconds(const char *t) {
+    f32 s = (f32)strlen(t) / (D.cfg.chars_per_second > 0 ? D.cfg.chars_per_second : 14.f);
+    return s < D.cfg.min_line_seconds ? D.cfg.min_line_seconds : s;
+}
+
+static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out) {
+    u64 key = osk_dialogue_voice_key(info, number, speaker, NULL, 0);
+    if (key_out) *key_out = key;
+    if (!key) { D.st.voice_missing++; return 0; }
+    if (!D.cfg.use_audio) return 0;
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.category = OSK_SCAT_VOICE;
+    p.priority = 200;
+    p.loop = 0;
+    p.positional = 1;
+    speaker_pos(speaker, p.pos);
+    p.pos[2] += 110.f; /* head height */
+    OskVoice v = osk_audio_play(key, &p);
+    if (v) D.st.voiced_lines++;
+    else D.st.voice_missing++;
+    return v;
+}
+
+/* ---------------------------------------------------------------- conversation */
+static void start_response(void) {
+    const OskRecInfoResponse *r = &D.resps[D.resp];
+    D.view.line = osk_quest_strd(D.qs, r->text);
+    D.left = text_seconds(D.view.line);
+    D.elapsed = 0;
+    if (D.voice) osk_audio_stop(D.voice, 0.05f);
+    D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key);
+    D.view.voice_playing = D.voice != 0;
+    D.st.lines++;
+}
+
+static void build_choices(const u32 *topics, u32 n) {
+    D.view.nchoices = 0;
+    for (u32 i = 0; i < n && D.view.nchoices < OSK_DIALOGUE_MAX_CHOICES; i++) {
+        u32 info = osk_dialogue_pick_info(topics[i], D.speaker);
+        if (!info) continue;
+        const OskRecInfo *in = info_of(info);
+        const OskRecDial *d = dial_of(topics[i]);
+        const char *p = in && in->prompt ? osk_quest_strp(D.qs, in->prompt) : d ? osk_quest_strp(D.qs, d->name) : "";
+        if (!p[0]) p = d ? osk_quest_strp(D.qs, d->edid) : "?";
+        u32 k = D.view.nchoices++;
+        snprintf(D.choice_text[k], sizeof D.choice_text[k], "%s", p);
+        D.view.choices[k] = D.choice_text[k];
+        D.view.choice_topic[k] = topics[i];
+    }
+    D.view.selected = 0;
+    D.st.topics_listed += D.view.nchoices;
+}
+
+static void enter_choosing(const OskRecInfo *last) {
+    u32 topics[64];
+    u32 n = 0;
+    if (last) {
+        const u32 *c = osk_rec_list(D.t->info, last->choices, 1);
+        for (u32 i = 0; i < last->choices.count && n < 64; i++) topics[n++] = c[i];
+    }
+    build_choices(topics, n);
+    if (!D.view.nchoices) {
+        n = osk_dialogue_list_topics(D.speaker, topics, 64);
+        build_choices(topics, n);
+    }
+    if (!D.view.nchoices) { osk_dialogue_end(); return; }
+    D.state = ST_CHOOSING;
+    D.view.speaking = 0;
+    D.view.line = "";
+}
+
+static int say(u32 topic, u32 info) {
+    const OskRecInfo *in = info_of(info);
+    if (!in) return 0;
+    const OskRecInfo *src = in;
+    if (!in->responses.count && in->shared) { const OskRecInfo *sh = info_of(in->shared); if (sh) src = sh; }
+    D.info = info;
+    D.topic = topic;
+    D.resps = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
+    D.nresp = src->responses.count;
+    D.resp = 0;
+    D.state = ST_SAYING;
+    D.view.speaking = 1;
+    D.view.info = info;
+    D.view.topic = topic;
+    D.view.nchoices = 0;
+    osk_quest_note_dialogue(D.qs, D.speaker, info);
+    const void *bind = osk_quest_bindings(D.qs);
+    if (bind) {
+        OskScriptValue arg = osk_script_obj(D.speaker, 0);
+        if (osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, info, OSK_SCR_FK_BEGIN, 0, &arg, 1)) D.st.fragments++;
+    }
+    if (!D.nresp) { D.view.line = ""; D.left = 0.1f; return 1; }
+    start_response();
+    return 1;
+}
+
+static void line_finished(void) {
+    const OskRecInfo *in = info_of(D.info);
+    const void *bind = osk_quest_bindings(D.qs);
+    if (bind) {
+        OskScriptValue arg = osk_script_obj(D.speaker, 0);
+        if (osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, D.info, OSK_SCR_FK_END, 0, &arg, 1)) D.st.fragments++;
+    }
+    if (in && (in->flags & OSK_INFO_F_GOODBYE)) { osk_dialogue_end(); return; }
+    enter_choosing(in);
+}
+
+int osk_dialogue_begin(u32 actor) {
+    if (!D.ok || !actor) return 0;
+    if (D.state != ST_IDLE) osk_dialogue_end();
+    memset(&D.view, 0, sizeof D.view);
+    D.speaker = actor;
+    snprintf(D.name, sizeof D.name, "%s", osk_quest_ref_name(D.qs, actor));
+    D.view.active = 1;
+    D.view.speaker = actor;
+    D.view.speaker_name = D.name;
+    D.view.line = "";
+    D.st.conversations++;
+    OskStoryEvent ev = {OSK_FOURCC('A', 'D', 'I', 'A'), PLAYER_REF, actor, osk_quest_player_location(D.qs), 0, 0, 0, 0};
+    osk_quest_story_event(D.qs, &ev);
+    u64 t0 = osk_time_us();
+    u32 topic = 0;
+    u32 info = pick_from_set(D.hello, D.nhello, actor, &topic);
+    if (!info) info = pick_from_set(D.idle, D.nidle, actor, &topic);
+    u32 us = (u32)(osk_time_us() - t0);
+    if (us > D.st.pick_us_max) D.st.pick_us_max = us;
+    if (info && say(topic, info)) return 1;
+    D.st.greetings_missing++;
+    enter_choosing(NULL);
+    return D.state != ST_IDLE;
+}
+
+void osk_dialogue_end(void) {
+    if (D.voice) { osk_audio_stop(D.voice, 0.2f); D.voice = 0; }
+    D.state = ST_IDLE;
+    memset(&D.view, 0, sizeof D.view);
+}
+
+int osk_dialogue_active(void) { return D.state != ST_IDLE; }
+
+int osk_dialogue_choose(u32 index) {
+    if (D.state != ST_CHOOSING || index >= D.view.nchoices) return 0;
+    u32 topic = D.view.choice_topic[index];
+    u32 info = osk_dialogue_pick_info(topic, D.speaker);
+    if (!info) return 0;
+    return say(topic, info);
+}
+
+void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
+    if (D.sub_left > 0) {
+        D.sub_left -= dt;
+        if (D.sub_left <= 0) { D.sub_text[0] = 0; D.sub_speaker[0] = 0; }
+    }
+    if (D.state == ST_SAYING) {
+        D.left -= dt;
+        D.elapsed += dt;
+        int voice_on = D.voice && osk_audio_is_playing(D.voice);
+        int next = (in && (in->skip || in->confirm)) || (D.left <= 0 && !voice_on) || (voice_on == 0 && D.voice && D.elapsed > 0.3f && D.left <= 0);
+        if (in && in->cancel) { osk_dialogue_end(); return; }
+        if (next) {
+            if (D.voice && voice_on) osk_audio_stop(D.voice, 0.05f);
+            D.voice = 0;
+            if (++D.resp < D.nresp) start_response();
+            else line_finished();
+        }
+    } else if (D.state == ST_CHOOSING && in) {
+        if (in->cancel) { osk_dialogue_end(); return; }
+        if (in->up && D.view.selected > 0) D.view.selected--;
+        if (in->down && D.view.selected + 1 < (int)D.view.nchoices) D.view.selected++;
+        if (in->confirm) osk_dialogue_choose((u32)D.view.selected);
+    }
+}
+
+const OskDialogueView *osk_dialogue_view(void) {
+    D.view.subtitle = D.sub_text[0] ? D.sub_text : NULL;
+    D.view.subtitle_speaker = D.sub_speaker;
+    return &D.view;
+}
+
+void osk_dialogue_stats(OskDialogueStats *out) { *out = D.st; }
+
+/* Scene dialogue action: subtitle + voice; duration = text estimate (the audio API does not report clip length). */
+static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
+    (void)user;
+    (void)topic;
+    if (!D.ok) return 0;
+    const OskRecInfo *in = info_of(info);
+    if (in && !in->responses.count && in->shared) in = info_of(in->shared);
+    if (!in || !in->responses.count) return 0;
+    const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, in->responses, 4);
+    f32 total = 0;
+    size_t o = 0;
+    D.sub_text[0] = 0;
+    for (u32 i = 0; i < in->responses.count; i++) {
+        const char *t = osk_quest_strd(D.qs, r[i].text);
+        total += text_seconds(t);
+        if (o + 2 < sizeof D.sub_text) o += (size_t)snprintf(D.sub_text + o, sizeof D.sub_text - o, "%s%s", i ? " " : "", t);
+    }
+    snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, speaker));
+    D.sub_left = total;
+    if (D.state == ST_IDLE) play_voice(info, r[0].number, speaker, NULL); /* first response's voice */
+    D.st.lines++;
+    return total;
+}

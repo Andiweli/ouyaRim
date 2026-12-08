@@ -1,0 +1,87 @@
+/* Dialogue runtime (engine/dialogue). Owner: Q2.
+ *
+ * Talking to an NPC with Skyrim's DIAL/INFO data (osk/records_dialogue.h, tables owned by the quest system):
+ *   begin(actor)  -> greeting: the best 'HELO' topic info whose quest is running and whose conditions pass for the
+ *                    speaker (fallback 'IDLE'); story event ADIA ("actor dialogue") is sent.
+ *   topic list    -> the starting topics of top-level branches (DLBR flag 0x1) of running quests with at least one
+ *                    info that passes for the speaker; after a line, its TCLT choices (or the top-level list again).
+ *   say(info)     -> responses one at a time: text from 'STRD', voice "sound/voice/<plugin>/<voice type>/<stem>_<n>.fuz"
+ *                    -> osk_path_key -> osk_audio_play at the speaker's position (voices.osk); begin fragment
+ *                    (akSpeakerRef) before the first response, end fragment after the last; say-once / talked-to-PC.
+ *   goodbye flag or Cancel ends the conversation.
+ * Also the quest system's scene_line hook (scene dialogue actions show a subtitle and play their voice).
+ * Game thread only. One conversation at a time. */
+#ifndef OSK_DIALOGUE_H
+#define OSK_DIALOGUE_H
+
+#include <osk/types.h>
+
+#include "quest/quest.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define OSK_DIALOGUE_MAX_CHOICES 16
+
+typedef struct OskDialogueConfig {
+    int use_audio;        /* 1: play voice lines with engine/audio (osk_audio_play) */
+    f32 chars_per_second; /* subtitle time when no voice plays (default 14) */
+    f32 min_line_seconds; /* default 1.5 */
+    /* where a reference is (actors move; quest ref state is the fallback). Optional. */
+    int (*actor_position)(void *user, u32 ref, f32 pos[3]);
+    void *user;
+} OskDialogueConfig;
+
+typedef struct OskDialogueInput {
+    int up, down, confirm, cancel, skip; /* edge-triggered */
+} OskDialogueInput;
+
+typedef struct OskDialogueView {
+    int active;
+    u32 speaker;                 /* actor ref */
+    const char *speaker_name;
+    const char *line;            /* current response text ("" while choosing) */
+    int speaking;                /* 1 while a line plays (choices hidden) */
+    u32 info, topic;             /* INFO being said, its topic */
+    u64 voice_key;               /* voice file key of the current response (0 = none) */
+    int voice_playing;           /* osk_audio_play accepted the key */
+    u32 nchoices;
+    const char *choices[OSK_DIALOGUE_MAX_CHOICES];
+    u32 choice_topic[OSK_DIALOGUE_MAX_CHOICES];
+    int selected;
+    /* subtitle of a scene line (shown while no conversation is active) */
+    const char *subtitle_speaker, *subtitle;
+} OskDialogueView;
+
+typedef struct OskDialogueStats {
+    u32 conversations, lines, voiced_lines, voice_missing, fragments, topics_listed, greetings_missing;
+    u32 list_us_max, pick_us_max;
+} OskDialogueStats;
+
+void osk_dialogue_default_config(OskDialogueConfig *cfg);
+/* Binds to a quest system (its tables, VM and bindings). Installs the scene_line hook (keeps other hooks). */
+OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg);
+void osk_dialogue_shutdown(void);
+
+/* Starts a conversation with `actor` (ACHR form). Returns 1 if the actor has something to say or a topic. */
+int osk_dialogue_begin(u32 actor);
+void osk_dialogue_end(void);
+int osk_dialogue_active(void);
+/* Per frame: advances lines (voice end or subtitle time), handles input. */
+void osk_dialogue_update(f32 dt, const OskDialogueInput *in);
+const OskDialogueView *osk_dialogue_view(void);
+/* Chooses topic i of the current list (same as moving the selection and confirming). */
+int osk_dialogue_choose(u32 index);
+void osk_dialogue_stats(OskDialogueStats *out);
+
+/* Helpers (also used by tools/tests). */
+u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */
+u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *path_out, u32 cap);
+u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap); /* available top-level topics */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

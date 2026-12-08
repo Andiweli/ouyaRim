@@ -1,0 +1,24 @@
+// Conditions (CTDA), quest condition blocks, dialogue (DIAL/INFO), scenes (SCEN), story manager nodes (SMQN/SMBN/SMEN)
+// and voice types -> OSKR tables (shared/include/osk/records_dialogue.h). Owner: Q2.
+// Called from rec::convert_records through the same QuestSink as quest_records (strings, form refs, notes).
+#pragma once
+
+#include "quest_records.h"
+
+#include <string>
+#include <vector>
+
+namespace osk {
+namespace rec {
+
+struct DialogueOptions {
+    const std::vector<std::string> *archive_files = nullptr;  // normalised BSA listing: voice file stems
+};
+
+// Appends 'CNDP', 'QCND', 'DIAL', 'INFO', 'SCEN', 'SMND', 'VTYP', 'STRD' payloads and a report section (with the
+// condition census used to choose the runtime's function set).
+void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const DialogueOptions &opt,
+                             std::vector<world::Payload> &out, std::map<std::string, int> &counts, std::string &report);
+
+}  // namespace rec
+}  // namespace osk
