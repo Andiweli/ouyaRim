@@ -975,7 +975,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
        * after the world pak so its cells win. Absent = unbatched rendering. */
         char path[512];
         snprintf(path, sizeof path, "%sworld_tamriel_batched.osk", A.cfg.data_root);
-        if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (static batches)", path);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) { /* probe first: absence is normal, keep the log clean */
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (static batches)", path);
+        }
     }
     mount("world_whiterun.osk"); /* WhiterunWorld (city interior worldspace) */
     mount("interiors.osk");      /* interior OSKC + OSKX */

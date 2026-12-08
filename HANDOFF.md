@@ -117,3 +117,7 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   records.osk + actor_records.osk regenerated from main at 11:55 (74 tables).
 - scripts/vita3k_run.sh --window-shot captures the first window named Vita3K: Agent V's fork may be running its own
   calibration VPK concurrently; winid now matches the window title (title id), fixed 11:58.
+- O1 merged (experiment REJECTED as stated): offline per-cell static batching cuts draws 15-27% (not 2x), no texture
+  bind reduction, +8 MB mesh, +3-10% tris. Kept behind OSK_BATCH=1 (overlay world_tamriel_batched.osk, OSK_REFF_BATCHED
+  bit 10). Real levers per O1: terrain quadrants dominate binds (851/1059, 5 layers each) -> sort terrain by layer set;
+  dedupe identical material UBs; measure per-draw cost on hardware (T-P1). Queued for the next gfx agent.
