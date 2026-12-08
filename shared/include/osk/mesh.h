@@ -1,4 +1,5 @@
-/* OSKM GPU-ready mesh payload v1 (contract v1.3: material/submesh flags only, layout unchanged). CONTRACT FILE.
+/* OSKM GPU-ready mesh payload v1 (contract v1.3: material/submesh flags only, layout unchanged; v1.5 (T-E6): optional
+ * per-mesh LOD index ranges, see OskMeshLodTable below, layout of the base sections unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -12,6 +13,12 @@
  * RELATIVE to submesh.vertex_first (so meshes with > 65535 vertices split into several submeshes;
  * the renderer offsets the vertex stream pointer by vertex_first*stride).
  * Triangle lists only, vertex-cache optimised by the converter.
+ *
+ * [v1.5] Optional LOD levels (OskMeshHeader.flags & OSK_MESH_F_LODS, static meshes only):
+ *   u16 LOD indices                     @ after the base indices (inside the payload, GPU-visible like them)
+ *   OskMeshLodTable + ranges            @ header.reserved[0] (16-byte aligned)
+ * A level re-uses the submesh's vertices (same vertex_first / vertex_count / material); only the index range
+ * differs. header.index_count keeps counting the base indices, so readers that ignore LODs see v1 unchanged.
  */
 #ifndef OSK_MESH_H
 #define OSK_MESH_H
@@ -194,5 +201,34 @@ typedef struct OskMeshHeader {
     u32 reserved[2];
 } OskMeshHeader;
 OSK_STATIC_ASSERT(sizeof(OskMeshHeader) == 112, "OskMeshHeader size");
+
+/* ---- [v1.5] per-mesh LOD levels (T-E6, 2026-12-08) ----
+ * Built offline by the converter (meshoptimizer simplification of each submesh's index list over the same vertices,
+ * vertex-cache optimised). OskMeshHeader.flags & OSK_MESH_F_LODS => header.reserved[0] = payload offset of an
+ * OskMeshLodTable (never set together with OSK_MESH_F_SKINNED, whose reserved[0] is the skin header). After the
+ * table: OskMeshLodRange ranges[level_count][submesh_count]; index_first is into the same u16 index array as the
+ * base submeshes (header.index_offset), indices relative to OskSubmesh.vertex_first.
+ * error[l] = largest object-space geometric deviation (Skyrim units, before the ref's scale) of level l + 1 from
+ * full detail, the same value for every submesh so they switch together. A renderer may draw level l + 1 when
+ * error[l] * ref_scale * proj_scale / distance (projected error in pixels) is below its threshold. error[] is
+ * non-decreasing. A level whose range has index_count 0 draws nothing for that submesh. */
+#define OSK_MESH_F_LODS 0x0002u     /* OskMeshHeader.flags (OSK_MESH_F_SKINNED = 0x0001 in skin.h) */
+#define OSK_MESH_LOD_MAGIC OSK_FOURCC('O', 'S', 'K', 'D')
+#define OSK_MESH_MAX_LODS 2
+
+typedef struct OskMeshLodTable {
+    u32 magic;          /* OSK_MESH_LOD_MAGIC */
+    u16 level_count;    /* 1..OSK_MESH_MAX_LODS */
+    u16 submesh_count;  /* == header.submesh_count */
+    f32 error[OSK_MESH_MAX_LODS]; /* object-space error of level 1..level_count (units); unused entries 0 */
+    u32 reserved[2];
+} OskMeshLodTable;      /* 24 B, followed by OskMeshLodRange[level_count * submesh_count] */
+OSK_STATIC_ASSERT(sizeof(OskMeshLodTable) == 24, "OskMeshLodTable size");
+
+typedef struct OskMeshLodRange {
+    u32 index_first;    /* into the mesh index array */
+    u32 index_count;    /* multiple of 3 */
+} OskMeshLodRange;
+OSK_STATIC_ASSERT(sizeof(OskMeshLodRange) == 8, "OskMeshLodRange size");
 
 #endif

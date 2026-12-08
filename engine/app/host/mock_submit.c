@@ -1,5 +1,8 @@
 #include "mock_submit.h"
 #include "vcache_stats.h"
+#include "gfx/gfx_meshlod.h"
+
+#include <math.h>
 
 #include <osk/mesh.h>
 #include <osk/world.h>
@@ -76,6 +79,22 @@ static int mock_producer_sort(void) {
     static int v = -1;
     if (v < 0) { const char *e = getenv("OSK_MOCK_SORT"); v = e && !strcmp(e, "producer"); }
     return v;
+}
+
+/* T-E6 per-mesh LOD (mirror of gfx_submit.c draw_mesh_lod; threshold OSK_MESH_LOD_PX, default 1.0, 0 = off) */
+static const OskFrameView *g_view;
+static OskMeshLodCache g_lod_cache;
+void mock_submit_set_view(const OskFrameView *view) { g_view = view; }
+static f32 mock_lod_px(void) {
+    static f32 v = -1.f;
+    if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : 1.0f; }
+    return v;
+}
+static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
+    if (!g_view || !lt || mock_lod_px() <= 0.f) return 0;
+    f32 ps = 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f));
+    return osk_meshlod_select_cached(&g_lod_cache, it->world, it->mesh, lt->error, lt->level_count,
+                                      osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, ps), mock_lod_px());
 }
 
 typedef struct SortRec { u64 key; u32 idx; } SortRec;
@@ -194,6 +213,15 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             tex[0] = t ? t->diffuse : 0;
             if ((flags & OSK_MAT_NORMAL_MAP) || sc == OSK_SHADER_LIT_NM) tex[1] = t ? t->normal : 0;
             tris = sm->index_count / 3;
+            const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
+            u32 lv = it->lod ? 0 : mock_mesh_lod(it, h, lt);
+            if (lv) {
+                const OskMeshLodRange *rg = &osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh];
+                out->mesh_lod_tris_saved += tris - rg->index_count / 3;
+                if (!rg->index_count) continue;
+                out->mesh_lod_draws[lv - 1]++;
+                tris = rg->index_count / 3;
+            }
             if (producer) {
                 mat = ((u64)it->mesh << 16) | it->submesh;
             } else { /* content-shared block: same material + dequantisation -> same block */

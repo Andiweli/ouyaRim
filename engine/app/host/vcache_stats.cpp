@@ -7,6 +7,7 @@
 
 #include "world/synth_mesh.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -110,7 +111,82 @@ struct MeshInfo {
     const void *payload = nullptr;
     std::vector<SubInfo> subs;
     f32 sphere[4] = {0, 0, 0, 0};  // object-space mesh sphere
+    // simulated per-mesh LODs (meshopt_simplify, absolute object-space error shared by all submeshes)
+    bool lod_done = false;
+    f32 lod_err[2] = {0, 0};
+    std::vector<u32> lod_tris[2];   // per submesh
 };
+
+// LOD simulation parameters (env OSK_VCACHE_LOD="r1 e1 r2 e2": target ratios and relative error caps)
+f32 g_lod_r[2] = {0.5f, 0.2f}, g_lod_e[2] = {0.02f, 0.06f};
+u64 g_lod_cross = 0;  // joint simplification: output triangles spanning two submeshes (must stay 0)
+
+void lod_simulate(MeshInfo &mi) {
+    mi.lod_done = true;
+    const u8 *P = (const u8 *)mi.payload;
+    const OskMeshHeader *h = (const OskMeshHeader *)P;
+    mi.lod_tris[0].assign(h->submesh_count, 0);
+    mi.lod_tris[1].assign(h->submesh_count, 0);
+    f32 ext = 0;
+    for (int k = 0; k < 3; k++) ext = std::max(ext, h->bounds_max[k] - h->bounds_min[k]);
+    for (int L = 0; L < 2; L++) mi.lod_err[L] = 0;
+    if (!getenv("OSK_VCACHE_LOD_PERSUB")) {  // joint: all submeshes in one index list (seams collapse consistently)
+        const u32 nv = h->vertex_count;
+        std::vector<f32> pos((size_t)nv * 3);
+        std::vector<u16> owner(nv, 0);
+        for (u32 v = 0; v < nv; v++) {
+            const s16 *q = (const s16 *)(P + h->vertex_offset + (size_t)v * h->vertex_stride);
+            for (int k = 0; k < 3; k++) pos[v * 3 + k] = q[k] * h->pos_scale[k] + h->pos_bias[k];
+        }
+        std::vector<u32> idx;
+        for (u32 si = 0; si < h->submesh_count; si++) {
+            const OskSubmesh *sm = (const OskSubmesh *)(P + h->submesh_offset) + si;
+            for (u32 v = 0; v < sm->vertex_count; v++) owner[sm->vertex_first + v] = (u16)si;
+            const u16 *ix = (const u16 *)(P + h->index_offset) + sm->index_first;
+            for (u32 i = 0; i < sm->index_count; i++) idx.push_back(sm->vertex_first + ix[i]);
+        }
+        std::vector<u32> prev = idx, out(idx.size());
+        for (int L = 0; L < 2; L++) {
+            f32 err = 0;
+            if (idx.size() >= 192) {
+                size_t tgt = (size_t)(idx.size() * g_lod_r[L]) / 3 * 3;
+                size_t r = meshopt_simplify(out.data(), prev.data(), prev.size(), pos.data(), nv, 12, tgt, g_lod_e[L] * ext,
+                                            meshopt_SimplifyErrorAbsolute, &err);
+                prev.assign(out.begin(), out.begin() + (long)r);
+            }
+            for (size_t t = 0; t + 2 < prev.size(); t += 3) {
+                u16 o = owner[prev[t]];
+                if (owner[prev[t + 1]] != o || owner[prev[t + 2]] != o) g_lod_cross++;
+                mi.lod_tris[L][o]++;
+            }
+            mi.lod_err[L] = std::max(L ? mi.lod_err[0] : 0.f, err);
+        }
+        return;
+    }
+    for (u32 si = 0; si < h->submesh_count; si++) {
+        const OskSubmesh *sm = (const OskSubmesh *)(P + h->submesh_offset) + si;
+        u32 nv = sm->vertex_count, n = sm->index_count;
+        std::vector<f32> pos(nv * 3);
+        const u8 *vb = P + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride;
+        for (u32 v = 0; v < nv; v++) {
+            const s16 *q = (const s16 *)(vb + (size_t)v * h->vertex_stride);
+            for (int k = 0; k < 3; k++) pos[v * 3 + k] = q[k] * h->pos_scale[k] + h->pos_bias[k];
+        }
+        const u16 *ix = (const u16 *)(P + h->index_offset) + sm->index_first;
+        std::vector<u32> idx(ix, ix + n), out(n), prev = idx;
+        for (int L = 0; L < 2; L++) {
+            f32 err = 0;
+            size_t tgt = (size_t)(n * g_lod_r[L]) / 3 * 3;
+            size_t r = n < 192 ? prev.size()
+                               : meshopt_simplify(out.data(), prev.data(), prev.size(), pos.data(), nv, 12, tgt,
+                                                  g_lod_e[L] * ext, meshopt_SimplifyErrorAbsolute | (getenv("OSK_VCACHE_LOD_FREE") ? 0u : (unsigned)meshopt_SimplifyLockBorder), &err);
+            if (n >= 192) prev.assign(out.begin(), out.begin() + (long)r);
+            mi.lod_tris[L][si] = (u32)(prev.size() / 3);
+            mi.lod_err[L] = std::max(mi.lod_err[L], err);
+        }
+    }
+    if (mi.lod_err[1] < mi.lod_err[0]) mi.lod_err[1] = mi.lod_err[0];
+}
 
 std::unordered_map<u32, MeshInfo> g_mesh;
 Sim g_terrain_sim;
@@ -294,6 +370,12 @@ void vcs_forget(u32 handle) {
 void vcs_frame(const OskFrameView *view) {
     if (!vcs_enabled()) return;
     g_view = *view;
+    static int lod_env = 0;
+    if (!lod_env) {
+        lod_env = 1;
+        if (const char *e = getenv("OSK_VCACHE_LOD"))
+            sscanf(e, "%f %f %f %f", &g_lod_r[0], &g_lod_e[0], &g_lod_r[1], &g_lod_e[1]);
+    }
     static long skip = -1;
     if (skip < 0) { const char *e = getenv("OSK_VCACHE_SKIP"); skip = e ? atol(e) : 0; }
     g_on = (long)(g_seen++) >= skip;
@@ -354,6 +436,24 @@ void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it) 
         mr = 128.f;
     }
     record(s.sim, s.cat, vs_eff, vs_ideal, mc, mr);
+    if (s.cat.rfind("static", 0) == 0) {  // per-mesh LOD simulation: error-bounded level by projected error
+        if (!mi.lod_done) lod_simulate(mi);
+        f32 dx = mc[0] - g_view.cam_pos[0], dy = mc[1] - g_view.cam_pos[1], dz = mc[2] - g_view.cam_pos[2];
+        f32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        f32 ps = 272.f / std::tan(0.5f * (g_view.fov_y > 0 ? g_view.fov_y : 1.134f));
+        static const f32 thr[3] = {0.5f, 1.0f, 2.0f};
+        static const char *tn[3] = {"0.5px", "1px", "2px"};
+        for (int t = 0; t < 3; t++) {
+            int L = 0;
+            for (int l = 1; l >= 0 && !L; l--)
+                if (mi.lod_err[l] * sc * ps < thr[t] * dist) L = l + 1;
+            Sim q{};
+            q.tris = L ? mi.lod_tris[L - 1][it->submesh] : s.sim.tris;
+            add(std::string("lodsim:") + tn[t] + ":L" + std::to_string(L), q);
+            add(std::string("lodsim:") + tn[t] + ":all", q);
+        }
+    }
+    if (it->lod) add("lodlvl:" + std::to_string(it->lod) + ":" + dist_band(surface_dist(mc, mr)), s.sim);
 }
 
 void vcs_write(void) {
@@ -382,6 +482,7 @@ void vcs_write(void) {
     }
     fprintf(f, "  }\n}\n");
     fclose(f);
+    fprintf(stderr, "vcache_stats: lod cross-submesh triangles %llu\n", (unsigned long long)g_lod_cross);
     fprintf(stderr, "vcache_stats: %llu frames -> %s\n", (unsigned long long)g_frames, path);
 }
 

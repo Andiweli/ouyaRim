@@ -3,6 +3,7 @@
 #include "util.h"
 
 #include <osk/hash.h>
+#include <osk/skin.h>
 
 #include <meshoptimizer.h>
 
@@ -621,15 +622,110 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             st.acmr_after_sum += before.acmr * (s.idx.size() / 3);
             continue;
         }
+        if (opt.weld) {  // T-E6: merge byte-identical vertices (V is 16 floats, no padding): lossless
+            std::vector<u32> remap(s.verts.size());
+            size_t u = meshopt_generateVertexRemap(remap.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(),
+                                                   sizeof(V));
+            if (u < s.verts.size()) {
+                std::vector<V> wv(u);
+                meshopt_remapVertexBuffer(wv.data(), s.verts.data(), s.verts.size(), sizeof(V), remap.data());
+                meshopt_remapIndexBuffer(s.idx.data(), s.idx.data(), s.idx.size(), remap.data());
+                st.weld_removed += (u32)(s.verts.size() - u);
+                s.verts.swap(wv);
+            }
+        }
         std::vector<u32> tmp(s.idx.size());
         meshopt_optimizeVertexCache(tmp.data(), s.idx.data(), s.idx.size(), s.verts.size());
-        meshopt_optimizeOverdraw(s.idx.data(), tmp.data(), tmp.size(), s.verts[0].p, s.verts.size(), sizeof(V), 1.05f);
+        if (opt.overdraw)
+            meshopt_optimizeOverdraw(s.idx.data(), tmp.data(), tmp.size(), s.verts[0].p, s.verts.size(), sizeof(V), 1.05f);
+        else
+            s.idx.swap(tmp);
         std::vector<V> nv(s.verts.size());
         size_t n = meshopt_optimizeVertexFetch(nv.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(), sizeof(V));
         nv.resize(n);
         s.verts.swap(nv);
         meshopt_VertexCacheStatistics after = meshopt_analyzeVertexCache(s.idx.data(), s.idx.size(), s.verts.size(), 32, 0, 0);
         st.acmr_after_sum += after.acmr * (s.idx.size() / 3);
+        st.acmr16_after_sum += meshopt_analyzeVertexCache(s.idx.data(), s.idx.size(), s.verts.size(), 16, 0, 0).acmr *
+                               (s.idx.size() / 3);
+    }
+
+    // ---- [v1.5] per-mesh LOD levels (T-E6): all submeshes simplified together over their final vertices.
+    // Translucent submeshes (alpha blend / effect / water: glow cards, light shafts, haze) are not simplified: their
+    // look depends on texture falloff over the whole card, not on geometric error, so every level repeats their base
+    // indices (osk-view diff: simplified glow cards vanished at 1 px).
+    std::vector<std::vector<u32>> lod_idx[OSK_MESH_MAX_LODS];  // [level][submesh] submesh-local indices
+    u32 nlod = 0;
+    f32 lod_err[OSK_MESH_MAX_LODS] = {0, 0};
+    {
+        size_t tot_tris = 0, tot_v = 0, kept_tris = 0;
+        std::vector<u8> keep(subs.size(), 0);
+        for (size_t si = 0; si < subs.size(); si++) {
+            const Sub &s = subs[si];
+            u32 mf = s.mat < mats.size() ? mats[s.mat].flags : 0;
+            keep[si] = (mf & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER)) != 0;
+            if (!keep[si]) tot_tris += s.idx.size() / 3;
+            else kept_tris += s.idx.size() / 3;
+            tot_v += s.verts.size();
+        }
+        if (opt.optimize && opt.lod_levels && !lod && !subs.empty() && tot_tris >= opt.lod_min_tris) {
+            std::vector<f32> pos(tot_v * 3), att(tot_v * 6);  // att: normal xyz + vertex colour rgb (baked AO)
+            std::vector<u32> owner(tot_v), base(subs.size()), idx;
+            f32 bmn[3] = {1e30f, 1e30f, 1e30f}, bmx[3] = {-1e30f, -1e30f, -1e30f};
+            u32 vb = 0;
+            for (size_t si = 0; si < subs.size(); si++) {
+                base[si] = vb;
+                for (const V &v : subs[si].verts) {
+                    for (int k = 0; k < 3; k++) {
+                        pos[(size_t)vb * 3 + k] = v.p[k];
+                        att[(size_t)vb * 6 + k] = v.n[k];
+                        att[(size_t)vb * 6 + 3 + k] = v.c[k];
+                        bmn[k] = std::min(bmn[k], v.p[k]);
+                        bmx[k] = std::max(bmx[k], v.p[k]);
+                    }
+                    owner[vb++] = (u32)si;
+                }
+                if (!keep[si])
+                    for (u32 ix : subs[si].idx) idx.push_back(base[si] + ix);
+            }
+            f32 ext = std::max(bmx[0] - bmn[0], std::max(bmx[1] - bmn[1], bmx[2] - bmn[2]));
+            std::vector<u32> prev = idx, outi(idx.size());
+            u32 levels = std::min<u32>(opt.lod_levels, OSK_MESH_MAX_LODS);
+            for (u32 L = 0; L < levels && ext > 0; L++) {
+                f32 e = 0;
+                size_t tgt = (size_t)(idx.size() * opt.lod_ratio[L]) / 3 * 3;
+                const f32 w = opt.lod_normal_weight, nw[6] = {w, w, w, w, w, w};
+                size_t r = opt.lod_normal_weight > 0
+                               ? meshopt_simplifyWithAttributes(outi.data(), prev.data(), prev.size(), pos.data(), tot_v, 12,
+                                                                att.data(), 24, nw, 6, nullptr, tgt, opt.lod_error[L] * ext,
+                                                                meshopt_SimplifyErrorAbsolute, &e)
+                               : meshopt_simplify(outi.data(), prev.data(), prev.size(), pos.data(), tot_v, 12, tgt,
+                                                  opt.lod_error[L] * ext, meshopt_SimplifyErrorAbsolute, &e);
+                if ((f32)r > (1.0f - opt.lod_min_gain) * (f32)prev.size()) break;  // not worth a level
+                std::vector<std::vector<u32>> per(subs.size());
+                bool cross = false;
+                for (size_t t = 0; t + 2 < r; t += 3) {
+                    u32 o = owner[outi[t]];
+                    if (owner[outi[t + 1]] != o || owner[outi[t + 2]] != o) { cross = true; break; }
+                    for (int k = 0; k < 3; k++) per[o].push_back(outi[t + k] - base[o]);
+                }
+                if (cross) { st.warnings.push_back("lod: triangle across submeshes, LODs dropped"); nlod = 0; break; }
+                for (size_t si = 0; si < subs.size(); si++) {
+                    if (keep[si]) { per[si] = subs[si].idx; continue; }  // already vertex-cache ordered
+                    if (per[si].empty()) continue;
+                    std::vector<u32> o(per[si].size());
+                    meshopt_optimizeVertexCache(o.data(), per[si].data(), per[si].size(), subs[si].verts.size());
+                    per[si].swap(o);
+                }
+                lod_idx[L].swap(per);
+                lod_err[L] = std::max(e, L ? lod_err[L - 1] : 0.f);
+                prev.assign(outi.begin(), outi.begin() + (long)r);
+                nlod = L + 1;
+                st.lod_tris[L] = (u32)(r / 3 + kept_tris);  // drawn tris at this level (kept translucent included)
+                st.lod_error[L] = lod_err[L];
+            }
+            st.lod_levels = nlod;
+        }
     }
 
     // ---- bounds + quantisation
@@ -668,7 +764,17 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     h.material_offset = OSK_ALIGN_UP(h.submesh_offset + (u32)(sizeof(OskSubmesh) * subs.size()), 16u);
     h.vertex_offset = OSK_ALIGN_UP(h.material_offset + (u32)(sizeof(OskMaterial) * mats.size()), 16u);
     h.index_offset = OSK_ALIGN_UP(h.vertex_offset + (u32)(stride * total_v), 16u);
-    u32 total = OSK_ALIGN_UP(h.index_offset + (u32)(2 * total_i), 16u);
+    size_t total_lod_i = 0;
+    for (u32 L = 0; L < nlod; L++)
+        for (const auto &v : lod_idx[L]) total_lod_i += v.size();
+    u32 total = OSK_ALIGN_UP(h.index_offset + (u32)(2 * (total_i + total_lod_i)), 16u);
+    u32 lod_table_off = 0;
+    if (nlod) {  // [v1.5] OskMeshLodTable + OskMeshLodRange[nlod][submesh_count]
+        lod_table_off = total;
+        total = OSK_ALIGN_UP(total + (u32)sizeof(OskMeshLodTable) + (u32)(sizeof(OskMeshLodRange) * nlod * subs.size()), 16u);
+        h.flags |= OSK_MESH_F_LODS;
+        h.reserved[0] = lod_table_off;
+    }
     for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
     out.payload.assign(total, 0);
     u8 *P = out.payload.data();
@@ -743,6 +849,27 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         st.bounds_err = std::max(st.bounds_err, std::max(std::fabs(omn[k] - mn[k]), std::fabs(omx[k] - mx[k])));
     }
     sphere_of(deq_all.data(), deq_all.size(), h.bounds_min, h.bounds_max, h.sphere);
+    if (nlod) {  // [v1.5] LOD index ranges after the base indices, then the table
+        OskMeshLodTable lt{};
+        lt.magic = OSK_MESH_LOD_MAGIC;
+        lt.level_count = (u16)nlod;
+        lt.submesh_count = (u16)subs.size();
+        for (u32 L = 0; L < nlod; L++) lt.error[L] = lod_err[L];
+        std::memcpy(P + lod_table_off, &lt, sizeof lt);
+        u32 li = (u32)total_i;
+        for (u32 L = 0; L < nlod; L++)
+            for (size_t si = 0; si < subs.size(); si++) {
+                const std::vector<u32> &v = lod_idx[L][si];
+                OskMeshLodRange rg{li, (u32)v.size()};
+                std::memcpy(P + lod_table_off + sizeof lt + (L * subs.size() + si) * sizeof rg, &rg, sizeof rg);
+                for (size_t i = 0; i < v.size(); i++) {
+                    if (v[i] >= subs[si].verts.size()) st.index_errors++;
+                    u16 v16 = (u16)v[i];
+                    std::memcpy(P + h.index_offset + (size_t)(li + i) * 2, &v16, 2);
+                }
+                li += (u32)v.size();
+            }
+    }
     std::memcpy(P, &h, sizeof h);
     std::memcpy(P + h.material_offset, mats.data(), sizeof(OskMaterial) * mats.size());
     out.materials = mats;
@@ -784,6 +911,33 @@ std::string validate_oskm(const u8 *p, size_t n) {
         isum += sm.index_count;
     }
     if (vsum != h.vertex_count || isum != h.index_count) return "submesh totals mismatch";
+    if (h.flags & OSK_MESH_F_LODS) {  // [v1.5]
+        if (h.flags & OSK_MESH_F_SKINNED) return "lods on a skinned mesh";
+        u32 to = h.reserved[0];
+        if ((to & 15) || to + sizeof(OskMeshLodTable) > n) return "lod table out of range";
+        OskMeshLodTable lt;
+        std::memcpy(&lt, p + to, sizeof lt);
+        if (lt.magic != OSK_MESH_LOD_MAGIC || !lt.level_count || lt.level_count > OSK_MESH_MAX_LODS ||
+            lt.submesh_count != h.submesh_count)
+            return "bad lod table";
+        if (to + sizeof lt + (size_t)lt.level_count * lt.submesh_count * sizeof(OskMeshLodRange) > n) return "lod ranges out of range";
+        for (u32 L = 0; L < lt.level_count; L++) {
+            if (!(lt.error[L] >= 0.f) || (L && lt.error[L] < lt.error[L - 1])) return "lod error not non-decreasing";
+            for (u32 s = 0; s < h.submesh_count; s++) {
+                OskMeshLodRange rg;
+                std::memcpy(&rg, p + to + sizeof lt + (L * h.submesh_count + s) * sizeof rg, sizeof rg);
+                OskSubmesh sm;
+                std::memcpy(&sm, p + h.submesh_offset + s * sizeof sm, sizeof sm);
+                if (rg.index_count % 3) return "lod index count not multiple of 3";
+                if (h.index_offset + ((size_t)rg.index_first + rg.index_count) * 2 > to) return "lod index range";
+                for (u32 i = 0; i < rg.index_count; i++) {
+                    u16 ix;
+                    std::memcpy(&ix, p + h.index_offset + (size_t)(rg.index_first + i) * 2, 2);
+                    if (ix >= sm.vertex_count) return "lod index out of submesh range";
+                }
+            }
+        }
+    }
     return std::string();
 }
 

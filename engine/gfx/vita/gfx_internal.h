@@ -9,6 +9,8 @@
 #include "gfx/gfx.h"
 #include "gfx/gfx_alloc.h"
 
+#include <osk/mesh.h>
+
 /* check_no_gl.sh matches "GLES" inside TRIANGLES; this is the single whitelisted spelling. */
 #define GFX_TRIS SCE_GXM_PRIMITIVE_TRIANGLES /* NO_GL_ALLOW */
 
@@ -132,6 +134,7 @@ typedef struct GfxExtraStats {
     u32 skinned_draws;
     u32 translucent_draws;
     u32 point_lights;        /* frame point lights bound */
+    u32 mesh_lod_draws[OSK_MESH_MAX_LODS], mesh_lod_tris_saved; /* T-E6 per-mesh LOD draws per level, triangles saved */
     u32 pl_draws;            /* T-E6: draws that used a point-light program variant (a light sphere reaches them) */
     u32 ub_binds;            /* material uniform buffer rebinds */
     u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
@@ -206,6 +209,12 @@ typedef struct GfxMeshObj {
                                 quadrant with the same z step shares one block (E4) */
     u8 has_model_bias;
     u8 synth;                /* OSK_SYNTH_* (W2 runtime-built meshes), 0 = converted */
+    /* T-E6 [v1.5] per-mesh LODs (osk/mesh.h OskMeshLodTable, selected per draw in gfx_submit.c) */
+    u8 lod_levels;           /* 0 = none */
+    const OskMeshLodRange *lod_ranges; /* [level][sub] into lod_ib */
+    const u16 *lod_ib;       /* the payload's index array (header.index_offset) */
+    f32 lod_err[OSK_MESH_MAX_LODS];
+    f32 sphere[4];           /* object-space mesh sphere (LOD distance) */
 } GfxMeshObj;
 
 typedef struct GfxTextureObj {
@@ -295,6 +304,7 @@ typedef struct GfxState {
     u32 fixed_kb[2];          /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
     u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
+    f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
 } GfxState;
 
 extern GfxState g_gfx;

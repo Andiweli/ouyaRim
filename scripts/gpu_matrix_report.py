@@ -146,7 +146,8 @@ def report(rows, meta):
             if g is not None:
                 lines.append(f"{what}: {ms(base - g):+.2f} ms ({100 * (base - g) / base:+.0f}%) [{v}]")
         for v, what in (("pl_framewide", "E6 per-draw point-light variants (pre-E6 frame-wide minus E6)"),
-                        ("terrain_rowmajor", "E6 terrain band index order (row-major minus band)")):
+                        ("terrain_rowmajor", "E6 terrain band index order (row-major minus band)"),
+                        ("mesh_lod_off", "E6 per-mesh LOD (full detail minus LOD)")):
             g = get(v)
             if g is not None:
                 lines.append(f"{what}: {ms(g - base):+.2f} ms saved ({100 * (g - base) / base:+.0f}%) [{v}]")

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "gfx_internal.h"
+#include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
 
 #define GFX_MAX_DRAWS 16384
@@ -17,6 +18,9 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.translucent_draws = g_gfx_extra.translucent_draws;
     out.point_lights = g_gfx_extra.point_lights;
     out.pl_draws = g_gfx_extra.pl_draws;
+    out.mesh_lod_draws[0] = g_gfx_extra.mesh_lod_draws[0];
+    out.mesh_lod_draws[1] = g_gfx_extra.mesh_lod_draws[1];
+    out.mesh_lod_tris_saved = g_gfx_extra.mesh_lod_tris_saved;
     out.ub_binds = g_gfx_extra.ub_binds;
     out.terrain_draws = g_gfx_extra.terrain_draws;
     out.terrain_tex_binds = g_gfx_extra.terrain_tex_binds;
@@ -41,6 +45,16 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
 static u64 s_keys[2][GFX_MAX_DRAWS];
 static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
+static u8 s_lod[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, per-mesh LOD level (0 = full detail) */
+static OskMeshLodCache s_lod_cache;
+
+void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
+
+/* T-E6: per-mesh LOD level of a draw (gfx/gfx_meshlod.h), from the mesh sphere's distance and the ref's scale. */
+static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, const OskFrameView *v, f32 proj_scale) {
+    return osk_meshlod_select_cached(&s_lod_cache, it->world, it->mesh, m->lod_err, m->lod_levels,
+                                     osk_meshlod_k(it->world, m->sphere, v->cam_pos, proj_scale), g_gfx.mesh_lod_px);
+}
 
 /* T-E6: does any frame point light reach this draw? Point-light terms are saturate(1 - d^2/r^2) (inc_common.cg,
  * inc_litnm_frag.cg), exactly 0 outside the light sphere, so a draw whose bounding sphere misses every light sphere
@@ -410,6 +424,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u32 npl = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     int pl_framewide = (g_gfx.dbg & OSK_GFX_DBG_PL_FRAMEWIDE) != 0;
     if (g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS) npl = 0; /* T-P3 */
+    int mesh_lod = g_gfx.mesh_lod_px > 0.0f && !(g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF);
+    f32 proj_scale = (f32)GFX_H * 0.5f / tanf(0.5f * (view->fov_y > 0.01f ? view->fov_y : 1.134f));
     /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order
      * irrelevant for overdraw, so the opaque passes (OPAQUE, TERRAIN, ALPHA_TEST) are re-keyed by what costs
      * CPU/GPU state. Sky, water and translucent keep the producer's keys (translucent: strict back-to-front).
@@ -428,6 +444,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         u64 key = it->sort_key;
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
         s_pl[i] = 0;
+        s_lod[i] = 0;
+        if (mesh_lod) {
+            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
+            if (m && m->lod_levels && it->submesh < m->sub_count) s_lod[i] = (u8)draw_mesh_lod(it, m, view, proj_scale);
+        }
         if (npl) {
             const GfxMeshObj *m = gfx_mesh_get(it->mesh);
             if (m && it->submesh < m->sub_count && m->subs[it->submesh].program_pl >= 0)
@@ -511,13 +532,25 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         if (p->abi) {
             int pl = s_pl[order[k]];
             int prog = gfx_sub_program(d, pl);
-            if (pl && prog == d->program_pl) g_gfx_extra_building.pl_draws++;
             if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
+            GfxSubDraw lod_d;
+            u32 lod = s_lod[order[k]];
+            if (lod) { /* T-E6 [v1.5]: same vertices/material, the level's index range */
+                const OskMeshLodRange *rg = &m->lod_ranges[(lod - 1) * m->sub_count + it->submesh];
+                if (!rg->index_count) { g_gfx_extra_building.mesh_lod_tris_saved += d->index_count / 3; continue; }
+                lod_d = *d;
+                lod_d.ib = m->lod_ib + rg->index_first;
+                lod_d.index_count = rg->index_count;
+                g_gfx_extra_building.mesh_lod_draws[lod - 1]++;
+                g_gfx_extra_building.mesh_lod_tris_saved += (d->index_count - rg->index_count) / 3;
+                d = &lod_d;
+            }
             if (!frame_ub || !d->mat_ub) continue;
             if (dbg) {
                 if (gfx_program(prog)->dbg_skip & dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
                 prog = gfx_dbg_program(prog);
             }
+            if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
             abi_draw(it, m, d, prog, view, frame_ub);
             if (d->vb2) g_gfx_extra_building.terrain_draws++;
             if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;

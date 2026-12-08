@@ -6,7 +6,7 @@ endif()
 # Host-side reference viewer + image diff (owner: E2, tools/oskview).
 find_package(ZLIB REQUIRED)
 add_executable(osk-view oskview/main_view.cpp)
-target_include_directories(osk-view PRIVATE ${OSK_SHARED_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(osk-view PRIVATE ${OSK_SHARED_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/engine)
 target_link_libraries(osk-view PRIVATE ZLIB::ZLIB)
 target_compile_options(osk-view PRIVATE -O2)
 add_executable(img-diff oskview/img_diff.cpp)

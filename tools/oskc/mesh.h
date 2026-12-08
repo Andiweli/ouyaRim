@@ -30,6 +30,20 @@ struct MeshOptions {
     // node pose into static geometry (OSK_SUBMESH_SKIN_BAKED). Actors go through osk-skin instead.
     bool bake_skinned = true;
     bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (unverified, see report)
+    // T-E6 vertex work (SGX543: vertex and fragment work do not overlap; cost ~ transformed vertices):
+    bool weld = true;        // merge byte-identical vertices before the vertex-cache pass (lossless)
+    bool overdraw = false;   // meshopt overdraw pass (pre-E6 default on; useless on a TBDR with HSR, costs ACMR)
+    // [v1.5] per-mesh LOD levels (osk/mesh.h OskMeshLodTable) for full-detail statics (not .btr/.bto LOD blocks):
+    // all submeshes simplified together (meshopt seams keep material/UV/normal boundaries crack-free).
+    u32 lod_levels = 2;                  // 0 = none
+    f32 lod_ratio[2] = {0.5f, 0.2f};     // target triangle fraction of full detail
+    f32 lod_error[2] = {0.02f, 0.06f};   // error cap, fraction of the mesh's largest AABB extent
+    u32 lod_min_tris = 64;               // meshes below this get no LODs
+    f32 lod_min_gain = 0.15f;            // a level must remove at least this fraction of the previous level
+    f32 lod_normal_weight = 0.1f;        // vertex normals + colours (baked AO) in the simplification metric: an
+                                         // attribute change of d counts as d * weight * extent of error, so shading
+                                         // changes are bounded by the same projected-pixel threshold as geometry
+                                         // (0 = geometry only; --lod-normal-weight)
 };
 
 struct MeshStats {
@@ -42,6 +56,11 @@ struct MeshStats {
     u32 uv_clamped = 0, nonfinite_fixed = 0;
     u32 uv_recentered = 0;        // submesh UV axes shifted by an integer (wrap addressing)
     double acmr_before_sum = 0, acmr_after_sum = 0;  // ACMR (32-entry FIFO) x triangles
+    double acmr16_after_sum = 0;  // T-E6: ACMR (16-entry FIFO) x triangles after optimisation
+    u32 weld_removed = 0;         // T-E6: byte-identical vertices merged
+    u32 lod_levels = 0;           // T-E6 [v1.5]: LOD levels written
+    u32 lod_tris[2] = {0, 0};     // triangles per LOD level
+    f32 lod_error[2] = {0, 0};    // object-space error per level (units)
     u32 skinned_skipped = 0, collision_objects = 0, hidden_skipped = 0, particle_skipped = 0;
     f32 uv_min[2] = {0, 0}, uv_max[2] = {0, 0};
     f32 uv_half_max_err = 0;      // max |f16(uv) - uv|

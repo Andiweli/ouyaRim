@@ -96,6 +96,8 @@ typedef struct OskGfxExtraStats {
     u32 programs_created;    /* cumulative: shader patcher program pairs created (lazy, on the game thread) */
     u32 program_us;          /* cumulative time in those creations */
     /* T-E6 */
+    u32 mesh_lod_draws[2];   /* draws at per-mesh LOD level 1 / 2 (osk/mesh.h v1.5) */
+    u32 mesh_lod_tris_saved; /* triangles not drawn thanks to per-mesh LODs */
     u32 pl_draws;            /* draws that used a point-light program variant: only draws whose bounding sphere meets a
                                 frame point light's radius (the light terms are exactly 0 outside it) */
 } OskGfxExtraStats;
@@ -165,10 +167,15 @@ enum {
     /* T-E6 A/B flags: restore the pre-E6 behaviour (normal play = off = the cheaper E6 path) */
     OSK_GFX_DBG_PL_FRAMEWIDE = 1u << 22,     /* every draw with a point-light variant uses it whenever the frame has a
                                                 point light (pre-E6), instead of only draws a light sphere reaches */
-    OSK_GFX_DBG_TERRAIN_ROWMAJOR = 1u << 23  /* terrain quadrants use the row-major index order (pre-E6; post-transform
+    OSK_GFX_DBG_TERRAIN_ROWMAJOR = 1u << 23, /* terrain quadrants use the row-major index order (pre-E6; post-transform
                                                 cache ACMR 1.06) instead of the 4-quad column bands (0.66) */
+    OSK_GFX_DBG_MESH_LOD_OFF = 1u << 24      /* per-mesh LODs (osk/mesh.h v1.5) off: every mesh at full detail (pre-E6) */
 };
 void osk_gfx_set_debug(u32 flags);
+/* T-E6: per-mesh LOD threshold (osk/mesh.h v1.5). A mesh draws LOD level l when that level's object-space error,
+ * projected at the draw's distance, is below `px` pixels (hysteresis 25%, gfx/gfx_meshlod.h). Default 1.0;
+ * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
+void osk_gfx_set_mesh_lod(f32 px);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

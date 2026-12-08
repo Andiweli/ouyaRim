@@ -18,6 +18,7 @@
 #include "gfx/gfx_texlayout.h"
 #include "gfx_internal.h"
 #include "world/synth_mesh.h"
+#include "gfx/gfx_meshlod.h"
 
 enum { PEND_FREE = 0, PEND_MESH, PEND_TEX, PEND_TERRAIN };
 
@@ -447,6 +448,22 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     m->synth = (u8)osk_synth_kind(h);
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
+    memcpy(m->sphere, h->sphere, sizeof m->sphere);
+    {   /* T-E6 [v1.5] per-mesh LOD index ranges (converted statics; never skinned or synthetic) */
+        const OskMeshLodTable *lt = m->synth ? NULL : osk_meshlod_table(h, p->size);
+        if (lt) {
+            m->lod_levels = (u8)lt->level_count;
+            m->lod_ranges = osk_meshlod_ranges(lt);
+            m->lod_ib = (const u16 *)((const u8 *)h + h->index_offset);
+            for (u32 l = 0; l < lt->level_count; l++) m->lod_err[l] = lt->error[l];
+            for (u32 l = 0; l < (u32)lt->level_count * lt->submesh_count; l++) /* ranges must stay inside the payload */
+                if ((u64)h->index_offset + ((u64)m->lod_ranges[l].index_first + m->lod_ranges[l].index_count) * 2 > p->size) {
+                    GFX_LOGE("mesh_create: LOD range outside the payload, LODs ignored");
+                    m->lod_levels = 0;
+                    break;
+                }
+        }
+    }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
     const u8 *base = (const u8 *)h;
     const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);

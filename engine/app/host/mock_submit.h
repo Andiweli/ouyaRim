@@ -12,6 +12,7 @@
 typedef struct MockSubmitStats {
     u32 draws, triangles, texture_binds, program_changes, material_binds, state_changes;
     u32 terrain_draws, terrain_binds, lod_draws, lod_tris, ref_draws, ref_tris;
+    u32 mesh_lod_draws[2], mesh_lod_tris_saved; /* T-E6 per-mesh LODs (osk/mesh.h v1.5) */
 } MockSubmitStats;
 
 /* Mock GPU hooks: remember a mesh/terrain payload and its texture handles. */
@@ -19,6 +20,8 @@ void mock_submit_mesh(u32 handle, const void *payload, const OskMaterialTextures
 void mock_submit_mesh_textures(u32 handle, const OskMaterialTextures *tex);
 void mock_submit_terrain(u32 handle, const void *payload, const OskGpuTexture lt[4][5]);
 void mock_submit_forget(u32 handle);
+/* T-E6: camera for the per-mesh LOD selection (gfx/gfx_meshlod.h, same rule as gfx_submit.c). NULL = full detail. */
+void mock_submit_set_view(const OskFrameView *view);
 /* Replays `list` (not modified). */
 void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out);
 

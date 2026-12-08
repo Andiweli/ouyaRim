@@ -1,0 +1,99 @@
+/* Per-mesh LOD selection (T-E6, osk/mesh.h v1.5 OskMeshLodTable). Header-only and platform-independent so the Vita
+ * renderer (gfx_submit.c) and osk-sim's mock submit (HOST counts) select exactly the same level.
+ *
+ * Level l + 1 may be drawn when its projected geometric error, error[l] * ref_scale * proj_scale / distance (distance to
+ * the bounding sphere's surface, osk_meshlod_k), is below
+ * `thr_px` (proj_scale = viewport_height / 2 / tan(fov_y / 2), pixels per unit at distance 1). Hysteresis: a draw
+ * only moves to a coarser level when the error is below thr_px * (1 - OSK_MESHLOD_HYST), and stays at its level while
+ * that level's error is below thr_px, so a camera hovering at a threshold does not flicker. Per-instance state lives in
+ * a small direct-mapped cache keyed by (world matrix pointer, mesh handle); a collision only loses the hysteresis. */
+#ifndef OSK_GFX_MESHLOD_H
+#define OSK_GFX_MESHLOD_H
+
+#include <math.h>
+#include <osk/mesh.h>
+
+#define OSK_MESHLOD_HYST 0.25f
+#define OSK_MESHLOD_CACHE 4096u /* power of two */
+
+typedef struct OskMeshLodCache {
+    u32 key[OSK_MESHLOD_CACHE];
+    u8 level[OSK_MESHLOD_CACHE];
+} OskMeshLodCache;
+
+/* Finest level whose projected error is below `limit` (0 = full detail). */
+static inline u32 osk_meshlod_pick(const f32 *err, u32 levels, f32 k, f32 limit) {
+    u32 l = 0;
+    for (u32 i = 0; i < levels; i++)
+        if (err[i] * k < limit) l = i + 1;
+    return l;
+}
+
+/* k = ref_scale * proj_scale / distance. prev = the instance's previous level (or ~0u for none). */
+static inline u32 osk_meshlod_select(const f32 *err, u32 levels, f32 k, f32 thr_px, u32 prev) {
+    if (!levels || !(thr_px > 0.0f)) return 0;
+    u32 coarse = osk_meshlod_pick(err, levels, k, thr_px * (1.0f - OSK_MESHLOD_HYST));
+    if (prev > levels) return coarse;           /* no history */
+    if (coarse > prev) return coarse;           /* far enough past the threshold to coarsen */
+    if (prev == 0 || err[prev - 1] * k < thr_px) return prev; /* current level still acceptable */
+    return osk_meshlod_pick(err, levels, k, thr_px);
+}
+
+/* k for osk_meshlod_select: ref_scale * proj_scale / distance, where distance is from the camera to the nearest point of
+ * the instance's bounding sphere (not its centre), so a large mesh seen from close to its surface keeps full detail.
+ * W = object->world 3x4 row-major (NULL = identity); sphere = mesh-space bounding sphere (OskMeshHeader.sphere). */
+static inline f32 osk_meshlod_k(const f32 *W, const f32 *sphere, const f32 *cam_pos, f32 proj_scale) {
+    f32 c[3], s = 1.0f;
+    if (W) {
+        for (int k = 0; k < 3; k++) c[k] = W[k * 4] * sphere[0] + W[k * 4 + 1] * sphere[1] + W[k * 4 + 2] * sphere[2] + W[k * 4 + 3];
+        f32 s2 = 0.0f; /* largest column length (conservative for non-uniform scale) */
+        for (int k = 0; k < 3; k++) {
+            f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
+            if (l2 > s2) s2 = l2;
+        }
+        s = sqrtf(s2);
+    } else {
+        c[0] = sphere[0]; c[1] = sphere[1]; c[2] = sphere[2];
+    }
+    f32 dx = c[0] - cam_pos[0], dy = c[1] - cam_pos[1], dz = c[2] - cam_pos[2];
+    f32 d = sqrtf(dx * dx + dy * dy + dz * dz) - (sphere[3] > 0.0f ? sphere[3] * s : 0.0f);
+    if (d < 1.0f) d = 1.0f;
+    return s * proj_scale / d;
+}
+
+static inline u32 osk_meshlod_key(const void *world, u32 mesh) {
+    u32 p = (u32)(uintptr_t)world;
+    u32 h = (p >> 4) * 0x9E3779B1u ^ mesh * 0x85EBCA77u;
+    return h ? h : 1u;
+}
+
+/* Selects with hysteresis and remembers the result. world == NULL: no state (no hysteresis). */
+static inline u32 osk_meshlod_select_cached(OskMeshLodCache *c, const void *world, u32 mesh, const f32 *err, u32 levels,
+                                            f32 k, f32 thr_px) {
+    if (!world || !c) return osk_meshlod_select(err, levels, k, thr_px, ~0u);
+    u32 key = osk_meshlod_key(world, mesh), slot = key & (OSK_MESHLOD_CACHE - 1u);
+    u32 prev = c->key[slot] == key ? c->level[slot] : ~0u;
+    u32 l = osk_meshlod_select(err, levels, k, thr_px, prev);
+    c->key[slot] = key;
+    c->level[slot] = (u8)l;
+    return l;
+}
+
+/* The mesh's LOD table, or NULL (validates against the payload size). */
+static inline const OskMeshLodTable *osk_meshlod_table(const OskMeshHeader *h, u32 payload_size) {
+    if (!(h->flags & OSK_MESH_F_LODS) || h->vertex_format == OSK_VF_SKINNED) return NULL;
+    u32 to = h->reserved[0];
+    if (!to || (to & 15u) || (u64)to + sizeof(OskMeshLodTable) > payload_size) return NULL;
+    const OskMeshLodTable *t = (const OskMeshLodTable *)((const u8 *)h + to);
+    if (t->magic != OSK_MESH_LOD_MAGIC || !t->level_count || t->level_count > OSK_MESH_MAX_LODS ||
+        t->submesh_count != h->submesh_count ||
+        (u64)to + sizeof *t + (u64)t->level_count * t->submesh_count * sizeof(OskMeshLodRange) > payload_size)
+        return NULL;
+    return t;
+}
+
+static inline const OskMeshLodRange *osk_meshlod_ranges(const OskMeshLodTable *t) {
+    return (const OskMeshLodRange *)(t + 1);
+}
+
+#endif

@@ -666,8 +666,8 @@ int main(int argc, char **argv) {
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
     MockSubmitStats ms_last = {0};
-    double ms_sum[6] = {0};
-    u32 ms_frames = 0;
+    double ms_sum[6] = {0}, rt_sum[3] = {0}; /* rt_*: whole-route averages (T-E6 mesh LOD) */
+    u32 ms_frames = 0, rt_frames = 0;
     const OskAppFrame *F = NULL;
     OskRouteState route = OSK_ROUTE_OFF;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
@@ -709,19 +709,25 @@ int main(int argc, char **argv) {
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
         vcs_frame(&F->view);
+        mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
         if (f >= frames / 2) { /* second half: streaming settled */
             ms_sum[0] += ms_last.draws; ms_sum[1] += ms_last.triangles; ms_sum[2] += ms_last.texture_binds;
             ms_sum[3] += ms_last.program_changes; ms_sum[4] += ms_last.material_binds; ms_sum[5] += osk_world_stats()->build_us;
             ms_frames++;
         }
+        if (route == OSK_ROUTE_RUNNING) {
+            rt_sum[0] += ms_last.draws; rt_sum[1] += ms_last.triangles; rt_sum[2] += ms_last.mesh_lod_tris_saved;
+            rt_frames++;
+        }
         if (f % 300 == 0 || f == frames - 1) {
             printf("--- frame %d ---\n%s\n", f, osk_app_hud_text());
             printf("mock submit: draws %u tris %u tex binds %u prog changes %u mat binds %u state changes %u | terrain draws %u "
-                   "binds %u | lod draws %u tris %u | ref draws %u tris %u\n", ms_last.draws, ms_last.triangles,
+                   "binds %u | lod draws %u tris %u | ref draws %u tris %u | mesh lod draws %u/%u saved %u tris\n",
+                   ms_last.draws, ms_last.triangles,
                    ms_last.texture_binds, ms_last.program_changes, ms_last.material_binds, ms_last.state_changes,
                    ms_last.terrain_draws, ms_last.terrain_binds, ms_last.lod_draws, ms_last.lod_tris, ms_last.ref_draws,
-                   ms_last.ref_tris);
+                   ms_last.ref_tris, ms_last.mesh_lod_draws[0], ms_last.mesh_lod_draws[1], ms_last.mesh_lod_tris_saved);
             const OskWorldStats *ws = osk_world_stats();
             printf("world batches: tested %u visible %u (lod %u) draws %u, refs batched %u, fallbacks %u, bad tables %u, "
                    "res mesh %.1f MB\n", ws->batches_tested, ws->batches_visible, ws->batch_lod, ws->batch_draws,
@@ -733,6 +739,9 @@ int main(int argc, char **argv) {
         printf("HOST mock submit avg (last %u frames): draws %.0f tris %.0f tex binds %.0f prog changes %.0f mat binds %.0f "
                "world build %.0f us\n", ms_frames, ms_sum[0] / ms_frames, ms_sum[1] / ms_frames, ms_sum[2] / ms_frames,
                ms_sum[3] / ms_frames, ms_sum[4] / ms_frames, ms_sum[5] / ms_frames);
+    if (rt_frames)
+        printf("HOST mock submit route avg (%u frames): draws %.0f tris %.0f mesh lod saved %.0f tris\n", rt_frames,
+               rt_sum[0] / rt_frames, rt_sum[1] / rt_frames, rt_sum[2] / rt_frames);
     double secs = (double)(osk_time_us() - t0) / 1e6;
     frames = (int)osk_prof_total_frames();
     printf("\nHOST: %d frames in %.2f s (%.3f ms/frame CPU incl. IO pump), draws avg %.0f max %u\n", frames, secs,

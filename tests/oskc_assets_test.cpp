@@ -580,12 +580,43 @@ static void test_nif_and_mesh() {
     NifFile nb;
     CHECK(nif_parse(big.data(), big.size(), nb, err));
     MeshResult mb;
-    if (!build_mesh(nb, "meshes/test/big.nif", opt, mb, err)) { CHECK(!"big mesh build"); return; }
+    MeshOptions opt_noweld = opt;
+    opt_noweld.weld = false;  // T-E6: the exact weld would merge the two shapes' identical grids below 65535 vertices
+    if (!build_mesh(nb, "meshes/test/big.nif", opt_noweld, mb, err)) { CHECK(!"big mesh build"); return; }
     CHECK(validate_oskm(mb.payload.data(), mb.payload.size()).empty());
     OskMeshHeader hb;
     std::memcpy(&hb, mb.payload.data(), sizeof hb);
     CHECK(hb.submesh_count >= 2);
     CHECK(hb.index_count == 2u * 199u * 199u * 6u && hb.vertex_count >= 80000u);
+    {  // T-E6: exact weld keeps every triangle, drops duplicate vertices; v1.5 LOD table on a large static mesh
+        MeshResult mw;
+        CHECK(build_mesh(nb, "meshes/test/big.nif", opt, mw, err));
+        CHECK(validate_oskm(mw.payload.data(), mw.payload.size()).empty());
+        OskMeshHeader hw;
+        std::memcpy(&hw, mw.payload.data(), sizeof hw);
+        CHECK(hw.index_count == hb.index_count && hw.vertex_count < hb.vertex_count && mw.stats.weld_removed > 0);
+        CHECK((hw.flags & OSK_MESH_F_LODS) && hw.reserved[0] && mw.stats.lod_levels >= 1);
+        if (hw.flags & OSK_MESH_F_LODS) {
+            OskMeshLodTable lt;
+            std::memcpy(&lt, mw.payload.data() + hw.reserved[0], sizeof lt);
+            CHECK(lt.magic == OSK_MESH_LOD_MAGIC && lt.submesh_count == hw.submesh_count && lt.level_count >= 1);
+            u64 l1 = 0;
+            for (u32 si = 0; si < lt.submesh_count; si++) {
+                OskMeshLodRange rg;
+                std::memcpy(&rg, mw.payload.data() + hw.reserved[0] + sizeof lt + si * sizeof rg, sizeof rg);
+                CHECK(rg.index_first >= hw.index_count);  // LOD indices follow the base indices
+                l1 += rg.index_count;
+            }
+            CHECK(l1 > 0 && l1 < hw.index_count);
+        }
+        MeshOptions opt_nolod = opt;
+        opt_nolod.lod_levels = 0;
+        MeshResult mn;
+        CHECK(build_mesh(nb, "meshes/test/big.nif", opt_nolod, mn, err));
+        OskMeshHeader hn;
+        std::memcpy(&hn, mn.payload.data(), sizeof hn);
+        CHECK(!(hn.flags & OSK_MESH_F_LODS) && hn.reserved[0] == 0);
+    }
     // LOD path -> OSK_SHADER_LOD; v1.3: normal map kept as model-space, mesh stays STATIC (no tangents)
     MeshResult ml;
     CHECK(build_mesh(nf, "meshes/terrain/tamriel/tamriel.4.0.0.btr", opt, ml, err));

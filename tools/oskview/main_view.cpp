@@ -21,6 +21,7 @@
 #include "shade.h"
 #include "tex_decode.h"
 #include "weather.h"
+#include "gfx/gfx_meshlod.h" /* T-E6 per-mesh LOD selection, shared with the renderer */
 
 #include <osk/hash.h>
 #include <osk/landscape.h>
@@ -372,6 +373,7 @@ struct Options {
     // split distances L8->L4, L16->L8, L32->L16 (block-centre distance). Skyrim LE in-game LOD uses L4/8/16
     // (fBlockLevel0Distance 20480, fBlockLevel1Distance 32768); L32 is the world-map level, so always split it.
     float lod_dist[3] = {20480.f, 32768.f, 1e9f};
+    float mesh_lod_px = 0.f;     // T-E6 --mesh-lod-px: per-mesh LOD (osk/mesh.h v1.5) threshold in pixels; 0 = full detail
 };
 
 struct DeferredDraw {
@@ -380,6 +382,7 @@ struct DeferredDraw {
     const OskMeshHeader *m;
     const float *wm;
     u32 sub;
+    u32 lod_level;
 };
 
 struct DrawRec { u64 mesh_key; u32 sub; u32 flags; int prog; u8 src, dst, aref; u32 form; u64 dkey = 0, nkey = 0; float emit[4] = {}; float alpha = 1; };
@@ -388,6 +391,7 @@ struct Viewer {
     PakSet paks;
     std::vector<DrawRec> recs;
     u64 cur_mesh_key = 0; u32 cur_form = 0;
+    u32 cur_lod = 0; const OskMeshLodTable *cur_lod_table = nullptr; u64 mesh_lod_draws[2] = {}, mesh_lod_tris_saved = 0; // T-E6
     Options opt;
     ShFrame F;
     std::unordered_map<u64, Texture> texcache;
@@ -464,7 +468,7 @@ struct Viewer {
             if (wm) c = v3(wm[0] * c.x + wm[1] * c.y + wm[2] * c.z + wm[3], wm[4] * c.x + wm[5] * c.y + wm[6] * c.z + wm[7],
                            wm[8] * c.x + wm[9] * c.y + wm[10] * c.z + wm[11]);
             V3 d = c - cam.pos;
-            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, lod_mesh, m, wm, si});
+            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, lod_mesh, m, wm, si, cur_lod});
             return;
         }
         const u8 *vb = base + m->vertex_offset;
@@ -593,8 +597,14 @@ struct Viewer {
             default: break;
             }
         }
-        for (u32 i = 0; i + 2 < sm.index_count; i += 3) {
-            const u16 *t = ib + sm.index_first + i;
+        u32 idx_first = sm.index_first, idx_count = sm.index_count;
+        if (cur_lod && cur_lod_table && cur_lod <= cur_lod_table->level_count) {
+            const OskMeshLodRange &lr = osk_meshlod_ranges(cur_lod_table)[(cur_lod - 1) * m->submesh_count + si];
+            idx_first = lr.index_first; idx_count = lr.index_count;
+            mesh_lod_tris_saved += (sm.index_count - idx_count) / 3;
+        }
+        for (u32 i = 0; i + 2 < idx_count; i += 3) {
+            const u16 *t = ib + idx_first + i;
             if (t[0] >= sm.vertex_count || t[1] >= sm.vertex_count || t[2] >= sm.vertex_count) continue;
             if (lod_mesh && cull_loaded) {
                 V3 ctr = (wps[t[0]] + wps[t[1]] + wps[t[2]]) * (1.f / 3.f);
@@ -606,12 +616,29 @@ struct Viewer {
 
     void draw_mesh(Raster &r, const Camera &cam, const OskMeshHeader *m, const float *wm, bool lod_mesh = false,
                    const Texture *lod_normal = nullptr) {
+        cur_lod = 0; cur_lod_table = nullptr;
+        if (opt.mesh_lod_px > 0.f && !lod_mesh) {  // same selection as gfx_submit.c / osk-sim (no hysteresis: one frame)
+            u32 sz = 0;
+            if (paks.get(cur_mesh_key, &sz) == (const u8 *)m && (cur_lod_table = osk_meshlod_table(m, sz))) {
+                float ps = cam.h * 0.5f / cam.tan_y, cp[3] = {cam.pos.x, cam.pos.y, cam.pos.z};
+                cur_lod = osk_meshlod_select(cur_lod_table->error, cur_lod_table->level_count,
+                                             osk_meshlod_k(wm, m->sphere, cp, ps), opt.mesh_lod_px, ~0u);
+                if (cur_lod) mesh_lod_draws[cur_lod - 1]++;
+            }
+        }
         for (u32 si = 0; si < m->submesh_count; si++) draw_submesh(r, cam, m, wm, si, lod_mesh, lod_normal, false);
+        cur_lod = 0; cur_lod_table = nullptr;
     }
 
     void flush_translucent(Raster &r, const Camera &cam) {
         std::sort(deferred.begin(), deferred.end(), [](const DeferredDraw &a, const DeferredDraw &b) { return a.dist > b.dist; });
-        for (const DeferredDraw &d : deferred) { cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; draw_submesh(r, cam, d.m, d.wm, d.sub, d.lod, nullptr, true); }
+        for (const DeferredDraw &d : deferred) {
+            u32 sz = 0;
+            cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; cur_lod = d.lod_level;
+            cur_lod_table = (d.lod_level && paks.get(d.key, &sz)) ? osk_meshlod_table(d.m, sz) : nullptr;
+            draw_submesh(r, cam, d.m, d.wm, d.sub, d.lod, nullptr, true);
+        }
+        cur_lod = 0; cur_lod_table = nullptr;
         cull_loaded = false;
         deferred.clear();
     }
@@ -990,6 +1017,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-nm") vw.opt.nm = false;
         else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
+        else if (a == "--mesh-lod-px") vw.opt.mesh_lod_px = (float)atof(next());
         else if (a == "--no-tree-lod") vw.opt.tree_lod = false;
         else if (a == "--no-watr") vw.opt.watr = false;
         else if (a == "--grass") vw.opt.grass = true;
@@ -1156,6 +1184,10 @@ int main(int argc, char **argv) {
     if (vw.opt.stats) {
         std::printf("skipped: refraction shimmer %llu, fx emitters without alpha %llu\n", (unsigned long long)vw.skipped_refraction,
                     (unsigned long long)vw.skipped_fx);
+        if (vw.opt.mesh_lod_px > 0.f)
+            std::printf("mesh lod (%.2f px): draws L1 %llu L2 %llu, tris saved %llu\n", vw.opt.mesh_lod_px,
+                        (unsigned long long)vw.mesh_lod_draws[0], (unsigned long long)vw.mesh_lod_draws[1],
+                        (unsigned long long)vw.mesh_lod_tris_saved);
         std::printf("program tris:");
         for (int i = 0; i < 9; i++) std::printf(" %s=%llu", prog_name[i], (unsigned long long)r.prog_tris[i]);
         std::printf("\n");

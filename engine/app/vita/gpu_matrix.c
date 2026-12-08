@@ -64,6 +64,7 @@ static const Variant k_variants[] = {
     /* T-E6 A/B: the pre-E6 behaviour (positive = what E6 saves) */
     {"pl_framewide", OSK_GFX_DBG_PL_FRAMEWIDE, 0, "pre-E6: point-light program variants for every draw when the frame has a light"},
     {"terrain_rowmajor", OSK_GFX_DBG_TERRAIN_ROWMAJOR, 0, "pre-E6: terrain row-major index order (ACMR 1.06 vs 0.66)"},
+    {"mesh_lod_off", OSK_GFX_DBG_MESH_LOD_OFF, 0, "pre-E6: per-mesh LOD levels off (full-detail statics at every distance)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])

@@ -2,7 +2,7 @@
 // followed by conversion of the referenced texture closure into textures.osk.
 //   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
-//            [--tangents auto|computed|source]
+//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--no-weld] [--overdraw]
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
@@ -65,6 +65,11 @@ int main(int argc, char **argv) {
         else if (a == "--report") report = next();
         else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
         else if (a == "--no-optimize") opt.optimize = false;
+        else if (a == "--no-lod") opt.lod_levels = 0;                                    // T-E6
+        else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
+        else if (a == "--no-weld") opt.weld = false;                                     // T-E6
+        else if (a == "--lod-normal-weight") opt.lod_normal_weight = (f32)std::atof(next().c_str()); // T-E6
+        else if (a == "--overdraw") opt.overdraw = true;                                 // T-E6: pre-E6 order
         else if (a == "--skinned-node-pose") opt.skinned_node_pose = true;
         else if (a == "--no-skinned") opt.bake_skinned = false;
         else if (a == "--textures") textures = true;
@@ -111,7 +116,8 @@ int main(int argc, char **argv) {
     u64 src_bytes = 0, out_bytes = 0, tot_v = 0, tot_i = 0, tot_sub = 0, tot_src_v = 0, tot_src_t = 0;
     u64 degenerate = 0, zero_area = 0, index_errors = 0, skinned = 0, collision = 0, hidden = 0, particles = 0;
     u64 tan_cmp = 0, from_src = 0, computed = 0, msn = 0, lod_nm_drop = 0, nm_meshes = 0, split_meshes = 0;
-    double dot_t = 0, dot_b = 0, acmr_b = 0, acmr_a = 0;
+    double dot_t = 0, dot_b = 0, acmr_b = 0, acmr_a = 0, acmr16_a = 0;
+    u64 weld_removed = 0, lod_meshes[3] = {0, 0, 0}, lod_base_tris = 0, lod_tris[2] = {0, 0}; // T-E6
     f32 max_quant_nonlod = 0;
     std::string max_quant_nonlod_path;
     f32 max_quant = 0, max_rel_quant = 0, max_uv_err = 0, max_bounds_err = 0, uv_abs_max = 0;
@@ -219,6 +225,14 @@ int main(int argc, char **argv) {
             }
             acmr_b += s.acmr_before_sum;
             acmr_a += s.acmr_after_sum;
+            acmr16_a += s.acmr16_after_sum;
+            weld_removed += s.weld_removed;
+            lod_meshes[s.lod_levels < 3 ? s.lod_levels : 2]++;
+            if (s.lod_levels) {
+                lod_base_tris += s.indices / 3;
+                lod_tris[0] += s.lod_tris[0];
+                lod_tris[1] += s.lod_levels > 1 ? s.lod_tris[1] : s.lod_tris[0];
+            }
             f32 ext = 0;
             for (int k = 0; k < 3; k++) ext = std::max(ext, s.src_max[k] - s.src_min[k]);
             if (ext >= 1.f) max_rel_quant = std::max(max_rel_quant, s.quant_max_err / ext);
@@ -326,6 +340,13 @@ int main(int argc, char **argv) {
              max_quant_nonlod_path.c_str());
     t += fmt("vertex cache ACMR (32-entry FIFO, triangle-weighted): before %.3f  after %.3f\n",
              tot_i ? acmr_b / (tot_i / 3.0) : 0.0, tot_i ? acmr_a / (tot_i / 3.0) : 0.0);
+    t += fmt("T-E6: ACMR 16-entry FIFO after %.3f; weld merged %llu vertices; overdraw pass %s\n",
+             tot_i ? acmr16_a / (tot_i / 3.0) : 0.0, (unsigned long long)weld_removed, opt.overdraw ? "on" : "off");
+    t += fmt("T-E6 [v1.5] mesh LODs: meshes with 0/1/2 levels %llu/%llu/%llu; in LOD meshes full %llu tris -> L1 %llu "
+             "(%.1f%%) -> L2 %llu (%.1f%%)\n", (unsigned long long)lod_meshes[0], (unsigned long long)lod_meshes[1],
+             (unsigned long long)lod_meshes[2], (unsigned long long)lod_base_tris, (unsigned long long)lod_tris[0],
+             lod_base_tris ? 100.0 * lod_tris[0] / lod_base_tris : 0.0, (unsigned long long)lod_tris[1],
+             lod_base_tris ? 100.0 * lod_tris[1] / lod_base_tris : 0.0);
     t += fmt("uv: max |uv| %.2f, meshes |uv|>16: %llu, >64: %llu, max half-float error %.5f (%s)\n", uv_abs_max,
              (unsigned long long)uv_over16, (unsigned long long)uv_over64, max_uv_err, max_uv_path.c_str());
     t += fmt("uv: submesh axes re-centred by an integer (wrap) %llu; meshes with half-float uv error > 1/1024 "
