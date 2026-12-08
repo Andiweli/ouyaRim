@@ -15,7 +15,7 @@
 #define COMPASS_FOV (PI_F) /* visible span: +-90 degrees */
 #define BAR_W 220
 #define BAR_H 10
-#define BAR_Y 512
+#define BAR_Y 526 /* below the Q2 subtitle line (y 500) */
 #define BAR_FADE_DELAY 3.0f /* seconds full before a bar fades */
 #define BAR_FADE_RATE 2.0f  /* alpha per second */
 

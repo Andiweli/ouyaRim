@@ -106,6 +106,7 @@ typedef struct OskAppCombatInfo {
     u32 action;                /* OskBodyAction */
     u32 weapon_drawn, dead;
     u32 npc_hits, kills, hits_taken, combatants;
+    u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
 

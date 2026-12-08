@@ -917,6 +917,31 @@ static struct {
 
 static void cb_npc_hit_player(void *user, u32 ref);
 
+/* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
+ * emulator runs start next to a fight (e.g. "21300 -33600" = the wolf on the road north of Riverwood); view 3 = third
+ * person from the start. Empty file = default spawn. Read before the player is created (osk_app_init). */
+static int s_auto_view; /* survives combat_init's reset */
+static void combat_spawn_load(OskAppConfig *cfg) {
+    char path[512], buf[64];
+    OskFile f;
+    snprintf(path, sizeof path, "%sautocombat.txt", cfg->data_root ? cfg->data_root : "");
+    if (osk_file_open(&f, path) != OSK_OK) return;
+    s64 n = osk_file_read_at(&f, 0, buf, sizeof buf - 1);
+    osk_file_close(&f);
+    if (n <= 0) return;
+    buf[n] = 0;
+    float x, y, h = 0.f;
+    int view = 1;
+    int k = sscanf(buf, "%f %f %f %d", &x, &y, &h, &view);
+    if (k < 2) return;
+    s_auto_view = view;
+    cfg->world_form_id = 0x3C;
+    cfg->spawn[0] = x, cfg->spawn[1] = y, cfg->spawn[2] = -2e9f;
+    if (k >= 3) cfg->spawn_heading = h * 3.14159265f / 180.f;
+    cfg->free_camera = 0;
+    OSK_LOGI("combat: autocombat spawn %.0f %.0f", (double)x, (double)y);
+}
+
 static void combat_init(void) {
     memset(&CB, 0, sizeof CB);
     osk_combat_gmst_defaults(&CB.gmst);
@@ -987,6 +1012,11 @@ static void combat_init(void) {
     if (getenv("OSK_AUTOCOMBAT")) CB.autoplay = 1;
 #endif
     if (CB.autoplay) OSK_LOGI("combat: autoplay on");
+    /* Vita combat mapping (main_vita.c header): L/R are block/attack, so sprint moves to CIRCLE (hold) and the 1st/3rd
+     * person toggle to d-pad LEFT (SELECT stays free camera). CIRCLE also leaves dialogue (Q2); player input is masked
+     * while talking (combat_filter_input). */
+    A.settings.btn_sprint = OSK_BTN_CIRCLE;
+    A.settings.btn_view = OSK_BTN_LEFT;
     CB.ok = 1;
     OSK_LOGI("combat: %u GMSTs from records, sword dmg %.0f w %.1f reach %.2f, armour %.0f (%u pcs, %.0f%% reduction), "
              "one-handed %.0f block %.0f, regen %.1f/%.1f/%.1f %%/s, power attack %.0f stamina, sprint %.1f/s",
@@ -1137,7 +1167,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     in->buttons = in->pressed = 0;
     in->lx = in->ly = in->rx = in->ry = 0.f;
     if (CB.auto_t < 4.f || DR.phase != OSK_APP_TRANSITION_NONE) return;
-    if (A.camera.mode == OSK_CAMERA_FIRST && CB.auto_t > 20.f) A.camera.mode = OSK_CAMERA_THIRD; /* 1st person first */
+    if (A.camera.mode == OSK_CAMERA_FIRST && (CB.auto_t > 20.f || s_auto_view == 3))
+        A.camera.mode = OSK_CAMERA_THIRD; /* 1st person first (autocombat.txt view 3: third person throughout) */
     int best = -1;
     f32 bd = 1e12f;
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -1181,7 +1212,12 @@ static void cb_autoplay(OskInput *in, f32 dt) {
 static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     if (!CB.ok) return in;
     *tmp = in ? *in : (OskInput){0};
-    if (CB.autoplay) cb_autoplay(tmp, A.frame.dt);
+    if (osk_dialogue_active()) { /* Q2 conversation owns CROSS/CIRCLE/D-pad: the player stands still */
+        tmp->buttons = tmp->pressed = 0;
+        tmp->lx = tmp->ly = 0.f;
+    } else if (CB.autoplay) {
+        cb_autoplay(tmp, A.frame.dt);
+    }
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
     CB.have_in = 1;
@@ -1273,7 +1309,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
     hi.crosshair = A.camera.mode == OSK_CAMERA_FIRST;
     hi.in_combat = CB.pc.in_combat;
-    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING;
+    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || osk_dialogue_active();
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
@@ -1305,6 +1341,7 @@ const OskAppCombatInfo *osk_app_combat_info(void) {
     ci.kills = CB.kills;
     ci.hits_taken = CB.pc.hits_taken;
     ci.combatants = CB.cap_n;
+    ci.autoplay = CB.autoplay;
     return &ci;
 }
 
@@ -1454,6 +1491,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     save_reset(); /* U1 */
     A.cfg = *cfg;
     autoscript_load(&A.cfg);
+    combat_spawn_load(&A.cfg); /* G1: optional capture spawn (autocombat.txt) */
     cfg = &A.cfg;
 
     osk_mem_set_budget(OSK_MEM_TEMP, 4u << 20);

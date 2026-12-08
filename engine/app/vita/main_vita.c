@@ -1,11 +1,23 @@
 /* OpenSK Vita entry point (owner: lead; menu/save glue: U1). Riverwood vertical slice:
  * platform -> gfx (SceGxm) -> app (world streaming, player, camera) -> draw list -> gfx submit.
- * Controls: left stick move, right stick look, START pause menu (D-pad + CROSS/CIRCLE),
- *           SELECT (tap) toggles free camera, SELECT+START toggles the HUD, L+START quick save, R+START quick load,
- *           L/R in free camera = down/up (game settings), TRIANGLE toggles 1st/3rd person.
+ * Controls (G1 combat mapping; app.c combat_init sets sprint/view, the rest are OskGameSettings defaults):
+ *   left stick       move                       right stick   look
+ *   R                attack: tap = light swing (alternating right/left), hold 0.35 s = power attack (stamina)
+ *   L                block (weapon drawn; blocks hits from the front +-60 degrees)
+ *   SQUARE           draw / sheathe weapon (attacking while sheathed draws it)
+ *   TRIANGLE         jump                       CIRCLE (hold) sprint (drains stamina); leaves dialogue
+ *   CROSS            activate: open door / talk (dialogue: confirm; D-pad up/down picks a topic)
+ *   D-pad down       sneak                      D-pad left    1st / 3rd person
+ *   D-pad up/right   3rd-person zoom in/out
+ *   START            pause menu (D-pad + CROSS/CIRCLE); SELECT+START debug text, L+START quick save,
+ *                    R+START quick load (U1)
+ *   SELECT (tap)     free camera (L/R = down/up, CROSS = fast)
+ * Game HUD (engine/hud, drawn with osk_gfx_rect + osk_gfx_debug_text when no menu is open): compass with enemy
+ * markers, health/magicka/stamina bars that fade when full, enemy health bar, crosshair (1st person), activation
+ * prompt, active quest objective.
  * Boot: title screen (Continue / New Game / Load / Settings) over the paused Riverwood spawn, skipped (straight
- * into the game) when ux0:data/opensk/route.txt, autostart.txt or dialogue_demo.txt exists (benchmarks, Vita3K
- * checks, demos).
+ * into the game) when ux0:data/opensk/route.txt, autostart.txt, dialogue_demo.txt or autocombat.txt exists
+ * (benchmarks, Vita3K checks, demos, G1 combat captures).
  * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk); saves go to
  * ux0:data/opensk/saves/ (engine/save: worker thread, temp + rename, CRC per chunk).
  * Benchmark: if ux0:data/opensk/route.txt exists its routes auto-run first (route.h, PERFORMANCE_BASELINE.md).
@@ -21,6 +33,7 @@
 #include "dialogue/dialogue.h"
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
+#include "hud/hud.h"
 #include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
@@ -242,7 +255,8 @@ static void capture_load(void) {
 
 static int boot_skip_title(void) {
     static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
-                                        "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt"};
+                                        "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
+                                        "ux0:data/opensk/autocombat.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -357,7 +371,8 @@ int main(void) {
 
         OskInput in;
         osk_input_poll(&in);
-        OskRouteState route = osk_route_tick(F, &in, &dt);
+        /* G1 combat captures (autocombat.txt) own the input: benchmark routes are skipped for that run */
+        OskRouteState route = osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
         autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
         if (CAP.on) { /* pinned camera, no input, held time of day */
             memset(&in, 0, sizeof in);
@@ -405,7 +420,8 @@ int main(void) {
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");
-        if (frame == 600) { /* Q2 demo (opt-in): talk to the ACHR named in dialogue_demo.txt */
+        if (frame == 600 && !osk_app_combat_info()->autoplay) { /* Q2 demo (opt-in): talk to the ACHR named in
+                                                                   * dialogue_demo.txt (not during G1 combat captures) */
             FILE *df = fopen("ux0:data/opensk/dialogue_demo.txt", "r");
             unsigned demo_ref = 0;
             if (df) { if (fscanf(df, "%x", &demo_ref) != 1) demo_ref = 0; fclose(df); }
@@ -437,12 +453,23 @@ int main(void) {
         if (osk_ui_active()) {
             osk_ui_draw(&ud, &ctx);
         } else {
+            const OskHudList *gh = CAP.on ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
+                                                                    * so it always fits the text quad budget */
+            if (gh) {
+                for (u32 i = 0; i < gh->rect_count; i++) {
+                    const OskHudRect *r = &gh->rects[i];
+                    osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
+                }
+                for (u32 i = 0; i < gh->text_count; i++)
+                    osk_gfx_debug_text(gh->texts[i].x, gh->texts[i].y, gh->texts[i].rgba, "%s", gh->texts[i].text);
+            }
             if (osk_ui_settings()->hud && !CAP.on) {
                 /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
-                 * draw the HUD one line per call so long HUDs are not truncated. */
+                 * draw the HUD one line per call so long HUDs are not truncated. Starts below the compass / enemy
+                 * bar / objective when the game HUD is up. */
                 const OskRenderStats *rs = osk_gfx_stats();
                 const char *ht = osk_app_hud_text();
-                int y = 8;
+                int y = gh ? 128 : 8;
                 while (*ht) {
                     const char *nl = ht;
                     while (*nl && *nl != '\n') nl++;
@@ -451,13 +478,14 @@ int main(void) {
                     osk_gfx_debug_text(8, y, 0xffffffffu, "%.*s", n, ht);
                     y += 18;
                     ht = *nl ? nl + 1 : nl;
+                    if (osk_app_combat_info()->autoplay) break; /* G1 captures: first line only, game HUD stays clear */
                 }
                 osk_gfx_debug_text(8, y + 4, 0xff80ffffu, "gpu: draws %u tris %u prog %u tex %u", rs->draw_calls,
                                    rs->triangles, rs->program_changes, rs->texture_changes);
                 osk_gfx_debug_text(8, y + 22, 0xff80ffffu, "submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
                                    (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
             }
-            if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE && !CAP.on)
+            if (!gh && F->door_target && F->transition == OSK_APP_TRANSITION_NONE && !CAP.on) /* game HUD has its own prompt */
                 osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
             if (!CAP.on) { /* Q2 (hidden in capture mode): conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
                 const OskDialogueView *dv = osk_dialogue_view();
