@@ -1,0 +1,24 @@
+/* skylayer_v.cg - one Skyrim cloud layer (T-SKY, osk/sky.h): a meshes/sky/clouds.nif shape, camera-centred and
+ * infinitely far (clip = viewProj * (pos, 0), z = w, like the dome). Pair with skylayer_f.
+ * Material block (built per frame by gfx_sky.c):
+ *   EMIT   rgb = per-channel cloud multiplier (PNAM colour * sky brightness through the colour grade's matrix, see
+ *          gfx_sky.c), a = layer alpha (JNAM * transition weight)
+ *   UV     xy = uv scale, zw = uv offset + layer scroll
+ *   EXTRA0 rgb = colour grade offset, a = 0
+ * vMul = (EMIT.rgb, EMIT.a * vertex alpha): the fragment program is one MAD, tex * vMul + EXTRA0. */
+#include "inc_common.cg"
+
+void main(float4 aPos, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vMul : TEXCOORD1)
+{
+    float3 d = osk_world_dir(aPos.xyz, uModel);
+    float4 p = float4(d, 0.0);
+    float4 c = float4(dot(uFrame[OSK_F_VIEWPROJ + 0], p), dot(uFrame[OSK_F_VIEWPROJ + 1], p),
+                      dot(uFrame[OSK_F_VIEWPROJ + 2], p), dot(uFrame[OSK_F_VIEWPROJ + 3], p));
+    oPos = c.xyww;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    vMul = half4((half3)uMat[OSK_M_EMIT].rgb, (half)uMat[OSK_M_EMIT].a * aColor.a);
+}

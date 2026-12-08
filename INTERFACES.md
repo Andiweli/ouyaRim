@@ -1155,3 +1155,47 @@ named new field/flag rather than changing existing layouts.
   - Data: rebuild meshes.osk with the current osk-mesh (the slice command takes about 1 s). Branch data:
     `~/OpenSK-Vita-data-fxanim/meshes.osk`.
   - Test: `test_oskc_matanim` (tests/matanim.cmake).
+
+- **Sky cloud layers (T-SKY, 2026-12-09; additive: new optional pak, no existing payload changes, mesh contract stays
+  v1.7):**
+  - Contract `shared/include/osk/sky.h` (OSKY v1, optional `sky.osk`, one entry `sky/clouds.bin`, type RAW): the 29 cloud
+    shapes of `meshes/sky/clouds.nif` (BSSkyShaderProperty, sky object type 3) as layers in scene-graph order. It holds
+    OSK_VF_STATIC vertices (s16 position w = 0, f16 uv, vertex alpha in col.a), u16 indices relative to each layer, the
+    shader-property uv offset/scale, and the solid angle per layer (plain and alpha-weighted, for cost estimates).
+    `osk_sky_validate()` is inline in the header. Triangles with three zero-alpha vertices are dropped (6 of 1407).
+  - Layer mapping: WTHR cloud layer i (env.h `OskEnvCloud.layer`, 00TX..L0TX) = cloud shape i. Evidence: in every
+    Skyrim.esm weather, the layers that share one texture are exactly the shape groups
+    0-2 `01_CDUpper_04` + `02_CDUpper_04_E/W`, 3-5 `03_CDUpper_01` + `04_*_E/W`, 6-7 `05/06_CDUpper_02`, and
+    8-11 `07/08_CDDome_Horizon` + `09_CDTop`. Layers 15-18 are `12_CDHorizon_1..4`; they sample v quarters 0-0.25 ..
+    0.75-1 of `skyrimcloudshorizon01`, a texture of 4 stacked strips, and 19-26 are their `13_*_E/W` side pieces.
+    Layer 27 is `14_CDLower` (whole hemisphere), layer 28 is `15_CDFog` (the horizon band, enabled in most weathers).
+    The converter's v1.3 `OskMaterial.sky_layer` numbering (cloud shape order) matches.
+  - Converter `osk-sky [--data DIR] [--outdir DIR] [--env env.osk]` (`tools/oskc/sky_convert.{h,cpp}`, `main_sky.cpp`).
+    It reads the Meshes BSA read-only and writes `sky.osk` + `sky_report.txt`. The report has a per-layer table and
+    PREDICTED screen coverage per layer and per weather (960x544, FOV 65 at 4:3, pitch 0 / 20, 8 headings).
+  - env runtime (`engine/env/env.h`): `OSK_ENV_MAX_CLOUDS` 8 -> 32, so every enabled layer of both weathers fits
+    during a transition (Skyrim.esm: at most 13 per weather). `OskEnvCloudState.incoming` is new (1 = current weather,
+    0 = outgoing). `osk_env_cloud_draw_order(state, out)` returns indices in Skyrim draw order: layer ascending, the
+    outgoing entry first within a layer. `clouds[]` stays sorted most-opaque-first for the planar fallback.
+  - `engine/common/draw.h`: `OskSkyCloudDraw {layer, texture, color[3], alpha, scroll[2]}`.
+    `engine/gfx/gfx.h`: `osk_gfx_set_sky_cloud_mesh(payload, size)` (copies to CDRAM once; NULL removes it) and
+    `osk_gfx_set_sky_clouds(layers, n)` (per frame). App: mounts `sky.osk` if present and exposes
+    `osk_app_sky_cloud_mesh()`. `OskAppFrame.sky_clouds[32]/sky_cloud_count` is filled in draw order with resident
+    textures (16-entry cache, released 600 frames after last use). `osk_app_force_weather_now()` switches weather
+    without a transition; Vita capture mode (`capture.txt`) now uses it.
+  - Renderer (`gfx_sky.c`, `gfx_submit.c draw_sky`): with the payload, the dome draws without clouds (`sky_v/sky_f`).
+    Then each layer is one draw, `skylayer_v/skylayer_f` (new programs in shader_abi.h), alpha blended
+    SRC_ALPHA/INV_SRC_ALPHA, far plane z = w, LESS_EQUAL, no depth write, two-sided. Per-layer material block from the
+    frame ring:
+    - EMIT = (G * PNAM colour, JNAM alpha * transition weight), where G is the colour grade's 3x3;
+    - UV = (shape uv scale, shape uv offset + layer scroll);
+    - EXTRA0 = (grade offset, 0).
+    The fragment program is `tex * (EMIT.rgb, EMIT.a * vertex alpha) + EXTRA0` (2 USSE instructions, 1 texture read).
+    That equals the affine grade exactly for grey texels and is a per-channel approximation for tinted ones. Clouds
+    are not distance-fogged: in the data, the horizon fade comes from vertex alpha and the `15_CDFog` layer. Layers
+    with alpha <= 1/255 or no resident texture are skipped. Without `sky.osk` (or with an invalid one) the old planar
+    2-layer path (`skycloud_v/f`) is unchanged and still drawn.
+  - Data: `osk-sky --outdir ~/OpenSK-Vita-data-sky` (35,360 B payload, 0.8 s with `--env`); stage
+    `~/OpenSK-Vita-data-sky/sky.osk` to `ux0:data/opensk/sky.osk`. Cloud textures come from textures.osk
+    (env_textures_needed.txt, already in the slice set).
+  - Tests: `test_sky` (tests/sky.cmake, synthetic NIF geometry); env_test checks the draw order.

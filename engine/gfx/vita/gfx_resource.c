@@ -249,7 +249,7 @@ static int blend_is_additive(int blend) {
  *      The diffuse == normal test stays as a fallback for paks converted before v1.3.
  *  (b) BSSkyShaderProperty shapes (OSK_MAT_SKY): sky-dome parts. sky_v treats geometry as directions
  *      weighted by vertex colour, which these meshes do not carry, so the built-in dome (gfx_sky.c) replaces
- *      them. TODO: draw meshes/sky/clouds.nif layers (sky_layer) once cloud textures are resolved.
+ *      them. meshes/sky/clouds.nif cloud layers come from sky.osk instead (T-SKY, osk/sky.h, gfx_sky.c).
  * Editor markers and particle-emitter source shapes are dropped by the converter since v1.3, so the
  * earlier osk-view-style effect heuristics (no NiAlphaProperty / untextured) are gone. */
 u32 g_gfx_skipped_submeshes;

@@ -83,6 +83,16 @@ typedef struct OskFrameView {
     f32 point_lights[4][8];   /* x y z radius | r g b 0 */
 } OskFrameView;
 
+/* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures
+ * resolved by the asset layer), consumer: gfx sky pass (osk_gfx_set_sky_clouds). Listed in draw order. */
+typedef struct OskSkyCloudDraw {
+    u32 layer;              /* Skyrim cloud layer = index of the meshes/sky/clouds.nif cloud shape */
+    OskGpuTexture texture;  /* 0 = not resident yet: the layer is skipped */
+    f32 color[3];           /* WTHR PNAM, 0..1 gamma space, time-of-day blended */
+    f32 alpha;              /* WTHR JNAM, time-of-day blended, * weather transition weight */
+    f32 scroll[2];          /* uv offset (speed integrated over time), 0..1 */
+} OskSkyCloudDraw;
+
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */
 typedef struct OskRenderStats {
     u32 draw_calls;

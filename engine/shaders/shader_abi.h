@@ -138,7 +138,7 @@
     X(lit_v) X(lit_pl4_v) X(foliage_v) X(foliage_pl4_v) X(lod_v) X(lit_f) X(lit_at_f)                \
     X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
     X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
-    X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(water_v) X(water_f)                              \
+    X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(skylayer_v) X(skylayer_f) X(water_v) X(water_f)    \
     X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(blob_f) X(ui_v) X(ui_f)                 \
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
     X(lit_legacy_v) X(lod_legacy_v) X(foliage_legacy_v) X(litnm_legacy_v) X(litnm_spec_legacy_v)             \
@@ -159,7 +159,7 @@
  *   foliage_v | foliage_pl4_v             -> lit_at_f (or lit_f for opaque bark)
  *   litnm_v -> litnm_f, litnm_spec_v -> litnm_spec_f, litnm_pl2_v -> litnm_pl2_f
  *   terrain_v -> terrain_f, lodmsn_v -> lodmsn_f
- *   sky_v -> sky_f, skycloud_v -> skycloud_f, water_v -> water_f
+ *   sky_v -> sky_f, skycloud_v -> skycloud_f, skylayer_v -> skylayer_f (T-SKY cloud layers), water_v -> water_f
  *   effect_v -> effect_f | effect_add_f | effect_at_f | effect_pal_f | effect_pal_add_f | blob_f, ui_v -> ui_f
  *   lit_skin_v | lit_skin_pl4_v -> lit_f | lit_at_f, litnm_skin_v -> litnm_f,
  *   litnm_skin_pl2_v -> litnm_pl2_f   (OSK_VF_SKINNED)

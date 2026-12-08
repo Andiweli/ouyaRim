@@ -51,6 +51,9 @@ if [ "${OSK_SKIP_ENV:-0}" != 1 ]; then
   stage "2/7 env"
   "$B/osk-env" --data "$DATA" --out "$OUT/env.osk.tmp" >/dev/null
   publish env.osk
+  # T-SKY: clouds.nif cloud-layer geometry (osk/sky.h) + sky_report.txt (coverage per weather)
+  "$B/osk-sky" --data "$DATA" --outdir "$OUT" --out "$OUT/sky.osk.tmp" --env "$OUT/env.osk" >/dev/null
+  publish sky.osk
 fi
 
 if [ "${OSK_SKIP_ANIM:-0}" != 1 ]; then

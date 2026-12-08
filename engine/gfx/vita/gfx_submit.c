@@ -627,6 +627,18 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     it.pass = OSK_PASS_SKY;
     abi_draw(&it, m, &m->subs[0], prog, view, frame_ub, NULL);
     g_gfx_extra_building.sky_draws++;
+    /* T-SKY: the weather's cloud layers on their clouds.nif shapes, alpha blended over the dome in layer order */
+    const GfxSubDraw *cd;
+    const u32 nc = gfx_sky_cloud_draws(view, &cd);
+    for (u32 i = 0; i < nc; i++) {
+        int cp = cd[i].program;
+        if (g_gfx.dbg) {
+            if (gfx_program(cp)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+            cp = gfx_dbg_program(cp);
+        }
+        abi_draw(&it, m, &cd[i], cp, view, frame_ub, NULL);
+        g_gfx_extra_building.sky_draws++;
+    }
 }
 
 /* ---- T-M2 static instancing ------------------------------------------------------------------- */

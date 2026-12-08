@@ -357,6 +357,8 @@ static void eval_clouds(const OskEnv *env, const OskEnvWeather *prev, const OskE
             cb.texture_key = b->texture_key;
         }
         ca.layer = cb.layer = layer;
+        ca.incoming = 0;
+        cb.incoming = 1;
         ca.scroll[0] = cb.scroll[0] = env->scroll[layer][0];
         ca.scroll[1] = cb.scroll[1] = env->scroll[layer][1];
         if (a && b && a->texture_key == b->texture_key) {
@@ -380,6 +382,23 @@ static void eval_clouds(const OskEnv *env, const OskEnvWeather *prev, const OskE
                 break;
             }
     }
+}
+
+u32 osk_env_cloud_draw_order(const OskEnvState *s, u8 out[OSK_ENV_MAX_CLOUDS])
+{
+    const u32 n = s->cloud_count < OSK_ENV_MAX_CLOUDS ? s->cloud_count : OSK_ENV_MAX_CLOUDS;
+    for (u32 i = 0; i < n; i++) { /* insertion sort by (layer, incoming): n <= 32 */
+        const OskEnvCloudState *c = &s->clouds[i];
+        u32 j = i;
+        while (j > 0) {
+            const OskEnvCloudState *p = &s->clouds[out[j - 1]];
+            if (p->layer < c->layer || (p->layer == c->layer && p->incoming <= c->incoming)) break;
+            out[j] = out[j - 1];
+            j--;
+        }
+        out[j] = (u8)i;
+    }
+    return n;
 }
 
 /* Incoming weather starts its effect after `begin`; outgoing weather has stopped by `end`. */

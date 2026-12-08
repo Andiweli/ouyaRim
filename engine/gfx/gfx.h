@@ -127,6 +127,13 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void);
  * Cloud layers are added when both textures are set (e.g. the current WTHR cloud textures, resolved by the
  * asset layer); 0, 0 disables them. Handles must stay alive while set. */
 void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1);
+/* T-SKY: Skyrim's cloud layers on the meshes/sky/clouds.nif shapes (osk/sky.h OSKY payload, copied to GPU memory).
+ * Once a valid payload is set the planar fallback above is off and every frame draws the layers given to
+ * osk_gfx_set_sky_clouds (one alpha-blended draw each, after the dome). Returns 0, or < 0 for an invalid payload /
+ * out of memory (the fallback stays). NULL removes the geometry. */
+int osk_gfx_set_sky_cloud_mesh(const void *payload, u32 size);
+/* This frame's layers in draw order (copied; count is clamped to 32). Layers without a texture are skipped. */
+void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count);
 
 /* Water types (W2, contract v1.4 OSKQ): water materials (cell planes from engine/world and converted .btr water
  * shapes) take shallow/deep/reflection colours, fresnel, opacity, normal scroll and sun specular from this table

@@ -357,6 +357,21 @@ static void test_transition(OskEnv &e) {
         has_b |= s.clouds[i].texture_key == b.clouds[0].texture_key;
     }
     CHECK(s.cloud_count >= 3 && has_a && has_b);
+    { // T-SKY draw order: layer ascending, the outgoing weather's entry before the incoming one within a layer
+        u8 ord[OSK_ENV_MAX_CLOUDS];
+        const u32 n = osk_env_cloud_draw_order(&s, ord);
+        CHECK(n == s.cloud_count);
+        u32 seen = 0, out = 0, in = 0;
+        for (u32 i = 0; i < n; i++) {
+            seen |= 1u << ord[i];
+            (s.clouds[ord[i]].incoming ? in : out)++;
+            if (i) {
+                const OskEnvCloudState &p0 = s.clouds[ord[i - 1]], &p1 = s.clouds[ord[i]];
+                CHECK(p0.layer < p1.layer || (p0.layer == p1.layer && p0.incoming <= p1.incoming));
+            }
+        }
+        CHECK(seen == (n >= 32 ? 0xFFFFFFFFu : (1u << n) - 1u) && in > 0 && out > 0);
+    }
     osk_env_update(&e, 0.125f, &s);
     CHECK(s.rain > 0.3f && s.rain < 0.7f);
     osk_env_update(&e, 1.0f, &s);

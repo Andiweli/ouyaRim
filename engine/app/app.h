@@ -32,6 +32,8 @@ typedef struct OskAppConfig {
     f32 occlusion_lod_px;      /* T-O1: renderer per-mesh LOD threshold if not the default 1 px (0 = no LOD), < 0 = default */
 } OskAppConfig;
 
+#define OSK_APP_SKY_CLOUDS 32 /* = OSK_ENV_MAX_CLOUDS */
+
 typedef struct OskAppFrame {
     OskFrameView view;
     OskDrawList draws;         /* frame-allocator memory: valid until the next osk_app_frame */
@@ -52,7 +54,11 @@ typedef struct OskAppFrame {
     u32 last_load_ms;          /* wall time of the last loading phase (platform clock) */
     u32 static_instances;      /* static collision instances in the collision world */
     u32 static_cells_pending;  /* collision-active cells still waiting for payloads */
-    OskGpuTexture sky_tex[2];  /* current weather's 2 most opaque cloud layers (0 = not resident / none) */
+    OskGpuTexture sky_tex[2];  /* current weather's 2 most opaque cloud layers (0 = not resident / none); planar
+                                  fallback only (0, 0 when sky.osk drives the clouds) */
+    /* T-SKY: the weather's cloud layers in draw order (osk_gfx_set_sky_clouds); 0 without sky.osk or indoors */
+    u32 sky_cloud_count;
+    OskSkyCloudDraw sky_clouds[OSK_APP_SKY_CLOUDS];
 } OskAppFrame;
 
 enum {
@@ -90,7 +96,11 @@ void osk_app_race_menu_closed(void);
 int osk_app_race_menu_open(void);
 /* Time of day / weather controls (no-ops without env.osk). */
 void osk_app_set_time(f32 hour);
+/* T-SKY: the OSKY cloud-layer payload from the optional sky.osk (osk/sky.h), NULL when absent; valid until shutdown.
+ * The Vita main hands it to osk_gfx_set_sky_cloud_mesh once after init. */
+const void *osk_app_sky_cloud_mesh(u32 *size);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */
+void osk_app_force_weather_now(u32 weather_form_id); /* without a transition (capture mode) */
 /* Activates the door under the crosshair (same as pressing CROSS). Returns 1 if a transition started. */
 int osk_app_activate(void);
 /* Travel to a location through the loading state (fade, stream, place): interior_cell != 0 opens that

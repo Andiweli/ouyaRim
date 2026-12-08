@@ -2810,3 +2810,66 @@ scratch worktree only).
 
 **Decision.** Keep all three. The quest system's worst frame in the replay goes from 12.0 ms to 0.45 ms HOST (target
 < 1 ms met on HOST). Next: confirm on HARDWARE; if the slice is too long there, lower `OSK_QUEST_START_SLICE`.
+
+## 2026-12-09 — T-SKY: Skyrim cloud layers on clouds.nif (EMULATOR correctness + PREDICTED GPU cost; no hardware)
+- **Hypothesis:** the dark grey "smoke column" over Whiterun (T-GLITCH) is the v seam of the planar cloud projection
+  (inc_sky_vert.cg, `uv = d.xy / (z + 0.15)`). Skyrim's cloud textures are dome textures: they tile in u and not in v,
+  and `skyrimcloudshorizon01` is 4 strips stacked in v. Drawing each weather layer on its own `meshes/sky/clouds.nif`
+  shape, with the original UVs and vertex alpha, removes the seam and gives Skyrim's sky.
+- **Implementation:** `osk-sky` -> `sky.osk` (osk/sky.h OSKY v1: 29 layers, 1228 verts, 1401 tris, 35,360 B). The env
+  keeps every layer (`OSK_ENV_MAX_CLOUDS` 32, draw order `osk_env_cloud_draw_order`). gfx draws one alpha-blended
+  `skylayer_v/f` draw per enabled layer after a cloud-free dome. The layer mapping is in INTERFACES.md "Sky cloud
+  layers". Fallback without `sky.osk` = the old planar path, unchanged.
+- **Test (HOST):** ctest 68/68 (new `test_sky`: converter, payload contract, coverage estimator; env_test: draw order).
+  `scripts/check_no_gl.sh` OK. Vita build clean.
+- **Test (EMULATOR, Vita3K, audio muted, correctness only):** same VPK; capture mode (`capture.txt`: pinned free
+  camera, held hour, weather forced, now without a transition); window shots at 75 s and 105 s. "Before" = the same
+  build without `sky.osk` staged, i.e. the unchanged planar fallback.
+  | view (capture.txt) | before | after |
+  |---|---|---|
+  | Whiterun `24230 -9340 -3000 -69 0 12 12F89` SkyrimCloudy | dark grey column rising from the horizon left of the shrine, smeared band beside it (= the lead's T-GLITCH artefact) | no column; cumulus field over the whole sky, a horizon bank behind the mountains, blue gaps (Skyrim's cloudy day) |
+  | same pose, `... 12 81A` SkyrimClear | streaky planar cirrus, no seam in this heading | thin wispy cirrus up high + soft horizon clouds, mostly blue |
+  | same pose, `... 12 C821F` SkyrimOvercastRain | (see below) | a dark, solid storm ceiling down to the horizon |
+  | same pose, `... 19 81A` SkyrimClear dusk | (see below) | (see below) |
+  | Riverwood `17500 -50500 1400 45 20 12 81A` clear, looking up | (see below) | (see below) |
+  The gfx stats line shows `sky 13` draws for SkyrimClear (dome + 12 layers) and `sky 9` for SkyrimCloudy (dome + 8)
+  in the after runs, and `sky 1` before. Shots are kept out of the repo (game content).
+- **Measurement: layer counts and coverage (PREDICTED, geometric, `~/OpenSK-Vita-data-sky/sky_report.txt`).**
+  - Enabled layers per weather (Skyrim.esm, 67 weathers with clouds): mean 8.7, max 12 at a given time of day
+    (13 listed for SkyrimClearVT_A). Clear 12, Cloudy 8, Fog 6, OvercastRain / StormRain / OvercastSnow 9.
+  - Cloud fragments in screens (522,240 px = 1), counting only pixels above the horizon, 8 headings averaged, FOV 65.
+    This is an upper bound: terrain and buildings hide more. Sky pixels: 0.50 screens at pitch 0, 0.88 at pitch 20.
+  - The biggest layer is 27 `14_CDLower` (whole hemisphere): 0.50 / 0.88 screens.
+- **Measurement: shader cost.** gxpstat.py on the Vita build:
+  - `skylayer_f`: 2 USSE instructions + 1 non-dependent texture read.
+  - `skylayer_v`: 11 instructions.
+  - The old `skycloud_f` was 30 + 2 textures; the dome now uses `sky_f`, 24 + 0.
+  - Per frame: 1401 cloud triangles at most; 8-12 extra draws, about 20-30 us CPU at 2.5 us per draw + texture switch
+    (HARDWARE calibration row).
+- **Measurement: GPU cost model (PREDICTED).** Slopes from the HARDWARE calibration `hwcal_20261208_121658.json`:
+  - blended full-screen layer: 0.484 ms;
+  - UBC1 1:1 texture fetch: 0.506 ms per screen (tex.ubc1.uv1 1318 - fs varying_only 812 us);
+  - one fragment instruction: about 0.30 ms per screen (fs_alu float slope).
+  - So each screen of cloud fragments costs 0.99-1.29 ms, and the old planar clouds cost 2.8 ms per screen of sky
+    (6 instructions + 2 fetches more than `sky_f`).
+  | weather (day) | layers | screens p0 / p20 | new clouds ms p0 / p20 | old planar ms p0 / p20 |
+  |---|---|---|---|---|
+  | SkyrimClear | 12 | 1.45 / 2.14 | 1.4-1.9 / 2.1-2.8 | 1.4 / 2.5 |
+  | SkyrimCloudy | 8 | 1.34 / 2.27 | 1.3-1.7 / 2.2-2.9 | 1.4 / 2.5 |
+  | SkyrimFog | 6 | 1.31 / 2.59 | 1.3-1.7 / 2.6-3.3 | 1.4 / 2.5 |
+  | SkyrimOvercastRain | 9 | 1.84 / 3.15 | 1.8-2.4 / 3.1-4.1 | 1.4 / 2.5 |
+  | SkyrimStormRain / OvercastSnow | 9 | 1.76 / 3.08 | 1.7-2.3 / 3.0-4.0 | 1.4 / 2.5 |
+  | SovngardeFog (worst) | 12 | 2.53 / 4.17 | 2.5-3.3 / 4.1-5.4 | 1.4 / 2.5 |
+  - Net change against the old path, unoccluded sky:
+    - clear / cloudy / fog: -0.4 to +0.5 ms;
+    - overcast / storm: +0.4 to +1.0 ms at pitch 0, +0.6 to +1.6 ms looking up.
+  - In towns, buildings hide part of the sky, so the real cost is lower than these numbers.
+- **Decision:** keep. Stage `~/OpenSK-Vita-data-sky/sky.osk` to `ux0:data/opensk/sky.osk`; `scripts/build_data.sh` now
+  builds it after env.osk.
+  - No layer merging: no two layers of a weather share geometry. Each shape is a different dome piece; only
+    `12_CDHorizon_1..4` have the same shape, and a weather enables one of them.
+  - Zero-alpha triangles are dropped offline, and layers with alpha <= 1/255 or a non-resident texture are skipped.
+  - Next, if HARDWARE shows the overcast cost: a sky-quality cap that drops the `13_*_E/W` side pieces and layers
+    whose alpha-weighted coverage is small.
+  - Open: cloud scroll speed (env model, (byte - 127) / 1270 uv per real second) looks fast in the 75 s -> 105 s
+    shots; it is unchanged here and not compared with the original.

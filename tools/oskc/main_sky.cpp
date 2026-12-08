@@ -1,0 +1,161 @@
+// osk-sky (T-SKY): meshes/sky/clouds.nif -> sky.osk (OSKY cloud-layer geometry, shared/include/osk/sky.h) + report.
+//   osk-sky [--data DIR] [--outdir DIR] [--out sky.osk] [--env env.osk] [--grid W H]
+// The Skyrim Data dir (Meshes BSA) is opened read-only. With --env, the report adds the PREDICTED cloud fragment count
+// of every weather (enabled layers x their screen coverage, camera at pitch 0 and 20 degrees, 8 headings averaged).
+#include "bsa.h"
+#include "nif.h"
+#include "pak_read.h"
+#include "sky_convert.h"
+#include "texture_driver.h"
+#include "util.h"
+
+#include "common/pak_writer.h"
+
+#include <osk/env.h>
+#include <osk/hash.h>
+#include <osk/pak.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace oska;
+
+static int usage() {
+    std::fprintf(stderr, "usage: osk-sky [--data DIR] [--outdir DIR] [--out sky.osk] [--env env.osk] [--grid W H]\n");
+    return 2;
+}
+
+int main(int argc, char **argv) {
+    std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, env_path;
+    u32 gw = 240, gh = 136;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) { std::fprintf(stderr, "missing value for %s\n", a.c_str()); std::exit(2); }
+            return argv[++i];
+        };
+        if (a == "--data") data = next();
+        else if (a == "--outdir") outdir = next();
+        else if (a == "--out") out = next();
+        else if (a == "--env") env_path = next();
+        else if (a == "--grid") { gw = (u32)std::atoi(next().c_str()); gh = (u32)std::atoi(next().c_str()); }
+        else return usage();
+    }
+    if (gw < 16 || gh < 16) return usage();
+    make_dirs(outdir);
+    if (out.empty()) out = outdir + "/sky.osk";
+
+    const std::string src = "meshes/sky/clouds.nif";
+    BsaSet set;
+    std::string err;
+    if (!set.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    std::vector<u8> nif_bytes;
+    if (!set.extract(src, nif_bytes, &err)) { std::fprintf(stderr, "error: %s: %s\n", src.c_str(), err.c_str()); return 1; }
+    NifFile nif;
+    if (!nif_parse(nif_bytes.data(), nif_bytes.size(), NifParseOptions{}, nif, err)) {
+        std::fprintf(stderr, "error: %s: %s\n", src.c_str(), err.c_str());
+        return 1;
+    }
+    SkyBuildResult res;
+    if (!sky_build(nif, osk_path_key(src.c_str()), res, err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+
+    osk::PakWriter pw;
+    if (!pw.open(out) ||
+        !pw.add(osk_path_key(OSK_SKY_KEY_PATH), OSK_ASSET_RAW, res.payload.data(), res.payload.size(), OSK_SKY_KEY_PATH) ||
+        !pw.finish()) {
+        std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
+        return 1;
+    }
+
+    // ---- report
+    std::string rep;
+    char line[512];
+    std::snprintf(line, sizeof line, "osk-sky: %s -> %s (%zu B payload, %zu layers, %u non-cloud shapes skipped)\n\n",
+                  src.c_str(), out.c_str(), res.payload.size(), res.layers.size(), res.skipped_non_cloud);
+    rep += line;
+    rep += "layer name                          verts  tris dropped0a  elev(deg)     u range        v range      sr(z>0) a*sr\n";
+    u32 tv = 0, tt = 0, td = 0;
+    for (size_t i = 0; i < res.layers.size(); i++) {
+        const SkyLayerStats &s = res.layers[i];
+        std::snprintf(line, sizeof line, "%5zu %-28s %6u %5u %9u  %5.1f..%5.1f  %6.2f..%6.2f  %6.2f..%6.2f  %6.3f %6.3f\n", i,
+                      s.name.c_str(), s.src_verts, s.tris, s.dropped_zero_alpha, s.el_min, s.el_max, s.u_min, s.u_max,
+                      s.v_min, s.v_max, s.solid_angle, s.alpha_solid_angle);
+        rep += line;
+        tv += s.src_verts; tt += s.tris; td += s.dropped_zero_alpha;
+    }
+    std::snprintf(line, sizeof line, "total %34u %5u %9u   (upper hemisphere = 6.283 sr)\n\n", tv, tt, td);
+    rep += line;
+
+    // Screen coverage (PREDICTED, geometric): fragments per layer at 960x544, sky above the horizon only.
+    const f32 kPi = 3.14159265f, fov = 65.0f * kPi / 180.0f;
+    const f32 pitches[2] = {0.0f, 20.0f * kPi / 180.0f};
+    const double scale = (960.0 * 544.0) / ((double)gw * gh);
+    std::vector<double> frag[2], afrag[2];
+    double sky_px[2] = {0, 0};
+    for (int p = 0; p < 2; p++) {
+        frag[p].assign(res.layers.size(), 0);
+        afrag[p].assign(res.layers.size(), 0);
+        for (int y = 0; y < 8; y++) {
+            SkyCoverage c = sky_coverage(res.payload, y * kPi / 4, pitches[p], fov, gw, gh);
+            sky_px[p] += c.sky_pixels * scale / 8;
+            for (size_t l = 0; l < res.layers.size(); l++) {
+                frag[p][l] += c.covered[l] * scale / 8;
+                afrag[p][l] += c.alpha_sum[l] * scale / 8;
+            }
+        }
+    }
+    std::snprintf(line, sizeof line,
+                  "PREDICTED screen coverage, 960x544, horizontal FOV 65 deg at 4:3 (engine default), 8 headings averaged,\n"
+                  "only pixels above the horizon (terrain/buildings hide the rest: an upper bound). Sky pixels: pitch 0 %.0f "
+                  "(%.0f%%), pitch 20 %.0f (%.0f%%).\nlayer  frags@p0  frags@p20  (alpha-weighted p0)\n",
+                  sky_px[0], 100.0 * sky_px[0] / 522240.0, sky_px[1], 100.0 * sky_px[1] / 522240.0);
+    rep += line;
+    for (size_t l = 0; l < res.layers.size(); l++) {
+        std::snprintf(line, sizeof line, "%5zu %9.0f %10.0f  (%9.0f)\n", l, frag[0][l], frag[1][l], afrag[0][l]);
+        rep += line;
+    }
+
+    if (!env_path.empty()) {
+        PakReader pr;
+        std::vector<u8> env;
+        if (!pr.open(env_path, &err) || !pr.read(osk_path_key(OSK_ENV_KEY_PATH), env, &err)) {
+            std::fprintf(stderr, "warning: --env %s: %s\n", env_path.c_str(), err.c_str());
+        } else {
+            OskEnvHeader eh;
+            std::memcpy(&eh, env.data(), sizeof eh);
+            rep += "\nPREDICTED cloud fragments per weather (layers enabled with alpha > 1/255 at that time of day; fill in\n"
+                   "screens = fragments / 522240; p0 / p20 = camera pitch). One alpha-blended draw per layer.\n"
+                   "weather                          tod      layers  screens@p0 screens@p20\n";
+            static const char *tods[4] = {"sunrise", "day", "sunset", "night"};
+            for (u32 wi = 0; wi < eh.weathers.count; wi++) {
+                OskEnvWeather w;
+                std::memcpy(&w, env.data() + eh.weathers.offset + wi * sizeof w, sizeof w);
+                if (!w.cloud_count) continue;
+                for (int t = 0; t < 4; t++) {
+                    double s0 = 0, s20 = 0;
+                    u32 n = 0;
+                    for (u32 k = 0; k < w.cloud_count; k++) {
+                        OskEnvCloud c;
+                        std::memcpy(&c, env.data() + eh.clouds.offset + (w.cloud_first + k) * sizeof c, sizeof c);
+                        if (c.layer >= res.layers.size() || !(c.alpha[t] > 1.0f / 255.0f)) continue;
+                        n++;
+                        s0 += frag[0][c.layer];
+                        s20 += frag[1][c.layer];
+                    }
+                    std::snprintf(line, sizeof line, "%-32s %-8s %6u  %10.2f %11.2f\n", w.editor_id, tods[t], n,
+                                  s0 / 522240.0, s20 / 522240.0);
+                    rep += line;
+                }
+            }
+        }
+    }
+
+    std::string rp = outdir + "/sky_report.txt";
+    if (!write_text(rp, rep)) { std::fprintf(stderr, "error: cannot write %s\n", rp.c_str()); return 1; }
+    std::printf("wrote %s (%zu B payload, %zu layers, %u verts, %u tris, %u zero-alpha tris dropped) and %s\n", out.c_str(),
+                res.payload.size(), res.layers.size(), tv, tt, td, rp.c_str());
+    return 0;
+}

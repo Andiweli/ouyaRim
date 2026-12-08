@@ -21,7 +21,8 @@
 extern "C" {
 #endif
 
-#define OSK_ENV_MAX_CLOUDS 8
+/* T-SKY: every enabled layer of both weathers during a transition (Skyrim.esm: <= 13 per weather). */
+#define OSK_ENV_MAX_CLOUDS 32
 #define OSK_ENV_NONE 0xFFFFFFFFu
 
 typedef struct OskEnvCloudState {
@@ -30,6 +31,8 @@ typedef struct OskEnvCloudState {
     f32 color[3];
     f32 alpha;
     f32 scroll[2];       /* accumulated uv offset, 0..1 */
+    u32 incoming;        /* T-SKY: 1 = the current weather's layer (or both weathers' when they share the texture),
+                            0 = the previous weather's layer fading out */
 } OskEnvCloudState;
 
 typedef struct OskEnvImageParams {
@@ -149,6 +152,9 @@ const OskEnvClimate *osk_env_current_climate(const OskEnv *env);
 void osk_env_tod_weights(const OskEnvClimate *c, f32 hour, f32 out[OSK_TOD_COUNT]);
 /* 0 at night, 1 in full day, ramping across the sunrise and sunset windows (fog distances). */
 f32 osk_env_day_factor(const OskEnvClimate *c, f32 hour);
+/* T-SKY: indices into s->clouds in Skyrim draw order (layer ascending; within a layer the outgoing weather's entry
+ * first). Returns the count (= s->cloud_count). */
+u32 osk_env_cloud_draw_order(const OskEnvState *s, u8 out[OSK_ENV_MAX_CLOUDS]);
 /* Weighted pick over `count` entries using `random`; returns a weather index or OSK_ENV_NONE. */
 u32 osk_env_pick(const OskEnvChance *list, u32 count, u64 random);
 
