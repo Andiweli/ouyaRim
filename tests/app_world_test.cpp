@@ -19,6 +19,7 @@
 extern "C" {
 #include "app/app.h"
 #include "game/collision.h"
+#include "platform/file.h"
 #include "world/world.h"
 }
 
@@ -419,6 +420,9 @@ int main() {
     CHECK(std::fabs(F->player_pos[2]) < 5.f); // standing on terrain
 
     // 3. the door is under the crosshair; activate -> interior
+    // T-P4: from here on (door trips both ways, world index reopened) the game thread does no sync file call
+    osk_file_mark_game_thread();
+    const OskFileSyncStats sync0 = *osk_file_game_thread_stats();
     F = run(&in, 2);
     CHECK_EQ(F->door_target, EXT_DOOR_FORM);
     CHECK_EQ(F->door_dest_cell, INTERIOR);
@@ -468,6 +472,12 @@ int main() {
     F = run(&in, 10);
     CHECK_EQ(F->static_instances, 2u);
     CHECK(F->view.point_light_count <= 4u);
+    {
+        const OskFileSyncStats *sy = osk_file_game_thread_stats();
+        std::printf("door trips: %u game-thread sync opens, %u reads\n", sy->opens - sync0.opens, sy->reads - sync0.reads);
+        CHECK_EQ(sy->opens - sync0.opens, 0u);
+        CHECK_EQ(sy->reads - sync0.reads, 0u);
+    }
 
     // 6. travel API: unknown interior is rejected without leaving
     f32 p0[3] = {0, 0, 0};

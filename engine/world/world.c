@@ -64,8 +64,25 @@ typedef struct LodActive {
     f32 world[12]; /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation */
 } LodActive;
 
+/* T-P4: worldspace indexes stay resident once read (the init world is read at init), and the index of every door
+ * destination world is prefetched through osk_stream when a cell with that door becomes ready. A world change
+ * during play (interior -> exterior, Tamriel <-> WhiterunWorld door) then does no synchronous card read on the game
+ * thread. Only a teleport to a world never seen through a door still reads synchronously (counted by the P3
+ * sync IO counters). */
+#define WIDX_MAX 16
+typedef struct WorldIdx {
+    u64 key;
+    u8 *mem;          /* NULL while pending */
+    u32 size;
+    OskStreamId sid;  /* pending prefetch */
+    u8 *pend_buf;     /* its buffer (ours again after a successful cancel) */
+} WorldIdx;
+
 typedef struct WorldState {
     int initialized;
+    WorldIdx widx[WIDX_MAX];
+    u32 widx_count, widx_prefetched;
+    int index_uncached, index_resident;
     OskWorldConfig cfg;
     int mode;
     /* index */
@@ -482,11 +499,14 @@ static void fill_info(u32 idx) {
     }
 }
 
+static void widx_prefetch_doors(const OskWorldCell *c);
+
 static void cell_ready(u32 idx) {
     CellSlot *s = &W.cells[idx];
     s->cstate = C_READY;
     W.stats.cell_loads++;
     fill_info(idx);
+    widx_prefetch_doors(&s->info); /* T-P4 */
     we_cell_event(idx + 1, &s->info, 1, s->payload_size);
     if (W.mode == MODE_INTERIOR) build_rooms(idx);
     if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_READY, &s->info);
@@ -1317,7 +1337,8 @@ void osk_world_close(void) {
     }
     for (u32 i = 0; i < W.max_cells; i++)
         if (W.cells[i].used) slot_free(i);
-    oskshim_free(W.index_mem);
+    if (W.index_uncached) oskshim_free(W.index_mem); /* else owned by the resident index cache (widx) */
+    W.index_uncached = 0;
     oskshim_free(W.derived_mem);
     W.index_mem = W.derived_mem = NULL;
     W.hdr = NULL;
@@ -1330,6 +1351,109 @@ void osk_world_close(void) {
 
 static int cmp_u64(u64 a, u64 b) { return a < b ? -1 : a > b; }
 
+/* ---------------- T-P4 resident worldspace indexes ---------------- */
+static WorldIdx *widx_find(u64 key) {
+    for (u32 i = 0; i < W.widx_count; i++)
+        if (W.widx[i].key == key) return &W.widx[i];
+    return NULL;
+}
+
+static void widx_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    u32 i = (u32)(uintptr_t)user;
+    WorldIdx *x = i < W.widx_count ? &W.widx[i] : NULL;
+    if (!x || x->sid != id) { /* cancelled / shut down */
+        oskshim_free(dst);
+        return;
+    }
+    x->sid = 0;
+    x->pend_buf = NULL;
+    if (r != OSK_OK) { /* forget it: osk_world_open reads it again (and reports the error) */
+        oskshim_free(dst);
+        x->key = 0;
+        return;
+    }
+    x->mem = (u8 *)dst;
+    x->size = size;
+    OSK_LOGI("world: door destination index %016llx prefetched (%u B)", (unsigned long long)x->key, size);
+}
+
+/* A pending prefetch is needed now (or at shutdown): take it back from the IO thread or wait for its read. */
+static void widx_drop_pending(WorldIdx *x) {
+    OskStreamId id = x->sid;
+    if (osk_stream_cancel(id) == 1) { /* not started: no callback, free the buffer we gave it */
+        oskshim_free(x->pend_buf);
+        x->pend_buf = NULL;
+        x->sid = 0;
+        x->key = 0;
+        return;
+    }
+    for (int spin = 0; x->sid == id && spin < 200000; spin++) osk_stream_pump(1000);
+}
+
+static void widx_prefetch(u32 world_form) {
+    u64 key = osk_synth_key(OSK_ASSET_WORLD, world_form, 0, 0);
+    if (!world_form || widx_find(key)) return;
+    WorldIdx *x = widx_find(0); /* a failed slot */
+    if (!x) {
+        if (W.widx_count >= WIDX_MAX) return;
+        x = &W.widx[W.widx_count++];
+    }
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    u8 *m = (e && e->type == OSK_ASSET_WORLD) ? (u8 *)oskshim_alloc(e->size) : NULL;
+    memset(x, 0, sizeof *x);
+    if (!m) return;
+    x->key = key;
+    x->pend_buf = m;
+    x->sid = osk_stream_request_entry(pak, e, 0, m, e->size, W.cfg.cell_stream_priority + 300000u, widx_done,
+                                      (void *)(uintptr_t)(x - W.widx));
+    if (!x->sid) {
+        oskshim_free(m);
+        memset(x, 0, sizeof *x);
+        return;
+    }
+    W.widx_prefetched++;
+}
+
+static void widx_prefetch_doors(const OskWorldCell *c) {
+    for (u32 k = 0; k < c->door_count; k++) {
+        const OskDoorLink *l = &c->doors[k];
+        if (l->dest_world_form_id && !(l->flags & OSK_DOORLINK_DEST_UNRESOLVED)) widx_prefetch(l->dest_world_form_id);
+    }
+}
+
+/* Resident index for an open: prefetched / previously opened, else read now (synchronously) and kept. */
+static u8 *widx_get(const OskPak *pak, const OskPakEntry *e, u64 key) {
+    WorldIdx *x = widx_find(key);
+    if (x && x->sid) widx_drop_pending(x);
+    x = widx_find(key);
+    if (x && x->mem && x->size == e->size) {
+        W.index_resident = 1;
+        return x->mem;
+    }
+    W.index_resident = 0;
+    if (!x) {
+        x = widx_find(0);
+        if (!x && W.widx_count < WIDX_MAX) x = &W.widx[W.widx_count++];
+    }
+    u8 *m = (u8 *)oskshim_alloc(e->size);
+    if (!m) return NULL;
+    if (osk_pak_read_sync(pak, e, 0, m, e->size) != (s64)e->size) {
+        oskshim_free(m);
+        return NULL;
+    }
+    if (!x) { /* cache full (WIDX_MAX worlds): owned by the open world, freed at close */
+        W.index_uncached = 1;
+        return m;
+    }
+    if (x->mem) oskshim_free(x->mem);
+    memset(x, 0, sizeof *x);
+    x->key = key;
+    x->mem = m;
+    x->size = e->size;
+    return m;
+}
+
 OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
@@ -1339,16 +1463,16 @@ OskResult osk_world_open(u64 world_key) {
         OSK_LOGE("world: index %016llx not found", (unsigned long long)world_key);
         return OSK_ERR_NOT_FOUND;
     }
-    u8 *mem = (u8 *)oskshim_alloc(e->size);
+    u8 *mem = widx_get(pak, e, world_key);
     if (!mem) return OSK_ERR_NOMEM;
     const OskWorldHeader *h = (const OskWorldHeader *)mem;
-    if (osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size || e->size < sizeof *h ||
-        h->magic != OSK_WORLD_MAGIC || h->version != OSK_WORLD_VERSION ||
+    if (e->size < sizeof *h || h->magic != OSK_WORLD_MAGIC || h->version != OSK_WORLD_VERSION ||
         (u64)h->cell_offset + (u64)h->cell_count * sizeof(OskWorldCellEntry) > e->size ||
         (u64)h->lod_offset + (u64)h->lod_count * sizeof(OskWorldLodEntry) > e->size || (h->lod_offset & 7u) ||
         (h->cell_offset & 3u) || h->max_x < h->min_x || h->max_y < h->min_y) {
         OSK_LOGE("world: bad index payload");
-        oskshim_free(mem);
+        if (W.index_uncached) oskshim_free(mem);
+        W.index_uncached = 0;
         return OSK_ERR_FORMAT;
     }
     W.index_mem = mem;
@@ -1367,7 +1491,8 @@ OskResult osk_world_open(u64 world_key) {
     size_t bytes = gbytes + ncell * sizeof(u16) + 8 + nlod * (sizeof(u32) * 2 + sizeof(u64) + 2 * sizeof(f32)) + 64;
     W.derived_mem = (u8 *)oskshim_alloc(bytes);
     if (!W.derived_mem) {
-        oskshim_free(mem);
+        if (W.index_uncached) oskshim_free(mem);
+        W.index_uncached = 0;
         W.index_mem = NULL;
         return OSK_ERR_NOMEM;
     }
@@ -1421,8 +1546,8 @@ OskResult osk_world_open(u64 world_key) {
         W.lod_z[i * 2 + 1] = zmx;
     }
     wl_open(h, W.lods, W.world_form, 0);
-    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d)", h->editor_id, ncell, nlod, W.grid_w,
-             W.grid_h);
+    OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d, index %s, %u prefetched)", h->editor_id, ncell,
+             nlod, W.grid_w, W.grid_h, W.index_resident ? "resident" : "read", W.widx_prefetched);
     return OSK_OK;
 }
 
@@ -1531,6 +1656,11 @@ void osk_world_shutdown(void) {
     oskshim_free(W.lod_active);
     oskshim_free(W.cell_heap_mem);
     oskshim_free(W.fade_mtx);
+    for (u32 i = 0; i < W.widx_count; i++) {
+        WorldIdx *x = &W.widx[i];
+        if (x->sid) widx_drop_pending(x);
+        oskshim_free(x->mem);
+    }
     memset(&W, 0, sizeof W);
 }
 

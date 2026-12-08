@@ -165,7 +165,9 @@ static void grass_close(void) {
     G.st.types = G.st.cells = 0;
 }
 
-/* stream request of a whole entry into a new buffer; user = (gen << 8) | slot */
+/* stream request of a whole entry into a new buffer; user = (gen << 8) | slot.
+ * Priority: grass tier (just above its terrain cache, below cells, above textures); grass is cosmetic and must not
+ * delay what makes cells drawable (S1 ordering). */
 static OskStreamId request_entry(u64 key, u32 type, u32 min_size, u32 slot, OskStreamCallback cb, u8 **mem, u32 *size) {
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(key, &pak);
@@ -173,7 +175,7 @@ static OskStreamId request_entry(u64 key, u32 type, u32 min_size, u32 slot, OskS
     if (!e || e->type != type || e->size < min_size) return 0;
     u8 *m = (u8 *)oskshim_alloc(e->size);
     if (!m) return 0;
-    OskStreamId id = osk_stream_request_entry(pak, e, 0, m, e->size, 0x7ffff400u, cb, (void *)(uintptr_t)((G.gen << 8) | slot));
+    OskStreamId id = osk_stream_request_entry(pak, e, 0, m, e->size, 0x30000100u, cb, (void *)(uintptr_t)((G.gen << 8) | slot));
     if (!id) {
         oskshim_free(m);
         return 0;

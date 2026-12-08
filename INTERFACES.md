@@ -474,3 +474,48 @@ named new field/flag rather than changing existing layouts.
   - `OskWorldConfig.lod_radius_cells` (default 0 = roots are the L32 blocks over the converted grid, unchanged);
     > 0 = every L32 block closer than that (LOD beyond the grid). `OskAppConfig.lod_radius_cells`; the override takes an
     optional 4th value (`OSK_LOD_SWITCH="a b c r"`, `lod_switch_cells.txt`).
+- **No game-thread file reads after init (T-P4, 2026-12-08; additive engine APIs, no format change):**
+  - `engine/script/script_vm.h` — async class loading (optional, off by default):
+    - `OskScriptConfig.class_request(user, class_name_id, key)` starts a background load and returns 0 (pending)
+      or 1 (resident now); `OskScriptConfig.max_deferred` (default 128).
+    - `osk_script_set_async_classes(vm, on)` / `osk_script_flush_deferred(vm)`.
+    - While on, an engine call (attach, event, fragment) whose classes are not resident is queued per object, in
+      order. The queue runs at the start of `osk_script_run` once the classes arrive. A stack that reaches a
+      missing class (cast, call, property, static) waits in state WAIT_CLASS and re-runs the instruction.
+    - `osk_script_run_fragment` may return `OSK_SCRIPT_STACK_DEFERRED`. A full queue runs the call synchronously.
+    - `osk_script_save` flushes the queue first, so STK2 is unchanged. `osk_script_load` runs synchronously.
+    - `OskScriptStats` adds `classes_pending`, `class_requests`, `class_suspends`, `stacks_class_wait`,
+      `deferred_now`, `deferred_peak`, `deferred_total`, `deferred_forced_sync`.
+  - `engine/quest/quest.h`:
+    - quest_app streams `.pex` classes through `osk_stream` and turns async classes on after quest init.
+    - `osk_quest_class_load_stats(&requests, &sync_loads, &sync_after_init)`.
+  - `engine/asset/stream.h`:
+    - `osk_stream_initialized()`.
+    - `OskStreamStats.last_pump_max_cb_us` / `max_cb_us` (slowest single completion callback).
+    - Host only: `OSK_STREAM_PROFILE=1` dumps the per-callback count/total/max at shutdown.
+  - Grass (`engine/grass/grass.h`):
+    - The table and meshes for a world load asynchronously; grass draws nothing until they arrive.
+    - Requests use the grass tier (0x30000100): below cells, above textures.
+    - Grass is parked (chunks freed, table kept) while in an interior.
+  - World and nav:
+    - `osk_world_open`: worldspace indexes stay resident once read (at most 16; Tamriel 15 KB, WhiterunWorld 10 KB).
+    - `cell_ready` prefetches the index of each door destination world through `osk_stream`.
+    - A world change during play (back from an interior, a door into another worldspace) does no read. A teleport to
+      a world never seen through a door still reads once, and that read is counted.
+    - The "opened" log line ends with `index resident|read, N prefetched`.
+    - The landscape water table is streamed.
+    - `osk_nav_set_location` for an interior streams its cell. Tests pump `osk_nav_update` until `cells_pending == 0`.
+  - `engine/audio/soundscape.h`: `osk_soundscape_preload(data_root)`. app.c `audio_init` calls it, so the first
+    `osk_soundscape_*` call does no IO.
+  - `engine/game/rec_lookup.h`: `osk_rec_lookup_list_range(lk, list, eu, cap, &off, &bytes)` returns 1 (resident),
+    0 (needs a read, range returned) or -1. app_magic streams NPC_ spell lists that are not resident; resist values
+    count once the list arrives.
+  - Route summary `hitch_attribution.sync_io_route` counts game-thread sync calls since route start, including
+    settle/travel frames that are not CSV rows. The route log line ends with `sync_io route N`.
+  - Host `OSK_SYNC_IO_TRACE=1` prints a backtrace for each counted game-thread open/read.
+  - Vita gfx: `gfx_programs_init` prewarms the 51 (vs, fs, layout, blend) programs seen on HARDWARE routes
+    (`k_prewarm` in gfx_program.c; log line `programs: N of 51 prewarmed`). They are not counted in
+    `programs_created`.
+  - ctest `sync_io_real`: walk, flythrough and interior with `OSK_STREAM_SIM=card`. It fails if `sync_io_route` or
+    `sync_io_total` != 0. It skips without data and takes about 40 s.
+  - `test_app_world` asserts 0 game-thread sync file calls across door trips (exterior → interior → exterior).
