@@ -626,6 +626,27 @@ The log of run 1 must say `res: visible_boost 1.0, max_upgrades_in_flight 0`. No
 - Texture upgrade reads: a tail-first mip order (T-R2) would make them coalesce.
 - Ring-boundary pop in motion: a distance-dithered fade-in, or LOD → full-detail cross-fade (renderer).
 
+## 2026-12-08 — T-P5 HARDWARE A/B: pop-in latency (8f2e4cd)
+
+Same binary and paks. Off = `res_p5.txt` "1 0" + `fade_unseen.txt` 1 (the log confirms `visible_boost 1.0,
+max_upgrades_in_flight 0`). On = the default. Data: bench/hardware/engine_20261208_1923_8f2e4cd_p5_off, bench/hardware/engine_20261208_1928_8f2e4cd_p5_on.
+
+| route | big-object pop-ins (≥8 px): events, avg frames | longest incomplete stretch ms | frame avg / p99 (unsampled) | CPU avg |
+|---|---|---|---|---|
+| riverwood_approach | 104, **52.8** → 45, **3.33** | 5928 → 471 | 42.51 / 83.41 → 43.14 / 74.26 | 23.92 → 24.12 |
+| riverwood_walk | 8, 2.75 → 8, 2.25 | 169 → 135 | 36.02 / 66.69 → 35.16 / 50.09 | 11.96 → 11.81 |
+| riverwood_whiterun_flythrough | 130, 2.81 → 134, 2.31 | 969 → 436 | 35.15 / 50.54 → 35.13 / 50.08 | 17.51 → 17.31 |
+| bridge_idle, interior, vista | no pop-in events | 0 → 0 | within ±0.8 ms | within ±0.8 |
+
+- **Approach, big objects:** visible → drawable went from 2,122 ms to 124 ms (−94%). The queue wait in our own
+  resource queue (`res_queue`) fell from 2,008 ms to 20 ms. Pop-in events fell from 104 to 45, because more
+  objects are already resident when they come into view. The ≥2 s bucket went from 59 events to 0.
+- **Cost:** draws at the low-res mip tail rose (approach 155.8 → 178.7 per frame, bridge 44 → 75): textures now
+  sharpen after the object is present. Frame time and CPU are unchanged within noise.
+- HOST matched the direction (37–62% better). HARDWARE gains are larger because the per-route `appear_route`
+  isolates each route; the older cumulative `appear` block mixed in the boot load.
+- **Decision:** keep T-P5 as the default.
+
 ## 2026-12-08 — T-R2 HARDWARE A/B: coalescing off vs on, re-laid-out paks (e7f9d51)
 
 The 7 re-laid-out paks were copied over USB (md5 verified). Runs: engine_20261208_1834_e7f9d51_r2_coal_off
