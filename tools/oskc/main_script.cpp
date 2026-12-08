@@ -411,10 +411,10 @@ static void runner_report(Runner &r, u64 instr0, double sec) {
     OskScriptStats st;
     osk_script_stats(r.vm, &st);
     std::printf("executed %llu instructions, %llu script calls, %llu native calls (%u unbound), %u runtime errors, "
-                "%u classes loaded, %u instances, heap %zu B, stacks live %u (waiting %u), %.3f ms host\n",
+                "%u classes loaded, %u instances, fixed tables %zu KB, heap %zu B, stacks live %u (waiting %u), %.3f ms host\n",
                 (unsigned long long)(st.instructions - instr0), (unsigned long long)st.script_calls,
                 (unsigned long long)st.native_calls, st.unbound_native_calls, st.errors, st.classes_loaded, st.instances,
-                st.heap_used, st.stacks_live, st.stacks_waiting, sec * 1000);
+                st.fixed_bytes / 1024, st.heap_used, st.stacks_live, st.stacks_waiting, sec * 1000);
     std::vector<std::pair<u32, u32>> calls;
     for (u32 i = 0; i < osk_script_native_count(r.vm); i++)
         if (osk_script_native_calls(r.vm, i)) calls.push_back({osk_script_native_calls(r.vm, i), i});

@@ -1354,7 +1354,17 @@ static OskScriptValue bind_value(OskScriptVM *vm, const u8 *b, OskScrValue v) {
 }
 
 u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id) {
-    const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
+    return osk_script_attach_bound_as(vm, bindings, form_id, form_id);
+}
+
+u32 osk_script_attach_reference(OskScriptVM *vm, const void *bindings, u32 ref_form_id, u32 base_form_id) {
+    /* base object scripts first, then the reference's own VMAD: same class -> same instance, ref values win */
+    u32 n = base_form_id ? osk_script_attach_bound_as(vm, bindings, base_form_id, ref_form_id) : 0;
+    return n + osk_script_attach_bound_as(vm, bindings, ref_form_id, ref_form_id);
+}
+
+u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, src_form);
     if (!f) return 0;
     const u8 *b = (const u8 *)bindings;
     const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
@@ -1643,6 +1653,7 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     vm->heap = osk_heap_create((u8 *)c.mem + used, c.mem_size - used);
     if (!vm->heap) return NULL;
     vm->mem_total = c.mem_size;
+    vm->st.fixed_bytes = used;
     for (u32 i = 0; i < OSK_SCR_BN_COUNT; i++) vm->bn[i] = ix->builtin_names[i];
     osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)c.mem_size);
     bind_builtins(vm);
@@ -1666,6 +1677,7 @@ void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *, u32, u32, u32), vo
 
 void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out) {
     *out = vm->st;
+    out->fixed_bytes = vm->st.fixed_bytes;
     out->instances = vm->inst_used;
     out->strings_live = vm->strs_live;
     out->arrays_live = vm->arrs_live;

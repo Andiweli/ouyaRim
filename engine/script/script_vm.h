@@ -78,6 +78,7 @@ typedef struct OskScriptStats {
     u32 instances, strings_live, arrays_live, gc_runs;
     u32 classes_loaded;
     size_t heap_used, heap_peak, mem_total;
+    size_t fixed_bytes; /* tables carved at create (instances, stacks, events, strings...) */
 } OskScriptStats;
 
 OskScriptVM *osk_script_vm_create(const OskScriptConfig *cfg, const void *index, u32 index_size);
@@ -105,6 +106,10 @@ u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst inst);
 /* Instantiates every script the bindings attach to form_id (alias scripts of quests too), applying VMAD property
  * values. Returns the number of instances created. */
 u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
+/* Attaches the scripts bound to src_form onto object form_id (base object -> reference). */
+u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id);
+/* Reference activation: base object's scripts + the reference's own VMAD (reference property values win). */
+u32 osk_script_attach_reference(OskScriptVM *vm, const void *bindings, u32 ref_form_id, u32 base_form_id);
 const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id);
 /* Starts the fragment function bound to (form, kind, index) (quest stage, dialogue begin/end, ...).
  * Returns the stack id (>0) or 0 if no fragment / no instance. */
