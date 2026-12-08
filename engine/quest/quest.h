@@ -294,6 +294,9 @@ void osk_quest_set_player_space(u32 world, u32 interior_cell);
 const char *osk_quest_hud_text(void); /* one line ("" when nothing to show) */
 OskQuestSys *osk_quest_app_sys(void);
 OskScriptVM *osk_quest_app_vm(void);
+/* T-P4: Papyrus class loads: streamed requests, synchronous reads (init / save flush / load), synchronous reads after
+ * init (0 in play: route + host test counter). */
+void osk_quest_class_load_stats(u32 *requests, u32 *sync_loads, u32 *sync_after_init);
 void osk_quest_shutdown(void);
 
 #ifdef __cplusplus

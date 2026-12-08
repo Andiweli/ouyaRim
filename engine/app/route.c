@@ -72,7 +72,7 @@ enum {
     C_GXM_STALL_CHUNKS, C_STALL_GPU_DONE, C_MAX_CHUNK_US, C_GPU_BUSY_AT_SUBMIT, C_PROGRAMS, C_PROGRAM_MS,
     C_SYNC_IO, C_SYNC_IO_KB, C_SYNC_IO_MS, C_LOG_BLOCK_MS,
     /* T-E6 (additive, Vita gfx only) */
-    C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_COUNT
+    C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_STREAM_CB_US, C_STREAM_LOCK_US, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -86,7 +86,7 @@ static const char *const COLS[C_COUNT] = {
     "actors_ms", "combat_ms", "items_ms", "grass_ms", "quest_ms", "untracked_ms", "gpu_sampled", "gfx_wait_ms",
     "gxm_stall_ms", "gxm_stall_chunks", "stall_gpu_done", "max_chunk_us", "gpu_busy_at_submit", "programs_created",
     "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms",
-    "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved"};
+    "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -131,6 +131,7 @@ static struct {
     u32 prev_requests, prev_tail_hits, prev_upgrades, prev_downgrades; /* T-S1 */
     u32 prev_programs, prev_program_us, prev_sync_reads, prev_sync_opens; /* T-P3 */
     u64 prev_sync_bytes, prev_sync_us, prev_log_us;
+    u32 route_sync0; /* T-P4: game-thread sync file calls at route start (settle / travel frames are not CSV rows) */
     u64 prev_bytes;
     u32 late_total, alloc_total;
     u32 mem_peak_kb[3];
@@ -520,6 +521,10 @@ static void record(const OskAppFrame *prev, f32 track_err) {
     row[C_FRAME_MS] = osk_prof_last_frame_ms();
     row[C_HITCH] = (f32)osk_prof_last_was_hitch();
     row[C_STREAM] = zone("stream");
+    if (st) { /* T-P4: what a stream-zone spike was (one slow callback or a lock wait) */
+        row[C_STREAM_CB_US] = (f32)st->last_pump_max_cb_us;
+        row[C_STREAM_LOCK_US] = (f32)st->last_pump_lock_us;
+    }
     row[C_GAME] = zone("game");
     row[C_ENV] = zone("env");
     row[C_RESIDENCY] = zone("residency");
@@ -757,7 +762,9 @@ static void write_hitch_attribution(FILE *f, f32 *scratch) {
         io += R.rows[(size_t)i * C_COUNT + C_SYNC_IO];
         prog += R.rows[(size_t)i * C_COUNT + C_PROGRAMS];
     }
-    fprintf(f, "\n    },\n    \"sync_io_total\": %.0f, \"programs_created\": %.0f\n  },\n", io, prog);
+    const OskFileSyncStats *fsr = osk_file_game_thread_stats();
+    fprintf(f, "\n    },\n    \"sync_io_total\": %.0f, \"sync_io_route\": %u, \"programs_created\": %.0f\n  },\n", io,
+            (unsigned)(fsr->reads + fsr->opens - R.route_sync0), prog); /* T-P4: sync_io_route includes settle/travel */
 }
 
 static void out_path(char *buf, size_t n, const char *name, const char *suffix) {
@@ -906,16 +913,18 @@ static void write_results(const Route *r) {
     fprintf(f, "}\n}\n");
     fclose(f);
     OSK_LOGI("route: %s [%s] %u frames  frame avg %.2f p50 %.2f p95 %.2f p99 %.2f low1 %.2f low0.1 %.2f ms  "
-             "cpu avg %.2f p95 %.2f  hitches %u  late %u  allocfail %u  track max %.0f",
+             "cpu avg %.2f p95 %.2f  hitches %u  late %u  allocfail %u  track max %.0f  sync_io route %u",
              r->name, R.label, (unsigned)n, (double)fs.avg, (double)fs.p50, (double)fs.p95, (double)fs.p99,
              (double)fs.low1, (double)fs.low01, (double)cs.avg, (double)cs.p95, (unsigned)fs.hitches,
-             (unsigned)R.late_total, (unsigned)R.alloc_total, (double)R.err_max);
+             (unsigned)R.late_total, (unsigned)R.alloc_total, (double)R.err_max,
+             (unsigned)(osk_file_game_thread_stats()->reads + osk_file_game_thread_stats()->opens - R.route_sync0));
     free(scratch);
 }
 
 /* ------------------------------------------------------------------ state machine */
 /* Returns 0 if the route cannot start (interior cell not in the mounted paks). */
 static int start_route(const Route *r) {
+    { const OskFileSyncStats *fs0 = osk_file_game_thread_stats(); R.route_sync0 = fs0->reads + fs0->opens; } /* T-P4 */
     R.t = 0;
     R.frames = 0;
     R.settle_frames = 0;

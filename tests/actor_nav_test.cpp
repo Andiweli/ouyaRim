@@ -188,6 +188,8 @@ static void real_data() {
     // --- Sleeping Giant Inn (0x133C6): every pair of furniture markers on the navmesh
     osk_nav_set_location(0, 0x133C6);
     const OskNavStats *st = osk_nav_stats();
+    osk_nav_update(nullptr);
+    for (int f = 0; f < 4000 && st->cells_pending; f++) { osk_stream_pump(20000); osk_nav_update(nullptr); usleep(1000); } // T-P4: streamed
     std::printf("inn: %u cells, %u triangles, %llu bytes\n", st->cells_loaded, st->tris_loaded, (unsigned long long)st->bytes);
     osk_nav_update(nullptr);
     CHECK(st->cells_loaded == 1 && st->tris_loaded > 100);

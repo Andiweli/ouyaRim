@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -263,6 +265,26 @@ static std::vector<Obj> make_scripts() {
         bump.name = "Bump";
         bump.code = {op(IADD, {I("::Count_var"), I("::Count_var"), N(7)})};
         d.fns.push_back(bump);
+        Fn lazy;  // T-P4: static call into a class nothing else loads (async class test)
+        lazy.name = "CallLazy";
+        lazy.locals = {{"Int", "::temp0"}};
+        lazy.code = {call(CALLSTATIC, {I("LazyScript"), I("Twice"), I("::temp0")}, {N(21)}), report(I("::temp0"))};
+        d.fns.push_back(lazy);
+        o.states.push_back(d);
+        v.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "LazyScript";
+        State d;
+        Fn f;
+        f.name = "Twice";
+        f.ret = "Int";
+        f.flags = 1;  // global
+        f.params = {{"Int", "a"}};
+        f.locals = {{"Int", "::temp0"}};
+        f.code = {op(IADD, {I("::temp0"), I("a"), I("a")}), op(RET, {I("::temp0")})};
+        d.fns.push_back(f);
         o.states.push_back(d);
         v.push_back(o);
     }
@@ -323,7 +345,21 @@ static void test_reader() {
     CHECK(!pex::parse(bad.data(), bad.size(), f, &err));
 }
 
-static bool setup(Env &e, size_t mem = 4 << 20) {
+// T-P4 async classes: the test loader "streams" a class until the test lets the requested ones arrive.
+static std::set<u32> g_arrived, g_requested;
+static int class_req(void *, u32 name, u64) {
+    if (g_arrived.count(name)) return 1;
+    g_requested.insert(name);
+    return 0;
+}
+static size_t arrive() {
+    size_t n = g_requested.size();
+    g_arrived.insert(g_requested.begin(), g_requested.end());
+    g_requested.clear();
+    return n;
+}
+
+static bool setup(Env &e, size_t mem = 4 << 20, bool async = false) {
     for (auto &o : make_scripts()) {
         Writer w;
         auto bytes = w.build(o);
@@ -346,6 +382,7 @@ static bool setup(Env &e, size_t mem = 4 << 20) {
     cfg.max_arrays = 16;
     cfg.load_class = loader;
     cfg.loader_user = &e;
+    if (async) cfg.class_request = class_req;
     e.vm = osk_script_vm_create(&cfg, e.index.data(), (u32)e.index.size());
     if (!e.vm) return false;
     osk_script_bind_native(e.vm, "Test", "Report", n_report, &e);
@@ -582,6 +619,103 @@ static void test_threads(Env &e) {
     CHECK(e3.reports.size() == 1 && e3.reports[0] == 55);
 }
 
+// T-P4: async class loading. Engine calls on an object whose classes are loading queue in order (attach -> OnInit ->
+// stage fragment) and run once the whole parent chain has arrived; a thread whose instruction needs a missing class
+// is suspended and re-runs it; a save flushes the queue with synchronous loads.
+static std::vector<u8> make_bindings(Env &e, u32 form) {
+    struct {
+        OskScrBindHeader h;
+        OskScrBindForm f;
+        OskScrBindAttach a;
+        OskScrBindFrag g;
+    } b{};
+    b.h.magic = OSK_SCR_MAGIC_BIND;
+    b.h.version = OSK_SCR_VERSION;
+    b.h.size = sizeof b;
+    b.h.form_count = 1;
+    b.h.form_off = offsetof(decltype(b), f);
+    b.f.form_id = form;
+    b.f.kind = OSK_SCR_BK_REFR;
+    b.f.attach_count = 1;
+    b.f.attach_off = offsetof(decltype(b), a);
+    b.f.frag_count = 1;
+    b.f.frag_off = offsetof(decltype(b), g);
+    b.a.class_name = nm(e, "ChildScript");
+    b.g.kind = OSK_SCR_FK_STAGE;
+    b.g.index = 10;
+    b.g.class_name = nm(e, "ChildScript");
+    b.g.func_name = nm(e, "Bump");
+    std::vector<u8> v(sizeof b);
+    std::memcpy(v.data(), &b, sizeof b);
+    return v;
+}
+
+static void test_async_classes() {
+    g_arrived.clear();
+    g_requested.clear();
+    Env e;
+    CHECK(setup(e, 4 << 20, true));
+    osk_script_set_async_classes(e.vm, 1);
+    auto bind = make_bindings(e, 0x2000);
+    const u32 child = nm(e, "ChildScript");
+    CHECK(osk_script_attach_bound(e.vm, bind.data(), 0x2000) == 0);  // queued: ChildScript not resident
+    CHECK(osk_script_send_event(e.vm, osk_script_obj(0x2000, 0), nm(e, "OnInit"), nullptr, 0) == OSK_OK);
+    CHECK(osk_script_run_fragment(e.vm, bind.data(), 0x2000, OSK_SCR_FK_STAGE, 10) == OSK_SCRIPT_STACK_DEFERRED);
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(st.deferred_now == 3 && st.classes_pending == 1);
+    int rounds = 0;
+    for (; rounds < 10; rounds++) {
+        osk_script_run(e.vm, 0.f, 0, 0);
+        osk_script_stats(e.vm, &st);
+        if (!st.deferred_now) break;
+        CHECK(osk_script_instance_find(e.vm, 0x2000, 0, child) == 0);
+        arrive();
+    }
+    CHECK(rounds == 4);  // ChildScript -> TestScript -> ObjectReference -> Form
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x2000, 0, child);
+    CHECK(in != 0);
+    CHECK(var_i(e, in, "total") == 100);     // OnInit delivered once, after the attach
+    CHECK(var_i(e, in, "::Count_var") == 7);  // stage fragment ran on the attached instance
+    // a static call into a class still loading suspends the thread; it re-runs the call when the class arrives
+    e.reports.clear();
+    CHECK(osk_script_call(e.vm, in, nm(e, "CallLazy"), nullptr, 0) != 0);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    osk_script_stats(e.vm, &st);
+    CHECK(e.reports.empty() && st.stacks_class_wait == 1 && st.class_suspends >= 1);
+    CHECK(arrive() == 1);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 42);
+    osk_script_stats(e.vm, &st);
+    CHECK(st.errors == 0 && st.stacks_class_wait == 0 && st.classes_pending == 0);
+    const u32 requests = st.class_requests;
+
+    // save while calls are queued: the save attaches them first (synchronous loads), the blob has the instance
+    g_arrived.clear();
+    g_requested.clear();
+    Env e2;
+    CHECK(setup(e2, 4 << 20, true));
+    osk_script_set_async_classes(e2.vm, 1);
+    auto bind2 = make_bindings(e2, 0x2001);
+    CHECK(osk_script_attach_bound(e2.vm, bind2.data(), 0x2001) == 0);
+    CHECK(osk_script_send_event(e2.vm, osk_script_obj(0x2001, 0), nm(e2, "OnInit"), nullptr, 0) == OSK_OK);
+    std::vector<u8> save(64 * 1024);
+    u32 n = osk_script_save(e2.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    osk_script_stats(e2.vm, &st);
+    CHECK(st.deferred_now == 0);
+    OskScriptInst in2 = osk_script_instance_find(e2.vm, 0x2001, 0, nm(e2, "ChildScript"));
+    CHECK(in2 != 0);
+    osk_script_run(e2.vm, 0.f, 0, 0);
+    CHECK(var_i(e2, in2, "total") == 100);
+    Env e3;  // and it loads (synchronously) into an async VM
+    CHECK(setup(e3, 4 << 20, true));
+    osk_script_set_async_classes(e3.vm, 1);
+    CHECK(osk_script_load(e3.vm, save.data(), n) == OSK_OK);
+    CHECK(osk_script_instance_find(e3.vm, 0x2001, 0, nm(e3, "ChildScript")) != 0);
+    std::printf("async classes: %d rounds for a 4-class chain, %u requests\n", rounds, requests);
+}
+
 #include <chrono>
 static void bench(Env &e) {
     // HOST interpreter throughput on a tight arithmetic/branch loop (SumTo: 5 instructions per iteration).
@@ -603,6 +737,7 @@ int main() {
     test_vm(e);
     test_gc(e);
     test_threads(e);
+    test_async_classes();
     bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");

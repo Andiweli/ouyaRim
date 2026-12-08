@@ -80,6 +80,17 @@ static struct {
     u32 frame;
     Inst *inst;
     OskGrassStats st;
+    /* T-P4: async open (table, then the type meshes, streamed; was ~27 synchronous reads per world change) */
+    u32 gen;                       /* bumped by grass_close: completions of an older open free their buffer */
+    u8 loading;                    /* table or meshes in flight */
+    u8 parked;                     /* interior: chunks freed, table + meshes kept for the way back out */
+    OskStreamId table_req;
+    u8 *table_pend;
+    u32 table_size;
+    OskStreamId mesh_req[G_MAX_TYPES];
+    u8 *mesh_pend[G_MAX_TYPES];
+    u32 mesh_size[G_MAX_TYPES];
+    u32 meshes_pending;
 } G;
 
 void osk_grass_default_config(OskGrassConfig *c) {
@@ -118,10 +129,28 @@ static void chunk_free(Chunk *c) {
     memset(c, 0, sizeof *c);
 }
 
-static void grass_close(void) {
+static void cancel_req(OskStreamId *id, u8 **mem) {
+    if (*id && osk_stream_cancel(*id) == 1) oskshim_free(*mem); /* else the callback sees a stale gen and frees */
+    *id = 0;
+    *mem = NULL;
+}
+
+/* chunks + terrain cache only (interiors: the table and the type meshes stay for the way back out) */
+static void grass_park(void) {
     for (u32 i = 0; i < G_MAX_CHUNKS; i++)
         if (G.ch[i].used) chunk_free(&G.ch[i]);
     for (u32 i = 0; i < G_TCACHE; i++) tc_drop(&G.tc[i]);
+    G.parked = 1;
+}
+
+static void grass_close(void) {
+    G.gen++;
+    cancel_req(&G.table_req, &G.table_pend);
+    for (u32 i = 0; i < G_MAX_TYPES; i++) cancel_req(&G.mesh_req[i], &G.mesh_pend[i]);
+    G.meshes_pending = 0;
+    G.loading = 0;
+    grass_park();
+    G.parked = 0;
     for (u32 i = 0; i < G.ntypes; i++) {
         for (u32 m = 0; m < G_MAX_MATS; m++)
             if (G.gt[i].tex[m]) osk_res_release(G.gt[i].tex[m]);
@@ -136,56 +165,39 @@ static void grass_close(void) {
     G.st.types = G.st.cells = 0;
 }
 
-static u8 *read_entry(u64 key, u32 type, u32 min_size, u32 *size) {
+/* stream request of a whole entry into a new buffer; user = (gen << 8) | slot.
+ * Priority: grass tier (just above its terrain cache, below cells, above textures); grass is cosmetic and must not
+ * delay what makes cells drawable (S1 ordering). */
+static OskStreamId request_entry(u64 key, u32 type, u32 min_size, u32 slot, OskStreamCallback cb, u8 **mem, u32 *size) {
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(key, &pak);
-    if (!e || e->type != type || e->size < min_size) return NULL;
-    u8 *mem = (u8 *)oskshim_alloc(e->size);
-    if (!mem) return NULL;
-    if (osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size) {
-        oskshim_free(mem);
-        return NULL;
+    *mem = NULL;
+    if (!e || e->type != type || e->size < min_size) return 0;
+    u8 *m = (u8 *)oskshim_alloc(e->size);
+    if (!m) return 0;
+    OskStreamId id = osk_stream_request_entry(pak, e, 0, m, e->size, 0x30000100u, cb, (void *)(uintptr_t)((G.gen << 8) | slot));
+    if (!id) {
+        oskshim_free(m);
+        return 0;
     }
+    *mem = m;
     *size = e->size;
-    return mem;
+    return id;
 }
 
-static void grass_open(u32 world) {
-    grass_close();
-    G.world = world;
-    u32 n = 0;
-    u8 *mem = read_entry(osk_grass_table_key(world), OSK_ASSET_WORLD, sizeof(OskGrassHeader), &n);
-    if (!mem) return;
-    const OskGrassHeader *h = (const OskGrassHeader *)mem;
-#define SEC_OK(cnt, off, sz) ((u64)(off) + (u64)(cnt) * (sz) <= n && ((off) & 1u) == 0)
-    if (h->magic != OSK_GRASS_MAGIC || h->version != OSK_GRASS_VERSION || !SEC_OK(h->type_count, h->type_offset, sizeof(OskGrassType)) ||
-        !SEC_OK(h->set_count, h->set_offset, sizeof(OskGrassSet)) || !SEC_OK(h->list_count, h->list_offset, 2) ||
-        !SEC_OK(h->cell_count, h->cell_offset, sizeof(OskGrassCell))) {
-        OSK_LOGW("grass: bad OSKG table for %08x", (unsigned)world);
-        oskshim_free(mem);
-        return;
-    }
-#undef SEC_OK
-    G.table_mem = mem;
-    G.h = h;
-    G.types = (const OskGrassType *)(mem + h->type_offset);
-    G.sets = (const OskGrassSet *)(mem + h->set_offset);
-    G.list = (const u16 *)(mem + h->list_offset);
-    G.cells = (const OskGrassCell *)(mem + h->cell_offset);
-    G.S = G.cfg.spacing > 0 ? G.cfg.spacing : (h->recommended_spacing > 8.f ? h->recommended_spacing : 64.f);
-    G.R = G.cfg.radius > 0 ? G.cfg.radius : (h->recommended_radius > 0.f ? h->recommended_radius : 2048.f);
-    G.k = G.cfg.density_scale > 0 ? G.cfg.density_scale : 1.f;
-    G.ntypes = h->type_count < G_MAX_TYPES ? h->type_count : G_MAX_TYPES;
+/* all type meshes arrived (or failed): validate them, acquire textures, start drawing */
+static void open_finish(void) {
+    G.loading = 0;
+    const OskGrassHeader *h = G.h;
     u32 ok = 0;
     for (u32 i = 0; i < G.ntypes; i++) {
         GType *g = &G.gt[i];
-        g->t = &G.types[i];
-        u32 ms = 0;
-        g->mesh_mem = read_entry(g->t->mesh_key, OSK_ASSET_MESH, sizeof(OskMeshHeader), &ms);
         if (!g->mesh_mem) continue;
+        u32 ms = G.mesh_size[i];
         const OskMeshHeader *mh = (const OskMeshHeader *)g->mesh_mem;
         u32 stride = osk_vertex_stride(mh->vertex_format);
-        if (mh->magic != OSK_MESH_MAGIC || (mh->vertex_format != OSK_VF_STATIC && mh->vertex_format != OSK_VF_STATIC_NM) ||
+        if (ms < sizeof(OskMeshHeader) || mh->magic != OSK_MESH_MAGIC ||
+            (mh->vertex_format != OSK_VF_STATIC && mh->vertex_format != OSK_VF_STATIC_NM) ||
             stride != mh->vertex_stride || (u64)mh->vertex_offset + (u64)mh->vertex_count * stride > ms ||
             (u64)mh->index_offset + (u64)mh->index_count * 2 > ms ||
             (u64)mh->submesh_offset + (u64)mh->submesh_count * sizeof(OskSubmesh) > ms ||
@@ -209,8 +221,71 @@ static void grass_open(u32 world) {
     }
     G.st.types = G.ntypes;
     G.st.cells = h->cell_count;
-    OSK_LOGI("grass: world %08x: %u types (%u meshes ok), %u cells, spacing %.0f radius %.0f k %.2f", (unsigned)world,
+    OSK_LOGI("grass: world %08x: %u types (%u meshes ok), %u cells, spacing %.0f radius %.0f k %.2f", (unsigned)G.world,
              G.ntypes, ok, h->cell_count, (double)G.S, (double)G.R, (double)G.k);
+}
+
+static void on_mesh(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    (void)size;
+    u32 u = (u32)(uintptr_t)user, slot = u & 0xFF;
+    if ((u >> 8) != (G.gen & 0xFFFFFFu) || slot >= G_MAX_TYPES || G.mesh_req[slot] != id) {
+        oskshim_free(dst);
+        return;
+    }
+    G.mesh_req[slot] = 0;
+    G.mesh_pend[slot] = NULL;
+    if (r == OSK_OK) G.gt[slot].mesh_mem = (u8 *)dst;
+    else oskshim_free(dst);
+    if (G.meshes_pending && --G.meshes_pending == 0) open_finish();
+}
+
+static void on_table(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    u32 u = (u32)(uintptr_t)user;
+    if ((u >> 8) != (G.gen & 0xFFFFFFu) || G.table_req != id) {
+        oskshim_free(dst);
+        return;
+    }
+    G.table_req = 0;
+    G.table_pend = NULL;
+    u8 *mem = (u8 *)dst;
+    u32 n = size;
+    const OskGrassHeader *h = (const OskGrassHeader *)mem;
+#define SEC_OK(cnt, off, sz) ((u64)(off) + (u64)(cnt) * (sz) <= n && ((off) & 1u) == 0)
+    if (r != OSK_OK || n < sizeof(OskGrassHeader) || h->magic != OSK_GRASS_MAGIC || h->version != OSK_GRASS_VERSION ||
+        !SEC_OK(h->type_count, h->type_offset, sizeof(OskGrassType)) || !SEC_OK(h->set_count, h->set_offset, sizeof(OskGrassSet)) ||
+        !SEC_OK(h->list_count, h->list_offset, 2) || !SEC_OK(h->cell_count, h->cell_offset, sizeof(OskGrassCell))) {
+        OSK_LOGW("grass: bad OSKG table for %08x", (unsigned)G.world);
+        oskshim_free(mem);
+        G.loading = 0;
+        return;
+    }
+#undef SEC_OK
+    G.table_mem = mem;
+    G.h = h;
+    G.types = (const OskGrassType *)(mem + h->type_offset);
+    G.sets = (const OskGrassSet *)(mem + h->set_offset);
+    G.list = (const u16 *)(mem + h->list_offset);
+    G.cells = (const OskGrassCell *)(mem + h->cell_offset);
+    G.S = G.cfg.spacing > 0 ? G.cfg.spacing : (h->recommended_spacing > 8.f ? h->recommended_spacing : 64.f);
+    G.R = G.cfg.radius > 0 ? G.cfg.radius : (h->recommended_radius > 0.f ? h->recommended_radius : 2048.f);
+    G.k = G.cfg.density_scale > 0 ? G.cfg.density_scale : 1.f;
+    G.ntypes = h->type_count < G_MAX_TYPES ? h->type_count : G_MAX_TYPES;
+    G.meshes_pending = 0;
+    for (u32 i = 0; i < G.ntypes; i++) {
+        G.gt[i].t = &G.types[i];
+        G.mesh_req[i] = request_entry(G.types[i].mesh_key, OSK_ASSET_MESH, sizeof(OskMeshHeader), i, on_mesh, &G.mesh_pend[i],
+                                      &G.mesh_size[i]);
+        if (G.mesh_req[i]) G.meshes_pending++;
+    }
+    if (!G.meshes_pending) open_finish();
+}
+
+static void grass_open(u32 world) {
+    grass_close();
+    G.world = world;
+    G.table_req = request_entry(osk_grass_table_key(world), OSK_ASSET_WORLD, sizeof(OskGrassHeader), 0, on_table, &G.table_pend,
+                                &G.table_size);
+    G.loading = G.table_req != 0;
 }
 
 /* ---------------------------------------------------------------- terrain cache */
@@ -696,11 +771,13 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     if (!G.init || !v || !out) return;
     G.frame++;
     G.st.chunks_drawn = G.st.instances_drawn = G.st.tris_drawn = G.st.draws = G.st.chunks_over_budget = G.st.chunks_far = 0;
-    if (world_form != G.world) {
-        if (world_form) grass_open(world_form);
-        else grass_close();
+    if (!world_form) { /* interior: keep the table + meshes, free the chunks once */
+        if (G.world && !G.parked) grass_park();
+        return;
     }
-    if (!G.h || !G.cfg.enabled) return;
+    G.parked = 0;
+    if (world_form != G.world) grass_open(world_form);
+    if (!G.h || G.loading || !G.cfg.enabled) return;
     select_chunks(v->cam_pos);
     u32 builds = 0;
     for (u32 i = 0; i < G_MAX_CHUNKS && builds < G.cfg.max_builds_per_frame; i++) {

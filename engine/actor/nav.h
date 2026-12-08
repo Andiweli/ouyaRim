@@ -1,7 +1,8 @@
 /* engine/actor/nav: navmesh pathfinding + furniture marker queries over navmesh.osk (osk/navmesh.h). Owner: Agent F5.
  *
- * Residency: the current location's cell payloads are kept in a small slot table. Interiors load their one payload
- * synchronously in osk_nav_set_location (door transitions are already behind a fade); exteriors stream the cells
+ * Residency: the current location's cell payloads are kept in a small slot table. Interiors stream their one payload
+ * from osk_nav_set_location (T-P4: no synchronous read on the game thread; ready a few frames later, queries before
+ * that find no path, as with exterior cells still loading); exteriors stream the cells
  * within `ext_radius` grid cells of the focus point asynchronously (asset/stream), at most a few per update.
  *
  * Paths: A* over triangles (node = triangle entered through an edge midpoint, cost = segment length x flag factor:

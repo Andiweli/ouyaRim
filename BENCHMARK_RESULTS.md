@@ -871,3 +871,99 @@ LOD) and cheaper programs cut it.
   artifacts in Vita3K stills. The default stays {8,16,32} until the lead decides. Motion popping of the closer
   L8/L16 transitions is unverified (stills only), and only a hardware run shows the real vertex-time saving
   (HARDWARE run 2: geometry-bound).
+
+## 2026-12-08 — T-P4: no game-thread sync file reads after init + stream pump spikes (HOST + EMULATOR; HARDWARE pending)
+
+Hypotheses:
+1. The sync reads that P3 left open (Papyrus classes, grass tables, M1 magic, water/nav tables) can all be served
+   asynchronously or kept resident, with no change to quest, save (STK2) or gameplay semantics.
+2. The HARDWARE run-2 stream-zone spikes (bridge f36 18.1 ms, flythrough f20 12.6 ms) are not IO in the pump. They
+   are lazy GXM shader-patcher program creation (estimated ~4 ms each from the run-2 log) inside
+   `api_mesh_create`, which runs in stream completion callbacks.
+
+- **Before (HOST, base b9d49df, `OSK_SYNC_IO_TRACE=1`).** Game-thread sync file calls from route start, including
+  settle/travel frames that the CSV does not record:
+
+| route | CSV frames (P3 counter) | whole run | sources |
+|---|---|---|---|
+| riverwood_walk | 0 | 36 | grass 17, soundscape 4, Papyrus load_class 15 |
+| riverwood_whiterun_flythrough | 1 (f269) | 37 | the same + 1 magic (NPC_ spell list) |
+| riverwood_interior | 1 (f47) | 37 | grass 17, soundscape 4, water table 1, nav slot 1, load_class 13, magic 1 |
+| approach / bridge / vista | 0 | not traced | |
+
+  EMULATOR before (T-P3 entry above, CSV frames): interior 0; walk 3 calls in 2 frames (Papyrus class loads).
+- **Implementation:**
+  - **Papyrus:** classes load through `osk_stream` (quest_app class cache) once quest init is done.
+    - The VM queues engine calls (attach, event, fragment) per object until their classes are resident, in order.
+    - Running stacks that reach a missing class wait (WAIT_CLASS) and re-run the instruction.
+    - Save flushes the queue (STK2 unchanged). Load and init stay synchronous (they happen before the mark).
+  - **Grass:** the table and meshes load asynchronously at the grass tier (below cells, above textures; first try at
+    0x7ffff400 moved down, see below). Grass is parked in interiors.
+  - **World and nav:**
+    - water table streamed;
+    - interior nav cell streamed;
+    - worldspace indexes resident, with door-destination worlds prefetched. This was found on EMULATOR: walk after
+      interior reopened Tamriel with a 15.5 KB sync read; HOST runs each route in its own process and missed it.
+  - **Soundscape:** preloaded at audio init.
+  - **Magic:** the RACE spell list is used from the resident table; the NPC_ list is streamed when not resident.
+  - **Stream spikes:** 51 (vs, fs, layout, blend) programs are prewarmed in `gfx_programs_init`. The table comes from
+    the HARDWARE run 1+2 logs; it takes 1.7 ms on EMULATOR, once.
+  - **Measuring and tests:**
+    - `sync_io_route` in the summary (whole run) and `OSK_SYNC_IO_TRACE`;
+    - ctest `sync_io_real` (walk/flythrough/interior, card model, fails on any call);
+    - `test_app_world` asserts 0 calls across door trips.
+- **After (HOST, aaa93ee; the final grass-priority and world-index changes re-checked on the routes they affect):**
+  - Whole-run game-thread sync calls: 0 on all 6 routes, both default and `OSK_STREAM_SIM=card`.
+  - interior → walk in one process: 0 (the old build read 1).
+  - flythrough (card): 0. The WhiterunWorld index (10 KB) is prefetched near the gate.
+  - The old binary fails `sync_io_real`.
+- **Stream zone, HOST (max / p99 ms of `stream_ms` per CSV frame):**
+
+| route | default before | default after | card before | card after |
+|---|---|---|---|---|
+| riverwood_approach | 0.44 / 0.16 | 0.14 / 0.03 | 0.44 / 0.10 | 0.38 / 0.17 |
+| riverwood_bridge_idle | 0.01 / 0.00 | 0.01 / 0.00 | 0.17 / 0.06 | 1.20 / 0.08 |
+| riverwood_interior | 0.10 / 0.01 | 0.01 / 0.01 | 0.20 / 0.01 | 0.08 / 0.01 |
+| riverwood_walk | 0.11 / 0.02 | 0.26 / 0.06 | 0.66 / 0.12 | 0.21 / 0.04 |
+| riverwood_whiterun_flythrough | 1.46 / 0.31 | 0.58 / 0.18 | 1.26 / 0.25 | 0.19 / 0.11 |
+| whiterun_plains_vista | 0.01 / 0.00 | 0.05 / 0.00 | 0.01 / 0.00 | 0.23 / 0.00 |
+
+  - HOST cannot show the HARDWARE spikes. With `OSK_STREAM_PROFILE=1`, every completion callback is small:
+    on_read_done avg ~2 µs (max 51), on_cell_read 16-19 µs (max 67), grass on_mesh max 80 µs. HOST maxima are
+    sub-2 ms noise either way, and the mock GPU creates no programs.
+  - Card-model `late` requests (≥ 256 ms) are unchanged within noise. Approach with the same binary gave 98, 113 and
+    120 (before: 99). Other routes moved by ±4.
+- **After (EMULATOR, Vita3K, all 6 routes in one process, final build):**
+  - `sync_io route 0` on all 6 routes (whole run), and `sync_io` 0 on every CSV frame.
+  - `programs: 51 of 51 prewarmed in 1736 us`. `programs_created` stays 0 and `program_ms` 0 on every frame of every
+    route: no lazy program creation is left on these routes.
+  - Stream zone max / p99 (ms): approach 0.88 / 0.28, bridge 0.09 / 0.01, interior 2.57 / 0.10, walk 0.43 / 0.08,
+    flythrough 1.38 / 0.48, vista 0.01 / 0.01. EMULATOR timings are not Vita performance, and no EMULATOR before
+    exists for this column.
+  - 0 late, 0 allocation failures. Walk has 1 hitch (f255: `gfx_wait` 147 ms, CPU 4 ms, an emulator GPU stall).
+    The first run's single hitch was on interior instead.
+- **Decision:**
+  - Hypothesis 1 CONFIRMED: game-thread sync IO after init is 0 on every route (HOST and EMULATOR), and ctest guards
+    it.
+  - Hypothesis 2 WEAKENED, root cause OPEN. HARDWARE run 3 (merged during this task; same build fe290ed) logs
+    program creations 4 at a time within 1-3 ms (≤ ~1 ms each, not the ~4 ms estimated from run 2). Its stream
+    spikes moved: approach f27 8.9 ms / f110 8.3 ms with only 58 / 26 KB read, and bridge has none. The run-2/3
+    CSVs have no wall clock (`t_s` is sim time), so spikes cannot be matched to log lines.
+  - The prewarm stays: 1.7 ms at init, and it removes up to ~1 ms per program from stream callbacks. EMULATOR shows
+    `programs_created` 0 on every route.
+  - Remaining candidates:
+    - a heavy cell's `on_cell_read`: parse + enable + listeners. HOST maxima over 107 cells are parse 0.43 ms,
+      enable 0.16 ms and listener 0.16 ms, which could be several ms on the Vita CPU;
+    - a queue-lock wait while the IO thread is preempted.
+    The pump budget (1.5 ms) cannot split a single callback.
+  - **New instrumentation for the next HARDWARE run:**
+    - route CSV `stream_max_cb_us` / `stream_lock_us`;
+    - `OskStreamStats` `last_pump_lock_us` / `max_lock_us` / `slow_events`;
+    - log line `stream: slow callback|lock wait N us (cb ADDR ref ADDR, B, result)` for anything ≥ 3 ms (first
+      64). Symbolise with addr − ref + `nm` address of `osk_stream_pump` in the ELF.
+    - HOST check: one 6.3 ms `on_cell_read` was logged during a settle once and did not reproduce (host
+      scheduling).
+    - EMULATOR walk/interior: max callback 0.36 ms, lock wait 0.20 ms.
+  - The next HARDWARE run decides between them. If it is cell callbacks, defer cell-ready work to a budgeted
+    per-frame queue. The prewarm table needs a refresh when shaders or content add programs; `programs_created` /
+    `program_ms` show any that are missing.

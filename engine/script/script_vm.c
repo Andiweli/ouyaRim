@@ -15,7 +15,7 @@
 
 typedef struct ClassRT {
     u32 name; /* 0 = empty slot */
-    u8 status; /* 1 loaded, 2 failed */
+    u8 status; /* 1 loaded, 2 failed, 3 pending (T-P4: payload or parent requested, not resident), 4 loading */
     u16 total_vars;
     const OskScrClassHeader *h;
     const u8 *base;
@@ -42,7 +42,7 @@ typedef struct Frame {
     OskScriptValue self;
 } Frame;
 
-enum { ST_FREE = 0, ST_READY, ST_WAIT_TIME, ST_WAIT_LATENT };
+enum { ST_FREE = 0, ST_READY, ST_WAIT_TIME, ST_WAIT_LATENT, ST_WAIT_CLASS /* T-P4: re-runs its instruction */ };
 
 typedef struct Stack {
     u8 state;
@@ -72,6 +72,19 @@ typedef struct Event {
     u32 argc;
     OskScriptValue args[OSK_SCRIPT_MAX_EVENT_ARGS];
 } Event;
+
+/* T-P4: engine call queued until its classes are resident (per-object FIFO) */
+enum { DF_ATTACH = 1, DF_EVENT, DF_EVENT_TO, DF_FRAGMENT };
+typedef struct Defer {
+    u8 kind, argc;
+    u16 alias;   /* DF_EVENT: target alias; DF_FRAGMENT: fragment kind */
+    u16 index;   /* DF_FRAGMENT: fragment index */
+    u32 form;    /* object form id: the ordering key */
+    u32 src;     /* DF_ATTACH: bindings form; DF_EVENT_TO: instance handle */
+    u32 name;    /* DF_EVENT / DF_EVENT_TO: event name */
+    const void *bindings;
+    OskScriptValue args[OSK_SCRIPT_MAX_EVENT_ARGS];
+} Defer;
 
 typedef struct Timer {
     OskScriptInst inst;
@@ -124,6 +137,11 @@ struct OskScriptVM {
     void *trace_user;
     u32 bn[OSK_SCR_BN_COUNT];
     int no_gc; /* Q3: set while osk_script_load restores values (half-built stacks are not GC roots yet) */
+    /* T-P4 async classes */
+    int async;          /* class loads go through cfg.class_request */
+    int defer_bypass;   /* running a queued call: no per-object queue check */
+    Defer *defer;       /* FIFO, linear */
+    u32 defer_count;
 };
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -347,6 +365,8 @@ static void gc(OskScriptVM *vm) {
         Event *ev = &vm->events[(vm->ev_head + e) % vm->cfg.max_events];
         for (u32 k = 0; k < ev->argc; k++) mark_value(vm, &ev->args[k]);
     }
+    for (u32 d = 0; d < vm->defer_count; d++)
+        for (u32 k = 0; k < vm->defer[d].argc; k++) mark_value(vm, &vm->defer[d].args[k]);
     for (u32 i = 0; i < vm->cfg.max_strings; i++) {
         Str *s = &vm->strs[i];
         if (s->used && s->dyn && !s->mark) {
@@ -394,34 +414,71 @@ static ClassRT *class_slot(OskScriptVM *vm, u32 name, int create) {
     return NULL;
 }
 
+/* Returns the loaded class, or NULL when it is missing / bad (status 2) or, in async mode, not resident yet (status 3:
+ * requested from the loader; call again later). Resumable: the payload is kept once obtained, a parent still pending
+ * keeps the class pending. */
 static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
     if (!name || name == OSK_SCR_NONE || depth > 64) return NULL;
     ClassRT *c = class_slot(vm, name, 1);
     if (!c) { OSK_LOGE("script: class table full"); return NULL; }
     if (c->status == 1) return c;
-    if (c->status == 2) return NULL;
-    c->status = 2;
+    if (c->status == 2 || c->status == 4) return NULL; /* failed / cycle */
     const OskScrClassDir *d = class_dir(vm, name);
-    if (!d || !vm->cfg.load_class) return NULL;
-    u32 size = 0;
-    const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d->key, &size);
-    if (!h || size < sizeof *h || h->magic != OSK_SCR_MAGIC_CLASS || h->version != OSK_SCR_VERSION || h->size > size) {
-        OSK_LOGE("script: bad class payload for %s", osk_script_name_str(vm, name));
-        return NULL;
+    if (!d || !vm->cfg.load_class) { c->status = 2; return NULL; }
+    if (!c->h) {
+        if (vm->async && vm->cfg.class_request && !vm->cfg.class_request(vm->cfg.loader_user, name, d->key)) {
+            if (c->status != 3) vm->st.class_requests++;
+            c->status = 3;
+            return NULL;
+        }
+        u32 size = 0;
+        const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d->key, &size);
+        if (!h || size < sizeof *h || h->magic != OSK_SCR_MAGIC_CLASS || h->version != OSK_SCR_VERSION || h->size > size) {
+            OSK_LOGE("script: bad class payload for %s", osk_script_name_str(vm, name));
+            c->status = 2;
+            return NULL;
+        }
+        c->h = h;
+        c->base = (const u8 *)h;
     }
-    c->h = h;
-    c->base = (const u8 *)h;
-    c->parent = h->parent ? load_class(vm, h->parent, depth + 1) : NULL;
-    c->total_vars = (u16)(h->var_base + h->var_count);
-    if (h->str_count) {
-        c->lit = (u32 *)osk_heap_alloc(vm->heap, h->str_count * sizeof(u32), 0);
-        if (!c->lit) { OSK_LOGE("script: out of heap loading %s", osk_script_name_str(vm, name)); return NULL; }
-        const u32 *offs = (const u32 *)(c->base + h->str_off);
-        for (u32 i = 0; i < h->str_count; i++) c->lit[i] = str_static(vm, (const char *)(c->base + offs[i]));
+    c->status = 4;
+    ClassRT *parent = NULL;
+    if (c->h->parent) {
+        parent = load_class(vm, c->h->parent, depth + 1);
+        ClassRT *pc = parent ? NULL : class_slot(vm, c->h->parent, 0);
+        if (pc && pc->status == 3) { c->status = 3; return NULL; } /* parent requested: retry later */
+    }
+    c->parent = parent;
+    c->total_vars = (u16)(c->h->var_base + c->h->var_count);
+    if (c->h->str_count) {
+        c->lit = (u32 *)osk_heap_alloc(vm->heap, c->h->str_count * sizeof(u32), 0);
+        if (!c->lit) { OSK_LOGE("script: out of heap loading %s", osk_script_name_str(vm, name)); c->status = 2; return NULL; }
+        const u32 *offs = (const u32 *)(c->base + c->h->str_off);
+        for (u32 i = 0; i < c->h->str_count; i++) c->lit[i] = str_static(vm, (const char *)(c->base + offs[i]));
     }
     c->status = 1;
     vm->st.classes_loaded++;
     return c;
+}
+
+/* T-P4: 1 = class loaded (or failed for good: callers then behave as without async loading), 0 = still loading */
+static int class_ready(OskScriptVM *vm, u32 name) {
+    if (load_class(vm, name, 0)) return 1;
+    ClassRT *c = class_slot(vm, name, 0);
+    return !(c && c->status == 3);
+}
+
+static int class_pending(OskScriptVM *vm, u32 name) {
+    ClassRT *c = class_slot(vm, name, 0);
+    return c && c->status == 3;
+}
+
+/* T-P4: object has queued engine calls (its scripts are still attaching) */
+static int obj_deferred(const OskScriptVM *vm, u32 form) {
+    if (vm->defer_bypass) return 0;
+    for (u32 i = 0; i < vm->defer_count; i++)
+        if (vm->defer[i].form == form) return 1;
+    return 0;
 }
 
 static inline const OskScrTypeRef *typeref(const ClassRT *c, u32 idx) {
@@ -901,6 +958,16 @@ static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, O
     return 0;
 }
 
+/* T-P4: the instruction needs a class still loading (or an object whose scripts are still attaching): park the
+ * thread without advancing pc; osk_script_run makes it ready again and the instruction re-runs. Nothing has been
+ * written by the instruction at the points this is used. */
+#define SUSPEND_CLASS()                 \
+    do {                                \
+        st->state = ST_WAIT_CLASS;      \
+        vm->st.class_suspends++;        \
+        return;                         \
+    } while (0)
+
 static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
     OskScriptValue args[MAX_CALL_ARGS];
     while (*budget && st->state == ST_READY && st->nframes) {
@@ -954,6 +1021,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                      * Engine base types (classes that declare natives: Form, Actor, Quest...) ask the engine. */
                     const OskScrClassDir *d = class_dir(vm, t->class_name);
                     if (find_instance_rt(vm, x.v.u, x.aux, t->class_name)) y = x;
+                    else if (vm->defer_count && obj_deferred(vm, x.v.u)) SUSPEND_CLASS();
                     else if (d && (d->flags & OSK_SCR_CF_NATIVE_BASE) &&
                              (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, x.v.u, x.aux, t->class_name)))
                         y = x;
@@ -1025,9 +1093,11 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                            ? fr->inst
                            : find_instance_rt(vm, self.v.u, self.aux, scls);
                 Instance *in = inst_get(vm, inst);
+                if (!in && vm->defer_count && obj_deferred(vm, self.v.u)) SUSPEND_CLASS();
                 f = in ? find_method(in->cls, in->state, fname, &owner) : NULL;
                 if (!f) {
                     ClassRT *sc = load_class(vm, scls, 0);
+                    if (!sc && class_pending(vm, scls)) SUSPEND_CLASS();
                     if (sc) f = find_method(sc, 0, fname, &owner);
                     if (f && !in) inst = 0;
                 }
@@ -1038,6 +1108,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                 if (fr->cls->parent) f = find_method(fr->cls->parent, in ? in->state : 0, fname, &owner);
             } else {
                 ClassRT *sc = load_class(vm, OSK_SCR_OPERAND_INDEX(a[0]), 0);
+                if (!sc && class_pending(vm, OSK_SCR_OPERAND_INDEX(a[0]))) SUSPEND_CLASS();
                 if (sc) f = state_method(sc, find_state(sc, 0), fname);
                 owner = sc;
             }
@@ -1069,8 +1140,10 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                                      ? fr->inst
                                      : find_instance_rt(vm, obj.v.u, obj.aux, scls);
             Instance *in = inst_get(vm, inst);
+            if (!in && vm->defer_count && obj_deferred(vm, obj.v.u)) SUSPEND_CLASS();
             ClassRT *owner = NULL;
             ClassRT *c = in ? in->cls : load_class(vm, scls, 0);
+            if (!c && class_pending(vm, scls)) SUSPEND_CLASS();
             const OskScrProp *p = c ? find_prop(c, pname, &owner) : NULL;
             if (!p) {
                 rt_error(vm, fr, "property not found", pname);
@@ -1148,8 +1221,25 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
 /* events, calls, timers                                                                             */
 /* ------------------------------------------------------------------------------------------------ */
 
+static Defer *defer_push(OskScriptVM *vm, u8 kind, u32 form, const OskScriptValue *args, u32 argc) {
+    if (vm->defer_count >= vm->cfg.max_deferred || argc > OSK_SCRIPT_MAX_EVENT_ARGS) return NULL;
+    Defer *d = &vm->defer[vm->defer_count++];
+    memset(d, 0, sizeof *d);
+    d->kind = kind;
+    d->form = form;
+    d->argc = (u8)argc;
+    for (u32 i = 0; i < argc; i++) d->args[i] = args[i];
+    vm->st.deferred_total++;
+    if (vm->defer_count > vm->st.deferred_peak) vm->st.deferred_peak = vm->defer_count;
+    return d;
+}
+
 OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 name, const OskScriptValue *args, u32 argc) {
     if (!inst_get(vm, inst) || argc > OSK_SCRIPT_MAX_EVENT_ARGS) return OSK_ERR_GENERIC;
+    if (vm->defer_count && obj_deferred(vm, inst_get(vm, inst)->form)) { /* T-P4: behind the object's queued calls */
+        Defer *d = defer_push(vm, DF_EVENT_TO, inst_get(vm, inst)->form, args, argc);
+        if (d) { d->src = inst; d->name = name; return OSK_OK; }
+    }
     if (vm->ev_count >= vm->cfg.max_events) { vm->st.events_dropped++; OSK_LOGW("script: event queue full"); return OSK_ERR_NOMEM; }
     Event *e = &vm->events[(vm->ev_head + vm->ev_count) % vm->cfg.max_events];
     vm->ev_count++;
@@ -1162,6 +1252,10 @@ OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 name
 
 OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 name, const OskScriptValue *args, u32 argc) {
     if (target.type != OSK_SCR_T_OBJECT || !target.v.u) return OSK_ERR_GENERIC;
+    if (vm->defer_count && obj_deferred(vm, target.v.u)) { /* T-P4: its scripts are still attaching */
+        Defer *d = defer_push(vm, DF_EVENT, target.v.u, args, argc);
+        if (d) { d->alias = target.aux; d->name = name; return OSK_OK; }
+    }
     u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
     if (!head) return OSK_ERR_NOT_FOUND;
     OskResult r = OSK_OK;
@@ -1288,8 +1382,71 @@ static void bind_builtins(OskScriptVM *vm) {
     }
 }
 
+static int bound_ready(OskScriptVM *vm, const void *bindings, u32 src_form);
+static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 kind, u16 index);
+
+/* T-P4: runs queued engine calls whose classes have arrived, oldest first; a call still waiting blocks the later calls
+ * on the same object only. */
+static u32 process_deferred(OskScriptVM *vm) {
+    u32 blocked[32], nb = 0, ran = 0;
+    for (u32 i = 0; i < vm->defer_count;) {
+        Defer *d = &vm->defer[i];
+        int blk = 0;
+        for (u32 k = 0; k < nb && !blk; k++) blk = blocked[k] == d->form;
+        int ready = 0;
+        if (!blk) {
+            if (!vm->async) ready = 1;
+            else if (d->kind == DF_ATTACH) ready = bound_ready(vm, d->bindings, d->src);
+            else if (d->kind == DF_FRAGMENT) {
+                const OskScrBindFrag *fg = frag_find(d->bindings, d->form, d->alias, d->index);
+                ready = !fg || class_ready(vm, fg->class_name);
+            } else ready = 1;
+        }
+        if (!ready) {
+            if (!blk) {
+                if (nb == 32) break; /* too many waiting objects: keep the rest in order for the next run */
+                blocked[nb++] = d->form;
+            }
+            i++;
+            continue;
+        }
+        Defer op = *d;
+        memmove(d, d + 1, (vm->defer_count - i - 1) * sizeof(Defer));
+        vm->defer_count--;
+        vm->defer_bypass = 1;
+        switch (op.kind) {
+        case DF_ATTACH: osk_script_attach_bound_as(vm, op.bindings, op.src, op.form); break;
+        case DF_EVENT: osk_script_send_event(vm, osk_script_obj(op.form, op.alias), op.name, op.args, op.argc); break;
+        case DF_EVENT_TO: osk_script_send_event_to(vm, op.src, op.name, op.args, op.argc); break;
+        case DF_FRAGMENT: osk_script_run_fragment_args(vm, op.bindings, op.form, op.alias, op.index, op.args, op.argc); break;
+        default: break;
+        }
+        vm->defer_bypass = 0;
+        ran++;
+    }
+    return ran;
+}
+
+void osk_script_set_async_classes(OskScriptVM *vm, int on) {
+    if (!on && vm->async) osk_script_flush_deferred(vm);
+    vm->async = on && vm->cfg.class_request;
+}
+
+u32 osk_script_flush_deferred(OskScriptVM *vm) {
+    int a = vm->async;
+    vm->async = 0;
+    u32 n = process_deferred(vm);
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++)
+        if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
+    vm->async = a;
+    return n;
+}
+
 u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions) {
     vm->time += dt;
+    if (vm->defer_count) process_deferred(vm);
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
+        if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
     u64 t0 = budget_us ? osk_time_us() : 0;
     u64 start_instr = vm->st.instructions;
     /* timers -> OnUpdate */
@@ -1379,9 +1536,49 @@ u32 osk_script_attach_reference(OskScriptVM *vm, const void *bindings, u32 ref_f
     return n + osk_script_attach_bound_as(vm, bindings, ref_form_id, ref_form_id);
 }
 
+/* T-P4: requests every class of the form's bound scripts; 1 when all are loaded */
+static int bound_ready(OskScriptVM *vm, const void *bindings, u32 src_form) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, src_form);
+    if (!f) return 1;
+    const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)bindings + f->attach_off);
+    int ok = 1;
+    for (u32 i = 0; i < f->attach_count; i++) ok &= class_ready(vm, at[i].class_name);
+    return ok;
+}
+
+static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 kind, u16 index) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
+    if (!f) return NULL;
+    const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)bindings + f->frag_off);
+    for (u32 i = 0; i < f->frag_count; i++)
+        if (fr[i].kind == kind && fr[i].index == index) return &fr[i];
+    return NULL;
+}
+
+/* T-P4: runs `stmt` with synchronous class loads (deferred queue full) */
+#define WITH_SYNC_CLASSES(stmt)          \
+    do {                                 \
+        int _a = vm->async;              \
+        vm->async = 0;                   \
+        vm->st.deferred_forced_sync++;   \
+        stmt;                            \
+        vm->async = _a;                  \
+    } while (0)
+
 u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id) {
     const OskScrBindForm *f = osk_script_bindings_find(bindings, src_form);
     if (!f) return 0;
+    if (vm->async && !vm->defer_bypass && (obj_deferred(vm, form_id) || !bound_ready(vm, bindings, src_form))) {
+        Defer *d = defer_push(vm, DF_ATTACH, form_id, NULL, 0);
+        if (d) {
+            d->src = src_form;
+            d->bindings = bindings;
+            return 0;
+        }
+        u32 made = 0;
+        WITH_SYNC_CLASSES(made = osk_script_attach_bound_as(vm, bindings, src_form, form_id));
+        return made;
+    }
     const u8 *b = (const u8 *)bindings;
     const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
     u32 made = 0;
@@ -1404,6 +1601,22 @@ u32 osk_script_run_fragment_args(OskScriptVM *vm, const void *bindings, u32 form
                                  const OskScriptValue *args, u32 argc) {
     const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
     if (!f) return 0;
+    if (vm->async && !vm->defer_bypass) {
+        const OskScrBindFrag *fg = frag_find(bindings, form_id, kind, index);
+        if (!fg) return 0;
+        if (obj_deferred(vm, form_id) || !class_ready(vm, fg->class_name)) {
+            Defer *d = defer_push(vm, DF_FRAGMENT, form_id, args, argc);
+            if (d) {
+                d->alias = kind;
+                d->index = index;
+                d->bindings = bindings;
+                return OSK_SCRIPT_STACK_DEFERRED;
+            }
+            u32 id = 0;
+            WITH_SYNC_CLASSES(id = osk_script_run_fragment_args(vm, bindings, form_id, kind, index, args, argc));
+            return id;
+        }
+    }
     const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)bindings + f->frag_off);
     for (u32 i = 0; i < f->frag_count; i++) {
         if (fr[i].kind != kind || fr[i].index != index) continue;
@@ -1455,6 +1668,7 @@ static void w_value(W *w, OskScriptVM *vm, OskScriptValue v) {
 }
 
 u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
+    if (vm->defer_count) osk_script_flush_deferred(vm); /* T-P4: the blob has no queue: attach/run them now */
     W w = {(u8 *)out, 0, cap, 0};
     OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, OSK_SCR_VERSION, 0, 3};
     w_bytes(&w, &h, sizeof h);
@@ -1651,6 +1865,8 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
     if (r.bad || h.magic != OSK_SCR_MAGIC_SAVE || h.version != OSK_SCR_VERSION) return OSK_ERR_FORMAT;
     char name[256];
     vm->no_gc = 1;
+    int async = vm->async; /* T-P4: a load is a loading screen: classes load synchronously */
+    vm->async = 0;
     for (u32 s = 0; s < h.section_count && !r.bad; s++) {
         u32 tag = r_u32(&r), count = r_u32(&r);
         for (u32 i = 0; i < count && !r.bad; i++) {
@@ -1693,12 +1909,14 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 /* v1: suspended stacks are not restored (needs register snapshot; see docs/script/README.md) */
             } else {
                 vm->no_gc = 0;
+                vm->async = async;
                 return OSK_ERR_FORMAT;
             }
         }
     }
     (void)name;
     vm->no_gc = 0;
+    vm->async = async;
     return r.bad ? OSK_ERR_FORMAT : OSK_OK;
 }
 
@@ -1727,6 +1945,7 @@ void osk_script_reset(OskScriptVM *vm) {
     }
     vm->rr = 0;
     vm->ev_head = vm->ev_count = 0;
+    vm->defer_count = 0; /* T-P4 */
     memset(vm->timers, 0, sizeof(Timer) * vm->cfg.max_timers);
     gc(vm);
 }
@@ -1763,6 +1982,7 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     if (!c.max_timers) c.max_timers = 512;
     if (!c.max_strings) c.max_strings = 16384;
     if (!c.max_arrays) c.max_arrays = 1024;
+    if (!c.max_deferred) c.max_deferred = 128;
     const OskScriptConfig *cfg = &c;
     u8 *base = (u8 *)OSK_ALIGN_UP((uintptr_t)c.mem, (uintptr_t)16);
     size_t used = (size_t)(base - (u8 *)c.mem);
@@ -1788,6 +2008,7 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     CARVE(vm->strs, Str, c.max_strings);
     CARVE(vm->arrs, Arr, c.max_arrays);
     CARVE(vm->natives, Native, ix->native_count ? ix->native_count : 1);
+    CARVE(vm->defer, Defer, c.max_deferred);
     if (c.mem_size - used < 64 * 1024) { OSK_LOGE("script: VM memory too small for heap"); return NULL; }
     vm->heap = osk_heap_create((u8 *)c.mem + used, c.mem_size - used);
     if (!vm->heap) return NULL;
@@ -1823,8 +2044,12 @@ void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out) {
     u32 live = 0, waiting = 0;
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
         live += vm->stacks[i].state != ST_FREE;
-        waiting += vm->stacks[i].state == ST_WAIT_TIME || vm->stacks[i].state == ST_WAIT_LATENT;
+        waiting += vm->stacks[i].state == ST_WAIT_TIME || vm->stacks[i].state == ST_WAIT_LATENT ||
+                   vm->stacks[i].state == ST_WAIT_CLASS;
+        out->stacks_class_wait += vm->stacks[i].state == ST_WAIT_CLASS;
     }
+    out->deferred_now = vm->defer_count;
+    for (u32 i = 0; i < vm->class_cap; i++) out->classes_pending += vm->classes[i].name && vm->classes[i].status == 3;
     out->stacks_live = live;
     out->stacks_waiting = waiting;
     OskHeapStats hs;

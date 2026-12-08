@@ -393,3 +393,23 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **New knob:** `lod_radius_cells` (4th override value, default 0) draws LOD beyond the grid. Cost is in
     BENCHMARK_RESULTS T-L1.
   - **Open:** the animated vertical streaks in the horizon sky band are not LOD.
+- T-P4 (branch t3/6e4fe98a): no game-thread file reads after init, and the stream pump spikes.
+  - **Sync IO:** game-thread sync file calls over the whole run went from 36-37 (HOST walk, flythrough, interior;
+    P3's CSV-only counter saw 0-1) to **0 on all 6 routes**. Holds on HOST (default and card model) and on EMULATOR
+    (Vita3K, all routes in one process).
+  - **Papyrus:** classes stream once quest init is done. The VM queues engine calls per object until their classes
+    are resident, and stacks wait in WAIT_CLASS. Save flushes the queue, so STK2 is unchanged.
+  - **Other readers now async or resident:**
+    - grass (async, parked in interiors, grass IO tier);
+    - water table and interior nav cell (streamed);
+    - worldspace indexes (resident, door-destination worlds prefetched);
+    - soundscape (preloaded);
+    - magic NPC_ spell lists (streamed).
+  - **Stream spikes: root cause OPEN.**
+    - 51 GXM programs are prewarmed at gfx init (1.7 ms). EMULATOR shows `programs_created` 0 on every route.
+    - HARDWARE run 3 shows program creation is ≤ ~1 ms each, so it does not explain 8-18 ms spikes.
+    - Remaining candidates: heavy `on_cell_read` callbacks, or queue-lock waits.
+  - **Guards:** ctest `sync_io_real` (~40 s) and the `test_app_world` door-trip check.
+  - **Next HARDWARE run:** read the `stream: slow …` log lines (callback address, symbolise against the ELF) and the
+    CSV `stream_max_cb_us` / `stream_lock_us` columns. These name the culprit.
+  - Details: BENCHMARK_RESULTS.md T-P4.

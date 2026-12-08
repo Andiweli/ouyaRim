@@ -1,6 +1,9 @@
 #include "platform/file.h"
 
 #include <errno.h>
+#include <execinfo.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
@@ -10,6 +13,18 @@
 static pthread_t s_game_thread;
 static int s_game_thread_set;
 static OskFileSyncStats s_sync;
+
+/* T-P4: OSK_SYNC_IO_TRACE=1 prints a backtrace for every counted game-thread file call (find the caller). */
+static void trace(const char *what, u64 offset, size_t size)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("OSK_SYNC_IO_TRACE") != NULL;
+    if (!on) return;
+    void *bt[16];
+    int n = backtrace(bt, 16);
+    fprintf(stderr, "[sync_io] %s offset %llu size %zu\n", what, (unsigned long long)offset, size);
+    backtrace_symbols_fd(bt, n, 2);
+}
 
 static u64 now_us(void)
 {
@@ -27,6 +42,7 @@ OskResult osk_file_open(OskFile *f, const char *path)
     u64 t0 = now_us();
     OskResult r = open_file(f, path);
     u32 us = (u32)(now_us() - t0);
+    trace(path, 0, 0);
     s_sync.opens++;
     s_sync.us += us;
     if (us > s_sync.max_us)
@@ -65,6 +81,7 @@ s64 osk_file_read_at(OskFile *f, u64 offset, void *dst, size_t size)
     u64 t0 = now_us();
     s64 r = read_at(f, offset, dst, size);
     u32 us = (u32)(now_us() - t0);
+    trace("read", offset, size);
     s_sync.reads++;
     s_sync.bytes += r > 0 ? (u64)r : 0;
     s_sync.us += us;

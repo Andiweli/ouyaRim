@@ -83,6 +83,9 @@ static struct {
     /* water */
     u8 *water_mem;
     const OskWaterHeader *water;
+    OskStreamId water_req;  /* T-P4: table read in flight (streamed, not a sync read in the door transition) */
+    u8 *water_req_mem;
+    u32 water_req_world;
     WaterType wtypes[WL_MAX_WATER_TYPES];
     u32 nwtypes;
     f32 water_mats[WL_MAX_WATER_DRAWS][12];
@@ -439,24 +442,44 @@ static const OskWaterType *water_type(u32 form) {
     return lo < L.water->type_count && t[lo].form_id == form ? &t[lo] : NULL;
 }
 
+/* T-P4: the OSKQ table is streamed (it was a synchronous read on the game thread at every world / interior open).
+ * Water draws start once it has arrived (a few frames). */
+static void on_water_table(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    (void)user;
+    if (!id || id != L.water_req) { /* cancelled by wl_close (read had started) */
+        oskshim_free(dst);
+        return;
+    }
+    L.water_req = 0;
+    L.water_req_mem = NULL;
+    u8 *mem = (u8 *)dst;
+    const OskWaterHeader *h = (const OskWaterHeader *)mem;
+    if (r != OSK_OK || size < sizeof(OskWaterHeader) || h->magic != OSK_WATER_MAGIC || h->version != OSK_WATER_VERSION ||
+        (h->type_offset & 7) || (u64)h->type_offset + (u64)h->type_count * sizeof(OskWaterType) > size) {
+        OSK_LOGW("world: bad OSKQ water table for %08x", (unsigned)L.water_req_world);
+        oskshim_free(mem);
+        return;
+    }
+    L.water_mem = mem;
+    L.water = h;
+    OSK_LOGI("world: water table %08x: %u types, default %08x, lod %08x", (unsigned)L.water_req_world, h->type_count,
+             (unsigned)h->default_water_form_id, (unsigned)h->lod_water_form_id);
+}
+
 static void load_water_table(u32 world_form) {
     OskPak *pak;
     const OskPakEntry *e = osk_assets_find(osk_water_table_key(world_form), &pak);
     if (!e || e->type != OSK_ASSET_WORLD || e->size < sizeof(OskWaterHeader)) return;
     u8 *mem = (u8 *)oskshim_alloc(e->size);
     if (!mem) return;
-    const OskWaterHeader *h = (const OskWaterHeader *)mem;
-    if (osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size || h->magic != OSK_WATER_MAGIC ||
-        h->version != OSK_WATER_VERSION || (h->type_offset & 7) ||
-        (u64)h->type_offset + (u64)h->type_count * sizeof(OskWaterType) > e->size) {
-        OSK_LOGW("world: bad OSKQ water table for %08x", (unsigned)world_form);
+    L.water_req_world = world_form;
+    L.water_req_mem = mem;
+    L.water_req = osk_stream_request_entry(pak, e, 0, mem, e->size, 0x7ffff800u, on_water_table, NULL);
+    if (!L.water_req) {
+        OSK_LOGW("world: water table %08x: stream request failed", (unsigned)world_form);
+        L.water_req_mem = NULL;
         oskshim_free(mem);
-        return;
     }
-    L.water_mem = mem;
-    L.water = h;
-    OSK_LOGI("world: water table %08x: %u types, default %08x, lod %08x", (unsigned)world_form, h->type_count,
-             (unsigned)h->default_water_form_id, (unsigned)h->lod_water_form_id);
 }
 
 static void water_types_release(void) {
@@ -601,6 +624,12 @@ void wl_close(void) {
         L.atlas_key[i] = 0;
     }
     water_types_release();
+    if (L.water_req) {
+        OskStreamId id = L.water_req;
+        L.water_req = 0; /* a callback still to come (read started) sees a stale id and frees its buffer */
+        if (osk_stream_cancel(id) == 1) oskshim_free(L.water_req_mem);
+        L.water_req_mem = NULL;
+    }
     oskshim_free(L.water_mem);
     oskshim_free(L.tl_entry_block);
     L.water_mem = NULL;

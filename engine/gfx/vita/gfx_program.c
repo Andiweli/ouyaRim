@@ -287,6 +287,81 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     return free_slot;
 }
 
+/* T-P4: programs the slice creates during play, made at init instead. Lazy creation happens inside mesh_create, i.e.
+ * in the stream completion callbacks on the game thread, and costs ~4 ms per program on HARDWARE (run 2 log: 9
+ * programs in 37 ms when the first world meshes landed; single stream-zone spikes of 12.6 / 18.1 ms in frames where
+ * meshes landed). Set = every non-debug (vs, fs, layout, blend) created by the HARDWARE runs 1 + 2 (log.txt; sky and
+ * bringup are created by their own init, dbg_* by the GPU matrix). Pairs whose blobs are not embedded are skipped;
+ * anything not listed is still created lazily and shows in the route columns programs_created / program_ms. */
+static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] = {
+    {"effect_v", "effect_add_f", 1, 3},
+    {"effect_v", "effect_add_f", 2, 3},
+    {"effect_v", "effect_at_f", 2, 0},
+    {"effect_v", "effect_f", 1, 1},
+    {"effect_v", "effect_f", 2, 0},
+    {"effect_v", "effect_f", 2, 1},
+    {"effect_v", "effect_f", 2, 274},
+    {"effect_v", "effect_f", 3, 1},
+    {"effect_v", "effect_pal_add_f", 1, 3},
+    {"effect_v", "effect_pal_add_f", 2, 3},
+    {"effect_v", "effect_pal_f", 1, 1},
+    {"effect_v", "effect_pal_f", 2, 1},
+    {"foliage_pl4_v", "lit_at_f", 2, 0},
+    {"foliage_pl4_v", "lit_f", 2, 0},
+    {"foliage_v", "lit_at_f", 2, 0},
+    {"foliage_v", "lit_f", 2, 0},
+    {"grass_v", "lit_at_f", 1, 0},
+    {"grass_v", "lit_f", 1, 0},
+    {"lit_pl4_v", "lit_at_f", 2, 0},
+    {"lit_pl4_v", "lit_at_f", 2, 1},
+    {"lit_pl4_v", "lit_f", 1, 0},
+    {"lit_pl4_v", "lit_f", 2, 0},
+    {"lit_pl4_v", "lit_f", 2, 1},
+    {"lit_skin_pl4_v", "lit_at_f", 3, 0},
+    {"lit_skin_pl4_v", "lit_at_f", 3, 1},
+    {"lit_skin_pl4_v", "lit_f", 3, 0},
+    {"lit_skin_pl4_v", "lit_f", 3, 1},
+    {"lit_skin_v", "lit_at_f", 3, 0},
+    {"lit_skin_v", "lit_at_f", 3, 1},
+    {"lit_skin_v", "lit_f", 3, 0},
+    {"lit_skin_v", "lit_f", 3, 1},
+    {"lit_v", "lit_at_f", 2, 0},
+    {"lit_v", "lit_at_f", 2, 1},
+    {"lit_v", "lit_f", 1, 0},
+    {"lit_v", "lit_f", 2, 0},
+    {"litnm_pl2_v", "litnm_pl2_f", 2, 0},
+    {"litnm_pl2_v", "litnm_pl2_f", 2, 1},
+    {"litnm_skin_pl2_v", "litnm_pl2_f", 3, 0},
+    {"litnm_skin_pl2_v", "litnm_pl2_f", 3, 1},
+    {"litnm_skin_v", "litnm_f", 3, 0},
+    {"litnm_skin_v", "litnm_f", 3, 1},
+    {"litnm_spec_v", "litnm_spec_f", 2, 0},
+    {"litnm_spec_v", "litnm_spec_f", 2, 1},
+    {"litnm_v", "litnm_f", 2, 0},
+    {"litnm_v", "litnm_f", 2, 1},
+    {"lodmsn_v", "lodmsn_f", 1, 0},
+    {"terrain_v", "terrain_f", 4, 0},
+    {"treelod_v", "lit_at_f", 1, 0},
+    {"treelod_v", "lit_f", 1, 0},
+    {"water_v", "water_f", 1, 1},
+    {"water_v", "water_f", 2, 1},
+};
+
+static void programs_prewarm(void) {
+    if (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) return;
+    u64 t0 = gfx_time_us();
+    u32 made = 0, before = g_gfx_programs_created;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) {
+        if (!osk_shader_blob(k_prewarm[i].vs, NULL) || !osk_shader_blob(k_prewarm[i].fs, NULL)) continue;
+        if (gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0) made++;
+    }
+    /* init-time creations are not play-time creations: keep the P3 counters for the latter */
+    g_gfx_programs_created = before;
+    g_gfx_program_us = 0;
+    GFX_LOGI("programs: %u of %u prewarmed in %llu us (T-P4: no lazy creation in stream callbacks for these)", made,
+             (unsigned)OSK_ARRAY_COUNT(k_prewarm), (unsigned long long)(gfx_time_us() - t0));
+}
+
 int gfx_programs_init(void) {
     u32 n;
     osk_shader_blobs(&n);
@@ -295,6 +370,7 @@ int gfx_programs_init(void) {
     g_gfx.prog_text = gfx_program_get("bringup_text_v", "bringup_text_f", GFX_VL_TEXT, GFX_BLEND_ALPHA);
     /* osk_gfx_fade overlay: the clear program with alpha blending (optional: -1 disables the fade) */
     g_gfx.prog_fade = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
+    if (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) programs_prewarm();
     return (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) ? 0 : -1;
 }
 
