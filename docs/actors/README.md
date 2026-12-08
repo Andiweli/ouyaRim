@@ -158,3 +158,107 @@ matrices 24 × 6 KB, job poses 8 × 2 × 8.3 KB, clips and skeletons about 250 K
 - Actor-vs-static collision: the app's collision world only holds terrain.
 - `records.osk` vs `actor_records.osk`: once this branch is merged and records.osk is rebuilt, actor_records.osk is
   redundant but harmless.
+
+# Inhabited Riverwood (Agent F4): AI packages, schedules, locomotion, attachments
+
+## Data (all in `actor_records.osk` and records.osk; contract `shared/include/osk/packages.h`, proposed v1)
+
+| Table | Key | Row |
+|---|---|---|
+| `PACK` | PACK form id | `OskRecPackage` 48 B: procedure class (template chain resolved: Sleep > Eat > Sit > Sandbox > UseIdleMarker > Patrol > Wander > Follow/Escort > Travel > Wait), PSDT schedule (month, day of week, date, hour, minute, duration), preferred speed, PLDT location + PTDA target as stored, condition list (4 u32 each, not evaluated), flags (conditions, quest-stage/running = false at game start, alias, template) |
+| `ASCH` | ACHR form id | `OskRecActorSched` 16 B + entries of 8 u32 (`OskRecSchedEntry`): the actor's packages in priority order (NPC PKID after the TPLT "use AI packages" chain, then the DPLT default list) with the location RESOLVED per actor: near reference, in cell (own cell = placement, other interiors = the teleport marker of a door into the cell, exterior cells = cell centre), near editor location, near linked ref (XLKR). Rows only for actors that change cell or move > 1024 u. |
+| `ADOR` | door REFR form id | `OskDoorLink` (osk/cell_ext.h, `ref_index` = 0xFFFF) for every XTEL door touching a cell a schedule uses, both directions. Door A's cell = partner's destination; A's approach point = the partner's teleport marker. |
+| `ATTA` | NPC_ form id | `OskRecList` of 4 u32: static mesh key, bone name hash (`WeaponSword`, `WeaponDagger`, `WeaponAxe`, `WeaponMace`, `WeaponBack`, `WeaponBow`, `WeaponCrossBow`), WEAP form: first weapon of the NPC inventory (TPLT inventory chain, LVLI picked by NPC id). |
+
+Skyrim LE (`records_report.txt`): 1,777 packages used (507 with conditions, 254 of those quest stage/running), 1,273
+scheduled actors (3,980 entries, 6 unresolved alias/missing-ref entries dropped), 824 door links over 265 cells, 1,157
+NPC looks with a sheathed weapon, 84 static attachment meshes. Tables: ASCH 153 KB, PACK 104 KB, ADOR 46 KB, ATTA 32 KB.
+
+Static attachments (weapons + NPCA shields, which are static NIFs) are converted from `actors_static_needed.txt`:
+```
+osk-mesh --list actors_static_needed.txt --out actors_static.osk.tmp --report <scratch>/actors_static_report \
+         --textures --tex-out actors_static_tex.osk.tmp     # then rename both; NOTE: osk-mesh also writes
+                                                            # <outdir>/textures_referenced.txt: pass --outdir <scratch>
+```
+84 meshes (2.6 MB) + 245 textures (28 MB, includes unused 1st-person shield textures: trim later).
+
+Creature animation sets (`tools/oskc/anim_build.cpp` default list): dog (canine clips, wolf rig), deer (elk uses the deer
+skeleton), horse, cow, goat, chicken, hare, mudcrab, troll: skeleton + behaviour project (root motion) + idle/walk/run/
+turn clips only (+0.45 MB in anims.osk). Draugr uses `mtidle`/`mtforward`/`mtfastforward`/`mtturn*90`.
+
+## Runtime (`engine/actor/actor.c` + `engine/actor/schedule.{h,c}`)
+
+- **Package selection** (`osk_sched_pick`): first entry whose schedule covers the game time (hour -1 = always; window
+  [hour:minute, +duration), duration 0 = 1 h; day-of-week classes 7..10) and that is runnable. Conditional packages are
+  skipped (`OskActorConfig.run_conditional_packages` = 0): the NPC falls through to its unconditional routine. Packages
+  without a location only run for "here" activities (sandbox/wander/wait/eat/sit/sleep/idle marker); location-less
+  travel/carry packages (destination inside the procedure) are skipped.
+- **Low simulation** (`osk_sched_sim_step`): every scheduled actor keeps (location, position, package) while not in the
+  pool; 64 re-evaluated per update, all of them on a clock jump. An unloaded actor moves to its package location at
+  once. Arriving where the player is, at a spot in view: it appears at the door exit leading into the player's location
+  (e.g. comes out of its house) and walks over once loaded; with no door, it waits until the spot is out of view.
+  Despawning writes the actor's position back (unscheduled actors: 64-entry ring of last positions).
+- **Loaded actors**: package re-checked every 2 s. Same location: walk to the package location (`TRAVEL_HOME`), then
+  wander around it (radius: PLDT radius clamped 128..1024; sleep/sit/eat/wait/idle marker: 64, no furniture yet).
+  Other location: walk to the door approach point (`osk_sched_route`, one hop) and go through, i.e. leave the pool and
+  hand over to the low simulation at the door exit; no door route: vanish once out of view for 0.5 s. A travelling actor
+  out of view for 1 s, or blocked for 3 s while out of view, skips the walk ("teleport when out of view").
+- **Location** follows engine/world each update (`osk_world_mode` / `osk_world_current_form`), so door transitions
+  (R1) despawn everyone and spawn the new location's actors: interiors use the ACTC world-0 row of the cell (no radius)
+  plus scheduled actors whose state is there; WhiterunWorld etc. load their ACTC on entry. No app change needed.
+  `osk_actors_set_location` overrides (tests). Ground: terrain height, else a static-collision ray down (interiors).
+- **Game time**: `OskFrameView.time_of_day` (engine/env fills it) unless `osk_actors_set_game_time(hour, day)`.
+  `start_day_of_week` (day of week of GameDaysPassed 0) defaults to 0 = Sundas: not verified against the game.
+- **Locomotion**: idle, walk and run sampled phase-synchronised and blended by speed (`run_w`); ground speed = the
+  clips' root-motion speeds (male walk 82 u/s, run 351 u/s; wolf 75/563; horse 125/455; deer 170/833...). Package speed
+  0 walk, 1 jog (run_w 0.45), 2 run, 3 fast walk; travel > 1500 u jogs at least. Turning in place: when the target is
+  > 1 rad off while standing, the turn clip (left/right, looped, playback scaled to 1.5 rad/s minimum) plays while the
+  heading rotates; facing the player also uses it.
+- **Anim events**: `osk_actors_set_event_callback(fn, user)` receives the locomotion clip events of actors within
+  `event_radius` (2048) with walk weight > 0.3: `fn(user, ref_id, "FootLeft"/"FootRight"/..., feet pos)`, main thread.
+- **Rigid attachments**: ATTA weapons + NPCA shield entries (biped 0x200 without body) are acquired as static meshes and
+  emitted as normal draw items with `world = actor_world * model[bone]`, `bones = NULL` (no renderer change).
+
+### Riverwood townsfolk (verified on real data, `test_actor_data` riverwood_schedules)
+| NPC | 12:00 | 21:30 | 23:30 |
+|---|---|---|---|
+| Alvor | forge, Riverwood exterior (AlvorWork8x12) | Sleeping Giant Inn (AlvorTavernPackage21x2) | home, Alvor and Sigrid's House 0x133C8 |
+| Sigrid | garden (SigridHoeGarden8x8) | home | home (DefaultSleepEditorLoc22x7) |
+| Gerdur | home (GerdurEatHome12x1; work 7-19 otherwise) | home | home (GerdurSleepHome22x9) |
+| Hod | sawmill (HodSawmillSandbox8x11) | inn (HodSleepingGiant19x3) | Gerdur's house 0x133C7 |
+| Faendal | lumber mill area (FaendalWork7x12) | home | home 0x133CA (FaendalSleepHome23x5) |
+| Sven | inn (SvenPlayInn10x16) | inn | inn (until 02:00, then home) |
+Camilla works inside the Riverwood Trader 8-18 (CamillaWorkTrader8x10), spends 18-22 at the Sleeping Giant
+(CamillaSleeplingGiant18x4) and sleeps at home; her 22:00 Riverwood walk is a location-less patrol and is skipped. Lucan
+stays in the Trader: his only cross-cell package (LucanRiverwoodEatInn20x4) is conditional. Guards patrol (packages near
+linked refs) in the exterior.
+
+## Measurements (all HOST: Apple M4 Pro, real data, mock GPU)
+| | |
+|---|---|
+| `osk_sched_pick`, 5 entries (synthetic) | 14 ns / call |
+| low simulation, 64 actors / update (steady) | 2–4 µs |
+| low simulation, clock jump: all 731 default-enabled scheduled actors | 64 µs (76 µs whole update) |
+| `osk_actors_update`, Riverwood noon, 15 active (9 scheduled), 10 visible | 11–16 µs |
+| Whiterun bench 24 actors (noon, spawn radius 16000), inline | 13.4 µs update, 1.06 µs per animated actor |
+| same, 4 jobs on 2 workers | 24.4 µs update (job wake-up dominates at this size) |
+Memory added under `OSK_MEM_ACTORS`: PACK+ASCH+ADOR+ATTA 335 KB, ACTC world 0 24 KB, sims 1,273 × 36 B = 46 KB.
+
+EMULATOR (Vita3K, correctness only, `scripts/vita3k_run.sh --seconds 75`, with E3's skinned shader): all actor paks
+mounted (incl. `actors_static*.osk`), 13 anim sets, 731 scheduled actors (3,973 KB under actors). Ran to the runner
+timeout (frame 1801, no crash). Riverwood at 12.3h: 16 active (9 scheduled), 50 meshes ready, 0 failed; the window
+shot shows an NPC on the road plus a chicken. The 3 `handle_access_violation ... write protected region` lines at boot
+also appear in E3's GXM-only runs (not actor-related). No timing claims from the emulator.
+
+## Open issues (F4)
+- Conditions are not evaluated: conditional packages are skipped (quest-stage ones are false at game start anyway,
+  `OSK_PACKF_COND_STATIC_FALSE`). Next: GetIsID / GetGlobalValue / GetInCurrentLoc / weather, and quest state from Q1.
+- No furniture/idle-marker use (sit, sleep in bed, eat at a table, forge work): actors stand near the spot. Needs
+  furniture refs + their markers (and sit/sleep clips).
+- Travel inside a location is a straight walk with obstacle stop (no navmesh); blocked visible travellers wait, then snap
+  when out of view. Interiors only walk where static collision gives ground under them.
+- Unloaded actors move instantly (no travel time on the way); a door hop for loaded actors is one hop at a time.
+- `start_day_of_week` unverified; month/date filters are stored but not applied (day count only).
+- Weapon/shield placement relies on the static NIF origin matching the skeleton node (true for Skyrim weapons/shields);
+  scabbards are part of the weapon NIF and always drawn. Torches at night are not modelled.
+- `actors_static_tex.osk` is 28 MB because it includes every texture of the 84 NIFs (1st-person shield variants too).
