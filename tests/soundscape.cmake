@@ -1,0 +1,11 @@
+# Soundscape tests (owner H2). Runtime on synthetic data; converter helpers; offline render tool.
+if(TARGET osk_audio)
+  osk_add_test(test_soundscape soundscape_test.c LIBS osk_audio)
+  add_executable(soundscape_render soundscape_render.c)
+  target_include_directories(soundscape_render PRIVATE ${OSK_SHARED_INCLUDE} ${OSK_ROOT}/engine)
+  target_link_libraries(soundscape_render PRIVATE osk_audio osk_env)
+endif()
+if(TARGET oskc_lib)
+  osk_add_test(test_soundscape_convert soundscape_convert_test.cpp LIBS oskc_lib)
+  target_include_directories(test_soundscape_convert PRIVATE ${OSK_ROOT}/tools/oskc)
+endif()

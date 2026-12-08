@@ -136,6 +136,9 @@ extern OskAudio *osk_audio_state;
 
 int osk_audio_io_thread(void *arg);
 const OskPakEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak);
+/* Load time, main thread: reads a whole payload into the audio heap (16-byte aligned). NULL if absent. */
+void *osk_audio_load_blob(u64 key, u32 *size);
+void osk_audio_free_blob(void *blob);
 int osk_audio_header_valid(const OskSoundHeader *h, u32 payload_size);
 
 #endif

@@ -1,0 +1,864 @@
+/* Soundscape runtime, see soundscape.h. Models: docs/audio/SOUNDSCAPE.md ([M] = engine model, not verified
+ * against the PC game). */
+#include "audio/soundscape.h"
+#include "audio/audio_internal.h"
+#include "core/log.h"
+#include "core/profile.h"
+#include "env/env.h"
+
+#include <osk/collision.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define SS_MAX_BEDS 12
+#define SS_MAX_EMIT 12            /* concurrent positional emitters [M] */
+#define SS_EMIT_SCAN_PERIOD 0.25f /* seconds between emitter range scans */
+#define SS_ROLL_PERIOD 4.0f       /* region one-shot chance is rolled once per this many seconds [M] */
+#define SS_BED_FADE 2.5f
+#define SS_DEFAULT_MUSIC_FADE 3.0f
+#define SS_MAX_CANDIDATES 128
+
+enum { MUS_IDLE = 0, MUS_TRACK, MUS_SILENT, MUS_GAP };
+
+typedef struct Bed {
+    u32 sound;      /* form id */
+    u32 source;     /* 1 region, 2 weather */
+    OskVoice voice;
+    f32 volume;
+    u8 keep;
+    u8 positional;
+} Bed;
+
+typedef struct Emit {
+    u32 ref;        /* ref form id, 0 = free */
+    OskVoice voice;
+    f32 retrigger;  /* seconds until a one-shot emitter plays again */
+    u8 keep;
+    u8 looping;
+} Emit;
+
+typedef struct Cand {
+    const OskSscEmitter *e;
+    const OskSoundDesc *d;
+    f32 dist2;
+} Cand;
+
+static struct {
+    int enabled, tried;
+    const u8 *table;
+    void *owned; /* table copy in the audio heap */
+    const OskSscHeader *h;
+    const OskSscMusicType *types;
+    u32 type_count;
+    const OskSscTrack *tracks;
+    u32 track_count;
+    const u32 *refs;
+    u32 ref_count;
+    const OskSscRegion *regions;
+    u32 region_count;
+    const OskSscRegionSound *rsounds;
+    u32 rsound_count;
+    const OskSscWeatherSound *wsounds;
+    u32 wsound_count;
+    const OskSscCell *cells;
+    u32 cell_count;
+    const OskSscEmitter *emitters;
+    u32 emitter_count;
+    const OskSscFootstep *steps;
+    u32 step_count;
+
+    u64 rng;
+    /* music */
+    u32 mus_type;        /* index, OSK_SSC_NONE */
+    u32 mus_track;       /* index of the playing track (single or silent), OSK_SSC_NONE */
+    u32 mus_last;        /* last chosen entry of the type list (track index) */
+    u32 mus_order_pos;
+    u32 mus_palette;     /* palette being played, OSK_SSC_NONE */
+    u32 mus_palette_pos;
+    f32 mus_palette_time;
+    int mus_state;
+    f32 mus_timer;
+    u32 mus_played;      /* tracks played in the current type */
+    f32 mus_fade_next;   /* fade-in for the next track */
+    /* ambience */
+    Bed beds[SS_MAX_BEDS];
+    f32 roll_timer;
+    f32 thunder_timer;
+    u32 attached_interior;
+    /* emitters */
+    Emit emit[SS_MAX_EMIT];
+    f32 scan_timer;
+    /* footsteps */
+    f32 step_dist;
+    f32 log_timer;
+    u8 step_foot, was_grounded;
+    OskSoundscapeStats st;
+} S;
+
+/* ------------------------------------------------------------------ helpers */
+static f32 rnd(void)
+{
+    S.rng ^= S.rng << 13;
+    S.rng ^= S.rng >> 7;
+    S.rng ^= S.rng << 17;
+    return (f32)(S.rng >> 40) * (1.0f / 16777216.0f);
+}
+
+static int sec_ok(const OskSscHeader *h, u32 size, u32 sec, u32 elem)
+{
+    return (u64)h->sec[sec].offset + (u64)h->sec[sec].count * elem <= size && (h->sec[sec].offset & 3u) == 0;
+}
+
+int osk_soundscape_table_valid(const void *table, u32 size)
+{
+    const OskSscHeader *h = (const OskSscHeader *)table;
+    if (!table || size < sizeof *h || ((uintptr_t)table & 7u) || h->magic != OSK_SSC_MAGIC ||
+        h->version != OSK_SSC_VERSION || h->header_size != sizeof *h)
+        return 0;
+    static const u32 elem[OSK_SSC_SEC_COUNT] = {
+        sizeof(OskSscMusicType), sizeof(OskSscTrack),    sizeof(u32),           sizeof(OskSscRegion),
+        sizeof(OskSscRegionSound), sizeof(OskSscWeatherSound), sizeof(OskSscCell), sizeof(OskSscEmitter),
+        sizeof(OskSscFootstep)};
+    for (u32 i = 0; i < OSK_SSC_SEC_COUNT; i++)
+        if (!sec_ok(h, size, i, elem[i]))
+            return 0;
+    /* cross references */
+    const u32 nref = h->sec[OSK_SSC_SEC_REFS].count, ntrk = h->sec[OSK_SSC_SEC_TRACKS].count;
+    const u32 *refs = (const u32 *)osk_ssc_section(table, OSK_SSC_SEC_REFS, NULL);
+    const OskSscMusicType *mt = (const OskSscMusicType *)osk_ssc_section(table, OSK_SSC_SEC_MUSIC_TYPES, NULL);
+    for (u32 i = 0; i < h->sec[OSK_SSC_SEC_MUSIC_TYPES].count; i++)
+        if ((u64)mt[i].first_track + mt[i].track_count > nref)
+            return 0;
+    const OskSscTrack *tr = (const OskSscTrack *)osk_ssc_section(table, OSK_SSC_SEC_TRACKS, NULL);
+    for (u32 i = 0; i < ntrk; i++)
+        if ((u64)tr[i].first_child + tr[i].child_count > nref)
+            return 0;
+    for (u32 i = 0; i < nref; i++) (void)refs[i]; /* refs are range-checked at use */
+    const OskSscCell *c = (const OskSscCell *)osk_ssc_section(table, OSK_SSC_SEC_CELLS, NULL);
+    for (u32 i = 0; i < h->sec[OSK_SSC_SEC_CELLS].count; i++)
+        if ((u64)c[i].first_region + c[i].region_count > nref ||
+            (u64)c[i].first_emitter + c[i].emitter_count > h->sec[OSK_SSC_SEC_EMITTERS].count)
+            return 0;
+    const OskSscRegion *g = (const OskSscRegion *)osk_ssc_section(table, OSK_SSC_SEC_REGIONS, NULL);
+    for (u32 i = 0; i < h->sec[OSK_SSC_SEC_REGIONS].count; i++)
+        if ((u64)g[i].first_sound + g[i].sound_count > h->sec[OSK_SSC_SEC_REGION_SOUNDS].count)
+            return 0;
+    return 1;
+}
+
+static void reset_state(void)
+{
+    S.mus_type = S.mus_track = S.mus_last = S.mus_palette = OSK_SSC_NONE;
+    S.mus_state = MUS_IDLE;
+    S.mus_order_pos = 0;
+    S.mus_played = 0;
+    memset(S.beds, 0, sizeof S.beds);
+    memset(S.emit, 0, sizeof S.emit);
+    S.roll_timer = SS_ROLL_PERIOD * 0.5f;
+}
+
+OskResult osk_soundscape_init_table(const void *table, u32 size)
+{
+    if (!osk_soundscape_table_valid(table, size)) {
+        OSK_LOGE("soundscape: invalid OSSC table (%u bytes)", (unsigned)size);
+        return OSK_ERR_FORMAT;
+    }
+    S.table = (const u8 *)table;
+    S.h = (const OskSscHeader *)table;
+    S.types = (const OskSscMusicType *)osk_ssc_section(table, OSK_SSC_SEC_MUSIC_TYPES, &S.type_count);
+    S.tracks = (const OskSscTrack *)osk_ssc_section(table, OSK_SSC_SEC_TRACKS, &S.track_count);
+    S.refs = (const u32 *)osk_ssc_section(table, OSK_SSC_SEC_REFS, &S.ref_count);
+    S.regions = (const OskSscRegion *)osk_ssc_section(table, OSK_SSC_SEC_REGIONS, &S.region_count);
+    S.rsounds = (const OskSscRegionSound *)osk_ssc_section(table, OSK_SSC_SEC_REGION_SOUNDS, &S.rsound_count);
+    S.wsounds = (const OskSscWeatherSound *)osk_ssc_section(table, OSK_SSC_SEC_WEATHER_SOUNDS, &S.wsound_count);
+    S.cells = (const OskSscCell *)osk_ssc_section(table, OSK_SSC_SEC_CELLS, &S.cell_count);
+    S.emitters = (const OskSscEmitter *)osk_ssc_section(table, OSK_SSC_SEC_EMITTERS, &S.emitter_count);
+    S.steps = (const OskSscFootstep *)osk_ssc_section(table, OSK_SSC_SEC_FOOTSTEPS, &S.step_count);
+    if (!S.rng)
+        S.rng = 0x9E3779B97F4A7C15ull;
+    reset_state();
+    S.enabled = S.tried = 1;
+    S.st.enabled = 1;
+    OSK_LOGI("soundscape: %u music types, %u tracks, %u regions, %u cells, %u emitters, %u footstep rows",
+             (unsigned)S.type_count, (unsigned)S.track_count, (unsigned)S.region_count, (unsigned)S.cell_count,
+             (unsigned)S.emitter_count, (unsigned)S.step_count);
+    return OSK_OK;
+}
+
+static void init_from_pak(const char *root)
+{
+    S.tried = 1;
+    char path[512];
+    snprintf(path, sizeof path, "%s%s", root ? root : "", "soundscape.osk");
+    if (osk_audio_mount(path) != OSK_OK) {
+        OSK_LOGW("soundscape: %s missing, soundscape disabled", path);
+        return;
+    }
+    u32 size = 0;
+    void *blob = osk_audio_load_blob(OSK_SSC_KEY, &size);
+    if (!blob) {
+        OSK_LOGW("soundscape: no OSSC table in %s", path);
+        return;
+    }
+    if (osk_soundscape_init_table(blob, size) != OSK_OK) {
+        osk_audio_free_blob(blob);
+        return;
+    }
+    S.owned = blob;
+}
+
+void osk_soundscape_shutdown(void)
+{
+    if (S.enabled) {
+        osk_audio_music_stop(0.0f);
+        for (u32 i = 0; i < SS_MAX_BEDS; i++)
+            osk_audio_stop(S.beds[i].voice, 0.0f);
+        for (u32 i = 0; i < SS_MAX_EMIT; i++)
+            osk_audio_stop(S.emit[i].voice, 0.0f);
+    }
+    if (S.owned)
+        osk_audio_free_blob(S.owned);
+    memset(&S, 0, sizeof S);
+}
+
+void osk_soundscape_get_stats(OskSoundscapeStats *out)
+{
+    *out = S.st;
+    out->enabled = S.enabled;
+    out->music_type = S.mus_type < S.type_count ? S.types[S.mus_type].name : "";
+    out->music_track = S.mus_track < S.track_count ? S.tracks[S.mus_track].name : "";
+}
+
+void osk_soundscape_on_cell_attached(u32 cell_form_id) { S.attached_interior = cell_form_id; }
+void osk_soundscape_on_cell_detached(u32 cell_form_id)
+{
+    if (S.attached_interior == cell_form_id)
+        S.attached_interior = 0;
+}
+
+u32 osk_soundscape_colshape_material(const void *part, u32 part_size, u32 tri)
+{
+    const u8 *p = (const u8 *)part;
+    if (!p || part_size < 56)
+        return 0;
+    u32 tri_count, ext;
+    memcpy(&tri_count, p + 8, 4);
+    memcpy(&ext, p + 52, 4); /* OskColShape.ext_offset */
+    if (!ext || (u64)ext + sizeof(OskColShapeExt) > part_size || tri >= tri_count)
+        return 0;
+    OskColShapeExt x;
+    memcpy(&x, p + ext, sizeof x);
+    if (x.magic != OSK_FOURCC('O', 'S', 'K', 'X') || (u64)x.tri_material_offset + tri_count > part_size ||
+        (u64)x.material_offset + 4u * x.material_count > part_size)
+        return 0;
+    u8 m = p[x.tri_material_offset + tri];
+    if (m >= x.material_count)
+        return 0;
+    u32 crc;
+    memcpy(&crc, p + x.material_offset + 4u * m, 4);
+    return crc;
+}
+
+/* ------------------------------------------------------------------ lookups */
+static const OskSscCell *find_ext_cell(u32 world, s32 gx, s32 gy)
+{
+    u32 lo = 0, hi = S.cell_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        const OskSscCell *c = &S.cells[mid];
+        int less = c->world != world ? c->world < world : c->grid_y != gy ? c->grid_y < gy : c->grid_x < gx;
+        if (less)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < S.cell_count && S.cells[lo].world == world && S.cells[lo].grid_x == gx && S.cells[lo].grid_y == gy)
+        return &S.cells[lo];
+    return NULL;
+}
+
+static const OskSscCell *find_int_cell(u32 form)
+{
+    /* interiors are the world == 0 prefix, sorted by (0, 0, 0, form id) = by form id */
+    u32 lo = 0, hi = S.cell_count;
+    while (lo < hi && S.cells[hi - 1].world != 0)
+        hi--;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (S.cells[mid].form_id < form)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < S.cell_count && S.cells[lo].world == 0 && S.cells[lo].form_id == form ? &S.cells[lo] : NULL;
+}
+
+static u32 ref_at(u32 i) { return i < S.ref_count ? S.refs[i] : OSK_SSC_NONE; }
+
+static u64 hour_bit(f32 hour)
+{
+    hour = fmodf(hour, 24.0f);
+    if (hour < 0.0f)
+        hour += 24.0f;
+    return osk_ssc_hour_bit(hour);
+}
+
+/* ------------------------------------------------------------------ music */
+static int track_usable(u32 t, u64 hb, int depth)
+{
+    if (t >= S.track_count || depth > 3)
+        return 0;
+    const OskSscTrack *k = &S.tracks[t];
+    if (!(k->hour_mask & hb))
+        return 0;
+    if (k->type == OSK_SSC_TRK_SINGLE)
+        return k->key && !(k->flags & OSK_SSC_TRK_MISSING);
+    if (k->type == OSK_SSC_TRK_SILENT)
+        return 1;
+    for (u32 i = 0; i < k->child_count; i++) {
+        u32 c = ref_at(k->first_child + i);
+        if (c < S.track_count && S.tracks[c].type == OSK_SSC_TRK_SINGLE && track_usable(c, hb, depth + 1))
+            return 1;
+    }
+    return 0;
+}
+
+static f32 type_fade(u32 type)
+{
+    if (type >= S.type_count)
+        return SS_DEFAULT_MUSIC_FADE;
+    const OskSscMusicType *m = &S.types[type];
+    if (m->flags & OSK_SSC_MUSF_ABRUPT)
+        return 0.5f;
+    return m->fade > 0.0f ? m->fade : SS_DEFAULT_MUSIC_FADE;
+}
+
+/* Starts one leaf track (single or silent). Returns 1 if something started. */
+static int start_leaf(u32 t, f32 fade_in)
+{
+    const OskSscTrack *k = &S.tracks[t];
+    if (k->type == OSK_SSC_TRK_SILENT) {
+        osk_audio_music_stop(fade_in);
+        S.mus_state = MUS_SILENT;
+        S.mus_timer = k->duration > 0.0f ? k->duration : 10.0f;
+        S.mus_track = t;
+        S.st.music_silences++;
+        return 1;
+    }
+    if (!osk_audio_music_play(k->key, fade_in, 0))
+        return 0;
+    S.mus_state = MUS_TRACK;
+    S.mus_track = t;
+    S.mus_timer = 0.0f;
+    S.st.music_tracks_started++;
+    OSK_LOGI("soundscape: music %s / %s", S.mus_type < S.type_count ? S.types[S.mus_type].name : "-", k->name);
+    return 1;
+}
+
+/* Next child of the current palette, or 0 when the palette is done. */
+static int palette_step(u64 hb, f32 fade_in)
+{
+    const OskSscTrack *p = &S.tracks[S.mus_palette];
+    if (p->duration > 0.0f && S.mus_palette_time >= p->duration)
+        return 0;
+    while (S.mus_palette_pos < p->child_count) {
+        u32 c = ref_at(p->first_child + S.mus_palette_pos++);
+        if (c < S.track_count && S.tracks[c].type != OSK_SSC_TRK_PALETTE && track_usable(c, hb, 1) &&
+            start_leaf(c, fade_in))
+            return 1;
+    }
+    return 0;
+}
+
+/* Skyrim-style selection [M, from the MUSC flags]: cycle types pick a random usable entry (never the same
+ * one twice in a row) or the next one in order with "maintain track order"; types without "cycle" play one
+ * entry, then a 20..60 s gap, then another. */
+static void next_in_type(u64 hb)
+{
+    S.mus_palette = OSK_SSC_NONE;
+    if (S.mus_type >= S.type_count) {
+        S.mus_state = MUS_IDLE;
+        S.mus_track = OSK_SSC_NONE;
+        return;
+    }
+    const OskSscMusicType *m = &S.types[S.mus_type];
+    if (m->kind == OSK_SSC_MUS_SILENT || m->track_count == 0) {
+        osk_audio_music_stop(type_fade(S.mus_type));
+        S.mus_state = MUS_IDLE;
+        S.mus_track = OSK_SSC_NONE;
+        return;
+    }
+    if (!(m->flags & OSK_SSC_MUSF_CYCLE) && S.mus_played > 0 && S.mus_state != MUS_GAP) {
+        S.mus_state = MUS_GAP;
+        S.mus_timer = 20.0f + 40.0f * rnd();
+        S.mus_track = OSK_SSC_NONE;
+        return;
+    }
+    u32 cand[SS_MAX_CANDIDATES], n = 0;
+    u32 pick = OSK_SSC_NONE;
+    if (m->flags & OSK_SSC_MUSF_KEEP_ORDER) {
+        for (u32 i = 0; i < m->track_count && pick == OSK_SSC_NONE; i++) {
+            u32 t = ref_at(m->first_track + (S.mus_order_pos + i) % m->track_count);
+            if (track_usable(t, hb, 0)) {
+                pick = t;
+                S.mus_order_pos = (S.mus_order_pos + i + 1) % m->track_count;
+            }
+        }
+    } else {
+        for (u32 i = 0; i < m->track_count && n < SS_MAX_CANDIDATES; i++) {
+            u32 t = ref_at(m->first_track + i);
+            if (track_usable(t, hb, 0))
+                cand[n++] = t;
+        }
+        if (n > 1) { /* avoid an immediate repeat */
+            u32 w = 0;
+            for (u32 i = 0; i < n; i++)
+                if (cand[i] != S.mus_last)
+                    cand[w++] = cand[i];
+            if (w)
+                n = w;
+        }
+        if (n)
+            pick = cand[(u32)(rnd() * (f32)n) % n];
+    }
+    if (pick == OSK_SSC_NONE) { /* nothing usable now (e.g. time window): retry shortly */
+        S.mus_state = MUS_GAP;
+        S.mus_timer = 15.0f;
+        S.mus_track = OSK_SSC_NONE;
+        return;
+    }
+    S.mus_last = pick;
+    S.mus_played++;
+    const f32 fade = S.mus_fade_next;
+    S.mus_fade_next = 1.0f;
+    if (S.tracks[pick].type == OSK_SSC_TRK_PALETTE) {
+        S.mus_palette = pick;
+        S.mus_palette_pos = 0;
+        S.mus_palette_time = 0.0f;
+        if (palette_step(hb, fade))
+            return;
+        S.mus_palette = OSK_SSC_NONE;
+    } else if (start_leaf(pick, fade)) {
+        return;
+    }
+    S.mus_state = MUS_GAP; /* stream refused (all stream slots busy): retry soon */
+    S.mus_timer = 2.0f;
+}
+
+static int type_has_silence(u32 type)
+{
+    if (type >= S.type_count)
+        return 1;
+    const OskSscMusicType *m = &S.types[type];
+    for (u32 i = 0; i < m->track_count; i++) {
+        u32 t = ref_at(m->first_track + i);
+        if (t < S.track_count && S.tracks[t].type != OSK_SSC_TRK_SINGLE)
+            return 1; /* silent tracks or palettes (which carry their own silences) */
+    }
+    return 0;
+}
+
+static u32 desired_music(const OskSoundscapeInput *in, const OskSscCell *cell)
+{
+    if (in->in_combat)
+        for (u32 i = 0; i < S.type_count; i++)
+            if (S.types[i].kind == OSK_SSC_MUS_COMBAT && strcmp(S.types[i].name, "MUSCombat") == 0)
+                return i;
+    if (cell && cell->music_type < S.type_count)
+        return cell->music_type;
+    if (cell) { /* highest-priority region with music */
+        u32 best = OSK_SSC_NONE;
+        int best_pri = -1;
+        for (u32 i = 0; i < cell->region_count; i++) {
+            u32 g = ref_at(cell->first_region + i);
+            if (g < S.region_count && S.regions[g].music_type < S.type_count && (int)S.regions[g].priority > best_pri) {
+                best = S.regions[g].music_type;
+                best_pri = S.regions[g].priority;
+            }
+        }
+        if (best != OSK_SSC_NONE)
+            return best;
+    }
+    if (in->world_form_id && S.h->world_music_type[0] == in->world_form_id)
+        return S.h->world_music_type[1];
+    return OSK_SSC_NONE;
+}
+
+static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u64 hb)
+{
+    const u32 want = desired_music(in, cell);
+    if (want != S.mus_type) {
+        S.mus_type = want;
+        S.mus_played = 0;
+        S.mus_order_pos = 0;
+        S.mus_last = OSK_SSC_NONE;
+        S.mus_fade_next = type_fade(want);
+        S.mus_state = MUS_IDLE;
+        S.mus_palette = OSK_SSC_NONE;
+        next_in_type(hb); /* crossfades from the old track (osk_audio_music_play) or fades it out */
+        return;
+    }
+    if (S.mus_palette != OSK_SSC_NONE)
+        S.mus_palette_time += in->dt;
+    int done = 0;
+    switch (S.mus_state) {
+    case MUS_IDLE: done = S.mus_type != OSK_SSC_NONE; break;
+    case MUS_TRACK: done = !osk_audio_is_playing(osk_audio_state ? osk_audio_state->music : 0); break;
+    case MUS_SILENT:
+    case MUS_GAP:
+        S.mus_timer -= in->dt;
+        done = S.mus_timer <= 0.0f;
+        break;
+    }
+    if (!done)
+        return;
+    if (S.mus_palette != OSK_SSC_NONE && palette_step(hb, 1.0f))
+        return;
+    if (S.mus_state == MUS_TRACK && !type_has_silence(S.mus_type)) {
+        /* [M] types whose list has no silent track (town, tavern) still breathe between tracks */
+        S.mus_state = MUS_GAP;
+        S.mus_timer = 10.0f + 20.0f * rnd();
+        S.mus_track = OSK_SSC_NONE;
+        S.st.music_silences++;
+        return;
+    }
+    next_in_type(hb);
+}
+
+/* ------------------------------------------------------------------ ambience */
+static Bed *bed_find(u32 sound, u32 source)
+{
+    for (u32 i = 0; i < SS_MAX_BEDS; i++)
+        if (S.beds[i].voice && S.beds[i].sound == sound && S.beds[i].source == source)
+            return &S.beds[i];
+    return NULL;
+}
+
+static void bed_want(u32 sound, u32 source, f32 volume, const f32 listener[3])
+{
+    if (volume <= 0.01f)
+        return;
+    Bed *b = bed_find(sound, source);
+    if (b) {
+        b->keep = 1;
+        if (fabsf(b->volume - volume) > 0.02f) {
+            osk_audio_set_volume(b->voice, volume);
+            b->volume = volume;
+        }
+        if (b->positional)
+            osk_audio_set_position(b->voice, listener);
+        return;
+    }
+    const OskSoundDesc *d = osk_audio_find_desc(sound);
+    if (!d)
+        return;
+    for (u32 i = 0; i < SS_MAX_BEDS; i++) {
+        if (S.beds[i].voice)
+            continue;
+        OskVoice v = osk_audio_play_desc_ex(d, (d->flags & OSK_SDESC_3D) ? listener : NULL, volume, SS_BED_FADE);
+        if (!v)
+            return;
+        S.beds[i] = (Bed){.sound = sound, .source = source, .voice = v, .volume = volume, .keep = 1,
+                          .positional = (d->flags & OSK_SDESC_3D) != 0};
+        return;
+    }
+}
+
+static void oneshot(u32 sound, const f32 listener[3])
+{
+    const OskSoundDesc *d = osk_audio_find_desc(sound);
+    if (!d || (d->flags & OSK_SDESC_LOOP))
+        return;
+    f32 pos[3];
+    const f32 a = rnd() * 6.2831853f, r = 600.0f + 1200.0f * rnd(); /* [M] around the listener */
+    pos[0] = listener[0] + cosf(a) * r;
+    pos[1] = listener[1] + sinf(a) * r;
+    pos[2] = listener[2] + 300.0f * rnd();
+    if (osk_audio_play_desc(d, pos, 1.0f))
+        S.st.oneshots_played++;
+}
+
+static void ambience_update(const OskSoundscapeInput *in, const OskSscCell *cell, u64 hb)
+{
+    const OskEnvState *env = in->env;
+    const f32 *lp = in->listener->pos;
+    u32 wflags = env ? (env->weather_flags & 0xFu) : OSK_SSC_RS_PLEASANT;
+    if (!wflags)
+        wflags = OSK_SSC_RS_PLEASANT;
+    for (u32 i = 0; i < SS_MAX_BEDS; i++)
+        S.beds[i].keep = 0;
+
+    S.roll_timer -= in->dt;
+    const int roll = S.roll_timer <= 0.0f;
+    if (roll)
+        S.roll_timer += SS_ROLL_PERIOD;
+    S.st.region_count = 0;
+    const int interior = in->world_form_id == 0;
+    if (cell && !interior) {
+        for (u32 r = 0; r < cell->region_count; r++) {
+            u32 g = ref_at(cell->first_region + r);
+            if (g >= S.region_count)
+                continue;
+            const OskSscRegion *reg = &S.regions[g];
+            S.st.region_count++;
+            for (u32 k = 0; k < reg->sound_count; k++) {
+                const OskSscRegionSound *rs = &S.rsounds[reg->first_sound + k];
+                if (!(rs->flags & wflags) || !(rs->hour_mask & hb))
+                    continue;
+                const OskSoundDesc *d = osk_audio_find_desc(rs->sound);
+                if (!d)
+                    continue;
+                if (d->flags & OSK_SDESC_LOOP) /* looping descriptor = continuous bed */
+                    bed_want(rs->sound, 1, 1.0f, lp);
+                else if (roll && rnd() < rs->chance)
+                    oneshot(rs->sound, lp);
+            }
+        }
+    }
+    /* weather sounds: current weather by transition weight, previous by the rest */
+    if (env && !interior) {
+        for (int w = 0; w < 2; w++) {
+            const u32 wf = w ? env->previous_weather_form_id : env->weather_form_id;
+            const f32 weight = w ? 1.0f - env->transition : env->transition;
+            if (!wf || weight <= 0.01f || (w && wf == env->weather_form_id))
+                continue;
+            for (u32 i = 0; i < S.wsound_count; i++) {
+                const OskSscWeatherSound *ws = &S.wsounds[i];
+                if (ws->weather_form_id != wf || ws->type == OSK_SSC_WS_THUNDER)
+                    continue;
+                const OskSoundDesc *wd = osk_audio_find_desc(ws->sound);
+                if (!wd || !(wd->flags & OSK_SDESC_LOOP))
+                    continue; /* non-looping weather sounds are played by the thunder roll below */
+                f32 vol = weight;
+                if (ws->type == OSK_SSC_WS_PRECIP)
+                    vol *= fmaxf(env->rain, env->snow);
+                else if (ws->type == OSK_SSC_WS_WIND)
+                    vol *= 0.4f + 0.6f * env->wind_speed;
+                bed_want(ws->sound, 2, vol, lp);
+            }
+        }
+        /* thunder [M]: Poisson rate grows with activity and frequency */
+        if (env->thunder > 0.05f) {
+            S.thunder_timer -= in->dt;
+            if (S.thunder_timer <= 0.0f) {
+                const f32 rate = env->thunder * (0.03f + 0.2f * env->thunder_frequency); /* per second */
+                S.thunder_timer = -logf(fmaxf(rnd(), 1e-4f)) / fmaxf(rate, 1e-3f);
+                u32 pick[8], np = 0;
+                for (u32 i = 0; i < S.wsound_count && np < 8; i++) {
+                    const OskSscWeatherSound *ws = &S.wsounds[i];
+                    const OskSoundDesc *wd = ws->weather_form_id == env->weather_form_id ? osk_audio_find_desc(ws->sound) : NULL;
+                    if (wd && (ws->type == OSK_SSC_WS_THUNDER || !(wd->flags & OSK_SDESC_LOOP)))
+                        pick[np++] = ws->sound;
+                }
+                if (np)
+                    oneshot(pick[(u32)(rnd() * (f32)np) % np], lp);
+            }
+        }
+    }
+    u32 active = 0;
+    for (u32 i = 0; i < SS_MAX_BEDS; i++) {
+        Bed *b = &S.beds[i];
+        if (!b->voice)
+            continue;
+        if (!b->keep || !osk_audio_is_playing(b->voice)) {
+            osk_audio_stop(b->voice, SS_BED_FADE);
+            memset(b, 0, sizeof *b);
+            continue;
+        }
+        active++;
+    }
+    S.st.beds_active = active;
+}
+
+/* ------------------------------------------------------------------ emitters */
+static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32 *n, u32 cap)
+{
+    if (!c)
+        return;
+    for (u32 i = 0; i < c->emitter_count; i++) {
+        const OskSscEmitter *e = &S.emitters[c->first_emitter + i];
+        if (e->flags & 1u)
+            continue; /* initially disabled (enable state is not simulated) */
+        const OskSoundDesc *d = osk_audio_find_desc(e->sound);
+        if (!d)
+            continue;
+        const f32 dx = e->pos[0] - lp[0], dy = e->pos[1] - lp[1], dz = e->pos[2] - lp[2];
+        const f32 d2 = dx * dx + dy * dy + dz * dz;
+        const f32 range = (d->flags & OSK_SDESC_3D) ? d->max_distance : 1024.0f;
+        if (d2 > range * range)
+            continue;
+        if (*n < cap) {
+            cand[(*n)++] = (Cand){e, d, d2};
+        } else { /* replace the farthest */
+            u32 far = 0;
+            for (u32 k = 1; k < cap; k++)
+                if (cand[k].dist2 > cand[far].dist2)
+                    far = k;
+            if (d2 < cand[far].dist2)
+                cand[far] = (Cand){e, d, d2};
+        }
+    }
+}
+
+static void emitters_update(const OskSoundscapeInput *in, const OskSscCell *cell)
+{
+    for (u32 i = 0; i < SS_MAX_EMIT; i++)
+        if (S.emit[i].ref && S.emit[i].retrigger > 0.0f)
+            S.emit[i].retrigger -= in->dt;
+    S.scan_timer -= in->dt;
+    if (S.scan_timer > 0.0f)
+        return;
+    S.scan_timer = SS_EMIT_SCAN_PERIOD;
+    const f32 *lp = in->listener->pos;
+    Cand cand[SS_MAX_EMIT];
+    u32 n = 0;
+    if (in->world_form_id) {
+        const s32 gx = (s32)floorf(lp[0] / 4096.0f), gy = (s32)floorf(lp[1] / 4096.0f);
+        for (s32 dy = -1; dy <= 1; dy++)
+            for (s32 dx = -1; dx <= 1; dx++)
+                add_cell_cands(find_ext_cell(in->world_form_id, gx + dx, gy + dy), lp, cand, &n, SS_MAX_EMIT);
+    } else {
+        add_cell_cands(cell, lp, cand, &n, SS_MAX_EMIT);
+    }
+    S.st.emitters_in_range = n;
+    for (u32 i = 0; i < SS_MAX_EMIT; i++)
+        S.emit[i].keep = 0;
+    for (u32 c = 0; c < n; c++) {
+        Emit *slot = NULL, *free_slot = NULL;
+        for (u32 i = 0; i < SS_MAX_EMIT; i++) {
+            if (S.emit[i].ref == cand[c].e->ref_form_id) { slot = &S.emit[i]; break; }
+            if (!S.emit[i].ref && !free_slot) free_slot = &S.emit[i];
+        }
+        if (!slot) {
+            if (!free_slot)
+                continue;
+            slot = free_slot;
+            memset(slot, 0, sizeof *slot);
+            slot->ref = cand[c].e->ref_form_id;
+            slot->looping = (cand[c].d->flags & OSK_SDESC_LOOP) != 0;
+            slot->retrigger = slot->looping ? 0.0f : 3.0f * rnd(); /* desynchronise one-shot emitters */
+        }
+        slot->keep = 1;
+        if (!osk_audio_is_playing(slot->voice)) {
+            slot->voice = 0;
+            if (slot->retrigger <= 0.0f) {
+                slot->voice = osk_audio_play_desc_ex(cand[c].d, cand[c].e->pos, 1.0f, slot->looping ? 1.0f : 0.0f);
+                if (slot->voice)
+                    S.st.emitters_started++;
+                slot->retrigger = slot->looping ? 1.0f : 4.0f + 8.0f * rnd(); /* [M] one-shot repeat 4..12 s */
+            }
+        }
+    }
+    u32 active = 0;
+    for (u32 i = 0; i < SS_MAX_EMIT; i++) {
+        if (!S.emit[i].ref)
+            continue;
+        if (!S.emit[i].keep) {
+            osk_audio_stop(S.emit[i].voice, 0.5f);
+            memset(&S.emit[i], 0, sizeof S.emit[i]);
+            continue;
+        }
+        active += S.emit[i].voice != 0;
+    }
+    S.st.emitters_active = active;
+}
+
+/* ------------------------------------------------------------------ footsteps */
+static const OskSscFootstep *footstep_row(u32 crc)
+{
+    u32 lo = 0, hi = S.step_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (S.steps[mid].material_crc < crc)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < S.step_count && S.steps[lo].material_crc == crc)
+        return &S.steps[lo];
+    return S.step_count && S.steps[0].material_crc == 0 ? &S.steps[0] : NULL;
+}
+
+static void play_step(const OskSoundscapeInput *in, int gait)
+{
+    const OskSscFootstep *row = footstep_row(in->ground_material);
+    if (!row)
+        return;
+    const u32 snd = gait == 2 ? row->sneak : gait == 1 ? row->run : row->walk;
+    const OskSoundDesc *d = snd ? osk_audio_find_desc(snd) : NULL;
+    if (!d)
+        return;
+    f32 pos[3] = {in->player_pos[0], in->player_pos[1], in->player_pos[2]};
+    if (osk_audio_play_desc(d, pos, gait == 2 ? 0.5f : 1.0f))
+        S.st.footsteps++;
+    S.step_foot ^= 1u;
+}
+
+static void footsteps_update(const OskSoundscapeInput *in)
+{
+    if (!in->player_active) {
+        S.was_grounded = 0;
+        return;
+    }
+    const f32 speed = sqrtf(in->player_vel[0] * in->player_vel[0] + in->player_vel[1] * in->player_vel[1]);
+    const int gait = in->sneaking ? 2 : (speed > 260.0f || in->sprinting) ? 1 : 0;
+    if (in->grounded && !S.was_grounded && in->player_vel[2] < -150.0f)
+        play_step(in, 1); /* landing */
+    S.was_grounded = in->grounded;
+    if (!in->grounded || speed < 20.0f) {
+        S.step_dist = fminf(S.step_dist, 30.0f); /* first step comes soon after starting to move */
+        return;
+    }
+    /* stride grows with speed [M]: ~1.7 steps/s at a 100 u/s walk, ~3 steps/s at a 350 u/s run */
+    const f32 stride = 40.0f + 0.2f * speed;
+    S.step_dist += speed * in->dt;
+    if (S.step_dist >= stride) {
+        S.step_dist -= stride;
+        if (S.step_dist > stride)
+            S.step_dist = 0.0f;
+        play_step(in, gait);
+    }
+}
+
+/* ------------------------------------------------------------------ update */
+void osk_soundscape_update(const OskSoundscapeInput *in)
+{
+    if (!osk_audio_state || !in || !in->listener)
+        return;
+    if (!S.tried)
+        init_from_pak(in->data_root);
+    if (!S.enabled)
+        return;
+    const u64 t0 = osk_time_us();
+    const f32 hour = in->env ? in->env->hour : in->hour;
+    const u64 hb = hour_bit(hour);
+    const f32 *lp = in->listener->pos;
+    const OskSscCell *cell;
+    if (in->world_form_id)
+        cell = find_ext_cell(in->world_form_id, (s32)floorf(lp[0] / 4096.0f), (s32)floorf(lp[1] / 4096.0f));
+    else
+        cell = find_int_cell(in->interior_cell ? in->interior_cell : S.attached_interior);
+
+    music_update(in, cell, hb);
+    ambience_update(in, cell, hb);
+    emitters_update(in, cell);
+    footsteps_update(in);
+
+    const u32 us = (u32)(osk_time_us() - t0);
+    S.st.update_us_last = us;
+    if (us > S.st.update_us_peak)
+        S.st.update_us_peak = us;
+    S.log_timer += in->dt;
+    if (S.log_timer >= 20.0f) { /* periodic summary for emulator/device logs */
+        S.log_timer = 0.0f;
+        OskAudioStats as;
+        osk_audio_get_stats(&as);
+        OSK_LOGI("soundscape: cell regions %u beds %u one-shots %u emitters %u/%u (started %u) steps %u | "
+                 "voices %u streams %u mix last %u us peak %u us underruns %u | update peak %u us",
+                 S.st.region_count, S.st.beds_active, S.st.oneshots_played, S.st.emitters_active,
+                 S.st.emitters_in_range, S.st.emitters_started, S.st.footsteps, as.active_voices, as.active_streams,
+                 as.mix_us_last, as.mix_us_peak, as.underruns, S.st.update_us_peak);
+    }
+}
