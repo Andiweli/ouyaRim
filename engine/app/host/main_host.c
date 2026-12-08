@@ -44,6 +44,7 @@
 #include <osk/world.h>
 
 #include "mock_submit.h"
+#include "occ_oracle.h"
 #include "vcache_stats.h"
 #include "world/world.h"
 
@@ -633,6 +634,11 @@ int main(int argc, char **argv) {
     if (getenv("OSK_LOD_SWITCH")) /* T-E6: LOD switch distances (cells), e.g. "5 8 32"; T-L1: optional 4th = LOD radius */
         sscanf(getenv("OSK_LOD_SWITCH"), "%f %f %f %f", &cfg.lod_switch_cells[0], &cfg.lod_switch_cells[1],
                &cfg.lod_switch_cells[2], &cfg.lod_radius_cells);
+    /* T-O1 (opt-in): OSK_OCCLUSION=1 mounts occluders.osk and culls; the oracle (OSK_OCC_ORACLE) runs it in measure
+     * mode (hidden refs still drawn and checked against a full-resolution depth reference) */
+    if (getenv("OSK_OCCLUSION") && atoi(getenv("OSK_OCCLUSION")) != 0) cfg.occlusion_on = 1;
+    if (getenv("OSK_OCC_ORACLE")) cfg.occlusion_on = 1, cfg.occlusion_measure = 1;
+    if (getenv("OSK_MESH_LOD_PX")) cfg.occlusion_lod_px = (f32)atof(getenv("OSK_MESH_LOD_PX"));
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);
@@ -672,6 +678,11 @@ int main(int argc, char **argv) {
     double ms_sum[6] = {0}, rt_sum[3] = {0}; /* rt_*: whole-route averages (T-E6 mesh LOD) */
     u32 ms_frames = 0, rt_frames = 0;
     const OskAppFrame *F = NULL;
+    /* T-O1: OSK_OCC_ORACLE=N runs the full-resolution occlusion oracle every N frames (second half / route frames) */
+    const char *occ_env = getenv("OSK_OCC_ORACLE");
+    int occ_every = occ_env ? atoi(occ_env) : 0;
+    OccOracleResult occ_acc;
+    memset(&occ_acc, 0, sizeof occ_acc);
     OskRouteState route = OSK_ROUTE_OFF;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
         OskInput in = {0};
@@ -714,6 +725,21 @@ int main(int argc, char **argv) {
         vcs_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
+        if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
+            const f32 *const *cw = NULL;
+            const u32 *cm = NULL;
+            u32 nc = osk_world_occ_debug(&cw, &cm);
+            occ_oracle_frame(&F->draws, &F->view, cw, cm, nc, &occ_acc);
+            const OskWorldStats *ws = osk_world_stats();
+            if (getenv("OSK_OCC_VERBOSE"))
+                printf("occ world f%u: boxes %u considered %u used, refs %u tested %u culled (%u draws), %u us\n", f,
+                       ws->occ_boxes_considered, ws->occ_boxes_used, ws->occ_refs_tested, ws->occ_refs_culled,
+                       ws->occ_draws_culled, ws->occ_us);
+            if (getenv("OSK_OCC_VERBOSE"))
+                printf("occ world reject: stale %u frustum %u slab %u keep %u lod %u contrib %u offscreen %u notdrawn %u\n",
+                       ws->occ_reject[1], ws->occ_reject[2], ws->occ_reject[3], ws->occ_reject[4], ws->occ_reject[5],
+                       ws->occ_reject[6], ws->occ_reject[7], ws->occ_reject[8]);
+        }
         if (f >= frames / 2) { /* second half: streaming settled */
             ms_sum[0] += ms_last.draws; ms_sum[1] += ms_last.triangles; ms_sum[2] += ms_last.texture_binds;
             ms_sum[3] += ms_last.program_changes; ms_sum[4] += ms_last.material_binds; ms_sum[5] += osk_world_stats()->build_us;
@@ -745,6 +771,7 @@ int main(int argc, char **argv) {
     if (rt_frames)
         printf("HOST mock submit route avg (%u frames): draws %.0f tris %.0f mesh lod saved %.0f tris\n", rt_frames,
                rt_sum[0] / rt_frames, rt_sum[1] / rt_frames, rt_sum[2] / rt_frames);
+    if (occ_acc.frames) occ_oracle_print("run", &occ_acc);
     double secs = (double)(osk_time_us() - t0) / 1e6;
     frames = (int)osk_prof_total_frames();
     printf("\nHOST: %d frames in %.2f s (%.3f ms/frame CPU incl. IO pump), draws avg %.0f max %u\n", frames, secs,

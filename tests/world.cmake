@@ -5,3 +5,8 @@ osk_add_test(test_world_stream world_stream_test.cpp LIBS osk_world osk_asset)
 osk_add_test(test_world_enable world_enable_test.c LIBS osk_world osk_asset)
 # T-L1: distant LOD selection invariants (world/lod_select.h): exact tiling, nothing above L4 over loaded cells
 osk_add_test(test_world_lod_select world_lod_select_test.c LIBS osk_world)
+# T-O1: occlusion buffer exactness + offline occluder box builder (synthetic meshes)
+if(TARGET oskc_lib)
+  osk_add_test(test_occlusion occlusion_test.cpp LIBS oskc_lib osk_world osk_core)
+  target_include_directories(test_occlusion PRIVATE ${OSK_ROOT}/tools/oskc)
+endif()

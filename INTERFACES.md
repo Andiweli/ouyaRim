@@ -560,3 +560,37 @@ named new field/flag rather than changing existing layouts.
     route window.
   - `scripts/vita_auto.sh --pak NAME` (repeatable) always uploads that pak. `--paks` compares sizes only, and
     re-laid-out paks often keep their size.
+- **Occlusion culling of exterior static refs (T-O1 occlusion, 2026-12-08, additive, opt-in; new contract
+  shared/include/osk/occluder.h OSKO v1):**
+  - `osk/pak.h`: `OSK_ASSET_OCCLUDER = 14`.
+  - `osk/occluder.h` (OSKO v1): one pak entry with key `osk_synth_key(OSK_ASSET_OCCLUDER,0,0,0)` in `occluders.osk`.
+    - Layout:
+      - 64 B header;
+      - `OskOccluderCell[]` (24 B, sorted by cell form id; `cell_src_size` + `ref_count` = stale check against
+        the cell's OSKC payload);
+      - `OskOccluderBox[]` (80 B);
+      - `OskOccluderContrib[]` (8 B).
+    - Box: object-space box of frame ref `ref_index`, keep-out box, camera z slab (`cam_z_max` 3.4e38 = none),
+      inset, and contributor refs, each with the largest LOD world error it may be drawn at.
+    - Runtime rules (all must hold, otherwise the box is skipped):
+      - the frame ref is drawn at full scale this frame;
+      - the camera's object-space z is inside the slab and the camera is outside the keep-out box;
+      - every contributor is drawn at full scale with LOD error ≤ its bound, or is outside the frustum.
+    - Stale cells are ignored, never misused.
+    - Built by `osk-occluders` (tools/oskc/main_occluders.cpp; `--world --meshes --data --out [--cells x0,y0,x1,y1]`).
+      It is not a build_data.sh stage.
+  - `engine/world/occlusion.h`: pure CPU inner-conservative box raster + OBB test (`osk_occ_*`), resolution
+    128×72 by default.
+  - `engine/world/world.h`:
+    - `OskWorldConfig` appended `occlusion_enabled` (world default 1, only effective with a table mounted),
+      `occlusion_measure`, `occlusion_lod_px`, `occlusion_width/height`.
+    - `OskWorldStats` appended `occ_boxes_considered/used`, `occ_refs_tested/culled`, `occ_draws_culled`, `occ_us`,
+      `occ_table_cells/boxes`, `occ_stale_cells`, `occ_reject[9]`.
+    - `osk_world_set_occlusion(int)` (runtime switch); `osk_world_occ_debug()` (measure-mode culls, HOST oracle).
+  - `engine/app/app.h`: `OskAppConfig.occlusion_on` (default 0: occluders.osk is not mounted), `occlusion_measure`,
+    `occlusion_lod_px`.
+    - Switches: osk-sim `OSK_OCCLUSION=1`; Vita `ux0:data/opensk/occlusion.txt`.
+    - HOST oracle: `OSK_OCC_ORACLE=N` (implies on + measure), with `OSK_OCC_VERBOSE`, `OSK_OCC_DUMP=dir`,
+      `OSK_OCC_REF_SRC`, `OSK_OCC_CREDIT`, `OSK_OCC_PLANAR_MIN`.
+  - gpu_matrix variant `occlusion_off` (a no-op unless the run enables occlusion).
+  - Route CSV columns `occ_refs_culled`, `occ_draws_culled`, `occ_boxes`, `occ_us`.

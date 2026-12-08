@@ -24,6 +24,7 @@ else()
   # T-E6: host/vcache_stats.cpp (OSK_VCACHE_STATS=out.json) simulates post-transform caches with meshoptimizer.
   file(GLOB app_meshopt CONFIGURE_DEPENDS ${OSK_ROOT}/third_party/meshoptimizer/src/*.cpp)
   add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/host/occ_oracle.c
     ${CMAKE_CURRENT_SOURCE_DIR}/host/vcache_stats.cpp ${app_meshopt})
   target_include_directories(osk-sim PRIVATE ${OSK_ROOT}/third_party/meshoptimizer/src)
   add_dependencies(osk-sim osk_build_id)

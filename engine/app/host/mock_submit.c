@@ -249,3 +249,24 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         out->triangles += tris;
     }
 }
+
+/* T-O1 occlusion oracle helpers */
+const void *mock_submit_payload(u32 h, u32 *kind) {
+    if (h >= MS_MAX || !g_obj[h].kind) { if (kind) *kind = 0; return NULL; }
+    if (kind) *kind = g_obj[h].kind;
+    return g_obj[h].payload;
+}
+
+u32 mock_submit_item_tris(const OskDrawItem *it) {
+    if (it->mesh >= MS_MAX) return 0;
+    const MsObj *o = &g_obj[it->mesh];
+    if (o->kind == 2) return ((const OskTerrainHeader *)o->payload)->index_count / 3;
+    if (o->kind != 1) return 0;
+    const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
+    if (it->submesh >= h->submesh_count) return 0;
+    const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+    const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
+    u32 lv = it->lod ? 0 : mock_mesh_lod(it, h, lt);
+    if (lv) return osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
+    return sm->index_count / 3;
+}

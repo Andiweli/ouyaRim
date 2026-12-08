@@ -72,7 +72,9 @@ enum {
     C_GXM_STALL_CHUNKS, C_STALL_GPU_DONE, C_MAX_CHUNK_US, C_GPU_BUSY_AT_SUBMIT, C_PROGRAMS, C_PROGRAM_MS,
     C_SYNC_IO, C_SYNC_IO_KB, C_SYNC_IO_MS, C_LOG_BLOCK_MS,
     /* T-E6 (additive, Vita gfx only) */
-    C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_STREAM_CB_US, C_STREAM_LOCK_US, C_COUNT
+    C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_STREAM_CB_US, C_STREAM_LOCK_US,
+    /* T-O1 occlusion culling (additive) */
+    C_OCC_REFS, C_OCC_DRAWS, C_OCC_BOXES, C_OCC_US, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -86,7 +88,8 @@ static const char *const COLS[C_COUNT] = {
     "actors_ms", "combat_ms", "items_ms", "grass_ms", "quest_ms", "untracked_ms", "gpu_sampled", "gfx_wait_ms",
     "gxm_stall_ms", "gxm_stall_chunks", "stall_gpu_done", "max_chunk_us", "gpu_busy_at_submit", "programs_created",
     "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms",
-    "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us"};
+    "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us",
+    "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -559,6 +562,10 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_REFS_WAIT_TEX] = (f32)w->refs_wait_tex;
         row[C_REFS_LOW_MIP] = (f32)w->refs_low_mip;
         row[C_REFS_FADING] = (f32)w->refs_fading;
+        row[C_OCC_REFS] = (f32)w->occ_refs_culled;
+        row[C_OCC_DRAWS] = (f32)w->occ_draws_culled;
+        row[C_OCC_BOXES] = (f32)w->occ_boxes_used;
+        row[C_OCC_US] = (f32)w->occ_us;
         row[C_SCENE_COMPLETE] = (f32)w->scene_complete;
         row[C_INCOMPLETE_MS] = (f32)w->incomplete_ms;
     }

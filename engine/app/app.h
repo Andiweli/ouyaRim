@@ -26,6 +26,10 @@ typedef struct OskAppConfig {
     f32 lod_switch_cells[3];   /* T-E6: distant LOD (.btr/.bto) switch distances L8->L4, L16->L8, L32->L16 in cells; 0 = world
                                   default {8,16,32} (osk-sim: OSK_LOD_SWITCH="a b c [r]"; Vita: ux0:data/opensk/lod_switch_cells.txt) */
     f32 lod_radius_cells;      /* T-L1: optional 4th value of the same override: OskWorldConfig.lod_radius_cells (0 = default) */
+    int occlusion_on;          /* T-O1: opt-in (rejected as a default, BENCHMARK_RESULTS T-O1): mount occluders.osk and
+                                  cull with it (osk-sim: OSK_OCCLUSION=1 or OSK_OCC_ORACLE; Vita: ux0:data/opensk/occlusion.txt) */
+    int occlusion_measure;     /* T-O1: HOST oracle: hidden refs are still drawn and reported (osk_world_occ_debug) */
+    f32 occlusion_lod_px;      /* T-O1: renderer per-mesh LOD threshold if not the default 1 px (0 = no LOD), < 0 = default */
 } OskAppConfig;
 
 typedef struct OskAppFrame {

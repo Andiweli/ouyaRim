@@ -35,7 +35,8 @@ typedef enum OskAssetType {
     OSK_ASSET_COLLISION = 10, /* OSKH (collision.h) */
     OSK_ASSET_SOUND = 11,     /* OskSoundHeader (audio.h) */
     OSK_ASSET_SCRIPT = 12,    /* Papyrus script image (script.h); v1 payloads still use RAW + own magics */
-    OSK_ASSET_TEXTAIL = 13    /* texture mip-tail sidecar OSTT (textail.h, T-S1) */
+    OSK_ASSET_TEXTAIL = 13,   /* texture mip-tail sidecar OSTT (textail.h, T-S1) */
+    OSK_ASSET_OCCLUDER = 14   /* mesh occluder table OSKO (occluder.h, T-O1) */
 } OskAssetType;
 
 enum {

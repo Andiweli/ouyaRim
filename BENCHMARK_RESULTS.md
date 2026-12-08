@@ -1142,3 +1142,104 @@ paks, coalescing off. "after" = re-laid-out paks, coalescing on (defaults).
     (format change);
   - re-layout of actors_npc / actors_npc_tex by placement;
   - an IO elevator that orders same-priority requests by offset.
+
+## 2026-12-08 — T-O1: occlusion culling of exterior static refs (HOST + EMULATOR + PREDICTED; no hardware) → rejected as a default, kept opt-in
+
+**Hypothesis.** riverwood_bridge is ≈ 41 ms GPU on HARDWARE and vertex-bound (statics_off ≈ −25 ms, vertex floor
+≈ 29 ms). Many static refs (houses behind houses, refs behind hills) are fully hidden. Culling them conservatively
+on the CPU within ≤ 1.5 ms/frame (444 MHz) should remove a large share of static vertex work.
+
+**Step 1: depth reference (HOST oracle, what any occlusion scheme could win).**
+- New HOST oracle (`engine/app/host/occ_oracle.c`, `OSK_OCC_ORACLE=N`): rasterises every opaque occluder triangle
+  (terrain + opaque, non-alpha-tested static submeshes, culled back faces) of the real draw list at 960×544 and checks
+  every static ref (all its draws, translucent-only refs included). "hidden" = 0 visible pixels; "exact AABB" = its
+  world AABB is behind the depth everywhere (the best an AABB/OBB test can do with a perfect depth buffer).
+- Data: live paks + `occluders.osk` built for cells 1,-14..8,-5. Frames: second half of 300 (poses), every 10th route
+  frame. Mock GPU tris = all LOD levels as drawn.
+
+| HOST | static draws | static tris | hidden (0 px) tris | exact AABB tris | runtime culled (final table) | false culls |
+|---|---|---|---|---|---|---|
+| riverwood_bridge | 852 | 229,277 | 41.1% | 28.3% | 2 draws, 617 tris (0.3%) | 0 |
+| whiterun_vista | 369 | 142,371 | 37.9% | 16.1% | 0 | 0 |
+| meadow | 856 | 126,670 | 33.6% | 12.8% | 0 | 0 |
+| riverwood_overlook | 944 | 200,604 | 14.5% | 6.9% | 0 | 0 |
+| riverwood_walk (route) | 801 | 220,400 | 42.3% | 26.4% | 10 draws, 1,315 tris (0.6%) | 0 |
+| riverwood_approach | 1230 | 282,602 | 25.3% | 13.2% | 1 draw, 40 tris (0.0%) | 0 |
+| riverwood_whiterun_flythrough | 1228 | 287,298 | 43.8% | 28.6% | 2 draws, 117 tris (0.0%) | 0 |
+| whiterun_plains_vista | 405 | 152,155 | 38.7% | 15.2% | 0 | 0 |
+
+- Even a perfect full-resolution depth buffer hides only 7–29% of static tris with an AABB test. Bridge occluder
+  attribution: house ref 00018FE2 alone holds 44% of the hidden tris; terrain alone hides 4.7%.
+- Bridge, occluder subsets (exact AABB, HOST): terrain only 4.7%; terrain + coplanar opaque triangle groups ≥ 50×50
+  units 15.7%; ≥ 100×100 units 11.7% (`OSK_OCC_PLANAR_MIN`; upper bound of a planar wall-polygon scheme).
+
+**Implementation (conservative, deterministic, offline data).**
+- `osk-occluders` (tools/oskc/main_occluders.cpp + occluder_build.cpp) → `occluders.osk` (new contract
+  `osk/occluder.h` OSKO v1, `OSK_ASSET_OCCLUDER = 14`):
+  - Per static ref ≥ 256 units: voxelise the ref + same-cell neighbour occluders (ESM-vetoed: scripted, enable
+    parents, markers, flora, lights, activators, containers, doors without XTEL); flood-fill the solid interior.
+  - Pick up to 4 axis boxes inside it, then validate them with rays from rings and exterior voxels. Every box
+    sample must be blocked by a front-facing opaque triangle.
+  - Each box stores a camera-height slab, a keep-out box, its contributor refs and their allowed LOD error.
+- Runtime (`engine/world/world.c` + `world/occlusion.c`):
+  - Uses boxes of in-frustum cells only when every rule of the contract holds: the frame ref and each contributor are
+    drawn at full scale this frame within the LOD bound (or are frustum-out), the camera is inside the slab, and the
+    camera is outside the keep-out box.
+  - Rasterises the boxes into a 128×72 inner-conservative depth buffer with 8×8 tile hi-Z, then tests each
+    candidate ref's OBB before emission.
+- `occlusion_off` gpu_matrix variant; route CSV columns `occ_refs_culled`, `occ_draws_culled`, `occ_boxes`,
+  `occ_us`.
+- Builder: 72 cells, 1,285 frame refs → 739 with boxes, 2,548 boxes, 290 KB, 125 s wall on 14 threads (HOST).
+  - Why the other refs get no boxes: 371 have no solid interior and 165 fail validation.
+  - Skyrim houses have alpha-tested roof and window shells, which the GPU does not count as occluding. Their
+    interiors are therefore visible from eye level, and only small boxes survive.
+
+**Test.**
+- ctest 59/59 passes, including the new `test_occlusion`: buffer exactness cases, plus builder closed / open /
+  mirrored / inside-out cubes.
+- Fixed during the test: ray/triangle edge rounding let rays slip between two triangles of a closed mesh. It now uses
+  a 1e-6 barycentric tolerance, which can only cost boxes.
+- Vita build and `check_no_gl.sh` OK.
+- Oracle: 0 false culls on all 4 poses and 4 routes, and 0 unverified culls.
+
+**Measurement.**
+
+| HOST, final table, OSK_OCCLUSION 0 → 1 | mock draws avg | occ_us mean / p99 | world_ms median |
+|---|---|---|---|
+| riverwood_walk | 1133.8 → 1121.6 (−1.1%) | 133 / 549 µs | 0.179 → 0.302 |
+| riverwood_approach | 1510.0 → 1509.1 | 150 / 467 µs | 0.200 → 0.321 |
+| riverwood_whiterun_flythrough | 1460.4 → 1458.0 | 115 / 533 µs | 0.202 → 0.317 |
+| whiterun_plains_vista | 741.5 → 741.5 | 89 / 479 µs | 0.169 → 0.242 |
+
+- HOST riverwood_bridge pose: world build 123 → 215 µs for −3 draws / −625 tris.
+- Rejected boxes at the bridge: frustum 279, LOD bound 97, slab 81, off-screen 40; 6 boxes used.
+- **EMULATOR (Vita3K, muted; correctness only), gpu_matrix with baseline vs occlusion_off:**
+  - riverwood_bridge: 1166 draws / 520,494 tris vs 1168 / 521,111, i.e. 2 draws and 617 tris culled, identical to
+    HOST.
+  - riverwood_overlook: 1804 / 570,256 both.
+  - riverwood_walk and riverwood_approach completed with occlusion on. Walk culled avg 8.2 refs / 12.2 draws (max 117
+    draws), approach 0.8 / 0.9, the same as HOST.
+  - Only the known three "write protected region" Vita3K lines appeared. Emulator timings are not quoted.
+- **PREDICTED Vita CPU:**
+  - Method: HARDWARE riverwood_walk `world_ms` median 2.58–2.76 ms (runs 2–5) vs HOST 0.179 ms, so the world code
+    runs about ×15 slower on the Vita.
+  - Occlusion cost ≈ 1.3–2.3 ms/frame mean and ≈ 7–8 ms at p99. That is over the 1.5 ms budget.
+- **PREDICTED GPU win:** ≤ 0.6% of static tris on any route, i.e. < 0.2 ms of the ≈ 25 ms static cost, if vertex
+  time scales with tris. That is within the run-to-run noise.
+
+**Decision.**
+- **Rejected as a default.** The conservative box method culls ≤ 0.6% of static tris for a PREDICTED 1.3–2.3 ms of
+  CPU.
+- Occlusion is now **opt-in**: `OskAppConfig.occlusion_on`; osk-sim `OSK_OCCLUSION=1`; Vita
+  `ux0:data/opensk/occlusion.txt`. When it is off, occluders.osk is not even mounted, and nothing is published to
+  the data directory.
+- Kept: the contract, the tool, the runtime path, the oracle and the test, for a future attempt.
+- **Ceiling for any AABB-test occlusion scheme at these views** (perfect depth): 7–29% of static tris. The best
+  realistic scheme — planar opaque wall polygons extracted offline + terrain, ≈ 12–16% exact at the bridge, less at
+  128×72 inner-conservative — is PREDICTED at ≤ 1.5–3 ms GPU at the bridge and less elsewhere.
+- Occlusion therefore cannot close the 41 → 33 ms gap on its own. Vertex cost per drawn tri (E6 LOD aggressiveness,
+  static LOD switch distances) remains the bigger lever.
+- Raw data:
+  - HOST: osk-sim stdout (`OSK_OCC_ORACLE`, `OSK_OCC_VERBOSE`) and route CSVs.
+  - EMULATOR: gpu_matrix.csv + route CSVs, in the agent scratchpad (not committed; regenerate with the commands in
+    HANDOFF.md T-O1).

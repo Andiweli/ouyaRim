@@ -22,6 +22,10 @@ void mock_submit_terrain(u32 handle, const void *payload, const OskGpuTexture lt
 void mock_submit_forget(u32 handle);
 /* T-E6: camera for the per-mesh LOD selection (gfx/gfx_meshlod.h, same rule as gfx_submit.c). NULL = full detail. */
 void mock_submit_set_view(const OskFrameView *view);
+/* T-O1 occlusion oracle: payload of a mock handle (kind 1 mesh, 2 terrain, 0 none) and an item's triangle count
+ * after the per-mesh LOD choice mock_submit_frame makes. */
+const void *mock_submit_payload(u32 handle, u32 *kind);
+u32 mock_submit_item_tris(const OskDrawItem *it);
 /* Replays `list` (not modified). */
 void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out);
 

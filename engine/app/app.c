@@ -85,6 +85,7 @@ void osk_app_default_config(OskAppConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->data_root = "";
     cfg->world_form_id = 0x3C;
+    cfg->occlusion_lod_px = -1.0f;
     /* Riverwood, by the bridge (B2: map marker grid (5,-11) at 21941,-44792). */
     cfg->spawn[0] = 21600.f;
     cfg->spawn[1] = -45600.f;
@@ -2203,6 +2204,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (texture tails)", path);
         }
     }
+    if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
+        char path[512];
+        snprintf(path, sizeof path, "%soccluders.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (occluders)", path);
+        }
+    }
     mount("env.osk");
     mount("collision.osk");      /* OSKH static collision (B4) */
 
@@ -2227,6 +2237,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
     if (cfg->lod_radius_cells > 0.0f) wc.lod_radius_cells = cfg->lod_radius_cells;
+    wc.occlusion_enabled = cfg->occlusion_on ? 1u : 0u;
+    wc.occlusion_measure = cfg->occlusion_measure ? 1u : 0u;
+    if (cfg->occlusion_lod_px >= 0.0f) wc.occlusion_lod_px = cfg->occlusion_lod_px;
     OSK_LOGI("app: object LOD switch cells %.1f %.1f %.1f, radius %.1f", (double)wc.lod_switch_cells[0],
              (double)wc.lod_switch_cells[1], (double)wc.lod_switch_cells[2], (double)wc.lod_radius_cells);
     if ((r = osk_world_init(&wc)) != OSK_OK) { OSK_LOGE("app: world init failed (%d)", (int)r); return r; }
