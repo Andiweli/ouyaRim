@@ -34,7 +34,7 @@ typedef struct OskQuestTables {
     /* T-QUEST (quest_ai.osk, osk/records_ai.h): AI packages + condition pool, alias / scene / NPC package lists,
      * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
      * actions do not block, as before). */
-    const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref;
+    const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse;
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
@@ -334,7 +334,7 @@ typedef struct OskQuestAiStats {
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;
     u32 trig_enter, trig_leave, trig_checks;
     u32 anim_regs, anim_events_emulated;
-    u32 abstract_kills, activations;
+    u32 abstract_kills, activations, mounts;
     u32 update_us_max, update_us_last;
     u32 scene_pkg_blocking, scene_pkg_done;
     u32 load_events, unload_events;   /* OnLoad/OnCellLoad/OnCellAttach (and Unload/Detach) sent to scripted aliases */

@@ -180,6 +180,7 @@ struct Pack {
     bool vmad_frag = false;
     std::vector<OskRecCond> conds;
     std::unordered_map<int, OskRecPkaiInput> values;  // UNAM index -> value
+    std::unordered_map<int, std::string> names;       // input names (templates): UNAM index -> BNAM
     std::vector<Branch> tree;
 };
 
@@ -211,7 +212,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
 
     // ---- pass 1: records ----
     std::unordered_map<u32, Pack> packs;
-    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; };
+    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; u32 race = 0; };
+    std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
     std::unordered_set<u32> vmad_forms, furn_forms, door_bases;
@@ -227,7 +229,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         bool want = t == tag("PACK") || t == tag("NPC_") || t == tag("FLST") || t == tag("QUST") || t == tag("SCEN") ||
                     t == tag("IDLM") || t == tag("FURN") || t == tag("ACTI") || t == tag("DOOR") || t == tag("CONT") ||
                     t == tag("STAT") || t == tag("MSTT") || t == tag("FLOR") || t == tag("TACT") || t == tag("MISC") ||
-                    t == tag("LIGH");
+                    t == tag("LIGH") || t == tag("RACE");
         if (!want) continue;
         if (!lo.read(r, d)) continue;
         if (d.find(tag("VMAD"))) vmad_forms.insert(r.form_id);
@@ -246,10 +248,16 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             std::vector<int> unam;
             Branch *cur = nullptr;
             u32 citc_left = 0;
+            int name_idx = -1;
             for (const Subrecord &s : d.subs()) {
                 const u32 st = s.type;
                 if (st == tag("POBA") || st == tag("POEA") || st == tag("POCA")) { phase = 3; continue; }
                 if (phase == 3) continue;
+                if (phase == 2) {
+                    if (st == tag("UNAM") && s.size >= 1) name_idx = (int)(s8)s.data[0];
+                    else if (st == tag("BNAM") && name_idx >= 0) p.names[name_idx] = zstr(s);
+                    continue;
+                }
                 if (st == tag("VMAD")) {
                     // fragments present when the VMAD has bytes after the scripts block (cheap check: "Fragment" text)
                     for (u32 i = 0; i + 8 <= s.size; i++)
@@ -305,7 +313,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                         cur->type = branch_of(zstr(s));
                         citc_left = 0;
                     } else if (!cur) {
-                        if (st == tag("UNAM")) phase = 2;
+                        if (st == tag("UNAM")) { phase = 2; if (s.size >= 1) name_idx = (int)(s8)s.data[0]; }
                     } else if (st == tag("CITC") && s.size >= 4) citc_left = rd32(s.data);
                     else if (st == tag("CTDA")) {
                         OskRecCond c;
@@ -315,7 +323,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                     else if (st == tag("PNAM") && cur->type < 0) cur->proc = proc_of(zstr(s));
                     else if (st == tag("FNAM") && s.size >= 4) cur->fnam = rd32(s.data);
                     else if (st == tag("PKC2") && s.size >= 1) cur->inputs.push_back(s.data[0]);
-                    else if (st == tag("UNAM")) phase = 2;
+                    else if (st == tag("UNAM")) { phase = 2; if (s.size >= 1) name_idx = (int)(s8)s.data[0]; }
                     continue;
                 }
             }
@@ -325,8 +333,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 p.values[idx] = vals[i];
             }
             packs[r.form_id] = std::move(p);
+        } else if (t == tag("RACE")) {
+            if (d.zstring(tag("EDID")).find("Horse") != std::string::npos) horse_races.insert(r.form_id);
         } else if (t == tag("NPC_")) {
             Npc n;
+            if (const Subrecord *s = d.find(tag("RNAM")); s && s->size >= 4) n.race = ref(r, rd32(s->data));
             if (const Subrecord *s = d.find(tag("TPLT")); s && s->size >= 4) n.tplt = ref(r, rd32(s->data));
             if (const Subrecord *s = d.find(tag("ACBS")); s && s->size >= 20) n.tflags = (u16)(s->data[18] | (s->data[19] << 8));
             if (const Subrecord *s = d.find(tag("DPLT")); s && s->size >= 4) n.dplt = ref(r, rd32(s->data));
@@ -382,7 +393,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     TableBuilder pkai(OSK_FOURCC('P', 'K', 'A', 'I'), sizeof(OskRecPkai));
     std::set<u32> input_refs;  // refs named by inputs (for AREF)
     int proc_census[OSK_AIPROC_COUNT] = {};
-    int leaves_total = 0, inputs_total = 0, missing_inputs = 0, no_tree = 0;
+    int leaves_total = 0, inputs_total = 0, missing_inputs = 0, no_tree = 0, ride_horse = 0;
     for (auto &kv : packs) {
         const Pack &p = kv.second;
         // template chain
@@ -407,6 +418,16 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         row.flags = (u8)((p.quest ? OSK_PKAI_F_QUEST : 0) | (treep && treep != &p ? OSK_PKAI_F_TEMPLATE : 0) |
                          (p.vmad_frag ? OSK_PKAI_F_HAS_FRAGMENTS : 0) | (p.type == 19 ? OSK_PKAI_F_IS_TEMPLATE : 0));
         row.root_template = treep ? treep->form : 0;
+        // "Ride Horse if Possible?" (Bool input named by the template): the runtime mounts the actor on a nearby horse
+        if (treep)
+            for (const auto &nm : treep->names)
+                if (nm.second == "Ride Horse if Possible?")
+                    for (const Pack *q : chain) {
+                        auto it = q->values.find(nm.first);
+                        if (it == q->values.end()) continue;
+                        if (it->second.kind == OSK_AIIN_BOOL && it->second.a) { row.flags |= OSK_PKAI_F_RIDE_HORSE; ride_horse++; }
+                        break;
+                    }
         row.cond = add_conds(p.conds);
         std::vector<u32> leaves, inputs;
         if (!treep) no_tree++;
@@ -491,6 +512,17 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 if (std::find(out.begin(), out.end(), pk) == out.end()) out.push_back(pk);
         if (out.empty()) continue;
         npkg.add(npc, npkg.list(out, 1));
+    }
+
+    // ---- HRSE: horse actor bases (mounts for "Ride Horse if Possible?" packages) ----
+    TableBuilder hrse(OSK_FOURCC('H', 'R', 'S', 'E'), 4);
+    for (auto &kv : npcs) {
+        const Npc *n = &kv.second;
+        for (int i = 0; i < 8 && !n->race && n->tplt && npcs.count(n->tplt); i++) n = &npcs[n->tplt];
+        if (n->race && horse_races.count(n->race)) {
+            u32 race = n->race;
+            hrse.add(kv.first, race);
+        }
     }
 
     // ---- references: TRIG, DOOR, AREF ----
@@ -657,6 +689,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(trig.payload("quest_ai:TRIG"));
     R.payloads.push_back(door.payload("quest_ai:DOOR"));
     R.payloads.push_back(aref.payload("quest_ai:AREF"));
+    R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.counts["PKAI"] = (int)pkai.rows.size();
     R.counts["AICN"] = (int)ncond;
     R.counts["QAPK"] = (int)qapk.rows.size();
@@ -665,8 +698,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["TRIG"] = (int)trig.rows.size();
     R.counts["DOOR"] = (int)door.rows.size();
     R.counts["AREF"] = (int)aref.rows.size();
+    R.counts["HRSE"] = (int)hrse.rows.size();
 
     appendf(rep, "quest AI tables (T-QUEST, osk/records_ai.h)\n");
+    appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
                  "missing in the chain; index 255 = unused slot not counted), %u conditions in AICN\n", pkai.rows.size(), no_tree, leaves_total, inputs_total,
             missing_inputs, ncond);

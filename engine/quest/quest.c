@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -487,13 +488,39 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     s->stage = (s32)stage;
     s->flags |= QS_TOUCHED;
     qs->st.stages_set++;
+    /* The first log entry whose conditions pass (QSDT CTDA, e.g. MQ101 stage 10 on MQQuickstart) is the one that
+     * happens: its flags and its fragment. */
+    s32 log = -1;
     if (sg[k].log_count) {
-        const OskRecQuestLog *lg = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first;
-        if (lg->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags |= QS_COMPLETED;
-        if (lg->flags & OSK_QLOG_F_FAIL_QUEST) s->flags |= QS_FAILED;
+        log = 0;
+        const OskRecQcnd *qc = sg[k].log_count > 1 ? osk_q2_qcnd(qs, quest) : NULL;
+        const OskRecQuestLogCond *lc = qc ? (const OskRecQuestLogCond *)osk_rec_list(qs->t.qcnd, qc->logs, 4) : NULL;
+        if (lc) {
+            OskCondCtx ctx = {quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
+            for (log = 0; log < (s32)sg[k].log_count; log++) {
+                int pass = 1;
+                for (u32 c = 0; c < qc->logs.count; c++)
+                    if (lc[c].stage == stage && lc[c].log == (u32)log) { pass = osk_quest_cond_eval(qs, lc[c].cond, &ctx); break; }
+                if (pass) break;
+            }
+        }
+        if (log < (s32)sg[k].log_count) {
+            const OskRecQuestLog *lg = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + log;
+            if (lg->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags |= QS_COMPLETED;
+            if (lg->flags & OSK_QLOG_F_FAIL_QUEST) s->flags |= QS_FAILED;
+        }
+        if (sg[k].log_count < 2) log = -1; /* single entry: its fragment, whatever index the binding recorded */
     }
     if (qs->cfg.hooks.stage) qs->cfg.hooks.stage(qs->cfg.hooks.user, quest, stage);
-    if (qs->bind && osk_script_run_fragment(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage)) qs->st.fragments_started++;
+    u32 sid = qs->bind ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, log) : 0;
+    if (sid) qs->st.fragments_started++;
+    if (getenv("OSK_QUEST_TRACE")) {
+        OSK_LOGI("TRACE stage %s %u log %d (%u entries) fragment %u", osk_quest_edid(qs, quest), stage, log, sg[k].log_count, sid);
+        const OskScrBindForm *bf = qs->bind ? osk_script_bindings_find(qs->bind, quest) : NULL;
+        const OskScrBindFrag *fr = bf ? (const OskScrBindFrag *)((const u8 *)qs->bind + bf->frag_off) : NULL;
+        for (u32 i = 0; fr && i < bf->frag_count; i++)
+            if (fr[i].index == stage) OSK_LOGI("TRACE   frag kind %u index %u log %d", fr[i].kind, fr[i].index, fr[i].log);
+    }
     if (sg[k].flags & OSK_QSTAGE_F_SHUT_DOWN) {
         s->flags &= (u16)~QS_RUNNING;
     }

@@ -292,6 +292,47 @@ static int leaf_runnable(OskQuestSys *qs, AiActor *a, const OskRecPkaiLeaf *lf) 
     return conds_ok(qs, lf->cond, &ctx);
 }
 
+/* ---------------------------------------------------------------- horses ("Ride Horse if Possible?") */
+static int is_horse(const OskQuestSys *qs, u32 ref) {
+    u32 base = qs->t.hrse && ref ? osk_q_ref_base((OskQuestSys *)qs, ref) : 0;
+    return base && osk_rec_find(qs->t.hrse, base) != NULL;
+}
+static void set_mounted(OskQuestSys *qs, u32 horse, int on) {
+    AiActor *h = horse ? ai_find(qs, horse) : NULL;
+    if (h) h->mounted = (u8)on;
+}
+static void dismount(OskQuestSys *qs, AiActor *a) {
+    if (!a->mount) return;
+    set_mounted(qs, a->mount, 0);
+    a->mount = 0;
+}
+/* A horse for rider `a`: an enabled, living horse of one of the rider's quest aliases (the quest that gives the package)
+ * within 2048 units, not ridden by another tracked actor. Quest horses are aliases (MQ101 TulliusHorse, HadvarHorse). */
+static void mount_pick(OskQuestSys *qs, AiActor *a) {
+    if (a->mount || !a->quest || !qs->t.hrse || a->ref == OSK_PLAYER_REF) return;
+    Spot me;
+    if (!ref_spot(qs, a->ref, &me)) return;
+    int qi = osk_q_index(qs, a->quest);
+    const OskRecQust *q = qi < 0 ? NULL : &qs->qrows[qi];
+    u32 n = q ? q->aliases.count : 0;
+    u32 best = 0;
+    f32 bd = 2048.f;
+    for (u32 al = 0; al < n; al++) {
+        u32 h = qs->alias_fill[q->aliases.first + al];
+        if (!h || h == a->ref || !is_horse(qs, h) || ref_dead(qs, h) || osk_quest_ref_disabled(qs, h)) continue;
+        int taken = 0;
+        for (u32 i = 0; i < OSK_Q_AI_MAX && !taken; i++) taken = qs->ai[i].ref && qs->ai[i].mount == h;
+        Spot hs;
+        if (taken || !ref_spot(qs, h, &hs) || !same_space(hs.world, hs.cell, me.world, me.cell)) continue;
+        f32 d = dist2d(hs.pos, me.pos);
+        if (d < bd) { bd = d; best = h; }
+    }
+    if (!best) return;
+    a->mount = best;
+    set_mounted(qs, best, 1);
+    qs->ai_st.mounts++;
+}
+
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     a->t = 0;
@@ -306,6 +347,13 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
     const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
     a->proc = lf->proc;
+    {
+        int rides = (p->flags & OSK_PKAI_F_RIDE_HORSE) &&
+                    (a->proc == OSK_AIPROC_TRAVEL || a->proc == OSK_AIPROC_PATROL || a->proc == OSK_AIPROC_ESCORT ||
+                     a->proc == OSK_AIPROC_FOLLOW || a->proc == OSK_AIPROC_FOLLOW_TO || a->proc == OSK_AIPROC_FIND);
+        if (rides) mount_pick(qs, a);
+        else dismount(qs, a);
+    }
     Spot loc, tgt;
     u32 loc_ref = 0, tgt_ref = 0;
     int have_loc = 0, have_tgt = 0;
@@ -402,6 +450,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
         if (door) {
             set_logical(qs, a->ref, door->dest_pos, door->dest_world, door->dest_cell);
             qs->ai_st.door_hops++;
+            dismount(qs, a); /* the horse stays outside */
             return 0;
         }
         memcpy(cur.pos, tgt, 12);
@@ -412,6 +461,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
         cur.pos[2] += (tgt[2] - cur.pos[2]) * k;
     }
     set_logical(qs, a->ref, cur.pos, cur.world, cur.cell);
+    if (a->mount) set_logical(qs, a->mount, cur.pos, cur.world, cur.cell);
     a->moving = 1;
     qs->ai_st.moves_logical++;
     return here && dist2d(cur.pos, a->goal) <= radius;
@@ -676,12 +726,19 @@ static void scan(OskQuestSys *qs) {
         for (u32 k = 0; k < nwant && !keep; k++) keep = want[k] == a->ref;
         if (keep) continue;
         if (a->pkg && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
+        dismount(qs, a);
         memset(a, 0, sizeof *a);
         qs->ai_st.tracked--;
     }
     for (u32 k = 0; k < nwant; k++) {
         AiActor *a = ai_add(qs, want[k]);
         if (a) a->seen = 1;
+    }
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) qs->ai[i].mounted = 0;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        AiActor *a = &qs->ai[i];
+        if (a->mount && (ref_dead(qs, a->mount) || osk_quest_ref_disabled(qs, a->mount))) a->mount = 0;
+        if (a->ref && a->mount) set_mounted(qs, a->mount, 1);
     }
 }
 
@@ -702,8 +759,11 @@ static void load_event(OskQuestSys *qs, const AiLoad *l, int loaded) {
     if (loaded) qs->ai_st.load_events++; else qs->ai_st.unload_events++;
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE load %s quest %s alias %u ref %08X", loaded ? "on" : "off", osk_quest_edid(qs, l->quest), l->alias, l->ref);
 }
+#define LOAD_EVENTS_PER_SCAN 24 /* transitions per scan (<= 3 VM events each): a new game loads ~300 at once */
 static void load_scan(OskQuestSys *qs) {
     if (!qs->bind) return;
+    u32 sent = 0;
+    qs->load_backlog = 0;
     for (u32 i = 0; i < qs->nload; i++) qs->load[i].seen = 0;
     for (u32 qi = 0; qi < qs->nquest; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
@@ -729,7 +789,12 @@ static void load_scan(OskQuestSys *qs) {
             if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; }
             if (!ref || !osk_q_refl(qs, ref) || ref == OSK_PLAYER_REF) continue; /* refs with a known placement only */
             int now = osk_q_ref_loaded(qs, ref); /* the cell: disabled refs get OnCellLoad too, not OnLoad */
-            if (now != l->loaded) { l->loaded = (u8)now; load_event(qs, l, now); }
+            if (now != l->loaded) {
+                if (sent >= LOAD_EVENTS_PER_SCAN) { qs->load_backlog = 1; continue; } /* next update */
+                sent++;
+                l->loaded = (u8)now;
+                load_event(qs, l, now);
+            }
         }
     }
     for (u32 i = 0; i < qs->nload;) {
@@ -756,20 +821,59 @@ static int trig_inside(const OskRecTrig *t, const f32 p[3]) {
     for (int j = 0; j < 3; j++) l[j] = t->rot[0 * 3 + j] * d[0] + t->rot[1 * 3 + j] * d[1] + t->rot[2 * 3 + j] * d[2];
     return fabsf(l[0]) <= t->half[0] + 16.f && fabsf(l[1]) <= t->half[1] + 16.f && fabsf(l[2]) <= t->half[2] + 64.f;
 }
-static void trig_near_refresh(OskQuestSys *qs) {
-    qs->ntrig_near = 0;
-    memcpy(qs->trig_near_pos, qs->player_pos, 12);
-    qs->trig_near_world = qs->player_world;
-    qs->trig_near_cell = qs->player_cell;
-    qs->trig_near_valid = 1;
+/* Grid of trigger volumes: (space, 4096-unit cell) -> rows; interiors use cell (0, 0) of their space. */
+#define TRIG_CELL 4096.f
+#define TRIG_CELL2 65536.f /* second level for volumes wider than 2x2 cells (stored with gx/gy + TRIG_L2) */
+#define TRIG_L2 20000
+#define TRIG_BIG (-32768)
+static u32 space_key(u32 world, u32 cell) { return cell ? cell : (world | 0x80000000u); }
+static int tcell_cmp(const AiTrigCell *a, u32 space, s16 gx, s16 gy) {
+    if (a->space != space) return a->space < space ? -1 : 1;
+    if (a->gx != gx) return a->gx < gx ? -1 : 1;
+    if (a->gy != gy) return a->gy < gy ? -1 : 1;
+    return 0;
+}
+static void trig_grid_build(OskQuestSys *qs) {
+    qs->ntrig_grid = 0;
+    if (!qs->t.trig) return;
     const OskRecTableHeader *h = th(qs->t.trig);
-    for (u32 i = 0; i < h->count && qs->ntrig_near < OSK_Q_TRIG_NEAR; i++) {
+    u32 dropped = 0;
+    for (u32 i = 0; i < h->count; i++) {
         const OskRecTrig *t = trig_at(qs, i, NULL);
-        if (!same_space(t->world, t->cell, qs->player_world, qs->player_cell)) continue;
-        f32 reach = 4096.f + fmaxf(t->half[0], fmaxf(t->half[1], t->half[2]));
-        if (!qs->player_cell && dist2d(t->pos, qs->player_pos) > reach) continue;
-        qs->trig_near[qs->ntrig_near++] = i;
+        u32 sp = space_key(t->world, t->cell);
+        f32 r = t->cell ? 0.f : sqrtf(t->half[0] * t->half[0] + t->half[1] * t->half[1] + t->half[2] * t->half[2]) + 64.f;
+        s32 x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        if (!t->cell) {
+            x0 = (s32)floorf((t->pos[0] - r) / TRIG_CELL), x1 = (s32)floorf((t->pos[0] + r) / TRIG_CELL);
+            y0 = (s32)floorf((t->pos[1] - r) / TRIG_CELL), y1 = (s32)floorf((t->pos[1] + r) / TRIG_CELL);
+            if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4) {
+                x0 = (s32)floorf((t->pos[0] - r) / TRIG_CELL2) + TRIG_L2, x1 = (s32)floorf((t->pos[0] + r) / TRIG_CELL2) + TRIG_L2;
+                y0 = (s32)floorf((t->pos[1] - r) / TRIG_CELL2) + TRIG_L2, y1 = (s32)floorf((t->pos[1] + r) / TRIG_CELL2) + TRIG_L2;
+                if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4) x0 = x1 = y0 = y1 = TRIG_BIG; /* huge: checked from anywhere in its space */
+            }
+        }
+        for (s32 x = x0; x <= x1; x++)
+            for (s32 y = y0; y <= y1; y++) {
+                if (qs->ntrig_grid >= OSK_Q_TRIG_GRID) { dropped++; continue; }
+                AiTrigCell c = {sp, (s16)x, (s16)y, i};
+                u32 k = qs->ntrig_grid++;
+                while (k && tcell_cmp(&qs->trig_grid[k - 1], c.space, c.gx, c.gy) > 0) { qs->trig_grid[k] = qs->trig_grid[k - 1]; k--; }
+                qs->trig_grid[k] = c;
+            }
     }
+    if (dropped) OSK_LOGW("quest AI: trigger grid full, %u volume cells dropped", dropped);
+}
+/* Rows of the grid cell (space, gx, gy): [*first, *first + return) */
+static u32 trig_grid_find(const OskQuestSys *qs, u32 space, s16 gx, s16 gy, u32 *first) {
+    u32 lo = 0, hi = qs->ntrig_grid;
+    while (lo < hi) {
+        u32 m = (lo + hi) / 2;
+        if (tcell_cmp(&qs->trig_grid[m], space, gx, gy) < 0) lo = m + 1; else hi = m;
+    }
+    u32 n = 0;
+    while (lo + n < qs->ntrig_grid && !tcell_cmp(&qs->trig_grid[lo + n], space, gx, gy)) n++;
+    *first = lo;
+    return n;
 }
 static int trig_in_find(const OskQuestSys *qs, u32 trig, u32 ref) {
     for (u32 i = 0; i < qs->ntrig_in; i++) if (qs->trig_in[i].trig == trig && qs->trig_in[i].ref == ref) return (int)i;
@@ -781,34 +885,43 @@ static void trig_event(OskQuestSys *qs, u32 trig, u32 who, u32 name) {
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, trig, 0);
     osk_script_send_event(qs->vm, osk_script_obj(trig, 0), name, &arg, 1);
 }
+static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, u32 row) {
+    u32 form;
+    const OskRecTrig *t = trig_at(qs, row, &form);
+    qs->ai_st.trig_checks++;
+    int in = trig_inside(t, s->pos) && !trig_disabled(qs, form, t);
+    int was = trig_in_find(qs, form, ref);
+    if (in && was < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
+        qs->trig_in[qs->ntrig_in].trig = form;
+        qs->trig_in[qs->ntrig_in].ref = ref;
+        qs->ntrig_in++;
+        qs->ai_st.trig_enter++;
+        trig_event(qs, form, ref, qs->n_ontriggerenter);
+    } else if (!in && was >= 0) {
+        qs->trig_in[was] = qs->trig_in[--qs->ntrig_in];
+        qs->ai_st.trig_leave++;
+        trig_event(qs, form, ref, qs->n_ontriggerleave);
+    }
+}
 static void trig_check_ref(OskQuestSys *qs, u32 ref) {
     Spot s;
     if (!ref_spot(qs, ref, &s)) return;
-    if (!same_space(s.world, s.cell, qs->player_world, qs->player_cell)) return;
-    for (u32 k = 0; k < qs->ntrig_near; k++) {
-        u32 form;
-        const OskRecTrig *t = trig_at(qs, qs->trig_near[k], &form);
-        qs->ai_st.trig_checks++;
-        int in = trig_inside(t, s.pos) && !trig_disabled(qs, form, t);
-        int was = trig_in_find(qs, form, ref);
-        if (in && was < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
-            qs->trig_in[qs->ntrig_in].trig = form;
-            qs->trig_in[qs->ntrig_in].ref = ref;
-            qs->ntrig_in++;
-            qs->ai_st.trig_enter++;
-            trig_event(qs, form, ref, qs->n_ontriggerenter);
-        } else if (!in && was >= 0) {
-            qs->trig_in[was] = qs->trig_in[--qs->ntrig_in];
-            qs->ai_st.trig_leave++;
-            trig_event(qs, form, ref, qs->n_ontriggerleave);
-        }
+    u32 sp = space_key(s.world, s.cell);
+    s16 gx = s.cell ? 0 : (s16)floorf(s.pos[0] / TRIG_CELL), gy = s.cell ? 0 : (s16)floorf(s.pos[1] / TRIG_CELL);
+    u32 first, n = trig_grid_find(qs, sp, gx, gy, &first);
+    for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, qs->trig_grid[first + k].row);
+    if (!s.cell) {
+        n = trig_grid_find(qs, sp, (s16)((s32)floorf(s.pos[0] / TRIG_CELL2) + TRIG_L2), (s16)((s32)floorf(s.pos[1] / TRIG_CELL2) + TRIG_L2), &first);
+        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, qs->trig_grid[first + k].row);
+        n = trig_grid_find(qs, sp, TRIG_BIG, TRIG_BIG, &first);
+        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, qs->trig_grid[first + k].row);
     }
-    /* left the space: leave every volume of the old one */
+    /* volumes it was in that are not listed in this cell (moved away / other space): leave */
     for (u32 i = 0; i < qs->ntrig_in;) {
         if (qs->trig_in[i].ref != ref) { i++; continue; }
         int row = osk_q_trig_row(qs, qs->trig_in[i].trig);
         const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
-        if (t && same_space(t->world, t->cell, s.world, s.cell)) { i++; continue; }
+        if (t && same_space(t->world, t->cell, s.world, s.cell) && trig_inside(t, s.pos)) { i++; continue; }
         u32 tf = qs->trig_in[i].trig;
         qs->trig_in[i] = qs->trig_in[--qs->ntrig_in];
         qs->ai_st.trig_leave++;
@@ -816,13 +929,14 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
     }
 }
 static void triggers_update(OskQuestSys *qs) {
-    if (!qs->t.trig) return;
-    if (!qs->trig_near_valid || qs->trig_near_world != qs->player_world || qs->trig_near_cell != qs->player_cell ||
-        dist2d(qs->trig_near_pos, qs->player_pos) > 1024.f)
-        trig_near_refresh(qs);
+    if (!qs->ntrig_grid) return;
     trig_check_ref(qs, OSK_PLAYER_REF);
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
-        if (qs->ai[i].ref && qs->ai[i].ref != OSK_PLAYER_REF) trig_check_ref(qs, qs->ai[i].ref);
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        const AiActor *a = &qs->ai[i];
+        if (!a->ref || a->ref == OSK_PLAYER_REF) continue;
+        trig_check_ref(qs, a->ref);
+        if (a->mount && !ai_find(qs, a->mount)) trig_check_ref(qs, a->mount); /* untracked horse under a rider */
+    }
 }
 
 u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
@@ -855,24 +969,50 @@ void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender) {
 }
 
 /* ---------------------------------------------------------------- update */
+/* OSK_AI_TRACE=ref,ref,... (hex): log those actors' AI state every 2 s of game time (debugging aid) */
+static void ai_trace(OskQuestSys *qs, f32 dt) {
+    static int init;
+    static u32 refs[16], n;
+    static f32 t;
+    if (!init) {
+        init = 1;
+        const char *e = getenv("OSK_AI_TRACE");
+        while (e && *e && n < 16) {
+            char *end;
+            u32 v = (u32)strtoul(e, &end, 16);
+            if (end == e) break;
+            refs[n++] = v;
+            e = *end ? end + 1 : end;
+        }
+    }
+    if (!n || (t -= dt) > 0.f) return;
+    t = 2.f;
+    char buf[320];
+    for (u32 i = 0; i < n; i++) {
+        osk_q_ai_debug(qs, refs[i], buf, sizeof buf);
+        OSK_LOGI("AITRACE %08X %s", refs[i], buf);
+    }
+}
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     if (qs->t.pkai) {
         if ((qs->ai_scan_t -= dt) <= 0.f) { qs->ai_scan_t = AI_SCAN_PERIOD; scan(qs); load_scan(qs); }
+        else if (qs->load_backlog) load_scan(qs);
         u32 evals = 0;
         for (u32 n = 0; n < OSK_Q_AI_MAX; n++) {
             AiActor *a = &qs->ai[(qs->ai_rr + n) % OSK_Q_AI_MAX];
             if (!a->ref) continue;
             a->eval_t -= dt;
             if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate(qs, a); evals++; }
-            if (ref_dead(qs, a->ref)) continue;
+            if (ref_dead(qs, a->ref) || a->mounted) continue; /* a ridden horse goes where its rider goes */
             leaf_step(qs, a, dt);
         }
         qs->ai_rr = (qs->ai_rr + 7u) % OSK_Q_AI_MAX;
     }
     if ((qs->trig_t -= dt) <= 0.f) { qs->trig_t = TRIG_PERIOD; triggers_update(qs); }
     anim_update(qs, dt);
+    ai_trace(qs, dt);
     u32 us = (u32)(osk_time_us() - t0);
     qs->ai_st.update_us_last = us;
     if (us > qs->ai_st.update_us_max) qs->ai_st.update_us_max = us;
@@ -919,7 +1059,14 @@ void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 row) {
 
 void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap) {
     AiActor *a = ref ? ai_find(qs, ref) : NULL;
-    if (!a) { snprintf(buf, cap, "not tracked"); return; }
+    if (!a) {
+        Spot cur;
+        int ok = ref_spot(qs, ref, &cur);
+        snprintf(buf, cap, "not tracked (actor %d disabled %d dead %d tracked %u) at (%.0f %.0f %.0f) w%X c%X ok %d", is_actor(qs, ref),
+                 osk_quest_ref_disabled(qs, ref), ref_dead(qs, ref), qs->ai_st.tracked, (double)cur.pos[0], (double)cur.pos[1],
+                 (double)cur.pos[2], cur.world, cur.cell, ok);
+        return;
+    }
     Spot cur;
     int ok = ref_spot(qs, ref, &cur);
     snprintf(buf, cap, "pkg %08X src %u scene %08X act %d leaf %u proc %u kind %u done %u t %.1f goal (%.0f %.0f %.0f) w%X c%X "
@@ -1186,6 +1333,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->trig && !tab_ok(t->trig, OSK_FOURCC('T', 'R', 'I', 'G'), sizeof(OskRecTrig))) t->trig = NULL;
     if (t->door && !tab_ok(t->door, OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor))) t->door = NULL;
     if (t->aref && !tab_ok(t->aref, OSK_FOURCC('A', 'R', 'E', 'F'), sizeof(OskRecAiRef))) t->aref = NULL;
+    if (t->hrse && !tab_ok(t->hrse, OSK_FOURCC('H', 'R', 'S', 'E'), 4)) t->hrse = NULL;
     qs->n_onpackagestart = osk_script_name(qs->vm, "onpackagestart");
     qs->n_onpackageend = osk_script_name(qs->vm, "onpackageend");
     qs->n_onpackagechange = osk_script_name(qs->vm, "onpackagechange");
@@ -1199,10 +1347,11 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_oncellattach = osk_script_name(qs->vm, "oncellattach");
     qs->n_onunload = osk_script_name(qs->vm, "onunload");
     qs->n_oncelldetach = osk_script_name(qs->vm, "oncelldetach");
+    trig_grid_build(qs);
     u32 bound = 0;
     for (u32 i = 0; i < sizeof kAiNatives / sizeof kAiNatives[0]; i++)
         bound += osk_script_bind_native(qs->vm, kAiNatives[i].cls, kAiNatives[i].fn, kAiNatives[i].f, qs) == OSK_OK;
-    OSK_LOGI("quest AI: %u natives; tables PKAI %u, AICN %u, QAPK %u, SCAP %u, NPKG %u, TRIG %u, DOOR %u, AREF %u", bound,
+    OSK_LOGI("quest AI: %u natives; trigger grid %u; tables PKAI %u, AICN %u, QAPK %u, SCAP %u, NPKG %u, TRIG %u, DOOR %u, AREF %u", bound, qs->ntrig_grid,
              t->pkai ? th(t->pkai)->count : 0u, t->aicn ? th(t->aicn)->count : 0u, t->qapk ? th(t->qapk)->count : 0u,
              t->scap ? th(t->scap)->count : 0u, t->npkg ? th(t->npkg)->count : 0u, t->trig ? th(t->trig)->count : 0u,
              t->door ? th(t->door)->count : 0u, t->aref ? th(t->aref)->count : 0u);
@@ -1214,7 +1363,6 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->anim, 0, sizeof qs->anim);
     qs->nload = 0;
     qs->ntrig_in = 0;
-    qs->trig_near_valid = 0;
     qs->ai_scan_t = 0.f;
     qs->player_controls = 0;
     qs->player_ai_driven = 0;

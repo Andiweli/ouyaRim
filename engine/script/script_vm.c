@@ -79,6 +79,7 @@ typedef struct Defer {
     u8 kind, argc;
     u16 alias;   /* DF_EVENT: target alias; DF_FRAGMENT: fragment kind */
     u16 index;   /* DF_FRAGMENT: fragment index */
+    s16 log;     /* DF_FRAGMENT: quest stage log entry (-1 = any) */
     u32 form;    /* object form id: the ordering key */
     u32 src;     /* DF_ATTACH: bindings form; DF_EVENT_TO: instance handle */
     u32 name;    /* DF_EVENT / DF_EVENT_TO: event name */
@@ -888,6 +889,10 @@ static int push_frame(OskScriptVM *vm, Stack *st, ClassRT *c, const OskScrFunc *
     return 0;
 }
 
+static int stack_free_any(const OskScriptVM *vm) {
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) if (vm->stacks[i].state == ST_FREE) return 1;
+    return 0;
+}
 static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
         Stack *st = &vm->stacks[i];
@@ -1383,7 +1388,9 @@ static void bind_builtins(OskScriptVM *vm) {
 }
 
 static int bound_ready(OskScriptVM *vm, const void *bindings, u32 src_form);
-static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 kind, u16 index);
+static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 kind, u16 index, s32 log);
+static u32 run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index, s32 log,
+                        const OskScriptValue *args, u32 argc);
 
 /* T-P4: runs queued engine calls whose classes have arrived, oldest first; a call still waiting blocks the later calls
  * on the same object only. */
@@ -1395,10 +1402,11 @@ static u32 process_deferred(OskScriptVM *vm) {
         for (u32 k = 0; k < nb && !blk; k++) blk = blocked[k] == d->form;
         int ready = 0;
         if (!blk) {
-            if (!vm->async) ready = 1;
+            if (d->kind == DF_FRAGMENT && !stack_free_any(vm)) ready = 0; /* every thread busy: keep it queued */
+            else if (!vm->async) ready = 1;
             else if (d->kind == DF_ATTACH) ready = bound_ready(vm, d->bindings, d->src);
             else if (d->kind == DF_FRAGMENT) {
-                const OskScrBindFrag *fg = frag_find(d->bindings, d->form, d->alias, d->index);
+                const OskScrBindFrag *fg = frag_find(d->bindings, d->form, d->alias, d->index, d->log);
                 ready = !fg || class_ready(vm, fg->class_name);
             } else ready = 1;
         }
@@ -1418,7 +1426,7 @@ static u32 process_deferred(OskScriptVM *vm) {
         case DF_ATTACH: osk_script_attach_bound_as(vm, op.bindings, op.src, op.form); break;
         case DF_EVENT: osk_script_send_event(vm, osk_script_obj(op.form, op.alias), op.name, op.args, op.argc); break;
         case DF_EVENT_TO: osk_script_send_event_to(vm, op.src, op.name, op.args, op.argc); break;
-        case DF_FRAGMENT: osk_script_run_fragment_args(vm, op.bindings, op.form, op.alias, op.index, op.args, op.argc); break;
+        case DF_FRAGMENT: run_fragment(vm, op.bindings, op.form, op.alias, op.index, op.log, op.args, op.argc); break;
         default: break;
         }
         vm->defer_bypass = 0;
@@ -1546,12 +1554,12 @@ static int bound_ready(OskScriptVM *vm, const void *bindings, u32 src_form) {
     return ok;
 }
 
-static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 kind, u16 index) {
+static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 kind, u16 index, s32 log) {
     const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
     if (!f) return NULL;
     const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)bindings + f->frag_off);
     for (u32 i = 0; i < f->frag_count; i++)
-        if (fr[i].kind == kind && fr[i].index == index) return &fr[i];
+        if (fr[i].kind == kind && fr[i].index == index && (log < 0 || fr[i].log == log)) return &fr[i];
     return NULL;
 }
 
@@ -1599,33 +1607,41 @@ u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, 
 
 u32 osk_script_run_fragment_args(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index,
                                  const OskScriptValue *args, u32 argc) {
+    return run_fragment(vm, bindings, form_id, kind, index, -1, args, argc);
+}
+u32 osk_script_run_fragment_log(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index, s32 log) {
+    return run_fragment(vm, bindings, form_id, kind, index, log, NULL, 0);
+}
+static u32 run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index, s32 log,
+                        const OskScriptValue *args, u32 argc) {
     const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
     if (!f) return 0;
-    if (vm->async && !vm->defer_bypass) {
-        const OskScrBindFrag *fg = frag_find(bindings, form_id, kind, index);
-        if (!fg) return 0;
-        if (obj_deferred(vm, form_id) || !class_ready(vm, fg->class_name)) {
-            Defer *d = defer_push(vm, DF_FRAGMENT, form_id, args, argc);
-            if (d) {
-                d->alias = kind;
-                d->index = index;
-                d->bindings = bindings;
-                return OSK_SCRIPT_STACK_DEFERRED;
-            }
+    const OskScrBindFrag *fg = frag_find(bindings, form_id, kind, index, log);
+    if (!fg) return 0;
+    /* Queue it (in order per object) while its class is still loading (T-P4) or while every script thread is busy (a
+     * new game starts hundreds of quests at once): a dropped stage fragment breaks the quest. */
+    if (!vm->defer_bypass && (obj_deferred(vm, form_id) || !stack_free_any(vm) ||
+                              (vm->async && !class_ready(vm, fg->class_name)))) {
+        Defer *d = defer_push(vm, DF_FRAGMENT, form_id, args, argc);
+        if (d) {
+            d->alias = kind;
+            d->index = index;
+            d->log = (s16)log;
+            d->bindings = bindings;
+            return OSK_SCRIPT_STACK_DEFERRED;
+        }
+        if (vm->async) { /* queue full: load the class now */
             u32 id = 0;
-            WITH_SYNC_CLASSES(id = osk_script_run_fragment_args(vm, bindings, form_id, kind, index, args, argc));
+            WITH_SYNC_CLASSES(id = run_fragment(vm, bindings, form_id, kind, index, log, args, argc));
             return id;
         }
+        OSK_LOGW("script: deferred queue full, fragment %08X %u/%u dropped", form_id, kind, index);
+        return 0;
     }
-    const OskScrBindFrag *fr = (const OskScrBindFrag *)((const u8 *)bindings + f->frag_off);
-    for (u32 i = 0; i < f->frag_count; i++) {
-        if (fr[i].kind != kind || fr[i].index != index) continue;
-        OskScriptInst inst = find_instance(vm, form_id, 0, fr[i].class_name);
-        if (!inst) inst = osk_script_instance_create(vm, form_id, 0, fr[i].class_name);
-        if (!inst) return 0;
-        return osk_script_call(vm, inst, fr[i].func_name, args, argc);
-    }
-    return 0;
+    OskScriptInst inst = find_instance(vm, form_id, 0, fg->class_name);
+    if (!inst) inst = osk_script_instance_create(vm, form_id, 0, fg->class_name);
+    if (!inst) return 0;
+    return osk_script_call(vm, inst, fg->func_name, args, argc);
 }
 
 /* ------------------------------------------------------------------------------------------------ */

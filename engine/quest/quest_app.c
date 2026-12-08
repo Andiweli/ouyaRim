@@ -241,6 +241,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.trig = ai_table(OSK_FOURCC('T', 'R', 'I', 'G'));
         qc.tables.door = ai_table(OSK_FOURCC('D', 'O', 'O', 'R'));
         qc.tables.aref = ai_table(OSK_FOURCC('A', 'R', 'E', 'F'));
+        qc.tables.hrse = ai_table(OSK_FOURCC('H', 'R', 'S', 'E')); /* optional (quest_ai.osk before mounts: absent) */
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;
@@ -251,6 +252,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     sc.mem = G.vm_mem;
     sc.mem_size = G.vm_mem_size;
     sc.max_events = 1024;
+    sc.max_deferred = 512; /* a new game queues hundreds of start-up fragments while every thread is busy */
     sc.load_class = load_class;
     sc.class_request = class_request; /* T-P4: used once async classes are on (end of init) */
     sc.form_is_a = osk_quest_vm_form_is_a;

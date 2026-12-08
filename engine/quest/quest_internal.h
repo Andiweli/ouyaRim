@@ -58,7 +58,7 @@ typedef struct SceneRun {
 /* T-QUEST: AI package runtime (quest_ai.c) */
 #define OSK_Q_AI_MAX 96
 #define OSK_Q_TRIG_IN 128
-#define OSK_Q_TRIG_NEAR 256
+#define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
 #define OSK_Q_ANIM_REGS 48
 enum { AI_SRC_NONE = 0, AI_SRC_NPC = 1, AI_SRC_ALIAS = 2, AI_SRC_SCENE = 3 };
 typedef struct AiActor {
@@ -69,7 +69,7 @@ typedef struct AiActor {
     s16 scene_act;      /* action row index in the scene */
     u8 src, leaf;       /* AI_SRC_*, current leaf */
     u8 done, proc, moving, seen;  /* package complete; OSK_AIPROC_* of the leaf; moving logically; tracked this scan */
-    u8 speed, kind, live, pad;
+    u8 speed, kind, live, mounted; /* ...; mounted: this actor is the horse of a tracked rider */
     f32 t, eval_t;      /* time in the leaf, time until the next re-evaluation */
     u32 target;         /* target / furniture / patrol node ref */
     u32 node;           /* patrol: current node */
@@ -77,8 +77,10 @@ typedef struct AiActor {
     u32 goal_world, goal_cell;
     f32 radius;
     u32 done_pkg;       /* last completed package (kept done while it stays selected) */
+    u32 mount;          /* horse ridden for a "Ride Horse if Possible?" package (moves with the rider) */
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
+typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
 #define OSK_Q_LOAD_MAX 512
 typedef struct AiLoad { u32 quest, ref; u16 alias; u8 loaded, seen; } AiLoad; /* scripted alias: its ref's load state */
 typedef struct AiAnimReg {
@@ -148,15 +150,13 @@ struct OskQuestSys {
     u32 ai_rr;               /* round-robin cursor for time slicing */
     AiTrigIn trig_in[OSK_Q_TRIG_IN];
     u32 ntrig_in;
-    u32 trig_near[OSK_Q_TRIG_NEAR];   /* TRIG row indices near the player (refreshed when the player moves 1024+) */
-    u32 ntrig_near;
-    f32 trig_near_pos[3];
-    u32 trig_near_world, trig_near_cell;
-    u8 trig_near_valid;
+    AiTrigCell trig_grid[OSK_Q_TRIG_GRID];
+    u32 ntrig_grid;
     f32 trig_t;
     AiAnimReg anim[OSK_Q_ANIM_REGS];
     AiLoad load[OSK_Q_LOAD_MAX];
     u32 nload;
+    u8 load_backlog;        /* load transitions left for the next update (rate limit) */
     u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach;
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
