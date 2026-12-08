@@ -45,7 +45,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1 ;;
     --file) case "$2" in *=*) extra+=("$2") ;; *) echo "--file needs NAME=CONTENT" >&2; exit 2 ;; esac; shift ;;
     --tag) tag="_$2"; shift ;;
-    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR>1 && !/^#/{exit} NR>1' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
