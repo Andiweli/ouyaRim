@@ -93,6 +93,8 @@ f32 osk_hud_text_width(const char *font, f32 px, const char *s);
 /* Appends the glyph quads of `s` in the baked font closest to `px` to `o` (box x, y = top-left, width w; align 0 left,
  * 1 right, 2 centre), for menus / subtitles in the original font. Returns 0, or -1 without art. */
 int osk_hud_text(OskHudList *o, const char *font, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s);
+/* Same, in a baked text box of the original layout ("text_subtitle", "text_rollover", ...; colour 0 = the box's). */
+int osk_hud_anchor_text(OskHudList *o, const char *anchor, u32 rgba, const char *s);
 /* Builds this frame's primitives (draw order = list order: rects, then texts). */
 void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *out);
 /* Compass helper (exposed for tests): screen x of a bearing, or -1 when outside the strip. */

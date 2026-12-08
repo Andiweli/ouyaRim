@@ -71,9 +71,30 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
 
+static int s_hud_img[4];
+static OskHudList s_text_list; /* T-HUD scratch for menu / dialogue text in the original font */
+
+static void flush_text_list(void) {
+    for (u32 i = 0; i < s_text_list.quad_count; i++) {
+        const OskHudQuad *q = &s_text_list.quads[i];
+        if (q->image < 4) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+    }
+    s_text_list.quad_count = 0;
+}
+
+/* One line of menu text: the original $EverywhereMediumFont when hud.osk is loaded (debug font otherwise). The UI
+ * lays out on a 12x16 debug-glyph grid; the Skyrim font is narrower, so lines start at the same x. */
+static void sky_text(int x, int y, u32 rgba, const char *s) {
+    s_text_list.quad_count = 0;
+    if (osk_hud_text(&s_text_list, "$EverywhereMediumFont", 16.5f, (f32)x - 1.5f, (f32)y - 3.f, 950.f - (f32)x, 0, rgba, s) == 0)
+        flush_text_list();
+    else
+        osk_gfx_debug_text(x, y, rgba, "%s", s);
+}
+
 static void ui_text(void *user, int x, int y, u32 rgba, const char *s) {
     (void)user;
-    osk_gfx_debug_text(x, y, rgba, "%s", s);
+    sky_text(x, y, rgba, s);
 }
 
 /* ------------------------------------------------------------------ session (U1) */
@@ -376,7 +397,6 @@ static void auto_run_check(OskRouteState route, int gm) {
 /* T-HUD: the baked original HUD (hud.osk from `osk-hud bake`, optional). Kept in memory for the process lifetime;
  * its two images are copied to CDRAM once. Without the file (or with ux0:data/opensk/hud_rect.txt) the rect HUD
  * stays in use. */
-static int s_hud_img[4];
 static void hud_art_load(void) {
     FILE *t = fopen("ux0:data/opensk/hud_rect.txt", "r");
     if (t) {
@@ -718,18 +738,12 @@ int main(void) {
                         osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
                                            (int)i == dv->selected ? ">" : " ", dv->choices[i]);
                 } else if (dv->subtitle) {
-                    static OskHudList sub; /* T-HUD: subtitles in the original font and place */
-                    char line[160];
-                    snprintf(line, sizeof line, "%s: %s", dv->subtitle_speaker, dv->subtitle);
-                    sub.quad_count = 0;
-                    if (osk_hud_text(&sub, "$EverywhereMediumFont", 16.5f, 180.f, 402.f, 600.f, 2, 0xffffffffu, line) == 0) {
-                        for (u32 i = 0; i < sub.quad_count; i++) {
-                            const OskHudQuad *q = &sub.quads[i];
-                            osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
-                        }
-                    } else {
+                    /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
+                    s_text_list.quad_count = 0;
+                    if (osk_hud_anchor_text(&s_text_list, "text_subtitle", 0, dv->subtitle) == 0)
+                        flush_text_list();
+                    else
                         osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
-                    }
                 }
             }
             osk_ui_draw_status(&ud);

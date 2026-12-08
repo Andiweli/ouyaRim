@@ -126,7 +126,7 @@ void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
 void osk_ui_init(void) {
     memset(&U, 0, sizeof U);
     U.settings.timescale = 20.f;
-    U.settings.hud = 1;
+    U.settings.hud = 0; /* T-HUD: the original has no debug overlay (Settings > DEBUG HUD turns it on) */
     U.settings.invert_y = 0;
     U.settings.music_volume = 0.8f;
     U.map_scale = 3;

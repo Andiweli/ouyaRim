@@ -180,6 +180,12 @@ static void text_anchor(OskHudList *o, const char *anchor, const char *fname, u3
     text_box(o, fname, a->aux[2], a->x, a->y, a->aux[0], (int)a->aux[3], alpha_mul(col, alpha * (f32)(col >> 24) / 255.f), s);
 }
 
+int osk_hud_anchor_text(OskHudList *o, const char *anchor, u32 rgba, const char *s) {
+    if (!A.hdr || !sprite(anchor)) return -1;
+    text_anchor(o, anchor, "$EverywhereMediumFont", rgba, 1.f, s);
+    return 0;
+}
+
 static f32 wrap_pi(f32 a) {
     while (a > PI_F) a -= 2.f * PI_F;
     while (a < -PI_F) a += 2.f * PI_F;
