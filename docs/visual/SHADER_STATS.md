@@ -47,6 +47,9 @@ the greyscale palette is a dependent read.)
 
 ## Vertex programs
 
+(T-E6, 2026-12-08: litnm_* rows regenerated after the shared tangent/normal normalisation in inc_litnm_vert.cg;
+every other row recompiled unchanged.)
+
 | program | USSE instr (primary) | secondary instr | temps | PA | SA | tex non-dep | tex dep | uniforms (default buffer) |
 |---|---|---|---|---|---|---|---|---|
 | effect_v | 39 | 19 | 0 | 16 | 65 | 0 | 0 | uModel[3] |
@@ -57,11 +60,11 @@ the greyscale palette is a dependent read.)
 | lit_skin_v | 87 | 18 | 48 | 24 | 77 | 0 | 0 | uBones[192], uModel[3] |
 | grass_v ‡ | 44 | 19 | 0 | 16 | 79 | 0 | 0 | uModel[3] |
 | lit_v | 37 | 18 | 0 | 16 | 77 | 0 | 0 | uModel[3] |
-| litnm_pl2_v | 93 | 39 | 3 | 20 | 105 | 0 | 0 | uModel[3] |
-| litnm_skin_pl2_v | 158 | 45 | 8 | 28 | 105 | 0 | 0 | uBones[192], uModel[3] |
-| litnm_skin_v | 107 | 17 | 48 | 28 | 79 | 0 | 0 | uBones[192], uModel[3] |
-| litnm_spec_v | 69 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
-| litnm_v | 51 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
+| litnm_pl2_v | 91 | 39 | 3 | 20 | 105 | 0 | 0 | uModel[3] |
+| litnm_skin_pl2_v | 155 | 45 | 8 | 28 | 105 | 0 | 0 | uBones[192], uModel[3] |
+| litnm_skin_v | 106 | 17 | 48 | 28 | 79 | 0 | 0 | uBones[192], uModel[3] |
+| litnm_spec_v | 62 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
+| litnm_v | 50 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
 | lod_v | 37 | 14 | 0 | 16 | 79 | 0 | 0 | uModel[3] |
 | lodmsn_v | 38 | 28 | 0 | 16 | 82 | 0 | 0 | uModel[3] |
 | sky_v | 20 | 11 | 0 | 8 | 39 | 0 | 0 | uModel[3] |
@@ -93,6 +96,8 @@ everything else comes from the frame block (BUFFER[0]) and material block (BUFFE
 | colour grade off (`-DOSK_GRADE=0`) | lit_f 7→5, litnm_f 17→14, litnm_spec_f 23→20, terrain_f 17→14, sky_f 23→20, water_f 42→40 | keep grade on: 2–3 instr/pixel replaces a full-screen grading pass (a 960×544 read+write) |
 | `-fastprecision` | fragment programs unchanged; lit_v 37→42, litnm_spec_v 69→67, foliage_v 67→68 | not used |
 | uniforms in BUFFER[0] vs default buffer (trivial test VS) | primary 8 = 8; secondary 3→6; per-draw copied bytes 128→48 | frame/material data in uniform buffers |
+| T-E6: fog as a scalar varying (fog colour lerp moved per pixel) | VS −1…−9 (lit_v 37→36, litnm_v 51→47, lodmsn_v 38→33, foliage_pl4_v 131→123); FS +1…+2 (lit_f 7→9, lit_at_f 11→12, terrain_f 17→18); 1 fewer fragment PA | rejected: no VS/FS overlap on SGX543, so +1–2 instr per pixel at 960×544 costs about what the VS saves |
+| T-E6: one normalisation factor for normal + tangent (inc_litnm_vert) | litnm_spec_v 69→62, litnm_pl2_v 93→91, litnm_v 51→50, litnm_skin_v 107→106, litnm_skin_pl2_v 158→155; FS unchanged | **applied** (uniform scale; tangent length error < 0.5% from s8 quantisation) |
 
 ## Reference: Skyrim LE's own pixel shaders (D3D9 instruction counts, for scale)
 

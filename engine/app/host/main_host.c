@@ -630,6 +630,8 @@ int main(int argc, char **argv) {
     if (have_xy) { cfg.spawn[0] = x; cfg.spawn[1] = y; cfg.spawn[2] = z; }
     if (have_heading) cfg.spawn_heading = heading;
     if (world) cfg.world_form_id = world;
+    if (getenv("OSK_LOD_SWITCH")) /* T-E6: object LOD switch distances (cells), e.g. "5 8 32" */
+        sscanf(getenv("OSK_LOD_SWITCH"), "%f %f %f", &cfg.lod_switch_cells[0], &cfg.lod_switch_cells[1], &cfg.lod_switch_cells[2]);
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);

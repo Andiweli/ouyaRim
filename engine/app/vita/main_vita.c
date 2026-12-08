@@ -342,6 +342,14 @@ int main(void) {
     ac.data_root = osk_data_root();
     /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
     osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
+    { /* T-E6: object LOD switch distances (cells) for hardware A/B, e.g. "5 8 32" */
+        FILE *lf = fopen("ux0:data/opensk/lod_switch_cells.txt", "r");
+        if (lf) {
+            if (fscanf(lf, "%f %f %f", &ac.lod_switch_cells[0], &ac.lod_switch_cells[1], &ac.lod_switch_cells[2]) != 3)
+                ac.lod_switch_cells[0] = ac.lod_switch_cells[1] = ac.lod_switch_cells[2] = 0.0f;
+            fclose(lf);
+        }
+    }
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {

@@ -47,8 +47,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
 
-    float3 n = normalize(osk_world_dir(on, uModel));
-    float3 t = normalize(osk_world_dir(ot, uModel));
+    /* T-E6: refs are uniformly scaled and bone matrices rigid, so the normal's length factor also normalises the
+     * tangent (the converter writes unit tangents; s8 quantisation leaves <0.5% length error). litnm_spec_v 69 -> 62
+     * USSE instructions, litnm_v 51 -> 50, litnm_pl2_v 93 -> 91, skinned variants -1 / -3. */
+    float3 wn = osk_world_dir(on, uModel);
+    float inv = rsqrt(dot(wn, wn));
+    float3 n = wn * inv;
+    float3 t = osk_world_dir(ot, uModel) * inv;
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
     vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(n, l));
