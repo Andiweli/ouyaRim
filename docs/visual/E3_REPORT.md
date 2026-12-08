@@ -32,6 +32,9 @@ Milliseconds are emulator CPU time and say nothing about hardware. GPU time is n
 - `after_vita3k_riverwood.png`: no black shapes, sky dome, translucent waterfall, HUD fits.
 - `after_vita3k_riverwood_turned_actors.png`: local test build turned 180° (not committed). 39 skinned draws ran and F3 reports 2 actors visible, but the guards cannot be picked out in the frame (see issues).
 - `bench_skin.png`, `bench_skin_pointlights.png`: Vita3K, skinning bends correctly. The point lights tint the per-vertex-lit tubes, and the normal-mapped tubes at the time of capture (before `litnm_skin_pl2_v` existed) did not.
+- `final_vita3k_riverwood_99cbb24.png`: regression after the palette, fade and interior changes. The scene is unchanged,
+  with no overlay at fade 0. Log (EMULATOR): `stats f1200: draws 1083 tris 601656 prog 23 tex 754 ub 627 transl 50 sky 1
+  pl 1`. effect_pal_f / effect_pal_add_f programs link in Vita3K (they are not selected yet, see request 4).
 - `ref_spawn_h12.png`: osk-view at the spawn pose (SkyrimCloudy 12:00).
 
 ## Measurements (Vita3K = EMULATOR; Riverwood spawn 21600,-45600, heading 0.35, frame 1200, same build)
