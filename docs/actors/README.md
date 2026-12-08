@@ -345,7 +345,7 @@ Riverwood noon: 34 path requests, 34 paths, 0 failures; Alvor walks home along t
 | memory (OSK_MEM_ACTORS) | nav pools 104 KB, resident Riverwood payloads 459 KB, furniture clips ~3 MB (actor total 6.9 MB, was 4.0 MB) |
 
 ## Open issues (F5)
-- Furniture clips are loaded at init for both human sets (~3 MB): load them on first use per kind (stream) or only
+- (Resolved by A1: furniture clips now load on first use.) Furniture clips are loaded at init for both human sets (~3 MB): load them on first use per kind (stream) or only
   the kinds present in the current location.
 - Enter/exit poses are interpolated from the clip's total root motion (no per-frame root motion), and there is no
   crossfade between enter -> loop -> exit, so small pops are possible. Anim objects (mug, spoon, axe, hammer) are not
@@ -354,3 +354,103 @@ Riverwood noon: 34 path requests, 34 paths, 0 failures; Alvor walks home along t
 - Doors: paths end at the ADOR approach point; NVNM door triangles are stored but not yet used to pick doors.
 - Idle markers (IDLM) are not converted; workbench/smelter use the forge hammering clip.
 - Exterior navmesh is streamed 5x5 around the camera; scheduled actors farther away walk straight / teleport.
+
+# Actor rendering, presence, persistence (Agent A1, T-A1-ACT, 2026-12-08)
+
+## White NPCs / player head: root cause and fix
+- Every NPC (Hod, Alvor, guards) and the player's FaceGen head drew with the renderer's white default texture, because
+  their textures were never packed. `actors_npc.osk` (2,091 meshes) references 920 textures. Stage 4 of
+  build_data.sh overwrote `actors_textures_referenced.txt` with the 49 textures of the default actor set only, so
+  `textures.osk` held just those. The result was 759 unique textures missing (8,706 diffuse and 9,358 normal material
+  slots, 1,970 of 2,091 meshes). The player head is FaceGen `0001bcd8.nif` from actors_npc.osk: 7 of its 8 materials
+  were missing. The helmet and body textures in player_skin.osk were all present (the helmet's second material is an
+  EFFECT using black.dds).
+- Fix: `scripts/build_actor_tex.sh` (also stage 4b of build_data.sh) collects the NPC texture list with osk-skin and
+  packs it with osk-tex (hero cap `OSK_ACTOR_TEX_HERO_CAP`, default 512) into a new **actors_npc_tex.osk**
+  (108 MB, published atomically). The actor module mounts it after actors_npc.osk (mount count ~21 of 24).
+- `test_actor_data` checks texture coverage of every loaded Riverwood actor mesh: 43 meshes, 228 texture refs,
+  0 missing. The only unresolved key left in the pak is the source-broken `textures/nor` (36 normal-slot refs).
+- **Re-stage the Vita** with actors_npc_tex.osk (Vita3K: symlink in ux0:data/opensk, already added).
+
+## API (engine/actor/actor.h, additive)
+- `osk_actors_pick(origin, dir, range, flags, out)`: ray against each actor's vertical capsule (fitted to the pose,
+  radius 18-70 u). `OSK_ACTOR_PICK_CONE` also accepts actors within 25° of the ray; direct hits rank first, then
+  distance. `OSK_ACTOR_PICK_DEAD` includes corpses. Returns ref id, npc id, distance, position and heading.
+- `osk_actors_get(ref, OskActorState*)`, `osk_actors_list(out, cap)`, `osk_actors_position(ref, pos, heading)`,
+  `osk_actors_is_dead(ref)`: pose-free state (position, heading, scale, capsule, world/cell, loaded, dead, combat,
+  talking). app.c now uses these for talk, targeting, combat capsules and the dialogue speaker position, instead of
+  the debug info call.
+- `osk_actors_set_talking(ref, listener)` and `osk_actors_talking()`: dialogue presence (see below).
+- `osk_actors_armor(ref, &rating, &pieces)`: armour rating summed from the actor's outfit, using a map from
+  ARMA (worn addon) to ARMO rating that prefers unenchanted, non-template ARMO. For example, Riverwood guard
+  0001B743 has 51 (3 pieces) and Alvor has 0. Used as the NPC's `def.armor_rating` in combat.
+- `osk_actors_save_bound()`, `osk_actors_save(buf, cap)`, `osk_actors_load(data, size)`: the save chunk `ACTR` v1
+  (docs/save/SAVE_FORMAT.md).
+- `OskActorStats` gained `furn_clip_sets`, `furn_clip_bytes`, `mem_bytes`, `armor_map` and `talking`.
+
+## Behaviour
+- **Dialogue:**
+  - The app masks player input (movement and combat) while a dialogue view is open.
+  - The speaker stops its package and stands. Its body turns to the player at 3 rad/s, and its neck (40%) and head
+    (60%) turn the remaining yaw, clamped to ±1.2 rad, by rotating the bone subtrees.
+  - A seated speaker keeps the furniture pose and only turns its head.
+  - When the conversation ends, the package resumes. In the test, a walking Riverwood actor (0001B747) walked 157 u in the 10 s after
+    talking and 0 u during it.
+- **Creatures without a death clip:** they roll onto their side over 0.7 s and stay there, instead of standing idle.
+  This also applies when they respawn dead and on load.
+- **Interior ground:** actors re-probe ground against static collision every second when they are off terrain, which
+  is what F5 request 3 asked for (accepted within 48 u). Chasing uses the same probe.
+- **Furniture clips:**
+  - Clips now load the first time a kind is used, at most one kind per update, and the male and female sets share
+    clips that are the same file.
+  - At startup only keys are resolved; everything is freed on location change.
+  - This resolves the F5 open issue "~3 MB at init".
+- F4's double count of the record tables in the tracked memory is fixed.
+
+## Measurements
+HOST, Apple M4 Pro, `test_actor_data` `a1_measure` (actor module alone, real data, mock GPU, inline jobs). Each value
+is the mean of 600 frames after 40 s of warm-up; three runs each. The baseline is f5de356 with the same measurement
+code.
+
+| | before (f5de356) | after (A1) |
+|---|---|---|
+| Riverwood 12:00, `osk_actors_update` | 18.6 / 18.7 / 19.5 us (anim 8.7-9.1) | 18.1 / 18.4 / 19.2 us (anim 7.3-7.8) |
+| Riverwood 12:00, active / visible / animated | 15 / 11 / 5 | 15 / 10 / 4 |
+| Riverwood 12:00, OSK_MEM_ACTORS | 7,896 KB | 5,629 KB (4 furniture uses loaded, 660 KB of clips) |
+| Sleeping Giant Inn 21:30, `osk_actors_update` | 10.5 / 11.2 / 10.6 us | 12.3 / 12.3 / 12.2 us |
+| Sleeping Giant Inn 21:30, OSK_MEM_ACTORS | 7,453 KB | 4,724 KB (309 KB of clips) |
+
+- The baseline memory includes F4's double count (~359 KB). The real furniture saving is about 1.9 MB at Riverwood and
+  about 2.4 MB in the inn.
+- The inn's update is about 1.5 us higher. The causes are behaviour differences and the look-at; this has not been
+  profiled.
+- EMULATOR (Vita3K, correctness only): see the T-A1-ACT progress line in HANDOFF.md.
+
+### Wedged player (P2 HARDWARE finding: game zone 1.65 -> 5.35 ms)
+- **Cause:** engine/game/player.c. A player pushing into a prop repeats the whole blocked ground move every substep:
+  the flat slide, the step-up sweep, a second slide and the snap probe.
+  - HOST counters on the old walk route: 16 capsule sweeps over 1,334 triangles per frame wedged, against 4 sweeps
+    over ~150 triangles running.
+- **Fix:** a blocked-move cache in OskPlayer.
+  - When a ground move made no progress, the answer is reused while the start position, the move, the capsule and
+    the collision world are unchanged.
+  - `osk_collision_revision()` is new; it changes when terrain or instances are added or removed.
+  - Bit-identical inputs reuse the answer exactly. Near-identical inputs (stick jitter) reuse it for at most
+    4 substeps.
+- **Result (HOST, osk-sim, old walk route `ad06e78:bench/routes/riverwood_walk.route`, warm runs):** the `game` zone
+  went from 0.0647 to 0.0072-0.0073 ms while wedged; while running it stayed 0.022-0.023 ms. The player path is
+  frame-identical to before.
+- `test_game_player` `test_blocked_cache` checks four things:
+  - the cache is bit-identical to recomputing over 300 frames in a V corner;
+  - it gets more than 200 hits;
+  - stick jitter does not move the player;
+  - removing a wall drops the cache.
+- HARDWARE has not been re-measured.
+
+## Open issues (A1)
+- The look-at rotates only the neck and head about world +Z (yaw). There is no pitch toward the listener's eye height.
+- Saved positions cover loaded actors and the 64-entry remember ring. Scheduled actors that walked away are restored
+  through their schedule simulation, not their exact spot.
+- The NPC armour map uses ARMA → first matching ARMO, so a shared addon (for example a guard armour variant) can pick a
+  sibling's rating.
+- actors_npc_tex.osk is 108 MB at a hero cap of 512. The Vita budget for it has not been checked on hardware.

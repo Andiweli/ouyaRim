@@ -53,6 +53,8 @@ typedef struct OskCollisionConfig {
 size_t osk_collision_world_size(const OskCollisionConfig *cfg);
 OskCollisionWorld *osk_collision_world_init(void *mem, size_t mem_size, const OskCollisionConfig *cfg);
 void osk_collision_world_clear(OskCollisionWorld *w);
+/* Changes whenever terrain or instances are added or removed (lets callers cache query results). */
+u32 osk_collision_revision(const OskCollisionWorld *w);
 
 /* Exterior worlds require terrain under the player: movement stops at unloaded cells. */
 void osk_collision_set_exterior(OskCollisionWorld *w, int exterior);

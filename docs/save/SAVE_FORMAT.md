@@ -23,10 +23,14 @@ rejected (unit test flips every byte). Unknown chunks are skipped.
 | `ENVT` v1 | app | env clock (double hour, day), timescale, weather seed/slot, current/previous weather (form ids), transition, forced, cloud scroll |
 | `QUST` v1 | app | `osk_quest_save` blob: quests/stages/objectives/aliases, changed globals, ref + value stores, script VM blob |
 | `MAPD` v1 | ui | discovered map locations (LCTN form ids) |
+| `ACTR` v1 | actor (`osk_actors_save`) | `OSAC` magic, version 1, dead_count, pos_count; `u32 dead[dead_count]` (dead actor refs); `pos_count` x 28 B `{ref, world, cell, pos[3], heading}` for loaded actors (a dead one at the spot it fell, a seated one at the furniture's approach point) and remembered unloaded ones that moved away from their placement |
+| `CMBT` v1 | app (G1 combat) | `SaveCombat` 76 B: player health/magicka/stamina current + base, weapon form, 5 armour forms (informational: the iron set is fixed), weapon_drawn, dead (always restored as 0), hits dealt/taken, kills, combatant_count, combatant_size; then combatant_count raw `OskCombatant` (skipped when combatant_size differs from the build's struct; restored with IN_COMBAT cleared) |
 | `THMB` | — | reserved for a thumbnail (not written) |
 | `SETT` v1 | ui | settings (own file `settings.oss`) |
 
-Mid-door saves store the destination. Actors are not saved (engine/actor has no state API; they respawn).
+Mid-door saves store the destination. Actors (T-A1): `ACTR` restores dead refs and moved/fallen positions; on load
+every actor despawns and respawns from its placement or saved position, schedules re-evaluate, furniture use and
+combat targets reset (combatant hostility comes from `CMBT`). A save without `ACTR` revives everyone.
 
 ## Files and threads
 - Vita `ux0:data/opensk/saves/{quicksave,slot1..3,settings}.oss`; osk-sim: any directory (`--save-test DIR`).

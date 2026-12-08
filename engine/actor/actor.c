@@ -151,8 +151,10 @@ typedef struct FurnClip {
     void *mem;
     f32 dpos[2], dyaw;          /* root motion over the whole clip (model space, +Y forward; yaw about +Z) */
     f32 pelvis_z;               /* pelvis height above the root at t = 0 (loop clips: sitting on the root vs above) */
-    u64 key;                    /* source clip key */
+    u64 key;                    /* source clip key (A1: resolved at init from the pak TOC, loaded on first use) */
+    u32 bytes;                  /* A1: payload bytes owned (0 when shared) */
     u8 ok, shared;              /* shared: mem belongs to another set's FurnClip (same shared-folder clip) */
+    u8 shared_key;              /* A1: key is the shared-folder path (another set may own the same clip) */
 } FurnClip;
 
 typedef struct AnimSet {
@@ -166,6 +168,9 @@ typedef struct AnimSet {
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
     FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
+    u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable */
+    s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
+    u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
 } AnimSet;
 
 /* ------------------------------------------------------------------ skin cache (CPU side of a skinned mesh) */
@@ -235,6 +240,12 @@ typedef struct Actor {
     u8 furn_clip;                  /* FC_* playing */
     u8 q_moved;                    /* Q3: quest MoveTo position applied (q_pos) */
     f32 q_pos[3];
+    /* A1 */
+    f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
+    u8 talking, collapse, talk_mode, pad_a1;
+    f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
+    f32 look_cur;                  /* smoothed head yaw */
+    f32 ground_t;                  /* not grounded at spawn: re-probe the ground (static collision streams in later) */
 } Actor;
 
 enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
@@ -289,6 +300,13 @@ static struct {
     size_t tracked;
     int nav_ok;                    /* F5: osk_nav initialised */
     Reserve reserve[MAX_RESERVE];
+    /* A1 */
+    u32 talk_ref;                  /* actor in dialogue */
+    f32 talk_listener[3];
+    u32 *armor_map;                /* sorted pairs {ARMA form, ARMO rating bits} (osk_actors_armor) */
+    u32 armor_count;
+    u32 furn_loads;                /* furniture uses loaded this update (budget 1) */
+    OskAnimMat34 *scratch_model;   /* MAX_BONES matrices for clip measurements outside the actor pool */
 } G;
 
 /* ------------------------------------------------------------------ helpers */
@@ -342,12 +360,20 @@ static f32 clip_speed(const OskAnimClip *c, const OskAnimSkeleton *s) {
     return sqrtf(d[0] * d[0] + d[1] * d[1]) / (c->duration * 0.999f);
 }
 
-/* F5: furniture clips for a human set (sex folder first, then the shared folder). */
+static void track(ptrdiff_t bytes) { /* A1: memory that comes and goes after init (furniture clips) */
+    G.tracked = (size_t)((ptrdiff_t)G.tracked + bytes);
+    if (G.ok) osk_mem_track(OSK_MEM_ACTORS, bytes);
+}
+
+/* F5: furniture clips for a human set (sex folder first, then the shared folder).
+ * A1: only the pak TOC is consulted at init (which candidate path exists); the clips of one use (enter/loop/exit) are
+ * read on first use by furn_use_ready() and dropped on location changes (furn_unload_all). F5 loaded all 51 per set at
+ * init (~3 MB). */
 static void load_furn_clips(AnimSet *S, int female) {
     S->furn = (FurnClip *)calloc(FU_COUNT * FC_COUNT, sizeof(FurnClip));
     if (!S->furn) return;
     G.tracked += sizeof(FurnClip) * FU_COUNT * FC_COUNT;
-    u32 loaded = 0;
+    u32 found = 0;
     for (int u = 0; u < FU_COUNT; u++)
         for (int c = 0; c < FC_COUNT; c++) {
             FurnClip *fc = &S->furn[u * FC_COUNT + c];
@@ -356,40 +382,115 @@ static void load_furn_clips(AnimSet *S, int female) {
             snprintf(b, sizeof b, "meshes/actors/character/animations/%s/%s.hkx", female ? "male" : "female", kFurnClips[u][c]);
             snprintf(d, sizeof d, "meshes/actors/character/animations/%s.hkx", kFurnClips[u][c]);
             const char *names[3] = {a, d, b};
-            /* a shared-folder clip binds to both human skeletons: reuse another set's copy when it matches */
-            const FurnClip *other = NULL;
-            for (u32 si = 0; si < G.set_count && !other; si++) {
-                const AnimSet *o = &G.sets[si];
-                if (o == S || !o->furn) continue;
-                const FurnClip *oc = &o->furn[u * FC_COUNT + c];
-                if (oc->ok && !oc->shared && oc->key == osk_path_key(d) && osk_anim_clip_matches(&oc->clip, &S->skel)) other = oc;
-            }
-            if (other && !osk_assets_find(osk_path_key(a), NULL)) {
-                *fc = *other;
-                fc->shared = 1;
-                loaded++;
-                continue;
-            }
-            fc->key = 0;
             for (int k = 0; k < 3 && !fc->key; k++)
-                if (clip_try(&names[k], 1, &fc->mem, &fc->clip, &S->skel)) fc->key = osk_path_key(names[k]);
-            if (!fc->key) continue;
-            fc->ok = 1;
-            loaded++;
-            f32 dp[3] = {0, 0, 0}, yaw = 0.f;
-            osk_anim_root_motion(&fc->clip, &S->skel, 0.f, fc->clip.duration * 0.999f, 0, dp, &yaw);
-            fc->dpos[0] = dp[0];
-            fc->dpos[1] = dp[1];
-            fc->dyaw = yaw;
-            int pel = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Pelvis [Pelv]"));
-            if (pel >= 0 && G.poses && G.model_mem) {
-                osk_anim_pose_bind(&S->skel, &G.poses[0]);
-                osk_anim_sample(&fc->clip, 0.f, &G.poses[0]);
-                osk_anim_model_matrices(&S->skel, &G.poses[0], G.model_mem);
-                fc->pelvis_z = G.model_mem[pel][11];
+                if (osk_assets_find(osk_path_key(names[k]), NULL)) { fc->key = osk_path_key(names[k]); fc->shared_key = k == 1; }
+            found += fc->key != 0;
+        }
+    OSK_LOGI("actor: %u/%u furniture clips available for the %s set (loaded on first use)", found, FU_COUNT * FC_COUNT,
+             female ? "female" : "male");
+}
+
+/* Binds one furniture clip (shared-folder clips reuse the other human set's copy when it is loaded and matches). */
+static void furn_clip_load(AnimSet *S, FurnClip *fc) {
+    if (fc->ok || !fc->key) return;
+    if (fc->shared_key)
+        for (u32 si = 0; si < G.set_count; si++) {
+            const AnimSet *o = &G.sets[si];
+            if (o == S || !o->furn) continue;
+            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
+                const FurnClip *oc = &o->furn[k];
+                if (oc->ok && !oc->shared && oc->key == fc->key && osk_anim_clip_matches(&oc->clip, &S->skel)) {
+                    *fc = *oc;
+                    fc->shared = 1;
+                    fc->bytes = 0;
+                    return;
+                }
             }
         }
-    OSK_LOGI("actor: %u/%u furniture clips for the %s set", loaded, FU_COUNT * FC_COUNT, female ? "female" : "male");
+    u32 size = 0;
+    size_t before = G.tracked;
+    void *p = load_payload(fc->key, &size);
+    G.tracked = before; /* accounted by track() below */
+    if (!p) return;
+    if (osk_anim_clip_bind(&fc->clip, p, size) != OSK_OK || !osk_anim_clip_matches(&fc->clip, &S->skel)) { free(p); return; }
+    fc->mem = p;
+    fc->bytes = size;
+    fc->ok = 1;
+    track((ptrdiff_t)size);
+    f32 dp[3] = {0, 0, 0}, yaw = 0.f;
+    osk_anim_root_motion(&fc->clip, &S->skel, 0.f, fc->clip.duration * 0.999f, 0, dp, &yaw);
+    fc->dpos[0] = dp[0];
+    fc->dpos[1] = dp[1];
+    fc->dyaw = yaw;
+    int pel = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Pelvis [Pelv]"));
+    OskAnimMat34 *mm = G.scratch_model ? G.scratch_model : G.model_mem;
+    if (pel >= 0 && G.poses && mm) {
+        osk_anim_pose_bind(&S->skel, &G.poses[0]);
+        osk_anim_sample(&fc->clip, 0.f, &G.poses[0]);
+        osk_anim_model_matrices(&S->skel, &G.poses[0], mm);
+        fc->pelvis_z = mm[pel][11];
+    }
+}
+
+/* 1 when the use's loop clip is ready. Loads enter/loop/exit on first use (at most one use per update: a sync read of
+ * 3 clips, ~20-80 KB). */
+static int furn_use_ready(AnimSet *S, int use) {
+    if (!S->furn || use < 0 || use >= FU_COUNT) return 0;
+    if (S->furn_loaded[use] == 1) return S->furn[use * FC_COUNT + FC_LOOP].ok;
+    if (S->furn_loaded[use] == 2 || !S->furn[use * FC_COUNT + FC_LOOP].key) return 0;
+    if (G.furn_loads >= 1) return 0; /* budget: try again next update */
+    G.furn_loads++;
+    for (int c = 0; c < FC_COUNT; c++) furn_clip_load(S, &S->furn[use * FC_COUNT + c]);
+    S->furn_loaded[use] = S->furn[use * FC_COUNT + FC_LOOP].ok ? 1 : 2;
+    return S->furn_loaded[use] == 1;
+}
+
+/* Location change (no actor loaded): drop every furniture clip. Shared copies go first, then the owners. */
+static void furn_unload_all(void) {
+    for (int pass = 0; pass < 2; pass++)
+        for (u32 i = 0; i < G.set_count; i++) {
+            AnimSet *S = &G.sets[i];
+            if (!S->furn) continue;
+            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
+                FurnClip *fc = &S->furn[k];
+                if (!fc->ok || (pass == 0) != (fc->shared != 0)) continue;
+                if (!fc->shared) { free(fc->mem); track(-(ptrdiff_t)fc->bytes); }
+                fc->mem = NULL;
+                fc->ok = 0;
+                fc->shared = 0;
+                fc->bytes = 0;
+                memset(&fc->clip, 0, sizeof fc->clip);
+            }
+            memset(S->furn_loaded, 0, sizeof S->furn_loaded);
+        }
+}
+
+static void furn_clip_stats(void) {
+    u32 uses = 0, bytes = 0;
+    for (u32 i = 0; i < G.set_count; i++) {
+        const AnimSet *S = &G.sets[i];
+        if (!S->furn) continue;
+        for (int u = 0; u < FU_COUNT; u++) uses += S->furn_loaded[u] == 1;
+        for (int k = 0; k < FU_COUNT * FC_COUNT; k++) bytes += S->furn[k].bytes;
+    }
+    G.stats.furn_clip_sets = uses;
+    G.stats.furn_clip_bytes = bytes;
+}
+
+/* A1: neck / head subtrees of a skeleton for the look-at (humans: "NPC Neck [Neck]", "NPC Head [Head]"). */
+static void look_bones(AnimSet *S) {
+    S->neck_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Neck [Neck]"));
+    S->head_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Head [Head]"));
+    memset(S->look_sub, 0, sizeof S->look_sub);
+    if (S->neck_bone < 0 || S->head_bone < 0) { S->neck_bone = S->head_bone = -1; return; }
+    for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
+        u8 sub = 0;
+        for (s32 k = (s32)b, guard = 0; k >= 0 && guard < MAX_BONES; k = S->skel.parent[k], guard++) {
+            if (k == S->head_bone) { sub = 2; break; }
+            if (k == S->neck_bone) sub = 1;
+        }
+        S->look_sub[b] = sub;
+    }
 }
 
 /* Returns the set index for a skeleton .hkx key, loading it on first use (init only). -1 = unavailable. */
@@ -441,6 +542,7 @@ static int set_for(u64 skel_key, int load) {
     if (S->turn_rate < 1.5f) S->turn_rate = 1.5f; /* human 60-degree turns rotate 0.5 rad/s: play them faster */
     S->ok = 1;
     if (strstr(d->skeleton, "actors/character/character assets")) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
+    look_bones(S);
     OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %.0f u/s, run %s %.0f u/s, turn %s %.1f rad/s)", d->skeleton,
              S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration, (double)S->walk_speed, S->have[CLIP_RUN] ? "yes" : "no",
              (double)S->run_speed, (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) ? "yes" : "no", (double)S->turn_rate);
@@ -606,11 +708,18 @@ static s16 sim_index(u32 ref) {
 }
 
 static void reserve_drop(Actor *a);
+/* A1 (defined at the end of the file) */
+static void talk_behave(Actor *a, f32 dt);
+static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw);
+static void capsule_from_pose(Actor *a, const AnimSet *S);
+static void armor_map_build(void);
+static int ref_dead(u32 ref);
+static f32 clampf(f32 v, f32 lo, f32 hi);
 
 static void actor_release(Actor *a) {
     reserve_drop(a);
     if (a->nav_ticket) osk_nav_cancel(a->nav_ticket);
-    if (a->furn_state >= FS_ENTER) { /* despawned while using furniture: the low state stands up at the marker */
+    if (a->furn_state >= FS_ENTER && !a->combat_dead) { /* despawned while using furniture: the low state stands up at the marker */
         memcpy(a->pos, a->furn_from, sizeof a->pos);
         a->heading = a->furn_from_h;
     }
@@ -737,8 +846,12 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     }
     a->active = 1;
     for (u32 k = 0; k < 64; k++) /* G1: killed actors come back lying on the ground */
-        if (G.dead_refs[k] == ref_id) { a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f; }
+        if (G.dead_refs[k] == ref_id) {
+            a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
+            a->collapse = !G.sets[set].have[CLIP_DEATH];
+        }
     if (sm) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
+    if (G.talk_ref == ref_id && !a->combat_dead) { a->talking = 1; a->talk_mode = a->mode; } /* A1 */
     return 1;
 }
 
@@ -995,7 +1108,7 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, const 
             if (reserve_find(fv[i].furn->ref, (u8)m) >= 0) continue;
             int side;
             int use = furn_use_for(fv[i].furn->kind, mk, &side);
-            if (use < 0 || !G.sets[a->set].furn[use * FC_COUNT + FC_LOOP].ok) continue;
+            if (use < 0 || !furn_use_ready(&G.sets[a->set], use)) continue; /* A1: loads the use's clips on first use */
             f32 dx = mk->pos[0] - a->pos[0], dy = mk->pos[1] - a->pos[1];
             f32 score = dx * dx + dy * dy;
             if (fv[i].furn->owner && fv[i].furn->owner == a->npc_id) score *= 0.01f;   /* own bed / chair */
@@ -1217,7 +1330,7 @@ static void sim_update(void) {
     for (u32 k = 0; k < n; k++) {
         OskSimActor *sm = &G.sims[G.sim_cursor];
         G.sim_cursor = (G.sim_cursor + 1) % G.sim_count;
-        if (!sm->row || sm->slot) continue;
+        if (!sm->row || sm->slot || ref_dead(sm->ref)) continue; /* A1: the dead stay where they fell */
         OskSchedLoc before = sm->loc;
         if (osk_sched_sim_step(&G.sched, sm, G.hour, G.dow, sched_allow(), G.loc, first ? NULL : sim_visible, NULL) &&
             !osk_sched_loc_eq(before, sm->loc))
@@ -1265,6 +1378,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
     if (combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
+    if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     /* schedule: re-pick the package every 2 s */
     if (sm && (a->sched_t -= dt) <= 0.f) {
         a->sched_t = 2.f;
@@ -1522,6 +1636,9 @@ static void anim_job(void *arg) {
                 osk_anim_blend(b->pa, b->pa, b->pb, w < 0.f ? 0.f : w > 1.f ? 1.f : w, S->skel.bone_count);
             }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
+            if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) > 0.01f) /* A1: head look-at */
+                look_apply(S, a->model, a->look_cur * a->look_w);
+            capsule_from_pose(a, S); /* A1: picking capsule */
             a->model_valid = 1;
             b->animated++;
         }
@@ -1549,6 +1666,7 @@ static void set_location(OskSchedLoc loc) {
     /* actors were standing in the old location: actor_release already wrote loc = old G.loc */
     G.loc = loc;
     memset(G.reserve, 0, sizeof G.reserve);
+    furn_unload_all(); /* A1: furniture clips are loaded again for what the new location uses */
     if (G.nav_ok) osk_nav_set_location(loc.world, loc.cell);
     if (loc.world && loc.world != G.actc_world) {
         if (G.actc) { G.tracked -= G.actc_size; free(G.actc); }
@@ -1635,6 +1753,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_if("anims.osk", osk_path_key(kSetDescs[0].skeleton));
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
+        mount_if("actors_npc_tex.osk", 0);    /* A1: every texture actors_npc.osk references (scripts/build_actor_tex.sh) */
         mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
         mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
         mount_if("navmesh.osk", osk_nav_cell_key(0x3C, osk_rec_grid_key(5, -11))); /* F5: navmeshes + furniture */
@@ -1665,9 +1784,10 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.heap_mem = malloc(SKIN_HEAP_BYTES);
     G.model_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES * G.cfg.max_actors + 16);
     G.poses = (OskAnimPose *)malloc(sizeof(OskAnimPose) * 2 * MAX_JOBS + 16);
-    if (!G.heap_mem || !G.model_mem || !G.poses) { OSK_LOGE("actor: out of memory"); return OSK_ERR_NOMEM; }
+    G.scratch_model = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES + 16);
+    if (!G.heap_mem || !G.model_mem || !G.poses || !G.scratch_model) { OSK_LOGE("actor: out of memory"); return OSK_ERR_NOMEM; }
     G.heap = osk_heap_create(G.heap_mem, SKIN_HEAP_BYTES);
-    G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * G.cfg.max_actors + sizeof(OskAnimPose) * 2 * MAX_JOBS;
+    G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * (G.cfg.max_actors + 1) + sizeof(OskAnimPose) * 2 * MAX_JOBS;
     for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].model = G.model_mem + (size_t)i * MAX_BONES;
     for (u32 j = 0; j < MAX_JOBS; j++) { G.batches[j].pa = &G.poses[2 * j]; G.batches[j].pb = &G.poses[2 * j + 1]; }
     /* index the placements of this world + interiors, load the animation sets they need */
@@ -1688,13 +1808,14 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         }
     }
     if (G.asch) sims_init();
+    armor_map_build(); /* A1: NPC armour ratings (records 'ARMO') */
     { /* F5: navigation (navmesh.osk); without it actors walk straight as before */
         OskNavConfig nc;
         osk_nav_default_config(&nc);
         G.nav_ok = osk_nav_init(&nc) == OSK_OK;
         if (G.nav_ok) osk_nav_set_location(G.loc.world, G.loc.cell);
     }
-    G.tracked += G.actc_int_size + G.pack_size + G.asch_size + G.ador_size + G.atta_size;
+    /* (actc_int, pack, asch, ador, atta: already counted by load_payload; F4 added them a second time) */
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)G.tracked);
     G.ok = 1;
     G.last_eval_hour = -100.f; /* first update evaluates every schedule */
@@ -1713,14 +1834,10 @@ void osk_actors_shutdown(void) {
         for (int k = 0; k <= CLIP_COUNT; k++) free(G.sets[i].mem[k]);
     free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
-    for (u32 i = 0; i < G.set_count; i++)
-        if (G.sets[i].furn) {
-            for (int k = 0; k < FU_COUNT * FC_COUNT; k++)
-                if (!G.sets[i].furn[k].shared) free(G.sets[i].furn[k].mem);
-            free(G.sets[i].furn);
-        }
+    furn_unload_all();
+    for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
     if (G.nav_ok) osk_nav_shutdown();
-    free(G.heap_mem); free(G.model_mem); free(G.poses);
+    free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.scratch_model); free(G.armor_map);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
 }
@@ -1755,6 +1872,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     const f32 *player = player_in ? player_in : cam;
     OskActorStats *st = &G.stats;
     st->events = 0;
+    G.furn_loads = 0;
     skin_pump();
     sim_update();
     if (G.ref_fn && (G.frame % 15u) == 0) { /* Q3: quest Disable / MoveTo on loaded actors */
@@ -1792,8 +1910,23 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         if (!a->active) continue;
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (!a->on_terrain && col && (a->ground_t -= dt) <= 0.f) { /* A1: ground (interior statics stream in late) */
+            a->ground_t = 1.f;
+            int gok = 0;
+            f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok);
+            if (gok && fabsf(gz - a->pos[2]) < 48.f) { a->on_terrain = 1; a->pos[2] = gz; }
+        }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
+        { /* A1: head look-at while talking / facing the player (seated actors can only turn the head) */
+            int look = (a->talking || (a->mode == MODE_FACE && !a->combat)) && !a->combat_dead;
+            if (look) {
+                const f32 *t = a->talking ? G.talk_listener : player;
+                a->look_yaw = clampf(wrap_pi(atan2f(t[0] - a->pos[0], t[1] - a->pos[1]) - a->heading), -1.2f, 1.2f);
+            }
+            a->look_w = approach(a->look_w, look ? 1.f : 0.f, dt * 3.f);
+            a->look_cur = approach(a->look_cur, look ? a->look_yaw : 0.f, dt * 5.f);
+        }
         st->active++;
         st->furn_in_use += a->furn_state >= FS_ENTER;
         st->path_following += a->path_n > 0 && (a->mode == MODE_WALK || a->mode == MODE_TRAVEL);
@@ -1856,6 +1989,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     u32 used = 0;
     for (u32 i = 0; i < SKIN_SLOTS; i++) used += G.skins[i].state != SKIN_FREE;
     st->skin_cache_used = used;
+    furn_clip_stats();
+    st->mem_bytes = (u32)G.tracked;
     st->update_us = (u32)(osk_time_us() - t0);
     G.view = NULL;
     if (G.frame % 600 == 1)
@@ -1907,6 +2042,15 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
         w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
         w[8] = 0;  w[9] = 0; w[10] = a->scale; w[11] = a->pos[2];
+        if (a->collapse) { /* A1: killed without a death clip: the frozen pose topples onto its side (roll about +Y) */
+            f32 k = clampf(a->combat_t / 0.7f, 0.f, 1.f), roll = 1.45f * k * k;
+            f32 cr = cosf(roll), sr = sinf(roll);
+            /* R = Rh * Ry(roll): rows (c cr, s, c sr), (-s cr, c, -s sr), (-sr, 0, cr), all * scale */
+            w[0] = c * cr; w[1] = s; w[2] = c * sr;
+            w[4] = -s * cr; w[5] = c; w[6] = -s * sr;
+            w[8] = -sr * a->scale; w[9] = 0; w[10] = cr * a->scale;
+            w[11] = a->pos[2] + (a->cap_rad > 0.f ? a->cap_rad : 20.f) * 0.5f * a->scale * sr;
+        }
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const OskResSubmeshInfo *subs = NULL;
@@ -2084,7 +2228,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     f32 sx = sinf(a->heading), cy = cosf(a->heading);
     f32 nx = a->pos[0] + sx * step, ny = a->pos[1] + cy * step;
     int ok = 0;
-    f32 gz = ground_z(col, nx, ny, a->pos[2], &ok);
+    f32 gz = ground_any(col, nx, ny, a->pos[2], &ok); /* A1: static floors / navmesh (interiors), not terrain only */
     OskRayHit hit;
     f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx, cy, 0.f};
     if (!ok || fabsf(gz - a->pos[2]) > 40.f || osk_collision_raycast(col, o, dir, step + 24.f, &hit)) { a->speed = 0.f; return 1; }
@@ -2103,7 +2247,11 @@ int osk_actors_command(u32 ref, u32 cmd) {
     if (!a || a->combat_dead) return 0;
     switch (cmd) {
     case OSK_ACTOR_CMD_STAGGER: if (a->combat == 3 || a->combat <= 1 || a->combat == 4) { a->combat = 1; a->combat_t = 0.f; } return 1;
-    case OSK_ACTOR_CMD_DIE: a->combat = 2; a->combat_dead = 1; a->combat_t = 0.f; a->combat_reach = 0.f; return 1;
+    case OSK_ACTOR_CMD_DIE:
+        a->combat = 2; a->combat_dead = 1; a->combat_t = 0.f; a->combat_reach = 0.f;
+        a->collapse = !G.sets[a->set].have[CLIP_DEATH]; /* A1: creatures without a death clip topple over */
+        if (a->talking) { a->talking = 0; G.talk_ref = 0; }
+        return 1;
     case OSK_ACTOR_CMD_ATTACK: if (a->combat != 1) { a->combat = 3; a->combat_t = 0.f; a->combat_hit_fired = 0; } return 1;
     default: a->combat = 0; a->combat_reach = 0.f; return 1;
     }
@@ -2126,6 +2274,472 @@ void osk_actors_revive_all(void) {
     memset(G.dead_refs, 0, sizeof G.dead_refs);
     for (u32 i = 0; i < MAX_ACTORS; i++) {
         Actor *a = &G.actors[i];
-        a->combat = 0, a->combat_dead = 0, a->combat_reach = 0.f;
+        a->combat = 0, a->combat_dead = 0, a->combat_reach = 0.f, a->collapse = 0;
     }
+}
+
+/* ------------------------------------------------------------------ A1: queries, dialogue presence, armour, persistence */
+static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static int ref_dead(u32 ref) {
+    if (!ref) return 0;
+    for (u32 k = 0; k < 64; k++)
+        if (G.dead_refs[k] == ref) return 1;
+    return 0;
+}
+
+int osk_actors_is_dead(u32 ref) { return ref_dead(ref); }
+
+/* Capsule of a loaded actor in world units: radius, height (defaults before the first pose). */
+static void actor_capsule(const Actor *a, f32 *rad, f32 *height) {
+    f32 r = a->cap_rad > 0.f ? a->cap_rad * a->scale : 30.f * a->scale;
+    f32 h = a->cap_top > 30.f ? a->cap_top * a->scale + 8.f : 128.f * a->scale;
+    if (r < 18.f) r = 18.f;
+    if (r > 70.f) r = 70.f;
+    if (h < 2.f * r) h = 2.f * r;
+    *rad = r;
+    *height = h;
+}
+
+u32 osk_actors_pick(const f32 o[3], const f32 dir[3], f32 range, u32 flags, OskActorPick *out) {
+    if (out) memset(out, 0, sizeof *out);
+    if (!G.ok || range <= 0.f) return 0;
+    f32 dl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if (dl < 1e-6f) return 0;
+    f32 d[3] = {dir[0] / dl, dir[1] / dl, dir[2] / dl};
+    f32 hl = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    const Actor *best = NULL;
+    f32 best_t = 1e30f;
+    int best_ray = 0;
+    for (u32 i = 0; i < G.cfg.max_actors; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || (a->combat_dead && !(flags & OSK_ACTOR_PICK_DEAD))) continue;
+        f32 rad, h;
+        actor_capsule(a, &rad, &h);
+        /* ray vs vertical capsule: closest approach of the ray to the axis segment, sampled at the axis z range */
+        f32 rel[3] = {a->pos[0] - o[0], a->pos[1] - o[1], 0.f};
+        int hit = 0, ray_hit = 0;
+        f32 t = 0.f;
+        if (hl > 1e-4f) { /* horizontal closest approach to the axis */
+            f32 tx = (rel[0] * d[0] + rel[1] * d[1]) / (hl * hl);
+            f32 cx = o[0] + d[0] * tx - a->pos[0], cy = o[1] + d[1] * tx - a->pos[1];
+            f32 z = o[2] + d[2] * tx;
+            if (tx > 0.f && cx * cx + cy * cy <= rad * rad && z >= a->pos[2] - rad && z <= a->pos[2] + h + rad) {
+                f32 back = sqrtf(rad * rad - (cx * cx + cy * cy)) / hl; /* entry point */
+                t = tx - back > 0.f ? tx - back : tx;
+                hit = ray_hit = t <= range;
+            }
+        } else { /* straight up/down: inside the circle */
+            if (rel[0] * rel[0] + rel[1] * rel[1] <= rad * rad) {
+                f32 zt = d[2] > 0.f ? a->pos[2] - o[2] : o[2] - (a->pos[2] + h);
+                t = zt > 0.f ? zt : 0.f;
+                hit = ray_hit = t <= range;
+            }
+        }
+        if (!hit && (flags & OSK_ACTOR_PICK_CONE) && hl > 1e-4f) {
+            f32 len = sqrtf(rel[0] * rel[0] + rel[1] * rel[1]);
+            if (len >= 1.f && len <= range && fabsf(a->pos[2] - o[2]) < 256.f &&
+                (rel[0] * d[0] + rel[1] * d[1]) / (len * hl) >= 0.906f) { /* cos 25 degrees */
+                hit = 1;
+                t = len;
+            }
+        }
+        if (!hit) continue;
+        /* a direct ray hit beats cone matches; then the nearest */
+        int ray = ray_hit;
+        if (best && (ray < best_ray || (ray == best_ray && t >= best_t))) continue;
+        best = a, best_t = t, best_ray = ray;
+    }
+    if (!best) return 0;
+    if (out) {
+        out->ref_id = best->ref_id;
+        out->npc_id = best->npc_id;
+        out->dist = best_t;
+        memcpy(out->pos, best->pos, sizeof out->pos);
+        out->heading = best->heading;
+    }
+    return best->ref_id;
+}
+
+int osk_actors_get(u32 ref, OskActorState *o) {
+    memset(o, 0, sizeof *o);
+    if (!ref) return 0;
+    const Actor *a = find_actor(ref);
+    o->ref_id = ref;
+    o->dead = (u8)ref_dead(ref);
+    if (a) {
+        o->npc_id = a->npc_id;
+        memcpy(o->pos, a->pos, sizeof o->pos);
+        o->heading = a->heading;
+        o->scale = a->scale;
+        if (a->model_valid) actor_capsule(a, &o->cap_radius, &o->cap_height);
+        o->world = G.loc.world;
+        o->cell = G.loc.cell;
+        o->loaded = 1;
+        o->dead |= a->combat_dead;
+        o->combat = a->combat;
+        o->talking = a->talking;
+        return 1;
+    }
+    if (!G.ok) return 0;
+    s16 i = sim_index(ref);
+    if (i < 0) return 0;
+    const OskSimActor *sm = &G.sims[i];
+    const OskRecActorRef *r = achr_row(ref);
+    o->npc_id = r ? r->npc : 0;
+    memcpy(o->pos, sm->pos, sizeof o->pos);
+    o->heading = sm->heading;
+    o->scale = r ? r->scale : 1.f;
+    o->world = sm->loc.world;
+    o->cell = sm->loc.cell;
+    return 1;
+}
+
+u32 osk_actors_list(OskActorState *out, u32 cap) {
+    u32 n = 0;
+    if (!G.ok) return 0;
+    for (u32 i = 0; i < G.cfg.max_actors && n < cap; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active) continue;
+        OskActorState *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        o->ref_id = a->ref_id;
+        o->npc_id = a->npc_id;
+        memcpy(o->pos, a->pos, sizeof o->pos);
+        o->heading = a->heading;
+        o->scale = a->scale;
+        if (a->model_valid) actor_capsule(a, &o->cap_radius, &o->cap_height);
+        o->world = G.loc.world;
+        o->cell = G.loc.cell;
+        o->loaded = 1;
+        o->dead = a->combat_dead || ref_dead(a->ref_id);
+        o->combat = a->combat;
+        o->talking = a->talking;
+    }
+    return n;
+}
+
+int osk_actors_position(u32 ref, f32 pos[3], f32 *heading) {
+    OskActorState s;
+    if (!osk_actors_get(ref, &s)) return 0;
+    memcpy(pos, s.pos, sizeof s.pos);
+    if (heading) *heading = s.heading;
+    return 1;
+}
+
+static void talk_stop(Actor *a) {
+    if (!a || !a->talking) return;
+    a->talking = 0;
+    /* resume: the walk continues on its path (the actor did not move), wanderers pick a new spot, schedule now */
+    u8 m = a->talk_mode;
+    if (m == MODE_TURN) m = a->after_turn ? a->after_turn : MODE_WALK;
+    if (m == MODE_FACE) m = MODE_IDLE;
+    a->mode = m;
+    if (m == MODE_IDLE) a->timer = 1.f + 2.f * rng_f(&a->rng);
+    a->sched_t = 0.f;
+    a->blocked_t = a->hidden_t = 0.f;
+}
+
+void osk_actors_set_talking(u32 ref, const f32 listener[3]) {
+    if (!listener) ref = 0;
+    if (ref != G.talk_ref) {
+        talk_stop(find_actor(G.talk_ref));
+        G.talk_ref = 0;
+    }
+    if (!ref) { G.stats.talking = 0; return; }
+    memcpy(G.talk_listener, listener, sizeof G.talk_listener);
+    G.talk_ref = ref;
+    G.stats.talking = ref;
+    Actor *a = find_actor(ref);
+    if (a && !a->talking && !a->combat_dead) {
+        a->talking = 1;
+        a->talk_mode = a->mode;
+    }
+}
+
+u32 osk_actors_talking(void) { return G.talk_ref; }
+
+/* Talking: stand (or stay seated) and face the listener; nothing else of the package runs. */
+static void talk_behave(Actor *a, f32 dt) {
+    const AnimSet *S = &G.sets[a->set];
+    f32 px = G.talk_listener[0] - a->pos[0], py = G.talk_listener[1] - a->pos[1];
+    f32 want = atan2f(px, py);
+    a->hidden_t = 0.f;
+    a->speed = 0.f;
+    a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
+    if (a->walk_w < 0.01f) a->walk_w = 0.f;
+    a->run_w = approach(a->run_w, 0.f, dt * 6.f);
+    f32 want_turn = 0.f;
+    if (a->furn_state >= FS_ALIGN) { /* seated / working: keep the furniture pose (loop timer paused), head only */
+        if (a->furn_state == FS_LOOP) {
+            const FurnClip *c = furn_clip(a, FC_LOOP);
+            a->furn_w = approach(a->furn_w, 1.f, dt * 5.f);
+            a->furn_t = c ? osk_anim_time(&c->clip, a->furn_t + dt, 1) : 0.f;
+        } else {
+            furn_update(a, dt); /* finish entering / leaving */
+        }
+    } else {
+        f32 dh = wrap_pi(want - a->heading), turn = 3.0f * dt;
+        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
+        if (fabsf(dh) > 0.35f && (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) { want_turn = 1.f; a->turn_dir = dh > 0.f ? 1.f : -1.f; }
+    }
+    a->turn_w = approach(a->turn_w, want_turn, dt * 6.f);
+    if (a->turn_w < 0.01f && want_turn == 0.f) a->turn_w = 0.f;
+    a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+    if (a->turn_w > 0.f) {
+        const OskAnimClip *tc = (a->turn_dir > 0.f ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
+        a->t_turn = osk_anim_time(tc, a->t_turn + dt * (S->turn_clip_rate > 0.f ? S->turn_rate / S->turn_clip_rate : 1.f), 1);
+    }
+}
+
+/* Head look-at on the model matrices: the neck subtree turns by 40% of the yaw about the neck, the head subtree by the
+ * remaining 60% about the head (rotations about the model +Z axis; model space +Y = forward). */
+static void rot_subtree(const AnimSet *S, OskAnimMat34 *m, u8 min_sub, s16 pivot_bone, f32 ang) {
+    f32 c = cosf(ang), s = sinf(ang);
+    f32 px = m[pivot_bone][3], py = m[pivot_bone][7];
+    for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
+        if (S->look_sub[b] < min_sub) continue;
+        f32 *r = m[b];
+        for (int col = 0; col < 3; col++) { /* R * rotation columns */
+            f32 x = r[col], y = r[4 + col];
+            r[col] = c * x - s * y;
+            r[4 + col] = s * x + c * y;
+        }
+        f32 x = r[3] - px, y = r[7] - py;
+        r[3] = px + c * x - s * y;
+        r[7] = py + s * x + c * y;
+    }
+}
+
+static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw) {
+    /* target at model direction (sin yaw, cos yaw): rotating +Y onto it is a rotation by -yaw about +Z */
+    f32 ang = -yaw;
+    rot_subtree(S, m, 1, S->neck_bone, ang * 0.4f);
+    rot_subtree(S, m, 2, S->head_bone, ang * 0.6f);
+}
+
+static void capsule_from_pose(Actor *a, const AnimSet *S) {
+    f32 top = 0.f, rad = 0.f;
+    for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
+        const f32 *m = a->model[b];
+        if (m[11] > top) top = m[11];
+        f32 r = sqrtf(m[3] * m[3] + m[7] * m[7]);
+        if (r > rad && r < 200.f) rad = r;
+    }
+    a->cap_top = top;
+    a->cap_rad = rad;
+}
+
+/* ---- armour: ARMA -> ARMO rating map from the records 'ARMO' table (built once at init, table freed) */
+static int u32pair_cmp(const void *x, const void *y) {
+    u32 a = ((const u32 *)x)[0], b = ((const u32 *)y)[0];
+    return a < b ? -1 : a > b;
+}
+
+static void armor_map_build(void) {
+    u32 size = 0;
+    void *t = load_payload(rtab(OSK_FOURCC('A', 'R', 'M', 'O')), &size);
+    if (!t) return;
+    G.tracked -= size; /* temporary */
+    const OskRecTableHeader *h = (const OskRecTableHeader *)t;
+    if (h->magic != OSK_RECORDS_MAGIC || h->row_size < sizeof(OskRecArmo) ||
+        (u64)h->rows_offset + (u64)h->count * h->row_size > size || (u64)h->keys_offset + h->count * 4ull > size) {
+        free(t);
+        return;
+    }
+    u32 total = 0;
+    for (int pass = 0; pass < 2; pass++) { /* pass 0 counts, pass 1 fills: {arma, rating bits, is_base} */
+        u32 n = 0;
+        for (u32 i = 0; i < h->count; i++) {
+            const OskRecArmo *r = (const OskRecArmo *)((const u8 *)t + h->rows_offset + (size_t)i * h->row_size);
+            if (r->addons.count == 0 || (u64)h->lists_offset + ((u64)r->addons.first + r->addons.count) * 4ull > size) continue;
+            const u32 *ad = osk_rec_list(t, r->addons, 1);
+            for (u32 k = 0; k < r->addons.count; k++, n++) {
+                if (!pass) continue;
+                u32 *e = &G.armor_map[n * 3];
+                f32 ar = r->armor_rating;
+                e[0] = ad[k];
+                memcpy(&e[1], &ar, 4);
+                e[2] = r->template_form == 0 && r->enchantment == 0;
+            }
+        }
+        if (!pass) {
+            total = n;
+            G.armor_map = total ? (u32 *)malloc(total * 12u) : NULL;
+            if (!G.armor_map) break;
+        }
+    }
+    free(t);
+    if (!G.armor_map) return;
+    /* sort by ARMA; for duplicates keep a base record (not enchanted / templated), then the first */
+    qsort(G.armor_map, total, 12, u32pair_cmp);
+    u32 w = 0;
+    for (u32 i = 0; i < total; i++) {
+        u32 *e = &G.armor_map[i * 3];
+        if (w && G.armor_map[(w - 1) * 3] == e[0]) {
+            u32 *prev = &G.armor_map[(w - 1) * 3];
+            if (!prev[2] && e[2]) memcpy(prev, e, 12);
+            continue;
+        }
+        memmove(&G.armor_map[w * 3], e, 12);
+        w++;
+    }
+    /* compact to pairs */
+    for (u32 i = 0; i < w; i++) { G.armor_map[i * 2] = G.armor_map[i * 3]; G.armor_map[i * 2 + 1] = G.armor_map[i * 3 + 1]; }
+    u32 *shrunk = (u32 *)realloc(G.armor_map, (w ? w : 1) * 8u);
+    if (shrunk) G.armor_map = shrunk;
+    G.armor_count = w;
+    G.tracked += (size_t)w * 8u;
+    G.stats.armor_map = w;
+}
+
+static const u32 *armor_find(u32 arma) {
+    u32 lo = 0, hi = G.armor_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (G.armor_map[mid * 2] < arma) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < G.armor_count && G.armor_map[lo * 2] == arma ? &G.armor_map[lo * 2] : NULL;
+}
+
+int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces) {
+    if (rating) *rating = 0.f;
+    if (pieces) *pieces = 0;
+    const OskRecActorRef *r = G.ok ? achr_row(ref) : NULL;
+    const OskRecNpcLook *L = r ? look_row(r->npc) : NULL;
+    if (!L) return 0;
+    const u32 *ml = osk_rec_list(G.npca, L->meshes, 4);
+    u32 seen[16], ns = 0;
+    f32 sum = 0.f;
+    u32 np = 0;
+    for (u32 i = 0; i < L->meshes.count; i++) {
+        u32 src = ml[i * 4 + 3];
+        const u32 *e = G.armor_map ? armor_find(src) : NULL;
+        if (!e) continue; /* head parts, FaceGen (NPC_/HDPT sources) */
+        int dup = 0;
+        for (u32 k = 0; k < ns; k++) dup |= seen[k] == src;
+        if (dup) continue;
+        if (ns < 16) seen[ns++] = src;
+        f32 ar;
+        memcpy(&ar, &e[1], 4);
+        if (ar > 0.f) { sum += ar; np++; }
+    }
+    if (rating) *rating = sum;
+    if (pieces) *pieces = np;
+    return 1;
+}
+
+/* ---- persistence ('ACTR' chunk payload, see actor.h / docs/save/SAVE_FORMAT.md) */
+#define ACTR_MAGIC OSK_FOURCC('O', 'S', 'A', 'C')
+#define ACTR_VERSION 1u
+typedef struct ActrHeader { u32 magic, version, dead_count, pos_count; } ActrHeader;
+typedef struct ActrPos { u32 ref, world, cell; f32 pos[3], heading; } ActrPos; /* 28 B */
+#define ACTR_MAX_POS (MAX_ACTORS + REMEMBER + 64)
+
+u32 osk_actors_save_bound(void) { return (u32)(sizeof(ActrHeader) + 64 * 4 + ACTR_MAX_POS * sizeof(ActrPos)); }
+
+static void actr_add(ActrPos *p, u32 *n, u32 ref, u32 world, u32 cell, const f32 pos[3], f32 heading) {
+    if (!ref || *n >= ACTR_MAX_POS) return;
+    for (u32 k = 0; k < *n; k++)
+        if (p[k].ref == ref) return; /* first entry wins (loaded state before the remembered one) */
+    ActrPos *e = &p[(*n)++];
+    e->ref = ref, e->world = world, e->cell = cell;
+    memcpy(e->pos, pos, sizeof e->pos);
+    e->heading = heading;
+}
+
+u32 osk_actors_save(void *buf, u32 cap) {
+    ActrPos pos[ACTR_MAX_POS];
+    u32 np = 0, nd = 0;
+    u32 dead[64];
+    for (u32 k = 0; k < 64; k++)
+        if (G.dead_refs[k]) dead[nd++] = G.dead_refs[k];
+    if (G.ok) {
+        for (u32 i = 0; i < G.cfg.max_actors; i++) { /* loaded: unscheduled ones, and the dead where they fell */
+            const Actor *a = &G.actors[i];
+            if (!a->active || (a->sim >= 0 && !a->combat_dead)) continue;
+            int up = a->furn_state >= FS_ENTER && !a->combat_dead; /* stands up at the furniture; the dead lie where they fell */
+            actr_add(pos, &np, a->ref_id, G.loc.world, G.loc.cell, up ? a->furn_from : a->pos, up ? a->furn_from_h : a->heading);
+        }
+        for (u32 k = 0; k < REMEMBER; k++) {
+            const Remember *r = &G.remember[(G.remember_next + k) % REMEMBER]; /* oldest first */
+            if (r->ref) actr_add(pos, &np, r->ref, 0, 0, r->pos, r->heading);
+        }
+        for (u32 k = 0; k < nd; k++) { /* dead scheduled actors not loaded: their low state */
+            s16 si = sim_index(dead[k]);
+            if (si >= 0 && !G.sims[si].slot)
+                actr_add(pos, &np, dead[k], G.sims[si].loc.world, G.sims[si].loc.cell, G.sims[si].pos, G.sims[si].heading);
+        }
+    }
+    u32 need = (u32)(sizeof(ActrHeader) + nd * 4u + np * sizeof(ActrPos));
+    if (!buf || cap < need) return 0;
+    ActrHeader h = {ACTR_MAGIC, ACTR_VERSION, nd, np};
+    u8 *o = (u8 *)buf;
+    memcpy(o, &h, sizeof h);
+    memcpy(o + sizeof h, dead, nd * 4u);
+    memcpy(o + sizeof h + nd * 4u, pos, np * sizeof(ActrPos));
+    return need;
+}
+
+OskResult osk_actors_load(const void *data, u32 size) {
+    ActrHeader h;
+    if (!data || size < sizeof h) return OSK_ERR_FORMAT;
+    memcpy(&h, data, sizeof h);
+    if (h.magic != ACTR_MAGIC || h.version != ACTR_VERSION || h.dead_count > 64 || h.pos_count > ACTR_MAX_POS ||
+        size < sizeof h + h.dead_count * 4ull + h.pos_count * (u64)sizeof(ActrPos))
+        return OSK_ERR_FORMAT;
+    const u8 *p = (const u8 *)data + sizeof h;
+    /* despawn everyone (their positions are replaced below), forget the session's state */
+    osk_actors_set_talking(0, NULL);
+    if (G.ok)
+        for (u32 i = 0; i < G.cfg.max_actors; i++)
+            if (G.actors[i].active) actor_release(&G.actors[i]);
+    memset(G.dead_refs, 0, sizeof G.dead_refs);
+    G.dead_next = 0;
+    memset(G.remember, 0, sizeof G.remember);
+    G.remember_next = 0;
+    memset(G.reserve, 0, sizeof G.reserve);
+    for (u32 k = 0; k < h.dead_count; k++) {
+        u32 ref;
+        memcpy(&ref, p + k * 4u, 4);
+        if (ref) G.dead_refs[G.dead_next++ % 64] = ref;
+    }
+    p += h.dead_count * 4u;
+    if (G.ok) {
+        for (u32 i = 0; i < G.sim_count; i++) { /* schedules re-place everyone for the loaded clock */
+            OskSimActor *sm = &G.sims[i];
+            if (!sm->row) continue;
+            const OskRecActorRef *r = achr_row(sm->ref);
+            if (r) {
+                sm->loc.world = r->world;
+                sm->loc.cell = r->world ? 0 : r->cell;
+                memcpy(sm->pos, r->pos, sizeof sm->pos);
+                sm->heading = r->rot[2];
+            }
+            sm->entry = -1;
+            sm->slot = 0;
+            sm->flags = 0;
+        }
+        G.last_eval_hour = -100.f;
+    }
+    for (u32 k = 0; k < h.pos_count; k++) {
+        ActrPos e;
+        memcpy(&e, p + k * sizeof(ActrPos), sizeof e);
+        s16 si = G.ok ? sim_index(e.ref) : -1;
+        if (si >= 0) { /* a dead scheduled actor: lies where it fell (sim_update skips the dead) */
+            OskSimActor *sm = &G.sims[si];
+            sm->loc.world = e.world;
+            sm->loc.cell = e.cell;
+            memcpy(sm->pos, e.pos, sizeof sm->pos);
+            sm->heading = e.heading;
+        } else if (G.remember_next < REMEMBER) {
+            Remember *r = &G.remember[G.remember_next++];
+            r->ref = e.ref;
+            memcpy(r->pos, e.pos, sizeof r->pos);
+            r->heading = e.heading;
+        }
+    }
+    OSK_LOGI("actor: loaded %u dead, %u positions", (unsigned)h.dead_count, (unsigned)h.pos_count);
+    return OSK_OK;
 }

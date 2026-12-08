@@ -14,6 +14,7 @@
 #  2. env.osk (+ env_textures_needed.txt: sky / cloud textures)
 #  3. anims.osk (OSKS skeletons; osk-skin binds palettes to them)
 #  4. actors.osk (skinned NPC body / head / armour / clothes; + actors_textures_referenced.txt)
+#     4b. actors_npc_tex.osk (A1, scripts/build_actor_tex.sh): every texture actors_npc.osk references
 #  5. meshes.osk + textures.osk from all lists + sky meshes (+ meshes_nonrender.txt)
 #  6. world passes again: reference spheres from the real mesh bounds, editor-only meshes become markers
 #  7. collision.osk, records.osk, audio
@@ -61,6 +62,10 @@ if [ "${OSK_SKIP_ACTORS:-0}" != 1 ]; then
   stage "4/7 actors (skinned)"
   "$B/osk-skin" --outdir "$OUT" --data "$DATA" --default-set --anims "$OUT/anims.osk" --out "$OUT/actors.osk.tmp" >/dev/null
   publish actors.osk
+  # A1: textures of the skinned NPC meshes (actors_npc.osk). Without them NPCs render white (T-A1 root cause): stage 4's
+  # actors_textures_referenced.txt only lists the 49 textures of the default set above.
+  stage "4b/7 actor NPC textures (actors_npc_tex.osk)"
+  sh "$ROOT/scripts/build_actor_tex.sh" >/dev/null
 fi
 
 stage "5/7 meshes + textures"

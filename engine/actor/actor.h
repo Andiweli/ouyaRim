@@ -83,6 +83,12 @@ typedef struct OskActorStats {
     u32 path_following;      /* actors walking a navmesh path this update */
     u32 furn_picks, furn_entered; /* furniture markers reserved / entered since init */
     u32 furn_in_use;         /* actors sitting / sleeping / working this update */
+    /* A1 */
+    u32 furn_clip_sets;      /* furniture uses (enter/loop/exit triples) currently loaded, both human sets */
+    u32 furn_clip_bytes;     /* their clip memory */
+    u32 mem_bytes;           /* everything tracked under OSK_MEM_ACTORS by this module now */
+    u32 armor_map;           /* ARMA -> ARMO armour entries (osk_actors_armor) */
+    u32 talking;             /* ref in dialogue (0 none) */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -176,6 +182,63 @@ typedef struct OskActorRefState {
 } OskActorRefState;
 typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out);
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
+
+/* ---- A1 (T-A1 actors): queries, dialogue presence, persistence, armour. All main thread. ---- */
+
+/* Picking: the nearest loaded actor whose body capsule (from its animated bones; feet .. top, radius from the widest
+ * bone, refreshed when the pose is evaluated) the ray origin + t*dir (dir need not be normalised) hits for
+ * 0 < t <= range. OSK_ACTOR_PICK_CONE also accepts actors within +-25 degrees (horizontal) of dir, ranked by distance
+ * (talk prompt: forgiving aim). Dead actors are skipped unless OSK_ACTOR_PICK_DEAD. Returns the ref (0 = none). */
+enum { OSK_ACTOR_PICK_CONE = 1u << 0, OSK_ACTOR_PICK_DEAD = 1u << 1 };
+typedef struct OskActorPick {
+    u32 ref_id, npc_id;
+    f32 dist;                /* along the ray (cone matches: horizontal distance) */
+    f32 pos[3];              /* feet */
+    f32 heading;
+} OskActorPick;
+u32 osk_actors_pick(const f32 origin[3], const f32 dir[3], f32 range, u32 flags, OskActorPick *out);
+
+/* State of one actor by ref. Loaded actors: live values. Unloaded scheduled actors: their low-simulation position
+ * (loaded = 0). Returns 0 when the ref is neither loaded nor scheduled. */
+typedef struct OskActorState {
+    u32 ref_id, npc_id;
+    f32 pos[3];              /* feet */
+    f32 heading;             /* radians, 0 = +Y, clockwise (Skyrim rz) */
+    f32 scale;
+    f32 cap_radius, cap_height; /* body capsule (loaded actors with a pose, else 0) */
+    u32 world, cell;         /* location (world != 0: exterior) */
+    u8 loaded, dead, combat, talking; /* combat: see OskActorInfo.combat */
+} OskActorState;
+int osk_actors_get(u32 ref_id, OskActorState *out);
+/* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first
+ * pose). Combat target gathering uses this instead of walking osk_actors_debug_info slots. */
+u32 osk_actors_list(OskActorState *out, u32 cap);
+/* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
+int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
+/* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
+int osk_actors_is_dead(u32 ref_id);
+
+/* Dialogue presence: actor `ref_id` stops its package (walk, wander, schedule re-picks) and turns its body (standing)
+ * and head (always; seated actors only turn the head) towards `listener` (feet position, refreshed by the caller every
+ * frame). One conversation at a time: a new ref ends the previous one. ref 0 / listener NULL ends it; the actor then
+ * resumes its package (travel re-planned, schedule re-checked at once). */
+void osk_actors_set_talking(u32 ref_id, const f32 listener[3]);
+u32 osk_actors_talking(void); /* ref currently talking, 0 none */
+
+/* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,
+ * base records preferred over enchanted templates). rating = sum of ARMO armour ratings, pieces = items with a
+ * rating > 0. Returns 1 when the actor tables know the ref (rating may be 0: clothes). Works loaded or not. */
+int osk_actors_armor(u32 ref_id, f32 *rating, u32 *pieces);
+
+/* Persistence (save chunk OSK_SAVE_CHUNK_ACTORS 'ACTR', docs/save/SAVE_FORMAT.md): killed refs, positions of moved
+ * unscheduled actors (loaded + the 64 remembered after despawn), where dead scheduled actors lie. Schedules, packages
+ * and furniture are not saved: the low simulation re-places every scheduled actor for the loaded clock and furniture
+ * reservations start empty. osk_actors_save returns the bytes written (0 when cap is too small; worst case
+ * osk_actors_save_bound()). osk_actors_load despawns every loaded actor and applies the blob (OSK_ERR_FORMAT when it is
+ * malformed: then nothing is changed). Works before init / without data (dead refs only). */
+u32 osk_actors_save_bound(void);
+u32 osk_actors_save(void *buf, u32 cap);
+OskResult osk_actors_load(const void *data, u32 size);
 
 #ifdef __cplusplus
 }

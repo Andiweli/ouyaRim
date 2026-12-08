@@ -279,6 +279,45 @@ static void test_wedge(void) {
     CHECK(p.jumped);
 }
 
+static void test_blocked_cache(void) {
+    /* pushing into a V corner: the blocked-move cache gives bit-identical results to recomputing */
+    OskCollisionWorld *w = flat();
+    f32 a[3] = { -200, 0, 0 }, b[3] = { 0, 400, 0 }, c[3] = { 0, 400, 300 }, e[3] = { -200, 0, 300 };
+    f32 g[3] = { 200, 0, 0 }, h[3] = { 200, 0, 300 };
+    u32 left = test_quad(w, a, b, c, e, 1);
+    test_quad(w, g, b, c, h, 1);
+    OskInput run = test_forward(1);
+    OskPlayer cached = spawn(origin, w), fresh = spawn(origin, w);
+    int hits = 0, same = 1;
+    for (int i = 0; i < 300; i++) {
+        osk_player_update(&cached, &run, 1.0f / 30, w);
+        hits += cached.blk_valid;
+        for (int k = 0; k < 2; k++) { /* one substep per call, cache cleared: always recomputed */
+            fresh.blk_valid = 0;
+            osk_player_update(&fresh, &run, 1.0f / 60, w);
+        }
+        same &= memcmp(cached.pos, fresh.pos, sizeof(cached.pos)) == 0 && cached.grounded == fresh.grounded;
+    }
+    CHECK(same);
+    CHECK(hits > 200);
+    CHECK(cached.pos[1] < 400 && cached.pos[1] > 300);
+
+    /* stick jitter still reuses the answer for a few substeps, then re-checks */
+    OskPlayer j = cached;
+    for (int i = 0; i < 60; i++) {
+        OskInput in = run;
+        in.lx = (i & 1) ? 0.002f : -0.002f;
+        osk_player_update(&j, &in, 1.0f / 30, w);
+    }
+    CHECK(fabsf(j.pos[0] - cached.pos[0]) < 1 && fabsf(j.pos[1] - cached.pos[1]) < 1);
+
+    /* the world changes (a wall streams out): the cache is dropped and the player moves on */
+    osk_collision_remove_instance(w, left);
+    f32 before = cached.pos[1];
+    test_run(&cached, &run, 30, 1.0f / 30, w);
+    CHECK(cached.pos[1] > before + 100 || cached.pos[0] < -100);
+}
+
 static void test_sneak(void) {
     OskCollisionWorld *w = flat();
     test_floor(w, -200, 150, 200, 350, 100); /* low ceiling: under standing height */
@@ -352,6 +391,7 @@ int main(void) {
     test_walls_and_tunnelling();
     test_terrain_walk_and_water();
     test_wedge();
+    test_blocked_cache();
     test_sneak();
     test_determinism();
     test_settings();

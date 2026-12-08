@@ -1074,6 +1074,7 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     if (have_n && n.ai[0] >= 1) c->flags |= OSK_CBT_F_HOSTILE;
     if (have_n && (n.acbs_flags & 0x2)) c->flags |= OSK_CBT_F_ESSENTIAL;
     c->def.block_skill = have_n ? (f32)n.skill_values[3] : 0.f;
+    osk_actors_armor(ref, &c->def.armor_rating, &c->def.armor_pieces); /* A1: worn outfit (NPCA ARMA -> ARMO) */
     return c;
 }
 
@@ -1101,29 +1102,20 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 }
 
 /* Capsules of loaded actors from their model-space bone origins (height = highest bone, radius = widest). */
-static void cb_gather(void) {
+static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors_list) */
+    OskActorState as[64];
+    u32 n = osk_actors_list(as, 64);
     CB.cap_n = 0;
-    OskActorInfo ai;
-    for (u32 i = 0; i < 64 && CB.cap_n < 64; i++) {
-        if (!osk_actors_debug_info(i, &ai) || !ai.model) continue;
-        f32 top = 0.f, rad = 0.f;
-        for (u32 b = 0; b < ai.bone_count; b++) {
-            const f32 *m = ai.model + b * 12;
-            if (m[11] > top) top = m[11];
-            f32 r = sqrtf(m[3] * m[3] + m[7] * m[7]);
-            if (r > rad && r < 200.f) rad = r;
-        }
+    for (u32 i = 0; i < n; i++) {
+        if (as[i].cap_radius <= 0.f) continue; /* no pose yet */
         OskCombatCapsule *c = &CB.caps[CB.cap_n];
-        memcpy(c->feet, ai.pos, sizeof c->feet);
-        c->height = (top > 30.f ? top : 100.f) * ai.scale + 8.f;
-        c->radius = rad * ai.scale;
-        if (c->radius < 18.f) c->radius = 18.f;
-        if (c->radius > 70.f) c->radius = 70.f;
-        if (c->height < 2.f * c->radius) c->height = 2.f * c->radius;
-        c->id = ai.npc_id;
-        CB.cap_ref[CB.cap_n++] = ai.ref_id;
-        OskCombatant *cb = cb_register(ai.ref_id, ai.npc_id);
-        if (cb && ai.dead) cb->flags |= OSK_CBT_F_DEAD; /* respawned dead */
+        memcpy(c->feet, as[i].pos, sizeof c->feet);
+        c->radius = as[i].cap_radius;
+        c->height = as[i].cap_height;
+        c->id = as[i].npc_id;
+        CB.cap_ref[CB.cap_n++] = as[i].ref_id;
+        OskCombatant *cb = cb_register(as[i].ref_id, as[i].npc_id);
+        if (cb && as[i].dead) cb->flags |= OSK_CBT_F_DEAD; /* respawned dead */
     }
 }
 
@@ -1214,7 +1206,13 @@ static void cb_autoplay(OskInput *in, f32 dt) {
 }
 
 static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
-    if (!CB.ok) return in;
+    if (!CB.ok) { /* A1: the player is frozen during dialogue even without the combat module */
+        if (!osk_dialogue_active()) return in;
+        *tmp = in ? *in : (OskInput){0};
+        tmp->buttons = tmp->pressed = 0;
+        tmp->lx = tmp->ly = 0.f;
+        return tmp;
+    }
     *tmp = in ? *in : (OskInput){0};
     if (osk_dialogue_active()) { /* Q2 conversation owns CROSS/CIRCLE/D-pad: the player stands still */
         tmp->buttons = tmp->pressed = 0;
@@ -1431,10 +1429,7 @@ static void autoscript_frame(f32 dt) {
  * picks a topic, CROSS confirms / skips a line, CIRCLE leaves. Missing paks only disable quests/dialogue. */
 static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
     (void)user;
-    OskActorInfo ai;
-    for (u32 i = 0; i < 64; i++)
-        if (osk_actors_debug_info(i, &ai) && ai.ref_id == ref) { memcpy(pos, ai.pos, 12); return 1; }
-    return 0;
+    return osk_actors_position(ref, pos, NULL); /* A1: loaded or scheduled */
 }
 static int app_ref_state(void *user, u32 form) { /* W2 + Q3: script enable state (-1 default, 0 enabled, 1 disabled) */
     (void)user;
@@ -1572,23 +1567,17 @@ static void quest_step(f32 dt, const OskInput *in) {
         f32 fwd[3], eye[3];
         osk_camera_basis(&A.camera, fwd, NULL, NULL);
         memcpy(eye, A.player.pos, sizeof eye);
-        u32 best = 0;
-        f32 best_d = 200.f;
-        OskActorInfo ai;
-        for (u32 i = 0; i < 64; i++) {
-            if (!osk_actors_debug_info(i, &ai)) continue;
-            f32 d[3] = {ai.pos[0] - eye[0], ai.pos[1] - eye[1], 0.f};
-            f32 len = sqrtf(d[0] * d[0] + d[1] * d[1]);
-            f32 fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
-            if (len > best_d || len < 1.f || fl < 1e-3f) continue;
-            if ((d[0] * fwd[0] + d[1] * fwd[1]) / (len * fl) < 0.906f) continue; /* cos 25 deg */
-            best = ai.ref_id;
-            best_d = len;
-        }
+        eye[2] += osk_player_eye_height(&A.player);
+        /* A1: actor capsule ray from the player's eye, or within 25 degrees (horizontal), 200 units */
+        u32 best = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, NULL);
         if (best && osk_dialogue_begin(best)) OSK_LOGI("app: talking to %08x", (unsigned)best);
         di.confirm = 0;
     }
     osk_dialogue_update(dt, &di);
+    { /* A1: the speaker stops its package and faces the player (head + body) until the conversation ends */
+        const OskDialogueView *dv = osk_dialogue_active() ? osk_dialogue_view() : NULL;
+        osk_actors_set_talking(dv ? dv->speaker : 0, A.player.pos);
+    }
 }
 
 /* ------------------------------------------------------------------ init */
@@ -1913,8 +1902,8 @@ void osk_app_shutdown(void) {
  * Save: PLYR + LOCN + ENVT + QUST chunks (engine/save format) plus caller chunks (UI map discoveries).
  * Load: validates the whole image first, applies quest state, then travels to the saved location through the
  * normal loading state (fade, stream, place); env clock/weather selection and camera pitch are restored right
- * after the location switch (env_enter re-rolls the weather). Actors are not persisted (engine/actor has no
- * state API yet: they respawn from the cell data). */
+ * after the location switch (env_enter re-rolls the weather). A1: ACTR (osk_actors_save: killed refs, moved actors)
+ * and CMBT (player combat values / drawn weapon / gear forms + the NPC combatant registry) chunks. */
 typedef struct SavePlayer {
     f32 pos[3];
     f32 heading;
@@ -1941,6 +1930,80 @@ typedef struct SaveEnv {
     f32 cloud_speed_scale;
     f32 scroll[32][2];
 } SaveEnv;
+
+/* A1: CMBT v1 = SaveCombat, then combatant_count raw OskCombatant (combatant_size bytes each; skipped when the size
+ * differs from this build's struct). Gear forms are informational until equipment can change (fixed iron set). */
+typedef struct SaveCombat {
+    f32 cur[3], base[3];    /* health, magicka, stamina */
+    u32 weapon_form;
+    u32 armor_forms[5];
+    u32 weapon_drawn, dead;
+    u32 hits_dealt, hits_taken, kills;
+    u32 combatant_count, combatant_size;
+} SaveCombat;
+
+static void combat_save(OskSaveWriter *w) {
+    u32 room = 0;
+    u8 *dst = osk_save_begin(w, OSK_SAVE_CHUNK_ACTORS, 1, &room);
+    u32 n = dst ? osk_actors_save(dst, room) : 0;
+    osk_save_end(w, n);
+    if (dst && !n) w->overflow = 1;
+    if (!CB.ok) return;
+    SaveCombat c;
+    memset(&c, 0, sizeof c);
+    memcpy(c.cur, CB.pc.av.cur, sizeof c.cur);
+    memcpy(c.base, CB.pc.av.base, sizeof c.base);
+    c.weapon_form = CB_FORM_IRON_SWORD;
+    memcpy(c.armor_forms, kPlayerArmor, sizeof c.armor_forms);
+    c.weapon_drawn = CB.pc.weapon_drawn;
+    c.dead = CB.pc.dead;
+    c.hits_dealt = CB.pc.hits_dealt;
+    c.hits_taken = CB.pc.hits_taken;
+    c.kills = CB.kills;
+    c.combatant_size = (u32)sizeof(OskCombatant);
+    for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) c.combatant_count += osk_combatant_at(i) != NULL;
+    dst = osk_save_begin(w, OSK_SAVE_CHUNK_COMBAT, 1, &room);
+    u32 need = (u32)sizeof c + c.combatant_count * c.combatant_size;
+    if (!dst || room < need) { osk_save_end(w, 0); w->overflow = 1; return; }
+    memcpy(dst, &c, sizeof c);
+    u32 off = (u32)sizeof c;
+    for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
+        const OskCombatant *cb = osk_combatant_at(i);
+        if (cb) { memcpy(dst + off, cb, sizeof *cb); off += (u32)sizeof *cb; }
+    }
+    osk_save_end(w, off);
+}
+
+static void combat_load(const OskSaveImage *img) {
+    u32 sz = 0;
+    const void *ap = osk_save_find(img, OSK_SAVE_CHUNK_ACTORS, &sz, NULL);
+    if (ap && osk_actors_load(ap, sz) != OSK_OK) OSK_LOGW("app: actor state in the save is invalid (ignored)");
+    if (!ap) osk_actors_revive_all(); /* save without an ACTR chunk: nobody is dead */
+    const u8 *cp = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_COMBAT, &sz, NULL);
+    if (!CB.ok) return;
+    osk_combatants_reset();
+    if (!cp || sz < sizeof(SaveCombat)) return;
+    SaveCombat c;
+    memcpy(&c, cp, sizeof c);
+    for (int k = 0; k < 3; k++) {
+        if (c.base[k] > 0.f) CB.pc.av.base[k] = c.base[k];
+        CB.pc.av.cur[k] = c.cur[k] > 0.f ? (c.cur[k] < CB.pc.av.base[k] ? c.cur[k] : CB.pc.av.base[k]) : (k ? 0.f : CB.pc.av.base[k]);
+        CB.pc.av.delay[k] = 0.f;
+    }
+    CB.pc.dead = 0; /* a save made while dead loads alive (health restored above) */
+    CB.pc.weapon_drawn = (u8)(c.weapon_drawn != 0);
+    CB.pc.action = OSK_BODY_ACT_NONE;
+    CB.pc.hits_dealt = c.hits_dealt;
+    CB.pc.hits_taken = c.hits_taken;
+    CB.kills = c.kills;
+    if (c.combatant_size != sizeof(OskCombatant) || sz < sizeof c + (u64)c.combatant_count * c.combatant_size) return;
+    for (u32 i = 0; i < c.combatant_count; i++) {
+        OskCombatant t;
+        memcpy(&t, cp + sizeof c + (size_t)i * sizeof t, sizeof t);
+        OskCombatant *d = t.ref_id ? osk_combatant_add(t.ref_id) : NULL;
+        if (d) { *d = t; d->flags &= ~OSK_CBT_F_IN_COMBAT; } /* fights do not resume across a load */
+    }
+}
 
 static struct {
     int paused;
@@ -2032,6 +2095,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
         osk_save_end(&w, n);
         if (!n) w.overflow = 1;
     }
+    combat_save(&w); /* A1: ACTR + CMBT */
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -2078,6 +2142,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
         r = OSK_ERR_FORMAT;
     }
+    combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
         memcpy(&SV.env, ep, sizeof SV.env);

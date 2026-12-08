@@ -27,6 +27,12 @@ typedef struct OskPlayer {
     u8 grounded, swimming, sneaking, sprinting;
     u8 jumped, landed;    /* events during the last osk_player_update */
     u8 wedged;            /* resting between steep faces; counts as grounded */
+    /* Blocked-move cache: a ground move that made no progress (pushing into a prop) is not
+     * recomputed while the position, move, capsule and collision world are unchanged. */
+    u8 blk_valid, blk_age;
+    u32 blk_rev;
+    const OskCollisionWorld *blk_world;
+    f32 blk_pos[3], blk_move[3], blk_out[3], blk_cap[2];
 } OskPlayer;
 
 void osk_player_init(OskPlayer *p, const OskGameSettings *s, const f32 pos[3], f32 heading);

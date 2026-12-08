@@ -22,6 +22,7 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->grounded = 0;
     p->swimming = 0;
     p->wedged = 0;
+    p->blk_valid = 0;
 }
 
 OskCapsule osk_player_capsule(const OskPlayer *p) {
@@ -120,8 +121,9 @@ static f32 horizontal_dist2(const f32 a[3], const f32 b[3]) {
 }
 
 /* Move on the ground by `move` (horizontal): flat slide, and when that falls short (step, ramp,
- * wall) also try step-up / forward / step-down, keeping whichever gets further. */
-static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move[3], f32 walk_cos) {
+ * wall) also try step-up / forward / step-down, keeping whichever gets further.
+ * Returns 1 when it ended by snapping to walkable ground (set_grounded) without a step-up. */
+static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 move[3], f32 walk_cos) {
     const OskGameSettings *s = p->settings;
     OskCapsule cap = osk_player_capsule(p);
     OskSweepHit h;
@@ -145,7 +147,7 @@ static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move
             q[2] -= down * h.t;
             gm_copy(p->pos, q);
             set_grounded(p);
-            return;
+            return 0;
         }
     }
 
@@ -155,11 +157,62 @@ static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move
     if (hit && walkable_hit(&h, walk_cos)) {
         p->pos[2] -= s->step_height * h.t;
         set_grounded(p);
+        return 1;
     } else if (!(p->wedged && hit && s->step_height * h.t < 1.0f && horizontal_dist2(p->pos, start) < 0.01f)) {
         p->wedged = 0;
         p->grounded = 0;
         p->vel[2] = 0;
         p->fall_peak_z = p->pos[2];
+    }
+    return 0;
+}
+
+/* A wedged player (pushing into a prop every substep) repeats the same flat slide, step-up sweep,
+ * second slide and ground probe with the same inputs and gets the same "no progress" answer: ~4x
+ * the sweeps of free running over the prop's dense triangles (T-A1: HARDWARE game zone 1.65 ->
+ * 5.35 ms in the old walk route's wedge). Bit-identical inputs reuse the answer (the queries are
+ * deterministic and the world revision catches streaming); near-identical inputs (analogue stick
+ * jitter, depenetration noise) reuse it for at most BLK_MAX_AGE substeps before re-checking. */
+#define BLK_MAX_AGE 4
+
+static int blk_match(const OskPlayer *p, const OskCollisionWorld *w, const f32 move[3], OskCapsule cap,
+                     int *exact) {
+    if (!p->blk_valid || p->blk_world != w || p->blk_rev != osk_collision_revision(w) ||
+        p->blk_cap[0] != cap.radius || p->blk_cap[1] != cap.height)
+        return 0;
+    *exact = memcmp(p->pos, p->blk_pos, sizeof(p->pos)) == 0 && memcmp(move, p->blk_move, sizeof(p->blk_move)) == 0;
+    if (*exact) return 1;
+    f32 dp[3], dm[3];
+    gm_sub(dp, p->pos, p->blk_pos);
+    gm_sub(dm, move, p->blk_move);
+    f32 m2 = p->blk_move[0] * p->blk_move[0] + p->blk_move[1] * p->blk_move[1];
+    return p->blk_age < BLK_MAX_AGE && gm_dot(dp, dp) < 1e-4f && gm_dot(dm, dm) < 4e-4f * m2;
+}
+
+static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move[3], f32 walk_cos) {
+    OskCapsule cap = osk_player_capsule(p);
+    int exact = 0;
+    if (move[0] * move[0] + move[1] * move[1] > 0 && blk_match(p, w, move, cap, &exact)) {
+        if (exact) gm_copy(p->pos, p->blk_out);
+        else p->blk_age++;
+        set_grounded(p);
+        return;
+    }
+    f32 start[3];
+    gm_copy(start, p->pos);
+    int snapped = ground_move_full(p, w, move, walk_cos);
+    f32 want2 = move[0] * move[0] + move[1] * move[1];
+    p->blk_valid = (u8)(snapped && want2 > 0 && horizontal_dist2(p->pos, start) < 1e-6f &&
+                        fabsf(p->pos[2] - start[2]) < 1e-3f);
+    if (p->blk_valid) {
+        p->blk_age = 0;
+        p->blk_world = w;
+        p->blk_rev = osk_collision_revision(w);
+        p->blk_cap[0] = cap.radius;
+        p->blk_cap[1] = cap.height;
+        gm_copy(p->blk_pos, start);
+        gm_copy(p->blk_move, move);
+        gm_copy(p->blk_out, p->pos);
     }
 }
 

@@ -50,6 +50,7 @@ struct OskCollisionWorld {
     int has_default_water;
     f32 default_water;
     u32 heads[BUCKET_HEADS];
+    u32 revision; /* bumped whenever terrain or instances change (osk_collision_revision) */
 };
 
 /* ======================== shapes ======================== */
@@ -203,7 +204,10 @@ void osk_collision_world_clear(OskCollisionWorld *w) {
     w->inst_high = 0;
     w->has_default_water = 0;
     for (u32 i = 0; i < BUCKET_HEADS; i++) w->heads[i] = NIL;
+    w->revision++;
 }
+
+u32 osk_collision_revision(const OskCollisionWorld *w) { return w->revision; }
 
 void osk_collision_set_exterior(OskCollisionWorld *w, int exterior) { w->exterior = exterior; }
 
@@ -246,6 +250,7 @@ int osk_collision_add_terrain_heights(OskCollisionWorld *w, s32 gx, s32 gy, cons
         c->zmax = gm_maxf(c->zmax, heights[i]);
     }
     c->has_terrain = 1;
+    w->revision++;
     return OSK_OK;
 }
 
@@ -319,7 +324,10 @@ int osk_collision_add_terrain(OskCollisionWorld *w, const void *payload, size_t 
 
 void osk_collision_remove_cell(OskCollisionWorld *w, s32 gx, s32 gy) {
     Cell *c = find_cell(w, gx, gy);
-    if (c) c->used = 0;
+    if (c) {
+        c->used = 0;
+        w->revision++;
+    }
 }
 
 static s32 floor_div(f32 v, f32 size) { return (s32)floorf(v / size); }
@@ -469,6 +477,7 @@ u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, c
     in->owner = owner;
     in->large = (u8)large;
     if (slot + 1 > w->inst_high) w->inst_high = slot + 1;
+    w->revision++;
     if (large) {
         in->next = w->large_head;
         w->large_head = slot;
@@ -520,6 +529,7 @@ void osk_collision_remove_instance(OskCollisionWorld *w, u32 id) {
     in->shape = NULL;
     in->next = w->free_inst;
     w->free_inst = slot;
+    w->revision++;
 }
 
 u32 osk_collision_remove_group(OskCollisionWorld *w, u32 group) {

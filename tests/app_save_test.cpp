@@ -5,6 +5,8 @@
 #define main app_world_test_main
 #include "app_world_test.cpp"
 #undef main
+#include "actor/actor.h"
+#include "save/save.h"
 
 static const OskAppFrame *finish_load(OskInput *in) {
     const OskAppFrame *F = nullptr;
@@ -49,6 +51,11 @@ int main() {
     CHECK(F->view.time_seconds == t0);
     CHECK(osk_app_playtime_ms() > 0);
     u64 play_ms = osk_app_playtime_ms();
+    // A1: actor state (killed refs work without actor data) goes into the ACTR chunk
+    const u32 kDeadA = 0x00ABC001u, kDeadB = 0x00ABC002u;
+    osk_actors_revive_all();
+    osk_actors_command(kDeadA, OSK_ACTOR_CMD_DIE);
+    CHECK(osk_actors_is_dead(kDeadA));
     // exterior save
     std::vector<u8> a(4u << 20), b(4u << 20);
     OskSaveMeta m{};
@@ -57,6 +64,21 @@ int main() {
     CHECK(na > 0);
     CHECK_EQ(osk_app_save_state(a.data(), 64, &m, nullptr, nullptr), 0); // too small
     na = osk_app_save_state(a.data(), (u32)a.size(), &m, nullptr, nullptr);
+    {
+        OskSaveImage ia;
+        CHECK_EQ(osk_save_parse(a.data(), na, &ia), OSK_OK);
+        u32 asz = 0, csz = 0;
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_ACTORS, &asz, nullptr) != nullptr && asz >= 16 + 4);
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, nullptr) != nullptr);
+        std::printf("A1 chunks: ACTR %u bytes, CMBT %u bytes\n", asz, csz);
+        // malformed blob: rejected, state unchanged
+        u8 junk[20] = {1, 2, 3};
+        CHECK_EQ(osk_actors_load(junk, sizeof junk), OSK_ERR_FORMAT);
+        CHECK(osk_actors_is_dead(kDeadA));
+    }
+    osk_actors_command(kDeadB, OSK_ACTOR_CMD_DIE); // after the exterior save: must not survive loading it
+    osk_actors_revive_all();
+    osk_actors_command(kDeadB, OSK_ACTOR_CMD_DIE);
     osk_app_pause(0);
     // through the door, interior save
     F = run(&in, 2);
@@ -81,6 +103,8 @@ int main() {
     CHECK_EQ(F->location_form, WORLD);
     for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - p0[k]) < 0.01f);
     CHECK_EQ(osk_app_playtime_ms(), play_ms); // restored from the header
+    CHECK(osk_actors_is_dead(kDeadA));          // A1: killed before the save
+    CHECK(!osk_actors_is_dead(kDeadB));         // killed after it
     std::printf("load exterior: pos %.2f %.2f %.2f (saved %.2f %.2f %.2f)\n", F->player_pos[0], F->player_pos[1],
                 F->player_pos[2], p0[0], p0[1], p0[2]);
     osk_app_pause(0);

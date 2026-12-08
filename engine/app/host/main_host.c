@@ -25,6 +25,7 @@
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/app.h"
 #include "app/route.h"
+#include "actor/actor.h"
 #include "quest/quest.h"
 #include "save/save.h"
 #include "core/log.h"
@@ -344,6 +345,22 @@ static int save_test(const char *dir, int realtime, int frames) {
     digest(&after_pause, F);
     if (!digest_equal(&before_pause, &after_pause)) { printf("FAIL: state advanced while paused\n"); fails++; }
     else printf("pause: 60 frames with input, state unchanged (time %.4f)\n", after_pause.hour);
+    /* A1: kill one loaded actor before saving: it must be dead (and lie where it fell) after the load */
+    u32 victim = 0;
+    f32 vpos[3] = {0, 0, 0};
+    {
+        OskActorState as[64];
+        u32 na = osk_actors_list(as, 64);
+        for (u32 i = 0; i < na && !victim; i++)
+            if (!as[i].dead) { victim = as[i].ref_id; memcpy(vpos, as[i].pos, sizeof vpos); }
+        if (victim) {
+            osk_actors_command(victim, OSK_ACTOR_CMD_DIE);
+            printf("actors: killed %08x at %.0f %.0f %.0f before saving (%u loaded)\n", (unsigned)victim, (double)vpos[0],
+                   (double)vpos[1], (double)vpos[2], na);
+        } else {
+            printf("actors: none loaded (actor check skipped)\n");
+        }
+    }
     /* 3. save through the worker */
     OskQuestSys *qs = osk_quest_app_sys();
     digest(&saved, F);
@@ -376,6 +393,7 @@ static int save_test(const char *dir, int realtime, int frames) {
         u32 nt = osk_quest_list_touched(qs, forms, 8);
         if (nt) osk_quest_stop(qs, forms[0]);
     }
+    osk_actors_revive_all(); /* A1: perturb the actor state too */
     for (int i = 0; i < 90; i++) F = step(&in, realtime);
     digest(&perturbed, F);
     print_digest("perturbed", &perturbed);
@@ -394,6 +412,17 @@ static int save_test(const char *dir, int realtime, int frames) {
     print_digest("loaded", &loaded);
     if (!digest_equal(&saved, &loaded)) { printf("FAIL: loaded state differs from the saved state\n"); fails++; }
     else printf("round trip: player/location/time/weather/quest state identical\n");
+    if (victim) { /* A1: dead again, respawned where it fell */
+        for (int i = 0; i < 120; i++) F = step(&in, realtime);
+        OskActorState st;
+        int known = osk_actors_get(victim, &st);
+        f32 dx = st.pos[0] - vpos[0], dy = st.pos[1] - vpos[1];
+        printf("actors: after load %08x dead %d loaded %d at %.0f %.0f %.0f (%.1f units from where it fell)\n",
+               (unsigned)victim, osk_actors_is_dead(victim), known ? st.loaded : -1, (double)st.pos[0], (double)st.pos[1],
+               (double)st.pos[2], (double)sqrtf(dx * dx + dy * dy));
+        if (!osk_actors_is_dead(victim)) { printf("FAIL: killed actor alive after load\n"); fails++; }
+        if (known && st.loaded && dx * dx + dy * dy > 4.f) { printf("FAIL: killed actor moved\n"); fails++; }
+    }
     /* Q3: osk_quest_load resets the VM (osk_script_reset) and restores live script threads (STK2), so the VM blob
      * must come back byte for byte (instances, variables, timers, threads) */
     if (saved.vm_bytes != loaded.vm_bytes || saved.vm_crc != loaded.vm_crc) {

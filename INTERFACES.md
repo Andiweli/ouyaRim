@@ -239,3 +239,24 @@ named new field/flag rather than changing existing layouts.
   `engine/audio/soundscape.h`: `osk_soundscape_cell_location(world, gx, gy, interior_cell)` (LCTN from OSSC).
   `engine/ui`: the journal reads `osk_quest_tables(qs)->qust` + `osk_quest_objective_text`; no QUST/STRP copy.
   Details: docs/quest/README.md (Q3 section).
+- **Actors API + save chunks (T-A1-ACT, 2026-12-08, additive):**
+  - `engine/actor/actor.h` adds:
+    - `osk_actors_pick(origin, dir, range, flags, OskActorPick*)`: ray against pose-fitted vertical capsules.
+      `OSK_ACTOR_PICK_CONE` adds a 25° cone and `OSK_ACTOR_PICK_DEAD` includes corpses. The app's talk prompt uses an
+      eye-height ray plus the cone, range 200.
+    - `osk_actors_get`, `osk_actors_list` and `osk_actors_position` (`OskActorState`: pos, heading, scale, capsule,
+      world/cell, loaded/dead/combat/talking), plus `osk_actors_is_dead`.
+    - `osk_actors_set_talking(ref, listener)` and `osk_actors_talking()`: the speaker stops its package, faces the
+      listener and turns its head.
+    - `osk_actors_armor(ref, &rating, &pieces)`: outfit armour from the ARMA→ARMO map. The app feeds it to combatant
+      `def.armor_rating`.
+    - `osk_actors_save_bound`, `osk_actors_save` and `osk_actors_load`.
+    - `OskActorStats` gains `furn_clip_sets/furn_clip_bytes/mem_bytes/armor_map/talking`.
+  - `engine/save/save.h`:
+    - `OSK_SAVE_CHUNK_ACTORS 'ACTR'` v1 (dead refs and positions).
+    - `OSK_SAVE_CHUNK_COMBAT 'CMBT'` v1 (`SaveCombat` + raw `OskCombatant`).
+    - Layouts are in docs/save/SAVE_FORMAT.md; a save without ACTR revives everyone.
+  - `engine/game/collision.h`: `osk_collision_revision(w)`, which changes on any terrain or instance add/remove.
+  - `OskPlayer` gains `blk_*` fields for the blocked-move cache. They are internal; `osk_player_place` clears them.
+  - New pak **actors_npc_tex.osk** (OSK_ASSET_TEXTURE, NPC and FaceGen textures), mounted by the actor module after
+    actors_npc.osk. Built by `scripts/build_actor_tex.sh` (build_data.sh stage 4b).

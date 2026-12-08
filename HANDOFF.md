@@ -178,7 +178,7 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   Skyrim.esm GMSTs + UESP, blade sweep vs bone capsules), engine/hud (compass, bars, enemy bar, objective, YOU DIED),
   NPC stagger/death/chase/attack via actor combat hooks, osk_gfx_rect, pak mount limit 24, player_anims.osk +
   player_skin.osk (scripts/build_player_data.sh). Controls: R attack (hold = power), L block, SQUARE draw, TRIANGLE
-  jump, CIRCLE sprint. Open: white helmet/head texture, combat state not saved, NPC armour 0, quest marker positions.
+  jump, CIRCLE sprint. Open: quest marker positions (white helmet/head, combat save and NPC armour: fixed by T-A1-ACT).
 - T-P2 (branch t3/riverwood-route-timeout): riverwood_walk timeout = **route geometry vs R1 static collision**, not
   hwsim. hwsim, stock Vita3K (E4, c1e416d), host **and the 12:40 HARDWARE run** give the identical player path, stuck at
   (21531, -45478) between a

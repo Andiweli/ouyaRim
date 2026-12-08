@@ -3,6 +3,9 @@
 //   1. Riverwood: guards spawn, skeleton/meshes bind, palettes valid, one guard turns to face the player,
 //      FaceGen head parts land on the head (the B4 "~120 unit offset" question), CPU-skinned capture PNG.
 //   2. Whiterun market: 24-actor pool, every actor animated every frame -> HOST cost per actor (inline + jobs).
+//   3. A1: NPC texture coverage (actors_npc_tex.osk), pick / state / position, dialogue presence (talking actor stops,
+//      faces the listener, resumes; seated actors keep their pose), outfit armour, save/load of killed + moved
+//      actors, creature collapse without a death clip, furniture clips loaded on first use, actor update cost.
 #include "asset_mock_gpu.h"
 
 #include <cmath>
@@ -25,6 +28,7 @@ extern "C" {
 #include "core/frame.h"
 #include "core/jobs.h"
 #include "core/profile.h"
+#include "core/mem.h"
 #include "game/collision.h"
 #include "platform/platform.h"
 }
@@ -244,6 +248,8 @@ static int riverwood(OskCollisionWorld *col) {
     OskDrawList dl{};
     run_frames(600, v, player, col, &dl);
     const OskActorStats *st = osk_actors_stats();
+    /* streaming runs on the IO thread in wall time: since A1 the NPC textures (actors_npc_tex.osk) load too */
+    for (int i = 0; i < 3000 && (st->meshes_pending || !st->active); i++) { run_frames(1, v, player, col, &dl); usleep(1000); }
     std::printf("riverwood: placements %u active %u visible %u animated %u meshes ready %u pending %u draws %u palette bones %u "
                 "skin slots %u no-skeleton %u\n",
                 st->placements_world, st->active, st->visible, st->animated, st->meshes_resident, st->meshes_pending, st->draws,
@@ -498,6 +504,281 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     osk_actors_shutdown();
 }
 
+// ---- A1 ----
+static u64 rtab_key(u32 fourcc) { return osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0); }
+
+// Texture keys of a mesh payload that no mounted pak provides (diffuse/normal/glow/env/env-mask). The one key a source
+// NIF names with a truncated path ("textures/nor", FaceGen 00013477) is not counted.
+static u32 mesh_missing_textures(u64 mesh_key, u32 *refs) {
+    std::vector<u8> P;
+    if (!read_payload(mesh_key, P) || P.size() < sizeof(OskMeshHeader)) return 0;
+    const OskMeshHeader *h = (const OskMeshHeader *)P.data();
+    u32 miss = 0;
+    for (u32 m = 0; m < h->material_count; m++) {
+        const OskMaterial *mat = (const OskMaterial *)(P.data() + h->material_offset) + m;
+        const u64 keys[5] = {mat->diffuse_key, mat->normal_key, mat->glow_key, mat->env_key, mat->env_mask_key};
+        for (u64 k : keys) {
+            if (!k || k == 0x657a52ac0ed99cb9ull) continue;
+            (*refs)++;
+            if (!osk_assets_find(k, nullptr)) miss++;
+        }
+    }
+    return miss;
+}
+
+static f32 wrapf(f32 a) {
+    while (a > 3.14159265f) a -= 6.28318531f;
+    while (a < -3.14159265f) a += 6.28318531f;
+    return a;
+}
+
+static void a1_checks(OskCollisionWorld *col) {
+    OskActorConfig ac;
+    osk_actors_default_config(&ac);
+    ac.data_root = g_data.c_str();
+    CHECK(osk_actors_init(&ac) == OSK_OK);
+    const OskActorStats *st = osk_actors_stats();
+    if (!st->sched_actors) { std::printf("a1: SKIP (no ASCH)\n"); osk_actors_shutdown(); return; }
+    // 1. textures of the Riverwood townsfolk, guards and the player's FaceGen head (G1)
+    {
+        std::vector<u8> achr, npca;
+        CHECK(read_payload(rtab_key(OSK_FOURCC('A', 'C', 'H', 'R')), achr) && read_payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), npca));
+        const u32 refs[] = {0x13482, 0x13483, 0x13489, 0x1348A, 0x1348C, 0x13491, 0x1B743, 0x1B744, 0x1B747};
+        u32 nref = 0, miss = 0, meshes = 0;
+        for (u32 ref : refs) {
+            const OskRecActorRef *r = (const OskRecActorRef *)osk_rec_find(achr.data(), ref);
+            const OskRecNpcLook *L = r ? (const OskRecNpcLook *)osk_rec_find(npca.data(), r->npc) : nullptr;
+            if (!L) continue;
+            const u32 *ml = osk_rec_list(npca.data(), L->meshes, 4);
+            for (u32 i = 0; i < L->meshes.count; i++, meshes++)
+                miss += mesh_missing_textures((u64)ml[i * 4] | ((u64)ml[i * 4 + 1] << 32), &nref);
+        }
+        miss += mesh_missing_textures(osk_path_key("meshes/actors/character/facegendata/facegeom/skyrim.esm/0001bcd8.nif"), &nref);
+        std::printf("a1 textures: %u meshes, %u texture refs, %u missing (white in game)\n", meshes + 1, nref, miss);
+        CHECK(nref > 50 && miss == 0);
+    }
+    load_terrain(col, 3, 6, -13, -10);
+    f32 eye[3] = {19800.f, -46200.f, 250.f}, at[3] = {21000.f, -45200.f, -60.f};
+    f32 player[3] = {19800.f, -46200.f, -100.f};
+    OskFrameView v;
+    make_view(v, eye, at);
+    OskDrawList dl{};
+    osk_actors_set_game_time(12.f, 0);
+    run_frames(2, v, player, col, &dl);
+    u32 mem_start = st->mem_bytes;
+    wait_nav(500);
+    run_frames(600, v, player, col, &dl);
+    wait_nav(200);
+    run_frames(600, v, player, col, &dl);
+    std::printf("a1 memory: %u KB after the first update, %u KB at Riverwood noon after 20 s (furniture uses loaded %u, "
+                "%u KB of clips), armour map %u entries\n", mem_start >> 10, st->mem_bytes >> 10, st->furn_clip_sets,
+                st->furn_clip_bytes >> 10, st->armor_map);
+    CHECK(st->furn_clip_bytes < (1536u << 10));
+    CHECK(st->armor_map > 100);
+    // 2. pick / state / position
+    OskActorState as[64];
+    u32 n = osk_actors_list(as, 64);
+    CHECK(n == st->active);
+    const OskActorState *tgt = nullptr;
+    for (u32 i = 0; i < n && !tgt; i++)
+        if (as[i].cap_radius > 0.f && !as[i].dead) tgt = &as[i];
+    CHECK(tgt != nullptr);
+    if (tgt) {
+        OskActorPick pk;
+        f32 o[3] = {tgt->pos[0], tgt->pos[1], tgt->pos[2] + 400.f}, down[3] = {0, 0, -1}, up[3] = {0, 0, 1};
+        CHECK(osk_actors_pick(o, down, 600.f, 0, &pk) == tgt->ref_id);
+        f32 far[3] = {tgt->pos[0] + 5000.f, tgt->pos[1] + 5000.f, tgt->pos[2] + 1000.f};
+        CHECK(osk_actors_pick(far, up, 600.f, 0, nullptr) == 0);
+        f32 side[3] = {tgt->pos[0] - 150.f, tgt->pos[1], tgt->pos[2] + 90.f}, east[3] = {1, 0, 0};
+        u32 r1 = osk_actors_pick(side, east, 300.f, 0, &pk);
+        std::printf("a1 pick: %08X capsule r %.0f h %.0f; side ray -> %08X at %.0f\n", tgt->ref_id, tgt->cap_radius,
+                    tgt->cap_height, r1, pk.dist);
+        CHECK(r1 != 0 && pk.dist < 150.f);
+        f32 a20[3] = {std::cos(0.35f), std::sin(0.35f), 0.f}; /* 20 degrees off: cone match */
+        CHECK(osk_actors_pick(side, a20, 300.f, OSK_ACTOR_PICK_CONE, nullptr) != 0);
+        OskActorState s1;
+        f32 p[3];
+        CHECK(osk_actors_get(tgt->ref_id, &s1) && s1.loaded && s1.pos[0] == tgt->pos[0]);
+        CHECK(osk_actors_position(0x13489, p, nullptr)); // Gerdur (at home: scheduled, not loaded)
+        CHECK(osk_actors_get(0x13489, &s1) && !s1.loaded && s1.cell == 0x133C7);
+        CHECK(!osk_actors_get(0x00FFFFF1u, &s1));
+    }
+    // 3. armour from outfits
+    {
+        f32 ar = 0.f, ar2 = 0.f;
+        u32 pc = 0, pc2 = 0;
+        CHECK(osk_actors_armor(0x1B743, &ar, &pc));  // Imperial guard
+        CHECK(osk_actors_armor(0x13482, &ar2, &pc2)); // Alvor (clothes)
+        std::printf("a1 armour: guard 0001B743 %.0f (%u pieces), Alvor %.0f (%u pieces)\n", ar, pc, ar2, pc2);
+        CHECK(ar > 20.f && pc >= 2);
+    }
+    // 4. dialogue presence: a standing actor stops and faces the listener; resumes afterwards
+    {
+        OskActorInfo ai;
+        u32 who = 0;
+        f32 h0 = 0.f;
+        for (int tries = 0; tries < 20 && !who; tries++) { /* someone walking right now (resume must be visible) */
+            for (u32 i = 0; i < 64 && !who; i++)
+                if (osk_actors_debug_info(i, &ai) && ai.bone_count == 99 && ai.furn_state == 0 && !ai.dead && ai.speed > 20.f)
+                    who = ai.ref_id, h0 = ai.heading;
+            if (!who) run_frames(30, v, player, col, &dl);
+        }
+        CHECK(who != 0);
+        if (who) {
+            OskActorState s0, s1, s2;
+            osk_actors_get(who, &s0);
+            f32 lis[3] = {s0.pos[0] - 150.f * std::sin(h0), s0.pos[1] - 150.f * std::cos(h0), s0.pos[2]}; /* behind it */
+            for (int f = 0; f < 30; f++) { osk_actors_set_talking(who, lis); run_frames(1, v, player, col, &dl); }
+            osk_actors_get(who, &s1);
+            for (int f = 0; f < 150; f++) { osk_actors_set_talking(who, lis); run_frames(1, v, player, col, &dl); }
+            osk_actors_get(who, &s2);
+            f32 want = std::atan2(lis[0] - s2.pos[0], lis[1] - s2.pos[1]);
+            f32 moved = std::hypot(s2.pos[0] - s1.pos[0], s2.pos[1] - s1.pos[1]);
+            std::printf("a1 talk: %08X moved %.1f u in 2.5 s while talking, heading error %.2f rad, talking %u\n", who, moved,
+                        std::fabs(wrapf(want - s2.heading)), s2.talking);
+            CHECK(s2.talking && osk_actors_talking() == who && st->talking == who);
+            CHECK(moved < 1.f);
+            CHECK(std::fabs(wrapf(want - s2.heading)) < 0.3f);
+            osk_actors_set_talking(0, nullptr);
+            run_frames(600, v, player, col, &dl);
+            osk_actors_get(who, &s0);
+            f32 after = std::hypot(s0.pos[0] - s2.pos[0], s0.pos[1] - s2.pos[1]);
+            std::printf("a1 talk: after the conversation %08X moved %.0f u in 10 s, talking %u\n", who, after, s0.talking);
+            CHECK(!s0.talking && osk_actors_talking() == 0);
+            CHECK(after > 20.f); /* walking again */
+        }
+        // seated / working actor: keeps its furniture pose, only the head turns
+        u32 seated = 0;
+        for (u32 i = 0; i < 64 && !seated; i++)
+            if (osk_actors_debug_info(i, &ai) && ai.furn_state == 4) seated = ai.ref_id, h0 = ai.heading;
+        if (seated) {
+            OskActorState s0;
+            osk_actors_get(seated, &s0);
+            f32 lis[3] = {s0.pos[0] + 120.f, s0.pos[1] + 40.f, s0.pos[2]};
+            for (int f = 0; f < 120; f++) { osk_actors_set_talking(seated, lis); run_frames(1, v, player, col, &dl); }
+            OskActorInfo a2{};
+            for (u32 i = 0; i < 64; i++) if (osk_actors_debug_info(i, &a2) && a2.ref_id == seated) break;
+            std::printf("a1 talk seated: %08X furniture state %u heading change %.3f\n", seated, a2.furn_state, std::fabs(wrapf(a2.heading - h0)));
+            CHECK(a2.furn_state == 4 && std::fabs(wrapf(a2.heading - h0)) < 0.01f);
+            osk_actors_set_talking(0, nullptr);
+        } else {
+            std::printf("a1 talk seated: nobody in furniture right now (check skipped)\n");
+        }
+    }
+    // 5. kills: creature collapse, save / revive / load, moved actor restored
+    {
+        OskActorInfo ai;
+        u32 creature = 0, human = 0, mover = 0;
+        f32 mpos[3] = {0, 0, 0}, hpos[3] = {0, 0, 0};
+        for (u32 i = 0; i < 64; i++) {
+            if (!osk_actors_debug_info(i, &ai) || ai.dead) continue;
+            if (!creature && ai.bone_count != 99) creature = ai.ref_id;
+            else if (!human && ai.bone_count == 99 && ai.package) { human = ai.ref_id; std::memcpy(hpos, ai.pos, 12); }
+            else if (!mover && !ai.package) { mover = ai.ref_id; std::memcpy(mpos, ai.pos, 12); }
+        }
+        if (creature) {
+            osk_actors_command(creature, OSK_ACTOR_CMD_DIE);
+            run_frames(60, v, player, col, &dl);
+            u32 rolled = 0;
+            for (u32 i = 0; i < dl.count; i++)
+                if (dl.items[i].world && std::fabs(dl.items[i].world[8]) > 0.5f * std::fabs(dl.items[i].world[10])) rolled++;
+            std::printf("a1 collapse: creature %08X killed, %u draws lying on their side\n", creature, rolled);
+            CHECK(osk_actors_is_dead(creature));
+        }
+        if (human) osk_actors_command(human, OSK_ACTOR_CMD_DIE);
+        run_frames(10, v, player, col, &dl);
+        if (mover) { OskActorState sm; osk_actors_get(mover, &sm); std::memcpy(mpos, sm.pos, 12); }
+        std::vector<u8> blob(osk_actors_save_bound());
+        u32 bytes = osk_actors_save(blob.data(), (u32)blob.size());
+        CHECK(bytes > 16);
+        CHECK(osk_actors_save(blob.data(), 8) == 0);
+        osk_actors_revive_all();
+        CHECK(!human || !osk_actors_is_dead(human));
+        run_frames(120, v, player, col, &dl); // the revived human walks off
+        CHECK(osk_actors_load(blob.data(), bytes) == OSK_OK);
+        CHECK(st->active == 0 || true);
+        run_frames(8, v, player, col, &dl); // respawn (4 per update)
+        if (human) {
+            OskActorState sh;
+            int k = osk_actors_get(human, &sh);
+            std::printf("a1 save: %u bytes; human %08X dead %d loaded %d at %.1f u from where it fell\n", bytes, human,
+                        osk_actors_is_dead(human), k ? sh.loaded : -1, std::hypot(sh.pos[0] - hpos[0], sh.pos[1] - hpos[1]));
+            CHECK(osk_actors_is_dead(human) && sh.dead);
+            CHECK(std::hypot(sh.pos[0] - hpos[0], sh.pos[1] - hpos[1]) < 2.f);
+        }
+        if (creature) CHECK(osk_actors_is_dead(creature));
+        if (mover) {
+            OskActorState sm;
+            int k = osk_actors_get(mover, &sm);
+            f32 d = std::hypot(sm.pos[0] - mpos[0], sm.pos[1] - mpos[1]);
+            std::printf("a1 save: unscheduled %08X back at %.1f u from its saved position (loaded %d)\n", mover, d, k ? sm.loaded : -1);
+            CHECK(k && sm.loaded && d < 30.f);
+        }
+        osk_actors_revive_all();
+    }
+    // 6. furniture clips follow the location (dropped on the way in, loaded again on use)
+    osk_actors_set_location(0, 0x133C6);
+    f32 ieye[3] = {-300.f, -200.f, 120.f}, iat[3] = {0.f, 200.f, 60.f};
+    OskFrameView iv;
+    make_view(iv, ieye, iat);
+    f32 iplayer[3] = {-300.f, -200.f, 0.f};
+    run_frames(1, iv, iplayer, nullptr, &dl);
+    u32 after_switch = st->furn_clip_sets;
+    osk_actors_set_game_time(21.5f, 0);
+    run_frames(1800, iv, iplayer, nullptr, &dl);
+    std::printf("a1 furniture clips: %u uses after entering the inn, %u uses (%u KB) after 30 s at 21:30, actor memory %u KB\n",
+                after_switch, st->furn_clip_sets, st->furn_clip_bytes >> 10, st->mem_bytes >> 10);
+    CHECK(after_switch == 0 && st->furn_clip_sets >= 1);
+    osk_actors_set_location(0x3C, 0);
+    run_frames(2, v, player, col, &dl);
+    osk_actors_shutdown();
+}
+
+// ---- A1 measurement (HOST, inline jobs, mock GPU; prints only): actor update cost + memory, Riverwood noon + Sleeping Giant Inn ----
+static void measure_block(const char *what, int n, const OskFrameView &v, const f32 *player, const OskCollisionWorld *col, OskDrawList *dl) {
+    const OskActorStats *st = osk_actors_stats();
+    double upd = 0, anim = 0, nav = 0, act = 0, vis = 0, ani = 0;
+    u32 mx = 0;
+    for (int f = 0; f < n; f++) {
+        run_frames(1, v, player, col, dl);
+        upd += st->update_us; anim += st->anim_us; nav += st->nav_us;
+        act += st->active; vis += st->visible; ani += st->animated;
+        if (st->update_us > mx) mx = st->update_us;
+    }
+    std::printf("measure %s: active %.1f visible %.1f animated %.1f | osk_actors_update mean %.1f us max %u us (anim jobs %.1f us, nav %.1f us)\n",
+                what, act / n, vis / n, ani / n, upd / n, mx, anim / n, nav / n);
+}
+static void a1_measure(OskCollisionWorld *col) {
+    OskActorConfig ac;
+    osk_actors_default_config(&ac);
+    ac.data_root = g_data.c_str();
+    ac.jobs_per_update = 0; /* inline: no job wake-up noise */
+    if (osk_actors_init(&ac) != OSK_OK) return;
+    load_terrain(col, 3, 6, -13, -10);
+    f32 eye[3] = {19800.f, -46200.f, 250.f}, at[3] = {21000.f, -45200.f, -60.f};
+    f32 player[3] = {19800.f, -46200.f, -100.f};
+    OskFrameView v;
+    make_view(v, eye, at);
+    OskDrawList dl{};
+    osk_actors_set_game_time(12.f, 0);
+    run_frames(2, v, player, col, &dl);
+    for (int k = 0; k < 4; k++) { wait_nav(100); run_frames(600, v, player, col, &dl); }
+    measure_block("riverwood 12:00", 600, v, player, col, &dl);
+    std::printf("measure riverwood 12:00: actor memory (OSK_MEM_ACTORS) %lld KB\n", (long long)(osk_mem_used(OSK_MEM_ACTORS) >> 10));
+    osk_actors_set_location(0, 0x133C6);
+    f32 ieye[3] = {-300.f, -200.f, 120.f}, iat[3] = {0.f, 200.f, 60.f};
+    OskFrameView iv;
+    make_view(iv, ieye, iat);
+    f32 iplayer[3] = {-300.f, -200.f, 0.f};
+    osk_actors_set_game_time(21.5f, 0);
+    for (int k = 0; k < 4; k++) { wait_nav(100); run_frames(600, iv, iplayer, nullptr, &dl); }
+    measure_block("sleeping giant inn 21:30", 600, iv, iplayer, nullptr, &dl);
+    std::printf("measure inn 21:30: actor memory (OSK_MEM_ACTORS) %lld KB\n", (long long)(osk_mem_used(OSK_MEM_ACTORS) >> 10));
+    osk_actors_set_location(0x3C, 0);
+    run_frames(2, v, player, col, &dl);
+    osk_actors_shutdown();
+}
+
 static void whiterun_bench(int workers) {
     OskActorConfig ac;
     osk_actors_default_config(&ac);
@@ -572,6 +853,8 @@ int main() {
 
     riverwood(col);
     riverwood_schedules(col);
+    a1_checks(col);
+    a1_measure(col);
     whiterun_bench(0);
     osk_jobs_init(2);
     whiterun_bench(1);

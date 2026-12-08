@@ -171,15 +171,15 @@ The captures are kept in the data folder (`captures/g1_combat_{1,2}`) and are ne
 ## Known gaps
 
 - There is no quest-marker position API. Requested: `osk_quest_objective_target_pos`.
-- NPC armour is 0, because worn NPC armour is not summed yet.
+- (Fixed by T-A1-ACT) NPC armour now comes from the outfit via `osk_actors_armor`; it was previously 0.
 - The block formula and the stagger rule are assumptions (see above).
-- Creatures with no death clip in their set fall back to their idle pose when they die.
-- Nothing combat-related is saved yet: player health, magicka and stamina, dead NPC refs (`osk_actors_revive_all` exists for
-  load) and hostility. This needs a G1 chunk in U1's save format, or a hook that is called on load.
+- (Fixed by T-A1-ACT) Creatures with no death clip in their set now collapse onto their side; they used to stand idle.
+- (Fixed by T-A1-ACT) Combat is saved: the `CMBT` chunk holds player stats, drawn state, counters and combatants; `ACTR`
+  holds dead refs and positions (docs/save/SAVE_FORMAT.md).
 - Player death respawns the player after 6 s at the same place. This is a placeholder until U1's save/load exists.
 - The 1st-person stagger clip moves the arms and camera bone, but the view camera does not follow it.
-- In the Vita3K captures, part of the iron helmet / head renders white (untextured). The texture lookup for `helmet.nif`
-  or the FaceGen head has not been investigated yet.
+- (Fixed by T-A1-ACT) The white helmet/head was the FaceGen head and every NPC, whose textures were never packed. The
+  textures are now in actors_npc_tex.osk (docs/actors/README.md).
 - `test_actor_data` (F3) failed once and then passed in 5 of 5 reruns. It reads the live shared data folder while other agents
   republish paks.
 - No sneak attacks, perks, enchantments, bows, magic, or difficulty multipliers (Adept = 1.0 assumed).
