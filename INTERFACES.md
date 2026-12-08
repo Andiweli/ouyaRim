@@ -998,3 +998,63 @@ named new field/flag rather than changing existing layouts.
       it finishes, writes `run_done.txt` (`racemenu 1`) and exits with autoexit.
     - `racemenu: frames ... avg/max ms, layout µs` every 60 frames, and `chargen: built ... read+morph/upload µs` per
       rebuild.
+- **Quest AI packages, trigger volumes, vehicles, New Game (T-QUEST / T-NEWGAME, 2026-12-09; new data file
+  quest_ai.osk, additive APIs, no change to existing paks):**
+  - Data: `quest_ai.osk` (contract `shared/include/osk/records_ai.h`), built by
+    `osk-questai --data <Skyrim Data> --out <data>/quest_ai.osk`.
+    - Tables PKAI, AICN, QAPK, SCAP, NPKG, TRIG, DOOR, AREF, HRSE, QAFC.
+    - Mounted from the data root by quest_app (optional: without it, packages and trigger volumes are off).
+  - `engine/quest/quest.h`:
+    - `OskQuestTables` gains `pkai, aicn, qapk, scap, npkg, trig, door, aref, hrse, qafc`.
+    - `OskQuestHooks` gains:
+      - `race_menu(user)` (Game.ShowRaceMenu; the game calls `osk_quest_race_menu_done`);
+      - `player_controls(user, disabled_mask, ai_driven, camera)` (OSK_QCTL_*, camera 1 first / 2 third person);
+      - `force_greet(user, actor, topic)` (installed by osk_dialogue_init).
+    - Packages:
+      - `osk_quest_ai_directives` / `osk_quest_ai_directive` (OskQuestAiDirective: kind GOTO/HOLD/FOLLOW/USE, proc,
+        speed, done, goal, space, radius);
+      - `osk_quest_ai_current_package`, `osk_quest_ai_evaluate`, `osk_quest_ai_update`, `osk_quest_ai_stats`.
+    - Player:
+      - `osk_quest_player_controls`, `osk_quest_player_ai_driven`;
+      - `osk_quest_player_vehicle(qs, pos)`: the seat to place the player on every frame while riding;
+      - `osk_quest_race_menu_open` / `_done`.
+    - World events in:
+      - `osk_quest_activate(qs, target, actor)`;
+      - `osk_quest_actor_hit(qs, victim, aggressor, weapon)`;
+      - `osk_quest_actor_combat_state(qs, actor, target, state)`;
+      - `osk_quest_actor_hostile(qs, actor)`.
+    - Navigation helpers (replay bot, HUD):
+      - `osk_quest_door_route` / `_door_dest` / `_door_near`;
+      - `osk_quest_triggers_at`;
+      - `osk_quest_pending_stage_trigger`, `osk_quest_stage_trigger`;
+      - `osk_quest_scene_player_goal`, `osk_quest_scene_waiting_stage`.
+    - `osk_quest_location_name`.
+    - Script natives added:
+      - Actor.StartCombat / StopCombat / GetCombatTarget, Actor.SetVehicle, ObjectReference.TetherToHorse;
+      - Enable/DisablePlayerControls, SetPlayerAIDriven, ForceFirst/ThirdPerson, Game.ShowRaceMenu;
+      - EvaluatePackage, Package.GetOwningQuest, animation-event registration;
+      - plus the existing Kill/OnDeath path.
+  - Quest memory: the state block grows from 462 KB to 755 KB (96 tracked actors, flattened QAPK/QAFC, the HasRefType
+    index 79 KB). Loaded quest data grows by 4.5 MB (quest_ai.osk).
+  - `engine/actor/actor.h`:
+    - `OskActorDirective {kind, speed, goal, radius}` and `osk_actors_set_directive(ref, d|NULL)`: walk a loaded actor
+      to the goal on the navmesh, overriding its schedule. NULL returns it to the schedule.
+    - A quest-moved position within 512 units of a directed actor is followed, not teleported.
+    - `osk_actors_set_visitors(refs, n)`: quest-moved actors that may spawn in the current location.
+    - `OskActorStats.quest_directed`.
+  - `engine/app/app.h`:
+    - `osk_app_new_game(intro)`: fresh quest + dialogue state; intro = 1 starts MQ101 at stage 0.
+    - `OskAppRaceMenu` / `osk_app_race_menu()` / `osk_app_race_menu_accept()`: a placeholder used only without
+      chargen data. With chargen data, Game.ShowRaceMenu calls `osk_app_request_race_menu(1)` and the intro continues
+      when `osk_app_race_menu_open()` goes back to 0.
+    - Quest-AI-tracked actors are quest-owned: `q3_ref_position` reports no live position for them.
+    - The app's player combat reports OnHit / OnCombatStateChanged and honours StartCombat(player).
+  - Platform:
+    - Vita New Game → `osk_app_new_game(!riverwood_start.txt)`. With the intro, the race menu opens from MQ101, not at
+      New Game. `ux0:data/opensk/intro.txt` boots into the intro, accepts the race menu after 5 s and logs `intro: frame
+      N MQ101 stage S` every 600 frames.
+    - osk-sim: `--new-game`, `--race-accept S`.
+  - Tools:
+    - `osk-quest-replay --then <quest>` chains quests.
+    - Env `OSK_REPLAY_WATCH=<ref>`, `OSK_QG_TRACE`, `OSK_VEH_TRACE`, `OSK_FILL_TRACE` (alias fills over 3 ms).
+    - `scripts/build_helgen_data.sh` builds the Tamriel y −25..0 region data dir with the existing converters.

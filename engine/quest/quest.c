@@ -387,6 +387,7 @@ void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form) {
     if (!osk_q_alias_filled_index(qs, quest, alias_id, &k)) return;
     if (form && !qs->alias_fill[k]) qs->st.aliases_filled++;
     qs->alias_fill[k] = form;
+    qs->alias_gen++;
 }
 
 /* Location-ref-type lookup in a location's LCSR list. */
@@ -435,6 +436,7 @@ static void fill_aliases(OskQuestSys *qs, int qi) {
             }
             if (f) {
                 *fill = f;
+                qs->alias_gen++;
                 qs->st.aliases_filled++;
                 if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_INITIALLY_DISABLED)) {
                     RefState *r = osk_q_ref(qs, f, 1);
@@ -489,6 +491,7 @@ void osk_quest_stop(OskQuestSys *qs, u32 quest) {
         }
     qs->qstate[qi].flags &= (u16)~QS_RUNNING;
     for (u32 i = 0; i < q->aliases.count; i++) qs->alias_fill[q->aliases.first + i] = 0;
+    qs->alias_gen++;
 }
 
 int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
@@ -924,6 +927,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     memset(qs->stage_done, 0, lists_entries(qs->t.qust, 4) / 8 + 1);
     memset(qs->obj_state, 0, lists_entries(qs->t.qust, 8));
     memset(qs->alias_fill, 0, (size_t)lists_entries(qs->t.qust, 16) * 4);
+    qs->alias_gen++;
     memset(qs->refs, 0, (size_t)qs->ref_cap * sizeof(RefState));
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
     qs->ref_used = qs->kv_used = 0;

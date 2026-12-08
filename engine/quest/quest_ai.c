@@ -658,7 +658,18 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
     int best_prio = -1;
     /* flattened at init (qapk_build): one compare per entry; a quest's entries are contiguous in list order, so the
      * first acceptable one of the highest-priority quest wins */
-    for (u32 i = 0; i < qs->nqapk; i++) {
+    if (a->qapk_gen != qs->alias_gen + 1u) { /* the aliases changed: this actor's entries again (one scan) */
+        a->qapk_gen = qs->alias_gen + 1u;
+        a->qapk_n = 0;
+        for (u32 i = 0; i < qs->nqapk; i++) {
+            if (qs->alias_fill[qs->qapk[i].slot] != a->ref) continue;
+            if (a->qapk_n < 15) a->qapk_idx[a->qapk_n] = (u16)i;
+            a->qapk_n++;
+        }
+    }
+    const int all = a->qapk_n > 15;
+    for (u32 n = 0, cnt = all ? qs->nqapk : a->qapk_n; n < cnt; n++) {
+        u32 i = all ? n : a->qapk_idx[n];
         if (qs->alias_fill[qs->qapk[i].slot] != a->ref) continue;
         u32 qi = qs->qapk[i].qi;
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
@@ -808,6 +819,7 @@ static void load_scan(OskQuestSys *qs) {
     u32 sent = 0;
     qs->load_backlog = 0;
     for (u32 i = 0; i < qs->nload; i++) qs->load[i].seen = 0;
+    u32 cur = 0; /* entries were appended in this walk order: the next one usually matches */
     for (u32 qi = 0; qi < qs->nquest; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
@@ -817,8 +829,9 @@ static void load_scan(OskQuestSys *qs) {
             if (!at[k].alias) continue;
             u32 alias = (u32)at[k].alias - 1u, quest = qs->qkeys[qi];
             AiLoad *l = NULL;
+            if (cur < qs->nload && qs->load[cur].quest == quest && qs->load[cur].alias == alias) l = &qs->load[cur++];
             for (u32 i = 0; i < qs->nload && !l; i++)
-                if (qs->load[i].quest == quest && qs->load[i].alias == alias) l = &qs->load[i];
+                if (qs->load[i].quest == quest && qs->load[i].alias == alias) l = &qs->load[i], cur = i + 1;
             if (!l) {
                 if (qs->nload >= OSK_Q_LOAD_MAX) continue;
                 l = &qs->load[qs->nload++];
@@ -932,18 +945,14 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, u32 row) {
     u32 form;
     const OskRecTrig *t = trig_at(qs, row, &form);
     qs->ai_st.trig_checks++;
-    int in = trig_inside(t, s->pos) && !trig_disabled(qs, form, t);
-    int was = trig_in_find(qs, form, ref);
-    if (in && was < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
+    /* entering only: leaving (moved out, other space, disabled) is the sweep at the end of trig_check_ref */
+    if (!trig_inside(t, s->pos) || trig_disabled(qs, form, t)) return;
+    if (trig_in_find(qs, form, ref) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
         qs->trig_in[qs->ntrig_in].trig = form;
         qs->trig_in[qs->ntrig_in].ref = ref;
         qs->ntrig_in++;
         qs->ai_st.trig_enter++;
         trig_event(qs, form, ref, qs->n_ontriggerenter);
-    } else if (!in && was >= 0) {
-        qs->trig_in[was] = qs->trig_in[--qs->ntrig_in];
-        qs->ai_st.trig_leave++;
-        trig_event(qs, form, ref, qs->n_ontriggerleave);
     }
 }
 static void trig_check_ref(OskQuestSys *qs, u32 ref) {
@@ -964,7 +973,10 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
         if (qs->trig_in[i].ref != ref) { i++; continue; }
         int row = osk_q_trig_row(qs, qs->trig_in[i].trig);
         const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
-        if (t && same_space(t->world, t->cell, s.world, s.cell) && trig_inside(t, s.pos)) { i++; continue; }
+        if (t && same_space(t->world, t->cell, s.world, s.cell) && trig_inside(t, s.pos) && !trig_disabled(qs, qs->trig_in[i].trig, t)) {
+            i++;
+            continue;
+        }
         u32 tf = qs->trig_in[i].trig;
         qs->trig_in[i] = qs->trig_in[--qs->ntrig_in];
         qs->ai_st.trig_leave++;

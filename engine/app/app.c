@@ -1653,13 +1653,13 @@ static struct {
     int location_set;
 } Q3;
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
-    OskActorState as;
-    if (!osk_actors_get(ref, &as)) return 0;
     { /* an actor a quest package runs is the quest's: it moves it (logical position); the actor module follows (T-QUEST) */
         OskQuestAiDirective qd;
         const OskQuestSys *qs = osk_quest_app_sys();
         if (qs && osk_quest_ai_directive(qs, ref, &qd)) return 0;
     }
+    OskActorState as;
+    if (!osk_actors_get(ref, &as)) return 0;
     memcpy(pos, as.pos, sizeof as.pos);
     (void)user;
     *world = DR.interior ? 0 : DR.cur_world;

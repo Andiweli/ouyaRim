@@ -347,8 +347,9 @@ measurement).
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
   still force stages (FriendTravelChatter triggers). In the app, loaded actors use the navmesh; unloaded ones do not.
-- Combat is abstract in the replay (hits + kill after a few seconds). The app's combat sends no OnHit /
-  OnCombatStateChanged to the quest yet; StartCombat only marks hostility.
+- Combat is abstract in the replay (hits + kill after a few seconds). The app sends OnHit for the player's hits on NPCs
+  and OnCombatStateChanged when an NPC engages or drops the player; NPC-vs-NPC combat and hits on the player are not
+  reported. StopCombat does not calm an app combatant that is already hostile.
 - Story events sent: CLOC, KILL (player kills and script Kill()), SCPT, ADIA. Other event types are not sent.
 - A story-event quest start can still cost up to ~12 ms HOST in one frame (MQ101: three WIKill quests started by one
   KILL event; failing first-match alias searches scan every actor). Time-slicing story events is the next step.
