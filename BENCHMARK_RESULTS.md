@@ -716,6 +716,6 @@ LOD) and cheaper programs cut it.
   - Run the matrix twice, with `gfx_param_buffer_mb` 16 (default) and 32, and compare the bridge depth probe and
     baseline. If 16 no longer partial-renders with E6, keep 16 (less memory).
   - Route CSVs carry `pl_draws`, `mesh_lod_draws` and `mesh_lod_tris_saved`.
-- **Memory:** meshes.osk +4.2% (LOD indices). Resident mesh bytes rise by at most that much, inside the 31 MB budget
-  on the routes (HOST mesh_resident unchanged within noise).
+- **Memory:** meshes.osk +4.2% (LOD indices stay resident with the mesh). HOST bridge pose resident mesh
+  21.0 → 21.8 MB (+3.8%), inside the 31 MB Vita mesh budget.
 - **Decision:** ACCEPTED (meshes.osk republished; default 1.0 px).
