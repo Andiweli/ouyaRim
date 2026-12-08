@@ -773,15 +773,25 @@ static int sphere_visible(const OskFrameView *v, const f32 c[3], f32 r) {
 }
 
 /* ------------------------------------------------------------------ spawn / despawn */
+/* Ground under (x, y) near z_hint: the highest walkable surface (terrain or static collision: planks, bridges,
+ * boardwalks, floors) found by a down ray from a step above the feet. The terrain height alone put actors standing on
+ * walkways up to ~38 units into them (HOST ground audit 2026-12-09); it stays the fallback when no collision is hit
+ * (statics not streamed yet). */
+#define GROUND_STEP 32.f
 static f32 ground_z(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
     *ok = 0;
     if (!col) return z_hint;
-    f32 z, n[3];
-    if (osk_collision_terrain_height(col, x, y, &z, n)) { *ok = 1; return z; }
-    /* interiors / platforms: static collision straight down from just above the hint */
     OskRayHit hit;
-    f32 o[3] = {x, y, z_hint + 64.f}, d[3] = {0, 0, -1};
-    if (osk_collision_raycast(col, o, d, 256.f, &hit) && hit.normal[2] > 0.5f) { *ok = 1; return hit.point[2]; }
+    f32 o[3] = {x, y, z_hint + GROUND_STEP}, d[3] = {0, 0, -1};
+    f32 len = GROUND_STEP + 256.f;
+    for (int k = 0; k < 3 && osk_collision_raycast(col, o, d, len, &hit); k++) { /* skip steep hits (rails, walls) */
+        if (hit.normal[2] > 0.5f) { *ok = 1; return hit.point[2]; }
+        len -= o[2] - (hit.point[2] - 1.f);
+        o[2] = hit.point[2] - 1.f;
+        if (len <= 0.f) break;
+    }
+    f32 z, n[3];
+    if (osk_collision_terrain_height(col, x, y, &z, n) && z <= z_hint + GROUND_STEP) { *ok = 1; return z; }
     return z_hint;
 }
 
@@ -903,6 +913,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &ok);
     a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
     if (a->on_terrain) a->pos[2] = gz;
+    a->ground_t = 0.25f + rng_f(&a->rng); /* first re-probe (staggered) */
     const AnimSet *S = &G.sets[set];
     const u32 *ml = osk_rec_list(G.npca, L->meshes, 4);
     for (u32 i = 0; i < L->meshes.count; i++) {
@@ -2047,19 +2058,38 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->path_following = 0;
     st->location_world = G.loc.world;
     st->location_cell = G.loc.cell;
+    const int audit = (G.frame % 30u) == 0;
+    if (audit) st->ground_checked = st->ground_sunk = st->ground_floating = 0, st->ground_sunk_max = st->ground_float_max = 0.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
         if (!a->active) continue;
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (!a->on_terrain && col && (a->ground_t -= dt) <= 0.f) { /* A1: ground (interior statics stream in late) */
+        if (col && (a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n && !a->furn_state &&
+            !a->combat && !a->combat_dead && (a->ground_t -= dt) <= 0.f) {
+            /* A1 + ground fix: standing actors re-probe once a second (staggered), because the statics they stand on
+             * (planks, docks, interior floors) can stream in after they were placed on the bare terrain */
             a->ground_t = 1.f;
             int gok = 0;
-            f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok);
+            /* near the placement spot probe from the placed z: an actor dropped onto the terrain before the dock / floor
+             * it was placed on streamed in sits below that surface, out of reach of a probe from its feet */
+            f32 hx = a->pos[0] - a->home[0], hy = a->pos[1] - a->home[1], zh = a->pos[2];
+            if (hx * hx + hy * hy < 64.f * 64.f && a->home[2] > zh && a->home[2] - zh < 48.f) zh = a->home[2];
+            f32 gz = ground_z(col, a->pos[0], a->pos[1], zh, &gok);
             if (gok && fabsf(gz - a->pos[2]) < 48.f) { a->on_terrain = 1; a->pos[2] = gz; }
         }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
+        if (col && audit) { /* ground contact audit (stats only) */
+            OskRayHit gh;
+            f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f}, d[3] = {0, 0, -1};
+            if (!a->furn_state && !a->combat_dead && osk_collision_raycast(col, o, d, 80.f, &gh) && gh.normal[2] > 0.5f) {
+                f32 e = gh.point[2] - a->pos[2];
+                G.stats.ground_checked++;
+                if (e > 2.f) { G.stats.ground_sunk++; if (e > G.stats.ground_sunk_max) G.stats.ground_sunk_max = e; }
+                if (-e > 4.f) { G.stats.ground_floating++; if (-e > G.stats.ground_float_max) G.stats.ground_float_max = -e; }
+            }
+        }
         { /* A1: head look-at while talking / facing the player (seated actors can only turn the head) */
             int look = (a->talking || (a->mode == MODE_FACE && !a->combat)) && !a->combat_dead;
             if (look) {
@@ -2153,6 +2183,7 @@ static void mat34_mul(const f32 *a, const f32 *b, f32 *o) { /* o = a * b (3x4 af
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
+    memset(it->tint, 0, sizeof it->tint);
     u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;

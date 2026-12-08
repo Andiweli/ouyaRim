@@ -329,6 +329,7 @@ u32 osk_magic_fx_build_draws(const OskFrameView *v, OskDrawList *out) {
                 w[r * 4 + 3] = s->pos[r];
             }
             OskDrawItem *it = &out->items[out->count++];
+            memset(it->tint, 0, sizeof it->tint);
             it->sort_key = sort_key(dist, v);
             it->mesh = g;
             it->submesh = 0;

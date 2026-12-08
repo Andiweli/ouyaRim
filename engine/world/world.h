@@ -92,6 +92,11 @@ typedef struct OskWorldConfig {
      * riverwood_bridge after the routes: up to 24 extra detail cells, +650 draws). Switch: host
      * OSK_WORLD_DRAW_KEEP_RING=1, Vita ux0:data/opensk/draw_keep_ring.txt (exists = 1). */
     u32 draw_keep_ring;       /* default 0 */
+    /* T-WORLD: osk_world_open of a different exterior worldspace than the last one frees every cached residency item
+     * (osk_res_drop_cached) once the old cells are released, so the new world starts from coalesced GPU pools.
+     * Interiors and re-opening the same world keep the cache. Switch: host OSK_WORLD_KEEP_CACHE=1, Vita
+     * ux0:data/opensk/world_keep_cache.txt (exists = keep). */
+    u32 drop_cache_on_switch; /* default 1 */
 } OskWorldConfig;
 
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
@@ -141,6 +146,8 @@ typedef struct OskWorldStats {
     u32 cells_ring_hidden;    /* T-W3: ready cells kept only by hysteresis, not drawn (last build_draws) */
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
+    u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
+    u32 emit_batched;         /* cumulative: emittance refs inside static batches (drawn untinted) */
     u32 lod_active, lod_selected, lod_hidden, lod_culled;
     u32 build_us, update_us;  /* measured with the platform clock on the running device */
     u32 cells_with_ext;       /* ready cells that carry an OSKX side table */
@@ -199,6 +206,9 @@ typedef struct OskWorldStats {
                                  the slab, 4 camera in keep-out, 5 a contributor LOD level coarser than the inset is
                                  drawable, 6 contributor in view but not drawn, 7 off screen / near plane, 8 frame
                                  ref in view but not drawn (loading, fading, hidden, size-culled) */
+    /* T-WORLD: last osk_world_open (exterior): wall time incl. a synchronous index read, OSKW payload size, derived
+     * lookup tables (grid, LOD keys/order/z bounds) */
+    u32 open_us, index_bytes, derived_bytes;
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;
@@ -313,6 +323,15 @@ const OskWaterHeader *osk_world_water_table(void);
 u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes);
 /* T-O1: runtime switch (gpu_matrix variant occlusion_off); takes effect at the next build_draws. */
 void osk_world_set_occlusion(int enabled);
+
+/* External emittance (osk/emittance.h, world_emit.c): `payload` (OSK_EMIT_KEY_PATH entry) must outlive the world;
+ * NULL clears. Returns the ref count, -1 when invalid. Cells parsed afterwards tint the draws of listed refs
+ * (OskDrawItem.tint). osk_world_emit_update blends the curves with the time-of-day weights (sunrise, day, sunset,
+ * night; env OskEnvState.tod_weight) once per frame. lookup: current rgb + [3] = 255, NULL = not listed. */
+int osk_world_emit_set(const void *payload, u32 size);
+u32 osk_world_emit_count(void);
+void osk_world_emit_update(const f32 tod_weight[4]);
+const u8 *osk_world_emit_lookup(u32 ref_form_id);
 
 #ifdef __cplusplus
 }

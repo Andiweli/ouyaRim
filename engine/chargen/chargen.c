@@ -1,0 +1,860 @@
+/* engine/chargen (T-CHARGEN): see chargen.h. */
+#include "chargen/chargen.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <osk/mesh.h>
+#include <osk/skin.h>
+
+#include "asset/pak.h"
+#include "core/log.h"
+#include "core/mem.h"
+#include "core/profile.h"
+
+static struct {
+    u8 *mem;
+    u32 size;
+    const OskCgIndex *ix;
+    const OskCgRace *races;
+    const OskCgPart *parts;
+    const OskCgPreset *presets;
+    const OskCgColor *colors;
+    const OskCgTint *tints;
+    const u32 *list;
+    const u32 *labels;
+    const char *strings;
+    u32 build_serial;
+    /* morph names of the current face part (type preset counts) */
+    u32 face_form;
+    u16 nose_types, eye_types, lip_types;
+} G;
+
+/* ------------------------------------------------------------------ pak reads */
+static void *read_key(u64 key, u32 *size) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!e || !e->size) return NULL;
+    void *p = malloc(e->size);
+    if (!p) return NULL;
+    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) {
+        free(p);
+        return NULL;
+    }
+    *size = e->size;
+    return p;
+}
+
+int osk_cg_init(void) {
+    osk_cg_shutdown();
+    u32 n = 0;
+    u8 *m = (u8 *)read_key(osk_cg_index_key(), &n);
+    if (!m) {
+        OSK_LOGI("chargen: no chargen.osk index (character creation off)");
+        return -1;
+    }
+    const OskCgIndex *ix = (const OskCgIndex *)m;
+    int ok = n >= sizeof *ix && ix->magic == OSK_CG_MAGIC && ix->version == OSK_CG_VERSION &&
+             ix->label_count >= OSK_CG_LABEL_COUNT && (u64)ix->races_off + ix->race_count * sizeof(OskCgRace) <= n &&
+             (u64)ix->parts_off + ix->part_count * sizeof(OskCgPart) <= n &&
+             (u64)ix->presets_off + ix->preset_count * sizeof(OskCgPreset) <= n &&
+             (u64)ix->colors_off + ix->color_count * sizeof(OskCgColor) <= n &&
+             (u64)ix->tints_off + (u64)ix->tint_count * sizeof(OskCgTint) <= n && (u64)ix->list_off + 4ull * ix->list_count <= n &&
+             (u64)ix->labels_off + 4ull * ix->label_count <= n && (u64)ix->strings_off + ix->strings_size <= n &&
+             ix->strings_size > 0 && m[ix->strings_off + ix->strings_size - 1] == 0;
+    if (!ok) {
+        OSK_LOGW("chargen: index invalid (%u bytes)", (unsigned)n);
+        free(m);
+        return -1;
+    }
+    G.mem = m;
+    G.size = n;
+    G.ix = ix;
+    G.races = (const OskCgRace *)(m + ix->races_off);
+    G.parts = (const OskCgPart *)(m + ix->parts_off);
+    G.presets = (const OskCgPreset *)(m + ix->presets_off);
+    G.colors = (const OskCgColor *)(m + ix->colors_off);
+    G.tints = (const OskCgTint *)(m + ix->tints_off);
+    G.list = (const u32 *)(m + ix->list_off);
+    G.labels = (const u32 *)(m + ix->labels_off);
+    G.strings = (const char *)(m + ix->strings_off);
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)n);
+    OSK_LOGI("chargen: %u races, %u head parts, %u presets, %u colours, %u tints (%u KB index)", ix->race_count,
+             ix->part_count, ix->preset_count, ix->color_count, (unsigned)ix->tint_count, (unsigned)(n >> 10));
+    return 0;
+}
+
+void osk_cg_shutdown(void) {
+    if (G.mem) {
+        osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.size);
+        free(G.mem);
+    }
+    u32 serial = G.build_serial;
+    memset(&G, 0, sizeof G);
+    G.build_serial = serial;
+}
+
+int osk_cg_ready(void) { return G.ix != NULL; }
+const OskCgIndex *osk_cg_index(void) { return G.ix; }
+
+const char *osk_cg_str(u32 off) {
+    if (!G.ix || !off || off >= G.ix->strings_size) return "";
+    return G.strings + off;
+}
+
+const char *osk_cg_label(u32 id) { return G.ix && id < G.ix->label_count ? osk_cg_str(G.labels[id]) : ""; }
+u32 osk_cg_race_count(void) { return G.ix ? G.ix->race_count : 0; }
+const OskCgRace *osk_cg_race(u32 i) { return G.ix && i < G.ix->race_count ? &G.races[i] : NULL; }
+
+int osk_cg_race_find(u32 form) {
+    for (u32 i = 0; G.ix && i < G.ix->race_count; i++)
+        if (G.races[i].form == form) return (int)i;
+    return -1;
+}
+
+static u32 lst(u32 i) { return G.ix && i < G.ix->list_count ? G.list[i] : 0; }
+
+const OskCgPart *osk_cg_part_find(u32 form) {
+    u32 lo = 0, hi = G.ix ? G.ix->part_count : 0;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (G.parts[mid].form == form) return &G.parts[mid];
+        if (G.parts[mid].form < form) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+static const OskCgColor *color_at(u32 i) { return G.ix && i < G.ix->color_count ? &G.colors[i] : NULL; }
+
+/* ------------------------------------------------------------------ slider tables */
+static const u8 kCat[OSK_CG_S_COUNT] = {
+    [OSK_CG_S_SEX] = OSK_CG_CAT_BODY, [OSK_CG_S_WEIGHT] = OSK_CG_CAT_BODY, [OSK_CG_S_AGE] = OSK_CG_CAT_HEAD,
+    [OSK_CG_S_PRESETS] = OSK_CG_CAT_BODY, [OSK_CG_S_SKIN_TONE] = OSK_CG_CAT_BODY, [OSK_CG_S_NOSE_TYPE] = OSK_CG_CAT_FACE,
+    [OSK_CG_S_EYE_SHAPE] = OSK_CG_CAT_EYES, [OSK_CG_S_EYE_COLOR] = OSK_CG_CAT_EYES, [OSK_CG_S_BROW_TYPE] = OSK_CG_CAT_BROW,
+    [OSK_CG_S_MOUTH_SHAPE] = OSK_CG_CAT_MOUTH, [OSK_CG_S_HAIR] = OSK_CG_CAT_HEAD, [OSK_CG_S_HAIR_COLOR] = OSK_CG_CAT_HEAD,
+    [OSK_CG_S_FACIAL_HAIR] = OSK_CG_CAT_HEAD, [OSK_CG_S_FACIAL_HAIR_COLOR] = OSK_CG_CAT_HEAD,
+    [OSK_CG_S_SCARS] = OSK_CG_CAT_HEAD, [OSK_CG_S_WAR_PAINT] = OSK_CG_CAT_HEAD, [OSK_CG_S_WAR_PAINT_COLOR] = OSK_CG_CAT_HEAD,
+    [OSK_CG_S_COMPLEXION] = OSK_CG_CAT_HEAD, [OSK_CG_S_COMPLEXION_COLOR] = OSK_CG_CAT_HEAD, [OSK_CG_S_DIRT] = OSK_CG_CAT_HEAD,
+    [OSK_CG_S_DIRT_COLOR] = OSK_CG_CAT_HEAD, [OSK_CG_S_NOSE_LENGTH] = OSK_CG_CAT_FACE, [OSK_CG_S_NOSE_HEIGHT] = OSK_CG_CAT_FACE,
+    [OSK_CG_S_JAW_WIDTH] = OSK_CG_CAT_FACE, [OSK_CG_S_JAW_HEIGHT] = OSK_CG_CAT_FACE, [OSK_CG_S_JAW_FORWARD] = OSK_CG_CAT_FACE,
+    [OSK_CG_S_CHEEK_HEIGHT] = OSK_CG_CAT_FACE, [OSK_CG_S_CHEEK_WIDTH] = OSK_CG_CAT_FACE, [OSK_CG_S_EYE_WIDTH] = OSK_CG_CAT_EYES,
+    [OSK_CG_S_EYE_HEIGHT] = OSK_CG_CAT_EYES, [OSK_CG_S_BROW_HEIGHT] = OSK_CG_CAT_BROW, [OSK_CG_S_BROW_WIDTH] = OSK_CG_CAT_BROW,
+    [OSK_CG_S_BROW_FORWARD] = OSK_CG_CAT_BROW, [OSK_CG_S_MOUTH_HEIGHT] = OSK_CG_CAT_MOUTH,
+    [OSK_CG_S_MOUTH_FORWARD] = OSK_CG_CAT_MOUTH, [OSK_CG_S_CHIN_WIDTH] = OSK_CG_CAT_FACE, [OSK_CG_S_CHIN_LENGTH] = OSK_CG_CAT_FACE,
+    [OSK_CG_S_CHIN_FORWARD] = OSK_CG_CAT_FACE, [OSK_CG_S_EYE_DEPTH] = OSK_CG_CAT_EYES, [OSK_CG_S_LIP_COLOR] = OSK_CG_CAT_MOUTH,
+    [OSK_CG_S_CHEEK_COLOR] = OSK_CG_CAT_FACE, [OSK_CG_S_EYELINER_COLOR] = OSK_CG_CAT_EYES, [OSK_CG_S_EYE_SHADOW] = OSK_CG_CAT_EYES,
+    [OSK_CG_S_EYE_TINT] = OSK_CG_CAT_EYES, [OSK_CG_S_LAUGH_LINES] = OSK_CG_CAT_FACE,
+    [OSK_CG_S_CHEEK_COLOR_LOWER] = OSK_CG_CAT_FACE, [OSK_CG_S_NOSE_COLOR] = OSK_CG_CAT_FACE, [OSK_CG_S_CHIN_COLOR] = OSK_CG_CAT_FACE,
+    [OSK_CG_S_NECK_COLOR] = OSK_CG_CAT_FACE, [OSK_CG_S_FOREHEAD_COLOR] = OSK_CG_CAT_FACE};
+
+/* Morph sliders: .tri morph for +1 and for -1 (empty = none in the vanilla tris). */
+static const char *const kMorph[OSK_CG_S_MORPH_COUNT][2] = {
+    {"NoseLong", "NoseShort"},   {"NoseUp", "NoseDown"},     {"JawWide", "JawNarrow"},     {"JawUp", "JawDown"},
+    {"JawForward", "JawBack"},   {"CheeksUp", "CheeksDown"}, {"CheeksOut", "CheeksIn"},    {"EyesMoveOut", "EyesMoveIn"},
+    {"EyesMoveUp", "EyesMoveDown"}, {"BrowUp", "BrowDown"},  {"BrowOut", "BrowIn"},        {"BrowForward", "BrowBack"},
+    {"LipMoveUp", "LipMoveDown"}, {"LipMoveOut", "LipMoveIn"}, {"ChinWide", "ChinThin"},    {"ChinMoveDown", "ChinMoveUp"},
+    {"Underbite", "Overbite"},   {"EyesForward", "EyesBack"}};
+
+/* NPC_ NAM9 (19 floats) -> slider and sign. The order follows the record layout; the sign convention (positive =
+ * first-named direction of each NAM9 pair: Long, Up, Narrow, Forward, In ...) is not verified against the game. */
+static const s8 kNam9Slider[OSK_CG_FACE_MORPHS] = {
+    OSK_CG_S_NOSE_LENGTH, OSK_CG_S_NOSE_HEIGHT, OSK_CG_S_JAW_HEIGHT,   OSK_CG_S_JAW_WIDTH,     OSK_CG_S_JAW_FORWARD,
+    OSK_CG_S_CHEEK_HEIGHT, OSK_CG_S_CHEEK_WIDTH, OSK_CG_S_EYE_HEIGHT, OSK_CG_S_EYE_WIDTH,     OSK_CG_S_BROW_HEIGHT,
+    OSK_CG_S_BROW_WIDTH,  OSK_CG_S_BROW_FORWARD, OSK_CG_S_MOUTH_HEIGHT, OSK_CG_S_MOUTH_FORWARD, OSK_CG_S_CHIN_WIDTH,
+    OSK_CG_S_CHIN_LENGTH, OSK_CG_S_CHIN_FORWARD, OSK_CG_S_EYE_DEPTH, -1};
+static const s8 kNam9Sign[OSK_CG_FACE_MORPHS] = {1, 1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, 0};
+
+/* Tint colour sliders -> tint type. */
+static int tint_type_of(u32 s) {
+    switch (s) {
+    case OSK_CG_S_SKIN_TONE: return OSK_CG_TINT_SKIN_TONE;
+    case OSK_CG_S_LIP_COLOR: return OSK_CG_TINT_LIP;
+    case OSK_CG_S_CHEEK_COLOR: return OSK_CG_TINT_CHEEK;
+    case OSK_CG_S_EYELINER_COLOR: return OSK_CG_TINT_EYELINER;
+    case OSK_CG_S_EYE_SHADOW: return OSK_CG_TINT_EYE_UPPER;
+    case OSK_CG_S_EYE_TINT: return OSK_CG_TINT_EYE_LOWER;
+    case OSK_CG_S_LAUGH_LINES: return OSK_CG_TINT_FROWN;
+    case OSK_CG_S_CHEEK_COLOR_LOWER: return OSK_CG_TINT_CHEEK_LOWER;
+    case OSK_CG_S_NOSE_COLOR: return OSK_CG_TINT_NOSE;
+    case OSK_CG_S_CHIN_COLOR: return OSK_CG_TINT_CHIN;
+    case OSK_CG_S_NECK_COLOR: return OSK_CG_TINT_NECK;
+    case OSK_CG_S_FOREHEAD_COLOR: return OSK_CG_TINT_FOREHEAD;
+    default: return -1;
+    }
+}
+
+/* Multi-layer tint types: a "which layer" slider (0 = none) + a colour slider. */
+static int layer_type_of(u32 s, u32 *color_slider) {
+    switch (s) {
+    case OSK_CG_S_WAR_PAINT: *color_slider = OSK_CG_S_WAR_PAINT_COLOR; return OSK_CG_TINT_WAR_PAINT;
+    case OSK_CG_S_DIRT: *color_slider = OSK_CG_S_DIRT_COLOR; return OSK_CG_TINT_DIRT;
+    case OSK_CG_S_COMPLEXION: *color_slider = OSK_CG_S_COMPLEXION_COLOR; return OSK_CG_TINT_NONE; /* freckles etc. */
+    default: return -1;
+    }
+}
+
+static const OskCgRaceSex *rsex(const OskCgLook *l) {
+    int r = osk_cg_race_find(l->race);
+    return r >= 0 ? &G.races[r].sex[l->female ? 1 : 0] : NULL;
+}
+
+/* k-th tint layer of `type` for the look's race/sex (index into G.tints), -1 when none. */
+static int tint_nth(const OskCgRaceSex *rs, int type, u32 k) {
+    for (u32 i = 0; rs && i < rs->tints_count; i++) {
+        u32 t = rs->tints_first + i;
+        if (t < G.ix->tint_count && G.tints[t].type == type && k-- == 0) return (int)t;
+    }
+    return -1;
+}
+static u32 tint_count_of(const OskCgRaceSex *rs, int type) {
+    u32 n = 0;
+    while (tint_nth(rs, type, n) >= 0) n++;
+    return n;
+}
+
+/* Default preset of a tint: TIND is either an index or the low 16 bits of a CLFM form. */
+static u32 tint_default(const OskCgTint *t) {
+    if (t->default_preset < t->presets_count) return t->default_preset;
+    for (u32 i = 0; i < t->presets_count; i++) {
+        const OskCgColor *c = color_at(lst(t->presets_first + i * 3));
+        if (c && (c->form & 0xFFFFu) == (t->default_preset & 0xFFFFu)) return i;
+    }
+    return 0;
+}
+
+/* Head parts of `type` usable by the look (playable, sex, race, mesh present). */
+static int part_ok(const OskCgPart *p, const OskCgLook *l, int type) {
+    if (p->type != type || !(p->flags & OSK_CG_HPF_PLAYABLE) || !(p->flags & OSK_CG_HPF_HAS_MESH)) return 0;
+    if (p->flags & (OSK_CG_HPF_MALE | OSK_CG_HPF_FEMALE))
+        if (!(p->flags & (l->female ? OSK_CG_HPF_FEMALE : OSK_CG_HPF_MALE))) return 0;
+    for (u32 i = 0; i < p->races_count; i++)
+        if (lst(p->races_first + i) == l->race) return 1;
+    return 0;
+}
+static const OskCgPart *part_nth(const OskCgLook *l, int type, u32 k) {
+    for (u32 i = 0; G.ix && i < G.ix->part_count; i++)
+        if (part_ok(&G.parts[i], l, type) && k-- == 0) return &G.parts[i];
+    return NULL;
+}
+static int part_index(const OskCgLook *l, int type, u32 form) {
+    u32 k = 0;
+    for (u32 i = 0; G.ix && i < G.ix->part_count; i++)
+        if (part_ok(&G.parts[i], l, type)) {
+            if (G.parts[i].form == form) return (int)k;
+            k++;
+        }
+    return -1;
+}
+static u32 part_count(const OskCgLook *l, int type) {
+    u32 n = 0;
+    for (u32 i = 0; G.ix && i < G.ix->part_count; i++) n += (u32)part_ok(&G.parts[i], l, type);
+    return n;
+}
+
+/* Slider -> head part type (list sliders), `none` = 1 when index 0 means "no part". */
+static int part_type_of(u32 s, int *none) {
+    *none = 0;
+    switch (s) {
+    case OSK_CG_S_HAIR: return OSK_CG_HP_HAIR;
+    case OSK_CG_S_EYE_COLOR: return OSK_CG_HP_EYES;
+    case OSK_CG_S_BROW_TYPE: return OSK_CG_HP_BROWS;
+    case OSK_CG_S_FACIAL_HAIR: *none = 1; return OSK_CG_HP_FACIAL_HAIR;
+    case OSK_CG_S_SCARS: *none = 1; return OSK_CG_HP_SCAR;
+    default: return -1;
+    }
+}
+
+/* Counts NoseType<n> / EyesType<n> / LipType<n> morphs of the race face part (max n). */
+static void face_types(const OskCgRaceSex *rs) {
+    if (!rs || G.face_form == rs->face_part) return;
+    G.face_form = rs->face_part;
+    G.nose_types = G.eye_types = G.lip_types = 0;
+    const OskCgPart *fp = osk_cg_part_find(rs->face_part);
+    if (!fp || !fp->model_id) return;
+    u32 n = 0;
+    u8 *m = (u8 *)read_key(osk_cg_morph_key(fp->model_id), &n);
+    if (!m) return;
+    const OskCgMorphHeader *h = (const OskCgMorphHeader *)m;
+    if (n >= sizeof *h && h->magic == OSK_CG_MORPH_MAGIC && (u64)h->morphs_off + h->morph_count * sizeof(OskCgMorph) <= n) {
+        const OskCgMorph *mo = (const OskCgMorph *)(m + h->morphs_off);
+        for (u32 i = 0; i < h->morph_count; i++) {
+            int v = 0;
+            if (sscanf(mo[i].name, "NoseType%d", &v) == 1 && v > G.nose_types) G.nose_types = (u16)v;
+            if (sscanf(mo[i].name, "EyesType%d", &v) == 1 && v > G.eye_types) G.eye_types = (u16)v;
+            if (sscanf(mo[i].name, "LipType%d", &v) == 1 && v > G.lip_types) G.lip_types = (u16)v;
+        }
+    }
+    free(m);
+}
+
+void osk_cg_slider_info(const OskCgLook *l, u32 s, OskCgSlider *o) {
+    memset(o, 0, sizeof *o);
+    if (s >= OSK_CG_S_COUNT || !G.ix) return;
+    const OskCgRaceSex *rs = rsex(l);
+    if (!rs) return;
+    o->category = kCat[s];
+    o->step = 1;
+    int none, pt = part_type_of(s, &none), tt = tint_type_of(s);
+    u32 cs;
+    int lt = layer_type_of(s, &cs);
+    u32 n = 0;
+    if (s == OSK_CG_S_SEX) n = 2;
+    else if (s == OSK_CG_S_PRESETS) n = rs->presets_count;
+    else if (s == OSK_CG_S_HAIR_COLOR) n = rs->hair_count;
+    else if (s == OSK_CG_S_WEIGHT) { o->kind = OSK_CG_SK_RANGE; o->min = 0; o->max = 100; o->step = 5; return; }
+    else if (s >= OSK_CG_S_NOSE_LENGTH && s <= OSK_CG_S_EYE_DEPTH) {
+        o->kind = OSK_CG_SK_RANGE; o->min = -100; o->max = 100; o->step = 10; return;
+    } else if (s == OSK_CG_S_NOSE_TYPE || s == OSK_CG_S_EYE_SHAPE || s == OSK_CG_S_MOUTH_SHAPE) {
+        face_types(rs);
+        n = 1u + (s == OSK_CG_S_NOSE_TYPE ? G.nose_types : s == OSK_CG_S_EYE_SHAPE ? G.eye_types : G.lip_types);
+        if (n < 2) n = 0;
+    } else if (pt >= 0) {
+        n = part_count(l, pt) + (u32)none;
+        if (n <= (u32)none) n = 0;
+    } else if (tt >= 0) {
+        int t = tint_nth(rs, tt, 0);
+        n = t >= 0 ? G.tints[t].presets_count : 0;
+    } else if (lt >= 0) {
+        n = tint_count_of(rs, lt);
+        if (n) n++;
+    } else if (s == OSK_CG_S_WAR_PAINT_COLOR || s == OSK_CG_S_DIRT_COLOR || s == OSK_CG_S_COMPLEXION_COLOR) {
+        u32 which = s == OSK_CG_S_WAR_PAINT_COLOR ? OSK_CG_S_WAR_PAINT : s == OSK_CG_S_DIRT_COLOR ? OSK_CG_S_DIRT : OSK_CG_S_COMPLEXION;
+        layer_type_of(which, &cs);
+        int ty = which == OSK_CG_S_WAR_PAINT ? OSK_CG_TINT_WAR_PAINT : which == OSK_CG_S_DIRT ? OSK_CG_TINT_DIRT : OSK_CG_TINT_NONE;
+        int t = l->v[which] > 0 ? tint_nth(rs, ty, (u32)l->v[which] - 1) : -1;
+        n = t >= 0 ? G.tints[t].presets_count : 0;
+    }
+    /* AGE (face texture sets) and FACIAL_HAIR_COLOR (follows the hair colour) are not offered */
+    if (n) {
+        o->kind = OSK_CG_SK_LIST;
+        o->min = 0;
+        o->max = (s16)(n - 1);
+    }
+}
+
+int osk_cg_look_valid(const OskCgLook *l) { return l && l->race && G.ix && osk_cg_race_find(l->race) >= 0; }
+
+static void set_tint_defaults(OskCgLook *l, const OskCgRaceSex *rs) {
+    for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
+        int tt = tint_type_of(s);
+        if (tt < 0) continue;
+        int t = tint_nth(rs, tt, 0);
+        l->v[s] = t >= 0 ? (s16)tint_default(&G.tints[t]) : 0;
+    }
+    l->v[OSK_CG_S_WAR_PAINT] = l->v[OSK_CG_S_DIRT] = l->v[OSK_CG_S_COMPLEXION] = 0;
+    l->v[OSK_CG_S_WAR_PAINT_COLOR] = l->v[OSK_CG_S_DIRT_COLOR] = l->v[OSK_CG_S_COMPLEXION_COLOR] = 0;
+}
+
+void osk_cg_look_default(OskCgLook *l, u32 race_index, int female) {
+    char name[OSK_CG_NAME_LEN];
+    memcpy(name, l->name, sizeof name);
+    memset(l, 0, sizeof *l);
+    memcpy(l->name, name, sizeof name);
+    const OskCgRace *r = osk_cg_race(race_index);
+    if (!r) return;
+    l->race = r->form;
+    l->female = (u8)(female ? 1 : 0);
+    l->v[OSK_CG_S_SEX] = l->female;
+    l->v[OSK_CG_S_WEIGHT] = 50;
+    const OskCgRaceSex *rs = &r->sex[l->female];
+    /* default head parts (RACE HEAD) select the list entries */
+    for (u32 i = 0; i < rs->parts_count; i++) {
+        const OskCgPart *p = osk_cg_part_find(lst(rs->parts_first + i));
+        if (!p) continue;
+        for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
+            int none, pt = part_type_of(s, &none);
+            if (pt == p->type) {
+                int k = part_index(l, pt, p->form);
+                if (k >= 0) l->v[s] = (s16)(k + none);
+            }
+        }
+    }
+    set_tint_defaults(l, rs);
+    if (rs->presets_count) osk_cg_look_preset(l, 0);
+}
+
+void osk_cg_look_preset(OskCgLook *l, u32 k) {
+    const OskCgRaceSex *rs = rsex(l);
+    if (!rs || k >= rs->presets_count) return;
+    u32 pi = lst(rs->presets_first + k);
+    if (pi >= G.ix->preset_count) return;
+    const OskCgPreset *p = &G.presets[pi];
+    l->v[OSK_CG_S_PRESETS] = (s16)k;
+    for (u32 s = OSK_CG_S_NOSE_LENGTH; s <= OSK_CG_S_EYE_DEPTH; s++) l->v[s] = 0;
+    for (u32 i = 0; i < OSK_CG_FACE_MORPHS; i++) {
+        if (kNam9Slider[i] < 0) continue;
+        f32 v = p->morph[i] * (f32)kNam9Sign[i] * 100.f;
+        l->v[kNam9Slider[i]] = (s16)(v > 100.f ? 100 : v < -100.f ? -100 : (int)lrintf(v));
+    }
+    /* NAMA: nose, unknown, eyes, mouth type presets (0xFFFFFFFF = none) */
+    l->v[OSK_CG_S_NOSE_TYPE] = p->face_parts[0] < 64 ? (s16)p->face_parts[0] : 0;
+    l->v[OSK_CG_S_EYE_SHAPE] = p->face_parts[2] < 64 ? (s16)p->face_parts[2] : 0;
+    l->v[OSK_CG_S_MOUTH_SHAPE] = p->face_parts[3] < 64 ? (s16)p->face_parts[3] : 0;
+    if (p->weight >= 0.f && p->weight <= 100.f) l->v[OSK_CG_S_WEIGHT] = (s16)lrintf(p->weight);
+    for (u32 i = 0; i < p->parts_count; i++) {
+        const OskCgPart *hp = osk_cg_part_find(lst(p->parts_first + i));
+        if (!hp) continue;
+        for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
+            int none, pt = part_type_of(s, &none);
+            if (pt == hp->type) {
+                int kk = part_index(l, pt, hp->form);
+                if (kk >= 0) l->v[s] = (s16)(kk + none);
+            }
+        }
+    }
+    if (p->hair_color)
+        for (u32 i = 0; i < rs->hair_count; i++)
+            if (lst(rs->hair_first + i) == p->hair_color - 1) l->v[OSK_CG_S_HAIR_COLOR] = (s16)i;
+    set_tint_defaults(l, rs);
+    /* NPC tint layers (TINI, rgba, value, TIAS): nearest preset colour per layer */
+    for (u32 i = 0; i < p->tints_count; i++) {
+        u32 tini = lst(p->tints_first + i * 4), rgba = lst(p->tints_first + i * 4 + 1);
+        f32 val;
+        u32 vb = lst(p->tints_first + i * 4 + 2);
+        memcpy(&val, &vb, 4);
+        for (u32 t = rs->tints_first; t < rs->tints_first + rs->tints_count && t < G.ix->tint_count; t++) {
+            const OskCgTint *ti = &G.tints[t];
+            if (ti->index != tini) continue;
+            u32 best = 0, bd = 0xFFFFFFFFu;
+            for (u32 q = 0; q < ti->presets_count; q++) {
+                const OskCgColor *c = color_at(lst(ti->presets_first + q * 3));
+                if (!c) continue;
+                u32 d = 0;
+                for (int ch = 0; ch < 3; ch++) {
+                    int a = (int)((c->rgba >> (8 * ch)) & 255), b = (int)((rgba >> (8 * ch)) & 255);
+                    d += (u32)((a - b) * (a - b));
+                }
+                if (d < bd) bd = d, best = q;
+            }
+            for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
+                u32 cs;
+                int lt = layer_type_of(s, &cs);
+                if (tint_type_of(s) == ti->type && tint_nth(rs, ti->type, 0) == (int)t) l->v[s] = (s16)best;
+                if (lt == ti->type && val > 0.01f)
+                    for (u32 k2 = 0; tint_nth(rs, lt, k2) >= 0; k2++)
+                        if (tint_nth(rs, lt, k2) == (int)t) l->v[s] = (s16)(k2 + 1), l->v[cs] = (s16)best;
+            }
+        }
+    }
+}
+
+int osk_cg_look_set(OskCgLook *l, u32 s, int value) {
+    if (s >= OSK_CG_S_COUNT) return 0;
+    OskCgSlider si;
+    osk_cg_slider_info(l, s, &si);
+    if (si.kind == OSK_CG_SK_NONE) return 0;
+    if (value < si.min) value = si.min;
+    if (value > si.max) value = si.max;
+    if (l->v[s] == value) return 0;
+    if (s == OSK_CG_S_SEX) {
+        int r = osk_cg_race_find(l->race);
+        osk_cg_look_default(l, r < 0 ? 0 : (u32)r, value);
+        return 1;
+    }
+    if (s == OSK_CG_S_PRESETS) {
+        osk_cg_look_preset(l, (u32)value);
+        return 1;
+    }
+    l->v[s] = (s16)value;
+    if (s == OSK_CG_S_WAR_PAINT) l->v[OSK_CG_S_WAR_PAINT_COLOR] = 0;
+    if (s == OSK_CG_S_DIRT) l->v[OSK_CG_S_DIRT_COLOR] = 0;
+    if (s == OSK_CG_S_COMPLEXION) l->v[OSK_CG_S_COMPLEXION_COLOR] = 0;
+    return 1;
+}
+
+void osk_cg_slider_value_text(const OskCgLook *l, u32 s, char *buf, u32 n) {
+    if (!n) return;
+    buf[0] = 0;
+    const OskCgRaceSex *rs = rsex(l);
+    if (!rs || s >= OSK_CG_S_COUNT) return;
+    if (s == OSK_CG_S_SEX) {
+        snprintf(buf, n, "%s", osk_cg_label(l->female ? OSK_CG_LABEL_FEMALE : OSK_CG_LABEL_MALE));
+        return;
+    }
+    int none, pt = part_type_of(s, &none);
+    if (pt >= 0 && l->v[s] >= none) {
+        const OskCgPart *p = part_nth(l, pt, (u32)(l->v[s] - none));
+        if (p) snprintf(buf, n, "%s", *osk_cg_str(p->name) ? osk_cg_str(p->name) : osk_cg_str(p->edid));
+        return;
+    }
+    if (s == OSK_CG_S_HAIR_COLOR && (u32)l->v[s] < rs->hair_count) {
+        const OskCgColor *c = color_at(lst(rs->hair_first + (u32)l->v[s]));
+        if (c) snprintf(buf, n, "%s", osk_cg_str(c->name));
+    }
+}
+
+/* ------------------------------------------------------------------ mesh build */
+typedef struct Weights {
+    const char *name[OSK_CG_S_MORPH_COUNT * 2 + 8];
+    f32 w[OSK_CG_S_MORPH_COUNT * 2 + 8];
+    u32 n;
+} Weights;
+
+static void weights_for(const OskCgLook *l, const OskCgRace *r, Weights *W, char types[3][24]) {
+    W->n = 0;
+    W->name[W->n] = osk_cg_str(r->edid), W->w[W->n++] = 1.f; /* race morph ("NordRace") */
+    for (u32 i = 0; i < OSK_CG_S_MORPH_COUNT; i++) {
+        f32 v = l->v[OSK_CG_S_MORPH_FIRST + i] / 100.f;
+        if (v > 0.f) W->name[W->n] = kMorph[i][0], W->w[W->n++] = v;
+        else if (v < 0.f) W->name[W->n] = kMorph[i][1], W->w[W->n++] = -v;
+    }
+    snprintf(types[0], 24, "NoseType%d", (int)l->v[OSK_CG_S_NOSE_TYPE]);
+    snprintf(types[1], 24, "EyesType%d", (int)l->v[OSK_CG_S_EYE_SHAPE]);
+    snprintf(types[2], 24, "LipType%d", (int)l->v[OSK_CG_S_MOUTH_SHAPE]);
+    const s16 tv[3] = {l->v[OSK_CG_S_NOSE_TYPE], l->v[OSK_CG_S_EYE_SHAPE], l->v[OSK_CG_S_MOUTH_SHAPE]};
+    for (int t = 0; t < 3; t++) /* 0 = the base shape */
+        if (tv[t] > 0) W->name[W->n] = types[t], W->w[W->n++] = 1.f;
+}
+
+static const OskCgMorph *morph_find(const OskCgMorph *m, u32 n, const char *name) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        int c = strncmp(m[mid].name, name, OSK_CG_MORPH_NAME);
+        if (!c) return &m[mid];
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+
+static void color_rgb(u32 rgba, f32 o[3]) {
+    for (int c = 0; c < 3; c++) o[c] = (f32)((rgba >> (8 * c)) & 255) / 255.f;
+}
+
+/* Tint preset colour + strength of race tint `t`, preset `k`. */
+static int tint_preset(int t, u32 k, f32 rgb[3], f32 *val) {
+    if (t < 0 || k >= G.tints[t].presets_count) return 0;
+    const OskCgTint *ti = &G.tints[t];
+    const OskCgColor *c = color_at(lst(ti->presets_first + k * 3));
+    if (!c) return 0;
+    color_rgb(c->rgba, rgb);
+    u32 vb = lst(ti->presets_first + k * 3 + 1);
+    memcpy(val, &vb, 4);
+    if (!(*val >= 0.f && *val <= 1.f)) *val = 1.f;
+    return 1;
+}
+
+/* Skin tone multiplier (white = texture as authored). */
+static void skin_tone(const OskCgLook *l, const OskCgRaceSex *rs, f32 out[3]) {
+    out[0] = out[1] = out[2] = 1.f;
+    f32 c[3], v;
+    if (!tint_preset(tint_nth(rs, OSK_CG_TINT_SKIN_TONE, 0), (u32)l->v[OSK_CG_S_SKIN_TONE], c, &v)) return;
+    f32 mx = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+    if (mx <= 0.f) return;
+    for (int k = 0; k < 3; k++) out[k] = 1.f + (c[k] / mx - 1.f) * v * 0.6f;
+}
+
+/* Per-vertex face tint: skin tone, then every chosen layer multiplied in by its mask coverage at the vertex. */
+static void face_tints(const OskCgLook *l, const OskCgRaceSex *rs, u32 nv, f32 *col) {
+    f32 base[3];
+    skin_tone(l, rs, base);
+    for (u32 i = 0; i < nv; i++) memcpy(&col[i * 3], base, sizeof base);
+    const OskCgRace *r = &G.races[osk_cg_race_find(l->race)];
+    u32 n = 0;
+    u8 *m = (u8 *)read_key(osk_cg_tint_key(r->form, l->female), &n);
+    if (!m) return;
+    const OskCgTintSamples *ts = (const OskCgTintSamples *)m;
+    if (n < sizeof *ts || ts->magic != OSK_CG_TINTS_MAGIC || ts->vertex_count != nv ||
+        sizeof *ts + (u64)ts->tint_count * nv > n || ts->tint_count != rs->tints_count) {
+        free(m);
+        return;
+    }
+    const u8 *mask = m + sizeof *ts;
+    for (u32 ti = 0; ti < ts->tint_count; ti++) {
+        int t = (int)(rs->tints_first + ti);
+        int type = G.tints[t].type;
+        u32 k = 0;
+        int on = 0;
+        if (type == OSK_CG_TINT_SKIN_TONE) continue;
+        for (u32 s = 0; s < OSK_CG_S_COUNT && !on; s++)
+            if (tint_type_of(s) == type && tint_nth(rs, type, 0) == t) k = (u32)l->v[s], on = 1;
+        for (u32 s = 0; s < OSK_CG_S_COUNT && !on; s++) {
+            u32 cs;
+            int lt = layer_type_of(s, &cs);
+            if (lt == type && l->v[s] > 0 && tint_nth(rs, lt, (u32)l->v[s] - 1) == t) k = (u32)l->v[cs], on = 1;
+        }
+        f32 c[3], v;
+        if (!on || !tint_preset(t, k, c, &v) || v <= 0.f) continue;
+        for (u32 i = 0; i < nv; i++) {
+            f32 a = mask[(size_t)ti * nv + i] / 255.f * v;
+            if (a <= 0.f) continue;
+            for (int ch = 0; ch < 3; ch++) col[i * 3 + ch] *= 1.f + (c[ch] * 1.6f - 1.f) * a * 0.7f;
+        }
+    }
+    free(m);
+}
+
+static void requantise(OskMeshHeader *h, u8 *vtx, const f32 *pos) {
+    f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (u32 i = 0; i < h->vertex_count; i++)
+        for (int a = 0; a < 3; a++) {
+            if (pos[i * 3 + a] < mn[a]) mn[a] = pos[i * 3 + a];
+            if (pos[i * 3 + a] > mx[a]) mx[a] = pos[i * 3 + a];
+        }
+    f32 r2 = 0.f, c[3];
+    for (int a = 0; a < 3; a++) {
+        c[a] = (mn[a] + mx[a]) * 0.5f;
+        f32 half = (mx[a] - mn[a]) * 0.5f;
+        h->pos_bias[a] = c[a];
+        h->pos_scale[a] = half > 1e-6f ? half / 32767.f : 1e-6f;
+        h->bounds_min[a] = mn[a];
+        h->bounds_max[a] = mx[a];
+    }
+    for (u32 i = 0; i < h->vertex_count; i++) {
+        s16 *q = (s16 *)(vtx + (size_t)i * h->vertex_stride);
+        f32 d2 = 0.f;
+        for (int a = 0; a < 3; a++) {
+            f32 v = (pos[i * 3 + a] - h->pos_bias[a]) / h->pos_scale[a];
+            q[a] = (s16)(v > 32767.f ? 32767 : v < -32767.f ? -32767 : (int)lrintf(v));
+            d2 += (pos[i * 3 + a] - c[a]) * (pos[i * 3 + a] - c[a]);
+        }
+        if (d2 > r2) r2 = d2;
+    }
+    h->sphere[0] = c[0], h->sphere[1] = c[1], h->sphere[2] = c[2], h->sphere[3] = sqrtf(r2);
+}
+
+static int mesh_ok(const u8 *p, u32 n) {
+    const OskMeshHeader *h = (const OskMeshHeader *)p;
+    return n >= sizeof *h && h->magic == OSK_MESH_MAGIC && h->vertex_format == OSK_VF_SKINNED && h->vertex_stride == 32 &&
+           (u64)h->vertex_offset + (u64)h->vertex_count * 32u <= n &&
+           (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) <= n;
+}
+
+static void positions(const OskMeshHeader *h, const u8 *vtx, f32 *pos) {
+    for (u32 i = 0; i < h->vertex_count; i++) {
+        const s16 *q = (const s16 *)(vtx + (size_t)i * 32u);
+        for (int a = 0; a < 3; a++) pos[i * 3 + a] = q[a] * h->pos_scale[a] + h->pos_bias[a];
+    }
+}
+
+static void write_colors(u8 *vtx, u32 nv, const f32 *col3, const f32 *uniform) {
+    for (u32 i = 0; i < nv; i++) {
+        u8 *c = vtx + (size_t)i * 32u + 16u;
+        const f32 *s = col3 ? &col3[i * 3] : uniform;
+        for (int k = 0; k < 3; k++) {
+            f32 v = s[k] * 255.f;
+            c[k] = (u8)(v > 255.f ? 255 : v < 0.f ? 0 : (int)lrintf(v));
+        }
+    }
+}
+
+void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u32 *applied) {
+    *size = 0;
+    if (applied) *applied = 0;
+    int ri = osk_cg_race_find(l->race);
+    if (ri < 0 || !part || !(part->flags & OSK_CG_HPF_HAS_MESH)) return NULL;
+    const OskCgRace *r = &G.races[ri];
+    const OskCgRaceSex *rs = &r->sex[l->female];
+    u32 n = 0;
+    u8 *m = (u8 *)read_key(osk_cg_mesh_key(part->model_id), &n);
+    if (!m || !mesh_ok(m, n)) {
+        free(m);
+        return NULL;
+    }
+    OskMeshHeader *h = (OskMeshHeader *)m;
+    u8 *vtx = m + h->vertex_offset;
+    u32 nv = h->vertex_count;
+    f32 *pos = (f32 *)malloc(sizeof(f32) * 3u * nv * 2u);
+    if (!pos) {
+        free(m);
+        return NULL;
+    }
+    f32 *col = pos + 3u * nv;
+    positions(h, vtx, pos);
+    /* morphs */
+    u32 mn = 0;
+    u8 *mp = (u8 *)read_key(osk_cg_morph_key(part->model_id), &mn);
+    const OskCgMorphHeader *mh = (const OskCgMorphHeader *)mp;
+    if (mp && mn >= sizeof *mh && mh->magic == OSK_CG_MORPH_MAGIC && mh->out_vertex_count == nv &&
+        (u64)mh->remap_off + 2ull * nv <= mn && (u64)mh->morphs_off + mh->morph_count * sizeof(OskCgMorph) <= mn &&
+        (u64)mh->deltas_off + (u64)mh->delta_count * sizeof(OskCgDelta) <= mn) {
+        const u16 *remap = (const u16 *)(mp + mh->remap_off);
+        const OskCgMorph *mo = (const OskCgMorph *)(mp + mh->morphs_off);
+        const OskCgDelta *dl = (const OskCgDelta *)(mp + mh->deltas_off);
+        /* source-space offsets accumulated per .tri vertex, then gathered per OSKM vertex */
+        f32 *acc = (f32 *)calloc((size_t)mh->src_vertex_count * 3u + 3u, sizeof(f32));
+        Weights W;
+        char types[3][24];
+        weights_for(l, r, &W, types);
+        for (u32 i = 0; acc && i < W.n; i++) {
+            const OskCgMorph *mm = morph_find(mo, mh->morph_count, W.name[i]);
+            if (!mm || (u64)mm->first_delta + mm->delta_count > mh->delta_count) continue;
+            f32 k = mm->scale * W.w[i];
+            for (u32 d = 0; d < mm->delta_count; d++) {
+                const OskCgDelta *dd = &dl[mm->first_delta + d];
+                if (dd->vertex >= mh->src_vertex_count) continue;
+                f32 *a = &acc[(size_t)dd->vertex * 3u];
+                a[0] += dd->d[0] * k, a[1] += dd->d[1] * k, a[2] += dd->d[2] * k;
+            }
+            if (applied) (*applied)++;
+        }
+        for (u32 i = 0; acc && i < nv; i++) {
+            u16 s = remap[i];
+            if (s == 0xFFFFu || s >= mh->src_vertex_count) continue;
+            pos[i * 3] += acc[s * 3], pos[i * 3 + 1] += acc[s * 3 + 1], pos[i * 3 + 2] += acc[s * 3 + 2];
+        }
+        free(acc);
+        requantise(h, vtx, pos);
+    }
+    free(mp);
+    /* colours */
+    if (part->type == OSK_CG_HP_HAIR || part->type == OSK_CG_HP_FACIAL_HAIR || part->type == OSK_CG_HP_BROWS) {
+        f32 hc[3] = {1.f, 1.f, 1.f};
+        const OskCgColor *c = (u32)l->v[OSK_CG_S_HAIR_COLOR] < rs->hair_count
+                                  ? color_at(lst(rs->hair_first + (u32)l->v[OSK_CG_S_HAIR_COLOR]))
+                                  : NULL;
+        if (c) color_rgb(c->rgba, hc);
+        write_colors(vtx, nv, NULL, hc);
+    } else if (part->form == rs->face_part) {
+        face_tints(l, rs, nv, col);
+        write_colors(vtx, nv, col, NULL);
+    }
+    /* TNAM texture set: the race's skin textures for the face */
+    if (part->diffuse_key) {
+        OskMaterial *mat = (OskMaterial *)(m + h->material_offset);
+        for (u32 i = 0; i < h->material_count; i++) {
+            mat[i].diffuse_key = part->diffuse_key;
+            if (part->normal_key) mat[i].normal_key = part->normal_key;
+        }
+    }
+    free(pos);
+    *size = n;
+    return m;
+}
+
+/* Race skin mesh: weight blend between the _0 and _1 variants, skin tone in the vertex colours. */
+static void *build_skin(const OskCgLook *l, const char *path1, u32 *size, u64 *src_key) {
+    *size = 0;
+    char p0[256];
+    snprintf(p0, sizeof p0, "%s", path1);
+    size_t len = strlen(p0);
+    int has_w = len > 6 && !strcmp(p0 + len - 6, "_1.nif");
+    if (has_w) p0[len - 5] = '0';
+    f32 w = l->v[OSK_CG_S_WEIGHT] / 100.f;
+    u64 k1 = osk_path_key(path1), k0 = has_w ? osk_path_key(p0) : 0;
+    u32 n1 = 0, n0 = 0;
+    u8 *m1 = (u8 *)read_key(k1, &n1);
+    if (!m1 || !mesh_ok(m1, n1)) {
+        free(m1);
+        return NULL;
+    }
+    *src_key = k1;
+    OskMeshHeader *h = (OskMeshHeader *)m1;
+    u8 *vtx = m1 + h->vertex_offset;
+    u32 nv = h->vertex_count;
+    u8 *m0 = k0 ? (u8 *)read_key(k0, &n0) : NULL;
+    f32 *pos = (f32 *)malloc(sizeof(f32) * 6u * nv);
+    if (!pos) {
+        free(m0);
+        free(m1);
+        return NULL;
+    }
+    if (m0 && mesh_ok(m0, n0) && ((OskMeshHeader *)m0)->vertex_count == nv) {
+        positions(h, vtx, pos);
+        positions((const OskMeshHeader *)m0, m0 + ((OskMeshHeader *)m0)->vertex_offset, pos + 3u * nv);
+        for (u32 i = 0; i < 3u * nv; i++) pos[i] = pos[3u * nv + i] + (pos[i] - pos[3u * nv + i]) * w;
+        requantise(h, vtx, pos);
+    }
+    free(m0);
+    const OskCgRaceSex *rs = rsex(l);
+    f32 tone[3];
+    skin_tone(l, rs, tone);
+    write_colors(vtx, nv, NULL, tone);
+    free(pos);
+    *size = n1;
+    return m1;
+}
+
+static int add_part(const OskCgLook *l, const OskCgPart *p, const OskCgPart **list, u32 *n, int depth) {
+    if (!p || *n >= OSK_CG_MAX_MESHES - 4 || depth > 2) return 0;
+    for (u32 i = 0; i < *n; i++)
+        if (list[i] == p) return 0;
+    if (p->flags & OSK_CG_HPF_HAS_MESH) list[(*n)++] = p;
+    for (u32 i = 0; i < p->extra_count; i++) add_part(l, osk_cg_part_find(lst(p->extra_first + i)), list, n, depth + 1);
+    return 1;
+}
+
+void osk_cg_built_release(OskCgBuilt *b) {
+    for (u32 i = 0; i < b->count; i++)
+        if (b->res[i]) osk_res_release(b->res[i]);
+    memset(b, 0, sizeof *b);
+}
+
+u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
+    osk_cg_built_release(out);
+    int ri = osk_cg_race_find(l->race);
+    if (ri < 0) return 0;
+    const OskCgRaceSex *rs = &G.races[ri].sex[l->female];
+    u64 t0 = osk_time_us();
+    const OskCgPart *parts[OSK_CG_MAX_MESHES];
+    u32 np = 0;
+    add_part(l, osk_cg_part_find(rs->face_part), parts, &np, 0);
+    /* race defaults whose type has no slider (mouth, misc), then the slider selections */
+    for (u32 i = 0; i < rs->parts_count; i++) {
+        const OskCgPart *p = osk_cg_part_find(lst(rs->parts_first + i));
+        if (p && (p->type == OSK_CG_HP_MISC || p->type == OSK_CG_HP_FACE)) add_part(l, p, parts, &np, 0);
+    }
+    for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
+        int none, pt = part_type_of(s, &none);
+        if (pt < 0 || l->v[s] < none) continue;
+        add_part(l, part_nth(l, pt, (u32)(l->v[s] - none)), parts, &np, 0);
+    }
+    G.build_serial++;
+    u32 morph_us = 0, up_us = 0;
+    for (u32 i = 0; i < np && out->count < OSK_CG_MAX_MESHES; i++) {
+        u64 a = osk_time_us();
+        u32 sz = 0, ap = 0;
+        void *m = osk_cg_build_part(l, parts[i], &sz, &ap);
+        u64 b = osk_time_us();
+        morph_us += (u32)(b - a);
+        if (!m) continue;
+        u64 key = osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('C', 'G', 'B', 'L'), G.build_serial, out->count);
+        OskResMesh res = osk_res_mesh_from_memory(key, m, sz, 1e6f);
+        up_us += (u32)(osk_time_us() - b);
+        out->vertices += ((const OskMeshHeader *)m)->vertex_count;
+        free(m);
+        if (!res) continue;
+        out->key[out->count] = key;
+        out->src_key[out->count] = osk_cg_mesh_key(parts[i]->model_id);
+        out->res[out->count] = res;
+        out->body_part[out->count] = 0;
+        out->bytes += sz;
+        out->morphs_applied += ap;
+        out->count++;
+    }
+    for (u32 i = 0; i < rs->skin_count && out->count < OSK_CG_MAX_MESHES; i++) {
+        const char *path = osk_cg_str(lst(rs->skin_first + i));
+        if (!*path) continue;
+        u64 a = osk_time_us();
+        u32 sz = 0;
+        u64 src = 0;
+        void *m = build_skin(l, path, &sz, &src);
+        u64 b = osk_time_us();
+        morph_us += (u32)(b - a);
+        if (!m) continue;
+        u64 key = osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('C', 'G', 'B', 'L'), G.build_serial, out->count);
+        OskResMesh res = osk_res_mesh_from_memory(key, m, sz, 1e6f);
+        up_us += (u32)(osk_time_us() - b);
+        out->vertices += ((const OskMeshHeader *)m)->vertex_count;
+        free(m);
+        if (!res) continue;
+        out->key[out->count] = key;
+        out->src_key[out->count] = src;
+        out->res[out->count] = res;
+        out->body_part[out->count] = 1;
+        out->biped[out->count] = strstr(path, "hands") ? 0x8u : strstr(path, "feet") ? 0x80u : strstr(path, "body") ? 0x4u : 0u;
+        out->bytes += sz;
+        out->count++;
+    }
+    out->morph_us = morph_us;
+    out->upload_us = up_us;
+    OSK_LOGI("chargen: built %u meshes (%u verts, %u KB, %u morphs) read+morph %u us, upload %u us, total %u us",
+             out->count, out->vertices, out->bytes >> 10, out->morphs_applied, morph_us, up_us,
+             (unsigned)(osk_time_us() - t0));
+    return out->count;
+}

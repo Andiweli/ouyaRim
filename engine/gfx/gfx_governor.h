@@ -1,0 +1,233 @@
+/* T-SPIKE frame-cost governor: keeps the predicted GPU-side frame cost of a draw list under a budget by dropping the
+ * smallest objects on screen (Skyrim's "object fade" made adaptive) and, past that, by coarsening per-mesh LODs.
+ *
+ * Header-only and platform-independent, like gfx_meshlod.h: the Vita renderer (gfx_submit.c) and osk-sim's mock submit
+ * (HOST counts) make exactly the same decisions from the same draw list.
+ *
+ * Why: on HARDWARE (c79ae2a, bea8a8c route CSVs) every unsampled hitch is a frame whose GPU-side cost exceeds one
+ * display interval: the walk / flythrough 50 ms frames (vsync quantisation at 1,500-1,900 draws) and the approach's
+ * 55-72 ms frames (gxm_stall, 2,000-2,400 draws). The route GPU samples fit
+ *     cost_ms = 7.2 + 8.54 us x draws + 35.4 ns x triangles      (rms 1.9 ms, 113 samples; "scene" time =
+ *                                                                  CPU submit + GPU after the last draw)
+ * which also predicts the matrix poses within 2 ms (bridge 34.7 vs 34.66 measured, approach_peak 48.8 vs 46.9). Frames
+ * predicted under ~35 ms were on time in 98-100% of cases; above 37 ms, 25-100% were late. Per draw the cost is high
+ * (CPU submit is on the GPU's critical path), so many small draws are the cheapest thing to remove: at the
+ * approach peak 677 of ~2,000 draws are objects under 6 px radius on screen (65k of 580k triangles).
+ *
+ * Per frame:
+ *   osk_gov_begin(g, on)                   on = 0: nothing is culled, LOD untouched (the pre-T-SPIKE renderer)
+ *   for each item: osk_gov_add(g, eligible, r_px, tris)          (after the per-mesh LOD choice; tris it will draw)
+ *   osk_gov_resolve(g)                     threshold for this frame from the histogram (rate-limited)
+ *   for each item: s = osk_gov_scale(g, eligible, r_px, tris)   0 = drop, (0,1) = shrink about the sphere centre,
+ *                                                                1 = draw as is
+ *   osk_gov_end(g)                         per-mesh LOD multiplier for the next frame + stats
+ * Eligible = static full-detail meshes in the opaque / alpha-test passes (no terrain, LOD blocks, skinned actors,
+ * sky, water or translucent). r_px = projected bounding-sphere radius in pixels (sphere radius x osk_meshlod_k).
+ *
+ * Policy: the threshold is the smallest radius whose removal brings the prediction to the budget, clamped to
+ * [min_px, max_px], rising at most rise_px and falling at most fall_px per frame (fast to protect frame time, slow to
+ * bring detail back). Objects between thr and thr x (1 + band) shrink linearly to zero size at thr, so nothing pops.
+ * Only when the threshold sits at max_px and the prediction is still over budget does the per-mesh LOD threshold
+ * multiplier rise (to lod_max); it falls back first when there is headroom. */
+#ifndef OSK_GFX_GOVERNOR_H
+#define OSK_GFX_GOVERNOR_H
+
+#include <stdlib.h>
+#include <string.h>
+#include <osk/types.h>
+
+#define OSK_GOV_BINS 32
+#define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 8) px */
+
+typedef struct OskGovConfig {
+    f32 budget_ms;                /* predicted frame cost target (<= 0: governor off) */
+    f32 base_ms, draw_us, tri_ns; /* cost model (HARDWARE fit, see above) */
+    f32 min_px, max_px;           /* radius threshold range (px); min_px objects are always dropped when on */
+    f32 rise_px, fall_px;         /* per-frame threshold rate limits */
+    f32 band;                     /* shrink band above the threshold, fraction of it */
+    f32 margin;                   /* relax only when the prediction is under budget x (1 - margin) */
+    f32 lod_max, lod_up, lod_down; /* per-mesh LOD threshold multiplier ceiling and per-frame steps */
+} OskGovConfig;
+
+typedef struct OskGovStats {
+    f32 cull_px, lod_mult;  /* threshold and LOD multiplier used this frame */
+    f32 pred_ms, kept_ms;   /* predicted cost of the whole list / of what was drawn */
+    u32 draws, tris;        /* whole list (after per-mesh LODs) */
+    u32 eligible, culled_draws, culled_tris, scaled_draws;
+} OskGovStats;
+
+typedef struct OskGov {
+    OskGovConfig cfg;
+    int on;
+    f32 cull_px, lod_mult;
+    u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS];
+    OskGovStats cur, last;
+} OskGov;
+
+/* Defaults: 30 fps (33.3 ms) target with ~1 rms of margin under the 35 ms on-time line. */
+static inline void osk_gov_defaults(OskGovConfig *c) {
+    c->budget_ms = 34.0f;
+    c->base_ms = 7.2f;
+    c->draw_us = 8.54f;
+    c->tri_ns = 35.4f;
+    c->min_px = 1.0f;
+    c->max_px = 6.0f;
+    c->rise_px = 0.5f;
+    c->fall_px = 0.05f;
+    c->band = 0.5f;
+    c->margin = 0.05f;
+    c->lod_max = 2.0f;
+    c->lod_up = 0.1f;
+    c->lod_down = 0.02f;
+}
+
+static inline f32 osk_gov_clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static inline void osk_gov_init(OskGov *g, const OskGovConfig *c) {
+    memset(g, 0, sizeof *g);
+    g->cfg = *c;
+    g->cfg.max_px = osk_gov_clampf(g->cfg.max_px, 0.0f, OSK_GOV_BINS * OSK_GOV_BIN_PX);
+    g->cfg.min_px = osk_gov_clampf(g->cfg.min_px, 0.0f, g->cfg.max_px);
+    if (g->cfg.lod_max < 1.0f) g->cfg.lod_max = 1.0f;
+    g->cull_px = g->cfg.min_px;
+    g->lod_mult = 1.0f;
+}
+
+/* "budget [max_px [lod_max [min_px]]]" (ux0:data/opensk/gfx_governor.txt, OSK_GOVERNOR): 0 = off. Fields left out keep
+ * their defaults. Returns the number of fields parsed. */
+static inline int osk_gov_parse(OskGovConfig *c, const char *s) {
+    f32 v[4];
+    int n = 0;
+    while (s && *s && n < 4) {
+        char *e;
+        f32 x = (f32)strtod(s, &e);
+        if (e == s) break;
+        v[n++] = x;
+        s = e;
+    }
+    if (n > 0) c->budget_ms = v[0];
+    if (n > 1) c->max_px = v[1];
+    if (n > 2) c->lod_max = v[2];
+    if (n > 3) c->min_px = v[3];
+    return n;
+}
+
+static inline f32 osk_gov_cost(const OskGovConfig *c, f32 draws, f32 tris) {
+    return c->base_ms + draws * c->draw_us * 1e-3f + tris * c->tri_ns * 1e-6f;
+}
+
+static inline void osk_gov_begin(OskGov *g, int on) {
+    g->on = on && g->cfg.budget_ms > 0.0f;
+    memset(g->hd, 0, sizeof g->hd);
+    memset(g->ht, 0, sizeof g->ht);
+    memset(&g->cur, 0, sizeof g->cur);
+    if (!g->on) { /* re-enabling starts from the floor */
+        g->cull_px = g->cfg.min_px;
+        g->lod_mult = 1.0f;
+    }
+}
+
+/* Per-mesh LOD threshold to use this frame (base = the renderer's normal threshold). */
+static inline f32 osk_gov_lod_px(const OskGov *g, f32 base) { return g->on ? base * g->lod_mult : base; }
+
+/* One draw-list item that will draw `tris` triangles. */
+static inline void osk_gov_add(OskGov *g, int eligible, f32 r_px, u32 tris) {
+    g->cur.draws++;
+    g->cur.tris += tris;
+    if (!g->on || !eligible) return;
+    g->cur.eligible++;
+    if (!(r_px >= 0.0f)) r_px = 0.0f;
+    u32 b = (u32)(r_px * (1.0f / OSK_GOV_BIN_PX));
+    if (b >= OSK_GOV_BINS) return;
+    g->hd[b]++;
+    g->ht[b] += tris;
+}
+
+/* Smallest threshold (a bin edge >= min_px, <= max_px) whose removals bring the prediction to `target`; max_px when
+ * none does. Bin j holds radii in [j w, (j + 1) w): a threshold k w removes bins j < k exactly. */
+static inline f32 osk_gov_need(const OskGov *g, f32 target) {
+    const OskGovConfig *c = &g->cfg;
+    f32 cost = osk_gov_cost(c, (f32)g->cur.draws, (f32)g->cur.tris);
+    f32 sd = 0.0f, st = 0.0f;
+    for (u32 k = 0; k <= OSK_GOV_BINS; k++) {
+        f32 thr = (f32)k * OSK_GOV_BIN_PX;
+        if (thr > c->max_px) break;
+        if (thr >= c->min_px && cost - (sd * c->draw_us * 1e-3f + st * c->tri_ns * 1e-6f) <= target) return thr;
+        if (k < OSK_GOV_BINS) {
+            sd += (f32)g->hd[k];
+            st += (f32)g->ht[k];
+        }
+    }
+    return c->max_px;
+}
+
+/* This frame's threshold. */
+static inline f32 osk_gov_resolve(OskGov *g) {
+    if (!g->on) return 0.0f;
+    const OskGovConfig *c = &g->cfg;
+    g->cur.pred_ms = osk_gov_cost(c, (f32)g->cur.draws, (f32)g->cur.tris);
+    f32 need = osk_gov_need(g, c->budget_ms);
+    if (need > g->cull_px) {
+        g->cull_px = need < g->cull_px + c->rise_px ? need : g->cull_px + c->rise_px;
+    } else if (g->lod_mult <= 1.0f) { /* detail comes back only after the LOD multiplier is back at 1 */
+        f32 relax = osk_gov_need(g, c->budget_ms * (1.0f - c->margin));
+        if (relax < g->cull_px) g->cull_px = relax > g->cull_px - c->fall_px ? relax : g->cull_px - c->fall_px;
+    }
+    g->cull_px = osk_gov_clampf(g->cull_px, c->min_px, c->max_px);
+    g->cur.cull_px = g->cull_px;
+    g->cur.lod_mult = g->lod_mult;
+    return g->cull_px;
+}
+
+/* Draw scale of an item for this frame's threshold: 0 = drop, (0, 1) = shrink about the bounding-sphere centre (draw
+ * with osk_gov_scale_world), 1 = unchanged. Shrinks below 5% are dropped (invisible and degenerate). */
+static inline f32 osk_gov_scale(OskGov *g, int eligible, f32 r_px, u32 tris) {
+    if (!g->on || !eligible) return 1.0f;
+    f32 thr = g->cull_px, s = 1.0f;
+    if (thr > 0.0f) {
+        f32 hi = thr * (1.0f + g->cfg.band);
+        if (r_px < thr) s = 0.0f;
+        else if (r_px < hi) s = (r_px - thr) / (hi - thr);
+    }
+    if (s < 0.05f) {
+        g->cur.culled_draws++;
+        g->cur.culled_tris += tris;
+        return 0.0f;
+    }
+    if (s < 1.0f) g->cur.scaled_draws++;
+    return s;
+}
+
+static inline void osk_gov_end(OskGov *g) {
+    const OskGovConfig *c = &g->cfg;
+    if (g->on) {
+        g->cur.kept_ms = osk_gov_cost(c, (f32)(g->cur.draws - g->cur.culled_draws),
+                                      (f32)(g->cur.tris - g->cur.culled_tris));
+        if (g->cull_px >= c->max_px - 1e-4f && g->cur.kept_ms > c->budget_ms) {
+            g->lod_mult += c->lod_up;
+            if (g->lod_mult > c->lod_max) g->lod_mult = c->lod_max;
+        } else if (g->lod_mult > 1.0f && g->cur.kept_ms < c->budget_ms * (1.0f - c->margin)) {
+            g->lod_mult -= c->lod_down;
+            if (g->lod_mult < 1.0f) g->lod_mult = 1.0f;
+        }
+    } else {
+        g->cur.pred_ms = g->cur.kept_ms = osk_gov_cost(c, (f32)g->cur.draws, (f32)g->cur.tris);
+        g->cur.lod_mult = 1.0f;
+    }
+    g->last = g->cur;
+}
+
+/* out = W (3x4 row-major, NULL = identity) shrunk by s about the object-space point ctr. */
+static inline void osk_gov_scale_world(f32 out[12], const f32 *W, const f32 ctr[3], f32 s) {
+    static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    if (!W) W = I;
+    for (int r = 0; r < 3; r++) {
+        const f32 *row = W + r * 4;
+        out[r * 4 + 0] = row[0] * s;
+        out[r * 4 + 1] = row[1] * s;
+        out[r * 4 + 2] = row[2] * s;
+        out[r * 4 + 3] = row[3] + (1.0f - s) * (row[0] * ctr[0] + row[1] * ctr[1] + row[2] * ctr[2]);
+    }
+}
+
+#endif

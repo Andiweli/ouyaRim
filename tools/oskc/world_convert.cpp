@@ -123,6 +123,45 @@ bool MeshPakBounds::sphere(u64 key, f32 out[4]) const {
 }
 
 // ---------------------------------------------------------------------------------------------
+std::vector<WorldInfo> list_worlds(const esm::LoadOrder &lo) {
+    std::vector<WorldInfo> v;
+    std::unordered_map<u32, size_t> idx;
+    RecordData d;
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("WRLD") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        WorldInfo w;
+        w.form_id = r.form_id;
+        w.edid = d.zstring(tag("EDID"));
+        w.name = lo.lstring(r, d, tag("FULL"));
+        if (const auto *s = d.find(tag("WNAM")); s && s->size >= 4) {
+            u32 pl;
+            std::memcpy(&pl, s->data, 4);
+            w.parent = lo.resolve(r.plugin, pl);
+        }
+        if (const auto *s = d.find(tag("PNAM")); s && s->size >= 1) w.use_parent = (u16)(s->data[0] | (s->size >= 2 ? s->data[1] << 8 : 0));
+        idx[w.form_id] = v.size();
+        v.push_back(w);
+    }
+    for (const Record &r : lo.records()) {
+        if (!r.parent_world || lo.winner(r.form_id) != &r || r.deleted()) continue;
+        auto it = idx.find(r.parent_world);
+        if (it == idx.end()) continue;
+        WorldInfo &w = v[it->second];
+        if (r.type == tag("REFR")) { w.refs++; continue; }
+        if (r.type != tag("CELL") || (r.flags & esm::REC_PERSISTENT) || !lo.read(r, d)) continue;
+        const auto *xclc = d.find(tag("XCLC"));
+        if (!xclc || xclc->size < 8) continue;
+        s32 gx, gy;
+        std::memcpy(&gx, xclc->data, 4);
+        std::memcpy(&gy, xclc->data + 4, 4);
+        if (w.cells++ == 0) { w.min_x = w.max_x = gx; w.min_y = w.max_y = gy; }
+        w.min_x = std::min(w.min_x, (int)gx); w.max_x = std::max(w.max_x, (int)gx);
+        w.min_y = std::min(w.min_y, (int)gy); w.max_y = std::max(w.max_y, (int)gy);
+    }
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------------
 bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, std::string *err) {
     auto fail = [&](const std::string &m) { if (err) *err = m; return false; };
     out = Result();
@@ -612,6 +651,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     // ---- LOD index ------------------------------------------------------------------------------
     std::vector<OskWorldLodEntry> lods;
     int lod_total[2][4] = {};
+    int lod_no_texture = 0;
     int tree_lod_blocks = 0, tree_blocks_out = 0, tree_lod_failed = 0;
     size_t tree_bytes = 0;
     landscape::TreeLodStats tree_stats;
@@ -637,6 +677,12 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
             lod_total[kind][li]++;
             int m = opt.lod_margin[li];
             if (x + L - 1 < opt.min_x - m || x > opt.max_x + m || y + L - 1 < opt.min_y - m || y > opt.max_y + m) continue;
+            if (kind == 0) { // T-WORLD: vanilla ships some .btr blocks without their diffuse (MarkarthWorld: all 277); they
+                             // would draw with the white fallback texture, so they are left out of the index
+                char t[160];
+                std::snprintf(t, sizeof t, "textures/terrain/%s/%s.%d.%d.%d.dds", wl.c_str(), wl.c_str(), L, x, y);
+                if (!have_archive.count(t)) { lod_no_texture++; continue; }
+            }
             OskWorldLodEntry e{};
             e.grid_x = (s16)x;
             e.grid_y = (s16)y;
@@ -877,6 +923,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     appendf(rep, "LOD meshes available in archives: btr L4/8/16/32 = %d/%d/%d/%d, bto = %d/%d/%d/%d\n", lod_total[0][0],
             lod_total[0][1], lod_total[0][2], lod_total[0][3], lod_total[1][0], lod_total[1][1], lod_total[1][2],
             lod_total[1][3]);
+    if (lod_no_texture) appendf(rep, "terrain LOD blocks dropped: diffuse texture not in the archives: %d\n", lod_no_texture);
     appendf(rep, "tree LOD (.btt -> OSKB, LOD kind 2): %d blocks in archives, %d converted (margin %d cells, %d failed), %d instances, "
                  "%d cells, %d unknown-type instances dropped, %zu bytes; atlas %s\n",
             tree_lod_blocks, tree_blocks_out, opt.tree_lod_margin, tree_lod_failed, tree_stats.instances, tree_stats.cells,

@@ -35,6 +35,8 @@ const OskPakEntry *osk_pak_entries(const OskPak *pak);
 u32 osk_pak_build_id(const OskPak *pak);
 const char *osk_pak_path(const OskPak *pak);
 u32 osk_pak_mount_count(void);
+/* i-th mounted pak in mount order (NULL past the end): diagnostics (T-WORLD TOC memory) */
+OskPak *osk_pak_mounted(u32 i);
 
 /* Synchronous payload read (load-time only, e.g. world index). Returns bytes or negative OskResult.
  * Reads [offset, offset+size) of the entry's stored payload. */

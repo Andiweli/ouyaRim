@@ -91,6 +91,7 @@ int main() {
     c.gpu = &g.api;
     c.ext = g.ext();
     c.max_resources = 256;
+    c.shared_mesh_texture = 0; /* T-WORLD: per-type texture budget semantics */
     c.tail_upgrade_priority = 5;
     c.tex_dim_per_priority = 8;
     CHECK_EQ(osk_res_init(&c), OSK_OK);

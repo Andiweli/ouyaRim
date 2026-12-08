@@ -49,6 +49,7 @@ typedef struct Route {
     f32 lookahead;   /* walk: carrot distance ahead of the path projection (units) */
     f32 stuck_s;     /* walk: give up when the player makes no progress for this long (0 = never) */
     u32 interior;    /* CELL form id: play the route inside this interior (osk_app_travel); 0 = exterior */
+    u32 world;       /* T-WORLD: exterior worldspace form id (city worlds, Blackreach, ...); 0 = the app's start world */
     Waypoint wp[MAX_WP];
     u32 wp_count;
 } Route;
@@ -74,7 +75,11 @@ enum {
     /* T-E6 (additive, Vita gfx only) */
     C_PL_DRAWS, C_MESH_LOD_DRAWS, C_MESH_LOD_SAVED, C_STREAM_CB_US, C_STREAM_LOCK_US,
     /* T-O1 occlusion culling (additive) */
-    C_OCC_REFS, C_OCC_DRAWS, C_OCC_BOXES, C_OCC_US, C_COUNT
+    C_OCC_REFS, C_OCC_DRAWS, C_OCC_BOXES, C_OCC_US,
+    /* T-SPIKE frame-cost governor (additive; gfx/gfx_governor.h; HOST from osk-sim's mock submit) */
+    C_GOV_PX, C_GOV_LOD, C_GOV_CULLED, C_GOV_CULLED_TRIS, C_GOV_SCALED, C_GOV_PRED_MS, C_GOV_KEPT_MS,
+    /* T-V3b / T-M2 (additive): key-build part of sort_us (Vita), per-draw blocks built (Vita; HOST: mock estimate) */
+    C_SORT_PREP_US, C_BLK_BUILDS, C_INST_DRAWS, C_INST_ITEMS, C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -89,11 +94,14 @@ static const char *const COLS[C_COUNT] = {
     "gxm_stall_ms", "gxm_stall_chunks", "stall_gpu_done", "max_chunk_us", "gpu_busy_at_submit", "programs_created",
     "program_ms", "sync_io", "sync_io_kb", "sync_io_ms", "log_block_ms",
     "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us",
-    "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us"};
+    "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us",
+    "gov_cull_px", "gov_lod_mult", "gov_culled_draws", "gov_culled_tris", "gov_scaled_draws", "gov_pred_ms",
+    "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
-           c == C_GXM_STALL || c == C_PROGRAM_MS || c == C_SYNC_IO_MS || c == C_LOG_BLOCK_MS;
+           c == C_GXM_STALL || c == C_PROGRAM_MS || c == C_SYNC_IO_MS || c == C_LOG_BLOCK_MS || c == C_GOV_PX ||
+           c == C_GOV_LOD || c == C_GOV_PRED_MS || c == C_GOV_KEPT_MS;
 }
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
@@ -124,6 +132,7 @@ static struct {
     int blocked;               /* walk: ended early by the stuck detector */
     f32 blocked_pos[2];
     int was_interior;          /* the app's last frame was inside an interior */
+    u32 cur_world, start_world; /* T-WORLD: exterior world of the last frame / of the first exterior frame */
     int travel, travel_snap;   /* waiting for an osk_app_travel; snap to the ground when it completes */
     f32 travel_t;
     f32 err_max, err_sum;
@@ -199,6 +208,7 @@ static int parse_file(const char *path) {
         else if (!strcmp(tok[0], "weather") && nt >= 2) r->weather = (u32)strtoul(tok[1], NULL, 16);
         else if (!strcmp(tok[0], "duration") && nt >= 2) r->duration = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "interior") && nt >= 2) r->interior = (u32)strtoul(tok[1], NULL, 16);
+        else if (!strcmp(tok[0], "world") && nt >= 2) r->world = (u32)strtoul(tok[1], NULL, 16);
         else if (!strcmp(tok[0], "lookahead") && nt >= 2) r->lookahead = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "stuck") && nt >= 2) r->stuck_s = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "requires") && nt >= 2) snprintf(r->requires, sizeof r->requires, "%s", tok[1]);
@@ -249,7 +259,8 @@ static int file_exists(const char *path) {
 
 /* Features a route may `require`. Add a name here when the app gains the hook it needs. */
 static int has_feature(const char *name) {
-    return !strcmp(name, "interior"); /* T-P2: interior routes via osk_app_travel ("interior CELL") */
+    return !strcmp(name, "interior") || /* T-P2: interior routes via osk_app_travel ("interior CELL") */
+           !strcmp(name, "world");      /* T-WORLD: routes in other exterior worldspaces ("world WRLD") */
 }
 
 static void detect_label(void) {
@@ -530,6 +541,31 @@ static void counters_baseline(void) {
     }
 }
 
+/* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
+static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items; OskGovStats gov; } s_host_submit;
+void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items) {
+    s_host_submit.blk_builds = blk_builds;
+    s_host_submit.inst_draws = inst_draws;
+    s_host_submit.inst_items = inst_items;
+}
+void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov) {
+    s_host_submit.set = 1;
+    s_host_submit.draws = draws;
+    s_host_submit.tris = tris;
+    if (gov) s_host_submit.gov = *gov;
+    else memset(&s_host_submit.gov, 0, sizeof s_host_submit.gov);
+}
+
+static void put_gov(f32 *row, const OskGovStats *g) {
+    row[C_GOV_PX] = g->cull_px;
+    row[C_GOV_LOD] = g->lod_mult;
+    row[C_GOV_CULLED] = (f32)g->culled_draws;
+    row[C_GOV_CULLED_TRIS] = (f32)g->culled_tris;
+    row[C_GOV_SCALED] = (f32)g->scaled_draws;
+    row[C_GOV_PRED_MS] = g->pred_ms;
+    row[C_GOV_KEPT_MS] = g->kept_ms;
+}
+
 static void record(const OskAppFrame *prev, f32 track_err) {
     if (R.rec >= R.capacity) return;
     f32 *row = &R.rows[(size_t)R.rec * C_COUNT];
@@ -594,9 +630,23 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_UB_BINDS] = (f32)gx->ub_binds;
         row[C_SORT_US] = (f32)gx->sort_us;
         row[C_DRAW_US] = (f32)gx->draw_us;
+        row[C_SORT_PREP_US] = (f32)gx->prep_us; /* T-V3b */
+        row[C_BLK_BUILDS] = (f32)gx->blk_builds;
+        row[C_INST_DRAWS] = (f32)gx->inst_draws; /* T-M2 */
+        row[C_INST_ITEMS] = (f32)gx->inst_items;
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
+        put_gov(row, &gx->gov); /* T-SPIKE */
+    }
+#else
+    if (s_host_submit.set) { /* T-SPIKE: HOST draws/triangles = mock submit (actual draws, after LOD + governor) */
+        row[C_DRAWS] = (f32)s_host_submit.draws;
+        row[C_TRIS] = (f32)s_host_submit.tris;
+        row[C_BLK_BUILDS] = (f32)s_host_submit.blk_builds;
+        row[C_INST_DRAWS] = (f32)s_host_submit.inst_draws;
+        row[C_INST_ITEMS] = (f32)s_host_submit.inst_items;
+        put_gov(row, &s_host_submit.gov);
     }
 #endif
     if (rs) {
@@ -822,6 +872,37 @@ static void write_hitch_attribution(FILE *f, f32 *scratch) {
             (unsigned)(fsr->reads + fsr->opens - R.route_sync0), prog); /* T-P4: sync_io_route includes settle/travel */
 }
 
+/* T-SPIKE: "governor" summary block (gfx/gfx_governor.h): how often and how hard the frame-cost governor acted, and
+ * the predicted frame cost (HARDWARE-fitted model) of the whole list vs what was drawn. */
+static void write_governor(FILE *f, f32 *scratch) {
+    u32 n = R.rec, active = 0, over_pred = 0, over_kept = 0;
+    if (!n) return;
+    double culled = 0, culled_tris = 0, scaled = 0, lod = 0;
+    f32 px_max = 0, lod_max = 0;
+    for (u32 i = 0; i < n; i++) {
+        const f32 *row = &R.rows[(size_t)i * C_COUNT];
+        if (row[C_GOV_CULLED] > 0) active++;
+        culled += row[C_GOV_CULLED];
+        culled_tris += row[C_GOV_CULLED_TRIS];
+        scaled += row[C_GOV_SCALED];
+        lod += row[C_GOV_LOD];
+        if (row[C_GOV_PX] > px_max) px_max = row[C_GOV_PX];
+        if (row[C_GOV_LOD] > lod_max) lod_max = row[C_GOV_LOD];
+        over_pred += row[C_GOV_PRED_MS] > 34.f;
+        over_kept += row[C_GOV_KEPT_MS] > 34.f;
+    }
+    Stats ps, ks;
+    stats_of(C_GOV_PRED_MS, scratch, &ps);
+    stats_of(C_GOV_KEPT_MS, scratch, &ks);
+    fprintf(f, "  \"governor\": {\"note\": \"T-SPIKE frame-cost governor; pred = whole list, kept = drawn (model ms)\", "
+               "\"frames_culling\": %u, \"culled_draws_avg\": %.1f, \"culled_tris_avg\": %.0f, \"scaled_draws_avg\": %.1f, "
+               "\"cull_px_max\": %.2f, \"lod_mult_avg\": %.3f, \"lod_mult_max\": %.2f, "
+               "\"pred_ms\": {\"avg\": %.2f, \"p95\": %.2f, \"max\": %.2f, \"frames_over_34\": %u}, "
+               "\"kept_ms\": {\"avg\": %.2f, \"p95\": %.2f, \"max\": %.2f, \"frames_over_34\": %u}},\n",
+            active, culled / n, culled_tris / n, scaled / n, (double)px_max, lod / n, (double)lod_max, (double)ps.avg,
+            (double)ps.p95, (double)ps.max, over_pred, (double)ks.avg, (double)ks.p95, (double)ks.max, over_kept);
+}
+
 static void out_path(char *buf, size_t n, const char *name, const char *suffix) {
     snprintf(buf, n, "%sbench_%s_%s", R.out_dir, name, suffix);
 }
@@ -1007,6 +1088,7 @@ static void write_results(const Route *r) {
         }
     }
     write_hitch_attribution(f, scratch);
+    write_governor(f, scratch);
     fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",
             (unsigned)R.mem_peak_kb[0], (unsigned)R.mem_peak_kb[1], (unsigned)R.mem_peak_kb[2]);
     fprintf(f, "  \"mem_tags_kb\": {");
@@ -1060,6 +1142,7 @@ static int start_route(const Route *r) {
     f32 feet[3] = {w0->pos[0], w0->pos[1], Z_GROUND};
     R.travel = R.travel_snap = 0;
     R.travel_t = 0;
+    const u32 want_world = r->world ? r->world : R.start_world; /* T-WORLD */
     if (r->interior) {
         /* interiors have no terrain to snap to: the first waypoint's Z is the floor height */
         f32 p[3] = {w0->pos[0], w0->pos[1], w0->pos[2] > -1e9f ? w0->pos[2] : 0.f};
@@ -1068,11 +1151,14 @@ static int start_route(const Route *r) {
             return 0;
         }
         R.travel = 1;
-    } else if (R.was_interior) {
-        /* back outside (previous route ended in an interior): travel to the current world, then snap */
+    } else if (R.was_interior || (want_world && want_world != R.cur_world)) {
+        /* back outside (previous route ended in an interior) or into another worldspace (T-WORLD): travel, then snap */
         f32 p[3] = {w0->pos[0], w0->pos[1], 0.f};
-        if (osk_app_travel(0, 0, p, yaw) == OSK_OK) R.travel = R.travel_snap = 1;
-        else osk_app_teleport(feet, yaw);
+        if (osk_app_travel(want_world, 0, p, yaw) == OSK_OK) R.travel = R.travel_snap = 1;
+        else {
+            if (want_world) OSK_LOGW("route: %s: world %08x not in the mounted paks", r->name, (unsigned)want_world);
+            osk_app_teleport(feet, yaw);
+        }
     } else {
         osk_app_teleport(feet, yaw);
     }
@@ -1086,6 +1172,10 @@ static int start_route(const Route *r) {
 OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (R.phase == PH_DONE) return OSK_ROUTE_OFF;
     if (prev) R.was_interior = prev->interior != 0;
+    if (prev && !prev->interior) {
+        R.cur_world = prev->location_form;
+        if (!R.start_world) R.start_world = prev->location_form;
+    }
     if (R.phase == PH_INIT) {
         if (!load_routes()) { R.phase = PH_DONE; return OSK_ROUTE_OFF; }
         osk_file_mark_game_thread(); /* T-P3: count synchronous file IO issued by this (the game) thread */

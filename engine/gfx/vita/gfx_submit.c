@@ -3,8 +3,11 @@
 #include <math.h>
 #include <string.h>
 
+#include <psp2/io/fcntl.h>
+
 #include "gfx_internal.h"
 #include "gfx/gfx_drawblock.h"
+#include "gfx/gfx_governor.h"
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
 
@@ -27,6 +30,10 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.terrain_tex_binds = g_gfx_extra.terrain_tex_binds;
     gfx_matblock_stats(&out.mat_blocks_unique, &out.mat_block_refs, NULL, NULL);
     out.sort_us = g_gfx_extra.sort_us;
+    out.prep_us = g_gfx_extra.prep_us;
+    out.blk_builds = g_gfx_extra.blk_builds;
+    out.inst_draws = g_gfx_extra.inst_draws;
+    out.inst_items = g_gfx_extra.inst_items;
     out.draw_us = g_gfx_extra.draw_us;
     out.scene_ms = g_gfx_extra.scene_ms;
     out.debug_flags = g_gfx_extra.debug_flags;
@@ -45,6 +52,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.split_extra_verts = g_gfx.split_extra_verts;
     out.lodblk_lod_draws = g_gfx_extra.lodblk_lod_draws;
     out.lodblk_tris_saved = g_gfx_extra.lodblk_tris_saved;
+    out.gov = g_gfx_extra.gov;
     return &out;
 }
 
@@ -53,13 +61,52 @@ static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
 static u8 s_lod[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, per-mesh LOD level (0 = full detail) */
 static OskMeshLodCache s_lod_cache;
+/* T-SPIKE frame-cost governor (gfx/gfx_governor.h): per draw-list item projected radius (px, < 0 = not eligible),
+ * triangles it draws, and draw scale (255 = as is, 1..254 = shrunk; culled items never reach the draw loop) */
+static f32 s_rpx[GFX_MAX_DRAWS];
+static u32 s_tris[GFX_MAX_DRAWS];
+static u8 s_scale[GFX_MAX_DRAWS];
+static OskGov s_gov;
+static int s_gov_ready, s_gov_enabled = 1;
+/* T-V3b: per draw-list item, its mesh and submesh (looked up once, in pass A; NULL = not drawable) and 1 + the index of
+ * its cached per-draw vertex block (0 = built at draw time); the blocks of this frame (cached memory, one per
+ * (world, mesh, governor scale) run in producer order: the producer emits a ref's submeshes together). */
+#define GFX_BLK_MAX 4096u
+static GfxMeshObj *s_mesh_of[GFX_MAX_DRAWS];
+static const GfxSubDraw *s_sub_of[GFX_MAX_DRAWS];
+static u16 s_blk_of[GFX_MAX_DRAWS];
+static f32 s_blk[GFX_BLK_MAX][OSK_D_COUNT_EYE * 4] __attribute__((aligned(16)));
+static u32 s_v3b; /* GFX_V3B_* parts active this frame */
+/* T-M2: per draw-list item, an instancing candidate (cached block, twin program, <= max tris; its key's low 24 bits are
+ * mesh | submesh | LOD level so a group is adjacent after the sort) */
+static u8 s_inst[GFX_MAX_DRAWS];
+static int s_inst_on = 1; /* osk_gfx_set_instancing */
 
 void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
+void osk_gfx_set_instancing(int on) { s_inst_on = on != 0; }
+
+/* ux0:data/opensk/gfx_governor.txt: "0" = off for the whole run, else "budget_ms [max_px [lod_max [min_px]]]" */
+static void gov_load(void) {
+    OskGovConfig c;
+    osk_gov_defaults(&c);
+    SceUID fd = sceIoOpen("ux0:data/opensk/gfx_governor.txt", SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        char buf[96] = {0};
+        sceIoRead(fd, buf, sizeof buf - 1);
+        sceIoClose(fd);
+        osk_gov_parse(&c, buf);
+    }
+    osk_gov_init(&s_gov, &c);
+    GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max%s)",
+             c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.min_px, (double)s_gov.cfg.max_px,
+             (double)s_gov.cfg.lod_max, fd >= 0 ? ", gfx_governor.txt" : "");
+    s_gov_ready = 1;
+}
 
 /* T-E6: per-mesh LOD level of a draw (gfx/gfx_meshlod.h), from the mesh sphere's distance and the ref's scale. */
-static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, const OskFrameView *v, f32 proj_scale) {
-    return osk_meshlod_select_cached(&s_lod_cache, it->world, it->mesh, m->lod_err, m->lod_levels,
-                                     osk_meshlod_k(it->world, m->sphere, v->cam_pos, proj_scale), g_gfx.mesh_lod_px);
+static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, f32 k, f32 px) {
+    return osk_meshlod_select_cached(&s_lod_cache, it->world, it->mesh, m->lod_err, m->lod_levels, k, px);
 }
 
 /* T-E6: does any frame point light reach this draw? Point-light terms are saturate(1 - d^2/r^2) (inc_common.cg,
@@ -335,15 +382,17 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
 
 static int s_frame_bound;
 static OskDrawBlockFrame s_dbf; /* T-V3: this frame's inputs of the per-draw block (gfx_drawblock.h) */
+static inline void copy_block(f32 *dst, const f32 *src, u32 nvec);
 
 static void drawblock_frame(const OskShFrame *f) {
     osk_drawblock_frame(&s_dbf, &f->v[OSK_F_VIEWPROJ], f->v[OSK_F_SUN_DIR], &f->v[OSK_F_AMBIENT], f->v[OSK_F_CAM_POS]);
 }
 
-/* T-V3: CPU cost of the per-draw block on this device, logged once at init: 2048 builds (64 rotated test matrices) into
- * cached memory. The renderer writes the same 128 B straight into the default uniform buffer. */
+/* T-V3 / T-V3b: CPU cost of the per-draw block on this device, logged once at init: 2048 builds (64 rotated test
+ * matrices) into cached memory with the T-V3 builder, the T-V3b builder, and the T-V3b block-cache copy of a cached
+ * block (the renderer writes the same 128 B into the uncached default uniform buffer). */
 void gfx_drawblock_selftime(void) {
-    static f32 out[64][OSK_D_COUNT_EYE * 4], W[64][12];
+    static f32 out[64][OSK_D_COUNT_EYE * 4] __attribute__((aligned(16))), W[64][12];
     const f32 S[3] = {0.01f, 0.012f, 0.009f}, B[3] = {12.f, -40.f, 3.f};
     f32 sum = 0.f;
     OskShFrame f;
@@ -356,31 +405,38 @@ void gfx_drawblock_selftime(void) {
         const f32 w[12] = {c, -sn, 0, (f32)i, sn, c, 0, 5.f, 0, 0, 1, 7.f};
         memcpy(W[i], w, sizeof w);
     }
-    u64 t0 = gfx_time_us();
-    for (int i = 0; i < 2048; i++) osk_drawblock_build(out[i & 63], OSK_D_COUNT, &s_dbf, W[i & 63], S, B);
-    u64 dt = gfx_time_us() - t0;
-    for (int i = 0; i < 64; i++) sum += out[i][3];
-    GFX_LOGI("T-V3 per-draw block: %.3f us per draw (2048 builds, %s; checksum %.1f)", (double)dt / 2048.0,
+    double us[3];
+    for (int v = 0; v < 3; v++) {
+        u64 t0 = gfx_time_us();
+        for (int i = 0; i < 2048; i++) {
+            if (v == 0) osk_drawblock_build_v1(out[i & 63], OSK_D_COUNT, &s_dbf, W[i & 63], S, B);
+            else if (v == 1) osk_drawblock_build(out[i & 63], OSK_D_COUNT, &s_dbf, W[i & 63], S, B);
+            else copy_block(out[(i + 1) & 63], out[i & 63], OSK_D_COUNT);
+        }
+        us[v] = (double)(gfx_time_us() - t0) / 2048.0;
+        for (int i = 0; i < 64; i++) sum += out[i][3];
+    }
+    GFX_LOGI("T-V3 per-draw block: %.3f us per draw (2048 builds, %s; checksum %.1f)", us[0],
 #ifdef OSK_DRAWBLOCK_NEON
              "NEON",
 #else
              "scalar",
 #endif
              (double)sum);
+    GFX_LOGI("T-V3b per-draw block: build %.3f us, cached-block copy %.3f us per draw (T-V3 %.3f; run parts 0x%X)", us[1],
+             us[2], us[0], (unsigned)g_gfx.v3b);
 }
 
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
-                                 const OskFrameView *view);
+                                 const OskFrameView *view, const f32 *blk);
 static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
-                     const OskFrameView *view, const u16 *ib, u32 dd);
+                     const OskFrameView *view, const u16 *ib, u32 dd, const f32 *blk);
 
 /* One draw with an E-ABI program: frame block (buffer 0), material block (buffer 1), per-draw uModel
  * (camera-relative 3x4 world) [+ uBones palette] in the vertex default uniform buffer. State, program,
  * texture and uniform-buffer binds are filtered against the cache (the sort groups them). */
-static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
-                     const OskShFrame *frame_ub) {
+static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *frame_ub, const u8 *tint) {
     SceGxmContext *ctx = g_gfx.ctx;
-    OskRenderStats *st = &g_gfx.stats_building;
     GfxProgram *p = gfx_program(prog);
     if (prog != g_gfx.cur_program || !s_frame_bound) {
         gfx_set_program(prog);
@@ -390,10 +446,19 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         s_frame_bound = 1;
     }
     set_state(d->state);
-    if (d->mat_ub != g_gfx.cur_mat_ub) {
-        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
-        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, d->mat_ub);
-        g_gfx.cur_mat_ub = d->mat_ub;
+    const void *mat_ub = d->mat_ub;
+    if (tint && tint[3]) { /* external emittance (osk/emittance.h): a frame copy of the material block, EMIT rgb tinted */
+        OskShMaterial *t = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+        if (t) {
+            memcpy(t, d->mat_ub, sizeof *t);
+            for (int c = 0; c < 3; c++) t->v[OSK_M_EMIT][c] *= (f32)tint[c] * (1.0f / 255.0f);
+            mat_ub = t;
+        }
+    }
+    if (mat_ub != g_gfx.cur_mat_ub) {
+        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, mat_ub);
+        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, mat_ub);
+        g_gfx.cur_mat_ub = mat_ub;
         g_gfx_extra_building.ub_binds++;
     }
     s_terrain_draw = d->vb2 != NULL;
@@ -406,8 +471,16 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         set_texture(1, gfx_texture_get(d->layer[0]));
     }
     s_terrain_draw = 0;
+    return p;
+}
+
+static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
+                     const OskShFrame *frame_ub, const f32 *blk) {
+    SceGxmContext *ctx = g_gfx.ctx;
+    OskRenderStats *st = &g_gfx.stats_building;
+    GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
-    write_vertex_default(it, m, d, p, view);
+    write_vertex_default(it, m, d, p, view, blk);
     sceGxmSetVertexStream(ctx, 0, d->vb);
     const u16 *ib = d->ib;
     if (d->vb2) {
@@ -416,7 +489,7 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     }
     const u32 dd = g_gfx.dbg & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD);
     if (dd) {
-        dbg_draw(it, m, d, p, view, ib, dd);
+        dbg_draw(it, m, d, p, view, ib, dd, blk);
     } else {
         sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, d->index_count);
         st->draw_calls++;
@@ -424,17 +497,36 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     st->triangles += d->index_count / 3;
 }
 
-/* Per-draw vertex default uniform buffer: T-V3 block, or the legacy camera-relative uModel [+ uBones palette]. Each
- * call reserves a new buffer (one per sceGxmDraw). */
+/* T-V3 per-draw block of a draw (terrain's model_bias is its dequantisation bias, terrain_create): T-V3b or T-V3 builder */
+static void build_block(f32 *out, u32 nvec, const GfxMeshObj *m, const f32 *world) {
+    static const f32 k_one[3] = {1, 1, 1}, k_zero[3] = {0, 0, 0};
+    const f32 *S = m ? m->pos_scale : k_one;
+    const f32 *B = m ? (m->has_model_bias ? m->model_bias : m->pos_bias) : k_zero;
+    if (s_v3b & GFX_V3B_BUILDER) osk_drawblock_build(out, nvec, &s_dbf, world, S, B);
+    else osk_drawblock_build_v1(out, nvec, &s_dbf, world, S, B);
+    g_gfx_extra_building.blk_builds++;
+}
+
+/* T-V3b: copy of a cached block into the default uniform buffer (uncached ring memory: 16 B stores, written once) */
+static inline void copy_block(f32 *dst, const f32 *src, u32 nvec) {
+#ifdef OSK_DRAWBLOCK_NEON
+    for (u32 i = 0; i < nvec; i++) vst1q_f32(dst + i * 4u, vld1q_f32(src + i * 4u));
+#else
+    memcpy(dst, src, nvec * 16u);
+#endif
+}
+
+/* Per-draw vertex default uniform buffer: T-V3 block (cached copy or built here), or the legacy camera-relative uModel
+ * [+ uBones palette]. Each call reserves a new buffer (one per sceGxmDraw). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
-                                 const OskFrameView *view) {
+                                 const OskFrameView *view, const f32 *blk) {
     void *vb;
     sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb);
-    if (p->draw.param) { /* T-V3 per-draw block: terrain's model_bias is its dequantisation bias (terrain_create) */
-        static const f32 k_one[3] = {1, 1, 1}, k_zero[3] = {0, 0, 0};
-        const f32 *S = m ? m->pos_scale : k_one;
-        const f32 *B = m ? (m->has_model_bias ? m->model_bias : m->pos_bias) : k_zero;
-        osk_drawblock_build((float *)vb + p->draw.offset, p->draw.comps / 4u, &s_dbf, it->world, S, B);
+    if (p->draw.param) {
+        u32 nvec = p->draw.comps / 4u;
+        if (nvec > OSK_D_COUNT_EYE) nvec = OSK_D_COUNT_EYE;
+        if (blk) copy_block((float *)vb + p->draw.offset, blk, nvec);
+        else build_block((float *)vb + p->draw.offset, nvec, m, it->world);
     } else {
         const f32 *W = it->world ? it->world : k_identity34;
         float *u = (float *)vb + p->model.offset;
@@ -475,14 +567,14 @@ static u32 count_unique(const u16 *idx, u32 n) {
 /* T-D1 per-draw cost variants (OSK_GFX_DBG_DRAW_DUP / DRAW_SPLIT / DRAW_CPU_PAD, gfx.h). The first vertex block is
  * already written and the streams are set. */
 static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
-                     const OskFrameView *view, const u16 *ib, u32 dd) {
+                     const OskFrameView *view, const u16 *ib, u32 dd, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
     OskRenderStats *st = &g_gfx.stats_building;
     u32 n = d->index_count;
     if ((dd & OSK_GFX_DBG_DRAW_SPLIT) && n >= 6) {
         u32 n1 = n / 6 * 3; /* first half, whole triangles */
         sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, n1);
-        write_vertex_default(it, m, d, p, view);
+        write_vertex_default(it, m, d, p, view, blk);
         sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib + n1, n - n1);
         st->draw_calls += 2;
         g_gfx_extra_building.dbg_extra_draws++;
@@ -496,7 +588,7 @@ static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, n);
     st->draw_calls++;
     if (dd & OSK_GFX_DBG_DRAW_DUP) { /* same state, new vertex block, one degenerate triangle (no coverage) */
-        write_vertex_default(it, m, d, p, view);
+        write_vertex_default(it, m, d, p, view, blk);
         sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, g_gfx.zero_idx, 3);
         st->draw_calls++;
         g_gfx_extra_building.dbg_extra_draws++;
@@ -523,8 +615,73 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     OskDrawItem it = {0};
     it.mesh = h;
     it.pass = OSK_PASS_SKY;
-    abi_draw(&it, m, &m->subs[0], prog, view, frame_ub);
+    abi_draw(&it, m, &m->subs[0], prog, view, frame_ub, NULL);
     g_gfx_extra_building.sky_draws++;
+}
+
+/* ---- T-M2 static instancing ------------------------------------------------------------------- */
+
+/* Length of the instancing run starting at sorted position k: candidates with the same key (pass, program, diffuse,
+ * material group, mesh, submesh, LOD level) and the same mesh / submesh / LOD (the key fields are truncated). */
+static u32 inst_run(const OskDrawList *list, const u64 *keys, const u16 *order, u32 k, u32 n) {
+    const u32 i0 = order[k];
+    const OskDrawItem *a = &list->items[i0];
+    u32 e = k + 1;
+    while (e < n && e - k < GFX_INST_RUN_MAX && keys[e] == keys[k] && s_inst[order[e]]) {
+        const u32 ie = order[e];
+        const OskDrawItem *b = &list->items[ie];
+        if (b->mesh != a->mesh || b->submesh != a->submesh || s_lod[ie] != s_lod[i0]) break;
+        e++;
+    }
+    return e - k;
+}
+
+/* One sceGxmDrawInstanced for the r items at ord[0..r): same submesh / LOD range / state as a separate draw of ord[0];
+ * the per-instance stream holds each item's cached T-V3 block (built in pass B with its own world / governor scale).
+ * Returns 0 (nothing drawn: the caller draws the items separately) when the frame ring cannot take the blocks. */
+static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, const OskShFrame *frame_ub) {
+    const u32 i0 = ord[0];
+    const OskDrawItem *it = &list->items[i0];
+    const GfxMeshObj *m = s_mesh_of[i0];
+    const GfxSubDraw *d = s_sub_of[i0];
+    const int tw = gfx_program_inst(prog);
+    if (tw < 0 || !frame_ub || !d->mat_ub) return 0;
+    const u32 rows = gfx_program(tw)->inst_rows, bytes = r * rows * 16u;
+    const u16 *ib = d->ib;
+    u32 ic = d->index_count;
+    const u32 lod = s_lod[i0];
+    if (lod) {
+        const OskMeshLodRange *rg =
+            &((s_v3b & GFX_V3B_LOD_CPU) ? m->lod_ranges : m->lod_ranges_gpu)[(lod - 1) * m->sub_count + it->submesh];
+        if (!rg->index_count) return 0;
+        ib = m->lod_ib + rg->index_first;
+        ic = rg->index_count;
+    }
+    if (OSK_ALIGN_UP(g_gfx.ring_used, 16) + bytes + GFX_INST_RING_RESERVE > g_gfx.ring_seg_size) return 0;
+    f32 *buf = (f32 *)gfx_frame_alloc(bytes, 16);
+    if (!buf) return 0;
+    for (u32 j = 0; j < r; j++) copy_block(buf + j * rows * 4u, s_blk[s_blk_of[ord[j]] - 1], rows);
+    SceGxmContext *ctx = g_gfx.ctx;
+    abi_bind(d, tw, frame_ub, NULL); /* tinted draws are never instanced */
+    sceGxmSetVertexStream(ctx, 0, d->vb);
+    sceGxmSetVertexStream(ctx, 1, buf);
+    sceGxmDrawInstanced(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, ic * r, ic);
+    OskRenderStats *st = &g_gfx.stats_building;
+    GfxExtraStats *ex = &g_gfx_extra_building;
+    st->draw_calls++;
+    st->triangles += ic / 3 * r;
+    ex->inst_draws++;
+    ex->inst_items += r;
+    if (lod) {
+        ex->mesh_lod_draws[lod - 1] += r;
+        ex->mesh_lod_tris_saved += (d->index_count - ic) / 3 * r;
+        for (u32 j = 0; j < r; j++)
+            if (list->items[ord[j]].lod) {
+                ex->lodblk_lod_draws++;
+                ex->lodblk_tris_saved += (d->index_count - ic) / 3;
+            }
+    }
+    return 1;
 }
 
 /* ---- submit ----------------------------------------------------------------------------------- */
@@ -552,42 +709,154 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u64 t_sort = gfx_time_us();
     int rekey = !(g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER);
     int legacy = gfx_sort_legacy();
+    /* T-SPIKE pass A: per-mesh LOD level (moved here), projected radius and triangles of every item -> governor
+     * (same decisions as osk-sim's mock submit, gfx/gfx_governor.h) */
+    if (!s_gov_ready) gov_load();
+    s_v3b = (g_gfx.dbg & OSK_GFX_DBG_V3B_OFF) ? 0u : g_gfx.v3b;
+    osk_gov_begin(&s_gov, s_gov_enabled || (g_gfx.dbg & OSK_GFX_DBG_GOVERNOR));
+    const f32 lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
+    const int pf = (s_v3b & GFX_V3B_PREFETCH) != 0;
+    const int lodcpu = (s_v3b & GFX_V3B_LOD_CPU) != 0;
+    for (u32 i = 0; i < n; i++) {
+        const OskDrawItem *it = &list->items[i];
+        if (pf) { /* T-V3b: the item 8 ahead, the mesh slot / world / LOD-cache slot 4 ahead, the submesh 2 ahead */
+            if (i + 8 < n) __builtin_prefetch(&list->items[i + 8]);
+            if (i + 4 < n) {
+                const OskDrawItem *a = &list->items[i + 4];
+                const u8 *ms = (const u8 *)gfx_mesh_slot_hint(a->mesh);
+                __builtin_prefetch(ms);
+                __builtin_prefetch(ms + 96);
+                if (a->world) __builtin_prefetch(a->world);
+                u32 slot = osk_meshlod_key(a->world, a->mesh) & (OSK_MESHLOD_CACHE - 1u);
+                __builtin_prefetch(&s_lod_cache.key[slot]);
+            }
+            if (i + 2 < n) {
+                const GfxMeshObj *m2 = gfx_mesh_fast(list->items[i + 2].mesh);
+                if (m2 && list->items[i + 2].submesh < m2->sub_count) __builtin_prefetch(&m2->subs[list->items[i + 2].submesh]);
+            }
+        }
+        u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
+        s_lod[i] = 0;
+        s_rpx[i] = -1.0f;
+        s_tris[i] = 0;
+        s_scale[i] = 255;
+        s_mesh_of[i] = NULL;
+        s_sub_of[i] = NULL;
+        GfxMeshObj *m = gfx_mesh_fast(it->mesh);
+        if (!m || it->submesh >= m->sub_count) continue;
+        const GfxSubDraw *d = &m->subs[it->submesh];
+        s_mesh_of[i] = m;
+        s_sub_of[i] = d;
+        u32 tris = d->index_count / 3;
+        int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones &&
+                   !d->vb2;
+        int want_lod = mesh_lod && m->lod_levels && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
+        if (want_lod || elig) {
+            f32 k = osk_meshlod_k(it->world, m->sphere, view->cam_pos, proj_scale);
+            if (want_lod) {
+                u32 lv = draw_mesh_lod(it, m, k, lod_px);
+                s_lod[i] = (u8)lv;
+                if (lv) {
+                    const OskMeshLodRange *rgt = lodcpu ? m->lod_ranges : m->lod_ranges_gpu;
+                    tris = rgt[(lv - 1) * m->sub_count + it->submesh].index_count / 3;
+                }
+            }
+            if (elig) s_rpx[i] = m->sphere[3] * k;
+        }
+        s_tris[i] = tris;
+        if (!tris) continue; /* empty LOD level: no draw (counted as saved in the draw loop) */
+        osk_gov_add(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], tris);
+    }
+    osk_gov_resolve(&s_gov);
+    /* pass B: governor drop / shrink, point-light reach, state keys and (T-V3b) the per-ref vertex blocks */
+    const int blk_cache = (s_v3b & GFX_V3B_BLOCK_CACHE) != 0;
+    const u32 dbg_b = g_gfx.dbg;
+    /* T-M2: needs the block cache and the state-sorted keys; not with the T-D1 per-draw cost variants */
+    const u32 inst_max = s_inst_on && blk_cache && rekey && !legacy &&
+                                 !(dbg_b & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD))
+                             ? g_gfx.inst_max_tris
+                             : 0u;
+    const f32 *blk_world = NULL;
+    OskGpuMesh blk_mesh = 0;
+    u32 blk_scale = 0, nblk = 0;
+    u32 kept = 0;
     for (u32 i = 0; i < n; i++) {
         const OskDrawItem *it = &list->items[i];
         u64 key = it->sort_key;
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
+        s_blk_of[i] = 0;
+        s_inst[i] = 0;
+        if (s_rpx[i] >= 0.0f && s_tris[i]) { /* T-SPIKE: drop / shrink */
+            f32 sc = osk_gov_scale(&s_gov, 1, s_rpx[i], s_tris[i]);
+            if (sc <= 0.0f) continue;
+            s_scale[i] = sc < 1.0f ? (u8)(sc * 254.0f + 0.5f) : 255;
+            if (!s_scale[i]) s_scale[i] = 1;
+        }
+        const GfxMeshObj *m = s_mesh_of[i];
+        const GfxSubDraw *d = s_sub_of[i];
         s_pl[i] = 0;
-        s_lod[i] = 0;
-        if (mesh_lod && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF))) { /* T-D1: LOD blocks A/B */
-            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
-            if (m && m->lod_levels && it->submesh < m->sub_count) s_lod[i] = (u8)draw_mesh_lod(it, m, view, proj_scale);
+        if (npl && d && d->program_pl >= 0) s_pl[i] = (u8)(pl_framewide || draw_point_lit(it, d, view, npl));
+        if (rekey && pass < OSK_PASS_SKY && d) {
+            int prog = gfx_sub_program(d, s_pl[i]);
+            u64 hi = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
+            if (legacy) {
+                key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
+            } else if (d->vb2) {
+                u32 l34 = (d->layer[2] & 0x1FFFu) * 0x9E37u ^ (d->layer[3] & 0x1FFFu);
+                key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 27) | ((u64)(d->layer[1] & 0x1FFFu) << 14) |
+                      (u64)((l34 ^ (l34 >> 14)) & 0x3FFFu);
+            } else {
+                u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x2000u | (it->mesh & 0x1FFFu));
+                key = hi | ((u64)(grp & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
+            }
         }
-        if (npl) {
-            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
-            if (m && it->submesh < m->sub_count && m->subs[it->submesh].program_pl >= 0)
-                s_pl[i] = (u8)(pl_framewide || draw_point_lit(it, &m->subs[it->submesh], view, npl));
-        }
-        if (rekey && pass < OSK_PASS_SKY) {
-            const GfxMeshObj *m = gfx_mesh_get(it->mesh);
-            if (m && it->submesh < m->sub_count) {
-                const GfxSubDraw *d = &m->subs[it->submesh];
-                int prog = gfx_sub_program(d, s_pl[i]);
-                u64 hi = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
-                if (legacy) {
-                    key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
-                } else if (d->vb2) {
-                    u32 l34 = (d->layer[2] & 0x1FFFu) * 0x9E37u ^ (d->layer[3] & 0x1FFFu);
-                    key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 27) | ((u64)(d->layer[1] & 0x1FFFu) << 14) |
-                          (u64)((l34 ^ (l34 >> 14)) & 0x3FFFu);
+        /* T-V3b: the draw's per-draw block, built once per (world, mesh, scale) run (a ref's submeshes are adjacent in
+         * producer order and share it); same program choice as the draw loop */
+        if (blk_cache && d && d->program >= 0 && d->index_count && d->mat_ub && s_tris[i] && it->pass != OSK_PASS_SKY) {
+            int prog = gfx_sub_program(d, s_pl[i]);
+            const GfxProgram *p = gfx_program(prog);
+            if (p->abi && dbg_b) p = (p->dbg_skip & dbg_b) ? NULL : gfx_program(gfx_dbg_program(prog));
+            if (p && p->abi && p->draw.param) {
+                if (!nblk || it->world != blk_world || it->mesh != blk_mesh || s_scale[i] != blk_scale) {
+                    if (nblk < GFX_BLK_MAX) {
+                        const f32 *w = it->world;
+                        f32 sw[12];
+                        if (s_scale[i] < 255) {
+                            osk_gov_scale_world(sw, it->world, m->sphere, (f32)s_scale[i] * (1.0f / 254.0f));
+                            w = sw;
+                        }
+                        build_block(s_blk[nblk], OSK_D_COUNT_EYE, m, w);
+                        blk_world = it->world;
+                        blk_mesh = it->mesh;
+                        blk_scale = s_scale[i];
+                        nblk++;
+                        s_blk_of[i] = (u16)nblk;
+                    }
                 } else {
-                    u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x2000u | (it->mesh & 0x1FFFu));
-                    key = hi | ((u64)(grp & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
+                    s_blk_of[i] = (u16)nblk;
                 }
             }
         }
-        s_keys[0][i] = key;
-        s_idx[0][i] = (u16)i;
+        /* T-M2: instancing candidate -> the key's low 24 bits (producer depth; opaque order is free on the TBDR) become
+         * mesh index | submesh | LOD level, so a group's items are adjacent after the sort */
+        if (inst_max && s_blk_of[i] && s_tris[i] <= inst_max && !d->vb2 && !it->bones && !it->tint[3] && it->submesh < 256u &&
+            (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
+            int prog = gfx_sub_program(d, s_pl[i]);
+            if ((!dbg_b || gfx_dbg_program(prog) == prog) && gfx_program_inst(prog) >= 0) {
+                key = (key & ~(u64)0xFFFFFFu) | ((u64)((((it->mesh & 0xFFFFFu) - 1u) & 0x1FFFu)) << 11) |
+                      ((u64)it->submesh << 3) | (u64)(s_lod[i] & 7u);
+                s_inst[i] = 1;
+            }
+        }
+        s_keys[0][kept] = key;
+        s_idx[0][kept] = (u16)i;
+        kept++;
     }
+    osk_gov_end(&s_gov);
+    g_gfx_extra_building.gov = s_gov.last;
+    g_gfx_extra_building.prep_us += (u32)(gfx_time_us() - t_sort);
+    const u32 n_all = n;
+    n = kept;
     int sorted = radix_sort(n);
     u16 *order = s_idx[sorted];
     if (rekey && !legacy) terrain_greedy(list, s_keys[sorted], order, n);
@@ -626,9 +895,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u32 chunk_done0 = osk_gfx_completed_frame();
     g_gfx_extra_building.gpu_busy_at_submit = chunk_done0 + 1 < g_gfx.frame;
     u64 chunk_t0 = t_draw;
+    const u64 *skeys = s_keys[sorted];
+    u32 chunk_k = 31; /* T-M2: instanced runs advance k by more than one */
 
     for (u32 k = 0; k < n; k++) {
-        if ((k & 31u) == 31u) {
+        if (k >= chunk_k) {
+            chunk_k = k + 32u;
             u64 now = gfx_time_us();
             u32 cu = (u32)(now - chunk_t0);
             u32 done = osk_gfx_completed_frame();
@@ -641,20 +913,36 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             chunk_t0 = now;
             chunk_done0 = done;
         }
-        const OskDrawItem *it = &list->items[order[k]];
-        GfxMeshObj *m = gfx_mesh_get(it->mesh);
-        if (!m || it->submesh >= m->sub_count) continue;
-        const GfxSubDraw *d = &m->subs[it->submesh];
+        const u32 ii = order[k];
+        if (pf && k + 3 < n) { /* T-V3b: item, submesh record and cached block of the draw 3 ahead */
+            const u32 ia = order[k + 3];
+            __builtin_prefetch(&list->items[ia]);
+            const u8 *sd = (const u8 *)s_sub_of[ia];
+            if (sd) { __builtin_prefetch(sd); __builtin_prefetch(sd + 32); __builtin_prefetch(sd + 64); }
+            if (s_blk_of[ia]) {
+                const u8 *b = (const u8 *)s_blk[s_blk_of[ia] - 1];
+                __builtin_prefetch(b); __builtin_prefetch(b + 32); __builtin_prefetch(b + 64); __builtin_prefetch(b + 96);
+                __builtin_prefetch(b + 128);
+            }
+        }
+        const OskDrawItem *it = &list->items[ii];
+        GfxMeshObj *m = s_mesh_of[ii]; /* pass A lookup */
+        const GfxSubDraw *d = s_sub_of[ii];
+        if (!m || !d) continue;
         if (d->program < 0 || !d->index_count) continue;
         GfxProgram *p = gfx_program(d->program);
         if (p->abi) {
-            int pl = s_pl[order[k]];
+            int pl = s_pl[ii];
             int prog = gfx_sub_program(d, pl);
             if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
+            if (s_inst[ii] && k + 1 < n) { /* T-M2: a run of >= 2 candidates -> one instanced draw */
+                u32 r = inst_run(list, skeys, order, k, n);
+                if (r >= 2 && inst_draw(list, order + k, r, prog, frame_ub)) { k += r - 1; continue; }
+            }
             GfxSubDraw lod_d;
-            u32 lod = s_lod[order[k]];
+            u32 lod = s_lod[ii];
             if (lod) { /* T-E6 [v1.5]: same vertices/material, the level's index range */
-                const OskMeshLodRange *rg = &m->lod_ranges[(lod - 1) * m->sub_count + it->submesh];
+                const OskMeshLodRange *rg = &(lodcpu ? m->lod_ranges : m->lod_ranges_gpu)[(lod - 1) * m->sub_count + it->submesh];
                 if (!rg->index_count) { g_gfx_extra_building.mesh_lod_tris_saved += d->index_count / 3; continue; }
                 lod_d = *d;
                 lod_d.ib = m->lod_ib + rg->index_first;
@@ -673,7 +961,17 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 prog = gfx_dbg_program(prog);
             }
             if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
-            abi_draw(it, m, d, prog, view, frame_ub);
+            u8 gsc = s_scale[ii];
+            const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL; /* T-V3b (built with the shrunk world) */
+            if (gsc < 255 && !blk) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
+                OskDrawItem sit = *it;
+                f32 sw[12];
+                osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
+                sit.world = sw;
+                abi_draw(&sit, m, d, prog, view, frame_ub, NULL);
+            } else {
+                abi_draw(it, m, d, prog, view, frame_ub, blk);
+            }
             if (d->vb2) g_gfx_extra_building.terrain_draws++;
             if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
             continue;
@@ -759,6 +1057,6 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     }
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
     g_gfx_extra_building.draw_us += (u32)(gfx_time_us() - t_draw);
-    st->visible_objects += n;
+    st->visible_objects += n_all;
     st->cpu_submit_ms += (float)(gfx_time_us() - t0) / 1000.0f;
 }

@@ -76,13 +76,16 @@ const OskBodyStats *osk_body_stats(void);
  * person: arms; weapon / shield static meshes (key 0 = none). Pieces already loaded are kept; others are released and
  * the new ones loaded synchronously (menus / load time). Missing meshes are skipped (logged). */
 typedef struct OskBodyEquip {
-    u64 meshes_3rd[8];
+    u64 meshes_3rd[16];
     u32 count_3rd;
-    u64 meshes_1st[8];
+    u64 meshes_1st[16];
     u32 count_1st;
     u64 weapon_key, shield_key;
 } OskBodyEquip;
 void osk_body_set_equipment(const OskBodyEquip *e);
+/* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and
+ * bone binding from the pak mesh `src_key` it was built from. src_key 0 removes the alias. Up to 32 aliases. */
+void osk_body_alias_mesh(u64 key, u64 src_key);
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);

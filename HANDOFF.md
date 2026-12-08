@@ -582,3 +582,178 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     it while it is there.
   - Next lever at the approach peak is fragment cost (alpha-test `discard`: HARDWARE `no_discard` −5…−6 ms), not draw
     count.
+- **T-SPIKE (branch t3/reduce-frame-hitches): frame-cost governor + sliced grass builds. HOST + EMULATOR done,
+  HARDWARE A/B pending.**
+  - Details: BENCHMARK_RESULTS "T-SPIKE", INTERFACES "Frame-cost governor, sliced grass builds, GXM ring knobs".
+  - Attribution (HARDWARE c79ae2a): every unsampled hitch left is a GPU over-budget frame (approach gxm_stall at
+    2,000–2,400 draws; flythrough / walk 50 ms vsync frames at 1,500–1,900 draws). cpu_sim / sync_io / log_write /
+    program = 0 on every route.
+  - Defaults now: governor ON (budget 34 ms model cost, culls/shrinks static objects 1–6 px radius, LOD ×2 max), grass
+    slice 1500 µs. PREDICTED: expected late frames −52% approach, −59% flythrough, −67% walk.
+  - Battery/session drift (2026-12-09 entry): compare only runs from one session, and run the control again at the end.
+  - HARDWARE commands (lead, in this order, one session, Vita on the charger):
+    1. Governor off (control), then on (default), then the aggressive variant, then off again:
+       ```
+       scripts/vita_auto.sh --no-matrix --file gfx_governor.txt=0 --tag spike_gov_off
+       scripts/vita_auto.sh --no-matrix --no-build --tag spike_gov_on
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt="34 8 3" --tag spike_gov_agg
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt=0 --tag spike_gov_off2
+       ```
+       - Log: `T-SPIKE frame-cost governor on (budget 34.0 ms, radius 1.00..6.00 px, LOD x2.00 max)` (or `off`,
+         `gfx_governor.txt`).
+       - Compare per route: unsampled hitches and `hitch_attribution` (gxm_stall, gpu_wait), frames > 40 ms, unsampled
+         p99, `gfx_wait_ms`, `gxm_stall_ms`, `draw_calls`. Also the summary `governor` block: frames_culling,
+         culled_draws_avg, kept_ms vs pred_ms.
+       - Expected (PREDICTED): approach late frames ~116 → ~55, flythrough ~95 → ~40, walk ~27 → ~9; bridge / vista /
+         interior unchanged (0 culled).
+       - Look at the approach on screen: small objects shrink/vanish only while the frame is over budget; report any
+         visible popping.
+    2. Grass slicing (spike_gov_on above is the sliced run):
+       ```
+       scripts/vita_auto.sh --no-matrix --no-build --file grass_slice.txt=0 --tag spike_grass_whole
+       ```
+       - Compare flythrough `grass_ms` max / p99 and `cpu_ms` max with spike_gov_on.
+       - Log lines `grass: build N us in K frame(s) (step max S us, begin max B us, slice 1500 us)`. PREDICTED step max
+         ≤ 3 ms sliced vs ~10 ms whole.
+    3. GXM rings / parameter buffer at the approach (governor off, so the stall frames happen):
+       ```
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt=0 --file gfx_vdm_ring_kb=1024 --file gfx_vertex_ring_kb=8192 --file gfx_fragment_ring_kb=2048 --tag spike_rings_big
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt=0 --file gfx_param_buffer_mb=32 --tag spike_pb32
+       ```
+       - Log `diag: rings VDM 1024 KB, vertex 8192 KB, fragment 2048 KB`.
+       - Compare approach `gxm_stall_ms` / stall hitches with spike_gov_off. If the stalls do not move, they are GPU
+         throughput (the governor is the fix); if they drop, make the bigger rings the default (memory: +5.9 MB main).
+    4. Matrix pose check (optional; the governor is suspended during the matrix except in this variant):
+       ```
+       scripts/vita_auto.sh --no-routes --tag spike_matrix --file gpu_matrix.txt="$(printf 'variants baseline governor baseline_end\npose approach_peak 14931 -48534 895 62 -5 12\npose riverwood_bridge 21600 -45600 -3 20 0 12')"
+       ```
+       - PREDICTED approach_peak: −400 draws, scene −5 ms (HOST pose: 2,002 → 1,594 draws, model 44.9 → 39.0 ms);
+         bridge unchanged.
+  - If HARDWARE rejects the governor: ship with `osk_gov_defaults` budget 0 (or leave it as an opt-in file). The route
+    columns and policy header stay as tooling.
+
+- **T-WORLD (branch t3/scale-tamriel-world-data): the whole Skyrim open world, interiors and other worldspaces as a
+  separate data set. HOST + EMULATOR verified; HARDWARE pending (needs a ~3.2 GB USB copy).**
+  - Details: BENCHMARK_RESULTS "T-WORLD", INTERFACES "Whole-game world data", bench/routes_full/README.md.
+  - Data (personal use, never committed; ~/OpenSK-Vita-data stays the slice and is never written):
+    - `scripts/build_data_full.sh` writes `~/OpenSK-Vita-data-full` (≈ 25 s with warm converter caches).
+      - It needs the Skyrim LE Data dir (read-only), plus ~/OpenSK-Vita-data for the region-independent paks, which
+        it APFS-clones (records, scripts, actors*, anims, sounds, music, voices*, env, soundscape, player_*).
+      - Stages can be skipped: `OSK_SKIP_MESHES/COLLISION/NAVMESH/CLONE/RELAYOUT=1`.
+    - The T-R2 re-layout (stage 8, `relayout_paks.sh --publish`) has not been run on the full set yet. Run
+      `OSK_SKIP_MESHES=1 OSK_SKIP_COLLISION=1 OSK_SKIP_NAVMESH=1 OSK_SKIP_CLONE=1 scripts/build_data_full.sh` once
+      before a HARDWARE streaming comparison.
+  - HOST checks:
+    - `scripts/world_full_sweep.sh --jobs 4`: 21 locations, Vita budgets, card model.
+    - `OSK_ROUTES_DIR=bench/routes_full OSK_BUDGETS="31 52 5" OSK_STREAM_SIM=card scripts/bench_slice.sh host --data ~/OpenSK-Vita-data-full/`.
+  - USB staging: VitaShell → START → USB mode, then
+    `scripts/stage_vita_hw.sh /Volumes/<vita> --full --paks --matrix`.
+    - It copies the paks into `ux0:data/opensk_full/` (3.22 GB; add `--voices` for voices_generic.osk, +841 MB).
+    - It writes `ux0:data/opensk/data_root.txt` and the bench/routes_full routes. The slice in ux0:data/opensk is
+      untouched.
+    - Check the free space on ux0 first.
+    - Expect `world: opened ... (11186 cells, ...)` in log.txt. If it says 168 cells, the slice paks were mounted
+      (no data_root.txt).
+  - HARDWARE commands (after the USB copy; vita_auto removes data_root.txt before every run, so pass it each time):
+    1. Whole-map routes (eastmarch_gallop, solitude_approach, riften_city_flyover):
+       `OSK_ROUTES_DIR=bench/routes_full scripts/vita_auto.sh --no-matrix --tag tworld_routes --file data_root.txt=ux0:data/opensk_full/`
+    2. Matrix at new regions:
+       ```
+       scripts/vita_auto.sh --no-routes --tag tworld_matrix --file data_root.txt=ux0:data/opensk_full/ --file gpu_matrix.txt="$(printf 'variants baseline flat_half_res lod_off treelod_off discard_off baseline_end\npose throat_vista 56368 -48511 36779 0 -10 12\npose solitude_ext -78244 91173 -13457 45 -3 12\npose windhelm_city 135026 35597 -12220 90 -3 12 world=1691D\npose helgen 18350 -79481 9454 0 -5 12\npose markarth_city -174024 5256 -3072 240 -3 12 world=16D71\npose riverwood_bridge 21600 -45600 -3 20 0 12')"
+       ```
+    3. Shared-budget A/B (repeat 1 with `--file res_shared_budget.txt=0 --tag tworld_routes_sep`). Compare
+       `budget_stalls`, `placeholder draws`, cell settle and `incomplete` time on eastmarch_gallop and riften_city_flyover.
+    4. Slice regression check (the shared budget is the default on the slice too): `scripts/vita_auto.sh --tag tworld_slice`
+       vs the last slice run, with no data_root.txt.
+    5. World-switch cache drop A/B: rerun the matrix in 2 with `--file world_keep_cache.txt=1 --tag tworld_keepcache`.
+       In the log, compare `gpu_alloc_fail` and `largest free` (the gfx audit line) at windhelm_city and markarth_city.
+       EMULATOR, keeping the cache: 99 failures at Windhelm city; with the drop (default): 0.
+  - Read: `world: opened` (cells, index KB, open µs), `res:` budget lines, `gpu_matrix: residency` (mesh/tex/terrain
+    vs budget), route summaries (cell settle, late, sync_io).
+  - EMULATOR recipe (shared Vita3K ux0; remove everything afterwards):
+    1. `mkdir ".../Vita3K/fs/ux0/data/opensk_full"` and symlink `~/OpenSK-Vita-data-full/*.osk` into it.
+    2. Run `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk --data <dir>/gpu_matrix.txt:gpu_matrix.txt
+       --data <dir>/data_root.txt:data_root.txt --data <dir>/autoexit.txt:autoexit.txt --done-marker "gpu_matrix: done"`.
+    3. Delete `gpu_matrix.txt`, `data_root.txt`, `autoexit.txt` and `run_done.txt` from ux0:data/opensk, and the
+       opensk_full folder.
+  - Known gaps: voices_generic and actors/soundscape are the slice's whole-game converters, cloned rather than
+    rebuilt. Coverage outside the slice has not been checked. More in BENCHMARK_RESULTS "T-WORLD".
+
+- **T-V3b + T-M2 static instancing (branch t3/reduce-draw-cost): submit CPU per draw and draw count. HOST + EMULATOR
+  done, HARDWARE A/B pending.**
+  - Details: BENCHMARK_RESULTS "T-V3b submit CPU + T-M2 static instancing", INTERFACES "Submit CPU cuts + static
+    instancing".
+  - Defaults now: all T-V3b parts on (`gfx_v3b.txt` bits 1 builder, 2 block cache, 4 prefetch, 8 LOD ranges), and
+    instancing on for items ≤ 256 tris.
+  - PREDICTED: bridge −0.9 to −1.15 ms CPU submit (T-V3b); −1.5 to −4.4 ms model cost on the exterior routes
+    (instancing; −0.5 to −2.4 ms if instanced triangles cost 2× on the GPU). HOST draws: bridge 1,140 → 789, approach
+    1,326 → 811.
+  - HARDWARE commands (lead, one session, Vita on the charger; compare only runs from this session):
+    1. Routes, control first, then the default, then each part alone, then the control again:
+       ```
+       scripts/vita_auto.sh --no-matrix --file gfx_v3b.txt=0 --file gfx_inst.txt=0 --tag m2_off
+       scripts/vita_auto.sh --no-matrix --no-build --tag m2_on
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_inst.txt=0 --tag m2_v3b_only
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_v3b.txt=0x3 --tag m2_v3b_noprefetch
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_v3b.txt=0 --file gfx_inst.txt=0 --tag m2_off2
+       ```
+       - Log lines: `diag: T-V3b submit parts 0x..`, `T-M2 instancing on (max 256 tris per instance)` (or `off`,
+         `gfx_inst.txt`), `programs: 51 of 51 prewarmed + 11 instanced twins`.
+       - Also the selftime line `T-V3b per-draw block: build X us, cached-block copy Y us per draw (T-V3 Z; ...)`.
+         PREDICTED build 0.5–1.0 µs and copy ~0.1 µs on HARDWARE; T-V3 measured 1.35.
+       - Compare per route: `sort_us`, `sort_prep_us`, `draw_us`, `(sort_us + draw_us) / draw_calls`, `draw_calls`,
+         `inst_draws` / `inst_items`, `blk_builds`, `gfx_wait_ms`, `gxm_stall_ms`, frame p50/p99, unsampled hitches,
+         and the GPU samples (`gpu_frame_ms`).
+       - Expected bridge: draw_calls 1,140 → ~790, inst_draws ~120, blk_builds ~530. CPU per draw well under the
+         HARDWARE T-V3 4.4 µs (draw loop) + 2.4 µs (sort).
+    2. Matrix (GPU time per pose with each part off):
+       ```
+       scripts/vita_auto.sh --no-routes --tag m2_matrix --file gpu_matrix.txt="$(printf 'variants baseline inst_off v3b_off baseline_end\npose approach_peak 14931 -48534 895 62 -5 12\npose riverwood_bridge 21600 -45600 -3 20 0 12\npose whiterun_vista 24500 -30500 1600 -15 -6 12')"
+       ```
+       - `inst_off` minus `baseline` = what instancing saves; `v3b_off` turns both T-V3b and instancing off.
+       - If `inst_off` is faster on the GPU (the per-instance attributes cost more per vertex than the draws saved),
+         try `--file gfx_inst.txt=64` (small meshes only), or set `GFX_INST_DEFAULT_TRIS` to 0.
+    3. Look at the bridge and the approach on screen with instancing on. Nothing should differ from `gfx_inst.txt=0`
+       (EMULATOR: only cloud and sway animation differed).
+- **T-CHARGEN (branch t3/race-menu-character-creator): race menu / character creation. HOST + EMULATOR verified;
+  HARDWARE look and timing pending.**
+  - Details: BENCHMARK_RESULTS "T-CHARGEN", INTERFACES "Character creation / race menu".
+  - Data (personal use, never committed; nothing in ~/OpenSK-Vita-data or ~/OpenSK-Vita-data-hud is written):
+    1. `build/host/tools/oskc/osk-chargen --data "<Skyrim>/Data" --out ~/OpenSK-Vita-data-chargen` writes
+       chargen.osk (26.8 MB) + chargen_tex.osk (23.5 MB), about 10 s.
+    2. `build/host/tools/oskc/osk-hud bake-racemenu "<Skyrim>/Data" ~/OpenSK-Vita-data-chargen/racemenu.osk`
+       writes 4.5 MB.
+  - Copy all three into `ux0:data/opensk/`. Either:
+    - USB (VitaShell USB mode), or
+    - WiFi, 55 MB total (under the 64 MB cap, but slow):
+      `--upload ~/OpenSK-Vita-data-chargen/chargen.osk --upload ~/OpenSK-Vita-data-chargen/chargen_tex.osk --upload ~/OpenSK-Vita-data-chargen/racemenu.osk`
+      on the first vita_auto run below. Uploaded files stay on the Vita.
+  - HARDWARE commands:
+    1. Scripted tour (unattended; ~55 s; ends with run_done.txt):
+       `scripts/vita_auto.sh --no-matrix --no-routes --tag chargen_tour --file autoracemenu.txt=1`
+       - The tour does: races up/down (Argonian … Khajiit, Nord), female/male, preset, skin tone, weight, hair, nose
+         type/height/length, eyes, Done → confirm → name "TE".
+       - Results go to bench/hardware/…_chargen_tour/ and include rm_shot_NN.bmp (15 captures).
+       - Read in log.txt:
+         - `racemenu: art` (load);
+         - `chargen: built N meshes (V verts, KB, morphs) read+morph µs, upload µs` for each rebuild (HARDWARE CPU
+           morph cost);
+         - `racemenu: frames … avg/max ms, layout µs` (menu frame cost);
+         - `chargen: race menu closed, look TE`.
+    2. Manual check, with the files copied and no trigger:
+       - Title → New Game opens the menu over the world.
+       - Settings → CHARACTER (RACE MENU) reopens it in game.
+       - Make a look, Done, give it a name, then save and load: the look comes back (CHGN chunk).
+       - Check that 3rd person shows the new head and body, and that the helmet is back on after the menu.
+  - EMULATOR recipe (shared Vita3K ux0):
+    1. `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk --data ~/OpenSK-Vita-data-chargen/chargen.osk --data ~/OpenSK-Vita-data-chargen/chargen_tex.osk --data ~/OpenSK-Vita-data-chargen/racemenu.osk --data <scratch>/autoracemenu.txt --seconds 300 --surface-sync --done-marker "race menu closed" --out <scratch>/emu --window-shot 22 --window-shot 42 --window-shot 62`
+    2. Delete chargen.osk, chargen_tex.osk, racemenu.osk, autoracemenu.txt and rm_shot_*.bmp from ux0:data/opensk.
+    - In-app BMPs are black under Vita3K; use the window shots.
+  - Known gaps:
+    - No system IME (the built-in keyboard is used).
+    - Beast races use the human body textures; beast 1st-person hands are not converted.
+    - Tints are per vertex.
+    - The NAM9 sign is unverified.
+    - No age or facial-hair colour.
+    - Confirm and name dialogs are plain boxes.
+    - The MQ101 hook (`Game.ShowRaceMenu` → `osk_app_request_race_menu(1)`) is for T-QUEST to wire.

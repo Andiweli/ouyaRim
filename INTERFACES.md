@@ -699,3 +699,302 @@ named new field/flag rather than changing existing layouts.
     - `OSK_MOCK_DRAW_DUMP=<csv>` writes the replayed draw list every 30th frame; `scripts/draw_dump_report.py`
       summarises it.
     - `osk-view --mesh-overlay PATH` adds an overlay mesh pak; `--lodblk-off` is the A/B switch.
+- **Baked original HUD (T-HUD, 2026-12-09; new file format, no pak change):**
+  - Format: `shared/include/osk/hud.h`, OSKU v1 `hud.osk`, one file loaded whole.
+    - Images: RGBA8 art atlas + A8 glyph atlas.
+    - Sprites: named sub-rects with screen positions, meter `fill_mode` + fill span, `aux` extras.
+    - Fonts: per-size glyph tables, sorted by code.
+    - Header: compass scroll rate and north offset.
+  - Converter: `osk-hud bake <Skyrim Data> <out hud.osk> [atlas.png]` (tools/oskc/swf.* + main_hud.cpp). It parses
+    `interface/exported/hudmenu.gfx` and the fontlib movies named by `interface/fontconfig.txt` (fonts_en.swf) from
+    the user's Interface BSA, and rasterises the sprites at 0.75 (1280x720 stage → 960 px wide, centred vertically).
+    - Positions replay `HUDMenu.InitExtensions`: `MovieClip.Lock` pins the locked clips to the safe rect. The safe
+      rect is the visible stage inset by the TESV.exe defaults fSafeZoneX/Y = 15, so health is at B, magicka BL,
+      stamina BR, compass and enemy at T, messages TL, location TR, subtitles B.
+    - Unlocked clips (crosshair, activation prompt) keep the movie's authored position.
+    - The compass strip scrolls linearly between the `Zero`/`ThreeSixty` frame positions (`SetCompassAngle`).
+    - Markers use the `UpdateCompassMarkers` lerp; quest markers pin to the window edge.
+    - The activation prompt follows `SetCrosshairTarget`: verb line, then name line, button box placed at line
+      start − 103.
+    - Meters store their own shrink mode, worked out from the full / half / emptiest frames.
+  - Output goes to `~/OpenSK-Vita-data-hud/hud.osk` (≈1.3 MB; never commit it, it is derived from the user's
+    data). On the Vita it lives at `ux0:data/opensk/hud.osk`. Without it, or with `ux0:data/opensk/hud_rect.txt`,
+    the old rect HUD is drawn.
+  - Runtime:
+    - `osk_hud_set_art(file, size)` / `osk_hud_art()` / `osk_hud_text_width()` / `osk_hud_text()`.
+    - `OskHudList` gains `quads[OSK_HUD_MAX_QUADS = 640]` (`OskHudQuad`: screen rect, uv, rgba, file image index),
+      drawn before rects and texts.
+    - `OskHudInput` gains `shout`/`has_shout` (blue glints while recharging), `location` (TR banner) and
+      `subtitle`.
+    - The objective is shown as a fading top-left message when it changes, not as a fixed line (as in the original).
+  - Gfx:
+    - `osk_gfx_ui_image(pixels, w, h, a8, bilinear)` copies an image to CDRAM once and returns an id 1..7. A8 uses
+      `U8_R111`, i.e. white × coverage.
+    - `osk_gfx_ui_quad(id, x, y, w, h, u0, v0, u1, v1, rgba)` queues a quad on the debug-text pass: same program, one
+      draw per run of equal images, in call order.
+  - Vita subtitles use `osk_hud_text` (original font, `text_subtitle` box) when the art is loaded.
+  - HOST test: `test_hud_art` uses the real file when present and skips otherwise. With `OSK_HUD_PREVIEW=<ppm>` it
+    writes a composite to scratch.
+
+- 2026-12-09 actor grounding:
+  - `ground_z` takes the first walkable surface (terrain or static collision) under a 32-unit step above the feet,
+    terrain height as the fallback; standing actors re-probe once a second.
+  - `OskActorStats` gains `ground_checked/ground_sunk/ground_floating/ground_sunk_max/ground_float_max` (audit every
+    30 frames). HOST `osk-sim`: `OSK_GROUND_AUDIT=1` prints the totals at exit.
+
+- **Frame-cost governor, sliced grass builds, GXM ring knobs (T-SPIKE, 2026-12-09; additive, no data format or shader
+  change):**
+  - `engine/gfx/gfx_governor.h` (new, header-only, shared by Vita gfx_submit.c and osk-sim's mock submit so HOST and
+    Vita make the same decisions from the same draw list):
+    - Cost model (HARDWARE fit, c79ae2a route GPU samples): `cost_ms = 7.2 + 8.54 µs × draws + 35.4 ns × tris`
+      (`osk_gov_cost`).
+    - Per frame: `osk_gov_begin(g, on)`, `osk_gov_add(g, eligible, r_px, tris)` per item (after the per-mesh LOD
+      choice), `osk_gov_resolve(g)`, `osk_gov_scale(...)` per item (0 = drop, (0,1) = shrink about the bounding-sphere
+      centre with `osk_gov_scale_world`, 1 = unchanged), `osk_gov_end(g)`. `osk_gov_lod_px(g, base)` multiplies the
+      per-mesh LOD threshold.
+    - Eligible: static full-detail meshes (no LOD blocks, no bones, no second vertex stream) in the opaque and
+      alpha-test passes. `r_px` = bounding-sphere radius × `osk_meshlod_k`.
+    - Policy: smallest radius threshold (0.25 px bins, [min_px, max_px]) whose removal brings the prediction to the
+      budget; rises ≤ 0.5 px/frame, falls ≤ 0.05 px/frame and only when the LOD multiplier is back at 1; objects in
+      [thr, 1.5 thr] shrink to zero at thr (no pop). Past max_px the per-mesh LOD multiplier rises 0.1/frame up to
+      lod_max and falls 0.02/frame under budget × 0.95. min_px objects are always dropped while on.
+    - Defaults (`osk_gov_defaults`): budget 34 ms, min_px 1, max_px 6, lod_max 2.
+    - `tests/gfx_test_governor.c` covers the policy.
+  - `engine/gfx/gfx.h`:
+    - `osk_gfx_set_governor(int on)`: 0 suspends, 1 resumes the file/default setting (gpu_matrix suspends it for the
+      whole matrix and resumes it at the end, so matrix variants keep measuring the full scene).
+    - `OSK_GFX_DBG_GOVERNOR` (1u << 30): governor on for that frame even when suspended (gpu_matrix variant
+      `governor`).
+    - `OskGfxExtraStats.gov` (`OskGovStats`: cull_px, lod_mult, pred_ms, kept_ms, draws, tris, eligible, culled_draws,
+      culled_tris, scaled_draws) for the last submitted frame.
+  - A/B: Vita `ux0:data/opensk/gfx_governor.txt` (read at the first submit): `0` = off for the whole run (pre-T-SPIKE
+    renderer), or `budget_ms [max_px [lod_max [min_px]]]`. Log line `T-SPIKE frame-cost governor on (...)` / `off`.
+    Host osk-sim `OSK_GOVERNOR` (unset = defaults, `0` = off, else the same fields); log `mock submit: frame-cost
+    governor ...`.
+  - Route CSV (additive columns): `gov_cull_px`, `gov_lod_mult`, `gov_culled_draws`, `gov_culled_tris`,
+    `gov_scaled_draws`, `gov_pred_ms`, `gov_kept_ms`. Route summary: new `governor` block (frames_culling,
+    culled_draws_avg, culled_tris_avg, scaled_draws_avg, cull_px_max, lod_mult_avg/max, pred_ms and kept_ms
+    avg/p95/max/frames_over_34), written after `hitch_attribution`.
+  - `engine/app/route.h`: `osk_route_set_host_submit(draws, tris, gov)` (osk-sim calls it after `mock_submit_frame`).
+    HOST route `draw_calls` / `triangles` are now the mock submit's actual draws (after mesh LOD + governor) instead
+    of the world draw list. `mock_submit_governor()` returns the mock's last `OskGovStats`.
+  - Grass (`engine/grass/grass.h`): `OskGrassConfig.build_slice_us` (default 1500; 0 = whole chunk in one frame, the
+    pre-T-SPIKE behaviour). A chunk's vertex generation resumes across frames within the slice; the payload is
+    byte-identical (HOST `OSK_GRASS_HASH=1` logs an FNV hash per chunk). A chunk freed mid-build cancels its
+    allocation. A/B: host `OSK_GRASS_SLICE_US`, Vita `ux0:data/opensk/grass_slice.txt` (µs). Stats:
+    `last_build_us` / `max_build_us` (summed over the build's frames), `last_build_steps`, `max_step_us`,
+    `max_begin_us`.
+  - GXM rings (`engine/gfx/vita/gfx_gxm.c`, read at gfx init, KB): `ux0:data/opensk/gfx_vdm_ring_kb` (default SDK
+    128), `gfx_vertex_ring_kb` (default 4096), `gfx_fragment_ring_kb` (default 1024). Log `diag: rings ...` when
+    changed. Defaults unchanged.
+
+- **Whole-game world data (T-WORLD, 2026-12-09; no on-disk format change, world/landscape stays v1.4):**
+  - Every existing pak (the ~/OpenSK-Vita-data slice) still loads unchanged. The full set is a new folder,
+    `~/OpenSK-Vita-data-full` (`scripts/build_data_full.sh`; it refuses to write into ~/OpenSK-Vita-data).
+  - Size limits checked for the full set (largest pak textures.osk 745 MB, largest folder 4.06 GB):
+    - `OskPakHeader.toc_offset/names_offset` and `OskPakEntry.offset` are u64.
+    - Payload `size` is u32, so one payload is limited to 4 GB; the largest in the full set is 12 MB (a music track).
+    - The PakWriter position is u64. Vita reads use `sceIoPread` (SceOff 64-bit) and `SceIoStat.st_size` (64-bit).
+    - Nothing needs a version bump.
+  - `osk-world` (tools/oskc/main_world.cpp) new options:
+    - `--list-worlds`: every WRLD with its parent, use-parent flags, cell/ref counts and grid bounds.
+    - `--whole`: the world's full XCLC bounds instead of `--x/--y`.
+    - `--worlds A,B` / `--all-worlds` / `--exclude-worlds A,B`: several worldspaces into ONE pak. Indexes are keyed per
+      world (`osk_synth_key`), so the runtime needs no change.
+    - `--exclude-pak P` (repeatable): skip payloads whose key is already in P (child worlds reuse Tamriel's terrain).
+    - Report/list names for several worlds use the `--out` stem: `worlds.osk` → `world_worlds_report.txt`,
+      `worlds_meshes_needed.txt`.
+  - World index rule: a .btr terrain LOD block whose diffuse `textures/terrain/<w>/<w>.L.X.Y.dds` is missing from the
+    BSAs is no longer indexed. It is counted in the report ("terrain LOD blocks dropped: diffuse texture not in the
+    archives"). Vanilla LE ships 191 such Markarth-area .btr files; before this rule they drew with the white
+    fallback texture.
+  - Engine (runtime structs, not on disk):
+    - `OskWorldStats` gains `open_us, index_bytes, derived_bytes`, inserted before `res`/`stream`, so code that uses
+      the struct needs a rebuild.
+    - `osk_world_open` sorts the LOD index with a heap sort (was O(n²); 2,973 Tamriel LOD entries).
+    - `OskResConfig.shared_mesh_texture` (default 1) and `OskResStats.budget_borrows`:
+      - Mesh and texture share `budget[MESH] + budget[TEXTURE]`.
+      - A type may go over its own budget by up to a quarter of the other type's budget, only while the sum fits.
+      - Cached (unreferenced) items are evicted before borrowing.
+      - Terrain keeps its own budget.
+      - A/B: HOST `OSK_RES_SHARED=0`, Vita `ux0:data/opensk/res_shared_budget.txt` = `0`.
+    - `osk_pak_mounted(i)`: the i-th mounted pak, or NULL; used by the osk-sim TOC summary.
+    - `osk_res_drop_cached()` (returns the count; `OskResStats.cache_drops` is the running total) frees every
+      unreferenced resident mesh, terrain and texture at once.
+      - `OskWorldConfig.drop_cache_on_switch` (default 1, appended) calls it in `osk_world_open` once the old cells are
+        released, when the world differs from the last exterior opened. Interiors and re-opening the same world keep
+        the cache.
+      - Reason: piecemeal LRU eviction after long-range travel fragments the CDRAM pool (EMULATOR, after three Tamriel
+        teleports: 12.8 MB free, largest block 472 KB, 99 failed GPU allocations at WindhelmWorld; with the drop: 0).
+      - A/B: host `OSK_WORLD_KEEP_CACHE=1`, Vita `ux0:data/opensk/world_keep_cache.txt` (exists = keep the cache).
+    - `engine/app/app.c` mounts `world_whiterun.osk` and the new `worlds.osk` (all other worldspaces) when present.
+  - Vita `ux0:data/opensk/data_root.txt` (main_vita.c): its first token is the pak folder, e.g.
+    `ux0:data/opensk_full/`. App-level triggers (autodoor/autoloot/autocombat.txt) are read from that folder too.
+    Routes, the GPU matrix, logs and the main_vita triggers stay in ux0:data/opensk.
+  - Route files (route.c): `world HEX` (WRLD form id) starts the route in that exterior worldspace through
+    `osk_app_travel`; `requires world` marks a route that needs this. gpu_matrix poses take `world=HEX`.
+  - Routes for the whole map are in `bench/routes_full/`, selected with `OSK_ROUTES_DIR` in vita_auto.sh,
+    stage_vita_hw.sh and bench_slice.sh (default `bench/routes`).
+  - HOST only:
+    - osk-sim `OSK_BUDGETS="mesh tex terrain"` (MB; e.g. the Vita's `31 52 5`).
+    - At exit osk-sim prints a `T-WORLD summary:` line (world open, index size, peak residency, stall frames, borrows,
+      first complete scene, longest incomplete streak, late cells, pak TOC size).
+    - `scripts/world_full_sweep.sh` runs it at 21 locations.
+- 2026-12-09 HUD location banner: `osk_quest_location_name(qs, lctn)` (LCTN FULL, "" if unnamed). The app passes the
+  player's current location name as `OskHudInput.location` (top-right banner on each change to a named location, as
+  HUDMenu `SetLocationName`); log line `location: <form> "<name>"`.
+- 2026-12-09 HUD quest updates (HUDMenu QuestNotification, replaces the top-left objective message of T-HUD v1):
+  - `osk_hud_quest_update(hud, quest_name, status, objectives, count)` queues a note (`OSK_HUD_NOTES` 4, up to 3
+    objectives): title "STATUS: NAME" in 55-stage-px letters laid out like ShowQuestUpdate (one AnimatedLetter per
+    24 fps frame, 65-frame fade in / hold / fade out), then the objective lines slide into ObjectiveLine positions
+    one..three (24-frame slide + fade, hold to frame 115, 10-frame fade out).
+  - hud.osk gains anchors `text_quest_letter`, `quest_origin`, `text_objective`, `text_sneak`, sprites `sneak_0..8`
+    (eye closed .. open) and the $EverywhereMediumFont 24 size; glyph atlas 512x1024 (+256 KB), file 1.6 MB. Text
+    anchor font sizes include the parent clips' scale (the quest letters are 55 px fields in a ~0.56 clip: 23 px; the
+    letter spacing uses the unscaled widths, hence the original's wide spacing). Older hud.osk files still load (no quest
+    anchors: no notes drawn).
+  - App: the journal is diffed every 15 frames: "Started: <quest>" (GMST sHUDStarted) with the newly displayed
+    objectives when a named quest gets its first displayed objective, objective-only notes for later objectives,
+    "Completed: <quest>" (sHUDCompleted) on completion. Reset on save load. Log: `hud: quest update "..."`.
+  - HOST debug: `OSK_QUEST_SET=<quest hex>:<stage>[,...]` (osk-sim) starts the quest and sets the stage at frame 120.
+- 2026-12-09 HUD sneak eye (HUDMenu StealthMeterInstance): `engine/game/stealth.{h,c}` gives `osk_stealth_detection(in,
+  observers, n)` 0..1 from the ESM stealth GMSTs (fSneakMaxDistance 2500 x fSneakExteriorDistanceMult 2.1, view cone
+  vs heard-only fSneakSoundLosMult, light fSneakLightMult/ExteriorMult by daylight, movement still/walk/sprint,
+  fSneakSkillMult, fSneakBaseValue; combat = 1) and `osk_stealth_label` (sSneakHidden < 0.4 <= sSneakCaution < 0.8 <=
+  sSneakDetected). OskHudInput gains `sneaking`, `detection`, `sneak_label`; the eye uses sprites `sneak_0..8` and
+  anchor `text_sneak` with the 5-frame FadeIn/FadeOut. The app smooths detection (rise 1.5/s, fall 0.5/s) over loaded,
+  alive actors. Test `test_game_stealth`.
+- 2026-12-09 external emittance (glitch: white dashes above Whiterun by day). Skyrim tints shapes flagged SLSF1
+  External_Emittance (bit 29) by the REFR's XEMI target: a LIGH colour, or a REGN whose weather Sunlight row follows the
+  time of day (WRLODWindowGlow01 -> FXLightRegionInvertWindowWhiterun: black by day, 178 at sunset, 255 at night).
+  - Contract `shared/include/osk/emittance.h` (OSKE v1, optional `emittance.osk`, one entry `env/emittance.bin`):
+    curves (4 time-of-day rgb keys) + refs sorted by form id. Built by `osk-emittance --data <Skyrim/Data>`, which keeps
+    only refs whose base mesh has an External_Emittance shape (5213 refs, 160 curves on Skyrim LE + Update; 13 REGNs
+    without weather data fall back to the FXLightRegionSunlight curve, kind REGION_FALLBACK, unverified assumption).
+  - `OskDrawItem` gains `u8 tint[4]` (32 B on Vita, was 24): every producer zeroes it; `[3] != 0` = tinted. The world
+    (`world_emit.c`: `osk_world_emit_set/update/lookup`) tints the draws of listed refs that are drawn individually
+    (batched refs are counted in `OskWorldStats.emit_batched`, `draws_emit` per build). The app blends the curves with
+    `osk_env_tod_weights` each frame. gfx (Vita `abi_draw`): a tinted draw binds a frame copy of its material block
+    with EMIT rgb x tint. Mock dump column `tint`. HOST: `OSK_EMITTANCE=path` overrides `<data_root>/emittance.osk`.
+  - Test `test_world_emit`.
+
+- **Submit CPU cuts + static instancing (T-V3b / T-M2, 2026-12-09; additive, shader ABI unchanged for existing programs,
+  no data format change):**
+  - T-V3b submit path (`engine/gfx/vita/gfx_submit.c`), each part on its own bit of `g_gfx.v3b` (`GFX_V3B_*`,
+    gfx_internal.h):
+    - 1 `BUILDER`: `osk_drawblock_build` (gfx_drawblock.h) is a new NEON builder (frame light rows pre-transposed in
+      `OskDrawBlockFrame.lk/lw`, column-wise clip / light, transposed stores; no NEON spills). The T-V3 builder stays as
+      `osk_drawblock_build_v1` for the A/B. Same output within 2e-5 (tests/gfx_test_drawblock.c checks both against
+      the scalar reference and that `nvec = 8` writes exactly 8 rows).
+    - 2 `BLOCK_CACHE`: blocks are built once per (world, mesh, governor scale) run in the key-build pass (pass B) into
+      cached memory (`s_blk`, up to 4,096 per frame); the draw loop copies the 128/144 B into the default uniform
+      buffer. Items past the cap or without a block build at draw time as before.
+    - 4 `PREFETCH`: PLD hints in pass A (item +8, mesh slot / world / LOD-cache slot +4, submesh +2) and the draw loop
+      (item, submesh record, cached block of the draw 3 ahead). Pass A resolves each item's mesh / submesh once
+      (`gfx_mesh_fast`, same checks as `gfx_handles_index`); later passes use the stored pointers.
+    - 8 `LOD_CPU`: per-mesh LOD ranges are read from a CPU copy stored after the submesh records
+      (`GfxMeshObj.lod_ranges`; the CDRAM original is `lod_ranges_gpu`).
+    - Vita `ux0:data/opensk/gfx_v3b.txt` (read at gfx init; C integer, e.g. `0`, `0xF`): parts for the whole run,
+      default all. Log `diag: T-V3b submit parts 0x..`.
+    - `OSK_GFX_DBG_V3B_OFF` (1u << 31, the last free debug bit): all parts off for that frame (= the T-V3 submit path,
+      and instancing, which needs the block cache). gpu_matrix variant `v3b_off`.
+    - Selftime log at gfx init: `T-V3b per-draw block: build X us, cached-block copy Y us per draw (T-V3 Z us; run
+      parts 0x..)`.
+  - T-M2 static instancing:
+    - Shaders: `inc_common.cg` macros `OSK_DRAW_PARAMS` / `OSK_DRAW_LOAD` replace the `uniform float4 uDraw[...]`
+      parameter of the block programs. Without `OSK_INST` they expand to the same uniform, so every existing GXP is
+      unchanged (byte-identical apart from the 4 header bytes at offset 16 that change with any edit of an included
+      file). New twins `lit_inst_v`, `foliage_inst_v`, `lod_inst_v`, `litnm_inst_v`, `litnm_spec_inst_v`,
+      `lodmsn_inst_v` (`#define OSK_INST 1` + the original) take the block rows as per-instance attributes `iD0..iD7`
+      (`iD8` = eye for litnm_spec). Same USSE instruction count (±3), PA 16/20 → 48/56, SA 57–75 → 25–43.
+    - gfx_program.c: attributes named `iD0..` map to F32×4 at 16 B × row on the stream after the layout's (stream 1
+      for the static layouts), stride 16 × rows, `SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT`. `GfxProgram.inst_rows`;
+      `gfx_program_inst(idx)` returns the twin of a uDraw program (same fragment program / layout / blend; created on
+      first use, prewarmed with every prewarmed original; log `programs: N of M prewarmed + K instanced twins`).
+    - Submit: a candidate is an opaque or alpha-test item with a cached block, at most `inst_max_tris` triangles
+      after its LOD level, no second vertex stream, no bones, a program with a twin (point-light variants have none)
+      and no E5 program swap. Its key's low 24 bits (producer depth; opaque order is free on the TBDR) become
+      mesh index (13) | submesh (8) | LOD level (3), so a group is adjacent after the sort. A run of ≥ 2 equal-key
+      candidates of one (mesh, submesh, LOD) — at most 64 — is one `sceGxmDrawInstanced(TRIS, U16, ib, ic × r, ic)`
+      with the blocks copied into the frame ring. When the ring would keep less than 128 KB free (text uses ~123 KB),
+      the run draws item by item.
+    - Switches: Vita `ux0:data/opensk/gfx_inst.txt` = max triangles per instance (`0` = off; default 256; read at
+      gfx init, log `T-M2 instancing on (max 256 tris per instance)`); `osk_gfx_set_instancing(0/1)` suspends /
+      resumes (gpu_matrix variant `inst_off`); osk-sim `OSK_INST` (same values, mock mirror in mock_submit.c).
+      Not with the T-D1 per-draw cost variants (draw_dup / draw_split / draw_cpu_pad) or `gfx_sort_legacy`.
+    - `draw_calls` counts an instanced draw once. The governor still predicts per item (it over-estimates frames
+      with many instanced items, i.e. it may cull a little more than needed; no change to its decisions otherwise).
+  - Stats / route CSV (additive): `OskGfxExtraStats.prep_us` (key-build passes inside `sort_us`), `blk_builds`,
+    `inst_draws`, `inst_items`; route columns `sort_prep_us`, `blk_builds`, `inst_draws`, `inst_items` (HOST: mock
+    estimates via `osk_route_set_host_blocks(blk_builds, inst_draws, inst_items)`).
+  - HOST only: osk-sim `OSK_MOCK_DRAW_STATS=1` prints a `T-M2 draw structure` line at exit (block runs, unique refs,
+    same-ref merge, instancing potential, state-free draws, ≤ 64-tri draws).
+  - scripts/bench_slice.sh `--emu-file N=TEXT` (vita3k): stage `ux0:data/opensk/N` for the run, removed afterwards.
+
+- **Character creation / race menu (T-CHARGEN, 2026-12-09; new data files, additive APIs, no change to existing pak
+  formats):**
+  - Data, never committed (derived from the user's Skyrim):
+    - `osk-chargen [--data DIR] --out DIR [--no-textures]` writes `chargen.osk` + `chargen_tex.osk`
+      (`osk-chargen dump` lists races, parts and presets).
+    - `osk-hud bake-racemenu <Skyrim Data> <out racemenu.osk>` writes the menu art.
+    - All three go into `ux0:data/opensk/`. Without chargen.osk the race menu requests are no-ops and the body stays
+      the default Nord.
+  - `shared/include/osk/chargen.h` (OSKG contract v1):
+    - `osk_cg_index_key()`: OskCgIndex holding races, head parts, presets, colours, tint layers and labels.
+    - `osk_cg_mesh_key(model_id)`: skinned OSKM.
+    - `osk_cg_morph_key(model_id)`: OskCgMorphHeader, with deltas remapped to the OSKM vertices.
+    - `osk_cg_tint_key(race, sex)`: per-vertex tint mask samples.
+    - Race skins use their normal path keys.
+    - Morph: `p = oskm_pos + Σ w·scale·delta[remap]`. Sources are the race morph (w = 1), two morphs per slider
+      (`OSK_CG_SLIDER_MORPHS`) and the type morphs (NoseType/EyesType/LipType, 0 = base).
+    - Sliders `OSK_CG_S_*` follow the GMST order sRSMSex..sRSMForeheadColor. Categories `OSK_CG_CAT_*` run from RACE
+      to MOUTH.
+    - The per-category slider grouping is reconstructed from the menu (not stored in the movie).
+  - `engine/chargen/chargen.h`:
+    - `OskCgLook {race form, female, v[OSK_CG_S_COUNT], name[32]}`. Values are a list index (types, parts, presets,
+      colours) or −100..100 (morphs and tint strength).
+    - Look API: `osk_cg_look_default/preset/set/valid`, `osk_cg_slider_info`, `osk_cg_slider_value_text`.
+    - `osk_cg_build(look, &built)` reads the parts, morphs on the CPU, applies skin/hair colour and tint layers as
+      vertex colour, patches TNAM textures, and uploads each mesh once with `osk_res_mesh_from_memory` under
+      `osk_synth_key(MESH,'CGBL',serial,i)`. `OskCgBuilt` carries keys, source keys, biped slots and timings.
+    - `osk_cg_built_release` frees the meshes.
+    - Save chunk `OSK_CG_SAVE_CHUNK` ('CHGN', v1) = the raw OskCgLook (no chunk = default body).
+  - `engine/asset/resource.h`: `osk_res_mesh_from_memory(key, payload, size, priority)` makes a resident mesh from
+    an in-memory OSKM. It is never cached; the last release frees it at once.
+  - `engine/game/player_body.h`:
+    - `osk_body_alias_mesh(key, src_key)`: a synthetic mesh key reads its skin palette from `src_key`'s pak entry.
+    - `OskBodyEquip` meshes go up to 16.
+  - `engine/hud/hud_view.h`: `OskHudView` (`osk_hud_view_init(file, size, image_base)`, `_sprite`, `_sprite_at`,
+    `_text_width`, `_text` with word wrap, `osk_hud_rect`). It draws any OSKU file into an OskHudList.
+    hud_art.c is unchanged.
+  - `engine/ui/racemenu.h`:
+    - Lifecycle: `osk_racemenu_create/open(look, new_game)/update(input, dt)/build(list)/close`.
+    - States: `OSK_RM_EDIT → CONFIRM → NAME → DONE`.
+    - Controls:
+      - L/R: category.
+      - Up/Down: slider.
+      - Left/Right: value, with auto-repeat.
+      - Square/START: Done.
+      - Circle: back to RACE.
+      - Cross: confirm or key.
+    - Look access: `osk_racemenu_take_dirty` (rebuild the look) and `osk_racemenu_look`.
+    - Name entry: `osk_racemenu_take_ime_request` + `osk_racemenu_name_result` for a system IME, or
+      `osk_racemenu_use_osk` for the built-in keyboard.
+    - racemenu.osk sprite names: `rm_cat_*`, `rm_nar_*` / `rm_wide_*` lists, `rm_thumb`, `rm_bottom_bar`,
+      `btn_PS3_*`, and `text_rm_*` anchors.
+  - `engine/app/app.h`:
+    - `osk_app_set_player_look(look|NULL)`, `osk_app_player_look`, `osk_app_player_look_meshes`,
+      `osk_app_chargen_available`, `osk_app_refresh_body`.
+    - `osk_app_race_menu_camera(on)`: free camera 70 units in front of the face. The player keeps simulating with
+      no input.
+    - Requests: `osk_app_request_race_menu(new_game)`, `osk_app_take_race_menu_request`,
+      `osk_app_race_menu_closed`, `osk_app_race_menu_open`.
+    - While the menu is open, worn head/hair/circlet armour is not drawn.
+    - The UI action `OSK_UI_ACT_RACE_MENU` is Settings > CHARACTER. New Game resets the look and requests the menu.
+    - **T-QUEST hook:** `Game.ShowRaceMenu` should call `osk_app_request_race_menu(1)`. The intro continues when the
+      platform calls `osk_app_race_menu_closed()`; poll `osk_app_race_menu_open()`.
+  - Vita triggers:
+    - `ux0:data/opensk/autoracemenu.txt`: skip the title and run the scripted tour. Writes `rm_shot_NN.bmp`; when
+      it finishes, writes `run_done.txt` (`racemenu 1`) and exits with autoexit.
+    - `racemenu: frames ... avg/max ms, layout µs` every 60 frames, and `chargen: built ... read+morph/upload µs` per
+      rebuild.

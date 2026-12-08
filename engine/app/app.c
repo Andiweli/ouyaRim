@@ -36,12 +36,15 @@
 #include "hud/hud.h"
 #include "inventory/inventory.h"
 #include "game/settings.h"
+#include "game/stealth.h"
 #include "grass/grass.h"
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
+#include "app/app_chargen.h"
 #include "world/world.h"
+#include <osk/emittance.h>
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
  * terrain lives in GPU memory). Fixed slots, no per-frame allocation. */
@@ -782,6 +785,29 @@ static void apply_fade(OskFrameView *v, f32 fade) {
 
 
 /* ------------------------------------------------------------------ environment */
+static void *s_emit_payload;
+
+/* External emittance (osk/emittance.h): window glows and other XEMI refs follow the time of day. */
+static void emit_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_EMIT_KEY_PATH), &pak);
+    if (!e) { OSK_LOGI("app: no emittance.osk, XEMI glows untinted"); return; }
+    s_emit_payload = malloc(e->size);
+    if (!s_emit_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    int n = osk_pak_read_sync(pak, e, 0, s_emit_payload, e->size) == (s64)e->size
+                ? osk_world_emit_set(s_emit_payload, e->size) : -1;
+    if (n < 0) OSK_LOGW("app: emittance payload invalid");
+    else OSK_LOGI("app: external emittance: %d refs", n);
+}
+
+static void emit_frame(void) {
+    if (!osk_world_emit_count()) return;
+    f32 w[OSK_TOD_COUNT] = {0, 1, 0, 0};
+    if (A.env_ok) osk_env_tod_weights(osk_env_current_climate(&A.env), A.env_state.hour, w);
+    osk_world_emit_update(w);
+}
+
 static void env_init_from_pak(void) {
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_ENV_KEY_PATH), &pak);
@@ -920,6 +946,8 @@ static struct {
     f32 auto_t, auto_atk_t, auto_best, auto_stuck;
     u32 auto_ref, auto_skip[8], auto_skip_n;
     u32 frame;
+    f32 detection;       /* sneak eye level (smoothed) */
+    char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
@@ -1262,6 +1290,84 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     return tmp;
 }
 
+/* ---- HUD quest updates (HUDMenu QuestNotification): the journal is diffed twice a second. A named quest whose first
+ * objective is displayed shows "Started: <name>" (GMST sHUDStarted) with its displayed objectives; a newly displayed
+ * objective of a known quest shows the objective alone; a quest that completes shows "Completed: <name>"
+ * (sHUDCompleted). The first poll after init / load only records the state. */
+#define QN_QUESTS 128
+#define QN_OBJ 32
+static struct {
+    int init;
+    u32 n;
+    struct { u32 form; u8 done, nobj; u16 obj[QN_OBJ]; } q[QN_QUESTS];
+} QN;
+
+static void qn_push(const char *name, const char *status, const char *const *objs, u32 n) {
+    OSK_LOGI("hud: quest update \"%s%s%s\" + %u objective(s)%s%s", status ? status : "", status ? ": " : "", name ? name : "",
+             (unsigned)n, n ? ": " : "", n ? objs[0] : "");
+    osk_hud_quest_update(&CB.hud, name, status, objs, n);
+    /* the sounds the original plays with them (ShowNotification aSoundID / ShowObjectives "UIObjectiveNew") */
+    const char *snd = !status ? "UIObjectiveNew" : !strcmp(status, "Completed") ? "UIQuestComplete" : "UIQuestNew";
+    const OskSoundDesc *d = osk_audio_find_desc_by_name(snd);
+    if (d) osk_audio_play_desc(d, NULL, 1.f);
+    else OSK_LOGW("hud: sound %s not in the sound bank", snd);
+}
+
+static void quest_notes_poll(OskQuestSys *qs) {
+    const void *qt = osk_quest_tables(qs)->qust;
+    if (!qt) return;
+    static u32 forms[2048];
+    u32 nt = osk_quest_list_touched(qs, forms, 2048);
+    for (u32 i = 0; i < nt; i++) {
+        const OskRecQust *q = (const OskRecQust *)osk_rec_find(qt, forms[i]);
+        if (!q || !q->name) continue; /* unnamed quests never show in the journal */
+        int done = osk_quest_is_completed(qs, forms[i]);
+        const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_rec_list(qt, q->objectives, 8);
+        u16 shown[QN_OBJ];
+        u32 ns = 0;
+        for (u32 k = 0; k < q->objectives.count && ns < QN_OBJ; k++) {
+            int st = osk_quest_objective_state(qs, forms[i], o[k].index);
+            if (st > 0 && (st & OSK_QOBJ_DISPLAYED)) shown[ns++] = (u16)o[k].index;
+        }
+        u32 e = 0;
+        while (e < QN.n && QN.q[e].form != forms[i]) e++;
+        if (e == QN.n) {
+            if (!ns && !done) continue; /* not in the journal yet */
+            if (QN.n == QN_QUESTS) continue;
+            QN.n++;
+            memset(&QN.q[e], 0, sizeof QN.q[e]);
+            QN.q[e].form = forms[i];
+            if (QN.init) {
+                QN.q[e].done = (u8)done; /* new + already done: "Completed" below */
+                if (done) { qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0); }
+            } else {
+                QN.q[e].done = (u8)done;
+            }
+        }
+        char txt[OSK_HUD_NOTE_OBJ][OSK_HUD_TEXT_LEN * 2];
+        const char *objs[OSK_HUD_NOTE_OBJ];
+        u32 nn = 0;
+        int started = QN.init && QN.q[e].nobj == 0 && ns > 0 && !done;
+        for (u32 k = 0; k < ns; k++) {
+            u32 m = 0;
+            while (m < QN.q[e].nobj && QN.q[e].obj[m] != shown[k]) m++;
+            if (m < QN.q[e].nobj) continue;
+            if (QN.q[e].nobj < QN_OBJ) QN.q[e].obj[QN.q[e].nobj++] = shown[k];
+            int st = osk_quest_objective_state(qs, forms[i], shown[k]);
+            if (!QN.init || done || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) || nn == OSK_HUD_NOTE_OBJ) continue;
+            if (osk_quest_objective_text(qs, forms[i], shown[k], txt[nn], sizeof txt[nn]) && txt[nn][0]) {
+                objs[nn] = txt[nn];
+                nn++;
+            }
+        }
+        if (started) qn_push(osk_quest_name(qs, forms[i]), "Started", objs, nn);
+        else if (nn) qn_push(NULL, NULL, objs, nn);
+        if (QN.init && done && !QN.q[e].done) qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0);
+        QN.q[e].done = (u8)done;
+    }
+    QN.init = 1;
+}
+
 static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!CB.ok) return;
     OSK_ZONE_BEGIN("combat");
@@ -1359,6 +1465,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE) snprintf(CB.prompt, sizeof CB.prompt, "~ Open door");
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
+    {
+        OskQuestSys *qs = osk_quest_app_sys();
+        if (qs && (CB.frame % 15u) == 0) quest_notes_poll(qs);
+    }
     OskHudInput hi;
     memset(&hi, 0, sizeof hi);
     hi.dt = dt;
@@ -1370,10 +1480,40 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
+    hi.location = CB.location[0] ? CB.location : NULL;
     hi.enemy_name = en ? CB.enemy : NULL;
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
     hi.marker_count = nm;
+    if (A.player.sneaking) { /* sneak eye: detection by the loaded actors (engine/game/stealth.h) */
+        OskActorState as[64];
+        OskStealthObserver ob[64];
+        u32 na = osk_actors_list(as, 64), no = 0;
+        for (u32 i = 0; i < na; i++) {
+            if (as[i].dead || !as[i].loaded) continue;
+            memcpy(ob[no].pos, as[i].pos, sizeof ob[no].pos);
+            ob[no++].heading = as[i].heading;
+        }
+        OskStealthIn si;
+        memset(&si, 0, sizeof si);
+        memcpy(si.player, A.player.pos, sizeof si.player);
+        si.speed = sqrtf(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1]);
+        si.sprinting = A.player.sprinting;
+        si.exterior = !DR.interior;
+        si.in_combat = CB.pc.in_combat;
+        f32 hr = A.env_ok ? (f32)A.env.hour : 12.f; /* daylight: ramps 5-7 h and 18-20 h */
+        si.daylight = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
+        si.sneak_skill = 15.f; /* starting Sneak of most races (no skill progression yet) */
+        f32 target = osk_stealth_detection(&si, ob, no);
+        /* the eye opens quickly and closes slowly, as detection builds and decays */
+        if (target > CB.detection) CB.detection = fminf(target, CB.detection + 1.5f * dt);
+        else CB.detection = fmaxf(target, CB.detection - 0.5f * dt);
+    } else {
+        CB.detection = 0.f;
+    }
+    hi.sneaking = A.player.sneaking && !free_cam;
+    hi.detection = CB.detection;
+    hi.sneak_label = osk_stealth_label(CB.detection);
     osk_hud_build(&CB.hud, &hi, &CB.list);
     if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
     if ((CB.frame % 300) == 1) {
@@ -1581,6 +1721,8 @@ static void quest_world_frame(void) {
         Q3.location = loc;
         Q3.location_set = 1;
         osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
+        snprintf(CB.location, sizeof CB.location, "%s", osk_quest_location_name(qs, loc));
+        OSK_LOGI("location: %08x \"%s\"", (unsigned)loc, CB.location);
     }
     if ((A.frame_index % 1800u) == 900u) { /* Q3 status (correctness evidence in emulator/hardware logs) */
         OskQuestQ3Stats q3;
@@ -1608,6 +1750,7 @@ static const struct { u32 form; const char *name; } kRaces[] = {
 static struct {
     u32 controls;          /* OSK_QCTL_* disabled by scripts */
     int ai_driven;
+    int race_wait;              /* Game.ShowRaceMenu waiting for the T-CHARGEN menu: 1 requested, 2 open */
     OskAppRaceMenu race;
     u32 race_sel;
     u32 directed[QG_DIRECTED], ndirected; /* actors given a directive last frame */
@@ -1636,7 +1779,13 @@ static void qg_player_controls(void *user, u32 disabled, int ai_driven, int came
 }
 static void qg_race_menu(void *user) {
     (void)user;
-    QG.race.open = 1;
+    if (osk_app_chargen_available()) { /* T-CHARGEN race menu (engine/ui/racemenu, opened by the platform app) */
+        QG.race_wait = 1;
+        osk_app_request_race_menu(1);
+        OSK_LOGI("quest: Game.ShowRaceMenu -> race menu requested");
+        return;
+    }
+    QG.race.open = 1; /* no chargen data: placeholder (D-pad race, CROSS) */
     QG.race.count = (u32)(sizeof kRaces / sizeof kRaces[0]);
     QG.race.index = QG.race_sel;
     QG.race.race = kRaces[QG.race_sel].form;
@@ -1705,6 +1854,12 @@ static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32
 static void qg_directives(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
+    if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
+    else if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
+        QG.race_wait = 0;
+        osk_quest_race_menu_done(qs);
+        OSK_LOGI("quest: race menu closed, MQ101 continues");
+    }
     OskQuestAiDirective d[QG_DIRECTED];
     u32 n = osk_quest_ai_directives(qs, d, QG_DIRECTED);
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
@@ -1946,6 +2101,8 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     for (u32 i = 0; i < es->worn_count && be.count_3rd < 6; i++) {
         OskItemInfo it;
         osk_items_get(es->worn[i], &it);
+        /* T-CHARGEN: the race menu shows the bare head (helmets/hoods/circlets come back when it closes) */
+        if (osk_app_race_menu_open() && (it.biped & 0x1003u)) continue;
         u64 k = osk_items_armor_model(es->worn[i], 0);
         if (!items_mesh_exists(k)) k = items_iron_fallback(es->worn[i]);
         if (!items_mesh_exists(k)) {
@@ -1958,10 +2115,13 @@ static void items_body_equipment(const OskInvEquipStats *es) {
         if (b & 4u) cuirass = es->worn[i];
         if (b & 8u) gauntlets = es->worn[i];
     }
-    if (!(covered & 4u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malebody_1.nif");
-    if (!(covered & 8u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
-    if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
-    be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
+    /* T-CHARGEN: the player's look (race skin + morphed head parts) when one is set, else the default Nord */
+    if (!app_chargen_body(be.meshes_3rd, &be.count_3rd, 16, covered)) {
+        if (!(covered & 4u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malebody_1.nif");
+        if (!(covered & 8u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
+        if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
+        be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
+    }
     u64 k1 = cuirass ? osk_items_armor_model(cuirass, 1) : 0;
     if (!items_mesh_exists(k1) && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
     if (!items_mesh_exists(k1)) k1 = osk_path_key(ITEMS_CA "1stpersonmalebody_1.nif");
@@ -1976,6 +2136,14 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     if (es->shield && osk_items_get(es->shield, &sh) && items_mesh_exists(sh.model_key)) be.shield_key = sh.model_key;
     else if (es->shield == 0x00012EB6u) be.shield_key = osk_path_key("meshes/armor/iron/shield.nif");
     osk_body_set_equipment(&be);
+}
+
+/* T-CHARGEN: re-applies the worn set to the body (the player's look changed). */
+void osk_app_refresh_body(void) {
+    if (!IT.ok) return;
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    items_body_equipment(&es);
 }
 
 static void items_apply_equipment(void) {
@@ -2166,6 +2334,7 @@ const OskAppItemInfo *osk_app_item_info(void) { return &IT.info; }
 static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
+    memset(it->tint, 0, sizeof it->tint);
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -2414,9 +2583,21 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (static batches)", path);
         }
     }
-    mount("world_whiterun.osk"); /* WhiterunWorld (city interior worldspace) */
+    { /* WhiterunWorld (city worldspace) of the slice; the whole-game data set (T-WORLD, scripts/build_data_full.sh) has
+       * every exterior worldspace except Tamriel in worlds.osk instead. Either may be absent. */
+        char path[512];
+        static const char *const kWorldPaks[] = {"world_whiterun.osk", "worlds.osk"};
+        for (u32 k = 0; k < 2; k++) {
+            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, kWorldPaks[k]);
+            OskFile probe;
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s", path);
+        }
+    }
     mount("interiors.osk");      /* interior OSKC + OSKX */
     mount("meshes.osk");
+    app_chargen_init(A.cfg.data_root); /* T-CHARGEN: optional chargen.osk + chargen_tex.osk */
     { /* T-D1: optional overlay of the distant LOD blocks (.btr/.bto) with v1.5 per-mesh LOD levels (osk-mesh --lod-blocks,
        * scripts/build_lodblk.sh), mounted after meshes.osk so its entries win. Absent = LOD blocks at full detail.
        * Runtime A/B with the overlay present: ux0:data/opensk/gfx_lodblk_off / host OSK_LODBLK_OFF=1. */
@@ -2448,6 +2629,18 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("env.osk");
+    { /* optional external-emittance table (osk/emittance.h, osk-emittance); HOST: OSK_EMITTANCE=path overrides */
+        char path[512];
+        snprintf(path, sizeof path, "%semittance.osk", A.cfg.data_root);
+#if !defined(__vita__)
+        if (getenv("OSK_EMITTANCE")) snprintf(path, sizeof path, "%s", getenv("OSK_EMITTANCE"));
+#endif
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
+        }
+    }
     mount("collision.osk");      /* OSKH static collision (B4) */
 
     OskStreamConfig sc;
@@ -2488,6 +2681,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
 
     env_init_from_pak();
+    emit_init_from_pak();
     if (!cfg->no_audio) audio_init();
 
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 8192, .max_bucket_nodes = 32768};
@@ -2546,6 +2740,27 @@ void osk_app_set_free_camera(int on) {
     }
 }
 
+/* T-CHARGEN race menu: free camera pinned in front of the player's face (looking back at it, race height); off
+ * restores the previous camera mode. */
+static int s_rm_cam; /* race menu camera on: the player still simulates (lands, idles) under the free camera */
+
+void osk_app_race_menu_camera(int on) {
+    static u32 saved_mode;
+    static int active;
+    s_rm_cam = on;
+    if (on) {
+        if (!active) saved_mode = (u32)A.camera.mode, active = 1;
+        f32 p[3];
+        osk_player_render_pos(&A.player, p);
+        f32 h = A.player.heading, fx = sinf(h), fy = cosf(h);
+        f32 eye[3] = {p[0] + fx * 70.f, p[1] + fy * 70.f, p[2] + 117.f * app_chargen_height()};
+        osk_app_set_camera(eye, h + 3.14159265f, -0.06f);
+    } else if (active) {
+        A.camera.mode = (OskCameraMode)saved_mode;
+        active = 0;
+    }
+}
+
 /* W2 capture mode: fixed free camera (eye position, radians as osk-view: yaw 0 = north, clockwise). */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch) {
     A.camera.mode = OSK_CAMERA_FREE;
@@ -2596,6 +2811,18 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OskInput pin;
         if (!frozen) osk_player_update(&A.player, combat_filter_input(in, &pin), dt, A.col); /* G1: stamina/death mask */
         osk_camera_update(&A.camera, &A.player, A.col, dt);
+    } else if (s_rm_cam) {
+        /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
+         * player poses in the fall clip, arms out); the race menu sets the camera itself */
+        if (!DR.interior) col_update(A.player.pos, 0);
+        scol_update(A.player.pos);
+        if (A.snap_pending && snap_to_ground(A.player.pos)) {
+            osk_player_place(&A.player, A.player.pos, A.player.heading);
+            A.snap_pending = 0;
+        }
+        OskInput none;
+        memset(&none, 0, sizeof none);
+        if (!frozen) osk_player_update(&A.player, &none, dt, A.col);
     } else {
         scol_update(A.camera.pos);
         osk_camera_free_move(&A.camera, in, dt);
@@ -2627,6 +2854,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
     if (DR.interior) F->view.interior = 1;
     else if (!A.env_ok) F->view.interior = 0;
+    emit_frame();
     fill_point_lights(&F->view);
     apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();
@@ -2721,6 +2949,7 @@ void osk_app_shutdown(void) {
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
     items_shutdown();
     combat_shutdown();
+    app_chargen_shutdown(); /* after the body: the morphed meshes' last references */
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
     osk_dialogue_shutdown();
@@ -2739,6 +2968,9 @@ void osk_app_shutdown(void) {
     free(A.col_mem);
     free(A.prof_mem);
     free(A.env_payload);
+    osk_world_emit_set(NULL, 0);
+    free(s_emit_payload);
+    s_emit_payload = NULL;
     osk_frame_shutdown();
     free(A.frame_mem);
 }
@@ -2945,6 +3177,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     combat_save(&w); /* A1: ACTR + CMBT */
     items_save(&w);  /* I1: INVT + WITM + LOOT */
     app_magic_save(&w); /* M1: MAGC */
+    app_chargen_save(&w); /* T-CHARGEN: CHGN (the player's look) */
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -2991,9 +3224,11 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
         r = OSK_ERR_FORMAT;
     }
+    memset(&QN, 0, sizeof QN); /* HUD quest updates: the loaded journal is not news */
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
     app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */
+    app_chargen_load(&img); /* T-CHARGEN: CHGN (absent = the default body) */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
         memcpy(&SV.env, ep, sizeof SV.env);

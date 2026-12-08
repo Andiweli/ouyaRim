@@ -1,0 +1,3 @@
+/* T-M2: instanced twin of lod_v (per-draw block from per-instance attributes, gfx_program.c / gfx_submit.c). */
+#define OSK_INST 1
+#include "lod_v.cg"

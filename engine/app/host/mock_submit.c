@@ -1,6 +1,8 @@
 #include "mock_submit.h"
 #include "vcache_stats.h"
 #include "gfx/gfx_meshlod.h"
+#include "gfx/gfx_governor.h"
+#include "world/synth_mesh.h"
 
 #include <math.h>
 
@@ -97,14 +99,176 @@ static int mock_lodblk_off(void) {
     if (v < 0) { const char *e = getenv("OSK_LODBLK_OFF"); v = e && *e == '1'; }
     return v;
 }
-static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
-    if (!g_view || !lt || mock_lod_px() <= 0.f) return 0;
+static f32 mock_proj_scale(void) { return 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f)); }
+static u32 mock_mesh_lod_px(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt, f32 px) {
+    if (!g_view || !lt || px <= 0.f) return 0;
     if (it->lod && mock_lodblk_off()) return 0;
-    f32 ps = 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f));
     return osk_meshlod_select_cached(&g_lod_cache, it->world, it->mesh, lt->error, lt->level_count,
-                                      osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, ps), mock_lod_px());
+                                      osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px);
+}
+static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
+    return mock_mesh_lod_px(it, h, lt, mock_lod_px());
 }
 
+/* T-SPIKE frame-cost governor (gfx/gfx_governor.h, same decisions as gfx_submit.c). OSK_GOVERNOR unset = on with the
+ * defaults, "0" = off (pre-T-SPIKE), else "budget_ms [max_px [lod_max [min_px]]]" (mirror of gfx_governor.txt). */
+static OskGov g_gov;
+static int mock_gov_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        OskGovConfig c;
+        osk_gov_defaults(&c);
+        const char *e = getenv("OSK_GOVERNOR");
+        if (e && *e) osk_gov_parse(&c, e);
+        osk_gov_init(&g_gov, &c);
+        v = c.budget_ms > 0.f;
+        fprintf(stderr, "mock submit: frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max)\n",
+                v ? "on" : "off", (double)c.budget_ms, (double)g_gov.cfg.min_px, (double)g_gov.cfg.max_px,
+                (double)g_gov.cfg.lod_max);
+    }
+    return v;
+}
+const OskGovStats *mock_submit_governor(void) { return &g_gov.last; }
+
+/* T-M2 static instancing, mirror of gfx_submit.c: OSK_INST = max triangles per instance (default 256 = the Vita default,
+ * 0 = off). Candidates: opaque / alpha-test mesh items, not skinned, <= max triangles after LOD, whose program has an
+ * instanced twin (lit / foliage / lod / lodmsn / litnm / litnm_spec: not effect, water, sky, skinned layout or synthetic
+ * meshes) and is not swapped for a point-light variant (approximated with the mesh sphere; the Vita tests the
+ * submesh's). The key's low 24 bits become mesh | submesh | LOD level; equal-key runs (<= 64) draw once. */
+static u32 mock_inst_max(void) {
+    static int init;
+    static u32 v;
+    if (!init) {
+        init = 1;
+        const char *e = getenv("OSK_INST");
+        v = e && *e ? (u32)strtoul(e, NULL, 0) : 256u;
+    }
+    return v;
+}
+static int mock_inst_program(const OskMeshHeader *h, const OskMaterial *mt) {
+    if (!mt || osk_synth_kind(h) || h->vertex_format == OSK_VF_SKINNED) return 0;
+    if ((mt->flags & (OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY)) || mt->shader_class == OSK_SHADER_EFFECT ||
+        mt->shader_class == OSK_SHADER_WATER || mt->shader_class == OSK_SHADER_SKY)
+        return 0;
+    return 1;
+}
+static int mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const OskMaterial *mt) {
+    if (!g_view || !g_view->point_light_count || mt->shader_class == OSK_SHADER_LOD) return 0; /* LOD: no pl variant */
+    u32 nl = g_view->point_light_count < 4 ? g_view->point_light_count : 4;
+    const f32 *W = it->world;
+    f32 c[3] = {h->sphere[0], h->sphere[1], h->sphere[2]}, r = h->sphere[3];
+    if (W) {
+        f32 s2 = 0.f;
+        for (int k = 0; k < 3; k++) {
+            c[k] = W[k * 4] * h->sphere[0] + W[k * 4 + 1] * h->sphere[1] + W[k * 4 + 2] * h->sphere[2] + W[k * 4 + 3];
+            f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
+            if (l2 > s2) s2 = l2;
+        }
+        r *= sqrtf(s2);
+    }
+    for (u32 l = 0; l < nl; l++) {
+        const f32 *L = g_view->point_lights[l];
+        f32 dx = c[0] - L[0], dy = c[1] - L[1], dz = c[2] - L[2], rr = r + L[3];
+        if (dx * dx + dy * dy + dz * dz < rr * rr) return 1;
+    }
+    return 0;
+}
+
+/* T-M2: OSK_MOCK_DRAW_STATS=1 prints, at exit, per-frame averages of what draw-structure changes could save (HOST
+ * counts only, label HOST):
+ *   block runs   = runs of consecutive (world, mesh) items in producer order among the drawn items: per-draw vertex
+ *                  blocks built once per run (T-V3b block reuse) instead of once per draw;
+ *   unique refs  = distinct (world, mesh) pairs (lower bound of block builds with a whole-frame cache);
+ *   same-ref merge = draws of one (world, mesh) with an identical (program, state, textures, material, LOD level) as an
+ *                  earlier submesh of that ref: mergeable offline by re-indexing (same vertex buffer, one draw);
+ *   instancing   = draws of a (mesh, submesh, LOD level) already drawn this frame (one draw per group would remain),
+ *                  all and <= 256 tris;
+ *   state-free   = draws whose program, state, textures and material equal the previous draw in submit order. */
+typedef struct MsDrawRec {
+    u32 pidx;            /* producer index */
+    const void *world;
+    u32 mesh, submesh, lv, tris;
+    s64 prog, state;
+    u32 tex0, tex1;
+    u64 mat;
+} MsDrawRec;
+static struct {
+    int on, init;
+    u64 frames, draws, tris, block_runs, unique_refs, merge_draws, merge_tris, inst_draws, inst_small_draws,
+        inst_small_tris, state_free, small64, inst_on_draws, inst_on_items, inst_on_tris;
+} g_ds;
+static MsDrawRec *g_dr;
+static u32 g_dr_cap;
+static int cmp_dr_pidx(const void *a, const void *b) {
+    const MsDrawRec *x = (const MsDrawRec *)a, *y = (const MsDrawRec *)b;
+    return x->pidx < y->pidx ? -1 : x->pidx > y->pidx;
+}
+static int cmp_dr_ref(const void *a, const void *b) {
+    const MsDrawRec *x = (const MsDrawRec *)a, *y = (const MsDrawRec *)b;
+    if (x->world != y->world) return (uintptr_t)x->world < (uintptr_t)y->world ? -1 : 1;
+    if (x->mesh != y->mesh) return x->mesh < y->mesh ? -1 : 1;
+    if (x->prog != y->prog) return x->prog < y->prog ? -1 : 1;
+    if (x->state != y->state) return x->state < y->state ? -1 : 1;
+    if (x->tex0 != y->tex0) return x->tex0 < y->tex0 ? -1 : 1;
+    if (x->tex1 != y->tex1) return x->tex1 < y->tex1 ? -1 : 1;
+    if (x->mat != y->mat) return x->mat < y->mat ? -1 : 1;
+    if (x->lv != y->lv) return x->lv < y->lv ? -1 : 1;
+    return x->pidx < y->pidx ? -1 : x->pidx > y->pidx;
+}
+static int cmp_dr_inst(const void *a, const void *b) {
+    const MsDrawRec *x = (const MsDrawRec *)a, *y = (const MsDrawRec *)b;
+    if (x->mesh != y->mesh) return x->mesh < y->mesh ? -1 : 1;
+    if (x->submesh != y->submesh) return x->submesh < y->submesh ? -1 : 1;
+    if (x->lv != y->lv) return x->lv < y->lv ? -1 : 1;
+    return x->pidx < y->pidx ? -1 : x->pidx > y->pidx;
+}
+static void ds_report(void) {
+    if (!g_ds.frames) return;
+    double f = (double)g_ds.frames;
+    fprintf(stderr,
+            "T-M2 draw structure (HOST, %llu frames, per-frame avg): draws %.1f tris %.0f | block runs %.1f (%.1f%% of "
+            "draws) unique refs %.1f | same-ref merge -%.1f draws (%.0f tris) | instancing -%.1f draws, <=256 tris "
+            "-%.1f (%.0f tris) | state-free draws %.1f | <=64-tri draws %.1f\n",
+            (unsigned long long)g_ds.frames, g_ds.draws / f, g_ds.tris / f, g_ds.block_runs / f,
+            g_ds.draws ? 100.0 * g_ds.block_runs / g_ds.draws : 0.0, g_ds.unique_refs / f, g_ds.merge_draws / f,
+            g_ds.merge_tris / f, g_ds.inst_draws / f, g_ds.inst_small_draws / f, g_ds.inst_small_tris / f,
+            g_ds.state_free / f, g_ds.small64 / f);
+    if (g_ds.inst_on_items)
+        fprintf(stderr, "T-M2 instancing (HOST, OSK_INST): %.1f instanced draws per frame drew %.1f items, %.0f tris\n",
+                g_ds.inst_on_draws / f, g_ds.inst_on_items / f, g_ds.inst_on_tris / f);
+}
+static void ds_frame(u32 n) {
+    if (!n) return;
+    g_ds.frames++;
+    g_ds.draws += n;
+    MsDrawRec *r = g_dr;
+    for (u32 i = 0; i < n; i++) { g_ds.tris += r[i].tris; g_ds.small64 += r[i].tris <= 64; }
+    /* state-free: submit order (as recorded) */
+    for (u32 i = 1; i < n; i++)
+        g_ds.state_free += r[i].prog == r[i - 1].prog && r[i].state == r[i - 1].state && r[i].tex0 == r[i - 1].tex0 &&
+                           r[i].tex1 == r[i - 1].tex1 && r[i].mat == r[i - 1].mat;
+    qsort(r, n, sizeof *r, cmp_dr_pidx);
+    for (u32 i = 0; i < n; i++) g_ds.block_runs += !i || r[i].world != r[i - 1].world || r[i].mesh != r[i - 1].mesh;
+    qsort(r, n, sizeof *r, cmp_dr_ref);
+    for (u32 i = 0; i < n; i++) {
+        int same_ref = i && r[i].world == r[i - 1].world && r[i].mesh == r[i - 1].mesh;
+        g_ds.unique_refs += !same_ref;
+        if (same_ref && r[i].world && r[i].prog == r[i - 1].prog && r[i].state == r[i - 1].state &&
+            r[i].tex0 == r[i - 1].tex0 && r[i].tex1 == r[i - 1].tex1 && r[i].mat == r[i - 1].mat && r[i].lv == r[i - 1].lv) {
+            g_ds.merge_draws++;
+            g_ds.merge_tris += r[i].tris;
+        }
+    }
+    qsort(r, n, sizeof *r, cmp_dr_inst);
+    for (u32 i = 1; i < n; i++)
+        if (r[i].mesh == r[i - 1].mesh && r[i].submesh == r[i - 1].submesh && r[i].lv == r[i - 1].lv) {
+            g_ds.inst_draws++;
+            if (r[i].tris <= 256) { g_ds.inst_small_draws++; g_ds.inst_small_tris += r[i].tris; }
+        }
+}
+
+static u8 *s_drawn; /* T-V3b: per list item, drawn this frame (producer order) */
+static u32 s_drawn_cap;
 typedef struct SortRec { u64 key; u32 idx; } SortRec;
 static int cmp_rec(const void *a, const void *b) {
     const SortRec *x = (const SortRec *)a, *y = (const SortRec *)b;
@@ -116,15 +280,73 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     memset(out, 0, sizeof *out);
     if (!list || !list->count) return;
     static SortRec *rec;
+    static u8 *s_lv, *s_keep, *s_inst;
     static u32 rec_cap;
     if (list->count > rec_cap) {
         free(rec);
+        free(s_lv);
+        free(s_keep);
+        free(s_inst);
         rec_cap = list->count * 2;
         rec = (SortRec *)malloc(sizeof *rec * rec_cap);
+        s_lv = (u8 *)malloc(rec_cap);
+        s_keep = (u8 *)malloc(rec_cap);
+        s_inst = (u8 *)malloc(rec_cap);
     }
-    int producer = mock_producer_sort();
+    /* T-SPIKE pass A (mirror of gfx_submit.c): per-mesh LOD level, projected radius, triangles -> governor */
+    osk_gov_begin(&g_gov, mock_gov_on());
+    static f32 *s_r;
+    static u32 *s_tris, r_cap;
+    if (list->count > r_cap) {
+        free(s_r);
+        free(s_tris);
+        r_cap = rec_cap;
+        s_r = (f32 *)malloc(sizeof *s_r * r_cap);
+        s_tris = (u32 *)malloc(sizeof *s_tris * r_cap);
+    }
+    const f32 gov_lod = osk_gov_lod_px(&g_gov, mock_lod_px());
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
+        s_lv[i] = 0;
+        s_keep[i] = 0;
+        s_r[i] = -1.f;
+        if (it->mesh >= MS_MAX) continue;
+        const MsObj *o = &g_obj[it->mesh];
+        if (o->kind == 2) {
+            if (it->submesh > 3) continue;
+            s_tris[i] = ((const OskTerrainHeader *)o->payload)->index_count / 3;
+        } else if (o->kind == 1) {
+            const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
+            if (it->submesh >= h->submesh_count) continue;
+            const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+            const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
+            u32 lv = mock_mesh_lod_px(it, h, lt, gov_lod);
+            s_lv[i] = (u8)lv;
+            u32 tris = sm->index_count / 3;
+            if (lv) tris = osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
+            s_tris[i] = tris;
+            u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
+            if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
+                s_r[i] = h->sphere[3] * osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale());
+            if (lv && !tris) { s_keep[i] = 1; continue; } /* empty LOD level: no draw (counted as saved below) */
+        } else {
+            continue;
+        }
+        s_keep[i] = 2;
+        osk_gov_add(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i]);
+    }
+    osk_gov_resolve(&g_gov);
+    for (u32 i = 0; i < list->count; i++)
+        if (s_keep[i] == 2 && osk_gov_scale(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i]) <= 0.f) s_keep[i] = 0;
+    osk_gov_end(&g_gov);
+    out->gov = g_gov.last;
+    int producer = mock_producer_sort();
+    const u32 inst_max = producer ? 0u : mock_inst_max();
+    u32 nrec = 0;
+    for (u32 i = 0; i < list->count; i++) {
+        const OskDrawItem *it = &list->items[i];
+        s_inst[i] = 0;
+        if (!s_keep[i]) continue;
         u64 key = it->sort_key;
         u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
         if (!producer && pass < OSK_PASS_SKY && it->mesh < MS_MAX) {
@@ -150,13 +372,21 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     if (mt) mh = fnv64(mt, sizeof *mt, mh);
                     key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
                           ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
+                    if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->tint[3] &&
+                        s_keep[i] == 2 && s_tris[i] && s_tris[i] <= inst_max && it->submesh < 256u &&
+                        mock_inst_program(h, mt) && !mock_point_lit(it, h, mt)) { /* T-M2 */
+                        key = (key & ~(u64)0xFFFFFFu) | ((u64)(it->mesh & 0x1FFFu) << 11) | ((u64)it->submesh << 3) |
+                              (u64)(s_lv[i] & 7u);
+                        s_inst[i] = 1;
+                    }
                 }
             }
         }
-        rec[i].key = key;
-        rec[i].idx = i;
+        rec[nrec].key = key;
+        rec[nrec].idx = i;
+        nrec++;
     }
-    qsort(rec, list->count, sizeof *rec, cmp_rec);
+    qsort(rec, nrec, sizeof *rec, cmp_rec);
     /* gfx_submit.c terrain_greedy: each next terrain quadrant = the candidate among the next `window` (16; env
      * OSK_MOCK_TERRAIN_GREEDY overrides, 0 = whole run, -1 = off) that changes the fewest of the 5 units. */
     const char *greedy = getenv("OSK_MOCK_TERRAIN_GREEDY");
@@ -164,9 +394,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     if (gwin >= 0 && !producer) {
         u32 win = (u32)gwin;
         u32 a = 0;
-        while (a < list->count && (u32)(rec[a].key >> OSK_SORT_PASS_SHIFT) != OSK_PASS_TERRAIN) a++;
+        while (a < nrec && (u32)(rec[a].key >> OSK_SORT_PASS_SHIFT) != OSK_PASS_TERRAIN) a++;
         u32 b = a;
-        while (b < list->count && (u32)(rec[b].key >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
+        while (b < nrec && (u32)(rec[b].key >> OSK_SORT_PASS_SHIFT) == OSK_PASS_TERRAIN) b++;
         u32 cur[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
         for (u32 i = a; i < b; i++) {
             u32 best = i, best_c = 99, lim = win && i + win < b ? i + win : b;
@@ -186,21 +416,46 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             memcpy(cur, g_obj[it->mesh].terr[it->submesh], sizeof cur);
         }
     }
+    if (!g_ds.init) {
+        g_ds.init = 1;
+        const char *e = getenv("OSK_MOCK_DRAW_STATS");
+        g_ds.on = e && *e == '1';
+        if (g_ds.on) atexit(ds_report);
+    }
+    u32 n_dr = 0;
+    if (g_ds.on && nrec > g_dr_cap) {
+        free(g_dr);
+        g_dr_cap = nrec * 2;
+        g_dr = (MsDrawRec *)malloc(sizeof *g_dr * g_dr_cap);
+        if (!g_dr) g_dr_cap = 0;
+    }
+    if (list->count > s_drawn_cap) {
+        free(s_drawn);
+        s_drawn_cap = list->count * 2;
+        s_drawn = (u8 *)malloc(s_drawn_cap);
+        if (!s_drawn) s_drawn_cap = 0;
+    }
+    if (s_drawn) memset(s_drawn, 0, list->count < s_drawn_cap ? list->count : s_drawn_cap);
     s64 cur_prog = -1, cur_state = -1;
     u32 cur_tex[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
+    u64 run_key = 0; /* T-M2 instancing run (gfx_submit.c inst_run) */
+    u32 run_mesh = 0, run_sub = 0, run_lv = 0, run_len = 0;
     u64 cur_mat = ~0ull;
     /* T-D1: OSK_MOCK_DRAW_DUMP=<file.csv> writes the replayed draw list in submit order (every 30th frame, overwritten:
-     * the file holds the last one) for offline draw-count analysis (scripts/draw_dump_report.py). */
+     * the file holds the last one, or one file per dump with %u in the path) for offline draw-count analysis (scripts/draw_dump_report.py). */
     static const char *dump_path;
     static int dump_init;
     static u32 dump_frame;
     if (!dump_init) { dump_init = 1; dump_path = getenv("OSK_MOCK_DRAW_DUMP"); }
     FILE *dump = NULL;
     if (dump_path && *dump_path && (dump_frame++ % 30u) == 29u) {
-        dump = fopen(dump_path, "w");
-        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count\n");
+        char pth[512]; /* a "%u" in the path keeps every dump (frame number), else the file holds the last one */
+        if (strstr(dump_path, "%u")) snprintf(pth, sizeof pth, dump_path, (unsigned)dump_frame);
+        else snprintf(pth, sizeof pth, "%s", dump_path);
+        dump = fopen(pth, "w");
+        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count,mat_flags,diffuse_key,tint\n");
     }
-    for (u32 k = 0; k < list->count; k++) {
+    for (u32 k = 0; k < nrec; k++) {
         const OskDrawItem *it = &list->items[rec[k].idx];
         if (it->mesh >= MS_MAX) continue;
         const MsObj *o = &g_obj[it->mesh];
@@ -234,7 +489,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if ((flags & OSK_MAT_NORMAL_MAP) || sc == OSK_SHADER_LIT_NM) tex[1] = t ? t->normal : 0;
             tris = sm->index_count / 3;
             const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
-            lv = mock_mesh_lod(it, h, lt); /* T-D1: LOD blocks too (meshes_lodblk.osk) */
+            lv = s_lv[rec[k].idx]; /* pass A (T-D1: LOD blocks too, meshes_lodblk.osk; T-SPIKE: governor LOD multiplier) */
             if (lv) {
                 const OskMeshLodRange *rg = &osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh];
                 out->mesh_lod_tris_saved += tris - rg->index_count / 3;
@@ -252,6 +507,23 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         } else {
             continue;
         }
+        int merged = 0; /* T-M2: drawn by the open instanced draw */
+        if (s_inst[rec[k].idx]) {
+            if (run_len && run_len < 64u && rec[k].key == run_key && it->mesh == run_mesh && it->submesh == run_sub &&
+                lv == run_lv) {
+                merged = 1;
+                if (++run_len == 2) { out->inst_draws++; out->inst_items += 2; g_ds.inst_on_tris += 2u * tris; }
+                else { out->inst_items++; g_ds.inst_on_tris += tris; }
+            } else {
+                run_key = rec[k].key;
+                run_mesh = it->mesh;
+                run_sub = it->submesh;
+                run_lv = lv;
+                run_len = 1;
+            }
+        } else {
+            run_len = 0;
+        }
         if (prog != cur_prog) { out->program_changes++; cur_prog = prog; cur_mat = ~0ull; }
         if (mat != ~0ull && mat != cur_mat) { out->material_binds++; cur_mat = mat; }
         if (state != cur_state) { out->state_changes++; cur_state = state; }
@@ -264,10 +536,16 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         if (dump) {
             const f32 *W = it->world;
             f32 wx = W ? W[3] : 0.f, wy = W ? W[7] : 0.f, wz = W ? W[11] : 0.f, rad = 0.f, full = (f32)tris;
-            u32 vc = 0;
+            u32 vc = 0, mflags = 0;
+            u64 dkey = 0;
             if (o->kind == 1) {
                 const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
                 const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
+                if (sm->material < h->material_count) {
+                    const OskMaterial *dm = (const OskMaterial *)(o->payload + h->material_offset) + sm->material;
+                    mflags = dm->flags;
+                    dkey = dm->diffuse_key;
+                }
                 f32 sc = W ? sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]) : 1.f;
                 if (W) { /* sphere centre in world space */
                     wx += W[0] * h->sphere[0] + W[1] * h->sphere[1] + W[2] * h->sphere[2];
@@ -283,19 +561,52 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 f32 dx = wx - g_view->cam_pos[0], dy = wy - g_view->cam_pos[1], dz = wz - g_view->cam_pos[2];
                 dist = sqrtf(dx * dx + dy * dy + dz * dz);
             }
-            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u\n", k, it->mesh,
+            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u,%x,%llx,%02x%02x%02x%02x\n", k, it->mesh,
                     it->submesh, (u32)(rec[k].key >> OSK_SORT_PASS_SHIFT), o->kind, it->lod, lv, tris, (double)full,
                     (long long)prog, (long long)state, tex[0], tex[1], (unsigned long long)mat, (double)wx, (double)wy,
-                    (double)wz, (double)dist, (double)rad, vc);
+                    (double)wz, (double)dist, (double)rad, vc, mflags, (unsigned long long)dkey, it->tint[0], it->tint[1],
+                    it->tint[2], it->tint[3]);
         }
+        if (g_ds.on && n_dr < g_dr_cap) {
+            MsDrawRec *d = &g_dr[n_dr++];
+            d->pidx = rec[k].idx;
+            d->world = it->world;
+            d->mesh = it->mesh;
+            d->submesh = it->submesh;
+            d->lv = lv;
+            d->tris = tris;
+            d->prog = prog;
+            d->state = state;
+            d->tex0 = tex[0];
+            d->tex1 = tex[1];
+            d->mat = mat;
+        }
+        if (!it->bones && rec[k].idx < s_drawn_cap) s_drawn[rec[k].idx] = 1; /* T-V3b block-run estimate */
         vcs_draw(it->mesh, o->kind, o->payload, it, lv);
         if (o->kind == 2) out->terrain_draws++;
         else if (it->lod) { out->lod_draws++; out->lod_tris += tris; }
         else { out->ref_draws++; out->ref_tris += tris; }
-        out->draws++;
+        out->draws += !merged;
         out->triangles += tris;
     }
     if (dump) fclose(dump);
+    if (g_ds.on) {
+        ds_frame(n_dr);
+        g_ds.inst_on_draws += out->inst_draws;
+        g_ds.inst_on_items += out->inst_items;
+    }
+    { /* T-V3b: blocks the Vita block cache builds = runs of drawn items with the same (world, mesh) in producer order */
+        const void *lw = NULL;
+        u32 lm = 0, runs = 0;
+        for (u32 i = 0; i < list->count && i < s_drawn_cap; i++) {
+            if (!s_drawn[i]) continue;
+            const OskDrawItem *it = &list->items[i];
+            if (!runs || it->world != lw || it->mesh != lm) runs++;
+            lw = it->world;
+            lm = it->mesh;
+        }
+        out->blk_builds = runs;
+    }
 }
 
 /* T-O1 occlusion oracle helpers */

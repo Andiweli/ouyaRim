@@ -49,6 +49,7 @@
 #include "occ_oracle.h"
 #include "vcache_stats.h"
 #include "world/world.h"
+#include "asset/pak.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -637,6 +638,8 @@ int main(int argc, char **argv) {
     if (have_xy) { cfg.spawn[0] = x; cfg.spawn[1] = y; cfg.spawn[2] = z; }
     if (have_heading) cfg.spawn_heading = heading;
     if (world) cfg.world_form_id = world;
+    if (getenv("OSK_BUDGETS")) /* T-WORLD: residency budgets in MB "mesh tex terrain", e.g. the Vita's "31 52 5" */
+        sscanf(getenv("OSK_BUDGETS"), "%u %u %u", &cfg.budget_mesh_mb, &cfg.budget_texture_mb, &cfg.budget_terrain_mb);
     if (getenv("OSK_LOD_SWITCH")) /* T-E6: LOD switch distances (cells), e.g. "5 8 32"; T-L1: optional 4th = LOD radius */
         sscanf(getenv("OSK_LOD_SWITCH"), "%f %f %f %f", &cfg.lod_switch_cells[0], &cfg.lod_switch_cells[1],
                &cfg.lod_switch_cells[2], &cfg.lod_radius_cells);
@@ -679,6 +682,7 @@ int main(int argc, char **argv) {
     if (autoloot) osk_app_items_autoloot(1);
     if (new_game) osk_app_new_game(1);
     f32 race_open_t = 0.f;
+    int sim_rm_open = 0;
 
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
@@ -692,6 +696,8 @@ int main(int argc, char **argv) {
     OccOracleResult occ_acc;
     memset(&occ_acc, 0, sizeof occ_acc);
     OskRouteState route = OSK_ROUTE_OFF;
+    /* T-WORLD summary: peaks over the run */
+    u32 pk_res[3] = {0, 0, 0}, pk_cell_heap = 0, pk_incomplete_ms = 0, pk_lod_active = 0, first_complete_ms = 0, stall_frames = 0;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
@@ -712,11 +718,51 @@ int main(int argc, char **argv) {
         if (osk_app_race_menu()->open) { /* T-NEWGAME: the simulated player accepts the placeholder race menu */
             if ((race_open_t += dt) >= race_accept_s) { in.pressed |= OSK_BTN_CROSS; race_open_t = 0.f; }
         }
+        { /* T-CHARGEN race menu requests (New Game / Game.ShowRaceMenu): osk-sim has no menu UI, closed after --race-accept */
+            int ng = 0;
+            if (osk_app_take_race_menu_request(&ng)) { sim_rm_open = 1; race_open_t = 0.f; printf("race menu requested (%s)\n", ng ? "new game" : "settings"); }
+            if (sim_rm_open && (race_open_t += dt) >= race_accept_s) { osk_app_race_menu_closed(); sim_rm_open = 0; race_open_t = 0.f; }
+        }
+        if (f == 120 && getenv("OSK_QUEST_SET")) { /* debug: "<quest form hex>:<stage>[,...]" set at frame 120 */
+            const char *qp = getenv("OSK_QUEST_SET");
+            while (qp && *qp) {
+                char *end;
+                u32 q = (u32)strtoul(qp, &end, 16);
+                u32 st = *end == ':' ? (u32)strtoul(end + 1, &end, 10) : 0;
+                OskQuestSys *qs = osk_quest_app_sys();
+                if (qs) {
+                    if (!osk_quest_is_running(qs, q)) osk_quest_start(qs, q);
+                    printf("quest set %08x stage %u: %d\n", (unsigned)q, (unsigned)st, osk_quest_set_stage(qs, q, st));
+                }
+                qp = *end == ',' ? end + 1 : NULL;
+            }
+        }
         F = osk_app_frame(&in, dt);
         osk_prof_frame_end();
         if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */
             u64 el = osk_time_us() - fs;
             if (el < 33333) osk_thread_sleep_us((u32)(33333 - el));
+        }
+        if (getenv("OSK_ACTOR_DUMP") && f == (u32)atoi(getenv("OSK_ACTOR_DUMP"))) { /* loaded actors at frame N */
+            OskActorState as[64];
+            u32 na = osk_actors_list(as, 64);
+            for (u32 k = 0; k < na; k++)
+                printf("actor %08x npc %08x pos %.0f %.0f %.0f heading %.0f deg world %08x cell %08x\n", as[k].ref_id,
+                       as[k].npc_id, (double)as[k].pos[0], (double)as[k].pos[1], (double)as[k].pos[2],
+                       (double)(as[k].heading * 57.29578f), as[k].world, as[k].cell);
+        }
+        if (getenv("OSK_GROUND_AUDIT")) { /* actor feet vs walkable surface (OskActorStats ground_*) */
+            static u32 gc, gs, gf;
+            static f32 gsm, gfm;
+            const OskActorStats *as = osk_actors_stats();
+            if (as->ground_checked && (f % 30) == 0) {
+                gc += as->ground_checked, gs += as->ground_sunk, gf += as->ground_floating;
+                if (as->ground_sunk_max > gsm) gsm = as->ground_sunk_max;
+                if (as->ground_float_max > gfm) gfm = as->ground_float_max;
+            }
+            if (f + 1 == frames)
+                printf("ground audit: %u actor checks, sunk %u (max %.1f), floating %u (max %.1f)\n", gc, gs, (double)gsm, gf,
+                       (double)gfm);
         }
         OskAppLootRequest lr;
         if (osk_app_take_loot_request(&lr)) sim_loot(&lr);
@@ -731,11 +777,23 @@ int main(int argc, char **argv) {
             if (victim) osk_actors_command(victim, OSK_ACTOR_CMD_DIE);
             printf("autoloot: killed %08x (%.0f units away) for the corpse step\n", (unsigned)victim, (double)sqrtf(best));
         }
+        {
+            const OskWorldStats *ws = osk_world_stats();
+            for (int k = 0; k < 3 && ws->res; k++)
+                if (ws->res->type[k].resident_bytes > pk_res[k]) pk_res[k] = ws->res->type[k].resident_bytes;
+            if (ws->cell_heap_used > pk_cell_heap) pk_cell_heap = ws->cell_heap_used;
+            if (ws->incomplete_ms > pk_incomplete_ms) pk_incomplete_ms = ws->incomplete_ms;
+            if (ws->lod_active > pk_lod_active) pk_lod_active = ws->lod_active;
+            if (ws->res && ws->res->budget_stalls) stall_frames++;
+            if (!first_complete_ms && ws->complete_events) first_complete_ms = ws->last_complete_ms ? ws->last_complete_ms : 1;
+        }
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
         vcs_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
+        osk_route_set_host_submit(ms_last.draws, ms_last.triangles, &ms_last.gov); /* T-SPIKE route columns */
+        osk_route_set_host_blocks(ms_last.blk_builds, ms_last.inst_draws, ms_last.inst_items); /* T-V3b / T-M2 */
         if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
             const f32 *const *cw = NULL;
             const u32 *cm = NULL;
@@ -768,6 +826,10 @@ int main(int argc, char **argv) {
                    ms_last.texture_binds, ms_last.program_changes, ms_last.material_binds, ms_last.state_changes,
                    ms_last.terrain_draws, ms_last.terrain_binds, ms_last.lod_draws, ms_last.lod_tris, ms_last.ref_draws,
                    ms_last.ref_tris, ms_last.mesh_lod_draws[0], ms_last.mesh_lod_draws[1], ms_last.mesh_lod_tris_saved);
+            printf("governor: cull radius %.2f px, LOD x%.2f, culled %u draws / %u tris, shrinking %u, predicted %.1f -> "
+                   "%.1f ms (model)\n", (double)ms_last.gov.cull_px, (double)ms_last.gov.lod_mult, ms_last.gov.culled_draws,
+                   ms_last.gov.culled_tris, ms_last.gov.scaled_draws, (double)ms_last.gov.pred_ms,
+                   (double)ms_last.gov.kept_ms);
             const OskWorldStats *ws = osk_world_stats();
             printf("world batches: tested %u visible %u (lod %u) draws %u, refs batched %u, fallbacks %u, bad tables %u, "
                    "res mesh %.1f MB\n", ws->batches_tested, ws->batches_visible, ws->batch_lod, ws->batch_draws,
@@ -789,6 +851,26 @@ int main(int argc, char **argv) {
            secs * 1000.0 / frames, (double)sum_draws / frames, max_draws);
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",
            g_creates[0], g_creates[1], g_creates[2], g_bytes / 1048576.0, g_peak / 1048576.0, g_bad_magic);
+    {
+        const OskWorldStats *ws = osk_world_stats();
+        u64 toc = 0;
+        u32 entries = 0;
+        for (u32 i = 0;; i++) { /* pak TOCs resident in CPU memory */
+            OskPak *pk = osk_pak_mounted(i);
+            if (!pk) break;
+            entries += osk_pak_entry_count(pk);
+            toc += (u64)osk_pak_entry_count(pk) * sizeof(OskPakEntry);
+        }
+        printf("T-WORLD summary: world %08x mode %d open %u us index %u KB derived %u KB | peak resident mesh %u KB tex %u KB "
+               "terrain %u KB | cell heap peak %u KB stalls %u | lod active peak %u | res failures %u gpu alloc failures %u "
+               "budget-stall frames %u borrows %u | first scene complete %u ms, longest incomplete streak %u ms, cell late events %u (max %u ms) | "
+               "paks %u, TOC entries %u = %u KB\n",
+               (unsigned)osk_world_current_form(), osk_world_mode(), ws->open_us, ws->index_bytes >> 10, ws->derived_bytes >> 10,
+               pk_res[0] >> 10, pk_res[1] >> 10, pk_res[2] >> 10, pk_cell_heap >> 10, ws->cell_heap_stalls, pk_lod_active,
+               ws->res ? ws->res->failures : 0, ws->res ? ws->res->gpu_alloc_failures : 0,
+               stall_frames, ws->res ? ws->res->budget_borrows : 0, first_complete_ms, pk_incomplete_ms, ws->cell_late_events,
+               ws->cell_late_us_max / 1000, osk_pak_mount_count(), entries, (unsigned)(toc >> 10));
+    }
     if (autoloot) {
         const OskAppItemInfo *ii = osk_app_item_info();
         OskWitemsStats ws;

@@ -47,12 +47,14 @@
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
 #include "hud/hud.h"
+#include <osk/hud.h>
 #include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
+#include "ui/racemenu.h"
 #include "ui/ui.h"
 #include "world/world.h"
 
@@ -70,9 +72,194 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
 
+static int s_hud_img[4];
+static OskHudList s_text_list; /* T-HUD scratch for menu / dialogue text in the original font */
+
+static void flush_text_list(void) {
+    for (u32 i = 0; i < s_text_list.quad_count; i++) {
+        const OskHudQuad *q = &s_text_list.quads[i];
+        if (q->image < 4) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+    }
+    s_text_list.quad_count = 0;
+}
+
+/* One line of menu text: the original $EverywhereMediumFont when hud.osk is loaded (debug font otherwise). The UI
+ * lays out on a 12x16 debug-glyph grid; the Skyrim font is narrower, so lines start at the same x. */
+static void sky_text(int x, int y, u32 rgba, const char *s) {
+    s_text_list.quad_count = 0;
+    if (osk_hud_text(&s_text_list, "$EverywhereMediumFont", 16.5f, (f32)x - 1.5f, (f32)y - 3.f, 950.f - (f32)x, 0, rgba, s) == 0)
+        flush_text_list();
+    else
+        osk_gfx_debug_text(x, y, rgba, "%s", s);
+}
+
 static void ui_text(void *user, int x, int y, u32 rgba, const char *s) {
     (void)user;
-    osk_gfx_debug_text(x, y, rgba, "%s", s);
+    sky_text(x, y, rgba, s);
+}
+
+/* ------------------------------------------------------------------ race menu (T-CHARGEN)
+ * engine/ui/racemenu over the live world, camera pinned on the player's face (osk_app_race_menu_camera). Opened by
+ * New Game, Settings > Character, or any osk_app_request_race_menu (T-QUEST's Game.ShowRaceMenu hook). Art:
+ * ux0:data/opensk/racemenu.osk (`osk-hud bake-racemenu`; its two images go to CDRAM once at boot); data: chargen.osk +
+ * chargen_tex.osk in the pak folder. Name entry: the menu's on-screen keyboard (D-pad + CROSS, TRIANGLE delete,
+ * START done). Opt-in emulator / hardware tour: ux0:data/opensk/autoracemenu.txt (skips the title, scripted presses,
+ * screenshots rm_shot_*.bmp, timing log lines "racemenu: ..."). */
+static int s_rm_img[2];
+static OskRaceMenu *s_rm;
+static OskHudList s_rm_list;
+static struct {
+    int open, art, tour, tour_done;
+    f32 t, dt_sum, dt_max;
+    u32 frames, step, shots;
+    f32 next;
+} RM;
+
+static void rm_art_load(void) {
+    OskFile f;
+    if (osk_file_open(&f, "ux0:data/opensk/racemenu.osk") != OSK_OK) {
+        OSK_LOGI("racemenu: no racemenu.osk (menu without art)");
+        return;
+    }
+    u32 n = (u32)osk_file_size(&f);
+    u8 *buf = n ? (u8 *)malloc(n) : NULL; /* kept for the process lifetime (sprite / glyph tables) */
+    int ok = buf && osk_file_read_at(&f, 0, buf, n) == (s64)n;
+    osk_file_close(&f);
+    s_rm = s_rm ? s_rm : osk_racemenu_create();
+    if (!ok || !s_rm || osk_racemenu_set_art(s_rm, buf, n, 4) != 0) {
+        OSK_LOGW("racemenu: racemenu.osk invalid (%u bytes)", (unsigned)n);
+        free(buf);
+        return;
+    }
+    const OskHudFile *h = (const OskHudFile *)buf;
+    const OskHudImage *im = (const OskHudImage *)(buf + h->images_off);
+    for (u32 i = 0; i < h->image_count && i < 2; i++) {
+        s_rm_img[i] = osk_gfx_ui_image(buf + im[i].data_off, im[i].width, im[i].height, im[i].format == OSK_HUD_IMG_A8,
+                                       im[i].filter);
+        if (s_rm_img[i] <= 0) OSK_LOGW("racemenu: image %u upload failed", (unsigned)i);
+    }
+    RM.art = 1;
+    OSK_LOGI("racemenu: art %u bytes, %u sprites, %u fonts, images %ux%u + %ux%u", (unsigned)n, (unsigned)h->sprite_count,
+             (unsigned)h->font_count, im[0].width, im[0].height, h->image_count > 1 ? im[1].width : 0,
+             h->image_count > 1 ? im[1].height : 0);
+}
+
+/* Scripted tour (autoracemenu.txt): {seconds after the previous step, buttons, screenshot}. */
+typedef struct RmStep { f32 wait; u32 press; u8 shot; const char *label; } RmStep;
+static const RmStep k_rm_tour[] = {
+    {4.f, 0, 1, "race list (Nord)"},
+    {1.5f, OSK_RM_BTN_UP, 0, "race up"},     {1.5f, OSK_RM_BTN_UP, 0, "race up"},
+    {1.5f, OSK_RM_BTN_UP, 1, "race up"},     {1.5f, OSK_RM_BTN_UP, 0, "race up"},
+    {1.5f, OSK_RM_BTN_UP, 0, "race up"},     {1.5f, OSK_RM_BTN_UP, 1, "race Argonian"},
+    {1.5f, OSK_RM_BTN_DOWN, 0, ""},          {1.5f, OSK_RM_BTN_DOWN, 0, ""},
+    {1.5f, OSK_RM_BTN_DOWN, 0, ""},          {1.5f, OSK_RM_BTN_DOWN, 0, ""},
+    {1.5f, OSK_RM_BTN_DOWN, 0, ""},          {1.5f, OSK_RM_BTN_DOWN, 1, "race Khajiit"},
+    {1.5f, OSK_RM_BTN_DOWN, 0, "race Nord"},
+    {1.5f, OSK_RM_BTN_RT, 1, "body"},
+    {1.f, OSK_RM_BTN_RIGHT, 1, "female"},    {1.5f, OSK_RM_BTN_LEFT, 0, "male"},
+    {1.f, OSK_RM_BTN_DOWN, 0, ""},           {1.f, OSK_RM_BTN_RIGHT, 0, "preset 2"},
+    {1.f, OSK_RM_BTN_DOWN, 0, ""},           {0.5f, OSK_RM_BTN_RIGHT, 0, ""}, {0.5f, OSK_RM_BTN_RIGHT, 1, "skin tone"},
+    {1.f, OSK_RM_BTN_DOWN, 0, ""},           {0.5f, OSK_RM_BTN_LEFT, 0, ""}, {0.5f, OSK_RM_BTN_LEFT, 0, "weight"},
+    {1.f, OSK_RM_BTN_RT, 0, "head"},         {1.f, OSK_RM_BTN_RIGHT, 0, ""}, {1.f, OSK_RM_BTN_RIGHT, 1, "hair"},
+    {1.f, OSK_RM_BTN_RT, 0, "face"},         {0.5f, OSK_RM_BTN_RIGHT, 0, ""}, {0.5f, OSK_RM_BTN_RIGHT, 0, "nose type"},
+    {0.5f, OSK_RM_BTN_DOWN, 0, ""},          {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.4f, OSK_RM_BTN_RIGHT, 0, ""},         {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 1, "nose height"},
+    {0.5f, OSK_RM_BTN_DOWN, 0, ""},          {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.4f, OSK_RM_BTN_RIGHT, 0, ""},         {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 1, "nose length"},
+    {1.f, OSK_RM_BTN_RT, 1, "eyes"},         {1.f, OSK_RM_BTN_START, 1, "confirm"},
+    {1.f, OSK_RM_BTN_CROSS, 1, "name entry"},
+    {0.5f, OSK_RM_BTN_DOWN, 0, ""},          {0.3f, OSK_RM_BTN_RIGHT, 0, ""}, {0.3f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.3f, OSK_RM_BTN_RIGHT, 0, ""},         {0.3f, OSK_RM_BTN_RIGHT, 0, ""}, {0.3f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.3f, OSK_RM_BTN_RIGHT, 0, ""},         {0.3f, OSK_RM_BTN_CROSS, 0, "T"},
+    {0.3f, OSK_RM_BTN_UP, 0, ""},            {0.3f, OSK_RM_BTN_LEFT, 0, ""}, {0.3f, OSK_RM_BTN_LEFT, 0, ""},
+    {0.3f, OSK_RM_BTN_CROSS, 1, "TE"},       {1.f, OSK_RM_BTN_START, 1, "done"},
+};
+
+static u32 rm_buttons(u32 b) {
+    u32 o = 0;
+    if (b & OSK_BTN_UP) o |= OSK_RM_BTN_UP;
+    if (b & OSK_BTN_DOWN) o |= OSK_RM_BTN_DOWN;
+    if (b & OSK_BTN_LEFT) o |= OSK_RM_BTN_LEFT;
+    if (b & OSK_BTN_RIGHT) o |= OSK_RM_BTN_RIGHT;
+    if (b & OSK_BTN_CROSS) o |= OSK_RM_BTN_CROSS;
+    if (b & OSK_BTN_CIRCLE) o |= OSK_RM_BTN_CIRCLE;
+    if (b & OSK_BTN_SQUARE) o |= OSK_RM_BTN_SQUARE;
+    if (b & OSK_BTN_TRIANGLE) o |= OSK_RM_BTN_TRIANGLE;
+    if (b & OSK_BTN_L) o |= OSK_RM_BTN_LT;
+    if (b & OSK_BTN_R) o |= OSK_RM_BTN_RT;
+    if (b & OSK_BTN_START) o |= OSK_RM_BTN_START;
+    return o;
+}
+
+static int s_intro_test; /* ux0:data/opensk/intro.txt: boot into New Game, race menu accepted after 5 s */
+
+/* Returns 1 while the race menu owns the pad (and the screen). */
+static int rm_frame(const OskInput *in, f32 dt) {
+    if (!RM.open) {
+        int new_game = 0;
+        if (!osk_app_take_race_menu_request(&new_game)) return 0;
+        if (!s_rm) s_rm = osk_racemenu_create();
+        if (!s_rm) return 0;
+        osk_racemenu_open(s_rm, (const OskCgLook *)osk_app_player_look(), new_game);
+        osk_racemenu_use_osk(s_rm); /* no system IME dialog yet: the menu's own keyboard */
+        osk_ui_open(OSK_UI_NONE);
+        osk_app_pause(0);
+        RM.open = 1;
+        RM.t = RM.dt_sum = RM.dt_max = 0.f;
+        RM.frames = 0;
+        RM.next = RM.tour ? k_rm_tour[0].wait : 0.f;
+        RM.step = 0;
+        OSK_LOGI("racemenu: open (%s)", new_game ? "new game" : "settings");
+    }
+    OskRaceMenuInput ri;
+    memset(&ri, 0, sizeof ri);
+    ri.pressed = rm_buttons(in->pressed);
+    ri.held = rm_buttons(in->buttons);
+    ri.lx = in->lx;
+    RM.t += dt;
+    if (RM.tour && RM.step < OSK_ARRAY_COUNT(k_rm_tour) && RM.t >= RM.next) {
+        const RmStep *st = &k_rm_tour[RM.step++];
+        ri.pressed |= st->press;
+        if (st->label[0]) OSK_LOGI("racemenu: tour %s (t=%.1f s)", st->label, (double)RM.t);
+        if (st->shot) RM.shots |= 1u; /* taken after this frame is drawn */
+        RM.next = RM.t + (RM.step < OSK_ARRAY_COUNT(k_rm_tour) ? k_rm_tour[RM.step].wait : 0.f);
+    }
+    osk_racemenu_update(s_rm, &ri, dt > 0.1f ? 0.1f : dt);
+    if (osk_racemenu_take_ime_request(s_rm)) osk_racemenu_use_osk(s_rm);
+    if (osk_racemenu_take_dirty(s_rm)) osk_app_set_player_look((const struct OskCgLook *)osk_racemenu_look(s_rm));
+    RM.frames++;
+    RM.dt_sum += dt;
+    if (dt > RM.dt_max) RM.dt_max = dt;
+    if (RM.frames % 60 == 0) {
+        const OskRaceMenuStats *ms = osk_racemenu_stats(s_rm);
+        OSK_LOGI("racemenu: frames %u avg %.2f ms max %.2f ms, layout %u us %u quads %u rects", (unsigned)RM.frames,
+                 (double)(RM.dt_sum / (f32)RM.frames * 1000.f), (double)(RM.dt_max * 1000.f), ms->build_us, ms->quads, ms->rects);
+        RM.dt_max = 0.f;
+    }
+    if (osk_racemenu_state(s_rm) == OSK_RM_DONE || (s_intro_test && !RM.tour && RM.t > 5.f)) { /* intro.txt: accept after 5 s */
+        osk_app_set_player_look((const struct OskCgLook *)osk_racemenu_look(s_rm));
+        osk_racemenu_close(s_rm);
+        osk_app_race_menu_camera(0);
+        osk_app_race_menu_closed();
+        RM.open = 0;
+        if (RM.tour) RM.tour = 0, RM.tour_done = 1; /* counts as a finished benchmark (run_done.txt, autoexit) */
+        return 0;
+    }
+    osk_app_race_menu_camera(1);
+    return 1;
+}
+
+static void rm_draw(void) {
+    osk_racemenu_build(s_rm, &s_rm_list);
+    for (u32 i = 0; i < s_rm_list.rect_count; i++) {
+        const OskHudRect *r = &s_rm_list.rects[i];
+        osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
+    }
+    for (u32 i = 0; i < s_rm_list.quad_count; i++) {
+        const OskHudQuad *q = &s_rm_list.quads[i];
+        if (q->image >= 4 && q->image < 6 && s_rm_img[q->image - 4] > 0)
+            osk_gfx_ui_quad(s_rm_img[q->image - 4], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+    }
 }
 
 /* ------------------------------------------------------------------ session (U1) */
@@ -203,8 +390,19 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         osk_ui_map_reset_discovered();
         /* T-NEWGAME: fresh quest state + the MQ101 intro (cart ride, race menu, Helgen); riverwood_start.txt = the old
          * Riverwood debug start (no intro) */
-        osk_app_new_game(!file_present("ux0:data/opensk/riverwood_start.txt"));
-        S.played = 1;
+        {
+            const int intro = !file_present("ux0:data/opensk/riverwood_start.txt");
+            osk_app_new_game(intro);
+            S.played = 1;
+            osk_app_set_player_look(NULL); /* T-CHARGEN: a new character */
+            /* the intro opens the race menu itself (MQ101 Game.ShowRaceMenu in Helgen); the debug start opens it now */
+            if (!intro) osk_app_request_race_menu(1);
+        }
+        break;
+    case OSK_UI_ACT_RACE_MENU: /* T-CHARGEN: Settings > Character */
+        osk_ui_open(OSK_UI_NONE);
+        osk_app_pause(0);
+        osk_app_request_race_menu(0);
         break;
     case OSK_UI_ACT_CONTINUE:
     case OSK_UI_ACT_LOAD: start_load(ev.slot); break;
@@ -286,7 +484,7 @@ static int boot_skip_title(void) {
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
                                         "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
                                         "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt",
-                                        "ux0:data/opensk/intro.txt"};
+                                        "ux0:data/opensk/autoracemenu.txt", "ux0:data/opensk/intro.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -362,20 +560,60 @@ static int heartbeat_fn(void *arg) {
 }
 
 static void auto_run_check(OskRouteState route, int gm) {
-    if (AUTO.done || !(AUTO.had_route || gm)) return;
+    const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
+    if (AUTO.done || !(AUTO.had_route || gm || tour)) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
     if (AUTO.had_route && !AUTO.routes_done) return;
     if (gm && !osk_gpu_matrix_done()) return;
+    if (tour && !RM.tour_done) return;
     AUTO.done = 1;
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
     osk_log_flush();
     if (AUTO.auto_exit) sceKernelExitProcess(0);
+}
+
+/* T-HUD: the baked original HUD (hud.osk from `osk-hud bake`, optional). Kept in memory for the process lifetime;
+ * its two images are copied to CDRAM once. Without the file (or with ux0:data/opensk/hud_rect.txt) the rect HUD
+ * stays in use. */
+static void hud_art_load(void) {
+    FILE *t = fopen("ux0:data/opensk/hud_rect.txt", "r");
+    if (t) {
+        fclose(t);
+        OSK_LOGI("hud: hud_rect.txt -> rect HUD");
+        return;
+    }
+    OskFile f;
+    if (osk_file_open(&f, "ux0:data/opensk/hud.osk") != OSK_OK) {
+        OSK_LOGI("hud: no hud.osk, rect HUD");
+        return;
+    }
+    u32 n = (u32)osk_file_size(&f);
+    u8 *buf = n ? (u8 *)malloc(n) : NULL;
+    if (!buf || osk_file_read_at(&f, 0, buf, n) != (s64)n || osk_hud_set_art(buf, n) != 0) {
+        OSK_LOGW("hud: hud.osk invalid (%u bytes), rect HUD", (unsigned)n);
+        osk_file_close(&f);
+        free(buf);
+        return;
+    }
+    osk_file_close(&f);
+    const OskHudFile *h = (const OskHudFile *)buf;
+    const OskHudImage *im = (const OskHudImage *)(buf + h->images_off);
+    for (u32 i = 0; i < h->image_count && i < 4; i++) {
+        s_hud_img[i] = osk_gfx_ui_image(buf + im[i].data_off, im[i].width, im[i].height, im[i].format == OSK_HUD_IMG_A8,
+                                        im[i].filter);
+        if (s_hud_img[i] <= 0) {
+            OSK_LOGW("hud: image %u upload failed, rect HUD", (unsigned)i);
+            osk_hud_set_art(NULL, 0);
+            return;
+        }
+    }
+    OSK_LOGI("hud: baked HUD %u bytes, %u sprites, %u fonts", (unsigned)n, (unsigned)h->sprite_count, (unsigned)h->font_count);
 }
 
 static void autoui_load(void) {
@@ -431,6 +669,23 @@ int main(void) {
     osk_app_default_config(&ac);
     ac.gpu = osk_gfx_gpu_api();
     ac.data_root = osk_data_root();
+    { /* T-WORLD: ux0:data/opensk/data_root.txt = another pak folder, e.g. "ux0:data/opensk_full/" for the whole-game
+       * data set (scripts/build_data_full.sh), so the slice paks in ux0:data/opensk stay untouched. Routes, the GPU
+       * matrix, logs and the main_vita triggers stay in ux0:data/opensk; app-level triggers (autodoor/autoloot/
+       * autocombat.txt) are read from the pak folder. */
+        static char root[256];
+        FILE *rf = fopen("ux0:data/opensk/data_root.txt", "r");
+        if (rf) {
+            if (fgets(root, sizeof root - 1, rf)) {
+                size_t n = strcspn(root, "\r\n \t");
+                root[n] = 0;
+                if (n && root[n - 1] != '/') { root[n] = '/'; root[n + 1] = 0; }
+                if (n) ac.data_root = root;
+            }
+            fclose(rf);
+            OSK_LOGI("app: pak folder %s (data_root.txt)", ac.data_root);
+        }
+    }
     /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
     osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
     { /* T-E6: LOD switch distances (cells) for hardware A/B, e.g. "5 8 32"; T-L1: optional 4th = LOD radius (cells) */
@@ -446,6 +701,8 @@ int main(void) {
         FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
         if (of) ac.occlusion_on = 1, fclose(of);
     }
+    hud_art_load();
+    rm_art_load(); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {
@@ -492,8 +749,13 @@ int main(void) {
     }
     autoui_load();
     capture_load();
+    if (file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
+        RM.tour = 1;
+        osk_app_request_race_menu(1);
+        OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
+    }
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
-    const int intro_test = file_present("ux0:data/opensk/intro.txt");
+    const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
         osk_app_new_game(1);
         S.played = 1;
@@ -551,7 +813,9 @@ int main(void) {
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
         }
 
-        if (!osk_ui_active() && osk_app_magic_menu_open()) {
+        if (rm_frame(&in, dt)) {
+            memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
+        } else if (!osk_ui_active() && osk_app_magic_menu_open()) {
             /* M1 magic menu: it owns the pad (app_magic.c closes it on CIRCLE / START); SELECT also closes it, and no
              * free camera / inventory / pause menu opens underneath */
             if (in.pressed & OSK_BTN_SELECT) osk_app_magic_menu(), S.sel_chord = 1;
@@ -638,12 +902,18 @@ int main(void) {
         if (osk_ui_active() && fade < 0.45f) fade = 0.45f;
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};
-        if (osk_ui_active()) {
+        if (RM.open) {
+            rm_draw();
+        } else if (osk_ui_active()) {
             osk_ui_draw(&ud, &ctx);
         } else {
             const OskHudList *gh = quiet ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
                                                                     * so it always fits the text quad budget */
             if (gh) {
+                for (u32 i = 0; i < gh->quad_count; i++) { /* T-HUD baked art + Skyrim-font glyphs */
+                    const OskHudQuad *q = &gh->quads[i];
+                    if (q->image < 4) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+                }
                 for (u32 i = 0; i < gh->rect_count; i++) {
                     const OskHudRect *r = &gh->rects[i];
                     osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
@@ -693,7 +963,12 @@ int main(void) {
                         osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
                                            (int)i == dv->selected ? ">" : " ", dv->choices[i]);
                 } else if (dv->subtitle) {
-                    osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
+                    /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
+                    s_text_list.quad_count = 0;
+                    if (osk_hud_anchor_text(&s_text_list, "text_subtitle", 0, dv->subtitle) == 0)
+                        flush_text_list();
+                    else
+                        osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
                 }
             }
             const OskAppRaceMenu *rm = osk_app_race_menu(); /* T-NEWGAME placeholder character creation */
@@ -711,6 +986,12 @@ int main(void) {
         if (gm) osk_gpu_matrix_post();
         OSK_ZONE_END();
         osk_prof_frame_end();
+        if (RM.shots) { /* T-CHARGEN tour screenshot of the frame just drawn */
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/rm_shot_%02u.bmp", (unsigned)RM.step);
+            OSK_LOGI("racemenu: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+            RM.shots = 0;
+        }
 
         if (CAP.on && !CAP.settled) {
             const OskWorldStats *ws = osk_world_stats();

@@ -1917,3 +1917,577 @@ the 2026-12-08 20:59 run (26.5) but was 28.3 at 00:48. The Vita ran out of power
 reported it "back on"), so the 00:48–01:16 runs were most likely on a nearly flat battery: their absolute ms are
 ~1.8–4.5 ms high; their within-run deltas still hold. **approach_peak is ≈ 31.9 ms GPU, under the 33 ms budget.**
 Keep the Vita on the charger for absolute numbers; always compare within one run.
+
+## 2026-12-09 — Baked original HUD on HARDWARE (same-build A/B, 70565ab)
+
+Hypothesis: the baked HUD (hud.osk art + glyph quads on the text pass) costs < 0.5 ms on the Vita.
+Runs: bench/hardware/engine_20261209_0736_70565ab_hudart (baked HUD) then engine_20261209_0741_70565ab_hudrect
+(`hud_rect.txt=1`: old rect HUD), same eboot and session, back to back. engine_20261209_0732_211a80d_hudart is the
+first baked-HUD run (approach 82 → 89 unsampled hitches across the 211a80d/70565ab pair: run-to-run noise).
+
+| route | avg ms art / rect | unsampled avg art / rect | unsampled hitches art / rect |
+|---|---|---|---|
+| riverwood_approach | 39.32 / 38.62 | 36.78 / 36.08 | 82 / 66 |
+| riverwood_whiterun_flythrough | 36.91 / 36.19 | 34.54 / 33.88 | 43 / 28 |
+| riverwood_walk | 35.15 / 35.15 | 32.98 / 32.94 | 13 / 9 |
+| riverwood_bridge_idle | 34.50 / 34.50 | 32.23 / 32.23 | 0 / 0 |
+| riverwood_interior | 33.53 / 33.59 | 31.84 / 31.91 | 0 / 0 |
+| whiterun_plains_vista | 33.98 / 33.98 | 31.95 / 31.94 | 1 / 0 |
+
+Measurement: no cost where the GPU has headroom (bridge, interior, vista identical); +0.7 ms avg on the two GPU-bound
+routes (approach, flythrough), where every extra blended pixel lands on a frame already over budget. Run order is not
+counterbalanced (art ran first), so part of it may be drift. Decision: keep the baked HUD (the goal requires the
+original look); its cost goes into the T-SPIKE frame-cost governor budget rather than a HUD cut. Follow-up: trim the
+art quads (the compass frame and meter backgrounds are mostly transparent texels).
+
+## 2026-12-09 — Actors grounded on the walkable surface they stand on (HOST)
+
+Hypothesis: NPCs "clip into the ground" because `ground_z` took the terrain height first, so an actor standing on a
+plank walkway, dock, bridge or porch was put on the terrain under it; and placed actors whose floor streamed in later
+were never re-grounded.
+Implementation (engine/actor/actor.c): `ground_z` casts down from 32 units above the feet and takes the first walkable
+hit (normal z > 0.5; steep hits such as rails are skipped, up to 3), with the terrain height (only if not above the
+step) as the fallback. Standing actors (idle / face / turn, no path, no furniture, no combat) re-probe once a second,
+staggered; near their placement spot they probe from the placed z. The 48-unit snap limit stays (64 pulled Alvor off
+his forge platform: test_actor_data caught it).
+Measurement (new ground audit: every 30 frames, a ray 40 up / 80 down per actor; `OskActorStats.ground_*`,
+`OSK_GROUND_AUDIT=1 osk-sim --data ~/OpenSK-Vita-data/ --frames 1800`, Riverwood spawn):
+
+| | actor checks | sunk > 2 units | floating > 4 units |
+|---|---|---|---|
+| before | 492 | 168 (max 37.8) | 21 |
+| after | 476 | 4 (max 36.4) | 0 |
+
+The 4 left are single-sample transients (an actor stepping off a walkway edge), each seen once in 60 samples.
+Cost: one extra ray per standing actor per second plus one audit ray per actor per 30 frames (stats only).
+Decision: keep. HARDWARE check pending in the next run (look at Riverwood's sawmill walkway and the bridge).
+
+## 2026-12-09 — T-SPIKE: frame-time spikes (hitch attribution, frame-cost governor, sliced grass builds; HOST + EMULATOR + PREDICTED; no hardware)
+Branch `t3/reduce-frame-hitches` (base 3c15417). No new HARDWARE numbers: everything measured below is HOST or
+EMULATOR; HARDWARE effects are PREDICTED with the method stated.
+
+**Hypothesis.** After T-P3/T-P4 (async log, no game-thread sync IO, prewarmed programs), the remaining hitches are GPU
+over-budget frames, not CPU events. A per-frame cost governor that drops the smallest objects first should remove
+most of them. Slicing grass chunk builds should remove the largest CPU spike that is left.
+
+**Attribution (HARDWARE c79ae2a route CSVs, unsampled frames; hitch = frame > 1.5 × median; route.c classes).**
+
+| route | unsampled hitches | gxm_stall | gpu_wait | other | cpu_sim / sync_io / log_write / program | GPU-sample frames (excluded) | what they are |
+|---|---|---|---|---|---|---|---|
+| riverwood_approach | 73 | 68 | 3 | 1 | 0 / 0 / 0 / 0 | 22 | 55–72 ms frames at t = 5–10 s, 2,000–2,400 draws / 580–680k tris: sceGxmDraw blocks with the GPU still on the previous frame |
+| riverwood_whiterun_flythrough | 38 | 6 | 22 | 1 | 0 | 27 | 50 ms frames (vsync quantisation) at 1,500–1,900 draws / 480–560k tris |
+| riverwood_walk | 12 | 0 | 12 | 0 | 0 | 14 | same 33/50 alternation as the flythrough |
+| whiterun_plains_vista | 1 | 0 | 1 | 0 | 0 | 20 | — |
+| riverwood_bridge_idle | 0 | — | — | — | 0 | — | fixed 1,140 draws, model 33.5 ms |
+| riverwood_interior | 0 | — | — | — | 0 | — | — |
+
+- CPU zone maxima on the same run (relevant for 40/60 fps, not hitches at 30): grass 10.4 ms (flythrough, a whole
+  chunk build), world 5.5, actors 3.2, stream 2.4, residency 1.75, quest 1.7.
+- Cost model (113 route GPU samples, interior excluded): `scene_ms = 7.2 + 8.54 µs × draws + 35.4 ns × tris`, rms 1.89 ms.
+  It predicts the matrix poses within 2 ms: approach_peak 48.8 vs 46.9, bridge 34.7 vs 34.66, overlook 31.7 vs 30.3,
+  meadow 26.7 vs 27.25, vista 26.2 vs 25.3. Scene ≈ CPU submit + GPU after the last draw, so per-draw CPU submission is
+  on the GPU's critical path.
+- Lateness (frame > 40 ms) by model cost, all non-interior unsampled frames:
+
+  | model ms | ≤ 30 | 30–33 | 33–34 | 34–35 | 35–36 | 36–37 | 37–38 | 38–40 | 40–45 | ≥ 45 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | frames | 1,067 | 258 | 988 | 83 | 73 | 102 | 69 | 180 | 275 | 187 |
+  | late | 0.9% | 1.2% | 0.4% | 4.8% | 1.4% | 5.9% | 23% | 27% | 16% | 59% |
+
+  Check: applied to the same CSVs it gives 125 / 89 / 22.5 / 5.4 / 3.5 expected late frames against 116 / 95 / 27 / 6 / 2
+  measured (approach / flythrough / walk / vista / bridge).
+
+**Implementation.**
+- `engine/gfx/gfx_governor.h`: header-only policy, shared by Vita gfx_submit.c and osk-sim's mock submit.
+  - It predicts the frame with the model above.
+  - It drops static full-detail meshes (opaque and alpha-test passes) whose projected radius is under a threshold,
+    taken from a 0.25 px histogram. Objects in [thr, 1.5 thr] shrink about their sphere centre instead of popping.
+  - The threshold rises ≤ 0.5 px/frame and falls ≤ 0.05 px/frame.
+  - At max_px it raises the per-mesh LOD threshold multiplier (up to ×2).
+  - Defaults: budget 34 ms, 1–6 px, LOD ×2.
+  - Contract: INTERFACES.md "T-SPIKE".
+- Grass chunk builds are time-sliced (`build_slice_us` 1500), covering placement expand (per row) and vertex generation
+  (every 8 instances). The payload alignment gaps are now zeroed, so payloads are deterministic.
+- GXM ring sizes are A/B knobs (defaults unchanged).
+- Route CSV `gov_*` columns, summary `governor` block; HOST `draw_calls`/`triangles` now from the mock submit.
+
+**Test.**
+- `test_gfx_governor` (policy); ctest 61/61 pass; check_no_gl OK; host + Vita builds clean.
+- Grass: `OSK_GRASS_HASH=1` flythrough, whole (0) vs 30 µs slices, twice each: all 40 chunk payloads byte-identical,
+  sliced builds take 1–4 frames. Before the gap zeroing, whole builds themselves differed run to run in the alignment
+  padding only (`mesh_alloc` memory is not cleared; the GPU never reads it).
+- EMULATOR (Vita3K, muted, correctness only) approach + flythrough: governor log line, gov columns active, routes
+  finish, 0 hitches, no new errors. The `|C|` write-protect lines at start are the known Vita3K noise.
+
+**Measurement.**
+- HOST (osk-sim, same binary, `OSK_GOVERNOR=0` vs default). Model ms is the cost of what is drawn. Expected late frames
+  use the HARDWARE lateness table per frame:
+
+  | route | draws off → on (avg / max) | tris avg off → on | model ms off (avg / p95 / max) | model ms on | frames > 34 ms | expected late frames |
+  |---|---|---|---|---|---|---|
+  | riverwood_approach | 1,506 / 2,395 → 1,303 / 1,964 | 503k → 466k | 37.9 / 50.2 / 51.8 | 34.8 / 44.8 / 45.4 | 370 → 304 | 131 → 63 |
+  | riverwood_whiterun_flythrough | 1,450 / 2,199 → 1,302 / 1,830 | 413k → 372k | 34.2 / 44.7 / 48.2 | 31.5 / 39.4 / 41.4 | 432 → 283 | 93 → 38 |
+  | riverwood_walk | 1,146 / 1,663 → 1,046 / 1,473 | 439k → 414k | 32.5 / 39.1 / 40.7 | 30.8 / 36.0 / 38.2 | 193 → 74 | 24 → 8 |
+  | whiterun_plains_vista | 741 / 882 (unchanged) | 380k | 27.0 / 29.8 / 29.8 | same | 0 | 5.6 |
+  | riverwood_bridge_idle | 1,140 (unchanged) | 473k | 33.7 | same | 0 | 3.6 |
+  | riverwood_interior | 270 / 422 (unchanged) | 59k | 11.6 / 13.1 / 13.7 | same | 0 | 6.2 |
+
+  - HOST off matches HARDWARE draw counts: approach avg 1,506 vs 1,503, max 2,395 vs 2,397. HOST frame times are paced
+    by the mock GPU and barely move: approach 37.28 → 37.17 ms avg, flythrough 37.06 → 36.93 (off → on).
+  - Variant `OSK_GOVERNOR="34 8 3"` (8 px, LOD ×3): approach 131 → 35 expected late frames (model max 41.6), flythrough
+    93 → 25, walk 24 → 5.
+  - `bench_slice --compare` flags `triangles` as a regression on every HOST route. This is a column change, not a
+    regression: the HOST baselines have triangles = 0 (the column was empty on HOST before T-SPIKE). Baselines were
+    not updated.
+- EMULATOR same build, governor off vs on. Draws and model ms match HOST within 1% (shared header):
+  - approach: 1,507 → 1,304 draws, model 37.9 → 34.9 ms.
+  - flythrough: 1,448 → 1,300 draws, model 34.2 → 31.5 ms.
+  - Renderer CPU: `sort_us` +125…+210 µs (eligibility + projected radius), `draw_us` −420…−510 µs, so route CPU avg
+    6.41 → 5.85 ms (approach) and 6.03 → 5.70 ms (flythrough). EMULATOR CPU times are relative only.
+- EMULATOR grass, flythrough, `grass_slice.txt` 0 vs default:
+  - grass_ms max 9.30 → 5.10, p99 4.20 → 1.75. Frames > 2 ms: 23 → 4.
+  - Whole builds took 7.0–7.4 ms in one frame. Sliced builds ran 2–5 frames, step max 4.1 ms, on the first build only
+    (likely JIT warm-up).
+  - The 4 remaining frames > 2 ms show the same values with slicing off, so they are other grass-zone work.
+
+**PREDICTED HARDWARE effect** (method: HARDWARE c79ae2a lateness-by-model-cost table applied per frame to HOST route
+draw lists with the governor off and on; validated above on the HARDWARE CSVs themselves):
+- Default governor: expected late (> 40 ms) frames −52% approach (131 → 63), −59% flythrough (93 → 38), −67% walk
+  (24 → 8); vista / bridge / interior unchanged (never over budget). At one extra vblank (16.7 ms) per late frame, that
+  is about −1.7 ms avg frame time on the approach and −1.2 ms on the flythrough.
+- The approach peak (model 45 ms with the default levers) stays over budget. Only the "34 8 3" variant gets close
+  (41.6 ms max).
+- Renderer CPU: −0.3…−0.6 ms per frame at 1,300–1,500 draws (EMULATOR ratio). That is separate from the model-cost cut
+  above: ~200 fewer draws ≈ 1.7 ms of model cost.
+- Grass: the game-thread grass spike (HARDWARE max 10.4 ms) should drop to about the slice (1.5 ms) plus one placement
+  row / 8 instances plus the layout + mesh_create. PREDICTED ≤ 3 ms; to confirm with the `grass: build ... step max`
+  log line.
+- 40 / 60 fps: the governor alone cannot get there. At the bridge (1,140 draws, 473k tris, model 33.7 ms, nothing
+  under 1 px), a 25 ms budget needs −8.7 ms of model cost. That needs per-draw CPU cost (T-V3b) or draw merging, not
+  culling.
+
+**Decision.**
+- Governor ON by default (budget 34, 1–6 px, LOD ×2) pending the HARDWARE A/B below. Revert with
+  `gfx_governor.txt=0`.
+- Grass slicing ON (1500 µs).
+- Ring knobs: diagnostics only.
+- Visual cost is not yet measured on images: objects ≤ 6 px radius shrink and drop, and LOD coarsens only while the
+  frame is over budget. The HARDWARE run should include a look at the approach.
+- HARDWARE commands: HANDOFF.md "T-SPIKE".
+
+## 2026-12-09 — T-WORLD: the whole Skyrim open world, interiors and every worldspace (HOST + EMULATOR; no hardware)
+
+Branch t3/scale-tamriel-world-data. The data is a separate folder, `~/OpenSK-Vita-data-full` (scripts/build_data_full.sh).
+The slice in ~/OpenSK-Vita-data is unchanged.
+
+**Hypothesis.** The formats and the engine were sized for the Riverwood–Whiterun slice (12×14 cells, 168 cells, 6 MB
+world index pak). Whole-game data needs:
+- converter support for whole worldspaces, child worlds and every interior;
+- an engine whose index, LOD selection, memory budgets and pak readers scale to 11k+ cells and a 4 GB data folder
+  without leaving the Vita budgets.
+
+**Implementation.**
+- Converter:
+  - `osk-world --whole/--all-worlds/--exclude-worlds/--exclude-pak/--list-worlds`: several worldspaces into one pak;
+    child worlds reuse Tamriel's terrain keys.
+  - .btr LOD blocks without their diffuse texture are no longer indexed: 191 vanilla Markarth .btr drew white.
+- `scripts/build_data_full.sh`:
+  - world, worlds and interior passes;
+  - meshes/textures from every pass's lists (plus sky + grass prefixes);
+  - collision, navmesh for all worldspaces, textail;
+  - APFS clones of the region-independent paks.
+- Engine:
+  - O(n log n) LOD index sort;
+  - world open stats;
+  - `worlds.osk` mount;
+  - shared mesh/texture residency budget;
+  - cached residency dropped on a worldspace switch;
+  - `data_root.txt` pak folder on the Vita;
+  - route `world` / matrix `world=`;
+  - osk-sim `OSK_BUDGETS` + `T-WORLD summary`;
+  - `scripts/world_full_sweep.sh`;
+  - 3 routes in `bench/routes_full`.
+- Size limits checked: the pak TOC offsets and entry offsets are u64; the biggest payload is 12 MB (u32 size); Vita
+  reads take a 64-bit SceOff; the PakWriter position is u64. No format change and no version bump.
+
+**Data (built in ≈ 25 s with warm converter caches; totals in bytes):**
+
+| pak | full | slice | contents |
+|---|---|---|---|
+| world_tamriel.osk | 329,741,304 | 6,082,583 | 11,186 cells, 250,832 refs, 2,973 LOD entries, 329 tree LOD blocks (40,839 instances), 495 door links |
+| worlds.osk (new) | 120,038,019 | (world_whiterun 940,594) | 33 worldspaces (all but Tamriel and 3 test/FX worlds), 10,094 payloads |
+| interiors.osk | 44,798,674 | 1,294,365 | all 590 interior cells (= every CELL in Skyrim.esm's interior group), 400,482 refs, 976 door links, 0 unresolved |
+| meshes.osk | 639,090,603 | 357,346,121 | 11,955 meshes (0 failed; 5 referenced paths missing in vanilla) |
+| textures.osk | 744,638,887 | 592,374,975 | 9,335 textures |
+| collision.osk | 62,689,105 | 15,833,380 | 6,247 |
+| navmesh.osk | 134,741,876 | 3,814,987 | 6,794 (Tamriel + all worldspaces + interiors) |
+| textures_tail.osk | 1,989,838 | | |
+| everything else (cloned from the slice) | 1,986,687,719 | | records, scripts, actors*, anims, sounds, music, voices, voices_generic (841 MB) |
+| **folder** | **4,064,416,025** (3.22 GB without voices_generic) | | 25 paks, 85,266 TOC entries = 2.6 MB of TOC resident |
+
+**Measurement 1: world open (HOST).**
+- Tamriel index: 221 KB read plus 135 KB derived; grid 119 × 94.
+- Open takes 236–702 µs HOST (EMULATOR 4.6 ms, not a timing).
+- WindhelmWorld index 21 KB + 34 KB derived. Blackreach 6 + 6 KB.
+- Cell heap peak 110–489 KB.
+
+**Measurement 2: 21 locations, HOST** (osk-sim `--pose`, mock GPU, card storage model, Vita budgets mesh 31 / tex 52
+/ terrain 5 MB, 450 frames, `scripts/world_full_sweep.sh`, final build):
+| location | world | draws | tris | lod draws / tris | peak mesh / tex / terrain MB | cell heap KB | missing payloads | first complete ms | longest incomplete ms | late cells (max ms) | budget-stall frames |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| riverwood_bridge | 0 | 1183 | 534059 | 78 / 202943 | 26.8 / 45.4 / 3.6 | 262 | 2 | 6764 | 6728 | 9 (980) | 0 |
+| bleak_falls_ext | 0 | 964 | 566150 | 87 / 233247 | 22.1 / 32.3 / 3.6 | 164 | 0 | 5150 | 5115 | 11 (939) | 0 |
+| helgen | 0 | 898 | 521451 | 97 / 222330 | 32.3 / 46.7 / 3.6 | 410 | 1 | 8659 | 8623 | 9 (1351) | 0 |
+| falkreath | 0 | 738 | 364429 | 90 / 143297 | 25.4 / 37.9 / 3.6 | 335 | 2 | 5256 | 5220 | 9 (1244) | 0 |
+| high_hrothgar | 0 | 538 | 433316 | 72 / 201673 | 20.4 / 31.4 / 3.6 | 110 | 0 | 5056 | 5022 | 9 (546) | 0 |
+| throat_of_the_world | 0 | 267 | 340738 | 68 / 229710 | 20.0 / 31.7 / 3.6 | 130 | 0 | 4660 | 4623 | 16 (688) | 0 |
+| whiterun_ext | 0 | 958 | 457512 | 72 / 181383 | 25.4 / 46.5 / 3.6 | 284 | 1 | 7644 | 7608 | 10 (1130) | 0 |
+| solitude_ext | 0 | 1232 | 420776 | 79 / 125811 | 24.1 / 39.2 / 3.6 | 226 | 3 | 5444 | 5410 | 8 (759) | 0 |
+| morthal | 0 | 1400 | 493873 | 81 / 110294 | 25.1 / 42.5 / 3.6 | 278 | 2 | 6204 | 6169 | 12 (1024) | 0 |
+| dawnstar | 0 | 506 | 249054 | 46 / 69089 | 23.8 / 41.9 / 3.6 | 222 | 0 | 5229 | 5191 | 9 (1081) | 0 |
+| winterhold | 0 | 1183 | 401510 | 30 / 78915 | 23.5 / 37.8 / 3.6 | 241 | 0 | 5528 | 5487 | 10 (1066) | 0 |
+| windhelm_ext | 0 | 1080 | 403605 | 85 / 143364 | 21.9 / 48.6 / 3.6 | 266 | 1 | 5606 | 5564 | 11 (1153) | 0 |
+| riften_ext | 0 | 1264 | 434452 | 76 / 69919 | 25.7 / 42.1 / 3.6 | 326 | 1 | 6908 | 6871 | 12 (1197) | 0 |
+| markarth_ext | 0 | 595 | 268995 | 29 / 48653 | 20.3 / 50.3 / 3.6 | 195 | 1 | 5132 | 5098 | 9 (1012) | 0 |
+| solitude_city | 0x37EDF | 201 | 174433 | 45 / 73958 | 28.4 / 33.9 / 1.0 | 240 | 2 | 3700 | 3663 | 5 (720) | 0 |
+| windhelm_city | 0x1691D | 665 | 297945 | 65 / 97101 | 34.3 / 43.6 / 1.1 | 247 | 4 | 6146 | 6112 | 8 (903) | 0 |
+| riften_city | 0x16BB4 | 710 | 233841 | 52 / 57441 | 24.4 / 40.3 / 0.7 | 219 | 1 | 6356 | 6320 | 10 (1085) | 0 |
+| markarth_city | 0x16D71 | 1912 | 434478 | 0 / 0 | 15.5 / 39.9 / 2.2 | 217 | 1 | 4856 | 4821 | 9 (1017) | 0 |
+| whiterun_city | 0x1A26F | 1314 | 510063 | 56 / 133274 | 29.2 / 43.2 / 2.0 | 211 | 2 | 6310 | 6273 | 10 (1017) | 0 |
+| blackreach | 0x1EE62 | 1354 | 342453 | 0 / 0 | 13.5 / 20.4 / 2.5 | 344 | 0 | 3558 | 3523 | 9 (1153) | 0 |
+| sovngarde | 0x2EE41 | 1917 | 412032 | 29 / 28865 | 9.0 / 31.2 / 3.6 | 258 | 0 | 3529 | 3491 | 11 (904) | 0 |
+
+- draws / tris are second-half averages. `first complete` is a cold boot followed by a teleport, under the card model.
+- `late cells` count cells whose content appeared after they were visible (max = time since init).
+- Every missing payload is also missing in vanilla:
+  - `textures/err` and `textures/nor`, which are referenced paths;
+  - Windhelm `whicedecal01(_n).dds`;
+  - `stockadebarricade01.nif`, which has no static geometry (the same in the slice).
+- Before the shared budget (separate per-type budgets): Helgen had 122 budget-stall frames and windhelm_city 228,
+  both with mesh pinned at 31 MB. With it: 0 everywhere; windhelm_city borrows 161 times (mesh peaks at 34.3 MB) and
+  Helgen 69 times. Without the budgets, windhelm_city wants 34.4 MB mesh + 45.5 MB tex.
+
+**Measurement 3: whole-map routes, HOST** (card model, Vita budgets; bench/routes_full; shared budget vs
+`OSK_RES_SHARED=0`):
+
+| route | what | draws avg | peak mesh/tex/terr MB | cell settle avg / p50 / p90 / max ms | longest incomplete ms | late req | placeholder draws | budget-stall frames (shared / separate) |
+|---|---|---|---|---|---|---|---|---|
+| eastmarch_gallop | free cam ~1,100 u/s (≈ 2× a galloping horse), 33 s, Eastmarch toward Windhelm | 623 | 31.0/51.2/5.0 | 3233 / 640 / 8787 / 9522 | 6637 | 26 | 0 | 168 / 169 |
+| solitude_approach | 31 s, Haafingar coast up to the Solitude arch | 518 | 34.6/51.3/5.0 | 4743 / 600 / 14902 / 15703 | 10957 | 31 | 0 | 132 / 241 |
+| riften_city_flyover | `world 0x16BB4`: travels Tamriel → RiftenWorld (cache drop: 17 items), 28 s loop over the city | 683 | 25.6/43.6/0.7 | 36 / 35 / 38 / 38 | 184 | 0 | 0 | 0 / – |
+
+- sync_io_route is 0 on the Tamriel routes. On the flyover it is 2: the RiftenWorld index read when a route enters
+  the world without a door, so there is no door-destination prefetch.
+- The streaming metrics are equal within noise between the shared and separate budgets.
+- Under the card model the long p90 settle times are the cold start, when the whole 5×5 + LOD set loads at once (io
+  busy 8.9 s of 33 s on the gallop). After that, cells arriving at ~1,100 u/s settle with a median of ~0.6 s.
+
+**Measurement 4: EMULATOR** (Vita3K via scripts/vita3k_run.sh, muted; full paks through
+`data_root.txt = ux0:data/opensk_full/`, which held symlinks and is removed again; correctness only, no timings).
+- gpu_matrix with 6 poses: throat_vista, solitude_ext, markarth_ext, windhelm_city `world=1691D`, blackreach
+  `world=1EE62`, palace_kings `cell=1677C`.
+  - Every pose travels and renders: 267 / 1,233 / 583 / 657 / 1,355 / 663 draws, matching HOST.
+  - Window captures (kept out of git): Windhelm streets, the Solitude palace as distant LOD, and the Palace of the
+    Kings hall with NPCs look correct.
+- **Found: CDRAM fragmentation after long-range travel.**
+  - Before the fix, windhelm_city (after three Tamriel teleports):
+    - 99 failed GPU allocations and 349 requests left pending;
+    - CDRAM 69 of 80 MB used, but the largest free block was 472 KB (main pool 341 KB);
+    - Blackreach: 120 failures.
+  - The same pose from a cold start: 0 failures, and meshes borrow up to 35.1 MB.
+  - Separate per-type budgets (res_shared_budget.txt = 0): the same 98 / 117 failures, so the shared budget is not
+    the cause.
+  - Fix: on an exterior worldspace switch, drop every cached (unreferenced) residency item; the switch drops 914 and
+    925 items, in ~1 ms on the emulator. After the fix:
+    - **0 failed GPU allocations at every pose**;
+    - windhelm_city: 0 pending, the same residency as the cold start;
+    - Blackreach: CDRAM 55 of 80 MB used, largest free block 3.9 MB.
+  - Within Tamriel, teleports (Throat → Solitude → Markarth) leave the largest free CDRAM block at 0.5–1.0 MB with 0
+    failures. Same-world fast travel does not drop the cache yet; watch for this on HARDWARE.
+- The runner's exit code 1 comes from Vita3K's "write protected region was valid" messages, which appear in 48 of the
+  56 earlier OpenSK Vita3K runs; the app finished and exited normally.
+
+**Measurement 5: slice regression check, HOST** (`scripts/bench_slice.sh host --compare`, slice paks, default host
+budgets).
+- 4 of 5 routes: OK.
+- riverwood_interior flags `tex_resident_kb` +35.1% (28,269 vs 20,930 KB, baseline fe290ed). The merge-base build
+  (before T-WORLD) gives exactly the same value, so this is older baseline drift, not this task. The baseline was not
+  updated.
+
+**Decision.**
+- Keep the full set as an opt-in data folder (`data_root.txt`); the slice stays the default.
+- Shared mesh/texture budget: ON by default. It is neutral on the routes and removes all stall frames at dense
+  cities. HARDWARE A/B: `res_shared_budget.txt=0`.
+- Cache drop on a world switch: ON by default. It removes the EMULATOR alloc failures. A/B: `world_keep_cache.txt`.
+- PREDICTED: every location fits the Vita budgets. The shared budget caps mesh + texture at 83 MB (the highest sum of
+  the separate mesh and texture peaks is 79.0 MB, at Helgen) and terrain at 5 MB. EMULATOR: 0 failed GPU allocations after the cache-drop fix.
+- Open questions for HARDWARE:
+  - card streaming at speed (cold-start settle of 5–11 s under the card model);
+  - frame time at Solitude, Morthal and Markarth city (1,232–1,912 draws).
+
+## 2026-12-09 — T-SPIKE on HARDWARE: frame-cost governor + sliced grass builds (same-build A/B, 6ed4702)
+
+Hypothesis (T-SPIKE PREDICTED): the governor removes about half of the late frames on the GPU-bound routes; sliced
+grass builds cut the flythrough grass spike from ~10 ms to ≤ 3 ms.
+Runs, one session on the charger, in order (bench/hardware/engine_20261209_*_6ed4702_*):
+spike_gov_off (`gfx_governor.txt=0`), spike_gov_on (default: budget 34, 1–6 px, LOD ×2), spike_gov_agg (`34 8 3`),
+spike_grass_whole (`grass_slice.txt=0`, governor default), spike_gov_off2 (control again; it brackets the drift).
+
+Unsampled frames (no GPU timing samples) — avg ms / p99 ms / max ms / hitches (> 1.5 × median), draws avg:
+
+| route | off | on (default) | aggressive | off2 |
+|---|---|---|---|---|
+| riverwood_approach | 36.71 / 70.78 / 71.86 / **83**, 1506 | 32.57 / 44.53 / 52.20 / **2**, 1305 | 32.38 / 42.15 / 50.09 / **1**, 1215 | 35.87 / 63.26 / 66.77 / **67**, 1506 |
+| riverwood_whiterun_flythrough | 34.11 / 50.09 / 68.66 / **25**, 1444 | 32.84 / 50.05 / 66.78 / **15**, 1297 | 32.48 / 50.05 / 50.05 / **5**, 1246 | 33.96 / 50.08 / 54.41 / **36**, 1444 |
+| riverwood_walk | 32.92 / 50.08 / 50.09 / **10**, 1149 | 32.15 / 33.97 / 46.16 / **0**, 1051 | 32.23 / 39.87 / 50.05 / **1**, 1007 | 33.16 / 50.05 / 50.09 / **10**, 1149 |
+| whiterun_plains_vista | 31.96 / 33.41 / 50.05 / 1, 736 | 32.02 / 33.91 / 50.08 / 3, 736 | 32.00 / 33.90 / 50.04 / 0, 736 | 32.00 / 33.87 / 50.06 / 1, 736 |
+| riverwood_bridge_idle | 32.22 / 33.42 / 45.63 / 0, 1140 | 32.22 / 33.41 / 45.24 / 0 | 32.22 / 33.41 / 45.67 / 0 | 32.22 / 33.41 / 45.75 / 0 |
+| riverwood_interior | 31.88 / 33.41 / 33.92 / 0, 269 | 31.90 / 33.41 / 33.96 / 0 | 31.88 / 33.40 / 33.87 / 0 | 31.88 / 33.40 / 33.93 / 0 |
+
+Grass zone (hitch_attribution.zones.grass, flythrough): max 2.23 (off) / 2.35 (on, sliced) / **10.43 (whole builds)** /
+2.31 (off2) ms; p95 1.6 sliced vs 2.8 whole. Approach 1.8 vs 4.4 ms, walk 1.6 vs 3.1 ms.
+
+Measurement: the governor beats the prediction. Approach unsampled hitches 83 / 67 → 2, walk 10 / 10 → 0, flythrough
+25 / 36 → 15 (aggressive 5). Approach p99 70.8 → 44.5 ms, unsampled avg −3.3 to −4.1 ms. vista / bridge / interior are
+unchanged (bridge draws identical: never over budget). The governor culls on every frame of approach / flythrough
+(145–200 draws avg), on 406 of 421 walk frames. Grass slicing does what it predicted: max 10.4 → 2.4 ms.
+Decision: keep both on by default. The remaining M1 misses are flythrough 50 ms frames (15) and vista (1–3).
+Next: compare the aggressive setting's visual cost (8 px objects, LOD ×3) with screenshots of the approach before
+making it the default; T-M2 (per-draw CPU, draw merging) for the rest.
+## 2026-12-09 — T-V3b submit CPU + T-M2 static instancing (HOST + EMULATOR + PREDICTED; no hardware)
+
+Branch `t3/reduce-draw-cost` (base 6ed4702). Goal (M2, 40 fps = 25 ms): cut the CPU cost per draw of the submit and the
+number of draws, with no visible change. Every part has an A/B switch (INTERFACES "Submit CPU cuts + static
+instancing"). HOST = osk-sim mock submit on the dev Mac (counts). EMULATOR = Vita3K (correctness; its CPU timings are
+JIT timings, indicative only). PREDICTED = the HARDWARE-fitted cost model `7.2 ms + 8.54 µs × draws + 35.4 ns × tris`
+(gfx_governor.h; scene = CPU submit + GPU tail). No HARDWARE numbers: the lead runs the commands in HANDOFF.
+
+### Hypothesis
+
+- HARDWARE c79ae2a / 70565ab at the bridge (1,140 draws): sort_us 2,770 (2.4 µs per item), draw_us 5,061 (4.4 µs
+  per draw, 3.3 before T-V3). The T-V3 block costs 1.35 µs per draw. The EMULATOR sort is much cheaper than the
+  HARDWARE one, so the passes look memory-latency bound (DRAM 250–280 ns on the A9), not ALU bound.
+- About half the draws are submeshes of a ref already drawn this frame. HOST `OSK_MOCK_DRAW_STATS=1`, bridge: 1,110
+  draws, 564 (world, mesh) block runs. So one block per run is enough.
+- Many draws repeat one small mesh. HOST: −437 draws at the bridge and −590 at the approach if every repeated
+  (mesh, submesh, LOD) drew once; −362 / −505 for those of ≤ 256 triangles. That is ~35–46k triangles per frame, about
+  9% of the scene.
+- Other merges are not worth it. Same-ref submesh merges (same state) save only −17 (bridge) / −29 (approach) draws.
+
+### Implementation
+
+- T-V3b (bits of `gfx_v3b.txt`, all on by default):
+  1. New NEON block builder. Light rows are pre-transposed per frame, the clip and light columns are computed in two
+     phases and written with transposed stores. The Vita disassembly is 169 instructions with no NEON spills.
+  2. Block cache: blocks are built in the key-build pass once per (world, mesh, governor scale) run into cached
+     memory. The draw loop then copies 128/144 B instead of rebuilding.
+  3. Prefetch: PLD hints in both passes. Mesh and submesh lookups happen once per item.
+  4. The per-mesh LOD range table gets a CPU copy; it was read from CDRAM per draw before.
+- T-M2 static instancing (`gfx_inst.txt`, default 256 triangles):
+  - Opaque and alpha-test items of one (mesh, submesh, LOD) are sorted next to each other. The key's depth bits are
+    unused on the TBDR.
+  - A run of 2–64 such items is one `sceGxmDrawInstanced`. The cached blocks go into the frame ring as per-instance
+    attributes, read by the `*_inst_v` twins of the six block programs.
+  - The twins have the same instruction count (±3). They use more PA registers (16/20 → 48/56) and fewer SA.
+  - Point-light variants, skinned, terrain, effects, water and sky are not instanced.
+
+### Test
+
+- tests/gfx_test_drawblock.c: new builder vs scalar reference 1.71e-5 max error, T-V3 builder 1.71e-5. `nvec = 8`
+  writes exactly 8 rows. HOST micro: 3.9 ns per block vs 9.9 ns (T-V3 builder).
+- Host ctest 62/62 pass. check_no_gl OK. The Vita build is clean.
+- Every existing GXP is byte-identical except the 4 header bytes at offset 16, which change for every program
+  including fragment programs that do not use the edited code. They track the include text, not the code.
+- EMULATOR: no GXM errors. Log: `programs: 51 of 51 prewarmed + 11 instanced twins`.
+- EMULATOR visual check, riverwood_bridge_idle window shots at the same wall-clock times (build/bench/m2_emu_inst_on
+  vs _off, raw/window_35s.png / window_45s.png):
+  - Instancing on vs off: PSNR 40.5 / 39.0 dB.
+  - The difference image is only cloud and foliage-sway animation; shot timing is wall-clock while the route time is
+    fixed-dt.
+  - The same run 10 s apart is 31.7 / 31.4 dB.
+  - No instanced static differs.
+
+### Measurement
+
+T-V3b, EMULATOR A/B (`--emu-file gfx_v3b.txt=0`, build/bench/m2_emu_v3b_on vs _off). Medians after warm-up, µs per
+frame:
+
+| route | draws | blocks built off → on | sort (prep) off | sort (prep) on | draw loop off → on | sort + draw off → on |
+|---|---|---|---|---|---|---|
+| riverwood_bridge_idle | 1,141 | 1,028 → 532 | 934 (785) | 936 (821) | 2,745 → 1,726 | 3,689 → 2,670 (−1,019) |
+| riverwood_approach | 1,328 | 1,000 → 544 | 1,067 (929) | 1,276 (1,162) | 2,947 → 2,085 | 4,071 → 3,392 (−679) |
+| riverwood_whiterun_flythrough | 1,253 | 1,105 → 511 | 830 (702) | 1,208 (1,077) | 2,724 → 2,352 | 3,551 → 3,578 (+27) |
+
+- EMULATOR selftime at gfx init (µs per draw): T-V3 builder 0.55–0.88, T-V3b builder 0.58–0.67, cached-block copy
+  0.05–0.08.
+- The emulator is noisy run to run. The same bridge config measured 2,670 µs here and 3,399 µs in the instancing
+  run below.
+- Flythrough is flat: the draw loop saving (−372) moved into the key-build pass (+375) on the emulator.
+
+T-M2 instancing, HOST (osk-sim, 6 slice routes, `OSK_INST=0` vs default; build/bench/m2_inst_off_host vs
+m2_inst_on_host2; per-frame means after the first 20% of frames). PREDICTED = cost model.
+
+| route | draws off | draws on | Δ draws | instanced draws / items | instanced tris | model off → on | PREDICTED Δ | pessimistic Δ |
+|---|---|---|---|---|---|---|---|---|
+| riverwood_approach | 1,326 | 811 | −515 (−39%) | 138 / 653 | 55.8k | 35.3 → 30.9 ms | −4.4 ms | −2.4 ms |
+| riverwood_bridge_idle | 1,140 | 789 | −351 (−31%) | 121 / 472 | 45.2k | 33.7 → 30.7 ms | −3.0 ms | −1.4 ms |
+| riverwood_walk | 1,045 | 661 | −384 (−37%) | 114 / 498 | 44.7k | 30.6 → 27.3 ms | −3.3 ms | −1.7 ms |
+| riverwood_whiterun_flythrough | 1,242 | 761 | −481 (−39%) | 140 / 621 | 53.5k | 30.2 → 26.1 ms | −4.1 ms | −2.2 ms |
+| whiterun_plains_vista | 783 | 605 | −178 (−23%) | 54 / 232 | 26.9k | 28.1 → 26.5 ms | −1.5 ms | −0.5 ms |
+| riverwood_interior | 250 | 244 | −6 (−3%) | 4 / 10 | 1.8k | 11.3 → 11.2 ms | −0.1 ms | 0.0 ms |
+
+- Triangles are unchanged (±0.2%, governor / LOD jitter).
+- "Pessimistic" assumes instanced triangles cost twice as much on the GPU. This covers the 8–9 extra F32×4
+  attributes per vertex (PA 48/56) the model cannot see: + instanced tris × 35.4 ns.
+
+EMULATOR instancing A/B (`--emu-file gfx_inst.txt=0`, build/bench/m2_emu_inst_on vs _off):
+
+| route | draws off → on | instanced draws / items | sort + draw median, µs (off → on) |
+|---|---|---|---|
+| riverwood_bridge_idle | 1,141 → 790 | 121 / 472 | 3,479 → 3,399 |
+| riverwood_approach | 1,328 → 824 | 136 / 586 | 3,430 → 3,574 |
+| riverwood_whiterun_flythrough | 1,251 → 824 | 133 / 591 | 3,656 → 3,056 |
+
+- EMULATOR draw counts match HOST at the bridge (790 vs 789). Approach and flythrough differ by EMULATOR streaming
+  timing.
+- Each instance needs one 128/144 B block copy into the ring. The emulator CPU totals are within its noise.
+
+### PREDICTED HARDWARE effect
+
+- T-V3b CPU at the bridge:
+  - Method: the HARDWARE T-V3 block cost (1.35 µs per draw) scaled by the measured ratios. New builder / T-V3 builder
+    = 0.39 (HOST) to 0.76 (EMULATOR); copy / build = 0.07 (EMULATOR).
+  - 532 builds × 0.53–1.03 µs + 1,141 copies × 0.1 µs = 0.40–0.66 ms, vs 1,141 × 1.35 = 1.54 ms.
+  - That is −0.9 to −1.15 ms of CPU submit per frame, i.e. 0.35–0.58 µs per draw for the block (target < 0.5).
+  - The prefetch and LOD-copy parts work on the memory-latency-bound passes. Their HARDWARE effect is not predicted;
+    use the per-bit A/B.
+  - On the critical path (scene ≈ CPU submit + GPU tail), the CPU saving is frame time.
+- Instancing: −1.5 to −4.4 ms per frame on the exterior routes, −1.4 to −2.4 ms with the pessimistic per-vertex
+  cost.
+  - The per-draw term of the model mixes CPU submit and GPU per-draw overhead. An instanced draw pays it once, plus r
+    block copies.
+- Together at the bridge: ~33.7 ms → ~29.5 ms model cost (instancing −3.0, T-V3b −0.9 to −1.15). The 25 ms M2 target
+  still needs the open T-M2 items (distant alpha-tested fragments, the LOD-block overlay).
+
+### Decision
+
+- Both are on by default: no HOST/EMULATOR regression and no visible change in the EMULATOR shots.
+- HARDWARE A/B decides (HANDOFF):
+  - matrix variants `v3b_off` (T-V3b and instancing off) and `inst_off`;
+  - route runs with `gfx_inst.txt=0` and `gfx_v3b.txt=0`.
+- If instancing raises GPU time on HARDWARE, set `GFX_INST_DEFAULT_TRIS` to 0 (or a lower triangle cap) and keep
+  the path as an opt-in.
+- Known limits:
+  - The governor still predicts cost per item, so it over-estimates frames with many instanced items and may cull a
+    little more than needed. Follow-up: give instanced items a lower per-item cost once HARDWARE measures it.
+  - Instance blocks keep 128 KB of the 256 KB frame ring free for text. Past ~990 instances per frame, runs draw item
+    by item. The approach uses ~650.
+## 2026-12-09 — T-CHARGEN: race menu / character creation (HOST + EMULATOR; no hardware)
+
+Branch t3/race-menu-character-creator. Data: `~/OpenSK-Vita-data-chargen` (never committed; derived from the user's
+Skyrim.esm, Meshes/Textures/Interface BSAs).
+
+**Hypothesis.** The RaceSex menu fits the Vita without a GPU morph path. FaceGen morphs are applied on the CPU once
+per slider change: one look is ~6k vertices, so a rebuild plus a one-time upload should cost a few ms. That is fine
+for a menu running at 30 fps, and the game frame pays nothing. The menu art replays racesex_menu.gfx through a
+second OSKU file. hud.osk and the HUD code path stay as they are.
+
+**Implementation.**
+- Converters:
+  - `osk-chargen --out DIR`: chargen.osk (index, head-part meshes, morph payloads, tint samples, race skins) and
+    chargen_tex.osk.
+  - `osk-hud bake-racemenu <Data> <out>`: racemenu.osk. hud.osk output is byte-identical to the previous baker.
+- Engine:
+  - `engine/chargen` (look, sliders, CPU morph + build).
+  - `engine/ui/racemenu` (menu state machine + layout).
+  - `engine/hud/hud_view` (generic OSKU drawing).
+  - `osk_res_mesh_from_memory`.
+  - player_body alias meshes.
+  - app_chargen (look → body, save chunk, menu requests).
+  - The Vita menu loop.
+  - Details are in INTERFACES "Character creation".
+
+**Converter (HOST):**
+- Content:
+  - 10 races, 714 head parts, 200 presets, 167 colours, 577 tint layers.
+  - 461 meshes (0 failed), 120 morph payloads, index 333,555 bytes, 250 textures.
+- Morph vertex matching (.tri → OSKM):
+  - Max error ≤ 0.224 units.
+  - Loose matches (> 0.05): femalehead 24, malehead 2, mouthhuman 96, mouthorcfemale 181, khajiitbeardalpha 10
+    (2 unmatched).
+- File sizes:
+
+  | File | Size | Notes |
+  |---|---|---|
+  | chargen.osk | 26.8 MB | |
+  | chargen_tex.osk | 23.5 MB | 60.1 MB of DDS → 22.4 MB OSKT; 87 UBC1, 40 UBC2, 123 UBC3 |
+  | racemenu.osk | 4.48 MB | 105 sprites, 5 fonts (11.2–19.4 px), 1024² RGBA art atlas + 512² A8 glyph atlas |
+
+**HOST (`test_chargen`, MockGpu, real data):**
+- Every race × sex builds 8–13 meshes (3–4 skins), 5.3k–7.3k vertices, 221–300 KB of vertex data.
+- Build cost per look (read + morph + upload): 0.1–0.3 ms with a warm file cache; worst 3.0 ms on a cold first run.
+- One look's resident meshes are freed after release.
+- Slider check (nose length +1, jaw width −1): 307 of 929 face vertices move, max 0.63 units.
+- Every preset stays in range.
+- Menu layout: 280 quads, 0.06–0.08 ms.
+
+**EMULATOR (Vita3K, muted runner, build with this branch; correctness only, timings are emulator timings):**
+- Run 4 (final): `autoracemenu.txt` tour, 34 look rebuilds.
+
+  | Measure | Result |
+  |---|---|
+  | Build (all 34) | avg 5.95 ms, min 3.10 ms, max 14.5 ms (the first build: read+morph 10.0 ms, upload 3.5 ms) |
+  | Read + morph | avg 5.53 ms |
+  | Upload | avg 0.36 ms |
+  | Largest look | 10 meshes, 7,182 vertices, 297 KB (Khajiit) |
+  | Menu frames | avg 33.3–33.7 ms (30 Hz vsync); max 36–48 ms, except 118 ms in the first second (art upload + first build) |
+  | Layout | 229–444 µs with 262–324 quads (edit categories); 55–101 µs with 73–146 quads (dialogs) |
+  | Startup | racemenu.osk loaded (4,476,032 bytes); chargen index 325 KB resident |
+
+- Window captures (scratch only) show:
+  - the original art and fonts;
+  - High Elf and Orc heads in front of the camera, with hair, brows, eyes, tints and textures;
+  - preset/skin/weight sliders, nose sliders and the name keyboard;
+  - "race menu closed, look TE" at the end.
+- In-app BMP captures (`rm_shot_NN.bmp`) are black under Vita3K, the same as the existing shot_*.bmp. They are
+  expected to work on hardware.
+- Crash markers: 3 "write protected region was valid" lines at boot, also present in earlier runs on main (Vita3K).
+
+**Fixes found by the EMULATOR runs:**
+1. The worn iron helmet hid the head: head/hair/circlet armour is skipped while the menu is open and restored on
+   close.
+2. The body stood in the fall pose (arms out, head tilted). The race menu's free camera stopped the player
+   simulation, so a player who had not landed yet (New Game, boot) never became grounded. The player now keeps
+   simulating with no input under the menu camera.
+
+**Memory (from the files and logs; not a resident-texture measurement):**
+- racemenu art: 4 MB + 256 KB of CDRAM UI images, loaded only when the menu first opens; the file is kept in RAM.
+- chargen index: 325 KB of RAM.
+- One look: ~0.2–0.3 MB of mesh vertex/index memory (F_MEMORY residency, freed on the next rebuild).
+- Look textures stream through the normal texture budget from chargen_tex.osk.
+
+**Decision.** Keep: the CPU morph plus one upload is cheap enough (EMULATOR avg 6 ms per change, only on a change),
+and the menu runs at the vsync rate in the emulator. HARDWARE should confirm the build cost and the menu frame
+time. Expect the CPU morph to be slower on hardware than on HOST; there is no prediction model for it.
+
+**Gaps.**
+- No system IME dialog: the on-screen keyboard fallback is used.
+- Beast races use the human body textures; their 1st-person hands are not converted.
+- Tint layers are per-vertex colour, not composited per pixel.
+- The NAM9 (NPC face morph) sign convention is unverified.
+- Age and facial-hair colour are not offered.
+- Normals are not recomputed after morphing.
+- The confirm and name dialogs are plain boxes, not the original TextEntry/MessageBox art.
+- The save chunk has no HOST round-trip test through a real save, because that needs the chargen data.
+
+## 2026-12-09 External emittance (white LOD-window dashes) — EMULATOR + HOST
+
+- Hypothesis: the white dashes above Whiterun come from WRLODWindowGlow01 ("WhiterunLODlights"), an additive
+  BSEffectShaderProperty flagged External_Emittance. Its XEMI region weather's Sunlight row is black by day, so the
+  original hides it in daylight; we drew it at its stored emissive colour.
+- HOST (osk-sim flythrough, mock draw dump frame 900, hour 12): the window draw carries tint 000000ff (black, active).
+  World: 5213 emittance refs loaded.
+- EMULATOR (Vita3K, same flythrough, window shots 20-44 s, emittance.osk staged): no white dashes or glowing wall slits
+  above Whiterun (before: dashes in the 38 s and 44 s shots, governor on and off). Cost: one 128 B frame-ring copy per
+  tinted draw (a handful per frame); not measured on HARDWARE.
+- Decision: keep. Stage `~/OpenSK-Vita-data-emit/emittance.osk` to `ux0:data/opensk/emittance.osk`.

@@ -19,6 +19,7 @@
 #ifndef OSK_GFX_H
 #define OSK_GFX_H
 
+#include "gfx/gfx_governor.h"
 #include "common/draw.h"
 
 #include <osk/landscape.h>
@@ -77,6 +78,12 @@ typedef struct OskGfxExtraStats {
     u32 mat_block_refs;      /* submeshes referencing them (unique < refs = blocks deduplicated) */
     u32 sort_us, draw_us;    /* osk_gfx_submit split: key build + sort, draw loop (sceKernelGetProcessTimeWide,
                                 1 us resolution; per-draw CPU cost = (sort_us + draw_us) / draw_calls on HARDWARE) */
+    u32 prep_us;             /* T-V3b: the key-build passes of sort_us (LOD, governor, keys, per-ref blocks); the rest of
+                                sort_us is the radix sort + terrain greedy order */
+    u32 blk_builds;          /* T-V3b: per-draw vertex blocks built this frame (block cache: one per (world, mesh) run;
+                                else one per block draw) */
+    u32 inst_draws, inst_items; /* T-M2: sceGxmDrawInstanced calls this frame and the draw items they drew (included
+                                   once per call in draw_calls: draw_calls = separate draws + inst_draws) */
     /* E5 */
     f32 scene_ms;            /* GPU timing sample frames: sceGxmBeginScene -> fragment done (GPU was idle at begin, so
                                 this is the whole frame incl. vertex work overlapped with CPU submission); -1 elsewhere */
@@ -107,6 +114,9 @@ typedef struct OskGfxExtraStats {
     u32 split_extra_verts;   /* ... vertices referenced by both halves of a split draw (shaded twice), summed */
     u32 lodblk_lod_draws;    /* distant LOD block draws (OskDrawItem.lod != 0) at a per-mesh LOD level */
     u32 lodblk_tris_saved;   /* triangles those LOD block draws saved */
+    /* T-SPIKE */
+    OskGovStats gov;         /* frame-cost governor (gfx/gfx_governor.h): threshold, LOD multiplier, culled/shrunk draws,
+                                predicted cost of the whole list and of what was drawn */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -136,6 +146,12 @@ void osk_gfx_set_gpu_timing(u32 period);
  * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
  * font atlas' solid cell: no new program, no extra draw call. */
 void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
+/* T-HUD UI images: copies `pixels` (w*h RGBA8 straight alpha, R in byte 0; or w*h A8 coverage drawn as white*a when
+ * a8) into CDRAM once (init time) and returns an image id > 0, or -1 (at most 7 images). osk_gfx_ui_quad queues a
+ * textured screen-space quad (pixels, 960x544; uv 0..1 of the image) modulated by rgba (0xAABBGGRR), drawn with the
+ * debug text / rects in call order at osk_gfx_end_frame (same program; one draw per run of equal images). */
+int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear);
+void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba);
 
 /* ---- GPU attribution variants (E5, docs/perf/E5_GPU_MATRIX.md) ----
  * Debug flags that change what the renderer draws so per-feature GPU cost can be measured on hardware without a
@@ -196,7 +212,14 @@ enum {
     OSK_GFX_DBG_DRAW_CPU_PAD = 1u << 28,
     /* T-D1 A/B: distant LOD blocks (OskDrawItem.lod != 0) at full detail even when their mesh has v1.5 LOD levels
      * (meshes_lodblk.osk); also forced for a whole run by ux0:data/opensk/gfx_lodblk_off (any content) */
-    OSK_GFX_DBG_LODBLK_LOD_OFF = 1u << 29
+    OSK_GFX_DBG_LODBLK_LOD_OFF = 1u << 29,
+    /* T-SPIKE: frame-cost governor on for this frame even when osk_gfx_set_governor(0) turned it off (gpu_matrix variant
+     * "governor": the matrix measures the full scene by default) */
+    OSK_GFX_DBG_GOVERNOR = 1u << 30,
+    /* T-V3b A/B: the T-V3 submit CPU path for this frame (T-V3 NEON block builder at draw time, no per-ref block cache,
+     * no prefetch hints, per-mesh LOD ranges read from the CDRAM payload); gpu_matrix variant v3b_off. The parts can
+     * also be chosen for a whole run with ux0:data/opensk/gfx_v3b.txt (bit mask, see INTERFACES "T-V3b"). */
+    OSK_GFX_DBG_V3B_OFF = 1u << 31
 };
 void osk_gfx_set_debug(u32 flags);
 /* T-E6: per-mesh LOD threshold (osk/mesh.h v1.5). A mesh draws LOD level l when that level's object-space error,
@@ -204,6 +227,17 @@ void osk_gfx_set_debug(u32 flags);
  * A/B 2026-12-08: -1.0 ms bridge/overlook vs 1.0, PSNR 42.8-52.8 dB; 3.0 rejected: 37.2 dB at the bridge);
  * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
 void osk_gfx_set_mesh_lod(f32 px);
+/* T-SPIKE frame-cost governor (gfx/gfx_governor.h): keeps the predicted GPU-side frame cost (HARDWARE-fitted model) under
+ * a budget by dropping / shrinking the smallest static objects on screen, then coarsening per-mesh LODs. On by default
+ * (budget 34 ms, radius 1..6 px, LOD x2 max); ux0:data/opensk/gfx_governor.txt = "0" turns it off for the whole run
+ * (pre-T-SPIKE renderer), "budget_ms [max_px [lod_max [min_px]]]" changes it. osk_gfx_set_governor(0) suspends it
+ * (gpu_matrix), 1 resumes the file/default setting. */
+void osk_gfx_set_governor(int on);
+/* T-M2 static instancing: opaque / alpha-test draw items of one (mesh, submesh, LOD level, program) with at most
+ * max_tris triangles (after LOD) become one sceGxmDrawInstanced (their T-V3 per-draw blocks as per-instance vertex
+ * attributes, *_inst_v twins). Default on, 256 triangles; ux0:data/opensk/gfx_inst.txt = "0" turns it off for the
+ * whole run, "N" sets max_tris. osk_gfx_set_instancing(0) suspends it (gpu_matrix inst_off), 1 resumes. */
+void osk_gfx_set_instancing(int on);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

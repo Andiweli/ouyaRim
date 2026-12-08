@@ -292,9 +292,14 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     gfx_defer_init(&g_gfx.defer, s_defer_storage, GFX_DEFER_CAP);
 
     /* ---- context ---- */
-    const u32 vdm_size = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
-    const u32 vert_size = 4u << 20;  /* default uniform buffers for thousands of draws */
-    const u32 frag_size = 1u << 20;
+    /* T-SPIKE A/B: ring sizes in KB from ux0:data/opensk/gfx_vdm_ring_kb / gfx_vertex_ring_kb / gfx_fragment_ring_kb
+     * (HARDWARE: the approach's gxm_stall frames block in sceGxmDraw with the GPU still on the previous frame; larger
+     * rings test whether ring space, rather than GPU throughput, is what blocks). Defaults unchanged. */
+    const u32 vdm_size = OSK_ALIGN_UP(diag_file_u32("gfx_vdm_ring_kb", SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE >> 10, NULL), 4) << 10;
+    const u32 vert_size = OSK_ALIGN_UP(diag_file_u32("gfx_vertex_ring_kb", 4096, NULL), 4) << 10; /* default uniform buffers */
+    const u32 frag_size = OSK_ALIGN_UP(diag_file_u32("gfx_fragment_ring_kb", 1024, NULL), 4) << 10;
+    if (vdm_size != SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE || vert_size != (4u << 20) || frag_size != (1u << 20))
+        GFX_LOGI("diag: rings VDM %u KB, vertex %u KB, fragment %u KB", vdm_size >> 10, vert_size >> 10, frag_size >> 10);
     GfxMem vdm, vring, fring;
     if (gfx_mem_alloc(vdm_size, 4096, GFX_POOL_MAIN, &vdm) || gfx_mem_alloc(vert_size, 4096, GFX_POOL_MAIN, &vring) ||
         gfx_mem_alloc(frag_size, 4096, GFX_POOL_MAIN, &fring)) {
@@ -427,6 +432,32 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (sceIoGetstat("ux0:data/opensk/gfx_lodblk_off", &st) >= 0) {
             g_gfx.dbg_sticky |= OSK_GFX_DBG_LODBLK_LOD_OFF;
             GFX_LOGI("diag: T-D1 LOD blocks at full detail (gfx_lodblk_off)");
+        }
+        /* T-V3b: submit CPU parts for the run, GFX_V3B_* bit mask ("0" = the T-V3 submit path, "0xF" = all; default all) */
+        g_gfx.v3b = GFX_V3B_ALL;
+        {
+            SceUID fd = sceIoOpen("ux0:data/opensk/gfx_v3b.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                char buf[16] = {0};
+                sceIoRead(fd, buf, sizeof buf - 1);
+                sceIoClose(fd);
+                g_gfx.v3b = (u32)strtoul(buf, NULL, 0) & GFX_V3B_ALL;
+                GFX_LOGI("diag: T-V3b submit parts 0x%X (gfx_v3b.txt; 1 builder, 2 block cache, 4 prefetch, 8 LOD ranges)",
+                         (unsigned)g_gfx.v3b);
+            }
+        }
+        /* T-M2: static instancing for the run, max triangles per instance ("0" = off; default GFX_INST_DEFAULT_TRIS) */
+        g_gfx.inst_max_tris = GFX_INST_DEFAULT_TRIS;
+        {
+            SceUID fd = sceIoOpen("ux0:data/opensk/gfx_inst.txt", SCE_O_RDONLY, 0);
+            if (fd >= 0) {
+                char buf[16] = {0};
+                sceIoRead(fd, buf, sizeof buf - 1);
+                sceIoClose(fd);
+                g_gfx.inst_max_tris = (u32)strtoul(buf, NULL, 0);
+            }
+            GFX_LOGI("T-M2 instancing %s (max %u tris per instance%s)", g_gfx.inst_max_tris ? "on" : "off",
+                     (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "");
         }
         gfx_drawblock_selftime();
     }

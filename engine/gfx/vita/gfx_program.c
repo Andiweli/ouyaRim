@@ -207,7 +207,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fname, &p->fgxp, &p->fid) < 0) return -1;
 
     const VLayout *L = &k_layouts[layout];
-    SceGxmVertexAttribute va[8];
+    SceGxmVertexAttribute va[16];
     unsigned n = 0;
     for (unsigned i = 0; i < L->count; i++) {
         const SceGxmProgramParameter *pa = sceGxmProgramFindParameterByName(p->vgxp, L->a[i].name);
@@ -219,6 +219,21 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
         va[n].regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(pa);
         n++;
     }
+    /* T-M2 instanced twins (*_inst_v): per-draw block rows iD0..iD8 as F32x4 per-instance attributes on the stream after
+     * the layout's (INSTANCE_16BIT index source: the instance number of sceGxmDrawInstanced indexes it) */
+    const unsigned inst_stream = L->stride2 ? 2u : 1u;
+    for (unsigned r = 0; r < OSK_D_COUNT_EYE && n < OSK_ARRAY_COUNT(va); r++) {
+        char an[4] = {'i', 'D', (char)('0' + r), 0};
+        const SceGxmProgramParameter *pa = sceGxmProgramFindParameterByName(p->vgxp, an);
+        if (!pa || sceGxmProgramParameterGetCategory(pa) != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE) break;
+        va[n].streamIndex = (unsigned short)inst_stream;
+        va[n].offset = (unsigned short)(r * 16u);
+        va[n].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        va[n].componentCount = 4;
+        va[n].regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(pa);
+        n++;
+        p->inst_rows = (u8)(r + 1);
+    }
     /* Every attribute the vertex program reads must come from the layout; otherwise this pairing is
      * invalid (e.g. a tangent-space program on a mesh without tangents) and the caller falls back. */
     unsigned want = 0, streams = 1;
@@ -229,11 +244,15 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
         return -1;
     }
     for (unsigned i = 0; i < n; i++) if (va[i].streamIndex + 1u > streams) streams = va[i].streamIndex + 1u;
-    SceGxmVertexStream stream[2];
+    SceGxmVertexStream stream[3];
     stream[0].stride = L->stride;
     stream[0].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
     stream[1].stride = L->stride2;
     stream[1].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    if (p->inst_rows) {
+        stream[inst_stream].stride = (unsigned short)(p->inst_rows * 16u);
+        stream[inst_stream].indexSource = SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT;
+    }
     int err = sceGxmShaderPatcherCreateVertexProgram(g_gfx.patcher, p->vid, va, n, stream, streams, &p->vp);
     if (err < 0) { GFX_LOGE("vertex program %s (layout %d): 0x%08X", vname, layout, err); return -1; }
     SceGxmBlendInfo bi;
@@ -254,7 +273,14 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
         GFX_LOGE("program %s: uBones must be float4[%d] in the default uniform buffer", vname, OSK_SKIN_PALETTE * 3);
         p->bones.param = NULL;
     }
-    p->abi = p->model.param != NULL || p->draw.param != NULL;
+    p->abi = p->model.param != NULL || p->draw.param != NULL || p->inst_rows != 0;
+    if (p->inst_rows && (p->model.param || p->draw.param || p->bones.param ||
+                         (p->inst_rows != OSK_D_COUNT && p->inst_rows != OSK_D_COUNT_EYE))) {
+        GFX_LOGE("program %s: instanced twin needs iD0..iD7|8 and no uModel / uDraw / uBones", vname);
+        sceGxmShaderPatcherReleaseFragmentProgram(g_gfx.patcher, p->fp);
+        sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
+        return -1;
+    }
     if ((p->model.param && (!p->model.f32 || p->model.comps < 12)) ||
         (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4))) ||
         (p->model.param && p->draw.param)) {
@@ -289,6 +315,28 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
              sceGxmProgramGetDefaultUniformBufferSize(p->vgxp), sceGxmProgramGetDefaultUniformBufferSize(p->fgxp),
              p->discard ? ", discard" : "", p->abi ? ", E-ABI" : "");
     return free_slot;
+}
+
+/* T-M2: instanced twin of a per-draw-block vertex program, NULL for any other name */
+static const char *inst_vs(const char *vs) {
+    static const char *const k[][2] = {{"lit_v", "lit_inst_v"},       {"foliage_v", "foliage_inst_v"},
+                                       {"lod_v", "lod_inst_v"},       {"litnm_v", "litnm_inst_v"},
+                                       {"litnm_spec_v", "litnm_spec_inst_v"}, {"lodmsn_v", "lodmsn_inst_v"}};
+    for (unsigned i = 0; i < OSK_ARRAY_COUNT(k); i++)
+        if (!strcmp(vs, k[i][0])) return k[i][1];
+    return NULL;
+}
+
+int gfx_program_inst(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!p->inst_twin) { /* resolved once per program: 0 = not yet, -1 = none, else twin index + 1 */
+        const char *tv = p->draw.param ? inst_vs(p->vname) : NULL;
+        int t = tv && osk_shader_blob(tv, NULL) ? gfx_program_get(tv, p->fname, p->layout, p->blend) : -1;
+        if (t >= 0 && gfx_program(t)->inst_rows * 4u != p->draw.comps) t = -1; /* same block rows as the uDraw it replaces */
+        p->inst_twin = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return p->inst_twin > 0 ? p->inst_twin - 1 : -1;
 }
 
 /* T-P4: programs the slice creates during play, made at init instead. Lazy creation happens inside mesh_create, i.e.
@@ -354,10 +402,12 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
 static void programs_prewarm(void) {
     if (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) return;
     u64 t0 = gfx_time_us();
-    u32 made = 0, before = g_gfx_programs_created;
+    u32 made = 0, twins = 0, before = g_gfx_programs_created;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) {
         if (!osk_shader_blob(k_prewarm[i].vs, NULL) || !osk_shader_blob(k_prewarm[i].fs, NULL)) continue;
-        if (gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0) made++;
+        int pi = gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend);
+        if (pi >= 0) made++;
+        if (pi >= 0 && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
         /* T-V3 A/B run (gfx_vs_legacy): the legacy twins are what will be drawn */
         const char *lv = (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) ? gfx_dbg_legacy_vs(k_prewarm[i].vs) : NULL;
         if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
@@ -366,8 +416,8 @@ static void programs_prewarm(void) {
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;
     g_gfx_program_us = 0;
-    GFX_LOGI("programs: %u of %u prewarmed in %llu us (T-P4: no lazy creation in stream callbacks for these)", made,
-             (unsigned)OSK_ARRAY_COUNT(k_prewarm), (unsigned long long)(gfx_time_us() - t0));
+    GFX_LOGI("programs: %u of %u prewarmed + %u instanced twins in %llu us (T-P4: no lazy creation in stream callbacks "
+             "for these)", made, (unsigned)OSK_ARRAY_COUNT(k_prewarm), twins, (unsigned long long)(gfx_time_us() - t0));
 }
 
 int gfx_programs_init(void) {

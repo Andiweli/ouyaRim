@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run benchmark routes (bench/routes/*.route) on the real Riverwood slice and summarise/compare.
+# Run benchmark routes ($RD/*.route) on the real Riverwood slice and summarise/compare.
 #
 #   scripts/bench_slice.sh host   [ROUTE...] [options]   osk-sim (mock GPU), label HOST
 #   scripts/bench_slice.sh vita3k [ROUTE...] [options]   OpenSKVita.vpk in Vita3K, label EMULATOR
@@ -14,6 +14,11 @@
 #   --no-build           do not (re)build osk-sim / the VPK
 #   --fast               host: do not pace to 30 Hz (frame times become CPU times; IO gets less time)
 #   --data DIR/          paks folder for host runs (default $OSK_DATA_DIR or ~/OpenSK-Vita-data/)
+#   --emu-file N=TEXT    vita3k: also stage ux0:data/opensk/N containing TEXT for the run (repeatable; A/B
+#                        trigger files such as gfx_v3b.txt=0); removed again when the run ends
+#   --emu-shot SECS      vita3k: capture the emulator window SECS after launch (repeatable; PNGs in OUT/raw)
+# Route folder: $OSK_ROUTES_DIR (default bench/routes; T-WORLD whole-map routes: bench/routes_full + --data
+# ~/OpenSK-Vita-data-full/).
 #
 # Result folder: <out>/<route>/{frames.csv,summary.json,meta.json}, <out>/summary.md.
 # Exit: 0 ok | 1 regression or failed run | 2 usage | 3 target unavailable (no paks / no hwsim-run).
@@ -23,13 +28,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 
 die() { echo "bench_slice: $*" >&2; exit 2; }
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 [ $# -ge 1 ] || usage
 target=$1; shift
 case "$target" in host|vita3k|hwsim|import) ;; -h|--help) usage 0 ;; *) die "unknown target $target" ;; esac
 
-routes=() out="" compare=0 update=0 thresholds="" build=1 fast=0 import_dir=""
+routes=() out="" compare=0 update=0 thresholds="" build=1 fast=0 import_dir="" emu_files=() emu_shots=()
 data_dir=${OSK_DATA_DIR:-$HOME/OpenSK-Vita-data/}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,6 +45,8 @@ while [ $# -gt 0 ]; do
     --no-build) build=0 ;;
     --fast) fast=1 ;;
     --data) data_dir=$2; shift ;;
+    --emu-file) case "$2" in *=*) emu_files+=("$2") ;; *) die "--emu-file needs NAME=TEXT" ;; esac; shift ;;
+    --emu-shot) emu_shots+=(--window-shot "$2"); shift ;;
     -h|--help) usage 0 ;;
     -*) die "unknown option $1" ;;
     *) if [ "$target" = import ] && [ -z "$import_dir" ]; then import_dir=$1; else routes+=("$1"); fi ;;
@@ -47,12 +54,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$data_dir" in */) ;; *) data_dir="$data_dir/" ;; esac
+RD=${OSK_ROUTES_DIR:-bench/routes}
 
 if [ ${#routes[@]} -eq 0 ] || [ "${routes[0]}" = all ]; then
   routes=()
-  for f in bench/routes/*.route; do routes+=("$(basename "$f" .route)"); done
+  for f in $RD/*.route; do routes+=("$(basename "$f" .route)"); done
 fi
-for r in "${routes[@]}"; do [ -f "bench/routes/$r.route" ] || die "no route bench/routes/$r.route"; done
+for r in "${routes[@]}"; do [ -f "$RD/$r.route" ] || die "no route $RD/$r.route"; done
 
 out=${out:-build/bench/$(date +%Y%m%d-%H%M%S)-$target}
 mkdir -p "$out" || die "cannot create $out"
@@ -65,7 +73,7 @@ route_seconds() {
   local total=0 r
   for r in "$@"; do
     total=$(awk -v t="$total" '$1=="warmup"{w=$2} $1=="duration"{d=$2} $1=="mode"&&$2=="free"{f=12}
-      END{printf "%d", t + (w==""?5:w) + (d==""?30:d) * 1.6 + 12 + f}' "bench/routes/$r.route")
+      END{printf "%d", t + (w==""?5:w) + (d==""?30:d) * 1.6 + 12 + f}' "$RD/$r.route")
   done
   echo "$total"
 }
@@ -119,7 +127,7 @@ host)
   for r in "${routes[@]}"; do
     echo "--- host: $r"
     # One process per route: every route starts from a cold, identical state.
-    OSK_ROUTE="bench/routes/$r.route" OSK_ROUTE_OUT="$out" "$sim" --data "$data_dir" --frames 1 \
+    OSK_ROUTE="$RD/$r.route" OSK_ROUTE_OUT="$out" "$sim" --data "$data_dir" --frames 1 \
       ${extra[@]+"${extra[@]}"} > "$out/$r.log" 2>&1 || { echo "bench_slice: $r: osk-sim failed (see $out/$r.log)" >&2; rc=1; }
     grep -E "route: (skip|$r \[)|W route" "$out/$r.log" | sed 's/^\[[ 0-9.]*\] //'
   done
@@ -134,16 +142,30 @@ vita3k|hwsim)
   [ -f "$vpk" ] || die "no $vpk (build first)"
   stage="$out/stage"
   mkdir -p "$stage"
-  for r in "${routes[@]}"; do cat "bench/routes/$r.route"; echo; done > "$stage/route.txt"
+  for r in "${routes[@]}"; do cat "$RD/$r.route"; echo; done > "$stage/route.txt"
+  emu_data=() emu_names=()
+  for ef in ${emu_files[@]+"${emu_files[@]}"}; do
+    n=${ef%%=*}
+    case "$n" in ""|*/*|*..*) die "bad --emu-file name '$n'" ;; esac
+    printf '%s' "${ef#*=}" > "$stage/$n"
+    emu_data+=(--data "$stage/$n:$n")
+    emu_names+=("$n")
+  done
   secs=$(( $(route_seconds "${routes[@]}") + 60 ))
   if [ "$target" = vita3k ]; then
     echo "EMULATOR run by scripts/bench_slice.sh" > "$stage/bench_emulator"
     VITA3K_FS=${VITA3K_FS:-"$HOME/Library/Application Support/Vita3K/Vita3K/fs"}
     datadir="$VITA3K_FS/ux0/data/opensk"
     # route.txt must not outlive this run: other agents launch the same VPK in the shared Vita3K.
-    trap 'rm -f "$datadir/route.txt" "$datadir/bench_emulator" "$datadir"/bench_*_frames.csv "$datadir"/bench_*_summary.json' EXIT
+    cleanup_emu() {
+      rm -f "$datadir/route.txt" "$datadir/bench_emulator" "$datadir"/bench_*_frames.csv "$datadir"/bench_*_summary.json
+      for n in ${emu_names[@]+"${emu_names[@]}"}; do rm -f "$datadir/$n"; done
+    }
+    trap cleanup_emu EXIT
+    [ ${#emu_names[@]} -gt 0 ] && echo "--- vita3k: staged ${emu_names[*]}"
     echo "--- vita3k: ${routes[*]} (up to ${secs}s)"
     scripts/vita3k_run.sh --vpk "$vpk" --data "$stage/route.txt:route.txt" --data "$stage/bench_emulator:bench_emulator" \
+      ${emu_data[@]+"${emu_data[@]}"} ${emu_shots[@]+"${emu_shots[@]}"} \
       --done-marker 'route: all done' --seconds "$secs" --out "$out/raw"
     vrc=$?
     if [ $vrc != 0 ]; then

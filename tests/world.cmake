@@ -10,3 +10,5 @@ if(TARGET oskc_lib)
   osk_add_test(test_occlusion occlusion_test.cpp LIBS oskc_lib osk_world osk_core)
   target_include_directories(test_occlusion PRIVATE ${OSK_ROOT}/tools/oskc)
 endif()
+# External emittance table (osk/emittance.h): XEMI window glows follow the time of day
+osk_add_test(test_world_emit world_emit_test.c LIBS osk_world)

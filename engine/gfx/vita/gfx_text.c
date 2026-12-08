@@ -99,6 +99,15 @@ static OskGpuTexture s_font;
 static GfxMem s_atlas_mem, s_idx_mem;
 static TextVertex *s_verts;
 static u32 s_quads;
+/* T-HUD: UI images (baked HUD art / glyph atlases) drawn by the same text program; image 0 = the debug font atlas.
+ * Each queued quad records its image so the flush draws runs of equal images in call order. */
+#define MAX_UI_IMAGES 8
+static OskGpuTexture s_ui_tex[MAX_UI_IMAGES];
+static GfxMem s_ui_mem[MAX_UI_IMAGES];
+static float s_ui_ku[MAX_UI_IMAGES]; /* logical width / padded stride */
+static u32 s_ui_count = 1;
+static u8 s_quad_img[MAX_TEXT_QUADS];
+static u8 s_cur_img;
 
 static int glyph_index(char c) {
     if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
@@ -175,6 +184,7 @@ static void emit_quad(float x, float y, float w, float h, float u0, float v0, fl
     v[1] = (TextVertex){x + w, y, u1, v0, color};
     v[2] = (TextVertex){x, y + h, u0, v1, color};
     v[3] = (TextVertex){x + w, y + h, u1, v1, color};
+    s_quad_img[s_quads] = s_cur_img;
     s_quads++;
 }
 
@@ -210,6 +220,37 @@ void osk_gfx_rect(int x, int y, int w, int h, u32 rgba) {
     emit_quad((float)x, (float)y, (float)w, (float)h, u, v, u, v, rgba);
 }
 
+int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
+    if (!pixels || !w || !h || s_ui_count >= MAX_UI_IMAGES) return -1;
+    u32 bpp = a8 ? 1u : 4u;
+    u32 stride = (w + 7u) & ~7u; /* linear textures: rows padded to 8 texels */
+    GfxMem *m = &s_ui_mem[s_ui_count];
+    if (gfx_mem_alloc(stride * h * bpp, 256, GFX_POOL_CDRAM, m) < 0) return -1;
+    for (u32 y = 0; y < h; y++)
+        memcpy((u8 *)m->ptr + (size_t)y * stride * bpp, (const u8 *)pixels + (size_t)y * w * bpp, (size_t)w * bpp);
+    /* A8: white * coverage (alpha = R) */
+    OskGpuTexture t = gfx_texture_create_raw(m->ptr, a8 ? SCE_GXM_TEXTURE_FORMAT_U8_R111 : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR,
+                                             stride, h, 1, 0);
+    if (!t) return -1;
+    SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(t);
+    SceGxmTextureFilter f = bilinear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT;
+    sceGxmTextureSetMinFilter(tx, f);
+    sceGxmTextureSetMagFilter(tx, f);
+    sceGxmTextureSetUAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    s_ui_tex[s_ui_count] = t;
+    s_ui_ku[s_ui_count] = (float)w / (float)stride; /* uv inputs are in units of the caller's width */
+    return (int)s_ui_count++;
+}
+
+void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba) {
+    if (!g_gfx.in_scene || image <= 0 || image >= (int)s_ui_count || w <= 0.f || h <= 0.f || !(rgba >> 24)) return;
+    float k = s_ui_ku[image];
+    s_cur_img = (u8)image;
+    emit_quad(x, y, w, h, u0 * k, v0, u1 * k, v1, rgba);
+    s_cur_img = 0;
+}
+
 void gfx_text_flush(void) {
     if (!s_quads || !s_verts) return;
     GfxProgram *p = gfx_program(g_gfx.prog_text);
@@ -218,13 +259,21 @@ void gfx_text_flush(void) {
     sceGxmSetCullMode(g_gfx.ctx, SCE_GXM_CULL_NONE);
     sceGxmSetFrontDepthFunc(g_gfx.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(g_gfx.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
-    if (p->sampler_font >= 0) sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)p->sampler_font, gfx_texture_get(s_font));
     g_gfx.cur_tex[p->sampler_font >= 0 ? p->sampler_font : 0] = NULL;
-    void *vb;
-    sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb);
     float screen[4] = {2.0f / GFX_W, -2.0f / GFX_H, -1.0f, 1.0f};
-    gfx_uniform_write(vb, &p->vu[GFX_UV_SCREEN], screen, 4);
     sceGxmSetVertexStream(g_gfx.ctx, 0, s_verts);
-    sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, s_idx_mem.ptr, s_quads * 6);
+    /* runs of quads with the same image, in call order (HUD art, glyphs, debug text, rects interleave) */
+    for (u32 q0 = 0; q0 < s_quads;) {
+        u32 q1 = q0 + 1;
+        while (q1 < s_quads && s_quad_img[q1] == s_quad_img[q0]) q1++;
+        u8 img = s_quad_img[q0];
+        OskGpuTexture t = img ? s_ui_tex[img] : s_font;
+        if (p->sampler_font >= 0) sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)p->sampler_font, gfx_texture_get(t));
+        void *vb;
+        sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb);
+        gfx_uniform_write(vb, &p->vu[GFX_UV_SCREEN], screen, 4);
+        sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)s_idx_mem.ptr + q0 * 6, (q1 - q0) * 6);
+        q0 = q1;
+    }
     s_quads = 0;
 }

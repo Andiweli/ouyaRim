@@ -309,7 +309,14 @@ int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) {
         if (r && (r->flags & RS_DELETED)) return invert ? OSK_QREF_ENABLED : OSK_QREF_DISABLED;
         if (r && (r->flags & RS_DISABLED_SET)) return ((r->flags & RS_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
         const OskRecRefLoc *l = osk_q_refl(qs, ref);
-        if (!l || !l->enable_parent) return OSK_QREF_DEFAULT;
+        if (!l) return OSK_QREF_DEFAULT;
+        if (!l->enable_parent) {
+            /* root of an XESP chain: its initial state decides the children (CWWhiterunAttackSiegeEnabler starts
+             * disabled, so the siege smoke parented to it via CWOutsideFires is hidden at game start). A ref without
+             * an enable parent keeps its own flag (DEFAULT). */
+            if (!depth) return OSK_QREF_DEFAULT;
+            return ((l->flags & OSK_REFL_INITIALLY_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
+        }
         invert ^= (int)(l->enable_flags & 1); /* child = parent XOR opposite */
         ref = l->enable_parent;
     }
@@ -980,4 +987,11 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     /* script instances of running quests come back from the VM blob */
     for (u32 i = 0; i < qs->nquest; i++) if (qs->qstate[i].flags & QS_STARTED) qs->qstate[i].flags |= QS_ATTACHED;
     return osk_script_load(qs->vm, r.p + r.pos, vm_bytes);
+}
+
+const char *osk_quest_location_name(const OskQuestSys *qs, u32 location) {
+    if (!qs || !qs->t.lctn || !location) return "";
+    const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, location);
+    const char *n = l && l->name ? osk_q_str(qs, l->name) : NULL;
+    return n ? n : "";
 }
