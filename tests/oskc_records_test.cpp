@@ -1,5 +1,6 @@
 // Host tests for the B3 converters: interiors, lighting templates, door links, rooms/portals, OSKX side tables,
 // records.osk tables. Synthetic records only (tests/oskc_world_builders.h); never Bethesda data.
+#include <osk/landscape.h>
 #include "oskc_world_builders.h"
 
 #include "cell_build.h"
@@ -127,7 +128,8 @@ static void test_interiors() {
     CHECK(cell::convert_interiors(lo, opt, res, &err));
     CHECK(res.cells.size() == 2);
     CHECK(res.missing.size() == 1 && res.missing[0] == "NoSuchCell");
-    CHECK(res.payloads.size() == 4);
+    CHECK(res.payloads.size() == 5);  // 2 x (OSKC + OSKX) + the v1.4 interior water table (OSKQ, world 0)
+    CHECK(find_payload(res.payloads, osk_water_table_key(0)) != nullptr);
     const u64 k1 = osk_synth_key(OSK_ASSET_CELL, 0, 0x800, 0), k2 = osk_synth_key(OSK_ASSET_CELL, 0, 0x810, 0);
     const world::Payload *c1 = find_payload(res.payloads, k1), *x1 = find_payload(res.payloads, cell::cell_ext_key(k1));
     const world::Payload *c2 = find_payload(res.payloads, k2), *x2 = find_payload(res.payloads, cell::cell_ext_key(k2));

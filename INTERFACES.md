@@ -1,4 +1,4 @@
-# Interface contracts (v1, mesh/skin v1.3)
+# Interface contracts (v1, mesh/skin v1.3, world/landscape v1.4)
 
 Contract files (change only via the lead; bump the version noted here):
 - `shared/include/osk/{types,hash,pak,mesh,texture,world}.h` — on-disk formats, v1.
@@ -139,3 +139,15 @@ named new field/flag rather than changing existing layouts.
   (`tri`). App: OskAppFrame location/door/transition/fade/static-collision fields, osk_app_activate(), osk_app_travel().
   Static collision: per-mesh OSKH payloads refcounted in a 6 MB heap, 3x3 cells (whole interior). OskFrameView.interior
   = 1 disables the sky pass (env sets it from sky_visible; app sets it on the XCLL fallback path).
+- **Contracts v1.4 (B6, 2026-12-08; world.h reserved fields only + new osk/landscape.h, layout sizes asserted):**
+  `OskWorldLodEntry.kind` 2 = tree LOD: `mesh_key` is the key of an **OSKB** tree-billboard block
+  (`osk_treelod_key(lod_world, level, x, y)`, pak type OSK_ASSET_WORLD, in the world pak; runtimes drawing only kinds 0/1
+  ignore it). `OSK_REFF_ENABLE_PARENT` (bit 9) + per-cell `OskCellEnableParent[]` table (XESP parent form id, opposite /
+  pop-in flags, parent index if in the same cell) at `OskCellHeader.enable_parent_count/offset`; `OskCellHeader.water_form_id`
+  (XCWT, else WRLD NAM2) names the cell's WATR in the **OSKQ** water table (`osk_water_table_key(world)`, interiors world 0:
+  colours, fog above/under, fresnel, reflectivity, specular, noise layers + texture keys, WRLD default/LOD water ids).
+  **OSKG** grass description (`osk_grass_table_key(world)`): GRAS types (mesh key, density, slopes, water rule, ranges,
+  flags), LTEX grass sets and per-cell `set[quadrant][layer slot]` + seed, expanded procedurally near the camera (no
+  per-blade instances; algorithm in landscape.h, reference implementation osk-view `--grass`). Measured facts (.btt/.lst
+  layout, positions = TREE REFR positions, the .btt rotation float is NOT the ref rotation, WATR DNAM offsets, grass cost)
+  and runtime requests: tools/oskc/B6_FORMAT_NOTES.md.

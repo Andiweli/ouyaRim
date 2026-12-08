@@ -99,7 +99,8 @@ static void usage() {
     std::fprintf(stderr,
                  "usage: osk-world --data <Skyrim Data dir> [--world Tamriel] [--min-x N --min-y N --max-x N --max-y N]\n"
                  "                 [--out world.osk] [--mesh-pak meshes.osk] [--lang English] [--plugins Skyrim.esm,Update.esm]\n"
-                 "                 [--placeholder-radius R] [--no-lod]\n"
+                 "                 [--placeholder-radius R] [--no-lod] [--no-tree-lod] [--no-grass] [--no-water]\n"
+                 "                 [--tree-lod-margin N] [--grass-spacing U] [--grass-radius U]\n"
                  "       osk-world --data <Data> --interiors [--cells EDID,...] [--cell-ids 0x..,...] [--all-interiors]\n"
                  "                 [--out interiors.osk] [--mesh-pak meshes.osk]\n"
                  "       osk-world --data <Data> --list-interiors\n");
@@ -143,6 +144,12 @@ int main(int argc, char **argv) {
         else if (a == "--plugins") plugins_arg = next();
         else if (a == "--placeholder-radius") { opt.placeholder_radius = (f32)std::atof(next()); radius_set = true; }
         else if (a == "--no-lod") no_lod = true;
+        else if (a == "--no-tree-lod") opt.tree_lod = false;
+        else if (a == "--no-grass") opt.grass = false;
+        else if (a == "--no-water") opt.water = false;
+        else if (a == "--tree-lod-margin") opt.tree_lod_margin = std::atoi(next());
+        else if (a == "--grass-spacing") opt.grass_spacing = (f32)std::atof(next());
+        else if (a == "--grass-radius") opt.grass_radius = (f32)std::atof(next());
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); usage(); return 2; }
     }
@@ -209,7 +216,7 @@ int main(int argc, char **argv) {
             bytes += pl.bytes.size();
         }
         if (!w.finish()) { std::fprintf(stderr, "error: pak write failed\n"); return 1; }
-        std::set<std::string> tex;
+        std::set<std::string> tex(ir.extra_textures.begin(), ir.extra_textures.end());
         texture_closure(data_dir, ir.meshes, tex, ir.report);
         std::string ml, tl;
         for (const auto &m : ir.meshes) ml += m + "\n";
@@ -248,6 +255,14 @@ int main(int argc, char **argv) {
         }
     }
 
+    // [B6] archive reader for tree LOD (.btt/.lst)
+    oska::BsaSet lod_bsas;
+    if (!no_lod) {
+        std::string e;
+        if (lod_bsas.open_data_dir(data_dir, {"Meshes", "Textures", "Misc"}, &e))
+            opt.read_archive = [&](const std::string &path, std::vector<u8> &buf) { return lod_bsas.extract(path, buf); };
+        else std::fprintf(stderr, "warning: tree LOD disabled: %s\n", e.c_str());
+    }
     world::Result res;
     if (!world::convert_world(lo, opt, res, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     double t_conv = secs();
@@ -279,5 +294,7 @@ int main(int argc, char **argv) {
     std::printf("wrote %s: %zu payloads (%zu cells, %d refs, %d rendered, %d LOD entries), %zu meshes, %zu textures in %.2fs\n",
                 out.c_str(), res.payloads.size(), res.cells.size(), res.total_refs, res.total_rendered, res.lod_entries,
                 res.meshes.size(), res.textures.size(), secs());
+    std::printf("landscape: tree LOD %d blocks / %d instances, %d water types, %d grass types over %d cells, %d enable parents\n",
+                res.tree_lod_blocks, res.tree_lod_instances, res.water_types, res.grass_types, res.grass_cells, res.enable_parents);
     return 0;
 }

@@ -6,6 +6,7 @@
 #include <osk/world.h>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -28,6 +29,11 @@ struct Options {
     f32 placeholder_radius = 4096.f;                   // per unit scale, when mesh bounds are unknown
     std::string default_land_texture = "textures/landscape/dirt02.dds";
     bool euler_check = true;
+    // [B6] reads a file from the archives (tree LOD .btt/.lst); empty = tree LOD blocks are not converted
+    std::function<bool(const std::string &path, std::vector<u8> &out)> read_archive;
+    bool tree_lod = true, water = true, grass = true;
+    int tree_lod_margin = 16;          // cells around the region (L4 tree blocks)
+    f32 grass_spacing = 64.f, grass_radius = 2048.f;  // recommended Vita expansion parameters (OskGrassHeader)
 };
 
 struct Payload {
@@ -57,6 +63,7 @@ struct Result {
     std::string refs_csv;              // per-ref traceability table
     u32 world_form_id = 0;
     int total_refs = 0, total_rendered = 0, total_persistent_reassigned = 0, lod_entries = 0;
+    int tree_lod_blocks = 0, tree_lod_instances = 0, water_types = 0, grass_types = 0, grass_cells = 0, enable_parents = 0;
 };
 
 bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, std::string *err);
