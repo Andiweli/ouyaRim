@@ -1,5 +1,4 @@
-/* OpenSK-Vita compiled Papyrus runtime format (scripts.osk payloads), v1. PROPOSED CONTRACT (owner S).
- * Intended to move to shared/include/osk/script.h once the lead approves (see docs/script/README.md).
+/* OpenSK-Vita compiled Papyrus runtime format (scripts.osk payloads), contract v1 (owner S, adopted 2026-12-08).
  * Included by the converter (C++17, tools/oskc/script_*.cpp) and the VM (C11, engine/script/).
  *
  * scripts.osk is an ordinary OSKP pak (pak.h). Entries (pak type OSK_ASSET_RAW until a type is assigned;

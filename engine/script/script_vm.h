@@ -16,7 +16,7 @@
 #ifndef OSK_SCRIPT_VM_H
 #define OSK_SCRIPT_VM_H
 
-#include "../../docs/script/script_format.h"
+#include <osk/script.h>
 
 #include <osk/types.h>
 

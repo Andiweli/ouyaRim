@@ -42,7 +42,7 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-G2 | Vita3K automation (install VPK, run, capture log), ci.sh, bench compare tooling | G | T-G1 | scripts work | DONE (merged) |
 | T-L1 | Integration app: world slice on Vita (gfx+asset+world+game) | Lead | A2,B1,B2,C1,D2,F1 | Riverwood renders in Vita3K | DONE (Riverwood renders in Vita3K, EMULATOR) |
 | T-H1 | Audio: xwm/wav/fuz conversion, codec decision, Vita mixer + 3D + music streaming | H | C | sounds.osk + engine/audio | DONE (merged) |
-| T-S1 | Papyrus PEX reader, script image converter, VM core, VMAD bindings, census | S | B2 ESM | scripts.osk + engine/script | READY |
+| T-S1 | Papyrus PEX reader, script image converter, VM core, VMAD bindings, census | S | B2 ESM | scripts.osk + engine/script | DONE (merged; 10015 scripts, VM host-tested; natives pending) |
 | T-W1 | WTHR/CLMT/IMGS/LGTM conversion + time-of-day/weather runtime | W | B2 ESM | env.osk + engine/env | DONE (merged, wired into app) |
 | T-E2 | osk-view = CPU reference of Vita shading, LOD, capture+diff harness | E2 | E | benchmark renders | DONE (merged) |
 | T-L1a | App layer + osk-sim host driver on real data | Lead | C,D,F | runs | DONE |
@@ -56,4 +56,5 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-E3 | Renderer fidelity: translucent/effect pass, sky dome+clouds, point lights, GPU skinning, Vita3K vs osk-view diff | E3 | engine/gfx, engine/shaders, bench/gxm, docs/visual | RUNNING |
 | T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | RUNNING |
 | T-H2 | Soundscape: MUSC/MUST music sequencer, region/weather ambience, emitters, footsteps | H2 | engine/audio (+soundscape) , tools/oskc audio records | RUNNING |
+| T-Q1 | Quest/alias module + priority-1 Papyrus natives (stages, aliases, globals, factions, AVs, Enable/Disable, MoveTo) + alias fill data; VM VPK bench | — | engine/quest, engine/script natives | READY |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |

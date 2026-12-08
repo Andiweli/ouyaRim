@@ -9,7 +9,7 @@
 
 #include "pex.h"
 
-#include "../../docs/script/script_format.h"
+#include <osk/script.h>
 
 #include <map>
 #include <memory>

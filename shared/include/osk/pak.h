@@ -30,10 +30,11 @@ typedef enum OskAssetType {
     OSK_ASSET_WORLD = 5,      /* OskWorldHeader (world.h) */
     OSK_ASSET_SHADER = 6,     /* raw .gxp */
     OSK_ASSET_RECORDS = 7,    /* game record tables (gameplay, F/B2 define in INTERFACES.md) */
-    OSK_ASSET_SKELETON = 8,   /* reserved */
-    OSK_ASSET_ANIM = 9,       /* reserved */
-    OSK_ASSET_COLLISION = 10, /* reserved */
-    OSK_ASSET_SOUND = 11      /* reserved */
+    OSK_ASSET_SKELETON = 8,   /* OSKS (anim.h) */
+    OSK_ASSET_ANIM = 9,       /* OSKA (anim.h) */
+    OSK_ASSET_COLLISION = 10, /* OSKH (collision.h) */
+    OSK_ASSET_SOUND = 11,     /* OskSoundHeader (audio.h) */
+    OSK_ASSET_SCRIPT = 12     /* Papyrus script image (script.h); v1 payloads still use RAW + own magics */
 } OskAssetType;
 
 enum {
