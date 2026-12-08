@@ -1,0 +1,167 @@
+/* Quest AI tables: AI package procedures, alias / scene / NPC package lists, trigger volumes, door teleports and the
+ * references AI packages walk to. PROPOSED contract v1 (records v1.6 "AI"; owner T-QUEST, 2026-12-09).
+ *
+ * Pak: quest_ai.osk (written by osk-questai, NOT part of records.osk so the shared records pipeline is untouched).
+ * Missing pak or table = the feature is off (the quest module falls back to the Q2/Q3 behaviour). Same OSKR table
+ * layout as osk/records.h: key = osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), sorted u32 keys,
+ * fixed rows, u32 lists. Little-endian, C11/C++17, used in place.
+ *
+ *   'PKAI' key PACK   OskRecPkai: schedule, conditions, the procedure leaves of the (template-resolved) procedure tree
+ *                     with their data inputs resolved (instance value, else the template chain's default)
+ *   'AICN' pool       OskRecCond[count] (osk/records_dialogue.h layout) for PKAI conditions (keys_offset = 0)
+ *   'QAPK' key QUST   list of 2 u32 {alias id, PACK}: alias package lists (ALPC), alias order then ALPC order
+ *   'SCAP' key SCEN   list of 2 u32 {action index (INAM), PACK}: package actions' package lists (PNAM)
+ *   'NPKG' key NPC_   list of 1 u32 PACK: the NPC's own packages (PKID after the TPLT "use AI packages" chain, then
+ *                     the DPLT default package list), priority order
+ *   'TRIG' key REFR   OskRecTrig: trigger volume (XPRM primitive) of a reference whose base or reference has scripts
+ *   'DOOR' key REFR   OskRecDoor: every XTEL door teleport (both sides are rows)
+ *   'AREF' key REFR   OskRecAiRef: references the AI walks to (package inputs, XLKR chains of actors and of those refs,
+ *                     idle markers, furniture), with their linked refs
+ */
+#ifndef OSK_RECORDS_AI_H
+#define OSK_RECORDS_AI_H
+
+#include <osk/records_dialogue.h>
+
+#define OSK_QUEST_AI_VERSION 1u /* 'PKAI' table header .version is OSK_RECORDS_VERSION; this is the contract */
+
+/* Procedure types (PNAM of a "Procedure" branch). */
+enum {
+    OSK_AIPROC_NONE = 0, OSK_AIPROC_TRAVEL, OSK_AIPROC_ESCORT, OSK_AIPROC_FOLLOW, OSK_AIPROC_FOLLOW_TO,
+    OSK_AIPROC_PATROL, OSK_AIPROC_WANDER, OSK_AIPROC_SANDBOX, OSK_AIPROC_SIT, OSK_AIPROC_SLEEP, OSK_AIPROC_EAT,
+    OSK_AIPROC_USE_IDLE_MARKER, OSK_AIPROC_ACTIVATE, OSK_AIPROC_ACQUIRE, OSK_AIPROC_HOLD_POSITION, OSK_AIPROC_WAIT,
+    OSK_AIPROC_GUARD, OSK_AIPROC_FORCE_GREET, OSK_AIPROC_SAY, OSK_AIPROC_USE_WEAPON, OSK_AIPROC_USE_MAGIC,
+    OSK_AIPROC_SHOUT, OSK_AIPROC_FLEE, OSK_AIPROC_FIND, OSK_AIPROC_KEEP_EYE_ON, OSK_AIPROC_LOCK_DOORS,
+    OSK_AIPROC_UNLOCK_DOORS, OSK_AIPROC_ORBIT, OSK_AIPROC_HOVER, OSK_AIPROC_FLIGHT_GRAB, OSK_AIPROC_DIALOGUE_ACTIVATE,
+    OSK_AIPROC_OTHER, OSK_AIPROC_COUNT
+};
+
+/* Branch type of the leaf's parent ("Procedure" leaves directly under the root have OSK_AIBR_ROOT). */
+enum { OSK_AIBR_ROOT = 0, OSK_AIBR_SEQUENCE = 1, OSK_AIBR_STACKED = 2, OSK_AIBR_SIMULTANEOUS = 3, OSK_AIBR_RANDOM = 4 };
+
+/* Data input kinds (ANAM of the data input values) */
+enum {
+    OSK_AIIN_NONE = 0, OSK_AIIN_BOOL = 1, OSK_AIIN_FLOAT = 2, OSK_AIIN_INT = 3, OSK_AIIN_LOCATION = 4,
+    OSK_AIIN_SINGLE_REF = 5, OSK_AIIN_TARGET_SELECTOR = 6, OSK_AIIN_OBJECT_LIST = 7, OSK_AIIN_TOPIC = 8
+};
+/* PTDA target types (SingleRef / TargetSelector) */
+enum { OSK_AITGT_REF = 0, OSK_AITGT_OBJECT_ID = 1, OSK_AITGT_OBJECT_TYPE = 2, OSK_AITGT_LINKED_REF = 3,
+       OSK_AITGT_ALIAS = 4, OSK_AITGT_SELF = 6 };
+
+/* One resolved data input. kind = OSK_AIIN_*:
+ *   BOOL / INT     a = value
+ *   FLOAT          a = f32 bits
+ *   LOCATION       sub = PLDT type (osk/packages.h OSK_PLOC_*), a = form (refs/cells/objects resolved) or raw value
+ *                  (alias id, keyword form for "near linked ref", object type), b = radius (s32)
+ *   SINGLE_REF / TARGET_SELECTOR   sub = PTDA type (OSK_AITGT_*), a = form / alias id / keyword (linked ref) /
+ *                  object type, b = count or distance (PTDA @8)
+ *   OBJECT_LIST    a = CNAM f32 bits (count / radius as stored)
+ *   TOPIC          sub = PDTO type (0 topic form, 1 subtype), a = DIAL form or subtype fourcc */
+typedef struct OskRecPkaiInput {
+    u8 kind, sub;
+    u8 index;          /* UNAM data input index (debug) */
+    u8 pad;
+    u32 a;
+    s32 b;
+    u32 c;
+} OskRecPkaiInput;     /* 4 u32 */
+
+enum { /* leaf flags (procedure FNAM, low byte) */
+    OSK_AILEAF_F_SUCCESS_COMPLETES = 0x01
+};
+typedef struct OskRecPkaiLeaf {
+    u8 proc;           /* OSK_AIPROC_* */
+    u8 branch;         /* OSK_AIBR_* of the parent branch */
+    u8 depth;          /* tree depth (root children = 1) */
+    u8 flags;          /* OSK_AILEAF_F_* */
+    OskRecCondRef cond;/* conditions (CITC) of the leaf and of its enclosing branches, 'AICN' */
+    u32 input_first;   /* entry index in the package's inputs list (relative) */
+    u32 input_count;   /* inputs of this procedure, PKC2 order */
+} OskRecPkaiLeaf;      /* 5 u32 */
+
+enum { /* OskRecPkai.flags */
+    OSK_PKAI_F_QUEST = 1u << 0,        /* QNAM owner quest */
+    OSK_PKAI_F_TEMPLATE = 1u << 1,     /* procedure tree from the PKCU template chain */
+    OSK_PKAI_F_HAS_FRAGMENTS = 1u << 2,/* VMAD package fragments (begin/end/change) */
+    OSK_PKAI_F_IS_TEMPLATE = 1u << 3   /* PKDT type 19: the record is itself a template */
+};
+typedef struct OskRecPkai {
+    u8 proc;           /* procedure of the first leaf (summary) */
+    u8 speed;          /* PKDT @6: 0 walk, 1 jog, 2 run, 3 fast walk */
+    u8 type;           /* PKDT @4 */
+    u8 flags;          /* OSK_PKAI_F_* */
+    s8 month, day_of_week; /* PSDT (see osk/packages.h OskRecPackage) */
+    u8 date;
+    s8 hour, minute;
+    u8 pad[3];
+    s32 duration;      /* PSDT minutes */
+    u32 pkdt_flags;    /* PKDT @0 general flags (0x4 must complete, ...) */
+    u32 quest;         /* QNAM */
+    u32 root_template; /* package whose procedure tree is used (self when it has its own) */
+    OskRecCondRef cond;/* package conditions (CTDA before the data inputs), 'AICN' */
+    OskRecList leaves; /* OskRecPkaiLeaf (5 u32), tree order (depth first) */
+    OskRecList inputs; /* OskRecPkaiInput (4 u32) */
+} OskRecPkai;          /* 52 B */
+
+/* ---------------- TRIG ---------------- */
+enum { OSK_TRIG_BOX = 1, OSK_TRIG_SPHERE = 2, OSK_TRIG_PORTAL_BOX = 3, OSK_TRIG_PLANE = 4 };
+enum {
+    OSK_TRIG_F_REF_SCRIPT = 1u << 0,   /* the reference has VMAD scripts */
+    OSK_TRIG_F_BASE_SCRIPT = 1u << 1,  /* the base object has VMAD scripts */
+    OSK_TRIG_F_INITIALLY_DISABLED = 1u << 2
+};
+typedef struct OskRecTrig {
+    u32 base;          /* NAME (usually ACTI) */
+    u32 world, cell;   /* exterior world (cell 0) or interior cell (world 0) */
+    u32 flags;         /* OSK_TRIG_F_* | shape << 16 (OSK_TRIG_*) */
+    f32 pos[3];
+    f32 half[3];       /* XPRM bounds (half extents) * XSCL */
+    f32 rot[9];        /* object -> world rotation R, row-major (osk-world convention: R = Rx(-rx) Ry(-ry) Rz(-rz));
+                          a world point p is inside when |R^T (p - pos)| <= half on every axis (sphere: |.| <= half[0]) */
+    u32 enable_parent; /* XESP ref (0 = none) */
+    u32 enable_flags;  /* XESP flags (0x1 opposite of parent) */
+} OskRecTrig;          /* 84 B */
+
+/* ---------------- DOOR ---------------- */
+typedef struct OskRecDoor {
+    u32 world, cell;   /* this door's space (exterior world / interior cell) */
+    f32 pos[3];        /* door reference position */
+    u32 dest_door;     /* XTEL door */
+    u32 dest_world, dest_cell; /* the destination door's space */
+    f32 dest_pos[3];   /* XTEL teleport marker (where travellers appear) */
+    f32 dest_rot_z;
+    u32 flags;         /* XTEL flags | 0x100 locked (XLOC present) */
+} OskRecDoor;          /* 52 B */
+
+/* ---------------- AREF ---------------- */
+enum {
+    OSK_AREF_F_ACTOR = 1u << 0, OSK_AREF_F_IDLE_MARKER = 1u << 1, OSK_AREF_F_FURNITURE = 1u << 2,
+    OSK_AREF_F_DOOR = 1u << 3, OSK_AREF_F_PERSISTENT = 1u << 4, OSK_AREF_F_INITIALLY_DISABLED = 1u << 5
+};
+typedef struct OskRecAiRef {
+    u32 base;
+    u32 world, cell;
+    f32 pos[3];
+    f32 rot_z;         /* heading (radians) */
+    u32 flags;         /* OSK_AREF_F_* */
+    f32 param;         /* idle marker: IDLT idle timer seconds; otherwise 0 */
+    OskRecList linked; /* 2 u32: keyword (0 = none), ref (XLKR) */
+} OskRecAiRef;         /* 44 B */
+
+#if defined(__cplusplus)
+static_assert(sizeof(OskRecPkaiInput) == 16, "OskRecPkaiInput");
+static_assert(sizeof(OskRecPkaiLeaf) == 20, "OskRecPkaiLeaf");
+static_assert(sizeof(OskRecPkai) == 52, "OskRecPkai");
+static_assert(sizeof(OskRecTrig) == 84, "OskRecTrig");
+static_assert(sizeof(OskRecDoor) == 52, "OskRecDoor");
+static_assert(sizeof(OskRecAiRef) == 44, "OskRecAiRef");
+#else
+OSK_STATIC_ASSERT(sizeof(OskRecPkaiInput) == 16, "OskRecPkaiInput");
+OSK_STATIC_ASSERT(sizeof(OskRecPkaiLeaf) == 20, "OskRecPkaiLeaf");
+OSK_STATIC_ASSERT(sizeof(OskRecPkai) == 52, "OskRecPkai");
+OSK_STATIC_ASSERT(sizeof(OskRecTrig) == 84, "OskRecTrig");
+OSK_STATIC_ASSERT(sizeof(OskRecDoor) == 52, "OskRecDoor");
+OSK_STATIC_ASSERT(sizeof(OskRecAiRef) == 44, "OskRecAiRef");
+#endif
+
+#endif

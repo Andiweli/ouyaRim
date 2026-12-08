@@ -5,6 +5,8 @@
 
 #include "quest_records.h"
 
+#include <osk/records_dialogue.h>
+
 #include <string>
 #include <vector>
 
@@ -19,6 +21,9 @@ struct DialogueOptions {
 // condition census used to choose the runtime's function set).
 void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const DialogueOptions &opt,
                              std::vector<world::Payload> &out, std::map<std::string, int> &counts, std::string &report);
+
+// T-QUEST: one CTDA -> OskRecCond (same parameter resolution as the 'CNDP' pool).
+bool ctda_to_cond(const esm::LoadOrder &lo, const esm::Record &r, const esm::Subrecord &s, OskRecCond &out);
 
 }  // namespace rec
 }  // namespace osk
