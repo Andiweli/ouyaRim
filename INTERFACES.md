@@ -699,3 +699,39 @@ named new field/flag rather than changing existing layouts.
     - `OSK_MOCK_DRAW_DUMP=<csv>` writes the replayed draw list every 30th frame; `scripts/draw_dump_report.py`
       summarises it.
     - `osk-view --mesh-overlay PATH` adds an overlay mesh pak; `--lodblk-off` is the A/B switch.
+- **Baked original HUD (T-HUD, 2026-12-09; new file format, no pak change):**
+  - Format: `shared/include/osk/hud.h`, OSKU v1 `hud.osk`, one file loaded whole.
+    - Images: RGBA8 art atlas + A8 glyph atlas.
+    - Sprites: named sub-rects with screen positions, meter `fill_mode` + fill span, `aux` extras.
+    - Fonts: per-size glyph tables, sorted by code.
+    - Header: compass scroll rate and north offset.
+  - Converter: `osk-hud bake <Skyrim Data> <out hud.osk> [atlas.png]` (tools/oskc/swf.* + main_hud.cpp). It parses
+    `interface/exported/hudmenu.gfx` and the fontlib movies named by `interface/fontconfig.txt` (fonts_en.swf) from
+    the user's Interface BSA, and rasterises the sprites at 0.75 (1280x720 stage → 960 px wide, centred vertically).
+    - Positions replay `HUDMenu.InitExtensions`: `MovieClip.Lock` pins the locked clips to the safe rect. The safe
+      rect is the visible stage inset by the TESV.exe defaults fSafeZoneX/Y = 15, so health is at B, magicka BL,
+      stamina BR, compass and enemy at T, messages TL, location TR, subtitles B.
+    - Unlocked clips (crosshair, activation prompt) keep the movie's authored position.
+    - The compass strip scrolls linearly between the `Zero`/`ThreeSixty` frame positions (`SetCompassAngle`).
+    - Markers use the `UpdateCompassMarkers` lerp; quest markers pin to the window edge.
+    - The activation prompt follows `SetCrosshairTarget`: verb line, then name line, button box placed at line
+      start − 103.
+    - Meters store their own shrink mode, worked out from the full / half / emptiest frames.
+  - Output goes to `~/OpenSK-Vita-data-hud/hud.osk` (≈1.3 MB; never commit it, it is derived from the user's
+    data). On the Vita it lives at `ux0:data/opensk/hud.osk`. Without it, or with `ux0:data/opensk/hud_rect.txt`,
+    the old rect HUD is drawn.
+  - Runtime:
+    - `osk_hud_set_art(file, size)` / `osk_hud_art()` / `osk_hud_text_width()` / `osk_hud_text()`.
+    - `OskHudList` gains `quads[OSK_HUD_MAX_QUADS = 640]` (`OskHudQuad`: screen rect, uv, rgba, file image index),
+      drawn before rects and texts.
+    - `OskHudInput` gains `shout`/`has_shout` (blue glints while recharging), `location` (TR banner) and
+      `subtitle`.
+    - The objective is shown as a fading top-left message when it changes, not as a fixed line (as in the original).
+  - Gfx:
+    - `osk_gfx_ui_image(pixels, w, h, a8, bilinear)` copies an image to CDRAM once and returns an id 1..7. A8 uses
+      `U8_R111`, i.e. white × coverage.
+    - `osk_gfx_ui_quad(id, x, y, w, h, u0, v0, u1, v1, rgba)` queues a quad on the debug-text pass: same program, one
+      draw per run of equal images, in call order.
+  - Vita subtitles use `osk_hud_text` (original font, `text_subtitle` box) when the art is loaded.
+  - HOST test: `test_hud_art` uses the real file when present and skips otherwise. With `OSK_HUD_PREVIEW=<ppm>` it
+    writes a composite to scratch.

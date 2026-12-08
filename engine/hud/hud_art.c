@@ -233,20 +233,20 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             x += run;
             t0 = north;
         }
-        /* markers on the strip (art for markers is baked later: simple glyph-sized marks in the original colours) */
+        /* markers (HUDMenu.UpdateCompassMarkers): x = lerp of the heading across the mask window; quest markers
+         * outside the window stay pinned to its edge; others are hidden */
         for (u32 m = 0; m < in->marker_count && m < OSK_HUD_MAX_MARKERS; m++) {
             f32 d = wrap_pi(in->markers[m].bearing - in->view_yaw);
             f32 mx = centre + d * ppr;
-            if (mx < wx0 + 3.f || mx > wx1 - 3.f) continue;
-            const OskHudFont *f = font(MEDIUM, 15.f);
-            (void)f;
-            OskHudRect *r = o->rect_count < OSK_HUD_MAX_RECTS ? &o->rects[o->rect_count++] : NULL;
-            if (!r) continue;
-            switch (in->markers[m].kind) {
-            case OSK_HUD_MARK_ENEMY: *r = (OskHudRect){(s16)(mx - 2), (s16)(strip->y + strip->h - 5), 5, 4, 0xFF2828C8u}; break;
-            case OSK_HUD_MARK_DOOR: *r = (OskHudRect){(s16)(mx - 2), (s16)(strip->y + 1), 4, 4, 0xFFD0D0D0u}; break;
-            default: *r = (OskHudRect){(s16)(mx - 3), (s16)(strip->y - 5), 7, 5, 0xFF5AC8F0u}; break;
+            const char *nm = in->markers[m].kind == OSK_HUD_MARK_ENEMY ? "marker_enemy"
+                             : in->markers[m].kind == OSK_HUD_MARK_DOOR ? "marker_questdoor" : "marker_quest";
+            int quest = in->markers[m].kind == OSK_HUD_MARK_QUEST || in->markers[m].kind == OSK_HUD_MARK_DOOR;
+            if (mx < wx0 || mx > wx1) {
+                if (!quest) continue;
+                mx = mx < wx0 ? wx0 : wx1;
             }
+            const OskHudSprite *ms = sprite(nm);
+            if (ms) quad(o, ms->image, floorf(mx + ms->aux[0] + 0.5f), ms->y, ms->w, ms->h, ms->u, ms->v, ms->w, ms->h, 0xFFFFFFFFu);
         }
     }
     /* shout meter: the blue glints at the compass ends while the shout recharges (8 baked steps) */
@@ -264,10 +264,13 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     }
     /* ---- crosshair */
     if (in->crosshair && !in->dead) spr_full(o, sprite(in->prompt && in->prompt[0] == '~' ? "crosshair_target" : "crosshair"), 1.f);
-    /* ---- activation prompt "~ Verb Name": name centred, button + verb right-aligned before the name */
+    /* ---- activation prompt "~ Verb Name" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the
+     * verb then the name; RolloverButton_tf (a 100 stage-px box, right-aligned button art) goes to
+     * RolloverText._x + getLineMetrics(0).x - 103, i.e. its right edge 5 stage px left of the first line. */
     if (in->prompt && !in->dead) {
         const char *p = in->prompt;
-        if (p[0] == '~') {
+        const OskHudSprite *ra = sprite("text_rollover"), *aa = sprite("text_activate");
+        if (p[0] == '~' && ra && aa) {
             p++;
             while (*p == ' ') p++;
             char verb[32];
@@ -275,19 +278,18 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             while (*p && *p != ' ' && n < (int)sizeof verb - 1) verb[n++] = *p++;
             verb[n] = 0;
             while (*p == ' ') p++;
-            const OskHudSprite *ra = sprite("text_rollover"), *aa = sprite("text_activate");
-            if (ra && aa) {
-                f32 name_x = text_box(o, MEDIUM, ra->aux[2], ra->x, ra->y, ra->aux[0], 2, 0xFFFFFFFFu, *p ? p : verb);
-                if (*p) {
-                    f32 vw = osk_hud_text_width(MEDIUM, aa->aux[2], verb);
-                    f32 vx = name_x - 10.f - vw;
-                    text_box(o, MEDIUM, aa->aux[2], vx - 1.5f, ra->y + (ra->aux[2] - aa->aux[2]) * 0.6f, vw + 3.f, 0,
-                             0xFFFFFFFFu, verb);
-                    const OskHudSprite *b = sprite("btn_PS3_A");
-                    if (b) quad(o, b->image, vx - 4.f - b->w, ra->y + 1.f, b->w, b->h, b->u, b->v, b->w, b->h, 0xFFFFFFFFu);
-                }
+            const OskHudFont *f = font(MEDIUM, ra->aux[2]);
+            f32 line_h = f ? f->line_height : ra->aux[2] * 1.2f;
+            f32 x1 = text_box(o, MEDIUM, ra->aux[2], ra->x, ra->y, ra->aux[0], 2, 0xFFFFFFFFu, verb);
+            if (*p) text_box(o, MEDIUM, ra->aux[2], ra->x, ra->y + line_h, ra->aux[0], 2, 0xFFFFFFFFu, p);
+            const OskHudSprite *b = sprite("btn_PS3_A");
+            if (b) {
+                f32 right = x1 - 1.5f - 5.f * A.hdr->stage_scale; /* pen started 1.5 px inside the gutter */
+                f32 by = aa->y + (aa->aux[1] - b->h) * 0.5f;
+                quad(o, b->image, floorf(right - b->w + 0.5f), floorf(by + 0.5f), b->w, b->h, b->u, b->v, b->w, b->h,
+                     0xFFFFFFFFu);
             }
-        } else {
+        } else if (p[0] != '~') {
             text_anchor(o, "text_rollover", MEDIUM, 0, 1.f, p); /* notices ("Picked up ...") */
         }
     }

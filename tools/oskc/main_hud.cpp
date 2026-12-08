@@ -229,6 +229,8 @@ int cmd_info(Interface &ui, const char *movie) {
         printf("font %u '%s' ('%s')%s%s glyphs %zu ascent %.0f descent %.0f\n", f.first, f.second.name.c_str(), f.second.full_name.c_str(),
                f.second.bold ? " bold" : "", f.second.font3 ? " (font3)" : "", f.second.glyphs.size(), f.second.ascent,
                f.second.descent);
+    for (auto &e : mv->exports)
+        if (!mv->images.count(e.second)) printf("export %u '%s'\n", e.second, e.first.c_str());
     for (auto &im : mv->imports) printf("import %u '%s' from %s\n", im.id, im.name.c_str(), im.url.c_str());
     for (auto &sp : mv->sprites)
         for (auto &l : sp.second.labels) printf("label sprite %u frame %u '%s'\n", sp.first, l.second, l.first.c_str());
@@ -331,17 +333,45 @@ struct Placed {
 };
 
 constexpr float kScale = 0.75f;              // 1280x720 stage -> 960 wide
-constexpr float kStageY = (544.f - 720.f * kScale) * 0.5f;
+constexpr float kStageY = (544.f - 720.f * kScale) * 0.5f;  // stage y 0 on screen (showAll, centred)
 constexpr int kMargin = 64;                  // canvas margin around the screen (elements may overhang)
 
+// HUDMenu.InitExtensions (hudmenu.gfx ActionScript) pins these clips to the safe rect with MovieClip.Lock(pos):
+// T/B set _y to the safe top/bottom, L/R set _x to the safe left/right, in the parent's coordinates. The safe rect
+// is Stage.visibleRect inset by Stage.safeRect: TESV.exe defaults fSafeZoneX/Y(Wide) = 15 stage pixels. On the
+// Vita the 1280x720 stage is shown 960 wide ("showAll"), so the visible rect is 1280 x 544/0.75 = 725.3 tall.
+const std::map<std::string, std::string> kLocks = {
+    {"Health", "B"},          {"Magica", "BL"},           {"Stamina", "BR"},
+    {"TopLeftRefInstance", "TL"}, {"BottomRightRefInstance", "BR"}, {"BottomLeftLockInstance", "BL"},
+    {"BottomRightLockInstance", "BR"}, {"ArrowInfoInstance", "BR"}, {"FavorBackButton_mc", "BR"},
+    {"LocationLockBase", "TR"}, {"CompassShoutMeterHolder", "T"}, {"EnemyHealth_mc", "T"},
+    {"MessagesBlock", "TL"},  {"SubtitleTextHolder", "B"}};
+constexpr float kSafeZone = 15.f;  // stage px (TESV.exe default fSafeZoneX/Y/XWide/YWide)
+constexpr float kVisH = 544.f / kScale;  // visible stage height on the 960x544 screen
+constexpr float kVisY = (720.f - kVisH) * 0.5f;
+
+void apply_lock(const std::string &pos, const SwfMatrix &parent_world, SwfMatrix &local) {
+    float tlx = kSafeZone * 20.f, tly = (kVisY + kSafeZone) * 20.f;
+    float brx = (1280.f - kSafeZone) * 20.f, bry = (kVisY + kVisH - kSafeZone) * 20.f;
+    SwfMatrix inv = parent_world.inverse();
+    float ax, ay, bx, by;
+    inv.apply(tlx, tly, ax, ay);
+    inv.apply(brx, bry, bx, by);
+    if (pos == "T" || pos == "TL" || pos == "TR") local.ty = ay;
+    if (pos == "B" || pos == "BL" || pos == "BR") local.ty = by;
+    if (pos == "L" || pos == "TL" || pos == "BL") local.tx = ax;
+    if (pos == "R" || pos == "TR" || pos == "BR") local.tx = bx;
+}
+
 // World matrix (stage twips) of a named instance path "A.B.C" from the root display list (frame 0 everywhere,
-// except frames given in `frames` by instance name).
+// except frames given in `frames` by instance name). Clips HUDMenu locks are moved like the ActionScript does.
 bool find_instance(const SwfMovie &mv, const std::string &path, SwfMatrix &world, u16 &id,
                    const std::map<std::string, u32> &frames) {
     const SwfSprite *sp = &mv.root;
     SwfMatrix m;
     size_t start = 0;
     u32 frame = 0;
+    int level = 0;
     for (;;) {
         size_t dot = path.find('.', start);
         std::string part = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
@@ -351,9 +381,13 @@ bool find_instance(const SwfMovie &mv, const std::string &path, SwfMatrix &world
         for (auto &kv : dl)
             if (kv.second.name == part) hit = &kv.second;
         if (!hit) return false;
-        m = m.mul(hit->m);
+        SwfMatrix local = hit->m;
+        auto lk = kLocks.find(part);
+        if (level == 1 && lk != kLocks.end()) apply_lock(lk->second, m, local);  // children of HUDMovieBaseInstance
+        m = m.mul(local);
         auto f = frames.find(part);
         frame = f == frames.end() ? 0 : f->second;
+        level++;
         if (dot == std::string::npos) {
             world = m;
             id = hit->id;
@@ -752,6 +786,27 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
                        strip.img.w, strip.img.h, strip.x, strip.y, strip.aux[0], strip.aux[1], px_per_rad, strip.aux[3],
                        (x1 - x0) / 20.f * kScale);
                 sp.push_back(std::move(strip));
+            }
+            // Compass markers ('Compass Marker' symbol frames: Quest 0, QuestDoor 1, Enemy 3, location types 4..70,
+            // undiscovered 71..): drawn at the strip origin; aux[0] = sprite x - marker origin x (screen px).
+            auto ex = mv->exports.find("Compass Marker");
+            if (ex != mv->exports.end()) {
+                float ox, oy;
+                screen_matrix().mul(dw0).apply(0, 0, ox, oy);
+                ox -= kMargin;
+                const SwfSprite &ms = mv->sprites.at(ex->second);
+                std::vector<std::pair<std::string, u32>> want = {{"marker_quest", 0}, {"marker_questdoor", 1}, {"marker_enemy", 3}};
+                for (u32 f = 4; f < ms.frames.size() && f < 71; f++) want.push_back({"marker_loc_" + std::to_string(f - 4), f});
+                for (auto &w : want) {
+                    Placed mp;
+                    SwfDrawOpts mo;
+                    mo.frame = w.second;
+                    if (!render_cropped(ui, *mv, ex->second, dw0, mo, mp.img, mp.x, mp.y)) continue;
+                    mp.name = w.first;
+                    mp.aux[0] = mp.x - ox;
+                    sp.push_back(std::move(mp));
+                }
+                printf("compass markers: %zu frames, origin (%.1f, %.1f)\n", ms.frames.size(), ox, oy - kMargin);
             }
         }
     }

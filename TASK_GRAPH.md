@@ -116,7 +116,7 @@ better water or more grass, then gets a measured ms cost that must fit inside th
 |---|---|---|---|
 | T-WORLD | Whole Tamriel + city worldspaces + all interiors converted (~/OpenSK-Vita-data-full), engine world scaling | agent | IN PROGRESS |
 | T-SPIKE | Remove route frame-time spikes (gxm_stall back-pressure, streaming bursts), GPU cost governor | agent | IN PROGRESS |
-| T-HUD | Original-looking HUD: convert Skyrim Interface (SWF bitmaps/shapes, fonts) offline to textured quads + glyph atlas | — | TODO (next free slot) |
+| T-HUD | Original HUD: osk-hud bakes hudmenu.gfx + fonts_en.swf (SWF/GFX reader, vector rasterizer, fonts) into hud.osk; layout replays the movie's ActionScript (safe-rect locks, compass lerp, markers, prompt); gfx UI images + quads | lead | v1 DONE (HOST preview + EMULATOR compass checked; HARDWARE look pending). Open: quest update banner, sneak eye, charge meters, menus (title / inventory / dialogue) in the original fonts |
 | T-QUEST | Quests progress without forced stages: dialogue topics/conditions, AI packages, scenes, triggers, combat progression | — | TODO |
 | T-M2 | 25 ms frame: distant alpha-tested fragment reduction, T-V3b CPU, LOD-block overlay A/B | — | TODO |
 | T-M3 | 60 fps profile | — | TODO |
