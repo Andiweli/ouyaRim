@@ -14,8 +14,11 @@ void main(float4 aPos,
     float4 cpos = osk_clip(wp);
     oPos = cpos;
     float2 abs_xy = wp.xy + uFrame[OSK_F_CAM_POS].xy;
-    vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy;
-    vUV1 = abs_xy * (uMat[OSK_M_UV].x * 0.73) + uMat[OSK_M_EXTRA0].zw;
+    /* W2: EXTRA0 = scroll velocities (uv/s, layer 0 xy, layer 1 zw) times the frame clock (uFrame WIND.w);
+     * UV.y = scale of layer 1 (WATR noise layer 2 uv scale) */
+    float t = uFrame[OSK_F_WIND].w;
+    vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy * t;
+    vUV1 = abs_xy * uMat[OSK_M_UV].y + uMat[OSK_M_EXTRA0].zw * t;
     vEye = (half3)normalize(-wp);
     vFog = osk_fog(cpos);
 }

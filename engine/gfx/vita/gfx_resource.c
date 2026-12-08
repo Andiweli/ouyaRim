@@ -8,12 +8,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <math.h>
+
+#include <osk/landscape.h>
 #include <osk/skin.h>
 #include <osk/world.h>
 
 #include "gfx/gfx_matpool.h"
 #include "gfx/gfx_texlayout.h"
 #include "gfx_internal.h"
+#include "world/synth_mesh.h"
 
 enum { PEND_FREE = 0, PEND_MESH, PEND_TEX, PEND_TERRAIN };
 
@@ -152,6 +156,11 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         else *fs = blend_is_additive(blend) ? "effect_add_f" : "effect_f";
         return;
     }
+    if (m->flags & OSK_MAT_WATER) { /* .btr water shapes may carry another shader class */
+        *vs = "water_v";
+        *fs = "water_f";
+        return;
+    }
     if (layout == OSK_VF_SKINNED) { /* actors: skin / hair / armour */
         *vs = nm ? "litnm_skin_v" : "lit_skin_v";
         *fs = nm ? "litnm_f" : (at ? "lit_at_f" : "lit_f");
@@ -184,11 +193,13 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     else if (!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) { *pvs = "litnm_pl2_v"; *pfs = "litnm_pl2_f"; }
 }
 
-static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *program_pl) {
+static int is_water(const OskMaterial *m) { return m->shader_class == OSK_SHADER_WATER || (m->flags & OSK_MAT_WATER); }
+
+static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *program_pl, u32 synth) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
     int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
     *program_pl = -1;
-    if (m->shader_class == OSK_SHADER_WATER && blend == GFX_BLEND_NONE) blend = GFX_BLEND_ALPHA;
+    if (is_water(m) && blend == GFX_BLEND_NONE) blend = GFX_BLEND_ALPHA;
     *state = 0;
     if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
     if ((m->flags & OSK_MAT_NO_ZWRITE) || blend != GFX_BLEND_NONE) *state |= GFX_ST_NO_ZWRITE;
@@ -198,8 +209,11 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
         const char *vs, *fs;
         abi_pair(m, layout, blend, &vs, &fs);
+        /* W2 synthetic meshes (world/synth_mesh.h): dedicated vertex programs, lit_at_f fragment */
+        if (synth == OSK_SYNTH_TREELOD && layout == OSK_VF_STATIC) { vs = "treelod_v"; fs = "lit_at_f"; }
+        else if (synth == OSK_SYNTH_GRASS && layout == OSK_VF_STATIC) { vs = "grass_v"; fs = "lit_at_f"; }
         if (has_blob(vs) && has_blob(fs)) p = gfx_program_get(vs, fs, layout, blend);
-        if (p >= 0) {
+        if (p >= 0 && !synth) {
             const char *pvs, *pfs;
             abi_pair_pl(vs, fs, &pvs, &pfs);
             if (pvs && has_blob(pvs) && has_blob(pfs)) *program_pl = (s16)gfx_program_get(pvs, pfs, layout, blend);
@@ -229,7 +243,52 @@ static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextu
 }
 
 /* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
-static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3]) {
+/* ---- water types (W2): OSKQ table copied by osk_gfx_set_water_types ---- */
+#define GFX_MAX_WATER_TYPES 32
+static OskWaterType s_wtypes[GFX_MAX_WATER_TYPES];
+static u32 s_wtype_count, s_wdefault, s_wlod;
+static const void *s_wtable_src;
+
+static const OskWaterType *water_type_find(u32 form) {
+    for (u32 i = 0; i < s_wtype_count; i++)
+        if (s_wtypes[i].form_id == form) return &s_wtypes[i];
+    return NULL;
+}
+
+/* Water material block from a WATR type (shader_abi.h water block). Mapping (approximation, no scene depth on
+ * Vita): shallow/deep/reflection colours as authored (/255), fresnel R0 = WATR fresnel, min alpha = max(opacity/100,
+ * 0.25) (depth fog stand-in), reflection amount = reflectivity, normal layers 0 and 2 (fine detail) tiled at their
+ * noise uv scale and scrolled by wind speed along wind direction (degrees, 0 = north), sun specular power/magnitude. */
+static void water_block(OskShMaterial *b, const OskWaterType *t) {
+    for (int i = 0; i < 3; i++) {
+        b->v[OSK_M_EMIT][i] = t->shallow_color[i] / 255.0f;
+        b->v[OSK_M_SPEC][i] = t->deep_color[i] / 255.0f;
+        b->v[OSK_M_PARAMS][i] = t->reflection_color[i] / 255.0f;
+    }
+    f32 r0 = t->fresnel > 0.0f && t->fresnel < 1.0f ? t->fresnel : 0.02f;
+    f32 op = t->opacity / 100.0f;
+    b->v[OSK_M_EMIT][3] = r0;
+    b->v[OSK_M_SPEC][3] = op > 0.25f ? (op < 1.0f ? op : 1.0f) : 0.25f;
+    b->v[OSK_M_PARAMS][3] = t->reflectivity > 0.0f ? (t->reflectivity < 1.0f ? t->reflectivity : 1.0f) : 0.5f;
+    static const int layer[2] = {0, 2};
+    for (int l = 0; l < 2; l++) {
+        int k = layer[l];
+        f32 sc = t->noise_uv_scale[k] > 1.0f ? t->noise_uv_scale[k] : 1024.0f;
+        b->v[OSK_M_UV][l] = 1.0f / sc;
+        f32 a = t->noise_wind_dir[k] * (3.14159265f / 180.0f), sp = t->noise_wind_speed[k];
+        b->v[OSK_M_EXTRA0][l * 2 + 0] = sinf(a) * sp / sc;
+        b->v[OSK_M_EXTRA0][l * 2 + 1] = cosf(a) * sp / sc;
+    }
+    b->v[OSK_M_UV][2] = b->v[OSK_M_UV][3] = 0.0f;
+    b->v[OSK_M_EXTRA1][0] = t->sun_specular_power > 1.0f ? t->sun_specular_power : 64.0f;
+    f32 amp = t->noise_amplitude[0];
+    b->v[OSK_M_EXTRA1][1] = amp > 0.0f ? (amp < 1.0f ? amp : 1.0f) : 0.5f;
+    b->v[OSK_M_EXTRA1][2] = t->sun_specular_magnitude > 0.0f ? t->sun_specular_magnitude : 1.0f;
+    b->v[OSK_M_EXTRA1][3] = 0.0f;
+}
+
+static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3],
+                                 u32 synth) {
     memset(b, 0, sizeof *b);
     for (int i = 0; i < 3; i++) { b->v[OSK_M_POS_SCALE][i] = pos_scale[i]; b->v[OSK_M_POS_BIAS][i] = pos_bias[i]; }
     b->v[OSK_M_POS_BIAS][3] = 1.0f;
@@ -273,9 +332,27 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         /* soft-light wrap (LightingEffect1, contract v1.3), consumed by the foliage programs */
         b->v[OSK_M_PARAMS][2] = half_to_f32(m->param_h[0]);
     }
-    if (m->shader_class == OSK_SHADER_WATER) { /* defaults until WATR records reach the format (E's request 4) */
+    if (synth == OSK_SYNTH_TREELOD) b->v[OSK_M_EXTRA0][0] = m->env_scale;
+    if (synth == OSK_SYNTH_GRASS) {
+        f32 band = m->specular[3] > 1.0f ? m->specular[3] : 1.0f;
+        b->v[OSK_M_EXTRA0][0] = m->env_scale / band;
+        b->v[OSK_M_EXTRA0][1] = 1.0f / band;
+        b->v[OSK_M_SPEC][0] = b->v[OSK_M_SPEC][1] = b->v[OSK_M_SPEC][2] = 0.0f;
+        b->v[OSK_M_SPEC][3] = 1.0f;
+    }
+    if (is_water(m)) {
+        /* W2: OSKQ water type (synthetic planes name it in env_mask_key; converted .btr water uses the world's LOD
+         * water), defaults when no table is set */
+        const OskWaterType *t = synth == OSK_SYNTH_WATER ? water_type_find((u32)m->env_mask_key) : NULL;
+        if (!t) t = water_type_find(s_wlod);
+        if (!t) t = water_type_find(s_wdefault);
+        if (t) { water_block(b, t); return; }
+    }
+    if (is_water(m)) { /* defaults until WATR records reach the format (E's request 4) */
         const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.55f};
         const f32 refl[4] = {0.45f, 0.55f, 0.65f, 0.5f}, extra1[4] = {64.0f, 1.0f, 1.0f, 0.0f};
+        const f32 scroll[4] = {0.010f, 0.006f, -0.007f, 0.004f}; /* uv/s; water_v multiplies EXTRA0 by time */
+        memcpy(b->v[OSK_M_EXTRA0], scroll, 16);
         memcpy(b->v[OSK_M_EMIT], shallow, 16);
         memcpy(b->v[OSK_M_SPEC], deep, 16);
         memcpy(b->v[OSK_M_PARAMS], refl, 16);
@@ -391,7 +468,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
         d->ib = (const u16 *)(base + h->index_offset) + sm[i].index_first;
         d->index_count = sm[i].index_count;
-        d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl);
+        d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl, osk_synth_kind(h));
         d->bone_count = 0;
         if (h->vertex_format == OSK_VF_SKINNED) {
             u32 bc = skin_sub ? skin_sub[i].palette_count : 1;
@@ -405,7 +482,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->material = h->material_count ? sm[i].material : 0;
         d->layer[0] = palette_texture(d, textures);
         OskShMaterial blk;
-        build_material_block(&blk, mt, h->pos_scale, h->pos_bias);
+        build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));
         d->mat_ub = gfx_matblock_acquire(&blk, &d->mat_slot);
         if (!d->mat_ub) {
             subs_release_blocks(subs, i);
@@ -444,6 +521,48 @@ static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterial
         m->subs[k].normal = textures[m->subs[k].material].normal;
         m->subs[k].layer[0] = palette_texture(&m->subs[k], textures);
     }
+}
+
+/* W2: water types for water materials. The table is copied (the world frees its OSKQ payload on close); water
+ * material blocks of live meshes are rebuilt when it changes (rare: world switches). */
+void osk_gfx_set_water_types(const OskWaterHeader *table) {
+    if (table == s_wtable_src) return;
+    s_wtable_src = table;
+    s_wtype_count = s_wdefault = s_wlod = 0;
+    if (table && table->magic == OSK_WATER_MAGIC) {
+        const OskWaterType *t = (const OskWaterType *)((const u8 *)table + table->type_offset);
+        u32 n = table->type_count < GFX_MAX_WATER_TYPES ? table->type_count : GFX_MAX_WATER_TYPES;
+        memcpy(s_wtypes, t, n * sizeof *t);
+        s_wtype_count = n;
+        s_wdefault = table->default_water_form_id;
+        s_wlod = table->lod_water_form_id;
+    }
+    u32 rebuilt = 0;
+    for (u32 i = 0; i < GFX_MAX_MESHES; i++) {
+        GfxMeshObj *m = &s_mesh[i];
+        if (!m->subs || m->is_terrain || !m->mem.ptr) continue;
+        const OskMeshHeader *h = (const OskMeshHeader *)m->mem.ptr;
+        if (h->magic != OSK_MESH_MAGIC || !h->material_count) continue;
+        const OskSubmesh *sm = (const OskSubmesh *)((const u8 *)h + h->submesh_offset);
+        const OskMaterial *mat = (const OskMaterial *)((const u8 *)h + h->material_offset);
+        for (u32 k = 0; k < m->sub_count; k++) {
+            const OskMaterial *mt = &mat[sm[k].material];
+            if (!is_water(mt)) continue;
+            GfxSubDraw *d = &m->subs[k];
+            if (d->mat_slot == GFX_MAT_SLOT_NONE) continue; /* private block (bring-up ABI) */
+            OskShMaterial blk;
+            build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));
+            u16 slot;
+            const void *ub = gfx_matblock_acquire(&blk, &slot); /* shared blocks: swap, never write in place */
+            if (!ub) continue;
+            gfx_matblock_release(d->mat_slot); /* deferred until the GPU is done with it */
+            d->mat_ub = ub;
+            d->mat_slot = slot;
+            rebuilt++;
+        }
+    }
+    GFX_LOGI("water: %u WATR types (default %08x, lod %08x), %u material blocks rebuilt", (unsigned)s_wtype_count,
+             (unsigned)s_wdefault, (unsigned)s_wlod, (unsigned)rebuilt);
 }
 
 GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {

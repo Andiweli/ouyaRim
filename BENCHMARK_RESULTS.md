@@ -246,3 +246,47 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   costs: keep. Grass/foliage alpha test is the main fill risk (W2 steered). Audit that every texture has mips and
   that VBs/textures land in CDRAM. hwsim refit against this data: T-V2 (held-out median error of the old model
   79.6%, i.e. earlier PREDICTED numbers are not trustworthy). Engine route run on the Vita: staged (T-P1).
+
+## 2026-12-08 — W2: tree LOD billboards, water planes, procedural grass, enable parents (HOST + EMULATOR; no hardware)
+- **Hypothesis:** the v1.4 landscape data (OSKB tree LOD, OSKQ water, OSKG grass, XESP enable parents) can be drawn
+  for ≤ ~50 extra draws and ≤ ~20 k extra grass triangles per frame, with < 0.1 ms extra main-thread CPU per frame
+  outside chunk builds, because tree LOD is one static mesh per 4×4-cell block, water is one plane per cell and grass is
+  one static mesh per cell quadrant built once.
+- **Implementation:** docs/visual/W2_REPORT.md. Tree LOD: one synthetic mesh per OSKB block, camera-facing in
+  `treelod_v`, per-cell submeshes hidden where full-detail cells are loaded. Water: 8×8 grid per WATR type, OSKQ
+  parameters in the water material block, time-scrolled noise. Grass: engine/grass, osk-view's algorithm per 2048²
+  quadrant, budgets radius 1536 / 16 chunks / 20 k tris per frame. Enable parents + quest callback masks in world.
+- **Test:** HOST `scripts/bench_slice.sh host --no-build` before (main 5bf0805 + capture-mode patch) and after (W2
+  2ab5f8b content, pre-budget-tuning); osk-sim `--still --frames 300 --x 14336 --y -22528` (meadow, pose B) before and
+  after the grass budget change; Vita3K `scripts/vita3k_run.sh --data capB.txt:capture.txt --seconds 45`, counters at
+  frame 600-1200 (main VPK vs W2 VPK, same pose, capture mode, HUD off).
+- **Measurement — HOST (mock GPU; counts valid, CPU times are desktop):**
+
+| route | draws before → after | cpu avg ms before → after | cpu p95 before → after | tex MB before → after |
+|---|---|---|---|---|
+| riverwood_bridge_idle | 1084 → 1114 (+30) | 0.138 → 0.159 | 0.191 → 0.219 | 30.3 → 33.7 |
+| riverwood_walk | 782 → 809 (+27) | 0.372 → 0.266 | 0.686 → 0.432 | 32.3 → 35.8 |
+| riverwood_whiterun_flythrough | 1448 → 1445 (−3) | 0.100 → 0.144 | 0.168 → 0.265 | 52.3 → 55.3 |
+| whiterun_plains_vista | 710 → 743 (+33) | 0.123 → 0.163 | 0.230 → 0.351 | 21.4 → 25.5 |
+
+  Frame avg is ~36 ms in every row on both sides (host pacing, not engine cost). CPU deltas are ±0.1 ms with mixed sign:
+  noise at this resolution. Zones at the vista: world 0.097 ms, grass 0.004 ms (no chunk built that frame). Texture
+  +3-4 MB = tree LOD atlases + water noise + grass textures. Riverwood spawn: 20 tree blocks / 1,409 billboards, 7 water
+  planes. Pose B grass: 1,040 inst / 26,118 tris / 7 chunks with radius 2048 and no frame cap → **659 inst / 17,394 tris
+  / 4 chunks** with radius 1536 + 20 k cap; max chunk build 583 µs (desktop).
+- **Measurement — EMULATOR (Vita3K, pose B, counters only; timings are not hardware):**
+
+| build | draws | tris | prog changes | material UB binds | trees | water | ep-hidden | grass |
+|---|---|---|---|---|---|---|---|---|
+| main | 1,022 | 395,421 | 18-19 | 481 | - | - | - | - |
+| W2 (radius 2048, no cap) | 1,061 (+39) | 419,499 (+24 k) | 15-16 | 520 | 18 blk / 1,904 inst (13 cells hidden) | 1 | 3 | 905 inst / 23,454 tris / 6 chunks |
+| W2 final (radius 1536, 20 k cap) | 1,055 (+33) | 417,669 (+22 k) | 16 | 514 | 18 blk / 1,904 inst | 1 | 3 | 659 inst / 17,394 tris / 4 chunks (same as HOST) |
+
+  Pose A (above Riverwood): main 1,133 draws / 588,461 tris → W2 1,187 / 590,088 (21 tree blocks, 1,893 billboards,
+  3 water, 8 ep-hidden, grass 62 inst / 2,292 tris). Max grass chunk build in emulation: 7.9 ms (HOST 583 µs).
+  Emulated frame avg 33.2-33.3 ms in all runs (vsync-bound in Vita3K, meaningless for cost).
+- **Decision:** keep. Extra draws +27-39 and grass within the 15-20 k triangle target after the budget change; tree LOD
+  billboards cost ~2 k quads for 16-cell coverage. Not decided by this data: real Vita cost of 1.5-2 k alpha-tested
+  billboards and 17 k alpha-tested grass triangles (fill rate, alpha-test overdraw) and of a grass chunk build on the
+  Vita CPU (583 µs desktop could be several ms on the A9 → move to a job or split across frames if hardware shows a
+  hitch). Measure both on hardware (T-P1).

@@ -97,9 +97,12 @@
 #define OSK_M_COUNT 8
 /* Terrain quadrant block: EXTRA0/EXTRA1 = rows mapping float4(q.xyz, 1) to layer uv (u, v).
  * Water block: EMIT = shallow rgb + fresnel R0, SPEC = deep rgb + min alpha,
- *              PARAMS = reflection rgb + reflection amount, UV = (tile scale, tile scale, 0, 0),
- *              EXTRA0 = normal scroll (layer0 xy, layer1 zw, already * time),
- *              EXTRA1 = x spec power, y normal amplitude, z sun spec scale, w 0. */
+ *              PARAMS = reflection rgb + reflection amount, UV = (layer 0 tile scale, layer 1 tile scale, 0, 0),
+ *              EXTRA0 = normal scroll velocity in uv/s (layer0 xy, layer1 zw; water_v multiplies by WIND.w),
+ *              EXTRA1 = x spec power, y normal amplitude, z sun spec scale, w 0.
+ *              Filled from the OSKQ water type (W2, gfx_resource.c water_block) when the table is set.
+ * Tree LOD block (treelod_v): EXTRA0.x = max half width of the block's billboards (units).
+ * Grass block (grass_v): EXTRA0.x = fade_end / fade_band, EXTRA0.y = 1 / fade_band. */
 
 /* ---- shader programs (GXP blob names = file stem; osk_shader_blob("lit_v", &size)) ---- */
 #define OSK_PROGRAM_LIST(X)                                                                          \
@@ -108,10 +111,11 @@
     X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
     X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(water_v) X(water_f)                              \
     X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(blob_f) X(ui_v) X(ui_f)                 \
-    X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v)
+    X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)
 
 /* Valid vertex -> fragment pairings (varyings match exactly):
  *   lit_v | lit_pl4_v | lod_v             -> lit_f (opaque) | lit_at_f (alpha test)
+ *   treelod_v | grass_v (W2)              -> lit_at_f
  *   foliage_v | foliage_pl4_v             -> lit_at_f (or lit_f for opaque bark)
  *   litnm_v -> litnm_f, litnm_spec_v -> litnm_spec_f, litnm_pl2_v -> litnm_pl2_f
  *   terrain_v -> terrain_f, lodmsn_v -> lodmsn_f

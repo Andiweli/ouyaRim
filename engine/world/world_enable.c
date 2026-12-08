@@ -1,0 +1,189 @@
+/* XESP enable parents (contract v1.4) + external reference state for engine/world (W2).
+ *
+ * Rule (B6_FORMAT_NOTES.md): a child is enabled iff parent_enabled XOR OSK_ENABLE_PARENT_OPPOSITE. Parents are
+ * resolved inside the child's cell (parent_ref_index) or by form id across the ready cells; a parent that is not
+ * loaded falls back to the external state callback (quest system: osk_world_set_ref_state_fn), else to the child's
+ * own initial OSK_REFF_DISABLED flag. A ref's own state: callback "disabled" wins, else its enable parent, else its
+ * OSK_REFF_DISABLED flag. Chains are followed up to 8 levels.
+ *
+ * Per ready cell with candidate refs (refs with an enable parent; with a callback also persistent refs) a hidden
+ * mask indexed by OskCellRef index is kept in a small heap. Masks are re-evaluated when the set of ready cells
+ * changes and, with a callback installed, every 30 updates (quest scripts enable/disable refs). Refs that are
+ * initially disabled but have an enable parent are kept renderable by world.c's parse_cell so they can appear.
+ */
+#include <string.h>
+
+#include "asset/asset_shim.h"
+#include "world/world_landscape.h"
+
+#define WE_HEAP_BYTES (192u << 10)
+#define WE_REEVAL_FRAMES 30
+#define WE_MAX_DEPTH 8
+
+typedef struct EnableCell {
+    const OskWorldCell *cell;
+    u8 *mask;                       /* ref_count bytes, 1 = hidden; NULL when the cell has no candidates */
+    const OskCellEnableParent *ep;  /* enable parent table (bounds-checked) */
+    u32 ep_count;
+    u32 hidden;
+} EnableCell;
+
+static struct {
+    int init;
+    u32 max_cells;
+    EnableCell *cells;      /* indexed by cell id - 1 */
+    u8 *heap_mem;
+    OskShimHeap *heap;
+    OskWorldRefStateFn fn;
+    void *user;
+    int dirty;
+    u32 last_eval;
+    u32 hidden_total;
+} E;
+
+void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user) {
+    E.fn = fn;
+    E.user = user;
+    E.dirty = 1;
+}
+
+OskResult we_init(u32 max_cells) {
+    memset(&E, 0, sizeof E);
+    E.max_cells = max_cells;
+    E.cells = (EnableCell *)oskshim_alloc(sizeof(EnableCell) * (max_cells + 1));
+    E.heap_mem = (u8 *)oskshim_alloc(WE_HEAP_BYTES);
+    E.heap = E.heap_mem ? oskshim_heap_create(E.heap_mem, WE_HEAP_BYTES) : NULL;
+    if (!E.cells || !E.heap) {
+        oskshim_free(E.cells);
+        oskshim_free(E.heap_mem);
+        memset(&E, 0, sizeof E);
+        return OSK_ERR_NOMEM;
+    }
+    E.init = 1;
+    return OSK_OK;
+}
+
+void we_shutdown(void) {
+    if (!E.init) return;
+    oskshim_free(E.cells);
+    oskshim_free(E.heap_mem);
+    memset(&E, 0, sizeof E);
+}
+
+static int candidate(const OskCellRef *r) {
+    if (r->flags & OSK_REFF_MARKER) return 0;
+    if (r->flags & OSK_REFF_ENABLE_PARENT) return 1;
+    return E.fn && (r->flags & OSK_REFF_PERSISTENT);
+}
+
+void we_cell_event(u32 id, const OskWorldCell *c, int ready, u32 payload_size) {
+    if (!E.init || !id || id > E.max_cells) return;
+    EnableCell *ec = &E.cells[id - 1];
+    if (!ready) {
+        if (ec->mask) oskshim_heap_free(E.heap, ec->mask);
+        memset(ec, 0, sizeof *ec);
+        E.dirty = 1;
+        return;
+    }
+    memset(ec, 0, sizeof *ec);
+    ec->cell = c;
+    const OskCellHeader *h = c->hdr;
+    if (h->enable_parent_count && !(h->enable_parent_offset & 3u) && h->enable_parent_offset >= sizeof *h &&
+        (u64)h->enable_parent_offset + (u64)h->enable_parent_count * sizeof(OskCellEnableParent) <= payload_size) {
+        ec->ep = (const OskCellEnableParent *)((const u8 *)h + h->enable_parent_offset);
+        ec->ep_count = h->enable_parent_count;
+    }
+    u32 n = 0;
+    for (u32 i = 0; i < c->ref_count; i++) n += candidate(&c->refs[i]);
+    if (n) {
+        ec->mask = (u8 *)oskshim_heap_alloc(E.heap, c->ref_count ? c->ref_count : 1);
+        if (ec->mask) memset(ec->mask, 0, c->ref_count);
+        else OSK_LOGW("world: enable-state heap full (cell %08x)", (unsigned)c->form_id);
+    }
+    E.dirty = 1;
+}
+
+static const OskCellEnableParent *find_ep(const EnableCell *ec, u32 ref_index) {
+    u32 lo = 0, hi = ec->ep_count; /* sorted by ref_index */
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (ec->ep[mid].ref_index < ref_index) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < ec->ep_count && ec->ep[lo].ref_index == ref_index ? &ec->ep[lo] : NULL;
+}
+
+/* Locates a ref by form id among the ready cells. */
+static int find_ref(u32 form, u32 *cell_idx, u32 *ref_idx) {
+    for (u32 ci = 0; ci < E.max_cells; ci++) {
+        const EnableCell *ec = &E.cells[ci];
+        if (!ec->cell) continue;
+        const OskCellRef *r = ec->cell->refs;
+        for (u32 i = 0, n = ec->cell->ref_count; i < n; i++)
+            if (r[i].form_id == form) {
+                *cell_idx = ci;
+                *ref_idx = i;
+                return 1;
+            }
+    }
+    return 0;
+}
+
+static int ext_disabled(u32 form) { return E.fn && form ? E.fn(E.user, form) == 1 : 0; }
+
+static int ref_hidden(u32 ci, u32 ri, int depth) {
+    const EnableCell *ec = &E.cells[ci];
+    const OskCellRef *r = &ec->cell->refs[ri];
+    if (ext_disabled(r->form_id)) return 1;
+    if ((r->flags & OSK_REFF_ENABLE_PARENT) && depth < WE_MAX_DEPTH) {
+        const OskCellEnableParent *ep = find_ep(ec, ri);
+        if (ep) {
+            int opposite = (ep->flags & OSK_ENABLE_PARENT_OPPOSITE) != 0, parent;
+            u32 pci = ci, pri = ep->parent_ref_index;
+            if (pri < ec->cell->ref_count || find_ref(ep->parent_form_id, &pci, &pri))
+                parent = ref_hidden(pci, pri, depth + 1);
+            else if (ext_disabled(ep->parent_form_id))
+                parent = 1;
+            else
+                return (r->flags & OSK_REFF_DISABLED) != 0; /* parent unknown: initial state */
+            return parent ^ opposite;
+        }
+    }
+    return (r->flags & OSK_REFF_DISABLED) != 0;
+}
+
+void we_update(u32 frame) {
+    if (!E.init) return;
+    if (!E.dirty && !(E.fn && frame - E.last_eval >= WE_REEVAL_FRAMES)) return;
+    E.dirty = 0;
+    E.last_eval = frame;
+    E.hidden_total = 0;
+    for (u32 ci = 0; ci < E.max_cells; ci++) {
+        EnableCell *ec = &E.cells[ci];
+        if (!ec->cell || !ec->mask) continue;
+        ec->hidden = 0;
+        for (u32 i = 0; i < ec->cell->ref_count; i++) {
+            const OskCellRef *r = &ec->cell->refs[i];
+            u8 h = candidate(r) ? (u8)ref_hidden(ci, i, 0) : 0;
+            ec->mask[i] = h;
+            ec->hidden += h;
+        }
+        E.hidden_total += ec->hidden;
+    }
+}
+
+const u8 *we_mask(u32 id) {
+    if (!E.init || !id || id > E.max_cells) return NULL;
+    const EnableCell *ec = &E.cells[id - 1];
+    return ec->hidden ? ec->mask : NULL;
+}
+
+u32 we_hidden_count(void) { return E.hidden_total; }
+
+int osk_world_ref_enabled(u32 cell_id, u32 ref_index) {
+    const OskWorldCell *c = osk_world_cell(cell_id);
+    if (!c || ref_index >= c->ref_count) return 0;
+    const u8 *m = we_mask(cell_id);
+    if (m) return !m[ref_index];
+    return !(c->refs[ref_index].flags & OSK_REFF_DISABLED) || (c->refs[ref_index].flags & OSK_REFF_ENABLE_PARENT);
+}

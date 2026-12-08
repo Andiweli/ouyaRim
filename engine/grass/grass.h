@@ -1,0 +1,62 @@
+/* Procedural grass (engine/grass, W2): expands the OSKG description (osk/landscape.h, contract v1.4) near the camera.
+ *
+ * Unit of work = one terrain quadrant (2048 x 2048 units) of a cell listed in the OSKG table ("chunk"). A chunk is
+ * expanded once when it enters the grass radius, with the B6 reference algorithm (tools/oskview draw_grass: one
+ * deterministic roll per candidate point walks the quadrant's layer slots / grass sets, slope rejection, jitter,
+ * random scale and z rotation, tilt to the terrain normal for FIT_TO_SLOPE), and baked into ONE synthetic OSKM mesh
+ * (world/synth_mesh.h, OSK_SYNTH_GRASS) with one submesh per (grass type, source submesh): world positions
+ * quantised to the chunk, so a chunk costs one draw per grass type and no per-frame CPU work besides culling.
+ * grass_v fades blades into the alpha test over the last `fade_band` units of the radius.
+ *
+ * Inputs: OSKG table and GRAS meshes (read synchronously at open: ~10 KB + 26 small meshes), the cell's OSKL terrain
+ * payload (async read into a staging heap) for layer weights, heights and normals. Water grasses (units_from_water
+ * != 0) are skipped like osk-view (the cell water height is not available to this module yet).
+ * Budgets: max_chunks resident, max_instances / max_verts per chunk, max_builds_per_frame, max_tris_drawn
+ * per frame (nearest whole chunks win). Main thread only.
+ */
+#ifndef OSK_GRASS_GRASS_H
+#define OSK_GRASS_GRASS_H
+
+#include "common/draw.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct OskGrassConfig {
+    const OskGpuApi *gpu;         /* NULL disables grass */
+    u32 enabled;                  /* default 1 */
+    f32 spacing;                  /* candidate grid (units); 0 = OSKG recommended (64) */
+    f32 radius;                   /* grass radius (units); default 1536; 0 = OSKG recommended (2048) */
+    f32 fade_band;                /* fade over the last N units of the radius; default 512 */
+    f32 density_scale;            /* probability multiplier k (1 = budget mode, (S/20)^2 = density-matched) */
+    u32 max_chunks;               /* resident chunks (<= 32); default 16 */
+    u32 max_instances_per_chunk;  /* default 768 */
+    u32 max_verts_per_chunk;      /* default 16384 */
+    u32 max_builds_per_frame;     /* default 1 */
+    u32 max_tris_drawn;           /* per-frame cap, nearest chunks first (whole chunks); default 20000; 0 = none */
+    u32 staging_bytes;            /* terrain read staging heap; default 256 KB */
+} OskGrassConfig;
+
+typedef struct OskGrassStats {
+    u32 types, cells;             /* OSKG table of the open world */
+    u32 chunks_resident, chunks_drawn, chunks_built, chunks_empty;
+    u32 instances_drawn, tris_drawn, draws;
+    u32 last_build_us, max_build_us;
+    u32 gpu_bytes;                /* synthetic mesh payloads resident */
+    u32 skipped_water, skipped_budget;
+    u32 chunks_over_budget;       /* visible chunks dropped this frame by max_tris_drawn */
+} OskGrassStats;
+
+void osk_grass_default_config(OskGrassConfig *cfg);
+OskResult osk_grass_init(const OskGrassConfig *cfg);
+void osk_grass_shutdown(void);
+/* One frame: (re)opens the OSKG table when world_form changes (0 = interior / closed: no grass), builds chunks that
+ * entered the radius, releases far ones, appends draws to out. */
+void osk_grass_frame(const OskFrameView *view, OskDrawList *out, u32 world_form);
+const OskGrassStats *osk_grass_stats(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

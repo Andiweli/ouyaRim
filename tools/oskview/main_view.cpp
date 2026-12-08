@@ -7,7 +7,8 @@
 //
 //   osk-view [--data DIR] [--x X --y Y --z Z | --cell CX CY] [--yaw DEG --pitch DEG --fov DEG]
 //            [--radius N] [--terrain-radius N] [--w 960 --h 544] [--out file.png]
-//            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--no-hdr] [--flat-ambient]
+//            [--weather EDID] [--hour H] [--sun X,Y,Z] [--no-grade] [--hdr | --no-hdr] [--flat-ambient]
+//            (W2: defaults follow engine/env: DALC opposite-axis ambient, no IMGS sun scale, env's contrast pivot)
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
 //            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
 //            [--no-tree-lod] [--no-watr]   (v1.4 landscape data: tree LOD billboards, WATR water parameters)
@@ -1002,7 +1003,8 @@ int main(int argc, char **argv) {
         else if (a == "--hour") { ws.hour = (float)atof(next()); have_hour = true; }
         else if (a == "--sun") { std::sscanf(next(), "%f,%f,%f", &sun.x, &sun.y, &sun.z); have_sun = true; }
         else if (a == "--no-grade") ws.grade = false;
-        else if (a == "--no-hdr") ws.hdr_scale = false;
+        else if (a == "--no-hdr") ws.hdr_scale = false;  // default since W2 (engine/env parity)
+        else if (a == "--hdr") ws.hdr_scale = true;
         else if (a == "--flat-ambient") ws.use_dalc = false;
         else if (a == "--grade-mid") ws.grade_mid = (float)atof(next());
         else if (a == "--eye") eye = (float)atof(next());

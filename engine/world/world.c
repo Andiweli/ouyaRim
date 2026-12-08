@@ -8,6 +8,7 @@
 
 #include "asset/asset_shim.h"
 #include "world/cull.h"
+#include "world/world_landscape.h"
 
 #define NONE 0xFFFFFFFFu
 #define OSK_WORLD_MAX_ROOMS 254
@@ -209,6 +210,13 @@ static void free_detail_memory(CellSlot *s) {
     memset(&s->info, 0, sizeof s->info);
 }
 
+/* Drawn refs: not markers, with a sphere; initially disabled ones only when an enable parent may enable them
+ * (W2: world_enable.c masks the disabled ones per frame). */
+static inline int ref_renderable(const OskCellRef *r) {
+    if ((r->flags & OSK_REFF_MARKER) || !(r->sphere[3] > 0)) return 0;
+    return !(r->flags & OSK_REFF_DISABLED) || (r->flags & OSK_REFF_ENABLE_PARENT);
+}
+
 /* A batch whose meshes are missing / failed: acquire the individual meshes of its refs and draw them instead. */
 static void batch_fallback(CellSlot *s, u32 b) {
     if (s->batch_fallback[b]) return;
@@ -291,7 +299,7 @@ static int parse_cell(u32 idx) {
             }
         }
     }
-#define REF_RENDERABLE(r) ((r)->mesh_index < h->mesh_count && !((r)->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) && (r)->sphere[3] > 0)
+#define REF_RENDERABLE(r) ((r)->mesh_index < h->mesh_count && ref_renderable(r))
     u32 nren = 0, nbat = 0;
     for (u32 i = 0; i < h->ref_count; i++) {
         const OskCellRef *r = &refs[i];
@@ -462,6 +470,7 @@ static void cell_ready(u32 idx) {
     s->cstate = C_READY;
     W.stats.cell_loads++;
     fill_info(idx);
+    we_cell_event(idx + 1, &s->info, 1, s->payload_size);
     if (W.mode == MODE_INTERIOR) build_rooms(idx);
     if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_READY, &s->info);
 }
@@ -589,6 +598,7 @@ static void unload_detail(u32 idx) {
         break;
     case C_READY:
         if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_UNLOADING, &s->info);
+        we_cell_event(idx + 1, &s->info, 0, 0);
         free_detail_memory(s);
         s->cstate = C_NONE;
         W.stats.cell_unloads++;
@@ -798,6 +808,8 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         }
         lod_update();
     }
+    wl_update(cam_pos, W.frame);
+    we_update(W.frame);
     /* stats */
     OskWorldStats *st = &W.stats;
     st->cells_active = W.cells_used;
@@ -1004,6 +1016,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->rooms_total = rooms_on ? W.room_count : 0;
     st->rooms_visible = 0;
     st->refs_culled_room = 0;
+    st->refs_hidden_enable = 0;
     if (rooms_on)
         for (u32 r = 0; r < W.room_count; r++) st->rooms_visible += W.room_visible[r];
 
@@ -1055,6 +1068,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                     st->batch_draws += out->count - before;
                 }
                 /* refs: the unbatched segment always, the batched segment only when some batch fell back */
+                const u8 *hid = we_mask(ci + 1); /* W2: enable parents / quest-disabled refs */
                 u32 seg_n4[2] = {s->n4a, any_fallback ? s->n4 - s->n4a : 0};
                 u32 seg_off[2] = {0, s->n4a};
                 for (u32 sg = 0; sg < 2; sg++) {
@@ -1070,6 +1084,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         u32 i = W.scratch[k] + o;
                         if (sg == 1 && !s->batch_fallback[s->ref_batch[i]]) continue; /* drawn by its batch */
                         st->refs_visible++;
+                        if (hid && hid[s->ref_src[i]]) {
+                            st->refs_hidden_enable++;
+                            continue;
+                        }
                         if (rooms_on && s->ref_room && s->ref_room[i] != ROOM_NONE && !W.room_visible[s->ref_room[i]]) {
                             st->refs_culled_room++;
                             continue;
@@ -1113,6 +1131,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
         emit_mesh(out, la->mesh, NULL, sqrtf(dx * dx + dy * dy), v, (u8)le->level);
     }
+    wl_build_draws(v, &W.frustum, out, st); /* W2: tree LOD billboards + water planes */
     st->build_us = (u32)(oskshim_time_us() - t0);
     return out->count - start;
 }
@@ -1137,6 +1156,7 @@ u32 osk_world_cell_state(s32 gx, s32 gy) {
 /* ---------------- open / close ---------------- */
 void osk_world_close(void) {
     if (!W.initialized) return;
+    wl_close();
     while (W.lod_active_count) lod_release(W.lod_active_count - 1);
     for (u32 i = 0; i < W.max_cells; i++) {
         CellSlot *s = &W.cells[i];
@@ -1252,6 +1272,7 @@ OskResult osk_world_open(u64 world_key) {
         W.lod_z[i * 2] = zmn;
         W.lod_z[i * 2 + 1] = zmx;
     }
+    wl_open(h, W.lods, W.world_form, 0);
     OSK_LOGI("world: opened %.32s (%u cells, %u LOD blocks, grid %dx%d)", h->editor_id, ncell, nlod, W.grid_w,
              W.grid_h);
     return OSK_OK;
@@ -1273,6 +1294,7 @@ OskResult osk_world_open_interior(u32 cell_form_id) {
         W.mode = MODE_CLOSED;
         return OSK_ERR_NOT_FOUND;
     }
+    wl_open(NULL, NULL, cell_form_id, 1);
     return OSK_OK;
 }
 
@@ -1299,6 +1321,9 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->min_screen_px = 1.0f;
     c->viewport_height = 544.0f;
     c->cell_stream_priority = 0x40000000u;
+    c->tree_lod_enabled = 1;
+    c->tree_lod_cells = 16.0f;
+    c->water_enabled = 1;
 }
 
 OskResult osk_world_init(const OskWorldConfig *cfg) {
@@ -1335,6 +1360,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
         W.free_head = i;
     }
     W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(1.134f * 0.5f));
+    if (wl_init(&W.cfg) != OSK_OK || we_init(W.max_cells) != OSK_OK) OSK_LOGW("world: landscape/enable state disabled (no memory)");
     W.initialized = 1;
     return OSK_OK;
 }
@@ -1342,6 +1368,8 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
 void osk_world_shutdown(void) {
     if (!W.initialized) return;
     osk_world_close();
+    wl_shutdown();
+    we_shutdown();
     oskshim_free(W.cells);
     oskshim_free(W.scratch);
     oskshim_free(W.lod_active);

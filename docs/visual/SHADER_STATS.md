@@ -55,6 +55,7 @@ the greyscale palette is a dependent read.)
 | lit_pl4_v | 96 | 42 | 7 | 16 | 111 | 0 | 0 | uModel[3] |
 | lit_skin_pl4_v | 155 | 49 | 8 | 24 | 113 | 0 | 0 | uBones[192], uModel[3] |
 | lit_skin_v | 87 | 18 | 48 | 24 | 77 | 0 | 0 | uBones[192], uModel[3] |
+| grass_v ‡ | 44 | 19 | 0 | 16 | 79 | 0 | 0 | uModel[3] |
 | lit_v | 37 | 18 | 0 | 16 | 77 | 0 | 0 | uModel[3] |
 | litnm_pl2_v | 93 | 39 | 3 | 20 | 105 | 0 | 0 | uModel[3] |
 | litnm_skin_pl2_v | 158 | 45 | 8 | 28 | 105 | 0 | 0 | uBones[192], uModel[3] |
@@ -66,8 +67,14 @@ the greyscale palette is a dependent read.)
 | sky_v | 20 | 11 | 0 | 8 | 39 | 0 | 0 | uModel[3] |
 | skycloud_v | 26 | 13 | 0 | 8 | 50 | 0 | 0 | uModel[3] |
 | terrain_v | 39 | 14 | 0 | 16 | 83 | 0 | 0 | uModel[3] |
+| treelod_v ‡ | 36 | 24 | 0 | 16 | 75 | 0 | 0 | uModel[3] |
 | ui_v | 7 | 3 | 0 | 12 | 6 | 0 | 0 | - |
-| water_v | 30 | 13 | 0 | 4 | 60 | 0 | 0 | uModel[3] |
+| water_v ‡ | 30 | 19 | 0 | 4 | 59 | 0 | 0 | uModel[3] |
+
+‡ W2 (2026-12-08, gxpstat.py on the CMake build's GXP output): `treelod_v` (tree LOD billboards, camera-facing
+expansion in the vertex shader, pairs with lit_at_f), `grass_v` (inc_lit_vert with a distance fade into the alpha
+test, pairs with lit_at_f), `water_v` now scrolls the noise layers by time (EXTRA0 = uv/s velocities × frame clock;
+was 30 / 13 / SA 60: same primary count, +6 secondary). Fragment programs unchanged.
 
 Skinned programs (E3): `uBones[192]` (64 bones x 3 rows) sits in the vertex default uniform buffer after `uModel`
 (GXP default-buffer size 780 words = 12 + 768). gfx copies `bone_count * 48` bytes per skinned draw. Header field

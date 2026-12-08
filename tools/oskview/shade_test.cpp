@@ -22,12 +22,13 @@ int main() {
     CHECK(near(sh_fog(F, 1e6f).f, 0.84f));
     F.fog_near = v3(0, 0, 0); F.fog_far = v3(1, 1, 1);
     CHECK(near(sh_fog(F, 1e6f).c.x, 0.84f));
-    // DALC: exact on the axes when the per-axis means agree
+    // DALC: exact on the axes when the per-axis means agree. Opposite-axis convention (engine/env, W2): the colour
+    // stored under x+ lights normals facing -x.
     V3 d[6] = {v3(1, 0, 0), v3(0, 0, 0), v3(1, 0, 0), v3(0, 0, 0), v3(1, 0, 0), v3(0, 0, 0)};
     F.set_dalc(d);
-    CHECK(near(sh_ambient(F, v3(1, 0, 0)).x, 1));
-    CHECK(near(sh_ambient(F, v3(-1, 0, 0)).x, 0));
-    CHECK(near(sh_ambient(F, v3(0, 0, 1)).x, 1));
+    CHECK(near(sh_ambient(F, v3(-1, 0, 0)).x, 1));
+    CHECK(near(sh_ambient(F, v3(1, 0, 0)).x, 0));
+    CHECK(near(sh_ambient(F, v3(0, 0, -1)).x, 1));
     // grade: identity parameters -> identity matrix
     sh_build_grade(F, 1, v3(0, 0, 0), 0, 1, 1, 0.5f);
     V3 g = sh_grade(F, v3(0.2f, 0.4f, 0.6f));

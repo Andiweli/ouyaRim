@@ -47,13 +47,15 @@ struct ShFrame {
         ambient[0][3] = a.x; ambient[1][3] = a.y; ambient[2][3] = a.z;
     }
     // Skyrim directional ambient (DALC x+, x-, y+, y-, z+, z-) as the linear 3x4 the shader consumes:
-    // amb(n) = c + M n with M column i = (C_i+ - C_i-)/2 and c = mean over axes of (C_i+ + C_i-)/2.
-    // Exact for |n| along an axis up to the per-axis mean difference; the Vita uses the same rows.
+    // amb(n) = c + M n with M column i = (C_i- - C_i+)/2 and c = mean over axes of (C_i+ + C_i-)/2.
+    // W2 parity (E3 report item 1): DALC colours are stored under the OPPOSITE axis of the normals they light, as
+    // engine/env ambient_from_dalc reads them (SkyrimClearFF z- is the bright sky colour and must light up-facing
+    // surfaces). osk-view used (C_i+ - C_i-)/2 before; the rows are now identical to the Vita frame block.
     void set_dalc(const V3 d[6]) {
         V3 c = v3(0, 0, 0);
         for (int i = 0; i < 3; i++) c = c + (d[2 * i] + d[2 * i + 1]) * (0.5f / 3.f);
         for (int i = 0; i < 3; i++) {
-            V3 m = (d[2 * i] - d[2 * i + 1]) * 0.5f;
+            V3 m = (d[2 * i + 1] - d[2 * i]) * 0.5f;
             ambient[0][i] = m.x; ambient[1][i] = m.y; ambient[2][i] = m.z;
         }
         ambient[0][3] = c.x; ambient[1][3] = c.y; ambient[2][3] = c.z;

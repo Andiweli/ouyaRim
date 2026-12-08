@@ -21,6 +21,8 @@
 
 #include "common/draw.h"
 
+#include <osk/landscape.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -79,6 +81,11 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void);
  * Cloud layers are added when both textures are set (e.g. the current WTHR cloud textures, resolved by the
  * asset layer); 0, 0 disables them. Handles must stay alive while set. */
 void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1);
+
+/* Water types (W2, contract v1.4 OSKQ): water materials (cell planes from engine/world and converted .btr water
+ * shapes) take shallow/deep/reflection colours, fresnel, opacity, normal scroll and sun specular from this table
+ * (osk_world_water_table()). Copied; cheap to call every frame (pointer compare). NULL = built-in defaults. */
+void osk_gfx_set_water_types(const OskWaterHeader *table);
 
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */

@@ -4,6 +4,7 @@ osk_add_module(platform DEPS osk_core
   VITA_LIBS SceCtrl_stub SceTouch_stub SceDisplay_stub SceSysmodule_stub SceAppUtil_stub ScePower_stub SceRtc_stub SceIofilemgr_stub SceLibKernel_stub)
 osk_add_module(asset    DEPS osk_core osk_platform)
 osk_add_module(world    DEPS osk_core osk_asset)
+osk_add_module(grass    DEPS osk_core osk_asset)
 osk_add_module(anim)
 osk_add_module(script   DEPS osk_core)
 osk_add_module(quest    DEPS osk_core osk_script osk_asset)

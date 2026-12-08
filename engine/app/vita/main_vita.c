@@ -8,7 +8,11 @@
  * checks, demos).
  * Paks are read from ux0:data/opensk/ (world_tamriel.osk, meshes.osk, textures.osk); saves go to
  * ux0:data/opensk/saves/ (engine/save: worker thread, temp + rename, CRC per chunk).
- * Benchmark: if ux0:data/opensk/route.txt exists its routes auto-run first (route.h, PERFORMANCE_BASELINE.md). */
+ * Benchmark: if ux0:data/opensk/route.txt exists its routes auto-run first (route.h, PERFORMANCE_BASELINE.md).
+ * Capture mode (W2): if ux0:data/opensk/capture.txt exists ("x y z yaw_deg pitch_deg hour [weather_hex]", the same
+ * eye position/angles as osk-view --x --y --z --yaw --pitch), the title is skipped, the free camera is pinned there,
+ * time of day held, weather forced, HUD / prompts / dialogue text and input off; the log says "capture: settled" once
+ * streaming is idle (window captures, compare with osk-view via img-diff). */
 #include "app/app.h"
 #include "app/route.h"
 #include "core/log.h"
@@ -23,6 +27,7 @@
 #include "quest/quest.h"
 #include "save/save.h"
 #include "ui/ui.h"
+#include "world/world.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -214,9 +219,30 @@ static const AutoStep k_tour[] = {
 
 static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
 
+/* ------------------------------------------------------------------ capture mode (W2) */
+static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled; } CAP;
+
+static void capture_load(void) {
+    char path[256];
+    snprintf(path, sizeof path, "%scapture.txt", osk_data_root());
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    CAP.weather = 0;
+    int n = fscanf(f, "%f %f %f %f %f %f %x", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour,
+                   &CAP.weather);
+    fclose(f);
+    if (n < 6) { OSK_LOGW("capture.txt: expected 'x y z yaw pitch hour [weather]'"); return; }
+    CAP.on = 1;
+    OSK_LOGI("capture: %.0f %.0f %.0f yaw %.1f pitch %.1f hour %.2f weather %08x", (double)CAP.pos[0], (double)CAP.pos[1],
+             (double)CAP.pos[2], (double)CAP.yaw, (double)CAP.pitch, (double)CAP.hour, CAP.weather);
+    CAP.yaw *= 3.14159265f / 180.f;
+    CAP.pitch *= 3.14159265f / 180.f;
+    if (CAP.weather) osk_app_force_weather(CAP.weather);
+}
+
 static int boot_skip_title(void) {
     static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
-                                        "ux0:data/opensk/dialogue_demo.txt"};
+                                        "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -316,6 +342,7 @@ int main(void) {
         osk_app_pause(1);
     }
     autoui_load();
+    capture_load();
 
     int free_cam = 0;
     u64 last = osk_time_us();
@@ -332,6 +359,11 @@ int main(void) {
         osk_input_poll(&in);
         OskRouteState route = osk_route_tick(F, &in, &dt);
         autoui_frame(&in, dt > 0.1f ? 0.1f : dt);
+        if (CAP.on) { /* pinned camera, no input, held time of day */
+            memset(&in, 0, sizeof in);
+            osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
+            osk_app_set_time(CAP.hour);
+        }
         handle_io();
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 n = osk_ui_settings_image(S.img, IMG_CAP);
@@ -395,6 +427,7 @@ int main(void) {
         OSK_ZONE_BEGIN("gfx");
         osk_gfx_begin_frame();
         osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* weather cloud layers (0 = dome only) */
+        osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
@@ -404,7 +437,7 @@ int main(void) {
         if (osk_ui_active()) {
             osk_ui_draw(&ud, &ctx);
         } else {
-            if (osk_ui_settings()->hud) {
+            if (osk_ui_settings()->hud && !CAP.on) {
                 /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
                  * draw the HUD one line per call so long HUDs are not truncated. */
                 const OskRenderStats *rs = osk_gfx_stats();
@@ -424,9 +457,9 @@ int main(void) {
                 osk_gfx_debug_text(8, y + 22, 0xff80ffffu, "submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
                                    (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
             }
-            if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE)
+            if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE && !CAP.on)
                 osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
-            { /* Q2: conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
+            if (!CAP.on) { /* Q2 (hidden in capture mode): conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
                 const OskDialogueView *dv = osk_dialogue_view();
                 if (dv->active) {
                     int y = 330;
@@ -453,6 +486,15 @@ int main(void) {
         OSK_ZONE_END();
         osk_prof_frame_end();
 
+        if (CAP.on && !CAP.settled) {
+            const OskWorldStats *ws = osk_world_stats();
+            if (frame > 60 && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
+                !ws->cells_detail_queued) {
+                CAP.settled = frame;
+                OSK_LOGI("capture: settled at frame %u", (unsigned)frame);
+                OSK_LOGI("%s", osk_app_hud_text());
+            }
+        }
         osk_log_tick();
         if (++frame % 300 == 0) {
             OSK_LOGI("%s", osk_app_hud_text());

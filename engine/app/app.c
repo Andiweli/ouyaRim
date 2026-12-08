@@ -29,6 +29,7 @@
 #include "game/collision.h"
 #include "game/player.h"
 #include "game/settings.h"
+#include "grass/grass.h"
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
@@ -958,6 +959,11 @@ static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
         if (osk_actors_debug_info(i, &ai) && ai.ref_id == ref) { memcpy(pos, ai.pos, 12); return 1; }
     return 0;
 }
+static int app_ref_state(void *user, u32 form) { /* W2: quest-disabled refs hide in the world */
+    (void)user;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    return qs && osk_quest_ref_disabled(qs, form) ? 1 : -1;
+}
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -967,6 +973,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         qc.detail_radius = A.cfg.detail_radius;
         qc.timescale = A.cfg.timescale;
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
+        osk_world_set_ref_state_fn(app_ref_state, NULL);
         OskDialogueConfig dc;
         osk_dialogue_default_config(&dc);
         dc.actor_position = dialogue_actor_pos;
@@ -1058,11 +1065,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_world_default_config(&wc);
     wc.detail_radius = cfg->detail_radius;
     wc.terrain_radius = cfg->terrain_radius;
+    wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
     if ((r = osk_world_init(&wc)) != OSK_OK) { OSK_LOGE("app: world init failed (%d)", (int)r); return r; }
     if ((r = osk_world_open(osk_synth_key(OSK_ASSET_WORLD, cfg->world_form_id, 0, 0))) != OSK_OK) {
         OSK_LOGE("app: world %08x open failed (%d)", (unsigned)cfg->world_form_id, (int)r);
         return r;
     }
+
+    OskGrassConfig grc; /* W2: procedural grass (OSKG) */
+    osk_grass_default_config(&grc);
+    grc.gpu = cfg->gpu;
+    if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
 
     env_init_from_pak();
     if (!cfg->no_audio) audio_init();
@@ -1119,6 +1132,14 @@ void osk_app_set_free_camera(int on) {
     } else if (!on && A.camera.mode == OSK_CAMERA_FREE) {
         A.camera.mode = OSK_CAMERA_FIRST;
     }
+}
+
+/* W2 capture mode: fixed free camera (eye position, radians as osk-view: yaw 0 = north, clockwise). */
+void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch) {
+    A.camera.mode = OSK_CAMERA_FREE;
+    memcpy(A.camera.pos, pos, sizeof A.camera.pos);
+    A.camera.yaw = yaw;
+    A.camera.pitch = pitch;
 }
 
 /* Placeholder clear-day lighting until engine/env (Agent W) provides weather/time of day. */
@@ -1212,6 +1233,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.count = 0;
     osk_world_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
+    OSK_ZONE_BEGIN("grass");
+    osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
+    OSK_ZONE_END();
 
     actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
 
@@ -1253,6 +1277,7 @@ const char *osk_app_hud_text(void) {
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
+             "trees %u blk %u inst (-%u cells)  water %u  ep-hidden %u  grass %u inst %u tris %u chunks (-%u) build max %u us\n"
              "time %05.2f  weather %08x%s\n"
              "%s %08x  static col %u inst (%u pend)  plights %u  rooms %u/%u (-%u refs)  %s\n%s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
@@ -1264,6 +1289,9 @@ const char *osk_app_hud_text(void) {
              r ? (unsigned)(r->type[OSK_RES_TEXTURE].resident_bytes >> 10) : 0u,
              r ? (unsigned)(r->type[OSK_RES_TERRAIN].resident_bytes >> 10) : 0u, r ? r->pending : 0u,
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
+             w->tree_blocks - w->tree_blocks_culled, w->tree_instances, w->tree_cells_hidden, w->water_draws,
+             w->refs_hidden_enable, osk_grass_stats()->instances_drawn, osk_grass_stats()->tris_drawn,
+             osk_grass_stats()->chunks_drawn, osk_grass_stats()->chunks_over_budget, osk_grass_stats()->max_build_us,
              (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)",
              DR.interior ? "interior" : "world", (unsigned)A.frame.location_form, (unsigned)A.frame.static_instances,
              (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, w->rooms_visible,
@@ -1278,6 +1306,7 @@ void osk_app_shutdown(void) {
     if (A.audio_ok) osk_audio_shutdown();
     osk_dialogue_shutdown();
     osk_quest_shutdown();
+    osk_grass_shutdown();
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
     for (u32 spin = 0; SC.inflight && spin < 20000; spin++) { /* drain collision reads into the heap */
         osk_stream_pump(1000);

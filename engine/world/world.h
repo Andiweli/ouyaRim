@@ -30,6 +30,7 @@
 #include "common/draw.h"
 
 #include <osk/cell_ext.h>
+#include <osk/landscape.h>
 #include <osk/world.h>
 
 #ifdef __cplusplus
@@ -57,6 +58,13 @@ typedef struct OskWorldConfig {
     u32 cell_stream_priority; /* stream priority for OSKC reads (above res stream_priority_base) */
     u32 batches_enabled;      /* O1: draw OSKC static batches (osk/world.h v1.4) instead of their refs; default 1 */
     u32 batch_lod_enabled;    /* O1: use a batch's simplified mesh beyond OskCellBatch.lod_distance; default 1 */
+    /* W2: contract v1.4 landscape data (world_landscape.c). Synthetic meshes (world/synth_mesh.h) are created
+     * through `gpu`; NULL disables tree LOD and water planes. */
+    const OskGpuApi *gpu;
+    u32 tree_lod_enabled;     /* default 1: OSKB tree billboards (OskWorldLodEntry kind 2) */
+    f32 tree_lod_cells;       /* load tree LOD blocks closer than this (cells, xy); default 16 */
+    u32 water_enabled;        /* default 1: cell water planes with OSKQ water types */
+    u32 landscape_heap_bytes; /* staging heap for OSKB reads; default 512 KB */
 } OskWorldConfig;
 
 typedef struct OskWorldStats {
@@ -85,6 +93,10 @@ typedef struct OskWorldStats {
     u32 refs_batched;         /* refs of tested cells represented by batches (not culled individually) */
     u32 batch_fallbacks;      /* total: batches whose mesh was missing/failed -> refs drawn individually */
     u32 batch_failures;       /* total: malformed batch tables ignored */
+    /* W2 (last build_draws) */
+    u32 refs_hidden_enable;   /* refs skipped: disabled through an enable parent or the ref state callback */
+    u32 tree_blocks, tree_blocks_culled, tree_instances, tree_cells_hidden;
+    u32 water_draws;
     const OskResStats *res;
     const OskStreamStats *stream;
 } OskWorldStats;
@@ -173,6 +185,18 @@ u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max
 
 /* Interior room/portal culling (OSK_PRIM_ROOM / OSK_PRIM_PORTAL). On by default; 0 disables. */
 void osk_world_set_portal_culling(int enabled);
+
+/* ---------------- reference enable state (W2, contract v1.4 XESP) ----------------
+ * External state source (the app wires the quest system; world does not depend on it): return 1 when `form_id` is
+ * disabled, 0 when enabled, -1 when unknown. Only "disabled" answers override the converter's initial state and
+ * enable-parent chains (see world_enable.c). Called on the main thread from osk_world_update. */
+typedef int (*OskWorldRefStateFn)(void *user, u32 form_id);
+void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user);
+/* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
+int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
+/* OSKQ water table of the open world (interiors.osk table for interiors), NULL when absent. Valid until the next
+ * osk_world_open/open_interior/close. The app hands it to the renderer (osk_gfx_set_water_types). */
+const OskWaterHeader *osk_world_water_table(void);
 
 #ifdef __cplusplus
 }

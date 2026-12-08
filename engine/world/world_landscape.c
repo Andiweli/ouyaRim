@@ -1,0 +1,658 @@
+/* Tree LOD billboards (OSKB, OskWorldLodEntry kind 2) and cell water planes (OSKQ) for engine/world (W2).
+ *
+ * Tree LOD: every kind-2 block whose 4x4-cell square lies within cfg.tree_lod_cells of the camera is read (async,
+ * staging heap) and turned into ONE synthetic OSKM mesh (world/synth_mesh.h, OSK_SYNTH_TREELOD): 4 vertices and 6
+ * indices per tree, expanded to a camera-facing quad about world Z by treelod_v. Submesh 0 covers the whole block,
+ * submesh 1 + c covers OskTreeLodCell c (instances are sorted by cell), so a block is one draw unless one of its
+ * cells shows full-detail refs; then each remaining cell is its own draw and the detailed cells are skipped.
+ * The payload is freed once the mesh exists (only the cell table is kept). GPU memory: 92 B per tree
+ * (20 B x 4 vertices + 12 B indices), outside the residency budgets (gfx CDRAM pool).
+ *
+ * Water: ready exterior cells with OSK_CELLF_HAS_WATER draw a 4096^2 grid (8x8 quads) at water_height with the
+ * cell's WATR type (OskCellHeader.water_form_id, else the world default). One synthetic mesh per water type
+ * (OSK_SYNTH_WATER, material env_mask_key = form id); gfx fills the water material from the OSKQ table
+ * (osk_world_water_table -> osk_gfx_set_water_types, wired by the app). Terrain-only cells (no OSKC loaded) have no
+ * water height and draw no water (TODO: needs the water height in OskWorldCellEntry or the .btr water shapes).
+ */
+#include "world/world_landscape.h"
+
+#include <math.h>
+#include <string.h>
+
+#include <osk/hash.h>
+#include <osk/landscape.h>
+
+#include "asset/asset_shim.h"
+#include "world/synth_mesh.h"
+
+#define TL_MAX_BLOCKS 160
+#define TL_MAX_CELLS 32       /* cell ranges kept per block (Skyrim LE level-4 blocks have <= 16) */
+#define TL_MAX_INST 16383     /* u16 indices: 4 vertices per tree */
+#define TL_MAX_ATLAS 4
+#define TL_MAX_INFLIGHT 2
+#define WL_MAX_WATER_TYPES 8
+#define WL_MAX_WATER_DRAWS 96
+#define WL_MAX_READY 160
+#define WATER_GRID 8
+
+enum { TB_FREE = 0, TB_READING, TB_PAYLOAD, TB_READY, TB_DYING, TB_FAILED };
+
+typedef struct TreeBlock {
+    u8 state;
+    u8 atlas;
+    u16 ncell;
+    u32 entry;              /* index into the world LOD table */
+    OskStreamId stream;
+    u8 *payload;
+    u32 payload_size;
+    OskGpuMesh mesh;
+    u32 last_frame;
+    u32 instances;
+    f32 bmin[3], bmax[3];
+    s16 cell_x[TL_MAX_CELLS], cell_y[TL_MAX_CELLS];
+    u32 cell_inst[TL_MAX_CELLS];
+} TreeBlock;
+
+typedef struct WaterType {
+    u32 form;
+    OskResTexture tex;
+    OskGpuMesh mesh;
+    u8 failed;
+} WaterType;
+
+static struct {
+    int init;
+    OskWorldConfig cfg;
+    const OskGpuApi *gpu;
+    u8 *heap_mem;
+    OskShimHeap *heap;
+    /* world */
+    const OskWorldHeader *hdr;
+    const OskWorldLodEntry *lods;
+    u32 world_form;
+    int interior;
+    u32 frame;
+    f32 cam[3];
+    /* tree LOD */
+    TreeBlock blocks[TL_MAX_BLOCKS];
+    u32 inflight;
+    u64 atlas_key[TL_MAX_ATLAS];
+    OskResTexture atlas_res[TL_MAX_ATLAS];
+    u16 *tl_entry_block;    /* LOD entry -> block slot + 1 */
+    u32 tl_entry_cap;
+    /* water */
+    u8 *water_mem;
+    const OskWaterHeader *water;
+    WaterType wtypes[WL_MAX_WATER_TYPES];
+    u32 nwtypes;
+    f32 water_mats[WL_MAX_WATER_DRAWS][12];
+} L;
+
+/* ---------------------------------------------------------------- helpers */
+static u64 sort_key(u32 pass, f32 dist, const OskFrameView *v) {
+    f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.0f;
+    f32 t = (dist - v->z_near) / range;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | (u64)(u32)(t * 16777215.0f);
+}
+
+static int push(OskDrawList *out, OskWorldStats *st, u64 key, OskGpuMesh mesh, u16 sub, u8 pass, const f32 *world,
+                u8 lod) {
+    if (out->count >= out->capacity) {
+        st->draws_overflow++;
+        return 0;
+    }
+    OskDrawItem *it = &out->items[out->count++];
+    it->sort_key = key;
+    it->mesh = mesh;
+    it->submesh = sub;
+    it->pass = pass;
+    it->lod = lod;
+    it->world = world;
+    it->bones = NULL;
+    st->draws++;
+    return 1;
+}
+
+static void default_material(OskMaterial *m) {
+    memset(m, 0, sizeof *m);
+    m->uv_scale[0] = m->uv_scale[1] = 1.0f;
+    m->alpha = 1.0f;
+}
+
+/* ---------------------------------------------------------------- tree LOD */
+static u32 atlas_slot(u64 key) {
+    for (u32 i = 0; i < TL_MAX_ATLAS; i++)
+        if (L.atlas_key[i] == key && L.atlas_res[i]) return i;
+    for (u32 i = 0; i < TL_MAX_ATLAS; i++)
+        if (!L.atlas_res[i]) {
+            L.atlas_key[i] = key;
+            L.atlas_res[i] = osk_res_texture_acquire(key, 1000.0f);
+            return L.atlas_res[i] ? i : TL_MAX_ATLAS;
+        }
+    return TL_MAX_ATLAS;
+}
+
+static void block_release(u32 bi) {
+    TreeBlock *b = &L.blocks[bi];
+    if (b->state == TB_READING) {
+        if (osk_stream_cancel(b->stream) != 1) {
+            b->state = TB_DYING; /* freed by the read callback */
+            if (L.tl_entry_block) L.tl_entry_block[b->entry] = 0;
+            return;
+        }
+        L.inflight--;
+    }
+    if (b->mesh && L.gpu) L.gpu->mesh_destroy(L.gpu->user, b->mesh);
+    if (b->payload) oskshim_heap_free(L.heap, b->payload);
+    if (L.tl_entry_block && b->state != TB_DYING) L.tl_entry_block[b->entry] = 0;
+    memset(b, 0, sizeof *b);
+}
+
+static void on_block_read(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
+    (void)id;
+    (void)dst;
+    (void)size;
+    TreeBlock *b = &L.blocks[(u32)(uintptr_t)user];
+    L.inflight--;
+    b->stream = 0;
+    if (b->state == TB_DYING || result != OSK_OK) {
+        int dying = b->state == TB_DYING;
+        oskshim_heap_free(L.heap, b->payload);
+        b->payload = NULL;
+        if (dying) memset(b, 0, sizeof *b);
+        else b->state = TB_FAILED;
+        return;
+    }
+    b->state = TB_PAYLOAD;
+}
+
+/* Validates the OSKB payload and builds the GPU mesh. 1 = done, 0 = retry later (atlas / GPU memory), -1 = bad. */
+static int block_build(TreeBlock *b) {
+    const OskTreeLodHeader *h = (const OskTreeLodHeader *)b->payload;
+    u32 n = b->payload_size;
+    if (n < sizeof *h || h->magic != OSK_TREELOD_MAGIC || h->version != OSK_TREELOD_VERSION ||
+        (u64)h->type_offset + (u64)h->type_count * sizeof(OskTreeLodType) > n ||
+        (u64)h->instance_offset + (u64)h->instance_count * sizeof(OskTreeLodInstance) > n ||
+        (u64)h->cell_offset + (u64)h->cell_count * sizeof(OskTreeLodCell) > n || (h->type_offset & 3) ||
+        (h->instance_offset & 3) || (h->cell_offset & 3))
+        return -1;
+    u32 ai = atlas_slot(h->atlas_key);
+    if (ai >= TL_MAX_ATLAS) return -1;
+    OskGpuTexture atlas = osk_res_texture_gpu(L.atlas_res[ai]);
+    if (!atlas) {
+        OskResState rs = osk_res_state(L.atlas_res[ai]);
+        return rs == OSK_RES_FAILED ? -1 : 0;
+    }
+    const OskTreeLodType *types = (const OskTreeLodType *)(b->payload + h->type_offset);
+    const OskTreeLodInstance *inst = (const OskTreeLodInstance *)(b->payload + h->instance_offset);
+    const OskTreeLodCell *cells = (const OskTreeLodCell *)(b->payload + h->cell_offset);
+    u32 ni = h->instance_count < TL_MAX_INST ? h->instance_count : TL_MAX_INST;
+    u32 nc = 0;
+    for (u32 c = 0; c < h->cell_count && nc < TL_MAX_CELLS; c++)
+        if (cells[c].first < ni && cells[c].count) nc++;
+    if (!ni) return -1;
+    /* bounds over the billboards (recomputed: clamps to the instances actually used) */
+    f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, max_hw = 1.0f;
+    for (u32 k = 0; k < ni; k++) {
+        const OskTreeLodInstance *t = &inst[k];
+        if (t->type >= h->type_count) return -1;
+        const OskTreeLodType *ty = &types[t->type];
+        f32 sc = (f32)t->scale_q / 64.0f, hw = ty->width * sc * 0.5f, hh = ty->height * sc;
+        if (hw > max_hw) max_hw = hw;
+        f32 lo[3] = {t->pos[0] - hw, t->pos[1] - hw, t->pos[2]}, hi[3] = {t->pos[0] + hw, t->pos[1] + hw, t->pos[2] + hh};
+        for (int a = 0; a < 3; a++) {
+            if (lo[a] < mn[a]) mn[a] = lo[a];
+            if (hi[a] > mx[a]) mx[a] = hi[a];
+        }
+    }
+    u32 nsub = 1 + nc;
+    OskSynthLayout lay = osk_synth_layout(nsub, 1, ni * 4, ni * 6);
+    void *cookie = NULL;
+    u8 *mem = (u8 *)L.gpu->mesh_alloc(L.gpu->user, lay.size, &cookie);
+    if (!mem) return 0;
+    OskMeshHeader *mh = (OskMeshHeader *)mem;
+    osk_synth_header(mh, &lay, OSK_SYNTH_TREELOD, nsub, 1, ni * 4, ni * 6);
+    f32 bias[3], scale[3], inv[3];
+    for (int a = 0; a < 3; a++) {
+        bias[a] = (mn[a] + mx[a]) * 0.5f;
+        f32 half = (mx[a] - mn[a]) * 0.5f + 1.0f;
+        scale[a] = half / 32767.0f;
+        inv[a] = 1.0f / scale[a];
+        mh->bounds_min[a] = mn[a];
+        mh->bounds_max[a] = mx[a];
+        mh->sphere[a] = bias[a];
+        mh->pos_scale[a] = scale[a];
+        mh->pos_bias[a] = bias[a];
+    }
+    f32 ex = mx[0] - mn[0], ey = mx[1] - mn[1], ez = mx[2] - mn[2];
+    mh->sphere[3] = 0.5f * sqrtf(ex * ex + ey * ey + ez * ez);
+    OskSubmesh *sm = (OskSubmesh *)(mem + lay.submesh_offset);
+    memset(sm, 0, nsub * sizeof *sm);
+    sm[0].vertex_count = ni * 4;
+    sm[0].index_count = ni * 6;
+    sm[0].flags = OSK_SUBMESH_BILLBOARD;
+    memcpy(sm[0].sphere, mh->sphere, sizeof sm[0].sphere);
+    b->ncell = 0;
+    for (u32 c = 0; c < h->cell_count && b->ncell < nc; c++) {
+        if (cells[c].first >= ni || !cells[c].count) continue;
+        u32 cnt = cells[c].count;
+        if (cells[c].first + cnt > ni) cnt = ni - cells[c].first;
+        OskSubmesh *s = &sm[1 + b->ncell];
+        s->vertex_first = cells[c].first * 4;
+        s->vertex_count = cnt * 4;
+        s->index_first = 0; /* indices are relative and identical for every run of quads */
+        s->index_count = cnt * 6;
+        s->flags = OSK_SUBMESH_BILLBOARD;
+        s->sphere[0] = ((f32)cells[c].grid_x + 0.5f) * OSK_CELL_SIZE;
+        s->sphere[1] = ((f32)cells[c].grid_y + 0.5f) * OSK_CELL_SIZE;
+        s->sphere[2] = bias[2];
+        s->sphere[3] = OSK_CELL_SIZE;
+        b->cell_x[b->ncell] = cells[c].grid_x;
+        b->cell_y[b->ncell] = cells[c].grid_y;
+        b->cell_inst[b->ncell] = cnt;
+        b->ncell++;
+    }
+    OskMaterial *mat = (OskMaterial *)(mem + lay.material_offset);
+    default_material(mat);
+    mat->diffuse_key = h->atlas_key;
+    mat->flags = OSK_MAT_ALPHA_TEST | OSK_MAT_TWO_SIDED;
+    mat->shader_class = OSK_SHADER_LOD;
+    mat->alpha_ref = 128; /* B6: alpha-test ref 0.5 */
+    mat->env_scale = max_hw;
+    OskSynthVert *vt = (OskSynthVert *)(mem + lay.vertex_offset);
+    u16 *ib = (u16 *)(mem + lay.index_offset);
+    for (u32 k = 0; k < ni; k++) {
+        const OskTreeLodInstance *t = &inst[k];
+        const OskTreeLodType *ty = &types[t->type];
+        f32 sc = (f32)t->scale_q / 64.0f, hw = ty->width * sc * 0.5f, hh = ty->height * sc;
+        f32 u0 = ty->uv_min[0] < 0 ? 0 : ty->uv_min[0], u1 = ty->uv_max[0] > 1 ? 1 : ty->uv_max[0];
+        f32 v0 = ty->uv_min[1] < 0 ? 0 : ty->uv_min[1], v1 = ty->uv_max[1] > 1 ? 1 : ty->uv_max[1];
+        u8 wq = (u8)(hw / max_hw * 255.0f + 0.5f);
+        s16 qx = osk_synth_q16(t->pos[0], bias[0], inv[0]), qy = osk_synth_q16(t->pos[1], bias[1], inv[1]);
+        s16 qz0 = osk_synth_q16(t->pos[2], bias[2], inv[2]), qz1 = osk_synth_q16(t->pos[2] + hh, bias[2], inv[2]);
+        /* corners: 0 bottom-left, 1 bottom-right, 2 top-right, 3 top-left (uv_min.y = top of the tree) */
+        static const s8 side[4] = {-127, 127, 127, -127};
+        const f32 cu[4] = {u0, u1, u1, u0}, cv[4] = {v1, v1, v0, v0};
+        for (int j = 0; j < 4; j++) {
+            OskSynthVert *o = &vt[k * 4 + (u32)j];
+            o->pos[0] = qx;
+            o->pos[1] = qy;
+            o->pos[2] = j < 2 ? qz0 : qz1;
+            o->pos[3] = 0;
+            o->nrm[0] = side[j];
+            o->nrm[1] = 0;
+            o->nrm[2] = 127;
+            o->nrm[3] = 0;
+            o->uv[0] = osk_f32_to_f16(cu[j]);
+            o->uv[1] = osk_f32_to_f16(cv[j]);
+            o->col[0] = o->col[1] = o->col[2] = 255;
+            o->col[3] = wq;
+        }
+        u16 bse = (u16)(k * 4);
+        u16 *q = &ib[k * 6];
+        q[0] = bse;
+        q[1] = (u16)(bse + 1);
+        q[2] = (u16)(bse + 2);
+        q[3] = bse;
+        q[4] = (u16)(bse + 2);
+        q[5] = (u16)(bse + 3);
+    }
+    OskMaterialTextures tex = {atlas, 0, 0, 0};
+    OskGpuMesh g = L.gpu->mesh_create(L.gpu->user, cookie, &tex);
+    if (!g) {
+        L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);
+        return -1;
+    }
+    b->mesh = g;
+    b->atlas = (u8)ai;
+    b->instances = ni;
+    memcpy(b->bmin, mn, sizeof mn);
+    memcpy(b->bmax, mx, sizeof mx);
+    return 1;
+}
+
+static f32 block_dist_cells(const OskWorldLodEntry *e) {
+    f32 cx = L.cam[0] / OSK_CELL_SIZE, cy = L.cam[1] / OSK_CELL_SIZE;
+    f32 bx = (f32)e->grid_x, by = (f32)e->grid_y, lv = (f32)e->level;
+    f32 dx = cx < bx ? bx - cx : cx > bx + lv ? cx - bx - lv : 0;
+    f32 dy = cy < by ? by - cy : cy > by + lv ? cy - by - lv : 0;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+static void tree_update(void) {
+    if (!L.gpu || !L.hdr || !L.cfg.tree_lod_enabled || !L.tl_entry_block) return;
+    const f32 want = L.cfg.tree_lod_cells, keep = L.cfg.tree_lod_cells + 2.0f;
+    /* finish payloads that arrived */
+    for (u32 i = 0; i < TL_MAX_BLOCKS; i++) {
+        TreeBlock *b = &L.blocks[i];
+        if (b->state != TB_PAYLOAD) continue;
+        int r = block_build(b);
+        if (r != 0) {
+            oskshim_heap_free(L.heap, b->payload);
+            b->payload = NULL;
+            b->state = r > 0 ? TB_READY : TB_FAILED;
+        }
+    }
+    /* select / request */
+    u32 nlod = L.hdr->lod_count;
+    for (u32 e = 0; e < nlod; e++) {
+        const OskWorldLodEntry *le = &L.lods[e];
+        if (le->kind != 2) continue;
+        f32 d = block_dist_cells(le);
+        u32 slot = L.tl_entry_block[e];
+        if (slot) {
+            if (d <= keep) L.blocks[slot - 1].last_frame = L.frame;
+            continue;
+        }
+        if (d > want || L.inflight >= TL_MAX_INFLIGHT) continue;
+        OskPak *pak;
+        const OskPakEntry *pe = osk_assets_find(le->mesh_key, &pak);
+        if (!pe || pe->type != OSK_ASSET_WORLD || pe->size < sizeof(OskTreeLodHeader)) continue;
+        u32 bi = TL_MAX_BLOCKS;
+        for (u32 i = 0; i < TL_MAX_BLOCKS; i++)
+            if (L.blocks[i].state == TB_FREE) {
+                bi = i;
+                break;
+            }
+        if (bi == TL_MAX_BLOCKS) break;
+        u8 *buf = (u8 *)oskshim_heap_alloc(L.heap, pe->size);
+        if (!buf) break;
+        TreeBlock *b = &L.blocks[bi];
+        memset(b, 0, sizeof *b);
+        b->entry = e;
+        b->payload = buf;
+        b->payload_size = pe->size;
+        b->last_frame = L.frame;
+        b->state = TB_READING;
+        b->stream = osk_stream_request_entry(pak, pe, 0, buf, pe->size,
+                                             L.cfg.cell_stream_priority + (u32)(10000.0f - d * 100.0f), on_block_read,
+                                             (void *)(uintptr_t)bi);
+        if (!b->stream) {
+            oskshim_heap_free(L.heap, buf);
+            memset(b, 0, sizeof *b);
+            break;
+        }
+        L.inflight++;
+        L.tl_entry_block[e] = (u16)(bi + 1);
+    }
+    /* release blocks that left the keep radius */
+    for (u32 i = 0; i < TL_MAX_BLOCKS; i++) {
+        TreeBlock *b = &L.blocks[i];
+        if (b->state == TB_FREE || b->state == TB_DYING) continue;
+        if (L.frame - b->last_frame > 30) block_release(i);
+    }
+}
+
+typedef struct ReadySet {
+    u32 n;
+    s16 x[WL_MAX_READY], y[WL_MAX_READY];
+    const OskWorldCell *c[WL_MAX_READY];
+} ReadySet;
+
+static int ready_has(const ReadySet *r, s32 x, s32 y) {
+    for (u32 i = 0; i < r->n; i++)
+        if (r->x[i] == x && r->y[i] == y) return 1;
+    return 0;
+}
+
+static void tree_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st,
+                       const ReadySet *rs) {
+    for (u32 i = 0; i < TL_MAX_BLOCKS; i++) {
+        TreeBlock *b = &L.blocks[i];
+        if (b->state != TB_READY || !b->mesh || b->last_frame != L.frame) continue;
+        st->tree_blocks++;
+        if (osk_frustum_aabb(fr, b->bmin, b->bmax) == OSK_CULL_OUT) {
+            st->tree_blocks_culled++;
+            continue;
+        }
+        f32 dx = (b->bmin[0] + b->bmax[0]) * 0.5f - v->cam_pos[0], dy = (b->bmin[1] + b->bmax[1]) * 0.5f - v->cam_pos[1];
+        f32 dist = sqrtf(dx * dx + dy * dy);
+        u64 key = sort_key(OSK_PASS_ALPHA_TEST, dist, v);
+        int any_hidden = 0;
+        for (u32 c = 0; c < b->ncell && !any_hidden; c++) any_hidden = ready_has(rs, b->cell_x[c], b->cell_y[c]);
+        if (!any_hidden) {
+            if (push(out, st, key, b->mesh, 0, OSK_PASS_ALPHA_TEST, NULL, 4)) st->tree_instances += b->instances;
+            continue;
+        }
+        for (u32 c = 0; c < b->ncell; c++) {
+            if (ready_has(rs, b->cell_x[c], b->cell_y[c])) {
+                st->tree_cells_hidden++;
+                continue;
+            }
+            if (push(out, st, key, b->mesh, (u16)(1 + c), OSK_PASS_ALPHA_TEST, NULL, 4))
+                st->tree_instances += b->cell_inst[c];
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- water */
+static const OskWaterType *water_type(u32 form) {
+    if (!L.water || !form) return NULL;
+    const OskWaterType *t = (const OskWaterType *)((const u8 *)L.water + L.water->type_offset);
+    u32 lo = 0, hi = L.water->type_count;
+    while (lo < hi) { /* sorted by form_id */
+        u32 mid = (lo + hi) >> 1;
+        if (t[mid].form_id < form) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < L.water->type_count && t[lo].form_id == form ? &t[lo] : NULL;
+}
+
+static void load_water_table(u32 world_form) {
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_water_table_key(world_form), &pak);
+    if (!e || e->type != OSK_ASSET_WORLD || e->size < sizeof(OskWaterHeader)) return;
+    u8 *mem = (u8 *)oskshim_alloc(e->size);
+    if (!mem) return;
+    const OskWaterHeader *h = (const OskWaterHeader *)mem;
+    if (osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size || h->magic != OSK_WATER_MAGIC ||
+        h->version != OSK_WATER_VERSION || (h->type_offset & 7) ||
+        (u64)h->type_offset + (u64)h->type_count * sizeof(OskWaterType) > e->size) {
+        OSK_LOGW("world: bad OSKQ water table for %08x", (unsigned)world_form);
+        oskshim_free(mem);
+        return;
+    }
+    L.water_mem = mem;
+    L.water = h;
+    OSK_LOGI("world: water table %08x: %u types, default %08x, lod %08x", (unsigned)world_form, h->type_count,
+             (unsigned)h->default_water_form_id, (unsigned)h->lod_water_form_id);
+}
+
+static void water_types_release(void) {
+    for (u32 i = 0; i < L.nwtypes; i++) {
+        if (L.wtypes[i].mesh && L.gpu) L.gpu->mesh_destroy(L.gpu->user, L.wtypes[i].mesh);
+        if (L.wtypes[i].tex) osk_res_release(L.wtypes[i].tex);
+    }
+    memset(L.wtypes, 0, sizeof L.wtypes);
+    L.nwtypes = 0;
+}
+
+/* Water plane mesh for a WATR type, built once its noise (normal) texture is resident. */
+static OskGpuMesh water_mesh(u32 form) {
+    WaterType *w = NULL;
+    for (u32 i = 0; i < L.nwtypes; i++)
+        if (L.wtypes[i].form == form) w = &L.wtypes[i];
+    if (!w) {
+        if (L.nwtypes >= WL_MAX_WATER_TYPES) return 0;
+        w = &L.wtypes[L.nwtypes++];
+        memset(w, 0, sizeof *w);
+        w->form = form;
+        const OskWaterType *t = water_type(form);
+        u64 key = t ? t->noise_texture_key[0] : 0;
+        if (!key) key = osk_path_key("textures/water/defaultwater.dds");
+        w->tex = osk_res_texture_acquire(key, 2000.0f);
+    }
+    if (w->mesh || w->failed || !L.gpu) return w->mesh;
+    OskGpuTexture tex = osk_res_texture_gpu(w->tex);
+    if (!tex) {
+        if (!w->tex || osk_res_state(w->tex) == OSK_RES_FAILED) tex = 0; /* no texture: flat normal */
+        else return 0;
+    }
+    const u32 nv = (WATER_GRID + 1) * (WATER_GRID + 1), ni = WATER_GRID * WATER_GRID * 6;
+    OskSynthLayout lay = osk_synth_layout(1, 1, nv, ni);
+    void *cookie = NULL;
+    u8 *mem = (u8 *)L.gpu->mesh_alloc(L.gpu->user, lay.size, &cookie);
+    if (!mem) return 0;
+    OskMeshHeader *mh = (OskMeshHeader *)mem;
+    osk_synth_header(mh, &lay, OSK_SYNTH_WATER, 1, 1, nv, ni);
+    const f32 half = OSK_CELL_SIZE * 0.5f;
+    for (int a = 0; a < 2; a++) {
+        mh->bounds_min[a] = 0;
+        mh->bounds_max[a] = OSK_CELL_SIZE;
+        mh->pos_bias[a] = half;
+        mh->pos_scale[a] = half / 32767.0f;
+        mh->sphere[a] = half;
+    }
+    mh->pos_scale[2] = 1.0f / 32767.0f;
+    mh->sphere[3] = half * 1.415f;
+    OskSubmesh *sm = (OskSubmesh *)(mem + lay.submesh_offset);
+    memset(sm, 0, sizeof *sm);
+    sm->vertex_count = nv;
+    sm->index_count = ni;
+    memcpy(sm->sphere, mh->sphere, sizeof sm->sphere);
+    OskMaterial *m = (OskMaterial *)(mem + lay.material_offset);
+    default_material(m);
+    m->flags = OSK_MAT_WATER | OSK_MAT_ALPHA_BLEND | OSK_MAT_TWO_SIDED | OSK_MAT_NO_ZWRITE;
+    m->blend_src = 6;
+    m->blend_dst = 7;
+    m->shader_class = OSK_SHADER_WATER;
+    m->env_mask_key = form;
+    OskSynthVert *vt = (OskSynthVert *)(mem + lay.vertex_offset);
+    for (u32 j = 0; j <= WATER_GRID; j++)
+        for (u32 i = 0; i <= WATER_GRID; i++) {
+            OskSynthVert *o = &vt[j * (WATER_GRID + 1) + i];
+            memset(o, 0, sizeof *o);
+            o->pos[0] = osk_synth_q16((f32)i / WATER_GRID * OSK_CELL_SIZE, half, 32767.0f / half);
+            o->pos[1] = osk_synth_q16((f32)j / WATER_GRID * OSK_CELL_SIZE, half, 32767.0f / half);
+            o->nrm[2] = 127;
+            o->col[0] = o->col[1] = o->col[2] = o->col[3] = 255;
+        }
+    u16 *ib = (u16 *)(mem + lay.index_offset);
+    for (u32 j = 0; j < WATER_GRID; j++)
+        for (u32 i = 0; i < WATER_GRID; i++) {
+            u16 a = (u16)(j * (WATER_GRID + 1) + i), b = (u16)(a + 1), c = (u16)(a + WATER_GRID + 1), d = (u16)(c + 1);
+            *ib++ = a; *ib++ = b; *ib++ = d;
+            *ib++ = a; *ib++ = d; *ib++ = c;
+        }
+    OskMaterialTextures mt = {tex, tex, 0, 0};
+    w->mesh = L.gpu->mesh_create(L.gpu->user, cookie, &mt);
+    if (!w->mesh) {
+        L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);
+        w->failed = 1;
+    }
+    return w->mesh;
+}
+
+static void water_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st,
+                        const ReadySet *rs) {
+    if (!L.cfg.water_enabled || L.interior || !L.gpu) return;
+    u32 nd = 0;
+    u32 def_form = L.water ? L.water->default_water_form_id : 0;
+    for (u32 i = 0; i < rs->n && nd < WL_MAX_WATER_DRAWS; i++) {
+        const OskCellHeader *h = rs->c[i]->hdr;
+        if (!(h->flags & OSK_CELLF_HAS_WATER)) continue;
+        f32 z = h->water_height;
+        if (!(z > h->bounds_min[2] - 1.0f) || !(z < 1e6f)) continue; /* below everything in the cell (ocean default) */
+        f32 x0 = (f32)rs->c[i]->grid_x * OSK_CELL_SIZE, y0 = (f32)rs->c[i]->grid_y * OSK_CELL_SIZE;
+        f32 mn[3] = {x0, y0, z - 1.0f}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, z + 1.0f};
+        if (osk_frustum_aabb(fr, mn, mx) == OSK_CULL_OUT) continue;
+        u32 form = h->water_form_id ? h->water_form_id : def_form;
+        OskGpuMesh m = water_mesh(form);
+        if (!m) continue;
+        f32 *w = L.water_mats[nd++];
+        w[0] = 1; w[1] = 0; w[2] = 0; w[3] = x0;
+        w[4] = 0; w[5] = 1; w[6] = 0; w[7] = y0;
+        w[8] = 0; w[9] = 0; w[10] = 1; w[11] = z;
+        f32 dx = x0 + OSK_CELL_SIZE * 0.5f - v->cam_pos[0], dy = y0 + OSK_CELL_SIZE * 0.5f - v->cam_pos[1];
+        if (push(out, st, sort_key(OSK_PASS_WATER, sqrtf(dx * dx + dy * dy), v), m, 0, OSK_PASS_WATER, w, 0))
+            st->water_draws++;
+    }
+}
+
+/* ---------------------------------------------------------------- public hooks */
+OskResult wl_init(const OskWorldConfig *cfg) {
+    memset(&L, 0, sizeof L);
+    L.cfg = *cfg;
+    L.gpu = cfg->gpu;
+    u32 hb = cfg->landscape_heap_bytes ? cfg->landscape_heap_bytes : (512u << 10);
+    L.heap_mem = (u8 *)oskshim_alloc(hb);
+    L.heap = L.heap_mem ? oskshim_heap_create(L.heap_mem, hb) : NULL;
+    if (!L.heap) {
+        oskshim_free(L.heap_mem);
+        memset(&L, 0, sizeof L);
+        return OSK_ERR_NOMEM;
+    }
+    L.init = 1;
+    return OSK_OK;
+}
+
+void wl_close(void) {
+    if (!L.init) return;
+    for (u32 i = 0; i < TL_MAX_BLOCKS; i++)
+        if (L.blocks[i].state != TB_FREE) block_release(i);
+    for (int spin = 0; L.inflight && spin < 100000; spin++) {
+        osk_stream_pump(1000);
+        if (L.inflight) oskshim_sleep_us(100);
+    }
+    for (u32 i = 0; i < TL_MAX_ATLAS; i++) {
+        if (L.atlas_res[i]) osk_res_release(L.atlas_res[i]);
+        L.atlas_res[i] = 0;
+        L.atlas_key[i] = 0;
+    }
+    water_types_release();
+    oskshim_free(L.water_mem);
+    oskshim_free(L.tl_entry_block);
+    L.water_mem = NULL;
+    L.water = NULL;
+    L.tl_entry_block = NULL;
+    L.hdr = NULL;
+    L.lods = NULL;
+}
+
+void wl_shutdown(void) {
+    if (!L.init) return;
+    wl_close();
+    oskshim_free(L.heap_mem);
+    memset(&L, 0, sizeof L);
+}
+
+void wl_open(const OskWorldHeader *hdr, const OskWorldLodEntry *lods, u32 world_form, int interior) {
+    if (!L.init) return;
+    wl_close();
+    L.hdr = hdr;
+    L.lods = lods;
+    L.world_form = world_form;
+    L.interior = interior;
+    if (L.cfg.water_enabled) load_water_table(interior ? 0 : world_form);
+    if (hdr && hdr->lod_count) {
+        L.tl_entry_block = (u16 *)oskshim_alloc(hdr->lod_count * sizeof(u16) + 16);
+        u32 n2 = 0;
+        for (u32 i = 0; i < hdr->lod_count; i++) n2 += lods[i].kind == 2;
+        if (n2) OSK_LOGI("world: %u tree LOD blocks indexed", n2);
+    }
+}
+
+void wl_update(const f32 cam[3], u32 frame) {
+    if (!L.init) return;
+    L.frame = frame;
+    memcpy(L.cam, cam, sizeof L.cam);
+    tree_update();
+}
+
+void wl_build_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st) {
+    st->tree_blocks = st->tree_blocks_culled = st->tree_instances = st->tree_cells_hidden = st->water_draws = 0;
+    if (!L.init || (!L.hdr && !L.interior)) return;
+    static ReadySet rs;
+    const OskWorldCell *cells[WL_MAX_READY];
+    rs.n = osk_world_ready_cells(cells, WL_MAX_READY);
+    for (u32 i = 0; i < rs.n; i++) {
+        rs.c[i] = cells[i];
+        rs.x[i] = (s16)cells[i]->grid_x;
+        rs.y[i] = (s16)cells[i]->grid_y;
+    }
+    if (!L.interior) tree_draws(v, fr, out, st, &rs);
+    water_draws(v, fr, out, st, &rs);
+}
+
+const OskWaterHeader *osk_world_water_table(void) { return L.init ? L.water : NULL; }

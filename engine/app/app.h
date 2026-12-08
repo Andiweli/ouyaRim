@@ -62,6 +62,8 @@ const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
 /* Teleport (feet position); z <= -1e9 snaps to terrain once it is loaded. */
 void osk_app_teleport(const f32 pos[3], f32 heading);
 void osk_app_set_free_camera(int on);
+/* Fixed free camera at an eye position (capture mode, W2): yaw/pitch in radians, osk-view convention. */
+void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch);
 /* Time of day / weather controls (no-ops without env.osk). */
 void osk_app_set_time(f32 hour);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */

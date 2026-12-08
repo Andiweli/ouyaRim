@@ -164,3 +164,19 @@ named new field/flag rather than changing existing layouts.
   other record tables. New runtime module engine/dialogue (osk_dialogue_*). quest.h gained osk_quest_cond_eval,
   osk_quest_story_event, osk_quest_scene_*, a `scene_line` hook and the `osk_quest_sys_set_player_location` setter.
   Details: docs/quest/README.md (Q2 section).
+- **Landscape runtime (W2, 2026-12-08; engine APIs only, no contract change):** world.h: `OskWorldConfig.gpu`
+  (synthetic meshes; NULL disables tree LOD + water planes), `tree_lod_enabled`, `tree_lod_cells` (16), `water_enabled`,
+  `landscape_heap_bytes`; stats `refs_hidden_enable`, `tree_*`, `water_draws`; `osk_world_set_ref_state_fn(fn, user)`
+  (fn(form) -> 1 disabled / 0 enabled / -1 unknown; only 1 overrides the initial state; evaluated for PERSISTENT and
+  ENABLE_PARENT refs, every 30 frames),
+  `osk_world_ref_enabled(cell_id, ref_index)`, `osk_world_water_table()` (OSKQ, read at open). Enable parents: child
+  hidden = parent hidden XOR OPPOSITE, parent looked up in its own cell, then across ready cells by form id, then the
+  callback, then its own DISABLED flag. New module engine/grass (`osk_grass_init/frame/stats/shutdown`, budgets in
+  OskGrassConfig: radius 1536, max_chunks 16, max_tris_drawn 20000 nearest-first). gfx.h:
+  `osk_gfx_set_water_types(table)` (call per frame or after world open; rebuilds live water material blocks).
+  Synthetic OSKM convention (engine/world/synth_mesh.h): kind in `OskMeshHeader.reserved[1]` (1 tree LOD -> treelod_v,
+  2 water plane, 3 grass -> grass_v); any OSK_MAT_WATER material now uses water_v/water_f with its OSKQ type (synthetic
+  planes: env_mask_key = WATR form id; converted .btr water: the world's LOD water, then default water).
+  app.h: `osk_app_set_camera(pos, yaw, pitch)` (free camera). Vita capture mode: ux0:data/opensk/capture.txt =
+  "x y z yaw_deg pitch_deg hour weather_hex" (osk-view `--pos/--yaw/--pitch/--hour/--weather`), HUD off, logs
+  "capture: settled at frame N". Details: docs/visual/W2_REPORT.md.
