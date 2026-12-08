@@ -2,7 +2,7 @@
 # Unattended HARDWARE benchmark run on a real PS Vita over WiFi: build, deploy, run, wait, collect, import.
 #
 #   scripts/vita_auto.sh [--ip IP] [--no-build] [--no-matrix] [--no-routes] [--paks [--voices]] [--timeout MIN]
-#                        [--sound] [--allow-dirty] [--dry-run]
+#                        [--sound] [--allow-dirty] [--dry-run] [--file NAME=CONTENT]... [--tag TAG]
 #
 # One-time Vita setup (see docs/VITA_AUTOMATION.md): vitacompanion 1.05 user plugin in ur0:tai/config.txt *main
 # (FTP server on port 1337, command server on port 1338, keeps the Vita awake), WiFi on, OpenSK installed once
@@ -21,12 +21,15 @@
 #      (bench_slice.sh import + gpu_matrix_report.py), crashes are symbolised (scripts/vita_core.py)
 #   7. remove the triggers (a manual launch goes to the title screen again with sound), kill the app, silent macOS
 #      notification
+# --file NAME=CONTENT writes an extra trigger into ux0:data/opensk/ for this run only (A/B experiments, e.g.
+#   --file lod_switch_cells.txt="5 8 32" --tag lod5832); --tag is appended to the result folder name.
 # Labels: results are HARDWARE. Never edit them by hand; BENCHMARK_RESULTS entries are written from the outputs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
+extra=() tag=""
 ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,7 +43,9 @@ while [ $# -gt 0 ]; do
     --sound) mute=0 ;;
     --allow-dirty) allow_dirty=1 ;;
     --dry-run) dry=1 ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    --file) case "$2" in *=*) extra+=("$2") ;; *) echo "--file needs NAME=CONTENT" >&2; exit 2 ;; esac; shift ;;
+    --tag) tag="_$2"; shift ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -130,6 +135,7 @@ if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/
 [ "$routes" = 1 ] && [ -z "$(ftp_size "$R/gfx_gpu_timing")" ] && ftp_put_text "$R/gfx_gpu_timing" "30"
 ftp_put_text "$R/autoexit.txt" "1"
 if [ "$mute" = 1 ]; then ftp_put_text "$R/mute.txt" "1"; else ftp_rm "$R/mute.txt"; fi
+for kv in ${extra[@]+"${extra[@]}"}; do ftp_put_text "$R/${kv%%=*}" "${kv#*=}"; log "trigger ${kv%%=*} = '${kv#*=}'"; done
 [ "$routes" = 1 ] || [ "$matrix" = 1 ] || die "nothing to run (--no-routes and --no-matrix)"
 dumps_before=$(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' || true)
 
@@ -156,7 +162,7 @@ log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
 
 # ---- 6: collect ----
 suffix=""; [ "$status" = done ] || suffix="_$status"
-OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${suffix}"
+OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${tag}${suffix}"
 mkdir -p "$OUT"
 for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|log\.txt)$' || true); do
   if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
@@ -175,6 +181,7 @@ fi
 
 # ---- 7: cleanup ----
 for f in route.txt gpu_matrix.txt autoexit.txt mute.txt; do ftp_rm "$R/$f"; done
+for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
 cmd "kill $TITLE" >/dev/null
 log "results: ${OUT#$ROOT/} (label HARDWARE, build $id, status $status)"
 notify "OpenSK Vita run $status (build $id)"
