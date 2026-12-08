@@ -250,3 +250,8 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - **Stage the Vita:** new VPK, `cat bench/routes/*.route > route.txt`, empty gpu_matrix.txt, ~15 min. Bring back
     gpu_matrix.csv/json, log.txt and bench_*; see docs/perf/E5_GPU_MATRIX.md.
 
+- E5 merged: GPU attribution matrix (ux0:data/opensk/gpu_matrix.txt, 25 variants, gpu_matrix.csv +
+  scripts/gpu_matrix_report.py), CDRAM pool 80 MB (fallback 72/64), residency budgets from pool sizes
+  (osk_gfx_suggest_budgets: mesh 31 / tex 52 / terrain 5 MB; Vita3K flythrough alloc failures 705 -> 0), resource.c fix
+  (cached meshes pinned textures -> stuck requests), mip audit clean. scripts/stage_vita_hw.sh stages a hardware run
+  (`--matrix --paks`). Next HARDWARE run: routes (5) + matrix, ~15 min.
