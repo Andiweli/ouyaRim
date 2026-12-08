@@ -27,6 +27,19 @@ The build must be a clean commit. The build id comes from `cmake/build_id.cmake`
 changes, and the script refuses such builds unless `--allow-dirty` is passed. This keeps HARDWARE results labelled
 exactly.
 
+## Large paks: use USB
+
+On 2026-12-08 the Vita's WiFi link measured 3–75 KB/s by FTP (20% packet loss, ~1.8 s ping), and a 340 MB
+upload broke. `vita_auto.sh` uploads at most 64 MB of paks per run and prints the USB command for anything larger:
+
+1. Put VitaShell in USB mode.
+2. Run `scripts/stage_vita_hw.sh /Volumes/<vita> --no-routes --pak meshes.osk ...`. `--pak` copies even when the
+   size is unchanged; T-R2 re-laid-out paks keep their size.
+3. Exit USB mode.
+4. Run `scripts/vita_auto.sh` (only `eboot.bin` goes over WiFi).
+
+Moving the Vita closer to the router helps everything: results downloads and polling too.
+
 ## One-time Vita setup (about 2 minutes)
 
 The tool is [vitacompanion](https://github.com/devnoname120/vitacompanion) 1.05 (MIT, user plugin only).

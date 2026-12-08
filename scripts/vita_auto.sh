@@ -9,6 +9,8 @@
 # from the VPK (title OSKV00001). The Vita IP is taken from --ip, $VITA_IP, or .vita_ip (git-ignored); without one
 # the local /24 is scanned for port 1338 and the result is saved to .vita_ip.
 #
+# Paks over WiFi are limited to 64 MB per run (Vita WiFi measured 3-75 KB/s; a 340 MB upload broke). Larger sets go
+# over USB with scripts/stage_vita_hw.sh (the script prints the exact command); --wifi-big overrides.
 # Steps:
 #   1. build the VPK (cmake --build build/vita), check_no_gl; the build id must be a clean commit (no "+") so
 #      results are labelled exactly (--allow-dirty overrides)
@@ -32,7 +34,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
-extra=() tag="" force_paks=()
+extra=() tag="" force_paks=() wifi_big=0
 ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,6 +44,7 @@ while [ $# -gt 0 ]; do
     --no-routes) routes=0 ;;
     --paks) paks=1 ;;
     --pak) force_paks+=("$2"); paks=1; shift ;;
+    --wifi-big) wifi_big=1 ;;
     --voices) voices=1 ;;
     --timeout) timeout_min="$2"; shift ;;
     --sound) mute=0 ;;
@@ -112,6 +115,7 @@ ftp_put "$EBOOT" "/ux0:/app/$TITLE/eboot.bin" || die "eboot upload failed"
 if [ "$paks" = 1 ]; then
   SRC="${OSK_DATA:-/Users/jwalr/OpenSK-Vita-data}"
   listing=$(ftp_ls "$R")
+  todo=() todo_bytes=0
   for f in "$SRC"/*.osk; do
     b=$(basename "$f"); case "$b" in *batched*) continue ;; voices_generic.osk) [ "$voices" = 1 ] || continue ;; esac
     a=$(stat -Lf %z "$f")
@@ -119,7 +123,15 @@ if [ "$paks" = 1 ]; then
     forced=0
     for fp in ${force_paks[@]+"${force_paks[@]}"}; do [ "$fp" = "$b" ] && forced=1; done
     [ "$a" = "$c" ] && [ $forced = 0 ] && continue
-    log "uploading $b ($((a / 1048576)) MB)"
+    todo+=("$f"); todo_bytes=$((todo_bytes + a))
+  done
+  if [ "$todo_bytes" -gt $((64 * 1048576)) ] && [ "$wifi_big" = 0 ]; then
+    names=""; for f in ${todo[@]+"${todo[@]}"}; do names="$names --pak $(basename "$f")"; done
+    die "$((todo_bytes / 1048576)) MB of paks to upload: too slow over Vita WiFi (HARDWARE 2026-12-08: 3-75 KB/s, a 340 MB upload broke). Use USB: VitaShell USB mode, then scripts/stage_vita_hw.sh /Volumes/<vita> --no-routes$names ; or pass --wifi-big"
+  fi
+  for f in ${todo[@]+"${todo[@]}"}; do
+    b=$(basename "$f")
+    log "uploading $b ($(($(stat -Lf %z "$f") / 1048576)) MB)"
     ftp_put "$f" "$R/$b" || die "upload of $b failed"
   done
 fi
