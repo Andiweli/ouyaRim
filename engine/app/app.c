@@ -22,6 +22,7 @@
 #include "game/collision.h"
 #include "game/player.h"
 #include "game/settings.h"
+#include "quest/quest.h"
 #include "world/world.h"
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
@@ -213,6 +214,25 @@ static void audio_frame(const OskFrameView *v, f32 hour) {
     }
 }
 
+/* ------------------------------------------------------------------ quests (Q1) */
+/* The single integration point of engine/quest: init (records.osk + scripts.osk, start-game quests) when dt < 0,
+ * otherwise one frame of scripts under the 1.5 ms budget. Missing paks only disable quests. */
+static void quest_step(f32 dt) {
+    if (dt < 0.f) {
+        OskQuestAppConfig qc;
+        osk_quest_app_default_config(&qc);
+        qc.data_root = A.cfg.data_root;
+        qc.world_form_id = A.cfg.world_form_id;
+        qc.detail_radius = A.cfg.detail_radius;
+        qc.timescale = A.cfg.timescale;
+        if (osk_quest_init(&qc) != OSK_OK) OSK_LOGW("app: quests disabled");
+        return;
+    }
+    OSK_ZONE_BEGIN("quest");
+    osk_quest_update(dt, A.player.pos, 1500);
+    OSK_ZONE_END();
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -284,6 +304,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         A.camera.pos[2] = spawn[2] + 600.f;
     }
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
+    quest_step(-1.f);
     return OSK_OK;
 }
 
@@ -379,6 +400,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
+    quest_step(dt);
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;
@@ -399,7 +421,7 @@ const char *osk_app_hud_text(void) {
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
              "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
-             "time %05.2f  weather %08x%s",
+             "time %05.2f  weather %08x%s\n%s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
              (int)floorf(A.frame.view.cam_pos[0] / OSK_CELL_SIZE), (int)floorf(A.frame.view.cam_pos[1] / OSK_CELL_SIZE),
              A.camera.mode == OSK_CAMERA_FREE ? "free" : (A.camera.mode == OSK_CAMERA_THIRD ? "3rd" : "1st"),
@@ -409,12 +431,13 @@ const char *osk_app_hud_text(void) {
              r ? (unsigned)(r->type[OSK_RES_TEXTURE].resident_bytes >> 10) : 0u,
              r ? (unsigned)(r->type[OSK_RES_TERRAIN].resident_bytes >> 10) : 0u, r ? r->pending : 0u,
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
-             (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)");
+             (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)", osk_quest_hud_text());
     return A.hud;
 }
 
 void osk_app_shutdown(void) {
     if (A.audio_ok) osk_audio_shutdown();
+    osk_quest_shutdown();
     osk_world_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();

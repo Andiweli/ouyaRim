@@ -1,0 +1,94 @@
+/* engine/quest internals shared by quest.c and quest_natives.c. */
+#ifndef OSK_QUEST_INTERNAL_H
+#define OSK_QUEST_INTERNAL_H
+
+#include "quest/quest.h"
+
+#include <osk/records.h>
+#include <osk/records_quest.h>
+
+#define OSK_PLAYER_REF 0x14u
+#define OSK_DYN_REF_BASE 0xFF000000u
+
+enum { /* QState.flags */
+    QS_RUNNING = 1, QS_COMPLETED = 2, QS_FAILED = 4, QS_ACTIVE = 8, QS_STARTED = 16, QS_TOUCHED = 32, QS_ATTACHED = 64
+};
+
+typedef struct QState {
+    u16 flags;
+    s16 pad;
+    s32 stage;          /* current stage (last set), 0 initially */
+} QState;
+
+enum { /* RefState.flags */
+    RS_DISABLED_SET = 1u << 0, RS_DISABLED = 1u << 1, RS_MOVED = 1u << 2, RS_BLOCK_ACT = 1u << 3,
+    RS_LOCKED_SET = 1u << 4, RS_LOCKED = 1u << 5, RS_OPEN = 1u << 6, RS_DEAD = 1u << 7, RS_DELETED = 1u << 8,
+    RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11
+};
+
+typedef struct RefState {
+    u32 form;           /* 0 = free slot */
+    u32 flags;
+    u32 base;           /* dynamic refs (PlaceAtMe) */
+    u32 world, cell;
+    f32 pos[3];
+    f32 rot[3];
+    s32 lock_level;
+} RefState;
+
+/* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
+enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED };
+typedef struct KvSlot {
+    u64 key;
+    u32 val;
+    u32 pad;
+} KvSlot;
+
+struct OskQuestSys {
+    OskQuestConfig cfg;
+    OskScriptVM *vm;
+    const void *bind;
+    OskQuestTables t;
+    /* table views */
+    u32 nquest;
+    const u32 *qkeys;
+    const OskRecQust *qrows;
+    QState *qstate;          /* [nquest] */
+    u8 *stage_done;          /* bit per absolute QUST stage-list entry */
+    u8 *obj_state;           /* per absolute objective entry: OSK_QOBJ_* */
+    u32 *alias_fill;         /* per absolute alias entry: filled form id */
+    f32 *glob_val;           /* per GLOB row */
+    RefState *refs;
+    u32 ref_cap, ref_used;
+    KvSlot *kv;
+    u32 kv_cap, kv_used;
+    u32 next_dyn;
+    /* world */
+    f32 player_pos[3];
+    u32 player_world, player_cell;
+    double game_days;
+    /* HUD: most recently displayed open objective */
+    u32 hud_quest, hud_obj;
+    OskQuestStats st;
+    /* name ids */
+    u32 n_oninit, n_ondeath, n_onactivate;
+    u32 cls_actor, cls_objectreference, cls_quest, cls_referencealias, cls_locationalias, cls_alias;
+    u32 logged_present;      /* bit per presentation native kind logged */
+};
+
+/* table helpers */
+static inline const u32 *osk_q_list(const void *tab, OskRecList l, u32 w) { return osk_rec_list(tab, l, w); }
+int osk_q_index(const OskQuestSys *qs, u32 quest);  /* row index or -1 */
+const char *osk_q_str(const OskQuestSys *qs, u32 off);
+RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
+const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
+u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
+int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
+int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
+u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
+u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
+void osk_q_bind_natives(OskQuestSys *qs);
+u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
+int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
+
+#endif

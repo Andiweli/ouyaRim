@@ -1,0 +1,43 @@
+/* Quest stage replay shared by the host tool (osk-quest-replay) and the Vita bench VPK. Owner: Q1. */
+#ifndef OSK_BENCH_REPLAY_H
+#define OSK_BENCH_REPLAY_H
+
+#include <osk/types.h>
+
+typedef struct OskReplayConfig {
+    const char *data_root;   /* directory with records.osk + scripts.osk (trailing slash) */
+    u32 quest;               /* default MQ101 0x0003372B */
+    u32 budget_us;           /* per-frame script budget (app: 1500) */
+    u32 stall_frames;        /* force the next stage after this many frames without progress */
+    u32 max_frames;
+    int start_game_quests;   /* also run the start-game-enabled quests (realistic background load) */
+    u32 vm_mem_kb;
+    int verbose;
+    int save_check;
+} OskReplayConfig;
+
+typedef struct OskReplayResult {
+    u32 frames, stages_done, stages_total, stages_forced, completed;
+    s32 final_stage;
+    u64 instructions, native_calls;
+    u32 errors;
+    f32 busy_ms, minstr_per_s, init_ms;
+    f32 frame_us_avg;
+    u32 frame_us_p50, frame_us_p99, frame_us_max, max_frame_instr;
+    u32 quests_started, objectives_shown, scenes_instant, classes_loaded, instances, heap_used;
+    u32 save_bytes, save_ok;
+    u32 active_frames, stages_by_script, other_quest_stages, events_dropped;
+    f32 active_ms;
+} OskReplayResult;
+
+typedef struct OskStormResult {
+    u32 quests, stages, errors, classes;
+    u64 instructions, native_calls;
+    f32 busy_ms, minstr_per_s;
+} OskStormResult;
+
+void osk_replay_default(OskReplayConfig *c);
+int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *r);
+int osk_replay_run(const OskReplayConfig *c, OskReplayResult *r);
+
+#endif
