@@ -523,7 +523,10 @@ static int on_mesh_payload(u32 idx) {
     s->meta = m;
     const OskMaterial *mats = (const OskMaterial *)(p + h->material_offset);
     for (u32 i = 0; i < nmat; i++) {
-        const u64 keys[4] = {mats[i].diffuse_key, mats[i].normal_key, mats[i].glow_key, mats[i].env_key};
+        /* slot 3: palette texture (env_mask_key) for greyscale-to-palette effects (contract v1.3, E3), else env */
+        const u64 slot3 = (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) ? mats[i].env_mask_key
+                                                                                            : mats[i].env_key;
+        const u64 keys[4] = {mats[i].diffuse_key, mats[i].normal_key, mats[i].glow_key, slot3};
         for (u32 k = 0; k < 4; k++)
             m->deps[i * 4 + k] = keys[k] ? osk_res_texture_acquire(keys[k], s->priority) : 0;
     }

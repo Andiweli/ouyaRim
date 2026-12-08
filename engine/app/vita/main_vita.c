@@ -71,6 +71,7 @@ int main(void) {
 
         OSK_ZONE_BEGIN("gfx");
         osk_gfx_begin_frame();
+        osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* weather cloud layers (0 = dome only) */
         osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         osk_gfx_fade(F->fade); /* door / loading transitions: black overlay under the HUD */
         if (hud) {

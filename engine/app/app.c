@@ -65,6 +65,8 @@ static struct {
     void *env_payload;
     int env_ok;
     int audio_ok;
+    u64 sky_key[2];
+    OskResTexture sky_res[2];
 } A;
 
 void osk_app_default_config(OskAppConfig *cfg) {
@@ -793,6 +795,22 @@ void osk_app_force_weather(u32 id) {
     else osk_env_release_weather(&A.env);
 }
 
+/* ------------------------------------------------------------------ sky cloud textures (E3 request) */
+/* Keeps the current weather's two most opaque cloud layers resident and reports their GPU handles; the Vita main
+ * forwards them to osk_gfx_set_sky_textures (osk-sim has no renderer). */
+static void sky_textures_frame(OskAppFrame *F) {
+    for (u32 k = 0; k < 2; k++) {
+        u64 key = (A.env_ok && !F->interior && k < A.env_state.cloud_count) ? A.env_state.clouds[k].texture_key : 0;
+        if (key != A.sky_key[k]) {
+            if (A.sky_res[k]) osk_res_release(A.sky_res[k]);
+            A.sky_res[k] = key ? osk_res_texture_acquire(key, 1e6f) : 0;
+            A.sky_key[k] = key;
+        }
+        F->sky_tex[k] = A.sky_res[k] ? osk_res_texture_gpu(A.sky_res[k]) : 0;
+        if (A.sky_res[k]) osk_res_touch(A.sky_res[k], 1e6f);
+    }
+}
+
 /* ------------------------------------------------------------------ audio */
 static void audio_init(void) {
     if (osk_audio_init(NULL) != OSK_OK) { OSK_LOGW("app: audio init failed"); return; }
@@ -1113,6 +1131,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("residency");
+    sky_textures_frame(F);
     osk_res_update();
     OSK_ZONE_END();
 
@@ -1188,6 +1207,8 @@ const char *osk_app_hud_text(void) {
 }
 
 void osk_app_shutdown(void) {
+    for (u32 k = 0; k < 2; k++)
+        if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
     osk_actors_shutdown();
     if (A.audio_ok) osk_audio_shutdown();
     osk_quest_shutdown();

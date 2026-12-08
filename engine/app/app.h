@@ -44,6 +44,7 @@ typedef struct OskAppFrame {
     u32 last_load_ms;          /* wall time of the last loading phase (platform clock) */
     u32 static_instances;      /* static collision instances in the collision world */
     u32 static_cells_pending;  /* collision-active cells still waiting for payloads */
+    OskGpuTexture sky_tex[2];  /* current weather's 2 most opaque cloud layers (0 = not resident / none) */
 } OskAppFrame;
 
 enum {

@@ -94,3 +94,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   (osk/records_quest.h, records v1.3; records.osk now 12.4 MB, osk-records keeps existing entries). MQ101 replay
   completes but 106/124 stages had to be forced (no scenes/dialogue/AI/conditions). scripts.osk must be linked in
   Vita3K ux0 (done). Vita3K capture: captures/vita3k_riverwood_quests.png.
+- E3 merged: effect colour fix (root cause of black FX), exact NiAlpha blend mapping, effect falloff, refraction skip
+  (purple fire), built-in sky dome + float sun disc + cloud layers, point-light program variants, GPU skinning
+  (uBones[192], lit/litnm skin programs), terrain UV 24/cell, foliage wrap from param_h, state sort by program/texture
+  (Riverwood: prog 41->24, tex binds 1024->~760), osk_gfx_fade, interior sky skip. Lead wiring: palette texture in
+  material slot 3 (resource.c), weather cloud textures kept resident by app (OskAppFrame.sky_tex) ->
+  osk_gfx_set_sky_textures in main_vita. Clouds visible in Vita3K (captures/vita3k_riverwood_clouds.png).
+- **Data hazard (11:44):** an agent's full build_data.sh from an older base rewrote records.osk without quest tables.
+  Regenerated from main at 11:49. Rule (sent to agents): rebase before publishing, OSK_SKIP_* for unchanged stages,
+  own tables in separate paks. TODO lead: make osk-records refuse to drop table kinds present in the existing pak.
