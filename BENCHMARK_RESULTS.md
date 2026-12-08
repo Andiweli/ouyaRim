@@ -1694,3 +1694,30 @@ Results: bench/hardware/engine_20261208_2041_bea8a8c_head_full (A), engine_20261
 0 allocation failures in both. **Decision: confirmed** (−11.3 ms GPU at the bridge pose in a same-build A/B). All five
 matrix poses are now under 28 ms GPU; route frame time is no longer GPU-bound at the bridge. The remaining route
 cost above 33.4 ms is in approach / flythrough (streaming bursts; see T-P5 / T-R2).
+
+## 2026-12-08 — T-V3 HARDWARE (c79ae2a, full run; matrix variant vs_legacy = pre-T-V3 static vertex programs)
+
+Results: bench/hardware/engine_20261208_2059_c79ae2a_tv3 (route baseline: engine_20261208_2041_bea8a8c_head_full).
+
+| matrix pose | GPU baseline / vs_legacy (saved) | submit CPU ms baseline / vs_legacy |
+|---|---|---|
+| riverwood_bridge | 26.53 / 27.84 (−1.32 ms) | 7.92 / 6.75 |
+| riverwood_overlook | 22.78 / 24.14 (−1.36) | 7.35 / 6.29 |
+| whiterun_vista | 20.91 / 21.84 (−0.93) | 4.22 / 3.58 |
+| meadow_grass | 20.59 / 21.50 (−0.91) | 6.51 / 5.42 |
+| riverwood_inn | 16.39 / 16.51 (−0.12) | 2.80 / 2.71 |
+
+- PREDICTED was −1.96 ms at the bridge for the pre-T-W3 scene (more draws); −1.32 ms measured on the T-W3 scene.
+- CPU: log `T-V3 per-draw block: 1.352 us per draw` (NEON), above the ~1 µs the PREDICTED 0.3–0.5 µs allowed.
+  Route CPU avg +0.9 to +1.2 ms (bridge_idle 11.71 → 12.89, flythrough 15.72 → 16.61, vista 7.76 → 8.43).
+- Routes vs bea8a8c: unsampled hitches bridge_idle 1 → 0, vista 4 → 1, approach 104 → 73, flythrough 47 → 38;
+  approach avg 40.18 → 39.04 ms.
+
+**Decision.** Adopted: the GPU is the critical path (26.5 ms GPU vs 12.9 ms CPU at the bridge), so −1.3 ms GPU for
++1.1 ms CPU is a net win. Follow-up T-V3b: cut the per-draw block build (1.35 µs → < 0.5 µs target).
+
+**Approach route after T-W3 + T-V3 (HARDWARE).** 68 of 94 hitches are `gxm_stall` (GPU back-pressure): sampled GPU
+time is 33–35 ms with 2,000–2,400 draws at t = 6–11 s, where the camera is above Riverwood looking down onto the
+5×5 detail square. Experiment (HOST, not committed): drawing only the camera's wanted square and not the prediction
+square removes up to ~45% of draws at t = 0, 3–5, 8 and 13 s but not at the 6–9 s peak, and the cells entering the
+camera square then pop (no scale-in). **Rejected.**
