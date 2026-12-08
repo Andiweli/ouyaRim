@@ -64,23 +64,33 @@ static int blend_is_additive(int blend) {
     return blend == GFX_BLEND_ADD || blend == GFX_BLEND_ADD_ALPHA || ((blend & 0x100) && (blend & 0xF) == 0);
 }
 
-/* Submeshes that Skyrim never draws as surfaces. TODO(B5): replace with the converter's material flags
- * (refraction / particle emitter / editor marker) once they land in osk/mesh.h; until then this mirrors
- * tools/oskview's skip list (docs/visual/E2_REPORT.md) so Vita3K and osk-view stay comparable:
- *  (a) refraction-only heat shimmer: BSLightingShader whose diffuse == normal map (campfire vapour);
- *  (b) BSEffectShader without NiAlphaProperty (particle emitters, one-shot FX helpers, flight paths);
- *  (c) untextured BSEffectShader shapes (furniture placement previews);
- *  (d) BSSkyShaderProperty shapes (OSK_MAT_SKY): sky-dome parts. sky_v treats geometry as directions
- *      weighted by vertex colour, and these meshes carry plain (white) colours, so they covered the sky with
- *      the sum of all three sky rows. The built-in dome (gfx_sky.c) replaces them. TODO(B5): once the dome
- *      mesh is converted with weight colours, route it through gfx_sky instead of skipping. */
+/* Submeshes that Skyrim never draws as surfaces (counted in osk_gfx_extra_stats().skipped_submeshes):
+ *  (a) OSK_MAT_REFRACTION (contract v1.3): refraction-only heat shimmer; there is no distortion pass yet.
+ *      The diffuse == normal test stays as a fallback for paks converted before v1.3.
+ *  (b) BSSkyShaderProperty shapes (OSK_MAT_SKY): sky-dome parts. sky_v treats geometry as directions
+ *      weighted by vertex colour, which these meshes do not carry, so the built-in dome (gfx_sky.c) replaces
+ *      them. TODO: draw meshes/sky/clouds.nif layers (sky_layer) once cloud textures are resolved.
+ * Editor markers and particle-emitter source shapes are dropped by the converter since v1.3, so the
+ * earlier osk-view-style effect heuristics (no NiAlphaProperty / untextured) are gone. */
 u32 g_gfx_skipped_submeshes;
 static int material_skipped(const OskMaterial *m) {
     if ((m->flags & OSK_MAT_SKY) || m->shader_class == OSK_SHADER_SKY) return 1;
+    if (m->flags & OSK_MAT_REFRACTION) return 1;
     if (!(m->flags & OSK_MAT_EFFECT) && m->diffuse_key && m->diffuse_key == m->normal_key) return 1;
-    if ((m->flags & OSK_MAT_EFFECT) && (!(m->flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) || !m->diffuse_key))
-        return 1;
     return 0;
+}
+
+static f32 half_to_f32(u16 h) {
+    u32 s = (u32)(h & 0x8000u) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF, u;
+    if (!e) { /* zero / subnormal */
+        f32 v = (f32)m * (1.0f / 16777216.0f);
+        return s ? -v : v;
+    }
+    if (e == 31) u = s | 0x7F800000u | (m << 13);
+    else u = s | ((e + 112) << 23) | (m << 13);
+    f32 f;
+    memcpy(&f, &u, 4);
+    return f;
 }
 
 /* E program pairing for a material (see the pairing table in shader_abi.h). */
@@ -178,15 +188,24 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     /* effect view-angle falloff (shader_abi.h Effect block), disabled = (0, 1, 1, 1) */
     b->v[OSK_M_EXTRA0][0] = 0.0f;
     b->v[OSK_M_EXTRA0][1] = b->v[OSK_M_EXTRA0][2] = b->v[OSK_M_EXTRA0][3] = 1.0f;
-    if (effect && (m->flags & OSK_MAT_ALPHA_BLEND)) {
-        /* ASSUMPTION until the converter keeps BSEffectShader falloff (E2 converter request 1): blended
-         * effects fade out towards grazing angles: opacity 1 at |N.V| >= 0.5 (60 deg), 0 at <= 0.1 (84 deg).
-         * Cloud sheets / fog cards / light beams are the main users of falloff in vanilla content. */
-        const f32 cos_start = 0.5f, cos_stop = 0.1f;
-        b->v[OSK_M_EXTRA0][0] = 1.0f / (cos_start - cos_stop);
-        b->v[OSK_M_EXTRA0][1] = -cos_stop / (cos_start - cos_stop);
-        b->v[OSK_M_EXTRA0][2] = 1.0f;
-        b->v[OSK_M_EXTRA0][3] = 0.0f;
+    if (effect && (m->flags & OSK_MAT_EFFECT_FALLOFF)) {
+        /* contract v1.3: specular[0..3] = falloff start cos, stop cos, start opacity, stop opacity */
+        f32 cs = m->specular[0], ce = m->specular[1], d = cs - ce;
+        if (d > 1e-4f || d < -1e-4f) {
+            b->v[OSK_M_EXTRA0][0] = 1.0f / d;
+            b->v[OSK_M_EXTRA0][1] = -ce / d;
+        } else { /* degenerate range: step at the start angle */
+            b->v[OSK_M_EXTRA0][0] = 1e4f;
+            b->v[OSK_M_EXTRA0][1] = -cs * 1e4f;
+        }
+        b->v[OSK_M_EXTRA0][2] = m->specular[2];
+        b->v[OSK_M_EXTRA0][3] = m->specular[3];
+    }
+    if (effect) { /* effects reuse specular[] for falloff: no specular colour */
+        b->v[OSK_M_SPEC][0] = b->v[OSK_M_SPEC][1] = b->v[OSK_M_SPEC][2] = 0.0f;
+    } else if (m->flags & OSK_MAT_SOFT_LIGHT) {
+        /* soft-light wrap (LightingEffect1, contract v1.3), consumed by the foliage programs */
+        b->v[OSK_M_PARAMS][2] = half_to_f32(m->param_h[0]);
     }
     if (m->shader_class == OSK_SHADER_WATER) { /* defaults until WATR records reach the format (E's request 4) */
         const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.55f};
