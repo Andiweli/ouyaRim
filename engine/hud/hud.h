@@ -20,6 +20,7 @@ extern "C" {
 #define OSK_HUD_TEXT_LEN 64
 #define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
 #define OSK_HUD_GLYPH_H 16
+#define OSK_HUD_MAX_QUADS 640 /* T-HUD baked art: sprites + Skyrim-font glyphs */
 
 enum { OSK_HUD_MARK_QUEST = 0, OSK_HUD_MARK_ENEMY = 1, OSK_HUD_MARK_DOOR = 2 };
 
@@ -43,15 +44,29 @@ typedef struct OskHudInput {
     f32 enemy_health;             /* 0..1 */
     const OskHudMarker *markers;
     u32 marker_count;
+    f32 shout;                    /* shout recharge 0..1 (T-HUD art only); has_shout = 0: drawn full */
+    u8 has_shout;
+    const char *location;         /* location name banner when entering (T-HUD art only), NULL none */
+    const char *subtitle;         /* dialogue subtitle line, NULL none */
 } OskHudInput;
 
 typedef struct OskHudRect { s16 x, y, w, h; u32 rgba; } OskHudRect;
 typedef struct OskHudText { s16 x, y; u32 rgba; char text[OSK_HUD_TEXT_LEN]; } OskHudText;
 
+/* T-HUD: textured quad from the baked hud.osk (image = index into the file's images: 0 art atlas, 1 glyph atlas). */
+typedef struct OskHudQuad {
+    f32 x, y, w, h;     /* screen pixels */
+    f32 u0, v0, u1, v1; /* 0..1 of the image */
+    u32 rgba;           /* modulation, 0xAABBGGRR */
+    u32 image;
+} OskHudQuad;
+
 typedef struct OskHudList {
     OskHudRect rects[OSK_HUD_MAX_RECTS];
     OskHudText texts[OSK_HUD_MAX_TEXTS];
     u32 rect_count, text_count;
+    OskHudQuad quads[OSK_HUD_MAX_QUADS]; /* drawn before rects and texts */
+    u32 quad_count;
 } OskHudList;
 
 typedef struct OskHud {
@@ -59,9 +74,25 @@ typedef struct OskHud {
     f32 full_t[3];       /* seconds the bar has been full */
     f32 last[3];
     f32 enemy_t;         /* seconds since the enemy bar was last fed */
+    f32 msg_t;           /* seconds since the objective notification changed */
+    char msg[OSK_HUD_TEXT_LEN * 2];
+    char last_objective[OSK_HUD_TEXT_LEN * 2];
+    f32 loc_t;
+    char last_location[OSK_HUD_TEXT_LEN];
 } OskHud;
 
 void osk_hud_init(OskHud *h);
+/* T-HUD: use the baked Skyrim HUD (hud.osk, shared/include/osk/hud.h; `file` stays owned by the caller and must
+ * outlive its use). Returns 0, or -1 when the file is not a valid OSKU v1 (the rect HUD stays in use). NULL
+ * restores the rect HUD. Process-wide (one HUD). */
+int osk_hud_set_art(const void *file, u32 size);
+/* The validated art file (NULL when none): the app uploads its images (OskHudFile images_off) once. */
+const void *osk_hud_art(void);
+/* Width in pixels of `s` in the baked font closest to `px` (0 without art). */
+f32 osk_hud_text_width(const char *font, f32 px, const char *s);
+/* Appends the glyph quads of `s` in the baked font closest to `px` to `o` (box x, y = top-left, width w; align 0 left,
+ * 1 right, 2 centre), for menus / subtitles in the original font. Returns 0, or -1 without art. */
+int osk_hud_text(OskHudList *o, const char *font, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s);
 /* Builds this frame's primitives (draw order = list order: rects, then texts). */
 void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *out);
 /* Compass helper (exposed for tests): screen x of a bearing, or -1 when outside the strip. */

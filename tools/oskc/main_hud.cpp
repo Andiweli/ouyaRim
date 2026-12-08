@@ -20,6 +20,11 @@
 #include "oskview/png_io.h"
 #include "swf.h"
 
+#include <osk/hud.h>
+
+#include <algorithm>
+#include <cmath>
+
 using namespace oska;
 
 namespace {
@@ -309,6 +314,655 @@ int cmd_render(Interface &ui, int argc, char **argv) {
     return 0;
 }
 
+// ---- bake ---------------------------------------------------------------------------------------------------
+struct Img {
+    int w = 0, h = 0;
+    std::vector<u8> px;  // RGBA8 straight or A8
+    bool a8 = false;
+};
+
+struct Placed {
+    std::string name;
+    Img img;
+    float x = 0, y = 0;  // screen top-left
+    u8 fill_mode = 0;
+    float fill_x0 = 0, fill_x1 = 0;
+    float aux[4] = {0, 0, 0, 0};
+};
+
+constexpr float kScale = 0.75f;              // 1280x720 stage -> 960 wide
+constexpr float kStageY = (544.f - 720.f * kScale) * 0.5f;
+constexpr int kMargin = 64;                  // canvas margin around the screen (elements may overhang)
+
+// World matrix (stage twips) of a named instance path "A.B.C" from the root display list (frame 0 everywhere,
+// except frames given in `frames` by instance name).
+bool find_instance(const SwfMovie &mv, const std::string &path, SwfMatrix &world, u16 &id,
+                   const std::map<std::string, u32> &frames) {
+    const SwfSprite *sp = &mv.root;
+    SwfMatrix m;
+    size_t start = 0;
+    u32 frame = 0;
+    for (;;) {
+        size_t dot = path.find('.', start);
+        std::string part = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        if (!sp || sp->frames.empty()) return false;
+        const auto &dl = sp->frames[std::min<size_t>(frame, sp->frames.size() - 1)];
+        const SwfPlace *hit = nullptr;
+        for (auto &kv : dl)
+            if (kv.second.name == part) hit = &kv.second;
+        if (!hit) return false;
+        m = m.mul(hit->m);
+        auto f = frames.find(part);
+        frame = f == frames.end() ? 0 : f->second;
+        if (dot == std::string::npos) {
+            world = m;
+            id = hit->id;
+            return true;
+        }
+        auto s = mv.sprites.find(hit->id);
+        sp = s == mv.sprites.end() ? nullptr : &s->second;
+        start = dot + 1;
+    }
+}
+
+SwfMatrix screen_matrix() {
+    SwfMatrix s;
+    s.a = s.d = kScale / 20.f;
+    s.tx = kMargin;
+    s.ty = kStageY + kMargin;
+    return s;
+}
+
+// Renders character `id` with stage-space matrix `world` onto a margin canvas and crops to its alpha bounds.
+bool render_cropped(Interface &ui, const SwfMovie &mv, u16 id, const SwfMatrix &world, const SwfDrawOpts &opt,
+                    Img &out, float &sx, float &sy, int force_x0 = -1, int force_x1 = -1, int canvas_w = 0,
+                    float shift_x = 0) {
+    SwfCanvas cv;
+    int W = canvas_w ? canvas_w : 960 + 2 * kMargin, H = 544 + 2 * kMargin;
+    cv.init(W, H);
+    SwfCxform cx;
+    SwfMatrix sm = screen_matrix();
+    sm.tx += shift_x;
+    swf_draw(cv, mv, id, sm.mul(world), cx, ui, opt);
+    int x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (cv.px[((size_t)y * W + x) * 4 + 3] > 1.f / 255.f) {
+                x0 = std::min(x0, x);
+                y0 = std::min(y0, y);
+                x1 = std::max(x1, x);
+                y1 = std::max(y1, y);
+            }
+    if (x1 < 0) return false;
+    if (force_x0 >= 0) {
+        x0 = force_x0;
+        x1 = force_x1;
+    }
+    // 1 px transparent border for bilinear sampling
+    x0 = std::max(0, x0 - 1);
+    y0 = std::max(0, y0 - 1);
+    x1 = std::min(W - 1, x1 + 1);
+    y1 = std::min(H - 1, y1 + 1);
+    out.w = x1 - x0 + 1;
+    out.h = y1 - y0 + 1;
+    out.px.assign((size_t)out.w * out.h * 4, 0);
+    for (int y = 0; y < out.h; y++)
+        for (int x = 0; x < out.w; x++) {
+            const float *p = &cv.px[((size_t)(y + y0) * W + (x + x0)) * 4];
+            u8 *o = &out.px[((size_t)y * out.w + x) * 4];
+            float a = p[3];
+            for (int c = 0; c < 3; c++) o[c] = (u8)std::min(255.f, a > 0 ? p[c] / a * 255.f + 0.5f : 0.f);
+            o[3] = (u8)std::min(255.f, a * 255.f + 0.5f);
+        }
+    sx = (float)(x0 - kMargin) - shift_x;
+    sy = (float)(y0 - kMargin);
+    return true;
+}
+
+bool bake_instance(Interface &ui, const SwfMovie &mv, const std::string &name, const std::string &path, u32 frame,
+                   const std::map<std::string, u32> &child_frames, const std::vector<std::string> &hide,
+                   std::vector<Placed> &out, Placed **res = nullptr) {
+    SwfMatrix w;
+    u16 id;
+    if (!find_instance(mv, path, w, id, {})) {
+        fprintf(stderr, "osk-hud: bake %s: instance %s not found\n", name.c_str(), path.c_str());
+        return false;
+    }
+    SwfDrawOpts opt;
+    opt.frame = frame;
+    opt.child_frames = child_frames;
+    opt.hide = hide;
+    Placed p;
+    p.name = name;
+    if (!render_cropped(ui, mv, id, w, opt, p.img, p.x, p.y)) {
+        fprintf(stderr, "osk-hud: bake %s: empty\n", name.c_str());
+        return false;
+    }
+    out.push_back(std::move(p));
+    if (res) *res = &out.back();
+    return true;
+}
+
+// Meter: bakes "<name>_empty" and "<name>_full" at the same rect, finds the fill span and the shrink mode from a
+// half-full render.
+bool bake_meter(Interface &ui, const SwfMovie &mv, const std::string &name, const std::string &path, u32 frame,
+                const std::string &meter_inst, u32 full_frame, u32 empty_frame, const std::vector<std::string> &hide,
+                std::vector<Placed> &out) {
+    SwfMatrix w;
+    u16 id;
+    if (!find_instance(mv, path, w, id, {})) {
+        fprintf(stderr, "osk-hud: bake %s: instance %s not found\n", name.c_str(), path.c_str());
+        return false;
+    }
+    auto render = [&](u32 mf, Img &img, float &x, float &y, int fx0, int fx1) {
+        SwfDrawOpts opt;
+        opt.frame = frame;
+        if (meter_inst.empty())
+            opt.frame = mf;
+        else
+            opt.child_frames[meter_inst] = mf;
+        opt.hide = hide;
+        return render_cropped(ui, mv, id, w, opt, img, x, y, fx0, fx1);
+    };
+    Placed full, empty, half;
+    if (!render(full_frame, full.img, full.x, full.y, -1, -1)) {
+        fprintf(stderr, "osk-hud: bake %s: full frame %u is empty\n", name.c_str(), full_frame);
+        return false;
+    }
+    // same crop for all three: re-render with the full bar's horizontal extent
+    int fx0 = (int)full.x + kMargin + 1, fx1 = fx0 + full.img.w - 3;
+    auto brightness = [&](const Img &e) {  // sum of premultiplied luminance: the fill is the bright part
+        double sum = 0;
+        for (size_t i = 0; i + 3 < e.px.size(); i += 4)
+            sum += (0.3 * e.px[i] + 0.59 * e.px[i + 1] + 0.11 * e.px[i + 2]) * e.px[i + 3] / 255.0;
+        return sum;
+    };
+    // The last frames of some meters fade out or loop back to full: search the 16 frames before `empty_frame`
+    // for the emptiest (darkest) drawn frame.
+    int step = empty_frame > full_frame ? -1 : 1;
+    u32 ef = full_frame;
+    double best = 1e30;
+    for (int k = 0; k < 16; k++) {
+        u32 f = (u32)((int)empty_frame + k * step);
+        if (f == full_frame) break;
+        Img e;
+        float ex, ey;
+        if (!render(f, e, ex, ey, fx0, fx1)) continue;
+        double sp = brightness(e);
+        if (sp < best) {
+            best = sp;
+            ef = f;
+            empty.img = std::move(e);
+            empty.x = ex;
+            empty.y = ey;
+        }
+    }
+    if (ef != empty_frame) printf("meter %s: empty frame %u replaced by %u\n", name.c_str(), empty_frame, ef);
+    if (ef == full_frame || !render((full_frame + ef) / 2, half.img, half.x, half.y, fx0, fx1)) {
+        fprintf(stderr, "osk-hud: bake %s: no empty frame\n", name.c_str());
+        return false;
+    }
+    if (full.img.h != empty.img.h || full.y != empty.y || half.img.h != full.img.h) {
+        // vertical extents differ: use the union by rendering again with the larger height is overkill; accept
+        fprintf(stderr, "osk-hud: bake %s: full/empty heights differ (%d/%d)\n", name.c_str(), full.img.h, empty.img.h);
+    }
+    int W = full.img.w, H = std::min({full.img.h, empty.img.h, half.img.h});
+    auto diff_cols = [&](const Img &a, const Img &b, int &c0, int &c1) {
+        c0 = W;
+        c1 = -1;
+        for (int x = 0; x < W; x++)
+            for (int y = 0; y < H; y++) {
+                const u8 *p = &a.px[((size_t)y * a.w + x) * 4], *q = &b.px[((size_t)y * b.w + x) * 4];
+                int d = 0;
+                for (int c = 0; c < 4; c++) d += std::abs((int)p[c] - (int)q[c]);
+                if (d > 24) {
+                    c0 = std::min(c0, x);
+                    c1 = std::max(c1, x);
+                    break;
+                }
+            }
+    };
+    int f0, f1, h0, h1;
+    diff_cols(full.img, empty.img, f0, f1);
+    diff_cols(half.img, empty.img, h0, h1);
+    full.name = name + "_full";
+    empty.name = name + "_empty";
+    if (f1 >= f0) {
+        full.fill_x0 = (float)f0;
+        full.fill_x1 = (float)f1 + 1;
+        float c = (f0 + f1) * 0.5f, hc = (h0 + h1) * 0.5f, span = (float)(f1 - f0);
+        if (h1 < h0)
+            full.fill_mode = OSK_HUD_FILL_CENTER;
+        else if (std::fabs(hc - c) < span * 0.1f)
+            full.fill_mode = OSK_HUD_FILL_CENTER;
+        else
+            full.fill_mode = hc < c ? OSK_HUD_FILL_LEFT : OSK_HUD_FILL_RIGHT;
+    }
+    printf("meter %-10s %3dx%-3d at (%.0f, %.0f) fill %d..%d half %d..%d mode %u\n", name.c_str(), W, H, full.x, full.y,
+           f0, f1, h0, h1, full.fill_mode);
+    out.push_back(std::move(empty));
+    out.push_back(std::move(full));
+    return true;
+}
+
+// Shelf packer into a fixed-width atlas; returns the height used.
+struct Packer {
+    int W, x = 0, y = 0, row = 0;
+    explicit Packer(int w) : W(w) {}
+    bool place(int w, int h, int &ox, int &oy) {
+        if (w > W) return false;
+        if (x + w > W) {
+            x = 0;
+            y += row;
+            row = 0;
+        }
+        ox = x;
+        oy = y;
+        x += w;
+        row = std::max(row, h);
+        return true;
+    }
+    int height() const { return y + row; }
+};
+
+struct BakedFont {
+    std::string sym;
+    float size;
+    std::vector<OskHudGlyph> glyphs;
+    float ascent, descent, line;
+    std::vector<Img> bitmaps;  // per glyph A8
+};
+
+bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &bf) {
+    const SwfMovie *owner = nullptr;
+    const SwfFont *f = ui.font_symbol(sym, &owner);
+    if (!f) {
+        fprintf(stderr, "osk-hud: font %s not found\n", sym.c_str());
+        return false;
+    }
+    bf.sym = sym;
+    bf.size = size_px;
+    float k = size_px / f->em();
+    bf.ascent = f->ascent * k;
+    bf.descent = f->descent * k;
+    bf.line = (f->ascent + f->descent + f->leading) * k;
+    std::vector<const SwfGlyph *> order;
+    for (auto &g : f->glyphs) order.push_back(&g);
+    std::sort(order.begin(), order.end(), [](const SwfGlyph *a, const SwfGlyph *b) { return a->code < b->code; });
+    for (const SwfGlyph *g : order) {
+        OskHudGlyph og{};
+        og.code = g->code;
+        og.advance_q4 = (u16)std::lround(std::max(0.f, g->advance * k * 16.f));
+        // glyph bounds (font units, y down) from its edges
+        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+        for (auto &e : g->edges) {
+            x0 = std::min({x0, e.x0, e.x1, e.cx});
+            x1 = std::max({x1, e.x0, e.x1, e.cx});
+            y0 = std::min({y0, e.y0, e.y1, e.cy});
+            y1 = std::max({y1, e.y0, e.y1, e.cy});
+        }
+        Img bm;
+        bm.a8 = true;
+        if (x1 > x0 && y1 > y0) {
+            int gx0 = (int)std::floor(x0 * k) - 1, gy0 = (int)std::floor(y0 * k) - 1;
+            int gx1 = (int)std::ceil(x1 * k) + 1, gy1 = (int)std::ceil(y1 * k) + 1;
+            bm.w = gx1 - gx0;
+            bm.h = gy1 - gy0;
+            if (bm.w > 255 || bm.h > 255 || gx0 < -128 || gy0 < -128 || gx0 > 127 || gy0 > 127) continue;
+            SwfMatrix m;
+            m.a = m.d = k;
+            m.tx = (float)-gx0;
+            m.ty = (float)-gy0;
+            std::vector<float> cov;
+            swf_raster_glyph(*g, m, bm.w, bm.h, cov, 8);
+            bm.px.resize(cov.size());
+            for (size_t i = 0; i < cov.size(); i++) bm.px[i] = (u8)std::lround(std::min(1.f, cov[i]) * 255.f);
+            og.w = (u8)bm.w;
+            og.h = (u8)bm.h;
+            og.x_off = (s8)gx0;
+            og.y_off = (s8)gy0;
+        }
+        bf.glyphs.push_back(og);
+        bf.bitmaps.push_back(std::move(bm));
+    }
+    return true;
+}
+
+// Text anchors: "text_<name>" sprites with no pixels (w = h = 0): x, y = screen top-left of the edit text box,
+// aux = {box width, box height, font px, align (0 left 1 right 2 centre)}; fill_x0 = colour (as float bits).
+void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::string &path, std::vector<Placed> &out) {
+    SwfMatrix w;
+    u16 id;
+    if (!find_instance(mv, path, w, id, {})) {
+        fprintf(stderr, "osk-hud: text %s: instance %s not found\n", name.c_str(), path.c_str());
+        return;
+    }
+    Placed p;
+    p.name = name;
+    float ax, ay, bx, by, fs = 0;
+    u8 align = 0;
+    u32 col = 0xffffffffu;
+    SwfRect b;
+    auto et = mv.edit_texts.find(id);
+    if (et != mv.edit_texts.end()) {
+        b = et->second.bounds;
+        fs = et->second.height / 20.f * kScale;
+        align = et->second.align;
+        col = et->second.rgba;
+        // HTML default text carries the real alignment
+        if (et->second.text.find("align=\"center\"") != std::string::npos) align = 2;
+        else if (et->second.text.find("align=\"right\"") != std::string::npos) align = 1;
+    } else {
+        b.xmin = b.ymin = b.xmax = b.ymax = 0;  // a sprite: its origin
+    }
+    SwfMatrix sm = screen_matrix().mul(w);
+    sm.apply(b.xmin, b.ymin, ax, ay);
+    sm.apply(b.xmax, b.ymax, bx, by);
+    p.x = ax - kMargin;
+    p.y = ay - kMargin;
+    p.aux[0] = bx - ax;
+    p.aux[1] = by - ay;
+    p.aux[2] = fs;
+    p.aux[3] = align;
+    memcpy(&p.fill_x0, &col, 4);
+    printf("text %-16s at (%.1f, %.1f) %.1fx%.1f font %.1f px align %u colour %08x\n", name.c_str(), p.x, p.y, p.aux[0],
+           p.aux[1], fs, align, col);
+    out.push_back(std::move(p));
+}
+
+// Stepped animation: "<name>_<i>" for i in 0..n-1 at frames f0 + (f1 - f0) * i / (n - 1), same crop.
+void bake_steps(Interface &ui, const SwfMovie &mv, const std::string &name, const std::string &path, u32 f0, u32 f1,
+                int n, std::vector<Placed> &out) {
+    SwfMatrix w;
+    u16 id;
+    if (!find_instance(mv, path, w, id, {})) return;
+    // union crop over the frames
+    int ux0 = 1 << 30, ux1 = -1;
+    for (int i = 0; i < n; i++) {
+        SwfDrawOpts opt;
+        opt.frame = f0 + (u32)((int)(f1 - f0) * i / (n - 1));
+        Img img;
+        float x, y;
+        if (render_cropped(ui, mv, id, w, opt, img, x, y)) {
+            ux0 = std::min(ux0, (int)x + kMargin + 1);
+            ux1 = std::max(ux1, (int)x + kMargin + img.w - 2);
+        }
+    }
+    for (int i = 0; i < n && ux1 >= 0; i++) {
+        SwfDrawOpts opt;
+        opt.frame = f0 + (u32)((int)(f1 - f0) * i / (n - 1));
+        Placed p;
+        p.name = name + "_" + std::to_string(i);
+        if (render_cropped(ui, mv, id, w, opt, p.img, p.x, p.y, ux0, ux1)) out.push_back(std::move(p));
+    }
+}
+
+int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
+    SwfMovie *mv = ui.movie("exported/hudmenu.gfx");
+    if (!mv) return 1;
+    const std::string R = "HUDMovieBaseInstance.";
+    std::vector<Placed> sp;
+    std::vector<std::string> no_hide;
+    // Compass: frame (strip hidden), direction strip (unmasked), mask window.
+    bake_instance(ui, *mv, "compass_frame", R + "CompassShoutMeterHolder.Compass", 0, {}, {"DirectionRect", "CompassMask_mc"},
+                  sp);
+    {
+        SwfMatrix cw, dw0, dw1, mw;
+        u16 cid, did, mid;
+        find_instance(*mv, R + "CompassShoutMeterHolder.Compass", cw, cid, {});
+        const SwfSprite &cs = mv->sprites.at(cid);
+        const SwfPlace *d0 = nullptr, *d1 = nullptr, *mk = nullptr;
+        for (auto &kv : cs.frames[0])
+            if (kv.second.name == "DirectionRect") d0 = &kv.second;
+            else if (kv.second.name == "CompassMask_mc") mk = &kv.second;
+        if (cs.frames.size() > 1)
+            for (auto &kv : cs.frames[1])
+                if (kv.second.name == "DirectionRect") d1 = &kv.second;
+        if (d0 && mk) {
+            did = d0->id;
+            dw0 = cw.mul(d0->m);
+            Placed strip;
+            SwfDrawOpts opt;
+            opt.hide = {"MarkerHolder", "QuestHolder"};
+            SwfRect sb;
+            swf_bounds(*mv, did, 0, ui, sb);
+            float lx, ly;
+            screen_matrix().mul(dw0).apply(sb.xmin, sb.ymin, lx, ly);
+            float shift = -(lx - kMargin);  // strip left edge -> canvas x = kMargin
+            int cw_px = (int)((sb.xmax - sb.xmin) / 20.f * kScale) + 2 * kMargin;
+            if (render_cropped(ui, *mv, did, dw0, opt, strip.img, strip.x, strip.y, -1, -1, cw_px, shift)) {
+                strip.name = "compass_strip";
+                // scroll rate: DirectionRect x at frame Zero vs ThreeSixty
+                float x0 = d0->m.tx, x1 = d1 ? d1->m.tx : x0;
+                float px_per_rad = std::fabs(x1 - x0) / 20.f * kScale / 6.2831853f;
+                SwfRect mb;
+                mid = mk->id;
+                mw = cw.mul(mk->m);
+                swf_bounds(*mv, mid, 0, ui, mb);
+                float ax, ay, bx, by;
+                screen_matrix().mul(mw).apply(mb.xmin, mb.ymin, ax, ay);
+                screen_matrix().mul(mw).apply(mb.xmax, mb.ymax, bx, by);
+                strip.aux[0] = ax - kMargin;
+                strip.aux[1] = bx - kMargin;
+                strip.aux[2] = px_per_rad;
+                // north: strip x of the frame-0 placement under the window centre
+                float centre = (strip.aux[0] + strip.aux[1]) * 0.5f;
+                strip.aux[3] = centre - strip.x;
+                printf("compass strip %dx%d at (%.0f, %.0f) window %.1f..%.1f px/rad %.2f north_x %.1f (dx %.1f px)\n",
+                       strip.img.w, strip.img.h, strip.x, strip.y, strip.aux[0], strip.aux[1], px_per_rad, strip.aux[3],
+                       (x1 - x0) / 20.f * kScale);
+                sp.push_back(std::move(strip));
+            }
+        }
+    }
+    std::vector<std::string> flash = {"MagickaFlashInstance", "StaminaFlashInstance"};
+    bake_meter(ui, *mv, "health", R + "Health", 99, "HealthLeft", 0, 199, flash, sp);
+    bake_meter(ui, *mv, "magicka", R + "Magica", 39, "MagickaMeter_mc", 0, 199, flash, sp);
+    bake_meter(ui, *mv, "stamina", R + "Stamina", 39, "StaminaMeter_mc", 0, 199, flash, sp);
+    bake_meter(ui, *mv, "enemy", R + "EnemyHealth_mc", 0, "", 0, 199, {"BracketsInstance"}, sp);
+    bake_instance(ui, *mv, "enemy_brackets", R + "EnemyHealth_mc.BracketsInstance", 99, {}, {"RolloverNameInstance"}, sp);
+    bake_steps(ui, *mv, "shout", R + "CompassShoutMeterHolder.ShoutMeterInstance", 2, 149, 8, sp);
+    bake_instance(ui, *mv, "crosshair", R + "Crosshair", 0, {}, {}, sp);
+    bake_instance(ui, *mv, "crosshair_target", R + "Crosshair", 1, {}, {}, sp);
+    bake_text_anchor(*mv, "text_rollover", R + "RolloverNameInstance", sp);
+    bake_text_anchor(*mv, "text_activate", R + "ActivateButton_tf", sp);
+    bake_text_anchor(*mv, "text_enemy", R + "EnemyHealth_mc.BracketsInstance.RolloverNameInstance", sp);
+    bake_text_anchor(*mv, "text_location", R + "LocationLockBase.LocationNameBase.LocationTextBase.LocationTextInstance", sp);
+    bake_text_anchor(*mv, "text_subtitle", R + "SubtitleTextHolder.textField", sp);
+    bake_text_anchor(*mv, "text_messages", R + "MessagesBlock", sp);
+    // Button art (Scaleform external images): PS3 face buttons for prompts.
+    for (auto &kv : mv->images) {
+        const std::string &n = kv.second.export_name;
+        if (n.rfind("PS3_", 0) != 0) continue;
+        const SwfBitmap *bm = ui.bitmap(*mv, kv.first);
+        if (!bm) continue;
+        Placed p;
+        p.name = "btn_" + n.substr(0, n.size() - 4);
+        int w = std::max(1, (int)std::lround(bm->w * kScale)), h = std::max(1, (int)std::lround(bm->h * kScale));
+        p.img.w = w;
+        p.img.h = h;
+        p.img.px.assign((size_t)w * h * 4, 0);
+        for (int y = 0; y < h; y++)  // box filter downscale
+            for (int x = 0; x < w; x++) {
+                float acc[4] = {0, 0, 0, 0}, n2 = 0;
+                int sx0 = x * (int)bm->w / w, sx1 = std::max(sx0 + 1, (x + 1) * (int)bm->w / w);
+                int sy0 = y * (int)bm->h / h, sy1 = std::max(sy0 + 1, (y + 1) * (int)bm->h / h);
+                for (int yy = sy0; yy < sy1; yy++)
+                    for (int xx = sx0; xx < sx1; xx++) {
+                        const u8 *s = &bm->rgba[((size_t)yy * bm->w + xx) * 4];
+                        float a = s[3] / 255.f;
+                        for (int c = 0; c < 3; c++) acc[c] += s[c] * a;
+                        acc[3] += a;
+                        n2++;
+                    }
+                u8 *o = &p.img.px[((size_t)y * w + x) * 4];
+                for (int c = 0; c < 3; c++) o[c] = (u8)(acc[3] > 0 ? acc[c] / acc[3] : 0);
+                o[3] = (u8)std::lround(acc[3] / n2 * 255.f);
+            }
+        sp.push_back(std::move(p));
+    }
+    // Fonts used by the HUD texts (sizes = stage sizes * 0.75).
+    struct FontReq {
+        const char *sym;
+        float stage_px;
+    };
+    const FontReq reqs[] = {{"$EverywhereMediumFont", 22}, {"$EverywhereMediumFont", 20}, {"$EverywhereMediumFont", 16},
+                            {"$EverywhereFont", 24},       {"$EverywhereBoldFont", 26},   {"$EverywhereMediumFont", 32}};
+    std::vector<BakedFont> fonts;
+    for (auto &r : reqs) {
+        BakedFont bf;
+        if (bake_font(ui, r.sym, r.stage_px * kScale, bf)) fonts.push_back(std::move(bf));
+    }
+    // Pack: image 0 = RGBA art atlas, image 1 = A8 glyph atlas.
+    const int AW = 1024;
+    std::vector<int> order(sp.size());
+    for (size_t i = 0; i < sp.size(); i++) order[i] = (int)i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return sp[a].img.h > sp[b].img.h; });
+    Packer pk(AW);
+    std::vector<std::pair<int, int>> at(sp.size());
+    for (int i : order)
+        if (sp[i].img.w && !pk.place(sp[i].img.w + 1, sp[i].img.h + 1, at[i].first, at[i].second)) {
+            fprintf(stderr, "osk-hud: %s does not fit (%d px wide)\n", sp[i].name.c_str(), sp[i].img.w);
+            return 1;
+        }
+    int AH = 1;
+    while (AH < pk.height()) AH <<= 1;
+    std::vector<u8> art((size_t)AW * AH * 4, 0);
+    for (size_t i = 0; i < sp.size(); i++)
+        for (int y = 0; y < sp[i].img.h; y++)
+            memcpy(&art[((size_t)(at[i].second + y) * AW + at[i].first) * 4], &sp[i].img.px[(size_t)y * sp[i].img.w * 4],
+                   (size_t)sp[i].img.w * 4);
+    const int GW = 512;
+    Packer gp(GW);
+    std::vector<OskHudGlyph> glyphs;
+    std::vector<OskHudFont> font_tab;
+    struct GPos {
+        size_t f, g;
+        int x, y;
+    };
+    std::vector<GPos> gpos;
+    for (size_t f = 0; f < fonts.size(); f++)
+        for (size_t g = 0; g < fonts[f].glyphs.size(); g++) {
+            const Img &b = fonts[f].bitmaps[g];
+            int x = 0, y = 0;
+            if (b.w && !gp.place(b.w + 1, b.h + 1, x, y)) return 1;
+            gpos.push_back({f, g, x, y});
+        }
+    int GH = 1;
+    while (GH < gp.height()) GH <<= 1;
+    std::vector<u8> gat((size_t)GW * GH, 0);
+    size_t gi = 0;
+    for (size_t f = 0; f < fonts.size(); f++) {
+        OskHudFont of{};
+        snprintf(of.name, sizeof of.name, "%s", fonts[f].sym.c_str());
+        of.size_px = (u16)std::lround(fonts[f].size);
+        of.image = 1;
+        of.first_glyph = (u32)glyphs.size();
+        of.glyph_count = (u32)fonts[f].glyphs.size();
+        of.ascent = fonts[f].ascent;
+        of.descent = fonts[f].descent;
+        of.line_height = fonts[f].line;
+        for (size_t g = 0; g < fonts[f].glyphs.size(); g++, gi++) {
+            OskHudGlyph og = fonts[f].glyphs[g];
+            const Img &b = fonts[f].bitmaps[g];
+            og.u = (u16)gpos[gi].x;
+            og.v = (u16)gpos[gi].y;
+            for (int y = 0; y < b.h; y++) memcpy(&gat[(size_t)(og.v + y) * GW + og.u], &b.px[(size_t)y * b.w], b.w);
+            glyphs.push_back(og);
+        }
+        font_tab.push_back(of);
+    }
+    // File.
+    std::vector<OskHudSprite> stab;
+    for (size_t i = 0; i < sp.size(); i++) {
+        OskHudSprite s{};
+        snprintf(s.name, sizeof s.name, "%s", sp[i].name.c_str());
+        s.image = 0;
+        s.fill_mode = sp[i].fill_mode;
+        s.u = (u16)at[i].first;
+        s.v = (u16)at[i].second;
+        s.w = (u16)sp[i].img.w;
+        s.h = (u16)sp[i].img.h;
+        s.x = sp[i].x;
+        s.y = sp[i].y;
+        s.fill_x0 = sp[i].fill_x0;
+        s.fill_x1 = sp[i].fill_x1;
+        memcpy(s.aux, sp[i].aux, sizeof s.aux);
+        stab.push_back(s);
+    }
+    std::sort(stab.begin(), stab.end(), [](const OskHudSprite &a, const OskHudSprite &b) { return strcmp(a.name, b.name) < 0; });
+    std::vector<u8> file(sizeof(OskHudFile));
+    auto align = [&](size_t a) {
+        while (file.size() % a) file.push_back(0);
+    };
+    auto append = [&](const void *p, size_t n) {
+        size_t o = file.size();
+        file.insert(file.end(), (const u8 *)p, (const u8 *)p + n);
+        return (u32)o;
+    };
+    OskHudFile hdr{};
+    hdr.magic = OSK_HUD_FILE_MAGIC;
+    hdr.version = OSK_HUD_FILE_VERSION;
+    hdr.stage_scale = kScale;
+    hdr.stage_y = kStageY;
+    for (auto &s : stab)
+        if (!strcmp(s.name, "compass_strip")) {
+            hdr.compass_px_per_rad = s.aux[2];
+            hdr.compass_north_x = s.aux[3];
+        }
+    OskHudImage imgs[2] = {};
+    imgs[0].width = (u16)AW;
+    imgs[0].height = (u16)AH;
+    imgs[0].format = OSK_HUD_IMG_RGBA8;
+    imgs[0].filter = 1;
+    imgs[1].width = (u16)GW;
+    imgs[1].height = (u16)GH;
+    imgs[1].format = OSK_HUD_IMG_A8;
+    imgs[1].filter = 0;
+    align(4);
+    hdr.images_off = (u32)file.size();
+    file.resize(file.size() + sizeof imgs);
+    align(4);
+    hdr.sprites_off = append(stab.data(), stab.size() * sizeof(OskHudSprite));
+    hdr.sprite_count = (u16)stab.size();
+    align(4);
+    hdr.fonts_off = append(font_tab.data(), font_tab.size() * sizeof(OskHudFont));
+    hdr.font_count = (u16)font_tab.size();
+    align(4);
+    hdr.glyphs_off = append(glyphs.data(), glyphs.size() * sizeof(OskHudGlyph));
+    hdr.glyph_count = (u32)glyphs.size();
+    align(128);
+    imgs[0].data_off = append(art.data(), art.size());
+    imgs[0].data_size = (u32)art.size();
+    align(128);
+    imgs[1].data_off = append(gat.data(), gat.size());
+    imgs[1].data_size = (u32)gat.size();
+    hdr.image_count = 2;
+    memcpy(&file[hdr.images_off], imgs, sizeof imgs);
+    memcpy(file.data(), &hdr, sizeof hdr);
+    FILE *f = fopen(out_path, "wb");
+    if (!f || fwrite(file.data(), 1, file.size(), f) != file.size()) {
+        fprintf(stderr, "osk-hud: cannot write %s\n", out_path);
+        if (f) fclose(f);
+        return 1;
+    }
+    fclose(f);
+    printf("%s: %zu bytes, %zu sprites, art %dx%d, %zu fonts, %zu glyphs, glyph atlas %dx%d\n", out_path, file.size(),
+           stab.size(), AW, AH, font_tab.size(), glyphs.size(), GW, GH);
+    for (auto &s : stab)
+        printf("  sprite %-22s %3ux%-3u at (%6.1f, %6.1f) fill %u %.0f..%.0f\n", s.name, s.w, s.h, s.x, s.y, s.fill_mode,
+               s.fill_x0, s.fill_x1);
+    if (preview) {
+        std::vector<unsigned char> rgb((size_t)AW * AH * 3);
+        for (size_t i = 0; i < (size_t)AW * AH; i++) {
+            float a = art[i * 4 + 3] / 255.f;
+            for (int c = 0; c < 3; c++) rgb[i * 3 + c] = (unsigned char)(art[i * 4 + c] * a + 0x40 * (1 - a));
+        }
+        osk::png_write(preview, AW, AH, rgb.data());
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -316,7 +970,8 @@ int main(int argc, char **argv) {
         fprintf(stderr,
                 "usage: osk-hud info <data-dir> <movie>\n"
                 "       osk-hud render <data-dir> <movie> <export|id|root> <out.png> [--scale s] [--frame n]\n"
-                "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n");
+                "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
+                "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n");
         return 2;
     }
     Interface ui;
@@ -324,6 +979,7 @@ int main(int argc, char **argv) {
     std::string cmd = argv[1];
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
+    if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     fprintf(stderr, "osk-hud: unknown command %s\n", cmd.c_str());
     return 2;
 }

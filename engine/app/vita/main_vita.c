@@ -47,6 +47,7 @@
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
 #include "hud/hud.h"
+#include <osk/hud.h>
 #include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
@@ -372,6 +373,45 @@ static void auto_run_check(OskRouteState route, int gm) {
     if (AUTO.auto_exit) sceKernelExitProcess(0);
 }
 
+/* T-HUD: the baked original HUD (hud.osk from `osk-hud bake`, optional). Kept in memory for the process lifetime;
+ * its two images are copied to CDRAM once. Without the file (or with ux0:data/opensk/hud_rect.txt) the rect HUD
+ * stays in use. */
+static int s_hud_img[4];
+static void hud_art_load(void) {
+    FILE *t = fopen("ux0:data/opensk/hud_rect.txt", "r");
+    if (t) {
+        fclose(t);
+        OSK_LOGI("hud: hud_rect.txt -> rect HUD");
+        return;
+    }
+    OskFile f;
+    if (osk_file_open(&f, "ux0:data/opensk/hud.osk") != OSK_OK) {
+        OSK_LOGI("hud: no hud.osk, rect HUD");
+        return;
+    }
+    u32 n = (u32)osk_file_size(&f);
+    u8 *buf = n ? (u8 *)malloc(n) : NULL;
+    if (!buf || osk_file_read_at(&f, 0, buf, n) != (s64)n || osk_hud_set_art(buf, n) != 0) {
+        OSK_LOGW("hud: hud.osk invalid (%u bytes), rect HUD", (unsigned)n);
+        osk_file_close(&f);
+        free(buf);
+        return;
+    }
+    osk_file_close(&f);
+    const OskHudFile *h = (const OskHudFile *)buf;
+    const OskHudImage *im = (const OskHudImage *)(buf + h->images_off);
+    for (u32 i = 0; i < h->image_count && i < 4; i++) {
+        s_hud_img[i] = osk_gfx_ui_image(buf + im[i].data_off, im[i].width, im[i].height, im[i].format == OSK_HUD_IMG_A8,
+                                        im[i].filter);
+        if (s_hud_img[i] <= 0) {
+            OSK_LOGW("hud: image %u upload failed, rect HUD", (unsigned)i);
+            osk_hud_set_art(NULL, 0);
+            return;
+        }
+    }
+    OSK_LOGI("hud: baked HUD %u bytes, %u sprites, %u fonts", (unsigned)n, (unsigned)h->sprite_count, (unsigned)h->font_count);
+}
+
 static void autoui_load(void) {
     OskFile f;
     memset(&AT, 0, sizeof AT);
@@ -440,6 +480,7 @@ int main(void) {
         FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
         if (of) ac.occlusion_on = 1, fclose(of);
     }
+    hud_art_load();
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {
@@ -624,6 +665,10 @@ int main(void) {
             const OskHudList *gh = quiet ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
                                                                     * so it always fits the text quad budget */
             if (gh) {
+                for (u32 i = 0; i < gh->quad_count; i++) { /* T-HUD baked art + Skyrim-font glyphs */
+                    const OskHudQuad *q = &gh->quads[i];
+                    if (q->image < 4) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+                }
                 for (u32 i = 0; i < gh->rect_count; i++) {
                     const OskHudRect *r = &gh->rects[i];
                     osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
@@ -673,7 +718,18 @@ int main(void) {
                         osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
                                            (int)i == dv->selected ? ">" : " ", dv->choices[i]);
                 } else if (dv->subtitle) {
-                    osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
+                    static OskHudList sub; /* T-HUD: subtitles in the original font and place */
+                    char line[160];
+                    snprintf(line, sizeof line, "%s: %s", dv->subtitle_speaker, dv->subtitle);
+                    sub.quad_count = 0;
+                    if (osk_hud_text(&sub, "$EverywhereMediumFont", 16.5f, 180.f, 402.f, 600.f, 2, 0xffffffffu, line) == 0) {
+                        for (u32 i = 0; i < sub.quad_count; i++) {
+                            const OskHudQuad *q = &sub.quads[i];
+                            osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+                        }
+                    } else {
+                        osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
+                    }
                 }
             }
             osk_ui_draw_status(&ud);

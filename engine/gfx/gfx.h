@@ -136,6 +136,12 @@ void osk_gfx_set_gpu_timing(u32 period);
  * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
  * font atlas' solid cell: no new program, no extra draw call. */
 void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
+/* T-HUD UI images: copies `pixels` (w*h RGBA8 straight alpha, R in byte 0; or w*h A8 coverage drawn as white*a when
+ * a8) into CDRAM once (init time) and returns an image id > 0, or -1 (at most 7 images). osk_gfx_ui_quad queues a
+ * textured screen-space quad (pixels, 960x544; uv 0..1 of the image) modulated by rgba (0xAABBGGRR), drawn with the
+ * debug text / rects in call order at osk_gfx_end_frame (same program; one draw per run of equal images). */
+int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear);
+void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba);
 
 /* ---- GPU attribution variants (E5, docs/perf/E5_GPU_MATRIX.md) ----
  * Debug flags that change what the renderer draws so per-feature GPU cost can be measured on hardware without a

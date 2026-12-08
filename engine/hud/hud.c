@@ -2,6 +2,7 @@
  * magicka bottom-left, health bottom-centre (shrinks towards the centre), stamina bottom-right, enemy bar under the
  * compass, prompt below the crosshair. */
 #include "hud/hud.h"
+#include "hud/hud_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -75,7 +76,7 @@ static void bar(OskHudList *o, int x, int y, f32 frac, u32 col, f32 alpha, int c
 }
 
 void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *o) {
-    o->rect_count = o->text_count = 0;
+    o->rect_count = o->text_count = o->quad_count = 0;
     if (in->hidden) return;
     /* ---- bar fade state */
     for (int i = 0; i < 3; i++) {
@@ -89,6 +90,12 @@ void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *o) {
         f32 step = BAR_FADE_RATE * in->dt * (want > h->bar_alpha[i] ? 4.f : 1.f);
         if (h->bar_alpha[i] < want) h->bar_alpha[i] = h->bar_alpha[i] + step > want ? want : h->bar_alpha[i] + step;
         else h->bar_alpha[i] = h->bar_alpha[i] - step < want ? want : h->bar_alpha[i] - step;
+    }
+    if (hud_art_active()) { /* T-HUD: the baked original HUD */
+        if (in->enemy_name) h->enemy_t = 0.f;
+        else h->enemy_t += in->dt;
+        hud_art_build(h, in, o, h->bar_alpha);
+        return;
     }
     /* ---- compass */
     rect(o, COMPASS_X - 3, COMPASS_Y - 3, COMPASS_W + 6, COMPASS_H + 6, 0x90202020u);
