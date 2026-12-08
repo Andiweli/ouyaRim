@@ -6,6 +6,10 @@
  *          OSK_NO_VALPHA  vertex alpha not used as opacity (LOD)
  *          OSK_SKIN     OSK_VF_SKINNED: palette skinning (uBones, inc_common.cg) before uModel
  *          OSK_GRASS_FADE  distance fade into the alpha test (grass_v, material EXTRA0.xy)
+ *          OSK_HAIR     T-CHARS hair tint (BSLightingShaderProperty type 6, mesh.h [v1.6]): the vertex colour is the
+ *                       tint mask, colour *= lerp(1, tint, vertex green) instead of * vertex rgb (Community Shaders
+ *                       Lighting.hlsl HAIR path). tint = material EXTRA0.rgb (NIF hair tint), replaced by the per-draw
+ *                       uTint.rgb when uTint.w = 1 (actor HCLF colour, gfx_submit.c).
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
 #include "inc_common.cg"
 
@@ -14,6 +18,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           float4 aBones, float4 aWeights,
 #endif
           uniform float4 uModel[3],
+#ifdef OSK_HAIR
+          uniform float4 uTint,
+#endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
@@ -62,6 +69,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_GRASS_FADE
     alpha *= (half)saturate(uMat[OSK_M_EXTRA0].x - length(wp) * uMat[OSK_M_EXTRA0].y);
 #endif
+#ifdef OSK_HAIR
+    float3 tint = lerp(uMat[OSK_M_EXTRA0].rgb, uTint.rgb, uTint.w);
+    vLight = half4((half3)(light * lerp(float3(1.0, 1.0, 1.0), tint, (float)aColor.g)), alpha);
+#else
     vLight = half4((half3)light * aColor.rgb, alpha);
+#endif
     vFog = osk_fog(cpos);
 }

@@ -757,3 +757,32 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - No age or facial-hair colour.
     - Confirm and name dialogs are plain boxes.
     - The MQ101 hook (`Game.ShowRaceMenu` → `osk_app_request_race_menu(1)`) is for T-QUEST to wire.
+- **T-CHARS (branch t3/fix-character-rendering): character shading fixes. HOST + EMULATOR verified; HARDWARE look and
+  cost pending. Not merged.**
+  - Details: docs/actors/README.md "Character shading (T-CHARS)", INTERFACES "Actor shading (T-CHARS)".
+  - Contracts: mesh v1.6 (FACEGEN class, SKIN/HAIR tint bytes), NPCA look row 56 -> 64 B, OskDrawItem.actor_tint,
+    12 new shader programs. The new engine still runs on old paks (no tints, old programs), but the fixes need the new
+    paks; old engines must not get the new actors_npc.osk (class 9).
+  - Data (personal use, never committed; written only to ~/OpenSK-Vita-data-chars, nothing else touched):
+    ```
+    B=build/host/tools/oskc; O=~/OpenSK-Vita-data-chars; D="<Skyrim>/Data"
+    OSK_DATA_OUT=$O sh scripts/convert_records.sh                     # records.osk + actor_records.osk (+ lists)
+    $B/osk-skin --outdir <scratch> --data "$D" --list $O/actors_meshes_needed.txt --anims ~/OpenSK-Vita-data/anims.osk \
+        --out $O/actors_npc.osk --report $O/actors_npc_report                       # 2,091 meshes, 2,360 textures
+    $B/osk-tex --outdir <scratch> --data "$D" --list $O/actors_npc_textures_referenced.txt --cap hero=512 \
+        --out $O/actors_npc_tex.osk --report $O/actors_npc_tex_report
+    $B/osk-skin --outdir <scratch> --data "$D" --default-set --anims ~/OpenSK-Vita-data/anims.osk --out $O/actors.osk
+    $B/osk-skin --outdir <scratch> --data "$D" --list tools/oskc/lists/player_meshes.txt --out $O/player_skin.osk
+    $B/osk-chargen --data "$D" --out $O                                 # chargen.osk + chargen_tex.osk
+    ```
+    Stage over the stock ones: actor_records.osk, actors_npc.osk, actors_npc_tex.osk (173 MB, was 108 MB),
+    actors.osk, player_skin.osk, and chargen.osk + chargen_tex.osk if T-CHARGEN data is staged. records.osk is not
+    needed (the script also writes one; the EMULATOR runs used the stock records.osk).
+  - EMULATOR recipe used: a private folder `ux0:data/opensk_chars/` (symlinks: stock paks + the paks above) selected by
+    `ux0:data/opensk/data_root.txt` = `ux0:data/opensk_chars/` for the run only, route `chars_closeup` (free camera at
+    NPC_ 00035533 on the Riverwood porch, 20362,-46349). The folder is left in place for the reviewer; delete it with
+    `rm -r "<Vita3K fs>/ux0/data/opensk_chars"` when done.
+  - HARDWARE to do: look at Riverwood NPC faces/hair in sun and shade; GPU cost of the skin programs on a crowd
+    (PREDICTED fragment cost per skin pixel 7 -> 22/23 instructions, 1 -> 2/4 textures).
+  - Open: skin soft/rim lighting (_sk map) and FaceGen specular, eye cubemaps, seated hand/skirt interpenetration,
+    single-pixel alpha-test flecks on clothing, textures_tail for facetints.

@@ -684,6 +684,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
+    memset(it->actor_tint, 0, sizeof it->actor_tint);
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;

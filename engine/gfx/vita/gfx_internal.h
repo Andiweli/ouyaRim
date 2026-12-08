@@ -108,7 +108,9 @@ typedef struct GfxProgram {
     GfxUniform model;        /* E ABI: per-draw uModel[3] (camera-relative 3x4 world) */
     GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
+    GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
+    s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
     u8 has_vdefault, has_fdefault, discard;
     u8 abi;                  /* 1 = Agent E shader ABI (shaders/shader_abi.h): frame UB 0, material UB 1, uModel or uDraw */
     u8 tex_units;            /* number of fragment texture units sampled (ABI programs: 1..5) */
@@ -195,6 +197,8 @@ typedef struct GfxSubDraw {
     s16 program_pal;         /* greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
     u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
+    u8 facegen;              /* T-CHARS: OSK_SHADER_FACEGEN submesh: layer[0] = facetint (OskMaterialTextures.glow),
+                                layer[1] = detail map (OskMaterialTextures.env); fills padding, size unchanged */
     f32 sphere[4];           /* T-E6: object-space bounding sphere (OskSubmesh.sphere) for the per-draw point-light test;
                                 w < 0 = unknown (skinned: bind-space bounds are not world-meaningful) -> always lit */
 } GfxSubDraw;

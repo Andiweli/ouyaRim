@@ -100,6 +100,9 @@ u64 rtab_key(u32 fourcc) { return osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_
 
 struct Npc {
     u32 form = 0, race = 0, flags = 0, tplt = 0, outfit = 0, skin = 0;
+    u32 hair_color = 0;            // HCLF (CLFM form)
+    bool has_qnam = false;
+    f32 qnam[3] = {1.f, 1.f, 1.f}; // QNAM texture lighting (skin colour), rgb 0..1
     u16 tflags = 0;
     f32 height = 1.f, weight = 50.f;
     std::vector<u32> head_parts;
@@ -136,6 +139,7 @@ struct Db {
     std::unordered_map<u32, Hdpt> hdpt;
     std::unordered_map<u32, std::vector<u32>> otft;
     std::unordered_map<u32, Lvl> lvln, lvli;
+    std::unordered_map<u32, u32> clfm;  // CLFM form -> CNAM rgba (u8 x4, little-endian r in the low byte)
     explicit Db(const esm::LoadOrder &l) : lo(l) {}
 
     u32 ref(const Record &r, u32 local) const { return local ? lo.resolve(r.plugin, local) : 0; }
@@ -237,7 +241,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         if (r.deleted()) continue;
         u32 t = r.type;
         if (t != tag("NPC_") && t != tag("RACE") && t != tag("ARMO") && t != tag("ARMA") && t != tag("HDPT") &&
-            t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI"))
+            t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI") && t != tag("CLFM"))
             continue;
         if (!lo.read(r, d)) continue;
         if (t == tag("NPC_")) {
@@ -252,6 +256,11 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             if (const Subrecord *s = d.find(tag("ACBS")); s && s->size >= 20) {
                 n.flags = rd32(s->data);
                 n.tflags = rd16(s->data + 18);
+            }
+            if (const Subrecord *s = d.find(tag("HCLF")); s && s->size >= 4) n.hair_color = db.ref(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("QNAM")); s && s->size >= 12) {
+                for (int k = 0; k < 3; k++) n.qnam[k] = rdf(s->data + 4 * k);
+                n.has_qnam = true;
             }
             d.get(tag("NAM6"), n.height);
             d.get(tag("NAM7"), n.weight);
@@ -313,6 +322,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             for (const auto &s : d.subs())
                 if (s.type == tag("HNAM") && s.size >= 4) h.extra.push_back(db.ref(r, rd32(s.data)));
             db.hdpt[r.form_id] = std::move(h);
+        } else if (t == tag("CLFM")) {
+            if (const Subrecord *s = d.find(tag("CNAM")); s && s->size >= 4) db.clfm[r.form_id] = rd32(s->data);
         } else if (t == tag("OTFT")) {
             std::vector<u32> v;
             if (const Subrecord *s = d.find(tag("INAM")))
@@ -391,6 +402,24 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         auto ri = db.race.find(L.race);
         const Race *rc = ri == db.race.end() ? nullptr : &ri->second;
         L.height = traits->height * (rc ? rc->height[sex] : 1.f);
+        // [T-CHARS] actor colours: QNAM skin colour (tints the SKIN-class body/hands/feet shapes), HCLF hair colour
+        if (traits->has_qnam) {
+            for (int k = 0; k < 3; k++) {
+                f32 v = traits->qnam[k] * 255.f + 0.5f;
+                L.skin_color[k] = (u8)(v < 0.f ? 0.f : v > 255.f ? 255.f : v);
+            }
+            L.skin_color[3] = 1;
+            S.looks_skin_color++;
+        }
+        if (auto ci = db.clfm.find(traits->hair_color); traits->hair_color && ci != db.clfm.end()) {
+            for (int k = 0; k < 3; k++) L.hair_color[k] = (u8)(ci->second >> (8 * k));
+            L.hair_color[3] = 1;
+            S.looks_hair_color++;
+        }
+        if (dbg == base.form)
+            std::fprintf(stderr, "npc %08X traits %08X qnam %d %.3f %.3f %.3f hclf %08X -> %02x%02x%02x\n", base.form,
+                         traits->form, traits->has_qnam, traits->qnam[0], traits->qnam[1], traits->qnam[2],
+                         traits->hair_color, L.hair_color[0], L.hair_color[1], L.hair_color[2]);
         if (rc) {
             std::string sk = rc->skeleton[sex].empty() ? rc->skeleton[0] : rc->skeleton[sex];
             if (!sk.empty()) {

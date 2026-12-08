@@ -1,0 +1,4 @@
+/* T-CHARS: skinned, model-space normal map (inc_litnm_vert.cg OSK_MSN). Pair with litnm_f / litnm_facegen_f. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#include "inc_litnm_vert.cg"

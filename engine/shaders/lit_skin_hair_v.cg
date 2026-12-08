@@ -1,0 +1,4 @@
+/* T-CHARS: lit_skin_v for HAIR-class materials (hair tint, inc_lit_vert.cg OSK_HAIR). Pair with lit_at_f / lit_f. */
+#define OSK_SKIN 1
+#define OSK_HAIR 1
+#include "inc_lit_vert.cg"

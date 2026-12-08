@@ -10,3 +10,4 @@ add_test(NAME test_gfx_testpak
 osk_add_test(test_gfx_matpool ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_matpool.c ${OSK_ROOT}/engine/gfx/gfx_matpool.c)
 osk_add_test(test_gfx_drawblock ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_drawblock.c)
 osk_add_test(test_gfx_governor ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_governor.c)
+osk_add_test(test_gfx_actorshade ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_actorshade.c)

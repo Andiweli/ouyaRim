@@ -5,9 +5,16 @@
  *          OSK_PL2   frame point lights 0,1 per pixel (tangent-space vectors pre-divided by the
  *                    radius so half precision never overflows), lights 2,3 per vertex
  *          OSK_SKIN  OSK_VF_SKINNED: palette skinning (uBones) of position, normal and tangent
+ *          OSK_MSN   T-CHARS model-space normal map (SLSF1 Model_Space_Normals: FaceGen heads, bodies, hands). The
+ *                    "tangent frame" is the world image of the model axes in the order the texture stores them
+ *                    (n_model = tex.xzy * 2 - 1, Community Shaders Lighting.hlsl MODELSPACENORMALS), so the fragment
+ *                    programs are unchanged: t = M*x, b = M*z, n = M*y with M = uModel * skin matrix. Ambient and the
+ *                    per-vertex point lights keep the vertex normal. Tangents are not read.
+ *          OSK_TINT  T-CHARS per-draw actor skin colour: uTint (rgb, w = 1 valid / 0 none) -> varying vTint
+ *                    (TEXCOORD7) for litnm_tint_f / litnm_tint_pl2_f (SKIN class, mesh.h [v1.6])
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
- *           TEXCOORD6 light 1 (PL2). */
+ *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
@@ -15,6 +22,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           float4 aBones, float4 aWeights,
 #endif
           uniform float4 uModel[3],
+#ifdef OSK_TINT
+          uniform float4 uTint,
+#endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
@@ -27,6 +37,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_PL2
           , out half3 vL0 : TEXCOORD5
           , out half3 vL1 : TEXCOORD6
+#endif
+#ifdef OSK_TINT
+          , out half4 vTint : TEXCOORD7
 #endif
           )
 {
@@ -53,10 +66,24 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 wn = osk_world_dir(on, uModel);
     float inv = rsqrt(dot(wn, wn));
     float3 n = wn * inv;
+#ifdef OSK_MSN
+    /* model axes x, z, y (texture order) through the skin matrix and the ref's rotation (ambient keeps n) */
+#ifdef OSK_SKIN
+    float3 t = osk_world_dir(float3(r0.x, r1.x, r2.x), uModel) * inv;
+    float3 b = osk_world_dir(float3(r0.z, r1.z, r2.z), uModel) * inv;
+    float3 bn = osk_world_dir(float3(r0.y, r1.y, r2.y), uModel) * inv;
+#else
+    float3 t = float3(uModel[0].x, uModel[1].x, uModel[2].x) * inv;   /* column 0 = world image of model x */
+    float3 b = float3(uModel[0].z, uModel[1].z, uModel[2].z) * inv;
+    float3 bn = float3(uModel[0].y, uModel[1].y, uModel[2].y) * inv;
+#endif
+#else
     float3 t = osk_world_dir(ot, uModel) * inv;
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
+    float3 bn = n;
+#endif
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
-    vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(n, l));
+    vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(bn, l));
 
     float3 amb = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
 #ifdef OSK_PL2
@@ -65,8 +92,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         float4 lp1 = uFrame[OSK_F_POINT_LIGHT + 2];
         float3 l0 = (lp0.xyz - wp) * lp0.w;
         float3 l1 = (lp1.xyz - wp) * lp1.w;
-        vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(n, l0));
-        vL1 = (half3)float3(dot(t, l1), dot(b, l1), dot(n, l1));
+        vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
+        vL1 = (half3)float3(dot(t, l1), dot(b, l1), dot(bn, l1));
         for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i++) {
             float4 lp = uFrame[OSK_F_POINT_LIGHT + 2 * i];
             float3 lv = (lp.xyz - wp) * lp.w;
@@ -80,10 +107,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     {
         float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
         float3 h = normalize(v + l);
-        vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(n, h));
+        vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
     }
 #endif
     vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);
     vVC = aColor.rgb;
+#ifdef OSK_TINT
+    vTint = (half4)uTint;
+#endif
     vFog = osk_fog(cpos);
 }

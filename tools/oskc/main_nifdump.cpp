@@ -59,6 +59,9 @@ int main(int argc, char **argv) {
                 std::printf("    emit %.3f %.3f %.3f x%.3f refr %.3f gloss %.1f spec x%.3f lfx %.3f %.3f\n", m.emissive[0],
                             m.emissive[1], m.emissive[2], m.emissive_mult, m.refraction_strength, m.glossiness,
                             m.specular_strength, m.lighting_effect[0], m.lighting_effect[1]);
+                if (m.has_tint)
+                    std::printf("    tint %.3f %.3f %.3f\n", m.tint_color[0], m.tint_color[1], m.tint_color[2]);
+                if (m.shader_type == 1 || m.shader_type == 11 || m.shader_type == 16) std::printf("    env scale %.3f\n", m.env_scale);
             } else if (m.kind == NifMaterial::EFFECT) {
                 std::printf("    source '%s' greyscale '%s' emit %.3f %.3f %.3f %.3f x%.3f\n", m.effect_source.c_str(),
                             m.effect_greyscale.c_str(), m.effect_emissive[0], m.effect_emissive[1], m.effect_emissive[2],

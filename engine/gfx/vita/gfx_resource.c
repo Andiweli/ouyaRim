@@ -14,6 +14,7 @@
 #include <osk/skin.h>
 #include <osk/world.h>
 
+#include "gfx/gfx_actorshade.h"
 #include "gfx/gfx_matpool.h"
 #include "gfx/gfx_texlayout.h"
 #include "gfx_internal.h"
@@ -163,6 +164,23 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         return;
     }
     if (layout == OSK_VF_SKINNED) { /* actors: skin / hair / armour */
+        /* T-CHARS (mesh.h [v1.6]): model-space normal maps (FaceGen heads, bodies, hands) get their own vertex
+         * program instead of the vertex-lit fallback; FACEGEN combines the facetint + detail maps, SKIN takes the
+         * actor's skin colour per draw (uTint), HAIR tints by the vertex-green mask. */
+        int msn = (m->flags & OSK_MAT_NORMAL_MAP) && (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) && !at;
+        if (m->shader_class == OSK_SHADER_FACEGEN && msn) { *vs = "litnm_skin_msn_v"; *fs = "litnm_facegen_f"; return; }
+        if (m->shader_class == OSK_SHADER_SKIN && (msn || nm)) {
+            *vs = msn ? "litnm_skin_msn_tint_v" : "litnm_skin_tint_v";
+            *fs = "litnm_tint_f";
+            return;
+        }
+        /* hair tint only with v1.6 tint bytes: older paks keep the vertex-colour multiply (lit_skin_v) */
+        if (!nm && !msn && osk_actorshade_hair_tinted(m)) {
+            *vs = "lit_skin_hair_v";
+            *fs = at ? "lit_at_f" : "lit_f";
+            return;
+        }
+        if (msn) { *vs = "litnm_skin_msn_v"; *fs = "litnm_f"; return; }
         *vs = nm ? "litnm_skin_v" : "lit_skin_v";
         *fs = nm ? "litnm_f" : (at ? "lit_at_f" : "lit_f");
         return;
@@ -191,6 +209,14 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     else if (!strcmp(vs, "foliage_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
     else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_f"; }
+    /* T-CHARS actor programs */
+    else if (!strcmp(vs, "lit_skin_hair_v")) *pvs = "lit_skin_hair_pl4_v";
+    else if (!strcmp(vs, "litnm_skin_msn_v")) {
+        *pvs = "litnm_skin_msn_pl2_v";
+        *pfs = !strcmp(fs, "litnm_facegen_f") ? "litnm_facegen_pl2_f" : "litnm_pl2_f";
+    }
+    else if (!strcmp(vs, "litnm_skin_msn_tint_v")) { *pvs = "litnm_skin_msn_tint_pl2_v"; *pfs = "litnm_tint_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_tint_v")) { *pvs = "litnm_skin_tint_pl2_v"; *pfs = "litnm_tint_pl2_f"; }
     else if (!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) { *pvs = "litnm_pl2_v"; *pfs = "litnm_pl2_f"; }
 }
 
@@ -241,6 +267,16 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program) {
 
 static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
     return (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
+}
+
+/* Extra texture layers of a submesh: palette (greyscale-to-palette effects) or T-CHARS FaceGen facetint + detail. */
+static void extra_textures(GfxSubDraw *d, const OskMaterialTextures *textures) {
+    if (d->facegen) {
+        d->layer[0] = textures ? textures[d->material].glow : 0; /* facetint (mesh.h [v1.6] FACEGEN glow_key) */
+        d->layer[1] = textures ? textures[d->material].env : 0;  /* detail map (env_key) */
+    } else {
+        d->layer[0] = palette_texture(d, textures);
+    }
 }
 
 /* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
@@ -333,6 +369,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         /* soft-light wrap (LightingEffect1, contract v1.3), consumed by the foliage programs */
         b->v[OSK_M_PARAMS][2] = half_to_f32(m->param_h[0]);
     }
+    if (!effect) osk_actorshade_block(b->v[OSK_M_EXTRA0], m); /* T-CHARS: HAIR tint / FACEGEN detail flag */
     if (synth == OSK_SYNTH_TREELOD) b->v[OSK_M_EXTRA0][0] = m->env_scale;
     if (synth == OSK_SYNTH_GRASS) {
         f32 band = m->specular[3] > 1.0f ? m->specular[3] : 1.0f;
@@ -400,7 +437,9 @@ static void api_mesh_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie
 static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
     u32 off;
     *node = gfx_range_alloc(&s_cpu_range, count * (u32)sizeof(GfxSubDraw) + extra, 8, &off);
-    return *node == GFX_NONE ? NULL : (GfxSubDraw *)(s_cpu_arena + off);
+    if (*node == GFX_NONE) return NULL;
+    memset(s_cpu_arena + off, 0, count * sizeof(GfxSubDraw)); /* fields a create path does not set read as 0 */
+    return (GfxSubDraw *)(s_cpu_arena + off);
 }
 
 GfxMeshTable g_gfx_mesh_tab;
@@ -510,7 +549,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
-        d->layer[0] = palette_texture(d, textures);
+        d->facegen = h->material_count && mt->shader_class == OSK_SHADER_FACEGEN;
+        extra_textures(d, textures);
         OskShMaterial blk;
         build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));
         d->mat_ub = gfx_matblock_acquire(&blk, &d->mat_slot);
@@ -549,7 +589,7 @@ static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterial
     for (u32 k = 0; k < m->sub_count; k++) {
         m->subs[k].diffuse = textures[m->subs[k].material].diffuse;
         m->subs[k].normal = textures[m->subs[k].material].normal;
-        m->subs[k].layer[0] = palette_texture(&m->subs[k], textures);
+        extra_textures(&m->subs[k], textures);
     }
 }
 

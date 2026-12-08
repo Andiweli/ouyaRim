@@ -57,7 +57,8 @@ static Bytes make_plugin() {
                                                      sub("DATA", pod((u8)0x2)), sub("PNAM", pod((u32)3))}))});
     Bytes npcs = cat({record("NPC_", 0, 0xC00,
                              cat({sub("EDID", zs("TestGuard")), sub("ACBS", acbs(0, 0)), sub("RNAM", pod(RACE)), sub("DOFT", pod(OUTFIT)),
-                                  sub("PNAM", pod((u32)0xD00)), sub("NAM6", pod(1.1f)), sub("NAM7", pod(80.f))})),
+                                  sub("PNAM", pod((u32)0xD00)), sub("NAM6", pod(1.1f)), sub("NAM7", pod(80.f)),
+                                  sub("HCLF", pod((u32)0xF00)), sub("QNAM", floats({0.8f, 0.6f, 0.5f}))})),
                       record("NPC_", 0, 0xC01,
                              cat({sub("EDID", zs("TestTemplated")), sub("ACBS", acbs(1, 0x101)), sub("RNAM", pod(RACE)),
                                   sub("TPLT", pod((u32)0xC00))}))});
@@ -76,7 +77,8 @@ static Bytes make_plugin() {
     Bytes cells = group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({icell, ichildren}))));
     return cat({tes4(esm::REC_MASTER, {}), group(label_tag("RACE"), 0, race), group(label_tag("ARMA"), 0, armas),
                 group(label_tag("ARMO"), 0, armos), group(label_tag("LVLI"), 0, lvli), group(label_tag("OTFT"), 0, otft),
-                group(label_tag("HDPT"), 0, hdpts), group(label_tag("NPC_"), 0, npcs), wgroup, cells});
+                group(label_tag("HDPT"), 0, hdpts),
+                group(label_tag("CLFM"), 0, record("CLFM", 0, 0xF00, sub("CNAM", cat({pod((u8)0x30), pod((u8)0x20), pod((u8)0x10), pod((u8)0)})))), group(label_tag("NPC_"), 0, npcs), wgroup, cells});
 }
 
 static const world::Payload *find(const std::vector<world::Payload> &v, u64 key) {
@@ -144,6 +146,13 @@ int main() {
     }
     const OskRecNpcLook *T = (const OskRecNpcLook *)osk_rec_find(npca->bytes.data(), 0xC01);
     CHECK(T && (T->flags & OSK_LOOK_F_TEMPLATED) && T->traits_npc == 0xC00 && !(T->flags & OSK_LOOK_F_FEMALE) && T->outfit == 0xB00);
+    // T-CHARS: QNAM skin colour + HCLF hair colour of the traits NPC (the templated NPC inherits them)
+    if (L) {
+        CHECK(((const OskRecTableHeader *)npca->bytes.data())->row_size == 64);
+        CHECK(L->skin_color[0] == 204 && L->skin_color[1] == 153 && L->skin_color[2] == 128 && L->skin_color[3] == 1);
+        CHECK(L->hair_color[0] == 0x30 && L->hair_color[1] == 0x20 && L->hair_color[2] == 0x10 && L->hair_color[3] == 1);
+    }
+    CHECK(T && T->skin_color[3] == 1 && T->hair_color[0] == 0x30);
     CHECK(res.meshes_needed.size() == 6);
     std::printf("oskc_actor_test: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

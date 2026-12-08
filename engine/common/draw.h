@@ -38,6 +38,10 @@ typedef struct OskDrawItem {
                            * the submesh's OskSkinSubmesh palette range; frame memory. NULL = static. */
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
                            * (emissive / effect base colour) is multiplied by tint[0..2] / 255. Producers zero it. */
+    u8 actor_tint[4];     /* T-CHARS actor colour for SKIN / HAIR class materials (osk/mesh.h [v1.6]): [3] = 0 none, else
+                           * colour = actor_tint[0..2] * actor_tint[3] / 255 (skin: QNAM, scale 1; hair: HCLF, scale 2).
+                           * SKIN: the T of c*c + 2*T*c*(1 - c); HAIR: replaces the NIF hair tint. Ignored by programs
+                           * without uTint. Producers zero it. Fills the struct's tail padding (size unchanged). */
 } OskDrawItem;            /* 32 B on Vita */
 
 typedef struct OskDrawList {

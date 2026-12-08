@@ -7,6 +7,7 @@
 
 #include "gfx_internal.h"
 #include "gfx/gfx_drawblock.h"
+#include "gfx/gfx_actorshade.h"
 #include "gfx/gfx_governor.h"
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
@@ -467,6 +468,9 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
     } else if (p->sampler_normal >= 0) {
         set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
+        /* T-CHARS FaceGen: facetint + detail map (white fallback = neutral tint 1 / detail off via material EXTRA0.x) */
+        if (p->sampler_facetint >= 0) set_texture(p->sampler_facetint, gfx_texture_get(d->layer[0]));
+        if (p->sampler_detail >= 0) set_texture(p->sampler_detail, gfx_texture_get(d->layer[1]));
     } else if (p->tex_units > 1) { /* second plain sampler (sky cloud layer 1) */
         set_texture(1, gfx_texture_get(d->layer[0]));
     }
@@ -551,6 +555,8 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
                 for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
             }
         }
+        if (p->tint.param) /* T-CHARS: actor colour (draw.h OskDrawItem.actor_tint), w = 0 = none */
+            osk_actorshade_tint_uniform((float *)vb + p->tint.offset, it->actor_tint);
     }
 }
 

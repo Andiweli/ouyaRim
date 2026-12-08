@@ -1,0 +1,5 @@
+/* T-CHARS: lit_skin_pl4_v for HAIR-class materials (hair tint + 4 point lights per vertex). Pair with lit_at_f / lit_f. */
+#define OSK_SKIN 1
+#define OSK_HAIR 1
+#define OSK_PL4 1
+#include "inc_lit_vert.cg"

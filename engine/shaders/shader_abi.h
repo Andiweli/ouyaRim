@@ -141,7 +141,10 @@
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
     X(lit_legacy_v) X(lod_legacy_v) X(foliage_legacy_v) X(litnm_legacy_v) X(litnm_spec_legacy_v)             \
     X(terrain_legacy_v) X(lodmsn_legacy_v)                                                          \
-    X(lit_inst_v) X(foliage_inst_v) X(lod_inst_v) X(litnm_inst_v) X(litnm_spec_inst_v) X(lodmsn_inst_v)
+    X(lit_inst_v) X(foliage_inst_v) X(lod_inst_v) X(litnm_inst_v) X(litnm_spec_inst_v) X(lodmsn_inst_v)    \
+    X(lit_skin_hair_v) X(lit_skin_hair_pl4_v) X(litnm_skin_msn_v) X(litnm_skin_msn_pl2_v)                  \
+    X(litnm_skin_tint_v) X(litnm_skin_tint_pl2_v) X(litnm_skin_msn_tint_v) X(litnm_skin_msn_tint_pl2_v)    \
+    X(litnm_facegen_f) X(litnm_facegen_pl2_f) X(litnm_tint_f) X(litnm_tint_pl2_f)
 /* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
  * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
  * *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
@@ -158,7 +161,13 @@
  *   effect_v -> effect_f | effect_add_f | effect_at_f | effect_pal_f | effect_pal_add_f | blob_f, ui_v -> ui_f
  *   lit_skin_v | lit_skin_pl4_v -> lit_f | lit_at_f, litnm_skin_v -> litnm_f,
  *   litnm_skin_pl2_v -> litnm_pl2_f   (OSK_VF_SKINNED)
- * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex. */
+ *   T-CHARS actor shading (mesh v1.6, gfx_actorshade.h; all OSK_VF_SKINNED):
+ *   lit_skin_hair_v | lit_skin_hair_pl4_v -> lit_f | lit_at_f          (HAIR tint, uTint)
+ *   litnm_skin_msn_v -> litnm_f | litnm_facegen_f, litnm_skin_msn_pl2_v -> litnm_pl2_f | litnm_facegen_pl2_f
+ *   litnm_skin_tint_v | litnm_skin_msn_tint_v -> litnm_tint_f, *_tint_pl2_v -> litnm_tint_pl2_f   (SKIN tint, uTint)
+ * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail.
+ * Vertex uniform uTint (float4: rgb = per-actor colour, w = 1 valid / 0 none -> HAIR: material tint, SKIN: untinted)
+ * on the HAIR and SKIN tint programs (gfx_actorshade.h osk_actorshade_tint_uniform). */
 
 #ifndef OSK_ABI_CG
 #include <osk/types.h>

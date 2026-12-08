@@ -1,0 +1,4 @@
+/* T-CHARS: litnm_facegen_f + 2 per-pixel point lights. */
+#define OSK_FACEGEN 1
+#define OSK_PL2 1
+#include "inc_litnm_frag.cg"

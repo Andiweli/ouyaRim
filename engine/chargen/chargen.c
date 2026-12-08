@@ -709,7 +709,21 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
                                   ? color_at(lst(rs->hair_first + (u32)l->v[OSK_CG_S_HAIR_COLOR]))
                                   : NULL;
         if (c) color_rgb(c->rgba, hc);
-        write_colors(vtx, nv, NULL, hc);
+        /* T-CHARS: HAIR-class materials (osk/mesh.h [v1.6]) take the colour as their hair tint (2 * CLFM colour, the
+         * value FaceGen writes into NPC hair NIFs) and keep the vertex colours, which are the tint mask; anything else
+         * (pre-v1.6 paks) gets it multiplied in through the vertex colours as before. */
+        OskMaterial *hm = (OskMaterial *)(m + h->material_offset);
+        int tinted = 0;
+        for (u32 i = 0; i < h->material_count; i++) {
+            if (hm[i].shader_class != OSK_SHADER_HAIR || !(hm[i].effect_lighting | hm[i].sky_object | hm[i].sky_layer)) continue;
+            u8 *t[3] = {&hm[i].effect_lighting, &hm[i].sky_object, &hm[i].sky_layer};
+            for (int k = 0; k < 3; k++) {
+                f32 v = hc[k] * 256.f + 0.5f;
+                *t[k] = (u8)(v > 255.f ? 255.f : v < 1.f ? 1.f : v);
+            }
+            tinted = 1;
+        }
+        if (!tinted) write_colors(vtx, nv, NULL, hc);
     } else if (part->form == rs->face_part) {
         face_tints(l, rs, nv, col);
         write_colors(vtx, nv, col, NULL);

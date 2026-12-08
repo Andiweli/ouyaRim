@@ -171,6 +171,37 @@ void sphere_of(const std::vector<f32> &pts, f32 *out) {
 
 }  // namespace
 
+std::vector<f32> smooth_normals(const std::vector<f32> &pos, const std::vector<u32> &tris) {
+    const size_t nv = pos.size() / 3;
+    // weld by exact position: vertices split only for UVs / partitions share their face normals
+    std::map<std::array<f32, 3>, u32> weld;
+    std::vector<u32> rep(nv);
+    for (size_t i = 0; i < nv; i++) {
+        std::array<f32, 3> k = {pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]};
+        rep[i] = weld.emplace(k, (u32)i).first->second;
+    }
+    std::vector<f32> acc(nv * 3, 0.0f);
+    for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+        u32 a = tris[t], b = tris[t + 1], c = tris[t + 2];
+        if (a >= nv || b >= nv || c >= nv) continue;
+        f32 e0[3], e1[3], fn[3];
+        for (int k = 0; k < 3; k++) {
+            e0[k] = pos[b * 3 + k] - pos[a * 3 + k];
+            e1[k] = pos[c * 3 + k] - pos[a * 3 + k];
+        }
+        cross3(e0, e1, fn);  // length = 2 * area: area weighting
+        for (u32 v : {a, b, c})
+            for (int k = 0; k < 3; k++) acc[rep[v] * 3 + k] += fn[k];
+    }
+    std::vector<f32> out(nv * 3);
+    for (size_t i = 0; i < nv; i++) {
+        f32 n[3] = {acc[rep[i] * 3], acc[rep[i] * 3 + 1], acc[rep[i] * 3 + 2]};
+        if (!norm3(n)) { n[0] = 0; n[1] = 0; n[2] = 1; }
+        std::memcpy(&out[i * 3], n, 12);
+    }
+    return out;
+}
+
 bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinOptions &opt, SkinResult &out,
                         std::string &err) {
     out = SkinResult();
@@ -238,11 +269,19 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         std::vector<SV> gv(nv);
         bool want_t = (m.flags & OSK_MAT_NORMAL_MAP) != 0;
         bool src_t = !g.tan.empty() && !g.bitan.empty();
+        /* T-CHARS: model-space-normal shapes (FaceGen heads, bodies, hands) carry no vertex normals. (0,0,1) made the
+         * vertex-lit path light every vertex as facing up and skews the MSN path's ambient; use smooth normals. */
+        std::vector<f32> gen_nrm;
+        if (g.nrm.size() < nv * 3) {
+            gen_nrm = smooth_normals(g.pos, g.tris);
+            st.generated_normal_geoms++;
+        }
+        const std::vector<f32> &src_nrm = gen_nrm.empty() ? g.nrm : gen_nrm;
         for (size_t i = 0; i < nv; i++) {
             SV &v = gv[i];
             std::memset(&v, 0, sizeof v);
             std::memcpy(v.p, &g.pos[i * 3], 12);
-            if (!g.nrm.empty()) std::memcpy(v.n, &g.nrm[i * 3], 12);
+            if (src_nrm.size() >= nv * 3) std::memcpy(v.n, &src_nrm[i * 3], 12);
             if (!norm3(v.n)) { v.n[0] = 0; v.n[1] = 0; v.n[2] = 1; }
             if (!g.uv.empty()) std::memcpy(v.uv, &g.uv[i * 2], 8);
             for (int k = 0; k < 2; k++)

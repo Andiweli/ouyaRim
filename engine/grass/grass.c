@@ -1018,6 +1018,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
             if (out->count >= out->capacity) break;
             OskDrawItem *it = &out->items[out->count++];
             memset(it->tint, 0, sizeof it->tint);
+            memset(it->actor_tint, 0, sizeof it->actor_tint);
             it->sort_key = key;
             it->mesh = c->mesh;
             it->submesh = s;

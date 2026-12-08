@@ -1,0 +1,3 @@
+/* T-CHARS: FaceGen head (facetint + detail map base colour, inc_litnm_frag.cg OSK_FACEGEN), sun + ambient. */
+#define OSK_FACEGEN 1
+#include "inc_litnm_frag.cg"
