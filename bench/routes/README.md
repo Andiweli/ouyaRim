@@ -11,6 +11,7 @@ On a real Vita, see "Benchmarking on a real Vita" in PERFORMANCE_BASELINE.md.
 | `riverwood_whiterun_flythrough` | free | 27 s | Streaming: ~50,000 units at ~2000 u/s, about 600 units above the road to Whiterun |
 | `whiterun_plains_vista` | free | 20 s | LOD: pan over the Whiterun plains from 1200 units above the ridge |
 | `riverwood_interior` | walk | 22 s | Interior (Sleeping Giant Inn, CELL 0x133C6): travel in through the loading state, walk the main hall: point lights, rooms, collision |
+| `riverwood_approach` | free | 22 s | Streaming readiness (T-S1): fly in from the west at ~1000 u/s, descend into Riverwood, turn and hold; pair with OSK_STREAM_SIM=card (host) / stream_sim.txt (Vita) for card-like IO. Readiness columns: refs_placeholder (must be 0), refs_wait_tex, scene_complete, incomplete_ms |
 
 ## File format
 

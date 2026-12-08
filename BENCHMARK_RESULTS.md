@@ -467,3 +467,60 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   with a parameter-buffer overflow at ~900k tris. Priorities: T-E6 (vertex-cache order, per-mesh LOD, screen-size
   culling, NM vertex shader cost, parameter-buffer size experiment). Not worth optimising now: texture bandwidth,
   terrain splat layers, grass, water. The interior's 30.6 ms at 90k tris needs its own look (lights/fill).
+
+## 2026-12-08 — T-S1: streaming texture readiness (HOST + EMULATOR; hardware estimate from hwcal 0.3.0, not measured)
+- **Hypothesis:**
+  - White pop-in comes from refs drawing while their textures are still streaming (white fallback).
+  - The slow fill comes from per-texture card seeks (~3.3 ms each, hwcal 0.3.0) and an issue order that keeps
+    serving refs that already left the view.
+- **Implementation:**
+  - Draw gate in resource.c.
+  - OSTT mip-tail sidecar `textures_tail.osk`: 6269 tails of 16x16 or smaller, 1.7 MB, read once at init, so every
+    texture is usable without a read.
+  - Progressive mips: one contiguous read of only the levels the projected size needs.
+  - Tail downgrade under budget pressure.
+  - Issue order decays with frames since the last touch.
+  - 8-frame vertex scale-in for refs of radius 160 or less (no alpha).
+  - New route `riverwood_approach`.
+  - Storage model `OSK_STREAM_SIM=card` (3300 us + 82 us/KiB per read, fitted to hwcal 0.3.0 random reads), so HOST
+    runs see card-like IO.
+  - "Before" = the same build with `OSK_RES_LEGACY=1` (no gate, no decay) and no sidecar.
+- **Measurement (HOST, osk-sim, OSK_STREAM_SIM=card):**
+
+| route | placeholder draws (frames) | complete frames | longest incomplete streak | appear latency, refs >= 8 px (avg / max frames) | reads (MB) | texture peak | p99 / max frame | residency CPU max |
+|---|---|---|---|---|---|---|---|---|
+| riverwood_approach, before | 10,989 (290) | 376 / 661 | 13.7 s | 128.8 / 255 | 1,709 (60.7) | 46.2 MB | 41.3 / 43.3 ms | 0.33 ms |
+| riverwood_approach, after | **0** | 442 / 661 | 10.8 s | 75.3 / 184 | 1,256 (60.1) | 45.6 MB | 40.9 / 56.1 ms* | 0.20 ms** |
+| riverwood_walk, before | 4,830 (173) | 244 / 421 | 13.1 s | 99.6 / 272 | 889 (33.8) | 42.6 MB | 39.7 / 43.8 ms | |
+| riverwood_walk, after | **0** | 333 / 421 | 9.5 s | 91.3 / 237 | 525 (32.6) | 44.5 MB | 40.4 / 43.5 ms | |
+| riverwood_whiterun_flythrough, before | 11,475 (242) | 518 / 811 | 13.0 s | 123.6 / 296 | 2,388 (62.4) | 62.0 MB | 40.4 / 47.6 ms | |
+| riverwood_whiterun_flythrough, after | **0** | 591 / 811 | 11.7 s | 81.0 / 254 | 1,634 (62.8) | 63.0 MB | 41.0 / 44.0 ms | |
+| whiterun_plains_vista, before / after | 0 / 0 | 601 / 601 | 0 | 116.7 / 64.1 | 3 / 2 | 28.1 / 28.3 MB | ~40 / ~47 ms | |
+
+  \* That frame had 1.9 ms CPU; it is host pacing, not engine work.
+  \** The first run showed one 1.42 ms frame with 4 requests and no tail work. A rerun gave 0.195 ms, so the
+  1.42 ms frame is host noise.
+
+  Without the storage model (HOST, approach):
+  - Before: 1,517 placeholder draws, 553 complete frames, longest incomplete streak 5.7 s, 1,411 reads.
+  - After: 0 placeholder draws, 626 complete frames, longest incomplete streak 0.37 s, 751 reads.
+- **Measurement (EMULATOR, Vita3K, correctness only; stream_sim.txt "3300 82"; approach):**
+  - Before (legacy): 12,683 placeholder draws (338 frames).
+  - After (build 1346dec, rebased on main): 0 placeholder draws, 0 allocation failures, sidecar mounted (6269 tails).
+  - Window shots after the fix show no white objects, including mid-stream with 290 pending.
+  - The first sidecar also held tails for LOD and tree-billboard atlases. Their 16x16 tails lost the alpha
+    cut-outs and drew light horizon quads, so OSK_TEXCLASS_LOD is now excluded.
+- **Hardware estimate (from hwcal 0.3.0, NOT measured):**
+  - IO for the approach route at 3.3 ms per read plus 82 us/KiB: before ~10.6 s (5.6 s seeks + 5.0 s transfer),
+    after ~9.1 s (4.1 + 4.9).
+  - With the engine-measured 113 us/KiB: before ~12.5 s, after ~10.9 s.
+  - The HOST card-model runs above (13.7 s → 10.8 s longest incomplete streak) are the best current predictor
+    of hardware time to complete. No object ever draws white on any path.
+  - Remaining fill time is transfer-bound: about 60 MB of mesh and texture payload per approach.
+- **Decision:** ACCEPTED.
+  - Placeholder draws are 0 on every route.
+  - Small-ref appear latency drops 10-40%, the time-to-complete streak drops ~2-4 s, and reads drop 26-41%.
+  - Texture peak is unchanged (within 2 MB), and the CPU cost stays within noise.
+  - **Next lever:** pak locality ordering by cell plus an IO elevator to coalesce adjacent reads (estimated ~28%
+    less IO; needs a meshes/textures re-layout), and lower-detail mesh LODs for distant refs to cut transfer.
+  - Verify time to complete on HARDWARE with the riverwood_approach route.

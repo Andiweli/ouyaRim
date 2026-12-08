@@ -303,3 +303,42 @@ named new field/flag rather than changing existing layouts.
     - `osk_ui_open_inventory()`, `osk_ui_open_container(ref, base, kind, owned, name, auto_close_s)`,
       `OskUiItemListener` + `osk_ui_set_item_listener`, `osk_ui_inventory_stats`.
   - Details: docs/inventory/README.md.
+- **Streaming texture readiness (T-S1, 2026-12-08, additive; new contract shared/include/osk/textail.h v1):**
+  - `osk/pak.h`: `OSK_ASSET_TEXTAIL = 13`.
+  - `osk/textail.h` (OSTT v1): mip-tail sidecar, one pak entry with key `osk_synth_key(OSK_ASSET_TEXTAIL,0,0,0)`
+    in `textures_tail.osk`.
+    - Layout: 64 B header, then `OskTexTailEntry[entry_count]` (48 B each, sorted by key), then the tail data.
+    - Each entry holds a texture's levels `first_mip..` (largest level <= `max_dim`, default 16), copied
+      byte-for-byte from the end of the source payload, padded to 16 B.
+    - Stale check: an entry is used only when `src_offset`/`src_size` match the entry the runtime finds with
+      `osk_assets_find`. A rebuilt texture pak without a rebuilt sidecar degrades to the read path; it never shows
+      wrong pixels.
+    - `OSK_TEXTAIL_F_CHAIN_OK`: the standard level sizes match the payload, so partial reads (levels k..) are valid.
+    - Excluded: cube maps and `OSK_TEXCLASS_LOD`. A 16x16 LOD/billboard atlas loses its alpha cut-outs and draws
+      solid quads.
+    - Built by `osk-textail` (tools/oskc/main_textail.cpp) from actors_static_tex, actors_npc_tex and textures
+      (first pak wins). It is not yet a build_data.sh stage: re-run it after any texture pak is republished.
+  - `engine/asset/resource.h`:
+    - `OskResConfig` appended `draw_gate`, `tail_upgrade_priority`, `tex_dim_per_priority`, `stale_decay_frames`.
+    - `OskResStats` appended `gate_waiting`, `tail_entries`, `tail_bytes`, `tail_hits`, `tail_stale`,
+      `tex_downgrades`, `requests_issued`.
+    - `OSK_RES_DRAW_*` + `osk_res_draw_state(h)`, `osk_res_load_tails()`.
+    - Behaviour change: with `draw_gate` (default 1), `osk_res_mesh_gpu`, `osk_res_terrain_gpu` and
+      `osk_res_mesh_draw_info` return 0 until every texture dep is resident (a tail counts) or failed.
+  - Legacy switch for A/B runs: env `OSK_RES_LEGACY=1` (host) or `ux0:data/opensk/res_legacy.txt` (Vita) sets
+    `draw_gate=0`, `stale_decay_frames=0`.
+  - `engine/asset/stream.h`: `OskStreamConfig.sim_fixed_us`, `sim_us_per_kib` (storage model; the IO thread pads
+    each read to the modelled time).
+    - Host: env `OSK_STREAM_SIM="card"` (= 3300,82) or `"fixed,per_kib"`.
+    - Vita/Vita3K: `ux0:data/opensk/stream_sim.txt` ("3300 82").
+    - Default 0 = off.
+  - `engine/world/world.h`:
+    - `OskWorldConfig` appended `fade_frames` (8), `fade_max_radius` (160), `fade_grace_frames` (30): vertex
+      scale-in about the sphere centre, no alpha.
+    - `OskWorldStats` appended `refs_placeholder`, `refs_wait_tex`, `refs_low_mip`, `refs_fading`,
+      `scene_complete`, `incomplete_ms/frames`, `last_complete_ms/frames`, `complete_events`, `appear_*`,
+      `appear_hist[7]`, `appear_big_*`.
+  - Route CSV (appended columns): `refs_placeholder`, `refs_wait_tex`, `refs_low_mip`, `refs_fading`,
+    `scene_complete`, `incomplete_ms`, `gate_waiting`, `res_requests`, `tail_hits`, `tex_upgrades`, `tex_downgrades`.
+    The summary JSON gained `readiness` and `appear` blocks.
+  - `engine/app/app.c`: mounts `textures_tail.osk` after `textures.osk` when present (optional).

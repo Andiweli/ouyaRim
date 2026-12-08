@@ -278,3 +278,31 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     inventory screen. Captures via autoloot.txt.
   - **Open:** a HARDWARE check of the first-open sync row reads.
   - Details: docs/inventory/README.md.
+- T-S1 streaming readiness (branch t3/streaming-texture-readiness):
+  - **Causes of the white pop-in:**
+    - Refs drew as soon as their mesh was resident, and textures still streaming bound the white fallback.
+    - Request order ignored whether a ref was still in view (no decay).
+    - Every texture paid one ~3.3 ms card seek before any pixels.
+  - **Fix:**
+    - A draw gate in resource.c: a mesh is drawable only once its textures are resident or failed.
+    - A 1.7 MB mip-tail sidecar `textures_tail.osk` (OSTT; 6269 tails of 16x16 or smaller, built by
+      `osk-textail`, read once at init): every texture is usable at once, with no read.
+    - Progressive upgrades read only the levels the projected size needs, in one contiguous read.
+    - Under budget pressure, textures are downgraded back to their tail.
+    - Issue order decays with frames since the last touch.
+    - Small refs get an 8-frame vertex scale-in.
+  - **HOST, riverwood_approach with the card storage model (OSK_STREAM_SIM=card):**
+
+    | Metric | Before | After |
+    |---|---|---|
+    | Placeholder draws | 10,989 | 0 |
+    | Longest incomplete streak | 13.7 s | 10.8 s |
+    | Appear latency, refs >= 8 px | 129 frames | 75 frames |
+    | Reads | 1,709 | 1,256 |
+
+  - **EMULATOR:** 0 placeholder draws; window shots are clean. Excluding LOD atlases from the sidecar fixed the
+    white horizon quads.
+  - **Data:** the new additive pak textures_tail.osk, published to OpenSK-Vita-data. Re-run `osk-textail` after
+    any texture pak rebuild; adding it as a build_data.sh stage is still open.
+  - **Next:** pak locality by cell plus an IO elevator for coalescing (~28% IO estimated); HARDWARE
+    time-to-complete check.
