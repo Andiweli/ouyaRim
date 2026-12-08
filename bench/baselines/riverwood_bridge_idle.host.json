@@ -3,6 +3,7 @@
  "route": "riverwood_bridge_idle",
  "label": "HOST",
  "platform": "host",
+ "build": "fe290ed",
  "mode": "walk",
  "dt_fixed": 0.033333,
  "duration_s": 30.0,
@@ -10,60 +11,60 @@
  "total_hitches": 0,
  "window": {
   "frames": 901,
-  "avg_ms": 36.191,
-  "median_ms": 36.349,
-  "p50_ms": 36.349,
-  "p95_ms": 38.359,
-  "p99_ms": 38.436,
-  "min_ms": 33.333,
-  "max_ms": 41.865,
-  "low1_ms": 39.004,
-  "low01_ms": 41.865,
-  "avg_fps": 27.63,
-  "low1_fps": 25.64,
-  "low01_fps": 23.89,
+  "avg_ms": 37.798,
+  "median_ms": 38.135,
+  "p50_ms": 38.135,
+  "p95_ms": 40.263,
+  "p99_ms": 41.643,
+  "min_ms": 31.992,
+  "max_ms": 43.74,
+  "low1_ms": 42.419,
+  "low01_ms": 43.74,
+  "avg_fps": 26.46,
+  "low1_fps": 23.57,
+  "low01_fps": 22.86,
   "hitches": 0
  },
  "cpu": {
-  "avg_ms": 0.108,
-  "p50_ms": 0.104,
-  "p95_ms": 0.167,
-  "p99_ms": 0.262,
-  "max_ms": 0.333,
-  "low1_ms": 0.285,
-  "low01_ms": 0.333
+  "avg_ms": 0.699,
+  "p50_ms": 0.695,
+  "p95_ms": 1.105,
+  "p99_ms": 2.169,
+  "max_ms": 6.902,
+  "low1_ms": 3.415,
+  "low01_ms": 6.902
  },
  "history_frames": 901,
  "zones": {
   "stream": {
-   "avg_ms": 0.001,
-   "p95_ms": 0.001,
-   "max_ms": 0.007
-  },
-  "game": {
-   "avg_ms": 0.014,
-   "p95_ms": 0.023,
-   "max_ms": 0.133
-  },
-  "env": {
-   "avg_ms": 0.007,
-   "p95_ms": 0.012,
-   "max_ms": 0.065
-  },
-  "residency": {
    "avg_ms": 0.0,
    "p95_ms": 0.001,
-   "max_ms": 0.034
+   "max_ms": 0.005
+  },
+  "game": {
+   "avg_ms": 0.071,
+   "p95_ms": 0.11,
+   "max_ms": 1.247
+  },
+  "env": {
+   "avg_ms": 0.01,
+   "p95_ms": 0.016,
+   "max_ms": 0.06
+  },
+  "residency": {
+   "avg_ms": 0.001,
+   "p95_ms": 0.002,
+   "max_ms": 0.052
   },
   "world": {
-   "avg_ms": 0.084,
-   "p95_ms": 0.131,
-   "max_ms": 0.276
+   "avg_ms": 0.209,
+   "p95_ms": 0.352,
+   "max_ms": 3.121
   },
   "audio": {
-   "avg_ms": 0.009,
-   "p95_ms": 0.015,
-   "max_ms": 0.14
+   "avg_ms": 0.02,
+   "p95_ms": 0.035,
+   "max_ms": 0.839
   },
   "gfx": {
    "avg_ms": 0.0,
@@ -78,8 +79,8 @@
  },
  "counters": {
   "draw_calls": {
-   "avg": 1084.0,
-   "max": 1084.0
+   "avg": 1114.0,
+   "max": 1114.0
   },
   "triangles": {
    "avg": 0.0,
@@ -106,12 +107,12 @@
    "max": 0.0
   },
   "mesh_resident_kb": {
-   "avg": 19573.0,
-   "max": 19573.0
+   "avg": 21479.0,
+   "max": 21479.0
   },
   "tex_resident_kb": {
-   "avg": 27233.0,
-   "max": 27233.0
+   "avg": 40813.332,
+   "max": 40892.0
   },
   "terrain_resident_kb": {
    "avg": 2799.0,
@@ -122,12 +123,12 @@
    "max": 0.0
   },
   "mem_main_used_kb": {
-   "avg": 8261.0,
-   "max": 8261.0
+   "avg": 43031.195,
+   "max": 43137.0
   },
   "stream_read_kb": {
-   "avg": 0.0,
-   "max": 0.0
+   "avg": 0.094,
+   "max": 85.0
   },
   "stream_queue": {
    "avg": 0.0,
@@ -153,6 +154,10 @@
    "avg": 0.0,
    "max": 0.0
   },
+  "gpu_alloc_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
   "draws_overflow": {
    "avg": 0.0,
    "max": 0.0
@@ -160,19 +165,31 @@
   "gpu_us": {
    "avg": 0.0,
    "max": 0.0
+  },
+  "ub_binds": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "sort_us": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "draw_us": {
+   "avg": 0.0,
+   "max": 0.0
   }
  },
  "stream": {
   "late_threshold_ms": 256,
   "late_requests": 0,
-  "requests": 0,
-  "read_kb": 0,
+  "requests": 1,
+  "read_kb": 85,
   "failed": 0
  },
  "alloc_failures": 0,
  "resident_peak_kb": {
-  "mesh": 19573,
-  "texture": 27233,
+  "mesh": 21479,
+  "texture": 40892,
   "terrain": 2799
  },
  "mem_tags_kb": {
@@ -205,16 +222,16 @@
    "peak": 172
   },
   "actors": {
-   "used": 0,
-   "peak": 0
+   "used": 5886,
+   "peak": 5886
   },
   "physics": {
-   "used": 1801,
-   "peak": 1801
+   "used": 3946,
+   "peak": 3946
   },
   "script": {
-   "used": 0,
-   "peak": 0
+   "used": 26844,
+   "peak": 26844
   },
   "stream": {
    "used": 0,
@@ -233,8 +250,8 @@
  "baseline_meta": {
   "label": "HOST",
   "target": "host",
-  "build": "88e0669-dirty",
-  "date": "2026-12-08T11:46:43",
+  "build": "fe290ed",
+  "date": "2026-12-08T13:59:17",
   "machine": "arm64 Darwin 27.0.0",
   "paced_30hz": true,
   "note": "HOST: mock GPU on the development Mac; CPU zones and counters only, not Vita performance"

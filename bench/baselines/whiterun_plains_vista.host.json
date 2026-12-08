@@ -3,6 +3,7 @@
  "route": "whiterun_plains_vista",
  "label": "HOST",
  "platform": "host",
+ "build": "fe290ed",
  "mode": "free",
  "dt_fixed": 0.033333,
  "duration_s": 20.0,
@@ -10,60 +11,60 @@
  "total_hitches": 0,
  "window": {
   "frames": 601,
-  "avg_ms": 36.992,
-  "median_ms": 37.509,
-  "p50_ms": 37.509,
-  "p95_ms": 38.42,
-  "p99_ms": 38.864,
-  "min_ms": 33.038,
-  "max_ms": 40.01,
-  "low1_ms": 39.397,
-  "low01_ms": 40.01,
-  "avg_fps": 27.03,
-  "low1_fps": 25.38,
-  "low01_fps": 24.99,
+  "avg_ms": 37.267,
+  "median_ms": 37.493,
+  "p50_ms": 37.493,
+  "p95_ms": 39.551,
+  "p99_ms": 40.477,
+  "min_ms": 31.171,
+  "max_ms": 47.051,
+  "low1_ms": 41.682,
+  "low01_ms": 47.051,
+  "avg_fps": 26.83,
+  "low1_fps": 23.99,
+  "low01_fps": 21.25,
   "hitches": 0
  },
  "cpu": {
-  "avg_ms": 0.124,
-  "p50_ms": 0.097,
-  "p95_ms": 0.266,
-  "p99_ms": 0.587,
-  "max_ms": 3.544,
-  "low1_ms": 1.15,
-  "low01_ms": 3.544
+  "avg_ms": 0.678,
+  "p50_ms": 0.665,
+  "p95_ms": 1.034,
+  "p99_ms": 1.795,
+  "max_ms": 8.379,
+  "low1_ms": 3.182,
+  "low01_ms": 8.379
  },
  "history_frames": 601,
  "zones": {
   "stream": {
-   "avg_ms": 0.001,
-   "p95_ms": 0.001,
-   "max_ms": 0.009
-  },
-  "game": {
-   "avg_ms": 0.01,
-   "p95_ms": 0.015,
-   "max_ms": 0.386
-  },
-  "env": {
-   "avg_ms": 0.008,
-   "p95_ms": 0.012,
-   "max_ms": 0.348
-  },
-  "residency": {
    "avg_ms": 0.0,
    "p95_ms": 0.001,
-   "max_ms": 0.002
+   "max_ms": 0.01
+  },
+  "game": {
+   "avg_ms": 0.03,
+   "p95_ms": 0.038,
+   "max_ms": 0.213
+  },
+  "env": {
+   "avg_ms": 0.012,
+   "p95_ms": 0.014,
+   "max_ms": 0.194
+  },
+  "residency": {
+   "avg_ms": 0.002,
+   "p95_ms": 0.002,
+   "max_ms": 0.067
   },
   "world": {
-   "avg_ms": 0.101,
-   "p95_ms": 0.215,
-   "max_ms": 3.499
+   "avg_ms": 0.218,
+   "p95_ms": 0.342,
+   "max_ms": 2.606
   },
   "audio": {
-   "avg_ms": 0.013,
-   "p95_ms": 0.026,
-   "max_ms": 0.178
+   "avg_ms": 0.024,
+   "p95_ms": 0.034,
+   "max_ms": 0.171
   },
   "gfx": {
    "avg_ms": 0.0,
@@ -78,8 +79,8 @@
  },
  "counters": {
   "draw_calls": {
-   "avg": 707.105,
-   "max": 972.0
+   "avg": 746.893,
+   "max": 1012.0
   },
   "triangles": {
    "avg": 0.0,
@@ -94,7 +95,7 @@
    "max": 0.0
   },
   "visible_objects": {
-   "avg": 229.464,
+   "avg": 231.082,
    "max": 363.0
   },
   "refs_pending": {
@@ -106,12 +107,12 @@
    "max": 0.0
   },
   "mesh_resident_kb": {
-   "avg": 16981.0,
-   "max": 16981.0
+   "avg": 17767.0,
+   "max": 17767.0
   },
   "tex_resident_kb": {
-   "avg": 19921.0,
-   "max": 19921.0
+   "avg": 27989.172,
+   "max": 28060.0
   },
   "terrain_resident_kb": {
    "avg": 3732.0,
@@ -122,12 +123,12 @@
    "max": 0.0
   },
   "mem_main_used_kb": {
-   "avg": 8261.0,
-   "max": 8261.0
+   "avg": 42126.0,
+   "max": 42126.0
   },
   "stream_read_kb": {
-   "avg": 0.0,
-   "max": 0.0
+   "avg": 0.353,
+   "max": 170.0
   },
   "stream_queue": {
    "avg": 0.0,
@@ -153,6 +154,10 @@
    "avg": 0.0,
    "max": 0.0
   },
+  "gpu_alloc_failures": {
+   "avg": 0.0,
+   "max": 0.0
+  },
   "draws_overflow": {
    "avg": 0.0,
    "max": 0.0
@@ -160,19 +165,31 @@
   "gpu_us": {
    "avg": 0.0,
    "max": 0.0
+  },
+  "ub_binds": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "sort_us": {
+   "avg": 0.0,
+   "max": 0.0
+  },
+  "draw_us": {
+   "avg": 0.0,
+   "max": 0.0
   }
  },
  "stream": {
   "late_threshold_ms": 256,
   "late_requests": 0,
-  "requests": 0,
-  "read_kb": 0,
+  "requests": 3,
+  "read_kb": 213,
   "failed": 0
  },
  "alloc_failures": 0,
  "resident_peak_kb": {
-  "mesh": 16981,
-  "texture": 19921,
+  "mesh": 17767,
+  "texture": 28060,
   "terrain": 3732
  },
  "mem_tags_kb": {
@@ -205,16 +222,16 @@
    "peak": 172
   },
   "actors": {
-   "used": 0,
-   "peak": 0
+   "used": 5288,
+   "peak": 5288
   },
   "physics": {
-   "used": 1801,
-   "peak": 1801
+   "used": 3533,
+   "peak": 3533
   },
   "script": {
-   "used": 0,
-   "peak": 0
+   "used": 26844,
+   "peak": 26844
   },
   "stream": {
    "used": 0,
@@ -226,15 +243,15 @@
   }
  },
  "tracking": {
-  "max_err": 4.2,
-  "avg_err": 4.2,
+  "max_err": 13.9,
+  "avg_err": 13.9,
   "arrived": 1
  },
  "baseline_meta": {
   "label": "HOST",
   "target": "host",
-  "build": "88e0669-dirty",
-  "date": "2026-12-08T11:46:43",
+  "build": "fe290ed",
+  "date": "2026-12-08T13:59:18",
   "machine": "arm64 Darwin 27.0.0",
   "paced_30hz": true,
   "note": "HOST: mock GPU on the development Mac; CPU zones and counters only, not Vita performance"
