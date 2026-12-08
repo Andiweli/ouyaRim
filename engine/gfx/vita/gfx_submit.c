@@ -839,7 +839,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         }
         /* T-M2: instancing candidate -> the key's low 24 bits (producer depth; opaque order is free on the TBDR) become
          * mesh index | submesh | LOD level, so a group's items are adjacent after the sort */
-        if (inst_max && s_blk_of[i] && s_tris[i] <= inst_max && !d->vb2 && !it->bones && it->submesh < 256u &&
+        if (inst_max && s_blk_of[i] && s_tris[i] <= inst_max && !d->vb2 && !it->bones && !it->tint[3] && it->submesh < 256u &&
             (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
             int prog = gfx_sub_program(d, s_pl[i]);
             if ((!dbg_b || gfx_dbg_program(prog) == prog) && gfx_program_inst(prog) >= 0) {

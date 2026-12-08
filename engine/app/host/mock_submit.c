@@ -372,7 +372,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     if (mt) mh = fnv64(mt, sizeof *mt, mh);
                     key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
                           ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
-                    if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones &&
+                    if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->tint[3] &&
                         s_keep[i] == 2 && s_tris[i] && s_tris[i] <= inst_max && it->submesh < 256u &&
                         mock_inst_program(h, mt) && !mock_point_lit(it, h, mt)) { /* T-M2 */
                         key = (key & ~(u64)0xFFFFFFu) | ((u64)(it->mesh & 0x1FFFu) << 11) | ((u64)it->submesh << 3) |
