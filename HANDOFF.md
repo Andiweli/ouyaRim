@@ -85,3 +85,7 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   captures/vita3k_riverwood_after_b5.png — artefacts gone, pines visible (EMULATOR).
 - Tests that read the live data paks (actor_data etc.) can fail transiently while an agent republishes a pak.
 - Vita3K ux0 paks re-linked to the data dir at 11:27; agents' copies kept as *.agentcopy.
+- R1 merged: static collision from collision.osk (player stops at walls/doors), doors with fade + streaming hold
+  (Riverwood<->Sleeping Giant Inn, WhiterunWorld<->Breezehome), interior lighting (env.osk, XCLL fallback), 4 point
+  lights/frame, Bleak Falls Temple room culling (5/34 rooms visible, 1,492 refs culled). osk-sim --door-test.
+  Load times HOST 0.04-1.4 s, EMULATOR 0.03-0.7 s. HUD drawn line by line (gfx debug text caps at 255 chars/call).

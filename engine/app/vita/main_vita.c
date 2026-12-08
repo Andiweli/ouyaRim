@@ -73,12 +73,27 @@ int main(void) {
         osk_gfx_begin_frame();
         osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         if (hud) {
+            /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
+             * draw the HUD one line per call so long HUDs are not truncated. */
             const OskRenderStats *rs = osk_gfx_stats();
-            osk_gfx_debug_text(8, 8, 0xffffffffu, "%s", osk_app_hud_text());
-            osk_gfx_debug_text(8, 100, 0xff80ffffu, "gpu: draws %u tris %u prog %u tex %u  submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
-                               rs->draw_calls, rs->triangles, rs->program_changes, rs->texture_changes,
+            const char *ht = osk_app_hud_text();
+            int y = 8;
+            while (*ht) {
+                const char *nl = ht;
+                while (*nl && *nl != '\n') nl++;
+                int n = (int)(nl - ht);
+                if (n > 78) n = 78; /* 960 px / 12 px */
+                osk_gfx_debug_text(8, y, 0xffffffffu, "%.*s", n, ht);
+                y += 18;
+                ht = *nl ? nl + 1 : nl;
+            }
+            osk_gfx_debug_text(8, y + 4, 0xff80ffffu, "gpu: draws %u tris %u prog %u tex %u", rs->draw_calls,
+                               rs->triangles, rs->program_changes, rs->texture_changes);
+            osk_gfx_debug_text(8, y + 22, 0xff80ffffu, "submit %.2f ms  gpu %.2f ms  vram %u/%u KB",
                                (double)rs->cpu_submit_ms, (double)rs->gpu_frame_ms, rs->gpu_mem_used_kb, rs->gpu_mem_total_kb);
         }
+        if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE)
+            osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
         osk_gfx_end_frame();
         OSK_ZONE_END();
         osk_prof_frame_end();

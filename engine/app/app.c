@@ -1085,6 +1085,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         F->view.time_seconds += dt;
         F->hour = 12.f;
     }
+    if (DR.interior) F->view.interior = 1;
+    else if (!A.env_ok) F->view.interior = 0;
     fill_point_lights(&F->view);
     apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();

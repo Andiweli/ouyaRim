@@ -132,3 +132,10 @@ named new field/flag rather than changing existing layouts.
   them OSK_REFF_MARKER. LOD (.btr/.bto) normal maps are kept as model-space (STATIC format, no tangents). OskSkinHeader
   `reserved[0..2]` -> `skel_bone_offset` (u16 OSKS bone per mesh bone, 0xFFFF = absent), `skeleton_key_lo/hi`.
   Details, sky asset keys and runtime requests: tools/oskc/B5_FORMAT_NOTES.md.
+- **World runtime (R1, 2026-12-08):** world.h exposes loaded-cell access with OSKX door links/lights/rooms, door picking
+  (fActivatePickLength), light picking (4 per frame -> OskFrameView.point_lights), room/portal culling, and a cell
+  listener (attach/detach callbacks; app forwards interiors to the soundscape — world has no audio dependency). A cell
+  counts as loaded only when its OSKX has arrived. OskRayHit/OskSweepHit carry the hit part (`shape`) and triangle
+  (`tri`). App: OskAppFrame location/door/transition/fade/static-collision fields, osk_app_activate(), osk_app_travel().
+  Static collision: per-mesh OSKH payloads refcounted in a 6 MB heap, 3x3 cells (whole interior). OskFrameView.interior
+  = 1 disables the sky pass (env sets it from sky_visible; app sets it on the XCLL fallback path).

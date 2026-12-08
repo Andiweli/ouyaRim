@@ -51,7 +51,7 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 ## Wave 3 tasks (base bee2aaf)
 | ID | Objective | Agent | Owns | Status |
 |---|---|---|---|---|
-| T-R1 | REFR collision (OSKH) streaming, OSKX doors/lights, door transitions, interior lighting, point-light selection, portals | R1 | engine/world, engine/app (separate funcs), engine/game/collision (additive) | RUNNING |
+| T-R1 | REFR collision (OSKH) streaming, OSKX doors/lights, door transitions, interior lighting, point-light selection, portals | R1 | engine/world, engine/app (separate funcs), engine/game/collision (additive) | DONE (merged; portal frustum narrowing, door anim/locks pending) |
 | T-B5 | Converter fidelity (effect fade, skip flags, wrap/rim, LOD normals, LOD atlas), sky mesh+textures, interior/Whiterun/actor coverage, bone palettes -> skeleton indices | B5 | tools/oskc, mesh.h/skin.h reserved fields, scripts/convert_*, build_data.sh | DONE (merged; .btt + enable parents + WATR pending) |
 | T-E3 | Renderer fidelity: translucent/effect pass, sky dome+clouds, point lights, GPU skinning, Vita3K vs osk-view diff | E3 | engine/gfx, engine/shaders, bench/gxm, docs/visual | RUNNING |
 | T-F3 | Actors: ACHR placement tables, engine/actor (skeleton+skin+anim, budgeted), head parts, minimal behaviour | F3 | engine/actor (new), engine/anim, tools/oskc actor records | DONE (merged; needs E3 skinned shader for visuals) |

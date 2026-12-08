@@ -561,6 +561,7 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
 
     /* D-009 extended block (mapping: docs/env/WEATHER_NOTES.md section 4). */
     v->env_valid = 1;
+    v->interior = s->sky_visible ? 0u : 1u;
     for (int i = 0; i < 3; i++) {
         v->fog_near_color[i] = s->fog_near_color[i];
         v->sky_color[0][i] = s->colors[OSK_WC_SKY_UPPER][i];

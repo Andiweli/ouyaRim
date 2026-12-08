@@ -72,6 +72,7 @@ typedef struct OskFrameView {
     f32 cloud_color[2][4];    /* rgb, alpha */
     /* Up to 4 point lights for the frame (nearest/brightest chosen by the producer; shader_abi
      * OSK_F_POINT_LIGHT): world position + radius, linear rgb colour * fade. */
+    u32 interior;             /* 1 = interior cell: no sky pass (engine/env sky_visible == 0 or app XCLL path) */
     u32 point_light_count;
     f32 point_lights[4][8];   /* x y z radius | r g b 0 */
 } OskFrameView;
