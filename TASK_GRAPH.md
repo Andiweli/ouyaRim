@@ -64,4 +64,6 @@ Each agent may add `tests/<prefix>*.cmake` files (auto-included) for its tests.
 | T-U1 | Save/load (engine/save, chunked + CRC, atomic), menus (engine/ui: pause, journal, map, settings), title screen | U1 | engine/save, engine/ui (new), app helpers, main_vita glue | RUNNING |
 | T-P0 | Deterministic benchmark routes, per-run JSON (HOST/EMULATOR/HARDWARE labels), baselines + regression compare, hwsim hook | P0 | engine/app/route.*, bench/routes, bench/baselines, scripts/bench_slice.sh | DONE (merged) |
 | T-W2 | Runtime for B6 data: tree LOD billboards, procedural grass module, enable parents (+ quest ref state), water rendering from OSKQ; HUD-off fixed capture mode; osk-view parity fixes | W2 | engine/world (LOD/enable), engine/grass (new), engine/gfx water/billboard | RUNNING |
+| T-F5 | NAVM/NAVI navmesh + A* pathfinding, furniture markers (sit/sleep/work) for schedules | F5 | engine/actor, tools/oskc navmesh/furniture, navmesh.osk | RUNNING |
+| T-G1 | Player body (3rd/1st person), stats + regen, melee combat + damage API, HUD (compass/bars/crosshair) | G1 | engine/game, engine/hud (new), osk_gfx_rect | RUNNING |
 | T-P1 | Real-hardware performance pass (needs a Vita) | — | — | HW |
