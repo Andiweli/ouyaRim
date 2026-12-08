@@ -441,7 +441,8 @@ static int a_is_dead(OskScriptCall *c, void *u) {
 static int a_kill(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = sref(qs, c);
-    osk_q_actor_died(qs, f, aref(qs, c, 0)); /* Q3: shared with combat kills (also OnDeath on alias scripts) */
+    /* Q3: shared with combat kills (OnDeath on the ref + alias scripts); T-QUEST: + the story manager 'KILL' event */
+    osk_quest_actor_killed(qs, f, aref(qs, c, 0));
     return done(c);
 }
 static int a_resurrect(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_DEAD, 0); }

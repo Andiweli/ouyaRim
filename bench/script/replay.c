@@ -7,6 +7,7 @@
  * themselves, which were forced, all quests the cascade touched, and the per-frame cost. */
 #include "replay.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,7 @@ void osk_replay_default(OskReplayConfig *c) {
     c->vm_mem_kb = 6144;
     c->scene_phase_timeout = 20.f;
     c->talk = 1;
+    c->bot = 1;
 }
 
 /* Simulated player: talk to the target quest's filled actor aliases and pick the first available topic that belongs
@@ -122,6 +124,158 @@ static void replay_world_fns(OskQuestSys *qs) {
     osk_quest_sys_set_world_fns(qs, &wf);
 }
 
+
+/* ---------------------------------------------------------------- T-QUEST: simulated player
+ * A deterministic stand-in for a player (HOST replays have no input): it follows the player's own AI package when
+ * scripts made the player AI-driven or put it in a scene package action; else, with movement controls enabled, it walks
+ * behind an actor escorting it, else to the active objective target of the replayed quest (doors between spaces taken
+ * through the 'DOOR' table, activating what it arrives at), and it fights hostile actors of the replayed quest's
+ * aliases near it (abstract: a hostile within 1200 units dies after 3 s, counted as a bot kill). Its position is what
+ * trigger volumes, distance conditions and Is3DLoaded see. Speeds: run 300 units/s. */
+typedef struct Bot {
+    f32 pos[3];
+    u32 world, cell;
+    u32 fight, last_act;
+    f32 fight_t, act_cool;
+    u32 kills, activations, door_hops, teleports;
+    f32 walked;
+} Bot;
+static Bot g_bot;
+
+static void bot_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
+    (void)user; (void)rot_z;
+    memcpy(g_bot.pos, pos, 12);
+    g_bot.world = cell ? 0 : world;
+    g_bot.cell = cell;
+    g_bot.teleports++;
+}
+static f32 bot_d2(const f32 a[3], const f32 b[3]) {
+    f32 dx = a[0] - b[0], dy = a[1] - b[1];
+    return sqrtf(dx * dx + dy * dy);
+}
+static int bot_same(u32 w1, u32 c1, u32 w2, u32 c2) { return c1 ? c1 == c2 : (!c2 && w1 == w2); }
+/* Walks towards (goal, space); returns 1 within radius. */
+static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radius, f32 speed, f32 dt) {
+    f32 tgt[3];
+    u32 door = 0;
+    f32 dest[3] = {0, 0, 0};
+    u32 dw = 0, dc = 0;
+    if (bot_same(g_bot.world, g_bot.cell, gw, gc)) {
+        if (bot_d2(g_bot.pos, goal) <= radius) return 1;
+        memcpy(tgt, goal, 12);
+    } else {
+        door = osk_quest_door_route(qs, g_bot.world, g_bot.cell, g_bot.pos, gw, gc, tgt, dest, &dw, &dc);
+        if (!door) return 0;
+    }
+    f32 d = bot_d2(g_bot.pos, tgt), step = speed * dt;
+    if (d <= step + (door ? 64.f : 1.f)) {
+        if (door) {
+            osk_quest_activate(qs, door, 0x14);
+            memcpy(g_bot.pos, dest, 12);
+            g_bot.world = dc ? 0 : dw;
+            g_bot.cell = dc;
+            g_bot.door_hops++;
+            return 0;
+        }
+        memcpy(g_bot.pos, tgt, 12);
+    } else {
+        f32 k = step / d;
+        for (int i = 0; i < 3; i++) g_bot.pos[i] += (tgt[i] - g_bot.pos[i]) * k;
+    }
+    g_bot.walked += step < d ? step : d;
+    return !door && bot_d2(g_bot.pos, goal) <= radius;
+}
+
+static void bot_init(OskQuestSys *qs, u32 quest, u32 start_ref) {
+    memset(&g_bot, 0, sizeof g_bot);
+    g_bot.world = 0x3C;
+    u32 ref = start_ref;
+    if (!ref && quest == 0x0003372Bu) { /* MQ101: the prisoners' cart (alias Cart1), as the new game places the player */
+        int qi = osk_q_index(qs, quest);
+        const OskRecQust *q = qi >= 0 ? &qs->qrows[qi] : NULL;
+        const OskRecQuestAlias *a = q ? (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16) : NULL;
+        for (u32 i = 0; q && i < q->aliases.count && !ref; i++)
+            if (!strcmp(osk_quest_strp(qs, a[i].name), "Cart1")) ref = osk_quest_alias_ref(qs, quest, a[i].id);
+    }
+    if (!ref) ref = 0x00013806u; /* RiverwoodStartMarker (the app's debug start) */
+    u32 w = 0, c = 0;
+    if (osk_quest_ref_position(qs, ref, g_bot.pos, &w, &c)) { g_bot.world = c ? 0 : w; g_bot.cell = c; }
+    OSK_LOGI("replay bot: start at %08x (%.0f %.0f %.0f) world %08x cell %08x", (unsigned)ref, (double)g_bot.pos[0],
+             (double)g_bot.pos[1], (double)g_bot.pos[2], (unsigned)g_bot.world, (unsigned)g_bot.cell);
+}
+
+static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
+    if (osk_dialogue_active()) return;
+    OskQuestAiDirective d;
+    if (osk_quest_ai_directive(qs, 0x14, &d) && (osk_quest_player_ai_driven(qs) || (osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT))) {
+        static const f32 kSp[4] = {95.f, 220.f, 380.f, 140.f};
+        if (d.kind == OSK_QAI_DIR_GOTO || d.kind == OSK_QAI_DIR_USE || d.kind == OSK_QAI_DIR_FOLLOW || d.kind == OSK_QAI_DIR_HOLD)
+            bot_walk(qs, d.goal, d.world, d.cell, d.kind == OSK_QAI_DIR_FOLLOW ? 200.f : d.radius * 0.5f, kSp[d.speed & 3], dt);
+        return;
+    }
+    if (osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT) return;
+    if (osk_quest_race_menu_open(qs)) return;
+    /* fight: hostile aliases of the quest near the player */
+    if (g_bot.fight) {
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_position(qs, g_bot.fight, p, &w, &c) || osk_quest_ref_disabled(qs, g_bot.fight) ||
+            !osk_quest_actor_hostile(qs, g_bot.fight)) g_bot.fight = 0;
+        else if ((g_bot.fight_t += dt) >= 3.f) {
+            osk_quest_actor_killed(qs, g_bot.fight, 0x14);
+            OSK_LOGI("replay bot: killed hostile %08x %s", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
+            g_bot.kills++;
+            g_bot.fight = 0;
+        } else {
+            bot_walk(qs, p, w, c, 150.f, 300.f, dt);
+            return;
+        }
+    }
+    {
+        int qi = osk_q_index(qs, quest);
+        const OskRecQust *q = qi >= 0 ? &qs->qrows[qi] : NULL;
+        const OskRecQuestAlias *a = q ? (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16) : NULL;
+        for (u32 i = 0; q && i < q->aliases.count; i++) {
+            if (a[i].kind != OSK_QALIAS_REF) continue;
+            u32 f = qs->alias_fill[q->aliases.first + i];
+            if (!f || f == 0x14 || osk_quest_ref_disabled(qs, f) || !osk_quest_actor_hostile(qs, f)) continue;
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (!osk_quest_ref_position(qs, f, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
+            if (bot_d2(p, g_bot.pos) > 1200.f) continue;
+            g_bot.fight = f;
+            g_bot.fight_t = 0;
+            return;
+        }
+    }
+    /* an actor escorting the player: keep up behind it */
+    OskQuestAiDirective dirs[96];
+    u32 nd = osk_quest_ai_directives(qs, dirs, 96);
+    for (u32 i = 0; i < nd; i++) {
+        if (dirs[i].proc != OSK_AIPROC_ESCORT || dirs[i].target != 0x14 || dirs[i].done) continue;
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_position(qs, dirs[i].ref, p, &w, &c)) continue;
+        bot_walk(qs, p, c ? 0 : w, c, 200.f, 300.f, dt);
+        return;
+    }
+    /* the active objective of the replayed quest */
+    OskQuestTarget tg[8];
+    u32 nt = osk_quest_active_targets(qs, tg, 8);
+    for (u32 i = 0; i < nt; i++) {
+        if (tg[i].quest != quest) continue;
+        if (bot_walk(qs, tg[i].pos, tg[i].cell ? 0 : tg[i].world, tg[i].cell, 160.f, 300.f, dt)) {
+            if ((g_bot.act_cool -= dt) <= 0.f && tg[i].alias_ref && tg[i].alias_ref != g_bot.last_act) {
+                osk_quest_activate(qs, tg[i].alias_ref, 0x14);
+                g_bot.last_act = tg[i].alias_ref;
+                g_bot.activations++;
+                g_bot.act_cool = 2.f;
+            }
+        }
+        return;
+    }
+}
+
 int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     memset(res, 0, sizeof *res);
     OskQuestAppConfig ac;
@@ -150,6 +304,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     OskQuestHooks hk;
     memset(&hk, 0, sizeof hk);
     hk.stage = on_stage;
+    if (rc->bot) hk.player_moved = bot_moved;
     osk_quest_sys_set_hooks(qs, &hk);
     replay_actor_tables(rc->data_root);
     replay_world_fns(qs);
@@ -162,7 +317,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     /* frame 0: start-game quests already queued their OnInit; start the target */
     osk_quest_start(qs, rc->quest);
     const f32 dt = 1.f / 60.f;
-    const f32 pos[3] = {0, 0, 0};
+    f32 pos[3] = {0, 0, 0};
+    if (rc->bot) bot_init(qs, rc->quest, rc->start_ref);
     s32 last_stage = -1;
     u32 still = 0, next_forced = 0;
     u32 *frame_us = (u32 *)malloc(sizeof(u32) * rc->max_frames);
@@ -173,6 +329,11 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         u64 t0 = osk_time_us();
         OskScriptStats a, b;
         osk_script_stats(vm, &a);
+        if (rc->bot) {
+            bot_step(qs, rc->quest, dt);
+            memcpy(pos, g_bot.pos, 12);
+            osk_quest_set_player_space(g_bot.world, g_bot.cell);
+        }
         osk_quest_update(dt, pos, rc->budget_us);
         if (osk_dialogue_active()) {
             OskDialogueInput none = {0, 0, 0, 0, 0};
@@ -275,6 +436,27 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                  ds.scene_heard, ds.scene_unheard, q3.kills, q3.kill_events, q3.kill_quests_started, q3.loc_changes,
                  q3.loc_quests_started, q3.clock_syncs);
     }
+    {
+        OskQuestAiStats as;
+        osk_quest_ai_stats(qs, &as);
+        res->ai = as;
+        OSK_LOGI("replay AI: tracked %u (peak %u) | packages started %u completed %u changes %u, fragments %u | evals %u, "
+                 "conditions %u | moves logical %u live %u, door hops %u | triggers enter %u leave %u (checks %u) | anim "
+                 "regs %u emulated events %u | abstract kills %u, activations %u | scene pkg blocking %u done %u | update "
+                 "us max %u | load events %u unload %u",
+                 as.tracked, as.tracked_peak, as.packages_started, as.packages_completed, as.package_changes,
+                 as.fragments_run, as.evals, as.cond_evals, as.moves_logical, as.moves_live, as.door_hops, as.trig_enter,
+                 as.trig_leave, as.trig_checks, as.anim_regs, as.anim_events_emulated, as.abstract_kills, as.activations,
+                 as.scene_pkg_blocking, as.scene_pkg_done, as.update_us_max, as.load_events, as.unload_events);
+    }
+    res->bot_kills = g_bot.kills;
+    res->bot_activations = g_bot.activations;
+    res->bot_door_hops = g_bot.door_hops;
+    if (rc->bot)
+        OSK_LOGI("replay bot: walked %.0f units, %u door hops, %u script teleports, %u activations, %u kills; ends at "
+                 "(%.0f %.0f %.0f) world %08x cell %08x", (double)g_bot.walked, g_bot.door_hops, g_bot.teleports,
+                 g_bot.activations, g_bot.kills, (double)g_bot.pos[0], (double)g_bot.pos[1], (double)g_bot.pos[2],
+                 (unsigned)g_bot.world, (unsigned)g_bot.cell);
     res->other_quest_stages = g_log.other_stages;
     if (frame_us && f) {
         qsort(frame_us, f, sizeof(u32), cmp_u32);

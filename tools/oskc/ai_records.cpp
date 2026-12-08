@@ -635,6 +635,19 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         aref.add(f, a);
     }
 
+    {   // condition function census of the pool (functions the runtime may not know yet)
+        std::map<int, int> fc;
+        int cur_pkg_ok = 0, cur_pkg = 0;
+        for (u32 i = 0; i < ncond; i++) {
+            OskRecCond c;
+            std::memcpy(&c, cond_pool.data() + i * sizeof(OskRecCond), sizeof c);
+            fc[c.func]++;
+            if (c.func == 161) { cur_pkg++; cur_pkg_ok += packs.count(c.param1) != 0; }
+        }
+        appendf(rep, "  AICN functions:");
+        for (auto &kv : fc) appendf(rep, " %d:%d", kv.first, kv.second);
+        appendf(rep, "\n  func 161 (GetIsCurrentPackage) param1 is a PACK: %d/%d\n", cur_pkg_ok, cur_pkg);
+    }
     // ---- payloads ----
     R.payloads.push_back(pkai.payload("quest_ai:PKAI"));
     R.payloads.push_back(pool_payload(OSK_FOURCC('A', 'I', 'C', 'N'), cond_pool, ncond, sizeof(OskRecCond), "quest_ai:AICN"));

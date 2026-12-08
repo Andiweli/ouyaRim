@@ -4,6 +4,8 @@
 
 #include <osk/types.h>
 
+#include "quest/quest.h"
+
 typedef struct OskReplayConfig {
     const char *data_root;   /* directory with records.osk + scripts.osk (trailing slash) */
     u32 quest;               /* default MQ101 0x0003372B */
@@ -19,6 +21,9 @@ typedef struct OskReplayConfig {
     f32 scene_phase_timeout; /* seconds a scene phase may wait for completion conditions (default 20, counted) */
     int talk;                /* 1 (default): before forcing, the "player" picks a topic of the target quest from an
                                 actor alias (simulated choice; stages set during it are counted as by dialogue) */
+    int bot;                 /* T-QUEST: 1 (default): simulated player (replay.c: follows its packages / escorts /
+                                objectives, uses doors, fights hostiles); 0 = player stays at (0,0,0) as before */
+    u32 start_ref;           /* bot start (0: MQ101 -> the prisoner cart, else RiverwoodStartMarker) */
 } OskReplayConfig;
 
 typedef struct OskReplayResult {
@@ -38,6 +43,8 @@ typedef struct OskReplayResult {
     u32 scene_heard, scene_unheard; /* Q3 */
     u32 alias_cond_filled, alias_cond_failed, alias_event_filled, cond_evals, cond_unknown, story_events, story_started;
     u32 alias_fill_us_max, dialogue_list_us_max;
+    OskQuestAiStats ai;      /* T-QUEST */
+    u32 bot_kills, bot_activations, bot_door_hops;
 } OskReplayResult;
 
 typedef struct OskStormResult {

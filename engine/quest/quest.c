@@ -119,6 +119,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     qs->cls_alias = osk_script_name(qs->vm, "alias");
     osk_mem_track(OSK_MEM_SCRIPT, 0); /* the block is tracked by its owner */
     osk_q_bind_natives(qs);
+    osk_q_ai_init(qs); /* T-QUEST: AI tables + package / trigger / animation-event natives */
     OSK_LOGI("quest: %u quests, %u globals, %u script refs, state %u KB", qs->nquest, ng,
              qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)(need >> 10));
     return qs;
@@ -207,7 +208,12 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
     if (r && r->base) return r->base;
     const OskRecRefLoc *l = osk_q_refl(qs, form);
-    return l ? l->base : 0;
+    if (l) return l->base;
+    /* T-QUEST: package / trigger refs that are not script-relevant (quest_ai.osk 'AREF' / 'TRIG') */
+    const OskRecAiRef *a = qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, form) : NULL;
+    if (a) return a->base;
+    const OskRecTrig *t = qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, form) : NULL;
+    return t ? t->base : 0;
 }
 
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
@@ -227,7 +233,23 @@ int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *
         return 1;
     }
     const OskRecRefLoc *l = osk_q_refl(qs, form);
-    if (!l) return 0;
+    if (!l) {
+        const OskRecAiRef *a = qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, form) : NULL;
+        if (a) {
+            if (pos) memcpy(pos, a->pos, 12);
+            if (rot) { rot[0] = rot[1] = 0; rot[2] = a->rot_z; }
+            if (world) *world = a->world;
+            if (cell) *cell = a->cell;
+            return 1;
+        }
+        const OskRecTrig *t = qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, form) : NULL;
+        if (!t) return 0;
+        if (pos) memcpy(pos, t->pos, 12);
+        if (rot) memset(rot, 0, 12);
+        if (world) *world = t->world;
+        if (cell) *cell = t->cell;
+        return 1;
+    }
     if (pos) memcpy(pos, l->pos, 12);
     if (rot) memcpy(rot, l->rot, 12);
     if (world) *world = l->world;
@@ -310,6 +332,7 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
     osk_quest_scenes_update(qs, dt);
+    osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     return osk_script_run(qs->vm, dt, budget_us, 0);
 }
 
@@ -823,6 +846,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
      * globals changed after the save do not survive), the story event in flight, then the script VM (instances,
      * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
     memset(qs->scenes, 0, sizeof qs->scenes);
+    osk_q_ai_reset(qs); /* T-QUEST: packages are re-evaluated after a load (not saved) */
     qs->cur_event = NULL;
     if (qs->t.glob) {
         const OskRecGlob *g = (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset);

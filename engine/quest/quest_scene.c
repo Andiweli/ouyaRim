@@ -2,16 +2,19 @@
  * Sequential phases. Entering a phase: start conditions (false = phase skipped), phase-begin fragment, start the
  * actions whose start phase it is. Dialogue actions pick the first INFO of their topic whose conditions pass for the
  * speaker (the actor alias), run its begin fragment (akSpeakerRef), last the line's duration (hook: voice clip length;
- * else a text-length estimate) and run its end fragment. Timer actions last their timer. Package actions do not block
- * (no AI yet) and stop at their end phase. A phase ends when its completion conditions pass (if it has any) or when
+ * else a text-length estimate) and run its end fragment. Timer actions last their timer. Package actions (T-QUEST,
+ * quest_ai.c) run the action's package on its actor and complete when the package completes; a package that can
+ * complete (travel, patrol, sit, activate ...) blocks its end phase until then, an ongoing one (hold, sandbox, follow)
+ * stops at its end phase. Without quest_ai.osk package actions do not block (Q2 behaviour). A phase ends when its completion conditions pass (if it has any) or when
  * every dialogue/timer action ending in it is done; cfg.scene_phase_timeout bounds the wait (counted in stats). */
 #include "quest/quest_internal.h"
 
 #include "core/log.h"
 
+#include <stdlib.h>
 #include <string.h>
 
-static int g_trace = 0;
+static int g_trace = -1;
 static const OskRecScen *scen(const OskQuestSys *qs, u32 scene) {
     return qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, scene) : NULL;
 }
@@ -34,7 +37,8 @@ int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_ind
     if (!r) return osk_q_kv((OskQuestSys *)qs, KV_SCENE_DONE, scene, 0, 0) != NULL; /* finished scene: all complete */
     const OskRecSceneAction *a = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
     for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
-        if (a[i].index == action_index) return r->act[i] == SA_DONE;
+        if (a[i].index == action_index)
+            return r->act[i] == SA_DONE || (r->act[i] == SA_RUNNING && a[i].type == OSK_SCEN_ACT_PACKAGE && r->act_left[i] < 0.f);
     return 0;
 }
 
@@ -105,6 +109,7 @@ static void start_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 
 static void finish_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a) {
     if (r->act[i] != SA_RUNNING) { r->act[i] = SA_DONE; return; }
     r->act[i] = SA_DONE;
+    if (a->type == OSK_SCEN_ACT_PACKAGE) osk_q_ai_scene_action_end(qs, r->scene, i);
     if (r->act_info[i] && qs->bind) {
         u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
         OskScriptValue arg = osk_script_obj(speaker, 0);
@@ -167,22 +172,44 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
             if (!r->scene) return;
         }
         r->phase_time += dt;
-        int busy = 0;
+        int busy = 0, busy_timed = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
             if (r->act[i] != SA_RUNNING) continue;
-            if (a[i].type == OSK_SCEN_ACT_PACKAGE) continue;
+            if (a[i].type == OSK_SCEN_ACT_PACKAGE) {
+                int blocking = 0, st = osk_q_ai_scene_action(qs, r->scene, i, &a[i], &blocking);
+                /* complete: the actor keeps its (finished) package until the action's end phase, as in Skyrim */
+                if (st == 1) r->act_left[i] = -1.f;
+                else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) busy = 1;
+                continue;
+            }
             r->act_left[i] -= dt;
             if (r->act_left[i] <= 0) finish_action(qs, r, s, i, &a[i]);
-            else if (a[i].end_phase == (u32)r->phase) busy = 1;
+            else if (a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
         }
         dt = 0;
         int done;
         if (p->done.count) done = osk_quest_cond_eval(qs, p->done, &ctx);
         else done = !busy;
-        if (!done && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
+        if (!done && !busy_timed && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;
             OSK_LOGI("quest: scene %08X phase %d timed out", (unsigned)r->scene, (int)r->phase);
+            if (g_trace) {
+                if (p->done.count) {
+                    const OskRecCond *c = osk_quest_cond_at(qs, p->done.first);
+                    for (u32 k = 0; c && k < p->done.count; k++)
+                        OSK_LOGI("TRACE   done cond func %u p1 %08X p2 %08X run %u ref %08X p3 %d op %u value %g", c[k].func,
+                                 c[k].param1, c[k].param2, c[k].run_on, c[k].reference, c[k].param3, c[k].op, (double)c[k].value.f);
+                }
+                for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
+                    if (r->act[i] != SA_RUNNING || a[i].end_phase != (u32)r->phase) continue;
+                    char buf[256];
+                    u32 actor = a[i].actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) : 0;
+                    osk_q_ai_debug(qs, actor, buf, sizeof buf);
+                    OSK_LOGI("TRACE   busy action %u type %u alias %d actor %08X left %.1f | %s", a[i].index, a[i].type,
+                             a[i].actor, actor, (double)r->act_left[i], buf);
+                }
+            }
         }
         if (!done) return;
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
@@ -195,6 +222,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
 }
 
 void osk_quest_scenes_update(OskQuestSys *qs, f32 dt) {
+    if (g_trace < 0) { const char *e = getenv("OSK_QUEST_TRACE"); g_trace = e && e[0] == '1'; }
     for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++)
         if (qs->scenes[i].scene) step_scene(qs, &qs->scenes[i], dt);
 }

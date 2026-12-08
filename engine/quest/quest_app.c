@@ -17,12 +17,12 @@
 #include "core/profile.h"
 
 #define MAX_HELD 64
-/* (Q2) held tables: records 16 + scripts 2 */
+/* (Q2) held tables: records 16 + scripts 2 (+ T-QUEST quest_ai 8) */
 
 static struct {
     int ok;
     OskQuestAppConfig cfg;
-    OskPak *rec, *scr;
+    OskPak *rec, *scr, *ai; /* T-QUEST: quest_ai.osk (optional) */
     void *held[MAX_HELD];
     u32 nheld;
     size_t held_bytes;
@@ -67,6 +67,9 @@ static void *hold(void *p) {
 
 static void *table(u32 fourcc) {
     return hold(read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL));
+}
+static void *ai_table(u32 fourcc) {
+    return hold(read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL));
 }
 
 /* Class payloads: demand loaded, never unloaded (v1). Kept on a list (16-byte link header keeps the payload 16-byte
@@ -226,6 +229,19 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
     qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
+    /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
+    snprintf(path, sizeof path, "%squest_ai.osk", cfg->data_root);
+    G.ai = osk_pak_mount(path);
+    if (G.ai) {
+        qc.tables.pkai = ai_table(OSK_FOURCC('P', 'K', 'A', 'I'));
+        qc.tables.aicn = ai_table(OSK_FOURCC('A', 'I', 'C', 'N'));
+        qc.tables.qapk = ai_table(OSK_FOURCC('Q', 'A', 'P', 'K'));
+        qc.tables.scap = ai_table(OSK_FOURCC('S', 'C', 'A', 'P'));
+        qc.tables.npkg = ai_table(OSK_FOURCC('N', 'P', 'K', 'G'));
+        qc.tables.trig = ai_table(OSK_FOURCC('T', 'R', 'I', 'G'));
+        qc.tables.door = ai_table(OSK_FOURCC('D', 'O', 'O', 'R'));
+        qc.tables.aref = ai_table(OSK_FOURCC('A', 'R', 'E', 'F'));
+    } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;
     G.vm_mem = malloc(G.vm_mem_size);
@@ -305,6 +321,7 @@ void osk_quest_shutdown(void) {
     free(G.qs_mem);
     if (G.rec) osk_pak_unmount(G.rec);
     if (G.scr) osk_pak_unmount(G.scr);
+    if (G.ai) osk_pak_unmount(G.ai);
     if (g_cls) { /* T-P4: reads in flight write into class nodes */
         for (u32 i = 0; i < CLS_CAP; i++)
             if (g_cls[i].state == CE_PENDING) {

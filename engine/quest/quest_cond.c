@@ -277,6 +277,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     /* world state the engine does not simulate yet: deterministic "no" */
+    case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
     case OSK_CF_IS_IN_COMBAT: case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING: case OSK_CF_GET_EQUIPPED:
     case OSK_CF_GET_PLAYER_TEAMMATE: case OSK_CF_IS_CHILD: case OSK_CF_GET_LOCKED:
         *v = 0;
@@ -327,7 +328,13 @@ static int eval_one(OskQuestSys *qs, const OskRecCond *c, const OskCondCtx *ctx)
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx) {
     if (!ref.count || !qs->conds) return 1;
     if (ref.first + ref.count > qs->ncond) return 1;
-    const OskRecCond *c = qs->conds + ref.first;
+    return osk_quest_cond_eval_list(qs, qs->conds + ref.first, ref.count, ctx);
+}
+
+/* T-QUEST: same over any condition array (quest_ai.osk 'AICN' pool). */
+int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx) {
+    if (!n || !c) return 1;
+    OskRecCondRef ref = {0, n};
     int all = 1, group = 0, in_group = 0;
     for (u32 i = 0; i < ref.count; i++) {
         int r = eval_one(qs, &c[i], ctx);

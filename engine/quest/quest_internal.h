@@ -6,6 +6,7 @@
 
 #include <osk/records.h>
 #include <osk/records_quest.h>
+#include <osk/records_ai.h>
 
 #define OSK_PLAYER_REF 0x14u
 #define OSK_DYN_REF_BASE 0xFF000000u
@@ -54,6 +55,41 @@ typedef struct SceneRun {
     f32 act_left[OSK_Q_SCENE_ACTIONS];/* seconds left for a running dialogue/timer action */
     u32 act_info[OSK_Q_SCENE_ACTIONS];/* INFO being said (end fragment) */
 } SceneRun;
+/* T-QUEST: AI package runtime (quest_ai.c) */
+#define OSK_Q_AI_MAX 96
+#define OSK_Q_TRIG_IN 128
+#define OSK_Q_TRIG_NEAR 256
+#define OSK_Q_ANIM_REGS 48
+enum { AI_SRC_NONE = 0, AI_SRC_NPC = 1, AI_SRC_ALIAS = 2, AI_SRC_SCENE = 3 };
+typedef struct AiActor {
+    u32 ref;            /* 0 = free */
+    u32 pkg;            /* running package (0 none) */
+    u32 quest;          /* quest the package belongs to (alias / scene owner; package QNAM) */
+    u32 scene;          /* scene action giving the package (src SCENE) */
+    s16 scene_act;      /* action row index in the scene */
+    u8 src, leaf;       /* AI_SRC_*, current leaf */
+    u8 done, proc, moving, seen;  /* package complete; OSK_AIPROC_* of the leaf; moving logically; tracked this scan */
+    u8 speed, kind, live, pad;
+    f32 t, eval_t;      /* time in the leaf, time until the next re-evaluation */
+    u32 target;         /* target / furniture / patrol node ref */
+    u32 node;           /* patrol: current node */
+    f32 goal[3];
+    u32 goal_world, goal_cell;
+    f32 radius;
+    u32 done_pkg;       /* last completed package (kept done while it stays selected) */
+} AiActor;
+typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
+#define OSK_Q_LOAD_MAX 512
+typedef struct AiLoad { u32 quest, ref; u16 alias; u8 loaded, seen; } AiLoad; /* scripted alias: its ref's load state */
+typedef struct AiAnimReg {
+    OskScriptValue recv;    /* script object registered (quest / alias / ref) */
+    u32 sender;             /* ref whose animation graph sends the event */
+    u32 name;               /* VM name id of the event (lower case) */
+    u32 str;                /* event name as registered (for the OnAnimationEvent argument), index in anim_names */
+    f32 left;               /* > 0: delivery countdown armed */
+    f32 age;
+} AiAnimReg;
+
 typedef struct KvSlot {
     u64 key;
     u32 val;
@@ -106,6 +142,28 @@ struct OskQuestSys {
     f32 clock_written[6];    /* values last written by osk_quest_sys_sync_clock */
     int clock_external;      /* sync_clock called: the game owns the clock */
     OskQuestQ3Stats q3;
+    /* T-QUEST */
+    AiActor ai[OSK_Q_AI_MAX];
+    f32 ai_scan_t;
+    u32 ai_rr;               /* round-robin cursor for time slicing */
+    AiTrigIn trig_in[OSK_Q_TRIG_IN];
+    u32 ntrig_in;
+    u32 trig_near[OSK_Q_TRIG_NEAR];   /* TRIG row indices near the player (refreshed when the player moves 1024+) */
+    u32 ntrig_near;
+    f32 trig_near_pos[3];
+    u32 trig_near_world, trig_near_cell;
+    u8 trig_near_valid;
+    f32 trig_t;
+    AiAnimReg anim[OSK_Q_ANIM_REGS];
+    AiLoad load[OSK_Q_LOAD_MAX];
+    u32 nload;
+    u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach;
+    char anim_names[OSK_Q_ANIM_REGS][32];
+    u32 player_controls;
+    u8 player_ai_driven, race_menu_open, camera, pad_ai;
+    u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_onanimationevent;
+    u32 n_oncombatstatechanged, n_onhit;
+    OskQuestAiStats ai_st;
 };
 enum { QCLK_YEAR = 0, QCLK_MONTH, QCLK_DAY, QCLK_HOUR, QCLK_DAYS_PASSED, QCLK_TIMESCALE };
 
@@ -134,6 +192,19 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
+
+/* T-QUEST */
+int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */
+int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx);
+void osk_q_ai_bind_natives(OskQuestSys *qs);
+void osk_q_ai_init(OskQuestSys *qs);
+void osk_q_ai_reset(OskQuestSys *qs);
+/* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
+int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
+void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
+void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
+int osk_q_trig_row(const OskQuestSys *qs, u32 form);   /* TRIG row index or -1 */
+void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: package, leaf, goal, distance */
 
 /* I1: inventory hooks (quest_world.c): app inventory first, KV_ITEM fallback */
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
