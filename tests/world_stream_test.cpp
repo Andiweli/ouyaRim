@@ -210,6 +210,21 @@ int main() {
             if (it.pass == OSK_PASS_TRANSLUCENT) CHECK((it.sort_key & ((1ull << 54) - 1) & ~0xFFFFFFull) == 0);
             if (it.pass == OSK_PASS_TERRAIN) CHECK(it.world == nullptr && it.submesh < 4);
         }
+        // T-L1: LOD blocks carry a world matrix: identity rotation, translation = the .btr block's SW corner (kind 0,
+        // block-local vertices) or 0 (kind 1, world-space .bto). Without it every terrain block drew at the origin.
+        int lod_items = 0, lod_translated = 0;
+        for (u32 i = 0; i < g_list.count; i++) {
+            const OskDrawItem &it = g_list.items[i];
+            if (!it.lod) continue;
+            lod_items++;
+            CHECK(it.world != nullptr);
+            CHECK(it.world[0] == 1.f && it.world[5] == 1.f && it.world[10] == 1.f && it.world[11] == 0.f);
+            const float tx = it.world[3] / OSK_CELL_SIZE, ty = it.world[7] / OSK_CELL_SIZE;
+            CHECK(tx == std::floor(tx) && ty == std::floor(ty));
+            CHECK(((int)tx % it.lod) == 0 && ((int)ty % it.lod) == 0);  // aligned to the block's level
+            lod_translated += tx != 0.f || ty != 0.f;
+        }
+        CHECK(lod_items > 0 && lod_translated > 0);
         CHECK(translucent > 0 && alpha > 0 && opaque > 0 && terrain > 0);
     }
 

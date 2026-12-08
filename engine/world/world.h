@@ -7,7 +7,7 @@
  * A predicted camera position (pos + vel * prefetch_seconds) extends both regions (prefetch) and
  * cells ahead of the motion get higher priority. Regions unload with `hysteresis` cells of slack.
  * Beyond the terrain region, Skyrim LOD blocks (OskWorldLodEntry, levels 4/8/16/32) are selected
- * quadtree-style by distance.
+ * quadtree-style by distance (world/lod_select.h: blocks above L4 never overlap loaded cells, no terrain holes).
  *
  * Static batches (O1, osk/world.h v1.4): an exterior OSKC may carry an OskCellBatchTable. Batched refs are kept in a
  * second SoA segment that is only culled when a batch falls back (mesh missing/failed); otherwise each batch is
@@ -46,7 +46,10 @@ typedef struct OskWorldConfig {
     u32 lod_align_terrain;    /* default 1 */
     u32 lod_enabled;          /* default 1 */
     f32 lod_switch_cells[3];  /* recurse into level 4/8/16 children when the block is closer than this
-                                 (cells, xy distance); default {8, 16, 32} */
+                                 (cells, xy distance); default {8, 16, 32}. T-L1: any value is safe: blocks
+                                 above L4 that overlap the loaded cells always split (world/lod_select.h) */
+    f32 lod_radius_cells;     /* T-L1: 0 (default) = LOD roots are the L32 blocks over the converted grid; > 0 = every
+                                 L32 block whose nearest xy distance is below this (cells), i.e. LOD beyond the grid */
     u32 lod_linger_frames;    /* unselected LOD blocks are released after this many updates */
     u32 max_lod_active;       /* default 512 */
     u32 max_cells;            /* cell slots; 0 = derived from radii */

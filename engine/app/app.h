@@ -23,8 +23,9 @@ typedef struct OskAppConfig {
     f32 timescale;             /* game seconds per real second (Skyrim default 20) */
     int no_audio;              /* skip engine/audio init */
     u32 budget_collision_mb;   /* static (Havok-converted) collision payload heap (default 6) */
-    f32 lod_switch_cells[3];   /* T-E6: object LOD (.bto) switch distances L8->L4, L16->L8, L32->L16 in cells; 0 = world
-                                  default {8,16,32} (osk-sim: OSK_LOD_SWITCH="a b c"; Vita: ux0:data/opensk/lod_switch_cells.txt) */
+    f32 lod_switch_cells[3];   /* T-E6: distant LOD (.btr/.bto) switch distances L8->L4, L16->L8, L32->L16 in cells; 0 = world
+                                  default {8,16,32} (osk-sim: OSK_LOD_SWITCH="a b c [r]"; Vita: ux0:data/opensk/lod_switch_cells.txt) */
+    f32 lod_radius_cells;      /* T-L1: optional 4th value of the same override: OskWorldConfig.lod_radius_cells (0 = default) */
 } OskAppConfig;
 
 typedef struct OskAppFrame {

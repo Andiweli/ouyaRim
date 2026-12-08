@@ -342,11 +342,12 @@ int main(void) {
     ac.data_root = osk_data_root();
     /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
     osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
-    { /* T-E6: object LOD switch distances (cells) for hardware A/B, e.g. "5 8 32" */
+    { /* T-E6: LOD switch distances (cells) for hardware A/B, e.g. "5 8 32"; T-L1: optional 4th = LOD radius (cells) */
         FILE *lf = fopen("ux0:data/opensk/lod_switch_cells.txt", "r");
         if (lf) {
-            if (fscanf(lf, "%f %f %f", &ac.lod_switch_cells[0], &ac.lod_switch_cells[1], &ac.lod_switch_cells[2]) != 3)
-                ac.lod_switch_cells[0] = ac.lod_switch_cells[1] = ac.lod_switch_cells[2] = 0.0f;
+            if (fscanf(lf, "%f %f %f %f", &ac.lod_switch_cells[0], &ac.lod_switch_cells[1], &ac.lod_switch_cells[2],
+                       &ac.lod_radius_cells) < 3)
+                ac.lod_switch_cells[0] = ac.lod_switch_cells[1] = ac.lod_switch_cells[2] = ac.lod_radius_cells = 0.0f;
             fclose(lf);
         }
     }

@@ -36,6 +36,7 @@ typedef struct ResMeta {
     u16 dep_count;
     u16 pad;
     f32 sphere[4];
+    f32 bounds[6]; /* T-L1: object-space AABB (min xyz, max xyz) from the mesh header */
     OskResSubmeshInfo *subs;
     u32 *deps; /* texture handles: mesh = material_count*4 (diffuse, normal, glow, env); terrain = 20 */
 } ResMeta;
@@ -472,6 +473,14 @@ OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, 
     return s->gpu;
 }
 
+int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]) {
+    ResSlot *s = slot_of(h, NULL);
+    if (!s || s->type != OSK_RES_MESH || !s->meta) return 0;
+    memcpy(mn, s->meta->bounds, sizeof(f32) * 3);
+    memcpy(mx, s->meta->bounds + 3, sizeof(f32) * 3);
+    return 1;
+}
+
 OskResState osk_res_state(OskResHandle h) {
     ResSlot *s = slot_of(h, NULL);
     return s ? (OskResState)s->state : OSK_RES_FAILED;
@@ -601,6 +610,8 @@ static int on_mesh_payload(u32 idx) {
     m->material_count = (u16)nmat;
     m->dep_count = (u16)(nmat * 4);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
+    memcpy(m->bounds, h->bounds_min, sizeof(f32) * 3);
+    memcpy(m->bounds + 3, h->bounds_max, sizeof(f32) * 3);
     m->subs = (OskResSubmeshInfo *)(m + 1);
     m->deps = (u32 *)(m->subs + nsub);
     s->meta = m;
