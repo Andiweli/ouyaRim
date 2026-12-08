@@ -14,9 +14,37 @@
 #include <math.h>
 #include <string.h>
 
-static int cmp_pair(const void *a, const void *b) {
-    u32 x = *(const u32 *)a, y = *(const u32 *)b;
-    return x < y ? -1 : x > y;
+static int cmp_pair(const void *a, const void *b) { /* (ref type, ref) */
+    const u32 *x = (const u32 *)a, *y = (const u32 *)b;
+    if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+    return x[1] < y[1] ? -1 : x[1] > y[1];
+}
+/* HasRefType index: (ref type, ref) pairs of every location's LCSR list, sorted on first use. */
+static void lcrt_ensure(OskQuestSys *qs) {
+    if (qs->lcrt_built || !qs->nlcrt || !qs->t.lctn) return;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.lctn;
+    const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
+    u32 n = 0;
+    for (u32 i = 0; i < h->count; i++) {
+        const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
+        for (u32 k = 0; k < rows[i].refs.count && n < qs->nlcrt; k++, n++) {
+            qs->lcrt[2 * n] = e[2 * k];
+            qs->lcrt[2 * n + 1] = e[2 * k + 1];
+        }
+    }
+    qsort(qs->lcrt, n, 8, cmp_pair);
+    qs->nlcrt = n;
+    qs->lcrt_built = 1;
+}
+/* First pair index with type >= `type` (and ref >= `ref`). */
+static u32 lcrt_lower(const OskQuestSys *qs, u32 type, u32 ref) {
+    u32 lo = 0, hi = qs->nlcrt;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        const u32 *m = &qs->lcrt[2 * mid];
+        if (m[0] < type || (m[0] == type && m[1] < ref)) lo = mid + 1; else hi = mid;
+    }
+    return lo;
 }
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
 static int tab_ok(const void *t, u32 fourcc, u32 row) {
@@ -220,25 +248,10 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_HAS_REF_TYPE: case OSK_CF_LOCATION_HAS_REF_TYPE: {
         int has = 0;
-        if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (ref, type) index: binary search */
-            if (!qs->lcrt_built) {
-                const OskRecTableHeader *h = hdr(qs->t.lctn);
-                const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
-                u32 n = 0;
-                for (u32 i = 0; i < h->count; i++) {
-                    const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
-                    for (u32 k = 0; k < rows[i].refs.count && n < qs->nlcrt; k++, n++) {
-                        qs->lcrt[2 * n] = e[2 * k + 1];
-                        qs->lcrt[2 * n + 1] = e[2 * k];
-                    }
-                }
-                qsort(qs->lcrt, n, 8, cmp_pair);
-                qs->nlcrt = n;
-                qs->lcrt_built = 1;
-            }
-            u32 lo = 0, hi = qs->nlcrt;
-            while (lo < hi) { u32 mid = (lo + hi) / 2; if (qs->lcrt[2 * mid] < subj) lo = mid + 1; else hi = mid; }
-            for (; lo < qs->nlcrt && qs->lcrt[2 * lo] == subj && !has; lo++) has = qs->lcrt[2 * lo + 1] == p1;
+        if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (type, ref) index: binary search */
+            lcrt_ensure(qs);
+            u32 k = lcrt_lower(qs, p1, subj);
+            has = k < qs->nlcrt && qs->lcrt[2 * k] == p1 && qs->lcrt[2 * k + 1] == subj;
             *v = (f32)has;
             return 1;
         }
@@ -444,6 +457,31 @@ static int conds_need_actor(OskQuestSys *qs, OskRecCondRef ref) {
     return in_group && group == 0;
 }
 
+/* T-QSPIKE: an AND-level "HasRefType(T) == 1" on the subject limits the candidates to the refs listed with type T in
+ * some location: a range of the (type, ref) index, in ref order = REFL table order. Returns T, or 0. */
+static u32 conds_reftype(OskQuestSys *qs, OskRecCondRef ref) {
+    if (!qs->nlcrt || !ref.count || ref.first + ref.count > qs->ncond) return 0;
+    const OskRecCond *c = qs->conds + ref.first;
+    for (u32 i = 0; i < ref.count; i++) {
+        if ((c[i].flags & (OSK_COND_F_OR | OSK_COND_F_SWAP | OSK_COND_F_USE_GLOBAL | OSK_COND_F_USE_PACKDATA)) ||
+            (i && (c[i - 1].flags & OSK_COND_F_OR)))
+            continue;
+        if (c[i].func != OSK_CF_HAS_REF_TYPE || c[i].run_on != OSK_COND_RUN_SUBJECT || !c[i].param1) continue;
+        f32 k = c[i].value.f;
+        int p0, p1;
+        switch (c[i].op) {
+        case OSK_COND_EQ: p0 = 0.f == k; p1 = 1.f == k; break;
+        case OSK_COND_NE: p0 = 0.f != k; p1 = 1.f != k; break;
+        case OSK_COND_GT: p0 = 0.f > k; p1 = 1.f > k; break;
+        case OSK_COND_GE: p0 = 0.f >= k; p1 = 1.f >= k; break;
+        case OSK_COND_LT: p0 = 0.f < k; p1 = 1.f < k; break;
+        case OSK_COND_LE: p0 = 0.f <= k; p1 = 1.f <= k; break;
+        default: p0 = 1; p1 = 1; break;
+        }
+        if (!p0 && p1) return c[i].param1;
+    }
+    return 0;
+}
 /* Cache key of an alias search (0 = not cacheable: a condition reads an alias that is still empty, so the result
  * can change while this quest's aliases fill). */
 static u32 fill_key(const OskQuestSys *qs, u32 quest, const OskRecQuestAliasCond *m) {
@@ -561,6 +599,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         }
         sc->write_cache = sc->key && !fc;
         sc->best = 1e30f;
+        sc->reftype = conds_reftype(qs, mine->cond);
         sc->active = 1;
     }
     /* ---- the reference scan (resumable) */
@@ -568,7 +607,13 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     const int allow_dead = (mine->flags & 0x10) != 0, allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
-    const u32 n = sc->actors_only ? qs->nactor_rows : h->count;
+    u32 rt_first = 0, rt_n = 0; /* reftype: index range of the type (static data: a suspended scan keeps only cursor) */
+    if (sc->reftype) {
+        lcrt_ensure(qs);
+        rt_first = lcrt_lower(qs, sc->reftype, 0);
+        rt_n = (sc->reftype == 0xFFFFFFFFu ? qs->nlcrt : lcrt_lower(qs, sc->reftype + 1, 0)) - rt_first;
+    }
+    const u32 n = sc->reftype ? rt_n : sc->actors_only ? qs->nactor_rows : h->count;
     /* forms the quest's aliases hold now (no reuse within a quest) */
     const OskRecQust *q = &qs->qrows[qi];
     u32 used[64], nused = 0;
@@ -583,7 +628,14 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             sc->us += (u32)(osk_time_us() - t0);
             return 0;
         }
-        const u32 row = sc->actors_only ? qs->actor_rows[sc->cursor] : sc->cursor;
+        u32 row;
+        if (sc->reftype) {
+            const u32 k = rt_first + sc->cursor, ref = qs->lcrt[2 * k + 1];
+            if (sc->cursor && qs->lcrt[2 * k - 1] == ref) continue; /* listed by several locations */
+            const OskRecRefLoc *rr = (const OskRecRefLoc *)osk_rec_find(qs->t.refl, ref);
+            if (!rr) continue; /* not a script-relevant ref: the table scan would not see it either */
+            row = (u32)(rr - rows);
+        } else row = sc->actors_only ? qs->actor_rows[sc->cursor] : sc->cursor;
         const OskRecRefLoc *r = &rows[row];
         if (sc->actors_only && !(r->flags & OSK_REFL_ACTOR)) continue;
         if (mine->hint == OSK_QAHINT_BASE && r->base != mine->hint_form) continue;

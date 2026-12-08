@@ -35,6 +35,8 @@ static struct {
     u32 hud_frame;
     u64 instr_total;
     u32 last_us, peak_us;
+    u64 sum_us, updates;     /* T-QSPIKE: osk_quest_update average; frames over 1 ms / 2 ms */
+    u32 over1ms, over2ms;
     int have_space;      /* Q3: osk_quest_set_player_space called */
     u32 world, cell;
 } G;
@@ -302,6 +304,15 @@ void osk_quest_update(f32 dt, const f32 player_pos[3], u32 budget_us) {
     G.instr_total += osk_quest_sys_update(G.qs, dt, budget_us);
     G.last_us = (u32)(osk_time_us() - t0);
     if (G.last_us > G.peak_us) G.peak_us = G.last_us;
+    G.sum_us += G.last_us;
+    G.updates++;
+    G.over1ms += G.last_us > 1000;
+    G.over2ms += G.last_us > 2000;
+    if (G.last_us > 1000 && G.over1ms <= 32) { /* T-QSPIKE: which part (first 32 only) */
+        u32 p[4];
+        osk_quest_update_parts(G.qs, p);
+        OSK_LOGI("quest: update %u us (scenes %u, starts %u, AI %u, scripts %u)", G.last_us, p[0], p[1], p[2], p[3]);
+    }
 }
 
 const char *osk_quest_hud_text(void) {
@@ -323,6 +334,13 @@ OskQuestSys *osk_quest_app_sys(void) { return G.ok ? G.qs : NULL; }
 OskScriptVM *osk_quest_app_vm(void) { return G.ok ? G.vm : NULL; }
 
 void osk_quest_shutdown(void) {
+    if (G.ok && G.updates) {
+        OskQuestQ2Stats q2;
+        osk_quest_q2_stats(G.qs, &q2);
+        OSK_LOGI("quest: updates %llu avg %.1f us peak %u us, over 1 ms %u, over 2 ms %u | starts deferred %u (most updates %u, "
+                 "longest fills %u us, longest slice %u us)", (unsigned long long)G.updates, (double)G.sum_us / (double)G.updates,
+                 G.peak_us, G.over1ms, G.over2ms, q2.starts_deferred, q2.start_updates_max, q2.start_us_max, q2.start_run_us_max);
+    }
     if (G.vm) osk_script_vm_destroy(G.vm);
     for (u32 i = 0; i < G.nheld; i++) free(G.held[i]);
     osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)G.qs_mem_size);

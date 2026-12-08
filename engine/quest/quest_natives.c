@@ -50,7 +50,11 @@ static u32 sref(OskQuestSys *qs, const OskScriptCall *c) {
 static int q_set_stage(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
 static int q_get_stage(OskScriptCall *c, void *u) { return ret_i(c, osk_quest_get_stage(QS(u), self_form(c))); }
 static int q_stage_done(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_stage_done(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
-static int q_start(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_start(QS(u), self_form(c))); }
+/* Quest.Start() waits for the quest to start up (aliases filled): with start slices it is latent (T-QSPIKE). */
+static int q_start(OskScriptCall *c, void *u) {
+    int r = osk_q_start_script(QS(u), self_form(c), c->stack);
+    return r < 0 ? OSK_SCRIPT_LATENT : ret_b(c, r);
+}
 static int q_stop(OskScriptCall *c, void *u) { osk_quest_stop(QS(u), self_form(c)); return done(c); }
 static int q_is_running(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_running(QS(u), self_form(c))); }
 static int q_is_stopped(OskScriptCall *c, void *u) { return ret_b(c, !osk_quest_is_running(QS(u), self_form(c))); }

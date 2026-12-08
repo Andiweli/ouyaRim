@@ -210,6 +210,8 @@ void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out);
 void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us);
 /* Quests still starting (alias fills pending). */
 u32 osk_quest_starts_pending(const OskQuestSys *qs);
+/* Parts of the last osk_quest_sys_update in us: scenes, start queue, AI (packages, triggers, scans), script VM. */
+void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]);
 
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
@@ -387,6 +389,11 @@ typedef struct OskQuestAiStats {
     u32 update_us_max, update_us_last;
     u32 scene_pkg_blocking, scene_pkg_done;
     u32 load_events, unload_events;   /* OnLoad/OnCellLoad/OnCellAttach (and Unload/Detach) sent to scripted aliases */
+    /* T-QSPIKE: periodic passes (HOST/Vita wall time per call) */
+    u32 trig_runs, trig_us_max;       /* trigger volume pass */
+    u64 trig_us_sum;
+    u32 scan_runs, scan_us_max;       /* alias/actor scan + alias load scan */
+    u64 scan_us_sum;
 } OskQuestAiStats;
 void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out);
 

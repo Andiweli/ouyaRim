@@ -379,12 +379,22 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
 }
 
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
+    u64 t0 = osk_time_us();
     if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
     osk_quest_scenes_update(qs, dt);
+    u64 t1 = osk_time_us();
     qs->start_left_us = (s32)qs->cfg.start_slice_us; /* T-QSPIKE: start work allowed in this update period */
     osk_q_start_jobs_run(qs);
+    u64 t2 = osk_time_us();
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
-    return osk_script_run(qs->vm, dt, budget_us, 0);
+    u64 t3 = osk_time_us();
+    u64 n = osk_script_run(qs->vm, dt, budget_us, 0);
+    u64 t4 = osk_time_us();
+    qs->upd_us[0] = (u32)(t1 - t0); /* T-QSPIKE: last update's parts (osk_quest_update_parts) */
+    qs->upd_us[1] = (u32)(t2 - t1);
+    qs->upd_us[2] = (u32)(t3 - t2);
+    qs->upd_us[3] = (u32)(t4 - t3);
+    return n;
 }
 
 /* ---------------------------------------------------------------- quests */
@@ -597,6 +607,25 @@ int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev) {
     return 1;
 }
 
+int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack) {
+    int qi;
+    const OskRecQust *q = qrow(qs, quest, &qi);
+    if (!q) return 0;
+    QState *s = &qs->qstate[qi];
+    if ((s->flags & QS_STARTING) && osk_q_start_wait(qs, stack)) return -1; /* already starting: wait with it */
+    if (!qs->cfg.start_slice_us || qs->nstart_jobs >= OSK_Q_START_JOBS || qs->nstart_waiters >= OSK_Q_START_WAITERS ||
+        (s->flags & QS_RUNNING) || ((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED)))
+        return osk_quest_start(qs, quest);
+    QStartJob *j = &qs->start_jobs[qs->nstart_jobs++];
+    start_begin(qs, qi, j, NULL);
+    j->seq = ++qs->start_seq;
+    s->flags |= QS_STARTING;
+    osk_q_start_jobs_run(qs);
+    if (!(s->flags & QS_STARTING)) return 1;
+    qs->q2.starts_deferred++;
+    return osk_q_start_wait(qs, stack) ? -1 : 1;
+}
+
 void osk_q_start_jobs_run(OskQuestSys *qs) {
     if (qs->start_busy || !qs->nstart_jobs || qs->start_left_us <= 0) return;
     qs->start_busy = 1;
@@ -641,6 +670,7 @@ void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us) {
     if (!us) osk_q_start_complete_all(qs);
 }
 u32 osk_quest_starts_pending(const OskQuestSys *qs) { return qs->nstart_jobs; }
+void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]) { memcpy(out, qs->upd_us, sizeof qs->upd_us); }
 
 void osk_quest_stop(OskQuestSys *qs, u32 quest) {
     int qi;

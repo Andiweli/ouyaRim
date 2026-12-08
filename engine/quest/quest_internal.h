@@ -105,6 +105,7 @@ typedef struct AiAnimReg {
 typedef struct QFillScan {
     const void *mine;   /* OskRecQuestAliasCond being filled (NULL = not started) */
     u8 active, actors_only, closest, write_cache;
+    u32 reftype;        /* != 0: candidates are the refs of this location ref type (AND-level HasRefType == 1) */
     u32 cursor;         /* next index in the candidate list (actor rows or all REFL rows) */
     u32 found, key, cn;
     f32 best;
@@ -166,11 +167,12 @@ struct OskQuestSys {
     u8 start_busy, pad_start[3];
     struct { u32 stack, seq; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait threads */
     u32 nstart_waiters;
+    u32 upd_us[4];          /* last osk_quest_sys_update: scenes, start queue, AI, script VM (us) */
     /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
     u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */
     u32 nactor_rows;
     struct { u32 form; const OskRecRefLoc *row; } refl_memo[8]; /* osk_q_refl: recent lookups (the table is immutable) */
-    u32 *lcrt;              /* HasRefType: (ref, ref type) pairs of every location, sorted by ref on first use */
+    u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted on first use */
     u32 nlcrt;
     u8 lcrt_built;
     u8 vt_memo_list;        /* GetIsVoiceType: last parameter was a FLST (unknown) */
@@ -222,11 +224,14 @@ struct OskQuestSys {
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
     struct { u32 slot, pkg, qi; } qapk[OSK_Q_QAPK]; /* QAPK flattened: alias slot, package, quest (table + list order) */
     u32 nqapk;
-    f32 trig_t;
     AiAnimReg anim[OSK_Q_ANIM_REGS];
     AiLoad load[OSK_Q_LOAD_MAX];
     u32 nload;
-    u8 load_backlog;        /* load transitions left for the next update (rate limit) */
+    u8 load_backlog;        /* load transitions left over in this pass (rate limit): another pass follows */
+    u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
+    u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
+    f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
+    u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
@@ -278,6 +283,7 @@ void osk_q_start_jobs_run(OskQuestSys *qs);            /* runs queued starts unt
 void osk_q_start_complete(OskQuestSys *qs, int qi);    /* finishes a STARTING quest now (scripts touched it) */
 void osk_q_start_complete_all(OskQuestSys *qs);
 int osk_q_start_wait(OskQuestSys *qs, u32 stack);      /* SendStoryEventAndWait: 1 = registered (latent) */
+int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent (resumed true) */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 
