@@ -110,6 +110,7 @@ static struct {
     u32 gi, ii, vo, io;      /* next group / instance, output vertex / index cursors */
     u32 tris, inst_total, tris_far, inst_far;
     u32 us, steps;
+    u32 phase, row, ni, us_begin; /* phase 0 = expanding (next placement row, instances so far), 1 = vertices */
 } BS;
 
 void osk_grass_default_config(OskGrassConfig *c) {
@@ -145,7 +146,7 @@ static void tc_drop(TCache *t) {
 
 static void chunk_free(Chunk *c) {
     if (BS.c == c) { /* T-SPIKE: sliced build in progress */
-        if (G.cfg.gpu) G.cfg.gpu->mesh_alloc_cancel(G.cfg.gpu->user, BS.cookie);
+        if (BS.phase == 1 && G.cfg.gpu) G.cfg.gpu->mesh_alloc_cancel(G.cfg.gpu->user, BS.cookie);
         BS.c = NULL;
     }
     if (c->mesh && G.cfg.gpu) G.cfg.gpu->mesh_destroy(G.cfg.gpu->user, c->mesh);
@@ -442,12 +443,20 @@ static void inst_matrix(f32 m[12], f32 rot, f32 sc, const f32 n[3], int tilt, f3
     m[11] = pz;
 }
 
-/* Expands one cell quadrant into G.inst. Returns the instance count. */
-static u32 expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32 max_inst) {
+/* Expands one cell quadrant into G.inst, rows *row.. of the placement grid, appending at *ni. T-SPIKE: stops after a
+ * row once budget_us (0 = no limit) has passed since t0 and returns 0; 1 = quadrant done. Same instances in the same
+ * order however it is sliced. */
+static int expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32 max_inst, u32 *row, u32 *ni_io,
+                  u64 t0, u32 budget_us) {
     const f32 S = G.S, x0 = (f32)gc->grid_x * OSK_CELL_SIZE, y0 = (f32)gc->grid_y * OSK_CELL_SIZE;
     const int n = (int)(OSK_CELL_SIZE / S);
-    u32 ni = 0;
-    for (int j = 0; j < n; j++)
+    u32 ni = *ni_io;
+    for (int j = (int)*row; j < n; j++) {
+        if (budget_us && j > (int)*row && (u32)(oskshim_time_us() - t0) >= budget_us) {
+            *row = (u32)j;
+            *ni_io = ni;
+            return 0;
+        }
         for (int i = 0; i < n; i++) {
             f32 lx = ((f32)i + 0.5f) * S, ly = ((f32)j + 0.5f) * S;
             int qq = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
@@ -509,7 +518,10 @@ static u32 expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32
             in->tier = gfrac(ghash(hp, 9, 10)) < G.cfg.far_density ? 0 : 1;
             inst_matrix(in->m, rot, sc, n2, (gt->flags & OSK_GRASSF_FIT_TO_SLOPE) != 0, px, py, z);
         }
-    return ni;
+    }
+    *row = (u32)n;
+    *ni_io = ni;
+    return 1;
 }
 
 /* ---------------------------------------------------------------- chunk build */
@@ -522,17 +534,27 @@ static int types_textures_ready(void) {
     return 1;
 }
 
-/* 1 built (or empty), 0 retry later. */
-/* Phase 1: expand, sort, group, bounds, GPU allocation + header. 0 = not now (retry later), 1 = done (empty or no
- * groups), 2 = vertex generation pending in BS (chunk_build_step). */
+/* T-SPIKE: a chunk build runs in BS over one or more frames (chunk_build_step):
+ *   phase 0  expand (terrain sampling per placement point; sliced by rows)
+ *   layout   sort, group, bounds, GPU allocation + header (one go, after the last expand row)
+ *   phase 1  vertex generation (sliced every 8 instances), then mesh_create.
+ * Starts c's build. 0 = not now (terrain or textures not ready), 2 = started. */
 static int chunk_build_begin(Chunk *c) {
     const OskGrassCell *gc = &G.cells[c->cell];
-    const OskTerrainHeader *th = terrain_get(gc->grid_x, gc->grid_y);
-    if (!th) return 0;
+    if (!terrain_get(gc->grid_x, gc->grid_y)) return 0;
     if (!types_textures_ready()) return 0;
-    u64 t0 = oskshim_time_us();
-    u32 ni = expand(gc, c->q, th, G.cfg.max_instances_per_chunk);
     c->built = 1;
+    BS.c = c;
+    BS.phase = 0;
+    BS.row = BS.ni = 0;
+    BS.us = BS.us_begin = BS.steps = 0;
+    return 2;
+}
+
+/* Layout after the last expand row. 0 = GPU allocation failed (c retried later), 1 = done (empty or no groups),
+ * 2 = vertex generation pending (phase 1). */
+static int chunk_build_layout(Chunk *c) {
+    u32 ni = BS.ni;
     if (!ni) {
         c->empty = 1;
         G.st.chunks_empty++;
@@ -619,6 +641,13 @@ static int chunk_build_begin(Chunk *c) {
     }
     OskMeshHeader *h = (OskMeshHeader *)mem;
     osk_synth_header(h, &lay, OSK_SYNTH_GRASS, ngrp, ngrp, nv, nidx);
+    { /* zero the 16-byte alignment gaps between sections (never read; keeps the payload deterministic) */
+        u32 ends[4] = {lay.submesh_offset + ngrp * 2 * (u32)sizeof(OskSubmesh), lay.material_offset + ngrp * (u32)sizeof(OskMaterial),
+                       lay.vertex_offset + nv * (u32)sizeof(OskSynthVert), lay.index_offset + nidx * 2u};
+        u32 next[4] = {lay.material_offset, lay.vertex_offset, lay.index_offset, lay.size};
+        for (int k = 0; k < 4; k++)
+            if (next[k] > ends[k]) memset(mem + ends[k], 0, next[k] - ends[k]);
+    }
     for (int a = 0; a < 3; a++) {
         BS.bias[a] = (mn[a] + mx[a]) * 0.5f;
         f32 half = (mx[a] - mn[a]) * 0.5f + 1.f;
@@ -633,7 +662,6 @@ static int chunk_build_begin(Chunk *c) {
     h->sphere[3] = 0.5f * sqrtf(ex * ex + ey * ey + ez * ez);
     memcpy(BS.mn, mn, sizeof mn);
     memcpy(BS.mx, mx, sizeof mx);
-    BS.c = c;
     BS.mem = mem;
     BS.cookie = cookie;
     BS.lay = lay;
@@ -641,9 +669,7 @@ static int chunk_build_begin(Chunk *c) {
     BS.dst = dst;
     BS.gi = BS.ii = BS.vo = BS.io = 0;
     BS.tris = BS.inst_total = BS.tris_far = BS.inst_far = 0;
-    BS.steps = 0;
-    BS.us = (u32)(oskshim_time_us() - t0);
-    if (BS.us > G.st.max_begin_us) G.st.max_begin_us = BS.us;
+    BS.phase = 1;
     return 2;
 }
 
@@ -730,13 +756,40 @@ static void chunk_build_instance(u32 gi, u32 ii) {
     BS.io = io;
 }
 
-/* Phase 2 (T-SPIKE): vertex generation of BS's chunk for up to budget_us (0 = to the end; the budget is checked every
- * 8 instances), then the GPU mesh. Returns 1 when the chunk finished (drawable or empty), 0 = more next frame. */
+/* T-SPIKE: advances BS's chunk build by up to budget_us (0 = to the end): expand rows (checked per row), then the
+ * layout, then vertex generation (checked every 8 instances), then the GPU mesh. Returns 1 when the chunk finished
+ * (drawable, empty, or dropped for a retry), 0 = more next frame. */
+static u32 s_logged_step;
 static int chunk_build_step(u32 budget_us) {
     Chunk *c = BS.c;
     u64 t0 = oskshim_time_us();
     u32 n = 0;
     BS.steps++;
+    if (BS.phase == 0) { /* BS.us gets this step's whole time once, wherever the step ends */
+        const OskGrassCell *gc = &G.cells[c->cell];
+        const OskTerrainHeader *th = terrain_get(gc->grid_x, gc->grid_y);
+        int done = th && expand(gc, c->q, th, G.cfg.max_instances_per_chunk, &BS.row, &BS.ni, t0, budget_us);
+        if (!done) {
+            u32 us = (u32)(oskshim_time_us() - t0);
+            BS.us += us;
+            BS.us_begin += us;
+            if (us > G.st.max_step_us) G.st.max_step_us = us;
+            if (th) return 0;
+            c->built = 0; /* terrain dropped from the grass cache mid-build: start over later */
+            BS.c = NULL;
+            return 1;
+        }
+        int r = chunk_build_layout(c);
+        u32 us = (u32)(oskshim_time_us() - t0);
+        BS.us_begin += us;
+        if (BS.us_begin > G.st.max_begin_us) G.st.max_begin_us = BS.us_begin;
+        if (r != 2) {
+            BS.us += us;
+            if (us > G.st.max_step_us) G.st.max_step_us = us;
+            BS.c = NULL;
+            return 1;
+        }
+    }
     while (BS.gi < BS.ngrp) {
         const Grp *g = &s_grp[BS.gi];
         if (BS.ii == 0) chunk_build_group(BS.gi);
@@ -785,6 +838,12 @@ static int chunk_build_step(u32 budget_us) {
     G.st.chunks_built++;
     G.st.last_build_us = BS.us;
     G.st.last_build_steps = BS.steps;
+    if (BS.us > G.st.max_build_us || G.st.max_step_us > s_logged_step) { /* new maxima only (rare) */
+        s_logged_step = G.st.max_step_us;
+        OSK_LOGI("grass: build %u us in %u frame(s) (step max %u us, begin max %u us, slice %u us)", (unsigned)BS.us,
+                 (unsigned)BS.steps, (unsigned)G.st.max_step_us, (unsigned)G.st.max_begin_us,
+                 (unsigned)G.cfg.build_slice_us);
+    }
     if (BS.us > G.st.max_build_us) G.st.max_build_us = BS.us;
     return 1;
 }
@@ -873,8 +932,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         if (!c->used || c->built) continue;
         int r = chunk_build_begin(c);
         if (r == 2) {
-            u32 spent = BS.us, slice = G.cfg.build_slice_us;
-            r = chunk_build_step(slice ? (spent < slice ? slice - spent : 1u) : 0u);
+            r = chunk_build_step(G.cfg.build_slice_us);
             if (!r) break; /* more next frame */
         }
         if (r && !c->empty) builds++;
@@ -980,6 +1038,7 @@ const OskGrassStats *osk_grass_stats(void) { return &G.st; }
 OskResult osk_grass_init(const OskGrassConfig *cfg) {
     if (G.init) return OSK_ERR_BUSY;
     memset(&G, 0, sizeof G);
+    s_logged_step = 0;
     if (cfg) G.cfg = *cfg;
     else osk_grass_default_config(&G.cfg);
     if (G.cfg.max_chunks > G_MAX_CHUNKS) G.cfg.max_chunks = G_MAX_CHUNKS;

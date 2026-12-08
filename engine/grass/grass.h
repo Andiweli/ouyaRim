@@ -40,8 +40,9 @@ typedef struct OskGrassConfig {
     u32 max_builds_per_frame;     /* default 1 */
     u32 max_tris_drawn;           /* per-frame cap, nearest chunks first (whole chunks); default 12000; 0 = none */
     u32 staging_bytes;            /* terrain read staging heap; default 256 KB */
-    u32 build_slice_us;           /* T-SPIKE: a chunk's vertex generation runs at most this long per frame and resumes
-                                   * the next frame (HARDWARE: whole-chunk builds took up to 10.4 ms on the game thread);
+    u32 build_slice_us;           /* T-SPIKE: a chunk build (placement expand rows, then vertex generation) runs at most
+                                   * about this long per frame and resumes the next frame; the payload is identical
+                                   * (HARDWARE: whole-chunk builds took up to 10.4 ms on the game thread);
                                    * default 1500; 0 = whole chunk in one frame (pre-T-SPIKE). A/B: host env
                                    * OSK_GRASS_SLICE_US, Vita ux0:data/opensk/grass_slice.txt (microseconds, 0 = off) */
 } OskGrassConfig;
@@ -52,7 +53,7 @@ typedef struct OskGrassStats {
     u32 instances_drawn, tris_drawn, draws;
     u32 last_build_us, max_build_us; /* whole chunk build (T-SPIKE: summed over its frames when sliced) */
     u32 last_build_steps;         /* T-SPIKE: frames the last build took */
-    u32 max_step_us, max_begin_us; /* T-SPIKE: longest single-frame vertex step / expand+group+alloc phase */
+    u32 max_step_us, max_begin_us; /* T-SPIKE: longest single-frame step / longest expand+layout phase (summed) */
     u32 gpu_bytes;                /* synthetic mesh payloads resident */
     u32 skipped_water, skipped_budget;
     u32 chunks_over_budget;       /* visible chunks dropped this frame by max_tris_drawn */
