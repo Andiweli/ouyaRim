@@ -38,7 +38,8 @@ if [ "$paks" = 1 ]; then
     a=$(stat -Lf %z "$f"); c=$(stat -f %z "$D/$b" 2>/dev/null || echo -1)
     [ "$a" = "$c" ] && continue
     echo "copy $b ($a bytes)"
-    cp -L "$f" "$D/$b.part" && mv "$D/$b.part" "$D/$b"
+    cp -L "$f" "$D/$b.part" || { echo "copy failed: $b (USB dropped? reconnect and re-run; finished paks are skipped)" >&2; exit 1; }
+    mv "$D/$b.part" "$D/$b"
   done
 fi
 sync
