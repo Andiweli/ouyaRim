@@ -1917,3 +1917,146 @@ the 2026-12-08 20:59 run (26.5) but was 28.3 at 00:48. The Vita ran out of power
 reported it "back on"), so the 00:48–01:16 runs were most likely on a nearly flat battery: their absolute ms are
 ~1.8–4.5 ms high; their within-run deltas still hold. **approach_peak is ≈ 31.9 ms GPU, under the 33 ms budget.**
 Keep the Vita on the charger for absolute numbers; always compare within one run.
+
+## 2026-12-09 — T-WORLD: the whole Skyrim open world, interiors and every worldspace (HOST + EMULATOR; no hardware)
+
+Branch t3/scale-tamriel-world-data. The data is a separate folder, `~/OpenSK-Vita-data-full` (scripts/build_data_full.sh).
+The slice in ~/OpenSK-Vita-data is unchanged.
+
+**Hypothesis.** The formats and the engine were sized for the Riverwood–Whiterun slice (12×14 cells, 168 cells, 6 MB
+world index pak). Whole-game data needs:
+- converter support for whole worldspaces, child worlds and every interior;
+- an engine whose index, LOD selection, memory budgets and pak readers scale to 11k+ cells and a 4 GB data folder
+  without leaving the Vita budgets.
+
+**Implementation.**
+- Converter:
+  - `osk-world --whole/--all-worlds/--exclude-worlds/--exclude-pak/--list-worlds`: several worldspaces into one pak;
+    child worlds reuse Tamriel's terrain keys.
+  - .btr LOD blocks without their diffuse texture are no longer indexed: 191 vanilla Markarth .btr drew white.
+- `scripts/build_data_full.sh`:
+  - world, worlds and interior passes;
+  - meshes/textures from every pass's lists (plus sky + grass prefixes);
+  - collision, navmesh for all worldspaces, textail;
+  - APFS clones of the region-independent paks.
+- Engine:
+  - O(n log n) LOD index sort;
+  - world open stats;
+  - `worlds.osk` mount;
+  - shared mesh/texture residency budget;
+  - cached residency dropped on a worldspace switch;
+  - `data_root.txt` pak folder on the Vita;
+  - route `world` / matrix `world=`;
+  - osk-sim `OSK_BUDGETS` + `T-WORLD summary`;
+  - `scripts/world_full_sweep.sh`;
+  - 3 routes in `bench/routes_full`.
+- Size limits checked: the pak TOC offsets and entry offsets are u64; the biggest payload is 12 MB (u32 size); Vita
+  reads take a 64-bit SceOff; the PakWriter position is u64. No format change and no version bump.
+
+**Data (built in ≈ 25 s with warm converter caches; totals in bytes):**
+
+| pak | full | slice | contents |
+|---|---|---|---|
+| world_tamriel.osk | 329,741,304 | 6,082,583 | 11,186 cells, 250,832 refs, 2,973 LOD entries, 329 tree LOD blocks (40,839 instances), 495 door links |
+| worlds.osk (new) | 120,038,019 | (world_whiterun 940,594) | 33 worldspaces (all but Tamriel and 3 test/FX worlds), 10,094 payloads |
+| interiors.osk | 44,798,674 | 1,294,365 | all 590 interior cells (= every CELL in Skyrim.esm's interior group), 400,482 refs, 976 door links, 0 unresolved |
+| meshes.osk | 639,090,603 | 357,346,121 | 11,955 meshes (0 failed; 5 referenced paths missing in vanilla) |
+| textures.osk | 744,638,887 | 592,374,975 | 9,335 textures |
+| collision.osk | 62,689,105 | 15,833,380 | 6,247 |
+| navmesh.osk | 134,741,876 | 3,814,987 | 6,794 (Tamriel + all worldspaces + interiors) |
+| textures_tail.osk | 1,989,838 | | |
+| everything else (cloned from the slice) | 1,986,687,719 | | records, scripts, actors*, anims, sounds, music, voices, voices_generic (841 MB) |
+| **folder** | **4,064,416,025** (3.22 GB without voices_generic) | | 25 paks, 85,266 TOC entries = 2.6 MB of TOC resident |
+
+**Measurement 1: world open (HOST).**
+- Tamriel index: 221 KB read plus 135 KB derived; grid 119 × 94.
+- Open takes 236–702 µs HOST (EMULATOR 4.6 ms, not a timing).
+- WindhelmWorld index 21 KB + 34 KB derived. Blackreach 6 + 6 KB.
+- Cell heap peak 110–489 KB.
+
+**Measurement 2: 21 locations, HOST** (osk-sim `--pose`, mock GPU, card storage model, Vita budgets mesh 31 / tex 52
+/ terrain 5 MB, 450 frames, `scripts/world_full_sweep.sh`, final build):
+| location | world | draws | tris | lod draws / tris | peak mesh / tex / terrain MB | cell heap KB | missing payloads | first complete ms | longest incomplete ms | late cells (max ms) | budget-stall frames |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| riverwood_bridge | 0 | 1183 | 534059 | 78 / 202943 | 26.8 / 45.4 / 3.6 | 262 | 2 | 6764 | 6728 | 9 (980) | 0 |
+| bleak_falls_ext | 0 | 964 | 566150 | 87 / 233247 | 22.1 / 32.3 / 3.6 | 164 | 0 | 5150 | 5115 | 11 (939) | 0 |
+| helgen | 0 | 898 | 521451 | 97 / 222330 | 32.3 / 46.7 / 3.6 | 410 | 1 | 8659 | 8623 | 9 (1351) | 0 |
+| falkreath | 0 | 738 | 364429 | 90 / 143297 | 25.4 / 37.9 / 3.6 | 335 | 2 | 5256 | 5220 | 9 (1244) | 0 |
+| high_hrothgar | 0 | 538 | 433316 | 72 / 201673 | 20.4 / 31.4 / 3.6 | 110 | 0 | 5056 | 5022 | 9 (546) | 0 |
+| throat_of_the_world | 0 | 267 | 340738 | 68 / 229710 | 20.0 / 31.7 / 3.6 | 130 | 0 | 4660 | 4623 | 16 (688) | 0 |
+| whiterun_ext | 0 | 958 | 457512 | 72 / 181383 | 25.4 / 46.5 / 3.6 | 284 | 1 | 7644 | 7608 | 10 (1130) | 0 |
+| solitude_ext | 0 | 1232 | 420776 | 79 / 125811 | 24.1 / 39.2 / 3.6 | 226 | 3 | 5444 | 5410 | 8 (759) | 0 |
+| morthal | 0 | 1400 | 493873 | 81 / 110294 | 25.1 / 42.5 / 3.6 | 278 | 2 | 6204 | 6169 | 12 (1024) | 0 |
+| dawnstar | 0 | 506 | 249054 | 46 / 69089 | 23.8 / 41.9 / 3.6 | 222 | 0 | 5229 | 5191 | 9 (1081) | 0 |
+| winterhold | 0 | 1183 | 401510 | 30 / 78915 | 23.5 / 37.8 / 3.6 | 241 | 0 | 5528 | 5487 | 10 (1066) | 0 |
+| windhelm_ext | 0 | 1080 | 403605 | 85 / 143364 | 21.9 / 48.6 / 3.6 | 266 | 1 | 5606 | 5564 | 11 (1153) | 0 |
+| riften_ext | 0 | 1264 | 434452 | 76 / 69919 | 25.7 / 42.1 / 3.6 | 326 | 1 | 6908 | 6871 | 12 (1197) | 0 |
+| markarth_ext | 0 | 595 | 268995 | 29 / 48653 | 20.3 / 50.3 / 3.6 | 195 | 1 | 5132 | 5098 | 9 (1012) | 0 |
+| solitude_city | 0x37EDF | 201 | 174433 | 45 / 73958 | 28.4 / 33.9 / 1.0 | 240 | 2 | 3700 | 3663 | 5 (720) | 0 |
+| windhelm_city | 0x1691D | 665 | 297945 | 65 / 97101 | 34.3 / 43.6 / 1.1 | 247 | 4 | 6146 | 6112 | 8 (903) | 0 |
+| riften_city | 0x16BB4 | 710 | 233841 | 52 / 57441 | 24.4 / 40.3 / 0.7 | 219 | 1 | 6356 | 6320 | 10 (1085) | 0 |
+| markarth_city | 0x16D71 | 1912 | 434478 | 0 / 0 | 15.5 / 39.9 / 2.2 | 217 | 1 | 4856 | 4821 | 9 (1017) | 0 |
+| whiterun_city | 0x1A26F | 1314 | 510063 | 56 / 133274 | 29.2 / 43.2 / 2.0 | 211 | 2 | 6310 | 6273 | 10 (1017) | 0 |
+| blackreach | 0x1EE62 | 1354 | 342453 | 0 / 0 | 13.5 / 20.4 / 2.5 | 344 | 0 | 3558 | 3523 | 9 (1153) | 0 |
+| sovngarde | 0x2EE41 | 1917 | 412032 | 29 / 28865 | 9.0 / 31.2 / 3.6 | 258 | 0 | 3529 | 3491 | 11 (904) | 0 |
+
+- draws / tris are second-half averages. `first complete` is a cold boot followed by a teleport, under the card model.
+- `late cells` count cells whose content appeared after they were visible (max = time since init).
+- Every missing payload is also missing in vanilla:
+  - `textures/err` and `textures/nor`, which are referenced paths;
+  - Windhelm `whicedecal01(_n).dds`;
+  - `stockadebarricade01.nif`, which has no static geometry (the same in the slice).
+- Before the shared budget (separate per-type budgets): Helgen had 122 budget-stall frames and windhelm_city 228,
+  both with mesh pinned at 31 MB. With it: 0 everywhere; windhelm_city borrows 161 times (mesh peaks at 34.3 MB) and
+  Helgen 69 times. Without the budgets, windhelm_city wants 34.4 MB mesh + 45.5 MB tex.
+
+**Measurement 3: whole-map routes, HOST** (card model, Vita budgets; bench/routes_full; shared budget vs
+`OSK_RES_SHARED=0`):
+
+| route | what | draws avg | peak mesh/tex/terr MB | cell settle avg / p50 / p90 / max ms | longest incomplete ms | late req | placeholder draws | budget-stall frames (shared / separate) |
+|---|---|---|---|---|---|---|---|---|
+| eastmarch_gallop | free cam ~1,100 u/s (≈ 2× a galloping horse), 33 s, Eastmarch toward Windhelm | 623 | 31.0/51.2/5.0 | 3233 / 640 / 8787 / 9522 | 6637 | 26 | 0 | 168 / 169 |
+| solitude_approach | 31 s, Haafingar coast up to the Solitude arch | 518 | 34.6/51.3/5.0 | 4743 / 600 / 14902 / 15703 | 10957 | 31 | 0 | 132 / 241 |
+| riften_city_flyover | `world 0x16BB4`: travels Tamriel → RiftenWorld (cache drop: 17 items), 28 s loop over the city | 683 | 25.6/43.6/0.7 | 36 / 35 / 38 / 38 | 184 | 0 | 0 | 0 / – |
+
+- sync_io_route is 0 on the Tamriel routes. On the flyover it is 2: the RiftenWorld index read when a route enters
+  the world without a door, so there is no door-destination prefetch.
+- The streaming metrics are equal within noise between the shared and separate budgets.
+- Under the card model the long p90 settle times are the cold start, when the whole 5×5 + LOD set loads at once (io
+  busy 8.9 s of 33 s on the gallop). After that, cells arriving at ~1,100 u/s settle with a median of ~0.6 s.
+
+**Measurement 4: EMULATOR** (Vita3K via scripts/vita3k_run.sh, muted; full paks through
+`data_root.txt = ux0:data/opensk_full/`, which held symlinks and is removed again; correctness only, no timings).
+- gpu_matrix with 6 poses: throat_vista, solitude_ext, markarth_ext, windhelm_city `world=1691D`, blackreach
+  `world=1EE62`, palace_kings `cell=1677C`.
+  - Every pose travels and renders: 267 / 1,233 / 583 / 657 / 1,355 / 663 draws, matching HOST.
+  - Window captures (kept out of git): Windhelm streets, the Solitude palace as distant LOD, and the Palace of the
+    Kings hall with NPCs look correct.
+- **Found: CDRAM fragmentation after long-range travel.**
+  - Before the fix, windhelm_city (after three Tamriel teleports):
+    - 99 failed GPU allocations and 349 requests left pending;
+    - CDRAM 69 of 80 MB used, but the largest free block was 472 KB (main pool 341 KB);
+    - Blackreach: 120 failures.
+  - The same pose from a cold start: 0 failures, and meshes borrow up to 35.1 MB.
+  - Separate per-type budgets (res_shared_budget.txt = 0): the same 98 / 117 failures, so the shared budget is not
+    the cause.
+  - Fix: on an exterior worldspace switch, drop every cached (unreferenced) residency item; the switch drops 914 and
+    925 items, in ~1 ms on the emulator. After the fix:
+    - **0 failed GPU allocations at every pose**;
+    - windhelm_city: 0 pending, the same residency as the cold start;
+    - Blackreach: CDRAM 55 of 80 MB used, largest free block 3.9 MB.
+  - Within Tamriel, teleports (Throat → Solitude → Markarth) leave the largest free CDRAM block at 0.5–1.0 MB with 0
+    failures. Same-world fast travel does not drop the cache yet; watch for this on HARDWARE.
+- The runner's exit code 1 comes from Vita3K's "write protected region was valid" messages, which appear in 48 of the
+  56 earlier OpenSK Vita3K runs; the app finished and exited normally.
+
+**Decision.**
+- Keep the full set as an opt-in data folder (`data_root.txt`); the slice stays the default.
+- Shared mesh/texture budget: ON by default. It is neutral on the routes and removes all stall frames at dense
+  cities. HARDWARE A/B: `res_shared_budget.txt=0`.
+- Cache drop on a world switch: ON by default. It removes the EMULATOR alloc failures. A/B: `world_keep_cache.txt`.
+- PREDICTED: every location fits the Vita budgets. The shared budget caps mesh + texture at 83 MB (the highest sum of
+  the separate mesh and texture peaks is 79.0 MB, at Helgen) and terrain at 5 MB. EMULATOR: 0 failed GPU allocations after the cache-drop fix.
+- Open questions for HARDWARE:
+  - card streaming at speed (cold-start settle of 5–11 s under the card model);
+  - frame time at Solitude, Morthal and Markarth city (1,232–1,912 draws).
