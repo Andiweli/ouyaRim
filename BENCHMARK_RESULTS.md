@@ -692,7 +692,7 @@ LOD) and cheaper programs cut it.
   - Vita3K at the overlook pose shows floating LOD-block geometry with "6 12 32" (a shard) and "5 8 32" (a band
     across the sky). osk-view does not reproduce it with either pak.
   - **Rejected** until the world/LOD owner fixes block selection at those levels. The override stays available
-    (OSK_LOD_SWITCH / lod_switch_cells.txt).
+    (OSK_LOD_SWITCH / lod_switch_cells.txt). Root cause found and fixed in T-L1 (section below).
 - **EMULATOR (Vita3K, correctness):** bridge_idle route, 901 frames:
   - Second half: draws 1,139, tris 530,568, pl_draws 29, mesh_lod_draws 376, saved 89,390.
   - 0 hitches, 0 allocation failures, log `mesh LOD threshold 1.0 px`.
@@ -719,3 +719,76 @@ LOD) and cheaper programs cut it.
 - **Memory:** meshes.osk +4.2% (LOD indices stay resident with the mesh). HOST bridge pose resident mesh
   21.0 → 21.8 MB (+3.8%), inside the 31 MB Vita mesh budget.
 - **Decision:** ACCEPTED (meshes.osk republished; default 1.0 px).
+
+## T-L1 distant LOD selection (branch t3/fix-distant-lod-selection)
+- **Hypothesis:** the floating shard / sky band seen with coarser `lod_switch_cells` (T-E6) is a selection or
+  placement bug in engine/world, not bad data. osk-view placed the same blocks correctly.
+- **Root cause (confirmed, EMULATOR):** world.c drew every terrain LOD block (.btr) with `world = NULL`. .btr vertices
+  are local to the block's SW corner (osk/world.h), so every selected terrain block was drawn at the world origin,
+  i.e. cells 0..L north of Whiterun, with heights from elsewhere. Frustum culling still used the real footprint, so
+  junk appeared only when a misplaced block's real location was in view. Coarser settings select L8/L16 blocks
+  closer, and their misplaced copies span 8-16 cells at mountain heights: the shard ("6 12 32") and band ("5 8 32").
+  osk-view adds the block offset itself (main_view.cpp draw_lod), which is why it never reproduced the artifact.
+  With only the matrix fix, Vita3K at the overlook with "6 12 32" loses the shard and the distant range moves to its
+  real place.
+- **Further selection defects found and fixed:**
+  - `lod_block_covered` treated cells outside the converted grid as fully replaced. Every L4/L8 terrain LOD block
+    wholly or partly outside the region was hidden, leaving holes in the distant ground. At the overlook this
+    included the cells under the camera (y -16..-14).
+  - Nothing stopped a coarse block from overlapping loaded cells when the switch distance was below the
+    terrain-ring radius. New rule: any block above L4 that overlaps the loaded-cell rect (terrain/detail keep
+    regions + prediction) always splits.
+  - Splitting could open terrain holes where the children are missing (converter margins). A block is now kept
+    whole when any terrain child is missing.
+  - LOD frustum culling used the cell-index z range, which is the default land height ±1 cell outside the region.
+    .bto mountains rise far above that, so visible blocks were culled. It now uses footprint ∪ mesh AABB
+    (`osk_res_mesh_bounds`).
+- **Test:** `test_world_lod_select`, on world/lod_select.h (the code world.c runs). 4,000 random cases: default,
+  6/12/32, 5/8/32, 0/0/0, 1/2/4, 100/100/100, 4/8/16 and random switch values; dense and sparse terrain. It checks
+  exact tiling (every cell covered once), no block above L4 over loaded cells, minimal splits, and no terrain hole
+  under a coarser block. `test_world_stream` now checks that LOD draw items carry the block translation. ctest 55/55.
+- **HOST triangles, matrix poses** (osk-sim `--pose`, mock submit, frame 300). Old = base cffcbe7 (E6 table;
+  overlook re-measured 475,395):
+
+| lod_switch_cells | bridge | overlook | vista | meadow |
+|---|---|---|---|---|
+| old 8 16 32 | 546,100 | 475,395 | 368,468 | 312,907 |
+| new 8 16 32 | 583,993 (+6.9%) | 517,242 (+8.8%) | 400,190 (+8.6%) | 342,858 (+9.6%) |
+| new 6 12 32 | 552,227 (+1.1%) | 472,920 (−0.5%) | 388,019 (+5.3%) | 325,793 (+4.1%) |
+| new 5 8 32 | 519,767 (−4.8%) | 440,589 (−7.3%) | 388,019 (+5.3%) | 315,228 (+0.7%) |
+| new 5 8 32 vs new default | −11.0% | −14.8% | −3.0% | −8.1% |
+
+  - The default rises because terrain LOD that used to be missing (holes outside the region, wrongly culled blocks)
+    is now drawn. It is correct geometry, not a regression.
+  - "4 8 16" selects exactly the same as "5 8 32" at these poses: the loaded-rect rule sets the floor.
+- **HOST triangles, routes** (`scripts/bench_slice.sh host`, route avg; base = cffcbe7 osk-sim on the same data):
+
+| route | base default | new default | new 5 8 32 |
+|---|---|---|---|
+| riverwood_approach | 568,640 | 603,956 (+6.2%) | 542,104 (−4.7%) |
+| riverwood_bridge_idle | 510,953 | 545,663 (+6.8%) | 486,705 (−4.7%) |
+| riverwood_interior | 68,607 | 68,443 | 68,460 |
+| riverwood_walk | 473,584 | 508,148 (+7.3%) | 447,958 (−5.4%) |
+| riverwood_whiterun_flythrough | 488,746 | 515,559 (+5.5%) | 480,712 (−1.6%) |
+| whiterun_plains_vista | 364,236 | 382,957 (+5.1%) | 357,857 (−1.8%) |
+
+  - Resident mesh MB at bridge_idle: base 21.8, new 22.8, new 5 8 32 20.1.
+  - `--compare`: only riverwood_interior fails (mesh/tex resident +48/+40%). The base commit fails it identically
+    (6.6/30.1 MB, unchanged by T-L1): the fe290ed baseline is stale.
+- **Optional LOD beyond the grid** (`lod_radius_cells` = 4th override value; default 0 = unchanged). The roots
+  only cover L32 blocks over the converted grid, so there is no distant LOD west of x = 0 or south of y = -32.
+  HOST cost at radius 48: bridge 639,264 / overlook 586,350 / vista 508,506 / meadow 463,788 with 8 16 32, or
+  563,451 / 498,110 / 458,610 / 422,275 with 5 8 32. Not enabled; it is a visual-range vs vertex-budget decision.
+- **EMULATOR (Vita3K capture mode, correctness only; `captures/l1_vita3k_*.png` in the data folder):**
+  - Overlook, unfixed: "6 12 32" shard and "5 8 32" shards + band reproduced.
+  - Overlook, fixed, 8 16 32 / 6 12 32 / 5 8 32: no floating geometry. Coarser vs default: PSNR 36.5-36.9 dB; the
+    diff is only cloud animation, an animated sky streak band at the horizon, and detail on the distant range.
+  - Bridge xy raised to z 400 (yaw 20): default vs 5 8 32 PSNR 54.7 dB (0.02% of pixels > 8); vs 6 12 32 39.3 dB.
+  - The bridge pose at z -3 shows the player's helmet, so it is not usable for LOD.
+  - Open, outside T-L1's scope: the vertical streaks at the horizon in the sky band are present before and after,
+    animate with the sky, and are not LOD.
+- **Decision:** ACCEPTED (fix). **Proposal (not applied):** default `lod_switch_cells` = {5, 8, 32}. It is −4.7 to
+  −5.4% triangles on the Riverwood routes vs the old default, while keeping the hole and placement fixes, and has no
+  artifacts in Vita3K stills. The default stays {8,16,32} until the lead decides. Motion popping of the closer
+  L8/L16 transitions is unverified (stills only), and only a hardware run shows the real vertex-time saving
+  (HARDWARE run 2: geometry-bound).
