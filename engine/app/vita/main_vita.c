@@ -141,6 +141,8 @@ static void start_load(int slot) {
     }
 }
 
+static int file_present(const char *path);
+
 static void apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
     if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return; }
@@ -196,9 +198,12 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     switch (ev.action) {
     case OSK_UI_ACT_RESUME: osk_app_pause(0); break;
     case OSK_UI_ACT_NEW_GAME:
-        if (S.played) apply_image(S.newgame, S.newgame_size, "NEW GAME");
+        if (S.played) apply_image(S.newgame, S.newgame_size, "NEW GAME"); /* world / player / inventory as at boot */
         else { osk_ui_open(OSK_UI_NONE); osk_app_pause(0); }
         osk_ui_map_reset_discovered();
+        /* T-NEWGAME: fresh quest state + the MQ101 intro (cart ride, race menu, Helgen); riverwood_start.txt = the old
+         * Riverwood debug start (no intro) */
+        osk_app_new_game(!file_present("ux0:data/opensk/riverwood_start.txt"));
         S.played = 1;
         break;
     case OSK_UI_ACT_CONTINUE:
@@ -280,7 +285,8 @@ static int boot_skip_title(void) {
     static const char *const files[] = {"ux0:data/opensk/route.txt", "ux0:data/opensk/autostart.txt",
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
                                         "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
-                                        "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt"};
+                                        "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt",
+                                        "ux0:data/opensk/intro.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -487,6 +493,10 @@ int main(void) {
     autoui_load();
     capture_load();
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
+    if (file_present("ux0:data/opensk/intro.txt")) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro) */
+        osk_app_new_game(1);
+        S.played = 1;
+    }
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
     osk_platform_keep_awake();
@@ -675,6 +685,14 @@ int main(void) {
                 } else if (dv->subtitle) {
                     osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
                 }
+            }
+            const OskAppRaceMenu *rm = osk_app_race_menu(); /* T-NEWGAME placeholder character creation */
+            if (rm && rm->open) {
+                osk_gfx_rect(300, 200, 360, 110, 0xc0000000u);
+                osk_gfx_debug_text(324, 214, 0xff40e0ffu, "CHOOSE YOUR RACE");
+                osk_gfx_debug_text(324, 244, 0xffffffffu, "<  %s  >   (%u/%u)", rm->race_name ? rm->race_name : "?",
+                                   (unsigned)rm->index + 1u, (unsigned)rm->count);
+                osk_gfx_debug_text(324, 274, 0xffc0c0c0u, "LEFT/RIGHT choose   X accept");
             }
             osk_ui_draw_status(&ud);
         }
