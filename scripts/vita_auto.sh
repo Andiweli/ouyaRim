@@ -2,7 +2,7 @@
 # Unattended HARDWARE benchmark run on a real PS Vita over WiFi: build, deploy, run, wait, collect, import.
 #
 #   scripts/vita_auto.sh [--ip IP] [--no-build] [--no-matrix] [--no-routes] [--paks [--voices]] [--pak NAME]...
-#                        [--timeout MIN] [--sound] [--allow-dirty] [--dry-run] [--file NAME=CONTENT]... [--tag TAG]
+#                        [--timeout MIN] [--sound] [--allow-dirty] [--dry-run] [--file NAME=CONTENT]... [--upload FILE]... [--tag TAG]
 #
 # One-time Vita setup (see docs/VITA_AUTOMATION.md): vitacompanion 1.05 user plugin in ur0:tai/config.txt *main
 # (FTP server on port 1337, command server on port 1338, keeps the Vita awake), WiFi on, OpenSK installed once
@@ -27,6 +27,8 @@
 #      (bench_slice.sh import + gpu_matrix_report.py), crashes are symbolised (scripts/vita_core.py)
 #   7. remove the triggers (a manual launch goes to the title screen again with sound), kill the app, silent macOS
 #      notification
+# --upload FILE (repeatable) uploads FILE into ux0:data/opensk/ under its own name (data from other folders, e.g.
+#   --upload ~/OpenSK-Vita-data-hud/hud.osk); it stays on the Vita.
 # --file NAME=CONTENT writes an extra trigger into ux0:data/opensk/ for this run only (A/B experiments, e.g.
 #   --file lod_switch_cells.txt="5 8 32" --tag lod5832); --tag is appended to the result folder name.
 # Labels: results are HARDWARE. Never edit them by hand; BENCHMARK_RESULTS entries are written from the outputs.
@@ -35,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
-extra=() tag="" force_paks=() wifi_big=0
+extra=() tag="" force_paks=() uploads=() wifi_big=0
 ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,6 +47,7 @@ while [ $# -gt 0 ]; do
     --no-routes) routes=0 ;;
     --paks) paks=1 ;;
     --pak) force_paks+=("$2"); paks=1; shift ;;
+    --upload) uploads+=("$2"); shift ;;
     --wifi-big) wifi_big=1 ;;
     --voices) voices=1 ;;
     --timeout) timeout_min="$2"; shift ;;
@@ -141,6 +144,12 @@ if [ "$paks" = 1 ]; then
     ftp_put "$f" "$R/$b" || die "upload of $b failed"
   done
 fi
+
+for f in ${uploads[@]+"${uploads[@]}"}; do
+  [ -f "$f" ] || die "--upload: $f not found"
+  log "uploading $(basename "$f") ($(($(stat -Lf %z "$f") / 1024)) KB)"
+  ftp_put "$f" "$R/$(basename "$f")" || die "upload of $f failed"
+done
 
 # ---- 4: device prep ----
 listing=$(ftp_ls "$R")
