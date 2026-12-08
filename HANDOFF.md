@@ -154,3 +154,11 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   bench/hardware/, summary in HARDWARE_CONSTRAINTS.md + BENCHMARK_RESULTS.md. Old hwsim model held-out error 79.6% ->
   T-V2 refit. Engine VPK (build in scratch hw_build.txt) + all paks + route.txt (4 routes) + gfx_gpu_timing=30
   copied to the Vita's ux0:data/opensk (VPK at ux0:/OpenSKVita.vpk) for the first engine HARDWARE run (T-P1).
+- W2 merged: tree LOD blocks (treelod_v, 16-cell radius), water planes with WATR material, engine/grass (radius
+  1280, density LOD, 12k tri cap, OskGrassConfig), enable parents (+ quest ref disabled callback), capture mode
+  (ux0:data/opensk/capture.txt, also skips the title). osk-view follows engine/env for shading. Open: 3-state quest
+  ref state, cell water height in cell table, grass chunk build off the main thread, distant terrain "curtains"
+  (existing terrain LOD), Riverwood river not visible.
+- **First engine HARDWARE run (12:40, build 63efb34):** GPU-bound, sampled GPU frame 35-44 ms, CPU 8.5-19 ms; 30 fps
+  only on the walk route. GPU pools 95.9/96 MB in the flythrough. Raw bench/hardware/engine_20261208_run1/.
+  Vita still has ux0:data/opensk/route.txt (routes rerun on each launch until deleted).

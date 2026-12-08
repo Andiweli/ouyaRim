@@ -296,3 +296,31 @@ build/bench/e4_{before,after,v2}_vita3k, e4_ab_legacy, e4_cap_base (not committe
   billboards and 17 k alpha-tested grass triangles (fill rate, alpha-test overdraw) and of a grass chunk build on the
   Vita CPU (583 µs desktop could be several ms on the A9 → move to a job or split across frames if hardware shows a
   hitch). Measure both on hardware (T-P1).
+
+## 2026-12-08 — First engine run on a real Vita: benchmark routes (HARDWARE)
+- **Hypothesis:** the Riverwood/Whiterun slice holds 30 fps on hardware at 960x544 (vsync interval 2), and the
+  sampled GPU timing + CPU zones show which side limits it.
+- **Implementation:** build 63efb34 (before W2), all paks on ux0:data/opensk, route.txt = 4 routes (interior skipped),
+  gfx_gpu_timing = 30 (one GPU-timed frame every 30; those frames stall and are included in frame stats).
+- **Test:** user's Vita (model code 0x10000, FW 3.73, 444/222/222 MHz), routes auto-run, ~170 s. Label HARDWARE
+  (taiHEN present). Raw: bench/hardware/engine_20261208_run1/ (CSV, summary JSON, log, summary.md).
+- **Measurement (HARDWARE):**
+
+| route | frames | frame avg / p50 / p95 / p99 (ms) | sampled GPU frame avg / p95 (ms) | CPU avg / p95 (ms) | world | gfx submit avg / p95 | draws | tris | tex chg | hitches | GPU mem peak | main mem peak |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| riverwood_bridge_idle | 901 | 43.2 / 50.0 / 50.1 / 112.7 | 44.0 / 44.5 (n=30) | 8.5 / 9.3 | 2.2 | 4.2 / 4.3 | 1108 | 619k | 596 | 30 | 71.4 MB | 210 MB |
+| riverwood_walk | 1021 | 33.4 / 33.4 / 33.4 / 56.9 | 34.6 / 34.9 (n=34) | 12.1 / 12.8 | 1.9 | 3.2 / 3.4 | 869 | 531k | 292 | 33 | 73.1 MB | 210 MB |
+| riverwood_whiterun_flythrough | 811 | 38.6 / 33.4 / 50.1 / 101.1 | 36.8 / 48.7 (n=27) | 12.4 / 44.1 | 2.4 | 8.4 / 39.8 | 1290 | 591k | 558 | 70 | **95.9 MB of 96** | 212 MB |
+| whiterun_plains_vista | 601 | 40.6 / 33.4 / 66.7 / 98.0 | 37.6 / 44.1 (n=20) | 19.4 / 41.9 | 2.8 | 15.8 / 38.0 | 1715 | 680k | 636 | 48 | 90.2 MB | 212 MB |
+
+  Also: walk route game zone 5.1 ms avg (other routes 0.2-0.6 ms); actor update 3.5 ms on frame 1; the walk route
+  timed out before its last waypoint (as in Vita3K; T-P2); after the routes (interactive, Whiterun plains, HUD on)
+  frames settled at 58 ms avg. 0 allocation failures; 2 budget stalls and 6 stream stalls in the flythrough.
+- **Decision:** the slice is **GPU-bound on hardware: ~35-44 ms GPU per frame vs 8.5-19 ms CPU**, so 30 fps is missed
+  in 3 of 4 routes (vsync interval 2 turns a 35-44 ms frame into 50 ms). Microbenchmark costs (vertex ~6.8 ms for
+  600k tris, draws ~2 ms, scenes ~0.5 ms) leave ~25-35 ms unexplained -> fragment shading / alpha-test fill is the
+  prime suspect. Next: T-E5 GPU attribution matrix on hardware (per-feature toggles at fixed poses) before
+  optimising; GPU memory nearly full in the flythrough (96 MB pools) -> budget review; gfx submit p95 ~40 ms in
+  fly/vista (likely CPU blocking on the GPU) and the 5 ms game zone in the walk route need investigation. W2 (tree
+  LOD cards, grass, water; merged after this build) adds alpha-tested fill and must be measured on hardware before
+  its defaults stay on.
