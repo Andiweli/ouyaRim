@@ -917,6 +917,8 @@ static struct {
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
+static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
+static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
 /* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
  * emulator runs start next to a fight (e.g. "21300 -33600" = the wolf on the road north of Riverwood); view 3 = third
@@ -1150,6 +1152,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
             c->flags |= OSK_CBT_F_DEAD;
             osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
             CB.kills++;
+            quest_on_kill(c->ref_id, 0x14u); /* Q3: dead flag, OnDeath, story manager KILL event */
         } else if (r.stagger || power) {
             osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
         }
@@ -1294,6 +1297,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && nm < OSK_HUD_MAX_MARKERS && d > 1.f)
             CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
     }
+    nm += quest_markers(CB.markers + nm, OSK_HUD_MAX_MARKERS - nm); /* Q3: quest objective targets */
     /* HUD */
     CB.enemy_t += dt;
     if ((CB.frame % 30) == 1) {
@@ -1432,10 +1436,91 @@ static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
         if (osk_actors_debug_info(i, &ai) && ai.ref_id == ref) { memcpy(pos, ai.pos, 12); return 1; }
     return 0;
 }
-static int app_ref_state(void *user, u32 form) { /* W2: quest-disabled refs hide in the world */
+static int app_ref_state(void *user, u32 form) { /* W2 + Q3: script enable state (-1 default, 0 enabled, 1 disabled) */
     (void)user;
     const OskQuestSys *qs = osk_quest_app_sys();
-    return qs && osk_quest_ref_disabled(qs, form) ? 1 : -1;
+    return qs ? osk_quest_ref_enable_state(qs, form) : -1;
+}
+/* ---- Q3: quest <-> world (positions, actor ref state, player location + CLOC, clock, kills, compass markers) */
+static struct {
+    OskQuestTarget targets[OSK_HUD_MAX_MARKERS];
+    u32 ntargets, frame;
+    u32 location;      /* player LCTN last sent to the story manager */
+    int location_set;
+} Q3;
+static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
+    if (!dialogue_actor_pos(user, ref, pos)) return 0;
+    *world = DR.interior ? 0 : DR.cur_world;
+    *cell = DR.interior ? DR.interior_cell : 0;
+    return 1;
+}
+static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
+    (void)user;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return;
+    out->enable = (s8)osk_quest_ref_enable_state(qs, ref);
+    f32 rot[3];
+    if (osk_quest_ref_moved(qs, ref, out->pos, rot, &out->world, &out->cell)) {
+        out->moved = 1;
+        out->heading = rot[2];
+    }
+}
+/* Player LCTN: XLCN of the cell under the player (OSKX side table, else the soundscape cell table). Returns 0 when the
+ * cell is not ready yet (unknown). */
+static int q3_player_location(u32 *loc) {
+    const OskWorldCell *cells[64];
+    u32 n = osk_world_ready_cells(cells, 64);
+    s32 gx = (s32)floorf(A.player.pos[0] / OSK_CELL_SIZE), gy = (s32)floorf(A.player.pos[1] / OSK_CELL_SIZE);
+    for (u32 i = 0; i < n; i++) {
+        const OskWorldCell *c = cells[i];
+        int here = DR.interior ? (c->interior && c->form_id == DR.interior_cell) : (!c->interior && c->grid_x == gx && c->grid_y == gy);
+        if (!here) continue;
+        *loc = c->ext && c->ext->location ? c->ext->location
+                                          : osk_soundscape_cell_location(DR.cur_world, gx, gy, DR.interior ? DR.interior_cell : 0);
+        return 1;
+    }
+    return 0;
+}
+static void quest_on_kill(u32 victim, u32 killer) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_killed(qs, victim, killer);
+}
+static u32 quest_markers(OskHudMarker *out, u32 cap) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return 0;
+    if ((Q3.frame++ % 30u) == 0) Q3.ntargets = osk_quest_active_targets(qs, Q3.targets, OSK_HUD_MAX_MARKERS);
+    u32 n = 0;
+    for (u32 i = 0; i < Q3.ntargets && n < cap; i++) {
+        const OskQuestTarget *t = &Q3.targets[i];
+        if (!t->in_player_space) continue;
+        f32 dx = t->pos[0] - A.player.pos[0], dy = t->pos[1] - A.player.pos[1];
+        if (dx * dx + dy * dy < 1.f) continue;
+        out[n].bearing = atan2f(dx, dy);
+        out[n++].kind = OSK_HUD_MARK_QUEST;
+    }
+    return n;
+}
+static void quest_world_frame(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return;
+    u32 world = DR.interior ? 0 : DR.cur_world, cell = DR.interior ? DR.interior_cell : 0;
+    osk_quest_set_player_space(world, cell);
+    osk_dialogue_set_listener(A.player.pos, world, cell);
+    if (A.env_ok) { /* GameHour/GameDay/GameDaysPassed follow the env clock; scripts setting them move the clock */
+        double d = (double)A.env.day + A.env.hour / 24.0;
+        if (osk_quest_sys_sync_clock(qs, &d)) {
+            u32 day = (u32)floor(d);
+            osk_env_set_time(&A.env, (f32)((d - (double)day) * 24.0), day);
+        }
+    }
+    u32 loc = 0;
+    if (DR.phase == OSK_APP_TRANSITION_NONE && (A.frame_index % 10u) == 0 && q3_player_location(&loc) &&
+        (!Q3.location_set || loc != Q3.location)) {
+        u32 old = Q3.location_set ? Q3.location : 0;
+        Q3.location = loc;
+        Q3.location_set = 1;
+        osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
+    }
 }
 static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
 static void quest_step(f32 dt, const OskInput *in) {
@@ -1448,6 +1533,10 @@ static void quest_step(f32 dt, const OskInput *in) {
         qc.timescale = A.cfg.timescale;
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
         osk_world_set_ref_state_fn(app_ref_state, NULL);
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL}; /* Q3 */
+        osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
+        osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
+        memset(&Q3, 0, sizeof Q3);
         OskDialogueConfig dc;
         osk_dialogue_default_config(&dc);
         dc.actor_position = dialogue_actor_pos;
@@ -1456,6 +1545,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         return;
     }
     OSK_ZONE_BEGIN("quest");
+    quest_world_frame(); /* Q3 */
     osk_quest_update(dt, A.player.pos, 1500);
     OSK_ZONE_END();
     OskDialogueInput di;
@@ -1945,30 +2035,6 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     return size;
 }
 
-/* Interim workaround (interface request to Q1): osk_quest_load only re-applies the globals that differed from the
- * record when the save was made, so globals changed after the save would survive a load. Reset every global to its
- * GLOB record value first (records.osk 'GLOB' table, 8 KB, read once). */
-static void save_reset_globals(OskQuestSys *qs) {
-    static void *glob;
-    static u32 glob_size;
-    if (!glob) {
-        OskPak *pak = NULL;
-        const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('G', 'L', 'O', 'B'), 0), &pak);
-        if (!e || e->size < sizeof(OskRecTableHeader) || !(glob = malloc(e->size))) return;
-        if (osk_pak_read_sync(pak, e, 0, glob, e->size) != (s64)e->size) { free(glob); glob = NULL; return; }
-        glob_size = e->size;
-    }
-    const OskRecTableHeader *h = (const OskRecTableHeader *)glob;
-    if (h->magic != OSK_RECORDS_MAGIC || h->row_size < sizeof(OskRecGlob) ||
-        (u64)h->keys_offset + h->count * 4ull > glob_size || (u64)h->rows_offset + (u64)h->count * h->row_size > glob_size)
-        return;
-    const u32 *keys = (const u32 *)((const u8 *)glob + h->keys_offset);
-    for (u32 i = 0; i < h->count; i++) {
-        const OskRecGlob *g = (const OskRecGlob *)((const u8 *)glob + h->rows_offset + (size_t)i * h->row_size);
-        if (osk_quest_global(qs, keys[i]) != g->value) osk_quest_set_global(qs, keys[i], g->value);
-    }
-}
-
 OskResult osk_app_load_state(const void *data, u32 size) {
     u64 t0 = osk_time_us();
     OskSaveImage img;
@@ -1995,7 +2061,6 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         return OSK_ERR_NOT_FOUND;
     }
     OskQuestSys *qs = osk_quest_app_sys();
-    if (qs && qp) save_reset_globals(qs);
     if (qs && qp && osk_quest_load(qs, qp, qsz) != OSK_OK) {
         OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
         r = OSK_ERR_FORMAT;

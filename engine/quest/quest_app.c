@@ -34,7 +34,15 @@ static struct {
     u32 hud_frame;
     u64 instr_total;
     u32 last_us, peak_us;
+    int have_space;      /* Q3: osk_quest_set_player_space called */
+    u32 world, cell;
 } G;
+
+void osk_quest_set_player_space(u32 world, u32 interior_cell) {
+    G.have_space = 1;
+    G.world = world;
+    G.cell = interior_cell;
+}
 
 static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     const OskPakEntry *e = pak ? osk_pak_find(pak, key) : NULL;
@@ -171,7 +179,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
 
 void osk_quest_update(f32 dt, const f32 player_pos[3], u32 budget_us) {
     if (!G.ok) return;
-    osk_quest_sys_set_player(G.qs, player_pos, G.cfg.world_form_id, 0);
+    osk_quest_sys_set_player(G.qs, player_pos, G.have_space ? G.world : G.cfg.world_form_id, G.have_space ? G.cell : 0);
     u64 t0 = osk_time_us();
     G.instr_total += osk_quest_sys_update(G.qs, dt, budget_us);
     G.last_us = (u32)(osk_time_us() - t0);

@@ -1,0 +1,281 @@
+/* Quest <-> world integration (Q3): live positions and actor traits from the game, deaths from combat, the game
+ * clock globals, objective text and quest marker targets. See quest.h ("Q3"). */
+#include "quest/quest_internal.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "core/log.h"
+
+static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
+
+void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns) {
+    if (fns) qs->wf = *fns;
+    else memset(&qs->wf, 0, sizeof qs->wf);
+}
+
+void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out) { *out = qs->q3; }
+
+const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref) {
+    if (!qs->t.npc || !ref) return NULL;
+    if (qs->wf.actor_traits_npc && ref != OSK_PLAYER_REF) {
+        u32 n = qs->wf.actor_traits_npc(qs->wf.user, ref);
+        const OskRecNpc *row = n ? (const OskRecNpc *)osk_rec_find(qs->t.npc, n) : NULL;
+        if (row) return row;
+    }
+    u32 base = osk_q_ref_base(qs, ref);
+    const OskRecNpc *n = base ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    for (int d = 0; n && d < 8; d++) { /* TPLT "use traits" (0x1) */
+        if (!n->template_form || !(n->template_flags & 0x1)) break;
+        const OskRecNpc *t = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
+        if (!t) break;
+        n = t;
+    }
+    return n;
+}
+
+/* ---------------------------------------------------------------- deaths */
+void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
+    RefState *r = osk_q_ref(qs, victim, 1);
+    if (!r || (r->flags & RS_DEAD)) return;
+    r->flags |= RS_DEAD;
+    u32 base = osk_q_ref_base(qs, victim);
+    if (base) {
+        u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
+        if (k) (*k)++;
+    }
+    if (qs->n_ondeath == OSK_SCR_NONE) return;
+    OskScriptValue who = osk_script_obj(killer, 0);
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, victim, 0);
+    osk_script_send_event(qs->vm, osk_script_obj(victim, 0), qs->n_ondeath, &who, 1);
+    /* ReferenceAlias scripts receive the events of the reference they hold */
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == victim)
+                osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_ondeath, &who, 1);
+    }
+}
+
+u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
+    if (!victim) return 0;
+    const RefState *r0 = osk_q_ref(qs, victim, 0);
+    if (r0 && (r0->flags & RS_DEAD)) return 0;
+    osk_q_actor_died(qs, victim, killer);
+    qs->q3.kills++;
+    const OskRecRefLoc *l = osk_q_refl(qs, victim);
+    u32 loc = l && l->location ? l->location : qs->player_location;
+    /* 'KILL' event data (CK "Kill Actor"): R1 killer, R2 victim, L1 location; V1 crime status, V2 relationship rank
+     * (not simulated: 0) */
+    OskStoryEvent ev = {OSK_FOURCC('K', 'I', 'L', 'L'), killer, victim, loc, 0, 0, 0, 0};
+    qs->q3.kill_events++;
+    u32 n = osk_quest_story_event(qs, &ev);
+    qs->q3.kill_quests_started += n;
+    OSK_LOGI("quest: %08x killed by %08x (location %08x): KILL event started %u quests", (unsigned)victim, (unsigned)killer,
+             (unsigned)loc, (unsigned)n);
+    return n;
+}
+
+/* ---------------------------------------------------------------- clock */
+static const u8 k_month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
+static f32 rec_glob(const OskQuestSys *qs, int k, f32 def) {
+    if (qs->clock_glob[k] < 0) return def;
+    const OskRecGlob *g = (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset);
+    return g[qs->clock_glob[k]].value;
+}
+static f32 cur_glob(const OskQuestSys *qs, int k) { return qs->clock_glob[k] >= 0 ? qs->glob_val[qs->clock_glob[k]] : 0.f; }
+static void put_glob(OskQuestSys *qs, int k, f32 v) {
+    if (qs->clock_glob[k] < 0) return;
+    qs->glob_val[qs->clock_glob[k]] = v;
+    qs->clock_written[k] = v;
+}
+
+double osk_quest_game_days(const OskQuestSys *qs) { return qs->game_days; }
+
+int osk_quest_sys_sync_clock(OskQuestSys *qs, double *game_days) {
+    int first = !qs->clock_external, script = 0;
+    qs->clock_external = 1;
+    qs->q3.clock_syncs++;
+    if (!first) {
+        /* scripts wrote the clock (GameHour.SetValue / GameDaysPassed.SetValue): the game follows them */
+        f32 dp = cur_glob(qs, QCLK_DAYS_PASSED), hr = cur_glob(qs, QCLK_HOUR);
+        int dp_w = qs->clock_glob[QCLK_DAYS_PASSED] >= 0 && dp != qs->clock_written[QCLK_DAYS_PASSED];
+        int hr_w = qs->clock_glob[QCLK_HOUR] >= 0 && hr != qs->clock_written[QCLK_HOUR];
+        if (dp_w || hr_w) {
+            double d = dp_w ? (double)dp : *game_days;
+            if (hr_w && hr >= 0.f && hr < 24.f) d = floor(d) + (double)hr / 24.0;
+            if (d < 0) d = 0;
+            qs->q3.clock_script_writes++;
+            OSK_LOGI("quest: scripts set the clock (GameHour %.2f, GameDaysPassed %.3f) -> days %.4f", (double)hr, (double)dp, d);
+            *game_days = d;
+            script = 1;
+            /* write the full calendar for the new time below (counts as ours, not a new script write) */
+        }
+    }
+    double d = *game_days < 0 ? 0 : *game_days;
+    qs->game_days = d;
+    double whole = floor(d);
+    put_glob(qs, QCLK_HOUR, (f32)((d - whole) * 24.0));
+    put_glob(qs, QCLK_DAYS_PASSED, (f32)d);
+    /* calendar: GLOB record date (17 Last Seed 4E 201 in Skyrim.esm) = day 0 of the clock */
+    s32 day = (s32)rec_glob(qs, QCLK_DAY, 17.f), month = (s32)rec_glob(qs, QCLK_MONTH, 7.f), year = (s32)rec_glob(qs, QCLK_YEAR, 201.f);
+    if (month < 0 || month > 11) month = 0;
+    if (day < 1) day = 1;
+    u32 left = whole > 4.0e6 ? 4000000u : (u32)whole;
+    while (left) {
+        u32 room = (u32)(k_month_days[month] - day); /* days until the last day of this month */
+        if (left <= room) { day += (s32)left; break; }
+        left -= room + 1;
+        day = 1;
+        if (++month == 12) { month = 0; year++; }
+    }
+    put_glob(qs, QCLK_DAY, (f32)day);
+    put_glob(qs, QCLK_MONTH, (f32)month);
+    put_glob(qs, QCLK_YEAR, (f32)year);
+    return script;
+}
+
+/* ---------------------------------------------------------------- objectives */
+static const OskRecQust *qrow(const OskQuestSys *qs, u32 quest) {
+    int i = osk_q_index(qs, quest);
+    return i < 0 ? NULL : &qs->qrows[i];
+}
+static const OskRecQuestObjective *objective(const OskQuestSys *qs, const OskRecQust *q, u32 index) {
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8);
+    for (u32 i = 0; i < q->objectives.count; i++) if (o[i].index == index) return &o[i];
+    return NULL;
+}
+
+int osk_quest_objective_text(const OskQuestSys *qs, u32 quest, u32 index, char *buf, u32 cap) {
+    if (!cap) return 0;
+    buf[0] = 0;
+    const OskRecQust *q = qrow(qs, quest);
+    const OskRecQuestObjective *o = q ? objective(qs, q, index) : NULL;
+    if (!o) return 0;
+    osk_q_subst_aliases(qs, quest, osk_q_str(qs, o->text), buf, cap);
+    return 1;
+}
+
+/* Marker of a location (walking up the parents): its world location marker ref, placed in an exterior. */
+static int location_marker(const OskQuestSys *qs, u32 loc, f32 pos[3], u32 *world) {
+    for (int d = 0; loc && qs->t.lctn && d < 12; d++) {
+        const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc);
+        if (!l) return 0;
+        const OskRecRefLoc *m = l->marker ? osk_q_refl(qs, l->marker) : NULL;
+        if (m && m->world && !m->cell) {
+            memcpy(pos, m->pos, 12);
+            *world = m->world;
+            return 1;
+        }
+        loc = l->parent;
+    }
+    return 0;
+}
+
+static int in_player_space(const OskQuestSys *qs, u32 world, u32 cell) {
+    if (qs->player_cell) return cell == qs->player_cell;
+    return !cell && world && world == qs->player_world;
+}
+
+/* Location of a ref for markers: moved refs keep the REFL location when they stay in the same cell. */
+static u32 ref_location(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    return l ? l->location : 0;
+}
+
+static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, OskQuestTarget *t) {
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    const OskRecQuestAlias *al = NULL;
+    u32 fill = 0;
+    for (u32 i = 0; i < q->aliases.count; i++)
+        if ((s32)a[i].id == alias_id) { al = &a[i]; fill = qs->alias_fill[q->aliases.first + i]; break; }
+    if (!al || !fill) return 0;
+    t->alias_ref = fill;
+    t->approx = 0;
+    if (al->kind == OSK_QALIAS_LOC) {
+        if (!location_marker(qs, fill, t->pos, &t->world)) return 0;
+        t->cell = 0;
+        t->approx = 1;
+    } else {
+        if (fill == OSK_PLAYER_REF) return 0;
+        if (osk_quest_ref_disabled(qs, fill)) return 0;
+        const RefState *r = osk_q_ref(qs, fill, 0);
+        if (r && (r->flags & (RS_DEAD | RS_DELETED)) && !(al->flags & OSK_QALIAS_F_ALLOW_DISABLED)) {
+            /* Skyrim still points at bodies; keep dead actors (loot quests), drop deleted refs */
+            if (r->flags & RS_DELETED) return 0;
+        }
+        int live = qs->wf.ref_position && qs->wf.ref_position(qs->wf.user, fill, t->pos, &t->world, &t->cell);
+        if (!live && !osk_q_ref_loc(qs, fill, t->pos, NULL, &t->world, &t->cell)) return 0;
+        if (!in_player_space(qs, t->world, t->cell)) {
+            /* not in the player's space: point at its location's world marker (Skyrim points at the door; we have
+             * no door graph for markers yet) */
+            f32 p[3];
+            u32 w = 0;
+            if (location_marker(qs, ref_location(qs, fill), p, &w)) {
+                memcpy(t->pos, p, 12);
+                t->world = w;
+                t->cell = 0;
+                t->approx = 1;
+            }
+        }
+    }
+    t->in_player_space = (u8)in_player_space(qs, t->world, t->cell);
+    return 1;
+}
+
+u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+    const OskRecQust *q = qrow(qs, quest);
+    const OskRecQuestObjective *o = q ? objective(qs, q, index) : NULL;
+    if (!o || !cap) return 0;
+    const OskRecQuestTarget *tg = (const OskRecQuestTarget *)osk_q_list(qs->t.qust, q->targets, 2);
+    const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+    const OskRecQuestTargetCond *tc = qc ? (const OskRecQuestTargetCond *)osk_rec_list(qs->t.qcnd, qc->targets, 4) : NULL;
+    u32 n = 0;
+    for (u32 k = 0; k < o->target_count && n < cap; k++) {
+        u32 ti = o->target_first + k;
+        if (ti >= q->targets.count) break;
+        /* QSTA target conditions (CTDA after QSTA), run on the target ref */
+        int pass = 1;
+        for (u32 c = 0; tc && c < qc->targets.count; c++)
+            if (tc[c].objective == index && tc[c].target == k) {
+                u32 subj = osk_quest_alias_ref(qs, quest, (u32)tg[ti].alias);
+                OskCondCtx ctx = {quest, subj, OSK_PLAYER_REF, NULL, 0, 0};
+                pass = osk_quest_cond_eval(qs, tc[c].cond, &ctx);
+                break;
+            }
+        if (!pass) continue;
+        OskQuestTarget *t = &out[n];
+        memset(t, 0, sizeof *t);
+        t->quest = quest;
+        t->objective = index;
+        if (resolve_target(qs, q, tg[ti].alias, t)) n++;
+    }
+    return n;
+}
+
+u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
+    u32 hud_quest = 0;
+    char tmp[8];
+    osk_quest_active_objective(qs, tmp, sizeof tmp, &hud_quest);
+    u32 n = 0;
+    for (int pass = 0; pass < 2 && n < cap; pass++) {
+        for (u32 qi = 0; qi < qs->nquest && n < cap; qi++) {
+            u32 quest = qs->qkeys[qi];
+            if (!(qs->qstate[qi].flags & QS_RUNNING) || (pass == 0) != (quest == hud_quest)) continue;
+            const OskRecQust *q = &qs->qrows[qi];
+            if (!q->targets.count) continue;
+            const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8);
+            for (u32 i = 0; i < q->objectives.count && n < cap; i++) {
+                u8 s = qs->obj_state[q->objectives.first + i];
+                if (!(s & OSK_QOBJ_DISPLAYED) || (s & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+                u32 got = osk_quest_objective_targets(qs, quest, o[i].index, out + n, cap - n);
+                for (u32 k = 0; k < got; k++) out[n + k].active = (u8)(quest == hud_quest);
+                n += got;
+            }
+        }
+    }
+    return n;
+}

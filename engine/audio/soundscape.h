@@ -60,6 +60,10 @@ int osk_soundscape_table_valid(const void *table, u32 size);
 void osk_soundscape_on_cell_attached(u32 cell_form_id);
 void osk_soundscape_on_cell_detached(u32 cell_form_id);
 
+/* Q3: XLCN location (LCTN form id) of a cell from the OSSC cell table: interior_cell != 0 -> that interior, else the
+ * exterior cell (world, gx, gy). 0 when the table has no such cell or the cell has no location. */
+u32 osk_soundscape_cell_location(u32 world, s32 gx, s32 gy, u32 interior_cell);
+
 /* Havok material CRC of triangle `tri` of one OSKH part (osk/collision.h OskColShapeExt), 0 if the part
  * has no extension. For the game's ground probe once it reports the hit part and triangle. */
 u32 osk_soundscape_colshape_material(const void *part, u32 part_size, u32 tri);

@@ -214,7 +214,9 @@ static void free_detail_memory(CellSlot *s) {
  * (W2: world_enable.c masks the disabled ones per frame). */
 static inline int ref_renderable(const OskCellRef *r) {
     if ((r->flags & OSK_REFF_MARKER) || !(r->sphere[3] > 0)) return 0;
-    return !(r->flags & OSK_REFF_DISABLED) || (r->flags & OSK_REFF_ENABLE_PARENT);
+    /* Q3: with a quest state source, initially-disabled persistent refs can be enabled by scripts (masked until then) */
+    return !(r->flags & OSK_REFF_DISABLED) || (r->flags & OSK_REFF_ENABLE_PARENT) ||
+           ((r->flags & OSK_REFF_PERSISTENT) && we_has_state_fn());
 }
 
 /* A batch whose meshes are missing / failed: acquire the individual meshes of its refs and draw them instead. */

@@ -295,6 +295,14 @@ static const OskSscCell *find_int_cell(u32 form)
     return lo < S.cell_count && S.cells[lo].world == 0 && S.cells[lo].form_id == form ? &S.cells[lo] : NULL;
 }
 
+u32 osk_soundscape_cell_location(u32 world, s32 gx, s32 gy, u32 interior_cell)
+{
+    if (!S.cells || !S.cell_count)
+        return 0;
+    const OskSscCell *c = interior_cell ? find_int_cell(interior_cell) : find_ext_cell(world, gx, gy);
+    return c ? c->location : 0;
+}
+
 static u32 ref_at(u32 i) { return i < S.ref_count ? S.refs[i] : OSK_SSC_NONE; }
 
 static u64 hour_bit(f32 hour)

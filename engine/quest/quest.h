@@ -182,6 +182,68 @@ void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out);
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
 
+/* ---- Q3: world integration ---- */
+/* Three-state enable state set by scripts (Enable/Disable, initially-disabled aliases), following enable parents:
+ * OSK_QREF_DEFAULT = nothing set anywhere in the chain (the converter's initial state applies), ENABLED = scripts
+ * enabled it (overrides an initially-disabled ref), DISABLED = scripts disabled (or deleted) it. */
+enum { OSK_QREF_DEFAULT = -1, OSK_QREF_ENABLED = 0, OSK_QREF_DISABLED = 1 };
+int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref);
+/* Position set by scripts (MoveTo / SetPosition / PlaceAtMe): 1 and the outputs when the ref was moved, else 0
+ * (unlike osk_quest_ref_position, no fallback to the placement). rot = radians (Z = heading). */
+int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
+
+/* Live world state the quest system asks the game for (all optional; set after create, kept across hook changes). */
+typedef struct OskQuestWorldFns {
+    /* Current position of a loaded reference (actors walk). Return 1 when known. world = exterior world (0 in
+     * interiors), cell = interior cell (0 outside). */
+    int (*ref_position)(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell);
+    /* NPC_ whose traits (race, sex, voice type) the actor uses: levelled actors / LVLN traits templates resolved
+     * (app: osk_actors_traits_npc). 0 = unknown -> REFL base + TPLT walk. */
+    u32 (*actor_traits_npc)(void *user, u32 ref);
+    void *user;
+} OskQuestWorldFns;
+void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
+
+/* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
+ * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 killer,
+ * R2 victim, L1 the victim's location (player location fallback)). Returns the quests the event started; a victim
+ * that is already dead does nothing. */
+u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer);
+
+/* Game clock <-> GameHour / GameDay / GameMonth / GameYear / GameDaysPassed globals and GetCurrentGameTime.
+ * *game_days = days passed (day + hour / 24, the env clock). If scripts wrote GameHour or GameDaysPassed since the
+ * last call, *game_days receives the time they asked for and 1 is returned (the caller moves its clock); otherwise
+ * the globals are set from *game_days (calendar advanced from the GLOB record values with Skyrim's month lengths)
+ * and 0 is returned. Once called, osk_quest_sys_update no longer advances game time itself. */
+int osk_quest_sys_sync_clock(OskQuestSys *qs, double *game_days);
+double osk_quest_game_days(const OskQuestSys *qs);
+
+/* Objectives with alias names substituted (<Alias=X> -> the filled NPC's / location's name, else the alias name). */
+int osk_quest_objective_text(const OskQuestSys *qs, u32 quest, u32 objective, char *buf, u32 cap);
+/* Quest marker targets. pos/world/cell = where the marker points: the live actor position (world fns), the moved or
+ * placed position, or, when the target is not in the player's worldspace/interior, the world location marker of
+ * its location (approx = 1). in_player_space = 1 when pos is in the player's current world (exterior) or cell. */
+typedef struct OskQuestTarget {
+    u32 quest, objective;
+    u32 alias_ref;      /* filled alias (ref or location) */
+    f32 pos[3];
+    u32 world, cell;
+    u8 approx, in_player_space, active; /* active: the HUD objective's quest */
+    u8 pad;
+} OskQuestTarget;
+/* Targets of one objective (target conditions from QCND evaluated; unfilled / disabled / dead aliases skipped). */
+u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
+/* Targets of every displayed, open objective of running quests; the HUD objective's quest first. */
+u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap);
+
+typedef struct OskQuestQ3Stats {
+    u32 kills, kill_events, kill_quests_started;
+    u32 loc_changes, loc_quests_started;
+    u32 clock_syncs, clock_script_writes;
+    u32 loads, vm_resets;
+} OskQuestQ3Stats;
+void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out);
+
 typedef struct OskQuestStats {
     u32 quests, quests_running, quests_started, stages_set, fragments_started, objectives_shown, objectives_done;
     u32 aliases_filled, refs_used, values_used, presentation_calls, scenes_instant;
@@ -209,8 +271,11 @@ typedef struct OskQuestAppConfig {
 } OskQuestAppConfig;
 void osk_quest_app_default_config(OskQuestAppConfig *cfg);
 OskResult osk_quest_init(const OskQuestAppConfig *cfg);
-/* Per frame: player position + world, scripts run for at most budget_us (app: 1500). */
+/* Per frame: player position + world, scripts run for at most budget_us (app: 1500). Uses the world/cell given to
+ * osk_quest_set_player_space (default: cfg.world_form_id, exterior). */
 void osk_quest_update(f32 dt, const f32 player_pos[3], u32 budget_us);
+/* Q3: the player's worldspace (0 in interiors) and interior cell (0 outside) for the following updates. */
+void osk_quest_set_player_space(u32 world, u32 interior_cell);
 const char *osk_quest_hud_text(void); /* one line ("" when nothing to show) */
 OskQuestSys *osk_quest_app_sys(void);
 OskScriptVM *osk_quest_app_vm(void);

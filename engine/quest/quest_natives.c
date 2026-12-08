@@ -438,14 +438,7 @@ static int a_is_dead(OskScriptCall *c, void *u) {
 static int a_kill(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = sref(qs, c);
-    RefState *r = osk_q_ref(qs, f, 1);
-    if (r && !(r->flags & RS_DEAD)) {
-        r->flags |= RS_DEAD;
-        if (qs->n_ondeath != OSK_SCR_NONE) {
-            OskScriptValue killer = osk_script_obj(aref(qs, c, 0), 0);
-            osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_ondeath, &killer, 1);
-        }
-    }
+    osk_q_actor_died(qs, f, aref(qs, c, 0)); /* Q3: shared with combat kills (also OnDeath on alias scripts) */
     return done(c);
 }
 static int a_resurrect(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_DEAD, 0); }

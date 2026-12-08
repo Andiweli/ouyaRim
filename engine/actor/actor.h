@@ -160,6 +160,23 @@ void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
 /* Forgets killed actors and clears combat state (debug / new game). */
 void osk_actors_revive_all(void);
 
+/* ---- Quest reference state (Agent Q3; app wires engine/quest, actor does not depend on it) ----
+ * enable: -1 default (ACHR initially-disabled flag applies), 0 enabled by a script, 1 disabled by a script.
+ * moved: a script moved the actor (MoveTo/SetPosition): pos/heading in world (exterior, cell 0) or interior cell.
+ * Spawning skips disabled actors, spawns script-enabled initially-disabled placements, places moved actors at the
+ * quest position; loaded actors are re-checked every 15 updates (disabled -> despawn, moved -> teleport, moved to
+ * another location -> despawn). Not covered yet: actors moved INTO the current location from another one, and
+ * scheduled actors that start disabled (no low-simulation state is created for them). */
+typedef struct OskActorRefState {
+    s8 enable;
+    u8 moved;
+    u8 pad[2];
+    f32 pos[3], heading;
+    u32 world, cell;
+} OskActorRefState;
+typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out);
+void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
+
 #ifdef __cplusplus
 }
 #endif

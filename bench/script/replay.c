@@ -82,6 +82,46 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
     return 0;
 }
 
+#include "asset/pak.h"
+#include "audio/audio.h"
+#include <osk/actors.h>
+
+/* Same voice-type source as the app (osk_actors_traits_npc): ACHR.npc -> NPCA.traits_npc from actor_records.osk.
+ * Used by the dialogue module and (Q3) by the quest conditions (GetIsVoiceType/GetIsRace/GetIsSex via the world fns). */
+static void *g_achr, *g_npca;
+static void *load_table(OskPak *p, u32 fourcc) {
+    const OskPakEntry *e = p ? osk_pak_find(p, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
+    void *m = e ? malloc(e->size) : NULL;
+    if (m && osk_pak_read_sync(p, e, 0, m, e->size) != (s64)e->size) { free(m); m = NULL; }
+    return m;
+}
+static u32 replay_traits_npc(void *user, u32 ref) {
+    (void)user;
+    const OskRecActorRef *r = g_achr ? (const OskRecActorRef *)osk_rec_find(g_achr, ref) : NULL;
+    if (!r || !r->npc) return 0;
+    const OskRecNpcLook *l = g_npca ? (const OskRecNpcLook *)osk_rec_find(g_npca, r->npc) : NULL;
+    return l && l->traits_npc ? l->traits_npc : r->npc;
+}
+static void replay_actor_tables(const char *data_root) {
+    char ap[512];
+    snprintf(ap, sizeof ap, "%sactor_records.osk", data_root);
+    OskPak *arp = osk_pak_mount(ap);
+    g_achr = load_table(arp, OSK_FOURCC('A', 'C', 'H', 'R'));
+    g_npca = load_table(arp, OSK_FOURCC('N', 'P', 'C', 'A'));
+    if (arp) osk_pak_unmount(arp);
+}
+static void replay_actor_tables_free(void) {
+    free(g_achr);
+    free(g_npca);
+    g_achr = g_npca = NULL;
+}
+static void replay_world_fns(OskQuestSys *qs) {
+    OskQuestWorldFns wf;
+    memset(&wf, 0, sizeof wf);
+    wf.actor_traits_npc = replay_traits_npc;
+    osk_quest_sys_set_world_fns(qs, &wf);
+}
+
 int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     memset(res, 0, sizeof *res);
     OskQuestAppConfig ac;
@@ -111,9 +151,12 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     memset(&hk, 0, sizeof hk);
     hk.stage = on_stage;
     osk_quest_sys_set_hooks(qs, &hk);
+    replay_actor_tables(rc->data_root);
+    replay_world_fns(qs);
     OskDialogueConfig dc;
     osk_dialogue_default_config(&dc);
     dc.use_audio = 0;
+    dc.actor_traits_npc = replay_traits_npc;
     osk_dialogue_init(qs, &dc);
     g_npicked = 0;
     /* frame 0: start-game quests already queued their OnInit; start the target */
@@ -223,6 +266,14 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                  res->scenes_finished, res->scene_lines, res->scene_timeouts, res->alias_cond_filled, res->alias_cond_failed,
                  res->alias_fill_us_max, res->alias_event_filled, res->cond_evals, res->cond_unknown, res->story_events,
                  res->story_started);
+        OskQuestQ3Stats q3;
+        osk_quest_q3_stats(qs, &q3);
+        res->scene_heard = ds.scene_heard;
+        res->scene_unheard = ds.scene_unheard;
+        OSK_LOGI("replay Q3: scene lines heard %u, silent %u (no listener in the replay: every line counts as heard) | kills %u "
+                 "(KILL events %u, quests started %u) | location changes %u (quests started %u) | clock syncs %u",
+                 ds.scene_heard, ds.scene_unheard, q3.kills, q3.kill_events, q3.kill_quests_started, q3.loc_changes,
+                 q3.loc_quests_started, q3.clock_syncs);
     }
     res->other_quest_stages = g_log.other_stages;
     if (frame_us && f) {
@@ -282,6 +333,12 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         char obj[160];
         u32 oq = 0;
         if (osk_quest_active_objective(qs, obj, sizeof obj, &oq)) OSK_LOGI("  active objective (%s): %s", osk_quest_edid(qs, oq), obj);
+        OskQuestTarget tg[8];
+        u32 nt = osk_quest_active_targets(qs, tg, 8);
+        for (u32 i = 0; i < nt; i++)
+            OSK_LOGI("  target %s obj %u: ref %08x at (%.0f %.0f %.0f) world %08x cell %08x%s", osk_quest_edid(qs, tg[i].quest),
+                     (unsigned)tg[i].objective, (unsigned)tg[i].alias_ref, (double)tg[i].pos[0], (double)tg[i].pos[1],
+                     (double)tg[i].pos[2], (unsigned)tg[i].world, (unsigned)tg[i].cell, tg[i].approx ? " (location marker)" : "");
     }
     /* save/load round trip (correctness): the blob must load back into the same system */
     if (rc->save_check) {
@@ -297,6 +354,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     }
     osk_dialogue_shutdown();
     osk_quest_shutdown();
+    replay_actor_tables_free();
     return 0;
 }
 
@@ -357,26 +415,6 @@ int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *res)
  * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path, which voice pak holds it
  * and the line length (clip duration from the audio module, H3). The audio module runs unthreaded (no device) with
  * voices.osk + voices_generic.osk mounted, so durations are the runtime's own lookup. */
-#include "asset/pak.h"
-#include "audio/audio.h"
-#include <osk/actors.h>
-
-/* Same voice-type source as the app (osk_actors_traits_npc): ACHR.npc -> NPCA.traits_npc from actor_records.osk. */
-static void *g_achr, *g_npca;
-static void *load_table(OskPak *p, u32 fourcc) {
-    const OskPakEntry *e = p ? osk_pak_find(p, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
-    void *m = e ? malloc(e->size) : NULL;
-    if (m && osk_pak_read_sync(p, e, 0, m, e->size) != (s64)e->size) { free(m); m = NULL; }
-    return m;
-}
-static u32 replay_traits_npc(void *user, u32 ref) {
-    (void)user;
-    const OskRecActorRef *r = g_achr ? (const OskRecActorRef *)osk_rec_find(g_achr, ref) : NULL;
-    if (!r || !r->npc) return 0;
-    const OskRecNpcLook *l = g_npca ? (const OskRecNpcLook *)osk_rec_find(g_npca, r->npc) : NULL;
-    return l && l->traits_npc ? l->traits_npc : r->npc;
-}
-
 int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     OskQuestAppConfig ac;
     osk_quest_app_default_config(&ac);
@@ -396,14 +434,8 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
         voices[i] = osk_pak_mount(vp);
         if (voices[i] && audio) osk_audio_mount(vp);
     }
-    {
-        char ap[512];
-        snprintf(ap, sizeof ap, "%sactor_records.osk", data_root);
-        OskPak *arp = osk_pak_mount(ap);
-        g_achr = load_table(arp, OSK_FOURCC('A', 'C', 'H', 'R'));
-        g_npca = load_table(arp, OSK_FOURCC('N', 'P', 'C', 'A'));
-        if (arp) osk_pak_unmount(arp);
-    }
+    replay_actor_tables(data_root);
+    replay_world_fns(qs);
     OskDialogueConfig dc;
     osk_dialogue_default_config(&dc);
     dc.use_audio = 0;
@@ -418,6 +450,11 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     if (!actor) { printf("no actor named %s\n", name); osk_dialogue_shutdown(); osk_quest_shutdown(); return -1; }
     printf("talk: %s = ACHR %08x, voice type %08x (quest REFL walk %08x)\n", name, (unsigned)actor,
            (unsigned)osk_dialogue_voice_type(actor), (unsigned)osk_quest_voice_type(qs, actor));
+    {   /* Q3: the player stands next to the actor (scene lines within hearing range are voiced) */
+        f32 lp[3];
+        u32 lw = 0, lc = 0;
+        if (osk_quest_ref_position(qs, actor, lp, &lw, &lc)) osk_dialogue_set_listener(lp, lw, lc);
+    }
     u64 t0 = osk_time_us();
     int ok = osk_dialogue_begin(actor);
     printf("talk: begin %d in %u us (HOST)\n", ok, (unsigned)(osk_time_us() - t0));
@@ -469,12 +506,11 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
             printf("talk: running %s stage %d\n", osk_quest_edid(qs, forms[i]), osk_quest_get_stage(qs, forms[i]));
     printf("talk: lines %u (timed by clip %u, by text %u), topic list max %u us, greeting pick max %u us (HOST)\n", ds.lines,
            ds.timed_by_clip, ds.timed_by_text, ds.list_us_max, ds.pick_us_max);
+    printf("talk: scene lines heard %u, silent %u (listener at the actor)\n", ds.scene_heard, ds.scene_unheard);
     for (int i = 0; i < 2; i++)
         if (voices[i]) osk_pak_unmount(voices[i]);
     if (audio) osk_audio_shutdown();
-    free(g_achr);
-    free(g_npca);
-    g_achr = g_npca = NULL;
+    replay_actor_tables_free();
     osk_dialogue_shutdown();
     osk_quest_shutdown();
     return 0;

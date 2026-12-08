@@ -101,6 +101,10 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
         const OskRecGlob *g = (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset);
         for (u32 i = 0; i < ng; i++) qs->glob_val[i] = g[i].value;
     }
+    for (int k = 0; k < 6; k++) { /* Skyrim.esm GameYear 0x35 .. TimeScale 0x3A (verified against the ESM) */
+        const OskRecGlob *row = qs->t.glob ? (const OskRecGlob *)osk_rec_find(qs->t.glob, 0x35u + (u32)k) : NULL;
+        qs->clock_glob[k] = row ? (s32)(row - (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset)) : -1;
+    }
     qs->next_dyn = OSK_DYN_REF_BASE;
     qs->game_days = cfg->start_game_days;
     qs->st.quests = qs->nquest;
@@ -263,6 +267,30 @@ int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *worl
     return osk_q_ref_loc(qs, ref, pos, NULL, world, cell);
 }
 
+int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) {
+    int invert = 0;
+    for (int depth = 0; ref && depth < 8; depth++) {
+        const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+        if (r && (r->flags & RS_DELETED)) return invert ? OSK_QREF_ENABLED : OSK_QREF_DISABLED;
+        if (r && (r->flags & RS_DISABLED_SET)) return ((r->flags & RS_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
+        const OskRecRefLoc *l = osk_q_refl(qs, ref);
+        if (!l || !l->enable_parent) return OSK_QREF_DEFAULT;
+        invert ^= (int)(l->enable_flags & 1); /* child = parent XOR opposite */
+        ref = l->enable_parent;
+    }
+    return OSK_QREF_DEFAULT;
+}
+
+int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
+    const RefState *r = ref == OSK_PLAYER_REF ? NULL : osk_q_ref((OskQuestSys *)qs, ref, 0);
+    if (!r || !(r->flags & RS_MOVED)) return 0;
+    if (pos) memcpy(pos, r->pos, 12);
+    if (rot) memcpy(rot, r->rot, 12);
+    if (world) *world = r->world;
+    if (cell) *cell = r->cell;
+    return 1;
+}
+
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref) {
     u32 f = qs->next_dyn++;
     RefState *r = osk_q_ref(qs, f, 1);
@@ -280,7 +308,7 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
 }
 
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
-    qs->game_days += (double)dt * qs->cfg.timescale / 86400.0;
+    if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
     osk_quest_scenes_update(qs, dt);
     return osk_script_run(qs->vm, dt, budget_us, 0);
 }
@@ -592,7 +620,7 @@ static const char *alias_display(const OskQuestSys *qs, u32 quest, const char *a
     return NULL;
 }
 
-static void subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap) {
+void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap) {
     u32 o = 0;
     while (*in && o + 1 < cap) {
         if (*in == '<') {
@@ -637,7 +665,7 @@ int osk_quest_active_objective(const OskQuestSys *qs, char *buf, u32 cap, u32 *q
     int i = obj_index(qs, q, obj);
     if (i < 0) return 0;
     const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8) + i;
-    subst_aliases(qs, quest, osk_q_str(qs, o->text), buf, cap);
+    osk_q_subst_aliases(qs, quest, osk_q_str(qs, o->text), buf, cap);
     if (quest_out) *quest_out = quest;
     return 1;
 }
@@ -791,7 +819,18 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     QR r = {(const u8 *)data, size, 0, 0};
     if (qr32(&r) != QSAVE_MAGIC || qr32(&r) != QSAVE_VERSION) return OSK_ERR_FORMAT;
     if (qr32(&r) > size) return OSK_ERR_FORMAT;
-    /* reset dynamic state */
+    /* reset dynamic state: quests, ref/value stores, running scenes, globals (back to their GLOB record values, so
+     * globals changed after the save do not survive), the story event in flight, then the script VM (instances,
+     * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
+    memset(qs->scenes, 0, sizeof qs->scenes);
+    qs->cur_event = NULL;
+    if (qs->t.glob) {
+        const OskRecGlob *g = (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset);
+        for (u32 i = 0, ng = hdr(qs->t.glob)->count; i < ng; i++) qs->glob_val[i] = g[i].value;
+    }
+    osk_script_reset(qs->vm);
+    qs->q3.loads++;
+    qs->q3.vm_resets++;
     memset(qs->qstate, 0, (size_t)qs->nquest * sizeof(QState));
     memset(qs->stage_done, 0, lists_entries(qs->t.qust, 4) / 8 + 1);
     memset(qs->obj_state, 0, lists_entries(qs->t.qust, 8));
@@ -837,6 +876,8 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
         qr(&r, &v, 4);
         osk_quest_set_global(qs, gf, v);
     }
+    /* the saved clock globals are the saved clock (the caller restores its clock too): not a script write */
+    for (int k = 0; k < 6; k++) qs->clock_written[k] = qs->clock_glob[k] >= 0 ? qs->glob_val[qs->clock_glob[k]] : 0.f;
     u32 nref = qr32(&r);
     for (u32 i = 0; i < nref && !r.bad; i++) {
         RefState rs;

@@ -8,7 +8,8 @@
  *
  * The UI never performs game actions itself: osk_ui_update returns an OskUiEvent and the caller (main glue) runs
  * it (save/load through engine/save + osk_app_*). Journal and map data come from records.osk tables streamed
- * asynchronously by ui_records.c (QUST/STRP kept for the journal, LCTN/REFL reduced to map markers).
+ * asynchronously by ui_records.c (STRP/LCTN/REFL reduced to map markers, then freed); the journal reads the quest
+ * module's QUST/STRP tables and objective text API (Q3).
  * Game thread only. */
 #ifndef OSK_UI_H
 #define OSK_UI_H
@@ -95,7 +96,7 @@ u32 osk_ui_settings_image(void *buf, u32 cap);
 int osk_ui_settings_from_image(const void *data, u32 size);
 
 /* ---- records-backed data (ui_records.c) ---- */
-/* Starts streaming QUST/STRP/LCTN/REFL from the mounted records.osk (call after the app has initialised the
+/* Starts streaming STRP/LCTN/REFL (map markers) from the mounted records.osk (call after the app has initialised the
  * stream system). Returns 0 if records.osk is not mounted. Completion runs inside osk_stream_pump. */
 int osk_ui_records_load(void);
 int osk_ui_records_ready(void);

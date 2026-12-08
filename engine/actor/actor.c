@@ -233,6 +233,8 @@ typedef struct Actor {
     f32 furn_from[3], furn_from_h; /* enter start / exit end pose */
     f32 furn_t, furn_timer, furn_w;
     u8 furn_clip;                  /* FC_* playing */
+    u8 q_moved;                    /* Q3: quest MoveTo position applied (q_pos) */
+    f32 q_pos[3];
 } Actor;
 
 enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
@@ -267,6 +269,8 @@ static struct {
     void *event_user;
     OskActorAttackFn attack_fn;    /* G1 */
     void *attack_user;
+    OskActorRefStateFn ref_fn;     /* Q3: quest reference state */
+    void *ref_user;
     u32 dead_refs[64];             /* G1: actors killed (respawn dead, stay on the ground) */
     u32 dead_next;
     Remember remember[REMEMBER];
@@ -637,6 +641,20 @@ static void actor_release(Actor *a) {
 
 static void apply_entry(Actor *a, int entry);
 
+/* Q3: quest state of a ref (enable -1 when no callback / nothing set). */
+static void ref_state(u32 ref_id, OskActorRefState *st) {
+    memset(st, 0, sizeof *st);
+    st->enable = -1;
+    if (G.ref_fn) G.ref_fn(G.ref_user, ref_id, st);
+}
+static int ref_state_here(const OskActorRefState *st) { /* moved into the current location */
+    return st->moved && (G.loc.cell ? st->cell == G.loc.cell : !st->cell && st->world == G.loc.world);
+}
+void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user) {
+    G.ref_fn = fn;
+    G.ref_user = user;
+}
+
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, int set,
                        const OskCollisionWorld *col) {
     OskAnimMat34 *model = a->model;
@@ -665,6 +683,17 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
                 G.remember[k].ref = 0;
                 break;
             }
+    }
+    {
+        OskActorRefState qst; /* Q3: a quest moved this actor: spawn at its position */
+        ref_state(ref_id, &qst);
+        if (ref_state_here(&qst)) {
+            memcpy(a->pos, qst.pos, sizeof a->pos);
+            memcpy(a->home, qst.pos, sizeof a->home);
+            memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
+            a->heading = qst.heading;
+            a->q_moved = 1;
+        }
     }
     a->scale = r->scale * (L->height > 0.f ? L->height : 1.f);
     a->radius = 100.f * a->scale;
@@ -733,9 +762,14 @@ static void cand_from_list(const void *tab, const OskRecList *l, const f32 cam[3
     const u32 *ids = osk_rec_list(tab, *l, 1);
     for (u32 k = 0; k < l->count; k++) {
         const OskRecActorRef *r = achr_row(ids[k]);
-        if (!r || !(r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) || !(r->flags & OSK_ACTOR_F_HAS_LOOK)) continue;
+        if (!r || !(r->flags & OSK_ACTOR_F_HAS_LOOK)) continue;
+        OskActorRefState qst; /* Q3: scripts enable initially-disabled placements / disable or move actors */
+        ref_state(ids[k], &qst);
+        if (!((r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) ? qst.enable != 1 : qst.enable == 0)) continue;
+        if (qst.moved && !ref_state_here(&qst)) continue; /* moved to another location */
         if (sim_index(ids[k]) >= 0) continue;
-        f32 dx = r->pos[0] - cam[0], dy = r->pos[1] - cam[1], d2 = dx * dx + dy * dy;
+        const f32 *p = qst.moved ? qst.pos : r->pos;
+        f32 dx = p[0] - cam[0], dy = p[1] - cam[1], d2 = dx * dx + dy * dy;
         if (d2 > r2 || is_spawned(ids[k])) continue;
         cand_add(cand, nc, ids[k], d2);
     }
@@ -767,6 +801,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     for (u32 i = 0; i < G.sim_count; i++) { /* scheduled actors whose low state is here */
         const OskSimActor *sm = &G.sims[i];
         if (!sm->row || sm->slot || !osk_sched_loc_eq(sm->loc, G.loc)) continue;
+        if (G.ref_fn) { OskActorRefState qst; ref_state(sm->ref, &qst); if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) continue; } /* Q3 */
         f32 dx = sm->pos[0] - cam[0], dy = sm->pos[1] - cam[1], d2 = dx * dx + dy * dy;
         if (d2 <= sr2) cand_add(cand, &nc, sm->ref, d2);
     }
@@ -1722,6 +1757,24 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->events = 0;
     skin_pump();
     sim_update();
+    if (G.ref_fn && (G.frame % 15u) == 0) { /* Q3: quest Disable / MoveTo on loaded actors */
+        for (u32 i = 0; i < G.cfg.max_actors; i++) {
+            Actor *a = &G.actors[i];
+            if (!a->active) continue;
+            OskActorRefState qst;
+            ref_state(a->ref_id, &qst);
+            if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
+            if (qst.moved && (!a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
+                                                  fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
+                memcpy(a->pos, qst.pos, sizeof a->pos);
+                memcpy(a->home, qst.pos, sizeof a->home);
+                memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
+                a->heading = qst.heading;
+                a->q_moved = 1;
+                a->path_n = 0;
+            }
+        }
+    }
     spawn_update(cam, col);
     if (G.nav_ok) { /* F5: stream navmesh cells around the camera, run queued path searches (budgeted) */
         osk_nav_update(cam);

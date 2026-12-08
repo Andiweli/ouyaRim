@@ -3,8 +3,9 @@
  * Rule (B6_FORMAT_NOTES.md): a child is enabled iff parent_enabled XOR OSK_ENABLE_PARENT_OPPOSITE. Parents are
  * resolved inside the child's cell (parent_ref_index) or by form id across the ready cells; a parent that is not
  * loaded falls back to the external state callback (quest system: osk_world_set_ref_state_fn), else to the child's
- * own initial OSK_REFF_DISABLED flag. A ref's own state: callback "disabled" wins, else its enable parent, else its
- * OSK_REFF_DISABLED flag. Chains are followed up to 8 levels.
+ * own initial OSK_REFF_DISABLED flag. A ref's own state: the callback's explicit answer wins (1 disabled, Q3: 0
+ * enabled - scripts can enable initially-disabled refs), else its enable parent, else its OSK_REFF_DISABLED flag.
+ * Chains are followed up to 8 levels.
  *
  * Per ready cell with candidate refs (refs with an enable parent; with a callback also persistent refs) a hidden
  * mask indexed by OskCellRef index is kept in a small heap. Masks are re-evaluated when the set of ready cells
@@ -129,12 +130,21 @@ static int find_ref(u32 form, u32 *cell_idx, u32 *ref_idx) {
     return 0;
 }
 
-static int ext_disabled(u32 form) { return E.fn && form ? E.fn(E.user, form) == 1 : 0; }
+/* -1 unknown / default, 0 enabled, 1 disabled */
+static int ext_state(u32 form) {
+    if (!E.fn || !form) return -1;
+    int v = E.fn(E.user, form);
+    return v == 0 || v == 1 ? v : -1;
+}
+static int ext_disabled(u32 form) { return ext_state(form) == 1; }
+
+int we_has_state_fn(void) { return E.fn != NULL; }
 
 static int ref_hidden(u32 ci, u32 ri, int depth) {
     const EnableCell *ec = &E.cells[ci];
     const OskCellRef *r = &ec->cell->refs[ri];
-    if (ext_disabled(r->form_id)) return 1;
+    int ext = ext_state(r->form_id);
+    if (ext >= 0) return ext; /* Q3: explicit script state (enabled overrides the initial flag and parents) */
     if ((r->flags & OSK_REFF_ENABLE_PARENT) && depth < WE_MAX_DEPTH) {
         const OskCellEnableParent *ep = find_ep(ec, ri);
         if (ep) {

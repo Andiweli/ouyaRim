@@ -394,9 +394,19 @@ static int save_test(const char *dir, int realtime, int frames) {
     print_digest("loaded", &loaded);
     if (!digest_equal(&saved, &loaded)) { printf("FAIL: loaded state differs from the saved state\n"); fails++; }
     else printf("round trip: player/location/time/weather/quest state identical\n");
-    if (saved.vm_bytes != loaded.vm_bytes || saved.vm_crc != loaded.vm_crc)
-        printf("KNOWN ISSUE: script VM blob differs after load (%u -> %u B): osk_script_load keeps instances created "
-               "after the save (needs a VM reset API, see report)\n", saved.vm_bytes, loaded.vm_bytes);
+    /* Q3: osk_quest_load resets the VM (osk_script_reset) and restores live script threads (STK2), so the VM blob
+     * must come back byte for byte (instances, variables, timers, threads) */
+    if (saved.vm_bytes != loaded.vm_bytes || saved.vm_crc != loaded.vm_crc) {
+        printf("FAIL: script VM state differs after load (%u B crc %08x -> %u B crc %08x)\n", saved.vm_bytes, saved.vm_crc,
+               loaded.vm_bytes, loaded.vm_crc);
+        fails++;
+    } else if (qs) {
+        OskScriptStats ss;
+        osk_script_stats(osk_quest_vm(qs), &ss);
+        printf("round trip: script VM identical (%u B, %u instances, %u threads restored, %u dropped)\n", loaded.vm_bytes,
+               ss.instances, ss.stacks_restored, ss.stacks_dropped_on_load);
+        if (ss.stacks_dropped_on_load) { printf("FAIL: script threads dropped on load\n"); fails++; }
+    }
     osk_app_pause(0);
     /* 6. corruption: flip one byte in the middle of the file -> rejected (file and in-memory) */
     char path[512];

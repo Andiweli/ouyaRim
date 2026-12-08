@@ -79,6 +79,7 @@ typedef struct OskScriptStats {
     u32 classes_loaded;
     size_t heap_used, heap_peak, mem_total;
     size_t fixed_bytes; /* tables carved at create (instances, stacks, events, strings...) */
+    u32 stacks_restored, stacks_dropped_on_load; /* Q3: script threads restored from saves / dropped (class changed) */
 } OskScriptStats;
 
 OskScriptVM *osk_script_vm_create(const OskScriptConfig *cfg, const void *index, u32 index_size);
@@ -155,11 +156,15 @@ const char *osk_script_string_get(const OskScriptVM *vm, OskScriptValue v); /* "
 OskScriptValue osk_script_array_new(OskScriptVM *vm, u8 elem, u32 len);
 OskScriptValue *osk_script_array_data(OskScriptVM *vm, OskScriptValue arr, u32 *len);
 
-/* ---- persistence (v1: instances, variables, states, timers; suspended stacks counted, not restored) ---- */
+/* ---- persistence: instances, variables, states, timers and (Q3) live script threads ('STK2': frames, registers, wait
+ * state; a thread waiting on a latent engine native resumes with the native's default result) ---- */
 /* Writes a save blob (format in script_format.h). Returns bytes written, or 0 if cap is too small. */
 u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap);
 /* Restores instances/variables/states/timers into a VM created from the same scripts. */
 OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size);
+/* Q3: drops all runtime state (instances + variables, stacks, queued events, timers, dynamic strings/arrays); keeps
+ * loaded classes, bound natives and the VM clock. Call before osk_script_load to restore a save into a used VM. */
+void osk_script_reset(OskScriptVM *vm);
 
 void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
 /* Runtime error histogram by kind (static strings). Returns the number of kinds written. */
