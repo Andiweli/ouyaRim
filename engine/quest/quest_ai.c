@@ -430,6 +430,9 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     }
     a->live = (u8)live_pos(qs, a->ref, &cur);
     if (!a->live && !osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell)) return 1; /* nowhere: done */
+    /* logical walkers step onto markers (patrol nodes, travel refs): a road trigger a few units wide can sit right on the
+     * last node (MQ101 stage 20); a location radius (> 128) is a real "anywhere within" */
+    if (!a->live && radius <= 128.f) radius = 8.f;
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
     if (here && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
@@ -1049,6 +1052,16 @@ int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 row, const OskRecScene
     }
     if (a->done) { qs->ai_st.scene_pkg_done++; return 1; }
     *blocking = package_completes(qs, a->pkg);
+    return 0;
+}
+int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest) {
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        const AiActor *a = &qs->ai[i];
+        if (!a->ref || a->quest != quest || !a->pkg || a->done) continue;
+        if (a->moving || a->kind == OSK_QAI_DIR_GOTO || a->proc == OSK_AIPROC_PATROL || a->proc == OSK_AIPROC_TRAVEL ||
+            a->proc == OSK_AIPROC_ESCORT || a->proc == OSK_AIPROC_FOLLOW_TO)
+            return 1;
+    }
     return 0;
 }
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 row) {

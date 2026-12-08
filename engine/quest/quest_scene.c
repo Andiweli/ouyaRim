@@ -190,10 +190,15 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         int done;
         if (p->done.count) done = osk_quest_cond_eval(qs, p->done, &ctx);
         else done = !busy;
-        if (!done && !busy_timed && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
+        /* the quest's actors still travelling (the cart ride waits on its horses reaching road triggers): no timeout,
+         * up to OSK_Q_SCENE_TRAVEL_CAP x the timeout */
+        int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
+                         r->phase_time >= qs->cfg.scene_phase_timeout &&
+                         r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP && osk_q_ai_quest_travelling(qs, s->quest);
+        if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;
-            OSK_LOGI("quest: scene %08X phase %d timed out", (unsigned)r->scene, (int)r->phase);
+            OSK_LOGI("quest: scene %08X phase %d timed out (%.1f s)", (unsigned)r->scene, (int)r->phase, (double)r->phase_time);
             if (g_trace) {
                 if (p->done.count) {
                     const OskRecCond *c = osk_quest_cond_at(qs, p->done.first);

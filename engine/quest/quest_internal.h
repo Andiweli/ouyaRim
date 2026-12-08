@@ -202,6 +202,9 @@ void osk_q_ai_reset(OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
+/* 1 while a tracked actor of `quest` is moving with an unfinished package (scene phase timeouts wait for it). */
+int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
+#define OSK_Q_SCENE_TRAVEL_CAP 15.f
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
 int osk_q_trig_row(const OskQuestSys *qs, u32 form);   /* TRIG row index or -1 */
 void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: package, leaf, goal, distance */

@@ -485,7 +485,9 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
         if (done && !(q->flags & OSK_QUST_F_ALLOW_REPEATED_STAGES)) return 1;
     }
     qs->stage_done[bit >> 3] |= (u8)(1u << (bit & 7));
-    s->stage = (s32)stage;
+    /* the current stage (GetStage) only moves up: MQ101 sets 14 after 15 and its "GetStage >= 15" packages keep
+     * running in the game; the lower stage still runs its fragment and counts as done */
+    if ((s32)stage > s->stage) s->stage = (s32)stage;
     s->flags |= QS_TOUCHED;
     qs->st.stages_set++;
     /* The first log entry whose conditions pass (QSDT CTDA, e.g. MQ101 stage 10 on MQQuickstart) is the one that
