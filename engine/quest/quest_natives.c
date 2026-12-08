@@ -456,7 +456,10 @@ static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_b
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 0);
     if (v && *v) return (s32)*v - 1000;
-    if (osk_q_alias_faction(qs, actor, faction)) return 0;
+    if (osk_q_alias_faction(qs, actor, faction)) { /* ALFC applies to actors only (a marker alias has none) */
+        const OskRecRefLoc *l = actor == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, actor);
+        if (!l || (l->flags & OSK_REFL_ACTOR)) return 0;
+    }
     u32 base = osk_q_ref_base(qs, actor);
     const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
     if (n) {

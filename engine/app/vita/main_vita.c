@@ -493,10 +493,12 @@ int main(void) {
     autoui_load();
     capture_load();
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
-    if (file_present("ux0:data/opensk/intro.txt")) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro) */
+    const int intro_test = file_present("ux0:data/opensk/intro.txt");
+    if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
         osk_app_new_game(1);
         S.played = 1;
     }
+    f32 race_open_s = 0.f;
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
     osk_platform_keep_awake();
@@ -523,6 +525,14 @@ int main(void) {
 
         OskInput in;
         osk_input_poll(&in);
+        if (intro_test) { /* placeholder race menu: accept after 5 s; MQ101 stage in the log every 10 s */
+            const OskAppRaceMenu *rm = osk_app_race_menu();
+            race_open_s = rm && rm->open ? race_open_s + dt : 0.f;
+            if (race_open_s > 5.f) osk_app_race_menu_accept();
+            if (frame % 600u == 0 && osk_quest_app_sys())
+                OSK_LOGI("intro: frame %u MQ101 stage %d MQ102 stage %d", (unsigned)frame,
+                         osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu), osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
+        }
         /* G1 combat captures (autocombat.txt) own the input: benchmark routes are skipped for that run */
         OskRouteState route = osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */

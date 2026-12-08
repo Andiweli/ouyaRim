@@ -39,6 +39,14 @@ void osk_quest_default_config(OskQuestConfig *cfg) {
 
 static u32 lists_entries(const void *t, u32 w) { return t ? hdr(t)->lists_count / w + 1 : 1; }
 
+static u32 lcrt_pairs(const void *lctn) { /* location ref-type pairs (HasRefType index, quest_cond.c) */
+    if (!lctn || !table_ok(lctn, OSK_FOURCC('L', 'C', 'T', 'N'), sizeof(OskRecLctn))) return 0;
+    const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)lctn + hdr(lctn)->rows_offset);
+    u32 n = 0;
+    for (u32 i = 0; i < hdr(lctn)->count; i++) n += rows[i].refs.count;
+    return n;
+}
+
 size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     u32 nq = cfg->tables.qust ? hdr(cfg->tables.qust)->count : 0;
     u32 ng = cfg->tables.glob ? hdr(cfg->tables.glob)->count : 0;
@@ -50,6 +58,7 @@ size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     s += align16((size_t)ng * 4);
     s += align16((size_t)pow2_at_least(cfg->max_refs, 4096) * sizeof(RefState));
     s += align16((size_t)pow2_at_least(cfg->max_values, 8192) * sizeof(KvSlot));
+    s += align16((size_t)lcrt_pairs(cfg->tables.lctn) * 8);
     return s;
 }
 
@@ -96,6 +105,9 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     qs->ref_cap = pow2_at_least(cfg->max_refs, 4096);
     qs->refs = (RefState *)p;
     p += align16((size_t)qs->ref_cap * sizeof(RefState));
+    qs->nlcrt = lcrt_pairs(qs->t.lctn);
+    qs->lcrt = (u32 *)p;
+    p += align16((size_t)qs->nlcrt * 8);
     qs->kv_cap = pow2_at_least(cfg->max_values, 8192);
     qs->kv = (KvSlot *)p;
     if (qs->t.glob) {
@@ -381,6 +393,7 @@ static u32 lctn_ref_of_type(const OskQuestSys *qs, u32 loc, u32 ref_type) {
 }
 
 static void fill_aliases(OskQuestSys *qs, int qi) {
+    qs->fill_gen++; /* new candidate cache (osk_q2_fill_alias) */
     const OskRecQust *q = &qs->qrows[qi];
     u32 quest = qs->qkeys[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);

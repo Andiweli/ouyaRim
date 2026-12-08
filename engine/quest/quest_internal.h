@@ -123,6 +123,16 @@ struct OskQuestSys {
     KvSlot *kv;
     u32 kv_cap, kv_used;
     u32 next_dyn;
+    /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions
+     * (WIKill05: 20 aliases, one ref scan); valid while fill_gen is unchanged (quest_cond.c) */
+    u32 fill_gen;
+    struct { u32 gen, key, n, full; u32 cand[32]; } fill_cache[4];
+    u32 fill_cache_next;
+    u32 *lcrt;              /* HasRefType: (ref, ref type) pairs of every location, sorted by ref on first use */
+    u32 nlcrt;
+    u8 lcrt_built;
+    u8 vt_memo_list;        /* GetIsVoiceType: last parameter was a FLST (unknown) */
+    u32 vt_memo_form;
     /* world */
     f32 player_pos[3];
     u32 player_world, player_cell;
