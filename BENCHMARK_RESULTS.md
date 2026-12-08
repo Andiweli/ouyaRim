@@ -1917,3 +1917,116 @@ the 2026-12-08 20:59 run (26.5) but was 28.3 at 00:48. The Vita ran out of power
 reported it "back on"), so the 00:48–01:16 runs were most likely on a nearly flat battery: their absolute ms are
 ~1.8–4.5 ms high; their within-run deltas still hold. **approach_peak is ≈ 31.9 ms GPU, under the 33 ms budget.**
 Keep the Vita on the charger for absolute numbers; always compare within one run.
+
+## 2026-12-09 — T-SPIKE: frame-time spikes (hitch attribution, frame-cost governor, sliced grass builds; HOST + EMULATOR + PREDICTED; no hardware)
+Branch `t3/reduce-frame-hitches` (base 3c15417). No new HARDWARE numbers: everything measured below is HOST or
+EMULATOR; HARDWARE effects are PREDICTED with the method stated.
+
+**Hypothesis.** After T-P3/T-P4 (async log, no game-thread sync IO, prewarmed programs), the remaining hitches are GPU
+over-budget frames, not CPU events. A per-frame cost governor that drops the smallest objects first should remove
+most of them. Slicing grass chunk builds should remove the largest CPU spike that is left.
+
+**Attribution (HARDWARE c79ae2a route CSVs, unsampled frames; hitch = frame > 1.5 × median; route.c classes).**
+
+| route | unsampled hitches | gxm_stall | gpu_wait | other | cpu_sim / sync_io / log_write / program | GPU-sample frames (excluded) | what they are |
+|---|---|---|---|---|---|---|---|
+| riverwood_approach | 73 | 68 | 3 | 1 | 0 / 0 / 0 / 0 | 22 | 55–72 ms frames at t = 5–10 s, 2,000–2,400 draws / 580–680k tris: sceGxmDraw blocks with the GPU still on the previous frame |
+| riverwood_whiterun_flythrough | 38 | 6 | 22 | 1 | 0 | 27 | 50 ms frames (vsync quantisation) at 1,500–1,900 draws / 480–560k tris |
+| riverwood_walk | 12 | 0 | 12 | 0 | 0 | 14 | same 33/50 alternation as the flythrough |
+| whiterun_plains_vista | 1 | 0 | 1 | 0 | 0 | 20 | — |
+| riverwood_bridge_idle | 0 | — | — | — | 0 | — | fixed 1,140 draws, model 33.5 ms |
+| riverwood_interior | 0 | — | — | — | 0 | — | — |
+
+- CPU zone maxima on the same run (relevant for 40/60 fps, not hitches at 30): grass 10.4 ms (flythrough, a whole
+  chunk build), world 5.5, actors 3.2, stream 2.4, residency 1.75, quest 1.7.
+- Cost model (113 route GPU samples, interior excluded): `scene_ms = 7.2 + 8.54 µs × draws + 35.4 ns × tris`, rms 1.89 ms.
+  It predicts the matrix poses within 2 ms: approach_peak 48.8 vs 46.9, bridge 34.7 vs 34.66, overlook 31.7 vs 30.3,
+  meadow 26.7 vs 27.25, vista 26.2 vs 25.3. Scene ≈ CPU submit + GPU after the last draw, so per-draw CPU submission is
+  on the GPU's critical path.
+- Lateness (frame > 40 ms) by model cost, all non-interior unsampled frames:
+
+  | model ms | ≤ 30 | 30–33 | 33–34 | 34–35 | 35–36 | 36–37 | 37–38 | 38–40 | 40–45 | ≥ 45 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | frames | 1,067 | 258 | 988 | 83 | 73 | 102 | 69 | 180 | 275 | 187 |
+  | late | 0.9% | 1.2% | 0.4% | 4.8% | 1.4% | 5.9% | 23% | 27% | 16% | 59% |
+
+  Check: applied to the same CSVs it gives 125 / 89 / 22.5 / 5.4 / 3.5 expected late frames against 116 / 95 / 27 / 6 / 2
+  measured (approach / flythrough / walk / vista / bridge).
+
+**Implementation.**
+- `engine/gfx/gfx_governor.h`: header-only policy, shared by Vita gfx_submit.c and osk-sim's mock submit.
+  - It predicts the frame with the model above.
+  - It drops static full-detail meshes (opaque and alpha-test passes) whose projected radius is under a threshold,
+    taken from a 0.25 px histogram. Objects in [thr, 1.5 thr] shrink about their sphere centre instead of popping.
+  - The threshold rises ≤ 0.5 px/frame and falls ≤ 0.05 px/frame.
+  - At max_px it raises the per-mesh LOD threshold multiplier (up to ×2).
+  - Defaults: budget 34 ms, 1–6 px, LOD ×2.
+  - Contract: INTERFACES.md "T-SPIKE".
+- Grass chunk builds are time-sliced (`build_slice_us` 1500), covering placement expand (per row) and vertex generation
+  (every 8 instances). The payload alignment gaps are now zeroed, so payloads are deterministic.
+- GXM ring sizes are A/B knobs (defaults unchanged).
+- Route CSV `gov_*` columns, summary `governor` block; HOST `draw_calls`/`triangles` now from the mock submit.
+
+**Test.**
+- `test_gfx_governor` (policy); ctest 61/61 pass; check_no_gl OK; host + Vita builds clean.
+- Grass: `OSK_GRASS_HASH=1` flythrough, whole (0) vs 30 µs slices, twice each: all 40 chunk payloads byte-identical,
+  sliced builds take 1–4 frames. Before the gap zeroing, whole builds themselves differed run to run in the alignment
+  padding only (`mesh_alloc` memory is not cleared; the GPU never reads it).
+- EMULATOR (Vita3K, muted, correctness only) approach + flythrough: governor log line, gov columns active, routes
+  finish, 0 hitches, no new errors. The `|C|` write-protect lines at start are the known Vita3K noise.
+
+**Measurement.**
+- HOST (osk-sim, same binary, `OSK_GOVERNOR=0` vs default). Model ms is the cost of what is drawn. Expected late frames
+  use the HARDWARE lateness table per frame:
+
+  | route | draws off → on (avg / max) | tris avg off → on | model ms off (avg / p95 / max) | model ms on | frames > 34 ms | expected late frames |
+  |---|---|---|---|---|---|---|
+  | riverwood_approach | 1,506 / 2,395 → 1,303 / 1,964 | 503k → 466k | 37.9 / 50.2 / 51.8 | 34.8 / 44.8 / 45.4 | 370 → 304 | 131 → 63 |
+  | riverwood_whiterun_flythrough | 1,450 / 2,199 → 1,302 / 1,830 | 413k → 372k | 34.2 / 44.7 / 48.2 | 31.5 / 39.4 / 41.4 | 432 → 283 | 93 → 38 |
+  | riverwood_walk | 1,146 / 1,663 → 1,046 / 1,473 | 439k → 414k | 32.5 / 39.1 / 40.7 | 30.8 / 36.0 / 38.2 | 193 → 74 | 24 → 8 |
+  | whiterun_plains_vista | 741 / 882 (unchanged) | 380k | 27.0 / 29.8 / 29.8 | same | 0 | 5.6 |
+  | riverwood_bridge_idle | 1,140 (unchanged) | 473k | 33.7 | same | 0 | 3.6 |
+  | riverwood_interior | 270 / 422 (unchanged) | 59k | 11.6 / 13.1 / 13.7 | same | 0 | 6.2 |
+
+  - HOST off matches HARDWARE draw counts: approach avg 1,506 vs 1,503, max 2,395 vs 2,397. HOST frame times are paced
+    by the mock GPU and barely move: approach 37.28 → 37.17 ms avg, flythrough 37.06 → 36.93 (off → on).
+  - Variant `OSK_GOVERNOR="34 8 3"` (8 px, LOD ×3): approach 131 → 35 expected late frames (model max 41.6), flythrough
+    93 → 25, walk 24 → 5.
+  - `bench_slice --compare` flags `triangles` as a regression on every HOST route. This is a column change, not a
+    regression: the HOST baselines have triangles = 0 (the column was empty on HOST before T-SPIKE). Baselines were
+    not updated.
+- EMULATOR same build, governor off vs on. Draws and model ms match HOST within 1% (shared header):
+  - approach: 1,507 → 1,304 draws, model 37.9 → 34.9 ms.
+  - flythrough: 1,448 → 1,300 draws, model 34.2 → 31.5 ms.
+  - Renderer CPU: `sort_us` +125…+210 µs (eligibility + projected radius), `draw_us` −420…−510 µs, so route CPU avg
+    6.41 → 5.85 ms (approach) and 6.03 → 5.70 ms (flythrough). EMULATOR CPU times are relative only.
+- EMULATOR grass, flythrough, `grass_slice.txt` 0 vs default:
+  - grass_ms max 9.30 → 5.10, p99 4.20 → 1.75. Frames > 2 ms: 23 → 4.
+  - Whole builds took 7.0–7.4 ms in one frame. Sliced builds ran 2–5 frames, step max 4.1 ms, on the first build only
+    (likely JIT warm-up).
+  - The 4 remaining frames > 2 ms show the same values with slicing off, so they are other grass-zone work.
+
+**PREDICTED HARDWARE effect** (method: HARDWARE c79ae2a lateness-by-model-cost table applied per frame to HOST route
+draw lists with the governor off and on; validated above on the HARDWARE CSVs themselves):
+- Default governor: expected late (> 40 ms) frames −52% approach (131 → 63), −59% flythrough (93 → 38), −67% walk
+  (24 → 8); vista / bridge / interior unchanged (never over budget). At one extra vblank (16.7 ms) per late frame, that
+  is about −1.7 ms avg frame time on the approach and −1.2 ms on the flythrough.
+- The approach peak (model 45 ms with the default levers) stays over budget. Only the "34 8 3" variant gets close
+  (41.6 ms max).
+- Renderer CPU: −0.3…−0.6 ms per frame at 1,300–1,500 draws (EMULATOR ratio). That is separate from the model-cost cut
+  above: ~200 fewer draws ≈ 1.7 ms of model cost.
+- Grass: the game-thread grass spike (HARDWARE max 10.4 ms) should drop to about the slice (1.5 ms) plus one placement
+  row / 8 instances plus the layout + mesh_create. PREDICTED ≤ 3 ms; to confirm with the `grass: build ... step max`
+  log line.
+- 40 / 60 fps: the governor alone cannot get there. At the bridge (1,140 draws, 473k tris, model 33.7 ms, nothing
+  under 1 px), a 25 ms budget needs −8.7 ms of model cost. That needs per-draw CPU cost (T-V3b) or draw merging, not
+  culling.
+
+**Decision.**
+- Governor ON by default (budget 34, 1–6 px, LOD ×2) pending the HARDWARE A/B below. Revert with
+  `gfx_governor.txt=0`.
+- Grass slicing ON (1500 µs).
+- Ring knobs: diagnostics only.
+- Visual cost is not yet measured on images: objects ≤ 6 px radius shrink and drop, and LOD coarsens only while the
+  frame is over budget. The HARDWARE run should include a look at the approach.
+- HARDWARE commands: HANDOFF.md "T-SPIKE".

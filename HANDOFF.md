@@ -581,3 +581,52 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     it while it is there.
   - Next lever at the approach peak is fragment cost (alpha-test `discard`: HARDWARE `no_discard` −5…−6 ms), not draw
     count.
+- **T-SPIKE (branch t3/reduce-frame-hitches): frame-cost governor + sliced grass builds. HOST + EMULATOR done,
+  HARDWARE A/B pending.**
+  - Details: BENCHMARK_RESULTS "T-SPIKE", INTERFACES "Frame-cost governor, sliced grass builds, GXM ring knobs".
+  - Attribution (HARDWARE c79ae2a): every unsampled hitch left is a GPU over-budget frame (approach gxm_stall at
+    2,000–2,400 draws; flythrough / walk 50 ms vsync frames at 1,500–1,900 draws). cpu_sim / sync_io / log_write /
+    program = 0 on every route.
+  - Defaults now: governor ON (budget 34 ms model cost, culls/shrinks static objects 1–6 px radius, LOD ×2 max), grass
+    slice 1500 µs. PREDICTED: expected late frames −52% approach, −59% flythrough, −67% walk.
+  - Battery/session drift (2026-12-09 entry): compare only runs from one session, and run the control again at the end.
+  - HARDWARE commands (lead, in this order, one session, Vita on the charger):
+    1. Governor off (control), then on (default), then the aggressive variant, then off again:
+       ```
+       scripts/vita_auto.sh --no-matrix --file gfx_governor.txt=0 --tag spike_gov_off
+       scripts/vita_auto.sh --no-matrix --no-build --tag spike_gov_on
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt="34 8 3" --tag spike_gov_agg
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt=0 --tag spike_gov_off2
+       ```
+       - Log: `T-SPIKE frame-cost governor on (budget 34.0 ms, radius 1.00..6.00 px, LOD x2.00 max)` (or `off`,
+         `gfx_governor.txt`).
+       - Compare per route: unsampled hitches and `hitch_attribution` (gxm_stall, gpu_wait), frames > 40 ms, unsampled
+         p99, `gfx_wait_ms`, `gxm_stall_ms`, `draw_calls`. Also the summary `governor` block: frames_culling,
+         culled_draws_avg, kept_ms vs pred_ms.
+       - Expected (PREDICTED): approach late frames ~116 → ~55, flythrough ~95 → ~40, walk ~27 → ~9; bridge / vista /
+         interior unchanged (0 culled).
+       - Look at the approach on screen: small objects shrink/vanish only while the frame is over budget; report any
+         visible popping.
+    2. Grass slicing (spike_gov_on above is the sliced run):
+       ```
+       scripts/vita_auto.sh --no-matrix --no-build --file grass_slice.txt=0 --tag spike_grass_whole
+       ```
+       - Compare flythrough `grass_ms` max / p99 and `cpu_ms` max with spike_gov_on.
+       - Log lines `grass: build N us in K frame(s) (step max S us, begin max B us, slice 1500 us)`. PREDICTED step max
+         ≤ 3 ms sliced vs ~10 ms whole.
+    3. GXM rings / parameter buffer at the approach (governor off, so the stall frames happen):
+       ```
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt=0 --file gfx_vdm_ring_kb=1024 --file gfx_vertex_ring_kb=8192 --file gfx_fragment_ring_kb=2048 --tag spike_rings_big
+       scripts/vita_auto.sh --no-matrix --no-build --file gfx_governor.txt=0 --file gfx_param_buffer_mb=32 --tag spike_pb32
+       ```
+       - Log `diag: rings VDM 1024 KB, vertex 8192 KB, fragment 2048 KB`.
+       - Compare approach `gxm_stall_ms` / stall hitches with spike_gov_off. If the stalls do not move, they are GPU
+         throughput (the governor is the fix); if they drop, make the bigger rings the default (memory: +5.9 MB main).
+    4. Matrix pose check (optional; the governor is suspended during the matrix except in this variant):
+       ```
+       scripts/vita_auto.sh --no-routes --tag spike_matrix --file gpu_matrix.txt="$(printf 'variants baseline governor baseline_end\npose approach_peak 14931 -48534 895 62 -5 12\npose riverwood_bridge 21600 -45600 -3 20 0 12')"
+       ```
+       - PREDICTED approach_peak: −400 draws, scene −5 ms (HOST pose: 2,002 → 1,594 draws, model 44.9 → 39.0 ms);
+         bridge unchanged.
+  - If HARDWARE rejects the governor: ship with `osk_gov_defaults` budget 0 (or leave it as an opt-in file). The route
+    columns and policy header stay as tooling.
