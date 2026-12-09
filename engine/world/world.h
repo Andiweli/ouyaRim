@@ -96,6 +96,13 @@ typedef struct OskWorldConfig {
      * 0.75 cell (detail_radius 1) from its middle (Skyrim's loaded-grid recentre rule). Switch: host
      * OSK_WORLD_GRID_HYST=0, Vita ux0:data/opensk/world_grid_hyst.txt containing 0. */
     u32 grid_hyst;            /* default 1 */
+    /* T-FADERANGE (clean-room behaviour report: Skyrim's per-object fade range): an exterior ref of world radius r is
+     * not drawn beyond fade_range * fade_range_mult * max(1000, min(2048 * (N - 1) - r, 10 r)), N = 2 * detail_radius
+     * + 1 (Skyrim: far = min(2048(N-1) - r, fLODBoundRadiusMult 10 * r), far floor 2 * iFadeNodeMinNearDistance 500,
+     * compared distance d / fLODFadeOutMultObjects 5). HOST env OSK_WORLD_FADE_RANGE, Vita
+     * ux0:data/opensk/world_fade_range.txt (a number: 0 = off, 1 = cut at the far end). */
+    f32 fade_range;           /* default 1 (cut at the far end); 0 = off */
+    f32 fade_range_mult;      /* default 5 (fLODFadeOutMultObjects) */
     /* T-WORLD: osk_world_open of a different exterior worldspace than the last one frees every cached residency item
      * (osk_res_drop_cached) once the old cells are released, so the new world starts from coalesced GPU pools.
      * Interiors and re-opening the same world keep the cache. Switch: host OSK_WORLD_KEEP_CACHE=1, Vita
@@ -176,6 +183,7 @@ typedef struct OskWorldStats {
     u32 ext_failures;         /* OSKX payloads missing/invalid although the cell flags announced one */
     u32 rooms_visible, rooms_total; /* interior room/portal culling (last build_draws, 0 when unused) */
     u32 refs_culled_room;
+    u32 refs_culled_range;    /* T-FADERANGE: exterior refs beyond their Skyrim fade range (cfg.fade_range) */
     /* O1 static batches (last build_draws, except the two totals) */
     u32 batches_tested, batches_visible, batch_draws, batch_lod; /* batch_lod = visible batches drawn with the LOD */
     u32 refs_batched;         /* refs of tested cells represented by batches (not culled individually) */

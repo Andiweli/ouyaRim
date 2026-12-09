@@ -263,9 +263,13 @@ int main() {
             double dx = r.x - pos[0], dy = r.y - pos[1], dz = r.z - pos[2];
             double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
             double size_margin = r.r * ps - 1.0 * dist;
-            if (std::fabs(m) < 0.05 || std::fabs(size_margin) < 0.01) { boundary++; continue; }
+            // T-FADERANGE: Skyrim's per-object fade range (exterior): far = max(1000, min(2048 (N - 1) - r, 10 r))
+            double far = std::min(2048.0 * 2.0 * wc.detail_radius - r.r, 10.0 * r.r);
+            if (far < 1000.0) far = 1000.0;
+            double range_margin = wc.fade_range > 0.f ? wc.fade_range * wc.fade_range_mult * far - dist : 1e9;
+            if (std::fabs(m) < 0.05 || std::fabs(size_margin) < 0.01 || std::fabs(range_margin) < 0.5) { boundary++; continue; }
             auto key = std::make_pair((int)std::lround(r.x * 8), (int)std::lround(r.y * 8));
-            bool vis = m >= 0 && size_margin >= 0;
+            bool vis = m >= 0 && size_margin >= 0 && range_margin >= 0;
             if (vis) { want.insert(key); expect++; if (!drawn.count(key)) missing++; }
         }
         for (auto &k : drawn) if (!want.count(k)) extra++;

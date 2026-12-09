@@ -4686,3 +4686,31 @@ OSK_ROUTES_DIR=bench/routes_full scripts/vita_auto.sh --no-build --no-matrix \
 
 Compare frame pacing/partial renders (especially whiterun_city), `lod_range_draws`, `lod_range_tris_skipped`, zero
 `lod_hole_cells` and `par_mismatch`, and visually inspect the detail boundary during the 1.2 s transition.
+
+## 2026-12-09 — T-FADERANGE: Skyrim's per-object fade range as a distance cull (HOST)
+- **Hypothesis.** The clean-room behaviour report says Skyrim draws an exterior object of bound radius r only out to
+  M × max(1000, min(2048 (N − 1) − r, 10 r)), where N = 5 (uGridsToLoad) and M = 5 (fLODFadeOutMultObjects). Everything with
+  r ≤ 100 is gone beyond 5000 units. We only culled below a 1 px projected radius, so we drew many refs the original does
+  not draw. The frame-cost governor then had to cull them dynamically, which pops. Applying the original rule should cut
+  draws and governor culls without moving away from the original look.
+- **Implementation.** world.c: per visible exterior ref, skip it if dist > fade_range × 5 × max(1000, min(2048 × 2 ×
+  detail_radius − r, 10 r)). Interiors are unchanged. Switch: `world_fade_range.txt` / `OSK_WORLD_FADE_RANGE`
+  (0 = off, default 1 = cut at Skyrim's far end; Skyrim fades out from score < 0.3, i.e. 0.88 × far). New counter
+  refs_culled_range. test_world_stream's brute-force reference applies the same rule (73/73).
+- **Measurement (HOST, default quality, `bench_slice.sh host`; per-route means; gov_pred_ms is the governor's PREDICTED GPU ms).**
+
+| route | fade_range | draws (p95) | tris mean | gov_pred mean / p95 | governor-culled draws |
+|---|---|---|---|---|---|
+| riverwood_approach | off | 833 (1038) | 560k | 42.10 / 51.91 | 342 |
+| riverwood_approach | 1.0 | 795 (997) | 554k | 36.89 / 42.85 | 24 |
+| riverwood_approach | 0.88 | 786 (975) | 552k | 36.33 / 41.65 | 15 |
+| riverwood_walk | off | 698 (850) | 484k | 34.49 / 41.21 | 101 |
+| riverwood_walk | 1.0 | 655 (793) | 468k | 31.72 / 37.22 | 8 |
+| whiterun_city | off | 772 (1053) | 500k | 34.22 / 42.84 | 58 |
+| whiterun_city | 1.0 | 749 (1019) | 494k | 32.89 / 39.12 | 14 |
+| riverwood_whiterun_flythrough | off | 823 (1070) | 477k | 37.28 / 44.69 | 192 |
+| riverwood_whiterun_flythrough | 1.0 | 744 (987) | 462k | 32.87 / 39.23 | 8 |
+
+- **Decision.** Default on at 1.0, the conservative end: it never hides an object that Skyrim would still show partly
+  faded. Governor culls drop 4–40×, so far less dynamic pop. Still open: HARDWARE A/B and toggles. An object entering
+  its range pops in, where Skyrim ramps it over 1.2 s; the range-entry fade is a follow-up.

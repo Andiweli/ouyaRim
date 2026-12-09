@@ -1691,6 +1691,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     cp.size_k = kpx * kpx;
 
     int rooms_on = rooms_update(v->cam_pos);
+    st->refs_culled_range = 0;
+    int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR;
+    f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult;
+    f32 fr_grid = 2048.0f * (f32)(2u * W.cfg.detail_radius); /* 2048 (N - 1), N = 2 * detail_radius + 1 */
     st->rooms_total = rooms_on ? W.room_count : 0;
     st->rooms_visible = 0;
     st->refs_culled_room = 0;
@@ -1789,6 +1793,15 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         OskResMesh m = s->mesh_res[mi];
                         f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
                         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                        if (fr_on) { /* T-FADERANGE: Skyrim's per-object fade range (exterior) */
+                            f32 r = s->sr[i], far = 10.0f * r, gcap = fr_grid - r;
+                            if (far > gcap) far = gcap;
+                            if (far < 1000.0f) far = 1000.0f;
+                            if (dist > fr_k * far) {
+                                st->refs_culled_range++;
+                                continue;
+                            }
+                        }
                         osk_res_touch(m, osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f));
                         const f32 *wm = s->refs[s->ref_src[i]].world;
                         if (m && osk_res_mesh_gpu(m)) wm = fade_world(s, i, mi, wm);
@@ -2253,6 +2266,23 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_unseen = 0;
     c->draw_keep_ring = 0;
     c->grid_hyst = 1;
+    c->fade_range = 1.0f;
+    c->fade_range_mult = 5.0f;
+#ifndef __vita__
+    {
+        const char *fr = getenv("OSK_WORLD_FADE_RANGE");
+        if (fr && *fr) c->fade_range = (f32)atof(fr);
+    }
+#else
+    {
+        FILE *ff = fopen("ux0:data/opensk/world_fade_range.txt", "r");
+        if (ff) {
+            char b[32] = {0};
+            if (fgets(b, sizeof b, ff)) c->fade_range = (f32)atof(b);
+            fclose(ff);
+        }
+    }
+#endif
 #ifndef __vita__
     {
         const char *gh = getenv("OSK_WORLD_GRID_HYST");
