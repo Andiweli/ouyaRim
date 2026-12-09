@@ -554,7 +554,10 @@ static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radi
                 memcpy(g_bot.wp_goal, goal, 12);
             }
             if (g_bot.iwp < g_bot.nwp && bot_d2(g_bot.pos, g_bot.wp[g_bot.iwp]) > 2048.f) g_bot.nwp = g_bot.iwp = 0;
-            while (g_bot.iwp < g_bot.nwp && bot_d2(g_bot.pos, g_bot.wp[g_bot.iwp]) <= 24.f) g_bot.iwp++;
+            while (g_bot.iwp < g_bot.nwp && bot_d2(g_bot.pos, g_bot.wp[g_bot.iwp]) <= 24.f) {
+                g_bot.iwp++;
+                g_bot.np_frames = 0; /* T-QUEST4: a navmesh waypoint reached is progress (dungeon corridors lead away) */
+            }
             if (!g_bot.wp_none && g_bot.iwp >= g_bot.nwp && !(g_bot.nwp && g_bot.nwp < 32)) {
                 g_bot.nwp = osk_navpath_find(g_bot.pos, goal, gc ? 0 : gw, gc, g_bot.wp, 32);
                 g_bot.iwp = 0;
@@ -1311,6 +1314,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     s32 last_stage = -1, last_wstage = -1;
     u32 still = 0, next_forced = 0, walk_frames = 0, travel_frames = 0;
     int talk_r = 0;
+    u32 hops_seen = 0;
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
     f32 waited_h = 0.f; /* T-QUEST2: game hours waited since the last stage change (a polling timer is no reason to wait on) */
     int sim_talk = 0, talk_tail = 0;
@@ -1428,6 +1432,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (busy_scene == 2 && ++travel_frames > rc->walk_cap) busy_scene = 0;
         /* T-QUEST2: the simulated player travelling (to the objective, behind an escort) is progress, not a stall;
          * capped at walk_cap frames without a stage change so a bot walking in circles still ends */
+        /* T-QUEST4: through a door into another space (a dungeon at the end of a long trip) the walk budget restarts */
+        if (rc->bot && g_bot.door_hops != hops_seen) { hops_seen = g_bot.door_hops; walk_frames = 0; }
         if (rc->bot && (g_bot.moved || g_bot.fight) && walk_frames < rc->walk_cap && g_bot.np_frames < 3600) { busy_scene = 1; walk_frames++; }
         if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
             OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
@@ -1509,6 +1515,9 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                     size_t o = strlen(why);
                     snprintf(why + o, sizeof why - o, "%s%s", o ? "," : "", c);
                 }
+                if (getenv("OSK_STALL_DEBUG"))
+                    OSK_LOGI("STALL force: moved %u fight %08x walk %u np %u act %08x approach %08x", (unsigned)g_bot.moved, (unsigned)g_bot.fight,
+                             (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)g_bot.act_ref, (unsigned)g_bot.approach);
                 OSK_LOGI("replay: forcing %s stage %u (stalled at %d; setters: %s)", osk_quest_edid(qs, tq), (unsigned)sg[k].index, st,
                          !have_setters ? "?" : ns ? why : "none");
             }
