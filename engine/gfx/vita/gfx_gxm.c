@@ -11,6 +11,7 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -183,9 +184,20 @@ typedef struct DisplayData {
 } DisplayData;
 
 static volatile u32 s_flips_missed; /* display thread writes, stats read */
+static atomic_int s_flip_late_us = -1; /* worst arrival after a vblank since gfx_flip_late_take; -1 = no frame shown */
+
+/* osk_gov_feedback's measure (gfx_governor.h). */
+int gfx_flip_late_take(void) { return atomic_exchange_explicit(&s_flip_late_us, -1, memory_order_relaxed); }
 
 static void display_callback(const void *data) {
     const DisplayData *d = (const DisplayData *)data;
+    static u64 last_flip_us;
+    if (d->vblanks && last_flip_us) { /* called when the frame is rendered and the previous flip is done */
+        const u64 el = gfx_time_us() - last_flip_us;
+        const int late = el < 100000u ? (int)el : 100000;
+        if (late > atomic_load_explicit(&s_flip_late_us, memory_order_relaxed))
+            atomic_store_explicit(&s_flip_late_us, late, memory_order_relaxed);
+    }
     SceDisplayFrameBuf fb;
     memset(&fb, 0, sizeof fb);
     fb.size = sizeof fb;
@@ -202,6 +214,9 @@ static void display_callback(const void *data) {
         const int late = vc - last_vc - (int)d->vblanks;
         if (last_vc && late > 0 && late < 60) s_flips_missed += (u32)late; /* longer gaps: loading, suspend */
         last_vc = vc;
+        last_flip_us = gfx_time_us();
+    } else {
+        last_flip_us = 0;
     }
 }
 

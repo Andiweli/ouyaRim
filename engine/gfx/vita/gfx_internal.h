@@ -235,6 +235,7 @@ typedef struct GfxExtraStats {
     u32 flips_missed;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
+int gfx_flip_late_take(void);
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
 GfxProgram *gfx_program(int idx);

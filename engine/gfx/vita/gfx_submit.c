@@ -103,6 +103,7 @@ static u32 s_tris[GFX_MAX_DRAWS];
 static u8 s_scale[GFX_MAX_DRAWS];
 static OskGov s_gov;
 static int s_gov_ready, s_gov_enabled = 1;
+static f32 s_gov_start_ms; /* gov_load's budget: GPU benchmarks (no vblank wait) run open loop at it */
 /* T-V3b: per draw-list item, its mesh and submesh (looked up once, in pass A; NULL = not drawable) and 1 + the index of
  * its cached per-draw vertex block (0 = built at draw time); the blocks of this frame (cached memory, one per
  * (world, mesh, governor scale) run in producer order: the producer emits a ref's submeshes together). */
@@ -259,7 +260,20 @@ static void gov_load(void) {
         sceIoClose(fd);
         osk_gov_parse(&c, buf);
     }
+    { /* gov_auto.txt: closed loop; "0" = the fixed budget, "N" = highest budget (default 36 model ms) */
+        char buf[16] = "0";
+        SceUID af = sceIoOpen("ux0:data/opensk/gov_auto.txt", SCE_O_RDONLY, 0);
+        if (af >= 0) {
+            const int n = sceIoRead(af, buf, sizeof buf - 1);
+            buf[n > 0 ? n : 0] = 0;
+            sceIoClose(af);
+        }
+        const f32 hi = (f32)strtod(buf, NULL);
+        c.auto_hi = hi <= 0.0f || c.budget_ms <= 0.0f ? 0.0f : hi == 1.0f ? 36.0f : hi;
+    }
     osk_gov_init(&s_gov, &c);
+    s_gov_start_ms = c.budget_ms;
+    if (c.auto_hi > 0.0f) GFX_LOGI("governor: closed loop on the display timing, budget %.1f..%.1f ms", (double)c.auto_lo, (double)c.auto_hi);
     GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, model base %.1f ms, pl %.1f us, at %.1f us, radius %.2f..%.2f px, LOD x%.2f max%s)",
              c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.base_ms, (double)s_gov.cfg.pl_us,
              (double)s_gov.cfg.at_us, (double)s_gov.cfg.min_px, (double)s_gov.cfg.max_px, (double)s_gov.cfg.lod_max,
@@ -1738,6 +1752,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     g_gfx_extra_building.par_prep = (u8)(par ? g_gfx.par_prep : 0);
     g_gfx_extra_building.par_mismatch = s_par_mismatch;
     osk_gov_end(&s_gov);
+    if (g_gfx.cfg.vblank_interval) osk_gov_feedback(&s_gov, (f32)gfx_flip_late_take() * 1e-3f);
+    else s_gov.cfg.budget_ms = s_gov_start_ms;
     g_gfx_extra_building.gov = s_gov.last;
     g_gfx_extra_building.prep_us += (u32)(gfx_time_us() - t_sort);
     const u32 n_all = n;

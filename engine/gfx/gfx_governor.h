@@ -39,7 +39,14 @@
  * T-GOVPL third lever: when the LOD multiplier is also at lod_max and the kept cost is still over budget, eligible
  * items smaller than pl_px on screen lose the point-light program variant (sun + ambient only), pl_px rising pl_up px
  * per frame to pl_max_px. It is released first (pl_down per frame), before the LOD multiplier and the threshold. Each
- * lever is applied from the previous frame's state (osk_gov_pl_keep in the item pass). */
+ * lever is applied from the previous frame's state (osk_gov_pl_keep in the item pass).
+ *
+ * Closed loop (osk_gov_feedback, 2026-12-10): the cost model is an average over scenes and cannot know the headroom of
+ * this one (with the render thread it sat saturated, 16 px and LOD x5, in scenes with GPU time to spare: needless
+ * pop-in). The display thread measures how long after a vblank the next finished frame arrives: ~0 while the GPU is a
+ * frame ahead, rising as the queue drains, a dropped frame at one whole vblank. The budget follows it: down quickly
+ * once a frame arrives auto_late_ms late (before anything is dropped), up slowly while frames arrive early and the
+ * governor is what limits detail. */
 #ifndef OSK_GFX_GOVERNOR_H
 #define OSK_GFX_GOVERNOR_H
 
@@ -62,6 +69,10 @@ typedef struct OskGovConfig {
     f32 lod_max, lod_up, lod_down; /* per-mesh LOD threshold multiplier ceiling and per-frame steps */
     f32 pl_max_px, pl_up, pl_down; /* point-light lever: radius ceiling (0 = lever off) and per-frame steps */
     u32 pl_hold;                   /* frames under budget x (1 - margin) after the last rise before it falls */
+    f32 auto_lo, auto_hi;          /* closed-loop budget range, model ms (auto_hi 0 = open loop) */
+    f32 auto_late_ms;              /* arrival this long after the vblank = cut detail */
+    f32 auto_up;                   /* model ms per frame the budget rises while frames arrive early */
+    u32 auto_hold;                 /* frames after a cut before the budget may rise */
 } OskGovConfig;
 
 typedef struct OskGovStats {
@@ -80,6 +91,7 @@ typedef struct OskGov {
     int on;
     f32 cull_px, lod_mult, pl_px;
     u32 pl_hold; /* frames before the point-light lever may fall (no on/off lighting cycles at the boundary) */
+    u32 auto_hold;
     u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS], hp[OSK_GOV_BINS], ha[OSK_GOV_BINS];
     OskGovStats cur, last;
 } OskGov;
@@ -107,6 +119,11 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->pl_up = 1.0f;
     c->pl_down = 0.25f;
     c->pl_hold = 30;
+    c->auto_lo = 14.0f;
+    c->auto_hi = 0.0f;
+    c->auto_late_ms = 3.0f;
+    c->auto_up = 0.02f;
+    c->auto_hold = 60;
 }
 
 static inline f32 osk_gov_clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -309,6 +326,27 @@ static inline void osk_gov_end(OskGov *g) {
         g->cur.pl_px = 0.0f;
     }
     g->last = g->cur;
+}
+
+/* Closed loop, once per frame after osk_gov_end: late_ms = the worst arrival after a vblank since the last call (< 0:
+ * no frame was shown). Moves cfg.budget_ms; no effect with auto_hi 0 or the governor off. */
+static inline void osk_gov_feedback(OskGov *g, f32 late_ms) {
+    OskGovConfig *c = &g->cfg;
+    if (!g->on || c->auto_hi <= 0.0f || late_ms < 0.0f) return;
+    if (late_ms > 20.0f) late_ms = 20.0f;
+    const f32 kept = g->last.kept_ms;
+    f32 b = c->budget_ms;
+    if (late_ms > c->auto_late_ms) {
+        if (b > kept) b = kept; /* a budget above the list's cost would take many frames to bite */
+        b -= 0.1f + 0.15f * (late_ms - c->auto_late_ms);
+        if (b < kept - 3.0f) b = kept - 3.0f; /* saturated levers: do not wind down further than 3 ms */
+        g->auto_hold = c->auto_hold;
+    } else if (g->auto_hold) {
+        g->auto_hold--;
+    } else if (late_ms < 0.5f * c->auto_late_ms && b < g->last.pred_ms + 1.0f) {
+        b += c->auto_up;
+    }
+    c->budget_ms = osk_gov_clampf(b, c->auto_lo, c->auto_hi);
 }
 
 /* out = W (3x4 row-major, NULL = identity) shrunk by s about the object-space point ctr. */

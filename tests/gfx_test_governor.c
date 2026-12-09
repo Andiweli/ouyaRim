@@ -221,6 +221,35 @@ int main(void) {
         CHECK(atg.last.kept_ms <= c.budget_ms + 1e-3f || atg.last.cull_px >= c.max_px - 1e-4f);
     }
 
+    { /* closed loop against a simulated GPU (cost = ratio x kept, two queued frames of slack): an expensive scene loses
+       * detail before it drops many frames, a cheap one gets all of it back */
+        const f32 ratio[2] = {0.95f, 0.45f};
+        for (int sc = 0; sc < 2; sc++) {
+            OskGovConfig c;
+            osk_gov_defaults(&c);
+            c.budget_ms = 22.0f; c.max_px = 16.0f; c.lod_max = 5.0f; c.auto_hi = 36.0f;
+            OskGov g;
+            osk_gov_init(&g, &c);
+            f32 slack = 16.0f;
+            int missed = 0, missed_tail = 0;
+            for (int f = 0; f < 3000; f++) {
+                osk_gov_begin(&g, 1);
+                for (u32 i = 0; i < 1200; i++) osk_gov_add(&g, 1, (f32)i * (24.0f / 1200.0f), 200);
+                osk_gov_resolve(&g);
+                for (u32 i = 0; i < 1200; i++) osk_gov_scale(&g, 1, (f32)i * (24.0f / 1200.0f), 200);
+                osk_gov_end(&g);
+                slack += 16.68f - ratio[sc] * g.last.kept_ms;
+                if (slack > 33.0f) slack = 33.0f;
+                if (slack < -16.68f) { slack += 16.68f; missed++; missed_tail += f > 300; }
+                osk_gov_feedback(&g, slack < 0.0f ? -slack : 0.0f);
+            }
+            if (sc == 0) CHECK(missed < 25 && missed_tail <= 2 && g.last.cull_px > 1.0f);
+            else CHECK(missed == 0 && g.last.culled_draws < 100 && g.last.lod_mult == 1.0f);
+            if (fails) printf("closed loop %d: missed %d (%d late) budget %.2f kept %.2f cull %.2f\n", sc, missed, missed_tail,
+                              (double)g.cfg.budget_ms, (double)g.last.kept_ms, (double)g.last.cull_px);
+        }
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;
