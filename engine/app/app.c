@@ -42,6 +42,7 @@
 #include "grass/grass.h"
 #include "fx/particles.h"
 #include "platform/file.h"
+#include "platform/platform.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
@@ -1097,12 +1098,14 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         ac.data_root = A.cfg.data_root;
         ac.world_form_id = A.cfg.world_form_id;
         osk_actors_init(&ac);
-        { /* T-CHARS3 A/B: "<data_root>actor_sun_off" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
+        { /* T-CHARS3 A/B: "<data_root>actor_sun_off" or "ux0:data/opensk/actor_sun_off.txt" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
             char path[512];
             snprintf(path, sizeof path, "%sactor_sun_off", A.cfg.data_root ? A.cfg.data_root : "");
             FILE *f = fopen(path, "rb");
             int off = f != NULL;
             if (f) fclose(f);
+            snprintf(path, sizeof path, "%sactor_sun_off.txt", osk_data_root()); /* HARDWARE: vita_auto --file trigger */
+            if (!off && (f = fopen(path, "rb")) != NULL) { off = 1; fclose(f); }
             const char *ev = getenv("OSK_ACTOR_SUN_OFF");
             if (ev && atoi(ev) != 0) off = 1;
             osk_actors_set_sun_probe(!off);
