@@ -157,6 +157,13 @@ static inline u32 at_band(u32 d24, f32 z_near, f32 z_range) {
 static void gov_load(void) {
     OskGovConfig c;
     osk_gov_defaults(&c);
+    { /* T-M3: the quality profile's governor (cfg 0 = default; budget < 0 = off); gfx_governor.txt still wins */
+        const OskGfxConfig *q = &g_gfx.cfg;
+        if (q->gov_budget_ms != 0.0f) c.budget_ms = q->gov_budget_ms > 0.0f ? q->gov_budget_ms : 0.0f;
+        if (q->gov_base_ms > 0.0f) c.base_ms = q->gov_base_ms;
+        if (q->gov_max_px > 0.0f) c.max_px = q->gov_max_px;
+        if (q->gov_lod_max > 0.0f) c.lod_max = q->gov_lod_max;
+    }
     SceUID fd = sceIoOpen("ux0:data/opensk/gfx_governor.txt", SCE_O_RDONLY, 0);
     if (fd >= 0) {
         char buf[96] = {0};
@@ -165,9 +172,9 @@ static void gov_load(void) {
         osk_gov_parse(&c, buf);
     }
     osk_gov_init(&s_gov, &c);
-    GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max%s)",
-             c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.min_px, (double)s_gov.cfg.max_px,
-             (double)s_gov.cfg.lod_max, fd >= 0 ? ", gfx_governor.txt" : "");
+    GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, model base %.1f ms, radius %.2f..%.2f px, LOD x%.2f max%s)",
+             c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.base_ms, (double)s_gov.cfg.min_px,
+             (double)s_gov.cfg.max_px, (double)s_gov.cfg.lod_max, fd >= 0 ? ", gfx_governor.txt" : "");
     s_gov_ready = 1;
 }
 
@@ -419,6 +426,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     /* point lights (camera-relative position, w = 1/radius); unused slots stay zero = no contribution */
     u32 npl = v->point_light_count < OSK_MAX_POINT_LIGHTS ? v->point_light_count : OSK_MAX_POINT_LIGHTS;
     if (g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS) npl = 0;
+    if (npl > g_gfx.pl_cap) npl = g_gfx.pl_cap; /* T-M3 gpu_matrix rows */
     for (u32 l = 0; l < npl; l++) {
         const f32 *pl = v->point_lights[l];
         float *dp = f->v[OSK_F_POINT_LIGHT + 2 * l], *dc = f->v[OSK_F_POINT_LIGHT + 2 * l + 1];
@@ -798,6 +806,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u32 npl = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     int pl_framewide = (g_gfx.dbg & OSK_GFX_DBG_PL_FRAMEWIDE) != 0;
     if (g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS) npl = 0; /* T-P3 */
+    if (npl > g_gfx.pl_cap) npl = g_gfx.pl_cap;            /* T-M3 gpu_matrix rows */
     int mesh_lod = g_gfx.mesh_lod_px > 0.0f && !(g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF);
     f32 proj_scale = (f32)GFX_H * 0.5f / tanf(0.5f * (view->fov_y > 0.01f ? view->fov_y : 1.134f));
     /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order

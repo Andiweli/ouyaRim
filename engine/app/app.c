@@ -1,6 +1,7 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
 #include "app/app_magic.h" /* M1 */
+#include "app/quality.h"   /* T-M3 */
 
 #include <osk/collision.h>
 #include <osk/hash.h>
@@ -86,6 +87,7 @@ static struct {
     void *sky_payload;          /* T-SKY: OSKY cloud-layer geometry (sky.osk), NULL = planar fallback */
     u32 sky_payload_size;
     struct { u64 key; OskResTexture res; u32 last_frame; } sky_cache[16]; /* T-SKY cloud textures */
+    OskQuality quality;         /* T-M3 profile in use (m1 unless cfg->quality) */
 } A;
 
 void osk_app_default_config(OskAppConfig *cfg) {
@@ -107,6 +109,22 @@ void osk_app_default_config(OskAppConfig *cfg) {
     cfg->start_hour = 12.f;
     cfg->timescale = 20.f;
     cfg->budget_collision_mb = 6;
+}
+
+void osk_app_apply_quality(OskAppConfig *cfg, const OskQuality *q) {
+    if (!q) return;
+    cfg->detail_radius = q->detail_radius;
+    cfg->terrain_radius = q->terrain_radius;
+    if (!(cfg->lod_switch_cells[0] > 0.f || cfg->lod_switch_cells[1] > 0.f || cfg->lod_switch_cells[2] > 0.f)) {
+        for (int k = 0; k < 3; k++) cfg->lod_switch_cells[k] = q->lod_switch_cells[k];
+        if (!(cfg->lod_radius_cells > 0.f)) cfg->lod_radius_cells = q->lod_radius_cells;
+    }
+    cfg->quality = q;
+}
+
+const OskQuality *osk_app_quality(void) {
+    if (!A.quality.id) osk_quality_preset(&A.quality, OSK_QUALITY_M1);
+    return &A.quality;
 }
 
 static void mount(const char *name) {
@@ -762,7 +780,8 @@ static void fill_interior_lighting(OskFrameView *v) {
 }
 
 static void fill_point_lights(OskFrameView *v) {
-    v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, 4);
+    const u32 cap = A.quality.point_lights_max < 4 ? A.quality.point_lights_max : 4; /* T-M3 profile cap (m1: 4) */
+    v->point_light_count = cap ? osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap) : 0;
 }
 
 /* Darkens everything the renderer lights or tints (fade to black for location changes). */
@@ -2671,6 +2690,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
     save_reset(); /* U1 */
     A.cfg = *cfg;
+    if (cfg->quality) A.quality = *cfg->quality; /* T-M3 */
+    else osk_quality_preset(&A.quality, OSK_QUALITY_M1);
+    A.cfg.quality = &A.quality;
     autoscript_load(&A.cfg);
     combat_spawn_load(&A.cfg); /* G1: optional capture spawn (autocombat.txt) */
     cfg = &A.cfg;
@@ -2792,6 +2814,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.detail_radius = cfg->detail_radius;
     wc.terrain_radius = cfg->terrain_radius;
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
+    wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
+    wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
     if (cfg->lod_radius_cells > 0.0f) wc.lod_radius_cells = cfg->lod_radius_cells;
@@ -2809,6 +2833,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OskGrassConfig grc; /* W2: procedural grass (OSKG) */
     osk_grass_default_config(&grc);
     grc.gpu = cfg->gpu;
+    grc.radius = A.quality.grass_radius; /* T-M3 profile (m1 = the grass defaults 1280, x1, 12000) */
+    grc.density_scale *= A.quality.grass_density;
+    grc.max_tris_drawn = A.quality.grass_max_tris;
     if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
 
     env_init_from_pak();

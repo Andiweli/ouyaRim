@@ -30,6 +30,8 @@ typedef struct OskAppConfig {
                                   cull with it (osk-sim: OSK_OCCLUSION=1 or OSK_OCC_ORACLE; Vita: ux0:data/opensk/occlusion.txt) */
     int occlusion_measure;     /* T-O1: HOST oracle: hidden refs are still drawn and reported (osk_world_occ_debug) */
     f32 occlusion_lod_px;      /* T-O1: renderer per-mesh LOD threshold if not the default 1 px (0 = no LOD), < 0 = default */
+    const struct OskQuality *quality; /* T-M3 quality profile (app/quality.h): world LOD/size culling, tree LOD, grass,
+                                          point-light cap. NULL = m1. Set with osk_app_apply_quality (copied at init). */
 } OskAppConfig;
 
 #define OSK_APP_SKY_CLOUDS 32 /* = OSK_ENV_MAX_CLOUDS */
@@ -69,6 +71,13 @@ enum {
 };
 
 void osk_app_default_config(OskAppConfig *cfg);
+/* T-M3: puts a quality profile into cfg: detail / terrain radius, LOD switch cells (unless already set, e.g. by
+ * lod_switch_cells.txt / OSK_LOD_SWITCH) and cfg->quality for the rest (world size culling and tree LOD distance,
+ * grass radius / density / triangle cap, point-light cap). The renderer knobs of the profile go to gfx (Vita main) or
+ * the mock submit (osk-sim) separately. */
+void osk_app_apply_quality(OskAppConfig *cfg, const struct OskQuality *q);
+/* T-M3: the profile in use (valid after osk_app_init; m1 before). */
+const struct OskQuality *osk_app_quality(void);
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);

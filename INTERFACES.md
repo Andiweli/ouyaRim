@@ -1340,3 +1340,81 @@ named new field/flag rather than changing existing layouts.
     - visible pixels by class;
     - normal-mapped visible pixels by projected radius.
   - Test: `test_asset_atsolid` (tests/asset.cmake).
+- **Quality profiles (T-M3, 2026-12-09; runtime only, no data format or shader ABI change):** `engine/app/quality.h/.c`.
+  One struct, `OskQuality`, holds every frame-rate knob, and one call sets it from one text.
+  - Profiles:
+
+    | | m1 (default) | m2 | m3 |
+    |---|---|---|---|
+    | target | 30 fps, the pre-T-M3 renderer exactly | 40 fps (M2, p95 ≤ 25 ms) | 60 fps (M3, p95 ≤ 16.7 ms) |
+    | pacing | vblank interval 2 | alternating 2 / 1 vblank waits | vblank interval 1 |
+    | render size | 960x544 | 720x408 | 640x368 |
+    | refs grid / terrain ring | 2 / 4 | 2 / 3 | 1 / 2 |
+    | LOD switch (cells) / LOD radius | world default {5, 8, 32} / grid | {4, 8, 32} / grid | {2, 4, 12} / 16 cells |
+    | tree LOD / size cull | 16 cells / 1 px | 16 / 1 | 12 / 2 px |
+    | grass radius / tri cap | 1280 / 12000 | 1280 / 9000 | 896 / 6000 |
+    | point lights | 4 | 4 | 2 |
+    | per-mesh LOD / NM program LOD | 2 px / off | 3 px / 48 px | 4 px / 128 px |
+    | T-ALPHA at_solid / at_order | 0 / 0 | 1 / 1 | 1 / 1 |
+    | governor budget / base / max px / LOD x | 34 / 7.2 / 6 / 2 | 25 / 3.2 / 6 / 2 | 16.7 / 1.0 / 8 / 4 |
+  - Selection: on the Vita, `ux0:data/opensk/quality.txt`; on the host (osk-sim), env `OSK_QUALITY`. The text is a
+    profile name (`m1` / `m2` / `m3`, case-insensitive) optionally followed by `key=value` overrides, separated by
+    whitespace, newlines or `;`. Example: `m3 res=720x408 pl=4`. Overrides append `+` to the name (`m3+`) in logs and
+    summaries. Unknown names fall back to m1 with a warning. `osk_quality_parse` returns 0 in that case.
+  - Keys:
+    - `res=WxH` (snapped to 960x544 / 720x408 / 640x368);
+    - pacing: `vblank=N`, `pacing=40|vblank`, `budget=MS`, `dt=S`;
+    - world: `detail=N`, `terrain=N`, `lod=A,B,C[,R]`, `treelod=CELLS`, `minpx=PX`;
+    - grass: `grass=RADIUS`, `grass_density=K`, `grass_tris=N`;
+    - renderer: `pl=N` (≤ 4), `meshlod=PX`, `nmlod=PX`, `atsolid=0|1|2`, `atorder=0|1`;
+    - governor: `gov=MS` (≤ 0 = off), `gov_base=MS`, `gov_px=PX` (≤ 8, the governor's bin ceiling), `gov_lod=X`.
+  - Precedence: the existing per-knob switch files and env vars win over the profile. These are `lod_switch_cells.txt`
+    / `OSK_LOD_SWITCH`, `gfx_mesh_lod_px` / `OSK_MESH_LOD_PX`, `gfx_nm_lod.txt`, `gfx_at_solid.txt`, `gfx_at_order.txt`
+    and `gfx_governor.txt` / `OSK_GOVERNOR`. Next comes the profile, then the built-in defaults. So an A/B switch file
+    still works on top of any profile. m1 sets every knob to the engine default (`test_app_quality` checks it against
+    `osk_world_default_config` / `osk_grass_default_config`).
+  - Consumers:
+    - `osk_app_apply_quality(OskAppConfig*, const OskQuality*)` sets the detail / terrain radius and the LOD switch
+      (only if nothing set it already) and `OskAppConfig.quality`. That gives tree LOD, size culling, grass and the
+      point-light cap. `osk_app_quality()` returns the profile in use.
+    - `OskGfxConfig` gains `render_w/h`, `pacing`, `mesh_lod_px`, `nm_lod_px`, `at_solid`, `at_order`,
+      `gov_budget_ms` (0 = default 34, < 0 = off), `gov_base_ms`, `gov_max_px` and `gov_lod_max`. 0 = the old default
+      for every field, so a zeroed config is the pre-T-M3 renderer.
+    - osk-sim: `mock_submit_set_quality(mesh_lod_px, gov_budget, gov_base, gov_max_px, gov_lod_max)`. The sim step
+      becomes `frame_dt`, and realtime pacing becomes `1/frame_dt`.
+    - Routes: `osk_route_set_quality(name, budget_ms, frame_dt)`.
+  - Render size (Vita gfx):
+    - One render target per size, created on first use. `osk_gfx_set_render_size(w, h)` switches from the next frame
+      (`res_apply` before `sceGxmBeginScene` re-inits the colour / depth surfaces and the viewport).
+    - The display callback passes width / height / pitch to `sceDisplaySetFrameBuf`, which accepts 960x544, 720x408
+      and 640x368. The pitch is the 64-pixel-aligned stride (720 → 768), and the display scaler upscales.
+    - UI and text keep 960x544 coordinates; they scale with the viewport.
+    - The `gfx_bench` screenshot uses the front buffer's size and stride.
+    - Other APIs: `osk_gfx_render_size(&w, &h)` and `osk_gfx_render_size_default()`.
+  - Pacing:
+    - `OSK_GFX_PACING_40` alternates `sceDisplayWaitSetFrameBufMulti(2)` / `(1)`: 3 vblanks per 2 frames, 40 fps on
+      the 60 Hz panel, with no 40 Hz display mode needed. `osk_gfx_set_pacing()` switches it at runtime.
+    - Judder trade-off: frames are on screen for 33.3 / 16.7 ms alternately, so motion steps are uneven. Each frame's
+      content time matches its display time only if the simulation dt follows the same 2/1 pattern. With dt equal to
+      the measured time, a late frame would double the error. So the Vita main feeds the simulation the mean of the
+      last 2 frame times: the steady 25 ms step. Motion is therefore smooth in game time, and the residual judder is
+      the panel's 33/17 ms hold pattern. It is visible on fast pans, as in any 40-on-60 mode.
+    - The wait count comes from the gfx frame counter (odd frames 2, even frames 1), and there is no catch-up logic.
+      A frame that misses its slot is shown 1 vblank later, and the 2/1 pattern continues from there. The route
+      summary's `pair_*` fields measure this pacing.
+    - vblank 0 (the matrix's clean timing) is unaffected.
+  - Point-light cap: `osk_gfx_set_point_light_cap(n)`; the app passes at most `point_lights_max` lights anyway.
+    `osk_gfx_quality_defaults()` restores the run defaults: render size, light cap, vblank interval and mesh LOD.
+    gpu_matrix calls it for each variant and pose, and at the end.
+  - Route summary: a new `"quality"` block with `profile`, `budget_ms`, `frame_dt`, `late_frames` / `late_pct`
+    (frame > 1.25 × budget), `pair_p50_ms` / `pair_p95_ms` / `pair_late` (mean of 2 consecutive frames, for 40 fps
+    alternation), and `gpu_samples`, `gpu_p50_ms`, `gpu_p95_ms`, `gpu_over_budget` (sampled GPU time vs the budget).
+    Routes with the default 1/30 s fixed step use `frame_dt` instead, so each route covers the same seconds at every
+    profile.
+  - gpu_matrix variants (`k_quality`): `res_720`, `res_640`, `pl_cap_2`, `meshlod_3`, `meshlod_4`, `nm_lod_48`,
+    `nm_lod_128`, `q_m2_gfx` (720x408 + meshlod 3 + nm 48 + at_solid 1 + bands) and `q_m3_gfx` (640x368 + pl 2 +
+    meshlod 4 + nm 128 + at_solid 1 + bands). These are only the renderer half of each profile at the fixed matrix
+    poses; the world-side knobs are measured by the routes.
+  - Log line at start: `quality: profile m3 (quality.txt): vblank 1, budget 16.7 ms, ...` (every knob). gfx logs
+    `render size WxH (stride S)`.
+  - Test: `test_app_quality` (tests/app.cmake).

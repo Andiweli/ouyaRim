@@ -178,6 +178,7 @@ void osk_gfx_wait_frame(u32 frame) { wait_frame(frame); retire_frees(); }
 typedef struct DisplayData {
     void *address;
     u32 vblanks;
+    u32 width, height, pitch; /* T-M3: render size of this frame (the display scaler upscales to the panel) */
 } DisplayData;
 
 static void display_callback(const void *data) {
@@ -186,10 +187,10 @@ static void display_callback(const void *data) {
     memset(&fb, 0, sizeof fb);
     fb.size = sizeof fb;
     fb.base = d->address;
-    fb.pitch = GFX_STRIDE;
+    fb.pitch = d->pitch;
     fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-    fb.width = GFX_W;
-    fb.height = GFX_H;
+    fb.width = d->width;
+    fb.height = d->height;
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     if (d->vblanks) sceDisplayWaitSetFrameBufMulti(d->vblanks);
 }
@@ -290,6 +291,83 @@ static u32 diag_file_num(const char *name, u32 def, int *present) {
 
 #define CHECK(call, what) do { int _e = (call); if (_e < 0) { GFX_LOGE("%s: 0x%08X", what, _e); return OSK_ERR_GPU; } } while (0)
 
+/* T-M3 render sizes (sceDisplay framebuffer sizes; stride rounded up to 64 px) */
+static const u16 k_res[GFX_RES_COUNT][2] = {{960, 544}, {720, 408}, {640, 368}, {480, 272}};
+static u32 res_index(u32 w, u32 h) {
+    for (u32 i = 0; i < GFX_RES_COUNT; i++)
+        if (k_res[i][0] == w && k_res[i][1] == h) return i;
+    return 0;
+}
+
+/* Render target + depth surface for render size `r`; 0 on success. Load-time / on first use only. */
+static int res_prepare(u32 r) {
+    if (g_gfx.rt_res[r]) return 0;
+    SceGxmRenderTargetParams rp;
+    memset(&rp, 0, sizeof rp);
+    rp.width = k_res[r][0];
+    rp.height = k_res[r][1];
+    rp.scenesPerFrame = 1;
+    rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rp.driverMemBlock = -1;
+    int e = sceGxmCreateRenderTarget(&rp, &g_gfx.rt_res[r]);
+    if (e < 0) {
+        GFX_LOGE("render target %ux%u: 0x%08X", (unsigned)k_res[r][0], (unsigned)k_res[r][1], e);
+        g_gfx.rt_res[r] = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/* Switches the frame being begun to render size `r` (render target, depth surface, back buffer colour surface). */
+static void res_apply(u32 r) {
+    if (r >= GFX_RES_COUNT || (r && res_prepare(r) < 0)) r = 0;
+    const u32 w = k_res[r][0], h = k_res[r][1], stride = OSK_ALIGN_UP(w, 64);
+    if (r != g_gfx.res || !g_gfx.rt) {
+        g_gfx.res = r;
+        g_gfx.rt = g_gfx.rt_res[r];
+        g_gfx.rw = w;
+        g_gfx.rh = h;
+        g_gfx.rstride = stride;
+        /* depth lives on-chip (no force load/store): only the surface description changes, the memory is full size */
+        u32 dw = OSK_ALIGN_UP(w, SCE_GXM_TILE_SIZEX);
+        sceGxmDepthStencilSurfaceInit(&g_gfx.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED,
+                                      dw, g_gfx.depth_mem.ptr, NULL);
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&g_gfx.depth, 1.0f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(&g_gfx.depth, 0);
+        if (g_gfx.dbg & OSK_GFX_DBG_DEPTH_FORCE_STORE) /* E5 matrix row active across a size change */
+            sceGxmDepthStencilSurfaceSetForceStoreMode(&g_gfx.depth, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+        GFX_LOGI("render size %ux%u (stride %u)", (unsigned)w, (unsigned)h, (unsigned)stride);
+    }
+    const u32 b = g_gfx.back;
+    if (g_gfx.disp_w[b] != w || g_gfx.disp_h[b] != h) {
+        sceGxmColorSurfaceInit(&g_gfx.disp_surf[b], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                               SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, stride,
+                               g_gfx.disp_mem[b].ptr);
+        g_gfx.disp_w[b] = w;
+        g_gfx.disp_h[b] = h;
+        g_gfx.disp_stride[b] = stride;
+    }
+}
+
+void osk_gfx_set_render_size(u32 w, u32 h) { g_gfx.res_next = res_index(w, h); }
+void osk_gfx_render_size_default(void) { g_gfx.res_next = g_gfx.res_def; }
+void osk_gfx_render_size(u32 *w, u32 *h) {
+    if (w) *w = g_gfx.rw ? g_gfx.rw : GFX_W;
+    if (h) *h = g_gfx.rh ? g_gfx.rh : GFX_H;
+}
+void osk_gfx_set_point_light_cap(u32 n) { g_gfx.pl_cap = n > 4 ? 4 : n; }
+void osk_gfx_quality_defaults(void) {
+    g_gfx.res_next = g_gfx.res_def;
+    g_gfx.pl_cap = 4;
+    g_gfx.mesh_lod_px = g_gfx.mesh_lod_def;
+    osk_gfx_set_vblank_interval(g_gfx.vblank_def);
+}
+void osk_gfx_set_pacing(u32 pacing) {
+    if (g_gfx.cfg.pacing == pacing) return;
+    g_gfx.cfg.pacing = pacing;
+    GFX_LOGI("pacing %s", pacing == OSK_GFX_PACING_40 ? "40 fps (alternating 2/1 vblank waits)" : "vblank interval");
+}
+
 OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (g_gfx.initialised) return OSK_OK;
     memset(&g_gfx, 0, sizeof g_gfx);
@@ -385,7 +463,12 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     rp.scenesPerFrame = 1;
     rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rp.driverMemBlock = -1;
-    CHECK(sceGxmCreateRenderTarget(&rp, &g_gfx.rt), "sceGxmCreateRenderTarget");
+    CHECK(sceGxmCreateRenderTarget(&rp, &g_gfx.rt_res[0]), "sceGxmCreateRenderTarget");
+    g_gfx.rt = g_gfx.rt_res[0];
+    g_gfx.rw = GFX_W;
+    g_gfx.rh = GFX_H;
+    g_gfx.rstride = GFX_STRIDE;
+    g_gfx.pl_cap = 4;
 
     const u32 fb_size = 4u * GFX_STRIDE * GFX_H;
     for (int i = 0; i < GFX_DISPLAY_BUFFERS; i++) {
@@ -398,6 +481,9 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
                                      SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GFX_W, GFX_H,
                                      GFX_STRIDE, g_gfx.disp_mem[i].ptr),
               "sceGxmColorSurfaceInit");
+        g_gfx.disp_w[i] = GFX_W;
+        g_gfx.disp_h[i] = GFX_H;
+        g_gfx.disp_stride[i] = GFX_STRIDE;
         CHECK(sceGxmSyncObjectCreate(&g_gfx.disp_sync[i]), "sceGxmSyncObjectCreate");
     }
     {
@@ -474,8 +560,12 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (timing_file) osk_gfx_set_gpu_timing_ex(period, sceIoGetstat("ux0:data/opensk/gfx_gpu_timing_raw", &st) < 0);
         /* T-E6 per-mesh LOD threshold, tenths of a pixel (default 10 = 1.0 px); gfx_mesh_lod_off (any content) = full
          * detail (A/B captures; the gpu matrix uses its mesh_lod_off variant instead) */
-        g_gfx.mesh_lod_px = (f32)diag_file_u32("gfx_mesh_lod_px", 20, NULL) * 0.1f;
+        { /* T-M3: the quality profile's threshold is the default (cfg 0 = 2.0 px); the file still wins */
+            const u32 def10 = g_gfx.cfg.mesh_lod_px > 0.0f ? (u32)(g_gfx.cfg.mesh_lod_px * 10.0f + 0.5f) : 20u;
+            g_gfx.mesh_lod_px = (f32)diag_file_u32("gfx_mesh_lod_px", def10, NULL) * 0.1f;
+        }
         if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
+        g_gfx.mesh_lod_def = g_gfx.mesh_lod_px;
         GFX_LOGI("mesh LOD threshold %.1f px", (double)g_gfx.mesh_lod_px);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
         if (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) GFX_LOGI("diag: T-V3 legacy static vertex programs (gfx_vs_legacy)");
@@ -515,10 +605,11 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             int f0, f1, f2;
             u32 pre = diag_file_num("gfx_at_prepass.txt", 0, &f0);
             g_gfx.at_prepass_def = (u8)(pre > 2 ? 2 : pre);
-            g_gfx.at_order_def = diag_file_num("gfx_at_order.txt", 0, &f1) != 0;
-            g_gfx.nm_lod_px_def = (f32)diag_file_num("gfx_nm_lod.txt", 0, &f2);
+            /* T-M3: the quality profile's values are the defaults (cfg 0 = off); the files still win */
+            g_gfx.at_order_def = diag_file_num("gfx_at_order.txt", g_gfx.cfg.at_order ? 1u : 0u, &f1) != 0;
+            g_gfx.nm_lod_px_def = (f32)diag_file_num("gfx_nm_lod.txt", g_gfx.cfg.nm_lod_px > 0.0f ? (u32)g_gfx.cfg.nm_lod_px : 0u, &f2);
             int f3 = 0;
-            u32 sol = diag_file_num("gfx_at_solid.txt", 0, &f3);
+            u32 sol = diag_file_num("gfx_at_solid.txt", g_gfx.cfg.at_solid, &f3);
             g_gfx.at_solid_def = (u8)(sol > 2 ? 2 : sol);
             osk_gfx_talpha_defaults();
             static const char *const k_pre[3] = {"off", "on (late: after opaque + terrain)", "on (early: before opaque)"};
@@ -535,13 +626,21 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         gfx_actorshade_init(); /* T-CHARS2 A/B switches */
     }
 
+    { /* T-M3: run default render size (quality profile); its target is created now, not on the first frame */
+        g_gfx.vblank_def = g_gfx.cfg.vblank_interval;
+        g_gfx.res_def = res_index(g_gfx.cfg.render_w, g_gfx.cfg.render_h);
+        if (g_gfx.res_def && res_prepare(g_gfx.res_def) < 0) g_gfx.res_def = 0;
+        g_gfx.res_next = g_gfx.res_def;
+        GFX_LOGI("T-M3: render size %ux%u, pacing %s", (unsigned)k_res[g_gfx.res_def][0], (unsigned)k_res[g_gfx.res_def][1],
+                 g_gfx.cfg.pacing == OSK_GFX_PACING_40 ? "40 fps (alternating 2/1 vblank waits)" : "vblank interval");
+    }
     g_gfx.stats.gpu_frame_ms = -1.0f;
     g_gfx_extra.scene_ms = -1.0f;
     g_gfx.initialised = 1;
     cdram2_create(); /* T-VMEM: last, after every fixed GXM / gfx allocation */
     g_gfx.os_free_cdram_kb[1] = os_free_cdram_kb();
     for (int i = 0; i < GFX_POOL_COUNT; i++) g_gfx.fixed_kb[i] = g_gfx.pool[i].range.used_bytes >> 10;
-    GFX_LOGI("init OK: %ux%u, %u display buffers, CDRAM %u + %u KB, main %u KB (gfx-held %u + %u KB), ring %u KB x %u, "
+    GFX_LOGI("init OK: %ux%u (display buffers), %u display buffers, CDRAM %u + %u KB, main %u KB (gfx-held %u + %u KB), ring %u KB x %u, "
              "param buffer %u KB, 1 scene/frame, depth S8D24 no force load/store, vblank %u",
              GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[GFX_POOL_CDRAM].size >> 10, g_gfx.pool[GFX_POOL_CDRAM2].size >> 10,
              g_gfx.pool[GFX_POOL_MAIN].size >> 10, g_gfx.fixed_kb[GFX_POOL_CDRAM], g_gfx.fixed_kb[GFX_POOL_MAIN],
@@ -560,7 +659,8 @@ void osk_gfx_shutdown(void) {
     gfx_programs_shutdown();
     sceGxmShaderPatcherDestroy(g_gfx.patcher);
     for (int i = 0; i < GFX_DISPLAY_BUFFERS; i++) sceGxmSyncObjectDestroy(g_gfx.disp_sync[i]);
-    sceGxmDestroyRenderTarget(g_gfx.rt);
+    for (int r = 0; r < GFX_RES_COUNT; r++)
+        if (g_gfx.rt_res[r]) sceGxmDestroyRenderTarget(g_gfx.rt_res[r]);
     sceGxmDestroyContext(g_gfx.ctx);
     usse_free(0, 1);
     usse_free(1, 0);
@@ -602,6 +702,7 @@ void osk_gfx_begin_frame(void) {
 
     memset(&g_gfx.stats_building, 0, sizeof g_gfx.stats_building);
     memset(&g_gfx_extra_building, 0, sizeof g_gfx_extra_building);
+    res_apply(g_gfx.res_next); /* T-M3 render size (no-op unless it or the back buffer's surface changes) */
     g_gfx.begin_scene_us = gfx_time_us();
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
@@ -609,9 +710,9 @@ void osk_gfx_begin_frame(void) {
     g_gfx.in_scene = 1;
     /* D3D-style clip z (D-007): NDC z in [0, 1] maps 1:1 to depth; y flipped for window space */
     if (g_gfx.dbg & OSK_GFX_DBG_QUARTER_VIEWPORT) /* E5: same geometry into a 480x272 corner (fill vs vertex split) */
-        sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.25f, GFX_W * 0.25f, GFX_H * 0.25f, -GFX_H * 0.25f, 0.0f, 1.0f);
+        sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * 0.25f, g_gfx.rw * 0.25f, g_gfx.rh * 0.25f, -(f32)g_gfx.rh * 0.25f, 0.0f, 1.0f);
     else
-        sceGxmSetViewport(g_gfx.ctx, GFX_W * 0.5f, GFX_W * 0.5f, GFX_H * 0.5f, -GFX_H * 0.5f, 0.0f, 1.0f);
+        sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * 0.5f, g_gfx.rw * 0.5f, g_gfx.rh * 0.5f, -(f32)g_gfx.rh * 0.5f, 0.0f, 1.0f);
     gfx_state_reset();
     gfx_text_begin_frame();
     if (!(g_gfx.cfg.flags & OSK_GFX_F_NO_CLEAR)) gfx_clear_screen();
@@ -635,6 +736,12 @@ void osk_gfx_end_frame(void) {
     DisplayData d;
     d.address = g_gfx.disp_mem[g_gfx.back].ptr;
     d.vblanks = g_gfx.cfg.vblank_interval;
+    /* T-M3 40 fps on the 60 Hz panel: 2, 1, 2, 1 ... vblanks per flip (judder: frames are shown for 33.3 / 16.7 ms
+     * alternately; the Vita main feeds the simulation the 2-frame mean dt so motion steps stay even) */
+    if (g_gfx.cfg.pacing == OSK_GFX_PACING_40 && d.vblanks) d.vblanks = (g_gfx.frame & 1u) ? 2u : 1u; /* 0 = matrix */
+    d.width = g_gfx.disp_w[g_gfx.back];
+    d.height = g_gfx.disp_h[g_gfx.back];
+    d.pitch = g_gfx.disp_stride[g_gfx.back];
     sceGxmDisplayQueueAddEntry(g_gfx.disp_sync[g_gfx.front], g_gfx.disp_sync[g_gfx.back], &d);
     g_gfx_extra_building.wait_end_us = (u32)(gfx_time_us() - end_t0); /* T-P3 */
     g_gfx.front = g_gfx.back;
