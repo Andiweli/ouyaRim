@@ -150,8 +150,10 @@ static const void *load_class(void *user, u32 name_id, u64 key, u32 *size) {
     (void)user;
     ClassEnt *c = cls_ent(name_id, 1);
     if (c && c->state == CE_PENDING) { /* needed now (save flush): take it from the IO thread or read it here */
-        OSK_LOGI("quest: class %u needed while streaming (sid %u)", (unsigned)name_id, (unsigned)c->sid);
-        if (osk_stream_cancel(c->sid) == 1) { /* not started: no callback, the buffer is ours */
+        /* a read already in flight is left to finish: osk_stream_cancel would flag it and the callback would then
+         * report OSK_STREAM_CANCELLED, which marked the class missing for good (HARDWARE 2de9efe: mgr01itemscript,
+         * qf_mgr02_000266f2; the Mac's IO always finished first) */
+        if (osk_stream_cancel_queued(c->sid) == 1) { /* not started: no callback, the buffer is ours */
             free(c->pend);
             c->pend = NULL;
             c->sid = 0;

@@ -615,6 +615,25 @@ int osk_stream_cancel(OskStreamId id) {
     return ret;
 }
 
+int osk_stream_cancel_queued(OskStreamId id) {
+    if (!S.initialized) return -1;
+    oskshim_mutex_lock(&S.lock);
+    u16 idx;
+    StreamReq *r = lookup(id, &idx);
+    int ret = -1;
+    if (r) {
+        ret = 0;
+        if (r->state == REQ_QUEUED) {
+            heap_remove((u32)r->heap_pos);
+            req_free(idx);
+            S.stats.cancelled_total++;
+            ret = 1;
+        }
+    }
+    oskshim_mutex_unlock(&S.lock);
+    return ret;
+}
+
 void osk_stream_set_priority(OskStreamId id, u32 priority) {
     if (!S.initialized) return;
     oskshim_mutex_lock(&S.lock);

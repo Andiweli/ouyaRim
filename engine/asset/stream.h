@@ -120,6 +120,9 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
  * 0  = read started/finished: the callback WILL run with OSK_STREAM_CANCELLED; free dst there.
  * -1 = unknown/stale id. */
 int osk_stream_cancel(OskStreamId id);
+/* Like osk_stream_cancel, but a read that already started is left alone (not flagged): 1 = removed (no callback),
+ * 0 = in flight or done (the callback runs with the real result), -1 = unknown/stale id. */
+int osk_stream_cancel_queued(OskStreamId id);
 void osk_stream_set_priority(OskStreamId id, u32 priority);
 
 /* Runs completion callbacks on the calling (main) thread until budget_us is spent. Returns count. */

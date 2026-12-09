@@ -177,6 +177,21 @@ static void test_stream() {
     osk_stream_pump(1000);
     CHECK(log.results.size() == 1 && log.results[0] == OSK_STREAM_CANCELLED);
 
+    // cancel_queued: a queued request is removed (no callback); a finished one is NOT flagged and reports its result.
+    osk_stream_pause(1);
+    log = CbLog{};
+    ctx[0] = {&log, 0};
+    ctx[1] = {&log, 1};
+    OskStreamId q0 = osk_stream_request(1, bufs[0].data(), 0, 1, on_done, &ctx[0]);
+    CHECK_EQ(osk_stream_cancel_queued(q0), 1);
+    CHECK_EQ(osk_stream_cancel_queued(q0), -1); // stale
+    OskStreamId q1 = osk_stream_request(2, bufs[1].data(), 0, 1, on_done, &ctx[1]);
+    osk_stream_pause(0);
+    for (int i = 0; i < 2000 && osk_stream_stats()->completed_pending == 0; i++) oskshim_sleep_us(100);
+    CHECK_EQ(osk_stream_cancel_queued(q1), 0);
+    osk_stream_pump(1000);
+    CHECK(log.results.size() == 1 && log.results[0] == OSK_OK && log.order.size() == 1 && log.order[0] == 1);
+
     // Pool exhaustion is reported, not fatal.
     osk_stream_pause(1);
     int accepted = 0;
