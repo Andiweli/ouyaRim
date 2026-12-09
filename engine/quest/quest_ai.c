@@ -1145,6 +1145,21 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
             OSK_LOGI("TRACE anim event %s from %08X to %08X/%u", qs->anim_names[i], g->sender, g->recv.v.u, g->recv.aux);
     }
 }
+u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name) {
+    u32 n = 0;
+    if (!qs || !sender || !name || qs->n_onanimationevent == OSK_SCR_NONE) return 0;
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
+        AiAnimReg *g = &qs->anim[i];
+        if (!g->name || g->sender != sender || strcmp(qs->anim_names[i], name)) continue;
+        OskScriptValue args[2] = {osk_script_obj(sender, 0), osk_script_string(qs->vm, name)};
+        osk_script_send_event(qs->vm, g->recv, qs->n_onanimationevent, args, 2);
+        g->age = ANIM_FALLBACK + 1.f; /* real event: no emulated fallback for this registration */
+        g->left = 0.f;
+        n++;
+    }
+    if (n && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE anim event %s from %08X (engine) to %u receivers", name, sender, n);
+    return n;
+}
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
         if (qs->anim[i].name && qs->anim[i].sender == sender && qs->anim[i].left <= 0.f) qs->anim[i].left = ANIM_DELAY;
@@ -1936,11 +1951,12 @@ int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b) {
     return 0;
 }
 
-int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) {
+int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) { return osk_quest_actor_hostile_as(qs, actor, 0); }
+int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor)) return 0;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (ct && *ct == OSK_PLAYER_REF) return 1; /* StartCombat(player) from a script */
-    u32 base = osk_q_ref_base(qs, actor);
+    u32 base = npc ? npc : osk_q_ref_base(qs, actor);
     const OskRecNpc *n0 = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
     /* ACBS template flags: 0x10 "use AI data" (AIDT), 0x04 "use factions" (T-CHARS4: was 0x02 = "use stats") */
     const OskRecNpc *n = n0, *nf = n0;

@@ -787,6 +787,13 @@ int main(int argc, char **argv) {
             u64 el = osk_time_us() - fs, frame_us = (u64)(g_frame_dt * 1e6f + 0.5f);
             if (el < frame_us) osk_thread_sleep_us((u32)(frame_us - el));
         }
+        if (getenv("OSK_ACTOR_KILL")) { /* T-CHARS4: OSK_ACTOR_KILL=<hex ref>:<frame> kills a loaded actor (dragon air death) */
+            const char *e = getenv("OSK_ACTOR_KILL"), *c = strchr(e, ':');
+            if (c && f == (u32)atoi(c + 1)) {
+                u32 ref = (u32)strtoul(e, NULL, 16);
+                printf("HOST: OSK_ACTOR_KILL %08x at frame %u: %d\n", ref, f, osk_actors_command(ref, OSK_ACTOR_CMD_DIE));
+            }
+        }
         if (getenv("OSK_ACTOR_DUMP") && f == (u32)atoi(getenv("OSK_ACTOR_DUMP"))) { /* loaded actors at frame N */
             OskActorState as[64];
             u32 na = osk_actors_list(as, 64);
