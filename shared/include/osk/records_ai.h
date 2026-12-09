@@ -20,6 +20,10 @@
  *   'HRSE' key NPC_   u32 RACE: actor bases that are horses (mounts for "ride horse if possible" packages)
  *   'QAFC' key QUST   list of 2 u32 {alias id, FACT}: alias factions (ALFC): the filled reference is a member (rank 0)
  *                     while the quest runs (MQ102A Hadvar -> the MQ102 chatter trigger faction)
+ *   'IDLC' key IDLE   u64 clip key (2 u32, lo then hi) [T-INTROVIS, optional]: osk_path_key of
+ *                     "meshes/actors/character/animations/<ENAM without its 'Idle' prefix>.hkx" (lower-cased by the key):
+ *                     the clip an Actor.PlayIdle(idle) plays (IdleCartPrisonerAIdle -> cartprisoneraidle.hkx). The engine
+ *                     uses it only when the key is in the mounted anims pak.
  */
 #ifndef OSK_RECORDS_AI_H
 #define OSK_RECORDS_AI_H

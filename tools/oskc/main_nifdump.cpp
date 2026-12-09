@@ -7,7 +7,10 @@
 #include "texture_driver.h"
 #include "util.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <map>
 
 using namespace oska;
 
@@ -15,11 +18,15 @@ int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir();
     std::vector<std::string> paths;
     bool skinned = false, blocks = false;
+    f32 low = -1e30f;
+    f32 zp[3] = {0, 0, -1}; // T-INTROVIS: --zprof X Y R: height histogram of the vertices within R of (X, Y)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) data = argv[++i];
         else if (a == "--skinned") skinned = true;
         else if (a == "--blocks") blocks = true;
+        else if (a == "--low" && i + 1 < argc) low = (f32)atof(argv[++i]); // T-INTROVIS: xy (20-unit bins) of vertices below Z
+        else if (a == "--zprof" && i + 3 < argc) { zp[0] = (f32)atof(argv[++i]); zp[1] = (f32)atof(argv[++i]); zp[2] = (f32)atof(argv[++i]); }
         else if (a[0] != '-') paths.push_back(a);
         else {
             std::fprintf(stderr, "usage: osk-nifdump [--data DIR] [--skinned] [--blocks] mesh.nif ...\n");
@@ -39,6 +46,22 @@ int main(int argc, char **argv) {
         po.skinned = skinned;
         if (!nif_parse(d.data(), d.size(), po, nif, err)) { std::printf("%s: parse error %s\n", p.c_str(), err.c_str()); continue; }
         std::printf("%s: %zu shapes, %zu blocks\n", p.c_str(), nif.geoms.size(), nif.blocks.type_of.size());
+        if (low > -1e29f) {
+            std::map<std::pair<int, int>, int> h;
+            for (const NifGeom &g : nif.geoms)
+                for (size_t v = 0; v + 2 < g.pos.size(); v += 3)
+                    if (g.pos[v + 2] < low) h[{(int)std::floor(g.pos[v] / 20) * 20, (int)std::floor(g.pos[v + 1] / 20) * 20}]++;
+            for (auto &kv : h) std::printf("  x %5d y %5d  %d\n", kv.first.first, kv.first.second, kv.second);
+            continue;
+        }
+        if (zp[2] > 0) {
+            std::map<int, int> h;
+            for (const NifGeom &g : nif.geoms)
+                for (size_t v = 0; v + 2 < g.pos.size(); v += 3)
+                    if (std::fabs(g.pos[v] - zp[0]) < zp[2] && std::fabs(g.pos[v + 1] - zp[1]) < zp[2]) h[(int)std::floor(g.pos[v + 2] / 5) * 5]++;
+            for (auto &kv : h) std::printf("  z %5d..%-5d %d\n", kv.first, kv.first + 5, kv.second);
+            continue;
+        }
         if (blocks)
             for (size_t b = 0; b < nif.blocks.type_of.size(); b++)
                 std::printf("  [%zu] %s (%u B)\n", b, nif.blocks.type((s32)b).c_str(), nif.blocks.sizes[b]);

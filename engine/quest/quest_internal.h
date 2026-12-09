@@ -63,7 +63,7 @@ typedef struct SceneRun {
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
 #define OSK_Q_TETHERS 8        /* ObjectReference.TetherToHorse carts */
-#define OSK_Q_TRAIL 48         /* horse path points per tether, >= 16 units apart (T-QUEST2) */
+#define OSK_Q_TRAIL 64         /* horse path points per tether, >= 16 units apart (T-QUEST2; T-INTROVIS 48 -> 64) */
 #define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
 #define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
@@ -227,11 +227,18 @@ struct OskQuestSys {
     u32 nriders;
     struct {
         u32 cart, horse;
-        f32 off[3], h0, heading, last[3];
-        f32 trail[OSK_Q_TRAIL][3]; /* T-QUEST2: the horse's recent path (ring), the cart's height comes from it */
+        f32 heading;               /* drawn yaw of the cart (= rot[2]); riders turn with it */
+        f32 tow;                   /* T-INTROVIS: path distance horse -> front axle (cart origin), fixed at tether time */
+        f32 last[3];               /* horse position at the previous update (teleport check) */
+        f32 pos[3], rot[3];        /* smoothed cart origin + REFR rotation (pitch, roll, yaw) */
+        f32 zv, rv[3];             /* spring velocities: height, rotation */
+        u8 settled, pad_t[3];      /* 0: snap the springs to their targets on the next update */
+        f32 trail[OSK_Q_TRAIL][3]; /* the horse's walked path (ring, >= 16 units apart); both axles roll along it */
         u32 trail_n, trail_head;
     } tethers[OSK_Q_TETHERS];
     u32 ntethers;
+    struct { u32 ref, idle; } idle_play[OSK_Q_RIDERS]; /* T-INTROVIS: Actor.PlayIdle of riders (cart idles) */
+    u32 nidle_play;
     f32 player_vehicle_pos[3];
     u32 player_vehicle;
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */

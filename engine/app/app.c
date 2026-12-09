@@ -20,6 +20,7 @@
 #include "core/frame.h"
 #include "core/heap.h"
 #include "core/log.h"
+#include "core/math.h"
 #include "core/mem.h"
 #include "core/profile.h"
 #include "actor/actor.h"
@@ -753,7 +754,11 @@ static void door_loading_check(void) {
         if (!solid) DR.solid_us = 0, DR.visual_frames = 0;
         else if (!DR.solid_us) DR.solid_us = now;
         int visual = solid && arrival_visual_ready();
-        int visual_timeout = solid && (now - DR.solid_us) > (u64)(DOOR_VISUAL_TIMEOUT_S * 1e6f);
+        f32 vto = DOOR_VISUAL_TIMEOUT_S;
+#if !defined(__vita__)
+        if (getenv("OSK_VISUAL_TIMEOUT_S")) vto = (f32)atof(getenv("OSK_VISUAL_TIMEOUT_S")); /* T-INTROVIS: osk-sim has no GPU uploads */
+#endif
+        int visual_timeout = solid && (now - DR.solid_us) > (u64)(vto * 1e6f);
         if (visual || visual_timeout || timeout) {
             DR.last_load_ms = (u32)((now - DR.load_start_us) / 1000u);
             if (timeout) OSK_LOGW("app: arrival not fully loaded after %.0f s", (double)DOOR_LOAD_TIMEOUT_S);
@@ -1969,6 +1974,22 @@ static u32 q3_location(void *user, const f32 pos[3], u32 world, u32 cell) {
     (void)user;
     return osk_soundscape_cell_location(world, (s32)floorf(pos[0] / OSK_CELL_SIZE), (s32)floorf(pos[1] / OSK_CELL_SIZE), cell);
 }
+/* T-INTROVIS: ground under a cart wheel (quest vehicles): the highest walkable collision surface below z_hint + 48 (road
+ * planks, bridges; steep hits such as rails are skipped), else the terrain. Only the loaded exterior space. */
+static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z) {
+    (void)user;
+    if (!A.col || cell || DR.interior || world != DR.cur_world) return 0;
+    OskRayHit hit;
+    f32 o[3] = {x, y, z_hint + 48.f}, d[3] = {0, 0, -1}, len = 48.f + 320.f;
+    for (int k = 0; k < 3 && osk_collision_raycast(A.col, o, d, len, &hit); k++) {
+        if (hit.normal[2] > 0.5f) { *z = hit.point[2]; return 1; }
+        len -= o[2] - (hit.point[2] - 1.f);
+        o[2] = hit.point[2] - 1.f;
+        if (len <= 0.f) break;
+    }
+    f32 n[3];
+    return osk_collision_terrain_height(A.col, x, y, z, n);
+}
 static void quest_on_kill(u32 victim, u32 killer) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_actor_killed(qs, victim, killer);
@@ -2051,6 +2072,13 @@ static struct {
     u32 race_sel;
     u32 directed[QG_DIRECTED], ndirected; /* actors given a directive last frame */
     u32 moves;             /* player MoveTo hooks */
+    /* T-INTROVIS: the player sits in the MQ101 cart (Actor.SetVehicle + PlayIdle IdleCartPrisonerCIdle) */
+    int riding;            /* 1 while placed on the vehicle this frame (player physics skipped) */
+    f32 ride_yaw;          /* vehicle yaw last frame (the view turns with the cart) */
+    u64 ride_clip;         /* idle clip whose seat below was measured */
+    f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
+    int ride_have, ride_faced;
+    u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
 } QG;
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
@@ -2145,6 +2173,81 @@ static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32
     tmp->pressed &= tmp->buttons;
     return tmp;
 }
+/* T-INTROVIS: refs a script moved that are not actors (tethered carts, MoveTo props) -> world draw transforms. The
+ * candidate list is refreshed every 30 frames (reference table walk), positions every frame. */
+static void moved_props_frame(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskWorldMovedRef mr[16];
+    u32 n = 0;
+    if (qs && !DR.interior && DR.phase != OSK_APP_TRANSITION_LOADING) {
+        if ((A.frame_index % 30u) == 0) QG.nprops = osk_quest_moved_props(qs, QG.props, 16);
+        for (u32 i = 0; i < QG.nprops && n < 16; i++) {
+            u32 w = 0, c = 0;
+            if (!osk_quest_ref_moved(qs, QG.props[i], mr[n].pos, mr[n].rot, &w, &c) || c || w != DR.cur_world) continue;
+            if (app_ref_state(NULL, QG.props[i]) == 1) continue; /* disabled by a script */
+            mr[n++].form_id = QG.props[i];
+        }
+    }
+    osk_world_set_moved_refs(mr, n);
+}
+
+/* T-INTROVIS: the player riding a quest vehicle (MQ101 prisoner cart). Skyrim plays IdleCartPrisonerCIdle on the player:
+ * the cart idles are authored with the root at the cart's origin, so the seat, eye height and facing come from that clip
+ * (head bone, feet in front of the pelvis) placed at the cart's position and yaw. The player is placed before the camera
+ * update and its physics are skipped (before: placed after the camera, then pushed by gravity and collision every frame,
+ * with the body turned to the direction of the last push). Looking around stays free (MQ101 leaves looking enabled);
+ * the view turns with the cart. Without the clip (no IDLC table / anims): the logical seat, standing eye height. */
+static f32 wrapf_pi(f32 a) {
+    while (a > 3.14159265f) a -= 6.2831853f;
+    while (a < -3.14159265f) a += 6.2831853f;
+    return a;
+}
+static int ride_player(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
+    if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) { QG.riding = QG.ride_faced = 0; return 0; }
+    int veh = osk_quest_rider_vehicle(qs, 0x14u, anchor, rot, NULL);
+    f32 yaw = rot[2];
+    u64 clip = osk_quest_actor_idle_clip(qs, 0x14u);
+    if (clip != QG.ride_clip) { QG.ride_clip = clip; QG.ride_have = 0; }
+    if (clip && !QG.ride_have) {
+        f32 pel[3], lf[3], rf[3];
+        if (osk_actors_idle_bone(clip, "NPC Head [Head]", QG.ride_head) && osk_actors_idle_bone(clip, "NPC Pelvis [Pelv]", pel) &&
+            osk_actors_idle_bone(clip, "NPC L Foot [Lft ]", lf) && osk_actors_idle_bone(clip, "NPC R Foot [Rft ]", rf)) {
+            f32 fx = (lf[0] + rf[0]) * 0.5f - pel[0], fy = (lf[1] + rf[1]) * 0.5f - pel[1];
+            QG.ride_face = atan2f(fx, fy); /* seated: the feet are in front of the pelvis */
+            QG.ride_have = 1;
+        }
+    }
+    f32 p[3], face;
+    if (veh && QG.ride_have) {
+        f32 r[9]; /* vehicle frame -> world: the cart's yaw, pitch and roll (the head rides with the bench) */
+        osk_refr_rot3(rot, r);
+        for (int k = 0; k < 3; k++)
+            p[k] = anchor[k] + r[k * 3] * QG.ride_head[0] + r[k * 3 + 1] * QG.ride_head[1] + r[k * 3 + 2] * QG.ride_head[2];
+        p[2] -= osk_player_eye_height(&A.player);
+        face = yaw + QG.ride_face;
+    } else {
+        memcpy(p, seat, sizeof p);
+        face = veh ? yaw : A.player.heading;
+    }
+    int faced = veh && QG.ride_have;
+    if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face; A.camera.pitch = 0.f; } /* sat down: look across */
+    else if (veh) A.camera.yaw += wrapf_pi(yaw - QG.ride_yaw);
+    if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
+        OSK_LOGI("QG ride: vehicle %d anchor (%.0f %.0f %.0f) yaw %.2f clip %016llx have %d head (%.0f %.0f %.0f) face %.2f -> "
+                 "feet (%.0f %.0f %.0f) eye %.0f cam yaw %.2f", veh, (double)anchor[0], (double)anchor[1], (double)anchor[2],
+                 (double)yaw, (unsigned long long)clip, QG.ride_have, (double)QG.ride_head[0], (double)QG.ride_head[1],
+                 (double)QG.ride_head[2], (double)QG.ride_face, (double)p[0], (double)p[1], (double)p[2],
+                 (double)osk_player_eye_height(&A.player), (double)A.camera.yaw);
+    QG.ride_yaw = yaw;
+    QG.ride_faced = faced;
+    QG.riding = 1;
+    osk_player_place(&A.player, p, face);
+    A.player.view_yaw = A.camera.yaw;
+    return 1;
+}
+
 /* Quest packages of loaded actors -> engine/actor directives (walk there on the navmesh, stay); the AI-driven player
  * (MQ101 cart ride, "follow me" walks) is moved along its package at package speed. */
 static void qg_directives(f32 dt) {
@@ -2160,11 +2263,7 @@ static void qg_directives(f32 dt) {
     u32 n = osk_quest_ai_directives(qs, d, QG_DIRECTED);
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
     u32 now[QG_DIRECTED], nnow = 0;
-    f32 seat[3];
-    if (osk_quest_player_vehicle(qs, seat) && DR.phase == OSK_APP_TRANSITION_NONE) { /* MQ101: on the prisoner cart */
-        f32 dx = seat[0] - A.player.pos[0], dy = seat[1] - A.player.pos[1];
-        osk_player_place(&A.player, seat, dx * dx + dy * dy > 1.f ? atan2f(dx, dy) : A.player.heading);
-    }
+    /* (the player riding a vehicle is placed by ride_player before the camera update, T-INTROVIS) */
     if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0) {
         OskQuestAiStats st;
         osk_quest_ai_stats(qs, &st);
@@ -2219,6 +2318,9 @@ static void qg_directives(f32 dt) {
                  * re-planned every 128 units and snapped when it fell behind) */
                 ad.kind = 2;
                 ad.radius = 0.f;
+                /* T-INTROVIS: the cart idle the script played (IdleCartPrisonerAIdle ...) seats it from the cart origin */
+                ad.idle_clip = osk_quest_actor_idle_clip(qs, d[i].ref);
+                if (ad.idle_clip && !osk_quest_rider_vehicle(qs, d[i].ref, ad.anchor, ad.anchor_rot, NULL)) ad.idle_clip = 0;
             } else if (osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
                 memcpy(ad.goal, lp, sizeof ad.goal);
                 ad.radius = 48.f;
@@ -2275,7 +2377,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         qc.timescale = A.cfg.timescale;
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
         osk_world_set_ref_state_fn(app_ref_state, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         memset(&Q3, 0, sizeof Q3);
@@ -3161,7 +3263,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         A.player.view_yaw = A.camera.yaw;
         OskInput pin;
-        if (!frozen) osk_player_update(&A.player, combat_filter_input(in, &pin), dt, A.col); /* G1: stamina/death mask */
+        if (!frozen && !ride_player()) /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
+            osk_player_update(&A.player, combat_filter_input(in, &pin), dt, A.col); /* G1: stamina/death mask */
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
@@ -3226,6 +3329,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;
     F->draws.count = 0;
+    moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     osk_world_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");

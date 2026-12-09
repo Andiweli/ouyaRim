@@ -35,6 +35,7 @@ typedef struct OskQuestTables {
      * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
      * actions do not block, as before). */
     const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
+    const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
@@ -253,6 +254,9 @@ typedef struct OskQuestWorldFns {
      * IsInLocation then follow an NPC that walked (live or logical) instead of its editor location. Optional (NULL:
      * editor locations for every NPC, as before). */
     u32 (*location)(void *user, const f32 pos[3], u32 world, u32 cell);
+    /* T-INTROVIS: ground height under (x, y) near z_hint (terrain / static collision) for the wheels of a tethered cart.
+     * Return 1 and set *z when known. Optional (NULL: the height of the path the horse walked; no roll). */
+    int (*ground)(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
@@ -378,6 +382,16 @@ int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]);
 /* T-QUEST2: `ref` rides a vehicle (Actor.SetVehicle, MQ101 cart riders): its seat position and heading this update
  * (they follow the vehicle). 0 = not riding. The game places the actor there instead of walking it. */
 int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading);
+/* T-INTROVIS: the vehicle `ref` (or the player, 0x14) rides: its form, logical position and rotation (REFR convention,
+ * osk_refr_rot3: rot[2] = heading, 0 = +Y, clockwise; a tethered cart also pitches and rolls with the road) this update. Cart idles (IdleCartPrisonerAIdle ...) are authored with the root at the cart's origin, so
+ * this is where a rider playing one is placed. 0 = not riding. */
+int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *vehicle);
+/* T-INTROVIS: clip key (anims pak) of the idle a script last played on `ref` with Actor.PlayIdle (quest_ai.osk IDLC:
+ * clip derived from the idle's animation event). 0 = none or unknown. Cleared when the actor leaves its vehicle. */
+u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref);
+/* T-INTROVIS: non-actor references a script moved (tethered carts, MoveTo props): up to `max` form ids; the caller
+ * reads their transform with osk_quest_ref_moved. Walks the reference table (~4096 slots): call it every few frames. */
+u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max);
 int osk_quest_race_menu_open(const OskQuestSys *qs);
 void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
