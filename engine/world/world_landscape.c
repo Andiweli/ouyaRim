@@ -395,12 +395,6 @@ typedef struct ReadySet {
     const OskWorldCell *c[WL_MAX_READY];
 } ReadySet;
 
-static int ready_has(const ReadySet *r, s32 x, s32 y) {
-    for (u32 i = 0; i < r->n; i++)
-        if (r->x[i] == x && r->y[i] == y) return 1;
-    return 0;
-}
-
 static void tree_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st,
                        const ReadySet *rs) {
     for (u32 i = 0; i < TL_MAX_BLOCKS; i++) {
@@ -414,14 +408,17 @@ static void tree_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList 
         f32 dx = (b->bmin[0] + b->bmax[0]) * 0.5f - v->cam_pos[0], dy = (b->bmin[1] + b->bmax[1]) * 0.5f - v->cam_pos[1];
         f32 dist = sqrtf(dx * dx + dy * dy);
         u64 key = sort_key(OSK_PASS_ALPHA_TEST, dist, v);
+        /* T-LODHOLE: per cell whose full detail is drawn and drawable (before: any ready cell, including hysteresis-ring
+         * cells that are not drawn and cells whose meshes still stream: tree holes) */
+        (void)rs;
         int any_hidden = 0;
-        for (u32 c = 0; c < b->ncell && !any_hidden; c++) any_hidden = ready_has(rs, b->cell_x[c], b->cell_y[c]);
+        for (u32 c = 0; c < b->ncell && !any_hidden; c++) any_hidden = w_cell_hides_lod(b->cell_x[c], b->cell_y[c]);
         if (!any_hidden) {
             if (push(out, st, key, b->mesh, 0, OSK_PASS_ALPHA_TEST, NULL, 4)) st->tree_instances += b->instances;
             continue;
         }
         for (u32 c = 0; c < b->ncell; c++) {
-            if (ready_has(rs, b->cell_x[c], b->cell_y[c])) {
+            if (w_cell_hides_lod(b->cell_x[c], b->cell_y[c])) {
                 st->tree_cells_hidden++;
                 continue;
             }

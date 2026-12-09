@@ -241,4 +241,32 @@ static inline void osk_drawblock_build(f32 *restrict out, u32 nvec, const OskDra
 #endif
 }
 
+/* T-LODHOLE cut twins (shader_abi.h OSK_D_CUT): rows mapping float4(q.xyz, 1) to block-local cell coordinates,
+ * lc = ((W * (S * q + B)).xy - origin) * inv_cell (W NULL = identity; B = the dequantisation / terrain model bias). */
+static inline void osk_drawblock_lodcut_rows(f32 out[8], const f32 *W, const f32 S[3], const f32 B[3], const f32 origin[2],
+                                             f32 inv_cell) {
+    static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    if (!W) W = I;
+    for (int r = 0; r < 2; r++) {
+        const f32 *row = W + r * 4;
+        for (int k = 0; k < 3; k++) out[r * 4 + k] = row[k] * S[k] * inv_cell;
+        out[r * 4 + 3] = (row[3] + row[0] * B[0] + row[1] * B[1] + row[2] * B[2] - origin[r]) * inv_cell;
+    }
+}
+
+/* C mirror of inc_common.cg osk_lod_cut_hidden (host test reference): > 0.25 = hidden. exp2 is a parameter so the
+ * test can feed it a rounded version. */
+static inline f32 osk_lodcut_hidden_ref(f32 lx, f32 ly, const f32 rows[4], f32 (*exp2fn)(f32)) {
+    f32 cx = floorf(lx), cy = floorf(ly);
+    cx = cx < 0.0f ? 0.0f : cx > 3.0f ? 3.0f : cx;
+    cy = cy < 0.0f ? 0.0f : cy > 3.0f ? 3.0f : cy;
+    f32 r = 0.0f;
+    for (int k = 0; k < 4; k++) {
+        f32 o = 1.0f - fabsf(cy - (f32)k);
+        r += (o < 0.0f ? 0.0f : o > 1.0f ? 1.0f : o) * rows[k];
+    }
+    f32 b = floorf(r * exp2fn(-cx) + 0.03125f) * 0.5f;
+    return b - floorf(b);
+}
+
 #endif

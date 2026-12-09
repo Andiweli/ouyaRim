@@ -7,7 +7,8 @@
  *   - its nearest xy distance to the camera is below switch_cells[L8/L16/L32] (cells), or
  *   - it intersects the near rect (the loaded cell set: cells whose real terrain / refs may be drawn) — so whatever the
  *     switch distances, no block coarser than L4 ever overlaps loaded cells; L4 blocks there are hidden per cell
- *     residency by the caller (world.c lod_block_covered, with lod_align_terrain the region is whole L4 blocks),
+ *     residency by the caller (world.c lod_block_cover: terrain when fully replaced, objects per covered cell, T-LODHOLE;
+ *     with lod_align_terrain the region is whole L4 blocks),
  * unless that would open a hole: when the block has terrain (has(level, x, y, 0)) every child must have terrain too,
  * otherwise the block is drawn whole (blocks outside the converter's per-level margin are missing).
  * Every leaf is reported through emit() exactly once, so the leaves tile the root block without gaps or overlaps. */

@@ -38,6 +38,8 @@ void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov);
 void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items);
 /* T-VMEM, HOST only: GPU pool use of the osk-sim pool model (OSK_GPU_POOLS) -> the gpu_mem_used_kb column (0 = model off). */
 void osk_route_set_host_gpu_kb(u32 kb);
+/* T-LODHOLE: HOST mock submit draws with the cell-cut program twin and their triangles (lod_cut_gfx / lod_cut_tris). */
+void osk_route_set_host_lod_cut(u32 draws, u32 tris);
 /* T-M3: the quality profile of the run (app/quality.h), before the first osk_route_tick: name and frame budget go into
  * every summary ("quality" block); routes with the default fixed step (1/30 s) step by frame_dt instead, so a route
  * covers the same seconds at the profile's frame rate (m1: 1/30 = unchanged). */

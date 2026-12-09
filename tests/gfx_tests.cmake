@@ -11,3 +11,4 @@ osk_add_test(test_gfx_matpool ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_matpool.c ${O
 osk_add_test(test_gfx_drawblock ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_drawblock.c)
 osk_add_test(test_gfx_governor ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_governor.c)
 osk_add_test(test_gfx_actorshade ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_actorshade.c)
+osk_add_test(test_gfx_lodcut ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lodcut.c) # T-LODHOLE

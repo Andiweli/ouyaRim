@@ -106,6 +106,13 @@
 #define OSK_D_COUNT 8         /* uDraw[8] = 128 B */
 #define OSK_D_EYE 8           /* xyz object-space eye - pos_bias (litnm_spec_v) */
 #define OSK_D_COUNT_EYE 9     /* uDraw[9] = 144 B */
+/* T-LODHOLE cut twins of the object-LOD programs (lodmsn_cut_v, lod_cut_v): rows 8..9 map float4(aPos.xyz, 1) to the
+ * block-local cell coordinates (x, y) of draw.h OskLodCut (cells from the block's SW corner, dequantisation + world
+ * folded), passed to the fragment as vCut. Their fragment twins (lodmsn_cut_f, lit_cut_f, lit_at_cut_f) take the
+ * hidden-cell mask rows as uCut (float4, OskLodCut.rows) in the FRAGMENT default uniform buffer (the only fragment
+ * default-buffer uniform of the ABI; reserved per cut draw, gfx_submit.c abi_draw). Never instanced. */
+#define OSK_D_CUT 8
+#define OSK_D_COUNT_CUT 10    /* uDraw[10] = 160 B */
 /* Skinned programs: palette uBones[OSK_SKIN_PALETTE * 3] (3x4 rows per bone, skin space -> object space)
  * in the VERTEX DEFAULT uniform buffer, written per draw after uModel (osk/skin.h OSK_SKIN_MAX_PALETTE). */
 #define OSK_SKIN_PALETTE 64
@@ -150,7 +157,8 @@
     X(litnm_facegen_f) X(litnm_facegen_pl2_f) X(litnm_tint_f) X(litnm_tint_pl2_f)                          \
     X(litnm_skin_msn_ss_v) X(litnm_skin_msn_ss_pl2_v) X(litnm_skin_msn_tint_ss_v) X(litnm_skin_msn_tint_ss_pl2_v)  \
     X(litnm_skin_tint_ss_v) X(litnm_skin_tint_ss_pl2_v) X(litnm_facegen_ss_f) X(litnm_facegen_ss_pl2_f)      \
-    X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_eye_f)
+    X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_eye_f)                          \
+    X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)
 /* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
  * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
  * *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
@@ -175,6 +183,8 @@
  *   litnm_skin_msn_ss_v -> litnm_facegen_ss_f, litnm_skin_msn_ss_pl2_v -> litnm_facegen_ss_pl2_f
  *   litnm_skin_msn_tint_ss_v | litnm_skin_tint_ss_v -> litnm_tint_ss_f, *_tint_ss_pl2_v -> litnm_tint_ss_pl2_f
  *   litnm_skin_eye_v -> litnm_eye_f
+ *   T-LODHOLE cut twins (TEXCOORD5 vCut for lodmsn, TEXCOORD3 for lod; uCut): lodmsn_cut_v -> lodmsn_cut_f,
+ *   lod_cut_v -> lit_cut_f | lit_at_cut_f
  * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail,
  * uSubSpec (T-CHARS2: unit 4 in litnm_facegen_ss*, unit 2 in litnm_tint_ss*), uEnv (samplerCUBE, unit 2) + uEnvMask (unit 3)
  * in litnm_eye_f. Varyings TEXCOORD8 vSoft / TEXCOORD9 vHalfSS (OSK_SS), TEXCOORD6 vRefl (OSK_EYE).

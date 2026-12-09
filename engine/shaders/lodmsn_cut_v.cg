@@ -1,0 +1,4 @@
+/* T-LODHOLE: lodmsn_v with the block-local cell coordinates (uDraw[10], OSK_D_CUT rows) for lodmsn_cut_f. Object LOD
+ * blocks (.bto) partly covered by loaded cells (draw.h OskLodCut, world.c lod_emit). */
+#define OSK_LOD_CUT 1
+#include "lodmsn_v.cg"

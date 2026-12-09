@@ -422,6 +422,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     u32 diffuse = o->tex && mt ? o->tex[sm->material].diffuse : 0;
                     u64 mh = fnv64(h->pos_scale, sizeof h->pos_scale, fnv64(h->pos_bias, sizeof h->pos_bias, 1469598103934665603ull));
                     if (mt) mh = fnv64(mt, sizeof *mt, mh);
+                    if (it->lod && it->lod_cut && sc == OSK_SHADER_LOD) prog |= (s64)1 << 32; /* T-LODHOLE cut twin */
                     key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
                           ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
                     if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->tint[3] &&
@@ -640,7 +641,11 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         if (!it->bones && rec[k].idx < s_drawn_cap) s_drawn[rec[k].idx] = 1; /* T-V3b block-run estimate */
         vcs_draw(it->mesh, o->kind, o->payload, it, lv);
         if (o->kind == 2) out->terrain_draws++;
-        else if (it->lod) { out->lod_draws++; out->lod_tris += tris; }
+        else if (it->lod) {
+            out->lod_draws++;
+            out->lod_tris += tris;
+            if (it->lod_cut) { out->lod_cut_draws++; out->lod_cut_tris += tris; } /* T-LODHOLE */
+        }
         else { out->ref_draws++; out->ref_tris += tris; }
         out->draws += !merged;
         out->triangles += tris;
