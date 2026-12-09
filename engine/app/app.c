@@ -2215,6 +2215,7 @@ static struct {
     f32 ride_yaw;          /* vehicle yaw last frame (the view turns with the cart) */
     u64 ride_clip;         /* idle clip whose seat below was measured */
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
+    f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced;
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
 } QG;
@@ -2346,14 +2347,21 @@ static int ride_player(void) {
     if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) { QG.riding = QG.ride_faced = 0; return 0; }
     int veh = osk_quest_rider_vehicle(qs, 0x14u, anchor, rot, NULL);
     f32 yaw = rot[2];
+    if (veh) { /* the cart's heading in the camera convention (forward = (sin, cos)) from its rotation matrix: REFR z
+                * rotation runs the other way, so yaw + clip facing looked out over the side rail (T-GLITCH2) */
+        f32 r[9];
+        osk_refr_rot3(rot, r);
+        yaw = atan2f(r[1], r[4]); /* world image of local +Y */
+    }
     u64 clip = osk_quest_actor_idle_clip(qs, 0x14u);
     if (clip != QG.ride_clip) { QG.ride_clip = clip; QG.ride_have = 0; }
     if (clip && !QG.ride_have) {
         f32 pel[3], lf[3], rf[3];
         if (osk_actors_idle_bone(clip, "NPC Head [Head]", QG.ride_head) && osk_actors_idle_bone(clip, "NPC Pelvis [Pelv]", pel) &&
             osk_actors_idle_bone(clip, "NPC L Foot [Lft ]", lf) && osk_actors_idle_bone(clip, "NPC R Foot [Rft ]", rf)) {
-            f32 fx = (lf[0] + rf[0]) * 0.5f - pel[0], fy = (lf[1] + rf[1]) * 0.5f - pel[1];
-            QG.ride_face = atan2f(fx, fy); /* seated: the feet are in front of the pelvis */
+            QG.ride_fwd[0] = (lf[0] + rf[0]) * 0.5f - pel[0]; /* seated: the feet are in front of the pelvis */
+            QG.ride_fwd[1] = (lf[1] + rf[1]) * 0.5f - pel[1];
+            QG.ride_face = atan2f(QG.ride_fwd[0], QG.ride_fwd[1]);
             QG.ride_have = 1;
         }
     }
@@ -2364,7 +2372,8 @@ static int ride_player(void) {
         for (int k = 0; k < 3; k++)
             p[k] = anchor[k] + r[k * 3] * QG.ride_head[0] + r[k * 3 + 1] * QG.ride_head[1] + r[k * 3 + 2] * QG.ride_head[2];
         p[2] -= osk_player_eye_height(&A.player);
-        face = yaw + QG.ride_face;
+        f32 wx = r[0] * QG.ride_fwd[0] + r[1] * QG.ride_fwd[1], wy = r[3] * QG.ride_fwd[0] + r[4] * QG.ride_fwd[1];
+        face = atan2f(wx, wy); /* the clip's seated facing, rotated with the cart */
     } else {
         memcpy(p, seat, sizeof p);
         face = veh ? yaw : A.player.heading;
@@ -2378,6 +2387,13 @@ static int ride_player(void) {
                  (double)yaw, (unsigned long long)clip, QG.ride_have, (double)QG.ride_head[0], (double)QG.ride_head[1],
                  (double)QG.ride_head[2], (double)QG.ride_face, (double)p[0], (double)p[1], (double)p[2],
                  (double)osk_player_eye_height(&A.player), (double)A.camera.yaw);
+    if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0 && veh) { /* + = looking into the cart */
+        f32 tx = anchor[0] - p[0], ty = anchor[1] - p[1];
+        OSK_LOGI("QG ride: clip head (%.0f %.0f %.0f) fwd (%.2f %.2f) clip %016llx", (double)QG.ride_head[0], (double)QG.ride_head[1],
+                 (double)QG.ride_head[2], (double)QG.ride_fwd[0], (double)QG.ride_fwd[1], (unsigned long long)QG.ride_clip);
+        OSK_LOGI("QG ride: facing into cart %.2f (cart yaw %.2f, rot z %.2f)", (double)((sinf(face) * tx + cosf(face) * ty) /
+                 (sqrtf(tx * tx + ty * ty) + 1e-3f)), (double)yaw, (double)rot[2]);
+    }
     QG.ride_yaw = yaw;
     QG.ride_faced = faced;
     QG.riding = 1;
