@@ -7,6 +7,15 @@
 #include <cstring>
 #include <set>
 
+/* T-INTROVIS: vanilla meshes carry placeholder texture slots "\x08ERR" / "\x08NOR" (blacksmithforge01, ferngrass01,
+ * tundragrass01, waterkelp ...): not paths. Kept, they became the keys of "textures/err" / "textures/nor", which no pak
+ * has ("not found in any pak" every load). A slot string with a control character is treated as empty. */
+static std::string tex_clean(const std::string &s) {
+    for (unsigned char c : s)
+        if (c < 0x20) return std::string();
+    return s;
+}
+
 namespace oska {
 
 namespace {
@@ -102,6 +111,7 @@ private:
     std::vector<std::string> strings_;
     size_t footer_ = 0;
     std::set<s32> visiting_;
+    s32 unhide_ = -1; /* T-INTROVIS: a hidden-flagged block shown anyway (BSDamageStage stage 0) */
     std::set<s32> emitter_meshes_;  // geometry blocks referenced by NiPSysMeshEmitter
     // T-FXANIM: controller block -> the interpolator a NiControllerSequence binds to it (manager-controlled shader
     // controllers carry a NiBlend*Interpolator; the keys live in the sequence) and that sequence's timing.
@@ -350,7 +360,7 @@ private:
             std::memcpy(a.data(), w.m, 48);
             out_.node_world_by_name[o.name] = a;
         }
-        if (o.flags & 1) {
+        if ((o.flags & 1) && b != unhide_) {
             if (!hidden) out_.stats.hidden_skipped++;
             if (!opt_.collision) return;
             hidden = true;
@@ -370,6 +380,18 @@ private:
             if (idx < ch.size()) ch = {ch[idx]};
             else ch.clear();
         }
+        /* T-INTROVIS: destructible statics (Helgen's stockade barricade) hold one BSDamageStage node per damage stage,
+         * all flagged hidden; the game shows the current stage. Undamaged = the first stage: draw it, drop the later ones.
+         * Before, every stage was skipped and the mesh had no geometry ("not found in any pak" at runtime). */
+        s32 unhide = -1;
+        {
+            std::vector<s32> keep;
+            for (s32 c : ch) {
+                if (!valid(c) || type(c) != "BSDamageStage") keep.push_back(c);
+                else if (unhide < 0) keep.push_back(unhide = c);
+            }
+            if (unhide >= 0) ch.swap(keep);
+        }
         if (t == "NiBillboardNode" && !hidden) out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
         Ctx ctx = pctx;
         ctx.parent = o.name;
@@ -377,7 +399,12 @@ private:
         if (is_editor_marker_name(o.name)) ctx.editor = true;
         if (t == "NiBSParticleNode" || t == "BSMasterParticleSystem") ctx.particle = true;
         if (t == "NiBillboardNode") ctx.billboard = true;
-        for (s32 c : ch) visit(c, w, depth + 1, hidden, ctx);
+        for (s32 c : ch) {
+            s32 prev = unhide_;
+            if (c == unhide) unhide_ = c;
+            visit(c, w, depth + 1, hidden, ctx);
+            unhide_ = prev;
+        }
     }
 
     void geom(s32 b, const Xf &parent, const Ctx &ctx) {
@@ -385,7 +412,7 @@ private:
         AVObject o;
         read_av(r, o);
         if (o.collision >= 0) out_.stats.collision_objects++;
-        if (o.flags & 1) {
+        if ((o.flags & 1) && b != unhide_) {
             out_.stats.hidden_skipped++;
             record_collision(b, o, Xf::mul(parent, o.local), true);
             return;
@@ -837,7 +864,7 @@ private:
                     u32 n = tr.u32_();
                     for (u32 i = 0; i < n; i++) {
                         std::string s = sized_string(tr);
-                        if (i < 9) m.textures[i] = s;
+                        if (i < 9) m.textures[i] = tex_clean(s);
                     }
                 }
             } else if (t == "BSEffectShaderProperty") {
@@ -849,7 +876,7 @@ private:
                 m.flags2 = r.u32_();
                 m.uv_offset[0] = r.f32_(); m.uv_offset[1] = r.f32_();
                 m.uv_scale[0] = r.f32_(); m.uv_scale[1] = r.f32_();
-                m.effect_source = sized_string(r);
+                m.effect_source = tex_clean(sized_string(r));
                 m.clamp_mode = r.u8_();
                 m.effect_lighting_influence = r.u8_();
                 m.effect_env_min_lod = r.u8_();
@@ -858,7 +885,7 @@ private:
                 for (f32 &v : m.effect_emissive) v = r.f32_();
                 m.emissive_mult = r.f32_();
                 m.effect_soft_depth = r.f32_();
-                m.effect_greyscale = sized_string(r);
+                m.effect_greyscale = tex_clean(sized_string(r));
                 check_consumed(r, shader);
             } else if (t == "BSSkyShaderProperty") {
                 // NiObjectNET, flags1, flags2, uv offset, uv scale, source texture (sized string), sky object type

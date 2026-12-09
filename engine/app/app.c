@@ -2261,10 +2261,13 @@ static void qg_directives(f32 dt) {
             u32 ref = (u32)strtoul(tr, NULL, 16);
             f32 ap[3] = {0, 0, 0}, ah = 0.f, qp[3] = {0, 0, 0}, qr[3];
             int live = osk_actors_position(ref, ap, &ah), q = osk_quest_ref_moved(qs, ref, qp, qr, NULL, NULL);
-            OSK_LOGI("trace %08x: actor %d (%.0f %.0f %.0f) | quest moved %d (%.0f %.0f %.0f) disabled %d | player (%.0f %.0f %.0f)",
+            f32 gz = 0.f;
+            int g = q3_ground(NULL, A.player.pos[0], A.player.pos[1], A.player.pos[2] + 64.f, DR.cur_world, 0, &gz);
+            OSK_LOGI("trace %08x: actor %d (%.0f %.0f %.0f) | quest moved %d (%.0f %.0f %.0f) disabled %d | player (%.0f %.0f %.0f)"
+                     " ground %d %.0f eye %.0f riding %d",
                      (unsigned)ref, live, (double)ap[0], (double)ap[1], (double)ap[2], q, (double)qp[0], (double)qp[1],
                      (double)qp[2], osk_quest_ref_disabled(qs, ref), (double)A.player.pos[0], (double)A.player.pos[1],
-                     (double)A.player.pos[2]);
+                     (double)A.player.pos[2], g, (double)gz, (double)A.camera.pos[2], QG.riding);
         }
     }
     if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
@@ -3078,6 +3081,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (LOD block levels)", path);
+        }
+    }
+    { /* T-INTROVIS: optional overlay of re-converted meshes (scripts/build_meshes_fix.sh: destructible statics' first
+       * damage stage, placeholder texture slots dropped), mounted last of the mesh paks so its entries win */
+        char path[512];
+        snprintf(path, sizeof path, "%smeshes_fix.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (mesh fixes)", path);
         }
     }
     mount("textures.osk");
