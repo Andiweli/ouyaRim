@@ -6011,3 +6011,65 @@ baseline, gpu_us median / cpu_submit_ms mean. Folders bench/hardware/engine_2026
   transfer, so city was not compared. Night GPU: market_n 24.50 → 23.31 (pl_cull) → 22.91 (both).
 - **Decision:** actor_pl_cull and fast_frag default ON from f9ca2ff (`0` in the file or env turns them off); cpu_skin
   default OFF.
+
+## 2026-12-10 — T-NEON2: LOD blocks, single-light shaders, instancing, specular distance, NEON occlusion, CPU work (HOST / PREDICTED; HARDWARE pending)
+
+Branch t3/neon2-performance-optimizations, merged with main 2523e64. Every item is behind its own default-OFF toggle
+(`<name>.txt` in the data root or ux0:data/opensk, `OSK_<NAME>`). HOST ctest 80/80. Vita build OK (build/vita-neon2).
+**Default OFF = main:** HOST mock submit at two Whiterun poses (market and gate) has identical draws, tris, texture
+binds, program changes and governor prediction to main 2523e64. (The only difference is a HOST stats counter: skinned
+draws whose point light the governor sheds are now counted as not lit.)
+
+HOST mock submit, m3, market pose (26400 -1700 -1950, yaw 200, pitch -5, world 1A26F), 300 frames. The PREDICTED
+column uses the governor's HARDWARE-fitted model (8.54 us/draw + 35.4 ns/tri), unless noted.
+
+| toggle | HOST change vs off (662 draws / 402k tris) | PREDICTED GPU at market | visual risk |
+|---|---|---|---|
+| `lodblk_opt` | LOD tris 165.3k → 128.6k, LOD draws 59 → 50 | −1.4 ms | LOD blocks and cell handoff pop nearer (px 12, cells 1 / 2.5 / 6) |
+| `inst_merge` | −5 draws (instancing cap 256 → 1024 tris) | ~0 | none (same triangles) |
+| `pl1_spec` | 14.5 point-lit draws/f with actor_pl_cull ON, all eligible for the single-light programs | ≤ −0.2 ms day, more at night / interiors | none intended (same light, same maths) |
+| `foliage_nosoft` | 1.9 of 22.5 foliage draws/f have no soft light | ~0 | none (exact when soft light is 0) |
+| `spec_dist` | 151 of 175 specular draws/f dropped beyond 1500 u | up to −0.75 ms (bound: the HARDWARE no_specular variant, −0.87 ms) | distant specular highlights gone |
+| `gov_at` | governor model +18 us per alpha-tested draw (market prediction 26.6 → 30.5 ms), so it sheds earlier | none on its own | more governor culling in foliage |
+| `occ_neon` | 37 fewer draws, −13.8k tris net (74 static draws hidden, part of them already culled by the governor) | −1.0 ms GPU, **+0.5 to +0.9 ms game-thread CPU** (HOST world build +0.1 ms, A9 ×5–10) | possible small pops through narrow gaps |
+| `actor_far_cull` | −55 draws, −32.1k tris: NPCs projected under 14 px tall (full-detail bodies, no actor LOD) | −1.6 ms | low: tiny distant NPCs shrink out between 17.5 and 14 px |
+| `cpu_opt` | NEON anim blend+model+skin 916 → 517 ns/char (HOST); single-transfer cull; 256-entry refl cache; world_enable gen gate | CPU only, tens to hundreds of us | none (bit-exact or tested tolerance) |
+
+**occ_neon oracle (HOST, full-resolution ground truth, 10 % of frames):** market yaw 200: 74 of 605 static draws culled,
+**0 false culls**; gate 19855,-7423 yaw 20: 168 of 545; market yaw 20: 34 of 370; yaw 290: 11 of 292; 22000,-4000: 27 of
+646 (previous occluder table), all 0 false culls. Actor occlusion uses the same buffer but is not covered by the oracle.
+Occluder table: `osk-occmesh --max-tris 48` → 443 meshes, 800 KB, at `~/OpenSK-Vita-data-neon2/hw/occmesh.osk`
+(not committed; made from the user's game data).
+
+**New shader variants, GXP instruction counts (HOST, gxpstat, static):** lit_pl4_v 96 → lit_pl1_v 51 (lit_v 30);
+foliage_pl4 138 → pl1 89; foliage_v 60 → nosoft 50; lit_skin_pl4 155 → pl1 101; litnm_pl2_v 91 → pl1 57;
+litnm_skin_pl2 155 → pl1 128; litnm_skin_msn_pl2 160 → pl1 122; litnm_pl2_f 37 → pl1 25 (fast_f 34 → 23).
+
+### cpu_skin: why it is slow, and what changed
+HARDWARE d6bd4b5: NEON 1.68 us/vertex vs scalar 1.25 us/vertex. The flags are fine (-O2 -mfpu=neon -mcpu=cortex-a9),
+and the selftime wrote to cached memory, so uncached writes are not the main cause. From the disassembly, both kernels
+stall the A9's NEON pipeline on every vertex. v1 stored blended vectors to the stack and read them back with ARM
+loads, and did its length guards with float compares. VitaSDK GCC 15 compiles `vcgtq_f32` / `vcltq_f32` to a
+per-lane vcmpe.f32 + vmrs, because ARMv7 NEON isn't IEEE without -ffast-math. The scalar kernel does the same with
+VFP compares. The v2 kernel (`osk_cpuskin_submesh`) processes 2 vertices per iteration, with 0 vmrs and 0 NEON→ARM
+moves, shared rsqrte + 2 Newton steps, integer-compare guards, copysign rounding, and 48-byte `vst1q_u8` stores.
+Its output is **bit-identical to v1** (HOST memcmp test). PREDICTED: 0.25–0.35 us/vertex, about 5× faster but still
+above the 0.1 us target, so **cpu_skin stays default OFF**. The boot selftime now logs v2 (cached and uncached ring), v1
+and scalar us/vertex, and every 300 frames a T-NEON line logs the live cpu_skin us/vertex.
+
+### Found in review
+- Inherited (T-NEON2 WIP): cpu_skin and inst_merge merge runs could cross into the next T-ALPHA segment (items drawn
+  twice); pl1_spec would move a single light into a pl2 program that never read lights 2–3 (changed the image); a 1 KB
+  frame allocation per shaded single-light draw; occ_neon held ~150 KB of bss and grew every cell heap while OFF. All
+  fixed.
+- Main: the default cull kernel (`cull.c`) has 24 vmrs for the same compiler reason; the fix (`core/neon_cmp.h`, real
+  `vcgt.f32`) is only used behind `cpu_opt`, so it is a candidate to promote. The draw sort key keeps only 7 bits of the
+  program index, and the new twins push the program count past 128, so programs can share a sort bucket (more
+  program changes, never wrong draws).
+- Main: fast_frag (now default ON) ran `strstr(fname, "_fast_f")` per draw for a stats counter; it is now a flag.
+  PREDICTED 0.1–0.2 ms of the measured +0.4 to +0.8 ms CPU submit; the rest is unexplained.
+
+### Memory (default OFF)
+0 B CDRAM. Main RAM bss ~+95 KB: program table 256 → 384 (+48 KB), per-draw arrays `s_at` / `s_nospec` (+32 KB), occ_neon
+candidate lists (+10 KB), new twin tables and registry (~+5 KB). With occ_neon ON: +800 KB occluder table and ~150 KB of
+buffers, main-RAM heap.
