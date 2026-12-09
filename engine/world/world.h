@@ -411,6 +411,14 @@ u32 osk_world_emit_count(void);
 void osk_world_emit_update(const f32 tod_weight[4]);
 const u8 *osk_world_emit_lookup(u32 ref_form_id);
 
+/* T-SNOW projected snow (osk/snow.h, world_snow.c): `payload` (OSK_SNOW_KEY_PATH entry) must outlive the world; NULL = none.
+ * Returns the STAT count, -1 = invalid (no snow). Set before the first cell is parsed: cells read it as they load. _ramps:
+ * (ramp_scale, ramp_bias) per parameter index, for osk_gfx_set_snow. _lookup: OskDrawItem.snow of a base form (0 = none). */
+int osk_world_snow_set(const void *payload, u32 size);
+u32 osk_world_snow_count(void);
+const f32 (*osk_world_snow_ramps(u32 *count))[2];
+u8 osk_world_snow_lookup(u32 base_form_id);
+
 #ifdef __cplusplus
 }
 #endif

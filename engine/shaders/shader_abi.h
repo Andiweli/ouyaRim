@@ -110,6 +110,13 @@
 #define OSK_D_COUNT 8         /* uDraw[8] = 128 B */
 #define OSK_D_EYE 8           /* xyz object-space eye - pos_bias (litnm_spec_v) */
 #define OSK_D_COUNT_EYE 9     /* uDraw[9] = 144 B */
+/* T-SNOW (osk/snow.h): row 8 of the snow twins (*_snow_v, *_snow_inst_v), which have no eye: xyz = world up in object
+ * space (unit) x ramp scale, w = ramp bias; weight = saturate(dot(xyz, n) * vertex alpha + w). The point-light snow twins
+ * (uModel) take uSnow = (ramp scale, ramp bias, 0, 0) in the vertex default buffer instead. */
+#define OSK_D_SNOW 8
+/* Snow albedo: the single-pass colours of Skyrim's snow MATOs share one hue and differ by 15% in brightness; this is
+ * their mean over the placed refs. A literal, so the snow programs need no uniform for it. */
+#define OSK_SNOW_RGB half3(0.445, 0.483, 0.525)
 /* T-LODHOLE cut twins of the object-LOD programs (lodmsn_cut_v, lod_cut_v): rows 8..9 map float4(aPos.xyz, 1) to the
  * block-local cell coordinates (x, y) of draw.h OskLodCut (cells from the block's SW corner, dequantisation + world
  * folded), passed to the fragment as vCut. Their fragment twins (lodmsn_cut_f, lit_cut_f, lit_at_cut_f) take the
@@ -163,7 +170,11 @@
     X(litnm_skin_tint_ss_v) X(litnm_skin_tint_ss_pl2_v) X(litnm_facegen_ss_f) X(litnm_facegen_ss_pl2_f)      \
     X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_eye_f)                          \
     X(litnm_skin_hair_v) X(litnm_skin_hair_pl2_v)                                                     \
-    X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)
+    X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)                             \
+    X(lit_snow_v) X(lit_snow_inst_v) X(lit_snow_pl1_v) X(lit_snow_pl4_v)                                   \
+    X(litnm_snow_v) X(litnm_snow_inst_v) X(litnm_snow_pl1_v) X(litnm_snow_pl2_v) X(litnm_snow_plv_v)       \
+    X(litnm_snow_f) X(litnm_snow_fast_f) X(litnm_snow_pl1_f) X(litnm_snow_pl1_fast_f)                      \
+    X(litnm_snow_pl2_f) X(litnm_snow_pl2_fast_f)
 /* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
  * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
  * *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the
@@ -189,6 +200,9 @@
  *   litnm_skin_msn_ss_v -> litnm_facegen_ss_f, litnm_skin_msn_ss_pl2_v -> litnm_facegen_ss_pl2_f
  *   litnm_skin_msn_tint_ss_v | litnm_skin_tint_ss_v -> litnm_tint_ss_f, *_tint_ss_pl2_v -> litnm_tint_ss_pl2_f
  *   litnm_skin_eye_v -> litnm_eye_f
+ *   T-SNOW twins (TEXCOORD7 vUp for litnm): lit_snow_v | lit_snow_pl1_v | lit_snow_pl4_v -> lit_f | lit_at_f | lit_glow_f,
+ *   litnm_snow_v | litnm_snow_plv_v -> litnm_snow_f, litnm_snow_pl1_v -> litnm_snow_pl1_f, litnm_snow_pl2_v -> litnm_snow_pl2_f
+ *   (each with its *_fast_f)
  *   T-LODHOLE cut twins (TEXCOORD5 vCut for lodmsn, TEXCOORD3 for lod; uCut): lodmsn_cut_v -> lodmsn_cut_f,
  *   lod_cut_v -> lit_cut_f | lit_at_cut_f
  * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail,

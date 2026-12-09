@@ -5,6 +5,8 @@
  *          OSK_PL2   frame point lights 0,1 per pixel (tangent-space vectors pre-divided by the
  *                    radius so half precision never overflows), lights 2,3 per vertex
  *          OSK_PLV   T-LIGHTSETS: all 4 point lights per vertex, added to vAmb: pairs with the unlit fragment program
+ *          OSK_SNOW  T-SNOW projected snow, as inc_litnm_obj.cg: uniform uSnow (x ramp scale, y ramp bias) -> vUp (TEXCOORD7)
+ *                    OSK_SNOW_VERT (with the per-pixel lights): the finished weight goes to vVC.a
  *          OSK_SKIN  OSK_VF_SKINNED: palette skinning (uBones) of position, normal and tangent
  *          OSK_MSN   T-CHARS model-space normal map (SLSF1 Model_Space_Normals: FaceGen heads, bodies, hands). The
  *                    "tangent frame" is the world image of the model axes in the order the texture stores them
@@ -28,18 +30,27 @@
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
 #include "inc_common.cg"
 
+#ifdef OSK_SNOW_VERT
+#define OSK_VC half4 /* a = the snow weight */
+#else
+#define OSK_VC half3
+#endif
+
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
 #ifdef OSK_SKIN
           float4 aBones, float4 aWeights,
 #endif
           uniform float4 uModel[3],
+#ifdef OSK_SNOW
+          uniform float4 uSnow,
+#endif
 #if defined(OSK_TINT) || defined(OSK_HAIR)
           uniform float4 uTint,
 #endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
-          out half3 vVC : TEXCOORD2,
+          out OSK_VC vVC : TEXCOORD2,
           out half3 vSunTS : TEXCOORD3,
           out half4 vFog : TEXCOORD4
 #ifdef OSK_SPEC
@@ -54,6 +65,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 #ifdef OSK_TINT
           , out half4 vTint : TEXCOORD7
+#endif
+#if defined(OSK_SNOW) && !defined(OSK_SNOW_VERT)
+          , out half4 vUp : TEXCOORD7
 #endif
 #ifdef OSK_SS
           , out half3 vSoft : TEXCOORD8
@@ -105,6 +119,14 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
     vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(bn, l));
+
+#ifdef OSK_SNOW
+#ifdef OSK_SNOW_VERT
+    vVC.a = (half)saturate(n.z * uSnow.x * aColor.a + uSnow.y);
+#else
+    vUp = half4((half3)float3(t.z, b.z, n.z) * (half)uSnow.x * aColor.a, (half)uSnow.y);
+#endif
+#endif
 
     float3 amb = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
 #ifdef OSK_PLV
@@ -167,7 +189,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half3 vc = aColor.rgb;
 #endif
     vAmb = half4((half3)amb * vc, aColor.a * (half)uMat[OSK_M_EMIT].a);
-    vVC = vc;
+    vVC.rgb = vc;
 #ifdef OSK_TINT
     vTint = (half4)uTint;
 #endif

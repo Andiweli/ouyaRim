@@ -111,6 +111,7 @@ static int push(OskDrawList *out, OskWorldStats *st, u64 key, OskGpuMesh mesh, u
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
+    it->snow = 0;
     it->sort_key = key;
     it->mesh = mesh;
     it->submesh = sub;

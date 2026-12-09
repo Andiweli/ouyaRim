@@ -281,10 +281,15 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     resolve_uniform(p->vgxp, "uDraw", &p->draw);
     resolve_uniform(p->vgxp, "uBones", &p->bones);
     resolve_uniform(p->vgxp, "uTint", &p->tint); /* T-CHARS */
+    resolve_uniform(p->vgxp, "uSnow", &p->snow); /* T-SNOW */
     resolve_uniform(p->fgxp, "uCut", &p->cut);   /* T-LODHOLE (fragment default buffer) */
     if (p->tint.param && (!p->tint.f32 || p->tint.comps < 4)) {
         GFX_LOGE("program %s: uTint must be a float4 in the default uniform buffer", vname);
         p->tint.param = NULL;
+    }
+    if (p->snow.param && (!p->snow.f32 || p->snow.comps < 4)) {
+        GFX_LOGE("program %s: uSnow must be a float4 in the default uniform buffer", vname);
+        p->snow.param = NULL;
     }
     if (p->bones.param && (!p->bones.f32 || sceGxmProgramParameterGetArraySize(p->bones.param) < OSK_SKIN_PALETTE * 3)) {
         GFX_LOGE("program %s: uBones must be float4[%d] in the default uniform buffer", vname, OSK_SKIN_PALETTE * 3);
@@ -335,6 +340,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->layout = (u8)layout;
     p->blend = (u16)blend;
     p->cat = program_category(vname);
+    p->is_snow = strstr(vname, "_snow_") != NULL ? 1u : 0u;
     p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
     p->is_fol_nosoft = !strncmp(vname, "foliage_nosoft_", 15) ? 1u : 0u;
     p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_")) ? 4u
@@ -357,6 +363,8 @@ static const char *inst_vs(const char *vs) {
                                        {"lod_v", "lod_inst_v"},
                                        {"litnm_v", "litnm_inst_v"},
                                        {"litnm_spec_v", "litnm_spec_inst_v"},
+                                       {"lit_snow_v", "lit_snow_inst_v"},
+                                       {"litnm_snow_v", "litnm_snow_inst_v"},
                                        {"lodmsn_v", "lodmsn_inst_v"}};
     for (unsigned i = 0; i < OSK_ARRAY_COUNT(k); i++)
         if (!strcmp(vs, k[i][0])) return k[i][1];
@@ -390,6 +398,7 @@ static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
 static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
 static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
 static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
+static s16 s_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
 
 static int twin_get(const char *vs, const char *fs, int layout, int blend) {
     return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
@@ -616,6 +625,46 @@ int gfx_program_no_spec_q(int idx, int lazy) {
     return gfx_program_no_spec(idx);
 }
 
+/* T-SNOW: projected-snow twin. The per-vertex lit family keeps its fragment program (the snow arrives with the fog rgb);
+ * the normal-mapped one gets litnm_snow*_f and drops its specular term, which pays for the snow (snow has no highlight,
+ * and the block's eye row becomes the snow row). Glow-mapped and blended programs have no twin: drawn without snow. */
+int gfx_program_snow(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_snow[idx]) {
+        static const char *const kv[][2] = {
+            {"lit_v", "lit_snow_v"}, {"lit_pl1_v", "lit_snow_pl1_v"}, {"lit_pl4_v", "lit_snow_pl4_v"},
+            {"litnm_v", "litnm_snow_v"}, {"litnm_spec_v", "litnm_snow_v"}, {"litnm_pl1_v", "litnm_snow_pl1_v"},
+            {"litnm_pl2_v", "litnm_snow_pl2_v"}, {"litnm_plv_v", "litnm_snow_plv_v"},
+        };
+        static const char *const kf[][2] = {
+            {"lit_f", "lit_f"}, {"lit_at_f", "lit_at_f"},
+            {"litnm_f", "litnm_snow_f"}, {"litnm_fast_f", "litnm_snow_fast_f"},
+            {"litnm_spec_f", "litnm_snow_f"}, {"litnm_spec_fast_f", "litnm_snow_fast_f"},
+            {"litnm_pl1_f", "litnm_snow_pl1_f"}, {"litnm_pl1_fast_f", "litnm_snow_pl1_fast_f"},
+            {"litnm_pl2_f", "litnm_snow_pl2_f"}, {"litnm_pl2_fast_f", "litnm_snow_pl2_fast_f"},
+        };
+        const char *vs = NULL, *fs = NULL;
+        if (p->abi && p->blend == GFX_BLEND_NONE) {
+            for (unsigned i = 0; i < OSK_ARRAY_COUNT(kv); i++)
+                if (!strcmp(p->vname, kv[i][0])) vs = kv[i][1];
+            for (unsigned i = 0; i < OSK_ARRAY_COUNT(kf); i++)
+                if (!strcmp(p->fname, kf[i][0])) fs = kf[i][1];
+        }
+        int t = vs && fs ? twin_get(vs, fs, p->layout, p->blend) : -1;
+        if (t >= 0 && gfx_program(t)->model.param && !gfx_program(t)->snow.param) t = -1;
+        s_snow[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_snow[idx] > 0 ? s_snow[idx] - 1 : -1;
+}
+
+int gfx_program_snow_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_snow[idx] && !lazy) return -2;
+    return gfx_program_snow(idx);
+}
+
 /* T-NEON: static uDraw[8] twin (GFX_VL_STATIC_NM, 24 B/vert) for non-MSN, non-PL skinned programs. */
 int gfx_program_cpuskin(int idx) {
     GfxProgram *p = gfx_program(idx);
@@ -809,6 +858,24 @@ static void programs_prewarm(void) {
              (unsigned)OSK_ARRAY_COUNT(k_prewarm), twins, split, far, cut, (unsigned long long)(gfx_time_us() - t0));
 }
 
+void gfx_programs_prewarm_snow(void) {
+    const u64 t0 = gfx_time_us();
+    const u32 before = g_gfx_programs_created, before_us = g_gfx_program_us;
+    u32 made = 0, inst = 0;
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
+        if (!s_prog[i].used || s_prog[i].is_snow) continue;
+        const int t = gfx_program_snow(i);
+        if (t < 0) continue;
+        made++;
+        inst += gfx_program_inst(t) >= 0;
+    }
+    g_gfx_programs_created = before; /* init-time creations (programs_prewarm) */
+    g_gfx_program_us = before_us;
+    GFX_LOGI("programs: snow twins of %u programs prewarmed (%u instanced) in %llu us; patcher USSE vertex %u B, fragment %u B",
+             made, inst, (unsigned long long)(gfx_time_us() - t0), sceGxmShaderPatcherGetVertexUsseMemAllocated(g_gfx.patcher),
+             sceGxmShaderPatcherGetFragmentUsseMemAllocated(g_gfx.patcher));
+}
+
 int gfx_programs_init(void) {
     u32 n;
     osk_shader_blobs(&n);
@@ -841,4 +908,5 @@ void gfx_programs_shutdown(void) {
     memset(s_plv, 0, sizeof s_plv);
     memset(s_fol_nosoft, 0, sizeof s_fol_nosoft);
     memset(s_no_spec, 0, sizeof s_no_spec);
+    memset(s_snow, 0, sizeof s_snow);
 }

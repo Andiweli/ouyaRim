@@ -79,6 +79,7 @@ typedef struct CellSlot {
     u32 *range_in;         /* T-FADERANGE per SoA entry: 0 = not judged yet, RANGE_OUT = beyond its fade range, 1 = in
                             * range (drawn at full size), else W.frame + 1 when it came back into range (scale-in) */
     u32 ref_total;
+    u8 *ref_snow;          /* T-SNOW: n4 entries (inside soa) = OskDrawItem.snow of the ref; NULL = no ref of the cell has any */
     u32 pvs_gen, pvs_bit;  /* T-PVS: first bit of this cell's refs, valid while pvs_gen == PV.gen (bit NONE = no data) */
     u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
@@ -207,6 +208,7 @@ typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occ
     f32 dist;
     u16 slot, i;
     const u8 *tint;        /* external emittance, NULL = none */
+    u8 snow;               /* OskDrawItem.snow */
 } OccCand;
 #define OCC_CAND_MAX 4096u
 
@@ -454,10 +456,13 @@ static int parse_cell(u32 idx) {
     }
 #define REF_RENDERABLE(r) ((r)->mesh_index < h->mesh_count && ref_renderable(r))
     u32 nren = 0, nbat = 0;
+    int want_snow = 0; /* T-SNOW: some ref of the cell carries projected snow */
+    const int snow_on = osk_world_snow_count() != 0;
     for (u32 i = 0; i < h->ref_count; i++) {
         const OskCellRef *r = &refs[i];
         if (!REF_RENDERABLE(r)) continue;
         nren++;
+        if (snow_on && !want_snow) want_snow = osk_world_snow_lookup(r->base_form_id) != 0;
         nbat += nbatch && src_batch[i] != 0xFFFFu;
     }
     if (nren > W.cfg.max_refs_per_cell) {
@@ -476,6 +481,7 @@ static int parse_cell(u32 idx) {
     /* T-NEON2 occ_neon: the mesh -> occluder map only exists while occmesh.osk is loaded (default OFF: no extra bytes) */
     int want_occ = W.mode == MODE_EXTERIOR && WO.nm_mesh_count;
     if (want_occ) bytes += (size_t)h->mesh_count * sizeof(u16) + 4;
+    if (want_snow) bytes += n4;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -503,6 +509,8 @@ static int parse_cell(u32 idx) {
     s->pvs_gen = 0;
     memset(s->range_in, 0, (size_t)n4 * sizeof(u32));
     s->mesh_occ = want_occ ? (u16 *)(s->range_in + n4) : NULL;
+    s->ref_snow = want_snow ? (u8 *)(s->range_in + n4) + (want_occ ? h->mesh_count * sizeof(u16) : 0u) : NULL;
+    if (want_snow) memset(s->ref_snow, 0, n4);
     s->occ_terr = -1;
     if (want_occ) {
         for (u32 m = 0; m < h->mesh_count; m++) s->mesh_occ[m] = 0xFFFFu;
@@ -560,6 +568,7 @@ static int parse_cell(u32 idx) {
         s->ref_mesh[k] = r->mesh_index;
         s->ref_src[k] = (u16)i;
         s->ref_batch[k] = b;
+        if (want_snow) s->ref_snow[k] = osk_world_snow_lookup(r->base_form_id);
     }
 #undef REF_RENDERABLE
     for (u32 k = 0; k < n4; k++) {
@@ -1521,6 +1530,7 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
+    it->snow = 0;
     it->sort_key = key;
     it->mesh = mesh;
     it->submesh = sub;
@@ -1534,7 +1544,7 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
 
 /* Returns 1 when drawn. */
 static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 lod,
-                     const u8 *tint) {
+                     const u8 *tint, u8 snow) {
     const OskResSubmeshInfo *subs;
     u32 n;
     OskGpuMesh g = osk_res_mesh_draw_info(m, &subs, &n, NULL);
@@ -1554,6 +1564,7 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
             return 1;
         out->items[out->count - 1].lod = lod;
         out->items[out->count - 1].sun_shade = shade;
+        out->items[out->count - 1].snow = snow;
         if (tint) {
             memcpy(out->items[out->count - 1].tint, tint, 4);
             W.stats.draws_emit++;
@@ -1848,7 +1859,7 @@ static void occ_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 ncand
                 }
             }
         }
-        emit_mesh(out, c->m, c->wm, c->dist, v, 0, c->tint);
+        emit_mesh(out, c->m, c->wm, c->dist, v, 0, c->tint, c->snow);
     }
     st->occ_us = (u32)(oskshim_time_us() - t0);
 }
@@ -2187,7 +2198,7 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
                 }
             }
         }
-        emit_mesh(out, c->m, c->wm, c->dist, v, 0, c->tint);
+        emit_mesh(out, c->m, c->wm, c->dist, v, 0, c->tint, c->snow);
     }
     st->occ_us = (u32)(oskshim_time_us() - t0);
 }
@@ -2303,7 +2314,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                     st->batches_visible++;
                     st->batch_lod += m == lod;
                     u32 before = out->count;
-                    emit_mesh(out, m, cb->world, dist, v, 0, NULL);
+                    emit_mesh(out, m, cb->world, dist, v, 0, NULL, 0);
                     st->batch_draws += out->count - before;
                 }
                 /* refs: the unbatched segment always, the batched segment only when some batch fell back */
@@ -2375,6 +2386,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             }
                         }
                         const u8 *tint = s->has_emit ? osk_world_emit_lookup(s->refs[s->ref_src[i]].form_id) : NULL;
+                        const u8 snow = s->ref_snow ? s->ref_snow[i] : 0;
                         if (occ_on) { /* T-O1: stamp full-scale drawable refs (occluder contributors), defer emission */
                             const OskResSubmeshInfo *dsubs;
                             u32 dn;
@@ -2382,11 +2394,11 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 s->ref_stamp[s->ref_src[i]] = WO.build;
                             if (ncand < OCC_CAND_MAX) {
                                 OccCand *c = &WO.cand[ncand++];
-                                c->wm = wm, c->m = m, c->dist = dist, c->slot = (u16)ci, c->i = (u16)i, c->tint = tint;
+                                c->wm = wm, c->m = m, c->dist = dist, c->slot = (u16)ci, c->i = (u16)i, c->tint = tint, c->snow = snow;
                                 continue;
                             }
                         }
-                        emit_mesh(out, m, wm, dist, v, 0, tint);
+                        emit_mesh(out, m, wm, dist, v, 0, tint, snow);
                     }
                 }
                 st->refs_batched += s->nren - s->nunb;
@@ -2446,7 +2458,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
         f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
         u32 before = out->count;
-        emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL);
+        emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL, 0);
         if (la->cut_on && le->kind == 1) {
             OskLodCut *cut = NULL;
             /* v1.9: new paks keep the normal pass and expand the covered mask into index runs at submit. */
@@ -3242,7 +3254,7 @@ static struct {
     struct {
         u32 form;
         f32 pos[3], rot[3];
-        u8 found, tried;
+        u8 found, tried, snow;
         u64 key;
         OskResMesh mesh;
         f32 scale, center[3], radius; /* placement scale, sphere centre in the ref's local frame (unscaled), radius */
@@ -3298,6 +3310,7 @@ static void wm_resolve(void) {
                 for (int a = 0; a < 3; a++) /* local = M^T d / s^2 (M = s R) */
                     WM.e[i].center[a] = (r->world[a] * d[0] + r->world[4 + a] * d[1] + r->world[8 + a] * d[2]) / (sc * sc);
                 WM.e[i].radius = r->sphere[3];
+                WM.e[i].snow = osk_world_snow_lookup(r->base_form_id);
                 WM.e[i].scale = sc;
                 WM.e[i].key = keys[r->mesh_index];
                 WM.e[i].mesh = osk_res_mesh_acquire(WM.e[i].key, 1.0f);
@@ -3346,7 +3359,7 @@ static void wm_emit(const OskFrameView *v, OskDrawList *out) {
         f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2];
         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
         osk_res_touch(WM.e[i].mesh, osk_res_priority(dist, WM.e[i].radius, W.proj_scale, 1.0f));
-        emit_mesh(out, WM.e[i].mesh, m, dist, v, 0, NULL);
+        emit_mesh(out, WM.e[i].mesh, m, dist, v, 0, NULL, WM.e[i].snow);
     }
 }
 

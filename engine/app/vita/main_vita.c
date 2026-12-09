@@ -959,6 +959,11 @@ int main(void) {
         osk_log_flush();
         return 1;
     }
+    { /* T-SNOW: the ramps of the projected-snow table (0 = no snow.osk, or snow.txt 0) */
+        u32 nr = 0;
+        const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
+        osk_gfx_set_snow(ramps, nr);
+    }
     { /* T-SKY: Skyrim cloud layers on the clouds.nif shapes (sky.osk); absent = planar fallback */
         u32 sky_size = 0;
         const void *sky = osk_app_sky_cloud_mesh(&sky_size);

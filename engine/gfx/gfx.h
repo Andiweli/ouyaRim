@@ -353,6 +353,9 @@ void osk_gfx_set_inst_merge(int on);
 void osk_gfx_set_spec_dist(f32 dist);
 /* T-LIGHTSETS (gfx/gfx_lightset.h): 0 = ignore OskFrameView.light_sets and bind the frame-wide point lights (gpu_matrix). */
 void osk_gfx_set_light_sets(int on);
+/* T-SNOW (osk/snow.h): (ramp_scale, ramp_bias) per snow parameter; OskDrawItem.snow indexes it (+ 1). `ramp` must outlive
+ * the renderer. count 0 (default) = every item draws as if its snow were 0. Call before the first submit. */
+void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

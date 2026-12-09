@@ -151,3 +151,10 @@ fetches stay non-dependent (prefetched). An earlier version put the discard firs
 
 Rejected: a covered-rectangle-only test (lodmsn_cut_f 22 instr). It cannot express L-shaped covered regions, so it
 would leave holes or doubled geometry.
+
+## T-SNOW twins (2026-12-10, gxpstat.py on the CMake build's GXPs)
+
+Fragment, primary instructions (base): litnm_snow_f 18 (litnm_f 15), litnm_snow_fast_f 15 (12), litnm_snow_pl1_f 25 (23),
+litnm_snow_pl1_fast_f 24 (21), litnm_snow_pl2_f 37 (35), litnm_snow_pl2_fast_f 34 (32). Same texture fetches.
+Vertex: lit_snow_v 42 (lit_v 35), lit_snow_inst_v 42 (35), lit_snow_pl1_v 60 (57), lit_snow_pl4_v 110 (105), litnm_snow_v 44
+(litnm_v 37, litnm_spec_v 52), litnm_snow_inst_v 45 (40), litnm_snow_pl1_v 67 (60), litnm_snow_pl2_v 99 (91), litnm_snow_plv_v 123 (111).

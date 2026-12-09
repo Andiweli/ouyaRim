@@ -1,0 +1,3 @@
+/* T-SNOW: litnm_v with projected snow on its upward faces (osk/snow.h); litnm_snow_f. */
+#define OSK_SNOW 1
+#include "litnm_v.cg"

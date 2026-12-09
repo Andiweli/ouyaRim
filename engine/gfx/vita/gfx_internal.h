@@ -120,6 +120,7 @@ typedef struct GfxProgram {
     GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
+    GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
     GfxUniform cut;          /* T-LODHOLE cut twins: FRAGMENT default-buffer uCut (OskLodCut.rows); with uDraw[10] */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
@@ -131,6 +132,7 @@ typedef struct GfxProgram {
     u8 cat;                  /* GFX_CAT_* (from the vertex program name), E5 attribution */
     u32 dbg_skip;            /* OSK_GFX_DBG_* skip bits that drop draws with this program (E5) */
     u8 inst_rows;            /* T-M2 instanced twin: block rows from per-instance attributes iD0.. (0 = not a twin) */
+    u8 is_snow;              /* T-SNOW: 1 = *_snow_* twin: uDraw row 8 is OSK_D_SNOW, not the eye (or uSnow) */
     u8 is_pl1;               /* T-NEON2 (Plan #5): 1 = single-light _pl1 twin (reads point light 0 only) */
     u8 is_fol_nosoft;        /* T-NEON2 (Plan #5): 1 = foliage_nosoft_v / foliage_nosoft_inst_v */
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
@@ -186,6 +188,10 @@ int gfx_program_foliage_nosoft_q(int idx, int lazy);
 /* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of litnm_spec_v + litnm_spec*_f. */
 int gfx_program_no_spec(int idx);
 int gfx_program_no_spec_q(int idx, int lazy);
+/* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
+int gfx_program_snow(int idx);
+int gfx_program_snow_q(int idx, int lazy);
+void gfx_programs_prewarm_snow(void); /* the snow twins (+ instanced) of every program made so far */
 void gfx_cpuskin_selftime(void);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);

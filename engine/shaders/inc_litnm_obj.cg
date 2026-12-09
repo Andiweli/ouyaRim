@@ -6,9 +6,11 @@
  * quantisation leaves |n|, |t| within 0.7% of 1; the world path renormalised only because uModel carries the ref's
  * scale. Costs 6 instructions per vertex (T-V3 measurement); effect <= 0.7% of the directional terms.
  * Options: OSK_SPEC  output the tangent-space half vector (specular); uses uDraw[OSK_D_EYE]
+ *          OSK_SNOW  T-SNOW projected snow (not with OSK_SPEC): vUp (TEXCOORD7) = world up in tangent space x the ramp
+ *                    scale (uDraw[OSK_D_SNOW]) x vertex alpha, w = ramp bias; litnm_snow*_f
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit)*vc (a opacity), TEXCOORD2 vc, TEXCOORD3 sun dir (TS),
  *           TEXCOORD4 fog, TEXCOORD5 half vector (SPEC). */
-#ifdef OSK_SPEC
+#if defined(OSK_SPEC) || defined(OSK_SNOW)
 #define OSK_DN OSK_D_COUNT_EYE
 #else
 #define OSK_DN OSK_D_COUNT
@@ -25,6 +27,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           out half4 vFog : TEXCOORD4
 #ifdef OSK_SPEC
           , out half3 vHalfTS : TEXCOORD5
+#endif
+#ifdef OSK_SNOW
+          , out half4 vUp : TEXCOORD7
 #endif
           )
 {
@@ -43,6 +48,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         float3 v = normalize(uDraw[OSK_D_EYE].xyz - aPos.xyz * uMat[OSK_M_POS_SCALE].xyz); /* object-space eye - p */
         float3 h = normalize(v + l);
         vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(n, h));
+    }
+#endif
+#ifdef OSK_SNOW
+    {
+        float3 up = uDraw[OSK_D_SNOW].xyz;
+        vUp = half4((half3)float3(dot(t, up), dot(b, up), dot(n, up)) * aColor.a, (half)uDraw[OSK_D_SNOW].w);
     }
 #endif
     vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);
