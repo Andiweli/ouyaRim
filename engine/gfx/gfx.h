@@ -187,11 +187,15 @@ void osk_gfx_set_gpu_timing(u32 period);
  * font atlas' solid cell: no new program, no extra draw call. */
 void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
 /* T-HUD UI images: copies `pixels` (w*h RGBA8 straight alpha, R in byte 0; or w*h A8 coverage drawn as white*a when
- * a8) into CDRAM once (init time) and returns an image id > 0, or -1 (at most 7 images). osk_gfx_ui_quad queues a
+ * a8) into CDRAM once (init time) and returns an image id > 0, or -1 (at most 11 images). osk_gfx_ui_quad queues a
  * textured screen-space quad (pixels, 960x544; uv 0..1 of the image) modulated by rgba (0xAABBGGRR), drawn with the
  * debug text / rects in call order at osk_gfx_end_frame (same program; one draw per run of equal images). */
 int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear);
 void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba);
+/* T-GLITCH3 world map: a UBC1 (BC1, 1-bit punch-through alpha) GXM-swizzled image, w x h powers of two, `blocks` =
+ * (w/4)*(h/4) 8-byte blocks. Copied once into the main pool (CDRAM if main is full), bilinear, clamped. Returns an id
+ * for osk_gfx_ui_quad, or -1 (no slot / memory). */
+int osk_gfx_ui_image_bc1(const void *blocks, u32 w, u32 h);
 
 /* ---- GPU attribution variants (E5, docs/perf/E5_GPU_MATRIX.md) ----
  * Debug flags that change what the renderer draws so per-feature GPU cost can be measured on hardware without a

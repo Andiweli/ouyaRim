@@ -52,6 +52,7 @@
 #include "gfx/gfx_bench.h"
 #include "hud/hud.h"
 #include <osk/hud.h>
+#include <osk/map.h>
 #include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
@@ -740,7 +741,43 @@ static void menu_art_load(const char *root) {
     OSK_LOGI("menus: %s %u bytes, %u sprites, %u fonts, images uploaded once", path, n,
              view.hdr->sprite_count, view.hdr->font_count);
 }
+/* T-GLITCH3 world map: map.osk (osk/map.h, `osk-map`) from the pak folder, else ux0:data/opensk/. Loaded the first time
+ * the map screen opens (gameplay that never opens it pays no memory): ~2 MB BC1 image in the main pool. */
+static int s_map_img = -1, s_map_tried;
+static const char *s_map_root;
+static void map_art_load(void) {
+    s_map_tried = 1;
+    OskFile f;
+    char path[300];
+    snprintf(path, sizeof path, "%smap.osk", s_map_root ? s_map_root : "ux0:data/opensk/");
+    if (osk_file_open(&f, path) != OSK_OK) {
+        snprintf(path, sizeof path, "ux0:data/opensk/map.osk");
+        if (osk_file_open(&f, path) != OSK_OK) { OSK_LOGI("map: no map.osk, text map"); return; }
+    }
+    u64 t0 = osk_time_us();
+    u64 size = osk_file_size(&f);
+    u32 n = size <= 24u * 1024u * 1024u ? (u32)size : 0;
+    u8 *buf = n ? malloc(n) : NULL;
+    int ok = buf && osk_file_read_at(&f, 0, buf, n) == n;
+    osk_file_close(&f);
+    if (!ok || osk_ui_set_map(buf, n) != 0) {
+        OSK_LOGW("map: invalid %s (%u bytes), text map", path, n);
+        free(buf);
+        return;
+    }
+    const OskMapHeader *h = (const OskMapHeader *)buf;
+    s_map_img = osk_gfx_ui_image_bc1(buf + h->image_off, h->width, h->height);
+    if (s_map_img <= 0) {
+        OSK_LOGW("map: image upload failed (%ux%u), text map", h->width, h->height);
+        osk_ui_set_map(NULL, 0);
+    } else {
+        OSK_LOGI("map: %s %u bytes, %ux%u BC1 (%u KB), %u marker types, loaded in %.1f ms", path, n, h->width, h->height,
+                 h->image_size >> 10, h->marker_count, (double)(osk_time_us() - t0) / 1000.0);
+    }
+    free(buf);
+}
 static int menu_art_draw(const OskUiContext *ctx) {
+    if (osk_ui_screen() == OSK_UI_MAP && !s_map_tried) map_art_load();
     if (!osk_ui_build_art(&s_menu_list, ctx)) return 0;
     for (u32 i = 0; i < s_menu_list.rect_count; i++) {
         const OskHudRect *r = &s_menu_list.rects[i];
@@ -748,8 +785,10 @@ static int menu_art_draw(const OskUiContext *ctx) {
     }
     for (u32 i = 0; i < s_menu_list.quad_count; i++) {
         const OskHudQuad *q = &s_menu_list.quads[i];
-        if (q->image < 2) osk_gfx_ui_quad(s_menu_img[q->image], q->x, q->y, q->w, q->h,
-                                        q->u0, q->v0, q->u1, q->v1, q->rgba);
+        int img = q->image < 2 ? s_menu_img[q->image]
+                  : q->image >= OSK_UI_IMG_HUD && q->image < OSK_UI_IMG_HUD + 4u ? s_hud_img[q->image - OSK_UI_IMG_HUD]
+                  : q->image == OSK_UI_IMG_MAP ? s_map_img : -1;
+        if (img > 0) osk_gfx_ui_quad(img, q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
     }
     return 1;
 }
@@ -918,6 +957,7 @@ int main(void) {
     S.newgame = (u8 *)malloc(IMG_CAP);
     osk_ui_init();
     menu_art_load(ac.data_root);
+    s_map_root = ac.data_root;
     {
         const OskUiItemListener il = {ui_item_acquired, NULL};
         osk_ui_set_item_listener(&il);
@@ -983,9 +1023,11 @@ int main(void) {
         else if (!strcmp(mode, "settings")) screen = OSK_UI_SETTINGS;
         else if (!strcmp(mode, "tween") || !strcmp(mode, "tween-tour")) screen = OSK_UI_TWEEN;
         else if (!strcmp(mode, "skills")) screen = OSK_UI_SKILLS;
+        else if (!strcmp(mode, "map") || !strcmp(mode, "map-all")) screen = OSK_UI_MAP; /* T-GLITCH3 */
         menu_tour = !strcmp(mode, "tour") ? 1 : !strcmp(mode, "tween-tour") ? 2 : 0;
         osk_ui_open(OSK_UI_PAUSE); /* in-game back/START semantics for system captures */
         osk_ui_open(screen);
+        if (!strcmp(mode, "map-all")) osk_ui_map_show_all(1);
         osk_app_pause(1);
         OSK_LOGI("menus demo: %s", mode);
     }

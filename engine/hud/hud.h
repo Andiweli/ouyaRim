@@ -168,6 +168,7 @@ void osk_hud_init(OskHud *h);
 int osk_hud_set_art(const void *file, u32 size);
 /* The validated art file (NULL when none): the app uploads its images (OskHudFile images_off) once. */
 const void *osk_hud_art(void);
+u32 osk_hud_art_size(void); /* T-GLITCH3: bytes of the active hud.osk (0 = none), for read-only views */
 /* Width in pixels of `s` in the baked font closest to `px` (0 without art). */
 f32 osk_hud_text_width(const char *font, f32 px, const char *s);
 /* Appends the glyph quads of `s` in the baked font closest to `px` to `o` (box x, y = top-left, width w; align 0 left,
