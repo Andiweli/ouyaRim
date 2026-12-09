@@ -95,7 +95,30 @@ Per-hour mean of the 288 calibration frames [HOST]:
   with a channel > 1, and the luma of ambient, sun and fog far.
 - Routes: `weather 0x... instant` switches the weather without a transition (Skyrim `fw`), which static A/B views need.
 
-## 5. Open
+## 5. Results
+
+HOST and EMULATOR before/after tables: BENCHMARK_RESULTS.md "2026-12-09 — T-LIGHT". Summary: Riverwood street at
+noon, mean frame luma 64 → 90 and R−B −1.6 → +5.6 (EMULATOR); Whiterun dusk 52 → 62; Riverwood at midnight 18 → 32
+(blue moonlight); Sleeping Giant Inn 35 → 38; at most 0.8 % of pixels clipped (2.3 % on a sun-facing cobbled street,
+HOST). The EMULATOR route (scratch file, not a bench route, so `cat bench/routes/*.route` is unchanged):
+
+```
+route light_riverwood_noon        # also light_riverwood_night (hour 0); player starts 200 units behind the camera
+mode free
+dt 0.0333333
+warmup 8
+hour 12
+weather 0x0000081A instant
+duration 18
+wp 0    21171   -45593    -22     40   0
+wp 3    21300   -45440    -22     40   0
+wp 18   21300   -45440    -22     40   0
+# light_whiterun_dusk: hour 18.5, weather 0x0010A240 instant, camera 16500 -13000 -4612 yaw 40
+# light_inn: interior 0x000133C6, camera -800 -150 110 yaw 90 pitch -5 (player at -1000 -150 0)
+# light_npc_noon: the T-CHARS2 chars2_closeup pose (20342 -46320 -32 yaw 145)
+```
+
+## 6. Open
 
 - HARDWARE look. PC side-by-side captures (VALIDATION.md) to confirm the [INF] items: DirLightColor scaling, Param.y
   = white, interior sun scale.
