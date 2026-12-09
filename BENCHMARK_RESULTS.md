@@ -5893,3 +5893,94 @@ scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 
 ```
 
 
+
+## T-DRAUGRF: twisted female draugr (HOST, 2026-12-09)
+
+**Cause.** The female draugr set (skeletonf.hkx) plays 8 clips converted against the male draugr rig (skeletons.hkx). Both rigs have 84 bones, and `osk_anim_clip_matches` compared bone counts only. The tracks are stored by bone index, and 80 of the 84 indices differ between the two rigs. This was found on HOST by comparing the skeletons' name hash arrays. The other pairs that share clips match by name and parent, including the beast rigs' 99-bone human prefix.
+
+**Fix:**
+- `OskAnimClip` carries six track-index tables. `osk_anim_clip_remap` builds a per-(set, clip) remap from bone name, and requires the parent to match too, via the clip header's `skeleton_key`.
+- Sampling reads through the tables. The common identical-order path has no extra cost; it uses in-place views.
+- `osk_anim_clip_matches` now needs the source rig and rejects a different order when no remap exists.
+- The source rig is read **asynchronously** whenever no ready set holds it (`set_request_source`). The first version read it on the game thread when a lazily loaded dog set was bound, and `sync_io_real` caught it.
+- Remap memory is tracked per set.
+
+**Tests.** `anim_runtime_test` adds a permuted-rig case. Host ctest: 78/78. The Vita build compiles.
+
+**Pending HW check.** Matrix pose `draugr 126639 -5521 -10650 0 -10 12 81A world=3C` with `shots 1`.
+
+## 2026-12-09 — T-GLITCH3: world map, intro cart riders, Helgen tower, Whiterun seam, foliage card (HOST + EMULATOR; HARDWARE pending)
+Branch t3/fix-skyrim-visual-glitches. Data: ~/OpenSK-Vita-data-glitch3. New files: `map.osk` (2,100,352 B) and
+`quest_ai.osk` (4,582,346 B, rebuilt with IDLC). `hud.osk` is a symlink to ~/OpenSK-Vita-data-hud/hud.osk, which has
+117 sprites including the marker_* sprites. Every other pak is a symlink to ~/OpenSK-Vita-data-chars4. Screenshots are
+in ~/OpenSK-Vita-shots/glitch3/, outside the repository. EMULATOR = Vita3K (muted, baseline variant only: debug
+variants abort Vita3K's MoltenVK pipeline compile).
+
+| # | Defect | Root cause | Fix | Verified |
+|---|---|---|---|---|
+| 1 | World map was a text placeholder | No map data or map renderer | `osk-map` bakes `map.osk` (OSKM v1, `shared/include/osk/map.h`) from LOD16 terrain diffuse plus a normal-map hillshade (Tamriel: 128x128 cells, 2048² BC1 swizzled, 256 units/texel), the XMRK map markers of the world and its child worlds (362), 16 player-arrow frames and a white square for panels. `engine/ui/ui_map.c` draws terrain, discovered markers (TRIANGLE: all), quest targets, the player arrow, hover labels and a control bar. Left stick / d-pad pan, right stick and L/R zoom, SQUARE recentres. Without map.osk the old text screen stays | HOST test_menus (synthetic map: anchors, arrow, pan, clamp, follow, fallback). EMULATOR: map.osk loaded in 1.4 ms, 301 markers from records, screen correct (north-up, arrow at Riverwood, marker icons, label) |
+| 2 | Intro cart: only three prisoners, riders facing wrong | Lokir has SetVehicle + PlayIdle but no AI package, so he was never spawned or seated. The chars4 quest_ai.osk had no IDLC table (no seat idles). The fallback seat facing pointed forward, not across the benches. A female rider's body centre stayed at 0 when the clip was not loaded yet | Package-less riders get seat directives (`osk_quest_riders`); the fallback faces across the cart toward its centre line; the qi_body lookup retries; quest_ai.osk rebuilt with IDLC | HOST (osk-sim intro, `OSK_QG_TRACE`): four riders seated in seats a–d |
+| 3 | Helgen tower interior too bright | The sun is unshadowed inside: interior statics of an exterior cell were lit by the full sun through the walls | `sun_enclosure_frame` (app.c): every 4 frames, collision rays up (3,000), toward the sun (4,000) and to the walls (1,200) decide whether the camera is enclosed; the statics inside fade to no sun (`sun_shade` per ref, world.c). A/B: `sun_enclosure_off.txt` | HOST osk-view (west wall mean 66 → 37). EMULATOR A/B pose tower_w: mean RGB 97,80,54 (off) → 26,27,17 (on) |
+| 4 | Whiterun terrain seam | Not an engine defect. It is the authored edge of the opaque WRFieldGrass01 dirt mound (wrmainroadplains shape 40) against wrblacksmithbase | None. A converter colour-merge experiment had no visible effect and was reverted | HOST osk-view and EMULATOR pose wr_seam (19800,-7550,-3330, world 1A26F) show the same edge. Tamriel vista (24500,-30500,1600): no seams on HOST |
+| 5 | Full-screen blurry foliage card | When the free camera passes through a tree crown, a leaf card at the near plane fills the screen | `OSK_TREE` vertex shaders multiply alpha by `saturate(w/48 - 16/48)`: transparent at 16 units, opaque from 64. osk-view mirrors it (`--no-tree-fade`) | HOST osk-view A/B (in_tree pose). EMULATOR after-shot: no full-screen card |
+
+**Cost.** Nothing here was measured on HARDWARE.
+- Foliage: one multiply-add per foliage vertex, no fragment change (PREDICTED: negligible).
+- Sun enclosure: up to 6 collision raycasts every 4th frame, plus a per-ref shade only while enclosed (PREDICTED:
+  negligible CPU, no GPU change).
+- Map: 2 MB of main memory, loaded on the first map open (1.4 ms EMULATOR) and kept until exit. The map draws about
+  60 UI quads only while the map screen is open.
+
+**HOST:** ctest 77/77. Vita build (build/vita-glitch3) passes. check_no_gl OK.
+
+**HARDWARE (lead).** The glitch3 paks go to ux0:data/opensk/ (6.3 MB plus hud.osk 1.6 MB over WiFi).
+```
+# map screen (menus_demo map-all: all markers shown) + tower / tree poses + screenshots
+OSK_DATA=~/OpenSK-Vita-data-glitch3 scripts/vita_auto.sh --no-routes --pak map.osk --pak quest_ai.osk --pak hud.osk \
+    --file "gpu_matrix.txt=$(cat bench/matrix/glitch3_matrix.txt)" --tag glitch3
+OSK_DATA=~/OpenSK-Vita-data-glitch3 scripts/vita_auto.sh --no-build --no-matrix --no-routes \
+    --file menus_demo.txt=map-all --file shots.txt="300 600 900" --tag glitch3_map
+# tower A/B: the same matrix with the enclosure off
+scripts/vita_auto.sh --no-build --no-routes --file "gpu_matrix.txt=$(cat bench/matrix/glitch3_matrix.txt)" \
+    --file sun_enclosure_off.txt=1 --tag glitch3_encl_off
+# intro cart: four seated riders (shots during the cart ride)
+scripts/vita_auto.sh --no-build --no-matrix --no-routes --file intro.txt=300 \
+    --file shots.txt="3000 4200 5100 5700 6300" --tag glitch3_cart
+```
+
+## 2026-12-10 — T-QUEST6: the whole main quest in the app, remaining shouts, skill-use XP (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest6/` holds links only, with no new paks and no converter change.
+What changed: docs/quest/README.md "T-QUEST6".
+
+**Main-quest chain, HOST.** `bench/script/quest_census.py --chain MQ101,…,MQ305` (osk-quest-replay, --walk-speakers,
+one save carried through all 18 quests). Branch tip 6418956 merged with main d6bd4b5 (T-CHARS4 / T-GLITCH3 / T-NEON /
+T-DRAUGRF), lead run.
+
+| quest | natural | dialogue | forced | final stage | completed |
+|---|---|---|---|---|---|
+| MQ101 | 98 | 0 | 0 | 1000 | 1 |
+| MQ102A | 10 | 5 | 0 | 200 | 0 |
+| MQ102 | 8 | 6 | 0 | 200 | 1 |
+| MQ103 | 12 | 1 | 0 | 200 | 1 |
+| MQ104 | 19 | 7 | 0 | 200 | 1 |
+| MQ105 | 38 | 6 | 0 | 300 | 1 |
+| MQ106 | 13 | 12 | 2 | 200 | 1 |
+| MQ201 | 6 | 8 | 2 | 250 | 1 |
+| MQ202 | 5 | 6 | 1 | 300 | 1 |
+| MQ203 | 13 | 6 | 2 | 300 | 1 |
+| MQ204 | 5 | 14 | 2 | 220 | 1 |
+| MQ205 | 0 | 3 | 3 | 100 | 1 |
+| MQ206 | 26 | 0 | 2 | 240 | 1 |
+| MQ301 | 4 | 7 | 2 | 240 | 1 |
+| MQ302 | 0 | 2 | 2 | 340 | 1 |
+| MQ303 | 13 | 3 | 0 | 300 | 1 |
+| MQ304 | 16 | 5 | 0 | 300 | 1 |
+| MQ305 | 12 | 0 | 0 | 300 | 1 |
+
+- Forced in the chain: **95 (T-QUEST5) → 30 (branch, agent chain a8) → 18 (merged with main)**. MQ101 → MQ105 and
+  MQ303 → MQ305 force nothing; MQ305 (Alduin in Sovngarde) completes. MQ102A is the alternative opening that MQ102
+  replaces, so it ends at 200 without completing, as in the game.
+- Still forced: MQ106 2, MQ201 2, MQ202 1, MQ203 2, MQ204 2, MQ205 3, MQ206 2, MQ301 2, MQ302 2.
+- Quest frame cost in the chain (HOST, M-class Mac, not Vita): avg 9.1 µs, p99 30 µs, max 5.7 ms (one-off script
+  loads). The script class table grows 1024 → 4096 entries: +96 KB on the Vita (PREDICTED from the entry size).
+- ctest 78/78 after the merge; the Vita build compiles. No HARDWARE playthrough yet.

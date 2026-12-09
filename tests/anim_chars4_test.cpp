@@ -79,7 +79,7 @@ std::vector<u8> clip_for(u32 bones) {
     AnimStats st;
     std::string err;
     HkxBinding bind;
-    std::vector<u8> c = anim_build_oska(sk, 1, make_anim(bones, 6), bind, opt, &st, &err);
+    std::vector<u8> c = anim_build_oska(sk, bones, make_anim(bones, 6), bind, opt, &st, &err);
     if (c.empty()) std::fprintf(stderr, "clip_for(%u): %s\n", bones, err.c_str());
     return c;
 }
@@ -143,7 +143,7 @@ void test_extended_binding_and_clip_match() {
     opt.extends_clip_bones = 3;
     std::vector<u8> osks = anim_build_osks(sk, opt);
     OskAnimSkeleton s;
-    ACHECK(osk_anim_skeleton_bind(&s, osks.data(), (u32)osks.size()) == OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, osks.data(), (u32)osks.size(), 5) == OSK_OK);
     ACHECK(s.bone_count == 5 && (s.hdr->flags & OSK_SKEL_F_EXTENDS) && s.hdr->clip_bones == 3);
     ACHECK(osk_anim_skeleton_find(&s, osk_anim_name_hash("TailBone02")) == 4);
 
@@ -152,9 +152,14 @@ void test_extended_binding_and_clip_match() {
     ACHECK(osk_anim_clip_bind(&a3, c3.data(), (u32)c3.size()) == OSK_OK);
     ACHECK(osk_anim_clip_bind(&a4, c4.data(), (u32)c4.size()) == OSK_OK);
     ACHECK(osk_anim_clip_bind(&a5, c5.data(), (u32)c5.size()) == OSK_OK);
-    ACHECK(osk_anim_clip_matches(&a3, &s));   // base skeleton clip (human clips on the beast skeleton)
-    ACHECK(osk_anim_clip_matches(&a5, &s));   // own clip
-    ACHECK(!osk_anim_clip_matches(&a4, &s));  // anything else
+    auto base3 = anim_build_osks(make_chain(3), AnimBuildOptions{});
+    auto base4 = anim_build_osks(make_chain(4), AnimBuildOptions{});
+    OskAnimSkeleton s3, s4;
+    ACHECK(osk_anim_skeleton_bind(&s3, base3.data(), (u32)base3.size(), 3) == OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s4, base4.data(), (u32)base4.size(), 4) == OSK_OK);
+    ACHECK(osk_anim_clip_matches(&a3, &s3, &s));   // base skeleton clip (human clips on the beast skeleton)
+    ACHECK(osk_anim_clip_matches(&a5, &s, &s));   // own clip
+    ACHECK(!osk_anim_clip_matches(&a4, &s4, &s));  // anything else
 
     // a base clip sampled on the extended skeleton: tail bones keep their bind, shared bones animate
     static OskAnimPose p;
@@ -170,8 +175,8 @@ void test_extended_binding_and_clip_match() {
     AnimBuildOptions plain;
     std::vector<u8> osks2 = anim_build_osks(sk, plain);
     OskAnimSkeleton s2;
-    ACHECK(osk_anim_skeleton_bind(&s2, osks2.data(), (u32)osks2.size()) == OSK_OK);
-    ACHECK(!osk_anim_clip_matches(&a3, &s2) && osk_anim_clip_matches(&a5, &s2));
+    ACHECK(osk_anim_skeleton_bind(&s2, osks2.data(), (u32)osks2.size(), 5) == OSK_OK);
+    ACHECK(!osk_anim_clip_matches(&a3, &s3, &s2) && osk_anim_clip_matches(&a5, &s, &s2));
 }
 
 void test_extended_bind_validation() {
@@ -180,18 +185,18 @@ void test_extended_bind_validation() {
     opt.extends_clip_bones = 3;
     std::vector<u8> good = anim_build_osks(sk, opt);
     OskAnimSkeleton s;
-    ACHECK(osk_anim_skeleton_bind(&s, good.data(), (u32)good.size()) == OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, good.data(), (u32)good.size(), 4) == OSK_OK);
     const size_t off = offsetof(OskSkelHeader, clip_bones);
     std::vector<u8> bad = good;
     u16 v = 0;
     std::memcpy(&bad[off], &v, 2);  // EXTENDS without a base bone count
-    ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size()) != OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size(), 4) != OSK_OK);
     v = 4;
     std::memcpy(&bad[off], &v, 2);  // base as large as the skeleton: nothing extended
-    ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size()) != OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size(), 4) != OSK_OK);
     v = 9;
     std::memcpy(&bad[off], &v, 2);
-    ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size()) != OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, bad.data(), (u32)bad.size(), 4) != OSK_OK);
 }
 
 bool lower_hkx_path(const char *p) {

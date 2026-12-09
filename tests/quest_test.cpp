@@ -674,6 +674,66 @@ static void test_q5_words(Env &e) {
     CHECK(osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x6100) && osk_quest_equipped_shout(qs, OSK_PLAYER_REF) == 0x6100);
 }
 
+// ---------------------------------------------------------------- T-QUEST6
+// Magic effects on actors (HasMagicEffect / HasMagicEffectWithKeyword over the MGEF keyword index), conjured actors
+// (Shout / UseMagic packages: MQ105's phantoms), the shouts reaching them, and script lock state (lockpicking).
+static void test_q6(Env &e) {
+    OskQuestSys *qs = e.qs;
+    static const u32 fkw[2 + 6 + 3] = {2, 3, 0x7001, 0, 2, 0x7002, 2, 1, 0xA1, 0xA2, 0xA3};
+    static const u32 summ[1 + 2] = {1, 0x7100, NPC_WOLF};
+    const void *ok = qs->t.fkw, *os = qs->t.summ;
+    qs->t.fkw = fkw;
+    qs->t.summ = summ;
+    const u32 *k = nullptr;
+    u32 n = 0;
+    CHECK(osk_q_form_keywords_magic(qs, 0x7002, &k, &n) && n == 1 && k[0] == 0xA3);
+    CHECK(!osk_q_form_keywords_magic(qs, 0x7003, &k, &n));
+    CHECK(!osk_quest_has_magic_effect(qs, ACHR_BOSS, 0x7001, 0));
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, 0x7001);
+    CHECK(osk_quest_has_magic_effect(qs, ACHR_BOSS, 0x7001, 0));
+    CHECK(osk_quest_has_magic_effect(qs, ACHR_BOSS, 0, 0xA2));
+    CHECK(!osk_quest_has_magic_effect(qs, ACHR_BOSS, 0, 0xA3));
+    CHECK(!osk_quest_has_magic_effect(qs, OSK_PLAYER_REF, 0x7001, 0));
+    qs->fx_clock += OSK_Q_FX_SECONDS + 1.f; // the effect ran out
+    CHECK(!osk_quest_has_magic_effect(qs, ACHR_BOSS, 0x7001, 0));
+    // a Summon Creature spell conjures its NPC_ at the caster, one living summon per caster
+    CHECK(osk_q_summon_npc(qs, 0x7100) == NPC_WOLF && osk_q_summon_npc(qs, 0x7101) == 0);
+    CHECK(osk_quest_actor_cast(qs, ACHR_BOSS, 0x7101, 0) == 0); // no summon effect
+    u32 s1 = osk_quest_actor_cast(qs, ACHR_BOSS, 0x7100, 0);
+    CHECK(s1 != 0);
+    CHECK(osk_quest_actor_cast(qs, ACHR_BOSS, 0x7100, 0) == 0); // the first one still stands
+    f32 p[3] = {0, 0, 0};
+    u32 w = 0, c = 0, near[8];
+    CHECK(osk_quest_ref_position(qs, s1, p, &w, &c));
+    u32 nn = osk_quest_dynamic_actors_near(qs, p, w, c, 500.f, near, 8);
+    int found = 0;
+    for (u32 i = 0; i < nn; i++) found |= near[i] == s1;
+    CHECK(found);
+    osk_quest_actor_killed(qs, s1, OSK_PLAYER_REF); // the player shouted it down: the caster may conjure the next
+    nn = osk_quest_dynamic_actors_near(qs, p, w, c, 500.f, near, 8);
+    found = 0;
+    for (u32 i = 0; i < nn; i++) found |= near[i] == s1;
+    CHECK(!found);
+    u32 s2 = osk_quest_actor_cast(qs, ACHR_BOSS, 0x7100, 0);
+    CHECK(s2 != 0 && s2 != s1);
+    // lock state: never set by a script (-1), then locked / picked
+    s32 lv = -1;
+    CHECK(osk_quest_ref_lock(qs, REF_CHEST, &lv) == -1 && lv == 0);
+    osk_quest_ref_set_locked(qs, REF_CHEST, 1);
+    CHECK(osk_quest_ref_lock(qs, REF_CHEST, &lv) == 1);
+    osk_quest_ref_set_locked(qs, REF_CHEST, 0);
+    CHECK(osk_quest_ref_lock(qs, REF_CHEST, &lv) == 0);
+    // an item the player carries is used from the inventory (OnEquipped / OnRead on its reference): found by base
+    u32 base = osk_q_ref_base(qs, REF_CHEST);
+    CHECK(base != 0);
+    CHECK(osk_quest_item_equipped(qs, OSK_PLAYER_REF, base, 0) == 0); // not carried
+    osk_q_ref_set_container(qs, REF_CHEST, OSK_PLAYER_REF);
+    CHECK(osk_quest_item_equipped(qs, OSK_PLAYER_REF, base, 0) == REF_CHEST);
+    osk_q_ref_set_container(qs, REF_CHEST, 0);
+    qs->t.fkw = ok;
+    qs->t.summ = os;
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -684,6 +744,7 @@ int main() {
     test_q5_doors(e);
     test_q5_templates(e);
     test_q5_words(e);
+    test_q6(e);
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

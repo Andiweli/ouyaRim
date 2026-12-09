@@ -74,6 +74,7 @@ int osk_hud_set_art(const void *file, u32 size) {
 }
 
 const void *osk_hud_art(void) { return A.base; }
+u32 osk_hud_art_size(void) { return A.hdr ? A.size : 0u; }
 
 int hud_art_active(void) { return A.hdr != NULL; }
 

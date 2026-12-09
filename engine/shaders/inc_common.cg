@@ -104,6 +104,14 @@ half4 osk_fog(float4 cpos)
     return half4(c, (half)f);
 }
 
+/* T-GLITCH3: foliage opacity near the camera (view depth w, units): 0 below 16, 1 beyond 64. Fed into the alpha test,
+ * a leaf card the free / third-person camera passes through dissolves instead of filling the screen with one
+ * magnified, blurry card (HW shot 50326). Vertex-only; no fragment cost. */
+float osk_tree_near_fade(float w)
+{
+    return saturate(w * (1.0 / 48.0) - (16.0 / 48.0));
+}
+
 /* Directional ambient (Skyrim DirectionalAmbient 3x4): amb = M * float4(n, 1). */
 float3 osk_ambient(float3 n)
 {

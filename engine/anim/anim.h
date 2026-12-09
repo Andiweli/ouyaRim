@@ -31,6 +31,7 @@ typedef struct OskAnimSkeleton {
     const u32 *name_hash;
     const OskSkelNameLookup *lookup;
     const f32 *bind; /* 8 rows (qx qy qz qw tx ty tz s) of bone_stride floats */
+    u64 key;        /* pak key of the OSKS */
     u32 bone_count;
     u32 bone_stride;
 } OskAnimSkeleton;
@@ -41,6 +42,9 @@ typedef struct OskAnimClip {
     f32 duration;
     f32 fps;
     u32 frame_count;
+    const u16 *track_bones[6]; /* static and dynamic rotation, translation and scale indices */
+    u16 *remap;                /* caller-owned track tables, NULL for the in-place view */
+    const OskSkelHeader *remapped_for;
 } OskAnimClip;
 
 /* Local-space pose, SoA (NEON-friendly). ~8.3 KB; keep one per sampled clip per job. */
@@ -61,10 +65,18 @@ int osk_anim_neon_opt(void);
 
 /* Validates a payload (bounds of every section) and fills the view. Payload must stay resident.
  * Required alignment: 4 bytes (16 recommended). */
-OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 size);
+OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 size, u64 key);
 OskResult osk_anim_clip_bind(OskAnimClip *out, const void *payload, u32 size);
-/* Clip/skeleton compatibility (bone count recorded at conversion). */
-int osk_anim_clip_matches(const OskAnimClip *c, const OskAnimSkeleton *s);
+/* A raw view requires the clip's source skeleton in order to verify the target's bone order.
+ * A remapped view matches the exact target it was prepared for (source may be NULL). */
+int osk_anim_clip_matches(const OskAnimClip *c, const OskAnimSkeleton *source, const OskAnimSkeleton *target);
+
+/* Prepare a view for target from the original track indices, even if in is already remapped. out may alias in.
+ * When the bone order differs, storage must hold osk_anim_clip_remap_bytes(in) bytes and out->remap will point to it.
+ * Pass NULL storage to try the in-place view. Failure leaves out untouched. */
+u32 osk_anim_clip_remap_bytes(const OskAnimClip *c);
+int osk_anim_clip_remap(OskAnimClip *out, const OskAnimClip *in, const OskAnimSkeleton *source,
+                        const OskAnimSkeleton *target, u16 *storage);
 
 /* Bone index for osk_anim_name_hash(name), or -1. Binary search over the sorted lookup table. */
 int osk_anim_skeleton_find(const OskAnimSkeleton *s, u32 name_hash);

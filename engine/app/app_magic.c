@@ -28,6 +28,12 @@
 #define SPL_HEALING 0x00012FCCu
 #define SPL_CANDLELIGHT 0x00043324u
 #define SHO_UNRELENTING_FORCE 0x00013E07u
+/* T-QUEST6: the main quest's shouts (Skyrim.esm SHOU) */
+#define SHO_WHIRLWIND_SPRINT 0x0002F7BAu
+#define SHO_DRAGONREND 0x00044250u
+#define SHO_CLEAR_SKIES 0x0003CD34u
+static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES};
+#define MAX_SHOUTS 4
 static const u32 kStarter[] = {SPL_FLAMES, SPL_SPARKS, SPL_FIREBOLT, SPL_HEALING, SPL_CANDLELIGHT};
 #define MAX_SPELLS 16
 #define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
@@ -42,8 +48,13 @@ static struct {
     OskMagicData data;
     OskMagicSpell spells[MAX_SPELLS];
     u32 spell_n;
-    OskMagicShout shout;
-    int have_shout;
+    OskMagicShout shouts[MAX_SHOUTS]; /* T-QUEST6: every shout the app can use (kShouts order) */
+    u8 shout_ok[MAX_SHOUTS];
+    u32 shout_woops[MAX_SHOUTS][3];
+    int cur_shout;           /* index into shouts of the voice slot, -1 none */
+    int have_shout;          /* any shout loaded */
+    u32 shouts_seen;         /* OskMagic.shouts already reported to on_shout */
+    u32 (*on_shout)(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap);
     int equipped[OSK_MAGIC_HANDS]; /* index into spells, -1 = weapon / shield */
     OskActorValues *pav;
     f32 skill_acc[5];        /* T-SKILLS: base XP of the five schools not yet reported (concentration casts) */
@@ -54,7 +65,7 @@ static struct {
     void (*on_effect)(u32 ref, u32 spell, u32 mgef);
     void (*on_equip_shout)(u32 shout);
     int (*shout_words)(const u32 words[3]);
-    u32 shout_woop[3], shout_words_n; /* T-QUEST5: the shout's words and how many the player can use */
+    u32 shout_words_n;       /* T-QUEST5: how many words of the voice-slot shout the player can use */
     const OskCollisionWorld *col;
     /* input */
     u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
@@ -232,17 +243,39 @@ static void h_effect(void *user, u32 id, u32 spell, u32 mgef) {
     (void)user;
     if (M.on_effect) M.on_effect(id ? id : 0x14u, spell, mgef);
 }
+static int shout_words_of(int i) { return M.shout_words ? M.shout_words(M.shout_woops[i]) : -1; }
 static u32 shout_words_now(void) {
-    int n = M.shout_words ? M.shout_words(M.shout_woop) : -1;
+    int n = M.cur_shout >= 0 ? shout_words_of(M.cur_shout) : -1;
     return n < 0 ? 3u : (u32)n;
 }
-/* the shout into the voice slot with the words the player has unlocked */
-static void shout_equip(int event) {
-    if (!M.have_shout) return;
-    M.shout_words_n = shout_words_now();
-    osk_magic_set_shout(&M.m, &M.shout, M.shout_words_n);
-    if (event && M.on_equip_shout) M.on_equip_shout(M.shout.form_id);
+/* T-QUEST6: a shout is in the menu once the player has a word of it (quest state); without quest data only Unrelenting
+ * Force, as before. The slice's starting shout (index 0) is always listed. */
+static int shout_listed(int i) {
+    if (!M.shout_ok[i]) return 0;
+    if (i == 0) return 1;
+    int n = shout_words_of(i);
+    return n > 0;
 }
+static int shout_menu_index(u32 k) { /* k-th listed shout -> index, -1 none */
+    for (int i = 0; i < MAX_SHOUTS; i++)
+        if (shout_listed(i) && k-- == 0) return i;
+    return -1;
+}
+static u32 shout_menu_n(void) {
+    u32 n = 0;
+    for (int i = 0; i < MAX_SHOUTS; i++) n += (u32)shout_listed(i);
+    return n;
+}
+/* the shout into the voice slot with the words the player has unlocked */
+static void shout_equip_i(int i, int event) {
+    if (i < 0 || i >= MAX_SHOUTS || !M.shout_ok[i]) return;
+    M.cur_shout = i;
+    M.shout_words_n = shout_words_now();
+    osk_magic_set_shout(&M.m, &M.shouts[i], M.shout_words_n);
+    if (event && M.on_equip_shout) M.on_equip_shout(M.shouts[i].form_id);
+    if (event) OSK_LOGI("magic: voice slot = %s (%u words)", M.shouts[i].name, M.shout_words_n);
+}
+static void shout_equip(int event) { shout_equip_i(M.cur_shout >= 0 ? M.cur_shout : 0, event); }
 static void h_skill(void *user, s16 skill_av, f32 base_xp) {
     (void)user;
     int k = skill_av - OSK_AVI_ALTERATION;
@@ -329,6 +362,8 @@ void app_magic_init(const AppMagicInit *in) {
     M.on_effect = in->on_effect;
     M.on_equip_shout = in->on_equip_shout;
     M.shout_words = in->shout_words;
+    M.on_shout = in->on_shout;
+    M.cur_shout = -1;
     M.audio_ok = in->audio_ok;
     OskMagicGmst g;
     osk_magic_gmst_defaults(&g);
@@ -351,11 +386,12 @@ void app_magic_init(const AppMagicInit *in) {
     osk_rec_lookup_open(&M.race, OSK_FOURCC('R', 'A', 'C', 'E'));
     for (u32 i = 0; i < sizeof kStarter / sizeof kStarter[0]; i++)
         if (spell_index(kStarter[i]) < 0) OSK_LOGW("magic: starter spell %08x not loaded", (unsigned)kStarter[i]);
-    M.have_shout = osk_magic_load_shout(&M.data, SHO_UNRELENTING_FORCE, &M.shout);
-    {
+    for (int i = 0; i < MAX_SHOUTS; i++) { /* T-QUEST6: the main quest's shouts */
         OskRecShou sr;
-        if (M.have_shout && osk_rec_lookup_row(&M.data.shou, SHO_UNRELENTING_FORCE, &sr, sizeof sr))
-            memcpy(M.shout_woop, sr.words, sizeof M.shout_woop);
+        M.shout_ok[i] = (u8)osk_magic_load_shout(&M.data, kShouts[i], &M.shouts[i]);
+        if (M.shout_ok[i] && osk_rec_lookup_row(&M.data.shou, kShouts[i], &sr, sizeof sr))
+            memcpy(M.shout_woops[i], sr.words, sizeof M.shout_woops[i]);
+        M.have_shout |= M.shout_ok[i];
     }
     /* skills: the player's (app_skills, T-SKILLS); ability resistances from the race spells (Nord: Resist Frost 50%) */
     OskRecRace r;
@@ -379,9 +415,11 @@ void app_magic_init(const AppMagicInit *in) {
                  (double)s->charge_time, s->fx, (unsigned)s->proj.form, s->proj.type,
                  (double)(s->effect_light.radius > 0.f ? s->effect_light.radius : s->proj.light.radius));
     }
-    if (M.have_shout)
-        OSK_LOGI("magic: shout %s (%s %s %s) recovery %.0f/%.0f/%.0f s", M.shout.name, M.shout.words[0], M.shout.words[1],
-                 M.shout.words[2], (double)M.shout.recovery[0], (double)M.shout.recovery[1], (double)M.shout.recovery[2]);
+    for (int i = 0; i < MAX_SHOUTS; i++)
+        if (M.shout_ok[i])
+            OSK_LOGI("magic: shout %s (%s %s %s) recovery %.0f/%.0f/%.0f s", M.shouts[i].name, M.shouts[i].words[0],
+                     M.shouts[i].words[1], M.shouts[i].words[2], (double)M.shouts[i].recovery[0],
+                     (double)M.shouts[i].recovery[1], (double)M.shouts[i].recovery[2]);
     OSK_LOGI("magic: %u spells, %u GMSTs from records, skills alt %.0f des %.0f res %.0f, player resist frost %.0f%%",
              M.spell_n, M.m.gmst.loaded, (double)school_skill(OSK_AVI_ALTERATION), (double)school_skill(OSK_AVI_ALTERATION + 2),
              (double)school_skill(OSK_AVI_RESTORATION),
@@ -405,7 +443,7 @@ int app_magic_autoplay(void) { return M.autoplay; }
 const OskMagic *app_magic_state(void) { return &M.m; }
 
 /* ------------------------------------------------------------------ menu */
-static u32 menu_count(void) { return M.spell_n + (M.have_shout ? 1u : 0u) + 1u; } /* spells, shout, sword+shield */
+static u32 menu_count(void) { return M.spell_n + shout_menu_n() + 1u; } /* spells, shouts, sword+shield */
 
 void app_magic_menu_toggle(void) {
     if (!M.ok) return;
@@ -420,11 +458,11 @@ static void menu_input(const OskInput *in) {
     if (p & OSK_BTN_UP) M.menu_sel = (M.menu_sel + (int)n - 1) % (int)n;
     if (p & OSK_BTN_DOWN) M.menu_sel = (M.menu_sel + 1) % (int)n;
     int sel = M.menu_sel;
-    int is_spell = sel < (int)M.spell_n, is_shout = M.have_shout && sel == (int)M.spell_n;
+    int is_spell = sel < (int)M.spell_n, shout_i = is_spell ? -1 : shout_menu_index((u32)(sel - (int)M.spell_n));
     if (p & (OSK_BTN_L | OSK_BTN_R | OSK_BTN_CROSS)) {
         int hand = (p & OSK_BTN_L) ? 0 : 1;
         if (is_spell) equip(hand, sel);
-        else if (is_shout) shout_equip(1);
+        else if (shout_i >= 0) shout_equip_i(shout_i, 1);
         else { equip(0, -1); equip(1, -1); }
     }
     if (p & (OSK_BTN_CIRCLE | OSK_BTN_START)) app_magic_menu_toggle();
@@ -539,7 +577,8 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     M.frame++;
     M.col = (const OskCollisionWorld *)f->col;
     /* T-QUEST5: words unlocked by the quests (Game.UnlockWord) reach the voice slot */
-    if ((M.frame % 30u) == 0 && M.m.shout == &M.shout && shout_words_now() != M.shout_words_n) shout_equip(0);
+    if ((M.frame % 30u) == 0 && M.cur_shout >= 0 && M.m.shout == &M.shouts[M.cur_shout] && shout_words_now() != M.shout_words_n)
+        shout_equip(0);
     /* targets: actor capsules (ids = refs); resistances cached on first sight */
     u32 n = f->cap_n < OSK_MAGIC_MAX_TARGETS ? f->cap_n : OSK_MAGIC_MAX_TARGETS;
     M.cap_n = n;
@@ -579,6 +618,15 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     for (int k = 0; k < 5; k++) in.skill[k] = app_skill_value(OSK_AVI_ALTERATION + k); /* T-SKILLS */
     in.caster_av = M.pav;
     osk_magic_update(&M.m, &in);
+    if (M.m.shouts != M.shouts_seen) { /* T-QUEST6: a shout left the voice slot: its own effect (sprint, rend, sky) */
+        M.shouts_seen = M.m.shouts;
+        u32 lv = M.m.shout_level_last, reached[16], nr = 0;
+        if (M.m.shout && M.on_shout && lv >= 1 && lv <= 3) nr = M.on_shout(M.m.shout->form_id, lv, in.aim_dir, reached, 16);
+        const OskMagicSpell *sp = nr ? &M.m.shout->spells[lv - 1] : NULL;
+        for (u32 r = 0; r < nr && M.on_effect; r++)
+            for (u32 e = 0; e < sp->effect_count; e++)
+                M.on_effect(reached[r], sp->form_id, sp->effects[e].mgef); /* conditioned ones too: the quest checks them */
+    }
     { /* T-HUD2: a hand fizzle (not enough magicka) flashes the magicka bar; a fizzle that no hand made is a shout
        * pressed while it recharges (osk_magic shout path) and flashes the shout meter */
         u32 hand_fz = 0;
@@ -673,8 +721,9 @@ void app_magic_hud(OskHudList *l) {
                 int l_in = M.equipped[0] == (int)i, r_in = M.equipped[1] == (int)i;
                 mark = l_in && r_in ? " [L R]" : l_in ? " [L]" : r_in ? " [R]" : "";
                 snprintf(b, sizeof b, "%s %s%s", sel ? ">" : " ", M.spells[i].name, mark);
-            } else if (M.have_shout && i == M.spell_n) {
-                snprintf(b, sizeof b, "%s %s (shout)%s", sel ? ">" : " ", M.shout.name, M.m.shout == &M.shout ? " [V]" : "");
+            } else if (shout_menu_index(i - M.spell_n) >= 0) {
+                int si = shout_menu_index(i - M.spell_n);
+                snprintf(b, sizeof b, "%s %s (shout)%s", sel ? ">" : " ", M.shouts[si].name, M.m.shout == &M.shouts[si] ? " [V]" : "");
             } else {
                 snprintf(b, sizeof b, "%s Sword and shield%s", sel ? ">" : " ", M.equipped[0] < 0 && M.equipped[1] < 0 ? " [L R]" : "");
             }
@@ -736,8 +785,12 @@ void app_magic_load(const OskSaveImage *img) {
     }
     for (u32 i = 0; i < s.known_count; i++) spell_index(s.known[i]); /* learnt spells beyond the starter set */
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) equip(h, s.equipped[h] ? spell_index(s.equipped[h]) : -1);
-    if (M.have_shout && s.shout == M.shout.form_id) shout_equip(0); /* T-QUEST5: the words come from the quest state (resynced) */
-    else osk_magic_set_shout(&M.m, NULL, 0);
+    { /* T-QUEST5: the words come from the quest state (resynced); T-QUEST6: any of the app's shouts */
+        int si = -1;
+        for (int i = 0; i < MAX_SHOUTS; i++) if (M.shout_ok[i] && s.shout == M.shouts[i].form_id) si = i;
+        if (si >= 0) shout_equip_i(si, 0);
+        else { M.cur_shout = -1; osk_magic_set_shout(&M.m, NULL, 0); }
+    }
     int li = s.light_spell ? spell_index(s.light_spell) : -1;
     osk_magic_save_apply(&M.m, &s, li >= 0 ? &M.spells[li] : NULL);
     OSK_LOGI("magic: loaded MAGC (L %08x R %08x, shout %08x cd %.1f, light %.0f s, %u known)", (unsigned)s.equipped[0],

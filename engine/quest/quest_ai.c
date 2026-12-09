@@ -615,8 +615,72 @@ static int next_leaf(OskQuestSys *qs, AiActor *a) {
     return 0;
 }
 
+/* T-QUEST6: spell / shout -> the NPC_ it conjures (OskQuestTables.summ), 0 = none */
+u32 osk_q_summon_npc(const OskQuestSys *qs, u32 form) {
+    const u32 *s = (const u32 *)qs->t.summ;
+    if (!s || !form) return 0;
+    u32 lo = 0, hi = s[0];
+    while (lo < hi) {
+        u32 m = (lo + hi) / 2;
+        if (s[1 + 2 * m] < form) lo = m + 1; else hi = m;
+    }
+    return lo < s[0] && s[1 + 2 * lo] == form ? s[2 + 2 * lo] : 0;
+}
+/* T-QUEST6: an actor casts `form` (spell or shout) at `target`: a Summon Creature effect places its NPC_ at the target
+ * (or the caster) as a dynamic actor, one living summon per caster (Skyrim replaces the previous one). */
+u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target) {
+    u32 npc = osk_q_summon_npc(qs, form);
+    if (!npc) return 0;
+    u32 slot = OSK_Q_SUMMONS;
+    for (u32 i = 0; i < OSK_Q_SUMMONS; i++)
+        if (qs->summons[i].caster == caster) { slot = i; break; }
+    if (slot < OSK_Q_SUMMONS) {
+        u32 old = qs->summons[slot].ref;
+        if (old && !osk_q_ref_dead(qs, old) && !osk_quest_ref_disabled(qs, old)) return 0; /* still there */
+        if (old) { RefState *rs = osk_q_ref(qs, old, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); }
+    } else {
+        slot = qs->summon_rr++ % OSK_Q_SUMMONS;
+        if (qs->summons[slot].ref) { RefState *rs = osk_q_ref(qs, qs->summons[slot].ref, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); }
+    }
+    u32 f = osk_q_place(qs, npc, target ? target : caster);
+    qs->summons[slot].caster = caster;
+    qs->summons[slot].ref = f;
+    qs->ai_st.summons++;
+    if (f) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0); /* the base's scripts (phantom form) */
+    if (getenv("OSK_QUEST_TRACE"))
+        OSK_LOGI("TRACE %08X casts %08X: conjures %08X (base %08X) at %08X", (unsigned)caster, (unsigned)form, (unsigned)f, (unsigned)npc,
+                 (unsigned)(target ? target : caster));
+    return f;
+}
+u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->ref_cap && n < cap; i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & RS_DYNAMIC) || (r->flags & (RS_DEAD | RS_DELETED)) || !r->base) continue;
+        if (osk_q_fdir(qs, r->base) != OSK_FOURCC('N', 'P', 'C', '_') || osk_quest_ref_disabled(qs, r->form)) continue;
+        if (cell ? r->cell != cell : (r->cell || r->world != world)) continue;
+        f32 dx = r->pos[0] - pos[0], dy = r->pos[1] - pos[1], dz = r->pos[2] - pos[2];
+        if (dx * dx + dy * dy + dz * dz <= range * range) out[n++] = r->form;
+    }
+    return n;
+}
+static void ai_cast(OskQuestSys *qs, AiActor *a) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->leaf >= p->leaves.count) return;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    u32 form = 0, target = 0;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        if (in[i].kind != OSK_AIIN_SINGLE_REF && in[i].kind != OSK_AIIN_TARGET_SELECTOR) continue;
+        if (in[i].sub == OSK_AITGT_OBJECT_ID && !form) form = in[i].a; /* the spell / shout to use */
+        else if (in[i].sub == OSK_AITGT_REF && !target) target = in[i].a;
+    }
+    if (form) osk_quest_actor_cast(qs, a->ref, form, target);
+}
+
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     if (!a->pkg || a->done) return;
+    if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used) { a->used = 1; ai_cast(qs, a); }
     a->t += dt;
     int fin = 0;
     switch (a->proc) {
@@ -1553,6 +1617,12 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
     if (heading) *heading = rot[2];
     return 1;
 }
+u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->nriders && n < cap; i++)
+        if (qs->riders[i].rider != OSK_PLAYER_REF) refs[n++] = qs->riders[i].rider;
+    return n;
+}
 int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *vehicle) {
     u32 i = 0;
     while (i < qs->nriders && qs->riders[i].rider != ref) i++;
@@ -1995,10 +2065,29 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
 }
 /* T-QUEST5: magic events (osk_quest.h) */
+int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword) {
+    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) {
+        if (qs->fx_recent[i].target != target || qs->fx_recent[i].until < qs->fx_clock || !qs->fx_recent[i].mgef) continue;
+        if (mgef && qs->fx_recent[i].mgef == mgef) return 1;
+        const u32 *k = NULL;
+        u32 n = 0;
+        if (keyword && osk_q_form_keywords_magic(qs, qs->fx_recent[i].mgef, &k, &n))
+            for (u32 j = 0; j < n; j++) if (k[j] == keyword) return 1;
+    }
+    return 0;
+}
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
     if (!qs || !target || !mgef) return;
     OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};
     qs->ai_st.magic_events++;
+    /* T-QUEST6: remembered for HasMagicEffect / HasMagicEffectWithKeyword (one slot per target + effect) */
+    u32 slot = qs->fx_next;
+    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].target == target && qs->fx_recent[i].mgef == mgef) { slot = i; break; }
+    if (slot == qs->fx_next) qs->fx_next = (qs->fx_next + 1) % OSK_Q_FX_RECENT;
+    qs->fx_recent[slot].target = target;
+    qs->fx_recent[slot].mgef = mgef;
+    qs->fx_recent[slot].until = qs->fx_clock + OSK_Q_FX_SECONDS;
     osk_q_ref_event(qs, target, osk_script_name(qs->vm, "onmagiceffectapply"), a, 2);
 }
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell) {
@@ -2106,9 +2195,10 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor)) return 0;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (ct && *ct == OSK_PLAYER_REF) return 1; /* StartCombat(player) from a script */
-    u32 base = npc ? npc : osk_q_ref_base(qs, actor);
-    const OskRecNpc *nf = osk_q_npc_part(qs, base, OSK_TPL_FACTIONS);
-    const OskRecNpc *na = osk_q_npc_part(qs, base, OSK_TPL_AI_DATA);
+    /* T-QUEST6: without the app's pick, a levelled template chain resolves through osk_q_actor_npc_part (Sahloknir:
+     * MQ106Dragon -> lvlDragon -> LCharDragonAny ended on an NPC_ with no factions, so it never fought) */
+    const OskRecNpc *nf = npc ? osk_q_npc_part(qs, npc, OSK_TPL_FACTIONS) : osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
+    const OskRecNpc *na = npc ? osk_q_npc_part(qs, npc, OSK_TPL_AI_DATA) : osk_q_actor_npc_part(qs, actor, OSK_TPL_AI_DATA);
     if (!nf || !na) return 0;
     f32 ag = npc ? (f32)na->ai[0] : osk_q_av_get(qs, actor, OSK_AV_AGGRESSION);
     int territorial = ag < 0.5f && (na->ai[6] & 1) && na->ai[1] >= 3;

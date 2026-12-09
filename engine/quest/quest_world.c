@@ -42,6 +42,26 @@ void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container) {
     if (k) *k = container;
 }
 
+/* T-QUEST6: the actor equips / reads an item it carries (the Elder Scroll at the Time-Wound, MQ206 20): OnObjectEquipped
+ * on the actor, OnEquipped(actor) and OnRead on the item reference. Without a ref the carried reference of that base is
+ * looked up (KV_INCONT). Returns the reference that got the events (0: only the actor's). */
+u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
+    if (!qs || !actor || !base) return 0;
+    for (u32 i = 0; !ref && i < qs->kv_cap; i++) {
+        u64 key = qs->kv[i].key;
+        u32 a = (u32)(key >> 28);
+        if (!key || qs->kv[i].val != actor || key != (((u64)KV_INCONT << 60) ^ ((u64)a << 28))) continue;
+        if (osk_q_ref_base(qs, a) == base) ref = a;
+    }
+    osk_quest_object_equipped(qs, actor, base, ref, 0);
+    if (!ref) return 0;
+    OskScriptValue who = osk_script_obj(actor, 0);
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+    osk_script_send_event(qs->vm, osk_script_obj(ref, 0), osk_script_name(qs->vm, "onequipped"), &who, 1);
+    osk_script_send_event(qs->vm, osk_script_obj(ref, 0), osk_script_name(qs->vm, "onread"), NULL, 0);
+    return ref;
+}
+
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
     /* T-QUEST4: GetItemCount(reference): 1 while that container holds it (Favor018: "do you have my item already?") */
     if (osk_q_is_objref(qs, item) && osk_q_ref_container(qs, item)) return osk_q_ref_container(qs, item) == container;

@@ -33,6 +33,8 @@ typedef struct OskPlayer {
     u32 blk_rev;
     const OskCollisionWorld *blk_world;
     f32 blk_pos[3], blk_move[3], blk_out[3], blk_cap[2];
+    /* T-QUEST6: Whirlwind Sprint: horizontal velocity forced for dash_t seconds (collision still slides / stops it) */
+    f32 dash_v[2], dash_t;
 } OskPlayer;
 
 void osk_player_init(OskPlayer *p, const OskGameSettings *s, const f32 pos[3], f32 heading);
@@ -42,6 +44,8 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading);
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w);
 /* Interpolated feet position for rendering. */
 void osk_player_render_pos(const OskPlayer *p, f32 out[3]);
+/* T-QUEST6: dash along `heading` (radians, 0 = +Y) at `speed` units/s for `seconds` (Whirlwind Sprint). */
+void osk_player_dash(OskPlayer *p, f32 heading, f32 speed, f32 seconds);
 f32 osk_player_eye_height(const OskPlayer *p);
 OskCapsule osk_player_capsule(const OskPlayer *p);
 

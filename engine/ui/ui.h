@@ -122,6 +122,7 @@ void osk_ui_map_update(const f32 player_pos[3], u32 world, int interior);
 u32 osk_ui_map_markers(const OskUiMarker **out);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
 void osk_ui_map_reset_discovered(void);
+void osk_ui_map_show_all(int on); /* map screen: undiscovered markers too (TRIANGLE toggles it) */
 /* Map discoveries <-> save chunk (OSK_SAVE_CHUNK_MAP). Discoveries made before the records arrive are kept. */
 void osk_ui_map_write_chunk(OskSaveWriter *w);
 void osk_ui_map_read_chunk(const OskSaveImage *img);
@@ -155,6 +156,9 @@ typedef struct OskUiItemListener {
 } OskUiItemListener;
 void osk_ui_set_item_listener(const OskUiItemListener *l);
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
+/* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
+ * Elder Scroll at the Time-Wound). NULL = no hook. */
+void osk_ui_set_book_hook(void (*fn)(u32 form));
 /* Opens the transfer screen for a container/corpse ref (osk_loot_open). owned: taking marks items stolen (marker
  * only, no crime system). auto_close_s > 0 (captures): take everything and close after that many seconds.
  * Returns 0 when the container store is full. */

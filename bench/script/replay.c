@@ -33,6 +33,7 @@ static int cmp_u32(const void *a, const void *b) {
  * them: MQ101 -> MQ101DragonAttack). Their stage changes and scenes count as progress, not as a stall. */
 static struct {
     u32 quest; int forcing; u32 n; u32 stage[512]; u8 forced[512]; u32 timeouts[512]; u32 other_stages; OskQuestSys *qs;
+    u32 nside; /* T-QUEST6: the first nside entries were set while an earlier quest of the chain was measured */
     u32 frame, target_frame, related[16], nrelated, related_moved, timeout_base;
     int dep_forced; /* T-QUEST2: a stage of the quest the target waits on was forced: later target stages count as forced (3) */
 } g_log;
@@ -49,6 +50,20 @@ static void side_log(u32 quest, u32 stage) {
 static int log_related(u32 quest) {
     for (u32 i = 0; i < g_log.nrelated; i++) if (g_log.related[i] == quest) return 1;
     return 0;
+}
+/* T-QUEST6: where the measured quest really is: its own highest stage, when another quest set a higher one ahead of time
+ * (MQ301 sets MQ302 310 before the council; GetStage only moves up, so the council's own stages 182..300 looked done
+ * with and the replay forced 320 / 340 -- skipping stage 300, whose fragment gives the player the controls back) */
+static s32 frontier_stage(OskQuestSys *qs, u32 q) {
+    s32 st = osk_quest_get_stage(qs, q);
+    if (q != g_log.quest || g_log.n <= g_log.nside) return st;
+    s32 own = -1; /* the highest stage set since the quest is measured */
+    for (u32 i = g_log.nside; i < g_log.n; i++) if ((s32)g_log.stage[i] > own) own = (s32)g_log.stage[i];
+    /* ... and only past the stages set in order before the jump: a SetStage below the current one (MQ303: Odahviing's
+     * "Take me to Skuldafn" sets 50 at stage 120, seeded 5..100 120) is not a frontier */
+    s32 below = -1;
+    for (u32 i = 0; i < g_log.nside; i++) if ((s32)g_log.stage[i] < st && (s32)g_log.stage[i] > below) below = (s32)g_log.stage[i];
+    return own > below && own < st ? own : st;
 }
 static void bot_progress(void);
 static void on_stage(void *user, u32 quest, u32 stage) {
@@ -134,6 +149,27 @@ static int is_rumor_topic(OskQuestSys *qs, u32 topic) {
     const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, topic);
     return d && d->subtype == OSK_FOURCC('R', 'U', 'M', 'O');
 }
+/* T-QUEST6: `topic` has an answer that sets a stage of `quest` the quest went past without (a forced or script-set
+ * stage skipped it). Picking it would replay an earlier part of the quest: MQ303 at stage 120 (Skuldafn reached through
+ * the forced MQ301 230) still offered Odahviing's "Take me to Skuldafn", whose stage 50 takes the controls away and
+ * stage 100, already done, never gives them back. */
+static int topic_sets_skipped_stage(OskQuestSys *qs, u32 quest, u32 topic) {
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0 || !qs->t.info) return 0;
+    s32 st = osk_quest_get_stage(qs, quest);
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
+        if ((s32)sg[k].index >= st || osk_quest_stage_done(qs, quest, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        u32 ns = osk_setters_find(quest, sg[k].index, set, 32);
+        for (u32 j = 0; j < ns; j++) {
+            if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form);
+            if (in && in->topic == topic) return 1;
+        }
+    }
+    return 0;
+}
 static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     int best = -1, bd = 99;
     /* T-QUEST4: the rumours choice answers with one rumour topic in turn: ask it while a target is a rumour */
@@ -142,14 +178,14 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
         int seen = 0;
         for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == v->choice_topic[c] && g_pickn[k] >= 3) seen = 1;
-        if (seen) continue;
+        if (seen || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int dd = want_rumor && is_rumor_topic(qs, v->choice_topic[c]) ? 1 : topic_depth(qs, v->choice_topic[c]);
         if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
     }
     if (best >= 0) return best;
     for (u32 c = 0; c < v->nchoices; c++) {
         const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
-        if (!d || d->quest != quest) continue;
+        if (!d || d->quest != quest || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int seen = 0;
         for (u32 k = 0; k < g_npicked; k++) seen |= g_picked[k] == v->choice_topic[c];
         if (!seen) return (int)c;
@@ -159,7 +195,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     const OskRecDial *cur = v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
     if (!getenv("OSK_NO_BLOCK_ANSWER") && cur && (cur->branch_flags & 0x2) && v->nchoices && v->speaker && v->speaker == g_talk_actor) {
         u32 s = pick_slot(v->choice_topic[0]);
-        if (s < 255 && g_pickn[s] < 1) return 0;
+        if (s < 255 && g_pickn[s] < 1 && !topic_sets_skipped_stage(qs, quest, v->choice_topic[0])) return 0;
     }
     return -1;
 }
@@ -868,13 +904,24 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         OskQuestTarget tg[8];
         u32 nt = osk_quest_active_targets(qs, tg, 8);
         for (u32 i = 0; i < nt; i++) if (tg[i].quest == quest) { tg[0] = tg[i]; break; } /* the one the bot walks to */
-        OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d controls %x | target %08X (%.0f %.0f %.0f) c%08X in %08X last %08X fight %08X",
+        f32 vseat[3];
+        OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d vehicle %d controls %x | target %08X (%.0f %.0f %.0f) c%08X in %08X last %08X fight %08X",
                  (double)g_bot.pos[0], (double)g_bot.pos[1], (double)g_bot.pos[2], (unsigned)g_bot.world, (unsigned)g_bot.cell,
-                 osk_quest_player_ai_driven(qs), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
+                 osk_quest_player_ai_driven(qs), osk_quest_player_vehicle(qs, vseat), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
                  nt ? (double)tg[0].pos[0] : 0., nt ? (double)tg[0].pos[1] : 0., nt ? (double)tg[0].pos[2] : 0., nt ? (unsigned)tg[0].cell : 0u,
                  nt ? (unsigned)tg[0].container : 0u, (unsigned)g_bot.last_act, (unsigned)g_bot.fight);
     }
     f32 seat[3];
+    /* T-QUEST6: no walk to a speaker while scripts keep the player's movement off (seated at the MQ302 council, or a
+     * scene that never handed the controls back): the player talks from where it is, or the stall check (which waits
+     * on the approach) never runs again */
+    if (g_bot.approach && (osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT) && !osk_quest_player_ai_driven(qs) &&
+        (g_bot.app_t += dt) > 5.f) {
+        OSK_LOGI("replay bot: does not get to %08x (%.0f s, movement disabled); talks from here", (unsigned)g_bot.approach,
+                 (double)g_bot.app_t);
+        g_bot.approach = 0;
+        g_bot.talk_now = 1;
+    }
     if (osk_quest_player_vehicle(qs, seat)) { /* riding a cart (Actor.SetVehicle): sit where the cart is */
         memcpy(g_bot.pos, seat, 12);
         return;
@@ -939,7 +986,16 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             f32 p[3];
             u32 w = 0, c = 0;
             if (!osk_quest_ref_position(qs, f, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
-            if (bot_d2(p, g_bot.pos) > 1200.f) continue;
+            /* T-QUEST6: the objective's own target ("Kill the dragon Sahloknir", MQ106 at the burial mound the navmesh
+             * path does not climb) comes to the player: fought from further away */
+            f32 reach = 1200.f;
+            {
+                OskQuestTarget tg[8];
+                u32 nt = osk_quest_active_targets(qs, tg, 8);
+                for (u32 t = 0; t < nt; t++) if (tg[t].quest == quest && tg[t].alias_ref == f) reach = 4096.f;
+            }
+            if (bot_d2(p, g_bot.pos) > reach) continue;
+            if (reach > 1200.f) OSK_LOGI("replay bot: fights objective target %08x %s", (unsigned)f, osk_quest_ref_name(qs, f));
             g_bot.fight = f;
             g_bot.fight_t = 0;
             /* abstract fight: both enter combat and trade a hit */
@@ -1349,6 +1405,24 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : 0;
             if (!how) continue;
+            if (how == 3 && set[j]->form_kind == OSK_SCR_BK_OTHER && far_ok) {
+                /* T-QUEST6: an OnEquipped / OnRead script on an item the player carries (MQ206 20: read the Elder
+                 * Scroll at the Time-Wound): use it from the inventory, where the quest's objective put the bot */
+                const char *fn = osk_setters_name(set[j]->func);
+                int tried = 0;
+                for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == set[j]->form;
+                if (!tried && (!strcmp(fn, "onequipped") || !strcmp(fn, "onread"))) {
+                    u32 used = osk_quest_item_equipped(qs, OSK_PLAYER_REF, set[j]->form, 0);
+                    if (used) {
+                        if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = set[j]->form;
+                        g_bot.acts++;
+                        OSK_LOGI("replay bot: %s stage %u is set by %s on %08x %s: uses it from the inventory", osk_quest_edid(qs, q),
+                                 (unsigned)sg[k].index, fn, (unsigned)used, osk_quest_ref_name(qs, used));
+                        return used;
+                    }
+                }
+                continue;
+            }
             u32 ref = 0;
             if (set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) ref = osk_quest_alias_ref(qs, set[j]->form, set[j]->alias - 1);
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
@@ -1652,13 +1726,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         instr += b.instructions - a.instructions;
         if (b.instructions != a.instructions) { active_us += us; active_frames++; }
         if (b.instructions - a.instructions > res->max_frame_instr) res->max_frame_instr = (u32)(b.instructions - a.instructions);
-        s32 st = osk_quest_get_stage(qs, tq);
+        s32 st = frontier_stage(qs, tq);
         if (wq != tq && (st != last_stage || !osk_quest_is_running(qs, wq))) {
             OSK_LOGI("replay: back to %s (stage %d; %s stage %d)", osk_quest_edid(qs, tq), st, osk_quest_edid(qs, wq), osk_quest_get_stage(qs, wq));
             wq = tq;
             last_wstage = -1;
         }
-        s32 wst = osk_quest_get_stage(qs, wq);
+        s32 wst = frontier_stage(qs, wq);
         if (wq != tq && wst != last_wstage) { last_wstage = wst; still = 0; walk_frames = 0; waited_h = 0.f; g_bot.ntried = 0; }
         /* a scene of the target quest is playing: the game is busy, not stalled */
         int busy_scene = 0;
@@ -1714,7 +1788,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
              * started the next one (MQ105 completes at 160 and goes on with the horn: it ends when MQ106 runs) */
             seg_end = 1; /* (MQ105 has the horn's objectives open until 300: it goes on) */
         } else if (++still >= rc->stall_frames && rc->talk && !osk_dialogue_active() &&
-                   (replay_dialogue_targets(qs, wq, osk_quest_get_stage(qs, wq), have_setters), (talk_r = replay_talk(qs, wq)) != 0)) {
+                   (replay_dialogue_targets(qs, wq, frontier_stage(qs, wq), have_setters), (talk_r = replay_talk(qs, wq)) != 0)) {
             if (talk_r == 1) {
                 res->talks++;
                 sim_talk = 1;
@@ -1830,6 +1904,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                     for (u32 j = 0; j < g_side[i].n; j++) { g_log.stage[g_log.n] = g_side[i].stage[j]; g_log.forced[g_log.n++] = g_side[i].forced[j]; }
                     g_side[i].quest = 0;
                 }
+            g_log.nside = g_log.n;
             wq = tq;
             last_wstage = -1;
             int already = osk_quest_is_running(qs, tq);
