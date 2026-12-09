@@ -2,6 +2,7 @@
 #include "app/app.h"
 #include "app/app_magic.h" /* M1 */
 #include "app/quality.h"   /* T-M3 */
+#include "world/light_slots.h"
 
 #include <osk/collision.h>
 #include <osk/hash.h>
@@ -833,9 +834,37 @@ static void fill_interior_lighting(OskFrameView *v) {
     v->fog_max = L && L->fog_max > 0 ? L->fog_max : 1.f;
 }
 
-static void fill_point_lights(OskFrameView *v) {
+/* T-LIGHTFADE: lights fade in and out of their slots instead of switching (world/light_slots.h). light_fade.txt "0" /
+ * OSK_LIGHT_FADE=0: the old per-frame pick (A/B). */
+static void fill_point_lights(OskFrameView *v, f32 dt) {
+    static OskLightSlots slots;
+    static f32 last_cam[3];
+    static u32 last_form;
+    static int init, on = 1;
     const u32 cap = A.quality.point_lights_max < 4 ? A.quality.point_lights_max : 4; /* T-M3 profile cap (m1: 4) */
-    v->point_light_count = cap ? osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap) : 0;
+    if (!init) {
+        init = 1;
+        char b[8] = "", path[512];
+        snprintf(path, sizeof path, "%slight_fade.txt", A.cfg.data_root ? A.cfg.data_root : "");
+#ifdef __vita__
+        snprintf(path, sizeof path, "ux0:data/opensk/light_fade.txt");
+#endif
+        FILE *f = fopen(path, "rb");
+        if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+        const char *e = getenv("OSK_LIGHT_FADE");
+        if (b[0] == '0' || (e && e[0] == '0')) on = 0;
+        dt = -1.f;
+    }
+    if (!cap) { v->point_light_count = 0; return; }
+    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); return; }
+    f32 d2 = 0.f;
+    for (int i = 0; i < 3; i++) { f32 d = v->cam_pos[i] - last_cam[i]; d2 += d * d; last_cam[i] = v->cam_pos[i]; }
+    u32 form = osk_world_current_form();
+    if (form != last_form || d2 > 1000.f * 1000.f) dt = -1.f; /* door, load, teleport */
+    last_form = form;
+    OskLightCand c[OSK_LSLOT_CAND];
+    u32 n = osk_world_light_candidates(v->cam_pos, 1024.f, c, OSK_LSLOT_CAND);
+    v->point_light_count = osk_light_slots_update(&slots, c, n, cap, dt, v->point_lights);
 }
 
 /* Darkens everything the renderer lights or tints (fade to black for location changes). */
@@ -3989,7 +4018,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (DR.interior) F->view.interior = 1;
     else if (!A.env_ok) F->view.interior = 0;
     emit_frame();
-    fill_point_lights(&F->view);
+    fill_point_lights(&F->view, dt);
     apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();
 

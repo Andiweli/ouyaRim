@@ -12,6 +12,7 @@
 
 #include "asset/asset_shim.h"
 #include "world/cull.h"
+#include "world/light_slots.h"
 #include "world/lod_select.h"
 #include "world/occ_neon.h"
 #include "world/occlusion.h"
@@ -2883,11 +2884,10 @@ static f32 srgb_to_linear(u8 v) {
     return powf(c, 2.2f);
 }
 
-u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max) {
-    f32 score[8];
+u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, OskLightCand *out, u32 max) {
     u32 n = 0;
     if (!W.initialized) return 0;
-    if (max > 8) max = 8;
+    if (max > OSK_LSLOT_CAND) max = OSK_LSLOT_CAND;
     for (u32 i = 0; i < W.max_cells; i++) {
         const CellSlot *s = &W.cells[i];
         if (!s->used || s->cstate != C_READY || !s->info.light_count) continue;
@@ -2904,24 +2904,29 @@ u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max
                           srgb_to_linear(l->color[2]) * fade};
             f32 lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
             f32 sc = lum * l->radius / (dist + 0.25f * l->radius + 1.f);
-            if (!(sc > 0.f)) continue;
-            if (n == max && sc <= score[n - 1]) continue;
+            if (!(sc > 0.f) || !max) continue;
+            if (n == max && sc <= out[n - 1].score) continue;
             u32 j = n < max ? n++ : n - 1;
-            while (j > 0 && score[j - 1] < sc) {
-                score[j] = score[j - 1];
-                memcpy(out[j], out[j - 1], sizeof(f32) * 8);
-                j--;
-            }
-            score[j] = sc;
-            out[j][0] = l->pos[0];
-            out[j][1] = l->pos[1];
-            out[j][2] = l->pos[2];
-            out[j][3] = l->radius;
-            out[j][4] = rgb[0];
-            out[j][5] = rgb[1];
-            out[j][6] = rgb[2];
-            out[j][7] = 0.f;
+            for (; j > 0 && out[j - 1].score < sc; j--) out[j] = out[j - 1];
+            OskLightCand *o = &out[j];
+            /* the REFR form id; a light record without one falls back to its position */
+            o->id = l->form_id ? (u64)l->form_id : ((u64)1 << 32 | (u32)((s32)l->pos[0] * 73856093 ^ (s32)l->pos[1] * 19349663));
+            o->score = sc;
+            for (int a = 0; a < 3; a++) o->l[a] = l->pos[a], o->l[4 + a] = rgb[a];
+            o->l[3] = l->radius;
+            f32 f = range_pad > 0.f ? (l->radius + range_pad - dist) / (0.4f * range_pad) : 1.f;
+            o->l[7] = f > 1.f ? 1.f : f;
         }
+    }
+    return n;
+}
+
+u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max) {
+    OskLightCand c[OSK_LSLOT_CAND];
+    u32 n = osk_world_light_candidates(cam, range_pad, c, max);
+    for (u32 i = 0; i < n; i++) {
+        memcpy(out[i], c[i].l, sizeof c[i].l);
+        out[i][7] = 0.f;
     }
     return n;
 }

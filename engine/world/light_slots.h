@@ -1,0 +1,92 @@
+/* Point-light slots (T-LIGHTFADE): which of the world's point lights the frame uses, without popping.
+ *
+ * The renderer takes 2 (m3) to 4 (m1) frame-wide point lights. Picking the best ones anew every frame swapped whole
+ * lights on and off as the camera moved (the reported "lighting pop-in"). Here each slot holds one light with a weight:
+ *   - a light enters at weight 0 and rises to 1 over OSK_LSLOT_FADE_S, and leaves the same way before its slot is reused;
+ *   - an assigned light keeps its slot until a waiting one scores OSK_LSLOT_HYST times higher;
+ *   - the colour is also scaled by the candidate's distance fade (cand[][7]), which is 0 at the range where it is dropped.
+ * Pure C, no allocation; one state per view. */
+#ifndef OSK_WORLD_LIGHT_SLOTS_H
+#define OSK_WORLD_LIGHT_SLOTS_H
+
+#include <string.h>
+#include <osk/types.h>
+
+#define OSK_LSLOT_MAX 4
+#define OSK_LSLOT_CAND 8
+#define OSK_LSLOT_FADE_S 0.6f
+#define OSK_LSLOT_HYST 1.35f
+
+typedef struct OskLightCand {
+    u64 id;    /* stable identity, never 0 */
+    f32 score; /* candidates are sorted by it, best first */
+    f32 l[8];  /* pos xyz, radius, rgb, distance fade 0..1 */
+} OskLightCand;
+
+typedef struct OskLightSlots {
+    struct { u64 id; f32 w; f32 l[8]; } s[OSK_LSLOT_MAX];
+} OskLightSlots;
+
+static inline void osk_light_slots_reset(OskLightSlots *t) { memset(t, 0, sizeof *t); }
+
+/* Returns the number of lights written to out (pos, radius, rgb scaled by weight x distance fade, 0). dt < 0 = a new
+ * place (load, door, teleport): the best lights are taken at full weight at once. */
+static inline u32 osk_light_slots_update(OskLightSlots *t, const OskLightCand *c, u32 n, u32 slots, f32 dt, f32 out[][8]) {
+    if (slots > OSK_LSLOT_MAX) slots = OSK_LSLOT_MAX;
+    if (n > OSK_LSLOT_CAND) n = OSK_LSLOT_CAND;
+    const int snap = dt < 0.0f;
+    const f32 step = snap ? 1.0f : dt / OSK_LSLOT_FADE_S;
+    int cand_of[OSK_LSLOT_MAX], slot_of[OSK_LSLOT_CAND];
+    u32 nout = 0;
+    if (snap) osk_light_slots_reset(t);
+    for (u32 k = 0; k < OSK_LSLOT_CAND; k++) slot_of[k] = -1;
+    for (u32 i = 0; i < OSK_LSLOT_MAX; i++) {
+        cand_of[i] = -1;
+        if (i >= slots) t->s[i].id = 0;
+        for (u32 k = 0; t->s[i].id && k < n; k++)
+            if (c[k].id == t->s[i].id) { cand_of[i] = (int)k; slot_of[k] = (int)i; memcpy(t->s[i].l, c[k].l, sizeof c[k].l); }
+    }
+    /* keep[i]: the slot's light stays. The waiting candidates (best first) displace the weakest kept one. */
+    u8 keep[OSK_LSLOT_MAX];
+    u32 free_slots = 0;
+    for (u32 i = 0; i < slots; i++) {
+        keep[i] = cand_of[i] >= 0;
+        free_slots += !keep[i];
+    }
+    for (u32 k = 0; k < n; k++) {
+        if (slot_of[k] >= 0) continue;
+        if (free_slots) { free_slots--; continue; } /* takes a slot that is free or fading out already */
+        int weakest = -1;
+        for (u32 i = 0; i < slots; i++)
+            if (keep[i] && (weakest < 0 || c[cand_of[i]].score < c[cand_of[weakest]].score)) weakest = (int)i;
+        if (weakest < 0 || c[k].score <= c[cand_of[weakest]].score * OSK_LSLOT_HYST) break;
+        keep[weakest] = 0; /* fades out; k takes the slot once it is dark */
+    }
+    for (u32 i = 0; i < slots; i++) {
+        if (t->s[i].id) {
+            t->s[i].w += keep[i] ? step : -step;
+            if (t->s[i].w > 1.0f) t->s[i].w = 1.0f;
+            if (t->s[i].w <= 0.0f) t->s[i].id = 0;
+        }
+        if (!t->s[i].id) {
+            for (u32 k = 0; k < n; k++)
+                if (slot_of[k] < 0) {
+                    slot_of[k] = (int)i;
+                    t->s[i].id = c[k].id;
+                    t->s[i].w = snap ? 1.0f : step < 1.0f ? step : 1.0f;
+                    memcpy(t->s[i].l, c[k].l, sizeof c[k].l);
+                    break;
+                }
+        }
+        if (!t->s[i].id) continue;
+        const f32 f = t->s[i].w * t->s[i].l[7];
+        if (!(f > 0.0f)) continue;
+        memcpy(out[nout], t->s[i].l, 4 * sizeof(f32));
+        for (int j = 4; j < 7; j++) out[nout][j] = t->s[i].l[j] * f;
+        out[nout][7] = 0.0f;
+        nout++;
+    }
+    return nout;
+}
+
+#endif

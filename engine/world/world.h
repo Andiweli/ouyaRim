@@ -335,6 +335,10 @@ const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index);
  * `range_pad` of the camera. Lights flagged off-by-default or negative (OSKX) are skipped.
  * out[i] = {x, y, z, radius, r, g, b, 0} with linear colour (sRGB 2.2 decode) * fade. */
 u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max);
+/* T-LIGHTFADE: the same ranking as candidates for osk_light_slots_update (world/light_slots.h), best first, at most
+ * OSK_LSLOT_CAND. l[7] = 1 near, falling linearly to 0 over the last 40% of range_pad (where the light is dropped). */
+struct OskLightCand;
+u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, struct OskLightCand *out, u32 max);
 
 /* Interior room/portal culling (OSK_PRIM_ROOM / OSK_PRIM_PORTAL). On by default; 0 disables. */
 void osk_world_set_portal_culling(int enabled);
