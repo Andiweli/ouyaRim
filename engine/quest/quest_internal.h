@@ -25,7 +25,8 @@ typedef struct QState {
 enum { /* RefState.flags */
     RS_DISABLED_SET = 1u << 0, RS_DISABLED = 1u << 1, RS_MOVED = 1u << 2, RS_BLOCK_ACT = 1u << 3,
     RS_LOCKED_SET = 1u << 4, RS_LOCKED = 1u << 5, RS_OPEN = 1u << 6, RS_DEAD = 1u << 7, RS_DELETED = 1u << 8,
-    RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11
+    RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11,
+    RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */
 };
 
 typedef struct RefState {
@@ -43,7 +44,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */,
        KV_INVFILT /* T-QUEST2: (script object form, filter form) of AddInventoryEventFilter; (form, 0) = has filters */,
        KV_FLSTHAS /* T-QUEST3: (FLST, form) added by FormList.AddForm (1) or removed again (0) */,
-       KV_FLSTIDX /* T-QUEST3: (FLST, 0) = number of added forms; (FLST, i + 1) = i-th added form */ };
+       KV_FLSTIDX /* T-QUEST3: (FLST, 0) = number of added forms; (FLST, i + 1) = i-th added form */,
+       KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -181,6 +183,8 @@ struct OskQuestSys {
     /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
     u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */
     u32 nactor_rows;
+    u32 dead0_bits[256];    /* T-QUEST4: hash set of "starts dead" actors (REFL flag): most osk_q_ref_dead calls end here */
+    u32 ndead0;
     struct { u32 form; const OskRecRefLoc *row; } refl_memo[8]; /* osk_q_refl: recent lookups (the table is immutable) */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted on first use */
     u32 nlcrt;
@@ -253,7 +257,10 @@ struct OskQuestSys {
     u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
     u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
     u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
-    u8 cl_active, pad_cl[3];
+    u8 cl_active, cx_active, cx_on, pad_cl[1];
+    /* T-QUEST4 experiment (OSK_EXT_CELL_PASS=1): exterior 5 x 5 grid window around the player, the previous one */
+    s32 cx_gx, cx_gy, cx_ogx, cx_ogy;
+    u32 cx_world, cx_oworld, cx_next;
     f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
@@ -271,6 +278,8 @@ static inline const u32 *osk_q_list(const void *tab, OskRecList l, u32 w) { retu
 int osk_q_index(const OskQuestSys *qs, u32 quest);  /* row index or -1 */
 const char *osk_q_str(const OskQuestSys *qs, u32 off);
 RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
+/* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
+int osk_q_ref_dead(OskQuestSys *qs, u32 form);
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
 /* Seeds the osk_q_refl memo with a row the caller already has (alias fill scans). */
 static inline void osk_q_refl_prime(OskQuestSys *qs, u32 form, const OskRecRefLoc *row) {
@@ -340,5 +349,10 @@ void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: 
 /* I1: inventory hooks (quest_world.c): app inventory first, KV_ITEM fallback */
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
+/* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
+ * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
+int osk_q_is_objref(OskQuestSys *qs, u32 form);
+u32 osk_q_ref_container(OskQuestSys *qs, u32 ref);
+void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container);
 
 #endif

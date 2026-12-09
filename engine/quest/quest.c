@@ -12,6 +12,7 @@
 
 #define CELL_SIZE 4096.0f
 
+static inline u32 dead0_hash(u32 form) { return ((form * 0x9E3779B1u) >> 19) & 8191u; } /* T-QUEST4: dead0_bits */
 static size_t align16(size_t v) { return (v + 15) & ~(size_t)15; }
 static u32 pow2_at_least(u32 v, u32 def) {
     if (!v) v = def;
@@ -122,7 +123,14 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.refl) {
         const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + hdr(qs->t.refl)->rows_offset);
         for (u32 i = 0; i < hdr(qs->t.refl)->count; i++)
-            if (rows[i].flags & OSK_REFL_ACTOR) qs->actor_rows[qs->nactor_rows++] = i;
+            if (rows[i].flags & OSK_REFL_ACTOR) {
+                qs->actor_rows[qs->nactor_rows++] = i;
+                if (rows[i].flags & OSK_REFL_STARTS_DEAD) {
+                    u32 h = dead0_hash(((const u32 *)((const u8 *)qs->t.refl + hdr(qs->t.refl)->keys_offset))[i]);
+                    qs->dead0_bits[h >> 5] |= 1u << (h & 31);
+                    qs->ndead0++;
+                }
+            }
     }
     p += align16((size_t)refl_actor_count(qs->t.refl) * 4);
     qs->kv_cap = pow2_at_least(cfg->max_values, 8192);
@@ -150,8 +158,8 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     osk_mem_track(OSK_MEM_SCRIPT, 0); /* the block is tracked by its owner */
     osk_q_bind_natives(qs);
     osk_q_ai_init(qs); /* T-QUEST: AI tables + package / trigger / animation-event natives */
-    OSK_LOGI("quest: %u quests, %u globals, %u script refs, state %u KB", qs->nquest, ng,
-             qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)(need >> 10));
+    OSK_LOGI("quest: %u quests, %u globals, %u script refs (%u actors start dead), state %u KB", qs->nquest, ng,
+             qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)qs->ndead0, (unsigned)(need >> 10));
     return qs;
 }
 
@@ -218,6 +226,16 @@ RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create) {
     return NULL;
 }
 
+int osk_q_ref_dead(OskQuestSys *qs, u32 form) {
+    const RefState *r = osk_q_ref(qs, form, 0);
+    if (r && (r->flags & RS_DEAD)) return 1;
+    if (r && (r->flags & RS_ALIVE_SET)) return 0;
+    u32 h = dead0_hash(form);
+    if (!(qs->dead0_bits[h >> 5] & (1u << (h & 31)))) return 0;
+    const OskRecRefLoc *l = osk_q_refl(qs, form);
+    return l && (l->flags & OSK_REFL_ACTOR) && (l->flags & OSK_REFL_STARTS_DEAD);
+}
+
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create) {
     u64 key = ((u64)kind << 60) ^ ((u64)a << 28) ^ (u64)b ^ ((u64)b << 32);
     if (!key) key = 1;
@@ -260,6 +278,16 @@ int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *
         if (world) *world = qs->player_world;
         if (cell) *cell = qs->player_cell;
         return 1;
+    }
+    { /* T-QUEST4: a reference in a container is where the container is */
+        const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_INCONT, form, 0, 0);
+        static int depth;
+        if (k && *k && *k != form && depth < 4) {
+            depth++;
+            int ok = osk_q_ref_loc(qs, *k, pos, rot, world, cell);
+            depth--;
+            return ok;
+        }
     }
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
     if (r && (r->flags & RS_MOVED)) {
@@ -498,6 +526,9 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                         s16 at = (s16)(a[i].create_at & 0xFFFF);
                         u32 at_ref = at >= 0 ? osk_quest_alias_ref(qs, quest, (u32)at) : 0;
                         f = osk_q_place(qs, a[i].create_obj, at_ref ? at_ref : OSK_PLAYER_REF);
+                        /* T-QUEST4: ALCA flag 0x8000 "In": created in the alias's inventory (C00's gear, the bard
+                         * instruments, Favor quest items), not next to it */
+                        if (f && at_ref && (a[i].create_at >> 16) & 0x8000u) osk_q_item_add(qs, at_ref, f, 1);
                     }
                     break;
                 case OSK_QFILL_CONDITIONS: case OSK_QFILL_FROM_EVENT:

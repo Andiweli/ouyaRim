@@ -1,6 +1,7 @@
 // osk-script: Papyrus tooling. Owner: S.
 //   osk-script parse  --data <Skyrim/Data>                 parse every scripts/*.pex (Misc.bsa + Update.bsa)
 //   osk-script dump   --data <dir> <ScriptName>            disassemble one script
+//   osk-script dumpall --data <dir> <outdir>               disassemble every script into <outdir>/<name>.txt
 //   osk-script convert --data <dir> [--out scripts.osk]       compile all scripts (+ ESM VMAD bindings) into a pak,
 //                                                           write scripts_report.txt next to it
 #include "bsa.h"
@@ -94,6 +95,25 @@ static int cmd_dump(const std::string &name) {
             for (auto &nf : s.functions) dump_fn(f, f.str(nf.name).c_str(), nf.fn);
         }
     }
+    return 0;
+}
+
+/* T-QUEST4: disassemble every script into <outdir>/<name>.txt (text for grep: "who sets MGR11 Intro"). The output is
+ * derived from the game's scripts: keep it out of the repo. */
+static int cmd_dumpall(const std::string &outdir) {
+    oska::BsaSet set;
+    if (!open_scripts(set)) return 1;
+    size_t n = 0;
+    for (auto &p : set.list("scripts/")) {
+        if (!oska::ends_with(p, ".pex")) continue;
+        std::string name = p.substr(8, p.size() - 12);
+        std::fflush(stdout);
+        if (!std::freopen((outdir + "/" + name + ".txt").c_str(), "w", stdout)) return 1;
+        cmd_dump(name);
+        n++;
+    }
+    std::fflush(stdout);
+    std::fprintf(stderr, "dumped %zu scripts to %s\n", n, outdir.c_str());
     return 0;
 }
 
@@ -581,6 +601,7 @@ int main(int argc, char **argv) {
     if (pos[0] == "census-run") return cmd_census_run();
 #endif
     if (pos[0] == "dump" && pos.size() > 1) return cmd_dump(pos[1]);
+    if (pos[0] == "dumpall" && pos.size() > 1) return cmd_dumpall(pos[1]);
     std::fprintf(stderr, "unknown command\n");
     return 2;
 }

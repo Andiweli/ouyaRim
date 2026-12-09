@@ -156,10 +156,7 @@ static int is_actor(const OskQuestSys *qs, u32 ref) {
     const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
     return r && (r->flags & RS_DYNAMIC) && r->base && qs->t.npc && osk_rec_find(qs->t.npc, r->base);
 }
-static int ref_dead(OskQuestSys *qs, u32 ref) {
-    const RefState *r = osk_q_ref(qs, ref, 0);
-    return r && (r->flags & RS_DEAD);
-}
+static int ref_dead(OskQuestSys *qs, u32 ref) { return osk_q_ref_dead(qs, ref); }
 static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u32 cell) {
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return;
@@ -1551,10 +1548,60 @@ static void cell_pass_step(OskQuestSys *qs) {
     if (qs->cl_next >= h->form_count) qs->cl_active = 0;
 }
 
+/* T-QUEST4 experiment, off unless OSK_EXT_CELL_PASS=1: the exterior counterpart of cell_pass_step. When the player's
+ * 4096-unit grid cell changes, refs with their own script that are in the new 5 x 5 window and were not in the old
+ * one get OnCellLoad / OnLoad / OnCellAttach (same budget per update). Measured to make the census worse (T-QUEST3 and
+ * T-QUEST4, BENCHMARK_RESULTS.md); kept for the investigation. */
+static int cx_in(s32 gx, s32 gy, u32 w, u32 cw, s32 cgx, s32 cgy) { return w == cw && gx >= cgx - 2 && gx <= cgx + 2 && gy >= cgy - 2 && gy <= cgy + 2; }
+static void ext_cell_pass_step(OskQuestSys *qs) {
+    if (!qs->cx_on) { const char *e = getenv("OSK_EXT_CELL_PASS"); qs->cx_on = e && e[0] == '1' ? 1 : 2; }
+    if (qs->cx_on != 1 || qs->player_cell || !qs->player_world || !qs->bind || !qs->t.refl) return;
+    s32 gx = (s32)floorf(qs->player_pos[0] / 4096.f), gy = (s32)floorf(qs->player_pos[1] / 4096.f);
+    if (gx != qs->cx_gx || gy != qs->cx_gy || qs->player_world != qs->cx_world) {
+        if (!qs->cx_active) { qs->cx_ogx = qs->cx_gx; qs->cx_ogy = qs->cx_gy; qs->cx_oworld = qs->cx_world; }
+        qs->cx_gx = gx; qs->cx_gy = gy; qs->cx_world = qs->player_world;
+        qs->cx_next = 0;
+        qs->cx_active = 1;
+    }
+    if (!qs->cx_active) return;
+    const OskScrBindHeader *h = (const OskScrBindHeader *)qs->bind;
+    const OskScrBindForm *f = (const OskScrBindForm *)((const u8 *)h + h->form_off);
+    u32 end = qs->cx_next + CELL_PASS_FORMS < h->form_count ? qs->cx_next + CELL_PASS_FORMS : h->form_count, sent = 0;
+    for (; qs->cx_next < end && sent < CELL_PASS_SENDS; qs->cx_next++) {
+        const OskScrBindForm *b = &f[qs->cx_next];
+        if (b->kind != OSK_SCR_BK_REFR) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, b->form_id);
+        if (!l || l->cell) continue;
+        s32 rx = (s32)floorf(l->pos[0] / 4096.f), ry = (s32)floorf(l->pos[1] / 4096.f);
+        if (!cx_in(rx, ry, l->world, qs->cx_world, qs->cx_gx, qs->cx_gy) || cx_in(rx, ry, l->world, qs->cx_oworld, qs->cx_ogx, qs->cx_ogy)) continue;
+        const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + b->attach_off);
+        int own = 0;
+        for (u32 k = 0; k < b->attach_count && !own; k++) own = at[k].alias == 0;
+        if (!own) continue;
+        RefState *r = osk_q_ref(qs, b->form_id, 0);
+        int fresh = !r || !(r->flags & (1u << 31));
+        if (fresh) { if (!osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, b->form_id, 0)) continue; }
+        else {
+            OskScriptValue self = osk_script_obj(b->form_id, 0);
+            if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellload, NULL, 0);
+            if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, b->form_id)) osk_script_send_event(qs->vm, self, qs->n_onload, NULL, 0);
+        }
+        if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(b->form_id, 0), qs->n_oncellattach, NULL, 0);
+        qs->ai_st.cell_load_refs++;
+        if (getenv("OSK_EXT_CELL_TRACE")) OSK_LOGI("TRACE ext cell load %08x (%s)", (unsigned)b->form_id, fresh ? "fresh" : "attached");
+        sent++;
+    }
+    if (qs->cx_next >= h->form_count) {
+        qs->cx_active = 0;
+        qs->cx_ogx = qs->cx_gx; qs->cx_ogy = qs->cx_gy; qs->cx_oworld = qs->cx_world;
+    }
+}
+
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
+    ext_cell_pass_step(qs);
     if (qs->t.pkai) {
         u64 ts = osk_time_us();
         int ran = 1;
@@ -1870,6 +1917,7 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
         const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
         for (u32 i = 0; i < q->aliases.count; i++)
             if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == target) {
+                if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE activate %08X: alias %u of %s", (unsigned)target, (unsigned)a[i].id, osk_quest_edid(qs, qs->qkeys[qi]));
                 osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_onactivate, &who, 1);
                 if (opens) osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_onopen, &who, 1);
             }

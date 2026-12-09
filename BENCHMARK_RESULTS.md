@@ -5070,3 +5070,111 @@ Shots are in ~/OpenSK-Vita-shots/glitch2/ and are not in the repo.
 - Still open:
   - The face reads dark grey: ambient-only face lighting (T-LIGHT / T-CHARS2).
   - The inn fire needs the rebuilt 640 MB meshes.osk (USB).
+
+## 2026-12-09 — T-QUEST4: reference containers, starts-dead actors, rumours, walking to the speaker (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest4/` (records.osk regenerated: REFL keeps ACHR flag
+0x200; NPCA list count 39,656 → 38,256 from an upstream converter change; the other paks are links).
+
+**Census, HOST.** `bench/script/quest_census.py`, the same 310 quests, 150,000-frame cap, 6 jobs. Both builds ran on
+quest4 data. Base = 373f809's parent (T-QUEST3 merge). On quest4 data it gives 781 forced, the same as quest3 data.
+
+| family | quests | completed (base → after) | nothing forced | natural | dialogue | forced (base → after) |
+|---|---|---|---|---|---|---|
+| BQ | 4 | 0 → 0 | 0 → 0 | 4 → 4 | 0 → 0 | 0 → 0 |
+| CR | 20 | 13 → 13 | 0 → 0 | 46 → 46 | 0 → 0 | 55 → 54 |
+| DA | 48 | 22 → 22 | 2 → 3 | 87 → 94 | 63 → 64 | 151 → 140 |
+| DBSideContract | 12 | 12 → 12 | 0 → 0 | 4 → 4 | 0 → 0 | 44 → 44 |
+| Favor | 26 | 12 → 12 | 0 → 1 | 44 → 42 | 26 → 30 | 69 → 67 |
+| Freeform | 79 | 30 → 30 | 9 → 10 | 39 → 38 | 111 → 122 | 117 → 103 |
+| MGR | 26 | 21 → 22 | 1 → 2 | 15 → 17 | 21 → 25 | 65 → 59 |
+| MQ | 45 | 19 → 19 | 3 → 3 | 260 → 261 | 73 → 69 | 142 → 140 |
+| MS | 41 | 18 → 18 | 4 → 4 | 72 → 76 | 83 → 86 | 90 → 83 |
+| TGR | 9 | 7 → 7 | 0 → 0 | 19 → 19 | 1 → 1 | 48 → 48 |
+| **total** | 310 | 154 → 155 | 19 → 23 | | | **781 → 738** |
+
+- 31 quests force fewer stages. One forces more: FreeformHeartwoodMill 0 → 2, because a replay shortcut was
+  removed (see below).
+- Now complete with nothing forced: DA07intro, Favor158, FreeformCaravansA, FreeformShipsDawnstar, MGRAppOnmund01.
+- Large drops: FreeformRiverwood01 5 → 0, DA09 9 → 3, MGR01 / MGR20 3 → 1, FreeformWinterholdC / Riften14 2 → 0.
+- Intermediate builds:
+  - GetInContainer + rumours: 769 (with DA06, DA07, MGRArniel02 and MS13 worse);
+  - + starts-dead, killing carriers, looting bodies: 742 (DA06 +1, MS13 +3);
+  - + fighting neutral non-essential quest aliases that carry the item, looting right after the kill, a fight not
+    counted as a stall: 738, with 0 regressions;
+  - + walking to the speaker and progress through waypoints: 737;
+  - + objective activation only in the bot's space: 738.
+- Census noise: one census run had MQ302 at the frame cap. Run alone 3 times, it completes with 2 forced (the same as
+  base). Quest starts are time-sliced in µs (T-QSPIKE), so parallel load can change the outcome.
+
+**Blockers (115 dialogue-at-stage-0 quests from T-QUEST3, classified with `OSK_DIAG` + quest dialogue conditions):**
+- 89 fail a line condition. Top functions:
+  - GetVMQuestVariable 25: DarkBrotherhood contract sets 12, DialogueRiften pDia* 5, MGR;
+  - items 12;
+  - GetStage 9;
+  - relationship 9;
+  - GetStageDone 7;
+  - GetInContainer 7 (implemented now);
+  - GetIsAliasRef 5.
+- 10 fail the quest's own dialogue conditions: College faction, MQ stage, skill ≥ 90.
+- 9 lines have no fixed speaker (rumour / pointer). Handled now: rumours as one topic, speakers found by GetIsID or by
+  the nearest actors.
+- 4 have an empty speaker alias (Favor252 / 253 / 258 need the location from the quest that starts them).
+- 2 belong to quests that are not running.
+- Most of the rest are game prerequisites, not engine gaps.
+
+**Root causes fixed:**
+1. Quest items in containers were placed at the container's spot as loose refs. The bot took them from the ground
+   (MS13's claw from the ground at Arvel; DA06's hammer at the giant). Now "create In" puts them in the inventory, and
+   GetInContainer works.
+2. Starts-dead actors (ACHR 0x200) counted as alive. Bodies could not be looted, and dead NPCs filled aliases and
+   spoke.
+3. Rumour topics were never offered.
+4. The bot could not get an item from a living carrier, and stage forcing ran during its fights.
+5. Dungeon walks were cut off by a straight-line progress test (MGRRogue never reached the wizard).
+6. The objective activation reached through doors: a shortcut that set FreeformHeartwoodMill 30.
+
+**Gates.**
+- Chain MQ101 → MQ102A → MQ102 → MQ103 (600,000-frame cap): 0 / 0 / 0 / 0 forced, MQ103 completed. Checked after
+  every increment.
+- `ctest --preset host`: 74 / 74 pass.
+
+**Quest CPU, HOST.** µs per frame; 3 sequential runs per build, alternating; minimum of the average / p99 / max.
+Load average 6–7. The base column is the T-QUEST3 build on the same data.
+
+| Case | Base: avg / p99 / max | After: avg / p99 / max |
+|---|---|---|
+| Chain (4 quests) | 8.3 / 33 / 751 | 8.7 / 37 / 698 |
+| Favor104 | 7.0 / 33 / 945 | 7.2 / 35 / 993 |
+| MS05 | 6.9 / 33 / 751 | 7.0 / 33 / 709 |
+| MS13 | 7.0 / 33 / 647 | 7.3 / 34 / 657 |
+| FreeformRiverwood01 | 22.4 / 449 / 839 | 12.0 / 61 / 693 |
+| MQ105 | 7.5 / 36 / 782 | 7.5 / 33 / 712 |
+| DBSideContract04 | 9.3 / 42 / 770 | 9.7 / 44 / 742 |
+
+- An intermediate build was +1.5–1.7 µs/frame in every case: osk_q_ref_dead searched REFL for each of the 96 tracked
+  actors every frame, the profile confirmed it, and the starts-dead hash set fixed it.
+- Gate < 2 ms holds: no case is over 1 ms in the per-frame minimum.
+
+**Targets not done or rejected (measured):**
+- MQ105 Einarth scene: root cause found, not fixed (docs/quest/README.md Known gaps):
+  - the census starts MQ105 without MQ104B's stages 5 / 10;
+  - the objective marker door is the back door, so the bot never crosses trigger 000649bc (stage 20, which starts
+    the scene). Fixing it needs navmesh path cost in door_marker.
+  - MQ105 28 → 27 forced.
+- Walking to every speaker, at any distance: 738 → 650 forced, but only because about 30 quests ran into the frame
+  cap (walks of 131–518 s game time). Not used. Kept: same space, 600–4096 units (census unchanged).
+- Exterior cell-load pass (`OSK_EXT_CELL_PASS=1`), re-measured: 737 → 750 forced, then 738 → 748 once the shortcut
+  was removed. Worse: DA03 6 → 11, CR08 8 → 10, and CR09, FreeformRiften01 / 09, FreeformHeartwoodMill +1.
+  - Causes: it removed replay shortcuts (HeartwoodMill), and unsupported exterior OnLoad scripts change world state.
+    DA03 runs 796k instructions with 58 VM errors (instead of 3.7k with 1), and the shrine scene 0001CDBD no longer
+    starts.
+  - Off by default.
+- T-QUEST3 regressions, after: MGRAppOnmund01 fixed (completes, 0 forced); DA07intro fixed (0); MGRRogue 4 → 3.
+  - DA16 (7) is unchanged.
+  - MQ106 (3) is unchanged: it waits on MQ105.
+  - MS10MiscObjPointer (2) is unchanged: its line is gated on TG04EECHandler state, a game prerequisite.
+- GetBribeSuccess / GetIntimidateSuccess / IsInFriendStateWithPlayer: not implemented. They gate on gold, level and
+  favours, which the census cannot reach.
+
+**PREDICTED HARDWARE.** Not measured. The steady-state quest cost is unchanged from T-QUEST3, about 7–10 µs HOST, so
+roughly 40–80 µs on the Vita.

@@ -321,6 +321,7 @@ typedef struct OskQuestTarget {
     u8 approx, in_player_space, active; /* active: the HUD objective's quest */
     u8 pad;
     u32 door;           /* T-QUEST2: the target is in another space and pos is this door on the way (0 = none) */
+    u32 container;      /* T-QUEST4: the target item is in this container (a chest, a body): pos is the container's */
 } OskQuestTarget;
 /* Targets of one objective (target conditions from QCND evaluated; unfilled / disabled / dead aliases skipped). */
 u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);

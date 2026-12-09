@@ -169,10 +169,7 @@ static int npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
     }
     return 0;
 }
-static int ref_dead(OskQuestSys *qs, u32 ref) {
-    const RefState *r = osk_q_ref(qs, ref, 0);
-    return r && (r->flags & RS_DEAD);
-}
+static int ref_dead(OskQuestSys *qs, u32 ref) { return osk_q_ref_dead(qs, ref); }
 static u32 event_member(const OskStoryEvent *ev, u32 code) {
     if (!ev) return 0;
     /* event data member ids are two ASCII characters ("R1", "L2", "K1", "V1") in the low bytes */
@@ -362,6 +359,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_IS_IN_LIST: /* T-QUEST3: the subject (or its base) is in the FLST */
         if (!qs->t.flst) return 0;
         *v = (f32)(subj && osk_q_form_in_list(qs, p1, subj));
+        return 1;
+    case OSK_CF_GET_IN_CONTAINER: /* T-QUEST4: the subject reference is in container p1 */
+        *v = (f32)(subj && RP(p1) && osk_q_ref_container(qs, subj) == RP(p1));
         return 1;
     case OSK_CF_GET_GOLD: *v = (f32)osk_q_item_count(qs, subj, 0xF); return 1;
     case OSK_CF_GET_RELATIONSHIP_RANK: {

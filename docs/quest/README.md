@@ -428,6 +428,47 @@ forced 16 → 19. Chain MQ101 → MQ102A → MQ102 → MQ103: still 0 forced.
   - Walking counts as busy only while it makes progress (3,600 frames without getting closer → not busy).
   - `OSK_DIAG=1` prints why a dialogue setter at the stage to force is not available (conditions of its INFOs).
 
+## T-QUEST4: containers, starts-dead actors, rumours, walking to the speaker (2026-12-09)
+
+HOST only. Data: `~/OpenSK-Vita-data-quest4/records.osk` (REFL keeps the ACHR "starts dead" flag 0x200); the other
+paks are links to the quest3 / main data. Measurements: BENCHMARK_RESULTS.md "T-QUEST4".
+
+- **Reference containers.** An object reference knows which container holds it (KV_INCONT):
+  - set by AddItem / RemoveItem of the ref, by the player taking it, and by "create In" alias fills (ALCA flag
+    0x8000: the alias item is created in the inventory of the alias it names);
+  - AddItem / RemoveItem on None changes nothing;
+  - GetInContainer (CTDA 624) is implemented;
+  - GetItemCount of an object ref asks "is it in this container";
+  - a ref in a container reports the container's position;
+  - the objective marker goes on the container. An item in the player's inventory has no marker.
+- **Starts dead.** ACHR flag 0x200 is honoured by IsDead, GetDead, the AI and alias fills. Resurrect clears it
+  (RS_ALIVE_SET). A hash set of the 1,151 starts-dead refs keeps osk_q_ref_dead cheap (one bit test for most actors).
+- **Rumours.** The RUMO top-level topics (20 in Skyrim.esm) are offered as one choice, "Heard any rumors lately?".
+  Each time it is a different rumour, preferring one not yet heard. Rumour and pointer quests start from it.
+- **Replay bot:**
+  - Quest items in containers:
+    - from a body or a chest, the bot loots the item;
+    - a hostile, unnamed or levelled carrier is fought first (abstract combat);
+    - so is a neutral carrier that is one of the quest's own aliases and is not essential or protected (DA06's giant,
+      MS13's Arvel).
+  - After a kill, the bot loots straight away. A fight is not a stall.
+  - Lines without a fixed speaker are asked of the OR'd GetIsID actors, else of the 4 nearest actors the line is
+    available from.
+  - Walking to the speaker: before a talk, the bot walks to a far speaker (a quest alias, same space, 600–4096 units)
+    and passes through pending set-stage triggers on the way. Farther speakers are still talked to remotely.
+  - Walk progress also counts reaching a navmesh waypoint (dungeon corridors lead away from the goal). Going through
+    a door restarts the walk budget.
+  - The objective-arrival activation only uses refs in the bot's space. Before, a bot at a marker door activated the
+    objective's ref behind it: FreeformHeartwoodMill found Leifnarr's body from inside the mill.
+- **Debug:**
+  - `OSK_TOPIC_FIND=word` (with --talk);
+  - `OSK_REPLAY_PRESET=5,10` sets stages after the start;
+  - `OSK_EXT_CELL_PASS=1` is the exterior cell-load experiment;
+  - `OSK_EXT_CELL_TRACE`;
+  - `OSK_STALL_DEBUG` shows the stall state when a stage is forced;
+  - `OSK_QUEST_TRACE` logs Quest.SetStage callers and alias activations;
+  - `osk-script dumpall --data <dir> <out>` disassembles every script (derived data: keep it out of the repo).
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
@@ -483,9 +524,31 @@ forced 16 → 19. Chain MQ101 → MQ102A → MQ102 → MQ103: still 0 forced.
 - (T-QUEST2, intro) Unbound natives the intro uses: SetOutfit, EquipItem, UnequipItem, RemoveAllItems,
   SetHeadTracking, Add / RemoveDependentAnimatedObjectReference, Game.SetSittingRotation, ActorBase.GetRace
   (prisoner outfits and gear, head tracking). No dragon animation set in the data, so Alduin is absent.
-- (T-QUEST3) MGRAppOnmund01 no longer completes in the census (it runs to the frame cap with nothing forced): the
-  bot's blocking-branch answer sends it to remote Winterhold targets that take about 36,000 walk frames each. Kept,
-  because the rule is a net gain of 17 stages.
-- (T-QUEST3) MQ105 Einarth teaching scene and walking to the speaker before long conversations: not addressed.
+- (T-QUEST3, fixed T-QUEST4) MGRAppOnmund01 completes again with nothing forced. DA07intro is at 0 forced.
+- (T-QUEST4) MQ105 Einarth teaching scene (0002F5BE). Stage 20 (trigger 000649bc, just inside High Hrothgar's front
+  doors) starts the scene, and it never fires in the census. Two causes:
+  - The census starts MQ105 cold. In the game, MQ104B sets stages 5 and 10. `OSK_REPLAY_PRESET=5,10` gives stage 15,
+    but still no stage 20.
+  - The objective marker uses the back door (000877d1 → next to Arngeir). door_marker picks the door whose far side
+    is nearest the target, and with player-to-door distance added it still wins. Only the real mountain path (front
+    doors 000877d2 / d3) passes the trigger, and that needs exterior navmesh path cost in door_marker.
+  - MQ105 stage 50 needs the player to shout (Unrelenting Force on the Greybeards), which the bot cannot do.
+- (T-QUEST4) Walking to the speaker covers the same space up to 4096 units. Walking to every speaker (any distance)
+  took 131–518 s of game time per trip. That forced 738 → 650 only because about 30 quests ran out of frames (the
+  census cap), so it is not used. A fast-travel model would be needed.
+- (T-QUEST4) Exterior cell-load events: `OSK_EXT_CELL_PASS=1` sends OnCellLoad / OnLoad / OnCellAttach to own-script
+  refs entering the 5 x 5 grid. The census is still worse (738 → 748), so the pass stays off. Causes found:
+  - It removed replay shortcuts. FreeformHeartwoodMill's "natural" stage 30 was the bot activating the corpse from
+    inside the mill; that shortcut is now gone in the default build too.
+  - Exterior OnLoad scripts the engine does not support change world state. DA03: 796k instructions and 58 VM errors
+    instead of 3.7k and 1, and the shrine scene 0001CDBD no longer starts after stage 150.
+  - Retry once more exterior natives / script state are supported. Census noise: MQ302 once ran to the frame cap
+    under 6 parallel jobs (time-sliced starts); alone it completes.
+- (T-QUEST4) Dialogue blockers left (about 100 quests) are mostly game prerequisites:
+  - other quests' VM variables (DarkBrotherhood contracts, DialogueRiften pDia*, MGR);
+  - faction, skill, items or relationship;
+  - quest dialogue conditions (College membership, MQ stage, skill ≥ 90).
+  GetBribeSuccess / GetIntimidateSuccess / IsInFriendStateWithPlayer (654 / 655 / 638) are not implemented. They
+  gate on gold, level and favours.
 - (T-QUEST3) Story-manager quest nodes: XNAM (max concurrent quests) is not honoured; the converter stores XNAM / MNAM
   in one field, and XNAM is 0 in every Skyrim.esm SMQN.

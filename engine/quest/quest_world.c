@@ -3,6 +3,7 @@
 #include "quest/quest_internal.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -20,7 +21,24 @@ void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns) {
     else memset(&qs->itf, 0, sizeof qs->itf);
 }
 
+int osk_q_is_objref(OskQuestSys *qs, u32 form) {
+    if (!form || form == OSK_PLAYER_REF) return 0;
+    if (osk_q_refl(qs, form)) return 1;
+    const RefState *r = osk_q_ref(qs, form, 0);
+    return r && (r->flags & RS_DYNAMIC);
+}
+u32 osk_q_ref_container(OskQuestSys *qs, u32 ref) {
+    const u32 *k = ref ? osk_q_kv(qs, KV_INCONT, ref, 0, 0) : NULL;
+    return k ? *k : 0;
+}
+void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container) {
+    u32 *k = ref ? osk_q_kv(qs, KV_INCONT, ref, 0, container != 0) : NULL;
+    if (k) *k = container;
+}
+
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
+    /* T-QUEST4: GetItemCount(reference): 1 while that container holds it (Favor018: "do you have my item already?") */
+    if (osk_q_is_objref(qs, item) && osk_q_ref_container(qs, item)) return osk_q_ref_container(qs, item) == container;
     if (qs->itf.count) {
         s32 n = qs->itf.count(qs->itf.user, container, item);
         if (n >= 0) return n;
@@ -30,6 +48,19 @@ s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
 }
 
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count) {
+    if (!container) return; /* AddItem / RemoveItem on None (an empty alias): nothing moves */
+    if (osk_q_is_objref(qs, item)) { /* T-QUEST4: a reference moves; its base is what the inventory counts */
+        u32 base = osk_q_ref_base(qs, item);
+        if (count > 0) {
+            osk_q_ref_set_container(qs, item, container);
+            RefState *r = osk_q_ref(qs, item, 1);
+            if (r) r->flags |= RS_DISABLED_SET | RS_DISABLED; /* out of the world */
+        } else if (osk_q_ref_container(qs, item) == container) osk_q_ref_set_container(qs, item, 0);
+        else return;
+        if (!base) return;
+        item = base;
+        count = count > 0 ? 1 : -1;
+    }
     if (qs->itf.add && qs->itf.add(qs->itf.user, container, item, count) >= 0) return;
     u32 *v = osk_q_kv(qs, KV_ITEM, container, item, 1);
     if (v) *v = (u32)((s32)*v + count);
@@ -73,6 +104,7 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
     if (ref) {
         RefState *r = osk_q_ref(qs, ref, 1);
         if (r) r->flags |= RS_DISABLED_SET | RS_DISABLED;
+        osk_q_ref_set_container(qs, ref, OSK_PLAYER_REF); /* T-QUEST4: GetInContainer(Player) */
         a[0] = osk_script_obj(OSK_PLAYER_REF, 0); /* OnContainerChanged(akNewContainer, akOldContainer) */
         a[1] = osk_script_obj(container, 0);
         osk_q_ref_event(qs, ref, osk_script_name(vm, "oncontainerchanged"), a, 2);
@@ -132,9 +164,10 @@ const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref) {
 
 /* ---------------------------------------------------------------- deaths */
 void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
+    if (osk_q_ref_dead(qs, victim)) return;
     RefState *r = osk_q_ref(qs, victim, 1);
-    if (!r || (r->flags & RS_DEAD)) return;
-    r->flags |= RS_DEAD;
+    if (!r) return;
+    r->flags = (r->flags | RS_DEAD) & ~(u32)RS_ALIVE_SET;
     u32 base = osk_q_ref_base(qs, victim);
     if (base) {
         u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
@@ -159,8 +192,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
 
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     if (!victim) return 0;
-    const RefState *r0 = osk_q_ref(qs, victim, 0);
-    if (r0 && (r0->flags & RS_DEAD)) return 0;
+    if (osk_q_ref_dead(qs, victim)) return 0;
     osk_q_actor_died(qs, victim, killer);
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);
@@ -347,7 +379,10 @@ static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, Os
         t->approx = 1;
     } else {
         if (fill == OSK_PLAYER_REF) return 0;
-        if (osk_quest_ref_disabled(qs, fill)) return 0;
+        u32 cont = osk_q_ref_container(qs, fill); /* T-QUEST4: an item in a container: the marker is on the container */
+        if (cont == OSK_PLAYER_REF) return 0;     /* the player has it */
+        if (cont) { t->container = cont; fill = cont; }
+        else if (osk_quest_ref_disabled(qs, fill)) return 0;
         const RefState *r = osk_q_ref(qs, fill, 0);
         if (r && (r->flags & (RS_DEAD | RS_DELETED)) && !(al->flags & OSK_QALIAS_F_ALLOW_DISABLED)) {
             /* Skyrim still points at bodies; keep dead actors (loot quests), drop deleted refs */

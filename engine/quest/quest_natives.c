@@ -126,7 +126,14 @@ static int fl_revert(OskScriptCall *c, void *u) {
 }
 
 /* ---------------------------------------------------------------- Quest */
-static int q_set_stage(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
+static int q_set_stage(OskScriptCall *c, void *u) {
+    if (getenv("OSK_QUEST_TRACE")) { /* T-QUEST4: who sets the stage */
+        const char *cn = "";
+        u32 f = osk_script_instance_form(c->vm, c->caller, &cn);
+        OSK_LOGI("TRACE Quest.SetStage %s %d by %s on %08X", osk_quest_edid(QS(u), self_form(c)), (int)ai(c, 0, 0), cn, (unsigned)f);
+    }
+    return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0)));
+}
 static int q_get_stage(OskScriptCall *c, void *u) { return ret_i(c, osk_quest_get_stage(QS(u), self_form(c))); }
 static int q_stage_done(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_stage_done(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
 /* Quest.Start() waits for the quest to start up (aliases filled): with start slices it is latent (T-QSPIKE). */
@@ -599,10 +606,7 @@ static int a_damage_av(OskScriptCall *c, void *u) {
     av_set(QS(u), a, k, av_get(QS(u), a, k) - af(c, 1, 0));
     return done(c);
 }
-static int a_is_dead(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
-    return ret_b(c, r && (r->flags & RS_DEAD));
-}
+static int a_is_dead(OskScriptCall *c, void *u) { return ret_b(c, osk_q_ref_dead(QS(u), sref(QS(u), c))); }
 static int a_kill(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = sref(qs, c);
@@ -610,7 +614,11 @@ static int a_kill(OskScriptCall *c, void *u) {
     osk_quest_actor_killed(qs, f, aref(qs, c, 0));
     return done(c);
 }
-static int a_resurrect(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_DEAD, 0); }
+static int a_resurrect(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
+    return done(c);
+}
 static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 /* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
