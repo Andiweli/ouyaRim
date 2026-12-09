@@ -37,7 +37,10 @@ void gfx_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 u64 gfx_time_us(void);
 
 /* ---- GPU memory ------------------------------------------------------------------------------- */
-enum { GFX_POOL_CDRAM = 0, GFX_POOL_MAIN = 1, GFX_POOL_COUNT = 2 };
+/* T-VMEM: GFX_POOL_CDRAM2 is an optional second CDRAM block made from the CDRAM the OS still reports free after init
+ * (HARDWARE hwcal: 110 MiB CDRAM free at start, largest block 96 MiB; the primary pool takes 80, the 16 MiB parameter
+ * buffer another 16). Allocation order CDRAM -> CDRAM2 -> MAIN. Size 0 / base NULL when absent. */
+enum { GFX_POOL_CDRAM = 0, GFX_POOL_MAIN = 1, GFX_POOL_CDRAM2 = 2, GFX_POOL_COUNT = 3 };
 
 typedef struct GfxPool {
     SceUID uid;
@@ -54,7 +57,8 @@ typedef struct GfxMem {
     u8 pool;
 } GfxMem;
 
-/* Allocates GPU-mapped memory. `prefer` = GFX_POOL_CDRAM falls back to MAIN when CDRAM is full. */
+/* Allocates GPU-mapped memory. `prefer` = GFX_POOL_CDRAM falls back to CDRAM2, then MAIN when CDRAM is full;
+ * `prefer` = GFX_POOL_MAIN uses the main pool only (low-bandwidth data: UI images, T-VMEM). */
 int gfx_mem_alloc(u32 size, u32 align, int prefer, GfxMem *out);
 /* Frees once the GPU has finished the frame currently being built (deferred). */
 void gfx_mem_free_deferred(const GfxMem *m);
@@ -330,6 +334,7 @@ typedef struct GfxState {
     /* frame ring */
     GfxMem ring_mem;
     u32 ring_seg_size, ring_used;
+    u32 ring_peak, ring_fail;  /* T-VMEM: highest per-frame ring use (bytes) and failed gfx_frame_alloc calls, since init */
     u8 *ring_seg;
 
     GfxDefer defer;
@@ -362,7 +367,8 @@ typedef struct GfxState {
     u32 dbg, dbg_next;        /* OSK_GFX_DBG_* active this frame / requested */
     u32 dbg_sticky;           /* OSK_GFX_DBG_* ORed into every frame (T-V3: gfx_vs_legacy file) */
     u32 param_buffer_bytes;
-    u32 fixed_kb[2];          /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */
+    u32 fixed_kb[GFX_POOL_COUNT]; /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */
+    u32 os_free_cdram_kb[2];  /* T-VMEM: CDRAM the OS reports free before the pools / after init (sceKernelGetFreeMemorySize) */
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
     u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
@@ -396,6 +402,7 @@ void gfx_state_reset(void);
 void gfx_clear_screen(void);
 void gfx_fade_screen(void);
 int gfx_text_init(void);
+u32 gfx_ui_image_kb(void); /* T-VMEM: GPU memory of the UI images (osk_gfx_ui_image), KB */
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);
 void gfx_set_program(int idx);

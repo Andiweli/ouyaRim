@@ -22,20 +22,24 @@ Bench hooks (not engine API): `gfx_bench.h`.
 | Data | Where | Why |
 |---|---|---|
 | Display buffers (3 × 960×544 RGBA8) | CDRAM | scanned out + written every frame by the GPU; CDRAM is the GPU's fast local memory |
-| Static mesh payloads (OSKM: header, tables, vertices, indices) | CDRAM pool, overflow → main pool | read by the vertex fetch every frame; written once by the IO thread's `sceIoRead` |
-| Texture payloads (OSKT) | CDRAM pool, overflow → main pool | the biggest GPU read bandwidth consumer; written once |
+| Static mesh payloads (OSKM: header, tables, vertices, indices) | CDRAM pool, overflow → CDRAM2 → main pool | read by the vertex fetch every frame; written once by the IO thread's `sceIoRead` |
+| Texture payloads (OSKT) | CDRAM pool, overflow → CDRAM2 → main pool | the biggest GPU read bandwidth consumer; written once |
 | Terrain payloads (OSKL), shared terrain index buffer, font atlas, default texture | CDRAM | same as meshes |
 | VDM / vertex / fragment rings (default uniform buffers live here) | uncached main | CPU-written every draw, GPU-read once; keeps CDRAM for assets |
 | Frame ring (debug text vertices, future dynamic geometry), 3 segments | uncached main | CPU-written, consumed once |
 | Depth/stencil (S8D24, tiled) | uncached main | **no force load/store**: lives on-chip, cleared for free via background depth; memory is only touched on parameter-buffer partial renders, so it does not deserve CDRAM |
 | Shader patcher buffer, USSE code (vertex/fragment) | uncached main (USSE-mapped) | small, required mappings |
+| UI images (`osk_gfx_ui_image`, hud.osk) | uncached main (CDRAM if full) | ~1.5 MB, a few HUD pixels per frame; frees CDRAM for payloads (T-VMEM) |
 | Mesh/submesh/material tables used by `osk_gfx_submit` | **cached CPU memory** (copied at `mesh_create`) | the CPU must never read GPU memory in the frame loop (CDRAM / uncached reads are slow) |
 
 Pools are single `sceKernelAllocMemBlock` blocks (`USER_CDRAM_RW`, 256 KB granularity; `USER_RW_UNCACHE`, 4 KB)
 mapped once with `sceGxmMapMemory` and sub-allocated by `GfxRange` (best fit, 128-byte payload alignment,
 metadata outside GPU memory). Sizes come from `OskGfxConfig`: CDRAM defaults to 80 MB with a fallback ladder of
 72 MB, then 64 MB (T-C2 verified 80 MiB on hardware next to a 16 MB parameter buffer; diagnostics file `gfx_cdram_mb`
-tries one size first), main 32 MB. `osk_gfx_stats()->gpu_mem_used_kb/total_kb` reports usage.
+tries one size first), main 32 MB. T-VMEM: a secondary CDRAM pool (CDRAM2) is then taken from what the OS still
+has free (min(free − 4 MB, 32 MB); PREDICTED ≈ 10 MB on hardware, 28 MB on Vita3K; `gfx_cdram2_off`,
+`gfx_cdram2_margin_mb`); it is NOT counted in the budgets (headroom; without it 4 MB more is reserved: 29/50/5).
+`osk_gfx_stats()->gpu_mem_used_kb/total_kb` reports usage.
 `osk_gfx_suggest_budgets()` derives the residency budgets from the pools (pools − gfx-held − reserve → terrain 5 MB,
 mesh 3/8, texture 5/8 of the rest; 31/52/5 MB at 80+32 MB). main_vita uses it so the residency manager can never
 outgrow the pools (E5: 705 GPU allocation failures in the flythrough before). `osk_gfx_audit()` logs placement (per

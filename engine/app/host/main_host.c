@@ -45,6 +45,7 @@
 #include <osk/texture.h>
 #include <osk/world.h>
 
+#include "gpu_pools.h"
 #include "mock_submit.h"
 #include "occ_oracle.h"
 #include "vcache_stats.h"
@@ -62,23 +63,40 @@ static u32 g_next = 1;
 static u64 g_bytes, g_peak;
 static u32 g_creates[3], g_bad_magic;
 
-static void *m_alloc(void *u, u32 size, void **cookie) {
-    void *p = malloc(size ? size : 16);
-    *cookie = p;
+/* Payloads carry a 16-byte header in front: [0] the T-VMEM pool block id (gpu_pools.h, 0 = model off), [1] the size. */
+#define M_HDR 16u
+static void *m_alloc_kind(u32 size, void **cookie, int kind) {
+    u32 id = 0;
+    if (hgp_alloc(size, kind, &id) < 0) return NULL; /* T-VMEM: no simulated GPU pool can hold it (as on the Vita) */
+    u8 *p = (u8 *)malloc(M_HDR + (size ? size : 16));
+    if (!p) { hgp_free(id, 0); return NULL; }
+    ((u32 *)p)[0] = id;
+    ((u32 *)p)[1] = size;
+    *cookie = p + M_HDR;
     g_bytes += size;
     if (g_bytes > g_peak) g_peak = g_bytes;
-    return p;
+    return p + M_HDR;
 }
-static void m_cancel(void *u, void *cookie) { free(cookie); }
+static void *m_alloc(void *u, u32 size, void **cookie) { return m_alloc_kind(size, cookie, HGP_MESH); }
+static void *m_alloc_tex(void *u, u32 size, void **cookie) { return m_alloc_kind(size, cookie, HGP_TEX); }
+static void *m_alloc_terr(void *u, u32 size, void **cookie) { return m_alloc_kind(size, cookie, HGP_TERRAIN); }
+/* deferred: the renderer frees a created object's memory behind the GPU fence, a cancelled read at once */
+static void m_release(void *cookie, int deferred) {
+    u8 *p = (u8 *)cookie - M_HDR;
+    hgp_free(((u32 *)p)[0], deferred);
+    g_bytes -= ((u32 *)p)[1];
+    free(p);
+}
+static void m_cancel(void *u, void *cookie) { m_release(cookie, 0); }
 static u32 m_take(void *cookie, u32 magic, int kind) {
     if (*(u32 *)cookie != magic) g_bad_magic++;
-    u32 h = g_next++ % MAX_H;
-    if (!h) h = g_next++;
+    u32 h = 0; /* next free handle slot (a live slot is never reused: its payload would leak from the pool model) */
+    for (u32 tries = 0; tries < MAX_H && (!h || g_mem[h]); tries++) h = g_next++ % MAX_H;
     g_mem[h] = cookie;
     g_creates[kind]++;
     return h;
 }
-static void m_destroy(void *u, u32 h) { if (h < MAX_H && g_mem[h]) { mock_submit_forget(h); free(g_mem[h]); g_mem[h] = NULL; } }
+static void m_destroy(void *u, u32 h) { if (h < MAX_H && g_mem[h]) { mock_submit_forget(h); m_release(g_mem[h], 1); g_mem[h] = NULL; } }
 static OskGpuMesh m_mesh_create(void *u, void *c, const OskMaterialTextures *t) {
     u32 h = m_take(c, OSK_MESH_MAGIC, 0);
     mock_submit_mesh(h, c, t);
@@ -626,8 +644,8 @@ int main(int argc, char **argv) {
     osk_platform_init();
     OskGpuApi api = {0};
     api.mesh_alloc = m_alloc; api.mesh_alloc_cancel = m_cancel; api.mesh_create = m_mesh_create; api.mesh_destroy = m_destroy;
-    api.texture_alloc = m_alloc; api.texture_alloc_cancel = m_cancel; api.texture_create = m_tex_create; api.texture_destroy = m_destroy;
-    api.terrain_alloc = m_alloc; api.terrain_alloc_cancel = m_cancel; api.terrain_create = m_terr_create; api.terrain_destroy = m_destroy;
+    api.texture_alloc = m_alloc_tex; api.texture_alloc_cancel = m_cancel; api.texture_create = m_tex_create; api.texture_destroy = m_destroy;
+    api.terrain_alloc = m_alloc_terr; api.terrain_alloc_cancel = m_cancel; api.terrain_create = m_terr_create; api.terrain_destroy = m_destroy;
     api.mesh_set_textures = m_mesh_set; api.terrain_set_textures = m_terr_set;
 
     OskAppConfig cfg;
@@ -638,6 +656,9 @@ int main(int argc, char **argv) {
     if (have_xy) { cfg.spawn[0] = x; cfg.spawn[1] = y; cfg.spawn[2] = z; }
     if (have_heading) cfg.spawn_heading = heading;
     if (world) cfg.world_form_id = world;
+    /* T-VMEM: OSK_GPU_POOLS="cdram_mb main_mb [cdram2_mb]" places payloads in simulated Vita GPU pools; without
+     * OSK_BUDGETS the budgets are derived from them like main_vita does */
+    if (hgp_init() && !getenv("OSK_BUDGETS")) hgp_budgets(&cfg.budget_mesh_mb, &cfg.budget_texture_mb, &cfg.budget_terrain_mb);
     if (getenv("OSK_BUDGETS")) /* T-WORLD: residency budgets in MB "mesh tex terrain", e.g. the Vita's "31 52 5" */
         sscanf(getenv("OSK_BUDGETS"), "%u %u %u", &cfg.budget_mesh_mb, &cfg.budget_texture_mb, &cfg.budget_terrain_mb);
     if (getenv("OSK_LOD_SWITCH")) /* T-E6: LOD switch distances (cells), e.g. "5 8 32"; T-L1: optional 4th = LOD radius */
@@ -740,6 +761,7 @@ int main(int argc, char **argv) {
             }
         }
         F = osk_app_frame(&in, dt);
+        hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
         if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */
             u64 el = osk_time_us() - fs;
@@ -796,6 +818,7 @@ int main(int argc, char **argv) {
         mock_submit_frame(&F->draws, &ms_last);
         osk_route_set_host_submit(ms_last.draws, ms_last.triangles, &ms_last.gov); /* T-SPIKE route columns */
         osk_route_set_host_blocks(ms_last.blk_builds, ms_last.inst_draws, ms_last.inst_items); /* T-V3b / T-M2 */
+        osk_route_set_host_gpu_kb(hgp_used_kb()); /* T-VMEM */
         if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
             const f32 *const *cw = NULL;
             const u32 *cm = NULL;
@@ -865,6 +888,7 @@ int main(int argc, char **argv) {
            secs * 1000.0 / frames, (double)sum_draws / frames, max_draws);
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",
            g_creates[0], g_creates[1], g_creates[2], g_bytes / 1048576.0, g_peak / 1048576.0, g_bad_magic);
+    hgp_report();
     {
         const OskWorldStats *ws = osk_world_stats();
         u64 toc = 0;

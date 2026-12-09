@@ -75,6 +75,23 @@ u32 gfx_handles_alloc(GfxHandles *h);              /* 0 when full */
 int gfx_handles_index(const GfxHandles *h, u32 handle); /* -1 when stale/invalid */
 void gfx_handles_free(GfxHandles *h, u32 handle);
 
+/* Residency budgets from the GPU pools (E5; shared by the Vita renderer and the osk-sim pool model, T-VMEM).
+ * pools_kb: every GPU pool (CDRAM + secondary CDRAM + main); held_kb: what gfx holds before streaming starts (display
+ * buffers, rings, depth, frame ring, patcher, built-ins); matpages_left_kb: material block pages not allocated yet.
+ * Reserve = matpages_left + GFX_BUDGET_SYNTH_KB (W2 synthetic meshes, outside the residency budgets) + pools/32
+ * (fragmentation headroom) + the secondary-CDRAM shortfall (cdram2_kb = size of the uncounted secondary CDRAM pool; when
+ * it is below GFX_BUDGET_CDRAM2_MIN_KB the difference is reserved too: HOST pool model, new data, 80 + 32 MB without
+ * it: 31/52 MB budgets 17 GPU alloc failures, 30/49 and 29/47 none). Terrain gets GFX_BUDGET_TERRAIN_MB, the rest is
+ * split 3:5 mesh : texture. */
+#define GFX_BUDGET_SYNTH_KB (4u << 10)
+#define GFX_BUDGET_CDRAM2_MIN_KB (4u << 10)
+#define GFX_BUDGET_TERRAIN_MB 5u
+typedef struct GfxBudgets {
+    u32 mesh_mb, texture_mb, terrain_mb;
+    u32 reserve_kb, headroom_kb, cdram2_short_kb, avail_kb;
+} GfxBudgets;
+void gfx_budgets_from_pools(u32 pools_kb, u32 held_kb, u32 matpages_left_kb, u32 cdram2_kb, GfxBudgets *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -36,5 +36,7 @@ void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov);
 /* T-V3b / T-M2, HOST only: the mock submit's per-draw block builds, instanced draws and the items they drew for the
  * frame (blk_builds / inst_draws / inst_items columns; call after osk_route_set_host_submit). */
 void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items);
+/* T-VMEM, HOST only: GPU pool use of the osk-sim pool model (OSK_GPU_POOLS) -> the gpu_mem_used_kb column (0 = model off). */
+void osk_route_set_host_gpu_kb(u32 kb);
 
 #endif

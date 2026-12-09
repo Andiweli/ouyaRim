@@ -238,3 +238,15 @@ void gfx_handles_free(GfxHandles *h, u32 handle) {
     h->free_list[h->free_count++] = (u32)idx;
     h->live--;
 }
+
+void gfx_budgets_from_pools(u32 pools_kb, u32 held_kb, u32 matpages_left_kb, u32 cdram2_kb, GfxBudgets *out) {
+    out->headroom_kb = pools_kb / 32;
+    out->cdram2_short_kb = cdram2_kb < GFX_BUDGET_CDRAM2_MIN_KB ? GFX_BUDGET_CDRAM2_MIN_KB - cdram2_kb : 0;
+    out->reserve_kb = matpages_left_kb + GFX_BUDGET_SYNTH_KB + out->headroom_kb + out->cdram2_short_kb;
+    out->avail_kb = pools_kb > held_kb + out->reserve_kb ? pools_kb - held_kb - out->reserve_kb : 0;
+    u32 avail_mb = out->avail_kb >> 10;
+    u32 terr = GFX_BUDGET_TERRAIN_MB, rest = avail_mb > terr + 16 ? avail_mb - terr : 16;
+    out->terrain_mb = terr;
+    out->mesh_mb = rest * 3 / 8;
+    out->texture_mb = rest - out->mesh_mb;
+}

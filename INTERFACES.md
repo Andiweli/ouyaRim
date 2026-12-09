@@ -728,7 +728,8 @@ named new field/flag rather than changing existing layouts.
       `subtitle`.
     - The objective is shown as a fading top-left message when it changes, not as a fixed line (as in the original).
   - Gfx:
-    - `osk_gfx_ui_image(pixels, w, h, a8, bilinear)` copies an image to CDRAM once and returns an id 1..7. A8 uses
+    - `osk_gfx_ui_image(pixels, w, h, a8, bilinear)` copies an image to GPU memory once (main pool since T-VMEM,
+      CDRAM if main is full) and returns an id 1..7. A8 uses
       `U8_R111`, i.e. white × coverage.
     - `osk_gfx_ui_quad(id, x, y, w, h, u0, v0, u1, v1, rgba)` queues a quad on the debug-text pass: same program, one
       draw per run of equal images, in call order.
@@ -1243,3 +1244,40 @@ named new field/flag rather than changing existing layouts.
   - osk-view: `--hdr` default (engine parity), `--no-hdr` = legacy; `--stats` adds `frame luma mean` (pre-clip),
     pixels > 1, and the luma of ambient / sun / fog far.
   - Tests: `env_test` `test_hdr_light` (scaled sun, pivot, tonemap gain, grade of grey, frame view, legacy A/B).
+
+- **GPU memory budget (T-VMEM, 2026-12-09; runtime only, no data format change):** see BENCHMARK_RESULTS.md T-VMEM.
+  - Pools (`engine/gfx/vita/gfx_internal.h`): `GFX_POOL_CDRAM = 0, GFX_POOL_MAIN = 1, GFX_POOL_CDRAM2 = 2`. CDRAM2 is
+    a secondary CDRAM pool allocated at the end of `osk_gfx_init`, after every fixed allocation, from what the OS still
+    has free: `min(free CDRAM - margin, 32 MB)`, 256 KB rounded, halved down to 2 MB on failure (PREDICTED ≈ 10 MB on
+    hardware, 28 MB on Vita3K, which does not count the parameter buffer). Payload order is
+    CDRAM → CDRAM2 → main; "prefer main" requests (UI images) are main → CDRAM.
+    - Knobs (`ux0:data/opensk/`, exists = on): `gfx_cdram2_off` (no CDRAM2), `gfx_cdram2_margin_mb` (first number,
+      MB of CDRAM left to the OS, default 4), `gfx_cdram2_budget` (count CDRAM2 in the residency budgets; default:
+      not counted).
+    - Log lines: `T-VMEM: OS free CDRAM … KB` (after sceGxmInitialize and after the pools), `pool osk_cdram2 …`,
+      init `CDRAM %u + %u KB`, `budgets: pools … (CDRAM2 … headroom, not counted) … CDRAM2 shortfall …`, and the audit
+      line `audit: T-VMEM CDRAM2 used/size KB, UI images KB (main), frame ring peak/size KB per frame, frame ring
+      failures, OS free CDRAM after init KB`.
+  - Budgets: `engine/gfx/gfx_alloc.h` `gfx_budgets_from_pools(pools_kb, held_kb, matpages_left_kb, cdram2_kb, &GfxBudgets)`
+    (portable; used by `osk_gfx_suggest_budgets` and the osk-sim pool model). Reserve = material pages left +
+    `GFX_BUDGET_SYNTH_KB` (4 MB) + pools/32 + `max(0, GFX_BUDGET_CDRAM2_MIN_KB (4 MB) - cdram2_kb)`. Terrain 5 MB,
+    the rest 3:5 mesh : texture. CDRAM2 is not in `pools_kb` by default, so 80 + 32 MB gives **31 / 52 / 5 MB** with
+    CDRAM2 ≥ 4 MB and **29 / 50 / 5 MB** without it.
+  - `OskGfxAudit` (gfx.h) appended: `cdram2_kb, cdram2_used_kb, frame_ring_peak_kb, frame_ring_fail, ui_kb,
+    os_free_cdram_kb`; the audit's CDRAM pool figures include CDRAM2. Frame ring peak/failure counters are kept in
+    `gfx_frame_alloc`.
+  - osk-sim GPU pool model (`engine/app/host/gpu_pools.{h,c}`, host only, off by default):
+    - `OSK_GPU_POOLS="cdram_mb main_mb [cdram2_mb]"` turns it on. Payloads are placed with the renderer's GfxRange
+      allocator (128 B), same pool order, frees deferred 2 frames; fixed allocations as the HARDWARE 334f6c3 init
+      (gfx-held 14,510 KB). A failed placement returns NULL from the mock `*_alloc`, i.e. a GPU alloc failure.
+    - `OSK_GPU_POOLS_UI_KB` (default 1536), `OSK_GPU_POOLS_UI_CDRAM=1` (pre-T-VMEM UI placement),
+      `OSK_GPU_POOLS_MATPAGES_KB` (default 136), `OSK_GPU_POOLS_CDRAM2_BUDGET=1` (count CDRAM2 in the budgets).
+    - Without `OSK_BUDGETS`, budgets come from the pools with `gfx_budgets_from_pools`.
+    - Output: `T-VMEM pools:` lines (every 300 frames + summary at exit: peak per pool, per pool × kind peaks, placed
+      in main, failures, largest failed size).
+    - Mock fixes: payload handles reuse free slots (was an out-of-bounds write after 65,536 creates); `g_bytes` is a
+      live count (deferred destroys).
+  - `engine/app/route.h`: `osk_route_set_host_gpu_kb(kb)`: the host fills the `gpu_kb` route column from the pool
+    model (0 = unchanged).
+  - `scripts/stage_vita_vmem.sh build | manifest | usb /Volumes/<vita> | wifi-list` assembles and stages the merged
+    data set `~/OpenSK-Vita-data-vita2` (MANIFEST.txt: changed / slice / extra per pak).

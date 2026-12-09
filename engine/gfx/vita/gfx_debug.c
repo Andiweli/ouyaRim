@@ -154,13 +154,22 @@ void osk_gfx_audit(OskGfxAudit *out, int log_details) {
     memset(&a, 0, sizeof a);
     if (!g_gfx.initialised) { if (out) *out = a; return; }
     gfx_resource_audit(&a, log_details);
-    for (int i = 0; i < GFX_POOL_COUNT; i++) {
+    for (int i = 0; i < GFX_POOL_COUNT; i++) { /* T-VMEM: CDRAM2 folds into [0] (CDRAM) */
         const GfxPool *p = &g_gfx.pool[i];
-        a.pool_kb[i] = p->size >> 10;
-        a.pool_used_kb[i] = p->range.used_bytes >> 10;
-        a.pool_peak_kb[i] = p->range.peak_bytes >> 10;
-        a.pool_largest_free_kb[i] = gfx_range_largest_free(&p->range) >> 10;
+        if (!p->base) continue;
+        int k = i == GFX_POOL_MAIN ? 1 : 0;
+        u32 lf = gfx_range_largest_free(&p->range) >> 10;
+        a.pool_kb[k] += p->size >> 10;
+        a.pool_used_kb[k] += p->range.used_bytes >> 10;
+        a.pool_peak_kb[k] += p->range.peak_bytes >> 10;
+        if (lf > a.pool_largest_free_kb[k]) a.pool_largest_free_kb[k] = lf;
     }
+    a.cdram2_kb = g_gfx.pool[GFX_POOL_CDRAM2].size >> 10;
+    a.cdram2_used_kb = g_gfx.pool[GFX_POOL_CDRAM2].range.used_bytes >> 10;
+    a.frame_ring_peak_kb = (g_gfx.ring_peak + 1023) >> 10;
+    a.frame_ring_fail = g_gfx.ring_fail;
+    a.ui_kb = gfx_ui_image_kb();
+    a.os_free_cdram_kb = g_gfx.os_free_cdram_kb[1];
     for (int i = 0; i < GFX_DISPLAY_BUFFERS; i++)
         if (g_gfx.disp_mem[i].node != GFX_NONE)
             a.display_kb += g_gfx.pool[g_gfx.disp_mem[i].pool].nodes[g_gfx.disp_mem[i].node].size >> 10;
@@ -175,8 +184,8 @@ void osk_gfx_audit(OskGfxAudit *out, int log_details) {
     u32 used = a.pool_used_kb[0] + a.pool_used_kb[1];
     u32 known = a.tex_kb_cdram + a.tex_kb_main + a.mesh_kb_cdram + a.mesh_kb_main + a.synth_kb + a.terrain_kb_cdram +
                 a.terrain_kb_main + a.display_kb + a.rings_kb + a.depth_kb + a.frame_ring_kb + a.patcher_kb +
-                a.matblock_kb + a.pending_free_kb;
-    a.other_kb = used > known ? used - known : 0; /* in-flight stream allocations, font atlas, sky dome, defaults */
+                a.matblock_kb + a.pending_free_kb + a.ui_kb;
+    a.other_kb = used > known ? used - known : 0; /* in-flight stream allocations, font atlas, sky, defaults */
     a.scenes_per_frame = 1;
     a.depth_force_store = (g_gfx.dbg & OSK_GFX_DBG_DEPTH_FORCE_STORE) != 0;
     a.depth_force_load = 0;
@@ -194,6 +203,10 @@ void osk_gfx_audit(OskGfxAudit *out, int log_details) {
              a.tex_kb_cdram, a.tex_kb_main, a.mesh_kb_cdram, a.mesh_kb_main, a.terrain_kb_cdram, a.terrain_kb_main,
              a.synth_kb, a.display_kb, a.rings_kb, a.depth_kb, a.frame_ring_kb, a.patcher_kb, a.matblock_kb,
              a.pending_free_kb, a.other_kb);
+    GFX_LOGI("audit: T-VMEM CDRAM2 %u/%u KB, UI images %u KB (main), frame ring peak %u/%u KB per frame, frame ring "
+             "failures %u, OS free CDRAM after init %u KB",
+             a.cdram2_used_kb, a.cdram2_kb, a.ui_kb, a.frame_ring_peak_kb, g_gfx.ring_seg_size >> 10, a.frame_ring_fail,
+             a.os_free_cdram_kb);
     GFX_LOGI("audit: %u scene/frame, depth S8D24 tiled force store %u load %u (memory only touched on partial renders), "
              "colour A8B8G8R8 %u bpp, parameter buffer %u KB, vblank %u",
              a.scenes_per_frame, a.depth_force_store, a.depth_force_load, a.color_bpp, a.param_buffer_kb,

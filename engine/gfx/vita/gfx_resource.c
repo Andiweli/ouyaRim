@@ -1288,25 +1288,32 @@ void gfx_resource_audit(OskGfxAudit *a, int log_details) {
  * Riverwood bridge, 1.5 MB in the Whiterun meadow), deferred frees in flight and fragmentation headroom (1/32 of the
  * pools; the main pool keeps a large contiguous block for overflow). Terrain gets a fixed 5 MB (81 cells of OSKL ~ 2.8 MB measured on hardware), the rest is split 3:5
  * mesh : texture (first hardware run, bridge: 21 MB mesh, 35 MB texture resident). */
-#define GFX_BUDGET_SYNTH_KB (4u << 10)
-#define GFX_BUDGET_TERRAIN_MB 5u
 void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
+    /* T-VMEM: the secondary CDRAM pool is NOT counted. It is headroom for the residency overshoot (synthetic meshes,
+     * in-flight reads, deferred frees, shared-budget borrows) and for fragmentation, and keeps payloads out of the main
+     * pool. HOST pool model, new data set, 80 + 32 MB: 17-29 GPU alloc failures; + a 10 MB CDRAM2 with budgets grown from
+     * it: 132; + 5 or 10 MB CDRAM2 with these budgets: 0 (BENCHMARK_RESULTS T-VMEM). It also keeps the budgets equal
+     * on Vita3K (which reports 112 MB CDRAM free) and hardware. ux0:data/opensk/gfx_cdram2_budget (exists) counts it.
+     * A secondary pool under 4 MB (gfx_cdram2_off, or no free CDRAM) reserves the shortfall: 29 / 50 MB without it. */
+    SceIoStat st;
+    int count_cdram2 = sceIoGetstat("ux0:data/opensk/gfx_cdram2_budget", &st) >= 0;
     u32 total_kb = 0, used_kb = 0;
     for (int i = 0; i < GFX_POOL_COUNT; i++) {
+        if (i == GFX_POOL_CDRAM2 && !count_cdram2) continue;
         total_kb += g_gfx.pool[i].size >> 10;
         used_kb += g_gfx.pool[i].range.used_bytes >> 10;
     }
     u32 mb_max_kb = (GFX_MB_MAX_PAGES * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
     u32 mb_now_kb = (s_mb.page_count * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
-    u32 reserve_kb = (mb_max_kb - mb_now_kb) + GFX_BUDGET_SYNTH_KB + total_kb / 32;
-    u32 avail_kb = total_kb > used_kb + reserve_kb ? total_kb - used_kb - reserve_kb : 0;
-    u32 avail_mb = avail_kb >> 10;
-    u32 terr = GFX_BUDGET_TERRAIN_MB, rest = avail_mb > terr + 16 ? avail_mb - terr : 16;
-    *terrain_mb = terr;
-    *mesh_mb = rest * 3 / 8;
-    *texture_mb = rest - *mesh_mb;
-    GFX_LOGI("budgets: pools %u KB, gfx-held %u KB, reserve %u KB (material pages %u, synthetic %u, headroom %u) -> "
-             "mesh %u MB, texture %u MB, terrain %u MB",
-             total_kb, used_kb, reserve_kb, mb_max_kb - mb_now_kb, GFX_BUDGET_SYNTH_KB, total_kb / 32, *mesh_mb,
-             *texture_mb, *terrain_mb);
+    GfxBudgets b; /* gfx/gfx_alloc.h: same formula as the osk-sim pool model (T-VMEM) */
+    u32 cdram2_kb = g_gfx.pool[GFX_POOL_CDRAM2].size >> 10;
+    gfx_budgets_from_pools(total_kb, used_kb, mb_max_kb - mb_now_kb, cdram2_kb, &b);
+    *terrain_mb = b.terrain_mb;
+    *mesh_mb = b.mesh_mb;
+    *texture_mb = b.texture_mb;
+    GFX_LOGI("budgets: pools %u KB (CDRAM %u, main %u; CDRAM2 %u KB %s), gfx-held %u KB, reserve %u KB (material pages %u, synthetic %u, "
+             "headroom %u, CDRAM2 shortfall %u) -> mesh %u MB, texture %u MB, terrain %u MB",
+             total_kb, g_gfx.pool[GFX_POOL_CDRAM].size >> 10, g_gfx.pool[GFX_POOL_MAIN].size >> 10,
+             g_gfx.pool[GFX_POOL_CDRAM2].size >> 10, count_cdram2 ? "counted (gfx_cdram2_budget)" : "headroom, not counted", used_kb, b.reserve_kb, mb_max_kb - mb_now_kb, GFX_BUDGET_SYNTH_KB,
+             b.headroom_kb, b.cdram2_short_kb, *mesh_mb, *texture_mb, *terrain_mb);
 }

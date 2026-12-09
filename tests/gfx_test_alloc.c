@@ -107,7 +107,26 @@ static void test_handles(void) {
     CHECK(all == 16 && h.live == 16);
 }
 
+/* T-VMEM: the budget formula reproduces the HARDWARE log line of the 80 + 32 MB pools
+ * ("pools 114688 KB, gfx-held 14510 KB, reserve 9728 KB ... -> mesh 31 MB, texture 52 MB, terrain 5 MB"). */
+static void test_budgets(void) {
+    GfxBudgets b;
+    gfx_budgets_from_pools(114688, 14510, 2048, 10240, &b); /* 80 + 32 MB, 10 MB secondary CDRAM (uncounted) */
+    CHECK(b.reserve_kb == 9728 && b.cdram2_short_kb == 0);
+    CHECK(b.mesh_mb == 31 && b.texture_mb == 52 && b.terrain_mb == 5);
+    gfx_budgets_from_pools(114688, 14510, 2048, 0, &b); /* no secondary CDRAM: 4 MB more reserve */
+    CHECK(b.cdram2_short_kb == 4096 && b.reserve_kb == 9728 + 4096);
+    CHECK(b.mesh_mb == 29 && b.texture_mb == 50 && b.terrain_mb == 5);
+    gfx_budgets_from_pools(114688, 14510, 2048, 2048, &b); /* 2 MB: half the shortfall */
+    CHECK(b.cdram2_short_kb == 2048);
+    gfx_budgets_from_pools(114688 + 10240, 14510, 2048, 10240, &b); /* secondary CDRAM counted (gfx_cdram2_budget) */
+    CHECK(b.mesh_mb + b.texture_mb + b.terrain_mb > 31 + 52 + 5);
+    gfx_budgets_from_pools(1024, 4096, 2048, 0, &b); /* pools smaller than what is held: floor, never wraps */
+    CHECK(b.avail_kb == 0 && b.mesh_mb + b.texture_mb == 16);
+}
+
 int main(void) {
+    test_budgets();
     test_range();
     test_defer();
     test_handles();
