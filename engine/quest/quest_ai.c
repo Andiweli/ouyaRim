@@ -2406,7 +2406,24 @@ static int n_register_anim(OskScriptCall *c, void *u) {
             g->recv.aux == c->self.aux) { slot = (s32)i; break; }
         if (!g->name && slot < 0) slot = (s32)i;
     }
-    if (slot < 0) { c->ret = osk_script_bool(0); return OSK_SCRIPT_DONE; }
+    /* T-QUEST7: scripts rarely unregister, so a long session filled the table and every later registration failed without
+     * a word (MQ204: the Clear Skies words on the mountain never opened their triggers). Reuse a slot that can no longer
+     * matter: a dead sender's first, else the one delivered longest ago. */
+    if (slot < 0) {
+        f32 best = 0.f;
+        for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
+            const AiAnimReg *o = &qs->anim[i];
+            if (o->left > 0.f || anim_is_death(qs->anim_names[i])) continue;
+            f32 score = ref_dead(qs, o->sender) ? 1e9f + o->age : o->age > ANIM_FALLBACK ? o->age : 0.f;
+            if (score > best) best = score, slot = (s32)i;
+        }
+        if (slot < 0) {
+            OSK_LOGW("quest: animation event table full: %s on %08X not registered", name, sender);
+            c->ret = osk_script_bool(0);
+            return OSK_SCRIPT_DONE;
+        }
+        qs->ai_st.anim_evicted++;
+    }
     AiAnimReg *g = &qs->anim[slot];
     g->recv = c->self;
     g->sender = sender;

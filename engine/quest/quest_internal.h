@@ -82,7 +82,7 @@ typedef struct SceneRun {
 #define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
 #define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
-#define OSK_Q_ANIM_REGS 48
+#define OSK_Q_ANIM_REGS 96
 enum { AI_SRC_NONE = 0, AI_SRC_NPC = 1, AI_SRC_ALIAS = 2, AI_SRC_SCENE = 3 };
 typedef struct AiActor {
     u32 ref;            /* 0 = free */

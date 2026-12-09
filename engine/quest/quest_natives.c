@@ -325,6 +325,12 @@ static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
      * was disabled (cell pass, a property touch) only got OnCellLoad, so a Trigger-derived script never set its
      * targetRef (Trigger.OnLoad): MQ106's inn room trigger (0003fb03, enabled by stage 10) ignored the player and
      * stage 20 was never set. Refs not attached yet get OnLoad from their first attach. */
+    if (!dis && was && !(r->flags & (1u << 31)) && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref)) {
+        /* T-QUEST7: not attached yet and already loaded: no cell pass is coming, so attach now (OnInit, OnLoad). The
+         * Clear Skies words (MQ204, 000b39c1) are enabled in front of the player and play their shout from OnLoad. */
+        osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+        return 1;
+    }
     if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref))
         osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
     return 1;

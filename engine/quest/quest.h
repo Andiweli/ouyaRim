@@ -536,7 +536,7 @@ typedef struct OskQuestAiStats {
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;
     u32 trig_enter, trig_leave, trig_checks;
     u32 force_greets, hits;
-    u32 anim_regs, anim_events_emulated;
+    u32 anim_regs, anim_events_emulated, anim_evicted;
     u32 abstract_kills, activations, mounts;
     u32 update_us_max, update_us_last;
     u32 scene_pkg_blocking, scene_pkg_done;
