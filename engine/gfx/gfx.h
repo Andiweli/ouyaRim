@@ -157,6 +157,8 @@ typedef struct OskGfxExtraStats {
     u32 lod_cut_draws;       /* T-LODHOLE: object LOD draws with the cell-cut program twin (OskDrawItem.lod_cut) */
     u32 particle_draws;      /* T-PARTICLES: instanced particle draws (one per emitter batch, OskDrawItem.particles) */
     u32 particles_drawn;     /* T-PARTICLES: particle instances drawn */
+    u32 flips_missed;        /* cumulative: vblanks the panel showed an old frame because the next was not ready (display
+                                callback; the truth about dropped frames, unlike the game loop's frame time) */
     u32 particle_ring_fail;  /* T-PARTICLES: particle draws dropped because the frame ring was full */
     u32 sun_shade_draws;     /* T-CHARS3: actor draws with a shaded frame block (OskDrawItem.sun_shade) */
     u32 sun_shade_blocks;    /* T-CHARS3: shaded frame-block copies made this frame (<= 15, 1 KiB each) */

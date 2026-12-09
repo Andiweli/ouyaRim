@@ -182,6 +182,8 @@ typedef struct DisplayData {
     u32 width, height, pitch; /* T-M3: render size of this frame (the display scaler upscales to the panel) */
 } DisplayData;
 
+static volatile u32 s_flips_missed; /* display thread writes, stats read */
+
 static void display_callback(const void *data) {
     const DisplayData *d = (const DisplayData *)data;
     SceDisplayFrameBuf fb;
@@ -193,7 +195,14 @@ static void display_callback(const void *data) {
     fb.width = d->width;
     fb.height = d->height;
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    if (d->vblanks) sceDisplayWaitSetFrameBufMulti(d->vblanks);
+    if (d->vblanks) {
+        static int last_vc;
+        sceDisplayWaitSetFrameBufMulti(d->vblanks);
+        const int vc = sceDisplayGetVcount();
+        const int late = vc - last_vc - (int)d->vblanks;
+        if (last_vc && late > 0 && late < 60) s_flips_missed += (u32)late; /* longer gaps: loading, suspend */
+        last_vc = vc;
+    }
 }
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -888,6 +897,7 @@ void osk_gfx_end_frame(void) {
     d.pitch = g_gfx.disp_stride[g_gfx.back];
     sceGxmDisplayQueueAddEntry(g_gfx.disp_sync[g_gfx.front], g_gfx.disp_sync[g_gfx.back], &d);
     g_gfx_extra_building.wait_end_us = (u32)(gfx_time_us() - end_t0); /* T-P3 */
+    g_gfx_extra_building.flips_missed = s_flips_missed;
     g_gfx.front = g_gfx.back;
     g_gfx.back = (g_gfx.back + 1) % GFX_DISPLAY_BUFFERS;
 
