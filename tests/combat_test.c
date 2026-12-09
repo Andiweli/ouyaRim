@@ -259,6 +259,18 @@ static void test_registry(void) {
     u32 seen = 0;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) seen += osk_combatant_at(i) != NULL;
     CHECK(seen == OSK_COMBATANTS_MAX);
+    /* a full registry: actors standing here are registered once, not again every tick (40 here + stale hostiles) */
+    osk_combatants_reset();
+    for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) osk_combatant_add(0x20000 + i)->flags |= OSK_CBT_F_HOSTILE;
+    u32 registered = 0;
+    for (int t = 0; t < 20; t++) {
+        osk_combatants_update(1.f / 60.f, &g);
+        for (u32 i = 0; i < 40; i++) {
+            if (!osk_combatant_get(0x30000 + i)) registered++;
+            osk_combatant_add(0x30000 + i);
+        }
+    }
+    CHECK(registered == 40);
 }
 
 static double now_s(void) {

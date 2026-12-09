@@ -261,6 +261,8 @@ static OskCombatant s_cbt[OSK_COMBATANTS_MAX];
 
 void osk_combatants_reset(void) { memset(s_cbt, 0, sizeof s_cbt); }
 
+static u32 s_tick; /* osk_combatants_update calls */
+
 OskCombatant *osk_combatant_get(u32 ref) {
     if (!ref) return NULL;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++)
@@ -270,27 +272,40 @@ OskCombatant *osk_combatant_get(u32 ref) {
 
 OskCombatant *osk_combatant_add(u32 ref) {
     OskCombatant *c = osk_combatant_get(ref);
-    if (c || !ref) return c;
+    if (!ref) return NULL;
+    if (c) {
+        c->seen = s_tick;
+        return c;
+    }
     int pick = -1;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX && pick < 0; i++)
         if (!s_cbt[i].ref_id) pick = (int)i;
-    if (pick < 0) { /* evict: oldest untouched alive non-hostile, then any non-dead, then slot 0 */
-        f32 best = -1.f;
+    /* full: the one not seen for longest among the bystanders gone from this tick, then among all gone, then the bystanders, then all.
+     * (Evicting by last hit alone threw out actors standing here and registered them again every frame.) */
+    for (int pass = 0; pass < 4 && pick < 0; pass++) {
+        u32 best = 0;
         for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
             const OskCombatant *e = &s_cbt[i];
-            if (e->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT)) continue;
-            if (e->last_hit_t > best) { best = e->last_hit_t; pick = (int)i; }
+            const u32 age = s_tick - e->seen;
+            if (pass < 2 && age < 2) continue;
+            if (pass != 1 && pass != 3 && (e->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT))) continue;
+            if (pick < 0 || age > best) { best = age; pick = (int)i; }
         }
-        if (pick < 0) pick = 0;
     }
     c = &s_cbt[pick];
     memset(c, 0, sizeof *c);
     c->ref_id = ref;
     c->last_hit_t = 1e9f;
+    c->seen = s_tick;
     return c;
 }
 
+void osk_combatant_touch(OskCombatant *c) {
+    if (c) c->seen = s_tick;
+}
+
 void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
+    s_tick++;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
         OskCombatant *c = &s_cbt[i];
         if (!c->ref_id) continue;

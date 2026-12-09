@@ -148,11 +148,13 @@ typedef struct OskCombatant {
     f32 stagger_t;           /* seconds of stagger left */
     f32 last_hit_t;          /* seconds since last hit taken (combat timeout) */
     u32 hits_taken;
+    u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
 } OskCombatant;
 
 void osk_combatants_reset(void);
 OskCombatant *osk_combatant_get(u32 ref_id);             /* NULL when not registered */
-OskCombatant *osk_combatant_add(u32 ref_id);             /* existing or new (evicts the oldest alive non-hostile) */
+OskCombatant *osk_combatant_add(u32 ref_id);             /* existing or new (evicts the one not seen for longest, non-hostile first) */
+void osk_combatant_touch(OskCombatant *c);               /* still around this tick: not a candidate for eviction */
 /* Advances regen / timers of every combatant. */
 void osk_combatants_update(f32 dt, const OskCombatGmst *g);
 u32 osk_combatants_count(void);

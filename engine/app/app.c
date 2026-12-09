@@ -1454,7 +1454,10 @@ static void cb_essential(OskCombatant *c) {
  * WEAP (else race unarmed damage), One-handed skill DNAM[0]; hostility comes from osk_quest_actor_hostile (below). */
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     OskCombatant *c = osk_combatant_get(ref);
-    if (c) return c;
+    if (c) {
+        osk_combatant_touch(c);
+        return c;
+    }
     c = osk_combatant_add(ref);
     if (!c) return NULL;
     OskRecNpc n;
