@@ -69,6 +69,8 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.particle_draws = g_gfx_extra.particle_draws;
     out.particles_drawn = g_gfx_extra.particles_drawn;
     out.particle_ring_fail = g_gfx_extra.particle_ring_fail;
+    out.sun_shade_draws = g_gfx_extra.sun_shade_draws;
+    out.sun_shade_blocks = g_gfx_extra.sun_shade_blocks;
     return &out;
 }
 
@@ -490,6 +492,27 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
 
 static int s_frame_bound;
 static OskShFrame s_frame_cpu; /* this frame's frame block in cached memory (T-CPU60: file scope, built before pass B) */
+static const OskShFrame *s_bound_frame; /* T-CHARS3: frame block currently bound (the frame's own or a shaded copy) */
+/* T-CHARS3: per frame, frame-block copies with OSK_F_SUN_COLOR scaled for actors in shade (OskDrawItem.sun_shade), one
+ * per quantised level 1..15 (17 shade units each), made on first use. Every program reading the sun (diffuse, soft
+ * light, specular) then sees the dimmed sun; nothing else in the block changes. */
+static OskShFrame *s_shade_ub[16];
+
+static const OskShFrame *shaded_frame(const OskShFrame *base, u8 shade) {
+    u32 q = (shade + 8u) / 17u;
+    if (!q || !base) return base;
+    if (!s_shade_ub[q]) {
+        OskShFrame *f = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
+        if (!f) return base;
+        memcpy(f, &s_frame_cpu, sizeof *f);
+        const f32 k = 1.0f - (f32)q * (1.0f / 15.0f);
+        for (int i = 0; i < 3; i++) f->v[OSK_F_SUN_COLOR][i] *= k;
+        s_shade_ub[q] = f;
+        g_gfx_extra_building.sun_shade_blocks++;
+    }
+    g_gfx_extra_building.sun_shade_draws++;
+    return s_shade_ub[q];
+}
 static OskDrawBlockFrame s_dbf; /* T-V3: this frame's inputs of the per-draw block (gfx_drawblock.h) */
 static inline void copy_block(f32 *dst, const f32 *src, u32 nvec);
 
@@ -555,9 +578,15 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         if (!(g_gfx.bind_filter & 2u) || !s_frame_bound) {
             sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
             sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+            s_bound_frame = frame_ub;
             g_gfx.cur_mat_ub = NULL;
         }
         s_frame_bound = 1;
+    }
+    if (frame_ub != s_bound_frame) { /* T-CHARS3: an actor in shade (or back to the frame's own block) */
+        sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+        sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
+        s_bound_frame = frame_ub;
     }
     set_state(d->state | s_state_or);
     const void *mat_ub = d->mat_ub;
@@ -605,6 +634,7 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
     OskRenderStats *st = &g_gfx.stats_building;
+    if (it->sun_shade) frame_ub = shaded_frame(frame_ub, it->sun_shade); /* T-CHARS3 */
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
@@ -1375,6 +1405,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         if (!blk_fresh) drawblock_frame(&s_frame_cpu);
     }
     s_frame_bound = 0;
+    s_bound_frame = NULL;
+    memset(s_shade_ub, 0, sizeof s_shade_ub); /* T-CHARS3: shaded copies live in this frame's ring */
     int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     const u32 dbg = g_gfx.dbg; /* E5 attribution variants (0 in normal play) */

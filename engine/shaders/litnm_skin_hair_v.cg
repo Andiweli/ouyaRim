@@ -1,0 +1,5 @@
+/* T-CHARS3: litnm_skin_v for tangent-space normal-mapped HAIR layers (hair tint, inc_litnm_vert.cg OSK_HAIR).
+ * Pair with litnm_f. */
+#define OSK_SKIN 1
+#define OSK_HAIR 1
+#include "inc_litnm_vert.cg"

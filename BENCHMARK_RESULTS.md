@@ -5323,3 +5323,47 @@ draws a rect meter. The "not available" hint is gone. No EMULATOR or HARDWARE ca
   exist yet.
 - Destruction XP is paid on cast, not on hit.
 - Levelled lists still use level 1.
+
+## 2026-12-09 — T-CHARS3: characters up close: face/neck seam, head tracking, hair tint (HOST + EMULATOR; HARDWARE pending)
+Branch t3/fix-character-rendering-1. Data: ~/OpenSK-Vita-data-glitch2 (full + chars2 actor paks + introvis
+overlays). The emulator used a private pak folder ux0:data/opensk_chars3 (symlinks) with `--temp-data`
+data_root.txt and capture.txt at the market pose `24385 -6900 -3290 180 -4 12 81A world=1A26F`, with window shots at
+104 s. Shots are in ~/OpenSK-Vita-shots/chars3/ and are not in the repo. Pixel means are taken from the
+1920×1152 window shot.
+
+| defect | cause | fix | evidence | status |
+|---|---|---|---|---|
+| Dark grey face above a bright, warm neck and collar (T-GLITCH2 market NPC Carlotta 0x1A675) | Not textures, normals, tint or a shader term: the head and body programs match Skyrim's FaceGen/SkinTint maths. With no shadows, the noon sun (×2.70 HDR scale) still lit every upward-facing part (neck base, collar, shoulders) of an NPC under her stall roof, while the vertical face, facing away from the sun, got ambient only. In Skyrim the shadow map puts the whole actor in shade. | Per-actor sun visibility: 2 collision rays toward the sun (head and chest) for visible exterior actors, every 6 frames (staggered), eased at 3/s. `OskDrawItem.sun_shade` makes gfx_submit bind a copy of the frame block with the sun scaled (15 levels, cached per frame). No shader change. A/B: `<pak folder>actor_sun_off` or `ux0:data/opensk/actor_sun_off.txt`; HOST: `OSK_ACTOR_SUN_OFF=1`. | HOST osk-sim market: 0x1A675 sun_vis 0.00 (hits 2); 3 of 19 NPCs shaded. EMULATOR A/B (`chars3_off` vs `chars3_on`): collar 136/112/96 → 36/34/30, face 40/39/37 → 31/32/30 (the seam ratio goes from 3.4× to 1.1×). | FIXED (0295107) |
+| No head tracking (T-INTROVIS #8) | Only A1's yaw-only turn while talking or facing | Neck and head look-at with yaw and pitch: exact two-joint split (neck 40%, head the rest), 70° turn limit, a target beyond 110° is dropped, pitch +26° / −34°, speed-limited easing. Targets by priority: SetHeadTracking(false) (none) > script SetLookAt > combat target > dialogue partner > scene line addressee > bystanders look at a scene speaker > MODE_FACE > the player within 330 units in front, in 3–8 s attention phases. Papyrus Actor.SetHeadTracking / SetLookAt / ClearLookAt go through `OskQuestWorldFns.look_at`. Scene lines are drained from dialogue (`osk_dialogue_drain_scene_lines`) into `osk_actors_note_speech`. | HOST market: 0x1A675 look target 0x14 (player), w 1.00; stats `head_tracking`. EMULATOR: she turns to the camera. | DONE (7327dda) |
+| Normal-mapped hair layers untinted: grey hair cap over the forehead, grey strands at the shoulders | abi_pair gave the hair tint only to the vertex-lit path; tangent-NM alpha-blended HAIR layers (shells, hairlines: 3,122 of 4,754 NPC hair materials) fell back to litnm_skin_v | New `litnm_skin_hair_v` / `_pl2_v` (inc_litnm_vert OSK_HAIR): the vertex colour becomes lerp(1, tint, vc.g), as in lit_skin_hair_v. A/B: `gfx_hairnm_off`. | EMULATOR `chars3_on` vs `chars3_hair`: forehead cap 41/40/37 → 12/11/10, shoulder strands 30/32/28 → 12/12/10 (emu_hair_ab.png) | FIXED (207d87b) |
+| Hair untinted on the slice and full data (T-INTROVIS #3) | ~/OpenSK-Vita-data{,-full}/actors_npc.osk: 0 of 4,754 HAIR materials carry v1.6 tint bytes; chars2 has all 4,754. actor_records.osk in the slice and full sets has 56 B NPCA rows (no QNAM skin or HCLF hair colour); introvis has 64 B rows. | Data only: stage the paks listed below | `hairtint` / `npca` pak scans (HOST) | data fix (stage) |
+| Beast races and 10 creature skeletons never spawn | No anim set for their skeleton .hkx: 1,407 placements rejected (falmer 297, draugr `skeletons.hkx` 200, frostbite spider 175, dwarven spider 169, skeever 154, unidentified 109, dwarven sphere 79, chaurus 64, Khajiit/Argonian `skeletonbeast.hkx` 41, hagraven 21) | — (converter: anims.osk + kSetDescs entries) | HOST osk-sim init log | OPEN |
+| Shaded NPCs read dark and cyan-grey (face 31/32/30) | Ambient-only lighting under a roof; the DALC is cyan sky light (T-LIGHT) | — | EMULATOR | OPEN (T-LIGHT) |
+
+- **Frame cost.**
+  - Sun visibility:
+    - CPU: 2 rays per visible exterior actor every 6 frames. HOST market: 438 rays in 300 frames (1.5 per frame).
+      PREDICTED < 0.05 ms on the Vita.
+    - GPU: no shader change. At most 15 cached 1 KiB frame-block copies plus a uniform-buffer rebind per shaded
+      draw; 3 actors at the market. PREDICTED ≈ 0.
+  - Head tracking: per looking actor, one target pick plus two subtree rotations (≤ 99 bones). PREDICTED < 0.01 ms
+    each.
+  - Hair: gxpstat shows litnm_skin_hair_v 107 vs litnm_skin_v 106 instructions, and _pl2_v 161 vs 155. The fragment
+    program is unchanged. PREDICTED negligible (~1k hair vertices per head).
+  - Not measured on HARDWARE yet.
+- **Paks to stage** (slice ux0:data/opensk and full ux0:data/opensk_full):
+  - ~/OpenSK-Vita-data-chars2/actors_npc.osk: 192,640,348 B.
+  - ~/OpenSK-Vita-data-chars2/actors_npc_tex.osk: 181,128,170 B (facetint, detail and subsurface textures).
+  - ~/OpenSK-Vita-data-introvis/actor_records.osk: 1,565,847 B.
+  - ~/OpenSK-Vita-data-introvis/actors_npc_fix.osk (11,224,679 B) and actors_npc_fix_tex.osk (16,061,822 B).
+  - The three introvis paks are already on the slice set (HARDWARE 9514802). The two chars2 paks need USB.
+- **HARDWARE (lead):** pose file bench/matrix/chars3_matrix.txt (`shots 1`, market_npcs + market_face,
+  variant actors_off).
+
+  ```
+  OSK_DATA=~/OpenSK-Vita-data-chars2 scripts/stage_vita_hw.sh /Volumes/<vita> --no-routes --pak actors_npc.osk --pak actors_npc_tex.osk
+  scripts/vita_auto.sh --no-routes --file "gpu_matrix.txt=$(cat bench/matrix/chars3_matrix.txt)" --tag chars3
+  scripts/vita_auto.sh --no-build --no-routes --file "gpu_matrix.txt=$(cat bench/matrix/chars3_matrix.txt)" \
+      --file actor_sun_off.txt=1 --file gfx_hairnm_off=1 --tag chars3_off
+  ```
+- **HOST:** ctest 74/74. Vita build passes.

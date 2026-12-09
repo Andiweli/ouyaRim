@@ -1344,6 +1344,7 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
     it->sort_key = key;
     it->mesh = mesh;

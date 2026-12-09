@@ -1,0 +1,8 @@
+# T-CHARS3 HARDWARE look + cost: Whiterun market NPCs (Carlotta 0x1A675 under her stall roof: sun visibility 0) and a
+# close-up 120 units from her face. shots 1 = pass 0 saves shot_6PPVV.bmp per pose / variant. A/B: a second run with
+# --file actor_sun_off.txt=1 (every actor fully sunlit, the pre-T-CHARS3 look). See BENCHMARK_RESULTS T-CHARS3.
+shots 1
+samples 16
+pose market_npcs 24385 -6900 -3290 180 -4 12 81A world=1A26F
+pose market_face 24385 -6968 -3290 180 -2 12 81A world=1A26F
+variants actors_off

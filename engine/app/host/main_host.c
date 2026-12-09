@@ -794,6 +794,16 @@ int main(int argc, char **argv) {
                 printf("actor %08x npc %08x pos %.0f %.0f %.0f heading %.0f deg world %08x cell %08x\n", as[k].ref_id,
                        as[k].npc_id, (double)as[k].pos[0], (double)as[k].pos[1], (double)as[k].pos[2],
                        (double)(as[k].heading * 57.29578f), as[k].world, as[k].cell);
+            for (u32 k = 0; k < 256; k++) { /* T-CHARS3: sun visibility + head tracking of the loaded actors */
+                OskActorInfo ai;
+                if (!osk_actors_debug_info(k, &ai)) continue;
+                printf("actor %08x sun_vis %.2f hits %u look yaw %.2f pitch %.2f w %.2f target %08x\n", ai.ref_id,
+                       (double)ai.sun_vis, ai.sun_hits, (double)ai.look_yaw, (double)ai.look_pitch, (double)ai.look_w,
+                       ai.look_target);
+            }
+            const OskActorStats *ast = osk_actors_stats();
+            printf("actors: head tracking %u, sun rays %u (total), sun-shaded actors %u\n", ast->head_tracking, ast->sun_rays,
+                   ast->sun_shaded);
         }
         if (getenv("OSK_GROUND_AUDIT")) { /* actor feet vs walkable surface (OskActorStats ground_*) */
             static u32 gc, gs, gf;

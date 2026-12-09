@@ -331,6 +331,7 @@ u32 osk_magic_fx_build_draws(const OskFrameView *v, OskDrawList *out) {
             OskDrawItem *it = &out->items[out->count++];
             memset(it->tint, 0, sizeof it->tint);
             memset(it->actor_tint, 0, sizeof it->actor_tint);
+            it->sun_shade = 0; /* T-CHARS3 */
             it->lod_cell_mask = 0;
             it->sort_key = sort_key(dist, v);
             it->mesh = g;

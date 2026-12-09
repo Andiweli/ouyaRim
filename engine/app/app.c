@@ -42,6 +42,7 @@
 #include "grass/grass.h"
 #include "fx/particles.h"
 #include "platform/file.h"
+#include "platform/platform.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
@@ -1098,6 +1099,19 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         ac.data_root = A.cfg.data_root;
         ac.world_form_id = A.cfg.world_form_id;
         osk_actors_init(&ac);
+        { /* T-CHARS3 A/B: "<data_root>actor_sun_off" or "ux0:data/opensk/actor_sun_off.txt" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
+            char path[512];
+            snprintf(path, sizeof path, "%sactor_sun_off", A.cfg.data_root ? A.cfg.data_root : "");
+            FILE *f = fopen(path, "rb");
+            int off = f != NULL;
+            if (f) fclose(f);
+            snprintf(path, sizeof path, "%sactor_sun_off.txt", osk_data_root()); /* HARDWARE: vita_auto --file trigger */
+            if (!off && (f = fopen(path, "rb")) != NULL) { off = 1; fclose(f); }
+            const char *ev = getenv("OSK_ACTOR_SUN_OFF");
+            if (ev && atoi(ev) != 0) off = 1;
+            osk_actors_set_sun_probe(!off);
+            OSK_LOGI("app: T-CHARS3 actor sun visibility %s", off ? "OFF (actor_sun_off)" : "on");
+        }
         return;
     }
     OSK_ZONE_BEGIN("actors");
@@ -2046,6 +2060,17 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
     *cell = DR.interior ? DR.interior_cell : 0;
     return 1;
 }
+/* T-CHARS3: Papyrus SetLookAt / ClearLookAt / SetHeadTracking -> actor head tracking (non-actor targets: their
+ * placed / moved position). */
+static void q3_look_at(void *user, u32 actor, u32 target, int mode) {
+    (void)user;
+    if (mode >= 2) { osk_actors_set_head_tracking(actor, mode == 3); return; }
+    f32 p[3];
+    u32 w = 0, c = 0;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    int have = target && target != 0x14u && qs && osk_quest_ref_position(qs, target, p, &w, &c);
+    osk_actors_set_look_at(actor, mode == 1 ? target : 0, have ? p : NULL);
+}
 static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
     (void)user;
     const OskQuestSys *qs = osk_quest_app_sys();
@@ -2504,7 +2529,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
         osk_world_set_ref_state_fn(app_ref_state, NULL);
         osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         memset(&Q3, 0, sizeof Q3);
@@ -2542,6 +2567,12 @@ static void quest_step(f32 dt, const OskInput *in) {
     { /* A1: the speaker stops its package and faces the player (head + body) until the conversation ends */
         const OskDialogueView *dv = osk_dialogue_active() ? osk_dialogue_view() : NULL;
         osk_actors_set_talking(dv ? dv->speaker : 0, A.player.pos);
+    }
+    { /* T-CHARS3: scene lines -> head tracking (the speaker addresses its partner, bystanders look at it) */
+        u32 sp[8];
+        f32 sec[8];
+        u32 n = osk_dialogue_drain_scene_lines(sp, sec, 8);
+        for (u32 i = 0; i < n; i++) osk_actors_note_speech(sp[i], sec[i], A.player.pos);
     }
 }
 
@@ -2919,6 +2950,7 @@ static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *s
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;

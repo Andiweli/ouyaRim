@@ -1,0 +1,5 @@
+/* T-CHARS3: litnm_skin_hair_v + 2 per-pixel / 2 per-vertex point lights. Pair with litnm_pl2_f. */
+#define OSK_SKIN 1
+#define OSK_HAIR 1
+#define OSK_PL2 1
+#include "inc_litnm_vert.cg"

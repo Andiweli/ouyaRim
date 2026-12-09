@@ -549,6 +549,23 @@ static int a_unequip_item(OskScriptCall *c, void *u) {
     if (item && qs->itf.equip) qs->itf.equip(qs->itf.user, sref(qs, c), item, 0);
     return done(c);
 }
+/* T-CHARS3: head tracking (the actor module turns the NPC's head / neck). */
+static int a_set_look_at(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 t = aref(qs, c, 0);
+    if (qs->wf.look_at && t) qs->wf.look_at(qs->wf.user, sref(qs, c), t, 1);
+    return done(c);
+}
+static int a_clear_look_at(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    if (qs->wf.look_at) qs->wf.look_at(qs->wf.user, sref(qs, c), 0, 0);
+    return done(c);
+}
+static int a_set_head_tracking(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    if (qs->wf.look_at) qs->wf.look_at(qs->wf.user, sref(qs, c), 0, ab(c, 0, 1) ? 3 : 2);
+    return done(c);
+}
 static int r_remove_all_items(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 to = c->argc > 0 && c->args[0].type == OSK_SCR_T_OBJECT ? c->args[0].v.u : 0; /* akTransferTo */
@@ -1049,7 +1066,8 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "Activate", r_activate}, {"ObjectReference", "AddItem", r_add_item},
     {"ObjectReference", "RemoveItem", r_remove_item}, {"ObjectReference", "GetItemCount", r_item_count},
     {"ObjectReference", "RemoveAllItems", r_remove_all_items}, {"Actor", "EquipItem", a_equip_item},
-    {"Actor", "UnequipItem", a_unequip_item},
+    {"Actor", "UnequipItem", a_unequip_item}, {"Actor", "SetLookAt", a_set_look_at},
+    {"Actor", "ClearLookAt", a_clear_look_at}, {"Actor", "SetHeadTracking", a_set_head_tracking},
     {"ObjectReference", "PlayAnimationAndWait", p_anim_bool}, {"ObjectReference", "PlayAnimation", p_anim_bool},
     {"ObjectReference", "PlayGamebryoAnimation", p_anim_bool}, {"Actor", "PlayIdle", p_anim_bool},
     {"Actor", "GetActorValue", a_get_av}, {"Actor", "SetActorValue", a_set_av}, {"Actor", "ModActorValue", a_mod_av},

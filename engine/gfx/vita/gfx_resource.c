@@ -101,6 +101,7 @@ typedef struct GfxMatAnimSlot {
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
 static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
 static u32 s_anim_init, s_anim_live, s_anim_full_logged, s_anim_off;
+static u32 s_hairnm_off;  /* T-CHARS3 A/B: ux0:data/opensk/gfx_hairnm_off = normal-mapped hair untinted (pre-T-CHARS3) */
 static u32 s_glowmap_off; /* T-INTROVIS A/B: ux0:data/opensk/gfx_glowmap_off = uniform EMIT (pre-T-INTROVIS look) */
 static f32 s_anim_clock;
 
@@ -169,6 +170,8 @@ void gfx_actorshade_init(void) {
     if (sceIoGetstat("ux0:data/opensk/gfx_eyeenv_off", &st) >= 0) g_gfx_actorshade_flags |= OSK_GFX_ACTORSHADE_NO_EYE;
     s_glowmap_off = sceIoGetstat("ux0:data/opensk/gfx_glowmap_off", &st) >= 0;
     GFX_LOGI("T-INTROVIS glow maps %s", s_glowmap_off ? "OFF (gfx_glowmap_off)" : "on");
+    s_hairnm_off = sceIoGetstat("ux0:data/opensk/gfx_hairnm_off", &st) >= 0;
+    GFX_LOGI("T-CHARS3 normal-mapped hair tint %s", s_hairnm_off ? "OFF (gfx_hairnm_off)" : "on");
     GFX_LOGI("T-CHARS2 skin soft light + specular %s, eye env map %s",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS) ? "OFF (gfx_skinss_off)" : "on",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_EYE) ? "OFF (gfx_eyeenv_off)" : "on");
@@ -342,6 +345,9 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
             *fs = at ? "lit_at_f" : "lit_f";
             return;
         }
+        /* T-CHARS3: normal-mapped HAIR layers (alpha-blended shells / hairlines: 3122 of 4754 NPC hair materials)
+         * tint too; they drew the bare grey texture over the tinted alpha-tested strands */
+        if (nm && osk_actorshade_hair_tinted(m) && !s_hairnm_off) { *vs = "litnm_skin_hair_v"; *fs = "litnm_f"; return; }
         if (msn) { *vs = "litnm_skin_msn_v"; *fs = "litnm_f"; return; }
         *vs = nm ? "litnm_skin_v" : "lit_skin_v";
         *fs = nm ? "litnm_f" : (at ? "lit_at_f" : "lit_f");
@@ -380,6 +386,7 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_f"; }
     /* T-CHARS actor programs */
     else if (!strcmp(vs, "lit_skin_hair_v")) *pvs = "lit_skin_hair_pl4_v";
+    else if (!strcmp(vs, "litnm_skin_hair_v")) { *pvs = "litnm_skin_hair_pl2_v"; *pfs = "litnm_pl2_f"; }
     else if (!strcmp(vs, "litnm_skin_msn_v")) {
         *pvs = "litnm_skin_msn_pl2_v";
         *pfs = !strcmp(fs, "litnm_facegen_f") ? "litnm_facegen_pl2_f" : "litnm_pl2_f";

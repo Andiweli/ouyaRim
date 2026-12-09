@@ -98,6 +98,8 @@ const OskDialogueView *osk_dialogue_view(void);
 /* Chooses topic i of the current list (same as moving the selection and confirming). */
 int osk_dialogue_choose(u32 index);
 void osk_dialogue_stats(OskDialogueStats *out);
+/* T-CHARS3: scene lines started since the last call (heard or not): speaker ref + line seconds. Feeds head tracking. */
+u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap);
 
 /* Helpers (also used by tools/tests). */
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */

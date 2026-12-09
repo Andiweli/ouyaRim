@@ -72,6 +72,9 @@ typedef struct OskDrawItem {
     u16 lod_cell_mask;    /* v1.9: covered cells of an L4 object block with a validated cell table. Zero = whole draw.
                            * Submit expands this compact command after per-mesh LOD selection into <=8 contiguous
                            * uncovered index runs, using the normal program. Exclusive with lod_cut / bones. */
+    u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
+                           * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
+                           * draw. Producers zero it. */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #ifdef __vita__
 OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
