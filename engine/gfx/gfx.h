@@ -150,6 +150,14 @@ typedef struct OskGfxExtraStats {
     u32 particle_ring_fail;  /* T-PARTICLES: particle draws dropped because the frame ring was full */
     u32 sun_shade_draws;     /* T-CHARS3: actor draws with a shaded frame block (OskDrawItem.sun_shade) */
     u32 sun_shade_blocks;    /* T-CHARS3: shaded frame-block copies made this frame (<= 15, 1 KiB each) */
+    /* T-NEON */
+    u32 cpu_skin_draws;      /* skinned draws executed on CPU (NEON) -> static uDraw[8] programs */
+    u32 cpu_skin_verts;      /* vertices skinned on CPU this frame */
+    u32 cpu_skin_us;         /* wall time (us) of the parallel NEON CPU skinning pass */
+    u32 cpu_skin_fallback;   /* eligible draws that fell back to GPU skinning (ring or block cap) */
+    u32 cpu_skin_ring_kb;    /* peak per-frame CPU-skinning ring usage (KiB) since init */
+    u32 actor_pl_culled;     /* skinned actor draws spared _pl2/_pl4 variants by conservative sphere test */
+    u32 fast_frag_draws;     /* draws using trimmed *_fast_f normal-map fragment twins */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -299,6 +307,13 @@ void osk_gfx_set_at_prepass(int mode); /* 0 off, 1 late, 2 early */
 void osk_gfx_set_at_order(int on);
 void osk_gfx_set_nm_lod(f32 px);
 void osk_gfx_talpha_defaults(void);
+/* T-NEON runtime toggles (all default OFF; ux0:data/opensk/<name>.txt + env OSK_<NAME>):
+ * - actor_pl_cull.txt / OSK_ACTOR_PL_CULL: conservative sphere culling for skinned actors vs point lights.
+ * - cpu_skin.txt / OSK_CPU_SKIN: ARM NEON job-worker CPU skinning into a 4.5 MiB uncached MAIN ring (0 B CDRAM).
+ * - fast_frag.txt / OSK_FAST_FRAG: trimmed *_fast_f normal-map fragment twins (drops redundant normalize()). */
+void osk_gfx_set_actor_pl_cull(int on);
+void osk_gfx_set_cpu_skin(int on);
+void osk_gfx_set_fast_frag(int on);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

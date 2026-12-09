@@ -65,6 +65,7 @@ static int build_variant(int idx, u32 f) {
     if (f & OSK_GFX_DBG_NO_SPECULAR) {
         swap_name(vs, "litnm_spec_v", "litnm_v");
         swap_name(fs, "litnm_spec_f", "litnm_f");
+        swap_name(fs, "litnm_spec_fast_f", "litnm_fast_f");
     }
     if (f & OSK_GFX_DBG_NO_NORMALMAP) { /* NM layouts carry everything the per-vertex lit programs read */
         swap_name(vs, "litnm_v", "lit_v");
@@ -75,6 +76,9 @@ static int build_variant(int idx, u32 f) {
         swap_name(fs, "litnm_f", "lit_f");
         swap_name(fs, "litnm_spec_f", "lit_f");
         swap_name(fs, "litnm_pl2_f", "lit_f");
+        swap_name(fs, "litnm_fast_f", "lit_f");
+        swap_name(fs, "litnm_spec_fast_f", "lit_f");
+        swap_name(fs, "litnm_pl2_fast_f", "lit_f");
     }
     int discard = p->discard;
     if (f & OSK_GFX_DBG_NO_DISCARD) {

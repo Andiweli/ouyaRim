@@ -59,7 +59,7 @@ typedef struct Registered {
     SceGxmShaderPatcherId id;
 } Registered;
 
-static Registered s_reg[128];
+static Registered s_reg[160];
 static u32 s_reg_count;
 static GfxProgram s_prog[GFX_MAX_PROGRAMS];
 
@@ -376,6 +376,7 @@ int gfx_program_inst_q(int idx, int lazy) {
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far[GFX_MAX_PROGRAMS];
 static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
+static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
 
 static int twin_get(const char *vs, const char *fs, int layout, int blend) {
     return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
@@ -428,7 +429,9 @@ int gfx_program_nm_far(int idx) {
     if (!p || !p->used) return -1;
     if (!s_nm_far[idx]) {
         const char *vs = NULL;
-        if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") || !strcmp(p->fname, "litnm_pl2_f"))) {
+        if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") ||
+                       !strcmp(p->fname, "litnm_pl2_f") || !strcmp(p->fname, "litnm_fast_f") ||
+                       !strcmp(p->fname, "litnm_spec_fast_f") || !strcmp(p->fname, "litnm_pl2_fast_f"))) {
             if (!strcmp(p->vname, "litnm_v") || !strcmp(p->vname, "litnm_spec_v")) vs = "lit_v";
             else if (!strcmp(p->vname, "litnm_pl2_v")) vs = "lit_pl4_v";
         }
@@ -462,6 +465,62 @@ int gfx_program_cut_q(int idx, int lazy) {
     if (!p || !p->used) return -1;
     if (!s_cut[idx] && !lazy) return -2;
     return gfx_program_cut(idx);
+}
+
+/* T-NEON: trimmed *_fast_f fragment twins (same vertex program, layout and blend; drops redundant normalize()). */
+int gfx_program_fast_frag(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_fast_frag[idx]) {
+        static const char *const k[][2] = {
+            {"litnm_f", "litnm_fast_f"},
+            {"litnm_spec_f", "litnm_spec_fast_f"},
+            {"litnm_pl2_f", "litnm_pl2_fast_f"},
+            {"litnm_tint_f", "litnm_tint_fast_f"},
+            {"litnm_facegen_f", "litnm_facegen_fast_f"},
+            {"litnm_tint_ss_f", "litnm_tint_ss_fast_f"},
+            {"litnm_facegen_ss_f", "litnm_facegen_ss_fast_f"},
+        };
+        int t = -1;
+        for (unsigned i = 0; p->abi && i < OSK_ARRAY_COUNT(k); i++)
+            if (!strcmp(p->fname, k[i][0])) {
+                t = twin_get(p->vname, k[i][1], p->layout, p->blend);
+                break;
+            }
+        s_fast_frag[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_fast_frag[idx] > 0 ? s_fast_frag[idx] - 1 : -1;
+}
+
+int gfx_program_fast_frag_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_fast_frag[idx] && !lazy) return -2;
+    return gfx_program_fast_frag(idx);
+}
+
+/* T-NEON: static uDraw[8] twin (GFX_VL_STATIC_NM, 24 B/vert) for non-MSN, non-PL skinned programs. */
+int gfx_program_cpuskin(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_cpuskin[idx]) {
+        const char *vs = NULL;
+        if (p->abi && p->layout == GFX_VL_SKINNED) {
+            if (!strcmp(p->vname, "litnm_skin_v") || !strcmp(p->vname, "litnm_skin_hair_v")) vs = "litnm_v";
+            else if (!strcmp(p->vname, "lit_skin_v") || !strcmp(p->vname, "lit_skin_hair_v")) vs = "lit_v";
+        }
+        int t = vs ? twin_get(vs, p->fname, GFX_VL_STATIC_NM, p->blend) : -1;
+        if (t >= 0 && !gfx_program(t)->draw.param) t = -1;
+        s_cpuskin[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_cpuskin[idx] > 0 ? s_cpuskin[idx] - 1 : -1;
+}
+
+int gfx_program_cpuskin_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_cpuskin[idx] && !lazy) return -2;
+    return gfx_program_cpuskin(idx);
 }
 
 /* T-P4: programs the slice creates during play, made at init instead. Lazy creation happens inside mesh_create, i.e.
@@ -571,6 +630,17 @@ static void programs_prewarm(void) {
             if (fp >= 0) far++;
             if (fp >= 0 && gfx_program_inst(fp) >= 0) twins++;
             if (gfx_program_cut(pi) >= 0) cut++; /* T-LODHOLE */
+            if (g_gfx.fast_frag) { /* T-NEON fast_frag prewarm (+ its instanced twin) */
+                int ff = gfx_program_fast_frag(pi);
+                if (ff >= 0) {
+                    made++;
+                    if (gfx_program_inst(ff) >= 0) twins++;
+                }
+            }
+            if (g_gfx.cpu_skin) { /* T-NEON cpu_skin static uDraw twin prewarm */
+                int base = g_gfx.fast_frag && gfx_program_fast_frag(pi) >= 0 ? gfx_program_fast_frag(pi) : pi;
+                if (gfx_program_cpuskin(base) >= 0) made++;
+            }
         }
         /* T-V3 A/B run (gfx_vs_legacy): the legacy twins are what will be drawn */
         const char *lv = (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) ? gfx_dbg_legacy_vs(k_prewarm[i].vs) : NULL;
@@ -607,4 +677,10 @@ void gfx_programs_shutdown(void) {
     }
     for (u32 i = 0; i < s_reg_count; i++) sceGxmShaderPatcherUnregisterProgram(g_gfx.patcher, s_reg[i].id);
     s_reg_count = 0;
+    memset(s_at_depth, 0, sizeof s_at_depth);
+    memset(s_at_colour, 0, sizeof s_at_colour);
+    memset(s_nm_far, 0, sizeof s_nm_far);
+    memset(s_cut, 0, sizeof s_cut);
+    memset(s_cpuskin, 0, sizeof s_cpuskin);
+    memset(s_fast_frag, 0, sizeof s_fast_frag);
 }

@@ -1,0 +1,5 @@
+/* T-NEON fast_frag twin of litnm_facegen_ss_f (drops per-pixel normal and half-vector normalize). */
+#define OSK_FACEGEN 1
+#define OSK_SS 1
+#define OSK_FAST_FRAG 1
+#include "inc_litnm_frag.cg"

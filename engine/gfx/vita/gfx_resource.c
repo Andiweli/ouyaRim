@@ -754,8 +754,19 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
     static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
-    /* skinned meshes: per-submesh palette sizes (osk/skin.h) */
+    /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON) */
     const OskSkinSubmesh *skin_sub = NULL;
+    if (h->vertex_format == OSK_VF_SKINNED && g_gfx.cpu_skin && h->vertex_count && h->vertex_stride == 32u &&
+        (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride <= p->size) {
+        u32 vb_bytes = h->vertex_count * h->vertex_stride;
+        void *cvb = malloc(vb_bytes);
+        if (cvb) {
+            memcpy(cvb, base + h->vertex_offset, vb_bytes);
+            m->cpu_skin_vb = cvb;
+            m->cpu_skin_vb_bytes = vb_bytes;
+            g_gfx.cskin_bind_bytes += vb_bytes;
+        }
+    }
     if (h->vertex_format == OSK_VF_SKINNED && (h->flags & OSK_MESH_F_SKINNED) && h->reserved[0] &&
         (u64)h->reserved[0] + sizeof(OskSkinHeader) <= p->size && !(h->reserved[0] & 3)) {
         const OskSkinHeader *sk = (const OskSkinHeader *)(base + h->reserved[0]);
@@ -769,6 +780,16 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         GfxSubDraw *d = &subs[i];
         const OskMaterial *mt = h->material_count ? &mat[sm[i].material] : &k_default_mat;
         d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
+        d->cpu_vb = m->cpu_skin_vb ? ((const u8 *)m->cpu_skin_vb + (size_t)sm[i].vertex_first * h->vertex_stride) : NULL;
+        d->vertex_count = sm[i].vertex_count;
+        if (h->material_count && osk_actorshade_hair_tinted(mt)) {
+            d->hair_tint[0] = mt->effect_lighting;
+            d->hair_tint[1] = mt->sky_object;
+            d->hair_tint[2] = mt->sky_layer;
+            d->hair_tint[3] = 1;
+        } else {
+            memset(d->hair_tint, 0, sizeof d->hair_tint);
+        }
         d->ib = (const u16 *)(base + h->index_offset) + sm[i].index_first;
         d->index_count = sm[i].index_count;
         memcpy(d->sphere, sm[i].sphere, sizeof d->sphere);
@@ -818,6 +839,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
         if (!d->mat_ub) {
             subs_release_blocks(subs, i);
+            if (m->cpu_skin_vb) {
+                free(m->cpu_skin_vb);
+                g_gfx.cskin_bind_bytes -= m->cpu_skin_vb_bytes;
+            }
             gfx_range_free(&s_cpu_range, node);
             gfx_handles_free(&s_mesh_h, handle);
             memset(m, 0, sizeof *m);
@@ -836,6 +861,10 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) {
     GfxMeshObj *m = &s_mesh[i];
     if (m->subs) subs_release_blocks(m->subs, m->sub_count); /* recycled after this frame retires */
     if (m->subs_node != GFX_NONE) gfx_range_free(&s_cpu_range, m->subs_node); /* CPU-only */
+    if (m->cpu_skin_vb) {
+        free(m->cpu_skin_vb);
+        g_gfx.cskin_bind_bytes -= m->cpu_skin_vb_bytes;
+    }
     gfx_mem_free_deferred(&m->mem);
     if (m->mat_mem.node != GFX_NONE) gfx_mem_free_deferred(&m->mat_mem);
     memset(m, 0, sizeof *m);
@@ -1279,6 +1308,14 @@ int gfx_resources_init(void) {
 }
 
 void gfx_resources_shutdown(void) {
+    for (u32 i = 0; i < GFX_MAX_MESHES; i++) {
+        if (s_mesh[i].cpu_skin_vb) {
+            free(s_mesh[i].cpu_skin_vb);
+            s_mesh[i].cpu_skin_vb = NULL;
+            s_mesh[i].cpu_skin_vb_bytes = 0;
+        }
+    }
+    g_gfx.cskin_bind_bytes = 0;
     free(s_cpu_arena);
     s_cpu_arena = NULL;
 }
