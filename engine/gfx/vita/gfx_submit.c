@@ -1338,19 +1338,21 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             if (prog == -2) goto defer;
         }
         int sort_prog = (s_pf[i] & PF_CSKIN) ? (int)s_cskin_prog[i] : prog;
-        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
+        /* pass(4) | program(9) | diffuse(13) | group(14) | producer depth(24): 7 program bits wrapped at 128 programs
+         * (the T-NEON *_fast_f twins are above that), which interleaved unrelated programs: 112-169 switches a frame */
+        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0x1FFu) << 51) | ((u64)(d->diffuse & 0x1FFFu) << 38);
         if (c->legacy) {
-            key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
+            key = hi | ((u64)(it->mesh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
         } else if (d->vb2) {
             u32 l34 = (d->layer[2] & 0x1FFFu) * 0x9E37u ^ (d->layer[3] & 0x1FFFu);
-            key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 27) | ((u64)(d->layer[1] & 0x1FFFu) << 14) |
-                  (u64)((l34 ^ (l34 >> 14)) & 0x3FFFu);
+            key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 25) | ((u64)(d->layer[1] & 0x1FFFu) << 12) |
+                  (u64)((l34 ^ (l34 >> 14)) & 0xFFFu);
         } else if (c->at_bands && pass == OSK_PASS_ALPHA_TEST) {
-            /* T-ALPHA: pass(4) | band(4) | program(7) | diffuse(13) | material group(12) | producer depth(24) */
+            /* T-ALPHA: pass(4) | band(4) | program(9) | diffuse(13) | material group(10) | producer depth(24) */
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x800u | (it->mesh & 0x7FFu));
             u32 band = at_band((u32)(key & 0xFFFFFFu), c->view->z_near, c->z_range);
-            key = ((u64)pass << 60) | ((u64)band << 56) | ((u64)((u32)sort_prog & 0x7Fu) << 49) |
-                  ((u64)(d->diffuse & 0x1FFFu) << 36) | ((u64)(grp & 0xFFFu) << 24) | (key & 0xFFFFFFu);
+            key = ((u64)pass << 60) | ((u64)band << 56) | ((u64)((u32)sort_prog & 0x1FFu) << 47) |
+                  ((u64)(d->diffuse & 0x1FFFu) << 34) | ((u64)(grp & 0x3FFu) << 24) | (key & 0xFFFFFFu);
         } else {
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x2000u | (it->mesh & 0x1FFFu));
             key = hi | ((u64)(grp & 0x3FFFu) << 24) | (key & 0xFFFFFFu);

@@ -742,6 +742,10 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx.par_prep = (u8)(pp > 2 ? 2 : pp);
             g_gfx.blk_fresh = diag_file_num("gfx_blk_fresh.txt", 1, &fb) != 0;
             int ff = 0;
+            extern int g_gfx_mip_nearest;
+            g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 0, &ff) != 0; /* A/B: no trilinear */
+            if (g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest ON (nearest mip, no trilinear)");
+            ff = 0;
             g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 1, &ff) & 3u);
             GFX_LOGI("T-CPU60: bind filter %u (1 = only the changed vertex / fragment program, 2 = uniform buffers kept "
                      "across program changes)%s", (unsigned)g_gfx.bind_filter, ff ? " (gfx_bind_filter.txt)" : "");

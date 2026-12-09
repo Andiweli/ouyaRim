@@ -951,10 +951,11 @@ static SceGxmTextureFormat gxm_format(u32 fmt) {
     }
 }
 
+int g_gfx_mip_nearest; /* tex_mip_nearest.txt: nearest mip instead of trilinear (A/B: trilinear = 2 bilinear fetches) */
 static void tex_sampling(SceGxmTexture *t, u32 mips) {
     sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetMipFilter(t, mips > 1 ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+    sceGxmTextureSetMipFilter(t, mips > 1 && !g_gfx_mip_nearest ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
     sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
     sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
 }
@@ -1096,6 +1097,16 @@ const u16 *gfx_terrain_indices(u32 *count) {
     return (const u16 *)s_terrain_ib_mem.ptr;
 }
 
+/* terrain program by layer count: terrain_f (5 samples) or terrain4_f..terrain1_f. Layer l of a quadrant is slot l, so the
+ * count is the highest used slot + 1. */
+static int terrain_program(const OskGpuTexture t[5]) {
+    static const char *const fs[5] = {"terrain1_f", "terrain2_f", "terrain3_f", "terrain4_f", "terrain_f"};
+    int n = 5;
+    while (n > 1 && !t[n - 1]) n--;
+    if (!has_blob(fs[n - 1])) n = 5;
+    return gfx_program_get("terrain_v", fs[n - 1], GFX_VL_TERRAIN, GFX_BLEND_NONE);
+}
+
 static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]) {
     Pending *p = pend_get(cookie, PEND_TERRAIN);
     if (!p) return 0;
@@ -1143,6 +1154,7 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
     int prog = -1;
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && has_blob("terrain_v") && has_blob("terrain_f"))
         prog = gfx_program_get("terrain_v", "terrain_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    const int prog5 = prog;
     if (prog < 0) prog = gfx_program_get("bringup_terrain_v", "bringup_static_f", GFX_VL_TERRAIN, GFX_BLEND_NONE);
     /* material block: dequantisation scale + layer uv rows (q.xyz,1) -> uv, 24 repeats per cell side
      * (docs/visual/TERRAIN_UV.md, same as osk-view --terrain-uv 24): u = (x - cell_x0) * 24/4096,
@@ -1168,6 +1180,10 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         d->ib = (const u16 *)s_terrain_ib_mem.ptr;
         d->index_count = s_terrain_ib_count;
         d->program = (s16)prog;
+        if (prog5 >= 0 && layer_tex) {
+            const int tp = terrain_program(layer_tex[q]);
+            if (tp >= 0) d->program = (s16)tp;
+        }
         d->program_pl = d->program_pal = -1;
         d->diffuse = layer_tex ? layer_tex[q][0] : 0;
         for (int l = 0; l < 4; l++) d->layer[l] = layer_tex ? layer_tex[q][l + 1] : 0;
@@ -1223,6 +1239,11 @@ static void api_terrain_set_textures(void *user, OskGpuMesh terrain, const OskGp
     for (int q = 0; q < 4; q++) {
         s_mesh[i].subs[q].diffuse = layer_tex[q][0];
         for (int l = 0; l < 4; l++) s_mesh[i].subs[q].layer[l] = layer_tex[q][l + 1];
+        const GfxProgram *p = gfx_program(s_mesh[i].subs[q].program);
+        if (p && p->abi) {
+            const int tp = terrain_program(layer_tex[q]);
+            if (tp >= 0) s_mesh[i].subs[q].program = (s16)tp;
+        }
     }
 }
 
