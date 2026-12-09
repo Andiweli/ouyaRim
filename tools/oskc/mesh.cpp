@@ -443,6 +443,7 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     NifFile nif;
     NifParseOptions po;
     po.skinned = opt.bake_skinned;
+    po.ref_root = path.rfind("meshes/sky/", 0) != 0; // T-ROOTXF: the sky is not placed by references
     if (!nif_parse(data, size, po, nif, err)) {
         if (!po.skinned) return false;
         po.skinned = false;  // unsupported skin data: retry skipping skinned shapes
@@ -469,6 +470,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     st.skinned_skipped = nif.stats.skinned_skipped;
     st.collision_objects = nif.stats.collision_objects;
     st.hidden_skipped = nif.stats.hidden_skipped;
+    st.root_xf_dropped = nif.stats.root_xf_dropped;
     st.particle_skipped = nif.stats.particle_skipped;
     st.unhandled_blocks = nif.stats.unhandled;
     st.block_types = nif.stats.block_types;

@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
     f32 baked_max_off = 0;
     std::string baked_max_path;
     std::vector<std::string> posed_list;  // baked skinned meshes whose NIF pose differs from bind (> 1 unit)
-    std::vector<std::string> nonrender_list;
+    std::vector<std::string> nonrender_list, rootxf_list;
     static const char *class_names[] = {"LIT", "LIT_NM", "FOLIAGE", "EFFECT", "SKIN", "HAIR", "WATER", "SKY", "LOD", "FACEGEN"};
 
     std::string json = "{\n  \"meshes\": [\n";
@@ -181,6 +181,7 @@ int main(int argc, char **argv) {
             skinned += s.skinned_skipped;
             collision += s.collision_objects;
             hidden += s.hidden_skipped;
+            if (s.root_xf_dropped) rootxf_list.push_back(it.path);
             particles += s.particle_skipped;
             skip_editor += s.skipped_editor_markers;
             skip_emitter += s.skipped_emitter_meshes;
@@ -409,6 +410,8 @@ int main(int argc, char **argv) {
     for (auto &f : fail_list) t += "  " + f + "\n";
     t += fmt("missing (%zu):\n", missing_list.size());
     for (size_t i = 0; i < missing_list.size() && i < 200; i++) t += "  " + missing_list[i] + "\n";
+    t += fmt("root node transform not applied (%zu):\n", rootxf_list.size());
+    for (auto &n : rootxf_list) t += "  " + n + "\n";
     t += fmt("no renderable geometry (%zu):\n", nonrender_list.size());
     for (auto &n : nonrender_list) t += "  " + n + "\n";
     t += fmt("no static geometry (%zu):\n", empty_list.size());

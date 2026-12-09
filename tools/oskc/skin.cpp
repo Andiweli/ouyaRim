@@ -653,6 +653,7 @@ bool convert_skinned_nif(const u8 *data, size_t size, const std::string &path, c
                          std::string &err) {
     NifFile nif;
     NifParseOptions po;
+    po.ref_root = false; // skeleton / body part space
     po.skinned = true;
     if (!nif_parse(data, size, po, nif, err)) return false;
     if (nif.stats.size_mismatch) {

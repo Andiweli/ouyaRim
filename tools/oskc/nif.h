@@ -212,6 +212,7 @@ struct NifStats {
     u32 skinned_skipped = 0;
     u32 collision_objects = 0;
     u32 hidden_skipped = 0;
+    u32 root_xf_dropped = 0;         // root nodes whose own (non-identity) transform was not applied (opt.ref_root)
     u32 particle_skipped = 0;
     u32 geom_no_data = 0;
     u32 editor_markers = 0;          // shapes under EditorMarker nodes (flagged, see NifGeom::editor_marker)
@@ -246,6 +247,8 @@ struct NifParseOptions {
     bool skinned = false;    // parse skinned geometry (NifGeom::skinned) instead of skipping it
     bool collision = false;  // record NifFile::collisions (also under hidden nodes, flagged)
     bool node_worlds = false; // fill NifFile::node_world_by_name (skeleton NIFs)
+    bool ref_root = true;     // T-ROOTXF: model placed by a reference: Skyrim replaces the root node's local transform with the
+                              // reference's, so the NIF's own one (e.g. wrbreezebase.nif, -90 deg about Z) is never applied
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 

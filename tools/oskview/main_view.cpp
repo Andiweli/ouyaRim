@@ -1256,6 +1256,7 @@ int main(int argc, char **argv) {
     V3 sun = v3(0, 0, 1);
     WeatherSetup ws;
     Viewer vw;
+    float refs_x = 0, refs_y = 0, refs_radius = 0;  // --refs X Y R
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() { return (i + 1 < argc) ? argv[++i] : (char *)"0"; };
@@ -1310,16 +1311,19 @@ int main(int argc, char **argv) {
         else if (a == "--grade-mid") ws.grade_mid = (float)atof(next());
         else if (a == "--eye") eye = (float)atof(next());
         else if (a == "--pick") { int px = atoi(next()); int py = atoi(next()); picks.push_back({px, py}); }
+        else if (a == "--refs") { refs_x = (float)atof(next()); refs_y = (float)atof(next()); refs_radius = (float)atof(next()); }
         else if (a == "--measure-tiling") { mt_x = atoi(next()); mt_y = atoi(next()); measure = true; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
     }
-    PakView world, meshes, textures, overlay;
+    PakView world, worlds[2], meshes, textures, overlay;
     bool hw = world.open(data + "/world_tamriel.osk");
     bool hm = meshes.open(data + "/meshes.osk");
     bool ht = textures.open(data + "/textures.osk");
     bool ho = !mesh_overlay.empty() && overlay.open(mesh_overlay);
     std::printf("paks: world=%d meshes=%d textures=%d overlay=%d\n", hw, hm, ht, ho);
     if (hw) vw.paks.paks.push_back(&world);
+    if (worlds[0].open(data + "/world_whiterun.osk")) vw.paks.paks.push_back(&worlds[0]);  // slice data set: the city
+    if (worlds[1].open(data + "/worlds.osk")) vw.paks.paks.push_back(&worlds[1]);          // whole game: child worlds
     if (hm) vw.paks.paks.push_back(&meshes);
     if (ho) vw.paks.paks.push_back(&overlay);
     if (ht) vw.paks.paks.push_back(&textures);
@@ -1355,16 +1359,20 @@ int main(int argc, char **argv) {
     if (have_sun) vw.F.sun_dir = norm(sun);
     else if (have_hour) vw.F.sun_dir = sun_dir_for_hour(ws.hour);
 
+    // a child world that uses its parent's land (PNAM bit 0, e.g. WhiterunWorld) reads the parent's terrain (as the engine)
+    u32 terrain_world = world_form;
+    if (auto *wh = (const OskWorldHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_WORLD, world_form, 0, 0)))
+        if ((wh->reserved[1] & 1u) && wh->reserved[0]) terrain_world = wh->reserved[0];
     if (have_cell && !have_pos) cam.pos = v3((cell_x + 0.5f) * OSK_CELL_SIZE, (cell_y + 0.5f) * OSK_CELL_SIZE, 0);
     int ccx = (int)std::floor(cam.pos.x / OSK_CELL_SIZE), ccy = (int)std::floor(cam.pos.y / OSK_CELL_SIZE);
     if (!have_pos) {
         u32 sz;
-        auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)ccx, (u32)ccy), &sz);
+        auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, terrain_world, (u32)ccx, (u32)ccy), &sz);
         cam.pos.z = th ? (th->z_min + th->z_max) * 0.5f + 600.f : 2000.f;
     }
     if (eye >= 0.f) {  // --eye H: camera at terrain height under (x, y) + H (bilinear on the LAND grid)
         u32 sz;
-        auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)ccx, (u32)ccy), &sz);
+        auto *th = (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, terrain_world, (u32)ccx, (u32)ccy), &sz);
         if (th && th->magic == OSK_TERRAIN_MAGIC) {
             float lx = cam.pos.x - ccx * (float)OSK_CELL_SIZE, ly = cam.pos.y - ccy * (float)OSK_CELL_SIZE;
             int q = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
@@ -1412,7 +1420,7 @@ int main(int argc, char **argv) {
             u32 sz;
             const bool in_t = std::abs(cx - ccx) <= terrain_radius && std::abs(cy - ccy) <= terrain_radius;
             const bool in_r = std::abs(cx - ccx) <= radius && std::abs(cy - ccy) <= radius;
-            auto *th = in_t ? (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, world_form, (u32)cx, (u32)cy), &sz) : nullptr;
+            auto *th = in_t ? (const OskTerrainHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_TERRAIN, terrain_world, (u32)cx, (u32)cy), &sz) : nullptr;
             if (th && th->magic == OSK_TERRAIN_MAGIC) { vw.draw_terrain(r, cam, th); vw.loaded_cells.insert({cx, cy}); }
             if (!in_r) continue;
             auto *ch = (const OskCellHeader *)vw.paks.get(osk_synth_key(OSK_ASSET_CELL, world_form, (u32)cx, (u32)cy), &sz);
@@ -1425,6 +1433,25 @@ int main(int argc, char **argv) {
             const u8 *cb = (const u8 *)ch;
             const OskCellRef *rf = (const OskCellRef *)(cb + ch->ref_offset);
             const u64 *mk = (const u64 *)(cb + ch->mesh_offset);
+            if (refs_radius > 0.f) {  // --refs: list every ref (drawn or not) near a point
+                for (u32 i = 0; i < ch->ref_count; i++) {
+                    const OskCellRef &f = rf[i];
+                    const float dx = f.sphere[0] - refs_x, dy = f.sphere[1] - refs_y;
+                    if (std::sqrt(dx * dx + dy * dy) > refs_radius + f.sphere[3]) continue;
+                    const char *nm = "-", *res = "";
+                    if (f.mesh_index != 0xFFFF) {
+                        res = " MISSING";
+                        for (PakView *pv : vw.paks.paks)
+                            if (const OskPakEntry *e = pv->find(mk[f.mesh_index])) { nm = pv->name(e); res = ""; break; }
+                    }
+                    u32 ep = 0, epf = 0;
+                    const OskCellEnableParent *et = (const OskCellEnableParent *)(cb + ch->enable_parent_offset);
+                    for (u32 k = 0; k < ch->enable_parent_count; k++)
+                        if (et[k].ref_index == i) { ep = et[k].parent_form_id; epf = et[k].flags; }
+                    std::printf("ref %08X base %08X flags 0x%X parent %08X/%X pos %.0f %.0f %.0f r %.0f %s%s\n", f.form_id, f.base_form_id,
+                                f.flags, ep, epf, f.pos[0], f.pos[1], f.pos[2], f.sphere[3], nm, res);
+                }
+            }
             for (u32 i = 0; i < ch->ref_count; i++) {
                 const OskCellRef &ref = rf[i];
                 if (ref.mesh_index == 0xFFFF || (ref.flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED))) continue;

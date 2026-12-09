@@ -298,14 +298,15 @@ static void test_collision_extract() {
     CHECK(st.phantoms == 1);
     CHECK(st.unsupported["bhkSPCollisionObject"] == 1);
     const f32 S = kHavokScale, e = 1e-3f;
-    // big tri: havok (0,0,0),(2,0,0),(0,2,0) + body translation (1,0,0) havok, then root +10 units
+    // big tri: havok (0,0,0),(2,0,0),(0,2,0) + body translation (1,0,0) havok, the root's own +10 units not applied (T-ROOTXF: the
+    // reference's transform replaces it)
     CHECK(soup.material[0] == kMatWood);
-    CHECK(tri_has_vertex(soup, 0, 10 + S * 1, 0, 0, e));
-    CHECK(tri_has_vertex(soup, 0, 10 + S * 3, 0, 0, e));
-    CHECK(tri_has_vertex(soup, 0, 10 + S * 1, S * 2, 0, e * 10));
+    CHECK(tri_has_vertex(soup, 0, S * 1, 0, 0, e));
+    CHECK(tri_has_vertex(soup, 0, S * 3, 0, 0, e));
+    CHECK(tri_has_vertex(soup, 0, S * 1, S * 2, 0, e * 10));
     // chunk vert 3 = (100,100,0)*0.01 + (5,0,0) + transform (0,0,1) = (6,1,1) havok, + body (1,0,0)
     bool found = false;
-    for (size_t t = 1; t < 4; t++) found |= tri_has_vertex(soup, t, 10 + S * 7, S * 1, S * 1, e * 10);
+    for (size_t t = 1; t < 4; t++) found |= tri_has_vertex(soup, t, S * 7, S * 1, S * 1, e * 10);
     CHECK(found);
     CHECK(soup.material[1] == kMatStone);
     // strip winding: tri 1 = (0,1,2), tri 2 = (2,1,3) (odd swapped) -> both CCW about +Z
@@ -327,7 +328,7 @@ static void test_collision_extract() {
     NEAR(ymax, 2 * S, 1e-2);
     // E: packed subshape 0 at z = -1 havok, wood
     CHECK(soup.material[16] == kMatWood);
-    CHECK(tri_has_vertex(soup, 16, 10 + 0, 0, -S, e * 10));
+    CHECK(tri_has_vertex(soup, 16, 0, 0, -S, e * 10));
 
     // everything with --layers all and --keep-dynamic
     ColSoup all;
@@ -388,7 +389,7 @@ static void test_collision_payload_runtime() {
     const f32 world[12] = {1, 0, 0, 1000, 0, 1, 0, 0, 0, 0, 1, 0};
     CHECK(osk_collision_add_instance(w, s, world, 1, 7) > 0);
     const f32 S = kHavokScale;
-    f32 o[3] = {1000 + 10 + S * 1.5f, S * 0.25f, 500}, d[3] = {0, 0, -1};
+    f32 o[3] = {1000 + S * 1.5f, S * 0.25f, 500}, d[3] = {0, 0, -1};
     OskRayHit hit;
     CHECK(osk_collision_raycast(w, o, d, 2000, &hit) == 1);
     NEAR(hit.point[2], 0, 1e-2);

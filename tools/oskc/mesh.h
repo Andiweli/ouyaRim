@@ -77,7 +77,7 @@ struct MeshStats {
     u32 lod_levels = 0;           // T-E6 [v1.5]: LOD levels written
     u32 lod_tris[2] = {0, 0};     // triangles per LOD level
     f32 lod_error[2] = {0, 0};    // object-space error per level (units)
-    u32 skinned_skipped = 0, collision_objects = 0, hidden_skipped = 0, particle_skipped = 0;
+    u32 skinned_skipped = 0, collision_objects = 0, hidden_skipped = 0, particle_skipped = 0, root_xf_dropped = 0;
     f32 uv_min[2] = {0, 0}, uv_max[2] = {0, 0};
     f32 uv_half_max_err = 0;      // max |f16(uv) - uv|
     f32 quant_max_err = 0;        // max |dequant(p) - p| (units)

@@ -172,6 +172,7 @@ int main(int argc, char **argv) {
         std::vector<u8> d;
         NifFile sn;
         NifParseOptions po;
+        po.ref_root = false; // skeleton / body part space
         po.node_worlds = true;
         std::string e;
         if (set.extract(sp, d, &e) && nif_parse(d.data(), d.size(), po, sn, e)) skeletons[sp] = sn.node_world_by_name;

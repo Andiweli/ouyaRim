@@ -895,6 +895,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             std::vector<u8> nd;
             oska::NifFile nfile;
             oska::NifParseOptions po;
+            po.ref_root = false; // skeleton / body part space
             po.node_worlds = true;
             if (!nf || !meshes->extract(*nf, nd, &err) || !oska::nif_parse(nd.data(), nd.size(), po, nfile, err)) {
                 fails << "extend " << outp << ": " << nifp << ": " << (err.empty() ? "not in archive" : err) << "\n";

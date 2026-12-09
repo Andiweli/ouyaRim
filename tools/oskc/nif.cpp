@@ -360,6 +360,13 @@ private:
         AVObject o;
         read_av(r, o);
         if (o.collision >= 0 && !hidden) out_.stats.collision_objects++;
+        if (depth == 0 && opt_.ref_root) {
+            const Xf id;
+            bool same = true;
+            for (int i = 0; i < 12; i++) same = same && std::fabs(o.local.m[i] - id.m[i]) < 1e-5f;
+            out_.stats.root_xf_dropped += !same;
+            o.local = id;
+        }
         Xf w = Xf::mul(parent, o.local);
         node_world_[b] = w;
         if (opt_.node_worlds && !out_.node_world_by_name.count(o.name)) {
