@@ -5059,3 +5059,14 @@ Shots are in ~/OpenSK-Vita-shots/glitch2/ and are not in the repo.
   Then capture two poses:
   - market NPCs: `24385 -6900 -3290 180 -4 12 81A world=1A26F`
   - Gildergreen / trellis: `25198 -4189 -2662 26 9.5 12 81A world=1A26F`
+
+## 2026-12-09 — HARDWARE: T-GLITCH2 check on the slice data (9514802)
+- `glitch2_slice`:
+  - Gildergreen shows one Civil War version and no dark patches.
+  - The market NPC (Whiterun, 24385 −6900) was still in underwear: the slice set on the Vita lacked T-INTROVIS's
+    outfit overlays.
+- `outfits_slice`, after uploading T-INTROVIS actor_records.osk, actors_npc_fix.osk, actors_npc_fix_tex.osk and
+  meshes_fix.osk over WiFi (~28 MB) into ux0:data/opensk/: the market NPC wears her dress and shoes.
+- Still open:
+  - The face reads dark grey: ambient-only face lighting (T-LIGHT / T-CHARS2).
+  - The inn fire needs the rebuilt 640 MB meshes.osk (USB).
