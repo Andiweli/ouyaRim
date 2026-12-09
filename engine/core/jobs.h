@@ -35,4 +35,27 @@ u32 osk_jobs_worker_count(void);
 /* Jobs run inline because the queue was full (tuning signal). */
 u32 osk_jobs_overflow_count(void);
 
+/* T-CPU60 parallel-for regions (game thread only, one region at a time, not from inside a job).
+ * [0, count) is cut into chunks of `grain` items; fn(ctx, begin, end) runs once per chunk, on the calling thread and on
+ * up to `max_helpers` workers (helpers that wake up after the work is gone simply return). Chunks are claimed in order
+ * from one atomic counter, so which thread runs a chunk varies but every chunk runs exactly once: fn must write only
+ * per-item outputs. osk_jobs_par_end runs the remaining chunks on the caller, then waits for the helpers that joined;
+ * after it returns no helper touches ctx. Between begin and end the caller may do unrelated work (overlap).
+ * Without workers (osk_jobs_init(0) or not initialised) everything runs on the caller in chunk order. */
+typedef void (*OskParForFn)(void *ctx, u32 begin, u32 end);
+void osk_jobs_par_begin(OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers);
+void osk_jobs_par_end(void);
+static inline void osk_jobs_par_for(OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers)
+{
+    osk_jobs_par_begin(fn, ctx, count, grain, max_helpers);
+    osk_jobs_par_end();
+}
+typedef struct OskJobsParStats {
+    u32 regions;        /* cumulative */
+    u32 chunks;         /* cumulative chunks run */
+    u32 helper_chunks;  /* of which on a worker */
+    u32 wait_us;        /* cumulative caller wait in osk_jobs_par_end after its own chunks */
+} OskJobsParStats;
+void osk_jobs_par_stats(OskJobsParStats *out);
+
 #endif

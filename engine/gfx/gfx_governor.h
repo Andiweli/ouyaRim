@@ -183,7 +183,7 @@ static inline f32 osk_gov_resolve(OskGov *g) {
 
 /* Draw scale of an item for this frame's threshold: 0 = drop, (0, 1) = shrink about the bounding-sphere centre (draw
  * with osk_gov_scale_world), 1 = unchanged. Shrinks below 5% are dropped (invisible and degenerate). */
-static inline f32 osk_gov_scale(OskGov *g, int eligible, f32 r_px, u32 tris) {
+static inline f32 osk_gov_scale_pure(const OskGov *g, int eligible, f32 r_px) {
     if (!g->on || !eligible) return 1.0f;
     f32 thr = g->cull_px, s = 1.0f;
     if (thr > 0.0f) {
@@ -191,12 +191,22 @@ static inline f32 osk_gov_scale(OskGov *g, int eligible, f32 r_px, u32 tris) {
         if (r_px < thr) s = 0.0f;
         else if (r_px < hi) s = (r_px - thr) / (hi - thr);
     }
-    if (s < 0.05f) {
+    return s < 0.05f ? 0.0f : s;
+}
+/* T-CPU60: the statistics half of osk_gov_scale (s = osk_gov_scale_pure of an eligible item), so job workers can compute
+ * scales and the game thread counts them afterwards */
+static inline void osk_gov_count(OskGov *g, f32 s, u32 tris) {
+    if (s <= 0.0f) {
         g->cur.culled_draws++;
         g->cur.culled_tris += tris;
-        return 0.0f;
+    } else if (s < 1.0f) {
+        g->cur.scaled_draws++;
     }
-    if (s < 1.0f) g->cur.scaled_draws++;
+}
+static inline f32 osk_gov_scale(OskGov *g, int eligible, f32 r_px, u32 tris) {
+    if (!g->on || !eligible) return 1.0f;
+    f32 s = osk_gov_scale_pure(g, eligible, r_px);
+    osk_gov_count(g, s, tris);
     return s;
 }
 

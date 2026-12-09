@@ -141,6 +141,8 @@ typedef struct OskGfxExtraStats {
     u32 at_colour_draws;     /* T-ALPHA: their EQUAL colour-pass repeats */
     u32 nm_far_draws;        /* T-ALPHA: normal-mapped draws given the per-vertex lit twin (normal-map program LOD) */
     u32 at_solid_draws;      /* T-ALPHA: alpha-tested draws drawn opaque (OSK_MAT_AT_SOLID, osk_gfx_set_at_solid) */
+    u32 par_prep;            /* T-CPU60: submit prep path this frame: 0 serial, 1 job workers, 2 workers + serial check */
+    u32 par_mismatch;        /* T-CPU60: cumulative frames where the check found parallel != serial (must stay 0) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 

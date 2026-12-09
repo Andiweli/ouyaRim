@@ -33,6 +33,9 @@ int osk_thread_join(OskThread *t);
 void osk_thread_sleep_us(u32 us);
 void osk_thread_yield(void);
 int osk_thread_current_core(void); /* -1 if unknown */
+/* T-CPU60: affinity of the calling thread. Returns the previous OSK_CORE_* mask (OSK_CORE_ANY = no restriction),
+ * or -1 when not supported / failed (host: no-op, -1). */
+int osk_thread_set_current_cores(u32 core_mask);
 
 typedef struct OskMutex { u64 opaque[8]; } OskMutex; /* not recursive */
 void osk_mutex_init(OskMutex *m);

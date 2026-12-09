@@ -1521,3 +1521,55 @@ named new field/flag rather than changing existing layouts.
   - Log line at start: `quality: profile m3 (quality.txt): vblank 1, budget 16.7 ms, ...` (every knob). gfx logs
     `render size WxH (stride S)`.
   - Test: `test_app_quality` (tests/app.cmake).
+- **Game-thread CPU work on the job workers (T-CPU60, 2026-12-09; runtime only, no data format or shader ABI change).**
+  - Job system (`core/jobs.h`, `platform/jobs.c`):
+    - It is now started by both mains. Vita: `ux0:data/opensk/jobs.txt` = `<workers> [nopin]`, default `2`. HOST
+      osk-sim: `OSK_JOBS=<n>`, default 2. `0` = everything on the game thread (the pre-T-CPU60 behaviour: before this
+      task `osk_jobs_init` was never called, so actor animation "jobs" ran inline).
+    - Workers are pinned to cores 1 / 2 (unchanged). With workers, the Vita game thread pins itself to core 0
+      (`osk_thread_set_current_cores`, new in `platform/thread.h`), so it never shares a core with a worker. `nopin`
+      leaves the game thread's affinity alone. Log: `T-CPU60: N job workers ...; game thread on core C, pinned to core 0`.
+    - New parallel-for regions: `osk_jobs_par_begin(fn, ctx, count, grain, max_helpers)` / `osk_jobs_par_end()` /
+      `osk_jobs_par_for(...)`. Game thread only, one region at a time. Chunks are claimed from one atomic counter; the
+      caller runs chunks too; helpers that wake after the work is gone return without touching `ctx` (generation +
+      closed flag + active count in one atomic word). One semaphore signal wakes all helpers. `osk_jobs_par_stats()`
+      gives cumulative regions / chunks / helper chunks / caller wait.
+    - `osk_jobs_wait` spins up to 2 ms of wall time before it sleeps. On the Vita any `sceKernelDelayThread` below
+      ~100 us sleeps ~390 us (HARDWARE calibration run hw-20261208, `thr.delay_thread.*`), so the old "64 spins, then
+      50 us" made each short wait ~0.4 ms.
+  - Submit prep (`gfx_submit.c`, Vita): the per-item work of T-SPIKE passes A and B runs on the workers in 32-item
+    chunks. Pass A covers mesh lookup, sphere k, NM LOD, governor radius, and a read-only guess of the per-mesh LOD level.
+    Pass B covers governor scale, point-light reach, state key, block eligibility and the instancing candidate. The
+    item-order parts stay on the game thread: the hysteresis-cache LOD select, governor histogram / resolve / counters,
+    block-run numbering, instancing keys and compaction. Then the workers build the cached per-draw blocks while the
+    game thread runs the radix sort and the terrain greedy order.
+    - The outputs are bit-identical to the serial path: keys, order, LOD levels, scales, blocks, governor state and LOD
+      cache.
+    - Items whose program twins (instanced / at-split / NM-far) are not resolved yet are redone on the game thread,
+      because program creation is game-thread only. `gfx_program_*_q(idx, lazy)` returns -2 when the twin is
+      unresolved.
+    - Frames with E5 / gpu_matrix debug variants (`g_gfx.dbg != 0`) take the serial path.
+    - Switch `ux0:data/opensk/gfx_par_prep.txt`: `0` serial, `1` parallel (default; serial when there are no workers),
+      `2` = every frame, run the serial prep on a snapshot first, then the parallel one, and compare digests + governor +
+      LOD cache. Mismatches go to the log (`T-CPU60 check: ...`) and to route column `par_mismatch`; must stay 0.
+    - `osk_gov_scale` is split into `osk_gov_scale_pure` + `osk_gov_count` (same results, `gfx_governor.h`).
+  - Cached-block camera fix (`gfx_blk_fresh.txt`, default 1): the T-V3b cached per-draw blocks were built in pass B
+    from `s_dbf`, which `drawblock_frame()` only refreshed after the sort. So all block-cached draws used the previous
+    frame's view-projection / camera / sun, and lagged one frame behind actors, sky and the other non-cached draws while
+    the camera moved. The frame block is now built before pass A. `0` restores the old order (A/B only). The lead's
+    audit fix #1 on main fixed the same bug; the branch is rebased on it and keeps this one copy, so the switch also
+    covers that fix.
+  - Bind filter (`gfx_bind_filter.txt`, bit mask, default 1):
+    - bit 1: `gfx_set_program` sets only the changed one of vertex / fragment program. The T-M2 instanced twins share
+      the fragment program with their originals, so this is safe by construction.
+    - bit 2: keep the frame / material uniform-buffer bindings across program changes. The frame block is bound once
+      per submit, and the material block only when it changes. **Default off** until a HARDWARE image check (GXM
+      binding persistence across `sceGxmSetVertexProgram` is not verifiable in Vita3K).
+  - Actor animation batches (`actor.c`): split evenly over the slots that have work (animated or palette), not over
+    slot ranges. The last batch runs on the game thread, and a frame with one batch of work submits no job.
+    Per-actor results are unchanged.
+  - Actor skin cache leak (lead audit): every skin load failure path dropped the raw skin block without freeing it, and
+    eviction freed only the parsed tables. Fixed with `skin_fail()` + free `raw` on eviction.
+  - Route CSV (additive): `jobs_workers`, `par_prep`, `par_mismatch`, `par_helper_chunks` and `par_wait_us` (per
+    frame), and `actor_anim_us` / `actor_update_us`.
+  - Pipelining: none. No added latency, and fixed-dt route playback is unchanged.

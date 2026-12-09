@@ -8,8 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "actor/actor.h"
 #include "asset/resource.h"
 #include "asset/stream.h"
+#include "core/jobs.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -80,7 +82,11 @@ enum {
     /* T-SPIKE frame-cost governor (additive; gfx/gfx_governor.h; HOST from osk-sim's mock submit) */
     C_GOV_PX, C_GOV_LOD, C_GOV_CULLED, C_GOV_CULLED_TRIS, C_GOV_SCALED, C_GOV_PRED_MS, C_GOV_KEPT_MS,
     /* T-V3b / T-M2 (additive): key-build part of sort_us (Vita), per-draw blocks built (Vita; HOST: mock estimate) */
-    C_SORT_PREP_US, C_BLK_BUILDS, C_INST_DRAWS, C_INST_ITEMS, C_COUNT
+    C_SORT_PREP_US, C_BLK_BUILDS, C_INST_DRAWS, C_INST_ITEMS,
+    /* T-CPU60 (additive): job workers, submit prep path (Vita: 0 serial, 1 parallel, 2 checked) + cumulative check
+     * mismatches, worker-run prep chunks and game-thread join wait this frame, actor animation job time / update time */
+    C_JOBS_WORKERS, C_PAR_PREP, C_PAR_MISMATCH, C_PAR_HELPER_CHUNKS, C_PAR_WAIT_US, C_ACTOR_ANIM_US, C_ACTOR_UPDATE_US,
+    C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
     "frame_ms", "cpu_ms", "hitch",
@@ -97,7 +103,8 @@ static const char *const COLS[C_COUNT] = {
     "pl_draws", "mesh_lod_draws", "mesh_lod_tris_saved", "stream_max_cb_us", "stream_lock_us",
     "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us",
     "gov_cull_px", "gov_lod_mult", "gov_culled_draws", "gov_culled_tris", "gov_scaled_draws", "gov_pred_ms",
-    "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items"};
+    "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items",
+    "jobs_workers", "par_prep", "par_mismatch", "par_helper_chunks", "par_wait_us", "actor_anim_us", "actor_update_us"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -145,6 +152,7 @@ static struct {
     u32 late_hist0, res_fail0, heap_stall0;
     u32 prev_late, prev_res_fail, prev_heap_stall, prev_gpu_alloc_fail;
     u32 prev_requests, prev_tail_hits, prev_upgrades, prev_downgrades; /* T-S1 */
+    u32 prev_par_helper, prev_par_wait; /* T-CPU60 */
     u32 prev_programs, prev_program_us, prev_sync_reads, prev_sync_opens; /* T-P3 */
     u64 prev_sync_bytes, prev_sync_us, prev_log_us;
     u32 route_sync0; /* T-P4: game-thread sync file calls at route start (settle / travel frames are not CSV rows) */
@@ -650,6 +658,8 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_BLK_BUILDS] = (f32)gx->blk_builds;
         row[C_INST_DRAWS] = (f32)gx->inst_draws; /* T-M2 */
         row[C_INST_ITEMS] = (f32)gx->inst_items;
+        row[C_PAR_PREP] = (f32)gx->par_prep; /* T-CPU60 */
+        row[C_PAR_MISMATCH] = (f32)gx->par_mismatch;
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
@@ -695,6 +705,20 @@ static void record(const OskAppFrame *prev, f32 track_err) {
     row[C_ALLOC_FAIL] = row[C_CELL_HEAP_STALLS] + (row[C_DRAWS_OVERFLOW] > 0 ? 1.f : 0.f) + row[C_GPU_ALLOC_FAIL];
     R.alloc_total += (u32)row[C_ALLOC_FAIL];
     row[C_MAIN_KB] = (f32)(osk_mem_total_used() >> 10);
+    { /* T-CPU60 */
+        OskJobsParStats ps;
+        osk_jobs_par_stats(&ps);
+        row[C_JOBS_WORKERS] = (f32)osk_jobs_worker_count();
+        row[C_PAR_HELPER_CHUNKS] = (f32)(ps.helper_chunks - R.prev_par_helper);
+        row[C_PAR_WAIT_US] = (f32)(ps.wait_us - R.prev_par_wait);
+        R.prev_par_helper = ps.helper_chunks;
+        R.prev_par_wait = ps.wait_us;
+        const OskActorStats *as = osk_actors_stats();
+        if (as) {
+            row[C_ACTOR_ANIM_US] = (f32)as->anim_us;
+            row[C_ACTOR_UPDATE_US] = (f32)as->update_us;
+        }
+    }
     if (st) {
         row[C_STREAM_KB] = (f32)((st->bytes_total - R.prev_bytes) >> 10);
         R.prev_bytes = st->bytes_total;

@@ -41,6 +41,7 @@
 #include "app/vita/gpu_matrix.h"
 #include "audio/audio.h"
 #include "osk_build_id.h"
+#include "core/jobs.h"
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -706,6 +707,27 @@ int main(void) {
         }
         osk_quality_parse(&Q, qf ? qt : NULL);
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
+    }
+    { /* T-CPU60 job workers (INTERFACES.md "T-CPU60"): ux0:data/opensk/jobs.txt = "<workers> [nopin]", default "2".
+       * Workers run on cores 1 / 2 (submit prep, actor animation); with workers the game thread is pinned to core 0 so
+       * it never shares a core with one ("nopin" leaves its affinity alone). "0" = everything on the game thread. */
+        u32 workers = 2;
+        int pin = 1;
+        char jt[32] = {0};
+        FILE *jf = fopen("ux0:data/opensk/jobs.txt", "r");
+        if (jf) {
+            size_t n = fread(jt, 1, sizeof jt - 1, jf);
+            jt[n] = 0;
+            fclose(jf);
+            if (jt[0] >= '0' && jt[0] <= '9') workers = (u32)strtoul(jt, NULL, 10);
+            if (strstr(jt, "nopin")) pin = 0;
+        }
+        int core0 = osk_thread_current_core(), prev = -1;
+        if (workers && pin) prev = osk_thread_set_current_cores(OSK_CORE_0);
+        OskResult jr = workers ? osk_jobs_init(workers) : OSK_OK;
+        OSK_LOGI("T-CPU60: %u job workers%s%s; game thread on core %d%s (affinity was 0x%x)", (unsigned)osk_jobs_worker_count(),
+                 jr != OSK_OK ? " (init FAILED)" : "", jf ? " (jobs.txt)" : "", core0,
+                 workers && pin ? (prev >= 0 ? ", pinned to core 0" : ", pin FAILED") : "", (unsigned)(prev < 0 ? 0 : prev));
     }
     OskGfxConfig gc = {0};
     gc.vblank_interval = Q.vblank_interval; /* m1: 2 = 30 Hz target; pacing beats peak FPS (directive 3.7) */
