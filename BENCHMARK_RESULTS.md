@@ -5612,3 +5612,24 @@ scripts/vita_auto.sh --no-build --no-matrix --tag chars4_routes
 ```
 
 **HOST:** ctest 77/77 (new test_anim_chars4; test_quest gains the creature hostility rules). The Vita build passes.
+
+## m3 frame pacing, base vs combo, and T-PARDBG (HARDWARE, 2026-12-09)
+
+Routes at quality m3, GPU sampling off. Late = frame > 17.5 ms. Dirs: `bench/hardware/engine_20261209_2144_3d26f3c_m3_base`, `..._2149_3d26f3c_m3_combo`, `..._2156_56c0e0a_pardbg_check`, `..._2201_56c0e0a_m3_combo2`.
+
+| route | m3 base | combo (serial prep, invalid) | combo2 (T-PARDBG) |
+|---|---|---|---|
+| riverwood_approach | 55/1321 | 28 | 20 |
+| riverwood_bridge_idle | 29/1801 | 12 | 8 |
+| riverwood_interior | 1/1321 | 1 | 1 |
+| riverwood_walk | 0/841 | 1 | 1 |
+| riverwood_whiterun_flythrough | 37/1621 | 41 | 33 |
+| whiterun_city | 240/1441 (17%) | 261 | 189 (13%) |
+| whiterun_plains_vista | 1/1201 | 1 | 1 |
+| **total** | **363/9547 (3.8%)** | 345 | **253 (2.6%)** |
+
+- Combo is `quality.txt=m3 pl=1 meshlod=8` plus `gfx_dbg_flags.txt=8000` (no specular). No run had a frame over 34 ms; the worst was 33.4.
+- **Finding:** any `g_gfx.dbg` bit forced the serial submit prep. In the first combo run `par_prep` was 0, and city late frames became CPU-bound: cpu 17.7 ms, `sort_prep_us` 4.2 ms at 971 draws, `gfx_wait` 0.2 ms. Every earlier frame-pacing A/B that used a dbg flag was skewed the same way. The GPU-timed matrix runs are unaffected.
+- **T-PARDBG (56c0e0a):** the remap is synced on the game thread. Workers only read it, and items whose variant was not built yet defer to the game thread. `gfx_par_prep.txt=2` gave 0 mismatches on all 7 routes (that mode runs both paths, so its pacing is not meaningful).
+- **City remaining:** base late frames are GPU-bound (`gfx_wait` p50 19 ms). At the market end, `gov_kept_ms` is 35 ms with every lever at max, at 970 draws and 400 k tris. This is the T-NEON target.
+- Next: promote no-specular from a dbg flag to a quality key once the T-NEON plan lands.
