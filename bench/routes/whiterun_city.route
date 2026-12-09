@@ -1,0 +1,20 @@
+# City density (Whiterun, WhiterunWorld 0x0001A26F): free camera ~200 units above the streets from just inside the
+# main gate along the main road through the Plains District market, up through the Wind District past the
+# Gildergreen toward Dragonsreach, then a turn to look back over the whole city. Stresses a dense city cell grid
+# (houses, market stalls, walls, NPCs, clutter) in a separate worldspace (T-WORLD "world" travel), on the slice data.
+route whiterun_city
+mode free
+world 0x0001A26F
+dt 0.0333333
+warmup 6
+hour 12
+weather 0x0000081A
+duration 24
+#  t      x      y       z      yaw   pitch
+wp 0    19800  -7550  -3330   path  -5
+wp 6    22600  -8200  -3150   path  -5
+wp 11   24500  -7200  -3120   path  -5
+wp 16   25000  -4600  -2780   path  -5
+wp 20   26400  -1700  -1950   path  -5
+wp 22   26400  -1700  -1950   212   -12
+wp 24   26400  -1700  -1950   212   -12
