@@ -97,6 +97,7 @@ enum {
      * estimated blended pixels of the drawn particles (fx/particles.h) */
     C_PTC_MS, C_PTC_EMITTERS, C_PTC_VISIBLE, C_PTC_LIVE, C_PTC_DRAWN, C_PTC_DRAWS, C_PTC_PX, C_PTC_GFX_DRAWS,
     C_PTC_RING_FAIL,
+    C_GOV_PL_PX, C_GOV_PL_SHED,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -119,7 +120,7 @@ static const char *const COLS[C_COUNT] = {
     "lod_hidden", "lod_partial", "lod_cut_draws", "lod_cut_gfx", "lod_cut_tris", "lod_cells_covered",
     "lod_cells_streaming", "lod_hole_cells", "lod_range_draws", "lod_range_tris_skipped",
     "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
-    "ptc_gfx_draws", "ptc_ring_fail"};
+    "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -617,6 +618,8 @@ static void put_gov(f32 *row, const OskGovStats *g) {
     row[C_GOV_SCALED] = (f32)g->scaled_draws;
     row[C_GOV_PRED_MS] = g->pred_ms;
     row[C_GOV_KEPT_MS] = g->kept_ms;
+    row[C_GOV_PL_PX] = g->pl_px;
+    row[C_GOV_PL_SHED] = (f32)g->pl_shed;
 }
 
 static void record(const OskAppFrame *prev, f32 track_err) {

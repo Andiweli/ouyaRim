@@ -75,6 +75,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
 static u64 s_keys[2][GFX_MAX_DRAWS];
 static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
+static u8 s_pl_shed[GFX_MAX_DRAWS]; /* T-GOVPL: a point light reaches it but the governor's pl_px lever dropped the variant */
 static u8 s_lod[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, per-mesh LOD level (0 = full detail) */
 static OskMeshLodCache s_lod_cache;
 /* T-SPIKE frame-cost governor (gfx/gfx_governor.h): per draw-list item projected radius (px, < 0 = not eligible),
@@ -949,6 +950,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_nm[i] = 0;
     s_pf[i] = 0;
     s_pl[i] = 0;
+    s_pl_shed[i] = 0;
     s_cut_item[i] = it->lod && it->lod_cut;
     GfxMeshObj *m = gfx_mesh_fast(it->mesh);
     if (!m || it->submesh >= m->sub_count) return 1;
@@ -990,6 +992,10 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         }
         if (elig) s_rpx[i] = m->sphere[3] * k;
     }
+    if (s_pl[i] && !osk_gov_pl_keep(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i])) { /* T-GOVPL third lever */
+        s_pl[i] = 0;
+        s_pl_shed[i] = 1;
+    }
     s_tris[i] = tris;
     return 1;
 }
@@ -1017,6 +1023,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         }
     }
     if (!s_tris[i]) return; /* empty LOD level: no draw (counted as saved in the draw loop) */
+    if (s_pl_shed[i]) osk_gov_pl_shed(&s_gov);
     osk_gov_add_pl(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], s_tris[i], s_pl[i]);
 }
 

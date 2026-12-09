@@ -395,6 +395,10 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
             if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
                 s_r[i] = h->sphere[3] * osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale());
+            if (s_pl[i] && !osk_gov_pl_keep(&g_gov, s_r[i] >= 0.f, s_r[i])) { /* T-GOVPL third lever */
+                s_pl[i] = 0;
+                osk_gov_pl_shed(&g_gov);
+            }
             if (lv && !tris) { s_keep[i] = 1; continue; } /* empty LOD level: no draw (counted as saved below) */
         } else {
             continue;

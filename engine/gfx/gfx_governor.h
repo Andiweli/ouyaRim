@@ -35,7 +35,11 @@
  * [min_px, max_px], rising at most rise_px and falling at most fall_px per frame (fast to protect frame time, slow to
  * bring detail back). Objects between thr and thr x (1 + band) shrink linearly to zero size at thr, so nothing pops.
  * Only when the threshold sits at max_px and the prediction is still over budget does the per-mesh LOD threshold
- * multiplier rise (to lod_max); it falls back first when there is headroom. */
+ * multiplier rise (to lod_max); it falls back first when there is headroom.
+ * T-GOVPL third lever: when the LOD multiplier is also at lod_max and the kept cost is still over budget, eligible
+ * items smaller than pl_px on screen lose the point-light program variant (sun + ambient only), pl_px rising pl_up px
+ * per frame to pl_max_px. It is released first (pl_down per frame), before the LOD multiplier and the threshold. Each
+ * lever is applied from the previous frame's state (osk_gov_pl_keep in the item pass). */
 #ifndef OSK_GFX_GOVERNOR_H
 #define OSK_GFX_GOVERNOR_H
 
@@ -55,20 +59,25 @@ typedef struct OskGovConfig {
     f32 band;                     /* shrink band above the threshold, fraction of it */
     f32 margin;                   /* relax only when the prediction is under budget x (1 - margin) */
     f32 lod_max, lod_up, lod_down; /* per-mesh LOD threshold multiplier ceiling and per-frame steps */
+    f32 pl_max_px, pl_up, pl_down; /* point-light lever: radius ceiling (0 = lever off) and per-frame steps */
+    u32 pl_hold;                   /* frames under budget x (1 - margin) after the last rise before it falls */
 } OskGovConfig;
 
 typedef struct OskGovStats {
     f32 cull_px, lod_mult;  /* threshold and LOD multiplier used this frame */
+    f32 pl_px;              /* point-light lever radius used this frame (0 = all point-lit items keep the variant) */
     f32 pred_ms, kept_ms;   /* predicted cost of the whole list / of what was drawn */
     u32 draws, tris;        /* whole list (after per-mesh LODs) */
     u32 eligible, culled_draws, culled_tris, scaled_draws;
     u32 pl, culled_pl;      /* point-lit draws in the list / dropped by the governor */
+    u32 pl_shed;            /* items that lost the point-light variant to the pl_px lever */
 } OskGovStats;
 
 typedef struct OskGov {
     OskGovConfig cfg;
     int on;
-    f32 cull_px, lod_mult;
+    f32 cull_px, lod_mult, pl_px;
+    u32 pl_hold; /* frames before the point-light lever may fall (no on/off lighting cycles at the boundary) */
     u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS], hp[OSK_GOV_BINS];
     OskGovStats cur, last;
 } OskGov;
@@ -91,6 +100,10 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->lod_max = 2.0f;
     c->lod_up = 0.1f;
     c->lod_down = 0.02f;
+    c->pl_max_px = 48.0f; /* HARDWARE 5776e58 govpl_routes whiterun_city 672..677: cull 8, LOD x2, kept 45 ms, 206 pl */
+    c->pl_up = 1.0f;
+    c->pl_down = 0.25f;
+    c->pl_hold = 30;
 }
 
 static inline f32 osk_gov_clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -139,8 +152,17 @@ static inline void osk_gov_begin(OskGov *g, int on) {
     if (!g->on) { /* re-enabling starts from the floor */
         g->cull_px = g->cfg.min_px;
         g->lod_mult = 1.0f;
+        g->pl_px = 0.0f;
+        g->pl_hold = 0;
     }
 }
+
+/* Point-light lever: 0 = this point-lit item draws without the point-light variant this frame (a pure read of the
+ * previous frame's state, safe on job workers). Count it with osk_gov_pl_shed on the game thread. */
+static inline int osk_gov_pl_keep(const OskGov *g, int eligible, f32 r_px) {
+    return !(g->on && eligible && g->pl_px > 0.0f && r_px < g->pl_px);
+}
+static inline void osk_gov_pl_shed(OskGov *g) { g->cur.pl_shed++; }
 
 /* Per-mesh LOD threshold to use this frame (base = the renderer's normal threshold). */
 static inline f32 osk_gov_lod_px(const OskGov *g, f32 base) { return g->on ? base * g->lod_mult : base; }
@@ -196,6 +218,7 @@ static inline f32 osk_gov_resolve(OskGov *g) {
     g->cull_px = osk_gov_clampf(g->cull_px, c->min_px, c->max_px);
     g->cur.cull_px = g->cull_px;
     g->cur.lod_mult = g->lod_mult;
+    g->cur.pl_px = g->pl_px;
     return g->cull_px;
 }
 
@@ -236,16 +259,29 @@ static inline void osk_gov_end(OskGov *g) {
     if (g->on) {
         g->cur.kept_ms = osk_gov_cost_pl(c, (f32)(g->cur.draws - g->cur.culled_draws),
                                          (f32)(g->cur.tris - g->cur.culled_tris), (f32)(g->cur.pl - g->cur.culled_pl));
+        int lod_full = g->lod_mult >= c->lod_max - 1e-4f;
         if (g->cull_px >= c->max_px - 1e-4f && g->cur.kept_ms > c->budget_ms) {
+            if (lod_full && c->pl_max_px > 0.0f) { /* third lever */
+                g->pl_px += c->pl_up;
+                if (g->pl_px > c->pl_max_px) g->pl_px = c->pl_max_px;
+                g->pl_hold = c->pl_hold;
+            }
             g->lod_mult += c->lod_up;
             if (g->lod_mult > c->lod_max) g->lod_mult = c->lod_max;
-        } else if (g->lod_mult > 1.0f && g->cur.kept_ms < c->budget_ms * (1.0f - c->margin)) {
-            g->lod_mult -= c->lod_down;
-            if (g->lod_mult < 1.0f) g->lod_mult = 1.0f;
+        } else if (g->cur.kept_ms < c->budget_ms * (1.0f - c->margin)) {
+            if (g->pl_px > 0.0f) { /* released first, after pl_hold frames with headroom */
+                if (g->pl_hold) g->pl_hold--;
+                else g->pl_px -= c->pl_down;
+                if (g->pl_px < 0.0f) g->pl_px = 0.0f;
+            } else if (g->lod_mult > 1.0f) {
+                g->lod_mult -= c->lod_down;
+                if (g->lod_mult < 1.0f) g->lod_mult = 1.0f;
+            }
         }
     } else {
         g->cur.pred_ms = g->cur.kept_ms = OSK_GOV_PRED(c, &g->cur);
         g->cur.lod_mult = 1.0f;
+        g->cur.pl_px = 0.0f;
     }
     g->last = g->cur;
 }

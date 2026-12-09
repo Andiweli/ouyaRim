@@ -141,6 +141,44 @@ int main(void) {
         CHECK(q.last.kept_ms <= c.budget_ms + 1e-3f || q.last.cull_px >= c.max_px - 1e-4f);
     }
 
+    /* T-GOVPL third lever: a list over budget even at max_px and lod_max sheds point lights from small items, keeps it
+     * for pl_hold frames with headroom, then releases it before the LOD multiplier */
+    {
+        osk_gov_defaults(&c);
+        OskGov q;
+        osk_gov_init(&q, &c);
+        int heavy = 1;
+        f32 peak = 0.0f;
+        u32 shed_peak = 0;
+        for (int f = 0; f < 400; f++) {
+            if (f == 150) heavy = 0;
+            osk_gov_begin(&q, 1);
+            u32 n = heavy ? 2000 : 300;
+            for (u32 i = 0; i < n; i++) {
+                f32 r = 9.0f + 40.0f * (f32)i / (f32)n; /* all above max_px: the threshold cannot help */
+                int pl = osk_gov_pl_keep(&q, 1, r);
+                if (!pl) osk_gov_pl_shed(&q);
+                osk_gov_add_pl(&q, 1, r, 300, pl);
+            }
+            osk_gov_resolve(&q);
+            for (u32 i = 0; i < n; i++) {
+                f32 r = 9.0f + 40.0f * (f32)i / (f32)n;
+                osk_gov_scale_pl(&q, 1, r, 300, osk_gov_pl_keep(&q, 1, r));
+            }
+            osk_gov_end(&q);
+            if (q.pl_px > peak) peak = q.pl_px;
+            if (q.last.pl_shed > shed_peak) shed_peak = q.last.pl_shed;
+            if (f == 149) {
+                CHECK(q.lod_mult == c.lod_max && q.cull_px == c.max_px);
+                CHECK(q.pl_px > 0.0f && q.last.pl_shed > 0);
+                CHECK(q.last.pl + q.last.pl_shed == n);
+            }
+            if (f == 150 + 10) CHECK(q.pl_px == peak); /* held */
+            if (f == 399) CHECK(q.pl_px == 0.0f && q.lod_mult < c.lod_max); /* released, then LOD falls */
+        }
+        CHECK(peak <= c.pl_max_px && shed_peak > 0);
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;
