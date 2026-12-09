@@ -91,6 +91,7 @@ int osk_dialogue_begin_topic(u32 actor, u32 topic);
  * is called every scene line counts as heard (tools without a world). */
 void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell);
 void osk_dialogue_end(void);
+void osk_dialogue_leave(void); /* T-QUEST8: the player's way out (Cancel): a walk-away line first, if there is one */
 int osk_dialogue_active(void);
 /* Per frame: advances lines (voice end or subtitle time), handles input. */
 void osk_dialogue_update(f32 dt, const OskDialogueInput *in);

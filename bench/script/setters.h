@@ -12,9 +12,11 @@ typedef struct OskStageSetter {
     u32 form;        /* form that runs the call (quest, INFO, SCEN, PACK, REFR / ACHR / base object) */
     u32 form_kind;   /* OskScrBindKind */
     u32 cls, func;   /* script name ids (osk_setters_name) */
+    u32 derived;     /* T-QUEST8: not the SetStage call itself but a call that leads to it */
     u32 alias;       /* quest alias id + 1 of an alias script (0 = the form's own script) */
 } OskStageSetter;
 
+#define OSK_SETTER_START 0xFFFFFFFFu /* T-QUEST8: "stage" of the setters that start the quest (Quest.Start, story events) */
 int osk_setters_build(const OskQuestSys *qs, const char *data_root); /* 0 ok */
 void osk_setters_free(void);
 u32 osk_setters_find(u32 quest, u32 stage, const OskStageSetter **out, u32 cap);

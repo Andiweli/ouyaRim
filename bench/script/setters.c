@@ -6,7 +6,9 @@
  * value, attributed to the form that runs it. The function the call sits in (fragment of an INFO / SCEN / PACK / QUST,
  * or an event: OnTriggerEnter, OnDeath, OnContainerChanged, ...) gives the mechanism the game uses for that stage.
  * Calls through other functions (a quest script helper called from an alias event) are attributed to the helper
- * ("script function"). Used by osk-quest-replay --setters and by the census to name the first blocking cause. */
+ * ("script function"). T-QUEST8: the calls that lead to a setter are followed back: who calls that helper, who starts
+ * the scene whose fragment it is (Scene.Start / ForceStart), so the line or the trigger that begins it all is found;
+ * and what starts a quest (Quest.Start, or the story event of its story manager node). Used by osk-quest-replay --setters and by the census to name the first blocking cause. */
 #include "setters.h"
 
 #include <stdio.h>
@@ -26,6 +28,12 @@ typedef struct Site {
     u32 recv_var, stage;    /* var slot (absolute) / constant or var slot */
 } Site;
 
+/* T-QUEST8: a method call with a known receiver, and the same resolved to the form it is called on */
+typedef struct CSite { u32 cls, func, callee, recv_var, argvar[3]; u8 recv, pad[3]; } CSite;
+typedef struct Call { u32 target, talias, callee, form, kind, cls, func, alias, arg[3]; } Call;
+/* a function that starts the quest it gets as a parameter (CompanionsHousekeepingScript.StartStoryQuest) */
+typedef struct PSite { u32 func, param; } PSite;
+
 static struct {
     const OskScrIndexHeader *ix;
     u8 *ix_mem;
@@ -34,6 +42,12 @@ static struct {
     u32 nsites, capsites;
     OskStageSetter *set;
     u32 nset, capset;
+    CSite *cs;
+    u32 ncs, capcs;
+    Call *calls;
+    PSite ps[64];
+    u32 nps, n_start;
+    u32 ncalls, capcalls;
     const OskQuestSys *qs;
     /* class payload cache (props), by class dir index */
     u8 **cls_mem;
@@ -95,12 +109,46 @@ static void add_site(const Site *s) {
     S.sites[S.nsites++] = *s;
 }
 
+enum { RS_UNK = 0, RS_SELF, RS_OWN, RS_VAR, RS_CONST, RS_PARAM };
+static void add_csite(u32 cls, u32 func, u32 callee, const u32 *a, u32 argc, const u8 *rk, const u32 *rv) {
+    const u32 recv_op = a[1];
+    CSite c;
+    memset(&c, 0, sizeof c);
+    c.cls = cls;
+    c.func = func;
+    c.callee = callee;
+    u32 sk = OSK_SCR_OPERAND_KIND(recv_op), si = OSK_SCR_OPERAND_INDEX(recv_op);
+    if (sk == OSK_SCR_OPK_SELF || (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_SELF)) c.recv = 0;
+    else if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_OWN) c.recv = 1;
+    else if (sk == OSK_SCR_OPK_VAR) { c.recv = 2; c.recv_var = si; }
+    else if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_VAR) { c.recv = 2; c.recv_var = rv[si]; }
+    else {
+        if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_PARAM && callee == S.n_start && S.nps < 64) {
+            S.ps[S.nps].func = func;
+            S.ps[S.nps++].param = rv[si];
+        }
+        return;
+    }
+    for (u32 i = 0; i < 3; i++) {
+        c.argvar[i] = 0xFFFFFFFFu;
+        if (3 + i >= argc) continue;
+        u32 ak = OSK_SCR_OPERAND_KIND(a[3 + i]), ai = OSK_SCR_OPERAND_INDEX(a[3 + i]);
+        if (ak == OSK_SCR_OPK_VAR) c.argvar[i] = ai;
+        else if (ak == OSK_SCR_OPK_REG && ai < 256 && rk[ai] == RS_VAR) c.argvar[i] = rv[ai];
+    }
+    if (S.ncs == S.capcs) {
+        S.capcs = S.capcs ? S.capcs * 2 : 4096;
+        S.cs = (CSite *)realloc(S.cs, S.capcs * sizeof(CSite));
+    }
+    S.cs[S.ncs++] = c;
+}
+
 /* Linear scan of one function: register provenance (self / GetOwningQuest() / var / propget self.Prop). */
 static void scan_func(u32 cls_name, const OskScrClassHeader *h, const OskScrFunc *fn, u32 n_setstage, u32 n_owning) {
-    enum { RS_UNK = 0, RS_SELF, RS_OWN, RS_VAR, RS_CONST };
     u8 rk[256];
     u32 rv[256];
     memset(rk, 0, sizeof rk);
+    for (u32 i = 0; i < fn->param_count && i < 256; i++) { rk[i] = RS_PARAM; rv[i] = i; }
     const u32 *code = (const u32 *)((const u8 *)h + h->code_off) + fn->code_start;
     const OskScrValue *consts = (const OskScrValue *)((const u8 *)h + h->const_off);
     const OskScrNative *nat = (const OskScrNative *)((const u8 *)S.ix + S.ix->native_off);
@@ -149,6 +197,7 @@ static void scan_func(u32 cls_name, const OskScrClassHeader *h, const OskScrFunc
             if (dk == OSK_SCR_OPK_REG && di < 256) rk[di] = RS_OWN;
             continue;
         }
+        if (fname != n_setstage) add_csite(cls_name, fn->name, fname, a, argc, rk, rv);
         if (fname == n_setstage && argc >= 4) {
             Site s;
             memset(&s, 0, sizeof s);
@@ -161,7 +210,13 @@ static void scan_func(u32 cls_name, const OskScrClassHeader *h, const OskScrFunc
             else if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_SELF) s.recv = 0;
             else if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_OWN) s.recv = 1;
             else if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_VAR) { s.recv = 2; s.recv_var = rv[si]; }
-            else ok = 0;
+            else {
+                ok = 0;
+                if (sk == OSK_SCR_OPK_REG && si < 256 && rk[si] == RS_PARAM && S.nps < 64) { /* SetStage starts it too */
+                    S.ps[S.nps].func = fn->name;
+                    S.ps[S.nps++].param = rv[si];
+                }
+            }
             u32 ak = OSK_SCR_OPERAND_KIND(a[3]), ai = OSK_SCR_OPERAND_INDEX(a[3]);
             if (ak == OSK_SCR_OPK_IMM) { s.stage_kind = 0; s.stage = (u32)osk_scr_operand_imm(a[3]); }
             else if (ak == OSK_SCR_OPK_CONST && ai < h->const_count && consts[ai].type == OSK_SCR_T_INT) { s.stage_kind = 0; s.stage = (u32)consts[ai].v.i; }
@@ -191,6 +246,7 @@ static void add_setter(u32 quest, u32 stage, u32 form, u32 kind, u32 cls, u32 fu
     o->cls = cls;
     o->func = func;
     o->alias = alias;
+    o->derived = 0;
 }
 
 static const OskScrBindProp *bind_prop(const void *bind, const OskScrBindAttach *at, u32 prop_name) {
@@ -241,8 +297,105 @@ static void resolve(const OskQuestSys *qs, const void *bind, const OskScrBindFor
             }
             add_setter(quest, stage, form, bf->kind, s->cls, s->func, at ? at->alias : 0);
         }
+        u32 lo = 0, hi = S.ncs; /* sorted by class (cmp_csite) */
+        while (lo < hi) { u32 m = (lo + hi) / 2; if (S.cs[m].cls < cls) lo = m + 1; else hi = m; }
+        for (u32 i = lo; i < S.ncs && S.cs[i].cls == cls; i++) {
+            const CSite *c = &S.cs[i];
+            if (only_func != 0xFFFFFFFFu && c->func != only_func) continue;
+            u32 target = 0, talias = 0;
+            if (c->recv == 0) { target = form; talias = at ? at->alias : 0; }
+            else if (c->recv == 1) target = owner;
+            else if (at) {
+                const OskScrBindProp *p = bind_prop(bind, at, slot_prop(cls, c->recv_var));
+                if (p && p->value.type == OSK_SCR_T_OBJECT) { target = p->value.v.u; talias = p->value.aux; }
+            }
+            if (!target) continue;
+            if (S.ncalls == S.capcalls) {
+                S.capcalls = S.capcalls ? S.capcalls * 2 : 4096;
+                S.calls = (Call *)realloc(S.calls, S.capcalls * sizeof(Call));
+            }
+            Call *k = &S.calls[S.ncalls++];
+            k->target = target;
+            k->talias = talias;
+            k->callee = c->callee;
+            k->form = form;
+            k->kind = bf->kind;
+            k->cls = c->cls;
+            k->func = c->func;
+            k->alias = at ? at->alias : 0;
+            for (u32 j = 0; j < 3; j++) {
+                const OskScrBindProp *p = at && c->argvar[j] != 0xFFFFFFFFu ? bind_prop(bind, at, slot_prop(cls, c->argvar[j])) : NULL;
+                k->arg[j] = p && p->value.type == OSK_SCR_T_OBJECT ? p->value.v.u : 0;
+            }
+        }
         const OskScrClassHeader *h = cls_load(dir_find(cls));
         cls = h ? h->parent : 0;
+    }
+}
+
+static int cmp_csite(const void *a, const void *b) {
+    const CSite *x = (const CSite *)a, *y = (const CSite *)b;
+    return x->cls < y->cls ? -1 : x->cls > y->cls;
+}
+static int cmp_call(const void *a, const void *b) {
+    const Call *x = (const Call *)a, *y = (const Call *)b;
+    if (x->target != y->target) return x->target < y->target ? -1 : 1;
+    return x->form < y->form ? -1 : x->form > y->form;
+}
+static u32 call_first(u32 target) {
+    u32 lo = 0, hi = S.ncalls;
+    while (lo < hi) { u32 m = (lo + hi) / 2; if (S.calls[m].target < target) lo = m + 1; else hi = m; }
+    return lo;
+}
+/* T-QUEST8: calls that lead to a setter become setters themselves (marked `derived`): the caller of a script function,
+ * the caller that starts the scene a fragment belongs to. Then what starts quests (stage OSK_SETTER_START). */
+static void follow_calls(const OskQuestSys *qs) {
+    qsort(S.calls, S.ncalls, sizeof(Call), cmp_call);
+    u32 n_start = name_id("start"), n_force = name_id("forcestart"), n_story = name_id("sendstoryevent"), n_storyw = name_id("sendstoryeventandwait");
+    /* quests started by a call */
+    for (u32 i = 0; i < S.ncalls; i++) {
+        const Call *c = &S.calls[i];
+        if (c->callee == n_start && osk_q_index(qs, c->target) >= 0 && c->target != c->form)
+            add_setter(c->target, OSK_SETTER_START, c->form, c->kind, c->cls, c->func, c->alias);
+        for (u32 j = 0; j < S.nps; j++)
+            if (S.ps[j].func == c->callee && S.ps[j].param < 3 && c->arg[S.ps[j].param] && osk_q_index(qs, c->arg[S.ps[j].param]) >= 0 &&
+                c->arg[S.ps[j].param] != c->form)
+                add_setter(c->arg[S.ps[j].param], OSK_SETTER_START, c->form, c->kind, c->cls, c->func, c->alias);
+    }
+    /* ... or by a story event: a quest node whose conditions (or its parents') test the event's keyword */
+    const OskRecTableHeader *h = qs->t.smnd ? (const OskRecTableHeader *)qs->t.smnd : NULL;
+    const u32 *keys = h ? (const u32 *)((const u8 *)qs->t.smnd + h->keys_offset) : NULL;
+    const OskRecSmnd *rows = h ? (const OskRecSmnd *)((const u8 *)qs->t.smnd + h->rows_offset) : NULL;
+    for (u32 i = 0; h && i < h->count; i++) {
+        if (rows[i].type != OSK_SM_QUEST) continue;
+        const u32 *ql = (const u32 *)osk_rec_list(qs->t.smnd, rows[i].quests, 1);
+        u32 node = keys[i];
+        for (int d = 0; d < 16 && node; d++) {
+            const OskRecSmnd *n = (const OskRecSmnd *)osk_rec_find(qs->t.smnd, node);
+            if (!n) break;
+            for (u32 c = 0; c < n->cond.count; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, n->cond.first + c);
+                if (!cd || cd->func != OSK_CF_GET_EVENT_DATA || osk_q_fdir(qs, cd->param2) != OSK_FOURCC('K', 'Y', 'W', 'D')) continue;
+                for (u32 k = call_first(cd->param2); k < S.ncalls && S.calls[k].target == cd->param2; k++)
+                    if (S.calls[k].callee == n_story || S.calls[k].callee == n_storyw)
+                        for (u32 q = 0; q < rows[i].quests.count; q++)
+                            add_setter(ql[q], OSK_SETTER_START, S.calls[k].form, S.calls[k].kind, S.calls[k].cls, S.calls[k].func, S.calls[k].alias);
+            }
+            if (n->type == OSK_SM_EVENT) break;
+            node = n->parent;
+        }
+    }
+    for (u32 i = 0; i < S.nset && i < 200000; i++) {
+        const OskStageSetter s = S.set[i];
+        int fn = !strcmp(osk_setter_cause(&s), "script function");
+        if (!fn && s.form_kind != OSK_SCR_BK_SCEN) continue;
+        for (u32 k = call_first(s.form); k < S.ncalls && S.calls[k].target == s.form; k++) {
+            const Call *c = &S.calls[k];
+            if (s.form_kind == OSK_SCR_BK_SCEN ? c->callee != n_start && c->callee != n_force : c->callee != s.func || c->talias != s.alias) continue;
+            u32 was = S.nset;
+            add_setter(s.quest, s.stage, c->form, c->kind, c->cls, c->func, c->alias);
+            if (S.nset > was) S.set[was].derived = 1;
+        }
     }
 }
 
@@ -259,6 +412,7 @@ int osk_setters_build(const OskQuestSys *qs, const char *data_root) {
     if (osk_pak_read_sync(S.pak, e, 0, S.ix_mem, e->size) != (s64)e->size) return -1;
     S.ix = (const OskScrIndexHeader *)S.ix_mem;
     S.cls_mem = (u8 **)calloc(S.ix->class_count, sizeof(u8 *));
+    S.n_start = name_id("start");
     u32 n_setstage = name_id("setstage"), n_owning = name_id("getowningquest");
     for (u32 i = 0; i < S.ix->class_count; i++) {
         const OskScrClassHeader *h = cls_load((int)i);
@@ -267,6 +421,7 @@ int osk_setters_build(const OskQuestSys *qs, const char *data_root) {
         for (u32 k = 0; k < h->func_count; k++)
             if (!(f[k].flags & OSK_SCR_FF_NATIVE) && f[k].code_words) scan_func(dir_at(i)->name, h, &f[k], n_setstage, n_owning);
     }
+    qsort(S.cs, S.ncs, sizeof(CSite), cmp_csite);
     const void *bind = osk_quest_bindings(qs);
     const OskScrBindHeader *bh = (const OskScrBindHeader *)bind;
     const OskScrBindForm *forms = (const OskScrBindForm *)((const u8 *)bind + bh->form_off);
@@ -282,7 +437,10 @@ int osk_setters_build(const OskQuestSys *qs, const char *data_root) {
             resolve(qs, bind, bf, fa, fr[k].class_name, fr[k].func_name);
         }
     }
-    OSK_LOGI("setters: %u SetStage sites in %u classes, %u (quest, stage) setters", S.nsites, S.ix->class_count, S.nset);
+    u32 direct = S.nset;
+    follow_calls(qs);
+    OSK_LOGI("setters: %u SetStage sites in %u classes, %u (quest, stage) setters, %u more through %u resolved calls (%u call sites)", S.nsites,
+             S.ix->class_count, direct, S.nset - direct, S.ncalls, S.ncs);
     return 0;
 }
 
@@ -292,6 +450,8 @@ void osk_setters_free(void) {
     free(S.cls_mem);
     free(S.sites);
     free(S.set);
+    free(S.cs);
+    free(S.calls);
     free(S.ix_mem);
     if (S.pak) osk_pak_unmount(S.pak);
     memset(&S, 0, sizeof S);

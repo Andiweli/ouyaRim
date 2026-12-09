@@ -39,6 +39,8 @@ static struct {
     f32 left, elapsed, wait;
     OskVoice voice;
     int voice_seen_playing;
+    int leaving;                        /* T-QUEST8: saying the walk-away line: the conversation ends after it */
+    u32 textless;                       /* T-QUEST8: build_choices: the first topic left out for having no player line */
     OskDialogueView view;
     char name[64];
     char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
@@ -329,8 +331,12 @@ static void start_response(void) {
     D.st.lines++;
 }
 
+/* T-QUEST8: a topic without a line for the player (no FULL, no RNAM prompt) is never a choice: the speaker goes on to it
+ * by itself ("invisible continue") or it is what happens when the player walks away. 1000 INFOs of Skyrim.esm link to
+ * one; they used to be listed under their editor ids. */
 static void build_choices(const u32 *topics, u32 n) {
     D.view.nchoices = 0;
+    D.textless = 0;
     for (u32 i = 0; i < n && D.view.nchoices < OSK_DIALOGUE_MAX_CHOICES; i++) {
         u32 info = osk_dialogue_pick_info(topics[i], D.speaker);
         if (!info) continue;
@@ -338,7 +344,7 @@ static void build_choices(const u32 *topics, u32 n) {
         const OskRecDial *d = dial_of(topics[i]);
         const char *p = in && in->prompt ? osk_quest_strp(D.qs, in->prompt) : d ? osk_quest_strp(D.qs, d->name) : "";
         if (!p[0] && d && d->subtype == OSK_FOURCC('R', 'U', 'M', 'O') && D.rumor_prompt) p = osk_quest_strp(D.qs, D.rumor_prompt);
-        if (!p[0]) p = d ? osk_quest_strp(D.qs, d->edid) : "?";
+        if (!p[0]) { if (!D.textless) D.textless = topics[i]; continue; }
         u32 k = D.view.nchoices++;
         snprintf(D.choice_text[k], sizeof D.choice_text[k], "%s", p);
         D.view.choices[k] = D.choice_text[k];
@@ -348,6 +354,7 @@ static void build_choices(const u32 *topics, u32 n) {
     D.st.topics_listed += D.view.nchoices;
 }
 
+static int say(u32 topic, u32 info);
 static void enter_choosing(const OskRecInfo *last) {
     u32 topics[64];
     u32 n = 0;
@@ -356,6 +363,10 @@ static void enter_choosing(const OskRecInfo *last) {
         for (u32 i = 0; i < last->choices.count && n < 64; i++) topics[n++] = c[i];
     }
     build_choices(topics, n);
+    if (!D.view.nchoices && D.textless) { /* only topics the player has no line for: the speaker goes on */
+        u32 info = osk_dialogue_pick_info(D.textless, D.speaker);
+        if (info && say(D.textless, info)) return;
+    }
     if (!D.view.nchoices) {
         n = osk_dialogue_list_topics(D.speaker, topics, 64);
         build_choices(topics, n);
@@ -401,8 +412,37 @@ static void line_finished(void) {
         OskScriptValue arg = osk_script_obj(D.speaker, 0);
         if (osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, D.info, OSK_SCR_FK_END, 0, &arg, 1)) D.st.fragments++;
     }
+    if (D.leaving) { osk_dialogue_end(); return; }
+    /* T-QUEST8: "invisible continue": the speaker goes on with the linked topic without a choice -- goodbye lines too
+     * (Skjor: "Farkas will be your Shield-Sibling", then the line whose fragment sends the player off) */
+    if (in && (in->flags & OSK_INFO_F_INVIS_CONTINUE)) {
+        const u32 *c = osk_rec_list(D.t->info, in->choices, 1);
+        for (u32 i = 0; i < in->choices.count; i++) {
+            u32 next = osk_dialogue_pick_info(c[i], D.speaker);
+            if (next && say(c[i], next)) return;
+        }
+    }
     if (in && (in->flags & OSK_INFO_F_GOODBYE)) { osk_dialogue_end(); return; }
     enter_choosing(in);
+}
+
+/* T-QUEST8: the player leaves (Cancel). A line with a walk-away topic (INFO flag 0x80) gets that topic's answer, and its
+ * fragments run, before the conversation ends (Vilkas outside Jorrvaskr: ignoring him still starts the next stage). */
+void osk_dialogue_leave(void) {
+    const OskRecInfo *in = D.state != ST_IDLE && !D.leaving ? info_of(D.info) : NULL;
+    if (in && (in->flags & OSK_INFO_F_WALK_AWAY)) {
+        const u32 *c = osk_rec_list(D.t->info, in->choices, 1);
+        for (u32 i = in->choices.count; i-- > 0;) {
+            const OskRecDial *d = dial_of(c[i]);
+            u32 next = d && !osk_quest_strp(D.qs, d->name)[0] ? osk_dialogue_pick_info(c[i], D.speaker) : 0;
+            const OskRecInfo *ni = next ? info_of(next) : NULL;
+            if (!ni || (ni->prompt && osk_quest_strp(D.qs, ni->prompt)[0])) continue;
+            if (D.voice) { osk_audio_stop(D.voice, 0.05f); D.voice = 0; }
+            D.leaving = 1;
+            if (say(c[i], next)) return;
+        }
+    }
+    osk_dialogue_end();
 }
 
 int osk_dialogue_begin(u32 actor) {
@@ -456,6 +496,7 @@ static int force_greet_hook(void *user, u32 actor, u32 topic) {
 void osk_dialogue_end(void) {
     if (D.voice) { osk_audio_stop(D.voice, 0.2f); D.voice = 0; }
     D.state = ST_IDLE;
+    D.leaving = 0;
     memset(&D.view, 0, sizeof D.view);
 }
 
@@ -491,7 +532,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
         int voice_on = vs == OSK_VOICE_PENDING || vs == OSK_VOICE_PLAYING;
         /* never cut an audible voice (pitch/latency); give up 3 s past the plan in case a voice never ends */
         int next = (in && (in->skip || in->confirm)) || (D.left <= 0 && !voice_on) || D.left < -3.f;
-        if (in && in->cancel) { osk_dialogue_end(); return; }
+        if (in && in->cancel) { osk_dialogue_leave(); return; }
         if (next) {
             if (D.voice && voice_on) osk_audio_stop(D.voice, 0.05f);
             D.voice = 0;
@@ -499,7 +540,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
             else line_finished();
         }
     } else if (D.state == ST_CHOOSING && in) {
-        if (in->cancel) { osk_dialogue_end(); return; }
+        if (in->cancel) { osk_dialogue_leave(); return; }
         if (in->up && D.view.selected > 0) D.view.selected--;
         if (in->down && D.view.selected + 1 < (int)D.view.nchoices) D.view.selected++;
         if (in->confirm) osk_dialogue_choose((u32)D.view.selected);
