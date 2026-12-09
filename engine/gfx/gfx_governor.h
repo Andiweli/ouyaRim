@@ -64,19 +64,21 @@ typedef struct OskGov {
     OskGovStats cur, last;
 } OskGov;
 
-/* Defaults: 30 fps (33.3 ms) target with ~1 rms of margin under the 35 ms on-time line. */
+/* Defaults: 30 fps (33.3 ms) target; the budget is in model ms (the model runs ~4.5 ms high on HARDWARE, see budget_ms). */
 static inline void osk_gov_defaults(OskGovConfig *c) {
-    c->budget_ms = 34.0f;
+    c->budget_ms = 38.0f; /* HARDWARE A/B d609c03 (1533..1556): the model over-predicts the GPU by ~4.5 ms on today's
+                           * submit path; 38 / 8 / x2 is the loosest setting with 0 hitches on all 7 routes (40 / 6 / x1.5:
+                           * flythrough 41 hitches; off: 3 routes hitch), culling 40-80% fewer draws than 34 / 12 / x4 (pop-in) */
     c->base_ms = 7.2f;
     c->draw_us = 8.54f;
     c->tri_ns = 35.4f;
     c->min_px = 1.0f;
-    c->max_px = 12.0f; /* HARDWARE A/B 323cea4 / f0efd3c: 6 -> 12 px + LOD x4 cut flythrough hitches 34 -> 4, bridge unchanged */
+    c->max_px = 8.0f; /* was 12 (323cea4 / f0efd3c, with budget 34); see budget_ms */
     c->rise_px = 0.5f;
     c->fall_px = 0.05f;
     c->band = 0.5f;
     c->margin = 0.05f;
-    c->lod_max = 4.0f;
+    c->lod_max = 2.0f;
     c->lod_up = 0.1f;
     c->lod_down = 0.02f;
 }

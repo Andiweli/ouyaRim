@@ -42,10 +42,10 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->nm_lod_px = 0.f;
     q->at_solid = 2;        /* main default since 21c5a8c (HARDWARE A/B: cost-neutral, normal maps back) */
     q->at_order = 1;
-    q->gov_budget_ms = 34.f; /* = osk_gov_defaults (HARDWARE A/B 323cea4: 34 ms / 12 px / LOD x4) */
+    q->gov_budget_ms = 38.f; /* = osk_gov_defaults (HARDWARE A/B 2026-12-09 1533..1556: 38 ms / 8 px / LOD x2) */
     q->gov_base_ms = 7.2f;
-    q->gov_max_px = 12.f;
-    q->gov_lod_max = 4.f;
+    q->gov_max_px = 8.f;
+    q->gov_lod_max = 2.f;
     if (id == OSK_QUALITY_M2) {
         q->id = OSK_QUALITY_M2;
         snprintf(q->name, sizeof q->name, "m2");
