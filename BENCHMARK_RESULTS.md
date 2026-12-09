@@ -6362,3 +6362,65 @@ Data: full3 on the Vita, quality m3, 960x544. "missed" = `flips_missed`: vblanks
 - **Closed-loop governor (`gov_auto`): no effect yet.** It stayed saturated (16 px, LOD x5) on routes that drop nothing.
   The "late" threshold of 3 ms was a guess; `flip_late_us` and `gov_budget_ms` are now route CSV columns to set it from data.
 - The misses left in the city are GPU: the CPU waits 24-27 ms in those frames, one miss every 10-30 frames = 17-18.5 ms of GPU.
+
+## 2026-12-10 — T-SNOW: snow on rocks, walls and roofs (HOST + EMULATOR; HARDWARE pending)
+
+**Hypothesis:** the missing snow is Skyrim's STAT DNAM field (max angle + MATO form), which the converter ignored. Its single
+pass is "replace the diffuse colour where the surface faces up", so it needs no second pass and no second texture.
+
+**Data (HOST).** 2,069 STATs name a MATO (confirmed). Their 35,643 refs are 24,573 exterior + 11,070 interior, so "35,643
+exterior" was the total. Snow is 1,044 of those STATs; the rest are ice (757), Falmer glow (210), sulfur (56), moss (2), not done.
+
+**Implementation**
+- `osk-snow` writes `snow.osk` (10,045 B: 1,044 STATs, 97 angle / material pairs). No other pak changes.
+- `parse_cell` looks the STAT up; `OskDrawItem.snow` carries the parameter index (in padding, still 40 B on the Vita).
+- The renderer swaps the program of such a draw for a snow twin. Draws without snow keep their program: all 134 other
+  GXPs equal lead/render-thread's byte for byte apart from the 4-byte build id.
+- Normal-mapped draws weigh the snow per pixel with the mapped normal; they drop specular, which pays for it. Per-vertex lit
+  draws blend in the vertex program; their fragment program is unchanged. Per-pixel lamp draws use a per-vertex weight (the
+  per-pixel one costs 4-6 instructions there).
+- `snow.txt` "0" = off. No `snow.osk` = as before.
+
+**Cost (HOST, psp2cgc + gxpstat.py, USSE instructions primary; texture fetches unchanged everywhere)**
+
+| draw | fragment before -> after | vertex before -> after |
+|---|---|---|
+| lit (no normal map, or far) | 5 -> 5 (at: 10 -> 10) | 35 -> 42 (instanced 35 -> 42) |
+| normal map | 15 -> 18 | 37 -> 44 (instanced 40 -> 45) |
+| normal map, fast_frag | 12 -> 15 | same |
+| normal map + specular | 21 -> 18 | 52 -> 44 (instanced 48 -> 45) |
+| normal map + specular, fast_frag | 17 -> 15 | same |
+| 1 lamp per pixel | 23 -> 25 (fast 21 -> 24) | 60 -> 67 |
+| 2 lamps per pixel | 35 -> 37 (fast 32 -> 34) | 91 -> 99 |
+| lamps per vertex | 15 -> 18 (fast 12 -> 15) | 111 -> 123 (lit_pl1 57 -> 60, lit_pl4 105 -> 110) |
+
+2,115 of the 2,831 snow submeshes are specular, so most near snow draws get cheaper while specular is on.
+
+**Candidates compared (osk-view):** A, per-vertex blend everywhere: near objects turn to flat plastic. B, additive: blown out.
+C, luminance threshold: noisy. D, per-pixel with the mapped normal: chosen near, with A far. A colour per material would cost
++4 instead of +3; the snow materials differ by at most 15 %, so the shaders use one literal colour. A second (snow) texture is
+not needed: it would add one fetch to every snow pixel.
+
+**One deliberate difference:** 233 STATs with large angles (Windhelm's walls: 120 degrees) put full snow on vertical walls in the
+original formula. Without a normal map at distance those walls became flat grey, so the converter caps the weight of a
+vertical face at 0.25 (`kMaxBias`, tools/oskc/main_snow.cpp).
+
+**Test**
+- osk-view on / off at Winterhold (2), Dawnstar, Windhelm (2), Bleak Falls Barrow, High Hrothgar: roofs, rocks, floors and ledges
+  are snowy. `~/OpenSK-Vita-shots/snow/before_after.png`.
+- Whiterun city and gate: pixel-identical. Riverwood: 2.8 % and 0.5 % of the pixels differ, all on mountain rocks above the village
+  that carry the snow material; the village itself is identical.
+- EMULATOR: Winterhold on / off, Dawnstar at night with point lights: all twins are created, the image matches osk-view.
+- ctest 83/83 (HOST). One earlier full run failed `test_asset_resource` once; it passed 7 of 7 alone, 12 parallel
+  copies and the next full run. Vita build: no warning from a snow shader.
+
+**Memory:** 10 KB table + 2 KB ramps, 32 KB per-draw bytes, 16 KB GXP, 1 byte per ref in cells that have snow.
+
+**Not done:** distant object LOD (.bto) has no snow, so a rock can change at the LOD switch; glow-mapped (55 submeshes), blended
+and batched draws stay bare; flat floors and roofs are one colour up close (as the original single pass).
+
+**Decision:** default ON (within the budget of 3 fragment instructions, no fetch). HARDWARE A/B for the lead:
+`bench/matrix/snow_matrix.txt` (baseline = on, `snow_off`), whole-game paks:
+
+    scripts/vita_auto.sh --no-routes --upload ~/OpenSK-Vita-data-snow/snow.osk --file quality.txt=m3 \
+      --file data_root.txt=ux0:data/opensk_full/ --file "gpu_matrix.txt=$(cat bench/matrix/snow_matrix.txt)" --tag snow_matrix

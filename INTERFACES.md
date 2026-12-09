@@ -1872,3 +1872,14 @@ named new field/flag rather than changing existing layouts.
 - **`flips_missed`** (OskGfxExtraStats, route CSV): vblanks that showed an old frame. The measure for 60 fps.
 - **`gov_auto.txt` "N LATE"** (default off): the governor's budget follows the display timing, up to N model ms (1 = 36);
   a frame arriving more than LATE ms after the vblank cuts detail. CSV: `flip_late_us`, `gov_budget_ms`.
+
+## Projected snow (T-SNOW, 2026-12-10; additive)
+- **Contract `shared/include/osk/snow.h`** (OSKN v1, optional `snow.osk`, one entry `env/snow.bin`): ramps (angle + material) and
+  STATs sorted by form id. Built by `osk-snow --data <Skyrim/Data> --out snow.osk`. Form ids only, so a pak rebuild does not stale it.
+- **World:** `osk_world_snow_set / _count / _lookup / _ramps` (world_snow.c). `OskDrawItem` gains `u8 snow` in padding (0 = none,
+  else ramp index + 1); every producer must zero it.
+- **Renderer:** `osk_gfx_set_snow(ramps, count)` (NULL = off; the Vita main calls it after `osk_app_init`). A draw with `snow` uses its
+  program's twin (`gfx_program_snow`): row 8 of `uDraw` is then `OSK_D_SNOW`, not the eye, so snow twins have no specular. The
+  point-light twins read `uSnow` instead. A program without a twin (glow, blended, effect, foliage) draws without snow.
+- **Switches:** `snow.txt` "0" = off (pak folder, then ux0:data/opensk); HOST `OSK_SNOW`, `OSK_SNOW_PAK`; osk-view `--no-snow`; matrix `snow_off`.
+- Tests: `test_world_snow`.
