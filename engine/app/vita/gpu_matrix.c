@@ -1,4 +1,5 @@
 /* GPU attribution matrix (E5), see gpu_matrix.h and docs/perf/E5_GPU_MATRIX.md. Owner: E5 (perf/gfx). */
+#include "gfx/gfx_bench.h"
 #include "app/vita/gpu_matrix.h"
 
 #include <math.h>
@@ -151,6 +152,7 @@ static struct {
     u32 npose;
     u8 var_on[NVAR];
     u32 samples_want, warmup, passes, settle_max_frames;
+    u32 shots; /* "shots 1": first pass saves ux0:data/opensk/shot_6PPVV.bmp per (pose PP, variant VV) */
     const char *label;
     FILE *csv;
     u32 rows;
@@ -215,6 +217,7 @@ int osk_gpu_matrix_init(void) {
         if (!strcmp(tok[0], "samples") && nt >= 2) M.samples_want = (u32)atoi(tok[1]);
         else if (!strcmp(tok[0], "warmup") && nt >= 2) M.warmup = (u32)atoi(tok[1]);
         else if (!strcmp(tok[0], "passes") && nt >= 2) M.passes = (u32)atoi(tok[1]);
+        else if (!strcmp(tok[0], "shots") && nt >= 2) M.shots = (u32)atoi(tok[1]);
         else if (!strcmp(tok[0], "settle_max_s") && nt >= 2) M.settle_max_frames = (u32)(atof(tok[1]) * 30.0);
         else if (!strcmp(tok[0], "pose") && nt >= 8 && M.npose < MAX_POSES) {
             Pose *p = &M.poses[M.npose++];
@@ -615,6 +618,12 @@ void osk_gpu_matrix_post(void) {
         OSK_LOGW("gpu_matrix: %s %s: only %u samples in %u frames", M.poses[M.pose].name, v->name, (unsigned)M.n,
                  (unsigned)M.vframes);
     write_row(&M.poses[M.pose], v);
+    if (M.shots && M.pass == 0 && M.pose < 100 && M.var < 100) { /* the frame just shown was drawn with this variant */
+        char shot[64];
+        snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%05u.bmp", 60000u + (unsigned)M.pose * 100u + (unsigned)M.var);
+        OSK_LOGI("gpu_matrix shot %s = %s / %s: %s", shot, M.poses[M.pose].name, v->name,
+                 gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+    }
     M.var++;
     start_variant();
     if (M.var < NVAR) return;
