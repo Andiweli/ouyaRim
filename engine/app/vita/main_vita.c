@@ -996,6 +996,18 @@ int main(void) {
         OSK_LOGW("auto: watchdog thread not started");
     if (AUTO.auto_exit && !osk_thread_create("osk_heartbeat", heartbeat_fn, NULL, OSK_PRIO_LOW, OSK_CORE_ALL, 0))
         OSK_LOGW("auto: heartbeat thread not started");
+    { /* gfx_dbg_flags.txt: OSK_GFX_DBG_* (hex) for the whole run, e.g. 8 = skinned meshes off (route A/B isolation) */
+        FILE *df = fopen("ux0:data/opensk/gfx_dbg_flags.txt", "r");
+        if (df) {
+            char b[32] = {0};
+            if (fgets(b, sizeof b, df)) {
+                u32 fl = (u32)strtoul(b, NULL, 16);
+                osk_gfx_set_debug(fl);
+                OSK_LOGI("auto: gfx_dbg_flags.txt %08x", (unsigned)fl);
+            }
+            fclose(df);
+        }
+    }
     if (file_present("ux0:data/opensk/mute.txt")) {
         osk_audio_set_master_volume(0.f);
         OSK_LOGI("auto: mute.txt present, master volume 0");
