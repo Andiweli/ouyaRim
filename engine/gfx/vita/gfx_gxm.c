@@ -511,14 +511,17 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
                      (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "");
         }
         {   /* T-ALPHA run defaults (INTERFACES.md "T-ALPHA"): alpha-test depth pre-pass, alpha-test front-to-back bands,
-             * normal-map program LOD radius in px. Off unless the file says otherwise (HARDWARE A/B pending). */
+             * normal-map program LOD radius in px. HARDWARE matrix 5d2bc9a (BENCHMARK_RESULTS "T-ALPHA HARDWARE"): bands
+             * -0.17..-0.28 ms outdoors / neutral elsewhere -> on by default; at_solid 2 cost-neutral (-0.16..+0.12 ms) and
+             * restores Skyrim's normal maps on walkways / thatch -> 2 by default (no effect without atsolid.osk);
+             * pre-pass +1.2..+7.7 ms outdoors -> off; nm_lod <= -0.45 ms with visible loss -> off. "0" in a file = off. */
             int f0, f1, f2;
             u32 pre = diag_file_num("gfx_at_prepass.txt", 0, &f0);
             g_gfx.at_prepass_def = (u8)(pre > 2 ? 2 : pre);
-            g_gfx.at_order_def = diag_file_num("gfx_at_order.txt", 0, &f1) != 0;
+            g_gfx.at_order_def = diag_file_num("gfx_at_order.txt", 1, &f1) != 0;
             g_gfx.nm_lod_px_def = (f32)diag_file_num("gfx_nm_lod.txt", 0, &f2);
             int f3 = 0;
-            u32 sol = diag_file_num("gfx_at_solid.txt", 0, &f3);
+            u32 sol = diag_file_num("gfx_at_solid.txt", 2, &f3);
             g_gfx.at_solid_def = (u8)(sol > 2 ? 2 : sol);
             osk_gfx_talpha_defaults();
             static const char *const k_pre[3] = {"off", "on (late: after opaque + terrain)", "on (early: before opaque)"};
