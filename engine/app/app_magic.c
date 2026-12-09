@@ -571,6 +571,10 @@ static void merge_lights(OskFrameView *v, f32 fade) {
         memcpy(v->point_lights[keep + i], ml[i], sizeof ml[i]);
     }
     v->point_light_count = keep + n;
+    for (u32 i = 0; v->light_sets && i < n && v->light_set_count < OSK_VIEW_LIGHTS; i++) { /* T-LIGHTSETS */
+        ml[i][7] = -1.f; /* moving */
+        memcpy(v->light_set[v->light_set_count++], ml[i], sizeof ml[i]);
+    }
 }
 
 void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws) {

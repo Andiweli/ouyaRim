@@ -6073,6 +6073,90 @@ and scalar us/vertex, and every 300 frames a T-NEON line logs the live cpu_skin 
 0 B CDRAM. Main RAM bss ~+95 KB: program table 256 → 384 (+48 KB), per-draw arrays `s_at` / `s_nospec` (+32 KB), occ_neon
 candidate lists (+10 KB), new twin tables and registry (~+5 KB). With occ_neon ON: +800 KB occluder table and ~150 KB of
 buffers, main-RAM heap.
+
+## 2026-12-10 — T-LIGHTSETS: point lights chosen per draw instead of per camera (HOST / EMULATOR / PREDICTED; HARDWARE pending)
+
+- **Hypothesis:** the lamp pop-in left after T-LIGHTFADE comes from the choice itself: the frame binds only the 2 (m3) /
+  4 (m1) lights nearest the CAMERA, so a wall loses its lamp when the camera walks towards another one. If each draw takes
+  the lights nearest to ITSELF, a still surface keeps its lamps wherever the camera goes.
+- **Implementation** (toggle `light_sets.txt` / `OSK_LIGHT_SETS`: `1 [cap]`, or `2` = every draw per vertex; **default OFF**;
+  OFF = main's code path):
+  - app: up to 16 lights whose sphere is in view (13 world, within 3072 units of their radius, faded over the last 1229; 3
+    kept for magic lights) in `OskFrameView.light_set`. A light that comes into or leaves the view does so at once; only
+    one that loses its slot to another fades.
+  - `gfx/gfx_lightset.h` (shared with osk-sim): per draw, a NEON sphere test of all the lights and the best 4, in prep pass
+    A on the job workers. Four, not 2, because every point-light program already evaluates all 4 slots: same GPU cost.
+    More than 4 lights reach 0.07% of the lit draws on riverwood_interior and none elsewhere, so nothing is folded into
+    ambient. Equal sets share one 1 KB frame-block copy.
+  - `gfx/gfx_lightbox.h`: **most "lit" draws were not lit.** At the Whiterun market lamp spheres met the bounding spheres of
+    71 draws but the triangles of only 12 (HOST, exact test). Submeshes over 160 units, and LAND quadrants, get 16 boxes
+    around their triangles, built once on a worker, and a lamp must reach one.
+  - **per-vertex light instead of no light** (`litnm*_plv_v`): all 4 lights per vertex, added to vAmb, drawn with the UNLIT
+    fragment program. Only the `cap` (8) draws with the largest lit patch on screen stay per pixel when the governor has
+    nothing left to shed, 4 x that within budget, and only patches over 48 px; the two crossfade. No lamp goes out under load
+    any more (the old pl_px lever dropped it in one frame); the lever now only moves the cap.
+  - **terrain** (`terrain_pl4_v` + the unchanged `terrain_f` / `terrainN_f`): LAND quadrants a lamp reaches, per vertex. Water
+    is left out: its programs stay as they are.
+- **Shader cost** (gxpstat, primary instructions; psp2cgc -O3). The new programs add none per pixel:
+
+  | draw | fragment | vertex |
+  |---|---|---|
+  | litnm unlit | 12 (litnm_fast) | 37 |
+  | litnm per pixel, today | **32** (litnm_pl2_fast) | 91 |
+  | litnm per vertex, new | **12** (litnm_fast) | 111 |
+  | actor skin unlit / per pixel / per vertex (tint_ss) | 26 / 53 / **26** | 154 / 198 / 218 |
+  | terrain unlit / lit, 1-5 layers | 5-12 / **5-12** (same programs) | 36 / 105 |
+
+- **Test:** ctest 82/82, Vita build OK. EMULATOR (Vita3K), routes whiterun_city and riverwood_interior with
+  `gfx_par_prep.txt` 2: 0 of 4,200 frames each differ between serial and parallel prep. A Riverwood night pose, OFF against
+  ON: the ground at the lamp turns warm, and the bench and grindstone, unlit OFF, are lit. Vita3K's two "write protected
+  region" messages also appear with the toggle off.
+- **Measurement (HOST, osk-sim, `OSK_QUALITY=m3`, OpenSK-Vita-data-full3).** "pixel cover" = projected triangles of the
+  per-pixel lit draws as a share of the screen, overdraw counted (an upper bound): what the 20 extra instructions run on.
+  "near switches" = a still draw's lamp light came on or went out while that lamp was within 1500 units.
+
+  | route (avg) | per pixel OFF -> ON | pixel cover OFF -> ON | per vertex OFF -> ON | terrain | near switches |
+  |---|---|---|---|---|---|
+  | whiterun_city | 18.5 -> 6.5 | 0.306 -> **0.164** | 8.0 -> 32.7 | 0 | 79 -> **0** |
+  | riverwood_interior | 61.3 -> 28.7 | 1.159 -> **1.106** | 10.8 -> 206.7 | 0 | 183 -> **41** (a) |
+  | riverwood_approach | 8.0 -> 3.8 | 0.182 -> **0.138** | 4.4 -> 22.4 | 1.8 | 32 -> **0** |
+  | flythrough | 2.2 -> 2.4 | 0.095 -> **0.083** | 0.9 -> 2.1 | 0.2 | 25 -> **0** |
+  | riverwood_walk | 1.4 -> 0 | 0.070 -> **0** | 0.8 -> 0 | 0 | 1 -> **0** |
+
+  (a) not pops: objects 6-12 px in radius whose lamp light fades with their size as the camera walks.
+  Further lamps fade in at about 3,000 units (75 such draws on whiterun_city) over 1,200 units of walking.
+
+  | pose, 21:00 | per pixel OFF -> ON | pixel cover OFF -> ON | per vertex OFF -> ON |
+  |---|---|---|---|
+  | Whiterun market | 6 -> 8 | 0.000 -> **0.085** | 0 -> 9 |
+  | Whiterun market_back | 7 -> 0 | 0.517 -> **0** | 1 -> 2 |
+  | Whiterun gate | 8 -> 8 | 0.417 -> **0.210** | 5 -> 10 |
+  | Whiterun npc (24385 -6900) | 52 -> 19 | 0.884 -> **0.352** | 24 -> 63 |
+  | Riverwood bridge | 4 -> 0 (lamp behind the camera) | 0.495 -> **0** | 3 -> 0 |
+
+  The market is the one place that costs more pixels: today its lit draws cover almost nothing there. `light_sets.txt` = `2` removes even that.
+  Frame-block copies: 4 a frame in Whiterun (max 22), 22 indoors (max 50, limit 64). Draw calls (lit draws are not instanced):
+  whiterun_city 541 -> 546, approach 463 -> 471, interior 226 -> 288.
+- **Memory, toggle on:** +192 KB GPU main pool (frame ring), ~+350 KB heap (boxes + build scratch), +29 prewarmed
+  programs. Always: ~186 KB BSS (per-item arrays, frame-copy table). 0 B CDRAM.
+- **Risks to check on HARDWARE:** (1) **interiors**: 3 x more lit draws, now nearly all vertex work, 62 more draw calls and 22
+  frame copies: no estimate, measure it. (2) submit CPU: not measured. (3) per-vertex lamp light on large, coarse walls
+  is blotchier than per pixel; a larger cap trades that back.
+- **Seen on the way (EMULATOR):** with `render_thread.txt` 1 the `gfx_par_prep.txt` 2 check reports 4-5 differing frames at
+  load (frames 90-94), with light_sets 0 as well as 1; 0 without the render thread. Not checked on plain main.
+- **Decision:** stay default OFF until the Vita A/B. If interiors hold 60 fps, turn it on with the default cap.
+
+  ```
+  # 1. GPU cost, one run: baseline = light sets, light_sets_off = main
+  scripts/vita_auto.sh --no-routes --file quality.txt=m3 --file light_sets.txt=1 \
+    --file "gpu_matrix.txt=$(cat bench/matrix/lightsets_matrix.txt)" --tag lightsets_matrix
+  # 2. routes (frame time, hitches, pl_draws): main, then light sets
+  scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --tag lightsets_off
+  scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --file light_sets.txt=1 --tag lightsets_on
+  # 3. only if 2 drops frames: no per-pixel lamp light at all
+  scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --file light_sets.txt=2 --tag lightsets_vertex
+  ```
+
 ## 2026-12-10 — T-QUEST7: the main quest with no forced stages (HOST only)
 No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest7/` = links to quest6 + a new records.osk (XLOC, XAPR,
 larger REFL, legacy INFO flags). What changed: docs/quest/README.md "T-QUEST7". Baseline: main e8121db with quest6 data.

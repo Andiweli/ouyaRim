@@ -11,6 +11,7 @@
 #include "gfx/gfx_governor.h"
 
 typedef struct MockSubmitStats {
+    u32 pl_draws; /* point-lit draws (before instancing / merging, like gfx ext.pl_draws) */
     u32 draws, triangles, texture_binds, program_changes, material_binds, state_changes;
     u32 terrain_draws, terrain_binds, lod_draws, lod_tris, ref_draws, ref_tris;
     u32 mesh_lod_draws[2], mesh_lod_tris_saved; /* T-E6 per-mesh LODs (osk/mesh.h v1.5) */

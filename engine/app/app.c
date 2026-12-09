@@ -834,6 +834,42 @@ static void fill_interior_lighting(OskFrameView *v) {
     v->fog_max = L && L->fog_max > 0 ? L->fog_max : 1.f;
 }
 
+/* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
+ * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 0 = the frame-wide pick. A light fades
+ * over the last 40% of LSET_RANGE, and comes and goes at once where it cannot be seen (its sphere outside the view).
+ * cap = draws lit per PIXEL when the governor has nothing left to shed, OSK_LCAP_OPEN x that while the frame fits its
+ * budget, 0 = no cap; the others are lit per vertex, at the fragment cost of an unlit draw. "2" = all per vertex. */
+#define LSET_RANGE 3072.f /* past a light's radius: the 3x3 loaded cells always reach 4096 units */
+#define LSET_CAP 8u       /* HOST: less screen area lit per pixel than without light_sets (BENCHMARK_RESULTS T-LIGHTSETS) */
+static void fill_light_sets(OskFrameView *v, f32 dt) {
+    static OskLightSlots slots;
+    static int init, on;
+    static u32 cap = LSET_CAP;
+    if (!init) {
+        init = 1;
+        char b[32] = "", path[512];
+        snprintf(path, sizeof path, "%slight_sets.txt", A.cfg.data_root ? A.cfg.data_root : "");
+#ifdef __vita__
+        snprintf(path, sizeof path, "ux0:data/opensk/light_sets.txt");
+#endif
+        FILE *f = fopen(path, "rb");
+        if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+        const char *e = getenv("OSK_LIGHT_SETS");
+        if (e && *e) snprintf(b, sizeof b, "%s", e);
+        sscanf(b, "%d %u", &on, &cap);
+        if (on == 2) cap = OSK_LSET_CAP_VERTEX;
+        if (on) OSK_LOGI("app: T-LIGHTSETS on: per-draw point lights, cap %d draws lit per pixel", (int)cap);
+    }
+    v->light_sets = on != 0;
+    v->light_set_count = 0;
+    v->light_set_cap = cap;
+    if (!on) return;
+    OskLightCand c[OSK_LSLOT_CAND];
+    u32 n = osk_world_light_candidates(v->cam_pos, LSET_RANGE, v->view_proj, c, OSK_LSLOT_CAND);
+    /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
+    v->light_set_count = osk_light_slots_update2(&slots, c, n, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
+}
+
 /* T-LIGHTFADE: lights fade in and out of their slots instead of switching (world/light_slots.h). light_fade.txt "0" /
  * OSK_LIGHT_FADE=0: the old per-frame pick (A/B). */
 static void fill_point_lights(OskFrameView *v, f32 dt) {
@@ -855,15 +891,16 @@ static void fill_point_lights(OskFrameView *v, f32 dt) {
         if (b[0] == '0' || (e && e[0] == '0')) on = 0;
         dt = -1.f;
     }
-    if (!cap) { v->point_light_count = 0; return; }
-    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); return; }
+    if (!cap) { v->point_light_count = 0; v->light_sets = v->light_set_count = 0; return; }
     f32 d2 = 0.f;
     for (int i = 0; i < 3; i++) { f32 d = v->cam_pos[i] - last_cam[i]; d2 += d * d; last_cam[i] = v->cam_pos[i]; }
     u32 form = osk_world_current_form();
     if (form != last_form || d2 > 1000.f * 1000.f) dt = -1.f; /* door, load, teleport */
     last_form = form;
-    OskLightCand c[OSK_LSLOT_CAND];
-    u32 n = osk_world_light_candidates(v->cam_pos, 1024.f, c, OSK_LSLOT_CAND);
+    fill_light_sets(v, dt);
+    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); return; }
+    OskLightCand c[OSK_LSLOT_CAND_FRAME];
+    u32 n = osk_world_light_candidates(v->cam_pos, 1024.f, NULL, c, OSK_LSLOT_CAND_FRAME);
     v->point_light_count = osk_light_slots_update(&slots, c, n, cap, dt, v->point_lights);
 }
 
@@ -887,6 +924,8 @@ static void apply_fade(OskFrameView *v, f32 fade) {
         for (int i = 0; i < 3; i++) v->cloud_color[c][i] *= k;
     for (u32 l = 0; l < v->point_light_count; l++)
         for (int i = 4; i < 7; i++) v->point_lights[l][i] *= k;
+    for (u32 l = 0; l < v->light_set_count; l++)
+        for (int i = 4; i < 7; i++) v->light_set[l][i] *= k;
 }
 
 

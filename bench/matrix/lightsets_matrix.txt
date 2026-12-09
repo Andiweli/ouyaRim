@@ -1,0 +1,14 @@
+# T-LIGHTSETS HARDWARE A/B in one run (run with --file light_sets.txt=1): baseline = per-draw point-light sets,
+# light_sets_off = the frame-wide lights (as main), no_point_lights = the floor. Read gpu median, submit and pl_draws.
+# The matrix runs without the governor, so the per-pixel draw cap is at its within-budget value (4 x 8);
+# governor / gov_light_sets_off are the same pair with it. See BENCHMARK_RESULTS T-LIGHTSETS.
+shots 1
+samples 16
+passes 2
+pose market 26400 -1700 -1950 200 -5 12 81A world=1A26F
+pose market_night 26400 -1700 -1950 200 -5 21 81A world=1A26F
+pose gate 19855 -7423 -3333 20 -3 12 81A world=1A26F
+pose npc_night 24385 -6900 -3290 180 -4 21 81A world=1A26F
+pose bridge 21600 -45600 -3 20 0 12 81A
+pose approach 17600 -47500 100 20 0 12 81A
+variants light_sets_off no_point_lights governor gov_light_sets_off

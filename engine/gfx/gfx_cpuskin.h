@@ -116,25 +116,41 @@ int osk_cpuskin_is_neon(void);
  * (or if mesh_sphere[3] <= 0 = unknown bounds). */
 #define OSK_ACTOR_PL_PAD 96.0f
 
+/* World bounding sphere of an object-space one (xyz, r): c = centre, returns the radius (largest column scale). */
+static inline f32 osk_draw_world_sphere(const f32 *W, const f32 sphere[4], f32 c[3]) {
+    if (!W) {
+        c[0] = sphere[0]; c[1] = sphere[1]; c[2] = sphere[2];
+        return sphere[3];
+    }
+    f32 s2 = 0.0f; /* refs are uniformly scaled; max keeps it conservative */
+    for (int k = 0; k < 3; k++) {
+        c[k] = W[k * 4] * sphere[0] + W[k * 4 + 1] * sphere[1] + W[k * 4 + 2] * sphere[2] + W[k * 4 + 3];
+        f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
+        if (l2 > s2) s2 = l2;
+    }
+    return sphere[3] * sqrtf(s2);
+}
+
+/* The actor sphere above: c = centre (the root), returns the radius, < 0 = unknown bounds. */
+static inline f32 osk_actor_pl_sphere(const f32 mesh_sphere[4], const f32 *W, f32 c[3]) {
+    c[0] = W ? W[3] : 0.0f;
+    c[1] = W ? W[7] : 0.0f;
+    c[2] = W ? W[11] : 0.0f;
+    if (!mesh_sphere || !(mesh_sphere[3] > 0.0f)) return -1.0f;
+    f32 root[4] = {0.0f, 0.0f, 0.0f, mesh_sphere[3] + OSK_ACTOR_PL_PAD +
+                   sqrtf(mesh_sphere[0] * mesh_sphere[0] + mesh_sphere[1] * mesh_sphere[1] + mesh_sphere[2] * mesh_sphere[2])};
+    f32 t[3];
+    return osk_draw_world_sphere(W, root, t);
+}
+
 static inline u8 osk_actor_pl_sphere_mask(const f32 mesh_sphere[4], const f32 *W,
                                           const f32 (*lights)[8], u32 nl) {
     if (!nl) return 0;
     if (nl > 4u) nl = 4u;
-    if (!mesh_sphere || !(mesh_sphere[3] > 0.0f)) return (u8)((1u << nl) - 1u); /* unknown bounds: conservative lit */
-    f32 cx = mesh_sphere[0], cy = mesh_sphere[1], cz = mesh_sphere[2];
-    f32 r = sqrtf(cx * cx + cy * cy + cz * cz) + mesh_sphere[3] + OSK_ACTOR_PL_PAD;
-    f32 wx = 0.0f, wy = 0.0f, wz = 0.0f;
-    if (W) {
-        wx = W[3];
-        wy = W[7];
-        wz = W[11];
-        f32 s2 = 0.0f;
-        for (int k = 0; k < 3; k++) {
-            f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
-            if (l2 > s2) s2 = l2;
-        }
-        r *= sqrtf(s2);
-    }
+    f32 c[3];
+    const f32 r = osk_actor_pl_sphere(mesh_sphere, W, c);
+    if (r < 0.0f) return (u8)((1u << nl) - 1u); /* unknown bounds: conservative lit */
+    const f32 wx = c[0], wy = c[1], wz = c[2];
     u8 mask = 0;
     for (u32 l = 0; l < nl; l++) {
         const f32 *L = lights[l];

@@ -1,0 +1,5 @@
+/* T-LIGHTSETS: litnm_skin_hair_v + 4 point lights per vertex. Pair with the fragment program of litnm_skin_hair_v. */
+#define OSK_SKIN 1
+#define OSK_HAIR 1
+#define OSK_PLV 1
+#include "inc_litnm_vert.cg"

@@ -105,6 +105,8 @@ static const Variant k_variants[] = {
     /* T-V3b: positive = what the T-V3b submit CPU path saves (submit CPU ms; GPU scene time where submission paces it) */
     {"v3b_off", OSK_GFX_DBG_V3B_OFF, 0, "T-V3b off: T-V3 block builder per draw, no block cache / prefetch, LOD ranges from CDRAM"},
     {"inst_off", 0, 0, "T-M2 static instancing off (one draw per item)"},
+    {"light_sets_off", 0, 0, "T-LIGHTSETS: frame-wide point lights (needs light_sets.txt 1, else same as baseline)"},
+    {"gov_light_sets_off", OSK_GFX_DBG_GOVERNOR, 0, "T-LIGHTSETS: the governor row with frame-wide point lights (the point-lit draw cap needs the governor)"},
     /* T-ALPHA (negative = what the change saves against baseline = the run defaults, all off unless switch files) */
     {"at_solid_1", 0, 0, "T-ALPHA: never-discarding alpha test (atsolid.osk) drawn opaque, same image (lit_f)"},
     {"at_solid_2", 0, 0, "T-ALPHA: never-discarding alpha test drawn opaque with the material program (normal maps back)"},
@@ -405,6 +407,7 @@ static void apply_variant_gfx(const Variant *v) {
     }
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
+    osk_gfx_set_light_sets(strstr(v->name, "light_sets_off") == NULL); /* T-LIGHTSETS */
     { /* T-PARTICLES: the run's switch (particles.txt) is the default; particles_off turns the systems off */
         static int ptc_default = -1;
         if (ptc_default < 0) ptc_default = osk_particles_enabled();
@@ -479,6 +482,7 @@ static void finish(void) {
     osk_gfx_set_debug(0);
     osk_gfx_set_governor(1);
     osk_gfx_set_instancing(1);
+    osk_gfx_set_light_sets(1);
     osk_gfx_talpha_defaults();
     osk_gfx_set_gpu_timing_ex(0, 0);
     osk_gfx_quality_defaults(); /* T-M3: run profile's vblank interval (m1: 2) */

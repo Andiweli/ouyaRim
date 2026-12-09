@@ -1,6 +1,7 @@
 /* GXP program registry: embedded blobs -> patcher ids -> (vertex layout, blend) program pairs.
  * Uniform/sampler locations are resolved once here; per-draw code writes uniforms straight into the
  * reserved default uniform buffer at cached word offsets (f32 parameters). */
+#include <stdio.h>
 #include <string.h>
 
 #include "shaders/embed_shaders.h"
@@ -302,7 +303,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     if ((p->model.param && (!p->model.f32 || p->model.comps < 12)) ||
         (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4 &&
                                             !cut_draw))) ||
-        (p->model.param && p->draw.param) || (cut_draw != (p->cut.param != NULL)) ||
+        (p->model.param && p->draw.param && strcmp(vname, "terrain_pl4_v")) || (cut_draw != (p->cut.param != NULL)) ||
         (p->cut.param && (!p->cut.f32 || p->cut.comps != 4))) {
         GFX_LOGE("program %s + %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer (uDraw[%d] "
                  "with a fragment float4 uCut)", vname, fname, OSK_D_COUNT, OSK_D_COUNT_EYE, OSK_D_COUNT_CUT);
@@ -388,6 +389,7 @@ static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far
 static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
 static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
 static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
+static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 
 static int twin_get(const char *vs, const char *fs, int layout, int blend) {
     return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
@@ -539,6 +541,35 @@ int gfx_program_pl1_q(int idx, int lazy) {
     if (!p || !p->used) return -1;
     if (!s_pl1[idx] && !lazy) return -2;
     return gfx_program_pl1(idx);
+}
+
+/* T-LIGHTSETS: the twin that lights per VERTEX with the unlit fragment program: of a per-pixel (_pl2) program, or of a
+ * terrain program. */
+int gfx_program_plv(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_plv[idx]) {
+        char vs[sizeof p->vname], fs[sizeof p->fname];
+        const char *v2 = strstr(p->vname, "_pl2_v"), *f2 = strstr(p->fname, "_pl2_f");
+        int t = -1;
+        if (!p->abi) {
+        } else if (v2 && f2) {
+            snprintf(vs, sizeof vs, "%.*s_plv_v", (int)(v2 - p->vname), p->vname);
+            snprintf(fs, sizeof fs, "%.*s_f", (int)(f2 - p->fname), p->fname);
+            t = twin_get(vs, fs, p->layout, p->blend);
+        } else if (!strcmp(p->vname, "terrain_v")) {
+            t = twin_get("terrain_pl4_v", p->fname, p->layout, p->blend);
+        }
+        s_plv[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_plv[idx] > 0 ? s_plv[idx] - 1 : -1;
+}
+
+int gfx_program_plv_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_plv[idx] && !lazy) return -2;
+    return gfx_program_plv(idx);
 }
 
 /* T-NEON2 (Plan #5, foliage_nosoft.txt): soft-light-free twin of foliage_v (exact when PARAMS.z == 0). */
@@ -736,6 +767,13 @@ static void programs_prewarm(void) {
                     if (g_gfx.fast_frag && gfx_program_fast_frag(p1) >= 0) made++;
                 }
             }
+            if (g_gfx.light_sets) { /* T-LIGHTSETS per-vertex lit twins */
+                int pv = gfx_program_plv(pi);
+                if (pv >= 0) {
+                    made++;
+                    if (g_gfx.fast_frag && gfx_program_fast_frag(pv) >= 0) made++;
+                }
+            }
             if (g_gfx.foliage_nosoft) { /* T-NEON2 (Plan #5) soft-light-free foliage twins (+ instanced & AT split) */
                 int fn = gfx_program_foliage_nosoft(pi);
                 if (fn >= 0) {
@@ -800,6 +838,7 @@ void gfx_programs_shutdown(void) {
     memset(s_cpuskin, 0, sizeof s_cpuskin);
     memset(s_fast_frag, 0, sizeof s_fast_frag);
     memset(s_pl1, 0, sizeof s_pl1);
+    memset(s_plv, 0, sizeof s_plv);
     memset(s_fol_nosoft, 0, sizeof s_fol_nosoft);
     memset(s_no_spec, 0, sizeof s_no_spec);
 }

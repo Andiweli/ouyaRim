@@ -171,10 +171,15 @@ typedef struct OskGfxExtraStats {
     u32 actor_pl_culled;     /* skinned actor draws spared _pl2/_pl4 variants by conservative sphere test */
     u32 fast_frag_draws;     /* draws using trimmed *_fast_f normal-map fragment twins */
     /* T-NEON2 */
+    u32 plv_draws;           /* T-LIGHTSETS: point-lit per vertex at the unlit fragment cost (_plv, terrain_pl4) */
     u32 pl1_draws;           /* Plan #5: draws using _pl1 single-light specialised twins */
     u32 foliage_nosoft_draws;/* Plan #5: foliage draws using foliage_nosoft_v (wrap == 0, identical image) */
     u32 merged_draws_saved;  /* Plan #6: draw calls eliminated by same-ref identical-state submesh merging */
     u32 spec_dropped_draws;  /* Plan #7: specular static draws dropped to non-specular twin beyond spec_dist */
+    /* T-LIGHTSETS (OskFrameView.light_sets): lights, distinct sets, frame-block copies, draws a light reaches before the
+     * point-lit draw cap, and the cap's threshold (projected radius px, 0 = none) */
+    u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* boxes: gfx_lightbox.h builds since start */
+    f32 lset_px;
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -344,6 +349,8 @@ void osk_gfx_set_pl1_spec(int on);
 void osk_gfx_set_foliage_nosoft(int on);
 void osk_gfx_set_inst_merge(int on);
 void osk_gfx_set_spec_dist(f32 dist);
+/* T-LIGHTSETS (gfx/gfx_lightset.h): 0 = ignore OskFrameView.light_sets and bind the frame-wide point lights (gpu_matrix). */
+void osk_gfx_set_light_sets(int on);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);
