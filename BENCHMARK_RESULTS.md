@@ -6146,3 +6146,42 @@ Each cell is natural / dialogue / forced stages.
 (+109,370 B, mostly XAPR 70,544, REFL +22,368, XLOC 16,320); OskQuestSys +7,768 B; two more shouts +3,296 B.
 
 ctest 78/78. The Vita build compiles (build/vita-q7). No HARDWARE playthrough yet.
+
+## 2026-12-10 — Whiterun at 60 fps: CPU options, render thread, shader folding (HARDWARE hw9 / hw10)
+
+Data: full3 on the Vita (`data_root.txt` = opensk_full), quality m3, 960x544. "Late" = frames over 17.5 ms of the game
+loop; "hitch" = the summary's hitches (a dropped display interval or worse).
+
+**hw9 (4d3ff47): CPU options.** Folders engine_20261210_08*_hw9_*.
+
+| run | whiterun_city late | city hitch | city CPU avg / p95 ms | approach late |
+|---|---|---|---|---|
+| base | 206 / 1441 | - | 13.25 / 18.34 | 85 / 1321 |
+| cpu_opt 1 | 115 / 1441 | - | 12.45 / 16.68 | 70 / 1321 |
+| cpu_opt + actor_far_cull + spec_dist + pl1_spec | 38 / 1441 | 12 | 12.41 / 16.00 | 31 / 1321 |
+
+refs_pending averages 0-1.2 and incomplete_ms peaks at 132-420 on every route (the stale texture tails and the mount
+limit were the slow pop-in). Decision: cpu_opt default ON.
+
+**hw10 (54d7d80): render thread (T-RT).** Submit of frame N overlaps the simulation and draw list of frame N+1.
+
+| run | city hitch / avg ms / CPU avg | approach hitch | flythrough hitch |
+|---|---|---|---|
+| base | 76 / 17.56 / 12.36 | 42 | 37 |
+| render_thread 1 | 65 / 17.44 / 7.21 | 24 | 28 |
+| render_thread 1 + bind_filter 3 + actor_far_cull + spec_dist | 29 / 17.02 / 7.13 | 17 | 28 |
+
+- CPU per frame falls by about 40 % (the longer of the two threads). What is left of the city drops is GPU time: in
+  frames 360-600 every fifth or sixth flip is missed with 9-26 ms of waiting per frame.
+- The loop's frame time jitters more with the render thread (18-22 ms followed by 12-14 ms) without dropping a frame,
+  so "late" no longer means dropped. New counter `flips_missed` (route CSV) counts dropped display intervals in the
+  display callback. The world now steps by whole vblanks, so that jitter cannot show as uneven motion.
+- tex_mip_nearest: market 21.86 -> 21.55, market_back 18.36 -> 18.17, gate 22.54 -> 22.36 ms GPU. Small: stays a knob.
+- Decision: actor_far_cull (14 px) and spec_dist (1500 u) default ON.
+
+**Shader folding (HOST instruction counts; HARDWARE pending).** The colour grade is alpha*c + u*luma(c) + b; its affine
+part now travels in the vertex fog output. Instructions: lit_f 7 -> 5, lit_at_f 11 -> 10, terrain_f 15 -> 12,
+terrain1_f 8 -> 5, litnm_f 17 -> 15, litnm_fast_f 14 -> 12, lodmsn_f 13 -> 11; vertex programs +2 to +6.
+
+**Rejected: BC3 -> BC1 for textures with constant alpha** (memory review). The scan of textures.osk and actors_npc_tex.osk
+finds 8 such textures, about 1.5 MB on disk: Skyrim already ships opaque textures as DXT1.
