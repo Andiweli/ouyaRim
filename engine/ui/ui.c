@@ -560,6 +560,7 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
         ui_menu_system(o, date);
         if (U.screen == OSK_UI_PAUSE) {
             ui_menu_system_categories(o, k_pause, P_COUNT, U.m[OSK_UI_PAUSE].sel);
+            ui_menu_anchor(o, "text_sys_hint", 1.f, U.msg_t > 0 ? U.msg : "Cross: Select     Circle / Start: Resume");
         } else if (U.screen == OSK_UI_SAVE || U.screen == OSK_UI_LOAD) {
             int load = U.screen == OSK_UI_LOAD;
             const char *category[1] = {load ? "LOAD" : "SAVE"};
@@ -587,12 +588,12 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
                 ui_menu_anchor(o, "text_sys_playtime", 1.f, play);
                 ui_menu_anchor(o, "text_sys_savedate", 1.f, savedate);
             }
-            ui_menu_anchor(o, "text_sys_hint", 1.f, c->io_busy ? "WORKING..." :
+            ui_menu_anchor(o, "text_sys_hint", 1.f, U.msg_t > 0 ? U.msg : c->io_busy ? "WORKING..." :
                 !load && U.confirm_slot == slot ? "Overwrite this save? Press Cross again." : "Cross: Select     Circle: Back");
         } else {
             const char *category[1] = {"SETTINGS"};
             ui_menu_system_categories(o, category, 1, 0);
-            const char *labels[S_COUNT] = {"TIME SCALE", "DEBUG HUD", "INVERT LOOK Y", "MUSIC VOLUME", "CHARACTER", "BACK"};
+            const char *labels[S_COUNT] = {"TIME SCALE", "DEBUG HUD", "INVERT Y", "MUSIC", "CHARACTER", "BACK"};
             for (int row = 0; row < S_COUNT; row++) {
                 char anchor[32]; snprintf(anchor, sizeof anchor, "text_sys_setting%d", row);
                 f32 alpha = row == U.m[OSK_UI_SETTINGS].sel ? 1.f : .45f;
@@ -608,7 +609,7 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
                     snprintf(anchor, sizeof anchor, "sys_check%d_%d", row, on != 0); ui_menu_sprite(o, anchor);
                 }
             }
-            ui_menu_anchor(o, "text_sys_hint", 1.f, "Left / Right: Change     Cross: Select     Circle: Back");
+            ui_menu_anchor(o, "text_sys_hint", 1.f, U.msg_t > 0 ? U.msg : "Left / Right: Change     Cross: Select     Circle: Back");
         }
         return 1;
     }

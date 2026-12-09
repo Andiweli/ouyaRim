@@ -4717,3 +4717,22 @@ coordinates. Do not infer hardware frame time from Vita3K.
 
 **Decision.** Keep the shared OSKU approach and optional presentation API. HARDWARE appearance and frame-time
 validation remain the lead's responsibility; no hardware claim is made here.
+
+### T-MENUS system tab continuation — HOST + EMULATOR (2026-12-09)
+
+The WIP system bake builds on current main after documentation-only conflict resolution. Real-data bake:
+`~/OpenSK-Vita-data-menus2/menus.osk`, 2,642,560 bytes, 59 sprites, 12 fonts, 2,244 glyphs, 1,170 kerning pairs;
+art 1024x544 RGBA8, glyphs 512x728 A8. No runtime vector work or per-frame IO added.
+
+HOST: full suite 74/74 (48.79 s, parallel); after adding system presentation/navigation regression coverage,
+menu/save/inventory/HUD subset 5/5. Vita build + check_no_gl pass. Synthetic tests cover unchanged manual-slot
+selection, empty-load rejection, settings actions and missing/corrupt art fallback without Bethesda data.
+
+EMULATOR: `~/OpenSK-Vita-shots/menus/system-tour/window_28s.png` pause;
+`window_36s.png` save (existing slot metadata); `window_44s.png` load; `window_52s.png` settings. Visually inspected:
+authored frame/divider, category scale and position, font families, original checkbox and stepper art, bottom date.
+The script returned 1 due to Vita3K access violations at ~23 s app uptime during background streaming; app log
+and subsequent captures continue through all four screens. This is a correctness observation with an emulator
+limitation, not a clean emulator/performance pass. Previous title work also reported this behaviour. No HARDWARE
+run. Gaps: engine-specific category/settings labels, no save thumbnails, flat dark backing (no world blur), inactive
+QUESTS/GENERAL STATS tabs; journal/map remain existing screens accessible from the preserved category actions.

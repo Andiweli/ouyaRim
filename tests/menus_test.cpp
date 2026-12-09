@@ -41,6 +41,8 @@ int main() {
     f.kerning[(u32)'A' << 16 | 'V'] = -100;
     lib->fonts[1] = f;
     ui.fontlibs.push_back("fixture.swf"); ui.font_map["$EverywhereFont"] = {"Menu test", false};
+    ui.font_map["$EverywhereMediumFont"] = {"Menu test", false};
+    ui.font_map["$EverywhereBoldFont"] = {"Menu test", false};
     ui.movies["interface/fixture.swf"] = std::move(lib);
     ui.movies["interface/startmenu.swf"] = std::move(m);
     MenuBake b{ui}; CHECK(b.title());
@@ -62,6 +64,46 @@ int main() {
     input.pressed = OSK_BTN_CROSS; osk_ui_update(&input,&ctx,1.f/30.f);
     CHECK(osk_ui_screen() == OSK_UI_LOAD);
     CHECK(!osk_ui_build_art(&out,&ctx)); // missing screen art retains the old UI
+    // Add original fixture art/anchors for the system presentation. Exercise the existing state machine
+    // through it: selecting a manual save, rejecting an empty load and changing settings still work.
+    Placed art = b.sprites[0], text = b.sprites[7];
+    for (const char *name : {"sys_chrome", "sys_divider", "sys_bottom", "sys_step0", "sys_step3",
+                            "sys_check1_0", "sys_check1_1", "sys_check2_0", "sys_check2_1"}) {
+        art.name = name; b.sprites.push_back(art);
+    }
+    auto anchor_copy = [&](std::string name) { text.name = name; b.sprites.push_back(text); };
+    for (const char *name : {"QuestsTab", "StatsTab", "SystemTab", "date", "info", "playtime", "savedate", "hint"})
+        anchor_copy(std::string("text_sys_") + name);
+    for (int i = 0; i < 13; i++) anchor_copy("text_sys_cat" + std::to_string(i));
+    for (int i = 0; i < 6; i++) {
+        anchor_copy("text_sys_setting" + std::to_string(i));
+        anchor_copy("text_sys_value" + std::to_string(i));
+        if (i < 4) anchor_copy("text_sys_slot" + std::to_string(i));
+    }
+    b.font_sizes[{"$EverywhereMediumFont", 2000}] = 20;
+    b.font_sizes[{"$EverywhereBoldFont", 2000}] = 20;
+    char system_path[] = "/tmp/osk-menu-system-XXXXXX";
+    fd = mkstemp(system_path); CHECK(fd >= 0); close(fd);
+    CHECK(b.write(system_path, nullptr) == 0);
+    std::ifstream sys(system_path, std::ios::binary);
+    std::vector<u8> system_data((std::istreambuf_iterator<char>(sys)), {}); unlink(system_path);
+    CHECK(osk_ui_set_art(system_data.data(), system_data.size()) == 0);
+    auto press = [&](u32 button) { OskInput pad{}; pad.pressed = button; return osk_ui_update(&pad, &ctx, 1.f/30.f); };
+    osk_ui_open(OSK_UI_PAUSE);
+    CHECK(osk_ui_build_art(&out, &ctx)); CHECK(out.quad_count > 20);
+    press(OSK_BTN_DOWN); press(OSK_BTN_DOWN); press(OSK_BTN_CROSS);
+    CHECK(osk_ui_screen() == OSK_UI_SAVE); CHECK(osk_ui_build_art(&out, &ctx));
+    OskUiEvent save = press(OSK_BTN_CROSS); CHECK(save.action == OSK_UI_ACT_SAVE && save.slot == 1);
+    press(OSK_BTN_CIRCLE); press(OSK_BTN_DOWN); press(OSK_BTN_CROSS);
+    CHECK(osk_ui_screen() == OSK_UI_LOAD); CHECK(osk_ui_build_art(&out, &ctx));
+    CHECK(press(OSK_BTN_CROSS).action == OSK_UI_ACT_NONE); // no valid slot
+    press(OSK_BTN_CIRCLE); osk_ui_open(OSK_UI_SETTINGS);
+    CHECK(osk_ui_build_art(&out, &ctx));
+    CHECK(press(OSK_BTN_RIGHT).action == OSK_UI_ACT_OPTIONS_CHANGED);
+    CHECK(osk_ui_settings()->timescale == 40.f);
+    press(OSK_BTN_DOWN); press(OSK_BTN_CROSS); CHECK(osk_ui_settings()->hud == 1);
+    CHECK(press(OSK_BTN_START).action == OSK_UI_ACT_RESUME);
+    osk_ui_open(OSK_UI_INVENTORY); CHECK(!osk_ui_build_art(&out, &ctx));
     CHECK(osk_ui_set_art(nullptr,0) != 0); osk_ui_open(OSK_UI_TITLE); CHECK(!osk_ui_build_art(&out,&ctx));
     OskHudFile *hdr = (OskHudFile *)data.data(); hdr->kern_count = 0xffffffffu;
     CHECK(osk_ui_set_art(data.data(),data.size()) != 0);

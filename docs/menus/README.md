@@ -44,3 +44,25 @@ Title movie reconstruction and emulator results go to `~/OpenSK-Vita-shots/menus
    in both lookup locations and relaunch; the existing rect/text menu must remain usable. Restore the new file.
 
 No real-Vita operation is performed by the implementation agent.
+
+## System tab
+
+The verified system bake is `~/OpenSK-Vita-data-menus2/menus.osk` (2,642,560 bytes before tween additions).
+START retains all nine actions. Save/load/settings use the authored quest_journal frame, category anchors,
+slot/detail fields, checkbox and stepper artwork, with current engine values. Save thumbnails and world blur
+are pending. The two other tab headings are presentation only; use the existing JOURNAL category for quests.
+
+For capture-only checks, `menus_demo.txt` can contain `system`, `save`, `load`, `settings`, or `tour` (eight seconds
+per system screen); otherwise it shows title. This hook suppresses intro/routes/capture input without changing
+those trigger files. Remove the test-owned hook afterwards. The system tour never writes a save or settings.
+
+Lead-only HARDWARE command (no routes/matrix, under the WiFi upload limit):
+
+```sh
+scripts/vita_auto.sh --no-matrix --no-routes --timeout 2 \
+  --upload "$HOME/OpenSK-Vita-data-menus2/menus.osk" \
+  --file menus_demo.txt=tour --tag menus_system
+```
+
+Then launch normally and exercise START navigation, saves, overwrite confirmation, loading and settings. See
+BENCHMARK_RESULTS for the EMULATOR limitation and shot paths. No HARDWARE performance/appearance claim is made.

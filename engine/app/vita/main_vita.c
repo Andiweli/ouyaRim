@@ -938,17 +938,18 @@ int main(void) {
         osk_ui_open(OSK_UI_TITLE);
         osk_app_pause(1);
     }
-    autoui_load();
-    capture_load();
-    if (file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
+    const int menus_demo = file_present("ux0:data/opensk/menus_demo.txt");
+    if (!menus_demo) autoui_load();
+    if (!menus_demo) capture_load();
+    if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
         RM.tour = 1;
         osk_app_request_race_menu(1);
         OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
     }
     shots_load();
     route_shots_load();
-    const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
-    const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
+    const int gm = menus_demo ? 0 : osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
+    const int intro_test = s_intro_test = !menus_demo && file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
         FILE *t = fopen("ux0:data/opensk/intro.txt", "r");
         float secs = 0.f;
@@ -962,10 +963,21 @@ int main(void) {
         osk_app_new_game(1);
         S.played = 1;
     }
-    if (file_present("ux0:data/opensk/menus_demo.txt")) {
-        osk_ui_open(OSK_UI_TITLE);
+    int menu_tour = 0, menu_tour_step = -1;
+    if (menus_demo) {
+        char mode[24] = {0};
+        FILE *mf = fopen("ux0:data/opensk/menus_demo.txt", "r");
+        if (mf) { (void)fscanf(mf, "%23s", mode); fclose(mf); }
+        OskUiScreen screen = OSK_UI_TITLE;
+        if (!strcmp(mode, "system") || !strcmp(mode, "tour")) screen = OSK_UI_PAUSE;
+        else if (!strcmp(mode, "save")) screen = OSK_UI_SAVE;
+        else if (!strcmp(mode, "load")) screen = OSK_UI_LOAD;
+        else if (!strcmp(mode, "settings")) screen = OSK_UI_SETTINGS;
+        menu_tour = !strcmp(mode, "tour");
+        osk_ui_open(OSK_UI_PAUSE); /* in-game back/START semantics for system captures */
+        osk_ui_open(screen);
         osk_app_pause(1);
-        OSK_LOGI("menus demo: title");
+        OSK_LOGI("menus demo: %s", mode);
     }
     f32 race_open_s = 0.f;
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
@@ -983,6 +995,7 @@ int main(void) {
 
     int free_cam = 0;
     u64 last = osk_time_us();
+    const u64 menu_tour_start = last;
     u32 frame = 0;
     const OskAppFrame *F = NULL;
     OskUiContext ctx;
@@ -1021,7 +1034,15 @@ int main(void) {
                          osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu), osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
         }
         /* G1 combat captures (autocombat.txt) own the input: benchmark routes are skipped for that run */
-        OskRouteState route = osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
+        OskRouteState route = menus_demo || osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
+        if (menu_tour) {
+            static const OskUiScreen screens[] = {OSK_UI_PAUSE, OSK_UI_SAVE, OSK_UI_LOAD, OSK_UI_SETTINGS};
+            int step = (int)((osk_time_us() - menu_tour_start) / 8000000u) % OSK_ARRAY_COUNT(screens);
+            if (step != menu_tour_step) {
+                osk_ui_open(screens[step]); menu_tour_step = step;
+                OSK_LOGI("menus demo: screen %d", screens[step]);
+            }
+        }
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */

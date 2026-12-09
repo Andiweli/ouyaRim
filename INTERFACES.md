@@ -1819,3 +1819,12 @@ named new field/flag rather than changing existing layouts.
     shared autostart.txt exists. Only add that file for a test; remove it afterwards.
   - Personal-use generated data: `~/OpenSK-Vita-data-menus/`; captures: `~/OpenSK-Vita-shots/menus/`.
     Neither the baked assets nor captures belong in git.
+
+- **T-MENUS system tab continuation (2026-12-09).** `bake-menus` also bakes quest_journal.gfx's settled
+  QuestJournalFader (frame 19), SystemFader (frame 8), panel entries, divider, bottom bar, checkboxes and steppers.
+  The original centred category list stays at selected Entry6; its neighbours scroll around it. Existing nine
+  pause actions, quick/manual saves, overwrite confirmation, load validation and settings events are unchanged.
+  Per-field font families match the movies (Everywhere / Medium / Bold). Save status uses ErrorText.
+  `menus_demo.txt` accepts `system`, `save`, `load`, `settings`, or `tour` (cycles those four every eight wall seconds);
+  other content shows title. It suppresses route, intro and capture input for an isolated art check. Only add it
+  for a test, then remove it. New bake: `~/OpenSK-Vita-data-menus2/menus.osk` (2,642,560 bytes at this step).
