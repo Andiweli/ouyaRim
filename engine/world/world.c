@@ -2879,9 +2879,14 @@ const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index) {
     return NULL;
 }
 
-static f32 srgb_to_linear(u8 v) {
-    f32 c = (f32)v / 255.f;
-    return powf(c, 2.2f);
+static f32 srgb_to_linear(u8 v) { /* table: the light candidates are built twice a frame (T-LIGHTSETS) */
+    static f32 lut[256];
+    static int init;
+    if (!init) {
+        for (int i = 0; i < 256; i++) lut[i] = powf((f32)i / 255.f, 2.2f);
+        init = 1;
+    }
+    return lut[v];
 }
 
 u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, OskLightCand *out, u32 max) {

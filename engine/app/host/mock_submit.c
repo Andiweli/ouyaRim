@@ -4,6 +4,7 @@
 #include "gfx/gfx_cpuskin.h"
 #include "gfx/gfx_meshlod.h"
 #include "gfx/gfx_governor.h"
+#include "gfx/gfx_lightset.h"
 #include "gfx/gfx_matanim.h"
 #include "platform/platform.h"
 #include "world/synth_mesh.h"
@@ -263,24 +264,67 @@ static void tneon_init_once(void) {
     }
 }
 
-static u8 mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const OskMaterial *mt) {
-    if (!g_view || !g_view->point_light_count || mt->shader_class == OSK_SHADER_LOD) return 0; /* LOD: no pl variant */
-    u32 nl = g_view->point_light_count < 4 ? g_view->point_light_count : 4;
+/* The material has a point-light program (gfx_resource.c abi_pair_pl; mirror of GfxSubDraw.program_pl >= 0). */
+static int mock_pl_program(const OskMeshHeader *h, const OskMaterial *mt) {
+    if (!mt || osk_synth_kind(h)) return 0;
+    if ((mt->flags & (OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY)) || mt->shader_class == OSK_SHADER_LOD ||
+        mt->shader_class == OSK_SHADER_EFFECT || mt->shader_class == OSK_SHADER_WATER || mt->shader_class == OSK_SHADER_SKY)
+        return 0;
+    if (h->vertex_format == OSK_VF_SKINNED) return mt->shader_class != OSK_SHADER_EYE;
+    return !((mt->flags & OSK_MAT_GLOW) && mt->glow_key &&
+             !(mt->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_TREE_ANIM)) &&
+             (mt->shader_class == OSK_SHADER_LIT || mt->shader_class == OSK_SHADER_LIT_NM));
+}
+
+/* World sphere of a draw for the point-light tests, as gfx_submit.c draw_point_lit / draw_light_set. */
+static f32 mock_pl_sphere(const OskDrawItem *it, const OskMeshHeader *h, f32 c[3]) {
     if (h->vertex_format == OSK_VF_SKINNED) {
-        if (!g_tneon.actor_pl_cull) return (u8)((1u << nl) - 1u);
-        return osk_actor_pl_sphere_mask(h->sphere, it->world, g_view->point_lights, nl);
+        f32 r = osk_actor_pl_sphere(h->sphere, it->world, c);
+        return r < 0.f ? 1e6f : r;
     }
-    const f32 *W = it->world;
-    f32 c[3] = {h->sphere[0], h->sphere[1], h->sphere[2]}, r = h->sphere[3];
-    if (W) {
-        f32 s2 = 0.f;
-        for (int k = 0; k < 3; k++) {
-            c[k] = W[k * 4] * h->sphere[0] + W[k * 4 + 1] * h->sphere[1] + W[k * 4 + 2] * h->sphere[2] + W[k * 4 + 3];
-            f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
-            if (l2 > s2) s2 = l2;
-        }
-        r *= sqrtf(s2);
+    const OskSubmesh *sm = (const OskSubmesh *)((const u8 *)h + h->submesh_offset) + it->submesh;
+    if (!(sm->sphere[3] > 0.f)) { f32 r = osk_actor_pl_sphere(h->sphere, it->world, c); return r < 0.f ? 1e6f : r; }
+    return osk_draw_world_sphere(it->world, sm->sphere, c);
+}
+
+/* T-LIGHTSETS (gfx/gfx_lightset.h; OskFrameView.light_sets), mirror of gfx_submit.c */
+static OskLightSets g_ls;
+static OskLightSetTable g_lst;
+static OskLightCap g_lcap;
+static OskLightBoxCache g_lbox;
+
+/* The boxes around a still draw's triangles (world sphere c, r), NULL while they are not known. */
+static const OskLightBoxDraw *mock_light_boxes(const OskDrawItem *it, const OskMeshHeader *h, f32 r, OskLightBoxDraw *bx) {
+    if (h->vertex_format == OSK_VF_SKINNED || r < OSK_LBOX_MIN_R) return NULL;
+    const u32 s = osk_lbox_find(&g_lbox, it->mesh, it->submesh);
+    if (s == 0xFFFFu) {
+        const OskSubmesh *sm = (const OskSubmesh *)((const u8 *)h + h->submesh_offset) + it->submesh;
+        osk_lbox_request(&g_lbox, it->mesh, it->submesh,
+                         (const u8 *)h + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride, h->vertex_stride,
+                         sm->vertex_count, (const u16 *)((const u8 *)h + h->index_offset) + sm->index_first, sm->index_count,
+                         h->pos_scale);
+        return NULL;
     }
+    g_lbox.e[s].frame = g_lbox.frame;
+    *bx = (OskLightBoxDraw){&g_lbox.e[s].b, it->world, h->pos_scale, h->pos_bias};
+    return g_lbox.e[s].state == OSK_LBOX_READY ? bx : NULL;
+}
+
+/* Mirror of gfx_submit.c draw_light_set. */
+static u32 mock_light_set(const OskDrawItem *it, const OskMeshHeader *h) {
+    f32 c[3];
+    const f32 r = mock_pl_sphere(it, h, c);
+    if (!osk_lset_hits(&g_ls, c, r)) return 0;
+    OskLightBoxDraw bx;
+    return osk_lset_pick(&g_ls, c, r, h->vertex_format == OSK_VF_SKINNED, mock_light_boxes(it, h, r, &bx));
+}
+
+static u8 mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const OskMaterial *mt) {
+    if (!g_view || !g_view->point_light_count || !mock_pl_program(h, mt)) return 0;
+    u32 nl = g_view->point_light_count < 4 ? g_view->point_light_count : 4;
+    if (h->vertex_format == OSK_VF_SKINNED && !g_tneon.actor_pl_cull) return (u8)((1u << nl) - 1u);
+    f32 c[3];
+    const f32 r = mock_pl_sphere(it, h, c);
     u8 mask = 0;
     for (u32 l = 0; l < nl; l++) {
         const f32 *L = g_view->point_lights[l];
@@ -288,6 +332,92 @@ static u8 mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const Os
         if (dx * dx + dy * dy + dz * dz < rr * rr) mask |= (u8)(1u << l);
     }
     return mask;
+}
+
+/* Point-light report (HOST, always): point-lit draws, light sets and their frame copies, and how much the lamp light on
+ * still draws changes while they stay on screen. The light of a draw = the sum of its lights at the nearest point of its
+ * boxes (gfx_lightbox.h) or sphere, 1 - d^2 / R^2, as the shaders; a lamp gives up to ~3. switch = the light of a draw
+ * came on (> 0.25) or went out (< 0.05); its distance = camera to the draw's brightest lamp. */
+#define MS_POP_SET 65536u
+static struct { const f32 *world; u32 ms, frame; f32 lamp; u8 on; } g_pop[MS_POP_SET];
+static struct {
+    unsigned long long frames, lit, lit_static, lit_actor, sets, blocks, switches, sw_dist[3], lights, shed;
+    u32 frame, from, lit_max, sets_max, blocks_max, init;
+    double px;
+} g_plr;
+static void pl_report(void) {
+    if (!g_plr.frames) return;
+    const double f = (double)g_plr.frames;
+    fprintf(stderr,
+            "T-LIGHTSETS (HOST, %llu frames, light_sets %d): lights %.1f, point-lit draws %.1f/f (max %u; static %.1f actor %.1f), "
+            "unlit by cap / governor %.1f, cap px %.0f, sets %.1f (max %u), frame copies %.1f (max %u) | still draws: lamp light "
+            "switched %llu (lamp nearer than 1500: %llu, 1500-2500: %llu, farther: %llu)\n",
+            (unsigned long long)g_plr.frames, g_view ? (int)g_view->light_sets : 0, g_plr.lights / f, g_plr.lit / f, g_plr.lit_max,
+            g_plr.lit_static / f, g_plr.lit_actor / f, g_plr.shed / f, g_plr.px / f, g_plr.sets / f, g_plr.sets_max,
+            g_plr.blocks / f, g_plr.blocks_max, g_plr.switches, g_plr.sw_dist[0], g_plr.sw_dist[1], g_plr.sw_dist[2]);
+}
+static void mock_pl_draw(const OskDrawItem *it, const OskMeshHeader *h, u8 mask, u32 key) {
+    if (it->bones || !it->world) return;
+    f32 c[3], rgb[3] = {0, 0, 0}, lamp = 0.f, lamp_a = 0.f;
+    const f32 r = mock_pl_sphere(it, h, c);
+    OskLightBoxDraw bd;
+    const OskLightBoxDraw *bx = NULL;
+    if (mask && r >= OSK_LBOX_MIN_R && !(bx = mock_light_boxes(it, h, r, &bd))) return; /* not known yet */
+    for (u32 l = 0, k = key; l < OSK_LSET_SLOTS && mask; l++, k >>= 8) {
+        f32 P[3], R, col[3];
+        if (g_view->light_sets) {
+            if (!k) break;
+            const u32 i = (k >> 4) & 15u;
+            P[0] = g_ls.x[i]; P[1] = g_ls.y[i]; P[2] = g_ls.z[i]; R = g_ls.r[i];
+            for (int j = 0; j < 3; j++) col[j] = g_ls.rgb[i][j] * (f32)(k & 15u) / 15.f;
+        } else {
+            if (l >= g_view->point_light_count) break;
+            memcpy(P, g_view->point_lights[l], sizeof P);
+            R = g_view->point_lights[l][3];
+            memcpy(col, g_view->point_lights[l] + 4, sizeof col);
+        }
+        f32 d2;
+        if (bx) {
+            d2 = osk_lbox_dist2(bx, P[0], P[1], P[2]);
+        } else {
+            f32 dx = c[0] - P[0], dy = c[1] - P[1], dz = c[2] - P[2], d = sqrtf(dx * dx + dy * dy + dz * dz) - r;
+            d2 = d > 0.f ? d * d : 0.f;
+        }
+        const f32 a = 1.f - d2 / (R * R);
+        if (!(a > 0.f)) continue;
+        for (int j = 0; j < 3; j++) rgb[j] += col[j] * a;
+        if (a * col[0] > lamp_a) {
+            f32 dx = P[0] - g_view->cam_pos[0], dy = P[1] - g_view->cam_pos[1], dz = P[2] - g_view->cam_pos[2];
+            lamp_a = a * col[0];
+            lamp = sqrtf(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    const u32 ms = (it->mesh << 8) ^ it->submesh;
+    u32 s = ((u32)((uintptr_t)it->world >> 2) * 2654435761u ^ ms * 0x85EBCA77u) & (MS_POP_SET - 1u);
+    for (u32 p = 0; p < 16; p++, s = (s + 1u) & (MS_POP_SET - 1u)) {
+        const int same = g_pop[s].world == it->world && g_pop[s].ms == ms;
+        if (g_pop[s].frame + 1u >= g_plr.frame && !same) continue;
+        f32 top = 0.f;
+        for (int j = 0; j < 3; j++)
+            if (rgb[j] > top) top = rgb[j];
+        if (same && g_pop[s].frame + 1u == g_plr.frame) {
+            const u8 on = top > 0.25f ? 1 : top < 0.05f ? 0 : g_pop[s].on;
+            if (on != g_pop[s].on) {
+                const f32 lamp_d = on ? lamp : g_pop[s].lamp;
+                g_plr.switches++;
+                const u32 b = lamp_d <= 0.f ? 3u : lamp_d < 1500.f ? 0u : lamp_d < 2500.f ? 1u : 2u;
+                if (b < 3u) g_plr.sw_dist[b]++;
+            }
+            g_pop[s].on = on;
+        } else {
+            g_pop[s].on = top > 0.15f;
+        }
+        g_pop[s].world = it->world;
+        g_pop[s].ms = ms;
+        g_pop[s].lamp = lamp;
+        g_pop[s].frame = g_plr.frame;
+        return;
+    }
 }
 
 /* T-M2: OSK_MOCK_DRAW_STATS=1 prints, at exit, per-frame averages of what draw-structure changes could save (HOST
@@ -451,16 +581,33 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     static f32 *s_r;
     static u32 *s_tris, r_cap;
     static u8 *s_pl, *s_at; /* T-GOVPL pl_us, T-NEON2 at_us */
+    static u32 *s_lkey;     /* T-LIGHTSETS */
+    static u8 *s_lset;
+    const int lsets = g_view && g_view->light_sets;
+    u32 pl_shed = 0;
+    static u32 lbox_frame;
+    osk_lbox_begin(&g_lbox, ++lbox_frame); /* light_sets 0: only for the report */
+    tneon_init_once();
+    if (lsets) {
+        osk_lset_begin(&g_ls, g_view, OSK_LSET_SLOTS);
+        g_ls.px = g_lcap.px;
+        osk_lset_table_begin(&g_lst);
+        osk_lcap_begin(&g_lcap);
+    }
     if (list->count > r_cap) {
         free(s_r);
         free(s_tris);
         free(s_pl);
         free(s_at);
+        free(s_lkey);
+        free(s_lset);
         r_cap = rec_cap;
         s_r = (f32 *)malloc(sizeof *s_r * r_cap);
         s_tris = (u32 *)malloc(sizeof *s_tris * r_cap);
         s_pl = (u8 *)malloc(r_cap);
         s_at = (u8 *)malloc(r_cap);
+        s_lkey = (u32 *)malloc(sizeof *s_lkey * r_cap);
+        s_lset = (u8 *)malloc(r_cap);
     }
     const f32 gov_lod = osk_gov_lod_px(&g_gov, mock_lod_px());
     f32 gov_lodblk = mock_lodblk_lod_px();
@@ -475,6 +622,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         s_r[i] = -1.f;
         s_pl[i] = 0;
         s_at[i] = 0;
+        s_lkey[i] = 0;
+        s_lset[i] = 0;
+        f32 lpx = -1.f;
         if (it->mesh >= MS_MAX) continue;
         const MsObj *o = &g_obj[it->mesh];
         if (o->kind == 2) {
@@ -488,7 +638,20 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             const OskMaterial *pmt = sm->material < h->material_count
                                          ? (const OskMaterial *)(o->payload + h->material_offset) + sm->material
                                          : NULL;
-            s_pl[i] = pmt ? mock_point_lit(it, h, pmt) : 0;
+            if (!lsets) {
+                s_pl[i] = pmt ? mock_point_lit(it, h, pmt) : 0;
+            } else if (g_ls.n && mock_pl_program(h, pmt)) {
+                u32 lk = mock_light_set(it, h);
+                if (lk) {
+                    f32 mc[3];
+                    const f32 mr = osk_lset_px_sphere(it->world, h->sphere, it->bones != NULL, mc);
+                    lpx = osk_lset_px(&g_ls, lk, mc, mr, g_view->cam_pos, mock_proj_scale());
+                    lk = osk_lset_scale(lk, osk_lcap_level(g_ls.px, lpx));
+                    if (!lk) { osk_gov_pl_shed(&g_gov); pl_shed++; }
+                    s_lkey[i] = lk;
+                    s_pl[i] = (u8)((1u << osk_lset_count(lk)) - 1u);
+                }
+            }
             u32 lv = mock_mesh_lod_px(it, h, lt, (it->lod && gov_lodblk > 0.f) ? gov_lodblk : gov_lod);
             s_lv[i] = (u8)lv;
             u32 tris = sm->index_count / 3;
@@ -505,8 +668,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u;
             if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
                 s_r[i] = h->sphere[3] * osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale());
-            if (s_pl[i] && !osk_gov_pl_keep(&g_gov, s_r[i] >= 0.f, s_r[i])) { /* T-GOVPL third lever */
+            if (s_pl[i] && !lsets && !osk_gov_pl_keep(&g_gov, s_r[i] >= 0.f, s_r[i])) { /* T-GOVPL third lever */
                 s_pl[i] = 0;
+                pl_shed++;
                 osk_gov_pl_shed(&g_gov);
             }
             if (lv && !tris) { s_keep[i] = 1; continue; } /* empty LOD level: no draw (counted as saved below) */
@@ -514,6 +678,8 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             continue;
         }
         s_keep[i] = 2;
+        if (lpx >= 0.f && !(s_r[i] >= 0.f && s_r[i] < g_gov.cull_px)) osk_lcap_add(&g_lcap, lpx);
+        if (s_lkey[i]) s_lset[i] = (u8)osk_lset_id(&g_lst, s_lkey[i]);
         osk_gov_add_ex(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i], s_at[i]);
     }
     osk_gov_resolve(&g_gov);
@@ -522,6 +688,22 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             s_keep[i] = 0;
     osk_gov_end(&g_gov);
     out->gov = g_gov.last;
+    if (lsets) osk_lcap_end(&g_lcap, osk_lcap_max(g_view->light_set_cap, g_gov.on ? g_gov.pl_px : 0.0f, g_gov.cfg.pl_max_px));
+    if (!g_plr.init) {
+        const char *e = getenv("OSK_PL_REPORT_FROM"); /* first frame of the report */
+        g_plr.init = 1;
+        g_plr.from = e ? (u32)atoi(e) : 0;
+        atexit(pl_report);
+    }
+    if (++g_plr.frame == g_plr.from) {
+        const u32 from = g_plr.from;
+        memset(&g_plr, 0, sizeof g_plr);
+        g_plr.init = 1;
+        g_plr.frame = g_plr.from = from;
+    }
+    u32 lit_now = 0, copies = 0;
+    u8 set_seen[OSK_LSET_MAX + 1][16];
+    memset(set_seen, 0, sizeof set_seen);
     int producer = mock_producer_sort();
     const u32 inst_max = producer ? 0u : mock_inst_max();
     u32 nrec = 0;
@@ -555,9 +737,10 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     if (it->lod && it->lod_cut && sc == OSK_SHADER_LOD) prog |= (s64)1 << 32; /* T-LODHOLE cut twin */
                     key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
                           ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
+                    if (s_lset[i]) key = (key & ~(u64)0xFFFFFFu) | ((u64)s_lset[i] << 17) | ((key & 0xFFFFFFu) >> 7); /* T-LIGHTSETS */
                     if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
                         s_keep[i] == 2 && s_tris[i] && s_tris[i] <= inst_max && it->submesh < 256u &&
-                        mock_inst_program(h, mt) && !mock_point_lit(it, h, mt)) { /* T-M2 */
+                        mock_inst_program(h, mt) && !s_pl[i]) { /* T-M2 */
                         key = (key & ~(u64)0xFFFFFFu) | ((u64)(it->mesh & 0x1FFFu) << 11) | ((u64)it->submesh << 3) |
                               (u64)(s_lv[i] & 7u);
                         s_inst[i] = 1;
@@ -599,7 +782,6 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             memcpy(cur, g_obj[it->mesh].terr[it->submesh], sizeof cur);
         }
     }
-    tneon_init_once();
     if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag || g_tneon.pl1_spec ||
         g_tneon.foliage_nosoft || g_tneon.inst_merge || g_tneon.spec_dist > 0.f)
         g_tneon.frames++;
@@ -632,7 +814,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     u32 mrg_mesh = 0, mrg_tex0 = ~0u, mrg_tex1 = ~0u, mrg_ic = 0, mrg_len = 0, mrg_cskin = 0;
     s64 mrg_prog = -1, mrg_state = -1;
     u64 mrg_mat = ~0ull;
-    u8 mrg_pl = 0;
+    u8 mrg_pl = 0, mrg_lset = 0;
     u64 cur_mat = ~0ull;
     /* T-D1: OSK_MOCK_DRAW_DUMP=<file.csv> writes the replayed draw list in submit order (every 30th frame, overwritten:
      * the file holds the last one, or one file per dump with %u in the path) for offline draw-count analysis (scripts/draw_dump_report.py). */
@@ -711,6 +893,20 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if (mt && (h->flags & OSK_MESH_F_MATANIM)) { /* T-FXANIM: this frame's animated copy */
                 u64 am = mock_matanim(h, it->mesh, it->submesh, mt, sm->material, out);
                 if (am) mat = am;
+            }
+            if (g_view && mt) { /* point-light report */
+                const u32 li = rec[k].idx;
+                if (s_pl[li]) {
+                    lit_now++;
+                    if (it->bones) g_plr.lit_actor++;
+                    else g_plr.lit_static++;
+                    if (s_lset[li]) {
+                        u8 *seen = &set_seen[s_lset[li]][it->sun_shade >> 4];
+                        copies += !*seen;
+                        *seen = 1;
+                    }
+                }
+                if (mock_pl_program(h, mt)) mock_pl_draw(it, h, s_pl[li], s_lkey[li]);
             }
             /* T-NEON / T-NEON2 host simulation: exercise NEON skinning & count toggle hits */
             if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag || g_tneon.pl1_spec ||
@@ -834,7 +1030,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     u32 ic_k = tris * 3u;
                     if (mrg_len && mrg_len < 16u && mrg_world == it->world && mrg_mesh == it->mesh &&
                         mrg_prog == prog && mrg_state == state && mrg_tex0 == tex[0] && mrg_tex1 == tex[1] &&
-                        mrg_mat == mat && mrg_pl == s_pl[rec[k].idx] && mrg_cskin == (u32)cskin_m &&
+                        mrg_mat == mat && mrg_pl == s_pl[rec[k].idx] && mrg_lset == s_lset[rec[k].idx] && mrg_cskin == (u32)cskin_m &&
                         mrg_ic + ic_k <= 16384u) {
                         merged = 1;
                         mrg_len++;
@@ -849,6 +1045,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                         mrg_tex1 = tex[1];
                         mrg_mat = mat;
                         mrg_pl = s_pl[rec[k].idx];
+                        mrg_lset = s_lset[rec[k].idx];
                         mrg_cskin = (u32)cskin_m;
                         mrg_ic = ic_k;
                         mrg_len = 1;
@@ -932,6 +1129,20 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         out->triangles += tris;
     }
     if (dump) fclose(dump);
+    osk_lbox_run(&g_lbox);
+    out->pl_draws = lit_now;
+    g_plr.frames++;
+    g_plr.lit += lit_now;
+    if (lit_now > g_plr.lit_max) g_plr.lit_max = lit_now;
+    g_plr.shed += pl_shed;
+    g_plr.lights += lsets ? g_ls.n : g_view ? g_view->point_light_count : 0;
+    if (lsets) {
+        g_plr.px += g_ls.px;
+        g_plr.sets += g_lst.n;
+        g_plr.blocks += copies;
+        if (copies > g_plr.blocks_max) g_plr.blocks_max = copies;
+        if (g_lst.n > g_plr.sets_max) g_plr.sets_max = g_lst.n;
+    }
     if (g_ds.on) {
         ds_frame(n_dr);
         g_ds.inst_on_draws += out->inst_draws;

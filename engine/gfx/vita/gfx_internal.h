@@ -232,6 +232,8 @@ typedef struct GfxExtraStats {
     u32 actor_pl_culled, fast_frag_draws;
     /* T-NEON2 */
     u32 pl1_draws, foliage_nosoft_draws, merged_draws_saved, spec_dropped_draws;
+    u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* T-LIGHTSETS (gfx.h) */
+    f32 lset_px;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -494,6 +496,9 @@ enum {
     GFX_V3B_LOD_CPU = 8u,     /* per-mesh LOD ranges read from the cached CPU copy, not the CDRAM payload */
     GFX_V3B_ALL = 15u
 };
+
+/* T-LIGHTSETS: frame-block copies (1 KiB) per frame at most; with light_sets.txt on the frame ring grows by as much */
+#define GFX_LSET_BLOCKS 64u
 
 /* T-M2 static instancing (gfx_submit.c): default max triangles per instance; instance blocks leave at least
  * GFX_INST_RING_RESERVE bytes of the frame ring for later users (text: ~123 KB); at most GFX_INST_RUN_MAX instances per

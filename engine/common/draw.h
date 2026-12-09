@@ -86,6 +86,8 @@ typedef struct OskDrawList {
     u32 capacity;
 } OskDrawList;
 
+#define OSK_VIEW_LIGHTS 16    /* OskFrameView.light_set */
+
 typedef struct OskFrameView {
     f32 view[16];         /* row-major */
     f32 proj[16];
@@ -116,7 +118,12 @@ typedef struct OskFrameView {
      * OSK_F_POINT_LIGHT): world position + radius, linear rgb colour * fade. */
     u32 interior;             /* 1 = interior cell: no sky pass (engine/env sky_visible == 0 or app XCLL path) */
     u32 point_light_count;
-    f32 point_lights[4][8];   /* x y z radius | r g b 0 */
+    f32 point_lights[4][8];   /* x y z radius | r g b, fade 0..1 (informative: already in rgb) */
+    /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets = 1: the renderer picks the point lights of every draw from light_set
+     * (unordered; same layout as point_lights, [7] = the fade 0..1 already in rgb, -1 = a moving light) instead of binding
+     * point_lights for the whole frame. light_set_cap = point-lit draws to keep when the frame is over budget (0 = all). */
+    u32 light_sets, light_set_count, light_set_cap;
+    f32 light_set[OSK_VIEW_LIGHTS][8];
 } OskFrameView;
 
 /* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures

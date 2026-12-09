@@ -12,8 +12,9 @@
 #include <string.h>
 #include <osk/types.h>
 
-#define OSK_LSLOT_MAX 4
-#define OSK_LSLOT_CAND 8
+#define OSK_LSLOT_MAX 16  /* T-LIGHTSETS: up to OSK_VIEW_LIGHTS; the frame-wide pick uses 2..4 */
+#define OSK_LSLOT_CAND 24
+#define OSK_LSLOT_CAND_FRAME 8 /* candidates of the frame-wide pick */
 #define OSK_LSLOT_FADE_S 0.6f
 #define OSK_LSLOT_HYST 1.35f
 
@@ -29,7 +30,7 @@ typedef struct OskLightSlots {
 
 static inline void osk_light_slots_reset(OskLightSlots *t) { memset(t, 0, sizeof *t); }
 
-/* Returns the number of lights written to out (pos, radius, rgb scaled by weight x distance fade, 0). dt < 0 = a new
+/* Returns the number of lights written to out (pos, radius, rgb scaled by weight x distance fade, that fade). dt < 0 = a new
  * place (load, door, teleport): the best lights are taken at full weight at once. */
 static inline u32 osk_light_slots_update(OskLightSlots *t, const OskLightCand *c, u32 n, u32 slots, f32 dt, f32 out[][8]) {
     if (slots > OSK_LSLOT_MAX) slots = OSK_LSLOT_MAX;
@@ -83,7 +84,7 @@ static inline u32 osk_light_slots_update(OskLightSlots *t, const OskLightCand *c
         if (!(f > 0.0f)) continue;
         memcpy(out[nout], t->s[i].l, 4 * sizeof(f32));
         for (int j = 4; j < 7; j++) out[nout][j] = t->s[i].l[j] * f;
-        out[nout][7] = 0.0f;
+        out[nout][7] = f < 1.0f ? f : 1.0f;
         nout++;
     }
     return nout;

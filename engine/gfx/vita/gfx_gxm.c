@@ -568,6 +568,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     g_gfx.completed = 0;
 
     /* ---- frame ring ---- */
+    if (diag_toggle("light_sets.txt", "OSK_LIGHT_SETS", 0, NULL, NULL)) g_gfx.cfg.frame_ring_bytes += GFX_LSET_BLOCKS * 1024u;
     g_gfx.ring_seg_size = OSK_ALIGN_UP(g_gfx.cfg.frame_ring_bytes, 256);
     if (gfx_mem_alloc(g_gfx.ring_seg_size * GFX_FRAMES_IN_FLIGHT, 256, GFX_POOL_MAIN, &g_gfx.ring_mem)) {
         GFX_LOGE("frame ring allocation failed");
@@ -920,6 +921,10 @@ void osk_gfx_end_frame(void) {
                      g_gfx_extra.cpu_skin_verts ? (double)g_gfx_extra.cpu_skin_us / (double)g_gfx_extra.cpu_skin_verts : 0.0,
                      g_gfx_extra.cpu_skin_fallback, g_gfx_extra.merged_draws_saved, g_gfx_extra.pl1_draws,
                      g_gfx_extra.spec_dropped_draws, g_gfx_extra.foliage_nosoft_draws);
+        if (g_gfx_extra.lset_lights) /* T-LIGHTSETS */
+            GFX_LOGI("T-LIGHTSETS f%u: lights %u sets %u frame copies %u, reached %u draws, cap radius %.1f px, pl_draws %u, boxes built %u",
+                     g_gfx.frame, g_gfx_extra.lset_lights, g_gfx_extra.lset_sets, g_gfx_extra.lset_blocks,
+                     g_gfx_extra.lset_lit, (double)g_gfx_extra.lset_px, g_gfx_extra.pl_draws, g_gfx_extra.lset_boxes);
         GFX_LOGI("stats2 f%u: terrain draws %u tex %u | matblocks unique %u refs %u cached %u pages %u | sort %u us draw %u us "
                  "(%.2f us/draw) gpu %.2f ms | matanim %u evals %u live",
                  g_gfx.frame, g_gfx_extra.terrain_draws, g_gfx_extra.terrain_tex_binds, mb_u, mb_r, mb_z, mb_p,
