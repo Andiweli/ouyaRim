@@ -5011,3 +5011,32 @@ All runs: 7 default routes, m1, GPU sampling off (`gfx_gpu_timing=99999`).
 
 - Decision: m1 gov_budget_ms 38 → 36 (osk_gov_defaults too).
 - Against the fade-off baseline (31 hitches over the 7 routes), budget 36 has 5.
+
+## 2026-12-09 — T-GLITCH2: visual glitch sweep, round 2 (HOST + EMULATOR; HARDWARE pending)
+Views captured on the emulator: the run1 routes (riverwood_approach, walk, interior, whiterun_city), the New Game
+intro, Whiterun Gildergreen and the market. HOST captures used osk-view and osk-sim draw dumps. Data was a fresh
+combination in ~/OpenSK-Vita-data-glitch2 (symlinks: full + chars2 + introvis + particles2 + sky + lodblk + vita2 hud).
+Shots are in ~/OpenSK-Vita-shots/glitch2/ and are not in the repo.
+
+| defect | cause | fix | evidence | status |
+|---|---|---|---|---|
+| Townsfolk in the skin body (underwear, barefoot), e.g. Carlotta 0x13B99 | actor_records.osk was mounted only when no pak already had an 'ASCH' table. The whole-game records.osk carries ASCH, so the T-INTROVIS outfit records were never mounted. | actors.c mounts actor_records.osk whenever it is present (newest mount wins) | HOST market pose, 19 NPCs: skin bodies 5 → 0, bare feet 4 → 0. EMULATOR emu_npc2 vs emu_npc2_after (85 s): merchant dress | FIXED (a845b75) |
+| "Completed: Riften Scripted Scene North Gate" / "…Ivarstead Scripted Scene Bridge" banners while walking | Scene / radiant helper quests with a FULL name but no objectives announced completion | quest_notes_poll announces "Completed" only for a quest that displayed an objective; a quest first seen already done is recorded silently | EMULATOR route4: 2 banner lines (emu_run1 61.9 s, 70.9 s) → 0 (emu_run2) | FIXED (5745a56) |
+| Whiterun: intact and Civil War destroyed variants drawn on top of each other (scaffolds, trellis) | Enable-parent XMarkers outside the loaded cells (0x376E0, 0xFC8F1, 0xFC90B, 0xFC90C in 4,−2) were unknown, so the child kept its initial state | world_enable asks a new parent hook (osk_world_set_ref_parent_fn → osk_quest_ref_resolved_state, from the REFL table) when the parent is not in a ready cell | HOST Gildergreen pose, `OSK_QUALITY="m1 detail=1"`: enable-hidden 24 → 52, draws 689 → 629, tris 384,754 → 372,795. world_enable_test: new cases | FIXED (5745a56) |
+| Inn fire drawn as hard-edged orange rectangles (full data) | ~/OpenSK-Vita-data-full meshes.osk (Dec 9 07:10) predates the T-FXANIM controllers and the T-GLITCH waterfall fix | Data only: whole-game meshes.osk rebuilt with the current osk-mesh into ~/OpenSK-Vita-data-glitch2-meshes (639,872,141 B, not relaid out) | EMULATOR emu_run1 vs emu_run2, 92 s: soft flames (fire_crop_ab.png) | FIXED (data); stage on HW |
+| NPC faces dark grey next to a warm neck | Not a texture bug: every head texture resolves, with sane texel means (femalehead 75/62/57, facetint ~0.70, detail map 0.25 → ×1.0). The face front is lit by ambient only, which is the known T-CHARS2 note (cyan DALC, HDR sun scale not applied). | — (T-LIGHT / env follow-up) | EMULATOR emu_npc2_after: face 34/35/33, neck 112/93/80 | OPEN (lighting) |
+| White dashes on Whiterun trellis / walkway beams | Sun-lit thin top faces, aliased with no AA; osk-view draws them too, and they persist after the enable fix | — (content + no MSAA) | HOST osk-view, EMULATOR | WON'T FIX |
+| Gildergreen bare | Correct: the withered tree before the quest | — | — | NOT A BUG |
+| Not investigated: intro cart view faces the side rail; Helgen tower very bright at 08:00; Whiterun terrain brightness seam; full-screen blurry foliage card when the free cam passes through a tree (tail mip) | — | — | EMULATOR emu_intro, emu_run1 56 s; HW 50326 | OPEN |
+
+- **Frame cost.**
+  - Fixes 1–2: none.
+  - Fix 3: one REFL binary search per unresolved enable parent per re-evaluation (every 30 updates). Not
+    measured; PREDICTED negligible.
+  - Fix 3 removes draws where it applies (−60 draws / −12k tris at the HOST pose above).
+- **HOST:** ctest 74/74.
+- **HARDWARE (lead):** stage ~/OpenSK-Vita-data-glitch2-meshes/meshes.osk (ideally relaid out first with
+  scripts/relayout_paks.sh), plus the introvis actor_records.osk / actors_npc_fix(_tex).osk if not already there.
+  Then capture two poses:
+  - market NPCs: `24385 -6900 -3290 180 -4 12 81A world=1A26F`
+  - Gildergreen / trellis: `25198 -4189 -2662 26 9.5 12 81A world=1A26F`
