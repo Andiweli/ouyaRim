@@ -23,6 +23,7 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->swimming = 0;
     p->wedged = 0;
     p->blk_valid = 0;
+    p->dash_t = 0.f; /* T-QUEST6: a teleport ends a dash */
 }
 
 OskCapsule osk_player_capsule(const OskPlayer *p) {
@@ -305,6 +306,12 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
              : speed2 > p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1] ? s->ground_accel : s->ground_decel;
     /* in the air with no input, momentum is kept */
     if (p->grounded || p->swimming || speed2 > 0) approach_velocity(p->vel, target, rate, dt);
+    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity */
+        p->vel[0] = p->dash_v[0];
+        p->vel[1] = p->dash_v[1];
+        p->dash_t -= dt;
+        if (p->dash_t <= 0.f) p->vel[0] *= 0.25f, p->vel[1] *= 0.25f, p->dash_t = 0.f;
+    }
 
     if (p->swimming) {
         /* stub: float at swim depth; diving is not implemented */
@@ -345,6 +352,12 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         p->pos[2] = ground + s->skin;
         set_grounded(p);
     }
+}
+
+void osk_player_dash(OskPlayer *p, f32 heading, f32 speed, f32 seconds) {
+    p->dash_v[0] = sinf(heading) * speed;
+    p->dash_v[1] = cosf(heading) * speed;
+    p->dash_t = seconds > 0.f ? seconds : 0.f;
 }
 
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w) {

@@ -238,6 +238,8 @@ typedef struct Actor {
     s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
+    f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
+    u8 d_rend_req;       /* T-QUEST6: Dragonrend hit: land now (handled in dragon_behave, which has the collision) */
     f32 d_home[3], d_land[3];         /* patrol centre; landing point */
 } Actor;
 
@@ -1944,6 +1946,19 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         }
         return 1;
     }
+    if (a->d_rend > 0.f) a->d_rend -= dt;
+    if (a->d_rend_req) { /* T-QUEST6: Dragonrend: an airborne dragon comes down where it is (no takeoff until d_rend ends) */
+        a->d_rend_req = 0;
+        if (air && a->dstate != DS_LAND && a->dstate < DS_GROUND) {
+            a->d_land[0] = a->pos[0] + sinf(a->heading) * 300.f, a->d_land[1] = a->pos[1] + cosf(a->heading) * 300.f;
+            a->d_land[2] = ground_any(col, a->d_land[0], a->d_land[1], tz, &gok);
+            if (!gok) a->d_land[2] = d_terrain(col, a->d_land[0], a->d_land[1], tz);
+            d_stop(a);
+            d_state(a, DS_LAND);
+            a->d_z0 = a->pos[2];
+            G.stats.dragon_rends++;
+        }
+    }
     const int target = a->combat_reach > 0.f;
     const f32 *T = a->combat_target;
     f32 tdx = T[0] - a->pos[0], tdy = T[1] - a->pos[1], td = sqrtf(tdx * tdx + tdy * tdy);
@@ -1969,6 +1984,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
     switch (a->dstate) {
     case DS_NONE:
     case DS_PATROL:
+        if (!air && a->d_rend > 0.f) { d_state(a, DS_GROUND); a->d_gt = 0.f; return 1; } /* rent: stays down */
         if (air) { d_state(a, DS_CIRCLE); a->d_ang = atan2f(-tdx, -tdy); a->d_lap = 0.f; d_stop(a); }
         else { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); }
         return 1;
@@ -2035,7 +2051,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         f32 dh = d_face(a, T[0], T[1], 1.2f, dt);
         f32 reach = a->combat_reach;
         a->d_gt += dt;
-        if (a->d_gt > DRAGON_GROUND_S || td > 3000.f) { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); return 1; }
+        if (a->d_rend <= 0.f && (a->d_gt > DRAGON_GROUND_S || td > 3000.f)) { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); return 1; }
         if (td <= reach * 1.1f && dh < 0.5f && a->d_cool <= 0.f && S->have[CLIP_ATTACK]) { d_state(a, DS_BITE); return 1; }
         if (td > reach * 1.5f && td < DRAGON_BREATH_RANGE * 0.9f && dh < 0.35f && a->d_bcool <= 0.f) { d_state(a, DS_GROUND_BREATH); return 1; }
         if (td > reach * 1.1f && dh < 0.8f) { /* walk in */
@@ -3452,6 +3468,14 @@ int osk_actors_command(u32 ref, u32 cmd) {
     case OSK_ACTOR_CMD_ATTACK: if (a->combat != 1) { a->combat = 3; a->combat_t = 0.f; a->combat_hit_fired = 0; } return 1;
     default: a->combat = 0; a->combat_reach = 0.f; return 1;
     }
+}
+
+int osk_actors_dragon_rend(u32 ref, f32 seconds) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead || !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) return 0;
+    a->d_rend = seconds;
+    a->d_rend_req = 1;
+    return 1;
 }
 
 int osk_actors_knockback(u32 ref, const f32 vel[2], f32 time) {

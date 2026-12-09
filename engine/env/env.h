@@ -141,6 +141,9 @@ void osk_env_set_position(OskEnv *env, f32 x, f32 y);
 /* Like Skyrim's fw (instant) / sw (transition). Selection stays off until released. */
 int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant);
 void osk_env_release_weather(OskEnv *env);
+/* T-QUEST6 (Clear Skies): form id of the most likely pleasant (not cloudy / rainy / snowy) weather of the current region
+ * or climate, else of any pleasant weather; 0 = none. */
+u32 osk_env_clear_weather(const OskEnv *env);
 
 /* T-LIGHT A/B (docs/env/LIGHTING.md): 0 (default) = Skyrim's HDR composition (sun * imagespace sunlight scale,
  * tonemap white, calibrated contrast pivot); 1 = the pre-T-LIGHT model. Takes effect at the next evaluate. */

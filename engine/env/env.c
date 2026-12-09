@@ -811,6 +811,26 @@ int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant)
     return OSK_OK;
 }
 
+u32 osk_env_clear_weather(const OskEnv *env)
+{
+    const OskEnvChance *list;
+    u32 count, src, best = OSK_ENV_NONE;
+    s32 best_chance = -1;
+    current_list(env, &list, &count, &src);
+    const OskEnvWeather *all = TABLE(env, OskEnvWeather, weathers);
+    const u32 bad = OSK_WEATHERF_RAINY | OSK_WEATHERF_SNOW | OSK_WEATHERF_CLOUDY;
+    for (u32 i = 0; i < count; i++) { /* the most likely pleasant weather of this region / climate */
+        const OskEnvWeather *w = all + list[i].weather;
+        if ((w->flags & OSK_WEATHERF_PLEASANT) && !(w->flags & bad) && list[i].chance > best_chance) {
+            best = list[i].weather;
+            best_chance = list[i].chance;
+        }
+    }
+    for (u32 i = 0; best == OSK_ENV_NONE && i < env->hdr->weathers.count; i++) /* none listed: any pleasant one */
+        if ((all[i].flags & OSK_WEATHERF_PLEASANT) && !(all[i].flags & bad)) best = i;
+    return best == OSK_ENV_NONE ? 0u : all[best].form_id;
+}
+
 void osk_env_release_weather(OskEnv *env)
 {
     env->forced = 0;

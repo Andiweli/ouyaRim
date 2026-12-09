@@ -112,6 +112,7 @@ typedef struct OskActorStats {
     u32 sets_on_demand_kb;   /* their skeleton + clip memory */
     u32 set_loads, set_unloads; /* on-demand loads started / sets dropped since init */
     u32 dragon_breaths, dragon_landings, dragon_souls; /* T-CHARS4 dragon fight events since init */
+    u32 dragon_rends;        /* T-QUEST6: airborne dragons forced down by Dragonrend */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -207,6 +208,9 @@ void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
 /* M1 magic: knockback slide of a loaded actor (alive or dead) on the ground: horizontal velocity (units/s) decaying
  * linearly to 0 over `time` s; stops at walls and ledges (> 60 units step). Returns 1 if the actor is loaded. */
 int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
+/* T-QUEST6: Dragonrend hit a dragon: an airborne one lands where it is, and it stays on the ground for `seconds`
+ * (no takeoff). Returns 0 when ref is not a loaded, living dragon. */
+int osk_actors_dragon_rend(u32 ref_id, f32 seconds);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
