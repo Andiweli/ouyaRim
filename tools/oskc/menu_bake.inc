@@ -98,6 +98,37 @@ struct MenuBake {
         sprites.push_back(std::move(p));
     }
 
+    // T-SKILLS: fill columns of `full` (sprite pixels) = screen columns where full and empty differ.
+    // Returns false (sprite unusable, caller drops it) when the two renders do not differ.
+    bool meter_span(const Placed &empty, Placed &full) {
+        if (!ok) return false;
+        int c0 = full.img.w, c1 = -1;
+        for (int x = 0; x < full.img.w; x++) {
+            int ex = int(std::lround(full.x + x - empty.x));
+            for (int y = 0; y < full.img.h; y++) {
+                int ey = int(std::lround(full.y + y - empty.y));
+                const u8 *p = &full.img.px[(size_t(y) * full.img.w + x) * 4];
+                u8 q[4] = {0, 0, 0, 0};
+                if (ex >= 0 && ex < empty.img.w && ey >= 0 && ey < empty.img.h)
+                    memcpy(q, &empty.img.px[(size_t(ey) * empty.img.w + ex) * 4], 4);
+                int d = 0;
+                for (int c = 0; c < 4; c++) d += std::abs(int(p[c]) - int(q[c]));
+                if (d > 24) { c0 = std::min(c0, x); c1 = std::max(c1, x); break; }
+            }
+        }
+        if (c1 < c0) {
+            fprintf(stderr, "osk-hud: menu meter %s: no fill span (dropped; the skills menu draws a rect meter)\n",
+                    full.name.c_str());
+            return false;
+        }
+        full.fill_mode = OSK_HUD_FILL_LEFT;
+        full.fill_x0 = float(c0);
+        full.fill_x1 = float(c1 + 1);
+        printf("menu meter %s: %dx%d at (%.1f, %.1f), fill %d..%d (empty %dx%d at (%.1f, %.1f))\n", full.name.c_str(),
+               full.img.w, full.img.h, full.x, full.y, c0, c1 + 1, empty.img.w, empty.img.h, empty.x, empty.y);
+        return true;
+    }
+
     bool title() {
         SwfMovie *m = ui.movie("startmenu.swf");
         if (!m) return false;
@@ -189,8 +220,13 @@ struct MenuBake {
         text(*m, "text_tween_map", root + "Selections_mc.MapText.MapTextInstance", frames);
         art(*m, "tween_bottom", root + "BottomBarTweener_mc.BottomBar_mc.#1", frames);
         text(*m, "text_tween_date", bottom + "DateText", frames, "$EverywhereMediumFont");
-        // No player level/XP backend yet. Retain the original empty meter for the static skill list.
+        // Level progress meter (Components.Meter: frame 0 "Full", 139 empty). T-SKILLS: both ends are baked; the fill
+        // span is where the two renders differ (the fill slides left behind a mask as it empties: anchored left).
         art(*m, "tween_meter_empty", bottom + "LevelProgressBar", frames, {}, 139);
+        art(*m, "tween_meter_full", bottom + "LevelProgressBar", frames, {}, 0);
+        if (ok && sprites.size() >= 2 && sprites.back().name == "tween_meter_full" &&
+            !meter_span(sprites[sprites.size() - 2], sprites.back()))
+            sprites.pop_back();
         tween_locks = false;
         return ok;
     }

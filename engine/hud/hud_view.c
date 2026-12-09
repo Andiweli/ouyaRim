@@ -66,6 +66,15 @@ void osk_hud_view_sprite_at(const OskHudView *v, OskHudList *o, const OskHudSpri
     quad(v, o, s->image, s->x + dx, s->y + dy, s->w, s->h, s->u, s->v, s->w, s->h, rgba);
 }
 
+void osk_hud_view_sprite_span(const OskHudView *v, OskHudList *o, const OskHudSprite *s, f32 dx, f32 dy, f32 x0, f32 x1,
+                              u32 rgba) {
+    if (!v->hdr || !s || !s->w) return;
+    if (x0 < 0.f) x0 = 0.f;
+    if (x1 > (f32)s->w) x1 = (f32)s->w;
+    if (x1 <= x0) return;
+    quad(v, o, s->image, s->x + dx + x0, s->y + dy, x1 - x0, s->h, s->u + x0, s->v, x1 - x0, s->h, rgba);
+}
+
 static const OskHudFont *font(const OskHudView *v, f32 px, const char *name) {
     const OskHudFont *best = NULL;
     f32 bd = 1e9f;

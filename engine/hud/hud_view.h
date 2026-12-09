@@ -29,6 +29,9 @@ int osk_hud_view_init(OskHudView *v, const void *file, u32 size, u32 image_base)
 const OskHudSprite *osk_hud_view_sprite(const OskHudView *v, const char *name);
 /* Sprite at its layout position + (dx, dy), modulated by rgba (0xAABBGGRR). */
 void osk_hud_view_sprite_at(const OskHudView *v, OskHudList *o, const OskHudSprite *s, f32 dx, f32 dy, u32 rgba);
+/* T-SKILLS: columns [x0, x1) (sprite pixels, clipped to 0..w) of a sprite at its layout position + (dx, dy): meter fills. */
+void osk_hud_view_sprite_span(const OskHudView *v, OskHudList *o, const OskHudSprite *s, f32 dx, f32 dy, f32 x0, f32 x1,
+                              u32 rgba);
 f32 osk_hud_view_text_width(const OskHudView *v, f32 px, const char *s);
 /* One line in a box (align 0 left, 1 right, 2 centre) in the file's font closest to px. */
 void osk_hud_view_text(const OskHudView *v, OskHudList *o, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s);

@@ -21,6 +21,12 @@ void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns) {
     else memset(&qs->itf, 0, sizeof qs->itf);
 }
 
+void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns) {
+    if (!qs) return;
+    if (fns) qs->avf = *fns;
+    else memset(&qs->avf, 0, sizeof qs->avf);
+}
+
 int osk_q_is_objref(OskQuestSys *qs, u32 form) {
     if (!form || form == OSK_PLAYER_REF) return 0;
     if (osk_q_refl(qs, form)) return 1;

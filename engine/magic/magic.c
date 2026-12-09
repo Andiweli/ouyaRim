@@ -364,6 +364,7 @@ static void cast_release(OskMagic *m, OskMagicCaster *c, const OskMagicFrameIn *
     play(m, s->sounds[OSK_MGEF_SND_RELEASE], c->origin, 0);
     c->casts++;
     m->st.casts++;
+    if (m->hooks.skill_use && s->skill >= 0) m->hooks.skill_use(m->hooks.user, s->skill, s->base_cost); /* T-SKILLS */
     if (s->delivery == OSK_DELIVERY_SELF) {
         osk_magic_apply_spell(m, s, 0, 1.f, in->caster_pos, NULL, 1);
         flash(m, s->fx, c->origin);
@@ -479,6 +480,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
             break;
         }
         if (in->caster_av) drain(in->caster_av, cost * in->dt, &m->gmst);
+        if (m->hooks.skill_use && s->skill >= 0 && in->dt > 0.f) m->hooks.skill_use(m->hooks.user, s->skill, s->base_cost * in->dt);
         c->cast_t += in->dt;
         cast_concentrate(m, c, in);
         break;

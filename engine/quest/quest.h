@@ -281,6 +281,30 @@ typedef struct OskQuestItemFns {
     int (*remove_all)(void *user, u32 container, u32 transfer_to, int remove_quest);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
+/* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).
+ * av = actor value index (osk/actor_values.h; -1 = a name the table does not know). Return 1 when handled; 0 = the
+ * quest module's own per-ref values (SetActorValue store) and NPC_ record defaults, as before.
+ *   get():   Actor.GetActorValue / GetAV (base 0), GetBaseActorValue (base 1), and the GetActorValue (14) /
+ *            GetBaseActorValue (277) conditions.
+ *   set():   op OSK_QAV_SET = SetActorValue (sets the base), OSK_QAV_MOD = ModActorValue / RestoreActorValue (+) /
+ *            DamageActorValue (-, amount passed negative).
+ *   skill(): Game.AdvanceSkill (op OSK_QAV_ADVANCE, amount = skill usage, scaled by the skill's use mult/offset) and
+ *            Game.IncrementSkill / IncrementSkillBy (op OSK_QAV_INCREMENT, amount = levels). Player only.
+ *   level(): the GetLevel condition / Actor.GetLevel for `actor`; -1 = not handled (NPC_ level, as before). */
+enum { OSK_QAV_SET = 0, OSK_QAV_MOD = 1, OSK_QAV_ADVANCE = 2, OSK_QAV_INCREMENT = 3 };
+typedef struct OskQuestAvFns {
+    int (*get)(void *user, u32 actor, int av, int base, f32 *out);
+    int (*set)(void *user, u32 actor, int av, int op, f32 amount);
+    int (*skill)(void *user, int av, int op, f32 amount);
+    s32 (*level)(void *user, u32 actor);
+    void *user;
+} OskQuestAvFns;
+void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns);
+/* T-SKILLS: an actor value as scripts and conditions see it (hooks first, then the module's store and the record
+ * defaults: NPC_ health/magicka/stamina + 50, AI data, DNAM skill values). Returns 0 for an index the module cannot
+ * name or the hook / store do not know (the caller treats it as unknown). */
+int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out);
+
 /* I1: the player picked up / took `item` x count (story manager 'AIPL' event: R1 owner, R2 original container
  * (0 = picked up from the world), L1 player location, K1 slot = the item form, V1 acquire type (Skyrim: 4 pick up,
  * 5 container, 6 dead body, 1 steal), V2 count). Returns the quests started. */

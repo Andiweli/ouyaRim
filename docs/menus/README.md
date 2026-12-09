@@ -74,9 +74,15 @@ Final combined title/system/tween data: `~/OpenSK-Vita-data-menus3/menus.osk`, *
 selection-state graphics, actual label transforms and typography, and the original bottom bar. See CONTROLS.md.
 
 Items routes to the existing inventory, Magic to the existing live-world magic menu, and Map to the existing marker
-map. Skills is a three-column static list of all 18 skills at level 15 with empty progress tracks in the journal
-frame. It is a placeholder, not Skyrim's constellation/perk screen; the full player-skill/XP interface is absent.
-World blur, tween player level/XP, save thumbnails, and original inventory/magic/dialogue/map restyles remain open.
+map. Skills is a three-column list of all 18 skills in the journal frame.
+- T-SKILLS: it shows the real levels and progress from `engine/game/skills.c`.
+- The level meter in the tween bottom bar shows LEVEL N and its progress.
+- The meter fill uses the `tween_meter_full` sprite (LevelProgressBar frame 0; the fill span is diffed against frame
+  139 at bake time).
+- The T-SKILLS bake is `~/OpenSK-Vita-data-skills/menus.osk`, 3,678,848 bytes. An older menus.osk without that sprite
+  draws a rect meter.
+- It is not Skyrim's constellation/perk screen.
+- Still open: world blur, save thumbnails, and original inventory/magic/dialogue/map restyles.
 
 Capture modes also accept `tween`, `skills`, and `tween-tour`. Any menus_demo mode writes run_done.txt after 32
 seconds following app initialization (one tour). With autoexit.txt it then exits; without it, menus remain usable.

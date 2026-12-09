@@ -5,6 +5,7 @@
 #include "dialogue_records.h"
 #include "magic_records.h"
 
+#include <osk/actor_values.h>
 #include <osk/hash.h>
 #include <osk/pak.h>
 
@@ -262,7 +263,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     appendf(rep, "== OSK records conversion report ==\n");
 
     static const char *kTypes[] = {"GMST", "KYWD", "MOVT", "RACE", "NPC_", "WEAP", "ARMO", "MISC", "BOOK", "ALCH", "INGR",
-                                   "KEYM", "AMMO", "SLGM", "CONT", "OTFT", "LVLI", "LVLN", "FACT", "CLAS"};
+                                   "KEYM", "AMMO", "SLGM", "CONT", "OTFT", "LVLI", "LVLN", "FACT", "CLAS", "AVIF"};
     std::unordered_map<u32, std::vector<const Record *>> by_type;
     for (const char *t : kTypes) by_type[tag(*(const char(*)[5])t)];
     int deleted = 0;
@@ -709,6 +710,32 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         note(r, edid);
     });
 
+    // ---- AVIF (T-SKILLS): skill use / improve curves, keyed by actor value index ----
+    Table<OskRecAvif> avif(fourcc("AVIF"));
+    avif.key_kind = OSK_REC_KEY_AV_INDEX;
+    int avif_skipped = 0;
+    std::string avif_rep;
+    each("AVIF", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        const Subrecord *s = d.find(tag("AVSK"));
+        if (!s || s->size < 16) { avif_skipped++; return; }
+        int av = edid.size() > 2 && (edid[0] == 'A' || edid[0] == 'a') && (edid[1] == 'V' || edid[1] == 'v') ? osk_av_index(edid.c_str() + 2) : -1;
+        if (av < 0) { appendf(avif_rep, "  AVIF %08X %s: AVSK but no actor value index (skipped)\n", r.form_id, edid.c_str()); return; }
+        OskRecAvif a{};
+        a.form_id = r.form_id;
+        std::string full = c.lstr(r, d, tag("FULL"));
+        a.name = c.strp.add(full);
+        a.edid = c.strp.add(edid);
+        a.use_mult = rdf(s->data);
+        a.use_offset = rdf(s->data + 4);
+        a.improve_mult = rdf(s->data + 8);
+        a.improve_offset = rdf(s->data + 12);
+        if (!avif.add((u32)av, a)) { appendf(avif_rep, "  AVIF %08X %s: duplicate index %d\n", r.form_id, edid.c_str(), av); return; }
+        appendf(avif_rep, "  AV %2d %-16s %08X %-14s use %g + %g, improve %g * L^c + %g\n", av, edid.c_str(), r.form_id,
+                full.c_str(), (double)a.use_mult, (double)a.use_offset, (double)a.improve_mult, (double)a.improve_offset);
+    });
+    appendf(rep, "AVIF (T-SKILLS): %zu skills with AVSK, %d without\n", avif.rows.size(), avif_skipped);
+    rep += avif_rep;
+
     // ---- quests, globals, script-relevant refs, locations (Q1, quest_records.cpp) ----
     std::vector<world::Payload> quest_payloads;
     {
@@ -769,6 +796,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(lvln.payload("records:LVLN"), "LVLN", lvln.rows.size());
     push(fact.payload("records:FACT"), "FACT", fact.rows.size());
     push(clas.payload("records:CLAS"), "CLAS", clas.rows.size());
+    push(avif.payload("records:AVIF"), "AVIF", avif.rows.size());
     push(edid_t.payload("records:EDID"), "EDID", edid_t.rows.size());
     push(edhx.payload("records:EDHX"), "EDHX", edhx.rows.size());
     push(fdir.payload("records:FDIR"), "FDIR", fdir.rows.size());

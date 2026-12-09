@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/skills.h"
 #include "quest/quest.h"
 #include "ui/ui_internal.h"
 #include "ui/menu_art.h"
@@ -29,6 +30,21 @@
 
 static const f32 k_timescales[] = {1.f, 5.f, 10.f, 20.f, 40.f, 100.f, 500.f};
 static const f32 k_map_scales[] = {256.f, 512.f, 1024.f, 2048.f, 4096.f, 8192.f};
+/* T-SKILLS: what the Skills screen shows for skill i (k_skills order = actor value order 6..23). */
+typedef struct SkillRow { int level; f32 progress; int mod_sign; } SkillRow;
+static SkillRow skill_row(const OskUiContext *c, int i) {
+    SkillRow r = {15, 0.f, 0};
+    const OskPlayerSkills *s = c ? c->skills : NULL;
+    if (!s) return r;
+    f32 v = osk_skills_value(s, i);
+    r.level = (int)floorf(v + 1e-3f);
+    r.progress = osk_skills_progress(s, i);
+    r.mod_sign = s->mod[i] > 0.f ? 1 : s->mod[i] < 0.f ? -1 : 0;
+    return r;
+}
+static u32 ui_char_level(const OskUiContext *c) { return c && c->skills ? c->skills->level : 1u; }
+static f32 ui_level_progress(const OskUiContext *c) { return c && c->skills ? osk_skills_level_progress(c->skills) : 0.f; }
+
 static const char *k_skills[18] = {
     "ONE-HANDED", "TWO-HANDED", "ARCHERY", "BLOCK", "SMITHING", "HEAVY ARMOR",
     "LIGHT ARMOR", "PICKPOCKET", "LOCKPICKING", "SNEAK", "ALCHEMY", "SPEECH",
@@ -592,13 +608,36 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
         ui_menu_sprite(o, "sys_chrome");
         ui_menu_anchor(o, "text_sys_StatsTab", 1.f, "SKILLS");
         const OskHudSprite *meter = osk_hud_view_sprite(v, "tween_meter_empty");
+        const OskHudSprite *full = osk_hud_view_sprite(v, "tween_meter_full"); /* T-SKILLS bake; older menus.osk: none */
         for (int i = 0; i < 18; i++) {
             f32 x = 147.f + (i / 6) * 231.f, y = 105.f + (i % 6) * 45.f;
+            SkillRow r = skill_row(c, i);
+            char num[8];
+            snprintf(num, sizeof num, "%d", r.level);
+            u32 col = r.mod_sign > 0 ? 0xff60ff60u : r.mod_sign < 0 ? 0xff5050ffu : 0xffffffffu; /* fortified / damaged */
             osk_hud_view_text_font(v, o, "$EverywhereMediumFont", 15.f, x, y, 170.f, 0, 0xffffffffu, k_skills[i]);
-            osk_hud_view_text_font(v, o, "$EverywhereBoldFont", 15.f, x + 170.f, y, 30.f, 1, 0xffffffffu, "15");
-            osk_hud_view_sprite_at(v, o, meter, x - meter->x, y + 25.f - meter->y, 0xffffffffu);
+            osk_hud_view_text_font(v, o, "$EverywhereBoldFont", 15.f, x + 170.f, y, 30.f, 1, col, num);
+            f32 dx = x - meter->x, dy = y + 25.f - meter->y;
+            osk_hud_view_sprite_at(v, o, meter, dx, dy, 0xffffffffu);
+            if (full && r.progress > 0.f)
+                osk_hud_view_sprite_span(v, o, full, dx + meter->x - full->x, dy + meter->y - full->y, 0.f,
+                                         full->fill_x0 + (full->fill_x1 - full->fill_x0) * r.progress, 0xffffffffu);
+            else if (r.progress > 0.f) /* no full-meter art: a thin bar under the track */
+                osk_hud_rect(o, x, y + 25.f + meter->h + 1.f, (f32)meter->w * r.progress, 2.f, 0xc0e0e0e0u);
         }
-        ui_menu_anchor(o, "text_sys_hint", .6f, "Skill progression is not available yet.     Circle: Back");
+        { /* character level + level progress where the original shows it: the tween bottom bar's LevelProgressBar */
+            char lv[24];
+            snprintf(lv, sizeof lv, "LEVEL %u", (unsigned)ui_char_level(c));
+            f32 lp = ui_level_progress(c);
+            if (osk_hud_view_sprite(v, "tween_bottom")) ui_menu_sprite(o, "tween_bottom");
+            osk_hud_view_text_font(v, o, "$EverywhereMediumFont", 15.f, meter->x - 190.f, meter->y, 180.f, 1, 0xffffffffu, lv);
+            osk_hud_view_sprite_at(v, o, meter, 0.f, 0.f, 0xffffffffu);
+            if (full && lp > 0.f)
+                osk_hud_view_sprite_span(v, o, full, 0.f, 0.f, 0.f, full->fill_x0 + (full->fill_x1 - full->fill_x0) * lp, 0xffffffffu);
+            else if (lp > 0.f)
+                osk_hud_rect(o, meter->x, meter->y + meter->h + 1.f, (f32)meter->w * lp, 2.f, 0xc0e0e0e0u);
+        }
+        ui_menu_anchor(o, "text_sys_hint", .6f, "Circle: Back");
         return 1;
     }
     if (U.screen == OSK_UI_TITLE && osk_hud_view_sprite(v, "title_logo") &&
@@ -685,10 +724,20 @@ void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
         textf(d, 432, 76, C_WHITE, "SKILLS");
         for (int i = 0; i < 18; i++) {
             int x = 138 + (i / 6) * 240, y = 120 + (i % 6) * 48;
-            textf(d, x, y, C_WHITE, "%-12s 15", k_skills[i]);
-            bar(d, x, y + 20, 16); /* empty progress track: no skill XP backend */
+            SkillRow r = skill_row(c, i);
+            textf(d, x, y, r.mod_sign > 0 ? C_GREEN : r.mod_sign < 0 ? C_RED : C_WHITE, "%-12s %3d", k_skills[i], r.level);
+            bar(d, x, y + 20, 16);
+            int n = (int)floorf(r.progress * 16.f + 0.5f);
+            if (n > 0) { char b[17]; memset(b, 0x7f, (size_t)n); b[n] = 0; d->text(d->user, x, y + 20, C_GOLD, b); }
         }
-        textf(d, 180, 450, C_DIM, "SKILL PROGRESSION NOT AVAILABLE YET   } BACK");
+        {
+            f32 lp = ui_level_progress(c);
+            int n = (int)floorf(lp * 24.f + 0.5f);
+            textf(d, 180, 420, C_WHITE, "LEVEL %u", (unsigned)ui_char_level(c));
+            bar(d, 312, 420, 24);
+            if (n > 0) { char b[25]; memset(b, 0x7f, (size_t)n); b[n] = 0; d->text(d->user, 312, 420, C_GOLD, b); }
+        }
+        textf(d, 180, 450, C_DIM, "} BACK");
         break;
     case OSK_UI_TITLE: {
         int latest = osk_save_io_latest();

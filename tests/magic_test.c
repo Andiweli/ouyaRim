@@ -157,7 +157,7 @@ static OskMagicFrameIn g_in;
 
 static void setup(void) {
     reset_world();
-    OskMagicHooks h = {NULL, t_target, t_hit, t_ray, t_sound, t_stop};
+    OskMagicHooks h = {NULL, t_target, t_hit, t_ray, t_sound, t_stop, NULL};
     osk_magic_init(&g_m, &h, NULL);
     memset(&g_in, 0, sizeof g_in);
     g_in.dt = 1.f / 30.f;

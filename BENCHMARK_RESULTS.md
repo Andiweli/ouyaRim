@@ -5232,3 +5232,94 @@ Residual of the old model (7.2 + 8.54 us/draw + 35.4 ns/tri) against sampled GPU
 the governor's size cull and the fade range, which together now remove more than batching merges. **Rejected
 again; not uploaded.**
 
+## 2026-12-09 — T-SKILLS: player skills, skill XP, character level (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-skills/` (records.osk regenerated with the new AVIF table,
+25,997,684 B; menus.osk re-baked with the `tween_meter_full` sprite, 3,678,848 B; the other paks are links to
+`~/OpenSK-Vita-data-quest4/`).
+
+**What it does.** A single module (`engine/game/skills.c`, app glue `engine/app/app_skills.c`) holds the 18 skills,
+their XP, the character level and its XP.
+- Starting values are 15 plus the RACE skill boosts of the race chosen in the race menu (Nord by default).
+- Magic, weapon / block, armour and sneak all read the skills from it.
+- Per-skill curves come from AVIF AVSK, with built-in defaults that equal the converted values.
+- Skill XP for the next level = improve mult × L^fSkillUseCurve + improve offset.
+- A skill rising to L gives L × fXPPerSkillRank character XP (1 when the GMST is absent).
+- The next character level needs fXPLevelUpBase + fXPLevelUpMult × L.
+
+**Use events wired:**
+- Melee hit on an NPC: the weapon skill (One-Handed / Two-Handed), base = weapon damage.
+- Blocked hit: Block, base = damage blocked.
+- Hit taken: Heavy Armor or Light Armor (majority of worn pieces), base = damage taken.
+- Spell cast: the spell's school, base = base cost. Concentration spells pay per second of casting and are reported
+  about once a second.
+- Sneaking while undetected with an observer within 2048 units: Sneak, fSkillUsageSneakPerSecond (0.625) per
+  second, reported about once a second.
+- Papyrus: AdvanceSkill, IncrementSkill, IncrementSkillBy, Get/GetBase/Set/Force/Mod/DamageActorValue, GetLevel.
+- Conditions: GetActorValue, GetBaseActorValue and GetLevel.
+
+The hit-taken and block bases are assumptions; Skyrim's exact formulas were not checked.
+
+**Converted values (HOST, from Skyrim.esm):** fSkillUseCurve 1.95, fXPLevelUpBase 75, fXPLevelUpMult 25,
+fXPPerSkillRank absent (→ 1), fSkillUsageSneakPerSecond 0.625.
+
+AVIF: 18 skills with AVSK; 131 AVIF rows have no AVSK.
+
+| skill | use mult | improve mult / offset | skill | use mult | improve mult / offset |
+|---|---|---|---|---|---|
+| One-Handed | 6.3 | 2 / 0 | Lockpicking | 45 (+10) | 0.25 / 300 |
+| Two-Handed | 5.95 | 2 / 0 | Sneak | 11.25 | 0.5 / 120 |
+| Archery | 9.3 | 2 / 0 | Alchemy | 0.75 | 1.6 / 65 |
+| Block | 8.1 | 2 / 0 | Speech | 0.36 | 2 / 0 |
+| Smithing | 1 | 0.25 / 300 | Alteration | 3 | 2 / 0 |
+| Heavy Armor | 3.8 | 2 / 0 | Conjuration | 2.1 | 2 / 0 |
+| Light Armor | 4 | 2 / 0 | Destruction | 1.35 | 2 / 0 |
+| Pickpocket | 8.1 | 0.25 / 250 | Illusion | 4.6 | 2 / 0 |
+| Restoration | 2 | 2 / 0 | Enchanting | 900 | 1 / 170 |
+
+**Tests, HOST.** `ctest --test-dir build/host`: **76/76 pass** (74 before, plus `test_game_skills` and
+`test_skills_app`).
+- `test_game_skills` covers:
+  - starting values per race;
+  - the curve against `pow()` for every skill;
+  - character XP 100 / 325;
+  - an iron sword (7 damage) giving 44.1 XP a hit;
+  - Archery reaching 21 → level 2;
+  - multi-level XP, the cap at 100;
+  - a SKIL save round trip, an old save without the chunk, and corrupt chunks rejected.
+- `test_skills_app` (125 checks) covers:
+  - a synthetic quest fragment calling IncrementSkill / IncrementSkillBy / AdvanceSkill / SetActorValue /
+    ModActorValue / GetActorValue / GetBaseActorValue / GetLevel;
+  - GetActorValue / GetBaseActorValue conditions on the player and an NPC;
+  - an app save / load round trip, and an old save giving the starting values;
+  - real records.osk: the RACE boosts of five races, AVIF equal to the built-in table, the GMSTs.
+- osk-sim (300 frames) logs `skills: 18/18 AVIF curves from records (AVSK), 3 GMSTs (curve 1.95, level xp 75 + 25 L),
+  race 00013746: one-handed 20 block 20 …`. The save is 266,452 B. A `--load` of it logs
+  `loaded SKIL (level 1, 0/100 xp, race 00013746)`.
+- The Vita VPK builds (`OpenSKVita.vpk-vpk` target).
+- The full vita tree still stops on the existing `bench/script/replay.c` `strcasestr` error (not from this change).
+
+**Census, HOST.** GetActorValue / GetBaseActorValue conditions used to be unknown (pass). They are now evaluated.
+`bench/script/quest_census.py`, 310 quests, 150,000-frame cap, 6 jobs, skills data:
+- forced **738 → 737**;
+- completed 155 → 155;
+- completed with nothing forced 23 → 23;
+- per family the same except TGR 48 → 47;
+- no family is worse.
+
+**CPU.**
+- Not measured as a separate cost.
+- Use events are event-driven.
+- Per frame there is one revision compare (weapon / block skill refresh) and the sneak timer while sneaking.
+- Concentration and sneak XP are batched, so a skill-up happens at most about once a second from those sources.
+
+**Menu.** The Skills screen shows the real levels (green when buffed, red when lowered), filled progress meters, and
+LEVEL N with the level meter in the tween bottom bar. The fill span of `tween_meter_full` was found by diffing frames
+0 and 139 of LevelProgressBar: columns 17..150 of a 168×19 sprite at (370, 481). With an older menus.osk the menu
+draws a rect meter. The "not available" hint is gone. No EMULATOR or HARDWARE capture yet.
+
+**Gaps.**
+- No perk menu or perk points.
+- No skill uses for Archery, Smithing, Alchemy, Enchanting, Speech, Lockpicking or Pickpocket: those systems do not
+  exist yet.
+- Destruction XP is paid on cast, not on hit.
+- Levelled lists still use level 1.

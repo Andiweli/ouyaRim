@@ -37,7 +37,7 @@
 #define OSK_RECORDS_VERSION 1
 #define OSK_REC_KIND_TABLE OSK_FOURCC('R', 'T', 'A', 'B')
 
-enum { OSK_REC_KEY_FORM_ID = 0, OSK_REC_KEY_EDID_HASH = 1 };
+enum { OSK_REC_KEY_FORM_ID = 0, OSK_REC_KEY_EDID_HASH = 1, OSK_REC_KEY_AV_INDEX = 2 /* T-SKILLS 'AVIF' */ };
 
 typedef struct OskRecTableHeader {
     u32 magic;          /* OSK_RECORDS_MAGIC */
@@ -318,6 +318,21 @@ typedef struct OskRecNpc {
     OskRecList perks;     /* entry = 2 u32: perk, rank (PRKR) */
 } OskRecNpc;              /* 232 B */
 
+/* ---------------- actor value info (T-SKILLS) ----------------
+ * 'AVIF' key_kind = OSK_REC_KEY_AV_INDEX: key = actor value index (osk/actor_values.h; the converter maps the AVIF
+ * editor id "AV<Name>" to the index, AVMysticism = Illusion), not a form id. Only AVIF records with an AVSK subrecord
+ * (the 18 skills) are exported. Skill XP (UESP Skyrim:Leveling): a use worth `base` XP gives
+ * base * use_mult + use_offset skill XP; the next level needs improve_mult * level ^ fSkillUseCurve + improve_offset. */
+typedef struct OskRecAvif {
+    u32 form_id;
+    OskRecStr name;       /* FULL (localized) */
+    OskRecStr edid;       /* editor id, in 'STRP' */
+    f32 use_mult;         /* AVSK @0 skill use mult */
+    f32 use_offset;       /* AVSK @4 skill use offset */
+    f32 improve_mult;     /* AVSK @8 skill improve mult */
+    f32 improve_offset;   /* AVSK @12 skill improve offset */
+} OskRecAvif;             /* 28 B */
+
 #if defined(__cplusplus)
 static_assert(sizeof(OskRecItem) == 32, "OskRecItem");
 static_assert(sizeof(OskRecWeap) == 80, "OskRecWeap");
@@ -333,6 +348,7 @@ static_assert(sizeof(OskRecFact) == 48, "OskRecFact");
 static_assert(sizeof(OskRecClas) == 36, "OskRecClas");
 static_assert(sizeof(OskRecMovt) == 60, "OskRecMovt");
 static_assert(sizeof(OskRecGmst) == 16, "OskRecGmst");
+static_assert(sizeof(OskRecAvif) == 28, "OskRecAvif");
 #endif
 
 #endif

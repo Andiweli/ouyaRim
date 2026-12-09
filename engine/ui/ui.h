@@ -38,7 +38,7 @@ typedef enum OskUiScreen {
     OSK_UI_INVENTORY,  /* I1: player inventory (SELECT hold in game, or the pause menu) */
     OSK_UI_CONTAINER,  /* I1: container / corpse transfer (osk_ui_open_container) */
     OSK_UI_TWEEN,      /* SELECT tap: four-way Skills / Magic / Items / Map */
-    OSK_UI_SKILLS,     /* static skill list until player skill progression is exposed */
+    OSK_UI_SKILLS,     /* T-SKILLS: skill levels + progress meters, character level + level progress */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -77,6 +77,7 @@ typedef struct OskUiContext {
     u64 playtime_ms;
     struct OskQuestSys *quests; /* NULL = quests disabled */
     int io_busy;               /* a save/load is in flight */
+    const struct OskPlayerSkills *skills; /* T-SKILLS: engine/game/skills.h (NULL = starting values, empty meters) */
 } OskUiContext;
 
 typedef struct OskUiDraw {

@@ -298,6 +298,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->hour = F->hour;
     c->playtime_ms = osk_app_playtime_ms();
     c->quests = osk_quest_app_sys();
+    c->skills = osk_app_player_skills(); /* T-SKILLS */
     c->io_busy = osk_save_io_busy() || S.pending_slot >= 0 || S.pending_save >= 0;
 }
 

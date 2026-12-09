@@ -8,6 +8,8 @@
 
 #include "core/log.h"
 
+#include <osk/actor_values.h>
+
 const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 bit, int on);
 
 #define QS(u) ((OskQuestSys *)(u))
@@ -567,43 +569,109 @@ static int r_item_count(OskScriptCall *c, void *u) {
 }
 
 /* ---------------------------------------------------------------- Actor */
-static u32 av_key(OskScriptCall *c) {
-    const char *s = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
-    return osk_rec_edid_hash(s);
+/* T-SKILLS: actor values by index (osk/actor_values.h). The store is keyed by the hash of the canonical name, so
+ * "Archery" / "Marksman" and the CTDA index of either reach the same value; names the table does not know keep their
+ * own hash (av = -1). Values the game owns (player skills, level) go through qs->avf first. */
+static u32 av_hash(int av, const char *name) {
+    return osk_rec_edid_hash(av >= 0 && av < OSK_AV_NAMED_COUNT ? osk_av_names[av] : (name ? name : ""));
 }
-static f32 av_default(OskQuestSys *qs, u32 actor, u32 key) {
-    u32 base = osk_q_ref_base(qs, actor);
-    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
-    if (key == osk_rec_edid_hash("health")) return n ? (f32)n->health + 50.f : 100.f;
-    if (key == osk_rec_edid_hash("magicka")) return n ? (f32)n->magicka + 50.f : 100.f;
-    if (key == osk_rec_edid_hash("stamina")) return n ? (f32)n->stamina + 50.f : 100.f;
-    if (n) {
-        static const char *ai_names[5] = {"aggression", "confidence", "energy", "morality", "mood"};
-        for (int i = 0; i < 5; i++) if (key == osk_rec_edid_hash(ai_names[i])) return (f32)n->ai[i];
+static const char *av_name_arg(OskScriptCall *c) { return c->argc ? osk_script_string_get(c->vm, c->args[0]) : ""; }
+
+int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out) {
+    *out = 0.f;
+    switch (av) {
+    case OSK_AV_IDX_HEALTH: *out = n ? (f32)n->health + 50.f : 100.f; return 1;
+    case OSK_AV_IDX_MAGICKA: *out = n ? (f32)n->magicka + 50.f : 100.f; return 1;
+    case OSK_AV_IDX_STAMINA: *out = n ? (f32)n->stamina + 50.f : 100.f; return 1;
+    default: break;
     }
-    return 0.f;
+    if (!n) return 0;
+    if (av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD) { *out = (f32)n->ai[av]; return 1; }
+    if (osk_av_is_skill(av)) { *out = (f32)n->skill_values[av - OSK_AV_FIRST_SKILL]; return 1; }
+    return 0;
 }
-static f32 av_get(OskQuestSys *qs, u32 actor, u32 key) {
-    u32 *v = osk_q_kv(qs, KV_AV, actor, key, 0);
-    if (!v) return av_default(qs, actor, key);
+
+static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base) {
     f32 f;
-    memcpy(&f, v, 4);
+    if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, &f)) return f;
+    u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
+    if (v) { memcpy(&f, v, 4); return f; }
+    u32 b = osk_q_ref_base(qs, actor);
+    const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    osk_q_av_record_default(n, av, &f);
     return f;
 }
-static void av_set(OskQuestSys *qs, u32 actor, u32 key, f32 f) {
-    u32 *v = osk_q_kv(qs, KV_AV, actor, key, 1);
+static void av_set(OskQuestSys *qs, u32 actor, int av, const char *name, int op, f32 f) {
+    if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, op, f)) return;
+    if (op == OSK_QAV_MOD) f += av_get(qs, actor, av, name, 0);
+    u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 1);
     if (v) memcpy(v, &f, 4);
 }
-static int a_get_av(OskScriptCall *c, void *u) { return ret_f(c, av_get(QS(u), sref(QS(u), c), av_key(c))); }
-static int a_set_av(OskScriptCall *c, void *u) { av_set(QS(u), sref(QS(u), c), av_key(c), af(c, 1, 0)); return done(c); }
+
+int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out) {
+    *out = 0.f;
+    if (!qs || !actor) return 0;
+    if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, out)) return 1;
+    if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
+    u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, NULL), 0);
+    if (v) { memcpy(out, v, 4); return 1; }
+    u32 b = osk_q_ref_base(qs, actor);
+    const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    osk_q_av_record_default(n, av, out);
+    return 1; /* named and not stored: the engine default (0 unless the record says otherwise) */
+}
+
+static int a_get_av(OskScriptCall *c, void *u) {
+    const char *nm = av_name_arg(c);
+    return ret_f(c, av_get(QS(u), sref(QS(u), c), osk_av_index(nm), nm, 0));
+}
+static int a_get_base_av(OskScriptCall *c, void *u) {
+    const char *nm = av_name_arg(c);
+    return ret_f(c, av_get(QS(u), sref(QS(u), c), osk_av_index(nm), nm, 1));
+}
+static int a_set_av(OskScriptCall *c, void *u) {
+    const char *nm = av_name_arg(c);
+    av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, OSK_QAV_SET, af(c, 1, 0));
+    return done(c);
+}
 static int a_mod_av(OskScriptCall *c, void *u) {
-    u32 a = sref(QS(u), c), k = av_key(c);
-    av_set(QS(u), a, k, av_get(QS(u), a, k) + af(c, 1, 0));
+    const char *nm = av_name_arg(c);
+    av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, OSK_QAV_MOD, af(c, 1, 0));
     return done(c);
 }
 static int a_damage_av(OskScriptCall *c, void *u) {
-    u32 a = sref(QS(u), c), k = av_key(c);
-    av_set(QS(u), a, k, av_get(QS(u), a, k) - af(c, 1, 0));
+    const char *nm = av_name_arg(c);
+    av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, OSK_QAV_MOD, -af(c, 1, 0));
+    return done(c);
+}
+static int a_get_level(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 a = sref(qs, c);
+    s32 l = qs->avf.level ? qs->avf.level(qs->avf.user, a) : -1;
+    if (l < 0) {
+        u32 b = osk_q_ref_base(qs, a);
+        const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+        l = n && n->level > 0 && !(n->acbs_flags & 0x80u) ? n->level : 1;
+    }
+    return ret_i(c, l);
+}
+/* Game.AdvanceSkill(asSkill, afMagnitude) / IncrementSkill(asSkill) / IncrementSkillBy(asSkill, aiCount): player only */
+static int g_advance_skill(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    int av = osk_av_index(av_name_arg(c));
+    if (qs->avf.skill && osk_av_is_skill(av)) qs->avf.skill(qs->avf.user, av, OSK_QAV_ADVANCE, af(c, 1, 0));
+    return done(c);
+}
+static int g_increment_skill(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    int av = osk_av_index(av_name_arg(c));
+    if (qs->avf.skill && osk_av_is_skill(av)) qs->avf.skill(qs->avf.user, av, OSK_QAV_INCREMENT, 1.f);
+    return done(c);
+}
+static int g_increment_skill_by(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    int av = osk_av_index(av_name_arg(c));
+    if (qs->avf.skill && osk_av_is_skill(av)) qs->avf.skill(qs->avf.user, av, OSK_QAV_INCREMENT, (f32)ai(c, 1, 1));
     return done(c);
 }
 static int a_is_dead(OskScriptCall *c, void *u) { return ret_b(c, osk_q_ref_dead(QS(u), sref(QS(u), c))); }
@@ -986,7 +1054,9 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "PlayGamebryoAnimation", p_anim_bool}, {"Actor", "PlayIdle", p_anim_bool},
     {"Actor", "GetActorValue", a_get_av}, {"Actor", "SetActorValue", a_set_av}, {"Actor", "ModActorValue", a_mod_av},
     {"Actor", "DamageActorValue", a_damage_av}, {"Actor", "RestoreActorValue", a_mod_av},
-    {"Actor", "GetBaseActorValue", a_get_av}, {"Actor", "IsDead", a_is_dead}, {"Actor", "Kill", a_kill},
+    {"Actor", "GetBaseActorValue", a_get_base_av}, {"Actor", "ForceActorValue", a_set_av},
+    {"Actor", "GetLevel", a_get_level}, {"Game", "AdvanceSkill", g_advance_skill},
+    {"Game", "IncrementSkill", g_increment_skill}, {"Game", "IncrementSkillBy", g_increment_skill_by}, {"Actor", "IsDead", a_is_dead}, {"Actor", "Kill", a_kill},
     {"Actor", "KillEssential", a_kill}, {"Actor", "Resurrect", a_resurrect}, {"Actor", "GetActorBase", a_actor_base},
     {"Actor", "GetLeveledActorBase", a_actor_base}, {"Actor", "IsInFaction", a_in_faction},
     {"Actor", "GetFactionRank", a_faction_rank}, {"Actor", "AddToFaction", a_add_faction},

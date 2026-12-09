@@ -15,6 +15,7 @@
 #include "game/collision.h"
 #include "game/player_body.h"
 #include "game/rec_lookup.h"
+#include "app/app_skills.h"
 #include "magic/magic_data.h"
 #include "magic/magic_fx.h"
 #include "platform/file.h"
@@ -44,7 +45,8 @@ static struct {
     int have_shout;
     int equipped[OSK_MAGIC_HANDS]; /* index into spells, -1 = weapon / shield */
     OskActorValues *pav;
-    f32 skill[5];
+    f32 skill_acc[5];        /* T-SKILLS: base XP of the five schools not yet reported (concentration casts) */
+    f32 skill_acc_t;
     f32 player_res[OSK_MAGIC_RES_COUNT];
     AppMagicHitFn on_hit;
     const OskCollisionWorld *col;
@@ -214,6 +216,16 @@ static u32 h_sound(void *user, u32 sndr, const f32 pos[3], int loop) {
     return v;
 }
 
+/* T-SKILLS: casts train their school; concentration ticks are summed and reported about once a second */
+static void h_skill(void *user, s16 skill_av, f32 base_xp) {
+    (void)user;
+    int k = skill_av - OSK_AVI_ALTERATION;
+    if (k >= 0 && k < 5) M.skill_acc[k] += base_xp;
+}
+static f32 school_skill(int skill_av) {
+    return skill_av >= OSK_AVI_ALTERATION && skill_av <= OSK_AVI_RESTORATION ? app_skill_value(skill_av) : 0.f;
+}
+
 static void h_sound_stop(void *user, u32 voice) {
     (void)user;
     if (voice) osk_audio_stop((OskVoice)voice, 0.15f);
@@ -299,7 +311,7 @@ void app_magic_init(const AppMagicInit *in) {
         }
         osk_rec_lookup_close(&gt);
     }
-    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop};
+    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill};
     osk_magic_init(&M.m, &h, &g);
     if (!osk_magic_data_open(&M.data)) {
         OSK_LOGW("magic: records.osk has no magic tables (records v1.5 needed): magic off");
@@ -310,14 +322,9 @@ void app_magic_init(const AppMagicInit *in) {
     for (u32 i = 0; i < sizeof kStarter / sizeof kStarter[0]; i++)
         if (spell_index(kStarter[i]) < 0) OSK_LOGW("magic: starter spell %08x not loaded", (unsigned)kStarter[i]);
     M.have_shout = osk_magic_load_shout(&M.data, SHO_UNRELENTING_FORCE, &M.shout);
-    /* skills: 15 + race boosts (AV 18..22), ability resistances from the race spells (Nord: Resist Frost 50%) */
-    for (int k = 0; k < 5; k++) M.skill[k] = 15.f;
+    /* skills: the player's (app_skills, T-SKILLS); ability resistances from the race spells (Nord: Resist Frost 50%) */
     OskRecRace r;
     if (in->player_race && osk_rec_lookup_row(&M.race, in->player_race, &r, sizeof r)) {
-        for (int i = 0; i < 7; i++) {
-            u8 av = r.skill_boosts[i * 2];
-            if (av >= OSK_AVI_ALTERATION && av <= OSK_AVI_RESTORATION) M.skill[av - OSK_AVI_ALTERATION] += r.skill_boosts[i * 2 + 1];
-        }
         u32 forms[12];
         u32 k = osk_rec_lookup_list(&M.race, r.spells, 1, forms, 12);
         osk_magic_resist_from_spells(&M.data, forms, k, M.player_res);
@@ -332,8 +339,7 @@ void app_magic_init(const AppMagicInit *in) {
         const OskMagicSpell *s = &M.spells[i];
         OSK_LOGI("magic: %08x %-12s cost %.0f -> %.1f (skill %.0f) %s/%s charge %.2f fx %u proj %08x type %u light %.0f",
                  (unsigned)s->form_id, s->name, (double)s->base_cost,
-                 (double)osk_magic_skill_cost(s->base_cost, s->skill >= 18 && s->skill <= 22 ? M.skill[s->skill - 18] : 0.f, &M.m.gmst),
-                 (double)(s->skill >= 18 && s->skill <= 22 ? M.skill[s->skill - 18] : 0.f),
+                 (double)osk_magic_skill_cost(s->base_cost, school_skill(s->skill), &M.m.gmst), (double)school_skill(s->skill),
                  s->cast_type == OSK_CAST_CONCENTRATION ? "conc" : "ff", s->delivery == OSK_DELIVERY_SELF ? "self" : "aimed",
                  (double)s->charge_time, s->fx, (unsigned)s->proj.form, s->proj.type,
                  (double)(s->effect_light.radius > 0.f ? s->effect_light.radius : s->proj.light.radius));
@@ -342,7 +348,8 @@ void app_magic_init(const AppMagicInit *in) {
         OSK_LOGI("magic: shout %s (%s %s %s) recovery %.0f/%.0f/%.0f s", M.shout.name, M.shout.words[0], M.shout.words[1],
                  M.shout.words[2], (double)M.shout.recovery[0], (double)M.shout.recovery[1], (double)M.shout.recovery[2]);
     OSK_LOGI("magic: %u spells, %u GMSTs from records, skills alt %.0f des %.0f res %.0f, player resist frost %.0f%%",
-             M.spell_n, M.m.gmst.loaded, (double)M.skill[0], (double)M.skill[2], (double)M.skill[4],
+             M.spell_n, M.m.gmst.loaded, (double)school_skill(OSK_AVI_ALTERATION), (double)school_skill(OSK_AVI_ALTERATION + 2),
+             (double)school_skill(OSK_AVI_RESTORATION),
              (double)M.player_res[OSK_MAGIC_RES_FROST]);
 }
 
@@ -532,7 +539,7 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     memcpy(in.caster_pos, f->feet, sizeof in.caster_pos);
     in.caster_heading = f->heading;
     in.caster_height = f->eye_height;
-    memcpy(in.skill, M.skill, sizeof in.skill);
+    for (int k = 0; k < 5; k++) in.skill[k] = app_skill_value(OSK_AVI_ALTERATION + k); /* T-SKILLS */
     in.caster_av = M.pav;
     osk_magic_update(&M.m, &in);
     { /* T-HUD2: a hand fizzle (not enough magicka) flashes the magicka bar; a fizzle that no hand made is a shout
@@ -543,6 +550,15 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
         M.fizzles_seen = M.m.st.fizzles;
         if (hand_fz) M.ev_magicka = 1;
         if (d > hand_fz) M.ev_shout = 1;
+    }
+    { /* T-SKILLS: report school XP: at once for releases, about once a second while a concentration spell casts */
+        int casting = M.m.hand[0].state == OSK_MAGIC_ST_CASTING || M.m.hand[1].state == OSK_MAGIC_ST_CASTING;
+        M.skill_acc_t += in.dt;
+        if (!casting || M.skill_acc_t >= 1.f) {
+            for (int k = 0; k < 5; k++)
+                if (M.skill_acc[k] > 0.f) app_skills_use(OSK_AVI_ALTERATION + k, M.skill_acc[k]), M.skill_acc[k] = 0.f;
+            M.skill_acc_t = 0.f;
+        }
     }
     osk_magic_fx_update(&M.m, in.dt);
     if (M.autoplay && M.freeze_t <= 0.f && M.freezes < 3) { /* automagic: hold the moment for the window captures */
