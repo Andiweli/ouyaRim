@@ -1237,7 +1237,7 @@ static void combat_shutdown(void) {
 }
 
 /* Stats of an NPC on first sight: NPC_ health (DNAM base + ACBS offset, race start health when 0), weapon = first ATTA
- * WEAP (else race unarmed damage), One-handed skill DNAM[0], hostile when AIDT aggression >= 1. */
+ * WEAP (else race unarmed damage), One-handed skill DNAM[0]; hostility comes from osk_quest_actor_hostile (below). */
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     OskCombatant *c = osk_combatant_get(ref);
     if (c) return c;
@@ -1268,7 +1268,12 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
                 }
         }
     }
-    if (have_n && n.ai[0] >= 1) c->flags |= OSK_CBT_F_HOSTILE;
+    /* Hostility toward the player: Skyrim's rule (osk_quest_actor_hostile, checked every 15 frames in the combat loop:
+     * Aggressive = attacks ENEMIES only (an enemy faction reaction with a faction the player is in), Very Aggressive =
+     * enemies and neutrals, plus script StartCombat and faction changes). It used to be "AIDT aggression >= 1" here,
+     * which made every Aggressive townsperson, guard and soldier (Alvor, Gerdur, Hadvar, Ralof...) attack the player.
+     * Without the quest system only Very Aggressive / Frenzied (bandits) start hostile. */
+    if (have_n && n.ai[0] >= 2 && !osk_quest_app_sys()) c->flags |= OSK_CBT_F_HOSTILE;
     if (have_n && (n.acbs_flags & 0x2)) c->flags |= OSK_CBT_F_ESSENTIAL;
     c->def.block_skill = have_n ? (f32)n.skill_values[3] : 0.f;
     osk_actors_armor(ref, &c->def.armor_rating, &c->def.armor_pieces); /* A1: worn outfit (NPCA ARMA -> ARMO) */
@@ -1710,9 +1715,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
     if ((CB.frame % 300) == 1) {
         const OskBodyStats *bs = osk_body_stats();
-        OSK_LOGI("combat: hp %.0f mp %.0f sp %.0f %s action %u drawn %u | npcs %u hits %u kills %u | body %u/%u meshes "
+        u32 nhost = 0;
+        for (u32 k = 0; k < OSK_COMBATANTS_MAX; k++) {
+            const OskCombatant *ck = osk_combatant_at(k);
+            if (ck && (ck->flags & OSK_CBT_F_HOSTILE) && !(ck->flags & OSK_CBT_F_DEAD)) nhost++;
+        }
+        OSK_LOGI("combat: hp %.0f mp %.0f sp %.0f %s action %u drawn %u | npcs %u hostile %u hits %u kills %u | body %u/%u meshes "
                  "ready, %u draws, update %u us", (double)CB.pc.av.cur[0], (double)CB.pc.av.cur[1], (double)CB.pc.av.cur[2],
-                 CB.pc.dead ? "DEAD" : "", CB.pc.action, CB.pc.weapon_drawn, CB.cap_n, CB.npc_hits, CB.kills,
+                 CB.pc.dead ? "DEAD" : "", CB.pc.action, CB.pc.weapon_drawn, CB.cap_n, nhost, CB.npc_hits, CB.kills,
                  bs->meshes_ready, bs->meshes, bs->draws, bs->update_us);
     }
     OSK_ZONE_END();
@@ -1963,6 +1973,7 @@ static void quest_on_hit(u32 victim) {
 }
 static void quest_on_combat(u32 actor, int state) {
     OskQuestSys *qs = osk_quest_app_sys();
+    if (state) OSK_LOGI("combat: %08x engages the player", (unsigned)actor);
     if (qs) osk_quest_actor_combat_state(qs, actor, state ? 0x14u : 0u, state);
 }
 static u32 quest_markers(OskHudMarker *out, u32 cap) {
