@@ -5893,3 +5893,18 @@ scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 
 ```
 
 
+
+## T-DRAUGRF: twisted female draugr (HOST, 2026-12-09)
+
+**Cause.** The female draugr set (skeletonf.hkx) plays 8 clips converted against the male draugr rig (skeletons.hkx). Both rigs have 84 bones, and `osk_anim_clip_matches` compared bone counts only. The tracks are stored by bone index, and 80 of the 84 indices differ between the two rigs. This was found on HOST by comparing the skeletons' name hash arrays. The other pairs that share clips match by name and parent, including the beast rigs' 99-bone human prefix.
+
+**Fix:**
+- `OskAnimClip` carries six track-index tables. `osk_anim_clip_remap` builds a per-(set, clip) remap from bone name, and requires the parent to match too, via the clip header's `skeleton_key`.
+- Sampling reads through the tables. The common identical-order path has no extra cost; it uses in-place views.
+- `osk_anim_clip_matches` now needs the source rig and rejects a different order when no remap exists.
+- The source rig is read **asynchronously** whenever no ready set holds it (`set_request_source`). The first version read it on the game thread when a lazily loaded dog set was bound, and `sync_io_real` caught it.
+- Remap memory is tracked per set.
+
+**Tests.** `anim_runtime_test` adds a permuted-rig case. Host ctest: 78/78. The Vita build compiles.
+
+**Pending HW check.** Matrix pose `draugr 126639 -5521 -10650 0 -10 12 81A world=3C` with `shots 1`.
