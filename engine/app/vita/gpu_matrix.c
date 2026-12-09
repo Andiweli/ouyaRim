@@ -48,7 +48,8 @@ static const struct { const char *name; u16 w, h; u8 pl, meshlod, nm_px, at_soli
     {"res_720", 720, 408, 0, 0, 0, 0, 0},       {"res_640", 640, 368, 0, 0, 0, 0, 0},
     {"pl_cap_2", 0, 0, 3, 0, 0, 0, 0},          {"meshlod_3", 0, 0, 0, 3, 0, 0, 0},
     {"meshlod_4", 0, 0, 0, 4, 0, 0, 0},         {"nm_lod_64", 0, 0, 0, 0, 64, 0, 0},
-    {"nm_lod_128", 0, 0, 0, 0, 128, 0, 0},
+    {"nm_lod_128", 0, 0, 0, 0, 128, 0, 0},      {"nm_lod_250", 0, 0, 0, 0, 250, 0, 0},
+    {"meshlod_8", 0, 0, 0, 8, 0, 0, 0},         {"meshlod_16", 0, 0, 0, 16, 0, 0, 0},
     {"q_m2_gfx", 720, 408, 0, 3, 32, 0, 0},     /* = quality.h m2's renderer knobs (T-ALPHA: run defaults) */
     {"q_m3_gfx", 640, 368, 3, 4, 128, 0, 0},    /* = quality.h m3's renderer knobs */
 };
@@ -119,6 +120,9 @@ static const Variant k_variants[] = {
     {"meshlod_4", 0, 0, "T-M3: per-mesh LOD threshold 4 px"},
     {"nm_lod_64", 0, 0, "T-M3: normal-mapped statics below 64 px radius -> per-vertex lit twin"},
     {"nm_lod_128", 0, 0, "T-M3: normal-mapped statics below 128 px radius -> per-vertex lit twin"},
+    {"nm_lod_250", 0, 0, "T-M3: normal-mapped statics below 250 px radius (nearly all) -> per-vertex lit twin"},
+    {"meshlod_8", 0, 0, "T-M3: per-mesh LOD threshold 8 px"},
+    {"meshlod_16", 0, 0, "T-M3: per-mesh LOD threshold 16 px"},
     {"q_m2_gfx", 0, 0, "T-M3: m2 renderer knobs (720x408, mesh LOD 3 px, NM LOD 32 px)"},
     {"q_m3_gfx", 0, 0, "T-M3: m3 renderer knobs (640x368, 2 point lights, mesh LOD 4 px, NM LOD 128 px)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
@@ -201,9 +205,9 @@ int osk_gpu_matrix_init(void) {
     while (fgets(line, sizeof line, f)) {
         char *hash = strchr(line, '#');
         if (hash) *hash = 0;
-        char *tok[10];
+        char *tok[64]; /* a "variants" line lists many names (10 silently dropped the 10th onward, HARDWARE 1648 m3_matrix) */
         int nt = 0;
-        for (char *p = strtok(line, " \t\r\n"); p && nt < 10; p = strtok(NULL, " \t\r\n")) tok[nt++] = p;
+        for (char *p = strtok(line, " \t\r\n"); p && nt < 64; p = strtok(NULL, " \t\r\n")) tok[nt++] = p;
         if (!nt) continue;
         if (!strcmp(tok[0], "samples") && nt >= 2) M.samples_want = (u32)atoi(tok[1]);
         else if (!strcmp(tok[0], "warmup") && nt >= 2) M.warmup = (u32)atoi(tok[1]);
