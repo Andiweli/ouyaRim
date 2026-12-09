@@ -5397,3 +5397,41 @@ without quest_ai.osk 0.002 ms. In the HOST sample, ref_enable_state is about hal
 game-thread average is now 15–18 ms on the outdoor routes, above the 16.7 ms an m3 (60 fps) frame allows. Queued
 as CPU work for 60 fps.
 
+## 2026-12-09 — HARDWARE: m3 (60 fps) state at native 960x544, fresh GPU attribution, T-ACTLOD
+**m3 routes (d710b14, `m3_gputime`, quality m3, gfx_gpu_timing 6).** Sampled GPU p50 / p90 (ms): approach
+19.1 / 21.3, bridge 21.0 / 21.4, interior 12.8 / 14.7, walk 15.7 / 18.4, flythrough 18.3 / 22.3, city 21.5 / 26.9,
+plains 14.3 / 15.2. Game-thread CPU p50 5.5–11.5 ms (city p90 16.2). Outdoors the governor is fully engaged: cull
+16 px, LOD x5, point-light lever 32–48 px. **The m3 GPU frame is 2–5 ms over 16.7 ms outdoors; CPU is not the
+limit at m3.**
+
+**m3 attribution (`m3_matrix3`, bench/matrix/m3_matrix3.txt; Δ ms vs baseline):**
+
+| variant | approach_peak (21.93) | bridge (23.52) | city (23.02) |
+|---|---|---|---|
+| flat_frag | −8.30 | −8.09 | −7.74 |
+| statics_off | −7.81 | −8.23 | −7.92 |
+| discard_off | −7.10 | −6.52 | −4.27 |
+| unlit_frag | −5.02 | −5.20 | −5.03 |
+| no_normalmap | −2.57 | −4.26 | −5.20 |
+| actors_off | −3.38 (79 draws, 46k tris) | −3.66 (85) | −3.90 (114) |
+| lod_off | −3.15 | −3.04 | −2.76 |
+| no_point_lights | −1.32 | −2.39 | −2.10 |
+| blended_off | −0.42 | −0.74 | −1.72 |
+| no_specular | −0.69 | −0.72 | −1.37 |
+| terrain_off / sky_off / water_off | −0.70 / −0.36 / −0.15 | −0.60 / −0.56 / −0.07 | −0.41 / −0.55 / −1.04 |
+| treelod_off / grass_off / particles_off | ≤ 0.23 | ≤ 0.14 | ≤ 0.23 |
+
+- Actors are about 43 µs per draw (each skinned draw loads about a 3 KB bone palette into the default uniform
+  buffer) versus about 10 µs per static draw.
+- **T-ACTLOD (eef1276):** actors under 64 px tall skip their eye and translucent sub-draws. HARDWARE `actlod_on`
+  vs `actlod_off` (actor_detail_px.txt 0), m3: −0.15 / −0.09 / −0.15 ms, −10 / −8 / −17 draws. Kept: there is no
+  visible change at that size.
+- nm_lod_250: −0.21 / −0.25 / −0.88 ms; meshlod_8: −0.74 / −0.56 / −0.43 ms. Small.
+- **Conclusion:** no single lever closes the 2–5 ms m3 gap. Alpha-test discard is the largest (T-ATRIM trims only
+  8–10 % of the cutout area, about 0.5 ms). Candidates to combine, each needing HARDWARE A/B:
+  - actor mesh LOD / cheaper skinning (bone palette per draw), up to −1.5 ms;
+  - coarser LOD blocks at m3, about −1 ms;
+  - no specular at m3, −0.7 to −1.4 ms;
+  - point-light cap 1, about −0.7 ms;
+  - a cheaper cutout fragment path (per-vertex lit foliage at m3).
+
