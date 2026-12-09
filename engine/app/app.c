@@ -544,6 +544,8 @@ static struct {
     u32 interior_cell;
     int env_interior;   /* env drives interior lighting (env.osk has the cell) */
     u64 load_start_us;
+    u64 solid_us;       /* when the arrival became solid (collision); 0 = not yet */
+    u32 visual_frames;  /* consecutive frames with the scene complete and the stream queue drained */
     u32 last_load_ms;
     u32 done;
     f32 fade;
@@ -729,14 +731,37 @@ static int door_update(const OskInput *in, f32 dt) {
 }
 
 /* Called after collision/world streaming for the frame: ends the loading phase once the arrival is solid. */
+/* Pop-in: like Skyrim's loading screen, the black screen also waits for the visible scene. Every visible object
+ * drawable, no cell / terrain load outstanding, and the stream queue drained (texture upgrades of what is on
+ * screen) for ARRIVAL_VISUAL_FRAMES in a row. Bounded by DOOR_VISUAL_TIMEOUT_S after the arrival is solid, so a
+ * slow card can't hold the player forever. Before, the fade-in started at collision-ready and the player watched
+ * 2-5 s of objects, low mips and normal maps (lighting) streaming in (HARDWARE capture 2026-12-09). */
+#define ARRIVAL_VISUAL_FRAMES 4u
+#define DOOR_VISUAL_TIMEOUT_S 8.f
+static int arrival_visual_ready(void) {
+    const OskWorldStats *ws = osk_world_stats();
+    int ok = ws->scene_complete && ws->stream && ws->stream->queued == 0 && ws->stream->in_flight == 0;
+    DR.visual_frames = ok ? DR.visual_frames + 1u : 0u;
+    return DR.visual_frames >= ARRIVAL_VISUAL_FRAMES;
+}
+
 static void door_loading_check(void) {
     if (DR.phase == OSK_APP_TRANSITION_LOADING) {
-        int timeout = (osk_time_us() - DR.load_start_us) > (u64)(DOOR_LOAD_TIMEOUT_S * 1e6f); /* wall clock */
-        if (arrival_ready() || timeout) {
-            DR.last_load_ms = (u32)((osk_time_us() - DR.load_start_us) / 1000u);
+        u64 now = osk_time_us();
+        int timeout = (now - DR.load_start_us) > (u64)(DOOR_LOAD_TIMEOUT_S * 1e6f); /* wall clock */
+        int solid = arrival_ready();
+        if (!solid) DR.solid_us = 0, DR.visual_frames = 0;
+        else if (!DR.solid_us) DR.solid_us = now;
+        int visual = solid && arrival_visual_ready();
+        int visual_timeout = solid && (now - DR.solid_us) > (u64)(DOOR_VISUAL_TIMEOUT_S * 1e6f);
+        if (visual || visual_timeout || timeout) {
+            DR.last_load_ms = (u32)((now - DR.load_start_us) / 1000u);
             if (timeout) OSK_LOGW("app: arrival not fully loaded after %.0f s", (double)DOOR_LOAD_TIMEOUT_S);
-            OSK_LOGI("app: arrival ready in %u ms (static collision %u instances)", (unsigned)DR.last_load_ms,
-                     (unsigned)SC.instances);
+            else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid", (double)DOOR_VISUAL_TIMEOUT_S);
+            OSK_LOGI("app: arrival ready in %u ms (solid after %u ms, static collision %u instances)", (unsigned)DR.last_load_ms,
+                     (unsigned)(DR.solid_us ? (DR.solid_us - DR.load_start_us) / 1000u : DR.last_load_ms), (unsigned)SC.instances);
+            DR.solid_us = 0;
+            DR.visual_frames = 0;
             DR.done++;
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
