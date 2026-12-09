@@ -59,7 +59,11 @@ static s32 frontier_stage(OskQuestSys *qs, u32 q) {
     if (q != g_log.quest || g_log.n <= g_log.nside) return st;
     s32 own = -1; /* the highest stage set since the quest is measured */
     for (u32 i = g_log.nside; i < g_log.n; i++) if ((s32)g_log.stage[i] > own) own = (s32)g_log.stage[i];
-    return own >= 0 && own < st ? own : st;
+    /* ... and only past the stages set in order before the jump: a SetStage below the current one (MQ303: Odahviing's
+     * "Take me to Skuldafn" sets 50 at stage 120, seeded 5..100 120) is not a frontier */
+    s32 below = -1;
+    for (u32 i = 0; i < g_log.nside; i++) if ((s32)g_log.stage[i] < st && (s32)g_log.stage[i] > below) below = (s32)g_log.stage[i];
+    return own > below && own < st ? own : st;
 }
 static void bot_progress(void);
 static void on_stage(void *user, u32 quest, u32 stage) {
@@ -145,6 +149,27 @@ static int is_rumor_topic(OskQuestSys *qs, u32 topic) {
     const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, topic);
     return d && d->subtype == OSK_FOURCC('R', 'U', 'M', 'O');
 }
+/* T-QUEST6: `topic` has an answer that sets a stage of `quest` the quest went past without (a forced or script-set
+ * stage skipped it). Picking it would replay an earlier part of the quest: MQ303 at stage 120 (Skuldafn reached through
+ * the forced MQ301 230) still offered Odahviing's "Take me to Skuldafn", whose stage 50 takes the controls away and
+ * stage 100, already done, never gives them back. */
+static int topic_sets_skipped_stage(OskQuestSys *qs, u32 quest, u32 topic) {
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0 || !qs->t.info) return 0;
+    s32 st = osk_quest_get_stage(qs, quest);
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
+        if ((s32)sg[k].index >= st || osk_quest_stage_done(qs, quest, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        u32 ns = osk_setters_find(quest, sg[k].index, set, 32);
+        for (u32 j = 0; j < ns; j++) {
+            if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form);
+            if (in && in->topic == topic) return 1;
+        }
+    }
+    return 0;
+}
 static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     int best = -1, bd = 99;
     /* T-QUEST4: the rumours choice answers with one rumour topic in turn: ask it while a target is a rumour */
@@ -153,14 +178,14 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
         int seen = 0;
         for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == v->choice_topic[c] && g_pickn[k] >= 3) seen = 1;
-        if (seen) continue;
+        if (seen || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int dd = want_rumor && is_rumor_topic(qs, v->choice_topic[c]) ? 1 : topic_depth(qs, v->choice_topic[c]);
         if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
     }
     if (best >= 0) return best;
     for (u32 c = 0; c < v->nchoices; c++) {
         const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
-        if (!d || d->quest != quest) continue;
+        if (!d || d->quest != quest || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int seen = 0;
         for (u32 k = 0; k < g_npicked; k++) seen |= g_picked[k] == v->choice_topic[c];
         if (!seen) return (int)c;
@@ -170,7 +195,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     const OskRecDial *cur = v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
     if (!getenv("OSK_NO_BLOCK_ANSWER") && cur && (cur->branch_flags & 0x2) && v->nchoices && v->speaker && v->speaker == g_talk_actor) {
         u32 s = pick_slot(v->choice_topic[0]);
-        if (s < 255 && g_pickn[s] < 1) return 0;
+        if (s < 255 && g_pickn[s] < 1 && !topic_sets_skipped_stage(qs, quest, v->choice_topic[0])) return 0;
     }
     return -1;
 }
