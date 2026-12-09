@@ -187,8 +187,11 @@ dumps_before=$(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp
 
 # ---- 5: run ----
 log "launching $TITLE (routes=$routes matrix=$matrix, timeout ${timeout_min} min)"
-cmd "nosleep on" >/dev/null   # vitacompanion: no auto-standby (off by default; after 30 idle minutes the Vita
-cmd "screen on" >/dev/null    # suspended the app ~13 s after launch: every thread frozen, no dump, 2026-12-08)
+# Pauses: the shell (which hosts vitacompanion) crashed twice on 2026-12-10, once 4 s after a launch that came right behind
+# a burst of FTP connections (error history C0-15008-4 / 0x808D0007, "this system will restart"; no game dump).
+sleep 4
+cmd "nosleep on" >/dev/null; sleep 1   # vitacompanion: no auto-standby (off by default; after 30 idle minutes the Vita
+cmd "screen on" >/dev/null; sleep 1    # suspended the app ~13 s after launch: every thread frozen, no dump, 2026-12-08)
 cmd "launch $TITLE" >/dev/null
 t0=$(date +%s) last_size=-1 last_change=$t0 status="" offline=0
 LIVE="$ROOT/build/vita_deployed/$id/live"; mkdir -p "$LIVE"; rm -f "$LIVE/log.txt"   # log mirrored while running

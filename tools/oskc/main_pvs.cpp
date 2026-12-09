@@ -1,7 +1,7 @@
 // osk-pvs: T-PVS precomputed visibility (osk/pvs.h) of one or more exterior worldspaces.
 //
-//   osk-pvs --data DIR --world 0x1A26F [--world ...] --out pvs.osk [--view 512] [--view-z 256] [--res 384]
-//           [--threads N] [--only X Y Z]
+//   osk-pvs --data DIR --world 0x1A26F [--world ...] --out pvs.osk [--view 256] [--view-z 128] [--res 320]
+//           [--samples 2] [--threads N] [--only X Y Z]
 //
 // DIR = a converted data set (worlds.osk / world_tamriel.osk, meshes.osk, navmesh.osk, landhide.osk). For every view cell a
 // camera can be in, the world is rasterised (six 90 degree faces) from sample points all over the cell: static opaque
@@ -96,8 +96,9 @@ struct Obj {
 };
 
 struct Params {
-    float view_xy = 512.f, view_z = 256.f;
-    int res = 384;
+    float view_xy = 256.f, view_z = 128.f;
+    int res = 320;
+    int samples = 2; // per sub-voxel (the middle, then corners), at most 5
     unsigned threads = 0;
     bool only = false;
     float ox = 0, oy = 0, oz = 0;
@@ -577,8 +578,9 @@ void run_view(const World &w, const NavGrid &ng, const Params &pa, ViewJob &j, R
         const V3 c{(j.k.x * 4 + (v & 3) + 0.5f) * sx, (j.k.y * 4 + (v >> 2 & 3) + 0.5f) * sx, (j.k.z * 4 + (v >> 4) + 0.5f) * sz};
         static const float off[5][3] = {{0, 0, 0}, {.45f, .45f, .45f}, {-.45f, -.45f, .45f}, {.45f, -.45f, -.45f}, {-.45f, .45f, -.45f}};
         bool centre_ok = false;
-        for (int s = 0; s < 5; s++) {
-            const V3 e{c.x + off[s][0] * sx, c.y + off[s][1] * sx, c.z + off[s][2] * sz};
+        for (int s = 0; s < pa.samples; s++) {
+            const float *o5 = off[s ? 1 + (s - 1 + v + (v >> 2)) % 4 : 0]; // fewer than 5: the corners alternate
+            const V3 e{c.x + o5[0] * sx, c.y + o5[1] * sx, c.z + o5[2] * sz};
             rs.begin(e);
             ord.clear();
             for (u32 i = 0; i < no; i++) {
@@ -712,6 +714,22 @@ bool build(World &w, const Params &pa, std::vector<u8> &payload) {
         });
     for (auto &t : th) t.join();
 
+    // objects hidden from somewhere get a bit; the others are always drawn
+    std::vector<u8> ever((w.bits + 7) / 8, 0);
+    for (const ViewJob &j : jobs)
+        if (j.covered)
+            for (size_t k = 0; k < ever.size(); k++) ever[k] |= (u8)~j.bits[k];
+    std::vector<u16> remap(w.bits, 0xFFFF);
+    u32 vars = 0;
+    for (u32 b = 0; b < w.bits; b++)
+        if (ever[b >> 3] >> (b & 7) & 1) remap[b] = (u16)vars++;
+    for (ViewJob &j : jobs) {
+        if (!j.covered) continue;
+        std::vector<u8> p((vars + 7) / 8, 0);
+        for (u32 b = 0; b < w.bits; b++)
+            if (remap[b] != 0xFFFF && (j.bits[b >> 3] >> (b & 7) & 1)) p[remap[b] >> 3] |= (u8)(1u << (remap[b] & 7));
+        j.bits = std::move(p);
+    }
     std::map<std::vector<u8>, u32> sets;
     std::vector<const std::vector<u8> *> order;
     std::vector<OskPvsView> views;
@@ -740,13 +758,15 @@ bool build(World &w, const Params &pa, std::vector<u8> &payload) {
     });
     h.cell_count = (u32)w.cells.size(), h.cell_offset = al(sizeof h);
     h.view_count = (u32)views.size(), h.view_offset = al(h.cell_offset + h.cell_count * (u32)sizeof(OskPvsCell));
-    h.set_count = (u32)order.size(), h.set_offset = al(h.view_offset + h.view_count * (u32)sizeof(OskPvsView));
-    h.bit_count = w.bits, h.set_bytes = (w.bits + 7) / 8;
+    h.set_count = (u32)order.size(), h.remap_offset = al(h.view_offset + h.view_count * (u32)sizeof(OskPvsView));
+    h.bit_count = w.bits, h.var_count = vars, h.set_bytes = (vars + 7) / 8;
+    h.set_offset = al(h.remap_offset + h.bit_count * 2);
     h.lod_first_bit = w.lod_first, h.lod_count = w.hdr->lod_count, h.lod_hash = osk_pvs_lod_hash(w.lods, w.hdr->lod_count);
     payload.assign(al(h.set_offset + h.set_count * h.set_bytes), 0);
     std::memcpy(payload.data(), &h, sizeof h);
     std::memcpy(payload.data() + h.cell_offset, w.cells.data(), w.cells.size() * sizeof(OskPvsCell));
     if (!views.empty()) std::memcpy(payload.data() + h.view_offset, views.data(), views.size() * sizeof(OskPvsView));
+    std::memcpy(payload.data() + h.remap_offset, remap.data(), remap.size() * 2);
     for (u32 i = 0; i < h.set_count; i++) std::memcpy(payload.data() + h.set_offset + (size_t)i * h.set_bytes, order[i]->data(), h.set_bytes);
     std::printf("osk-pvs: world %08x: %u view cells (%llu sample points), %u sets of %u bytes, %zu KB; of the objects tested "
                 "in a view cell %.1f%% hidden\n",
@@ -773,13 +793,14 @@ int main(int argc, char **argv) {
         else if (a == "--view") pa.view_xy = (float)std::atof(next());
         else if (a == "--view-z") pa.view_z = (float)std::atof(next());
         else if (a == "--res") pa.res = std::atoi(next());
+        else if (a == "--samples") pa.samples = std::min(5, std::max(1, std::atoi(next())));
         else if (a == "--threads") pa.threads = (unsigned)std::atoi(next());
         else if (a == "--only") { pa.only = true; pa.ox = (float)std::atof(next()); pa.oy = (float)std::atof(next()); pa.oz = (float)std::atof(next()); }
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (dir.empty() || out.empty() || ids.empty()) {
-        std::fprintf(stderr, "usage: osk-pvs --data DIR --world 0x1A26F [--world ...] --out pvs.osk [--view 512] [--view-z 256] "
-                             "[--res 384] [--threads N] [--only X Y Z]\n");
+        std::fprintf(stderr, "usage: osk-pvs --data DIR --world 0x1A26F [--world ...] --out pvs.osk [--view 256] [--view-z 128] "
+                             "[--res 320] [--samples 2] [--threads N] [--only X Y Z]\n");
         return 2;
     }
     if (dir.back() != '/') dir += '/';

@@ -127,7 +127,8 @@ static std::string build_world_pak() {
         ph.cell_count = 2; ph.cell_offset = sizeof ph;
         ph.view_count = 3; ph.view_offset = ph.cell_offset + 2 * (u32)sizeof(OskPvsCell);
         ph.bit_count = bits; ph.set_bytes = (bits + 7) / 8; ph.set_count = 1;
-        ph.set_offset = ph.view_offset + 3 * (u32)sizeof(OskPvsView);
+        ph.remap_offset = ph.view_offset + 3 * (u32)sizeof(OskPvsView); ph.var_count = bits;
+        ph.set_offset = ph.remap_offset + bits * 2;
         OskPvsView vw[3]{};
         for (int k = 0; k < 3; k++) {
             vw[k].x = (s16)std::floor(PVS_POS[0] / 512.f); vw[k].y = (s16)std::floor(PVS_POS[1] / 512.f);
@@ -139,6 +140,7 @@ static std::string build_world_pak() {
         std::memcpy(pb.data(), &ph, sizeof ph);
         pb.insert(pb.end(), (u8 *)pc, (u8 *)(pc + 2));
         pb.insert(pb.end(), (u8 *)vw, (u8 *)(vw + 3));
+        for (u32 i = 0; i < bits; i++) { pb.push_back((u8)i); pb.push_back((u8)(i >> 8)); }
         pb.insert(pb.end(), set.begin(), set.end());
         w.add(osk_synth_key(OSK_ASSET_PVS, WORLD, 0, 0), OSK_ASSET_PVS, pb.data(), pb.size());
     }

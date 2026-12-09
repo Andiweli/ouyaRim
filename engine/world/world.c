@@ -1915,6 +1915,7 @@ static struct {
     const OskPvsHeader *h;
     const OskPvsCell *cells;
     const OskPvsView *views;
+    const u16 *remap;
     OskStreamId sid;
     u8 *pend;
     u32 pend_size, world;
@@ -1937,7 +1938,8 @@ static void pvs_done(void *user, OskStreamId id, OskResult r, void *dst, u32 siz
     const OskPvsHeader *h = (const OskPvsHeader *)dst;
     const int ok = r == OSK_OK && h->magic == OSK_PVS_MAGIC && h->version == OSK_PVS_VERSION && h->header_size == sizeof *h &&
                    h->world_form_id == PV.world && h->view_xy >= 16.0f && h->view_z >= 16.0f && !(h->view_offset & 7u) &&
-                   !(h->cell_offset & 3u) && h->set_bytes == (h->bit_count + 7u) / 8u &&
+                   !(h->cell_offset & 3u) && !(h->remap_offset & 1u) && h->set_bytes == (h->var_count + 7u) / 8u &&
+                   (u64)h->remap_offset + (u64)h->bit_count * 2u <= size &&
                    (u64)h->cell_offset + (u64)h->cell_count * sizeof(OskPvsCell) <= size &&
                    (u64)h->view_offset + (u64)h->view_count * sizeof(OskPvsView) <= size &&
                    (u64)h->set_offset + (u64)h->set_count * h->set_bytes <= size &&
@@ -1951,14 +1953,17 @@ static void pvs_done(void *user, OskStreamId id, OskResult r, void *dst, u32 siz
     PV.h = h;
     PV.cells = (const OskPvsCell *)(PV.mem + h->cell_offset);
     PV.views = (const OskPvsView *)(PV.mem + h->view_offset);
-    for (u32 i = 0; i < h->view_count; i++)
-        if (PV.views[i].set >= h->set_count) {
-            OSK_LOGW("world: visibility table damaged");
-            oskshim_free(PV.mem);
-            PV.mem = NULL;
-            PV.h = NULL;
-            return;
-        }
+    PV.remap = (const u16 *)(PV.mem + h->remap_offset);
+    u32 bad = 0;
+    for (u32 i = 0; i < h->view_count; i++) bad |= PV.views[i].set >= h->set_count;
+    for (u32 i = 0; i < h->bit_count; i++) bad |= PV.remap[i] != 0xFFFFu && PV.remap[i] >= h->var_count;
+    if (bad) {
+        OSK_LOGW("world: visibility table damaged");
+        oskshim_free(PV.mem);
+        PV.mem = NULL;
+        PV.h = NULL;
+        return;
+    }
     PV.lod_ok = W.hdr && W.hdr->lod_count == h->lod_count && osk_pvs_lod_hash(W.lods, h->lod_count) == h->lod_hash;
     OSK_LOGI("world: visibility table: %u places, %u sets, %u KB%s", h->view_count, h->set_count, size >> 10,
              PV.lod_ok ? "" : " (distant blocks changed: refs only)");
@@ -2028,7 +2033,10 @@ static u32 pvs_cell_bit(CellSlot *s) {
     }
     return s->pvs_bit;
 }
-static inline int pvs_hidden(u32 bit) { return !((PV.bits[bit >> 3] >> (bit & 7u)) & 1u); }
+static inline int pvs_hidden(u32 obj) {
+    const u32 b = PV.remap[obj];
+    return b != 0xFFFFu && !((PV.bits[b >> 3] >> (b & 7u)) & 1u);
+}
 
 /* ---------------- T-NEON2 (Plan #8): NEON software triangle + terrain occlusion ---------------- */
 void osk_world_set_occ_neon(int enabled) { WO.neon_on = enabled != 0; }
