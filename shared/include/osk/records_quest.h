@@ -6,10 +6,14 @@
  *                            aliases (definition + statically resolved fill), quest globals (QTGL)
  *   'GLOB' OskRecGlob        global variables (FNAM type, FLTV value, constant flag)
  *   'REFL' OskRecRefLoc      script-relevant references: persistent REFR/ACHR, every ACHR, every REFR with VMAD,
- *                            refs used by quest aliases / location data. Placement, base, enable parent, linked
+ *                            refs used by quest aliases / location data, shout triggers (T-QUEST7). Placement, base, enable parent, linked
  *                            refs (XLKR), persistent location (XLCN).
  *   'LCTN' OskRecLctn        locations: name, parent, keywords, location-ref-type refs (LCSR/ACSR),
  *                            unique actors (LCUN/ACUN), world location marker
+ *   'XLOC' OskRecExtCellLoc  T-QUEST7: exterior cells that have a location (CELL XLCN), every world in full, sorted by
+ *                            (world, grid y, grid x); key = row index. osk_quest_exterior_location() searches it.
+ *   'XAPR' OskRecXapr        T-QUEST7: activate parents, turned round: key = parent ref, list = the scripted refs that
+ *                            are activated when it is (lever -> gate, button -> puzzle piece, coffin -> draugr).
  * Little-endian, C11/C++17, used in place. */
 #ifndef OSK_RECORDS_QUEST_H
 #define OSK_RECORDS_QUEST_H
@@ -79,6 +83,7 @@ enum { /* how the alias is filled (as seen by the converter) */
 enum { /* alias FNAM flags (subset) */
     OSK_QALIAS_F_OPTIONAL = 0x0002,
     OSK_QALIAS_F_QUEST_OBJECT = 0x0004,
+    OSK_QALIAS_F_ESSENTIAL = 0x0040,
     OSK_QALIAS_F_ALLOW_DISABLED = 0x0080,
     OSK_QALIAS_F_INITIALLY_DISABLED = 0x8000
 };
@@ -158,7 +163,26 @@ typedef struct OskRecLctn {
     OskRecList uniques; /* 2 u32: NPC_, actor ref (LCUN/ACUN) */
 } OskRecLctn;           /* 40 B */
 
+/* ---------------- XAPR (T-QUEST7) ---------------- */
+typedef struct OskRecXapr {
+    OskRecList children; /* OskRecXaprChild (3 u32) */
+} OskRecXapr;            /* 8 B */
+typedef struct OskRecXaprChild {
+    u32 ref;             /* activated with akActionRef = the parent */
+    u32 base;            /* NAME (its scripts attach from here: most children are not in 'REFL') */
+    f32 delay;           /* seconds */
+} OskRecXaprChild;       /* 12 B */
+
+/* ---------------- XLOC (T-QUEST7) ---------------- */
+#define OSK_XLOC_WORLD 0x7fff /* grid_x and grid_y of the row with the world's own location (WRLD XLCN) */
+typedef struct OskRecExtCellLoc {
+    u32 world;          /* WRLD form id */
+    s16 grid_x, grid_y; /* XCLC; OSK_XLOC_WORLD: every cell of the world without a row of its own */
+    u32 location;       /* XLCN */
+} OskRecExtCellLoc;     /* 12 B */
+
 #if defined(__cplusplus)
+static_assert(sizeof(OskRecExtCellLoc) == 12, "OskRecExtCellLoc");
 static_assert(sizeof(OskRecQust) == 64, "OskRecQust");
 static_assert(sizeof(OskRecQuestAlias) == 64, "OskRecQuestAlias");
 static_assert(sizeof(OskRecQuestObjective) == 32, "OskRecQuestObjective");

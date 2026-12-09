@@ -92,6 +92,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.lset_lit = g_gfx_extra.lset_lit;
     out.lset_boxes = g_gfx_extra.lset_boxes;
     out.lset_px = g_gfx_extra.lset_px;
+    out.flips_missed = g_gfx_extra.flips_missed;
     return &out;
 }
 
@@ -541,6 +542,41 @@ static inline void mul44_34(float *out, const float *A, const float *B) {
 
 static const float k_identity34[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 
+/* Colour grade folded for the shaders (OSK_F_GRADE, shader_abi.h). engine/env's grade matrix is M = alpha I + u w^T
+ * (w = luma weights, env.c finish_grade) with an offset b; with y = alpha c + beta, M c + b = y + V (w . y) for
+ * V = u / alpha and beta = b - V (w . b) / (1 + w . V). u comes from the off-diagonal terms. A colourless grade
+ * (alpha ~ 0) keeps a small alpha so V stays in half-float range: at most a 5 % error on the diagonal. */
+static void grade_fold(OskShFrame *f) {
+    static const float w[3] = {0.2125f, 0.7154f, 0.0721f};
+    float u[3], b[3], V[3], alpha = 0.0f, umax = 0.0f, wb = 0.0f, wV = 0.0f;
+    for (int r = 0; r < 3; r++) {
+        const float *M = f->v[OSK_F_GRADE + r];
+        int c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+        u[r] = (M[c1] * w[c1] + M[c2] * w[c2]) / (w[c1] * w[c1] + w[c2] * w[c2]);
+        b[r] = M[3];
+        alpha += (M[r] - u[r] * w[r]) * (1.0f / 3.0f);
+        if (fabsf(u[r]) > umax) umax = fabsf(u[r]);
+    }
+    if (alpha < 0.05f * umax) alpha = 0.05f * umax;
+    if (alpha < 1e-3f) alpha = 1e-3f;
+    for (int r = 0; r < 3; r++) {
+        V[r] = u[r] / alpha;
+        wb += w[r] * b[r];
+        wV += w[r] * V[r];
+    }
+    const float k = fabsf(1.0f + wV) > 1e-3f ? wb / (1.0f + wV) : 0.0f;
+    for (int r = 0; r < 3; r++) {
+        f->v[OSK_F_GRADE + 0][r] = V[r];
+        f->v[OSK_F_GRADE + 1][r] = b[r] - V[r] * k;
+        f->v[OSK_F_GRADE + 2][r] = 0.0f;
+        f->v[OSK_F_FOG_NEAR][r] *= alpha;
+        f->v[OSK_F_FOG_FAR][r] *= alpha;
+    }
+    f->v[OSK_F_GRADE + 0][3] = 1.0f / alpha;
+    f->v[OSK_F_GRADE + 1][3] = alpha;
+    f->v[OSK_F_GRADE + 2][3] = 0.0f;
+}
+
 /* OskShFrame (shader_abi.h) from the frame view. Values the view does not carry yet use the
  * documented defaults (E's interface requests 1-3: one fog colour, flat ambient, fixed sky). */
 static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
@@ -606,6 +642,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         f->v[OSK_F_CAM_RIGHT][i] = v->view[i];
         f->v[OSK_F_CAM_UP][i] = v->view[4 + i];
     }
+    grade_fold(f);
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;

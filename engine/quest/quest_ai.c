@@ -976,6 +976,22 @@ static void load_event(OskQuestSys *qs, const AiLoad *l, int loaded) {
     if (loaded) qs->ai_st.load_events++; else qs->ai_st.unload_events++;
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE load %s quest %s alias %u ref %08X", loaded ? "on" : "off", osk_quest_edid(qs, l->quest), l->alias, l->ref);
 }
+/* T-QUEST7: Actor.OnLocationChange for NPC aliases (MQ203EsbernScript: Esbern reaching Sky Haven Temple). The player's
+ * comes from osk_quest_player_changed_location; here an actor whose alias script handles the event is watched at the
+ * load scan's pace. */
+static void loc_step(OskQuestSys *qs, AiLoad *l, const OskRecRefLoc *rl) {
+    if (!(rl->flags & OSK_REFL_ACTOR) || qs->n_onlocchange == OSK_SCR_NONE) return;
+    const OskScriptValue self = osk_script_obj(l->quest, (u16)(l->alias + 1));
+    if (!osk_script_handles(qs->vm, self, qs->n_onlocchange)) return;
+    const u32 loc = osk_q_ref_location(qs, l->ref), old = l->loc;
+    const int known = l->loc_known;
+    l->loc = loc;
+    l->loc_known = 1;
+    if (!known || loc == old) return;
+    const OskScriptValue a[2] = {osk_script_obj(old, 0), osk_script_obj(loc, 0)};
+    osk_script_send_event(qs->vm, self, qs->n_onlocchange, a, 2);
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE location %s alias %u ref %08X: %08X -> %08X", osk_quest_edid(qs, l->quest), l->alias, l->ref, (unsigned)old, (unsigned)loc);
+}
 #define LOAD_EVENTS_PER_SCAN 24 /* transitions per update (<= 3 VM events each): a new game loads ~300 at once */
 #define LOAD_PASS_FRAMES 8      /* T-QSPIKE: a load pass walks the quest list over this many updates */
 /* Starts a pass over the running quests' scripted aliases (every AI_SCAN_PERIOD); load_pass_step walks it. */
@@ -1014,8 +1030,10 @@ static void load_pass_step(OskQuestSys *qs) {
             if (l->seen) continue; /* several scripts on one alias: one state */
             l->seen = 1;
             u32 ref = osk_quest_alias_ref(qs, quest, alias);
-            if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; }
-            if (!ref || !osk_q_refl(qs, ref) || ref == OSK_PLAYER_REF) continue; /* refs with a known placement only */
+            if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; l->loc_known = 0; }
+            const OskRecRefLoc *rl = ref && ref != OSK_PLAYER_REF ? osk_q_refl(qs, ref) : NULL;
+            if (!rl) continue; /* refs with a known placement only */
+            loc_step(qs, l, rl);
             int now = osk_q_ref_loaded(qs, ref); /* the cell: disabled refs get OnCellLoad too, not OnLoad */
             if (now != l->loaded) {
                 if (sent >= LOAD_EVENTS_PER_SCAN) { qs->load_backlog = 1; continue; } /* next pass */
@@ -1774,7 +1792,10 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
     osk_quest_actor_combat_state(qs, a->ref, OSK_PLAYER_REF, 1);
 }
 
+static void fx_scripts_step(OskQuestSys *qs);
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
+    if (qs->nxact) osk_q_activate_children_step(qs, dt);
+    if (qs->nfx_scripted) fx_scripts_step(qs);
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
@@ -2064,6 +2085,56 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     qs->ai_st.hits++;
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
 }
+u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range) {
+    if (!qs || !spell || !qs->t.refl || !qs->bind) return 0;
+    const OskRecTableHeader *h = th(qs->t.refl);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 hits = 0;
+    for (u32 i = 0; i < h->count && hits < 32; i++) { /* the whole table: once per shout */
+        const OskRecRefLoc *l = &rows[i];
+        if ((l->flags & OSK_REFL_ACTOR) || l->cell != qs->player_cell || (!l->cell && l->world != qs->player_world)) continue;
+        f32 dx = l->pos[0] - pos[0], dy = l->pos[1] - pos[1], dz = l->pos[2] - pos[2], d2 = dx * dx + dy * dy;
+        if (d2 + dz * dz > range * range) continue;
+        if (dir && d2 > 300.f * 300.f && dx * dir[0] + dy * dir[1] < 0.5f * sqrtf(d2 * (dir[0] * dir[0] + dir[1] * dir[1]))) continue;
+        if (!osk_script_bindings_find(qs->bind, keys[i]) && !osk_script_bindings_find(qs->bind, l->base)) continue;
+        if (osk_quest_ref_disabled(qs, keys[i])) continue;
+        osk_quest_actor_hit(qs, keys[i], shouter, spell);
+        hits++;
+    }
+    if (hits && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %u objects", (unsigned)spell, (unsigned)hits);
+    return hits;
+}
+u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
+    OskQuestSys *qs = (OskQuestSys *)cqs;
+    if (!qs || !actor || actor == OSK_PLAYER_REF) return 0;
+    u32 base = osk_q_ref_base(qs, actor), f = 0;
+    u32 bf = osk_q_npc_part_form(qs, base, OSK_TPL_BASE_DATA);
+    const OskRecNpc *n = qs->t.npc && bf ? (const OskRecNpc *)osk_rec_find(qs->t.npc, bf) : NULL;
+    if (n) f = ((n->acbs_flags & 0x2u) ? OSK_QACT_ESSENTIAL : 0u) | ((n->acbs_flags & 0x800u) ? OSK_QACT_PROTECTED : 0u) |
+               ((n->acbs_flags & 0x80000000u) ? OSK_QACT_INVULNERABLE : 0u);
+    const u32 *k = base ? osk_q_kv(qs, KV_BASEFLAG, base, 0, 0) : NULL;
+    if (k) f = (f & ~(*k >> 8)) | (*k & (*k >> 8) & 0xFFu);
+    for (u32 qi = 0; qi < qs->nquest && !(f & OSK_QACT_ESSENTIAL); qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_ESSENTIAL) && qs->alias_fill[q->aliases.first + i] == actor)
+                f |= OSK_QACT_ESSENTIAL;
+    }
+    return f;
+}
+int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor) {
+    const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_BLEED, actor, 0, 0);
+    return k && (f32)*k > qs->fx_clock;
+}
+void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor) {
+    if (!qs || !actor || osk_q_ref_dead(qs, actor) || osk_quest_actor_bleeding(qs, actor)) return;
+    u32 *k = osk_q_kv(qs, KV_BLEED, actor, 0, 1);
+    if (k) *k = (u32)qs->fx_clock + 1u + OSK_Q_BLEED_SECONDS;
+    osk_q_ref_event(qs, actor, osk_script_name(qs->vm, "onenterbleedout"), NULL, 0);
+}
 /* T-QUEST5: magic events (osk_quest.h) */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword) {
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) {
@@ -2076,6 +2147,25 @@ int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 
     }
     return 0;
 }
+/* T-QUEST7: ActiveMagicEffect scripts (MGEF VMAD: Call Dragon's sends the story event that brings Odahviing, MQ301).
+ * One instance per magic effect record, on its form id [simplification: not one per application]; OnEffectStart when a
+ * target gets the effect, OnEffectFinish when its fx_recent slot runs out or is reused. */
+static void fx_script_event(OskQuestSys *qs, u32 slot, const char *ev) {
+    u32 mgef = qs->fx_recent[slot].mgef;
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0);
+    OskScriptValue a[2] = {osk_script_obj(qs->fx_recent[slot].target, 0), osk_script_obj(qs->fx_recent[slot].caster, 0)};
+    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, ev), a, 2);
+}
+static void fx_script_finish(OskQuestSys *qs, u32 slot) {
+    if (!qs->fx_recent[slot].scripted) return;
+    qs->fx_recent[slot].scripted = 0;
+    qs->nfx_scripted--;
+    fx_script_event(qs, slot, "oneffectfinish");
+}
+static void fx_scripts_step(OskQuestSys *qs) {
+    for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].scripted && qs->fx_recent[i].until < qs->fx_clock) fx_script_finish(qs, i);
+}
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
     if (!qs || !target || !mgef) return;
     OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};
@@ -2085,10 +2175,26 @@ void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
         if (qs->fx_recent[i].target == target && qs->fx_recent[i].mgef == mgef) { slot = i; break; }
     if (slot == qs->fx_next) qs->fx_next = (qs->fx_next + 1) % OSK_Q_FX_RECENT;
+    if (qs->fx_recent[slot].target != target || qs->fx_recent[slot].mgef != mgef || qs->fx_recent[slot].until < qs->fx_clock)
+        fx_script_finish(qs, slot);
     qs->fx_recent[slot].target = target;
     qs->fx_recent[slot].mgef = mgef;
+    qs->fx_recent[slot].caster = caster;
     qs->fx_recent[slot].until = qs->fx_clock + OSK_Q_FX_SECONDS;
+    if (!qs->fx_recent[slot].scripted && qs->bind && osk_script_bindings_find(qs->bind, mgef)) {
+        qs->fx_recent[slot].scripted = 1; /* a concentration spell's next ticks only refresh it */
+        qs->nfx_scripted++;
+        fx_script_event(qs, slot, "oneffectstart");
+    }
     osk_q_ref_event(qs, target, osk_script_name(qs->vm, "onmagiceffectapply"), a, 2);
+}
+/* ActiveMagicEffect.GetTargetActor / GetCasterActor: of the latest application of the script's effect */
+static int fx_actor(OskQuestSys *qs, OskScriptCall *c, int caster) {
+    u32 mgef = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0, best = ~0u;
+    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].mgef == mgef && mgef && (best == ~0u || qs->fx_recent[i].until > qs->fx_recent[best].until)) best = i;
+    c->ret = osk_script_obj(best == ~0u ? 0 : caster ? qs->fx_recent[best].caster : qs->fx_recent[best].target, 0);
+    return OSK_SCRIPT_DONE;
 }
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell) {
     if (!qs || !caster || !spell) return;
@@ -2120,11 +2226,50 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
     osk_q_ref_event(qs, actor, qs->n_oncombatstatechanged, a, 2);
 }
 
+/* T-QUEST7: activate parents. Activating a ref also activates the refs that name it as their parent (XAPR), each after its
+ * delay and with the parent as the activator: levers and buttons work their gates, bridges and puzzle pieces (the Tower of
+ * Mzark's hub and armillary in MQ205 / DA04 react to four buttons and nothing else). Queued: never in the caller's frame,
+ * so two refs that activate each other cannot recurse. */
+void osk_q_activate_children(OskQuestSys *qs, u32 parent) {
+    const OskRecXapr *x = qs->t.xapr ? (const OskRecXapr *)osk_rec_find(qs->t.xapr, parent) : NULL;
+    if (!x) return;
+    const OskRecXaprChild *k = (const OskRecXaprChild *)osk_rec_list(qs->t.xapr, x->children, 3);
+    for (u32 i = 0; i < x->children.count && qs->nxact < OSK_Q_XACT; i++) {
+        qs->xact[qs->nxact].ref = k[i].ref;
+        qs->xact[qs->nxact].base = k[i].base;
+        qs->xact[qs->nxact].parent = parent;
+        qs->xact[qs->nxact++].left = k[i].delay;
+    }
+}
+void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
+    const u32 n0 = qs->nxact; /* children activated here queue their own children for the next update */
+    for (u32 i = 0; i < n0; i++) {
+        if ((qs->xact[i].left -= dt) > 0.f) continue;
+        const u32 ref = qs->xact[i].ref;
+        if (osk_quest_ref_disabled(qs, ref)) continue;
+        RefState *r = osk_q_ref(qs, ref, 1);
+        if (r && !osk_q_refl(qs, ref) && !(r->flags & (1u << 31))) {
+            /* not a script-relevant ref in the tables: its base comes from the list, and it is loaded as its parent is */
+            if (!r->base) r->base = qs->xact[i].base;
+            if (osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0)) {
+                if (qs->n_onload != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
+                if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_oncellload, NULL, 0);
+            }
+        }
+        osk_quest_activate(qs, ref, qs->xact[i].parent);
+    }
+    u32 w = 0;
+    for (u32 i = 0; i < qs->nxact; i++)
+        if (i >= n0 || qs->xact[i].left > 0.f) qs->xact[w++] = qs->xact[i];
+    qs->nxact = w;
+}
+
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
     if (!target) return 0;
     RefState *r = osk_q_ref(qs, target, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
     qs->ai_st.activations++;
+    if (!blocked) osk_q_activate_children(qs, target);
     if (qs->n_onactivate == OSK_SCR_NONE) return !blocked;
     OskScriptValue who = osk_script_obj(actor, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, target, 0);
@@ -2281,7 +2426,24 @@ static int n_register_anim(OskScriptCall *c, void *u) {
             g->recv.aux == c->self.aux) { slot = (s32)i; break; }
         if (!g->name && slot < 0) slot = (s32)i;
     }
-    if (slot < 0) { c->ret = osk_script_bool(0); return OSK_SCRIPT_DONE; }
+    /* T-QUEST7: scripts rarely unregister, so a long session filled the table and every later registration failed without
+     * a word (MQ204: the Clear Skies words on the mountain never opened their triggers). Reuse a slot that can no longer
+     * matter: a dead sender's first, else the one delivered longest ago. */
+    if (slot < 0) {
+        f32 best = 0.f;
+        for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
+            const AiAnimReg *o = &qs->anim[i];
+            if (o->left > 0.f || anim_is_death(qs->anim_names[i])) continue;
+            f32 score = ref_dead(qs, o->sender) ? 1e9f + o->age : o->age > ANIM_FALLBACK ? o->age : 0.f;
+            if (score > best) best = score, slot = (s32)i;
+        }
+        if (slot < 0) {
+            OSK_LOGW("quest: animation event table full: %s on %08X not registered", name, sender);
+            c->ret = osk_script_bool(0);
+            return OSK_SCRIPT_DONE;
+        }
+        qs->ai_st.anim_evicted++;
+    }
     AiAnimReg *g = &qs->anim[slot];
     g->recv = c->self;
     g->sender = sender;
@@ -2338,6 +2500,9 @@ static int n_trigger_count(OskScriptCall *c, void *u) {
     return OSK_SCRIPT_DONE;
 }
 
+static int n_fx_target(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 0); }
+static int n_fx_caster(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 1); }
+
 typedef struct AiNative { const char *cls, *fn; OskScriptNativeFn f; } AiNative;
 static const AiNative kAiNatives[] = {
     {"Actor", "EvaluatePackage", n_evaluate}, {"Actor", "GetCurrentPackage", n_current_package},
@@ -2348,6 +2513,7 @@ static const AiNative kAiNatives[] = {
     {"Alias", "RegisterForAnimationEvent", n_register_anim}, {"Alias", "UnregisterForAnimationEvent", n_unregister_anim},
     {"ActiveMagicEffect", "RegisterForAnimationEvent", n_register_anim},
     {"ActiveMagicEffect", "UnregisterForAnimationEvent", n_unregister_anim},
+    {"ActiveMagicEffect", "GetTargetActor", n_fx_target}, {"ActiveMagicEffect", "GetCasterActor", n_fx_caster},
     {"Actor", "PlayIdle", n_play_idle}, {"ObjectReference", "PlayAnimation", n_play_anim},
     {"ObjectReference", "PlayAnimationAndWait", n_play_anim}, {"ObjectReference", "PlayGamebryoAnimation", n_play_anim},
     {"Debug", "SendAnimationEvent", n_send_anim_event},
@@ -2376,6 +2542,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_oncombatstatechanged = osk_script_name(qs->vm, "oncombatstatechanged");
     qs->n_onhit = osk_script_name(qs->vm, "onhit");
     qs->n_onload = osk_script_name(qs->vm, "onload");
+    qs->n_onlocchange = osk_script_name(qs->vm, "onlocationchange");
     qs->n_onopen = osk_script_name(qs->vm, "onopen");
     qs->n_oncellload = osk_script_name(qs->vm, "oncellload");
     qs->n_oncellattach = osk_script_name(qs->vm, "oncellattach");

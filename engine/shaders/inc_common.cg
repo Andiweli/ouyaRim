@@ -94,14 +94,19 @@ float osk_lod_cut_hidden(float2 lc, float4 rows)
  *   colour = lerp(FogNearColor, FogFarColor, f), factor = f
  * Skyrim measures len on the clip-space xyz (length of WorldViewProj * p, D3D9 z in [0, w]);
  * we do the same so WTHR/XCLL fog distances can be used unchanged (requires a D3D-style
- * projection, z_clip in [0, w], which is also GXM's convention). */
+ * projection, z_clip in [0, w], which is also GXM's convention).
+ *
+ * Returned for the fragment side with the colour grade's affine part folded in (OSK_F_GRADE in shader_abi.h):
+ * rgb = colour * alpha * f + beta (colours already x alpha in the frame block), a = alpha * (1 - f), so the fragment
+ * does c * a + rgb and osk_grade adds the luminance term. */
 half4 osk_fog(float4 cpos)
 {
     float4 fp = uFrame[OSK_F_FOG_PARAMS];
     float f = saturate(length(cpos.xyz) * fp.y - fp.x);
     f = min(pow(f, fp.z), fp.w);
     half3 c = (half3)lerp(uFrame[OSK_F_FOG_NEAR].rgb, uFrame[OSK_F_FOG_FAR].rgb, f);
-    return half4(c, (half)f);
+    return half4(c * (half)f + (half3)uFrame[OSK_F_GRADE + 1].rgb,
+                 (half)(uFrame[OSK_F_GRADE + 1].w * (1.0 - f)));
 }
 
 /* T-GLITCH3: foliage opacity near the camera (view depth w, units): 0 below 16, 1 beyond 64. Fed into the alpha test,
@@ -187,20 +192,31 @@ float3 osk_tree_sway(float3 objPos, float3 objNrm, float vcAlpha)
 
 half3 osk_apply_fog(half3 c, half4 fog)
 {
-    return lerp(c, fog.rgb, fog.a);
+    return c * fog.a + fog.rgb;
 }
 
-/* Skyrim imagespace "Cinematic" (saturation, tint, brightness, contrast) and IMAD fade are all
- * affine in colour, so the CPU folds them into one 3x4 matrix per frame (docs/visual). */
-half3 osk_grade(half3 c)
+/* For vertex programs that already multiplied their light by the fog's a (lit, terrain): one MAD with the albedo. */
+half3 osk_add_fog(half3 c, half4 fog)
+{
+    return c + fog.rgb;
+}
+
+/* Skyrim imagespace "Cinematic" (saturation, tint, brightness, contrast) and IMAD fade are all affine in colour:
+ * out = alpha * c + u * luma(c) + b. The scale and offset travel with the fog (osk_fog); what is left per pixel is
+ * y + luma(y) * V (gfx_submit.c grade_fold). Input: osk_apply_fog / osk_add_fog output. */
+half3 osk_grade(half3 y)
 {
 #if OSK_GRADE
-    half4 c1 = half4(c, 1.0);
-    return half3(dot((half4)uFrame[OSK_F_GRADE + 0], c1), dot((half4)uFrame[OSK_F_GRADE + 1], c1),
-                 dot((half4)uFrame[OSK_F_GRADE + 2], c1));
+    return y + (half3)uFrame[OSK_F_GRADE + 0].rgb * dot(y, half3(0.2125, 0.7154, 0.0721));
 #else
-    return c;
+    return y;
 #endif
+}
+
+/* The whole grade for a colour without fog (sky, additive effects). */
+half3 osk_grade_full(half3 c)
+{
+    return osk_grade(c * (half)uFrame[OSK_F_GRADE + 1].w + (half3)uFrame[OSK_F_GRADE + 1].rgb);
 }
 
 #endif

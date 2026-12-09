@@ -182,6 +182,8 @@ typedef struct DisplayData {
     u32 width, height, pitch; /* T-M3: render size of this frame (the display scaler upscales to the panel) */
 } DisplayData;
 
+static volatile u32 s_flips_missed; /* display thread writes, stats read */
+
 static void display_callback(const void *data) {
     const DisplayData *d = (const DisplayData *)data;
     SceDisplayFrameBuf fb;
@@ -193,7 +195,14 @@ static void display_callback(const void *data) {
     fb.width = d->width;
     fb.height = d->height;
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    if (d->vblanks) sceDisplayWaitSetFrameBufMulti(d->vblanks);
+    if (d->vblanks) {
+        static int last_vc;
+        sceDisplayWaitSetFrameBufMulti(d->vblanks);
+        const int vc = sceDisplayGetVcount();
+        const int late = vc - last_vc - (int)d->vblanks;
+        if (last_vc && late > 0 && late < 60) s_flips_missed += (u32)late; /* longer gaps: loading, suspend */
+        last_vc = vc;
+    }
 }
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -613,7 +622,9 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", 1, &ff2, &fe2);
         g_gfx.pl1_spec = diag_toggle("pl1_spec.txt", "OSK_PL1_SPEC", 0, NULL, NULL);
         g_gfx.foliage_nosoft = diag_toggle("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", 0, NULL, NULL);
-        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, NULL);
+        int sd_seen = 0; /* default 1500 u (HARDWARE hw9 + hw10 A/B, with actor_far_cull: dropped vsyncs in Whiterun 65 -> 29) */
+        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, &sd_seen);
+        if (!sd_seen) g_gfx.spec_dist = 1500.0f;
         g_gfx.spec_dist_def = g_gfx.spec_dist;
         g_gfx.gov_at_us = diag_toggle_f32("gov_at.txt", "OSK_GOV_AT", 18.0f, NULL);
         if (g_gfx.pl1_spec || g_gfx.foliage_nosoft || g_gfx.spec_dist > 0.0f || g_gfx.gov_at_us > 0.0f)
@@ -890,6 +901,7 @@ void osk_gfx_end_frame(void) {
     d.pitch = g_gfx.disp_stride[g_gfx.back];
     sceGxmDisplayQueueAddEntry(g_gfx.disp_sync[g_gfx.front], g_gfx.disp_sync[g_gfx.back], &d);
     g_gfx_extra_building.wait_end_us = (u32)(gfx_time_us() - end_t0); /* T-P3 */
+    g_gfx_extra_building.flips_missed = s_flips_missed;
     g_gfx.front = g_gfx.back;
     g_gfx.back = (g_gfx.back + 1) % GFX_DISPLAY_BUFFERS;
 

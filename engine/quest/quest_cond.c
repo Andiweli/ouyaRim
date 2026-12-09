@@ -242,7 +242,12 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_PC_IS_SEX: *v = (f32)(qs->cfg.player_female == (int)p1); return 1;
     case OSK_CF_GET_PC_IS_RACE: *v = (f32)(qs->cfg.player_race == p1); return 1;
     case OSK_CF_GET_PC_IS_CLASS: *v = 0; return 1;
-    case OSK_CF_IS_ESSENTIAL: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && (n->acbs_flags & 2)); return 1; }
+    case OSK_CF_IS_ESSENTIAL: {
+        const OskRecNpc *n = npc_of(qs, subj);
+        const u32 *k = osk_q_kv(qs, KV_BASEFLAG, osk_q_ref_base(qs, subj), 0, 0); /* T-QUEST7: ActorBase.SetEssential */
+        *v = (f32)(k && (*k & OSK_QACT_ESSENTIAL * OSK_Q_BF_SET) ? (*k & OSK_QACT_ESSENTIAL) != 0 : n && (n->acbs_flags & 2));
+        return 1;
+    }
     case OSK_CF_GET_DEAD: *v = (f32)(subj && ref_dead(qs, subj)); return 1;
     case OSK_CF_GET_DISABLED: *v = (f32)(subj && osk_quest_ref_disabled(qs, subj)); return 1;
     case OSK_CF_GET_DEAD_COUNT: { u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, p1, 0); *v = k ? (f32)*k : 0.f; return 1; }
@@ -436,16 +441,18 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         default: return 0;
         }
     }
+    case OSK_CF_GET_VM_SCRIPT_VARIABLE: /* T-QUEST7: a variable of a script on reference p1 (the Blackreach lock's isOpen_var) */
     case OSK_CF_GET_VM_QUEST_VARIABLE: {
+        const u32 obj = c->func == OSK_CF_GET_VM_SCRIPT_VARIABLE ? RP(p1) : p1;
         const char *name = c->str && qs->t.strd ? (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str : NULL;
         if (!name || !qs->vm) return 0;
         /* "::bFoo_var" names the auto property's backing variable; compiled classes keep the "::" prefix (try both) */
         OskScriptValue val;
         u32 id = osk_script_name(qs->vm, name);
-        int ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, p1, 0, id, &val) == OSK_OK;
+        int ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id, &val) == OSK_OK;
         if (!ok && name[0] == ':' && name[1] == ':') {
             id = osk_script_name(qs->vm, name + 2);
-            ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, p1, 0, id, &val) == OSK_OK;
+            ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id, &val) == OSK_OK;
         }
         if (!ok) { *v = 0; return 1; }
         *v = val.type == OSK_SCR_T_FLOAT ? val.v.f : val.type == OSK_SCR_T_OBJECT ? (f32)(val.v.u != 0) : (f32)val.v.i;
@@ -453,8 +460,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     /* world state the engine does not simulate yet: deterministic "no" */
     case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
+    case OSK_CF_GET_PLAYER_TEAMMATE: { const u32 *k = osk_q_kv(qs, KV_TEAMMATE, subj, 0, 0); *v = (f32)(k && *k); return 1; }
     case OSK_CF_IS_IN_COMBAT: case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING: case OSK_CF_GET_EQUIPPED:
-    case OSK_CF_GET_PLAYER_TEAMMATE: case OSK_CF_IS_CHILD: case OSK_CF_GET_LOCKED:
+    case OSK_CF_IS_CHILD: case OSK_CF_GET_LOCKED:
         *v = 0;
         return 1;
     default: return 0;

@@ -97,7 +97,7 @@ enum {
      * estimated blended pixels of the drawn particles (fx/particles.h) */
     C_PTC_MS, C_PTC_EMITTERS, C_PTC_VISIBLE, C_PTC_LIVE, C_PTC_DRAWN, C_PTC_DRAWS, C_PTC_PX, C_PTC_GFX_DRAWS,
     C_PTC_RING_FAIL,
-    C_GOV_PL_PX, C_GOV_PL_SHED,
+    C_GOV_PL_PX, C_GOV_PL_SHED, C_FLIPS_MISSED,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -120,7 +120,7 @@ static const char *const COLS[C_COUNT] = {
     "lod_hidden", "lod_partial", "lod_cut_draws", "lod_cut_gfx", "lod_cut_tris", "lod_cells_covered",
     "lod_cells_streaming", "lod_hole_cells", "lod_range_draws", "lod_range_tris_skipped",
     "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
-    "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed"};
+    "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed", "flips_missed"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -714,6 +714,11 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_INST_ITEMS] = (f32)gx->inst_items;
         row[C_PAR_PREP] = (f32)gx->par_prep; /* T-CPU60 */
         row[C_PAR_MISMATCH] = (f32)gx->par_mismatch;
+        {
+            static u32 prev_missed;
+            row[C_FLIPS_MISSED] = (f32)(gx->flips_missed - prev_missed);
+            prev_missed = gx->flips_missed;
+        }
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;

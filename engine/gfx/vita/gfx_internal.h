@@ -237,6 +237,7 @@ typedef struct GfxExtraStats {
     u32 pl1_draws, foliage_nosoft_draws, merged_draws_saved, spec_dropped_draws;
     u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* T-LIGHTSETS (gfx.h) */
     f32 lset_px;
+    u32 flips_missed;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */

@@ -1,6 +1,7 @@
 // Quest-side records. See quest_records.h and shared/include/osk/records_quest.h.
 #include "quest_records.h"
 
+#include <cctype>
 #include <osk/hash.h>
 #include <osk/pak.h>
 #include <osk/records_quest.h>
@@ -111,6 +112,31 @@ bool body_has(const Record &r, u32 want) {
     return false;
 }
 
+// NAME (base form, plugin-local id) of an uncompressed reference; 0 if absent or compressed.
+u32 body_base(const Record &r) {
+    if (r.compressed()) return 0;
+    for (u32 pos = 0; pos + 6 <= r.body_size;) {
+        u32 t, v;
+        u16 sz;
+        std::memcpy(&t, r.body + pos, 4);
+        std::memcpy(&sz, r.body + pos + 4, 2);
+        if (t == tag("XXXX")) return 0;
+        if (t == tag("NAME") && sz == 4 && pos + 10 <= r.body_size) { std::memcpy(&v, r.body + pos + 6, 4); return v; }
+        pos += 6u + sz;
+    }
+    return 0;
+}
+// A script name in VMAD bytes, case-insensitively.
+bool vmad_names(const Subrecord &s, const char *lower) {
+    size_t n = std::strlen(lower);
+    for (size_t i = 0; i + n <= s.size; i++) {
+        size_t k = 0;
+        while (k < n && (char)std::tolower((unsigned char)s.data[i + k]) == lower[k]) k++;
+        if (k == n) return true;
+    }
+    return false;
+}
+
 struct QuestW {
     u32 form = 0;
     OskRecQust q{};
@@ -127,7 +153,18 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
               T_REFR = tag("REFR"), T_CELL = tag("CELL"), T_VMAD = tag("VMAD");
     std::vector<const Record *> qust, glob, lctn, achr, refr;
     std::unordered_map<u32, u32> cell_loc;  // interior CELL -> XLCN
-    std::vector<const Record *> cells;
+    std::vector<const Record *> cells, ext_cells;
+    // T-QUEST7: activators that answer a shout (MQShoutTrigger and its children: the fog of MQ204 and Sovngarde): placed
+    // non-persistent, the script on the base. Their refs go into REFL so that a shout finds them (osk_quest_shout_objects).
+    std::unordered_set<u32> shout_bases;
+    {
+        RecordData bd;
+        for (const Record &r : lo.records()) {
+            if (r.type != tag("ACTI") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, bd)) continue;
+            const Subrecord *v = bd.find(T_VMAD);
+            if (v && vmad_names(*v, "shouttrigger")) shout_bases.insert(r.form_id);
+        }
+    }
     for (const Record &r : lo.records()) {
         if (r.type != T_QUST && r.type != T_GLOB && r.type != T_LCTN && r.type != T_ACHR && r.type != T_REFR &&
             r.type != T_CELL)
@@ -137,14 +174,51 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_GLOB) glob.push_back(&r);
         else if (r.type == T_LCTN) lctn.push_back(&r);
         else if (r.type == T_ACHR) achr.push_back(&r);
-        else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); }
+        else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
         else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD)) refr.push_back(&r);
+        else if (!shout_bases.empty() && shout_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
     }
     RecordData d;
     for (const Record *r : cells) {
         if (!lo.read(*r, d)) continue;
         if (const Subrecord *s = d.find(tag("XLCN")); s && s->size >= 4) cell_loc[r->form_id] = lo.resolve(r->plugin, rd32(s->data));
     }
+
+    // ---------------- XLOC (T-QUEST7) ----------------
+    // Exterior CELL -> XLCN for the whole of every world (the world / soundscape paks only cover the slice): the
+    // player walking to Kynesgrove (MQ106) must enter KynesgroveBurialMoundLocation. Sorted (world, grid y, grid x);
+    // key = row index (the engine binary-searches the rows).
+    std::vector<OskRecExtCellLoc> xloc;
+    for (const Record *r : ext_cells) {
+        if (!lo.read(*r, d)) continue;
+        const Subrecord *l = d.find(tag("XLCN")), *g = d.find(tag("XCLC"));
+        if (!l || l->size < 4 || !g || g->size < 8) continue;
+        OskRecExtCellLoc x{};
+        x.world = r->parent_world;
+        x.grid_x = (s16)(s32)rd32(g->data);
+        x.grid_y = (s16)(s32)rd32(g->data + 4);
+        x.location = lo.resolve(r->plugin, rd32(l->data));
+        if (x.location) xloc.push_back(x);
+    }
+    // WRLD XLCN: the world's own location, for its cells without one (WhiterunDragonsreachWorld, MQ301's porch)
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("WRLD") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        const Subrecord *l = d.find(tag("XLCN"));
+        if (!l || l->size < 4) continue;
+        OskRecExtCellLoc x{};
+        x.world = r.form_id;
+        x.grid_x = x.grid_y = OSK_XLOC_WORLD;
+        x.location = lo.resolve(r.plugin, rd32(l->data));
+        if (x.location) xloc.push_back(x);
+    }
+    std::sort(xloc.begin(), xloc.end(), [](const OskRecExtCellLoc &a, const OskRecExtCellLoc &b) {
+        return a.world != b.world ? a.world < b.world : a.grid_y != b.grid_y ? a.grid_y < b.grid_y : a.grid_x < b.grid_x;
+    });
+    xloc.erase(std::unique(xloc.begin(), xloc.end(), [](const OskRecExtCellLoc &a, const OskRecExtCellLoc &b) {
+                   return a.world == b.world && a.grid_x == b.grid_x && a.grid_y == b.grid_y;
+               }), xloc.end());
+    TableB txloc(tag("XLOC"), sizeof(OskRecExtCellLoc));
+    for (size_t i = 0; i < xloc.size(); i++) txloc.add((u32)i, xloc[i]);
 
     // ---------------- GLOB ----------------
     TableB tglob(T_GLOB, sizeof(OskRecGlob));
@@ -198,6 +272,46 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     };
     for (const Record *r : achr) add_ref(*r);
     for (const Record *r : refr) add_ref(*r);
+
+    // ---------------- XAPR (T-QUEST7) ----------------
+    // Activate parents: a ref lists the refs whose activation activates it. Kept for children that carry a script (their
+    // own or their base's): nothing else reacts to an activation at runtime.
+    TableB txapr(tag("XAPR"), sizeof(OskRecXapr));
+    {
+        std::map<u32, std::vector<u32>> kids;
+        std::unordered_map<u32, bool> base_scripted;
+        for (const Record &r : lo.records()) {
+            if ((r.type != T_REFR && r.type != T_ACHR) || lo.winner(r.form_id) != &r || r.deleted() || !body_has(r, tag("XAPR"))) continue;
+            if (!lo.read(r, d)) continue;
+            const Subrecord *nm = d.find(tag("NAME"));
+            if (!nm || nm->size < 4) continue;
+            u32 base = lo.resolve(r.plugin, rd32(nm->data));
+            bool scripted = d.find(T_VMAD) != nullptr;
+            if (!scripted) {
+                auto it = base_scripted.find(base);
+                if (it == base_scripted.end()) {
+                    const Record *b = lo.winner(base);
+                    it = base_scripted.emplace(base, b && !b->deleted() && body_has(*b, T_VMAD)).first;
+                }
+                scripted = it->second;
+            }
+            if (!scripted) continue;
+            for (const auto &s : d.subs()) {
+                if (s.type != tag("XAPR") || s.size < 4) continue;
+                u32 parent = lo.resolve(r.plugin, rd32(s.data));
+                if (!parent || parent == r.form_id) continue;
+                std::vector<u32> &k = kids[parent];
+                k.push_back(r.form_id);
+                k.push_back(base);
+                k.push_back(s.size >= 8 ? rd32(s.data + 4) : 0u);
+            }
+        }
+        for (const auto &kv : kids) {
+            OskRecXapr x{};
+            x.children = txapr.list(kv.second, 3);
+            txapr.add(kv.first, x);
+        }
+    }
 
     // ---------------- LCTN ----------------
     TableB tlctn(T_LCTN, sizeof(OskRecLctn));
@@ -459,6 +573,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     out.push_back(tglob.payload("records:GLOB"));
     out.push_back(trefl.payload("records:REFL"));
     out.push_back(tlctn.payload("records:LCTN"));
+    out.push_back(txloc.payload("records:XLOC"));
+    out.push_back(txapr.payload("records:XAPR"));
 
     static const char *kFill[] = {"conditions/runtime", "forced ref", "unique actor", "location alias ref", "external alias",
                                   "created ref", "specific location", "from event", "location of alias"};

@@ -48,7 +48,11 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */,
        KV_WORD /* T-QUEST5: (WOOP, 0) = OSK_QWORD_* bits (Game.TeachWord / UnlockWord) */,
        KV_SPELL /* T-QUEST5: (actor, SPEL / SHOU) = 1 added by AddSpell / AddShout, 0 removed again */,
-       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */ };
+       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */,
+       KV_BASEFLAG /* T-QUEST7: (NPC_, 0) = OSK_Q_BF_* bits set by ActorBase.SetEssential / SetProtected / SetInvulnerable */,
+       KV_BLEED /* T-QUEST7: (actor, 0) = fx_clock second its bleedout ends (osk_quest_actor_bleedout) */,
+       KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */ };
+#define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -69,6 +73,7 @@ typedef struct SceneRun {
 #define OSK_Q_AI_WP 8          /* T-QUEST2: waypoints kept per logical walker */
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_SUMMONS 8 /* T-QUEST6: living conjured actors (one per caster) */
+#define OSK_Q_XACT 32 /* T-QUEST7: pending activate-parent activations */
 #define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
 #define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
@@ -77,7 +82,7 @@ typedef struct SceneRun {
 #define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
 #define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
-#define OSK_Q_ANIM_REGS 48
+#define OSK_Q_ANIM_REGS 96
 enum { AI_SRC_NONE = 0, AI_SRC_NPC = 1, AI_SRC_ALIAS = 2, AI_SRC_SCENE = 3 };
 typedef struct AiActor {
     u32 ref;            /* 0 = free */
@@ -109,7 +114,11 @@ typedef struct AiActor {
 typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
 #define OSK_Q_LOAD_MAX 512
-typedef struct AiLoad { u32 quest, ref; u16 alias; u8 loaded, seen; } AiLoad; /* scripted alias: its ref's load state */
+typedef struct AiLoad {  /* scripted alias: its ref's load state and (T-QUEST7) location */
+    u32 quest, ref, loc;
+    u16 alias;
+    u8 loaded, seen, loc_known;
+} AiLoad;
 typedef struct AiAnimReg {
     OskScriptValue recv;    /* script object registered (quest / alias / ref) */
     u32 sender;             /* ref whose animation graph sends the event */
@@ -233,7 +242,10 @@ struct OskQuestSys {
     f32 ai_scan_t;
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
-    struct { u32 target, mgef; f32 until; } fx_recent[OSK_Q_FX_RECENT];
+    struct { u32 target, mgef, caster; f32 until; u8 scripted; } fx_recent[OSK_Q_FX_RECENT]; /* T-QUEST7: caster, scripted */
+    u32 nfx_scripted;        /* T-QUEST7: fx_recent slots whose effect's ActiveMagicEffect scripts started */
+    struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
+    u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
     u32 summon_rr;
     u32 fx_next;
@@ -279,7 +291,7 @@ struct OskQuestSys {
     u32 cx_world, cx_oworld, cx_next;
     f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
-    u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
+    u32 n_onload, n_onlocchange, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
     u8 player_ai_driven, race_menu_open, camera, pad_ai;
@@ -338,6 +350,8 @@ void osk_q2_init(OskQuestSys *qs);
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */
 /* T-QUEST5: the NPC_ that holds a template-controlled part of an actor base: follows TPLT while the ACBS template flag
  * is set (0x4 factions, 0x10 AI data, ...; NPC_ templates only, levelled lists end the walk). NULL = no NPC_ row. */
+#define OSK_TPL_TRAITS 0x1u
+#define OSK_TPL_BASE_DATA 0x80u
 #define OSK_TPL_FACTIONS 0x4u
 #define OSK_TPL_STATS 0x2u
 #define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */
@@ -373,6 +387,8 @@ void osk_q_ai_bind_natives(OskQuestSys *qs);
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it (quest_ai.c). */
 void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc);
 /* T-QUEST2: `loc` is `anc` or one of its descendants (LCTN parent chain) */
+void osk_q_activate_children(OskQuestSys *qs, u32 parent); /* T-QUEST7: activate parents (XAPR) */
+void osk_q_activate_children_step(OskQuestSys *qs, f32 dt);
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref); /* current LCTN (player: CLOC; NPC: wf.location of where it is) */
 int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);

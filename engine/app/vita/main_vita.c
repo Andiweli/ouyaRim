@@ -1093,6 +1093,20 @@ int main(void) {
             } else {
                 prev_dt = dt;
             }
+            /* 60 fps: frames reach the panel at whole vblanks whatever the loop's jitter (a 22 ms frame followed by a
+             * 12 ms one is shown as two 16.7 ms frames), so the world steps by whole vblanks too; the remainder carries
+             * over, so game time never drifts from real time */
+            static f32 carry = 0.f;
+            if (Q.pacing != OSK_QUALITY_PACING_40 && dt < 0.1f) {
+                const f32 vb = 1.f / 59.94f;
+                f32 n = floorf((dt + carry) / vb + 0.5f);
+                if (n < 1.f) n = 1.f;
+                carry += dt - n * vb;
+                if (carry < -vb) carry = -vb; /* panel faster than 60 Hz measured: cannot happen for long */
+                dt = n * vb;
+            } else {
+                carry = 0.f;
+            }
         }
 
         /* T-RT: menus, loading and captures use gfx / the world outside osk_app_frame: serial frames */

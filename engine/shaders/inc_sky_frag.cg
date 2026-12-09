@@ -26,5 +26,5 @@ half4 main(half3 vColor : TEXCOORD0, float3 vDir : TEXCOORD1
         c = lerp(c, c1.rgb * (half3)uFrame[OSK_F_CLOUD1].rgb, a1);
     }
 #endif
-    return half4(osk_grade(c), 1.0);
+    return half4(osk_grade_full(c), 1.0);
 }

@@ -6101,11 +6101,11 @@ buffers, main-RAM heap.
 
   | draw | fragment | vertex |
   |---|---|---|
-  | litnm unlit | 14 (litnm_fast) | 34 |
-  | litnm per pixel, today | **34** (litnm_pl2_fast) | 91 |
-  | litnm per vertex, new | **14** (litnm_fast) | 107 |
-  | actor skin unlit / per pixel / per vertex | 28 / 55 / **28** (litnm_tint_ss) | 202 pl2, 218 plv |
-  | terrain unlit / lit, 1-5 layers | 8-15 / **8-15** (same programs) | 30 / 101 |
+  | litnm unlit | 12 (litnm_fast) | 37 |
+  | litnm per pixel, today | **32** (litnm_pl2_fast) | 91 |
+  | litnm per vertex, new | **12** (litnm_fast) | 111 |
+  | actor skin unlit / per pixel / per vertex (tint_ss) | 26 / 53 / **26** | 154 / 198 / 218 |
+  | terrain unlit / lit, 1-5 layers | 5-12 / **5-12** (same programs) | 36 / 105 |
 
 - **Test:** ctest 82/82, Vita build OK. EMULATOR (Vita3K), routes whiterun_city and riverwood_interior with
   `gfx_par_prep.txt` 2: 0 of 4,200 frames each differ between serial and parallel prep. A Riverwood night pose, OFF against
@@ -6136,7 +6136,7 @@ buffers, main-RAM heap.
 
   The market is the one place that costs more pixels: today its lit draws cover almost nothing there. `light_sets.txt` = `2` removes even that.
   Frame-block copies: 4 a frame in Whiterun (max 22), 22 indoors (max 50, limit 64). Draw calls (lit draws are not instanced):
-  whiterun_city 558 -> 563, approach 463 -> 471, interior 226 -> 288.
+  whiterun_city 541 -> 546, approach 463 -> 471, interior 226 -> 288.
 - **Memory, toggle on:** +192 KB GPU main pool (frame ring), ~+350 KB heap (boxes + build scratch), +29 prewarmed
   programs. Always: ~186 KB BSS (per-item arrays, frame-copy table). 0 B CDRAM.
 - **Risks to check on HARDWARE:** (1) **interiors**: 3 x more lit draws, now nearly all vertex work, 62 more draw calls and 22
@@ -6156,3 +6156,77 @@ buffers, main-RAM heap.
   # 3. only if 2 drops frames: no per-pixel lamp light at all
   scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --file light_sets.txt=2 --tag lightsets_vertex
   ```
+
+## 2026-12-10 — T-QUEST7: the main quest with no forced stages (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest7/` = links to quest6 + a new records.osk (XLOC, XAPR,
+larger REFL, legacy INFO flags). What changed: docs/quest/README.md "T-QUEST7". Baseline: main e8121db with quest6 data.
+
+**Main-quest chain, HOST.** `bench/script/quest_census.py --chain MQ101,…,MQ305`, old and new binary back to back.
+Each cell is natural / dialogue / forced stages.
+
+| quest | before | after |
+|---|---|---|
+| MQ101 | 98 / 0 / 0 | 98 / 0 / 0 |
+| MQ102A | 10 / 5 / 0 | 10 / 5 / 0 |
+| MQ102 | 8 / 6 / 0 | 8 / 6 / 0 |
+| MQ103 | 12 / 1 / 0 | 12 / 1 / 0 |
+| MQ104 | 19 / 7 / 0 | 19 / 7 / 0 |
+| MQ105 | 38 / 6 / 0 | 36 / 8 / 0 |
+| MQ106 | 13 / 12 / 2 | 18 / 12 / 0 |
+| MQ201 | 6 / 8 / 2 | 7 / 11 / 0 |
+| MQ202 | 5 / 6 / 1 | 6 / 6 / 0 |
+| MQ203 | 13 / 6 / 2 | 18 / 5 / 0 |
+| MQ204 | 5 / 14 / 2 | 21 / 11 / 0 |
+| MQ205 | 0 / 3 / 3 | 1 / 4 / 0 |
+| MQ206 | 26 / 0 / 2 | 28 / 0 / 0 |
+| MQ301 | 4 / 7 / 2 | 6 / 8 / 0 |
+| MQ302 | 0 / 2 / 2 | 18 / 14 / 0 |
+| MQ303 | 15 / 1 / 0 | 14 / 2 / 0 |
+| MQ304 | 15 / 6 / 0 | 15 / 5 / 0 |
+| MQ305 | 12 / 0 / 0 | 13 / 0 / 0 |
+| **forced** | **18** | **0** |
+
+- Every quest completes except MQ102A, the alternative opening that MQ102 replaces (as in the game). Two full runs of
+  the new build in a row force 0.
+
+**Census, HOST** (310 quests, each started cold, 150,000-frame cap), before → after:
+
+| family | completed | forced |
+|---|---|---|
+| BQ | 0 → 0 | 0 → 0 |
+| CR | 13 → 13 | 54 → 54 |
+| DA | 22 → 21 | 131 → 123 |
+| DBSideContract | 12 → 12 | 44 → 37 |
+| Favor | 12 → 12 | 66 → 66 |
+| Freeform | 30 → 30 | 89 → 89 |
+| MGR | 22 → 22 | 59 → 56 |
+| MQ | 18 → 15 | 125 → 109 |
+| MS | 18 → 18 | 68 → 63 |
+| TGR | 7 → 7 | 44 → 44 |
+| **all** | **154 → 150** | **680 → 641** |
+
+- The 4 lost completions are the frame cap plus one real change. Quests now wait (scenes up to 300 s) and walk where
+  the bot forced before. With a 600,000-frame cap on both binaries: DA 22 → 22, MS 18 → 18, MQ 22 → 21 completed;
+  forced DA 131 → 126, MQ 137 → 125, MS 68 → 64.
+- Worse, all replay artefacts: MQPaarthurnax (not completed: the bot waits longer, so the quest shuts itself down at
+  150 first; forced 5 → 4), MQ201Malborn (forced 2 → 4: the bot uses up its three tries per topic), DA08RumorPointer
+  (1 → 2: the bot works on DA08 first), CR04 (5 → 6: another radiant quest starts first).
+
+**Quest CPU, HOST** (M-class Mac, not Vita; load average 10–34).
+
+| run | build | frame µs avg / p50 / p99 / max | updates µs avg | update peak ms |
+|---|---|---|---|---|
+| whole chain | before | 10.2 / 8 / 37 / 3639 | 9.3 | 56.0 |
+| whole chain | after | 10.7 / 8 / 39 / 9243 | 9.6 | 58.4 |
+| MQ101–MQ103, 3 runs | before | 10.2–10.5 / 8 / 35–38 / 2055–3653 | 9.0–9.3 | 55.3–55.6 |
+| MQ101–MQ103, 3 runs | after | 10.2–11.1 / 8 / 34–44 / 704–1287 | 8.9–9.8 | 53.7–58.0 |
+
+- About +5 % on the average (within run-to-run noise on this machine); the median is unchanged. The alias / load scan
+  grows most (9.3 → 9.5–11.8 µs per run). The chain maximum varies between runs of the same build (after: 4.8, 9.2,
+  27.2 ms; before: 3.6, 3.8 ms). The 56 ms update peak is the quest start, the same before and after.
+- The Vita cost (0.06–0.14 ms outdoors) was not measured again. HARDWARE pending.
+
+**Memory, PREDICTED** (Vita main memory, no CDRAM): about **+118 KB**. records.osk 25,997,684 → 26,107,054 B
+(+109,370 B, mostly XAPR 70,544, REFL +22,368, XLOC 16,320); OskQuestSys +7,768 B; two more shouts +3,296 B.
+
+ctest 78/78. The Vita build compiles (build/vita-q7). No HARDWARE playthrough yet.

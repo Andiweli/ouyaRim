@@ -327,6 +327,12 @@ static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
      * was disabled (cell pass, a property touch) only got OnCellLoad, so a Trigger-derived script never set its
      * targetRef (Trigger.OnLoad): MQ106's inn room trigger (0003fb03, enabled by stage 10) ignored the player and
      * stage 20 was never set. Refs not attached yet get OnLoad from their first attach. */
+    if (!dis && was && !(r->flags & (1u << 31)) && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref)) {
+        /* T-QUEST7: not attached yet and already loaded: no cell pass is coming, so attach now (OnInit, OnLoad). The
+         * Clear Skies words (MQ204, 000b39c1) are enabled in front of the player and play their shout from OnLoad. */
+        osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+        return 1;
+    }
     if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref))
         osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
     return 1;
@@ -520,6 +526,7 @@ static int r_activate(OskScriptCall *c, void *u) {
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
         osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
     }
+    if (f && (!blocked || ab(c, 1, 0))) osk_q_activate_children(qs, f); /* T-QUEST7 */
     return ret_b(c, !blocked || ab(c, 1, 0));
 }
 /* inventory: the app's real inventories for the refs it handles (I1: the player), else count deltas per (container, item) */
@@ -729,6 +736,40 @@ static int a_resurrect(OskScriptCall *c, void *u) {
     if (r) r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
     return done(c);
 }
+/* T-QUEST7: ActorBase.SetEssential / SetProtected / SetInvulnerable: the app spares those actors (a base a script made
+ * mortal can be killed: the quest targets freed right before their fight) */
+static int base_flag(OskScriptCall *c, void *u, u32 bit) {
+    u32 b = self_form(c), *k = b ? osk_q_kv(QS(u), KV_BASEFLAG, b, 0, 1) : NULL;
+    if (k) *k = (*k & ~bit) | (bit * OSK_Q_BF_SET) | (ab(c, 0, 1) ? bit : 0u);
+    return done(c);
+}
+static int ab_set_essential(OskScriptCall *c, void *u) { return base_flag(c, u, OSK_QACT_ESSENTIAL); }
+static int ab_set_protected(OskScriptCall *c, void *u) { return base_flag(c, u, OSK_QACT_PROTECTED); }
+static int ab_set_invulnerable(OskScriptCall *c, void *u) { return base_flag(c, u, OSK_QACT_INVULNERABLE); }
+static int a_is_essential(OskScriptCall *c, void *u) {
+    return ret_b(c, (osk_quest_actor_protection(QS(u), sref(QS(u), c)) & OSK_QACT_ESSENTIAL) != 0);
+}
+static int a_is_bleeding(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_actor_bleeding(QS(u), sref(QS(u), c))); }
+static int a_race(OskScriptCall *c, void *u) {
+    const OskRecNpc *n = osk_q_traits_npc(QS(u), sref(QS(u), c));
+    return ret_o(c, n ? n->race : 0);
+}
+static int ab_race(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 b = osk_q_npc_part_form(qs, self_form(c), OSK_TPL_TRAITS);
+    const OskRecNpc *n = qs->t.npc && b ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    return ret_o(c, n ? n->race : 0);
+}
+static int a_set_teammate(OskScriptCall *c, void *u) {
+    u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 1);
+    if (k) *k = (u32)ab(c, 0, 1);
+    return done(c);
+}
+static int a_is_teammate(OskScriptCall *c, void *u) {
+    const u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 0);
+    return ret_b(c, k && *k);
+}
+static int c_is_attached(OskScriptCall *c, void *u) { return ret_b(c, self_form(c) && QS(u)->player_cell == self_form(c)); }
 static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 /* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
@@ -1219,6 +1260,11 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Spell", "Cast", sp_cast},
     {"Actor", "GetActorValuePercentage", a_av_percentage}, {"Actor", "GetFlyingState", a_flying_state},
     {"Actor", "SetAllowFlying", p_fx}, {"Cell", "IsInterior", c_is_interior},
+    {"Cell", "IsAttached", c_is_attached}, {"ActorBase", "SetEssential", ab_set_essential},
+    {"ActorBase", "SetProtected", ab_set_protected}, {"ActorBase", "SetInvulnerable", ab_set_invulnerable},
+    {"ActorBase", "GetRace", ab_race}, {"Actor", "GetRace", a_race}, {"Actor", "IsEssential", a_is_essential},
+    {"Actor", "IsBleedingOut", a_is_bleeding}, {"Actor", "SetPlayerTeammate", a_set_teammate},
+    {"Actor", "IsPlayerTeammate", a_is_teammate},
     {"ObjectReference", "GetWorldSpace", r_world_space}, {"ObjectReference", "GetNthLinkedRef", r_nth_linked_ref},
     {"Math", "Abs", m_abs}, {"Math", "Floor", m_floor}, {"Math", "Ceiling", m_ceiling}, {"Math", "Sqrt", m_sqrt},
     {"Math", "Pow", m_pow},
