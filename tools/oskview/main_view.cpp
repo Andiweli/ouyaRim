@@ -137,7 +137,24 @@ struct TAStats {
                                                               // opaque pixels hidden behind them
 };
 
+// T-ACORE --acore-gate: per mip-0 texel of one alpha-tested texture, the smallest alpha of its neighbourhood (an opaque
+// core may only contain texels whose neighbourhood stays above the alpha reference), plus the same per grid cell.
+struct CoreMask {
+    int w = 0, h = 0;
+    std::vector<u8> texel;
+    u8 at(float u, float v, int cell) const;
+    std::map<int, std::vector<u8>> cells; // cell size (texels) -> smallest texel value per cell
+};
+u8 CoreMask::at(float u, float v, int cell) const {
+    int x = (int)std::floor(u * w), y = (int)std::floor(v * h);
+    x = ((x % w) + w) % w; y = ((y % h) + h) % h;
+    if (cell <= 1) return texel[(size_t)y * w + x];
+    const int cw = (w + cell - 1) / cell;
+    return cells.at(cell)[(size_t)(y / cell) * cw + x / cell];
+}
+
 struct DrawState {
+    const CoreMask *core = nullptr; // T-ACORE
     Prog prog = P_LIT;
     const Texture *tex[5] = {};
     bool alpha_test = false;
@@ -194,6 +211,8 @@ struct Raster {
     u64 tris_in = 0, tris_drawn = 0, pixels = 0;
     u64 prog_tris[9] = {};
     bool ta = false;  // T-ALPHA --talpha-stats counters
+    int core_mode = 0, core_cell = 0; // T-ACORE: 1 = only opaque-core fragments, 2 = only the rest; cell size in texels
+    std::vector<u64> *core_px = nullptr; // T-ACORE: PT fragments per draw id
     bool ta_tri_solid = false; // the triangle being drawn is a never-discards triangle of a cutout submesh
     TAStats ta_st;
 
@@ -278,6 +297,10 @@ struct Raster {
                 if (z >= dz && !(at_count && z < fb->atdepth[pix])) continue;
                 float p0 = w0 * iz[0] * z, p1 = w1 * iz[1] * z, p2 = w2 * iz[2] * z;
                 for (int i = 0; i < NV; i++) var[i] = p0 * a.v[i] + p1 * b.v[i] + p2 * c.v[i];
+                if (core_mode && s.alpha_test) { // T-ACORE: cut the cutout fragments into the opaque core and the rim
+                    const bool in_core = s.core && s.core->at(var[0], var[1], core_cell) * var[5] > s.alpha_ref * 255.f + 2.f;
+                    if (in_core != (core_mode == 1)) continue;
+                }
                 float out[4];
                 if (s.prog == P_WATER) {
                     // view-ray length / view z at this pixel (perspective-correct camera-space position)
@@ -290,7 +313,7 @@ struct Raster {
                     float &ad = fb->atdepth[pix];
                     const int so = s.at_solid;
                     if (z < ad) { ta_st.pt_early_frag[so]++; if (shaded) { ta_st.pt_early_pass[so]++; ad = z; } }
-                    if (z < dz) { ta_st.pt_frag[so]++; if (shaded) ta_st.pt_pass[so]++; if (ta_tri_solid) ta_st.split_frag++; }
+                    if (z < dz) { ta_st.pt_frag[so]++; if (core_px) { if (core_px->size() <= (size_t)s.id) core_px->resize(s.id + 1); (*core_px)[s.id]++; } if (shaded) ta_st.pt_pass[so]++; if (ta_tri_solid) ta_st.split_frag++; }
                 }
                 if (z >= dz || !shaded) continue;
                 if (ta && s.zwrite && !s.blend) {
@@ -441,6 +464,8 @@ struct Options {
                                  // (meshes_lodblk.osk via --mesh-overlay); --lodblk-off = full detail (runtime A/B)
     bool talpha = false;         // T-ALPHA --talpha-stats: alpha-tested submeshes drawn after every opaque draw (Vita pass
                                  // order) + pixel counters
+    int at_pass = 0;             // T-ACORE: 0 = whole alpha-test pass, 1 = never-discards draws only, 2 = cutout draws only
+    bool acore = false, acore_foliage = false; int acore_margin = 2, acore_mips = 3; // T-ACORE --acore-gate
     bool at_f2b = false;         // T-ALPHA --at-order f2b: alpha-test pass in 16 log2 distance bands first (else state order)
 };
 
@@ -472,6 +497,7 @@ struct DrawRec { u64 mesh_key; u32 sub; u32 flags; int prog; u8 src, dst, aref; 
 struct Viewer {
     PakSet paks;
     std::vector<DrawRec> recs;
+    std::vector<u32> rec_tris; // T-ACORE: triangles of each recs entry
     u64 cur_mesh_key = 0; u32 cur_form = 0;
     u32 cur_lod = 0; const OskMeshLodTable *cur_lod_table = nullptr; u64 mesh_lod_draws[2] = {}, mesh_lod_tris_saved = 0; // T-E6
     Options opt;
@@ -538,6 +564,114 @@ struct Viewer {
             if (!tsolid) solid = false;
         }
         return at_solid_cache[ck] = solid;
+    }
+    std::unordered_map<u64, CoreMask> core_cache; // T-ACORE
+    const CoreMask *core_mask(u64 key, const Texture *t) {
+        if (!t || !t->w) return nullptr;
+        auto it = core_cache.find(key);
+        if (it != core_cache.end()) return &it->second;
+        CoreMask &c = core_cache[key];
+        c.w = t->w; c.h = t->h;
+        // separable wrapped minimum filter of a level over +-R texels
+        auto erode = [](const std::vector<u8> &a, int W, int H, int R) {
+            std::vector<u8> b(a.size(), 255), o(a.size(), 255);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+                for (int d = -R; d <= R; d++) b[(size_t)y * W + x] = std::min(b[(size_t)y * W + x], a[(size_t)y * W + ((x + d) % W + W) % W]);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+                for (int d = -R; d <= R; d++) o[(size_t)y * W + x] = std::min(o[(size_t)y * W + x], b[(size_t)(((y + d) % H + H) % H) * W + x]);
+            return o;
+        };
+        for (int l = 0; l < std::min(t->mips, opt.acore_mips); l++) {
+            const int W = t->lw[l], H = t->lh[l];
+            std::vector<u8> a((size_t)W * H);
+            for (size_t i = 0; i < a.size(); i++) a[i] = t->level[l][i * 4 + 3];
+            a = erode(a, W, H, l ? 1 : opt.acore_margin);
+            if (!l) { c.texel = a; continue; }
+            for (int y = 0; y < c.h; y++) for (int x = 0; x < c.w; x++) {
+                u8 &d = c.texel[(size_t)y * c.w + x];
+                d = std::min(d, a[(size_t)std::min(H - 1, y >> l) * W + std::min(W - 1, x >> l)]);
+            }
+        }
+        for (int cell : {4, 8, 16, 32}) {
+            const int cw = (c.w + cell - 1) / cell, ch = (c.h + cell - 1) / cell;
+            std::vector<u8> &o = c.cells[cell];
+            o.assign((size_t)cw * ch, 255);
+            for (int y = 0; y < c.h; y++) for (int x = 0; x < c.w; x++) {
+                u8 &d = o[(size_t)(y / cell) * cw + x / cell];
+                d = std::min(d, c.texel[(size_t)y * c.w + x]);
+            }
+        }
+        return &c;
+    }
+    // T-ACORE --acore-gate: punch-through fragments of the alpha-test pass now, and with every cutout fragment inside an
+    // opaque core (cells of 1 = texel-exact upper bound .. 32 texels) moved to the opaque pass.
+    void acore_gate(Raster &r, const Camera &cam) {
+        Frame &fb = *r.fb;
+        const double S = (double)fb.w * fb.h;
+        const std::vector<DeferredDraw> list = at_deferred;
+        const u64 other = r.ta_st.pt_frag[0];
+        auto pass = [&](int at_pass, int mode, int cell) {
+            TAStats &t = r.ta_st;
+            t = TAStats();
+            at_deferred = list; opt.at_pass = at_pass; r.core_mode = mode; r.core_cell = cell;
+            flush_alpha_test(r, cam);
+            opt.at_pass = 0; r.core_mode = 0;
+            return t;
+        };
+        auto total = [](const u64 (&a)[TA_C_N]) { u64 n = 0; for (u64 v : a) n += v; return n; };
+        pass(1, 0, 0); // never-discards draws: already opaque at run time
+        const Frame base = fb;
+        std::vector<u64> px0, px1;
+        r.core_px = &px0;
+        const TAStats b = pass(2, 0, 0);
+        std::printf("acore: baseline punch-through %.3f screens (alpha pass %.3f), hidden opaque %.3f, tree LOD / grass PT before it %.3f\n",
+                    b.pt_frag[0] / S, b.pt_pass[0] / S, total(b.hidden[0]) / S, other / S);
+        std::map<u64, std::pair<u64, u64>> by_mesh; // mesh -> PT fragments before / after (cell 8)
+        for (size_t i = 0; i < px0.size(); i++) if (px0[i]) by_mesh[recs[i].mesh_key].first += px0[i];
+        for (int cell : {1, 4, 8, 16, 32}) {
+            fb = base;
+            std::vector<u64> pxc;
+            r.core_px = &pxc;
+            const TAStats c = pass(2, 1, cell);
+            px1.clear();
+            r.core_px = &px1;
+            const TAStats q = pass(2, 2, cell);
+            if (cell == 8) for (size_t i = 0; i < px1.size(); i++) if (px1[i]) by_mesh[recs[i].mesh_key].second += px1[i];
+            std::printf("acore: cell %2d texels: core fragments drawn %.3f, rim punch-through %.3f | saved %.3f screens, %.2f ms at 5.4 "
+                        "ms/screen | opaque px hidden behind cores %.3f\n", cell, c.pt_frag[0] / S, q.pt_frag[0] / S,
+                        (b.pt_frag[0] - (double)q.pt_frag[0]) / S, (b.pt_frag[0] - (double)q.pt_frag[0]) / S * 5.4, total(c.hidden[0]) / S);
+            { // net of one more draw per visible draw of a split submesh and one more triangle per triangle of it, keeping
+              // only the submeshes that pay at this pose (an oracle: an offline choice cannot do better)
+                std::map<std::pair<u64, u32>, std::array<double, 3>> sub; // -> core fragments, visible draws, triangles
+                for (size_t i = 0; i < pxc.size(); i++) if (pxc[i]) sub[{recs[i].mesh_key, recs[i].sub}][0] += pxc[i];
+                for (size_t i = 0; i < px0.size(); i++)
+                    if (px0[i]) {
+                        auto it = sub.find({recs[i].mesh_key, recs[i].sub});
+                        if (it == sub.end()) continue;
+                        it->second[1] += 1;
+                        it->second[2] += rec_tris[i];
+                    }
+                const double k = c.pt_frag[0] ? (b.pt_frag[0] - (double)q.pt_frag[0]) / c.pt_frag[0] : 0;
+                for (double rate : {5.4, 1.6, 0.8}) {
+                    double net = 0; int nd = 0, ns = 0;
+                    for (auto &[key, v] : sub) {
+                        const double g = v[0] * k / S * rate - v[1] * 8.5e-3 - v[2] * 11e-6;
+                        if (g > 0) { net += g; nd += (int)v[1]; ns++; }
+                    }
+                    std::printf("acore:     net at %.1f ms/screen, best submeshes only: %.2f ms (%d submeshes, +%d draws)\n", rate, net, ns, nd);
+                }
+            }
+        }
+        std::vector<std::pair<double, u64>> top;
+        for (auto &[k, v] : by_mesh) top.push_back({(double)v.first - (double)v.second, k});
+        std::sort(top.rbegin(), top.rend());
+        for (size_t i = 0; i < top.size() && i < 14; i++) {
+            const char *name = "?";
+            for (PakView *pv : paks.paks) if (const OskPakEntry *e = pv->find(top[i].second)) { name = pv->name(e); break; }
+            const auto &v = by_mesh[top[i].second];
+            std::printf("acore:   saved %.4f of %.4f  %s\n", top[i].first / S, v.first / S, name);
+        }
+        r.core_px = nullptr;
     }
     std::set<std::pair<int, int>> loaded_cells;  // terrain cells drawn at full detail
     // LOD culling of loaded cells (per-triangle centroid test) for the current draw
@@ -663,6 +797,10 @@ struct Viewer {
             else if (lod_mesh || mat.shader_class == OSK_SHADER_LOD) st.vcls = TA_C_LOD;
             else if (prog == P_LIT || prog == P_FOLIAGE || prog == P_LITNM) st.vcls = TA_C_LIT;
         }
+        rec_tris.resize(recs.size() + 1);
+        rec_tris.back() = sm.index_count / 3;
+        if (cur_lod && cur_lod_table && cur_lod <= cur_lod_table->level_count)
+            rec_tris.back() = osk_meshlod_ranges(cur_lod_table)[(cur_lod - 1) * m->submesh_count + si].index_count / 3;
         recs.push_back({cur_mesh_key, si, mat.flags, (int)prog, mat.blend_src, mat.blend_dst, mat.alpha_ref, cur_form});
         if (opt.talpha) {
             float ps = cam.h * 0.5f / cam.tan_y, cp[3] = {cam.pos.x, cam.pos.y, cam.pos.z};
@@ -786,6 +924,10 @@ struct Viewer {
                 st.at_solid = at_never_discards(cur_mesh_key, si, st.tex[0], vs, ib + sm.index_first, sm.index_count,
                                                 sm.vertex_count, mat.alpha_ref, 5);
             }
+            if (opt.at_pass && (opt.at_pass == 1) != st.at_solid) return;
+            // T-ACORE: only plain lit statics (no sway, no near fade, no material animation)
+            if (opt.acore && (opt.acore_foliage || (prog != P_FOLIAGE && !lod_mesh && !(mat.flags & (OSK_MAT_DECAL | OSK_MAT_NO_ZWRITE | OSK_MAT_SHADER_ANIM | OSK_MAT_GLOW)))))
+                st.core = core_mask(mat.diffuse_key, st.tex[0]);
             r.ta_st.at_draws[st.at_solid]++;
             r.ta_st.at_tris[st.at_solid] += sm.index_count / 3;
             if (!st.at_solid) {
@@ -1297,6 +1439,10 @@ int main(int argc, char **argv) {
         else if (a == "--no-blend") vw.opt.blend = false;
         else if (a == "--stats") vw.opt.stats = true;
         else if (a == "--talpha-stats") vw.opt.talpha = true;  // T-ALPHA pixel counters (see flush_alpha_test)
+        else if (a == "--acore-gate") vw.opt.acore = vw.opt.talpha = true; // T-ACORE: opaque-core potential (see acore_gate)
+        else if (a == "--acore-foliage") vw.opt.acore_foliage = true; // also sway / near-fade (FOLIAGE class) materials
+        else if (a == "--acore-margin") vw.opt.acore_margin = atoi(next());
+        else if (a == "--acore-mips") vw.opt.acore_mips = atoi(next());
         else if (a == "--at-order") vw.opt.at_f2b = std::string(next()) == "f2b";
         else if (a == "--atsolid-scan") atsolid_out = next(); // T-ALPHA: write the atsolid.osk sidecar and exit
         else if (a == "--atsolid") atsolid_in = next();       // T-ALPHA: --talpha-stats "never discards" = table entries
@@ -1336,7 +1482,15 @@ int main(int argc, char **argv) {
         const OskAtSolidHeader *h = (const OskAtSolidHeader *)p;
         if (!p || sz < sizeof *h || h->magic != OSK_ATSOLID_MAGIC) { std::fprintf(stderr, "bad --atsolid %s\n", atsolid_in.c_str()); return 1; }
         const OskAtSolidEntry *e = (const OskAtSolidEntry *)(p + h->entry_offset);
-        for (u32 i = 0; i < h->entry_count; i++) vw.at_table[e[i].mesh_key] = e[i].material_mask;
+        u32 stale = 0;
+        for (u32 i = 0; i < h->entry_count; i++) {
+            // the runtime (resource.c at_solid_patch) ignores an entry whose mounted mesh entry differs: so does this
+            const OskPakEntry *me = ho ? overlay.find(e[i].mesh_key) : nullptr;
+            if (!me && hm) me = meshes.find(e[i].mesh_key);
+            if (!me || me->offset != e[i].src_offset || me->size != e[i].src_size) { stale++; continue; }
+            vw.at_table[e[i].mesh_key] = e[i].material_mask;
+        }
+        if (stale) std::printf("atsolid: WARNING %u of %u entries stale (ignored, as on the Vita): rebuild it\n", stale, h->entry_count);
         vw.at_table_on = true;
         std::printf("atsolid: %u meshes from %s\n", h->entry_count, atsolid_in.c_str());
     }
@@ -1465,6 +1619,7 @@ int main(int argc, char **argv) {
     }
     if (vw.opt.grass) vw.draw_grass(r, cam, world_form);
     if (vw.opt.lod) vw.draw_lod(r, cam, world_form, "tamriel");
+    if (vw.opt.acore) { vw.acore_gate(r, cam); return 0; }
     if (vw.opt.talpha) {
         vw.flush_alpha_test(r, cam);
         // T-ALPHA report (HOST): pixel counts of the frame before water / translucent draws, in screens of w*h pixels

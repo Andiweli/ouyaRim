@@ -1490,6 +1490,8 @@ named new field/flag rather than changing existing layouts.
     overlay) on the device. Branch data: `~/OpenSK-Vita-data-talpha/hw_vita2/atsolid.osk` (vita2 staging set: meshes.osk
     357,769,737 B + td1 meshes_lodblk.osk) and `~/OpenSK-Vita-data-talpha/base/atsolid.osk` (`~/OpenSK-Vita-data`,
     the Vita3K set): 286 meshes / 305 materials of 2,461 alpha-tested materials, 6,896 B.
+    T-ACORE (2026-12-10): `scripts/relayout_paks.sh` rebuilds it (a relayout moves the offsets and makes every entry
+    stale); the runtime logs `res: atsolid.osk does not match the mounted mesh paks` once.
   - `shared/include/osk/mesh.h`: `OSK_MAT_AT_SOLID = 1u << 27`, a RUNTIME HINT never stored by the converter. The
     residency layer (`engine/asset/resource.c`, `osk_res_load_atsolid()` at init; app.c mounts `atsolid.osk` when
     present) sets it on listed materials in the payload before `mesh_create`. The residency pass stays
