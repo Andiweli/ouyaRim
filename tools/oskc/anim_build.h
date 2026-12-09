@@ -5,6 +5,8 @@
 #include "hkx.h"
 #include "hkx_bsa.h"
 
+#include <array>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,7 @@ struct AnimBuildOptions {
     bool adaptive_rate = true;       // try 10/15/20 Hz keys and keep the lowest rate within tolerance
     double rate_rot_tol_deg = 0.5;   // body-bone local rotation tolerance for a reduced key rate
     double rate_model_tol = 0.25;    // body-bone model-space position tolerance (units, 1 unit ~ 1.4 cm)
+    u32 extends_clip_bones = 0;      // T-CHARS4: OSKS with OSK_SKEL_F_EXTENDS (bones [0, n) = a base skeleton's)
 };
 
 struct AnimStats {
@@ -72,6 +75,24 @@ bool anim_ref_sample(const u8 *payload, size_t size, double time, RefPose &pose)
 // Model-space positions from a local pose.
 void anim_ref_model_positions(const HkxSkeleton &sk, const RefPose &p, std::vector<double> &pos3);
 
-int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report, const char *list);
+// T-CHARS4: appends the NIF skeleton nodes whose name starts with `prefix` (case-insensitive) and that `sk` lacks
+// (beast tails: skeletonbeast.nif TailBone01..05 on the human skeleton.hkx), parented by NIF parent name, with their
+// NIF bind transform made local. world / parent: NifFile::node_world_by_name / node_parent_by_name. *shared_rot_deg /
+// *shared_trans: largest difference between the NIF and HKX local bind of the bones both have (consistency check).
+// Returns the number of bones added, -1 (and *err) when a node's parent chain never reaches the skeleton.
+int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array<f32, 12>> &world,
+                         const std::map<std::string, std::string> &parent, const std::string &prefix,
+                         double *shared_rot_deg, double *shared_trans, std::string *err);
+
+// Converter line lists. which = "sets": the lines the shared set table (osk/anim_sets.h) needs (skeleton, extend,
+// project, anim); "all": the default list (human / wolf / draugr / dragon wildcard folders) + "sets".
+std::vector<std::string> anim_builtin_lines(const std::string &which);
+
+struct AnimConvertExtra {
+    std::string meshes_bsa;  // "extend" lines read NIF skeletons from here (Skyrim - Meshes.bsa)
+    std::string skip_pak;    // entries whose key this pak already holds are not written (overlay paks)
+};
+int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report, const char *list,
+                 const AnimConvertExtra *extra = nullptr);
 
 }  // namespace oskanim

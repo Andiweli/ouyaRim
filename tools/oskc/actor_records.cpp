@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -110,6 +111,7 @@ struct Npc {
 };
 struct Race {
     std::string skeleton[2];
+    std::string edid;  // T-CHARS4: skeleton census in the report
     f32 height[2] = {1.f, 1.f};
     u32 skin = 0, armor_race = 0;
     std::vector<u32> head_parts[2];
@@ -269,6 +271,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             db.npc[r.form_id] = std::move(n);
         } else if (t == tag("RACE")) {
             Race x;
+            x.edid = d.zstring(tag("EDID"));
             if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 24) {
                 x.height[0] = rdf(s->data + 16);
                 x.height[1] = rdf(s->data + 20);
@@ -382,6 +385,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     // ---- NPC looks (per resolved NPC placed by an ACHR) ----
     TableBuilder look_t(OSK_FOURCC('N', 'P', 'C', 'A'), sizeof(OskRecNpcLook));
     std::unordered_set<u32> look_done;
+    struct CensusRow { u32 placements = 0, tamriel = 0, interior = 0; std::map<std::string, u32> races; };
+    std::map<std::string, CensusRow> census;  // T-CHARS4: skeleton path -> placements
+    u32 creature_picks = 0;                   // T-CHARS4: levelled creature placements resolved per placement
     std::set<std::string> meshes_needed;
     std::unordered_map<u32, std::vector<std::string>> look_paths;
     const char *dbg_env = std::getenv("OSK_ACTOR_DEBUG");
@@ -476,8 +482,14 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         u32 skin = traits->skin ? traits->skin : (rc ? rc->skin : 0);
         for (u32 ad : db.addons_for(skin, L.race)) {
             const Arma &am = db.arma.at(ad);
-            if (am.biped & covered & 0x8Du) continue;  // main slot (head/body/hands/feet) filled by the outfit
-            if (am.biped & 0x1u) continue;  // the skin's head addon: the head comes from FaceGen / head parts below
+            // main slot (head/body/hands/feet) filled by the outfit. T-CHARS4: a whole-body skin addon (body bit set:
+            // draugr 0xD = head|body|hands) only gives way to body armour, not to a helmet
+            if ((am.biped & 0x4u) ? (covered & 0x4u) != 0 : (am.biped & covered & 0x8Du) != 0) continue;
+            // the skin's head addon: the head comes from FaceGen / head parts below. T-CHARS4: only for races with
+            // heads of their own (humanoids); a creature's whole body is one skin ARMA with the head bit set (bear 0x1,
+            // falmer 0x5, draugr / giant 0xD): skipping it left bears, giants, mammoths, falmer... without a body.
+            bool own_head = rc && (!rc->head_parts[sex].empty() || !traits->head_parts.empty());
+            if ((am.biped & 0x1u) && own_head && !(am.biped & 0x4u)) continue;
             add_mesh(db.arma_model(am, sex, L.weight), am.biped, ad);
         }
         std::stable_sort(outfit_addons.begin(), outfit_addons.end(), [](auto &a, auto &b) { return a.second > b.second; });
@@ -528,7 +540,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     // ---- ACHR ----
     TableBuilder achr_t(OSK_FOURCC('A', 'C', 'H', 'R'), sizeof(OskRecActorRef));
     std::map<u32, std::map<u32, std::vector<u32>>> cells;  // world -> (grid key | cell id) -> refs
-    out.placements_csv = "ref,base,npc,world,cell,gx,gy,x,y,z,flags,edid,meshes\n";
+    out.placements_csv = "ref,base,npc,world,cell,gx,gy,x,y,z,flags,edid,race,meshes\n";
     for (const Record *r : achrs) {
         if (!lo.read(*r, d)) continue;
         OskRecActorRef a{};
@@ -576,6 +588,18 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         a.grid_y = (s16)std::floor(a.pos[1] / OSK_CELL_SIZE);
         if (db.lvln.count(a.base)) { a.flags |= OSK_ACTOR_F_LEVELLED; S.achr_levelled++; }
         const Npc *n = db.npc_of(a.base, r->form_id);
+        if (n) { // T-CHARS4: a levelled creature (LvlAnimalForestPredator -> wolf | bear | sabre cat...) is the creature its
+            // traits template picks for this placement; the look used to be built once per base NPC with the first
+            // placement's pick, so every forest predator in the game was the same species
+            bool tpl = false;
+            const Npc *tr = db.follow(n, 0x0001, r->form_id, &tpl);
+            auto ri = tr ? db.race.find(tr->race) : db.race.end();
+            if (tpl && tr != n && ri != db.race.end() && !ri->second.skeleton[0].empty() &&
+                ri->second.skeleton[0].compare(0, 24, "meshes/actors/character/") != 0) {
+                n = tr;
+                creature_picks++;
+            }
+        }
         if (n) {
             a.npc = n->form;
             build_look(*n, r->form_id);
@@ -585,16 +609,51 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
         achr_t.add(r->form_id, a);
         S.achr++;
+        std::string race_edid;
+        { // T-CHARS4: placements per skeleton (and race) for the report
+            std::string sk = "(no look)", rname = "?";
+            if (n) {
+                bool templated = false;
+                const Npc *tr = db.follow(n, 0x0001, r->form_id, &templated);
+                auto ri = db.race.find(tr->race);
+                if (ri != db.race.end()) {
+                    int sx = (tr->flags & 1) ? 1 : 0;
+                    sk = ri->second.skeleton[sx].empty() ? ri->second.skeleton[0] : ri->second.skeleton[sx];
+                    if (sk.empty()) sk = "(race without skeleton)";
+                    rname = ri->second.edid;
+                } else {
+                    sk = "(no race)";
+                }
+            }
+            auto &cs = census[sk];
+            cs.placements++;
+            if (!a.world) cs.interior++;
+            else if (a.world == 0x3C) cs.tamriel++;
+            cs.races[rname]++;
+            race_edid = rname;
+        }
         u32 ck = a.world ? osk_rec_grid_key(a.grid_x, a.grid_y) : a.cell;
         cells[a.world][ck].push_back(r->form_id);
-        appendf(out.placements_csv, "%08X,%08X,%08X,%X,%08X,%d,%d,%.1f,%.1f,%.1f,%u,%s,", r->form_id, a.base, a.npc, a.world,
-                a.cell, a.grid_x, a.grid_y, a.pos[0], a.pos[1], a.pos[2], a.flags, n ? n->edid.c_str() : "");
+        appendf(out.placements_csv, "%08X,%08X,%08X,%X,%08X,%d,%d,%.1f,%.1f,%.1f,%u,%s,%s,", r->form_id, a.base, a.npc, a.world,
+                a.cell, a.grid_x, a.grid_y, a.pos[0], a.pos[1], a.pos[2], a.flags, n ? n->edid.c_str() : "", race_edid.c_str());
         if (n)
             for (const auto &p : look_paths[n->form]) out.placements_csv += p + ";";
         out.placements_csv += "\n";
     }
 
     // ---- payloads ----
+    {
+        std::vector<std::pair<std::string, CensusRow>> rows(census.begin(), census.end());
+        std::stable_sort(rows.begin(), rows.end(), [](auto &x, auto &y) { return x.second.placements > y.second.placements; });
+        appendf(rep, "\n== actor placements per skeleton (T-CHARS4) ==\nlevelled creature placements resolved to their own "
+                     "creature: %u\n", creature_picks);
+        for (auto &rw : rows) {
+            appendf(rep, "%6u  (Tamriel %u, interiors %u)  %s  races:", rw.second.placements, rw.second.tamriel,
+                    rw.second.interior, rw.first.c_str());
+            for (auto &rc : rw.second.races) appendf(rep, " %s=%u", rc.first.c_str(), rc.second);
+            appendf(rep, "\n");
+        }
+    }
     out.payloads.push_back(achr_t.payload(rtab_key(OSK_FOURCC('A', 'C', 'H', 'R')), "records:ACHR"));
     out.payloads.push_back(look_t.payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), "records:NPCA"));
     out.payloads.push_back(arma_t.payload(rtab_key(OSK_FOURCC('A', 'R', 'M', 'A')), "records:ARMA"));

@@ -460,8 +460,14 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
  * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
-/* An actor hostile to the player (aggressive + an enemy faction reaction with a faction the player is in). */
+/* An actor hostile to the player (aggressive + an enemy faction reaction with a faction the player is in, or a
+ * territorial predator: Unaggressive + aggro radius + Brave/Foolhardy, T-CHARS4). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
+/* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
+int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
+/* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
+ * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
+u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);
 typedef struct OskQuestAiStats {
     u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;

@@ -787,6 +787,13 @@ int main(int argc, char **argv) {
             u64 el = osk_time_us() - fs, frame_us = (u64)(g_frame_dt * 1e6f + 0.5f);
             if (el < frame_us) osk_thread_sleep_us((u32)(frame_us - el));
         }
+        if (getenv("OSK_ACTOR_KILL")) { /* T-CHARS4: OSK_ACTOR_KILL=<hex ref>:<frame> kills a loaded actor (dragon air death) */
+            const char *e = getenv("OSK_ACTOR_KILL"), *c = strchr(e, ':');
+            if (c && f == (u32)atoi(c + 1)) {
+                u32 ref = (u32)strtoul(e, NULL, 16);
+                printf("HOST: OSK_ACTOR_KILL %08x at frame %u: %d\n", ref, f, osk_actors_command(ref, OSK_ACTOR_CMD_DIE));
+            }
+        }
         if (getenv("OSK_ACTOR_DUMP") && f == (u32)atoi(getenv("OSK_ACTOR_DUMP"))) { /* loaded actors at frame N */
             OskActorState as[64];
             u32 na = osk_actors_list(as, 64);
@@ -800,6 +807,10 @@ int main(int argc, char **argv) {
                 printf("actor %08x sun_vis %.2f hits %u look yaw %.2f pitch %.2f w %.2f target %08x\n", ai.ref_id,
                        (double)ai.sun_vis, ai.sun_hits, (double)ai.look_yaw, (double)ai.look_pitch, (double)ai.look_w,
                        ai.look_target);
+                printf("actor %08x set %s bones %u meshes %u/%u failed %u unmapped %u mode %u combat %u dead %u speed %.0f "
+                       "hover %.0f dragon %u\n", ai.ref_id, ai.skeleton ? ai.skeleton + (strncmp(ai.skeleton, "meshes/actors/", 14) ? 0 : 14) : "?",
+                       ai.bone_count, ai.meshes_ready, ai.mesh_count, ai.meshes_failed, ai.skin_unmapped, ai.mode, ai.combat,
+                       ai.dead, (double)ai.speed, (double)ai.hover, ai.dragon_state); /* T-CHARS4 */
             }
             const OskActorStats *ast = osk_actors_stats();
             printf("actors: head tracking %u, sun rays %u (total), sun-shaded actors %u\n", ast->head_tracking, ast->sun_rays,

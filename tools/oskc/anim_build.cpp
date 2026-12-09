@@ -3,6 +3,11 @@
 #include "anim_motion.h"
 
 #include "../common/pak_writer.h"
+#include "bsa.h"
+#include "nif.h"
+#include "pak_read.h"
+
+#include <osk/anim_sets.h>
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -15,6 +20,8 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <set>
 #include <sstream>
 
 namespace oskanim {
@@ -92,6 +99,10 @@ std::vector<u8> anim_build_osks(const HkxSkeleton &sk, const AnimBuildOptions &o
     h.bone_stride = (u16)stride;
     h.root_bone = 0;
     h.com_bone = OSK_ANIM_NO_BONE;
+    if (opt.extends_clip_bones && opt.extends_clip_bones < n) {  // T-CHARS4
+        h.flags |= OSK_SKEL_F_EXTENDS;
+        h.clip_bones = (u16)opt.extends_clip_bones;
+    }
     for (u32 i = 0; i < n; i++) {
         if (sk.bones[i] == "NPC Root [Root]") h.root_bone = (u16)i;
         if (sk.bones[i] == "NPC COM [COM ]") h.com_bone = (u16)i;
@@ -610,56 +621,141 @@ static const char *kDefaultList[] = {
     "anim meshes/actors/canine/character assets wolf/skeleton.hkx meshes/actors/canine/animations/*",
     "anim meshes/actors/draugr/character assets/skeleton.hkx meshes/actors/draugr/animations/*",
     "anim meshes/actors/dragon/character assets/skeleton.hkx meshes/actors/dragon/animations/*",
-    // F4: creature locomotion sets (skeleton + behaviour project for root motion + idle/walk/run/turn clips only).
-    // The dog shares the canine clips converted against the wolf skeleton (same rig, same bone count).
-    "skeleton meshes/actors/canine/character assets dog/skeleton.hkx",
-    "skeleton meshes/actors/deer/character assets/skeleton.hkx",
-    "skeleton meshes/actors/horse/character assets/skeleton.hkx",
-    "skeleton meshes/actors/cow/character assets/skeleton.hkx",
-    "skeleton meshes/actors/goat/character assets/skeleton.hkx",
-    "skeleton meshes/actors/ambient/chicken/character assets/skeleton.hkx",
-    "skeleton meshes/actors/ambient/hare/character assets/skeleton.hkx",
-    "skeleton meshes/actors/mudcrab/character assets/skeleton.hkx",
-    "skeleton meshes/actors/troll/character assets/skeleton.hkx",
-    "project meshes/actors/canine/character assets wolf/skeleton.hkx DogProject.txt meshes/actors/canine",
-    "project meshes/actors/deer/character assets/skeleton.hkx DeerProject.txt meshes/actors/deer",
-    "project meshes/actors/horse/character assets/skeleton.hkx HorseProject.txt meshes/actors/horse",
-    "project meshes/actors/cow/character assets/skeleton.hkx HighlandCowProject.txt meshes/actors/cow",
-    "project meshes/actors/goat/character assets/skeleton.hkx GoatProject.txt meshes/actors/goat",
-    "project meshes/actors/ambient/chicken/character assets/skeleton.hkx ChickenProject.txt meshes/actors/ambient/chicken",
-    "project meshes/actors/ambient/hare/character assets/skeleton.hkx HareProject.txt meshes/actors/ambient/hare",
-    "project meshes/actors/mudcrab/character assets/skeleton.hkx MudcrabProject.txt meshes/actors/mudcrab",
-    "project meshes/actors/troll/character assets/skeleton.hkx TrollProject.txt meshes/actors/troll",
-    "anim meshes/actors/deer/character assets/skeleton.hkx meshes/actors/deer/animations/mt_idle.hkx",
-    "anim meshes/actors/deer/character assets/skeleton.hkx meshes/actors/deer/animations/walkforward.hkx",
-    "anim meshes/actors/deer/character assets/skeleton.hkx meshes/actors/deer/animations/runforward.hkx",
-    "anim meshes/actors/deer/character assets/skeleton.hkx meshes/actors/deer/animations/turncannedl90.hkx",
-    "anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle.hkx",
-    "anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/walkforward.hkx",
-    "anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/runforward.hkx",
-    "anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/turncannedl90.hkx",
-    "anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/turncannedr90.hkx",
-    "anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/mt_idle.hkx",
-    "anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/walkforward.hkx",
-    "anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/runforward.hkx",
-    "anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/turncannedl90.hkx",
-    "anim meshes/actors/goat/character assets/skeleton.hkx meshes/actors/goat/animations/mt_idle.hkx",
-    "anim meshes/actors/goat/character assets/skeleton.hkx meshes/actors/goat/animations/walkforward.hkx",
-    "anim meshes/actors/goat/character assets/skeleton.hkx meshes/actors/goat/animations/runforward.hkx",
-    "anim meshes/actors/ambient/chicken/character assets/skeleton.hkx meshes/actors/ambient/chicken/animations/mt_idle.hkx",
-    "anim meshes/actors/ambient/chicken/character assets/skeleton.hkx meshes/actors/ambient/chicken/animations/walkforward.hkx",
-    "anim meshes/actors/ambient/chicken/character assets/skeleton.hkx meshes/actors/ambient/chicken/animations/runforward.hkx",
-    "anim meshes/actors/ambient/hare/character assets/skeleton.hkx meshes/actors/ambient/hare/animations/mt_idle.hkx",
-    "anim meshes/actors/ambient/hare/character assets/skeleton.hkx meshes/actors/ambient/hare/animations/walkforward.hkx",
-    "anim meshes/actors/ambient/hare/character assets/skeleton.hkx meshes/actors/ambient/hare/animations/runforward.hkx",
-    "anim meshes/actors/mudcrab/character assets/skeleton.hkx meshes/actors/mudcrab/animations/mainidle.hkx",
-    "anim meshes/actors/mudcrab/character assets/skeleton.hkx meshes/actors/mudcrab/animations/forward_walk.hkx",
-    "anim meshes/actors/mudcrab/character assets/skeleton.hkx meshes/actors/mudcrab/animations/forward_run.hkx",
-    "anim meshes/actors/mudcrab/character assets/skeleton.hkx meshes/actors/mudcrab/animations/turnleft90.hkx",
-    "anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/mtidle_standing.hkx",
-    "anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/mtwalkforward.hkx",
-    "anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/mtrunforward.hkx",
+    // F4 creature sets and everything else per skeleton: generated from osk/anim_sets.h (anim_builtin_lines)
 };
+
+// ---- T-CHARS4: extended skeletons + the set table's converter lines ------------------------------
+static void mat_inv34(const f32 *m, double *o) {  // general 3x4 affine inverse (column vectors)
+    double a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+    double A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    double det = a * A + b * B + c * C;
+    if (std::fabs(det) < 1e-20) det = 1e-20;
+    double r[9] = {A / det, -(b * i - c * h) / det, (b * f - c * e) / det,
+                   B / det, (a * i - c * g) / det, -(a * f - c * d) / det,
+                   C / det, -(a * h - b * g) / det, (a * e - b * d) / det};
+    for (int k = 0; k < 3; k++) {
+        o[k * 4 + 0] = r[k * 3 + 0], o[k * 4 + 1] = r[k * 3 + 1], o[k * 4 + 2] = r[k * 3 + 2];
+        o[k * 4 + 3] = -(r[k * 3 + 0] * m[3] + r[k * 3 + 1] * m[7] + r[k * 3 + 2] * m[11]);
+    }
+}
+
+// local = inv(parent) * child; rotation part normalised to a quaternion (x y z w), uniform scale kept apart.
+static void local_qs(const f32 *pw, const f32 *cw, HkxQs &out) {
+    double ip[12], l[12];
+    mat_inv34(pw, ip);
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) l[r * 4 + c] = ip[r * 4 + 0] * cw[0 * 4 + c] + ip[r * 4 + 1] * cw[1 * 4 + c] + ip[r * 4 + 2] * cw[2 * 4 + c];
+        l[r * 4 + 3] = ip[r * 4 + 0] * cw[3] + ip[r * 4 + 1] * cw[7] + ip[r * 4 + 2] * cw[11] + ip[r * 4 + 3];
+    }
+    double sc = std::cbrt(std::max(1e-12, std::fabs(l[0] * (l[5] * l[10] - l[6] * l[9]) - l[1] * (l[4] * l[10] - l[6] * l[8]) +
+                                                    l[2] * (l[4] * l[9] - l[5] * l[8]))));
+    double m00 = l[0] / sc, m01 = l[1] / sc, m02 = l[2] / sc, m10 = l[4] / sc, m11 = l[5] / sc, m12 = l[6] / sc,
+           m20 = l[8] / sc, m21 = l[9] / sc, m22 = l[10] / sc;
+    double q[4], tr = m00 + m11 + m22;
+    if (tr > 0) {
+        double S = std::sqrt(tr + 1.0) * 2;
+        q[3] = 0.25 * S, q[0] = (m21 - m12) / S, q[1] = (m02 - m20) / S, q[2] = (m10 - m01) / S;
+    } else if (m00 > m11 && m00 > m22) {
+        double S = std::sqrt(1.0 + m00 - m11 - m22) * 2;
+        q[3] = (m21 - m12) / S, q[0] = 0.25 * S, q[1] = (m01 + m10) / S, q[2] = (m02 + m20) / S;
+    } else if (m11 > m22) {
+        double S = std::sqrt(1.0 + m11 - m00 - m22) * 2;
+        q[3] = (m02 - m20) / S, q[0] = (m01 + m10) / S, q[1] = 0.25 * S, q[2] = (m12 + m21) / S;
+    } else {
+        double S = std::sqrt(1.0 + m22 - m00 - m11) * 2;
+        q[3] = (m10 - m01) / S, q[0] = (m02 + m20) / S, q[1] = (m12 + m21) / S, q[2] = 0.25 * S;
+    }
+    qnorm(q);
+    for (int k = 0; k < 4; k++) out.q[k] = (f32)q[k];
+    for (int k = 0; k < 3; k++) out.t[k] = (f32)l[k * 4 + 3], out.s[k] = (f32)sc;
+}
+
+static bool iprefix(const std::string &s, const std::string &p) {
+    if (s.size() < p.size()) return false;
+    for (size_t i = 0; i < p.size(); i++)
+        if (std::tolower((unsigned char)s[i]) != std::tolower((unsigned char)p[i])) return false;
+    return true;
+}
+
+int anim_extend_skeleton(HkxSkeleton &sk, const std::map<std::string, std::array<f32, 12>> &world,
+                         const std::map<std::string, std::string> &parent, const std::string &prefix,
+                         double *shared_rot_deg, double *shared_trans, std::string *err) {
+    std::map<std::string, int> idx;
+    for (size_t i = 0; i < sk.bones.size(); i++) idx[sk.bones[i]] = (int)i;
+    double mr = 0, mt = 0;
+    for (size_t i = 0; i < sk.bones.size(); i++) {  // consistency: NIF local bind vs HKX bind of the shared bones
+        if (sk.parents[i] < 0) continue;
+        auto cw = world.find(sk.bones[i]), pw = world.find(sk.bones[(size_t)sk.parents[i]]);
+        if (cw == world.end() || pw == world.end()) continue;
+        HkxQs l;
+        local_qs(pw->second.data(), cw->second.data(), l);
+        double a[4] = {l.q[0], l.q[1], l.q[2], l.q[3]}, b[4] = {sk.ref_pose[i].q[0], sk.ref_pose[i].q[1], sk.ref_pose[i].q[2], sk.ref_pose[i].q[3]};
+        qnorm(b);
+        mr = std::max(mr, qangle_deg(a, b));
+        double d = 0;
+        for (int k = 0; k < 3; k++) d += (l.t[k] - sk.ref_pose[i].t[k]) * (double)(l.t[k] - sk.ref_pose[i].t[k]);
+        mt = std::max(mt, std::sqrt(d));
+    }
+    if (shared_rot_deg) *shared_rot_deg = mr;
+    if (shared_trans) *shared_trans = mt;
+    std::vector<std::string> todo;
+    for (auto &w : world)
+        if (iprefix(w.first, prefix) && !idx.count(w.first)) todo.push_back(w.first);
+    int added = 0;
+    for (bool progress = true; progress && !todo.empty();) {
+        progress = false;
+        for (size_t k = 0; k < todo.size();) {
+            auto pi = parent.find(todo[k]);
+            auto pidx = pi == parent.end() ? idx.end() : idx.find(pi->second);
+            if (pidx == idx.end()) { k++; continue; }
+            HkxQs l;
+            local_qs(world.at(pi->second).data(), world.at(todo[k]).data(), l);
+            idx[todo[k]] = (int)sk.bones.size();
+            sk.bones.push_back(todo[k]);
+            sk.parents.push_back((s16)pidx->second);
+            sk.ref_pose.push_back(l);
+            todo.erase(todo.begin() + (long)k);
+            added++;
+            progress = true;
+        }
+    }
+    if (!todo.empty()) {
+        if (err) *err = "node " + todo[0] + ": parent chain does not reach the skeleton";
+        return -1;
+    }
+    return added;
+}
+
+std::vector<std::string> anim_builtin_lines(const std::string &which) {
+    std::vector<std::string> out, sk, pr, an;
+    std::set<std::string> seen;
+    auto push = [&](std::vector<std::string> &v, const std::string &l) {
+        if (seen.insert(l).second) v.push_back(l);
+    };
+    if (which == "all")
+        for (const char *l : kDefaultList) push(out, l);
+    for (unsigned i = 0; i < OSK_ANIM_SET_COUNT; i++) {
+        const OskAnimSetDesc &d = kOskAnimSets[i];
+        std::string cs = d.clip_skeleton ? d.clip_skeleton : d.skeleton;
+        push(sk, "skeleton " + cs);
+        if (d.ext_nif) push(sk, "extend " + std::string(d.skeleton) + "|" + cs + "|" + d.ext_nif + "|" + d.ext_prefix);
+        else if (d.clip_skeleton) push(sk, std::string("skeleton ") + d.skeleton);
+        if (d.project) push(pr, "project " + cs + " " + d.project + " " + d.project_dir);
+        const char *const *lists[] = {d.idle, d.walk, d.run, d.attack, d.stagger, d.death};
+        const int n[] = {3, 3, 2, 2, 2, 2};
+        for (int l = 0; l < 6; l++)
+            for (int k = 0; k < n[l] && lists[l][k]; k++) push(an, "anim " + cs + " " + lists[l][k]);
+        if (d.turn_l) push(an, "anim " + cs + " " + d.turn_l);
+        if (d.turn_r) push(an, "anim " + cs + " " + d.turn_r);
+    }
+    const char *dragon[] = {OSK_DRAGON_CLIP_GROUND_IDLE, OSK_DRAGON_CLIP_GROUND_WALK, OSK_DRAGON_CLIP_LAND, OSK_DRAGON_CLIP_TAKEOFF,
+                            OSK_DRAGON_CLIP_INHALE, OSK_DRAGON_CLIP_BREATH, OSK_DRAGON_CLIP_HOVER_INHALE,
+                            OSK_DRAGON_CLIP_HOVER_BREATH, OSK_DRAGON_CLIP_TAILWHIP, OSK_DRAGON_CLIP_DEATH_AIR,
+                            OSK_DRAGON_CLIP_BLEEDOUT};
+    for (const char *c : dragon) push(an, std::string("anim meshes/actors/dragon/character assets/skeleton.hkx ") + c);
+    for (auto *v : {&sk, &pr, &an}) out.insert(out.end(), v->begin(), v->end());
+    return out;
+}
 
 namespace {
 struct SkelEntry {
@@ -727,7 +823,8 @@ static bool load_pack(const HkxBsa &bsa, const std::string &path, HkxPack &pk, s
     return pk.parse(std::move(d), err);
 }
 
-int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path, const char *list_path) {
+int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path, const char *list_path,
+                 const AnimConvertExtra *extra) {
     std::vector<std::string> lines;
     if (list_path) {
         std::ifstream in(list_path);
@@ -735,8 +832,17 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
         while (std::getline(in, l))
             if (!l.empty() && l[0] != '#') lines.push_back(l);
     } else {
-        for (const char *l : kDefaultList) lines.push_back(l);
+        lines = anim_builtin_lines("all");
     }
+    // T-CHARS4: overlay paks skip what the base pak already holds; "extend" lines read NIF skeletons
+    std::set<u64> skip;
+    if (extra && !extra->skip_pak.empty()) {
+        oska::PakReader base;
+        std::string e;
+        if (!base.open(extra->skip_pak, &e)) { std::fprintf(stderr, "cannot read %s: %s\n", extra->skip_pak.c_str(), e.c_str()); return 1; }
+        for (auto &en : base.entries()) skip.insert(en.key);
+    }
+    std::unique_ptr<oska::BsaArchive> meshes;
     AnimBuildOptions opt;
     osk::PakWriter pak;
     if (!pak.open(out_pak)) { std::fprintf(stderr, "cannot write %s\n", out_pak); return 1; }
@@ -765,6 +871,52 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
         std::string rest;
         std::getline(ls, rest);
         while (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+        if (kind == "extend") {  // T-CHARS4: "extend <out .hkx>|<base .hkx>|<skeleton .nif>|<bone name prefix>"
+            std::vector<std::string> f;
+            for (size_t a = 0, b; a <= rest.size(); a = b + 1) {
+                b = rest.find('|', a);
+                if (b == std::string::npos) b = rest.size();
+                f.push_back(rest.substr(a, b - a));
+            }
+            if (f.size() != 4) { fails << "extend: bad line " << rest << "\n"; n_fail++; continue; }
+            std::string outp = hkx_norm_path(f[0]), basep = hkx_norm_path(f[1]), nifp = hkx_norm_path(f[2]), err;
+            auto bi = skels.find(basep);
+            if (bi == skels.end()) { fails << "extend " << outp << ": base " << basep << " not loaded\n"; n_fail++; continue; }
+            if (!meshes) {
+                meshes.reset(new oska::BsaArchive);
+                if (!extra || extra->meshes_bsa.empty() || !meshes->open(extra->meshes_bsa)) {
+                    fails << "extend " << outp << ": no meshes archive (--meshes)\n";
+                    n_fail++;
+                    meshes.reset();
+                    continue;
+                }
+            }
+            const oska::BsaFile *nf = meshes->find(nifp);
+            std::vector<u8> nd;
+            oska::NifFile nfile;
+            oska::NifParseOptions po;
+            po.node_worlds = true;
+            if (!nf || !meshes->extract(*nf, nd, &err) || !oska::nif_parse(nd.data(), nd.size(), po, nfile, err)) {
+                fails << "extend " << outp << ": " << nifp << ": " << (err.empty() ? "not in archive" : err) << "\n";
+                n_fail++;
+                continue;
+            }
+            SkelEntry e{bi->second.sk, osk_path_key(outp.c_str()), outp};
+            double dr = 0, dt = 0;
+            int added = anim_extend_skeleton(e.sk, nfile.node_world_by_name, nfile.node_parent_by_name, f[3], &dr, &dt, &err);
+            if (added <= 0) { fails << "extend " << outp << ": " << (added < 0 ? err : "no bones added") << "\n"; n_fail++; continue; }
+            AnimBuildOptions eo = opt;
+            eo.extends_clip_bones = (u32)bi->second.sk.bones.size();
+            std::vector<u8> pl = anim_build_osks(e.sk, eo);
+            if (!skip.count(e.key)) pak.add(e.key, OSK_ASSET_SKELETON, pl.data(), pl.size(), outp);
+            char buf[512];
+            std::snprintf(buf, sizeof buf, "- %s: %s + %d bones of %s (%zu bones, clips of the first %zu), NIF vs HKX bind of "
+                          "shared bones: max %.3f deg, %.3f units, OSKS %zu bytes\n", outp.c_str(), basep.c_str(), added,
+                          nifp.c_str(), e.sk.bones.size(), bi->second.sk.bones.size(), dr, dt, pl.size());
+            rep << buf;
+            skels[outp] = std::move(e);
+            continue;
+        }
         if (kind == "skeleton") {
             std::string path = hkx_norm_path(rest), err;
             HkxPack pk;
@@ -776,8 +928,9 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             }
             const HkxSkeleton *s = anim_pick_skeleton(sks);
             SkelEntry e{*s, osk_path_key(path.c_str()), path};
+            if (skels.count(path)) continue;  // listed twice
             std::vector<u8> pl = anim_build_osks(e.sk, opt);
-            pak.add(e.key, OSK_ASSET_SKELETON, pl.data(), pl.size(), path);
+            if (!skip.count(e.key)) pak.add(e.key, OSK_ASSET_SKELETON, pl.data(), pl.size(), path);
             char buf[512];
             std::snprintf(buf, sizeof buf, "- %s: skeleton '%s', %zu bones (file has %zu skeletons), OSKS %zu bytes\n",
                           path.c_str(), s->name.c_str(), s->bones.size(), sks.size(), pl.size());
@@ -828,7 +981,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
         std::vector<double> &ps = per_set[pat];
         if (ps.empty()) ps.assign(10, 0.0);
         for (auto &path : files) {
-            if (pak.contains(osk_path_key(path.c_str()))) { n_skip++; continue; }
+            if (pak.contains(osk_path_key(path.c_str())) || skip.count(osk_path_key(path.c_str()))) { n_skip++; continue; }
             std::string err;
             HkxPack pk;
             size_t src = 0;

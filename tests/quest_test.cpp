@@ -44,6 +44,9 @@ enum : u32 {
     QUEST = 0xA00, GLOBV = 0xA10, GLOBC = 0xA11, NPC = 0xA20, KW = 0xA30, LCRT = 0xA31, LOC = 0xA40, FACTN = 0xA50,
     WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70,
     NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
+    // T-CHARS4 hostility: predator (Unaggressive + aggro radius + Foolhardy), deer (same, Cowardly), bandit (Very
+    // Aggressive), a creature that takes its AI data from the predator (TPLT, ACBS template flag 0x10)
+    NPC_WOLF = 0xA22, NPC_DEER = 0xA23, NPC_RAIDER = 0xA24, NPC_TPL_WOLF = 0xA25, NPC_TPL_STATS = 0xA26,
     // Q3: the game clock globals (Skyrim.esm form ids and record values)
     G_YEAR = 0x35, G_MONTH = 0x36, G_DAY = 0x37, G_HOUR = 0x38, G_DAYS = 0x39, G_TIMESCALE = 0x3A
 };
@@ -159,6 +162,12 @@ static Bytes vmad_quest() {
     return b;
 }
 
+static Bytes acbs_tpl(u16 template_flags) {  // ACBS: 24 bytes, template flags @18
+    Bytes b(24, 0);
+    std::memcpy(&b[18], &template_flags, 2);
+    return b;
+}
+
 static Bytes make_plugin() {
     Bytes glob = group(label_tag("GLOB"), 0,
                        cat({record("GLOB", 0, GLOBV, cat({sub("EDID", zs("MyGlobal")), sub("FNAM", Bytes{'s'}), sub("FLTV", pod(5.f))})),
@@ -175,7 +184,15 @@ static Bytes make_plugin() {
                       cat({record("NPC_", 0, NPC, cat({sub("EDID", zs("BanditChief")), sub("FULL", zs("Bandit Chief")),
                                                        sub("KWDA", pod((u32)KW)), sub("KSIZ", pod((u32)1))})),
                            // Q3: the traits NPC_ a leveled actor resolves to (game: osk_actors_traits_npc)
-                           record("NPC_", 0, NPC_TRAITS, cat({sub("EDID", zs("BanditTraits")), sub("VTCK", pod((u32)VTYP_A))}))}));
+                           record("NPC_", 0, NPC_TRAITS, cat({sub("EDID", zs("BanditTraits")), sub("VTCK", pod((u32)VTYP_A))})),
+                           // T-CHARS4: AIDT aggression, confidence, energy, morality, mood, assistance, aggro-radius flag
+                           record("NPC_", 0, NPC_WOLF, cat({sub("EDID", zs("EncWolf")), sub("AIDT", Bytes{0, 4, 50, 3, 0, 2, 1, 0})})),
+                           record("NPC_", 0, NPC_DEER, cat({sub("EDID", zs("EncDeer")), sub("AIDT", Bytes{0, 0, 50, 3, 0, 0, 1, 0})})),
+                           record("NPC_", 0, NPC_RAIDER, cat({sub("EDID", zs("Raider")), sub("AIDT", Bytes{2, 3, 50, 0, 0, 1, 0, 0})})),
+                           record("NPC_", 0, NPC_TPL_WOLF, cat({sub("EDID", zs("LvlWolf")), sub("ACBS", acbs_tpl(0x10)),
+                                                                sub("TPLT", pod((u32)NPC_WOLF)), sub("AIDT", Bytes(8, 0))})),
+                           record("NPC_", 0, NPC_TPL_STATS, cat({sub("EDID", zs("LvlWolfStats")), sub("ACBS", acbs_tpl(0x02)),
+                                                                 sub("TPLT", pod((u32)NPC_WOLF)), sub("AIDT", Bytes(8, 0))}))}));
     Bytes vtyp = group(label_tag("VTYP"), 0, record("VTYP", 0, VTYP_A, sub("EDID", zs("MaleBandit"))));
     Bytes lcsr = cat({pod((u32)LCRT), pod((u32)REF_MARKER), pod((u32)0x3C), pod((s16)0), pod((s16)0)});
     Bytes lctn = group(label_tag("LCTN"), 0,
@@ -530,10 +547,23 @@ static void test_runtime(Env &e) {
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == 0);
 }
 
+// T-CHARS4: who attacks the player on sight (osk_quest_actor_hostile_as with the actor's own NPC_)
+static void test_hostility(Env &e) {
+    const u32 ref = ACHR_BOSS;  // any live placed ref; the NPC_ is given
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // territorial predator
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_DEER) == 0);       // cowardly: flees, never attacks
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_RAIDER) == 1);     // Very Aggressive
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TPL_WOLF) == 1);   // AI data from the template (flag 0x10)
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TPL_STATS) == 0);  // template for stats only: own AI (Unaggressive)
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TRAITS) == 0);     // no AIDT
+    CHECK(osk_quest_actor_hostile_as(e.qs, 0x14, NPC_WOLF) == 0);      // never the player
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
     test_tables(e);
+    test_hostility(e);
     test_runtime(e);
     test_q3(e);
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }

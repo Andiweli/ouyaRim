@@ -1098,6 +1098,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_default_config(&ac);
         ac.data_root = A.cfg.data_root;
         ac.world_form_id = A.cfg.world_form_id;
+        ac.eager_sets = getenv("OSK_ACTOR_EAGER_SETS") != NULL; /* T-CHARS4 HOST: load + log every creature set at init */
         osk_actors_init(&ac);
         { /* T-CHARS3 A/B: "<data_root>actor_sun_off" or "ux0:data/opensk/actor_sun_off.txt" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
             char path[512];
@@ -1153,6 +1154,8 @@ static struct {
     f32 enemy_t;
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
+    u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
+    u32 breath_hits, dragon_souls;
     u8 swing_hit[64];
     u32 swing_ref[64], swing_n;
     f32 hilt_prev[3], tip_prev[3];
@@ -1181,6 +1184,7 @@ static struct {
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
+static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
 static void cb_apply_skills(void);
 static const char *items_prompt(void);                              /* I1 (items section) */
@@ -1277,6 +1281,7 @@ static void combat_init(void) {
     bc.data_root = A.cfg.data_root;
     osk_body_init(&bc);
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    osk_actors_set_dragon_callback(cb_dragon, NULL);
     char path[512], buf[64];
     OskFile f;
     snprintf(path, sizeof path, "%sautocombat.txt", A.cfg.data_root);
@@ -1356,10 +1361,17 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     f32 h = have_n ? (f32)n.health + (f32)n.health_offset : 50.f;
     if (h < 10.f && have_r) h = r.start_health + (have_n ? (f32)n.health_offset : 0.f);
     if (h < 10.f) h = 50.f;
+    { /* T-CHARS4 HOST tests: OSK_NPC_HEALTH_MUL=0.1 shortens fights (a 565-health dragon vs a 7-damage sword) */
+        const char *e = getenv("OSK_NPC_HEALTH_MUL");
+        if (e && atof(e) > 0.0) h *= (f32)atof(e);
+    }
     osk_av_init(&c->av, h, have_n ? (f32)n.magicka : 50.f, have_n && n.stamina ? (f32)n.stamina : 50.f);
     c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
     c->attack.skill = have_n ? (f32)n.skill_values[0] : 15.f;
-    c->reach = (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
+    /* RACE DATA unarmed reach is in game units (WolfRace 64), not a fCombatDistance multiplier like WEAP reach
+     * (T-CHARS4: creatures have no ATTA weapon, so 64 * 141 = 9024 units made wolves "attack" from 500 units away) */
+    c->reach = have_r && r.unarmed_reach > 4.f ? r.unarmed_reach
+               : (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
     if (CB.atta.ok) {
         OskRecList l;
         u32 e[4 * 4];
@@ -1401,7 +1413,8 @@ static void cb_npc_hit_player(void *user, u32 ref) {
         if (CB.cap_ref[i] != ref) continue;
         const f32 *p = CB.caps[i].feet;
         f32 dx = A.player.pos[0] - p[0], dy = A.player.pos[1] - p[1];
-        if (dx * dx + dy * dy > (c->reach + 60.f) * (c->reach + 60.f) || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
+        f32 rr = c->reach + CB.caps[i].radius + 60.f; /* T-CHARS4: from the body surface (a dragon's root is mid-body) */
+        if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
         OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
         /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
          * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
@@ -1411,6 +1424,54 @@ static void cb_npc_hit_player(void *user, u32 ref) {
                  (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
         return;
     }
+}
+
+/* T-CHARS4: dragon fight events. Fire breath: every 0.25 s tick hits the player inside a 17-degree cone within 2000
+ * units of the mouth for 3 raw damage [ASSUMED: Skyrim's dragon FireBreath spells scale with the dragon; ~12/s here,
+ * reduced by armour]. Land / takeoff / crash reach the dragon's scripts as their animation events (DragonActorScript
+ * registers DragonLandEffect, DragonTakeoffEffect, flightCrashLandStart). */
+static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]) {
+    (void)user;
+    OskQuestSys *qs = osk_quest_app_sys();
+    const char *anim = NULL;
+    switch (ev) {
+    case OSK_DRAGON_EV_BREATH_TICK: {
+        const OskCombatant *c = osk_combatant_get(ref);
+        if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
+        f32 to[3] = {A.player.pos[0] - pos[0], A.player.pos[1] - pos[1], A.player.pos[2] + 90.f - pos[2]};
+        f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+        if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return; /* cos 17 deg */
+        OskHit h;
+        memset(&h, 0, sizeof h);
+        h.weapon_damage = 3.f;
+        h.npc_attacker = 1;
+        OskHitResult r = osk_pcombat_take_hit(&CB.pc, &h, pos, &A.player, &CB.gmst);
+        if ((CB.breath_hits++ % 4u) == 0)
+            OSK_LOGI("combat: dragon %08x fire breath hits player: %.1f taken -> health %.0f%s", (unsigned)ref, (double)r.damage,
+                     (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
+        return;
+    }
+    case OSK_DRAGON_EV_BREATH: OSK_LOGI("combat: dragon %08x breathes fire", (unsigned)ref); return;
+    case OSK_DRAGON_EV_TAKEOFF: anim = "DragonTakeoffEffect"; break;
+    case OSK_DRAGON_EV_LAND: anim = "DragonLandEffect"; break;
+    case OSK_DRAGON_EV_CRASH: anim = "flightCrashLandStart"; break;
+    case OSK_DRAGON_EV_SOUL:
+        CB.dragon_souls++;
+        OSK_LOGI("combat: dragon %08x soul absorbed (%u this session)", (unsigned)ref, CB.dragon_souls);
+        osk_hud_message(&CB.hud, "Dragon soul absorbed");
+        /* MQKillDragonScript.DeathSequence ends with "if !MQ104.GetStageDone(90) && MQ104.IsRunning(): SetStage(90)";
+         * the dragon's DragonActorScript (base NPC_ VMAD) is not bound to the placed ref here, so the absorb step that
+         * Dragon Rising waits for is applied on the engine's soul event (idempotent if the script ran). */
+        if (qs && osk_quest_is_running(qs, 0x2610Cu) && !osk_quest_stage_done(qs, 0x2610Cu, 90)) {
+            int ok = osk_quest_set_stage(qs, 0x2610Cu, 90);
+            OSK_LOGI("combat: MQ104 stage 90 (dragon soul absorbed): %s", ok ? "set" : "refused");
+        }
+        return;
+    default: return;
+    }
+    u32 n = qs ? osk_quest_anim_event(qs, ref, anim) : 0;
+    OSK_LOGI("combat: dragon %08x %s at %.0f %.0f %.0f (%u script receivers)", (unsigned)ref, anim, (double)pos[0], (double)pos[1],
+             (double)pos[2], n);
 }
 
 /* Capsules of loaded actors from their model-space bone origins (height = highest bone, radius = widest). */
@@ -1425,6 +1486,7 @@ static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors
         c->radius = as[i].cap_radius;
         c->height = as[i].cap_height;
         c->id = as[i].npc_id;
+        CB.cap_dragon[CB.cap_n] = as[i].dragon != 0;
         CB.cap_ref[CB.cap_n++] = as[i].ref_id;
         OskCombatant *cb = cb_register(as[i].ref_id, as[i].npc_id);
         if (cb && as[i].dead) cb->flags |= OSK_CBT_F_DEAD; /* respawned dead */
@@ -1521,7 +1583,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     A.camera.pitch = -0.1f;
     f32 d = sqrtf(bd);
     if (CB.cap_ref[best] != CB.auto_ref || d < CB.auto_best - 20.f) CB.auto_ref = CB.cap_ref[best], CB.auto_best = d, CB.auto_stuck = 0.f;
-    else if ((CB.auto_stuck += dt) > 4.f && d > osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f) { /* unreachable: next one */
+    else if ((CB.auto_stuck += dt) > 4.f && d > osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f + CB.caps[best].radius &&
+             !CB.cap_dragon[best]) { /* unreachable: next one (T-CHARS4: a circling dragon comes back down) */
         CB.auto_skip[CB.auto_skip_n++ % 8] = CB.auto_ref;
         CB.auto_ref = 0;
         return;
@@ -1721,12 +1784,18 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         int alive = !(c->flags & OSK_CBT_F_DEAD);
         if (alive && !(c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
-            if (qs && osk_quest_actor_hostile(qs, c->ref_id)) c->flags |= OSK_CBT_F_HOSTILE;
+            if (qs && osk_quest_actor_hostile_as(qs, c->ref_id, CB.caps[i].id)) c->flags |= OSK_CBT_F_HOSTILE;
         }
+        /* T-CHARS4: dragons spot the player from the air: 4096 units to start, 9000 to keep fighting [ASSUMED] */
+        f32 eng = CB.cap_dragon[i] ? 4096.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam &&
-                     (d < 1024.f || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < 3000.f));
+                     (d < eng || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < keep));
         if (engage) {
-            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
+            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) {
+                quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
+                OSK_LOGI("combat: %08x reach %.0f radius %.0f dist %.0f dmg %.1f hp %.0f", (unsigned)c->ref_id, (double)c->reach,
+                         (double)CB.caps[i].radius, (double)d, (double)c->attack.weapon_damage, (double)c->av.cur[0]);
+            }
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
             osk_actors_set_combat_target(c->ref_id, A.player.pos, c->reach * 0.8f + CB.caps[i].radius);

@@ -51,6 +51,7 @@ typedef struct OskActorConfig {
     f32 event_radius;        /* anim events (footsteps) are dispatched for actors closer than this (default 2048) */
     int start_day_of_week;   /* day of week of GameDaysPassed 0 (0 Sundas..6 Loredas; default 0, unverified) */
     int run_conditional_packages; /* 0 (default): skip packages with conditions (not evaluated yet) */
+    int eager_sets;          /* T-CHARS4: 1 = load every creature animation set at init (tests); 0 (default): on demand */
 } OskActorConfig;
 
 /* T-ACTLOD: far actors (projected height under px) skip eye and translucent submeshes (eyes, lashes, blended hair
@@ -106,6 +107,11 @@ typedef struct OskActorStats {
     u32 sun_rays;            /* sun-visibility collision rays since init */
     u32 sun_shaded;          /* visible exterior actors drawn with less than full sun last build */
     u32 head_tracking;       /* actors whose head / neck turned towards a look-at target last update */
+    /* T-CHARS4: creature / beast animation sets (osk/anim_sets.h); creature sets load on demand */
+    u32 sets_on_demand;      /* on-demand sets resident now */
+    u32 sets_on_demand_kb;   /* their skeleton + clip memory */
+    u32 set_loads, set_unloads; /* on-demand loads started / sets dropped since init */
+    u32 dragon_breaths, dragon_landings, dragon_souls; /* T-CHARS4 dragon fight events since init */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -164,6 +170,13 @@ typedef struct OskActorInfo {
     f32 sun_vis;             /* T-CHARS3: eased sun visibility 0..1 (1 = sunlit; interiors 1) */
     f32 look_yaw, look_pitch, look_w; /* T-CHARS3: current head-tracking angles (rad, body-relative) and weight */
     u32 look_target;         /* T-CHARS3: head-tracking target ref (0x14 = player, 0 = none / a point) */
+    const char *skeleton;    /* T-CHARS4: animation set skeleton (.hkx path, osk/anim_sets.h) */
+    u32 skin_unmapped;       /* T-CHARS4: mesh bones of its ready skins not found in the skeleton (bound to the root) */
+    f32 hover;               /* T-CHARS4: height kept above the ground (floating / swimming creatures) */
+    u32 dragon_state;        /* T-CHARS4: dragon fight state: 0 none (ground idle / quest flight), 1 patrol (circling its
+                                spawn point), 2 takeoff, 3 circling the target, 4 hover breath, 5 approach, 6 landing,
+                                7 ground fight, 8 ground breath, 9 bite, 10 falling (killed in the air), 11 dead,
+                                12 soul absorbed */
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
 
@@ -197,6 +210,13 @@ int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
+/* T-CHARS4 dragon fight events (OSK_ASET_DRAGON sets; see dragon_behave in actor.c). pos: BREATH_TICK = mouth (breath
+ * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit), SOUL = towards the player. Bites
+ * use the attack callback. Main thread, during osk_actors_update. */
+enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH = 3, OSK_DRAGON_EV_BREATH_TICK = 4,
+       OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6 };
+typedef void (*OskActorDragonFn)(void *user, u32 ref_id, u32 event, const f32 pos[3], const f32 dir[3]);
+void osk_actors_set_dragon_callback(OskActorDragonFn fn, void *user);
 /* Forgets killed actors and clears combat state (debug / new game). */
 void osk_actors_revive_all(void);
 
@@ -242,6 +262,8 @@ typedef struct OskActorState {
     f32 cap_radius, cap_height; /* body capsule (loaded actors with a pose, else 0) */
     u32 world, cell;         /* location (world != 0: exterior) */
     u8 loaded, dead, combat, talking; /* combat: see OskActorInfo.combat */
+    u8 dragon;               /* T-CHARS4: 0 not a dragon, else its fight state (OskActorInfo.dragon_state; 255 = none yet) */
+    u8 pad_st[3];
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first
