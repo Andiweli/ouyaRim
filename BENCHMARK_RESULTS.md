@@ -5947,3 +5947,40 @@ scripts/vita_auto.sh --no-build --no-routes --file "gpu_matrix.txt=$(cat bench/m
 scripts/vita_auto.sh --no-build --no-matrix --no-routes --file intro.txt=300 \
     --file shots.txt="3000 4200 5100 5700 6300" --tag glitch3_cart
 ```
+
+## 2026-12-10 — T-QUEST6: the whole main quest in the app, remaining shouts, skill-use XP (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest6/` holds links only, with no new paks and no converter change.
+What changed: docs/quest/README.md "T-QUEST6".
+
+**Main-quest chain, HOST.** `bench/script/quest_census.py --chain MQ101,…,MQ305` (osk-quest-replay, --walk-speakers,
+one save carried through all 18 quests). Branch tip 6418956 merged with main d6bd4b5 (T-CHARS4 / T-GLITCH3 / T-NEON /
+T-DRAUGRF), lead run.
+
+| quest | natural | dialogue | forced | final stage | completed |
+|---|---|---|---|---|---|
+| MQ101 | 98 | 0 | 0 | 1000 | 1 |
+| MQ102A | 10 | 5 | 0 | 200 | 0 |
+| MQ102 | 8 | 6 | 0 | 200 | 1 |
+| MQ103 | 12 | 1 | 0 | 200 | 1 |
+| MQ104 | 19 | 7 | 0 | 200 | 1 |
+| MQ105 | 38 | 6 | 0 | 300 | 1 |
+| MQ106 | 13 | 12 | 2 | 200 | 1 |
+| MQ201 | 6 | 8 | 2 | 250 | 1 |
+| MQ202 | 5 | 6 | 1 | 300 | 1 |
+| MQ203 | 13 | 6 | 2 | 300 | 1 |
+| MQ204 | 5 | 14 | 2 | 220 | 1 |
+| MQ205 | 0 | 3 | 3 | 100 | 1 |
+| MQ206 | 26 | 0 | 2 | 240 | 1 |
+| MQ301 | 4 | 7 | 2 | 240 | 1 |
+| MQ302 | 0 | 2 | 2 | 340 | 1 |
+| MQ303 | 13 | 3 | 0 | 300 | 1 |
+| MQ304 | 16 | 5 | 0 | 300 | 1 |
+| MQ305 | 12 | 0 | 0 | 300 | 1 |
+
+- Forced in the chain: **95 (T-QUEST5) → 30 (branch, agent chain a8) → 18 (merged with main)**. MQ101 → MQ105 and
+  MQ303 → MQ305 force nothing; MQ305 (Alduin in Sovngarde) completes. MQ102A is the alternative opening that MQ102
+  replaces, so it ends at 200 without completing, as in the game.
+- Still forced: MQ106 2, MQ201 2, MQ202 1, MQ203 2, MQ204 2, MQ205 3, MQ206 2, MQ301 2, MQ302 2.
+- Quest frame cost in the chain (HOST, M-class Mac, not Vita): avg 9.1 µs, p99 30 µs, max 5.7 ms (one-off script
+  loads). The script class table grows 1024 → 4096 entries: +96 KB on the Vita (PREDICTED from the entry size).
+- ctest 78/78 after the merge; the Vita build compiles. No HARDWARE playthrough yet.

@@ -36,6 +36,9 @@ void app_skills_load(const OskSaveImage *img);
 void app_skills_quest_hook(struct OskQuestSys *qs);
 /* fSkillUsageSneakPerSecond (0.625): Sneak base XP per second sneaking unseen. */
 f32 app_skills_sneak_rate(void);
+/* T-QUEST6: a skill-use action (game/skills.h OskSkillAction) with the Skyrim.esm GMST base values from records. */
+void app_skills_action(OskSkillAction a, f32 amount);
+const OskSkillUsage *app_skills_usage(void);
 /* Display name of skill k (0..17): AVIF FULL from records, else English. */
 const char *app_skills_name(int k);
 

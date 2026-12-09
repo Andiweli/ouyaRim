@@ -4,8 +4,10 @@
 
 #include <osk/hash.h>
 #include <osk/pak.h>
+#include <osk/records_magic.h>
 #include <osk/script.h>
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +76,115 @@ static void *ai_table(u32 fourcc) {
     return hold(read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL));
 }
 
+/* T-QUEST6: magic data the quest system needs, without holding the MGEF / SPEL / SHOU tables (~1 MB):
+ *  - keywords of magic effects and spells (HasKeyword on a MagicEffect: MQ106's dragonHitByShout checks MagicShout):
+ *    only the forms that carry keywords, OskQuestFormKw (quest.h);
+ *  - summons: spell / shout -> the NPC_ its first Summon Creature effect conjures (the Greybeards' "Shout" packages in
+ *    MQ105 conjure the phantoms the player shouts at), sorted {form, npc} pairs after a u32 count.
+ * The tables are read once at init and freed. */
+typedef struct { u32 form, first, count; } FkwRow;
+static int u32_cmp(const void *a, const void *b) {
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return x < y ? -1 : x > y;
+}
+static u8 *read_temp(u32 fourcc) {
+    const OskPakEntry *e = G.rec ? osk_pak_find(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
+    if (!e || e->size < sizeof(OskRecTableHeader)) return NULL;
+    u8 *p = (u8 *)malloc(e->size);
+    if (p && osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size) { free(p); p = NULL; }
+    return p;
+}
+static const void *trow(const u8 *t, u32 key) { return t ? osk_rec_find(t, key) : NULL; }
+static u32 spell_summon(const u8 *spel, const u8 *mgef, u32 spell) {
+    const OskRecSpel *s = (const OskRecSpel *)trow(spel, spell);
+    if (!s) return 0;
+    const u32 *ef = osk_rec_list(spel, s->effects, 4);
+    for (u32 i = 0; i < s->effects.count; i++) {
+        const OskRecMgef *m = (const OskRecMgef *)trow(mgef, ef[4 * i]);
+        if (m && m->archetype == OSK_MGEF_ARCH_SUMMON && m->assoc_item) return m->assoc_item;
+    }
+    return 0;
+}
+static void build_magic_index(void **kw_out, void **summ_out) {
+    u8 *mgef = read_temp(OSK_FOURCC('M', 'G', 'E', 'F')), *spel = read_temp(OSK_FOURCC('S', 'P', 'E', 'L'));
+    u8 *shou = read_temp(OSK_FOURCC('S', 'H', 'O', 'U'));
+    FkwRow *rows = NULL;
+    u32 *kws = NULL, *pairs = NULL, nrows = 0, nkw = 0, npairs = 0, caprows = 0, capkw = 0, cappairs = 0;
+    const u8 *tabs[2] = {mgef, spel};
+    for (int t = 0; t < 2; t++) {
+        const u8 *p = tabs[t];
+        if (!p) continue;
+        const OskRecTableHeader *h = (const OskRecTableHeader *)p;
+        const u32 *keys = (const u32 *)(p + h->keys_offset);
+        u32 kw_off = t == 0 ? (u32)offsetof(OskRecMgef, keywords) : (u32)offsetof(OskRecSpel, keywords);
+        for (u32 i = 0; i < h->count; i++) {
+            OskRecList l;
+            memcpy(&l, p + h->rows_offset + (size_t)i * h->row_size + kw_off, sizeof l);
+            if (t == 1) { /* spells that conjure */
+                u32 npc = spell_summon(spel, mgef, keys[i]);
+                if (npc) {
+                    if (npairs == cappairs) { cappairs = cappairs ? cappairs * 2 : 64; pairs = (u32 *)realloc(pairs, cappairs * 8u); }
+                    if (pairs) { pairs[2 * npairs] = keys[i]; pairs[2 * npairs + 1] = npc; npairs++; }
+                }
+            }
+            if (!l.count || (u64)l.first + l.count > h->lists_count) continue;
+            if (nrows == caprows) { caprows = caprows ? caprows * 2 : 256; rows = (FkwRow *)realloc(rows, caprows * sizeof *rows); }
+            while (nkw + l.count > capkw) { capkw = capkw ? capkw * 2 : 1024; kws = (u32 *)realloc(kws, capkw * 4u); }
+            if (!rows || !kws) break;
+            rows[nrows].form = keys[i];
+            rows[nrows].first = nkw;
+            rows[nrows].count = l.count;
+            nrows++;
+            memcpy(kws + nkw, (const u32 *)(p + h->lists_offset) + l.first, l.count * 4u);
+            nkw += l.count;
+        }
+    }
+    if (shou && spel && mgef) { /* shouts whose first word conjures */
+        const OskRecTableHeader *h = (const OskRecTableHeader *)shou;
+        const u32 *keys = (const u32 *)(shou + h->keys_offset);
+        for (u32 i = 0; i < h->count; i++) {
+            const OskRecShou *sh = (const OskRecShou *)(shou + h->rows_offset + (size_t)i * h->row_size);
+            u32 npc = spell_summon(spel, mgef, sh->spells[0]);
+            if (!npc) continue;
+            if (npairs == cappairs) { cappairs = cappairs ? cappairs * 2 : 64; pairs = (u32 *)realloc(pairs, cappairs * 8u); }
+            if (pairs) { pairs[2 * npairs] = keys[i]; pairs[2 * npairs + 1] = npc; npairs++; }
+        }
+    }
+    *kw_out = *summ_out = NULL;
+    if (rows && kws && nrows) {
+        qsort(rows, nrows, sizeof *rows, u32_cmp); /* by form (first member) */
+        size_t bytes = sizeof(OskQuestFormKw) + nrows * sizeof(FkwRow) + nkw * 4u;
+        OskQuestFormKw *k = (OskQuestFormKw *)malloc(bytes);
+        if (k) {
+            k->count = nrows;
+            k->kw_count = nkw;
+            memcpy(k + 1, rows, nrows * sizeof(FkwRow));
+            memcpy((u8 *)(k + 1) + nrows * sizeof(FkwRow), kws, nkw * 4u);
+            osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)bytes);
+            G.held_bytes += bytes;
+            *kw_out = k;
+        }
+    }
+    if (pairs && npairs) {
+        qsort(pairs, npairs, 8u, u32_cmp);
+        u32 *o = (u32 *)malloc(4u + npairs * 8u);
+        if (o) {
+            o[0] = npairs;
+            memcpy(o + 1, pairs, npairs * 8u);
+            osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)(4u + npairs * 8u));
+            G.held_bytes += 4u + npairs * 8u;
+            *summ_out = o;
+        }
+    }
+    OSK_LOGI("quest: magic index: %u effects / spells with %u keywords, %u summoning spells / shouts", nrows, nkw, npairs);
+    free(rows);
+    free(kws);
+    free(pairs);
+    free(mgef);
+    free(spel);
+    free(shou);
+}
+
 /* Class payloads: demand loaded, never unloaded (v1). Kept on a list (16-byte link header keeps the payload 16-byte
  * aligned) and freed at shutdown.
  * T-P4: after init the VM loads classes asynchronously: class_request streams the payload (osk_stream, IO thread) and
@@ -81,7 +192,7 @@ static void *ai_table(u32 fourcc) {
  * reads remain for init (start-game quests), save flushes and loads. */
 typedef struct ClassNode { struct ClassNode *next; u32 size; u32 pad[2]; } ClassNode;
 static ClassNode *g_classes;
-#define CLS_CAP 4096u /* > VM max_classes (1024 default) */
+#define CLS_CAP 8192u /* > VM max_classes (4096, below): open addressing stays sparse */
 enum { CE_NONE = 0, CE_PENDING, CE_READY, CE_MISSING };
 typedef struct ClassEnt { u32 name; u8 state; OskStreamId sid; ClassNode *node, *pend; } ClassEnt;
 static ClassEnt *g_cls; /* open addressing by name id */
@@ -247,6 +358,12 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
     qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
     qc.tables.flst = table(OSK_FOURCC('F', 'L', 'S', 'T')); /* T-QUEST3 (newer records.osk) */
+    { /* T-QUEST6 (absent: HasKeyword on effects is false, packages conjure nothing) */
+        void *kw, *summ;
+        build_magic_index(&kw, &summ);
+        qc.tables.fkw = hold(kw);
+        qc.tables.summ = hold(summ);
+    }
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
     snprintf(path, sizeof path, "%squest_ai.osk", cfg->data_root);
@@ -273,6 +390,10 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     sc.mem = G.vm_mem;
     sc.mem_size = G.vm_mem_size;
     sc.max_events = 1024;
+    /* T-QUEST6: classes are never unloaded and the main quest alone loads more than 1024 (the VM default): the chain
+     * filled the table during MQ301 and every later class (MQ304 / MQ305, Sovngarde) failed to load ("class table
+     * full"). 4096 slots = 96 KB of the VM arena on the Vita (24-byte ClassRT). */
+    sc.max_classes = 4096;
     sc.max_deferred = 512; /* a new game queues hundreds of start-up fragments while every thread is busy */
     sc.load_class = load_class;
     sc.class_request = class_request; /* T-P4: used once async classes are on (end of init) */

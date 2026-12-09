@@ -46,6 +46,7 @@
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
+#include "ui/ui.h" /* T-QUEST6: book hook */
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
 #include "world/world.h"
@@ -675,6 +676,23 @@ int osk_app_activate(void) {
     d.world = d.interior_cell ? DR.cur_world : l->dest_world_form_id;
     memcpy(d.pos, l->dest_pos, sizeof d.pos);
     d.heading = l->dest_rot[2];
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) { /* T-QUEST6: the door's scripts hear the activation (OnActivate / alias scripts); a locked door is picked */
+        s32 lv = 0;
+        int ls = osk_quest_ref_lock(qs, l->ref_form_id, &lv);
+        if (ls == 1 || (ls < 0 && (l->flags & OSK_DOORLINK_LOCKED))) {
+            if (lv > 100) { /* key only (Papyrus lock level 255) */
+                OSK_LOGI("app: door %08x needs a key", (unsigned)l->ref_form_id);
+                return 0;
+            }
+            /* no lockpicking minigame: the pick succeeds. The XLOC level is not in the door links: a lock no script set
+             * counts as Adept (50) [ASSUMED] */
+            app_skills_action(OSK_SKA_LOCK_PICKED, lv > 0 ? (f32)lv : 50.f);
+            osk_quest_ref_set_locked(qs, l->ref_form_id, 0);
+            OSK_LOGI("app: picked the lock of door %08x (level %d)", (unsigned)l->ref_form_id, (int)(lv > 0 ? lv : 50));
+        }
+        osk_quest_activate(qs, l->ref_form_id, 0x14u);
+    }
     OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
     travel_begin(&d);
@@ -1197,6 +1215,9 @@ static void quest_on_cast(u32 spell);                                /* T-QUEST5
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5: OnMagicEffectApply */
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
+static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
+static void quest_on_read_book(u32 form);                            /* T-QUEST6 */
+static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
@@ -1299,8 +1320,9 @@ static void combat_init(void) {
 #endif
     {   /* M1 magic (engine/app/app_magic.c): spells + shout; automagic.txt implies combat autoplay */
         AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit,
-                           quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words};
+                           quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words, app_on_shout};
         app_magic_init(&mi);
+        osk_ui_set_book_hook(quest_on_read_book); /* T-QUEST6 */
         if (app_magic_autoplay()) CB.autoplay = 1;
     }
     if (CB.autoplay) OSK_LOGI("combat: autoplay on");
@@ -1510,6 +1532,9 @@ static void cb_apply_hits(const u8 *hit, int power) {
         if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = c->ref_id;
         OskHit h = CB.pc.weapon;
         h.power = (u8)power;
+        /* T-QUEST6: a hit while sneaking undetected on a target not yet fighting is a sneak attack (Sneak XP:
+         * fSneakAttackSkillUsageMelee) */
+        int sneak_attack = A.player.sneaking && CB.detection < 0.5f && !(c->flags & OSK_CBT_F_IN_COMBAT);
         OskDefense d = c->def;
         d.blocking = 0;
         OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
@@ -1519,6 +1544,10 @@ static void cb_apply_hits(const u8 *hit, int power) {
         c->hits_taken++;
         quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
         if (CB.weapon_skill_av >= 0) app_skills_use(CB.weapon_skill_av, h.weapon_damage); /* T-SKILLS: base = weapon damage */
+        if (sneak_attack) {
+            app_skills_action(OSK_SKA_SNEAK_ATTACK, 0.f);
+            OSK_LOGI("combat: sneak attack on %08x", (unsigned)c->ref_id);
+        }
         CB.npc_hits++;
         n++;
         if (r.killed) {
@@ -1758,6 +1787,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         mf.col = A.col;
         mf.caps = CB.caps, mf.cap_ref = CB.cap_ref, mf.cap_n = CB.cap_n;
         app_magic_frame(&mf, &F->view, &F->draws);
+        app_shout_tick(mf.dt); /* T-QUEST6: Clear Skies duration */
     }
     /* swing: blade sweep while the window is open, swing-arc test when it closes without a blade hit */
     int power = 0, open = osk_pcombat_swing_window(&CB.pc, &power);
@@ -1874,7 +1904,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             }
             if (near && target < 0.5f && !free_cam) CB.sneak_xp_t += dt;
             if (CB.sneak_xp_t >= 1.f) {
-                app_skills_use(OSK_AV_SNEAK, app_skills_sneak_rate() * CB.sneak_xp_t);
+                app_skills_action(OSK_SKA_SNEAK_UNSEEN, CB.sneak_xp_t);
                 CB.sneak_xp_t = 0.f;
             }
         }
@@ -2219,6 +2249,12 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_magic_effect_applied(qs, ref, 0x14u, mgef);
 }
+/* T-QUEST6: a book read from the inventory: OnRead / OnEquipped on its reference (MQ206: the Elder Scroll) */
+static void quest_on_read_book(u32 form) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    u32 ref = qs ? osk_quest_item_equipped(qs, 0x14u, form, 0) : 0;
+    OSK_LOGI("items: read %08x (quest ref %08x)", (unsigned)form, (unsigned)ref);
+}
 static void quest_on_equip_shout(u32 shout) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_object_equipped(qs, 0x14u, shout, 0, 1);
@@ -2231,6 +2267,63 @@ static int quest_shout_words(const u32 words[3]) {
     int n = 0;
     while (n < 3 && words[n] && (osk_quest_word_state(qs, words[n]) & OSK_QWORD_UNLOCKED)) n++;
     return n;
+}
+/* T-QUEST6: a shout's own effect in the app (the magic module already delivers its spell to capsule targets).
+ *   Whirlwind Sprint: a dash along the aim; Dragonrend: airborne dragons in the cone are forced to land and stay down;
+ *   Clear Skies: the most likely clear weather of the region, released after the shout's duration.
+ * Every shout also reaches quest-only conjured actors in front (MQ105's Greybeard phantoms) and Dragonrend reaches
+ * dragons out of capsule range: their refs are returned for on_effect (OnMagicEffectApply). */
+#define SHOUT_WHIRLWIND_SPRINT 0x0002F7BAu
+#define SHOUT_DRAGONREND 0x00044250u
+#define SHOUT_CLEAR_SKIES 0x0003CD34u
+static struct { f32 sky_t; u32 sky_weather; } SH;
+static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap) {
+    static const f32 sprint_s[3] = {0.30f, 0.50f, 0.75f};  /* ~7 / 12 / 18 m at 2400 u/s [ASSUMED distances] */
+    static const f32 rend_s[3] = {15.f, 18.f, 22.f};       /* Dragonrend 1..3 MGEF durations */
+    static const f32 sky_s[3] = {25.f, 40.f, 60.f};        /* Clear Skies 1..3 MGEF durations */
+    u32 li = level - 1u, n = 0;
+    f32 hl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]), d[2] = {0.f, 1.f};
+    if (hl > 1e-4f) d[0] = dir[0] / hl, d[1] = dir[1] / hl;
+    else d[0] = sinf(A.player.heading), d[1] = cosf(A.player.heading);
+    if (shout == SHOUT_WHIRLWIND_SPRINT) {
+        osk_player_dash(&A.player, atan2f(d[0], d[1]), 2400.f, sprint_s[li]);
+        OSK_LOGI("shout: Whirlwind Sprint %u: dash %.2f s", (unsigned)level, (double)sprint_s[li]);
+    } else if (shout == SHOUT_DRAGONREND) {
+        OskActorState st[96];
+        u32 na = osk_actors_list(st, 96), hit = 0;
+        for (u32 i = 0; i < na; i++) {
+            if (!st[i].dragon || st[i].dead) continue;
+            f32 v[3] = {st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1], st[i].pos[2] - A.player.pos[2]};
+            f32 hd = sqrtf(v[0] * v[0] + v[1] * v[1]), dist = sqrtf(hd * hd + v[2] * v[2]);
+            if (dist > 4096.f) continue;                   /* Dragonrend reaches far (aimed projectile) */
+            if (hd > 200.f && (v[0] * d[0] + v[1] * d[1]) < 0.5f * hd) continue; /* ~60 degree cone */
+            if (osk_actors_dragon_rend(st[i].ref_id, rend_s[li])) hit++;
+            if (n < cap) reached[n++] = st[i].ref_id;
+        }
+        OSK_LOGI("shout: Dragonrend %u: %u dragon(s) forced down", (unsigned)level, (unsigned)hit);
+    } else if (shout == SHOUT_CLEAR_SKIES && A.env_ok) {
+        u32 w = osk_env_clear_weather(&A.env);
+        if (w) {
+            osk_app_force_weather(w);
+            SH.sky_t = sky_s[li], SH.sky_weather = w;
+            OSK_LOGI("shout: Clear Skies %u: weather %08x for %.0f s", (unsigned)level, (unsigned)w, (double)sky_s[li]);
+        }
+    }
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && n < cap) {
+        f32 front[3] = {A.player.pos[0] + d[0] * 600.f, A.player.pos[1] + d[1] * 600.f, A.player.pos[2]};
+        n += osk_quest_dynamic_actors_near(qs, front, DR.interior ? 0u : DR.cur_world, DR.interior ? DR.interior_cell : 0u,
+                                           900.f, reached + n, cap - n);
+    }
+    return n;
+}
+/* Clear Skies runs out: the region's weather takes over again (unless something else forced another one since) */
+static void app_shout_tick(f32 dt) {
+    if (SH.sky_t <= 0.f) return;
+    SH.sky_t -= dt;
+    if (SH.sky_t > 0.f) return;
+    if (A.env_ok && A.env.forced && A.env_state.weather_form_id == SH.sky_weather) osk_app_force_weather(0);
+    SH.sky_weather = 0;
 }
 static void quest_on_combat(u32 actor, int state) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -3080,6 +3173,8 @@ static void items_activate(void) {
                  (double)osk_inv_weight(osk_inv_player()));
         return;
     }
+    if (t->type != OSK_WTARGET_CORPSE && osk_quest_app_sys()) /* T-QUEST6: OnActivate / OnOpen on the container's scripts */
+        osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u);
     memset(&IT.req, 0, sizeof IT.req);
     IT.req.ref = t->ref;
     IT.req.base = t->base;

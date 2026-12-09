@@ -285,7 +285,16 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_LOCATION_CLEARED: *v = (f32)(osk_q_kv(qs, KV_CLEARED, p1, 0, 0) != NULL); return 1;
     case OSK_CF_GET_LOCATION_ALIAS_CLEARED: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && osk_q_kv(qs, KV_CLEARED, l, 0, 0)); return 1; }
     case OSK_CF_GET_KEYWORD_DATA_FOR_LOCATION: { u32 *k = osk_q_kv(qs, KV_LOCKW, p1, p2, 0); *v = k ? *(f32 *)k : 0.f; return 1; }
+    case OSK_CF_HAS_MAGIC_EFFECT: *v = (f32)(subj && osk_quest_has_magic_effect(qs, subj, p1, 0)); return 1; /* T-QUEST6 */
+    case OSK_CF_HAS_MAGIC_EFFECT_KEYWORD: *v = (f32)(subj && osk_quest_has_magic_effect(qs, subj, 0, p1)); return 1;
     case OSK_CF_HAS_KEYWORD: {
+        const u32 *mk = NULL; /* T-QUEST6: run on a magic effect / spell (event data) */
+        u32 mn = 0;
+        if (subj && osk_q_form_keywords_magic(qs, subj, &mk, &mn)) {
+            *v = 0.f;
+            for (u32 i = 0; i < mn; i++) if (mk[i] == p1) *v = 1.f;
+            return 1;
+        }
         const OskRecNpc *n = npc_of(qs, subj);
         if (!n) return 0;
         *v = (f32)npc_has_keyword(qs, n, p1);

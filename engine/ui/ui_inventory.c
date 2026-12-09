@@ -145,6 +145,9 @@ static void msgf(const char *fmt, ...) {
     osk_ui_message(b, 2.5f);
 }
 
+static void (*g_book_hook)(u32 form);
+void osk_ui_set_book_hook(void (*fn)(u32 form)) { g_book_hook = fn; }
+
 static void inv_activate(const OskInvStack *s) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
@@ -166,7 +169,10 @@ static void inv_activate(const OskInvStack *s) {
         if (osk_inv_use(s->form) == OSK_OK) msgf("%s %s", it.kind == OSK_ITEM_POTION ? "DRANK" : "ATE", nm);
         break;
     case OSK_ITEM_POISON: msgf("POISONS NEED WEAPON APPLICATION (NOT YET)"); break;
-    case OSK_ITEM_BOOK: msgf("READING IS NOT IMPLEMENTED YET"); break;
+    case OSK_ITEM_BOOK:
+        if (g_book_hook) { g_book_hook(s->form); msgf("READ %s", nm); }
+        else msgf("READING IS NOT IMPLEMENTED YET");
+        break;
     default: break;
     }
 }

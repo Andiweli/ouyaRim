@@ -322,6 +322,21 @@ int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *
     return 1;
 }
 
+int osk_q_form_keywords_magic(const OskQuestSys *qs, u32 form, const u32 **out, u32 *n) {
+    const OskQuestFormKw *k = (const OskQuestFormKw *)qs->t.fkw;
+    if (!k || !form) return 0;
+    const u32 *rows = (const u32 *)(k + 1); /* {form, first, count} */
+    u32 lo = 0, hi = k->count;
+    while (lo < hi) {
+        u32 m = (lo + hi) / 2;
+        if (rows[3 * m] < form) lo = m + 1; else hi = m;
+    }
+    if (lo >= k->count || rows[3 * lo] != form) return 0;
+    *out = rows + 3 * k->count + rows[3 * lo + 1];
+    *n = rows[3 * lo + 2];
+    return 1;
+}
+
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form) {
     if (qs->cfg.assume_loaded || form == OSK_PLAYER_REF) return 1;
     f32 p[3];
@@ -333,6 +348,21 @@ int osk_q_ref_loaded(const OskQuestSys *qs, u32 form) {
     s32 px = (s32)floorf(qs->player_pos[0] / CELL_SIZE), py = (s32)floorf(qs->player_pos[1] / CELL_SIZE);
     s32 r = (s32)qs->cfg.detail_radius;
     return gx >= px - r && gx <= px + r && gy >= py - r && gy <= py + r;
+}
+
+int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
+    const RefState *r = ref ? osk_q_ref((OskQuestSys *)qs, ref, 0) : NULL;
+    if (level) *level = r ? r->lock_level : 0;
+    if (!r || !(r->flags & RS_LOCKED_SET)) return -1;
+    return (r->flags & RS_LOCKED) != 0;
+}
+
+void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
+    RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
+    if (!r) return;
+    r->flags |= RS_LOCKED_SET;
+    if (locked) r->flags |= RS_LOCKED;
+    else r->flags &= ~RS_LOCKED;
 }
 
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
@@ -428,6 +458,7 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     u64 t0 = osk_time_us();
     if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
+    qs->fx_clock += dt; /* T-QUEST6: real seconds (recent magic effects) */
     osk_quest_scenes_update(qs, dt);
     u64 t1 = osk_time_us();
     qs->start_left_us = (s32)qs->cfg.start_slice_us; /* T-QSPIKE: start work allowed in this update period */

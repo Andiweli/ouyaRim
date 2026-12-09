@@ -18,6 +18,7 @@ static struct {
     AppSkillsNotifyFn notify;
     char names[OSK_SKILL_COUNT][24];
     f32 sneak_rate;
+    OskSkillUsage usage;     /* T-QUEST6: skill-use action GMSTs */
     OskRecLookup race;   /* RACE rows (resident; kept open so a race change never opens a table mid-game) */
     char fmt_pre[24], fmt_mid[24], fmt_post[24]; /* sSkillIncreased split at %s / %i */
 } SK;
@@ -83,6 +84,7 @@ void app_skills_init(u32 default_race, AppSkillsNotifyFn notify) {
         osk_rec_lookup_close(&t);
     }
     u32 gmsts = 0;
+    osk_skill_usage_defaults(&SK.usage);
     if (osk_rec_lookup_open(&t, OSK_FOURCC('G', 'M', 'S', 'T'))) {
         static const char *const fn[4] = {"fSkillUseCurve", "fXPLevelUpBase", "fXPLevelUpMult", "fXPPerSkillRank"};
         f32 *dst[4] = {&SK.s.g.use_curve, &SK.s.g.level_up_base, &SK.s.g.level_up_mult, &SK.s.g.xp_per_rank};
@@ -94,6 +96,20 @@ void app_skills_init(u32 default_race, AppSkillsNotifyFn notify) {
             }
         }
         OskRecGmst g;
+        { /* T-QUEST6: skill-use action base values */
+            static const char *const un[11] = {"fSkillUsageLockPickVeryEasy", "fSkillUsageLockPickEasy", "fSkillUsageLockPickAverage",
+                                               "fSkillUsageLockPickHard", "fSkillUsageLockPickVeryHard", "fSkillUsageLockPickBroken",
+                                               "fSneakAttackSkillUsageMelee", "fSkillUsageSneakPerSecond", "fTemperingSkillUseMult",
+                                               "fDisenchantSkillUse", "fSkillUsageRechargeMult"};
+            f32 *ud[11] = {&SK.usage.lockpick[0], &SK.usage.lockpick[1], &SK.usage.lockpick[2], &SK.usage.lockpick[3],
+                           &SK.usage.lockpick[4], &SK.usage.lockpick_broken, &SK.usage.sneak_attack, &SK.usage.sneak_per_second,
+                           &SK.usage.tempering_mult, &SK.usage.disenchant, &SK.usage.recharge_mult};
+            for (int i = 0; i < 11; i++)
+                if (osk_rec_lookup_row(&t, osk_rec_edid_hash(un[i]), &g, sizeof g) && g.type == 'f' && g.v.f > 0.f) {
+                    *ud[i] = g.v.f;
+                    gmsts++;
+                }
+        }
         SK.sneak_rate = 0.625f;
         if (osk_rec_lookup_row(&t, osk_rec_edid_hash("fSkillUsageSneakPerSecond"), &g, sizeof g) && g.type == 'f' && g.v.f > 0.f)
             SK.sneak_rate = g.v.f;
@@ -123,6 +139,15 @@ OskPlayerSkills *app_skills(void) { return SK.ok ? &SK.s : NULL; }
 const OskPlayerSkills *osk_app_player_skills(void) { return app_skills(); }
 
 f32 app_skills_sneak_rate(void) { return SK.sneak_rate > 0.f ? SK.sneak_rate : 0.625f; }
+
+const OskSkillUsage *app_skills_usage(void) { return &SK.usage; }
+
+void app_skills_action(OskSkillAction a, f32 amount) {
+    if (!SK.ok) return;
+    f32 xp = osk_skills_action(&SK.s, &SK.usage, a, amount);
+    if (xp > 0.f && a != OSK_SKA_SNEAK_UNSEEN)
+        OSK_LOGI("skills: action %d (%.2f) -> %.1f skill XP", (int)a, (double)amount, (double)xp);
+}
 
 const char *app_skills_name(int k) { return k >= 0 && k < OSK_SKILL_COUNT ? SK.names[k] : ""; }
 
