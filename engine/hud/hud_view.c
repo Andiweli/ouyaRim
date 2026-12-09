@@ -140,7 +140,9 @@ static void line(const OskHudView *v, OskHudList *o, const OskHudFont *f, f32 x,
         const OskHudGlyph *g = glyph(v, f, (unsigned char)s[i]);
         if (!g) continue;
         if (i && kerning) pen += kern(v, f, (unsigned char)s[i - 1], (unsigned char)s[i]);
-        if (g->w) quad(v, o, f->image, pen + g->x_off, base + g->y_off, g->w, g->h, g->u, g->v, g->w, g->h, rgba);
+        /* whole-pixel glyph origin: with fractional advances a bilinear sample crossed the glyph's atlas cell and drew
+         * slivers of the neighbouring glyph (HARDWARE skills_screen: "TWO-HANDED", "ALTERATION") */
+        if (g->w) quad(v, o, f->image, floorf(pen + g->x_off + 0.5f), base + g->y_off, g->w, g->h, g->u, g->v, g->w, g->h, rgba);
         pen += g->advance_q4 / 16.f + spacing;
     }
 }
