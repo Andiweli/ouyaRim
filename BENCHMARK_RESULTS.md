@@ -3962,3 +3962,137 @@ What to read:
 - `cpu_ms`, `sort_prep_us`, `sort_us`, `draw_us`, `actors_ms` / `actor_update_us`;
 - `par_helper_chunks` / `par_wait_us` (should be > 0 / small);
 - 33 ms frames in the `gfx_gpu_timing=99999` runs.
+
+## 2026-12-09 — T-LODHOLE: object LOD hidden per cell, no holes (HOST + EMULATOR + PREDICTED; no hardware)
+
+Branch `t3/hide-lod-per-cell`. User report: "gaping holes" in the distance around detail-loaded areas. Labels:
+- HOST = osk-sim on the dev Mac (mock GPU; counters exact, timings say nothing about the Vita).
+- EMULATOR = Vita3K, muted (correctness and images only).
+- PREDICTED = the hwcal / T-E6 cost model.
+
+### Hypothesis
+
+- `lod_block_covered()` hid a whole object LOD block (kind 1, .bto) once ANY of its cells was C_READY and drawn
+  (`cell_detail_drawn`). An L4 block covers 4x4 cells. The detail area (wanted squares; T-W3 ring cells are not
+  drawn) is never aligned to the 4-cell grid, so every block on its edge hid up to 15 cells with no detail: the holes.
+- A cell also covered as soon as it was C_READY, while its meshes were still streaming (T-R2), so the LOD vanished
+  before the detail could draw.
+- Expected fix: a cell hides its LOD only when it is drawn AND its meshes are drawable or failed. Blocks with every
+  cell covered stay hidden; blocks with some cells covered are drawn minus the covered cells.
+
+### Implementation
+
+- Design (A), chosen: a per-cell cut in the shader. Partly covered L4 blocks are drawn with program twins that
+  discard the fragments of covered cells:
+  - a 16-bit mask in `uCut`;
+  - cell coordinates from two uDraw rows (`OSK_D_CUT`);
+  - the test runs after the texture reads (no dependent reads).
+- Why not (B), a converter split of the .bto blocks per cell:
+  - every data set (slice, vita2 + meshes_lodblk, full) would need reconverting and restaging over USB;
+  - a block would become up to 16 draws;
+  - each meshopt LOD level would need per-cell index ranges.
+  - (A) works on the existing paks and touches only the ~4–6 straddling blocks per frame.
+- Cut draws go in the ALPHA_TEST pass (after opaque and terrain: on the SGX a discard draw costs hidden-surface
+  removal). They are never instanced and never use the T-V3 block cache, and they keep parallel submit prep
+  bit-identical. The cut flag is a per-item byte in pass A, and the twin swap happens in `item_prog_q`.
+- Coverage (`lod_cover_update`, before `lod_update`): drawn + meshes settled (every mesh / batch resource drawable or
+  failed). The flag stays set while the cell is drawn, so a later eviction never brings the LOD back. Tree LOD uses
+  the same per-cell test.
+- Fallbacks: partly covered L8+ blocks (rare; lod_select splits blocks near the camera) and submeshes with no cut
+  twin (water) are drawn whole. That doubles geometry, never leaves a hole.
+- Switch `lod_cell_hide.txt` / `OSK_LOD_CELL_HIDE`:
+  - `1` default;
+  - `0` = the old rule;
+  - `2` = per cell, partly covered blocks drawn whole (GPU A/B control: the same geometry without the discard).
+- Details: INTERFACES.md "Object LOD hidden per cell". Shader counts: docs/visual/SHADER_STATS.md.
+
+### Test
+
+- Host ctest 71/71 pass. New `test_gfx_lodcut`:
+  - the shader's mask maths (one-hot row select + exp2 bit extract) vs a C mirror, for all 65,536 masks × 16 cells,
+    at cell centres and edges, with exact exp2 and ±3 ulp exp2;
+  - positions outside the block take the edge cell;
+  - vertex rows accurate to 1.9e-6 cell;
+  - `OskDrawItem` stays 32 B.
+- check_no_gl OK. Vita build: no new warnings.
+
+### Measurement
+
+HOST (osk-sim, vita2 data, 4 slice routes, mode 0 = old rule vs mode 1 = new; mean per frame):
+
+| route | lod_hole_cells 0 → 1 | lod_hidden 0 → 1 | lod_partial | cut draws | cut tris | triangles 0 → 1 | draws 0 → 1 |
+|---|---|---|---|---|---|---|---|
+| riverwood_approach | 42.1 → **0** | 9.0 → 5.4 | 3.6 | 5.2 (max 8) | 22.7k | 483.8k → 499.4k (+3.2%) | 813.7 → 814.8 |
+| riverwood_walk | 39.1 → **0** | 10.0 → 7.0 | 3.0 | 1.0 (max 4) | 5.4k | 446.8k → 451.9k (+1.1%) | 704.5 → 704.3 |
+| riverwood_whiterun_flythrough | 43.5 → **0** | 12.0 → 7.9 | 4.2 | 5.9 (max 11) | 24.2k | 422.7k → 442.2k (+4.6%) | 824.9 → 828.5 |
+| whiterun_plains_vista | 39.0 → **0** | 13.0 → 9.0 | 4.0 | 5.8 | 19.8k | 417.9k → 437.7k (+4.7%) | 601.5 → 602.4 |
+
+- `lod_hole_cells` counts the cells of hidden blocks with no detail drawn, so ~40 cells were holes on every frame of
+  every route. Mode 1: 0 on every frame.
+- The extra triangles are the LOD of those holes, i.e. geometry that should have been visible.
+- Mode 2 has the same triangles as mode 1 (±0.1%) and 0 cut draws.
+- The slice data (no meshes_lodblk) gives the same partial-block / cut counts (vista 4.0 / 5.8, approach 3.6 / 5.2)
+  and 0 holes.
+- CPU: world_ms / cpu_ms means unchanged (0.2 / 0.4–0.6 ms HOST); `lod_cover_update` is a loop over ≤ 72 cell slots.
+- lod_cells_streaming: 0 mean, max 4–5 on the streaming routes. Those cells keep their LOD until their meshes are
+  drawable.
+
+EMULATOR: Vita3K with the dirty VPK built from fa3618f's tree; correctness only.
+
+- Route counters (`bench_slice.sh vita3k whiterun_plains_vista riverwood_approach --emu-file gfx_par_prep.txt=2`,
+  1,262 frames):
+  - the same as HOST: vista lod_partial 4.0, cut draws 5.8; approach 3.57 / 5.21 (max 8); lod_hole_cells 0;
+  - `lod_cut_gfx` (cut draws the renderer submitted, with the cut twin) equals the world's `lod_cut_draws` on every
+    frame;
+  - parallel prep check mode: `par_mismatch` 0 on every frame (bit-identical with cut draws present).
+- Capture images (`vita3k_run.sh`, capture.txt + data_root.txt = opensk_vita2, `lod_cell_hide.txt` 0 vs 1, window
+  shot at 105 s, after "capture: settled"). Not in the repository; in `~/OpenSK-Vita-shots/lodhole/`:
+  - `village_high_mode{0,1}.png` + `_m0_m1_diff.png`: 12000 -50500 2500, yaw 55, pitch -8, toward Riverwood.
+    - Mode 0: the cliff on the left and the mountain rock faces above the village are missing (the bare terrain
+      shows through), and the house by the bridge is missing.
+    - Mode 1: all drawn, no seams at the cut cell edges. 7.5% of the pixels differ.
+  - `vista_mode{0,1}.png`, `vista_zoom_m0_m1.png`: the whiterun_plains_vista pose (24500 -30500 1600, yaw -40).
+    Mode 0 is missing the watchtower and a farmhouse in the middle distance; mode 1 draws them.
+  - `river_mode{0,1}.png` (21000 -44000 2500, yaw 40, down the river valley): small changes only (distant rocks and
+    trees near the horizon).
+  - `village_mode{0,1}.png`: 15000 -48500 900 is inside the trees (no usable view).
+- Vita3K printed its usual `write protected region` access messages in every run, mode 0 and mode 1 alike; no app
+  crash, and the app log reached the capture / route end.
+
+PREDICTED GPU cost (mode 1 vs mode 0), per frame at m1:
+- Vertex (T-E6 model):
+  - ~20–24k tris more, about 18–22k transforms (ACMR 0.9) at 11.6–12.6 ns plus ~14 ns per triangle residual:
+    about +0.5–0.6 ms.
+  - This is the price of drawing the hole cells at all; mode 2 pays the same.
+- Fragment:
+  - The cut twins cost +14–17 USSE instr per pixel (lodmsn_cut_f 30 vs 13), on the pixels of ~5 distant L4
+    blocks only.
+  - Those blocks also lose early-depth rejection as discard draws. They are drawn after opaque and terrain, so most
+    of their hidden pixels are rejected first.
+  - Not modelled. The HARDWARE A/B mode 1 vs mode 2 measures exactly this part.
+- Mode 0 (holes) stays available as `lod_cell_hide.txt=0` if HARDWARE shows a frame-time regression that matters
+  more than the holes.
+
+### Decision
+
+- Merge with mode 1 as the default: zero hole cells on every HOST route, the old rule and the no-cut variant
+  remain as A/B switches.
+- HARDWARE to confirm: GPU frame time mode 1 vs 0 vs 2, and `par_mismatch` 0 with cut draws present.
+
+### HARDWARE commands (for the lead)
+
+```
+# 1. new default (mode 1) on all slice routes + matrix
+scripts/vita_auto.sh --tag lodhole
+# 2. A/B on the same build: the old rule (holes) and per cell without the cut (discard cost)
+scripts/vita_auto.sh --no-build --no-matrix --file lod_cell_hide.txt=0 --tag lodhole_m0
+scripts/vita_auto.sh --no-build --no-matrix --file lod_cell_hide.txt=2 --tag lodhole_m2
+# 3. parallel prep stays bit-identical with cut draws (par_mismatch must be 0; timings not usable)
+scripts/vita_auto.sh --no-build --no-matrix --file gfx_par_prep.txt=2 --tag lodhole_parcheck
+```
+
+What to read:
+- routes: `lod_hole_cells` (0 in modes 1 / 2), `lod_partial`, `lod_cut_draws` and `lod_cut_gfx` (equal);
+- `gpu_us` (sampled frames), `gfx_wait_ms` and missed frames, mode 1 vs 0 vs 2 (1 − 2 = discard cost, 2 − 0 = cost of
+  drawing the hole cells). GPU sampling is left on (the default) in these runs, because the GPU time is what is measured;
+- matrix shots near Riverwood / the vista: no holes beyond the detail ring.
