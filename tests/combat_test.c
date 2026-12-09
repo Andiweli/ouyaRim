@@ -263,6 +263,7 @@ static void test_registry(void) {
     osk_combatants_reset();
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) osk_combatant_add(0x20000 + i)->flags |= OSK_CBT_F_HOSTILE;
     u32 registered = 0;
+    osk_combatants_update(1.f / 60.f, &g); /* the hostiles have been gone for a tick */
     for (int t = 0; t < 20; t++) {
         osk_combatants_update(1.f / 60.f, &g);
         for (u32 i = 0; i < 40; i++) {
