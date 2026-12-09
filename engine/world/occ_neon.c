@@ -18,6 +18,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "asset/asset_shim.h"
+
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #include "core/neon_cmp.h"
@@ -36,7 +38,7 @@
 /* Require occluder 1/w to exceed query max(1/w) by 0.5% (absorbs quantization + LOD error on walls). */
 #define DEPTH_BIAS 1.005f
 
-static struct {
+typedef struct OccN {
     f32 vp[16];
     f32 cam[3];
     f32 near_w;
@@ -52,19 +54,37 @@ static struct {
     f32 cx[MAX_VERTS], cy[MAX_VERTS], cw[MAX_VERTS];
     f32 vx[MAX_VERTS], vy[MAX_VERTS], vi[MAX_VERTS];
     u8 oc[MAX_VERTS];
-} N;
+} OccN;
+/* ~150 KB of buffers, heap-allocated by osk_occ_neon_init() (occmesh.osk loaded): nothing resident while occ_neon is off. */
+static OccN *s_n;
+#define N (*s_n)
 
-void osk_occ_neon_set_scalar_force(int scalar) { N.force_scalar = scalar != 0; }
-int osk_occ_neon_is_neon(void) { return OCCN_HAVE_NEON && !N.force_scalar; }
-const OskOccNeonStats *osk_occ_neon_stats(void) { return &N.st; }
+int osk_occ_neon_init(void) {
+    if (!s_n) s_n = (OccN *)oskshim_alloc(sizeof *s_n); /* zeroed, 64-byte aligned */
+    return s_n != NULL;
+}
+void osk_occ_neon_shutdown(void) {
+    oskshim_free(s_n);
+    s_n = NULL;
+}
+
+void osk_occ_neon_set_scalar_force(int scalar) {
+    if (osk_occ_neon_init()) N.force_scalar = scalar != 0;
+}
+int osk_occ_neon_is_neon(void) { return OCCN_HAVE_NEON && !(s_n && s_n->force_scalar); }
+const OskOccNeonStats *osk_occ_neon_stats(void) {
+    static const OskOccNeonStats zero;
+    return s_n ? &s_n->st : &zero;
+}
 
 const f32 *osk_occ_neon_buffer(u32 *w, u32 *h) {
     if (w) *w = W;
     if (h) *h = H;
-    return N.z;
+    return s_n ? N.z : NULL;
 }
 
 void osk_occ_neon_begin(const f32 view_proj[16], const f32 cam[3], f32 near_w) {
+    if (!osk_occ_neon_init()) return;
     memcpy(N.vp, view_proj, sizeof N.vp);
     N.cam[0] = cam[0];
     N.cam[1] = cam[1];
@@ -266,7 +286,7 @@ static inline float32x4_t neon_rcp_f32(float32x4_t x) {
 #endif
 
 u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, const u16 *tris, u32 tri_count) {
-    if (!verts || !tris || !vert_count || !tri_count || vert_count > MAX_VERTS) return 0;
+    if (!s_n || !verts || !tris || !vert_count || !tri_count || vert_count > MAX_VERTS) return 0;
     N.st.meshes_in++;
     N.st.tris_in += tri_count;
     f32 m[16];
@@ -365,7 +385,7 @@ static const u16 k_terr_tris[32 * 3] = {
 };
 
 u32 osk_occ_neon_add_terrain(f32 x0, f32 y0, const f32 h5x5[25]) {
-    if (!h5x5) return 0;
+    if (!s_n || !h5x5) return 0;
     N.st.terrain_cells++;
     f32 verts[25 * 3];
     for (u32 iy = 0; iy < 5u; iy++) {
@@ -381,6 +401,7 @@ u32 osk_occ_neon_add_terrain(f32 x0, f32 y0, const f32 h5x5[25]) {
 }
 
 void osk_occ_neon_finish(void) {
+    if (!s_n) return;
     /* Exact 2x2 inner-conservative corner min: pixel square [x, x+1] x [y, y+1] takes min of its 4 exact corners
      * raw[y][x], raw[y][x+1], raw[y+1][x], raw[y+1][x+1] (separable: horizontal 2-tap -> vertical 2-tap). */
     for (u32 y = 0; y <= H; y++) {
@@ -454,6 +475,7 @@ void osk_occ_neon_finish(void) {
 }
 
 int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
+    if (!s_n) return 0;
     N.st.tests++;
     f32 m[16];
     compose_any(m, world);

@@ -26,6 +26,10 @@ typedef struct OskOccNeonStats {
 } OskOccNeonStats;
 
 /* Starts a frame: clears the raw 128x72 depth buffer. view_proj is row-major acting on column vectors. */
+/* Allocates the ~150 KB buffers (heap, main RAM) once; 0 = out of memory. begin() calls it; shutdown frees them. */
+int osk_occ_neon_init(void);
+void osk_occ_neon_shutdown(void);
+
 void osk_occ_neon_begin(const f32 view_proj[16], const f32 cam[3], f32 near_w);
 
 /* Rasterises front-facing (CCW in NDC) opaque triangles from object space under world (3x4 row-major, NULL = identity).

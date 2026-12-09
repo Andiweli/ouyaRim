@@ -1819,6 +1819,11 @@ static void occ_neon_load(void) {
         oskshim_free(mem);
         return;
     }
+    if (!osk_occ_neon_init()) { /* raster / Hi-Z buffers (~150 KB heap, only while occ_neon is on) */
+        OSK_LOGW("world: no memory for the occ_neon buffers");
+        oskshim_free(mem);
+        return;
+    }
     WO.nm_mem = mem;
     WO.nm_meshes = (const OskOccMeshEntry *)(mem + h->mesh_offset);
     WO.nm_verts = (const f32 *)(mem + h->vert_offset);
@@ -2761,6 +2766,7 @@ void osk_world_shutdown(void) {
     oskshim_free(W.fade_mtx);
     oskshim_free(WO.mem);
     oskshim_free(WO.nm_mem);
+    if (WO.nm_mem) osk_occ_neon_shutdown();
     oskshim_free(WO.cand);
     oskshim_free(WO.dbg_world);
     oskshim_free(WO.dbg_mesh);
