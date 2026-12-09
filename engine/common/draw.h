@@ -87,6 +87,7 @@ typedef struct OskDrawList {
 } OskDrawList;
 
 #define OSK_VIEW_LIGHTS 16    /* OskFrameView.light_set */
+#define OSK_LSET_CAP_VERTEX 0xFFFFFFFFu /* OskFrameView.light_set_cap: no draw is lit per pixel */
 
 typedef struct OskFrameView {
     f32 view[16];         /* row-major */
@@ -121,7 +122,8 @@ typedef struct OskFrameView {
     f32 point_lights[4][8];   /* x y z radius | r g b, fade 0..1 (informative: already in rgb) */
     /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets = 1: the renderer picks the point lights of every draw from light_set
      * (unordered; same layout as point_lights, [7] = the fade 0..1 already in rgb, -1 = a moving light) instead of binding
-     * point_lights for the whole frame. light_set_cap = point-lit draws to keep when the frame is over budget (0 = all). */
+     * point_lights for the whole frame. light_set_cap = draws lit per pixel when the frame is over budget (0 = all,
+     * OSK_LSET_CAP_VERTEX = none). */
     u32 light_sets, light_set_count, light_set_cap;
     f32 light_set[OSK_VIEW_LIGHTS][8];
 } OskFrameView;

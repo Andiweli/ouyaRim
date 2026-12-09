@@ -1,0 +1,6 @@
+/* T-LIGHTSETS: litnm_skin_msn_tint_v + 4 point lights per vertex. Pair with the fragment program of litnm_skin_msn_tint_v. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_TINT 1
+#define OSK_PLV 1
+#include "inc_litnm_vert.cg"

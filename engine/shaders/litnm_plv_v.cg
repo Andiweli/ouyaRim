@@ -1,0 +1,3 @@
+/* T-LIGHTSETS: litnm_v + 4 point lights per vertex. Pair with the fragment program of litnm_v. */
+#define OSK_PLV 1
+#include "inc_litnm_vert.cg"

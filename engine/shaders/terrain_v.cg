@@ -5,6 +5,8 @@
  * Layer uv: EXTRA0/EXTRA1 of the quadrant's material block map q -> uv (planar: u = q.x * EXTRA0.x + EXTRA0.w,
  * v = q.y * EXTRA1.y + EXTRA1.w, shader_abi.h).
  * T-V3: per-draw block (uDraw: clip rows with the dequantisation + cell origin folded in, object-space sun/ambient).
+ * OSK_PL4 (terrain_pl4_v, T-LIGHTSETS): + the 4 point lights per vertex. Takes uModel as well; the position still comes
+ * from uDraw, so a lit quadrant meets its unlit neighbours without a crack.
  * OSK_VS_LEGACY (terrain_legacy_v, A/B only): the pre-T-V3 uModel path. */
 #ifndef OSK_VS_LEGACY
 #define OSK_DN OSK_D_COUNT
@@ -16,6 +18,9 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
           uniform float4 uModel[3],
 #else
           uniform float4 uDraw[OSK_D_COUNT],
+#endif
+#ifdef OSK_PL4
+          uniform float4 uModel[3],
 #endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
@@ -36,6 +41,9 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     float3 n = normalize(aNormal);
     float3 light = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb +
                    uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uDraw[OSK_D_SUN].xyz));
+#ifdef OSK_PL4
+    light += osk_point_lights(osk_world_pos(aPos, uModel), normalize(osk_world_dir(aNormal, uModel)));
+#endif
     vLight = half4((half3)light * aColor.rgb, 1.0);
 #endif
     oPos = cpos;

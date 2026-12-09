@@ -17,6 +17,7 @@
 #include <osk/world.h>
 
 #include "gfx/gfx_actorshade.h"
+#include "gfx/gfx_lightset.h"
 #include "gfx/gfx_matpool.h"
 #include "gfx/gfx_texlayout.h"
 #include "gfx_internal.h"
@@ -1179,6 +1180,8 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         d->vb2 = (const u8 *)h + h->quad[q].weight_offset;
         d->ib = (const u16 *)s_terrain_ib_mem.ptr;
         d->index_count = s_terrain_ib_count;
+        d->vertex_count = nverts;
+        osk_lset_terrain_sphere(h, (u32)q, d->sphere); /* T-LIGHTSETS */
         d->program = (s16)prog;
         if (prog5 >= 0 && layer_tex) {
             const int tp = terrain_program(layer_tex[q]);

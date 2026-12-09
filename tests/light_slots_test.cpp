@@ -83,6 +83,28 @@ int main() {
         c[0].id = 6;
         CHECK(osk_light_slots_update(&t, c, 1, 2, -1.f, out) == 1 && out[0][4] == 1.f);
     }
+    { // T-LIGHTSETS at_once: arrivals and departures are instant, displacement and waiting fade
+        OskLightSlots t;
+        osk_light_slots_reset(&t);
+        f32 out[4][8];
+        auto mk = [](u64 id, f32 score) { OskLightCand c{}; c.id = id; c.score = score; c.l[0] = (f32)id; c.l[3] = 100; c.l[4] = 1; c.l[7] = 1; return c; };
+        OskLightCand a[3] = {mk(1, 3), mk(2, 2), mk(3, 1)};
+        CHECK(osk_light_slots_update2(&t, a, 1, 2, -1.f, 1, out) == 1 && out[0][4] == 1.f);
+        CHECK(osk_light_slots_update2(&t, a, 2, 2, kDt, 1, out) == 2 && out[1][4] == 1.f); // 2 comes into view
+        CHECK(osk_light_slots_update2(&t, a, 3, 2, kDt, 1, out) == 2);                     // 3 waits: no slot
+        u32 n = osk_light_slots_update2(&t, a + 1, 2, 2, kDt, 1, out);                     // 1 leaves the view
+        CHECK(n == 2);
+        for (u32 i = 0; i < n; i++) {
+            CHECK(out[i][0] != 1.f);
+            if (out[i][0] == 3.f) CHECK(out[i][4] < 0.1f); // it was in view, dark: fades in
+            if (out[i][0] == 2.f) CHECK(out[i][4] == 1.f);
+        }
+        a[2].score = 9; // displaces nothing: both already have a slot
+        CHECK(osk_light_slots_update2(&t, a + 1, 2, 2, kDt, 1, out) == 2);
+        OskLightCand d[3] = {mk(4, 20), mk(2, 2), mk(3, 1)};
+        n = osk_light_slots_update2(&t, d, 3, 2, kDt, 1, out); // 4 arrives: 3 gives way, fading
+        for (u32 i = 0; i < n; i++) CHECK(out[i][0] != 4.f);
+    }
     if (!fails) std::printf("light_slots: ok\n");
     return fails != 0;
 }

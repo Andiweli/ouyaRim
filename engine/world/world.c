@@ -2972,10 +2972,12 @@ static f32 srgb_to_linear(u8 v) { /* table: the light candidates are built twice
     return lut[v];
 }
 
-u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, OskLightCand *out, u32 max) {
+u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_proj, OskLightCand *out, u32 max) {
     u32 n = 0;
+    OskFrustum fr;
     if (!W.initialized) return 0;
     if (max > OSK_LSLOT_CAND) max = OSK_LSLOT_CAND;
+    if (view_proj) osk_frustum_from_matrix(&fr, view_proj);
     for (u32 i = 0; i < W.max_cells; i++) {
         const CellSlot *s = &W.cells[i];
         if (!s->used || s->cstate != C_READY || !s->info.light_count) continue;
@@ -2987,6 +2989,9 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, OskLightCand *ou
             f32 dx = l->pos[0] - cam[0], dy = l->pos[1] - cam[1], dz = l->pos[2] - cam[2];
             f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
             if (dist > l->radius + range_pad) continue;
+            if (view_proj) { /* a light whose sphere misses the view lights nothing in it */
+                if (!osk_frustum_sphere(&fr, l->pos, l->radius)) continue;
+            }
             f32 fade = l->fade > 0.f ? l->fade : 1.f;
             f32 rgb[3] = {srgb_to_linear(l->color[0]) * fade, srgb_to_linear(l->color[1]) * fade,
                           srgb_to_linear(l->color[2]) * fade};
@@ -3011,7 +3016,7 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, OskLightCand *ou
 
 u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max) {
     OskLightCand c[OSK_LSLOT_CAND];
-    u32 n = osk_world_light_candidates(cam, range_pad, c, max);
+    u32 n = osk_world_light_candidates(cam, range_pad, NULL, c, max);
     for (u32 i = 0; i < n; i++) {
         memcpy(out[i], c[i].l, sizeof c[i].l);
         out[i][7] = 0.f;

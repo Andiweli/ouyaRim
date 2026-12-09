@@ -192,8 +192,8 @@ static void test_cap(void) {
     CHECK(c.px == hold); /* steady: no hunting */
     for (int f = 0; f < 1000; f++) { prev = c.px; osk_lcap_end(&c, 0); CHECK(c.px == 0 || c.px >= prev * 0.989f); }
     CHECK(c.px == 0);
-    CHECK(osk_lcap_max(0, 10, 48) == 0 && osk_lcap_max(64, 48, 48) == 64 && osk_lcap_max(64, 0, 48) == 384 &&
-          osk_lcap_max(64, 24, 48) == 224);
+    CHECK(osk_lcap_max(0, 10, 48) == 0 && osk_lcap_max(64, 48, 48) == 64 && osk_lcap_max(64, 0, 48) == 256 &&
+          osk_lcap_max(64, 24, 48) == 160);
 }
 
 static f32 tri_dist(const f32 p[3], const f32 a[3], const f32 b[3], const f32 c[3]) { /* dense sampling, >= the true one */
@@ -309,8 +309,47 @@ static void test_boxes(void) {
     free(cache.t);
 }
 
+/* pixel / vertex crossfade of osk_lset_mode */
+static void test_mode(void) {
+    OskLightSets s;
+    memset(&s, 0, sizeof s);
+    s.px = 100.0f;
+    u8 vx;
+    const u32 k2 = 0x1Fu | 0x3Fu << 8, k3 = 0x05u | 0x2Fu << 8 | 0x4Fu << 16;
+    CHECK(osk_lset_mode(&s, k2, 200, 1, &vx) == k2 && !vx);
+    CHECK(osk_lset_mode(&s, k2, 90, 1, &vx) == k2 && vx == 1);
+    CHECK(osk_lset_mode(&s, k2, 90, 0, &vx) == k2 && !vx);
+    CHECK(osk_lset_mode(&s, k3, 125, 1, &vx) == k3 && !vx);
+    CHECK(osk_lset_mode(&s, k2, 5, 1, &vx) == 0);
+    for (f32 p = 100.5f; p < 150; p += 0.5f) {
+        for (int one = 0; one < 2; one++) {
+            const u32 src = one ? 0x0Bu : k2, k = osk_lset_mode(&s, src, p, 1, &vx);
+            CHECK(!vx && k);
+            for (u32 n = 0; n < 2; n++) { /* every light keeps its weight, split over slots n and n + 2 */
+                const u32 want = (src >> (8 * n)) & 255u, a = (k >> (8 * n)) & 255u, b = (k >> (8 * n + 16)) & 255u;
+                CHECK((a & 15u) + (b & 15u) == (want & 15u));
+                CHECK(!(a & 15u) || (a >> 4) == (want >> 4));
+                CHECK(!(b & 15u) || (b >> 4) == (want >> 4));
+            }
+            /* a full table falls back to the light once, never twice */
+            OskLightSetTable t;
+            osk_lset_table_begin(&t);
+            const u32 full = one ? 0x0Fu : k2, id0 = osk_lset_id(&t, full);
+            for (u32 i = 1; i < OSK_LSET_MAX; i++) osk_lset_id(&t, 0x10000000u + i);
+            CHECK(osk_lset_id(&t, k) == id0);
+        }
+    }
+    OskTerrainHeader h;
+    memset(&h, 0, sizeof h);
+    h.grid_x = -1; h.grid_y = 2; h.z_min = -100; h.z_max = 300;
+    f32 sp[4];
+    osk_lset_terrain_sphere(&h, 3, sp); /* NE quadrant */
+    CHECK(sp[0] == -1024.0f && sp[1] == 2 * 4096 + 3072.0f && sp[2] == 100.0f && sp[3] > 1448.0f && sp[3] < 1470.0f);
+}
+
 int main(void) {
     test_sets();
+    test_mode();
     test_keys();
     test_cap();
     test_boxes();

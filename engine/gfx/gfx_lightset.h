@@ -9,7 +9,8 @@
  *   - when more than K lights reach a draw: a still draw keeps the K best of the lights at full brightness, and one that
  *     fades in or out trades its slot with the light it displaces by crossfade; on a moving draw each kept light is
  *     scaled by its lead over the best dropped one, so two lights swap only when both are at 0;
- *   - the point-lit draw cap (OskLightCap) removes the draws smallest on screen, faded over a band of their size.
+ *   - the per-pixel cap (OskLightCap): the draws smallest on screen are lit per vertex instead of per pixel, at the
+ *     fragment cost of an unlit draw; the two crossfade over a band of their size (osk_lset_mode).
  * A set is a 32-bit key: one byte per shader light slot, high nibble = light index, low nibble = weight 1..15 (0 = empty
  * slot). Draws with the same key share one copy of the frame block (gfx_submit.c lset_frame).
  *
@@ -20,6 +21,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <osk/world.h>
 #include "common/draw.h"
 #include "gfx/gfx_cpuskin.h" /* osk_draw_world_sphere */
 #include "gfx/gfx_lightbox.h"
@@ -265,16 +267,22 @@ static inline u32 osk_lset_lookup_(OskLightSetTable *t, u32 key) {
 static inline u32 osk_lset_id(OskLightSetTable *t, u32 key) {
     u32 id = osk_lset_lookup_(t, key);
     if (id) return id;
+    if (key >> 16) { /* osk_lset_mode's crossfade (a light in slots n and n + 2): the light once, per pixel */
+        const u32 a0 = key & 255u, a1 = (key >> 8) & 255u, b0 = (key >> 16) & 255u, b1 = key >> 24;
+        if ((!a0 || !b0 || a0 >> 4 == b0 >> 4) && (!a1 || !b1 || a1 >> 4 == b1 >> 4)) key = (a0 ? a0 : b0) | (a1 ? a1 : b1) << 8;
+    }
     u32 full = key; /* full: the set without its fades is more likely there already */
-    for (u32 b = 0; b < 32 && (key >> b); b += 8) full |= 15u << b;
+    for (u32 b = 0; b < 32; b += 8)
+        if ((key >> b) & 255u) full |= 15u << b;
     return osk_lset_lookup_(t, full);
 }
 
-/* ---- point-lit draw cap -------------------------------------------------------------------------------------------
- * A point-lit draw costs the GPU ~28 us more (T-GOVPL). The cap keeps the `max` draws with the largest lit patch on
- * screen (osk_lset_px): below the threshold px a draw has no point lights, up to px * 1.5 they fade in. The threshold
- * follows the size histogram of the previous frames at a limited rate (the histogram does not depend on the threshold, so
- * it cannot oscillate). Bins: 8 per octave from 8 px to 2048 px. */
+/* ---- per-pixel point-lit draw cap ---------------------------------------------------------------------------------
+ * A draw lit per pixel costs the GPU ~28 us more than unlit (T-GOVPL). The cap keeps the `max` draws with the largest lit
+ * patch on screen (osk_lset_px) per pixel: below the threshold px a draw is lit per vertex, up to px * 1.5 the two
+ * crossfade. Programs that light per vertex anyway (_pl4, terrain) are not counted. The threshold follows the size
+ * histogram of the previous frames at a limited rate (the histogram does not depend on the threshold, so it cannot
+ * oscillate). Bins: 8 per octave from 8 px to 2048 px. */
 #define OSK_LCAP_BINS 64u
 #define OSK_LCAP_MIN_PX 8.0f
 #define OSK_LCAP_BAND 0.5f
@@ -282,7 +290,7 @@ static inline u32 osk_lset_id(OskLightSetTable *t, u32 key) {
 #define OSK_LCAP_FALL 0.99f
 typedef struct OskLightCap {
     f32 px;
-    u32 lit; /* draws a light reaches this frame, before the cap */
+    u32 lit; /* draws that could be lit per pixel this frame, before the cap */
     u32 h[OSK_LCAP_BINS];
 } OskLightCap;
 
@@ -308,6 +316,8 @@ static inline f32 osk_lset_px_sphere(const f32 *W, const f32 sphere[4], int acto
     return osk_draw_world_sphere(W, actor ? k_actor : sphere, c);
 }
 
+/* The threshold a frame uses (OskLightSets.px): 0 = every draw may be per pixel, a huge one = none. */
+static inline f32 osk_lcap_px(const OskLightCap *c, u32 cap) { return cap == OSK_LSET_CAP_VERTEX ? 1e9f : c->px; }
 static inline void osk_lcap_begin(OskLightCap *c) {
     c->lit = 0;
     memset(c->h, 0, sizeof c->h);
@@ -334,6 +344,32 @@ static inline void osk_lcap_add(OskLightCap *c, f32 r_px) {
 static inline f32 osk_lcap_level(f32 px, f32 r_px) {
     return px > 0.0f ? (r_px - px) / (px * OSK_LCAP_BAND) : 1.0f;
 }
+
+/* How a lit draw of lit patch size r_px is drawn: returns its key, *vertex = 1 = with the per-vertex (_plv) program.
+ * per_pixel = its program lights slots 0-1 per pixel and slots 2-3 per vertex (_pl2) and has a _plv twin. Draws too small
+ * to see the difference fade out altogether. */
+#define OSK_LSET_OUT_PX 6.0f
+#define OSK_LSET_PIXEL_PX 48.0f /* smaller lit patches are per vertex even under the cap */
+static inline u32 osk_lset_mode(const OskLightSets *s, u32 key, f32 r_px, int per_pixel, u8 *vertex) {
+    *vertex = 0;
+    if (r_px < 2.0f * OSK_LSET_OUT_PX) key = osk_lset_scale(key, (r_px - OSK_LSET_OUT_PX) * (1.0f / OSK_LSET_OUT_PX));
+    if (!key || !per_pixel) return key;
+    const f32 a = osk_lcap_level(s->px > OSK_LSET_PIXEL_PX ? s->px : OSK_LSET_PIXEL_PX, r_px);
+    if (a >= 1.0f) return key;
+    if (!(a > 0.0f)) {
+        *vertex = 1;
+        return key;
+    }
+    if (key >> 16) return key; /* 3 or 4 lights: no spare slots to crossfade with */
+    const u32 q4 = (u32)(a * 4.0f + 0.5f); /* quarter steps: few distinct sets */
+    u32 out = 0;
+    for (u32 sh = 0; sh < 16u && (key >> sh); sh += 8) { /* the light in slot n per pixel and in slot n + 2 per vertex */
+        const u32 w = (key >> sh) & 15u, l = (key >> sh) & 0xF0u, v = (w * q4 + 2u) / 4u;
+        if (v) out |= (l | v) << sh;
+        if (w > v) out |= (l | (w - v)) << (sh + 16u);
+    }
+    return out;
+}
 /* Next frame's threshold for at most `max` lit draws (0 = no cap). */
 static inline void osk_lcap_end(OskLightCap *c, u32 max) {
     f32 want = 0.0f;
@@ -351,11 +387,21 @@ static inline void osk_lcap_end(OskLightCap *c, u32 max) {
     }
 }
 
+/* Object-space sphere of a LAND quadrant (its xy extent, the cell's z range): GfxSubDraw.sphere of terrain. */
+static inline void osk_lset_terrain_sphere(const OskTerrainHeader *h, u32 q, f32 out[4]) {
+    const f32 hz = 0.5f * (h->z_max - h->z_min);
+    out[0] = ((f32)h->grid_x + 0.25f + 0.5f * (f32)(q & 1u)) * (f32)OSK_CELL_SIZE;
+    out[1] = ((f32)h->grid_y + 0.25f + 0.5f * (f32)(q >> 1)) * (f32)OSK_CELL_SIZE;
+    out[2] = 0.5f * (h->z_max + h->z_min);
+    out[3] = sqrtf(2.0f * 1024.0f * 1024.0f + hz * hz);
+}
+
 /* The cap under the governor's pressure (gfx_governor.h: its point-light lever, 0 = off .. pl_max_px): `over` draws when
  * the governor has nothing left to shed, OSK_LCAP_OPEN x that while the frame fits its budget (a lit room has ~200-320
  * draws). over = 0: no cap. */
-#define OSK_LCAP_OPEN 6u
+#define OSK_LCAP_OPEN 4u
 static inline u32 osk_lcap_max(u32 over, f32 pl_px, f32 pl_max_px) {
+    if (over == OSK_LSET_CAP_VERTEX) return 0;
     f32 p = pl_px > 0.0f && pl_max_px > 0.0f ? pl_px / pl_max_px : 0.0f;
     if (p > 1.0f) p = 1.0f;
     return over + (u32)((1.0f - p) * (f32)((OSK_LCAP_OPEN - 1u) * over) + 0.5f);

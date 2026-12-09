@@ -179,6 +179,8 @@ int gfx_program_fast_frag_q(int idx, int lazy);
 /* T-NEON2 (Plan #5): single-light _pl1 twins and soft-light-free foliage twins. */
 int gfx_program_pl1(int idx);
 int gfx_program_pl1_q(int idx, int lazy);
+int gfx_program_plv(int idx); /* T-LIGHTSETS: per-vertex point-light twin */
+int gfx_program_plv_q(int idx, int lazy);
 int gfx_program_foliage_nosoft(int idx);
 int gfx_program_foliage_nosoft_q(int idx, int lazy);
 /* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of litnm_spec_v + litnm_spec*_f. */
@@ -231,6 +233,7 @@ typedef struct GfxExtraStats {
     u32 cpu_skin_draws, cpu_skin_verts, cpu_skin_us, cpu_skin_fallback;
     u32 actor_pl_culled, fast_frag_draws;
     /* T-NEON2 */
+    u32 plv_draws; /* T-LIGHTSETS */
     u32 pl1_draws, foliage_nosoft_draws, merged_draws_saved, spec_dropped_draws;
     u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* T-LIGHTSETS (gfx.h) */
     f32 lset_px;
@@ -471,6 +474,7 @@ typedef struct GfxState {
     u8 cpu_skin;              /* cpu_skin.txt / OSK_CPU_SKIN */
     u8 fast_frag;             /* fast_frag.txt / OSK_FAST_FRAG */
     /* T-NEON2 toggles (all default 0 = off) */
+    u8 light_sets;            /* T-LIGHTSETS light_sets.txt / OSK_LIGHT_SETS (the frame view's flag decides per frame) */
     u8 pl1_spec;              /* pl1_spec.txt / OSK_PL1_SPEC */
     u8 foliage_nosoft;        /* foliage_nosoft.txt / OSK_FOLIAGE_NOSOFT */
     u8 inst_merge;            /* inst_merge.txt / OSK_INST_MERGE (cap 256->1024 + same-ref submesh merge) */

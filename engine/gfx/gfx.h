@@ -169,6 +169,7 @@ typedef struct OskGfxExtraStats {
     u32 actor_pl_culled;     /* skinned actor draws spared _pl2/_pl4 variants by conservative sphere test */
     u32 fast_frag_draws;     /* draws using trimmed *_fast_f normal-map fragment twins */
     /* T-NEON2 */
+    u32 plv_draws;           /* T-LIGHTSETS: point-lit per vertex at the unlit fragment cost (_plv, terrain_pl4) */
     u32 pl1_draws;           /* Plan #5: draws using _pl1 single-light specialised twins */
     u32 foliage_nosoft_draws;/* Plan #5: foliage draws using foliage_nosoft_v (wrap == 0, identical image) */
     u32 merged_draws_saved;  /* Plan #6: draw calls eliminated by same-ref identical-state submesh merging */
