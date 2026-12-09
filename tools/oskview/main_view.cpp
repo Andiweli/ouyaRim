@@ -16,6 +16,7 @@
 //            [--mesh-overlay meshes_lodblk.osk] [--lodblk-off]   (T-D1: extra mesh pak after meshes.osk, e.g. the LOD
 //            blocks with v1.5 levels; with --mesh-lod-px they use their levels unless --lodblk-off)
 //            [--no-tree-lod] [--no-watr]   (v1.4 landscape data: tree LOD billboards, WATR water parameters)
+//            [--no-tree-fade]   (T-GLITCH3: foliage near-camera opacity fade off, A/B)
 //            [--grass [--grass-spacing U] [--grass-radius U]]   (v1.4 OSKG procedural grass, reference expansion)
 //            [--measure-tiling GX GY]   (terrain UV scale experiment, see docs/visual/TERRAIN_UV.md)
 //   --fov is Skyrim's fDefaultWorldFOV (horizontal degrees at 4:3, Hor+), default 65, as the game camera.
@@ -434,6 +435,7 @@ struct Options {
     // (fBlockLevel0Distance 20480, fBlockLevel1Distance 32768); L32 is the world-map level, so always split it.
     float lod_dist[3] = {20480.f, 32768.f, 1e9f};
     bool vs_legacy = false;      // T-V3 --vs-legacy: renormalised NM tangent frame (pre-T-V3 litnm_v / litnm_spec_v)
+    bool tree_near_fade = true;  // T-GLITCH3 --no-tree-fade: foliage opacity fade within 16..64 units of the camera off
     float mesh_lod_px = 0.f;     // T-E6 --mesh-lod-px: per-mesh LOD (osk/mesh.h v1.5) threshold in pixels; 0 = full detail
     bool lodblk_lod = true;      // T-D1: distant LOD blocks use their v1.5 levels too when they have them
                                  // (meshes_lodblk.osk via --mesh-overlay); --lodblk-off = full detail (runtime A/B)
@@ -718,6 +720,8 @@ struct Viewer {
                 if (prog == P_FOLIAGE)
                     l = l + sh_soft_light(F, n, (mat.flags & OSK_MAT_SOFT_LIGHT) ? half_to_float(mat.param_h[0]) : opt.foliage_wrap);
                 float alpha = (prog == P_FOLIAGE || prog == P_LOD) ? mat_alpha : vca * mat_alpha;
+                if (prog == P_FOLIAGE && opt.tree_near_fade) // T-GLITCH3 inc_common.cg osk_tree_near_fade (view depth)
+                    alpha *= std::min(1.f, std::max(0.f, o.c.z * (1.f / 48.f) - 16.f / 48.f));
                 V3 lv = mul(l, vc);
                 o.v[2] = lv.x; o.v[3] = lv.y; o.v[4] = lv.z; o.v[5] = alpha;
                 o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
@@ -1282,6 +1286,7 @@ int main(int argc, char **argv) {
         else if (a == "--mesh-overlay") mesh_overlay = next();  // T-D1: extra mesh pak mounted after meshes.osk
         else if (a == "--lodblk-off") vw.opt.lodblk_lod = false; // T-D1
         else if (a == "--vs-legacy") vw.opt.vs_legacy = true;
+        else if (a == "--no-tree-fade") vw.opt.tree_near_fade = false;
         else if (a == "--no-tree-lod") vw.opt.tree_lod = false;
         else if (a == "--no-watr") vw.opt.watr = false;
         else if (a == "--grass") vw.opt.grass = true;
@@ -1538,6 +1543,12 @@ int main(int argc, char **argv) {
         for (PakView *pv : vw.paks.paks) if (const OskPakEntry *e = pv->find(d.mesh_key)) { name = pv->name(e); break; }
         std::printf("pick %d,%d: %s sub %u ref %08X prog %s matflags 0x%X blend %u/%u aref %u\n", pk.first, pk.second,
                     d.mesh_key ? name : "(terrain)", d.sub, d.form, prog_name[d.prog], d.flags, d.src, d.dst, d.aref);
+        { // world point under the pixel (depth = view z)
+            const float zd = fb.depth[(size_t)pk.second * fb.w + pk.first];
+            const V3 dir = cam.world_dir(pk.first + 0.5f, pk.second + 0.5f);
+            const V3 hp = cam.pos + dir * (zd / dot(dir, cam.fwd));
+            std::printf("    at %.0f %.0f %.0f (view z %.0f)\n", hp.x, hp.y, hp.z, zd);
+        }
         auto nm = [&](u64 k) { for (PakView *pv : vw.paks.paks) if (const OskPakEntry *e = pv->find(k)) return pv->name(e); return "?"; };
         float c[4] = {0, 0, 0, 0};
         if (const Texture *t = vw.texture(d.dkey)) t->sample(0.5f, 0.5f, t->mips - 1, c);

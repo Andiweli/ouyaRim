@@ -955,6 +955,13 @@ int main(int argc, char **argv) {
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",
            g_creates[0], g_creates[1], g_creates[2], g_bytes / 1048576.0, g_peak / 1048576.0, g_bad_magic);
     hgp_report();
+    { /* T-GLITCH3: sun enclosure (last frame) */
+        const OskDrawList *dl = F ? &F->draws : NULL;
+        u32 shaded = 0;
+        for (u32 i = 0; dl && i < dl->count; i++) shaded += dl->items[i].sun_shade != 0;
+        printf("T-GLITCH3 enclosure: refs %u, draws with sun_shade %u of %u\n", osk_world_stats()->refs_sun_enclosed, shaded,
+               dl ? dl->count : 0);
+    }
     {
         const OskWorldStats *ws = osk_world_stats();
         u64 toc = 0;

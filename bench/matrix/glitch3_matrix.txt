@@ -1,0 +1,9 @@
+# T-GLITCH3 HARDWARE look + cost. tower_w: Helgen keep tower interior at 08:00 looking at the west inner wall (the
+# sun enclosure shade; A/B with --file sun_enclosure_off.txt=1 in a second run); in_tree: free camera inside a
+# Riverwood-area tree crown (foliage near-camera fade: no full-screen leaf card).
+# EMULATOR (Vita3K, baseline only): tower_w mean RGB 97,80,54 with the enclosure off vs 26,27,17 on.
+# shots 1 = pass 0 saves shot_6PPVV.bmp per pose / variant. See BENCHMARK_RESULTS T-GLITCH3.
+shots 1
+samples 16
+pose tower_w 14712 -83122 8700 250 0 8 81A
+pose in_tree 22230 -43960 420 23 0 12 81A
