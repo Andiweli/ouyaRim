@@ -141,6 +141,11 @@ enum {
 };
 /* E5: program to draw with under the active debug flags (the same index when no variant applies). */
 int gfx_dbg_program(int idx);
+/* T-PARDBG: worker-safe lookup. lazy = 1: gfx_dbg_program (may create, game thread only). lazy = 0: the built remap or -2
+ * when it does not exist yet (the caller defers to the game thread). gfx_dbg_remap_sync resets the table after a
+ * g_gfx.dbg change; call it on the game thread before workers read it. */
+int gfx_dbg_program_q(int idx, int lazy);
+void gfx_dbg_remap_sync(void);
 /* T-V3: pre-T-V3 twin of a per-draw-block vertex program ("lit_v" -> "lit_legacy_v"), NULL for any other name. */
 const char *gfx_dbg_legacy_vs(const char *vs);
 /* T-M2: instanced twin (same fragment program / layout / blend, *_inst_v vertex program) of a per-draw-block program,

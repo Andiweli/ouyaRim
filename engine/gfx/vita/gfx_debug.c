@@ -108,13 +108,24 @@ static int build_variant(int idx, u32 f) {
     return v;
 }
 
-int gfx_dbg_program(int idx) {
-    if (idx < 0 || idx >= GFX_MAX_PROGRAMS) return idx;
+void gfx_dbg_remap_sync(void) {
     if (s_remap_flags != g_gfx.dbg) {
         for (int i = 0; i < GFX_MAX_PROGRAMS; i++) s_remap[i] = -2;
         s_remap_flags = g_gfx.dbg;
     }
+}
+
+int gfx_dbg_program(int idx) {
+    if (idx < 0 || idx >= GFX_MAX_PROGRAMS) return idx;
+    gfx_dbg_remap_sync();
     if (s_remap[idx] == -2) s_remap[idx] = (s16)build_variant(idx, g_gfx.dbg);
+    return s_remap[idx];
+}
+
+int gfx_dbg_program_q(int idx, int lazy) {
+    if (lazy) return gfx_dbg_program(idx);
+    if (idx < 0 || idx >= GFX_MAX_PROGRAMS) return idx;
+    if (s_remap_flags != g_gfx.dbg) return -2;
     return s_remap[idx];
 }
 

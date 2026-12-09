@@ -928,8 +928,8 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
  *   blocks  workers build the per-run blocks while the game thread runs the radix sort + terrain greedy order.
  * Items whose program twins were never resolved (created lazily on first use: shader patcher = game thread only) are
  * redone on the game thread with lazy creation. Same outputs as the serial path bit for bit (gfx_par_prep.txt 2 checks it
- * every frame). Only frames without E5 / matrix debug variants (g_gfx.dbg == 0) and with the state-sorted keys run in
- * parallel; the others take the serial path. */
+ * every frame). Debug variant remaps (g_gfx.dbg) are read-only on the workers (T-PARDBG); frames without the
+ * state-sorted keys take the serial path. */
 typedef struct PrepCtx {
     const OskDrawList *list;
     const OskFrameView *view;
@@ -1110,7 +1110,15 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             if (prog == -2) goto defer;
         }
         const GfxProgram *p = gfx_program(prog);
-        if (p->abi && c->dbg_b) p = (p->dbg_skip & c->dbg_b) ? NULL : gfx_program(gfx_dbg_program(prog));
+        if (p->abi && c->dbg_b) {
+            if (p->dbg_skip & c->dbg_b) {
+                p = NULL;
+            } else {
+                const int dp = gfx_dbg_program_q(prog, lazy); /* T-PARDBG: remap not built yet -> game thread */
+                if (dp == -2) goto defer;
+                p = gfx_program(dp);
+            }
+        }
         if (p && p->abi && p->draw.param && !p->cut.param) s_pf[i] |= PF_BELIG; /* T-LODHOLE: cut blocks at draw time */
     }
     /* T-M2: instancing candidate (the key change needs the block, prep_b_finish) */
@@ -1118,7 +1126,9 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         it->submesh < 256u && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
         /* skip variants (E5 SKIP_*) must reach the draw loop's skip test: instanced runs bypass it (fixed by T-ALPHA;
          * before, matrix *_off variants still drew instanced items of the skipped category) */
-        if (!c->dbg_b || (gfx_dbg_program(prog) == prog && !(gfx_program(prog)->dbg_skip & c->dbg_b))) {
+        const int dp = c->dbg_b ? gfx_dbg_program_q(prog, lazy) : prog;
+        if (dp == -2) goto defer;
+        if (!c->dbg_b || (dp == prog && !(gfx_program(prog)->dbg_skip & c->dbg_b))) {
             int t = gfx_program_inst_q(prog, lazy);
             if (t == -2) goto defer;
             if (t >= 0) s_pf[i] |= PF_INSTC;
@@ -1332,8 +1342,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                       : 0u;
     /* T-ALPHA front-to-back bands for the alpha-test pass (state-sorted keys only) */
     pc.at_bands = s_at_order && rekey && !legacy;
-    /* parallel only in frames without E5 / matrix debug variants (their program remaps are created lazily) */
-    const int par = g_gfx.par_prep && !pc.dbg_b && (osk_jobs_worker_count() || g_gfx.par_prep == 2);
+    /* T-PARDBG: debug variants run in parallel too: the remap table is reset here on the game thread, workers only read
+     * it and defer items whose variant was never built (shader patcher = game thread). Before, any g_gfx.dbg bit forced
+     * the serial prep (+2 ms CPU in the city), which skewed every frame-pacing A/B run with a dbg flag. */
+    gfx_dbg_remap_sync();
+    const int par = g_gfx.par_prep && (osk_jobs_worker_count() || g_gfx.par_prep == 2);
     u32 kept, nblk = 0;
     int blocks_pending = 0;
     if (par && g_gfx.par_prep == 2) {
