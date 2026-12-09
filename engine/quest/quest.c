@@ -1085,8 +1085,14 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     RefState *r = osk_q_ref(qs, form, 1);
     if (!r || (r->flags & (1u << 31))) return 0; /* tried before */
     r->flags |= 1u << 31;
-    u32 base = osk_q_ref_base(qs, form);
+    /* T-QUEST5: an actor base with the "use script" template flag runs its template's scripts (Mirmulnir ->
+     * DragonActorScript on the dragon template) */
+    u32 base = osk_q_npc_part_form(qs, osk_q_ref_base(qs, form), OSK_TPL_SCRIPT);
     u32 n = base ? osk_script_attach_reference(vm, qs->bind, form, base) : osk_script_attach_bound(vm, qs->bind, form);
+    /* T-QUEST5: a reference's scripts initialise once, when the game first creates them: OnInit before any other event.
+     * Without it, scripts that pick their state there never leave the empty state (DragonActorScript goes to "alive",
+     * where its OnDeath lives: no dragon soul without it). */
+    if (n > 0 && qs->n_oninit != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oninit, NULL, 0);
     /* a placed ref first touched (trigger, activation, property) while its cell is loaded: its scripts get the OnLoad
      * the cell load would have sent (trigger scripts cache their quest there), queued before the touching event */
     if (n > 0 && osk_q_refl(qs, form) && osk_q_ref_loaded(qs, form)) {

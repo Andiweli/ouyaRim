@@ -318,7 +318,7 @@ const char *osk_setter_cause(const OskStageSetter *s) {
     if (!strncmp(f, "fragment_", 9)) return s->form_kind == OSK_SCR_BK_QUST ? "stage" : "fragment";
     static const struct { const char *ev, *cause; } k[] = {
         {"ontriggerenter", "trigger"}, {"ontriggerleave", "trigger"}, {"ondeath", "death"}, {"ondying", "death"},
-        {"oncontainerchanged", "item"}, {"onitemadded", "item"}, {"onitemremoved", "item"}, {"onequipped", "item"},
+        {"oncontainerchanged", "item"}, {"onitemadded", "item"}, {"onitemremoved", "item"}, {"onequipped", "item"}, {"onobjectequipped", "item"}, {"onobjectunequipped", "item"},
         {"onread", "item"}, {"onactivate", "activate"}, {"onopen", "activate"}, {"onclose", "activate"},
         {"onlocationchange", "location"}, {"oncellload", "location"}, {"oncellattach", "location"}, {"onload", "location"},
         {"onunload", "location"}, {"oncelldetach", "location"},

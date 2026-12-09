@@ -1193,6 +1193,10 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt);                /* T-HUD2 hu
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static void quest_on_hit(u32 victim);                                /* T-QUEST: player hit an NPC */
+static void quest_on_cast(u32 spell);                                /* T-QUEST5: OnSpellCast on the player */
+static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5: OnMagicEffectApply */
+static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
+static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
 
@@ -1294,7 +1298,8 @@ static void combat_init(void) {
     if (getenv("OSK_AUTOCOMBAT")) CB.autoplay = 1;
 #endif
     {   /* M1 magic (engine/app/app_magic.c): spells + shout; automagic.txt implies combat autoplay */
-        AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit};
+        AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit,
+                           quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words};
         app_magic_init(&mi);
         if (app_magic_autoplay()) CB.autoplay = 1;
     }
@@ -2204,6 +2209,28 @@ static void quest_on_kill(u32 victim, u32 killer) {
 static void quest_on_hit(u32 victim) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_actor_hit(qs, victim, 0x14u, 0);
+}
+static void quest_on_cast(u32 spell) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_spell_cast(qs, 0x14u, spell);
+}
+static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
+    (void)spell;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_magic_effect_applied(qs, ref, 0x14u, mgef);
+}
+static void quest_on_equip_shout(u32 shout) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_object_equipped(qs, 0x14u, shout, 0, 1);
+}
+/* words of a shout the player may use: unlocked ones from the first; before the quests taught its first word the slice
+ * keeps the full shout (-1) */
+static int quest_shout_words(const u32 words[3]) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || !words[0] || !osk_quest_word_state(qs, words[0])) return -1;
+    int n = 0;
+    while (n < 3 && words[n] && (osk_quest_word_state(qs, words[n]) & OSK_QWORD_UNLOCKED)) n++;
+    return n;
 }
 static void quest_on_combat(u32 actor, int state) {
     OskQuestSys *qs = osk_quest_app_sys();

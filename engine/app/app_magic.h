@@ -36,6 +36,14 @@ typedef struct AppMagicInit {
     u32 player_race;         /* RACE form (skills, abilities) */
     int audio_ok;
     AppMagicHitFn on_hit;
+    /* T-QUEST5 (optional): quest events. on_cast: the player cast `spell` (shouts: the level's SPEL); on_effect: an
+     * effect of a player spell reached `ref` (0x14 = the player); on_equip_shout: a shout went into the voice slot;
+     * shout_words: how many words of the shout (WOOP forms in order) the player can use, < 0 = no quest data for it
+     * yet (the slice keeps its full shout) */
+    void (*on_cast)(u32 spell);
+    void (*on_effect)(u32 ref, u32 spell, u32 mgef);
+    void (*on_equip_shout)(u32 shout);
+    int (*shout_words)(const u32 words[3]);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {

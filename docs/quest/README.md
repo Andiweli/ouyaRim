@@ -469,6 +469,63 @@ paks are links to the quest3 / main data. Measurements: BENCHMARK_RESULTS.md "T-
   - `OSK_QUEST_TRACE` logs Quest.SetStage callers and alias activations;
   - `osk-script dumpall --data <dir> <out>` disassembles every script (derived data: keep it out of the repo).
 
+## T-QUEST5: natural main-quest progression, words of power, shouts (2026-12-09)
+
+HOST only. Data: `~/OpenSK-Vita-data-quest5/` holds links only. It has no new paks: records.osk comes from the skills
+data, and navmesh.osk is the full-world navmesh, which the replay bot uses on HOST. Measurements: BENCHMARK_RESULTS.md
+"T-QUEST5".
+
+Engine (these also block a real player):
+- **Words of power, spells, voice slot.** Kept in the quest KV store, so they are saved:
+  - KV_WORD (word: OSK_QWORD_LEARNED / OSK_QWORD_UNLOCKED);
+  - KV_SPELL (actor, spell);
+  - KV_EQUIP (actor's voice slot).
+- **Natives:**
+  - TeachWord / UnlockWord / IsWordUnlocked;
+  - AddSpell / RemoveSpell / HasSpell;
+  - AddShout / RemoveShout / EquipShout / GetEquippedShout / IsEquipped (the voice slot only);
+  - Spell.Cast (sends OnSpellCast on the source);
+  - GetActorValuePercentage;
+  - GetFlyingState (0) / SetAllowFlying;
+  - Cell.IsInterior, GetWorldSpace, GetNthLinkedRef;
+  - Math.Abs / Floor / Ceiling / Sqrt / Pow.
+- **ModObjectiveGlobal** mods the global. When the target is reached it completes the objective; otherwise it shows
+  the objective again. It returns whether the target was reached (MQ105's phantom count).
+- **Magic events from the app** (OskMagicHooks.cast / effect, AppMagicInit on_cast / on_effect / on_equip_shout /
+  shout_words):
+  - OnSpellCast on the caster (release, first concentration frame, shout);
+  - OnMagicEffectApply(caster, effect) on the target and its aliases;
+  - OnObjectEquipped when the player equips a shout.
+  
+  The words of the equipped shout follow the quest's unlocked words. With no quest data it is the full shout, as
+  before. With 0 words the shout does nothing.
+- **Reference scripts get OnInit** when they first attach. DragonActorScript used to stay in the empty state, so a
+  dragon's OnDeath (soul absorb) never ran. An actor base with the "use script" template flag runs its template's
+  scripts (Mirmulnir uses the dragon template).
+  - Side effect: defaultOnEnter triggers count their targets in OnInit. DA07intro's stage-7 trigger used to fire on the
+    first target; it now needs Silus, Madena and the player inside, as in the game.
+- **Activate(akActivator, abDefaultProcessingOnly = true)** runs the default processing only, without OnActivate.
+  Before, DefaultNoFollowDoorScript and Activate called each other forever (DA16 / DBSideContract: 2.6 billion
+  instructions).
+- **Door graph.** osk_quest_door_route goes through up to 8 door hops (BFS over spaces, cached). The quest's logical
+  walkers keep one hop, because multi-hop walking made MQ302's scene phases time out.
+- **Hostility:** alias factions and template flags count, and engaged actors fight (osk_quest_actor_combat_state).
+
+Replay bot only:
+- **Shouts.** The bot equips the first shout it knows and shouts at a stall, before setter interaction: each shout
+  at most 6 times per stage, at the running quests' alias actors within 1500 units.
+- **Doors.** It picks the door by navmesh path cost (`osk_navpath_length`). MQ105 now takes High Hrothgar's front
+  doors and crosses the Einarth trigger.
+- **`--walk-speakers`.** It walks to every speaker, at any distance, through doors. The chain uses it; the census
+  does not (frame cap).
+- **Chains.** `--then` takes up to 24 segments. `quest_census.py --chain EDID,...` runs the whole main quest and
+  writes a per-quest table.
+- **Setter lookahead.** It uses setters of the next 3 undone stages in another space, and any setter in its own space.
+- **Debug:**
+  - `OSK_NATIVE_TOP=1` logs the 8 most-called natives;
+  - `OSK_ALIASES`;
+  - `OSK_REPLAY_WATCH=<form>`.
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
@@ -552,3 +609,19 @@ paks are links to the quest3 / main data. Measurements: BENCHMARK_RESULTS.md "T-
   gate on gold, level and favours.
 - (T-QUEST3) Story-manager quest nodes: XNAM (max concurrent quests) is not honoured; the converter stores XNAM / MNAM
   in one field, and XNAM is 0 in every Skyrim.esm SMQN.
+- (T-QUEST5) MQ105 stage 90: the Greybeards summon phantoms (UseMagic packages with summon spells) that the player
+  shouts at. Summons and UseMagic spell inputs are not modelled (not in quest_ai.osk), so stage 90 is forced. The
+  shout path (85 by equipping, OnMagicEffectApply on a phantom alias, ModObjectiveGlobal) is in place.
+- (T-QUEST5) MQ106 dragonHitByShout checks HasKeyword(MagicShout) on a magic effect. form_keywords does not read MGEF
+  keywords yet.
+- (T-QUEST5) The app loads only Unrelenting Force. Whirlwind Sprint and Dragonrend are known to the quest state
+  (EquipShout / TeachWord), but the app cannot cast them. MQ206 180 (Dragonrend3Effect) is not set in the chain:
+  it goes 140 → 200.
+- (T-QUEST5) Main-quest chain: MQ301 waits on MQ302 (Season Unending), so its stages are forced through the
+  dependency. The bot does not reach Sovngarde (MQ304 / MQ305 force almost every stage in the chain; the cold census
+  forces 3 / 2). MQ106 stage 20 (activate 0003fb03 at the Sleeping Giant) is activated but not set.
+- (T-QUEST5) The quest KV key packs kind << 60 in 64 bits, so kinds 16–20 share key space with kinds 0–4:
+  FLSTIDX / INCONT (T-QUEST3/4) and WORD / SPELL / EQUIP (T-QUEST5). This only collides when the same (a, b) form pair
+  is used in both kinds, and no such pair is known: a word or spell id is never an actor or faction pair. Not changed,
+  because saves store the raw keys.
+- (T-QUEST5) WE01 scene 0001DD0A ends and restarts every frame (also in base).

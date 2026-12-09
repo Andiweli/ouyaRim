@@ -45,7 +45,10 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_INVFILT /* T-QUEST2: (script object form, filter form) of AddInventoryEventFilter; (form, 0) = has filters */,
        KV_FLSTHAS /* T-QUEST3: (FLST, form) added by FormList.AddForm (1) or removed again (0) */,
        KV_FLSTIDX /* T-QUEST3: (FLST, 0) = number of added forms; (FLST, i + 1) = i-th added form */,
-       KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */ };
+       KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */,
+       KV_WORD /* T-QUEST5: (WOOP, 0) = OSK_QWORD_* bits (Game.TeachWord / UnlockWord) */,
+       KV_SPELL /* T-QUEST5: (actor, SPEL / SHOU) = 1 added by AddSpell / AddShout, 0 removed again */,
+       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -310,6 +313,16 @@ const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref); /* NPC_ row g
 /* Q2 */
 void osk_q2_init(OskQuestSys *qs);
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */
+/* T-QUEST5: the NPC_ that holds a template-controlled part of an actor base: follows TPLT while the ACBS template flag
+ * is set (0x4 factions, 0x10 AI data, ...; NPC_ templates only, levelled lists end the walk). NULL = no NPC_ row. */
+#define OSK_TPL_FACTIONS 0x4u
+#define OSK_TPL_STATS 0x2u
+#define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */
+#define OSK_TPL_AI_DATA 0x10u
+f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
+const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);
+u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag); /* the same, as a form id (base if none) */
+#define OSK_TPL_SCRIPT 0x200u
 /* Fills a condition / find-matching / from-event alias; returns the form or 0. */
 u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
 /* Same, resumable: returns 1 with *out set when done, 0 when deadline (osk_time_us, 0 = none) passed first; call again

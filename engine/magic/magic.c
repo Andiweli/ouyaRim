@@ -121,7 +121,7 @@ int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *s) {
 
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known) {
     m->shout = shout;
-    m->words_known = words_known < 1 ? 1 : words_known > 3 ? 3 : words_known;
+    m->words_known = words_known > 3 ? 3 : words_known; /* T-QUEST5: 0 = no word unlocked (the shout does not fire) */
     m->shout_hold = 0.f;
 }
 
@@ -193,6 +193,9 @@ u32 osk_magic_apply_spell(OskMagic *m, const OskMagicSpell *s, u32 id, f32 scale
     OskMagicTargetInfo ti;
     memset(&ti, 0, sizeof ti);
     if (!m->hooks.target(m->hooks.user, id, &ti) || !ti.av || ti.dead) return 0;
+    if (first && m->hooks.effect)
+        for (u32 k = 0; k < s->effect_count; k++)
+            if (!s->effects[k].skipped) m->hooks.effect(m->hooks.user, id, s->form_id, s->effects[k].mgef);
     OskMagicHitEvent ev;
     memset(&ev, 0, sizeof ev);
     ev.spell = s->form_id;
@@ -365,6 +368,7 @@ static void cast_release(OskMagic *m, OskMagicCaster *c, const OskMagicFrameIn *
     c->casts++;
     m->st.casts++;
     if (m->hooks.skill_use && s->skill >= 0) m->hooks.skill_use(m->hooks.user, s->skill, s->base_cost); /* T-SKILLS */
+    if (m->hooks.cast) m->hooks.cast(m->hooks.user, s->form_id); /* T-QUEST5 */
     if (s->delivery == OSK_DELIVERY_SELF) {
         osk_magic_apply_spell(m, s, 0, 1.f, in->caster_pos, NULL, 1);
         flash(m, s->fx, c->origin);
@@ -391,6 +395,7 @@ static void cast_release(OskMagic *m, OskMagicCaster *c, const OskMagicFrameIn *
 /* One concentration frame. */
 static void cast_concentrate(OskMagic *m, OskMagicCaster *c, const OskMagicFrameIn *in) {
     const OskMagicSpell *s = c->spell;
+    if (m->hooks.cast && c->cast_t <= in->dt) m->hooks.cast(m->hooks.user, s->form_id); /* T-QUEST5: first frame */
     if (s->delivery == OSK_DELIVERY_SELF) {
         osk_magic_apply_spell(m, s, 0, in->dt, in->caster_pos, NULL, c->cast_t <= in->dt);
         return;
@@ -506,6 +511,7 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
     m->shout_level_last = (u8)level;
     m->shouts++;
     m->st.casts++;
+    if (m->hooks.cast) m->hooks.cast(m->hooks.user, s->form_id); /* T-QUEST5 */
     play(m, s->sounds[OSK_MGEF_SND_RELEASE], o, 0);
     if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
     else if (s->proj.form) spawn_projectile(m, s, o, dir, 0);
@@ -526,6 +532,7 @@ static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
     if (m->shout_cooldown < 0.f) m->shout_cooldown = 0.f;
     if (!m->shout || !m->shout->word_count) return;
     u32 maxl = m->words_known < m->shout->word_count ? m->words_known : m->shout->word_count;
+    if (!maxl) { m->shout_hold = 0.f; return; } /* T-QUEST5: no word of it unlocked yet */
     if (in->shout_held) {
         m->shout_hold += in->dt;
         if (m->shout_hold < 1.2f || maxl < 3) return; /* Skyrim: hold longer for more words; full shout fires itself */

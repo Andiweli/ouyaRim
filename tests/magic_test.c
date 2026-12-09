@@ -154,10 +154,19 @@ static void make_force(OskMagicShout *sh) { /* SHOU 00013E07: Fus/Ro/Dah, recove
 
 static OskMagic g_m;
 static OskMagicFrameIn g_in;
+/* T-QUEST5: quest event hooks */
+static u32 g_casts[4], g_ncast, g_eff_id[8], g_eff_mgef[8], g_neff;
+static void t_cast(void *u, u32 spell) { (void)u; if (g_ncast < 4) g_casts[g_ncast] = spell; g_ncast++; }
+static void t_effect(void *u, u32 id, u32 spell, u32 mgef) {
+    (void)u, (void)spell;
+    if (g_neff < 8) g_eff_id[g_neff] = id, g_eff_mgef[g_neff] = mgef;
+    g_neff++;
+}
 
 static void setup(void) {
     reset_world();
-    OskMagicHooks h = {NULL, t_target, t_hit, t_ray, t_sound, t_stop, NULL};
+    g_ncast = g_neff = 0;
+    OskMagicHooks h = {NULL, t_target, t_hit, t_ray, t_sound, t_stop, NULL, t_cast, t_effect};
     osk_magic_init(&g_m, &h, NULL);
     memset(&g_in, 0, sizeof g_in);
     g_in.dt = 1.f / 30.f;
@@ -376,6 +385,28 @@ static void test_shout(void) {
     CHECK(g_m.shout_level_last == 1);
 }
 
+/* T-QUEST5: OnSpellCast / OnMagicEffectApply hooks: one cast per shout (the level's spell), one effect event per
+ * effect at first contact only; no word unlocked = no shout */
+static void test_quest_hooks(void) {
+    static OskMagicShout sh;
+    make_force(&sh);
+    setup();
+    osk_magic_set_shout(&g_m, &sh, 3);
+    g_in.shout_held = 1;
+    run(0.1f);
+    g_in.shout_held = 0;
+    run(1.f);
+    CHECK(g_ncast == 1 && g_casts[0] == sh.spells[0].form_id);
+    CHECK(g_neff == sh.spells[0].effect_count && g_eff_id[0] == 0x1000 && g_eff_mgef[0] == sh.spells[0].effects[0].mgef);
+    setup();
+    osk_magic_set_shout(&g_m, &sh, 0);
+    g_in.shout_held = 1;
+    run(1.5f);
+    g_in.shout_held = 0;
+    run(1.f / 30.f);
+    CHECK(g_m.shouts == 0 && g_ncast == 0 && g_neff == 0);
+}
+
 /* MAGC chunk round trip through the engine/save container (CRC per chunk), then restore into a fresh runtime. */
 static void test_save(void) {
     static OskMagicShout sh;
@@ -504,6 +535,7 @@ int main(void) {
     test_firebolt();
     test_healing_light();
     test_shout();
+    test_quest_hooks();
     test_save();
     test_fx_budget();
     bench();

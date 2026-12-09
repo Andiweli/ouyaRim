@@ -6,6 +6,8 @@
 
 #include "quest/quest.h"
 
+#define OSK_REPLAY_MAX_THEN 24
+
 typedef struct OskReplayConfig {
     const char *data_root;   /* directory with records.osk + scripts.osk (trailing slash) */
     u32 quest;               /* default MQ101 0x0003372B */
@@ -24,10 +26,12 @@ typedef struct OskReplayConfig {
     int bot;                 /* T-QUEST: 1 (default): simulated player (replay.c: follows its packages / escorts /
                                 objectives, uses doors, fights hostiles); 0 = player stays at (0,0,0) as before */
     u32 start_ref;           /* bot start (0: MQ101 -> the prisoner cart, else RiverwoodStartMarker) */
-    u32 then[4], nthen;      /* --then: when the quest ends, keep going and measure these next (MQ101 -> MQ102A -> MQ102) */
+    u32 then[OSK_REPLAY_MAX_THEN], nthen; /* --then (T-QUEST5: up to 24, the whole main quest): when the quest ends, keep going and measure these next (MQ101 -> MQ102A -> MQ102) */
     u32 walk_cap;            /* T-QUEST2: frames of bot travel that count as progress without a stage change */
     const char *quest_edid;  /* T-QUEST2: --quest by editor id (resolved after init; overrides quest) */
-    const char *then_edid[4];/* --then by editor id (NULL = use then[i]) */
+    const char *then_edid[OSK_REPLAY_MAX_THEN]; /* --then by editor id (NULL = use then[i]) */
+    int walk_speakers;       /* T-QUEST5: the bot walks to every quest speaker it talks to (any distance, through doors)
+                                instead of talking from afar; the main-quest chain uses it (census: off, frame budget) */
 } OskReplayConfig;
 
 typedef struct OskReplayResult {
