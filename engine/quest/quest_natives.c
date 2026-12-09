@@ -514,6 +514,7 @@ static int r_activate(OskScriptCall *c, void *u) {
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
         osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
     }
+    if (f && (!blocked || ab(c, 1, 0))) osk_q_activate_children(qs, f); /* T-QUEST7 */
     return ret_b(c, !blocked || ab(c, 1, 0));
 }
 /* inventory: the app's real inventories for the refs it handles (I1: the player), else count deltas per (container, item) */

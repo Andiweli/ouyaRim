@@ -69,6 +69,7 @@ typedef struct SceneRun {
 #define OSK_Q_AI_WP 8          /* T-QUEST2: waypoints kept per logical walker */
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_SUMMONS 8 /* T-QUEST6: living conjured actors (one per caster) */
+#define OSK_Q_XACT 32 /* T-QUEST7: pending activate-parent activations */
 #define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
 #define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
@@ -235,6 +236,8 @@ struct OskQuestSys {
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
     struct { u32 target, mgef; f32 until; } fx_recent[OSK_Q_FX_RECENT];
+    struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
+    u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
     u32 summon_rr;
     u32 fx_next;
@@ -366,6 +369,8 @@ void osk_q_ai_bind_natives(OskQuestSys *qs);
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it (quest_ai.c). */
 void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc);
 /* T-QUEST2: `loc` is `anc` or one of its descendants (LCTN parent chain) */
+void osk_q_activate_children(OskQuestSys *qs, u32 parent); /* T-QUEST7: activate parents (XAPR) */
+void osk_q_activate_children_step(OskQuestSys *qs, f32 dt);
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref); /* current LCTN (player: CLOC; NPC: wf.location of where it is) */
 int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);

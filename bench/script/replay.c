@@ -492,6 +492,7 @@ typedef struct Bot {
     u32 loc;            /* current location (LCTN) */
     /* T-QUEST2: stalled, the player goes to what the next stage's setter is attached to (setters.c) and uses it */
     u32 act_ref, act_how, tried[64], ntried, acts;
+    u32 presses; /* T-QUEST7: buttons pressed in the Tower of Mzark */
     f32 act_t, act_pos[3];
     f32 np_goal[3], np_best; /* T-QUEST3: progress towards the current walk goal */
     u32 np_w, np_c, np_frames;
@@ -1460,6 +1461,32 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     return 0;
 }
 
+/* T-QUEST7 (bot only): the Tower of Mzark (MQ205 / DA04). A player puts the lexicon on its stand and presses the buttons
+ * on the platform until the rings line up, then takes the Elder Scroll. The bot cannot see the rings: it reads their
+ * positions from the scripts and presses the same four buttons. One press per stall. Returns 1 when it did something. */
+static int replay_var_int(OskQuestSys *qs, u32 form, const char *name) {
+    OskScriptValue v;
+    u32 id = osk_script_name(osk_quest_vm(qs), name);
+    return id != OSK_SCR_NONE && osk_script_form_get_var(osk_quest_vm(qs), form, 0, id, &v) == OSK_OK ? v.v.i : -1;
+}
+static int replay_mzark(OskQuestSys *qs) {
+    enum { DA04 = 0x2D512, CELL = 0x2D4E3, ARM = 0xA0332, HUB = 0xA0334, B_ROTATE = 0x1BA5C, B_FORWARD = 0x1BA5D, B_OPEN = 0x1BA5E, SCROLL = 0x88268 };
+    if (g_bot.cell != CELL || !osk_quest_is_running(qs, DA04) || g_bot.presses >= 40 || osk_q_item_count(qs, OSK_PLAYER_REF, 0x2D513) > 0) return 0;
+    u32 ref = 0, stand = osk_quest_alias_ref(qs, DA04, 8), cube = osk_quest_alias_ref(qs, DA04, 9);
+    int hub = replay_var_int(qs, HUB, "currentpos");
+    if (!osk_quest_ref_disabled(qs, SCROLL)) ref = SCROLL;
+    else if (!g_bot.presses && stand) ref = stand;
+    else if (replay_var_int(qs, ARM, "::currentpos_var") != 5) ref = B_FORWARD;
+    else if (hub != 3) ref = B_ROTATE;
+    else ref = B_OPEN;
+    int ok = osk_quest_activate(qs, ref, 0x14);
+    g_bot.presses++;
+    g_bot.activations++;
+    OSK_LOGI("replay bot: Tower of Mzark: uses %08x (%s; rings %d / %d, stand %08x cube %08x)", (unsigned)ref, ok ? "ok" : "blocked",
+             replay_var_int(qs, ARM, "::currentpos_var"), hub, (unsigned)stand, (unsigned)cube);
+    return 1;
+}
+
 static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32 *for_stage) {
     int qi = osk_q_index(qs, q);
     if (qi < 0) return 0;
@@ -1621,7 +1648,12 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     u32 still = 0, next_forced = 0, walk_frames = 0, travel_frames = 0;
     int talk_r = 0;
     u32 hops_seen = 0;
+    u32 acts_seen = 0, act_frame = 0; /* T-QUEST7 (bot only): a player waits for what they activated to finish moving */
+    int react = 0;                    /* T-QUEST7 (bot only): the objective's ref was activated a second time */
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
+    /* T-QUEST7 (bot only): what the waited-on quest itself waits on (MQ204 on MQ205 on DA04, the Elder Scroll) */
+    u32 dep_q[3], ndep = 0;
+    s32 dep_at[3];
     f32 waited_h = 0.f; /* T-QUEST2: game hours waited since the last stage change (a polling timer is no reason to wait on) */
     int sim_talk = 0, talk_tail = 0;
     u32 dep = 0, dep_stage = 0, for_stage = 0;
@@ -1739,6 +1771,15 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             wq = tq;
             last_wstage = -1;
         }
+        if (wq == tq) ndep = 0;
+        for (u32 k = 0; k < ndep; k++) /* T-QUEST7: a quest further up the stack moved on: back to it */
+            if (frontier_stage(qs, dep_q[k]) != dep_at[k] || (k + 1 == ndep && !osk_quest_is_running(qs, wq))) {
+                OSK_LOGI("replay: back to %s (stage %d)", osk_quest_edid(qs, dep_q[k]), frontier_stage(qs, dep_q[k]));
+                wq = dep_q[k];
+                ndep = k;
+                last_wstage = -1;
+                break;
+            }
         s32 wst = frontier_stage(qs, wq);
         if (wq != tq && wst != last_wstage) { last_wstage = wst; still = 0; walk_frames = 0; waited_h = 0.f; g_bot.ntried = 0; }
         /* a scene of the target quest is playing: the game is busy, not stalled */
@@ -1761,6 +1802,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
             OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
                      g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active());
+        if (rc->bot && g_bot.activations != acts_seen) { acts_seen = g_bot.activations; act_frame = f; }
+        if (acts_seen && f - act_frame < 900u) still = still < rc->stall_frames / 2 ? still : rc->stall_frames / 2;
         if (busy_scene || g_log.related_moved || g_bot.approach) still = 0;
         if (g_bot.talk_now) { still = rc->stall_frames; g_bot.talk_now = 0; } /* T-QUEST4: at the speaker: talk now */
         g_log.related_moved = 0;
@@ -1786,6 +1829,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             g_bot.ntried = 0;
             g_bot.napp = 0;
             g_bot.nshout_tried = 0;
+            react = 0;
             still = 0;
             walk_frames = 0;
             waited_h = 0.f;
@@ -1802,8 +1846,10 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                 g_log.forcing = 2;
             }
             still = 0;
-        } else if (still >= rc->stall_frames && have_setters && wq == tq && !osk_dialogue_active() &&
-                   (dep = replay_dependency(qs, tq, st, &dep_stage, &for_stage)) != 0) {
+        } else if (still >= rc->stall_frames && have_setters && !osk_dialogue_active() && (wq == tq || ndep < 3) &&
+                   (dep = replay_dependency(qs, wq, wq == tq ? st : wst, &dep_stage, &for_stage)) != 0 && dep != tq && dep != wq &&
+                   !(ndep > 0 && dep == dep_q[0]) && !(ndep > 1 && dep == dep_q[1])) {
+            if (wq != tq) { dep_q[ndep] = wq; dep_at[ndep++] = frontier_stage(qs, wq); }
             /* T-QUEST2: the next stage is set by another running quest's stage: the player works on that quest */
             OSK_LOGI("replay: %s stage %u is set by %s stage %u: the player works on %s", osk_quest_edid(qs, wq), (unsigned)for_stage,
                      osk_quest_edid(qs, dep), (unsigned)dep_stage, osk_quest_edid(qs, dep));
@@ -1832,6 +1878,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             res->interacts++;
             still = 0;
             walk_frames = 0;
+        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && replay_mzark(qs)) {
+            still = 0;
+        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && g_bot.last_act && !react) {
+            /* T-QUEST7 (bot only): used before its script was ready for it (MQ203's blood seal): use it again */
+            g_bot.last_act = 0;
+            react = 1;
+            still = 0;
         } else if (still >= rc->stall_frames && !osk_dialogue_active() && wq != tq) {
             /* the quest tq waits on stalls: force its next stage (tq's later stages then count as forced, 'F') */
             int wqi = osk_q_index(qs, wq);

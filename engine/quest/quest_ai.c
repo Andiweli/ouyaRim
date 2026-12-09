@@ -1793,6 +1793,7 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
 }
 
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
+    if (qs->nxact) osk_q_activate_children_step(qs, dt);
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
@@ -2138,11 +2139,50 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
     osk_q_ref_event(qs, actor, qs->n_oncombatstatechanged, a, 2);
 }
 
+/* T-QUEST7: activate parents. Activating a ref also activates the refs that name it as their parent (XAPR), each after its
+ * delay and with the parent as the activator: levers and buttons work their gates, bridges and puzzle pieces (the Tower of
+ * Mzark's hub and armillary in MQ205 / DA04 react to four buttons and nothing else). Queued: never in the caller's frame,
+ * so two refs that activate each other cannot recurse. */
+void osk_q_activate_children(OskQuestSys *qs, u32 parent) {
+    const OskRecXapr *x = qs->t.xapr ? (const OskRecXapr *)osk_rec_find(qs->t.xapr, parent) : NULL;
+    if (!x) return;
+    const OskRecXaprChild *k = (const OskRecXaprChild *)osk_rec_list(qs->t.xapr, x->children, 3);
+    for (u32 i = 0; i < x->children.count && qs->nxact < OSK_Q_XACT; i++) {
+        qs->xact[qs->nxact].ref = k[i].ref;
+        qs->xact[qs->nxact].base = k[i].base;
+        qs->xact[qs->nxact].parent = parent;
+        qs->xact[qs->nxact++].left = k[i].delay;
+    }
+}
+void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
+    const u32 n0 = qs->nxact; /* children activated here queue their own children for the next update */
+    for (u32 i = 0; i < n0; i++) {
+        if ((qs->xact[i].left -= dt) > 0.f) continue;
+        const u32 ref = qs->xact[i].ref;
+        if (osk_quest_ref_disabled(qs, ref)) continue;
+        RefState *r = osk_q_ref(qs, ref, 1);
+        if (r && !osk_q_refl(qs, ref) && !(r->flags & (1u << 31))) {
+            /* not a script-relevant ref in the tables: its base comes from the list, and it is loaded as its parent is */
+            if (!r->base) r->base = qs->xact[i].base;
+            if (osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0)) {
+                if (qs->n_onload != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
+                if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_oncellload, NULL, 0);
+            }
+        }
+        osk_quest_activate(qs, ref, qs->xact[i].parent);
+    }
+    u32 w = 0;
+    for (u32 i = 0; i < qs->nxact; i++)
+        if (i >= n0 || qs->xact[i].left > 0.f) qs->xact[w++] = qs->xact[i];
+    qs->nxact = w;
+}
+
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
     if (!target) return 0;
     RefState *r = osk_q_ref(qs, target, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
     qs->ai_st.activations++;
+    if (!blocked) osk_q_activate_children(qs, target);
     if (qs->n_onactivate == OSK_SCR_NONE) return !blocked;
     OskScriptValue who = osk_script_obj(actor, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, target, 0);

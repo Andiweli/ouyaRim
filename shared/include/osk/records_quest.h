@@ -12,6 +12,8 @@
  *                            unique actors (LCUN/ACUN), world location marker
  *   'XLOC' OskRecExtCellLoc  T-QUEST7: exterior cells that have a location (CELL XLCN), every world in full, sorted by
  *                            (world, grid y, grid x); key = row index. osk_quest_exterior_location() searches it.
+ *   'XAPR' OskRecXapr        T-QUEST7: activate parents, turned round: key = parent ref, list = the scripted refs that
+ *                            are activated when it is (lever -> gate, button -> puzzle piece, coffin -> draugr).
  * Little-endian, C11/C++17, used in place. */
 #ifndef OSK_RECORDS_QUEST_H
 #define OSK_RECORDS_QUEST_H
@@ -159,6 +161,16 @@ typedef struct OskRecLctn {
     OskRecList refs;    /* 2 u32: location ref type (LCRT), ref (LCSR/ACSR) */
     OskRecList uniques; /* 2 u32: NPC_, actor ref (LCUN/ACUN) */
 } OskRecLctn;           /* 40 B */
+
+/* ---------------- XAPR (T-QUEST7) ---------------- */
+typedef struct OskRecXapr {
+    OskRecList children; /* OskRecXaprChild (3 u32) */
+} OskRecXapr;            /* 8 B */
+typedef struct OskRecXaprChild {
+    u32 ref;             /* activated with akActionRef = the parent */
+    u32 base;            /* NAME (its scripts attach from here: most children are not in 'REFL') */
+    f32 delay;           /* seconds */
+} OskRecXaprChild;       /* 12 B */
 
 /* ---------------- XLOC (T-QUEST7) ---------------- */
 typedef struct OskRecExtCellLoc {

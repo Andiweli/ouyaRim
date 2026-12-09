@@ -436,16 +436,18 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         default: return 0;
         }
     }
+    case OSK_CF_GET_VM_SCRIPT_VARIABLE: /* T-QUEST7: a variable of a script on reference p1 (the Blackreach lock's isOpen_var) */
     case OSK_CF_GET_VM_QUEST_VARIABLE: {
+        const u32 obj = c->func == OSK_CF_GET_VM_SCRIPT_VARIABLE ? RP(p1) : p1;
         const char *name = c->str && qs->t.strd ? (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str : NULL;
         if (!name || !qs->vm) return 0;
         /* "::bFoo_var" names the auto property's backing variable; compiled classes keep the "::" prefix (try both) */
         OskScriptValue val;
         u32 id = osk_script_name(qs->vm, name);
-        int ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, p1, 0, id, &val) == OSK_OK;
+        int ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id, &val) == OSK_OK;
         if (!ok && name[0] == ':' && name[1] == ':') {
             id = osk_script_name(qs->vm, name + 2);
-            ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, p1, 0, id, &val) == OSK_OK;
+            ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id, &val) == OSK_OK;
         }
         if (!ok) { *v = 0; return 1; }
         *v = val.type == OSK_SCR_T_FLOAT ? val.v.f : val.type == OSK_SCR_T_OBJECT ? (f32)(val.v.u != 0) : (f32)val.v.i;

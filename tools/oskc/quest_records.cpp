@@ -224,6 +224,46 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     for (const Record *r : achr) add_ref(*r);
     for (const Record *r : refr) add_ref(*r);
 
+    // ---------------- XAPR (T-QUEST7) ----------------
+    // Activate parents: a ref lists the refs whose activation activates it. Kept for children that carry a script (their
+    // own or their base's): nothing else reacts to an activation at runtime.
+    TableB txapr(tag("XAPR"), sizeof(OskRecXapr));
+    {
+        std::map<u32, std::vector<u32>> kids;
+        std::unordered_map<u32, bool> base_scripted;
+        for (const Record &r : lo.records()) {
+            if ((r.type != T_REFR && r.type != T_ACHR) || lo.winner(r.form_id) != &r || r.deleted() || !body_has(r, tag("XAPR"))) continue;
+            if (!lo.read(r, d)) continue;
+            const Subrecord *nm = d.find(tag("NAME"));
+            if (!nm || nm->size < 4) continue;
+            u32 base = lo.resolve(r.plugin, rd32(nm->data));
+            bool scripted = d.find(T_VMAD) != nullptr;
+            if (!scripted) {
+                auto it = base_scripted.find(base);
+                if (it == base_scripted.end()) {
+                    const Record *b = lo.winner(base);
+                    it = base_scripted.emplace(base, b && !b->deleted() && body_has(*b, T_VMAD)).first;
+                }
+                scripted = it->second;
+            }
+            if (!scripted) continue;
+            for (const auto &s : d.subs()) {
+                if (s.type != tag("XAPR") || s.size < 4) continue;
+                u32 parent = lo.resolve(r.plugin, rd32(s.data));
+                if (!parent || parent == r.form_id) continue;
+                std::vector<u32> &k = kids[parent];
+                k.push_back(r.form_id);
+                k.push_back(base);
+                k.push_back(s.size >= 8 ? rd32(s.data + 4) : 0u);
+            }
+        }
+        for (const auto &kv : kids) {
+            OskRecXapr x{};
+            x.children = txapr.list(kv.second, 3);
+            txapr.add(kv.first, x);
+        }
+    }
+
     // ---------------- LCTN ----------------
     TableB tlctn(T_LCTN, sizeof(OskRecLctn));
     struct LocInfo { std::vector<std::pair<u32, u32>> refs, uniques; };
@@ -485,6 +525,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     out.push_back(trefl.payload("records:REFL"));
     out.push_back(tlctn.payload("records:LCTN"));
     out.push_back(txloc.payload("records:XLOC"));
+    out.push_back(txapr.payload("records:XAPR"));
 
     static const char *kFill[] = {"conditions/runtime", "forced ref", "unique actor", "location alias ref", "external alias",
                                   "created ref", "specific location", "from event", "location of alias"};

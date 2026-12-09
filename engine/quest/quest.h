@@ -44,6 +44,8 @@ typedef struct OskQuestTables {
     const void *summ;
     /* T-QUEST7: exterior cell -> location for every world in full (records.osk 'XLOC', optional) */
     const void *xloc;
+    /* T-QUEST7: activate parents: parent ref -> scripted refs activated with it (records.osk 'XAPR', optional) */
+    const void *xapr;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
