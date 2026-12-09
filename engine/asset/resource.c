@@ -652,7 +652,9 @@ static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
     const OskAtSolidEntry *a = &R.at_ents[lo];
     const OskPakEntry *e = osk_assets_find(key, NULL);
     if (!e || e->offset != a->src_offset || e->size != a->src_size) {
-        R.stats.at_solid_stale++;
+        if (!R.stats.at_solid_stale++) /* once: every pak relayout moves the offsets and silently turned the table off */
+            OSK_LOGE("res: atsolid.osk does not match the mounted mesh paks: its materials stay alpha-tested (slower); "
+                     "rebuild it with osk-view --atsolid-scan and copy it with meshes.osk");
         return;
     }
     u32 n = 0;

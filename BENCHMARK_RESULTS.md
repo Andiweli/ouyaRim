@@ -6269,3 +6269,69 @@ terrain1_f 8 -> 5, litnm_f 17 -> 15, litnm_fast_f 14 -> 12, lodmsn_f 13 -> 11; v
 
 **Rejected: BC3 -> BC1 for textures with constant alpha** (memory review). The scan of textures.osk and actors_npc_tex.osk
 finds 8 such textures, about 1.5 MB on disk: Skyrim already ships opaque textures as DXT1.
+
+## 2026-12-10 — T-ACORE: opaque core of cutout triangles (HOST gate: stopped) + the stale atsolid.osk (HARDWARE logs)
+
+**Hypothesis:** cutting alpha-tested triangles into an opaque core (solid texels with a margin) and an alpha-tested rim
+saves 5.4 ms per screen of punch-through (PT) fragments. Gate from the lead: stop if it is under ~0.7 ms at every pose.
+
+**Method (HOST):** `osk-view --acore-gate` (new; `--acore-foliage`, `--acore-margin N`, `--acore-mips N`). 960x544,
+full4 paks, atsolid.osk rebuilt (below), hour 12, radius 2 cells, mesh LOD 4 px (m3), front-to-back bands.
+- A fragment is core when every mip-0 texel within 2 texels and the next two mips (±1 texel) times the opacity pass the
+  alpha reference + 2/255. "Grid 8" requires its whole 8x8-texel cell to be core (geometry that can be cut); "texel" is
+  the ideal.
+- Two passes per pose: the cores are drawn first with depth, then the PT fragments still passing are counted, so PT
+  fragments hidden behind cores are in the saving.
+- "Net" subtracts 8.5 us per extra draw and 11 ns per triangle (one more per source triangle) and keeps only the
+  submeshes that pay at that pose: an oracle, an offline choice cannot beat it.
+
+| pose | cutout PT now (screens) | all materials, grid 8: saved screens / ms / net ms | all, texel ideal: ms | plain lit only, grid 8: saved screens / ms / net ms |
+|---|---|---|---|---|
+| riverwood_bridge | 0.823 | 0.085 / 0.46 / 0.28 | 0.80 | 0.009 / 0.05 / 0.02 |
+| approach_peak | 1.448 | 0.093 / 0.50 / 0.34 | 1.09 | 0.007 / 0.04 / 0.00 |
+| riverwood_overlook | 0.458 | 0.006 / 0.03 / 0.00 | 0.19 | 0.000 / 0.00 / 0.00 |
+| whiterun_vista | 0.767 | 0.000 / 0.00 / 0.00 | 0.30 | 0.000 / 0.00 / 0.00 |
+| market | 0.641 | 0.059 / 0.32 / 0.17 | 0.54 | 0.044 / 0.24 / 0.14 |
+| market_back | 0.042 | 0.026 / 0.14 / 0.11 | 0.15 | 0.003 / 0.02 / 0.00 |
+| gate | 0.482 | 0.142 / 0.77 / 0.62 | 0.86 | 0.124 / 0.67 / 0.58 |
+| city | 0.186 | 0.086 / 0.46 / 0.37 | 0.52 | 0.061 / 0.33 / 0.28 |
+
+(ms PREDICTED at 5.4 ms/screen. Tree LOD cards and grass, up to 0.80 screens, are not meshes.osk geometry and have no core.)
+
+- "Plain lit only" is what could be built without changing the look. Two-sided alpha-tested materials (the inn and smith
+  roofs, 0.11 screens at two poses) use class FOLIAGE: foliage_v sways their vertices with a position phase (new cut
+  vertices would move differently) and dissolves them within 64 units of the camera, which an opaque core cannot do.
+- mesh LOD 2 / 16 px change the plain-lit result by at most 0.04 ms. Grid 8 with a 1-texel margin, mip 0 only and all
+  materials: at most 0.81 ms (gate).
+- Why: 58 % of the bridge's PT fragments are transparent, the solid rest is mostly pine, shrub and flower needles a few
+  texels wide, and the solid walkways / thatch are already whole-material opaque (at_solid).
+- **Decision: stop.** Net <= 0.62 ms at one pose (<= 0.58 ms in the safe form), <= 0.37 ms elsewhere, ~0 at the vistas.
+  No converter change, no new mesh pak.
+
+### The at_solid table is stale on the whole-game paks: at_solid is OFF on the Vita
+
+- **Evidence (HARDWARE logs):** "at-solid draws" is 0 at market / market_back / gate in hw10_mbase and hw11_mfold
+  (54d7d80, 50f6f32); it was 20 / 24 / 10 / 22 (approach_peak / bridge / city / market) in tneon_mbase (1f18c1b, slice paks).
+- **Cause:** `~/OpenSK-Vita-data-full4/atsolid.osk` is the slice table of T-ALPHA (hw_vita2). Entries carry the mesh pak
+  offset + size, and 0 of its 286 entries match full4 (251 moved or changed, 35 not there). The runtime drops such
+  entries silently. Every relayout makes the table stale again.
+- **Fix:**
+  - `~/OpenSK-Vita-data-acore/atsolid.osk`: 365 meshes / 394 materials, 365 of 365 match full4 (8,904 B).
+  - `scripts/relayout_paks.sh` (so build_data_full.sh too) now rebuilds it with the paks.
+  - `resource.c` logs one error line at the first stale entry (checked with HOST osk-sim: full4's table logs it, the new
+    one does not).
+  - `osk-view --atsolid` ignores stale entries like the Vita, and says how many.
+- **PT fragments, stale table -> new table (HOST, screens):** bridge 1.097 -> 0.823, approach_peak 1.598 -> 1.448, gate
+  0.515 -> 0.482, overlook 0.481 -> 0.458, market 0.656 -> 0.641, city 0.193 -> 0.186, vista and market_back 0.
+- **PREDICTED saving over what the Vita draws today:**
+  - mode 1 (same image as today): bridge 1.5, approach_peak 0.8, gate 0.2, overlook 0.1, market 0.1 ms.
+  - mode 2 (the default, Skyrim's normal maps back on walkways / thatch): 0.6 / 0.8 ms less at approach_peak / bridge
+    (HARDWARE tneon_mbase, baseline vs at_solid_1: 20.98 vs 20.37, 21.65 vs 20.83 ms), so about 0.2 / 0.7 ms.
+- **Correction to the T-ALPHA matrix of 2026-12-09 (5d2bc9a):** "the predicted 1.5 ms did not materialise" is not a
+  measurement of the idea. That run drew 1 at-solid draw at the bridge (its log; later runs 24), so the table was almost
+  entirely stale there too. tneon_mbase is no clean A/B either: `talpha_off` also turns nm_lod and the bands off.
+
+**Test:** ctest 81/81 (HOST). No EMULATOR or HARDWARE run. HARDWARE A/B: copy the new table over
+`ux0:data/opensk_full/atsolid.osk`, then run the bridge and approach_peak with `gfx_at_solid.txt` 0 / 1 / 2. Valid only if
+the log's "at-solid draws" is > 0 and there is no "atsolid.osk does not match" line (then the Vita's meshes.osk is not
+full4's: rebuild with `osk-view --data DIR --mesh-overlay DIR/meshes_lodblk.osk --atsolid-scan OUT/atsolid.osk`).
