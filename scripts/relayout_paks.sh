@@ -11,7 +11,7 @@
 #   --publish  after staging: move each live pak to NAME.pre-r2 (kept; never overwritten if it exists) and the
 #              staged pak into place. Only after measurements show a win (BENCHMARK_RESULTS.md T-R2).
 #
-# Paks: world_tamriel.osk world_whiterun.osk interiors.osk meshes.osk textures.osk collision.osk, plus
+# Paks: world_tamriel.osk world_whiterun.osk (slice only) interiors.osk meshes.osk textures.osk collision.osk, plus
 # textures_tail.osk (its entries record source offsets: rebuilt from the staged textures.osk).
 # Rerun after any converter stage that rewrites one of these paks (build_data.sh stage 10 calls this script with
 # --publish when OSK_RELAYOUT=1).
@@ -37,8 +37,10 @@ B="$ROOT/build/host/tools/oskc"
 if [ $build = 1 ]; then
   (cd "$ROOT" && cmake --preset host >/dev/null && cmake --build build/host --target osk-pakorder osk-textail >/dev/null)
 fi
-PAKS="world_tamriel.osk world_whiterun.osk interiors.osk meshes.osk textures.osk collision.osk"
+PAKS="world_tamriel.osk interiors.osk meshes.osk textures.osk collision.osk"
 for p in $PAKS; do [ -f "$DATA$p" ] || { echo "relayout_paks: missing $DATA$p" >&2; exit 3; }; done
+# world_whiterun.osk exists only in the slice data set (the whole-game set has Whiterun in worlds.osk)
+[ -f "${DATA}world_whiterun.osk" ] && PAKS="world_tamriel.osk world_whiterun.osk interiors.osk meshes.osk textures.osk collision.osk"
 mkdir -p "$STAGE"
 T0=$(date +%s)
 "$B/osk-pakorder" order --data "$DATA" --out "${STAGE}pak_order.txt"
