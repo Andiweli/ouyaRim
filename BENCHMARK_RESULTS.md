@@ -5323,3 +5323,178 @@ draws a rect meter. The "not available" hint is gone. No EMULATOR or HARDWARE ca
   exist yet.
 - Destruction XP is paid on cast, not on hit.
 - Levelled lists still use level 1.
+
+## 2026-12-09 — T-QUEST5: natural main-quest progression, words of power, shouts (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest5/` holds links only, with no new paks:
+- records.osk comes from the skills data;
+- navmesh.osk is the full-world navmesh (6,780 cell payloads), used by the replay bot on HOST.
+
+Base = ae636c7 (T-SKILLS merge) on the same data.
+
+**Census, HOST.** `bench/script/quest_census.py`, the same 310 quests, 150,000-frame cap, 5 jobs.
+
+| family | quests | completed (base → after) | nothing forced | natural | dialogue | forced (base → after) |
+|---|---|---|---|---|---|---|
+| BQ | 4 | 0 → 0 | 0 → 0 | 4 → 4 | 0 → 0 | 0 → 0 |
+| CR | 20 | 13 → 13 | 0 → 0 | 46 → 46 | 0 → 0 | 54 → 54 |
+| DA | 48 | 22 → 22 | 3 → 2 | 93 → 100 | 63 → 66 | 142 → 132 |
+| DBSideContract | 12 | 12 → 12 | 0 → 0 | 4 → 4 | 0 → 0 | 44 → 44 |
+| Favor | 26 | 12 → 12 | 1 → 1 | 42 → 42 | 30 → 30 | 67 → 67 |
+| Freeform | 79 | 30 → 30 | 10 → 11 | 38 → 43 | 122 → 125 | 103 → 89 |
+| MGR | 26 | 22 → 22 | 2 → 2 | 17 → 17 | 25 → 25 | 59 → 59 |
+| MQ | 45 | 19 → 19 | 3 → 3 | 261 → 293 | 73 → 79 | 141 → 117 |
+| MS | 41 | 18 → 18 | 4 → 4 | 82 → 96 | 88 → 91 | 83 → 63 |
+| TGR | 9 | 7 → 7 | 0 → 0 | 17 → 20 | 2 → 2 | 47 → 44 |
+| **total** | 310 | 155 → 155 | 23 → 23 | | | **740 → 669** |
+
+- 27 quests force fewer stages:
+  - MQ105 28 → 11;
+  - MS06Start 7 → 1;
+  - FreeformRiften11 6 → 0;
+  - MS14 9 → 4;
+  - MQ201Malborn 6 → 2;
+  - DA07 12 → 9;
+  - DA10 10 → 7;
+  - MQ201 5 → 2 (but now at the frame cap);
+  - MQ104 16 → 17, but it now completes (it was at the frame cap).
+- 5 quests force more:
+  - DA07intro 0 → 1: not a real regression. Trigger 000b1403 (defaultSetStageOnEnter) lists Madena, Silus and the
+    player (TriggerActor3 = 0x7). Before, ref scripts never got OnInit, so the target total stayed 0 and Madena
+    walking in set stage 7 alone. Now all three must be inside, as in the game, and the bot is not there.
+  - DA11IntroScene 1 → 2: also from ref OnInit. With OnInit switched off it goes back to 1. Not traced further.
+  - MQ202 1 → 2: the extra stage is MQ203 30, forced because MQ202 waits on it (cold start). In the chain MQ202
+    forces 1.
+  - DA03 6 → 7: stage 75 has no static setter. Before, it was skipped; not root-caused.
+  - MQ104 (above).
+- Intermediate builds:
+  - a1: 658, but with 7 quests at the frame cap. Logical walkers took multi-hop door routes, and MQ302's scenes timed
+    out. Walkers went back to one hop.
+  - a2: 689;
+  - a3 (Activate fix): 676. Setters for any stage ahead made MS04 0 → 1 and DA15 2 → 4. Setters in another space were
+    then limited to the next 3 stages, which gave a4 / final: 669.
+
+**Main-quest chain, HOST.** `quest_census.py --chain MQ101,...,MQ305`, 8,000,000-frame cap, `--walk-speakers`. One
+replay plays the whole main quest. The base binary takes only 4 `--then` segments, so its chain ends at MQ104. For
+MQ105 onward the base column is the cold census (each quest started directly). Values are natural / dialogue /
+forced.
+
+| quest | base chain | base cold census | after chain | after cold census |
+|---|---|---|---|---|
+| MQ101 | 87 / 0 / 0 | 87 / 0 / 0 | 98 / 0 / 0 | 98 / 0 / 0 |
+| MQ102A | 11 / 4 / 0 | 7 / 3 / 0 | 10 / 6 / 0 | 7 / 3 / 0 |
+| MQ102 | 9 / 7 / 0 | 2 / 4 / 0 | 8 / 8 / 0 | 2 / 4 / 0 |
+| MQ103 | 9 / 5 / 0 | 7 / 0 / 3 | 9 / 5 / 0 | 7 / 0 / 3 |
+| MQ104 | 14 / 3 / 9 | 0 / 4 / 16 (frame cap) | 19 / 7 / **0** | 0 / 9 / 17 |
+| MQ105 | — | 10 / 3 / 28 | 25 / 6 / 11 | 23 / 6 / 11 |
+| MQ106 | — | 1 / 8 / 3 (frame cap) | 11 / 12 / 5 | 3 / 7 / 2 (frame cap) |
+| MQ201 | — | 4 / 2 / 5 | 6 / 8 / 2 | 10 / 2 / 2 (frame cap) |
+| MQ202 | — | 3 / 4 / 1 | 5 / 6 / 1 | 3 / 4 / 2 |
+| MQ203 | — | 5 / 3 / 2 (frame cap) | 13 / 6 / 2 | 5 / 3 / 2 (frame cap) |
+| MQ204 | — | 2 / 7 / 2 | 9 / 16 / 2 | 2 / 7 / 2 |
+| MQ205 | — | 0 / 3 / 1 | 0 / 4 / 3 | 0 / 3 / 1 |
+| MQ206 | — | 27 / 0 / 2 | 26 / 0 / 2 | 27 / 0 / 2 |
+| MQ301 | — | 4 / 8 / 2 | 2 / 6 / 10 | 3 / 8 / 2 |
+| MQ302 | — | 24 / 4 / 2 | 2 / 1 / 0 | 24 / 2 / 2 |
+| MQ303 | — | 10 / 2 / 7 | 4 / 0 / 12 | 10 / 2 / 7 |
+| MQ304 | — | 1 / 4 / 3 | 0 / 0 / 26 | 0 / 4 / 3 |
+| MQ305 | — | 11 / 0 / 2 | 0 / 0 / 19 | 11 / 0 / 2 |
+
+- The chain completes all 18 quests, with 95 stages forced in total. Two runs of the final build gave the same table.
+- MQ101 → MQ104 now has 0 forced stages; the gate (MQ101 → MQ103 at 0 forced) holds.
+- MQ104B is not a quest in Skyrim.esm (the census lists MQ101DragonAttack, MQ105Ustengrav and others, but no
+  MQ104B).
+- The chain is worse than the cold census from MQ301 onward. MQ301 waits on MQ302 (Season Unending), so MQ301's
+  dialogue stalls and MQ302 / MQ303 are forced through the dependency. The bot never reaches Sovngarde, so MQ304 /
+  MQ305 force almost every stage. The cold census starts each quest next to its speakers.
+- MQ105 in the chain:
+  - stage 90 is forced (Greybeard phantoms; see the targets not done below);
+  - 10 'F' stages follow from MQ106 stage 20 being forced (MQ105 waits on it). The bot activates 0003fb03 at the
+    Sleeping Giant, but the stage is not set.
+  - Stages 15, 20 (Einarth's trigger, through the front doors), 82 / 85 (equip shout) and 100–140 (shouts, Whirlwind
+    Sprint) are now natural.
+- Frames, final chain: avg 7.8 µs, p99 23, max 4,352.
+  - One earlier run of the same build had a single 90.9 ms frame. It did not come back on a re-run.
+  - Quest-update peaks of 40–52 ms happen when the bot leaves an interior. They are the replay's navmesh path hook
+    for logical walkers (`replay_path` → `osk_navpath_find`, sampled with `sample`). That is HOST tool work, left
+    out of frame µs, and the same in a3.
+
+**Root causes fixed: engine (would block a real player):**
+1. **Words of power / shouts did not exist in quest state.** Added TeachWord / UnlockWord / IsWordUnlocked,
+   AddSpell / RemoveSpell / HasSpell, AddShout / RemoveShout / EquipShout / GetEquippedShout / IsEquipped, and
+   Spell.Cast, stored in the saved KV store. MQ104 100 and MQ105 82 / 85 / 100–140 now progress in the chain.
+   MQ206 180 (Dragonrend) is not set in the chain, which goes 140 → 200.
+2. **No magic events.** OnSpellCast, OnMagicEffectApply (target and its aliases) and OnObjectEquipped (shout) are
+   sent:
+   - from the app: magic hooks cast / effect and menu equip;
+   - from the replay bot.
+
+   The app's equipped shout uses the quest's unlocked words (0 words → no shout).
+3. **ModObjectiveGlobal** only modded the global. It now completes or redisplays the objective and returns
+   "reached" (MQ105's phantom count).
+4. **Ref scripts never got OnInit.** DragonActorScript stayed in the empty state, so a dragon's death never absorbed
+   its soul (MQ104 / MQ106). defaultOnEnter triggers counted 0 targets (see DA07intro above). The "use script"
+   template flag is now honoured: Mirmulnir runs the dragon template's script.
+5. **Activate(akActivator, true)** sent OnActivate, so DefaultNoFollowDoorScript and Activate called each other
+   forever (DA16 / DBSideContract: 2.6 billion instructions in one replay). The default-processing-only form no
+   longer sends OnActivate.
+6. **Door graph.** `osk_quest_door_route` routes through up to 8 door hops (cached BFS over spaces). Logical walkers
+   keep one hop: multi-hop walking made MQ302's scenes time out.
+7. **Hostility / engagement:** template flags, alias factions and engaged actors, for quest fights (MQ104,
+   MQ106).
+8. **Natives:** GetActorValuePercentage, GetFlyingState, SetAllowFlying, Cell.IsInterior, GetWorldSpace,
+   GetNthLinkedRef, Math.Abs / Floor / Ceiling / Sqrt / Pow.
+
+**Root causes fixed: replay bot only (the bot played badly):**
+- It picks the door by navmesh path cost. MQ105 now takes High Hrothgar's front doors, which the Einarth trigger
+  needs.
+- It shouts at a stall: it equips the first known shout and shouts at alias actors within 1500 units, at most 6
+  times per shout per stage.
+- `--walk-speakers` walks to every speaker (chain only); `--then` takes up to 24 segments; `--chain` mode in
+  quest_census.py.
+- Setters in another space are used only for the next 3 stages (MQ105 went to Ustengrav for stage 180 while at
+  stage 30). A setter in the bot's own space is used past that only when the next 3 stages have none (MS04; MQ203
+  in the chain).
+- It fights actors that engage it.
+
+**Gates.**
+- Chain MQ101 → MQ103: 0 forced (MQ104 too).
+- `ctest --test-dir build/host`: 76 / 76 pass. New tests:
+  - quest_test: door BFS, templates / hostility, words / spells / equip events, save / load;
+  - magic_test: cast / effect hooks, 0-word shout.
+- `cmake --build build/vita` compiles (no strcasestr or other non-newlib calls).
+
+**Quest CPU, HOST.** µs per frame; 3 alternating runs per build; minimum of the average / p99 / max. Load average
+about 8 (other sessions running). Base = ae636c7.
+
+| Case | Base: avg / p99 / max | After: avg / p99 / max |
+|---|---|---|
+| Chain MQ101 → MQ103 (600k frames) | 7.2 / 23 / 643 | 7.9 / 25 / 701 |
+| MQ105 | 6.6 / 27 / 663 | 6.5 / 23 / 898 |
+| Favor104 | 6.1 / 25 / 966 | 6.2 / 25 / 844 |
+| MS05 | 5.9 / 22 / 663 | 6.1 / 23 / 662 |
+| MS13 | 6.2 / 25 / 653 | 6.5 / 25 / 637 |
+
+- Single quests are within 0.3 µs of base.
+- The chain is +0.7 µs/frame. Both builds reach the same stages, but the after build simulates more:
+  - logical moves +12%;
+  - condition evaluations +7%;
+  - Papyrus instructions +15% (OnInit now runs, and more packages);
+  - 2 more objectives shown.
+
+  The rise matches that extra work.
+
+**Targets not done (measured):**
+- MQ105 stage 90: the Greybeards summon phantoms (UseMagic packages with summon spells), and the player shouts them
+  down. Summons are not modelled, and UseMagic spell inputs are not in quest_ai.osk. The rest of the path is in
+  place: OnMagicEffectApply on the phantom alias, then IncrementPushTargetCount, then ModObjectiveGlobal. Stage 90
+  stays forced.
+- MQ106 dragonHitByShout: HasKeyword(MagicShout) on a magic effect. form_keywords does not read MGEF keywords.
+- The app loads only Unrelenting Force. Whirlwind Sprint and Dragonrend exist only as quest state; the app cannot
+  cast them.
+- MQ301 → MQ305 in the chain (Season Unending dependency, Sovngarde travel) and MQ106 stage 20 (activation without
+  the stage), as above.
+- WE01 scene 0001DD0A ends and restarts every frame (also in base).
+
+**PREDICTED HARDWARE.** Not measured. The steady-state quest cost is unchanged per unit of work (about 6–8 µs HOST),
+so roughly 40–80 µs on the Vita. The app's new per-frame work is one shout-word resync every 30 frames (a KV lookup
+per word).
