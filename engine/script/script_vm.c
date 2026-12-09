@@ -1292,6 +1292,17 @@ OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 name
     return r;
 }
 
+int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 name) {
+    if (target.type != OSK_SCR_T_OBJECT || !target.v.u || name == OSK_SCR_NONE) return 0;
+    u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
+    for (u32 h = head ? *head : 0; h; h = vm->inst[h - 1].next) {
+        ClassRT *owner;
+        const OskScrFunc *f = find_method(vm->inst[h - 1].cls, vm->inst[h - 1].state, name, &owner);
+        if (f && !(f->flags & OSK_SCR_FF_NATIVE) && f->code_words) return 1;
+    }
+    return 0;
+}
+
 static u32 start_call(OskScriptVM *vm, OskScriptInst inst, u32 fname, const OskScriptValue *args, u32 argc, int skip_empty) {
     Instance *in = inst_get(vm, inst);
     if (!in) return 0;
@@ -1343,11 +1354,19 @@ int osk_script_call_wait(OskScriptCall *call, f32 seconds) {
 
 double osk_script_time(const OskScriptVM *vm) { return vm->time; }
 
+/* T-QUEST7: update registrations belong to the object (form, alias), not to the script that registered: the game keeps
+ * one registration per object and sends OnUpdate to every script on it. MQ106's stage-155 fragment (QF_MQ106 script)
+ * registers the quest, and only MQ106Script (another script on the same quest) has the OnUpdate that sets stage 160. */
+static int timer_same_obj(OskScriptVM *vm, OskScriptInst a, OskScriptInst b) {
+    if (a == b) return 1;
+    const Instance *x = inst_get(vm, a), *y = inst_get(vm, b);
+    return x && y && x->form == y->form && x->alias == y->alias;
+}
 static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interval, u8 game) {
     Timer *free_t = NULL;
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
         Timer *t = &vm->timers[i];
-        if (t->used && t->inst == inst && t->game == game) { free_t = t; break; }
+        if (t->used && t->game == game && timer_same_obj(vm, t->inst, inst)) { free_t = t; break; }
         if (!t->used && !free_t) free_t = t;
     }
     if (!free_t) { OSK_LOGW("script: timer table full"); return -1; }
@@ -1361,7 +1380,7 @@ static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interva
 
 static void timer_clear(OskScriptVM *vm, OskScriptInst inst, u8 game) {
     for (u32 i = 0; i < vm->cfg.max_timers; i++)
-        if (vm->timers[i].used && vm->timers[i].inst == inst && vm->timers[i].game == game) vm->timers[i].used = 0;
+        if (vm->timers[i].used && vm->timers[i].game == game && timer_same_obj(vm, vm->timers[i].inst, inst)) vm->timers[i].used = 0;
 }
 
 void osk_script_set_game_hours(OskScriptVM *vm, double hours) { if (vm) vm->game_hours = hours; }
@@ -1514,7 +1533,10 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
             t->when += t->interval;
             if (game && t->when <= vm->game_hours) t->when = vm->game_hours + t->interval; /* waited / slept past several */
         } else t->used = 0;
-        osk_script_send_event_to(vm, inst, vm->bn[game ? OSK_SCR_BN_ONUPDATEGAMETIME : OSK_SCR_BN_ONUPDATE], NULL, 0);
+        const Instance *tin = inst_get(vm, inst); /* T-QUEST7: every script on the registered object */
+        u32 ev = vm->bn[game ? OSK_SCR_BN_ONUPDATEGAMETIME : OSK_SCR_BN_ONUPDATE];
+        if (!tin || osk_script_send_event(vm, osk_script_obj(tin->form, tin->alias), ev, NULL, 0) == OSK_ERR_NOT_FOUND)
+            osk_script_send_event_to(vm, inst, ev, NULL, 0);
     }
     /* waits */
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {

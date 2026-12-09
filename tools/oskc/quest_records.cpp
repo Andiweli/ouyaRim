@@ -127,7 +127,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
               T_REFR = tag("REFR"), T_CELL = tag("CELL"), T_VMAD = tag("VMAD");
     std::vector<const Record *> qust, glob, lctn, achr, refr;
     std::unordered_map<u32, u32> cell_loc;  // interior CELL -> XLCN
-    std::vector<const Record *> cells;
+    std::vector<const Record *> cells, ext_cells;
     for (const Record &r : lo.records()) {
         if (r.type != T_QUST && r.type != T_GLOB && r.type != T_LCTN && r.type != T_ACHR && r.type != T_REFR &&
             r.type != T_CELL)
@@ -137,7 +137,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_GLOB) glob.push_back(&r);
         else if (r.type == T_LCTN) lctn.push_back(&r);
         else if (r.type == T_ACHR) achr.push_back(&r);
-        else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); }
+        else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
         else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD)) refr.push_back(&r);
     }
     RecordData d;
@@ -145,6 +145,31 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (!lo.read(*r, d)) continue;
         if (const Subrecord *s = d.find(tag("XLCN")); s && s->size >= 4) cell_loc[r->form_id] = lo.resolve(r->plugin, rd32(s->data));
     }
+
+    // ---------------- XLOC (T-QUEST7) ----------------
+    // Exterior CELL -> XLCN for the whole of every world (the world / soundscape paks only cover the slice): the
+    // player walking to Kynesgrove (MQ106) must enter KynesgroveBurialMoundLocation. Sorted (world, grid y, grid x);
+    // key = row index (the engine binary-searches the rows).
+    std::vector<OskRecExtCellLoc> xloc;
+    for (const Record *r : ext_cells) {
+        if (!lo.read(*r, d)) continue;
+        const Subrecord *l = d.find(tag("XLCN")), *g = d.find(tag("XCLC"));
+        if (!l || l->size < 4 || !g || g->size < 8) continue;
+        OskRecExtCellLoc x{};
+        x.world = r->parent_world;
+        x.grid_x = (s16)(s32)rd32(g->data);
+        x.grid_y = (s16)(s32)rd32(g->data + 4);
+        x.location = lo.resolve(r->plugin, rd32(l->data));
+        if (x.location) xloc.push_back(x);
+    }
+    std::sort(xloc.begin(), xloc.end(), [](const OskRecExtCellLoc &a, const OskRecExtCellLoc &b) {
+        return a.world != b.world ? a.world < b.world : a.grid_y != b.grid_y ? a.grid_y < b.grid_y : a.grid_x < b.grid_x;
+    });
+    xloc.erase(std::unique(xloc.begin(), xloc.end(), [](const OskRecExtCellLoc &a, const OskRecExtCellLoc &b) {
+                   return a.world == b.world && a.grid_x == b.grid_x && a.grid_y == b.grid_y;
+               }), xloc.end());
+    TableB txloc(tag("XLOC"), sizeof(OskRecExtCellLoc));
+    for (size_t i = 0; i < xloc.size(); i++) txloc.add((u32)i, xloc[i]);
 
     // ---------------- GLOB ----------------
     TableB tglob(T_GLOB, sizeof(OskRecGlob));
@@ -459,6 +484,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     out.push_back(tglob.payload("records:GLOB"));
     out.push_back(trefl.payload("records:REFL"));
     out.push_back(tlctn.payload("records:LCTN"));
+    out.push_back(txloc.payload("records:XLOC"));
 
     static const char *kFill[] = {"conditions/runtime", "forced ref", "unique actor", "location alias ref", "external alias",
                                   "created ref", "specific location", "from event", "location of alias"};

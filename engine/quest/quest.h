@@ -42,6 +42,8 @@ typedef struct OskQuestTables {
     const void *fkw;
     /* T-QUEST6: spell / shout -> conjured NPC_: u32 count, then sorted {form, npc} pairs (quest_app.c; optional) */
     const void *summ;
+    /* T-QUEST7: exterior cell -> location for every world in full (records.osk 'XLOC', optional) */
+    const void *xloc;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
@@ -181,6 +183,10 @@ typedef struct OskStoryEvent {
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
 /* Convenience: the player entered `new_loc`: OnLocationChange on the player's (alias) scripts (T-QUEST2), then CLOC. */
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
+/* T-QUEST7: the LCTN of exterior cell (gx, gy) of `world` from records.osk 'XLOC' (every world in full, unlike the
+ * world / soundscape paks which only cover the slice); 0 when the cell has no location or the table is absent.
+ * Binary search, no allocation. */
+u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy);
 /* T-QUEST2: the player waits / sleeps `hours` of game time (Skyrim's Wait menu): the quest clock moves on, so game-time
  * timers (RegisterForSingleUpdateGameTime) fire at the next update. With a game-driven clock (sync_clock) the game
  * moves its own clock instead and this only returns the hours. */

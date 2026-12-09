@@ -10,6 +10,8 @@
  *                            refs (XLKR), persistent location (XLCN).
  *   'LCTN' OskRecLctn        locations: name, parent, keywords, location-ref-type refs (LCSR/ACSR),
  *                            unique actors (LCUN/ACUN), world location marker
+ *   'XLOC' OskRecExtCellLoc  T-QUEST7: exterior cells that have a location (CELL XLCN), every world in full, sorted by
+ *                            (world, grid y, grid x); key = row index. osk_quest_exterior_location() searches it.
  * Little-endian, C11/C++17, used in place. */
 #ifndef OSK_RECORDS_QUEST_H
 #define OSK_RECORDS_QUEST_H
@@ -158,7 +160,15 @@ typedef struct OskRecLctn {
     OskRecList uniques; /* 2 u32: NPC_, actor ref (LCUN/ACUN) */
 } OskRecLctn;           /* 40 B */
 
+/* ---------------- XLOC (T-QUEST7) ---------------- */
+typedef struct OskRecExtCellLoc {
+    u32 world;          /* WRLD form id */
+    s16 grid_x, grid_y; /* XCLC */
+    u32 location;       /* XLCN */
+} OskRecExtCellLoc;     /* 12 B */
+
 #if defined(__cplusplus)
+static_assert(sizeof(OskRecExtCellLoc) == 12, "OskRecExtCellLoc");
 static_assert(sizeof(OskRecQust) == 64, "OskRecQust");
 static_assert(sizeof(OskRecQuestAlias) == 64, "OskRecQuestAlias");
 static_assert(sizeof(OskRecQuestObjective) == 32, "OskRecQuestObjective");

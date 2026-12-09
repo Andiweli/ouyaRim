@@ -976,6 +976,22 @@ static void load_event(OskQuestSys *qs, const AiLoad *l, int loaded) {
     if (loaded) qs->ai_st.load_events++; else qs->ai_st.unload_events++;
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE load %s quest %s alias %u ref %08X", loaded ? "on" : "off", osk_quest_edid(qs, l->quest), l->alias, l->ref);
 }
+/* T-QUEST7: Actor.OnLocationChange for NPC aliases (MQ203EsbernScript: Esbern reaching Sky Haven Temple). The player's
+ * comes from osk_quest_player_changed_location; here an actor whose alias script handles the event is watched at the
+ * load scan's pace. */
+static void loc_step(OskQuestSys *qs, AiLoad *l, const OskRecRefLoc *rl) {
+    if (!(rl->flags & OSK_REFL_ACTOR) || qs->n_onlocchange == OSK_SCR_NONE) return;
+    const OskScriptValue self = osk_script_obj(l->quest, (u16)(l->alias + 1));
+    if (!osk_script_handles(qs->vm, self, qs->n_onlocchange)) return;
+    const u32 loc = osk_q_ref_location(qs, l->ref), old = l->loc;
+    const int known = l->loc_known;
+    l->loc = loc;
+    l->loc_known = 1;
+    if (!known || loc == old) return;
+    const OskScriptValue a[2] = {osk_script_obj(old, 0), osk_script_obj(loc, 0)};
+    osk_script_send_event(qs->vm, self, qs->n_onlocchange, a, 2);
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE location %s alias %u ref %08X: %08X -> %08X", osk_quest_edid(qs, l->quest), l->alias, l->ref, (unsigned)old, (unsigned)loc);
+}
 #define LOAD_EVENTS_PER_SCAN 24 /* transitions per update (<= 3 VM events each): a new game loads ~300 at once */
 #define LOAD_PASS_FRAMES 8      /* T-QSPIKE: a load pass walks the quest list over this many updates */
 /* Starts a pass over the running quests' scripted aliases (every AI_SCAN_PERIOD); load_pass_step walks it. */
@@ -1014,8 +1030,10 @@ static void load_pass_step(OskQuestSys *qs) {
             if (l->seen) continue; /* several scripts on one alias: one state */
             l->seen = 1;
             u32 ref = osk_quest_alias_ref(qs, quest, alias);
-            if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; }
-            if (!ref || !osk_q_refl(qs, ref) || ref == OSK_PLAYER_REF) continue; /* refs with a known placement only */
+            if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; l->loc_known = 0; }
+            const OskRecRefLoc *rl = ref && ref != OSK_PLAYER_REF ? osk_q_refl(qs, ref) : NULL;
+            if (!rl) continue; /* refs with a known placement only */
+            loc_step(qs, l, rl);
             int now = osk_q_ref_loaded(qs, ref); /* the cell: disabled refs get OnCellLoad too, not OnLoad */
             if (now != l->loaded) {
                 if (sent >= LOAD_EVENTS_PER_SCAN) { qs->load_backlog = 1; continue; } /* next pass */
@@ -2376,6 +2394,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_oncombatstatechanged = osk_script_name(qs->vm, "oncombatstatechanged");
     qs->n_onhit = osk_script_name(qs->vm, "onhit");
     qs->n_onload = osk_script_name(qs->vm, "onload");
+    qs->n_onlocchange = osk_script_name(qs->vm, "onlocationchange");
     qs->n_onopen = osk_script_name(qs->vm, "onopen");
     qs->n_oncellload = osk_script_name(qs->vm, "oncellload");
     qs->n_oncellattach = osk_script_name(qs->vm, "oncellattach");

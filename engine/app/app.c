@@ -2206,8 +2206,11 @@ static int q3_player_location(u32 *loc) {
         if (!here) continue;
         *loc = c->ext && c->ext->location ? c->ext->location
                                           : osk_soundscape_cell_location(DR.cur_world, gx, gy, DR.interior ? DR.interior_cell : 0);
+        /* T-QUEST7: exteriors beyond the soundscape slice (Kynesgrove for MQ106): records.osk 'XLOC' */
+        if (!*loc && !DR.interior) *loc = osk_quest_exterior_location(osk_quest_app_sys(), DR.cur_world, gx, gy);
         return 1;
     }
+    if (!DR.interior && (*loc = osk_quest_exterior_location(osk_quest_app_sys(), DR.cur_world, gx, gy)) != 0) return 1;
     return 0;
 }
 /* T-QUEST2: LCTN at an NPC's position (the soundscape cell table: XLCN of exterior and interior cells), so location

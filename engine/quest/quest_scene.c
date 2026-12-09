@@ -159,6 +159,17 @@ void osk_quest_scene_stop(OskQuestSys *qs, u32 scene) {
     if (r) finish_scene(qs, r);
 }
 
+/* T-QUEST7: the phase completes on quest stages alone (GetStage / GetStageDone of running quests). Such a phase waits
+ * for the player to get there: as long as a travelling scene (OSK_Q_SCENE_TRAVEL_CAP x the timeout; MQ203's Alduin's Wall scene waits for the talk that sets 280; a
+ * timeout ended it early and skipped the stages after it). Anything else in the condition keeps the timeout. */
+static int phase_waits_on_stage(const OskQuestSys *qs, const OskRecScenePhase *p) {
+    const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
+    if (!c) return 0;
+    for (u32 i = 0; i < p->done.count; i++)
+        if ((c[i].func != OSK_CF_GET_STAGE && c[i].func != OSK_CF_GET_STAGE_DONE) || !osk_quest_is_running(qs, c[i].param1)) return 0;
+    return 1;
+}
+
 static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
     const OskRecScen *s = scen(qs, r->scene);
     if (!s) { memset(r, 0, sizeof *r); return; }
@@ -197,7 +208,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
          * up to OSK_Q_SCENE_TRAVEL_CAP x the timeout */
         int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
                          r->phase_time >= qs->cfg.scene_phase_timeout &&
-                         r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP && osk_q_ai_quest_travelling(qs, s->quest);
+                         r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
+                         (phase_waits_on_stage(qs, p) || osk_q_ai_quest_travelling(qs, s->quest));
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

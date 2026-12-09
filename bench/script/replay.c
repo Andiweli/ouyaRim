@@ -446,9 +446,13 @@ static u32 replay_location(const f32 pos[3], u32 world, u32 cell) {
                         : c->world != world ? c->world < world : c->grid_y != gy ? c->grid_y < gy : c->grid_x < gx;
         if (less) lo = mid + 1; else hi = mid;
     }
-    if (lo >= g_ssc_n) return 0;
-    const OskSscCell *c = &g_ssc_cells[lo];
-    return (cell ? (c->world == 0 && c->form_id == cell) : (c->world == world && c->grid_x == gx && c->grid_y == gy)) ? c->location : 0;
+    u32 loc = 0;
+    if (lo < g_ssc_n) {
+        const OskSscCell *c = &g_ssc_cells[lo];
+        loc = (cell ? (c->world == 0 && c->form_id == cell) : (c->world == world && c->grid_x == gx && c->grid_y == gy)) ? c->location : 0;
+    }
+    if (!loc && !cell) loc = osk_quest_exterior_location(osk_quest_app_sys(), world, gx, gy); /* T-QUEST7: as the app */
+    return loc;
 }
 static u32 replay_ref_location(void *user, const f32 pos[3], u32 world, u32 cell) { (void)user; return replay_location(pos, world, cell); }
 static void replay_world_fns(OskQuestSys *qs) {
@@ -1466,9 +1470,11 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
         const OskStageSetter *set[32];
         u32 n = osk_setters_find(q, sg[k].index, set, 32);
         if (!n) continue; /* dead stage */
-        u32 dep = 0, ds = 0;
+        u32 dep = 0, ds = 0, other = 0;
         for (u32 i = 0; i < n; i++) {
-            if (set[i]->form_kind != OSK_SCR_BK_QUST || strncmp(osk_setters_name(set[i]->func), "fragment_", 9)) return 0;
+            /* T-QUEST7 (bot only): a stage that a topic or an event script sets too is still a dependency when another
+             * running quest's fragment sets it (MQ301 40: the council of MQ302, or a topic whose conditions fail) */
+            if (set[i]->form_kind != OSK_SCR_BK_QUST || strncmp(osk_setters_name(set[i]->func), "fragment_", 9)) { other = 1; continue; }
             if (dep || (set[i]->form != q && !osk_quest_is_running(qs, set[i]->form))) continue;
             const OskScrBindForm *bf = osk_script_bindings_find(bind, set[i]->form);
             const OskScrBindFrag *fg = bf ? (const OskScrBindFrag *)((const u8 *)bind + bf->frag_off) : NULL;
@@ -1481,6 +1487,7 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
                 }
         }
         if (dep) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
+        if (other) return 0;
         /* only setters that cannot run any more, or later stages of q itself: look at the next stage */
     }
     return 0;

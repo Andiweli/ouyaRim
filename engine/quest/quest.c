@@ -383,6 +383,22 @@ int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
 /* T-QUEST2: current location. The player: what the game reported (CLOC). An NPC that moved (logical AI walk, MoveTo)
  * or that the game reports live: the LCTN of the cell it is in (wf.location); otherwise its editor location (REFL).
  * MQ102A's friend greeting (GetInCurrentLoc Riverwood) needs Hadvar where he walked, not in Helgen. */
+u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy) {
+    if (!qs || !qs->t.xloc || !world) return 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.xloc;
+    if (h->row_size != sizeof(OskRecExtCellLoc)) return 0;
+    const OskRecExtCellLoc *rows = (const OskRecExtCellLoc *)((const u8 *)qs->t.xloc + h->rows_offset);
+    u32 lo = 0, hi = h->count;
+    while (lo < hi) { /* rows sorted by (world, grid y, grid x) */
+        u32 mid = lo + ((hi - lo) >> 1);
+        const OskRecExtCellLoc *c = &rows[mid];
+        int less = c->world != world ? c->world < world : c->grid_y != gy ? c->grid_y < gy : c->grid_x < gx;
+        if (less) lo = mid + 1; else hi = mid;
+    }
+    if (lo < h->count && rows[lo].world == world && rows[lo].grid_x == gx && rows[lo].grid_y == gy) return rows[lo].location;
+    return 0;
+}
+
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref) {
     if (ref == OSK_PLAYER_REF) return qs->player_location;
     const OskRecRefLoc *l = osk_q_refl(qs, ref);
@@ -394,7 +410,11 @@ u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref) {
     int have = 0;
     if (r && (r->flags & RS_MOVED)) { memcpy(p, r->pos, 12); w = r->world; c = r->cell; have = 1; }
     else if (l && (l->flags & OSK_REFL_ACTOR) && qs->wf.ref_position) have = qs->wf.ref_position(qs->wf.user, ref, p, &w, &c);
-    return have ? qs->wf.location(qs->wf.user, p, w, c) : ed;
+    if (!have) return ed;
+    u32 loc = qs->wf.location(qs->wf.user, p, w, c);
+    /* T-QUEST7: outside the slice the game's cell table knows nothing; records.osk covers every exterior cell */
+    if (!loc && !c && w) loc = osk_quest_exterior_location(qs, w, (s32)floorf(p[0] / OSK_CELL_SIZE), (s32)floorf(p[1] / OSK_CELL_SIZE));
+    return loc;
 }
 
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell) {

@@ -109,7 +109,11 @@ typedef struct AiActor {
 typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
 #define OSK_Q_LOAD_MAX 512
-typedef struct AiLoad { u32 quest, ref; u16 alias; u8 loaded, seen; } AiLoad; /* scripted alias: its ref's load state */
+typedef struct AiLoad {  /* scripted alias: its ref's load state and (T-QUEST7) location */
+    u32 quest, ref, loc;
+    u16 alias;
+    u8 loaded, seen, loc_known;
+} AiLoad;
 typedef struct AiAnimReg {
     OskScriptValue recv;    /* script object registered (quest / alias / ref) */
     u32 sender;             /* ref whose animation graph sends the event */
@@ -276,7 +280,7 @@ struct OskQuestSys {
     u32 cx_world, cx_oworld, cx_next;
     f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
-    u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
+    u32 n_onload, n_onlocchange, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
     u8 player_ai_driven, race_menu_open, camera, pad_ai;

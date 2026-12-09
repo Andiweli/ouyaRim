@@ -358,6 +358,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
     qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
     qc.tables.flst = table(OSK_FOURCC('F', 'L', 'S', 'T')); /* T-QUEST3 (newer records.osk) */
+    qc.tables.xloc = table(OSK_FOURCC('X', 'L', 'O', 'C')); /* T-QUEST7 (newer records.osk; absent: slice cells only) */
     { /* T-QUEST6 (absent: HasKeyword on effects is false, packages conjure nothing) */
         void *kw, *summ;
         build_magic_index(&kw, &summ);

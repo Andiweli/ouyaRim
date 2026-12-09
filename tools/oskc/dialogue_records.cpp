@@ -529,6 +529,10 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         OskRecInfo x{};
         x.topic = kv.second;
         if (const Subrecord *s = d.find(tag("ENAM")); s && s->size >= 4) { x.flags = rd16(s->data); x.reset_hours = rd16(s->data + 2); }
+        // T-QUEST7: ~900 older INFOs carry a legacy 8-byte DATA instead of ENAM; their response flags (goodbye,
+        // say-once, random, invisible-continue, ...) sit in DATA bytes 2..3 with the same bit meaning as ENAM.
+        // Without them e.g. Delphine's MQ201 outro (say-once + invisible-continue) looped forever.
+        else if (const Subrecord *s2 = d.find(tag("DATA")); s2 && s2->size >= 4) x.flags = rd16(s2->data + 2);
         if (const Subrecord *s = d.find(tag("RNAM"))) x.prompt = sink.strp(sink.lstr(*r, *s));
         if (const Subrecord *s = d.find(tag("DNAM")); s && s->size >= 4) x.shared = sink.ref(*r, rd32(s->data), "INFO.DNAM");
         if (const Subrecord *s = d.find(tag("ANAM")); s && s->size >= 4) x.speaker = sink.ref(*r, rd32(s->data), "INFO.ANAM");
