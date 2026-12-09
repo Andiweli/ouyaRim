@@ -3728,3 +3728,34 @@ In the same no-sampling run, the six original routes again had 100% of frames at
   - Next:
     - sampling-off reruns on the audit-fix build (27f9cda / fd00261);
     - then GPU levers at native resolution (LOD cost: `lod_off` −4.6 ms on the bridge; point lights in interiors).
+
+## 2026-12-09 — HARDWARE: M1 on the whole game, M2 met, M3 on 4 of 7 routes (d609c03 = audit fixes, GPU sampling OFF)
+- **Hypothesis.** With GPU sampling off (`gfx_gpu_timing=99999`), the sampling-on runs above meet their pacing:
+  - native-resolution m2 / m3;
+  - the whole-game routes.
+  This build carries audit fixes #1, #2, #13, #16 and #28. #2 restores the second half of each grass chunk's draws.
+- **Method.** Runs:
+  - `engine_20261209_1512_d609c03_m1_nosample_fix` (slice routes, m1)
+  - `engine_20261209_1515_d609c03_full_nosample` (`bench/routes_full`, `ux0:data/opensk_full`, m1)
+  - `engine_20261209_1519_d609c03_m2_nosample`
+  - `engine_20261209_1524_d609c03_m3_nosample`
+- **Measurement.** Frame avg / p95 / max (ms); hitches; for m2 the 2-frame pair p95 (alternating 16.7 / 33.3 flips).
+
+  | route | m1 | m2 (pair p95) | m3 |
+  |---|---|---|---|
+  | riverwood_approach | 33.37 / 33.41 / 33.9, 0 h | 25.03, pair 25.45, 0 h | 17.10 / 16.73 / 33.4, 33 h |
+  | riverwood_bridge_idle | 33.37 / 33.40 / 41.7, 0 h | 25.03, pair 25.04, 1 h | 16.68 / 16.72 / 22.0, 0 h |
+  | riverwood_interior | 33.37 / 33.40 / 34.0, 0 h | 25.04, pair 25.04, 0 h | 16.68 / 16.72 / 17.2, 0 h |
+  | riverwood_walk | 33.37 / 33.40 / 33.8, 0 h | 25.01, pair 25.04, 1 h | 16.68 / 16.72 / 17.2, 0 h |
+  | riverwood_whiterun_flythrough | 33.37 / 33.40 / 38.7, 0 h | 25.05, pair 25.33, 1 h | 17.05 / 16.73 / 33.4, 36 h |
+  | whiterun_city | 33.37 / 33.41 / 33.9, 0 h | 25.16, pair 25.29, 7 h | 18.71 / 33.37 / 33.4, 176 h |
+  | whiterun_plains_vista | 33.37 / 33.40 / 33.9, 0 h | 25.04, pair 25.04, 0 h | 16.68 / 16.72 / 17.2, 0 h |
+  | solitude_approach (full) | 33.37 / 33.41 / 33.9, 0 h | | |
+  | eastmarch_gallop (full) | 33.37 / 33.40 / 34.0, 0 h | | |
+  | riften_city_flyover (full) | 33.37 / 33.40 / 38.8, 0 h | | |
+- **Decision.**
+  - M1 is met on all 10 routes, including the 3 whole-game open-world routes. The audit-fix build (grass restored)
+    did not regress.
+  - M2 is met: pair p95 ≤ 25.5 ms on every route at native 960x544. whiterun_city keeps 7 hitches.
+  - M3 is met on bridge, interior, walk and vista. Not yet on approach (33 h), flythrough (36 h) and city (176 h).
+  - The m1 governor is still culling heavily for these results; the next section covers that and the pop-in it causes.
