@@ -188,6 +188,8 @@ void osk_res_release(OskResHandle h);
 OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 priority);
 /* Marks the resource as wanted this frame with `priority` (max over the frame is kept). */
 void osk_res_touch(OskResHandle h, f32 priority);
+/* The same for something not on screen (hidden behind walls): keeps it loaded, never counts as waited for. */
+void osk_res_touch_ahead(OskResHandle h, f32 priority);
 
 /* 0 unless RESIDENT. */
 OskGpuMesh osk_res_mesh_gpu(OskResMesh h);

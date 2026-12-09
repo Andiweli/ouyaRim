@@ -389,6 +389,8 @@ const OskWaterHeader *osk_world_water_table(void);
 u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes);
 /* T-O1: runtime switch (gpu_matrix variant occlusion_off); takes effect at the next build_draws. */
 void osk_world_set_occlusion(int enabled);
+/* T-PVS: precomputed visibility (osk/pvs.h, used when pvs.osk is mounted; default on). pvs.txt 0 / OSK_PVS=0 = off. */
+void osk_world_set_pvs(int enabled);
 
 /* T-NEON2 (Plan #8, default OFF, occ_neon.txt / OSK_OCC_NEON): NEON software triangle + terrain occlusion
  * (osk/occmesh.h, occmesh.osk). Call before osk_world_init() (or toggle at runtime once loaded). */

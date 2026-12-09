@@ -15,13 +15,20 @@
  *   OSK_EYE      colour += cube(uEnv, vRefl) * lerp(nm.a, envmask, EXTRA0.y) * EXTRA0.x (env scale) * diffuse light
  * T-SNOW (osk/snow.h):
  *   OSK_SNOW     the snow colour replaces w of the diffuse colour before lighting, w = sat(n . vUp.xyz + vUp.w) per pixel
- *                (Skyrim's single-pass projected material, with a linear ramp instead of its noise texture)
+ *                (Skyrim's single-pass projected material, with a linear ramp instead of its noise texture).
+ *                OSK_SNOW_VERT (the per-pixel point-light programs, where the dot costs 5-6 instructions): w per vertex
  * T-INTROVIS:
  *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
 #include "inc_common.cg"
 
-half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2,
+#ifdef OSK_SNOW_VERT
+#define OSK_VC half4 /* a = the snow weight */
+#else
+#define OSK_VC half3
+#endif
+
+half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD2,
            half3 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
 #ifdef OSK_SPEC
            half3 vHalfTS : TEXCOORD5,
@@ -35,7 +42,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
 #ifdef OSK_TINT
            half4 vTint : TEXCOORD7,
 #endif
-#ifdef OSK_SNOW
+#if defined(OSK_SNOW) && !defined(OSK_SNOW_VERT)
            half4 vUp : TEXCOORD7,
 #endif
 #ifdef OSK_SS
@@ -88,7 +95,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
     half3 n = normalize(nm.xyz * 2.0 - 1.0);
 #endif
 #ifdef OSK_SNOW
+#ifdef OSK_SNOW_VERT
+    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
+#else
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, saturate(dot(n, vUp.xyz) + vUp.w));
+#endif
 #endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
 #ifdef OSK_PL1
@@ -112,7 +123,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
     half4 ss = (half4)tex2D(uSubSpec, vUV);
     direct += vSoft * ss.rgb;                       /* soft light through the subsurface map */
 #endif
-    half3 c = d.rgb * (vAmb.rgb + vVC * direct);
+    half3 c = d.rgb * (vAmb.rgb + vVC.rgb * direct);
 #ifdef OSK_SS
     {
 #ifdef OSK_FAST_FRAG
@@ -139,7 +150,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
     {
         half3 env = (half3)texCUBE(uEnv, vRefl).rgb;
         half mask = lerp(nm.a, (half)tex2D(uEnvMask, vUV).r, (half)uMat[OSK_M_EXTRA0].y) * (half)uMat[OSK_M_EXTRA0].x;
-        c += env * mask * (vAmb.rgb + vVC * direct);
+        c += env * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
     c = osk_grade(osk_apply_fog(c, vFog));
