@@ -433,8 +433,10 @@ static int parse_cell(u32 idx) {
     u32 n4 = n4a + OSK_ALIGN_UP(nbat, 4u);
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
                    3 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
-                   (size_t)h->ref_count * sizeof(u32) + 4 + (size_t)n4 * sizeof(u32) +
-                   (size_t)h->mesh_count * sizeof(u16) + 4;
+                   (size_t)h->ref_count * sizeof(u32) + 4 + (size_t)n4 * sizeof(u32);
+    /* T-NEON2 occ_neon: the mesh -> occluder map only exists while occmesh.osk is loaded (default OFF: no extra bytes) */
+    int want_occ = W.mode == MODE_EXTERIOR && WO.nm_mesh_count;
+    if (want_occ) bytes += (size_t)h->mesh_count * sizeof(u16) + 4;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -460,10 +462,10 @@ static int parse_cell(u32 idx) {
     memset(s->ref_stamp, 0, (size_t)h->ref_count * sizeof(u32));
     s->range_in = s->ref_stamp + h->ref_count;
     memset(s->range_in, 0, (size_t)n4 * sizeof(u32));
-    s->mesh_occ = (u16 *)(s->range_in + n4);
-    for (u32 m = 0; m < h->mesh_count; m++) s->mesh_occ[m] = 0xFFFFu;
+    s->mesh_occ = want_occ ? (u16 *)(s->range_in + n4) : NULL;
     s->occ_terr = -1;
-    if (W.mode == MODE_EXTERIOR && WO.nm_mesh_count) {
+    if (want_occ) {
+        for (u32 m = 0; m < h->mesh_count; m++) s->mesh_occ[m] = 0xFFFFu;
         for (u32 m = 0; m < h->mesh_count; m++) {
             u64 mk = mesh_keys[m];
             if (!mk) continue;
