@@ -2,6 +2,7 @@
 // overdraw + fetch optimisation, s16 position quantisation, half UVs, tangents.
 #pragma once
 
+#include "mesh_variants.h"
 #include "matanim.h"
 #include "nif.h"
 
@@ -21,6 +22,7 @@ namespace oska {
 enum class TangentSource { Auto, Computed, Source };
 
 struct MeshOptions {
+    const oskv::Variant *variant = nullptr;        // MODS texture swaps of this model (mesh_variants.h)
     bool optimize = true;
     TangentSource tangents = TangentSource::Auto;  // Auto: use NIF tangents when present, else compute
     // OSK_SHADER_LOD meshes: drop normal maps. Default (v1.3): keep them; LOD normal maps are model-space, so the

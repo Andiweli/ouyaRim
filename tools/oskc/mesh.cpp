@@ -459,6 +459,19 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }
     }
+    if (opt.variant) {
+        for (const oskv::TexSwap &sw : opt.variant->swaps) {
+            bool any = false;
+            for (NifGeom &g : nif.geoms)
+                if (g.name == sw.shape) any = true;
+            u32 gi = 0;
+            for (NifGeom &g : nif.geoms) {
+                if (any ? g.name != sw.shape : gi++ != sw.index) continue;
+                for (int k = 0; k < 8; k++)
+                    if (k >= 2 || !sw.tex[k].empty()) g.mat.textures[k] = sw.tex[k];
+            }
+        }
+    }
     MeshStats pre = out.stats;
     if (!build_mesh(nif, path, opt, out, err)) return false;
     out.stats.skinned_baked = pre.skinned_baked;
