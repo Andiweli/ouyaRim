@@ -3502,3 +3502,14 @@ The default column is the same-session control of round 2 (gov_default2). Round 
 - The governor change is what fixes the flythrough: 42 missed frames → 0.
 - From now on, the M1 hitch check uses runs with `--file gfx_gpu_timing=99999`. The sampled runs stay the source of GPU ms medians.
 - Not yet covered: M1 on the merged vita2 data set (needs USB staging), cities beyond Whiterun, combat-heavy scenes, and quest scenes on hardware. M2 (25 ms) and M3 (16.7 ms) are open (T-M3).
+
+## 2026-12-09 — HARDWARE: whiterun_city route (city density, WhiterunWorld), M1 holds (392c668)
+
+New route `whiterun_city`: a free camera about 200 units above the streets of Whiterun city (WhiterunWorld 0x0001A26F, reached via `world` travel). It runs gate → Plains District market → Wind District → toward Dragonsreach, then looks back over the city. HOST osk-sim: 400–1000 draws, 340–590k tris.
+
+| run | frames at 2 vblanks | hitches | sampled GPU median / max | CPU median / p95 | draws / tris avg | alloc fail |
+|---|---|---|---|---|---|---|
+| `..._city_nosample` (`gfx_gpu_timing=99999`) | 721 / 721 | 0 (p99 33.42, max 33.91) | — | 12.9 / 18.5 ms | 752 / 455k | 0 |
+| `..._city_sampled` | — (sampled frames ~100 ms) | 0 outside sampled frames | 26.1 / 33.6 ms | 13.0 / 18.4 ms | 751 / 455k | 0 |
+
+In the same no-sampling run, the six original routes again had 100% of frames at 2 vblanks (third repeat). This makes 7 of 7 benchmark routes at M1 on HARDWARE.
