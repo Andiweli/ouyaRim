@@ -1792,8 +1792,10 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
     osk_quest_actor_combat_state(qs, a->ref, OSK_PLAYER_REF, 1);
 }
 
+static void fx_scripts_step(OskQuestSys *qs);
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
+    if (qs->nfx_scripted) fx_scripts_step(qs);
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
@@ -2083,6 +2085,36 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     qs->ai_st.hits++;
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
 }
+u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
+    OskQuestSys *qs = (OskQuestSys *)cqs;
+    if (!qs || !actor || actor == OSK_PLAYER_REF) return 0;
+    u32 base = osk_q_ref_base(qs, actor), f = 0;
+    u32 bf = osk_q_npc_part_form(qs, base, OSK_TPL_BASE_DATA);
+    const OskRecNpc *n = qs->t.npc && bf ? (const OskRecNpc *)osk_rec_find(qs->t.npc, bf) : NULL;
+    if (n) f = ((n->acbs_flags & 0x2u) ? OSK_QACT_ESSENTIAL : 0u) | ((n->acbs_flags & 0x800u) ? OSK_QACT_PROTECTED : 0u) |
+               ((n->acbs_flags & 0x80000000u) ? OSK_QACT_INVULNERABLE : 0u);
+    const u32 *k = base ? osk_q_kv(qs, KV_BASEFLAG, base, 0, 0) : NULL;
+    if (k) f = (f & ~(*k >> 8)) | (*k & (*k >> 8) & 0xFFu);
+    for (u32 qi = 0; qi < qs->nquest && !(f & OSK_QACT_ESSENTIAL); qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_ESSENTIAL) && qs->alias_fill[q->aliases.first + i] == actor)
+                f |= OSK_QACT_ESSENTIAL;
+    }
+    return f;
+}
+int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor) {
+    const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_BLEED, actor, 0, 0);
+    return k && (f32)*k > qs->fx_clock;
+}
+void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor) {
+    if (!qs || !actor || osk_q_ref_dead(qs, actor) || osk_quest_actor_bleeding(qs, actor)) return;
+    u32 *k = osk_q_kv(qs, KV_BLEED, actor, 0, 1);
+    if (k) *k = (u32)qs->fx_clock + 1u + OSK_Q_BLEED_SECONDS;
+    osk_q_ref_event(qs, actor, osk_script_name(qs->vm, "onenterbleedout"), NULL, 0);
+}
 /* T-QUEST5: magic events (osk_quest.h) */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword) {
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) {
@@ -2095,6 +2127,25 @@ int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 
     }
     return 0;
 }
+/* T-QUEST7: ActiveMagicEffect scripts (MGEF VMAD: Call Dragon's sends the story event that brings Odahviing, MQ301).
+ * One instance per magic effect record, on its form id [simplification: not one per application]; OnEffectStart when a
+ * target gets the effect, OnEffectFinish when its fx_recent slot runs out or is reused. */
+static void fx_script_event(OskQuestSys *qs, u32 slot, const char *ev) {
+    u32 mgef = qs->fx_recent[slot].mgef;
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0);
+    OskScriptValue a[2] = {osk_script_obj(qs->fx_recent[slot].target, 0), osk_script_obj(qs->fx_recent[slot].caster, 0)};
+    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, ev), a, 2);
+}
+static void fx_script_finish(OskQuestSys *qs, u32 slot) {
+    if (!qs->fx_recent[slot].scripted) return;
+    qs->fx_recent[slot].scripted = 0;
+    qs->nfx_scripted--;
+    fx_script_event(qs, slot, "oneffectfinish");
+}
+static void fx_scripts_step(OskQuestSys *qs) {
+    for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].scripted && qs->fx_recent[i].until < qs->fx_clock) fx_script_finish(qs, i);
+}
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
     if (!qs || !target || !mgef) return;
     OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};
@@ -2104,10 +2155,26 @@ void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
         if (qs->fx_recent[i].target == target && qs->fx_recent[i].mgef == mgef) { slot = i; break; }
     if (slot == qs->fx_next) qs->fx_next = (qs->fx_next + 1) % OSK_Q_FX_RECENT;
+    if (qs->fx_recent[slot].target != target || qs->fx_recent[slot].mgef != mgef || qs->fx_recent[slot].until < qs->fx_clock)
+        fx_script_finish(qs, slot);
     qs->fx_recent[slot].target = target;
     qs->fx_recent[slot].mgef = mgef;
+    qs->fx_recent[slot].caster = caster;
     qs->fx_recent[slot].until = qs->fx_clock + OSK_Q_FX_SECONDS;
+    if (!qs->fx_recent[slot].scripted && qs->bind && osk_script_bindings_find(qs->bind, mgef)) {
+        qs->fx_recent[slot].scripted = 1; /* a concentration spell's next ticks only refresh it */
+        qs->nfx_scripted++;
+        fx_script_event(qs, slot, "oneffectstart");
+    }
     osk_q_ref_event(qs, target, osk_script_name(qs->vm, "onmagiceffectapply"), a, 2);
+}
+/* ActiveMagicEffect.GetTargetActor / GetCasterActor: of the latest application of the script's effect */
+static int fx_actor(OskQuestSys *qs, OskScriptCall *c, int caster) {
+    u32 mgef = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0, best = ~0u;
+    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].mgef == mgef && mgef && (best == ~0u || qs->fx_recent[i].until > qs->fx_recent[best].until)) best = i;
+    c->ret = osk_script_obj(best == ~0u ? 0 : caster ? qs->fx_recent[best].caster : qs->fx_recent[best].target, 0);
+    return OSK_SCRIPT_DONE;
 }
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell) {
     if (!qs || !caster || !spell) return;
@@ -2396,6 +2463,9 @@ static int n_trigger_count(OskScriptCall *c, void *u) {
     return OSK_SCRIPT_DONE;
 }
 
+static int n_fx_target(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 0); }
+static int n_fx_caster(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 1); }
+
 typedef struct AiNative { const char *cls, *fn; OskScriptNativeFn f; } AiNative;
 static const AiNative kAiNatives[] = {
     {"Actor", "EvaluatePackage", n_evaluate}, {"Actor", "GetCurrentPackage", n_current_package},
@@ -2406,6 +2476,7 @@ static const AiNative kAiNatives[] = {
     {"Alias", "RegisterForAnimationEvent", n_register_anim}, {"Alias", "UnregisterForAnimationEvent", n_unregister_anim},
     {"ActiveMagicEffect", "RegisterForAnimationEvent", n_register_anim},
     {"ActiveMagicEffect", "UnregisterForAnimationEvent", n_unregister_anim},
+    {"ActiveMagicEffect", "GetTargetActor", n_fx_target}, {"ActiveMagicEffect", "GetCasterActor", n_fx_caster},
     {"Actor", "PlayIdle", n_play_idle}, {"ObjectReference", "PlayAnimation", n_play_anim},
     {"ObjectReference", "PlayAnimationAndWait", n_play_anim}, {"ObjectReference", "PlayGamebryoAnimation", n_play_anim},
     {"Debug", "SendAnimationEvent", n_send_anim_event},

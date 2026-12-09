@@ -166,7 +166,8 @@ static int phase_waits_on_stage(const OskQuestSys *qs, const OskRecScenePhase *p
     const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
     if (!c) return 0;
     for (u32 i = 0; i < p->done.count; i++)
-        if ((c[i].func != OSK_CF_GET_STAGE && c[i].func != OSK_CF_GET_STAGE_DONE) || !osk_quest_is_running(qs, c[i].param1)) return 0;
+        if ((c[i].func != OSK_CF_GET_STAGE && c[i].func != OSK_CF_GET_STAGE_DONE && c[i].func != OSK_CF_GET_VM_QUEST_VARIABLE) ||
+            !osk_quest_is_running(qs, c[i].param1)) return 0;
     return 1;
 }
 

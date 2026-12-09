@@ -483,6 +483,17 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
  * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
+/* T-QUEST7: OSK_QACT_* of an actor: its base record's flags, what scripts changed on the base (ActorBase.SetEssential,
+ * SetProtected, SetInvulnerable), and an Essential alias of a running quest that holds it. */
+#define OSK_QACT_ESSENTIAL 1u
+#define OSK_QACT_PROTECTED 2u
+#define OSK_QACT_INVULNERABLE 4u
+u32 osk_quest_actor_protection(const OskQuestSys *qs, u32 actor);
+/* T-QUEST7: an essential (or protected) actor beaten to 0 health goes down instead of dying: OnEnterBleedout on it and
+ * its aliases, Actor.IsBleedingOut for OSK_Q_BLEED_SECONDS. Repeated calls while it is down do nothing. */
+#define OSK_Q_BLEED_SECONDS 10u
+void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor);
+int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
 /* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);

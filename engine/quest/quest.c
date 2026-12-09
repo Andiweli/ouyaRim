@@ -383,10 +383,8 @@ int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
 /* T-QUEST2: current location. The player: what the game reported (CLOC). An NPC that moved (logical AI walk, MoveTo)
  * or that the game reports live: the LCTN of the cell it is in (wf.location); otherwise its editor location (REFL).
  * MQ102A's friend greeting (GetInCurrentLoc Riverwood) needs Hadvar where he walked, not in Helgen. */
-u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy) {
-    if (!qs || !qs->t.xloc || !world) return 0;
+static u32 xloc_find(const OskQuestSys *qs, u32 world, s32 gx, s32 gy) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.xloc;
-    if (h->row_size != sizeof(OskRecExtCellLoc)) return 0;
     const OskRecExtCellLoc *rows = (const OskRecExtCellLoc *)((const u8 *)qs->t.xloc + h->rows_offset);
     u32 lo = 0, hi = h->count;
     while (lo < hi) { /* rows sorted by (world, grid y, grid x) */
@@ -397,6 +395,12 @@ u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy
     }
     if (lo < h->count && rows[lo].world == world && rows[lo].grid_x == gx && rows[lo].grid_y == gy) return rows[lo].location;
     return 0;
+}
+u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy) {
+    if (!qs || !qs->t.xloc || !world) return 0;
+    if (((const OskRecTableHeader *)qs->t.xloc)->row_size != sizeof(OskRecExtCellLoc)) return 0;
+    u32 loc = xloc_find(qs, world, gx, gy);
+    return loc ? loc : xloc_find(qs, world, OSK_XLOC_WORLD, OSK_XLOC_WORLD);
 }
 
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref) {

@@ -83,6 +83,7 @@ enum { /* how the alias is filled (as seen by the converter) */
 enum { /* alias FNAM flags (subset) */
     OSK_QALIAS_F_OPTIONAL = 0x0002,
     OSK_QALIAS_F_QUEST_OBJECT = 0x0004,
+    OSK_QALIAS_F_ESSENTIAL = 0x0040,
     OSK_QALIAS_F_ALLOW_DISABLED = 0x0080,
     OSK_QALIAS_F_INITIALLY_DISABLED = 0x8000
 };
@@ -173,9 +174,10 @@ typedef struct OskRecXaprChild {
 } OskRecXaprChild;       /* 12 B */
 
 /* ---------------- XLOC (T-QUEST7) ---------------- */
+#define OSK_XLOC_WORLD 0x7fff /* grid_x and grid_y of the row with the world's own location (WRLD XLCN) */
 typedef struct OskRecExtCellLoc {
     u32 world;          /* WRLD form id */
-    s16 grid_x, grid_y; /* XCLC */
+    s16 grid_x, grid_y; /* XCLC; OSK_XLOC_WORLD: every cell of the world without a row of its own */
     u32 location;       /* XLCN */
 } OskRecExtCellLoc;     /* 12 B */
 

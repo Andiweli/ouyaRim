@@ -48,7 +48,11 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */,
        KV_WORD /* T-QUEST5: (WOOP, 0) = OSK_QWORD_* bits (Game.TeachWord / UnlockWord) */,
        KV_SPELL /* T-QUEST5: (actor, SPEL / SHOU) = 1 added by AddSpell / AddShout, 0 removed again */,
-       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */ };
+       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */,
+       KV_BASEFLAG /* T-QUEST7: (NPC_, 0) = OSK_Q_BF_* bits set by ActorBase.SetEssential / SetProtected / SetInvulnerable */,
+       KV_BLEED /* T-QUEST7: (actor, 0) = fx_clock second its bleedout ends (osk_quest_actor_bleedout) */,
+       KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */ };
+#define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -235,7 +239,8 @@ struct OskQuestSys {
     f32 ai_scan_t;
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
-    struct { u32 target, mgef; f32 until; } fx_recent[OSK_Q_FX_RECENT];
+    struct { u32 target, mgef, caster; f32 until; u8 scripted; } fx_recent[OSK_Q_FX_RECENT]; /* T-QUEST7: caster, scripted */
+    u32 nfx_scripted;        /* T-QUEST7: fx_recent slots whose effect's ActiveMagicEffect scripts started */
     struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
     u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
@@ -334,6 +339,8 @@ void osk_q2_init(OskQuestSys *qs);
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */
 /* T-QUEST5: the NPC_ that holds a template-controlled part of an actor base: follows TPLT while the ACBS template flag
  * is set (0x4 factions, 0x10 AI data, ...; NPC_ templates only, levelled lists end the walk). NULL = no NPC_ row. */
+#define OSK_TPL_TRAITS 0x1u
+#define OSK_TPL_BASE_DATA 0x80u
 #define OSK_TPL_FACTIONS 0x4u
 #define OSK_TPL_STATS 0x2u
 #define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */

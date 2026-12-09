@@ -242,7 +242,12 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_PC_IS_SEX: *v = (f32)(qs->cfg.player_female == (int)p1); return 1;
     case OSK_CF_GET_PC_IS_RACE: *v = (f32)(qs->cfg.player_race == p1); return 1;
     case OSK_CF_GET_PC_IS_CLASS: *v = 0; return 1;
-    case OSK_CF_IS_ESSENTIAL: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && (n->acbs_flags & 2)); return 1; }
+    case OSK_CF_IS_ESSENTIAL: {
+        const OskRecNpc *n = npc_of(qs, subj);
+        const u32 *k = osk_q_kv(qs, KV_BASEFLAG, osk_q_ref_base(qs, subj), 0, 0); /* T-QUEST7: ActorBase.SetEssential */
+        *v = (f32)(k && (*k & OSK_QACT_ESSENTIAL * OSK_Q_BF_SET) ? (*k & OSK_QACT_ESSENTIAL) != 0 : n && (n->acbs_flags & 2));
+        return 1;
+    }
     case OSK_CF_GET_DEAD: *v = (f32)(subj && ref_dead(qs, subj)); return 1;
     case OSK_CF_GET_DISABLED: *v = (f32)(subj && osk_quest_ref_disabled(qs, subj)); return 1;
     case OSK_CF_GET_DEAD_COUNT: { u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, p1, 0); *v = k ? (f32)*k : 0.f; return 1; }
@@ -455,8 +460,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     /* world state the engine does not simulate yet: deterministic "no" */
     case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
+    case OSK_CF_GET_PLAYER_TEAMMATE: { const u32 *k = osk_q_kv(qs, KV_TEAMMATE, subj, 0, 0); *v = (f32)(k && *k); return 1; }
     case OSK_CF_IS_IN_COMBAT: case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING: case OSK_CF_GET_EQUIPPED:
-    case OSK_CF_GET_PLAYER_TEAMMATE: case OSK_CF_IS_CHILD: case OSK_CF_GET_LOCKED:
+    case OSK_CF_IS_CHILD: case OSK_CF_GET_LOCKED:
         *v = 0;
         return 1;
     default: return 0;

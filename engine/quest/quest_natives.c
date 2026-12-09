@@ -724,6 +724,40 @@ static int a_resurrect(OskScriptCall *c, void *u) {
     if (r) r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
     return done(c);
 }
+/* T-QUEST7: ActorBase.SetEssential / SetProtected / SetInvulnerable: the app spares those actors (a base a script made
+ * mortal can be killed: the quest targets freed right before their fight) */
+static int base_flag(OskScriptCall *c, void *u, u32 bit) {
+    u32 b = self_form(c), *k = b ? osk_q_kv(QS(u), KV_BASEFLAG, b, 0, 1) : NULL;
+    if (k) *k = (*k & ~bit) | (bit * OSK_Q_BF_SET) | (ab(c, 0, 1) ? bit : 0u);
+    return done(c);
+}
+static int ab_set_essential(OskScriptCall *c, void *u) { return base_flag(c, u, OSK_QACT_ESSENTIAL); }
+static int ab_set_protected(OskScriptCall *c, void *u) { return base_flag(c, u, OSK_QACT_PROTECTED); }
+static int ab_set_invulnerable(OskScriptCall *c, void *u) { return base_flag(c, u, OSK_QACT_INVULNERABLE); }
+static int a_is_essential(OskScriptCall *c, void *u) {
+    return ret_b(c, (osk_quest_actor_protection(QS(u), sref(QS(u), c)) & OSK_QACT_ESSENTIAL) != 0);
+}
+static int a_is_bleeding(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_actor_bleeding(QS(u), sref(QS(u), c))); }
+static int a_race(OskScriptCall *c, void *u) {
+    const OskRecNpc *n = osk_q_traits_npc(QS(u), sref(QS(u), c));
+    return ret_o(c, n ? n->race : 0);
+}
+static int ab_race(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 b = osk_q_npc_part_form(qs, self_form(c), OSK_TPL_TRAITS);
+    const OskRecNpc *n = qs->t.npc && b ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    return ret_o(c, n ? n->race : 0);
+}
+static int a_set_teammate(OskScriptCall *c, void *u) {
+    u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 1);
+    if (k) *k = (u32)ab(c, 0, 1);
+    return done(c);
+}
+static int a_is_teammate(OskScriptCall *c, void *u) {
+    const u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 0);
+    return ret_b(c, k && *k);
+}
+static int c_is_attached(OskScriptCall *c, void *u) { return ret_b(c, self_form(c) && QS(u)->player_cell == self_form(c)); }
 static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 /* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
@@ -1214,6 +1248,11 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Spell", "Cast", sp_cast},
     {"Actor", "GetActorValuePercentage", a_av_percentage}, {"Actor", "GetFlyingState", a_flying_state},
     {"Actor", "SetAllowFlying", p_fx}, {"Cell", "IsInterior", c_is_interior},
+    {"Cell", "IsAttached", c_is_attached}, {"ActorBase", "SetEssential", ab_set_essential},
+    {"ActorBase", "SetProtected", ab_set_protected}, {"ActorBase", "SetInvulnerable", ab_set_invulnerable},
+    {"ActorBase", "GetRace", ab_race}, {"Actor", "GetRace", a_race}, {"Actor", "IsEssential", a_is_essential},
+    {"Actor", "IsBleedingOut", a_is_bleeding}, {"Actor", "SetPlayerTeammate", a_set_teammate},
+    {"Actor", "IsPlayerTeammate", a_is_teammate},
     {"ObjectReference", "GetWorldSpace", r_world_space}, {"ObjectReference", "GetNthLinkedRef", r_nth_linked_ref},
     {"Math", "Abs", m_abs}, {"Math", "Floor", m_floor}, {"Math", "Ceiling", m_ceiling}, {"Math", "Sqrt", m_sqrt},
     {"Math", "Pow", m_pow},

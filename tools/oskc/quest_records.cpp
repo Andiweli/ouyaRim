@@ -162,6 +162,17 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         x.location = lo.resolve(r->plugin, rd32(l->data));
         if (x.location) xloc.push_back(x);
     }
+    // WRLD XLCN: the world's own location, for its cells without one (WhiterunDragonsreachWorld, MQ301's porch)
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("WRLD") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        const Subrecord *l = d.find(tag("XLCN"));
+        if (!l || l->size < 4) continue;
+        OskRecExtCellLoc x{};
+        x.world = r.form_id;
+        x.grid_x = x.grid_y = OSK_XLOC_WORLD;
+        x.location = lo.resolve(r.plugin, rd32(l->data));
+        if (x.location) xloc.push_back(x);
+    }
     std::sort(xloc.begin(), xloc.end(), [](const OskRecExtCellLoc &a, const OskRecExtCellLoc &b) {
         return a.world != b.world ? a.world < b.world : a.grid_y != b.grid_y ? a.grid_y < b.grid_y : a.grid_x < b.grid_x;
     });
