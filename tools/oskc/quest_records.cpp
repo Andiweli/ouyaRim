@@ -1,6 +1,7 @@
 // Quest-side records. See quest_records.h and shared/include/osk/records_quest.h.
 #include "quest_records.h"
 
+#include <cctype>
 #include <osk/hash.h>
 #include <osk/pak.h>
 #include <osk/records_quest.h>
@@ -111,6 +112,31 @@ bool body_has(const Record &r, u32 want) {
     return false;
 }
 
+// NAME (base form, plugin-local id) of an uncompressed reference; 0 if absent or compressed.
+u32 body_base(const Record &r) {
+    if (r.compressed()) return 0;
+    for (u32 pos = 0; pos + 6 <= r.body_size;) {
+        u32 t, v;
+        u16 sz;
+        std::memcpy(&t, r.body + pos, 4);
+        std::memcpy(&sz, r.body + pos + 4, 2);
+        if (t == tag("XXXX")) return 0;
+        if (t == tag("NAME") && sz == 4 && pos + 10 <= r.body_size) { std::memcpy(&v, r.body + pos + 6, 4); return v; }
+        pos += 6u + sz;
+    }
+    return 0;
+}
+// A script name in VMAD bytes, case-insensitively.
+bool vmad_names(const Subrecord &s, const char *lower) {
+    size_t n = std::strlen(lower);
+    for (size_t i = 0; i + n <= s.size; i++) {
+        size_t k = 0;
+        while (k < n && (char)std::tolower((unsigned char)s.data[i + k]) == lower[k]) k++;
+        if (k == n) return true;
+    }
+    return false;
+}
+
 struct QuestW {
     u32 form = 0;
     OskRecQust q{};
@@ -128,6 +154,17 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     std::vector<const Record *> qust, glob, lctn, achr, refr;
     std::unordered_map<u32, u32> cell_loc;  // interior CELL -> XLCN
     std::vector<const Record *> cells, ext_cells;
+    // T-QUEST7: activators that answer a shout (MQShoutTrigger and its children: the fog of MQ204 and Sovngarde): placed
+    // non-persistent, the script on the base. Their refs go into REFL so that a shout finds them (osk_quest_shout_objects).
+    std::unordered_set<u32> shout_bases;
+    {
+        RecordData bd;
+        for (const Record &r : lo.records()) {
+            if (r.type != tag("ACTI") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, bd)) continue;
+            const Subrecord *v = bd.find(T_VMAD);
+            if (v && vmad_names(*v, "shouttrigger")) shout_bases.insert(r.form_id);
+        }
+    }
     for (const Record &r : lo.records()) {
         if (r.type != T_QUST && r.type != T_GLOB && r.type != T_LCTN && r.type != T_ACHR && r.type != T_REFR &&
             r.type != T_CELL)
@@ -139,6 +176,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_ACHR) achr.push_back(&r);
         else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
         else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD)) refr.push_back(&r);
+        else if (!shout_bases.empty() && shout_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
     }
     RecordData d;
     for (const Record *r : cells) {

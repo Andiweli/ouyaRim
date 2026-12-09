@@ -253,6 +253,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
     }
 }
 
+static int bot_gate(OskQuestSys *qs, u32 quest, u32 actor);
 static int bot_approach(OskQuestSys *qs, u32 actor); /* T-QUEST4: walk to a far speaker before talking (bot runs) */
 static int replay_talk(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
@@ -270,6 +271,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
         if (!l || !(l->flags & OSK_REFL_ACTOR) || osk_q_ref_dead(qs, actor)) continue;
         const RefState *drs = osk_q_ref(qs, actor, 0);
         if (drs && (drs->flags & RS_DISABLED_SET) && (drs->flags & RS_DISABLED)) continue; /* T-QUEST7: Disable()d: nobody there */
+        if (bot_gate(qs, quest, actor)) return 2;
         const char *dbg = getenv("OSK_TALK_DEBUG"); /* INFO id: its conditions, one by one, for this speaker (debug) */
         const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
         if (din) {
@@ -503,6 +505,9 @@ typedef struct Bot {
     f32 app_t;
     /* T-QUEST5: shouts (equipped as soon as one is known; stalled, each known shout is used once per stage) */
     u32 shout_tried[64], nshout_tried, shouts, shout_hits;
+    f32 wall_t; /* T-QUEST7: shouting at an invisible wall */
+    u32 gate, gate_last; /* T-QUEST7: trigger to walk into before a speaker appears; the last one tried */
+    f32 gate_pos[3], gate_t;
     u32 beaten[16], nbeaten; /* T-QUEST7: essential actors beaten this stage */
     f32 equip_t;
 } Bot;
@@ -584,6 +589,25 @@ static int bot_approach(OskQuestSys *qs, u32 actor) {
     g_bot.app_t = 0.f;
     g_bot.np_frames = 0; /* T-QUEST7: counted on the previous walk: it ended this one before its first step */
     OSK_LOGI("replay bot: walks to %s (%08x) to talk to them", osk_quest_ref_name(qs, actor), (unsigned)actor);
+    return 1;
+}
+/* T-QUEST7 (bot only): the speaker is not there yet (disabled) and a set-stage trigger of the quest lies near it: the
+ * path a player walks leads through it, and it brings the speaker (MQ204 95: the top of the mountain, Paarthurnax lands).
+ * The bot flies straight at its goal and missed it. Once per trigger. 1 = walking into it */
+static int bot_gate(OskQuestSys *qs, u32 quest, u32 actor) {
+    f32 p[3], tp[3];
+    u32 w = 0, c = 0;
+    if (!g_bot_on || g_bot.gate || g_bot.approach || !osk_quest_ref_disabled(qs, actor) || !osk_quest_ref_position(qs, actor, p, &w, &c) ||
+        !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c))
+        return 0;
+    u32 t = osk_quest_pending_stage_trigger(qs, &quest, 1, g_bot.world, g_bot.cell, p, 8000.f, tp);
+    if (!t || t == g_bot.gate_last) return 0;
+    g_bot.gate = g_bot.gate_last = t;
+    g_bot.gate_t = 0.f;
+    memcpy(g_bot.gate_pos, tp, 12);
+    g_bot.np_frames = 0;
+    g_bot.trig_walks++;
+    OSK_LOGI("replay bot: %s (%08x) is not there yet: walking into trigger %08x", osk_quest_ref_name(qs, actor), (unsigned)actor, (unsigned)t);
     return 1;
 }
 static int bot_pick_door(OskQuestSys *qs, const f32 tp[3], u32 tw, u32 tc, u32 *door, f32 pos[3]);
@@ -897,6 +921,7 @@ static int bot_shout(OskQuestSys *qs) {
     const u32 *ef = sp ? osk_q_list(g_spel, sp->effects, 4) : NULL;
     for (u32 t = 0; t < nt; t++)
         for (u32 e = 0; ef && e < sp->effects.count; e++) osk_quest_magic_effect_applied(qs, tg[t], 0x14, ef[4 * e]);
+    u32 nobj = osk_quest_shout_objects(qs, 0x14, spell, qs->player_pos, NULL, 2048.f); /* T-QUEST7: as the app does (facing it) */
     g_bot.shouts++;
     g_bot.shout_hits += nt;
     char who[160] = "";
@@ -904,8 +929,8 @@ static int bot_shout(OskQuestSys *qs) {
         size_t o = strlen(who);
         snprintf(who + o, sizeof who - o, " %08x %s", (unsigned)tg[t], osk_quest_ref_name(qs, tg[t]));
     }
-    OSK_LOGI("replay bot: shouts %s (%08x, %u words, spell %08x) at %u actors:%s", osk_quest_strp(qs, sh->name), (unsigned)best,
-             (unsigned)best_lv, (unsigned)spell, (unsigned)nt, who);
+    OSK_LOGI("replay bot: shouts %s (%08x, %u words, spell %08x) at %u actors, %u objects:%s", osk_quest_strp(qs, sh->name),
+             (unsigned)best, (unsigned)best_lv, (unsigned)spell, (unsigned)nt, (unsigned)nobj, who);
     return 1;
 }
 /* T-QUEST7 (bot only): the newest objective is displayed but has no target where the player is ("Call Odahviing to
@@ -1111,6 +1136,11 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             }
         }
     }
+    if (g_bot.gate) { /* T-QUEST7: bot_gate */
+        g_bot.gate_t += dt;
+        if (bot_walk(qs, g_bot.gate_pos, g_bot.world, g_bot.cell, 8.f, 300.f, dt) || g_bot.gate_t > 600.f) g_bot.gate = 0;
+        return;
+    }
     /* a scene of the quest waits for the player to come over ("come here, let me get those bonds off") */
     {
         f32 within = 0, p[3];
@@ -1255,6 +1285,15 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     }
     for (u32 i = 0; i < nt; i++) {
         if (tg[i].quest != quest) continue;
+        /* T-QUEST7 (bot only): the marker is an invisible wall ("Use the Clear Skies shout to open the path", MQ204):
+         * a player shouts at it */
+        if (osk_q_ref_base(qs, tg[i].alias_ref) == 0x21 && g_spel && g_bot.nshout_tried < 18 && tg[i].in_player_space) {
+            f32 wx = tg[i].pos[0] - qs->player_pos[0], wy = tg[i].pos[1] - qs->player_pos[1];
+            if (wx * wx + wy * wy < 450.f * 450.f) {
+                if ((g_bot.wall_t += dt) >= 6.f) { g_bot.wall_t = 0.f; bot_shout(qs); }
+                return;
+            }
+        }
         if (tg[i].door) bot_better_door(qs, &tg[i]); /* T-QUEST5: the door a walker reaches, by navmesh path length */
         /* a set-stage trigger near the way to the objective: the street the level leads through (MQ101DragonAttack 164
          * enables Ralof outside the keep) -- straight lines would cut past it */

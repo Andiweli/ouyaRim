@@ -57,7 +57,7 @@ static struct {
     int cur_shout;           /* index into shouts of the voice slot, -1 none */
     int have_shout;          /* any shout loaded */
     u32 shouts_seen;         /* OskMagic.shouts already reported to on_shout */
-    u32 (*on_shout)(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap);
+    u32 (*on_shout)(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap);
     int equipped[OSK_MAGIC_HANDS]; /* index into spells, -1 = weapon / shield */
     OskActorValues *pav;
     f32 skill_acc[5];        /* T-SKILLS: base XP of the five schools not yet reported (concentration casts) */
@@ -624,7 +624,8 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     if (M.m.shouts != M.shouts_seen) { /* T-QUEST6: a shout left the voice slot: its own effect (sprint, rend, sky) */
         M.shouts_seen = M.m.shouts;
         u32 lv = M.m.shout_level_last, reached[16], nr = 0;
-        if (M.m.shout && M.on_shout && lv >= 1 && lv <= 3) nr = M.on_shout(M.m.shout->form_id, lv, in.aim_dir, reached, 16);
+        if (M.m.shout && M.on_shout && lv >= 1 && lv <= 3) 
+            nr = M.on_shout(M.m.shout->form_id, lv, M.m.shout->spells[lv - 1].form_id, in.aim_dir, reached, 16);
         const OskMagicSpell *sp = nr ? &M.m.shout->spells[lv - 1] : NULL;
         for (u32 r = 0; r < nr && M.on_effect; r++)
             for (u32 e = 0; e < sp->effect_count; e++)

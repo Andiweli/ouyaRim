@@ -483,6 +483,10 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
  * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
+/* T-QUEST7: a shout (spell `spell`) blown from `pos` along `dir` (NULL: all around): OnHit with the spell as the source
+ * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
+ * 60 degrees either side. The wind barriers of MQ204 and Sovngarde's fog (MQ305) open on it. Returns how many were hit. */
+u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range);
 /* T-QUEST7: OSK_QACT_* of an actor: its base record's flags, what scripts changed on the base (ActorBase.SetEssential,
  * SetProtected, SetInvulnerable), and an Essential alias of a running quest that holds it. */
 #define OSK_QACT_ESSENTIAL 1u

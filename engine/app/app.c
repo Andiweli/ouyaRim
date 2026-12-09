@@ -1215,7 +1215,7 @@ static void quest_on_cast(u32 spell);                                /* T-QUEST5
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5: OnMagicEffectApply */
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
-static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
+static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
 static void quest_on_read_book(u32 form);                            /* T-QUEST6 */
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
@@ -2295,7 +2295,7 @@ static int quest_shout_words(const u32 words[3]) {
 #define SHOUT_CLEAR_SKIES 0x0003CD34u
 #define SHOUT_FIRE_BREATH 0x0003F9EAu
 static struct { f32 sky_t; u32 sky_weather; } SH;
-static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap) {
+static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
     static const f32 sprint_s[3] = {0.30f, 0.50f, 0.75f};  /* ~7 / 12 / 18 m at 2400 u/s [ASSUMED distances] */
     static const f32 rend_s[3] = {15.f, 18.f, 22.f};       /* Dragonrend 1..3 MGEF durations */
     static const f32 sky_s[3] = {25.f, 40.f, 60.f};        /* Clear Skies 1..3 MGEF durations */
@@ -2329,6 +2329,7 @@ static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u3
         }
     }
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_shout_objects(qs, 0x14u, spell, A.player.pos, d, 2048.f); /* T-QUEST7: the fog of MQ204 / MQ305 */
     if (qs && n < cap) {
         f32 front[3] = {A.player.pos[0] + d[0] * 600.f, A.player.pos[1] + d[1] * 600.f, A.player.pos[2]};
         n += osk_quest_dynamic_actors_near(qs, front, DR.interior ? 0u : DR.cur_world, DR.interior ? DR.interior_cell : 0u,

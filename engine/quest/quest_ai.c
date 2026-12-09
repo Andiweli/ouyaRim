@@ -2085,6 +2085,26 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     qs->ai_st.hits++;
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
 }
+u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range) {
+    if (!qs || !spell || !qs->t.refl || !qs->bind) return 0;
+    const OskRecTableHeader *h = th(qs->t.refl);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 hits = 0;
+    for (u32 i = 0; i < h->count && hits < 32; i++) { /* the whole table: once per shout */
+        const OskRecRefLoc *l = &rows[i];
+        if ((l->flags & OSK_REFL_ACTOR) || l->cell != qs->player_cell || (!l->cell && l->world != qs->player_world)) continue;
+        f32 dx = l->pos[0] - pos[0], dy = l->pos[1] - pos[1], dz = l->pos[2] - pos[2], d2 = dx * dx + dy * dy;
+        if (d2 + dz * dz > range * range) continue;
+        if (dir && d2 > 300.f * 300.f && dx * dir[0] + dy * dir[1] < 0.5f * sqrtf(d2 * (dir[0] * dir[0] + dir[1] * dir[1]))) continue;
+        if (!osk_script_bindings_find(qs->bind, keys[i]) && !osk_script_bindings_find(qs->bind, l->base)) continue;
+        if (osk_quest_ref_disabled(qs, keys[i])) continue;
+        osk_quest_actor_hit(qs, keys[i], shouter, spell);
+        hits++;
+    }
+    if (hits && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %u objects", (unsigned)spell, (unsigned)hits);
+    return hits;
+}
 u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
     OskQuestSys *qs = (OskQuestSys *)cqs;
     if (!qs || !actor || actor == OSK_PLAYER_REF) return 0;

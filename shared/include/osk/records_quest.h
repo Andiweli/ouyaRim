@@ -6,7 +6,7 @@
  *                            aliases (definition + statically resolved fill), quest globals (QTGL)
  *   'GLOB' OskRecGlob        global variables (FNAM type, FLTV value, constant flag)
  *   'REFL' OskRecRefLoc      script-relevant references: persistent REFR/ACHR, every ACHR, every REFR with VMAD,
- *                            refs used by quest aliases / location data. Placement, base, enable parent, linked
+ *                            refs used by quest aliases / location data, shout triggers (T-QUEST7). Placement, base, enable parent, linked
  *                            refs (XLKR), persistent location (XLCN).
  *   'LCTN' OskRecLctn        locations: name, parent, keywords, location-ref-type refs (LCSR/ACSR),
  *                            unique actors (LCUN/ACUN), world location marker
