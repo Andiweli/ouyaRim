@@ -5435,3 +5435,48 @@ limit at m3.**
   - point-light cap 1, about −0.7 ms;
   - a cheaper cutout fragment path (per-vertex lit foliage at m3).
 
+## 2026-12-09 — T-NEON: GPU-gap review, ARM NEON CPU skinning, actor point-light culling, fast_frag (HOST / PREDICTED; pending HARDWARE)
+
+**Ranked plan to close the 2–5 ms m3 GPU gap at native 960×544 (PREDICTED from HARDWARE `m3_matrix3` attribution):**
+
+| # | Optimization | PREDICTED GPU Δ (ms) | Visual impact | Status |
+|---|---|---|---|---|
+| 1 | Skinned-actor point-light sphere culling (`actor_pl_cull.txt` / `OSK_ACTOR_PL_CULL`) — `gfx_resource.c:775` forced `sphere[3] = -1` on all skinned draws, sending 79–114 draws/frame to `_pl2`/`_pl4` whenever any light is active | −0.8 to −1.5 (approach −0.8, bridge −1.4, city −1.1) | None (bit-identical) | **Implemented (default OFF)** |
+| 2 | ARM NEON job-worker CPU skinning (`cpu_skin.txt` / `OSK_CPU_SKIN`) — skins non-MSN submeshes (exploiting `actors_npc.osk` 73.4% 1-bone / 17.6% 2-bone sparsity) into a 4.5 MiB uncached MAIN ring (0 B CDRAM) and draws with static `uDraw[8]` (`litnm_v` 34 vs 106 VS instr, 128 B vs 3,136 B UB) | −0.9 to −1.5 on top of #1 (approach −0.9, bridge −1.1, city −1.4) | None (<0.5 mm quant) | **Implemented (default OFF)** |
+| 3 | Trimmed normal-map fragment twins (`fast_frag.txt` / `OSK_FAST_FRAG`) — drops per-pixel `normalize(nm*2-1)` (matching `lodmsn_f`) and `normalize(vHalfTS/SS)`: `litnm_f` 17→14 (temps 2→0), `litnm_spec_f` 23→19 (4→2), `litnm_pl2_f` 37→34 (4→2), `*_ss_f` 34→28 / 35→29 | −0.4 to −1.0 (approach −0.4, bridge −0.7, city −1.0) | Negligible | **Implemented (default OFF)** |
+| 4 | Distant LOD block triangle reduction (`lod_off` is −2.76 to −3.15 ms; 163–202k tris/f) — separate `lodblk_lod_px` + tighter `m3` `lod_switch_cells` | −0.6 to −1.0 | Minimal (far horizon) | Plan |
+| 5 | Single-light `_pl1` shader specialization + `foliage_nosoft_v` (45k/80k foliage verts at bridge lack `OSK_MAT_SOFT_LIGHT`; 55→46 VS instr) | −0.5 to −0.9 | None | Plan |
+| 6 | Raise T-M2 instancing cap `inst_max_tris` 256→1024 + offline same-ref submesh merge | −0.3 to −0.5 | None | Plan |
+| 7 | Distance-only specular drop (>1500 u) + governor alpha-test cost term (`at_us`) | −0.3 to −0.6 | Very low | Plan |
+| 8 | NEON software occlusion against terrain + Whiterun city walls (not effective on pine foliage) | −0.4 to −0.8 (`city`), −0.2 (`bridge`), ~0 (`approach_peak`) | None | Plan |
+| — | Opaque front-to-back sorting (rejected: TBDR HSR makes opaque order 0.0 ms and breaks state/instancing) | 0.0 / regression | — | Rejected |
+
+**CPU hot spots (review):** `engine/quest/quest.c` `osk_q_refl` 8-entry memo thrashes across 96 AI actors / cell enable scans (`ref_enable_state` / `osk_quest_ref_disabled` = ~0.5 ms on Vita); `engine/world/world_enable.c` `we_update` rescans cells every 30 frames without a quest enable generation counter; `engine/anim/anim.c` `osk_anim_blend` and `osk_anim_skin_matrices` are scalar; `engine/world/cull.c` does two NEON→ARM `vget_lane_u64` transfers per visible 4-sphere group.
+
+**HOST test & microbenchmark results (macOS arm64, AppleClang, `ctest --preset host` 77/77 pass):**
+- `test_gfx_cpuskin` (HOST): NEON vs scalar reference **max_pos_diff = 0 LSB, max_nrm_diff = 0 LSB, max_tan_diff = 0 LSB**; ground-truth float32 skinning + `uDraw[8]` clip parity **max_pos_err = 0.0326 u (<0.5 mm even at ±1200 u giant scale), max_nrm_err = 0.0047**; `osk_actor_pl_sphere_hit` unit tests PASS.
+- `test_gfx_cpuskin` microbenchmark (HOST, 40,000 verts, 73/18/7/2% 1/2/3/4-bone):
+  - Normal-mapped (`tan=1`): NEON **243.7 µs (164.1 Mv/s)** vs scalar **491.3 µs (81.4 Mv/s)** (**2.02×**).
+  - Lit-only (`tan=0`): NEON **153.9 µs (259.8 Mv/s)** vs scalar **317.6 µs (125.9 Mv/s)** (**2.06×**).
+- `osk-sim` (`OSK_QUALITY=m3`, `OSK_ACTOR_PL_CULL=1 OSK_CPU_SKIN=1 OSK_FAST_FRAG=1`, 149 frames, HOST):
+  - `approach_peak` (`plights 1`, 400 draws): `skinned 48.3/f`, `actor_pl_culled 48.3/f` (100%), `cpu_skin 29.2 draws / 14,221 verts / 459.9 µs/f`, `fast_frag 250.6/f` (62.7%).
+  - `bridge` (`plights 1`, 348 draws): `skinned 38.0/f`, `actor_pl_culled 38.0/f` (100%), `cpu_skin 24.9 draws / 14,662 verts / 521.6 µs/f`, `fast_frag 189.8/f` (54.5%).
+  - `city` (`plights 2`, 556 draws): `skinned 76.6/f`, `actor_pl_culled 76.6/f` (100%), `cpu_skin 45.4 draws / 20,925 verts / 558.7 µs/f`, `fast_frag 316.3/f` (56.9%).
+- Vita cross-compile (`build/vita-neon`, `arm-vita-eabi-gcc 15.2.0` + `psp2cgc`, 109 GXP shaders): `OpenSKVita.vpk` compiled with zero warnings on all modified files; ARMv7 NEON codegen verified via `arm-vita-eabi-objdump`.
+- Memory cost (all toggles OFF = **0 B**): `actor_pl_cull` = **0 B**; `fast_frag` = **0 B CDRAM** (+7 small embedded GXP blobs in executable `.rodata`); `cpu_skin` = **0 B CDRAM**, **4.50 MiB** dedicated `USER_RW_UNCACHE` GPU-mapped MAIN ring (`1,536 KiB × 3` frames, outside `GFX_POOL_MAIN`), plus ~2–5 MiB cached MAIN RAM (`malloc`) for live skinned meshes' bind-pose vertex copies + ~280 KiB BSS submit arrays.
+
+**Pending HARDWARE A/B commands (not run here; run on retail Vita `192.168.5.146`):**
+```sh
+# Baseline (all T-NEON toggles default OFF)
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --tag tneon_base
+# 1. Skinned-actor point-light culling
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file actor_pl_cull.txt=1 --tag tneon_actor_pl
+# 2. ARM NEON CPU skinning (best paired with actor_pl_cull, and standalone)
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file cpu_skin.txt=1 --tag tneon_cpuskin
+# 3. Trimmed normal-map fragment shaders
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file fast_frag.txt=1 --tag tneon_fastfrag
+# 4. All three combined
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file actor_pl_cull.txt=1 --file cpu_skin.txt=1 --file fast_frag.txt=1 --tag tneon_all
+```
+
+
