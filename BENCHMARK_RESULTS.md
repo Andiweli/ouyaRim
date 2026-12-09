@@ -4429,3 +4429,55 @@ The three failing routes are GPU-bound; see the matrix below.
 - Of that saving, about 2.6 ms is vertex and HSR work and about 5 ms is fragment work. That is why statics cost more per triangle than object LOD: removing the LOD drops 142k triangles but saves only 3.4 ms.
 - Grass, tree LOD and extra terrain layers are not worth pursuing.
 - Next: a static-mesh distance LOD or simplification, plus cheaper static fragment programs at m3. Lower resolution is excluded.
+
+## 2026-12-09 — HARDWARE: T-LODHOLE A/B (1474864 = c40d3d5 + vita_auto probe retry; GPU sampling off)
+
+**Runs.** Each run is `scripts/vita_auto.sh --ip <vita> --file gfx_gpu_timing=99999 --no-matrix` plus the flag below.
+
+| tag | flag | what it is |
+|---|---|---|
+| `lodhole` | — | mode 1, the default |
+| `lodhole_m0` | `--file lod_cell_hide.txt=0` | old block-level hide |
+| `lodhole_m2` | `--file lod_cell_hide.txt=2` | per-cell hide, no cut |
+| `lodhole_m3` | `--file quality.txt=m3` | |
+| `lodhole_parcheck` | `--file gfx_par_prep.txt=2` | sampling on |
+
+**Holes and cuts.**
+- `lod_hole_cells` (max per frame) is 27–79 with mode 0 and **0** with modes 1 and 2, on all 7 routes.
+- `lod_cut_gfx == lod_cut_draws` on every route (mode 1: 440–5,406 cut draws per route).
+- The parallel-prep checker found `par_mismatch` 0.
+
+**Frame rate.** m1 mode 1 holds 29.97 fps with 0 hitches on 6 routes.
+- **whiterun_city regressed:** 10 hitches with mode 1 and 8 with mode 2, against 0 with mode 0.
+  - The hitch frames are at the same camera poses as mode 0, with the same draws and only +3 cut draws and +17–20k triangles (≈600k), yet they take **66–83 ms** (gfx_wait 50–66 ms). Mode 0 frames at the same poses take 33.4 ms.
+  - Both hitch spots are poses where the partly covered L4 object-LOD blocks behind Whiterun, hidden as holes under mode 0, now draw across the screen.
+  - The jump is far larger than the cost model (pred 42 ms), so the **hypothesis** is a parameter-buffer overflow (partial render; earlier E5 matrix: the 16 MB buffer overflowed at ~900k tris on the bridge).
+  - Test queued: city with `gfx_param_buffer_mb` 24 and 32.
+- **m3 with LODHOLE:** approach 56.64 fps / 77 hitches and flythrough 57.63 / 65, against 58.57 / 31 and 58.64 / 36 before. city 50.04 / 285, against 53.65 / 169. bridge_idle, interior, walk and plains_vista hold 59.94.
+
+**Decision.** The holes are fixed on hardware. Mode 1 stays the default, pending the parameter-buffer test. The city spike must be removed before M1 counts as met again.
+
+## 2026-12-09 — T-FLICKER: objects flashing on and off while flying (HOST; HARDWARE queued)
+
+- **Symptom (user):** "when it flies over it, it flickers and flashes", seen on the flythrough.
+- **Measured.** The same pattern shows in HARDWARE route CSVs from every build (bfa0073, 123f60d) and on HOST.
+  - On riverwood_whiterun_flythrough, `visible_objects` alternated between ~950 and ~560 on consecutive frames, and `refs_fading` between 209 and 0.
+  - That is 30 one-frame toggles of ≥20 objects. Every other route had 0–4.
+- **Cause 1: drawing tied to speed.** `cell_detail_drawn` drew a ready cell's refs, and hid its object LOD, only while the cell was inside this frame's wanted squares.
+  - One of those squares is the prediction square, placed at camera + velocity × 1.5 s.
+  - The route's speed alternated each frame, so cells ahead flipped between full detail and object LOD every frame, restarting their fade-in.
+  - In play, the same thing happens on every start, stop or sprint: cells ahead pop to LOD and back.
+- **Cause 2: the route camera bounced.** Free-cam steering could only press up, down or fast as whole steps, so the camera bounced ~30 units vertically and alternated speed every frame.
+- **Fix (a085fbd):**
+  - A cell becomes drawn when it enters the wanted squares, and stays drawn until it leaves the keep region (`detail_radius + hysteresis` ∪ prediction), i.e. until it would be unloaded anyway.
+  - The prediction uses a smoothed velocity (EMA 0.15 per update, clamped to 8192 u/s, reset on world open).
+  - Recorded free-cam route frames place the camera exactly on the path. The approach still uses the sticks; `route_steer_legacy.txt` / `OSK_ROUTE_STEER_LEGACY=1` restores the old steering.
+- **HOST results.** One-frame toggles on flythrough went from 30 to **0**; all 7 routes are at 0.
+
+| route | draws avg (before → after) | draws max (before → after) |
+|---|---|---|
+| plains_vista | 604 → 637 | 704 → 824 |
+| all other routes | within ±10 | within ±10 |
+
+  The plains_vista rise comes from cells passed behind staying drawn. `lod_hole_cells` stays 0 and there are no new stream stalls. Host tests: 71/71.
+- **New tool:** `route_shots.txt` takes screenshots on chosen route frames (files `shot_<50000+frame>.bmp`) for frame-by-frame checks on the Vita.
