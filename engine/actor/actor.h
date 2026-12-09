@@ -97,6 +97,10 @@ typedef struct OskActorStats {
     u32 ground_sunk;         /* feet > 2 units below the surface */
     u32 ground_floating;     /* feet > 4 units above the surface (and < 40) */
     f32 ground_sunk_max, ground_float_max;
+    /* T-CHARS3 */
+    u32 sun_rays;            /* sun-visibility collision rays since init */
+    u32 sun_shaded;          /* visible exterior actors drawn with less than full sun last build */
+    u32 head_tracking;       /* actors whose head / neck turned towards a look-at target last update */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -110,6 +114,9 @@ void osk_actors_update(const OskFrameView *view, const f32 player[3], const stru
 /* Appends skinned draw items (pass/material from the residency manager). Returns items added. */
 u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 const OskActorStats *osk_actors_stats(void);
+/* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;
+ * 0 = every actor fully sunlit (the pre-T-CHARS3 look, A/B). */
+void osk_actors_set_sun_probe(int on);
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
 void osk_actors_set_game_time(f32 hour, u32 day);
@@ -140,7 +147,11 @@ typedef struct OskActorInfo {
     u32 path_points;         /* navmesh waypoints of the current move */
     u8 combat;               /* G1: 0 none, 1 stagger, 2 dead, 3 attacking, 4 chasing */
     u8 dead;                 /* G1: killed (death clip, stays on the ground) */
-    u8 pad_g1[2];
+    u8 sun_hits;             /* T-CHARS3: blocked sun rays of the last probe (0..2) */
+    u8 pad_g1;
+    f32 sun_vis;             /* T-CHARS3: eased sun visibility 0..1 (1 = sunlit; interiors 1) */
+    f32 look_yaw, look_pitch, look_w; /* T-CHARS3: current head-tracking angles (rad, body-relative) and weight */
+    u32 look_target;         /* T-CHARS3: head-tracking target ref (0x14 = player, 0 = none / a point) */
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
 

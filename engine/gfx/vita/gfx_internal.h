@@ -203,6 +203,7 @@ typedef struct GfxExtraStats {
     u32 lod_range_draws, lod_range_tris_skipped; /* v1.9: actual ranges and covered triangles omitted */
     u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
     u32 particle_draws, particles_drawn, particle_ring_fail; /* T-PARTICLES */
+    u32 sun_shade_draws, sun_shade_blocks; /* T-CHARS3 */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */

@@ -1097,6 +1097,17 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         ac.data_root = A.cfg.data_root;
         ac.world_form_id = A.cfg.world_form_id;
         osk_actors_init(&ac);
+        { /* T-CHARS3 A/B: "<data_root>actor_sun_off" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
+            char path[512];
+            snprintf(path, sizeof path, "%sactor_sun_off", A.cfg.data_root ? A.cfg.data_root : "");
+            FILE *f = fopen(path, "rb");
+            int off = f != NULL;
+            if (f) fclose(f);
+            const char *ev = getenv("OSK_ACTOR_SUN_OFF");
+            if (ev && atoi(ev) != 0) off = 1;
+            osk_actors_set_sun_probe(!off);
+            OSK_LOGI("app: T-CHARS3 actor sun visibility %s", off ? "OFF (actor_sun_off)" : "on");
+        }
         return;
     }
     OSK_ZONE_BEGIN("actors");
@@ -2855,6 +2866,7 @@ static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *s
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;

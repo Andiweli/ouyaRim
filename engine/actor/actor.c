@@ -276,6 +276,12 @@ typedef struct Actor {
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
     f32 ground_t;                  /* not grounded at spawn: re-probe the ground (static collision streams in later) */
+    /* T-CHARS3: sun visibility (exteriors): 1 = in the sun, 0 = something solid between the actor and the sun. Skyrim's
+     * shadow maps darken a character under a roof / awning / in a wall's shade as a whole; without shadow maps every
+     * upward-facing part (neck base, collar, shoulders) stayed sunlit while the vertical face, facing away from a high
+     * sun, took ambient only: the dark-face / bright-neck seam. Probed with collision rays (head + chest), eased. */
+    f32 sun_vis, sun_target;
+    u8 sun_probe_n, sun_hits, pad_c3[2];
 } Actor;
 
 enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
@@ -302,6 +308,7 @@ static struct {
     u32 sim_count, sim_cursor;
     OskSchedLoc loc;               /* current location */
     int loc_forced, time_forced;
+    int sun_probe_on;              /* T-CHARS3: actor sun visibility rays (default on) */
     f32 hour, last_eval_hour;
     u32 day;
     int dow;
@@ -984,6 +991,8 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
     if (a->on_terrain) a->pos[2] = gz;
     a->ground_t = 0.25f + rng_f(&a->rng); /* first re-probe (staggered) */
+    a->sun_vis = -1.f; /* T-CHARS3: unknown until the first probe (snaps, no fade-in) */
+    a->sun_target = 1.f;
     const AnimSet *S = &G.sets[set];
     const u32 *ml = osk_rec_list(G.npca, L->meshes, 4);
     for (u32 i = 0; i < L->meshes.count; i++) {
@@ -2157,6 +2166,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     /* (actc_int, pack, asch, ador, atta: already counted by load_payload; F4 added them a second time) */
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)G.tracked);
     G.ok = 1;
+    G.sun_probe_on = 1; /* T-CHARS3 */
     G.last_eval_hour = -100.f; /* first update evaluates every schedule */
     OSK_LOGI("actor: %u placements in world %08x, %u anim sets, %u without skeleton/clips, %u scheduled, %u KB",
              G.stats.placements_world, (unsigned)cfg->world_form_id, G.set_count, G.stats.spawn_rejected_no_skeleton,
@@ -2200,6 +2210,36 @@ void osk_actors_set_event_callback(OskActorEventFn fn, void *user) {
     G.event_fn = fn;
     G.event_user = user;
 }
+
+/* T-CHARS3: sun visibility of a visible exterior actor. Two collision rays towards the sun (head and chest height)
+ * every SUN_PROBE_FRAMES frames (staggered by slot); both blocked = shade, one = half (an awning edge). The value eases at
+ * SUN_FADE_RATE per second so walking out of a shadow takes ~0.3 s, like a shadow edge sweeping over the body.
+ * Interiors keep 1: the cell's directional light has no shadows in Skyrim either. A/B: osk_actors_set_sun_probe(0). */
+#define SUN_PROBE_FRAMES 6u
+#define SUN_PROBE_LEN 4096.f
+#define SUN_FADE_RATE 3.f
+static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *col, u32 slot, f32 dt) {
+    if (!G.sun_probe_on || !col || v->interior || v->sun_dir[2] <= 0.02f) { a->sun_vis = a->sun_target = 1.f; return; }
+    if (!a->visible) return;
+    if (a->sun_vis < 0.f || ((G.frame + slot) % SUN_PROBE_FRAMES) == 0) {
+        const f32 top = (a->cap_top > 1.f ? a->cap_top : 120.f) * a->scale;
+        static const f32 k_h[2] = {0.92f, 0.70f}; /* eyes, chest */
+        u32 hits = 0;
+        for (int k = 0; k < 2; k++) {
+            f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + top * k_h[k]};
+            OskRayHit hit;
+            hits += (u32)osk_collision_raycast(col, o, v->sun_dir, SUN_PROBE_LEN, &hit);
+        }
+        a->sun_hits = (u8)hits;
+        a->sun_probe_n++;
+        a->sun_target = hits == 0 ? 1.f : hits == 1 ? 0.5f : 0.f;
+        G.stats.sun_rays += 2;
+        if (a->sun_vis < 0.f) a->sun_vis = a->sun_target;
+    }
+    a->sun_vis = approach(a->sun_vis, a->sun_target, dt * SUN_FADE_RATE);
+}
+
+void osk_actors_set_sun_probe(int on) { G.sun_probe_on = on ? 1 : 0; }
 
 void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskCollisionWorld *col, f32 dt) {
     if (!G.ok) return;
@@ -2304,6 +2344,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 c[k] = a->pos[k] + (r[k * 3] * a->qi_body[0] + r[k * 3 + 1] * a->qi_body[1] + r[k * 3 + 2] * a->qi_body[2]) * a->scale;
         }
         a->visible = (u8)sphere_visible(v, c, a->radius);
+        sun_probe(a, v, col, i, dt);
         u32 interval = a->dist < G.cfg.lod_dist[0] ? 1u : a->dist < G.cfg.lod_dist[1] ? 2u : a->dist < G.cfg.lod_dist[2] ? 4u : 8u;
         a->anim_due = 0;
         if (a->visible) {
@@ -2388,11 +2429,12 @@ static void mat34_mul(const f32 *a, const f32 *b, f32 *o) { /* o = a * b (3x4 af
 }
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
-                const Actor *a) {
+                const Actor *a, u8 sun_shade) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    it->sun_shade = sun_shade; /* T-CHARS3: the whole actor (skin, clothes, hair, attachments) in or out of the sun */
     it->lod_cell_mask = 0;
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
     else if (a && sub->shader == OSK_SHADER_HAIR) memcpy(it->actor_tint, a->hair_tint, 4);
@@ -2414,6 +2456,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
+    G.stats.sun_shaded = 0;
     f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
@@ -2421,6 +2464,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         f32 t = (a->dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         u32 d = (u32)(t * 16777215.0f);
+        f32 sv = a->sun_vis < 0.f ? 1.f : a->sun_vis > 1.f ? 1.f : a->sun_vis;
+        u8 shade = (u8)((1.f - sv) * 255.f + 0.5f); /* T-CHARS3 */
+        G.stats.sun_shaded += shade != 0;
         f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
         if (!w) break;
         f32 c = cosf(a->heading) * a->scale, s = sinf(a->heading) * a->scale;
@@ -2452,7 +2498,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
-                if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a)) goto done;
+                if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }
         }
         /* rigid attachments: world = actor_world * model[bone] */
@@ -2465,7 +2511,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (!aw) goto done;
             mat34_mul(w, a->model[a->att_bone[k]], aw);
             for (u32 j = 0; j < n; j++) {
-                if (!emit(out, g, &subs[j], d, aw, NULL, NULL)) goto done;
+                if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
                 attach++;
             }
         }
@@ -2511,6 +2557,10 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
     o->path_points = a->path_n;
     o->combat = a->combat;
     o->dead = a->combat_dead;
+    o->sun_hits = a->sun_hits;
+    o->sun_vis = a->sun_vis < 0.f ? 1.f : a->sun_vis;
+    o->look_yaw = a->look_cur;
+    o->look_w = a->look_w;
     return 1;
 }
 
