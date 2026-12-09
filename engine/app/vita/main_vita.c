@@ -561,6 +561,26 @@ static int heartbeat_fn(void *arg) {
     return 0;
 }
 
+/* Verification screenshots (front buffer, shot_NNNN.bmp) outside routes and the GPU matrix: frames 150 / 900 / 1800 by
+ * default; ux0:data/opensk/shots.txt = up to 32 frame numbers replaces them (e.g. HUD checks with hud_demo.txt +
+ * intro.txt). scripts/vita_auto.sh downloads the images to a folder outside the repository. */
+static u32 s_shot_frames[32] = {150, 900, 1800};
+static u32 s_shot_count = 3;
+static void shots_load(void) {
+    FILE *f = fopen("ux0:data/opensk/shots.txt", "r");
+    if (!f) return;
+    unsigned v;
+    s_shot_count = 0;
+    while (s_shot_count < 32 && fscanf(f, "%u", &v) == 1) s_shot_frames[s_shot_count++] = v;
+    fclose(f);
+    OSK_LOGI("shots.txt: %u screenshot frames", (unsigned)s_shot_count);
+}
+static int shot_frame_due(u32 frame) {
+    for (u32 i = 0; i < s_shot_count; i++)
+        if (s_shot_frames[i] == frame) return 1;
+    return 0;
+}
+
 static void auto_run_check(OskRouteState route, int gm) {
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
     if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro)) return;
@@ -775,6 +795,7 @@ int main(void) {
         osk_app_request_race_menu(1);
         OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
     }
+    shots_load();
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
@@ -1048,7 +1069,7 @@ int main(void) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
         }
-        if (route != OSK_ROUTE_RUNNING && !gm && (frame == 150 || frame == 900 || frame == 1800)) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && !gm && shot_frame_due(frame)) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
