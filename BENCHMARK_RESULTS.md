@@ -2970,3 +2970,25 @@ in these numbers. Their code-side program changes are.
     whose alpha-weighted coverage is small.
   - Open: cloud scroll speed (env model, (byte - 127) / 1270 uv per real second) looks fast in the 75 s -> 105 s
     shots; it is unchanged here and not compared with the original.
+
+## 2026-12-09 — HARDWARE: T-SKY cloud layers A/B (same build 334f6c3, sky.osk absent / present)
+
+Results folders:
+- bench/hardware/engine_20261209_1116_334f6c3_sky_off
+- bench/hardware/engine_20261209_1120_334f6c3_sky_on
+
+Sampled GPU ms (median / p90), unsampled hitches:
+
+| route | sky.osk absent (planar fallback) | sky.osk present (clouds.nif layers) | Δ GPU median |
+|---|---|---|---|
+| riverwood_approach | 29.2 / 32.3, 3 hitches | 29.8 / 32.8, 10 hitches | +0.6 |
+| riverwood_bridge_idle | 26.2 / 26.3, 0 | 26.4 / 26.6, 0 | +0.2 |
+| riverwood_walk | 23.9 / 28.4, 1 | 24.2 / 28.4, 2 | +0.3 |
+| riverwood_whiterun_flythrough | 25.9 / 32.7, 37 | 26.6 / 32.8, 42 | +0.7 |
+| whiterun_plains_vista | 23.3 / 24.5, 2 | 24.0 / 25.1, 1 | +0.7 |
+| riverwood_interior | 14.9 / 16.0, 0 | 15.0 / 16.0, 0 | +0.1 (noise) |
+
+- Cost: +0.2 to +0.7 ms GPU at the default clear weather. That is inside T-SKY's PREDICTED −0.4..+0.5 ms for clear weather, plus a small overshoot.
+- CPU: +0.1 ms. Draws: +19 (the layers).
+- Decision: keep (the planar path's v-seam column was a visible artefact). sky.osk stays staged on the Vita.
+- The remaining gpu_wait hitches (approach, flythrough) are the GPU budget at about 30-33 ms p90 -> T-ALPHA.
