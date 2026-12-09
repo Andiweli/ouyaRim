@@ -1,4 +1,6 @@
-/* terrain_f.cg - 5-layer splat: base * (1 - sum w) + sum layer_i * w_i, * light * vc, fog. */
+/* terrain_f.cg - 5-layer splat: base * (1 - sum w) + sum layer_i * w_i, * light * vc, fog.
+ * The base weight is NOT clamped (T-INTROVIS): with raw layer opacities (OSKC_TERRAIN_BLEND=sum) the sum can exceed
+ * 1 and the base goes negative, as in the original. Alpha-over weights (older paks) sum to <= 1: unchanged. */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TEXCOORD2,
@@ -12,7 +14,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TE
     half3 t2 = ((half4)tex2D(uLayer2, vUV)).rgb;
     half3 t3 = ((half4)tex2D(uLayer3, vUV)).rgb;
     half3 t4 = ((half4)tex2D(uLayer4, vUV)).rgb;
-    half w0 = saturate(1.0 - dot(vWeights, half4(1.0, 1.0, 1.0, 1.0)));
+    half w0 = (half)1.0 - dot(vWeights, half4(1.0, 1.0, 1.0, 1.0));
     half3 c = t0 * w0 + t1 * vWeights.x + t2 * vWeights.y + t3 * vWeights.z + t4 * vWeights.w;
     c = osk_grade(osk_apply_fog(c * vLight.rgb, vFog));
     return half4(c, 1.0);

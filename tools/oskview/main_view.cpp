@@ -363,14 +363,16 @@ struct Raster {
             c = sh_grade(*F, sh_apply_fog(c, vv3(v + 12), v[15]));
         } break;
         case P_TERRAIN: {  // terrain_f: uv0-1 light2-4 weights5-8 fog9-12
-            float w0 = sat(1.f - (v[5] + v[6] + v[7] + v[8]));
+            float w0 = 1.f - (v[5] + v[6] + v[7] + v[8]);  // unclamped (T-INTROVIS raw-sum layer model)
             V3 acc = v3(0, 0, 0);
             float wl[5] = {w0, v[5], v[6], v[7], v[8]};
             for (int l = 0; l < 5; l++) {
-                if (wl[l] <= 0.f) continue;
+                if (wl[l] == 0.f) continue;
                 acc = acc + sample3(s.tex[l] ? s.tex[l] : nullptr, v[0], v[1], mips[l]) * wl[l];
             }
             c = sh_grade(*F, sh_apply_fog(mul(acc, vv3(v + 2)), vv3(v + 9), v[12]));
+            static const bool red = std::getenv("OSK_VIEW_TERR_RED") != nullptr;  // T-INTROVIS debug: where terrain is visible
+            if (red) c = v3(1.f, 0.f, 0.f);
         } break;
         case P_LODMSN: {  // lodmsn_f: uv0-1 amb2-4 suncol5-7 suntex8-10 fog11-14
             V3 d = sample3(s.tex[0], v[0], v[1], mips[0]);
@@ -541,6 +543,11 @@ struct Viewer {
 
     const Texture *texture(u64 key) {
         if (!opt.use_tex || !key) return nullptr;
+        static const char *wt = std::getenv("OSK_VIEW_WHITE_TEX");  // T-INTROVIS debug: textures named here not resident
+        if (wt) {
+            for (PakView *pv : paks.paks)
+                if (const OskPakEntry *e = pv->find(key)) { if (std::strstr(pv->name(e), wt)) return nullptr; break; }
+        }
         auto it = texcache.find(key);
         if (it != texcache.end()) return it->second.w ? &it->second : nullptr;
         Texture &t = texcache[key];
@@ -1104,6 +1111,19 @@ struct Viewer {
             st.id = (int)recs.size();
             recs.push_back({0, (u32)q, 0, P_TERRAIN, 0, 0, 0, (u32)(th->grid_x * 1000 + th->grid_y)});
             int nl = qd.layer_count ? qd.layer_count : 1;
+            if (std::getenv("OSK_VIEW_TERRDUMP")) {  // T-INTROVIS debug: quad layers + mean weights
+                const u8 *wq = (const u8 *)th + qd.weight_offset;
+                double mw[4] = {0, 0, 0, 0};
+                for (int i = 0; i < 289; i++) for (int k = 0; k < 4; k++) mw[k] += wq[i * 4 + k] / 255.0 / 289.0;
+                std::printf("terr %d,%d q%d layers %d dropped %d:", th->grid_x, th->grid_y, q, qd.layer_count, qd.dropped_layers);
+                for (int l = 0; l < nl && l < 5; l++) {
+                    const char *nm = "?";
+                    for (PakView *pv : paks.paks) if (const OskPakEntry *e = pv->find(qd.layer_keys[l])) { nm = pv->name(e); break; }
+                    const char *b = std::strrchr(nm, '/');
+                    std::printf(" %s(%.2f)", b ? b + 1 : nm, l ? mw[l - 1] : -1.0);
+                }
+                std::printf("\n");
+            }
             for (int l = 0; l < nl && l < 5; l++) st.tex[l] = texture(qd.layer_keys[l]);
             const u8 *vb = base + qd.vertex_offset;
             const u8 *wb = base + qd.weight_offset;
@@ -1127,6 +1147,17 @@ struct Viewer {
                 Fog fg = sh_fog(F, cam.clip_len(o.c));
                 o.v[9] = fg.c.x; o.v[10] = fg.c.y; o.v[11] = fg.c.z; o.v[12] = fg.f;
             }
+            // T-INTROVIS A/B: OSK_VIEW_TERR_DIAG=0|1 alternates the quad diagonal in a checkerboard (parity 0 or 1)
+            static const char *dg = std::getenv("OSK_VIEW_TERR_DIAG");
+            if (dg && th->index_count == 16 * 16 * 6) {
+                const int par = std::atoi(dg), G = OSK_TERRAIN_QUAD_VERTS;
+                for (int y = 0; y < G - 1; y++)
+                    for (int x = 0; x < G - 1; x++) {
+                        int a = y * G + x, b = a + 1, c = a + G, d = c + 1;
+                        if (((x + y) & 1) == par) { r.tri(vs[a], vs[b], vs[d], st); r.tri(vs[a], vs[d], vs[c], st); }
+                        else { r.tri(vs[a], vs[b], vs[c], st); r.tri(vs[b], vs[d], vs[c], st); }
+                    }
+            } else
             for (u32 i = 0; i + 2 < th->index_count; i += 3) r.tri(vs[ib[i]], vs[ib[i + 1]], vs[ib[i + 2]], st);
         }
     }

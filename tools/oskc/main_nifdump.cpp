@@ -62,6 +62,21 @@ int main(int argc, char **argv) {
             for (auto &kv : h) std::printf("  z %5d..%-5d %d\n", kv.first, kv.first + 5, kv.second);
             continue;
         }
+        if (getenv("OSK_NIFDUMP_BOUNDS")) // T-INTROVIS: per-shape bounds + pairwise vertex identity
+            for (size_t gi = 0; gi < nif.geoms.size(); gi++) {
+                const NifGeom &g = nif.geoms[gi];
+                f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+                for (size_t v = 0; v + 2 < g.pos.size(); v += 3)
+                    for (int k = 0; k < 3; k++) { mn[k] = std::fmin(mn[k], g.pos[v + k]); mx[k] = std::fmax(mx[k], g.pos[v + k]); }
+                std::printf("  bounds [%u] x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f\n", g.block_index, mn[0], mx[0], mn[1], mx[1], mn[2], mx[2]);
+                for (size_t gj = 0; gj < gi; gj++) {
+                    const NifGeom &h = nif.geoms[gj];
+                    if (h.pos.size() != g.pos.size()) continue;
+                    f32 md = 0, sd = 0;
+                    for (size_t v = 0; v < g.pos.size(); v++) { f32 d = g.pos[v] - h.pos[v]; md = std::fmax(md, std::fabs(d)); if (v % 3 == 2) sd += d; }
+                    std::printf("    vs [%u]: max |dpos| %.3f  mean dz %.3f\n", h.block_index, md, sd / (f32)(g.pos.size() / 3));
+                }
+            }
         if (blocks)
             for (size_t b = 0; b < nif.blocks.type_of.size(); b++)
                 std::printf("  [%zu] %s (%u B)\n", b, nif.blocks.type((s32)b).c_str(), nif.blocks.sizes[b]);
