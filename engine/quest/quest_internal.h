@@ -183,6 +183,8 @@ struct OskQuestSys {
     /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
     u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */
     u32 nactor_rows;
+    u32 dead0_bits[256];    /* T-QUEST4: hash set of "starts dead" actors (REFL flag): most osk_q_ref_dead calls end here */
+    u32 ndead0;
     struct { u32 form; const OskRecRefLoc *row; } refl_memo[8]; /* osk_q_refl: recent lookups (the table is immutable) */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted on first use */
     u32 nlcrt;

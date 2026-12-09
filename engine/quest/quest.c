@@ -12,6 +12,7 @@
 
 #define CELL_SIZE 4096.0f
 
+static inline u32 dead0_hash(u32 form) { return ((form * 0x9E3779B1u) >> 19) & 8191u; } /* T-QUEST4: dead0_bits */
 static size_t align16(size_t v) { return (v + 15) & ~(size_t)15; }
 static u32 pow2_at_least(u32 v, u32 def) {
     if (!v) v = def;
@@ -122,7 +123,14 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.refl) {
         const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + hdr(qs->t.refl)->rows_offset);
         for (u32 i = 0; i < hdr(qs->t.refl)->count; i++)
-            if (rows[i].flags & OSK_REFL_ACTOR) qs->actor_rows[qs->nactor_rows++] = i;
+            if (rows[i].flags & OSK_REFL_ACTOR) {
+                qs->actor_rows[qs->nactor_rows++] = i;
+                if (rows[i].flags & OSK_REFL_STARTS_DEAD) {
+                    u32 h = dead0_hash(((const u32 *)((const u8 *)qs->t.refl + hdr(qs->t.refl)->keys_offset))[i]);
+                    qs->dead0_bits[h >> 5] |= 1u << (h & 31);
+                    qs->ndead0++;
+                }
+            }
     }
     p += align16((size_t)refl_actor_count(qs->t.refl) * 4);
     qs->kv_cap = pow2_at_least(cfg->max_values, 8192);
@@ -150,8 +158,8 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     osk_mem_track(OSK_MEM_SCRIPT, 0); /* the block is tracked by its owner */
     osk_q_bind_natives(qs);
     osk_q_ai_init(qs); /* T-QUEST: AI tables + package / trigger / animation-event natives */
-    OSK_LOGI("quest: %u quests, %u globals, %u script refs, state %u KB", qs->nquest, ng,
-             qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)(need >> 10));
+    OSK_LOGI("quest: %u quests, %u globals, %u script refs (%u actors start dead), state %u KB", qs->nquest, ng,
+             qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)qs->ndead0, (unsigned)(need >> 10));
     return qs;
 }
 
@@ -222,6 +230,8 @@ int osk_q_ref_dead(OskQuestSys *qs, u32 form) {
     const RefState *r = osk_q_ref(qs, form, 0);
     if (r && (r->flags & RS_DEAD)) return 1;
     if (r && (r->flags & RS_ALIVE_SET)) return 0;
+    u32 h = dead0_hash(form);
+    if (!(qs->dead0_bits[h >> 5] & (1u << (h & 31)))) return 0;
     const OskRecRefLoc *l = osk_q_refl(qs, form);
     return l && (l->flags & OSK_REFL_ACTOR) && (l->flags & OSK_REFL_STARTS_DEAD);
 }
