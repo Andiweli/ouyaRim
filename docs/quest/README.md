@@ -526,6 +526,73 @@ Replay bot only:
   - `OSK_ALIASES`;
   - `OSK_REPLAY_WATCH=<form>`.
 
+## T-QUEST6: the whole main quest in the app, the remaining shouts, skill-use XP (2026-12-09)
+
+HOST only. Data: `~/OpenSK-Vita-data-quest6/` holds links only (to the chars4 / skills / quest3 / earlier paks).
+There are no new paks and no converter change: the magic-effect keyword and summon indexes are built at quest init
+from the MGEF / SPEL / SHOU tables already in records.osk. Measurements: BENCHMARK_RESULTS.md "T-QUEST6".
+
+Engine (these also block a real player):
+- **OnLoad when a loaded ref is enabled.** Enable() on a ref whose cell is loaded now sends OnLoad, as the 3D appears.
+  MQ106 stage 20 (the Sleeping Giant's 0003fb03) is set by that OnLoad, and was forced before.
+- **Magic-effect keywords.** HasKeyword on a MagicEffect / Spell reads a compact index (quest.h OskQuestFormKw:
+  519 effects / spells, 680 keywords), built from records.osk at init; the MGEF / SPEL / SHOU tables (~1 MB) are
+  then freed. Actor.HasMagicEffect / HasMagicEffectWithKeyword and the HasMagicEffect condition use the effects
+  applied in the last 10 s (32 slots). MQ106 dragonHitByShout (HasKeyword MagicShout) now works.
+- **Package casts conjure.** A Shout / UseMagic package whose spell or shout has a Summon Creature effect places its
+  NPC_ next to the target (`osk_quest_actor_cast`, 25 summoning spells / shouts, one living conjured actor per
+  caster). MQ105 stage 90: the Greybeards conjure the phantoms, the player shouts at them, and OnMagicEffectApply,
+  IncrementPushTargetCount and ModObjectiveGlobal finish the stage without forcing. PlaceActorAtMe is bound.
+- **Script class table 4096** (was the VM default 1024; 96 KB on the Vita). Classes are never unloaded and the main
+  quest alone passed 1024 during MQ301, so the MQ304 / MQ305 scripts never loaded and those stages were forced.
+- **Levelled templates.** A template chain that ends on a levelled list (Sahloknir: MQ106Dragon → lvlDragon →
+  LCharDragonAny) stopped on an NPC_ with no factions and AI data aggression 0, so the dragon never fought.
+  `osk_q_actor_npc_part` falls back to the NPC_ the game resolved for the ref (world fns actor_traits_npc: the app's
+  levelled pick, the converter's LVLN pick in the replay) for factions, actor values and hostility. MQ106 150 / 155
+  (kill Sahloknir, absorb the soul) are natural.
+- **Locks.** ObjectReference.Lock / SetLockLevel state is queryable (`osk_quest_ref_lock`) and the player can open it
+  (`osk_quest_ref_set_locked`).
+- **Items used from the inventory.** `osk_quest_item_equipped` sends OnObjectEquipped to the actor and OnEquipped /
+  OnRead to the item's reference (KV_INCONT). The app's inventory calls it when a book is read (ui book hook).
+  MQ206 20 is set this way (ElderScrollScript.OnEquipped), once the player carries the scroll.
+
+App:
+- **Shouts.** Every main-quest shout is in the shout menu once the player knows a word of it (quest state; without
+  quest data only Unrelenting Force, as before). The magic module casts the shout's spell with its cooldown; the app
+  adds each shout's own effect:
+  - Whirlwind Sprint: a dash along the aim (2400 units/s for 0.30 / 0.50 / 0.75 s by words, [ASSUMED] distances);
+    collision still slides / stops it, and a teleport ends it.
+  - Dragonrend: dragons within 4096 units in a ~60° cone are forced to land where they are and cannot take off for
+    15 / 18 / 22 s (the MGEF durations), through the T-CHARS4 dragon behaviour (`osk_actors_dragon_rend`).
+  - Clear Skies: the region's most likely clear weather is forced for 25 / 40 / 60 s, then released unless something
+    else forced another weather meanwhile.
+  - All shouts also reach quest-only conjured actors in front of the player (the MQ105 phantoms), and the quest gets
+    OnMagicEffectApply for every effect of the shout's spell, conditioned ones included.
+- **Skill-use XP.** `osk_skills_action` turns an action into skill XP with Skyrim's base values (GMSTs from records,
+  Update.esm overrides included), then the AVSK use mult / offset:
+  - lockpicking: fSkillUsageLockPick* 2 / 3 / 5 / 8 / 13 by lock level, 0.25 per broken pick; locked doors in the
+    app are picked when activated (level > 100 = key only; a door with no script lock level is Adept [ASSUMED]);
+  - sneak: 30 per sneak attack (a hit while sneaking, undetected, on a target not yet fighting; the attack itself
+    keeps the existing damage), 0.625 per second unseen;
+  - archery: the hit's damage, like melee;
+  - smithing tempering (fTemperingSkillUseMult 1), alchemy (potion value), enchanting / disenchanting / recharging,
+    barter (gold value; Speech).
+  - Smithing-create and enchant base values have no GMST; the caller passes them. Speech persuasion already came from
+    FavorDialogueScript → Game.AdvanceSkill.
+- Door and container activation reach the ref's quest scripts (OnActivate / alias scripts).
+
+Replay bot only:
+- **Frontier stage.** GetStage only moves up, so when another quest set a stage ahead of time (MQ301 sets MQ302 310
+  before the council), the quest's own stages looked done and the replay forced the next ones, skipping MQ302 300,
+  whose fragment gives the player the controls back. The bot now works from the quest's own highest stage, if it is
+  past the stages set in order before the jump (a SetStage below the current stage, such as Odahviing's MQ303 50 at
+  stage 120, is not a frontier).
+- With player movement disabled (the MQ302 council), the bot no longer walks to a speaker: after 5 s it talks from
+  where it is.
+- It uses quest items from its inventory (books / scrolls whose ref script has OnEquipped / OnRead) and fights the
+  objective's own target from 4096 units (Sahloknir on the burial mound the navmesh path does not climb).
+- `OSK_BOT_TRACE` prints the player's vehicle.
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
