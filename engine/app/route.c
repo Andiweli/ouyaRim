@@ -969,6 +969,13 @@ static void write_results(const Route *r) {
 #ifdef OSK_BUILD_ID
     fprintf(f, "  \"build\": \"%s\",\n", OSK_BUILD_ID);
 #endif
+    {
+        OskClocks ck;
+        osk_platform_get_clocks(&ck);
+        fprintf(f, "  \"device\": {\"arm_mhz\": %d, \"bus_mhz\": %d, \"gpu_mhz\": %d, \"xbar_mhz\": %d, "
+                   "\"battery_pct\": %d, \"charging\": %d, \"batt_temp_raw\": %d},\n",
+                ck.cpu_mhz, ck.bus_mhz, ck.gpu_mhz, ck.gpu_xbar_mhz, ck.batt_pct, ck.charging, ck.batt_temp_raw);
+    }
     fprintf(f, "  \"mode\": \"%s\",\n  \"dt_fixed\": %.6f,\n  \"duration_s\": %.3f,\n", r->free_cam ? "free" : "walk",
             (double)r->dt, (double)r->duration);
     fprintf(f, "  \"total_frames\": %u,\n  \"total_hitches\": %u,\n", (unsigned)n, (unsigned)fs.hitches);

@@ -6,6 +6,8 @@
 
 typedef struct OskClocks {
     int cpu_mhz, gpu_mhz, bus_mhz, gpu_xbar_mhz; /* 0 on host */
+    /* device state for comparing HARDWARE runs taken at different times (0 / -1 on host) */
+    int batt_pct, charging, batt_temp_raw; /* batt_temp_raw = scePowerGetBatteryTemp() as returned */
 } OskClocks;
 
 /* Creates the data root, configures analog sampling. Does not change clocks. */

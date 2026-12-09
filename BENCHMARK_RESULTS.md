@@ -3184,3 +3184,38 @@ GPU p90 is equal in both runs, so the hitch counts are noise: these routes run a
     - the audit `T-VMEM` line.
   - Route `allocfail` 0.
   - A/B `ux0:data/opensk/gfx_cdram2_off` for GPU ms (spill cost).
+
+## 2026-12-09 — HARDWARE: T-VMEM A/B and the 12:31 GPU slowdown (device state, not code)
+
+**Hypothesis:** T-VMEM (2d96c01: CDRAM2 pool, UI images in main) made the GPU 0.7–2.9 ms slower than a3f6637 at 11:28.
+**Test:** same-session hardware runs, all on the same Vita and the same data set:
+- `engine_20261209_1231_2d96c01_vmem`: T-VMEM default.
+- `engine_20261209_1235_2d96c01_vmem_off`: with `gfx_cdram2_off`.
+- `engine_20261209_1239_2d96c01+_ui_cdram`: UI images moved back to CDRAM.
+- `engine_20261209_1243_a3f6637_rerun_a3f`: the old a3f6637 build, rebuilt and rerun.
+- `engine_20261209_1250_2d96c01+_clocklog`: adds a log of the clocks and device state.
+
+**Measurement:** median sampled GPU time in ms, taken from the `gpu_us` column.
+
+| route | a3f6637 @11:28 | a3f6637 rerun @12:43 | 2d96c01 @12:31 | 2d96c01+ clocklog @12:50 |
+|---|---|---|---|---|
+| riverwood_approach | 29.7 | 30.3 | 30.1 | 30.1 |
+| riverwood_bridge_idle | 26.4 | 27.2 | 27.2 | 27.1 |
+| riverwood_walk | 24.3 | 25.4 | 25.5 | 25.3 |
+| riverwood_whiterun_flythrough | 26.6 | 26.9 | 27.2 | 27.1 |
+| whiterun_plains_vista | 24.0 | 26.5 | 26.3 | 26.1 |
+| riverwood_interior | 14.8 | 17.7 | 17.5 | 17.7 |
+
+- The unchanged a3f6637 build is just as slow at 12:43 as T-VMEM at 12:31. The slowdown therefore comes from the device state, not from T-VMEM.
+- Turning CDRAM2 off or moving the UI images back to CDRAM made no difference.
+- The clocklog run reads back ARM 444, bus 222, GPU 222 and xbar 166 MHz, so the clocks are at maximum. It also reads battery 65%, not charging, and battery temp_raw 3104–3111 (probably 31 °C).
+- The cause of the shift between 11:28 and 12:31 is still unknown. Possible causes are thermal state or charging state; neither was logged at 11:28.
+- From this build onward, every summary.json includes a `device` block and the log contains a `platform: clocks` line.
+
+**T-VMEM itself on hardware:**
+- CDRAM2 pool is 12288 KB; OS-free CDRAM goes from 98304 to 4096 KB.
+- Budgets are 31/52/5 MB.
+- 0 GPU allocation failures on every route, with CDRAM2 on and off.
+- Textures placed in main memory drop from 83 to 3.
+
+**Decision:** keep T-VMEM. Compare hardware results only within the same session. Check the `device` block before comparing runs.

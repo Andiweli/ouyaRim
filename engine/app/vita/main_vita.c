@@ -656,7 +656,14 @@ int main(void) {
         else osk_log_set_async(1);
     }
     OSK_LOGI("OpenSK Vita starting");
-    osk_platform_set_clocks(444, 222, 222);
+    { /* clocks + device state logged so HARDWARE runs taken at different times are comparable */
+        OskResult cr = osk_platform_set_clocks(444, 222, 222);
+        OskClocks ck;
+        osk_platform_get_clocks(&ck);
+        OSK_LOGI("platform: clocks set %s: arm %d bus %d gpu %d xbar %d MHz; battery %d%% charging %d temp_raw %d",
+                 cr == OSK_OK ? "ok" : "FAILED", ck.cpu_mhz, ck.bus_mhz, ck.gpu_mhz, ck.gpu_xbar_mhz, ck.batt_pct,
+                 ck.charging, ck.batt_temp_raw);
+    }
 
     OskGfxConfig gc = {0};
     gc.vblank_interval = 2; /* 30 Hz target; pacing beats peak FPS (directive 3.7) */

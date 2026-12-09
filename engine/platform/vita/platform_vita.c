@@ -59,6 +59,9 @@ void osk_platform_get_clocks(OskClocks *out)
     out->gpu_mhz = scePowerGetGpuClockFrequency();
     out->bus_mhz = scePowerGetBusClockFrequency();
     out->gpu_xbar_mhz = scePowerGetGpuXbarClockFrequency();
+    out->batt_pct = scePowerGetBatteryLifePercent();
+    out->charging = scePowerIsBatteryCharging() ? 1 : 0;
+    out->batt_temp_raw = scePowerGetBatteryTemp();
 }
 
 void osk_platform_keep_awake(void)
