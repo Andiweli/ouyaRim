@@ -198,13 +198,19 @@ while :; do
   new_dump=$(comm -13 <(printf '%s\n' "$dumps_before" | sort) \
                       <(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' | sort) | head -1)
   if [ -n "$new_dump" ]; then sleep 10; status=crash; break; fi
+  if ! cmd_ok; then
+    # WiFi drops of a few minutes happen (2026-12-09: 4 min, the run finished meanwhile on the Vita): keep waiting
+    # (VITA_AUTO_OFFLINE_MIN, default 12 min) and do not count the time as a hang, then collect as usual
+    offline=$((offline + 1)); last_change=$now
+    [ $((offline * 20)) -ge $((${VITA_AUTO_OFFLINE_MIN:-12} * 60)) ] && { status=offline; break; }
+    printf '\r[vita_auto] Vita offline for %3d s, waiting ' $((offline * 20)); sleep 20; continue
+  fi
+  [ "$offline" -gt 0 ] && log "Vita back after $((offline * 20)) s offline"; offline=0
   size=$(ftp_size "$R/log.txt"); size=${size:-0}
   if [ "$size" != "$last_size" ]; then
     last_size=$size last_change=$now
     ftp_get "$R/log.txt" "$LIVE/log.txt.part" 2>/dev/null && mv "$LIVE/log.txt.part" "$LIVE/log.txt" || true
   fi
-  cmd_ok || { offline=$((offline + 1)); [ "$offline" -ge 6 ] && { status=offline; break; }; }
-  cmd_ok && offline=0
   if [ $((now - last_change)) -ge 300 ]; then status=hang; break; fi
   if [ $((now - t0)) -ge $((timeout_min * 60)) ]; then status=timeout; break; fi
   printf '\r[vita_auto] running %3d min, log %6d KB ' $(((now - t0) / 60)) $((size / 1024))
