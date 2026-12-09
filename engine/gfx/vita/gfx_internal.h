@@ -133,6 +133,7 @@ typedef struct GfxProgram {
     u8 inst_rows;            /* T-M2 instanced twin: block rows from per-instance attributes iD0.. (0 = not a twin) */
     u8 is_pl1;               /* T-NEON2 (Plan #5): 1 = single-light _pl1 twin (reads point light 0 only) */
     u8 is_fol_nosoft;        /* T-NEON2 (Plan #5): 1 = foliage_nosoft_v / foliage_nosoft_inst_v */
+    u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
 } GfxProgram;
 

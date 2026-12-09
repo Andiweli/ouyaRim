@@ -908,6 +908,13 @@ void osk_gfx_end_frame(void) {
                  g_gfx_extra.translucent_draws, g_gfx_extra.skinned_draws, g_gfx_extra.sky_draws, g_gfx_extra.point_lights,
                  g_gfx_skipped_submeshes, (double)s->cpu_submit_ms,
                  (g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER) ? " (world order)" : (g_gfx.sort_legacy ? " (legacy sort)" : ""));
+        if (g_gfx.cpu_skin || g_gfx.inst_merge || g_gfx.pl1_spec || g_gfx.spec_dist > 0.0f) /* T-NEON / T-NEON2 */
+            GFX_LOGI("T-NEON f%u: cpu_skin %u draws %u verts %u us (%.2f us/vert, %u fallback), merged_saved %u, pl1 %u, "
+                     "spec_dropped %u, foliage_nosoft %u",
+                     g_gfx.frame, g_gfx_extra.cpu_skin_draws, g_gfx_extra.cpu_skin_verts, g_gfx_extra.cpu_skin_us,
+                     g_gfx_extra.cpu_skin_verts ? (double)g_gfx_extra.cpu_skin_us / (double)g_gfx_extra.cpu_skin_verts : 0.0,
+                     g_gfx_extra.cpu_skin_fallback, g_gfx_extra.merged_draws_saved, g_gfx_extra.pl1_draws,
+                     g_gfx_extra.spec_dropped_draws, g_gfx_extra.foliage_nosoft_draws);
         GFX_LOGI("stats2 f%u: terrain draws %u tex %u | matblocks unique %u refs %u cached %u pages %u | sort %u us draw %u us "
                  "(%.2f us/draw) gpu %.2f ms | matanim %u evals %u live",
                  g_gfx.frame, g_gfx_extra.terrain_draws, g_gfx_extra.terrain_tex_binds, mb_u, mb_r, mb_z, mb_p,

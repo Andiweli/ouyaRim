@@ -212,7 +212,9 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (fn == -2) return -2;
         if (fn >= 0) p = fn;
     }
-    if (g_gfx.pl1_spec && s_pl[i] && !(s_pl[i] & (s_pl[i] - 1u))) { /* T-NEON2 (Plan #5): single-light _pl1 twin */
+    /* T-NEON2 (Plan #5): single-light _pl1 twin. The base program reads lights 0..pl_n-1 (pl4 4, litnm pl2 2), so a
+     * single light it would not have read (litnm and light 2 or 3) keeps the base program: same image as off. */
+    if (g_gfx.pl1_spec && s_pl[i] && !(s_pl[i] & (s_pl[i] - 1u)) && s_pl[i] < (1u << gfx_program(p)->pl_n)) {
         int p1 = gfx_program_pl1_q(p, lazy);
         if (p1 == -2) return -2;
         if (p1 >= 0) p = p1;
@@ -572,26 +574,23 @@ static const OskShFrame *s_bound_frame; /* T-CHARS3: frame block currently bound
  * per quantised level 1..15 (17 shade units each), made on first use. Every program reading the sun (diffuse, soft
  * light, specular) then sees the dimmed sun; nothing else in the block changes. */
 static OskShFrame *s_shade_ub[16];
-static OskShFrame *s_pl1_ub[4]; /* T-NEON2 (pl1_spec): frame copies with single hitting light k moved to slot 0 */
+/* T-NEON2 (pl1_spec): frame copies with the single hitting light k (1..3) moved to slot 0, per sun-shade level
+ * (0 = unshaded, else shaded_frame's quantised level 1..15), made on first use in this frame's ring */
+static OskShFrame *s_pl1_ub[16][4];
 
 static const OskShFrame *pl1_frame(const OskShFrame *base, u8 pl_mask, u8 shade) {
     if (!base || pl_mask <= 1u || (pl_mask & (pl_mask - 1u))) return base;
-    u32 k = (pl_mask == 2u) ? 1u : (pl_mask == 4u) ? 2u : 3u;
-    if (!shade) {
-        if (!s_pl1_ub[k]) {
-            OskShFrame *f = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
-            if (!f) return base;
-            memcpy(f, &s_frame_cpu, sizeof *f);
-            memcpy(f->v[OSK_F_POINT_LIGHT + 0], s_frame_cpu.v[OSK_F_POINT_LIGHT + 2 * k], 32);
-            s_pl1_ub[k] = f;
-        }
-        return s_pl1_ub[k];
+    const u32 k = (pl_mask == 2u) ? 1u : (pl_mask == 4u) ? 2u : 3u;
+    u32 q = shade ? (shade + 8u) / 17u : 0u; /* shaded_frame's quantisation */
+    if (q > 15u) q = 15u;
+    if (!s_pl1_ub[q][k]) {
+        OskShFrame *f = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
+        if (!f) return base;
+        memcpy(f, base, sizeof *f);
+        memcpy(f->v[OSK_F_POINT_LIGHT + 0], base->v[OSK_F_POINT_LIGHT + 2 * k], 32);
+        s_pl1_ub[q][k] = f;
     }
-    OskShFrame *f = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
-    if (!f) return base;
-    memcpy(f, base, sizeof *f);
-    memcpy(f->v[OSK_F_POINT_LIGHT + 0], base->v[OSK_F_POINT_LIGHT + 2 * k], 32);
-    return f;
+    return s_pl1_ub[q][k];
 }
 
 static u8 s_draw_pl_mask; /* T-NEON2: per-draw point-light hit mask for pl1_frame inside abi_draw */
@@ -1852,11 +1851,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     int cprog = s_cskin_prog[ii];
                     if (dbg) cprog = gfx_dbg_program(cprog);
                     /* T-NEON2 (Plan #6): merge adjacent identical-state CPU-skinned partitions of the same actor. */
-                    if (g_gfx.inst_merge && !dbg && k + 1 < n) {
+                    if (g_gfx.inst_merge && !dbg && k + 1 < seg[si].b) {
                         enum { MRG_MAX = 16, MRG_IC_MAX = 16384 };
                         uintptr_t min_vb = (uintptr_t)s_cskin_jobs[ji].dst_vb;
                         u32 total_ic = d->index_count, sum_verts = d->vertex_count, r = 1;
-                        while (k + r < n && r < MRG_MAX) {
+                        while (k + r < seg[si].b && r < MRG_MAX) { /* never past this draw segment (T-ALPHA phases) */
                             u32 ij = order[k + r];
                             if (!s_cskin_job_of[ij] || s_cskin_prog[ij] != cprog) break;
                             const OskDrawItem *itj = &list->items[ij];
@@ -1949,7 +1948,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     }
                 }
                 /* T-NEON2 (Plan #6): merge adjacent identical-state submeshes of the same static ref into one draw. */
-                if (g_gfx.inst_merge && at_phase == 0 && !at_split && !dbg && k + 1 < n && frame_ub && d->mat_ub &&
+                if (g_gfx.inst_merge && at_phase == 0 && !at_split && !dbg && k + 1 < seg[si].b && frame_ub && d->mat_ub &&
                     !d->vb2 && !it->bones && !it->lod_cell_mask && !it->particles && !s_cut_item[ii]) {
                     u32 stride = osk_vertex_stride(m->layout);
                     if (stride) {
@@ -1958,7 +1957,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         u32 ics[MRG_MAX];
                         uintptr_t min_vb = (uintptr_t)d->vb;
                         u32 total_ic = 0, r = 0;
-                        while (k + r < n && r < MRG_MAX) {
+                        while (k + r < seg[si].b && r < MRG_MAX) { /* never past this draw segment (T-ALPHA phases) */
                             u32 ij = order[k + r];
                             if (s_cskin_job_of[ij] || s_cut_item[ij] || s_scale[ij] != s_scale[ii] || s_pl[ij] != pl) break;
                             const OskDrawItem *itj = &list->items[ij];

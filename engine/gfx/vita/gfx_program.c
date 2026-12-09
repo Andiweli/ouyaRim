@@ -336,6 +336,9 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->cat = program_category(vname);
     p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
     p->is_fol_nosoft = !strncmp(vname, "foliage_nosoft_", 15) ? 1u : 0u;
+    p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_")) ? 4u
+              : (strstr(vname, "_pl2_") || strstr(fname, "_pl2_")) ? 2u
+              : p->is_pl1 ? 1u : 0u;
     p->dbg_skip = program_skip_bits(p);
     p->used = 1;
     GFX_LOGI("program %d: %s + %s layout %d blend %d (vdef %u B, fdef %u B%s%s)", free_slot, vname, fname, layout, blend,
