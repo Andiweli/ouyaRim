@@ -289,12 +289,13 @@ static u32 diag_file_num(const char *name, u32 def, int *present) {
     return (buf[0] >= '0' && buf[0] <= '9') ? (u32)strtoul(buf, NULL, 10) : def;
 }
 
-/* T-NEON: default-OFF runtime toggle read from ux0:data/opensk/<file> and env var OSK_<NAME>
- * (same contract as engine/app/app.c's actor_detail_px.txt / OSK_ACTOR_DETAIL_PX). */
-static u8 diag_toggle(const char *file, const char *env, int *from_file, int *from_env) {
+/* T-NEON: runtime toggle read from ux0:data/opensk/<file> and env var OSK_<NAME> (same contract as
+ * engine/app/app.c's actor_detail_px.txt / OSK_ACTOR_DETAIL_PX); `def` applies when neither is set, and "0"
+ * in the file or env turns a default-ON toggle off. */
+static u8 diag_toggle(const char *file, const char *env, u8 def, int *from_file, int *from_env) {
     char path[96], buf[32] = {0};
     int fp = 0, fe = 0;
-    u32 v = 0;
+    u32 v = def;
     snprintf(path, sizeof path, "ux0:data/opensk/%s", file);
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd >= 0) {
@@ -571,11 +572,13 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         SceIoStat st;
         if (sceIoGetstat("ux0:data/opensk/gfx_vs_legacy", &st) >= 0) g_gfx.dbg_sticky |= OSK_GFX_DBG_VS_LEGACY;
     }
-    {   /* T-NEON runtime toggles (default OFF; before prewarm + mesh creation): file + OSK_* env var */
+    {   /* T-NEON runtime toggles (before prewarm + mesh creation): file + OSK_* env var. actor_pl_cull and fast_frag
+         * default ON (HARDWARE d6bd4b5 m3: -1.5..-1.8 ms GPU at bridge / city / market, screenshots equivalent);
+         * cpu_skin default OFF (with actor_pl_cull it costs +9..+22 ms CPU on the Vita: 0.6 Mverts/s kernel). */
         int ff0 = 0, fe0 = 0, ff1 = 0, fe1 = 0, ff2 = 0, fe2 = 0;
-        g_gfx.actor_pl_cull = diag_toggle("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", &ff0, &fe0);
-        g_gfx.cpu_skin = diag_toggle("cpu_skin.txt", "OSK_CPU_SKIN", &ff1, &fe1);
-        g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", &ff2, &fe2);
+        g_gfx.actor_pl_cull = diag_toggle("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", 1, &ff0, &fe0);
+        g_gfx.cpu_skin = diag_toggle("cpu_skin.txt", "OSK_CPU_SKIN", 0, &ff1, &fe1);
+        g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", 1, &ff2, &fe2);
         if (g_gfx.cpu_skin) {
             /* Dedicated uncached MAIN-memory ring (0 B CDRAM, outside GFX_POOL_MAIN asset overflow pool). */
             u32 total = OSK_ALIGN_UP(GFX_CSKIN_RING_SEG * GFX_FRAMES_IN_FLIGHT, 4096u);

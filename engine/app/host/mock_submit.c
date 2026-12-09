@@ -178,8 +178,8 @@ static struct {
     u32 scratch_cap;
 } g_tneon;
 
-static int mock_toggle_read(const char *file, const char *env) {
-    int v = 0;
+static int mock_toggle_read(const char *file, const char *env, int def) {
+    int v = def;
     char path[512];
     snprintf(path, sizeof path, "%s%s", osk_data_root(), file);
     FILE *f = fopen(path, "rb");
@@ -210,9 +210,9 @@ static void tneon_report(void) {
 static void tneon_init_once(void) {
     if (g_tneon.init) return;
     g_tneon.init = 1;
-    g_tneon.actor_pl_cull = mock_toggle_read("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL");
-    g_tneon.cpu_skin = mock_toggle_read("cpu_skin.txt", "OSK_CPU_SKIN");
-    g_tneon.fast_frag = mock_toggle_read("fast_frag.txt", "OSK_FAST_FRAG");
+    g_tneon.actor_pl_cull = mock_toggle_read("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", 1);
+    g_tneon.cpu_skin = mock_toggle_read("cpu_skin.txt", "OSK_CPU_SKIN", 0);
+    g_tneon.fast_frag = mock_toggle_read("fast_frag.txt", "OSK_FAST_FRAG", 1);
     if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) {
         fprintf(stderr, "mock submit: T-NEON toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d (%s)\n",
                 g_tneon.actor_pl_cull, g_tneon.cpu_skin, g_tneon.fast_frag, osk_cpuskin_is_neon() ? "NEON" : "scalar");

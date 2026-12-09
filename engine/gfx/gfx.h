@@ -311,10 +311,11 @@ void osk_gfx_set_at_prepass(int mode); /* 0 off, 1 late, 2 early */
 void osk_gfx_set_at_order(int on);
 void osk_gfx_set_nm_lod(f32 px);
 void osk_gfx_talpha_defaults(void);
-/* T-NEON runtime toggles (all default OFF; ux0:data/opensk/<name>.txt + env OSK_<NAME>):
- * - actor_pl_cull.txt / OSK_ACTOR_PL_CULL: conservative sphere culling for skinned actors vs point lights.
- * - cpu_skin.txt / OSK_CPU_SKIN: ARM NEON job-worker CPU skinning into a 4.5 MiB uncached MAIN ring (0 B CDRAM).
- * - fast_frag.txt / OSK_FAST_FRAG: trimmed *_fast_f normal-map fragment twins (drops redundant normalize()). */
+/* T-NEON runtime toggles (ux0:data/opensk/<name>.txt + env OSK_<NAME>; "0" turns a default-ON one off):
+ * - actor_pl_cull.txt / OSK_ACTOR_PL_CULL (default ON): conservative sphere culling for skinned actors vs point lights.
+ * - cpu_skin.txt / OSK_CPU_SKIN (default OFF): ARM NEON job-worker CPU skinning into a 4.5 MiB uncached MAIN ring
+ *   (0 B CDRAM); too slow on the Vita so far (0.6 Mverts/s).
+ * - fast_frag.txt / OSK_FAST_FRAG (default ON): trimmed *_fast_f normal-map fragment twins (drops redundant normalize()). */
 void osk_gfx_set_actor_pl_cull(int on);
 void osk_gfx_set_cpu_skin(int on);
 void osk_gfx_set_fast_frag(int on);
