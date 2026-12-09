@@ -1838,7 +1838,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 int pl = s_pl[ii];
                 int prog = item_prog(ii, d);
                 if (s_actor_pl_culled[ii] && at_phase == 0) g_gfx_extra_building.actor_pl_culled++;
-                if (g_gfx.fast_frag && at_phase == 0 && strstr(gfx_program(prog)->fname, "_fast_f"))
+                if (g_gfx.fast_frag && at_phase == 0 && gfx_program(prog)->fast_f)
                     g_gfx_extra_building.fast_frag_draws++;
                 if (s_nm[ii] && at_phase == 0) g_gfx_extra_building.nm_far_draws++;
                 if (s_nospec[ii] && !s_nm[ii] && at_phase == 0) g_gfx_extra_building.spec_dropped_draws++;
