@@ -14,6 +14,7 @@
  * (osk_world_water_table -> osk_gfx_set_water_types, wired by the app). Terrain-only cells (no OSKC loaded) have no
  * water height and draw no water (TODO: needs the water height in OskWorldCellEntry or the .btr water shapes).
  */
+#include "core/frame.h"
 #include "world/world_landscape.h"
 
 #include <math.h>
@@ -584,7 +585,9 @@ static void water_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList
         u32 form = h->water_form_id ? h->water_form_id : def_form;
         OskGpuMesh m = water_mesh(form);
         if (!m) continue;
-        f32 *w = L.water_mats[nd++];
+        f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+        if (!w) break;
+        nd++;
         w[0] = 1; w[1] = 0; w[2] = 0; w[3] = x0;
         w[4] = 0; w[5] = 1; w[6] = 0; w[7] = y0;
         w[8] = 0; w[9] = 0; w[10] = 1; w[11] = z;

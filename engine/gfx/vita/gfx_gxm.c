@@ -21,6 +21,7 @@
 #include <psp2/io/stat.h>
 
 #include "gfx_internal.h"
+#include "core/log.h" /* g_osk_stats_period */
 
 GfxState g_gfx;
 
@@ -742,6 +743,10 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx.par_prep = (u8)(pp > 2 ? 2 : pp);
             g_gfx.blk_fresh = diag_file_num("gfx_blk_fresh.txt", 1, &fb) != 0;
             int ff = 0;
+            extern int g_gfx_mip_nearest;
+            g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 0, &ff) != 0; /* A/B: no trilinear */
+            if (g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest ON (nearest mip, no trilinear)");
+            ff = 0;
             g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 1, &ff) & 3u);
             GFX_LOGI("T-CPU60: bind filter %u (1 = only the changed vertex / fragment program, 2 = uniform buffers kept "
                      "across program changes)%s", (unsigned)g_gfx.bind_filter, ff ? " (gfx_bind_filter.txt)" : "");
@@ -906,7 +911,7 @@ void osk_gfx_end_frame(void) {
     s->gpu_mem_total_kb = total >> 10;
     g_gfx.stats = *s;
     g_gfx_extra = g_gfx_extra_building;
-    if (g_gfx.frame % 300 == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
+    if (g_gfx.frame % g_osk_stats_period == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
         u32 mb_u, mb_r, mb_z, mb_p;
         gfx_matblock_stats(&mb_u, &mb_r, &mb_z, &mb_p);
         GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u submit %.2f ms%s",
@@ -933,7 +938,7 @@ void osk_gfx_end_frame(void) {
                  (double)s->gpu_frame_ms, g_gfx_extra.matanim_evals, gfx_matanim_live());
     }
     /* E5 static audit once a minute (first one with per-object details): mip chains, main-memory spill, pool use */
-    if (g_gfx.frame % 1800 == 0) osk_gfx_audit(NULL, g_gfx.frame == 1800);
+    if (g_gfx.frame % (g_osk_stats_period * 6u) == 0) osk_gfx_audit(NULL, g_gfx.frame == g_osk_stats_period * 6u);
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }

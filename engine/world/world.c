@@ -1,3 +1,4 @@
+#include "core/frame.h"
 #include "world/world.h"
 
 #include <math.h>
@@ -6,6 +7,7 @@
 #include <string.h>
 
 #include <osk/hash.h>
+#include <osk/landhide.h>
 #include <osk/occluder.h>
 #include <osk/occmesh.h>
 #include <osk/world.h>
@@ -83,6 +85,7 @@ typedef struct CellSlot {
     double lod_cov_time;    /* simulation time when drawn detail first became drawable */
     double lod_ready_time;  /* T-BLOTCH: simulation time when the cell was first ready and drawn */
     u32 lod_ready_frame;    /* T-BLOTCH: W.frame + 1 then (0 = not ready and drawn now) */
+    u32 wm_gen;            /* T-INTROVIS: WM.gen of the last moved-ref scan of this cell (0 = not scanned) */
     u8 lod_object_cov;  /* object LOD suppression after the handoff delay; tree gate remains lod_cov */
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
     u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
@@ -292,6 +295,27 @@ static f32 cell_dist(s32 gx, s32 gy) {
     return sqrtf(dx * dx + dy * dy);
 }
 
+/* T-RT: the draw list being submitted may point at this cell's matrices: the memory is freed after osk_render_sync
+ * (osk_world_render_idle), at once without a render thread. */
+static void *s_grave[512];
+static u32 s_grave_n;
+void osk_world_render_idle(void) {
+    for (u32 i = 0; i < s_grave_n; i++) oskshim_heap_free(W.cell_heap, s_grave[i]);
+    s_grave_n = 0;
+}
+static void cell_free(void *p) {
+    if (!p) return;
+    if (g_osk_render_sync) {
+        if (s_grave_n == OSK_ARRAY_COUNT(s_grave)) {
+            osk_render_sync();
+            osk_world_render_idle();
+        }
+        s_grave[s_grave_n++] = p;
+        return;
+    }
+    oskshim_heap_free(W.cell_heap, p);
+}
+
 static void free_detail_memory(CellSlot *s) {
     if (s->mesh_res) {
         for (u32 i = 0; i < s->mesh_count; i++)
@@ -301,10 +325,10 @@ static void free_detail_memory(CellSlot *s) {
             if (s->batch_lod_res[i]) osk_res_release(s->batch_lod_res[i]);
         }
     }
-    oskshim_heap_free(W.cell_heap, s->soa);
-    oskshim_heap_free(W.cell_heap, s->payload);
-    oskshim_heap_free(W.cell_heap, s->ext);
-    oskshim_heap_free(W.cell_heap, s->ref_room);
+    cell_free(s->soa);
+    cell_free(s->payload);
+    cell_free(s->ext);
+    cell_free(s->ref_room);
     s->soa = s->payload = s->ext = s->ref_room = NULL;
     s->ext_size = 0;
     s->ext_reading = 0;
@@ -657,6 +681,7 @@ static void widx_prefetch_doors(const OskWorldCell *c);
 static void cell_ready(u32 idx) {
     CellSlot *s = &W.cells[idx];
     s->cstate = C_READY;
+    s->wm_gen = 0;
     W.stats.cell_loads++;
     s->t_ready = oskshim_time_us();
     if (s->t_vis_loading) { /* T-P5: the cell was in view while nothing of it could draw */
@@ -931,6 +956,7 @@ static void lod_emit_cb(void *user, u32 level, s32 x, s32 y, f32 dist_cells) {
 }
 
 static void lod_release(u32 i) {
+    osk_render_sync(); /* the last entry moves into this one: its matrix may be in the list being submitted */
     LodActive *la = &W.lod_active[i];
     osk_res_release(la->mesh);
     W.lod_active_idx[la->entry] = 0;
@@ -1041,6 +1067,14 @@ static int cell_meshes_drawable(const CellSlot *s) {
     return 1;
 }
 
+/* A ref on screen still waits for its mesh right now: hiding the cell's LOD would leave a hole where a building stood
+ * (Dragonsreach vanished while its meshes were blocked by the memory budget), so the timeout is longer. */
+static int cell_waits_visible(const CellSlot *s) {
+    for (u32 m = 0; m < s->mesh_count; m++)
+        if (!res_done(s->mesh_res[m]) && s->mesh_wait_last[m] && s->mesh_wait_last[m] + 3u >= W.frame + 1u) return 1;
+    return 0;
+}
+
 /* T-LODHOLE: per-cell LOD coverage for this update (before lod_update). Sticky while the cell stays drawn: rechecked
  * (meshes may have been evicted meanwhile) when it is drawn again after leaving the wanted squares or reloading. */
 static void lod_cover_update(void) {
@@ -1061,7 +1095,7 @@ static void lod_cover_update(void) {
          * lod_cover_timeout s after the cell became ready and drawn (Skyrim: attached cells suppress their LOD ~1.2 s on) */
         double age = W.lod_sim_time - s->lod_ready_time;
         if (!s->lod_cov && W.frame + 1u >= s->lod_ready_frame + 3u &&
-            (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout)) {
+            (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout * (cell_waits_visible(s) ? 5.0 : 1.0))) {
             s->lod_cov = 1;
             s->lod_cov_time = W.lod_sim_time;
         }
@@ -1401,6 +1435,49 @@ static u8 enclosure_shade(const f32 *wm) {
     f32 dx = wm[3] - WE.c[0], dy = wm[7] - WE.c[1];
     return dx * dx + dy * dy <= WE.r2 && wm[11] >= WE.z_lo && wm[11] <= WE.z_hi ? WE.shade : 0;
 }
+/* Land quadrants the game does not draw (osk/landhide.h, optional landhide.osk): the whole table, plus the current
+ * world's range (a handful of entries: only the walled cities have any). */
+static struct {
+    void *mem;
+    const OskLandHideEntry *e;
+    u32 count, first, n;
+    u32 world;
+} LH;
+
+static void land_hide_load(void) {
+    oskshim_free(LH.mem);
+    memset(&LH, 0, sizeof LH);
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RAW, OSK_LANDHIDE_MAGIC, 0, 0), &pak);
+    if (!e || e->size < sizeof(OskLandHideHeader) || (e->flags & OSK_PAK_F_LZ4)) return;
+    OskLandHideHeader *h = (OskLandHideHeader *)oskshim_alloc(e->size);
+    if (!h) return;
+    if (osk_pak_read_sync(pak, e, 0, h, e->size) != (s64)e->size || h->magic != OSK_LANDHIDE_MAGIC ||
+        h->version != OSK_LANDHIDE_VERSION || h->entry_size != sizeof(OskLandHideEntry) ||
+        (u64)sizeof *h + (u64)h->count * sizeof(OskLandHideEntry) > e->size) {
+        OSK_LOGW("world: landhide.osk unreadable");
+        oskshim_free(h);
+        return;
+    }
+    LH.mem = h;
+    LH.e = (const OskLandHideEntry *)(h + 1);
+    LH.count = h->count;
+    OSK_LOGI("world: %u cells with hidden land", LH.count);
+}
+
+static u32 land_hide_mask(s32 gx, s32 gy) {
+    if (!LH.count) return 0;
+    if (LH.world != W.world_form) {
+        LH.world = W.world_form;
+        LH.first = LH.n = 0;
+        for (u32 i = 0; i < LH.count; i++)
+            if (LH.e[i].world_form_id == W.world_form && !LH.n++) LH.first = i;
+    }
+    for (u32 i = 0; i < LH.n; i++)
+        if (LH.e[LH.first + i].grid_x == gx && LH.e[LH.first + i].grid_y == gy) return LH.e[LH.first + i].quads;
+    return 0;
+}
+
 static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pass, const f32 *world) {
     if (out->count >= out->capacity) {
         W.stats.draws_overflow++;
@@ -2139,8 +2216,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         if (s->terrain) {
             OskGpuMesh tg = osk_res_terrain_gpu(s->terrain);
             if (!tg) continue;
+            const u32 hide = land_hide_mask(s->gx, s->gy);
             f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE, hs = OSK_CELL_SIZE * 0.5f;
             for (u32 q = 0; q < 4; q++) {
+                if (hide & (1u << q)) continue; /* the game draws no land here (walled cities: the ground is meshes) */
                 f32 mn[3] = {x0 + (q & 1) * hs, y0 + (q >> 1) * hs, s->tz_min};
                 f32 mx[3] = {mn[0] + hs, mn[1] + hs, s->tz_max};
                 if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
@@ -2180,6 +2259,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         u32 before = out->count;
         emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL);
         if (la->cut_on && le->kind == 1) {
+            OskLodCut *cut = NULL;
             /* v1.9: new paks keep the normal pass and expand the covered mask into index runs at submit. */
             const int ranges = W.cfg.lod_cell_hide == 1 && osk_res_mesh_has_lod_cells(la->mesh);
             u32 mask = 0;
@@ -2194,7 +2274,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                     continue; /* normal pass + program; renderer expands after selecting the mesh LOD level */
                 }
                 st->lod_cut_draws++;
-                it->lod_cut = &la->cut;
+                if (!cut && (cut = (OskLodCut *)osk_frame_alloc(sizeof *cut, 16))) *cut = la->cut;
+                it->lod_cut = cut; /* frame copy: the next lod_update rewrites la->cut */
                 if (it->pass == OSK_PASS_OPAQUE) {
                     it->pass = OSK_PASS_ALPHA_TEST;
                     it->sort_key = (it->sort_key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) |
@@ -2247,6 +2328,7 @@ u32 osk_world_cell_state(s32 gx, s32 gy) {
 /* ---------------- open / close ---------------- */
 void osk_world_close(void) {
     if (!W.initialized) return;
+    osk_render_sync();
     wm_clear(); /* T-INTROVIS */
     wl_close();
     while (W.lod_active_count) lod_release(W.lod_active_count - 1);
@@ -2721,6 +2803,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
         W.free_head = i;
     }
     W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(1.134f * 0.5f));
+    land_hide_load();
     if (wl_init(&W.cfg) != OSK_OK || we_init(W.max_cells) != OSK_OK) OSK_LOGW("world: landscape/enable state disabled (no memory)");
     if (W.cfg.occlusion_enabled || WO.neon_on) {
         int off = WO.off, neon_on = WO.neon_on;
@@ -2964,7 +3047,7 @@ static struct {
         f32 scale, center[3], radius; /* placement scale, sphere centre in the ref's local frame (unscaled), radius */
         f32 world[12];                /* this build's matrix (the draw items point here) */
     } e[WM_MAX];
-    u32 scan_frame;
+    u32 gen; /* bumped by a new entry: every ready cell is scanned (again) */
 } WM;
 
 static int wm_hidden(const OskCellRef *r) {
@@ -2986,15 +3069,23 @@ static void wm_matrix(const f32 pos[3], const f32 rot[3], f32 scale, f32 out[12]
     }
 }
 
-static void wm_resolve(void) { /* look the unresolved forms up in the ready cells (on new entries, then every 30 builds) */
+/* Looks the unresolved forms up in the ready cells: each cell once when it becomes ready, all again after a new entry,
+ * one cell per build. (It rescanned every ref of every cell each 30 builds, found or not: HARDWARE f9ca2ff a 7-11 ms
+ * game-thread spike every 30 frames of the whiterun_city route.) */
+static void wm_resolve(void) {
     int want = 0;
-    for (u32 i = 0; i < WM.n; i++) want |= !WM.e[i].found && !WM.e[i].tried;
-    if (!want && (W.frame - WM.scan_frame) < 30u) return;
-    WM.scan_frame = W.frame;
-    for (u32 i = 0; i < WM.n; i++) WM.e[i].tried = 1;
+    for (u32 i = 0; i < WM.n; i++) {
+        want |= !WM.e[i].found;
+        if (!WM.e[i].tried) {
+            WM.e[i].tried = 1;
+            WM.gen++;
+        }
+    }
+    if (!want) return;
     for (u32 ci = 0; ci < W.max_cells; ci++) {
-        const CellSlot *s = &W.cells[ci];
-        if (!s->used || s->cstate != C_READY || !s->refs) continue;
+        CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->refs || s->wm_gen == WM.gen) continue;
+        s->wm_gen = WM.gen;
         const OskCellHeader *h = (const OskCellHeader *)s->payload;
         const u64 *keys = (const u64 *)(s->payload + h->mesh_offset);
         for (u32 j = 0; j < s->ref_total; j++) {
@@ -3014,6 +3105,7 @@ static void wm_resolve(void) { /* look the unresolved forms up in the ready cell
                          (unsigned)r->form_id, (unsigned long long)WM.e[i].key, (double)r->pos[0], (double)r->pos[1], (double)r->pos[2]);
             }
         }
+        return; /* one cell per build */
     }
 }
 

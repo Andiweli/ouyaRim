@@ -2,6 +2,8 @@
 
 #include "util.h"
 
+#include <unordered_map>
+#include <vector>
 #include <osk/hash.h>
 #include <osk/skin.h>
 #include <osk/mesh_cells.h>
@@ -457,6 +459,19 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }
     }
+    if (opt.variant) {
+        for (const oskv::TexSwap &sw : opt.variant->swaps) {
+            bool any = false;
+            for (NifGeom &g : nif.geoms)
+                if (g.name == sw.shape) any = true;
+            u32 gi = 0;
+            for (NifGeom &g : nif.geoms) {
+                if (any ? g.name != sw.shape : gi++ != sw.index) continue;
+                for (int k = 0; k < 8; k++)
+                    if (k >= 2 || !sw.tex[k].empty()) g.mat.textures[k] = sw.tex[k];
+            }
+        }
+    }
     MeshStats pre = out.stats;
     if (!build_mesh(nif, path, opt, out, err)) return false;
     out.stats.skinned_baked = pre.skinned_baked;
@@ -660,17 +675,48 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         }
         if (!cur.idx.empty()) subs.push_back(std::move(cur));
     }
+    auto weld = [&](Sub &s) {  // T-E6: merge byte-identical vertices (V is 16 floats, no padding): lossless
+        std::vector<u32> remap(s.verts.size());
+        size_t u = meshopt_generateVertexRemap(remap.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(),
+                                               sizeof(V));
+        if (u < s.verts.size()) {
+            std::vector<V> wv(u);
+            meshopt_remapVertexBuffer(wv.data(), s.verts.data(), s.verts.size(), sizeof(V), remap.data());
+            meshopt_remapIndexBuffer(s.idx.data(), s.idx.data(), s.idx.size(), remap.data());
+            st.weld_removed += (u32)(s.verts.size() - u);
+            s.verts.swap(wv);
+        }
+    };
     for (Sub &s : subs) {
-        // re-centre UVs by an integer per submesh (lossless under wrap) to keep half-float precision
+        if (opt.weld && opt.optimize) weld(s);  // before the UV shifts: split islands that share vertices stay one component
+        // Re-centre UVs by an integer (lossless under wrap) to keep half-float precision, per connected component and
+        // around the MEDIAN: vanilla meshes carry single garbage vertices (wrguardhouse01: u = -132282, wrjorvaskr01:
+        // -926..398), and the middle of such a submesh-wide range moved every good vertex to a place where a half
+        // float has no fraction bits left (whole walls smeared).
         u8 ok = uv_shift_ok[s.mat];
-        for (int k = 0; k < 2; k++) {
-            if (!(ok & (1 << k)) || s.verts.empty()) continue;
-            f32 mn = 1e30f, mx = -1e30f;
-            for (const V &v : s.verts) { mn = std::min(mn, v.uv[k]); mx = std::max(mx, v.uv[k]); }
-            f32 sh = std::trunc((mn + mx) * 0.5f);  // toward zero: 0..1 ranges stay put
-            if (sh == 0.f) continue;
-            for (V &v : s.verts) v.uv[k] -= sh;
-            st.uv_recentered++;
+        if (ok && !s.verts.empty()) {
+            std::vector<u32> par(s.verts.size());
+            for (u32 i = 0; i < par.size(); i++) par[i] = i;
+            auto find = [&](u32 x) { while (par[x] != x) x = par[x] = par[par[x]]; return x; };
+            for (size_t i = 0; i + 2 < s.idx.size(); i += 3)
+                for (int k = 1; k < 3; k++) {
+                    u32 ra = find(s.idx[i]), rb = find(s.idx[i + k]);
+                    if (ra != rb) par[std::max(ra, rb)] = std::min(ra, rb);
+                }
+            std::unordered_map<u32, std::vector<u32>> comps;
+            for (u32 i = 0; i < par.size(); i++) comps[find(i)].push_back(i);
+            std::vector<f32> vals;
+            for (auto &kv : comps)
+                for (int k = 0; k < 2; k++) {
+                    if (!(ok & (1 << k))) continue;
+                    vals.clear();
+                    for (u32 i : kv.second) vals.push_back(s.verts[i].uv[k]);
+                    std::nth_element(vals.begin(), vals.begin() + vals.size() / 2, vals.end());
+                    f32 sh = std::trunc(vals[vals.size() / 2]); // toward zero: 0..1 ranges stay put
+                    if (sh == 0.f) continue;
+                    for (u32 i : kv.second) s.verts[i].uv[k] -= sh;
+                    st.uv_recentered++;
+                }
         }
         // zero-area count
         for (size_t i = 0; i + 2 < s.idx.size(); i += 3) {
@@ -685,18 +731,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             st.acmr_after_sum += before.acmr * (s.idx.size() / 3);
             continue;
         }
-        if (opt.weld) {  // T-E6: merge byte-identical vertices (V is 16 floats, no padding): lossless
-            std::vector<u32> remap(s.verts.size());
-            size_t u = meshopt_generateVertexRemap(remap.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(),
-                                                   sizeof(V));
-            if (u < s.verts.size()) {
-                std::vector<V> wv(u);
-                meshopt_remapVertexBuffer(wv.data(), s.verts.data(), s.verts.size(), sizeof(V), remap.data());
-                meshopt_remapIndexBuffer(s.idx.data(), s.idx.data(), s.idx.size(), remap.data());
-                st.weld_removed += (u32)(s.verts.size() - u);
-                s.verts.swap(wv);
-            }
-        }
+        if (opt.weld) weld(s);
         std::vector<u32> tmp(s.idx.size());
         meshopt_optimizeVertexCache(tmp.data(), s.idx.data(), s.idx.size(), s.verts.size());
         if (opt.overdraw)

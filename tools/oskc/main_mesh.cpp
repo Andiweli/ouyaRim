@@ -43,6 +43,7 @@ static int usage() {
 int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), outdir = default_out_dir();
     std::string out, report, tex_out;
+    oskv::Variants variants;
     std::vector<std::string> bsas, tex_bsas, lists, tex_lists, prefixes;
     bool all = false, textures = false;
     unsigned threads = std::thread::hardware_concurrency();
@@ -58,6 +59,7 @@ int main(int argc, char **argv) {
         else if (a == "--bsa") bsas.push_back(next());
         else if (a == "--tex-bsa") tex_bsas.push_back(next());
         else if (a == "--list") lists.push_back(next());
+        else if (a == "--variants") { if (!variants.load(next())) { std::fprintf(stderr, "cannot read --variants\n"); return 1; } }
         else if (a == "--tex-list") tex_lists.push_back(next());
         else if (a == "--prefix") prefixes.push_back(norm_mesh_path(next()));
         else if (a == "--all") all = true;
@@ -163,11 +165,18 @@ int main(int argc, char **argv) {
         parallel_for(cn, threads, [&](size_t i) {
             Item &it = items[i];
             it.path = paths[c0 + i];
-            if (!set.find(it.path)) { it.missing = true; return; }
+            MeshOptions iopt = opt;
+            const std::string model = oskv::model_of(it.path);
+            if (model != it.path) {
+                auto v = variants.by_path.find(it.path);
+                if (v == variants.by_path.end()) { it.missing = true; return; }
+                iopt.variant = &v->second;
+            }
+            if (!set.find(model)) { it.missing = true; return; }
             std::vector<u8> d;
-            if (!set.extract(it.path, d, &it.err)) return;
+            if (!set.extract(model, d, &it.err)) return;
             it.src = d.size();
-            it.ok = convert_nif(d.data(), d.size(), it.path, opt, it.res, it.err);
+            it.ok = convert_nif(d.data(), d.size(), model, iopt, it.res, it.err);
             if (it.ok) {
                 std::string v = validate_oskm(it.res.payload.data(), it.res.payload.size());
                 if (!v.empty()) { it.ok = false; it.err = "validation: " + v; }

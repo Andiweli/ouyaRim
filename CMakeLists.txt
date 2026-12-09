@@ -29,7 +29,7 @@ if(VITA)
   add_compile_definitions(OSK_VITA=1)
   # Cortex-A9: ARMv7-A, NEON, hard float. -O2 baseline; hot modules may raise locally.
   set(OSK_ARCH_FLAGS -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -mthumb)
-  add_compile_options(${OSK_ARCH_FLAGS} -O2 -g -ffunction-sections -fdata-sections -fno-strict-aliasing)
+  add_compile_options(${OSK_ARCH_FLAGS} -O2 -g -ffunction-sections -fdata-sections -fno-strict-aliasing -fno-math-errno)
   add_link_options(-Wl,--gc-sections)
 else()
   set(OSK_PLATFORM host)

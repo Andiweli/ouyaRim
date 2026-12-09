@@ -3167,7 +3167,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->head_tracking = 0;
     for (u32 i = 0; i < G.cfg.max_actors && nspk < 4; i++)
         if (G.actors[i].active && G.actors[i].speak_t > 0.f && !G.actors[i].combat_dead) spk[nspk++] = &G.actors[i];
+#ifdef OSK_HOST
     const int audit = (G.frame % 30u) == 0;
+#else
+    const int audit = g_osk_stats_period <= 300u && (G.frame % 30u) == 0; /* 1 raycast per actor: with stats_log.txt only */
+#endif
     if (audit) st->ground_checked = st->ground_sunk = st->ground_floating = 0, st->ground_sunk_max = st->ground_float_max = 0.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
@@ -3285,7 +3289,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->mem_bytes = (u32)G.tracked;
     st->update_us = (u32)(osk_time_us() - t0);
     G.view = NULL;
-    if (G.frame % 600 == 1)
+    if (G.frame % (g_osk_stats_period * 2u) == 1)
         OSK_LOGI("actor: frame %u loc %08x/%08x hour %.1f active %u (%u scheduled of %u) visible %u animated %u meshes %u ready "
                  "%u pending %u failed, update %u us (sim %u) anim %u us (%.0f ns/actor) | quest walks %u, snaps %u unseen %u seen",
                  G.frame, (unsigned)G.loc.world, (unsigned)G.loc.cell, (double)G.hour, st->active, st->sched_loaded,

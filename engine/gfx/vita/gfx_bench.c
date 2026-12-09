@@ -55,6 +55,7 @@ void gfx_bench_offscreen_scenes(int count) {
 }
 
 int gfx_bench_screenshot(const char *path) {
+    osk_gfx_rt_sync();
     u32 last = g_gfx.frame - 1;
     osk_gfx_wait_frame(last);
     const u8 *src = (const u8 *)g_gfx.disp_mem[g_gfx.front].ptr;

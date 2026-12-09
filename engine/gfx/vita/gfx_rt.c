@@ -1,0 +1,87 @@
+/* T-RT render thread: one frame's scene (begin_frame, submit, UI flush, end_frame) runs on its own core while the game
+ * thread builds the next frame's draw list.
+ *   game thread:    ... osk_gfx_rt_sync() | streaming, residency, gfx setters, UI record | osk_gfx_rt_kick() | next frame ...
+ *   render thread:                                                                        | begin .. submit .. end |
+ * The kicked list lives in frame memory, which stays valid for one more osk_frame_next. Every gfx entry point that creates
+ * or destroys GPU objects calls osk_gfx_rt_sync first, so the object tables and pools never change under the render
+ * thread. World memory the list points to: core/frame.h osk_render_sync. */
+#include "gfx_internal.h"
+
+#include <psp2/kernel/threadmgr.h>
+#include <stdatomic.h>
+
+#include "core/frame.h"
+#include "core/log.h"
+#include "platform/thread.h"
+
+static struct {
+    int on;
+    atomic_int busy;
+    SceUID tid;
+    OskSemaphore go;
+    OskEvent idle;
+    OskFrameView view;
+    OskDrawList list;
+    u32 busy_us, wait_us;      /* last frame's */
+    u32 wait_acc;
+} RT;
+
+static int rt_main(void *arg) {
+    (void)arg;
+    RT.tid = sceKernelGetThreadId();
+    for (;;) {
+        osk_sem_wait(&RT.go);
+        u64 t0 = gfx_time_us();
+        osk_gfx_begin_frame();
+        osk_gfx_submit(&RT.view, &RT.list);
+        osk_gfx_end_frame();
+        RT.busy_us = (u32)(gfx_time_us() - t0);
+        atomic_store_explicit(&RT.busy, 0, memory_order_release);
+        osk_event_set(&RT.idle);
+    }
+    return 0;
+}
+
+int osk_gfx_rt_start(u32 core_mask, int priority) {
+    if (RT.on) return 1;
+    osk_sem_init(&RT.go, 0);
+    osk_event_init(&RT.idle, 1);
+    osk_event_set(&RT.idle);
+    if (!osk_thread_create("osk_render", rt_main, NULL, priority, core_mask, 256u * 1024u)) return 0;
+    RT.on = 1;
+    g_osk_render_sync = osk_gfx_rt_sync;
+    return 1;
+}
+
+int osk_gfx_rt_on(void) { return RT.on; }
+
+void osk_gfx_rt_sync(void) {
+    if (!RT.on || !atomic_load_explicit(&RT.busy, memory_order_acquire)) return;
+    if (sceKernelGetThreadId() == RT.tid) return;
+    u64 t0 = gfx_time_us();
+    while (atomic_load_explicit(&RT.busy, memory_order_acquire)) osk_event_wait(&RT.idle);
+    RT.wait_acc += (u32)(gfx_time_us() - t0);
+}
+
+int osk_gfx_rt_record(void) {
+    if (!RT.on) return 0;
+    osk_gfx_rt_sync();
+    return gfx_text_record_begin();
+}
+
+void osk_gfx_rt_kick(const OskFrameView *view, const OskDrawList *list) {
+    osk_gfx_rt_sync();
+    gfx_text_record_end();
+    RT.view = *view;
+    RT.list = *list;
+    RT.wait_us = RT.wait_acc;
+    RT.wait_acc = 0;
+    osk_event_reset(&RT.idle);
+    atomic_store_explicit(&RT.busy, 1, memory_order_release);
+    osk_sem_signal(&RT.go, 1);
+}
+
+void osk_gfx_rt_times(u32 *busy_us, u32 *wait_us) {
+    *busy_us = RT.busy_us;
+    *wait_us = RT.wait_us;
+}

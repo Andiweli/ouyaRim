@@ -23,10 +23,12 @@
 //             --out worlds.osk                      every exterior worldspace (or the listed ones) into one pak, each
 //             with its full bounds; payloads whose key is in an --exclude-pak are skipped (parent-world terrain / tree
 //             LOD of child worlds). Lists/reports use the --out stem: worlds_meshes_needed.txt, world_worlds_report.txt.
+//   osk-world --data <Data> --land-hide landhide.osk  the cells' "force hide land" quadrants (osk/landhide.h).
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_bsa_list.h"
 #include "world_convert.h"
+#include "cell_build.h"
 #include "cell_interior.h"
 #include "bsa.h"
 #include "nif.h"
@@ -34,6 +36,9 @@
 
 #include "common/pak_writer.h"
 
+#include <osk/landhide.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +46,8 @@
 #include <dirent.h>
 #include <set>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 using namespace osk;
@@ -104,6 +111,91 @@ static void texture_closure(const std::string &data_dir, const std::set<std::str
     report += b;
 }
 
+// MODS alternate textures of every base record -> mesh_variants.h list. Swaps that change nothing (the model already
+// uses those textures) are left out, so the base keeps sharing the plain mesh.
+static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data_dir, const std::string &out) {
+    oska::BsaSet bsas;
+    std::string err;
+    if (!bsas.open_data_dir(data_dir, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    auto rd32 = [](const u8 *p) { u32 v; std::memcpy(&v, p, 4); return v; };
+    // TXST TX00..TX07 -> BSShaderTextureSet slot
+    static const int kSlot[8] = {0, 1, 5, 2, 3, 4, 6, 7};
+    std::string text;
+    size_t bases = 0, noop = 0, bad = 0, lines = 0;
+    std::set<std::string> uniq;
+    std::unordered_map<std::string, oska::NifFile> nifs;
+    esm::RecordData d, td;
+    for (const esm::Record &r : lo.records()) {
+        const u32 t = r.type;
+        if (t == esm::tag("REFR") || t == esm::tag("CELL") || t == esm::tag("LAND") || t == esm::tag("NAVM") || t == esm::tag("INFO") ||
+            t == esm::tag("ARMO") || t == esm::tag("ARMA") || t == esm::tag("ACHR"))
+            continue;
+        if (r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        const auto *mods = d.find(esm::tag("MODS"));
+        std::string m = d.zstring(esm::tag("MODL"));
+        if (!mods || mods->size < 4 || m.empty()) continue;
+        const std::string model = esm::normalize_asset_path(m, "meshes/");
+        if (model.size() < 5 || model.compare(model.size() - 4, 4, ".nif") != 0) continue;
+        bases++;
+        auto ni = nifs.find(model);
+        if (ni == nifs.end()) {
+            std::vector<u8> buf;
+            oska::NifFile nf;
+            if (bsas.extract(model, buf, &err)) oska::nif_parse(buf.data(), buf.size(), nf, err);
+            ni = nifs.emplace(model, std::move(nf)).first;
+        }
+        if (ni->second.geoms.empty()) { bad++; continue; }
+        const u8 *p = mods->data, *e = mods->data + mods->size;
+        u32 n = rd32(p);
+        p += 4;
+        bool change = false;
+        std::vector<std::string> rows;
+        for (u32 i = 0; i < n && p + 4 <= e; i++) {
+            u32 nl = rd32(p);
+            p += 4;
+            if (p + nl + 8 > e) break;
+            std::string shape((const char *)p, nl);
+            while (!shape.empty() && shape.back() == 0) shape.pop_back();
+            p += nl;
+            u32 txst = lo.resolve(r.plugin, rd32(p)), ix = rd32(p + 4);
+            p += 8;
+            const esm::Record *tr = lo.winner(txst);
+            if (!tr || tr->type != esm::tag("TXST") || !lo.read(*tr, td)) continue;
+            std::string slot[8];
+            for (int k = 0; k < 8; k++) {
+                char tg[5] = {'T', 'X', '0', (char)('0' + k), 0};
+                std::string tp = td.zstring(esm::tag(tg));
+                if (!tp.empty()) slot[kSlot[k]] = esm::normalize_asset_path(tp, "textures/");
+            }
+            const oska::NifGeom *g = nullptr;
+            for (const auto &q : ni->second.geoms) if (q.name == shape) { g = &q; break; }
+            if (!g && ix < ni->second.geoms.size()) g = &ni->second.geoms[ix];
+            if (!g) { bad++; continue; }
+            auto own = [&](int k) { return g->mat.textures[k].empty() ? std::string() : esm::normalize_asset_path(g->mat.textures[k], "textures/"); };
+            if (!((slot[0].empty() || slot[0] == own(0)) && (slot[1].empty() || slot[1] == own(1)))) change = true;
+            std::string row = shape + "\t" + std::to_string(ix) + "\t";
+            for (int k = 0; k < 8; k++) row += slot[k] + (k < 7 ? "|" : "");
+            rows.push_back(row);
+        }
+        if (rows.empty() || !change) { noop++; continue; }
+        std::sort(rows.begin(), rows.end());
+        u32 h = 2166136261u;
+        for (const auto &x : rows) for (unsigned char ch : x + "\n") h = (h ^ ch) * 16777619u;
+        char suffix[16];
+        std::snprintf(suffix, sizeof suffix, "@%08x.nif", h);
+        const std::string vp = model.substr(0, model.size() - 4) + suffix;
+        uniq.insert(vp);
+        char form[12];
+        std::snprintf(form, sizeof form, "%08X", r.form_id);
+        for (const auto &x : rows) { text += std::string(form) + "\t" + vp + "\t" + model + "\t" + x + "\n"; lines++; }
+    }
+    FILE *f = std::fopen(out.c_str(), "wb");
+    if (!f || std::fwrite(text.data(), 1, text.size(), f) != text.size() || std::fclose(f)) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
+    std::printf("wrote %s: %zu bases with alternate textures, %zu no-op, %zu unresolved, %zu variants (%zu lines)\n", out.c_str(), bases, noop, bad,
+                uniq.size(), lines);
+    return 0;
+}
+
 static void usage() {
     std::fprintf(stderr,
                  "usage: osk-world --data <Skyrim Data dir> [--world Tamriel] [--min-x N --min-y N --max-x N --max-y N]\n"
@@ -128,6 +220,7 @@ int main(int argc, char **argv) {
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
     bool no_lod = false, interiors = false, all_interiors = false, list_int = false, out_set = false, radius_set = false;
+    std::string land_hide, mesh_variants;
     bool list_worlds = false, whole = false, all_worlds = false; // T-WORLD
     std::vector<std::string> world_list;
     std::set<std::string> world_excl;
@@ -151,6 +244,8 @@ int main(int argc, char **argv) {
         else if (a == "--all-interiors") { interiors = true; all_interiors = true; }
         else if (a == "--list-interiors") list_int = true;
         else if (a == "--list-worlds") list_worlds = true;
+        else if (a == "--mesh-variants") mesh_variants = next();
+        else if (a == "--land-hide") land_hide = next();
         else if (a == "--whole") whole = true;
         else if (a == "--worlds") { for (auto &c : split_csv(next())) world_list.push_back(c); }
         else if (a == "--all-worlds") all_worlds = true;
@@ -211,6 +306,39 @@ int main(int argc, char **argv) {
     std::printf("indexed %llu records, %llu groups in %.2fs; %zu strings\n", (unsigned long long)lo.stats_records(),
                 (unsigned long long)lo.stats_groups(), t_index, st.size());
 
+    if (!mesh_variants.empty()) return write_mesh_variants(lo, data_dir, mesh_variants);
+    if (cell::load_mesh_variants(out_dir + "/mesh_variants.txt")) std::printf("texture-swapped models: %s/mesh_variants.txt\n", out_dir.c_str());
+    if (!land_hide.empty()) {
+        std::vector<OskLandHideEntry> v;
+        esm::RecordData d;
+        for (const esm::Record &r : lo.records()) {
+            if (r.type != esm::tag("CELL") || !r.parent_world || r.deleted() || (r.flags & esm::REC_PERSISTENT)) continue;
+            if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            const auto *x = d.find(esm::tag("XCLC"));
+            if (!x || x->size < 12) continue;
+            s32 gx, gy;
+            u32 fl;
+            std::memcpy(&gx, x->data, 4);
+            std::memcpy(&gy, x->data + 4, 4);
+            std::memcpy(&fl, x->data + 8, 4);
+            if (fl & 15u) v.push_back({r.parent_world, (s16)gx, (s16)gy, fl & 15u});
+        }
+        std::sort(v.begin(), v.end(), [](const OskLandHideEntry &a, const OskLandHideEntry &b) {
+            return std::tie(a.world_form_id, a.grid_y, a.grid_x) < std::tie(b.world_form_id, b.grid_y, b.grid_x);
+        });
+        OskLandHideHeader h{OSK_LANDHIDE_MAGIC, OSK_LANDHIDE_VERSION, (u16)sizeof(OskLandHideEntry), (u32)v.size(), 0};
+        std::vector<u8> b(sizeof h + v.size() * sizeof(OskLandHideEntry));
+        std::memcpy(b.data(), &h, sizeof h);
+        if (!v.empty()) std::memcpy(b.data() + sizeof h, v.data(), v.size() * sizeof(OskLandHideEntry));
+        PakWriter w;
+        if (!w.open(land_hide) || !w.add(osk_synth_key(OSK_ASSET_RAW, OSK_LANDHIDE_MAGIC, 0, 0), OSK_ASSET_RAW, b.data(), b.size(), "landhide") ||
+            !w.finish()) {
+            std::fprintf(stderr, "error: cannot write %s\n", land_hide.c_str());
+            return 1;
+        }
+        std::printf("wrote %s: %zu cells with hidden land\n", land_hide.c_str(), v.size());
+        return 0;
+    }
     if (list_worlds) {
         for (const auto &w : world::list_worlds(lo))
             std::printf("0x%08X %-32s cells %5d refs %6d grid x[%d..%d] y[%d..%d] parent 0x%08X pnam 0x%04X %s\n", w.form_id,

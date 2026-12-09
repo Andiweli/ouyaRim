@@ -2007,12 +2007,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     CB.cost_us = (u32)(osk_time_us() - hud_t0);
     if (CB.cost_us > CB.cost_us_max) CB.cost_us_max = CB.cost_us;
     osk_hud_list_cost(&CB.list, &CB.cost_draws, &CB.cost_quads, &CB.cost_fill);
-    if ((CB.frame % 300) == 150 || (CB.hud_demo && (CB.frame % 24) == 0))
+    if ((CB.frame % g_osk_stats_period) == 150 || (CB.hud_demo && (CB.frame % 24) == 0))
         OSK_LOGI("hud: %u quads %u rects %u texts -> %u draws, fill %.0f px (%.1f%% of 960x544), build %u us (max %u)",
                  CB.cost_quads, CB.list.rect_count, CB.list.text_count, CB.cost_draws, (double)CB.cost_fill,
                  (double)(CB.cost_fill * 100.f / (OSK_HUD_W * OSK_HUD_H)), CB.cost_us, CB.cost_us_max);
     if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
-    if ((CB.frame % 300) == 1) {
+    if ((CB.frame % g_osk_stats_period) == 1) {
         const OskBodyStats *bs = osk_body_stats();
         u32 nhost = 0;
         for (u32 k = 0; k < OSK_COMBATANTS_MAX; k++) {
@@ -3571,8 +3571,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     autoscript_load(&A.cfg);
     combat_spawn_load(&A.cfg); /* G1: optional capture spawn (autocombat.txt) */
     cfg = &A.cfg;
-    { /* T-NEON2: CPU micro-optimizations (default OFF): cpu_opt.txt / OSK_CPU_OPT */
-        int cpu_opt = app_toggle_bool("cpu_opt.txt", "OSK_CPU_OPT");
+    { /* T-NEON2: CPU micro-optimizations, default ON since the HARDWARE A/B (hw9: city CPU 13.25 -> 12.45 ms, frames over
+       * 17.5 ms 206 -> 115 of 1441): cpu_opt.txt / OSK_CPU_OPT "0" = off */
+        char cbuf[16];
+        int cpu_opt = app_toggle_str("cpu_opt.txt", "OSK_CPU_OPT", cbuf, sizeof cbuf) ? atoi(cbuf) != 0 : 1;
         osk_anim_set_neon_opt(cpu_opt);
         osk_cull_set_single_transfer(cpu_opt);
         osk_quest_set_refl_cache_opt(cpu_opt);
@@ -3654,6 +3656,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (texture tails)", path);
+        }
+    }
+    { /* optional: land quadrants the game hides under the walled cities (osk-world --land-hide), read by osk_world_init */
+        char path[512];
+        snprintf(path, sizeof path, "%slandhide.osk", A.cfg.data_root);
+        char lh[8];
+        const int lh_off = app_toggle_str("land_hide.txt", "OSK_LAND_HIDE", lh, sizeof lh) && lh[0] == '0';
+        OskFile probe;
+        if (!lh_off && osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (hidden land)", path);
         }
     }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
@@ -3993,9 +4006,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->dt = dt;
     osk_frame_next();
 
-    OSK_ZONE_BEGIN("stream");
-    osk_stream_pump(1500);
-    OSK_ZONE_END();
+    const int rt = g_osk_render_sync != NULL; /* T-RT: streaming and residency run last, after the render thread is done */
+    if (!rt) {
+        OSK_ZONE_BEGIN("stream");
+        osk_stream_pump(1500);
+        OSK_ZONE_END();
+    } else if (DR.phase != OSK_APP_TRANSITION_NONE) {
+        osk_render_sync();
+        osk_world_render_idle();
+    }
 
     OSK_ZONE_BEGIN("game");
     int frozen = door_update(in, dt);
@@ -4060,10 +4079,12 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();
 
-    OSK_ZONE_BEGIN("residency");
-    sky_textures_frame(F);
-    osk_res_update();
-    OSK_ZONE_END();
+    if (!rt) {
+        OSK_ZONE_BEGIN("residency");
+        sky_textures_frame(F);
+        osk_res_update();
+        OSK_ZONE_END();
+    }
 
     OSK_ZONE_BEGIN("world");
     f32 vel[3] = {0, 0, 0};
@@ -4095,6 +4116,20 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
     if (!app_paused()) quest_step(dt, in);
+
+    if (rt) {
+        OSK_ZONE_BEGIN("rt_wait");
+        osk_render_sync();
+        OSK_ZONE_END();
+        osk_world_render_idle();
+        OSK_ZONE_BEGIN("stream");
+        osk_stream_pump(1500);
+        OSK_ZONE_END();
+        OSK_ZONE_BEGIN("residency");
+        sky_textures_frame(F);
+        osk_res_update();
+        OSK_ZONE_END();
+    }
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;

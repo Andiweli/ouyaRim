@@ -6,6 +6,7 @@
 // --default-set = OpenSK-Vita-data/meshes_needed.txt + meshes/architecture/whiterun + meshes/landscape.
 #include "bsa.h"
 #include "collision.h"
+#include "mesh_variants.h"
 #include "texture_driver.h"
 #include "util.h"
 
@@ -151,9 +152,10 @@ int main(int argc, char **argv) {
         parallel_for(cn, threads, [&](size_t i) {
             Item &it = items[i];
             it.path = paths[c0 + i];
-            if (!set.find(it.path)) { it.missing = true; return; }
+            const std::string model = oskv::model_of(it.path); // texture-swapped variant: the model's collision
+            if (!set.find(model)) { it.missing = true; return; }
             std::vector<u8> d;
-            if (!set.extract(it.path, d, &it.err)) return;
+            if (!set.extract(model, d, &it.err)) return;
             it.src = d.size();
             NifFile nif;
             it.ok = convert_collision(d.data(), d.size(), opt, it.payload, it.st, it.err, &nif);

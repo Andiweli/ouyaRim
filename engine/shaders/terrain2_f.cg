@@ -1,0 +1,3 @@
+/* terrain2_f.cg - terrain_f for a quadrant with 2 layers. */
+#define OSK_TLAYERS 2
+#include "terrain_f.cg"

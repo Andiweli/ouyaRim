@@ -47,9 +47,14 @@ world_passes() {
   # interiors: exit 3 = some requested cell not found (never with --all-interiors)
   "$B/osk-world" --data "$DATA" --all-interiors --out "$OUT/interiors.osk.tmp" > "$OUT/log_interiors.txt"
   publish interiors.osk
+  # quadrants whose land the game does not draw (the walled cities' ground is meshes)
+  "$B/osk-world" --data "$DATA" --land-hide "$OUT/landhide.osk.tmp" >> "$OUT/log_worlds.txt"
+  publish landhide.osk
 }
 
 stage "1/8 world passes (lists)"
+# texture-swapped models (MODS alternate textures): the world passes below pick the file up from the out folder
+"$B/osk-world" --data "$DATA" --mesh-variants "$OUT/mesh_variants.txt" | tail -1
 world_passes
 tail -1 "$OUT/log_world_tamriel.txt"; tail -1 "$OUT/log_worlds.txt"; tail -1 "$OUT/log_interiors.txt"
 
@@ -65,7 +70,7 @@ if [ "${OSK_SKIP_MESHES:-0}" != 1 ]; then
     [ -f "$OUT/$l" ] && TLISTS="$TLISTS --tex-list $OUT/$l"
   done
   # shellcheck disable=SC2086
-  "$B/osk-mesh" --outdir "$OUT" --data "$DATA" $LISTS --prefix meshes/sky --prefix meshes/landscape/grass \
+  "$B/osk-mesh" --outdir "$OUT" --data "$DATA" --variants "$OUT/mesh_variants.txt" $LISTS --prefix meshes/sky --prefix meshes/landscape/grass \
     --out "$OUT/meshes.osk.tmp" --textures --tex-out "$OUT/textures.osk.tmp" $TLISTS > "$OUT/log_meshes.txt" 2>&1
   publish meshes.osk
   publish textures.osk

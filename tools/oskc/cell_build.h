@@ -44,6 +44,9 @@ bool type_has_world_model(u32 t);
 bool model_looks_like_marker(const std::string &m);
 
 // Lazily classified base forms (winning records only).
+// Texture-swapped models (mesh_variants.h): base forms listed there use the variant's mesh path. Loaded once per run.
+bool load_mesh_variants(const std::string &file);
+
 class BaseCache {
 public:
     explicit BaseCache(const esm::LoadOrder &lo) : lo_(lo) {}

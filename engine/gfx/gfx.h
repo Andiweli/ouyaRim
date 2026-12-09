@@ -81,6 +81,16 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list);
 void osk_gfx_debug_text(int x, int y, u32 rgba, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 void osk_gfx_end_frame(void);
 
+/* T-RT render thread (gfx_rt.c). Start once after osk_gfx_init. Per frame, instead of begin / submit / UI / end:
+ *   if (osk_gfx_rt_record()) { gfx setters, fade, text / rect / ui_quad calls; osk_gfx_rt_kick(view, list); }
+ * osk_gfx_rt_sync waits until the kicked frame is submitted (cheap when idle); required before any other use of gfx. */
+int osk_gfx_rt_start(u32 core_mask, int priority);
+int osk_gfx_rt_on(void);
+void osk_gfx_rt_sync(void);
+int osk_gfx_rt_record(void);
+void osk_gfx_rt_kick(const OskFrameView *view, const OskDrawList *list);
+void osk_gfx_rt_times(u32 *busy_us, u32 *wait_us); /* last kicked frame: render thread busy, game thread waited for it */
+
 /* Stats of the last completed osk_gfx_end_frame(). */
 const OskRenderStats *osk_gfx_stats(void);
 /* Renderer counters OskRenderStats has no field for (last completed frame). */

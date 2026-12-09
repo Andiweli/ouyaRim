@@ -1,4 +1,5 @@
 // Shared cell building blocks. See cell_build.h.
+#include "mesh_variants.h"
 #include "cell_build.h"
 
 #include "world_math.h"
@@ -56,6 +57,9 @@ bool model_looks_like_marker(const std::string &m) {
            m.compare(0, 15, "meshes/markers/") == 0 || m.compare(0, 14, "meshes/editor/") == 0;
 }
 
+static oskv::Variants g_variants;
+bool load_mesh_variants(const std::string &file) { return g_variants.load(file); }
+
 const BaseInfo *BaseCache::get(u32 fid) {
     auto it = bases_.find(fid);
     if (it != bases_.end()) return &it->second;
@@ -68,6 +72,7 @@ const BaseInfo *BaseCache::get(u32 fid) {
             bi.edid = bd.zstring(tag("EDID"));
             std::string m = bd.zstring(br->type == tag("ARMO") ? tag("MOD2") : tag("MODL"));
             if (!m.empty()) bi.model = esm::normalize_asset_path(m, "meshes/");
+            if (auto vi = g_variants.by_base.find(fid); vi != g_variants.by_base.end()) bi.model = vi->second;
             if (br->type == tag("LIGH")) {
                 bi.is_light = true;
                 if (const auto *s = bd.find(tag("DATA")); s && s->size >= 16) {

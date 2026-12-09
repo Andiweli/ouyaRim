@@ -122,9 +122,11 @@ static struct {
     f32 next;
 } RM;
 
-static void rm_art_load(void) {
+static void rm_art_load(const char *root) { /* the pak folder (data_root.txt) first, as hud.osk / menus.osk */
     OskFile f;
-    if (osk_file_open(&f, "ux0:data/opensk/racemenu.osk") != OSK_OK) {
+    char path[300];
+    snprintf(path, sizeof path, "%sracemenu.osk", root ? root : "ux0:data/opensk/");
+    if (osk_file_open(&f, path) != OSK_OK && osk_file_open(&f, "ux0:data/opensk/racemenu.osk") != OSK_OK) {
         OSK_LOGI("racemenu: no racemenu.osk (menu without art)");
         return;
     }
@@ -820,6 +822,8 @@ static void autoui_frame(OskInput *in, f32 dt) {
     if (n && n->wait < 1.f && n->wait > 0.f) AT.next = AT.t + n->wait; /* navigation taps: fixed delay */
 }
 
+static int s_rt_want; /* T-RT */
+
 int main(void) {
     if (osk_platform_init() != OSK_OK) return 1;
     osk_log_set_file("ux0:data/opensk/log.txt");
@@ -866,6 +870,11 @@ int main(void) {
             if (jt[0] >= '0' && jt[0] <= '9') workers = (u32)strtoul(jt, NULL, 10);
             if (strstr(jt, "nopin")) pin = 0;
         }
+        { /* T-RT: render_thread.txt "1": drawing on its own thread (core 1); the job workers then float on cores 1 + 2 */
+            FILE *rf = fopen("ux0:data/opensk/render_thread.txt", "r");
+            if (rf) { s_rt_want = fgetc(rf) == '1'; fclose(rf); }
+            if (s_rt_want) g_osk_jobs_cores = OSK_CORE_1 | OSK_CORE_2;
+        }
         int core0 = osk_thread_current_core(), prev = -1;
         if (workers && pin) prev = osk_thread_set_current_cores(OSK_CORE_0);
         OskResult jr = workers ? osk_jobs_init(workers) : OSK_OK;
@@ -894,10 +903,16 @@ int main(void) {
         return 1;
     }
 
+    if (s_rt_want) OSK_LOGI("T-RT: render thread %s", osk_gfx_rt_start(OSK_CORE_1, -8) ? "started on core 1" : "FAILED");
+
     OskAppConfig ac;
     osk_app_default_config(&ac);
     ac.gpu = osk_gfx_gpu_api();
     ac.data_root = osk_data_root();
+    {
+        FILE *sf = fopen("ux0:data/opensk/stats_log.txt", "r");
+        if (sf) { g_osk_stats_period = 300; fclose(sf); }
+    }
     { /* T-WORLD: ux0:data/opensk/data_root.txt = another pak folder, e.g. "ux0:data/opensk_full/" for the whole-game
        * data set (scripts/build_data_full.sh), so the slice paks in ux0:data/opensk stay untouched. Routes, the GPU
        * matrix, logs and the main_vita triggers stay in ux0:data/opensk; app-level triggers (autodoor/autoloot/
@@ -933,7 +948,7 @@ int main(void) {
         if (of) ac.occlusion_on = 1, fclose(of);
     }
     hud_art_load(ac.data_root);
-    rm_art_load(); /* T-CHARGEN */
+    rm_art_load(ac.data_root); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {
@@ -1080,6 +1095,11 @@ int main(void) {
             }
         }
 
+        /* T-RT: menus, loading and captures use gfx / the world outside osk_app_frame: serial frames */
+        if (osk_gfx_rt_on() && (osk_ui_active() || osk_app_magic_menu_open() || osk_app_race_menu_open() || RM.open || gm ||
+                                CAP.on || S.pending_slot >= 0 || (F && F->transition != OSK_APP_TRANSITION_NONE)))
+            osk_gfx_rt_sync();
+
         OskInput in;
         osk_input_poll(&in);
         if (intro_test) { /* placeholder race menu: accept after 5 s; MQ101 stage in the log every 10 s */
@@ -1211,11 +1231,15 @@ int main(void) {
         }
 
         OSK_ZONE_BEGIN("gfx");
-        osk_gfx_begin_frame();
+        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && osk_gfx_rt_record(); /* T-RT */
+        if (!rt_frame) {
+            osk_gfx_rt_sync();
+            osk_gfx_begin_frame();
+        }
         osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */
         osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
+        if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
         if (osk_ui_active() && fade < 0.45f) fade = 0.45f;
@@ -1302,7 +1326,8 @@ int main(void) {
             osk_ui_draw_status(&ud);
         }
         if (gm) osk_gpu_matrix_overlay();
-        osk_gfx_end_frame();
+        if (rt_frame) osk_gfx_rt_kick(&F->view, &F->draws);
+        else osk_gfx_end_frame();
         if (gm) osk_gpu_matrix_post();
         OSK_ZONE_END();
         osk_prof_frame_end();
@@ -1326,7 +1351,7 @@ int main(void) {
         g_wd_frame++;
         auto_run_check(route, gm);
         if (++frame % 60 == 0) osk_platform_keep_awake(); /* was every 300: the first tick came after the standby */
-        if (frame % 300 == 0) {
+        if (frame % g_osk_stats_period == 0) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
         }

@@ -105,6 +105,8 @@ static void open_locked(const char *path)
     g_log.sink_chosen = 1;
 }
 
+unsigned g_osk_stats_period = 3600;
+
 void osk_log(int level, const char *fmt, ...)
 {
     if (level < g_log.min_level)
