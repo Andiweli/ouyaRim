@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 
@@ -1822,6 +1823,18 @@ int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *res)
  * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path, which voice pak holds it
  * and the line length (clip duration from the audio module, H3). The audio module runs unthreaded (no device) with
  * voices.osk + voices_generic.osk mounted, so durations are the runtime's own lookup. */
+/* case-insensitive substring test (strcasestr is not in the Vita newlib) */
+static int ci_contains(const char *h, const char *w) {
+    if (!h || !w) return 0;
+    size_t n = strlen(w);
+    for (; *h; h++) {
+        size_t k = 0;
+        while (k < n && h[k] && tolower((unsigned char)h[k]) == tolower((unsigned char)w[k])) k++;
+        if (k == n) return 1;
+    }
+    return !n;
+}
+
 /* T-QUEST4 debug: topics whose prompt or editor id contains a word (OSK_TOPIC_FIND=word) */
 static void topic_find(OskQuestSys *qs, const char *w) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.dial;
@@ -1829,7 +1842,7 @@ static void topic_find(OskQuestSys *qs, const char *w) {
     const OskRecDial *rows = (const OskRecDial *)((const u8 *)qs->t.dial + h->rows_offset);
     for (u32 i = 0; i < h->count; i++) {
         const char *n = osk_quest_strp(qs, rows[i].name), *e = osk_quest_strp(qs, rows[i].edid);
-        if (!strcasestr(n, w) && !strcasestr(e, w)) continue;
+        if (!ci_contains(n, w) && !ci_contains(e, w)) continue;
         OSK_LOGI("topic %08x '%s' (%s) quest %s subtype %.4s cat %u branch %08x flags %x infos %u", (unsigned)keys[i], n, e,
                  osk_quest_edid(qs, rows[i].quest), (const char *)&rows[i].subtype, rows[i].category, (unsigned)rows[i].branch,
                  (unsigned)rows[i].branch_flags, (unsigned)rows[i].infos.count);
