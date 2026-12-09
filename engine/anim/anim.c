@@ -11,6 +11,7 @@
  * OSK_ANIM_SCALAR to force the scalar reference path. Only ARMv7-compatible intrinsics are used. */
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(OSK_ANIM_SCALAR)
 #include <arm_neon.h>
+#include "core/neon_cmp.h"
 #define OSK_ANIM_USE_NEON 1
 #else
 #define OSK_ANIM_USE_NEON 0
@@ -297,7 +298,7 @@ void osk_anim_blend(OskAnimPose *out, const OskAnimPose *a, const OskAnimPose *b
             d = vmlaq_f32(d, aqy, bqy);
             d = vmlaq_f32(d, aqz, bqz);
             d = vmlaq_f32(d, aqw, bqw);
-            float32x4_t vwb = vbslq_f32(vcltq_f32(d, vzero), vnw, vw);
+            float32x4_t vwb = vbslq_f32(osk_vcltq_f32(d, vzero), vnw, vw);
             float32x4_t x = vmlaq_f32(vmulq_f32(aqx, vwa), bqx, vwb);
             float32x4_t y = vmlaq_f32(vmulq_f32(aqy, vwa), bqy, vwb);
             float32x4_t z = vmlaq_f32(vmulq_f32(aqz, vwa), bqz, vwb);

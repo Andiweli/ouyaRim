@@ -20,6 +20,7 @@
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
+#include "core/neon_cmp.h"
 #define OCCN_HAVE_NEON 1
 #else
 #define OCCN_HAVE_NEON 0
@@ -175,9 +176,9 @@ static int raster_tri_screen(f32 x0, f32 y0, f32 i0, f32 x1, f32 y1, f32 i1, f32
             float32x4_t viw = vaddq_f32(vdupq_n_f32(riw), v_di_1);
             f32 *row = N.raw + (u32)py * RW;
             for (s32 px = px0; px <= px1; px += 4) {
-                uint32x4_t m0 = vcgeq_f32(ve0, v_zero);
-                uint32x4_t m1 = vcgeq_f32(ve1, v_zero);
-                uint32x4_t m2 = vcgeq_f32(ve2, v_zero);
+                uint32x4_t m0 = osk_vcgeq_f32(ve0, v_zero);
+                uint32x4_t m1 = osk_vcgeq_f32(ve1, v_zero);
+                uint32x4_t m2 = osk_vcgeq_f32(ve2, v_zero);
                 uint32x4_t mask = vandq_u32(m0, vandq_u32(m1, m2));
                 float32x4_t cur = vld1q_f32(row + px);
                 float32x4_t mx = vmaxq_f32(cur, viw);
@@ -484,7 +485,7 @@ int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
         float32x4_t cw1 = vaddq_f32(cw0, vdupq_n_f32(aw2));
 
         float32x4_t wmin = vminq_f32(cw0, cw1);
-        uint32x4_t near_m = vcltq_f32(wmin, vnw);
+        uint32x4_t near_m = osk_vcltq_f32(wmin, vnw);
         uint32x2_t near_or = vorr_u32(vget_low_u32(near_m), vget_high_u32(near_m));
         if (vget_lane_u64(vreinterpret_u64_u32(near_or), 0) != 0ull) {
             N.st.near_visible++;
@@ -565,7 +566,7 @@ int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
             const f32 *row = N.z + (u32)y * W;
             s32 x = x0;
             for (; x + 4 <= x1 + 1; x += 4) {
-                uint32x4_t gt = vcgtq_f32(vld1q_f32(row + x), vt);
+                uint32x4_t gt = osk_vcgtq_f32(vld1q_f32(row + x), vt);
                 uint32x2_t a = vand_u32(vget_low_u32(gt), vget_high_u32(gt));
                 if (vget_lane_u64(vreinterpret_u64_u32(a), 0) != ~0ull) return 0;
             }
