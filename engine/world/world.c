@@ -83,6 +83,7 @@ typedef struct CellSlot {
     double lod_cov_time;    /* simulation time when drawn detail first became drawable */
     double lod_ready_time;  /* T-BLOTCH: simulation time when the cell was first ready and drawn */
     u32 lod_ready_frame;    /* T-BLOTCH: W.frame + 1 then (0 = not ready and drawn now) */
+    u32 wm_gen;            /* T-INTROVIS: WM.gen of the last moved-ref scan of this cell (0 = not scanned) */
     u8 lod_object_cov;  /* object LOD suppression after the handoff delay; tree gate remains lod_cov */
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
     u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
@@ -657,6 +658,7 @@ static void widx_prefetch_doors(const OskWorldCell *c);
 static void cell_ready(u32 idx) {
     CellSlot *s = &W.cells[idx];
     s->cstate = C_READY;
+    s->wm_gen = 0;
     W.stats.cell_loads++;
     s->t_ready = oskshim_time_us();
     if (s->t_vis_loading) { /* T-P5: the cell was in view while nothing of it could draw */
@@ -2959,7 +2961,7 @@ static struct {
         f32 scale, center[3], radius; /* placement scale, sphere centre in the ref's local frame (unscaled), radius */
         f32 world[12];                /* this build's matrix (the draw items point here) */
     } e[WM_MAX];
-    u32 scan_frame;
+    u32 gen; /* bumped by a new entry: every ready cell is scanned (again) */
 } WM;
 
 static int wm_hidden(const OskCellRef *r) {
@@ -2981,15 +2983,23 @@ static void wm_matrix(const f32 pos[3], const f32 rot[3], f32 scale, f32 out[12]
     }
 }
 
-static void wm_resolve(void) { /* look the unresolved forms up in the ready cells (on new entries, then every 30 builds) */
+/* Looks the unresolved forms up in the ready cells: each cell once when it becomes ready, all again after a new entry,
+ * one cell per build. (It rescanned every ref of every cell each 30 builds, found or not: HARDWARE f9ca2ff a 7-11 ms
+ * game-thread spike every 30 frames of the whiterun_city route.) */
+static void wm_resolve(void) {
     int want = 0;
-    for (u32 i = 0; i < WM.n; i++) want |= !WM.e[i].found && !WM.e[i].tried;
-    if (!want && (W.frame - WM.scan_frame) < 30u) return;
-    WM.scan_frame = W.frame;
-    for (u32 i = 0; i < WM.n; i++) WM.e[i].tried = 1;
+    for (u32 i = 0; i < WM.n; i++) {
+        want |= !WM.e[i].found;
+        if (!WM.e[i].tried) {
+            WM.e[i].tried = 1;
+            WM.gen++;
+        }
+    }
+    if (!want) return;
     for (u32 ci = 0; ci < W.max_cells; ci++) {
-        const CellSlot *s = &W.cells[ci];
-        if (!s->used || s->cstate != C_READY || !s->refs) continue;
+        CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->refs || s->wm_gen == WM.gen) continue;
+        s->wm_gen = WM.gen;
         const OskCellHeader *h = (const OskCellHeader *)s->payload;
         const u64 *keys = (const u64 *)(s->payload + h->mesh_offset);
         for (u32 j = 0; j < s->ref_total; j++) {
@@ -3009,6 +3019,7 @@ static void wm_resolve(void) { /* look the unresolved forms up in the ready cell
                          (unsigned)r->form_id, (unsigned long long)WM.e[i].key, (double)r->pos[0], (double)r->pos[1], (double)r->pos[2]);
             }
         }
+        return; /* one cell per build */
     }
 }
 
