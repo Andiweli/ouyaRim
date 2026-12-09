@@ -61,6 +61,8 @@ typedef struct OskEnvState {
 
     /* lighting */
     f32 sunlight[3];         /* directional colour, before imagespace sunlight_scale */
+    f32 sun_color[3];        /* T-LIGHT: sunlight * image.sunlight_scale (Skyrim's HDR DirLightColor); the renderer's
+                                OSK_F_SUN_COLOR. = sunlight with osk_env_set_legacy_lighting(env, 1) */
     f32 ambient[3];          /* mean directional ambient */
     f32 ambient_matrix[3][4];/* channel c = dot(row c, (n, 1)); shader ABI OSK_F_AMBIENT */
 
@@ -93,7 +95,8 @@ typedef struct OskEnvState {
 
     /* post */
     OskEnvImageParams image;
-    f32 grade_avg_luma;      /* contrast pivot used for `grade` (CPU estimate) */
+    f32 grade_avg_luma;      /* contrast pivot used for `grade` (CPU estimate of Skyrim's adapted scene luminance) */
+    f32 grade_tone;          /* T-LIGHT: HDR tonemap gain folded into `grade` (Reinhard-white ratio at the pivot) */
     f32 grade[3][4];         /* affine colour grade rows; ABI OSK_F_GRADE */
 } OskEnvState;
 
@@ -121,6 +124,7 @@ typedef struct OskEnv {
     int forced;
     f32 cloud_speed_scale;
     f32 scroll[32][2];
+    int legacy_lighting;     /* T-LIGHT A/B: 1 = pre-T-LIGHT model (sun without the HDR scale, old pivot) */
 } OskEnv;
 
 /* `payload` must be 8-byte aligned and stay valid while `env` is used. */
@@ -137,6 +141,10 @@ void osk_env_set_position(OskEnv *env, f32 x, f32 y);
 /* Like Skyrim's fw (instant) / sw (transition). Selection stays off until released. */
 int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant);
 void osk_env_release_weather(OskEnv *env);
+
+/* T-LIGHT A/B (docs/env/LIGHTING.md): 0 (default) = Skyrim's HDR composition (sun * imagespace sunlight scale,
+ * tonemap white, calibrated contrast pivot); 1 = the pre-T-LIGHT model. Takes effect at the next evaluate. */
+void osk_env_set_legacy_lighting(OskEnv *env, int legacy);
 
 /* Advance clock, selection, transition and cloud scroll by `dt_seconds` real time, then evaluate. */
 void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out);

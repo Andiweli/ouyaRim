@@ -166,7 +166,9 @@ c     = lerp(c, Fade.rgb, Fade.w)                           // IMAD fade
 ```
 
 Bloom: bright-pass + separable blurs (`BlurOffsets`, `BlurBrightPass`, `AvgLum`) [DIS]; eye
-adaptation `Adapt` pass [RT]. Fields map to IMGS (HDR: eye adapt speed/strength, bloom blur
+adaptation `Adapt` pass [RT] moves both Avg channels towards the same blurred scene luminance at two rates, so
+Avg.y/Avg.x = 1 once the scene is steady (T-LIGHT, docs/env/LIGHTING.md): the tonemap is then ≈ identity for
+IMGS white ≈ 1, and the contrast pivot is the adapted scene luminance. Fields map to IMGS (HDR: eye adapt speed/strength, bloom blur
 radius, bloom threshold/scale, receive bloom threshold, white, sunlight scale, sky scale;
 Cinematic: saturation, brightness, contrast; Tint colour + amount) and IMAD (animated modifiers
 of the same, fade colour) [UESP]. Others present: DOF, radial blur, double vision, water
@@ -215,7 +217,7 @@ per-draw upload. Program list, pairings and stats: `engine/shaders/shader_abi.h`
 | Grass | (wave 2) per-vertex lit instanced quads; reuse `foliage_v` style | — | — |
 | Water | simple-water model, 2 scrolled layers, fresnel alpha | WATR colours | reflection/refraction/depth/displacement dropped; fresnel alpha shows the bed instead of refraction |
 | Effects | unlit, fog-aware; additive fades in fog | — | greyscale palette, soft particles, membrane rim dropped |
-| HDR / eye adaptation | **CPU**: adaptation & key scale folded into sun/ambient/fog/sky colours (`exposure`), no HDR target | — | Reinhard roll-off dropped (LDR clip); mitigated by applying the Reinhard curve on CPU to the light colours' luminance |
+| HDR / eye adaptation | **CPU** (T-LIGHT): sun × IMGS sunlight scale; tonemap ratio at the pivot and the pivot estimate folded into the grade; no HDR target | — | per-pixel Reinhard white (≤ ~4 %), bloom and adaptation transients dropped (docs/env/LIGHTING.md) |
 | Cinematic grade + IMAD fade | **affine 3x4 colour matrix** per frame in every world fragment program (2–3 instr) | — | — (exact: saturation, tint, brightness, contrast and fade are all affine in colour) |
 | Bloom | none in v1 | — | optional quarter-res bright-pass later if measurement allows |
 | `FogColor.w` output scale | folded into the grade matrix | — | — |

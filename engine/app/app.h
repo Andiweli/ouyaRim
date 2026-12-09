@@ -100,7 +100,7 @@ void osk_app_set_time(f32 hour);
  * The Vita main hands it to osk_gfx_set_sky_cloud_mesh once after init. */
 const void *osk_app_sky_cloud_mesh(u32 *size);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */
-void osk_app_force_weather_now(u32 weather_form_id); /* without a transition (capture mode) */
+void osk_app_force_weather_now(u32 weather_form_id); /* like osk_app_force_weather, without a transition (capture mode; 0 releases) */
 /* Activates the door under the crosshair (same as pressing CROSS). Returns 1 if a transition started. */
 int osk_app_activate(void);
 /* Travel to a location through the loading state (fade, stream, place): interior_cell != 0 opens that

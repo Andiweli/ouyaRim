@@ -2992,3 +2992,52 @@ Sampled GPU ms (median / p90), unsampled hitches:
 - CPU: +0.1 ms. Draws: +19 (the layers).
 - Decision: keep (the planar path's v-seam column was a visible artefact). sky.osk stays staged on the Vita.
 - The remaining gpu_wait hitches (approach, flythrough) are the GPU budget at about 30-33 ms p90 -> T-ALPHA.
+
+## 2026-12-09 — T-LIGHT: Skyrim scene lighting composition (HOST + EMULATOR; PREDICTED cost; no hardware)
+
+- **Hypothesis:** exteriors look grey-cyan and flat because the directional light misses Skyrim's imagespace HDR
+  sunlight scale (2.70 at a clear noon). Skyrim's HDR tonemap is close to the identity once eye adaptation settles, so
+  the scale shows almost 1:1 in Skyrim's image. Applying it together with Skyrim's contrast pivot (the adapted scene
+  luminance) on the CPU costs nothing on the GPU.
+- **Reference [DIS]:** Skyrim LE imagespace002 PS #15 (tonemap + cinematic) and the runtime adapt pass, disassembled
+  locally. Formulas and evidence levels are in docs/env/LIGHTING.md. DALC is read correctly: the cyan is real sky light
+  in the data.
+- **Implementation:** `engine/env` only: `sun_color = sunlight × sunlight_scale`, plus the tonemap ratio and a
+  calibrated pivot folded into the grade matrix. No shader change. A/B: `light_off` / `OSK_LIGHT_OFF=1`.
+- **Pivot calibration (HOST, osk-view `--hdr --no-grade --stats`):** 288 frames (6 views × 6 weathers × 8 hours).
+  The fit `0.26 luma(amb) + 0.33 luma(fog far)` has RMS 0.051 (rel 19 %); the old formula with the scaled sun has
+  rel 30 %. Per-hour means are within 0.03.
+- **HOST A/B (osk-view 960×544, `--no-hdr` vs default; channel ≥ 254 = clip):**
+
+  | view | before luma / R−B / clip | after luma / R−B / clip |
+  |---|---|---|
+  | Riverwood noon (SkyrimClear) | 64.6 / −2.4 / 0.00 % | 94.9 / +7.1 / 0.76 % |
+  | Riverwood street noon | 60.8 / +0.7 / 0.03 % | 89.6 / +10.3 / 2.31 % |
+  | Whiterun approach 18:30 (ClearTU) | 51.2 / +13.9 / 0.02 % | 59.8 / +19.1 / 0.10 % |
+  | Riverwood 00:00 | 16.3 / −9.0 / 0.00 % | 30.6 / −14.8 / 0.00 % |
+  | snow mountain noon (ClearSN) | 84.6 / −26.4 / 0.05 % | 93.5 / −22.6 / 0.07 % |
+  | valley with river noon | 45.8 / +5.2 / 0.00 % | 72.3 / +16.1 / 0.51 % |
+  | Riverwood cloudy noon | 73.7 / −3.2 / 0.00 % | 103.8 / +7.4 / 0.98 % |
+
+- **EMULATOR A/B (Vita3K muted, same build and data, private pak folder via data_root.txt, `light_off` for
+  "before"; static free-camera routes with `weather … instant`; whole 960×544 frame from the window shot):**
+
+  | view (shot) | before luma / p95 / R−B / clip | after luma / p95 / R−B / clip |
+  |---|---|---|
+  | Riverwood street 12:00 (65 s) | 64.2 / 124.1 / −1.6 / 0.00 % | 90.5 / 189.1 / +5.6 / 0.54 % |
+  | Whiterun approach 18:30 ClearTU (116 s) | 52.1 / 84.8 / +14.2 / 0.00 % | 61.6 / 112.9 / +19.2 / 0.00 % |
+  | Riverwood street 00:00 (89 s) | 18.1 / 40.4 / −7.4 / 0.00 % | 31.7 / 67.1 / −11.7 / 0.00 % |
+  | Sleeping Giant Inn (146 s) | 35.1 / 68.2 / +3.7 / 0.10 % | 37.9 / 77.0 / +3.3 / 0.10 % |
+  | NPC close-up, porch 12:00 (41 s) | 33.2 / 76.9 / −2.7 / 0.00 % | 32.9 / 127.1 / −1.4 / 0.06 % |
+
+  NPC close-up patches (15×15, run 1, 41 s, before → after): face 55.5,56.8,56.0 → 56.2,55.0,53.3 (in shade, ambient
+  lit, slightly warmer); sunlit hand 40.4,36.9,33.6 → 56.8,48.6,41.7; sunlit plank 63.8,66.3,60.2 → 117.6,118.3,104.9;
+  shaded wall 26.0,29.2,28.7 → 18.2,21.4,20.9 (darker: higher contrast pivot). Every route ran all 541 frames in both
+  runs (frame avg 33.3 ms: Vita3K, correctness only).
+- **Cost:** GPU 0 (no shader, program or uniform-size change; two frame-block values differ). CPU PREDICTED < 1 µs
+  per frame (about 20 flops in `finish_light` / `finish_grade`).
+- **Decision:** keep. Sunlit surfaces turn warm and dominant over the cyan sky light, dusk turns golden and nights
+  moonlit blue, all from the record values, with ≤ 0.8 % clipped pixels in emulator and host views (2.3 % on a
+  sun-facing cobbled street, HOST). Known limits: no sun shadows, so surfaces Skyrim shades stay sunlit; the CPU
+  pivot cannot follow per-view adaptation (mostly-shade frames come out darker than Skyrim's measured adaptation
+  would make them). HARDWARE look pending.

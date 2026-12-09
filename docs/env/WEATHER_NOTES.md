@@ -132,12 +132,14 @@ at `precip begin / 255` (0.6 in the shipped rain), the outgoing one has stopped 
 (0.4); if both have it, it continues. Lightning needs a non-black colour and a frequency byte below
 255; smaller bytes mean more frequent (magic storm 15, rain storm 246, none 255).
 
-### Imagespace grade [M]
+### Imagespace grade and HDR (T-LIGHT, details in [LIGHTING.md](LIGHTING.md))
 `state.grade` is the affine cinematic matrix of SKYRIM_RENDERING.md ("Colour grade matrix"):
-saturation, tint, brightness, contrast. Skyrim pivots contrast around the adapted scene luminance;
-without HDR the runtime estimates `0.35 · (luma(ambient) + 0.35 · luma(sunlight))`. **At night
-(contrast 1.45) a wrong pivot crushes or lifts blacks, so check this first against captures.** HDR
-sunlight/sky scale (up to 2.7 / 0.4) are reported but **not applied**.
+saturation, tint, brightness, contrast, plus Skyrim's tonemap ratio at the pivot (white). Skyrim pivots
+contrast around the adapted scene luminance [DIS]; the runtime estimates it on the CPU (exteriors
+`0.26 · luma(ambient) + 0.33 · luma(fog far)`, a HOST fit; interiors `0.35 · (luma(ambient) + 0.35 ·
+luma(sun_color))`). The HDR sunlight scale **is applied** to the directional light (`state.sun_color`,
+2.70 at a clear noon). The HDR sky scale is reported, not applied. `light_off` / `OSK_LIGHT_OFF=1` restores
+the pre-T-LIGHT model.
 
 ### Interiors
 XCLL/LTMP replace weather lighting and fog; imagespace from `XCIM`. With "show sky", sky, clouds and
@@ -178,7 +180,7 @@ Mapping to Agent E's `OskShFrame` (branch `t3/vita-skyrim-shaders`):
 
 | ABI slot | from `OskEnvState` |
 |---|---|
-| `SUN_DIR` / `SUN_COLOR` | `light_dir` / `sunlight` x exposure |
+| `SUN_DIR` / `SUN_COLOR` | `light_dir` / `sun_color` (= `sunlight` x imagespace HDR sunlight scale, T-LIGHT) |
 | `AMBIENT` 3 rows | `ambient_matrix` |
 | `FOG_NEAR` / `FOG_FAR` / `FOG_PARAMS` | `fog_near_color` / `fog_far_color` / `fog_params` |
 | `SKY_COLOR` 3 rows | `colors[OSK_WC_SKY_UPPER]`, `[OSK_WC_HORIZON]`, `[OSK_WC_SKY_LOWER]` (which dome vertex colour channel takes which is E's open question) |

@@ -45,6 +45,7 @@ typedef struct Route {
     f32 hour;        /* < 0: leave the clock alone */
     int time_lock;
     u32 weather;     /* 0 = climate default */
+    int weather_instant; /* T-LIGHT: "weather ID instant" = no transition from the previous sky (Skyrim fw, not sw) */
     f32 duration;    /* recorded seconds; 0 = last waypoint time */
     f32 lookahead;   /* walk: carrot distance ahead of the path projection (units) */
     f32 stuck_s;     /* walk: give up when the player makes no progress for this long (0 = never) */
@@ -205,7 +206,10 @@ static int parse_file(const char *path) {
         else if (!strcmp(tok[0], "warmup") && nt >= 2) r->warmup = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "hour") && nt >= 2) r->hour = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "time_lock") && nt >= 2) r->time_lock = !strcmp(tok[1], "on") || !strcmp(tok[1], "1");
-        else if (!strcmp(tok[0], "weather") && nt >= 2) r->weather = (u32)strtoul(tok[1], NULL, 16);
+        else if (!strcmp(tok[0], "weather") && nt >= 2) {
+            r->weather = (u32)strtoul(tok[1], NULL, 16);
+            r->weather_instant = nt >= 3 && !strcmp(tok[2], "instant");
+        }
         else if (!strcmp(tok[0], "duration") && nt >= 2) r->duration = strtof(tok[1], NULL);
         else if (!strcmp(tok[0], "interior") && nt >= 2) r->interior = (u32)strtoul(tok[1], NULL, 16);
         else if (!strcmp(tok[0], "world") && nt >= 2) r->world = (u32)strtoul(tok[1], NULL, 16);
@@ -1163,7 +1167,8 @@ static int start_route(const Route *r) {
         osk_app_teleport(feet, yaw);
     }
     if (r->hour >= 0) osk_app_set_time(r->hour);
-    osk_app_force_weather(r->weather);
+    if (r->weather && r->weather_instant) osk_app_force_weather_now(r->weather);
+    else osk_app_force_weather(r->weather);
     OSK_LOGI("route: start %s (%s, %u waypoints, %.1f s, dt %s%s)", r->name, r->free_cam ? "free" : "walk",
              (unsigned)r->wp_count, (double)r->duration, r->dt > 0 ? "fixed" : "real", r->interior ? ", interior" : "");
     return 1;

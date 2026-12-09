@@ -26,7 +26,8 @@ dt 0.0333333          # fixed simulation step (default 1/30); 0 = use the real f
 warmup 6              # seconds at the start pose before recording starts (streaming settles)
 hour 12               # game hour at the start; held for the whole route unless "time_lock off"
 time_lock on|off      # default on
-weather 0x0000081A    # force a weather (WTHR form id, hex); omit for the climate's choice
+weather 0x0000081A    # force a weather (WTHR form id, hex); omit for the climate's choice. The sky transitions
+                      # from the previous weather (Skyrim sw); "weather 0x0000081A instant" switches at once (fw)
 duration 30           # recorded seconds (default: time of the last waypoint)
 requires FEATURE      # skip the route unless the build supports FEATURE (route.c has_feature: "interior")
 interior 0x000133C6   # play inside this interior CELL (osk_app_travel, like a door); waypoints are cell-local and
