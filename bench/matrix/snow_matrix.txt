@@ -9,4 +9,4 @@ pose winterhold 112640 104448 -8220 270 -10 12 81A
 pose windhelm 137216 26624 -11276 0 -10 12 81A
 pose bleakfalls -2048 -43008 6324 90 -10 12 81A
 pose market 26400 -1700 -1950 200 -5 12 81A world=1A26F
-variants snow_off
+variants snow_off baseline_end

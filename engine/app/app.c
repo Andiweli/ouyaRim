@@ -947,28 +947,18 @@ static void emit_init_from_pak(void) {
     else OSK_LOGI("app: external emittance: %d refs", n);
 }
 
-/* T-SNOW (osk/snow.h): snow on the upward faces of the STATs that carry a snow material. Switch "<data_root>snow.txt" (Vita
- * ux0:data/opensk/snow.txt; host env OSK_SNOW wins): 0 = off. No file = on when snow.osk is mounted. Off leaves the table
+/* T-SNOW (osk/snow.h): snow on the upward faces of the STATs that carry a snow material. Switch "<data_root>snow.txt" or
+ * ux0:data/opensk/snow.txt (host env OSK_SNOW wins): 0 = off. No file = on when snow.osk is mounted. Off leaves the table
  * unset: no cell stores anything and every draw is as before. */
 static void *s_snow_payload;
+static int app_toggle_str(const char *file, const char *env, char *buf, size_t cap);
 
 static void snow_init_from_pak(void) {
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SNOW_KEY_PATH), &pak);
     if (!e) { OSK_LOGI("app: no snow.osk, no projected snow"); return; }
-    s32 sw = 1;
-    char path[512];
-    snprintf(path, sizeof path, "%ssnow.txt", A.cfg.data_root ? A.cfg.data_root : "");
-    FILE *f = fopen(path, "rb");
-    if (f) {
-        char buf[32] = {0};
-        if (fread(buf, 1, sizeof buf - 1, f) > 0) sw = (s32)strtol(buf, NULL, 10);
-        fclose(f);
-    }
-#if !defined(__vita__)
-    if (getenv("OSK_SNOW")) sw = (s32)strtol(getenv("OSK_SNOW"), NULL, 10);
-#endif
-    if (sw == 0) { OSK_LOGI("app: projected snow off (snow.txt 0)"); return; }
+    char sw[32];
+    if (app_toggle_str("snow.txt", "OSK_SNOW", sw, sizeof sw) && sw[0] == '0') { OSK_LOGI("app: projected snow off (snow.txt 0)"); return; }
     s_snow_payload = malloc(e->size);
     if (!s_snow_payload) return;
     osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
@@ -3773,14 +3763,19 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
         }
     }
-    { /* T-SNOW: optional projected-snow table (osk/snow.h, osk-snow); HOST: OSK_SNOW_PAK=path overrides */
+    { /* T-SNOW: optional projected-snow table (osk/snow.h, osk-snow): pak folder, then (Vita) ux0:data/opensk/; HOST:
+       * OSK_SNOW_PAK=path overrides */
         char path[512];
         snprintf(path, sizeof path, "%ssnow.osk", A.cfg.data_root);
 #if !defined(__vita__)
         if (getenv("OSK_SNOW_PAK")) snprintf(path, sizeof path, "%s", getenv("OSK_SNOW_PAK"));
 #endif
         OskFile probe;
-        if (osk_file_open(&probe, path) == OSK_OK) {
+        OskResult pr = osk_file_open(&probe, path);
+#if defined(__vita__)
+        if (pr != OSK_OK) pr = osk_file_open(&probe, strcpy(path, "ux0:data/opensk/snow.osk"));
+#endif
+        if (pr == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
