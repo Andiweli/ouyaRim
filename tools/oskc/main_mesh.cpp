@@ -2,7 +2,7 @@
 // followed by conversion of the referenced texture closure into textures.osk.
 //   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
-//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-weld] [--overdraw] [--no-matanim]
+//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-lod-cell-ranges] [--no-weld] [--overdraw] [--no-matanim]
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
@@ -68,6 +68,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-lod") opt.lod_levels = 0;                                    // T-E6
         else if (a == "--no-matanim") opt.matanim = false;                               // T-FXANIM
         else if (a == "--no-subsurface") opt.skin_subsurface = false;                    // T-CHARS2 [v1.8]
+        else if (a == "--no-lod-cell-ranges") opt.lod_cell_ranges = false;
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
         else if (a == "--no-weld") opt.weld = false;                                     // T-E6
@@ -116,6 +117,7 @@ int main(int argc, char **argv) {
 
     // aggregates
     size_t ok = 0, failed = 0, missing = 0, empty = 0;
+    u64 cell_meshes = 0, cell_bytes = 0;
     u64 src_bytes = 0, out_bytes = 0, tot_v = 0, tot_i = 0, tot_sub = 0, tot_src_v = 0, tot_src_t = 0;
     u64 degenerate = 0, zero_area = 0, index_errors = 0, skinned = 0, collision = 0, hidden = 0, particles = 0;
     u64 tan_cmp = 0, from_src = 0, computed = 0, msn = 0, lod_nm_drop = 0, nm_meshes = 0, split_meshes = 0;
@@ -197,6 +199,8 @@ int main(int argc, char **argv) {
             }
             pak.add(osk_path_key(it.path.c_str()), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
             ok++;
+            cell_meshes += s.lod_cell_bytes != 0;
+            cell_bytes += s.lod_cell_bytes;
             src_bytes += it.src;
             out_bytes += it.res.payload.size();
             tot_v += s.vertices;
@@ -355,6 +359,8 @@ int main(int argc, char **argv) {
              tot_i ? acmr_b / (tot_i / 3.0) : 0.0, tot_i ? acmr_a / (tot_i / 3.0) : 0.0);
     t += fmt("T-E6: ACMR 16-entry FIFO after %.3f; weld merged %llu vertices; overdraw pass %s\n",
              tot_i ? acmr16_a / (tot_i / 3.0) : 0.0, (unsigned long long)weld_removed, opt.overdraw ? "on" : "off");
+    t += fmt("T-LODRANGE [v1.9]: %llu L4 object meshes, %llu cell-table bytes (alignment excluded)\n",
+             (unsigned long long)cell_meshes, (unsigned long long)cell_bytes);
     t += fmt("T-E6 [v1.5] mesh LODs: meshes with 0/1/2 levels %llu/%llu/%llu; in LOD meshes full %llu tris -> L1 %llu "
              "(%.1f%%) -> L2 %llu (%.1f%%)\n", (unsigned long long)lod_meshes[0], (unsigned long long)lod_meshes[1],
              (unsigned long long)lod_meshes[2], (unsigned long long)lod_base_tris, (unsigned long long)lod_tris[0],

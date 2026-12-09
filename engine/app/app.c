@@ -2649,6 +2649,7 @@ static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *s
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    it->lod_cell_mask = 0;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -3222,6 +3223,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         for (int i = 0; i < 3; i++) vel[i] = (F->view.cam_pos[i] - A.last_cam[i]) / dt;
     memcpy(A.last_cam, F->view.cam_pos, sizeof A.last_cam);
     A.have_last_cam = 1;
+    osk_world_set_frame_dt(dt);
     osk_world_update(F->view.cam_pos, vel);
     F->draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;

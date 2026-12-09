@@ -51,6 +51,7 @@ struct MeshOptions {
     bool skin_subsurface = true;
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
     bool lod_blocks = false;
+    bool lod_cell_ranges = true; // v1.9: L4 .bto centroid cells, independent of simplified levels
     f32 lod_block_ratio[2] = {0.8f, 0.6f};
     f32 lod_block_min_gain = 0.05f;
     f32 lod_min_gain = 0.15f;            // a level must remove at least this fraction of the previous level
@@ -72,6 +73,7 @@ struct MeshStats {
     double acmr_before_sum = 0, acmr_after_sum = 0;  // ACMR (32-entry FIFO) x triangles
     double acmr16_after_sum = 0;  // T-E6: ACMR (16-entry FIFO) x triangles after optimisation
     u32 weld_removed = 0;         // T-E6: byte-identical vertices merged
+    u32 lod_cell_bytes = 0;       // v1.9: cell-table bytes (alignment excluded), 0 = absent
     u32 lod_levels = 0;           // T-E6 [v1.5]: LOD levels written
     u32 lod_tris[2] = {0, 0};     // triangles per LOD level
     f32 lod_error[2] = {0, 0};    // object-space error per level (units)

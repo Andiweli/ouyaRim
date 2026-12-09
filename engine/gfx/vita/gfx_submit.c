@@ -63,6 +63,8 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.at_solid_draws = g_gfx_extra.at_solid_draws;
     out.par_prep = g_gfx_extra.par_prep;
     out.par_mismatch = g_gfx_extra.par_mismatch;
+    out.lod_range_draws = g_gfx_extra.lod_range_draws;
+    out.lod_range_tris_skipped = g_gfx_extra.lod_range_tris_skipped;
     out.lod_cut_draws = g_gfx_extra.lod_cut_draws;
     return &out;
 }
@@ -972,6 +974,17 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
             s_tris[i] = lv ? lod_range_tris(c, m, it->submesh, lv) : s_sub_of[i]->index_count / 3;
         }
     }
+    { /* v1.9: governor sees only submitted triangles, at the final selected mesh LOD level. */
+        const OskDrawItem *it = &c->list->items[i];
+        const GfxMeshObj *m = s_mesh_of[i];
+        if (it->lod_cell_mask && m && m->lod_cells) {
+            const OskMeshCellRange *cr = &m->lod_cells[s_lod[i] * m->sub_count + it->submesh];
+            OskMeshLodRange runs[16];
+            u32 skipped;
+            osk_mesh_cell_runs(cr, it->lod_cell_mask, runs, &skipped);
+            s_tris[i] -= skipped;
+        }
+    }
     if (!s_tris[i]) return; /* empty LOD level: no draw (counted as saved in the draw loop) */
     osk_gov_add(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], s_tris[i]);
 }
@@ -1035,7 +1048,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         if (p && p->abi && p->draw.param && !p->cut.param) s_pf[i] |= PF_BELIG; /* T-LODHOLE: cut blocks at draw time */
     }
     /* T-M2: instancing candidate (the key change needs the block, prep_b_finish) */
-    if (c->inst_max && (s_pf[i] & PF_BELIG) && s_tris[i] <= c->inst_max && !d->vb2 && !it->bones && !it->tint[3] &&
+    if (c->inst_max && (s_pf[i] & PF_BELIG) && s_tris[i] <= c->inst_max && !d->vb2 && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
         it->submesh < 256u && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
         /* skip variants (E5 SKIP_*) must reach the draw loop's skip test: instanced runs bypass it (fixed by T-ALPHA;
          * before, matrix *_off variants still drew instanced items of the skipped category) */
@@ -1482,7 +1495,20 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 if (at_split) s_state_or = GFX_ST_DEPTH_EQUAL | GFX_ST_NO_ZWRITE;
                 u8 gsc = s_scale[ii];
                 const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL; /* T-V3b (built with the shrunk world) */
-                if (gsc < 255 && !blk) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
+                if (it->lod_cell_mask && m->lod_cells) {
+                    const OskMeshCellRange *cr = &m->lod_cells[lod * m->sub_count + it->submesh];
+                    OskMeshLodRange runs[16];
+                    u32 skipped;
+                    u32 nr = osk_mesh_cell_runs(cr, it->lod_cell_mask, runs, &skipped);
+                    g_gfx_extra_building.lod_range_tris_skipped += skipped;
+                    for (u32 r = 0; r < nr; r++) {
+                        GfxSubDraw rd = *d;
+                        rd.ib = m->lod_ib + runs[r].index_first;
+                        rd.index_count = runs[r].index_count;
+                        abi_draw(it, m, &rd, prog, view, frame_ub, blk);
+                        g_gfx_extra_building.lod_range_draws++;
+                    }
+                } else if (gsc < 255 && !blk) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
                     OskDrawItem sit = *it;
                     f32 sw[12];
                     osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));

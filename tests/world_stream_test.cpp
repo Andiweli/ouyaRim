@@ -350,6 +350,32 @@ int main() {
         check_regions(12, 12, "reopen");
     }
 
+    // T-LODRANGE: paused simulation never expires the object gate, 1.2 simulation seconds does, immediate A/B does.
+    // These old-format synthetic LOD meshes also exercise the legacy cut fallback.
+    osk_world_shutdown();
+    wc.lod_cell_hide = 1;
+    wc.lod_object_delay = 1.2f;
+    CHECK_EQ(osk_world_init(&wc), OSK_OK);
+    CHECK_EQ(osk_world_open(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0)), OSK_OK);
+    osk_world_set_frame_dt(0.f);
+    settle(pos, 0.3f);
+    CHECK(osk_world_stats()->lod_cells_covered > 0);
+    CHECK_EQ(osk_world_stats()->lod_cut_draws, 0);
+    const float stop[3] = {0, 0, 0};
+    osk_world_set_frame_dt(0.1f);
+    for (int i = 0; i < 11; i++) frame(pos, stop, 0.3f);
+    CHECK_EQ(osk_world_stats()->lod_cut_draws, 0);
+    frame(pos, stop, 0.3f);
+    CHECK(osk_world_stats()->lod_cut_draws > 0);
+    CHECK_EQ(osk_world_stats()->lod_hole_cells, 0);
+    osk_world_shutdown();
+    wc.lod_object_delay = 0.f;
+    CHECK_EQ(osk_world_init(&wc), OSK_OK);
+    CHECK_EQ(osk_world_open(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0)), OSK_OK);
+    osk_world_set_frame_dt(0.f);
+    settle(pos, 0.3f);
+    CHECK(osk_world_stats()->lod_cut_draws > 0);
+
     osk_world_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();

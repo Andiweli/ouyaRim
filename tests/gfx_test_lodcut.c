@@ -80,7 +80,7 @@ int main(void) {
         CHECK(maxe < 1e-3f); /* < 4 units at the cell edges */
     }
 
-    { /* the draw item stays 32 B on the Vita (4-byte pointers): lod_cut shares the bones slot */
+    { /* lod_cut still shares the bones slot (v1.9 adds a separate compact cell-range mask) */
         CHECK(offsetof(OskDrawItem, lod_cut) == offsetof(OskDrawItem, bones));
         CHECK(sizeof(OskLodCut) == 32);
     }

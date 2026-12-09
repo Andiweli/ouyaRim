@@ -653,8 +653,11 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     const u32 lod_bytes = lt ? (u32)lt->level_count * lt->submesh_count * (u32)sizeof(OskMeshLodRange) : 0u;
     /* T-FXANIM [v1.6] material animation: tracks + keys copied after the LOD ranges (CPU reads every frame) */
     const OskMatAnimTable *at = h->material_count ? osk_matanim_table(h, p->size) : NULL;
+    const OskMeshCellRange *ct = osk_mesh_cell_table(h, p->size);
+    const u32 cell_bytes = ct ? (u32)(1u + ((const OskMeshLodTable *)((const u8 *)h + h->reserved[0]))->level_count) *
+                                     h->submesh_count * sizeof(OskMeshCellRange) : 0u;
     const u32 anim_bytes = at ? osk_matanim_data_bytes(at) : 0u;
-    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes + anim_bytes) : NULL;
+    GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes + anim_bytes + cell_bytes) : NULL;
     const OskMatAnimTrack *anim_tracks = NULL;
     const OskMatAnimKey *anim_keys = NULL;
     if (subs && anim_bytes) {
@@ -699,6 +702,12 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                     break;
                 }
         }
+    }
+    if (ct && subs) {
+        OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
+        memcpy(cpu, ct, cell_bytes);
+        m->lod_cells = cpu;
+        m->lod_ib = (const u16 *)((const u8 *)h + h->index_offset);
     }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
     const u8 *base = (const u8 *)h;

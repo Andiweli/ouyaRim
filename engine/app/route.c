@@ -91,6 +91,7 @@ enum {
      * whose full detail covers their LOD, drawn ready cells still streaming (LOD kept under them) */
     C_LOD_HIDDEN, C_LOD_PARTIAL, C_LOD_CUT_DRAWS, C_LOD_CUT_GFX, C_LOD_CUT_TRIS, C_LOD_CELLS_COVERED,
     C_LOD_CELLS_STREAMING, C_LOD_HOLE_CELLS,
+    C_LOD_RANGE_DRAWS, C_LOD_RANGE_TRIS_SKIPPED,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -111,7 +112,7 @@ static const char *const COLS[C_COUNT] = {
     "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items",
     "jobs_workers", "par_prep", "par_mismatch", "par_helper_chunks", "par_wait_us", "actor_anim_us", "actor_update_us",
     "lod_hidden", "lod_partial", "lod_cut_draws", "lod_cut_gfx", "lod_cut_tris", "lod_cells_covered",
-    "lod_cells_streaming", "lod_hole_cells"};
+    "lod_cells_streaming", "lod_hole_cells", "lod_range_draws", "lod_range_tris_skipped"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -578,8 +579,9 @@ static void counters_baseline(void) {
 }
 
 /* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
-static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items, gpu_kb, cut_draws, cut_tris; OskGovStats gov; } s_host_submit;
+static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items, gpu_kb, cut_draws, cut_tris, range_draws, range_skipped; OskGovStats gov; } s_host_submit;
 void osk_route_set_host_gpu_kb(u32 kb) { s_host_submit.gpu_kb = kb; }
+void osk_route_set_host_lod_ranges(u32 draws, u32 skipped) { s_host_submit.range_draws = draws; s_host_submit.range_skipped = skipped; }
 void osk_route_set_host_lod_cut(u32 draws, u32 tris) { s_host_submit.cut_draws = draws, s_host_submit.cut_tris = tris; }
 
 void osk_route_set_quality(const char *name, f32 budget_ms, f32 frame_dt) {
@@ -689,6 +691,8 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
+        row[C_LOD_RANGE_DRAWS] = (f32)gx->lod_range_draws;
+        row[C_LOD_RANGE_TRIS_SKIPPED] = (f32)gx->lod_range_tris_skipped;
         row[C_LOD_CUT_GFX] = (f32)gx->lod_cut_draws; /* T-LODHOLE */
         put_gov(row, &gx->gov); /* T-SPIKE */
     }
@@ -702,6 +706,8 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         if (s_host_submit.gpu_kb) row[C_GPU_KB] = (f32)s_host_submit.gpu_kb; /* T-VMEM pool model (OSK_GPU_POOLS) */
         row[C_LOD_CUT_GFX] = (f32)s_host_submit.cut_draws; /* T-LODHOLE */
         row[C_LOD_CUT_TRIS] = (f32)s_host_submit.cut_tris;
+        row[C_LOD_RANGE_DRAWS] = (f32)s_host_submit.range_draws;
+        row[C_LOD_RANGE_TRIS_SKIPPED] = (f32)s_host_submit.range_skipped;
         put_gov(row, &s_host_submit.gov);
     }
 #endif

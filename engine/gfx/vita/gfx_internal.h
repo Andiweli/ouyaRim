@@ -198,6 +198,7 @@ typedef struct GfxExtraStats {
     u32 at_depth_draws, at_colour_draws, nm_far_draws, at_solid_draws; /* T-ALPHA */
     u8 par_prep;             /* T-CPU60: this frame's prep path (0 serial, 1 parallel, 2 parallel + check) */
     u32 par_mismatch;        /* T-CPU60: cumulative parallel-vs-serial check mismatches (gfx_par_prep.txt 2) */
+    u32 lod_range_draws, lod_range_tris_skipped; /* v1.9: actual ranges and covered triangles omitted */
     u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
@@ -284,6 +285,7 @@ typedef struct GfxMeshObj {
     const OskMeshLodRange *lod_ranges; /* [level][sub] into lod_ib: T-V3b cached CPU copy (CPU arena, after subs[]) when
                                           it could be allocated, else lod_ranges_gpu */
     const OskMeshLodRange *lod_ranges_gpu; /* the payload's own table (CDRAM: ~uncached CPU reads; pre-T-V3b) */
+    const OskMeshCellRange *lod_cells; /* v1.9 CPU copy [base + levels][submesh], NULL without table */
     const u16 *lod_ib;       /* the payload's index array (header.index_offset) */
     f32 lod_err[OSK_MESH_MAX_LODS];
     f32 sphere[4];           /* object-space mesh sphere (LOD distance) */

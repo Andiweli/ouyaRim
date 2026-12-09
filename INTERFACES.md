@@ -1,4 +1,4 @@
-# Interface contracts (v1, mesh v1.6, skin v1.3, world/landscape v1.4)
+# Interface contracts (v1, mesh v1.9, skin v1.3, world/landscape v1.4)
 
 Contract files (change only via the lead; bump the version noted here):
 - `shared/include/osk/{types,hash,pak,mesh,texture,world}.h` — on-disk formats, v1.
@@ -1696,3 +1696,46 @@ named new field/flag rather than changing existing layouts.
     `OskGfxExtraStats.lod_cut_draws` counts the cut draws the renderer actually submitted.
   - Route CSV (additive): `lod_hidden`, `lod_partial`, `lod_cut_draws`, `lod_cut_gfx` (renderer count; mock count
     on HOST), `lod_cut_tris` (HOST only), `lod_cells_covered`, `lod_cells_streaming`, `lod_hole_cells`.
+
+- **Object LOD index ranges (T-LODRANGE, mesh contract v1.9, 2026-12-09).** Extends v1.5/v1.7 without changing
+  `OskMeshHeader`, `OskSubmesh`, `OskMeshLodTable`, vertex/index layouts, material animation, or `OSK_MESH_VERSION`.
+  - `OSK_MESH_F_LODCELLS` (0x0008) marks L4 `.bto` meshes. Header `reserved[0]` points to `OskMeshLodTable` as in
+    v1.5; its `reserved[0]` points to an aligned `OskMeshCellRange[1 + level_count][submesh_count]` array. Each
+    record is 17 absolute index offsets (68 B), monotone and multiples of 3. Endpoints match the existing base or
+    simplified submesh range exactly; equal offsets describe empty cells. Cell `y*4+x` is row-major, SW first.
+  - A base-only mesh has this table with `level_count=0` and `OSK_MESH_F_LODS` clear. Otherwise the v1.5 levels,
+    error bounds and LOD selection are unchanged. Old readers ignore the flag and draw the complete index lists;
+    old paks have no flag and new readers retain the fragment cut. `osk_mesh_cell_table` (new shared header
+    `osk/mesh_cells.h`) validates every range/level against payload size, parent ranges and alignment. A bad or
+    absent table falls back to the cut. Independent of `reserved[1]` material animation.
+  - Converter: after simplification, assign each final **quantized** triangle to its world-xy centroid cell,
+    using the `.bto` filename's block origin, clamped at footprint edges. Cache-optimize each cell independently.
+    This preserves every oriented triangle and the existing simplification topology/material seams/error bounds.
+    Straddling triangles follow their centroid; there is no clipping or duplication. `--no-lod-cell-ranges` writes
+    legacy output for converter cost comparisons. New reports include cell mesh count and table bytes.
+  - Resource metadata caches table validity (`osk_res_mesh_has_lod_cells`). World puts the covered-cell mask in
+    `OskDrawItem.lod_cell_mask` (new u16, zero normally), keeping one compact command per submesh. Such commands
+    use their normal pass/program and have no `bones`/`lod_cut`. Vita submit selects the per-mesh LOD first, then
+    coalesces uncovered index runs and emits them with the normal program. At most 8 nonempty runs per submesh
+    (16 cells), also merging across empty cells; no expanded world draw-list allocation. Instancing is disabled
+    for these commands. Cached draw blocks are shared across their ranges. Table data is copied to the existing
+    CPU submesh arena, freed with the mesh; index data remains in the original GPU payload.
+  - `OskDrawItem` is now **40 B on Vita** (was 32). All producers explicitly clear the new mask. No GPU ABI or
+    shader changes. Governor fixed-triangle accounting uses the selected level's uncovered triangles.
+  - Switch `lod_cell_hide.txt` / `OSK_LOD_CELL_HIDE`: 0 legacy hide-whole, 1 ranges with old-pak cut fallback
+    (default), 2 partial blocks drawn whole, **3 force the legacy cut on the same new pak**.
+  - Object handoff: drawable+drawn coverage starts a **1.2 simulation-second** timer per cell; the object segment
+    remains until it expires. Leaving the drawn/ready state resets it. Sticky drawable coverage is unchanged.
+    Tree coverage and terrain replacement retain their earlier gates. `OskWorldConfig.lod_object_delay`, HOST
+    `OSK_LOD_OBJECT_DELAY`, Vita `ux0:data/opensk/lod_object_delay.txt` (float seconds); 0 restores immediate
+    handoff. App calls `osk_world_set_frame_dt(dt)` before update; standalone callers default to 1/30 s, zero dt
+    pauses the clock. No wall-clock dependency, so fixed-dt routes remain deterministic across quality profiles.
+  - `OskGfxExtraStats`, `GfxExtraStats`, HOST `MockSubmitStats`, route CSV: `lod_range_draws` (actual nonempty
+    emitted index ranges), `lod_range_tris_skipped` (covered triangles of the selected mesh LOD omitted). Existing
+    HOST `lod_cut_draws/lod_cut_tris` remain. Mock submit, item triangle queries and optional vcache analysis apply
+    the same ranges; the latter restarts its cache per actual draw.
+  - Data recipe: `scripts/build_lodranges.sh NEW_DIR` refuses an existing destination, rebuilds only
+    `meshes_lodblk.osk` from the source data's LOD lists (retaining the mixed overlay's BTR entries/LODs), and
+    symlinks unchanged paks. `OSK_DATA_IN` selects slice/full. Do not run `build_data.sh` into these symlink-backed
+    directories. `scripts/check_lodranges.py PAK --against LEGACY_PAK` checks encoded ownership and exact triangle
+    permutations without writing assets. See BENCHMARK_RESULTS T-LODRANGE for evidence and lead commands.

@@ -445,6 +445,28 @@ void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it, 
             drawn = &ls;
         }
     }
+    Sim range_sim{}; // v1.9: restart the post-transform cache for each actual draw range.
+    if (it->lod_cell_mask) {
+        const OskMeshHeader *h = (const OskMeshHeader *)payload;
+        const OskMeshCellRange *ct = osk_mesh_cell_table(h, 0xFFFFFFF0u);
+        if (ct) {
+            OskMeshLodRange runs[16];
+            u32 nr = osk_mesh_cell_runs(&ct[mesh_lod * h->submesh_count + it->submesh], it->lod_cell_mask, runs, nullptr);
+            const u8 *P = (const u8 *)payload;
+            const OskSubmesh *sm = (const OskSubmesh *)(P + h->submesh_offset) + it->submesh;
+            for (u32 r = 0; r < nr; r++) {
+                const u16 *ix = (const u16 *)(P + h->index_offset) + runs[r].index_first;
+                std::vector<u32> idx(ix, ix + runs[r].index_count);
+                Sim part{};
+                simulate(idx, sm->vertex_count, part, P + h->vertex_offset + (size_t)sm->vertex_first * h->vertex_stride,
+                         h->vertex_stride);
+                range_sim.tris += part.tris;
+                range_sim.uverts += part.uverts;
+                for (u32 o = 0; o < NO; o++) for (u32 m = 0; m < NM; m++) range_sim.t[o][m] += part.t[o][m];
+            }
+            drawn = &range_sim;
+        }
+    }
     f32 sc, mc[3], scc[3];
     xform(it->world, mi.sphere, mc, &sc);
     f32 mr = mi.sphere[3] * sc;

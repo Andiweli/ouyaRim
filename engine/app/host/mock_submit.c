@@ -376,6 +376,13 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             s_lv[i] = (u8)lv;
             u32 tris = sm->index_count / 3;
             if (lv) tris = osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
+            if (it->lod_cell_mask) {
+                const OskMeshCellRange *ct = osk_mesh_cell_table(h, 0xFFFFFFF0u);
+                if (ct) { OskMeshLodRange runs[16]; u32 skipped;
+                    osk_mesh_cell_runs(&ct[lv * h->submesh_count + it->submesh], it->lod_cell_mask, runs, &skipped);
+                    tris -= skipped;
+                }
+            }
             s_tris[i] = tris;
             u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
             if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
@@ -425,7 +432,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     if (it->lod && it->lod_cut && sc == OSK_SHADER_LOD) prog |= (s64)1 << 32; /* T-LODHOLE cut twin */
                     key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
                           ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
-                    if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->tint[3] &&
+                    if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
                         s_keep[i] == 2 && s_tris[i] && s_tris[i] <= inst_max && it->submesh < 256u &&
                         mock_inst_program(h, mt) && !mock_point_lit(it, h, mt)) { /* T-M2 */
                         key = (key & ~(u64)0xFFFFFFu) | ((u64)(it->mesh & 0x1FFFu) << 11) | ((u64)it->submesh << 3) |
@@ -514,7 +521,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         const MsObj *o = &g_obj[it->mesh];
         u32 tex[5] = {0, ~0u, ~0u, ~0u, ~0u};
         s64 prog, state = 0;
-        u32 tris;
+        u32 tris, range_count = 0, range_skipped = 0;
         u64 mat = ~0ull;
         u32 lv = 0;
         if (o->kind == 2) {
@@ -549,6 +556,17 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 if (!rg->index_count) continue;
                 out->mesh_lod_draws[lv - 1]++;
                 tris = rg->index_count / 3;
+            }
+            if (it->lod_cell_mask) {
+                const OskMeshCellRange *ct = osk_mesh_cell_table(h, 0xFFFFFFF0u);
+                if (ct) {
+                    OskMeshLodRange runs[16];
+                    range_count = osk_mesh_cell_runs(&ct[lv * h->submesh_count + it->submesh], it->lod_cell_mask, runs, &range_skipped);
+                    tris -= range_skipped;
+                    out->lod_range_draws += range_count;
+                    out->lod_range_tris_skipped += range_skipped;
+                    if (!range_count) continue;
+                }
             }
             if (producer) {
                 mat = ((u64)it->mesh << 16) | it->submesh;
@@ -642,12 +660,12 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         vcs_draw(it->mesh, o->kind, o->payload, it, lv);
         if (o->kind == 2) out->terrain_draws++;
         else if (it->lod) {
-            out->lod_draws++;
+            out->lod_draws += range_count ? range_count : 1;
             out->lod_tris += tris;
             if (it->lod_cut) { out->lod_cut_draws++; out->lod_cut_tris += tris; } /* T-LODHOLE */
         }
         else { out->ref_draws++; out->ref_tris += tris; }
-        out->draws += !merged;
+        out->draws += range_count ? range_count : !merged;
         out->triangles += tris;
     }
     if (dump) fclose(dump);
@@ -687,6 +705,11 @@ u32 mock_submit_item_tris(const OskDrawItem *it) {
     const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
     const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
     u32 lv = mock_mesh_lod(it, h, lt); /* T-D1: LOD blocks too (meshes_lodblk.osk) */
-    if (lv) return osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
-    return sm->index_count / 3;
+    u32 tris = lv ? osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3 : sm->index_count / 3;
+    const OskMeshCellRange *ct = it->lod_cell_mask ? osk_mesh_cell_table(h, 0xFFFFFFF0u) : NULL;
+    if (ct) { OskMeshLodRange runs[16]; u32 skip;
+        osk_mesh_cell_runs(&ct[lv * h->submesh_count + it->submesh], it->lod_cell_mask, runs, &skip);
+        tris -= skip;
+    }
+    return tris;
 }

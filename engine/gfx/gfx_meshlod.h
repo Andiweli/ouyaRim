@@ -12,6 +12,7 @@
 
 #include <math.h>
 #include <osk/mesh.h>
+#include <osk/mesh_cells.h>
 
 #define OSK_MESHLOD_HYST 0.25f
 #define OSK_MESHLOD_CACHE 4096u /* power of two */

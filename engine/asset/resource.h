@@ -196,6 +196,8 @@ OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
  * sphere (optional) receives the object-space bounding sphere from the mesh header. */
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);
 /* T-L1: object-space AABB from the mesh header; 0 until the mesh's metadata is parsed. */
+/* v1.9: metadata has a validated object LOD cell table. */
+int osk_res_mesh_has_lod_cells(OskResMesh h);
 int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]);
 OskResState osk_res_state(OskResHandle h);
 u32 osk_res_texture_first_mip(OskResTexture h); /* resident base level (0 = full chain) */

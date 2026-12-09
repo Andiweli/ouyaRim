@@ -10,6 +10,7 @@
 
 #include <osk/hash.h>
 #include <osk/mesh.h>
+#include <osk/mesh_cells.h>
 #include <osk/texture.h>
 
 #include <zlib.h>
@@ -512,6 +513,84 @@ static std::vector<u8> make_test_nif(u32 grid_n /* 0 = small */) {
     root.u32_(0);
     nb.blocks[0].data = root.b;
     return nb.finish(root_idx);
+}
+
+// v1.9: synthetic L4 BTO spanning negative cells, base and simplified levels, centroid ownership and bad tables.
+static void test_lod_cells() {
+    auto bytes = make_test_nif(33);
+    NifFile nf;
+    std::string err;
+    CHECK(nif_parse(bytes.data(), bytes.size(), nf, err));
+    for (auto &g : nf.geoms)
+        for (size_t i = 0; i < g.pos.size(); i += 3) {
+            g.pos[i] = -16384.f + g.pos[i] * 512.f;
+            g.pos[i + 1] = -32768.f + g.pos[i + 1] * 512.f;
+        }
+    for (u32 levels : {0u, 2u}) {
+        MeshOptions opt;
+        opt.lod_blocks = true;
+        opt.lod_levels = levels;
+        MeshResult out;
+        CHECK(build_mesh(nf, "meshes/terrain/tamriel/objects/tamriel.4.-4.-8.bto", opt, out, err));
+        CHECK(validate_oskm(out.payload.data(), out.payload.size()).empty());
+        auto h = (const OskMeshHeader *)out.payload.data();
+        auto ct = osk_mesh_cell_table(h, (u32)out.payload.size());
+        CHECK(ct != nullptr);
+        if (!ct) continue;
+        auto lt = (const OskMeshLodTable *)(out.payload.data() + h->reserved[0]);
+        CHECK(levels ? lt->level_count > 0 : lt->level_count == 0);
+        auto sm = (const OskSubmesh *)(out.payload.data() + h->submesh_offset);
+        auto ib = (const u16 *)(out.payload.data() + h->index_offset);
+        for (u32 l = 0; l <= lt->level_count; l++) for (u32 si = 0; si < h->submesh_count; si++) {
+            auto a = ct[l * h->submesh_count + si].offsets;
+            for (u32 c = 0; c < 16; c++) for (u32 t = a[c]; t < a[c + 1]; t += 3) {
+                int xy[2];
+                for (u32 k = 0; k < 2; k++) {
+                    double sum = 0;
+                    for (u32 v = 0; v < 3; v++) {
+                        auto q = (const s16 *)(out.payload.data() + h->vertex_offset +
+                                   (sm[si].vertex_first + ib[t + v]) * h->vertex_stride);
+                        sum += q[k] * h->pos_scale[k] + h->pos_bias[k];
+                    }
+                    xy[k] = std::max(0, std::min(3, (int)std::floor(sum / (3. * 4096.) + (k ? 8. : 4.))));
+                }
+                CHECK(c == (u32)(xy[1] * 4 + xy[0]));
+            }
+        }
+        // Alignment, monotonicity, parent boundaries and out-of-payload pointers are all rejected.
+        auto bad = out.payload;
+        auto bh = (OskMeshHeader *)bad.data();
+        auto bt = (OskMeshLodTable *)(bad.data() + bh->reserved[0]);
+        auto bc = (OskMeshCellRange *)(bad.data() + bt->reserved[0]);
+        bc[0].offsets[1] = 1;
+        CHECK(!osk_mesh_cell_table(bh, (u32)bad.size()));
+        CHECK(!validate_oskm(bad.data(), bad.size()).empty());
+        bt->reserved[0] = (u32)bad.size();
+        CHECK(!osk_mesh_cell_table(bh, (u32)bad.size()));
+        opt.lod_cell_ranges = false;
+        MeshResult legacy;
+        CHECK(build_mesh(nf, "meshes/terrain/tamriel/objects/tamriel.4.-4.-8.bto", opt, legacy, err));
+        CHECK(!osk_mesh_cell_table((const OskMeshHeader *)legacy.payload.data(), (u32)legacy.payload.size()));
+        CHECK(validate_oskm(legacy.payload.data(), legacy.payload.size()).empty());
+        auto oldh = (const OskMeshHeader *)legacy.payload.data();
+        CHECK(oldh->index_count == h->index_count && oldh->vertex_count == h->vertex_count);
+        // Each cell-sorted level is an exact triangle permutation of the old level (including winding).
+        auto oldlt = (oldh->flags & OSK_MESH_F_LODS) ? (const OskMeshLodTable *)(legacy.payload.data() + oldh->reserved[0]) : nullptr;
+        CHECK((oldlt ? oldlt->level_count : 0u) == lt->level_count);
+        auto oldib = (const u16 *)(legacy.payload.data() + oldh->index_offset);
+        auto oldsm = (const OskSubmesh *)(legacy.payload.data() + oldh->submesh_offset);
+        for (u32 l = 0; l <= lt->level_count; l++) for (u32 si = 0; si < h->submesh_count; si++) {
+            auto a = ct[l * h->submesh_count + si].offsets;
+            OskMeshLodRange oldrg = l ? ((const OskMeshLodRange *)(oldlt + 1))[(l - 1) * h->submesh_count + si] :
+                                      OskMeshLodRange{oldsm[si].index_first, oldsm[si].index_count};
+            std::vector<std::vector<u16>> before, after;
+            for (u32 t = a[0]; t < a[16]; t += 3) after.push_back({ib[t], ib[t+1], ib[t+2]});
+            for (u32 t = oldrg.index_first; t < oldrg.index_first + oldrg.index_count; t += 3)
+                before.push_back({oldib[t], oldib[t+1], oldib[t+2]});
+            std::sort(before.begin(), before.end()); std::sort(after.begin(), after.end());
+            CHECK(before == after);
+        }
+    }
 }
 
 static void test_nif_and_mesh() {
@@ -1081,6 +1160,7 @@ int main() {
     test_swizzle();
     test_texture();
     test_nif_and_mesh();
+    test_lod_cells();
     test_v13_materials();
     test_shape_classes();
     test_actor_materials();
