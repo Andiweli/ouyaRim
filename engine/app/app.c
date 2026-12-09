@@ -3563,12 +3563,12 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         osk_world_enable_set_gen_gate(cpu_opt);
         if (cpu_opt) OSK_LOGI("T-NEON2: cpu_opt ON (anim_neon, cull_1xfer, refl_256, we_gen_gate)");
     }
-    { /* T-NEON2 (default OFF): actor_far_cull.txt / OSK_ACTOR_FAR_CULL ("1" -> 14 px height, or custom px) */
+    { /* T-NEON2 (default 14 px height, HARDWARE hw9 + hw10): actor_far_cull.txt / OSK_ACTOR_FAR_CULL = px, "0" = off */
         char abuf[32];
-        f32 afc = 0.0f;
+        f32 afc = 14.0f;
         if (app_toggle_str("actor_far_cull.txt", "OSK_ACTOR_FAR_CULL", abuf, sizeof abuf)) {
             f32 v = (f32)atof(abuf);
-            if (v > 0.0f) afc = (v == 1.0f) ? 14.0f : v;
+            afc = v <= 0.0f ? 0.0f : v == 1.0f ? 14.0f : v;
         }
         osk_actors_set_far_cull_px(afc);
         if (afc > 0.0f) OSK_LOGI("T-NEON2: actor_far_cull ON (%.1f px height)", (double)afc);

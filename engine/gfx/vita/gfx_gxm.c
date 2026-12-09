@@ -620,7 +620,9 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", 1, &ff2, &fe2);
         g_gfx.pl1_spec = diag_toggle("pl1_spec.txt", "OSK_PL1_SPEC", 0, NULL, NULL);
         g_gfx.foliage_nosoft = diag_toggle("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", 0, NULL, NULL);
-        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, NULL);
+        int sd_seen = 0; /* default 1500 u (HARDWARE hw9 + hw10 A/B, with actor_far_cull: dropped vsyncs in Whiterun 65 -> 29) */
+        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, &sd_seen);
+        if (!sd_seen) g_gfx.spec_dist = 1500.0f;
         g_gfx.spec_dist_def = g_gfx.spec_dist;
         g_gfx.gov_at_us = diag_toggle_f32("gov_at.txt", "OSK_GOV_AT", 18.0f, NULL);
         if (g_gfx.pl1_spec || g_gfx.foliage_nosoft || g_gfx.spec_dist > 0.0f || g_gfx.gov_at_us > 0.0f)
