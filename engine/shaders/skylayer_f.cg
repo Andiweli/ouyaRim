@@ -1,0 +1,9 @@
+/* skylayer_f.cg - one Skyrim cloud layer, alpha blended over the sky (T-SKY). Pair with skylayer_v.
+ * rgb = graded(texture.rgb * cloud colour) (per-channel grade, exact for the grey cloud textures), a = texture.a *
+ * vertex alpha * layer alpha. One texture read + one MAD per pixel: the layers are the sky's overdraw. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    return (half4)tex2D(uDiffuse, vUV) * vMul + (half4)uMat[OSK_M_EXTRA0];
+}

@@ -476,7 +476,7 @@ static void capture_load(void) {
              (double)CAP.pos[2], (double)CAP.yaw, (double)CAP.pitch, (double)CAP.hour, CAP.weather);
     CAP.yaw *= 3.14159265f / 180.f;
     CAP.pitch *= 3.14159265f / 180.f;
-    if (CAP.weather) osk_app_force_weather(CAP.weather);
+    if (CAP.weather) osk_app_force_weather_now(CAP.weather); /* T-SKY: instant, shots show the forced weather only */
 }
 
 static int boot_skip_title(void) {
@@ -716,6 +716,11 @@ int main(void) {
         osk_log_flush();
         return 1;
     }
+    { /* T-SKY: Skyrim cloud layers on the clouds.nif shapes (sky.osk); absent = planar fallback */
+        u32 sky_size = 0;
+        const void *sky = osk_app_sky_cloud_mesh(&sky_size);
+        if (sky) osk_gfx_set_sky_cloud_mesh(sky, sky_size);
+    }
 
     /* ---- session: saves, settings, menus, New Game snapshot ---- */
     memset(&S, 0, sizeof S);
@@ -913,7 +918,8 @@ int main(void) {
 
         OSK_ZONE_BEGIN("gfx");
         osk_gfx_begin_frame();
-        osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* weather cloud layers (0 = dome only) */
+        osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */
+        osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */

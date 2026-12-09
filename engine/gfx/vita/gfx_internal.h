@@ -301,6 +301,8 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
 int gfx_sky_init(void);
 /* Returns the dome mesh and the program to draw it with this frame (cloud variant when textures are set). */
 OskGpuMesh gfx_sky_mesh(int *program);
+/* T-SKY: this frame's cloud-layer draws (after the dome, in order); 0 without the OSKY payload. */
+u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 
 /* ---- Global state ----------------------------------------------------------------------------- */
 typedef struct GfxState {

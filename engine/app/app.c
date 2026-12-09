@@ -45,6 +45,7 @@
 #include "app/app_chargen.h"
 #include "world/world.h"
 #include <osk/emittance.h>
+#include <osk/sky.h>
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
  * terrain lives in GPU memory). Fixed slots, no per-frame allocation. */
@@ -82,6 +83,9 @@ static struct {
     int audio_ok;
     u64 sky_key[2];
     OskResTexture sky_res[2];
+    void *sky_payload;          /* T-SKY: OSKY cloud-layer geometry (sky.osk), NULL = planar fallback */
+    u32 sky_payload_size;
+    struct { u64 key; OskResTexture res; u32 last_frame; } sky_cache[16]; /* T-SKY cloud textures */
 } A;
 
 void osk_app_default_config(OskAppConfig *cfg) {
@@ -843,12 +847,67 @@ void osk_app_force_weather(u32 id) {
     else osk_env_release_weather(&A.env);
 }
 
+void osk_app_force_weather_now(u32 id) {
+    if (!A.env_ok) return;
+    if (id) osk_env_force_weather(&A.env, id, 1);
+    else osk_env_release_weather(&A.env);
+}
+
 /* ------------------------------------------------------------------ sky cloud textures (E3 request) */
-/* Keeps the current weather's two most opaque cloud layers resident and reports their GPU handles; the Vita main
- * forwards them to osk_gfx_set_sky_textures (osk-sim has no renderer). */
+/* T-SKY: optional sky.osk (osk/sky.h): Skyrim's clouds.nif cloud shapes, one per weather cloud layer. */
+static void sky_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SKY_KEY_PATH), &pak);
+    if (!e) { OSK_LOGI("app: no sky.osk, clouds use the planar fallback"); return; }
+    void *p = malloc(e->size);
+    if (!p) return;
+    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size || osk_sky_validate(p, e->size) != 0) {
+        OSK_LOGW("app: sky.osk payload invalid, clouds use the planar fallback");
+        free(p);
+        return;
+    }
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    A.sky_payload = p;
+    A.sky_payload_size = e->size;
+    OSK_LOGI("app: sky.osk %u cloud layers", (unsigned)((const OskSkyHeader *)p)->layer_count);
+}
+
+const void *osk_app_sky_cloud_mesh(u32 *size) {
+    if (size) *size = A.sky_payload_size;
+    return A.sky_payload;
+}
+
+/* Resident texture for a cloud layer (kept while used, released 600 frames after the last use). */
+static OskGpuTexture sky_cloud_texture(u64 key) {
+    u32 free_slot = 0xFFFFFFFFu, oldest = 0xFFFFFFFFu;
+    for (u32 i = 0; i < 16; i++) {
+        if (A.sky_cache[i].key == key) {
+            A.sky_cache[i].last_frame = A.frame_index;
+            osk_res_touch(A.sky_cache[i].res, 1e6f);
+            return osk_res_texture_gpu(A.sky_cache[i].res);
+        }
+        if (!A.sky_cache[i].key) { if (free_slot == 0xFFFFFFFFu) free_slot = i; }
+        else if (oldest == 0xFFFFFFFFu || A.sky_cache[i].last_frame < A.sky_cache[oldest].last_frame) oldest = i;
+    }
+    u32 s = free_slot != 0xFFFFFFFFu ? free_slot : oldest;
+    if (s == 0xFFFFFFFFu || A.sky_cache[s].last_frame == A.frame_index) return 0;
+    if (A.sky_cache[s].res) osk_res_release(A.sky_cache[s].res);
+    memset(&A.sky_cache[s], 0, sizeof A.sky_cache[s]);
+    OskResTexture res = osk_res_texture_acquire(key, 1e6f);
+    if (!res) return 0; /* not in any pak: retried next frame (cheap lookup) */
+    A.sky_cache[s].key = key;
+    A.sky_cache[s].res = res;
+    A.sky_cache[s].last_frame = A.frame_index;
+    return osk_res_texture_gpu(res);
+}
+
+/* Planar fallback (no sky.osk): keeps the current weather's two most opaque cloud layers resident and reports their
+ * GPU handles; the Vita main forwards them to osk_gfx_set_sky_textures (osk-sim has no renderer).
+ * T-SKY (sky.osk): every enabled layer of the blended weather state, in Skyrim's draw order, with its texture. */
 static void sky_textures_frame(OskAppFrame *F) {
+    const int sky = A.env_ok && !F->interior;
     for (u32 k = 0; k < 2; k++) {
-        u64 key = (A.env_ok && !F->interior && k < A.env_state.cloud_count) ? A.env_state.clouds[k].texture_key : 0;
+        u64 key = (sky && !A.sky_payload && k < A.env_state.cloud_count) ? A.env_state.clouds[k].texture_key : 0;
         if (key != A.sky_key[k]) {
             if (A.sky_res[k]) osk_res_release(A.sky_res[k]);
             A.sky_res[k] = key ? osk_res_texture_acquire(key, 1e6f) : 0;
@@ -857,6 +916,28 @@ static void sky_textures_frame(OskAppFrame *F) {
         F->sky_tex[k] = A.sky_res[k] ? osk_res_texture_gpu(A.sky_res[k]) : 0;
         if (A.sky_res[k]) osk_res_touch(A.sky_res[k], 1e6f);
     }
+    F->sky_cloud_count = 0;
+    if (A.sky_payload && sky) {
+        const u32 layers = ((const OskSkyHeader *)A.sky_payload)->layer_count;
+        u8 order[OSK_ENV_MAX_CLOUDS];
+        const u32 n = osk_env_cloud_draw_order(&A.env_state, order);
+        for (u32 i = 0; i < n && F->sky_cloud_count < OSK_APP_SKY_CLOUDS; i++) {
+            const OskEnvCloudState *c = &A.env_state.clouds[order[i]];
+            if (c->layer >= layers || !c->texture_key) continue;
+            OskSkyCloudDraw *d = &F->sky_clouds[F->sky_cloud_count++];
+            d->layer = c->layer;
+            d->texture = sky_cloud_texture(c->texture_key);
+            for (int k = 0; k < 3; k++) d->color[k] = c->color[k];
+            d->alpha = c->alpha;
+            d->scroll[0] = c->scroll[0];
+            d->scroll[1] = c->scroll[1];
+        }
+    }
+    for (u32 i = 0; i < 16; i++) /* weather left: drop textures unused for 600 frames */
+        if (A.sky_cache[i].key && A.frame_index - A.sky_cache[i].last_frame > 600) {
+            if (A.sky_cache[i].res) osk_res_release(A.sky_cache[i].res);
+            memset(&A.sky_cache[i], 0, sizeof A.sky_cache[i]);
+        }
 }
 
 /* ------------------------------------------------------------------ audio */
@@ -2649,6 +2730,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("env.osk");
+    { /* T-SKY: optional cloud-layer geometry (osk-sky, osk/sky.h); absent = planar cloud fallback */
+        char path[512];
+        snprintf(path, sizeof path, "%ssky.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (sky cloud layers)", path);
+        }
+    }
     { /* optional external-emittance table (osk/emittance.h, osk-emittance); HOST: OSK_EMITTANCE=path overrides */
         char path[512];
         snprintf(path, sizeof path, "%semittance.osk", A.cfg.data_root);
@@ -2701,6 +2791,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
 
     env_init_from_pak();
+    sky_init_from_pak(); /* T-SKY */
     emit_init_from_pak();
     if (!cfg->no_audio) audio_init();
 
@@ -2967,6 +3058,8 @@ const char *osk_app_hud_text(void) {
 void osk_app_shutdown(void) {
     for (u32 k = 0; k < 2; k++)
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
+    for (u32 i = 0; i < 16; i++) /* T-SKY cloud textures */
+        if (A.sky_cache[i].res) osk_res_release(A.sky_cache[i].res), A.sky_cache[i].res = 0;
     items_shutdown();
     combat_shutdown();
     app_chargen_shutdown(); /* after the body: the morphed meshes' last references */
@@ -2988,6 +3081,8 @@ void osk_app_shutdown(void) {
     free(A.col_mem);
     free(A.prof_mem);
     free(A.env_payload);
+    free(A.sky_payload); /* the renderer copied it (osk_gfx_set_sky_cloud_mesh) */
+    A.sky_payload = NULL;
     osk_world_emit_set(NULL, 0);
     free(s_emit_payload);
     s_emit_payload = NULL;

@@ -4,13 +4,21 @@
  * b lower) as a function of elevation, with the same curve as tools/oskview/shade.h sh_sky_weights, and
  * rings placed densely where the curve bends so the per-vertex gradient matches osk-view's per-pixel one.
  * It is drawn by osk_gfx_submit at the start of OSK_PASS_SKY (after every opaque pass, so early depth
- * rejects the covered pixels), on the far plane (z = w), depth test LESS_EQUAL, no depth write. */
+ * rejects the covered pixels), on the far plane (z = w), depth test LESS_EQUAL, no depth write.
+ *
+ * T-SKY cloud layers (osk/sky.h): with the OSKY payload set (osk_gfx_set_sky_cloud_mesh) the dome is drawn without
+ * clouds (sky_v/sky_f) and every layer of osk_gfx_set_sky_clouds follows as its own alpha-blended draw on its
+ * clouds.nif shape (skylayer_v/skylayer_f), in Skyrim's layer order. Without the payload the dome keeps the old
+ * fallback: two layers projected on a plane inside the dome pass (skycloud_v/f), which shows the dome textures'
+ * v seam as a wedge rising from the horizon (T-GLITCH "smoke column"). */
 #include <math.h>
 #include <string.h>
 
 #include "gfx_internal.h"
 #include "shaders/embed_shaders.h"
 #include "shaders/shader_abi.h"
+
+#include <osk/sky.h>
 
 #define SKY_SEGS 32
 /* ring elevations in degrees, bottom to top (sin(8.63 deg) = 0.15, sin(20.5 deg) = 0.35: curve knees) */
@@ -29,6 +37,21 @@ static OskGpuMesh s_dome;
 static int s_prog_plain = -1, s_prog_cloud = -1;
 static OskGpuTexture s_cloud[2];
 static GfxMem s_mem;
+
+/* T-SKY cloud layers */
+typedef struct SkyLayerGeo {
+    const void *vb;
+    const u16 *ib;
+    u32 index_count;
+    f32 uv_scale[2], uv_offset[2];
+} SkyLayerGeo;
+static int s_prog_layer = -1;
+static GfxMem s_cmem;
+static u32 s_clayers;                       /* 0 = no payload: fallback path */
+static SkyLayerGeo s_cgeo[OSK_SKY_MAX_LAYERS];
+static OskSkyCloudDraw s_cdraw[32];
+static u32 s_cdraw_count;
+static GfxSubDraw s_csub[32];               /* this frame's cloud draws (gfx_sky_cloud_draws) */
 
 static float smooth01(float x) { return x * x * (3.0f - 2.0f * x); }
 static float sat(float x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
@@ -95,6 +118,8 @@ int gfx_sky_init(void) {
         s_prog_plain = gfx_program_get("sky_v", "sky_f", GFX_VL_STATIC, GFX_BLEND_NONE);
     if (osk_shader_blob("skycloud_v", NULL) && osk_shader_blob("skycloud_f", NULL))
         s_prog_cloud = gfx_program_get("skycloud_v", "skycloud_f", GFX_VL_STATIC, GFX_BLEND_NONE);
+    if (osk_shader_blob("skylayer_v", NULL) && osk_shader_blob("skylayer_f", NULL))
+        s_prog_layer = gfx_program_get("skylayer_v", "skylayer_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
     if (s_prog_plain < 0) { GFX_LOGE("sky: sky_v/sky_f unavailable, sky pass disabled"); return 0; }
     s_dome = gfx_mesh_create_raw(base, (const u16 *)(base + ib_off), ni, GFX_VL_STATIC, s_prog_plain, 0,
                                  GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED, 0.0f);
@@ -108,7 +133,7 @@ int gfx_sky_init(void) {
 OskGpuMesh gfx_sky_mesh(int *program) {
     GfxMeshObj *m = gfx_mesh_get(s_dome);
     if (!m) return 0;
-    int clouds = s_prog_cloud >= 0 && s_cloud[0] && s_cloud[1];
+    int clouds = !s_clayers && s_prog_cloud >= 0 && s_cloud[0] && s_cloud[1]; /* planar fallback */
     *program = clouds ? s_prog_cloud : s_prog_plain;
     m->subs[0].diffuse = clouds ? s_cloud[0] : 0;
     m->subs[0].layer[0] = clouds ? s_cloud[1] : 0;
@@ -118,4 +143,90 @@ OskGpuMesh gfx_sky_mesh(int *program) {
 void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1) {
     s_cloud[0] = cloud0;
     s_cloud[1] = cloud1;
+}
+
+/* ---- T-SKY cloud layers ------------------------------------------------------------------------------------- */
+
+int osk_gfx_set_sky_cloud_mesh(const void *payload, u32 size) {
+    if (s_cmem.ptr) gfx_mem_free_deferred(&s_cmem);
+    memset(&s_cmem, 0, sizeof s_cmem);
+    s_clayers = 0;
+    if (!payload) return 0;
+    int v = osk_sky_validate(payload, size);
+    if (v < 0) { GFX_LOGE("sky: invalid OSKY cloud payload (%d), planar fallback", v); return -1; }
+    if (s_prog_layer < 0) { GFX_LOGE("sky: skylayer_v/skylayer_f unavailable, planar fallback"); return -2; }
+    const OskSkyHeader *h = (const OskSkyHeader *)payload;
+    const u32 vbytes = h->vertex_count * OSK_SKY_VERTEX_STRIDE, ioff = (vbytes + 15) & ~15u;
+    if (gfx_mem_alloc(ioff + h->index_count * 2u + 16u, 16, GFX_POOL_CDRAM, &s_cmem) < 0) {
+        memset(&s_cmem, 0, sizeof s_cmem);
+        GFX_LOGE("sky: no GPU memory for the cloud layers, planar fallback");
+        return -3;
+    }
+    u8 *dst = (u8 *)s_cmem.ptr;
+    memcpy(dst, (const u8 *)payload + h->vertex_offset, vbytes);
+    memcpy(dst + ioff, (const u8 *)payload + h->index_offset, h->index_count * 2u);
+    const OskSkyLayer *l = (const OskSkyLayer *)((const u8 *)payload + h->layer_offset);
+    u32 tris = 0;
+    for (u32 i = 0; i < h->layer_count; i++) {
+        SkyLayerGeo *g = &s_cgeo[i];
+        g->vb = dst + (size_t)l[i].vertex_first * OSK_SKY_VERTEX_STRIDE;
+        g->ib = (const u16 *)(dst + ioff) + l[i].index_first;
+        g->index_count = l[i].index_count;
+        g->uv_scale[0] = l[i].uv_scale[0]; g->uv_scale[1] = l[i].uv_scale[1];
+        g->uv_offset[0] = l[i].uv_offset[0]; g->uv_offset[1] = l[i].uv_offset[1];
+        tris += l[i].index_count / 3;
+    }
+    s_clayers = h->layer_count;
+    GFX_LOGI("sky: %u cloud layers (clouds.nif shapes), %u verts %u tris", s_clayers, h->vertex_count, tris);
+    return 0;
+}
+
+void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count) {
+    if (count > 32) count = 32;
+    if (count && layers) memcpy(s_cdraw, layers, count * sizeof *layers);
+    s_cdraw_count = layers ? count : 0;
+}
+
+/* This frame's cloud draws in order (material blocks from the frame ring). The colour grade (affine rows G | g) is
+ * folded per layer: graded(t * K) = G (t * K) + g, and for a grey texel t = (s, s, s) that is s * (G K) + g, so the
+ * fragment program is tex * (G K, alpha) + (g, 0): exact for the grey cloud textures, a per-channel approximation of
+ * the grade for tinted texels. */
+u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
+    *out = s_csub;
+    if (!s_clayers || s_prog_layer < 0) return 0;
+    static const f32 k_id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    const f32(*G)[4] = view->env_valid ? (const f32(*)[4])view->grade : k_id;
+    u32 n = 0;
+    for (u32 i = 0; i < s_cdraw_count; i++) {
+        const OskSkyCloudDraw *c = &s_cdraw[i];
+        if (c->layer >= s_clayers || !c->texture || !(c->alpha > 1.0f / 255.0f)) continue;
+        const SkyLayerGeo *g = &s_cgeo[c->layer];
+        if (!g->index_count) continue;
+        OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+        if (!mb) break;
+        memset(mb, 0, sizeof *mb);
+        f32 a = c->alpha > 1.0f ? 1.0f : c->alpha;
+        for (int r = 0; r < 3; r++) {
+            mb->v[OSK_M_EMIT][r] = G[r][0] * c->color[0] + G[r][1] * c->color[1] + G[r][2] * c->color[2];
+            mb->v[OSK_M_EXTRA0][r] = G[r][3];
+        }
+        mb->v[OSK_M_EMIT][3] = a;
+        mb->v[OSK_M_UV][0] = g->uv_scale[0];
+        mb->v[OSK_M_UV][1] = g->uv_scale[1];
+        mb->v[OSK_M_UV][2] = g->uv_offset[0] + c->scroll[0];
+        mb->v[OSK_M_UV][3] = g->uv_offset[1] + c->scroll[1];
+        GfxSubDraw *d = &s_csub[n++];
+        memset(d, 0, sizeof *d);
+        d->vb = g->vb;
+        d->ib = g->ib;
+        d->index_count = g->index_count;
+        d->program = (s16)s_prog_layer;
+        d->program_pl = d->program_pal = -1;
+        d->state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
+        d->diffuse = c->texture;
+        d->mat_ub = mb;
+        d->mat_slot = GFX_MAT_SLOT_NONE;
+        d->sphere[3] = -1.0f;
+    }
+    return n;
 }
