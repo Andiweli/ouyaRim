@@ -820,6 +820,17 @@ static void env_init_from_pak(void) {
         OSK_LOGW("app: env payload invalid, placeholder lighting");
         return;
     }
+    {   /* T-LIGHT A/B (docs/env/LIGHTING.md): "<data_root>light_off" (host: OSK_LIGHT_OFF=1) = pre-T-LIGHT lighting */
+        char path[512];
+        snprintf(path, sizeof path, "%slight_off", A.cfg.data_root ? A.cfg.data_root : "");
+        FILE *f = fopen(path, "rb");
+        int off = f != NULL;
+        if (f) fclose(f);
+        const char *ev = getenv("OSK_LIGHT_OFF");
+        if (ev && atoi(ev) != 0) off = 1;
+        osk_env_set_legacy_lighting(&A.env, off);
+        OSK_LOGI("app: T-LIGHT HDR sun scale + tonemap white + pivot %s", off ? "OFF (light_off)" : "on");
+    }
     osk_env_set_time(&A.env, A.cfg.start_hour, 0);
     osk_env_set_timescale(&A.env, A.cfg.timescale);
     osk_env_set_position(&A.env, A.cfg.spawn[0], A.cfg.spawn[1]);
@@ -835,6 +846,10 @@ static void env_init_from_pak(void) {
 
 void osk_app_set_time(f32 hour) {
     if (A.env_ok) osk_env_set_time(&A.env, hour, A.env_state.day);
+}
+
+void osk_app_force_weather_now(u32 id) {
+    if (A.env_ok && id) osk_env_force_weather(&A.env, id, 1);
 }
 
 void osk_app_force_weather(u32 id) {

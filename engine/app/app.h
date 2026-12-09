@@ -91,6 +91,7 @@ int osk_app_race_menu_open(void);
 /* Time of day / weather controls (no-ops without env.osk). */
 void osk_app_set_time(f32 hour);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */
+void osk_app_force_weather_now(u32 weather_form_id); /* T-LIGHT: like osk_app_force_weather, without a transition */
 /* Activates the door under the crosshair (same as pressing CROSS). Returns 1 if a transition started. */
 int osk_app_activate(void);
 /* Travel to a location through the loading state (fade, stream, place): interior_cell != 0 opens that

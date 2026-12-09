@@ -95,6 +95,8 @@ static void table(FILE *o, const OskEnvState *s) {
     row_vec(o, "light dir (x east, y north, z up)", s, [](const OskEnvState &v) -> const f32 * { return v.light_dir; });
     row_vec(o, "sun disc dir", s, [](const OskEnvState &v) -> const f32 * { return v.sun_dir; });
     row_rgb(o, "sunlight (directional)", s, [](const OskEnvState &v) -> const f32 * { return v.sunlight; });
+    row_vec(o, "sun colour x HDR scale (OSK_F_SUN_COLOR, 0..1 units)", s,
+            [](const OskEnvState &v) -> const f32 * { return v.sun_color; });
     row_rgb(o, "ambient mean (FrameView)", s, [](const OskEnvState &v) -> const f32 * { return v.ambient; });
     ambient_row(o, "ambient on floor (n=+Z)", s, 0, 0, 1);
     ambient_row(o, "ambient on ceiling (n=-Z)", s, 0, 0, -1);
@@ -118,9 +120,11 @@ static void table(FILE *o, const OskEnvState *s) {
     row_f(o, "imagespace contrast", "%.3f", s, [](const OskEnvState &v) { return v.image.contrast; });
     row_f(o, "tint amount", "%.3f", s, [](const OskEnvState &v) { return v.image.tint_amount; });
     row_vec(o, "tint colour (0..1)", s, [](const OskEnvState &v) -> const f32 * { return v.image.tint; });
-    row_f(o, "HDR sunlight scale (not applied)", "%.2f", s, [](const OskEnvState &v) { return v.image.sunlight_scale; });
+    row_f(o, "HDR sunlight scale (T-LIGHT: applied to the sun)", "%.2f", s, [](const OskEnvState &v) { return v.image.sunlight_scale; });
+    row_f(o, "HDR white (tonemap)", "%.2f", s, [](const OskEnvState &v) { return v.image.white; });
     row_f(o, "HDR sky scale (not applied)", "%.2f", s, [](const OskEnvState &v) { return v.image.sky_scale; });
     row_f(o, "grade pivot (estimate)", "%.3f", s, [](const OskEnvState &v) { return v.grade_avg_luma; });
+    row_f(o, "tonemap gain at the pivot", "%.3f", s, [](const OskEnvState &v) { return v.grade_tone; });
     row_vec(o, "grade of mid grey 0.5", s, [](const OskEnvState &v) -> const f32 * {
         static f32 out[4][3];
         static int n = 0;

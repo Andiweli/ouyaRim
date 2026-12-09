@@ -106,10 +106,11 @@ static inline void tod_weights(float h, float w[4], float sr0 = 5.5f, float sr1 
 struct WeatherSetup {
     float hour = 12.f;
     // W2 parity with engine/env (E3 report items 2 and 3; the runtime is the reference, osk-view follows it):
-    float grade_mid = -1.f;    // contrast pivot; < 0 = engine/env's estimate 0.35 * (luma(ambient) + 0.35 * luma(sun))
-                               // (Skyrim uses the adapted average luminance, unknown on CPU). Was a fixed 0.5.
-    bool hdr_scale = false;    // multiply sun by the IMGS sunlight scale (x2.7 at noon). engine/env does not (no
-                               // tonemapper on Vita: x2.7 blows out), so the default is off; --hdr turns it on.
+    float grade_mid = -1.f;    // contrast pivot; < 0 = engine/env's estimate (T-LIGHT: 0.26 luma(ambient) + 0.33 luma(fog far);
+                               // --no-hdr: the pre-T-LIGHT 0.35 * (luma(ambient) + 0.35 * luma(sun))). Skyrim uses the
+                               // adapted average scene luminance, unknown on the CPU.
+    bool hdr_scale = true;     // T-LIGHT (engine/env default): sun * IMGS sunlight scale (x2.7 at noon) and the tonemap
+                               // white folded into the grade. --no-hdr = the pre-T-LIGHT model (engine light_off).
     bool use_dalc = true;      // directional ambient from DALC (else flat WTHR ambient colour)
     bool grade = true;
 };
@@ -172,13 +173,15 @@ static inline bool apply_weather(const EnvDump &env, const std::string &name, co
     }
     F.grade_on = ws.grade;
     float mid = ws.grade_mid;
-    if (mid < 0.f) { /* engine/env finish_grade: pivot from the unscaled sunlight and the mean ambient */
-        auto luma = [](V3 c) { return 0.2125f * c.x + 0.7154f * c.y + 0.0721f * c.z; };
+    auto luma = [](V3 c) { return 0.2125f * c.x + 0.7154f * c.y + 0.0721f * c.z; };
+    if (mid < 0.f) { /* engine/env finish_grade (exterior) */
         V3 amb = v3(F.ambient[0][3], F.ambient[1][3], F.ambient[2][3]);
-        V3 sun = col("sunlight", v3(1, 1, 1));
-        mid = 0.35f * (luma(amb) + 0.35f * luma(sun));
+        if (ws.hdr_scale) mid = 0.26f * luma(amb) + 0.33f * luma(F.fog_far);
+        else mid = 0.35f * (luma(amb) + 0.35f * luma(col("sunlight", v3(1, 1, 1))));
     }
-    sh_build_grade(F, is.sat, is.tint, is.tint_amount, is.bright, is.contrast, mid);
+    /* engine/env finish_grade: Skyrim's tonemap ratio (1 + L / white) / (1 + L) at the pivot, folded into brightness */
+    float tone = (ws.hdr_scale && is.white > 0.05f) ? (1.f + mid / is.white) / (1.f + mid) : 1.f;
+    sh_build_grade(F, is.sat, is.tint, is.tint_amount, is.bright * tone, is.contrast, mid);
     if (log) {
         char b[512];
         std::snprintf(b, sizeof b,

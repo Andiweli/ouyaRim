@@ -330,6 +330,36 @@ static void test_ambient_and_grade(OskEnv &e) {
         for (int c = 0; c < 4; c++) CHECK_NEAR(s.grade[r][c], r == c ? 1.0 : 0.0, 1e-5);
 }
 
+// T-LIGHT: sun * imagespace sunlight scale, tonemap white folded into the grade, calibrated exterior pivot; A/B legacy.
+static void test_hdr_light(OskEnv &e) {
+    auto lu = [](const f32 *c) { return 0.2125 * c[0] + 0.7154 * c[1] + 0.0721 * c[2]; };
+    CHECK(osk_env_force_weather(&e, ID_CLEAR, 1) == OSK_OK);
+    OskEnvState s = at(e, 12.0f);
+    for (int c = 0; c < 3; c++) CHECK_NEAR(s.sun_color[c], s.sunlight[c] * 2.5, 1e-5);
+    const double pivot = 0.26 * lu(s.ambient) + 0.33 * lu(s.fog_far_color);
+    CHECK_NEAR(s.grade_avg_luma, pivot, 1e-5);
+    const double tone = (1.0 + pivot / 0.9) / (1.0 + pivot);
+    CHECK_NEAR(s.grade_tone, tone, 1e-5);
+    // grey 0.5 through saturation (no effect on grey), tint 0.4 x (0.9, 0.8, 0.7), brightness 1.2, contrast 1.3
+    const double tint[3] = {0.9, 0.8, 0.7};
+    for (int c = 0; c < 3; c++) {
+        const double g = 0.5 * (s.grade[c][0] + s.grade[c][1] + s.grade[c][2]) + s.grade[c][3];
+        const double want = 1.3 * 1.2 * tone * (0.6 * 0.5 + 0.4 * tint[c] * 0.5) + (1.0 - 1.3) * pivot;
+        CHECK_NEAR(g, want, 1e-4);
+    }
+    OskFrameView v;
+    std::memset(&v, 0, sizeof v);
+    osk_env_apply_frame_view(&s, &v);
+    CHECK(v.sun_color[0] == s.sun_color[0] && v.sun_color[2] == s.sun_color[2]);
+    // A/B: legacy = unscaled sun, old pivot, no tonemap gain
+    osk_env_set_legacy_lighting(&e, 1);
+    OskEnvState l = at(e, 12.0f);
+    for (int c = 0; c < 3; c++) CHECK(l.sun_color[c] == l.sunlight[c]);
+    CHECK(l.grade_tone == 1.0f);
+    CHECK_NEAR(l.grade_avg_luma, 0.35 * (lu(l.ambient) + 0.35 * lu(l.sunlight)), 1e-5);
+    osk_env_set_legacy_lighting(&e, 0);
+}
+
 static void test_transition(OskEnv &e) {
     osk_env_set_timescale(&e, 3600.0f); // 1 real second = 1 game hour
     osk_env_force_weather(&e, ID_CLEAR, 1);
@@ -449,7 +479,8 @@ static void test_interior(OskEnv &e) {
     OskFrameView v;
     std::memset(&v, 0, sizeof v);
     osk_env_apply_frame_view(&s, &v);
-    CHECK(v.fog_far == 2222.0f && v.time_of_day == 12.0f && v.sun_color[0] == s.sunlight[0]);
+    CHECK(v.fog_far == 2222.0f && v.time_of_day == 12.0f && v.sun_color[0] == s.sun_color[0]);
+    CHECK(s.sun_color[0] == s.sunlight[0]); // the test cell has no imagespace: sunlight scale 1
 }
 
 int main() {
@@ -471,6 +502,7 @@ int main() {
     test_continuity(e);
     test_sun(e);
     test_ambient_and_grade(e);
+    test_hdr_light(e);
     test_transition(e);
     test_selection(p);
     test_interior(e);

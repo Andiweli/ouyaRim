@@ -1048,8 +1048,8 @@ int main(int argc, char **argv) {
         else if (a == "--hour") { ws.hour = (float)atof(next()); have_hour = true; }
         else if (a == "--sun") { std::sscanf(next(), "%f,%f,%f", &sun.x, &sun.y, &sun.z); have_sun = true; }
         else if (a == "--no-grade") ws.grade = false;
-        else if (a == "--no-hdr") ws.hdr_scale = false;  // default since W2 (engine/env parity)
-        else if (a == "--hdr") ws.hdr_scale = true;
+        else if (a == "--no-hdr") ws.hdr_scale = false;  // pre-T-LIGHT model (engine/env light_off)
+        else if (a == "--hdr") ws.hdr_scale = true;      // default since T-LIGHT (engine/env parity)
         else if (a == "--flat-ambient") ws.use_dalc = false;
         else if (a == "--grade-mid") ws.grade_mid = (float)atof(next());
         else if (a == "--eye") eye = (float)atof(next());
@@ -1166,6 +1166,22 @@ int main(int argc, char **argv) {
 
     std::vector<u8> px((size_t)fb.w * fb.h * 3);
     for (size_t i = 0; i < px.size(); i++) { float v = sat(fb.rgb[i]); px[i] = (u8)(v * 255.f + 0.5f); }
+    if (vw.opt.stats) { /* T-LIGHT: frame luminance before the 8-bit clip (with --no-grade: Skyrim's adapted scene
+                           luminance, the contrast pivot; engine/env estimates it on the CPU) */
+        double sum = 0;
+        size_t over = 0, n = (size_t)fb.w * fb.h;
+        for (size_t i = 0; i < n; i++) {
+            const float *p = &fb.rgb[i * 3];
+            float l = 0.2125f * p[0] + 0.7154f * p[1] + 0.0721f * p[2];
+            sum += l;
+            over += (p[0] > 1.f || p[1] > 1.f || p[2] > 1.f);
+        }
+        auto lu = [](V3 c) { return 0.2125f * c.x + 0.7154f * c.y + 0.0721f * c.z; };
+        std::printf("frame luma mean %.4f, pixels with a channel > 1: %.2f%% | luma ambient %.4f sun %.4f sun.z %.3f fog far %.4f\n",
+                    sum / (double)n, 100.0 * (double)over / (double)n,
+                    lu(v3(vw.F.ambient[0][3], vw.F.ambient[1][3], vw.F.ambient[2][3])), lu(vw.F.sun_color), vw.F.sun_dir.z,
+                    lu(vw.F.fog_far));
+    }
     png_write(out.c_str(), fb.w, fb.h, px.data());
     std::printf("cam (%.0f %.0f %.0f) cell (%d,%d) yaw %.1f pitch %.1f fov %.1f | cells %d refs %d tris %llu drawn %llu px %llu | "
                 "missing mesh %llu tex %llu | translucent draws %llu skipped %llu nm-tier draws %llu | %.0f ms -> %s\n",

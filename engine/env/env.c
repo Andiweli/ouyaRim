@@ -279,21 +279,44 @@ static void finish_fog(OskEnvState *s)
     s->fog_params[3] = s->fog_max;
 }
 
-/* Affine form of Skyrim's cinematic pass: saturation, tint, brightness, contrast. */
-static void finish_grade(OskEnvState *s)
+/* T-LIGHT: Skyrim's directional light is the weather/cell colour times the imagespace HDR sunlight scale
+ * (2.70 at a clear noon). Sun, soft light, specular and the eye glint all use it (OSK_F_SUN_COLOR). */
+static void finish_light(OskEnvState *s, int legacy)
+{
+    const f32 k = legacy ? 1.0f : s->image.sunlight_scale;
+    for (int c = 0; c < 3; c++) s->sun_color[c] = s->sunlight[c] * k;
+}
+
+/* Affine form of Skyrim's HDR tonemap + cinematic pass (imagespace002 PS #15, docs/env/LIGHTING.md):
+ *   c = scene * Ld(L)/L, Ld = L (1 + L / white) / (1 + L)     (eye adaptation settled: Avg.y / Avg.x = 1)
+ *   c = lerp(luma, c, saturation); c = lerp(c, luma * tint, tint amount)
+ *   c = lerp(pivot, c * brightness, contrast), pivot = adapted scene luminance before the tonemap
+ * The per-pixel tonemap ratio is folded in at the pivot luminance (shipped white 0.85..1.08: ratio 0.96..1.09 for
+ * L <= 1, 0.99..1.05 at the pivot). The pivot is a CPU estimate. */
+static void finish_grade(OskEnvState *s, int legacy)
 {
     static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
     const OskEnvImageParams *p = &s->image;
-    /* contrast pivot: estimated average scene luminance (mean albedo 0.35) */
-    f32 pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sunlight));
+    f32 pivot, tone = 1.0f;
+    if (legacy) {
+        pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sunlight));
+    } else {
+        /* Exteriors: least-squares fit of the mean frame luminance before grading (osk-view --hdr --no-grade --stats,
+         * 6 views x 6 weathers x 8 hours, HOST; the sun term came out ~0 and was dropped). Interiors: the old
+         * estimate with the scaled directional light (point lights, which dominate many interiors, are not in it). */
+        if (s->interior) pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sun_color));
+        else pivot = 0.26f * luma(s->ambient) + 0.33f * luma(s->fog_far_color);
+        if (p->white > 0.05f) tone = (1.0f + pivot / p->white) / (1.0f + pivot);
+    }
     s->grade_avg_luma = pivot;
+    s->grade_tone = tone;
     f32 sat[3][3], tint[3][3];
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 3; c++) {
             sat[r][c] = (r == c ? p->saturation : 0.0f) + (1.0f - p->saturation) * w[c];
             tint[r][c] = (r == c ? 1.0f - p->tint_amount : 0.0f) + p->tint_amount * p->tint[r] * w[c];
         }
-    const f32 gain = p->contrast * p->brightness;
+    const f32 gain = p->contrast * p->brightness * tone;
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++)
             s->grade[r][c] = gain * (tint[r][0] * sat[0][c] + tint[r][1] * sat[1][c] + tint[r][2] * sat[2][c]);
@@ -543,14 +566,15 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
         }
     }
     finish_fog(s);
-    finish_grade(s);
+    finish_light(s, env->legacy_lighting);
+    finish_grade(s, env->legacy_lighting);
 }
 
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
 {
     for (int i = 0; i < 3; i++) {
         v->sun_dir[i] = s->light_dir[i];
-        v->sun_color[i] = s->sunlight[i];
+        v->sun_color[i] = s->sun_color[i];
         v->ambient_color[i] = s->ambient[i];
         v->fog_color[i] = s->fog_far_color[i];
     }
@@ -716,6 +740,8 @@ void osk_env_set_time(OskEnv *env, f32 hour, u32 day)
     env->hour = h < 0 ? h + 24.0f : h;
     env->day = day;
 }
+
+void osk_env_set_legacy_lighting(OskEnv *env, int legacy) { env->legacy_lighting = legacy ? 1 : 0; }
 
 void osk_env_set_timescale(OskEnv *env, f32 timescale) { env->timescale = timescale < 0 ? 0 : timescale; }
 

@@ -19,6 +19,7 @@ values, not measurements from the PC game: see WEATHER_NOTES.md for what is veri
 | light dir (x east, y north, z up) | 0.977, -0.197, 0.077 | 0.264, -0.254, 0.931 | -0.898, -0.207, 0.389 | -0.423, -0.247, 0.872 |
 | sun disc dir | 0.977, -0.197, 0.077 | 0.264, -0.254, 0.931 | -0.898, -0.207, 0.389 | -0.423, -0.247, -0.872 |
 | sunlight (directional) | 44,98,149 | 163,150,135 | 160,106,80 | 5,94,165 |
+| sun colour x HDR scale (OSK_F_SUN_COLOR, 0..1 units) | 0.355, 0.786, 1.198 | 1.726, 1.588, 1.429 | 1.418, 0.934, 0.707 | 0.039, 0.737, 1.294 |
 | ambient mean (FrameView) | 72,95,111 | 112,151,162 | 124,130,137 | 55,83,100 |
 | ambient on floor (n=+Z) | 91,123,144 | 169,193,205 | 159,156,160 | 66,105,129 |
 | ambient on ceiling (n=-Z) | 54,66,77 | 55,108,120 | 88,103,114 | 45,60,70 |
@@ -42,10 +43,12 @@ values, not measurements from the PC game: see WEATHER_NOTES.md for what is veri
 | imagespace contrast | 1.417 | 1.250 | 1.339 | 1.450 |
 | tint amount | 0.716 | 0.420 | 0.447 | 0.800 |
 | tint colour (0..1) | 0.611, 0.598, 0.483 | 0.894, 0.839, 0.773 | 0.887, 0.557, 0.466 | 0.514, 0.529, 0.518 |
-| HDR sunlight scale (not applied) | 2.04 | 2.70 | 2.26 | 2.00 |
+| HDR sunlight scale (T-LIGHT: applied to the sun) | 2.04 | 2.70 | 2.26 | 2.00 |
+| HDR white (tonemap) | 0.94 | 1.00 | 0.91 | 0.93 |
 | HDR sky scale (not applied) | 0.03 | 0.23 | 0.09 | 0.02 |
-| grade pivot (estimate) | 0.168 | 0.269 | 0.233 | 0.146 |
-| grade of mid grey 0.5 | 0.512, 0.505, 0.438 | 0.551, 0.536, 0.518 | 0.630, 0.520, 0.490 | 0.444, 0.454, 0.446 |
+| grade pivot (estimate) | 0.157 | 0.393 | 0.256 | 0.111 |
+| tonemap gain at the pivot | 1.009 | 1.000 | 1.020 | 1.008 |
+| grade of mid grey 0.5 | 0.522, 0.515, 0.447 | 0.520, 0.505, 0.487 | 0.636, 0.524, 0.493 | 0.464, 0.474, 0.466 |
 
 Clouds (up to 8, most opaque first; layer number is Skyrim's draw order):
 
@@ -64,6 +67,7 @@ Clouds (up to 8, most opaque first; layer number is Skyrim's draw order):
 | light dir (x east, y north, z up) | 0.977, -0.197, 0.077 | 0.264, -0.254, 0.931 | -0.898, -0.207, 0.389 | -0.423, -0.247, 0.872 |
 | sun disc dir | 0.977, -0.197, 0.077 | 0.264, -0.254, 0.931 | -0.898, -0.207, 0.389 | -0.423, -0.247, -0.872 |
 | sunlight (directional) | 53,100,118 | 177,155,150 | 162,99,82 | 28,94,121 |
+| sun colour x HDR scale (OSK_F_SUN_COLOR, 0..1 units) | 0.378, 0.710, 0.833 | 1.874, 1.641, 1.588 | 1.658, 1.014, 0.835 | 0.176, 0.590, 0.759 |
 | ambient mean (FrameView) | 86,107,112 | 123,146,142 | 123,126,128 | 75,99,108 |
 | ambient on floor (n=+Z) | 114,149,168 | 174,195,187 | 150,156,159 | 98,139,165 |
 | ambient on ceiling (n=-Z) | 58,65,56 | 72,96,97 | 95,97,97 | 52,59,51 |
@@ -87,10 +91,12 @@ Clouds (up to 8, most opaque first; layer number is Skyrim's draw order):
 | imagespace contrast | 1.452 | 1.300 | 1.362 | 1.475 |
 | tint amount | 0.732 | 0.562 | 0.507 | 0.785 |
 | tint colour (0..1) | 0.663, 0.701, 0.738 | 0.882, 0.808, 0.718 | 0.541, 0.606, 0.481 | 0.639, 0.686, 0.714 |
-| HDR sunlight scale (not applied) | 1.81 | 2.70 | 2.61 | 1.60 |
+| HDR sunlight scale (T-LIGHT: applied to the sun) | 1.81 | 2.70 | 2.61 | 1.60 |
+| HDR white (tonemap) | 0.93 | 1.05 | 0.92 | 0.94 |
 | HDR sky scale (not applied) | 0.04 | 0.19 | 0.20 | 0.00 |
-| grade pivot (estimate) | 0.185 | 0.269 | 0.226 | 0.169 |
-| grade of mid grey 0.5 | 0.478, 0.499, 0.519 | 0.602, 0.571, 0.534 | 0.506, 0.531, 0.483 | 0.448, 0.475, 0.491 |
+| grade pivot (estimate) | 0.163 | 0.362 | 0.270 | 0.128 |
+| tonemap gain at the pivot | 1.011 | 0.987 | 1.019 | 1.008 |
+| grade of mid grey 0.5 | 0.494, 0.515, 0.535 | 0.566, 0.535, 0.499 | 0.501, 0.527, 0.477 | 0.472, 0.499, 0.515 |
 
 ## SkyrimFog (000C821E)
 
@@ -100,6 +106,7 @@ Clouds (up to 8, most opaque first; layer number is Skyrim's draw order):
 | light dir (x east, y north, z up) | 0.977, -0.197, 0.077 | 0.264, -0.254, 0.931 | -0.898, -0.207, 0.389 | -0.423, -0.247, 0.872 |
 | sun disc dir | 0.977, -0.197, 0.077 | 0.264, -0.254, 0.931 | -0.898, -0.207, 0.389 | -0.423, -0.247, -0.872 |
 | sunlight (directional) | 104,132,145 | 201,217,233 | 178,191,197 | 71,115,141 |
+| sun colour x HDR scale (OSK_F_SUN_COLOR, 0..1 units) | 0.433, 0.551, 0.604 | 0.473, 0.511, 0.548 | 0.496, 0.533, 0.548 | 0.320, 0.519, 0.636 |
 | ambient mean (FrameView) | 83,92,96 | 113,123,127 | 108,111,112 | 69,79,84 |
 | ambient on floor (n=+Z) | 106,120,128 | 181,183,186 | 191,191,190 | 79,97,106 |
 | ambient on ceiling (n=-Z) | 60,63,64 | 45,63,67 | 24,32,34 | 58,61,62 |
@@ -123,10 +130,12 @@ Clouds (up to 8, most opaque first; layer number is Skyrim's draw order):
 | imagespace contrast | 1.275 | 1.280 | 1.387 | 1.275 |
 | tint amount | 0.756 | 0.725 | 0.769 | 0.750 |
 | tint colour (0..1) | 0.605, 0.693, 0.716 | 0.659, 0.757, 0.729 | 0.586, 0.635, 0.705 | 0.596, 0.686, 0.714 |
-| HDR sunlight scale (not applied) | 1.06 | 0.60 | 0.71 | 1.15 |
+| HDR sunlight scale (T-LIGHT: applied to the sun) | 1.06 | 0.60 | 0.71 | 1.15 |
+| HDR white (tonemap) | 0.92 | 0.88 | 0.88 | 0.93 |
 | HDR sky scale (not applied) | 0.04 | 0.38 | 0.24 | 0.00 |
-| grade pivot (estimate) | 0.185 | 0.269 | 0.243 | 0.158 |
-| grade of mid grey 0.5 | 0.396, 0.439, 0.450 | 0.454, 0.505, 0.491 | 0.384, 0.410, 0.448 | 0.401, 0.444, 0.457 |
+| grade pivot (estimate) | 0.213 | 0.354 | 0.305 | 0.172 |
+| tonemap gain at the pivot | 1.015 | 1.037 | 1.033 | 1.012 |
+| grade of mid grey 0.5 | 0.396, 0.439, 0.450 | 0.450, 0.502, 0.488 | 0.376, 0.403, 0.442 | 0.402, 0.446, 0.459 |
 
 ## Interiors
 

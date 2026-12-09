@@ -1,0 +1,105 @@
+# Scene lighting composition vs Skyrim LE (T-LIGHT, 2026-12-09)
+
+Goal: exterior and interior lighting that matches Skyrim LE on PC. Runtime: `engine/env/env.c` (`finish_light`,
+`finish_grade`). Shaders are unchanged: every change is in per-frame uniforms (`OSK_F_SUN_COLOR`, `OSK_F_GRADE`).
+
+Evidence tags as in WEATHER_NOTES.md: **[DIS]** Skyrim LE's own shaders, disassembled locally (imagespace002.fxp
+from `Skyrim - Shaders.bsa` and the runtime-captured adapt pass in `~/Skyrim-Vita/local/shaders`; tools:
+`osk-bsa extract-prefix`, `shaderinfo --dis`), **[D]** the user's Skyrim.esm, **[INF]** inference, **[HOST]**
+measured with osk-view. Only formulas were reconstructed. Nothing was copied from OpenSKY or another engine.
+
+## 1. What Skyrim does per pixel
+
+1. **Lighting pass (HDR target)** [DIS, SKYRIM_RENDERING.md §1]:
+   `scene = albedo * (DALC(n) + emit + DirLightColor * sat(n.L) [+ soft, rim, points]) * vc (+ specular)`, then the
+   fog lerp. DALC = the weather's directional ambient (or the cell's XCLL / LGTM).
+2. **DirLightColor = weather (or cell) directional colour * imagespace HDR sunlight scale** [INF, consistent with the
+   field name and the HDR pipeline; 2.70 for SkyrimClear at noon, 1.5 in FarmInteriorIS, 0.6 in SkyrimFog].
+3. **HDR tonemap + cinematic** (imagespace002 PS #15, 37 instructions) [DIS]:
+   ```
+   k  = Avg.y / Avg.x                       Avg = the adapt texture (both channels in ColorRange units)
+   L  = luma(scene)                         Rec.709 weights 0.2125 0.7154 0.0721
+   Ld = kL (1 + kL / Param.y) / (1 + kL)    Reinhard with a white point
+   c  = scene * Ld / L + bloom * sat(Param.x - Ld)
+   c  = lerp(luma(c), c, Cinematic.x)       saturation
+   c  = lerp(c, luma(c) * Tint.rgb, Tint.a) tint
+   c  = lerp(Avg.x, c * Cinematic.w, Cinematic.z)   brightness, then contrast around the ADAPTED luminance
+   c  = lerp(c, Fade.rgb, Fade.a)           IMAD fade
+   ```
+4. **Eye adaptation** (runtime adapt pass, 83 instructions) [DIS]: blurs the downsampled scene luminance into one
+   value `L_avg`, then moves BOTH channels of the adapt texture towards `L_avg`:
+   `adapt.xy += sign(d) * min(|d|, max(|d * rate.xy|, 1/256))`, with two rates from `Param.zw`. When the scene is
+   steady both channels equal `L_avg`, so **k = 1**: Skyrim has no steady-state exposure normalisation. Adaptation
+   only produces the transient flash or dim when the scene brightness changes (stepping outdoors), because the two
+   channels converge at different speeds.
+5. **Data** [D]: IMGS `white` is 0.85 to 1.08 in every shipped imagespace (71 of 271 are exactly 1.00).
+   `Param.x` behaves as "receive bloom threshold" (pixels below it receive bloom), so `Param.y` is taken to be IMGS
+   `white` [INF]. With white ≈ 1, `Ld ≈ L`, so Skyrim's tonemap is close to the identity at steady state: the HDR sun
+   scale shows almost 1:1 in the final image.
+
+## 2. Root causes (before T-LIGHT)
+
+| # | finding | evidence |
+|---|---|---|
+| 1 | **The sun was not multiplied by the HDR sunlight scale.** Sun, soft light, specular, eye glint, water sun and lit effects were 2.0 to 2.7x too weak against the ambient (an earlier note held that "×2.7 blows out without a tonemapper"; the tonemap is ≈ identity, so Skyrim does not compress it either). | [DIS] §1.3-1.5, [HOST] §4 |
+| 2 | **The DALC colours are read correctly; the cyan is in the data.** SkyrimClear DALC #1 (day) X+ = (108,146,164), Z- = (191,214,221): channel order RGB (sky rows are blue-highest), 4 DALC = sunrise/day/sunset/night (#2 is the only warm one, #3 the darkest), specular all 0, fresnel 1.0 (unused). In Skyrim, too, sky-lit shade is cyan-blue. It looked cyan everywhere here only because the 2.7x warm sun was missing. | [D] raw record dump |
+| 3 | **Contrast pivot too low once the sun is scaled.** The pivot is Skyrim's adapted scene luminance (pre-tonemap). The old CPU estimate `0.35 (luma(amb) + 0.35 luma(sun))` assumed an unscaled sun. | [DIS] §1.3, [HOST] §3 |
+| 4 | Tonemap white not folded in (≤ 3 % at the pivot). | [DIS] §1.3 |
+
+Not causes: the axis flip of DALC (physically right: the brighter Z- colour lights up-facing surfaces, WEATHER_NOTES),
+the time-of-day column order, the cinematic matrix (exact, SKYRIM_RENDERING.md "Colour grade matrix").
+
+## 3. What the engine does now
+
+- `OskEnvState.sun_color = sunlight * image.sunlight_scale` → `OskFrameView.sun_color` → `OSK_F_SUN_COLOR`
+  (exteriors: blended over time of day and weather transitions like every imagespace field; interiors: the cell's
+  XCIM imagespace, neutral 1.0 without one). `sunlight` stays the raw record colour.
+- `finish_grade`: `gain = contrast * brightness * tone`, offset `(1 - contrast) * pivot`, with
+  - `tone = (1 + pivot / white) / (1 + pivot)`: Skyrim's per-pixel tonemap ratio taken at the pivot (0.99 to
+    1.05 there). Per pixel the ratio stays within 0.96 to 1.09 for L ≤ 1 with the shipped whites, so the error of
+    one scalar is at most about 4 % (white 0.85, sunlit highlights).
+  - pivot (CPU estimate of the adapted luminance):
+    - exteriors `0.26 luma(ambient mean) + 0.33 luma(fog far colour)`. This is a least-squares fit to the mean frame
+      luminance before grading from `osk-view --hdr --no-grade --stats`: 6 views × 6 weathers × 8 hours = 288 frames,
+      HOST. RMS error 0.051, relative RMS 19 %, against 30 % for the old formula with the scaled sun. The per-hour
+      means track within 0.02 (table below). The remaining spread is between views (sky vs ground in frame), which
+      Skyrim's measured adaptation follows and a CPU estimate cannot.
+    - interiors `0.35 (luma(ambient) + 0.35 luma(sun_color))` (no host renderer for interiors, so not
+      calibrated; point lights are not in it).
+- Effects, water, sky, HUD: no shader change. Lit effects and water use `OSK_F_SUN_COLOR`, so they get Skyrim's
+  scaled sun as well. The sky and clouds take only the grade. The HUD is not graded.
+- Not modelled: bloom, eye-adaptation transients (k ≠ 1 while adapting), sun shadows (the engine has none, so
+  surfaces that Skyrim shadows stay sunlit), HDR "sky scale" (it cannot be a multiplier on the sky colour: 0.23 at
+  noon would make the sky nearly black. Probably the sky's weight in adaptation or bloom [INF]).
+
+Per-hour mean of the 288 calibration frames [HOST]:
+
+| hour | measured | T-LIGHT pivot | old formula (scaled sun) |
+|---|---|---|---|
+| 2 | 0.167 | 0.136 | 0.175 |
+| 7 | 0.225 | 0.234 | 0.246 |
+| 9 | 0.314 | 0.329 | 0.313 |
+| 12 | 0.368 | 0.368 | 0.339 |
+| 15 | 0.361 | 0.367 | 0.339 |
+| 17.5 | 0.290 | 0.293 | 0.290 |
+| 19 | 0.222 | 0.215 | 0.235 |
+| 22 | 0.152 | 0.134 | 0.175 |
+
+## 4. A/B and tools
+
+- Vita: `<pak folder>light_off` (default `ux0:data/opensk/light_off`; with data_root.txt the redirected folder).
+  Host: `OSK_LIGHT_OFF=1`. Restores the pre-T-LIGHT model (`osk_env_set_legacy_lighting`). Logged at boot:
+  `app: T-LIGHT HDR sun scale + tonemap white + pivot on|OFF (light_off)`.
+- osk-view mirrors the engine: `--hdr` is now the default and `--no-hdr` gives the legacy model. `--stats` prints
+  `frame luma mean` (before the 8-bit clip, so with `--no-grade` it is the adapted luminance), the share of pixels
+  with a channel > 1, and the luma of ambient, sun and fog far.
+- Routes: `weather 0x... instant` switches the weather without a transition (Skyrim `fw`), which static A/B views need.
+
+## 5. Open
+
+- HARDWARE look. PC side-by-side captures (VALIDATION.md) to confirm the [INF] items: DirLightColor scaling, Param.y
+  = white, interior sun scale.
+- A measured adapted luminance (e.g. a 32×18 CPU read of the previous frame, inverted through the grade) would
+  replace the pivot estimate. Vita3K's CPU framebuffer reads return black (VITA_AUTOMATION), so it can only be
+  validated on hardware.
+- Sun shadows (the largest remaining difference from Skyrim in the sun).

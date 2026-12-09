@@ -1181,3 +1181,21 @@ named new field/flag rather than changing existing layouts.
   - Data: rebuild meshes.osk with the current osk-mesh (the slice command takes about 1 s). Branch data:
     `~/OpenSK-Vita-data-fxanim/meshes.osk`.
   - Test: `test_oskc_matanim` (tests/matanim.cmake).
+
+- **Scene lighting (T-LIGHT, 2026-12-09; runtime only, no format or shader ABI layout change):** see docs/env/LIGHTING.md.
+  - `engine/env/env.h`: `OskEnvState.sun_color[3]` = `sunlight` × `image.sunlight_scale` (Skyrim's HDR DirLightColor);
+    `OskEnvState.grade_tone` (tonemap ratio `(1 + pivot / white) / (1 + pivot)`, folded into `grade`); `grade_avg_luma`
+    is now the calibrated pivot (exteriors `0.26 luma(ambient) + 0.33 luma(fog far)`, interiors
+    `0.35 (luma(ambient) + 0.35 luma(sun_color))`). `OskEnv.legacy_lighting` + `osk_env_set_legacy_lighting(env, 1)` =
+    pre-T-LIGHT model (sun unscaled, old pivot, no tonemap gain). `sunlight` keeps the raw record colour.
+  - `osk_env_apply_frame_view`: `OskFrameView.sun_color` = `sun_color` (was `sunlight`), so **`OSK_F_SUN_COLOR` and the
+    per-draw `GFX_UV_SUN_COLOR` may exceed 1** (1.73 / 1.59 / 1.43 at a SkyrimClear noon; ≤ 2.7 in principle). Every program already treats it as a
+    half-precision HDR colour; the output clamp happens after the grade, as in Skyrim.
+  - App: A/B trigger `<pak folder>light_off` (Vita; `ux0:data/opensk/` unless data_root.txt redirects), host env
+    `OSK_LIGHT_OFF=1`. Boot log `app: T-LIGHT HDR sun scale + tonemap white + pivot on|OFF (light_off)`.
+    `osk_app_force_weather_now(id)` (app.h) forces a weather without a transition.
+  - Routes (`engine/app/route.c`, bench/routes/README.md): `weather 0x<id> instant` = switch at once (default keeps the
+    transition from the previous weather).
+  - osk-view: `--hdr` default (engine parity), `--no-hdr` = legacy; `--stats` adds `frame luma mean` (pre-clip),
+    pixels > 1, and the luma of ambient / sun / fog far.
+  - Tests: `env_test` `test_hdr_light` (scaled sun, pivot, tonemap gain, grade of grey, frame view, legacy A/B).
