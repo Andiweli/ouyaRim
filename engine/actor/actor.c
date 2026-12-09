@@ -266,7 +266,7 @@ enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
 typedef struct Reserve { u32 furn_ref; u8 marker; u32 actor_ref; } Reserve;
 
 typedef struct JobBatch {
-    u32 first, count;
+    u32 first, count;        /* T-CPU60: range of G.anim_list (slots with animation / palette work), not of slots */
     OskAnimPose *pa, *pb;
     u64 us;
     u32 animated, bones;
@@ -308,6 +308,7 @@ static struct {
     OskAnimMat34 *model_mem;
     OskAnimPose *poses;
     JobBatch batches[MAX_JOBS];
+    u16 *anim_list;          /* T-CPU60: this frame's slots with work, split evenly over the batches */
     u32 frame;
     OskActorStats stats;
     size_t tracked;
@@ -651,6 +652,14 @@ static int set_for(u64 skel_key, int load) {
 }
 
 /* ------------------------------------------------------------------ skin cache */
+/* T-CPU60 audit: every failure path dropped the raw skin block (allocated in skin_hdr_done) without freeing it, and slot
+ * eviction freed only the parsed tables: one leaked heap block per failed skin load */
+static void skin_fail(SkinSlot *s) {
+    if (s->raw) osk_heap_free(G.heap, s->raw);
+    s->raw = NULL;
+    s->state = SKIN_FAILED;
+}
+
 static void skin_parse(SkinSlot *s) {
     const u8 *raw = s->raw;
     u32 base = s->skin_off, n = s->skin_size;
@@ -661,7 +670,7 @@ static void skin_parse(SkinSlot *s) {
         sh->palette_index_offset < base || sh->palette_index_offset - base + 2u * sh->palette_index_count > n ||
         sh->palette_offset - base + 12u * sh->submesh_count > n || sh->inv_bind_offset - base + 48u * sh->bone_count > n ||
         sh->bone_name_offset - base + 4u * sh->bone_count > n) {
-        s->state = SKIN_FAILED;
+        skin_fail(s);
         return;
     }
     s->submesh_count = sh->submesh_count;
@@ -669,7 +678,7 @@ static void skin_parse(SkinSlot *s) {
     s->subs = (OskSkinSubmesh *)osk_heap_alloc(G.heap, sizeof(OskSkinSubmesh) * s->submesh_count, 4);
     s->entry_skel = (u16 *)osk_heap_alloc(G.heap, 2u * s->entries + 2, 4);
     s->entry_inv = (OskAnimMat34 *)osk_heap_alloc(G.heap, sizeof(OskAnimMat34) * s->entries + 4, 16);
-    if (!s->subs || !s->entry_skel || !s->entry_inv) { s->state = SKIN_FAILED; return; }
+    if (!s->subs || !s->entry_skel || !s->entry_inv) { skin_fail(s); return; }
     memcpy(s->subs, raw + (sh->palette_offset - base), sizeof(OskSkinSubmesh) * s->submesh_count);
     const u16 *mesh_bone = (const u16 *)(raw + (sh->palette_index_offset - base));
     const u32 *name_off = (const u32 *)(raw + (sh->bone_name_offset - base));
@@ -697,7 +706,7 @@ static void skin_data_done(void *user, OskStreamId id, OskResult r, void *dst, u
     SkinSlot *s = (SkinSlot *)user;
     (void)id; (void)dst; (void)size;
     if (s->state != SKIN_DATA) return;
-    if (r != OSK_OK) { s->state = SKIN_FAILED; return; }
+    if (r != OSK_OK) { skin_fail(s); return; }
     skin_parse(s);
 }
 
@@ -743,6 +752,7 @@ static s16 skin_acquire(u64 key, u8 set) {
                 if (s->subs) osk_heap_free(G.heap, s->subs);
                 if (s->entry_skel) osk_heap_free(G.heap, s->entry_skel);
                 if (s->entry_inv) osk_heap_free(G.heap, s->entry_inv);
+                if (s->raw) osk_heap_free(G.heap, s->raw);
                 memset(s, 0, sizeof *s);
                 free_i = (s16)i;
             }
@@ -1751,8 +1761,8 @@ static void anim_job(void *arg) {
     JobBatch *b = (JobBatch *)arg;
     u64 t0 = osk_time_us();
     b->animated = b->bones = 0;
-    for (u32 i = b->first; i < b->first + b->count; i++) {
-        Actor *a = &G.actors[i];
+    for (u32 k = b->first; k < b->first + b->count; k++) {
+        Actor *a = &G.actors[G.anim_list[k]];
         if (!a->active) continue;
         const AnimSet *S = &G.sets[a->set];
         if (a->anim_due) {
@@ -1945,7 +1955,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.model_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES * G.cfg.max_actors + 16);
     G.poses = (OskAnimPose *)malloc(sizeof(OskAnimPose) * 2 * MAX_JOBS + 16);
     G.scratch_model = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES + 16);
-    if (!G.heap_mem || !G.model_mem || !G.poses || !G.scratch_model) { OSK_LOGE("actor: out of memory"); return OSK_ERR_NOMEM; }
+    G.anim_list = (u16 *)malloc(sizeof(u16) * G.cfg.max_actors + 16);
+    if (!G.heap_mem || !G.model_mem || !G.poses || !G.scratch_model || !G.anim_list) { OSK_LOGE("actor: out of memory"); return OSK_ERR_NOMEM; }
     G.heap = osk_heap_create(G.heap_mem, SKIN_HEAP_BYTES);
     G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * (G.cfg.max_actors + 1) + sizeof(OskAnimPose) * 2 * MAX_JOBS;
     for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].model = G.model_mem + (size_t)i * MAX_BONES;
@@ -1998,7 +2009,7 @@ void osk_actors_shutdown(void) {
     furn_unload_all();
     for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
     if (G.nav_ok) osk_nav_shutdown();
-    free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.scratch_model); free(G.armor_map);
+    free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
 }
@@ -2151,18 +2162,25 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             }
         }
     }
-    /* animation + palettes: jobs over contiguous slot ranges */
+    /* animation + palettes: jobs over the slots that have work (T-CPU60: split by work, not by slot range: the few
+     * animated actors sit in the first slots and all landed in one batch; one batch of work runs here, no job) */
+    u32 nwork = 0;
+    for (u32 i = 0; i < G.cfg.max_actors; i++) {
+        const Actor *a = &G.actors[i];
+        if (a->active && (a->anim_due || (a->visible && a->model_valid))) G.anim_list[nwork++] = (u16)i;
+    }
     u32 nj = G.cfg.jobs_per_update ? G.cfg.jobs_per_update : 1;
-    u32 per = (G.cfg.max_actors + nj - 1) / nj;
+    if (nj > nwork) nj = nwork ? nwork : 1;
+    const int use_jobs = G.cfg.jobs_per_update && nj > 1;
     OskJobCounter counter;
     atomic_init(&counter.pending, 0);
     for (u32 j = 0; j < nj; j++) {
-        G.batches[j].first = j * per;
-        G.batches[j].count = j * per >= G.cfg.max_actors ? 0 : (j * per + per > G.cfg.max_actors ? G.cfg.max_actors - j * per : per);
-        if (G.cfg.jobs_per_update) osk_jobs_submit(anim_job, &G.batches[j], &counter);
-        else anim_job(&G.batches[j]);
+        G.batches[j].first = nwork * j / nj;
+        G.batches[j].count = nwork * (j + 1) / nj - G.batches[j].first;
+        if (use_jobs && j + 1 < nj) osk_jobs_submit(anim_job, &G.batches[j], &counter);
+        else anim_job(&G.batches[j]); /* the last batch on this thread (it would wait anyway) */
     }
-    if (G.cfg.jobs_per_update) osk_jobs_wait(&counter);
+    if (use_jobs) osk_jobs_wait(&counter);
     u64 anim = 0;
     st->animated = st->palette_bones = 0;
     for (u32 j = 0; j < nj; j++) { anim += G.batches[j].us; st->animated += G.batches[j].animated; st->palette_bones += G.batches[j].bones; }

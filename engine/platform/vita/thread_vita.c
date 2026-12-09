@@ -81,6 +81,16 @@ int osk_thread_join(OskThread *t)
 void osk_thread_sleep_us(u32 us) { sceKernelDelayThread(us); }
 void osk_thread_yield(void) { sceKernelDelayThread(1); }
 int osk_thread_current_core(void) { return sceKernelGetCpuId(); }
+int osk_thread_set_current_cores(u32 core_mask)
+{
+    if (core_mask & ~OSK_CORE_ALL)
+        return -1;
+    SceUID self = sceKernelGetThreadId();
+    int prev = sceKernelGetThreadCpuAffinityMask(self);
+    if (sceKernelChangeThreadCpuAffinityMask(self, (int)(core_mask << 16)) < 0)
+        return -1;
+    return prev < 0 ? -1 : (int)(((u32)prev >> 16) & OSK_CORE_ALL);
+}
 
 /* ---- primitives ---- */
 OSK_STATIC_ASSERT(sizeof(SceKernelLwMutexWork) <= sizeof(OskMutex), "mutex storage");

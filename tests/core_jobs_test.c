@@ -50,6 +50,47 @@ static void parent_job(void *arg)
     osk_jobs_wait(&local); /* nested wait from inside a job */
 }
 
+/* T-CPU60 parallel-for: every item exactly once, outputs complete when par_end returns, overlap between begin / end,
+ * many short regions back to back (late helpers of an old region must not run its chunks). */
+typedef struct ParCtx {
+    atomic_uint *runs;
+    u32 *out;
+    u32 mul;
+} ParCtx;
+static void par_body(void *vctx, u32 b, u32 e)
+{
+    ParCtx *c = vctx;
+    for (u32 i = b; i < e; i++) {
+        atomic_fetch_add(&c->runs[i], 1);
+        c->out[i] = i * c->mul + 1;
+    }
+}
+static u32 g_par_out[20000];
+static void run_par(void)
+{
+    for (u32 round = 0; round < 400; round++) {
+        u32 n = (round * 37u) % 3000u, grain = 1u + round % 64u;
+        reset();
+        ParCtx ctx = { g_runs, g_par_out, round + 1 };
+        if (round & 1) {
+            osk_jobs_par_begin(par_body, &ctx, n, grain, 2);
+            volatile u32 spin = 0; /* overlapped caller work */
+            for (u32 k = 0; k < 1000; k++) spin += k;
+            osk_jobs_par_end();
+        } else {
+            osk_jobs_par_for(par_body, &ctx, n, grain, 4);
+        }
+        for (u32 i = 0; i < n; i++) {
+            CHECK(atomic_load(&g_runs[i]) == 1);
+            CHECK(g_par_out[i] == i * (round + 1) + 1);
+        }
+        CHECK(atomic_load(&g_runs[n]) == 0);
+    }
+    OskJobsParStats ps;
+    osk_jobs_par_stats(&ps);
+    CHECK(ps.regions >= 400 && ps.helper_chunks <= ps.chunks);
+}
+
 static void run(u32 workers)
 {
     CHECK(osk_jobs_init(workers) == OSK_OK);
@@ -96,6 +137,8 @@ static void run(u32 workers)
     osk_jobs_wait(&g_children);
     expect_each_once(2000);
 
+    run_par();
+
     /* fire-and-forget jobs finish by shutdown */
     reset();
     for (u32 i = 0; i < 300; i++)
@@ -112,6 +155,7 @@ int main(void)
     osk_jobs_submit(add_job, (void *)(uintptr_t)5, &c);
     CHECK(atomic_load(&c.pending) == 0 && atomic_load(&g_sum) == 5);
 
+    run_par(); /* not initialised: inline */
     run(0);
     run(1);
     run(2);

@@ -82,6 +82,7 @@ void osk_thread_sleep_us(u32 us)
 
 void osk_thread_yield(void) { sched_yield(); }
 int osk_thread_current_core(void) { return -1; }
+int osk_thread_set_current_cores(u32 core_mask) { (void)core_mask; return -1; }
 
 /* ---- primitives ---- */
 OSK_STATIC_ASSERT(sizeof(pthread_mutex_t) <= sizeof(OskMutex), "mutex storage");

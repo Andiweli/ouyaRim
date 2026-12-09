@@ -2,6 +2,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "platform/thread.h"
+#include "core/profile.h"
 
 #define MASK (OSK_JOBS_QUEUE_SIZE - 1u)
 #define CACHE_LINE 64
@@ -163,16 +164,136 @@ void osk_jobs_submit(OskJobFn fn, void *arg, OskJobCounter *counter)
 void osk_jobs_wait(OskJobCounter *counter)
 {
     u32 idle = 0;
+    u64 t0 = 0;
     while (atomic_load_explicit(&counter->pending, memory_order_acquire) > 0) {
         if (atomic_load_explicit(&g_jobs.running, memory_order_relaxed) && run_one()) {
             idle = 0;
             continue;
         }
-        /* Remaining jobs are executing elsewhere: spin briefly, then sleep. */
-        if (++idle > 64)
-            osk_thread_sleep_us(50);
+        /* Remaining jobs are executing elsewhere: spin, then sleep. T-CPU60: spin up to 2 ms of wall time first. On
+         * the Vita any sceKernelDelayThread below ~100 us sleeps ~390 us (HARDWARE calibration run hw-20261208,
+         * thr.delay_thread.*), so the old "64 spins, then 50 us" turned every short wait into a 0.4 ms one. */
+        if (++idle > 64) {
+            if (!t0)
+                t0 = osk_time_us();
+            else if (osk_time_us() - t0 > 2000u)
+                osk_thread_sleep_us(50);
+        }
     }
 }
 
 u32 osk_jobs_worker_count(void) { return g_jobs.worker_count; }
 u32 osk_jobs_overflow_count(void) { return atomic_load(&g_jobs.overflow); }
+
+/* ---- T-CPU60 parallel-for regions ------------------------------------------------------------------------------
+ * state = generation (16) | closed (bit 15) | helpers inside (15). A helper job carries the generation it was queued for
+ * and joins (active + 1) only while that generation is open; the caller closes the region once the chunks are gone and
+ * waits for active == 0, so a helper never sees a stale fn / ctx. */
+#define PAR_CLOSED 0x8000u
+#define PAR_ACTIVE 0x7FFFu
+
+static struct {
+    _Alignas(CACHE_LINE) atomic_uint state;
+    _Alignas(CACHE_LINE) atomic_uint next;
+    _Alignas(CACHE_LINE) OskParForFn fn;
+    void *ctx;
+    u32 count, grain, chunks, gen;
+    int open;
+    atomic_uint helper_chunks;
+    u32 regions, chunks_total, wait_us;
+} g_par;
+
+static u32 par_run(int helper)
+{
+    u32 done = 0;
+    for (;;) {
+        u32 c = atomic_fetch_add_explicit(&g_par.next, 1, memory_order_relaxed);
+        if (c >= g_par.chunks)
+            break;
+        u32 b = c * g_par.grain, e = b + g_par.grain;
+        g_par.fn(g_par.ctx, b, e < g_par.count ? e : g_par.count);
+        done++;
+    }
+    if (helper && done)
+        atomic_fetch_add_explicit(&g_par.helper_chunks, done, memory_order_relaxed);
+    return done;
+}
+
+static void par_helper(void *arg)
+{
+    u32 gen = (u32)(uintptr_t)arg;
+    u32 s = atomic_load_explicit(&g_par.state, memory_order_acquire);
+    for (;;) {
+        if ((s >> 16) != gen || (s & PAR_CLOSED))
+            return; /* late: the region is over (or a newer one is open) */
+        if (atomic_compare_exchange_weak_explicit(&g_par.state, &s, s + 1, memory_order_acq_rel,
+                                                  memory_order_acquire))
+            break;
+    }
+    par_run(1);
+    atomic_fetch_sub_explicit(&g_par.state, 1, memory_order_release);
+}
+
+void osk_jobs_par_begin(OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers)
+{
+    if (g_par.open)
+        osk_jobs_par_end(); /* misuse guard: never two regions at once */
+    if (!grain)
+        grain = 1;
+    g_par.fn = fn;
+    g_par.ctx = ctx;
+    g_par.count = count;
+    g_par.grain = grain;
+    g_par.chunks = (count + grain - 1) / grain;
+    g_par.gen = (g_par.gen + 1u) & 0xFFFFu;
+    if (!g_par.gen)
+        g_par.gen = 1;
+    g_par.open = 1;
+    g_par.regions++;
+    g_par.chunks_total += g_par.chunks;
+    atomic_store_explicit(&g_par.next, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_par.state, g_par.gen << 16, memory_order_release);
+    u32 helpers = atomic_load_explicit(&g_jobs.running, memory_order_acquire) ? g_jobs.worker_count : 0;
+    if (helpers > max_helpers)
+        helpers = max_helpers;
+    if (g_par.chunks && helpers > g_par.chunks - 1)
+        helpers = g_par.chunks - 1;
+    /* one semaphore signal for all helpers (sceKernelSignalSema costs several us on the Vita) */
+    u32 queued = 0;
+    for (u32 h = 0; h < helpers; h++) {
+        if (queue_push(par_helper, (void *)(uintptr_t)g_par.gen, NULL))
+            queued++;
+        /* queue full: the caller runs the chunks itself */
+    }
+    if (queued)
+        osk_sem_signal(&g_jobs.wake, queued);
+}
+
+void osk_jobs_par_end(void)
+{
+    if (!g_par.open)
+        return;
+    par_run(0);
+    u32 s = atomic_load_explicit(&g_par.state, memory_order_acquire);
+    while (!atomic_compare_exchange_weak_explicit(&g_par.state, &s, s | PAR_CLOSED, memory_order_acq_rel,
+                                                  memory_order_acquire)) {
+    }
+    if (s & PAR_ACTIVE) { /* helpers still inside their last chunk (chunks are short): spin, then sleep */
+        u64 t0 = osk_time_us();
+        u32 spins = 0;
+        while (atomic_load_explicit(&g_par.state, memory_order_acquire) & PAR_ACTIVE) {
+            if (++spins > 4096u && osk_time_us() - t0 > 2000u)
+                osk_thread_sleep_us(20); /* a helper preempted on a shared core: let it run */
+        }
+        g_par.wait_us += (u32)(osk_time_us() - t0);
+    }
+    g_par.open = 0;
+}
+
+void osk_jobs_par_stats(OskJobsParStats *out)
+{
+    out->regions = g_par.regions;
+    out->chunks = g_par.chunks_total;
+    out->helper_chunks = atomic_load_explicit(&g_par.helper_chunks, memory_order_relaxed);
+    out->wait_us = g_par.wait_us;
+}

@@ -3759,3 +3759,206 @@ In the same no-sampling run, the six original routes again had 100% of frames at
   - M2 is met: pair p95 ≤ 25.5 ms on every route at native 960x544. whiterun_city keeps 7 hitches.
   - M3 is met on bridge, interior, walk and vista. Not yet on approach (33 h), flythrough (36 h) and city (176 h).
   - The m1 governor is still culling heavily for these results; the next section covers that and the pop-in it causes.
+
+## 2026-12-09 — T-CPU60: game-thread CPU on the job workers (HOST + EMULATOR + PREDICTED; no hardware)
+
+Branch `t3/reduce-game-thread-frame-time` (rebased on main 21bef56, includes the lead's audit fix #1). Goal: cut the
+game thread's CPU frame time for M3 (60 fps = 16.7 ms) and give M2 / M1 headroom. Every change has an A/B switch
+(INTERFACES "Game-thread CPU work on the job workers"). Labels:
+- HOST = osk-sim on the dev Mac (mock GPU; CPU < 1 ms per frame, so the timings say nothing about the Vita).
+- EMULATOR = Vita3K, muted (correctness; JIT timings, indicative only).
+- PREDICTED = a model applied to the HARDWARE d609c03 sampling-off route CSVs, with thread scaling from the hwsim
+  calibration run hw-20261208.
+
+No HARDWARE numbers: the lead runs the commands under "HARDWARE commands".
+
+### Hypothesis
+
+- HARDWARE riverwood_approach m1 (152559b at the start of the task; d609c03 sampling off below):
+  - cpu 16.58 / 22.24 ms (avg / p95);
+  - submit prep (`sort_prep_us`: T-SPIKE passes A / B, block builds) 3,572 / 4,788 µs;
+  - draw loop 4.02 ms, world update 3.59 ms, actors 1.85 ms (actor animation 0.13–0.37 ms of that).
+  - The other two user cores are idle apart from the audio mixer (core 2) and stream IO (core 1). Before this task
+    `osk_jobs_init` was never called.
+- The prep passes are per item, independent and memory-latency bound (DRAM miss ~276 ns). hw-20261208 measures
+  `randread_4mib` thread scaling of 1.66× with 2 threads and 2.30× with 3. So the prep should run ~2× faster spread
+  over 3 cores.
+- Thread hand-off costs: a cross-core semaphore wake is ~17 µs on HARDWARE. So a region uses one signal for all
+  helpers, and the caller starts work at once instead of waiting for them. `sceKernelDelayThread` below ~100 µs sleeps ~390 µs, so a short sleep-based wait
+  costs 0.4 ms (lead audit item b).
+- No pipelining (0 frames of added latency): the prep does not need it. The draw loop itself (sceGxm calls, ~4 ms at
+  m1) stays on the game thread. A render thread would be T-CPU60b; it is not recommended now (see PREDICTED).
+
+### Implementation
+
+- Job system started by both mains: 2 workers pinned to cores 1 / 2, game thread pinned to core 0. Switch `jobs.txt`
+  (`<n> [nopin]`; host `OSK_JOBS`). `osk_jobs_wait` spins up to 2 ms before it sleeps.
+- New parallel-for regions (`osk_jobs_par_begin` / `_end`): one atomic chunk counter, the caller runs chunks too, and
+  late helpers return safely.
+- Submit prep (`gfx_par_prep.txt`, default 1):
+  - The per-item parts of passes A and B run in 32-item chunks.
+  - The item-order parts stay serial on the game thread, in item order: hysteresis LOD cache, governor histogram /
+    resolve / counters, block-run numbering, instancing keys, compaction. So the output is bit-identical.
+  - The cached per-draw blocks are built by the workers while the game thread runs the radix sort and the terrain
+    greedy order.
+  - Value `2` runs the serial and the parallel prep every frame and compares them (digest of keys / order, governor
+    state, LOD cache).
+- Cached-block camera fix (`gfx_blk_fresh.txt`, default 1). Cached blocks used the previous frame's camera. Same bug
+  as audit #1; one copy kept after the rebase.
+- Bind filter (`gfx_bind_filter.txt`, default 1, audit items a / d):
+  - bit 1 sets only the changed vertex / fragment program;
+  - bit 2 keeps uniform-buffer bindings across program changes. Off by default: GXM persistence is unverified in
+    Vita3K.
+- Actor animation batches split by actors with work; the last batch runs inline (audit item c).
+  - Fixed the skin heap leak (audit item c, actor.c): failed skin parses / loads kept `raw`, and eviction did not
+    free it.
+  - Palette caching for off-screen actors was not done: palettes live in the double-buffered frame allocator, and
+    animation is ≤ 0.4 ms on HARDWARE.
+- The governor cost model is untouched (audit note: refit only from HARDWARE data).
+- New route columns: `jobs_workers`, `par_prep`, `par_mismatch`, `par_helper_chunks`, `par_wait_us`,
+  `actor_anim_us`, `actor_update_us`.
+
+### Test
+
+- Host ctest 70/70 pass (new `core_jobs_test` region test: 400 regions, each item exactly once, also with no
+  workers). check_no_gl OK. The Vita build has no new warnings.
+- EMULATOR check mode (`--emu-file gfx_par_prep.txt=2`):
+  - pre-rebase VPK, all 7 slice routes: 6,000 frames compared, 0 mismatches;
+  - rebased VPK, approach + whiterun_city: 1,200 frames compared, 0 mismatches.
+  - Workers ran 54–92 helper chunks per frame on exterior routes. Caller wait at region end was 4–21 µs per frame.
+- EMULATOR images, window shots at 70 s (approach, overlook), PSNR:
+
+  | route | defaults vs all off | defaults vs defaults (rerun) | all off vs rerun |
+  |---|---|---|---|
+  | approach | 39.1 dB | 39.4 dB | 53.7 dB |
+  | overlook | 42.0 dB | 36.7 dB | 37.0 dB |
+
+  The change is within the run-to-run noise of wall-clock shot timing. Draw and triangle counts match within
+  streaming noise.
+- HOST A/B, 7 slice routes, `OSK_JOBS=0` vs `2`, at m1 and `OSK_QUALITY=m3`:
+  - Draws are identical (one route ±1). Triangles are identical or within LOD / streaming jitter (≤ 0.2%).
+  - Hitches: 0–2 per route in both configs (HOST noise). HOST CPU stays < 1 ms per frame (m1 jobs 2: 0.24–0.64 ms
+    avg).
+  - The HOST submit is the mock (the parallel prep is Vita-only); only the actor batches run on HOST workers.
+  - One m3 run (interior, jobs 2) was killed by another agent's `pkill -f engine/app/osk-sim` at the same second (its
+    transcript). Four reruns completed (cpu 0.28–0.31 ms avg).
+
+### Measurement (EMULATOR, indicative)
+
+First pass: all 7 routes, defaults first, then all off. Means after 30 frames.
+
+| route | prep µs off → on | sort µs off → on | cpu ms avg / p95, off → on |
+|---|---|---|---|
+| riverwood_approach | 1,186 → 834 | 1,279 → 1,023 | 4.81 / 6.48 → 5.56 / 9.23 |
+| riverwood_bridge_idle | 1,315 → 779 | 1,459 → 1,013 | 5.77 / 7.86 → 6.47 / 11.54 |
+| riverwood_interior | 374 → 297 | 399 → 338 | 2.45 / 4.27 → 2.87 / 4.15 |
+| riverwood_walk | 1,309 → 537 | 1,461 → 679 | 6.66 / 8.12 → 5.05 / 7.45 |
+| riverwood_whiterun_flythrough | 1,333 → 652 | 1,472 → 809 | 5.92 / 8.21 → 5.19 / 7.77 |
+| whiterun_city | 1,154 → 614 | 1,232 → 723 | 5.98 / 7.91 → 5.42 / 7.81 |
+| whiterun_plains_vista | 918 → 452 | 1,142 → 679 | 5.70 / 7.22 → 5.29 / 7.28 |
+
+The first two routes were worse in total. The rerun below checks whether that is real: approach + bridge, rebased
+VPK, order off, on, off, on:
+
+| route | run | cpu ms avg / p95 | prep µs | sort µs | draw loop µs | actor update µs |
+|---|---|---|---|---|---|---|
+| approach | off 1 | 5.66 / 7.46 | 1,442 | 1,549 | 1,999 | 528 |
+| approach | on 1 | 3.77 / 4.77 | 547 | 653 | 1,534 | 378 |
+| approach | off 2 | 6.28 / 7.87 | 1,564 | 1,693 | 2,249 | 614 |
+| approach | on 2 | 3.97 / 5.16 | 589 | 701 | 1,593 | 408 |
+| bridge_idle | off 1 | 4.73 / 6.81 | 1,040 | 1,158 | 1,785 | 399 |
+| bridge_idle | on 1 | 4.91 / 7.07 | 558 | 710 | 2,109 | 442 |
+| bridge_idle | off 2 | 5.71 / 7.50 | 1,266 | 1,412 | 2,180 | 465 |
+| bridge_idle | on 2 | 5.54 / 7.90 | 659 | 840 | 2,248 | 553 |
+
+- The prep and sort saving is steady on every run: sort (incl. prep) −0.45 to −1.0 ms per frame on the exterior
+  routes (interior −0.06), prep 1.4–2.7× faster.
+- The emulator draw loop varies by ±0.4 ms between runs of the same config, so the total cpu on the bridge is
+  within noise.
+- The first-pass loss on approach / bridge did not repeat: it was run order / emulator noise.
+
+### PREDICTED HARDWARE effect
+
+Model (scratchpad `predict2.py`), applied frame by frame to the HARDWARE d609c03 sampling-off runs
+(`engine_20261209_1512_d609c03_m1_nosample_fix`, `engine_20261209_1524_d609c03_m3_nosample`; means after 30 frames):
+- The prep time minus the block builds splits into a serial part (7%, model parameter for the in-order finish) and a
+  parallel part, which is divided by S.
+  - S = 2.30 is the 3-thread `randread_4mib` scaling from hw-20261208; range 1.8–2.5.
+  - Plus 130 µs per frame overhead: 2 regions, ~17 µs wakes, the tail wait.
+- The block builds move under the sort (0.6 µs each, HARDWARE T-V3b estimate).
+- The bind filter, wait spin and actor batches are not in the model (small; HARDWARE A/B decides).
+
+| route | q | HARDWARE cpu avg / p95 | prep avg / p95 µs | PREDICTED saving avg / p95 (p95 at S 1.8–2.5) | PREDICTED cpu avg / p95 | frames with cpu > 16.7 ms, HARDWARE → PREDICTED |
+|---|---|---|---|---|---|---|
+| riverwood_approach | m1 | 16.58 / 22.24 | 3,572 / 4,788 | 1.87 / 2.47 (2.02–2.61) | 14.71 / 19.77 | 300 → 191 of 631 |
+| riverwood_approach | m3 | 10.01 / 13.65 | 2,085 / 3,069 | 1.03 / 1.44 (1.14–1.52) | 8.98 / 12.21 | 2 → 0 of 1,291 |
+| riverwood_bridge_idle | m1 | 13.97 / 14.77 | 2,939 / 3,008 | 1.55 / 1.56 (1.26–1.64) | 12.42 / 13.21 | 2 → 1 of 871 |
+| riverwood_bridge_idle | m3 | 7.77 / 8.47 | 1,462 / 1,497 | 0.69 / 0.70 (0.55–0.74) | 7.07 / 7.77 | 0 → 0 |
+| riverwood_interior | m1 | 5.04 / 6.40 | 658 / 1,014 | 0.22 / 0.30 (0.20–0.32) | 4.81 / 6.10 | 0 → 0 |
+| riverwood_interior | m3 | 4.79 / 6.00 | 757 / 1,114 | 0.29 / 0.42 (0.32–0.45) | 4.50 / 5.58 | 0 → 0 |
+| riverwood_walk | m1 | 13.13 / 17.20 | 2,515 / 3,415 | 1.30 / 1.72 (1.38–1.82) | 11.82 / 15.48 | 24 → 8 of 391 |
+| riverwood_walk | m3 | 7.85 / 10.21 | 1,340 / 2,036 | 0.63 / 0.90 (0.72–0.95) | 7.22 / 9.31 | 0 → 0 |
+| riverwood_whiterun_flythrough | m1 | 15.33 / 20.10 | 3,075 / 4,041 | 1.60 / 1.70 (1.42–1.79) | 13.73 / 18.41 | 244 → 107 of 781 |
+| riverwood_whiterun_flythrough | m3 | 9.51 / 12.83 | 1,815 / 2,601 | 0.88 / 1.10 (0.86–1.17) | 8.63 / 11.73 | 0 → 0 |
+| whiterun_city | m1 | 14.66 / 20.44 | 2,515 / 3,839 | 1.26 / 1.84 (1.59–1.88) | 13.40 / 18.60 | 173 → 107 of 691 |
+| whiterun_city | m3 | 11.00 / 14.91 | 1,971 / 2,677 | 0.95 / 1.28 (0.97–1.37) | 10.05 / 13.63 | 51 → 43 of 1,411 |
+| whiterun_plains_vista | m1 | 9.43 / 10.65 | 1,538 / 1,789 | 0.76 / 0.87 (0.70–0.92) | 8.66 / 9.78 | 0 → 0 |
+| whiterun_plains_vista | m3 | 5.10 / 5.75 | 655 / 702 | 0.24 / 0.25 (0.19–0.27) | 4.86 / 5.50 | 0 → 0 |
+
+What this means for the milestones (from the same HARDWARE runs):
+- **The M3 misses on HARDWARE are GPU-bound, not game-thread-bound.** d609c03 m3 frames over 20 ms against the rest:
+
+  | route | missed frames | cpu ms | gfx_wait ms | draws |
+  |---|---|---|---|---|
+  | approach | 34 | 12.2 | 20.4 | 563 |
+  | approach, other frames | — | 10.0 | 6.6 | 494 |
+  | flythrough | 37 | 10.7 | 22.1 | 635 |
+  | city | 188 | 13.3 | 18.3 | 673 |
+
+  - The game thread waits for the GPU even in on-time frames (6–7 ms).
+  - So T-CPU60 alone is not expected to remove the m3 hitches on approach / flythrough / city. It cuts the m3 game
+    thread by 0.7–1.4 ms p95 (approach 13.65 → 12.2), which is headroom, not frame rate.
+  - The M3 lever is GPU cost per frame: draws, triangles, fill.
+- m1 / m2: frames are paced at 33.3 / 25 ms and the CPU is not the limit there either (0 m1 hitches). The saving is
+  CPU slack: 1.2–1.9 ms avg on the exterior routes. The governor (draw budget) or other work can spend it.
+- The draw loop (~2.4 ms at m3, ~4 ms at m1) stays on the game thread. A render thread (T-CPU60b) would only pay off
+  once the frame is CPU-bound. On this data it is not, so T-CPU60b is not recommended now.
+
+### Decision
+
+- Defaults ON:
+  - `jobs.txt` 2;
+  - `gfx_par_prep.txt` 1;
+  - `gfx_blk_fresh.txt` 1 (correctness fix);
+  - `gfx_bind_filter.txt` 1 (bit 1 only).
+  - Reason: identical draw lists (check mode, 0 mismatches), no visible change, no HOST / EMULATOR regression on the
+    rerun.
+- Bit 2 of `gfx_bind_filter.txt` stays off until a HARDWARE image check.
+- If HARDWARE shows a regression, `jobs.txt=0` restores the old single-thread behaviour, and `gfx_par_prep.txt=0`
+  keeps the workers for actors only.
+
+### HARDWARE commands (for the lead)
+
+```
+# 1. routes, new defaults vs everything off (same build), GPU sampling off for frame pacing
+scripts/vita_auto.sh --no-matrix --file gfx_gpu_timing=99999 --tag cpu60
+scripts/vita_auto.sh --no-build --no-matrix --file gfx_gpu_timing=99999 --file jobs.txt=0 --file gfx_par_prep.txt=0 \
+    --file gfx_bind_filter.txt=0 --file gfx_blk_fresh.txt=0 --tag cpu60_off
+# 2. the same at m3
+scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --file gfx_gpu_timing=99999 --tag cpu60_m3
+scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --file gfx_gpu_timing=99999 --file jobs.txt=0 \
+    --file gfx_par_prep.txt=0 --file gfx_bind_filter.txt=0 --file gfx_blk_fresh.txt=0 --tag cpu60_m3_off
+# 3. per-part A/B (each against run 1)
+scripts/vita_auto.sh --no-build --no-matrix --file gfx_gpu_timing=99999 --file gfx_par_prep.txt=0 --tag cpu60_serialprep
+scripts/vita_auto.sh --no-build --no-matrix --file gfx_gpu_timing=99999 --file jobs.txt="2 nopin" --tag cpu60_nopin
+scripts/vita_auto.sh --no-build --no-matrix --file gfx_gpu_timing=99999 --file gfx_bind_filter.txt=0 --tag cpu60_bind0
+# 4. correctness on hardware: route column par_mismatch must stay 0 (costs extra CPU, timings not usable)
+scripts/vita_auto.sh --no-build --no-matrix --file gfx_par_prep.txt=2 --tag cpu60_check
+# 5. UB persistence (bind filter bit 2): compare the matrix shots with run 1's build
+scripts/vita_auto.sh --no-build --file gfx_bind_filter.txt=3 --tag cpu60_bind3
+```
+
+What to read:
+- `cpu_ms`, `sort_prep_us`, `sort_us`, `draw_us`, `actors_ms` / `actor_update_us`;
+- `par_helper_chunks` / `par_wait_us` (should be > 0 / small);
+- 33 ms frames in the `gfx_gpu_timing=99999` runs.

@@ -36,6 +36,7 @@
 #include "inventory/inventory.h"
 #include "quest/quest.h"
 #include "save/save.h"
+#include "core/jobs.h"
 #include "core/log.h"
 #include "core/profile.h"
 #include "platform/platform.h"
@@ -645,6 +646,11 @@ int main(int argc, char **argv) {
         door_walk_heading = heading;
     }
     osk_platform_init();
+    { /* T-CPU60: job workers (actor animation batches), OSK_JOBS=<n> (default 2, 0 = all on the game thread) */
+        u32 workers = getenv("OSK_JOBS") ? (u32)atoi(getenv("OSK_JOBS")) : 2u;
+        if (workers && osk_jobs_init(workers) != OSK_OK) fprintf(stderr, "T-CPU60: job workers failed to start\n");
+        printf("HOST: T-CPU60 job workers %u%s\n", (unsigned)osk_jobs_worker_count(), getenv("OSK_JOBS") ? " (OSK_JOBS)" : "");
+    }
     OskGpuApi api = {0};
     api.mesh_alloc = m_alloc; api.mesh_alloc_cancel = m_cancel; api.mesh_create = m_mesh_create; api.mesh_destroy = m_destroy;
     api.texture_alloc = m_alloc_tex; api.texture_alloc_cancel = m_cancel; api.texture_create = m_tex_create; api.texture_destroy = m_destroy;

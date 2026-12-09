@@ -150,6 +150,11 @@ int gfx_program_at_split(int idx, int *depth, int *colour);
 /* T-ALPHA distance program LOD: per-vertex lit twin of a tangent-space normal-mapped static program (litnm_v /
  * litnm_spec_v -> lit_v, litnm_pl2_v -> lit_pl4_v, fragment -> lit_f; same layout and blend), -1 when none. */
 int gfx_program_nm_far(int idx);
+/* T-CPU60: the same lookups without creating anything (job workers): -2 = not resolved yet (call the lazy one on the
+ * game thread) */
+int gfx_program_inst_q(int idx, int lazy);
+int gfx_program_nm_far_q(int idx, int lazy);
+int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
 /* T-FXANIM (osk/mesh.h v1.6, gfx/gfx_matanim.h): this frame's material block of an animated submesh (d->anim != 0):
@@ -186,6 +191,8 @@ typedef struct GfxExtraStats {
     OskGovStats gov;         /* T-SPIKE frame-cost governor (gfx/gfx_governor.h) */
     u32 matanim_evals;       /* T-FXANIM: animated material blocks evaluated this frame */
     u32 at_depth_draws, at_colour_draws, nm_far_draws, at_solid_draws; /* T-ALPHA */
+    u8 par_prep;             /* T-CPU60: this frame's prep path (0 serial, 1 parallel, 2 parallel + check) */
+    u32 par_mismatch;        /* T-CPU60: cumulative parallel-vs-serial check mismatches (gfx_par_prep.txt 2) */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -371,6 +378,7 @@ typedef struct GfxState {
 
     /* state cache */
     int cur_program, cur_state;
+    const void *cur_vp, *cur_fp; /* T-CPU60: programs last set on the context (gfx_bind_filter.txt bit 1) */
     const SceGxmTexture *cur_tex[5];
     const void *cur_mat_ub;
 
@@ -399,6 +407,10 @@ typedef struct GfxState {
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
     u32 v3b;                  /* T-V3b submit CPU parts enabled for the run (GFX_V3B_*; ux0:data/opensk/gfx_v3b.txt) */
     u32 inst_max_tris;        /* T-M2 instancing for the run: max triangles per instance (0 = off; gfx_inst.txt) */
+    u8 par_prep;              /* T-CPU60 submit prep: 0 serial, 1 job workers, 2 workers + serial check (gfx_par_prep.txt) */
+    u8 blk_fresh;             /* T-CPU60: cached blocks use this frame's camera (gfx_blk_fresh.txt 0 = previous frame's) */
+    u8 bind_filter;           /* T-CPU60 gfx_bind_filter.txt: 1 = set only the changed one of vertex / fragment program,
+                                 2 = keep the frame / material uniform-buffer bindings across program changes */
     /* T-ALPHA run defaults (gfx_gxm.c switch files; osk_gfx_set_at_prepass / _at_order / _nm_lod change the live value) */
     u8 at_prepass_def;        /* gfx_at_prepass.txt: alpha-test depth pre-pass 0 off, 1 late, 2 early (+ EQUAL colour pass) */
     u8 at_order_def;          /* gfx_at_order.txt: alpha-test pass in coarse front-to-back distance bands */

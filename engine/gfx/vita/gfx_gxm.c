@@ -627,6 +627,22 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             GFX_LOGI("T-ALPHA: never-discarding alpha test drawn opaque %s%s", k_sol[g_gfx.at_solid_def],
                      f3 ? " (gfx_at_solid.txt)" : "");
         }
+        { /* T-CPU60 (INTERFACES.md "T-CPU60"): submit prep on the job workers (0 serial, 1 parallel, 2 parallel + serial
+           * check every frame); cached per-draw blocks built with this frame's camera (0 = the pre-T-CPU60 order, which
+           * built them with the previous frame's) */
+            int fp = 0, fb = 0;
+            u32 pp = diag_file_num("gfx_par_prep.txt", 1, &fp);
+            g_gfx.par_prep = (u8)(pp > 2 ? 2 : pp);
+            g_gfx.blk_fresh = diag_file_num("gfx_blk_fresh.txt", 1, &fb) != 0;
+            int ff = 0;
+            g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 1, &ff) & 3u);
+            GFX_LOGI("T-CPU60: bind filter %u (1 = only the changed vertex / fragment program, 2 = uniform buffers kept "
+                     "across program changes)%s", (unsigned)g_gfx.bind_filter, ff ? " (gfx_bind_filter.txt)" : "");
+            static const char *const k_pp[3] = {"serial", "parallel", "parallel + serial check"};
+            GFX_LOGI("T-CPU60: submit prep %s%s, cached blocks with the %s frame's camera%s", k_pp[g_gfx.par_prep],
+                     fp ? " (gfx_par_prep.txt)" : "", g_gfx.blk_fresh ? "current" : "previous",
+                     fb ? " (gfx_blk_fresh.txt)" : "");
+        }
         gfx_drawblock_selftime();
         gfx_matanim_selftime(); /* T-FXANIM */
         gfx_actorshade_init(); /* T-CHARS2 A/B switches */

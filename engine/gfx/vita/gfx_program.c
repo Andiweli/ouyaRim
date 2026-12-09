@@ -355,6 +355,15 @@ int gfx_program_inst(int idx) {
     return p->inst_twin > 0 ? p->inst_twin - 1 : -1;
 }
 
+/* T-CPU60: the twin when already resolved, -2 when it is not and `lazy` is 0 (callers on job workers must not create
+ * programs: the shader patcher is game-thread only). */
+int gfx_program_inst_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!p->inst_twin && !lazy) return -2;
+    return gfx_program_inst(idx);
+}
+
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far[GFX_MAX_PROGRAMS];
 
@@ -386,6 +395,22 @@ int gfx_program_at_split(int idx, int *depth, int *colour) {
     *depth = s_at_depth[idx] - 1;
     *colour = s_at_colour[idx] - 1;
     return 1;
+}
+
+int gfx_program_nm_far_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nm_far[idx] && !lazy) return -2;
+    return gfx_program_nm_far(idx);
+}
+
+int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (p && p->used && !s_at_depth[idx] && !lazy) {
+        *depth = *colour = -1;
+        return -2;
+    }
+    return gfx_program_at_split(idx, depth, colour);
 }
 
 int gfx_program_nm_far(int idx) {
