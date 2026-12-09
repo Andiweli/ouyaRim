@@ -437,7 +437,10 @@ static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
         u32 size = 0;
         const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d->key, &size);
         if (!h || size < sizeof *h || h->magic != OSK_SCR_MAGIC_CLASS || h->version != OSK_SCR_VERSION || h->size > size) {
-            OSK_LOGE("script: bad class payload for %s", osk_script_name_str(vm, name));
+            OSK_LOGE("script: bad class payload for %s (%s, size %u, magic %08x version %u hsize %u)",
+                     osk_script_name_str(vm, name), h ? "payload" : "no payload", (unsigned)size,
+                     h && size >= 12 ? (unsigned)h->magic : 0u, h && size >= 12 ? (unsigned)h->version : 0u,
+                     h && size >= 12 ? (unsigned)h->size : 0u);
             c->status = 2;
             return NULL;
         }

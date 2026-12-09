@@ -121,7 +121,10 @@ static void on_class(void *user, OskStreamId id, OskResult r, void *dst, u32 siz
     if (!c || c->state != CE_PENDING || c->sid != id) { free(n); return; } /* cancelled */
     c->sid = 0;
     c->pend = NULL;
-    if (r != OSK_OK) { free(n); c->state = CE_MISSING; g_cst.failed++; return; }
+    if (r != OSK_OK) {
+        OSK_LOGW("quest: class stream for name %u failed (result %d, %u bytes)", (unsigned)c->name, (int)r, (unsigned)size);
+        free(n); c->state = CE_MISSING; g_cst.failed++; return;
+    }
     cls_keep(c, n, size);
 }
 
@@ -147,6 +150,7 @@ static const void *load_class(void *user, u32 name_id, u64 key, u32 *size) {
     (void)user;
     ClassEnt *c = cls_ent(name_id, 1);
     if (c && c->state == CE_PENDING) { /* needed now (save flush): take it from the IO thread or read it here */
+        OSK_LOGI("quest: class %u needed while streaming (sid %u)", (unsigned)name_id, (unsigned)c->sid);
         if (osk_stream_cancel(c->sid) == 1) { /* not started: no callback, the buffer is ours */
             free(c->pend);
             c->pend = NULL;
@@ -159,10 +163,15 @@ static const void *load_class(void *user, u32 name_id, u64 key, u32 *size) {
     if (c && c->state == CE_READY) { *size = c->node->size; return c->node + 1; }
     if (c && c->state == CE_MISSING) return NULL;
     const OskPakEntry *e = G.scr ? osk_pak_find(G.scr, key) : NULL;
-    if (!e) return NULL;
+    if (!e) { OSK_LOGW("quest: class %u key %016llx not in scripts pak", (unsigned)name_id, (unsigned long long)key); return NULL; }
     ClassNode *n = (ClassNode *)malloc(sizeof(ClassNode) + e->size);
-    if (!n) return NULL;
-    if (osk_pak_read_sync(G.scr, e, 0, n + 1, e->size) != (s64)e->size) { free(n); return NULL; }
+    if (!n) { OSK_LOGW("quest: class %u: out of memory (%u bytes)", (unsigned)name_id, (unsigned)e->size); return NULL; }
+    s64 got = osk_pak_read_sync(G.scr, e, 0, n + 1, e->size);
+    if (got != (s64)e->size) {
+        OSK_LOGW("quest: class %u: read %lld of %u bytes", (unsigned)name_id, (long long)got, (unsigned)e->size);
+        free(n);
+        return NULL;
+    }
     g_cst.sync_loads++;
     if (g_cst.after_init) g_cst.sync_after_init++;
     if (c) cls_keep(c, n, e->size);
