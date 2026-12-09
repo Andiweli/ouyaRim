@@ -108,6 +108,39 @@ int main(void) {
     osk_gov_begin(&g, 1);
     CHECK(!g.on); /* budget 0 = off even when enabled */
 
+    /* T-GOVPL: point-lit draws cost pl_us more; dropping a point-lit item removes that cost too */
+    CHECK(osk_gov_parse(&p, "25 8 3 0.5 30") == 5 && p.pl_us == 30.0f);
+    osk_gov_defaults(&c);
+    CHECK(fabsf(osk_gov_cost_pl(&c, 1000, 300000, 100) - (7.2f + 8.54f + 10.62f + 2.4f)) < 1e-3f);
+    {
+        OskGov a, q;
+        osk_gov_init(&a, &c);
+        osk_gov_init(&q, &c);
+        for (int f = 0; f < 60; f++) { /* same list; in q the small objects are point-lit */
+            osk_gov_begin(&a, 1);
+            osk_gov_begin(&q, 1);
+            for (u32 i = 0; i < 1500; i++) {
+                f32 r = i < 1000 ? 20.0f : 6.0f * ((f32)(i - 1000) + 0.5f) / 500.0f;
+                osk_gov_add_pl(&a, 1, r, 200, 0);
+                osk_gov_add_pl(&q, 1, r, 200, i >= 1000);
+            }
+            osk_gov_resolve(&a);
+            osk_gov_resolve(&q);
+            for (u32 i = 0; i < 1500; i++) {
+                f32 r = i < 1000 ? 20.0f : 6.0f * ((f32)(i - 1000) + 0.5f) / 500.0f;
+                osk_gov_scale_pl(&a, 1, r, 200, 0);
+                osk_gov_scale_pl(&q, 1, r, 200, i >= 1000);
+            }
+            osk_gov_end(&a);
+            osk_gov_end(&q);
+        }
+        CHECK(q.last.pl == 500 && a.last.pl == 0);
+        CHECK(fabsf(q.last.pred_ms - a.last.pred_ms - 500 * c.pl_us * 1e-3f) < 1e-3f);
+        CHECK(q.last.cull_px > a.last.cull_px); /* the lit list is predicted dearer: more is dropped */
+        CHECK(q.last.culled_pl > 0 && q.last.culled_pl <= q.last.culled_draws);
+        CHECK(q.last.kept_ms <= c.budget_ms + 1e-3f || q.last.cull_px >= c.max_px - 1e-4f);
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;

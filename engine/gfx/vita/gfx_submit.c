@@ -948,12 +948,15 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_sub_of[i] = NULL;
     s_nm[i] = 0;
     s_pf[i] = 0;
+    s_pl[i] = 0;
     s_cut_item[i] = it->lod && it->lod_cut;
     GfxMeshObj *m = gfx_mesh_fast(it->mesh);
     if (!m || it->submesh >= m->sub_count) return 1;
     const GfxSubDraw *d = &m->subs[it->submesh];
     s_mesh_of[i] = m;
     s_sub_of[i] = d;
+    /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost) */
+    if (c->npl && d->program_pl >= 0) s_pl[i] = (u8)(c->pl_framewide || draw_point_lit(it, d, c->view, c->npl));
     u32 tris = d->index_count / 3;
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones && !d->vb2;
@@ -1014,7 +1017,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         }
     }
     if (!s_tris[i]) return; /* empty LOD level: no draw (counted as saved in the draw loop) */
-    osk_gov_add(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], s_tris[i]);
+    osk_gov_add_pl(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], s_tris[i], s_pl[i]);
 }
 
 /* Pass B, order-independent part: governor scale, point-light reach, state key (into s_keys[1][i]), block eligibility,
@@ -1040,8 +1043,6 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         pass = OSK_PASS_OPAQUE;
         key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_OPAQUE << OSK_SORT_PASS_SHIFT);
     }
-    s_pl[i] = 0;
-    if (c->npl && d && d->program_pl >= 0) s_pl[i] = (u8)(c->pl_framewide || draw_point_lit(it, d, c->view, c->npl));
     int prog = -3; /* not looked up yet */
     if (c->rekey && pass < OSK_PASS_SKY && d) {
         prog = item_prog_q(i, d, lazy);
@@ -1116,7 +1117,7 @@ typedef struct PrepRun {
  * s_idx[0]. build_now = build a new block here (serial path); else its item goes to s_blk_src for the parallel build. */
 static void prep_b_finish(const PrepCtx *c, u32 i, PrepRun *r, int build_now) {
     const u8 f = s_pf[i];
-    if (s_rpx[i] >= 0.0f && s_tris[i] && s_gov.on) osk_gov_count(&s_gov, (f & PF_DROP) ? 0.0f : (f32)s_scale[i] / 255.0f, s_tris[i]);
+    if (s_rpx[i] >= 0.0f && s_tris[i] && s_gov.on) osk_gov_count_pl(&s_gov, (f & PF_DROP) ? 0.0f : (f32)s_scale[i] / 255.0f, s_tris[i], s_pl[i]);
     if (f & PF_DROP) return;
     const OskDrawItem *it = &c->list->items[i];
     if (f & PF_BELIG) {

@@ -349,12 +349,15 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     osk_gov_begin(&g_gov, mock_gov_on());
     static f32 *s_r;
     static u32 *s_tris, r_cap;
+    static u8 *s_pl; /* T-GOVPL: a point light reaches the item (the governor's pl_us term) */
     if (list->count > r_cap) {
         free(s_r);
         free(s_tris);
+        free(s_pl);
         r_cap = rec_cap;
         s_r = (f32 *)malloc(sizeof *s_r * r_cap);
         s_tris = (u32 *)malloc(sizeof *s_tris * r_cap);
+        s_pl = (u8 *)malloc(r_cap);
     }
     const f32 gov_lod = osk_gov_lod_px(&g_gov, mock_lod_px());
     for (u32 i = 0; i < list->count; i++) {
@@ -362,6 +365,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         s_lv[i] = 0;
         s_keep[i] = 0;
         s_r[i] = -1.f;
+        s_pl[i] = 0;
         if (it->mesh >= MS_MAX) continue;
         const MsObj *o = &g_obj[it->mesh];
         if (o->kind == 2) {
@@ -372,6 +376,10 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if (it->submesh >= h->submesh_count) continue;
             const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
             const OskMeshLodTable *lt = osk_meshlod_table(h, 0xFFFFFFF0u);
+            const OskMaterial *pmt = sm->material < h->material_count
+                                         ? (const OskMaterial *)(o->payload + h->material_offset) + sm->material
+                                         : NULL;
+            s_pl[i] = pmt && mock_point_lit(it, h, pmt);
             u32 lv = mock_mesh_lod_px(it, h, lt, gov_lod);
             s_lv[i] = (u8)lv;
             u32 tris = sm->index_count / 3;
@@ -392,11 +400,11 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             continue;
         }
         s_keep[i] = 2;
-        osk_gov_add(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i]);
+        osk_gov_add_pl(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i]);
     }
     osk_gov_resolve(&g_gov);
     for (u32 i = 0; i < list->count; i++)
-        if (s_keep[i] == 2 && osk_gov_scale(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i]) <= 0.f) s_keep[i] = 0;
+        if (s_keep[i] == 2 && osk_gov_scale_pl(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i]) <= 0.f) s_keep[i] = 0;
     osk_gov_end(&g_gov);
     out->gov = g_gov.last;
     int producer = mock_producer_sort();
