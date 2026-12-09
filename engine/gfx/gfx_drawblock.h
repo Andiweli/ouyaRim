@@ -241,6 +241,19 @@ static inline void osk_drawblock_build(f32 *restrict out, u32 nvec, const OskDra
 #endif
 }
 
+/* T-SNOW (shader_abi.h OSK_D_SNOW): the block's row 8 of a snow twin: xyz = world up in object space (R^T * (0, 0, 1) / |R|)
+ * x ramp scale, w = ramp bias (osk/snow.h). W NULL = identity. */
+static inline void osk_drawblock_snow(f32 out[4], const f32 *W, const f32 ramp[2]) {
+    f32 up[3] = {0.0f, 0.0f, 1.0f}, k = ramp[0];
+    if (W) {
+        const f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+        if (s2 > 1e-20f) k /= sqrtf(s2);
+        up[0] = W[8]; up[1] = W[9]; up[2] = W[10];
+    }
+    for (int c = 0; c < 3; c++) out[c] = up[c] * k;
+    out[3] = ramp[1];
+}
+
 /* T-LODHOLE cut twins (shader_abi.h OSK_D_CUT): rows mapping float4(q.xyz, 1) to block-local cell coordinates,
  * lc = ((W * (S * q + B)).xy - origin) * inv_cell (W NULL = identity; B = the dequantisation / terrain model bias). */
 static inline void osk_drawblock_lodcut_rows(f32 out[8], const f32 *W, const f32 S[3], const f32 B[3], const f32 origin[2],

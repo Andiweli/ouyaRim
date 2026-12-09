@@ -13,6 +13,9 @@
  *                light += vSoft * ss.rgb (soft light), colour += pow(sat(n.H), gloss) * ss.a * sun * SpecularColor (no _s: a = 0);
  *                SKIN: the RGB-tint result is scaled by (1.01171875, 0.99609375, 1.01171875) like Skyrim
  *   OSK_EYE      colour += cube(uEnv, vRefl) * lerp(nm.a, envmask, EXTRA0.y) * EXTRA0.x (env scale) * diffuse light
+ * T-SNOW (osk/snow.h):
+ *   OSK_SNOW     the snow colour replaces w of the diffuse colour before lighting, w = sat(n . vUp.xyz + vUp.w) per pixel
+ *                (Skyrim's single-pass projected material, with a linear ramp instead of its noise texture)
  * T-INTROVIS:
  *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
@@ -31,6 +34,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
 #endif
 #ifdef OSK_TINT
            half4 vTint : TEXCOORD7,
+#endif
+#ifdef OSK_SNOW
+           half4 vUp : TEXCOORD7,
 #endif
 #ifdef OSK_SS
            half3 vSoft : TEXCOORD8, half3 vHalfSS : TEXCOORD9,
@@ -80,6 +86,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
     half3 n = nm.xyz * (half)2.0 - (half)1.0;
 #else
     half3 n = normalize(nm.xyz * 2.0 - 1.0);
+#endif
+#ifdef OSK_SNOW
+    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, saturate(dot(n, vUp.xyz) + vUp.w));
 #endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
 #ifdef OSK_PL1

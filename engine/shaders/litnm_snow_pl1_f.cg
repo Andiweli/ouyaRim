@@ -1,0 +1,3 @@
+/* T-SNOW: litnm_pl1_f with projected snow. */
+#define OSK_SNOW 1
+#include "litnm_pl1_f.cg"

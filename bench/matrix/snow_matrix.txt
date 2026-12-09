@@ -1,0 +1,12 @@
+# T-SNOW HARDWARE A/B in one run (needs ux0:data/opensk/snow.osk): baseline = projected snow on, snow_off = as without
+# snow.osk, baseline_end repeats the baseline. market is the control (no snow ref in view: expect no difference). Read gpu
+# median, submit and the program switches. Whole-game paks are needed for the snow poses (data_root.txt).
+shots 1
+samples 16
+passes 2
+pose dawnstar 30720 104448 -12956 180 -10 12 81A
+pose winterhold 112640 104448 -8220 270 -10 12 81A
+pose windhelm 137216 26624 -11276 0 -10 12 81A
+pose bleakfalls -2048 -43008 6324 90 -10 12 81A
+pose market 26400 -1700 -1950 200 -5 12 81A world=1A26F
+variants snow_off

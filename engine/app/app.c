@@ -53,6 +53,7 @@
 #include "app/app_skills.h"
 #include "world/world.h"
 #include <osk/emittance.h>
+#include <osk/snow.h>
 #include <osk/particles.h>
 #include <osk/sky.h>
 
@@ -944,6 +945,37 @@ static void emit_init_from_pak(void) {
                 ? osk_world_emit_set(s_emit_payload, e->size) : -1;
     if (n < 0) OSK_LOGW("app: emittance payload invalid");
     else OSK_LOGI("app: external emittance: %d refs", n);
+}
+
+/* T-SNOW (osk/snow.h): snow on the upward faces of the STATs that carry a snow material. Switch "<data_root>snow.txt" (Vita
+ * ux0:data/opensk/snow.txt; host env OSK_SNOW wins): 0 = off. No file = on when snow.osk is mounted. Off leaves the table
+ * unset: no cell stores anything and every draw is as before. */
+static void *s_snow_payload;
+
+static void snow_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SNOW_KEY_PATH), &pak);
+    if (!e) { OSK_LOGI("app: no snow.osk, no projected snow"); return; }
+    s32 sw = 1;
+    char path[512];
+    snprintf(path, sizeof path, "%ssnow.txt", A.cfg.data_root ? A.cfg.data_root : "");
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        char buf[32] = {0};
+        if (fread(buf, 1, sizeof buf - 1, f) > 0) sw = (s32)strtol(buf, NULL, 10);
+        fclose(f);
+    }
+#if !defined(__vita__)
+    if (getenv("OSK_SNOW")) sw = (s32)strtol(getenv("OSK_SNOW"), NULL, 10);
+#endif
+    if (sw == 0) { OSK_LOGI("app: projected snow off (snow.txt 0)"); return; }
+    s_snow_payload = malloc(e->size);
+    if (!s_snow_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    int n = osk_pak_read_sync(pak, e, 0, s_snow_payload, e->size) == (s64)e->size
+                ? osk_world_snow_set(s_snow_payload, e->size) : -1;
+    if (n < 0) OSK_LOGW("app: snow payload invalid");
+    else OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
 }
 
 /* T-PARTICLES (fx/particles.h): OSPS table from particles.osk. Switch "<data_root>particles.txt" (Vita
@@ -3313,6 +3345,7 @@ static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *s
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
+    it->snow = 0;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -3740,6 +3773,18 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
         }
     }
+    { /* T-SNOW: optional projected-snow table (osk/snow.h, osk-snow); HOST: OSK_SNOW_PAK=path overrides */
+        char path[512];
+        snprintf(path, sizeof path, "%ssnow.osk", A.cfg.data_root);
+#if !defined(__vita__)
+        if (getenv("OSK_SNOW_PAK")) snprintf(path, sizeof path, "%s", getenv("OSK_SNOW_PAK"));
+#endif
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
+        }
+    }
     { /* T-PARTICLES: optional particle-system table + its textures (osk-particles, osk/particles.h). HOST:
        * OSK_PARTICLES_PAK=dir/particles.osk overrides (particles_tex.osk is taken from the same directory) */
         char path[512], dir[512];
@@ -3845,6 +3890,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     env_init_from_pak();
     sky_init_from_pak(); /* T-SKY */
     emit_init_from_pak();
+    snow_init_from_pak(); /* T-SNOW */
     particles_init_from_pak(); /* T-PARTICLES */
     if (!cfg->no_audio) audio_init();
 

@@ -75,6 +75,8 @@ typedef struct OskDrawItem {
     u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
                            * draw. Producers zero it. */
+    u8 snow;              /* T-SNOW projected snow (osk/snow.h): 0 = none, else 1 + the index of its ramp in the table given
+                           * to osk_gfx_set_snow. Static refs only. Producers zero it. */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #ifdef __vita__
 OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");

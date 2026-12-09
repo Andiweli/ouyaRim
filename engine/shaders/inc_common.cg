@@ -109,6 +109,17 @@ half4 osk_fog(float4 cpos)
                  (half)(uFrame[OSK_F_GRADE + 1].w * (1.0 - f)));
 }
 
+/* T-SNOW (osk/snow.h): the per-vertex lit programs blend the surface colour towards lit snow by w. The fragment computes
+ * diffuse * vLight.rgb + vFog.rgb, so lerp(diffuse, snow, w) * light = diffuse * (light * (1 - w)) + snow * light * w. */
+#ifdef OSK_SNOW
+void osk_snow_lit(inout half4 light, inout half4 fog, float w)
+{
+    half3 l = light.rgb * (half)w;
+    fog.rgb += l * OSK_SNOW_RGB;
+    light.rgb -= l;
+}
+#endif
+
 /* T-GLITCH3: foliage opacity near the camera (view depth w, units): 0 below 16, 1 beyond 64. Fed into the alpha test,
  * a leaf card the free / third-person camera passes through dissolves instead of filling the screen with one
  * magnified, blurry card (HW shot 50326). Vertex-only; no fragment cost. */

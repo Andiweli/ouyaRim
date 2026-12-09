@@ -1021,6 +1021,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
             memset(it->actor_tint, 0, sizeof it->actor_tint);
             it->sun_shade = 0; /* T-CHARS3 */
             it->lod_cell_mask = 0;
+            it->snow = 0;
             it->sort_key = key;
             it->mesh = c->mesh;
             it->submesh = s;
