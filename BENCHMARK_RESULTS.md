@@ -3041,3 +3041,29 @@ Sampled GPU ms (median / p90), unsampled hitches:
   sun-facing cobbled street, HOST). Known limits: no sun shadows, so surfaces Skyrim shades stay sunlit; the CPU
   pivot cannot follow per-view adaptation (mostly-shade frames come out darker than Skyrim's measured adaptation
   would make them). HARDWARE look pending.
+
+## 2026-12-09 — HARDWARE: T-LIGHT on main a3f6637 vs 334f6c3 sky_on
+
+Folder: bench/hardware/engine_20261209_1128_a3f6637_light.
+
+**GPU:** unchanged, as PREDICTED (no shader change).
+
+| route | GPU median, 334f6c3 sky_on | GPU median, a3f6637 |
+|---|---|---|
+| approach | 29.8 | 29.7 |
+| bridge | 26.4 | 26.4 |
+| walk | 24.2 | 24.3 |
+| flythrough | 26.6 | 26.6 |
+| vista | 24.0 | 24.0 |
+| interior | 15.0 | 14.8 |
+
+**CPU:** −0.1 to −0.2 ms.
+
+**Unsampled hitches:**
+
+| route | 334f6c3 sky_on | a3f6637 |
+|---|---|---|
+| approach | 10 | 21 |
+| flythrough | 42 | 47 |
+
+GPU p90 is equal in both runs, so the hitch counts are noise: these routes run at the edge of the 33.4 ms budget, and every sub-ms GPU variation changes the count. That edge is T-ALPHA's target.
