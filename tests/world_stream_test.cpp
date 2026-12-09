@@ -116,7 +116,22 @@ static std::string build_world_pak() {
 static std::vector<OskDrawItem> g_items(16384);
 static OskDrawList g_list;
 
+/* T-GRIDHYST model: the world keeps its grid-centre cell until the camera is a full cell (detail radius 2) from the
+ * centre cell's middle on X or Y; the expected regions follow this retained centre, not the camera cell. */
+static int g_gc[2];
+static bool g_gc_valid = false;
+static void grid_track(const float pos[3]) {
+    const float lim = OSK_CELL_SIZE;
+    int cx = (int)std::floor(pos[0] / OSK_CELL_SIZE), cy = (int)std::floor(pos[1] / OSK_CELL_SIZE);
+    if (!g_gc_valid || std::fabs(pos[0] - (g_gc[0] + 0.5f) * OSK_CELL_SIZE) >= lim ||
+        std::fabs(pos[1] - (g_gc[1] + 0.5f) * OSK_CELL_SIZE) >= lim) {
+        g_gc[0] = cx, g_gc[1] = cy;
+        g_gc_valid = true;
+    }
+}
+
 static void frame(const float pos[3], const float vel[3], float yaw, bool sleep = true) {
+    grid_track(pos);
     osk_stream_pump(4000);
     osk_res_update();
     osk_world_update(pos, vel);
@@ -311,7 +326,7 @@ int main() {
                 if (cell_exists(cx, cy) && !(osk_world_cell_state(cx, cy) & 2)) popin++;
             }
             settle(p, 0.f);
-            check_regions((int)std::floor(p[0] / OSK_CELL_SIZE), (int)std::floor(p[1] / OSK_CELL_SIZE), "waypoint");
+            check_regions(g_gc[0], g_gc[1], "waypoint"); /* T-GRIDHYST: the retained centre */
         }
         const OskWorldStats *s = osk_world_stats();
         std::printf("flight: %u frames, camera-cell-not-ready frames %u, cell loads %u unloads %u, heap stalls %u, "
@@ -345,6 +360,7 @@ int main() {
         CHECK_EQ(osk_world_open_interior(0xDEAD), OSK_ERR_NOT_FOUND);
         oskshim_log_set_level(OSKSHIM_LOG_INFO);
         CHECK_EQ(osk_world_open(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0)), OSK_OK);
+        g_gc_valid = false; /* world open resets the retained centre */
         float p[3] = {12.5f * OSK_CELL_SIZE, 12.5f * OSK_CELL_SIZE, 300.f};
         settle(p, 1.f);
         check_regions(12, 12, "reopen");
