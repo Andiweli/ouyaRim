@@ -152,6 +152,13 @@ struct SwfImport {
     std::string name;
 };
 
+struct SwfActionBlock {
+    u16 sprite = 0;
+    u32 frame = 0;
+    bool init = false;
+    std::vector<u8> bytes;
+};
+
 struct SwfMovie {
     u8 version = 0;
     SwfRect stage;
@@ -165,6 +172,7 @@ struct SwfMovie {
     std::map<std::string, u16> exports;
     std::vector<SwfImport> imports;
     SwfSprite root;  // id 0
+    std::vector<SwfActionBlock> actions;  // offline inspection; never executed on Vita
     u32 unknown_tags = 0;
     std::map<u16, u32> tag_counts;
 };

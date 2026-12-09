@@ -209,6 +209,8 @@ struct Interface : SwfResolver {
     }
 };
 
+#include "swf_actions.inc"
+
 void named_instances(const SwfMovie &mv, const SwfSprite &sp, const std::string &prefix, int depth) {
     if (depth > 12 || sp.frames.empty()) return;
     for (auto &kv : sp.frames[0]) {
@@ -1429,12 +1431,16 @@ int cmd_bake_racemenu(Interface &ui, const char *out_path, const char *preview) 
     return write_art(sp, fonts, out_path, preview);
 }
 
+#include "menu_bake.inc"
+
 }  // namespace
 
 int main(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr,
-                "usage: osk-hud info <data-dir> <movie>\n"
+                "usage: osk-hud actions <data-dir> <movie> (offline AS2 inspection)\n"
+                "       osk-hud bake-menus <data-dir> <out menus.osk> [atlas-preview.png]\n"
+                "       osk-hud info <data-dir> <movie>\n"
                 "       osk-hud render <data-dir> <movie> <export|id|root> <out.png> [--scale s] [--frame n]\n"
                 "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
                 "       osk-hud timeline <data-dir> <movie> <export|id|instance.path>\n"
@@ -1445,10 +1451,12 @@ int main(int argc, char **argv) {
     Interface ui;
     if (!ui.open(argv[2])) return 1;
     std::string cmd = argv[1];
+    if (cmd == "actions") return cmd_actions(ui, argv[3]);
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
     if (cmd == "timeline" && argc > 4) return cmd_timeline(ui, argv[3], argv[4]);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
+    if (cmd == "bake-menus") return cmd_bake_menus(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     fprintf(stderr, "osk-hud: unknown command %s\n", cmd.c_str());
     return 2;
