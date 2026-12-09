@@ -1,3 +1,4 @@
+#include "core/frame.h"
 #include "world/world.h"
 
 #include <math.h>
@@ -294,6 +295,27 @@ static f32 cell_dist(s32 gx, s32 gy) {
     return sqrtf(dx * dx + dy * dy);
 }
 
+/* T-RT: the draw list being submitted may point at this cell's matrices: the memory is freed after osk_render_sync
+ * (osk_world_render_idle), at once without a render thread. */
+static void *s_grave[512];
+static u32 s_grave_n;
+void osk_world_render_idle(void) {
+    for (u32 i = 0; i < s_grave_n; i++) oskshim_heap_free(W.cell_heap, s_grave[i]);
+    s_grave_n = 0;
+}
+static void cell_free(void *p) {
+    if (!p) return;
+    if (g_osk_render_sync) {
+        if (s_grave_n == OSK_ARRAY_COUNT(s_grave)) {
+            osk_render_sync();
+            osk_world_render_idle();
+        }
+        s_grave[s_grave_n++] = p;
+        return;
+    }
+    oskshim_heap_free(W.cell_heap, p);
+}
+
 static void free_detail_memory(CellSlot *s) {
     if (s->mesh_res) {
         for (u32 i = 0; i < s->mesh_count; i++)
@@ -303,10 +325,10 @@ static void free_detail_memory(CellSlot *s) {
             if (s->batch_lod_res[i]) osk_res_release(s->batch_lod_res[i]);
         }
     }
-    oskshim_heap_free(W.cell_heap, s->soa);
-    oskshim_heap_free(W.cell_heap, s->payload);
-    oskshim_heap_free(W.cell_heap, s->ext);
-    oskshim_heap_free(W.cell_heap, s->ref_room);
+    cell_free(s->soa);
+    cell_free(s->payload);
+    cell_free(s->ext);
+    cell_free(s->ref_room);
     s->soa = s->payload = s->ext = s->ref_room = NULL;
     s->ext_size = 0;
     s->ext_reading = 0;
@@ -934,6 +956,7 @@ static void lod_emit_cb(void *user, u32 level, s32 x, s32 y, f32 dist_cells) {
 }
 
 static void lod_release(u32 i) {
+    osk_render_sync(); /* the last entry moves into this one: its matrix may be in the list being submitted */
     LodActive *la = &W.lod_active[i];
     osk_res_release(la->mesh);
     W.lod_active_idx[la->entry] = 0;
@@ -2236,6 +2259,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         u32 before = out->count;
         emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL);
         if (la->cut_on && le->kind == 1) {
+            OskLodCut *cut = NULL;
             /* v1.9: new paks keep the normal pass and expand the covered mask into index runs at submit. */
             const int ranges = W.cfg.lod_cell_hide == 1 && osk_res_mesh_has_lod_cells(la->mesh);
             u32 mask = 0;
@@ -2250,7 +2274,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                     continue; /* normal pass + program; renderer expands after selecting the mesh LOD level */
                 }
                 st->lod_cut_draws++;
-                it->lod_cut = &la->cut;
+                if (!cut && (cut = (OskLodCut *)osk_frame_alloc(sizeof *cut, 16))) *cut = la->cut;
+                it->lod_cut = cut; /* frame copy: the next lod_update rewrites la->cut */
                 if (it->pass == OSK_PASS_OPAQUE) {
                     it->pass = OSK_PASS_ALPHA_TEST;
                     it->sort_key = (it->sort_key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) |
@@ -2303,6 +2328,7 @@ u32 osk_world_cell_state(s32 gx, s32 gy) {
 /* ---------------- open / close ---------------- */
 void osk_world_close(void) {
     if (!W.initialized) return;
+    osk_render_sync();
     wm_clear(); /* T-INTROVIS */
     wl_close();
     while (W.lod_active_count) lod_release(W.lod_active_count - 1);

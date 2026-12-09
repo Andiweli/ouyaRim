@@ -43,8 +43,21 @@ u32 osk_jobs_overflow_count(void);
  * after it returns no helper touches ctx. Between begin and end the caller may do unrelated work (overlap).
  * Without workers (osk_jobs_init(0) or not initialised) everything runs on the caller in chunk order. */
 typedef void (*OskParForFn)(void *ctx, u32 begin, u32 end);
-void osk_jobs_par_begin(OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers);
-void osk_jobs_par_end(void);
+/* T-RT: region 0 belongs to the game thread, region 1 to the render thread (each its own; both may be open at once). */
+void osk_jobs_par_begin_r(u32 region, OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers);
+void osk_jobs_par_end_r(u32 region);
+static inline void osk_jobs_par_for_r(u32 region, OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers)
+{
+    osk_jobs_par_begin_r(region, fn, ctx, count, grain, max_helpers);
+    osk_jobs_par_end_r(region);
+}
+static inline void osk_jobs_par_begin(OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers)
+{
+    osk_jobs_par_begin_r(0, fn, ctx, count, grain, max_helpers);
+}
+static inline void osk_jobs_par_end(void) { osk_jobs_par_end_r(0); }
+/* core mask for every worker, set before osk_jobs_init (0 = worker i on core 1 + i % 2) */
+extern u32 g_osk_jobs_cores;
 static inline void osk_jobs_par_for(OskParForFn fn, void *ctx, u32 count, u32 grain, u32 max_helpers)
 {
     osk_jobs_par_begin(fn, ctx, count, grain, max_helpers);

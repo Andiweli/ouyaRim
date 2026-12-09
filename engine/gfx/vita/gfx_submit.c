@@ -1538,13 +1538,13 @@ static void par_blk(void *vc, u32 b, u32 e) {
 /* Parallel prep up to the block builds; the caller starts them (osk_jobs_par_begin(par_blk, ...)) and sorts meanwhile. */
 static u32 prep_parallel(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
     const u32 n = c->n;
-    osk_jobs_par_for(par_a, (void *)c, n, PREP_GRAIN, 2);
+    osk_jobs_par_for_r(1, par_a, (void *)c, n, PREP_GRAIN, 2);
     for (u32 i = 0; i < n; i++) {
         if (s_pf[i] & PF_DEF_A) prep_a_item(c, i, 1, 0);
         prep_a_finish(c, i);
     }
     osk_gov_resolve(&s_gov);
-    osk_jobs_par_for(par_b, (void *)c, n, PREP_GRAIN, 2);
+    osk_jobs_par_for_r(1, par_b, (void *)c, n, PREP_GRAIN, 2);
     PrepRun r = {NULL, 0, 0, 0, 0, 0};
     for (u32 i = 0; i < n; i++) {
         if (s_pf[i] & PF_DEF_B) prep_b_item(c, i, 1);
@@ -1675,7 +1675,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         g_gfx_extra_building.cpu_skin_fallback = cskin_fb0;
         memcpy(&s_lod_cache, &s_lod_cache_snap, sizeof s_lod_cache);
         kept = prep_parallel(&pc, &nblk, &ncskin);
-        osk_jobs_par_for(par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
+        osk_jobs_par_for_r(1, par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
         const u32 h_p = prep_digest(&pc, kept, nblk);
         const int bad = h_s != h_p || ncskin != ncskin_s || memcmp(&gov_s, &s_gov, sizeof s_gov) != 0 ||
                         memcmp(&s_lod_cache_ser, &s_lod_cache, sizeof s_lod_cache) != 0;
@@ -1706,15 +1706,15 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     const u32 n_all = n;
     n = kept;
     /* T-CPU60: the workers build the cached blocks while this thread sorts */
-    if (blocks_pending) osk_jobs_par_begin(par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
+    if (blocks_pending) osk_jobs_par_begin_r(1, par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
     int sorted = radix_sort(n);
     u16 *order = s_idx[sorted];
     if (rekey && !legacy) terrain_greedy(list, s_keys[sorted], order, n);
-    if (blocks_pending) osk_jobs_par_end();
+    if (blocks_pending) osk_jobs_par_end_r(1);
     /* T-NEON: skin all eligible skinned submeshes across job workers + main thread (grain 1 for load balance) */
     if (ncskin) {
         u64 t_cs = gfx_time_us();
-        osk_jobs_par_for(par_cskin, &pc, ncskin, 1, 2);
+        osk_jobs_par_for_r(1, par_cskin, &pc, ncskin, 1, 2);
         g_gfx_extra_building.cpu_skin_us += (u32)(gfx_time_us() - t_cs);
     }
     u64 t_draw = gfx_time_us();

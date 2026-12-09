@@ -646,8 +646,8 @@ static void pend_cancel(void *cookie, int kind) {
 
 /* ---- meshes ---------------------------------------------------------------------------------- */
 
-static void *api_mesh_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_MESH); }
-static void api_mesh_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_MESH); }
+static void *api_mesh_alloc(void *user, u32 size, void **cookie) { osk_gfx_rt_sync(); return pend_alloc(size, cookie, PEND_MESH); }
+static void api_mesh_alloc_cancel(void *user, void *cookie) { osk_gfx_rt_sync(); pend_cancel(cookie, PEND_MESH); }
 
 /* `extra` bytes after the records (T-V3b: the per-mesh LOD ranges' CPU copy) */
 static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
@@ -678,7 +678,7 @@ static int validate_mesh(const OskMeshHeader *h, u32 size) {
     return 0;
 }
 
-static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTextures *textures) {
+static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTextures *textures) { osk_gfx_rt_sync();
     Pending *p = pend_get(cookie, PEND_MESH);
     if (!p) return 0;
     const OskMeshHeader *h = (const OskMeshHeader *)p->mem.ptr;
@@ -856,7 +856,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     return handle;
 }
 
-static void api_mesh_destroy(void *user, OskGpuMesh mesh) {
+static void api_mesh_destroy(void *user, OskGpuMesh mesh) { osk_gfx_rt_sync();
     int i = gfx_handles_index(&s_mesh_h, mesh);
     if (i < 0) return;
     GfxMeshObj *m = &s_mesh[i];
@@ -874,7 +874,7 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) {
 
 /* v2 late texture binding: later draws sample the new handles (old ones may be destroyed right after;
  * their memory is fenced). */
-static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterialTextures *textures) {
+static void api_mesh_set_textures(void *user, OskGpuMesh mesh, const OskMaterialTextures *textures) { osk_gfx_rt_sync();
     int i = gfx_handles_index(&s_mesh_h, mesh);
     if (i < 0 || !textures || s_mesh[i].is_terrain) return;
     GfxMeshObj *m = &s_mesh[i];
@@ -934,8 +934,8 @@ GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {
 
 /* ---- textures -------------------------------------------------------------------------------- */
 
-static void *api_texture_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_TEX); }
-static void api_texture_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_TEX); }
+static void *api_texture_alloc(void *user, u32 size, void **cookie) { osk_gfx_rt_sync(); return pend_alloc(size, cookie, PEND_TEX); }
+static void api_texture_alloc_cancel(void *user, void *cookie) { osk_gfx_rt_sync(); pend_cancel(cookie, PEND_TEX); }
 
 static SceGxmTextureFormat gxm_format(u32 fmt) {
     switch (fmt) {
@@ -1003,7 +1003,7 @@ static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32
     return handle;
 }
 
-static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip) {
+static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip) { osk_gfx_rt_sync();
     Pending *p = pend_get(cookie, PEND_TEX);
     if (!p) return 0;
     const OskTextureHeader *h = (const OskTextureHeader *)p->mem.ptr;
@@ -1056,7 +1056,7 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
     return handle;
 }
 
-static void api_texture_destroy(void *user, OskGpuTexture tex) {
+static void api_texture_destroy(void *user, OskGpuTexture tex) { osk_gfx_rt_sync();
     int i = gfx_handles_index(&s_tex_h, tex);
     if (i < 0 || tex == s_default_tex || tex == s_default_normal) return;
     GfxTextureObj *o = &s_tex[i];
@@ -1089,8 +1089,8 @@ const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h) {
 
 /* ---- terrain --------------------------------------------------------------------------------- */
 
-static void *api_terrain_alloc(void *user, u32 size, void **cookie) { return pend_alloc(size, cookie, PEND_TERRAIN); }
-static void api_terrain_alloc_cancel(void *user, void *cookie) { pend_cancel(cookie, PEND_TERRAIN); }
+static void *api_terrain_alloc(void *user, u32 size, void **cookie) { osk_gfx_rt_sync(); return pend_alloc(size, cookie, PEND_TERRAIN); }
+static void api_terrain_alloc_cancel(void *user, void *cookie) { osk_gfx_rt_sync(); pend_cancel(cookie, PEND_TERRAIN); }
 
 const u16 *gfx_terrain_indices(u32 *count) {
     *count = s_terrain_ib_count;
@@ -1107,7 +1107,7 @@ static int terrain_program(const OskGpuTexture t[5]) {
     return gfx_program_get("terrain_v", fs[n - 1], GFX_VL_TERRAIN, GFX_BLEND_NONE);
 }
 
-static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]) {
+static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]) { osk_gfx_rt_sync();
     Pending *p = pend_get(cookie, PEND_TERRAIN);
     if (!p) return 0;
     const OskTerrainHeader *h = (const OskTerrainHeader *)p->mem.ptr;
@@ -1231,9 +1231,9 @@ OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, i
     return handle;
 }
 
-static void api_terrain_destroy(void *user, OskGpuMesh terrain) { api_mesh_destroy(user, terrain); }
+static void api_terrain_destroy(void *user, OskGpuMesh terrain) { osk_gfx_rt_sync(); api_mesh_destroy(user, terrain); }
 
-static void api_terrain_set_textures(void *user, OskGpuMesh terrain, const OskGpuTexture layer_tex[4][5]) {
+static void api_terrain_set_textures(void *user, OskGpuMesh terrain, const OskGpuTexture layer_tex[4][5]) { osk_gfx_rt_sync();
     int i = gfx_handles_index(&s_mesh_h, terrain);
     if (i < 0 || !layer_tex || !s_mesh[i].is_terrain) return;
     for (int q = 0; q < 4; q++) {

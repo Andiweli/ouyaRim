@@ -15,6 +15,12 @@ void *osk_frame_alloc(size_t size, size_t align);
 /* Swaps buffers and resets the new current one. */
 void osk_frame_next(void);
 
+/* T-RT: a render thread may still be reading the last draw list (and what it points to) while the game thread builds the
+ * next one. osk_render_sync waits for it; call it before freeing or rewriting anything a draw list refers to by pointer.
+ * No-op (NULL hook) without a render thread. */
+extern void (*g_osk_render_sync)(void);
+static inline void osk_render_sync(void) { if (g_osk_render_sync) g_osk_render_sync(); }
+
 size_t osk_frame_capacity(void); /* bytes per frame */
 size_t osk_frame_used(void);     /* current frame */
 size_t osk_frame_peak(void);     /* high-water mark of any frame */

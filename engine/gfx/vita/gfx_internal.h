@@ -513,6 +513,8 @@ int gfx_text_init(void);
 u32 gfx_ui_image_kb(void); /* T-VMEM: GPU memory of the UI images (osk_gfx_ui_image), KB */
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);
+int gfx_text_record_begin(void);
+void gfx_text_record_end(void);
 void gfx_set_program(int idx);
 /* E5: texture descriptor table walk for debug sampling variants (gfx_resource.c). */
 void gfx_textures_set_lod_bias(int on);

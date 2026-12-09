@@ -2,6 +2,7 @@
  * atlas in CDRAM, glyph quads written into the per-frame ring and drawn in a single call at end_frame. */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gfx_internal.h"
@@ -99,6 +100,8 @@ static OskGpuTexture s_font;
 static GfxMem s_atlas_mem, s_idx_mem;
 static TextVertex *s_verts;
 static u32 s_quads;
+static TextVertex *s_rec;  /* T-RT: quads recorded by the game thread before the kick (cached memory, copied into the ring) */
+static int s_recording, s_recorded;
 /* T-HUD: UI images (baked HUD art / glyph atlases) drawn by the same text program; image 0 = the debug font atlas.
  * Each queued quad records its image so the flush draws runs of equal images in call order. */
 #define MAX_UI_IMAGES 12 /* font + hud.osk + menus.osk + racemenu.osk + map.osk */
@@ -168,7 +171,19 @@ int gfx_text_init(void) {
     return 0;
 }
 
+/* T-RT: starts a UI recording for the next osk_gfx_rt_kick (the render thread is idle: osk_gfx_rt_sync) */
+int gfx_text_record_begin(void) {
+    if (!s_rec) s_rec = (TextVertex *)malloc(MAX_TEXT_QUADS * 4 * sizeof(TextVertex));
+    if (!s_rec) return 0;
+    s_verts = s_rec;
+    s_quads = 0;
+    s_recording = 1;
+    return 1;
+}
+void gfx_text_record_end(void) { s_recording = 0; s_recorded = 1; }
+
 void gfx_text_begin_frame(void) {
+    if (s_recorded) return; /* T-RT: this frame's UI is already recorded */
     s_verts = NULL;
     s_quads = 0;
 }
@@ -189,7 +204,7 @@ static void emit_quad(float x, float y, float w, float h, float u0, float v0, fl
 }
 
 void osk_gfx_debug_text(int x, int y, u32 rgba, const char *fmt, ...) {
-    if (!g_gfx.in_scene) return;
+    if ((!g_gfx.in_scene && !s_recording)) return;
     char buf[256];
     va_list ap;
     va_start(ap, fmt);
@@ -215,7 +230,7 @@ void osk_gfx_debug_text(int x, int y, u32 rgba, const char *fmt, ...) {
 }
 
 void osk_gfx_rect(int x, int y, int w, int h, u32 rgba) {
-    if (!g_gfx.in_scene || w <= 0 || h <= 0) return;
+    if ((!g_gfx.in_scene && !s_recording) || w <= 0 || h <= 0) return;
     const float u = (15 * CELL_W + 1.0f) / ATLAS_W, v = (5 * CELL_H + 1.0f) / ATLAS_H; /* solid cell 95 */
     emit_quad((float)x, (float)y, (float)w, (float)h, u, v, u, v, rgba);
 }
@@ -228,6 +243,7 @@ u32 gfx_ui_image_kb(void) {
 }
 
 int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
+    osk_gfx_rt_sync();
     if (!pixels || !w || !h || s_ui_count >= MAX_UI_IMAGES) return -1;
     u32 bpp = a8 ? 1u : 4u;
     u32 stride = (w + 7u) & ~7u; /* linear textures: rows padded to 8 texels */
@@ -254,6 +270,7 @@ int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
 }
 
 int osk_gfx_ui_image_bc1(const void *blocks, u32 w, u32 h) {
+    osk_gfx_rt_sync();
     if (!blocks || w < 4 || h < 4 || (w & (w - 1)) || (h & (h - 1)) || s_ui_count >= MAX_UI_IMAGES) return -1;
     const u32 size = (w / 4u) * (h / 4u) * 8u;
     GfxMem *m = &s_ui_mem[s_ui_count];
@@ -272,7 +289,7 @@ int osk_gfx_ui_image_bc1(const void *blocks, u32 w, u32 h) {
 }
 
 void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba) {
-    if (!g_gfx.in_scene || image <= 0 || image >= (int)s_ui_count || w <= 0.f || h <= 0.f || !(rgba >> 24)) return;
+    if ((!g_gfx.in_scene && !s_recording) || image <= 0 || image >= (int)s_ui_count || w <= 0.f || h <= 0.f || !(rgba >> 24)) return;
     float k = s_ui_ku[image];
     s_cur_img = (u8)image;
     emit_quad(x, y, w, h, u0 * k, v0, u1 * k, v1, rgba);
@@ -280,6 +297,13 @@ void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, fl
 }
 
 void gfx_text_flush(void) {
+    if (s_recorded) {
+        s_recorded = 0;
+        if (s_quads) {
+            s_verts = (TextVertex *)gfx_frame_alloc(s_quads * 4 * sizeof(TextVertex), 16);
+            if (s_verts) memcpy(s_verts, s_rec, s_quads * 4 * sizeof(TextVertex));
+        }
+    }
     if (!s_quads || !s_verts) return;
     GfxProgram *p = gfx_program(g_gfx.prog_text);
     gfx_set_program(g_gfx.prog_text);

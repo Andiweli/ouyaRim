@@ -3966,9 +3966,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->dt = dt;
     osk_frame_next();
 
-    OSK_ZONE_BEGIN("stream");
-    osk_stream_pump(1500);
-    OSK_ZONE_END();
+    const int rt = g_osk_render_sync != NULL; /* T-RT: streaming and residency run last, after the render thread is done */
+    if (!rt) {
+        OSK_ZONE_BEGIN("stream");
+        osk_stream_pump(1500);
+        OSK_ZONE_END();
+    } else if (DR.phase != OSK_APP_TRANSITION_NONE) {
+        osk_render_sync();
+        osk_world_render_idle();
+    }
 
     OSK_ZONE_BEGIN("game");
     int frozen = door_update(in, dt);
@@ -4033,10 +4039,12 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     apply_fade(&F->view, DR.fade);
     OSK_ZONE_END();
 
-    OSK_ZONE_BEGIN("residency");
-    sky_textures_frame(F);
-    osk_res_update();
-    OSK_ZONE_END();
+    if (!rt) {
+        OSK_ZONE_BEGIN("residency");
+        sky_textures_frame(F);
+        osk_res_update();
+        OSK_ZONE_END();
+    }
 
     OSK_ZONE_BEGIN("world");
     f32 vel[3] = {0, 0, 0};
@@ -4068,6 +4076,20 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     audio_frame(&F->view, F->hour);
     OSK_ZONE_END();
     if (!app_paused()) quest_step(dt, in);
+
+    if (rt) {
+        OSK_ZONE_BEGIN("rt_wait");
+        osk_render_sync();
+        OSK_ZONE_END();
+        osk_world_render_idle();
+        OSK_ZONE_BEGIN("stream");
+        osk_stream_pump(1500);
+        OSK_ZONE_END();
+        OSK_ZONE_BEGIN("residency");
+        sky_textures_frame(F);
+        osk_res_update();
+        OSK_ZONE_END();
+    }
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
     u32 cc = 0;

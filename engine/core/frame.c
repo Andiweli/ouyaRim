@@ -2,6 +2,8 @@
 
 #include <stdatomic.h>
 
+void (*g_osk_render_sync)(void);
+
 static struct {
     u8 *base[2];
     size_t size;
