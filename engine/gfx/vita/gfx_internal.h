@@ -167,6 +167,12 @@ int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy);
  * lit_at_f -> lod_cut_v + lit_cut_f / lit_at_cut_f; same layout and blend), -1 when none. _q: -2 = not resolved yet. */
 int gfx_program_cut(int idx);
 int gfx_program_cut_q(int idx, int lazy);
+/* T-NEON: static uDraw[8] twin (GFX_VL_STATIC_NM) of a non-MSN skinned program, and trimmed *_fast_f fragment twin. */
+int gfx_program_cpuskin(int idx);
+int gfx_program_cpuskin_q(int idx, int lazy);
+int gfx_program_fast_frag(int idx);
+int gfx_program_fast_frag_q(int idx, int lazy);
+void gfx_cpuskin_selftime(void);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
 /* T-FXANIM (osk/mesh.h v1.6, gfx/gfx_matanim.h): this frame's material block of an animated submesh (d->anim != 0):
@@ -209,6 +215,9 @@ typedef struct GfxExtraStats {
     u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
     u32 particle_draws, particles_drawn, particle_ring_fail; /* T-PARTICLES */
     u32 sun_shade_draws, sun_shade_blocks; /* T-CHARS3 */
+    /* T-NEON */
+    u32 cpu_skin_draws, cpu_skin_verts, cpu_skin_us, cpu_skin_fallback;
+    u32 actor_pl_culled, fast_frag_draws;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -261,6 +270,9 @@ typedef struct GfxSubDraw {
     s16 program_solid_pl;    /* 1 + its point-light variant, 0 = none */
     f32 sphere[4];           /* T-E6: object-space bounding sphere (OskSubmesh.sphere) for the per-draw point-light test;
                                 w < 0 = unknown (skinned: bind-space bounds are not world-meaningful) -> always lit */
+    const void *cpu_vb;      /* T-NEON: cached MAIN-RAM bind-pose vertices for CPU skinning (NULL when off) */
+    u32 vertex_count;        /* T-NEON: OskSubmesh.vertex_count */
+    u8 hair_tint[4];         /* T-NEON: [0..2] NIF hair tint bytes (/128), [3] = 1 when HAIR tinted */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
@@ -298,6 +310,8 @@ typedef struct GfxMeshObj {
     const u16 *lod_ib;       /* the payload's index array (header.index_offset) */
     f32 lod_err[OSK_MESH_MAX_LODS];
     f32 sphere[4];           /* object-space mesh sphere (LOD distance) */
+    void *cpu_skin_vb;       /* T-NEON: cached MAIN-RAM bind-pose vertex copy for OSK_VF_SKINNED (0 B CDRAM) */
+    u32 cpu_skin_vb_bytes;
 } GfxMeshObj;
 
 typedef struct GfxTextureObj {
@@ -433,7 +447,19 @@ typedef struct GfxState {
     u8 at_order_def;          /* gfx_at_order.txt: alpha-test pass in coarse front-to-back distance bands */
     f32 nm_lod_px_def;        /* gfx_nm_lod.txt: normal-mapped statics below this projected radius (px) -> lit twin */
     u8 at_solid_def;          /* gfx_at_solid.txt: OSK_MAT_AT_SOLID submeshes drawn opaque, 1 same image, 2 material program */
+    /* T-NEON toggles (default 0 = off) & dedicated uncached MAIN-memory pre-skinned ring (0 B CDRAM) */
+    u8 actor_pl_cull;         /* actor_pl_cull.txt / OSK_ACTOR_PL_CULL */
+    u8 cpu_skin;              /* cpu_skin.txt / OSK_CPU_SKIN */
+    u8 fast_frag;             /* fast_frag.txt / OSK_FAST_FRAG */
+    SceUID cskin_uid;         /* USER_RW_UNCACHE block (-1 when unused) */
+    u8 *cskin_base, *cskin_seg;
+    u32 cskin_seg_size, cskin_used, cskin_peak;
+    u32 cskin_bind_bytes;     /* live cached MAIN-RAM bind-pose copies */
 } GfxState;
+
+/* T-NEON: per-frame uncached MAIN ring segment for CPU-skinned OSK_VF_STATIC_NM vertices (1.5 MiB/frame = 65,536 verts,
+ * 4.5 MiB total across GFX_FRAMES_IN_FLIGHT = 3; 0 B CDRAM; allocated only when cpu_skin is on). */
+#define GFX_CSKIN_RING_SEG (1536u << 10)
 
 /* T-V3b submit CPU path (gfx_submit.c). Each part on its own bit so one file A/Bs any of them; the per-frame debug flag
  * OSK_GFX_DBG_V3B_OFF (gpu_matrix variant v3b_off) turns all of them off for a frame = the T-V3 submit path. */

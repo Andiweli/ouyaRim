@@ -101,7 +101,7 @@ static TextVertex *s_verts;
 static u32 s_quads;
 /* T-HUD: UI images (baked HUD art / glyph atlases) drawn by the same text program; image 0 = the debug font atlas.
  * Each queued quad records its image so the flush draws runs of equal images in call order. */
-#define MAX_UI_IMAGES 8
+#define MAX_UI_IMAGES 12 /* font + hud.osk + menus.osk + racemenu.osk + map.osk */
 static OskGpuTexture s_ui_tex[MAX_UI_IMAGES];
 static GfxMem s_ui_mem[MAX_UI_IMAGES];
 static float s_ui_ku[MAX_UI_IMAGES]; /* logical width / padded stride */
@@ -250,6 +250,24 @@ int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
     sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
     s_ui_tex[s_ui_count] = t;
     s_ui_ku[s_ui_count] = (float)w / (float)stride; /* uv inputs are in units of the caller's width */
+    return (int)s_ui_count++;
+}
+
+int osk_gfx_ui_image_bc1(const void *blocks, u32 w, u32 h) {
+    if (!blocks || w < 4 || h < 4 || (w & (w - 1)) || (h & (h - 1)) || s_ui_count >= MAX_UI_IMAGES) return -1;
+    const u32 size = (w / 4u) * (h / 4u) * 8u;
+    GfxMem *m = &s_ui_mem[s_ui_count];
+    if (gfx_mem_alloc(size, 256, GFX_POOL_MAIN, m) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, m) < 0) return -1;
+    memcpy(m->ptr, blocks, size);
+    OskGpuTexture t = gfx_texture_create_raw(m->ptr, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR, w, h, 1, 1);
+    if (!t) return -1;
+    SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(t);
+    sceGxmTextureSetMinFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    s_ui_tex[s_ui_count] = t;
+    s_ui_ku[s_ui_count] = 1.f;
     return (int)s_ui_count++;
 }
 

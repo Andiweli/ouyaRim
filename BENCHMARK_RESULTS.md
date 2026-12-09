@@ -5807,3 +5807,143 @@ about 8 (other sessions running). Base = ae636c7.
 **PREDICTED HARDWARE.** Not measured. The steady-state quest cost is unchanged per unit of work (about 6–8 µs HOST),
 so roughly 40–80 µs on the Vita. The app's new per-frame work is one shout-word resync every 30 frames (a KV lookup
 per word).
+
+## T-CHARS4 + T-QUEST5 on HARDWARE (build 6393348, 2026-12-09)
+
+The 5 T-CHARS4 paks were uploaded with `--upload` (21.6 MB). Do not use `OSK_DATA=~/OpenSK-Vita-data-chars4 --pak`: its symlinked full-world paks differ from the Vita's slice set, and vita_auto then wants to upload 1.3 GB.
+
+**Matrix:** `bench/hardware/engine_20261209_2212_6393348_chars4`. Shots are in ~/OpenSK-Vita-shots/ and not committed.
+
+| pose | GPU ms | actors_off Δ | draws | CDRAM KB |
+|---|---:|---:|---:|---:|
+| wolves | 8.65 | −0.90 | 121 | 49,195 |
+| giant_camp | 12.64 | −1.81 | 265 | 75,624 |
+| khajiit | 9.44 | −3.88 (107 actor draws) | 162 | 90,961 |
+| draugr | 8.37 | −1.48 | 107 | 91,199 |
+
+- The log confirms creature anim sets load on demand: chicken, cow, dog, mudcrab, wolf, deer, hare, mammoth, giant and draugr (m/f).
+- At init: 5,252 placements, 0 without a skeleton or clips.
+- **Seen in the shots:**
+  - Khajiit caravan: beast heads and tails render.
+  - Giant camp: giants, mammoth and sabre cat present.
+  - Wolf in the distance.
+  - Skeleton-race draugr fine.
+- **Defects:**
+  1. One draugr renders in a twisted pose. Suspect the female draugr set (skeletonf.hkx, "8 clips shared" from the male set), i.e. clip sharing across skeletons.
+  2. Outside the Riverwood–Whiterun slice, the terrain shows LOD-quality patches with hard edges. The Vita still holds the slice data set: world_tamriel.osk is 6.1 MB vs 11.0 MB for the full world, and textures/meshes are slice-only too. The full world needs a USB stage (scripts/stage_vita_hw.sh).
+
+**Routes (m3, GPU sampling off), late > 17.5 ms:**
+
+| route | late frames |
+|---|---:|
+| riverwood_approach | 39/1321 |
+| riverwood_bridge_idle | 2/1801 |
+| riverwood_interior | 1 |
+| riverwood_walk | 0 |
+| riverwood_whiterun_flythrough | 37 |
+| whiterun_city | 231/1441 |
+| whiterun_plains_vista | 1 |
+| **total** | **311/9547 (3.3%)** |
+
+- Before this build, at the m3 base, the total was 363.
+- quest_ms p50 dropped from about 0.55 ms to 0.06–0.14 outdoors (0.5 in Riverwood interior and walk).
+- No frame over 34 ms.
+## 2026-12-09 — T-NEON: GPU-gap review, ARM NEON CPU skinning, actor point-light culling, fast_frag (HOST / PREDICTED; pending HARDWARE)
+
+**Ranked plan to close the 2–5 ms m3 GPU gap at native 960×544 (PREDICTED from HARDWARE `m3_matrix3` attribution):**
+
+| # | Optimization | PREDICTED GPU Δ (ms) | Visual impact | Status |
+|---|---|---|---|---|
+| 1 | Skinned-actor point-light sphere culling (`actor_pl_cull.txt` / `OSK_ACTOR_PL_CULL`) — `gfx_resource.c:775` forced `sphere[3] = -1` on all skinned draws, sending 79–114 draws/frame to `_pl2`/`_pl4` whenever any light is active | −0.8 to −1.5 (approach −0.8, bridge −1.4, city −1.1) | None (bit-identical) | **Implemented (default OFF)** |
+| 2 | ARM NEON job-worker CPU skinning (`cpu_skin.txt` / `OSK_CPU_SKIN`) — skins non-MSN submeshes (exploiting `actors_npc.osk` 73.4% 1-bone / 17.6% 2-bone sparsity) into a 4.5 MiB uncached MAIN ring (0 B CDRAM) and draws with static `uDraw[8]` (`litnm_v` 34 vs 106 VS instr, 128 B vs 3,136 B UB) | −0.9 to −1.5 on top of #1 (approach −0.9, bridge −1.1, city −1.4) | None (<0.5 mm quant) | **Implemented (default OFF)** |
+| 3 | Trimmed normal-map fragment twins (`fast_frag.txt` / `OSK_FAST_FRAG`) — drops per-pixel `normalize(nm*2-1)` (matching `lodmsn_f`) and `normalize(vHalfTS/SS)`: `litnm_f` 17→14 (temps 2→0), `litnm_spec_f` 23→19 (4→2), `litnm_pl2_f` 37→34 (4→2), `*_ss_f` 34→28 / 35→29 | −0.4 to −1.0 (approach −0.4, bridge −0.7, city −1.0) | Negligible | **Implemented (default OFF)** |
+| 4 | Distant LOD block triangle reduction (`lod_off` is −2.76 to −3.15 ms; 163–202k tris/f) — separate `lodblk_lod_px` + tighter `m3` `lod_switch_cells` | −0.6 to −1.0 | Minimal (far horizon) | Plan |
+| 5 | Single-light `_pl1` shader specialization + `foliage_nosoft_v` (45k/80k foliage verts at bridge lack `OSK_MAT_SOFT_LIGHT`; 55→46 VS instr) | −0.5 to −0.9 | None | Plan |
+| 6 | Raise T-M2 instancing cap `inst_max_tris` 256→1024 + offline same-ref submesh merge | −0.3 to −0.5 | None | Plan |
+| 7 | Distance-only specular drop (>1500 u) + governor alpha-test cost term (`at_us`) | −0.3 to −0.6 | Very low | Plan |
+| 8 | NEON software occlusion against terrain + Whiterun city walls (not effective on pine foliage) | −0.4 to −0.8 (`city`), −0.2 (`bridge`), ~0 (`approach_peak`) | None | Plan |
+| — | Opaque front-to-back sorting (rejected: TBDR HSR makes opaque order 0.0 ms and breaks state/instancing) | 0.0 / regression | — | Rejected |
+
+**CPU hot spots (review):** `engine/quest/quest.c` `osk_q_refl` 8-entry memo thrashes across 96 AI actors / cell enable scans (`ref_enable_state` / `osk_quest_ref_disabled` = ~0.5 ms on Vita); `engine/world/world_enable.c` `we_update` rescans cells every 30 frames without a quest enable generation counter; `engine/anim/anim.c` `osk_anim_blend` and `osk_anim_skin_matrices` are scalar; `engine/world/cull.c` does two NEON→ARM `vget_lane_u64` transfers per visible 4-sphere group.
+
+**HOST test & microbenchmark results (macOS arm64, AppleClang, `ctest --preset host` 77/77 pass):**
+- `test_gfx_cpuskin` (HOST): NEON vs scalar reference **max_pos_diff = 0 LSB, max_nrm_diff = 0 LSB, max_tan_diff = 0 LSB**; ground-truth float32 skinning + `uDraw[8]` clip parity **max_pos_err = 0.0326 u (<0.5 mm even at ±1200 u giant scale), max_nrm_err = 0.0047**; `osk_actor_pl_sphere_hit` unit tests PASS.
+- `test_gfx_cpuskin` microbenchmark (HOST, 40,000 verts, 73/18/7/2% 1/2/3/4-bone):
+  - Normal-mapped (`tan=1`): NEON **243.7 µs (164.1 Mv/s)** vs scalar **491.3 µs (81.4 Mv/s)** (**2.02×**).
+  - Lit-only (`tan=0`): NEON **153.9 µs (259.8 Mv/s)** vs scalar **317.6 µs (125.9 Mv/s)** (**2.06×**).
+- `osk-sim` (`OSK_QUALITY=m3`, `OSK_ACTOR_PL_CULL=1 OSK_CPU_SKIN=1 OSK_FAST_FRAG=1`, 149 frames, HOST):
+  - `approach_peak` (`plights 1`, 400 draws): `skinned 48.3/f`, `actor_pl_culled 48.3/f` (100%), `cpu_skin 29.2 draws / 14,221 verts / 459.9 µs/f`, `fast_frag 250.6/f` (62.7%).
+  - `bridge` (`plights 1`, 348 draws): `skinned 38.0/f`, `actor_pl_culled 38.0/f` (100%), `cpu_skin 24.9 draws / 14,662 verts / 521.6 µs/f`, `fast_frag 189.8/f` (54.5%).
+  - `city` (`plights 2`, 556 draws): `skinned 76.6/f`, `actor_pl_culled 76.6/f` (100%), `cpu_skin 45.4 draws / 20,925 verts / 558.7 µs/f`, `fast_frag 316.3/f` (56.9%).
+- Vita cross-compile (`build/vita-neon`, `arm-vita-eabi-gcc 15.2.0` + `psp2cgc`, 109 GXP shaders): `OpenSKVita.vpk` compiled with zero warnings on all modified files; ARMv7 NEON codegen verified via `arm-vita-eabi-objdump`.
+- Memory cost (all toggles OFF = **0 B**): `actor_pl_cull` = **0 B**; `fast_frag` = **0 B CDRAM** (+7 small embedded GXP blobs in executable `.rodata`); `cpu_skin` = **0 B CDRAM**, **4.50 MiB** dedicated `USER_RW_UNCACHE` GPU-mapped MAIN ring (`1,536 KiB × 3` frames, outside `GFX_POOL_MAIN`), plus ~2–5 MiB cached MAIN RAM (`malloc`) for live skinned meshes' bind-pose vertex copies + ~280 KiB BSS submit arrays.
+
+**Pending HARDWARE A/B commands (not run here; run on retail Vita `192.168.5.146`):**
+```sh
+# Baseline (all T-NEON toggles default OFF)
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --tag tneon_base
+# 1. Skinned-actor point-light culling
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file actor_pl_cull.txt=1 --tag tneon_actor_pl
+# 2. ARM NEON CPU skinning (best paired with actor_pl_cull, and standalone)
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file cpu_skin.txt=1 --tag tneon_cpuskin
+# 3. Trimmed normal-map fragment shaders
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file fast_frag.txt=1 --tag tneon_fastfrag
+# 4. All three combined
+scripts/vita_auto.sh --ip 192.168.5.146 --no-matrix --file gfx_gpu_timing=99999 --file "quality.txt=m3" --file actor_pl_cull.txt=1 --file cpu_skin.txt=1 --file fast_frag.txt=1 --tag tneon_all
+```
+
+
+
+## T-DRAUGRF: twisted female draugr (HOST, 2026-12-09)
+
+**Cause.** The female draugr set (skeletonf.hkx) plays 8 clips converted against the male draugr rig (skeletons.hkx). Both rigs have 84 bones, and `osk_anim_clip_matches` compared bone counts only. The tracks are stored by bone index, and 80 of the 84 indices differ between the two rigs. This was found on HOST by comparing the skeletons' name hash arrays. The other pairs that share clips match by name and parent, including the beast rigs' 99-bone human prefix.
+
+**Fix:**
+- `OskAnimClip` carries six track-index tables. `osk_anim_clip_remap` builds a per-(set, clip) remap from bone name, and requires the parent to match too, via the clip header's `skeleton_key`.
+- Sampling reads through the tables. The common identical-order path has no extra cost; it uses in-place views.
+- `osk_anim_clip_matches` now needs the source rig and rejects a different order when no remap exists.
+- The source rig is read **asynchronously** whenever no ready set holds it (`set_request_source`). The first version read it on the game thread when a lazily loaded dog set was bound, and `sync_io_real` caught it.
+- Remap memory is tracked per set.
+
+**Tests.** `anim_runtime_test` adds a permuted-rig case. Host ctest: 78/78. The Vita build compiles.
+
+**Pending HW check.** Matrix pose `draugr 126639 -5521 -10650 0 -10 12 81A world=3C` with `shots 1`.
+
+## 2026-12-09 — T-GLITCH3: world map, intro cart riders, Helgen tower, Whiterun seam, foliage card (HOST + EMULATOR; HARDWARE pending)
+Branch t3/fix-skyrim-visual-glitches. Data: ~/OpenSK-Vita-data-glitch3. New files: `map.osk` (2,100,352 B) and
+`quest_ai.osk` (4,582,346 B, rebuilt with IDLC). `hud.osk` is a symlink to ~/OpenSK-Vita-data-hud/hud.osk, which has
+117 sprites including the marker_* sprites. Every other pak is a symlink to ~/OpenSK-Vita-data-chars4. Screenshots are
+in ~/OpenSK-Vita-shots/glitch3/, outside the repository. EMULATOR = Vita3K (muted, baseline variant only: debug
+variants abort Vita3K's MoltenVK pipeline compile).
+
+| # | Defect | Root cause | Fix | Verified |
+|---|---|---|---|---|
+| 1 | World map was a text placeholder | No map data or map renderer | `osk-map` bakes `map.osk` (OSKM v1, `shared/include/osk/map.h`) from LOD16 terrain diffuse plus a normal-map hillshade (Tamriel: 128x128 cells, 2048² BC1 swizzled, 256 units/texel), the XMRK map markers of the world and its child worlds (362), 16 player-arrow frames and a white square for panels. `engine/ui/ui_map.c` draws terrain, discovered markers (TRIANGLE: all), quest targets, the player arrow, hover labels and a control bar. Left stick / d-pad pan, right stick and L/R zoom, SQUARE recentres. Without map.osk the old text screen stays | HOST test_menus (synthetic map: anchors, arrow, pan, clamp, follow, fallback). EMULATOR: map.osk loaded in 1.4 ms, 301 markers from records, screen correct (north-up, arrow at Riverwood, marker icons, label) |
+| 2 | Intro cart: only three prisoners, riders facing wrong | Lokir has SetVehicle + PlayIdle but no AI package, so he was never spawned or seated. The chars4 quest_ai.osk had no IDLC table (no seat idles). The fallback seat facing pointed forward, not across the benches. A female rider's body centre stayed at 0 when the clip was not loaded yet | Package-less riders get seat directives (`osk_quest_riders`); the fallback faces across the cart toward its centre line; the qi_body lookup retries; quest_ai.osk rebuilt with IDLC | HOST (osk-sim intro, `OSK_QG_TRACE`): four riders seated in seats a–d |
+| 3 | Helgen tower interior too bright | The sun is unshadowed inside: interior statics of an exterior cell were lit by the full sun through the walls | `sun_enclosure_frame` (app.c): every 4 frames, collision rays up (3,000), toward the sun (4,000) and to the walls (1,200) decide whether the camera is enclosed; the statics inside fade to no sun (`sun_shade` per ref, world.c). A/B: `sun_enclosure_off.txt` | HOST osk-view (west wall mean 66 → 37). EMULATOR A/B pose tower_w: mean RGB 97,80,54 (off) → 26,27,17 (on) |
+| 4 | Whiterun terrain seam | Not an engine defect. It is the authored edge of the opaque WRFieldGrass01 dirt mound (wrmainroadplains shape 40) against wrblacksmithbase | None. A converter colour-merge experiment had no visible effect and was reverted | HOST osk-view and EMULATOR pose wr_seam (19800,-7550,-3330, world 1A26F) show the same edge. Tamriel vista (24500,-30500,1600): no seams on HOST |
+| 5 | Full-screen blurry foliage card | When the free camera passes through a tree crown, a leaf card at the near plane fills the screen | `OSK_TREE` vertex shaders multiply alpha by `saturate(w/48 - 16/48)`: transparent at 16 units, opaque from 64. osk-view mirrors it (`--no-tree-fade`) | HOST osk-view A/B (in_tree pose). EMULATOR after-shot: no full-screen card |
+
+**Cost.** Nothing here was measured on HARDWARE.
+- Foliage: one multiply-add per foliage vertex, no fragment change (PREDICTED: negligible).
+- Sun enclosure: up to 6 collision raycasts every 4th frame, plus a per-ref shade only while enclosed (PREDICTED:
+  negligible CPU, no GPU change).
+- Map: 2 MB of main memory, loaded on the first map open (1.4 ms EMULATOR) and kept until exit. The map draws about
+  60 UI quads only while the map screen is open.
+
+**HOST:** ctest 77/77. Vita build (build/vita-glitch3) passes. check_no_gl OK.
+
+**HARDWARE (lead).** The glitch3 paks go to ux0:data/opensk/ (6.3 MB plus hud.osk 1.6 MB over WiFi).
+```
+# map screen (menus_demo map-all: all markers shown) + tower / tree poses + screenshots
+OSK_DATA=~/OpenSK-Vita-data-glitch3 scripts/vita_auto.sh --no-routes --pak map.osk --pak quest_ai.osk --pak hud.osk \
+    --file "gpu_matrix.txt=$(cat bench/matrix/glitch3_matrix.txt)" --tag glitch3
+OSK_DATA=~/OpenSK-Vita-data-glitch3 scripts/vita_auto.sh --no-build --no-matrix --no-routes \
+    --file menus_demo.txt=map-all --file shots.txt="300 600 900" --tag glitch3_map
+# tower A/B: the same matrix with the enclosure off
+scripts/vita_auto.sh --no-build --no-routes --file "gpu_matrix.txt=$(cat bench/matrix/glitch3_matrix.txt)" \
+    --file sun_enclosure_off.txt=1 --tag glitch3_encl_off
+# intro cart: four seated riders (shots during the cart ride)
+scripts/vita_auto.sh --no-build --no-matrix --no-routes --file intro.txt=300 \
+    --file shots.txt="3000 4200 5100 5700 6300" --tag glitch3_cart
+```

@@ -2566,6 +2566,13 @@ static int ride_player(void) {
     } else {
         memcpy(p, seat, sizeof p);
         face = veh ? yaw : A.player.heading;
+        if (veh) { /* T-GLITCH3: no clip (quest_ai.osk without IDLC, or the clip not in the anims pak): the prisoners'
+                    * benches run along the cart, so face across it, towards the centre line (before: forward) */
+            f32 r[9];
+            osk_refr_rot3(rot, r);
+            f32 lx = r[0] * (seat[0] - anchor[0]) + r[3] * (seat[1] - anchor[1]); /* seat offset along local +X */
+            face = lx < 0.f ? atan2f(r[0], r[3]) : atan2f(-r[0], -r[3]);
+        }
     }
     int faced = veh && QG.ride_have;
     if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face; A.camera.pitch = 0.f; } /* sat down: look across */
@@ -2576,6 +2583,20 @@ static int ride_player(void) {
                  (double)yaw, (unsigned long long)clip, QG.ride_have, (double)QG.ride_head[0], (double)QG.ride_head[1],
                  (double)QG.ride_head[2], (double)QG.ride_face, (double)p[0], (double)p[1], (double)p[2],
                  (double)osk_player_eye_height(&A.player), (double)A.camera.yaw);
+    if (getenv("OSK_QG_TRACE") && (A.frame_index % 600u) == 0) { /* the four prisoner seats as authored (cart frame) */
+        static const char *k_seat_clip[] = {"a", "b", "c", "d"};
+        for (int s = 0; s < 4; s++) {
+            char path[96];
+            f32 hd[3], pl[3], lf[3], rf[3];
+            snprintf(path, sizeof path, "meshes/actors/character/animations/cartprisoner%sidle.hkx", k_seat_clip[s]);
+            u64 k = osk_path_key(path);
+            if (osk_actors_idle_bone(k, "NPC Head [Head]", hd) && osk_actors_idle_bone(k, "NPC Pelvis [Pelv]", pl) &&
+                osk_actors_idle_bone(k, "NPC L Foot [Lft ]", lf) && osk_actors_idle_bone(k, "NPC R Foot [Rft ]", rf))
+                OSK_LOGI("QG seat %s: head (%.0f %.0f %.0f) pelvis (%.0f %.0f %.0f) feet (%.0f %.0f)", k_seat_clip[s], (double)hd[0],
+                         (double)hd[1], (double)hd[2], (double)pl[0], (double)pl[1], (double)pl[2], (double)((lf[0] + rf[0]) * .5f),
+                         (double)((lf[1] + rf[1]) * .5f));
+        }
+    }
     if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0 && veh) { /* + = looking into the cart */
         f32 tx = anchor[0] - p[0], ty = anchor[1] - p[1];
         OSK_LOGI("QG ride: clip head (%.0f %.0f %.0f) fwd (%.2f %.2f) clip %016llx", (double)QG.ride_head[0], (double)QG.ride_head[1],
@@ -2692,14 +2713,39 @@ static void qg_directives(f32 dt) {
         osk_actors_set_directive(d[i].ref, &ad);
         now[nnow++] = d[i].ref;
     }
+    /* T-GLITCH3: riders without a package (MQ101 Lokir: SetVehicle + PlayIdle, no AI package) sit in their seat too;
+     * before, only package-directed actors were seated and spawned, so the player's cart carried three prisoners */
+    u32 riders[16], nr = osk_quest_riders(qs, riders, 16);
+    for (u32 r = 0; r < nr && nnow < QG_DIRECTED; r++) {
+        int dup = 0;
+        for (u32 k = 0; k < nnow && !dup; k++) dup = now[k] == riders[r];
+        if (dup) continue;
+        f32 lp[3], lr[3];
+        u32 lw = 0, lc = 0;
+        if (!osk_quest_ref_moved(qs, riders[r], lp, lr, &lw, &lc) || (lc ? lc != here_cell : (here_cell || lw != here_world)))
+            continue;
+        OskActorState as;
+        if (!osk_actors_get(riders[r], &as) || !as.loaded) continue;
+        OskActorDirective ad;
+        memset(&ad, 0, sizeof ad);
+        if (!osk_quest_rider_seat(qs, riders[r], ad.goal, &ad.heading)) continue;
+        ad.kind = 2;
+        ad.idle_clip = osk_quest_actor_idle_clip(qs, riders[r]);
+        if (ad.idle_clip && !osk_quest_rider_vehicle(qs, riders[r], ad.anchor, ad.anchor_rot, NULL)) ad.idle_clip = 0;
+        osk_actors_set_directive(riders[r], &ad);
+        now[nnow++] = riders[r];
+    }
     if ((A.frame_index % 30u) == 0) { /* quest-moved actors here (cart riders, Hadvar, ...) may spawn */
         u32 vis[64], nv = 0;
-        for (u32 i = 0; i < n && nv < 64; i++) {
+        for (u32 i = 0; i < n + nr && nv < 64; i++) {
+            u32 ref = i < n ? d[i].ref : riders[i - n];
             f32 p[3], rot[3];
             u32 w = 0, c = 0;
-            if (d[i].ref == 0x14u || !osk_quest_ref_moved(qs, d[i].ref, p, rot, &w, &c)) continue;
+            if (ref == 0x14u || !osk_quest_ref_moved(qs, ref, p, rot, &w, &c)) continue;
             if (c ? c != here_cell : (here_cell || w != here_world)) continue;
-            vis[nv++] = d[i].ref;
+            int dup = 0;
+            for (u32 k = 0; k < nv && !dup; k++) dup = vis[k] == ref;
+            if (!dup) vis[nv++] = ref;
         }
         osk_actors_set_visitors(vis, nv);
     }
@@ -3684,6 +3730,79 @@ static void fill_lighting(OskFrameView *v) {
     v->time_of_day = 12.f;
 }
 
+/* T-GLITCH3: sun occlusion inside enclosed exterior structures (the Helgen keep tower the player climbs in MQ101).
+ * Skyrim darkens them with its sun shadow map; this engine has none, so inner walls facing the sun were lit through the
+ * wall (HOST osk-view at 08:00: the west inner wall mean 66 with the sun vs 37 without). Every ENCL_EVERY frames the
+ * camera casts collision rays: up, towards the sun and 8 horizontal ones. Sky and sun blocked and >= 6 of 8 walls within
+ * ENCL_WALL = enclosed; the statics standing inside that space (world.c, by ref origin) then fade to no sun over
+ * ~0.3 s, and back when the camera leaves (doorways do not pop). Cost: <= 10 rays every 4th frame, one cylinder test per
+ * drawn ref. A/B off: OSK_ENCLOSURE=0 (host), sun_enclosure_off in the pak folder or ux0:data/opensk/sun_enclosure_off.txt. */
+#define ENCL_EVERY 4u
+#define ENCL_WALL 1200.f
+#define ENCL_UP 3000.f
+#define ENCL_SUN 4000.f
+static struct { int init, off, enclosed; f32 c[3], r, z_hi, shade; u32 probes; } EN;
+static void sun_enclosure_frame(const OskFrameView *v, f32 dt) {
+    if (!EN.init) {
+        const char *e = getenv("OSK_ENCLOSURE");
+        EN.off = e && e[0] == '0';
+        char path[512]; /* Vita A/B: "<data_root>sun_enclosure_off" or "ux0:data/opensk/sun_enclosure_off.txt" */
+        snprintf(path, sizeof path, "%ssun_enclosure_off", A.cfg.data_root ? A.cfg.data_root : "");
+        FILE *f = fopen(path, "rb");
+        if (!f) {
+            snprintf(path, sizeof path, "%ssun_enclosure_off.txt", osk_data_root());
+            f = fopen(path, "rb");
+        }
+        if (f) { EN.off = 1; fclose(f); }
+        OSK_LOGI("app: T-GLITCH3 sun enclosure %s", EN.off ? "OFF" : "on");
+        EN.init = 1;
+    }
+    if (EN.off || !A.col || v->interior || v->sun_dir[2] <= 0.02f) {
+        EN.enclosed = 0;
+        EN.shade = 0.f;
+        osk_world_set_sun_enclosure(NULL, 0.f, 0.f, 0.f, 0);
+        return;
+    }
+    if ((A.frame_index % ENCL_EVERY) == 0) {
+        OskRayHit hit;
+        const f32 *o = v->cam_pos;
+        const f32 up[3] = {0.f, 0.f, 1.f};
+        int enclosed = 0;
+        f32 roof = 0.f;
+        EN.probes++;
+        if (osk_collision_raycast(A.col, o, up, ENCL_UP, &hit)) {
+            roof = hit.point[2];
+            if (osk_collision_raycast(A.col, o, v->sun_dir, ENCL_SUN, &hit)) {
+                int walls = 0;
+                f32 far2 = 0.f;
+                for (int k = 0; k < 8; k++) {
+                    f32 a = (f32)k * 0.78539816f, d[3] = {sinf(a), cosf(a), 0.f};
+                    if (!osk_collision_raycast(A.col, o, d, ENCL_WALL, &hit)) continue;
+                    walls++;
+                    f32 dx = hit.point[0] - o[0], dy = hit.point[1] - o[1];
+                    if (dx * dx + dy * dy > far2) far2 = dx * dx + dy * dy;
+                }
+                if (walls >= 6) {
+                    enclosed = 1;
+                    EN.r = sqrtf(far2) + 96.f;
+                    if (EN.r < 256.f) EN.r = 256.f;
+                }
+            }
+        }
+        if (enclosed) {
+            memcpy(EN.c, o, sizeof EN.c);
+            EN.z_hi = roof + 64.f;
+        }
+        EN.enclosed = enclosed;
+    }
+    f32 target = EN.enclosed ? 1.f : 0.f, step = dt * 3.5f;
+    EN.shade = EN.shade < target ? (EN.shade + step > target ? target : EN.shade + step)
+                                 : (EN.shade - step < target ? target : EN.shade - step);
+    u8 q = (u8)(EN.shade * 255.f + 0.5f);
+    /* the structure's own shell may stand on a base well below the floor the camera is on (tower: 900 units) */
+    osk_world_set_sun_enclosure(q ? EN.c : NULL, EN.r, EN.c[2] - 1600.f, EN.z_hi, q);
+}
+
 /* ------------------------------------------------------------------ frame */
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
@@ -3779,6 +3898,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;
     F->draws.count = 0;
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
+    sun_enclosure_frame(&F->view, dt); /* T-GLITCH3 */
     osk_world_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");

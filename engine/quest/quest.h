@@ -433,6 +433,9 @@ int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]);
 /* T-QUEST2: `ref` rides a vehicle (Actor.SetVehicle, MQ101 cart riders): its seat position and heading this update
  * (they follow the vehicle). 0 = not riding. The game places the actor there instead of walking it. */
 int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading);
+/* T-GLITCH3: every NPC riding a vehicle (Actor.SetVehicle), whether or not a package directs it (MQ101 Lokir has none:
+ * he was never spawned, so the cart showed three prisoners). Returns the count written to `refs`. */
+u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap);
 /* T-INTROVIS: the vehicle `ref` (or the player, 0x14) rides: its form, logical position and rotation (REFR convention,
  * osk_refr_rot3: rot[2] = heading, 0 = +Y, clockwise; a tethered cart also pitches and rolls with the road) this update. Cart idles (IdleCartPrisonerAIdle ...) are authored with the root at the cart's origin, so
  * this is where a rider playing one is placed. 0 = not riding. */

@@ -9,6 +9,7 @@
 #include "core/jobs.h"
 #include "gfx/gfx_drawblock.h"
 #include "gfx/gfx_actorshade.h"
+#include "gfx/gfx_cpuskin.h"
 #include "gfx/gfx_governor.h"
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
@@ -71,6 +72,13 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.particle_ring_fail = g_gfx_extra.particle_ring_fail;
     out.sun_shade_draws = g_gfx_extra.sun_shade_draws;
     out.sun_shade_blocks = g_gfx_extra.sun_shade_blocks;
+    out.cpu_skin_draws = g_gfx_extra.cpu_skin_draws;
+    out.cpu_skin_verts = g_gfx_extra.cpu_skin_verts;
+    out.cpu_skin_us = g_gfx_extra.cpu_skin_us;
+    out.cpu_skin_fallback = g_gfx_extra.cpu_skin_fallback;
+    out.cpu_skin_ring_kb = g_gfx.cskin_peak >> 10;
+    out.actor_pl_culled = g_gfx_extra.actor_pl_culled;
+    out.fast_frag_draws = g_gfx_extra.fast_frag_draws;
     return &out;
 }
 
@@ -110,6 +118,21 @@ static u8 s_nm[GFX_MAX_DRAWS];
 /* T-LODHOLE: per draw-list item, an object LOD block draw with a cell cut (OskDrawItem.lod_cut): drawn with the cut
  * program twin, its per-draw block built at draw time (uDraw[10], never cached, never instanced) */
 static u8 s_cut_item[GFX_MAX_DRAWS];
+/* T-NEON: CPU-skinned submesh jobs for this frame (pre-skinned on job workers into g_gfx.cskin_seg, each with its own
+ * uDraw[8] block built from its dynamic out_pos_scale). Separate from s_blk so static block runs stay untouched. */
+#define GFX_CSKIN_MAX 1024u
+typedef struct CpuSkinJob {
+    u16 item_idx;
+    void *dst_vb;
+    u8 skin_tangent;
+    u8 has_hair_tint;
+    f32 hair_tint[3];
+} CpuSkinJob;
+static CpuSkinJob s_cskin_jobs[GFX_CSKIN_MAX];
+static f32 s_cskin_blk[GFX_CSKIN_MAX][OSK_D_COUNT * 4] __attribute__((aligned(16)));
+static u16 s_cskin_job_of[GFX_MAX_DRAWS]; /* 0 = GPU path, else 1 + index in s_cskin_jobs / s_cskin_blk */
+static s16 s_cskin_prog[GFX_MAX_DRAWS];
+static u8 s_actor_pl_culled[GFX_MAX_DRAWS];
 enum { GFX_AT_NONE = 0, GFX_AT_FULL = 1, GFX_AT_SPLIT = 2, GFX_AT_SPLIT_INST = 3 };
 static u8 s_at_mode[GFX_MAX_DRAWS], s_at_run[GFX_MAX_DRAWS];
 static s16 s_at_cp[GFX_MAX_DRAWS];
@@ -128,6 +151,9 @@ void osk_gfx_set_at_prepass(int mode) { s_at_prepass = mode < 0 ? 0 : (mode > 2 
 void osk_gfx_set_at_order(int on) { s_at_order = on != 0; }
 void osk_gfx_set_at_solid(int mode) { s_at_solid = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
 void osk_gfx_set_nm_lod(f32 px) { s_nm_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_set_actor_pl_cull(int on) { g_gfx.actor_pl_cull = on != 0 ? 1u : 0u; }
+void osk_gfx_set_cpu_skin(int on) { g_gfx.cpu_skin = (on != 0 && g_gfx.cskin_base != NULL) ? 1u : 0u; }
+void osk_gfx_set_fast_frag(int on) { g_gfx.fast_frag = on != 0 ? 1u : 0u; }
 void osk_gfx_talpha_defaults(void) {
     s_at_prepass = g_gfx.at_prepass_def;
     s_at_order = g_gfx.at_order_def;
@@ -160,6 +186,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         int c = gfx_program_cut_q(p, lazy);
         if (c == -2) return -2;
         if (c >= 0) p = c;
+    }
+    if (g_gfx.fast_frag) { /* T-NEON: trimmed *_fast_f normal-map fragment twins */
+        int ff = gfx_program_fast_frag_q(p, lazy);
+        if (ff == -2) return -2;
+        if (ff >= 0) p = ff;
     }
     return p;
 }
@@ -210,8 +241,16 @@ static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, f32 k, f32 
  * inc_litnm_frag.cg), exactly 0 outside the light sphere, so a draw whose bounding sphere misses every light sphere
  * renders identically with the base program, which is 1.7-2.6x cheaper per vertex (lit_v 37 vs lit_pl4_v 96 USSE
  * instructions, foliage 67 vs 131, litnm 51/69 vs 93) and has fewer varyings (litnm_f vs litnm_pl2_f). */
-static int draw_point_lit(const OskDrawItem *it, const GfxSubDraw *d, const OskFrameView *v, u32 nl) {
-    if (d->sphere[3] < 0.0f) return 1; /* unknown bounds (skinned) */
+static int draw_point_lit(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const OskFrameView *v, u32 nl,
+                          int actor_pl_cull, u8 *actor_culled) {
+    if (d->sphere[3] < 0.0f) {
+        if (actor_pl_cull && m && m->sphere[3] > 0.0f) {
+            int hit = osk_actor_pl_sphere_hit(m->sphere, it->world, v->point_lights, nl);
+            if (!hit && actor_culled) *actor_culled = 1;
+            return hit;
+        }
+        return 1; /* unknown bounds (skinned, toggle off) */
+    }
     const f32 *W = it->world;
     f32 c[3], r = d->sphere[3];
     if (W) {
@@ -557,6 +596,61 @@ void gfx_drawblock_selftime(void) {
              (double)sum);
     GFX_LOGI("T-V3b per-draw block: build %.3f us, cached-block copy %.3f us per draw (T-V3 %.3f; run parts 0x%X)", us[1],
              us[2], us[0], (unsigned)g_gfx.v3b);
+}
+
+/* T-NEON: logs NEON vs scalar CPU skinning throughput once at init when cpu_skin.txt / OSK_CPU_SKIN is on. */
+void gfx_cpuskin_selftime(void) {
+    enum { NVERTS = 1024 };
+    static OskVertSkinned src[NVERTS];
+    static OskVertStaticNm dst_neon[NVERTS], dst_ref[NVERTS];
+    static f32 bones[8 * 12];
+    const f32 sc[3] = {0.01f, 0.01f, 0.01f}, bi[3] = {0.0f, 0.0f, 64.0f};
+    for (u32 b = 0; b < 8; b++) {
+        f32 a = (f32)b * 0.25f, c = cosf(a), s = sinf(a);
+        f32 *m = &bones[b * 12];
+        m[0] = c; m[1] = -s; m[2] = 0; m[3] = (f32)b * 2.0f;
+        m[4] = s; m[5] = c;  m[6] = 0; m[7] = -1.5f;
+        m[8] = 0; m[9] = 0;  m[10] = 1; m[11] = (f32)b;
+    }
+    for (u32 i = 0; i < NVERTS; i++) {
+        src[i].pos[0] = (s16)((i * 97u) % 20000u - 10000);
+        src[i].pos[1] = (s16)((i * 53u) % 20000u - 10000);
+        src[i].pos[2] = (s16)((i * 29u) % 20000u - 10000);
+        src[i].pos[3] = 0;
+        src[i].nrm[0] = 0; src[i].nrm[1] = 0; src[i].nrm[2] = 127; src[i].nrm[3] = 0;
+        src[i].tan[0] = 127; src[i].tan[1] = 0; src[i].tan[2] = 0; src[i].tan[3] = 127;
+        src[i].uv[0] = (u16)i; src[i].uv[1] = (u16)(i * 3u);
+        src[i].col[0] = src[i].col[1] = src[i].col[2] = src[i].col[3] = 255;
+        src[i].bone_idx[0] = (u8)(i & 7u);
+        src[i].bone_idx[1] = (u8)((i + 1u) & 7u);
+        src[i].bone_idx[2] = (u8)((i + 2u) & 7u);
+        src[i].bone_idx[3] = (u8)((i + 3u) & 7u);
+        u32 r = i % 100u; /* matches actors_npc.osk: 73% 1-bone, 18% 2-bone, 9% 4-bone */
+        if (r < 73u) { src[i].bone_wt[0] = 255; src[i].bone_wt[1] = src[i].bone_wt[2] = src[i].bone_wt[3] = 0; }
+        else if (r < 91u) { src[i].bone_wt[0] = 170; src[i].bone_wt[1] = 85; src[i].bone_wt[2] = src[i].bone_wt[3] = 0; }
+        else { src[i].bone_wt[0] = 100; src[i].bone_wt[1] = 80; src[i].bone_wt[2] = 50; src[i].bone_wt[3] = 25; }
+    }
+    OskCpuSkinPalette pal;
+    f32 out_sc[3];
+    osk_cpuskin_prep_palette(&pal, bones, 8, sc, bi, out_sc);
+    osk_cpuskin_submesh_ref(src, dst_ref, NVERTS, &pal, 1, NULL);
+    osk_cpuskin_submesh(src, dst_neon, NVERTS, &pal, 1, NULL);
+    int max_pdiff = 0;
+    for (u32 i = 0; i < NVERTS; i++)
+        for (int c = 0; c < 3; c++) {
+            int d = (int)dst_neon[i].pos[c] - (int)dst_ref[i].pos[c];
+            if (d < 0) d = -d;
+            if (d > max_pdiff) max_pdiff = d;
+        }
+    u64 t0 = gfx_time_us();
+    for (int it = 0; it < 32; it++) osk_cpuskin_submesh(src, dst_neon, NVERTS, &pal, 1, NULL);
+    u64 dt_n = gfx_time_us() - t0;
+    t0 = gfx_time_us();
+    for (int it = 0; it < 32; it++) osk_cpuskin_submesh_ref(src, dst_ref, NVERTS, &pal, 1, NULL);
+    u64 dt_s = gfx_time_us() - t0;
+    GFX_LOGI("T-NEON cpu_skin selftime (1024 verts, 73/18/9%% 1/2/4-bone, NM): %s %.1f us (%.2f Mv/s) vs scalar %.1f us (max pos diff %d)",
+             osk_cpuskin_is_neon() ? "NEON" : "scalar", (double)dt_n / 32.0,
+             dt_n ? (32.0 * NVERTS) / (double)dt_n : 0.0, (double)dt_s / 32.0, max_pdiff);
 }
 
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
@@ -936,12 +1030,31 @@ typedef struct PrepCtx {
     u32 n, npl, dbg_b, inst_max;
     f32 proj_scale, lod_px, nm_px, z_range;
     int mesh_lod, pf, lodcpu, pl_framewide, rekey, legacy, at_bands, blk_cache;
+    int actor_pl_cull, cpu_skin;
 } PrepCtx;
 
-enum { PF_DEF_A = 1, PF_WANT_LOD = 2, PF_DEF_B = 4, PF_DROP = 8, PF_BELIG = 16, PF_INSTC = 32 };
+enum { PF_DEF_A = 1, PF_WANT_LOD = 2, PF_DEF_B = 4, PF_DROP = 8, PF_BELIG = 16, PF_INSTC = 32, PF_CSKIN = 64 };
 static u8 s_pf[GFX_MAX_DRAWS];        /* PF_* per draw-list item */
 static f32 s_k[GFX_MAX_DRAWS];        /* sphere k of the items that select a per-mesh LOD level */
 static u16 s_blk_src[GFX_BLK_MAX];    /* parallel path: the item each block is built from */
+
+/* T-NEON: resolves hair tint RGB for CPU skinning; returns 0 (not hair), 1 (fits u8n [0,1]), or -1 (>1.0 -> GPU). */
+static int resolve_cskin_hair_tint(const OskDrawItem *it, const GfxSubDraw *d, f32 out[3]) {
+    if (!d->hair_tint[3]) return 0;
+    if (it->actor_tint[3]) {
+        f32 ut[4];
+        osk_actorshade_tint_uniform(ut, it->actor_tint);
+        out[0] = ut[0];
+        out[1] = ut[1];
+        out[2] = ut[2];
+    } else {
+        out[0] = (f32)d->hair_tint[0] * (1.0f / 128.0f);
+        out[1] = (f32)d->hair_tint[1] * (1.0f / 128.0f);
+        out[2] = (f32)d->hair_tint[2] * (1.0f / 128.0f);
+    }
+    if (out[0] > 1.0f || out[1] > 1.0f || out[2] > 1.0f) return -1;
+    return 1;
+}
 
 static inline u32 lod_range_tris(const PrepCtx *c, const GfxMeshObj *m, u32 sub, u32 lv) {
     const OskMeshLodRange *rgt = c->lodcpu ? m->lod_ranges : m->lod_ranges_gpu;
@@ -981,6 +1094,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_pf[i] = 0;
     s_pl[i] = 0;
     s_pl_shed[i] = 0;
+    s_actor_pl_culled[i] = 0;
     s_cut_item[i] = it->lod && it->lod_cut;
     GfxMeshObj *m = gfx_mesh_fast(it->mesh);
     if (!m || it->submesh >= m->sub_count) return 1;
@@ -988,7 +1102,8 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_mesh_of[i] = m;
     s_sub_of[i] = d;
     /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost) */
-    if (c->npl && d->program_pl >= 0) s_pl[i] = (u8)(c->pl_framewide || draw_point_lit(it, d, c->view, c->npl));
+    if (c->npl && d->program_pl >= 0)
+        s_pl[i] = (u8)(c->pl_framewide || draw_point_lit(it, m, d, c->view, c->npl, c->actor_pl_cull, &s_actor_pl_culled[i]));
     u32 tris = d->index_count / 3;
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones && !d->vb2;
@@ -1065,6 +1180,8 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
     s_blk_of[i] = 0;
     s_inst[i] = 0;
+    s_cskin_job_of[i] = 0;
+    s_cskin_prog[i] = -1;
     s_pf[i] &= (u8)PF_WANT_LOD;
     if (s_rpx[i] >= 0.0f && s_tris[i]) { /* T-SPIKE: drop / shrink */
         f32 sc = osk_gov_scale_pure(&s_gov, 1, s_rpx[i]);
@@ -1081,10 +1198,29 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_OPAQUE << OSK_SORT_PASS_SHIFT);
     }
     int prog = -3; /* not looked up yet */
-    if (c->rekey && pass < OSK_PASS_SKY && d) {
+    /* T-NEON: CPU-skin eligibility (non-MSN, non-PL skinned submesh -> static uDraw[8] program) */
+    if (c->cpu_skin && d && d->cpu_vb && d->vertex_count && d->program >= 0 && d->index_count && d->mat_ub &&
+        s_tris[i] && it->pass != OSK_PASS_SKY && !(s_at_prepass && pass == OSK_PASS_ALPHA_TEST) &&
+        !(c->dbg_b & OSK_GFX_DBG_VS_LEGACY)) {
         prog = item_prog_q(i, d, lazy);
         if (prog == -2) goto defer;
-        u64 hi = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
+        f32 ht[3];
+        if (resolve_cskin_hair_tint(it, d, ht) >= 0) {
+            int cp = gfx_program_cpuskin_q(prog, lazy);
+            if (cp == -2) goto defer;
+            if (cp >= 0) {
+                s_cskin_prog[i] = (s16)cp;
+                s_pf[i] |= PF_CSKIN;
+            }
+        }
+    }
+    if (c->rekey && pass < OSK_PASS_SKY && d) {
+        if (prog == -3) {
+            prog = item_prog_q(i, d, lazy);
+            if (prog == -2) goto defer;
+        }
+        int sort_prog = (s_pf[i] & PF_CSKIN) ? (int)s_cskin_prog[i] : prog;
+        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
         if (c->legacy) {
             key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
         } else if (d->vb2) {
@@ -1095,7 +1231,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             /* T-ALPHA: pass(4) | band(4) | program(7) | diffuse(13) | material group(12) | producer depth(24) */
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x800u | (it->mesh & 0x7FFu));
             u32 band = at_band((u32)(key & 0xFFFFFFu), c->view->z_near, c->z_range);
-            key = ((u64)pass << 60) | ((u64)band << 56) | ((u64)((u32)prog & 0x7Fu) << 49) |
+            key = ((u64)pass << 60) | ((u64)band << 56) | ((u64)((u32)sort_prog & 0x7Fu) << 49) |
                   ((u64)(d->diffuse & 0x1FFFu) << 36) | ((u64)(grp & 0xFFFu) << 24) | (key & 0xFFFFFFu);
         } else {
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x2000u | (it->mesh & 0x1FFFu));
@@ -1104,7 +1240,8 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     }
     /* T-V3b: the draw's per-draw block, built once per (world, mesh, scale) run (a ref's submeshes are adjacent in
      * producer order and share it); same program choice as the draw loop */
-    if (c->blk_cache && d && d->program >= 0 && d->index_count && d->mat_ub && s_tris[i] && it->pass != OSK_PASS_SKY) {
+    if (c->blk_cache && !(s_pf[i] & PF_CSKIN) && d && d->program >= 0 && d->index_count && d->mat_ub && s_tris[i] &&
+        it->pass != OSK_PASS_SKY) {
         if (prog == -3) {
             prog = item_prog_q(i, d, lazy);
             if (prog == -2) goto defer;
@@ -1157,16 +1294,35 @@ static void prep_build_item_block(const PrepCtx *c, u32 i, f32 *out) {
 typedef struct PrepRun {
     const f32 *world;
     OskGpuMesh mesh;
-    u32 scale, nblk, kept;
+    u32 scale, nblk, ncskin, kept;
 } PrepRun;
 
-/* Pass B, item-order part (game thread): governor counters, block runs, instancing key, compaction into s_keys[0] /
- * s_idx[0]. build_now = build a new block here (serial path); else its item goes to s_blk_src for the parallel build. */
+/* Pass B, item-order part (game thread): governor counters, block runs, CPU-skin ring reservation, instancing key,
+ * compaction into s_keys[0] / s_idx[0]. build_now = build a new block here (serial path). */
 static void prep_b_finish(const PrepCtx *c, u32 i, PrepRun *r, int build_now) {
     const u8 f = s_pf[i];
     if (s_rpx[i] >= 0.0f && s_tris[i] && s_gov.on) osk_gov_count_pl(&s_gov, (f & PF_DROP) ? 0.0f : (f32)s_scale[i] / 255.0f, s_tris[i], s_pl[i]);
     if (f & PF_DROP) return;
     const OskDrawItem *it = &c->list->items[i];
+    if (f & PF_CSKIN) {
+        const GfxSubDraw *d = s_sub_of[i];
+        u32 bytes = d->vertex_count * (u32)sizeof(OskVertStaticNm);
+        u32 off = OSK_ALIGN_UP(g_gfx.cskin_used, 16u);
+        if (r->ncskin < GFX_CSKIN_MAX && g_gfx.cskin_seg && off + bytes <= g_gfx.cskin_seg_size) {
+            CpuSkinJob *job = &s_cskin_jobs[r->ncskin];
+            job->item_idx = (u16)i;
+            job->dst_vb = g_gfx.cskin_seg + off;
+            const GfxProgram *cp = gfx_program(s_cskin_prog[i]);
+            job->skin_tangent = (cp && cp->sampler_normal >= 0) ? 1u : 0u;
+            job->has_hair_tint = resolve_cskin_hair_tint(it, d, job->hair_tint) > 0 ? 1u : 0u;
+            g_gfx.cskin_used = off + bytes;
+            if (g_gfx.cskin_used > g_gfx.cskin_peak) g_gfx.cskin_peak = g_gfx.cskin_used;
+            r->ncskin++;
+            s_cskin_job_of[i] = (u16)r->ncskin;
+        } else {
+            g_gfx_extra_building.cpu_skin_fallback++;
+        }
+    }
     if (f & PF_BELIG) {
         if (!r->nblk || it->world != r->world || it->mesh != r->mesh || s_scale[i] != r->scale) {
             if (r->nblk < GFX_BLK_MAX) {
@@ -1195,19 +1351,39 @@ static void prep_b_finish(const PrepCtx *c, u32 i, PrepRun *r, int build_now) {
     r->kept++;
 }
 
-/* Serial prep (the pre-T-CPU60 loop order): returns the kept count, *nblk = blocks built. */
-static u32 prep_serial(const PrepCtx *c, u32 *nblk) {
+/* T-NEON: job worker kernel — NEON-skin each reserved submesh into its uncached MAIN ring slice + build its uDraw[8]. */
+static void par_cskin(void *vc, u32 b, u32 e) {
+    static const f32 k_zero[3] = {0.0f, 0.0f, 0.0f};
+    const PrepCtx *c = (const PrepCtx *)vc;
+    for (u32 k = b; k < e; k++) {
+        const CpuSkinJob *job = &s_cskin_jobs[k];
+        const OskDrawItem *it = &c->list->items[job->item_idx];
+        const GfxMeshObj *m = s_mesh_of[job->item_idx];
+        const GfxSubDraw *d = s_sub_of[job->item_idx];
+        OskCpuSkinPalette pal;
+        f32 out_sc[3];
+        osk_cpuskin_prep_palette(&pal, it->bones, d->bone_count, m->pos_scale, m->pos_bias, out_sc);
+        osk_cpuskin_submesh((const OskVertSkinned *)d->cpu_vb, (OskVertStaticNm *)job->dst_vb, d->vertex_count, &pal,
+                            job->skin_tangent, job->has_hair_tint ? job->hair_tint : NULL);
+        if (s_v3b & GFX_V3B_BUILDER) osk_drawblock_build(s_cskin_blk[k], OSK_D_COUNT, &s_dbf, it->world, out_sc, k_zero);
+        else osk_drawblock_build_v1(s_cskin_blk[k], OSK_D_COUNT, &s_dbf, it->world, out_sc, k_zero);
+    }
+}
+
+/* Serial prep (the pre-T-CPU60 loop order): returns the kept count, *nblk = blocks built, *ncskin = CPU-skin jobs. */
+static u32 prep_serial(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
     for (u32 i = 0; i < c->n; i++) {
         prep_a_item(c, i, 1, 0);
         prep_a_finish(c, i);
     }
     osk_gov_resolve(&s_gov);
-    PrepRun r = {NULL, 0, 0, 0, 0};
+    PrepRun r = {NULL, 0, 0, 0, 0, 0};
     for (u32 i = 0; i < c->n; i++) {
         prep_b_item(c, i, 1);
         prep_b_finish(c, i, &r, 1);
     }
     *nblk = r.nblk;
+    *ncskin = r.ncskin;
     return r.kept;
 }
 
@@ -1230,7 +1406,7 @@ static void par_blk(void *vc, u32 b, u32 e) {
 #define PREP_GRAIN 32u
 #define PREP_BLK_GRAIN 16u
 /* Parallel prep up to the block builds; the caller starts them (osk_jobs_par_begin(par_blk, ...)) and sorts meanwhile. */
-static u32 prep_parallel(const PrepCtx *c, u32 *nblk) {
+static u32 prep_parallel(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
     const u32 n = c->n;
     osk_jobs_par_for(par_a, (void *)c, n, PREP_GRAIN, 2);
     for (u32 i = 0; i < n; i++) {
@@ -1239,12 +1415,13 @@ static u32 prep_parallel(const PrepCtx *c, u32 *nblk) {
     }
     osk_gov_resolve(&s_gov);
     osk_jobs_par_for(par_b, (void *)c, n, PREP_GRAIN, 2);
-    PrepRun r = {NULL, 0, 0, 0, 0};
+    PrepRun r = {NULL, 0, 0, 0, 0, 0};
     for (u32 i = 0; i < n; i++) {
         if (s_pf[i] & PF_DEF_B) prep_b_item(c, i, 1);
         prep_b_finish(c, i, &r, 0);
     }
     *nblk = r.nblk;
+    *ncskin = r.ncskin;
     return r.kept;
 }
 
@@ -1313,7 +1490,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     const int lodcpu = (s_v3b & GFX_V3B_LOD_CPU) != 0;
     /* T-CPU60: cached blocks need this frame's block inputs before pass B builds them (gfx_blk_fresh.txt 0 = the old
      * order: built after the sort, so pass B used the previous frame's camera) */
-    const int blk_fresh = g_gfx.blk_fresh;
+    const int blk_fresh = g_gfx.blk_fresh || g_gfx.cpu_skin;
     if (blk_fresh) { /* (audit #1 on main did the same: frame block before pass B) */
         build_frame_block(&s_frame_cpu, view);
         drawblock_frame(&s_frame_cpu);
@@ -1335,6 +1512,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.rekey = rekey;
     pc.legacy = legacy;
     pc.blk_cache = (s_v3b & GFX_V3B_BLOCK_CACHE) != 0;
+    pc.actor_pl_cull = g_gfx.actor_pl_cull != 0;
+    pc.cpu_skin = g_gfx.cpu_skin && g_gfx.cskin_seg != NULL;
     /* T-M2: needs the block cache and the state-sorted keys; not with the T-D1 per-draw cost variants */
     pc.inst_max = s_inst_on && pc.blk_cache && rekey && !legacy &&
                           !(pc.dbg_b & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD))
@@ -1347,22 +1526,25 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
      * the serial prep (+2 ms CPU in the city), which skewed every frame-pacing A/B run with a dbg flag. */
     gfx_dbg_remap_sync();
     const int par = g_gfx.par_prep && (osk_jobs_worker_count() || g_gfx.par_prep == 2);
-    u32 kept, nblk = 0;
+    u32 kept, nblk = 0, ncskin = 0;
     int blocks_pending = 0;
     if (par && g_gfx.par_prep == 2) {
         const OskGov gov0 = s_gov;
+        const u32 cskin_used0 = g_gfx.cskin_used, cskin_fb0 = g_gfx_extra_building.cpu_skin_fallback;
         memcpy(&s_lod_cache_snap, &s_lod_cache, sizeof s_lod_cache);
-        u32 nblk_s;
-        const u32 kept_s = prep_serial(&pc, &nblk_s);
+        u32 nblk_s, ncskin_s;
+        const u32 kept_s = prep_serial(&pc, &nblk_s, &ncskin_s);
         const u32 h_s = prep_digest(&pc, kept_s, nblk_s);
         const OskGov gov_s = s_gov;
         memcpy(&s_lod_cache_ser, &s_lod_cache, sizeof s_lod_cache);
         s_gov = gov0;
+        g_gfx.cskin_used = cskin_used0;
+        g_gfx_extra_building.cpu_skin_fallback = cskin_fb0;
         memcpy(&s_lod_cache, &s_lod_cache_snap, sizeof s_lod_cache);
-        kept = prep_parallel(&pc, &nblk);
+        kept = prep_parallel(&pc, &nblk, &ncskin);
         osk_jobs_par_for(par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
         const u32 h_p = prep_digest(&pc, kept, nblk);
-        const int bad = h_s != h_p || memcmp(&gov_s, &s_gov, sizeof s_gov) != 0 ||
+        const int bad = h_s != h_p || ncskin != ncskin_s || memcmp(&gov_s, &s_gov, sizeof s_gov) != 0 ||
                         memcmp(&s_lod_cache_ser, &s_lod_cache, sizeof s_lod_cache) != 0;
         s_par_frames++;
         if (bad) {
@@ -1377,12 +1559,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         if ((s_par_frames % 600u) == 0)
             GFX_LOGI("T-CPU60 check: %u frames, %u mismatches", (unsigned)s_par_frames, (unsigned)s_par_mismatch);
     } else if (par) {
-        kept = prep_parallel(&pc, &nblk);
+        kept = prep_parallel(&pc, &nblk, &ncskin);
         blocks_pending = nblk != 0;
     } else {
-        kept = prep_serial(&pc, &nblk);
+        kept = prep_serial(&pc, &nblk, &ncskin);
     }
-    g_gfx_extra_building.blk_builds += nblk;
+    g_gfx_extra_building.blk_builds += nblk + ncskin;
     g_gfx_extra_building.par_prep = (u8)(par ? g_gfx.par_prep : 0);
     g_gfx_extra_building.par_mismatch = s_par_mismatch;
     osk_gov_end(&s_gov);
@@ -1396,6 +1578,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u16 *order = s_idx[sorted];
     if (rekey && !legacy) terrain_greedy(list, s_keys[sorted], order, n);
     if (blocks_pending) osk_jobs_par_end();
+    /* T-NEON: skin all eligible skinned submeshes across job workers + main thread (grain 1 for load balance) */
+    if (ncskin) {
+        u64 t_cs = gfx_time_us();
+        osk_jobs_par_for(par_cskin, &pc, ncskin, 1, 2);
+        g_gfx_extra_building.cpu_skin_us += (u32)(gfx_time_us() - t_cs);
+    }
     u64 t_draw = gfx_time_us();
     g_gfx_extra_building.sort_us += (u32)(t_draw - t_sort);
 
@@ -1516,9 +1704,27 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             if (p->abi) {
                 int pl = s_pl[ii];
                 int prog = item_prog(ii, d);
+                if (s_actor_pl_culled[ii] && at_phase == 0) g_gfx_extra_building.actor_pl_culled++;
+                if (g_gfx.fast_frag && at_phase == 0 && strstr(gfx_program(prog)->fname, "_fast_f"))
+                    g_gfx_extra_building.fast_frag_draws++;
                 if (s_nm[ii] && at_phase == 0) g_gfx_extra_building.nm_far_draws++;
                 if (at_solid_on(d)) g_gfx_extra_building.at_solid_draws++;
                 if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
+                if (s_cskin_job_of[ii] && at_phase == 0) { /* T-NEON: pre-skinned vertex stream + static uDraw[8] program */
+                    u32 ji = s_cskin_job_of[ii] - 1u;
+                    if (!frame_ub || !d->mat_ub) continue;
+                    if (dbg && (gfx_program(prog)->dbg_skip & dbg)) { g_gfx_extra_building.dbg_skipped++; continue; }
+                    int cprog = s_cskin_prog[ii];
+                    if (dbg) cprog = gfx_dbg_program(cprog);
+                    GfxSubDraw csd = *d;
+                    csd.vb = s_cskin_jobs[ji].dst_vb;
+                    abi_draw(it, m, &csd, cprog, view, frame_ub, s_cskin_blk[ji]);
+                    g_gfx_extra_building.cpu_skin_draws++;
+                    g_gfx_extra_building.cpu_skin_verts += d->vertex_count;
+                    g_gfx_extra_building.skinned_draws++;
+                    if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
+                    continue;
+                }
                 if (at_phase == 1) {
                     int dp, cp;
                     if (d->state & GFX_ST_NO_ZWRITE || (dbg && (gfx_program(prog)->dbg_skip & dbg)) ||

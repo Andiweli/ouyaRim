@@ -1336,6 +1336,20 @@ static int rooms_update(const f32 cam[3]) {
 }
 
 /* ---------------- draw building ---------------- */
+static struct { f32 c[3], r2, z_lo, z_hi; u8 shade; u32 shaded; } WE; /* T-GLITCH3 sun enclosure */
+void osk_world_set_sun_enclosure(const f32 centre[3], f32 radius, f32 z_lo, f32 z_hi, u8 shade) {
+    WE.shade = centre ? shade : 0;
+    if (!WE.shade) return;
+    memcpy(WE.c, centre, sizeof WE.c);
+    WE.r2 = radius * radius;
+    WE.z_lo = z_lo;
+    WE.z_hi = z_hi;
+}
+static u8 enclosure_shade(const f32 *wm) {
+    if (!WE.shade || !wm) return 0;
+    f32 dx = wm[3] - WE.c[0], dy = wm[7] - WE.c[1];
+    return dx * dx + dy * dy <= WE.r2 && wm[11] >= WE.z_lo && wm[11] <= WE.z_hi ? WE.shade : 0;
+}
 static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pass, const f32 *world) {
     if (out->count >= out->capacity) {
         W.stats.draws_overflow++;
@@ -1371,11 +1385,14 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     }
     W.stats.refs_placeholder += ds == OSK_RES_DRAW_WAIT_TEX; /* only possible with the draw gate off */
     W.stats.refs_low_mip += ds == OSK_RES_DRAW_LOW_MIP;
+    const u8 shade = lod ? 0 : enclosure_shade(world);
+    WE.shaded += shade != 0;
     for (u32 i = 0; i < n; i++) {
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
                        subs[i].submesh, subs[i].pass, world))
             return 1;
         out->items[out->count - 1].lod = lod;
+        out->items[out->count - 1].sun_shade = shade;
         if (tint) {
             memcpy(out->items[out->count - 1].tint, tint, 4);
             W.stats.draws_emit++;
@@ -1729,6 +1746,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = 0;
     st->lod_cut_draws = 0;
+    WE.shaded = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
     st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = st->refs_range_fading = 0;
     st->occ_boxes_considered = st->occ_boxes_used = st->occ_refs_tested = st->occ_refs_culled = st->occ_draws_culled = 0;
@@ -1984,6 +2002,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         st->incomplete_ms = st->incomplete_frames = 0;
     }
     st->scene_complete = (u32)complete;
+    st->refs_sun_enclosed = WE.shaded;
     st->build_us = (u32)(oskshim_time_us() - t0);
     return out->count - start;
 }

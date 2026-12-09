@@ -122,6 +122,7 @@ void osk_ui_map_update(const f32 player_pos[3], u32 world, int interior);
 u32 osk_ui_map_markers(const OskUiMarker **out);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
 void osk_ui_map_reset_discovered(void);
+void osk_ui_map_show_all(int on); /* map screen: undiscovered markers too (TRIANGLE toggles it) */
 /* Map discoveries <-> save chunk (OSK_SAVE_CHUNK_MAP). Discoveries made before the records arrive are kept. */
 void osk_ui_map_write_chunk(OskSaveWriter *w);
 void osk_ui_map_read_chunk(const OskSaveImage *img);

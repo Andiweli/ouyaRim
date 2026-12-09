@@ -1617,6 +1617,12 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
     if (heading) *heading = rot[2];
     return 1;
 }
+u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->nriders && n < cap; i++)
+        if (qs->riders[i].rider != OSK_PLAYER_REF) refs[n++] = qs->riders[i].rider;
+    return n;
+}
 int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *vehicle) {
     u32 i = 0;
     while (i < qs->nriders && qs->riders[i].rider != ref) i++;
