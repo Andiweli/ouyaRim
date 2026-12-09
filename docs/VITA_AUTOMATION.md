@@ -76,6 +76,13 @@ ADRINSTAL (Adrenaline installer), Easy_Plugins, AutoBoot, and a crash dump of PS
 application (Adrenaline / a PSP title / AutoBoot target) holds the foreground, so launching OSKV00001 opens a system
 "close the other application?" dialog nobody answers. Not closed remotely (vitacompanion `destroy` would end someone
 else's app). Fix by hand: close the other app on the Vita, check AutoBoot is not set, then rerun vita_auto.
+**Close every other application before HARDWARE benchmarks (2026-12-09).** From 12:31 to 14:25 every run was
+0.7–2.9 ms slower on the GPU than at 11:28 (riverwood_interior 17.4–17.7 vs 14.8 ms). The same old build rerun was
+equally slow, and the clocks read back at maximum (444/222/222/166), so it was neither code nor clocks. After the user
+closed VitaShell (it had been opened for USB staging and was suspended in the background), the vita2 run at 14:44 was
+back to 14.8 ms. A suspended application costs GPU time and memory bandwidth. Compare only runs taken with the same
+set of background apps, and compare A/B runs only within one session.
+
 NEVER send vitacompanion `destroy` (close all applications): tried once at 10:40 to clear the suspected foreground
 app, the command did not return and the Vita powered off (the user restarted it by hand).
 
