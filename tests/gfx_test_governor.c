@@ -111,7 +111,7 @@ int main(void) {
     /* T-GOVPL: point-lit draws cost pl_us more; dropping a point-lit item removes that cost too */
     CHECK(osk_gov_parse(&p, "25 8 3 0.5 30") == 5 && p.pl_us == 30.0f);
     osk_gov_defaults(&c);
-    CHECK(fabsf(osk_gov_cost_pl(&c, 1000, 300000, 100) - (7.2f + 8.54f + 10.62f + 2.4f)) < 1e-3f);
+    CHECK(fabsf(osk_gov_cost_pl(&c, 1000, 300000, 100) - (7.2f + 8.54f + 10.62f + 2.8f)) < 1e-3f);
     {
         OskGov a, q;
         osk_gov_init(&a, &c);

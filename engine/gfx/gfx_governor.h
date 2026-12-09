@@ -9,9 +9,10 @@
  * 55-72 ms frames (gxm_stall, 2,000-2,400 draws). The route GPU samples fit
  *     cost_ms = 7.2 + 8.54 us x draws + 35.4 ns x triangles      (rms 1.9 ms, 113 samples; "scene" time =
  *                                                                  CPU submit + GPU after the last draw)
- *             + 24 us x point-lit draws                           (T-GOVPL, 2026-12-09: HARDWARE f747692 appr_gputime,
- *                                                                  110 samples: the residual tracks pl_draws, rms 1.8 ->
- *                                                                  1.4 ms; particle fill and the scene NPC do not; the
+ *             + 28 us x point-lit draws                           (T-GOVPL, 2026-12-09: HARDWARE 9514802 all_gputime,
+ *                                                                  7 routes, 735 samples: the residual tracks pl_draws,
+ *                                                                  rms 3.1 -> 2.1 ms; particle fill and the scene NPC
+ *                                                                  do not (f747692 appr_gputime alone: 24 us); the
  *                                                                  point-light variant swap happens after the old model
  *                                                                  was fitted, so lit scenes ran ~3 ms over it)
  * which also predicts the matrix poses within 2 ms (bridge 34.7 vs 34.66 measured, approach_peak 48.8 vs 46.9). Frames
@@ -80,7 +81,7 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->base_ms = 7.2f;
     c->draw_us = 8.54f;
     c->tri_ns = 35.4f;
-    c->pl_us = 24.0f;
+    c->pl_us = 28.0f; /* T-GOVPL: all 7 routes, 735 GPU samples (9514802 all_gputime): 28 us, rms 3.1 -> 2.1 ms */
     c->min_px = 1.0f;
     c->max_px = 8.0f; /* was 12 (323cea4 / f0efd3c, with budget 34); see budget_ms */
     c->rise_px = 0.5f;
