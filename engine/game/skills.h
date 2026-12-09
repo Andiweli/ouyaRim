@@ -90,6 +90,40 @@ f32 osk_skills_level_xp_needed(const OskPlayerSkills *s);
 /* A use worth `base_xp` (Skyrim's per-action base: weapon damage, magicka cost, damage blocked...). Returns the skill
  * XP gained (0 at 100 or for a bad skill). Fires on_event per increase. */
 f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp);
+/* ---- T-QUEST6: skill-use actions. Each action names its skill and Skyrim's base XP rule; the use mult / offset of
+ * the skill's AVSK (records) then apply as in osk_skills_use. Base values are the Skyrim.esm GMSTs (loaded from
+ * records by the app; osk_skill_usage_defaults holds the same values for runs without the table). */
+typedef struct OskSkillUsage {
+    f32 lockpick[5];      /* fSkillUsageLockPickVeryEasy / Easy / Average / Hard / VeryHard: 2 3 5 8 13 */
+    f32 lockpick_broken;  /* fSkillUsageLockPickBroken 0.25 */
+    f32 sneak_attack;     /* fSneakAttackSkillUsageMelee 30 (Skyrim.esm has no ranged GMST: arrows use it too) */
+    f32 sneak_per_second; /* fSkillUsageSneakPerSecond 0.625 */
+    f32 tempering_mult;   /* fTemperingSkillUseMult 2 */
+    f32 disenchant;       /* fDisenchantSkillUse 0.0025 */
+    f32 recharge_mult;    /* fSkillUsageRechargeMult 0.0002 */
+} OskSkillUsage;
+typedef enum OskSkillAction {
+    OSK_SKA_ARCHERY_HIT = 0, /* Archery (Marksman): amount = damage dealt (as melee weapons) */
+    OSK_SKA_SNEAK_ATTACK,    /* Sneak: an attack on a target that has not detected the player (amount unused) */
+    OSK_SKA_SNEAK_UNSEEN,    /* Sneak: amount = seconds sneaking undetected near an observer */
+    OSK_SKA_LOCK_PICKED,     /* Lockpicking: amount = lock level (Papyrus GetLockLevel: 1 / 25 / 50 / 75 / 100) */
+    OSK_SKA_LOCKPICK_BROKEN, /* Lockpicking: a broken pick (amount unused) */
+    OSK_SKA_SMITH_CREATE,    /* Smithing: amount = base XP the forge computes (no Skyrim.esm value: caller's rule) */
+    OSK_SKA_SMITH_TEMPER,    /* Smithing: amount = value the improvement added (x fTemperingSkillUseMult) */
+    OSK_SKA_ALCHEMY_CREATE,  /* Alchemy: amount = gold value of the potion / poison made */
+    OSK_SKA_ENCHANT,         /* Enchanting: amount = base XP the enchanter computes (no Skyrim.esm value) */
+    OSK_SKA_DISENCHANT,      /* Enchanting: amount = enchantment value (x fDisenchantSkillUse) */
+    OSK_SKA_RECHARGE,        /* Enchanting: amount = charge restored (x fSkillUsageRechargeMult) */
+    OSK_SKA_BARTER,          /* Speech: amount = gold of the transaction */
+    OSK_SKA_COUNT
+} OskSkillAction;
+void osk_skill_usage_defaults(OskSkillUsage *u);
+/* Skill (0..17) and base XP of an action; returns the skill, -1 for a bad action. A lock level above 100 (key only)
+ * is worth nothing. */
+int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, f32 *base_xp);
+/* osk_skill_action_base + osk_skills_use. Returns the skill XP gained. */
+f32 osk_skills_action(OskPlayerSkills *s, const OskSkillUsage *u, OskSkillAction a, f32 amount);
+
 /* Raw skill XP (already scaled; no use mult / offset). */
 void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp);
 /* Training: `levels` whole levels (each counts for character XP, skill XP reset). */

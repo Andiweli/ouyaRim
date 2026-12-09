@@ -192,7 +192,7 @@ static void build_magic_index(void **kw_out, void **summ_out) {
  * reads remain for init (start-game quests), save flushes and loads. */
 typedef struct ClassNode { struct ClassNode *next; u32 size; u32 pad[2]; } ClassNode;
 static ClassNode *g_classes;
-#define CLS_CAP 4096u /* > VM max_classes (1024 default) */
+#define CLS_CAP 8192u /* > VM max_classes (4096, below): open addressing stays sparse */
 enum { CE_NONE = 0, CE_PENDING, CE_READY, CE_MISSING };
 typedef struct ClassEnt { u32 name; u8 state; OskStreamId sid; ClassNode *node, *pend; } ClassEnt;
 static ClassEnt *g_cls; /* open addressing by name id */
@@ -390,6 +390,10 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     sc.mem = G.vm_mem;
     sc.mem_size = G.vm_mem_size;
     sc.max_events = 1024;
+    /* T-QUEST6: classes are never unloaded and the main quest alone loads more than 1024 (the VM default): the chain
+     * filled the table during MQ301 and every later class (MQ304 / MQ305, Sovngarde) failed to load ("class table
+     * full"). 4096 slots = 96 KB of the VM arena on the Vita (24-byte ClassRT). */
+    sc.max_classes = 4096;
     sc.max_deferred = 512; /* a new game queues hundreds of start-up fragments while every thread is busy */
     sc.load_class = load_class;
     sc.class_request = class_request; /* T-P4: used once async classes are on (end of init) */

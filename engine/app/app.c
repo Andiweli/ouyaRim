@@ -675,6 +675,23 @@ int osk_app_activate(void) {
     d.world = d.interior_cell ? DR.cur_world : l->dest_world_form_id;
     memcpy(d.pos, l->dest_pos, sizeof d.pos);
     d.heading = l->dest_rot[2];
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) { /* T-QUEST6: the door's scripts hear the activation (OnActivate / alias scripts); a locked door is picked */
+        s32 lv = 0;
+        int ls = osk_quest_ref_lock(qs, l->ref_form_id, &lv);
+        if (ls == 1 || (ls < 0 && (l->flags & OSK_DOORLINK_LOCKED))) {
+            if (lv > 100) { /* key only (Papyrus lock level 255) */
+                OSK_LOGI("app: door %08x needs a key", (unsigned)l->ref_form_id);
+                return 0;
+            }
+            /* no lockpicking minigame: the pick succeeds. The XLOC level is not in the door links: a lock no script set
+             * counts as Adept (50) [ASSUMED] */
+            app_skills_action(OSK_SKA_LOCK_PICKED, lv > 0 ? (f32)lv : 50.f);
+            osk_quest_ref_set_locked(qs, l->ref_form_id, 0);
+            OSK_LOGI("app: picked the lock of door %08x (level %d)", (unsigned)l->ref_form_id, (int)(lv > 0 ? lv : 50));
+        }
+        osk_quest_activate(qs, l->ref_form_id, 0x14u);
+    }
     OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
     travel_begin(&d);
@@ -1512,6 +1529,9 @@ static void cb_apply_hits(const u8 *hit, int power) {
         if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = c->ref_id;
         OskHit h = CB.pc.weapon;
         h.power = (u8)power;
+        /* T-QUEST6: a hit while sneaking undetected on a target not yet fighting is a sneak attack (Sneak XP:
+         * fSneakAttackSkillUsageMelee) */
+        int sneak_attack = A.player.sneaking && CB.detection < 0.5f && !(c->flags & OSK_CBT_F_IN_COMBAT);
         OskDefense d = c->def;
         d.blocking = 0;
         OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
@@ -1521,6 +1541,10 @@ static void cb_apply_hits(const u8 *hit, int power) {
         c->hits_taken++;
         quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
         if (CB.weapon_skill_av >= 0) app_skills_use(CB.weapon_skill_av, h.weapon_damage); /* T-SKILLS: base = weapon damage */
+        if (sneak_attack) {
+            app_skills_action(OSK_SKA_SNEAK_ATTACK, 0.f);
+            OSK_LOGI("combat: sneak attack on %08x", (unsigned)c->ref_id);
+        }
         CB.npc_hits++;
         n++;
         if (r.killed) {
@@ -1877,7 +1901,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             }
             if (near && target < 0.5f && !free_cam) CB.sneak_xp_t += dt;
             if (CB.sneak_xp_t >= 1.f) {
-                app_skills_use(OSK_AV_SNEAK, app_skills_sneak_rate() * CB.sneak_xp_t);
+                app_skills_action(OSK_SKA_SNEAK_UNSEEN, CB.sneak_xp_t);
                 CB.sneak_xp_t = 0.f;
             }
         }
@@ -3094,6 +3118,8 @@ static void items_activate(void) {
                  (double)osk_inv_weight(osk_inv_player()));
         return;
     }
+    if (t->type != OSK_WTARGET_CORPSE && osk_quest_app_sys()) /* T-QUEST6: OnActivate / OnOpen on the container's scripts */
+        osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u);
     memset(&IT.req, 0, sizeof IT.req);
     IT.req.ref = t->ref;
     IT.req.base = t->base;

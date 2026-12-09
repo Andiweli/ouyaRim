@@ -232,6 +232,11 @@ void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]);
 
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
+/* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
+ * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
+int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
+/* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
+void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked);
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
 
 /* ---- Q3: world integration ---- */

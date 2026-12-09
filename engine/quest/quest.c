@@ -350,6 +350,21 @@ int osk_q_ref_loaded(const OskQuestSys *qs, u32 form) {
     return gx >= px - r && gx <= px + r && gy >= py - r && gy <= py + r;
 }
 
+int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
+    const RefState *r = ref ? osk_q_ref((OskQuestSys *)qs, ref, 0) : NULL;
+    if (level) *level = r ? r->lock_level : 0;
+    if (!r || !(r->flags & RS_LOCKED_SET)) return -1;
+    return (r->flags & RS_LOCKED) != 0;
+}
+
+void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
+    RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
+    if (!r) return;
+    r->flags |= RS_LOCKED_SET;
+    if (locked) r->flags |= RS_LOCKED;
+    else r->flags &= ~RS_LOCKED;
+}
+
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
     for (int depth = 0; ref && depth < 8; depth++) {
         const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);

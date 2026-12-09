@@ -207,9 +207,53 @@ static void test_save(void) {
     CHECK(osk_skills_save_apply(&c, big, sizeof big) == 1 && c.level == a.level && c.base[ONE] == a.base[ONE]);
 }
 
+/* T-QUEST6: skill-use actions -> the right skill, Skyrim.esm GMST base XP, then the AVSK use mult / offset; a skill
+ * rises through actions alone (lockpicking from Novice locks, sneak attacks, archery hits, alchemy, barter) */
+static void test_actions(void) {
+    OskSkillUsage u;
+    osk_skill_usage_defaults(&u);
+    OskPlayerSkills s;
+    make(&s, 0, NULL);
+    const OskSkillCurve *c = s.curve;
+    f32 b = -1.f;
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCK_PICKED, 1.f, &b) == LOCK && b == 2.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCK_PICKED, 25.f, &b) == LOCK && b == 3.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCK_PICKED, 50.f, &b) == LOCK && b == 5.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCK_PICKED, 75.f, &b) == LOCK && b == 8.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCK_PICKED, 100.f, &b) == LOCK && b == 13.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCK_PICKED, 255.f, &b) == LOCK && b == 0.f); /* key only */
+    CHECK(osk_skill_action_base(&u, OSK_SKA_LOCKPICK_BROKEN, 0.f, &b) == LOCK && b == 0.25f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_SNEAK_ATTACK, 0.f, &b) == SNEAK && b == 30.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_SNEAK_UNSEEN, 4.f, &b) == SNEAK && b == 2.5f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_ARCHERY_HIT, 12.f, &b) == ARCH && b == 12.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_SMITH_TEMPER, 10.f, &b) == SMITH && b == 20.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_ALCHEMY_CREATE, 40.f, &b) == ALCH && b == 40.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_DISENCHANT, 400.f, &b) == ENCH && b == 1.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_BARTER, 100.f, &b) == SPEECH && b == 100.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_COUNT, 1.f, &b) == -1);
+    /* Novice lock: 2 * 45 + 10 = 100 skill XP (Lockpicking AVSK 45 / 10) */
+    CHECK_NEAR(osk_skills_action(&s, &u, OSK_SKA_LOCK_PICKED, 1.f), 2.f * c[LOCK].use_mult + c[LOCK].use_offset, 1e-4);
+    /* Lockpicking 15 -> 16 needs 0.25 * 15^1.95 + 300 = 349 XP: four Novice locks */
+    for (int i = 0; i < 3; i++) osk_skills_action(&s, &u, OSK_SKA_LOCK_PICKED, 1.f);
+    CHECK(s.base[LOCK] == 16.f && g_nev == 1 && g_ev[0].skill == LOCK);
+    /* sneak attacks: 30 * 11.25 = 337.5 each; Sneak 15 needs 0.5 * 15^1.95 + 120 = 218 */
+    CHECK_NEAR(osk_skills_action(&s, &u, OSK_SKA_SNEAK_ATTACK, 0.f), 30.f * c[SNEAK].use_mult, 1e-3);
+    CHECK(s.base[SNEAK] == 16.f);
+    /* archery hits train Archery like a weapon's damage */
+    f32 before = s.xp[ARCH];
+    osk_skills_action(&s, &u, OSK_SKA_ARCHERY_HIT, 10.f);
+    CHECK_NEAR(s.xp[ARCH] - before, 10.f * c[ARCH].use_mult, 1e-3);
+    /* alchemy: a 40-gold potion = 40 * 0.75 = 30 XP; barter of 100 gold = 36 Speech XP */
+    CHECK_NEAR(osk_skills_action(&s, &u, OSK_SKA_ALCHEMY_CREATE, 40.f), 30.f, 1e-3);
+    CHECK_NEAR(osk_skills_action(&s, &u, OSK_SKA_BARTER, 100.f), 36.f, 1e-3);
+    /* Smithing AVSK use mult is 160 (Skyrim.esm), not 1 */
+    CHECK_NEAR(c[SMITH].use_mult, 160.f, 1e-6);
+}
+
 int main(void) {
     test_start_values();
     test_curve();
     test_save();
+    test_actions();
     TEST_REPORT();
 }

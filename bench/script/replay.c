@@ -868,9 +868,10 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         OskQuestTarget tg[8];
         u32 nt = osk_quest_active_targets(qs, tg, 8);
         for (u32 i = 0; i < nt; i++) if (tg[i].quest == quest) { tg[0] = tg[i]; break; } /* the one the bot walks to */
-        OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d controls %x | target %08X (%.0f %.0f %.0f) c%08X in %08X last %08X fight %08X",
+        f32 vseat[3];
+        OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d vehicle %d controls %x | target %08X (%.0f %.0f %.0f) c%08X in %08X last %08X fight %08X",
                  (double)g_bot.pos[0], (double)g_bot.pos[1], (double)g_bot.pos[2], (unsigned)g_bot.world, (unsigned)g_bot.cell,
-                 osk_quest_player_ai_driven(qs), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
+                 osk_quest_player_ai_driven(qs), osk_quest_player_vehicle(qs, vseat), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
                  nt ? (double)tg[0].pos[0] : 0., nt ? (double)tg[0].pos[1] : 0., nt ? (double)tg[0].pos[2] : 0., nt ? (unsigned)tg[0].cell : 0u,
                  nt ? (unsigned)tg[0].container : 0u, (unsigned)g_bot.last_act, (unsigned)g_bot.fight);
     }
