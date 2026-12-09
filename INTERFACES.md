@@ -1450,7 +1450,7 @@ named new field/flag rather than changing existing layouts.
     |---|---|---|---|
     | target | 30 fps, the renderer without a profile (main defaults) exactly | 40 fps (M2, p95 ≤ 25 ms) | 60 fps (M3, p95 ≤ 16.7 ms) |
     | pacing | vblank interval 2 | alternating 2 / 1 vblank waits | vblank interval 1 |
-    | render size | 960x544 | 720x408 | 640x368 |
+    | render size | 960x544 | 960x544 (was 720x408 until 2026-12-09) | 960x544 (was 640x368) — lower resolution is an A/B knob only (`res=`), not a profile default |
     | refs grid / terrain ring | 2 / 4 | 2 / 3 | 1 / 2 |
     | LOD switch (cells) / LOD radius | world default {5, 8, 32} / grid | {4, 8, 32} / grid | {2, 4, 12} / 16 cells |
     | tree LOD / size cull | 16 cells / 1 px | 16 / 1 | 12 / 2 px |

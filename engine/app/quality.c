@@ -53,8 +53,8 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->vblank_interval = 1;
         q->frame_budget_ms = 25.f;
         q->frame_dt = 1.f / 40.f;
-        q->render_w = 720;
-        q->render_h = 408;
+        /* native 960x544 (lead/user decision 2026-12-09: lower render resolution is not the speed lever; HARDWARE
+         * matrix 5d2bc9a: the scene is vertex-bound, half-res flat only -0.7 ms). res=720x408 stays as an A/B knob. */
         q->terrain_radius = 3;  /* outer full-detail terrain ring -> terrain LOD (HOST: bridge -67k tris, vista -60k) */
         q->lod_switch_cells[0] = 4.f;
         q->lod_switch_cells[1] = 8.f;
@@ -63,7 +63,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->nm_lod_px = 32.f;    /* HARDWARE matrix 5d2bc9a nm_lod_32: -0.16...-0.45 ms */
         q->grass_max_tris = 9000;
         q->gov_budget_ms = 25.f;
-        q->gov_base_ms = 3.2f;  /* 7.2 minus the PREDICTED fragment saving of 720x408 (~4 ms) */
+        q->gov_base_ms = 7.2f;  /* native resolution: same base as m1 */
         q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px); "31 16 5" HARDWARE candidate */
         q->gov_lod_max = 5.f;
     } else if (id == OSK_QUALITY_M3) {
@@ -73,8 +73,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->vblank_interval = 1;
         q->frame_budget_ms = 16.7f;
         q->frame_dt = 1.f / 60.f;
-        q->render_w = 640;
-        q->render_h = 368;
+        /* native 960x544 (see m2); res=640x368 stays as an A/B knob */
         q->detail_radius = 1;   /* 3x3 cells with refs (Skyrim uGridsToLoad 3); object LOD fills the rest */
         q->terrain_radius = 2;  /* full-detail terrain on Skyrim's default 5x5 grid; terrain LOD beyond */
         q->lod_switch_cells[0] = 2.f; /* {2, 4, 12} + terrain 2: HOST approach p95 tris -12%, PREDICTED -1.5 ms */
@@ -89,7 +88,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->mesh_lod_px = 4.0f;
         q->nm_lod_px = 128.f;
         q->gov_budget_ms = 16.7f;
-        q->gov_base_ms = 1.0f;  /* 7.2 minus the PREDICTED fragment saving of 640x368 + program LOD (~6.5 ms) */
+        q->gov_base_ms = 5.2f;  /* 7.2 minus the PREDICTED program-LOD / light-cap saving (~2 ms); native resolution */
         q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px) */
         q->gov_lod_max = 5.f;
     }

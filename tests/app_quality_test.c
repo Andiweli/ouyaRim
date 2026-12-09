@@ -34,13 +34,13 @@ int main(void) {
     CHECK(feq(q.gov_budget_ms, gv.budget_ms) && feq(q.gov_base_ms, gv.base_ms) && feq(q.gov_max_px, gv.max_px) &&
           feq(q.gov_lod_max, gv.lod_max));
 
-    /* m2: 40 fps pacing at 720x408; m3: vblank 1 at 640x368 */
+    /* m2: 40 fps pacing, m3: vblank 1, both at native 960x544 (res= is an A/B knob only) */
     CHECK(osk_quality_parse(&q, "m2\n") == 1);
     CHECK(!strcmp(q.name, "m2") && q.pacing == OSK_QUALITY_PACING_40 && feq(q.frame_budget_ms, 25.f));
-    CHECK(q.render_w == 720 && q.render_h == 408 && feq(q.frame_dt, 1.f / 40.f));
+    CHECK(q.render_w == 960 && q.render_h == 544 && feq(q.frame_dt, 1.f / 40.f));
     CHECK(osk_quality_parse(&q, "M3") == 1);
     CHECK(!strcmp(q.name, "m3") && q.vblank_interval == 1 && q.pacing == OSK_QUALITY_PACING_VBLANK);
-    CHECK(q.render_w == 640 && q.render_h == 368 && q.point_lights_max == 2 && feq(q.frame_budget_ms, 16.7f));
+    CHECK(q.render_w == 960 && q.render_h == 544 && q.point_lights_max == 2 && feq(q.frame_budget_ms, 16.7f));
 
     /* overrides, commas inside values, name gets '+' */
     CHECK(osk_quality_parse(&q, "m3 res=720x408 pl=9 lod=4,8,32,20;gov=0") == 1);
