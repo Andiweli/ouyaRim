@@ -971,7 +971,12 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             CellSlot *s = &W.cells[i];
             if (!s->used) continue;
             int keep_d = in_rect(&kd_c, s->gx, s->gy) || in_rect(&wd_p, s->gx, s->gy);
-            int keep_t = keep_d || in_rect(&kt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
+            /* T-INTROVIS: terrain refs are held for the wanted regions only. The hysteresis ring of the 4-aligned
+             * terrain rect (kt_c, up to 16 x 16 cells = 6.8 MB of OSKL) did not fit the 5 MB terrain budget: every
+             * resident cell stayed referenced, nothing was evictable and nearer cells waited forever (HARDWARE Helgen:
+             * 43-59 visible terrain requests stalled, the L4 terrain LOD drawn through the loaded cells = the dark
+             * flat ground patches). A released cell stays resident in the residency LRU, so returning is still free. */
+            int keep_t = keep_d || in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
             if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) unload_detail(i);
             if (!keep_t && s->terrain) {
                 osk_res_release(s->terrain);

@@ -3432,7 +3432,7 @@ const char *osk_app_hud_text(void) {
              "pos %.0f %.0f %.0f  cell %d,%d  %s\n"
              "frame avg %.2f ms  p99 %.2f ms  1%%low %.1f fps\n"
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
-             "res mesh %u KB  tex %u KB  terr %u KB  pending %u inflight %u\n"
+             "res mesh %u KB  tex %u KB  terr %u KB (cells %u/%u)  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
              "trees %u blk %u inst (-%u cells)  water %u  ep-hidden %u  grass %u inst %u tris %u chunks (%u far, -%u) build max %u us\n"
              "time %05.2f  weather %08x%s\n"
@@ -3444,7 +3444,8 @@ const char *osk_app_hud_text(void) {
              w->refs_visible, w->refs_tested, w->draws, w->draws_terrain, w->draws_lod,
              r ? (unsigned)(r->type[OSK_RES_MESH].resident_bytes >> 10) : 0u,
              r ? (unsigned)(r->type[OSK_RES_TEXTURE].resident_bytes >> 10) : 0u,
-             r ? (unsigned)(r->type[OSK_RES_TERRAIN].resident_bytes >> 10) : 0u, r ? r->pending : 0u,
+             r ? (unsigned)(r->type[OSK_RES_TERRAIN].resident_bytes >> 10) : 0u, w->cells_terrain_resident, w->cells_terrain,
+             r ? r->pending : 0u,
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
              w->tree_blocks - w->tree_blocks_culled, w->tree_instances, w->tree_cells_hidden, w->water_draws,
              w->refs_hidden_enable, osk_grass_stats()->instances_drawn, osk_grass_stats()->tris_drawn,
