@@ -3470,3 +3470,35 @@ The default column is the same-session control of round 2 (gov_default2). Round 
 - New default: 34 ms / 12 px / LOD ×4. Flythrough hitches drop from 34 to 4 and walk p95 from 38.5 to 33.9 ms. The bridge keeps full detail because it is never over budget (budget 31 trims it by 1.7 ms of GPU for nothing).
 - 31/16/×5 is a candidate for the T-M3 profiles.
 - Still open for M1: flythrough 4, approach 3 and vista 1–3 hitches.
+
+## 2026-12-09 — HARDWARE: M1 (30 fps) met on every benchmark route (152559b, GPU sampling off)
+
+**Hypothesis.** Most of the remaining "unsampled hitches" are artefacts of the GPU timing samples, plus a few real flythrough frames that the wider governor (34 / 12 px / LOD ×4) now prevents.
+- A sampled frame drains the display queue and serialises the GPU, giving a frame of about 104 ms.
+- The next two frames catch up at 14–16 ms each.
+- The third frame then waits about 50 ms and gets counted as a hitch.
+- In 323cea4_gov_34_12_4, every hitch on approach (3), bridge (1) and vista (1) falls within 4 frames after a sampled frame. The flythrough's 4 hitches do not.
+
+**Test.** Routes with `gfx_gpu_timing=99999` (no sampled frame within a route) on the same build and the same session:
+- `..._m1_nosample` and `..._m1_nosample2`: new governor default.
+- `..._m1_nosample_oldgov`: control with `gfx_governor.txt=34 6 2`, the previous default.
+
+**Measurement.** Frames per vblank count (16.68 ms units, presentation interval 2). Hitch = frame > 1.5 × median.
+
+| route | new governor, run 1 | new governor, run 2 | old governor 34/6/×2 |
+|---|---|---|---|
+| riverwood_approach | 661 × 2 vblanks, 0 hitches (p99 33.45) | 0 hitches (p99 33.43) | 0 hitches |
+| riverwood_bridge_idle | 901 × 2, 0 (p99 33.43) | 0 (p99 33.41) | 0 |
+| riverwood_walk | 421 × 2, 0 (p99 33.41) | 0 (p99 33.41) | 0 |
+| riverwood_whiterun_flythrough | 811 × 2, 0 (p99 33.43) | 0 (p99 33.42) | **38 × 3 + 4 × 4 vblanks, p95 50.0** |
+| whiterun_plains_vista | 601 × 2, 0 (p99 33.42) | 0 (p99 33.41) | 0 |
+| riverwood_interior | 661 × 2, 0 (p99 33.43) | 0 (p99 33.41) | 0 |
+
+- The single slowest CPU-side frame measured is 40.2 ms (bridge 0.1% low). It still presented at 2 vblanks.
+- CPU averages: approach 16.0–16.2, flythrough 14.7, bridge 13.6–13.7, walk 13.0, vista 9.2–9.4, interior 5.1 ms.
+- GPU allocation failures: 0.
+
+**Decision.** M1 (30 fps, 0 hitches, p99 ≤ 33.3 ms + vblank jitter) is met on HARDWARE on all six benchmark routes with the current defaults.
+- The governor change is what fixes the flythrough: 42 missed frames → 0.
+- From now on, the M1 hitch check uses runs with `--file gfx_gpu_timing=99999`. The sampled runs stay the source of GPU ms medians.
+- Not yet covered: M1 on the merged vita2 data set (needs USB staging), cities beyond Whiterun, combat-heavy scenes, and quest scenes on hardware. M2 (25 ms) and M3 (16.7 ms) are open (T-M3).

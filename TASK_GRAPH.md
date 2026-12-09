@@ -105,7 +105,7 @@ gpu_matrix pose, with unsampled frames only:
 
 | Milestone | Frame budget | Acceptance |
 |---|---|---|
-| M1 | 33.3 ms (30 fps, vblank interval 2) | p99 ≤ 33.3 ms and 0 unsampled hitches (> 1.5 × median) on every route; every pose's GPU and CPU < 33.3 ms |
+| M1 | 33.3 ms (30 fps, vblank interval 2) | p99 ≤ 33.3 ms and 0 unsampled hitches (> 1.5 × median) on every route; every pose's GPU and CPU < 33.3 ms  **MET on HARDWARE 2026-12-09 (152559b): all 6 routes 100% of frames at 2 vblanks, 0 hitches, two runs with gfx_gpu_timing=99999; governor 34/12/×4. Not yet checked: vita2 data, other cities, combat, quest scenes.** |
 | M2 | 25.0 ms (40 fps) | p95 ≤ 25 ms on every route and pose. The Vita display is fixed at 60 Hz, so 40 fps means alternating 1/2-vblank presentation (judder). M2 ships as an opt-in pacing mode, and its main value is headroom: at 30 fps, a 25 ms frame leaves ~8 ms for advanced features |
 | M3 | 16.7 ms (60 fps, vblank interval 1) | p95 ≤ 16.7 ms on every route and pose; needs a reduced-feature profile (draw distance, LOD, foliage) |
 
