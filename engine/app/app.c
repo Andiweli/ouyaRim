@@ -46,6 +46,7 @@
 #include "platform/thread.h"
 #include "quest/quest.h"
 #include "save/save.h"
+#include "ui/ui.h" /* T-QUEST6: book hook */
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
 #include "world/world.h"
@@ -1215,6 +1216,7 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5:
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
 static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
+static void quest_on_read_book(u32 form);                            /* T-QUEST6 */
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
@@ -1320,6 +1322,7 @@ static void combat_init(void) {
         AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit,
                            quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words, app_on_shout};
         app_magic_init(&mi);
+        osk_ui_set_book_hook(quest_on_read_book); /* T-QUEST6 */
         if (app_magic_autoplay()) CB.autoplay = 1;
     }
     if (CB.autoplay) OSK_LOGI("combat: autoplay on");
@@ -2245,6 +2248,12 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     (void)spell;
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_magic_effect_applied(qs, ref, 0x14u, mgef);
+}
+/* T-QUEST6: a book read from the inventory: OnRead / OnEquipped on its reference (MQ206: the Elder Scroll) */
+static void quest_on_read_book(u32 form) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    u32 ref = qs ? osk_quest_item_equipped(qs, 0x14u, form, 0) : 0;
+    OSK_LOGI("items: read %08x (quest ref %08x)", (unsigned)form, (unsigned)ref);
 }
 static void quest_on_equip_shout(u32 shout) {
     OskQuestSys *qs = osk_quest_app_sys();

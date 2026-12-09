@@ -492,6 +492,10 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);
+/* T-QUEST6: `actor` equips / reads an item it carries (a book from the inventory, the Elder Scroll at the Time-Wound):
+ * OnObjectEquipped on the actor, OnEquipped(actor) + OnRead on the item's reference (found by base when ref = 0).
+ * Returns that reference, 0 when only the actor heard it. */
+u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref);
 /* Words of power (Game.TeachWord / Game.UnlockWord): OSK_QWORD_* bits of WOOP `word`. Saved with the quest state. */
 enum { OSK_QWORD_LEARNED = 1u, OSK_QWORD_UNLOCKED = 2u };
 u32 osk_quest_word_state(OskQuestSys *qs, u32 word);

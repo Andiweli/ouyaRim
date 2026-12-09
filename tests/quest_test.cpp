@@ -723,6 +723,13 @@ static void test_q6(Env &e) {
     CHECK(osk_quest_ref_lock(qs, REF_CHEST, &lv) == 1);
     osk_quest_ref_set_locked(qs, REF_CHEST, 0);
     CHECK(osk_quest_ref_lock(qs, REF_CHEST, &lv) == 0);
+    // an item the player carries is used from the inventory (OnEquipped / OnRead on its reference): found by base
+    u32 base = osk_q_ref_base(qs, REF_CHEST);
+    CHECK(base != 0);
+    CHECK(osk_quest_item_equipped(qs, OSK_PLAYER_REF, base, 0) == 0); // not carried
+    osk_q_ref_set_container(qs, REF_CHEST, OSK_PLAYER_REF);
+    CHECK(osk_quest_item_equipped(qs, OSK_PLAYER_REF, base, 0) == REF_CHEST);
+    osk_q_ref_set_container(qs, REF_CHEST, 0);
     qs->t.fkw = ok;
     qs->t.summ = os;
 }
