@@ -1705,7 +1705,8 @@ named new field/flag rather than changing existing layouts.
     `osk_ui_set_art(bytes,size)` (caller owns bytes) and `osk_ui_build_art(list,context)` (1 = baked screen,
     0 = existing rect UI). Missing, invalid and unsupported screen art retains the previous presentation.
   - Title sprites: `title_logo`, `title_arrow`; `text_title_0..10` are the movie's MainList entries, with slot 5
-    selected. Their original positions, scales, alignments and letter spacing are baked. Menu actions and input
+    selected. Their original positions, scales, alignments and letter spacing are baked, including the InitExtensions
+    MenuHolder BR lock and Logo BL lock / -80 stage-pixel y adjustment. Menu actions and input
     selection remain owned by ui.c. `hud_view` now consumes the existing OSKU kerning table and letter spacing.
   - Vita lookup: `<pak folder>/menus.osk` (the folder selected by data_root.txt), then
     `ux0:data/opensk/menus.osk`. Optional `ux0:data/opensk/menus_demo.txt` forces title for captures even if a

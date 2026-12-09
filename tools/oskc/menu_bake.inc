@@ -5,6 +5,7 @@ struct MenuBake {
     std::vector<Placed> sprites;
     std::map<std::pair<std::string, int>, float> font_sizes;
     bool ok = true;
+    bool title_locks = false;
     explicit MenuBake(Interface &interface) : ui(interface) {}
     // Follows named instances through imported Inventory components as well as local sprites.
     bool walk(const SwfMovie &movie, const std::string &path, const std::map<std::string, u32> &frames,
@@ -23,7 +24,13 @@ struct MenuBake {
             for (const auto &kv : dl)
                 if (kv.second.name == part || (part == "#" + std::to_string(kv.first))) hit = &kv.second;
             if (!hit) return false;
-            m = m.mul(hit->m);
+            SwfMatrix local = hit->m;
+            if (title_locks && part == "MenuHolder") apply_lock("BR", m, local);
+            if (title_locks && part == "Logo_mc") {
+                apply_lock("BL", m, local);
+                local.ty -= 80.f * 20.f; // StartMenu.InitExtensions, after Lock("BL")
+            }
+            m = m.mul(local);
             id = hit->id;
             const SwfMovie *imported;
             u16 real;
@@ -79,6 +86,7 @@ struct MenuBake {
         if (!m) return false;
         // MainStartAnim is frame 14 (0-based); MenuHolder fadeIn settles on frame 19.
         const std::map<std::string, u32> frames = {{"MenuHolder", 19}, {"Menu_mc", 14}};
+        title_locks = true;
         const std::string root = "MenuHolder.Menu_mc.";
         art(*m, "title_logo", root + "Logo_mc", frames);
         art(*m, "title_arrow", root + "MainListHolder.SelectionArrow", frames);
@@ -86,6 +94,7 @@ struct MenuBake {
             std::string name = "text_title_" + std::to_string(i);
             text(*m, name.c_str(), root + "MainListHolder.List_mc.Entry" + std::to_string(i) + ".textField", frames);
         }
+        title_locks = false;
         return ok;
     }
     int write(const char *out, const char *preview) {

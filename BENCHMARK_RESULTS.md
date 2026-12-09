@@ -4531,11 +4531,12 @@ without adding a vector renderer or per-frame IO to the Vita.
 **Implementation.** Title/start is baked from startmenu.swf at MainStartAnim (zero-based frame 14) and the settled
 MenuHolder fade (frame 19). The Bethesda logo and fixed arrow are rasterized; all eleven scrolling-list text
 slots retain their authored transforms. Slot 5 uses 24-stage-pixel text (18 screen px), adjacent slots 20-stage-pixel
-text with progressively smaller transforms. The list is right-aligned near the bottom right; the logo is near
-(45,474). These are observations from the movie, not an invented reference screenshot. The original background
+text with progressively smaller transforms. StartMenu.InitExtensions pins MenuHolder to the safe bottom right and the logo to the safe bottom left, then
+subtracts 80 stage px from the logo y. The list is right-aligned near the bottom right; the logo is near
+(10,471). These are observations from the movie, not an invented reference screenshot. The original background
 3D dragon/smoke is outside this SWF. Existing four title actions use the same selection state and controls.
 
-**Test — HOST.** Existing suite: 71/71 passed (90.62 s). New `test_menus` synthesizes original test vectors,
+**Test — HOST.** Full suite with the new test: 72/72 passed (90.22 s). New `test_menus` synthesizes original test vectors,
 font outlines and nested menu instances, writes and validates an OSKU file, checks transformed anchors,
 navigation and missing/corrupt-file fallback. It uses no Bethesda assets. A real title bake also succeeds.
 
@@ -4543,7 +4544,11 @@ navigation and missing/corrupt-file fallback. It uses no Bethesda assets. A real
 13 sprites, five font sizes, 935 glyphs, 500 kerning pairs. Runtime only emits text/image quads. Images upload once
 at startup; no allocations, file reads, SWF execution or vector rasterization occur in the draw path.
 
-**Measurement — EMULATOR.** Pending shared emulator lock; do not infer hardware frame time from Vita3K.
+**Measurement — EMULATOR.** Verified in `~/OpenSK-Vita-shots/menus/title-final/window_60s.png` and
+`window_80s.png` (muted runner; no crash marker). Runtime log confirms 418,048 bytes loaded and both images
+uploaded once. A preceding 20 s run captured only emulator startup and is not menu evidence. The successful
+capture shows the logo at (10,471), arrow at (915,396) and selected text anchor (761.2,397.2), in 960x544 game
+coordinates. Do not infer hardware frame time from Vita3K.
 
 **Decision.** Keep the shared OSKU approach and optional presentation API. HARDWARE appearance and frame-time
 validation remain the lead's responsibility; no hardware claim is made here.

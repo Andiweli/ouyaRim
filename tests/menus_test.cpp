@@ -30,9 +30,9 @@ int main() {
     for (int i = 0; i < 11; i++) list.frames[0][i + 1] = place(3,("Entry" + std::to_string(i)).c_str(), 0, i*24);
     m->sprites[4] = list;
     sprite(*m, 5, {place(1,"SelectionArrow",100,120),place(4,"List_mc")});
-    sprite(*m, 6, {place(1,"Logo_mc",60,630),place(5,"MainListHolder",1000,400)});
+    sprite(*m, 6, {place(1,"Logo_mc",-1220,-90),place(5,"MainListHolder",-250,-288)});
     sprite(*m, 7, {place(6,"Menu_mc")});
-    m->root.frames.resize(1); m->root.frames[0][1] = place(7,"MenuHolder");
+    m->root.frames.resize(1); m->root.frames[0][1] = place(7,"MenuHolder",1280,720);
     auto lib = std::make_unique<SwfMovie>();
     SwfFont f; f.id = 1; f.name = "Menu test"; f.ascent = 800; f.descent = 200;
     for (int c = 32; c < 127; c++) {
@@ -51,7 +51,7 @@ int main() {
     unlink(path);
     OskHudView view; CHECK(osk_hud_view_init(&view, data.data(), data.size(), 0) == 0);
     const auto *anchor = osk_hud_view_sprite(&view,"text_title_5"); CHECK(anchor);
-    CHECK(std::fabs(anchor->x - 751.5f) < .01f); CHECK(std::fabs(anchor->y - 393.5f) < .01f);
+    CHECK(std::fabs(anchor->x - 762.75f) < .01f); CHECK(std::fabs(anchor->y - 408.25f) < .01f);
     CHECK(anchor->flags & OSK_HUD_SPRITE_KERN);
     CHECK(osk_ui_set_art(data.data(), data.size()) == 0);
     osk_ui_init(); osk_ui_open(OSK_UI_TITLE);
