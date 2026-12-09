@@ -574,9 +574,11 @@ std::string dump(const std::vector<u8> &b, const Database &db) {
         }
         for (u32 k = 0; k < w.cloud_count; k++) {
             const OskEnvCloud &c = cl[w.cloud_first + k];
-            addf(s, "  cloud %2u key %016llx speed %d,%d alpha %.2f %.2f %.2f %.2f\n", c.layer,
+            addf(s, "  cloud %2u key %016llx speed %d,%d alpha %.2f %.2f %.2f %.2f colour", c.layer,
                  (unsigned long long)c.texture_key, c.speed_x, c.speed_y, c.alpha[0], c.alpha[1], c.alpha[2],
                  c.alpha[3]);
+            for (int t = 0; t < OSK_TOD_COUNT; t++) addf(s, " %3u,%3u,%3u", c.color[t][0], c.color[t][1], c.color[t][2]);
+            s += "\n";
         }
     }
     const auto *im = table<OskEnvImagespace>(b, h.imagespaces);
