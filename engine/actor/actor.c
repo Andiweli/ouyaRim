@@ -5,6 +5,7 @@
 #include "actor/nav.h"
 
 #include <osk/actors.h>
+#include <osk/anim_sets.h>
 #include <osk/packages.h>
 #include <osk/hash.h>
 #include <osk/mesh.h>
@@ -33,7 +34,7 @@
 #include "world/world.h"
 
 #define MAX_ACTORS 64
-#define MAX_SETS 16
+#define MAX_SETS 48           /* T-CHARS4: 45 skeleton sets in osk/anim_sets.h */
 #define MAX_MESHES 8          /* skinned meshes per actor */
 #define MAX_BONES 128         /* skeleton bones per actor (humans 99) */
 #define MAX_JOBS 8
@@ -46,89 +47,13 @@
 #define MAX_RESERVE 96        /* F5: furniture marker reservations */
 
 /* ------------------------------------------------------------------ animation sets (per skeleton) */
-typedef struct AnimSetDesc {
-    const char *skeleton;
-    const char *idle[3];
-    const char *walk[3];
-    const char *run[2];
-    const char *turn_l, *turn_r;
-    u8 flying; /* T-INTROVIS: quest-directed actors of this set fly to their quest position (no navmesh / ground) */
-} AnimSetDesc;
-
-#define H "meshes/actors/character/animations/"
-#define C "meshes/actors/canine/animations/"
-/* Clip choice per skeleton. First key present in the mounted paks wins. Creature sets (F4) need the matching
- * osk-anim lines (tools/oskc/anim_build.cpp kDefaultList). */
-static const AnimSetDesc kSetDescs[] = {
-    {"meshes/actors/character/character assets/skeleton.hkx", {H "male/mt_idle.hkx", H "mt_idle.hkx", NULL},
-     {H "male/mt_walkforward.hkx", H "mt_walkforward.hkx", NULL}, {H "male/mt_runforward.hkx", H "mt_runforward.hkx"},
-     H "mt_turnleft60.hkx", H "mt_turnright60.hkx"},
-    {"meshes/actors/character/character assets female/skeleton_female.hkx", {H "female/mt_idle.hkx", H "mt_idle.hkx", NULL},
-     {H "female/mt_walkforward.hkx", H "mt_walkforward.hkx", NULL}, {H "female/mt_runforward.hkx", H "mt_runforward.hkx"},
-     H "mt_turnleft60.hkx", H "mt_turnright60.hkx"},
-    {"meshes/actors/canine/character assets wolf/skeleton.hkx",
-     {C "wolf/mt_idle.hkx", C "mt_idle_wolf.hkx", C "mt_idle.hkx"},
-     {C "wolf/walkforward.hkx", C "walkforward_wolf.hkx", C "walkforward.hkx"}, {C "runforward_wolf.hkx", C "runforward.hkx"},
-     C "turnloopingl.hkx", C "turnloopingr.hkx"},
-    {"meshes/actors/canine/character assets dog/skeleton.hkx", {C "mt_idle.hkx", NULL, NULL}, {C "walkforward.hkx", NULL, NULL},
-     {C "runforward.hkx", NULL}, C "turnloopingl.hkx", C "turnloopingr.hkx"},
-    {"meshes/actors/draugr/character assets/skeleton.hkx",
-     {"meshes/actors/draugr/animations/mtidle.hkx", "meshes/actors/draugr/animations/mt_idle.hkx", NULL},
-     {"meshes/actors/draugr/animations/mtforward.hkx", "meshes/actors/draugr/animations/mt_walkforward.hkx", NULL},
-     {"meshes/actors/draugr/animations/mtfastforward.hkx", NULL}, "meshes/actors/draugr/animations/mtturnleft90.hkx",
-     "meshes/actors/draugr/animations/mtturnright90.hkx"},
-    {"meshes/actors/deer/character assets/skeleton.hkx", {"meshes/actors/deer/animations/mt_idle.hkx", NULL, NULL},
-     {"meshes/actors/deer/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/deer/animations/runforward.hkx", NULL},
-     "meshes/actors/deer/animations/turncannedl90.hkx", NULL},
-    {"meshes/actors/horse/character assets/skeleton.hkx", {"meshes/actors/horse/animations/idle.hkx", NULL, NULL},
-     {"meshes/actors/horse/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/horse/animations/runforward.hkx", NULL},
-     "meshes/actors/horse/animations/turncannedl90.hkx", "meshes/actors/horse/animations/turncannedr90.hkx"},
-    {"meshes/actors/cow/character assets/skeleton.hkx", {"meshes/actors/cow/animations/mt_idle.hkx", NULL, NULL},
-     {"meshes/actors/cow/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/cow/animations/runforward.hkx", NULL},
-     "meshes/actors/cow/animations/turncannedl90.hkx", NULL},
-    {"meshes/actors/goat/character assets/skeleton.hkx", {"meshes/actors/goat/animations/mt_idle.hkx", NULL, NULL},
-     {"meshes/actors/goat/animations/walkforward.hkx", NULL, NULL}, {"meshes/actors/goat/animations/runforward.hkx", NULL}, NULL, NULL},
-    {"meshes/actors/ambient/chicken/character assets/skeleton.hkx",
-     {"meshes/actors/ambient/chicken/animations/mt_idle.hkx", NULL, NULL},
-     {"meshes/actors/ambient/chicken/animations/walkforward.hkx", NULL, NULL},
-     {"meshes/actors/ambient/chicken/animations/runforward.hkx", NULL}, NULL, NULL},
-    {"meshes/actors/ambient/hare/character assets/skeleton.hkx", {"meshes/actors/ambient/hare/animations/mt_idle.hkx", NULL, NULL},
-     {"meshes/actors/ambient/hare/animations/walkforward.hkx", NULL, NULL},
-     {"meshes/actors/ambient/hare/animations/runforward.hkx", NULL}, NULL, NULL},
-    {"meshes/actors/mudcrab/character assets/skeleton.hkx", {"meshes/actors/mudcrab/animations/mainidle.hkx", NULL, NULL},
-     {"meshes/actors/mudcrab/animations/forward_walk.hkx", NULL, NULL}, {"meshes/actors/mudcrab/animations/forward_run.hkx", NULL},
-     "meshes/actors/mudcrab/animations/turnleft90.hkx", NULL},
-    {"meshes/actors/troll/character assets/skeleton.hkx", {"meshes/actors/troll/animations/mtidle_standing.hkx", NULL, NULL},
-     {"meshes/actors/troll/animations/mtwalkforward.hkx", NULL, NULL}, {"meshes/actors/troll/animations/mtrunforward.hkx", NULL},
-     NULL, NULL},
-    /* T-INTROVIS: dragons (MQ101 Alduin: no set = no actor). Airborne clips: hover idle, glide / flap flight, hover turns.
-     * Actors placed in the air are not ground-snapped (the spawn / re-probe snaps only within 24 / 48 units). */
-    {"meshes/actors/dragon/character assets/skeleton.hkx",
-     {"meshes/actors/dragon/animations/mtidle_hover.hkx", "meshes/actors/dragon/animations/ground_combatidle.hkx", NULL},
-     {"meshes/actors/dragon/animations/mtforward_glide.hkx", "meshes/actors/dragon/animations/mtforwardground.hkx", NULL},
-     {"meshes/actors/dragon/animations/mtfastforward_flap.hkx", NULL},
-     "meshes/actors/dragon/animations/mtflighthoverturnleft90.hkx", "meshes/actors/dragon/animations/mtflighthoverturnright90.hkx", 1},
-};
-#undef H
-#undef C
+/* T-CHARS4: the clip choice per skeleton (locomotion, turns, G1 attack / stagger / death) is the table in
+ * osk/anim_sets.h, shared with the converter (osk-anim builtin-list), so every set named there is converted. */
+typedef OskAnimSetDesc AnimSetDesc;
 
 enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK, CLIP_STAGGER, CLIP_DEATH, CLIP_COUNT };
-
-/* G1 combat clips per skeleton (attack, stagger, death); first key present wins. */
-typedef struct CombatClipDesc { const char *skeleton; const char *attack[2], *stagger[2], *death[2]; } CombatClipDesc;
-#define H "meshes/actors/character/animations/"
-#define C "meshes/actors/canine/animations/"
-static const CombatClipDesc kCombatClips[] = {
-    {"meshes/actors/character/character assets/skeleton.hkx", {H "1hm_attackright.hkx", H "h2h_attackright.hkx"},
-     {H "1hm_staggerbacksmall.hkx", NULL}, {H "deathanimationa.hkx", H "1hm_staggerbacklargest.hkx"}},
-    {"meshes/actors/character/character assets female/skeleton_female.hkx", {H "1hm_attackright.hkx", NULL},
-     {H "1hm_staggerbacksmall.hkx", NULL}, {H "deathanimationa.hkx", NULL}},
-    {"meshes/actors/canine/character assets wolf/skeleton.hkx", {C "attack1.hkx", C "attack2.hkx"}, {C "staggerbacksmall.hkx", C "recoil.hkx"},
-     {C "death.hkx", NULL}},
-    {"meshes/actors/canine/character assets dog/skeleton.hkx", {C "attack1.hkx", NULL}, {C "staggerbacksmall.hkx", NULL}, {C "death.hkx", NULL}},
-};
-#undef H
-#undef C
+enum { SL_NONE = 0, SL_FLIGHT, SL_READY, SL_FAILED }; /* T-CHARS4 on-demand set load state */
+typedef struct SetRead { u8 set, slot; } SetRead;
 
 /* F5: furniture clips (human skeletons only), per furniture "use": enter, loop, exit. Paths are tried with the
  * skeleton's sex folder first ("female/" or "male/"), then the shared animations folder. All are in anims.osk already
@@ -182,7 +107,18 @@ typedef struct AnimSet {
     OskAnimClip clip[CLIP_COUNT];
     u8 have[CLIP_COUNT];
     f32 walk_speed, run_speed;  /* root-motion ground speed of the walk / run cycle (units/s, scale 1) */
-    u8 flying;                  /* T-INTROVIS: AnimSetDesc.flying */
+    u8 flying;                  /* T-INTROVIS: OSK_ASET_FLYING */
+    u8 set_flags;               /* T-CHARS4: OSK_ASET_* */
+    u8 clip_shared[CLIP_COUNT]; /* T-CHARS4: mem[k] belongs to another set (same clip key: beast sets use human clips) */
+    u64 clip_key[CLIP_COUNT];   /* T-CHARS4: source key of each loaded clip */
+    const AnimSetDesc *desc;    /* T-CHARS4 */
+    u32 bytes;                  /* T-CHARS4: skeleton + clip payload bytes this set owns */
+    u8 lazy, load_state;        /* T-CHARS4: on-demand set (creatures), SL_* */
+    u8 pend_n, pend_fail;       /* reads in flight; 1 = a read failed, 2 = could not queue (retry) */
+    void *pend[CLIP_COUNT + 1]; /* read buffers (clips, then the skeleton) */
+    u32 pend_size[CLIP_COUNT + 1];
+    u64 pend_key[CLIP_COUNT + 1];
+    f32 unused_t;               /* seconds without an active actor (on-demand sets unload after 30 s) */
     f32 turn_rate;              /* rad/s used when turning in place */
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
@@ -228,6 +164,7 @@ typedef struct Actor {
     f32 target[2], timer, walk_w, dist;
     f32 run_w, turn_w, turn_dir, phase, t_turn, speed;
     f32 home_radius, hidden_t, blocked_t, sched_t;
+    f32 hover;                     /* T-CHARS4: height kept above the ground (OSK_ASET_FLOAT / SWIM sets), 0 = on it */
     f32 t_idle, t_walk;
     u32 rng;
     u32 last_anim_frame;
@@ -329,6 +266,7 @@ static struct {
     Remember remember[REMEMBER];
     u32 remember_next;
     AnimSet sets[MAX_SETS];
+    SetRead set_reads[MAX_SETS][CLIP_COUNT + 1]; /* T-CHARS4: stream callback users */
     u32 set_count;
     SkinSlot skins[SKIN_SLOTS];
     void *heap_mem;
@@ -397,12 +335,33 @@ static void look_tints(Actor *a, const OskRecNpcLook *L) {
     if (L->hair_color[3] && !(L->flags & OSK_LOOK_F_FACEGEN)) { memcpy(a->hair_tint, L->hair_color, 3); a->hair_tint[3] = 2; }
 }
 
-static int clip_try(const char *const *names, int n, void **mem, OskAnimClip *out, const OskAnimSkeleton *s) {
+/* Binds the first clip of `names` present in the paks to set S's slot k. T-CHARS4: a clip another set already holds
+ * (same key, compatible skeleton: the beast sets play the human clips) is shared instead of read again. */
+static int clip_try(AnimSet *S, int k, const char *const *names, int n) {
     for (int i = 0; i < n && names[i]; i++) {
+        u64 key = osk_path_key(names[i]);
+        for (u32 si = 0; si < G.set_count; si++) {
+            const AnimSet *o = &G.sets[si];
+            if (o == S) continue;
+            for (int c = 0; c < CLIP_COUNT; c++)
+                if (o->mem[c] && !o->clip_shared[c] && o->clip_key[c] == key && osk_anim_clip_matches(&o->clip[c], &S->skel)) {
+                    S->clip[k] = o->clip[c];
+                    S->mem[k] = o->mem[c];
+                    S->clip_shared[k] = 1;
+                    S->clip_key[k] = key;
+                    return 1;
+                }
+        }
         u32 size = 0;
-        void *p = load_payload(osk_path_key(names[i]), &size);
+        void *p = load_payload(key, &size);
         if (!p) continue;
-        if (osk_anim_clip_bind(out, p, size) == OSK_OK && osk_anim_clip_matches(out, s)) { *mem = p; return 1; }
+        if (osk_anim_clip_bind(&S->clip[k], p, size) == OSK_OK && osk_anim_clip_matches(&S->clip[k], &S->skel)) {
+            S->mem[k] = p;
+            S->clip_key[k] = key;
+            S->bytes += size;
+            return 1;
+        }
+        memset(&S->clip[k], 0, sizeof S->clip[k]);
         free(p);
     }
     return 0;
@@ -448,7 +407,7 @@ static void load_furn_clips(AnimSet *S, int female) {
 
 /* Shared-folder clips reuse the other human set's copy when it is loaded and matches. Returns 1 if bound. */
 static int furn_clip_share(AnimSet *S, FurnClip *fc) {
-    if (!fc->shared_key) return 0;
+    /* T-CHARS4: any key (the beast sets use the human sex-folder clips too); all sets unload together */
     for (u32 si = 0; si < G.set_count; si++) {
         const AnimSet *o = &G.sets[si];
         if (o == S || !o->furn) continue;
@@ -653,45 +612,20 @@ static void look_bones(AnimSet *S) {
     }
 }
 
-/* Returns the set index for a skeleton .hkx key, loading it on first use (init only). -1 = unavailable. */
-static int set_for(u64 skel_key, int load) {
-    for (u32 i = 0; i < G.set_count; i++)
-        if (G.sets[i].skel_key == skel_key) return G.sets[i].ok ? (int)i : -1;
-    const AnimSetDesc *d = NULL;
-    for (u32 i = 0; i < sizeof kSetDescs / sizeof kSetDescs[0]; i++)
-        if (osk_path_key(kSetDescs[i].skeleton) == skel_key) d = &kSetDescs[i];
-    if (!d || !load || G.set_count >= MAX_SETS) return -1; /* no clip table for this skeleton (beast races, ...) */
-    AnimSet *S = &G.sets[G.set_count++];
-    memset(S, 0, sizeof *S);
-    S->skel_key = skel_key;
-    S->flying = d->flying;
-    u32 size = 0;
-    S->mem[CLIP_COUNT] = load_payload(skel_key, &size);
-    if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size) != OSK_OK ||
-        S->skel.bone_count > MAX_BONES) {
-        OSK_LOGW("actor: skeleton %s missing/invalid in anims.osk", d->skeleton);
-        return -1;
-    }
-    if (!clip_try(d->idle, 3, &S->mem[CLIP_IDLE], &S->clip[CLIP_IDLE], &S->skel)) {
-        OSK_LOGW("actor: no idle clip for %s", d->skeleton);
-        return -1;
-    }
-    S->have[CLIP_IDLE] = 1;
-    S->have[CLIP_WALK] = (u8)clip_try(d->walk, 3, &S->mem[CLIP_WALK], &S->clip[CLIP_WALK], &S->skel);
-    S->have[CLIP_RUN] = (u8)(S->have[CLIP_WALK] && clip_try(d->run, 2, &S->mem[CLIP_RUN], &S->clip[CLIP_RUN], &S->skel));
-    const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
-    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(tl, 1, &S->mem[CLIP_TURN_L], &S->clip[CLIP_TURN_L], &S->skel));
-    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(tr, 1, &S->mem[CLIP_TURN_R], &S->clip[CLIP_TURN_R], &S->skel));
-    for (u32 i = 0; i < sizeof kCombatClips / sizeof kCombatClips[0]; i++) /* G1 */
-        if (!strcmp(kCombatClips[i].skeleton, d->skeleton)) {
-            S->have[CLIP_ATTACK] = (u8)clip_try(kCombatClips[i].attack, 2, &S->mem[CLIP_ATTACK], &S->clip[CLIP_ATTACK], &S->skel);
-            S->have[CLIP_STAGGER] = (u8)clip_try(kCombatClips[i].stagger, 2, &S->mem[CLIP_STAGGER], &S->clip[CLIP_STAGGER], &S->skel);
-            S->have[CLIP_DEATH] = (u8)clip_try(kCombatClips[i].death, 2, &S->mem[CLIP_DEATH], &S->clip[CLIP_DEATH], &S->skel);
-        }
+static const AnimSetDesc *set_desc(u64 skel_key) {
+    for (u32 i = 0; i < OSK_ANIM_SET_COUNT; i++)
+        if (osk_path_key(kOskAnimSets[i].skeleton) == skel_key) return &kOskAnimSets[i];
+    return NULL;
+}
+
+/* Speeds, turn rate, furniture, look-at bones; marks the set ready. Clips and skeleton are bound. */
+static void set_finish(AnimSet *S) {
+    const AnimSetDesc *d = S->desc;
     S->walk_speed = S->have[CLIP_WALK] ? clip_speed(&S->clip[CLIP_WALK], &S->skel) : 0.f;
     S->run_speed = S->have[CLIP_RUN] ? clip_speed(&S->clip[CLIP_RUN], &S->skel) : 0.f;
     if (S->walk_speed < 10.f) S->walk_speed = 80.f;   /* clip without root motion: Skyrim walk speed */
     if (S->have[CLIP_RUN] && S->run_speed < S->walk_speed * 1.2f) S->run_speed = S->walk_speed * 3.f;
+    S->turn_rate = 0.f;
     if (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) {
         const OskAnimClip *tc = S->have[CLIP_TURN_L] ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
         f32 dp[3] = {0, 0, 0}, yaw = 0.f;
@@ -702,12 +636,232 @@ static int set_for(u64 skel_key, int load) {
     if (S->turn_rate < 0.5f || S->turn_rate > 6.f) S->turn_rate = S->turn_clip_rate = 2.0f;
     if (S->turn_rate < 1.5f) S->turn_rate = 1.5f; /* human 60-degree turns rotate 0.5 rad/s: play them faster */
     S->ok = 1;
-    if (strstr(d->skeleton, "actors/character/character assets")) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
+    S->load_state = SL_READY;
+    S->unused_t = 0.f;
+    if ((d->flags & OSK_ASET_HUMAN) && !S->furn) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
     look_bones(S);
-    OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %.0f u/s, run %s %.0f u/s, turn %s %.1f rad/s)", d->skeleton,
-             S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration, (double)S->walk_speed, S->have[CLIP_RUN] ? "yes" : "no",
-             (double)S->run_speed, (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) ? "yes" : "no", (double)S->turn_rate);
+    u32 shared = 0;
+    for (int k = 0; k < CLIP_COUNT; k++) shared += S->clip_shared[k];
+    OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %.0f u/s, run %s %.0f u/s, turn %s %.1f rad/s, attack %s, "
+             "stagger %s, death %s, %u clips shared, %u KB%s)", d->skeleton, S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration,
+             (double)S->walk_speed, S->have[CLIP_RUN] ? "yes" : "no", (double)S->run_speed,
+             (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) ? "yes" : "no", (double)S->turn_rate, S->have[CLIP_ATTACK] ? "yes" : "no",
+             S->have[CLIP_STAGGER] ? "yes" : "no", S->have[CLIP_DEATH] ? "clip" : "topple", shared, S->bytes >> 10,
+             S->lazy ? ", loaded on demand" : "");
+}
+
+/* Init-time synchronous load (humanoid sets: every location has people). */
+static int set_load_sync(AnimSet *S) {
+    const AnimSetDesc *d = S->desc;
+    u32 size = 0;
+    S->mem[CLIP_COUNT] = load_payload(S->skel_key, &size);
+    S->bytes = size;
+    if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size) != OSK_OK ||
+        S->skel.bone_count > MAX_BONES) {
+        OSK_LOGW("actor: skeleton %s missing/invalid in anims.osk / anims_chars4.osk", d->skeleton);
+        return 0;
+    }
+    if (!clip_try(S, CLIP_IDLE, d->idle, 3)) {
+        OSK_LOGW("actor: no idle clip for %s", d->skeleton);
+        return 0;
+    }
+    S->have[CLIP_IDLE] = 1;
+    S->have[CLIP_WALK] = (u8)clip_try(S, CLIP_WALK, d->walk, 3);
+    S->have[CLIP_RUN] = (u8)(S->have[CLIP_WALK] && clip_try(S, CLIP_RUN, d->run, 2));
+    const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
+    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(S, CLIP_TURN_L, tl, 1));
+    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(S, CLIP_TURN_R, tr, 1));
+    S->have[CLIP_ATTACK] = (u8)clip_try(S, CLIP_ATTACK, d->attack, 2); /* G1 */
+    S->have[CLIP_STAGGER] = (u8)clip_try(S, CLIP_STAGGER, d->stagger, 2);
+    S->have[CLIP_DEATH] = (u8)clip_try(S, CLIP_DEATH, d->death, 2);
+    return 1;
+}
+
+/* First candidate present in the mounted paks (0 = none). */
+static u64 set_pick(const char *const *names, int n) {
+    for (int i = 0; i < n && names[i]; i++)
+        if (osk_assets_find(osk_path_key(names[i]), NULL)) return osk_path_key(names[i]);
+    return 0;
+}
+
+/* Returns the set index for a skeleton .hkx key. load = 0: only a ready set (spawning); load = 1 (init): registers the
+ * set: humanoid sets load now, the others (T-CHARS4: creatures) are only checked here and load on demand (set_want).
+ * -1 = no set for this skeleton / its data is missing. */
+static int set_for(u64 skel_key, int load) {
+    for (u32 i = 0; i < G.set_count; i++)
+        if (G.sets[i].skel_key == skel_key)
+            return G.sets[i].ok || (load && G.sets[i].lazy && G.sets[i].load_state != SL_FAILED) ? (int)i : -1;
+    const AnimSetDesc *d = set_desc(skel_key);
+    if (!d || !load || G.set_count >= MAX_SETS) return -1; /* no clip table for this skeleton */
+    AnimSet *S = &G.sets[G.set_count++];
+    memset(S, 0, sizeof *S);
+    S->skel_key = skel_key;
+    S->desc = d;
+    S->set_flags = (u8)d->flags;
+    S->flying = (d->flags & OSK_ASET_FLYING) != 0;
+    if ((d->flags & OSK_ASET_HUMAN) || G.cfg.eager_sets) {
+        if (!set_load_sync(S)) { S->load_state = SL_FAILED; return -1; }
+        set_finish(S);
+        return (int)(S - G.sets);
+    }
+    if (!osk_assets_find(skel_key, NULL) || !set_pick(d->idle, 3)) {
+        OSK_LOGW("actor: skeleton or idle clip of %s missing (anims.osk / anims_chars4.osk)", d->skeleton);
+        S->load_state = SL_FAILED;
+        return -1;
+    }
+    S->lazy = 1;
     return (int)(S - G.sets);
+}
+
+/* ---- T-CHARS4: on-demand creature sets (async reads; dropped 30 s after their last actor despawned) ---- */
+static void set_read_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    const SetRead *rd = (const SetRead *)user;
+    AnimSet *S = &G.sets[rd->set];
+    (void)id;
+    if (r != OSK_OK) { free(dst); S->pend[rd->slot] = NULL; S->pend_fail = 1; }
+    else S->pend_size[rd->slot] = size;
+    if (S->pend_n) S->pend_n--;
+}
+
+static void set_request(AnimSet *S) {
+    const AnimSetDesc *d = S->desc;
+    const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
+    u64 keys[CLIP_COUNT + 1] = {set_pick(d->idle, 3), set_pick(d->walk, 3), set_pick(d->run, 2), set_pick(tl, 1),
+                                set_pick(tr, 1), set_pick(d->attack, 2), set_pick(d->stagger, 2), set_pick(d->death, 2),
+                                S->skel_key};
+    S->load_state = SL_FLIGHT;
+    S->pend_n = 0;
+    S->pend_fail = 0;
+    for (int k = 0; k <= CLIP_COUNT; k++) {
+        S->pend[k] = NULL;
+        S->pend_key[k] = keys[k];
+        if (!keys[k]) continue;
+        OskPak *pak = NULL;
+        const OskPakEntry *e = osk_assets_find(keys[k], &pak);
+        void *p = e ? malloc(e->size + 16) : NULL;
+        if (!p) { S->pend_fail = 2; continue; }
+        S->pend[k] = p;
+        S->pend_n++;
+        G.set_reads[S - G.sets][k].set = (u8)(S - G.sets);
+        G.set_reads[S - G.sets][k].slot = (u8)k;
+        if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, set_read_done, &G.set_reads[S - G.sets][k])) {
+            free(p); /* stream queue full: retry the whole set later */
+            S->pend[k] = NULL;
+            S->pend_n--;
+            S->pend_fail = 2;
+        }
+    }
+    G.stats.set_loads++;
+}
+
+/* Spawning wants a set that is not ready: start its load (no-op while loading or failed). */
+static void set_want(u64 skel_key) {
+    for (u32 i = 0; i < G.set_count; i++) {
+        AnimSet *S = &G.sets[i];
+        if (S->skel_key == skel_key && S->lazy && S->load_state == SL_NONE) set_request(S);
+    }
+}
+
+static void set_drop_pending(AnimSet *S) {
+    for (int k = 0; k <= CLIP_COUNT; k++) { free(S->pend[k]); S->pend[k] = NULL; }
+}
+
+/* Binds a set whose reads all completed. */
+static void set_bind_loaded(AnimSet *S) {
+    if (S->pend_fail == 2) { set_drop_pending(S); S->load_state = SL_NONE; return; } /* queue was full: retry later */
+    void *skel = S->pend[CLIP_COUNT];
+    if (S->pend_fail || !skel || osk_anim_skeleton_bind(&S->skel, skel, S->pend_size[CLIP_COUNT]) != OSK_OK ||
+        S->skel.bone_count > MAX_BONES) {
+        OSK_LOGW("actor: on-demand set %s failed to load", S->desc->skeleton);
+        set_drop_pending(S);
+        S->load_state = SL_FAILED;
+        return;
+    }
+    S->mem[CLIP_COUNT] = skel;
+    S->pend[CLIP_COUNT] = NULL;
+    S->bytes = S->pend_size[CLIP_COUNT];
+    for (int k = 0; k < CLIP_COUNT; k++) {
+        void *p = S->pend[k];
+        S->pend[k] = NULL;
+        S->have[k] = 0;
+        S->clip_shared[k] = 0;
+        if (!p) continue;
+        u64 key = S->pend_key[k];
+        for (u32 si = 0; si < G.set_count && !S->have[k]; si++) { /* another ready set holds this clip */
+            const AnimSet *o = &G.sets[si];
+            if (o == S || !o->ok) continue;
+            for (int c = 0; c < CLIP_COUNT; c++)
+                if (o->mem[c] && !o->clip_shared[c] && o->clip_key[c] == key && osk_anim_clip_matches(&o->clip[c], &S->skel)) {
+                    S->clip[k] = o->clip[c], S->mem[k] = o->mem[c], S->clip_shared[k] = 1, S->clip_key[k] = key, S->have[k] = 1;
+                    break;
+                }
+        }
+        if (S->have[k]) { free(p); continue; }
+        if (osk_anim_clip_bind(&S->clip[k], p, S->pend_size[k]) == OSK_OK && osk_anim_clip_matches(&S->clip[k], &S->skel)) {
+            S->mem[k] = p, S->clip_key[k] = key, S->have[k] = 1;
+            S->bytes += S->pend_size[k];
+        } else {
+            memset(&S->clip[k], 0, sizeof S->clip[k]);
+            free(p);
+        }
+    }
+    if (!S->have[CLIP_IDLE]) {
+        OSK_LOGW("actor: on-demand set %s: idle clip does not fit the skeleton", S->desc->skeleton);
+        for (int k = 0; k <= CLIP_COUNT; k++) {
+            if (k == CLIP_COUNT || !S->clip_shared[k]) free(S->mem[k]);
+            S->mem[k] = NULL;
+        }
+        S->load_state = SL_FAILED;
+        return;
+    }
+    if (!S->have[CLIP_WALK]) S->have[CLIP_RUN] = 0;
+    track((ptrdiff_t)S->bytes);
+    set_finish(S);
+}
+
+static void set_unload(AnimSet *S) {
+    for (int k = 0; k <= CLIP_COUNT; k++) {
+        if (k == CLIP_COUNT || !S->clip_shared[k]) free(S->mem[k]);
+        S->mem[k] = NULL;
+    }
+    track(-(ptrdiff_t)S->bytes);
+    OSK_LOGI("actor: anim set %s unloaded (%u KB)", S->desc->skeleton, S->bytes >> 10);
+    S->bytes = 0;
+    S->ok = 0;
+    S->load_state = SL_NONE;
+    memset(S->have, 0, sizeof S->have);
+    memset(S->clip_shared, 0, sizeof S->clip_shared);
+    memset(S->clip, 0, sizeof S->clip);
+    memset(&S->skel, 0, sizeof S->skel);
+    G.stats.set_unloads++;
+}
+
+/* Per update: bind finished loads, drop on-demand sets nobody used for 30 s (and that lend no clip to another set). */
+static void set_pump(f32 dt) {
+    u32 lazy_ready = 0, lazy_bytes = 0;
+    for (u32 i = 0; i < G.set_count; i++) {
+        AnimSet *S = &G.sets[i];
+        if (!S->lazy) continue;
+        if (S->load_state == SL_FLIGHT && S->pend_n == 0) set_bind_loaded(S);
+        if (!S->ok) continue;
+        int used = 0;
+        for (u32 k = 0; k < G.cfg.max_actors && !used; k++) used = G.actors[k].active && G.actors[k].set == i;
+        S->unused_t = used ? 0.f : S->unused_t + dt;
+        if (S->unused_t > 30.f) {
+            int lends = 0;
+            for (u32 j = 0; j < G.set_count && !lends; j++)
+                for (int c = 0; c < CLIP_COUNT && !lends; c++)
+                    lends = j != i && G.sets[j].ok && G.sets[j].clip_shared[c] && G.sets[j].mem[c] &&
+                            (G.sets[j].mem[c] == S->mem[0] || G.sets[j].mem[c] == S->mem[1] || G.sets[j].mem[c] == S->mem[2] ||
+                             G.sets[j].mem[c] == S->mem[3] || G.sets[j].mem[c] == S->mem[4] || G.sets[j].mem[c] == S->mem[5] ||
+                             G.sets[j].mem[c] == S->mem[6] || G.sets[j].mem[c] == S->mem[7]);
+            if (!lends) { set_unload(S); continue; }
+        }
+        lazy_ready++;
+        lazy_bytes += S->bytes;
+    }
+    G.stats.sets_on_demand = lazy_ready;
+    G.stats.sets_on_demand_kb = lazy_bytes >> 10;
 }
 
 /* ------------------------------------------------------------------ skin cache */
@@ -996,7 +1150,12 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     int ok = 0;
     f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &ok);
     a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
-    if (a->on_terrain) a->pos[2] = gz;
+    a->hover = 0.f;
+    if ((G.sets[set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM)) && ok && a->pos[2] > gz - 8.f && a->pos[2] - gz < 1024.f) {
+        a->hover = a->pos[2] > gz ? a->pos[2] - gz : 0.f; /* T-CHARS4: wisps, wraiths, fish keep their height */
+        a->on_terrain = 1;
+    }
+    if (a->on_terrain) a->pos[2] = gz + a->hover;
     a->ground_t = 0.25f + rng_f(&a->rng); /* first re-probe (staggered) */
     a->sun_vis = -1.f; /* T-CHARS3: unknown until the first probe (snaps, no fade-in) */
     a->sun_target = 1.f;
@@ -1141,7 +1300,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
         const OskRecNpcLook *L = r ? look_row(r->npc) : NULL;
         if (!L) continue;
         int set = set_for(L->skeleton_hkx_key, 0);
-        if (set < 0) continue;
+        if (set < 0) { set_want(L->skeleton_hkx_key); continue; } /* T-CHARS4: creature sets load on demand */
         Actor *slot = NULL;
         for (u32 k = 0; k < G.cfg.max_actors && !slot; k++)
             if (!G.actors[k].active) slot = &G.actors[k];
@@ -1899,7 +2058,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         f32 gz = ground_any(col, nx, ny, a->pos[2], &ok);
         /* on a navmesh path the navmesh already routes around static geometry: the collision probe is only used for
          * straight walks (furniture exits can start inside a station's collision hull) */
-        if (!ok || fabsf(gz - a->pos[2]) > 40.f || (col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
+        if (!ok || fabsf(gz + a->hover - a->pos[2]) > 40.f || (col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
             if (a->mode == MODE_TRAVEL) {
                 a->blocked_t += dt; /* keep trying (and snap once out of view) */
                 a->walk_w = 0.f;
@@ -1911,7 +2070,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         } else {
             a->pos[0] = nx;
             a->pos[1] = ny;
-            a->pos[2] = gz;
+            a->pos[2] = gz + a->hover;
             a->speed = v;
             a->blocked_t = 0.f;
         }
@@ -2100,7 +2259,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_if("records.osk", rtab(OSK_FOURCC('A', 'C', 'H', 'R')));
         mount_opt("actor_records.osk");
         if (!osk_assets_find(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), NULL)) OSK_LOGW("actor: no actor tables (actor_records.osk)");
-        mount_if("anims.osk", osk_path_key(kSetDescs[0].skeleton));
+        mount_if("anims.osk", osk_path_key(kOskAnimSets[0].skeleton));
+        mount_opt("anims_chars4.osk"); /* T-CHARS4: creature / beast-race skeletons + clips (osk-anim builtin-list sets) */
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
         mount_if("actors_npc_tex.osk", 0);    /* A1: every texture actors_npc.osk references (scripts/build_actor_tex.sh) */
@@ -2146,6 +2306,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].model = G.model_mem + (size_t)i * MAX_BONES;
     for (u32 j = 0; j < MAX_JOBS; j++) { G.batches[j].pa = &G.poses[2 * j]; G.batches[j].pb = &G.poses[2 * j + 1]; }
     /* index the placements of this world + interiors, load the animation sets they need */
+    u32 set_n[MAX_SETS] = {0}, rej_n = 0, rej_cnt[16] = {0};
+    u64 rej_key[16] = {0};
     const void *tabs[2] = {G.actc, G.actc_int};
     for (int t = 0; t < 2; t++) {
         if (!tabs[t]) continue;
@@ -2158,7 +2320,14 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
                 if (!r) continue;
                 if (t == 0) G.stats.placements_world++;
                 const OskRecNpcLook *L = (r->flags & OSK_ACTOR_F_HAS_LOOK) ? look_row(r->npc) : NULL;
-                if (!L || set_for(L->skeleton_hkx_key, 1) < 0) G.stats.spawn_rejected_no_skeleton++;
+                int si = L ? set_for(L->skeleton_hkx_key, 1) : -1;
+                if (si >= 0) { set_n[si]++; continue; }
+                G.stats.spawn_rejected_no_skeleton++;
+                u64 rk = L ? L->skeleton_hkx_key : 0; /* T-CHARS4: which skeletons are still missing */
+                u32 j = 0;
+                while (j < rej_n && rej_key[j] != rk) j++;
+                if (j == rej_n && rej_n < 16) rej_key[rej_n++] = rk;
+                if (j < rej_n) rej_cnt[j]++;
             }
         }
     }
@@ -2175,8 +2344,28 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.ok = 1;
     G.sun_probe_on = 1; /* T-CHARS3 */
     G.last_eval_hour = -100.f; /* first update evaluates every schedule */
-    OSK_LOGI("actor: %u placements in world %08x, %u anim sets, %u without skeleton/clips, %u scheduled, %u KB",
-             G.stats.placements_world, (unsigned)cfg->world_form_id, G.set_count, G.stats.spawn_rejected_no_skeleton,
+    { /* T-CHARS4: placements per set (world + interiors) and the skeletons still without a set */
+        char line[1024];
+        u32 o = 0;
+        for (u32 i = 0; i < G.set_count && o + 96 < sizeof line; i++) {
+            if (!G.sets[i].ok || !G.sets[i].desc) continue;
+            const char *sk = G.sets[i].desc->skeleton, *nm = strstr(sk, "actors/");
+            nm = nm ? nm + 7 : sk;
+            const char *e = strchr(nm, '/');
+            int len = e ? (int)(e - nm) : (int)strlen(nm);
+            const char *leaf = strrchr(sk, '/');
+            o += (u32)snprintf(line + o, sizeof line - o, " %.*s%s%s=%u", len, nm, leaf && strcmp(leaf, "/skeleton.hkx") ? ":" : "",
+                               leaf && strcmp(leaf, "/skeleton.hkx") ? leaf + 1 : "", set_n[i]);
+        }
+        OSK_LOGI("actor: placements per anim set:%s", line);
+        for (u32 j = 0; j < rej_n; j++)
+            OSK_LOGW("actor: %u placements without an anim set (skeleton key %016llx%s)", rej_cnt[j], (unsigned long long)rej_key[j],
+                     rej_key[j] ? "" : ", no look");
+    }
+    u32 sets_ok = 0, sets_bytes = 0;
+    for (u32 i = 0; i < G.set_count; i++) sets_ok += G.sets[i].ok, sets_bytes += G.sets[i].ok ? G.sets[i].bytes : 0;
+    OSK_LOGI("actor: %u placements in world %08x, %u anim sets (%u KB clips + skeletons), %u without skeleton/clips, %u scheduled, %u KB",
+             G.stats.placements_world, (unsigned)cfg->world_form_id, sets_ok, sets_bytes >> 10, G.stats.spawn_rejected_no_skeleton,
              G.stats.sched_actors, (unsigned)(G.tracked >> 10));
     return OSK_OK;
 }
@@ -2187,7 +2376,8 @@ void osk_actors_shutdown(void) {
             if (G.actors[i].active) actor_release(&G.actors[i]);
     }
     for (u32 i = 0; i < G.set_count; i++)
-        for (int k = 0; k <= CLIP_COUNT; k++) free(G.sets[i].mem[k]);
+        for (int k = 0; k <= CLIP_COUNT; k++)
+            if (k == CLIP_COUNT || !G.sets[i].clip_shared[k]) free(G.sets[i].mem[k]);
     free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
     furn_cancel_pending(1); /* T-P3: wait for in-flight clip reads (their callbacks write into G.sets[].furn) */
@@ -2427,6 +2617,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     OskActorStats *st = &G.stats;
     st->events = 0;
     G.furn_loads = 0;
+    set_pump(dt); /* T-CHARS4: bind / drop on-demand animation sets */
     skin_pump();
     sim_update();
     if (G.ref_fn && (G.frame % 15u) == 0) { /* Q3: quest Disable / MoveTo on loaded actors */
@@ -2489,7 +2680,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             f32 hx = a->pos[0] - a->home[0], hy = a->pos[1] - a->home[1], zh = a->pos[2];
             if (hx * hx + hy * hy < 64.f * 64.f && a->home[2] > zh && a->home[2] - zh < 48.f) zh = a->home[2];
             f32 gz = ground_z(col, a->pos[0], a->pos[1], zh, &gok);
-            if (gok && fabsf(gz - a->pos[2]) < 48.f) { a->on_terrain = 1; a->pos[2] = gz; }
+            if (gok && fabsf(gz + a->hover - a->pos[2]) < 48.f) { a->on_terrain = 1; a->pos[2] = gz + a->hover; }
         }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
@@ -2735,6 +2926,10 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
     o->look_pitch = a->look_pcur;
     o->look_w = a->look_w;
     o->look_target = a->look_ref;
+    o->skeleton = G.sets[a->set].desc ? G.sets[a->set].desc->skeleton : "";
+    for (u32 m = 0; m < a->mesh_count; m++)
+        if (a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY) o->skin_unmapped += G.skins[a->skin[m]].unmapped;
+    o->hover = a->hover;
     return 1;
 }
 
@@ -2861,8 +3056,8 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     f32 gz = ground_any(col, nx, ny, a->pos[2], &ok); /* A1: static floors / navmesh (interiors), not terrain only */
     OskRayHit hit;
     f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx, cy, 0.f};
-    if (!ok || fabsf(gz - a->pos[2]) > 40.f || osk_collision_raycast(col, o, dir, step + 24.f, &hit)) { a->speed = 0.f; return 1; }
-    a->pos[0] = nx, a->pos[1] = ny, a->pos[2] = gz;
+    if (!ok || fabsf(gz + a->hover - a->pos[2]) > 40.f || osk_collision_raycast(col, o, dir, step + 24.f, &hit)) { a->speed = 0.f; return 1; }
+    a->pos[0] = nx, a->pos[1] = ny, a->pos[2] = gz + a->hover;
     a->speed = v;
     return 1;
 }

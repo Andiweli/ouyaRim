@@ -800,6 +800,10 @@ int main(int argc, char **argv) {
                 printf("actor %08x sun_vis %.2f hits %u look yaw %.2f pitch %.2f w %.2f target %08x\n", ai.ref_id,
                        (double)ai.sun_vis, ai.sun_hits, (double)ai.look_yaw, (double)ai.look_pitch, (double)ai.look_w,
                        ai.look_target);
+                printf("actor %08x set %s bones %u meshes %u/%u failed %u unmapped %u mode %u combat %u dead %u speed %.0f "
+                       "hover %.0f dragon %u\n", ai.ref_id, ai.skeleton ? ai.skeleton + (strncmp(ai.skeleton, "meshes/actors/", 14) ? 0 : 14) : "?",
+                       ai.bone_count, ai.meshes_ready, ai.mesh_count, ai.meshes_failed, ai.skin_unmapped, ai.mode, ai.combat,
+                       ai.dead, (double)ai.speed, (double)ai.hover, ai.dragon_state); /* T-CHARS4 */
             }
             const OskActorStats *ast = osk_actors_stats();
             printf("actors: head tracking %u, sun rays %u (total), sun-shaded actors %u\n", ast->head_tracking, ast->sun_rays,
