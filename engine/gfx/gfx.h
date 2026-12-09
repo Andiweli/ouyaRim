@@ -143,6 +143,7 @@ typedef struct OskGfxExtraStats {
     u32 at_solid_draws;      /* T-ALPHA: alpha-tested draws drawn opaque (OSK_MAT_AT_SOLID, osk_gfx_set_at_solid) */
     u32 par_prep;            /* T-CPU60: submit prep path this frame: 0 serial, 1 job workers, 2 workers + serial check */
     u32 par_mismatch;        /* T-CPU60: cumulative frames where the check found parallel != serial (must stay 0) */
+    u32 lod_range_draws, lod_range_tris_skipped; /* v1.9: actual ranges and covered triangles omitted */
     u32 lod_cut_draws;       /* T-LODHOLE: object LOD draws with the cell-cut program twin (OskDrawItem.lod_cut) */
     u32 particle_draws;      /* T-PARTICLES: instanced particle draws (one per emitter batch, OskDrawItem.particles) */
     u32 particles_drawn;     /* T-PARTICLES: particle instances drawn */

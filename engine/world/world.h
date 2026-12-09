@@ -106,10 +106,12 @@ typedef struct OskWorldConfig {
      * test), so LOD stays visible (briefly doubled) while full detail streams in.
      *   0 = pre-T-LODHOLE: a whole object block hidden as soon as ANY of its cells is ready and drawn, tree LOD per
      *       ready cell (holes of up to 15 cells per L4 block around the detail square, and while cells stream)
-     *   1 = per cell (default): fully covered blocks hidden; partly covered L4 blocks drawn with the cut program twin
-     *       (OskDrawItem.lod_cut, fragments in covered cells discarded); tree LOD hidden per covered cell
+     *   1 = per cell (default): fully covered blocks hidden; partly covered L4 blocks draw only uncovered cell ranges
+     *       (legacy paks fall back to OskDrawItem.lod_cut); tree LOD hidden per covered cell
      *   2 = A/B control for the cut's GPU cost: as 1, but partly covered blocks drawn whole (doubled, no discard)
-     * Switch: host OSK_LOD_CELL_HIDE=0|1|2, Vita ux0:data/opensk/lod_cell_hide.txt (first digit). */
+     *   3 = as 1, force the legacy fragment cut even with cell tables (A/B)
+     * Switch: host OSK_LOD_CELL_HIDE=0|1|2|3, Vita ux0:data/opensk/lod_cell_hide.txt (first digit). */
+    f32 lod_object_delay; /* v1.9: sim seconds after drawable/drawn, default 1.2; 0 = immediate A/B */
     u32 lod_cell_hide;        /* default 1 */
 } OskWorldConfig;
 
@@ -245,6 +247,8 @@ OskResult osk_world_open_interior(u32 cell_form_id);
 void osk_world_close(void);
 
 /* Streaming decisions for this frame. cam_vel in units/second (may be NULL). */
+/* Simulation step for the next world update (default 1/30 for standalone callers). */
+void osk_world_set_frame_dt(f32 dt);
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]);
 /* Visibility + LOD + sort keys. Appends to out (items[count..capacity)). Returns items appended. */
 u32 osk_world_build_draws(const OskFrameView *view, OskDrawList *out);

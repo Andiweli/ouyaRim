@@ -4,6 +4,8 @@
 
 #include <osk/hash.h>
 #include <osk/skin.h>
+#include <osk/mesh_cells.h>
+#include <cstdio>
 
 #include <meshoptimizer.h>
 
@@ -809,6 +811,58 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         st.src_min[k] = mn[k];
         st.src_max[k] = mx[k];
     }
+    // v1.9: partition the already simplified lists: preserves v1.5 error bounds, topology, and material seams.
+    // Cache optimize within each cell AFTER partitioning; never reorder across a cell boundary afterwards.
+    int block_level = 0, block_x = 0, block_y = 0, block_name_end = 0;
+    const std::string filename = path.substr(path.find_last_of('/') + 1);
+    const bool cell_ranges = opt.lod_cell_ranges && ends_with(path, ".bto") &&
+        std::sscanf(filename.c_str(), "%*[^.].%d.%d.%d.bto%n", &block_level, &block_x, &block_y, &block_name_end) == 3 &&
+        block_name_end == (int)filename.size() && block_level == 4;
+    std::vector<OskMeshCellRange> cell_table;
+    if (cell_ranges) {
+        cell_table.resize((1u + nlod) * subs.size());
+        for (u32 l = 0; l <= nlod; l++)
+            for (size_t si = 0; si < subs.size(); si++) {
+                auto &idx = l ? lod_idx[l - 1][si] : subs[si].idx;
+                std::vector<u32> buckets[16];
+                for (size_t t = 0; t < idx.size(); t += 3) {
+                    int xy[2];
+                    for (int k = 0; k < 2; k++) {
+                        // Assign the final encoded triangle: quantization can move a centroid across an exact edge.
+                        double center = 0.;
+                        for (u32 v = 0; v < 3; v++) {
+                            f32 p = subs[si].verts[idx[t + v]].p[k];
+                            f32 q = std::max(-32767.f, std::min(32767.f, std::round((p - bias[k]) / scale[k])));
+                            center += q * scale[k] + bias[k];
+                        }
+                        center /= 3.;
+                        xy[k] = std::max(0, std::min(3, (int)std::floor(center / 4096. - (k ? block_y : block_x))));
+                    }
+                    auto &b = buckets[xy[1] * 4 + xy[0]];
+                    b.insert(b.end(), idx.begin() + t, idx.begin() + t + 3);
+                }
+                if (!l) {
+                    st.acmr_after_sum -= meshopt_analyzeVertexCache(idx.data(), idx.size(), subs[si].verts.size(), 32, 0, 0).acmr * (idx.size() / 3);
+                    if (opt.optimize) st.acmr16_after_sum -= meshopt_analyzeVertexCache(idx.data(), idx.size(), subs[si].verts.size(), 16, 0, 0).acmr * (idx.size() / 3);
+                }
+                idx.clear();
+                auto &offsets = cell_table[l * subs.size() + si].offsets;
+                for (u32 c = 0; c < 16; c++) {
+                    offsets[c] = (u32)idx.size();
+                    auto &b = buckets[c];
+                    size_t start = idx.size();
+                    idx.insert(idx.end(), b.begin(), b.end());
+                    if (opt.optimize && !b.empty())
+                        meshopt_optimizeVertexCache(idx.data() + start, b.data(), b.size(), subs[si].verts.size());
+                }
+                offsets[16] = (u32)idx.size();
+                if (!l) {
+                    st.acmr_after_sum += meshopt_analyzeVertexCache(idx.data(), idx.size(), subs[si].verts.size(), 32, 0, 0).acmr * (idx.size() / 3);
+                    if (opt.optimize) st.acmr16_after_sum += meshopt_analyzeVertexCache(idx.data(), idx.size(), subs[si].verts.size(), 16, 0, 0).acmr * (idx.size() / 3);
+                }
+            }
+    }
+
     u32 fmtv = any_nm ? OSK_VF_STATIC_NM : OSK_VF_STATIC;
     u32 stride = osk_vertex_stride(fmtv);
     st.vertex_format = fmtv;
@@ -831,11 +885,18 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         for (const auto &v : lod_idx[L]) total_lod_i += v.size();
     u32 total = OSK_ALIGN_UP(h.index_offset + (u32)(2 * (total_i + total_lod_i)), 16u);
     u32 lod_table_off = 0;
-    if (nlod) {  // [v1.5] OskMeshLodTable + OskMeshLodRange[nlod][submesh_count]
+    if (nlod || cell_ranges) {  // [v1.5/v1.9] OskMeshLodTable + OskMeshLodRange[nlod][submesh_count]
         lod_table_off = total;
         total = OSK_ALIGN_UP(total + (u32)sizeof(OskMeshLodTable) + (u32)(sizeof(OskMeshLodRange) * nlod * subs.size()), 16u);
-        h.flags |= OSK_MESH_F_LODS;
+        if (nlod) h.flags |= OSK_MESH_F_LODS;
         h.reserved[0] = lod_table_off;
+    }
+    u32 cell_off = 0;
+    if (cell_ranges) {
+        cell_off = total;
+        total = OSK_ALIGN_UP(total + (u32)(cell_table.size() * sizeof(OskMeshCellRange)), 16u);
+        h.flags |= OSK_MESH_F_LODCELLS;
+        st.lod_cell_bytes = (u32)(cell_table.size() * sizeof(OskMeshCellRange));
     }
     std::vector<u8> anim_table = write_matanim_table(mat_anim);  // T-FXANIM [v1.7]
     u32 anim_off = 0;
@@ -909,6 +970,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         }
         std::memcpy(P + h.submesh_offset + si * sizeof(OskSubmesh), &sm, sizeof sm);
         deq_all.insert(deq_all.end(), deq.begin(), deq.end());
+        if (cell_ranges)
+            for (u32 &off : cell_table[si].offsets) off += ifirst;
         vfirst += sm.vertex_count;
         ifirst += sm.index_count;
     }
@@ -920,9 +983,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         st.bounds_err = std::max(st.bounds_err, std::max(std::fabs(omn[k] - mn[k]), std::fabs(omx[k] - mx[k])));
     }
     sphere_of(deq_all.data(), deq_all.size(), h.bounds_min, h.bounds_max, h.sphere);
-    if (nlod) {  // [v1.5] LOD index ranges after the base indices, then the table
+    if (nlod || cell_ranges) {  // [v1.5/v1.9] LOD index ranges after the base indices, then the table
         OskMeshLodTable lt{};
         lt.magic = OSK_MESH_LOD_MAGIC;
+        lt.reserved[0] = cell_off;
         lt.level_count = (u16)nlod;
         lt.submesh_count = (u16)subs.size();
         for (u32 L = 0; L < nlod; L++) lt.error[L] = lod_err[L];
@@ -938,9 +1002,12 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
                     u16 v16 = (u16)v[i];
                     std::memcpy(P + h.index_offset + (size_t)(li + i) * 2, &v16, 2);
                 }
+                if (cell_ranges)
+                    for (u32 &off : cell_table[(L + 1) * subs.size() + si].offsets) off += li;
                 li += (u32)v.size();
             }
     }
+    if (cell_off) std::memcpy(P + cell_off, cell_table.data(), cell_table.size() * sizeof(OskMeshCellRange));
     if (anim_off) std::memcpy(P + anim_off, anim_table.data(), anim_table.size());
     std::memcpy(P, &h, sizeof h);
     std::memcpy(P + h.material_offset, mats.data(), sizeof(OskMaterial) * mats.size());
@@ -987,6 +1054,8 @@ std::string validate_oskm(const u8 *p, size_t n) {
         std::string e = validate_matanim(p, n);
         if (!e.empty()) return e;
     }
+    if ((h.flags & OSK_MESH_F_LODCELLS) && !osk_mesh_cell_table((const OskMeshHeader *)p, (u32)n))
+        return "bad cell ranges";
     if (h.flags & OSK_MESH_F_LODS) {  // [v1.5]
         if (h.flags & OSK_MESH_F_SKINNED) return "lods on a skinned mesh";
         u32 to = h.reserved[0];

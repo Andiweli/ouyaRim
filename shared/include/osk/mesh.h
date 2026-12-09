@@ -2,7 +2,8 @@
  * per-mesh LOD index ranges, see OskMeshLodTable below, layout of the base sections unchanged; v1.6 (T-CHARS): shader
  * class FACEGEN + SKIN/HAIR tint bytes, layout unchanged; v1.7 (T-FXANIM): optional
  * material animation tracks, see OskMatAnimTable below, layout of the base sections unchanged; v1.8 (T-CHARS2): skin
- * subsurface / specular texture (OSK_MAT_SUBSURFACE) + shader class EYE, layout unchanged). CONTRACT FILE.
+ * subsurface / specular texture (OSK_MAT_SUBSURFACE) + shader class EYE, layout unchanged); v1.9 (T-LODRANGE): optional
+ * centroid-cell index ranges for L4 object LOD, base layout unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -286,6 +287,25 @@ typedef struct OskMeshLodRange {
     u32 index_count;    /* multiple of 3 */
 } OskMeshLodRange;
 OSK_STATIC_ASSERT(sizeof(OskMeshLodRange) == 8, "OskMeshLodRange size");
+
+/* ---- [v1.9] L4 object-LOD cell ranges (T-LODRANGE) ----
+ * OSK_MESH_F_LODCELLS => header.reserved[0] points to OskMeshLodTable, even when there are no simplified levels
+ * (level_count = 0, OSK_MESH_F_LODS clear). OskMeshLodTable.reserved[0] is the 16-byte-aligned payload offset of
+ * OskMeshCellRange[1 + level_count][submesh_count]. Level 0 is the base; levels 1..level_count match the v1.5 table.
+ * Each row contains 17 ABSOLUTE u16-index offsets, in the same array at header.index_offset. Offsets are monotone,
+ * multiples of 3; offsets[0]/[16] equal that submesh/level's index_first / index_first + index_count. Empty cells
+ * repeat an offset. Cell c = y*4+x (SW first); triangles belong to the cell containing their world-xy centroid,
+ * clamped to [0,3] on each axis for geometry reaching outside the block. Each cell is cache-optimized separately.
+ * No triangles are clipped, duplicated or removed. A triangle straddling a cell edge follows its centroid.
+ * Only .bto level 4 uses this table. .bto vertices are world-space; block origin comes from its filename.
+ * Old readers ignore the flag/extension and draw the entire existing base/v1.5 index list. Old paks have no flag
+ * and new readers use the fragment-cut fallback. Independent of material animation (header.reserved[1]). */
+#define OSK_MESH_F_LODCELLS 0x0008u
+#define OSK_MESH_LOD_CELLS 16u
+typedef struct OskMeshCellRange {
+    u32 offsets[OSK_MESH_LOD_CELLS + 1];
+} OskMeshCellRange;
+OSK_STATIC_ASSERT(sizeof(OskMeshCellRange) == 68, "OskMeshCellRange size");
 
 
 /* ---- [v1.7] material animation tracks (T-FXANIM, 2026-12-09) ----

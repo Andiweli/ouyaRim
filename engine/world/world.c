@@ -72,6 +72,8 @@ typedef struct CellSlot {
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
     u32 drawn_frame;
     u8 reentered;
+    double lod_cov_time;    /* simulation time when drawn detail first became drawable */
+    u8 lod_object_cov;  /* object LOD suppression after the handoff delay; tree gate remains lod_cov */
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
     u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
                             * keep region (see cell_drawn_update) */
@@ -101,6 +103,8 @@ typedef struct WorldIdx {
 } WorldIdx;
 
 typedef struct WorldState {
+    double lod_sim_time;
+    f32 sim_dt;
     int initialized;
     WorldIdx widx[WIDX_MAX];
     u32 widx_count, widx_prefetched;
@@ -711,7 +715,7 @@ static int request_detail(u32 idx, f32 prio) {
     s->cstate = C_QUEUED;
     s->t_request = oskshim_time_us();
     s->settled = 0;
-    s->lod_cov = 0;
+    s->lod_cov = s->lod_object_cov = 0;
     W.cell_inflight++;
     return 1;
 }
@@ -792,7 +796,7 @@ static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
                 if (!s || !osk_res_terrain_gpu(s->terrain)) all = 0;
             } else {
                 if (!W.cfg.lod_cell_hide && s && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
-                if (s && s->lod_cov) { /* lod_cov is kept in every mode (hole metric) */
+                if (s && (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov)) { /* lod_cov is kept in every mode (hole metric) */
                     ncov++;
                     if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
                 }
@@ -841,7 +845,7 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
         LodActive *la = &W.lod_active[a - 1];
         la->selected_frame = W.frame;
         /* T-LODHOLE mode 1: cut the covered cells out of a partly covered block (mode 2 = drawn whole, A/B control) */
-        la->cut_on = (u8)(cov == 2 && mask && W.cfg.lod_cell_hide == 1);
+        la->cut_on = (u8)(cov == 2 && mask && (W.cfg.lod_cell_hide == 1 || W.cfg.lod_cell_hide == 3));
         if (la->cut_on) {
             la->cut.origin[0] = (f32)bx * OSK_CELL_SIZE;
             la->cut.origin[1] = (f32)by * OSK_CELL_SIZE;
@@ -972,10 +976,15 @@ static void lod_cover_update(void) {
         CellSlot *s = &W.cells[i];
         if (!s->used) continue;
         if (s->cstate != C_READY || !cell_detail_drawn(s)) {
-            s->lod_cov = 0;
+            s->lod_cov = s->lod_object_cov = 0;
             continue;
         }
-        if (!s->lod_cov) s->lod_cov = (u8)cell_meshes_drawable(s);
+        if (!s->lod_cov && cell_meshes_drawable(s)) {
+            s->lod_cov = 1;
+            s->lod_cov_time = W.lod_sim_time;
+        }
+        s->lod_object_cov = s->lod_cov &&
+            W.lod_sim_time - s->lod_cov_time + 1e-6 >= W.cfg.lod_object_delay;
         cov += s->lod_cov;
         streaming += !s->lod_cov;
     }
@@ -985,8 +994,11 @@ static void lod_cover_update(void) {
 
 #define MAX_CANDIDATES 64
 
+void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1.f / 30.f; }
+
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (!W.initialized) return;
+    W.lod_sim_time += W.sim_dt;
     u64 t0 = oskshim_time_us();
     W.frame++;
     memcpy(W.cam, cam_pos, sizeof W.cam);
@@ -1296,6 +1308,7 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    it->lod_cell_mask = 0;
     it->sort_key = key;
     it->mesh = mesh;
     it->submesh = sub;
@@ -1844,11 +1857,20 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         u32 before = out->count;
         emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL);
         if (la->cut_on && le->kind == 1) {
+            /* v1.9: new paks keep the normal pass and expand the covered mask into index runs at submit. */
+            const int ranges = W.cfg.lod_cell_hide == 1 && osk_res_mesh_has_lod_cells(la->mesh);
+            u32 mask = 0;
+            if (ranges) for (u32 r = 0; r < 4; r++) mask |= (u32)la->cut.rows[r] << (4u * r);
             /* T-LODHOLE: a partly covered object block: the renderer discards its fragments over the covered cells. The
              * opaque draws move to the alpha-test pass, with the other discard draws, after the opaque + terrain passes
              * (a punch-through draw among them would flush the tiles' deferred opaque fragments early). */
             for (u32 j = before; j < out->count; j++) {
                 OskDrawItem *it = &out->items[j];
+                if (ranges) {
+                    it->lod_cell_mask = (u16)mask;
+                    continue; /* normal pass + program; renderer expands after selecting the mesh LOD level */
+                }
+                st->lod_cut_draws++;
                 it->lod_cut = &la->cut;
                 if (it->pass == OSK_PASS_OPAQUE) {
                     it->pass = OSK_PASS_ALPHA_TEST;
@@ -1856,7 +1878,6 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                    ((u64)OSK_PASS_ALPHA_TEST << OSK_SORT_PASS_SHIFT);
                 }
             }
-            st->lod_cut_draws += out->count - before;
         }
     }
     wl_build_draws(v, &W.frustum, out, st); /* W2: tree LOD billboards + water planes */
@@ -2289,18 +2310,25 @@ void osk_world_default_config(OskWorldConfig *c) {
         }
     }
 #endif
+    c->lod_object_delay = 1.2f;
+#ifndef __vita__
+    { const char *e = getenv("OSK_LOD_OBJECT_DELAY"); if (e) c->lod_object_delay = fmaxf(0.f, (f32)atof(e)); }
+#else
+    { FILE *f = fopen("ux0:data/opensk/lod_object_delay.txt", "r");
+      f32 delay; if (f) { if (fscanf(f, "%f", &delay) == 1 && delay >= 0.f) c->lod_object_delay = delay; fclose(f); } }
+#endif
     c->lod_cell_hide = 1; /* T-LODHOLE */
 #ifndef __vita__
     {
         const char *lh = getenv("OSK_LOD_CELL_HIDE");
-        if (lh && *lh >= '0' && *lh <= '2') c->lod_cell_hide = (u32)(*lh - '0');
+        if (lh && *lh >= '0' && *lh <= '3') c->lod_cell_hide = (u32)(*lh - '0');
     }
 #else
     {
         FILE *lf = fopen("ux0:data/opensk/lod_cell_hide.txt", "r");
         if (lf) {
             int ch = fgetc(lf);
-            if (ch >= '0' && ch <= '2') c->lod_cell_hide = (u32)(ch - '0');
+            if (ch >= '0' && ch <= '3') c->lod_cell_hide = (u32)(ch - '0');
             fclose(lf);
         }
     }
@@ -2315,6 +2343,7 @@ void osk_world_default_config(OskWorldConfig *c) {
 OskResult osk_world_init(const OskWorldConfig *cfg) {
     if (W.initialized) return OSK_ERR_BUSY;
     memset(&W, 0, sizeof W);
+    W.sim_dt = 1.f / 30.f;
     if (cfg) W.cfg = *cfg;
     else osk_world_default_config(&W.cfg);
     if (W.cfg.terrain_radius < W.cfg.detail_radius) W.cfg.terrain_radius = W.cfg.detail_radius;
@@ -2369,10 +2398,12 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
             if (!WO.cand) OSK_LOGW("world: occlusion disabled (no memory)");
         }
     }
+    OSK_LOGI("world: T-LODRANGE object handoff delay %.3f simulation seconds", (double)W.cfg.lod_object_delay);
     OSK_LOGI("world: T-LODHOLE lod_cell_hide %u (%s)", W.cfg.lod_cell_hide,
              W.cfg.lod_cell_hide == 0 ? "pre-T-LODHOLE: object block hidden when any cell is ready"
              : W.cfg.lod_cell_hide == 2 ? "per settled cell, partly covered blocks drawn whole"
-                                        : "per settled cell, partly covered blocks cut");
+             : W.cfg.lod_cell_hide == 3 ? "per settled cell, forced fragment cut"
+                                        : "per settled cell, cell ranges with cut fallback");
     W.initialized = 1;
     return OSK_OK;
 }

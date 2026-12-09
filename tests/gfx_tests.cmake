@@ -12,3 +12,6 @@ osk_add_test(test_gfx_drawblock ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_drawblock.c
 osk_add_test(test_gfx_governor ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_governor.c)
 osk_add_test(test_gfx_actorshade ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_actorshade.c)
 osk_add_test(test_gfx_lodcut ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lodcut.c) # T-LODHOLE
+osk_add_test(test_gfx_lodranges ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lodranges.c) # T-LODRANGE
+# These exhaustive invariants must remain active in release HOST builds.
+target_compile_options(test_gfx_lodranges PRIVATE -UNDEBUG)

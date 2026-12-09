@@ -68,8 +68,14 @@ typedef struct OskDrawItem {
     u8 actor_tint[4];     /* T-CHARS actor colour for SKIN / HAIR class materials (osk/mesh.h [v1.6]): [3] = 0 none, else
                            * colour = actor_tint[0..2] * actor_tint[3] / 255 (skin: QNAM, scale 1; hair: HCLF, scale 2).
                            * SKIN: the T of c*c + 2*T*c*(1 - c); HAIR: replaces the NIF hair tint. Ignored by programs
-                           * without uTint. Producers zero it. Fills the struct's tail padding (size unchanged). */
-} OskDrawItem;            /* 32 B on Vita */
+                           * without uTint. Producers zero it. */
+    u16 lod_cell_mask;    /* v1.9: covered cells of an L4 object block with a validated cell table. Zero = whole draw.
+                           * Submit expands this compact command after per-mesh LOD selection into <=8 contiguous
+                           * uncovered index runs, using the normal program. Exclusive with lod_cut / bones. */
+} OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
+#ifdef __vita__
+OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
+#endif
 
 typedef struct OskDrawList {
     OskDrawItem *items;

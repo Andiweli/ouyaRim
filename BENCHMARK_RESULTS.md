@@ -4522,3 +4522,167 @@ All runs below use `--file gfx_gpu_timing=99999`.
   - At 60 fps, alpha-tested (punch-through) geometry is the dominant GPU cost, about a third of the frame. Texture bandwidth is not.
   - Next is T-ATRIM: trim alpha-tested triangles to their opaque texels offline in oskc, to cut punch-through fragment area.
   - meshlod_16 (≈−1 ms) and no_point_lights (−1 to −1.75 ms) are small extra m3 knobs, to be decided after T-ATRIM.
+
+## 2026-12-09 — T-LODRANGE: object LOD cell index ranges and delayed handoff (HOST + EMULATOR; no hardware run)
+
+### Hypothesis
+
+Submitting only uncovered cells of a partly replaced L4 object block avoids both the fragment cell-discard cost
+and the covered cells' triangle/parameter-buffer cost. The existing cut submitted every triangle. Keeping the LOD
+for 1.2 simulation seconds after full detail becomes drawable/drawn gives detail time to appear before its segment
+is removed. The clean-room behaviour note supplied by the lead describes this timing; no original-game code was used.
+
+### Implementation
+
+- Mesh contract v1.9: optional `OSK_MESH_F_LODCELLS`, 17 absolute index offsets per submesh per level (base included),
+  attached through `OskMeshLodTable.reserved[0]`. Base-only meshes work too. No existing on-disk section changed.
+  Old paks use the existing cut; old readers draw whole lists. Contract and runtime API details: INTERFACES.md.
+- Partition each **finished simplified level**, then cache-optimize each centroid cell. Chosen over per-cell
+  simplification because it retains the exact existing topology, v1.5 error values and material seams, and introduces
+  no simplification-border policy. Partition final quantized positions so exact boundary centroids match the actual
+  stored geometry. Triangles crossing a boundary follow their centroid, without clipping or duplication.
+- One compact world draw command per submesh carries a covered mask. After choosing mesh LOD, Vita/mock submit
+  coalesce its uncovered cells into nonempty index runs and use the normal program and pass. Maximum 8 runs (16
+  cells), merging over empty cells too; no world draw-list expansion. Excluded from instancing; shared cached
+  draw blocks remain usable. The CPU mesh arena holds the small cell table; the existing GPU indices are reused.
+- `lod_cell_hide.txt` / HOST `OSK_LOD_CELL_HIDE`: 0 pre-LODHOLE, 1 ranges with cut fallback, 2 partial blocks whole,
+  **3 forced legacy cut on the same new pak**. Default 1. Existing cut shaders stay solely for fallback/A/B.
+- Object handoff default 1.2 simulation seconds. `lod_object_delay.txt` / `OSK_LOD_OBJECT_DELAY=0` restores immediate
+  handoff. A cell's timer resets when detail stops being drawn/ready; tree and terrain gates are unchanged.
+- New actual-submit counters `lod_range_draws`, `lod_range_tris_skipped`; governor triangle accounting, HOST item
+  triangle queries and vcache replay use the selected level's uncovered ranges. All draw producers initialize the
+  new u16 mask; OskDrawItem grows from 32 to 40 bytes on Vita. No shader ABI change.
+- `scripts/build_lodranges.sh NEW_DIR` refuses an existing destination and rebuilds only `meshes_lodblk.osk` (the
+  mixed overlay also retains BTR entries and their mesh LOD levels). All other paks are symlinks to input paks.
+  `scripts/check_lodranges.py` verifies stored centroid ownership and exact oriented-triangle permutations.
+
+### Test
+
+- HOST full ctest: **72/72 pass**. New exhaustive range test: 65,536 masks × 3 empty/nonempty-cell patterns;
+  every covered index absent, every uncovered index present exactly once, monotone nonempty merged runs, ≤8 runs.
+- Converter synthetic test covers negative origins, quantized centroids, base-only and simplified levels,
+  malformed/overrun tables, old-format absence and exact per-level triangle permutations against legacy conversion.
+- World streaming integration verifies pause (dt=0) does not expire the delay, no legacy fallback cut before
+  1.2 simulation seconds, cut afterwards, and immediate A/B without elapsed simulation time.
+- HOST: `scripts/bench_slice.sh host --no-build --data ~/OpenSK-Vita-data-lodrange/` on **all seven bench/routes**,
+  four paced runs: `OSK_LOD_CELL_HIDE={3,1}` × `OSK_LOD_OBJECT_DELAY={1.2,0}`. Raw results:
+  `build/bench/lodrange/{cut_delay,ranges_delay,cut_immediate,ranges_immediate}/`. Committed aggregate counters:
+  `bench/host/lodrange_20261209.csv`. Four processes ran concurrently; fixed-dt counters are useful, HOST wall
+  timings are deliberately not compared. Existing governor enabled (this base's m1: 38 ms / 8 px / LOD ×2).
+- Additional mode 0/2 HOST vista smoke runs (fast, counts only): legacy whole-block hiding and partial-whole
+  behaviour remain selectable. Both emit no range/cut draws; mode 0 retains its expected holes.
+- Real rebuilt-data audit, against `--no-lod-cell-ranges` conversion with identical options:
+  - slice: 143 L4 object meshes, 807 submesh-level tables, **1,911,925 encoded triangles checked**;
+  - whole game: 588 meshes, 3,000 tables, **6,109,558 encoded triangles checked**;
+  - every triangle assigned to its encoded centroid's clamped cell, every level an exact oriented-triangle
+    permutation of legacy. Base vertex bytes unchanged. No removed, added or duplicate triangles in stored geometry;
+    exhaustive run tests establish the covered cells are absent at submit.
+- Vita build and `scripts/check_no_gl.sh`: pass. No use of the real Vita and no edits to vita_auto.sh.
+- EMULATOR: paired `scripts/vita3k_run.sh --window-shot 105` captures at
+  `12000 -50500 2500 55 -8 12 81A`, forced ranges / forced cut. Used a **private Vita3K filesystem** under
+  `build/vita3k_lodrange/` because another agent owns the shared data_root.txt; no shared ux0 files were replaced.
+  Both reached "capture: settled", rendered through frame 2700, and reported **0 parallel-prep mismatches** through
+  2400 frames (gfx_par_prep.txt=2). The cliff faces and house near the partial-block boundary remain intact;
+  no broad gaps, duplicated surfaces or block-sized seams appeared. Individual edge-straddling triangle ownership
+  is the intentional difference from fragment clipping. Screenshots stay outside git:
+  `build/bench/lodrange/emulator_{ranges,cut}/window_105s.png`.
+  Both runners return 1 for the same pre-existing Vita3K write-protected-region notices at startup; app logs continue
+  normally to the end. Do not interpret those notices as a clean emulator exit or any hardware performance result.
+
+- Additional EMULATOR route `whiterun_plains_vista` (final runtime, 601 frames, private filesystem): route completed,
+  actual range draws **12.10/frame**, skipped triangles **10,358/frame**, cell-cut draws 0, hole cells 0, draw-list
+  overflow 0 and parallel-prep mismatches 0. Raw route counters in `build/bench/lodrange/emulator_route/`.
+
+### Measurement
+
+HOST, mean per recorded frame, same new overlay in all A/B runs. Each pair is **cut (mode 3) → ranges (mode 1)**.
+The skipped column is covered triangles omitted at the selected mesh LOD, delayed / immediate.
+
+| route | triangles, 1.2 s delay | draws, 1.2 s delay | triangles, immediate | draws, immediate | triangles skipped, delayed / immediate |
+|---|---:|---:|---:|---:|---:|
+| riverwood_approach | 510,620 → 503,641 | 838.2 → 844.6 | 509,634 → 503,293 | 838.3 → 844.3 | 8,232 / 8,521 |
+| riverwood_bridge_idle | 511,071 → 502,725 | 811.0 → 814.0 | 511,071 → 502,622 | 811.0 → 814.0 | 8,346 / 8,449 |
+| riverwood_interior | 60,120 → 60,117 | 263.8 → 263.8 | 60,122 → 60,146 | 263.8 → 263.8 | 0 / 0 |
+| riverwood_walk | 452,277 → 449,493 | 705.7 → 707.5 | 451,577 → 450,274 | 704.4 → 707.1 | 1,797 / 1,425 |
+| riverwood_whiterun_flythrough | 443,567 → 436,182 | 832.0 → 838.6 | 442,914 → 434,059 | 831.8 → 839.5 | 8,866 / 9,943 |
+| whiterun_city | 473,542 → 458,442 | 778.3 → 779.6 | 473,373 → 459,037 | 777.8 → 779.9 | 16,931 / 17,134 |
+| whiterun_plains_vista | 446,584 → 436,226 | 637.7 → 642.5 | 446,584 → 436,226 | 637.7 → 642.5 | 10,358 / 10,358 |
+
+- `lod_hole_cells` **0 on every frame of every route in all four runs**; draw-list overflow 0. Range runs submit
+  **0 cell-cut draws**. New range draws per frame (delayed): approach 9.7, bridge 9.0, interior 0, walk 2.5,
+  flythrough 10.6, city 3.2, vista 12.1 (scene totals across multiple blocks/submeshes).
+- Whole-frame triangle differences do not equal the skipped counter exactly: the governor spends some released
+  budget on other detail, and asynchronous appearance/LOD switching has a small cold-run variance (including the
+  unchanged interior). The stable vista difference is exactly the omitted 10,358 triangles/frame.
+- Delayed handoff deliberately overlaps detail and object LOD for its 1.2 s transition; it does not introduce a
+  permanently doubled segment. Counts for immediate handoff are shown separately above.
+- Peak triangles, cut → ranges: approach **602,320 → 586,610**, flythrough **564,778 → 562,553**, city
+  **647,610 → 630,404**. These are HOST submitted-triangle counts, not a measurement of GXM parameter-buffer
+  pressure. The remaining city peak still needs the lead's hardware validation; no claim that every partial render
+  is eliminated.
+- Converter cost (HOST, 4 threads, 3 runs each, median wall seconds; measured while paced HOST routes ran):
+
+| overlay | entries | old bytes → range bytes | added | old seconds → range seconds |
+|---|---:|---:|---:|---:|
+| slice | 668 | 92,745,182 → 92,800,670 | 55,488 (0.060%) | 0.535 → 0.574 (+0.039) |
+| whole game | 3,778 | 261,288,793 → 261,496,793 | 208,000 (0.080%) | 1.568 → 1.625 (+0.057) |
+
+Pure range records: 54,876 / 204,000 bytes; remaining increase is alignment/base-only descriptor padding.
+The final overlays match the measured range outputs byte for byte (SHA-256):
+- slice `1d4eefcfa80ff91c3ec2504298d1e733b2a7f0ab6060114dbd01ce4ec7ecd037`;
+- full `5daa265057a99b9e1b23529d91e0d93fc476351b1d2ff4ffdb8ad0c61f66d2ad`.
+New output directories (existing data never overwritten; Skyrim install read-only):
+`~/OpenSK-Vita-data-lodrange/`, `~/OpenSK-Vita-data-full-lodrange/`. Nested `converter_cost_{legacy,ranges}`
+folders hold only this task's A/B converter outputs. Never commit these paks, source game data or captures.
+
+### Decision
+
+Keep mode 1 ranges and 1.2 s handoff as the defaults. HOST establishes fewer submitted exterior triangles and zero
+holes; EMULATOR establishes visual/counter correctness only. Old-pak fallback, mode 3 and delay 0 remain available.
+**PREDICTED:** covered geometry consumes no vertex/parameter work and the explicit cell-discard path is gone for new
+L4 blocks. GPU milliseconds and parameter-buffer overflow frequency require the lead's same-build HARDWARE A/B.
+
+### HARDWARE commands (for the lead; not executed by this task)
+
+After merging, build clean, then copy just the two rebuilt overlays over USB. This assumes the slice and full base
+paks are already staged in `ux0:data/opensk/` and `ux0:data/opensk_full/`, respectively. Replace the mount path.
+
+```sh
+cmake --preset vita
+cmake --build --preset vita
+VITA_VOL=/Volumes/VITA
+cp "$HOME/OpenSK-Vita-data-lodrange/meshes_lodblk.osk" "$VITA_VOL/data/opensk/meshes_lodblk.osk.part"
+mv "$VITA_VOL/data/opensk/meshes_lodblk.osk.part" "$VITA_VOL/data/opensk/meshes_lodblk.osk"
+cp "$HOME/OpenSK-Vita-data-full-lodrange/meshes_lodblk.osk" "$VITA_VOL/data/opensk_full/meshes_lodblk.osk.part"
+mv "$VITA_VOL/data/opensk_full/meshes_lodblk.osk.part" "$VITA_VOL/data/opensk_full/meshes_lodblk.osk"
+sync
+```
+
+Disconnect USB and close VitaShell. On the **same new pak** run cut/ranges and delayed/immediate variants. Default
+bench/routes includes all seven routes; `data_root.txt` selects the slice/full pak set. GPU sampling is disabled for
+frame pacing; optionally repeat with `gfx_gpu_timing=30` to attribute GPU cost. The script builds/deploys the clean
+merged eboot and restores its temporary files. It has not been modified by this task.
+
+```sh
+for dataset in opensk opensk_full; do
+  scripts/vita_auto.sh --no-matrix --file "data_root.txt=ux0:data/$dataset/" \
+    --file lod_cell_hide.txt=3 --file lod_object_delay.txt=1.2 \
+    --file gfx_gpu_timing=99999 --tag "lodrange_${dataset}_cut_delay"
+  scripts/vita_auto.sh --no-build --no-matrix --file "data_root.txt=ux0:data/$dataset/" \
+    --file lod_cell_hide.txt=1 --file lod_object_delay.txt=1.2 \
+    --file gfx_gpu_timing=99999 --tag "lodrange_${dataset}_ranges_delay"
+  scripts/vita_auto.sh --no-build --no-matrix --file "data_root.txt=ux0:data/$dataset/" \
+    --file lod_cell_hide.txt=3 --file lod_object_delay.txt=0 \
+    --file gfx_gpu_timing=99999 --tag "lodrange_${dataset}_cut_immediate"
+  scripts/vita_auto.sh --no-build --no-matrix --file "data_root.txt=ux0:data/$dataset/" \
+    --file lod_cell_hide.txt=1 --file lod_object_delay.txt=0 \
+    --file gfx_gpu_timing=99999 --tag "lodrange_${dataset}_ranges_immediate"
+done
+# Optional whole-map routes, using the already uploaded whole-game overlay:
+OSK_ROUTES_DIR=bench/routes_full scripts/vita_auto.sh --no-build --no-matrix \
+  --file data_root.txt=ux0:data/opensk_full/ --file lod_cell_hide.txt=1 \
+  --file lod_object_delay.txt=1.2 --file gfx_gpu_timing=99999 --tag lodrange_full_world
+```
+
+Compare frame pacing/partial renders (especially whiterun_city), `lod_range_draws`, `lod_range_tris_skipped`, zero
+`lod_hole_cells` and `par_mismatch`, and visually inspect the detail boundary during the 1.2 s transition.

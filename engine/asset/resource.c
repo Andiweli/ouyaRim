@@ -1,3 +1,4 @@
+#include <osk/mesh_cells.h>
 #include "asset/resource.h"
 
 #include <stdio.h>
@@ -37,7 +38,7 @@ typedef struct ResMeta {
     u16 submesh_count;
     u16 material_count;
     u16 dep_count;
-    u16 pad;
+    u16 lod_cells;
     f32 sphere[4];
     f32 bounds[6]; /* T-L1: object-space AABB (min xyz, max xyz) from the mesh header */
     OskResSubmeshInfo *subs;
@@ -495,6 +496,11 @@ OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, 
     return s->gpu;
 }
 
+int osk_res_mesh_has_lod_cells(OskResMesh h) {
+    ResSlot *s = slot_of(h, NULL);
+    return s && s->type == OSK_RES_MESH && s->meta && s->meta->lod_cells;
+}
+
 int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]) {
     ResSlot *s = slot_of(h, NULL);
     if (!s || s->type != OSK_RES_MESH || !s->meta) return 0;
@@ -681,6 +687,7 @@ static int on_mesh_payload(u32 idx) {
     }
     memset(m, 0, bytes);
     m->submesh_count = (u16)nsub;
+    m->lod_cells = osk_mesh_cell_table(h, size) != NULL;
     m->material_count = (u16)nmat;
     m->dep_count = (u16)(nmat * RES_MAT_DEPS);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
