@@ -232,6 +232,7 @@ typedef struct GfxExtraStats {
     u32 actor_pl_culled, fast_frag_draws;
     /* T-NEON2 */
     u32 pl1_draws, foliage_nosoft_draws, merged_draws_saved, spec_dropped_draws;
+    u32 flips_missed;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */

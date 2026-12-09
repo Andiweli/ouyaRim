@@ -84,6 +84,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.foliage_nosoft_draws = g_gfx_extra.foliage_nosoft_draws;
     out.merged_draws_saved = g_gfx_extra.merged_draws_saved;
     out.spec_dropped_draws = g_gfx_extra.spec_dropped_draws;
+    out.flips_missed = g_gfx_extra.flips_missed;
     return &out;
 }
 
