@@ -1351,7 +1351,10 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     osk_av_init(&c->av, h, have_n ? (f32)n.magicka : 50.f, have_n && n.stamina ? (f32)n.stamina : 50.f);
     c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
     c->attack.skill = have_n ? (f32)n.skill_values[0] : 15.f;
-    c->reach = (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
+    /* RACE DATA unarmed reach is in game units (WolfRace 64), not a fCombatDistance multiplier like WEAP reach
+     * (T-CHARS4: creatures have no ATTA weapon, so 64 * 141 = 9024 units made wolves "attack" from 500 units away) */
+    c->reach = have_r && r.unarmed_reach > 4.f ? r.unarmed_reach
+               : (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
     if (CB.atta.ok) {
         OskRecList l;
         u32 e[4 * 4];
@@ -1718,7 +1721,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam &&
                      (d < 1024.f || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < 3000.f));
         if (engage) {
-            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
+            if (!(c->flags & OSK_CBT_F_IN_COMBAT)) {
+                quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
+                OSK_LOGI("combat: %08x reach %.0f radius %.0f dist %.0f dmg %.1f hp %.0f", (unsigned)c->ref_id, (double)c->reach,
+                         (double)CB.caps[i].radius, (double)d, (double)c->attack.weapon_damage, (double)c->av.cur[0]);
+            }
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
             osk_actors_set_combat_target(c->ref_id, A.player.pos, c->reach * 0.8f + CB.caps[i].radius);
