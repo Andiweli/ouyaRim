@@ -220,12 +220,22 @@ void osk_gfx_rect(int x, int y, int w, int h, u32 rgba) {
     emit_quad((float)x, (float)y, (float)w, (float)h, u, v, u, v, rgba);
 }
 
+u32 gfx_ui_image_kb(void) {
+    u32 kb = 0;
+    for (u32 i = 1; i < s_ui_count; i++)
+        if (s_ui_mem[i].node != GFX_NONE) kb += g_gfx.pool[s_ui_mem[i].pool].nodes[s_ui_mem[i].node].size >> 10;
+    return kb;
+}
+
 int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
     if (!pixels || !w || !h || s_ui_count >= MAX_UI_IMAGES) return -1;
     u32 bpp = a8 ? 1u : 4u;
     u32 stride = (w + 7u) & ~7u; /* linear textures: rows padded to 8 texels */
     GfxMem *m = &s_ui_mem[s_ui_count];
-    if (gfx_mem_alloc(stride * h * bpp, 256, GFX_POOL_CDRAM, m) < 0) return -1;
+    /* T-VMEM: UI images live in the main pool (HUD art: ~1.5 MB of a few-percent-of-screen overlay; HARDWARE hwcal:
+     * a texel fetch from main costs ~1.7x CDRAM, i.e. << 0.1 ms for the HUD); CDRAM only when main is full */
+    if (gfx_mem_alloc(stride * h * bpp, 256, GFX_POOL_MAIN, m) < 0 && gfx_mem_alloc(stride * h * bpp, 256, GFX_POOL_CDRAM, m) < 0)
+        return -1;
     for (u32 y = 0; y < h; y++)
         memcpy((u8 *)m->ptr + (size_t)y * stride * bpp, (const u8 *)pixels + (size_t)y * w * bpp, (size_t)w * bpp);
     /* A8: white * coverage (alpha = R) */

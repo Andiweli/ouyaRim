@@ -24,7 +24,9 @@
 
 GfxState g_gfx;
 
-static GfxRangeNode s_nodes[GFX_POOL_COUNT][GFX_POOL_NODES];
+static GfxRangeNode s_nodes[GFX_POOL_COUNT - 1][GFX_POOL_NODES];
+#define GFX_CDRAM2_NODES 4096
+static GfxRangeNode s_nodes_cdram2[GFX_CDRAM2_NODES];
 static GfxDeferEntry s_defer_storage[GFX_DEFER_CAP];
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -49,7 +51,7 @@ u64 gfx_time_us(void) { return sceKernelGetProcessTimeWide(); }
 /* GPU memory pools                                                                                  */
 
 static int pool_create(GfxPool *p, const char *name, SceKernelMemBlockType type, u32 size, u32 gran,
-                       GfxRangeNode *nodes) {
+                       GfxRangeNode *nodes, u32 node_cap) {
     size = OSK_ALIGN_UP(size, gran);
     p->name = name;
     p->uid = sceKernelAllocMemBlock(name, type, size, NULL);
@@ -69,7 +71,7 @@ static int pool_create(GfxPool *p, const char *name, SceKernelMemBlockType type,
     p->base = (u8 *)base;
     p->size = size;
     p->nodes = nodes;
-    gfx_range_init(&p->range, size, nodes, GFX_POOL_NODES);
+    gfx_range_init(&p->range, size, nodes, node_cap);
     GFX_LOGI("pool %s: %u KB @ %p", name, size >> 10, base);
     return 0;
 }
@@ -83,9 +85,11 @@ static void pool_destroy(GfxPool *p) {
 }
 
 int gfx_mem_alloc(u32 size, u32 align, int prefer, GfxMem *out) {
+    static const int k_order[2][3] = {{GFX_POOL_CDRAM, GFX_POOL_CDRAM2, GFX_POOL_MAIN}, {GFX_POOL_MAIN, -1, -1}};
     if (align < 16) align = 16;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        int pi = attempt == 0 ? prefer : (prefer == GFX_POOL_CDRAM ? GFX_POOL_MAIN : -1);
+    const int *order = k_order[prefer == GFX_POOL_MAIN];
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int pi = order[attempt];
         if (pi < 0) break;
         GfxPool *p = &g_gfx.pool[pi];
         if (!p->base) continue;
@@ -128,8 +132,9 @@ void gfx_mem_free_deferred(const GfxMem *m) {
 void *gfx_frame_alloc(u32 size, u32 align) {
     if (align < 4) align = 4;
     u32 off = OSK_ALIGN_UP(g_gfx.ring_used, align);
-    if (off + size > g_gfx.ring_seg_size) return NULL;
+    if (off + size > g_gfx.ring_seg_size) { g_gfx.ring_fail++; return NULL; }
     g_gfx.ring_used = off + size;
+    if (g_gfx.ring_used > g_gfx.ring_peak) g_gfx.ring_peak = g_gfx.ring_used;
     return g_gfx.ring_seg + off;
 }
 
@@ -238,12 +243,44 @@ static u32 diag_file_u32(const char *name, u32 def, int *present) {
     return v ? v : def;
 }
 
+/* T-VMEM: free CDRAM the OS reports (KB), 0 when the query fails */
+static u32 os_free_cdram_kb(void) {
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    if (sceKernelGetFreeMemorySize(&info) < 0) return 0;
+    return (u32)info.size_cdram >> 10;
+}
+
+/* T-VMEM: secondary CDRAM pool from the CDRAM still free after init (created last, so GXM's own allocations come
+ * first). Leaves `gfx_cdram2_margin_mb` (default 4) free for the system; at most 32 MB; halves the request down to 2 MB
+ * when the free space is fragmented. Off with ux0:data/opensk/gfx_cdram2_off (A/B). */
+static void cdram2_create(void) {
+    SceIoStat st;
+    if (sceIoGetstat("ux0:data/opensk/gfx_cdram2_off", &st) >= 0) {
+        GFX_LOGI("CDRAM2 pool: off (gfx_cdram2_off)");
+        return;
+    }
+    const u32 gran = 256u << 10, margin = diag_file_u32("gfx_cdram2_margin_mb", 4, NULL) << 20;
+    u32 free_b = os_free_cdram_kb() << 10;
+    u32 want = free_b > margin ? free_b - margin : 0;
+    if (want > (32u << 20)) want = 32u << 20;
+    want &= ~(gran - 1);
+    while (want >= (2u << 20)) {
+        if (pool_create(&g_gfx.pool[GFX_POOL_CDRAM2], "osk_cdram2", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, want, gran,
+                        s_nodes_cdram2, GFX_CDRAM2_NODES) == 0)
+            return;
+        want = (want / 2) & ~(gran - 1);
+    }
+    GFX_LOGI("CDRAM2 pool: none (OS free CDRAM %u KB, margin %u KB)", free_b >> 10, margin >> 10);
+}
+
 #define CHECK(call, what) do { int _e = (call); if (_e < 0) { GFX_LOGE("%s: 0x%08X", what, _e); return OSK_ERR_GPU; } } while (0)
 
 OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (g_gfx.initialised) return OSK_OK;
     memset(&g_gfx, 0, sizeof g_gfx);
-    g_gfx.pool[0].uid = g_gfx.pool[1].uid = -1;
+    for (int i = 0; i < GFX_POOL_COUNT; i++) g_gfx.pool[i].uid = -1;
     if (cfg) g_gfx.cfg = *cfg;
     /* CDRAM pool (E5): default 80 MB with fallbacks (the first engine hardware run filled 64 + 32 MB of pools and spilt
      * assets into slower main memory); an explicit cfg size is tried alone. */
@@ -275,19 +312,20 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         g_gfx.param_buffer_bytes = ip.parameterBufferSize;
     }
     CHECK(sceGxmInitialize(&ip), "sceGxmInitialize");
+    g_gfx.os_free_cdram_kb[0] = os_free_cdram_kb();
 
     {
         int ok = -1;
         for (int i = 0; i < 3 && ok < 0 && cdram_try[i]; i++) {
             ok = pool_create(&g_gfx.pool[GFX_POOL_CDRAM], "osk_cdram", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                             cdram_try[i], 256u << 10, s_nodes[GFX_POOL_CDRAM]);
+                             cdram_try[i], 256u << 10, s_nodes[GFX_POOL_CDRAM], GFX_POOL_NODES);
             if (ok < 0 && i + 1 < 3 && cdram_try[i + 1]) GFX_LOGI("CDRAM pool: retrying with %u MB", cdram_try[i + 1] >> 20);
         }
         if (ok < 0) return OSK_ERR_NOMEM;
         g_gfx.cfg.cdram_bytes = g_gfx.pool[GFX_POOL_CDRAM].size;
     }
     if (pool_create(&g_gfx.pool[GFX_POOL_MAIN], "osk_gpumain", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                    g_gfx.cfg.main_gpu_bytes, 4096, s_nodes[GFX_POOL_MAIN]) < 0)
+                    g_gfx.cfg.main_gpu_bytes, 4096, s_nodes[GFX_POOL_MAIN], GFX_POOL_NODES) < 0)
         return OSK_ERR_NOMEM;
     gfx_defer_init(&g_gfx.defer, s_defer_storage, GFX_DEFER_CAP);
 
@@ -467,12 +505,16 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     g_gfx.stats.gpu_frame_ms = -1.0f;
     g_gfx_extra.scene_ms = -1.0f;
     g_gfx.initialised = 1;
+    cdram2_create(); /* T-VMEM: last, after every fixed GXM / gfx allocation */
+    g_gfx.os_free_cdram_kb[1] = os_free_cdram_kb();
     for (int i = 0; i < GFX_POOL_COUNT; i++) g_gfx.fixed_kb[i] = g_gfx.pool[i].range.used_bytes >> 10;
-    GFX_LOGI("init OK: %ux%u, %u display buffers, CDRAM %u KB, main %u KB (gfx-held %u + %u KB), ring %u KB x %u, "
+    GFX_LOGI("init OK: %ux%u, %u display buffers, CDRAM %u + %u KB, main %u KB (gfx-held %u + %u KB), ring %u KB x %u, "
              "param buffer %u KB, 1 scene/frame, depth S8D24 no force load/store, vblank %u",
-             GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[0].size >> 10, g_gfx.pool[1].size >> 10, g_gfx.fixed_kb[0],
-             g_gfx.fixed_kb[1], g_gfx.ring_seg_size >> 10, GFX_FRAMES_IN_FLIGHT, g_gfx.param_buffer_bytes >> 10,
-             g_gfx.cfg.vblank_interval);
+             GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[GFX_POOL_CDRAM].size >> 10, g_gfx.pool[GFX_POOL_CDRAM2].size >> 10,
+             g_gfx.pool[GFX_POOL_MAIN].size >> 10, g_gfx.fixed_kb[GFX_POOL_CDRAM], g_gfx.fixed_kb[GFX_POOL_MAIN],
+             g_gfx.ring_seg_size >> 10, GFX_FRAMES_IN_FLIGHT, g_gfx.param_buffer_bytes >> 10, g_gfx.cfg.vblank_interval);
+    GFX_LOGI("T-VMEM: OS free CDRAM %u KB after sceGxmInitialize, %u KB after the pools", g_gfx.os_free_cdram_kb[0],
+             g_gfx.os_free_cdram_kb[1]);
     return OSK_OK;
 }
 
@@ -578,9 +620,10 @@ void osk_gfx_end_frame(void) {
     } else {
         g_gfx.frame++;
     }
-    u32 used = g_gfx.pool[0].range.used_bytes + g_gfx.pool[1].range.used_bytes;
+    u32 used = 0, total = 0;
+    for (int i = 0; i < GFX_POOL_COUNT; i++) used += g_gfx.pool[i].range.used_bytes, total += g_gfx.pool[i].size;
     s->gpu_mem_used_kb = used >> 10;
-    s->gpu_mem_total_kb = (g_gfx.pool[0].size + g_gfx.pool[1].size) >> 10;
+    s->gpu_mem_total_kb = total >> 10;
     g_gfx.stats = *s;
     g_gfx_extra = g_gfx_extra_building;
     if (g_gfx.frame % 300 == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */

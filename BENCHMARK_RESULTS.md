@@ -3041,3 +3041,120 @@ Sampled GPU ms (median / p90), unsampled hitches:
   sun-facing cobbled street, HOST). Known limits: no sun shadows, so surfaces Skyrim shades stay sunlit; the CPU
   pivot cannot follow per-view adaptation (mostly-shade frames come out darker than Skyrim's measured adaptation
   would make them). HARDWARE look pending.
+
+## 2026-12-09 — T-VMEM: Vita GPU memory budget for the merged data (HOST pool model + EMULATOR + PREDICTED; no hardware)
+
+- **Question:** does the merged data fit in GPU memory without allocation failures or streaming stalls? The merged
+  data is T-FXANIM meshes.osk with material animation tables, T-CHARS2 actor paks with derived skin textures,
+  T-CHARS actor_records, T-SKY sky.osk and the T-GLITCH waterfall fix. Is "CDRAM full" by design or an overcommit?
+- **CDRAM accounting (HARDWARE 334f6c3 init log + audit, Riverwood/Whiterun routes):**
+  - CDRAM pool 80 MB: display buffers 6,120 KB, built-ins 78 KB, UI images ~1,536 KB (hud.osk, counted under
+    "other"), material pages 136 KB, then streamed payloads (textures ~40 MB, meshes ~28.6 MB, terrain 2.7 MB,
+    W2 synthetic 0.8 MB).
+  - Main pool 32 MB (uncached): rings 5,248 KB, depth 2,040 KB, frame ring 768 KB, patcher 256 KB, plus payload spill
+    (textures 10–13 MB, meshes 3.5 MB).
+  - OS: 110 MiB CDRAM free at app start (largest block 96 MiB). The 16 MiB parameter buffer is most likely in CDRAM,
+    which leaves ~14 MiB of CDRAM unused beyond our 80 MB pool.
+  - **By design, not an overcommit.** `osk_gfx_suggest_budgets` sizes the residency budgets (31/52/5 = 88 MB) for
+    CDRAM + main together (112 MB minus 14.2 MB gfx-held minus reserve). CDRAM fills first and the rest spills to
+    main. At the limit, a payload that fits in neither pool (full or fragmented) is a GPU alloc failure. The
+    residency manager counts it (`gpu_alloc_failures`, `budget_stalls`) and retries; the object draws late.
+  - Spill placement is arbitrary (first fit after CDRAM is full). HARDWARE hwcal: textures fetched from main cost
+    1.68× CDRAM, a vertex buffer in main costs +3.40 ms per Mtri (+31 %).
+- **Model (HOST, new):** osk-sim `OSK_GPU_POOLS` places every payload with the renderer's GfxRange allocator, using
+  the same pools, fixed allocations, pool order and deferred frees. All six bench routes run in one process (as on
+  hardware) with `OSK_STREAM_SIM=cardseq`.
+  - Calibration, slice data, 80 + 32, UI in CDRAM (the HARDWARE configuration):
+
+    | | peak used | CDRAM peak | GPU alloc failures |
+    |---|---|---|---|
+    | HOST model | 108,189 KB | 81,837 KB | 1 |
+    | HARDWARE audit 334f6c3 | 107,816 KB | 81,832 KB | 0 failures logged |
+
+- **Headroom candidates (measured HOST, or PREDICTED from the HARDWARE slopes):**
+  - **Unused CDRAM → secondary pool (taken).** About 14 MiB of free CDRAM, PREDICTED ≈ 10 MB usable after a 4 MB margin.
+  - **UI images CDRAM → main (taken).** 1.5 MB. PREDICTED cost < 0.02 ms: two HUD images, few pixels.
+  - **Mip drop / tighter mesh budget (rejected).** Not needed once CDRAM2 exists. A tighter budget is the fallback
+    without it (below).
+  - **CPU-only mesh tables in GPU memory (rejected).** 3.25 + 0.61 MB of 340 MB of payload (1.2 %).
+  - **Derived skin textures (fine).** 25 RGBA8 textures, each ≤ 342 KB.
+  - **Duplicates / leaks (none found).** The model's live count returns to the resident set. Deferred frees were
+    pending 0 at exit.
+  - **Render targets (unchanged).** Display 3 × RGBA8, 6.1 MB, D24S8 depth in main.
+  - **Frame ring (no change).** Now audited: EMULATOR peak 240 of 256 KB per frame, 0 failures (128 KB is the
+    instancing reserve).
+- **Implementation:**
+  - `GFX_POOL_CDRAM2` is allocated after every fixed allocation from the CDRAM the OS still has free:
+    `min(free − 4 MB, 32 MB)`. Payload order is CDRAM → CDRAM2 → main.
+  - **CDRAM2 is headroom, not budget.** If the budgets grew with CDRAM2, failures went up (below), and emulator and
+    hardware budgets would diverge.
+  - Without CDRAM2 (or under 4 MB), the shortfall is reserved, giving 29 / 50 / 5.
+  - UI images go to main.
+  - Audit fields and log lines were added. The budget formula moved into portable `gfx_budgets_from_pools`, shared
+    with the host model.
+  - Knobs: `gfx_cdram2_off`, `gfx_cdram2_margin_mb`, `gfx_cdram2_budget` (INTERFACES.md).
+- **Data set:** `~/OpenSK-Vita-data-vita2` (NEW; `scripts/stage_vita_vmem.sh build`).
+  - meshes.osk was regenerated with this checkout's osk-mesh: 7,902 meshes, 27 no-shader shapes skipped,
+    T-FXANIM tables on 353 meshes, v1.8 classes. It was re-laid out in T-R2 order, 357,769,737 B.
+  - textures_tail.osk was rebuilt (2,143,406 B). It is byte-identical to chars2's.
+  - From chars2: actors, actors_npc, actors_npc_tex, player_skin. From chars: actor_records, records.
+  - sky, hud and meshes_lodblk come from their own folders. Everything else is slice symlinks.
+- **HOST pool model, new data (all routes, 5,176 frames, 80 + 32 MB):**
+
+  | configuration | budgets MB | GPU alloc failures | peak used KB | main peak KB | payloads placed in main | budget-stall frames |
+  |---|---|---|---|---|---|---|
+  | old policy (UI in CDRAM) | 31/52/5 | **29** | 108,157 | 29,686 | 378 | 153 |
+  | UI in main, no CDRAM2 | 31/52/5 | **17** | 108,169 | 30,176 | 367 | 81 |
+  | + CDRAM2 10 MB, budgets grown from it | 34/59/5 | **132** | 117,992 | 30,371 | — | 132 |
+  | + CDRAM2 5 MB, fixed budgets | 31/52/5 | 0 | 108,051 | 25,887 | 189 | 64 |
+  | **final: + CDRAM2 10 MB (hardware PREDICTED)** | 31/52/5 | **0** | 108,125 (CDRAM 81,840, CDRAM2 9,964) | 21,040 | 82 | 64 |
+  | no CDRAM2, hand budgets | 30/49/5 | 0 | 104,094 | 26,429 | 304 | 257 |
+  | no CDRAM2, hand budgets | 29/47/5 | 0 | 100,451 | 24,399 | 248 | 337 |
+  | **final, no CDRAM2 (formula fallback)** | 29/50/5 | **0** | 104,093 | 26,192 | 314 | 240 |
+
+  - **Peak resident per category (final, 10 MB CDRAM2):** mesh 38,310 KB, texture 53,579 KB, terrain 4,354 KB.
+  - **Per pool (final, 10 MB CDRAM2):**
+    - CDRAM: mesh 37,980, texture 46,004, terrain 3,940 KB.
+    - CDRAM2: mesh 3,435, texture 7,073, terrain 907 KB.
+    - main: mesh 7,692, texture 4,441, terrain 0 KB.
+  - **Per route (final, 10 MB CDRAM2):** `gpu_kb` max is 106,333 / 104,786 / 90,720 / 105,433 / 108,125 / 106,393
+    for approach / bridge_idle / interior / walk / flythrough / vista. Placeholder draws are 0 on every route.
+  - **Stream stalls:** 14 frames on approach and 5 on the flythrough. The same route starts have 10 and 4 on the
+    slice data, which has no memory pressure, so these are first-load stalls of the cardseq stream model and not
+    memory stalls.
+  - **No-CDRAM2 fallback:** more LRU churn (walk: 76 budget-stall frames vs 15) but no failures and no placeholders.
+- **PREDICTED GPU effect (hwcal slopes; not measured):** fewer payloads in main: 82 instead of 367, and main mesh
+  peak 7.7 vs 11.3 MB.
+  - Mesh cost ≈ Δ(main fraction of drawn tris) × tris × 3.40 ms/Mtri. Today's spill costs at most ~0.5 ms.
+  - Texture cost ≈ Δ(main fraction) × 0.68 × texture fetch time (0.42–1.20 ms in the HARDWARE matrix). Today at most
+    ~0.16 ms.
+  - Expected saving: a few tenths of a ms where the spill is drawn. UI in main: < 0.02 ms.
+- **EMULATOR (Vita3K muted, correctness only):** final build, private pak folder `ux0:data/opensk_vita2/`
+  (symlinks to the vita2 set), all six routes in one boot.
+  - Pools and budgets:
+    - `pool osk_cdram2: 28672 KB`. Vita3K reports 112 MB of CDRAM free and does not count the parameter buffer.
+    - `budgets: … CDRAM2 28672 KB headroom, not counted … -> mesh 31 MB, texture 52 MB, terrain 5 MB`, the same as
+      hardware.
+  - Results: 6 run, 0 skipped. Every route has `allocfail 0`, `gpu_alloc_failures` 0, `stream_stalls` 0 and
+    placeholder draws 0. Budget-stall frames: 26 approach, 48 walk, 26 flythrough, 0 elsewhere (at most 2 per
+    frame).
+  - `gpu_kb` max: 106,168 / 104,599 / 90,822 / 104,892 / 107,827 / 103,575.
+  - Audit: CDRAM2 used 16,756 then 15,524 of 28,672 KB, UI images 1,280 KB in main, frame ring peak 241 of 256 KB,
+    0 frame ring failures.
+  - The `EXC_BAD_ACCESS` / write-protect markers in vita3k.out are at boot, before the first route, as in every
+    Vita3K run.
+  - An earlier run with budgets grown from CDRAM2 (41/69/5) also had 0 failures. Only 28 MB of CDRAM2 covers that,
+    so it was rejected for hardware.
+- **Decision:** keep.
+  - CDRAM2 as uncounted headroom + 31/52/5 budgets (29/50/5 without CDRAM2) + UI in main: the HOST model shows 0 GPU
+    alloc failures on the merged data in both cases (17–29 with the old policy).
+  - EMULATOR is clean.
+  - Payloads in main drop from 367 to 82 with a 10 MB CDRAM2 (PREDICTED small GPU win).
+- **HARDWARE to check (lead):**
+  - Log lines:
+    - `T-VMEM: OS free CDRAM … after the pools`;
+    - `pool osk_cdram2 … KB` (PREDICTED ≈ 10 MB);
+    - `budgets: … -> mesh 31 MB, texture 52 MB` (29/50 if CDRAM2 < 4 MB);
+    - the audit `T-VMEM` line.
+  - Route `allocfail` 0.
+  - A/B `ux0:data/opensk/gfx_cdram2_off` for GPU ms (spill cost).

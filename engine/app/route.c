@@ -546,7 +546,8 @@ static void counters_baseline(void) {
 }
 
 /* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
-static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items; OskGovStats gov; } s_host_submit;
+static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items, gpu_kb; OskGovStats gov; } s_host_submit;
+void osk_route_set_host_gpu_kb(u32 kb) { s_host_submit.gpu_kb = kb; }
 void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items) {
     s_host_submit.blk_builds = blk_builds;
     s_host_submit.inst_draws = inst_draws;
@@ -650,6 +651,7 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_BLK_BUILDS] = (f32)s_host_submit.blk_builds;
         row[C_INST_DRAWS] = (f32)s_host_submit.inst_draws;
         row[C_INST_ITEMS] = (f32)s_host_submit.inst_items;
+        if (s_host_submit.gpu_kb) row[C_GPU_KB] = (f32)s_host_submit.gpu_kb; /* T-VMEM pool model (OSK_GPU_POOLS) */
         put_gov(row, &s_host_submit.gov);
     }
 #endif

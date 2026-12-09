@@ -276,6 +276,12 @@ typedef struct OskGfxAudit {
     u32 pool_kb[2], pool_used_kb[2], pool_peak_kb[2], pool_largest_free_kb[2]; /* [0] CDRAM, [1] main */
     u32 pending_free_kb;                                /* freed, waiting for the GPU fence */
     u32 scenes_per_frame, depth_force_store, depth_force_load, color_bpp, param_buffer_kb;
+    /* T-VMEM (appended): pool_* [0] above sums the primary CDRAM pool and the secondary one (cdram2_*); the frame ring's
+     * highest per-frame use and failed frame allocations since init; UI images (main pool); OS free CDRAM after init */
+    u32 cdram2_kb, cdram2_used_kb;
+    u32 frame_ring_peak_kb, frame_ring_fail;
+    u32 ui_kb;
+    u32 os_free_cdram_kb;
 } OskGfxAudit;
 void osk_gfx_audit(OskGfxAudit *out, int log_details);
 
