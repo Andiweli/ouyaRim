@@ -447,6 +447,28 @@ static int r_remove_item(OskScriptCall *c, void *u) {
     if (other && n > 0) osk_q_item_add(qs, other, item, n);
     return done(c);
 }
+/* T-INTROVIS: MQ101 strips the player (RemoveAllItems) and dresses them in the prisoner rags (EquipItem). */
+static int a_equip_item(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 self = sref(qs, c), item = aform(c, 0);
+    if (getenv("OSK_QG_TRACE")) OSK_LOGI("native EquipItem %08x on %08x", (unsigned)item, (unsigned)self);
+    if (item && qs->itf.equip && !qs->itf.equip(qs->itf.user, self, item, 1) && osk_q_item_count(qs, self, item) <= 0)
+        osk_q_item_add(qs, self, item, 1); /* not handled (NPC): at least the quest-side inventory has it */
+    return done(c);
+}
+static int a_unequip_item(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 item = aform(c, 0);
+    if (item && qs->itf.equip) qs->itf.equip(qs->itf.user, sref(qs, c), item, 0);
+    return done(c);
+}
+static int r_remove_all_items(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 to = c->argc > 0 && c->args[0].type == OSK_SCR_T_OBJECT ? c->args[0].v.u : 0; /* akTransferTo */
+    if (getenv("OSK_QG_TRACE")) OSK_LOGI("native RemoveAllItems %08x -> %08x", (unsigned)sref(qs, c), (unsigned)to);
+    if (qs->itf.remove_all) qs->itf.remove_all(qs->itf.user, sref(qs, c), to, ab(c, 2, 0));
+    return done(c);
+}
 static int r_item_count(OskScriptCall *c, void *u) {
     return ret_i(c, osk_q_item_count(QS(u), sref(QS(u), c), aform(c, 0)));
 }
@@ -855,6 +877,8 @@ static const NativeDef kNatives[] = {
     {"ReferenceAlias", "RemoveInventoryEventFilter", inv_filter_remove}, {"ReferenceAlias", "RemoveAllInventoryEventFilters", inv_filter_clear},
     {"ObjectReference", "Activate", r_activate}, {"ObjectReference", "AddItem", r_add_item},
     {"ObjectReference", "RemoveItem", r_remove_item}, {"ObjectReference", "GetItemCount", r_item_count},
+    {"ObjectReference", "RemoveAllItems", r_remove_all_items}, {"Actor", "EquipItem", a_equip_item},
+    {"Actor", "UnequipItem", a_unequip_item},
     {"ObjectReference", "PlayAnimationAndWait", p_anim_bool}, {"ObjectReference", "PlayAnimation", p_anim_bool},
     {"ObjectReference", "PlayGamebryoAnimation", p_anim_bool}, {"Actor", "PlayIdle", p_anim_bool},
     {"Actor", "GetActorValue", a_get_av}, {"Actor", "SetActorValue", a_set_av}, {"Actor", "ModActorValue", a_mod_av},

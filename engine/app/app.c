@@ -2253,6 +2253,20 @@ static int ride_player(void) {
 static void qg_directives(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
+    { /* T-INTROVIS debug (HOST and Vita): OSK_TRACE_REF=<hex ref> logs where that actor is every 15 frames */
+        static const char *tr;
+        static int tr_init;
+        if (!tr_init) tr = getenv("OSK_TRACE_REF"), tr_init = 1;
+        if (tr && (A.frame_index % 15u) == 0) {
+            u32 ref = (u32)strtoul(tr, NULL, 16);
+            f32 ap[3] = {0, 0, 0}, ah = 0.f, qp[3] = {0, 0, 0}, qr[3];
+            int live = osk_actors_position(ref, ap, &ah), q = osk_quest_ref_moved(qs, ref, qp, qr, NULL, NULL);
+            OSK_LOGI("trace %08x: actor %d (%.0f %.0f %.0f) | quest moved %d (%.0f %.0f %.0f) disabled %d | player (%.0f %.0f %.0f)",
+                     (unsigned)ref, live, (double)ap[0], (double)ap[1], (double)ap[2], q, (double)qp[0], (double)qp[1],
+                     (double)qp[2], osk_quest_ref_disabled(qs, ref), (double)A.player.pos[0], (double)A.player.pos[1],
+                     (double)A.player.pos[2]);
+        }
+    }
     if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
     else if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
         QG.race_wait = 0;
@@ -2351,6 +2365,7 @@ static void qg_directives(f32 dt) {
     memcpy(QG.directed, now, nnow * sizeof(u32));
     QG.ndirected = nnow;
 }
+static void items_quest_hook(OskQuestSys *qs);
 void osk_app_new_game(int intro) {
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
@@ -2360,6 +2375,7 @@ void osk_app_new_game(int intro) {
     }
     quest_step(-1.f, NULL); /* fresh quest state: start-game quests queued again */
     OskQuestSys *qs = osk_quest_app_sys();
+    items_quest_hook(qs); /* (items_init ran at startup) */
     if (intro && qs) {
         osk_quest_start(qs, 0x0003372Bu); /* MQ101 "Unbound": stage 0 fragments move the player onto the cart */
         OSK_LOGI("app: new game: MQ101 started (stage %d)", osk_quest_get_stage(qs, 0x0003372Bu));
@@ -2488,7 +2504,36 @@ static s32 items_q_add(void *u, u32 container, u32 item, s32 n) {
              (unsigned)item, it.name);
     return done;
 }
+/* T-INTROVIS: Actor.EquipItem / UnequipItem and RemoveAllItems on the player (MQ101: prisoner rags) */
+static int items_q_equip(void *u, u32 actor, u32 item, int on) {
+    (void)u;
+    if (actor != OSK_FORM_PLAYER) return 0;
+    if (on && osk_inv_count(osk_inv_player(), item) <= 0) osk_inv_add(osk_inv_player(), item, 1, 0);
+    OskResult r = osk_inv_equip(item, on);
+    OSK_LOGI("items: script %s %08x -> player (%d)", on ? "EquipItem" : "UnequipItem", (unsigned)item, (int)r);
+    return 1;
+}
+static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remove_quest) {
+    (void)u;
+    if (container != OSK_FORM_PLAYER) return 0;
+    OskInventory *inv = osk_inv_player();
+    u32 removed = 0;
+    for (int i = (int)inv->n - 1; i >= 0; i--) {
+        if ((inv->s[i].flags & OSK_INVF_QUEST) && !remove_quest) continue;
+        removed += (u32)osk_inv_remove(inv, inv->s[i].form, inv->s[i].count);
+    }
+    OSK_LOGI("items: script RemoveAllItems player -> %08x: %u items (container contents not kept)", (unsigned)transfer_to,
+             (unsigned)removed);
+    return 1;
+}
 static int items_candidate(void *u, const OskCellRef *r) { (void)u; return osk_witems_ref_candidate(r); }
+/* the quest system's item hooks (I1). T-INTROVIS: also after New Game re-creates the quest system -- without this the
+ * intro's AddItem / RemoveAllItems / EquipItem on the player never reached the inventory. */
+static void items_quest_hook(OskQuestSys *qs) {
+    if (!qs) return;
+    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all};
+    osk_quest_sys_set_item_fns(qs, &f);
+}
 
 static u64 items_iron_fallback(u32 form) { /* G1 meshes when the ARMA rows are unavailable */
     switch (form) {
@@ -2625,10 +2670,7 @@ static void items_init(void) {
     osk_world_set_ref_state_fn(app_ref_state, NULL); /* also without quests: taken refs must disappear */
     osk_world_set_ref_candidate_fn(items_candidate, NULL);
     OskQuestSys *qs = osk_quest_app_sys();
-    if (qs) {
-        OskQuestItemFns f = {items_q_count, items_q_add, NULL};
-        osk_quest_sys_set_item_fns(qs, &f);
-    }
+    items_quest_hook(qs);
     IT.ok = 1;
     items_apply_equipment();
     items_autoloot_load();

@@ -268,6 +268,11 @@ typedef struct OskQuestItemFns {
     s32 (*count)(void *user, u32 container, u32 item);
     s32 (*add)(void *user, u32 container, u32 item, s32 count);
     void *user;
+    /* T-INTROVIS (appended, optional): Actor.EquipItem / UnequipItem (on = 1 / 0; EquipItem first adds the item when it
+     * is not carried) and ObjectReference.RemoveAllItems (transfer_to 0 = destroyed; quest items kept unless
+     * remove_quest). Return 0 = not handled (an NPC: its look is the converter's resolved outfit). */
+    int (*equip)(void *user, u32 actor, u32 item, int on);
+    int (*remove_all)(void *user, u32 container, u32 transfer_to, int remove_quest);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* I1: the player picked up / took `item` x count (story manager 'AIPL' event: R1 owner, R2 original container

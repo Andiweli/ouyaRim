@@ -52,6 +52,7 @@ typedef struct AnimSetDesc {
     const char *walk[3];
     const char *run[2];
     const char *turn_l, *turn_r;
+    u8 flying; /* T-INTROVIS: quest-directed actors of this set fly to their quest position (no navmesh / ground) */
 } AnimSetDesc;
 
 #define H "meshes/actors/character/animations/"
@@ -100,6 +101,13 @@ static const AnimSetDesc kSetDescs[] = {
     {"meshes/actors/troll/character assets/skeleton.hkx", {"meshes/actors/troll/animations/mtidle_standing.hkx", NULL, NULL},
      {"meshes/actors/troll/animations/mtwalkforward.hkx", NULL, NULL}, {"meshes/actors/troll/animations/mtrunforward.hkx", NULL},
      NULL, NULL},
+    /* T-INTROVIS: dragons (MQ101 Alduin: no set = no actor). Airborne clips: hover idle, glide / flap flight, hover turns.
+     * Actors placed in the air are not ground-snapped (the spawn / re-probe snaps only within 24 / 48 units). */
+    {"meshes/actors/dragon/character assets/skeleton.hkx",
+     {"meshes/actors/dragon/animations/mtidle_hover.hkx", "meshes/actors/dragon/animations/ground_combatidle.hkx", NULL},
+     {"meshes/actors/dragon/animations/mtforward_glide.hkx", "meshes/actors/dragon/animations/mtforwardground.hkx", NULL},
+     {"meshes/actors/dragon/animations/mtfastforward_flap.hkx", NULL},
+     "meshes/actors/dragon/animations/mtflighthoverturnleft90.hkx", "meshes/actors/dragon/animations/mtflighthoverturnright90.hkx", 1},
 };
 #undef H
 #undef C
@@ -174,6 +182,7 @@ typedef struct AnimSet {
     OskAnimClip clip[CLIP_COUNT];
     u8 have[CLIP_COUNT];
     f32 walk_speed, run_speed;  /* root-motion ground speed of the walk / run cycle (units/s, scale 1) */
+    u8 flying;                  /* T-INTROVIS: AnimSetDesc.flying */
     f32 turn_rate;              /* rad/s used when turning in place */
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
@@ -641,6 +650,7 @@ static int set_for(u64 skel_key, int load) {
     AnimSet *S = &G.sets[G.set_count++];
     memset(S, 0, sizeof *S);
     S->skel_key = skel_key;
+    S->flying = d->flying;
     u32 size = 0;
     S->mem[CLIP_COUNT] = load_payload(skel_key, &size);
     if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size) != OSK_OK ||
@@ -1559,6 +1569,43 @@ static int pick_wander(Actor *a, const OskCollisionWorld *col) {
 
 static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt);
 
+/* T-INTROVIS: MQ101 Alduin is flown by the quest (its logical position glides from the cart road down onto the Helgen
+ * tower and away). Before, the actor tried to walk there on the navmesh, failed (the goal is in the air) and was snapped
+ * forward ~500 units at a time. A flyer chases the quest position in 3D (speed grows with the gap, up to 1500 u/s),
+ * turns towards where it goes and blends hover idle -> glide by speed. Far behind (> 6000) while unseen: placed there. */
+static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
+    if (a->furn_state) furn_cancel(a);
+    if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+    a->path_n = 0;
+    a->mode = MODE_IDLE;
+    f32 dx = a->q_goal[0] - a->pos[0], dy = a->q_goal[1] - a->pos[1], dz = a->q_goal[2] - a->pos[2];
+    f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+    a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
+    if (d > 6000.f && a->hidden_t > 0.5f) { memcpy(a->pos, a->q_goal, sizeof a->pos); d = 0.f; }
+    f32 v = d * 1.5f;
+    if (v > 1500.f) v = 1500.f;
+    f32 step = v * dt;
+    if (d > 1e-3f) {
+        if (step > d) step = d;
+        a->pos[0] += dx / d * step, a->pos[1] += dy / d * step, a->pos[2] += dz / d * step;
+    }
+    if (dx * dx + dy * dy > 64.f * 64.f) {
+        f32 dh = wrap_pi(atan2f(dx, dy) - a->heading), max = 1.5f * dt;
+        a->heading = wrap_pi(a->heading + (dh > max ? max : dh < -max ? -max : dh));
+    }
+    a->speed = v;
+    a->walk_w = approach(a->walk_w, v > 80.f ? 1.f : 0.f, dt * 1.5f);
+    a->run_w = approach(a->run_w, 0.f, dt * 2.f);
+    a->turn_w = approach(a->turn_w, 0.f, dt * 4.f);
+    const OskAnimClip *wc = &S->clip[CLIP_WALK];
+    if (S->have[CLIP_WALK] && wc->duration > 0.f) {
+        a->phase += dt / wc->duration;
+        a->phase -= floorf(a->phase);
+        a->t_walk = a->phase * wc->duration;
+    }
+    a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+}
+
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
@@ -1595,6 +1642,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         a->on_terrain = 0;
         a->hidden_t = a->blocked_t = 0.f;
     } else
+    if (a->q_dir == 1 && S->flying) { /* T-INTROVIS: a dragon follows its quest position through the air */
+        fly_to_goal(a, S, dt);
+        return;
+    }
     /* T-QUEST: a quest package directs this actor: walk there (navmesh path), then stay around it */
     if (a->q_dir) {
         f32 gx = a->q_goal[0] - a->pos[0], gy = a->q_goal[1] - a->pos[1];
@@ -2203,7 +2254,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (col && (a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n && !a->furn_state &&
-            !a->combat && !a->combat_dead && a->q_dir != 2 && (a->ground_t -= dt) <= 0.f) {
+            !a->combat && !a->combat_dead && a->q_dir != 2 && !(a->q_dir == 1 && G.sets[a->set].flying) &&
+            (a->ground_t -= dt) <= 0.f) {
             /* A1 + ground fix: standing actors re-probe once a second (staggered), because the statics they stand on
              * (planks, docks, interior floors) can stream in after they were placed on the bare terrain */
             a->ground_t = 1.f;
