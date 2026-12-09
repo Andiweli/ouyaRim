@@ -104,8 +104,11 @@ enum {
     OSK_MAT_SHADER_ANIM = 1u << 25,     /* the shader property has a controller (UV scroll, colour/alpha fade, e.g.
                                            clouds, fire). Stored values are the rest state. [v1.7] The tracks the
                                            converter could map are in the mesh's OskMatAnimTable (OSK_MESH_F_MATANIM). */
-    OSK_MAT_SUBSURFACE = 1u << 26       /* [v1.8] SKIN / FACEGEN: env_mask_key = the derived subsurface + specular
+    OSK_MAT_SUBSURFACE = 1u << 26,      /* [v1.8] SKIN / FACEGEN: env_mask_key = the derived subsurface + specular
                                            texture (see "[v1.8] skin subsurface / specular" below) */
+    OSK_MAT_AT_SOLID = 1u << 27         /* RUNTIME HINT, never stored by the converter: set by the residency layer on an
+                                           OSK_MAT_ALPHA_TEST material listed in atsolid.osk (osk/atsolid.h, T-ALPHA):
+                                           its alpha test never discards, so the renderer may draw it opaque */
 };
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v

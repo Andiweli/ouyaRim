@@ -25,7 +25,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 192   /* E5 debug variants add fragment-program twins on demand */
+#define GFX_MAX_PROGRAMS 256   /* E5 debug variants and T-ALPHA depth / colour / far twins add programs on demand */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -76,7 +76,8 @@ enum {
     GFX_VL_COUNT = 11
 };
 
-enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4 };
+enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4,
+       GFX_BLEND_DEPTH_ONLY = 5 /* T-ALPHA: colour mask NONE, no blending (alpha-test depth pre-pass programs) */ };
 /* Any other NiAlphaProperty src/dst pair (0..10 each, NiAlphaProperty::AlphaFunction) as a blend id. */
 #define GFX_BLEND_NI(src, dst) (0x100 | (((src) & 0xF) << 4) | ((dst) & 0xF))
 
@@ -134,6 +135,13 @@ const char *gfx_dbg_legacy_vs(const char *vs);
 /* T-M2: instanced twin (same fragment program / layout / blend, *_inst_v vertex program) of a per-draw-block program,
  * created on first use (prewarmed with its original); -1 when the program has none. */
 int gfx_program_inst(int idx);
+/* T-ALPHA alpha-test depth pre-pass split of an alpha-tested lit program (fragment lit_at_f, no blending): *depth = the same
+ * vertex program + at_depth_f (colour mask NONE), *colour = the same vertex program + lit_f (no discard). Returns 0 (both
+ * -1) for any other program; resolved once per program. */
+int gfx_program_at_split(int idx, int *depth, int *colour);
+/* T-ALPHA distance program LOD: per-vertex lit twin of a tangent-space normal-mapped static program (litnm_v /
+ * litnm_spec_v -> lit_v, litnm_pl2_v -> lit_pl4_v, fragment -> lit_f; same layout and blend), -1 when none. */
+int gfx_program_nm_far(int idx);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
 /* T-FXANIM (osk/mesh.h v1.6, gfx/gfx_matanim.h): this frame's material block of an animated submesh (d->anim != 0):
@@ -169,6 +177,7 @@ typedef struct GfxExtraStats {
     u32 dbg_extra_draws, lodblk_lod_draws, lodblk_tris_saved; /* T-D1 */
     OskGovStats gov;         /* T-SPIKE frame-cost governor (gfx/gfx_governor.h) */
     u32 matanim_evals;       /* T-FXANIM: animated material blocks evaluated this frame */
+    u32 at_depth_draws, at_colour_draws, nm_far_draws, at_solid_draws; /* T-ALPHA */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -188,7 +197,8 @@ static inline void gfx_uniform_write(void *buf, const GfxUniform *u, const float
 }
 
 /* ---- Resources -------------------------------------------------------------------------------- */
-enum { GFX_ST_TWO_SIDED = 1, GFX_ST_NO_ZWRITE = 2, GFX_ST_NO_ZTEST = 4, GFX_ST_DECAL = 8 };
+enum { GFX_ST_TWO_SIDED = 1, GFX_ST_NO_ZWRITE = 2, GFX_ST_NO_ZTEST = 4, GFX_ST_DECAL = 8,
+       GFX_ST_DEPTH_EQUAL = 16 /* T-ALPHA colour pass after the depth pre-pass (never stored in GfxSubDraw.state) */ };
 
 typedef struct GfxSubDraw {
     const void *vb;          /* vertex stream pointer (vertex_first applied) */
@@ -214,6 +224,10 @@ typedef struct GfxSubDraw {
                                 (.env); T-CHARS2 (mesh v1.8): layer[2] = subsurface + specular (.extra) for FACEGEN /
                                 SKIN; EYE: layer[2] = env mask (.extra), layer[3] = eye cube map (.env) */
     u16 anim;                /* T-FXANIM: 1 + material animation slot (gfx_matanim_ub), 0 = static material */
+    s16 program_solid;       /* T-ALPHA: OSK_MAT_AT_SOLID (alpha test never discards): 1 + the material's program without
+                                the alpha test (osk_gfx_set_at_solid 2); 0 = not such a submesh (zero-filled records of
+                                every other create path stay off) */
+    s16 program_solid_pl;    /* 1 + its point-light variant, 0 = none */
     f32 sphere[4];           /* T-E6: object-space bounding sphere (OskSubmesh.sphere) for the per-draw point-light test;
                                 w < 0 = unknown (skinned: bind-space bounds are not world-meaningful) -> always lit */
 } GfxSubDraw;
@@ -368,6 +382,11 @@ typedef struct GfxState {
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
     u32 v3b;                  /* T-V3b submit CPU parts enabled for the run (GFX_V3B_*; ux0:data/opensk/gfx_v3b.txt) */
     u32 inst_max_tris;        /* T-M2 instancing for the run: max triangles per instance (0 = off; gfx_inst.txt) */
+    /* T-ALPHA run defaults (gfx_gxm.c switch files; osk_gfx_set_at_prepass / _at_order / _nm_lod change the live value) */
+    u8 at_prepass_def;        /* gfx_at_prepass.txt: alpha-test depth pre-pass 0 off, 1 late, 2 early (+ EQUAL colour pass) */
+    u8 at_order_def;          /* gfx_at_order.txt: alpha-test pass in coarse front-to-back distance bands */
+    f32 nm_lod_px_def;        /* gfx_nm_lod.txt: normal-mapped statics below this projected radius (px) -> lit twin */
+    u8 at_solid_def;          /* gfx_at_solid.txt: OSK_MAT_AT_SOLID submeshes drawn opaque, 1 same image, 2 material program */
 } GfxState;
 
 /* T-V3b submit CPU path (gfx_submit.c). Each part on its own bit so one file A/Bs any of them; the per-frame debug flag

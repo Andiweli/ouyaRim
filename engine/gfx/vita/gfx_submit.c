@@ -56,6 +56,10 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.lodblk_lod_draws = g_gfx_extra.lodblk_lod_draws;
     out.lodblk_tris_saved = g_gfx_extra.lodblk_tris_saved;
     out.gov = g_gfx_extra.gov;
+    out.at_depth_draws = g_gfx_extra.at_depth_draws;
+    out.at_colour_draws = g_gfx_extra.at_colour_draws;
+    out.nm_far_draws = g_gfx_extra.nm_far_draws;
+    out.at_solid_draws = g_gfx_extra.at_solid_draws;
     return &out;
 }
 
@@ -84,10 +88,70 @@ static u32 s_v3b; /* GFX_V3B_* parts active this frame */
  * mesh | submesh | LOD level so a group is adjacent after the sort) */
 static u8 s_inst[GFX_MAX_DRAWS];
 static int s_inst_on = 1; /* osk_gfx_set_instancing */
+/* T-ALPHA (gfx.h osk_gfx_set_at_prepass / _at_order / _nm_lod): live switches, per draw-list item "use the per-vertex lit
+ * twin" (normal-map program LOD), and per sorted position of the alpha-test run the depth pre-pass decision of phase 1
+ * that phase 2 (colour) repeats: mode, instanced run length, the colour twin, the run's per-instance block buffer. */
+static int s_at_prepass, s_at_order; /* pre-pass 0 off, 1 late, 2 early */
+static int s_at_solid;               /* OSK_MAT_AT_SOLID submeshes opaque: 0 off, 1 same image, 2 material program */
+static f32 s_nm_lod_px;
+static u8 s_nm[GFX_MAX_DRAWS];
+enum { GFX_AT_NONE = 0, GFX_AT_FULL = 1, GFX_AT_SPLIT = 2, GFX_AT_SPLIT_INST = 3 };
+static u8 s_at_mode[GFX_MAX_DRAWS], s_at_run[GFX_MAX_DRAWS];
+static s16 s_at_cp[GFX_MAX_DRAWS];
+static void *s_at_buf[GFX_MAX_DRAWS];
+static u16 s_state_or; /* GFX_ST_* ORed into every draw's state (the depth pre-pass colour pass) */
+/* debug flags whose program swaps / extra draws the depth pre-pass does not combine with (it is off for those frames) */
+#define GFX_AT_PREPASS_DBG_OFF                                                                                        \
+    (OSK_GFX_DBG_FLAT_FRAG | OSK_GFX_DBG_NO_DISCARD | OSK_GFX_DBG_UNLIT_FRAG | OSK_GFX_DBG_NO_NORMALMAP |              \
+     OSK_GFX_DBG_NO_SPECULAR | OSK_GFX_DBG_TERRAIN_1LAYER | OSK_GFX_DBG_VS_LEGACY | OSK_GFX_DBG_DRAW_DUP |             \
+     OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD)
 
 void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
 void osk_gfx_set_instancing(int on) { s_inst_on = on != 0; }
+void osk_gfx_set_at_prepass(int mode) { s_at_prepass = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
+void osk_gfx_set_at_order(int on) { s_at_order = on != 0; }
+void osk_gfx_set_at_solid(int mode) { s_at_solid = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
+void osk_gfx_set_nm_lod(f32 px) { s_nm_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_talpha_defaults(void) {
+    s_at_prepass = g_gfx.at_prepass_def;
+    s_at_order = g_gfx.at_order_def;
+    s_nm_lod_px = g_gfx.nm_lod_px_def;
+    s_at_solid = g_gfx.at_solid_def;
+}
+
+/* T-ALPHA: the submesh's alpha test never discards and the switch is on -> opaque pass, non-discard program */
+static inline int at_solid_on(const GfxSubDraw *d) { return s_at_solid && d->program_solid > 0; }
+
+/* Program a draw-list item draws with this frame: gfx_sub_program, then (T-ALPHA) the per-vertex lit twin when the
+ * normal-map program LOD picked it in pass A. */
+static inline int item_prog(u32 i, const GfxSubDraw *d) {
+    int p = gfx_sub_program(d, s_pl[i]);
+    if (at_solid_on(d)) { /* T-ALPHA: alpha test that never discards */
+        if (s_at_solid == 2) {
+            p = (s_pl[i] && d->program_solid_pl > 0 ? d->program_solid_pl : d->program_solid) - 1;
+        } else {
+            int dp, cp;
+            if (gfx_program_at_split(p, &dp, &cp)) p = cp;
+        }
+    }
+    if (s_nm[i]) {
+        int f = gfx_program_nm_far(p);
+        if (f >= 0) p = f;
+    }
+    return p;
+}
+
+/* T-ALPHA front-to-back bands: 16 log2 distance bands from the producer's 24-bit depth (draw.h: linear in
+ * [z_near, z_far]); band b holds distances below 128 * (2^(b+1) - 1) units. */
+static inline u32 at_band(u32 d24, f32 z_near, f32 z_range) {
+    f32 dist = z_near + (f32)d24 * (1.0f / 16777215.0f) * z_range;
+    f32 q = 1.0f + (dist > 0.0f ? dist : 0.0f) * (1.0f / 128.0f);
+    int e;
+    frexpf(q, &e); /* q in [2^(e-1), 2^e) */
+    u32 b = (u32)(e > 1 ? e - 1 : 0);
+    return b > 15u ? 15u : b;
+}
 
 /* ux0:data/opensk/gfx_governor.txt: "0" = off for the whole run, else "budget_ms [max_px [lod_max [min_px]]]" */
 static void gov_load(void) {
@@ -175,8 +239,10 @@ static void set_state(int st) {
     if (diff & GFX_ST_TWO_SIDED) sceGxmSetCullMode(c, (st & GFX_ST_TWO_SIDED) ? SCE_GXM_CULL_NONE : cull_back());
     if (diff & GFX_ST_NO_ZWRITE)
         sceGxmSetFrontDepthWriteEnable(c, (st & GFX_ST_NO_ZWRITE) ? SCE_GXM_DEPTH_WRITE_DISABLED : SCE_GXM_DEPTH_WRITE_ENABLED);
-    if (diff & GFX_ST_NO_ZTEST)
-        sceGxmSetFrontDepthFunc(c, (st & GFX_ST_NO_ZTEST) ? SCE_GXM_DEPTH_FUNC_ALWAYS : SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    if (diff & (GFX_ST_NO_ZTEST | GFX_ST_DEPTH_EQUAL))
+        sceGxmSetFrontDepthFunc(c, (st & GFX_ST_NO_ZTEST)      ? SCE_GXM_DEPTH_FUNC_ALWAYS
+                                   : (st & GFX_ST_DEPTH_EQUAL) ? SCE_GXM_DEPTH_FUNC_EQUAL
+                                                               : SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     if (diff & GFX_ST_DECAL) {
         if (st & GFX_ST_DECAL) sceGxmSetFrontDepthBias(c, -1, -1);
         else sceGxmSetFrontDepthBias(c, 0, 0);
@@ -448,7 +514,7 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         g_gfx.cur_mat_ub = NULL;
         s_frame_bound = 1;
     }
-    set_state(d->state);
+    set_state(d->state | s_state_or);
     const void *mat_ub = d->mat_ub;
     if (d->anim) mat_ub = gfx_matanim_ub(d->anim, mat_ub); /* T-FXANIM: this frame's animated copy (same for a whole
                                                              instanced run: one mesh + submesh, one clock) */
@@ -533,8 +599,15 @@ static inline void copy_block(f32 *dst, const f32 *src, u32 nvec) {
  * [+ uBones palette]. Each call reserves a new buffer (one per sceGxmDraw). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
                                  const OskFrameView *view, const f32 *blk) {
-    void *vb;
-    sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb);
+    void *vb = NULL;
+    if (sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb) < 0 || !vb) {
+        /* a program without a vertex default uniform buffer reached a per-draw path (never write through NULL) */
+        static u32 s_logged;
+        if (s_logged++ < 4)
+            GFX_LOGE("draw: no vertex default uniform buffer for %s + %s (layout %d blend %d), draw skipped uniforms",
+                     p->vname, p->fname, (int)p->layout, (int)p->blend);
+        return;
+    }
     if (p->draw.param) {
         u32 nvec = p->draw.comps / 4u;
         if (nvec > OSK_D_COUNT_EYE) nvec = OSK_D_COUNT_EYE;
@@ -666,7 +739,7 @@ static u32 inst_run(const OskDrawList *list, const u64 *keys, const u16 *order, 
 /* One sceGxmDrawInstanced for the r items at ord[0..r): same submesh / LOD range / state as a separate draw of ord[0];
  * the per-instance stream holds each item's cached T-V3 block (built in pass B with its own world / governor scale).
  * Returns 0 (nothing drawn: the caller draws the items separately) when the frame ring cannot take the blocks. */
-static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, const OskShFrame *frame_ub) {
+static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, const OskShFrame *frame_ub, void **buf_io) {
     const u32 i0 = ord[0];
     const OskDrawItem *it = &list->items[i0];
     const GfxMeshObj *m = s_mesh_of[i0];
@@ -684,10 +757,14 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
         ib = m->lod_ib + rg->index_first;
         ic = rg->index_count;
     }
-    if (OSK_ALIGN_UP(g_gfx.ring_used, 16) + bytes + GFX_INST_RING_RESERVE > g_gfx.ring_seg_size) return 0;
-    f32 *buf = (f32 *)gfx_frame_alloc(bytes, 16);
-    if (!buf) return 0;
-    for (u32 j = 0; j < r; j++) copy_block(buf + j * rows * 4u, s_blk[s_blk_of[ord[j]] - 1], rows);
+    f32 *buf = buf_io ? (f32 *)*buf_io : NULL; /* T-ALPHA colour pass: the depth pass's instance blocks */
+    if (!buf) {
+        if (OSK_ALIGN_UP(g_gfx.ring_used, 16) + bytes + GFX_INST_RING_RESERVE > g_gfx.ring_seg_size) return 0;
+        buf = (f32 *)gfx_frame_alloc(bytes, 16);
+        if (!buf) return 0;
+        for (u32 j = 0; j < r; j++) copy_block(buf + j * rows * 4u, s_blk[s_blk_of[ord[j]] - 1], rows);
+        if (buf_io) *buf_io = buf;
+    }
     SceGxmContext *ctx = g_gfx.ctx;
     abi_bind(d, tw, frame_ub, NULL); /* tinted draws are never instanced */
     sceGxmSetVertexStream(ctx, 0, d->vb);
@@ -745,6 +822,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     const f32 lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
     const int pf = (s_v3b & GFX_V3B_PREFETCH) != 0;
     const int lodcpu = (s_v3b & GFX_V3B_LOD_CPU) != 0;
+    const f32 nm_px = s_nm_lod_px; /* T-ALPHA normal-map program LOD */
     for (u32 i = 0; i < n; i++) {
         const OskDrawItem *it = &list->items[i];
         if (pf) { /* T-V3b: the item 8 ahead, the mesh slot / world / LOD-cache slot 4 ahead, the submesh 2 ahead */
@@ -770,17 +848,23 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         s_scale[i] = 255;
         s_mesh_of[i] = NULL;
         s_sub_of[i] = NULL;
+        s_nm[i] = 0;
         GfxMeshObj *m = gfx_mesh_fast(it->mesh);
         if (!m || it->submesh >= m->sub_count) continue;
         const GfxSubDraw *d = &m->subs[it->submesh];
         s_mesh_of[i] = m;
         s_sub_of[i] = d;
         u32 tris = d->index_count / 3;
+        if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
         int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones &&
                    !d->vb2;
         int want_lod = mesh_lod && m->lod_levels && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
-        if (want_lod || elig) {
+        /* T-ALPHA: static normal-mapped draws (programs with a per-vertex lit twin) below nm_px projected radius */
+        int want_nm = nm_px > 0.0f && pass == OSK_PASS_OPAQUE && !it->bones && !d->vb2 && d->program >= 0 &&
+                      gfx_program_nm_far(at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program) >= 0;
+        if (want_lod || elig || want_nm) {
             f32 k = osk_meshlod_k(it->world, m->sphere, view->cam_pos, proj_scale);
+            if (want_nm) s_nm[i] = m->sphere[3] * k < nm_px;
             if (want_lod) {
                 u32 lv = draw_mesh_lod(it, m, k, lod_px);
                 s_lod[i] = (u8)lv;
@@ -804,6 +888,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                                  !(dbg_b & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD))
                              ? g_gfx.inst_max_tris
                              : 0u;
+    /* T-ALPHA front-to-back bands for the alpha-test pass (state-sorted keys only) */
+    const int at_bands = s_at_order && rekey && !legacy;
+    const f32 z_range = view->z_far > view->z_near ? view->z_far - view->z_near : 1.0f;
     const f32 *blk_world = NULL;
     OskGpuMesh blk_mesh = 0;
     u32 blk_scale = 0, nblk = 0;
@@ -822,10 +909,14 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         }
         const GfxMeshObj *m = s_mesh_of[i];
         const GfxSubDraw *d = s_sub_of[i];
+        if (pass == OSK_PASS_ALPHA_TEST && d && at_solid_on(d)) { /* T-ALPHA: into the opaque pass */
+            pass = OSK_PASS_OPAQUE;
+            key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_OPAQUE << OSK_SORT_PASS_SHIFT);
+        }
         s_pl[i] = 0;
         if (npl && d && d->program_pl >= 0) s_pl[i] = (u8)(pl_framewide || draw_point_lit(it, d, view, npl));
         if (rekey && pass < OSK_PASS_SKY && d) {
-            int prog = gfx_sub_program(d, s_pl[i]);
+            int prog = item_prog(i, d);
             u64 hi = ((u64)pass << 60) | ((u64)((u32)prog & 0x7Fu) << 53) | ((u64)(d->diffuse & 0x1FFFu) << 40);
             if (legacy) {
                 key = hi | ((u64)(it->mesh & 0xFFFFu) << 24) | (key & 0xFFFFFFu);
@@ -833,6 +924,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 u32 l34 = (d->layer[2] & 0x1FFFu) * 0x9E37u ^ (d->layer[3] & 0x1FFFu);
                 key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 27) | ((u64)(d->layer[1] & 0x1FFFu) << 14) |
                       (u64)((l34 ^ (l34 >> 14)) & 0x3FFFu);
+            } else if (at_bands && pass == OSK_PASS_ALPHA_TEST) {
+                /* T-ALPHA: pass(4) | band(4) | program(7) | diffuse(13) | material group(12) | producer depth(24) */
+                u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x800u | (it->mesh & 0x7FFu));
+                u32 band = at_band((u32)(key & 0xFFFFFFu), view->z_near, z_range);
+                key = ((u64)pass << 60) | ((u64)band << 56) | ((u64)((u32)prog & 0x7Fu) << 49) |
+                      ((u64)(d->diffuse & 0x1FFFu) << 36) | ((u64)(grp & 0xFFFu) << 24) | (key & 0xFFFFFFu);
             } else {
                 u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x2000u | (it->mesh & 0x1FFFu));
                 key = hi | ((u64)(grp & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
@@ -841,7 +938,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         /* T-V3b: the draw's per-draw block, built once per (world, mesh, scale) run (a ref's submeshes are adjacent in
          * producer order and share it); same program choice as the draw loop */
         if (blk_cache && d && d->program >= 0 && d->index_count && d->mat_ub && s_tris[i] && it->pass != OSK_PASS_SKY) {
-            int prog = gfx_sub_program(d, s_pl[i]);
+            int prog = item_prog(i, d);
             const GfxProgram *p = gfx_program(prog);
             if (p->abi && dbg_b) p = (p->dbg_skip & dbg_b) ? NULL : gfx_program(gfx_dbg_program(prog));
             if (p && p->abi && p->draw.param) {
@@ -869,8 +966,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
          * mesh index | submesh | LOD level, so a group's items are adjacent after the sort */
         if (inst_max && s_blk_of[i] && s_tris[i] <= inst_max && !d->vb2 && !it->bones && !it->tint[3] && it->submesh < 256u &&
             (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
-            int prog = gfx_sub_program(d, s_pl[i]);
-            if ((!dbg_b || gfx_dbg_program(prog) == prog) && gfx_program_inst(prog) >= 0) {
+            int prog = item_prog(i, d);
+            /* skip variants (E5 SKIP_*) must reach the draw loop's skip test: instanced runs bypass it (fixed by T-ALPHA;
+             * before, matrix *_off variants still drew instanced items of the skipped category) */
+            if ((!dbg_b || (gfx_dbg_program(prog) == prog && !(gfx_program(prog)->dbg_skip & dbg_b))) &&
+                gfx_program_inst(prog) >= 0) {
                 key = (key & ~(u64)0xFFFFFFu) | ((u64)((((it->mesh & 0xFFFFFu) - 1u) & 0x1FFFu)) << 11) |
                       ((u64)it->submesh << 3) | (u64)(s_lod[i] & 7u);
                 s_inst[i] = 1;
@@ -925,163 +1025,242 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     u64 chunk_t0 = t_draw;
     const u64 *skeys = s_keys[sorted];
     u32 chunk_k = 31; /* T-M2: instanced runs advance k by more than one */
+    /* T-ALPHA alpha-test depth pre-pass: the sorted alpha-test run [at_a, at_b) is walked twice. Phase 1 draws only the
+     * splittable items (lit_at_f, depth writes on) with their depth twin (same vertex program + at_depth_f, colour mask
+     * NONE) and records each decision; phase 2 repeats exactly those draws with the colour twin (lit_f, no discard) at
+     * depth EQUAL without depth writes, and draws the other alpha-test items normally. Mode 1 (late): phase 1 right
+     * after the opaque + terrain passes. Mode 2 (early): phase 1 before every other draw, so opaque and terrain
+     * fragments behind solid foliage are removed by HSR instead of being shaded when punch-through flushes the tile. */
+    u32 at_a = n, at_b = n;
+    if (s_at_prepass && frame_ub && !(dbg & GFX_AT_PREPASS_DBG_OFF)) {
+        u32 a = 0;
+        while (a < n && (u32)(skeys[a] >> OSK_SORT_PASS_SHIFT) < OSK_PASS_ALPHA_TEST) a++;
+        u32 b = a;
+        while (b < n && (u32)(skeys[b] >> OSK_SORT_PASS_SHIFT) == OSK_PASS_ALPHA_TEST) b++;
+        if (b > a) { at_a = a; at_b = b; }
+    }
+    struct { u32 a, b, ph; } seg[4];
+    u32 nseg = 0;
+#define GFX_SEG(A, B, P) do { seg[nseg].a = (A); seg[nseg].b = (B); seg[nseg].ph = (P); nseg++; } while (0)
+    if (at_a < at_b && s_at_prepass == 2) {
+        GFX_SEG(at_a, at_b, 1); GFX_SEG(0, at_a, 0); GFX_SEG(at_a, at_b, 2); GFX_SEG(at_b, n, 0);
+    } else if (at_a < at_b) {
+        GFX_SEG(0, at_a, 0); GFX_SEG(at_a, at_b, 1); GFX_SEG(at_a, at_b, 2); GFX_SEG(at_b, n, 0);
+    } else {
+        GFX_SEG(0, n, 0);
+    }
+#undef GFX_SEG
+    s_state_or = 0;
 
-    for (u32 k = 0; k < n; k++) {
-        if (k >= chunk_k) {
-            chunk_k = k + 32u;
-            u64 now = gfx_time_us();
-            u32 cu = (u32)(now - chunk_t0);
-            u32 done = osk_gfx_completed_frame();
-            if (cu > g_gfx_extra_building.max_chunk_us) g_gfx_extra_building.max_chunk_us = cu;
-            if (cu > 1000u) {
-                g_gfx_extra_building.stall_us += cu;
-                g_gfx_extra_building.stall_chunks++;
-                if (done != chunk_done0) g_gfx_extra_building.stall_gpu_done++;
-            }
-            chunk_t0 = now;
-            chunk_done0 = done;
-        }
-        const u32 ii = order[k];
-        if (pf && k + 3 < n) { /* T-V3b: item, submesh record and cached block of the draw 3 ahead */
-            const u32 ia = order[k + 3];
-            __builtin_prefetch(&list->items[ia]);
-            const u8 *sd = (const u8 *)s_sub_of[ia];
-            if (sd) { __builtin_prefetch(sd); __builtin_prefetch(sd + 32); __builtin_prefetch(sd + 64); }
-            if (s_blk_of[ia]) {
-                const u8 *b = (const u8 *)s_blk[s_blk_of[ia] - 1];
-                __builtin_prefetch(b); __builtin_prefetch(b + 32); __builtin_prefetch(b + 64); __builtin_prefetch(b + 96);
-                __builtin_prefetch(b + 128);
-            }
-        }
-        const OskDrawItem *it = &list->items[ii];
-        GfxMeshObj *m = s_mesh_of[ii]; /* pass A lookup */
-        const GfxSubDraw *d = s_sub_of[ii];
-        if (!m || !d) continue;
-        if (d->program < 0 || !d->index_count) continue;
-        GfxProgram *p = gfx_program(d->program);
-        if (p->abi) {
-            int pl = s_pl[ii];
-            int prog = gfx_sub_program(d, pl);
-            if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
-            if (s_inst[ii] && k + 1 < n) { /* T-M2: a run of >= 2 candidates -> one instanced draw */
-                u32 r = inst_run(list, skeys, order, k, n);
-                if (r >= 2 && inst_draw(list, order + k, r, prog, frame_ub)) { k += r - 1; continue; }
-            }
-            GfxSubDraw lod_d;
-            u32 lod = s_lod[ii];
-            if (lod) { /* T-E6 [v1.5]: same vertices/material, the level's index range */
-                const OskMeshLodRange *rg = &(lodcpu ? m->lod_ranges : m->lod_ranges_gpu)[(lod - 1) * m->sub_count + it->submesh];
-                if (!rg->index_count) { g_gfx_extra_building.mesh_lod_tris_saved += d->index_count / 3; continue; }
-                lod_d = *d;
-                lod_d.ib = m->lod_ib + rg->index_first;
-                lod_d.index_count = rg->index_count;
-                g_gfx_extra_building.mesh_lod_draws[lod - 1]++;
-                g_gfx_extra_building.mesh_lod_tris_saved += (d->index_count - rg->index_count) / 3;
-                if (it->lod) { /* T-D1: distant LOD block at a per-mesh LOD level (meshes_lodblk.osk) */
-                    g_gfx_extra_building.lodblk_lod_draws++;
-                    g_gfx_extra_building.lodblk_tris_saved += (d->index_count - rg->index_count) / 3;
+    for (u32 si = 0; si < nseg; si++) {
+        const u32 at_phase = seg[si].ph;
+        chunk_k = seg[si].a + 31u;
+        for (u32 k = seg[si].a; k < seg[si].b; k++) {
+            if (k >= chunk_k) {
+                chunk_k = k + 32u;
+                u64 now = gfx_time_us();
+                u32 cu = (u32)(now - chunk_t0);
+                u32 done = osk_gfx_completed_frame();
+                if (cu > g_gfx_extra_building.max_chunk_us) g_gfx_extra_building.max_chunk_us = cu;
+                if (cu > 1000u) {
+                    g_gfx_extra_building.stall_us += cu;
+                    g_gfx_extra_building.stall_chunks++;
+                    if (done != chunk_done0) g_gfx_extra_building.stall_gpu_done++;
                 }
-                d = &lod_d;
+                chunk_t0 = now;
+                chunk_done0 = done;
             }
-            if (!frame_ub || !d->mat_ub) continue;
-            if (dbg) {
-                if (gfx_program(prog)->dbg_skip & dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
-                prog = gfx_dbg_program(prog);
-            }
-            if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
-            u8 gsc = s_scale[ii];
-            const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL; /* T-V3b (built with the shrunk world) */
-            if (gsc < 255 && !blk) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
-                OskDrawItem sit = *it;
-                f32 sw[12];
-                osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
-                sit.world = sw;
-                abi_draw(&sit, m, d, prog, view, frame_ub, NULL);
-            } else {
-                abi_draw(it, m, d, prog, view, frame_ub, blk);
-            }
-            if (d->vb2) g_gfx_extra_building.terrain_draws++;
-            if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
-            continue;
-        }
-        if (dbg && (p->dbg_skip & dbg)) { g_gfx_extra_building.dbg_skipped++; continue; }
-        gfx_set_program(d->program);
-        set_state(d->state);
-        if (p->sampler_diffuse >= 0) set_texture(p->sampler_diffuse, gfx_texture_get(d->diffuse));
-        if (p->sampler_normal >= 0) set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
-
-        /* MVP (+ dequantisation folded in when the program has no uPosScale), recomputed only when the
-         * object or program family changes. */
-        const f32 *W = it->world ? it->world : k_identity34;
-        if (W != last_world || m != last_mesh || p->fold_dequant != last_fold) {
-            float w2[12];
-            memcpy(w2, W, sizeof w2);
-            if (p->fold_dequant) {
-                for (int r = 0; r < 3; r++) {
-                    const float *row = &W[r * 4];
-                    w2[r * 4 + 0] = row[0] * m->pos_scale[0];
-                    w2[r * 4 + 1] = row[1] * m->pos_scale[1];
-                    w2[r * 4 + 2] = row[2] * m->pos_scale[2];
-                    w2[r * 4 + 3] = row[3] + row[0] * m->pos_bias[0] + row[1] * m->pos_bias[1] + row[2] * m->pos_bias[2];
+            const u32 ii = order[k];
+            if (pf && k + 3 < n) { /* T-V3b: item, submesh record and cached block of the draw 3 ahead */
+                const u32 ia = order[k + 3];
+                __builtin_prefetch(&list->items[ia]);
+                const u8 *sd = (const u8 *)s_sub_of[ia];
+                if (sd) { __builtin_prefetch(sd); __builtin_prefetch(sd + 32); __builtin_prefetch(sd + 64); }
+                if (s_blk_of[ia]) {
+                    const u8 *b = (const u8 *)s_blk[s_blk_of[ia] - 1];
+                    __builtin_prefetch(b); __builtin_prefetch(b + 32); __builtin_prefetch(b + 64); __builtin_prefetch(b + 96);
+                    __builtin_prefetch(b + 128);
                 }
             }
-            mul44_34(mvp, vp, w2);
-            /* object-space sun direction: R^T * L (rotation part of W, renormalised) */
-            float lx = W[0] * sun_dir[0] + W[4] * sun_dir[1] + W[8] * sun_dir[2];
-            float ly = W[1] * sun_dir[0] + W[5] * sun_dir[1] + W[9] * sun_dir[2];
-            float lz = W[2] * sun_dir[0] + W[6] * sun_dir[1] + W[10] * sun_dir[2];
-            float len2 = lx * lx + ly * ly + lz * lz;
-            float inv = len2 > 1e-12f ? 1.0f / sqrtf(len2) : 0.0f;
-            sun_obj[0] = lx * inv; sun_obj[1] = ly * inv; sun_obj[2] = lz * inv; sun_obj[3] = 0;
-            last_world = W;
-            last_mesh = m;
-            last_fold = p->fold_dequant;
-        }
+            const OskDrawItem *it = &list->items[ii];
+            GfxMeshObj *m = s_mesh_of[ii]; /* pass A lookup */
+            const GfxSubDraw *d = s_sub_of[ii];
+            int at_split = 0; /* T-ALPHA: this draw is the EQUAL colour repeat of a phase-1 depth draw */
+            if (at_phase == 1) { /* phase 1 decision of this position (default: drawn normally in phase 2, one item) */
+                s_at_mode[k] = GFX_AT_FULL;
+                s_at_run[k] = 1;
+            } else if (at_phase == 2) { /* split draws of phase 1 at the same positions / instanced runs, the rest as usual */
+                const u32 md = s_at_mode[k];
+                if (md == GFX_AT_SPLIT_INST) {
+                    const u32 r = s_at_run[k];
+                    s_state_or = GFX_ST_DEPTH_EQUAL | GFX_ST_NO_ZWRITE;
+                    if (inst_draw(list, order + k, r, s_at_cp[k], frame_ub, &s_at_buf[k])) g_gfx_extra_building.at_colour_draws++;
+                    s_state_or = 0;
+                    k += r - 1;
+                    continue;
+                }
+                at_split = md == GFX_AT_SPLIT;
+            }
+            if (!m || !d) continue;
+            if (d->program < 0 || !d->index_count) continue;
+            GfxProgram *p = gfx_program(d->program);
+            if (p->abi) {
+                int pl = s_pl[ii];
+                int prog = item_prog(ii, d);
+                if (s_nm[ii] && at_phase == 0) g_gfx_extra_building.nm_far_draws++;
+                if (at_solid_on(d)) g_gfx_extra_building.at_solid_draws++;
+                if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
+                if (at_phase == 1) {
+                    int dp, cp;
+                    if (d->state & GFX_ST_NO_ZWRITE || (dbg && (gfx_program(prog)->dbg_skip & dbg)) ||
+                        !gfx_program_at_split(prog, &dp, &cp))
+                        continue; /* GFX_AT_FULL: drawn as usual in phase 2 */
+                    s_at_mode[k] = GFX_AT_SPLIT;
+                    s_at_cp[k] = (s16)cp;
+                    prog = dp;
+                } else if (at_split) {
+                    prog = s_at_cp[k];
+                }
+                if (s_inst[ii] && k + 1 < n && !at_split) { /* T-M2: a run of >= 2 candidates -> one instanced draw */
+                    u32 r = inst_run(list, skeys, order, k, n);
+                    if (at_phase == 1 && s_at_mode[k] == GFX_AT_SPLIT) {
+                        /* T-ALPHA: instanced in both phases or in neither (instanced and separate vertex programs need not
+                         * give bit-identical positions); phase 2 reuses this run's instance blocks */
+                        void *buf = NULL;
+                        if (r >= 2 && gfx_program_inst(s_at_cp[k]) >= 0 && inst_draw(list, order + k, r, prog, frame_ub, &buf)) {
+                            s_at_mode[k] = GFX_AT_SPLIT_INST;
+                            s_at_run[k] = (u8)r;
+                            s_at_buf[k] = buf;
+                            g_gfx_extra_building.at_depth_draws++;
+                            k += r - 1;
+                            continue;
+                        }
+                    } else if (r >= 2 && inst_draw(list, order + k, r, prog, frame_ub, NULL)) {
+                        k += r - 1;
+                        continue;
+                    }
+                }
+                GfxSubDraw lod_d;
+                u32 lod = s_lod[ii];
+                if (lod) { /* T-E6 [v1.5]: same vertices/material, the level's index range */
+                    const OskMeshLodRange *rg = &(lodcpu ? m->lod_ranges : m->lod_ranges_gpu)[(lod - 1) * m->sub_count + it->submesh];
+                    if (!rg->index_count) { g_gfx_extra_building.mesh_lod_tris_saved += d->index_count / 3; continue; }
+                    lod_d = *d;
+                    lod_d.ib = m->lod_ib + rg->index_first;
+                    lod_d.index_count = rg->index_count;
+                    g_gfx_extra_building.mesh_lod_draws[lod - 1]++;
+                    g_gfx_extra_building.mesh_lod_tris_saved += (d->index_count - rg->index_count) / 3;
+                    if (it->lod) { /* T-D1: distant LOD block at a per-mesh LOD level (meshes_lodblk.osk) */
+                        g_gfx_extra_building.lodblk_lod_draws++;
+                        g_gfx_extra_building.lodblk_tris_saved += (d->index_count - rg->index_count) / 3;
+                    }
+                    d = &lod_d;
+                }
+                if (!frame_ub || !d->mat_ub) continue;
+                if (dbg) {
+                    if (gfx_program(prog)->dbg_skip & dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+                    prog = gfx_dbg_program(prog);
+                }
+                if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
+                if (at_phase == 1) g_gfx_extra_building.at_depth_draws++;
+                else if (at_split) g_gfx_extra_building.at_colour_draws++;
+                if (at_split) s_state_or = GFX_ST_DEPTH_EQUAL | GFX_ST_NO_ZWRITE;
+                u8 gsc = s_scale[ii];
+                const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL; /* T-V3b (built with the shrunk world) */
+                if (gsc < 255 && !blk) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
+                    OskDrawItem sit = *it;
+                    f32 sw[12];
+                    osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
+                    sit.world = sw;
+                    abi_draw(&sit, m, d, prog, view, frame_ub, NULL);
+                } else {
+                    abi_draw(it, m, d, prog, view, frame_ub, blk);
+                }
+                s_state_or = 0;
+                if (d->vb2) g_gfx_extra_building.terrain_draws++;
+                if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
+                continue;
+            }
+            if (at_phase == 1) continue; /* T-ALPHA: non-ABI (bring-up) items draw in phase 2 */
+            if (dbg && (p->dbg_skip & dbg)) { g_gfx_extra_building.dbg_skipped++; continue; }
+            gfx_set_program(d->program);
+            set_state(d->state);
+            if (p->sampler_diffuse >= 0) set_texture(p->sampler_diffuse, gfx_texture_get(d->diffuse));
+            if (p->sampler_normal >= 0) set_texture(p->sampler_normal, gfx_normal_texture_get(d->normal));
 
-        if (p->has_vdefault) {
-            void *vb;
-            sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
-            gfx_uniform_write(vb, &p->vu[GFX_UV_MVP], mvp, 16);
-            if (p->vu[GFX_UV_SUN_DIR_OBJ].param) gfx_uniform_write(vb, &p->vu[GFX_UV_SUN_DIR_OBJ], sun_obj, 4);
-            if (p->vu[GFX_UV_SUN_COLOR].param) gfx_uniform_write(vb, &p->vu[GFX_UV_SUN_COLOR], sun_color, 4);
-            if (p->vu[GFX_UV_AMBIENT].param) gfx_uniform_write(vb, &p->vu[GFX_UV_AMBIENT], ambient, 4);
-            if (p->vu[GFX_UV_FOG_PARAMS].param) gfx_uniform_write(vb, &p->vu[GFX_UV_FOG_PARAMS], fog_params, 4);
-            if (p->vu[GFX_UV_WORLD].param) {
-                float w16[16];
-                memcpy(w16, W, 12 * sizeof(float));
-                w16[12] = w16[13] = w16[14] = 0; w16[15] = 1;
-                gfx_uniform_write(vb, &p->vu[GFX_UV_WORLD], w16, p->vu[GFX_UV_WORLD].comps >= 16 ? 16 : 12);
+            /* MVP (+ dequantisation folded in when the program has no uPosScale), recomputed only when the
+             * object or program family changes. */
+            const f32 *W = it->world ? it->world : k_identity34;
+            if (W != last_world || m != last_mesh || p->fold_dequant != last_fold) {
+                float w2[12];
+                memcpy(w2, W, sizeof w2);
+                if (p->fold_dequant) {
+                    for (int r = 0; r < 3; r++) {
+                        const float *row = &W[r * 4];
+                        w2[r * 4 + 0] = row[0] * m->pos_scale[0];
+                        w2[r * 4 + 1] = row[1] * m->pos_scale[1];
+                        w2[r * 4 + 2] = row[2] * m->pos_scale[2];
+                        w2[r * 4 + 3] = row[3] + row[0] * m->pos_bias[0] + row[1] * m->pos_bias[1] + row[2] * m->pos_bias[2];
+                    }
+                }
+                mul44_34(mvp, vp, w2);
+                /* object-space sun direction: R^T * L (rotation part of W, renormalised) */
+                float lx = W[0] * sun_dir[0] + W[4] * sun_dir[1] + W[8] * sun_dir[2];
+                float ly = W[1] * sun_dir[0] + W[5] * sun_dir[1] + W[9] * sun_dir[2];
+                float lz = W[2] * sun_dir[0] + W[6] * sun_dir[1] + W[10] * sun_dir[2];
+                float len2 = lx * lx + ly * ly + lz * lz;
+                float inv = len2 > 1e-12f ? 1.0f / sqrtf(len2) : 0.0f;
+                sun_obj[0] = lx * inv; sun_obj[1] = ly * inv; sun_obj[2] = lz * inv; sun_obj[3] = 0;
+                last_world = W;
+                last_mesh = m;
+                last_fold = p->fold_dequant;
             }
-            if (p->vu[GFX_UV_POS_SCALE].param) {
-                float s4[4] = {m->pos_scale[0], m->pos_scale[1], m->pos_scale[2], 0};
-                float b4[4] = {m->pos_bias[0], m->pos_bias[1], m->pos_bias[2], 0};
-                gfx_uniform_write(vb, &p->vu[GFX_UV_POS_SCALE], s4, p->vu[GFX_UV_POS_SCALE].comps >= 4 ? 4 : 3);
-                gfx_uniform_write(vb, &p->vu[GFX_UV_POS_BIAS], b4, p->vu[GFX_UV_POS_BIAS].comps >= 4 ? 4 : 3);
-            }
-            if (p->vu[GFX_UV_SUN_DIR].param) gfx_uniform_write(vb, &p->vu[GFX_UV_SUN_DIR], sun_dir, 4);
-            if (p->vu[GFX_UV_CAM_POS].param) gfx_uniform_write(vb, &p->vu[GFX_UV_CAM_POS], cam_pos, 4);
-            if (p->vu[GFX_UV_UV_XFORM].param) gfx_uniform_write(vb, &p->vu[GFX_UV_UV_XFORM], m->uv_xform, 4);
-            if (p->vu[GFX_UV_EXTRA].param) {
-                /* bench: per-draw payload of comps floats (tiny values so geometry is unaffected) */
-                float extra[64];
-                u32 c = p->vu[GFX_UV_EXTRA].comps > 64 ? 64 : p->vu[GFX_UV_EXTRA].comps;
-                for (u32 i = 0; i < c; i++) extra[i] = (float)(k & 7) * 1e-7f;
-                gfx_uniform_write(vb, &p->vu[GFX_UV_EXTRA], extra, c);
-            }
-        }
-        if (p->has_fdefault && (s_frag_dirty || d->alpha_ref != s_cur_alpha_ref)) {
-            void *fb;
-            sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb);
-            gfx_uniform_write(fb, &p->fu[GFX_UF_FOG_COLOR], fog_color, 4);
-            if (p->fu[GFX_UF_ALPHA_REF].param) gfx_uniform_write(fb, &p->fu[GFX_UF_ALPHA_REF], &d->alpha_ref, 1);
-            s_frag_dirty = 0;
-            s_cur_alpha_ref = d->alpha_ref;
-        }
 
-        sceGxmSetVertexStream(ctx, 0, d->vb);
-        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
-        st->draw_calls++;
-        st->triangles += d->index_count / 3;
+            if (p->has_vdefault) {
+                void *vb;
+                sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb);
+                gfx_uniform_write(vb, &p->vu[GFX_UV_MVP], mvp, 16);
+                if (p->vu[GFX_UV_SUN_DIR_OBJ].param) gfx_uniform_write(vb, &p->vu[GFX_UV_SUN_DIR_OBJ], sun_obj, 4);
+                if (p->vu[GFX_UV_SUN_COLOR].param) gfx_uniform_write(vb, &p->vu[GFX_UV_SUN_COLOR], sun_color, 4);
+                if (p->vu[GFX_UV_AMBIENT].param) gfx_uniform_write(vb, &p->vu[GFX_UV_AMBIENT], ambient, 4);
+                if (p->vu[GFX_UV_FOG_PARAMS].param) gfx_uniform_write(vb, &p->vu[GFX_UV_FOG_PARAMS], fog_params, 4);
+                if (p->vu[GFX_UV_WORLD].param) {
+                    float w16[16];
+                    memcpy(w16, W, 12 * sizeof(float));
+                    w16[12] = w16[13] = w16[14] = 0; w16[15] = 1;
+                    gfx_uniform_write(vb, &p->vu[GFX_UV_WORLD], w16, p->vu[GFX_UV_WORLD].comps >= 16 ? 16 : 12);
+                }
+                if (p->vu[GFX_UV_POS_SCALE].param) {
+                    float s4[4] = {m->pos_scale[0], m->pos_scale[1], m->pos_scale[2], 0};
+                    float b4[4] = {m->pos_bias[0], m->pos_bias[1], m->pos_bias[2], 0};
+                    gfx_uniform_write(vb, &p->vu[GFX_UV_POS_SCALE], s4, p->vu[GFX_UV_POS_SCALE].comps >= 4 ? 4 : 3);
+                    gfx_uniform_write(vb, &p->vu[GFX_UV_POS_BIAS], b4, p->vu[GFX_UV_POS_BIAS].comps >= 4 ? 4 : 3);
+                }
+                if (p->vu[GFX_UV_SUN_DIR].param) gfx_uniform_write(vb, &p->vu[GFX_UV_SUN_DIR], sun_dir, 4);
+                if (p->vu[GFX_UV_CAM_POS].param) gfx_uniform_write(vb, &p->vu[GFX_UV_CAM_POS], cam_pos, 4);
+                if (p->vu[GFX_UV_UV_XFORM].param) gfx_uniform_write(vb, &p->vu[GFX_UV_UV_XFORM], m->uv_xform, 4);
+                if (p->vu[GFX_UV_EXTRA].param) {
+                    /* bench: per-draw payload of comps floats (tiny values so geometry is unaffected) */
+                    float extra[64];
+                    u32 c = p->vu[GFX_UV_EXTRA].comps > 64 ? 64 : p->vu[GFX_UV_EXTRA].comps;
+                    for (u32 i = 0; i < c; i++) extra[i] = (float)(k & 7) * 1e-7f;
+                    gfx_uniform_write(vb, &p->vu[GFX_UV_EXTRA], extra, c);
+                }
+            }
+            if (p->has_fdefault && (s_frag_dirty || d->alpha_ref != s_cur_alpha_ref)) {
+                void *fb;
+                sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb);
+                gfx_uniform_write(fb, &p->fu[GFX_UF_FOG_COLOR], fog_color, 4);
+                if (p->fu[GFX_UF_ALPHA_REF].param) gfx_uniform_write(fb, &p->fu[GFX_UF_ALPHA_REF], &d->alpha_ref, 1);
+                s_frag_dirty = 0;
+                s_cur_alpha_ref = d->alpha_ref;
+            }
+
+            sceGxmSetVertexStream(ctx, 0, d->vb);
+            sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
+            st->draw_calls++;
+            st->triangles += d->index_count / 3;
+        }
     }
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
     g_gfx_extra_building.draw_us += (u32)(gfx_time_us() - t_draw);

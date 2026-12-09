@@ -1,0 +1,16 @@
+/* at_depth_f.cg - T-ALPHA alpha-test depth pre-pass (gfx_submit.c, gfx_at_prepass.txt). Same coverage test as
+ * lit_at_f (diffuse alpha * vertex opacity vs the material alpha ref, NiAlphaProperty GREATER) and nothing else: no
+ * lighting, fog or grade. Paired with the draw's own vertex program (bit-identical positions) and created with colour
+ * mask NONE (GFX_BLEND_DEPTH_ONLY), so it only writes depth. The colour pass then draws the same geometry with the
+ * opaque twin (lit_f, no discard) at depth EQUAL: one lit fragment per visible pixel, and no punch-through shading of
+ * hidden foliage layers. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    half4 d = (half4)tex2D(uDiffuse, vUV);
+    half a = d.a * vLight.a;
+    if (a <= (half)uMat[OSK_M_PARAMS].x)
+        discard;
+    return half4(0.0, 0.0, 0.0, a);
+}

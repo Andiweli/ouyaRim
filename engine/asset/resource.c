@@ -10,6 +10,7 @@
 #include "asset/stream.h"
 #include "common/draw.h"
 #include <osk/hash.h>
+#include <osk/atsolid.h>
 #include <osk/textail.h>
 #include <osk/world.h>
 
@@ -98,6 +99,10 @@ typedef struct ResState {
     const OskTexTailEntry *tail_ents;
     const u8 *tail_data;
     u32 tail_count;
+    /* T-ALPHA "alpha test never discards" sidecar (osk/atsolid.h) */
+    void *at_mem;
+    const OskAtSolidEntry *at_ents;
+    u32 at_count;
     u32 downgrade_frame;
     u32 lru_head[OSK_RES_TYPE_COUNT], lru_tail[OSK_RES_TYPE_COUNT];
     OskTextureHeader *tex_headers;
@@ -625,6 +630,36 @@ static u8 pass_for(u32 flags) {
     return OSK_PASS_OPAQUE;
 }
 
+/* T-ALPHA: marks the listed alpha-tested materials of a just-arrived mesh payload with the OSK_MAT_AT_SOLID hint
+ * (before the renderer's mesh_create reads them); the renderer decides per frame whether to draw them opaque
+ * (gfx.h osk_gfx_set_at_solid). */
+static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
+    if (!mats) return;
+    u32 lo = 0, hi = R.at_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (R.at_ents[mid].mesh_key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= R.at_count || R.at_ents[lo].mesh_key != key) return;
+    const OskAtSolidEntry *a = &R.at_ents[lo];
+    const OskPakEntry *e = osk_assets_find(key, NULL);
+    if (!e || e->offset != a->src_offset || e->size != a->src_size) {
+        R.stats.at_solid_stale++;
+        return;
+    }
+    u32 n = 0;
+    for (u32 i = 0; i < nmat && i < 32; i++) {
+        if (!(a->material_mask & (1u << i)) || !(mats[i].flags & OSK_MAT_ALPHA_TEST)) continue;
+        mats[i].flags |= OSK_MAT_AT_SOLID;
+        n++;
+    }
+    if (n) {
+        R.stats.at_solid_meshes++;
+        R.stats.at_solid_materials += n;
+    }
+}
+
 /* Mesh payload resident: validate, cache draw info, acquire textures. Returns 0 on bad payload. */
 static int on_mesh_payload(u32 idx) {
     ResSlot *s = &R.slots[idx];
@@ -653,6 +688,7 @@ static int on_mesh_payload(u32 idx) {
     m->subs = (OskResSubmeshInfo *)(m + 1);
     m->deps = (u32 *)(m->subs + nsub);
     s->meta = m;
+    if (R.at_count) at_solid_patch(s->key, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
     const OskMaterial *mats = (const OskMaterial *)(p + h->material_offset);
     for (u32 i = 0; i < nmat; i++) {
         /* slot 3: palette texture (env_mask_key) for greyscale-to-palette effects (contract v1.3, E3), else env */
@@ -1187,6 +1223,49 @@ static u32 downgrade_lowest(f32 below, u32 need) {
     return freed;
 }
 
+u32 osk_res_load_atsolid(void) {
+    if (!R.initialized) return 0;
+    oskshim_free(R.at_mem);
+    R.at_mem = NULL;
+    R.at_ents = NULL;
+    R.at_count = 0;
+    R.stats.at_solid_entries = 0;
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_ATSOLID, 0, 0, 0), &pak);
+    if (!e) return 0;
+    if (e->type != OSK_ASSET_ATSOLID || e->size < sizeof(OskAtSolidHeader) || (e->flags & OSK_PAK_F_LZ4)) {
+        OSK_LOGW("res: atsolid sidecar entry invalid");
+        return 0;
+    }
+    void *mem = oskshim_alloc(e->size);
+    if (!mem) {
+        OSK_LOGW("res: no memory for the atsolid sidecar (%u bytes)", e->size);
+        return 0;
+    }
+    const OskAtSolidHeader *h = (const OskAtSolidHeader *)mem;
+    if (osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size || h->magic != OSK_ATSOLID_MAGIC ||
+        h->version != OSK_ATSOLID_VERSION ||
+        (u64)h->entry_offset + (u64)h->entry_count * sizeof(OskAtSolidEntry) > e->size) {
+        OSK_LOGW("res: atsolid sidecar unreadable or malformed");
+        oskshim_free(mem);
+        return 0;
+    }
+    const OskAtSolidEntry *ents = (const OskAtSolidEntry *)((const u8 *)mem + h->entry_offset);
+    for (u32 i = 1; i < h->entry_count; i++)
+        if (ents[i].mesh_key <= ents[i - 1].mesh_key) {
+            OSK_LOGW("res: atsolid sidecar not sorted at %u", i);
+            oskshim_free(mem);
+            return 0;
+        }
+    R.at_mem = mem;
+    R.at_ents = ents;
+    R.at_count = h->entry_count;
+    R.stats.at_solid_entries = h->entry_count;
+    OSK_LOGI("res: T-ALPHA atsolid.osk: %u meshes, %u alpha-tested materials that never discard (OSK_MAT_AT_SOLID)",
+             h->entry_count, h->materials);
+    return h->entry_count;
+}
+
 u32 osk_res_load_tails(void) {
     if (!R.initialized) return 0;
     oskshim_free(R.tail_mem);
@@ -1610,6 +1689,7 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     else OSK_LOGW("res: no memory for request timelines (pop-in attribution off)");
     R.initialized = 1;
     osk_res_load_tails();
+    osk_res_load_atsolid();
     return OSK_OK;
 }
 
@@ -1648,6 +1728,7 @@ void osk_res_shutdown(void) {
     oskshim_free(R.tex_hdr_free);
     oskshim_free(R.meta_mem);
     oskshim_free(R.tail_mem);
+    oskshim_free(R.at_mem);
     oskshim_free(R.tl);
     memset(&R, 0, sizeof R);
 }

@@ -2970,3 +2970,111 @@ in these numbers. Their code-side program changes are.
     whose alpha-weighted coverage is small.
   - Open: cloud scroll speed (env model, (byte - 127) / 1270 uv per real second) looks fast in the 75 s -> 105 s
     shots; it is unchanged here and not compared with the original.
+
+## 2026-12-09 — T-ALPHA: alpha-tested fragment cost (HOST + EMULATOR correctness + PREDICTED; HARDWARE A/B pending)
+- **Hypothesis.** Per the HARDWARE matrix at 217be1e (riverwood_bridge, baseline 27.53 ms GPU), all alpha-tested draws
+  cost 8.53 ms (`discard_off`) and the discard instruction alone costs 6.67 ms (`no_discard`). On the SGX543 TBDR a
+  punch-through (PT) primitive flushes the opaque fragments queued under it, so every PT fragment and the opaque
+  surfaces behind solid texels get shaded. Five levers:
+  1. Draw alpha-tested materials that can never discard as opaque. These are authoring leftovers such as walkways and
+     thatch (`OSK_MAT_ALPHA_TEST` with solid texture alpha).
+  2. A depth pre-pass for the alpha-test pass, late or early.
+  3. Front-to-back distance bands inside the alpha-test pass.
+  4. A normal-map program LOD for small statics.
+  5. Fix: gpu_matrix skip variants drew instanced items anyway.
+- **Implementation.** INTERFACES.md "Alpha-tested fragment cost (T-ALPHA)". Every switch defaults to OFF, and each has
+  a Vita switch file in `ux0:data/opensk/` and a gpu_matrix row:
+
+  | switch | file (content) | matrix row |
+  |---|---|---|
+  | never-discarding alpha test → opaque, same image | `gfx_at_solid.txt` (`1`) | `at_solid_1` |
+  | same, with the material program (normal / specular maps back, Skyrim look) | `gfx_at_solid.txt` (`2`) | `at_solid_2` |
+  | depth pre-pass, late (after opaque + terrain) | `gfx_at_prepass.txt` (`1`) | `at_prepass` |
+  | depth pre-pass, early (before all draws) | `gfx_at_prepass.txt` (`2`) | `at_prepass_early` |
+  | front-to-back bands in the alpha-test pass | `gfx_at_order.txt` (`1`) | `at_f2b` |
+  | normal-map program LOD (< N px radius → per-vertex lit twin) | `gfx_nm_lod.txt` (`32`) | `nm_lod_32` |
+  | at_solid 2 + bands | — | `talpha_all` |
+  | all off | — | `talpha_off` |
+
+  - `at_solid` needs the derived table `atsolid.osk` (osk/atsolid.h). It was built by
+    `osk-view --atsolid-scan` in 2-3 s and lists 286 meshes / 305 of 2,461 alpha-tested materials (6,896 B).
+    - HARDWARE set: `~/OpenSK-Vita-data-talpha/hw_vita2/atsolid.osk` (vita2 meshes.osk + td1 meshes_lodblk.osk).
+    - Vita3K set: `~/OpenSK-Vita-data-talpha/base/atsolid.osk` (`~/OpenSK-Vita-data`).
+    - A stale table is ignored.
+- **Test (HOST).**
+  - ctest 69/69, with the new `test_asset_atsolid` (sidecar → `OSK_MAT_AT_SOLID` hint, stale entry ignored, residency
+    pass unchanged).
+  - `scripts/check_no_gl.sh` OK; Vita build has no warnings.
+  - The scan's per-material result equals osk-view's per-pose, per-triangle analysis at all 4 matrix poses: same draws
+    and same pixels.
+- **Measurement (HOST, osk-view `--talpha-stats`, 960x544, mesh LOD 2 px, hour 12).** Units are screens of
+  522,240 px. "PT frags" = punch-through fragments that pass the scene depth (shaded on the Vita).
+
+  | pose | alpha-test cutout: PT frags (f2b) | never-discards: draws / PT frags / visible | opaque px hidden behind solid alpha texels (cutout + never-discards) | NM visible < 32 px |
+  |---|---|---|---|---|
+  | riverwood_bridge | 0.949 (0.921) | 136 / 0.277 / 0.245 | 0.135 + 0.231 | 0.004 |
+  | riverwood_overlook | 0.938 (0.932) | 82 / 0.028 / 0.015 | 0.144 + 0.022 | 0.011 |
+  | whiterun_vista | 1.052 (1.049) | 3 / 0.000 / 0.000 | 0.208 + 0.000 | 0.000 |
+  | meadow_grass (+grass) | 1.398 (1.312) | 41 / 0.000 / 0.000 | 0.225 + 0.000 | 0.006 |
+
+  - Without any opaque depth (early pre-pass), the alpha-test pass has more PT fragments: bridge 2.042 + 0.364,
+    meadow 1.573, whiterun 1.127, overlook 1.083 + 0.036.
+  - Splitting cutout submeshes per triangle would gain nothing: ≤ 0.004 screens of PT fragments.
+  - gxpstat (Vita build):
+
+    | program | instructions | textures |
+    |---|---:|---:|
+    | lit_at_f | 11 | 1 |
+    | lit_f | 7 | 1 |
+    | at_depth_f | 7 | 1 |
+    | litnm_f | 17 | 2 |
+    | litnm_spec_f | 23 | 2 |
+    | lit_v | 30 | — |
+    | litnm_spec_v | 48 | — |
+
+- **Measurement (PREDICTED, GPU ms vs baseline; negative = saves).** Model inputs:
+  - The PT cost slope is 6.67 ms / 1.226 screens = 5.44 ms per screen of PT fragments (HARDWARE no_discard ÷ HOST PT
+    fragments at the bridge). It includes the opaque shading under the PT surfaces.
+  - The hwcal slopes are 0.30 ms per fragment instruction per screen and 0.506 ms per UBC1 fetch per screen.
+  - The vertex + raster floor is 15.3 ms for 1.23 M submitted triangles at the bridge; 371 k of them are alpha-tested.
+
+  | lever | bridge | overlook | whiterun | meadow |
+  |---|---|---|---|---|
+  | at_solid_1 | **-1.5** (-0.9…-2.1) | -0.15 | 0 | 0 |
+  | at_solid_2 (adds NM shading on 0.245 screens: +0.9…+1.3) | -0.3 (-0.7…0) | -0.1 | 0 | 0 |
+  | at_f2b | -0.17 | -0.03 | -0.02 | -0.47 |
+  | at_prepass (late: doubled alpha-test vertex work) | +1.8…+4.4 | loss | loss | loss |
+  | at_prepass_early | +1.1…+5.7 | loss | loss | loss |
+  | nm_lod_32 | ≈ -0.02 | ≈ -0.05 | 0 | ≈ -0.03 |
+
+  The pre-pass predictions carry the most uncertainty: how much of the PT penalty an early depth pass removes is not
+  known. The matrix rows settle it.
+- **Test (EMULATOR, Vita3K, muted, correctness only).**
+  - Method: `scripts/vita3k_run.sh` with `capture.txt` at the matrix poses (weather 81A, hour 12), window shots at
+    55 / 70 s, and a masked compare of the 70 s shots (sky and first-person body masked).
+  - Configs:
+    - off: atsolid.osk staged, every switch off;
+    - same image: at_solid 1 + early pre-pass + bands;
+    - fid: at_solid 2 + nm_lod 32.
+
+  | pose (content) | same-run noise (55 vs 70 s, off) | off vs same image | off vs fid |
+  |---|---|---|---|
+  | riverwood_bridge (thatch, walkways, fences, pine, helmet fur = skinned alpha test) | 31.4 dB | 41.0 dB, 0.19 % > 24 | 40.3 dB, 0.20 % > 24 |
+  | whiterun_vista (pines, tree LOD, distant city) | 39.6 dB | 54.4 dB, 0.009 % > 24 | 50.4 dB, 0.016 % > 24 |
+  | meadow_grass (grass, tree LOD) | 40.5 dB | 54.1 dB, 0.006 % > 24 | 53.8 dB, 0.007 % > 24 |
+
+  - Bridge nm_lod 32 alone: 36.95 dB. Bridge at_solid 2 alone: 31.7 dB, 0.95 % > 24. This is the intended change: the
+    walkway planks and thatch get their normal maps back (plank grooves show relief), with no artefacts.
+  - Bug found and fixed in this pass: in mode 2, GfxSubDraw records from create paths other than mesh_create are
+    zero-filled, and `program_solid = 0` meant "program 0" (the clear program), so terrain and sky were drawn with it.
+    The fix stores 1 + index. Also, `write_vertex_default` no longer writes through a NULL default uniform buffer: it
+    logs and skips.
+  - All runs after the fix: 0 guard errors, 0 invalid accesses. The switch files were removed from the shared ux0
+    folder after each run. Shots stay outside the repository (game content), in the agent scratchpad.
+- **Decision.**
+  - All switches stay OFF by default until the lead's HARDWARE matrix run.
+  - Expected keepers:
+    - `at_solid` (Riverwood village): 1 for pure speed, 2 for Skyrim fidelity at about neutral cost;
+    - `at_f2b` (grass-heavy poses).
+  - Expected rejects: both pre-pass modes (vertex cost) and nm_lod (too little coverage below 32 px).
+  - For an on-by-default `at_solid`, `atsolid.osk` must be staged with the exact meshes.osk on the device.

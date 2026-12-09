@@ -238,6 +238,19 @@ static u32 diag_file_u32(const char *name, u32 def, int *present) {
     return v ? v : def;
 }
 
+/* T-ALPHA switch file: a decimal number, "0" included (diag_file_u32 maps 0 to the default). `def` when absent / not a
+ * number. */
+static u32 diag_file_num(const char *name, u32 def, int *present) {
+    char path[96], buf[16] = {0};
+    snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (present) *present = fd >= 0;
+    if (fd < 0) return def;
+    sceIoRead(fd, buf, sizeof buf - 1);
+    sceIoClose(fd);
+    return (buf[0] >= '0' && buf[0] <= '9') ? (u32)strtoul(buf, NULL, 10) : def;
+}
+
 #define CHECK(call, what) do { int _e = (call); if (_e < 0) { GFX_LOGE("%s: 0x%08X", what, _e); return OSK_ERR_GPU; } } while (0)
 
 OskResult osk_gfx_init(const OskGfxConfig *cfg) {
@@ -458,6 +471,26 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             }
             GFX_LOGI("T-M2 instancing %s (max %u tris per instance%s)", g_gfx.inst_max_tris ? "on" : "off",
                      (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "");
+        }
+        {   /* T-ALPHA run defaults (INTERFACES.md "T-ALPHA"): alpha-test depth pre-pass, alpha-test front-to-back bands,
+             * normal-map program LOD radius in px. Off unless the file says otherwise (HARDWARE A/B pending). */
+            int f0, f1, f2;
+            u32 pre = diag_file_num("gfx_at_prepass.txt", 0, &f0);
+            g_gfx.at_prepass_def = (u8)(pre > 2 ? 2 : pre);
+            g_gfx.at_order_def = diag_file_num("gfx_at_order.txt", 0, &f1) != 0;
+            g_gfx.nm_lod_px_def = (f32)diag_file_num("gfx_nm_lod.txt", 0, &f2);
+            int f3 = 0;
+            u32 sol = diag_file_num("gfx_at_solid.txt", 0, &f3);
+            g_gfx.at_solid_def = (u8)(sol > 2 ? 2 : sol);
+            osk_gfx_talpha_defaults();
+            static const char *const k_pre[3] = {"off", "on (late: after opaque + terrain)", "on (early: before opaque)"};
+            GFX_LOGI("T-ALPHA: alpha-test depth pre-pass %s%s, alpha-test front-to-back bands %s%s, normal-map program LOD "
+                     "%s (radius < %.0f px)%s", k_pre[g_gfx.at_prepass_def], f0 ? " (gfx_at_prepass.txt)" : "",
+                     g_gfx.at_order_def ? "on" : "off", f1 ? " (gfx_at_order.txt)" : "",
+                     g_gfx.nm_lod_px_def > 0.0f ? "on" : "off", (double)g_gfx.nm_lod_px_def, f2 ? " (gfx_nm_lod.txt)" : "");
+            static const char *const k_sol[3] = {"off", "1 (same image)", "2 (material program, normal maps)"};
+            GFX_LOGI("T-ALPHA: never-discarding alpha test drawn opaque %s%s", k_sol[g_gfx.at_solid_def],
+                     f3 ? " (gfx_at_solid.txt)" : "");
         }
         gfx_drawblock_selftime();
         gfx_matanim_selftime(); /* T-FXANIM */

@@ -55,7 +55,7 @@ typedef struct Registered {
     SceGxmShaderPatcherId id;
 } Registered;
 
-static Registered s_reg[96];
+static Registered s_reg[128];
 static u32 s_reg_count;
 static GfxProgram s_prog[GFX_MAX_PROGRAMS];
 
@@ -144,6 +144,11 @@ static void blend_info(int blend, SceGxmBlendInfo *b) {
         b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
         b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
         break;
+    case GFX_BLEND_DEPTH_ONLY: /* T-ALPHA depth pre-pass: no colour writes, no blending */
+        b->colorMask = SCE_GXM_COLOR_MASK_NONE;
+        b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+        break;
     default: /* GFX_BLEND_ALPHA */
         b->colorSrc = b->alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
         b->colorDst = b->alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -177,7 +182,8 @@ static u32 program_skip_bits(const GfxProgram *p) {
         [GFX_CAT_UI] = 0};
     if (p->cat == GFX_CAT_UI) return 0; /* clear, fade, overlay text: never skipped */
     u32 b = OSK_GFX_DBG_SKIP_ALL | k_cat_bit[p->cat];
-    if (p->blend != GFX_BLEND_NONE && p->cat != GFX_CAT_WATER && p->cat != GFX_CAT_SKY) b |= OSK_GFX_DBG_SKIP_BLENDED;
+    if (p->blend != GFX_BLEND_NONE && p->blend != GFX_BLEND_DEPTH_ONLY && p->cat != GFX_CAT_WATER && p->cat != GFX_CAT_SKY)
+        b |= OSK_GFX_DBG_SKIP_BLENDED;
     if (p->discard) b |= OSK_GFX_DBG_SKIP_DISCARD;
     return b;
 }
@@ -349,6 +355,54 @@ int gfx_program_inst(int idx) {
     return p->inst_twin > 0 ? p->inst_twin - 1 : -1;
 }
 
+/* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
+static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far[GFX_MAX_PROGRAMS];
+
+static int twin_get(const char *vs, const char *fs, int layout, int blend) {
+    return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
+}
+
+int gfx_program_at_split(int idx, int *depth, int *colour) {
+    *depth = *colour = -1;
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return 0;
+    if (!s_at_depth[idx]) {
+        int d = -1, c = -1;
+        /* lit family only (lit_v / foliage_v / lod_v / treelod_v / grass_v / lit_skin*_v): their TEXCOORD0 uv and
+         * TEXCOORD1.a opacity are what lit_at_f tests; effects (effect_at_f) keep their own discard program */
+        if (p->abi && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "lit_at_f")) {
+            char vs[32];
+            memcpy(vs, p->vname, sizeof vs);
+            vs[31] = 0;
+            int layout = p->layout;
+            d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
+            c = d >= 0 ? twin_get(vs, "lit_f", layout, GFX_BLEND_NONE) : -1;
+            if (c < 0) d = -1;
+        }
+        s_at_depth[idx] = (s16)(d >= 0 ? d + 1 : -1);
+        s_at_colour[idx] = (s16)(c >= 0 ? c + 1 : -1);
+    }
+    if (s_at_depth[idx] <= 0) return 0;
+    *depth = s_at_depth[idx] - 1;
+    *colour = s_at_colour[idx] - 1;
+    return 1;
+}
+
+int gfx_program_nm_far(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nm_far[idx]) {
+        const char *vs = NULL;
+        if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") || !strcmp(p->fname, "litnm_pl2_f"))) {
+            if (!strcmp(p->vname, "litnm_v") || !strcmp(p->vname, "litnm_spec_v")) vs = "lit_v";
+            else if (!strcmp(p->vname, "litnm_pl2_v")) vs = "lit_pl4_v";
+        }
+        int t = vs ? twin_get(vs, "lit_f", p->layout, p->blend) : -1;
+        s_nm_far[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_nm_far[idx] > 0 ? s_nm_far[idx] - 1 : -1;
+}
+
 /* T-P4: programs the slice creates during play, made at init instead. Lazy creation happens inside mesh_create, i.e.
  * in the stream completion callbacks on the game thread, and costs ~4 ms per program on HARDWARE (run 2 log: 9
  * programs in 37 ms when the first world meshes landed; single stream-zone spikes of 12.6 / 18.1 ms in frames where
@@ -433,12 +487,22 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
 static void programs_prewarm(void) {
     if (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) return;
     u64 t0 = gfx_time_us();
-    u32 made = 0, twins = 0, before = g_gfx_programs_created;
+    u32 made = 0, twins = 0, split = 0, far = 0, before = g_gfx_programs_created;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) {
         if (!osk_shader_blob(k_prewarm[i].vs, NULL) || !osk_shader_blob(k_prewarm[i].fs, NULL)) continue;
         int pi = gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend);
         if (pi >= 0) made++;
         if (pi >= 0 && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
+        if (pi >= 0) { /* T-ALPHA: depth / colour twins of alpha-tested programs, lit twins of normal-mapped ones */
+            int dp, cp;
+            if (gfx_program_at_split(pi, &dp, &cp)) {
+                twins += (gfx_program_inst(dp) >= 0) + (gfx_program_inst(cp) >= 0);
+                split++;
+            }
+            int fp = gfx_program_nm_far(pi);
+            if (fp >= 0) far++;
+            if (fp >= 0 && gfx_program_inst(fp) >= 0) twins++;
+        }
         /* T-V3 A/B run (gfx_vs_legacy): the legacy twins are what will be drawn */
         const char *lv = (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) ? gfx_dbg_legacy_vs(k_prewarm[i].vs) : NULL;
         if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
@@ -447,8 +511,9 @@ static void programs_prewarm(void) {
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;
     g_gfx_program_us = 0;
-    GFX_LOGI("programs: %u of %u prewarmed + %u instanced twins in %llu us (T-P4: no lazy creation in stream callbacks "
-             "for these)", made, (unsigned)OSK_ARRAY_COUNT(k_prewarm), twins, (unsigned long long)(gfx_time_us() - t0));
+    GFX_LOGI("programs: %u of %u prewarmed + %u instanced twins + %u T-ALPHA depth/colour pairs + %u lit far twins in %llu "
+             "us (T-P4: no lazy creation in stream callbacks for these)", made, (unsigned)OSK_ARRAY_COUNT(k_prewarm), twins,
+             split, far, (unsigned long long)(gfx_time_us() - t0));
 }
 
 int gfx_programs_init(void) {

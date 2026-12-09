@@ -114,6 +114,25 @@ struct Frame {
     int w, h;
     std::vector<float> rgb, depth;
     std::vector<int> id;  // draw id per pixel (debug --pick)
+    // T-ALPHA --talpha-stats: Vita program class of the visible surface per pixel (TA_C_*) and the alpha-test-only depth
+    // (the depth an early alpha-test depth pre-pass would leave before any opaque draw)
+    std::vector<u8> cls;
+    std::vector<float> atdepth;
+};
+
+// T-ALPHA pixel classes = the Vita fragment program family that shades the visible surface (gfx_resource.c abi_pair)
+enum { TA_C_SKY, TA_C_TERRAIN, TA_C_LIT, TA_C_LITNM, TA_C_LITNM_SPEC, TA_C_LOD, TA_C_LODMSN, TA_C_AT, TA_C_AT_SOLID,
+       TA_C_OTHER, TA_C_N };
+static const char *const ta_cls_name[TA_C_N] = {"sky", "terrain", "lit", "litnm", "litnm_spec", "lod", "lodmsn",
+                                                "alpha-test(cutout)", "alpha-test(never discards)", "other"};
+struct TAStats {
+    // [0] cutout alpha-test submeshes, [1] alpha-test submeshes whose test never discards (TA_C_AT_SOLID)
+    u64 pt_frag[2] = {}, pt_pass[2] = {};          // fragments passing the scene depth test (shaded as punch-through)
+    u64 pt_early_frag[2] = {}, pt_early_pass[2] = {}; // same against the alpha-test-only depth (early depth pre-pass)
+    u64 hidden[2][TA_C_N] = {};                    // opaque pixels (by class) covered later by a solid alpha-test texel
+    u64 at_draws[2] = {}, at_tris[2] = {};
+    u64 split_tris = 0, split_frag = 0, split_vis_hidden = 0; // solid triangles of cutout submeshes: tris, PT fragments,
+                                                              // opaque pixels hidden behind them
 };
 
 struct DrawState {
@@ -129,7 +148,11 @@ struct DrawState {
     V3 spec_color = v3(0, 0, 0);
     float gloss = 30.f;
     int id = -1;
+    int vcls = -1;  // T-ALPHA: TA_C_* of the Vita program (-1 = derived from prog / alpha_test)
+    bool at_solid = false; // T-ALPHA: alpha-tested, but the test never discards (texture alpha * opacity > ref everywhere)
 };
+
+static int ta_class(const DrawState &s);
 
 static float blend_factor(int f, const float s[4], const float d[3], int ch) {
     switch (f) {
@@ -166,6 +189,9 @@ struct Raster {
     const ShFrame *F;
     u64 tris_in = 0, tris_drawn = 0, pixels = 0;
     u64 prog_tris[9] = {};
+    bool ta = false;  // T-ALPHA --talpha-stats counters
+    bool ta_tri_solid = false; // the triangle being drawn is a never-discards triangle of a cutout submesh
+    TAStats ta_st;
 
     void project(const Vert &v, float &sx, float &sy) const {
         float inv = 1.f / v.c.z;
@@ -242,8 +268,10 @@ struct Raster {
                 if (w0 < 0 || w1 < 0 || w2 < 0) continue;
                 float zi = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
                 float z = 1.f / zi;
-                float &dz = fb->depth[(size_t)y * fb->w + x];
-                if (z >= dz) continue;
+                const size_t pix = (size_t)y * fb->w + x;
+                float &dz = fb->depth[pix];
+                const bool at_count = ta && s.alpha_test && s.zwrite && !s.blend;
+                if (z >= dz && !(at_count && z < fb->atdepth[pix])) continue;
                 float p0 = w0 * iz[0] * z, p1 = w1 * iz[1] * z, p2 = w2 * iz[2] * z;
                 for (int i = 0; i < NV; i++) var[i] = p0 * a.v[i] + p1 * b.v[i] + p2 * c.v[i];
                 float out[4];
@@ -253,7 +281,24 @@ struct Raster {
                     float k = std::sqrt(dot(cp, cp)) / std::max(1e-3f, cp.z);
                     water_thick = dz >= 1e29f ? 1e30f : (dz - z) * k;
                 }
-                if (!shade(s, var, mips, out)) continue;
+                const bool shaded = shade(s, var, mips, out);
+                if (at_count) {
+                    float &ad = fb->atdepth[pix];
+                    const int so = s.at_solid;
+                    if (z < ad) { ta_st.pt_early_frag[so]++; if (shaded) { ta_st.pt_early_pass[so]++; ad = z; } }
+                    if (z < dz) { ta_st.pt_frag[so]++; if (shaded) ta_st.pt_pass[so]++; if (ta_tri_solid) ta_st.split_frag++; }
+                }
+                if (z >= dz || !shaded) continue;
+                if (ta && s.zwrite && !s.blend) {
+                    const int c2 = ta_class(s);
+                    u8 &pc = fb->cls[pix];
+                    if ((c2 == TA_C_AT || c2 == TA_C_AT_SOLID) && pc != TA_C_AT && pc != TA_C_AT_SOLID && pc != TA_C_SKY)
+                    {
+                        ta_st.hidden[c2 == TA_C_AT_SOLID][pc]++;
+                        if (ta_tri_solid) ta_st.split_vis_hidden++;
+                    }
+                    pc = (u8)c2;
+                }
                 float *o = &fb->rgb[((size_t)y * fb->w + x) * 3];
                 if (s.blend) {
                     float d[3] = {o[0], o[1], o[2]};
@@ -380,7 +425,23 @@ struct Options {
     float mesh_lod_px = 0.f;     // T-E6 --mesh-lod-px: per-mesh LOD (osk/mesh.h v1.5) threshold in pixels; 0 = full detail
     bool lodblk_lod = true;      // T-D1: distant LOD blocks use their v1.5 levels too when they have them
                                  // (meshes_lodblk.osk via --mesh-overlay); --lodblk-off = full detail (runtime A/B)
+    bool talpha = false;         // T-ALPHA --talpha-stats: alpha-tested submeshes drawn after every opaque draw (Vita pass
+                                 // order) + pixel counters
+    bool at_f2b = false;         // T-ALPHA --at-order f2b: alpha-test pass in 16 log2 distance bands first (else state order)
 };
+
+static int ta_class(const DrawState &s) {
+    if (s.alpha_test) return s.at_solid ? TA_C_AT_SOLID : TA_C_AT;
+    if (s.vcls >= 0) return s.vcls;
+    switch (s.prog) {
+    case P_TERRAIN: return TA_C_TERRAIN;
+    case P_LIT: case P_FOLIAGE: return TA_C_LIT;
+    case P_LITNM: return s.spec ? TA_C_LITNM_SPEC : TA_C_LITNM;
+    case P_LOD: return TA_C_LOD;
+    case P_LODMSN: return TA_C_LODMSN;
+    default: return TA_C_OTHER;
+    }
+}
 
 struct DeferredDraw {
     float dist;
@@ -391,7 +452,8 @@ struct DeferredDraw {
     u32 lod_level;
 };
 
-struct DrawRec { u64 mesh_key; u32 sub; u32 flags; int prog; u8 src, dst, aref; u32 form; u64 dkey = 0, nkey = 0; float emit[4] = {}; float alpha = 1; };
+struct DrawRec { u64 mesh_key; u32 sub; u32 flags; int prog; u8 src, dst, aref; u32 form; u64 dkey = 0, nkey = 0; float emit[4] = {}; float alpha = 1;
+                 float rpx = -1.f; int vcls = -1; };  // T-ALPHA: projected mesh-sphere radius (px), Vita program class
 
 struct Viewer {
     PakSet paks;
@@ -412,6 +474,57 @@ struct Viewer {
         return fx_cache[key] = fx;
     }
     std::vector<DeferredDraw> deferred;
+    std::vector<DeferredDraw> at_deferred;  // T-ALPHA --talpha-stats: alpha-tested submeshes, drawn after the opaque passes
+    std::unordered_map<u64, bool> at_solid_cache; // T-ALPHA: (mesh key, submesh) -> the alpha test never discards
+    std::unordered_map<u64, u32> at_table;        // T-ALPHA --atsolid FILE: mesh key -> material mask (osk/atsolid.h)
+    bool at_table_on = false;
+    std::unordered_map<u64, std::vector<u8>> at_tri_cache; // T-ALPHA: per-triangle "never discards" of a cutout submesh
+    std::vector<u8> cur_tri_solid;                // T-ALPHA: per-triangle flags of the submesh being drawn
+    // T-ALPHA: true when lit_at_f's test (texture alpha * opacity <= ref -> discard) can never discard on this submesh:
+    // for every triangle, the minimum alpha over its UV bounding box (+1 texel for bilinear taps, wrapped) at every mip
+    // level, times the smallest per-vertex opacity of the triangle (varying v[alpha_slot]: vertex alpha * material
+    // alpha, or the material alpha for foliage / LOD), is above alpha_ref. Conservative (box >= footprint).
+    bool at_never_discards(u64 mesh_key, u32 si, const Texture *t, const std::vector<Vert> &vs, const u16 *ib, u32 n,
+                           u32 vcount, u8 aref, int alpha_slot) {
+        const u64 ck = mesh_key * 1315423911ull ^ si;
+        auto it = at_solid_cache.find(ck);
+        if (it != at_solid_cache.end()) return it->second;
+        bool solid = t && t->w > 0;
+        const float ref = aref / 255.f;
+        std::vector<u8> &tf = at_tri_cache[ck];
+        tf.assign(n / 3, 0);
+        for (u32 i = 0; t && t->w > 0 && i + 2 < n; i += 3) {
+            const u16 *tr = ib + i;
+            if (tr[0] >= vcount || tr[1] >= vcount || tr[2] >= vcount) continue;
+            bool tsolid = true;
+            float va = std::min({vs[tr[0]].v[alpha_slot], vs[tr[1]].v[alpha_slot], vs[tr[2]].v[alpha_slot]});
+            if (va <= ref) { solid = false; continue; }
+            float u0 = std::min({vs[tr[0]].v[0], vs[tr[1]].v[0], vs[tr[2]].v[0]});
+            float u1 = std::max({vs[tr[0]].v[0], vs[tr[1]].v[0], vs[tr[2]].v[0]});
+            float v0 = std::min({vs[tr[0]].v[1], vs[tr[1]].v[1], vs[tr[2]].v[1]});
+            float v1 = std::max({vs[tr[0]].v[1], vs[tr[1]].v[1], vs[tr[2]].v[1]});
+            for (int l = 0; tsolid && l < t->mips; l++) {
+                const int W = t->lw[l], H = t->lh[l];
+                const u8 *px = t->level[l].data();
+                int x0 = (int)std::floor(u0 * W) - 1, x1 = (int)std::ceil(u1 * W) + 1;
+                int y0 = (int)std::floor(v0 * H) - 1, y1 = (int)std::ceil(v1 * H) + 1;
+                if (x1 - x0 >= W) { x0 = 0; x1 = W - 1; }
+                if (y1 - y0 >= H) { y0 = 0; y1 = H - 1; }
+                u8 amin = 255;
+                for (int y = y0; y <= y1 && amin; y++) {
+                    const int yy = ((y % H) + H) % H;
+                    for (int x = x0; x <= x1; x++) {
+                        const u8 a = px[(yy * W + ((x % W) + W) % W) * 4 + 3];
+                        if (a < amin) amin = a;
+                    }
+                }
+                if (amin / 255.f * va <= ref) tsolid = false;
+            }
+            tf[i / 3] = tsolid;
+            if (!tsolid) solid = false;
+        }
+        return at_solid_cache[ck] = solid;
+    }
     std::set<std::pair<int, int>> loaded_cells;  // terrain cells drawn at full detail
     // LOD culling of loaded cells (per-triangle centroid test) for the current draw
     bool cull_loaded = false;
@@ -468,6 +581,14 @@ struct Viewer {
         if (opt.heuristics && (mat.flags & OSK_MAT_EFFECT) && (!(mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST)) || !mat.diffuse_key)) {
             skipped_fx++; return;
         }
+        if (opt.talpha && !translucent && !deferred_pass && (mat.flags & OSK_MAT_ALPHA_TEST)) {
+            V3 c = v3(sm.sphere[0], sm.sphere[1], sm.sphere[2]);
+            if (wm) c = v3(wm[0] * c.x + wm[1] * c.y + wm[2] * c.z + wm[3], wm[4] * c.x + wm[5] * c.y + wm[6] * c.z + wm[7],
+                           wm[8] * c.x + wm[9] * c.y + wm[10] * c.z + wm[11]);
+            V3 d = c - cam.pos;
+            at_deferred.push_back({std::sqrt(dot(d, d)), cur_mesh_key, cur_form, lod_mesh, m, wm, si, cur_lod});
+            return;
+        }
         if (translucent && !deferred_pass) {
             if (!opt.blend) { skipped_effect++; return; }
             V3 c = v3(sm.sphere[0], sm.sphere[1], sm.sphere[2]);
@@ -512,7 +633,23 @@ struct Viewer {
         st.gloss = mat.specular[3] > 0 ? mat.specular[3] : 1.f;
         if (translucent) blended_draws++;
         st.id = (int)recs.size();
+        if (opt.talpha) { // Vita program family (gfx_resource.c abi_pair), independent of osk-view's near-tier choice
+            const bool at = (mat.flags & OSK_MAT_ALPHA_TEST) != 0;
+            const bool cls_nm = has_tan && !lod_mesh && (mat.flags & OSK_MAT_NORMAL_MAP) && !at &&
+                                !(mat.flags & (OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_EFFECT | OSK_MAT_WATER)) &&
+                                mat.shader_class != OSK_SHADER_FOLIAGE && mat.shader_class != OSK_SHADER_LOD &&
+                                mat.shader_class != OSK_SHADER_EFFECT && mat.shader_class != OSK_SHADER_WATER;
+            if (cls_nm) st.vcls = ((mat.flags & OSK_MAT_SPECULAR) && mat.specular[3] > 0.f) ? TA_C_LITNM_SPEC : TA_C_LITNM;
+            else if (lodmsn) st.vcls = TA_C_LODMSN;
+            else if (lod_mesh || mat.shader_class == OSK_SHADER_LOD) st.vcls = TA_C_LOD;
+            else if (prog == P_LIT || prog == P_FOLIAGE || prog == P_LITNM) st.vcls = TA_C_LIT;
+        }
         recs.push_back({cur_mesh_key, si, mat.flags, (int)prog, mat.blend_src, mat.blend_dst, mat.alpha_ref, cur_form});
+        if (opt.talpha) {
+            float ps = cam.h * 0.5f / cam.tan_y, cp[3] = {cam.pos.x, cam.pos.y, cam.pos.z};
+            recs.back().rpx = m->sphere[3] * osk_meshlod_k(wm, m->sphere, cp, ps);
+            recs.back().vcls = st.vcls;
+        }
         recs.back().dkey = mat.diffuse_key; recs.back().nkey = mat.normal_key; recs.back().alpha = mat.alpha;
         for (int k = 0; k < 4; k++) recs.back().emit[k] = mat.emissive[k];
         // EMIT (material block): emissive * multiplier when the converter marked it meaningful (GLOW), a = material alpha
@@ -610,6 +747,23 @@ struct Viewer {
             default: break;
             }
         }
+        if (opt.talpha && st.alpha_test && !st.blend && (prog == P_LIT || prog == P_FOLIAGE || prog == P_LOD || prog == P_LITNM)) {
+            if (at_table_on) { // the offline table decides (what the runtime would draw opaque)
+                auto it = at_table.find(cur_mesh_key);
+                const u32 mi = sm.material < m->material_count ? sm.material : 0;
+                st.at_solid = it != at_table.end() && mi < 32 && (it->second >> mi & 1u);
+            } else {
+                st.at_solid = at_never_discards(cur_mesh_key, si, st.tex[0], vs, ib + sm.index_first, sm.index_count,
+                                                sm.vertex_count, mat.alpha_ref, 5);
+            }
+            r.ta_st.at_draws[st.at_solid]++;
+            r.ta_st.at_tris[st.at_solid] += sm.index_count / 3;
+            if (!st.at_solid) {
+                cur_tri_solid = at_tri_cache[cur_mesh_key * 1315423911ull ^ si];
+                for (u8 f : cur_tri_solid) r.ta_st.split_tris += f;
+            }
+        }
+        const bool tri_split = opt.talpha && st.alpha_test && !st.at_solid && !cur_tri_solid.empty();
         u32 idx_first = sm.index_first, idx_count = sm.index_count;
         if (cur_lod && cur_lod_table && cur_lod <= cur_lod_table->level_count) {
             const OskMeshLodRange &lr = osk_meshlod_ranges(cur_lod_table)[(cur_lod - 1) * m->submesh_count + si];
@@ -623,8 +777,17 @@ struct Viewer {
                 V3 ctr = (wps[t[0]] + wps[t[1]] + wps[t[2]]) * (1.f / 3.f);
                 if (in_loaded(ctr)) continue;
             }
-            r.tri(vs[t[0]], vs[t[1]], vs[t[2]], st);
+            if (tri_split && idx_first == sm.index_first && i / 3 < cur_tri_solid.size() && cur_tri_solid[i / 3]) {
+                // T-ALPHA: a triangle of a cutout submesh that alone would never discard (a converter split could make it
+                // opaque): counted separately
+                r.ta_tri_solid = true;
+                r.tri(vs[t[0]], vs[t[1]], vs[t[2]], st);
+                r.ta_tri_solid = false;
+            } else {
+                r.tri(vs[t[0]], vs[t[1]], vs[t[2]], st);
+            }
         }
+        cur_tri_solid.clear();
     }
 
     void draw_mesh(Raster &r, const Camera &cam, const OskMeshHeader *m, const float *wm, bool lod_mesh = false,
@@ -641,6 +804,37 @@ struct Viewer {
         }
         for (u32 si = 0; si < m->submesh_count; si++) draw_submesh(r, cam, m, wm, si, lod_mesh, lod_normal, false);
         cur_lod = 0; cur_lod_table = nullptr;
+    }
+
+    // T-ALPHA: the alpha-test pass after every opaque draw. Order: the Vita state sort (program family, diffuse, then
+    // distance), or with --at-order f2b 16 log2 distance bands first (gfx_submit.c at_band).
+    void flush_alpha_test(Raster &r, const Camera &cam) {
+        auto band = [](float d) { int e; std::frexp(1.f + std::max(0.f, d) / 128.f, &e); return std::min(15, std::max(0, e - 1)); };
+        auto mat_of = [](const DeferredDraw &d) -> const OskMaterial & {
+            const u8 *b = (const u8 *)d.m;
+            const OskSubmesh &sm = ((const OskSubmesh *)(b + d.m->submesh_offset))[d.sub];
+            const OskMaterial *mats = (const OskMaterial *)(b + d.m->material_offset);
+            return mats[sm.material < d.m->material_count ? sm.material : 0];
+        };
+        const bool f2b = opt.at_f2b;
+        std::stable_sort(at_deferred.begin(), at_deferred.end(), [&](const DeferredDraw &a, const DeferredDraw &b) {
+            if (f2b && band(a.dist) != band(b.dist)) return band(a.dist) < band(b.dist);
+            const OskMaterial &ma = mat_of(a), &mb = mat_of(b);
+            const int pa = ma.shader_class == OSK_SHADER_FOLIAGE || (ma.flags & OSK_MAT_TREE_ANIM) ? 1 : a.lod ? 2 : 0;
+            const int pb = mb.shader_class == OSK_SHADER_FOLIAGE || (mb.flags & OSK_MAT_TREE_ANIM) ? 1 : b.lod ? 2 : 0;
+            if (pa != pb) return pa < pb;
+            if (ma.diffuse_key != mb.diffuse_key) return ma.diffuse_key < mb.diffuse_key;
+            return a.dist < b.dist;
+        });
+        for (const DeferredDraw &d : at_deferred) {
+            u32 sz = 0;
+            cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; cur_lod = d.lod_level;
+            cur_lod_table = (d.lod_level && paks.get(d.key, &sz)) ? osk_meshlod_table(d.m, sz) : nullptr;
+            draw_submesh(r, cam, d.m, d.wm, d.sub, d.lod, nullptr, true);
+        }
+        cur_lod = 0; cur_lod_table = nullptr;
+        cull_loaded = false;
+        at_deferred.clear();
     }
 
     void flush_translucent(Raster &r, const Camera &cam) {
@@ -990,9 +1184,11 @@ struct Viewer {
 }  // namespace
 
 #include "measure_tiling.inc"
+#include "atsolid_scan.inc"
 
 int main(int argc, char **argv) {
     std::string data = "/Users/jwalr/OpenSK-Vita-data", out = "view.png", weather = "SkyrimClearFF";
+    std::string atsolid_out, atsolid_in;
     std::string mesh_overlay; // T-D1 --mesh-overlay
     Camera cam{};
     cam.w = 960; cam.h = 544;
@@ -1043,6 +1239,10 @@ int main(int argc, char **argv) {
         else if (a == "--grass-radius") vw.opt.grass_radius = (float)atof(next());
         else if (a == "--no-blend") vw.opt.blend = false;
         else if (a == "--stats") vw.opt.stats = true;
+        else if (a == "--talpha-stats") vw.opt.talpha = true;  // T-ALPHA pixel counters (see flush_alpha_test)
+        else if (a == "--at-order") vw.opt.at_f2b = std::string(next()) == "f2b";
+        else if (a == "--atsolid-scan") atsolid_out = next(); // T-ALPHA: write the atsolid.osk sidecar and exit
+        else if (a == "--atsolid") atsolid_in = next();       // T-ALPHA: --talpha-stats "never discards" = table entries
         else if (a == "--weather") weather = next();
         else if (a == "--no-weather") no_weather = true;
         else if (a == "--hour") { ws.hour = (float)atof(next()); have_hour = true; }
@@ -1069,6 +1269,23 @@ int main(int argc, char **argv) {
     if (ht) vw.paks.paks.push_back(&textures);
     if (!hw) { std::fprintf(stderr, "no world pak\n"); return 1; }
     if (measure) return measure_tiling(vw, world_form, mt_x, mt_y, out);
+    if (!atsolid_in.empty()) {
+        PakView ap;
+        u32 sz = 0;
+        const u8 *p = ap.open(atsolid_in) ? ap.get(osk_synth_key(OSK_ASSET_ATSOLID, 0, 0, 0), &sz) : nullptr;
+        const OskAtSolidHeader *h = (const OskAtSolidHeader *)p;
+        if (!p || sz < sizeof *h || h->magic != OSK_ATSOLID_MAGIC) { std::fprintf(stderr, "bad --atsolid %s\n", atsolid_in.c_str()); return 1; }
+        const OskAtSolidEntry *e = (const OskAtSolidEntry *)(p + h->entry_offset);
+        for (u32 i = 0; i < h->entry_count; i++) vw.at_table[e[i].mesh_key] = e[i].material_mask;
+        vw.at_table_on = true;
+        std::printf("atsolid: %u meshes from %s\n", h->entry_count, atsolid_in.c_str());
+    }
+    if (!atsolid_out.empty()) {
+        std::vector<PakView *> mp;
+        if (hm) mp.push_back(&meshes);
+        if (ho) mp.push_back(&overlay);
+        return atsolid_scan(vw, mp, atsolid_out);
+    }
 
     // frame constants
     if (!no_weather) {
@@ -1113,7 +1330,11 @@ int main(int argc, char **argv) {
     fb.w = cam.w; fb.h = cam.h;
     fb.rgb.assign((size_t)fb.w * fb.h * 3, 0);
     fb.depth.assign((size_t)fb.w * fb.h, 1e30f);
-    if (!picks.empty()) fb.id.assign((size_t)fb.w * fb.h, -1);
+    if (!picks.empty() || vw.opt.talpha) fb.id.assign((size_t)fb.w * fb.h, -1);
+    if (vw.opt.talpha) {
+        fb.cls.assign((size_t)fb.w * fb.h, (u8)TA_C_SKY);
+        fb.atdepth.assign((size_t)fb.w * fb.h, 1e30f);
+    }
     for (int y = 0; y < fb.h; y++)
         for (int x = 0; x < fb.w; x++) {
             V3 c = sh_sky(vw.F, cam.world_dir(x + 0.5f, y + 0.5f));
@@ -1122,6 +1343,7 @@ int main(int argc, char **argv) {
         }
     Raster r{};
     r.fb = &fb; r.cam = &cam; r.F = &vw.F;
+    r.ta = vw.opt.talpha;
     r.water.refl = vw.F.sky[1];
     vw.load_water(world_form);
     vw.water_params(vw.lod_water_form, r.water);  // default for .btr LOD water shapes (OSK_MAT_WATER)
@@ -1160,6 +1382,55 @@ int main(int argc, char **argv) {
     }
     if (vw.opt.grass) vw.draw_grass(r, cam, world_form);
     if (vw.opt.lod) vw.draw_lod(r, cam, world_form, "tamriel");
+    if (vw.opt.talpha) {
+        vw.flush_alpha_test(r, cam);
+        // T-ALPHA report (HOST): pixel counts of the frame before water / translucent draws, in screens of w*h pixels
+        const double S = (double)fb.w * fb.h;
+        u64 vis[TA_C_N] = {}, nm_tot[2] = {}, nm_small[3][2] = {};
+        const float thr[3] = {16.f, 32.f, 64.f};
+        u32 nm_draws_n = 0, nm_small_draws[3] = {};
+        for (size_t i = 0; i < fb.cls.size(); i++) {
+            vis[fb.cls[i]]++;
+            const int id = fb.id[i];
+            if (id < 0) continue;
+            const DrawRec &d = vw.recs[(size_t)id];
+            if (d.vcls != TA_C_LITNM && d.vcls != TA_C_LITNM_SPEC) continue;
+            const int sp = d.vcls == TA_C_LITNM_SPEC;
+            nm_tot[sp]++;
+            for (int t = 0; t < 3; t++) if (d.rpx >= 0.f && d.rpx < thr[t]) nm_small[t][sp]++;
+        }
+        for (const DrawRec &d : vw.recs) {
+            if (d.vcls != TA_C_LITNM && d.vcls != TA_C_LITNM_SPEC) continue;
+            nm_draws_n++;
+            for (int t = 0; t < 3; t++) if (d.rpx >= 0.f && d.rpx < thr[t]) nm_small_draws[t]++;
+        }
+        const TAStats &t = r.ta_st;
+        std::printf("talpha: order %s | screens of %dx%d px\n", vw.opt.at_f2b ? "f2b bands" : "state", fb.w, fb.h);
+        for (int so = 0; so < 2; so++) {
+            std::printf("talpha[%s]: %llu draws %llu tris | fragments vs scene depth (punch-through shaded) %.3f, alpha pass "
+                        "%.3f | vs alpha-test-only depth (early pre-pass) %.3f, alpha pass %.3f\n",
+                        so ? "never-discards" : "cutout", (unsigned long long)t.at_draws[so], (unsigned long long)t.at_tris[so],
+                        t.pt_frag[so] / S, t.pt_pass[so] / S, t.pt_early_frag[so] / S, t.pt_early_pass[so] / S);
+            std::printf("talpha[%s]: opaque pixels hidden behind its solid texels:", so ? "never-discards" : "cutout");
+            u64 hid = 0;
+            for (int c = 0; c < TA_C_N; c++) {
+                hid += t.hidden[so][c];
+                if (t.hidden[so][c]) std::printf(" %s %.3f", ta_cls_name[c], t.hidden[so][c] / S);
+            }
+            std::printf(" (total %.3f)\n", hid / S);
+        }
+        std::printf("talpha[cutout, never-discards triangles]: %llu tris | punch-through fragments %.3f | opaque pixels hidden "
+                    "behind them %.3f\n", (unsigned long long)t.split_tris, t.split_frag / S, t.split_vis_hidden / S);
+        std::printf("talpha: visible by class:");
+        for (int c = 0; c < TA_C_N; c++) std::printf(" %s %.3f", ta_cls_name[c], vis[c] / S);
+        std::printf("\n");
+        std::printf("talpha: normal-mapped visible %.3f (litnm %.3f, litnm_spec %.3f), %u draws; radius < 16/32/64 px: "
+                    "%.3f/%.3f/%.3f screens (spec %.3f/%.3f/%.3f), %u/%u/%u draws\n",
+                    (nm_tot[0] + nm_tot[1]) / S, nm_tot[0] / S, nm_tot[1] / S, nm_draws_n,
+                    (nm_small[0][0] + nm_small[0][1]) / S, (nm_small[1][0] + nm_small[1][1]) / S,
+                    (nm_small[2][0] + nm_small[2][1]) / S, nm_small[0][1] / S, nm_small[1][1] / S, nm_small[2][1] / S,
+                    nm_small_draws[0], nm_small_draws[1], nm_small_draws[2]);
+    }
     vw.draw_water_quads(r, cam);
     vw.flush_translucent(r, cam);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

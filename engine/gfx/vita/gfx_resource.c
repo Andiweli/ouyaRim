@@ -733,6 +733,19 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program) : -1;
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
         if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
+        d->program_solid = d->program_solid_pl = 0;
+        if (d->program >= 0 && d->program_pal < 0 && (mt->flags & OSK_MAT_AT_SOLID) && (mt->flags & OSK_MAT_ALPHA_TEST) &&
+            !osk_synth_kind(h)) { /* T-ALPHA: the same material without its (never failing) alpha test */
+            OskMaterial m2 = *mt;
+            m2.flags &= ~(u32)(OSK_MAT_ALPHA_TEST | OSK_MAT_AT_SOLID);
+            u16 st2;
+            s16 pl2;
+            int p2 = material_program(&m2, h->vertex_format, &st2, &pl2, 0);
+            if (p2 >= 0 && st2 == d->state && gfx_program(p2)->abi) {
+                d->program_solid = (s16)(p2 + 1);
+                d->program_solid_pl = (s16)(pl2 >= 0 ? pl2 + 1 : 0);
+            }
+        }
         d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;

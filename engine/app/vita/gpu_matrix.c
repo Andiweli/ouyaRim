@@ -32,6 +32,14 @@ typedef struct Variant {
     const char *what;
 } Variant;
 
+/* T-ALPHA switches of a row (rows not listed keep the run defaults = switch files): 0 = run default, else 1 + the forced
+ * value (pre-pass: 1 off, 2 late, 3 early; bands: 1 off, 2 on; at_solid: 1 off, 2 same image, 3 material program);
+ * nm_px: 0 = run default, 255 = off, else the normal-map program LOD radius in px */
+static const struct { const char *name; u8 at_prepass, at_order, at_solid, nm_px; } k_talpha[] = {
+    {"at_solid_1", 0, 0, 2, 0}, {"at_solid_2", 0, 0, 3, 0},  {"at_prepass", 2, 0, 0, 0}, {"at_prepass_early", 3, 0, 0, 0},
+    {"at_f2b", 0, 2, 0, 0},     {"nm_lod_32", 0, 0, 0, 32},  {"talpha_all", 0, 2, 3, 0}, {"talpha_off", 1, 1, 1, 255},
+};
+
 /* Order: cheap structural variants first, the drift check (baseline_end) last. */
 static const Variant k_variants[] = {
     {"baseline", 0, 0, "normal renderer (clean timing: vblank 0, display queue drained before each sample)"},
@@ -81,6 +89,15 @@ static const Variant k_variants[] = {
     /* T-V3b: positive = what the T-V3b submit CPU path saves (submit CPU ms; GPU scene time where submission paces it) */
     {"v3b_off", OSK_GFX_DBG_V3B_OFF, 0, "T-V3b off: T-V3 block builder per draw, no block cache / prefetch, LOD ranges from CDRAM"},
     {"inst_off", 0, 0, "T-M2 static instancing off (one draw per item)"},
+    /* T-ALPHA (negative = what the change saves against baseline = the run defaults, all off unless switch files) */
+    {"at_solid_1", 0, 0, "T-ALPHA: never-discarding alpha test (atsolid.osk) drawn opaque, same image (lit_f)"},
+    {"at_solid_2", 0, 0, "T-ALPHA: never-discarding alpha test drawn opaque with the material program (normal maps back)"},
+    {"at_prepass", 0, 0, "T-ALPHA: alpha-test depth pre-pass after opaque + terrain (late) + EQUAL colour pass (lit_f)"},
+    {"at_prepass_early", 0, 0, "T-ALPHA: alpha-test depth pre-pass before every other draw (early) + EQUAL colour pass"},
+    {"at_f2b", 0, 0, "T-ALPHA: alpha-test pass in 16 front-to-back distance bands"},
+    {"nm_lod_32", 0, 0, "T-ALPHA: normal-mapped statics below 32 px radius -> per-vertex lit twin"},
+    {"talpha_all", 0, 0, "T-ALPHA: at_solid 2 + front-to-back bands (the predicted keepers)"},
+    {"talpha_off", 0, 0, "T-ALPHA: every T-ALPHA change off (pre-T-ALPHA renderer)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -117,6 +134,7 @@ static struct {
     f32 gpu[MAX_SAMPLES], scene[MAX_SAMPLES], cpu[MAX_SAMPLES];
     u32 draws, tris, prog, tex, ub, terrain, transl, skin, skipped;
     u32 extra_draws, lodblk_draws, lodblk_saved; /* T-D1 (log line only; the CSV schema is unchanged) */
+    u32 at_depth, at_colour, nm_far, at_solid;   /* T-ALPHA (log line only) */
     int probe_armed, probe;
     u32 travel_frames;
     u64 t0_us;
@@ -278,11 +296,12 @@ static void write_row(const Pose *p, const Variant *v) {
      * LOD-block levels in use */
     const OskGfxExtraStats *ex = osk_gfx_extra_stats();
     OSK_LOGI("gpu_matrix: %s %s pass %u: T-D1 extra draws %u | split verts %u shared %u | lod-block level draws %u "
-             "tris saved %u",
+             "tris saved %u | T-ALPHA depth draws %u colour draws %u nm far draws %u at-solid draws %u",
              p->name, v->name, (unsigned)M.pass, (unsigned)M.extra_draws,
              (unsigned)((v->flags & OSK_GFX_DBG_DRAW_SPLIT) ? ex->split_unique_verts : 0u),
              (unsigned)((v->flags & OSK_GFX_DBG_DRAW_SPLIT) ? ex->split_extra_verts : 0u), (unsigned)M.lodblk_draws,
-             (unsigned)M.lodblk_saved);
+             (unsigned)M.lodblk_saved, (unsigned)M.at_depth, (unsigned)M.at_colour, (unsigned)M.nm_far,
+             (unsigned)M.at_solid);
 }
 
 static void write_meta(void) {
@@ -333,6 +352,14 @@ static void write_meta(void) {
 /* ------------------------------------------------------------------ state machine */
 static void apply_variant_gfx(const Variant *v) {
     osk_gfx_set_debug(v->flags);
+    osk_gfx_talpha_defaults(); /* T-ALPHA: run defaults, then this row's forced switches */
+    for (u32 i = 0; i < sizeof k_talpha / sizeof k_talpha[0]; i++) {
+        if (strcmp(k_talpha[i].name, v->name)) continue;
+        if (k_talpha[i].at_prepass) osk_gfx_set_at_prepass(k_talpha[i].at_prepass - 1);
+        if (k_talpha[i].at_order) osk_gfx_set_at_order(k_talpha[i].at_order - 1);
+        if (k_talpha[i].at_solid) osk_gfx_set_at_solid(k_talpha[i].at_solid - 1);
+        if (k_talpha[i].nm_px) osk_gfx_set_nm_lod(k_talpha[i].nm_px == 255 ? 0.0f : (f32)k_talpha[i].nm_px);
+    }
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
     osk_gfx_set_vblank_interval(v->legacy ? 2 : 0);
@@ -404,6 +431,7 @@ static void finish(void) {
     osk_gfx_set_debug(0);
     osk_gfx_set_governor(1);
     osk_gfx_set_instancing(1);
+    osk_gfx_talpha_defaults();
     osk_gfx_set_gpu_timing_ex(0, 0);
     osk_gfx_set_vblank_interval(2);
     if (M.csv) fclose(M.csv);
@@ -531,6 +559,10 @@ void osk_gpu_matrix_post(void) {
         M.extra_draws = ex->dbg_extra_draws;
         M.lodblk_draws = ex->lodblk_lod_draws;
         M.lodblk_saved = ex->lodblk_tris_saved;
+        M.at_depth = ex->at_depth_draws;
+        M.at_colour = ex->at_colour_draws;
+        M.nm_far = ex->nm_far_draws;
+        M.at_solid = ex->at_solid_draws;
     }
     u32 cap = M.warmup + M.samples_want * (v->legacy ? 6u : 1u) * 3u + 60u;
     if (M.n < M.samples_want && M.vframes < cap) return;
