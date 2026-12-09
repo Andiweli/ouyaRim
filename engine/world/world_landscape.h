@@ -14,8 +14,11 @@ void wl_shutdown(void);
 void wl_open(const OskWorldHeader *hdr, const OskWorldLodEntry *lods, u32 world_form, int interior);
 void wl_close(void);
 void wl_update(const f32 cam[3], u32 frame);
-/* Appends tree LOD and water draws (tree cells with ready full-detail refs are skipped). */
+/* Appends tree LOD and water draws (tree cells whose full detail covers their LOD are skipped, w_cell_hides_lod). */
 void wl_build_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st);
+/* world.c, T-LODHOLE: the exterior cell (x, y) hides its tree LOD: drawn + every mesh drawable (lod_cell_hide 1/2), or
+ * ready (0, pre-T-LODHOLE). */
+int w_cell_hides_lod(s32 x, s32 y);
 
 /* ---- enable parents + external ref state (world_enable.c) ---- */
 OskResult we_init(u32 max_cells);

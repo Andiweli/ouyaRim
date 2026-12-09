@@ -276,6 +276,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     resolve_uniform(p->vgxp, "uDraw", &p->draw);
     resolve_uniform(p->vgxp, "uBones", &p->bones);
     resolve_uniform(p->vgxp, "uTint", &p->tint); /* T-CHARS */
+    resolve_uniform(p->fgxp, "uCut", &p->cut);   /* T-LODHOLE (fragment default buffer) */
     if (p->tint.param && (!p->tint.f32 || p->tint.comps < 4)) {
         GFX_LOGE("program %s: uTint must be a float4 in the default uniform buffer", vname);
         p->tint.param = NULL;
@@ -292,11 +293,15 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
         sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
         return -1;
     }
+    /* T-LODHOLE cut twins: uDraw[OSK_D_COUNT_CUT] exactly when the fragment program takes uCut (float4) */
+    const int cut_draw = p->draw.param && p->draw.comps == OSK_D_COUNT_CUT * 4;
     if ((p->model.param && (!p->model.f32 || p->model.comps < 12)) ||
-        (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4))) ||
-        (p->model.param && p->draw.param)) {
-        GFX_LOGE("program %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer", vname,
-                 OSK_D_COUNT, OSK_D_COUNT_EYE);
+        (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4 &&
+                                            !cut_draw))) ||
+        (p->model.param && p->draw.param) || (cut_draw != (p->cut.param != NULL)) ||
+        (p->cut.param && (!p->cut.f32 || p->cut.comps != 4))) {
+        GFX_LOGE("program %s + %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer (uDraw[%d] "
+                 "with a fragment float4 uCut)", vname, fname, OSK_D_COUNT, OSK_D_COUNT_EYE, OSK_D_COUNT_CUT);
         sceGxmShaderPatcherReleaseFragmentProgram(g_gfx.patcher, p->fp);
         sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
         return -1;
@@ -366,6 +371,7 @@ int gfx_program_inst_q(int idx, int lazy) {
 
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far[GFX_MAX_PROGRAMS];
+static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
 
 static int twin_get(const char *vs, const char *fs, int layout, int blend) {
     return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
@@ -426,6 +432,32 @@ int gfx_program_nm_far(int idx) {
         s_nm_far[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }
     return s_nm_far[idx] > 0 ? s_nm_far[idx] - 1 : -1;
+}
+
+int gfx_program_cut(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_cut[idx]) {
+        static const char *const k[][4] = {{"lodmsn_v", "lodmsn_f", "lodmsn_cut_v", "lodmsn_cut_f"},
+                                           {"lod_v", "lit_f", "lod_cut_v", "lit_cut_f"},
+                                           {"lod_v", "lit_at_f", "lod_cut_v", "lit_at_cut_f"}};
+        int t = -1;
+        for (unsigned i = 0; p->draw.param && i < OSK_ARRAY_COUNT(k); i++)
+            if (!strcmp(p->vname, k[i][0]) && !strcmp(p->fname, k[i][1])) {
+                t = twin_get(k[i][2], k[i][3], p->layout, p->blend);
+                if (t >= 0 && !gfx_program(t)->cut.param) t = -1;
+                break;
+            }
+        s_cut[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_cut[idx] > 0 ? s_cut[idx] - 1 : -1;
+}
+
+int gfx_program_cut_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_cut[idx] && !lazy) return -2;
+    return gfx_program_cut(idx);
 }
 
 /* T-P4: programs the slice creates during play, made at init instead. Lazy creation happens inside mesh_create, i.e.
@@ -501,7 +533,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
     {"litnm_v", "litnm_f", 2, 0},
     {"litnm_v", "litnm_f", 2, 1},
-    {"lodmsn_v", "lodmsn_f", 1, 0},
+    {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin (object LOD .bto: model-space normal maps) */
     {"terrain_v", "terrain_f", 4, 0},
     {"treelod_v", "lit_at_f", 1, 0},
     {"treelod_v", "lit_f", 1, 0},
@@ -512,7 +544,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
 static void programs_prewarm(void) {
     if (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) return;
     u64 t0 = gfx_time_us();
-    u32 made = 0, twins = 0, split = 0, far = 0, before = g_gfx_programs_created;
+    u32 made = 0, twins = 0, split = 0, far = 0, cut = 0, before = g_gfx_programs_created;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) {
         if (!osk_shader_blob(k_prewarm[i].vs, NULL) || !osk_shader_blob(k_prewarm[i].fs, NULL)) continue;
         int pi = gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend);
@@ -527,6 +559,7 @@ static void programs_prewarm(void) {
             int fp = gfx_program_nm_far(pi);
             if (fp >= 0) far++;
             if (fp >= 0 && gfx_program_inst(fp) >= 0) twins++;
+            if (gfx_program_cut(pi) >= 0) cut++; /* T-LODHOLE */
         }
         /* T-V3 A/B run (gfx_vs_legacy): the legacy twins are what will be drawn */
         const char *lv = (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) ? gfx_dbg_legacy_vs(k_prewarm[i].vs) : NULL;
@@ -536,9 +569,9 @@ static void programs_prewarm(void) {
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;
     g_gfx_program_us = 0;
-    GFX_LOGI("programs: %u of %u prewarmed + %u instanced twins + %u T-ALPHA depth/colour pairs + %u lit far twins in %llu "
-             "us (T-P4: no lazy creation in stream callbacks for these)", made, (unsigned)OSK_ARRAY_COUNT(k_prewarm), twins,
-             split, far, (unsigned long long)(gfx_time_us() - t0));
+    GFX_LOGI("programs: %u of %u prewarmed + %u instanced twins + %u T-ALPHA depth/colour pairs + %u lit far twins + %u "
+             "T-LODHOLE cut twins in %llu us (T-P4: no lazy creation in stream callbacks for these)", made,
+             (unsigned)OSK_ARRAY_COUNT(k_prewarm), twins, split, far, cut, (unsigned long long)(gfx_time_us() - t0));
 }
 
 int gfx_programs_init(void) {

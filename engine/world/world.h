@@ -97,6 +97,16 @@ typedef struct OskWorldConfig {
      * Interiors and re-opening the same world keep the cache. Switch: host OSK_WORLD_KEEP_CACHE=1, Vita
      * ux0:data/opensk/world_keep_cache.txt (exists = keep). */
     u32 drop_cache_on_switch; /* default 1 */
+    /* T-LODHOLE: how loaded cells hide object LOD (.bto blocks) and tree LOD. A cell "covers" its LOD only when it is
+     * drawn (T-W3 wanted squares) AND every acquired mesh / static batch of it is drawable or failed (the T-R2 settle
+     * test), so LOD stays visible (briefly doubled) while full detail streams in.
+     *   0 = pre-T-LODHOLE: a whole object block hidden as soon as ANY of its cells is ready and drawn, tree LOD per
+     *       ready cell (holes of up to 15 cells per L4 block around the detail square, and while cells stream)
+     *   1 = per cell (default): fully covered blocks hidden; partly covered L4 blocks drawn with the cut program twin
+     *       (OskDrawItem.lod_cut, fragments in covered cells discarded); tree LOD hidden per covered cell
+     *   2 = A/B control for the cut's GPU cost: as 1, but partly covered blocks drawn whole (doubled, no discard)
+     * Switch: host OSK_LOD_CELL_HIDE=0|1|2, Vita ux0:data/opensk/lod_cell_hide.txt (first digit). */
+    u32 lod_cell_hide;        /* default 1 */
 } OskWorldConfig;
 
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
@@ -149,6 +159,12 @@ typedef struct OskWorldStats {
     u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
     u32 emit_batched;         /* cumulative: emittance refs inside static batches (drawn untinted) */
     u32 lod_active, lod_selected, lod_hidden, lod_culled;
+    /* T-LODHOLE (last update / build): selected object LOD blocks partly covered by loaded cells, LOD draws emitted with
+     * a cell cut, exterior cells whose full detail covers their LOD (drawn + every mesh drawable), and drawn ready cells
+     * still streaming (LOD kept under them) */
+    u32 lod_partial, lod_cut_draws, lod_cells_covered, lod_cells_streaming;
+    u32 lod_hole_cells;       /* T-LODHOLE: cells of hidden object LOD blocks without drawable full detail (holes; > 0
+                                 only with lod_cell_hide 0) */
     u32 build_us, update_us;  /* measured with the platform clock on the running device */
     u32 cells_with_ext;       /* ready cells that carry an OSKX side table */
     u32 ext_failures;         /* OSKX payloads missing/invalid although the cell flags announced one */

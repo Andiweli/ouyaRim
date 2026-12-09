@@ -1,0 +1,3 @@
+/* T-LODHOLE: lodmsn_f discarding the fragments over hidden cells (uCut, vCut from lodmsn_cut_v). */
+#define OSK_LOD_CUT 1
+#include "lodmsn_f.cg"

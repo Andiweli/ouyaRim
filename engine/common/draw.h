@@ -26,6 +26,19 @@ typedef enum OskPass {
     OSK_PASS_UI = 6
 } OskPass;
 
+/* T-LODHOLE: per-cell cut of an object LOD block (.bto) that is partly replaced by full-detail cells. The renderer
+ * draws such an item with the cut twin of its program (gfx: lodmsn_cut_v/_f, lod_cut_v + lit_cut_f/lit_at_cut_f), which
+ * discards the fragments whose world xy lies in a hidden cell. Cells are the block's level x level grid from `origin`;
+ * a fragment outside the block footprint (objects reaching past the block edge) takes the nearest edge cell. Lives
+ * with the producer's LOD state until the frame's osk_gfx_submit returns (like `world`). */
+typedef struct OskLodCut {
+    f32 origin[2];        /* world xy of the block's SW corner (units) */
+    f32 inv_cell;         /* 1 / cell size (1 / OSK_CELL_SIZE) */
+    f32 cells;            /* block size in cells (only 4: the 16-bit mask) */
+    f32 rows[4];          /* hidden mask: rows[r] = sum of 2^c over the hidden cells of row r (y = origin row + r),
+                           * column c (x = origin column + c); exact integers 0..15 */
+} OskLodCut;
+
 typedef struct OskDrawItem {
     u64 sort_key;
     OskGpuMesh mesh;      /* mesh or terrain handle */
@@ -33,9 +46,13 @@ typedef struct OskDrawItem {
     u8 pass;              /* OskPass */
     u8 lod;               /* 0 = full detail; LOD blocks carry their level (4/8/16/32) */
     const f32 *world;     /* 3x4 row-major object->world, NULL = identity */
-    const f32 *bones;     /* skinned (OSK_VF_SKINNED) only: the submesh palette as 3x4 row-major
-                           * matrices (skin space -> object space, inverse bind applied), in the order of
-                           * the submesh's OskSkinSubmesh palette range; frame memory. NULL = static. */
+    union {
+        const f32 *bones;     /* skinned (OSK_VF_SKINNED) only: the submesh palette as 3x4 row-major
+                               * matrices (skin space -> object space, inverse bind applied), in the order of
+                               * the submesh's OskSkinSubmesh palette range; frame memory. NULL = static. */
+        const OskLodCut *lod_cut; /* T-LODHOLE: LOD block items (lod != 0, never skinned): the hidden cells, NULL = none.
+                               * Non-NULL items are never instanced (the !bones tests of the instancing paths). */
+    };
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
                            * (emissive / effect base colour) is multiplied by tint[0..2] / 255. Producers zero it. */
     u8 actor_tint[4];     /* T-CHARS actor colour for SKIN / HAIR class materials (osk/mesh.h [v1.6]): [3] = 0 none, else

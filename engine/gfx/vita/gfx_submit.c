@@ -63,6 +63,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.at_solid_draws = g_gfx_extra.at_solid_draws;
     out.par_prep = g_gfx_extra.par_prep;
     out.par_mismatch = g_gfx_extra.par_mismatch;
+    out.lod_cut_draws = g_gfx_extra.lod_cut_draws;
     return &out;
 }
 
@@ -98,6 +99,9 @@ static int s_at_prepass, s_at_order; /* pre-pass 0 off, 1 late, 2 early */
 static int s_at_solid;               /* OSK_MAT_AT_SOLID submeshes opaque: 0 off, 1 same image, 2 material program */
 static f32 s_nm_lod_px;
 static u8 s_nm[GFX_MAX_DRAWS];
+/* T-LODHOLE: per draw-list item, an object LOD block draw with a cell cut (OskDrawItem.lod_cut): drawn with the cut
+ * program twin, its per-draw block built at draw time (uDraw[10], never cached, never instanced) */
+static u8 s_cut_item[GFX_MAX_DRAWS];
 enum { GFX_AT_NONE = 0, GFX_AT_FULL = 1, GFX_AT_SPLIT = 2, GFX_AT_SPLIT_INST = 3 };
 static u8 s_at_mode[GFX_MAX_DRAWS], s_at_run[GFX_MAX_DRAWS];
 static s16 s_at_cp[GFX_MAX_DRAWS];
@@ -143,6 +147,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         int f = gfx_program_nm_far_q(p, lazy);
         if (f == -2) return -2;
         if (f >= 0) p = f;
+    }
+    if (s_cut_item[i]) { /* T-LODHOLE: no twin (e.g. a water shape of the block) = drawn whole (doubled, never a hole) */
+        int c = gfx_program_cut_q(p, lazy);
+        if (c == -2) return -2;
+        if (c >= 0) p = c;
     }
     return p;
 }
@@ -586,6 +595,16 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
+    if (p->cut.param) { /* T-LODHOLE: hidden-cell mask rows (the ABI's only fragment default-buffer uniform) */
+        void *fb = NULL;
+        if (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb) >= 0 && fb) {
+            static const f32 k_none[4] = {0, 0, 0, 0};
+            const f32 *rows = (it->lod && it->lod_cut) ? it->lod_cut->rows : k_none;
+            memcpy((float *)fb + p->cut.offset, rows, 4 * sizeof(f32));
+        }
+        s_frag_dirty = 1; /* the bring-up path re-reserves its own fragment defaults */
+        g_gfx_extra_building.lod_cut_draws++;
+    }
     sceGxmSetVertexStream(ctx, 0, d->vb);
     const u16 *ib = d->ib;
     if (d->vb2) {
@@ -624,6 +643,18 @@ static inline void copy_block(f32 *dst, const f32 *src, u32 nvec) {
 #endif
 }
 
+/* T-LODHOLE: uDraw rows OSK_D_CUT..+1 of a cut twin (gfx_drawblock.h osk_drawblock_lodcut_rows; B as build_block) */
+static void lod_cut_rows(f32 *o, const GfxMeshObj *m, const f32 *W, const OskLodCut *c) {
+    static const f32 k_one[3] = {1, 1, 1}, k_zero[3] = {0, 0, 0};
+    if (!c) { /* never with a cut item: all-zero rows put every fragment in cell (0, 0), mask rows 0 = nothing hidden */
+        memset(o, 0, 8 * sizeof(f32));
+        return;
+    }
+    const f32 *S = m ? m->pos_scale : k_one;
+    const f32 *B = m ? (m->has_model_bias ? m->model_bias : m->pos_bias) : k_zero;
+    osk_drawblock_lodcut_rows(o, W, S, B, c->origin, c->inv_cell);
+}
+
 /* Per-draw vertex default uniform buffer: T-V3 block (cached copy or built here), or the legacy camera-relative uModel
  * [+ uBones palette]. Each call reserves a new buffer (one per sceGxmDraw). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
@@ -637,7 +668,11 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
                      p->vname, p->fname, (int)p->layout, (int)p->blend);
         return;
     }
-    if (p->draw.param) {
+    if (p->draw.param && p->cut.param) { /* T-LODHOLE cut twin: the 8-row block + the 2 cell rows */
+        float *o = (float *)vb + p->draw.offset;
+        build_block(o, OSK_D_COUNT, m, it->world);
+        lod_cut_rows(o + OSK_D_CUT * 4, m, it->world, it->lod ? it->lod_cut : NULL);
+    } else if (p->draw.param) {
         u32 nvec = p->draw.comps / 4u;
         if (nvec > OSK_D_COUNT_EYE) nvec = OSK_D_COUNT_EYE;
         if (blk) copy_block((float *)vb + p->draw.offset, blk, nvec);
@@ -883,6 +918,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_sub_of[i] = NULL;
     s_nm[i] = 0;
     s_pf[i] = 0;
+    s_cut_item[i] = it->lod && it->lod_cut;
     GfxMeshObj *m = gfx_mesh_fast(it->mesh);
     if (!m || it->submesh >= m->sub_count) return 1;
     const GfxSubDraw *d = &m->subs[it->submesh];
@@ -996,7 +1032,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         }
         const GfxProgram *p = gfx_program(prog);
         if (p->abi && c->dbg_b) p = (p->dbg_skip & c->dbg_b) ? NULL : gfx_program(gfx_dbg_program(prog));
-        if (p && p->abi && p->draw.param) s_pf[i] |= PF_BELIG;
+        if (p && p->abi && p->draw.param && !p->cut.param) s_pf[i] |= PF_BELIG; /* T-LODHOLE: cut blocks at draw time */
     }
     /* T-M2: instancing candidate (the key change needs the block, prep_b_finish) */
     if (c->inst_max && (s_pf[i] & PF_BELIG) && s_tris[i] <= c->inst_max && !d->vb2 && !it->bones && !it->tint[3] &&

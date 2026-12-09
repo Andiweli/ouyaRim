@@ -1654,3 +1654,45 @@ named new field/flag rather than changing existing layouts.
   - Route CSV (additive): `jobs_workers`, `par_prep`, `par_mismatch`, `par_helper_chunks` and `par_wait_us` (per
     frame), and `actor_anim_us` / `actor_update_us`.
   - Pipelining: none. No added latency, and fixed-dt route playback is unchanged.
+- **Object LOD hidden per cell (T-LODHOLE, 2026-12-09; runtime + shaders, no data format change).** See
+  BENCHMARK_RESULTS.md T-LODHOLE.
+  - Before: an object LOD block (kind 1, .bto) was hidden whole as soon as ONE of its cells was C_READY and drawn.
+    An L4 block covers 4x4 cells, so the other cells were holes. A cell also counted as covering while its meshes were
+    still streaming.
+  - A cell now covers its LOD (`CellSlot.lod_cov`, `lod_cover_update()` before `lod_update()`) when:
+    - it is C_READY and `cell_detail_drawn()` (T-W3: hysteresis ring cells are not drawn), and
+    - its meshes are settled: every mesh and batch resource is drawable (T-R2 `osk_res_draw_state >= LOW_MIP`) or
+      failed.
+    Once true it stays true until the cell stops being drawn or unloads, so a later eviction never brings the LOD
+    back while detail is up.
+  - `lod_block_cover()` (world.c) replaces `lod_block_covered()`. It returns visible / hidden (every cell covers) /
+    partial (some cells cover). Terrain blocks (kind 0) are unchanged. Tree LOD uses the same per-cell test
+    (`w_cell_hides_lod()`, world_landscape.c).
+  - Partial L4 object blocks are drawn with a per-cell cut. Partial L8+ blocks (rare: lod_select splits them near
+    the camera) and submeshes without a cut twin (water) are drawn whole, so they double but never leave a hole.
+  - `common/draw.h`:
+    - New `OskLodCut` (32 B): `origin[2]` (block corner, world units), `inv_cell`, `cells` (4), `rows[4]` (bit x of
+      `rows[y]` = cell (x, y) is covered, so the fragment is discarded).
+    - `OskDrawItem.bones` is now `union { const f32 *bones; const OskLodCut *lod_cut; }`; the item stays 32 B. LOD
+      items never have bones. A non-NULL `lod_cut` keeps the item out of instancing (the existing `!bones` tests) and
+      out of the T-V3 block cache. World puts cut items in the ALPHA_TEST pass (pass + sort-key bits), after opaque
+      and terrain, because a discard draw costs hidden-surface removal on the SGX.
+  - Shader ABI (`shader_abi.h`):
+    - `OSK_D_CUT` = 8: two uDraw rows (world xy -> block-local cell coordinates), `OSK_D_COUNT_CUT` = 10.
+    - Fragment uniform `uCut` (float4 = rows 0..3) in the fragment default buffer.
+    - New programs `lodmsn_cut_v` / `lodmsn_cut_f`, `lod_cut_v`, `lit_cut_f`, `lit_at_cut_f` (`OSK_LOD_CUT`).
+      gfx_program.c maps the base pair to its cut twin (`gfx_program_cut[_q]`): lodmsn_v + lodmsn_f, lod_v + lit_f,
+      lod_v + lit_at_f. The twins are prewarmed (log: `N T-LODHOLE cut twins`).
+    - The fragment test `osk_lod_cut_hidden()` (inc_common.cg) runs after the texture reads, so they stay
+      non-dependent. It has a C mirror, `osk_lodcut_hidden_ref()` in `gfx/gfx_drawblock.h`, checked by
+      `test_gfx_lodcut` for all 65,536 masks.
+  - Switch `OskWorldConfig.lod_cell_hide`: Vita `ux0:data/opensk/lod_cell_hide.txt` (first digit), HOST
+    `OSK_LOD_CELL_HIDE`.
+    - `1` (default): per cell, with the cut.
+    - `0`: the pre-T-LODHOLE rule (any ready cell hides the whole block; tree LOD hidden by any C_READY cell).
+    - `2`: per cell, but partial blocks are drawn whole. GPU A/B control for the discard cost.
+  - Stats (`OskWorldStats`): `lod_partial`, `lod_cut_draws`, `lod_cells_covered`, `lod_cells_streaming`,
+    `lod_hole_cells` (cells of hidden blocks with no detail drawn: >0 only in mode 0).
+    `OskGfxExtraStats.lod_cut_draws` counts the cut draws the renderer actually submitted.
+  - Route CSV (additive): `lod_hidden`, `lod_partial`, `lod_cut_draws`, `lod_cut_gfx` (renderer count; mock count
+    on HOST), `lod_cut_tris` (HOST only), `lod_cells_covered`, `lod_cells_streaming`, `lod_hole_cells`.

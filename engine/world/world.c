@@ -72,6 +72,7 @@ typedef struct CellSlot {
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
     u32 drawn_frame;
     u8 reentered;
+    u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
 } CellSlot;
 
 typedef struct LodActive {
@@ -79,6 +80,8 @@ typedef struct LodActive {
     OskResMesh mesh;
     u32 selected_frame;
     f32 world[12]; /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation */
+    OskLodCut cut; /* T-LODHOLE: hidden cells of a partly covered object block (valid when cut_on) */
+    u8 cut_on;     /* set by lod_emit for this frame's selection */
 } LodActive;
 
 /* T-P4: worldspace indexes stay resident once read (the init world is read at init), and the index of every door
@@ -703,6 +706,7 @@ static int request_detail(u32 idx, f32 prio) {
     s->cstate = C_QUEUED;
     s->t_request = oskshim_time_us();
     s->settled = 0;
+    s->lod_cov = 0;
     W.cell_inflight++;
     return 1;
 }
@@ -749,8 +753,22 @@ static void lod_block_world(const OskWorldLodEntry *le, f32 w[12]) {
 typedef struct Rect { s32 x0, y0, x1, y1; } Rect;
 static int cell_detail_drawn(const CellSlot *s);
 
-static int lod_block_covered(u32 level, s32 bx, s32 by, u32 kind) {
+/* T-LODHOLE: the exterior cell (x, y) hides its tree LOD (world_landscape.c). lod_cell_hide 0 = the pre-T-LODHOLE
+ * test (any ready cell, also hysteresis-ring cells that are not drawn and cells whose meshes still stream). */
+int w_cell_hides_lod(s32 x, s32 y) {
+    if (!W.initialized || W.mode != MODE_EXTERIOR) return 0;
+    u32 e = grid_entry(x, y);
+    if (e == NONE || !W.entry_slot[e]) return 0;
+    const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
+    return W.cfg.lod_cell_hide ? s->lod_cov : s->cstate == C_READY;
+}
+
+/* Returns 0 = block visible, 1 = hidden (fully replaced), 2 = partly covered (objects, lod_cell_hide 1: *mask = the
+ * covered cells, bit (y - by) * 4 + (x - bx), level 4 only). */
+static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
     int any_detail = 0, all = 1;
+    u32 m = 0, ncov = 0;
+    *mask = 0;
     /* T-L1: only cells inside the grid can be loaded (loop clipped to it, so L16/L32 blocks are cheap). Terrain: a block
      * reaching outside the grid has cells without real terrain, so it is never fully replaced (it used to be hidden,
      * leaving a hole, e.g. the L4 row y -16..-14 below the region edge y -13). */
@@ -767,24 +785,41 @@ static int lod_block_covered(u32 level, s32 bx, s32 by, u32 kind) {
             if (kind == 0) {
                 if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
                 if (!s || !osk_res_terrain_gpu(s->terrain)) all = 0;
-            } else if (s && s->cstate == C_READY && cell_detail_drawn(s)) {
-                any_detail = 1;
+            } else {
+                if (!W.cfg.lod_cell_hide && s && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
+                if (s && s->lod_cov) { /* lod_cov is kept in every mode (hole metric) */
+                    ncov++;
+                    if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
+                }
             }
         }
-    /* objects: hide the whole block as soon as any of its cells shows full-detail refs (avoids
-     * doubled geometry; small distant holes are preferred). Terrain: only when fully replaced. */
-    return kind == 0 ? all : any_detail;
+    if (kind == 0) return (u32)all; /* terrain: only when fully replaced */
+    /* pre-T-LODHOLE: the whole object block hidden as soon as any of its cells shows full-detail refs; its cells
+     * without drawable full detail are holes (stat lod_hole_cells) */
+    if (!W.cfg.lod_cell_hide) {
+        if (any_detail) W.stats.lod_hole_cells += level * level - ncov;
+        return any_detail ? 1u : 0u;
+    }
+    if (!ncov) return 0;
+    if (ncov == level * level) return 1; /* every cell of the block (all inside the grid) covers its part */
+    /* partly covered: L4 only (T-L1 lod_near keeps L8+ blocks off every resident cell); anything else is drawn whole
+     * (doubled, never a hole) */
+    *mask = level == 4 ? m : 0u;
+    return 2;
 }
 
 static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
     for (u32 kind = 0; kind < 2; kind++) {
         u32 e = lod_find(level, bx, by, kind);
         if (e == NONE) continue;
-        if (lod_block_covered(level, bx, by, kind)) {
+        u32 mask;
+        u32 cov = lod_block_cover(level, bx, by, kind, &mask);
+        if (cov == 1) {
             W.stats.lod_hidden++;
             continue;
         }
         W.stats.lod_selected++;
+        W.stats.lod_partial += cov == 2;
         u32 a = W.lod_active_idx[e];
         if (!a) {
             if (W.lod_active_count >= W.cfg.max_lod_active) continue;
@@ -798,7 +833,17 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
             a = W.lod_active_count;
             W.lod_active_idx[e] = a;
         }
-        W.lod_active[a - 1].selected_frame = W.frame;
+        LodActive *la = &W.lod_active[a - 1];
+        la->selected_frame = W.frame;
+        /* T-LODHOLE mode 1: cut the covered cells out of a partly covered block (mode 2 = drawn whole, A/B control) */
+        la->cut_on = (u8)(cov == 2 && mask && W.cfg.lod_cell_hide == 1);
+        if (la->cut_on) {
+            la->cut.origin[0] = (f32)bx * OSK_CELL_SIZE;
+            la->cut.origin[1] = (f32)by * OSK_CELL_SIZE;
+            la->cut.inv_cell = 1.0f / OSK_CELL_SIZE;
+            la->cut.cells = 4.0f;
+            for (u32 r = 0; r < 4; r++) la->cut.rows[r] = (f32)((mask >> (r * 4u)) & 0xFu);
+        }
     }
 }
 
@@ -821,7 +866,7 @@ static void lod_release(u32 i) {
 }
 
 static void lod_update(void) {
-    W.stats.lod_selected = W.stats.lod_hidden = 0;
+    W.stats.lod_selected = W.stats.lod_hidden = W.stats.lod_partial = W.stats.lod_hole_cells = 0;
     if (!W.cfg.lod_enabled || W.mode != MODE_EXTERIOR || !W.hdr->lod_count) return;
     OskLodSelect sel;
     memset(&sel, 0, sizeof sel);
@@ -876,6 +921,46 @@ static int cell_detail_drawn(const CellSlot *s) {
     if (W.mode != MODE_EXTERIOR || W.cfg.draw_keep_ring) return 1;
     Rect wc = square(W.cx, W.cy, (s32)W.cfg.detail_radius), wp = square(W.px, W.py, (s32)W.cfg.detail_radius);
     return in_rect(&wc, s->gx, s->gy) || in_rect(&wp, s->gx, s->gy);
+}
+
+/* T-LODHOLE: every mesh / static batch a ready cell has acquired is drawable (OSK_RES_DRAW_LOW_MIP or better) or failed:
+ * the T-R2 settle test, plus the batches (a batch draws once either its full or its LOD version is drawable; a failed one
+ * falls back to its refs, whose meshes are then in mesh_res). */
+static int res_done(OskResMesh h) {
+    return !h || osk_res_draw_state(h) >= OSK_RES_DRAW_LOW_MIP || osk_res_state(h) == OSK_RES_FAILED;
+}
+static int cell_meshes_drawable(const CellSlot *s) {
+    for (u32 m = 0; m < s->mesh_count; m++)
+        if (!res_done(s->mesh_res[m])) return 0;
+    for (u32 b = 0; b < s->nbatch; b++) {
+        if (s->batch_fallback[b]) continue;
+        OskResMesh f = s->batch_res[b], l = s->batch_lod_res[b];
+        if (!f && !l) continue; /* no batch mesh: falls back on its first build */
+        if ((f && osk_res_draw_state(f) >= OSK_RES_DRAW_LOW_MIP) || (l && osk_res_draw_state(l) >= OSK_RES_DRAW_LOW_MIP))
+            continue;
+        if ((!f || osk_res_state(f) == OSK_RES_FAILED) && (!l || osk_res_state(l) == OSK_RES_FAILED)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+/* T-LODHOLE: per-cell LOD coverage for this update (before lod_update). Sticky while the cell stays drawn: rechecked
+ * (meshes may have been evicted meanwhile) when it is drawn again after leaving the wanted squares or reloading. */
+static void lod_cover_update(void) {
+    u32 cov = 0, streaming = 0;
+    for (u32 i = 0; i < W.max_cells; i++) {
+        CellSlot *s = &W.cells[i];
+        if (!s->used) continue;
+        if (s->cstate != C_READY || !cell_detail_drawn(s)) {
+            s->lod_cov = 0;
+            continue;
+        }
+        if (!s->lod_cov) s->lod_cov = (u8)cell_meshes_drawable(s);
+        cov += s->lod_cov;
+        streaming += !s->lod_cov;
+    }
+    W.stats.lod_cells_covered = cov;
+    W.stats.lod_cells_streaming = streaming;
 }
 
 #define MAX_CANDIDATES 64
@@ -978,6 +1063,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
          * may overlap it, whatever lod_switch_cells says */
         Rect nr = rect_union(rect_union(kt_c, wt_p), rect_union(kd_c, wd_p));
         W.lod_near[0] = nr.x0, W.lod_near[1] = nr.y0, W.lod_near[2] = nr.x1, W.lod_near[3] = nr.y1;
+        lod_cover_update();
         lod_update();
     }
     wl_update(cam_pos, W.frame);
@@ -1524,6 +1610,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->cells_tested = st->cells_culled = st->cells_inside = st->cells_ring_hidden = 0;
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = 0;
+    st->lod_cut_draws = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
     st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = 0;
     st->occ_boxes_considered = st->occ_boxes_used = st->occ_refs_tested = st->occ_refs_culled = st->occ_draws_culled = 0;
@@ -1710,7 +1797,23 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             continue;
         }
         f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
+        u32 before = out->count;
         emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL);
+        if (la->cut_on && le->kind == 1) {
+            /* T-LODHOLE: a partly covered object block: the renderer discards its fragments over the covered cells. The
+             * opaque draws move to the alpha-test pass, with the other discard draws, after the opaque + terrain passes
+             * (a punch-through draw among them would flush the tiles' deferred opaque fragments early). */
+            for (u32 j = before; j < out->count; j++) {
+                OskDrawItem *it = &out->items[j];
+                it->lod_cut = &la->cut;
+                if (it->pass == OSK_PASS_OPAQUE) {
+                    it->pass = OSK_PASS_ALPHA_TEST;
+                    it->sort_key = (it->sort_key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) |
+                                   ((u64)OSK_PASS_ALPHA_TEST << OSK_SORT_PASS_SHIFT);
+                }
+            }
+            st->lod_cut_draws += out->count - before;
+        }
     }
     wl_build_draws(v, &W.frustum, out, st); /* W2: tree LOD billboards + water planes */
     /* T-S1 time to scene complete: streak of builds with visible objects not drawable or cells/terrain loading */
@@ -2125,6 +2228,22 @@ void osk_world_default_config(OskWorldConfig *c) {
         }
     }
 #endif
+    c->lod_cell_hide = 1; /* T-LODHOLE */
+#ifndef __vita__
+    {
+        const char *lh = getenv("OSK_LOD_CELL_HIDE");
+        if (lh && *lh >= '0' && *lh <= '2') c->lod_cell_hide = (u32)(*lh - '0');
+    }
+#else
+    {
+        FILE *lf = fopen("ux0:data/opensk/lod_cell_hide.txt", "r");
+        if (lf) {
+            int ch = fgetc(lf);
+            if (ch >= '0' && ch <= '2') c->lod_cell_hide = (u32)(ch - '0');
+            fclose(lf);
+        }
+    }
+#endif
     c->occlusion_enabled = 1;
     c->occlusion_measure = 0;
     c->occlusion_lod_px = 2.0f;
@@ -2189,6 +2308,10 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
             if (!WO.cand) OSK_LOGW("world: occlusion disabled (no memory)");
         }
     }
+    OSK_LOGI("world: T-LODHOLE lod_cell_hide %u (%s)", W.cfg.lod_cell_hide,
+             W.cfg.lod_cell_hide == 0 ? "pre-T-LODHOLE: object block hidden when any cell is ready"
+             : W.cfg.lod_cell_hide == 2 ? "per settled cell, partly covered blocks drawn whole"
+                                        : "per settled cell, partly covered blocks cut");
     W.initialized = 1;
     return OSK_OK;
 }

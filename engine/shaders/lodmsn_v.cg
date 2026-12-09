@@ -6,7 +6,11 @@
  * T-V3: per-draw block (uDraw); the model-space sun is uDraw[OSK_D_SUN] (unit, computed per draw on the CPU).
  * OSK_VS_LEGACY (lodmsn_legacy_v, A/B only): the pre-T-V3 uModel path. */
 #ifndef OSK_VS_LEGACY
+#ifdef OSK_LOD_CUT /* T-LODHOLE lodmsn_cut_v: rows OSK_D_CUT..+1 -> vCut (block-local cell coordinates) */
+#define OSK_DN OSK_D_COUNT_CUT
+#else
 #define OSK_DN OSK_D_COUNT
+#endif
 #endif
 #include "inc_common.cg"
 
@@ -17,6 +21,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           OSK_DRAW_PARAMS
 #endif
           out float4 oPos : POSITION,
+#ifdef OSK_LOD_CUT
+          out float2 vCut : TEXCOORD5,
+#endif
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
           out half3 vSunCol : TEXCOORD2,
@@ -36,6 +43,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float3 n = normalize(aNormal);
     float3 lo = uDraw[OSK_D_SUN].xyz;
     float3 amb = osk_d_ambient(uDraw, n);
+#ifdef OSK_LOD_CUT
+    float4 p1 = float4(aPos.xyz, 1.0);
+    vCut = float2(dot(uDraw[OSK_D_CUT], p1), dot(uDraw[OSK_D_CUT + 1], p1));
+#endif
 #endif
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;

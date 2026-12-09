@@ -133,3 +133,21 @@ default technique 0x1: 31 instructions with 0 point lights, 55/77/99 with point-
 LODLand 0x1200005: 25; LODObj 0x1A00001: 30; TreeAnim 0x1800001: 30. The Vita near-tier
 `litnm_spec_f` (23 USSE instr, 2 fetches) covers the 0x401 feature set minus per-pixel point lights
 and shadows; the far tier `lit_f` is 7 instructions with 1 fetch.
+
+## T-LODHOLE cut twins (2026-12-09, gxpstat.py on the CMake build's GXPs)
+
+Programs used only for partly covered L4 object-LOD blocks: about 1–11 draws per frame on the slice routes (HOST). The
+fragment twins discard the pixels of cells whose detail is drawn. The test runs after the texture reads, so the
+fetches stay non-dependent (prefetched). An earlier version put the discard first and made the reads dependent
+(33 instr, 1 dependent fetch).
+
+| program | USSE instr | secondary | temps | PA | SA | tex non-dep | tex dep | base program (instr) |
+|---|---|---|---|---|---|---|---|---|
+| lodmsn_cut_f | 30 | 5 | 0 | 14 | 30 | 2 | 0 | lodmsn_f (13) |
+| lit_cut_f | 24 | 5 | 0 | 8 | 26 | 1 | 0 | lit_f (7) |
+| lit_at_cut_f | 25 | 8 | 0 | 8 | 36 | 1 | 0 | lit_at_f (11) |
+| lodmsn_cut_v | 36 | 13 | 0 | 16 | 70 | 0 | 0 | lodmsn_v (31) |
+| lod_cut_v | 33 | 10 | 0 | 16 | 69 | 0 | 0 | lod_v (29) |
+
+Rejected: a covered-rectangle-only test (lodmsn_cut_f 22 instr). It cannot express L-shaped covered regions, so it
+would leave holes or doubled geometry.

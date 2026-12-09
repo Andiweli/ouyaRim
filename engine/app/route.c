@@ -86,6 +86,11 @@ enum {
     /* T-CPU60 (additive): job workers, submit prep path (Vita: 0 serial, 1 parallel, 2 checked) + cumulative check
      * mismatches, worker-run prep chunks and game-thread join wait this frame, actor animation job time / update time */
     C_JOBS_WORKERS, C_PAR_PREP, C_PAR_MISMATCH, C_PAR_HELPER_CHUNKS, C_PAR_WAIT_US, C_ACTOR_ANIM_US, C_ACTOR_UPDATE_US,
+    /* T-LODHOLE (additive): object LOD blocks hidden / partly covered (selected), LOD draws given a cell cut (world),
+     * draws drawn with the cut program twin (Vita gfx; HOST mock submit) and their triangles (HOST only), exterior cells
+     * whose full detail covers their LOD, drawn ready cells still streaming (LOD kept under them) */
+    C_LOD_HIDDEN, C_LOD_PARTIAL, C_LOD_CUT_DRAWS, C_LOD_CUT_GFX, C_LOD_CUT_TRIS, C_LOD_CELLS_COVERED,
+    C_LOD_CELLS_STREAMING, C_LOD_HOLE_CELLS,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -104,7 +109,9 @@ static const char *const COLS[C_COUNT] = {
     "occ_refs_culled", "occ_draws_culled", "occ_boxes", "occ_us",
     "gov_cull_px", "gov_lod_mult", "gov_culled_draws", "gov_culled_tris", "gov_scaled_draws", "gov_pred_ms",
     "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items",
-    "jobs_workers", "par_prep", "par_mismatch", "par_helper_chunks", "par_wait_us", "actor_anim_us", "actor_update_us"};
+    "jobs_workers", "par_prep", "par_mismatch", "par_helper_chunks", "par_wait_us", "actor_anim_us", "actor_update_us",
+    "lod_hidden", "lod_partial", "lod_cut_draws", "lod_cut_gfx", "lod_cut_tris", "lod_cells_covered",
+    "lod_cells_streaming", "lod_hole_cells"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -559,8 +566,9 @@ static void counters_baseline(void) {
 }
 
 /* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
-static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items, gpu_kb; OskGovStats gov; } s_host_submit;
+static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items, gpu_kb, cut_draws, cut_tris; OskGovStats gov; } s_host_submit;
 void osk_route_set_host_gpu_kb(u32 kb) { s_host_submit.gpu_kb = kb; }
+void osk_route_set_host_lod_cut(u32 draws, u32 tris) { s_host_submit.cut_draws = draws, s_host_submit.cut_tris = tris; }
 
 void osk_route_set_quality(const char *name, f32 budget_ms, f32 frame_dt) {
     snprintf(s_quality.name, sizeof s_quality.name, "%s", name && *name ? name : "m1");
@@ -635,6 +643,12 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_OCC_US] = (f32)w->occ_us;
         row[C_SCENE_COMPLETE] = (f32)w->scene_complete;
         row[C_INCOMPLETE_MS] = (f32)w->incomplete_ms;
+        row[C_LOD_HIDDEN] = (f32)w->lod_hidden; /* T-LODHOLE */
+        row[C_LOD_PARTIAL] = (f32)w->lod_partial;
+        row[C_LOD_CUT_DRAWS] = (f32)w->lod_cut_draws;
+        row[C_LOD_CELLS_COVERED] = (f32)w->lod_cells_covered;
+        row[C_LOD_CELLS_STREAMING] = (f32)w->lod_cells_streaming;
+        row[C_LOD_HOLE_CELLS] = (f32)w->lod_hole_cells;
     }
 #ifdef __vita__
     const OskRenderStats *g = osk_gfx_stats();
@@ -663,6 +677,7 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_PL_DRAWS] = (f32)gx->pl_draws;                                   /* T-E6 */
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
+        row[C_LOD_CUT_GFX] = (f32)gx->lod_cut_draws; /* T-LODHOLE */
         put_gov(row, &gx->gov); /* T-SPIKE */
     }
 #else
@@ -673,6 +688,8 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_INST_DRAWS] = (f32)s_host_submit.inst_draws;
         row[C_INST_ITEMS] = (f32)s_host_submit.inst_items;
         if (s_host_submit.gpu_kb) row[C_GPU_KB] = (f32)s_host_submit.gpu_kb; /* T-VMEM pool model (OSK_GPU_POOLS) */
+        row[C_LOD_CUT_GFX] = (f32)s_host_submit.cut_draws; /* T-LODHOLE */
+        row[C_LOD_CUT_TRIS] = (f32)s_host_submit.cut_tris;
         put_gov(row, &s_host_submit.gov);
     }
 #endif

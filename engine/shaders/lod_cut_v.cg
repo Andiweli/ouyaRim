@@ -1,0 +1,4 @@
+/* T-LODHOLE: lod_v with the block-local cell coordinates (uDraw[10]) for lit_cut_f / lit_at_cut_f. */
+#define OSK_NO_VALPHA 1
+#define OSK_LOD_CUT 1
+#include "inc_lit_obj.cg"

@@ -1,0 +1,3 @@
+/* T-LODHOLE: lit_f discarding the fragments over hidden cells (after lod_cut_v). */
+#define OSK_LOD_CUT 1
+#include "inc_lit_frag.cg"

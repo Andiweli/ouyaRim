@@ -118,6 +118,7 @@ typedef struct GfxProgram {
     GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
+    GfxUniform cut;          /* T-LODHOLE cut twins: FRAGMENT default-buffer uCut (OskLodCut.rows); with uDraw[10] */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
     s8 sampler_subspec, sampler_env, sampler_envmask; /* T-CHARS2: uSubSpec (layer[2]), uEnv (cube, layer[3]),
@@ -155,6 +156,10 @@ int gfx_program_nm_far(int idx);
 int gfx_program_inst_q(int idx, int lazy);
 int gfx_program_nm_far_q(int idx, int lazy);
 int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy);
+/* T-LODHOLE: cell-cut twin of an object-LOD program (lodmsn_v + lodmsn_f -> lodmsn_cut_v + lodmsn_cut_f, lod_v + lit_f /
+ * lit_at_f -> lod_cut_v + lit_cut_f / lit_at_cut_f; same layout and blend), -1 when none. _q: -2 = not resolved yet. */
+int gfx_program_cut(int idx);
+int gfx_program_cut_q(int idx, int lazy);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
 /* T-FXANIM (osk/mesh.h v1.6, gfx/gfx_matanim.h): this frame's material block of an animated submesh (d->anim != 0):
@@ -193,6 +198,7 @@ typedef struct GfxExtraStats {
     u32 at_depth_draws, at_colour_draws, nm_far_draws, at_solid_draws; /* T-ALPHA */
     u8 par_prep;             /* T-CPU60: this frame's prep path (0 serial, 1 parallel, 2 parallel + check) */
     u32 par_mismatch;        /* T-CPU60: cumulative parallel-vs-serial check mismatches (gfx_par_prep.txt 2) */
+    u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */

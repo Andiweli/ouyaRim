@@ -23,6 +23,8 @@ typedef struct MockSubmitStats {
                                                    mesh + submesh per frame, the gfx_matanim_ub rule; each is a distinct
                                                    material bind) */
     u32 matanim_ns;                             /* HOST CPU time of those evaluations (gfx/gfx_matanim.h, ns) */
+    u32 lod_cut_draws, lod_cut_tris;            /* T-LODHOLE: LOD draws with a cell cut (gfx: the cut program twin,
+                                                   a discard fragment program) and their triangles */
 } MockSubmitStats;
 
 /* Mock GPU hooks: remember a mesh/terrain payload and its texture handles. */

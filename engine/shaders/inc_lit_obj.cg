@@ -5,13 +5,21 @@
  * are invariant under the ref's rotation, so only rounding differs. Pairs with lit_f / lit_at_f.
  * Options: OSK_TREE       Skyrim tree sway (vertex alpha = sway weight, not opacity) + soft-light wrap (PARAMS.z)
  *          OSK_NO_VALPHA  vertex alpha not used as opacity (LOD)
+ *          OSK_LOD_CUT    T-LODHOLE cut twin (lod_cut_v): rows OSK_D_CUT..+1 -> TEXCOORD3 vCut (block-local cells)
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
+#ifdef OSK_LOD_CUT
+#define OSK_DN OSK_D_COUNT_CUT
+#else
 #define OSK_DN OSK_D_COUNT
+#endif
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           OSK_DRAW_PARAMS
           out float4 oPos : POSITION,
+#ifdef OSK_LOD_CUT
+          out float2 vCut : TEXCOORD3,
+#endif
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
           out half4 vFog : TEXCOORD2)
@@ -31,6 +39,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
     float4 cpos = osk_d_clip(uDraw, q);
     oPos = cpos;
+#ifdef OSK_LOD_CUT
+    float4 p1 = float4(q, 1.0);
+    vCut = float2(dot(uDraw[OSK_D_CUT], p1), dot(uDraw[OSK_D_CUT + 1], p1));
+#endif
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     float3 n = normalize(aNormal);
     float ndl = dot(n, uDraw[OSK_D_SUN].xyz);

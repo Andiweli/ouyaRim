@@ -75,6 +75,20 @@ float3 osk_d_ambient(float4 uDraw[OSK_DN], float3 n)
 #endif
 #endif
 
+/* T-LODHOLE (OSK_LOD_CUT fragment twins): > 0.25 when the block-local cell coordinate lc (vCut) lies in a hidden cell
+ * of the mask rows (uCut = draw.h OskLodCut.rows, row r = sum of 2^c over its hidden columns c, integers 0..15).
+ * Coordinates outside the 4x4 block take the nearest edge cell. Row r by a one-hot dot, column bit = parity of
+ * floor(r * 2^-c): r * 2^-c is a multiple of 1/8 <= 15, so +1/32 absorbs any exp2 rounding. Returns 0 or 0.5. Call it
+ * after the texture reads (a discard before them makes psp2cgc turn the reads dependent). */
+#ifdef OSK_LOD_CUT
+float osk_lod_cut_hidden(float2 lc, float4 rows)
+{
+    float2 c = clamp(floor(lc), 0.0, 3.0);
+    float r = dot(saturate(1.0 - abs(c.y - float4(0.0, 1.0, 2.0, 3.0))), rows);
+    return frac(floor(r * exp2(-c.x) + 0.03125) * 0.5);
+}
+#endif
+
 /* Skyrim fog, exactly as its vertex shaders compute it:
  *   f = min(pow(saturate(len * FogParam.y - FogParam.x), FogParam.z), FogParam.w)
  *   colour = lerp(FogNearColor, FogFarColor, f), factor = f
