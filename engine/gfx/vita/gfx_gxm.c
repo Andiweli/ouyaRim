@@ -289,7 +289,7 @@ static u32 diag_file_num(const char *name, u32 def, int *present) {
     return (buf[0] >= '0' && buf[0] <= '9') ? (u32)strtoul(buf, NULL, 10) : def;
 }
 
-/* T-NEON: default-OFF runtime toggle read from ux0:data/opensk/<file> and env var OSK_<NAME>
+/* T-NEON2: default-OFF float toggle read from ux0:data/opensk/<file> and env var OSK_<NAME>
  * (same contract as engine/app/app.c's actor_detail_px.txt / OSK_ACTOR_DETAIL_PX). */
 static f32 diag_toggle_f32(const char *file, const char *env, f32 def_on, int *from_any) {
     char path[96], buf[64] = {0};
@@ -316,10 +316,13 @@ static f32 diag_toggle_f32(const char *file, const char *env, f32 def_on, int *f
     return v;
 }
 
-static u8 diag_toggle(const char *file, const char *env, int *from_file, int *from_env) {
+/* T-NEON: runtime toggle read from ux0:data/opensk/<file> and env var OSK_<NAME> (same contract as
+ * engine/app/app.c's actor_detail_px.txt / OSK_ACTOR_DETAIL_PX); `def` applies when neither is set, and "0"
+ * in the file or env turns a default-ON toggle off. */
+static u8 diag_toggle(const char *file, const char *env, u8 def, int *from_file, int *from_env) {
     char path[96], buf[32] = {0};
     int fp = 0, fe = 0;
-    u32 v = 0;
+    u32 v = def;
     snprintf(path, sizeof path, "ux0:data/opensk/%s", file);
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd >= 0) {
@@ -598,13 +601,15 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         SceIoStat st;
         if (sceIoGetstat("ux0:data/opensk/gfx_vs_legacy", &st) >= 0) g_gfx.dbg_sticky |= OSK_GFX_DBG_VS_LEGACY;
     }
-    {   /* T-NEON runtime toggles (default OFF; before prewarm + mesh creation): file + OSK_* env var */
+    {   /* T-NEON runtime toggles (before prewarm + mesh creation): file + OSK_* env var. actor_pl_cull and fast_frag
+         * default ON (HARDWARE d6bd4b5 m3: -1.5..-1.8 ms GPU at bridge / city / market, screenshots equivalent);
+         * cpu_skin default OFF (with actor_pl_cull it costs +9..+22 ms CPU on the Vita: 0.6 Mverts/s kernel). */
         int ff0 = 0, fe0 = 0, ff1 = 0, fe1 = 0, ff2 = 0, fe2 = 0;
-        g_gfx.actor_pl_cull = diag_toggle("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", &ff0, &fe0);
-        g_gfx.cpu_skin = diag_toggle("cpu_skin.txt", "OSK_CPU_SKIN", &ff1, &fe1);
-        g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", &ff2, &fe2);
-        g_gfx.pl1_spec = diag_toggle("pl1_spec.txt", "OSK_PL1_SPEC", NULL, NULL);
-        g_gfx.foliage_nosoft = diag_toggle("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", NULL, NULL);
+        g_gfx.actor_pl_cull = diag_toggle("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", 1, &ff0, &fe0);
+        g_gfx.cpu_skin = diag_toggle("cpu_skin.txt", "OSK_CPU_SKIN", 0, &ff1, &fe1);
+        g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", 1, &ff2, &fe2);
+        g_gfx.pl1_spec = diag_toggle("pl1_spec.txt", "OSK_PL1_SPEC", 0, NULL, NULL);
+        g_gfx.foliage_nosoft = diag_toggle("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", 0, NULL, NULL);
         g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, NULL);
         g_gfx.spec_dist_def = g_gfx.spec_dist;
         g_gfx.gov_at_us = diag_toggle_f32("gov_at.txt", "OSK_GOV_AT", 18.0f, NULL);
@@ -687,7 +692,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             }
         }
         /* T-M2: static instancing for the run, max triangles per instance ("0" = off; default GFX_INST_DEFAULT_TRIS) */
-        g_gfx.inst_merge = diag_toggle("inst_merge.txt", "OSK_INST_MERGE", NULL, NULL);
+        g_gfx.inst_merge = diag_toggle("inst_merge.txt", "OSK_INST_MERGE", 0, NULL, NULL);
         g_gfx.inst_max_tris = g_gfx.inst_merge ? 1024u : GFX_INST_DEFAULT_TRIS;
         {
             SceUID fd = sceIoOpen("ux0:data/opensk/gfx_inst.txt", SCE_O_RDONLY, 0);

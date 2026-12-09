@@ -124,7 +124,7 @@ static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const Os
     return mock_mesh_lod_px(it, h, lt, mock_lod_px());
 }
 
-static int mock_toggle_read(const char *file, const char *env);
+static int mock_toggle_read(const char *file, const char *env, int def);
 static f32 mock_toggle_f32(const char *file, const char *env, f32 def_on);
 
 /* T-SPIKE frame-cost governor (gfx/gfx_governor.h, same decisions as gfx_submit.c). OSK_GOVERNOR unset = on with the
@@ -157,7 +157,7 @@ const OskGovStats *mock_submit_governor(void) { return &g_gov.last; }
  * instanced twin (lit / foliage / lod / lodmsn / litnm / litnm_spec: not effect, water, sky, skinned layout or synthetic
  * meshes) and is not swapped for a point-light variant (approximated with the mesh sphere; the Vita tests the
  * submesh's). The key's low 24 bits become mesh | submesh | LOD level; equal-key runs (<= 64) draw once. */
-static int mock_toggle_read(const char *file, const char *env);
+static int mock_toggle_read(const char *file, const char *env, int def);
 static u32 mock_inst_max(void) {
     static int init;
     static u32 v;
@@ -165,7 +165,7 @@ static u32 mock_inst_max(void) {
         init = 1;
         const char *e = getenv("OSK_INST");
         if (e && *e) v = (u32)strtoul(e, NULL, 0);
-        else v = mock_toggle_read("inst_merge.txt", "OSK_INST_MERGE") ? 1024u : 256u;
+        else v = mock_toggle_read("inst_merge.txt", "OSK_INST_MERGE", 0) ? 1024u : 256u;
     }
     return v;
 }
@@ -186,8 +186,8 @@ static struct {
     u32 scratch_cap;
 } g_tneon;
 
-static int mock_toggle_read(const char *file, const char *env) {
-    int v = 0;
+static int mock_toggle_read(const char *file, const char *env, int def) {
+    int v = def;
     char path[512];
     snprintf(path, sizeof path, "%s%s", osk_data_root(), file);
     FILE *f = fopen(path, "rb");
@@ -247,12 +247,12 @@ static void tneon_report(void) {
 static void tneon_init_once(void) {
     if (g_tneon.init) return;
     g_tneon.init = 1;
-    g_tneon.actor_pl_cull = mock_toggle_read("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL");
-    g_tneon.cpu_skin = mock_toggle_read("cpu_skin.txt", "OSK_CPU_SKIN");
-    g_tneon.fast_frag = mock_toggle_read("fast_frag.txt", "OSK_FAST_FRAG");
-    g_tneon.pl1_spec = mock_toggle_read("pl1_spec.txt", "OSK_PL1_SPEC");
-    g_tneon.foliage_nosoft = mock_toggle_read("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT");
-    g_tneon.inst_merge = mock_toggle_read("inst_merge.txt", "OSK_INST_MERGE");
+    g_tneon.actor_pl_cull = mock_toggle_read("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", 1);
+    g_tneon.cpu_skin = mock_toggle_read("cpu_skin.txt", "OSK_CPU_SKIN", 0);
+    g_tneon.fast_frag = mock_toggle_read("fast_frag.txt", "OSK_FAST_FRAG", 1);
+    g_tneon.pl1_spec = mock_toggle_read("pl1_spec.txt", "OSK_PL1_SPEC", 0);
+    g_tneon.foliage_nosoft = mock_toggle_read("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", 0);
+    g_tneon.inst_merge = mock_toggle_read("inst_merge.txt", "OSK_INST_MERGE", 0);
     g_tneon.spec_dist = mock_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f);
     if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag || g_tneon.pl1_spec ||
         g_tneon.foliage_nosoft || g_tneon.inst_merge || g_tneon.spec_dist > 0.f) {

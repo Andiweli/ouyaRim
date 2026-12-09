@@ -5984,3 +5984,30 @@ T-DRAUGRF), lead run.
 - Quest frame cost in the chain (HOST, M-class Mac, not Vita): avg 9.1 µs, p99 30 µs, max 5.7 ms (one-off script
   loads). The script class table grows 1024 → 4096 entries: +96 KB on the Vita (PREDICTED from the entry size).
 - ctest 78/78 after the merge; the Vita build compiles. No HARDWARE playthrough yet.
+
+## 2026-12-10 — T-NEON toggles on HARDWARE: per-toggle and pairwise A/B, new defaults
+Build d6bd4b5, m3, gpu_matrix poses bridge / city / market (`samples 16`, `passes 2`, `variants no_specular`), pass 0
+baseline, gpu_us median / cpu_submit_ms mean. Folders bench/hardware/engine_20261210_07*_tn4_* and *_tn5_*.
+
+| toggles | bridge GPU | city GPU | market GPU | bridge CPU | city CPU | market CPU |
+|---|---|---|---|---|---|---|
+| none | 19.98 | 21.52 | 26.49 | 3.55 | 4.78 | 7.41 |
+| actor_pl_cull | 19.12 | 20.70 | 24.66 | 3.59 | 4.85 | 7.42 |
+| cpu_skin | 19.89 | 21.57 | 26.63 | 3.58 | 4.81 | 7.41 |
+| fast_frag | 19.64 | 20.87 | 26.35 | 3.96 | 5.42 | 8.24 |
+| cpu_skin + fast_frag | 19.54 | 20.92 | 26.39 | 3.99 | 5.43 | 8.29 |
+| cpu_skin + actor_pl_cull | 18.57 | 20.15 | 23.66 | 12.74 | 16.35 | 29.53 |
+| actor_pl_cull + fast_frag | **18.44** | **19.77** | **24.72** | 3.98 | 5.46 | 8.33 |
+
+- cpu_skin only takes non-point-lit skinned draws, so on its own it finds almost nothing. With actor_pl_cull the actors
+  lose their point-light programs, become eligible, and the kernel costs +9 to +22 ms CPU. The Vita's own self-test:
+  NEON 1,714 µs vs scalar 1,281 µs per 1,024 vertices (0.60 Mverts/s), both far too slow. It stays OFF; T-NEON2 is
+  looking at the kernel.
+- An earlier run (engine_20261210_0719_d6bd4b5_tn3_allon_stale, see its NOTE.txt) had all three ON by accident:
+  trigger files left on the Vita by an interrupted run.
+- Visual check at 21:00 (bench/hardware/engine_20261210_07*_plc_vis_*): market poses off vs actor_pl_cull: 2.7-5.4 % of
+  pixels differ, max 34/255, ≤ 0.02 % by more than 15; the amplified difference is sky / cloud motion and actor
+  animation phase, no lighting change on actors. fast_frag adds max 38/255. The off-run city shot was truncated in
+  transfer, so city was not compared. Night GPU: market_n 24.50 → 23.31 (pl_cull) → 22.91 (both).
+- **Decision:** actor_pl_cull and fast_frag default ON from f9ca2ff (`0` in the file or env turns them off); cpu_skin
+  default OFF.
