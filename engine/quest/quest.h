@@ -233,6 +233,10 @@ int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *worl
  * enabled it (overrides an initially-disabled ref), DISABLED = scripts disabled (or deleted) it. */
 enum { OSK_QREF_DEFAULT = -1, OSK_QREF_ENABLED = 0, OSK_QREF_DISABLED = 1 };
 int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref);
+/* T-GLITCH2: as osk_quest_ref_enable_state, but a ref at the root of its chain (no enable parent) reports its own
+ * initial state from REFL instead of DEFAULT. For XESP parents that are not in a loaded cell (Whiterun's Civil War
+ * markers in cell 4,-2): DEFAULT only when the ref is not in REFL at all. */
+int osk_quest_ref_resolved_state(const OskQuestSys *qs, u32 ref);
 /* Position set by scripts (MoveTo / SetPosition / PlaceAtMe): 1 and the outputs when the ref was moved, else 0
  * (unlike osk_quest_ref_position, no fallback to the placement). rot = radians (Z = heading). */
 int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
