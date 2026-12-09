@@ -133,6 +133,10 @@ u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst inst);
 u32 osk_script_instance_form(const OskScriptVM *vm, OskScriptInst inst, const char **class_name);
 /* Instantiates every script the bindings attach to form_id (alias scripts of quests too), applying VMAD property
  * values. Returns the number of instances created. */
+/* T-QUEST8: the form's bound scripts start over (a quest that runs again): every variable of the instances on (form, alias)
+ * back to its initial value, the state to the auto state, then the VMAD property values. No instance is created. */
+void osk_script_reinit_object(OskScriptVM *vm, u32 form_id, u16 alias);
+void osk_script_reapply_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
 u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
 /* Attaches the scripts bound to src_form onto object form_id (base object -> reference). */
 u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id);

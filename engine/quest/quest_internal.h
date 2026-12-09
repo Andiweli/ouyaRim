@@ -13,7 +13,8 @@
 
 enum { /* QState.flags */
     QS_RUNNING = 1, QS_COMPLETED = 2, QS_FAILED = 4, QS_ACTIVE = 8, QS_STARTED = 16, QS_TOUCHED = 32, QS_ATTACHED = 64,
-    QS_STARTING = 128 /* T-QSPIKE: running, aliases still filling in a start job (no OnInit / startup stage yet) */
+    QS_STARTING = 128, /* T-QSPIKE: running, aliases still filling in a start job (no OnInit / startup stage yet) */
+    QS_CLEARING = 256  /* T-QUEST8: stopped, alias fills cleared in a moment (osk_q_stop_clear): not when it runs again */
 };
 
 typedef struct QState {
@@ -142,6 +143,7 @@ typedef struct QFillScan {
 } QFillScan;
 /* T-QSPIKE: quest start in progress (story manager starts with OskQuestConfig.start_slice_us > 0) */
 #define OSK_Q_START_JOBS 16
+#define OSK_Q_STOP_CLEARS 32   /* T-QUEST8: stopped quests whose alias fills are still kept for their last fragments */
 #define OSK_Q_START_WAITERS 8
 typedef struct QStartJob {
     s32 qi;
@@ -194,6 +196,8 @@ struct OskQuestSys {
     u8 start_busy, pad_start[3];
     struct { u32 stack, seq; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait threads */
     u32 nstart_waiters;
+    struct { u32 qi; f32 left; } stop_clear[OSK_Q_STOP_CLEARS]; /* T-QUEST8 */
+    u32 nstop_clear;
     u32 upd_us[4];          /* last osk_quest_sys_update: scenes, start queue, AI, script VM (us) */
     /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
     u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */

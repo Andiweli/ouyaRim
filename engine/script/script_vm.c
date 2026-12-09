@@ -1674,6 +1674,33 @@ u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_fo
     return made;
 }
 
+void osk_script_reinit_object(OskScriptVM *vm, u32 form_id, u16 alias) {
+    u32 *head = objmap_slot(vm, form_id, alias, 0);
+    for (u32 h = head ? *head : 0; h; h = vm->inst[h - 1].next) {
+        Instance *in = &vm->inst[h - 1];
+        if (!in->cls) break;
+        in->state = 0;
+        for (ClassRT *k = in->cls; k; k = k->parent) {
+            const OskScrVar *v = (const OskScrVar *)(k->base + k->h->var_off);
+            for (u32 i = 0; i < k->h->var_count; i++) in->vars[k->h->var_base + i] = init_value(vm, k, &v[i]);
+            if (!in->state) in->state = k->h->auto_state;
+        }
+    }
+}
+
+void osk_script_reapply_bound(OskScriptVM *vm, const void *bindings, u32 form_id) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
+    if (!f) return;
+    const u8 *b = (const u8 *)bindings;
+    const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
+    for (u32 i = 0; i < f->attach_count; i++) {
+        OskScriptInst inst = find_instance(vm, form_id, at[i].alias, at[i].class_name);
+        const OskScrBindProp *p = (const OskScrBindProp *)(b + at[i].prop_off);
+        for (u32 k = 0; inst && k < at[i].prop_count; k++)
+            osk_script_instance_set_property(vm, inst, p[k].name, bind_value(vm, b, p[k].value));
+    }
+}
+
 u32 osk_script_run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 kind, u16 index) {
     return osk_script_run_fragment_args(vm, bindings, form_id, kind, index, NULL, 0);
 }
