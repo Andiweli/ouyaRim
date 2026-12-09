@@ -2275,7 +2275,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         /* T-L1: the cell index only bounds blocks inside the converted region (elsewhere default land height +- one
          * cell), and .bto objects (mountains) rise far above it or reach past the footprint: widen the box by the
          * mesh's AABB, so a visible block is never culled */
-        f32 bmn[3], bmx[3];
+        f32 bmn[3] = {1.0f, 0.0f, 0.0f}, bmx[3] = {0.0f, 0.0f, 0.0f};
         if (osk_res_mesh_bounds(la->mesh, bmn, bmx) && bmn[0] <= bmx[0]) {
             const f32 off[3] = {la->world[3], la->world[7], 0.0f};
             for (u32 k = 0; k < 3; k++) {
@@ -2285,6 +2285,12 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
         if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) {
             st->lod_culled++;
+            continue;
+        }
+        /* a distant block behind the city walls costs its whole vertex load: the fragments were free, not the triangles */
+        if (occ_neon && osk_world_occ_neon_active() && bmn[0] <= bmx[0] && osk_occ_neon_test_aabb(mn, mx)) {
+            st->lod_culled++;
+            st->occ_draws_culled++;
             continue;
         }
         f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
