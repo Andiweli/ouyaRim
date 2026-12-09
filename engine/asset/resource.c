@@ -451,11 +451,12 @@ void osk_res_release(OskResHandle h) {
     }
 }
 
+static int g_touch_ahead; /* osk_res_touch_ahead: wanted soon, not on screen */
 void osk_res_touch(OskResHandle h, f32 priority) {
     u32 idx;
     ResSlot *s = slot_of(h, &idx);
     if (!s) return;
-    s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
+    if (!g_touch_ahead) s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
     if (s->touch_frame == R.frame && priority <= s->priority) return;
     s->priority = (s->touch_frame == R.frame && s->priority > priority) ? s->priority : priority;
     s->touch_frame = R.frame;
@@ -470,6 +471,12 @@ void osk_res_touch(OskResHandle h, f32 priority) {
             if (s->meta->deps[i])
                 osk_res_touch(s->meta->deps[i], s->priority * (s->type == OSK_RES_MESH ? kind_w[i % 5u] : 1.0f));
     }
+}
+
+void osk_res_touch_ahead(OskResHandle h, f32 priority) {
+    g_touch_ahead = 1;
+    osk_res_touch(h, priority);
+    g_touch_ahead = 0;
 }
 
 /* ---------------- queries ---------------- */

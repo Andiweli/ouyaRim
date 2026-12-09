@@ -3718,6 +3718,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             }
         }
     }
+    { /* T-PVS: precomputed visibility of the walled cities (osk-pvs, osk/pvs.h): optional, read by osk_world_open */
+        char path[512], on[8];
+        snprintf(path, sizeof path, "%spvs.osk", A.cfg.data_root);
+        OskFile probe;
+        if (!(app_toggle_str("pvs.txt", "OSK_PVS", on, sizeof on) && on[0] == '0') && osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (precomputed visibility)", path);
+        }
+    }
     mount("env.osk");
     { /* T-SKY: optional cloud-layer geometry (osk-sky, osk/sky.h); absent = planar cloud fallback */
         char path[512];
