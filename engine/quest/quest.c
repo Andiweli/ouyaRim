@@ -593,6 +593,11 @@ static void job_done(OskQuestSys *qs, u32 k, int finish) {
     start_waiters_check(qs);
 }
 
+int osk_q_quest_ran(const OskQuestSys *qs, u32 quest) {
+    int qi;
+    return qrow(qs, quest, &qi) && (qs->qstate[qi].flags & QS_STARTED);
+}
+
 int osk_quest_start(OskQuestSys *qs, u32 quest) {
     int qi;
     const OskRecQust *q = qrow(qs, quest, &qi);
