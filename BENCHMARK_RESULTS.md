@@ -4860,3 +4860,21 @@ Items highlight (44 s), and existing map (52 s). Log reaches `auto: all benchmar
 at app uptime 54.367 s (32 seconds after menu initialization); runner status is done-marker at 55 s, exit 1 solely
 because it records the earlier Vita3K access violations. Temporary menus.osk / menus_demo.txt / autoexit.txt were
 removed by the serialized runner before it released the lock. No real-Vita operations were performed.
+
+## 2026-12-09 — T-BLOTCH: dark ground patches = object LOD kept under ready cells (HARDWARE diagnosis, fix HOST)
+- **Symptom (user, HARDWARE):** dark, flat, hard-edged patches over the ground, worst in Whiterun.
+- **Diagnosis (HARDWARE 7281dc5 `blotch_matrix`, new gpu_matrix `shots 1`):** two Whiterun poses (25198 −4189 −2662,
+  yaw 26, pitch 9.5 / −20). The patches are gone in `lod_off` only; terrain_off, water_off, blended_off and
+  discard_off leave them. `statics_off` shows object LOD ground under the whole loaded city. Route counters
+  (fr_on_ranges, whiterun_city): lod_cells_streaming 10–11 all route long, lod_cells_covered 6. Riverwood: 25 / 0.
+- **Cause.** T-LODHOLE hides a ready cell's object LOD only once every mesh the cell acquired is drawable or failed.
+  Meshes of refs nobody looks at are never touched, so never loaded. These include refs disabled by an enable
+  parent (Whiterun: 350), out of view, or beyond their fade range. Under the Vita's mesh budget those cells waited
+  forever, and their LOD stayed drawn and poked through the detail.
+- **Fix.**
+  - Only a mesh that a visible ref waited on within the last 30 updates blocks the cover (mesh_wait_last).
+  - The cover is judged from the third update after the cell became ready and drawn.
+  - It is forced `lod_cover_timeout` (2 s of simulation) after that point. Skyrim suppresses an attached cell's BTO
+    segments ~1.2 s after attachment, with no mesh-readiness test.
+- **HOST:** 74/74 tests. All 7 routes: lod_hole_cells 0, toggles 0, draws within 1 draw. HOST loads every mesh, so it
+  never had stuck cells; the HARDWARE recheck is pending.

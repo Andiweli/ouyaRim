@@ -103,6 +103,7 @@ typedef struct OskWorldConfig {
      * ux0:data/opensk/world_fade_range.txt (a number: 0 = off, 1 = cut at the far end). */
     f32 fade_range;           /* default 1 (cut at the far end); 0 = off */
     f32 fade_range_mult;      /* default 5 (fLODFadeOutMultObjects) */
+    f32 lod_cover_timeout;    /* T-BLOTCH: s after a cell is ready + drawn when its LOD is hidden even if meshes still wait (2) */
     u32 range_fade_frames;    /* default 30: a ref coming back inside its range scales in linearly (0 = pops) */
     /* T-WORLD: osk_world_open of a different exterior worldspace than the last one frees every cached residency item
      * (osk_res_drop_cached) once the old cells are released, so the new world starts from coalesced GPU pools.

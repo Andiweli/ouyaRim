@@ -76,6 +76,8 @@ typedef struct CellSlot {
     u32 drawn_frame;
     u8 reentered;
     double lod_cov_time;    /* simulation time when drawn detail first became drawable */
+    double lod_ready_time;  /* T-BLOTCH: simulation time when the cell was first ready and drawn */
+    u32 lod_ready_frame;    /* T-BLOTCH: W.frame + 1 then (0 = not ready and drawn now) */
     u8 lod_object_cov;  /* object LOD suppression after the handoff delay; tree gate remains lod_cov */
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
     u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
@@ -726,6 +728,7 @@ static int request_detail(u32 idx, f32 prio) {
     s->t_request = oskshim_time_us();
     s->settled = 0;
     s->lod_cov = s->lod_object_cov = 0;
+    s->lod_ready_frame = 0;
     W.cell_inflight++;
     return 1;
 }
@@ -963,9 +966,18 @@ static void cell_drawn_update(const Rect *wd_c, const Rect *wd_p, const Rect *kd
 static int res_done(OskResMesh h) {
     return !h || osk_res_draw_state(h) >= OSK_RES_DRAW_LOW_MIP || osk_res_state(h) == OSK_RES_FAILED;
 }
+/* T-BLOTCH: only a mesh that some ref is waiting on (seen visible and not drawable within the last 30 updates) blocks the
+ * cover. Meshes of refs nobody looks at (disabled by an enable parent, out of view, beyond their fade range) are never
+ * touched, so never loaded: requiring them kept the object LOD drawn under ready cells for good (HARDWARE 7281dc5
+ * blotch matrix: Whiterun, 10 of 16 drawn cells "streaming" all route long, the LOD ground poking through the
+ * detail as dark patches; lod_off removed them). */
+static int mesh_waited(const CellSlot *s, u32 m) {
+    u32 wl = s->mesh_wait_last[m];
+    return wl && wl + 30u >= W.frame + 1u;
+}
 static int cell_meshes_drawable(const CellSlot *s) {
     for (u32 m = 0; m < s->mesh_count; m++)
-        if (!res_done(s->mesh_res[m])) return 0;
+        if (!res_done(s->mesh_res[m]) && mesh_waited(s, m)) return 0;
     for (u32 b = 0; b < s->nbatch; b++) {
         if (s->batch_fallback[b]) continue;
         OskResMesh f = s->batch_res[b], l = s->batch_lod_res[b];
@@ -987,9 +999,18 @@ static void lod_cover_update(void) {
         if (!s->used) continue;
         if (s->cstate != C_READY || !cell_detail_drawn(s)) {
             s->lod_cov = s->lod_object_cov = 0;
+            s->lod_ready_frame = 0;
             continue;
         }
-        if (!s->lod_cov && cell_meshes_drawable(s)) {
+        if (!s->lod_ready_frame) {
+            s->lod_ready_frame = W.frame + 1u;
+            s->lod_ready_time = W.lod_sim_time;
+        }
+        /* judged only after a few builds have recorded which meshes visible refs wait on; covered at the latest
+         * lod_cover_timeout s after the cell became ready and drawn (Skyrim: attached cells suppress their LOD ~1.2 s on) */
+        double age = W.lod_sim_time - s->lod_ready_time;
+        if (!s->lod_cov && W.frame + 1u >= s->lod_ready_frame + 3u &&
+            (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout)) {
             s->lod_cov = 1;
             s->lod_cov_time = W.lod_sim_time;
         }
@@ -2320,6 +2341,7 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_range = 1.0f;
     c->fade_range_mult = 5.0f;
     c->range_fade_frames = 30;
+    c->lod_cover_timeout = 2.0f;
 #ifndef __vita__
     {
         const char *fr = getenv("OSK_WORLD_FADE_RANGE");
