@@ -1,9 +1,12 @@
 // osk-anim: Skyrim animation compiler (HKX -> OSKS skeletons + OSKA clips in an OSKP archive).
 //   osk-anim list    <Animations.bsa> [prefix]
 //   osk-anim dump    <Animations.bsa> <path.hkx>
-//   osk-anim convert <Animations.bsa> <out.osk> <report.txt> [list.txt]
-//        list.txt lines: "skeleton <path>" or "anim <skeleton path> <anim path or prefix*>"
-//        (without a list, the built-in humanoid + creature set is used).
+//   osk-anim convert <Animations.bsa> <out.osk> <report.txt> [list.txt] [--meshes <Meshes.bsa>] [--skip-pak <base.osk>]
+//        list.txt lines: "skeleton <path>", "project <skeleton> <Project.txt> <dir>", "anim <skeleton path> <anim path
+//        or prefix*>", "extend <out.hkx>|<base.hkx>|<skeleton.nif>|<bone prefix>" (T-CHARS4, needs --meshes)
+//        (without a list, the built-in humanoid + creature set is used: osk-anim builtin-list all).
+//        --skip-pak: entries the base pak already holds are not written (overlay paks, T-CHARS4).
+//   osk-anim builtin-list [all|sets]   prints the built-in line list (sets = osk/anim_sets.h only)
 #include "anim_build.h"
 #include "anim_motion.h"
 #include "hkx.h"
@@ -22,7 +25,8 @@ static int usage() {
     std::fprintf(stderr,
                  "usage: osk-anim list <bsa> [prefix]\n"
                  "       osk-anim dump <bsa> <path.hkx>\n"
-                 "       osk-anim convert <bsa> <out.osk> <report.txt> [list.txt]\n");
+                 "       osk-anim convert <bsa> <out.osk> <report.txt> [list.txt] [--meshes <Meshes.bsa>] [--skip-pak <base.osk>]\n"
+                 "       osk-anim builtin-list [all|sets]\n");
     return 2;
 }
 
@@ -82,6 +86,10 @@ static int cmd_dump(const HkxBsa &bsa, const std::string &path) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && std::string(argv[1]) == "builtin-list") {
+        for (auto &l : anim_builtin_lines(argc > 2 ? argv[2] : "all")) std::printf("%s\n", l.c_str());
+        return 0;
+    }
     if (argc < 3) return usage();
     std::string cmd = argv[1];
     HkxBsa bsa;
@@ -159,6 +167,17 @@ int main(int argc, char **argv) {
                     st.worst_rot_time, st.max_trans_err, st.max_model_err, st.sanitized_keys);
         return 0;
     }
-    if (cmd == "convert" && argc >= 5) return anim_convert(bsa, argv[3], argv[4], argc > 5 ? argv[5] : nullptr);
+    if (cmd == "convert" && argc >= 5) {
+        AnimConvertExtra ex;
+        const char *list = nullptr;
+        for (int i = 5; i < argc; i++) {
+            std::string a = argv[i];
+            if (a == "--meshes" && i + 1 < argc) ex.meshes_bsa = argv[++i];
+            else if (a == "--skip-pak" && i + 1 < argc) ex.skip_pak = argv[++i];
+            else if (!list && a.compare(0, 2, "--") != 0) list = argv[i];
+            else return usage();
+        }
+        return anim_convert(bsa, argv[3], argv[4], list, &ex);
+    }
     return usage();
 }

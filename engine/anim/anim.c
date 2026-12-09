@@ -44,6 +44,7 @@ OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 
         !in_payload(total, h->lookup_offset, (u64)n * sizeof(OskSkelNameLookup), 4) ||
         !in_payload(total, h->bind_offset, (u64)st * 8 * 4, 4))
         return OSK_ERR_FORMAT;
+    if ((h->flags & OSK_SKEL_F_EXTENDS) && (h->clip_bones == 0 || h->clip_bones >= n)) return OSK_ERR_FORMAT; /* T-CHARS4 */
     const s16 *par = (const s16 *)(b + h->parent_offset);
     for (u32 i = 0; i < n; i++)
         if (par[i] >= (s32)i || par[i] < -1) return OSK_ERR_FORMAT; /* parents strictly before children */
@@ -110,7 +111,10 @@ OskResult osk_anim_clip_bind(OskAnimClip *out, const void *payload, u32 size) {
 }
 
 int osk_anim_clip_matches(const OskAnimClip *c, const OskAnimSkeleton *s) {
-    return c->hdr && s->hdr && c->hdr->skeleton_bones == s->bone_count;
+    if (!c->hdr || !s->hdr) return 0;
+    if (c->hdr->skeleton_bones == s->bone_count) return 1;
+    /* T-CHARS4: an extended skeleton (base bones + appended tail bones) plays its base skeleton's clips */
+    return (s->hdr->flags & OSK_SKEL_F_EXTENDS) && s->hdr->clip_bones && c->hdr->skeleton_bones == s->hdr->clip_bones;
 }
 
 int osk_anim_skeleton_find(const OskAnimSkeleton *s, u32 hash) {

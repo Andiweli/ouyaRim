@@ -366,6 +366,7 @@ private:
             std::array<f32, 12> a;
             std::memcpy(a.data(), w.m, 48);
             out_.node_world_by_name[o.name] = a;
+            out_.node_parent_by_name[o.name] = pctx.parent;
         }
         if ((o.flags & 1) && b != unhide_) {
             if (!hidden) out_.stats.hidden_skipped++;

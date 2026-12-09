@@ -5,7 +5,7 @@
 find_package(ZLIB REQUIRED)
 file(GLOB osk_anim_rt_srcs CONFIGURE_DEPENDS ${OSK_ROOT}/engine/anim/*.c)
 set(osk_anim_tool_srcs ${OSK_ROOT}/tools/oskc/hkx.cpp ${OSK_ROOT}/tools/oskc/hkx_bsa.cpp ${OSK_ROOT}/tools/oskc/anim_build.cpp
-    ${OSK_ROOT}/tools/oskc/anim_motion.cpp)
+    ${OSK_ROOT}/tools/oskc/anim_motion.cpp ${OSK_ROOT}/tools/oskc/bsa.cpp ${OSK_ROOT}/tools/oskc/nif.cpp ${OSK_ROOT}/tools/oskc/pak_read.cpp ${OSK_ROOT}/tools/oskc/util.cpp)
 
 foreach(t hkx runtime)
   osk_add_test(test_anim_${t} anim_${t}_test.cpp ${osk_anim_tool_srcs} ${osk_anim_rt_srcs} LIBS ZLIB::ZLIB)

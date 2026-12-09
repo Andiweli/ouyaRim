@@ -256,6 +256,7 @@ struct NifFile {
     NifBlockTable blocks;
     std::vector<NifCollisionRef> collisions;
     std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
+    std::map<std::string, std::string> node_parent_by_name;          // T-CHARS4: its parent node's name ("" = root)
     std::vector<NifParticleSystem> psys;     // T-PARTICLES (opt.particles)
     std::vector<NifValueNode> value_nodes;   // T-PARTICLES (opt.particles): BSValueNode add-on points
 };

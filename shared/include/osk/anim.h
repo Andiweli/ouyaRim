@@ -58,7 +58,11 @@ typedef struct OskSkelNameLookup {
 } OskSkelNameLookup;
 
 enum {
-    OSK_SKEL_F_HAS_NAMES = 1u << 0
+    OSK_SKEL_F_HAS_NAMES = 1u << 0,
+    /* T-CHARS4: bones [0, clip_bones) are exactly the bones (names, order, bind) of the skeleton clip_key names, and the
+     * rest were appended (beast-race tail bones from skeletonbeast.nif). Clips converted against that base skeleton
+     * play on this one; appended bones keep their bind pose. */
+    OSK_SKEL_F_EXTENDS = 1u << 1
 };
 
 typedef struct OskSkelHeader {
@@ -76,7 +80,9 @@ typedef struct OskSkelHeader {
     u32 names_offset;     /* 0 if absent */
     u32 names_size;
     u32 total_size;       /* payload size, for validation */
-    u32 reserved[3];
+    u16 clip_bones;       /* OSK_SKEL_F_EXTENDS: bone count of the base skeleton whose clips play here (else 0) */
+    u16 reserved16;
+    u32 reserved[2];
 } OskSkelHeader;
 OSK_STATIC_ASSERT(sizeof(OskSkelHeader) == 56, "OskSkelHeader size");
 
