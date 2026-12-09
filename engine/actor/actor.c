@@ -2624,10 +2624,16 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     return 1;
 }
 
+static f32 s_detail_px = 64.f;
+void osk_actors_set_detail_px(f32 px) { s_detail_px = px > 0.f ? px : 0.f; }
+
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
+    G.stats.detail_skipped = 0;
+    /* T-ACTLOD: projected height (px at 544 lines) of a 128-unit actor at distance d = 128 * scale * k / d */
+    const f32 k_px = 272.f / tanf(0.5f * (v->fov_y > 0.01f ? v->fov_y : 1.134f));
     G.stats.sun_shaded = 0;
     f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
@@ -2660,6 +2666,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             w[8] = -sr * a->scale; w[9] = 0; w[10] = cr * a->scale;
             w[11] = a->pos[2] + (a->cap_rad > 0.f ? a->cap_rad : 20.f) * 0.5f * a->scale * sr;
         }
+        const int far = s_detail_px > 0.f && a->dist > 1.f && 128.f * a->scale * k_px / a->dist < s_detail_px;
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const OskResSubmeshInfo *subs = NULL;
@@ -2670,6 +2677,10 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
+                if (far && (subs[k].shader == OSK_SHADER_EYE || subs[k].pass == OSK_PASS_TRANSLUCENT)) {
+                    G.stats.detail_skipped++;
+                    continue;
+                }
                 if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }
         }

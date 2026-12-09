@@ -1,0 +1,6 @@
+samples 16
+passes 2
+pose approach_peak 21500 -45000 450 62 -5 12 81A
+pose bridge 21600 -45600 -3 20 0 12 81A
+pose city 24500 -7200 -3000 30 -5 12 81A world=1A26F
+variants discard_off flat_frag statics_off treelod_off grass_off terrain_off actors_off no_point_lights unlit_frag no_normalmap no_specular lod_off water_off sky_off blended_off particles_off

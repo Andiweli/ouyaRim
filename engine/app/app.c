@@ -1111,6 +1111,14 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
             if (ev && atoi(ev) != 0) off = 1;
             osk_actors_set_sun_probe(!off);
             OSK_LOGI("app: T-CHARS3 actor sun visibility %s", off ? "OFF (actor_sun_off)" : "on");
+            /* T-ACTLOD A/B: far-actor detail threshold in px (0 = off): ux0:data/opensk/actor_detail_px.txt, host OSK_ACTOR_DETAIL_PX */
+            f32 dpx = 64.f;
+            snprintf(path, sizeof path, "%sactor_detail_px.txt", osk_data_root());
+            if ((f = fopen(path, "rb")) != NULL) { float x; if (fscanf(f, "%f", &x) == 1) dpx = x; fclose(f); }
+            const char *dv = getenv("OSK_ACTOR_DETAIL_PX");
+            if (dv && *dv) dpx = (f32)atof(dv);
+            osk_actors_set_detail_px(dpx);
+            OSK_LOGI("app: T-ACTLOD far-actor detail threshold %.0f px", (double)dpx);
         }
         return;
     }

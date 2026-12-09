@@ -53,6 +53,10 @@ typedef struct OskActorConfig {
     int run_conditional_packages; /* 0 (default): skip packages with conditions (not evaluated yet) */
 } OskActorConfig;
 
+/* T-ACTLOD: far actors (projected height under px) skip eye and translucent submeshes (eyes, lashes, blended hair
+ * layers): HARDWARE m3_matrix3 actors cost 43 us per draw (3.4 ms for 79 draws at approach_peak). 0 = off. */
+void osk_actors_set_detail_px(f32 px);
+
 typedef struct OskActorStats {
     u32 placements_world;    /* ACHR rows indexed for the world */
     u32 active;              /* spawned actors */
@@ -63,6 +67,7 @@ typedef struct OskActorStats {
     u32 meshes_resident, meshes_pending;
     u32 meshes_failed;       /* missing or not skinned (shields/weapons are static NIFs: not drawn yet) */
     u32 draws;               /* skinned draw items emitted last build */
+    u32 detail_skipped;      /* T-ACTLOD: eye / translucent sub-draws of far actors not emitted last build */
     u32 palette_bones;       /* palette matrices written this frame */
     u32 skin_cache_used;
     u32 spawn_rejected_no_skeleton; /* placements whose skeleton has no OSKS/clips in anims.osk */
