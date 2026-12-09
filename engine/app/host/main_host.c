@@ -38,6 +38,7 @@
 #include "save/save.h"
 #include "core/jobs.h"
 #include "core/log.h"
+#include "fx/particles.h"
 #include "core/profile.h"
 #include "platform/platform.h"
 #include "platform/thread.h"
@@ -729,6 +730,8 @@ int main(int argc, char **argv) {
     u32 anim_evals_max = 0, anim_ns_max = 0;
     double ms_sum[6] = {0}, rt_sum[3] = {0}; /* rt_*: whole-route averages (T-E6 mesh LOD) */
     u32 ms_frames = 0, rt_frames = 0;
+    double ptc_sum[7] = {0}, ptc_px_max = 0; /* T-PARTICLES */
+    u32 ptc_frames = 0, ptc_us_max = 0, ptc_live_max = 0;
     const OskAppFrame *F = NULL;
     /* T-O1: OSK_OCC_ORACLE=N runs the full-resolution occlusion oracle every N frames (second half / route frames) */
     const char *occ_env = getenv("OSK_OCC_ORACLE");
@@ -864,6 +867,17 @@ int main(int argc, char **argv) {
             if (ms_last.matanim_ns > anim_ns_max) anim_ns_max = ms_last.matanim_ns;
             anim_frames++;
         }
+        { /* T-PARTICLES (HOST counts; fill is the module's projected-quad estimate) */
+            const OskParticlesStats *ps = osk_particles_stats();
+            if (ps->enabled) {
+                ptc_sum[0] += ps->active; ptc_sum[1] += ps->visible; ptc_sum[2] += ps->live; ptc_sum[3] += ps->drawn;
+                ptc_sum[4] += ps->draws; ptc_sum[5] += ps->est_px; ptc_sum[6] += ps->sim_us + ps->build_us;
+                if (ps->est_px > ptc_px_max) ptc_px_max = ps->est_px;
+                if (ps->sim_us + ps->build_us > ptc_us_max) ptc_us_max = ps->sim_us + ps->build_us;
+                if (ps->live > ptc_live_max) ptc_live_max = ps->live;
+                ptc_frames++;
+            }
+        }
         if (route == OSK_ROUTE_RUNNING) {
             rt_sum[0] += ms_last.draws; rt_sum[1] += ms_last.triangles; rt_sum[2] += ms_last.mesh_lod_tris_saved;
             rt_frames++;
@@ -880,6 +894,13 @@ int main(int argc, char **argv) {
                    "%.1f ms (model)\n", (double)ms_last.gov.cull_px, (double)ms_last.gov.lod_mult, ms_last.gov.culled_draws,
                    ms_last.gov.culled_tris, ms_last.gov.scaled_draws, (double)ms_last.gov.pred_ms,
                    (double)ms_last.gov.kept_ms);
+            const OskParticlesStats *ps = osk_particles_stats();
+            if (ps->enabled && getenv("OSK_PTC_SLOTS") && f == frames - 1) osk_particles_log_slots();
+            if (ps->enabled)
+                printf("particles: candidates %u, emitters %u (visible %u), live %u, drawn %u, draws %u, est fill %.0f px, "
+                       "dropped %u shrunk %u, meshes %u, sim %u us + build %u us%s\n", ps->candidates, ps->active, ps->visible, ps->live,
+                       ps->drawn, ps->draws, (double)ps->est_px, ps->dropped_budget, ps->shrunk, ps->meshes, ps->sim_us, ps->build_us,
+                       ps->par ? " (jobs)" : "");
             const OskWorldStats *ws = osk_world_stats();
             printf("world batches: tested %u visible %u (lod %u) draws %u, refs batched %u, fallbacks %u, bad tables %u, "
                    "res mesh %.1f MB\n", ws->batches_tested, ws->batches_visible, ws->batch_lod, ws->batch_draws,
@@ -891,6 +912,11 @@ int main(int argc, char **argv) {
         printf("HOST mock submit avg (last %u frames): draws %.0f tris %.0f tex binds %.0f prog changes %.0f mat binds %.0f "
                "world build %.0f us\n", ms_frames, ms_sum[0] / ms_frames, ms_sum[1] / ms_frames, ms_sum[2] / ms_frames,
                ms_sum[3] / ms_frames, ms_sum[4] / ms_frames, ms_sum[5] / ms_frames);
+    if (ptc_frames)
+        printf("T-PARTICLES HOST avg (%u frames): emitters %.1f visible %.1f live %.0f (max %u) drawn %.0f draws %.1f est fill "
+               "%.0f px (max %.0f) CPU %.0f us (max %u)\n", ptc_frames, ptc_sum[0] / ptc_frames, ptc_sum[1] / ptc_frames,
+               ptc_sum[2] / ptc_frames, ptc_live_max, ptc_sum[3] / ptc_frames, ptc_sum[4] / ptc_frames, ptc_sum[5] / ptc_frames,
+               ptc_px_max, ptc_sum[6] / ptc_frames, ptc_us_max);
     if (rt_frames)
         printf("HOST mock submit route avg (%u frames): draws %.0f tris %.0f mesh lod saved %.0f tris\n", rt_frames,
                rt_sum[0] / rt_frames, rt_sum[1] / rt_frames, rt_sum[2] / rt_frames);

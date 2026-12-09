@@ -12,6 +12,7 @@ osk_add_module(combat   DEPS osk_core HOST_LIBS m VITA_LIBS m)
 osk_add_module(hud      DEPS osk_core)
 osk_add_module(game     DEPS osk_core osk_world osk_anim osk_combat)
 osk_add_module(inventory DEPS osk_core osk_asset osk_world osk_game) # I1: items, inventories, loot, world pickups
+osk_add_module(fx       DEPS osk_core osk_asset osk_world HOST_LIBS m VITA_LIBS m) # T-PARTICLES
 osk_add_module(magic    DEPS osk_core osk_combat osk_game osk_asset HOST_LIBS m VITA_LIBS m)
 osk_add_module(actor    DEPS osk_core osk_platform osk_asset osk_anim osk_game HOST_LIBS m VITA_LIBS m)
 osk_add_module(env      DEPS osk_core HOST_LIBS m VITA_LIBS m)

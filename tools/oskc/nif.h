@@ -143,6 +143,69 @@ struct NifGeom {
     NifSkin skin;  // valid when skinned
 };
 
+// T-PARTICLES: one NiParticleSystem / BSStripParticleSystem with its emitter, modifiers and emitter controller
+// (nif.xml 20.2.0.7, BSVER 83; parsed only with NifParseOptions::particles). Transforms are object space (NIF root),
+// row-major 3x4 like NifGeom::pos. Pointers to scene nodes (emitter / gravity objects) are resolved after the walk.
+struct NifParticleSystem {
+    std::string name, block_type;
+    u32 block = 0;
+    f32 world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // particle system node -> root
+    bool world_space = true;
+    bool animated = false;        // an ancestor has a self-animating controller (moving emitters: stored at rest)
+    NifMaterial mat;              // BSEffectShaderProperty + NiAlphaProperty of the system
+    bool has_shader = false;
+    u16 max_particles = 0;        // NiPSysData BS Max Vertices
+    std::vector<std::array<f32, 4>> subtex;  // NiPSysData sub-texture offsets (u0 v0 u1 v1)
+    // emitter (the first NiPSys*Emitter modifier)
+    std::string emitter_type;     // "" = none
+    f32 speed = 0, speed_var = 0, decl = 0, decl_var = 0, planar = 0, planar_var = 0;
+    f32 init_color[4] = {1, 1, 1, 1};
+    f32 radius = 1, radius_var = 0, life = 1, life_var = 0;
+    f32 emitter_world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // emitter object -> root
+    bool emitter_world_valid = false;
+    f32 dims[3] = {0, 0, 0};      // box w h d / sphere r / cylinder r h
+    std::vector<f32> mesh_points; // NiPSysMeshEmitter: sample points (xyz) in root space
+    u32 mesh_velocity_type = 0, mesh_emit_from = 0;
+    f32 mesh_axis[3] = {1, 0, 0};
+    // emitter controller (birth rate keys, visibility keys)
+    bool has_birth = false;
+    NifShaderAnim birth;          // ncomp 1: NiFloatInterpolator value / NiFloatData keys (particles per second)
+    std::vector<std::pair<f32, u8>> vis_keys;  // NiBoolData (time, on)
+    u8 vis_value = 1;             // NiBoolInterpolator value when there are no keys (2 = invalid)
+    // modifiers
+    bool simple_color = false;
+    f32 fade_in = 0, fade_out = 1, color_t[4] = {0, 0, 0, 1};
+    f32 colors[3][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}};
+    std::vector<f32> scales;      // BSPSysScaleModifier
+    bool rotation = false, rot_random_sign = false;
+    f32 rot_speed = 0, rot_speed_var = 0, rot_angle = 0, rot_angle_var = 0;
+    struct Gravity {
+        f32 axis[3] = {0, 0, 1};  // root space unless world_aligned
+        f32 pos[3] = {0, 0, 0};   // gravity object origin, root space
+        f32 decay = 0, strength = 0, turbulence = 0, turbulence_scale = 1;
+        u32 force = 0;            // 0 planar, 1 spherical
+        bool world_aligned = false, active = true;
+    };
+    std::vector<Gravity> gravity;
+    bool drag = false;
+    f32 drag_pct = 0, drag_range = 0, drag_falloff = 0;
+    bool subtex_mod = false;
+    f32 subtex_params[7] = {0, 0, 0, 0, 0, 0, 0};  // start, start fudge, end, loop start, loop fudge, count, count fudge
+    bool lod = false;
+    f32 lod_params[4] = {0, 0, 0, 1};
+    std::vector<std::string> modifiers;   // every modifier type in order (report)
+    std::vector<std::string> unhandled;   // modifier / controller types not converted
+    std::vector<std::string> warnings;
+};
+
+// BSValueNode (add-on node attachment point): name "AddOnNode<n>", Value n -> ADDN record with DATA n.
+struct NifValueNode {
+    std::string name;
+    u32 value = 0;
+    u8 flags = 0;
+    f32 world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+};
+
 struct NifStats {
     std::map<std::string, u32> block_types;  // every block type seen (count)
     std::map<std::string, u32> unhandled;    // block types the walker met in the graph but does not convert
@@ -183,6 +246,7 @@ struct NifParseOptions {
     bool skinned = false;    // parse skinned geometry (NifGeom::skinned) instead of skipping it
     bool collision = false;  // record NifFile::collisions (also under hidden nodes, flagged)
     bool node_worlds = false; // fill NifFile::node_world_by_name (skeleton NIFs)
+    bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 
 struct NifFile {
@@ -192,6 +256,8 @@ struct NifFile {
     NifBlockTable blocks;
     std::vector<NifCollisionRef> collisions;
     std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
+    std::vector<NifParticleSystem> psys;     // T-PARTICLES (opt.particles)
+    std::vector<NifValueNode> value_nodes;   // T-PARTICLES (opt.particles): BSValueNode add-on points
 };
 
 bool nif_parse(const u8 *data, size_t size, NifFile &out, std::string &err);

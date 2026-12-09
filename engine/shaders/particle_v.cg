@@ -1,0 +1,35 @@
+/* particle_v.cg - T-PARTICLES camera-facing particle quads, expanded in the vertex program from one instance per particle
+ * (engine/fx/particles.h OskParticleInst, 32 B; gfx layout GFX_VL_PARTICLE: stream 0 = the 4 corners of the synthetic
+ * OSK_SYNTH_PARTICLE quad mesh, stream 1 = the instances, INSTANCE_16BIT). Pairs with the effect fragment programs
+ * (effect_f / effect_add_f / effect_pal_f / effect_pal_add_f): same varyings as effect_v.
+ *   aPos   corner (-1|+1, -1|+1, 0), integer S16
+ *   iPos   xyz world centre (absolute; uModel row w = -camera, as write_vertex_default for a NULL world), w half size
+ *   iColor rgba (colour over life * fade), u8n
+ *   iRot   cos, sin of the screen-plane rotation, s16n
+ *   iUV    u0 v0 u1 v1 of the sub-texture (flipbook frame), u16n; corner (-1, +1) samples (u0, v0)
+ * colour = iColor * material EMIT (BaseColor * scale); no view-angle falloff (billboards always face the camera);
+ * Effect_Lighting with the normal towards the camera. */
+#include "inc_common.cg"
+
+void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vColor : TEXCOORD1,
+          out half4 vFog : TEXCOORD2,
+          out half4 vLight : TEXCOORD3)
+{
+    float3 c = iPos.xyz + float3(uModel[0].w, uModel[1].w, uModel[2].w);
+    float2 k = aPos.xy;
+    float2 r = float2(k.x * iRot.x - k.y * iRot.y, k.x * iRot.y + k.y * iRot.x) * iPos.w;
+    float3 wp = c + uFrame[OSK_F_CAM_RIGHT].xyz * r.x + uFrame[OSK_F_CAM_UP].xyz * r.y;
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float2 t = lerp(iUV.xy, iUV.zw, float2(0.5 + 0.5 * k.x, 0.5 - 0.5 * k.y));
+    vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    vColor = iColor * (half4)uMat[OSK_M_EMIT];
+    vFog = osk_fog(cpos);
+    float3 nn = -c * rsqrt(max(dot(c, c), 1e-8));
+    float3 lit = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
+    vLight = half4((half3)lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z), 1.0);
+}

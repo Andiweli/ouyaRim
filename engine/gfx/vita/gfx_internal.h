@@ -81,7 +81,9 @@ enum {
     GFX_VL_FLOAT = 8,  /* bench: f32 pos3, f32 nrm3, f32 uv2, u8n col4 (36 B) */
     GFX_VL_TEXT = 9,   /* f32 pos2, f32 uv2, u8n col4 (20 B) */
     GFX_VL_CLEAR = 10, /* f32 pos2 */
-    GFX_VL_COUNT = 11
+    GFX_VL_PARTICLE = 11, /* T-PARTICLES: stream 0 = OSK_VF_STATIC quad corners (aPos only), stream 1 = 32 B instances
+                           * (fx/particles.h OskParticleInst, INSTANCE_16BIT); particle_v */
+    GFX_VL_COUNT = 12
 };
 
 enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4,
@@ -199,6 +201,7 @@ typedef struct GfxExtraStats {
     u8 par_prep;             /* T-CPU60: this frame's prep path (0 serial, 1 parallel, 2 parallel + check) */
     u32 par_mismatch;        /* T-CPU60: cumulative parallel-vs-serial check mismatches (gfx_par_prep.txt 2) */
     u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
+    u32 particle_draws, particles_drawn, particle_ring_fail; /* T-PARTICLES */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */

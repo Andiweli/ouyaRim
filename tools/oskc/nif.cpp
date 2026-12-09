@@ -87,6 +87,7 @@ public:
         collect_sequences();
         for (s32 root : roots) visit(root, Xf(), 0, false, Ctx());
         if (opt_.skinned) resolve_skin_bones();
+        if (opt_.particles) resolve_particles();
     }
 
 private:
@@ -312,6 +313,12 @@ private:
             if (!hidden) geom(b, parent, ctx);
             else if (opt_.collision) geom_collision_only(b, parent);
         } else if (hidden) {
+        } else if (opt_.particles && (t == "NiParticleSystem" || t == "BSStripParticleSystem")) {
+            try {
+                psys(b, parent, ctx);
+            } catch (const std::exception &e) {
+                out_.stats.unhandled[t + " (parse error: " + e.what() + ")"]++;
+            }
         } else {
             out_.stats.unhandled[t]++;
             if (t.find("Particle") != std::string::npos || t.find("PSys") != std::string::npos)
@@ -369,6 +376,15 @@ private:
             if (t == "NiLODNode") idx = 0;  // highest detail
             if (idx < ch.size()) ch = {ch[idx]};
             else ch.clear();
+        }
+        if (t == "BSValueNode" && opt_.particles && !hidden) {  // T-PARTICLES add-on node: Value (uint), flags (byte)
+            NifValueNode vn;
+            vn.name = o.name;
+            vn.value = r.u32_();
+            vn.flags = r.u8_();
+            std::memcpy(vn.world, w.m, sizeof vn.world);
+            check_consumed(r, b);
+            out_.value_nodes.push_back(vn);
         }
         if (t == "NiBillboardNode" && !hidden) out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
         Ctx ctx = pctx;
@@ -710,6 +726,331 @@ private:
                 if (itw == node_world_.end()) continue;
                 std::memcpy(sk.bone_world[i].data(), itw->second.m, 48);
                 sk.bone_world_valid[i] = 1;
+            }
+        }
+    }
+
+    // ---- T-PARTICLES: particle systems (nif.xml 20.2.0.7, BSVER 83) ----
+    // Node pointers (emitter object, gravity object) and emitter meshes are resolved after the walk (resolve_particles)
+    // because the scene graph may visit them after the particle system.
+    struct PsysPending {
+        s32 emitter_obj = -1;
+        std::vector<s32> mesh_blocks;
+        std::vector<s32> gravity_obj;  // parallel to NifParticleSystem::gravity
+    };
+    std::vector<PsysPending> psys_pend_;
+
+    static void read_color4(Reader &r, f32 *c) {
+        for (int k = 0; k < 4; k++) c[k] = r.f32_();
+    }
+
+    void psys(s32 b, const Xf &parent, const Ctx &ctx) {
+        Reader r = block(b);
+        AVObject o;
+        read_av(r, o);
+        if (o.flags & 1) { out_.stats.hidden_skipped++; return; }
+        NifParticleSystem ps;
+        ps.name = o.name;
+        ps.block_type = type(b);
+        ps.block = (u32)b;
+        Xf w = Xf::mul(parent, o.local);
+        std::memcpy(ps.world, w.m, sizeof ps.world);
+        ps.animated = ctx.animated;
+        // NiGeometry (Skyrim LE): data, skin instance, material data, shader, alpha
+        s32 data = r.s32_();
+        r.s32_();
+        u32 nmat = r.u32_();
+        if (nmat > 1000) throw ParseError("bad material count");
+        r.skip((size_t)nmat * 8);
+        r.s32_();  // active material
+        r.u8_();   // dirty flag
+        s32 shader = -1, alpha = -1;
+        if (out_.bs_version > 34) {
+            shader = r.s32_();
+            alpha = r.s32_();
+        }
+        if (out_.bs_version >= 83) r.skip(8);  // far begin / far end / near begin / near end (u16 each)
+        ps.world_space = r.u8_() != 0;
+        u32 nm = r.u32_();
+        if (nm > 256) throw ParseError("bad modifier count");
+        std::vector<s32> mods(nm);
+        for (auto &m : mods) m = r.s32_();
+        check_consumed(r, b);
+        read_material(shader, alpha, ps.mat);
+        ps.has_shader = valid(shader);
+        if (valid(data) && (type(data) == "NiPSysData" || type(data) == "BSStripPSysData")) read_psys_data(data, ps);
+        PsysPending pend;
+        for (s32 m : mods) {
+            if (!valid(m)) continue;
+            ps.modifiers.push_back(type(m));
+            try {
+                read_psys_modifier(m, ps, pend);
+            } catch (const std::exception &e) {
+                ps.warnings.push_back(type(m) + ": " + e.what());
+            }
+        }
+        std::set<s32> seen;
+        for (s32 c = o.controller, guard = 0; valid(c) && guard < 32 && seen.insert(c).second; guard++) {
+            s32 next = -1;
+            try {
+                next = read_psys_controller(c, ps);
+            } catch (const std::exception &e) {
+                ps.warnings.push_back(type(c) + ": " + e.what());
+                Reader cr = block(c);
+                next = cr.s32_();
+            }
+            c = next;
+        }
+        out_.psys.push_back(std::move(ps));
+        psys_pend_.push_back(std::move(pend));
+    }
+
+    // NiGeometryData for NiPSysData (BSVER > 34): no per-particle arrays (#BS202#); BS Max Vertices instead of
+    // Num Vertices; then NiParticlesData flags + sub-texture offsets, NiPSysData Has Rotation Speeds.
+    void read_psys_data(s32 b, NifParticleSystem &ps) {
+        Reader r = block(b);
+        r.s32_();                    // group id
+        ps.max_particles = r.u16_(); // BS Max Vertices
+        r.u8_();                     // keep flags
+        r.u8_();                     // compress flags
+        r.u8_();                     // has vertices (arrays have Num Vertices = 0 entries: absent for BS 20.2)
+        r.u16_();                    // BS data flags
+        r.u32_();                    // material CRC
+        r.u8_();                     // has normals (no array, see above)
+        r.skip(16);                  // bounding sphere
+        r.u8_();                     // has vertex colours (no array)
+        r.u16_();                    // consistency
+        r.s32_();                    // additional data
+        r.u8_();                     // has radii
+        r.u16_();                    // num active
+        r.u8_();                     // has sizes
+        r.u8_();                     // has rotations
+        r.u8_();                     // has rotation angles
+        r.u8_();                     // has rotation axes
+        r.u8_();                     // has texture indices
+        u32 ns = r.u32_();
+        if (ns > 4096) throw ParseError("bad sub-texture count");
+        for (u32 i = 0; i < ns; i++) {
+            std::array<f32, 4> v;
+            for (auto &x : v) x = r.f32_();
+            ps.subtex.push_back(v);
+        }
+        r.f32_();                    // aspect ratio
+        r.u16_();                    // aspect flags
+        r.skip(12);                  // speed to aspect: aspect 2, speed 1, speed 2
+        r.u8_();                     // has rotation speeds
+        if (type(b) == "BSStripPSysData") r.skip(2 + 4 + 4 + 1);
+        check_consumed(r, b);
+    }
+
+    void read_psys_modifier(s32 m, NifParticleSystem &ps, PsysPending &pend) {
+        const std::string &t = type(m);
+        Reader r = block(m);
+        str(r);                      // name
+        r.u32_();                    // order
+        r.s32_();                    // target
+        bool active = r.u8_() != 0;
+        auto emitter_base = [&]() {
+            ps.speed = r.f32_(); ps.speed_var = r.f32_();
+            ps.decl = r.f32_(); ps.decl_var = r.f32_();
+            ps.planar = r.f32_(); ps.planar_var = r.f32_();
+            read_color4(r, ps.init_color);
+            ps.radius = r.f32_(); ps.radius_var = r.f32_();
+            ps.life = r.f32_(); ps.life_var = r.f32_();
+        };
+        const bool first_emitter = ps.emitter_type.empty();
+        if (t == "NiPSysBoxEmitter" || t == "NiPSysSphereEmitter" || t == "NiPSysCylinderEmitter") {
+            if (!first_emitter) { ps.unhandled.push_back(t + " (second emitter)"); return; }
+            if (!active) { ps.unhandled.push_back(t + " (inactive)"); return; }
+            ps.emitter_type = t;
+            emitter_base();
+            pend.emitter_obj = r.s32_();
+            if (t == "NiPSysBoxEmitter") { ps.dims[0] = r.f32_(); ps.dims[1] = r.f32_(); ps.dims[2] = r.f32_(); }
+            else if (t == "NiPSysSphereEmitter") ps.dims[0] = r.f32_();
+            else { ps.dims[0] = r.f32_(); ps.dims[1] = r.f32_(); }
+        } else if (t == "NiPSysMeshEmitter") {
+            if (!first_emitter) { ps.unhandled.push_back(t + " (second emitter)"); return; }
+            if (!active) { ps.unhandled.push_back(t + " (inactive)"); return; }
+            ps.emitter_type = t;
+            emitter_base();
+            u32 n = r.u32_();
+            if (n > 4096) throw ParseError("bad emitter mesh count");
+            for (u32 i = 0; i < n; i++) pend.mesh_blocks.push_back(r.s32_());
+            ps.mesh_velocity_type = r.u32_();
+            ps.mesh_emit_from = r.u32_();
+            for (f32 &v : ps.mesh_axis) v = r.f32_();
+        } else if (t == "BSPSysSimpleColorModifier") {
+            ps.simple_color = active;
+            ps.fade_in = r.f32_();
+            ps.fade_out = r.f32_();
+            for (f32 &v : ps.color_t) v = r.f32_();
+            for (auto &c : ps.colors) read_color4(r, c);
+        } else if (t == "BSPSysScaleModifier") {
+            u32 n = r.u32_();
+            if (n > 4096) throw ParseError("bad scale count");
+            std::vector<f32> s(n);
+            for (f32 &v : s) v = r.f32_();
+            if (active) ps.scales = std::move(s);
+        } else if (t == "NiPSysRotationModifier") {
+            ps.rotation = active;
+            ps.rot_speed = r.f32_();
+            ps.rot_speed_var = r.f32_();
+            ps.rot_angle = r.f32_();
+            ps.rot_angle_var = r.f32_();
+            ps.rot_random_sign = r.u8_() != 0;
+            r.u8_();       // random axis (billboards rotate in the screen plane)
+            r.skip(12);    // axis
+        } else if (t == "NiPSysGravityModifier") {
+            NifParticleSystem::Gravity g;
+            pend.gravity_obj.push_back(r.s32_());
+            for (f32 &v : g.axis) v = r.f32_();
+            g.decay = r.f32_();
+            g.strength = r.f32_();
+            g.force = r.u32_();
+            g.turbulence = r.f32_();
+            g.turbulence_scale = r.f32_();
+            g.world_aligned = r.u8_() != 0;
+            g.active = active;
+            ps.gravity.push_back(g);
+        } else if (t == "NiPSysDragModifier") {
+            r.s32_();      // drag object
+            r.skip(12);    // drag axis (isotropic drag on the runtime)
+            ps.drag_pct = r.f32_();
+            ps.drag_range = r.f32_();
+            ps.drag_falloff = r.f32_();
+            ps.drag = active;
+        } else if (t == "BSPSysSubTexModifier") {
+            for (f32 &v : ps.subtex_params) v = r.f32_();
+            ps.subtex_mod = active;
+        } else if (t == "BSPSysLODModifier") {
+            for (f32 &v : ps.lod_params) v = r.f32_();
+            ps.lod = active;
+        } else if (t == "NiPSysAgeDeathModifier") {
+            bool spawn = r.u8_() != 0;
+            r.s32_();
+            if (spawn) ps.unhandled.push_back("NiPSysAgeDeathModifier (spawn on death)");
+        } else if (t == "NiPSysPositionModifier" || t == "NiPSysBoundUpdateModifier" || t == "NiPSysSpawnModifier" ||
+                   t == "BSPSysStripUpdateModifier") {
+            return;  // implicit in the runtime (position integration, bounds) / only used by spawn-on-death
+        } else {
+            ps.unhandled.push_back(t);
+            return;
+        }
+        check_consumed(r, m);
+    }
+
+    // Returns the next controller of the chain.
+    s32 read_psys_controller(s32 c, NifParticleSystem &ps) {
+        const std::string &t = type(c);
+        Reader r = block(c);
+        s32 next = r.s32_();
+        if (t == "NiPSysUpdateCtlr") return next;
+        const bool multi = t == "BSPSysMultiTargetEmitterCtlr";  // add-on (MPS) systems: + max emitters, master psys
+        if (t != "NiPSysEmitterCtlr" && !multi) {
+            ps.unhandled.push_back(t);
+            return next;
+        }
+        NifShaderAnim a;
+        a.source = NifShaderAnim::EFFECT_FLOAT;
+        a.ctlr_type = t;
+        a.flags = r.u16_();
+        a.frequency = r.f32_();
+        a.phase = r.f32_();
+        a.start = r.f32_();
+        a.stop = r.f32_();
+        r.s32_();  // target
+        s32 interp = r.s32_();
+        str(r);    // modifier name
+        s32 vis = r.s32_();
+        if (multi) {
+            r.u16_();  // max emitters
+            r.s32_();  // master particle system
+        }
+        check_consumed(r, c);
+        auto sb = seq_bind_.find(c);
+        if (sb != seq_bind_.end() && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 || (a.flags & 0x20u))) {
+            // manager controlled: the sequence supplies the interpolator and the timing
+            if (valid(sb->second.interp) && type(sb->second.interp) == "NiFloatInterpolator") interp = sb->second.interp;
+            else if (valid(sb->second.interp) && type(sb->second.interp) == "NiBoolInterpolator") vis = sb->second.interp;
+            a.sequence = sb->second.name;
+            a.flags = (u16)((a.flags & ~6u) | ((sb->second.cycle & 3u) << 1));
+            a.frequency = sb->second.frequency;
+            a.phase = 0;
+            a.start = sb->second.start;
+            a.stop = sb->second.stop;
+        }
+        if (valid(interp)) read_anim_interpolator(interp, a);
+        ps.birth = a;
+        ps.has_birth = valid(interp) && a.interp_type == "NiFloatInterpolator";
+        if (valid(vis) && type(vis) == "NiBoolInterpolator") {
+            Reader vr = block(vis);
+            ps.vis_value = vr.u8_();
+            s32 vd = vr.s32_();
+            if (valid(vd) && type(vd) == "NiBoolData") {
+                Reader dr = block(vd);
+                u32 n = dr.u32_();
+                if (n > 4096) throw ParseError("bad bool key count");
+                if (n) {
+                    u32 kt = dr.u32_();
+                    for (u32 i = 0; i < n; i++) {
+                        f32 tm = dr.f32_();
+                        u8 v = dr.u8_();
+                        if (kt == 2) dr.skip(2);
+                        else if (kt == 3) dr.skip(12);
+                        ps.vis_keys.push_back({tm, v});
+                    }
+                }
+                check_consumed(dr, vd);
+            }
+        }
+        return next;
+    }
+
+    void resolve_particles() {
+        for (size_t i = 0; i < out_.psys.size() && i < psys_pend_.size(); i++) {
+            NifParticleSystem &ps = out_.psys[i];
+            const PsysPending &pd = psys_pend_[i];
+            auto world_of = [&](s32 obj, f32 *m) -> bool {
+                auto it = node_world_.find(obj);
+                if (it != node_world_.end()) { std::memcpy(m, it->second.m, 48); return true; }
+                if (valid(obj) && obj == (s32)ps.block) { std::memcpy(m, ps.world, 48); return true; }
+                return false;
+            };
+            if (!ps.emitter_type.empty() && ps.emitter_type != "NiPSysMeshEmitter") {
+                ps.emitter_world_valid = world_of(pd.emitter_obj, ps.emitter_world);
+                if (!ps.emitter_world_valid) {
+                    std::memcpy(ps.emitter_world, ps.world, sizeof ps.world);  // fallback: the system's own node
+                    ps.warnings.push_back("emitter object not in the scene graph: system node used");
+                }
+            }
+            for (size_t g = 0; g < ps.gravity.size() && g < pd.gravity_obj.size(); g++) {
+                f32 m[12];
+                if (!world_of(pd.gravity_obj[g], m)) std::memcpy(m, ps.world, sizeof m);
+                NifParticleSystem::Gravity &gr = ps.gravity[g];
+                gr.pos[0] = m[3]; gr.pos[1] = m[7]; gr.pos[2] = m[11];
+                if (!gr.world_aligned) {
+                    Xf x;
+                    std::memcpy(x.m, m, 48);
+                    f32 a[3];
+                    x.dir(gr.axis, a);
+                    std::memcpy(gr.axis, a, sizeof a);
+                }
+            }
+            if (ps.emitter_type == "NiPSysMeshEmitter") {
+                std::set<s32> want(pd.mesh_blocks.begin(), pd.mesh_blocks.end());
+                for (const NifGeom &g : out_.geoms) {
+                    if (!want.count((s32)g.block_index)) continue;
+                    // sample points: vertices (emit from vertices), else triangle centres (faces / edges / surfaces)
+                    if (ps.mesh_emit_from == 0 || g.tris.empty()) {
+                        ps.mesh_points.insert(ps.mesh_points.end(), g.pos.begin(), g.pos.end());
+                    } else {
+                        for (size_t t = 0; t + 2 < g.tris.size(); t += 3)
+                            for (int k = 0; k < 3; k++)
+                                ps.mesh_points.push_back((g.pos[g.tris[t] * 3 + k] + g.pos[g.tris[t + 1] * 3 + k] +
+                                                          g.pos[g.tris[t + 2] * 3 + k]) / 3.f);
+                    }
+                }
+                if (ps.mesh_points.empty()) ps.warnings.push_back("mesh emitter without resolvable shapes");
             }
         }
     }

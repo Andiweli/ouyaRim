@@ -32,7 +32,9 @@
  * Capture mode (W2): if ux0:data/opensk/capture.txt exists ("x y z yaw_deg pitch_deg hour [weather_hex]", the same
  * eye position/angles as osk-view --x --y --z --yaw --pitch), the title is skipped, the free camera is pinned there,
  * time of day held, weather forced, HUD / prompts / dialogue text and input off; the log says "capture: settled" once
- * streaming is idle (window captures, compare with osk-view via img-diff). */
+ * streaming is idle (window captures, compare with osk-view via img-diff). T-PARTICLES: optional trailing tokens
+ * cell=CELL (interior, x y z cell-local) or world=WRLD (another exterior worldspace) travel there first, as the GPU
+ * matrix poses do; "settled" then also waits for the arrival. */
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
@@ -461,7 +463,7 @@ static const AutoStep k_tour[] = {
 static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
 
 /* ------------------------------------------------------------------ capture mode (W2) */
-static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled; } CAP;
+static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; } CAP;
 
 static void capture_load(void) {
     char path[256];
@@ -471,14 +473,44 @@ static void capture_load(void) {
     CAP.weather = 0;
     int n = fscanf(f, "%f %f %f %f %f %f %x", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour,
                    &CAP.weather);
+    char tok[32];
+    CAP.cell = CAP.world = CAP.travel = 0;
+    while (n >= 6 && fscanf(f, "%31s", tok) == 1) { /* T-PARTICLES: [cell=CELL | world=WRLD] */
+        if (!strncmp(tok, "cell=", 5)) CAP.cell = (u32)strtoul(tok + 5, NULL, 16);
+        else if (!strncmp(tok, "world=", 6)) CAP.world = (u32)strtoul(tok + 6, NULL, 16);
+    }
     fclose(f);
     if (n < 6) { OSK_LOGW("capture.txt: expected 'x y z yaw pitch hour [weather]'"); return; }
     CAP.on = 1;
-    OSK_LOGI("capture: %.0f %.0f %.0f yaw %.1f pitch %.1f hour %.2f weather %08x", (double)CAP.pos[0], (double)CAP.pos[1],
-             (double)CAP.pos[2], (double)CAP.yaw, (double)CAP.pitch, (double)CAP.hour, CAP.weather);
+    OSK_LOGI("capture: %.0f %.0f %.0f yaw %.1f pitch %.1f hour %.2f weather %08x cell %08x world %08x", (double)CAP.pos[0],
+             (double)CAP.pos[1], (double)CAP.pos[2], (double)CAP.yaw, (double)CAP.pitch, (double)CAP.hour, CAP.weather,
+             (unsigned)CAP.cell, (unsigned)CAP.world);
     CAP.yaw *= 3.14159265f / 180.f;
     CAP.pitch *= 3.14159265f / 180.f;
     if (CAP.weather) osk_app_force_weather_now(CAP.weather); /* T-SKY: instant, shots show the forced weather only */
+}
+
+/* T-PARTICLES: capture.txt cell= / world=: travel once the app is idle, done (travel 2) when the app is there */
+static void capture_travel(const OskAppFrame *F) {
+    if (!(CAP.cell || CAP.world) || CAP.travel == 2 || !F || F->transition != OSK_APP_TRANSITION_NONE) return;
+    const int there = CAP.cell ? (F->interior && F->location_form == CAP.cell)
+                               : (!F->interior && F->location_form == CAP.world);
+    if (there) {
+        if (!CAP.cell) { /* exterior: player under the camera, snapped to the ground (gpu_matrix start_pose) */
+            f32 feet[3] = {CAP.pos[0], CAP.pos[1], -1e10f};
+            osk_app_teleport(feet, CAP.yaw);
+        }
+        if (CAP.weather) osk_app_force_weather_now(CAP.weather);
+        CAP.travel = 2;
+        OSK_LOGI("capture: arrived in %s %08x", CAP.cell ? "cell" : "world", (unsigned)(CAP.cell ? CAP.cell : CAP.world));
+        return;
+    }
+    if (CAP.travel) return;
+    f32 pos[3] = {CAP.pos[0], CAP.pos[1], 0.f};
+    OskResult r = osk_app_travel(CAP.cell ? 0 : CAP.world, CAP.cell, pos, CAP.yaw);
+    CAP.travel = 1;
+    OSK_LOGI("capture: travel to %s %08x (%s)", CAP.cell ? "cell" : "world", (unsigned)(CAP.cell ? CAP.cell : CAP.world),
+             r == OSK_OK ? "started" : "failed");
 }
 
 static int boot_skip_title(void) {
@@ -943,6 +975,7 @@ int main(void) {
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
         const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
+            capture_travel(F);
             memset(&in, 0, sizeof in);
             osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
             osk_app_set_time(CAP.hour);
@@ -1136,7 +1169,7 @@ int main(void) {
 
         if (CAP.on && !CAP.settled) {
             const OskWorldStats *ws = osk_world_stats();
-            if (frame > 60 && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
+            if (frame > 60 && (!(CAP.cell || CAP.world) || CAP.travel == 2) && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
                 !ws->cells_detail_queued) {
                 CAP.settled = frame;
                 OSK_LOGI("capture: settled at frame %u", (unsigned)frame);

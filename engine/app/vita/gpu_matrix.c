@@ -9,6 +9,7 @@
 
 #include "core/log.h"
 #include "core/profile.h"
+#include "fx/particles.h"
 #include "gfx/gfx.h"
 #include "platform/platform.h"
 #include "world/world.h"
@@ -125,6 +126,8 @@ static const Variant k_variants[] = {
     {"meshlod_16", 0, 0, "T-M3: per-mesh LOD threshold 16 px"},
     {"q_m2_gfx", 0, 0, "T-M3: m2 renderer knobs (720x408, mesh LOD 3 px, NM LOD 32 px)"},
     {"q_m3_gfx", 0, 0, "T-M3: m3 renderer knobs (640x368, 2 point lights, mesh LOD 4 px, NM LOD 128 px)"},
+    /* T-PARTICLES (positive = what the NIF particle systems cost at the pose; ~0 without particles.osk / particles.txt 0) */
+    {"particles_off", 0, 0, "T-PARTICLES: NIF particle systems off (no simulation, no billboard draws)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -399,6 +402,11 @@ static void apply_variant_gfx(const Variant *v) {
     }
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
+    { /* T-PARTICLES: the run's switch (particles.txt) is the default; particles_off turns the systems off */
+        static int ptc_default = -1;
+        if (ptc_default < 0) ptc_default = osk_particles_enabled();
+        if (ptc_default) osk_particles_set_enabled(strcmp(v->name, "particles_off") != 0);
+    }
     osk_gfx_set_vblank_interval(v->legacy ? 2 : 0);
     osk_gfx_set_gpu_timing_ex(v->legacy ? 6 : 1, !v->legacy);
 }

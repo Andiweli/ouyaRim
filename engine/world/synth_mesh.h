@@ -16,6 +16,10 @@
  *   OSK_SYNTH_GRASS   (3)  grass_v + lit_at_f. World positions relative to the chunk (pos_scale/bias), alpha-tested,
  *                          alpha *= sat((fade_end - dist) / fade_band). Material: env_scale = fade_end,
  *                          specular[3] = fade_band (units).
+ *   OSK_SYNTH_PARTICLE (4) T-PARTICLES (engine/fx/particles.h): 4 corner vertices (aPos = (+-1, +-1, 0) as plain integers,
+ *                          pos_scale 1) + 6 indices, one submesh per emitter material (an EFFECT material). The renderer
+ *                          draws it with particle_v (layout GFX_VL_PARTICLE) + the material's effect fragment program,
+ *                          instanced over OskDrawItem.particles; an item without particles draws nothing.
  *
  * Converted water meshes (.btr water shapes, OSK_MAT_WATER) also take their parameters from the OSKQ table (the
  * world's LOD water type).
@@ -27,7 +31,7 @@
 
 #include <osk/mesh.h>
 
-enum { OSK_SYNTH_NONE = 0, OSK_SYNTH_TREELOD = 1, OSK_SYNTH_WATER = 2, OSK_SYNTH_GRASS = 3 };
+enum { OSK_SYNTH_NONE = 0, OSK_SYNTH_TREELOD = 1, OSK_SYNTH_WATER = 2, OSK_SYNTH_GRASS = 3, OSK_SYNTH_PARTICLE = 4 };
 
 typedef struct OskSynthVert { /* OSK_VF_STATIC, 20 B */
     s16 pos[4];

@@ -1696,3 +1696,66 @@ named new field/flag rather than changing existing layouts.
     `OskGfxExtraStats.lod_cut_draws` counts the cut draws the renderer actually submitted.
   - Route CSV (additive): `lod_hidden`, `lod_partial`, `lod_cut_draws`, `lod_cut_gfx` (renderer count; mock count
     on HOST), `lod_cut_tris` (HOST only), `lod_cells_covered`, `lod_cells_streaming`, `lod_hole_cells`.
+- **NIF particle systems (T-PARTICLES, 2026-12-09; new optional pak, runtime module engine/fx, new vertex layout).**
+  See BENCHMARK_RESULTS.md T-PARTICLES.
+  - Data: `shared/include/osk/particles.h`, OSPS table v1. One OSK_ASSET_RAW entry, key `osk_path_key("fx/particles.bin")`,
+    in `particles.osk` in the data root (optional). The table holds:
+    - sets, sorted by mesh key;
+    - bases, sorted by load-order-resolved form id;
+    - 464 B emitters;
+    - deduplicated `OskMaterial` (112 B);
+    - mesh-emitter sample points;
+    - unorm16 sub-texture rectangles.
+    Its textures go in a separate texture pak, `particles_tex.osk` (osk-tex from `particles_textures_needed.txt`).
+    The header comment of particles.h holds the simulation rules; [INF] marks the inferred ones.
+  - Builder: `osk-particles --data <Skyrim/Data> --out <dir>/particles.osk [--plugins ...] [--mesh ...]
+    [--only-meshes ...]`. It reads the ESMs and BSAs read-only and writes `particles_report.txt`, `particles_dump.txt`
+    and `particles_textures_needed.txt`.
+    - Bases are the link from refs to particle systems. Particle-only NIFs convert to marker refs with no mesh index.
+    - BSValueNode add-ons spawn the ADDN record with DATA == Value at the node transform.
+    - Not converted, counted in the report: spawn / collider / bomb modifiers, strips (drawn as plain particles),
+      modifier-active controllers, and emitter speed / radius / life / gravity controllers (rest values).
+  - Runtime: `engine/fx/particles.h`, module `osk_fx` (deps osk_core, osk_asset, osk_world), linked by osk / osk-sim and the
+    app tests.
+    - API: `osk_particles_init(cfg, payload, size)` / `shutdown` / `set_enabled` / `set_config`,
+      `osk_particles_cell_event(event, cell)` (forwarded from the app's world cell listener), and
+      `osk_particles_frame(dt, view, draws)` (after grass, before submit). Also `osk_particles_stats`,
+      `osk_particles_log_slots` and `osk_particles_validate`.
+    - Fixed pools are allocated at init: 64 slots × 64 particles × (48 + 32 B) = 320 KB, plus 2048 candidates. There is
+      no per-frame heap use.
+    - Simulation runs on `osk_jobs_par_for` with 12 or more active emitters.
+  - Draw contract: `common/draw.h` gains `OskParticleDraw { const void *inst; u32 count; }` and the `OskDrawItem` union
+    member `particles` (the item stays 32 B). A particle item has:
+    - mesh = an `OSK_SYNTH_PARTICLE` (= 4, `world/synth_mesh.h`) synthetic OSKM: one quad per OSPS material, key
+      `osk_synth_key(OSK_ASSET_MESH, 'PSYS', material, generation)`, created with `osk_res_mesh_from_memory`, so its
+      textures and palette resolve through residency;
+    - a NULL world matrix (camera-relative);
+    - the translucent pass, with a back-to-front key per (material, 1024-unit depth band).
+    The instance array is valid until the frame is submitted.
+  - Instance (32 B): `f32 pos[3], half` (world position, quad half size), `u8 col[4]` (rgba, unorm), `s16 rot[2]`
+    (cos/sin, snorm) and `u16 uv[4]` (u0 v0 u1 v1, unorm).
+  - Renderer (gfx/vita):
+    - Layout `GFX_VL_PARTICLE` = 11 (`GFX_VL_COUNT` 12):
+      - stream 0: S16 corners, stride 20;
+      - stream 1: the instances, stride 32, `SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT`.
+    - `material_program` / `palette_program` pick `particle_v` with the material's effect fragment program
+      (effect_f / effect_pal_f; blend from the material).
+    - `abi_draw` copies the instances into the frame ring and issues one `sceGxmDrawInstanced` per item.
+    - `OskGfxExtraStats` gains `particle_draws`, `particles_drawn` and `particle_ring_fail`.
+  - Shader ABI: `OSK_F_CAM_RIGHT` = 35 and `OSK_F_CAM_UP` = 36 (uFrame rows: view matrix rows 0 / 1). `particle_v.cg`
+    is new (44 USSE instructions): the corner is rotated by `iRot`, scaled by the half size and expanded along camera
+    right / up, the UV is lerped inside `iUV` and then goes through the material UV transform, with effect_v-compatible
+    outputs.
+  - Quality keys (`quality.c`, profiles m1 / m2 / m3): `ptc_max` (2048 / 1536 / 1024), `ptc_emitters` (64 / 48 / 32),
+    `ptc_radius` (4096 / 3584 / 3072), `ptc_px` (fill budget 120000 / 80000 / 50000 px) and `ptc_birth`
+    (1 / 0.85 / 0.7).
+  - Switch `particles.txt` in the data root (Vita default `ux0:data/opensk/`; HOST env `OSK_PARTICLES` wins):
+    - `0` = off;
+    - `1` = on (the default when `particles.osk` is mounted);
+    - a number > 1 = the fill budget in pixels.
+    HOST `OSK_PARTICLES_PAK=<dir>/particles.osk` mounts a pak (and the `particles_tex.osk` next to it) from another
+    folder.
+  - GPU matrix variant `particles_off` (positive = what the particle systems cost at the pose). Capture mode:
+    `capture.txt` takes optional `cell=CELL` / `world=WRLD` tokens and travels there first.
+  - Route CSV (additive): `particles_ms`, `ptc_emitters`, `ptc_visible`, `ptc_live`, `ptc_drawn`, `ptc_draws` and
+    `ptc_est_px`, plus the Vita renderer counts `ptc_gfx_draws` (instanced draws submitted) and `ptc_ring_fail`.
