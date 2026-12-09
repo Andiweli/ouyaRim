@@ -5633,3 +5633,42 @@ Routes at quality m3, GPU sampling off. Late = frame > 17.5 ms. Dirs: `bench/har
 - **T-PARDBG (56c0e0a):** the remap is synced on the game thread. Workers only read it, and items whose variant was not built yet defer to the game thread. `gfx_par_prep.txt=2` gave 0 mismatches on all 7 routes (that mode runs both paths, so its pacing is not meaningful).
 - **City remaining:** base late frames are GPU-bound (`gfx_wait` p50 19 ms). At the market end, `gov_kept_ms` is 35 ms with every lever at max, at 970 draws and 400 k tris. This is the T-NEON target.
 - Next: promote no-specular from a dbg flag to a quality key once the T-NEON plan lands.
+
+## 2026-12-09 — T-GLITCH3: world map, intro cart riders, Helgen tower, Whiterun seam, foliage card (HOST + EMULATOR; HARDWARE pending)
+Branch t3/fix-skyrim-visual-glitches. Data: ~/OpenSK-Vita-data-glitch3. New files: `map.osk` (2,100,352 B) and
+`quest_ai.osk` (4,582,346 B, rebuilt with IDLC). `hud.osk` is a symlink to ~/OpenSK-Vita-data-hud/hud.osk, which has
+117 sprites including the marker_* sprites. Every other pak is a symlink to ~/OpenSK-Vita-data-chars4. Screenshots are
+in ~/OpenSK-Vita-shots/glitch3/, outside the repository. EMULATOR = Vita3K (muted, baseline variant only: debug
+variants abort Vita3K's MoltenVK pipeline compile).
+
+| # | Defect | Root cause | Fix | Verified |
+|---|---|---|---|---|
+| 1 | World map was a text placeholder | No map data or map renderer | `osk-map` bakes `map.osk` (OSKM v1, `shared/include/osk/map.h`) from LOD16 terrain diffuse plus a normal-map hillshade (Tamriel: 128x128 cells, 2048² BC1 swizzled, 256 units/texel), the XMRK map markers of the world and its child worlds (362), 16 player-arrow frames and a white square for panels. `engine/ui/ui_map.c` draws terrain, discovered markers (TRIANGLE: all), quest targets, the player arrow, hover labels and a control bar. Left stick / d-pad pan, right stick and L/R zoom, SQUARE recentres. Without map.osk the old text screen stays | HOST test_menus (synthetic map: anchors, arrow, pan, clamp, follow, fallback). EMULATOR: map.osk loaded in 1.4 ms, 301 markers from records, screen correct (north-up, arrow at Riverwood, marker icons, label) |
+| 2 | Intro cart: only three prisoners, riders facing wrong | Lokir has SetVehicle + PlayIdle but no AI package, so he was never spawned or seated. The chars4 quest_ai.osk had no IDLC table (no seat idles). The fallback seat facing pointed forward, not across the benches. A female rider's body centre stayed at 0 when the clip was not loaded yet | Package-less riders get seat directives (`osk_quest_riders`); the fallback faces across the cart toward its centre line; the qi_body lookup retries; quest_ai.osk rebuilt with IDLC | HOST (osk-sim intro, `OSK_QG_TRACE`): four riders seated in seats a–d |
+| 3 | Helgen tower interior too bright | The sun is unshadowed inside: interior statics of an exterior cell were lit by the full sun through the walls | `sun_enclosure_frame` (app.c): every 4 frames, collision rays up (3,000), toward the sun (4,000) and to the walls (1,200) decide whether the camera is enclosed; the statics inside fade to no sun (`sun_shade` per ref, world.c). A/B: `sun_enclosure_off.txt` | HOST osk-view (west wall mean 66 → 37). EMULATOR A/B pose tower_w: mean RGB 97,80,54 (off) → 26,27,17 (on) |
+| 4 | Whiterun terrain seam | Not an engine defect. It is the authored edge of the opaque WRFieldGrass01 dirt mound (wrmainroadplains shape 40) against wrblacksmithbase | None. A converter colour-merge experiment had no visible effect and was reverted | HOST osk-view and EMULATOR pose wr_seam (19800,-7550,-3330, world 1A26F) show the same edge. Tamriel vista (24500,-30500,1600): no seams on HOST |
+| 5 | Full-screen blurry foliage card | When the free camera passes through a tree crown, a leaf card at the near plane fills the screen | `OSK_TREE` vertex shaders multiply alpha by `saturate(w/48 - 16/48)`: transparent at 16 units, opaque from 64. osk-view mirrors it (`--no-tree-fade`) | HOST osk-view A/B (in_tree pose). EMULATOR after-shot: no full-screen card |
+
+**Cost.** Nothing here was measured on HARDWARE.
+- Foliage: one multiply-add per foliage vertex, no fragment change (PREDICTED: negligible).
+- Sun enclosure: up to 6 collision raycasts every 4th frame, plus a per-ref shade only while enclosed (PREDICTED:
+  negligible CPU, no GPU change).
+- Map: 2 MB of main memory, loaded on the first map open (1.4 ms EMULATOR) and kept until exit. The map draws about
+  60 UI quads only while the map screen is open.
+
+**HOST:** ctest 77/77. Vita build (build/vita-glitch3) passes. check_no_gl OK.
+
+**HARDWARE (lead).** The glitch3 paks go to ux0:data/opensk/ (6.3 MB plus hud.osk 1.6 MB over WiFi).
+```
+# map screen (menus_demo map-all: all markers shown) + tower / tree poses + screenshots
+OSK_DATA=~/OpenSK-Vita-data-glitch3 scripts/vita_auto.sh --no-routes --pak map.osk --pak quest_ai.osk --pak hud.osk \
+    --file "gpu_matrix.txt=$(cat bench/matrix/glitch3_matrix.txt)" --tag glitch3
+OSK_DATA=~/OpenSK-Vita-data-glitch3 scripts/vita_auto.sh --no-build --no-matrix --no-routes \
+    --file menus_demo.txt=map-all --file shots.txt="300 600 900" --tag glitch3_map
+# tower A/B: the same matrix with the enclosure off
+scripts/vita_auto.sh --no-build --no-routes --file "gpu_matrix.txt=$(cat bench/matrix/glitch3_matrix.txt)" \
+    --file sun_enclosure_off.txt=1 --tag glitch3_encl_off
+# intro cart: four seated riders (shots during the cart ride)
+scripts/vita_auto.sh --no-build --no-matrix --no-routes --file intro.txt=300 \
+    --file shots.txt="3000 4200 5100 5700 6300" --tag glitch3_cart
+```
