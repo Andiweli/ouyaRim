@@ -66,3 +66,33 @@ scripts/vita_auto.sh --no-matrix --no-routes --timeout 2 \
 
 Then launch normally and exercise START navigation, saves, overwrite confirmation, loading and settings. See
 BENCHMARK_RESULTS for the EMULATOR limitation and shot paths. No HARDWARE performance/appearance claim is made.
+
+## Tween and Skills
+
+Final combined title/system/tween data: `~/OpenSK-Vita-data-menus3/menus.osk`, **3,678,720 bytes** (well below the
+64 MB WiFi upload cap). This supersedes menus2 for deployment. The tween uses tweenmenu.swf frame 10, its four
+selection-state graphics, actual label transforms and typography, and the original bottom bar. See CONTROLS.md.
+
+Items routes to the existing inventory, Magic to the existing live-world magic menu, and Map to the existing marker
+map. Skills is a three-column static list of all 18 skills at level 15 with empty progress tracks in the journal
+frame. It is a placeholder, not Skyrim's constellation/perk screen; the full player-skill/XP interface is absent.
+World blur, tween player level/XP, save thumbnails, and original inventory/magic/dialogue/map restyles remain open.
+
+Capture modes also accept `tween`, `skills`, and `tween-tour`. Any menus_demo mode writes run_done.txt after 32
+seconds following app initialization (one tour). With autoexit.txt it then exits; without it, menus remain usable.
+The automation script recognizes this self-ending trigger. Lead-only HARDWARE commands:
+
+```sh
+scripts/vita_auto.sh --no-matrix --no-routes --timeout 3 \
+  --upload "$HOME/OpenSK-Vita-data-menus3/menus.osk" \
+  --file menus_demo.txt=tour --tag menus_system
+scripts/vita_auto.sh --no-matrix --no-routes --timeout 3 \
+  --upload "$HOME/OpenSK-Vita-data-menus3/menus.osk" \
+  --file menus_demo.txt=tween-tour --tag menus_tween
+```
+
+Inspect all four screens on the live device. Optionally add `--file shots.txt='<frame numbers>'`, choosing frames
+from the measured device cadence (screens change every eight wall seconds). To put downloaded hardware screenshots
+under the menu-only folder, prefix the command with `VITA_AUTO_SHOTS="$HOME/OpenSK-Vita-shots/menus"`. Then run manually without menus_demo.txt and check
+SELECT tap, all four destinations, CIRCLE back, SELECT+L, hold inventory and the preserved START/save shortcuts.
+Do not stage any `.osk` file in git. No hardware commands were run by the implementation agent.

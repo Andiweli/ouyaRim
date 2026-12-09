@@ -3,6 +3,7 @@
 #include "../tools/oskc/main_hud.cpp"
 #undef main
 #include "ui/menu_art.h"
+#include "ui/menu_input.h"
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "menus: %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 
@@ -104,6 +105,60 @@ int main() {
     press(OSK_BTN_DOWN); press(OSK_BTN_CROSS); CHECK(osk_ui_settings()->hud == 1);
     CHECK(press(OSK_BTN_START).action == OSK_UI_ACT_RESUME);
     osk_ui_open(OSK_UI_INVENTORY); CHECK(!osk_ui_build_art(&out, &ctx));
+    // Four-way tween navigation and back destinations work with old art files too.
+    osk_ui_open(OSK_UI_TWEEN); CHECK(!osk_ui_build_art(&out, &ctx));
+    press(OSK_BTN_CROSS); CHECK(osk_ui_screen() == OSK_UI_TWEEN); // no direction selected
+    press(OSK_BTN_RIGHT); press(OSK_BTN_CROSS); CHECK(osk_ui_screen() == OSK_UI_INVENTORY);
+    press(OSK_BTN_CIRCLE); CHECK(osk_ui_screen() == OSK_UI_TWEEN);
+    press(OSK_BTN_UP); press(OSK_BTN_CROSS); CHECK(osk_ui_screen() == OSK_UI_SKILLS);
+    press(OSK_BTN_CIRCLE); CHECK(osk_ui_screen() == OSK_UI_TWEEN);
+    press(OSK_BTN_DOWN); press(OSK_BTN_CROSS); CHECK(osk_ui_screen() == OSK_UI_MAP);
+    press(OSK_BTN_CIRCLE); CHECK(osk_ui_screen() == OSK_UI_TWEEN);
+    press(OSK_BTN_LEFT); CHECK(press(OSK_BTN_CROSS).action == OSK_UI_ACT_MAGIC);
+    CHECK(osk_ui_screen() == OSK_UI_NONE);
+    osk_ui_open(OSK_UI_TWEEN); CHECK(press(OSK_BTN_SELECT).action == OSK_UI_ACT_RESUME);
+
+    // The new movie bake uses the same walker/rasterizer, including per-direction selection artwork.
+    auto tween = std::make_unique<SwfMovie>(); tween->shapes[1] = shape; tween->edit_texts[2] = t;
+    sprite(*tween, 3, {place(2,"textField"), place(2,"MagicTextInstance"),
+                       place(2,"ItemsTextInstance"), place(2,"MapTextInstance")});
+    sprite(*tween, 4, {place(3,"SkillsText_mc",0,-100), place(3,"MagicText",-200,0),
+                       place(3,"InventoryText",200,0), place(3,"MapText",0,100), place(1,"art")});
+    tween->sprites[4].frames.resize(5, tween->sprites[4].frames[0]);
+    sprite(*tween, 5, {place(1,""),place(2,"DateText",800,-50),place(1,"LevelProgressBar",600,-40)});
+    sprite(*tween, 6, {place(5,"BottomBar_mc")});
+    sprite(*tween, 7, {place(6,"BottomBarTweener_mc",-640,360),place(4,"Selections_mc"),place(1,"" )});
+    tween->root.frames.resize(1); tween->root.frames[0][1] = place(7,"TweenMenu_mc",640,360);
+    ui.movies["interface/tweenmenu.swf"] = std::move(tween);
+    CHECK(b.tween());
+    char tween_path[] = "/tmp/osk-menu-tween-XXXXXX";
+    fd = mkstemp(tween_path); CHECK(fd >= 0); close(fd); CHECK(b.write(tween_path,nullptr) == 0);
+    std::ifstream tw(tween_path, std::ios::binary);
+    std::vector<u8> tween_data((std::istreambuf_iterator<char>(tw)), {}); unlink(tween_path);
+    CHECK(osk_ui_set_art(tween_data.data(), tween_data.size()) == 0);
+    osk_ui_open(OSK_UI_TWEEN); CHECK(osk_ui_build_art(&out, &ctx));
+    u32 none_quads = out.quad_count;
+    press(OSK_BTN_RIGHT); CHECK(osk_ui_build_art(&out, &ctx)); CHECK(out.quad_count == none_quads + 1);
+    press(OSK_BTN_UP); press(OSK_BTN_CROSS); CHECK(osk_ui_build_art(&out, &ctx));
+    CHECK(out.quad_count < OSK_HUD_MAX_QUADS);
+
+    OskMenuInput shortcuts{};
+    auto pad = [&](u32 buttons, f32 dt = .05f, int enabled = 1) {
+        OskInput p{}; p.buttons = buttons; p.pressed = buttons & ~shortcuts.previous;
+        return osk_menu_input(&shortcuts, &p, dt, enabled);
+    };
+    CHECK(pad(OSK_BTN_SELECT) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(0) == OSK_MENU_SHORTCUT_TWEEN); CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(OSK_BTN_SELECT | OSK_BTN_L) == OSK_MENU_SHORTCUT_CAMERA);
+    CHECK(pad(OSK_BTN_SELECT | OSK_BTN_L, .4f) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(OSK_BTN_SELECT | OSK_BTN_SQUARE) == OSK_MENU_SHORTCUT_MAGIC); pad(0);
+    CHECK(pad(OSK_BTN_SELECT,.34f) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(OSK_BTN_SELECT,.02f) == OSK_MENU_SHORTCUT_INVENTORY);
+    CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(OSK_BTN_SELECT | OSK_BTN_START) == OSK_MENU_SHORTCUT_NONE);
+    CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE);
+    pad(OSK_BTN_SELECT,.1f,0); CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE); // menu close must consume release
     CHECK(osk_ui_set_art(nullptr,0) != 0); osk_ui_open(OSK_UI_TITLE); CHECK(!osk_ui_build_art(&out,&ctx));
     OskHudFile *hdr = (OskHudFile *)data.data(); hdr->kern_count = 0xffffffffu;
     CHECK(osk_ui_set_art(data.data(),data.size()) != 0);

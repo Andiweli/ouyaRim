@@ -1,6 +1,6 @@
 /* Menus (engine/ui): title screen, pause menu, save/load slot lists, journal, map, settings. Owner: U1.
  *
- * Portable C11; renders only through a text callback (Vita: osk_gfx_debug_text, 12x16 px glyphs on an 18 px
+ * Portable C11; optional OSKU art via menu_art.h, with a text callback fallback (Vita: osk_gfx_debug_text, 12x16 px glyphs on an 18 px
  * line pitch, 960x544 screen; host tests: a recorder). Panels use the debug text's translucent backing box: a
  * line of N spaces draws one 50 % black quad N*12+4 px wide and no glyphs, so a panel costs one quad per row.
  * The debug font has no ',' or '\'' glyphs: strings are sanitised (',' -> '.', '\'' -> '`'). Button glyphs: '~'
@@ -37,6 +37,8 @@ typedef enum OskUiScreen {
     OSK_UI_CONFIRM_QUIT,
     OSK_UI_INVENTORY,  /* I1: player inventory (SELECT hold in game, or the pause menu) */
     OSK_UI_CONTAINER,  /* I1: container / corpse transfer (osk_ui_open_container) */
+    OSK_UI_TWEEN,      /* SELECT tap: four-way Skills / Magic / Items / Map */
+    OSK_UI_SKILLS,     /* static skill list until player skill progression is exposed */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -49,7 +51,8 @@ typedef enum OskUiAction {
     OSK_UI_ACT_LOAD,            /* slot */
     OSK_UI_ACT_QUIT_TITLE,
     OSK_UI_ACT_OPTIONS_CHANGED, /* osk_ui_settings() changed: apply */
-    OSK_UI_ACT_RACE_MENU        /* T-CHARGEN: Settings > Character: open the race menu (the app closes this UI) */
+    OSK_UI_ACT_RACE_MENU,       /* T-CHARGEN: Settings > Character: open the race menu (the app closes this UI) */
+    OSK_UI_ACT_MAGIC           /* tween -> existing app magic menu */
 } OskUiAction;
 
 typedef struct OskUiEvent {
@@ -143,7 +146,7 @@ void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c);
 /* ---- inventory + container screens (ui_inventory.c, Agent I1) ----
  * They operate on engine/inventory directly (equip/use/drop/transfer); the app observes the inventory and equipment
  * revisions (combat stats, body visuals) and saves the result. CIRCLE/START close: back to the pause menu when the
- * inventory was opened from it, otherwise back to the game (OSK_UI_ACT_RESUME). */
+ * inventory was opened from it (or to the tween when opened there), otherwise back to the game (OSK_UI_ACT_RESUME). */
 typedef struct OskUiItemListener {
     /* item moved from a container/corpse into the player inventory (quest 'AIPL' story event, ...) */
     void (*acquired)(void *user, u32 form, s32 count, u32 container_ref, int stolen);

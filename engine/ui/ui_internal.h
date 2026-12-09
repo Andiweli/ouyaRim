@@ -11,7 +11,7 @@
 
 void ui_panel(const OskUiDraw *d, int x, int y, int cols, int rows, int layers);
 void ui_bar(const OskUiDraw *d, int x, int y, int cols);
-/* ui.c: switch to s; the inventory screens return to `back` (OSK_UI_PAUSE or OSK_UI_NONE = game) */
+/* ui.c: switch to s; inventory returns to `back` (PAUSE, TWEEN, or NONE = game). */
 void ui_enter_screen(OskUiScreen s, OskUiScreen back);
 
 /* ui_inventory.c */

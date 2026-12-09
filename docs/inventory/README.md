@@ -88,7 +88,7 @@ the masks after a take or a save load, so taken items stay hidden after a reload
 ## UI (engine/ui/ui_inventory.c)
 
 Opening:
-- **Inventory:** the pause menu INVENTORY entry (index 4), or holding SELECT for 0.35 s in game.
+- **Inventory:** the tween ITEMS entry, the pause menu INVENTORY entry (index 4), or holding SELECT for 0.35 s in game.
 - **Transfer screen:** CROSS on a container or corpse prompt. The app posts an `OskAppLootRequest`, and main_vita
   opens the screen.
 

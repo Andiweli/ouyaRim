@@ -7,6 +7,7 @@ struct MenuBake {
     bool ok = true;
     bool title_locks = false;
     bool system_locks = false;
+    bool tween_locks = false;
     explicit MenuBake(Interface &interface) : ui(interface) {}
     // Follows named instances through imported Inventory components as well as local sprites.
     bool walk(const SwfMovie &movie, const std::string &path, const std::map<std::string, u32> &frames,
@@ -32,6 +33,7 @@ struct MenuBake {
                 local.ty -= 80.f * 20.f; // StartMenu.InitExtensions, after Lock("BL")
             }
             if (system_locks && part == "BottomBar") apply_lock("B", m, local);
+            if (tween_locks && part == "BottomBarTweener_mc") apply_lock("B", m, local);
             m = m.mul(local);
             id = hit->id;
             const SwfMovie *imported;
@@ -167,6 +169,31 @@ struct MenuBake {
         system_locks = false;
         return ok;
     }
+    bool tween() {
+        SwfMovie *m = ui.movie("tweenmenu.swf");
+        if (!m) return false;
+        tween_locks = true;
+        // Frame 10 is the fully expanded pose; endExpand (11) already starts the closing tween.
+        const std::map<std::string, u32> frames = {{"TweenMenu_mc",10}, {"BottomBarTweener_mc",10}};
+        const std::string root = "TweenMenu_mc.", bottom = root + "BottomBarTweener_mc.BottomBar_mc.";
+        art(*m, "tween_compass", root + "#3", frames);
+        for (int i = 1; i <= 4; i++) {
+            auto f = frames; f["Selections_mc"] = i;
+            std::string name = "tween_select" + std::to_string(i);
+            art(*m, name.c_str(), root + "Selections_mc", f,
+                {"SkillsText_mc", "MagicText", "InventoryText", "MapText"}, i);
+        }
+        text(*m, "text_tween_skills", root + "Selections_mc.SkillsText_mc.textField", frames);
+        text(*m, "text_tween_magic", root + "Selections_mc.MagicText.MagicTextInstance", frames);
+        text(*m, "text_tween_items", root + "Selections_mc.InventoryText.ItemsTextInstance", frames);
+        text(*m, "text_tween_map", root + "Selections_mc.MapText.MapTextInstance", frames);
+        art(*m, "tween_bottom", root + "BottomBarTweener_mc.BottomBar_mc.#1", frames);
+        text(*m, "text_tween_date", bottom + "DateText", frames, "$EverywhereMediumFont");
+        // No player level/XP backend yet. Retain the original empty meter for the static skill list.
+        art(*m, "tween_meter_empty", bottom + "LevelProgressBar", frames, {}, 139);
+        tween_locks = false;
+        return ok;
+    }
     int write(const char *out, const char *preview) {
         if (!ok) return 1;
         std::vector<BakedFont> fonts;
@@ -182,6 +209,6 @@ struct MenuBake {
 int cmd_bake_menus(Interface &ui, const char *out, const char *preview) {
     g_translate = &ui.translate;
     MenuBake b{ui};
-    if (!b.title() || !b.system()) return 1;
+    if (!b.title() || !b.system() || !b.tween()) return 1;
     return b.write(out, preview);
 }

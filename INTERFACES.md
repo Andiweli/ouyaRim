@@ -1828,3 +1828,24 @@ named new field/flag rather than changing existing layouts.
   `menus_demo.txt` accepts `system`, `save`, `load`, `settings`, or `tour` (cycles those four every eight wall seconds);
   other content shows title. It suppresses route, intro and capture input for an isolated art check. Only add it
   for a test, then remove it. New bake: `~/OpenSK-Vita-data-menus2/menus.osk` (2,642,560 bytes at this step).
+
+- **T-MENUS tween + skills continuation (2026-12-09; additive UI enum/action and optional art).**
+  - SELECT tap opens `OSK_UI_TWEEN` on release; D-pad up/left/right/down highlights Skills/Magic/Items/Map,
+    CROSS opens it. CIRCLE/SELECT/START resumes. START in game still opens `OSK_UI_PAUSE` (the system tab).
+    SELECT+L toggles free camera; SELECT hold (0.35 s) inventory, SELECT+SQUARE magic, SELECT+START HUD and
+    L/R+START quick save/load remain. See CONTROLS.md. `ui/menu_input` arbitrates shortcuts on every frame,
+    consumes menu-close releases, and suppresses the inventory hold after a combo. Held combo buttons cannot
+    also block/descend/shout. No bindings depend on OSKU art being present.
+  - Items uses the existing inventory state, with CIRCLE returning to the tween. Map uses the existing records-backed
+    marker map, with CIRCLE returning to the tween. Magic emits `OSK_UI_ACT_MAGIC`; Vita glue opens the existing
+    live-world magic menu (existing equip/cast/close behaviour). Skills is `OSK_UI_SKILLS`: 18 static level-15 entries
+    and empty tracks. Combat/magic own partial private skill values, but no public complete player-skill/XP API
+    exists; do not treat this list as live character statistics. No perk/constellation/XP backend was added.
+  - Bake: tweenmenu.swf expanded pose frame 10 (frame 11 already closes), Selections frames 1..4 for the authored
+    selection spikes/arrows, original label transforms/letter spacing and bottom-bar B lock. Original empty level
+    meter art is reused in the static Skills list, inside the system frame. The tween's level/XP display is omitted
+    until that data exists. No OSKU format change. `osk_hud_view_text_font` adds explicitly named positioned text.
+  - `menus_demo.txt`: `tween`, `skills`, or `tween-tour` additionally supported (neutral tween / skills / Items highlight /
+    existing map, eight wall seconds each). Final personal-use data: `~/OpenSK-Vita-data-menus3/menus.osk` (3,678,720 bytes).
+    All menus_demo modes write run_done.txt after 32 s following initialization and honor autoexit.txt;
+    vita_auto.sh accepts this self-ending trigger with --no-routes --no-matrix.

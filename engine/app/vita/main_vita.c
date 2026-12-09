@@ -14,7 +14,7 @@
  *   D-pad up/right   3rd-person zoom in/out
  *   START            pause menu (D-pad + CROSS/CIRCLE); SELECT+START debug text, L+START quick save,
  *                    R+START quick load (U1)
- *   SELECT (tap)     free camera (L/R = down/up, CROSS = fast)
+ *   SELECT (tap)     tween menu: D-pad Skills / Magic / Items / Map, CROSS opens; SELECT+L free camera
  *   SELECT (hold)    inventory (I1; also in the pause menu). CROSS on a container / corpse opens the transfer screen
  *   SELECT + SQUARE  magic menu (M1; press SQUARE within 0.35 s of SELECT): D-pad up/down pick, L / R put the spell
  *                    in that hand, CROSS = right hand / pick the shout / "Sword and shield" restores melee; CIRCLE,
@@ -60,6 +60,7 @@
 #include "save/save.h"
 #include "ui/racemenu.h"
 #include "ui/menu_art.h"
+#include "ui/menu_input.h"
 #include "ui/ui.h"
 #include "world/world.h"
 
@@ -278,8 +279,7 @@ static struct {
     int pending_slot;     /* slot of an in-flight READ (-1 none) */
     int pending_save;     /* slot of an in-flight WRITE (-1 none) */
     u32 last_ser_us;
-    u64 sel_down_us;
-    int sel_chord;        /* START pressed while SELECT was held */
+    OskMenuInput menu_input;
 } S;
 
 static void map_extra(void *user, OskSaveWriter *w) {
@@ -404,6 +404,10 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
             if (!intro) osk_app_request_race_menu(1);
         }
         break;
+    case OSK_UI_ACT_MAGIC:
+        osk_app_pause(0);
+        osk_app_magic_menu();
+        break;
     case OSK_UI_ACT_RACE_MENU: /* T-CHARGEN: Settings > Character */
         osk_ui_open(OSK_UI_NONE);
         osk_app_pause(0);
@@ -462,6 +466,7 @@ static const AutoStep k_tour[] = {
 };
 
 static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
+static struct { int on, done; } MD; /* isolated menu capture; 32 s (one four-screen tour) */
 
 /* ------------------------------------------------------------------ capture mode (W2) */
 static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; } CAP;
@@ -637,7 +642,8 @@ static int shot_frame_due(u32 frame) {
 
 static void auto_run_check(OskRouteState route, int gm) {
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on)) return;
+    if (MD.on && !MD.done) return;
     if (AUTO.intro && !AUTO.intro_done) return;
     /* capture mode is finished once streaming settled and the last screenshot frame has passed */
     if (CAP.on && !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0])) return;
@@ -648,8 +654,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     AUTO.done = 1;
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\nmenus %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on, MD.on);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
@@ -939,6 +945,7 @@ int main(void) {
         osk_app_pause(1);
     }
     const int menus_demo = file_present("ux0:data/opensk/menus_demo.txt");
+    MD.on = menus_demo;
     if (!menus_demo) autoui_load();
     if (!menus_demo) capture_load();
     if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
@@ -973,14 +980,16 @@ int main(void) {
         else if (!strcmp(mode, "save")) screen = OSK_UI_SAVE;
         else if (!strcmp(mode, "load")) screen = OSK_UI_LOAD;
         else if (!strcmp(mode, "settings")) screen = OSK_UI_SETTINGS;
-        menu_tour = !strcmp(mode, "tour");
+        else if (!strcmp(mode, "tween") || !strcmp(mode, "tween-tour")) screen = OSK_UI_TWEEN;
+        else if (!strcmp(mode, "skills")) screen = OSK_UI_SKILLS;
+        menu_tour = !strcmp(mode, "tour") ? 1 : !strcmp(mode, "tween-tour") ? 2 : 0;
         osk_ui_open(OSK_UI_PAUSE); /* in-game back/START semantics for system captures */
         osk_ui_open(screen);
         osk_app_pause(1);
         OSK_LOGI("menus demo: %s", mode);
     }
     f32 race_open_s = 0.f;
-    AUTO.had_route = file_present("ux0:data/opensk/route.txt");
+    AUTO.had_route = !menus_demo && file_present("ux0:data/opensk/route.txt");
     AUTO.auto_exit = file_present("ux0:data/opensk/autoexit.txt");
     osk_platform_keep_awake();
     if (AUTO.auto_exit && !osk_thread_create("osk_watchdog", watchdog_fn, NULL, OSK_PRIO_HIGH, OSK_CORE_ALL, 0))
@@ -1035,11 +1044,18 @@ int main(void) {
         }
         /* G1 combat captures (autocombat.txt) own the input: benchmark routes are skipped for that run */
         OskRouteState route = menus_demo || osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);
+        if (menus_demo && osk_time_us() - menu_tour_start >= 32000000u) MD.done = 1;
         if (menu_tour) {
-            static const OskUiScreen screens[] = {OSK_UI_PAUSE, OSK_UI_SAVE, OSK_UI_LOAD, OSK_UI_SETTINGS};
-            int step = (int)((osk_time_us() - menu_tour_start) / 8000000u) % OSK_ARRAY_COUNT(screens);
+            static const OskUiScreen system[] = {OSK_UI_PAUSE, OSK_UI_SAVE, OSK_UI_LOAD, OSK_UI_SETTINGS};
+            static const OskUiScreen tween[] = {OSK_UI_TWEEN, OSK_UI_SKILLS, OSK_UI_TWEEN, OSK_UI_MAP};
+            const OskUiScreen *screens = menu_tour == 2 ? tween : system;
+            int step = (int)((osk_time_us() - menu_tour_start) / 8000000u) % OSK_ARRAY_COUNT(system);
             if (step != menu_tour_step) {
                 osk_ui_open(screens[step]); menu_tour_step = step;
+                if (menu_tour == 2 && step == 2) {
+                    OskInput pick = {0}; pick.pressed = OSK_BTN_RIGHT;
+                    (void)osk_ui_update(&pick, &ctx, 0.f);
+                }
                 OSK_LOGI("menus demo: screen %d", screens[step]);
             }
         }
@@ -1060,26 +1076,35 @@ int main(void) {
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
         }
 
+        OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
+            !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() &&
+            F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
         } else if (!osk_ui_active() && osk_app_magic_menu_open()) {
             /* M1 magic menu: it owns the pad (app_magic.c closes it on CIRCLE / START); SELECT also closes it, and no
              * free camera / inventory / pause menu opens underneath */
-            if (in.pressed & OSK_BTN_SELECT) osk_app_magic_menu(), S.sel_chord = 1;
+            if (in.pressed & OSK_BTN_SELECT) osk_app_magic_menu();
             in.pressed &= ~(u32)OSK_BTN_SELECT;
         } else if (!osk_ui_active()) {
-            /* SELECT tap = free camera (on release, unless START was chorded); START = pause / chords */
-            if (in.pressed & OSK_BTN_SELECT) S.sel_chord = 0;
-            if ((in.pressed & OSK_BTN_SQUARE) && (in.buttons & OSK_BTN_SELECT) && F && F->transition == OSK_APP_TRANSITION_NONE) {
-                osk_app_magic_menu(); /* M1: SELECT + SQUARE = magic menu */
-                S.sel_chord = 1;
+            /* SELECT shortcuts are arbitrated once so releases never leak from another screen. */
+            if (shortcut == OSK_MENU_SHORTCUT_MAGIC) {
+                osk_app_magic_menu();
                 in.pressed &= ~(u32)OSK_BTN_SQUARE;
                 in.buttons &= ~(u32)OSK_BTN_SQUARE;
+            } else if (shortcut == OSK_MENU_SHORTCUT_CAMERA) {
+                free_cam = !free_cam;
+                osk_app_set_free_camera(free_cam);
+                in.pressed &= ~(u32)OSK_BTN_L;
+                in.buttons &= ~(u32)OSK_BTN_L;
+            } else if (shortcut == OSK_MENU_SHORTCUT_INVENTORY) {
+                osk_ui_open_inventory(); osk_app_pause(1);
+            } else if (shortcut == OSK_MENU_SHORTCUT_TWEEN) {
+                osk_ui_open(OSK_UI_TWEEN); osk_app_pause(1);
             }
             if (in.pressed & OSK_BTN_START) {
                 if (in.buttons & OSK_BTN_SELECT) {
                     osk_ui_settings()->hud = !osk_ui_settings()->hud;
-                    S.sel_chord = 1;
                     S.settings_dirty = 1;
                 } else if (in.buttons & OSK_BTN_L) {
                     if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
@@ -1093,25 +1118,16 @@ int main(void) {
                 }
                 in.pressed &= ~(u32)OSK_BTN_START;
             }
-            static f32 sel_hold; /* I1: SELECT held 0.35 s = inventory (the release is then not a free-camera tap) */
-            sel_hold = (in.buttons & OSK_BTN_SELECT) ? sel_hold + dt : 0.f;
-            if (sel_hold >= 0.35f && !S.sel_chord && F && F->transition == OSK_APP_TRANSITION_NONE) {
-                osk_ui_open_inventory();
-                osk_app_pause(1);
-                S.sel_chord = 1;
-            }
-            static u32 prev_buttons;
-            if ((prev_buttons & OSK_BTN_SELECT) && !(in.buttons & OSK_BTN_SELECT) && !S.sel_chord) {
-                free_cam = !free_cam;
-                osk_app_set_free_camera(free_cam);
-            }
-            prev_buttons = in.buttons;
         } else {
             OskUiEvent ev = osk_ui_update(&in, &ctx, dt > 0.1f ? 0.1f : dt);
             handle_event(ev, &ctx);
             in.pressed = 0; /* menu input never reaches the game */
         }
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
+        if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
+            in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
+            in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
+        }
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");

@@ -4736,3 +4736,44 @@ and subsequent captures continue through all four screens. This is a correctness
 limitation, not a clean emulator/performance pass. Previous title work also reported this behaviour. No HARDWARE
 run. Gaps: engine-specific category/settings labels, no save thumbnails, flat dark backing (no world blur), inactive
 QUESTS/GENERAL STATS tabs; journal/map remain existing screens accessible from the preserved category actions.
+
+### T-MENUS tween + static Skills — HOST + EMULATOR (2026-12-09)
+
+**Implementation.** The same offline bake now reads tweenmenu.swf at frame 10 (fully expanded; endExpand at 11
+already starts closing). It keeps the authored central compass, four highlighted direction spikes/arrows,
+Skills/Magic/Items/Map text transforms, original glyphs/letter spacing and B-locked bottom bar. New screen and
+shortcut state machines are portable C. SELECT tap opens on release, SELECT+L toggles free camera; hold inventory,
+SELECT+SQUARE magic and START/system/save shortcuts remain. Items, Magic and Map route to existing implementations.
+Skills is a static list of all 18 skills, level 15, zero progress; combat/magic have partial private skill values,
+but there is no public complete player-skill/XP API. This is explicitly a placeholder, not a live skill readout or
+constellation/perk screen. It reuses the journal frame, original fonts and empty level-meter tracks. Tween level/XP
+is omitted. No new runtime file format, vectors, heap work or per-frame IO.
+
+**HOST.** Full suite 74/74 (48.93 s, parallel), then the relevant five tests pass after the final layout/input cleanup.
+New tests synthesize the tween movie, bake and load it, check selection art, all four destinations, back routing,
+neutral CROSS, missing-art fallback, tap vs hold, camera/magic/START chords and suppression of a menu-close release.
+Vita build + check_no_gl pass; bash -n scripts/vita_auto.sh passes. Original data remains read-only.
+
+**HOST data.** Final combined file `~/OpenSK-Vita-data-menus3/menus.osk`: 3,678,720 bytes, 71 sprites, 13 fonts,
+2,431 glyphs, 1,270 kerning pairs. RGBA atlas 1024x784 + A8 glyph atlas 512x824; image pixels total 3,633,152 bytes
+(uploaded once, in main memory). Fits the 64 MB vita_auto WiFi upload limit. No HARDWARE measurement or run.
+
+**EMULATOR.** `~/OpenSK-Vita-shots/menus/tween-tour/window_28s.png`: neutral tween;
+`window_44s.png`: Items highlight; `window_52s.png`: the existing marker map. All visually inspected.
+`~/OpenSK-Vita-shots/menus/tween-final/window_36s.png`: final static Skills list with its footer overlap corrected.
+The first tween tour used --surface-sync; the repeated run used the default. Both still report Vita3K access
+violations during first-frame background streaming, then keep rendering and switching screens. Runner status is 1,
+not a clean pass. The new menu atlas loads/uploads successfully; no performance conclusion is drawn from Vita3K.
+
+**Lead staging.** Use menus3 (supersedes menus2). CONTROLS.md documents bindings. docs/menus/README.md contains exact
+HARDWARE commands. menus_demo.txt accepts tour / tween-tour (eight seconds per screen); all modes complete after
+32 seconds following initialization via run_done.txt and honor autoexit.txt. The hardware runner recognizes this
+self-ending trigger with --no-routes --no-matrix. Remove the trigger after isolated checks, then exercise real input
+and existing save/settings behaviour on device. Optional inventory/magic/dialogue and other original-movie restyles,
+world blur, save thumbnails, animated opening/closing and live skill/level data remain open in TASK_GRAPH.
+
+EMULATOR completion-hook check: `~/OpenSK-Vita-shots/menus/tween-completion/` captures final Skills (36 s),
+Items highlight (44 s), and existing map (52 s). Log reaches `auto: all benchmarks finished -> run_done.txt, exiting`
+at app uptime 54.367 s (32 seconds after menu initialization); runner status is done-marker at 55 s, exit 1 solely
+because it records the earlier Vita3K access violations. Temporary menus.osk / menus_demo.txt / autoexit.txt were
+removed by the serialized runner before it released the lock. No real-Vita operations were performed.

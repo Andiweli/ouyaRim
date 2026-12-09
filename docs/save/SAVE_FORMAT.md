@@ -68,7 +68,7 @@ text only: panels are lines of spaces (each debug-text call draws a 50 % black b
 selection bars are rows of glyph 127 (solid cell). Records for journal/map are streamed on the IO thread
 (QUST/STRP kept, LCTN+REFL reduced to 301 Tamriel/Whiterun location markers, 9-10 ms in Vita3K).
 
-Controls (Vita): START pause; SELECT tap free camera; SELECT hold (0.35 s) inventory (I1); SELECT+START HUD; L+START quick save; R+START quick load;
+Controls (Vita): START pause; SELECT tap tween menu; SELECT+L free camera; SELECT hold (0.35 s) inventory (I1); SELECT+START HUD; L+START quick save; R+START quick load;
 D-pad/CROSS/CIRCLE in menus; map: D-pad pan, L/R zoom, SQUARE centre, TRIANGLE show undiscovered.
 
 Opt-in menu tour for emulator captures: `ux0:data/opensk/autoui.txt` (first number = seconds per screen).

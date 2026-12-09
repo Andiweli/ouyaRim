@@ -12,7 +12,8 @@ void ui_menu_sprite(OskHudList *o, const char *name) {
     osk_hud_view_sprite_at(&V, o, osk_hud_view_sprite(&V, name), 0, 0, 0xffffffffu);
 }
 void ui_menu_anchor(OskHudList *o, const char *name, f32 alpha, const char *text) {
-    const char *font = !strncmp(name, "text_title_", 11) || !strncmp(name, "text_sys_slot", 13) || !strncmp(name, "text_sys_setting", 16) ||
+    const char *font = !strncmp(name, "text_title_", 11) || (!strncmp(name, "text_tween_", 11) && strcmp(name, "text_tween_date")) ||
+        !strncmp(name, "text_sys_slot", 13) || !strncmp(name, "text_sys_setting", 16) ||
         !strcmp(name, "text_sys_info") || !strcmp(name, "text_sys_playtime") || !strcmp(name, "text_sys_savedate")
         ? "$EverywhereFont" : "$EverywhereMediumFont";
     if (!strncmp(name, "text_sys_value", 14)) font = "$EverywhereBoldFont";

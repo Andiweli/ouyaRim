@@ -137,7 +137,12 @@ static void line(const OskHudView *v, OskHudList *o, const OskHudFont *f, f32 x,
 }
 
 void osk_hud_view_text(const OskHudView *v, OskHudList *o, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s) {
-    const OskHudFont *f = font(v, px, NULL);
+    osk_hud_view_text_font(v, o, NULL, px, x, y, w, align, rgba, s);
+}
+
+void osk_hud_view_text_font(const OskHudView *v, OskHudList *o, const char *family,
+                          f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s) {
+    const OskHudFont *f = font(v, px, family);
     if (f && s && *s) line(v, o, f, x, y, w, align, rgba, s, (u32)strlen(s), 0, 0);
 }
 
