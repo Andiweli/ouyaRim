@@ -376,8 +376,12 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         const OskRecActorRef &a = arows[i];
         const u32 achr = akeys[i];
         if (!a.npc || !(a.flags & OSK_ACTOR_F_HAS_LOOK)) continue;
-        u32 used_npc = a.npc;
-        std::vector<u32> plist = npc_packages(a.npc, &used_npc);
+        // T-CHARS4: packages come from the placed base NPC (its own PKID, or its "use AI packages" template chain), not
+        // from a.npc: a levelled creature placement's a.npc is the creature its traits template picked (for the look),
+        // which would drop the placed NPC's own packages (patrols of encounter wolves, draugr ...)
+        const u32 pk_npc = npcs.count(a.base) ? a.base : a.npc;
+        u32 used_npc = pk_npc;
+        std::vector<u32> plist = npc_packages(pk_npc, &used_npc);
         if (plist.empty()) continue;
         std::vector<u32> flat, my_packs, my_cells;
         int my_stay = 0, my_unresolved = 0;
@@ -451,7 +455,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                 if (other_cell || dx * dx + dy * dy > 1024.f * 1024.f) moves = true;
             } else if (!(e.flags & OSK_SCHED_F_STAY)) {
                 my_unresolved++;
-                if (dbg == a.npc) std::fprintf(stderr, "  [unresolved] %08X %s loc %d %08X\n", pf, p.edid.c_str(), p.loc_type, p.loc_form);
+                if (dbg == a.npc || dbg == pk_npc) std::fprintf(stderr, "  [unresolved] %08X %s loc %d %08X\n", pf, p.edid.c_str(), p.loc_type, p.loc_form);
                 continue;  // unresolved location (alias, missing ref): the runtime cannot run it
             } else {
                 my_stay++;
@@ -459,7 +463,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             my_packs.push_back(pf);
             const u32 *w = (const u32 *)&e;
             flat.insert(flat.end(), w, w + 8);
-            if (dbg == a.npc)
+            if (dbg == a.npc || dbg == pk_npc)
                 std::fprintf(stderr, "ACHR %08X npc %08X(%s) pack %08X %-40s proc %d hour %d dur %d dow %d loc %d %08X -> cell %08X world %X (%.0f %.0f %.0f) r %.0f fl %x conds %zu quest %08X\n",
                              achr, a.npc, npcs[a.npc].edid.c_str(), pf, p.edid.c_str(), proc_class(p.procs), p.hour, p.duration, p.dow,
                              p.loc_type, p.loc_form, e.cell, e.world, e.pos[0], e.pos[1], e.pos[2], e.radius, e.flags, p.conds.size(), p.quest);
