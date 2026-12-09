@@ -1,5 +1,5 @@
 /* T-HUD: baked HUD (hud.osk) layout test on the real converted file. Skipped when the file is absent (it is built
- * from the user's own Skyrim data: OSK_HUD_OSK, default ~/OpenSK-Vita-data-hud/hud.osk). With OSK_HUD_PREVIEW set,
+ * from the user's own Skyrim data: OSK_HUD_OSK, default ~/OpenSK-Vita-data-hud2/hud.osk, the T-HUD2 bake). With OSK_HUD_PREVIEW set,
  * composites a sample frame (bars at 60/100/35 %, enemy, prompt, compass facing ~NE) to that path as a PPM over a
  * grey background so the layout can be compared with the original by eye (scratch output, never committed). */
 #include "hud/hud.h"
@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* glyph quads in the quest update band (centre top, below the compass) */
 static int in_band(const OskHudQuad *q) { return q->image == 1 && q->y > 60.f && q->y < 200.f && q->x > 250.f && q->x < 710.f; }
@@ -74,7 +75,7 @@ int main(void) {
     char def[512];
     const char *path = getenv("OSK_HUD_OSK");
     if (!path) {
-        snprintf(def, sizeof def, "%s/OpenSK-Vita-data-hud/hud.osk", getenv("HOME") ? getenv("HOME") : ".");
+        snprintf(def, sizeof def, "%s/OpenSK-Vita-data-hud2/hud.osk", getenv("HOME") ? getenv("HOME") : ".");
         path = def;
     }
     u32 size = 0;
@@ -92,7 +93,7 @@ int main(void) {
     static OskHud hud;
     static OskHudList list;
     osk_hud_init(&hud);
-    OskHudMarker mk[2] = {{0.9f, OSK_HUD_MARK_QUEST, {0}}, {0.5f, OSK_HUD_MARK_ENEMY, {0}}};
+    OskHudMarker mk[2] = {{0.9f, OSK_HUD_MARK_QUEST, 0, 0, 0}, {0.5f, OSK_HUD_MARK_ENEMY, 0, 0, 0}};
     OskHudInput in;
     memset(&in, 0, sizeof in);
     in.dt = 1.f / 30.f;
@@ -181,8 +182,9 @@ int main(void) {
                title_peak, title_y0, title_y1, t_x0, t_x1, obj_peak, obj_y0, obj_x0, obj_x1);
         CHECK(title_peak == 22);                                      /* letters, no spaces */
         CHECK(obj_peak == 23);
-        CHECK(title_y0 > 100.f && title_y1 < 170.f);                  /* original: letter clip top at stage 151.7 */
-        CHECK(obj_y0 > 90.f && obj_y0 < 110.f);                       /* original: position one, stage y 123 */
+        /* T-HUD2: QuestUpdateBaseInstance moves with the compass Lock("T") (stage dy -37.67 = -28.25 px) */
+        CHECK(title_y0 > 80.f && title_y1 < 130.f);                   /* original: letter clip top at stage 151.7 */
+        CHECK(obj_y0 > 62.f && obj_y0 < 80.f);                        /* original: position one, stage y 123 */
         CHECK(fabsf((obj_x0 + obj_x1) * 0.5f - OSK_HUD_W * 0.5f) < 8.f); /* centred */
         CHECK(fabsf((t_x0 + t_x1) * 0.5f - OSK_HUD_W * 0.5f) < 24.f);
         u32 left = 0;
@@ -194,6 +196,118 @@ int main(void) {
             for (int f = 0; f <= atoi(pt); f++) osk_hud_build(&hud, &in, &list);
         }
     }
+    /* T-HUD2 elements */
+    {
+        OskHudInput e = in;
+        e.markers = NULL;
+        e.marker_count = 0;
+        e.enemy_name = NULL;
+        e.prompt = NULL;
+        e.objective = NULL;
+        e.location = NULL;
+        e.dt = 1.f / 24.f;
+        /* charge meters: left/right, original corners (bottom left/right, above the magicka/stamina bars) */
+        e.charge_shown[0] = e.charge_shown[1] = 1;
+        e.charge[0] = 0.5f;
+        e.charge[1] = 1.f;
+        for (int i = 0; i < 40; i++) osk_hud_build(&hud, &e, &list);
+        u32 lower_left = 0, lower_right = 0;
+        for (u32 i = 0; i < list.quad_count; i++) {
+            const OskHudQuad *q = &list.quads[i];
+            if (q->image != 0 || q->y < 470.f || q->y > 500.f) continue;
+            if (q->x < 300.f) lower_left++;
+            if (q->x > 650.f) lower_right++;
+        }
+        CHECK(lower_left > 0 && lower_right > 0);
+        e.charge_shown[0] = e.charge_shown[1] = 0;
+        for (int i = 0; i < 60; i++) osk_hud_build(&hud, &e, &list);
+        /* messages: top left, newest at the top, at most 4 shown */
+        for (int k = 0; k < 6; k++) CHECK(osk_hud_message(&hud, "Iron Sword added") == 0);
+        f32 mx0 = 1e9f, my0 = 1e9f, my1 = -1e9f;
+        for (int i = 0; i < 40; i++) osk_hud_build(&hud, &e, &list);
+        for (u32 i = 0; i < list.quad_count; i++) {
+            const OskHudQuad *q = &list.quads[i];
+            if (q->image != 1 || q->x > 300.f || q->y > 200.f) continue;
+            if (q->x < mx0) mx0 = q->x;
+            if (q->y < my0) my0 = q->y;
+            if (q->y + q->h > my1) my1 = q->y + q->h;
+        }
+        printf("messages: x0 %.1f y %.1f..%.1f shown %u\n", mx0, my0, my1, hud.msg_shown_n);
+        CHECK(mx0 > 8.f && mx0 < 20.f && my0 > 8.f && my0 < 24.f);
+        CHECK(hud.msg_shown_n <= OSK_HUD_MSG_SHOWN);
+        for (int i = 0; i < 24 * 30; i++) osk_hud_build(&hud, &e, &list);
+        CHECK(hud.msg_shown_n == 0 && hud.msg_qn == 0);
+        /* skill / level up: title in the quest band, then the level meter */
+        CHECK(osk_hud_skill_update(&hud, "One-Handed", 16, 0.2f, 0.8f) == 0);
+        u32 peak = 0;
+        for (int i = 0; i < 24 * 6; i++) {
+            osk_hud_build(&hud, &e, &list);
+            u32 n = 0;
+            for (u32 k = 0; k < list.quad_count; k++) n += in_band(&list.quads[k]) || list.quads[k].image == 0;
+            if (n > peak) peak = n;
+        }
+        CHECK(peak > 0);
+        for (int i = 0; i < 24 * 20; i++) osk_hud_build(&hud, &e, &list);
+        CHECK(hud.note_count == 0);
+        /* subtitle: centred, bottom aligned, wraps */
+        static OskHudList sub;
+        memset(&sub, 0, sizeof sub);
+        CHECK(osk_hud_subtitle(&sub, "Hey, you. You're finally awake. You were trying to cross the border, right? Walked "
+                                     "right into that Imperial ambush, same as us, and that thief over there.") == 2);
+        f32 sx0 = 1e9f, sx1 = -1e9f, sy0 = 1e9f, sy1 = -1e9f;
+        for (u32 i = 0; i < sub.quad_count; i++) {
+            const OskHudQuad *q = &sub.quads[i];
+            if (q->x < sx0) sx0 = q->x;
+            if (q->x + q->w > sx1) sx1 = q->x + q->w;
+            if (q->y < sy0) sy0 = q->y;
+            if (q->y + q->h > sy1) sy1 = q->y + q->h;
+        }
+        printf("subtitle: x %.1f..%.1f y %.1f..%.1f %u glyphs\n", sx0, sx1, sy0, sy1, sub.quad_count);
+        CHECK(sub.quad_count > 100);
+        CHECK(fabsf((sx0 + sx1) * 0.5f - OSK_HUD_W * 0.5f) < 12.f && sx1 - sx0 <= 602.f);
+        CHECK(sy1 > 440.f && sy1 < 475.f && sy1 - sy0 > 30.f); /* two lines */
+        /* cost accounting */
+        u32 draws = 0, nq = 0;
+        f32 fill = 0.f;
+        osk_hud_list_cost(&sub, &draws, &nq, &fill);
+        CHECK(draws == 1 && nq == sub.quad_count && fill > 0.f);
+    }
+    { /* HOST cost of a busy frame: every element + subtitle + 4 messages + a quest note (printed, not checked) */
+        OskHudInput b = in;
+        b.sneaking = 1;
+        b.detection = 0.5f;
+        b.sneak_label = "[CAUTION]";
+        b.charge_shown[0] = b.charge_shown[1] = 1;
+        b.charge[0] = b.charge[1] = 0.6f;
+        b.ammo_shown = 1;
+        b.ammo_name = "Iron Arrow";
+        b.ammo_count = 12;
+        b.item_info = 1;
+        b.item_weight = 9.f;
+        b.item_value = 25;
+        b.has_shout = 1;
+        b.shout = 0.4f;
+        b.subtitle = "Hey, you. You're finally awake. You were trying to cross the border, right? Walked right into that "
+                     "Imperial ambush, same as us, and that thief over there.";
+        const char *objs[1] = {"Talk to Hadvar in Riverwood"};
+        osk_hud_quest_update(&hud, "Before the Storm", "Started", objs, 1);
+        for (int k = 0; k < 4; k++) osk_hud_message(&hud, "Iron Sword added");
+        for (int i = 0; i < 40; i++) osk_hud_build(&hud, &b, &list);
+        clock_t c0 = clock();
+        const int N = 2000;
+        for (int i = 0; i < N; i++) {
+            b.av[0] = 0.3f + 0.2f * (f32)(i & 15) / 15.f; /* a meter that keeps changing */
+            osk_hud_build(&hud, &b, &list);
+        }
+        double us = (double)(clock() - c0) * 1e6 / CLOCKS_PER_SEC / N;
+        u32 draws = 0, nq = 0;
+        f32 fill = 0.f;
+        osk_hud_list_cost(&list, &draws, &nq, &fill);
+        printf("busy frame (HOST): %u quads, %u draws, fill %.0f px (%.1f%% of the screen), build %.1f us\n", nq, draws,
+               (double)fill, (double)fill * 100.0 / (OSK_HUD_W * OSK_HUD_H), us);
+        while (hud.note_count) osk_hud_build(&hud, &b, &list);
+    }
+    for (int i = 0; i < 30; i++) osk_hud_build(&hud, &in, &list); /* the sample frame again for the preview */
     const char *pv = getenv("OSK_HUD_PREVIEW");
     if (pv) {
         float *img = (float *)malloc(sizeof(float) * OSK_HUD_W * OSK_HUD_H * 3);

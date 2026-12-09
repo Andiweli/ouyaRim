@@ -66,6 +66,10 @@ int app_magic_menu_open(void);
 void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws);
 /* Equipped spell names, shout cooldown, menu (appended to the G1 HUD list). */
 void app_magic_hud(OskHudList *list);
+/* T-HUD2: what the baked HUD needs from magic: shout recharge (1 = ready) and one-shot events since the last call
+ * (not enough magicka in a hand -> magicka bar flash, shout pressed while recharging -> shout meter flash). */
+typedef struct AppMagicHudState { f32 shout; u8 has_shout, flash_magicka, shout_flash, pad; } AppMagicHudState;
+void app_magic_hud_state(AppMagicHudState *out);
 void app_magic_save(OskSaveWriter *w);
 void app_magic_load(const OskSaveImage *img); /* no MAGC chunk = starting loadout */
 /* One-line summary for logs / osk-sim (valid until the next call). */

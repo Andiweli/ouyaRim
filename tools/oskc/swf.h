@@ -121,6 +121,8 @@ struct SwfEditText {
     float left_margin = 0, right_margin = 0, indent = 0, leading = 0;
     bool html = false, multiline = false, word_wrap = false;
     std::string var, text;
+    float letter_spacing = 0;  // HTML <font letterSpacing="px">: stage px added after every glyph (T-HUD2)
+    bool kerning = false;      // HTML <font kerning="1">: apply the font's kerning pairs (T-HUD2)
 };
 
 struct SwfTextRecord {
@@ -202,6 +204,7 @@ struct SwfDrawOpts {
     std::map<std::string, u32> child_frames;  // instance name -> frame override (nested lookup by name)
     std::map<std::string, std::string> texts; // instance name or variable -> text override for edit texts
     std::vector<std::string> hide;      // instance names not drawn
+    const std::map<std::string, std::string> *translate = nullptr;  // "$KEY" -> text (Translate_ENGLISH.txt)
     int samples = 4;                    // supersampling per axis (4 = 16 coverage samples per pixel)
 };
 

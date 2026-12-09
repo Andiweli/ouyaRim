@@ -8,6 +8,9 @@
 #   --title-id ID        required with --eboot; read from the VPK otherwise
 #   --data SRC[:DEST]    copy a file or directory into ux0:data/opensk/DEST (repeatable;
 #                        a trailing / on SRC copies the directory's contents, as in rsync)
+#   --temp-data SRC:DEST copy one file to ux0:data/opensk/DEST for this run only: DEST must not exist yet
+#                        (the folder is shared), and it is removed again before the lock is released
+#                        (e.g. a data_root.txt pointing at a private pak folder; repeatable)
 #   --seconds N          maximum run time (default 60)
 #   --done-marker REGEX  stop as soon as the log matches; fail if it never does
 #   --log NAME           the app's log file in ux0:data/opensk/ (default log.txt)
@@ -38,17 +41,19 @@ LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
 CRASH_RE=${OSK_CRASH_RE:-'\|C\||Invalid (read|write|memory)|Unhandled|SIGSEGV|SIGBUS|SIGABRT|Segmentation fault|Access violation|Undefined instruction|(data|prefetch) abort|FATAL|PANIC|ASSERT(ION)? FAIL'}
 
 die() { echo "vita3k_run: $*" >&2; exit 2; }
-usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 title_screen=0 autostart_made=0 surface_sync=0 vpk="" eboot="" title="" seconds=60 marker="" out="" lock_wait=900 log=log.txt
 data=()
+temp_data=()
+temp_made=()
 shots=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage 0 ;;
     --surface-sync) surface_sync=1; shift; continue ;;
     --title-screen) title_screen=1; shift; continue ;;
-    --vpk|--eboot|--title-id|--data|--seconds|--done-marker|--log|--out|--lock-wait|--window-shot)
+    --vpk|--eboot|--title-id|--data|--temp-data|--seconds|--done-marker|--log|--out|--lock-wait|--window-shot)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -57,6 +62,7 @@ while [ $# -gt 0 ]; do
     --eboot) eboot=$2 ;;
     --title-id) title=$2 ;;
     --data) data+=("$2") ;;
+    --temp-data) temp_data+=("$2") ;;
     --seconds) seconds=$2 ;;
     --done-marker) marker=$2 ;;
     --log) log=$2 ;;
@@ -107,6 +113,7 @@ kill_emu() {
 cleanup() {
   kill_emu
   [ "$autostart_made" = 1 ] && rm -f "$datadir/autostart.txt"
+  for f in ${temp_made[@]+"${temp_made[@]}"}; do rm -f "$f"; done
   [ "$have_lock" = 1 ] && rm -rf "$LOCK"
 }
 trap cleanup EXIT
@@ -160,6 +167,16 @@ for spec in ${data[@]+"${data[@]}"}; do
   case "$dest" in /*|*..*) die "bad data destination: $dest" ;; esac
   mkdir -p "$(dirname "$datadir/${dest:-x}")"
   rsync -a "$src" "$datadir/$dest" || die "data copy failed: $src"
+done
+for spec in ${temp_data[@]+"${temp_data[@]}"}; do
+  src=${spec%%:*}
+  dest=${spec#*:}
+  [ "$src" != "$spec" ] && [ -n "$dest" ] || die "--temp-data needs SRC:DEST"
+  [ -f "$src" ] || die "no such file: $src"
+  case "$dest" in /*|*..*|*/*) die "bad temp data destination: $dest" ;; esac
+  [ ! -e "$datadir/$dest" ] || die "--temp-data: $dest already exists in the shared folder (not ours to replace)"
+  cp "$src" "$datadir/$dest" || die "temp data copy failed: $src"
+  temp_made+=("$datadir/$dest")
 done
 if [ "$title_screen" = 0 ] && [ ! -e "$datadir/autostart.txt" ]; then
   echo "vita3k_run" > "$datadir/autostart.txt" && autostart_made=1

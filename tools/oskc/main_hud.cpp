@@ -44,6 +44,7 @@ struct Interface : SwfResolver {
     std::map<std::string, SwfBitmap> bitmaps;                 // lower path -> image
     std::vector<std::string> fontlibs;                        // movie paths
     std::map<std::string, std::pair<std::string, bool>> font_map;  // "$EverywhereFont" -> (name, bold)
+    std::map<std::string, std::string> translate;              // "$LEVEL" -> "LEVEL" (Translate_ENGLISH.txt)
 
     bool read_file(const std::string &rel, std::vector<u8> &out) {
         std::string l = lower(rel);
@@ -62,6 +63,20 @@ struct Interface : SwfResolver {
         if (!bsa.open_data_dir(dir, {"Interface"}, &err)) {
             fprintf(stderr, "osk-hud: %s\n", err.c_str());
             return false;
+        }
+        std::vector<u8> tr;  // UTF-16LE "$KEY<tab>text" lines; Latin-1 only
+        if (read_file("interface/translate_english.txt", tr)) {
+            std::string cur;
+            for (size_t i = (tr.size() >= 2 && tr[0] == 0xFF && tr[1] == 0xFE) ? 2 : 0; i + 1 < tr.size(); i += 2) {
+                u32 c = tr[i] | (u32)tr[i + 1] << 8;
+                if (c == '\n' || c == '\r') {
+                    size_t t = cur.find('\t');
+                    if (t != std::string::npos && !cur.empty() && cur[0] == '$') translate[cur.substr(0, t)] = cur.substr(t + 1);
+                    cur.clear();
+                } else {
+                    cur += (char)(c < 256 ? c : '?');
+                }
+            }
         }
         std::vector<u8> cfg;
         if (read_file("interface/fontconfig.txt", cfg)) {
@@ -227,15 +242,63 @@ int cmd_info(Interface &ui, const char *movie) {
            mv->shapes.size(), mv->sprites.size(), mv->fonts.size(), mv->edit_texts.size(), mv->texts.size(),
            mv->images.size(), mv->unknown_tags);
     for (auto &f : mv->fonts)
-        printf("font %u '%s' ('%s')%s%s glyphs %zu ascent %.0f descent %.0f\n", f.first, f.second.name.c_str(), f.second.full_name.c_str(),
-               f.second.bold ? " bold" : "", f.second.font3 ? " (font3)" : "", f.second.glyphs.size(), f.second.ascent,
-               f.second.descent);
+        printf("font %u '%s' ('%s')%s%s glyphs %zu ascent %.0f descent %.0f kerning pairs %zu\n", f.first, f.second.name.c_str(),
+               f.second.full_name.c_str(), f.second.bold ? " bold" : "", f.second.font3 ? " (font3)" : "", f.second.glyphs.size(),
+               f.second.ascent, f.second.descent, f.second.kerning.size());
     for (auto &e : mv->exports)
         if (!mv->images.count(e.second)) printf("export %u '%s'\n", e.second, e.first.c_str());
     for (auto &im : mv->imports) printf("import %u '%s' from %s\n", im.id, im.name.c_str(), im.url.c_str());
     for (auto &sp : mv->sprites)
         for (auto &l : sp.second.labels) printf("label sprite %u frame %u '%s'\n", sp.first, l.second, l.first.c_str());
     named_instances(*mv, mv->root, "", 0);
+    return 0;
+}
+
+bool find_instance(const SwfMovie &mv, const std::string &path, SwfMatrix &world, u16 &id,
+                   const std::map<std::string, u32> &frames);
+
+// T-HUD2: per-frame display list of a sprite (export name, numeric id or instance path "A.B.C" from the root):
+// depth, id, name, position (stage px), scale, colour-transform alpha (mul / add) and the frame's label. For reading
+// the authored fade / flash / slide timings out of the movie.
+int cmd_timeline(Interface &ui, const char *movie, const char *what) {
+    SwfMovie *mv = ui.movie(movie);
+    if (!mv) return 1;
+    u16 id = 0;
+    std::string w = what;
+    auto e = mv->exports.find(w);
+    if (e != mv->exports.end()) id = e->second;
+    else if (w.find_first_not_of("0123456789") == std::string::npos) id = (u16)atoi(what);
+    else {
+        SwfMatrix m;
+        if (!find_instance(*mv, w, m, id, {})) {
+            fprintf(stderr, "osk-hud: %s not found\n", what);
+            return 1;
+        }
+    }
+    auto s = mv->sprites.find(id);
+    if (s == mv->sprites.end()) {
+        fprintf(stderr, "osk-hud: %u is not a sprite\n", id);
+        return 1;
+    }
+    std::map<u32, std::string> lab;
+    for (auto &l : s->second.labels) lab[l.second] = l.first;
+    printf("sprite %u: %zu frames\n", id, s->second.frames.size());
+    std::string prev;
+    for (size_t f = 0; f < s->second.frames.size(); f++) {
+        std::string line;
+        char buf[256];
+        for (auto &kv : s->second.frames[f]) {
+            const SwfPlace &p = kv.second;
+            snprintf(buf, sizeof buf, " [d%u id%u%s%s (%.1f,%.1f) s%.2f,%.2f a%.2f%+.0f]", p.depth, p.id,
+                     p.name.empty() ? "" : " ", p.name.c_str(), p.m.tx / 20, p.m.ty / 20, std::sqrt(p.m.a * p.m.a + p.m.b * p.m.b),
+                     std::sqrt(p.m.c * p.m.c + p.m.d * p.m.d), p.cx.mul[3], p.cx.add[3]);
+            line += buf;
+        }
+        auto l = lab.find((u32)f);
+        if (line != prev || l != lab.end())
+            printf("%4zu%s%s:%s\n", f, l != lab.end() ? " @" : "", l != lab.end() ? l->second.c_str() : "", line.c_str());
+        prev = line;
+    }
     return 0;
 }
 
@@ -331,7 +394,10 @@ struct Placed {
     u8 fill_mode = 0;
     float fill_x0 = 0, fill_x1 = 0;
     float aux[4] = {0, 0, 0, 0};
+    u8 flags = 0;  // OSK_HUD_SPRITE_*
 };
+
+const std::map<std::string, std::string> *g_translate = nullptr;  // bake: "$KEY" texts drawn translated
 
 constexpr float kScale = 0.75f;              // 1280x720 stage -> 960 wide
 constexpr float kStageY = (544.f - 720.f * kScale) * 0.5f;  // stage y 0 on screen (showAll, centred)
@@ -385,6 +451,16 @@ bool find_instance(const SwfMovie &mv, const std::string &path, SwfMatrix &world
         SwfMatrix local = hit->m;
         auto lk = kLocks.find(part);
         if (level == 1 && lk != kLocks.end()) apply_lock(lk->second, m, local);  // children of HUDMovieBaseInstance
+        if (level == 1 && part == "QuestUpdateBaseInstance") {
+            // InitExtensions: QuestUpdateBaseInstance._y = CompassShoutMeterHolder._y (after Lock("T")) + the authored
+            // offset between them, i.e. it moves with the compass (T-HUD2; T-HUD left it at its authored y).
+            for (auto &kv : dl)
+                if (kv.second.name == "CompassShoutMeterHolder") {
+                    SwfMatrix c = kv.second.m;
+                    apply_lock("T", m, c);
+                    local.ty += c.ty - kv.second.m.ty;
+                }
+        }
         m = m.mul(local);
         auto f = frames.find(part);
         frame = f == frames.end() ? 0 : f->second;
@@ -418,7 +494,9 @@ bool render_cropped(Interface &ui, const SwfMovie &mv, u16 id, const SwfMatrix &
     SwfCxform cx;
     SwfMatrix sm = screen_matrix();
     sm.tx += shift_x;
-    swf_draw(cv, mv, id, sm.mul(world), cx, ui, opt);
+    SwfDrawOpts o2 = opt;
+    if (!o2.translate) o2.translate = g_translate;
+    swf_draw(cv, mv, id, sm.mul(world), cx, ui, o2);
     int x0 = W, y0 = H, x1 = -1, y1 = -1;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++)
@@ -606,6 +684,7 @@ struct BakedFont {
     std::vector<OskHudGlyph> glyphs;
     float ascent, descent, line;
     std::vector<Img> bitmaps;  // per glyph A8
+    std::vector<OskHudKern> kern;  // font index filled in by write_art
 };
 
 bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &bf, bool upper_only = false) {
@@ -621,6 +700,17 @@ bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &
     bf.ascent = f->ascent * k;
     bf.descent = f->descent * k;
     bf.line = (f->ascent + f->descent + f->leading) * k;
+    for (auto &kp : f->kerning) {  // T-HUD2
+        OskHudKern kr{};
+        kr.left = (u16)(kp.first >> 16);
+        kr.right = (u16)(kp.first & 0xFFFF);
+        long a = std::lround(kp.second * k * 16.f);
+        if (!a) continue;
+        kr.adjust_q4 = (s16)std::max(-32768L, std::min(32767L, a));
+        bf.kern.push_back(kr);
+    }
+    std::sort(bf.kern.begin(), bf.kern.end(),
+              [](const OskHudKern &a, const OskHudKern &b) { return a.left != b.left ? a.left < b.left : a.right < b.right; });
     std::vector<const SwfGlyph *> order;
     for (auto &g : f->glyphs) order.push_back(&g);
     std::sort(order.begin(), order.end(), [](const SwfGlyph *a, const SwfGlyph *b) { return a->code < b->code; });
@@ -666,6 +756,8 @@ bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &
 
 // Text anchors: "text_<name>" sprites with no pixels (w = h = 0): x, y = screen top-left of the edit text box,
 // aux = {box width, box height, font px, align (0 left 1 right 2 centre)}; fill_x0 = colour (as float bits).
+void anchor_from(const SwfMovie &mv, const std::string &name, const SwfMatrix &w, u16 id, std::vector<Placed> &out);
+
 void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::string &path, std::vector<Placed> &out,
                       const std::map<std::string, u32> &frames = {}) {
     SwfMatrix w;
@@ -674,6 +766,11 @@ void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::st
         fprintf(stderr, "osk-hud: text %s: instance %s not found\n", name.c_str(), path.c_str());
         return;
     }
+    anchor_from(mv, name, w, id, out);
+}
+
+// Text anchor of edit text `id` placed with stage matrix `w` (see bake_text_anchor).
+void anchor_from(const SwfMovie &mv, const std::string &name, const SwfMatrix &w, u16 id, std::vector<Placed> &out) {
     Placed p;
     p.name = name;
     float ax, ay, bx, by, fs = 0;
@@ -683,7 +780,10 @@ void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::st
     auto et = mv.edit_texts.find(id);
     if (et != mv.edit_texts.end()) {
         b = et->second.bounds;
-        fs = et->second.height / 20.f * kScale * std::sqrt(std::fabs(w.a * w.d - w.b * w.c));  // parents' scale too
+        float ps = std::sqrt(std::fabs(w.a * w.d - w.b * w.c));
+        fs = et->second.height / 20.f * kScale * ps;  // parents' scale too
+        p.fill_x1 = et->second.letter_spacing * kScale * ps;  // T-HUD2: Flash letterSpacing (stage px per glyph)
+        p.flags = et->second.kerning ? OSK_HUD_SPRITE_KERN : 0;
         align = et->second.align;
         col = et->second.rgba;
         // HTML default text carries the real alignment
@@ -702,8 +802,8 @@ void bake_text_anchor(const SwfMovie &mv, const std::string &name, const std::st
     p.aux[2] = fs;
     p.aux[3] = align;
     memcpy(&p.fill_x0, &col, 4);
-    printf("text %-16s at (%.1f, %.1f) %.1fx%.1f font %.1f px align %u colour %08x\n", name.c_str(), p.x, p.y, p.aux[0],
-           p.aux[1], fs, align, col);
+    printf("text %-16s at (%.1f, %.1f) %.1fx%.1f font %.1f px align %u colour %08x spacing %.2f%s\n", name.c_str(), p.x, p.y,
+           p.aux[0], p.aux[1], fs, align, col, p.fill_x1, p.flags & OSK_HUD_SPRITE_KERN ? " kern" : "");
     out.push_back(std::move(p));
 }
 
@@ -748,8 +848,7 @@ int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char
             fprintf(stderr, "osk-hud: %s does not fit (%d px wide)\n", sp[i].name.c_str(), sp[i].img.w);
             return 1;
         }
-    int AH = 1;
-    while (AH < pk.height()) AH <<= 1;
+    int AH = (pk.height() + 7) & ~7;  // T-HUD2: linear GXM textures need no power-of-two height (saves ~0.75 MB)
     std::vector<u8> art((size_t)AW * AH * 4, 0);
     for (size_t i = 0; i < sp.size(); i++)
         for (int y = 0; y < sp[i].img.h; y++)
@@ -771,8 +870,7 @@ int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char
             if (b.w && !gp.place(b.w + 1, b.h + 1, x, y)) return 1;
             gpos.push_back({f, g, x, y});
         }
-    int GH = 1;
-    while (GH < gp.height()) GH <<= 1;
+    int GH = (gp.height() + 7) & ~7;
     std::vector<u8> gat((size_t)GW * GH, 0);
     size_t gi = 0;
     for (size_t f = 0; f < fonts.size(); f++) {
@@ -810,6 +908,7 @@ int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char
         s.y = sp[i].y;
         s.fill_x0 = sp[i].fill_x0;
         s.fill_x1 = sp[i].fill_x1;
+        s.flags = sp[i].flags;
         memcpy(s.aux, sp[i].aux, sizeof s.aux);
         stab.push_back(s);
     }
@@ -854,6 +953,15 @@ int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char
     align(4);
     hdr.glyphs_off = append(glyphs.data(), glyphs.size() * sizeof(OskHudGlyph));
     hdr.glyph_count = (u32)glyphs.size();
+    std::vector<OskHudKern> kern;
+    for (size_t f = 0; f < fonts.size(); f++)
+        for (OskHudKern k : fonts[f].kern) {
+            k.font = (u16)f;
+            kern.push_back(k);
+        }
+    align(4);
+    hdr.kern_off = kern.empty() ? 0 : append(kern.data(), kern.size() * sizeof(OskHudKern));
+    hdr.kern_count = (u32)kern.size();
     align(128);
     imgs[0].data_off = append(art.data(), art.size());
     imgs[0].data_size = (u32)art.size();
@@ -870,8 +978,8 @@ int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char
         return 1;
     }
     fclose(f);
-    printf("%s: %zu bytes, %zu sprites, art %dx%d, %zu fonts, %zu glyphs, glyph atlas %dx%d\n", out_path, file.size(),
-           stab.size(), AW, AH, font_tab.size(), glyphs.size(), GW, GH);
+    printf("%s: %zu bytes, %zu sprites, art %dx%d, %zu fonts, %zu glyphs, %u kerning pairs, glyph atlas %dx%d\n", out_path,
+           file.size(), stab.size(), AW, AH, font_tab.size(), glyphs.size(), hdr.kern_count, GW, GH);
     for (auto &s : stab)
         printf("  sprite %-22s %3ux%-3u at (%6.1f, %6.1f) fill %u %.0f..%.0f\n", s.name, s.w, s.h, s.x, s.y, s.fill_mode,
                s.fill_x0, s.fill_x1);
@@ -889,6 +997,7 @@ int write_art(std::vector<Placed> &sp, std::vector<BakedFont> &fonts, const char
 int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     SwfMovie *mv = ui.movie("exported/hudmenu.gfx");
     if (!mv) return 1;
+    g_translate = &ui.translate;  // "$Level Progress" -> "Level Progress" in baked sprites
     const std::string R = "HUDMovieBaseInstance.";
     std::vector<Placed> sp;
     std::vector<std::string> no_hide;
@@ -950,8 +1059,10 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
                 screen_matrix().mul(dw0).apply(0, 0, ox, oy);
                 ox -= kMargin;
                 const SwfSprite &ms = mv->sprites.at(ex->second);
-                std::vector<std::pair<std::string, u32>> want = {{"marker_quest", 0}, {"marker_questdoor", 1}, {"marker_enemy", 3}};
+                std::vector<std::pair<std::string, u32>> want = {{"marker_quest", 0}, {"marker_questdoor", 1}, {"marker_enemy", 3},
+                                                                 {"marker_playerset", 2}};
                 for (u32 f = 4; f < ms.frames.size() && f < 71; f++) want.push_back({"marker_loc_" + std::to_string(f - 4), f});
+                for (u32 f = 71; f < ms.frames.size(); f++) want.push_back({"marker_unk_" + std::to_string(f - 71), f});  // T-HUD2
                 for (auto &w : want) {
                     Placed mp;
                     SwfDrawOpts mo;
@@ -992,6 +1103,50 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     bake_text_anchor(*mv, "text_objective",
                      R + "QuestUpdateBaseInstance.ObjectiveLineInstance.ObjectiveTextFieldInstance.TextFieldInstance", sp,
                      {{"ObjectiveLineInstance", 24}});
+    // ---- T-HUD2 additions (see INTERFACES.md "HUD audit T-HUD2")
+    // Enchantment charge meters (HUDMenu LeftChargeMeter / RightChargeMeter: ChargeMeter_mc Full 0 .. Empty 199),
+    // drawn at frame 99 of their fade timeline (fully faded in).
+    bake_meter(ui, *mv, "charge_l", R + "BottomLeftLockInstance.LeftHandChargeMeterInstance", 99, "ChargeMeter_mc", 0, 199, no_hide, sp);
+    bake_meter(ui, *mv, "charge_r", R + "BottomRightLockInstance.RightHandChargeMeterInstance", 99, "ChargeMeter_mc", 0, 199, no_hide, sp);
+    // Low magicka / stamina flash (BlinkOnDemandMeter StartBlinking) and the shout warning (FlashShoutMeter) at their
+    // brightest frame; the engine replays the clips' alpha curves.
+    bake_instance(ui, *mv, "flash_magicka", R + "Magica.MagickaFlashInstance", 5, {}, {}, sp);
+    bake_instance(ui, *mv, "flash_stamina", R + "Stamina.StaminaFlashInstance", 7, {}, {}, sp);
+    bake_instance(ui, *mv, "shout_warning", R + "CompassShoutMeterHolder.ShoutWarningInstance", 8, {}, {}, sp);
+    // Arrow count (ShowArrowCount): icon + "Iron Arrow (24)" right-aligned left of it.
+    bake_instance(ui, *mv, "arrow_icon", R + "ArrowInfoInstance.ArrowCountInstance.ArrowInstance", 0, {}, {}, sp);
+    bake_text_anchor(*mv, "text_arrows", R + "ArrowInfoInstance.ArrowCountInstance.ArrowNumInstance", sp);
+    // Item info under the activate prompt (SetCrosshairTarget aWeight / aCost): grey bar + "WEIGHT 9  VALUE 10".
+    bake_instance(ui, *mv, "item_bar", R + "GrayBarInstance", 0, {}, {}, sp);
+    bake_text_anchor(*mv, "text_iteminfo", R + "RolloverInfoInstance", sp);
+    // Top-left messages (Messages: 'MessageText' clips attached at the MessagesBlock origin, TextFieldClip.tf1).
+    {
+        SwfMatrix bw;
+        u16 bid;
+        auto ex = mv->exports.find("MessageText");
+        bool done = false;
+        if (find_instance(*mv, R + "MessagesBlock", bw, bid, {}) && ex != mv->exports.end())
+            for (auto &kv : mv->sprites.at(ex->second).frames[0]) {
+                auto tc = mv->sprites.find(kv.second.id);
+                if (kv.second.name != "TextFieldClip" || tc == mv->sprites.end()) continue;
+                for (auto &k2 : tc->second.frames[0])
+                    if (k2.second.name == "tf1") {
+                        anchor_from(*mv, "text_message", bw.mul(kv.second.m).mul(k2.second.m), k2.second.id, sp);
+                        done = true;
+                    }
+            }
+        if (!done) fprintf(stderr, "osk-hud: text_message: MessageText.TextFieldClip.tf1 not found\n");
+    }
+    // Skill / level progress (QuestNotification SKILL_LEVEL_UPDATE): meter (LevelUpMeterInstance Full 0 .. Empty 139)
+    // at LevelMeterBaseInstance frame 16 (faded in), the "Level Progress" caption and the level number.
+    const std::string LM = R + "QuestUpdateBaseInstance.LevelMeterBaseInstance";
+    bake_meter(ui, *mv, "level", LM, 16, "LevelUpMeterInstance", 0, 139, {"FlashInstance", "LevelTextBaseInstance"}, sp);
+    bake_instance(ui, *mv, "level_label", LM + ".LevelTextBaseInstance", 0, {}, {"levelValue"}, sp);
+    bake_text_anchor(*mv, "text_level", LM + ".LevelTextBaseInstance.levelValue", sp);
+    // Enemy brackets: the engine picks the BracketsInstance frame from the name width (0 = short .. 99 'longest name').
+    for (int k = 0; k < 9; k++)
+        bake_instance(ui, *mv, "enemy_brackets_" + std::to_string(k), R + "EnemyHealth_mc.BracketsInstance", (u32)(k * 99 / 8), {},
+                      {"RolloverNameInstance"}, sp);
     // Button art (Scaleform external images): PS3 face buttons for prompts.
     for (auto &kv : mv->images) {
         const std::string &n = kv.second.export_name;
@@ -1031,10 +1186,12 @@ int cmd_bake(Interface &ui, const char *out_path, const char *preview) {
     };
     // 24: objective lines (ObjectiveLine TextFieldInstance). The quest title letters (55 px fields in a clip scaled
     // ~0.56) use the 32 one.
+    // T-HUD2: 15 = item info line, bold 24 = its weight / value numbers.
     const FontReq reqs[] = {{"$EverywhereMediumFont", 22, false}, {"$EverywhereMediumFont", 20, false},
                             {"$EverywhereMediumFont", 16, false}, {"$EverywhereFont", 24, false},
                             {"$EverywhereBoldFont", 26, false},   {"$EverywhereMediumFont", 32, false},
-                            {"$EverywhereMediumFont", 24, false}};
+                            {"$EverywhereMediumFont", 24, false}, {"$EverywhereMediumFont", 15, false},
+                            {"$EverywhereBoldFont", 24, false}};
     std::vector<BakedFont> fonts;
     for (auto &r : reqs) {
         BakedFont bf;
@@ -1280,6 +1437,7 @@ int main(int argc, char **argv) {
                 "usage: osk-hud info <data-dir> <movie>\n"
                 "       osk-hud render <data-dir> <movie> <export|id|root> <out.png> [--scale s] [--frame n]\n"
                 "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
+                "       osk-hud timeline <data-dir> <movie> <export|id|instance.path>\n"
                 "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n"
                 "       osk-hud bake-racemenu <data-dir> <out racemenu.osk> [atlas-preview.png]\n");
         return 2;
@@ -1289,6 +1447,7 @@ int main(int argc, char **argv) {
     std::string cmd = argv[1];
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
+    if (cmd == "timeline" && argc > 4) return cmd_timeline(ui, argv[3], argv[4]);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     fprintf(stderr, "osk-hud: unknown command %s\n", cmd.c_str());

@@ -3327,3 +3327,82 @@ GPU p90 is equal in both runs, so the hitch counts are noise: these routes run a
     - `at_f2b` (grass-heavy poses).
   - Expected rejects: both pre-pass modes (vertex cost) and nm_lod (too little coverage below 32 px).
   - For an on-by-default `at_solid`, `atsolid.osk` must be staged with the exact meshes.osk on the device.
+
+## 2026-12-09 — T-HUD2: HUD audit against hudmenu.gfx (HOST + EMULATOR; PREDICTED cost; no hardware)
+
+- **Question:** does every HUD element look, move, fade and show or hide as in Skyrim LE? The source of truth is
+  `interface/exported/hudmenu.gfx` (Skyrim - Interface.bsa): clip timelines dumped with `osk-hud timeline`, plus its
+  ActionScript 2 (HUDMenu, Meter, Messages, QuestNotification, ...).
+- **Element status (main 2d96c01 → this branch):**
+
+  | Element | Before | After |
+  |---|---|---|
+  | Compass + markers | quest, quest-door and enemy markers only, all drawn in one pass, unclipped | all 152 marker frames baked. Location (discovered / undiscovered) and player-set kinds added. Non-quest markers draw under quest markers. Markers clip to the mask; quest markers pin to the edge. Location markers have no provider (no XMRK table) |
+  | Health / magicka / stamina | rect-HUD alpha ramp; fill snapped to the value; no flash | 200-frame meter clip fade (in 40 frames, hold, reverse); fill eased +2 / −3 %/frame; stamina FadeOutStamina at full; magicka / stamina blink (30-frame double pulse) on fizzle / refused sprint; shrink modes from the movie (health both ends, magicka to the left, stamina to the right) |
+  | Charge meters L/R | **missing** | baked (BottomLeft/RightLockInstance) with the meter clip. Provider: equipped weapon has WEAP EITM and is drawn → right meter, full (no charge model yet) |
+  | Shout meter | baked but never fed (`has_shout` unset); app drew a non-original rect cooldown bar | fed from the magic shout recharge; 8 steps cross-faded; 'Normal' (nothing) at 100 %; ShoutWarning 26-frame flash when pressed while recharging; rect bar removed with the art |
+  | Crosshair + activate prompt | first person only; PS3 cross art; no item line | both camera modes (as TESV); PS3 cross (`btn_PS3_A`, Skyrim's own art); WEIGHT / VALUE line (Bold 24 numbers) with the grey bar for world items |
+  | Sneak eye | eye + label always on while sneaking | eye fades over 4 frames, closed → open by detection. Label follows SneakTextHolder (45 frames): fades in on each change, then out |
+  | Quest updates | title and objectives **28 px too low** (QuestUpdateBaseInstance not moved with the compass lock); no letter spacing | moved with Lock("T") as InitExtensions does; letterSpacing + kerning on objectives |
+  | Location banner | 3 s + 1 s fade, no spacing / kerning | LocationNameBase 170-frame timeline (10-frame fade in, hold to 160, fade to 169); letterSpacing 0.75 px + kerning |
+  | Notifications (top left) | **missing** (pickups shown on the prompt line) | Messages.as: 4 shown, newest on top, 15-frame slide, 80-frame MessageText. Pickup notices are routed here |
+  | Subtitles | one line, no wrap | wrapped in the 600 px box, bottom-aligned (verticalAutoSize "bottom"), spacing + kerning |
+  | Level-up / skill-up | **missing** | SKILL_LEVEL_UPDATE: title letters, LevelMeterBase fade, UniformTimeMeter 48 × 30 ms, "LEVEL UP" with level + 1. API only (no skill progression) |
+  | Arrow count | **missing** | ArrowInfo 300-frame clip, icon, "name (count)". API only (no bows) |
+  | Enemy health + name | fixed bracket frame; fill snapped | brackets track the name width (9 baked frames); names wider than the field use the smaller size (autoSize "shrink"); new target jumps to its value, then eases |
+  | Breath meter | — | not in the original: hudmenu.gfx has no breath clip; drowning drains the health bar. Nothing to add |
+
+- **Layout check (EMULATOR, `hud_demo.txt` over black, final build).** Vita3K window shots were box-filtered to
+  960x544, and lit-pixel boxes (max channel > 24) compared with the same sprites drawn from hud.osk at their baked
+  positions (hud.gfx stage coordinates × 0.75, stage y 0 at screen y 2, safe-rect locks replayed):
+
+  | Element | hud.gfx placement (960x544) | Expected lit box | EMULATOR lit box | Δ |
+  |---|---|---|---|---|
+  | crosshair | (468, 260) 24×24 | x 466..494 y 265..280 | x 466..494 y 265..280 | 0 |
+  | sneak eye (closed) | (456, 268) 48×8 | x 459..501 y 265..280 | x 459..501 y 265..280 | 0 |
+  | item bar | (382, 372) 196×6 | x 384..576 y 375..376 | x 384..576 y 375..376 | 0 |
+  | arrow icon | (873, 480) 15×15 | x 875..886 y 482..493 | x 875..886 y 482..493 | 0 |
+  | charge L (top edge) | (59, 495) 194×12 | x 67..245 y 497..502 | x 67..245 y 497..502 | 0 |
+  | charge R (top edge) | (707, 495) 194×12 | x 715..893 y 497..502 | x 715..893 y 497..502 | 0 |
+  | magicka | (47, 503) 217×17 | x 49..262 y 502..519 | x 50..261 y 502..519 | ≤ 1 px |
+  | health | (372, 503) 217×17 | x 374..587 y 504..519 | x 376..586 y 505..519 | ≤ 2 px |
+  | stamina | (696, 503) 217×18 | x 698..911 y 502..519 | x 699..909 y 502..519 | ≤ 2 px |
+  | compass frame | (343, 16) 274×23 | x 347..613 y 20..33 | x 347..613 y 17..33 | markers rise 3 px above the frame (16×28 marker sprites at y 14) |
+
+  | Text anchor (hud.gfx field) | Rule | Expected | EMULATOR |
+  |---|---|---|---|
+  | location (text_location, right) | right edge = x + w − 1.5 | 944.3 | 943 (last lit column + 1) |
+  | messages (MessageText.tf1, left) | first pen = x + 1.5 | 12.9 | 13 |
+  | subtitle (centre, bottom) | centre 480, line box bottom = 466.0 − 3 | 480 / 463 | 480.5 / 462 |
+  | item info (centre) | 233.7 + 493.5 / 2 | 480.5 | 479.5 |
+  | quest title (letter clips) | top of the letter clip, stage 151.7 − 37.7 → screen 87.4 + gutter | glyph tops ≈ 93 | 93..113 |
+  | objective (position one) | stage 123 − 37.7 → screen 66.1 + gutter | glyph tops ≈ 69 | 70 |
+
+  - HOST `test_hud_art` (real hud.osk): quest title y 92..114, objective top 69 (were 120 / 97 before the lock fix).
+    Messages x0 13 y 14; subtitle x 200..761, bottom 463, 2 lines; charge meters in both bottom corners.
+  - Shots stay in scratch (game content: never committed).
+- **Real game (EMULATOR, autoloot in Riverwood, no demo):**
+  - "Take Cabbage" prompt with WEIGHT 0.3 / VALUE 2 under the grey bar.
+  - The pickup shows as "Cabbage added" in the top-left message list.
+  - The container prompt ("Open Barrel") has no item line.
+  - Quest notes ("Completed: …") from the journal show at the corrected height.
+- **Cost:**
+  - Draws: one per run of equal images (art atlas / glyph atlas). Counts are deterministic, so the EMULATOR log
+    numbers below hold on any target.
+    - Gameplay (EMULATOR log, Riverwood): 4–52 quads → 1–4 draws, fill 1.9–3.8 % of 960x544 (9.7–19.6 k px).
+    - `hud_demo` (every element at once, plus messages, subtitle and notes; final build, 73 samples): 63–253 quads
+      → 7–12 draws, fill 8.0–15.6 % (42–82 k px).
+    - Before (T-HUD v1, `test_hud_art` sample frame): 41 quads.
+  - CPU: HOST `test_hud_art` busy frame (195 quads, every element) builds in 11.2 µs (Apple M-series, one core).
+    PREDICTED Vita: 0.1–0.2 ms, assuming 10–20× slower per frame. Vita3K timings are not quoted.
+  - The subtitle word wrap was quadratic in the line length; it is linear now.
+  - GPU, PREDICTED: ≤ 12 draws of blended unlit quads, ≤ 82 k px fill, < 0.1 ms. Same program and pass as T-HUD (no
+    new shader, nothing in T-ALPHA's passes).
+  - Memory: hud.osk 1,611,776 B (was 1,327,872), GPU images 1,532 KB (1024×296 RGBA8 + 512×696 A8), inside the
+    1,536 KB T-VMEM UI allowance.
+- **Data:**
+  - `osk-hud bake <Skyrim Data> ~/OpenSK-Vita-data-hud2/hud.osk` (202 sprites, 9 fonts, 1,683 glyphs, 852 kerning
+    pairs).
+  - EMULATOR staging: a new folder `ux0:data/opensk_hud2/`, holding symlinks to `~/OpenSK-Vita-data-vita2/*.osk` and
+    the new hud.osk. A temporary `data_root.txt` (`vita3k_run.sh --temp-data`) points at it during the run.
+  - On HARDWARE, copy the new hud.osk to the pak folder or to `ux0:data/opensk/hud.osk`.

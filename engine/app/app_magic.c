@@ -51,6 +51,9 @@ static struct {
     /* input */
     u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
     f32 sq_t;
+    /* T-HUD2 HUD events, latched until app_magic_hud_state() reads them */
+    u8 ev_magicka, ev_shout;
+    u32 fizzles_seen;
     /* menu */
     int menu, menu_sel;
     /* NPC resistances (race + NPC ability spells), by actor ref */
@@ -532,6 +535,15 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     memcpy(in.skill, M.skill, sizeof in.skill);
     in.caster_av = M.pav;
     osk_magic_update(&M.m, &in);
+    { /* T-HUD2: a hand fizzle (not enough magicka) flashes the magicka bar; a fizzle that no hand made is a shout
+       * pressed while it recharges (osk_magic shout path) and flashes the shout meter */
+        u32 hand_fz = 0;
+        for (int h = 0; h < OSK_MAGIC_HANDS; h++) hand_fz += M.m.hand[h].fizzled;
+        u32 d = M.m.st.fizzles - M.fizzles_seen;
+        M.fizzles_seen = M.m.st.fizzles;
+        if (hand_fz) M.ev_magicka = 1;
+        if (d > hand_fz) M.ev_shout = 1;
+    }
     osk_magic_fx_update(&M.m, in.dt);
     if (M.autoplay && M.freeze_t <= 0.f && M.freezes < 3) { /* automagic: hold the moment for the window captures */
         int mid = 0;
@@ -618,6 +630,9 @@ void app_magic_hud(OskHudList *l) {
         hud_text(l, x, y + 8, 0xff909090u, "L/R: hand  X: right  O/SELECT: close");
         return;
     }
+    /* T-HUD2: the baked HUD draws the shout meter itself (app_magic_hud_state); the original HUD has no spell name
+     * line, so neither is drawn over it */
+    if (osk_hud_art()) return;
     /* equipped spells above the magicka (left) / stamina (right) bars, shout cooldown under the compass */
     if (M.equipped[0] >= 0) hud_text(l, 24, 500, 0xffe0e0e0u, M.spells[M.equipped[0]].name);
     if (M.equipped[1] >= 0) {
@@ -630,6 +645,17 @@ void app_magic_hud(OskHudList *l) {
         hud_rect(l, x - 1, y - 1, w + 2, 6, 0xA0303030u);
         hud_rect(l, x, y, (int)((1.f - p) * (f32)w), 4, 0xE0D0D0FFu);
     }
+}
+
+void app_magic_hud_state(AppMagicHudState *out) {
+    memset(out, 0, sizeof *out);
+    if (!M.ok) return;
+    out->has_shout = M.have_shout && M.m.shout;
+    f32 p = osk_magic_shout_progress(&M.m); /* > 0 while recharging, 1 - p = recharged */
+    out->shout = p > 0.f ? 1.f - p : 1.f;
+    out->flash_magicka = M.ev_magicka;
+    out->shout_flash = M.ev_shout;
+    M.ev_magicka = M.ev_shout = 0;
 }
 
 /* ------------------------------------------------------------------ save */
