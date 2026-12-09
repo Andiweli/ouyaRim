@@ -1777,7 +1777,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     u32 still = 0, next_forced = 0, walk_frames = 0, travel_frames = 0;
     int talk_r = 0;
     u32 hops_seen = 0;
-    u32 acts_seen = 0, act_frame = 0; /* T-QUEST7 (bot only): a player waits for what they activated to finish moving */
+    s32 act_stage = -2;
+    u32 acts_seen = 0, act_frame = 0, act_n = 0, act_wait = 0; /* T-QUEST7 (bot only): a player waits for what they activated to finish moving */
     int react = 0;                    /* T-QUEST7 (bot only): the objective's ref was activated a second time */
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
     /* T-QUEST7 (bot only): what the waited-on quest itself waits on (MQ204 on MQ205 on DA04, the Elder Scroll) */
@@ -1932,8 +1933,12 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
             OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
                      g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active());
-        if (rc->bot && g_bot.activations != acts_seen) { acts_seen = g_bot.activations; act_frame = f; }
-        if (acts_seen && f - act_frame < 900u) still = still < rc->stall_frames / 2 ? still : rc->stall_frames / 2;
+        if (st != act_stage) act_stage = st, act_n = 0;
+        if (rc->bot && g_bot.activations - g_bot.door_hops != acts_seen) { /* doors walked through do not count (MS01: to and fro for ever) */
+            acts_seen = g_bot.activations - g_bot.door_hops;
+            if (act_n < 8) act_n++, act_frame = f, act_wait = 1;
+        }
+        if (act_wait && f - act_frame < 900u) still = still < rc->stall_frames / 2 ? still : rc->stall_frames / 2;
         if (busy_scene || g_log.related_moved || g_bot.approach) still = 0;
         if (g_bot.talk_now) { still = rc->stall_frames; g_bot.talk_now = 0; } /* T-QUEST4: at the speaker: talk now */
         g_log.related_moved = 0;
