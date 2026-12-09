@@ -4375,3 +4375,57 @@ What to read:
 - `gpu_us` (sampled frames), `gfx_wait_ms` and missed frames, mode 1 vs 0 vs 2 (1 − 2 = discard cost, 2 − 0 = cost of
   drawing the hole cells). GPU sampling is left on (the default) in these runs, because the GPU time is what is measured;
 - matrix shots near Riverwood / the vista: no holes beyond the detail ring.
+
+## 2026-12-09 — HARDWARE: T-CPU60 A/B, m2/m3 governor tries, m3 GPU attribution matrix (bfa0073, 123f60d)
+
+All runs are on the Vita at native 960x544 and listed below with the command, so they can be repeated. Except for `cpu60_check`, every run has GPU sampling off (`--file gfx_gpu_timing=99999`).
+
+**T-CPU60 on vs off (m1, 123f60d).** On is `cpu60`: `scripts/vita_auto.sh --ip <vita> --file gfx_gpu_timing=99999 --no-matrix --tag cpu60`. Off is `cpu60_off`: the same command with `--file jobs.txt=0 --file gfx_par_prep.txt=0 --file gfx_bind_filter.txt=0 --file gfx_blk_fresh.txt=0`. The game thread is 0.4–1.9 ms lower on every route. The frame rate is unchanged because m1 locks to 30 fps.
+
+| route | CPU avg off → on (ms) | CPU p95 off → on (ms) | hitches |
+|---|---|---|---|
+| riverwood_approach | 17.34 → 15.06 | 23.67 → 21.05 | 0 / 0 |
+| riverwood_bridge_idle | 14.72 → 12.90 | 15.54 → 13.73 | 0 / 0 |
+| riverwood_interior | 5.12 → 4.75 | 6.52 → 6.04 | 0 / 0 |
+| riverwood_walk | 14.49 → 12.82 | 20.18 → 17.90 | 0 / 0 |
+| riverwood_whiterun_flythrough | 16.63 → 14.72 | 22.17 → 19.90 | 0 / 0 |
+| whiterun_city | 15.10 → 13.35 | 21.14 → 18.52 | 0 / 0 |
+| whiterun_plains_vista | 9.56 → 8.72 | 10.84 → 9.91 | 0 / 0 |
+
+**Parallel-prep checker (`cpu60_check`).** This run used `--file gfx_par_prep.txt=2` with GPU sampling on. `par_mismatch` was 0 on all 7 routes (4,777 frames). Its frame times are not pacing data: the checked mode runs prep twice, and sampling was on.
+
+**m3 with CPU60 (`cpu60_m3`, `--file quality.txt=m3`).** CPU averages are 4.4–9.8 ms, so the CPU fits 16.7 ms everywhere.
+
+| route | fps | 1% low fps | hitches |
+|---|---|---|---|
+| bridge_idle | 59.94 | — | 0 |
+| interior | 59.94 | — | 0 |
+| walk | 59.94 | — | 0 |
+| plains_vista | 59.94 | — | 0 |
+| approach | 58.57 | 29.95 | 31 |
+| flythrough | 58.64 | 29.95 | 36 |
+| city | 53.65 | 29.88 | 169 |
+
+The three failing routes are GPU-bound; see the matrix below.
+
+**Governor tries, kept off (bfa0073).**
+- `m2_gov28` (`--file quality.txt=m2 --file gov_budget.txt=28`): 4–19 real hitches on approach, flythrough and city.
+- `m3_gov19` (`--file quality.txt=m3 --file gov_budget.txt=19`): city 52.86 fps with 193 hitches, worse than the unchanged m3 profile's 53.65 / 169 above.
+- The m2 and m3 profiles stay unchanged.
+- The m2 bridge_idle count of 599 is the old hitch-metric artifact that cb77f0b fixed.
+
+**m3 GPU attribution matrix (`m3_matrix`, 123f60d).** Command: `--file quality.txt=m3 --no-routes` with the matrix on. Each pose shows the GPU time (ms) and, for each variant, how much GPU time that variant saved compared with the baseline.
+
+| pose | baseline GPU | flat_frag | half-res viewport | statics_off | lod_off | actors_off | tree LOD off | terrain 1 layer | grass off |
+|---|---|---|---|---|---|---|---|---|---|
+| approach_peak (521 draws, 320k tris) | 21.63 | 8.58 | 5.07 | 7.92 | 3.39 | 2.45 | 0.21 | 1.19 | ~0 |
+| bridge (428 draws, 274k tris) | 19.83 | 7.97 | 5.32 | 7.12 | 3.04 | 1.93 | — | — | — |
+| city (665 draws, 332k tris) | 22.10 | 7.65 | 5.14 | 7.71 | 2.60 | 2.84 | 0.26 | 0.02 | -0.02 |
+| flythrough_mid (243 draws, 199k tris) | 12.12 | 4.94 | 1.62 | 1.02 | 1.73 | 0.62 | 0.92 | 0.70 | 0.11 |
+
+**Decision.**
+- To reach 60 fps, the m3 GPU has to lose 3–5.5 ms in the town and city poses.
+- Full-detail statics are the biggest single cost. Turning them off drops 118–158k triangles and over 100 fragment programs, and saves 7.1–7.9 ms.
+- Of that saving, about 2.6 ms is vertex and HSR work and about 5 ms is fragment work. That is why statics cost more per triangle than object LOD: removing the LOD drops 142k triangles but saves only 3.4 ms.
+- Grass, tree LOD and extra terrain layers are not worth pursuing.
+- Next: a static-mesh distance LOD or simplification, plus cheaper static fragment programs at m3. Lower resolution is excluded.

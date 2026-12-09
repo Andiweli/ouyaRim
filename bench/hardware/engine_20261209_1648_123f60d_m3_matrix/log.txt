@@ -1,0 +1,1828 @@
+[     0.428] I OpenSK Vita starting
+[     0.480] I platform: clocks set ok: arm 444 bus 222 gpu 222 xbar 166 MHz; battery 63% charging 0 temp_raw 3104
+[     0.482] I quality: profile m3 (quality.txt): vblank 1, budget 16.7 ms, dt 0.0167, render 960x544, detail 1 terrain 2, LOD switch 2.0 4.0 12.0 radius 16.0, tree LOD 12 cells, min 2.0 px, grass r 896 x1.00 cap 6000, point lights 2, mesh LOD 4.0 px, NM LOD 128 px, at_solid 2 at_order 1, governor 16.7 ms (base 5.2, <= 16.0 px, LOD x5.00)
+[     0.486] I T-CPU60: 2 job workers; game thread on core 2, pinned to core 0 (affinity was 0x7)
+[     0.571] I [gfx] pool osk_cdram: 81920 KB @ 0x62000000
+
+[     0.988] I [gfx] pool osk_gpumain: 32768 KB @ 0x70100000
+
+[     1.011] I [gfx] 91 embedded GXP programs
+
+[     1.011] I [gfx] program 0: bringup_clear_v + bringup_clear_f layout 10 blend 0 (vdef 0 B, fdef 8 B)
+
+[     1.012] I [gfx] program 1: bringup_text_v + bringup_text_f layout 9 blend 1 (vdef 16 B, fdef 0 B)
+
+[     1.012] I [gfx] program 2: bringup_clear_v + bringup_clear_f layout 10 blend 1 (vdef 0 B, fdef 8 B)
+
+[     1.012] I [gfx] program 3: effect_v + effect_add_f layout 1 blend 3 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.013] I [gfx] program 4: effect_v + effect_add_f layout 2 blend 3 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.013] I [gfx] program 5: effect_v + effect_at_f layout 2 blend 0 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.013] I [gfx] program 6: effect_v + effect_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.013] I [gfx] program 7: effect_v + effect_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.013] I [gfx] program 8: effect_v + effect_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.014] I [gfx] program 9: effect_v + effect_f layout 2 blend 274 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.014] I [gfx] program 10: effect_v + effect_f layout 3 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.014] I [gfx] program 11: effect_v + effect_pal_add_f layout 1 blend 3 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.014] I [gfx] program 12: effect_v + effect_pal_add_f layout 2 blend 3 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.015] I [gfx] program 13: effect_v + effect_pal_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.015] I [gfx] program 14: effect_v + effect_pal_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.015] I [gfx] program 15: foliage_pl4_v + lit_at_f layout 2 blend 0 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.016] I [gfx] program 16: foliage_pl4_v + at_depth_f layout 2 blend 5 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.016] I [gfx] program 17: foliage_pl4_v + lit_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.016] I [gfx] program 18: foliage_v + lit_at_f layout 2 blend 0 (vdef 128 B, fdef 0 B, discard, E-ABI)
+
+[     1.016] I [gfx] program 19: foliage_inst_v + lit_at_f layout 2 blend 0 (vdef 0 B, fdef 0 B, discard, E-ABI)
+
+[     1.017] I [gfx] program 20: foliage_v + at_depth_f layout 2 blend 5 (vdef 128 B, fdef 0 B, discard, E-ABI)
+
+[     1.017] I [gfx] program 21: foliage_v + lit_f layout 2 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.017] I [gfx] program 22: foliage_inst_v + at_depth_f layout 2 blend 5 (vdef 0 B, fdef 0 B, discard, E-ABI)
+
+[     1.017] I [gfx] program 23: foliage_inst_v + lit_f layout 2 blend 0 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.018] I [gfx] program 24: grass_v + lit_at_f layout 1 blend 0 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.018] I [gfx] program 25: grass_v + at_depth_f layout 1 blend 5 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.018] I [gfx] program 26: grass_v + lit_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.018] I [gfx] program 27: lit_pl4_v + lit_at_f layout 2 blend 0 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.019] I [gfx] program 28: lit_pl4_v + at_depth_f layout 2 blend 5 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.019] I [gfx] program 29: lit_pl4_v + lit_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.019] I [gfx] program 30: lit_pl4_v + lit_at_f layout 2 blend 1 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.019] I [gfx] program 31: lit_pl4_v + lit_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.020] I [gfx] program 32: lit_pl4_v + lit_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.020] I [gfx] program 33: lit_skin_pl4_v + lit_at_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, discard, E-ABI)
+
+[     1.020] I [gfx] program 34: lit_skin_pl4_v + at_depth_f layout 3 blend 5 (vdef 3120 B, fdef 0 B, discard, E-ABI)
+
+[     1.020] I [gfx] program 35: lit_skin_pl4_v + lit_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.021] I [gfx] program 36: lit_skin_pl4_v + lit_at_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, discard, E-ABI)
+
+[     1.021] I [gfx] program 37: lit_skin_pl4_v + lit_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.021] I [gfx] program 38: lit_skin_v + lit_at_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, discard, E-ABI)
+
+[     1.021] I [gfx] program 39: lit_skin_v + at_depth_f layout 3 blend 5 (vdef 3120 B, fdef 0 B, discard, E-ABI)
+
+[     1.022] I [gfx] program 40: lit_skin_v + lit_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.022] I [gfx] program 41: lit_skin_v + lit_at_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, discard, E-ABI)
+
+[     1.022] I [gfx] program 42: lit_skin_v + lit_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.022] I [gfx] program 43: lit_v + lit_at_f layout 2 blend 0 (vdef 128 B, fdef 0 B, discard, E-ABI)
+
+[     1.023] I [gfx] program 44: lit_inst_v + lit_at_f layout 2 blend 0 (vdef 0 B, fdef 0 B, discard, E-ABI)
+
+[     1.023] I [gfx] program 45: lit_v + at_depth_f layout 2 blend 5 (vdef 128 B, fdef 0 B, discard, E-ABI)
+
+[     1.023] I [gfx] program 46: lit_v + lit_f layout 2 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.023] I [gfx] program 47: lit_inst_v + at_depth_f layout 2 blend 5 (vdef 0 B, fdef 0 B, discard, E-ABI)
+
+[     1.024] I [gfx] program 48: lit_inst_v + lit_f layout 2 blend 0 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.024] I [gfx] program 49: lit_v + lit_at_f layout 2 blend 1 (vdef 128 B, fdef 0 B, discard, E-ABI)
+
+[     1.024] I [gfx] program 50: lit_inst_v + lit_at_f layout 2 blend 1 (vdef 0 B, fdef 0 B, discard, E-ABI)
+
+[     1.024] I [gfx] program 51: lit_v + lit_f layout 1 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.025] I [gfx] program 52: lit_inst_v + lit_f layout 1 blend 0 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.025] I [gfx] program 53: litnm_pl2_v + litnm_pl2_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.025] I [gfx] program 54: litnm_pl2_v + litnm_pl2_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.026] I [gfx] program 55: litnm_skin_pl2_v + litnm_pl2_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.026] I [gfx] program 56: litnm_skin_pl2_v + litnm_pl2_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.026] I [gfx] program 57: litnm_skin_v + litnm_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.026] I [gfx] program 58: litnm_skin_v + litnm_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.027] I [gfx] program 59: lit_skin_hair_v + lit_at_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, discard, E-ABI)
+
+[     1.027] I [gfx] program 60: lit_skin_hair_v + at_depth_f layout 3 blend 5 (vdef 3136 B, fdef 0 B, discard, E-ABI)
+
+[     1.027] I [gfx] program 61: lit_skin_hair_v + lit_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.027] I [gfx] program 62: lit_skin_hair_v + lit_at_f layout 3 blend 1 (vdef 3136 B, fdef 0 B, discard, E-ABI)
+
+[     1.028] I [gfx] program 63: lit_skin_hair_pl4_v + lit_at_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, discard, E-ABI)
+
+[     1.028] I [gfx] program 64: lit_skin_hair_pl4_v + at_depth_f layout 3 blend 5 (vdef 3136 B, fdef 0 B, discard, E-ABI)
+
+[     1.028] I [gfx] program 65: lit_skin_hair_pl4_v + lit_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.028] I [gfx] program 66: lit_skin_hair_pl4_v + lit_at_f layout 3 blend 1 (vdef 3136 B, fdef 0 B, discard, E-ABI)
+
+[     1.029] I [gfx] program 67: litnm_skin_msn_v + litnm_facegen_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.029] I [gfx] program 68: litnm_skin_msn_pl2_v + litnm_facegen_pl2_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.029] I [gfx] program 69: litnm_skin_msn_v + litnm_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.030] I [gfx] program 70: litnm_skin_msn_pl2_v + litnm_pl2_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.030] I [gfx] program 71: litnm_skin_msn_tint_v + litnm_tint_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.030] I [gfx] program 72: litnm_skin_msn_tint_pl2_v + litnm_tint_pl2_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.031] I [gfx] program 73: litnm_skin_tint_v + litnm_tint_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.031] I [gfx] program 74: litnm_skin_tint_pl2_v + litnm_tint_pl2_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.031] I [gfx] program 75: litnm_skin_msn_ss_v + litnm_facegen_ss_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.032] I [gfx] program 76: litnm_skin_msn_ss_pl2_v + litnm_facegen_ss_pl2_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.032] I [gfx] program 77: litnm_skin_msn_tint_ss_v + litnm_tint_ss_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.032] I [gfx] program 78: litnm_skin_msn_tint_ss_pl2_v + litnm_tint_ss_pl2_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.033] I [gfx] program 79: litnm_skin_tint_ss_v + litnm_tint_ss_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.033] I [gfx] program 80: litnm_skin_tint_ss_pl2_v + litnm_tint_ss_pl2_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     1.033] I [gfx] program 81: litnm_skin_eye_v + litnm_eye_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[     1.034] I [gfx] program 82: litnm_spec_v + litnm_spec_f layout 2 blend 0 (vdef 144 B, fdef 0 B, E-ABI)
+
+[     1.034] I [gfx] program 83: litnm_spec_inst_v + litnm_spec_f layout 2 blend 0 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.034] I [gfx] program 84: litnm_spec_v + litnm_spec_f layout 2 blend 1 (vdef 144 B, fdef 0 B, E-ABI)
+
+[     1.034] I [gfx] program 85: litnm_spec_inst_v + litnm_spec_f layout 2 blend 1 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.035] I [gfx] program 86: lit_v + lit_f layout 2 blend 1 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.035] I [gfx] program 87: lit_inst_v + lit_f layout 2 blend 1 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.035] I [gfx] program 88: litnm_v + litnm_f layout 2 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.035] I [gfx] program 89: litnm_inst_v + litnm_f layout 2 blend 0 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.036] I [gfx] program 90: litnm_v + litnm_f layout 2 blend 1 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.036] I [gfx] program 91: litnm_inst_v + litnm_f layout 2 blend 1 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.036] I [gfx] program 92: lodmsn_v + lodmsn_f layout 1 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.037] I [gfx] program 93: lodmsn_inst_v + lodmsn_f layout 1 blend 0 (vdef 0 B, fdef 0 B, E-ABI)
+
+[     1.037] I [gfx] program 94: terrain_v + terrain_f layout 4 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[     1.037] I [gfx] program 95: treelod_v + lit_at_f layout 1 blend 0 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.037] I [gfx] program 96: treelod_v + at_depth_f layout 1 blend 5 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[     1.038] I [gfx] program 97: treelod_v + lit_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.038] I [gfx] program 98: water_v + water_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.038] I [gfx] program 99: water_v + water_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.038] I [gfx] programs: 70 of 70 prewarmed + 19 instanced twins + 10 T-ALPHA depth/colour pairs + 6 lit far twins in 26274 us (T-P4: no lazy creation in stream callbacks for these)
+
+[     1.043] I [gfx] program 100: sky_v + sky_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.043] I [gfx] program 101: skycloud_v + skycloud_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.043] I [gfx] program 102: skylayer_v + skylayer_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[     1.044] I [gfx] sky dome: 726 verts 1344 tris (cloud program ok)
+
+[     1.046] I [gfx] gpu timing: sampled (period 30 frames, display queue drained)
+
+[     1.048] I [gfx] mesh LOD threshold 4.0 px
+
+[     1.050] I [gfx] T-M2 instancing on (max 256 tris per instance)
+
+[     1.053] I [gfx] T-ALPHA: alpha-test depth pre-pass off, alpha-test front-to-back bands on, normal-map program LOD on (radius < 128 px)
+
+[     1.053] I [gfx] T-ALPHA: never-discarding alpha test drawn opaque 2 (material program, normal maps)
+
+[     1.056] I [gfx] T-CPU60: bind filter 1 (1 = only the changed vertex / fragment program, 2 = uniform buffers kept across program changes)
+
+[     1.056] I [gfx] T-CPU60: submit prep parallel, cached blocks with the current frame's camera
+
+[     1.061] I [gfx] T-V3 per-draw block: 1.382 us per draw (2048 builds, NEON; checksum -1278.1)
+
+[     1.061] I [gfx] T-V3b per-draw block: build 0.665 us, cached-block copy 0.135 us per draw (T-V3 1.382; run parts 0xF)
+
+[     1.070] I [gfx] T-FXANIM material animation block: 0.880 us (2-track UV scroll), 3.078 us (4 tracks x 32 keys) per material per frame (2048 evals; checksum 2420.3)
+
+[     1.070] I [gfx] T-CHARS2 skin soft light + specular on, eye env map on
+
+[     1.070] I [gfx] T-M3: render size 960x544, pacing vblank interval
+
+[     1.079] I [gfx] pool osk_cdram2: 12288 KB @ 0x67000000
+
+[     1.080] I [gfx] init OK: 960x544 (display buffers), 3 display buffers, CDRAM 81920 + 12288 KB, main 32768 KB (gfx-held 6198 + 8312 KB), ring 256 KB x 3, param buffer 16384 KB, 1 scene/frame, depth S8D24 no force load/store, vblank 1
+
+[     1.080] I [gfx] T-VMEM: OS free CDRAM 98304 KB after sceGxmInitialize, 4096 KB after the pools
+
+[     1.081] I [gfx] budgets: pools 114688 KB (CDRAM 81920, main 32768; CDRAM2 12288 KB headroom, not counted), gfx-held 14510 KB, reserve 9728 KB (material pages 2048, synthetic 4096, headroom 3584, CDRAM2 shortfall 0) -> mesh 31 MB, texture 52 MB, terrain 5 MB
+
+[     1.219] I hud: baked HUD ux0:data/opensk/hud.osk 1611776 bytes, 202 sprites, 9 fonts, 852 kerning pairs
+[     1.226] I racemenu: no racemenu.osk (menu without art)
+[     1.249] I app: mounted ux0:data/opensk/world_tamriel.osk
+[     1.275] I app: mounted ux0:data/opensk/world_whiterun.osk
+[     1.297] I app: mounted ux0:data/opensk/interiors.osk
+[     1.326] I app: mounted ux0:data/opensk/meshes.osk
+[     1.333] I chargen: no chargen.osk index (character creation off)
+[     1.342] I app: mounted ux0:data/opensk/meshes_lodblk.osk (LOD block levels)
+[     1.374] I app: mounted ux0:data/opensk/textures.osk
+[     1.388] I app: mounted ux0:data/opensk/textures_tail.osk (texture tails)
+[     1.401] I app: mounted ux0:data/opensk/env.osk
+[     1.407] I app: mounted ux0:data/opensk/sky.osk (sky cloud layers)
+[     1.421] I app: mounted ux0:data/opensk/emittance.osk (external emittance)
+[     1.428] I app: mounted ux0:data/opensk/atsolid.osk (alpha-test never-discards table)
+[     1.439] I app: mounted ux0:data/opensk/collision.osk
+[     1.450] I stream: coalescing on (gap 64 KiB, max 512 KiB)
+[     1.628] I res: texture tail sidecar: 7734 tails (max 16 px), 2093 KB
+[     1.628] I res: T-ALPHA atsolid.osk: 286 meshes, 305 alpha-tested materials that never discard (OSK_MAT_AT_SOLID)
+[     1.637] I app: object LOD switch cells 2.0 4.0 12.0, radius 16.0
+[     1.673] I world: 131 tree LOD blocks indexed
+[     1.673] I world: opened Tamriel (168 cells, 799 LOD blocks, grid 12x14, LOD roots x[-96..95] y[-96..95], index read 15 KB + 19 KB derived, 0 prefetched, 8786 us)
+[     1.705] I app: T-LIGHT HDR sun scale + tonemap white + pivot on
+[     1.706] I app: env ok (176280 bytes), weather 00012f89 hour 12.0
+[     1.711] I app: sky.osk 29 cloud layers
+[     1.723] I app: external emittance: 5213 refs
+[     1.765] I audio: mounted ux0:data/opensk/sounds.osk (4682 entries)
+[     1.790] I audio: mounted ux0:data/opensk/music.osk (236 entries)
+[     1.806] I audio: mounted ux0:data/opensk/voices.osk (5497 entries)
+[     1.874] I audio: mounted ux0:data/opensk/voices_generic.osk (25418 entries)
+[     1.888] I audio: mounted ux0:data/opensk/soundscape.osk (1 entries)
+[     1.918] I soundscape: 50 music types, 258 tracks, 60 regions, 842 cells, 8306 emitters, 39 footstep rows
+[     1.918] I app: audio ok, 4/4 packs
+[     1.972] I app: spawn 21600 -45600 -130
+[     1.993] I actor: mounted ux0:data/opensk/records.osk
+[     2.005] I actor: mounted ux0:data/opensk/anims.osk
+[     2.026] I actor: mounted ux0:data/opensk/actors.osk
+[     2.042] I actor: mounted ux0:data/opensk/actors_npc.osk
+[     2.056] I actor: mounted ux0:data/opensk/actors_npc_tex.osk
+[     2.067] I actor: mounted ux0:data/opensk/actors_static.osk
+[     2.073] I actor: mounted ux0:data/opensk/actors_static_tex.osk
+[     2.088] I actor: mounted ux0:data/opensk/navmesh.osk
+[     2.259] I actor: anim set meshes/actors/canine/character assets wolf/skeleton.hkx (50 bones, idle 4.40s, walk 75 u/s, run yes 563 u/s, turn yes 2.0 rad/s)
+[     2.271] I actor: anim set meshes/actors/mudcrab/character assets/skeleton.hkx (40 bones, idle 6.67s, walk 73 u/s, run yes 146 u/s, turn yes 2.4 rad/s)
+[     2.281] I actor: anim set meshes/actors/deer/character assets/skeleton.hkx (42 bones, idle 3.33s, walk 170 u/s, run yes 833 u/s, turn yes 1.5 rad/s)
+[     2.319] I actor: 51/51 furniture clips available for the male set (loaded on first use)
+[     2.320] I actor: anim set meshes/actors/character/character assets/skeleton.hkx (99 bones, idle 9.13s, walk 82 u/s, run yes 351 u/s, turn yes 1.5 rad/s)
+[     2.328] I actor: anim set meshes/actors/ambient/hare/character assets/skeleton.hkx (32 bones, idle 6.67s, walk 63 u/s, run yes 200 u/s, turn no 2.0 rad/s)
+[     2.366] I actor: 51/51 furniture clips available for the female set (loaded on first use)
+[     2.366] I actor: anim set meshes/actors/character/character assets female/skeleton_female.hkx (99 bones, idle 9.13s, walk 82 u/s, run yes 351 u/s, turn yes 1.5 rad/s)
+[     2.378] I actor: anim set meshes/actors/horse/character assets/skeleton.hkx (53 bones, idle 4.00s, walk 125 u/s, run yes 455 u/s, turn yes 1.5 rad/s)
+[     2.387] I actor: anim set meshes/actors/goat/character assets/skeleton.hkx (56 bones, idle 3.33s, walk 62 u/s, run yes 360 u/s, turn no 2.0 rad/s)
+[     2.399] I actor: anim set meshes/actors/troll/character assets/skeleton.hkx (56 bones, idle 3.00s, walk 100 u/s, run yes 270 u/s, turn no 2.0 rad/s)
+[     2.411] I actor: anim set meshes/actors/ambient/chicken/character assets/skeleton.hkx (33 bones, idle 6.67s, walk 35 u/s, run yes 252 u/s, turn no 2.0 rad/s)
+[     2.423] I actor: anim set meshes/actors/cow/character assets/skeleton.hkx (44 bones, idle 7.33s, walk 65 u/s, run yes 525 u/s, turn yes 1.5 rad/s)
+[     2.461] I actor: anim set meshes/actors/canine/character assets dog/skeleton.hkx (50 bones, idle 4.40s, walk 80 u/s, run yes 563 u/s, turn yes 2.0 rad/s)
+[     2.485] I actor: anim set meshes/actors/draugr/character assets/skeleton.hkx (84 bones, idle 9.53s, walk 77 u/s, run yes 339 u/s, turn yes 1.6 rad/s)
+[     2.605] I actor: 5252 placements in world 0000003c, 13 anim sets, 2476 without skeleton/clips, 731 scheduled, 3804 KB
+[     4.444] E pak: cannot open ux0:data/opensk/quest_ai.osk
+[     4.445] I quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)
+[     4.473] I quest: 175 natives bound (9 not declared by the converted scripts)
+[     4.473] I quest AI: 20 natives; trigger grid 0; tables PKAI 0, AICN 0, QAPK 0, SCAP 0, NPKG 0, TRIG 0, DOOR 0, AREF 0
+[     4.473] I quest: 1815 quests, 667 globals, 55828 script refs, state 820 KB
+[     4.548] W script: unbound native debug.openuserlog
+[     4.596] I quest: scene 00093463 start (quest MS08, 6 phases, 8 actions)
+[     4.672] I quest: scene 000D67DC start (quest MG01, 8 phases, 15 actions)
+[     4.740] I quest: scene 000703A2 start (quest T01, 8 phases, 16 actions)
+[     5.071] I quest: scene 00041500 start (quest DialogueMorthalInitialScene, 8 phases, 26 actions)
+[     5.084] W script: unbound native actor.getactorvaluepercentage
+[     5.230] I quest: scene 000649FD start (quest DialogueRiftenMaul, 2 phases, 3 actions)
+[     5.408] I quest: scene 000AA0BA start (quest DialogueRiftenSS01, 6 phases, 9 actions)
+[     5.485] I quest: scene 000C19A9 start (quest DialogueRiftenSS02, 6 phases, 9 actions)
+[     5.632] I quest: scene 000DD5FB start (quest DialogueIvarsteadScriptedScene, 5 phases, 8 actions)
+[     5.719] W script: unbound native form.registerforsleep
+[     5.725] W script: unbound native form.registerfortrackedstatsevent
+[     5.761] I [papyrus] PATCH 1.4 QUEST HAS STARTED
+[     5.761] W script error: method call on None 'fixearlycollection' in qf_patch1_4_updatequest_01000803.fragment_0 @90
+[     5.761] I [papyrus] Patch Script is working
+[     5.762] W script error: auto property without instance 'stage' in da02fixstagescript.setstagevariable @113
+[     5.767] I [papyrus] PATCH 1.5 QUEST HAS STARTED
+[     5.767] W script: unbound native objectreference.cleardestruction
+[     5.767] W script: unbound native objectreference.setdestroyed
+[     5.770] W script error: property access on None 'whiterunhousevar' in qf_patch1_5_updatequest_0100083f.fragment_0 @146
+[     5.773] I [papyrus] PATCH 1.6 QUEST HAS STARTED
+[     5.773] W script: unbound native actor.hasspell
+[     5.776] I [papyrus] PATCH 1.9 QUEST HAS STARTED
+[     5.777] I quest: start game: 334 quests started
+[     5.777] I quest: init 3120.5 ms, data 21432 KB, VM 4096 KB, state 820 KB
+[     5.782] I dialogue: 15037 topics, 2093 top-level, 719 blocking, 297 hello, 33 idle (4.70 ms)
+[     5.954] I body: mounted ux0:data/opensk/player_anims.osk
+[     5.972] I body: mounted ux0:data/opensk/player_skin.osk
+[     6.078] I body: meshes/actors/character/character assets/skeleton.hkx: 99 bones, 19/19 clips, walk 82 run 351 u/s, weapon bone 43 shield 42 cam -1
+[     6.116] I body: meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx: 99 bones, 17/19 clips, walk 82 run 351 u/s, weapon bone 43 shield 42 cam 97
+[     6.163] I body: 3rd ok (5 meshes), 1st ok (2 meshes), weapon ok, shield ok, 825 KB
+[     6.232] I magic fx: 14 glow meshes (512 B each), budget 30000 px^2, sprite cap 36 px, 40 draws
+[     6.232] I magic: left hand = shield
+[     6.232] I magic: right hand = sword
+[     6.233] I magic: 00012fcd Flames       cost 14 -> 12.3 (skill 15) conc/aimed charge 0.00 fx 1 proj 00012fcf type 8 light 300
+[     6.233] I magic: 0002dd2a Sparks       cost 19 -> 16.8 (skill 15) conc/aimed charge 0.00 fx 3 proj 00034190 type 4 light 360
+[     6.233] I magic: 00012fd0 Firebolt     cost 41 -> 36.1 (skill 15) ff/aimed charge 0.50 fx 1 proj 00012e84 type 1 light 300
+[     6.233] I magic: 00012fcc Healing      cost 12 -> 10.6 (skill 15) conc/self charge 0.00 fx 4 proj 00012fdc type 1 light 0
+[     6.233] I magic: 00043324 Candlelight  cost 21 -> 18.5 (skill 15) ff/self charge 0.50 fx 5 proj 00000000 type 0 light 450
+[     6.234] I magic: shout Unrelenting Force (Fus Ro Dah) recovery 15/20/45 s
+[     6.234] I magic: 5 spells, 7 GMSTs from records, skills alt 15 des 15 res 15, player resist frost 50%
+[     6.234] I combat: 30 GMSTs from records, sword dmg 7 w 9.0 reach 1.00, armour 80 (5 pcs, 25% reduction), one-handed 20 block 20, regen 0.7/3.0/5.0 %/s, power attack 29 stamina, sprint 16.4/s
+[     6.322] I items: 16 tables, 67 KB key columns, cache 512 entries (76 KB)
+[     6.328] I body: equipment 3rd 5 meshes (0 new), 1st 2 (0 new), weapon yes, shield yes
+[     6.328] I items: equipment weapon 00012eb7 dmg 7 reach 1.00 | armour 80 (5 pcs, 25% reduction) shield 00012eb6 | equip weight 67.0
+[     6.329] I items: 6 stacks carried (67.0 weight), 16 record tables, static storage 202 KB
+[     6.329] I [gfx] sky: 29 cloud layers (clouds.nif shapes), 1228 verts 1401 tris
+
+[     6.331] I save: dir ux0:data/opensk/saves/
+[     6.350] I app: save state 241800 bytes (10 chunks) in 17555 us
+[     6.350] I save: new-game snapshot 241800 bytes in 17809 us
+[     6.806] I boot: ux0:data/opensk/gpu_matrix.txt present, skipping the title screen
+[     6.818] I gpu_matrix: 4 poses x 9 variants x 2 passes, 16 samples each (warm-up 6), label HARDWARE
+[     6.822] I auto: mute.txt present, master volume 0
+[     6.828] I [gfx] gpu timing: off (period 0 frames)
+
+[     6.828] I gpu_matrix: approach_peak: travel to exterior 00000000 (started)
+[     6.828] I world: water table 0000003c: 3 types, default 00000018, lod 00000018
+[     6.829] I ui: records ready in 496.8 ms: 301 map markers (journal uses the quest module's tables)
+[     6.836] I actor: frame 1 loc 0000003c/00000000 hour 12.0 active 4 (3 scheduled of 731) visible 1 animated 1 meshes 0 ready 14 pending 0 failed, update 4840 us (sim 3296) anim 130 us (130000 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[     6.838] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 1 hostile 0 hits 0 kills 0 | body 0/7 meshes ready, 0 draws, update 404 us
+[     6.838] I soundscape: music MUSTownTest / MUSTownDay05
+[     6.839] I ui: discovered Riverwood
+[     6.841] I [gfx] water: 3 WATR types (default 00000018, lod 00000018), 0 material blocks rebuilt
+
+[     6.845] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 40 us max 74, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[     6.977] I [gfx] T-SPIKE frame-cost governor on (budget 16.7 ms, model base 5.2 ms, radius 1.00..16.00 px, LOD x5.00 max)
+
+[     7.139] I app: entered world 0000003c at 21500 -45000 0
+[     7.272] I grass: world 0000003c: 16 types (16 meshes ok), 141 cells, spacing 64 radius 896 k 1.00
+[     7.288] I [gfx] program 103: litnm_skin_tint_v + litnm_tint_f layout 3 blend 1 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     7.288] I [gfx] program 104: litnm_skin_tint_pl2_v + litnm_tint_pl2_f layout 3 blend 1 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[     8.756] W res: 657a52ac0ed99cb9 (type 1) failed: not found in any pak
+[     9.312] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    11.476] W res: 3a4f8dabf6701fe5 (type 1) failed: not found in any pak
+[    11.808] I [gfx] stats f300: draws 493 tris 289833 prog 145 tex 345 ub 392 transl 22 skin 38 sky 9 pl 1 skip 1 submit 4.54 ms
+
+[    11.808] I [gfx] stats2 f300: terrain draws 37 tex 90 | matblocks unique 633 refs 1398 cached 0 pages 10 | sort 1716 us draw 2821 us (9.20 us/draw) gpu -1.00 ms | matanim 4 evals 28 live
+
+[    11.825] I pos 21500 -45000 118  cell 5,-11  1st
+frame avg 16.66 ms  p99 16.77 ms  1%low 41.0 fps
+cells 9/40 ready  refs vis 283/993  draws 655 (terr 37 lod 47)
+res mesh 21021 KB  tex 28159 KB  terr 1036 KB  pending 202 inflight 8
+world upd 446 us  build 1327 us  colcells 9
+trees 12 blk 1194 inst (-9 cells)  water 4  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.03  weather 00012f89
+world 0000003c  static col 653 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  LOADING...
+
+[    11.826] I prof: 300 frames (window 300): avg 16.66 ms, median 16.68, p95 16.73, p99 16.77, 1% low 41.0 fps, hitches 1
+[    11.826] I prof:   zone frame_sim                last 7.486 ms
+[    11.826] I prof:   zone stream                   last 1.010 ms
+[    11.826] I prof:   zone game                     last 0.204 ms
+[    11.826] I prof:   zone env                      last 0.065 ms
+[    11.826] I prof:   zone residency                last 0.732 ms
+[    11.827] I prof:   zone world                    last 1.778 ms
+[    11.827] I prof:   zone grass                    last 0.013 ms
+[    11.827] I prof:   zone actors                   last 2.104 ms
+[    11.827] I prof:   zone items                    last 0.017 ms
+[    11.827] I prof:   zone combat                   last 1.400 ms
+[    11.828] I prof:   zone magic                    last 0.026 ms
+[    11.828] I prof:   zone audio                    last 0.042 ms
+[    11.828] I prof:   zone quest                    last 0.160 ms
+[    11.828] I prof:   zone gfx                      last 8.640 ms
+[    11.834] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 4 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 0 draws, update 410 us
+[    11.848] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 34 us max 75, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    12.943] I app: arrival ready in 5803 ms (solid after 665 ms, static collision 653 instances)
+[    13.260] I gpu_matrix: approach_peak: arrived after 386 frames
+[    13.260] I gpu_matrix: pose 1/4 approach_peak (21500 -45000 450 yaw 62.0 pitch -5.0 hour 12.0 weather 0000081a cell 00000000)
+[    13.333] I quest: story event CLOC started CRHoldExpansion
+[    13.346] I quest: story event CLOC started WIChangeLocation02
+[    13.346] I quest: story event CLOC started WIChangeLocation01
+[    13.346] I quest: story event CLOC started WIChangeLocation03
+[    13.346] I quest: story event CLOC started WIChangeLocation04
+[    13.347] I quest: story event CLOC started WIChangeLocation08
+[    13.347] I quest: player location 00000000 -> 00013163: CLOC event started 6 quests
+[    13.347] I location: 00013163 "Riverwood"
+[    13.348] I quest: presentation native musictype.remove (no-op unless a hook is set; logged once per kind)
+[    13.359] W script: unbound native formlist.hasform
+[    13.359] W script: unbound native formlist.addform
+[    13.359] I quest: update 1031 us (scenes 61, starts 423, AI 1, scripts 544)
+[    14.366] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    16.150] I quest: WIChangeLocation02 start finished over 164 updates (alias fills 82072 us)
+[    16.150] I quest: scene 0006C9C7 start (quest WIChangeLocation02, 3 phases, 3 actions)
+[    16.151] I quest: update 1280 us (scenes 46, starts 1161, AI 1, scripts 70)
+[    16.167] I quest: scene 0006C9C7 done
+[    16.168] I quest: update 1173 us (scenes 519, starts 469, AI 2, scripts 181)
+[    16.963] I [gfx] stats f600: draws 521 tris 319716 prog 149 tex 370 ub 408 transl 30 skin 61 sky 13 pl 1 skip 1 submit 4.07 ms
+
+[    16.964] I [gfx] stats2 f600: terrain draws 38 tex 90 | matblocks unique 668 refs 1434 cached 0 pages 11 | sort 1648 us draw 2418 us (7.80 us/draw) gpu -1.00 ms | matanim 4 evals 28 live
+
+[    16.980] I pos 21500 -45000 450  cell 5,-11  free
+frame avg 16.92 ms  p99 33.36 ms  1%low 29.8 fps
+cells 9/40 ready  refs vis 276/993  draws 651 (terr 38 lod 52)
+res mesh 21364 KB  tex 39645 KB  terr 1036 KB  pending 0 inflight 0
+world upd 417 us  build 1347 us  colcells 9
+trees 12 blk 1194 inst (-9 cells)  water 4  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0000003c  static col 653 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  
+quests runn
+[    16.981] I prof: 600 frames (window 600): avg 16.92 ms, median 16.68, p95 16.73, p99 33.36, 1% low 29.8 fps, hitches 11
+[    16.981] I prof:   zone frame_sim                last 5.709 ms
+[    16.981] I prof:   zone stream                   last 0.007 ms
+[    16.981] I prof:   zone game                     last 0.200 ms
+[    16.981] I prof:   zone env                      last 0.077 ms
+[    16.982] I prof:   zone residency                last 0.015 ms
+[    16.982] I prof:   zone world                    last 1.770 ms
+[    16.982] I prof:   zone grass                    last 0.012 ms
+[    16.982] I prof:   zone actors                   last 1.832 ms
+[    16.982] I prof:   zone items                    last 0.018 ms
+[    16.982] I prof:   zone combat                   last 1.175 ms
+[    16.983] I prof:   zone magic                    last 0.027 ms
+[    16.983] I prof:   zone audio                    last 0.037 ms
+[    16.983] I prof:   zone quest                    last 0.618 ms
+[    16.983] I prof:   zone gfx                      last 10.356 ms
+[    16.994] I actor: frame 601 loc 0000003c/00000000 hour 12.0 active 13 (7 scheduled of 731) visible 3 animated 1 meshes 35 ready 0 pending 0 failed, update 1772 us (sim 359) anim 261 us (258699 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    16.995] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 4 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 298 us
+[    17.005] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 27 us max 75, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    17.297] I gpu_matrix: approach_peak settled at frame 232 (draws 521, residency pending 0 blocked by budget)
+[    17.297] I gpu_matrix: residency mesh 21364/31744 KB (323, ev 0) tex 39645/53248 KB (434, ev 0) terrain 1036/5120 KB (40, ev 0) stalls 0 gpu_alloc_fail 0
+[    17.298] I pos 21500 -45000 450  cell 5,-11  free
+frame avg 16.99 ms  p99 33.36 ms  1%low 29.8 fps
+cells 9/40 ready  refs vis 276/993  draws 651 (terr 38 lod 52)
+res mesh 21364 KB  tex 39645 KB  terr 1036 KB  pending 0 inflight 0
+world upd 469 us  build 1383 us  colcells 9
+trees 12 blk 1194 inst (-9 cells)  water 4  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0000003c  static col 653 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  
+quests runn
+[    17.302] I [gfx] audit: textures 436 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 337 (in main 0: 0 KB) | terrain 40 (in main 0) | synthetic 42
+
+[    17.302] I [gfx] audit: GPU KB used 78626/126976 (CDRAM 68782/94208 peak 68911 largest free 12904, main 9844/32768 peak 9844 largest free 22924): tex 39382+0 mesh 21208+0 terrain 1000+0 synth 393 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 88 pending free 0 other 591 (cdram+main)
+
+[    17.302] I [gfx] audit: T-VMEM CDRAM2 0/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[    17.302] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 1
+
+[    17.303] I [gfx] vblank interval 0
+
+[    17.303] I [gfx] gpu timing: sampled (period 1 frames, display queue drained)
+
+[    18.007] I gpu_matrix: approach_peak baseline pass 0 [HARDWARE]: gpu med 21.64 mean 21.64 p95 21.84 ms | scene med 25.92 ms | submit 4.09 ms | draws 521 tris 319716 prog 149 tex 370 skipped 0 | depth probe 0 | n 16
+[    18.008] I gpu_matrix: approach_peak baseline pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    18.008] I [gfx] vblank interval 1
+
+[    18.008] I [gfx] vblank interval 0
+
+[    18.013] I [gfx] dbg: flags 00000000 -> 00000800 (frame 641)
+
+[    18.014] I [gfx] program 105: litnm_spec_v + dbg_flat_f layout 2 blend 0 (vdef 144 B, fdef 0 B, E-ABI)
+
+[    18.015] I [gfx] program 106: lit_v + dbg_flat_f layout 2 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    18.015] I [gfx] program 107: foliage_v + dbg_flat_f layout 2 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    18.015] I [gfx] program 108: litnm_v + dbg_flat_f layout 2 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    18.015] I [gfx] program 109: litnm_pl2_v + dbg_flat_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.016] I [gfx] program 110: terrain_v + dbg_flat_f layout 4 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    18.016] I [gfx] program 111: foliage_pl4_v + dbg_flat_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.017] I [gfx] program 112: effect_v + dbg_flat_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.018] I [gfx] program 113: lodmsn_v + dbg_flat_f layout 1 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    18.018] I [gfx] program 114: water_v + dbg_flat_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.018] I [gfx] program 115: treelod_v + dbg_flat_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.018] I [gfx] program 116: litnm_skin_msn_tint_ss_pl2_v + dbg_flat_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[    18.019] I [gfx] program 117: litnm_skin_pl2_v + dbg_flat_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[    18.019] I [gfx] program 118: lit_skin_pl4_v + dbg_flat_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[    18.019] I [gfx] program 119: litnm_skin_msn_ss_pl2_v + dbg_flat_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[    18.019] I [gfx] program 120: litnm_skin_pl2_v + dbg_flat_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[    18.020] I [gfx] program 121: litnm_skin_eye_v + dbg_flat_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[    18.020] I [gfx] program 122: lit_skin_hair_pl4_v + dbg_flat_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[    18.020] I [gfx] program 123: effect_v + dbg_flat_f layout 3 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.021] I [gfx] program 124: litnm_skin_tint_pl2_v + dbg_flat_f layout 3 blend 1 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[    18.023] I [gfx] program 125: sky_v + dbg_flat_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.024] I [gfx] program 126: skylayer_v + dbg_flat_f layout 1 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    18.530] I gpu_matrix: approach_peak flat_frag pass 0 [HARDWARE]: gpu med 13.06 mean 13.07 p95 13.19 ms | scene med 18.28 ms | submit 5.04 ms | draws 732 tris 319716 prog 43 tex 0 skipped 0 | depth probe 0 | n 16
+[    18.530] I gpu_matrix: approach_peak flat_frag pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 227 at-solid draws 32
+[    18.531] I [gfx] vblank interval 1
+
+[    18.531] I [gfx] vblank interval 0
+
+[    18.536] I [gfx] dbg: flags 00000800 -> 00020000 (frame 663)
+
+[    19.131] I gpu_matrix: approach_peak half_res_viewport pass 0 [HARDWARE]: gpu med 16.57 mean 16.59 p95 16.71 ms | scene med 22.15 ms | submit 5.37 ms | draws 521 tris 319716 prog 149 tex 370 skipped 0 | depth probe 0 | n 16
+[    19.132] I gpu_matrix: approach_peak half_res_viewport pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    19.132] I [gfx] vblank interval 1
+
+[    19.132] I [gfx] vblank interval 0
+
+[    19.137] I [gfx] dbg: flags 00020000 -> 00010000 (frame 685)
+
+[    19.138] I [gfx] program 127: terrain_v + dbg_terrain1_f layout 4 blend 0 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    19.818] I gpu_matrix: approach_peak terrain_1layer pass 0 [HARDWARE]: gpu med 20.44 mean 20.43 p95 20.57 ms | scene med 25.97 ms | submit 5.31 ms | draws 521 tris 319716 prog 149 tex 294 skipped 0 | depth probe 0 | n 16
+[    19.819] I gpu_matrix: approach_peak terrain_1layer pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    19.819] I [gfx] vblank interval 1
+
+[    19.819] I [gfx] vblank interval 0
+
+[    19.824] I [gfx] dbg: flags 00010000 -> 00000004 (frame 707)
+
+[    20.327] I gpu_matrix: approach_peak statics_off pass 0 [HARDWARE]: gpu med 13.72 mean 13.73 p95 13.85 ms | scene med 17.65 ms | submit 3.74 ms | draws 199 tris 202417 prog 27 tex 223 skipped 533 | depth probe 0 | n 16
+[    20.327] I gpu_matrix: approach_peak statics_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 227 at-solid draws 32
+[    20.327] I [gfx] vblank interval 1
+
+[    20.327] I [gfx] vblank interval 0
+
+[    20.332] I [gfx] dbg: flags 00000004 -> 00000008 (frame 729)
+
+[    20.688] I quest: WIChangeLocation01 start finished over 188 updates (alias fills 81169 us)
+[    20.688] I quest: scene 000350F5 start (quest WIChangeLocation01, 2 phases, 2 actions)
+[    20.689] I quest: update 1086 us (scenes 51, starts 948, AI 2, scripts 82)
+[    20.718] I quest: scene 000350F5 done
+[    20.719] I quest: update 1109 us (scenes 464, starts 464, AI 2, scripts 178)
+[    20.952] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    20.983] I gpu_matrix: approach_peak actors_off pass 0 [HARDWARE]: gpu med 19.19 mean 19.20 p95 19.26 ms | scene med 24.42 ms | submit 5.07 ms | draws 460 tris 286137 prog 132 tex 297 skipped 61 | depth probe 0 | n 16
+[    20.983] I gpu_matrix: approach_peak actors_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    20.983] I [gfx] vblank interval 1
+
+[    20.983] I [gfx] vblank interval 0
+
+[    20.989] I [gfx] dbg: flags 00000008 -> 00000010 (frame 751)
+
+[    21.620] I gpu_matrix: approach_peak lod_off pass 0 [HARDWARE]: gpu med 18.24 mean 18.24 p95 18.36 ms | scene med 23.65 ms | submit 5.18 ms | draws 480 tris 177305 prog 148 tex 334 skipped 41 | depth probe 0 | n 16
+[    21.620] I gpu_matrix: approach_peak lod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    21.620] I [gfx] vblank interval 1
+
+[    21.620] I [gfx] vblank interval 0
+
+[    21.625] I [gfx] dbg: flags 00000010 -> 00000020 (frame 773)
+
+[    22.330] I gpu_matrix: approach_peak treelod_off pass 0 [HARDWARE]: gpu med 21.43 mean 21.42 p95 21.52 ms | scene med 26.99 ms | submit 5.36 ms | draws 503 tris 317328 prog 147 tex 368 skipped 18 | depth probe 0 | n 16
+[    22.330] I gpu_matrix: approach_peak treelod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    22.330] I [gfx] vblank interval 1
+
+[    22.331] I [gfx] vblank interval 0
+
+[    22.336] I [gfx] dbg: flags 00000020 -> 00000040 (frame 795)
+
+[    23.048] I gpu_matrix: approach_peak grass_off pass 0 [HARDWARE]: gpu med 21.63 mean 21.64 p95 21.78 ms | scene med 27.25 ms | submit 5.44 ms | draws 521 tris 319716 prog 149 tex 370 skipped 0 | depth probe 0 | n 16
+[    23.048] I gpu_matrix: approach_peak grass_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    23.048] I [gfx] vblank interval 1
+
+[    23.048] I [gfx] vblank interval 0
+
+[    23.053] I [gfx] dbg: flags 00000040 -> 00000000 (frame 817)
+
+[    23.734] I gpu_matrix: approach_peak baseline pass 1 [HARDWARE]: gpu med 21.62 mean 21.63 p95 21.75 ms | scene med 25.90 ms | submit 4.09 ms | draws 521 tris 319716 prog 149 tex 370 skipped 0 | depth probe 0 | n 16
+[    23.734] I gpu_matrix: approach_peak baseline pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    23.734] I [gfx] vblank interval 1
+
+[    23.735] I [gfx] vblank interval 0
+
+[    23.740] I [gfx] dbg: flags 00000000 -> 00000800 (frame 839)
+
+[    24.253] I gpu_matrix: approach_peak flat_frag pass 1 [HARDWARE]: gpu med 13.03 mean 13.04 p95 13.16 ms | scene med 18.21 ms | submit 4.99 ms | draws 732 tris 319716 prog 43 tex 0 skipped 0 | depth probe 0 | n 16
+[    24.253] I gpu_matrix: approach_peak flat_frag pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 227 at-solid draws 32
+[    24.253] I [gfx] vblank interval 1
+
+[    24.253] I [gfx] vblank interval 0
+
+[    24.258] I [gfx] dbg: flags 00000800 -> 00020000 (frame 861)
+
+[    24.860] I gpu_matrix: approach_peak half_res_viewport pass 1 [HARDWARE]: gpu med 16.56 mean 16.60 p95 16.76 ms | scene med 22.10 ms | submit 5.36 ms | draws 521 tris 319716 prog 149 tex 370 skipped 0 | depth probe 0 | n 16
+[    24.861] I gpu_matrix: approach_peak half_res_viewport pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    24.861] I [gfx] vblank interval 1
+
+[    24.861] I [gfx] vblank interval 0
+
+[    24.866] I [gfx] dbg: flags 00020000 -> 00010000 (frame 883)
+
+[    25.389] I [gfx] stats f900: draws 521 tris 319716 prog 149 tex 294 ub 408 transl 30 skin 61 sky 13 pl 1 skip 1 submit 5.30 ms
+
+[    25.389] I [gfx] stats2 f900: terrain draws 38 tex 14 | matblocks unique 668 refs 1434 cached 0 pages 11 | sort 2919 us draw 2378 us (10.17 us/draw) gpu 20.44 ms | matanim 4 evals 28 live
+
+[    25.393] I items: index 62 (39 items, 23 containers, 0 overflow) | taken 0 dropped 0 stored 0 | carrying 6 stacks 67.0 weight 0 gold | cache 24 hits 6 misses 6 row reads | frame 18 us (max 92)
+[    25.422] I pos 21500 -45000 450  cell 5,-11  free
+frame avg 22.66 ms  p99 38.27 ms  1%low 24.1 fps
+cells 9/40 ready  refs vis 276/993  draws 651 (terr 38 lod 52)
+res mesh 21364 KB  tex 39645 KB  terr 1036 KB  pending 0 inflight 0
+world upd 391 us  build 1350 us  colcells 9
+trees 12 blk 1194 inst (-9 cells)  water 4  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0000003c  static col 653 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  
+quests runn
+[    25.422] I prof: 900 frames (window 600): avg 22.66 ms, median 16.73, p95 32.91, p99 38.27, 1% low 24.1 fps, hitches 235
+[    25.422] I prof:   zone frame_sim                last 5.996 ms
+[    25.423] I prof:   zone stream                   last 0.006 ms
+[    25.423] I prof:   zone game                     last 0.202 ms
+[    25.423] I prof:   zone env                      last 0.057 ms
+[    25.423] I prof:   zone residency                last 0.015 ms
+[    25.423] I prof:   zone world                    last 1.745 ms
+[    25.423] I prof:   zone grass                    last 0.028 ms
+[    25.424] I prof:   zone actors                   last 1.863 ms
+[    25.424] I prof:   zone items                    last 0.017 ms
+[    25.424] I prof:   zone combat                   last 1.159 ms
+[    25.424] I prof:   zone magic                    last 0.026 ms
+[    25.424] I prof:   zone audio                    last 0.041 ms
+[    25.425] I prof:   zone quest                    last 0.606 ms
+[    25.425] I prof:   zone gfx                      last 25.917 ms
+[    25.429] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 4 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 291 us
+[    25.430] I quest: Q3 location 00013163 (1 changes, 6 quests started) | targets 0 (0 in player space) | scene lines heard 0 silent 1 | kills 0 | clock days 0.500 (0 script writes)
+[    25.461] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 25 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    25.554] I gpu_matrix: approach_peak terrain_1layer pass 1 [HARDWARE]: gpu med 20.45 mean 20.45 p95 20.53 ms | scene med 25.95 ms | submit 5.32 ms | draws 521 tris 319716 prog 149 tex 294 skipped 0 | depth probe 0 | n 16
+[    25.554] I gpu_matrix: approach_peak terrain_1layer pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    25.555] I [gfx] vblank interval 1
+
+[    25.555] I [gfx] vblank interval 0
+
+[    25.560] I [gfx] dbg: flags 00010000 -> 00000004 (frame 905)
+
+[    26.056] I gpu_matrix: approach_peak statics_off pass 1 [HARDWARE]: gpu med 13.71 mean 13.73 p95 13.81 ms | scene med 17.61 ms | submit 3.70 ms | draws 199 tris 202417 prog 27 tex 223 skipped 533 | depth probe 0 | n 16
+[    26.056] I gpu_matrix: approach_peak statics_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 227 at-solid draws 32
+[    26.057] I [gfx] vblank interval 1
+
+[    26.057] I [gfx] vblank interval 0
+
+[    26.061] I [gfx] dbg: flags 00000004 -> 00000008 (frame 927)
+
+[    26.208] I quest: WIChangeLocation08 start finished over 190 updates (alias fills 82190 us)
+[    26.208] I quest: update 1051 us (scenes 60, starts 905, AI 1, scripts 83)
+[    26.704] I gpu_matrix: approach_peak actors_off pass 1 [HARDWARE]: gpu med 19.16 mean 19.16 p95 19.25 ms | scene med 24.39 ms | submit 5.05 ms | draws 460 tris 286137 prog 132 tex 297 skipped 61 | depth probe 0 | n 16
+[    26.704] I gpu_matrix: approach_peak actors_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    26.705] I [gfx] vblank interval 1
+
+[    26.705] I [gfx] vblank interval 0
+
+[    26.709] I [gfx] dbg: flags 00000008 -> 00000010 (frame 949)
+
+[    27.331] I gpu_matrix: approach_peak lod_off pass 1 [HARDWARE]: gpu med 18.25 mean 18.25 p95 18.36 ms | scene med 23.64 ms | submit 5.21 ms | draws 480 tris 177305 prog 148 tex 334 skipped 41 | depth probe 0 | n 16
+[    27.332] I gpu_matrix: approach_peak lod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    27.332] I [gfx] vblank interval 1
+
+[    27.332] I [gfx] vblank interval 0
+
+[    27.336] I [gfx] dbg: flags 00000010 -> 00000020 (frame 971)
+
+[    28.029] I gpu_matrix: approach_peak treelod_off pass 1 [HARDWARE]: gpu med 21.41 mean 21.45 p95 21.79 ms | scene med 26.91 ms | submit 5.28 ms | draws 503 tris 317328 prog 147 tex 368 skipped 18 | depth probe 0 | n 16
+[    28.029] I gpu_matrix: approach_peak treelod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    28.030] I [gfx] vblank interval 1
+
+[    28.030] I [gfx] vblank interval 0
+
+[    28.034] I [gfx] dbg: flags 00000020 -> 00000040 (frame 993)
+
+[    28.730] I gpu_matrix: approach_peak grass_off pass 1 [HARDWARE]: gpu med 21.60 mean 21.60 p95 21.67 ms | scene med 27.12 ms | submit 5.34 ms | draws 521 tris 319716 prog 149 tex 370 skipped 0 | depth probe 0 | n 16
+[    28.730] I gpu_matrix: approach_peak grass_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 36 tris saved 49336 | T-ALPHA depth draws 0 colour draws 0 nm far draws 119 at-solid draws 20
+[    28.731] I [gfx] gpu timing: off (period 0 frames)
+
+[    28.731] I [gfx] vblank interval 1
+
+[    28.731] I gpu_matrix: pose 2/4 bridge (21600 -45600 -3 yaw 20.0 pitch 0.0 hour 12.0 weather 0000081a cell 00000000)
+[    28.735] I [gfx] dbg: flags 00000040 -> 00000000 (frame 1015)
+
+[    29.314] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    31.228] I gpu_matrix: bridge settled at frame 150 (draws 428, residency pending 0 blocked by budget)
+[    31.228] I gpu_matrix: residency mesh 23068/31744 KB (333, ev 0) tex 41067/53248 KB (442, ev 0) terrain 1036/5120 KB (40, ev 0) stalls 0 gpu_alloc_fail 0
+[    31.228] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 24.80 ms  p99 38.65 ms  1%low 24.0 fps
+cells 12/40 ready  refs vis 213/779  draws 512 (terr 42 lod 30)
+res mesh 23068 KB  tex 41067 KB  terr 1036 KB  pending 0 inflight 0
+world upd 396 us  build 1104 us  colcells 9
+trees 14 blk 910 inst (-9 cells)  water 6  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0000003c  static col 734 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  
+quests runni
+[    31.232] I [gfx] audit: textures 444 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 347 (in main 0: 0 KB) | terrain 40 (in main 0) | synthetic 42
+
+[    31.233] I [gfx] audit: GPU KB used 81752/126976 (CDRAM 71908/94208 peak 71964 largest free 12288, main 9844/32768 peak 9844 largest free 22924): tex 40796+0 mesh 22907+0 terrain 1000+0 synth 393 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 88 pending free 0 other 604 (cdram+main)
+
+[    31.233] I [gfx] audit: T-VMEM CDRAM2 0/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[    31.233] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 1
+
+[    31.233] I [gfx] vblank interval 0
+
+[    31.233] I [gfx] gpu timing: sampled (period 1 frames, display queue drained)
+
+[    31.873] I gpu_matrix: bridge baseline pass 0 [HARDWARE]: gpu med 19.83 mean 19.83 p95 19.96 ms | scene med 23.32 ms | submit 3.33 ms | draws 428 tris 274448 prog 118 tex 325 skipped 0 | depth probe 0 | n 16
+[    31.873] I gpu_matrix: bridge baseline pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    31.873] I [gfx] vblank interval 1
+
+[    31.874] I [gfx] vblank interval 0
+
+[    31.878] I [gfx] dbg: flags 00000000 -> 00000800 (frame 1187)
+
+[    32.142] I [gfx] stats f1200: draws 575 tris 274448 prog 40 tex 0 ub 322 transl 15 skin 45 sky 13 pl 1 skip 1 submit 4.04 ms
+
+[    32.142] I [gfx] stats2 f1200: terrain draws 42 tex 0 | matblocks unique 683 refs 1451 cached 0 pages 11 | sort 2209 us draw 1826 us (7.02 us/draw) gpu 11.88 ms | matanim 3 evals 28 live
+
+[    32.164] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 25.31 ms  p99 38.69 ms  1%low 22.9 fps
+cells 12/40 ready  refs vis 213/779  draws 512 (terr 42 lod 30)
+res mesh 23068 KB  tex 41067 KB  terr 1036 KB  pending 0 inflight 0
+world upd 393 us  build 1134 us  colcells 9
+trees 14 blk 910 inst (-9 cells)  water 6  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0000003c  static col 734 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  
+quests runni
+[    32.164] I prof: 1200 frames (window 600): avg 25.31 ms, median 27.06, p95 33.91, p99 38.69, 1% low 22.9 fps, hitches 245
+[    32.164] I prof:   zone frame_sim                last 4.946 ms
+[    32.164] I prof:   zone stream                   last 0.007 ms
+[    32.165] I prof:   zone game                     last 0.172 ms
+[    32.165] I prof:   zone env                      last 0.056 ms
+[    32.165] I prof:   zone residency                last 0.014 ms
+[    32.165] I prof:   zone world                    last 1.532 ms
+[    32.165] I prof:   zone grass                    last 0.011 ms
+[    32.166] I prof:   zone actors                   last 1.857 ms
+[    32.166] I prof:   zone items                    last 0.015 ms
+[    32.166] I prof:   zone combat                   last 1.150 ms
+[    32.166] I prof:   zone magic                    last 0.023 ms
+[    32.166] I prof:   zone audio                    last 0.035 ms
+[    32.166] I prof:   zone quest                    last 0.126 ms
+[    32.167] I prof:   zone gfx                      last 15.959 ms
+[    32.170] I actor: frame 1201 loc 0000003c/00000000 hour 12.0 active 13 (7 scheduled of 731) visible 3 animated 1 meshes 35 ready 0 pending 0 failed, update 1392 us (sim 195) anim 194 us (214387 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    32.171] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 4 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 289 us
+[    32.191] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 21 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    32.332] I gpu_matrix: bridge flat_frag pass 0 [HARDWARE]: gpu med 11.89 mean 11.91 p95 12.10 ms | scene med 16.04 ms | submit 3.94 ms | draws 575 tris 274448 prog 40 tex 0 skipped 0 | depth probe 0 | n 16
+[    32.332] I gpu_matrix: bridge flat_frag pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 177 at-solid draws 26
+[    32.332] I [gfx] vblank interval 1
+
+[    32.332] I [gfx] vblank interval 0
+
+[    32.336] I [gfx] dbg: flags 00000800 -> 00020000 (frame 1209)
+
+[    32.848] I gpu_matrix: bridge half_res_viewport pass 0 [HARDWARE]: gpu med 14.53 mean 14.51 p95 14.69 ms | scene med 18.94 ms | submit 4.26 ms | draws 428 tris 274448 prog 118 tex 325 skipped 0 | depth probe 0 | n 16
+[    32.848] I gpu_matrix: bridge half_res_viewport pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    32.848] I [gfx] vblank interval 1
+
+[    32.848] I [gfx] vblank interval 0
+
+[    32.853] I [gfx] dbg: flags 00020000 -> 00010000 (frame 1231)
+
+[    33.476] I gpu_matrix: bridge terrain_1layer pass 0 [HARDWARE]: gpu med 19.54 mean 19.56 p95 19.79 ms | scene med 24.00 ms | submit 4.25 ms | draws 428 tris 274448 prog 118 tex 226 skipped 0 | depth probe 0 | n 16
+[    33.476] I gpu_matrix: bridge terrain_1layer pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    33.476] I [gfx] vblank interval 1
+
+[    33.476] I [gfx] vblank interval 0
+
+[    33.480] I [gfx] dbg: flags 00010000 -> 00000004 (frame 1253)
+
+[    33.921] I gpu_matrix: bridge statics_off pass 0 [HARDWARE]: gpu med 12.72 mean 12.72 p95 12.83 ms | scene med 15.78 ms | submit 2.89 ms | draws 158 tris 174911 prog 24 tex 197 skipped 417 | depth probe 0 | n 16
+[    33.922] I gpu_matrix: bridge statics_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 177 at-solid draws 26
+[    33.922] I [gfx] vblank interval 1
+
+[    33.922] I [gfx] vblank interval 0
+
+[    33.927] I [gfx] dbg: flags 00000004 -> 00000008 (frame 1275)
+
+[    34.508] I gpu_matrix: bridge actors_off pass 0 [HARDWARE]: gpu med 17.90 mean 17.92 p95 18.11 ms | scene med 22.12 ms | submit 4.04 ms | draws 383 tris 245617 prog 103 tex 274 skipped 45 | depth probe 0 | n 16
+[    34.508] I gpu_matrix: bridge actors_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    34.509] I [gfx] vblank interval 1
+
+[    34.509] I [gfx] vblank interval 0
+
+[    34.513] I [gfx] dbg: flags 00000008 -> 00000010 (frame 1297)
+
+[    35.076] I gpu_matrix: bridge lod_off pass 0 [HARDWARE]: gpu med 16.79 mean 16.81 p95 16.98 ms | scene med 21.15 ms | submit 4.18 ms | draws 406 tris 156554 prog 117 tex 303 skipped 22 | depth probe 0 | n 16
+[    35.076] I gpu_matrix: bridge lod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    35.077] I [gfx] vblank interval 1
+
+[    35.077] I [gfx] vblank interval 0
+
+[    35.081] I [gfx] dbg: flags 00000010 -> 00000020 (frame 1319)
+
+[    35.702] I gpu_matrix: bridge treelod_off pass 0 [HARDWARE]: gpu med 19.54 mean 19.53 p95 19.73 ms | scene med 23.94 ms | submit 4.23 ms | draws 408 tris 272628 prog 117 tex 324 skipped 20 | depth probe 0 | n 16
+[    35.703] I gpu_matrix: bridge treelod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    35.703] I [gfx] vblank interval 1
+
+[    35.703] I [gfx] vblank interval 0
+
+[    35.707] I [gfx] dbg: flags 00000020 -> 00000040 (frame 1341)
+
+[    35.968] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    36.335] I gpu_matrix: bridge grass_off pass 0 [HARDWARE]: gpu med 19.77 mean 19.81 p95 19.97 ms | scene med 24.26 ms | submit 4.28 ms | draws 428 tris 274448 prog 118 tex 325 skipped 0 | depth probe 0 | n 16
+[    36.335] I gpu_matrix: bridge grass_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    36.336] I [gfx] vblank interval 1
+
+[    36.336] I [gfx] vblank interval 0
+
+[    36.340] I [gfx] dbg: flags 00000040 -> 00000000 (frame 1363)
+
+[    36.948] I gpu_matrix: bridge baseline pass 1 [HARDWARE]: gpu med 19.83 mean 19.86 p95 20.04 ms | scene med 23.33 ms | submit 3.31 ms | draws 428 tris 274448 prog 118 tex 325 skipped 0 | depth probe 0 | n 16
+[    36.948] I gpu_matrix: bridge baseline pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    36.948] I [gfx] vblank interval 1
+
+[    36.948] I [gfx] vblank interval 0
+
+[    36.952] I [gfx] dbg: flags 00000000 -> 00000800 (frame 1385)
+
+[    37.398] I gpu_matrix: bridge flat_frag pass 1 [HARDWARE]: gpu med 11.83 mean 11.85 p95 11.98 ms | scene med 15.94 ms | submit 3.92 ms | draws 575 tris 274448 prog 40 tex 0 skipped 0 | depth probe 0 | n 16
+[    37.398] I gpu_matrix: bridge flat_frag pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 177 at-solid draws 26
+[    37.398] I [gfx] vblank interval 1
+
+[    37.399] I [gfx] vblank interval 0
+
+[    37.402] I [gfx] dbg: flags 00000800 -> 00020000 (frame 1407)
+
+[    37.914] I gpu_matrix: bridge half_res_viewport pass 1 [HARDWARE]: gpu med 14.49 mean 14.50 p95 14.67 ms | scene med 18.96 ms | submit 4.27 ms | draws 428 tris 274448 prog 118 tex 325 skipped 0 | depth probe 0 | n 16
+[    37.914] I gpu_matrix: bridge half_res_viewport pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    37.915] I [gfx] vblank interval 1
+
+[    37.915] I [gfx] vblank interval 0
+
+[    37.918] I [gfx] dbg: flags 00020000 -> 00010000 (frame 1429)
+
+[    38.541] I gpu_matrix: bridge terrain_1layer pass 1 [HARDWARE]: gpu med 19.60 mean 19.60 p95 19.76 ms | scene med 24.00 ms | submit 4.23 ms | draws 428 tris 274448 prog 118 tex 226 skipped 0 | depth probe 0 | n 16
+[    38.542] I gpu_matrix: bridge terrain_1layer pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    38.542] I [gfx] vblank interval 1
+
+[    38.542] I [gfx] vblank interval 0
+
+[    38.546] I [gfx] dbg: flags 00010000 -> 00000004 (frame 1451)
+
+[    38.992] I gpu_matrix: bridge statics_off pass 1 [HARDWARE]: gpu med 12.70 mean 12.71 p95 12.81 ms | scene med 15.77 ms | submit 2.89 ms | draws 158 tris 174911 prog 24 tex 197 skipped 417 | depth probe 0 | n 16
+[    38.992] I gpu_matrix: bridge statics_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 177 at-solid draws 26
+[    38.992] I [gfx] vblank interval 1
+
+[    38.992] I [gfx] vblank interval 0
+
+[    38.996] I [gfx] dbg: flags 00000004 -> 00000008 (frame 1473)
+
+[    39.577] I gpu_matrix: bridge actors_off pass 1 [HARDWARE]: gpu med 17.91 mean 17.91 p95 18.03 ms | scene med 22.12 ms | submit 4.02 ms | draws 383 tris 245617 prog 103 tex 274 skipped 45 | depth probe 0 | n 16
+[    39.578] I gpu_matrix: bridge actors_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    39.578] I [gfx] vblank interval 1
+
+[    39.578] I [gfx] vblank interval 0
+
+[    39.582] I [gfx] dbg: flags 00000008 -> 00000010 (frame 1495)
+
+[    39.704] I [gfx] stats f1500: draws 406 tris 156554 prog 117 tex 303 ub 311 transl 15 skin 45 sky 13 pl 1 skip 1 submit 4.18 ms
+
+[    39.704] I [gfx] stats2 f1500: terrain draws 42 tex 114 | matblocks unique 683 refs 1451 cached 0 pages 11 | sort 2194 us draw 1989 us (10.30 us/draw) gpu 16.97 ms | matanim 3 evals 28 live
+
+[    39.732] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 23.85 ms  p99 36.83 ms  1%low 24.9 fps
+cells 12/40 ready  refs vis 213/779  draws 512 (terr 42 lod 30)
+res mesh 23068 KB  tex 41067 KB  terr 1036 KB  pending 0 inflight 0
+world upd 371 us  build 1086 us  colcells 9
+trees 14 blk 910 inst (-9 cells)  water 6  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0000003c  static col 734 inst (0 pend)  plights 1  rooms 0/0 (-0 refs)  
+quests runni
+[    39.732] I prof: 1500 frames (window 600): avg 23.85 ms, median 24.92, p95 32.31, p99 36.83, 1% low 24.9 fps, hitches 245
+[    39.732] I prof:   zone frame_sim                last 4.530 ms
+[    39.732] I prof:   zone stream                   last 0.007 ms
+[    39.733] I prof:   zone game                     last 0.172 ms
+[    39.733] I prof:   zone env                      last 0.057 ms
+[    39.733] I prof:   zone residency                last 0.015 ms
+[    39.733] I prof:   zone world                    last 1.460 ms
+[    39.733] I prof:   zone grass                    last 0.010 ms
+[    39.733] I prof:   zone actors                   last 1.623 ms
+[    39.734] I prof:   zone items                    last 0.014 ms
+[    39.734] I prof:   zone combat                   last 1.052 ms
+[    39.734] I prof:   zone magic                    last 0.023 ms
+[    39.734] I prof:   zone audio                    last 0.035 ms
+[    39.734] I prof:   zone quest                    last 0.117 ms
+[    39.735] I prof:   zone gfx                      last 22.449 ms
+[    39.739] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 4 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 352 us
+[    39.772] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 22 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    40.148] I gpu_matrix: bridge lod_off pass 1 [HARDWARE]: gpu med 16.79 mean 16.80 p95 16.93 ms | scene med 21.15 ms | submit 4.16 ms | draws 406 tris 156554 prog 117 tex 303 skipped 22 | depth probe 0 | n 16
+[    40.148] I gpu_matrix: bridge lod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    40.148] I [gfx] vblank interval 1
+
+[    40.149] I [gfx] vblank interval 0
+
+[    40.153] I [gfx] dbg: flags 00000010 -> 00000020 (frame 1517)
+
+[    40.780] I gpu_matrix: bridge treelod_off pass 1 [HARDWARE]: gpu med 19.54 mean 19.57 p95 19.71 ms | scene med 23.99 ms | submit 4.24 ms | draws 408 tris 272628 prog 117 tex 324 skipped 20 | depth probe 0 | n 16
+[    40.780] I gpu_matrix: bridge treelod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    40.780] I [gfx] vblank interval 1
+
+[    40.780] I [gfx] vblank interval 0
+
+[    40.784] I [gfx] dbg: flags 00000020 -> 00000040 (frame 1539)
+
+[    41.415] I gpu_matrix: bridge grass_off pass 1 [HARDWARE]: gpu med 19.82 mean 19.85 p95 20.07 ms | scene med 24.35 ms | submit 4.29 ms | draws 428 tris 274448 prog 118 tex 325 skipped 0 | depth probe 0 | n 16
+[    41.415] I gpu_matrix: bridge grass_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 14 tris saved 28236 | T-ALPHA depth draws 0 colour draws 0 nm far draws 103 at-solid draws 24
+[    41.415] I [gfx] gpu timing: off (period 0 frames)
+
+[    41.415] I [gfx] vblank interval 1
+
+[    41.416] I gpu_matrix: city: travel to exterior 0001a26f (started)
+[    41.420] I [gfx] dbg: flags 00000040 -> 00000000 (frame 1561)
+
+[    41.693] I world: switch, dropped 634 cached residency items (2437 us)
+[    41.703] I world: 88 tree LOD blocks indexed
+[    41.703] I world: opened WhiterunWorld (16 cells, 619 LOD blocks, grid 4x4, LOD roots x[-96..95] y[-96..95], index read 10 KB + 14 KB derived, 0 prefetched, 10005 us)
+[    41.704] I app: entered world 0001a26f at 24500 -7200 0
+[    41.723] I actor: location world 0001a26f
+[    41.726] I [gfx] water: 0 WATR types (default 00000000, lod 00000000), 0 material blocks rebuilt
+
+[    41.727] I world: water table 0001a26f: 1 types, default 00000018, lod 00000018
+[    41.732] I [gfx] water: 1 WATR types (default 00000018, lod 00000018), 0 material blocks rebuilt
+
+[    41.771] I grass: world 0001a26f: 3 types (3 meshes ok), 14 cells, spacing 64 radius 896 k 1.00
+[    42.891] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    45.392] I [gfx] stats f1800: draws 86 tris 137880 prog 18 tex 66 ub 76 transl 8 skin 23 sky 13 pl 0 skip 1 submit 0.60 ms
+
+[    45.392] I [gfx] stats2 f1800: terrain draws 0 tex 0 | matblocks unique 198 refs 643 cached 490 pages 11 | sort 218 us draw 379 us (6.94 us/draw) gpu -1.00 ms | matanim 0 evals 0 live
+
+[    45.395] I [gfx] audit: textures 193 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 96 (in main 0: 0 KB) | terrain 0 (in main 0) | synthetic 36
+
+[    45.396] I [gfx] audit: GPU KB used 48827/126976 (CDRAM 38983/94208 peak 74969 largest free 12288, main 9844/32768 peak 9844 largest free 22924): tex 19956+0 mesh 12178+0 terrain 0+0 synth 345 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 88 pending free 0 other 296 (cdram+main)
+
+[    45.396] I [gfx] audit: T-VMEM CDRAM2 0/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[    45.396] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 1
+
+[    45.409] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 22.07 ms  p99 35.60 ms  1%low 27.0 fps
+cells 0/0 ready  refs vis 0/0  draws 46 (terr 0 lod 33)
+res mesh 12214 KB  tex 20083 KB  terr 0 KB  pending 0 inflight 0
+world upd 181 us  build 140 us  colcells 0
+trees 13 blk 857 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.02  weather 0000081a
+world 0001a26f  static col 0 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+quests running 3
+[    45.409] I prof: 1800 frames (window 600): avg 22.07 ms, median 20.87, p95 29.16, p99 35.60, 1% low 27.0 fps, hitches 247
+[    45.409] I prof:   zone frame_sim                last 2.511 ms
+[    45.409] I prof:   zone stream                   last 0.007 ms
+[    45.410] I prof:   zone game                     last 0.208 ms
+[    45.410] I prof:   zone env                      last 0.077 ms
+[    45.410] I prof:   zone residency                last 0.016 ms
+[    45.410] I prof:   zone world                    last 0.325 ms
+[    45.410] I prof:   zone grass                    last 0.009 ms
+[    45.411] I prof:   zone actors                   last 0.595 ms
+[    45.411] I prof:   zone items                    last 0.018 ms
+[    45.411] I prof:   zone combat                   last 1.118 ms
+[    45.411] I prof:   zone magic                    last 0.025 ms
+[    45.411] I prof:   zone audio                    last 0.030 ms
+[    45.411] I prof:   zone quest                    last 0.159 ms
+[    45.412] I prof:   zone gfx                      last 9.481 ms
+[    45.413] I actor: frame 1801 loc 0001a26f/00000000 hour 12.0 active 0 (0 scheduled of 731) visible 0 animated 0 meshes 0 ready 0 pending 0 failed, update 541 us (sim 73) anim 1 us (209961 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    45.414] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 291 us
+[    45.427] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 18 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    47.896] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    48.413] I soundscape: cell regions 0 beds 0 one-shots 0 emitters 0/0 (started 1) steps 0 | voices 1 streams 1 mix last 27 us peak 92 us underruns 0 | update peak 419 us
+[    48.414] I quest: scene 00093463 phase 0 timed out (20.0 s)
+[    48.414] I quest: scene 000D67DC phase 0 timed out (20.0 s)
+[    48.414] I quest: scene 00041500 phase 0 timed out (20.0 s)
+[    48.414] I quest: scene 000649FD phase 0 timed out (20.0 s)
+[    48.414] I quest: scene 000AA0BA phase 0 timed out (20.0 s)
+[    48.415] I quest: scene 000C19A9 phase 0 timed out (20.0 s)
+[    48.415] I quest: scene 000DD5FB phase 0 timed out (20.0 s)
+[    48.415] I quest: update 1768 us (scenes 1690, starts 0, AI 2, scripts 75)
+[    48.430] I quest: scene 000D67DC done
+[    50.397] I [gfx] stats f2100: draws 86 tris 137880 prog 18 tex 66 ub 76 transl 8 skin 23 sky 13 pl 0 skip 1 submit 0.60 ms
+
+[    50.397] I [gfx] stats2 f2100: terrain draws 0 tex 0 | matblocks unique 198 refs 643 cached 490 pages 11 | sort 220 us draw 380 us (6.98 us/draw) gpu -1.00 ms | matanim 0 evals 0 live
+
+[    50.414] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 17.80 ms  p99 31.88 ms  1%low 27.0 fps
+cells 0/0 ready  refs vis 0/0  draws 46 (terr 0 lod 33)
+res mesh 12214 KB  tex 20083 KB  terr 0 KB  pending 0 inflight 0
+world upd 153 us  build 127 us  colcells 0
+trees 13 blk 857 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.05  weather 0000081a
+world 0001a26f  static col 0 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+quests running 3
+[    50.414] I prof: 2100 frames (window 600): avg 17.80 ms, median 16.68, p95 27.91, p99 31.88, 1% low 27.0 fps, hitches 247
+[    50.414] I prof:   zone frame_sim                last 2.102 ms
+[    50.414] I prof:   zone stream                   last 0.006 ms
+[    50.415] I prof:   zone game                     last 0.178 ms
+[    50.415] I prof:   zone env                      last 0.071 ms
+[    50.415] I prof:   zone residency                last 0.013 ms
+[    50.415] I prof:   zone world                    last 0.284 ms
+[    50.415] I prof:   zone grass                    last 0.007 ms
+[    50.416] I prof:   zone actors                   last 0.543 ms
+[    50.416] I prof:   zone items                    last 0.012 ms
+[    50.416] I prof:   zone combat                   last 0.947 ms
+[    50.416] I prof:   zone magic                    last 0.018 ms
+[    50.416] I prof:   zone audio                    last 0.013 ms
+[    50.416] I prof:   zone quest                    last 0.078 ms
+[    50.417] I prof:   zone gfx                      last 14.010 ms
+[    50.419] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 298 us
+[    50.432] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 16 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    51.783] I quest: scene 000649FD done
+[    52.901] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    53.418] I quest: scene 000703A2 phase 3 timed out (20.0 s)
+[    55.402] I [gfx] stats f2400: draws 86 tris 137880 prog 18 tex 66 ub 76 transl 8 skin 23 sky 13 pl 0 skip 1 submit 0.60 ms
+
+[    55.402] I [gfx] stats2 f2400: terrain draws 0 tex 0 | matblocks unique 198 refs 643 cached 490 pages 11 | sort 219 us draw 380 us (6.97 us/draw) gpu -1.00 ms | matanim 0 evals 0 live
+
+[    55.419] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 16.68 ms  p99 16.73 ms  1%low 59.2 fps
+cells 0/0 ready  refs vis 0/0  draws 46 (terr 0 lod 33)
+res mesh 12214 KB  tex 20083 KB  terr 0 KB  pending 0 inflight 0
+world upd 154 us  build 127 us  colcells 0
+trees 13 blk 857 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.08  weather 0000081a
+world 0001a26f  static col 0 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+quests running 3
+[    55.419] I prof: 2400 frames (window 600): avg 16.68 ms, median 16.68, p95 16.72, p99 16.73, 1% low 59.2 fps, hitches 247
+[    55.419] I prof:   zone frame_sim                last 2.100 ms
+[    55.419] I prof:   zone stream                   last 0.007 ms
+[    55.420] I prof:   zone game                     last 0.179 ms
+[    55.420] I prof:   zone env                      last 0.072 ms
+[    55.420] I prof:   zone residency                last 0.013 ms
+[    55.420] I prof:   zone world                    last 0.286 ms
+[    55.420] I prof:   zone grass                    last 0.007 ms
+[    55.420] I prof:   zone actors                   last 0.499 ms
+[    55.421] I prof:   zone items                    last 0.012 ms
+[    55.421] I prof:   zone combat                   last 0.988 ms
+[    55.421] I prof:   zone magic                    last 0.018 ms
+[    55.421] I prof:   zone audio                    last 0.013 ms
+[    55.421] I prof:   zone quest                    last 0.074 ms
+[    55.422] I prof:   zone gfx                      last 14.079 ms
+[    55.423] I actor: frame 2401 loc 0001a26f/00000000 hour 12.1 active 0 (0 scheduled of 731) visible 0 animated 0 meshes 0 ready 0 pending 0 failed, update 431 us (sim 23) anim 1 us (209961 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    55.424] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 279 us
+[    55.436] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 15 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    57.906] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    60.407] I [gfx] stats f2700: draws 86 tris 137880 prog 18 tex 66 ub 76 transl 8 skin 23 sky 13 pl 0 skip 1 submit 0.61 ms
+
+[    60.407] I [gfx] stats2 f2700: terrain draws 0 tex 0 | matblocks unique 198 refs 643 cached 490 pages 11 | sort 219 us draw 384 us (7.01 us/draw) gpu -1.00 ms | matanim 0 evals 0 live
+
+[    60.408] I items: index 0 (0 items, 0 containers, 0 overflow) | taken 0 dropped 0 stored 0 | carrying 6 stacks 67.0 weight 0 gold | cache 30 hits 6 misses 6 row reads | frame 14 us (max 92)
+[    60.424] I pos 21600 -45600 -3  cell 5,-12  free
+frame avg 16.68 ms  p99 16.72 ms  1%low 59.3 fps
+cells 0/0 ready  refs vis 0/0  draws 46 (terr 0 lod 33)
+res mesh 12214 KB  tex 20083 KB  terr 0 KB  pending 0 inflight 0
+world upd 210 us  build 127 us  colcells 0
+trees 13 blk 857 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.11  weather 0000081a
+world 0001a26f  static col 0 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+quests running 3
+[    60.424] I prof: 2700 frames (window 600): avg 16.68 ms, median 16.68, p95 16.72, p99 16.72, 1% low 59.3 fps, hitches 247
+[    60.424] I prof:   zone frame_sim                last 2.364 ms
+[    60.424] I prof:   zone stream                   last 0.006 ms
+[    60.425] I prof:   zone game                     last 0.176 ms
+[    60.425] I prof:   zone env                      last 0.073 ms
+[    60.425] I prof:   zone residency                last 0.013 ms
+[    60.425] I prof:   zone world                    last 0.341 ms
+[    60.425] I prof:   zone grass                    last 0.007 ms
+[    60.425] I prof:   zone actors                   last 0.413 ms
+[    60.426] I prof:   zone items                    last 0.012 ms
+[    60.426] I prof:   zone combat                   last 0.940 ms
+[    60.426] I prof:   zone magic                    last 0.018 ms
+[    60.426] I prof:   zone audio                    last 0.013 ms
+[    60.426] I prof:   zone quest                    last 0.077 ms
+[    60.427] I prof:   zone gfx                      last 13.757 ms
+[    60.429] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 296 us
+[    60.429] I quest: Q3 location 00013163 (1 changes, 6 quests started) | targets 0 (0 in player space) | scene lines heard 0 silent 17 | kills 0 | clock days 0.504 (0 script writes)
+[    60.441] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 16 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    61.708] W app: arrival not fully loaded after 20 s
+[    61.708] I app: arrival ready in 20004 ms (solid after 20004 ms, static collision 0 instances)
+[    62.025] I gpu_matrix: city: arrived after 1236 frames
+[    62.025] I gpu_matrix: pose 3/4 city (24500 -7200 -3000 yaw 30.0 pitch -5.0 hour 12.0 weather 0000081a cell 00000000)
+[    62.528] W res: 2b3a4547945b3701 (type 0) failed: not found in any pak
+[    62.598] I quest: story event CLOC started CRHoldExpansion
+[    62.598] I quest: player location 00013163 -> 00000000: CLOC event started 1 quests
+[    62.598] I location: 00000000 ""
+[    62.599] W script error: method call on None 'deletewhenable' in qf_wichangelocation03_0006e028.fragment_6 @16
+[    62.599] W script error: method call on None 'deletewhenable' in qf_wichangelocation04_0006f211.fragment_6 @16
+[    62.923] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 2 us (max 74)
+[    63.432] I quest: scene 000703A2 done
+[    63.761] I [gfx] program 128: effect_v + effect_at_f layout 1 blend 0 (vdef 48 B, fdef 0 B, discard, E-ABI)
+
+[    65.645] I [gfx] stats f3000: draws 685 tris 342630 prog 151 tex 477 ub 567 transl 103 skin 97 sky 13 pl 2 skip 1 submit 6.35 ms
+
+[    65.646] I [gfx] stats2 f3000: terrain draws 29 tex 61 | matblocks unique 845 refs 1649 cached 2 pages 14 | sort 2920 us draw 3423 us (9.26 us/draw) gpu -1.00 ms | matanim 17 evals 22 live
+
+[    65.679] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 17.10 ms  p99 33.37 ms  1%low 29.9 fps
+cells 9/16 ready  refs vis 301/750  draws 696 (terr 29 lod 46)
+res mesh 31103 KB  tex 32161 KB  terr 414 KB  pending 321 inflight 11
+world upd 6726 us  build 1457 us  colcells 0
+trees 11 blk 1369 inst (-0 cells)  water 0  ep-hidden 54  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0001a26f  static col 468 inst (0 pend)  plights 2  rooms 0/0 (-0 refs)  
+quests 
+[    65.679] I prof: 3000 frames (window 600): avg 17.10 ms, median 16.68, p95 16.73, p99 33.37, 1% low 29.9 fps, hitches 262
+[    65.680] I prof:   zone frame_sim                last 13.801 ms
+[    65.680] I prof:   zone stream                   last 0.915 ms
+[    65.680] I prof:   zone game                     last 0.212 ms
+[    65.680] I prof:   zone env                      last 0.078 ms
+[    65.680] I prof:   zone residency                last 0.943 ms
+[    65.681] I prof:   zone world                    last 8.190 ms
+[    65.681] I prof:   zone grass                    last 0.010 ms
+[    65.681] I prof:   zone actors                   last 2.060 ms
+[    65.681] I prof:   zone items                    last 0.022 ms
+[    65.681] I prof:   zone combat                   last 1.281 ms
+[    65.681] I prof:   zone magic                    last 0.031 ms
+[    65.682] I prof:   zone audio                    last 0.031 ms
+[    65.682] I prof:   zone quest                    last 0.107 ms
+[    65.682] I prof:   zone gfx                      last 18.902 ms
+[    65.689] I actor: frame 3001 loc 0001a26f/00000000 hour 12.0 active 15 (14 scheduled of 731) visible 5 animated 2 meshes 63 ready 0 pending 0 failed, update 1524 us (sim 141) anim 572 us (377234 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    65.690] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 5 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 401 us
+[    65.701] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 29 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    66.582] W res: 657a52ac0ed99cb9 (type 1) failed: not found in any pak
+[    67.302] I quest: scene 00093463 done
+[    67.302] I quest: scene 000DD5FB done
+[    67.427] I hud: quest update "Completed: Ivarstead Scripted Scene Bridge" + 0 objective(s)
+[    68.419] I soundscape: cell regions 2 beds 1 one-shots 1 emitters 5/5 (started 6) steps 0 | voices 9 streams 1 mix last 34 us peak 97 us underruns 0 | update peak 419 us
+[    68.610] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    70.300] I gpu_matrix: city settled at frame 442 (draws 665, residency pending 0 blocked by budget)
+[    70.300] I gpu_matrix: residency mesh 30835/31744 KB (374, ev 333) tex 53118/53248 KB (612, ev 306) terrain 414/5120 KB (16, ev 40) stalls 0 gpu_alloc_fail 0
+[    70.301] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 18.18 ms  p99 33.40 ms  1%low 29.9 fps
+cells 9/16 ready  refs vis 301/750  draws 696 (terr 29 lod 46)
+res mesh 30835 KB  tex 53118 KB  terr 414 KB  pending 0 inflight 0
+world upd 253 us  build 1409 us  colcells 0
+trees 11 blk 1369 inst (-0 cells)  water 0  ep-hidden 54  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0001a26f  static col 468 inst (0 pend)  plights 2  rooms 0/0 (-0 refs)  
+quests runn
+[    70.305] I [gfx] audit: textures 614 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 388 (in main 0: 0 KB) | terrain 16 (in main 0) | synthetic 44
+
+[    70.305] I [gfx] audit: GPU KB used 100989/126976 (CDRAM 91145/94208 peak 91982 largest free 2123, main 9844/32768 peak 9844 largest free 22924): tex 52736+0 mesh 30651+0 terrain 400+0 synth 392 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 128 pending free 0 other 718 (cdram+main)
+
+[    70.305] I [gfx] audit: T-VMEM CDRAM2 10158/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[    70.305] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 1
+
+[    70.306] I [gfx] vblank interval 0
+
+[    70.306] I [gfx] gpu timing: sampled (period 1 frames, display queue drained)
+
+[    71.039] I gpu_matrix: city baseline pass 0 [HARDWARE]: gpu med 22.09 mean 22.10 p95 22.17 ms | scene med 27.06 ms | submit 4.74 ms | draws 665 tris 332387 prog 141 tex 457 skipped 0 | depth probe 0 | n 16
+[    71.039] I gpu_matrix: city baseline pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    71.039] I [gfx] vblank interval 1
+
+[    71.039] I [gfx] vblank interval 0
+
+[    71.043] I [gfx] dbg: flags 00000000 -> 00000800 (frame 3261)
+
+[    71.045] I [gfx] program 129: effect_v + dbg_flat_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    71.045] I [gfx] program 130: effect_v + dbg_flat_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    71.046] I [gfx] program 131: litnm_spec_v + dbg_flat_f layout 2 blend 1 (vdef 144 B, fdef 0 B, E-ABI)
+
+[    71.046] I [gfx] program 132: effect_v + dbg_flat_f layout 2 blend 3 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    71.047] I [gfx] program 133: lit_pl4_v + dbg_flat_f layout 2 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    71.047] I [gfx] program 134: lit_v + dbg_flat_f layout 2 blend 1 (vdef 128 B, fdef 0 B, E-ABI)
+
+[    71.048] I [gfx] program 135: water_v + dbg_flat_f layout 2 blend 1 (vdef 48 B, fdef 0 B, E-ABI)
+
+[    71.594] I gpu_matrix: city flat_frag pass 0 [HARDWARE]: gpu med 14.45 mean 14.46 p95 14.55 ms | scene med 19.99 ms | submit 5.36 ms | draws 796 tris 332387 prog 56 tex 0 skipped 0 | depth probe 0 | n 16
+[    71.595] I gpu_matrix: city flat_frag pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 201 at-solid draws 10
+[    71.595] I [gfx] vblank interval 1
+
+[    71.595] I [gfx] vblank interval 0
+
+[    71.599] I [gfx] dbg: flags 00000800 -> 00020000 (frame 3283)
+
+[    72.069] I [gfx] stats f3300: draws 665 tris 332387 prog 141 tex 457 ub 555 transl 97 skin 78 sky 13 pl 2 skip 1 submit 6.05 ms
+
+[    72.070] I [gfx] stats2 f3300: terrain draws 29 tex 61 | matblocks unique 977 refs 1795 cached 3 pages 16 | sort 2847 us draw 3197 us (9.09 us/draw) gpu 17.00 ms | matanim 17 evals 26 live
+
+[    72.105] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 19.47 ms  p99 33.43 ms  1%low 24.9 fps
+cells 9/16 ready  refs vis 301/750  draws 696 (terr 29 lod 46)
+res mesh 30835 KB  tex 53118 KB  terr 414 KB  pending 0 inflight 0
+world upd 6311 us  build 1324 us  colcells 0
+trees 11 blk 1369 inst (-0 cells)  water 0  ep-hidden 54  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0001a26f  static col 468 inst (0 pend)  plights 2  rooms 0/0 (-0 refs)  
+quests run
+[    72.105] I prof: 3300 frames (window 600): avg 19.47 ms, median 16.69, p95 33.37, p99 33.43, 1% low 24.9 fps, hitches 346
+[    72.105] I prof:   zone frame_sim                last 11.201 ms
+[    72.105] I prof:   zone stream                   last 0.007 ms
+[    72.106] I prof:   zone game                     last 0.187 ms
+[    72.106] I prof:   zone env                      last 0.059 ms
+[    72.106] I prof:   zone residency                last 0.015 ms
+[    72.106] I prof:   zone world                    last 7.640 ms
+[    72.106] I prof:   zone grass                    last 0.010 ms
+[    72.107] I prof:   zone actors                   last 2.000 ms
+[    72.107] I prof:   zone items                    last 0.015 ms
+[    72.107] I prof:   zone combat                   last 1.179 ms
+[    72.107] I prof:   zone magic                    last 0.027 ms
+[    72.107] I prof:   zone audio                    last 0.029 ms
+[    72.107] I prof:   zone quest                    last 0.094 ms
+[    72.108] I prof:   zone gfx                      last 23.374 ms
+[    72.112] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 5 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 290 us
+[    72.140] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 25 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    72.224] I gpu_matrix: city half_res_viewport pass 0 [HARDWARE]: gpu med 16.93 mean 16.96 p95 17.10 ms | scene med 23.19 ms | submit 6.06 ms | draws 665 tris 332387 prog 141 tex 457 skipped 0 | depth probe 0 | n 16
+[    72.224] I gpu_matrix: city half_res_viewport pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    72.225] I [gfx] vblank interval 1
+
+[    72.225] I [gfx] vblank interval 0
+
+[    72.229] I [gfx] dbg: flags 00020000 -> 00010000 (frame 3305)
+
+[    72.952] I gpu_matrix: city terrain_1layer pass 0 [HARDWARE]: gpu med 22.09 mean 22.09 p95 22.19 ms | scene med 28.26 ms | submit 5.98 ms | draws 665 tris 332387 prog 141 tex 404 skipped 0 | depth probe 0 | n 16
+[    72.953] I gpu_matrix: city terrain_1layer pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    72.953] I [gfx] vblank interval 1
+
+[    72.953] I [gfx] vblank interval 0
+
+[    72.957] I [gfx] dbg: flags 00010000 -> 00000004 (frame 3327)
+
+[    73.477] I gpu_matrix: city statics_off pass 0 [HARDWARE]: gpu med 14.39 mean 14.40 p95 14.48 ms | scene med 18.73 ms | submit 4.15 ms | draws 270 tris 173819 prog 49 tex 272 skipped 526 | depth probe 0 | n 16
+[    73.478] I gpu_matrix: city statics_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 201 at-solid draws 10
+[    73.478] I [gfx] vblank interval 1
+
+[    73.478] I [gfx] vblank interval 0
+
+[    73.482] I [gfx] dbg: flags 00000004 -> 00000008 (frame 3349)
+
+[    74.145] I gpu_matrix: city actors_off pass 0 [HARDWARE]: gpu med 19.23 mean 19.24 p95 19.36 ms | scene med 25.15 ms | submit 5.72 ms | draws 587 tris 287178 prog 122 tex 368 skipped 78 | depth probe 0 | n 16
+[    74.146] I gpu_matrix: city actors_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    74.146] I [gfx] vblank interval 1
+
+[    74.146] I [gfx] vblank interval 0
+
+[    74.151] I [gfx] dbg: flags 00000008 -> 00000010 (frame 3371)
+
+[    74.831] I gpu_matrix: city lod_off pass 0 [HARDWARE]: gpu med 19.50 mean 19.52 p95 19.70 ms | scene med 25.62 ms | submit 5.95 ms | draws 628 tris 239242 prog 140 tex 423 skipped 37 | depth probe 0 | n 16
+[    74.831] I gpu_matrix: city lod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    74.831] I [gfx] vblank interval 1
+
+[    74.831] I [gfx] vblank interval 0
+
+[    74.836] I [gfx] dbg: flags 00000010 -> 00000020 (frame 3393)
+
+[    75.563] I gpu_matrix: city treelod_off pass 0 [HARDWARE]: gpu med 21.84 mean 21.83 p95 21.92 ms | scene med 28.20 ms | submit 6.19 ms | draws 654 tris 329649 prog 140 tex 456 skipped 11 | depth probe 0 | n 16
+[    75.563] I gpu_matrix: city treelod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    75.563] I [gfx] vblank interval 1
+
+[    75.563] I [gfx] vblank interval 0
+
+[    75.567] I [gfx] dbg: flags 00000020 -> 00000040 (frame 3415)
+
+[    76.300] I gpu_matrix: city grass_off pass 0 [HARDWARE]: gpu med 22.10 mean 22.10 p95 22.18 ms | scene med 28.32 ms | submit 6.02 ms | draws 665 tris 332387 prog 141 tex 457 skipped 0 | depth probe 0 | n 16
+[    76.300] I gpu_matrix: city grass_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    76.301] I [gfx] vblank interval 1
+
+[    76.301] I [gfx] vblank interval 0
+
+[    76.305] I [gfx] dbg: flags 00000040 -> 00000000 (frame 3437)
+
+[    76.727] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    77.009] I gpu_matrix: city baseline pass 1 [HARDWARE]: gpu med 22.10 mean 22.11 p95 22.19 ms | scene med 27.05 ms | submit 4.74 ms | draws 665 tris 332387 prog 141 tex 457 skipped 0 | depth probe 0 | n 16
+[    77.009] I gpu_matrix: city baseline pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    77.010] I [gfx] vblank interval 1
+
+[    77.010] I [gfx] vblank interval 0
+
+[    77.014] I [gfx] dbg: flags 00000000 -> 00000800 (frame 3459)
+
+[    77.563] I gpu_matrix: city flat_frag pass 1 [HARDWARE]: gpu med 14.45 mean 14.46 p95 14.58 ms | scene med 19.98 ms | submit 5.36 ms | draws 796 tris 332387 prog 56 tex 0 skipped 0 | depth probe 0 | n 16
+[    77.563] I gpu_matrix: city flat_frag pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 201 at-solid draws 10
+[    77.564] I [gfx] vblank interval 1
+
+[    77.564] I [gfx] vblank interval 0
+
+[    77.569] I [gfx] dbg: flags 00000800 -> 00020000 (frame 3481)
+
+[    78.180] I gpu_matrix: city half_res_viewport pass 1 [HARDWARE]: gpu med 16.98 mean 16.97 p95 17.11 ms | scene med 23.16 ms | submit 6.03 ms | draws 665 tris 332387 prog 141 tex 457 skipped 0 | depth probe 0 | n 16
+[    78.180] I gpu_matrix: city half_res_viewport pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    78.181] I [gfx] vblank interval 1
+
+[    78.181] I [gfx] vblank interval 0
+
+[    78.185] I [gfx] dbg: flags 00020000 -> 00010000 (frame 3503)
+
+[    78.916] I gpu_matrix: city terrain_1layer pass 1 [HARDWARE]: gpu med 22.08 mean 22.09 p95 22.18 ms | scene med 28.26 ms | submit 5.98 ms | draws 665 tris 332387 prog 141 tex 404 skipped 0 | depth probe 0 | n 16
+[    78.916] I gpu_matrix: city terrain_1layer pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    78.916] I [gfx] vblank interval 1
+
+[    78.916] I [gfx] vblank interval 0
+
+[    78.921] I [gfx] dbg: flags 00010000 -> 00000004 (frame 3525)
+
+[    79.444] I gpu_matrix: city statics_off pass 1 [HARDWARE]: gpu med 14.39 mean 14.40 p95 14.48 ms | scene med 18.74 ms | submit 4.14 ms | draws 270 tris 173819 prog 49 tex 272 skipped 526 | depth probe 0 | n 16
+[    79.445] I gpu_matrix: city statics_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 201 at-solid draws 10
+[    79.445] I [gfx] vblank interval 1
+
+[    79.445] I [gfx] vblank interval 0
+
+[    79.449] I [gfx] dbg: flags 00000004 -> 00000008 (frame 3547)
+
+[    80.106] I gpu_matrix: city actors_off pass 1 [HARDWARE]: gpu med 19.29 mean 19.29 p95 19.41 ms | scene med 25.09 ms | submit 5.61 ms | draws 587 tris 287178 prog 122 tex 368 skipped 78 | depth probe 0 | n 16
+[    80.107] I gpu_matrix: city actors_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    80.107] I [gfx] vblank interval 1
+
+[    80.107] I [gfx] vblank interval 0
+
+[    80.111] I [gfx] dbg: flags 00000008 -> 00000010 (frame 3569)
+
+[    80.783] I gpu_matrix: city lod_off pass 1 [HARDWARE]: gpu med 19.50 mean 19.51 p95 19.67 ms | scene med 25.55 ms | submit 5.85 ms | draws 628 tris 239242 prog 140 tex 423 skipped 37 | depth probe 0 | n 16
+[    80.783] I gpu_matrix: city lod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    80.783] I [gfx] vblank interval 1
+
+[    80.784] I [gfx] vblank interval 0
+
+[    80.788] I [gfx] dbg: flags 00000010 -> 00000020 (frame 3591)
+
+[    81.080] I [gfx] stats f3600: draws 654 tris 329649 prog 140 tex 456 ub 544 transl 97 skin 78 sky 13 pl 2 skip 1 submit 5.92 ms
+
+[    81.081] I [gfx] stats2 f3600: terrain draws 29 tex 61 | matblocks unique 977 refs 1795 cached 3 pages 16 | sort 2854 us draw 3061 us (9.04 us/draw) gpu 21.86 ms | matanim 17 evals 26 live
+
+[    81.085] I [gfx] audit: textures 614 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 388 (in main 0: 0 KB) | terrain 16 (in main 0) | synthetic 44
+
+[    81.085] I [gfx] audit: GPU KB used 100989/126976 (CDRAM 91145/94208 peak 91982 largest free 2123, main 9844/32768 peak 9844 largest free 22924): tex 52736+0 mesh 30651+0 terrain 400+0 synth 392 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 128 pending free 0 other 718 (cdram+main)
+
+[    81.085] I [gfx] audit: T-VMEM CDRAM2 10158/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[    81.085] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 0
+
+[    81.126] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 25.75 ms  p99 40.17 ms  1%low 23.2 fps
+cells 9/16 ready  refs vis 301/750  draws 696 (terr 29 lod 46)
+res mesh 30835 KB  tex 53118 KB  terr 414 KB  pending 0 inflight 0
+world upd 6376 us  build 1432 us  colcells 0
+trees 11 blk 1369 inst (-0 cells)  water 0  ep-hidden 54  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.00  weather 0000081a
+world 0001a26f  static col 468 inst (0 pend)  plights 2  rooms 0/0 (-0 refs)  
+quests run
+[    81.127] I prof: 3600 frames (window 600): avg 25.75 ms, median 27.38, p95 36.38, p99 40.17, 1% low 23.2 fps, hitches 494
+[    81.127] I prof:   zone frame_sim                last 11.906 ms
+[    81.127] I prof:   zone stream                   last 0.007 ms
+[    81.127] I prof:   zone game                     last 0.219 ms
+[    81.127] I prof:   zone env                      last 0.076 ms
+[    81.127] I prof:   zone residency                last 0.016 ms
+[    81.128] I prof:   zone world                    last 7.813 ms
+[    81.128] I prof:   zone grass                    last 0.013 ms
+[    81.128] I prof:   zone actors                   last 2.366 ms
+[    81.128] I prof:   zone items                    last 0.022 ms
+[    81.128] I prof:   zone combat                   last 1.231 ms
+[    81.129] I prof:   zone magic                    last 0.035 ms
+[    81.129] I prof:   zone audio                    last 0.064 ms
+[    81.129] I prof:   zone quest                    last 0.127 ms
+[    81.129] I prof:   zone gfx                      last 28.392 ms
+[    81.133] I actor: frame 3601 loc 0001a26f/00000000 hour 12.0 active 15 (14 scheduled of 731) visible 4 animated 1 meshes 63 ready 0 pending 0 failed, update 1713 us (sim 67) anim 396 us (334527 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    81.134] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 5 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 302 us
+[    81.167] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 24 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    81.524] I gpu_matrix: city treelod_off pass 1 [HARDWARE]: gpu med 21.83 mean 21.84 p95 22.03 ms | scene med 28.01 ms | submit 6.03 ms | draws 654 tris 329649 prog 140 tex 456 skipped 11 | depth probe 0 | n 16
+[    81.524] I gpu_matrix: city treelod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    81.524] I [gfx] vblank interval 1
+
+[    81.524] I [gfx] vblank interval 0
+
+[    81.529] I [gfx] dbg: flags 00000020 -> 00000040 (frame 3613)
+
+[    82.264] I gpu_matrix: city grass_off pass 1 [HARDWARE]: gpu med 22.13 mean 22.13 p95 22.27 ms | scene med 28.36 ms | submit 6.06 ms | draws 665 tris 332387 prog 141 tex 457 skipped 0 | depth probe 0 | n 16
+[    82.264] I gpu_matrix: city grass_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 35 tris saved 40483 | T-ALPHA depth draws 0 colour draws 0 nm far draws 130 at-solid draws 10
+[    82.264] I [gfx] gpu timing: off (period 0 frames)
+
+[    82.264] I [gfx] vblank interval 1
+
+[    82.265] I gpu_matrix: flythrough_mid: travel to exterior 0000003c (started)
+[    82.269] I [gfx] dbg: flags 00000040 -> 00000000 (frame 3635)
+
+[    82.534] I world: switch, dropped 773 cached residency items (3083 us)
+[    82.540] I world: 131 tree LOD blocks indexed
+[    82.540] I world: opened Tamriel (168 cells, 799 LOD blocks, grid 12x14, LOD roots x[-96..95] y[-96..95], index resident 15 KB + 19 KB derived, 0 prefetched, 5288 us)
+[    82.540] I app: entered world 0000003c at 19000 -30000 0
+[    82.551] I actor: location world 0000003c
+[    82.553] I soundscape: music MUSTownTest / MUSTownDay02
+[    82.556] I [gfx] water: 0 WATR types (default 00000000, lod 00000000), 0 material blocks rebuilt
+
+[    82.556] I world: water table 0000003c: 3 types, default 00000018, lod 00000018
+[    82.561] I [gfx] water: 3 WATR types (default 00000018, lod 00000018), 0 material blocks rebuilt
+
+[    82.847] I grass: world 0000003c: 16 types (16 meshes ok), 141 cells, spacing 64 radius 896 k 1.00
+[    83.850] I quest: scene 00041500 done
+[    84.218] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    86.716] I [gfx] stats f3900: draws 186 tris 151218 prog 37 tex 171 ub 142 transl 9 skin 23 sky 13 pl 0 skip 2 submit 1.33 ms
+
+[    86.717] I [gfx] stats2 f3900: terrain draws 32 tex 64 | matblocks unique 609 refs 1397 cached 415 pages 16 | sort 491 us draw 837 us (7.14 us/draw) gpu -1.00 ms | matanim 0 evals 15 live
+
+[    86.733] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 24.38 ms  p99 40.17 ms  1%low 24.6 fps
+cells 9/40 ready  refs vis 32/106  draws 177 (terr 32 lod 48)
+res mesh 19408 KB  tex 36487 KB  terr 1036 KB  pending 0 inflight 0
+world upd 390 us  build 476 us  colcells 0
+trees 14 blk 1589 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.02  weather 0000081a
+world 0000003c  static col 296 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+que
+[    86.734] I prof: 3900 frames (window 600): avg 24.38 ms, median 23.85, p95 36.80, p99 40.17, 1% low 24.6 fps, hitches 494
+[    86.734] I prof:   zone frame_sim                last 3.037 ms
+[    86.734] I prof:   zone stream                   last 0.006 ms
+[    86.734] I prof:   zone game                     last 0.182 ms
+[    86.735] I prof:   zone env                      last 0.073 ms
+[    86.735] I prof:   zone residency                last 0.013 ms
+[    86.735] I prof:   zone world                    last 0.869 ms
+[    86.735] I prof:   zone grass                    last 0.010 ms
+[    86.735] I prof:   zone actors                   last 0.847 ms
+[    86.735] I prof:   zone items                    last 0.013 ms
+[    86.736] I prof:   zone combat                   last 0.988 ms
+[    86.736] I prof:   zone magic                    last 0.019 ms
+[    86.736] I prof:   zone audio                    last 0.020 ms
+[    86.736] I prof:   zone quest                    last 0.068 ms
+[    86.736] I prof:   zone gfx                      last 13.081 ms
+[    86.739] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 306 us
+[    86.752] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 18 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    88.621] I quest: scene 000AA0BA done
+[    88.721] I hud: quest update "Completed: Riften Scripted Scene North Gate" + 0 objective(s)
+[    89.222] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    91.721] I [gfx] stats f4200: draws 186 tris 151218 prog 37 tex 171 ub 142 transl 9 skin 23 sky 13 pl 0 skip 2 submit 1.29 ms
+
+[    91.722] I [gfx] stats2 f4200: terrain draws 32 tex 64 | matblocks unique 609 refs 1397 cached 415 pages 16 | sort 472 us draw 818 us (6.94 us/draw) gpu -1.00 ms | matanim 0 evals 15 live
+
+[    91.738] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 17.69 ms  p99 33.38 ms  1%low 26.2 fps
+cells 9/40 ready  refs vis 32/106  draws 177 (terr 32 lod 48)
+res mesh 19408 KB  tex 36487 KB  terr 1036 KB  pending 0 inflight 0
+world upd 394 us  build 528 us  colcells 0
+trees 14 blk 1589 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.05  weather 0000081a
+world 0000003c  static col 296 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+que
+[    91.739] I prof: 4200 frames (window 600): avg 17.69 ms, median 16.68, p95 32.24, p99 33.38, 1% low 26.2 fps, hitches 494
+[    91.739] I prof:   zone frame_sim                last 3.117 ms
+[    91.739] I prof:   zone stream                   last 0.006 ms
+[    91.739] I prof:   zone game                     last 0.181 ms
+[    91.739] I prof:   zone env                      last 0.071 ms
+[    91.740] I prof:   zone residency                last 0.013 ms
+[    91.740] I prof:   zone world                    last 0.926 ms
+[    91.740] I prof:   zone grass                    last 0.009 ms
+[    91.740] I prof:   zone actors                   last 0.901 ms
+[    91.740] I prof:   zone items                    last 0.012 ms
+[    91.740] I prof:   zone combat                   last 0.961 ms
+[    91.741] I prof:   zone magic                    last 0.019 ms
+[    91.741] I prof:   zone audio                    last 0.019 ms
+[    91.741] I prof:   zone quest                    last 0.067 ms
+[    91.741] I prof:   zone gfx                      last 12.997 ms
+[    91.743] I actor: frame 4201 loc 0000003c/00000000 hour 12.1 active 1 (1 scheduled of 731) visible 0 animated 0 meshes 5 ready 0 pending 0 failed, update 970 us (sim 275) anim 1 us (335513 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[    91.744] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 280 us
+[    91.757] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 18 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    92.742] I quest: scene 000C19A9 done
+[    94.227] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[    96.726] I [gfx] stats f4500: draws 186 tris 151218 prog 37 tex 171 ub 142 transl 9 skin 23 sky 13 pl 0 skip 2 submit 1.32 ms
+
+[    96.727] I [gfx] stats2 f4500: terrain draws 32 tex 64 | matblocks unique 609 refs 1397 cached 415 pages 16 | sort 497 us draw 818 us (7.07 us/draw) gpu -1.00 ms | matanim 0 evals 15 live
+
+[    96.729] I items: index 10 (0 items, 10 containers, 0 overflow) | taken 0 dropped 0 stored 0 | carrying 6 stacks 67.0 weight 0 gold | cache 36 hits 6 misses 6 row reads | frame 14 us (max 92)
+[    96.743] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 16.68 ms  p99 16.73 ms  1%low 59.2 fps
+cells 9/40 ready  refs vis 32/106  draws 177 (terr 32 lod 48)
+res mesh 19408 KB  tex 36487 KB  terr 1036 KB  pending 0 inflight 0
+world upd 396 us  build 514 us  colcells 0
+trees 14 blk 1589 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.08  weather 0000081a
+world 0000003c  static col 296 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+que
+[    96.744] I prof: 4500 frames (window 600): avg 16.68 ms, median 16.68, p95 16.72, p99 16.73, 1% low 59.2 fps, hitches 494
+[    96.744] I prof:   zone frame_sim                last 3.725 ms
+[    96.744] I prof:   zone stream                   last 0.007 ms
+[    96.744] I prof:   zone game                     last 0.218 ms
+[    96.744] I prof:   zone env                      last 0.083 ms
+[    96.745] I prof:   zone residency                last 0.013 ms
+[    96.745] I prof:   zone world                    last 0.915 ms
+[    96.745] I prof:   zone grass                    last 0.009 ms
+[    96.745] I prof:   zone actors                   last 1.082 ms
+[    96.745] I prof:   zone items                    last 0.013 ms
+[    96.745] I prof:   zone combat                   last 1.042 ms
+[    96.746] I prof:   zone magic                    last 0.020 ms
+[    96.746] I prof:   zone audio                    last 0.022 ms
+[    96.746] I prof:   zone quest                    last 0.071 ms
+[    96.746] I prof:   zone gfx                      last 12.357 ms
+[    96.750] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 285 us
+[    96.750] I quest: Q3 location 00000000 (2 changes, 7 quests started) | targets 0 (0 in player space) | scene lines heard 0 silent 26 | kills 0 | clock days 0.503 (0 script writes)
+[    96.762] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 20 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[    99.232] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[   100.366] I soundscape: cell regions 1 beds 1 one-shots 1 emitters 0/0 (started 6) steps 0 | voices 2 streams 1 mix last 26 us peak 100 us underruns 0 | update peak 419 us
+[   100.369] I quest: update 2811 us (scenes 2, starts 1, AI 1, scripts 2805)
+[   101.731] I [gfx] stats f4800: draws 186 tris 151218 prog 37 tex 171 ub 142 transl 9 skin 23 sky 13 pl 0 skip 2 submit 1.29 ms
+
+[   101.732] I [gfx] stats2 f4800: terrain draws 32 tex 64 | matblocks unique 609 refs 1397 cached 415 pages 16 | sort 474 us draw 817 us (6.94 us/draw) gpu -1.00 ms | matanim 0 evals 15 live
+
+[   101.748] I pos 24500 -7200 -3000  cell 5,-2  free
+frame avg 16.68 ms  p99 16.73 ms  1%low 59.2 fps
+cells 9/40 ready  refs vis 32/106  draws 177 (terr 32 lod 48)
+res mesh 19408 KB  tex 36487 KB  terr 1036 KB  pending 0 inflight 0
+world upd 394 us  build 462 us  colcells 0
+trees 14 blk 1589 inst (-0 cells)  water 0  ep-hidden 0  grass 0 inst 0 tris 0 chunks (0 far, -0) build max 0 us
+time 12.11  weather 0000081a
+world 0000003c  static col 296 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  LOADING...
+que
+[   101.749] I prof: 4800 frames (window 600): avg 16.68 ms, median 16.68, p95 16.72, p99 16.73, 1% low 59.2 fps, hitches 494
+[   101.749] I prof:   zone frame_sim                last 3.168 ms
+[   101.749] I prof:   zone stream                   last 0.007 ms
+[   101.749] I prof:   zone game                     last 0.182 ms
+[   101.749] I prof:   zone env                      last 0.071 ms
+[   101.750] I prof:   zone residency                last 0.013 ms
+[   101.750] I prof:   zone world                    last 0.860 ms
+[   101.750] I prof:   zone grass                    last 0.010 ms
+[   101.750] I prof:   zone actors                   last 0.918 ms
+[   101.750] I prof:   zone items                    last 0.013 ms
+[   101.750] I prof:   zone combat                   last 1.065 ms
+[   101.751] I prof:   zone magic                    last 0.019 ms
+[   101.751] I prof:   zone audio                    last 0.018 ms
+[   101.751] I prof:   zone quest                    last 0.062 ms
+[   101.751] I prof:   zone gfx                      last 12.889 ms
+[   101.753] I actor: frame 4801 loc 0000003c/00000000 hour 12.1 active 1 (1 scheduled of 731) visible 0 animated 0 meshes 5 ready 0 pending 0 failed, update 805 us (sim 124) anim 1 us (335513 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[   101.754] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 277 us
+[   101.767] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 17 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[   102.549] W app: arrival not fully loaded after 20 s
+[   102.549] I app: arrival ready in 20008 ms (solid after 20008 ms, static collision 296 instances)
+[   102.866] I gpu_matrix: flythrough_mid: arrived after 1233 frames
+[   102.866] I gpu_matrix: pose 4/4 flythrough_mid (19000 -30000 2500 yaw 10.0 pitch -8.0 hour 12.0 weather 0000081a cell 00000000)
+[   102.870] I soundscape: music MUSExploreMountain / MUSExploreMountainDayPa
+[   103.017] I grass: build 3652 us in 3 frame(s) (step max 1573 us, begin max 3000 us, slice 1500 us)
+[   103.085] I grass: build 5879 us in 4 frame(s) (step max 1754 us, begin max 3555 us, slice 1500 us)
+[   103.169] I grass: build 8093 us in 5 frame(s) (step max 1757 us, begin max 3746 us, slice 1500 us)
+[   104.238] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 2 us (max 74)
+[   105.885] I gpu_matrix: flythrough_mid settled at frame 181 (draws 243, residency pending 0 blocked by budget)
+[   105.886] I gpu_matrix: residency mesh 25525/31744 KB (355, ev 650) tex 41252/53248 KB (499, ev 746) terrain 2695/5120 KB (104, ev 56) stalls 0 gpu_alloc_fail 0
+[   105.886] I pos 19000 -30000 2500  cell 4,-8  free
+frame avg 16.68 ms  p99 16.74 ms  1%low 59.2 fps
+cells 9/64 ready  refs vis 27/114  draws 194 (terr 55 lod 32)
+res mesh 25525 KB  tex 41252 KB  terr 2695 KB  pending 0 inflight 0
+world upd 464 us  build 551 us  colcells 0
+trees 19 blk 1264 inst (-7 cells)  water 0  ep-hidden 0  grass 170 inst 3216 tris 2 chunks (1 far, -0) build max 8093 us
+time 12.00  weather 0000081a
+world 0000003c  static col 220 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  
+quest
+[   105.890] I [gfx] audit: textures 501 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 369 (in main 0: 0 KB) | terrain 104 (in main 0) | synthetic 46
+
+[   105.890] I [gfx] audit: GPU KB used 86265/126976 (CDRAM 76421/94208 peak 91982 largest free 6925, main 9844/32768 peak 9844 largest free 22924): tex 40937+0 mesh 25355+0 terrain 2600+0 synth 562 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 128 pending free 0 other 719 (cdram+main)
+
+[   105.891] I [gfx] audit: T-VMEM CDRAM2 1784/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[   105.891] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 1
+
+[   105.891] I [gfx] vblank interval 0
+
+[   105.891] I [gfx] gpu timing: sampled (period 1 frames, display queue drained)
+
+[   106.293] I gpu_matrix: flythrough_mid baseline pass 0 [HARDWARE]: gpu med 12.13 mean 12.13 p95 12.22 ms | scene med 13.79 ms | submit 1.49 ms | draws 243 tris 198826 prog 28 tex 234 skipped 0 | depth probe 0 | n 16
+[   106.293] I gpu_matrix: flythrough_mid baseline pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   106.293] I [gfx] vblank interval 1
+
+[   106.293] I [gfx] vblank interval 0
+
+[   106.296] I [gfx] dbg: flags 00000000 -> 00000800 (frame 5071)
+
+[   106.297] I [gfx] program 136: grass_v + dbg_flat_f layout 1 blend 0 (vdef 48 B, fdef 0 B, E-ABI)
+
+[   106.298] I [gfx] program 137: lit_skin_v + dbg_flat_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[   106.298] I [gfx] program 138: litnm_skin_msn_tint_ss_v + dbg_flat_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[   106.298] I [gfx] program 139: litnm_skin_v + dbg_flat_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[   106.299] I [gfx] program 140: litnm_skin_msn_ss_v + dbg_flat_f layout 3 blend 0 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[   106.299] I [gfx] program 141: litnm_skin_tint_v + dbg_flat_f layout 3 blend 1 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[   106.299] I [gfx] program 142: litnm_skin_v + dbg_flat_f layout 3 blend 1 (vdef 3120 B, fdef 0 B, E-ABI)
+
+[   106.299] I [gfx] program 143: lit_skin_hair_v + dbg_flat_f layout 3 blend 0 (vdef 3136 B, fdef 0 B, E-ABI)
+
+[   106.562] I gpu_matrix: flythrough_mid flat_frag pass 0 [HARDWARE]: gpu med 7.17 mean 7.17 p95 7.22 ms | scene med 8.81 ms | submit 1.46 ms | draws 248 tris 198826 prog 24 tex 0 skipped 0 | depth probe 0 | n 16
+[   106.563] I gpu_matrix: flythrough_mid flat_frag pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   106.563] I [gfx] vblank interval 1
+
+[   106.563] I [gfx] vblank interval 0
+
+[   106.566] I [gfx] dbg: flags 00000800 -> 00020000 (frame 5093)
+
+[   106.670] I [gfx] stats f5100: draws 243 tris 198826 prog 28 tex 234 ub 130 transl 10 skin 23 sky 13 pl 0 skip 2 submit 1.73 ms
+
+[   106.670] I [gfx] stats2 f5100: terrain draws 55 tex 138 | matblocks unique 789 refs 1879 cached 235 pages 16 | sort 733 us draw 991 us (7.09 us/draw) gpu 10.51 ms | matanim 2 evals 22 live
+
+[   106.694] I pos 19000 -30000 2500  cell 4,-8  free
+frame avg 16.59 ms  p99 18.81 ms  1%low 38.7 fps
+cells 9/64 ready  refs vis 27/114  draws 194 (terr 55 lod 32)
+res mesh 25525 KB  tex 41252 KB  terr 2695 KB  pending 0 inflight 0
+world upd 464 us  build 458 us  colcells 0
+trees 19 blk 1264 inst (-7 cells)  water 0  ep-hidden 0  grass 170 inst 3216 tris 2 chunks (1 far, -0) build max 8093 us
+time 12.00  weather 0000081a
+world 0000003c  static col 220 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  
+quest
+[   106.695] I prof: 5100 frames (window 600): avg 16.59 ms, median 16.68, p95 16.72, p99 18.81, 1% low 38.7 fps, hitches 496
+[   106.695] I prof:   zone frame_sim                last 3.183 ms
+[   106.695] I prof:   zone stream                   last 0.006 ms
+[   106.695] I prof:   zone game                     last 0.162 ms
+[   106.695] I prof:   zone env                      last 0.054 ms
+[   106.696] I prof:   zone residency                last 0.014 ms
+[   106.696] I prof:   zone world                    last 0.926 ms
+[   106.696] I prof:   zone grass                    last 0.017 ms
+[   106.696] I prof:   zone actors                   last 0.865 ms
+[   106.696] I prof:   zone items                    last 0.014 ms
+[   106.696] I prof:   zone combat                   last 1.050 ms
+[   106.697] I prof:   zone magic                    last 0.019 ms
+[   106.697] I prof:   zone audio                    last 0.041 ms
+[   106.697] I prof:   zone quest                    last 0.062 ms
+[   106.697] I prof:   zone gfx                      last 12.764 ms
+[   106.700] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 279 us
+[   106.715] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 17 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[   106.910] I gpu_matrix: flythrough_mid half_res_viewport pass 0 [HARDWARE]: gpu med 10.51 mean 10.51 p95 10.83 ms | scene med 12.41 ms | submit 1.73 ms | draws 243 tris 198826 prog 28 tex 234 skipped 0 | depth probe 0 | n 16
+[   106.910] I gpu_matrix: flythrough_mid half_res_viewport pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   106.910] I [gfx] vblank interval 1
+
+[   106.910] I [gfx] vblank interval 0
+
+[   106.914] I [gfx] dbg: flags 00020000 -> 00010000 (frame 5115)
+
+[   107.273] I gpu_matrix: flythrough_mid terrain_1layer pass 0 [HARDWARE]: gpu med 11.42 mean 11.43 p95 11.62 ms | scene med 13.24 ms | submit 1.65 ms | draws 243 tris 198826 prog 28 tex 106 skipped 0 | depth probe 0 | n 16
+[   107.274] I gpu_matrix: flythrough_mid terrain_1layer pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   107.274] I [gfx] vblank interval 1
+
+[   107.274] I [gfx] vblank interval 0
+
+[   107.277] I [gfx] dbg: flags 00010000 -> 00000004 (frame 5137)
+
+[   107.626] I gpu_matrix: flythrough_mid statics_off pass 0 [HARDWARE]: gpu med 11.09 mean 11.10 p95 11.18 ms | scene med 12.78 ms | submit 1.50 ms | draws 190 tris 165790 prog 19 tex 206 skipped 58 | depth probe 0 | n 16
+[   107.626] I gpu_matrix: flythrough_mid statics_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   107.626] I [gfx] vblank interval 1
+
+[   107.626] I [gfx] vblank interval 0
+
+[   107.629] I [gfx] dbg: flags 00000004 -> 00000008 (frame 5159)
+
+[   107.989] I gpu_matrix: flythrough_mid actors_off pass 0 [HARDWARE]: gpu med 11.50 mean 11.50 p95 11.66 ms | scene med 13.29 ms | submit 1.62 ms | draws 220 tris 183723 prog 20 tex 205 skipped 23 | depth probe 0 | n 16
+[   107.990] I gpu_matrix: flythrough_mid actors_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   107.990] I [gfx] vblank interval 1
+
+[   107.990] I [gfx] vblank interval 0
+
+[   107.993] I [gfx] dbg: flags 00000008 -> 00000010 (frame 5181)
+
+[   108.328] I gpu_matrix: flythrough_mid lod_off pass 0 [HARDWARE]: gpu med 10.37 mean 10.37 p95 10.43 ms | scene med 12.16 ms | submit 1.63 ms | draws 221 tris 85325 prog 27 tex 210 skipped 22 | depth probe 0 | n 16
+[   108.329] I gpu_matrix: flythrough_mid lod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   108.329] I [gfx] vblank interval 1
+
+[   108.329] I [gfx] vblank interval 0
+
+[   108.332] I [gfx] dbg: flags 00000010 -> 00000020 (frame 5203)
+
+[   108.686] I gpu_matrix: flythrough_mid treelod_off pass 0 [HARDWARE]: gpu med 11.22 mean 11.21 p95 11.29 ms | scene med 12.98 ms | submit 1.60 ms | draws 193 tris 196298 prog 27 tex 233 skipped 50 | depth probe 0 | n 16
+[   108.686] I gpu_matrix: flythrough_mid treelod_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   108.686] I [gfx] vblank interval 1
+
+[   108.686] I [gfx] vblank interval 0
+
+[   108.689] I [gfx] dbg: flags 00000020 -> 00000040 (frame 5225)
+
+[   109.062] I gpu_matrix: flythrough_mid grass_off pass 0 [HARDWARE]: gpu med 11.99 mean 12.01 p95 12.12 ms | scene med 13.88 ms | submit 1.68 ms | draws 229 tris 195610 prog 26 tex 229 skipped 14 | depth probe 0 | n 16
+[   109.062] I gpu_matrix: flythrough_mid grass_off pass 0: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   109.062] I [gfx] vblank interval 1
+
+[   109.063] I [gfx] vblank interval 0
+
+[   109.065] I [gfx] dbg: flags 00000040 -> 00000000 (frame 5247)
+
+[   109.115] I hud: 0 quads 0 rects 0 texts -> 0 draws, fill 0 px (0.0% of 960x544), build 1 us (max 74)
+[   109.441] I gpu_matrix: flythrough_mid baseline pass 1 [HARDWARE]: gpu med 12.11 mean 12.11 p95 12.22 ms | scene med 13.78 ms | submit 1.50 ms | draws 243 tris 198826 prog 28 tex 234 skipped 0 | depth probe 0 | n 16
+[   109.441] I gpu_matrix: flythrough_mid baseline pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   109.442] I [gfx] vblank interval 1
+
+[   109.442] I [gfx] vblank interval 0
+
+[   109.445] I [gfx] dbg: flags 00000000 -> 00000800 (frame 5269)
+
+[   109.706] I gpu_matrix: flythrough_mid flat_frag pass 1 [HARDWARE]: gpu med 7.17 mean 7.17 p95 7.24 ms | scene med 8.79 ms | submit 1.44 ms | draws 248 tris 198826 prog 24 tex 0 skipped 0 | depth probe 0 | n 16
+[   109.706] I gpu_matrix: flythrough_mid flat_frag pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   109.706] I [gfx] vblank interval 1
+
+[   109.707] I [gfx] vblank interval 0
+
+[   109.709] I [gfx] dbg: flags 00000800 -> 00020000 (frame 5291)
+
+[   110.051] I gpu_matrix: flythrough_mid half_res_viewport pass 1 [HARDWARE]: gpu med 10.48 mean 10.50 p95 10.75 ms | scene med 12.39 ms | submit 1.72 ms | draws 243 tris 198826 prog 28 tex 234 skipped 0 | depth probe 0 | n 16
+[   110.051] I gpu_matrix: flythrough_mid half_res_viewport pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   110.051] I [gfx] vblank interval 1
+
+[   110.051] I [gfx] vblank interval 0
+
+[   110.054] I [gfx] dbg: flags 00020000 -> 00010000 (frame 5313)
+
+[   110.414] I gpu_matrix: flythrough_mid terrain_1layer pass 1 [HARDWARE]: gpu med 11.43 mean 11.44 p95 11.48 ms | scene med 13.26 ms | submit 1.64 ms | draws 243 tris 198826 prog 28 tex 106 skipped 0 | depth probe 0 | n 16
+[   110.415] I gpu_matrix: flythrough_mid terrain_1layer pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   110.415] I [gfx] vblank interval 1
+
+[   110.415] I [gfx] vblank interval 0
+
+[   110.418] I [gfx] dbg: flags 00010000 -> 00000004 (frame 5335)
+
+[   110.768] I gpu_matrix: flythrough_mid statics_off pass 1 [HARDWARE]: gpu med 11.10 mean 11.12 p95 11.26 ms | scene med 12.76 ms | submit 1.50 ms | draws 190 tris 165790 prog 19 tex 206 skipped 58 | depth probe 0 | n 16
+[   110.768] I gpu_matrix: flythrough_mid statics_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   110.768] I [gfx] vblank interval 1
+
+[   110.768] I [gfx] vblank interval 0
+
+[   110.771] I [gfx] dbg: flags 00000004 -> 00000008 (frame 5357)
+
+[   111.131] I gpu_matrix: flythrough_mid actors_off pass 1 [HARDWARE]: gpu med 11.50 mean 11.50 p95 11.61 ms | scene med 13.29 ms | submit 1.62 ms | draws 220 tris 183723 prog 20 tex 205 skipped 23 | depth probe 0 | n 16
+[   111.131] I gpu_matrix: flythrough_mid actors_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   111.131] I [gfx] vblank interval 1
+
+[   111.131] I [gfx] vblank interval 0
+
+[   111.134] I [gfx] dbg: flags 00000008 -> 00000010 (frame 5379)
+
+[   111.450] I [gfx] stats f5400: draws 221 tris 85325 prog 27 tex 210 ub 108 transl 10 skin 23 sky 13 pl 0 skip 2 submit 1.60 ms
+
+[   111.450] I [gfx] stats2 f5400: terrain draws 55 tex 138 | matblocks unique 789 refs 1879 cached 235 pages 16 | sort 715 us draw 881 us (7.22 us/draw) gpu 10.41 ms | matanim 2 evals 22 live
+
+[   111.454] I [gfx] audit: textures 501 (no mips 0, partial chain 0, in main 0: 0 KB) | meshes 369 (in main 0: 0 KB) | terrain 104 (in main 0) | synthetic 46
+
+[   111.454] I [gfx] audit: GPU KB used 86265/126976 (CDRAM 76421/94208 peak 91982 largest free 6925, main 9844/32768 peak 9844 largest free 22924): tex 40937+0 mesh 25355+0 terrain 2600+0 synth 562 display 6120 rings 5248 depth 2040 frame ring 768 patcher 256 matpages 128 pending free 0 other 719 (cdram+main)
+
+[   111.454] I [gfx] audit: T-VMEM CDRAM2 1784/12288 KB, UI images 1532 KB (main), frame ring peak 163/256 KB per frame, frame ring failures 0, OS free CDRAM after init 4096 KB
+
+[   111.454] I [gfx] audit: 1 scene/frame, depth S8D24 tiled force store 0 load 0 (memory only touched on partial renders), colour A8B8G8R8 32 bpp, parameter buffer 16384 KB, vblank 0
+
+[   111.475] I gpu_matrix: flythrough_mid lod_off pass 1 [HARDWARE]: gpu med 10.40 mean 10.38 p95 10.44 ms | scene med 12.20 ms | submit 1.65 ms | draws 221 tris 85325 prog 27 tex 210 skipped 22 | depth probe 0 | n 16
+[   111.476] I gpu_matrix: flythrough_mid lod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   111.476] I [gfx] vblank interval 1
+
+[   111.476] I [gfx] vblank interval 0
+
+[   111.477] I pos 19000 -30000 2500  cell 4,-8  free
+frame avg 16.21 ms  p99 23.69 ms  1%low 36.4 fps
+cells 9/64 ready  refs vis 27/114  draws 194 (terr 55 lod 32)
+res mesh 25525 KB  tex 41252 KB  terr 2695 KB  pending 0 inflight 0
+world upd 539 us  build 494 us  colcells 0
+trees 19 blk 1264 inst (-7 cells)  water 0  ep-hidden 0  grass 170 inst 3216 tris 2 chunks (1 far, -0) build max 8093 us
+time 12.00  weather 0000081a
+world 0000003c  static col 220 inst (0 pend)  plights 0  rooms 0/0 (-0 refs)  
+quest
+[   111.477] I prof: 5400 frames (window 600): avg 16.21 ms, median 16.61, p95 19.51, p99 23.69, 1% low 36.4 fps, hitches 497
+[   111.477] I prof:   zone frame_sim                last 3.657 ms
+[   111.477] I prof:   zone stream                   last 0.007 ms
+[   111.477] I prof:   zone game                     last 0.193 ms
+[   111.478] I prof:   zone env                      last 0.060 ms
+[   111.478] I prof:   zone residency                last 0.017 ms
+[   111.478] I prof:   zone world                    last 1.038 ms
+[   111.478] I prof:   zone grass                    last 0.020 ms
+[   111.478] I prof:   zone actors                   last 1.010 ms
+[   111.478] I prof:   zone items                    last 0.017 ms
+[   111.479] I prof:   zone combat                   last 1.101 ms
+[   111.479] I prof:   zone magic                    last 0.026 ms
+[   111.479] I prof:   zone audio                    last 0.058 ms
+[   111.479] I prof:   zone quest                    last 0.171 ms
+[   111.479] I prof:   zone gfx                      last 17.888 ms
+[   111.482] I actor: frame 5401 loc 0000003c/00000000 hour 12.0 active 3 (0 scheduled of 731) visible 0 animated 0 meshes 3 ready 0 pending 0 failed, update 884 us (sim 77) anim 0 us (335513 ns/actor) | quest walks 0, snaps 0 unseen 0 seen
+[   111.483] I combat: hp 100 mp 100 sp 100  action 0 drawn 0 | npcs 0 hostile 0 hits 0 kills 0 | body 7/7 meshes ready, 27 draws, update 300 us
+[   111.483] I [gfx] dbg: flags 00000010 -> 00000020 (frame 5401)
+
+[   111.499] I magic: L - R - st 0/0 shout cd 0.0 | casts 0 fizz 0 proj 0 hit 0 wave 0 | active 0 live 0 | dmg 0 heal 0 | frame 19 us max 95, busy 0 frames avg 0.0 us | fx draws 0 tris 0 px 0 (-0), peak 0/0/0 | lights 0 (max 0) light 0 s | snd 0 (-0)
+[   111.837] I gpu_matrix: flythrough_mid treelod_off pass 1 [HARDWARE]: gpu med 11.18 mean 11.17 p95 11.27 ms | scene med 12.98 ms | submit 1.61 ms | draws 193 tris 196298 prog 27 tex 233 skipped 50 | depth probe 0 | n 16
+[   111.838] I gpu_matrix: flythrough_mid treelod_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   111.838] I [gfx] vblank interval 1
+
+[   111.838] I [gfx] vblank interval 0
+
+[   111.841] I [gfx] dbg: flags 00000020 -> 00000040 (frame 5423)
+
+[   112.214] I gpu_matrix: flythrough_mid grass_off pass 1 [HARDWARE]: gpu med 12.03 mean 12.03 p95 12.18 ms | scene med 13.91 ms | submit 1.68 ms | draws 229 tris 195610 prog 26 tex 229 skipped 14 | depth probe 0 | n 16
+[   112.214] I gpu_matrix: flythrough_mid grass_off pass 1: T-D1 extra draws 0 | split verts 0 shared 0 | lod-block level draws 19 tris saved 33512 | T-ALPHA depth draws 0 colour draws 0 nm far draws 11 at-solid draws 0
+[   112.215] I [gfx] gpu timing: off (period 0 frames)
+
+[   112.215] I [gfx] vblank interval 1
+
+[   112.239] I gpu_matrix: done (72 rows, 105 s) -> gpu_matrix.csv, gpu_matrix_meta.json
+[   112.265] I auto: all benchmarks finished -> run_done.txt, exiting
