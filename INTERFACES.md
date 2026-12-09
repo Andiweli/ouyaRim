@@ -1758,4 +1758,4 @@ named new field/flag rather than changing existing layouts.
   - GPU matrix variant `particles_off` (positive = what the particle systems cost at the pose). Capture mode:
     `capture.txt` takes optional `cell=CELL` / `world=WRLD` tokens and travels there first.
   - Route CSV (additive): `particles_ms`, `ptc_emitters`, `ptc_visible`, `ptc_live`, `ptc_drawn`, `ptc_draws` and
-    `ptc_est_px`.
+    `ptc_est_px`, plus the Vita renderer counts `ptc_gfx_draws` (instanced draws submitted) and `ptc_ring_fail`.
