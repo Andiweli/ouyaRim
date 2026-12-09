@@ -675,7 +675,20 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         }
         if (!cur.idx.empty()) subs.push_back(std::move(cur));
     }
+    auto weld = [&](Sub &s) {  // T-E6: merge byte-identical vertices (V is 16 floats, no padding): lossless
+        std::vector<u32> remap(s.verts.size());
+        size_t u = meshopt_generateVertexRemap(remap.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(),
+                                               sizeof(V));
+        if (u < s.verts.size()) {
+            std::vector<V> wv(u);
+            meshopt_remapVertexBuffer(wv.data(), s.verts.data(), s.verts.size(), sizeof(V), remap.data());
+            meshopt_remapIndexBuffer(s.idx.data(), s.idx.data(), s.idx.size(), remap.data());
+            st.weld_removed += (u32)(s.verts.size() - u);
+            s.verts.swap(wv);
+        }
+    };
     for (Sub &s : subs) {
+        if (opt.weld && opt.optimize) weld(s);  // before the UV shifts: split islands that share vertices stay one component
         // Re-centre UVs by an integer (lossless under wrap) to keep half-float precision, per connected component and
         // around the MEDIAN: vanilla meshes carry single garbage vertices (wrguardhouse01: u = -132282, wrjorvaskr01:
         // -926..398), and the middle of such a submesh-wide range moved every good vertex to a place where a half
@@ -718,18 +731,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             st.acmr_after_sum += before.acmr * (s.idx.size() / 3);
             continue;
         }
-        if (opt.weld) {  // T-E6: merge byte-identical vertices (V is 16 floats, no padding): lossless
-            std::vector<u32> remap(s.verts.size());
-            size_t u = meshopt_generateVertexRemap(remap.data(), s.idx.data(), s.idx.size(), s.verts.data(), s.verts.size(),
-                                                   sizeof(V));
-            if (u < s.verts.size()) {
-                std::vector<V> wv(u);
-                meshopt_remapVertexBuffer(wv.data(), s.verts.data(), s.verts.size(), sizeof(V), remap.data());
-                meshopt_remapIndexBuffer(s.idx.data(), s.idx.data(), s.idx.size(), remap.data());
-                st.weld_removed += (u32)(s.verts.size() - u);
-                s.verts.swap(wv);
-            }
-        }
+        if (opt.weld) weld(s);
         std::vector<u32> tmp(s.idx.size());
         meshopt_optimizeVertexCache(tmp.data(), s.idx.data(), s.idx.size(), s.verts.size());
         if (opt.overdraw)
