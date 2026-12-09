@@ -66,7 +66,7 @@ typedef struct OskGov {
 
 /* Defaults: 30 fps (33.3 ms) target; the budget is in model ms (the model runs ~4.5 ms high on HARDWARE, see budget_ms). */
 static inline void osk_gov_defaults(OskGovConfig *c) {
-    c->budget_ms = 36.0f; /* 2026-12-09 T-FADERANGE: 36 (quality.c m1). Before: HARDWARE A/B d609c03 (1533..1556): the model over-predicts the GPU by ~4.5 ms on today's
+    c->budget_ms = 35.0f; /* 2026-12-09: 35 (quality.c m1, HARDWARE main_gov35). Before: HARDWARE A/B d609c03 (1533..1556): the model over-predicts the GPU by ~4.5 ms on today's
                            * submit path; 38 / 8 / x2 is the loosest setting with 0 hitches on all 7 routes (40 / 6 / x1.5:
                            * flythrough 41 hitches; off: 3 routes hitch), culling 40-80% fewer draws than 34 / 12 / x4 (pop-in) */
     c->base_ms = 7.2f;

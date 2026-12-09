@@ -5011,3 +5011,23 @@ All runs: 7 default routes, m1, GPU sampling off (`gfx_gpu_timing=99999`).
 
 - Decision: m1 gov_budget_ms 38 → 36 (osk_gov_defaults too).
 - Against the fade-off baseline (31 hitches over the 7 routes), budget 36 has 5.
+
+## 2026-12-09 — HARDWARE: T-BLOTCH confirmed; approach hitches from the new quest scene; governor budget 35
+**T-BLOTCH (f747692, `blotchfix_matrix`):** at both Whiterun poses the normal render now matches `lod_off`, so the
+dark patches are gone. On whiterun_city, lod_cells_streaming went from 10–11 to 0.0 and lod_cells_covered to 15.9.
+
+**Approach regression (f747692 `main_routes`):** riverwood_approach had 75 hitches, all GPU-bound, on frames 556–660.
+- The draws, tris, lights, LOD state and particle counts were the same as in fr_gov36, which had 0 hitches.
+- The divergence starts at the start of the scene 0006C9C7 (WIChangeLocation02). T-QUEST3's story-manager fix now
+  starts that quest.
+- Sampled GPU time went from 24.9 to 31.9 ms in that section (`appr_gputime`), right at the 33.3 ms edge.
+- New `gfx_dbg_flags.txt` (whole-run debug flags): skinned actors off (8), blended off (200) or particles.txt 0 each
+  give 0 hitches. No single feature is broken; the scene's NPC and the particles push a frame that was already at
+  its limit over the edge.
+- Particles and skinned costs are not in the governor's draws/tris model.
+
+**Governor budget 35 (9ed5a7d `main_gov35`, quality `m1 gov=35`):**
+- Hitches over the 7 routes: approach 75 → 0, city 2, flythrough 1, others 0, so 3 in total.
+- Draws change by at most −19 (the bridge), tris by up to −51k peak; the governor uses its LOD lever more.
+- Decision: m1 budget 36 → 35. Follow-up: add particle fill and skinned-draw terms to the governor model so it sees
+  these costs directly.

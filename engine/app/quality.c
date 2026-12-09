@@ -42,7 +42,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->nm_lod_px = 0.f;
     q->at_solid = 2;        /* main default since 21c5a8c (HARDWARE A/B: cost-neutral, normal maps back) */
     q->at_order = 1;
-    q->gov_budget_ms = 36.f; /* HARDWARE 2026-12-09 (7281dc5, fade range on): 38 -> bridge 48 ms (LOD x1 never engaged), 37 -> 8 hitches, 36 -> 5 hitches / 7 routes; was 38 (1533..1556, 8 px / LOD x2) */
+    q->gov_budget_ms = 35.f; /* HARDWARE 2026-12-09: 36 -> approach 75 hitches once T-QUEST3 starts the WIChangeLocation02 scene (NPC + particles at the 33.3 ms edge; actors/blended/particles off each -> 0), 35 -> 3 hitches / 7 routes (9ed5a7d main_gov35). Earlier (7281dc5, fade range on): 38 -> bridge 48 ms (LOD x1 never engaged), 37 -> 8 hitches, 36 -> 5 hitches / 7 routes; was 38 (1533..1556, 8 px / LOD x2) */
     q->gov_base_ms = 7.2f;
     q->gov_max_px = 8.f;
     q->gov_lod_max = 2.f;
