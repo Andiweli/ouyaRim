@@ -3692,3 +3692,39 @@ In the same no-sampling run, the six original routes again had 100% of frames at
 
   - The route summaries' `quality` block holds GPU p95 vs budget and, for m2, the 2-frame pair p95.
   - The m3 shots also check the 640x368 geometry: are the panel's x and y scaled equally?
+
+## 2026-12-09 — HARDWARE: whole-game open-world routes (m1) and native-resolution m2 / m3 (e982e56, GPU sampling ON)
+- **Hypothesis.**
+  - The whole-game data set (`ux0:data/opensk_full`, 3.9 GB) runs the open-world routes (`bench/routes_full`) at
+    M1 with no allocation failures.
+  - At native 960x544, m2 and m3 reach their pacing on triangle, draw and LOD levers alone.
+- **Method.** `vita_auto.sh` default GPU sampling (period 1800; sampled frames run about 100 ms and trail hitches).
+  Runs:
+  - `engine_20261209_1459_e982e56_full_routes`
+  - `engine_20261209_1503_e982e56_m2_native`
+  - `engine_20261209_1507_e982e56_m3_native`
+- **Measurement.** Frame avg / p50 / p95 in ms; hitches; CPU avg in ms.
+
+  | route | m1 (full data) | m2 native | m3 native |
+  |---|---|---|---|
+  | solitude_approach | 33.90 / 33.37 / 33.43, 31 h, cpu 12.3 | | |
+  | eastmarch_gallop | 33.92 / 33.37 / 33.41, 33 h, cpu 12.6 | | |
+  | riften_city_flyover | 34.08 / 33.37 / 33.43, 28 h, cpu 11.0 | | |
+  | riverwood_approach | | 26.72 / 27.43 / 39.60, 42 h | 18.25 / 16.68 / 33.36, 87 h |
+  | riverwood_bridge_idle | | 26.70 / 32.77 / 43.58, 40 h | 17.80 / 16.68 / 28.72, 114 h |
+  | riverwood_interior | | 25.60 / 33.33 / 33.41, 20 h | 17.14 / 16.68 / 22.29, 48 h |
+  | riverwood_walk | | 26.26 / 23.00 / 35.83, 30 h | 17.46 / 16.68 / 17.20, 30 h |
+  | riverwood_whiterun_flythrough | | 26.48 / 22.82 / 36.57, 59 h | 18.02 / 16.68 / 33.33, 92 h |
+  | whiterun_city | | 26.77 / 26.38 / 43.75, 56 h | 19.70 / 16.68 / 33.39, 208 h |
+  | whiterun_plains_vista | | 26.14 / 31.21 / 44.66, 31 h | 17.24 / 16.68 / 17.23, 40 h |
+
+  - Full data: 0 GPU allocation failures on all 3 routes; 11 late frames on solitude_approach; a few
+    `res: ... not found in any pak` warnings (3 keys).
+- **Decision.**
+  - Open world: the whole-game data streams and renders on HARDWARE. M1 pacing on these routes needs the sampling-off
+    rerun, because sampling alone produces about 30 hitches per route (the same pattern as the slice before 152559b).
+  - m2 (25 ms) misses by about 1.5 ms avg. Its p50 / p95 show missed alternating-vblank slots.
+  - m3 is close on the average: walk and vista hold 16.7 ms at p95. City, bridge and flythrough drop to 33 ms frames.
+  - Next:
+    - sampling-off reruns on the audit-fix build (27f9cda / fd00261);
+    - then GPU levers at native resolution (LOD cost: `lod_off` −4.6 ms on the bridge; point lights in interiors).
