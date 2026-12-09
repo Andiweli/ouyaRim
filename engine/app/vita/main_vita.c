@@ -583,8 +583,10 @@ static int shot_frame_due(u32 frame) {
 
 static void auto_run_check(OskRouteState route, int gm) {
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on)) return;
     if (AUTO.intro && !AUTO.intro_done) return;
+    /* capture mode is finished once streaming settled and the last screenshot frame has passed */
+    if (CAP.on && !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0])) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
     if (AUTO.had_route && !AUTO.routes_done) return;
     if (gm && !osk_gpu_matrix_done()) return;
@@ -592,8 +594,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     AUTO.done = 1;
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");

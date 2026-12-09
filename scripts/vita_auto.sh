@@ -175,9 +175,9 @@ if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/
 ftp_put_text "$R/autoexit.txt" "1"
 if [ "$mute" = 1 ]; then ftp_put_text "$R/mute.txt" "1"; else ftp_rm "$R/mute.txt"; fi
 for kv in ${extra[@]+"${extra[@]}"}; do ftp_put_text "$R/${kv%%=*}" "${kv#*=}"; log "trigger ${kv%%=*} = '${kv#*=}'"; done
-# intro.txt / autoracemenu.txt triggers are benchmarks of their own (run_done.txt after them)
+# intro.txt / autoracemenu.txt / capture.txt triggers are benchmarks of their own (run_done.txt after them)
 self_ending=0
-for kv in ${extra[@]+"${extra[@]}"}; do case "${kv%%=*}" in intro.txt|autoracemenu.txt) self_ending=1 ;; esac; done
+for kv in ${extra[@]+"${extra[@]}"}; do case "${kv%%=*}" in intro.txt|autoracemenu.txt|capture.txt) self_ending=1 ;; esac; done
 if [ "$routes" != 1 ] && [ "$matrix" != 1 ] && [ "$self_ending" != 1 ]; then
   for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
   die "nothing to run (--no-routes and --no-matrix without an intro.txt / autoracemenu.txt trigger)"
