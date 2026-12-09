@@ -2189,9 +2189,10 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor)) return 0;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (ct && *ct == OSK_PLAYER_REF) return 1; /* StartCombat(player) from a script */
-    u32 base = npc ? npc : osk_q_ref_base(qs, actor);
-    const OskRecNpc *nf = osk_q_npc_part(qs, base, OSK_TPL_FACTIONS);
-    const OskRecNpc *na = osk_q_npc_part(qs, base, OSK_TPL_AI_DATA);
+    /* T-QUEST6: without the app's pick, a levelled template chain resolves through osk_q_actor_npc_part (Sahloknir:
+     * MQ106Dragon -> lvlDragon -> LCharDragonAny ended on an NPC_ with no factions, so it never fought) */
+    const OskRecNpc *nf = npc ? osk_q_npc_part(qs, npc, OSK_TPL_FACTIONS) : osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
+    const OskRecNpc *na = npc ? osk_q_npc_part(qs, npc, OSK_TPL_AI_DATA) : osk_q_actor_npc_part(qs, actor, OSK_TPL_AI_DATA);
     if (!nf || !na) return 0;
     f32 ag = npc ? (f32)na->ai[0] : osk_q_av_get(qs, actor, OSK_AV_AGGRESSION);
     int territorial = ag < 0.5f && (na->ai[6] & 1) && na->ai[1] >= 3;

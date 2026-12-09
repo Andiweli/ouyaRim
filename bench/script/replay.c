@@ -887,10 +887,11 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                  nt ? (unsigned)tg[0].container : 0u, (unsigned)g_bot.last_act, (unsigned)g_bot.fight);
     }
     f32 seat[3];
-    /* T-QUEST6: a walk to a speaker while scripts keep the player's movement off (a scene that never handed them back)
-     * still times out, or the stall check (which waits on the approach) never runs again */
+    /* T-QUEST6: no walk to a speaker while scripts keep the player's movement off (seated at the MQ302 council, or a
+     * scene that never handed the controls back): the player talks from where it is, or the stall check (which waits
+     * on the approach) never runs again */
     if (g_bot.approach && (osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT) && !osk_quest_player_ai_driven(qs) &&
-        (g_bot.app_t += dt) > (g_walk_all ? 1800.f : 600.f)) {
+        (g_bot.app_t += dt) > 5.f) {
         OSK_LOGI("replay bot: does not get to %08x (%.0f s, movement disabled); talks from here", (unsigned)g_bot.approach,
                  (double)g_bot.app_t);
         g_bot.approach = 0;

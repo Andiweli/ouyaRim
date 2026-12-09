@@ -226,7 +226,7 @@ static void test_actions(void) {
     CHECK(osk_skill_action_base(&u, OSK_SKA_SNEAK_ATTACK, 0.f, &b) == SNEAK && b == 30.f);
     CHECK(osk_skill_action_base(&u, OSK_SKA_SNEAK_UNSEEN, 4.f, &b) == SNEAK && b == 2.5f);
     CHECK(osk_skill_action_base(&u, OSK_SKA_ARCHERY_HIT, 12.f, &b) == ARCH && b == 12.f);
-    CHECK(osk_skill_action_base(&u, OSK_SKA_SMITH_TEMPER, 10.f, &b) == SMITH && b == 20.f);
+    CHECK(osk_skill_action_base(&u, OSK_SKA_SMITH_TEMPER, 10.f, &b) == SMITH && b == 10.f);
     CHECK(osk_skill_action_base(&u, OSK_SKA_ALCHEMY_CREATE, 40.f, &b) == ALCH && b == 40.f);
     CHECK(osk_skill_action_base(&u, OSK_SKA_DISENCHANT, 400.f, &b) == ENCH && b == 1.f);
     CHECK(osk_skill_action_base(&u, OSK_SKA_BARTER, 100.f, &b) == SPEECH && b == 100.f);
@@ -246,8 +246,8 @@ static void test_actions(void) {
     /* alchemy: a 40-gold potion = 40 * 0.75 = 30 XP; barter of 100 gold = 36 Speech XP */
     CHECK_NEAR(osk_skills_action(&s, &u, OSK_SKA_ALCHEMY_CREATE, 40.f), 30.f, 1e-3);
     CHECK_NEAR(osk_skills_action(&s, &u, OSK_SKA_BARTER, 100.f), 36.f, 1e-3);
-    /* Smithing AVSK use mult is 160 (Skyrim.esm), not 1 */
-    CHECK_NEAR(c[SMITH].use_mult, 160.f, 1e-6);
+    /* Smithing AVSK use mult: Skyrim.esm says 160, Update.esm overrides it to 1 (the converted value) */
+    CHECK_NEAR(c[SMITH].use_mult, 1.f, 1e-6);
 }
 
 int main(void) {

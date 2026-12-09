@@ -632,7 +632,7 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
     if (v) { memcpy(&f, v, 4); return f; }
     /* T-QUEST5: AI values come from the "use AI data" template, stats and skills from "use stats" */
-    const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, actor), av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
+    const OskRecNpc *n = osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
     osk_q_av_record_default(n, av, &f);
     return f;
 }
@@ -732,7 +732,7 @@ static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
         const OskRecRefLoc *l = actor == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, actor);
         if (!l || (l->flags & OSK_REFL_ACTOR)) return 0;
     }
-    const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, actor), OSK_TPL_FACTIONS); /* T-QUEST5: "use factions" */
+    const OskRecNpc *n = osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS); /* T-QUEST5: "use factions" */
     if (n) {
         const u32 *e = osk_q_list(qs->t.npc, n->factions, 2);
         for (u32 i = 0; i < n->factions.count; i++) if (e[2 * i] == faction) return (s32)e[2 * i + 1];
@@ -753,6 +753,17 @@ u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag) {
 const OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag) {
     base = osk_q_npc_part_form(qs, base, tpl_flag);
     return base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+}
+const OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag) {
+    u32 base = osk_q_ref_base(qs, actor);
+    const OskRecNpc *n = osk_q_npc_part(qs, base, tpl_flag);
+    int lvl = n ? n->template_form && (n->template_flags & tpl_flag) && !osk_rec_find(qs->t.npc, n->template_form) : base != 0;
+    if (lvl && actor != OSK_PLAYER_REF && qs->wf.actor_traits_npc) {
+        u32 pk = qs->wf.actor_traits_npc(qs->wf.user, actor);
+        const OskRecNpc *p = pk && pk != base ? osk_q_npc_part(qs, pk, tpl_flag) : NULL;
+        if (p) return p;
+    }
+    return n;
 }
 static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);

@@ -10,10 +10,11 @@ static int bad(int k) { return k < 0 || k >= OSK_SKILL_COUNT; }
 static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 void osk_skills_defaults(OskSkillCurve curve[OSK_SKILL_COUNT], OskSkillGmst *g) {
-    /* AVSK of Skyrim.esm (osk-records 'AVIF' report; matches UESP Skyrim:Adept): use mult, use offset, improve mult,
-     * improve offset, skill order One-Handed .. Enchanting */
+    /* AVSK of Skyrim.esm + Update.esm (osk-records 'AVIF' report; matches UESP Skyrim:Adept; Update.esm sets the
+     * Smithing use mult to 1, Skyrim.esm has 160): use mult, use offset, improve mult, improve offset, skill order
+     * One-Handed .. Enchanting */
     static const f32 k[OSK_SKILL_COUNT][4] = {
-        {6.3f, 0, 2, 0},     {5.95f, 0, 2, 0},     {9.3f, 0, 2, 0},     {8.1f, 0, 2, 0},     {160, 0, .25f, 300},
+        {6.3f, 0, 2, 0},     {5.95f, 0, 2, 0},     {9.3f, 0, 2, 0},     {8.1f, 0, 2, 0},     {1, 0, .25f, 300},
         {3.8f, 0, 2, 0},     {4, 0, 2, 0},         {8.1f, 0, .25f, 250}, {45, 10, .25f, 300}, {11.25f, 0, .5f, 120},
         {.75f, 0, 1.6f, 65}, {.36f, 0, 2, 0},      {3, 0, 2, 0},        {2.1f, 0, 2, 0},     {1.35f, 0, 2, 0},
         {4.6f, 0, 2, 0},     {2, 0, 2, 0},         {900, 0, 1, 170},
@@ -141,7 +142,7 @@ void osk_skill_usage_defaults(OskSkillUsage *u) {
     u->lockpick_broken = 0.25f;
     u->sneak_attack = 30.f;
     u->sneak_per_second = 0.625f;
-    u->tempering_mult = 2.f;
+    u->tempering_mult = 1.f; /* Update.esm (Skyrim.esm: 2) */
     u->disenchant = 0.0025f;
     u->recharge_mult = 0.0002f;
 }

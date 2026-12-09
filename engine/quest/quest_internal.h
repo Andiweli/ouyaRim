@@ -333,6 +333,10 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 #define OSK_TPL_AI_DATA 0x10u
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
 const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);
+/* T-QUEST6: same for a reference: when the walk ends on a levelled list (MQ106Dragon -> lvlDragon -> LCharDragonAny) or
+ * the base is one, the NPC_ the game resolved for the ref (world fns actor_traits_npc: the app's levelled pick, the
+ * converter's LVLN pick in the replay) gives the part. */
+const struct OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag);
 u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag); /* the same, as a form id (base if none) */
 #define OSK_TPL_SCRIPT 0x200u
 /* Fills a condition / find-matching / from-event alias; returns the form or 0. */

@@ -91,14 +91,14 @@ f32 osk_skills_level_xp_needed(const OskPlayerSkills *s);
  * XP gained (0 at 100 or for a bad skill). Fires on_event per increase. */
 f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp);
 /* ---- T-QUEST6: skill-use actions. Each action names its skill and Skyrim's base XP rule; the use mult / offset of
- * the skill's AVSK (records) then apply as in osk_skills_use. Base values are the Skyrim.esm GMSTs (loaded from
+ * the skill's AVSK (records) then apply as in osk_skills_use. Base values are the Skyrim.esm / Update.esm GMSTs (loaded from
  * records by the app; osk_skill_usage_defaults holds the same values for runs without the table). */
 typedef struct OskSkillUsage {
     f32 lockpick[5];      /* fSkillUsageLockPickVeryEasy / Easy / Average / Hard / VeryHard: 2 3 5 8 13 */
     f32 lockpick_broken;  /* fSkillUsageLockPickBroken 0.25 */
     f32 sneak_attack;     /* fSneakAttackSkillUsageMelee 30 (Skyrim.esm has no ranged GMST: arrows use it too) */
     f32 sneak_per_second; /* fSkillUsageSneakPerSecond 0.625 */
-    f32 tempering_mult;   /* fTemperingSkillUseMult 2 */
+    f32 tempering_mult;   /* fTemperingSkillUseMult 1 (Update.esm; Skyrim.esm 2) */
     f32 disenchant;       /* fDisenchantSkillUse 0.0025 */
     f32 recharge_mult;    /* fSkillUsageRechargeMult 0.0002 */
 } OskSkillUsage;
