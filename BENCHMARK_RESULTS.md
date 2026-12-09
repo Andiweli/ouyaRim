@@ -2829,9 +2829,9 @@ scratch worktree only).
   |---|---|---|
   | Whiterun `24230 -9340 -3000 -69 0 12 12F89` SkyrimCloudy | dark grey column rising from the horizon left of the shrine, smeared band beside it (= the lead's T-GLITCH artefact) | no column; cumulus field over the whole sky, a horizon bank behind the mountains, blue gaps (Skyrim's cloudy day) |
   | same pose, `... 12 81A` SkyrimClear | streaky planar cirrus, no seam in this heading | thin wispy cirrus up high + soft horizon clouds, mostly blue |
-  | same pose, `... 12 C821F` SkyrimOvercastRain | (see below) | a dark, solid storm ceiling down to the horizon |
-  | same pose, `... 19 81A` SkyrimClear dusk | (see below) | (see below) |
-  | Riverwood `17500 -50500 1400 45 20 12 81A` clear, looking up | (see below) | (see below) |
+  | same pose, `... 12 C821F` SkyrimOvercastRain | a dark vertical column on the left (the same v-seam), light streaky sky around it | no column; a dark, even storm ceiling down to the horizon |
+  | same pose, `... 19 81A` SkyrimClear dusk | red-lit planar cirrus over the whole sky | sun disc visible; sky mostly clear and darker; sparse blue-grey clouds near the horizon, little red tint (open: not yet compared against the original game's sunset look) |
+  | Riverwood `17500 -50500 1400 45 20 12 81A` clear, looking up | blue sky with clouds through the canopy | almost the same; cloud shapes differ slightly, no artefacts |
   The gfx stats line shows `sky 13` draws for SkyrimClear (dome + 12 layers) and `sky 9` for SkyrimCloudy (dome + 8)
   in the after runs, and `sky 1` before. Shots are kept out of the repo (game content).
 - **Measurement: layer counts and coverage (PREDICTED, geometric, `~/OpenSK-Vita-data-sky/sky_report.txt`).**
