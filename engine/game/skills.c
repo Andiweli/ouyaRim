@@ -1,0 +1,216 @@
+/* Player skills (T-SKILLS). See skills.h. */
+#include "game/skills.h"
+
+#include <math.h>
+#include <string.h>
+
+OSK_STATIC_ASSERT(sizeof(OskSkillsSave) == 264, "OskSkillsSave size");
+
+static int bad(int k) { return k < 0 || k >= OSK_SKILL_COUNT; }
+static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+void osk_skills_defaults(OskSkillCurve curve[OSK_SKILL_COUNT], OskSkillGmst *g) {
+    /* AVSK of Skyrim.esm (osk-records 'AVIF' report; matches UESP Skyrim:Adept): use mult, use offset, improve mult,
+     * improve offset, skill order One-Handed .. Enchanting */
+    static const f32 k[OSK_SKILL_COUNT][4] = {
+        {6.3f, 0, 2, 0},     {5.95f, 0, 2, 0},     {9.3f, 0, 2, 0},     {8.1f, 0, 2, 0},     {1, 0, .25f, 300},
+        {3.8f, 0, 2, 0},     {4, 0, 2, 0},         {8.1f, 0, .25f, 250}, {45, 10, .25f, 300}, {11.25f, 0, .5f, 120},
+        {.75f, 0, 1.6f, 65}, {.36f, 0, 2, 0},      {3, 0, 2, 0},        {2.1f, 0, 2, 0},     {1.35f, 0, 2, 0},
+        {4.6f, 0, 2, 0},     {2, 0, 2, 0},         {900, 0, 1, 170},
+    };
+    if (curve)
+        for (int i = 0; i < OSK_SKILL_COUNT; i++) {
+            curve[i].use_mult = k[i][0];
+            curve[i].use_offset = k[i][1];
+            curve[i].improve_mult = k[i][2];
+            curve[i].improve_offset = k[i][3];
+        }
+    if (g) {
+        g->use_curve = 1.95f;
+        g->level_up_base = 75.f;
+        g->level_up_mult = 25.f;
+        g->xp_per_rank = 1.f;
+    }
+}
+
+void osk_skills_init(OskPlayerSkills *s) {
+    memset(s, 0, sizeof *s);
+    osk_skills_defaults(s->curve, &s->g);
+    osk_skills_new_character(s, 0, NULL);
+}
+
+void osk_skills_race_boosts(const u8 race_skill_boosts[14], u8 out[OSK_SKILL_COUNT]) {
+    memset(out, 0, OSK_SKILL_COUNT);
+    if (!race_skill_boosts) return;
+    for (int i = 0; i < 7; i++) {
+        int av = race_skill_boosts[i * 2];
+        if (osk_av_is_skill(av)) out[av - OSK_AV_FIRST_SKILL] = (u8)(out[av - OSK_AV_FIRST_SKILL] + race_skill_boosts[i * 2 + 1]);
+    }
+}
+
+void osk_skills_new_character(OskPlayerSkills *s, u32 race, const u8 boost[OSK_SKILL_COUNT]) {
+    for (int i = 0; i < OSK_SKILL_COUNT; i++) {
+        s->boost[i] = boost ? boost[i] : 0;
+        s->base[i] = clampf(OSK_SKILL_START + (f32)s->boost[i], 0.f, OSK_SKILL_MAX);
+        s->mod[i] = 0.f;
+        s->xp[i] = 0.f;
+    }
+    s->race = race;
+    s->level = 1;
+    s->level_xp = 0.f;
+    s->uses = s->skill_ups = s->level_ups = 0;
+    s->rev++;
+}
+
+void osk_skills_set_race(OskPlayerSkills *s, u32 race, const u8 boost[OSK_SKILL_COUNT]) {
+    for (int i = 0; i < OSK_SKILL_COUNT; i++) {
+        u8 nb = boost ? boost[i] : 0;
+        s->base[i] = clampf(s->base[i] + (f32)nb - (f32)s->boost[i], 0.f, OSK_SKILL_MAX);
+        s->boost[i] = nb;
+    }
+    s->race = race;
+    s->rev++;
+}
+
+f32 osk_skill_xp_for_level(const OskSkillCurve *c, f32 level, f32 use_curve) {
+    if (level < 1.f) level = 1.f;
+    return c->improve_mult * powf(level, use_curve) + c->improve_offset;
+}
+
+f32 osk_skills_char_xp_for_level(const OskSkillGmst *g, u32 level) {
+    return g->level_up_base + (f32)(level ? level : 1) * g->level_up_mult;
+}
+
+f32 osk_skills_xp_needed(const OskPlayerSkills *s, int skill) {
+    if (bad(skill)) return 0.f;
+    return osk_skill_xp_for_level(&s->curve[skill], floorf(s->base[skill]), s->g.use_curve);
+}
+
+f32 osk_skills_level_xp_needed(const OskPlayerSkills *s) { return osk_skills_char_xp_for_level(&s->g, s->level); }
+
+/* One skill level gained: base + 1, character XP, character levels, event. */
+static void skill_up(OskPlayerSkills *s, int skill, int trained) {
+    OskSkillEvent e;
+    memset(&e, 0, sizeof e);
+    e.skill = skill;
+    e.char_level = s->level;
+    f32 need = osk_skills_level_xp_needed(s);
+    e.meter_start = need > 0.f ? clampf(s->level_xp / need, 0.f, 1.f) : 0.f;
+    s->base[skill] = floorf(s->base[skill]) + 1.f;
+    if (s->base[skill] > OSK_SKILL_MAX) s->base[skill] = OSK_SKILL_MAX;
+    e.skill_level = (u32)s->base[skill];
+    s->level_xp += s->base[skill] * s->g.xp_per_rank;
+    while (need > 0.f && s->level_xp >= need) {
+        s->level_xp -= need;
+        s->level++;
+        s->level_ups++;
+        e.leveled = 1;
+        need = osk_skills_level_xp_needed(s);
+    }
+    e.meter_end = e.leveled ? 1.f : (need > 0.f ? clampf(s->level_xp / need, 0.f, 1.f) : 0.f);
+    e.trained = (u8)trained;
+    s->skill_ups++;
+    s->rev++;
+    if (s->on_event) s->on_event(s->user, &e);
+}
+
+void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp) {
+    if (bad(skill) || !(xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return;
+    s->xp[skill] += xp;
+    for (int guard = 0; guard < 100 && s->base[skill] < OSK_SKILL_MAX; guard++) {
+        f32 need = osk_skills_xp_needed(s, skill);
+        if (!(need > 0.f) || s->xp[skill] < need) break;
+        s->xp[skill] -= need;
+        skill_up(s, skill, 0);
+    }
+    if (s->base[skill] >= OSK_SKILL_MAX) s->xp[skill] = 0.f;
+    s->rev++;
+}
+
+f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp) {
+    if (bad(skill) || !(base_xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
+    f32 xp = base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset;
+    s->uses++;
+    osk_skills_add_xp(s, skill, xp);
+    return xp;
+}
+
+void osk_skills_increment(OskPlayerSkills *s, int skill, int levels) {
+    if (bad(skill)) return;
+    for (int i = 0; i < levels && s->base[skill] < OSK_SKILL_MAX; i++) {
+        s->xp[skill] = 0.f;
+        skill_up(s, skill, 1);
+    }
+}
+
+void osk_skills_set_base(OskPlayerSkills *s, int skill, f32 v) {
+    if (bad(skill) || v != v) return;
+    s->base[skill] = clampf(v, 0.f, OSK_SKILL_MAX);
+    s->xp[skill] = 0.f;
+    s->rev++;
+}
+
+void osk_skills_mod(OskPlayerSkills *s, int skill, f32 delta) {
+    if (bad(skill) || delta != delta) return;
+    s->mod[skill] += delta;
+    s->rev++;
+}
+
+f32 osk_skills_value(const OskPlayerSkills *s, int skill) {
+    if (bad(skill)) return 0.f;
+    f32 v = s->base[skill] + s->mod[skill];
+    return v > 0.f ? v : 0.f;
+}
+
+f32 osk_skills_base(const OskPlayerSkills *s, int skill) { return bad(skill) ? 0.f : s->base[skill]; }
+
+f32 osk_skills_progress(const OskPlayerSkills *s, int skill) {
+    if (bad(skill) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
+    f32 need = osk_skills_xp_needed(s, skill);
+    return need > 0.f ? clampf(s->xp[skill] / need, 0.f, 1.f) : 0.f;
+}
+
+f32 osk_skills_level_progress(const OskPlayerSkills *s) {
+    f32 need = osk_skills_level_xp_needed(s);
+    return need > 0.f ? clampf(s->level_xp / need, 0.f, 1.f) : 0.f;
+}
+
+/* ---- save */
+void osk_skills_save_fill(const OskPlayerSkills *s, OskSkillsSave *out) {
+    memset(out, 0, sizeof *out);
+    out->version = OSK_SKILLS_SAVE_VERSION;
+    out->race = s->race;
+    out->level = s->level;
+    out->level_xp = s->level_xp;
+    memcpy(out->base, s->base, sizeof out->base);
+    memcpy(out->mod, s->mod, sizeof out->mod);
+    memcpy(out->xp, s->xp, sizeof out->xp);
+    memcpy(out->boost, s->boost, sizeof out->boost);
+    out->uses = s->uses;
+    out->skill_ups = s->skill_ups;
+    out->level_ups = s->level_ups;
+}
+
+static int finite_in(f32 v, f32 lo, f32 hi) { return v == v && v >= lo && v <= hi; }
+
+int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size) {
+    OskSkillsSave v;
+    if (!chunk || size < sizeof v) return 0;
+    memcpy(&v, chunk, sizeof v); /* payloads are only 4-byte aligned; a newer version's tail is ignored */
+    if (v.version < 1 || v.level < 1 || v.level > 10000 || !finite_in(v.level_xp, 0.f, 1e7f)) return 0;
+    for (int i = 0; i < OSK_SKILL_COUNT; i++)
+        if (!finite_in(v.base[i], 0.f, OSK_SKILL_MAX) || !finite_in(v.mod[i], -1e6f, 1e6f) || !finite_in(v.xp[i], 0.f, 1e9f))
+            return 0;
+    s->race = v.race;
+    s->level = v.level;
+    s->level_xp = v.level_xp;
+    memcpy(s->base, v.base, sizeof s->base);
+    memcpy(s->mod, v.mod, sizeof s->mod);
+    memcpy(s->xp, v.xp, sizeof s->xp);
+    memcpy(s->boost, v.boost, sizeof s->boost);
+    s->uses = v.uses;
+    s->skill_ups = v.skill_ups;
+    s->level_ups = v.level_ups;
+    s->rev++;
+    return 1;
+}

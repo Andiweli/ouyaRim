@@ -46,6 +46,7 @@
 #include "quest/quest.h"
 #include "save/save.h"
 #include "app/app_chargen.h"
+#include "app/app_skills.h"
 #include "world/world.h"
 #include <osk/emittance.h>
 #include <osk/particles.h>
@@ -1151,9 +1152,15 @@ static struct {
     u32 demo_cycle, cost_draws, cost_quads;
     f32 cost_fill;
     u32 cost_us, cost_us_max;
+    /* T-SKILLS: skills the equipment trains (actor value indices, -1 none), skills revision applied to pc */
+    s8 weapon_skill_av, armor_skill_av;
+    u32 skills_rev;
+    f32 sneak_xp_t;      /* seconds sneaking unseen near an observer since the last Sneak use */
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
+static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
+static void cb_apply_skills(void);
 static const char *items_prompt(void);                              /* I1 (items section) */
 static int items_prompt_item(f32 *weight, s32 *value);              /* T-HUD2: the prompt names a world item */
 static void hud_demo_apply(OskHudInput *hi, f32 dt);                /* T-HUD2 hud_demo.txt */
@@ -1229,14 +1236,16 @@ static void combat_init(void) {
     }
     if (!pc->def.armor_pieces) pc->def.armor_rating = 25.f + 10.f + 10.f + 15.f + 20.f, pc->def.armor_pieces = 5; /* iron set, UESP */
     OskRecRace r;
-    if (osk_rec_lookup_row(&CB.race, CB_FORM_NORD_RACE, &r, sizeof r)) { /* skill boosts: AV 6 one-handed, 9 block */
-        f32 oneh = 15.f, block = 15.f;
-        for (int i = 0; i < 7; i++) {
-            if (r.skill_boosts[i * 2] == 6) oneh += r.skill_boosts[i * 2 + 1];
-            if (r.skill_boosts[i * 2] == 9) block += r.skill_boosts[i * 2 + 1];
-        }
-        pc->weapon.skill = oneh;
-        pc->def.block_skill = block;
+    { /* T-SKILLS: the player's skills (engine/game/skills.h): 15 + the race's RACE skill boosts, progression, saves */
+        const OskCgLook *look = osk_app_player_look();
+        app_skills_init(CB_FORM_NORD_RACE, cb_skill_notify);
+        if (look && look->race) app_skills_set_race(look->race);
+        app_skills_quest_hook(osk_quest_app_sys());
+        CB.weapon_skill_av = OSK_AV_ONE_HANDED;
+        CB.armor_skill_av = OSK_AV_HEAVY_ARMOR; /* the iron set */
+        cb_apply_skills();
+    }
+    if (osk_rec_lookup_row(&CB.race, CB_FORM_NORD_RACE, &r, sizeof r)) {
         if (r.regen_health > 0.f) pc->av.rate[0] = r.regen_health;
         if (r.regen_magicka > 0.f) pc->av.rate[1] = r.regen_magicka;
         if (r.regen_stamina > 0.f) pc->av.rate[2] = r.regen_stamina;
@@ -1286,9 +1295,25 @@ static void combat_init(void) {
              (double)osk_combat_sprint_drain(pc->equip_weight, &CB.gmst));
 }
 
+/* T-SKILLS: a skill increase -> the HUD skill notification (title, level meter from start to end, LEVEL UP at 1) */
+static void cb_skill_notify(const char *text, const OskSkillEvent *e) {
+    osk_hud_skill_update(&CB.hud, text, e->char_level, e->meter_start, e->meter_end);
+}
+
+/* T-SKILLS: combat reads the player's skills (weapon skill of the equipped weapon, Block). Called when the skills
+ * revision or the equipment changes (no per-frame work beyond one compare). */
+static void cb_apply_skills(void) {
+    const OskPlayerSkills *sk = app_skills();
+    if (!sk) return;
+    CB.skills_rev = sk->rev;
+    CB.pc.weapon.skill = app_skill_value(CB.weapon_skill_av >= 0 ? CB.weapon_skill_av : OSK_AV_ONE_HANDED);
+    CB.pc.def.block_skill = app_skill_value(OSK_AV_BLOCK);
+}
+
 static void combat_shutdown(void) {
     if (!CB.ok) return;
     app_magic_shutdown(); /* M1 */
+    app_skills_shutdown(); /* T-SKILLS */
     osk_body_shutdown();
     osk_rec_lookup_close(&CB.npc); osk_rec_lookup_close(&CB.race); osk_rec_lookup_close(&CB.weap);
     osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.atta); osk_rec_lookup_close(&CB.strp);
@@ -1356,6 +1381,10 @@ static void cb_npc_hit_player(void *user, u32 ref) {
         f32 dx = A.player.pos[0] - p[0], dy = A.player.pos[1] - p[1];
         if (dx * dx + dy * dy > (c->reach + 60.f) * (c->reach + 60.f) || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
         OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
+        /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
+         * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
+        if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
+        if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, r.damage);
         OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)ref, (double)r.raw,
                  (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
         return;
@@ -1400,6 +1429,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
         c->last_hit_t = 0.f;
         c->hits_taken++;
         quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
+        if (CB.weapon_skill_av >= 0) app_skills_use(CB.weapon_skill_av, h.weapon_damage); /* T-SKILLS: base = weapon damage */
         CB.npc_hits++;
         n++;
         if (r.killed) {
@@ -1596,6 +1626,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (CB.have_in) in = &CB.in; /* filtered this frame by combat_filter_input */
     CB.have_in = 0;
     int free_cam = A.camera.mode == OSK_CAMERA_FREE, frozen = DR.phase != OSK_APP_TRANSITION_NONE;
+    { /* T-SKILLS: skills changed (use, script, load): refresh the combat copies */
+        const OskPlayerSkills *sk = app_skills();
+        if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
+    }
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_combatants_update(dt, &CB.gmst);
     cb_gather();
@@ -1733,8 +1767,21 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         si.in_combat = CB.pc.in_combat;
         f32 hr = A.env_ok ? (f32)A.env.hour : 12.f; /* daylight: ramps 5-7 h and 18-20 h */
         si.daylight = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
-        si.sneak_skill = 15.f; /* starting Sneak of most races (no skill progression yet) */
+        si.sneak_skill = app_skill_value(OSK_AV_SNEAK); /* T-SKILLS */
         f32 target = osk_stealth_detection(&si, ob, no);
+        { /* T-SKILLS: sneaking unseen (detection < 0.5) with an observer within 2048 units trains Sneak at
+           * fSkillUsageSneakPerSecond (0.625 base XP per second), reported once per accumulated second */
+            int near = 0;
+            for (u32 i = 0; i < no && !near; i++) {
+                f32 dx = ob[i].pos[0] - A.player.pos[0], dy = ob[i].pos[1] - A.player.pos[1];
+                near = dx * dx + dy * dy < 2048.f * 2048.f;
+            }
+            if (near && target < 0.5f && !free_cam) CB.sneak_xp_t += dt;
+            if (CB.sneak_xp_t >= 1.f) {
+                app_skills_use(OSK_AV_SNEAK, app_skills_sneak_rate() * CB.sneak_xp_t);
+                CB.sneak_xp_t = 0.f;
+            }
+        }
         /* the eye opens quickly and closes slowly, as detection builds and decays */
         if (target > CB.detection) CB.detection = fminf(target, CB.detection + 1.5f * dt);
         else CB.detection = fmaxf(target, CB.detection - 0.5f * dt);
@@ -2437,6 +2484,8 @@ void osk_app_new_game(int intro) {
     quest_step(-1.f, NULL); /* fresh quest state: start-game quests queued again */
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs); /* (items_init ran at startup) */
+    app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
+    app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1 */
     if (intro && qs) {
         osk_quest_start(qs, 0x0003372Bu); /* MQ101 "Unbound": stage 0 fragments move the player onto the cart */
         OSK_LOGI("app: new game: MQ101 started (stage %d)", osk_quest_get_stage(qs, 0x0003372Bu));
@@ -2670,9 +2719,23 @@ static void items_apply_equipment(void) {
     if (!CB.ok) return;
     OskPlayerCombat *pc = &CB.pc;
     CB.weapon_ench = 0;
+    CB.weapon_skill_av = es.weapon ? OSK_AV_ONE_HANDED : -1; /* T-SKILLS: unarmed trains nothing (LE) */
     if (es.weapon && CB.weap.ok) { /* T-HUD2: right-hand charge meter for an enchanted weapon (WEAP EITM) */
         OskRecWeap w;
-        if (osk_rec_lookup_row(&CB.weap, es.weapon, &w, sizeof w) && w.enchantment) CB.weapon_ench = 1;
+        if (osk_rec_lookup_row(&CB.weap, es.weapon, &w, sizeof w)) {
+            if (w.enchantment) CB.weapon_ench = 1;
+            if (osk_av_is_skill(w.skill)) CB.weapon_skill_av = (s8)w.skill; /* T-SKILLS: DNAM skill (6 / 7 / 8) */
+        }
+    }
+    { /* T-SKILLS: worn armour trains Heavy or Light Armor (the type most worn pieces have; clothing trains nothing) */
+        u32 heavy = 0, light = 0;
+        for (u32 i = 0; i < es.worn_count && i < 8 && CB.armo.ok; i++) {
+            OskRecArmo a;
+            if (!osk_rec_lookup_row(&CB.armo, es.worn[i], &a, sizeof a) || a.armor_rating <= 0.f) continue;
+            heavy += a.armor_type == 1;
+            light += a.armor_type == 0;
+        }
+        CB.armor_skill_av = heavy || light ? (s8)(heavy >= light ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR) : -1;
     }
     if (es.weapon) {
         pc->weapon.weapon_damage = es.weapon_damage;
@@ -2687,6 +2750,7 @@ static void items_apply_equipment(void) {
     pc->def.armor_pieces = es.armor_pieces;
     pc->def.shield = es.shield != 0;
     pc->equip_weight = es.equip_weight;
+    cb_apply_skills(); /* T-SKILLS: weapon skill of the new weapon */
     items_body_equipment(&es);
     OSK_LOGI("items: equipment weapon %08x dmg %.0f reach %.2f | armour %.0f (%u pcs, %.0f%% reduction) shield %08x | "
              "equip weight %.1f", (unsigned)es.weapon, (double)pc->weapon.weapon_damage, (double)pc->weapon_reach,
@@ -3784,6 +3848,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     items_save(&w);  /* I1: INVT + WITM + LOOT */
     app_magic_save(&w); /* M1: MAGC */
     app_chargen_save(&w); /* T-CHARGEN: CHGN (the player's look) */
+    app_skills_save(&w); /* T-SKILLS: SKIL (skills, skill XP, level) */
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -3835,6 +3900,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
     app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */
     app_chargen_load(&img); /* T-CHARGEN: CHGN (absent = the default body) */
+    app_skills_load(&img); /* T-SKILLS: SKIL (absent = starting skills of the loaded look's race) */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
         memcpy(&SV.env, ep, sizeof SV.env);

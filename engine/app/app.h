@@ -92,6 +92,8 @@ struct OskCgLook;
 struct OskCgBuilt;
 void osk_app_set_player_look(const struct OskCgLook *look);
 const struct OskCgLook *osk_app_player_look(void);          /* NULL when none */
+/* T-SKILLS: the player's skills, skill XP and level (engine/game/skills.h; NULL before init). */
+const struct OskPlayerSkills *osk_app_player_skills(void);
 const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */
 int osk_app_chargen_available(void);                        /* chargen.osk mounted and valid */
 void osk_app_refresh_body(void);

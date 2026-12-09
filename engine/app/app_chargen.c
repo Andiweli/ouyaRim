@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/app.h"
+#include "app/app_skills.h"
 #include "asset/pak.h"
 #include "core/log.h"
 #include "game/player_body.h"
@@ -56,6 +57,7 @@ void osk_app_set_player_look(const OskCgLook *l) {
         memset(&C.look, 0, sizeof C.look);
     }
     C.rev++;
+    app_skills_set_race(C.look.race); /* T-SKILLS: the race's skill boosts (0 = the default race) */
     osk_app_refresh_body(); /* switches the body to the new keys (the old ones are released by the body) */
     for (u32 i = 0; i < old.count; i++) osk_body_alias_mesh(old.key[i], 0);
     osk_cg_built_release(&old);

@@ -152,6 +152,10 @@ typedef struct OskMagicHooks {
     /* SNDR playback: returns a voice handle (0 none). loop: keep until stop. */
     u32 (*sound)(void *user, u32 sndr, const f32 pos[3], int loop);
     void (*sound_stop)(void *user, u32 voice);
+    /* T-SKILLS (optional, appended): the player used a spell of skill `skill_av` (actor value 18..22) worth `base_xp`
+     * (the spell's base cost: fire and forget on release, concentration per second while it casts). Shouts train
+     * nothing. */
+    void (*skill_use)(void *user, s16 skill_av, f32 base_xp);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */

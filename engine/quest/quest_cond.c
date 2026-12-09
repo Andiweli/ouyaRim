@@ -11,6 +11,8 @@
 #include "core/log.h"
 #include "core/profile.h"
 
+#include <osk/actor_values.h>
+
 #include <math.h>
 #include <string.h>
 
@@ -372,7 +374,26 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_TALKED_TO_PC: *v = (f32)(osk_q_kv(qs, KV_TALKED, subj, 0, 0) != NULL); return 1;
-    case OSK_CF_GET_LEVEL: { const OskRecNpc *n = npc_of(qs, subj); *v = subj == OSK_PLAYER_REF ? 1.f : (n ? (f32)(n->level > 0 ? n->level : 1) : 1.f); return 1; }
+    case OSK_CF_GET_LEVEL: {
+        s32 l = qs->avf.level ? qs->avf.level(qs->avf.user, subj) : -1; /* T-SKILLS: the player's level */
+        if (l >= 0) { *v = (f32)l; return 1; }
+        const OskRecNpc *n = npc_of(qs, subj);
+        *v = subj == OSK_PLAYER_REF ? 1.f : (n ? (f32)(n->level > 0 ? n->level : 1) : 1.f);
+        return 1;
+    }
+    case OSK_CF_GET_ACTOR_VALUE: case OSK_CF_GET_BASE_ACTOR_VALUE: {
+        /* T-SKILLS: p1 = actor value index. Game-owned values (player skills) through the hook, then values scripts
+         * set (SetActorValue store), then the NPC_ record default (levelled actors resolved as npc_of does). Was
+         * unknown (cond_unknown_pass). */
+        if (!subj) return 0;
+        int av = (int)p1, base = c->func == OSK_CF_GET_BASE_ACTOR_VALUE;
+        if (qs->avf.get && qs->avf.get(qs->avf.user, subj, av, base, v)) return 1;
+        if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
+        u32 *k = osk_q_kv(qs, KV_AV, subj, osk_rec_edid_hash(osk_av_names[av]), 0);
+        if (k) { memcpy(v, k, 4); return 1; }
+        osk_q_av_record_default(npc_of(qs, subj), av, v);
+        return 1;
+    }
     case OSK_CF_IS_IN_DIALOGUE_WITH_PLAYER: *v = (f32)(ctx && subj && subj == ctx->dialogue_actor); return 1;
     case OSK_CF_IS_SCENE_PLAYING: *v = (f32)osk_quest_scene_playing(qs, p1); return 1;
     case OSK_CF_IS_IN_SCENE: *v = (f32)osk_quest_actor_in_scene(qs, subj); return 1;

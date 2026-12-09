@@ -214,6 +214,7 @@ struct OskQuestSys {
     /* Q3 */
     OskQuestWorldFns wf;
     OskQuestItemFns itf;     /* I1: real inventories */
+    OskQuestAvFns avf;       /* T-SKILLS: player skills / level */
     s32 clock_glob[6];       /* GLOB row of GameYear, GameMonth, GameDay, GameHour, GameDaysPassed, TimeScale (-1 none) */
     f32 clock_written[6];    /* values last written by osk_quest_sys_sync_clock */
     int clock_external;      /* sync_clock called: the game owns the clock */
@@ -348,6 +349,9 @@ void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: 
 
 /* I1: inventory hooks (quest_world.c): app inventory first, KV_ITEM fallback */
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
+/* T-SKILLS: actor value default from an NPC_ row (n may be NULL): Health / Magicka / Stamina = DNAM + 50, AI data,
+ * skills = DNAM skill values. Returns 0 when the value has no record default (0 then). */
+int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out);
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
 /* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
  * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
