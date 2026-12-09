@@ -3406,3 +3406,35 @@ GPU p90 is equal in both runs, so the hitch counts are noise: these routes run a
   - EMULATOR staging: a new folder `ux0:data/opensk_hud2/`, holding symlinks to `~/OpenSK-Vita-data-vita2/*.osk` and
     the new hud.osk. A temporary `data_root.txt` (`vita3k_run.sh --temp-data`) points at it during the run.
   - On HARDWARE, copy the new hud.osk to the pak folder or to `ux0:data/opensk/hud.osk`.
+
+## 2026-12-09 — HARDWARE: T-ALPHA matrix (5d2bc9a) and route A/B (21c5a8c)
+
+**Hypothesis (T-ALPHA, PREDICTED):** drawing never-discarding alpha-tested materials opaque (at_solid 1) saves about 1.5 ms at riverwood_bridge. The alpha-test pre-pass and normal-map LOD are uncertain.
+**Matrix** (`engine_20261209_1302_5d2bc9a_talpha_matrix`, atsolid.osk mounted: 286 meshes, 305 materials). GPU ms Δ vs baseline; drift between baseline and baseline_end ≤ 0.21 ms.
+
+| variant | bridge | vista | meadow | overlook | inn |
+|---|---|---|---|---|---|
+| at_solid_1 | −0.22 | +0.15 | +0.04 | +0.01 | −0.03 |
+| at_solid_2 | −0.16 | +0.01 | +0.02 | +0.12 | −0.05 |
+| at_f2b | −0.28 | +0.03 | −0.20 | −0.17 | +0.03 |
+| nm_lod_32 | −0.18 | +0.12 | −0.45 | −0.21 | −0.16 |
+| at_prepass (late) | +6.87 | +2.24 | +2.21 | +3.52 | +0.76 |
+| at_prepass_early | +7.72 | +1.24 | +1.93 | +3.47 | **−2.99** |
+
+The predicted 1.5 ms did not materialise: at_solid is within noise everywhere.
+**Route A/B**, same build 21c5a8c, back to back (`..._talpha_on` = new defaults at_solid 2 + f2b bands; `..._talpha_off` = `gfx_at_solid.txt=0`, `gfx_at_order.txt=0`; `..._talpha_prepass_early` = defaults + `gfx_at_prepass.txt=2`). Median sampled GPU ms / unsampled hitches:
+
+| route | on | off | on + early pre-pass |
+|---|---|---|---|
+| riverwood_approach | 29.96 / 6 | 30.23 / 23 | 37.16 / 8 |
+| riverwood_bridge_idle | 26.82 / 0 | 27.28 / 0 | 33.15 / 0 |
+| riverwood_walk | 25.11 / 0 | 25.27 / 2 | 29.62 / 20 |
+| riverwood_whiterun_flythrough | 26.83 / 38 | 26.99 / 36 | 29.79 / 21 |
+| whiterun_plains_vista | 25.82 / 3 | 26.08 / 3 | 26.89 / 15 |
+| riverwood_interior | 18.00 / 0 | 17.44 / 0 | 19.38 / 0 |
+
+**Decision:**
+- Keep at_solid 2 and f2b bands on by default. Outdoors they are −0.15..−0.46 ms, and walkways and thatch get Skyrim's normal maps back. The interior's +0.56 ms is inside the run-to-run spread (the matrix inn pose shows −0.05) and stays under budget.
+- Reject the pre-pass in both modes, including interiors: the matrix inn pose showed −3.0 ms, but the interior route got +1.9 ms.
+- nm_lod stays off. It saves at most −0.45 ms and has a visible cost, so it remains a candidate for the T-M3 profiles.
+- Alpha testing is still about 6–8 ms of GPU time (discard_off), and none of these levers reduces it. The remaining unsampled hitches are GPU frames over 33 ms on heavy views (1000–1200 draws, 500–650k tris) where the T-SPIKE governor reaches its limits (max_px 6, lod_max 2). The next experiment is a governor A/B.
