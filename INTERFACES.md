@@ -1448,7 +1448,7 @@ named new field/flag rather than changing existing layouts.
 
     | | m1 (default) | m2 | m3 |
     |---|---|---|---|
-    | target | 30 fps, the pre-T-M3 renderer exactly | 40 fps (M2, p95 ≤ 25 ms) | 60 fps (M3, p95 ≤ 16.7 ms) |
+    | target | 30 fps, the renderer without a profile (main defaults) exactly | 40 fps (M2, p95 ≤ 25 ms) | 60 fps (M3, p95 ≤ 16.7 ms) |
     | pacing | vblank interval 2 | alternating 2 / 1 vblank waits | vblank interval 1 |
     | render size | 960x544 | 720x408 | 640x368 |
     | refs grid / terrain ring | 2 / 4 | 2 / 3 | 1 / 2 |
@@ -1456,9 +1456,9 @@ named new field/flag rather than changing existing layouts.
     | tree LOD / size cull | 16 cells / 1 px | 16 / 1 | 12 / 2 px |
     | grass radius / tri cap | 1280 / 12000 | 1280 / 9000 | 896 / 6000 |
     | point lights | 4 | 4 | 2 |
-    | per-mesh LOD / NM program LOD | 2 px / off | 3 px / 48 px | 4 px / 128 px |
-    | T-ALPHA at_solid / at_order | 0 / 0 | 1 / 1 | 1 / 1 |
-    | governor budget / base / max px / LOD x | 34 / 7.2 / 6 / 2 | 25 / 3.2 / 6 / 2 | 16.7 / 1.0 / 8 / 4 |
+    | per-mesh LOD / NM program LOD | 2 px / off | 3 px / 32 px | 4 px / 128 px |
+    | T-ALPHA at_solid / at_order | 2 / 1 (main default) | 2 / 1 | 2 / 1 |
+    | governor budget / base / max px / LOD x | 34 / 7.2 / 12 / 4 (main default) | 25 / 3.2 / 16 / 5 | 16.7 / 1.0 / 16 / 5 |
   - Selection: on the Vita, `ux0:data/opensk/quality.txt`; on the host (osk-sim), env `OSK_QUALITY`. The text is a
     profile name (`m1` / `m2` / `m3`, case-insensitive) optionally followed by `key=value` overrides, separated by
     whitespace, newlines or `;`. Example: `m3 res=720x408 pl=4`. Overrides append `+` to the name (`m3+`) in logs and
@@ -1469,19 +1469,20 @@ named new field/flag rather than changing existing layouts.
     - world: `detail=N`, `terrain=N`, `lod=A,B,C[,R]`, `treelod=CELLS`, `minpx=PX`;
     - grass: `grass=RADIUS`, `grass_density=K`, `grass_tris=N`;
     - renderer: `pl=N` (≤ 4), `meshlod=PX`, `nmlod=PX`, `atsolid=0|1|2`, `atorder=0|1`;
-    - governor: `gov=MS` (≤ 0 = off), `gov_base=MS`, `gov_px=PX` (≤ 8, the governor's bin ceiling), `gov_lod=X`.
+    - governor: `gov=MS` (≤ 0 = off), `gov_base=MS`, `gov_px=PX` (≤ 16, the governor's bin ceiling), `gov_lod=X`.
   - Precedence: the existing per-knob switch files and env vars win over the profile. These are `lod_switch_cells.txt`
     / `OSK_LOD_SWITCH`, `gfx_mesh_lod_px` / `OSK_MESH_LOD_PX`, `gfx_nm_lod.txt`, `gfx_at_solid.txt`, `gfx_at_order.txt`
     and `gfx_governor.txt` / `OSK_GOVERNOR`. Next comes the profile, then the built-in defaults. So an A/B switch file
     still works on top of any profile. m1 sets every knob to the engine default (`test_app_quality` checks it against
-    `osk_world_default_config` / `osk_grass_default_config`).
+    `osk_world_default_config` / `osk_grass_default_config` / `osk_gov_defaults`).
   - Consumers:
     - `osk_app_apply_quality(OskAppConfig*, const OskQuality*)` sets the detail / terrain radius and the LOD switch
       (only if nothing set it already) and `OskAppConfig.quality`. That gives tree LOD, size culling, grass and the
       point-light cap. `osk_app_quality()` returns the profile in use.
     - `OskGfxConfig` gains `render_w/h`, `pacing`, `mesh_lod_px`, `nm_lod_px`, `at_solid`, `at_order`,
-      `gov_budget_ms` (0 = default 34, < 0 = off), `gov_base_ms`, `gov_max_px` and `gov_lod_max`. 0 = the old default
-      for every field, so a zeroed config is the pre-T-M3 renderer.
+      `gov_budget_ms` (0 = default 34, < 0 = off), `gov_base_ms`, `gov_max_px` and `gov_lod_max`. 0 = the engine default
+      for every field, so a zeroed config is the renderer without a profile. `at_solid` / `at_order` hold mode + 1
+      (0 = engine default: at_solid 2, bands on).
     - osk-sim: `mock_submit_set_quality(mesh_lod_px, gov_budget, gov_base, gov_max_px, gov_lod_max)`. The sim step
       becomes `frame_dt`, and realtime pacing becomes `1/frame_dt`.
     - Routes: `osk_route_set_quality(name, budget_ms, frame_dt)`.
@@ -1513,9 +1514,9 @@ named new field/flag rather than changing existing layouts.
     alternation), and `gpu_samples`, `gpu_p50_ms`, `gpu_p95_ms`, `gpu_over_budget` (sampled GPU time vs the budget).
     Routes with the default 1/30 s fixed step use `frame_dt` instead, so each route covers the same seconds at every
     profile.
-  - gpu_matrix variants (`k_quality`): `res_720`, `res_640`, `pl_cap_2`, `meshlod_3`, `meshlod_4`, `nm_lod_48`,
-    `nm_lod_128`, `q_m2_gfx` (720x408 + meshlod 3 + nm 48 + at_solid 1 + bands) and `q_m3_gfx` (640x368 + pl 2 +
-    meshlod 4 + nm 128 + at_solid 1 + bands). These are only the renderer half of each profile at the fixed matrix
+  - gpu_matrix variants (`k_quality`): `res_720`, `res_640`, `pl_cap_2`, `meshlod_3`, `meshlod_4`, `nm_lod_64`,
+    `nm_lod_128`, `q_m2_gfx` (720x408 + meshlod 3 + nm 32) and `q_m3_gfx` (640x368 + pl 2 + meshlod 4 + nm 128); with
+    T-ALPHA `nm_lod_32` that covers every renderer knob of the profiles. These are only the renderer half of each profile at the fixed matrix
     poses; the world-side knobs are measured by the routes.
   - Log line at start: `quality: profile m3 (quality.txt): vblank 1, budget 16.7 ms, ...` (every knob). gfx logs
     `render size WxH (stride S)`.

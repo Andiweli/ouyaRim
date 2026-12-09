@@ -52,7 +52,7 @@ typedef struct OskGfxConfig {
     u32 clear_rgba;        /* clear colour, 0xAABBGGRR */
     void (*log_fn)(const char *msg); /* optional sink for gfx log lines (default: sceClibPrintf) */
     /* T-M3 quality profile (engine/app/quality.h). 0 = the built-in default for each field, so a zeroed config is the
-     * pre-T-M3 renderer. The per-knob switch files (gfx_mesh_lod_px, gfx_nm_lod.txt, gfx_at_solid.txt,
+     * renderer without a quality profile. The per-knob switch files (gfx_mesh_lod_px, gfx_nm_lod.txt, gfx_at_solid.txt,
      * gfx_at_order.txt, gfx_governor.txt) still override these. */
     u32 render_w, render_h;   /* 960x544 (0), 720x408 or 640x368: scene + UI rendered at this size, the display
                                  scaler upscales to the panel. UI / text coordinates stay in 960x544 units. */

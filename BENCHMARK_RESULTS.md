@@ -3470,3 +3470,182 @@ The default column is the same-session control of round 2 (gov_default2). Round 
 - New default: 34 ms / 12 px / LOD ×4. Flythrough hitches drop from 34 to 4 and walk p95 from 38.5 to 33.9 ms. The bridge keeps full detail because it is never over budget (budget 31 trims it by 1.7 ms of GPU for nothing).
 - 31/16/×5 is a candidate for the T-M3 profiles.
 - Still open for M1: flythrough 4, approach 3 and vista 1–3 hitches.
+
+## 2026-12-09 — T-M3: quality profiles m1 / m2 / m3 for 30 / 40 / 60 fps (HOST + EMULATOR + PREDICTED; no hardware)
+- **Hypothesis.** M2 (p95 ≤ 25 ms) and M3 (p95 ≤ 16.7 ms) can be reached as selectable profiles. The levers:
+  - presentation pacing;
+  - render resolution;
+  - triangle and draw count (world draw distance, LOD, mesh LOD, the governor);
+  - the cheap fragment-program levers (normal-map program LOD, point-light cap).
+  The default stays today's 30 fps look. On the HARDWARE matrix 5d2bc9a at riverwood_bridge (28.3 ms):
+  - 9.5 ms is pixel-proportional (`half_res_viewport` −7.1 ms, × 4/3);
+  - 18.8 ms is vertex / raster / primitive work.
+  So resolution buys at most about a third, and triangle and draw counts must carry the rest.
+- **Implementation.** INTERFACES.md "Quality profiles (T-M3)" has the profile table and the precedence rules.
+  - `quality.txt` (Vita) / `OSK_QUALITY` (osk-sim) holds `m1` | `m2` | `m3` plus optional `key=value` overrides. One
+    struct reaches the world, grass, lights, gfx, the governor, the mock submit and the route summaries.
+  - Render size: 720x408 / 640x368 render targets, sized per frame, passed to sceDisplay, which scales them to the panel.
+    UI stays in 960x544 units.
+  - m2 pacing: alternating 2 / 1 vblank flips (40 fps on the 60 Hz panel), with the simulation fed the 2-frame mean
+    dt. The judder trade-off is in INTERFACES.md.
+  - Route summaries gain a `quality` block: frames over 1.25 × budget, 2-frame pair p50 / p95, and GPU p95 vs budget.
+    Routes with the default 1/30 s step use the profile's step.
+  - Built on main 152559b. m1 = the main defaults: governor 34 ms / 12 px / LOD × 4, T-ALPHA at_solid 2 + bands. m2
+    and m3 keep at_solid 2 + bands, which the HARDWARE A/B found cost-neutral.
+- **Method.**
+  - HOST:
+    - osk-sim on all 6 routes per profile, on the HARDWARE data set: `~/OpenSK-Vita-data` +
+      `~/OpenSK-Vita-data-td1/meshes_lodblk.osk`. The hardware logs show `mounted ux0:data/opensk/meshes_lodblk.osk`;
+      without the overlay, HOST counts overstate m2 / m3 triangles by 15-25 %.
+    - The mock submit mirrors per-mesh LOD and the governor.
+  - PREDICTED: a GPU model fitted to the HARDWARE matrix 5d2bc9a and calibrated on the HARDWARE main-default route
+    run 323cea4 (`engine_20261209_1357_323cea4_gov_34_12_4`):
+    - `gpu = 1.15 + 28.2 ns × tris + 0.55 µs × draws + (R − S) × ((1 − p) × tris / T_m1 + p × area)`;
+    - p is the pixel-proportional share of the fragment part (`half_res_viewport` × 4/3). Bridge 0.83 (9.47 ms), overlook
+      0.54, vista 0.58, meadow 0.68, inn 0.61; the flythrough is classed at 0.60;
+    - area is the render area / 960x544;
+    - R_route is set so that m1 equals the HARDWARE route median;
+    - S holds the fragment savings: half of `no_point_lights` for a 2-light cap (bridge 0.8, inn 3.6 ms), and
+      `no_normalmap` × the osk-view share of visible normal-mapped pixels below the NM LOD radius. At 32 px that share
+      reproduces the HARDWARE `nm_lod_32` rows: predicted bridge −0.23 / overlook −0.16, measured −0.18 / −0.21. At
+      128 px it is an extrapolation;
+    - the "conservative" column takes no NM-LOD saving beyond 32 px and keeps the non-pixel fragment part constant.
+  - Per-draw cost uses `inst_off` (the same geometry as +350…540 separate draws: 0-0.8 µs / draw). `draw_split`
+    reads 3.4-4.5 µs / draw. That would add −0.3…−1.1 ms to the m3 savings, so the central figures are on the safe
+    side.
+  - CPU (PREDICTED): HARDWARE m1 CPU median / p95 − 9.5 µs × fewer draws. World / game CPU is kept at m1.
+  - EMULATOR: Vita3K via `scripts/vita3k_run.sh` (muted), `capture.txt` at 5 poses (weather 81A, hour 12), window
+    shot at 70 s.
+    - Configs: main 152559b and m1 / m2 / m3 on the branch. The noise mask comes from two runs of 5d2bc9a: pixels
+      that differ by > 12 between identical builds (animated water / foliage / NPCs / clouds).
+    - Preprocessing: crop the title bar, 2× box to 960x544.
+    - Metrics: masked PSNR, plus a 240x136 low-pass PSNR (missing or changed objects rather than sharpness).
+    - m3 shots are registered first: Vita3K presents the 640x368 frame scaled x 0.985 relative to 960x544. That is
+      exactly the aspect difference, 1.739 vs 1.765. The projection keeps the 960/544 aspect, so a full-panel
+      hardware scaler shows correct geometry. **CHECK ON HARDWARE.**
+    - The in-app BMP captures are black under Vita3K, so window shots are used.
+    - The emulator ux0 has no `atsolid.osk`, so at_solid has no materials there; it is the same in every config.
+  - Renders stay in the agent scratchpad (game content).
+- **m1 = main (identity).**
+  - HOST: at the 4 settled matrix poses (bridge, vista, meadow, overlook), the main 152559b and branch m1 draw lists
+    (sorted, handle-free columns) are identical on the last 5 dumps: 976 / 690 / 1087 / 1213 draws, 0 differences.
+    The same held on the pre-merge base 5d2bc9a.
+  - EMULATOR: m1 vs main 152559b: 36.0 / 37.2 / 50.5 / 42.3 / 41.4 dB at the 5 poses, ≤ 0.9 % of pixels off by > 24. Diff images
+    show only the cloud layer (it scrolls with wall-clock time) and the first-person body's animation phase.
+- **HOST counts + PREDICTED ms per route** (median / max over the route; GPU p95 central and conservative):
+
+  | route | profile | HOST draws med / max | HOST tris med / max (k) | GPU med | GPU p95 | GPU p95 conservative | CPU med | CPU p95 | budget |
+  |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | riverwood_approach | m1 | 721 / 1018 | 443 / 528 | 28.9 | 30.9 | 30.6 | 15.8 | 21.5 | 33.3 |
+  | riverwood_approach | m2 | 672 / 784 | 367 / 443 | 20.8 | 22.0 | 22.2 | 15.3 | 21.1 | 25 |
+  | riverwood_approach | m3 | 481 / 631 | 255 / 342 | 14.3 | 15.4 | **17.2** | 13.5 | **19.3** | 16.7 |
+  | riverwood_bridge_idle | m1 | 791 / 791 | 484 / 484 | 27.0 | 27.0 | 27.0 | 13.6 | 14.5 | 33.3 |
+  | riverwood_bridge_idle | m2 | 622 / 624 | 387 / 388 | 19.4 | 19.4 | 19.8 | 12.0 | 12.9 | 25 |
+  | riverwood_bridge_idle | m3 | 371 / 371 | 255 / 255 | 12.6 | 12.6 | 14.4 | 9.6 | 10.5 | 16.7 |
+  | riverwood_interior | m1 | 260 / 384 | 59 / 84 | 17.7 | 20.7 | 18.4 | 5.1 | 6.5 | 33.3 |
+  | riverwood_interior | m2 | 307 / 383 | 62 / 80 | 14.2 | 16.2 | 14.3 | 5.6 | 7.0 | 25 |
+  | riverwood_interior | m3 | 230 / 338 | 55 / 76 | 10.0 | 11.9 | 10.8 | 4.8 | 6.3 | 16.7 |
+  | riverwood_walk | m1 | 713 / 899 | 442 / 557 | 24.3 | 26.3 | 26.1 | 13.4 | 17.1 | 33.3 |
+  | riverwood_walk | m2 | 612 / 820 | 341 / 467 | 17.1 | 20.2 | 20.2 | 12.5 | 16.1 | 25 |
+  | riverwood_walk | m3 | 393 / 519 | 253 / 308 | 11.9 | 13.0 | 14.5 | 10.4 | 14.0 | 16.7 |
+  | riverwood_whiterun_flythrough | m1 | 776 / 1069 | 386 / 478 | 25.3 | 27.9 | 27.1 | 14.9 | 20.2 | 33.3 |
+  | riverwood_whiterun_flythrough | m2 | 680 / 964 | 330 / 419 | 19.4 | 21.5 | 21.6 | 14.0 | 19.2 | 25 |
+  | riverwood_whiterun_flythrough | m3 | 500 / 742 | 235 / 318 | 14.2 | **16.9** | **18.4** | 12.3 | **17.5** | 16.7 |
+  | whiterun_plains_vista | m1 | 592 / 695 | 426 / 461 | 25.9 | 27.2 | 26.9 | 9.4 | 10.7 | 33.3 |
+  | whiterun_plains_vista | m2 | 437 / 557 | 318 / 357 | 18.3 | 19.8 | 20.7 | 7.9 | 9.2 | 25 |
+  | whiterun_plains_vista | m3 | 270 / 294 | 236 / 245 | 14.1 | 14.3 | 16.6 | 6.3 | 7.6 | 16.7 |
+
+  Bold = over the profile budget. m1 GPU median = the HARDWARE 323cea4 median by construction.
+
+  - m2 meets 25 ms GPU p95 on all 6 routes with ≥ 3 ms margin. The worst is the approach at 22.0 central / 22.2
+    conservative. Predicted CPU p95 is ≤ 21.1 ms.
+  - m3 meets 16.7 ms GPU p95 on 5 of 6 routes. The flythrough is 16.9, 0.2 over and inside the model's error. The
+    conservative column is over on the approach (17.2) and the flythrough (18.4). The NM LOD 128 matrix row settles
+    which column is right.
+  - m3's CPU p95 is over 16.7 on the approach (19.3) and the flythrough (17.5): at m1 those p95 frames are streaming
+    / game spikes, not submit. **M3 on those two routes needs CPU work beyond this task.** Their p95 frame time will
+    be CPU-bound even where the GPU fits.
+  - HOST m2 interior: an NPC (00013485) stands in the path at dt 1/40 and the stuck detector ends the route at 14.9 s
+    (597 frames). m1 and m3 finish. This is route timing, not the profile.
+- **Which knob bought what** (PREDICTED GPU p95, median in brackets; each step adds to the previous; HOST triangle
+  median after the step. "Governor / dt" = the full profile's counts at full resolution without fragment knobs;
+  "fragment knobs" = NM LOD, plus the 2-light cap for m3):
+
+  m2:
+
+  | route | m1 | world knobs | + mesh LOD | + governor / dt | + fragment knobs | + render size = m2 |
+  |---|---:|---:|---:|---:|---:|---:|
+  | riverwood_approach | 30.9 (28.9), 443k | -0.7 (+0.2), 446k | -0.8 (-0.7), 426k | -1.9 (-2.0), 367k | -0.2 (-0.2), 367k | -5.3 (-5.3), 367k -> **22.0** (20.8) |
+  | riverwood_bridge_idle | 27.0 (27.0), 484k | -2.2 (-2.2), 418k | -0.9 (-0.9), 391k | -0.1 (-0.1), 387k | -0.2 (-0.2), 387k | -4.2 (-4.2), 387k -> **19.4** (19.4) |
+  | riverwood_whiterun_flythrough | 27.9 (25.3), 386k | -0.5 (-0.1), 383k | -0.2 (-0.7), 367k | -2.2 (-1.5), 330k | -0.2 (-0.2), 330k | -3.3 (-3.3), 330k -> **21.5** (19.4) |
+
+  m3:
+
+  | route | m1 | world knobs | + mesh LOD | + governor / dt | + fragment knobs | + render size = m3 |
+  |---|---:|---:|---:|---:|---:|---:|
+  | riverwood_approach | 30.9 (28.9), 443k | -2.9 (-4.4), 318k | -1.3 (-1.4), 276k | -3.0 (-0.7), 255k | -2.8 (-2.8), 255k | -5.4 (-5.4), 255k -> **15.4** (14.3) |
+  | riverwood_bridge_idle | 27.0 (27.0), 484k | -6.6 (-6.6), 287k | -1.0 (-1.0), 255k | +0.0 (+0.0), 255k | -2.7 (-2.7), 255k | -4.0 (-4.0), 255k -> **12.6** (12.6) |
+  | riverwood_whiterun_flythrough | 27.9 (25.3), 386k | -0.5 (-2.8), 319k | -2.0 (-1.6), 281k | -3.7 (-1.9), 235k | -0.8 (-0.8), 235k | -3.9 (-3.9), 235k -> **16.9** (14.2) |
+
+  - m2: render size is the biggest single step (−3.3…−5.3 ms). Then come the governor at 25 ms / 16 px / × 5
+    (−1.9…−2.2 on the spiky approach / flythrough), the world knobs (terrain ring 3 + LOD switch {4, 8, 32}:
+    −0.5…−2.2) and mesh LOD 3 px (−0.2…−0.9). NM LOD 32 gives −0.2, as the HARDWARE row shows.
+  - m3: the world knobs (refs grid 1, terrain ring 2, LOD {2, 4, 12} r16, tree LOD 12, size cull 2 px, grass 896)
+    give −0.5…−6.6. The governor (16.7 ms / 16 px / × 5) gives −3.0 / −3.7 at the approach / flythrough p95, and
+    mesh LOD 4 px gives −1.0…−2.0. Render size gives −3.9…−5.4. The fragment knobs give −0.8…−2.8, mostly NM LOD 128
+    at the village (the extrapolated part).
+  - Tried and rejected (HOST + PREDICTED):
+    - m3 governor budget 15 ms and mesh LOD 5-6 px (≤ 0.2 ms at the flythrough p95, and they cost detail in every
+      heavy frame);
+    - size cull 3 px (no change);
+    - LOD radius 12 vs 16 cells (no difference);
+    - m3 with the 5x5 refs grid (`m3 detail=2`): +1.7 ms approach, +2.0 flythrough, +1.9 vista, all over budget.
+- **EMULATOR image compare** (masked PSNR, share of pixels off by > 24; low-pass share > 16):
+
+  | pose | noise mask (main vs main, 5d2bc9a) | m1 vs main | m2 vs m1 | m2 vs m1 low-pass | m3 vs m1 | m3 vs m1 low-pass |
+  |---|---:|---:|---:|---:|---:|---:|
+  | riverwood_bridge | 48.4% masked, 16.5 dB unmasked | 36.0 dB (0.9% px > 24) | 23.7 dB (7.2% px > 24) | 27.0 dB (2.2%) | 23.8 dB (11.6% px > 24) | 28.4 dB (6.2%) |
+  | whiterun_vista | 5.9% masked, 33.9 dB unmasked | 37.2 dB (0.3% px > 24) | 26.4 dB (11.8% px > 24) | 27.9 dB (12.3%) | 25.4 dB (14.2% px > 24) | 27.0 dB (15.1%) |
+  | meadow_grass | 0.0% masked, 53.1 dB unmasked | 50.5 dB (0.0% px > 24) | 27.0 dB (4.6% px > 24) | 37.2 dB (0.9%) | 21.6 dB (11.6% px > 24) | 23.7 dB (9.6%) |
+  | riverwood_overlook | 0.0% masked, 56.2 dB unmasked | 42.3 dB (0.1% px > 24) | 31.0 dB (2.4% px > 24) | 39.1 dB (0.5%) | 18.6 dB (30.5% px > 24) | 19.0 dB (34.6%) |
+  | approach_peak | 0.0% masked, 48.7 dB unmasked | 41.4 dB (0.1% px > 24) | 26.2 dB (7.8% px > 24) | 33.6 dB (2.5%) | 25.3 dB (9.4% px > 24) | 31.5 dB (3.4%) |
+
+  - The noise column compares two runs of the same build. Bridge and vista have animated content (NPCs, water,
+    foliage, clouds); the other three poses are static apart from clouds.
+  - At the bridge, the first-person body is masked (box 60-820 x 220-544). Its idle-animation phase differs from run
+    to run.
+
+  - What the eye sees:
+    - m2: softer textures (720x408 upscaled). At the vista, the 3-4 cell terrain ring is drawn with terrain LOD, so
+      the mid-distance plains are lighter and flatter (the largest m2 change). Small rock piles and props use
+      coarser LOD levels.
+    - m3: blurrier still (640x368), rock piles visibly coarser (mesh LOD 4 px), the terrain LOD ring nearer, and 2
+      point lights. Bridge, approach_peak and meadow keep their layout and silhouettes.
+    - m3 at riverwood_overlook is the largest loss. With the 3x3 refs grid, Riverwood (about 2 cells away) is drawn
+      from LOD-block houses, which render dark and flat, as Whiterun already does at the vista in every profile. The
+      snowy near mountainside becomes the darker terrain LOD.
+    - Better-looking LOD-block buildings would make the 3x3 grid much cheaper visually (a separate task).
+      `quality.txt` = `m3 detail=2` is the override for a look comparison on HARDWARE.
+- **Decision.**
+  - m1 stays the default and equals main.
+  - m2 is ready for the HARDWARE A/B.
+  - m3 is the best GPU-side 60 fps profile found. Its HARDWARE run settles the NM LOD 128 saving (matrix rows
+    `nm_lod_64` / `nm_lod_128` / `q_m3_gfx`) and the CPU side.
+  - `atsolid.osk` is already on the Vita (the 323cea4 log mounts it).
+- **HARDWARE commands (for the lead; same build, back to back):**
+
+  ```sh
+  scripts/vita_auto.sh --no-matrix --tag m1
+  scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m2 --tag m2
+  scripts/vita_auto.sh --no-build --no-matrix --file quality.txt=m3 --tag m3
+  scripts/vita_auto.sh --no-build --no-routes --tag m3_matrix \
+    --file gpu_matrix.txt="variants res_720 res_640 pl_cap_2 meshlod_3 meshlod_4 nm_lod_32 nm_lod_64 nm_lod_128 q_m2_gfx q_m3_gfx governor baseline_end"
+  # looks (capture mode), per profile P in m1 m2 m3 (and "m3 detail=2" at the overlook):
+  scripts/vita_auto.sh --no-build --no-routes --no-matrix --file "capture.txt=16115 -47899 828 61.7 -5 12 81A" \
+    --file "shots.txt=600 900" --file quality.txt=P --tag cap_approach_P
+  scripts/vita_auto.sh --no-build --no-routes --no-matrix --file "capture.txt=17500 -53500 4600 30 -15 12 81A" \
+    --file "shots.txt=600 900" --file quality.txt=P --tag cap_overlook_P
+  ```
+
+  - The route summaries' `quality` block holds GPU p95 vs budget and, for m2, the 2-frame pair p95.
+  - The m3 shots also check the 640x368 geometry: are the panel's x and y scaled equally?
