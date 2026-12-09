@@ -577,6 +577,25 @@ static void shots_load(void) {
     fclose(f);
     OSK_LOGI("shots.txt: %u screenshot frames", (unsigned)s_shot_count);
 }
+/* Route screenshot bursts: ux0:data/opensk/route_shots.txt = up to 64 recorded-frame indices of the running route (CSV
+ * row numbers, osk_route_record_frame), saved as shot_<50000 + index>.bmp so vita_auto.sh downloads them with the other
+ * shots. Fixed-step routes put the camera at the same place every run, so consecutive indices show frame-to-frame flicker
+ * (the BMP write stalls the frame, which only gives streaming extra time). Meant for one-route runs (OSK_ROUTES_DIR). */
+static u32 s_rshot_frames[64];
+static u32 s_rshot_count;
+static void route_shots_load(void) {
+    FILE *f = fopen("ux0:data/opensk/route_shots.txt", "r");
+    if (!f) return;
+    unsigned v;
+    while (s_rshot_count < 64 && fscanf(f, "%u", &v) == 1) s_rshot_frames[s_rshot_count++] = v;
+    fclose(f);
+    OSK_LOGI("route_shots.txt: %u route screenshot frames", (unsigned)s_rshot_count);
+}
+static int route_shot_due(int rf) {
+    for (u32 i = 0; rf >= 0 && i < s_rshot_count; i++)
+        if (s_rshot_frames[i] == (u32)rf) return 1;
+    return 0;
+}
 static int shot_frame_due(u32 frame) {
     for (u32 i = 0; i < s_shot_count; i++)
         if (s_shot_frames[i] == frame) return 1;
@@ -847,6 +866,7 @@ int main(void) {
         OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
     }
     shots_load();
+    route_shots_load();
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
@@ -1130,6 +1150,14 @@ int main(void) {
         if (frame % 300 == 0) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
+        }
+        if (route == OSK_ROUTE_RUNNING && s_rshot_count) { /* route screenshot bursts (route_shots.txt) */
+            const int rf = osk_route_record_frame();
+            if (route_shot_due(rf)) {
+                char shot[96];
+                snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%05u.bmp", 50000u + (unsigned)rf);
+                OSK_LOGI("route screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+            }
         }
         if (route != OSK_ROUTE_RUNNING && !gm && shot_frame_due(frame)) { /* verification captures (front buffer) */
             char shot[96];

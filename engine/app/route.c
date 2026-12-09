@@ -152,6 +152,7 @@ static struct {
     int was_interior;          /* the app's last frame was inside an interior */
     u32 cur_world, start_world; /* T-WORLD: exterior world of the last frame / of the first exterior frame */
     int travel, travel_snap;   /* waiting for an osk_app_travel; snap to the ground when it completes */
+    int steer_legacy;          /* T-FLICKER: recorded free-cam frames steered with sticks (pre-fix) instead of placed */
     f32 travel_t;
     f32 err_max, err_sum;
     /* counter baselines */
@@ -324,6 +325,17 @@ static int load_routes(void) {
         R.route_count = kept;
     }
     detect_label();
+#ifdef __vita__
+    {
+        char sp[300];
+        snprintf(sp, sizeof sp, "%sroute_steer_legacy.txt", osk_data_root());
+        FILE *sf = fopen(sp, "rb");
+        if (sf) { R.steer_legacy = 1; fclose(sf); }
+    }
+#else
+    { const char *sl = getenv("OSK_ROUTE_STEER_LEGACY"); R.steer_legacy = sl && *sl == '1'; }
+#endif
+    if (R.steer_legacy) OSK_LOGI("route: free-cam stick steering (legacy)");
     osk_game_settings_defaults(&R.gs);
     R.gs.stick_y_down_positive = 0; /* as app.c */
     R.gs.btn_sprint = 0x2000;       /* as app.c combat mapping (G1): CIRCLE sprints, L blocks */
@@ -1278,6 +1290,8 @@ static int start_route(const Route *r) {
     return 1;
 }
 
+int osk_route_record_frame(void) { return R.phase == PH_RECORD && R.rows ? (int)R.frames - 1 : -1; }
+
 OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     if (R.phase == PH_DONE) return OSK_ROUTE_OFF;
     if (prev) R.was_interior = prev->interior != 0;
@@ -1471,8 +1485,16 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
         f32 target[3], ty, tp, ny, np;
         path_pos(r, R.t + step, target);
         path_look(r, R.t + step, &ty, &tp);
-        steer_look(in, step, yaw, pitch, ty, tp, &ny, &np);
-        steer_free(in, step, prev->view.cam_pos, target, ny, np);
+        if (R.steer_legacy) {
+            steer_look(in, step, yaw, pitch, ty, tp, &ny, &np);
+            steer_free(in, step, prev->view.cam_pos, target, ny, np);
+        } else {
+            /* T-FLICKER: recorded free-camera frames put the camera exactly on the path. The stick steering could only
+             * press "up / down / fast" as whole steps, so it bounced ~30 units up and down every frame and alternated the
+             * speed (visible jitter; it also exposed the velocity-dependent cell drawing fixed in world.c). The approach
+             * still flies there with the sticks. route_steer_legacy.txt / OSK_ROUTE_STEER_LEGACY=1: old behaviour. */
+            osk_app_set_camera(target, ty, tp);
+        }
     }
     R.t += step;
     R.frames++;

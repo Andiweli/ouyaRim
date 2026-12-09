@@ -44,5 +44,9 @@ void osk_route_set_host_lod_cut(u32 draws, u32 tris);
  * every summary ("quality" block); routes with the default fixed step (1/30 s) step by frame_dt instead, so a route
  * covers the same seconds at the profile's frame rate (m1: 1/30 = unchanged). */
 void osk_route_set_quality(const char *name, f32 budget_ms, f32 frame_dt);
+/* Index of the recorded route frame the app is about to build (0 = the first recorded frame of the current route), or
+ * -1 when no route is recording (approach / warm-up / off). Call after osk_route_tick. Used by the Vita build's
+ * route_shots.txt screenshot bursts (flicker / pop-in checks along a fixed-step route). */
+int osk_route_record_frame(void);
 
 #endif

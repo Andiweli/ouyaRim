@@ -73,6 +73,8 @@ typedef struct CellSlot {
     u32 drawn_frame;
     u8 reentered;
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
+    u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
+                            * keep region (see cell_drawn_update) */
 } CellSlot;
 
 typedef struct LodActive {
@@ -148,6 +150,7 @@ typedef struct WorldState {
     f32 cam[3];
     f32 proj_scale;
     s32 cx, cy, px, py;
+    f32 vel_s[2];           /* T-FLICKER: smoothed camera velocity (x, y) for the prediction square */
     OskFrustum frustum;
     OskWorldStats stats;
     /* R1 */
@@ -915,12 +918,27 @@ static Rect rect_union(Rect a, Rect b) {
     return r;
 }
 
-/* T-W3: a ready exterior cell draws its refs (and hides its object LOD block) only inside the wanted detail
- * squares; cells kept by hysteresis stay resident for a cheap return. */
+/* T-W3: a ready exterior cell draws its refs (and hides its object LOD block) only once it has been inside the wanted
+ * detail squares; cells kept by hysteresis that never were stay resident for a cheap return.
+ * T-FLICKER: the drawn state is sticky (cell_drawn_update). Before, it was "inside the wanted squares this frame", and the
+ * prediction square moves with the camera velocity: a speed change (start / stop / sprint, a route's alternating free-cam
+ * steps) flipped the cells ahead between full detail and object LOD every frame, restarting their fade-in (HARDWARE + HOST
+ * riverwood_whiterun_flythrough: ~390 refs and ~210 fading refs on, then off, on alternate frames). */
 static int cell_detail_drawn(const CellSlot *s) {
     if (W.mode != MODE_EXTERIOR || W.cfg.draw_keep_ring) return 1;
-    Rect wc = square(W.cx, W.cy, (s32)W.cfg.detail_radius), wp = square(W.px, W.py, (s32)W.cfg.detail_radius);
-    return in_rect(&wc, s->gx, s->gy) || in_rect(&wp, s->gx, s->gy);
+    return s->drawn;
+}
+
+/* T-FLICKER: enter the drawn set inside the wanted squares (camera + prediction), leave it only outside the keep region
+ * (the same region that keeps the cell resident), so a cell is hidden when it would be unloaded anyway and never flips with
+ * the velocity. Cells passed behind stay drawn while within detail_radius + hysteresis (mostly frustum-culled). */
+static void cell_drawn_update(const Rect *wd_c, const Rect *wd_p, const Rect *kd_c) {
+    for (u32 i = 0; i < W.max_cells; i++) {
+        CellSlot *s = &W.cells[i];
+        if (!s->used) continue;
+        if (in_rect(wd_c, s->gx, s->gy) || in_rect(wd_p, s->gx, s->gy)) s->drawn = 1;
+        else if (!in_rect(kd_c, s->gx, s->gy)) s->drawn = 0;
+    }
 }
 
 /* T-LODHOLE: every mesh / static batch a ready cell has acquired is drawable (OSK_RES_DRAW_LOW_MIP or better) or failed:
@@ -975,7 +993,15 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         if (s->used && s->cstate == C_NONE) request_detail(W.interior_slot, 1000.0f);
     } else if (W.mode == MODE_EXTERIOR) {
         s32 cx = floor_div_cell(cam_pos[0]), cy = floor_div_cell(cam_pos[1]);
-        f32 vx = cam_vel ? cam_vel[0] : 0, vy = cam_vel ? cam_vel[1] : 0;
+        /* T-FLICKER: the prediction uses a smoothed velocity (time constant ~6 updates), so frame-to-frame speed changes
+         * do not move the prediction square back and forth (load / unload churn, and before cell_drawn_update, flicker) */
+        if (cam_vel) {
+            f32 ix = cam_vel[0], iy = cam_vel[1], il = sqrtf(ix * ix + iy * iy);
+            if (il > 8192.0f) ix *= 8192.0f / il, iy *= 8192.0f / il; /* a teleport is not a velocity */
+            W.vel_s[0] += (ix - W.vel_s[0]) * 0.15f;
+            W.vel_s[1] += (iy - W.vel_s[1]) * 0.15f;
+        }
+        f32 vx = W.vel_s[0], vy = W.vel_s[1];
         f32 ox = vx * W.cfg.prefetch_seconds, oy = vy * W.cfg.prefetch_seconds;
         f32 ol = sqrtf(ox * ox + oy * oy), maxl = W.cfg.prefetch_max_cells * OSK_CELL_SIZE;
         if (ol > maxl) ox *= maxl / ol, oy *= maxl / ol;
@@ -1063,6 +1089,8 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
          * may overlap it, whatever lod_switch_cells says */
         Rect nr = rect_union(rect_union(kt_c, wt_p), rect_union(kd_c, wd_p));
         W.lod_near[0] = nr.x0, W.lod_near[1] = nr.y0, W.lod_near[2] = nr.x1, W.lod_near[3] = nr.y1;
+        Rect kd_k = rect_union(kd_c, wd_p); /* = keep_d above */
+        cell_drawn_update(&wd_c, &wd_p, &kd_k);
         lod_cover_update();
         lod_update();
     }
@@ -2012,6 +2040,7 @@ static void lod_heapsort(u64 *k, u32 *v, u32 n) {
 OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
+    W.vel_s[0] = W.vel_s[1] = 0.0f; /* T-FLICKER: no prediction carried over from the previous place */
     if (W.cfg.drop_cache_on_switch && W.last_world_key && W.last_world_key != world_key) {
         const u64 t_drop = oskshim_time_us();
         u32 n = osk_res_drop_cached();
