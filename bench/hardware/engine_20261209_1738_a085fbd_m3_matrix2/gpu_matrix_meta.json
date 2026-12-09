@@ -1,0 +1,38 @@
+{
+  "schema": "osk-gpu-matrix/1",
+  "label": "HARDWARE",
+  "build": "a085fbd",
+  "samples": 16,
+  "warmup": 6,
+  "passes": 2,
+  "rows": 108,
+  "duration_s": 119.8,
+  "variants": [
+    {"name": "baseline", "flags": "00000000", "timing": "clean", "what": "normal renderer (clean timing: vblank 0, display queue drained before each sample)"},
+    {"name": "flat_frag", "flags": "00000800", "timing": "clean", "what": "all fragment programs constant colour: vertex + raster + HSR floor"},
+    {"name": "terrain_off", "flags": "00000002", "timing": "clean", "what": "terrain not drawn"},
+    {"name": "statics_off", "flags": "00000004", "timing": "clean", "what": "full-detail static meshes not drawn"},
+    {"name": "occlusion_off", "flags": "00000000", "timing": "clean", "what": "T-O1: occlusion culling of exterior refs off (positive = what occlusion saves; needs occluders.osk)"},
+    {"name": "water_off", "flags": "00000080", "timing": "clean", "what": "water not drawn"},
+    {"name": "sky_off", "flags": "00000100", "timing": "clean", "what": "sky dome + clouds not drawn"},
+    {"name": "blended_off", "flags": "00000200", "timing": "clean", "what": "alpha-blended draws (effects, translucent) not drawn"},
+    {"name": "discard_off", "flags": "00000400", "timing": "clean", "what": "alpha-tested draws not drawn"},
+    {"name": "tex_tiny", "flags": "00040000", "timing": "clean", "what": "every texture unit -> 8x8 white (no fetch bandwidth)"},
+    {"name": "tex_lod_bias", "flags": "00080000", "timing": "clean", "what": "maximum LOD bias (coarse mips)"},
+    {"name": "no_point_lights", "flags": "00200000", "timing": "clean", "what": "frame point lights off: _pl programs -> base programs (T-P3)"},
+    {"name": "no_point_lights_unlit", "flags": "00202000", "timing": "clean", "what": "point lights off + unlit fragment: lighting/fog/grade ALU floor (T-P3)"},
+    {"name": "mesh_lod_off", "flags": "01000000", "timing": "clean", "what": "pre-E6: per-mesh LOD levels off (full-detail statics at every distance)"},
+    {"name": "nm_lod_250", "flags": "00000000", "timing": "clean", "what": "T-M3: normal-mapped statics below 250 px radius (nearly all) -> per-vertex lit twin"},
+    {"name": "meshlod_8", "flags": "00000000", "timing": "clean", "what": "T-M3: per-mesh LOD threshold 8 px"},
+    {"name": "meshlod_16", "flags": "00000000", "timing": "clean", "what": "T-M3: per-mesh LOD threshold 16 px"},
+    {"name": "baseline_end", "flags": "00000000", "timing": "clean", "what": "normal renderer again (drift check)"}
+  ],
+  "poses": [
+    {"name": "approach_peak", "pos": [21500, -45000, 450], "yaw": 62.0, "pitch": -5.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 221,
+     "audit": {"textures": 436, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 39509, "tex_kb_main": 0, "meshes": 338, "mesh_in_main": 0, "mesh_kb_cdram": 21508, "mesh_kb_main": 0, "synth_meshes": 42, "synth_kb": 393, "terrains": 40, "terrain_in_main": 0, "terrain_kb_cdram": 1000, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 88, "pending_free_kb": 0, "other_kb": 592, "cdram_kb": 94208, "cdram_used_kb": 69210, "cdram_peak_kb": 69339, "main_kb": 32768, "main_used_kb": 9844, "main_peak_kb": 9844, "param_buffer_kb": 16384}},
+    {"name": "bridge", "pos": [21600, -45600, -3], "yaw": 20.0, "pitch": 0.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 150,
+     "audit": {"textures": 444, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 41445, "tex_kb_main": 0, "meshes": 348, "mesh_in_main": 0, "mesh_kb_cdram": 23207, "mesh_kb_main": 0, "synth_meshes": 42, "synth_kb": 393, "terrains": 40, "terrain_in_main": 0, "terrain_kb_cdram": 1000, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 88, "pending_free_kb": 0, "other_kb": 607, "cdram_kb": 94208, "cdram_used_kb": 72860, "cdram_peak_kb": 72875, "main_kb": 32768, "main_used_kb": 9844, "main_peak_kb": 9844, "param_buffer_kb": 16384}},
+    {"name": "city", "pos": [24500, -7200, -3000], "yaw": 30.0, "pitch": -5.0, "hour": 12.00, "weather": "0000081a", "cell": "00000000", "settle_frame": 427,
+     "audit": {"textures": 613, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 52617, "tex_kb_main": 0, "meshes": 389, "mesh_in_main": 0, "mesh_kb_cdram": 31329, "mesh_kb_main": 0, "synth_meshes": 44, "synth_kb": 392, "terrains": 16, "terrain_in_main": 0, "terrain_kb_cdram": 400, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5248, "depth_kb": 2040, "frame_ring_kb": 768, "patcher_kb": 256, "matblock_kb": 128, "pending_free_kb": 0, "other_kb": 721, "cdram_kb": 94208, "cdram_used_kb": 91707, "cdram_peak_kb": 92803, "main_kb": 32768, "main_used_kb": 9844, "main_peak_kb": 9844, "param_buffer_kb": 16384}}
+  ]
+}

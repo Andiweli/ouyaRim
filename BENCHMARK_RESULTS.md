@@ -4481,3 +4481,44 @@ The three failing routes are GPU-bound; see the matrix below.
 
   The plains_vista rise comes from cells passed behind staying drawn. `lod_hole_cells` stays 0 and there are no new stream stalls. Host tests: 71/71.
 - **New tool:** `route_shots.txt` takes screenshots on chosen route frames (files `shot_<50000+frame>.bmp`) for frame-by-frame checks on the Vita.
+
+## 2026-12-09 — HARDWARE: T-FLICKER check, parameter-buffer test, m3 matrix with discard/texture/LOD knobs (a085fbd)
+
+All runs below use `--file gfx_gpu_timing=99999`.
+
+**T-FLICKER (`flicker`, all 7 routes, m1).**
+- One-frame toggles of `visible_objects`, `refs_fading` and `draw_calls` are **0 on every route**. Before, flythrough had 30.
+- Screenshot burst `fly_shots`: `OSK_ROUTES_DIR=<flythrough only>` with `--file "route_shots.txt=200 … 223"`, i.e. 24 consecutive frames over the old toggle zone. The images (outside the repo) show steady motion. The mean frame-to-frame difference is 22.6–25.2 with no spikes, and no objects appear or vanish.
+- **Cost of the fix:** flythrough gets 14 hitches (30 frames at 50 ms, frames 94–153), against 0 on 1474864. Draws and triangles are within 1%, but more cells stay drawn behind the camera, so more L4 object-LOD blocks are partly covered: `lod_cells_covered` 30 → 40, `lod_partial` 3 → 7.
+  - Those blocks are drawn with the discard cut program, which adds about 2 ms of GPU time on a route that sits at the 33 ms edge.
+  - The same 30 late frames appear with the old stick steering (`fly_legacy`: `route_steer_legacy.txt=1`) and with the new placement (`fly_new`), so the camera driver is not the cause.
+  - Fix in progress: T-LODRANGE, per-cell index ranges instead of the cut.
+- whiterun_city: 7 hitches (the 600k-triangle spike, see below).
+
+**Parameter buffer (`city_pb24`, `city_pb32`).** Command: `OSK_ROUTES_DIR=<whiterun_city only>` with `--file gfx_param_buffer_mb=24` (or 32).
+
+| parameter buffer | whiterun_city hitches | 1% low |
+|---|---|---|
+| 16 MB | 7–10 | 13 fps |
+| 24 MB | **0** | 29.80 fps |
+| 32 MB | **0** | 29.80 fps |
+
+- **Confirmed:** the 66–83 ms city frames are parameter-buffer overflows (partial renders).
+- **Cost:** the buffer comes out of CDRAM. With 24 MB, osk_cdram2 shrinks from 12,288 to 4,096 KB. That is risky with the whole-game data (city GPU memory 91 of 94 MB), so the default stays 16 MB for now.
+- The structural fix is to submit fewer triangles behind the city (T-LODRANGE draws only the uncovered cells).
+- **Caveat:** the pb24 and pb32 runs were single-route cold starts.
+
+**m3 GPU matrix 2 (`m3_matrix2`).** Command: `--file quality.txt=m3 --no-routes`, 18 variants, poses approach_peak / bridge / city. The token-limit fix 586c924 means every variant is now measured.
+
+| pose | baseline GPU (ms) | discard_off | flat_frag | unlit + no point lights | statics_off | no_point_lights | meshlod_16 | meshlod_8 | tex_tiny | nm_lod_250 | mesh_lod_off |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| approach_peak | 22.53 | −8.19 | −8.48 | −6.25 | −5.00 | −1.06 | −1.22 | −0.72 | −1.01 | −0.39 | +3.35 |
+| bridge | 22.72 | −7.79 | −7.94 | −6.02 | −5.58 | −1.75 | −1.17 | −0.43 | −0.76 | −0.24 | +3.95 |
+| city | 24.97 | −6.81 | −7.80 | −6.33 | −2.84 | −1.74 | −0.75 | −0.31 | −0.36 | −1.04 | +2.06 |
+
+- discard_off removes only ~170 draws and ~60k triangles.
+- Terrain, water, sky, blended, occlusion and tex_lod_bias each cost ≤ 1.6 ms.
+- **Decision:**
+  - At 60 fps, alpha-tested (punch-through) geometry is the dominant GPU cost, about a third of the frame. Texture bandwidth is not.
+  - Next is T-ATRIM: trim alpha-tested triangles to their opaque texels offline in oskc, to cut punch-through fragment area.
+  - meshlod_16 (≈−1 ms) and no_point_lights (−1 to −1.75 ms) are small extra m3 knobs, to be decided after T-ATRIM.
