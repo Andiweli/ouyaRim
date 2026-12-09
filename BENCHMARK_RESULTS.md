@@ -4212,3 +4212,33 @@ bookkeeping calls next to the real blocker.
   - walking to the speaker before long conversations (an attempt in this task regressed the chain and was reverted);
   - FormList inventory filters;
   - exterior cell-load events.
+
+## 2026-12-09 — HARDWARE: New Game intro (MQ101) on the Vita, whole-game data (bfa0073; before the T-QUEST2 merge)
+- **Hypothesis.** The intro that EMULATOR reached stage 160 in plays through on HARDWARE.
+- **Method.** `engine_20261209_1615_bfa0073_intro_full`:
+  - data_root `ux0:data/opensk_full/` plus `quest_ai.osk` (helgen);
+  - `intro.txt=620`, 30 shots (outside the repo), GPU sampling off, m1.
+- **Measurement.**
+  - MQ101 progression: stage 15 at frame 600, 20 at 4200, 52 at 7200 (execution scene `000CD68E` start), 100 at 12600,
+    160 at 13800.
+  - 0 `engages the player` lines (the 80f6943 hostility fix).
+  - Arrival: solid at 4.6 s. The visual gate timed out at 8 s after solid (`arrival scene still streaming`), so the
+    total was 12.7 s.
+  - Pace: about 24 fps (600 frames per ~25 s).
+  - Profile samples in Helgen:
+    - frame_sim 15.6-25.8 ms (world 6.5-7.3, actors 4.5-7.1, quest 0.9-2.6);
+    - gfx 10-42 ms.
+  - 3 `not found in any pak` keys.
+  - `voices_generic.osk` is not staged in `opensk_full`.
+- **Visual defects (shots).** Handed to T-INTROVIS:
+  - the cart is not drawn while it moves, and the player camera is at ground level;
+  - many soldiers and prisoners have no armour or clothes;
+  - uniform pale hair;
+  - flat orange fire planks;
+  - Alduin unskinned and screen-filling;
+  - blotchy Helgen terrain.
+- **Decision.**
+  - The intro progresses on HARDWARE.
+  - Look and speed are not acceptable:
+    - visuals go to T-INTROVIS;
+    - Helgen CPU (world 7 ms, actors 6 ms) is re-measured on the T-CPU60 build before acting.
