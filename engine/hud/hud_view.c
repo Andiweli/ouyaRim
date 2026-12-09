@@ -13,6 +13,7 @@ int osk_hud_view_init(OskHudView *v, const void *file, u32 size, u32 image_base)
         (u64)h->fonts_off + (u64)h->font_count * sizeof(OskHudFont) > size ||
         (u64)h->glyphs_off + (u64)h->glyph_count * sizeof(OskHudGlyph) > size)
         return -1;
+    if ((u64)h->kern_off + (u64)h->kern_count * sizeof(OskHudKern) > size) return -1;
     const u8 *b = (const u8 *)file;
     const OskHudImage *im = (const OskHudImage *)(b + h->images_off);
     for (u32 i = 0; i < h->image_count; i++) {
@@ -87,23 +88,39 @@ static const OskHudGlyph *glyph(const OskHudView *v, const OskHudFont *f, u32 co
     return NULL;
 }
 
-static f32 width_n(const OskHudView *v, const OskHudFont *f, const char *s, u32 n) {
+static f32 kern(const OskHudView *v, const OskHudFont *f, u32 left, u32 right) {
+    const OskHudKern *k = (const OskHudKern *)(v->base + v->hdr->kern_off);
+    u32 fi = (u32)(f - v->fonts), lo = 0, hi = v->hdr->kern_count;
+    while (lo < hi) {
+        u32 m = (lo + hi) / 2;
+        if (k[m].font < fi || (k[m].font == fi && (k[m].left < left ||
+            (k[m].left == left && k[m].right < right)))) lo = m + 1;
+        else hi = m;
+    }
+    return lo < v->hdr->kern_count && k[lo].font == fi && k[lo].left == left && k[lo].right == right
+        ? k[lo].adjust_q4 / 16.f : 0.f;
+}
+
+static f32 width_n(const OskHudView *v, const OskHudFont *f, const char *s, u32 n, f32 spacing, int kerning) {
     f32 w = 0.f;
     for (u32 i = 0; i < n && s[i]; i++) {
         const OskHudGlyph *g = glyph(v, f, (unsigned char)s[i]);
-        if (g) w += g->advance_q4 / 16.f;
+        if (g) {
+            if (i && kerning) w += kern(v, f, (unsigned char)s[i - 1], (unsigned char)s[i]);
+            w += g->advance_q4 / 16.f + spacing;
+        }
     }
     return w;
 }
 
 f32 osk_hud_view_text_width(const OskHudView *v, f32 px, const char *s) {
     const OskHudFont *f = font(v, px);
-    return f && s ? width_n(v, f, s, 0xFFFFFFFFu) : 0.f;
+    return f && s ? width_n(v, f, s, 0xFFFFFFFFu, 0, 0) : 0.f;
 }
 
 static void line(const OskHudView *v, OskHudList *o, const OskHudFont *f, f32 x, f32 y, f32 w, int align, u32 rgba,
-                 const char *s, u32 n) {
-    f32 tw = width_n(v, f, s, n);
+                 const char *s, u32 n, f32 spacing, int kerning) {
+    f32 tw = width_n(v, f, s, n, spacing, kerning);
     f32 pen = x + 1.5f;
     if (align == 1) pen = x + w - 1.5f - tw;
     if (align == 2) pen = x + (w - tw) * 0.5f;
@@ -112,14 +129,15 @@ static void line(const OskHudView *v, OskHudList *o, const OskHudFont *f, f32 x,
     for (u32 i = 0; i < n && s[i]; i++) {
         const OskHudGlyph *g = glyph(v, f, (unsigned char)s[i]);
         if (!g) continue;
+        if (i && kerning) pen += kern(v, f, (unsigned char)s[i - 1], (unsigned char)s[i]);
         if (g->w) quad(v, o, f->image, pen + g->x_off, base + g->y_off, g->w, g->h, g->u, g->v, g->w, g->h, rgba);
-        pen += g->advance_q4 / 16.f;
+        pen += g->advance_q4 / 16.f + spacing;
     }
 }
 
 void osk_hud_view_text(const OskHudView *v, OskHudList *o, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s) {
     const OskHudFont *f = font(v, px);
-    if (f && s && *s) line(v, o, f, x, y, w, align, rgba, s, (u32)strlen(s));
+    if (f && s && *s) line(v, o, f, x, y, w, align, rgba, s, (u32)strlen(s), 0, 0);
 }
 
 static u32 mul_alpha(u32 rgba, f32 a) {
@@ -138,8 +156,10 @@ int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, 
     memcpy(&col, &a->fill_x0, 4);
     if (rgba) col = (rgba & 0x00FFFFFFu) | (col & 0xFF000000u);
     col = mul_alpha(col, alpha);
+    f32 spacing = a->fill_x1;
+    int kerning = (a->flags & OSK_HUD_SPRITE_KERN) != 0;
     if (!wrap) {
-        line(v, o, f, a->x, a->y, a->aux[0], (int)a->aux[3], col, s, (u32)strlen(s));
+        line(v, o, f, a->x, a->y, a->aux[0], (int)a->aux[3], col, s, (u32)strlen(s), spacing, kerning);
         return 1;
     }
     int lines = 0;
@@ -148,11 +168,11 @@ int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, 
         u32 n = 0, cut = 0;
         while (s[n] && s[n] != '\n') {
             if (s[n] == ' ') cut = n;
-            if (width_n(v, f, s, n + 1) > maxw && n) break;
+            if (width_n(v, f, s, n + 1, spacing, kerning) > maxw && n) break;
             n++;
         }
         if (s[n] && s[n] != '\n' && cut) n = cut;
-        line(v, o, f, a->x, y, a->aux[0], (int)a->aux[3], col, s, n);
+        line(v, o, f, a->x, y, a->aux[0], (int)a->aux[3], col, s, n, spacing, kerning);
         lines++;
         s += n;
         while (*s == ' ' || *s == '\n') s++;

@@ -1,0 +1,22 @@
+/* Baked original menus (OSKU v1). No allocations, IO, rasterization or GPU work here. */
+#ifndef OSK_MENU_ART_H
+#define OSK_MENU_ART_H
+#include "hud/hud_view.h"
+#include "ui/ui.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Caller owns the bytes until clear/replacement. Invalid files clear the view. */
+int osk_ui_set_art(const void *file, u32 size);
+/* Builds a supported screen, returning 1. Returns 0 for the existing rect fallback. */
+int osk_ui_build_art(OskHudList *out, const OskUiContext *ctx);
+const OskHudView *ui_menu_art(void);
+void ui_menu_sprite(OskHudList *o, const char *name);
+void ui_menu_anchor(OskHudList *o, const char *name, f32 alpha, const char *text);
+void ui_menu_title(OskHudList *o, const char *const *labels, int count, int selected, const int *enabled);
+#ifdef __cplusplus
+}
+#endif
+#endif

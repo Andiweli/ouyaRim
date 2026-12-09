@@ -8,6 +8,7 @@
 
 #include "quest/quest.h"
 #include "ui/ui_internal.h"
+#include "ui/menu_art.h"
 
 /* Layout: 960x544, 12 px glyph advance, 18 px line pitch (gfx debug text). */
 #define GW 12
@@ -538,6 +539,19 @@ static void draw_settings(const OskUiDraw *d) {
 
 void osk_ui_draw_status(const OskUiDraw *d) {
     if (U.msg_t > 0.f && U.msg[0]) textf(d, (SCREEN_W - (int)strlen(U.msg) * GW) / 2, SCREEN_H - 48, C_GOLD, "%s", U.msg);
+}
+
+int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
+    memset(o, 0, sizeof *o);
+    const OskHudView *v = ui_menu_art();
+    if (!v) return 0;
+    if (U.screen == OSK_UI_TITLE && osk_hud_view_sprite(v, "title_logo") &&
+        osk_hud_view_sprite(v, "title_arrow") && osk_hud_view_sprite(v, "text_title_5")) {
+        int enabled[T_COUNT] = {osk_save_io_latest() >= 0 && !c->io_busy, 1, 1, 1};
+        ui_menu_title(o, k_title, T_COUNT, U.m[OSK_UI_TITLE].sel, enabled);
+        return 1;
+    }
+    return 0;
 }
 
 void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {

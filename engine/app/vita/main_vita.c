@@ -57,6 +57,7 @@
 #include "quest/quest.h"
 #include "save/save.h"
 #include "ui/racemenu.h"
+#include "ui/menu_art.h"
 #include "ui/ui.h"
 #include "world/world.h"
 
@@ -668,6 +669,52 @@ static void hud_art_load(const char *pak_root) {
              (unsigned)h->sprite_count, (unsigned)h->font_count, (unsigned)h->kern_count);
 }
 
+/* Optional menu atlas. Images upload once, independently of the HUD and race menu. */
+static int s_menu_img[2];
+static OskHudList s_menu_list;
+static void menu_art_load(const char *root) {
+    OskFile f;
+    char path[300];
+    snprintf(path, sizeof path, "%smenus.osk", root ? root : "ux0:data/opensk/");
+    if (osk_file_open(&f, path) != OSK_OK) {
+        snprintf(path, sizeof path, "ux0:data/opensk/menus.osk");
+        if (osk_file_open(&f, path) != OSK_OK) { OSK_LOGI("menus: no menus.osk, rect fallback"); return; }
+    }
+    u64 size = osk_file_size(&f);
+    u32 n = size <= 16u * 1024u * 1024u ? (u32)size : 0;
+    u8 *buf = n ? malloc(n) : NULL;
+    int ok = buf && osk_file_read_at(&f, 0, buf, n) == n;
+    osk_file_close(&f);
+    OskHudView view;
+    if (!ok || osk_hud_view_init(&view, buf, n, 0) || view.hdr->image_count != 2) {
+        OSK_LOGW("menus: invalid menus.osk, rect fallback"); free(buf); return;
+    }
+    for (u32 i = 0; i < 2; i++) {
+        const OskHudImage *im = &view.images[i];
+        s_menu_img[i] = osk_gfx_ui_image(buf + im->data_off, im->width, im->height,
+                                       im->format == OSK_HUD_IMG_A8, im->filter);
+        if (s_menu_img[i] <= 0) {
+            OSK_LOGW("menus: image upload failed, rect fallback"); free(buf); return;
+        }
+    }
+    osk_ui_set_art(buf, n); /* retain validated tables for the process lifetime */
+    OSK_LOGI("menus: %s %u bytes, %u sprites, %u fonts, images uploaded once", path, n,
+             view.hdr->sprite_count, view.hdr->font_count);
+}
+static int menu_art_draw(const OskUiContext *ctx) {
+    if (!osk_ui_build_art(&s_menu_list, ctx)) return 0;
+    for (u32 i = 0; i < s_menu_list.rect_count; i++) {
+        const OskHudRect *r = &s_menu_list.rects[i];
+        osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
+    }
+    for (u32 i = 0; i < s_menu_list.quad_count; i++) {
+        const OskHudQuad *q = &s_menu_list.quads[i];
+        if (q->image < 2) osk_gfx_ui_quad(s_menu_img[q->image], q->x, q->y, q->w, q->h,
+                                        q->u0, q->v0, q->u1, q->v1, q->rgba);
+    }
+    return 1;
+}
+
 static void autoui_load(void) {
     OskFile f;
     memset(&AT, 0, sizeof AT);
@@ -831,6 +878,7 @@ int main(void) {
     S.img = (u8 *)malloc(IMG_CAP);
     S.newgame = (u8 *)malloc(IMG_CAP);
     osk_ui_init();
+    menu_art_load(ac.data_root);
     {
         const OskUiItemListener il = {ui_item_acquired, NULL};
         osk_ui_set_item_listener(&il);
@@ -881,6 +929,11 @@ int main(void) {
         OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
         osk_app_new_game(1);
         S.played = 1;
+    }
+    if (file_present("ux0:data/opensk/menus_demo.txt")) {
+        osk_ui_open(OSK_UI_TITLE);
+        osk_app_pause(1);
+        OSK_LOGI("menus demo: title");
     }
     f32 race_open_s = 0.f;
     AUTO.had_route = file_present("ux0:data/opensk/route.txt");
@@ -1046,7 +1099,8 @@ int main(void) {
         if (RM.open) {
             rm_draw();
         } else if (osk_ui_active()) {
-            osk_ui_draw(&ud, &ctx);
+            if (!menu_art_draw(&ctx)) osk_ui_draw(&ud, &ctx);
+            else osk_ui_draw_status(&ud);
         } else {
             const OskHudList *gh = quiet ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
                                                                     * so it always fits the text quad budget */

@@ -1696,3 +1696,19 @@ named new field/flag rather than changing existing layouts.
     `OskGfxExtraStats.lod_cut_draws` counts the cut draws the renderer actually submitted.
   - Route CSV (additive): `lod_hidden`, `lod_partial`, `lod_cut_draws`, `lod_cut_gfx` (renderer count; mock count
     on HOST), `lod_cut_tris` (HOST only), `lod_cells_covered`, `lod_cells_streaming`, `lod_hole_cells`.
+
+- **Original menus (T-MENUS, 2026-12-09; additive OSKU v1 use, no existing ABI change).**
+  - `osk-hud bake-menus <Skyrim Data> <out menus.osk> [atlas.png]` uses the same SWF reader, vector rasterizer,
+    font resolver and OSKU writer as the HUD. `osk-hud actions <Data> <movie>` inspects AS2 constants and function
+    bodies offline; no ActionScript runs on Vita.
+  - `menus.osk` has two images (RGBA art + A8 glyphs), uploaded once. `engine/ui/menu_art.h` exposes
+    `osk_ui_set_art(bytes,size)` (caller owns bytes) and `osk_ui_build_art(list,context)` (1 = baked screen,
+    0 = existing rect UI). Missing, invalid and unsupported screen art retains the previous presentation.
+  - Title sprites: `title_logo`, `title_arrow`; `text_title_0..10` are the movie's MainList entries, with slot 5
+    selected. Their original positions, scales, alignments and letter spacing are baked. Menu actions and input
+    selection remain owned by ui.c. `hud_view` now consumes the existing OSKU kerning table and letter spacing.
+  - Vita lookup: `<pak folder>/menus.osk` (the folder selected by data_root.txt), then
+    `ux0:data/opensk/menus.osk`. Optional `ux0:data/opensk/menus_demo.txt` forces title for captures even if a
+    shared autostart.txt exists. Only add that file for a test; remove it afterwards.
+  - Personal-use generated data: `~/OpenSK-Vita-data-menus/`; captures: `~/OpenSK-Vita-shots/menus/`.
+    Neither the baked assets nor captures belong in git.

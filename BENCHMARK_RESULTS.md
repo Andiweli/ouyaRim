@@ -4522,3 +4522,28 @@ All runs below use `--file gfx_gpu_timing=99999`.
   - At 60 fps, alpha-tested (punch-through) geometry is the dominant GPU cost, about a third of the frame. Texture bandwidth is not.
   - Next is T-ATRIM: trim alpha-tested triangles to their opaque texels offline in oskc, to cut punch-through fragment area.
   - meshlod_16 (≈−1 ms) and no_point_lights (−1 to −1.75 ms) are small extra m3 knobs, to be decided after T-ATRIM.
+
+## T-MENUS — original menu art (2026-12-09)
+
+**Hypothesis.** The existing OSKU HUD rasterization path can reproduce authored menu typography and artwork
+without adding a vector renderer or per-frame IO to the Vita.
+
+**Implementation.** Title/start is baked from startmenu.swf at MainStartAnim (zero-based frame 14) and the settled
+MenuHolder fade (frame 19). The Bethesda logo and fixed arrow are rasterized; all eleven scrolling-list text
+slots retain their authored transforms. Slot 5 uses 24-stage-pixel text (18 screen px), adjacent slots 20-stage-pixel
+text with progressively smaller transforms. The list is right-aligned near the bottom right; the logo is near
+(45,474). These are observations from the movie, not an invented reference screenshot. The original background
+3D dragon/smoke is outside this SWF. Existing four title actions use the same selection state and controls.
+
+**Test — HOST.** Existing suite: 71/71 passed (90.62 s). New `test_menus` synthesizes original test vectors,
+font outlines and nested menu instances, writes and validates an OSKU file, checks transformed anchors,
+navigation and missing/corrupt-file fallback. It uses no Bethesda assets. A real title bake also succeeds.
+
+**Measurement — HOST.** Initial title-only menus.osk: 418,048 bytes; art 1024x64 RGBA, glyph atlas 512x272 A8,
+13 sprites, five font sizes, 935 glyphs, 500 kerning pairs. Runtime only emits text/image quads. Images upload once
+at startup; no allocations, file reads, SWF execution or vector rasterization occur in the draw path.
+
+**Measurement — EMULATOR.** Pending shared emulator lock; do not infer hardware frame time from Vita3K.
+
+**Decision.** Keep the shared OSKU approach and optional presentation API. HARDWARE appearance and frame-time
+validation remain the lead's responsibility; no hardware claim is made here.
