@@ -2077,9 +2077,13 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     if (G.cfg.event_radius <= 0.f) G.cfg.event_radius = 2048.f;
     for (u32 i = 0; i < MAX_ACTORS; i++) G.actors[i].sim = -1;
     if (cfg->mount_paks) {
-        /* actor_records.osk (F3/F4 tables only) overrides/extends records.osk */
+        /* actor_records.osk (F3/F4 tables only) overrides/extends records.osk. T-GLITCH2: mounted whenever present
+         * (newest mount wins). It was mounted only when no pak had an 'ASCH' table yet, so with a records.osk that
+         * carries the actor tables (the whole-game set, 2026-12-08) every later actor_records.osk was ignored: the
+         * T-INTROVIS outfit fix never applied and townsfolk such as Carlotta walked about in the skin body. */
         mount_if("records.osk", rtab(OSK_FOURCC('A', 'C', 'H', 'R')));
-        mount_if("actor_records.osk", rtab(OSK_FOURCC('A', 'S', 'C', 'H')));
+        mount_opt("actor_records.osk");
+        if (!osk_assets_find(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), NULL)) OSK_LOGW("actor: no actor tables (actor_records.osk)");
         mount_if("anims.osk", osk_path_key(kSetDescs[0].skeleton));
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
