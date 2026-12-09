@@ -92,7 +92,9 @@
 #define OSK_F_CLOUD_UV 19     /* xy cloud layer 0 scroll offset, zw layer 1 (already * time) */
 #define OSK_F_CLOUD0 20       /* rgb cloud layer 0 colour, a layer alpha */
 #define OSK_F_CLOUD1 21       /* rgb cloud layer 1 colour, a layer alpha */
-#define OSK_F_GRADE 22        /* 22..24: affine colour grade rows, out.c = dot(row_c, float4(c, 1)) */
+#define OSK_F_GRADE 22        /* 22..24: folded colour grade (gfx_submit.c grade_fold): out = y + V * luma(y),
+                               * y = alpha * c + beta. Row 0 = V.rgb, w = 1 / alpha; row 1 = beta.rgb, w = alpha;
+                               * row 2 unused. The fog colours (rows 9, 10) are stored x alpha. */
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb} */
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
