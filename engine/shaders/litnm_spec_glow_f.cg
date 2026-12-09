@@ -1,0 +1,4 @@
+/* Normal-mapped fragment + specular + glow map (T-INTROVIS, see litnm_glow_f.cg). */
+#define OSK_SPEC 1
+#define OSK_GLOW 1
+#include "inc_litnm_frag.cg"

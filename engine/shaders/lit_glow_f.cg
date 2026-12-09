@@ -1,0 +1,3 @@
+/* Per-vertex-lit fragment + glow map (T-INTROVIS, see litnm_glow_f.cg). */
+#define OSK_GLOW 1
+#include "inc_lit_frag.cg"

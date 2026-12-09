@@ -101,6 +101,7 @@ typedef struct GfxMatAnimSlot {
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
 static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
 static u32 s_anim_init, s_anim_live, s_anim_full_logged, s_anim_off;
+static u32 s_glowmap_off; /* T-INTROVIS A/B: ux0:data/opensk/gfx_glowmap_off = uniform EMIT (pre-T-INTROVIS look) */
 static f32 s_anim_clock;
 
 static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, const OskMatAnimTrack *tracks, u32 n,
@@ -166,6 +167,8 @@ void gfx_actorshade_init(void) {
     g_gfx_actorshade_flags = 0;
     if (sceIoGetstat("ux0:data/opensk/gfx_skinss_off", &st) >= 0) g_gfx_actorshade_flags |= OSK_GFX_ACTORSHADE_NO_SS;
     if (sceIoGetstat("ux0:data/opensk/gfx_eyeenv_off", &st) >= 0) g_gfx_actorshade_flags |= OSK_GFX_ACTORSHADE_NO_EYE;
+    s_glowmap_off = sceIoGetstat("ux0:data/opensk/gfx_glowmap_off", &st) >= 0;
+    GFX_LOGI("T-INTROVIS glow maps %s", s_glowmap_off ? "OFF (gfx_glowmap_off)" : "on");
     GFX_LOGI("T-CHARS2 skin soft light + specular %s, eye env map %s",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS) ? "OFF (gfx_skinss_off)" : "on",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_EYE) ? "OFF (gfx_eyeenv_off)" : "on");
@@ -286,6 +289,18 @@ static f32 half_to_f32(u16 h) {
     return f;
 }
 
+/* T-INTROVIS: an opaque static lit material with a glow map (Skyrim shader type 2 / SLSF2 Glow_Map, OSK_MAT_GLOW +
+ * glow_key) draws with a *_glow_f program that samples it on unit 2 (GfxSubDraw.xtex GLOW): emissive = EMIT * glow
+ * instead of a uniform EMIT, which drew burnt planks / rubble flat orange. Skinned FACEGEN reuses glow_key for the
+ * facetint and is excluded by the layout. */
+static int glow_mapped(const OskMaterial *m, int layout) {
+    return (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM) && (m->flags & OSK_MAT_GLOW) && m->glow_key &&
+           !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
+                         OSK_MAT_TREE_ANIM)) &&
+           (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) &&
+           !(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && !s_glowmap_off;
+}
+
 /* E program pairing for a material (see the pairing table in shader_abi.h). */
 static void abi_pair(const OskMaterial *m, int layout, int blend, const char **vs, const char **fs) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
@@ -341,6 +356,12 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         else { *vs = "lod_v"; *fs = at ? "lit_at_f" : "lit_f"; }
         return;
     default: /* LIT, LIT_NM, SKIN, HAIR */
+        if (glow_mapped(m, layout)) { /* T-INTROVIS */
+            if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_glow_f"; }
+            else if (nm) { *vs = "litnm_v"; *fs = "litnm_glow_f"; }
+            else { *vs = "lit_v"; *fs = "lit_glow_f"; }
+            return;
+        }
         if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
         else if (nm) { *vs = "litnm_v"; *fs = "litnm_f"; }
         else { *vs = (m->flags & OSK_MAT_TREE_ANIM) ? "foliage_v" : "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
@@ -352,6 +373,7 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
 static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const char **pfs) {
     *pvs = NULL;
     *pfs = fs;
+    if (strstr(fs, "_glow_f")) return; /* T-INTROVIS: glow-mapped materials keep their program (no point-light twin) */
     if (!strcmp(vs, "lit_v")) *pvs = "lit_pl4_v";
     else if (!strcmp(vs, "foliage_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
@@ -443,6 +465,7 @@ static void extra_textures(GfxSubDraw *d, const OskMaterialTextures *textures) {
         d->layer[2] = t ? t->extra : 0; /* [v1.8] subsurface + specular (env_mask_key) */
         break;
     case GFX_XTEX_SKIN: d->layer[2] = t ? t->extra : 0; break;
+    case GFX_XTEX_GLOW: d->layer[0] = t ? t->glow : 0; break; /* T-INTROVIS glow map (unit 2) */
     case GFX_XTEX_EYE:
         d->layer[2] = t ? t->extra : 0; /* env mask (env_mask_key) */
         d->layer[3] = t ? t->env : 0;   /* eye cube map (env_key) */
@@ -755,6 +778,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             if (mt->shader_class == OSK_SHADER_FACEGEN) d->xtex = GFX_XTEX_FACEGEN;
             else if (mt->shader_class == OSK_SHADER_SKIN && osk_actorshade_subsurface(mt)) d->xtex = GFX_XTEX_SKIN;
             else if (d->program_pal >= 0 && mt->shader_class == OSK_SHADER_EYE) d->xtex = GFX_XTEX_EYE;
+        } else if (h->material_count && d->program >= 0 && glow_mapped(mt, h->vertex_format)) {
+            d->xtex = GFX_XTEX_GLOW;
         }
         extra_textures(d, textures);
         OskShMaterial blk;

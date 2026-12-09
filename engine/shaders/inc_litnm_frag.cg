@@ -12,7 +12,10 @@
  *   OSK_SS       subsurface + specular texture uSubSpec (rgb = _sk, a = _s; unit 4 with OSK_FACEGEN, else 2):
  *                light += vSoft * ss.rgb (soft light), colour += pow(sat(n.H), gloss) * ss.a * sun * SpecularColor (no _s: a = 0);
  *                SKIN: the RGB-tint result is scaled by (1.01171875, 0.99609375, 1.01171875) like Skyrim
- *   OSK_EYE      colour += cube(uEnv, vRefl) * lerp(nm.a, envmask, EXTRA0.y) * EXTRA0.x (env scale) * diffuse light */
+ *   OSK_EYE      colour += cube(uEnv, vRefl) * lerp(nm.a, envmask, EXTRA0.y) * EXTRA0.x (env scale) * diffuse light
+ * T-INTROVIS:
+ *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
+ *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2,
@@ -42,6 +45,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
 #endif
 #elif defined(OSK_SS)
            uniform sampler2D uSubSpec : TEXUNIT2,
+#endif
+#ifdef OSK_GLOW
+           uniform sampler2D uGlow : TEXUNIT2,
 #endif
            uniform sampler2D uDiffuse : TEXUNIT0,
            uniform sampler2D uNormal : TEXUNIT1) : COLOR
@@ -74,6 +80,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
         direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate(1.0 - d0) * saturate(dot(n, vL0) * rsqrt(max(d0, 0.0001))));
         direct += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate(1.0 - d1) * saturate(dot(n, vL1) * rsqrt(max(d1, 0.0001))));
     }
+#endif
+#ifdef OSK_GLOW
+    direct += (half3)uMat[OSK_M_EMIT].rgb * ((half3)tex2D(uGlow, vUV).rgb - (half)1.0);
 #endif
 #ifdef OSK_SS
     half4 ss = (half4)tex2D(uSubSpec, vUV);

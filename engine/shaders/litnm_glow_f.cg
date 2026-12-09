@@ -1,0 +1,4 @@
+/* Normal-mapped fragment + glow map (T-INTROVIS): Skyrim's glow-map materials (shader type 2 / SLSF2 Glow_Map) emit
+ * EmitColor * glow texture, not a uniform EmitColor (burnt planks / rubble: embers in the cracks, not flat orange). */
+#define OSK_GLOW 1
+#include "inc_litnm_frag.cg"

@@ -572,6 +572,9 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         if (p->sampler_subspec >= 0) set_texture(p->sampler_subspec, gfx_texture_get(d->layer[2]));
         if (p->sampler_envmask >= 0) set_texture(p->sampler_envmask, gfx_texture_get(d->layer[2]));
         if (p->sampler_env >= 0) set_texture(p->sampler_env, gfx_texture_get(d->layer[3]));
+        if (p->sampler_glow >= 0) set_texture(p->sampler_glow, gfx_texture_get(d->layer[0])); /* T-INTROVIS */
+    } else if (p->sampler_glow >= 0) { /* T-INTROVIS lit_glow_f */
+        set_texture(p->sampler_glow, gfx_texture_get(d->layer[0]));
     } else if (p->tex_units > 1) { /* second plain sampler (sky cloud layer 1) */
         set_texture(1, gfx_texture_get(d->layer[0]));
     }

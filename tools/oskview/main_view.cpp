@@ -11,6 +11,7 @@
 //            (W2: defaults follow engine/env: DALC opposite-axis ambient, no IMGS sun scale, env's contrast pivot)
 //            [--terrain-uv R] [--near-radius U] [--no-lod] [--lod-dist D0,D1,D2] [--no-nm] [--no-blend]
 //            [--foliage-wrap W] [--grade-mid M] [--no-tex] [--stats] [--eye H] [--pick X Y]... [--no-heuristic-skips]
+//            [--no-glowmap]   (T-INTROVIS: uniform EMIT on glow-mapped statics, the pre-T-INTROVIS shading)
 //            [--vs-legacy]   (T-V3: pre-T-V3 litnm vertex maths, renormalised tangent frame; default = current shaders)
 //            [--mesh-overlay meshes_lodblk.osk] [--lodblk-off]   (T-D1: extra mesh pak after meshes.osk, e.g. the LOD
 //            blocks with v1.5 levels; with --mesh-lod-px they use their levels unless --lodblk-off)
@@ -150,6 +151,8 @@ struct DrawState {
     int id = -1;
     int vcls = -1;  // T-ALPHA: TA_C_* of the Vita program (-1 = derived from prog / alpha_test)
     bool at_solid = false; // T-ALPHA: alpha-tested, but the test never discards (texture alpha * opacity > ref everywhere)
+    bool glow = false;     // T-INTROVIS: *_glow_f (tex[2] = glow map, emissive EMIT * glow instead of EMIT)
+    V3 emit = v3(0, 0, 0);
 };
 
 static int ta_class(const DrawState &s);
@@ -334,7 +337,12 @@ struct Raster {
             V3 d = sample3(s.tex[0], v[0], v[1], mips[0], &da);
             a = da * v[5];
             if (s.alpha_test && a <= s.alpha_ref) return false;
-            c = sh_grade(*F, sh_apply_fog(mul(d, vv3(v + 2)), vv3(v + 6), v[9]));
+            V3 l = vv3(v + 2);
+            if (s.glow) { // lit_glow_f: vc taken as 1, clamped
+                l = l + mul(s.emit, sample3(s.tex[2], v[0], v[1], mips[2]) - v3(1, 1, 1));
+                l = v3(std::max(l.x, 0.f), std::max(l.y, 0.f), std::max(l.z, 0.f));
+            }
+            c = sh_grade(*F, sh_apply_fog(mul(d, l), vv3(v + 6), v[9]));
         } break;
         case P_LITNM: {  // litnm_f / litnm_spec_f: uv0-1 amb2-5 vc6-8 sunTS9-11 fog12-15 halfTS16-18
             float da, na;
@@ -343,6 +351,7 @@ struct Raster {
             if (!s.tex[1]) na = 1.f;
             V3 n = norm(nm * 2.f - v3(1, 1, 1));
             V3 direct = F->sun_color * sat(dot(n, vv3(v + 9)));
+            if (s.glow) direct = direct + mul(s.emit, sample3(s.tex[2], v[0], v[1], mips[2]) - v3(1, 1, 1)); // litnm_glow_f
             c = mul(d, vv3(v + 2) + mul(vv3(v + 6), direct));
             if (s.spec) {
                 float nh = sat(dot(n, norm(vv3(v + 16))));
@@ -411,6 +420,7 @@ struct Raster {
 struct Options {
     bool use_tex = true, nm = true, lod = true, blend = true, stats = false;
     bool tree_lod = true, watr = true;  // v1.4 landscape data (--no-tree-lod, --no-watr)
+    bool glowmap = true;                // T-INTROVIS: *_glow_f glow-map statics (--no-glowmap = pre-T-INTROVIS uniform EMIT)
     bool grass = false;                 // --grass: expand the OSKG description near the camera (B6 reference algorithm)
     float grass_spacing = 0.f, grass_radius = 0.f;  // 0 = OskGrassHeader recommended values
     bool grass_match = false;           // --grass-match-density: probability x (spacing / 20)^2 (Skyrim's instance count)
@@ -657,6 +667,15 @@ struct Viewer {
         if ((mat.flags & OSK_MAT_EFFECT) || (mat.flags & OSK_MAT_GLOW))
             emit = v3(mat.emissive[0], mat.emissive[1], mat.emissive[2]) * mat.emissive[3];
         float mat_alpha = mat.alpha > 0 ? mat.alpha : 1.f;
+        // T-INTROVIS glow-mapped statics (gfx_resource.c glow_mapped)
+        if (opt.glowmap && !lod_mesh && (prog == P_LIT || prog == P_LITNM) && (mat.flags & OSK_MAT_GLOW) && mat.glow_key &&
+            !(mat.flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
+                           OSK_MAT_TREE_ANIM)) &&
+            (mat.shader_class == OSK_SHADER_LIT || mat.shader_class == OSK_SHADER_LIT_NM)) {
+            st.glow = true;
+            st.emit = emit;
+            st.tex[2] = texture(mat.glow_key);
+        }
 
         std::vector<Vert> vs(sm.vertex_count);
         std::vector<V3> wps(lod_mesh ? sm.vertex_count : 0);
@@ -1225,6 +1244,7 @@ int main(int argc, char **argv) {
         else if (a == "--lod-dist") std::sscanf(next(), "%f,%f,%f", &vw.opt.lod_dist[0], &vw.opt.lod_dist[1], &vw.opt.lod_dist[2]);
         else if (a == "--no-tex") vw.opt.use_tex = false;
         else if (a == "--no-nm") vw.opt.nm = false;
+        else if (a == "--no-glowmap") vw.opt.glowmap = false;
         else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
         else if (a == "--mesh-lod-px") vw.opt.mesh_lod_px = (float)atof(next());
