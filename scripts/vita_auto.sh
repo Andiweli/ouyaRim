@@ -169,7 +169,12 @@ fi
 ftp_rm "$R/log.txt"
 for f in bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
          autocombat.txt autoloot.txt automagic.txt autoui.txt autoracemenu.txt data_root.txt shots.txt hud_demo.txt \
-         intro.txt; do ftp_rm "$R/$f"; done
+         intro.txt route_shots.txt; do ftp_rm "$R/$f"; done
+# Triggers of an earlier run that was stopped before its cleanup (2026-12-10: a left-over route_shots.txt made a later run
+# take screenshots nobody asked for)
+PENDING="$ROOT/build/vita_deployed/pending_triggers"
+[ -f "$PENDING" ] && while read -r f; do [ -n "$f" ] && ftp_rm "$R/$f" </dev/null; done < "$PENDING"
+: > "$PENDING"; for kv in ${extra[@]+"${extra[@]}"}; do echo "${kv%%=*}" >> "$PENDING"; done
 if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$RDIR"/*.route)"; else ftp_rm "$R/route.txt"; fi
 if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/gpu_matrix.txt"; fi
 [ "$routes" = 1 ] && [ -z "$(ftp_size "$R/gfx_gpu_timing")" ] && ftp_put_text "$R/gfx_gpu_timing" "30"
@@ -233,6 +238,9 @@ for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_
   dst="$OUT/$f"; case "$f" in *.bmp) mkdir -p "$SHOTS"; dst="$SHOTS/$f" ;; esac
   if ftp_get "$R/$f" "$dst"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
 done
+if grep -q "storage_error" "$OUT/run_done.txt" 2>/dev/null || grep -qE "pak: (TOC read failed|bad header)" "$OUT/log.txt" 2>/dev/null; then
+  status=storage; log "ERROR: the Vita could not read a pak: $(grep -aE "pak: (TOC|bad header)|storage read error" "$OUT/log.txt" | head -3)"
+fi
 [ -d "$SHOTS" ] && log "screenshots: $SHOTS (outside the repository)"
 if [ ! -f "$OUT/log.txt" ] && [ -f "$LIVE/log.txt" ]; then
   cp "$LIVE/log.txt" "$OUT/log.txt"; log "Vita unreachable at collection: kept the log mirrored during the run"
@@ -252,6 +260,7 @@ fi
 # ---- 7: cleanup ----
 for f in route.txt gpu_matrix.txt autoexit.txt mute.txt; do ftp_rm "$R/$f"; done
 for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
+rm -f "$PENDING"
 cmd "kill $TITLE" >/dev/null
 log "results: ${OUT#$ROOT/} (label HARDWARE, build $id, status $status)"
 notify "OpenSK Vita run $status (build $id)"

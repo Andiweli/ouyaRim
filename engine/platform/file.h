@@ -29,6 +29,8 @@ typedef struct OskFileSyncStats {
 } OskFileSyncStats;
 void osk_file_mark_game_thread(void);
 const OskFileSyncStats *osk_file_game_thread_stats(void);
+/* Reads the storage refused so far, on any thread (Vita: the memory card is failing; always 0 on the host). */
+u32 osk_file_read_errors(void);
 /* Creates/truncates `path` and writes `size` bytes. */
 OskResult osk_file_write_all(const char *path, const void *data, size_t size);
 

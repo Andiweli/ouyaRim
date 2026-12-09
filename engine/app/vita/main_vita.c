@@ -644,7 +644,22 @@ static int shot_frame_due(u32 frame) {
     return 0;
 }
 
+/* An unattended run ends at the first failed read of the memory card: the Vita's system software gave up and restarted
+ * twice on 2026-12-10 in runs that carried on after one. vita_auto.sh turns the status into a failed run. */
+static void auto_storage_check(void) {
+    if (!AUTO.auto_exit || !osk_file_read_errors()) return;
+    FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
+    if (f) {
+        fprintf(f, "build %s\nstatus storage_error\n", OSK_BUILD_ID);
+        fclose(f);
+    }
+    OSK_LOGE("auto: the memory card could not be read (%u errors) -> run ended", (unsigned)osk_file_read_errors());
+    osk_log_flush();
+    sceKernelExitProcess(0);
+}
+
 static void auto_run_check(OskRouteState route, int gm) {
+    auto_storage_check();
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
     if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on)) return;
     if (MD.on && !MD.done) return;
@@ -1076,6 +1091,7 @@ int main(void) {
         OSK_LOGI("auto: mute.txt present, master volume 0");
     }
     remove("ux0:data/opensk/run_done.txt");
+    auto_storage_check();
 
     int free_cam = 0;
     u64 last = osk_time_us();
