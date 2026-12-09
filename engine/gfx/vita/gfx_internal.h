@@ -238,6 +238,8 @@ typedef struct GfxExtraStats {
     u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* T-LIGHTSETS (gfx.h) */
     f32 lset_px;
     u32 flips_missed;
+    s32 flip_late_us;
+    f32 gov_budget_ms;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 int gfx_flip_late_take(void);

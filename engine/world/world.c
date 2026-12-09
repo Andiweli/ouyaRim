@@ -158,7 +158,9 @@ typedef struct WorldState {
     /* frame */
     u32 frame;
     u32 open_frame;         /* W.frame at the last osk_world_open* (fade grace) */
-    f32 (*fade_mtx)[12];    /* T-S1: per-build scaled matrices of fading refs (valid until the next update) */
+    f32 (*fade_mtx)[12];    /* T-S1: per-build scaled matrices of fading refs (this build's half of fade_mem) */
+    f32 (*fade_mem)[12];    /* two halves: the render thread still reads the last build's while this one is written */
+    u32 mtx_flip;
     u64 build_t[512];       /* T-P5: build_draws start time per stamp (W.frame + 1) & 511 (appear attribution) */
     u64 build_now;          /* T-P5: start time of the current build */
     u32 fade_mtx_count;
@@ -2046,6 +2048,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->occ_us = 0;
     memset(st->occ_reject, 0, sizeof st->occ_reject);
     W.fade_mtx_count = 0;
+    W.mtx_flip ^= 1u;
+    W.fade_mtx = W.fade_mem ? W.fade_mem + W.mtx_flip * FADE_MTX_MAX : NULL;
     WO.dbg_n = 0;
     WO.neon_ready = 0;
     if (++WO.build == 0) WO.build = 1;
@@ -2787,13 +2791,14 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     W.lod_active = (LodActive *)oskshim_alloc(sizeof(LodActive) * (W.cfg.max_lod_active + 1));
     W.cell_heap_mem = (u8 *)oskshim_alloc(W.cfg.cell_heap_bytes);
     W.cell_heap = W.cell_heap_mem ? oskshim_heap_create(W.cell_heap_mem, W.cfg.cell_heap_bytes) : NULL;
-    W.fade_mtx = W.cfg.fade_frames ? (f32(*)[12])oskshim_alloc(sizeof(f32) * 12 * FADE_MTX_MAX) : NULL; /* optional */
+    W.fade_mem = W.cfg.fade_frames ? (f32(*)[12])oskshim_alloc(sizeof(f32) * 12 * FADE_MTX_MAX * 2) : NULL; /* optional */
+    W.fade_mtx = W.fade_mem;
     if (!W.cells || !W.scratch || !W.lod_active || !W.cell_heap) {
         oskshim_free(W.cells);
         oskshim_free(W.scratch);
         oskshim_free(W.lod_active);
         oskshim_free(W.cell_heap_mem);
-        oskshim_free(W.fade_mtx);
+        oskshim_free(W.fade_mem);
         memset(&W, 0, sizeof W);
         return OSK_ERR_NOMEM;
     }
@@ -2847,7 +2852,7 @@ void osk_world_shutdown(void) {
     oskshim_free(W.scratch);
     oskshim_free(W.lod_active);
     oskshim_free(W.cell_heap_mem);
-    oskshim_free(W.fade_mtx);
+    oskshim_free(W.fade_mem);
     oskshim_free(WO.mem);
     oskshim_free(WO.nm_mem);
     if (WO.nm_mem) osk_occ_neon_shutdown();
@@ -3050,7 +3055,7 @@ static struct {
         u64 key;
         OskResMesh mesh;
         f32 scale, center[3], radius; /* placement scale, sphere centre in the ref's local frame (unscaled), radius */
-        f32 world[12];                /* this build's matrix (the draw items point here) */
+        f32 world[2][12];             /* this and the last build's matrix (the draw items point here) */
     } e[WM_MAX];
     u32 gen; /* bumped by a new entry: every ready cell is scanned (again) */
 } WM;
@@ -3141,7 +3146,7 @@ static void wm_emit(const OskFrameView *v, OskDrawList *out) {
     wm_resolve();
     for (u32 i = 0; i < WM.n; i++) {
         if (!WM.e[i].found) continue;
-        f32 *m = WM.e[i].world;
+        f32 *m = WM.e[i].world[W.mtx_flip];
         wm_matrix(WM.e[i].pos, WM.e[i].rot, WM.e[i].scale, m);
         f32 c[3];
         for (int a = 0; a < 3; a++)

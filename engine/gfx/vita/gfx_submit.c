@@ -93,6 +93,8 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.lset_boxes = g_gfx_extra.lset_boxes;
     out.lset_px = g_gfx_extra.lset_px;
     out.flips_missed = g_gfx_extra.flips_missed;
+    out.flip_late_us = g_gfx_extra.flip_late_us;
+    out.gov_budget_ms = g_gfx_extra.gov_budget_ms;
     return &out;
 }
 
@@ -288,15 +290,18 @@ static void gov_load(void) {
         sceIoClose(fd);
         osk_gov_parse(&c, buf);
     }
-    { /* gov_auto.txt: closed loop; "0" = the fixed budget, "N" = highest budget (default 36 model ms) */
-        char buf[16] = "0";
+    { /* gov_auto.txt: closed loop; "0" = the fixed budget, "N" = highest budget (1 = 36 model ms) */
+        char buf[24] = "0";
         SceUID af = sceIoOpen("ux0:data/opensk/gov_auto.txt", SCE_O_RDONLY, 0);
         if (af >= 0) {
             const int n = sceIoRead(af, buf, sizeof buf - 1);
             buf[n > 0 ? n : 0] = 0;
             sceIoClose(af);
         }
-        const f32 hi = (f32)strtod(buf, NULL);
+        char *end = buf;
+        const f32 hi = (f32)strtod(buf, &end);
+        const f32 late = (f32)strtod(end, NULL); /* "N LATE": arrival this many ms after the vblank cuts detail */
+        if (late > 0.0f) c.auto_late_ms = late;
         c.auto_hi = hi <= 0.0f || c.budget_ms <= 0.0f ? 0.0f : hi == 1.0f ? 36.0f : hi;
     }
     osk_gov_init(&s_gov, &c);
@@ -1769,6 +1774,23 @@ static u32 prep_digest(const PrepCtx *c, u32 kept, u32 nblk) {
     h = prep_hash(h, s_blk, nblk * (u32)sizeof s_blk[0]);
     return h;
 }
+/* which inputs/outputs differ (log only) */
+static void prep_digest_parts(const PrepCtx *c, u32 kept, u32 nblk, u32 *d) {
+    for (int j = 0; j < 8; j++) d[j] = 2166136261u;
+    d[0] = prep_hash(d[0], s_keys[0], kept * 8u);
+    d[1] = prep_hash(d[1], s_idx[0], kept * 2u);
+    for (u32 k = 0; k < kept; k++) {
+        u32 i = s_idx[0][k];
+        u8 v[7] = {s_lod[i], s_scale[i], s_pl[i], s_nm[i], s_inst[i], s_lset[i], s_plv[i]};
+        d[2] = prep_hash(d[2], v, 7);
+        d[3] = prep_hash(d[3], &s_blk_of[i], 2);
+        d[4] = prep_hash(d[4], &s_mesh_of[i], sizeof s_mesh_of[i]);
+        d[4] = prep_hash(d[4], &s_sub_of[i], sizeof s_sub_of[i]);
+    }
+    for (u32 i = 0; i < c->n; i++) d[5] = prep_hash(d[5], &s_rpx[i], 4);
+    d[6] = prep_hash(d[6], s_lcap.h, sizeof s_lcap.h);
+    d[7] = prep_hash(d[7], s_blk, nblk * (u32)sizeof s_blk[0]);
+}
 static OskMeshLodCache s_lod_cache_snap, s_lod_cache_ser;
 static u32 s_par_frames, s_par_mismatch, s_par_logged;
 
@@ -1863,6 +1885,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         u32 nblk_s, ncskin_s;
         const u32 kept_s = prep_serial(&pc, &nblk_s, &ncskin_s);
         const u32 h_s = prep_digest(&pc, kept_s, nblk_s);
+        u32 d_s[8], d_p[8];
+        prep_digest_parts(&pc, kept_s, nblk_s, d_s);
         const OskGov gov_s = s_gov;
         memcpy(&s_lod_cache_ser, &s_lod_cache, sizeof s_lod_cache);
         s_gov = gov0;
@@ -1882,6 +1906,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 GFX_LOGE("T-CPU60 check: frame %u parallel prep differs from serial (kept %u/%u, blocks %u/%u, digest %08x/%08x)",
                          (unsigned)g_gfx.frame, (unsigned)kept, (unsigned)kept_s, (unsigned)nblk, (unsigned)nblk_s,
                          (unsigned)h_p, (unsigned)h_s);
+                prep_digest_parts(&pc, kept, nblk, d_p);
+                GFX_LOGE("  differs: keys %d order %d levels %d blockidx %d mesh %d size %d lcap %d blocks %d cskin %d gov %d lodcache %d",
+                         d_s[0] != d_p[0], d_s[1] != d_p[1], d_s[2] != d_p[2], d_s[3] != d_p[3], d_s[4] != d_p[4],
+                         d_s[5] != d_p[5], d_s[6] != d_p[6], d_s[7] != d_p[7], ncskin != ncskin_s,
+                         memcmp(&gov_s, &s_gov, sizeof s_gov) != 0,
+                         memcmp(&s_lod_cache_ser, &s_lod_cache, sizeof s_lod_cache) != 0);
             }
         }
         if ((s_par_frames % 600u) == 0)
@@ -1896,9 +1926,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     g_gfx_extra_building.par_prep = (u8)(par ? g_gfx.par_prep : 0);
     g_gfx_extra_building.par_mismatch = s_par_mismatch;
     osk_gov_end(&s_gov);
-    if (g_gfx.cfg.vblank_interval) osk_gov_feedback(&s_gov, (f32)gfx_flip_late_take() * 1e-3f);
+    const int flip_late = gfx_flip_late_take();
+    g_gfx_extra_building.flip_late_us = flip_late;
+    if (g_gfx.cfg.vblank_interval) osk_gov_feedback(&s_gov, (f32)flip_late * 1e-3f);
     else s_gov.cfg.budget_ms = s_gov_start_ms;
     g_gfx_extra_building.gov = s_gov.last;
+    g_gfx_extra_building.gov_budget_ms = s_gov.cfg.budget_ms;
     if (pc.ls) { /* T-LIGHTSETS: next frame's point-lit draw cap */
         osk_lcap_end(&s_lcap, osk_lcap_max(view->light_set_cap, s_gov.on ? s_gov.pl_px : 0.0f, s_gov.cfg.pl_max_px));
         g_gfx_extra_building.lset_lights = s_ls.n;

@@ -822,7 +822,7 @@ static void autoui_frame(OskInput *in, f32 dt) {
     if (n && n->wait < 1.f && n->wait > 0.f) AT.next = AT.t + n->wait; /* navigation taps: fixed delay */
 }
 
-static int s_rt_want; /* T-RT */
+static int s_rt_want = 1; /* T-RT */
 
 int main(void) {
     if (osk_platform_init() != OSK_OK) return 1;
@@ -870,7 +870,7 @@ int main(void) {
             if (jt[0] >= '0' && jt[0] <= '9') workers = (u32)strtoul(jt, NULL, 10);
             if (strstr(jt, "nopin")) pin = 0;
         }
-        { /* T-RT: render_thread.txt "1": drawing on its own thread (core 1); the job workers then float on cores 1 + 2 */
+        { /* T-RT: drawing on its own thread (core 1; render_thread.txt "0" = off); the job workers then float on cores 1 + 2 */
             FILE *rf = fopen("ux0:data/opensk/render_thread.txt", "r");
             if (rf) { s_rt_want = fgetc(rf) == '1'; fclose(rf); }
             if (s_rt_want) g_osk_jobs_cores = OSK_CORE_1 | OSK_CORE_2;
