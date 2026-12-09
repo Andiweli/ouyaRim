@@ -96,10 +96,18 @@ typedef struct LodActive {
     u32 entry;
     OskResMesh mesh;
     u32 selected_frame;
-    f32 world[12]; /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation */
+    f32 *world;    /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation.
+                    * A LodMtx slot: its address stays the same while the block is active (gfx keys LOD state by it) */
     OskLodCut cut; /* T-LODHOLE: hidden cells of a partly covered object block (valid when cut_on) */
     u8 cut_on;     /* set by lod_emit for this frame's selection */
 } LodActive;
+/* A freed slot is not reused for two frames: the render thread may still be drawing the list that points to it. */
+typedef struct LodMtx {
+    f32 m[12];
+    u32 freed; /* W.frame it was freed at */
+    u32 used;
+} LodMtx;
+#define LOD_MTX_SPARE 64u
 
 /* T-P4: worldspace indexes stay resident once read (the init world is read at init), and the index of every door
  * destination world is prefetched through osk_stream when a cell with that door becomes ready. A world change
@@ -152,6 +160,8 @@ typedef struct WorldState {
     u16 *scratch;
     /* lod */
     LodActive *lod_active;
+    LodMtx *lod_mtx; /* max_lod_active + LOD_MTX_SPARE */
+    u32 lod_mtx_next;
     u32 lod_active_count;
     s32 lod_root[4]; /* LOD quadtree root rect (cells, inclusive): the grid widened to every terrain/object LOD entry */
     s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
@@ -908,6 +918,21 @@ static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
     return 2;
 }
 
+static f32 *lod_mtx_take(void) {
+    const u32 n = W.cfg.max_lod_active + LOD_MTX_SPARE;
+    for (int pass = 0; pass < 2; pass++) {
+        for (u32 k = 0; k < n; k++) {
+            LodMtx *x = &W.lod_mtx[W.lod_mtx_next];
+            W.lod_mtx_next = W.lod_mtx_next + 1u < n ? W.lod_mtx_next + 1u : 0u;
+            if (x->used || (!pass && x->freed && W.frame - x->freed < 2u)) continue;
+            x->used = 1;
+            return x->m;
+        }
+        osk_render_sync(); /* every spare slot was freed just now */
+    }
+    return W.lod_mtx[0].m; /* not reached: more slots than active blocks */
+}
+
 static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
     for (u32 kind = 0; kind < 2; kind++) {
         u32 e = lod_find(level, bx, by, kind);
@@ -929,6 +954,7 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
             LodActive *la = &W.lod_active[W.lod_active_count++];
             la->entry = e;
             la->mesh = m;
+            la->world = lod_mtx_take();
             lod_block_world(&W.lods[e], la->world);
             a = W.lod_active_count;
             W.lod_active_idx[e] = a;
@@ -958,8 +984,10 @@ static void lod_emit_cb(void *user, u32 level, s32 x, s32 y, f32 dist_cells) {
 }
 
 static void lod_release(u32 i) {
-    osk_render_sync(); /* the last entry moves into this one: its matrix may be in the list being submitted */
     LodActive *la = &W.lod_active[i];
+    LodMtx *x = (LodMtx *)la->world; /* m is its first member */
+    x->used = 0;
+    x->freed = W.frame ? W.frame : 1u;
     osk_res_release(la->mesh);
     W.lod_active_idx[la->entry] = 0;
     W.lod_active[i] = W.lod_active[--W.lod_active_count];
@@ -2789,14 +2817,17 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     W.cells = (CellSlot *)oskshim_alloc(sizeof(CellSlot) * W.max_cells);
     W.scratch = (u16 *)oskshim_alloc(sizeof(u16) * (OSK_ALIGN_UP(W.cfg.max_refs_per_cell, 4u) + 4));
     W.lod_active = (LodActive *)oskshim_alloc(sizeof(LodActive) * (W.cfg.max_lod_active + 1));
+    W.lod_mtx = (LodMtx *)oskshim_alloc(sizeof(LodMtx) * (W.cfg.max_lod_active + LOD_MTX_SPARE));
+    if (W.lod_mtx) memset(W.lod_mtx, 0, sizeof(LodMtx) * (W.cfg.max_lod_active + LOD_MTX_SPARE));
     W.cell_heap_mem = (u8 *)oskshim_alloc(W.cfg.cell_heap_bytes);
     W.cell_heap = W.cell_heap_mem ? oskshim_heap_create(W.cell_heap_mem, W.cfg.cell_heap_bytes) : NULL;
     W.fade_mem = W.cfg.fade_frames ? (f32(*)[12])oskshim_alloc(sizeof(f32) * 12 * FADE_MTX_MAX * 2) : NULL; /* optional */
     W.fade_mtx = W.fade_mem;
-    if (!W.cells || !W.scratch || !W.lod_active || !W.cell_heap) {
+    if (!W.cells || !W.scratch || !W.lod_active || !W.lod_mtx || !W.cell_heap) {
         oskshim_free(W.cells);
         oskshim_free(W.scratch);
         oskshim_free(W.lod_active);
+        oskshim_free(W.lod_mtx);
         oskshim_free(W.cell_heap_mem);
         oskshim_free(W.fade_mem);
         memset(&W, 0, sizeof W);
@@ -2851,6 +2882,7 @@ void osk_world_shutdown(void) {
     oskshim_free(W.cells);
     oskshim_free(W.scratch);
     oskshim_free(W.lod_active);
+        oskshim_free(W.lod_mtx);
     oskshim_free(W.cell_heap_mem);
     oskshim_free(W.fade_mem);
     oskshim_free(WO.mem);
