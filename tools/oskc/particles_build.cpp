@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 
 namespace oska {
 
@@ -217,6 +218,12 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
     // ---- forces ----
     bool any_world = false, any_local = false;
     for (const auto &g : ps.gravity) {
+        if (getenv("OSK_PSYS_GRAV_DEBUG"))
+            out.notes.push_back("gravity force " + std::to_string(g.force) + " decay " + std::to_string(g.decay) + " strength " +
+                                std::to_string(g.strength) + " axis " + std::to_string(g.axis[0]) + "," + std::to_string(g.axis[1]) +
+                                "," + std::to_string(g.axis[2]) + " world " + std::to_string(g.world_aligned) + " turb " +
+                                std::to_string(g.turbulence) + " x" + std::to_string(g.turbulence_scale) + " active " +
+                                std::to_string(g.active));
         if (!g.active) continue;
         if (g.force == 1) {  // spherical: towards the gravity object
             e.flags |= OSK_PSYS_F_SPHERICAL_GRAVITY;
@@ -231,7 +238,7 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
                 for (int k = 0; k < 3; k++) e.gravity[k] += a[k] / l * g.strength * sys_scale;
         }
         (g.world_aligned ? any_world : any_local) = true;
-        e.turbulence += g.turbulence * g.turbulence_scale * sys_scale;
+        e.turbulence += g.turbulence * std::fabs(g.strength) * sys_scale;  // [INF] fraction of the strength
     }
     if (any_world && !any_local) e.flags |= OSK_PSYS_F_GRAVITY_WORLD;
     if (any_world && any_local) out.notes.push_back("mixed world-aligned and local gravity: treated as local");
@@ -270,8 +277,16 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         for (u32 i = 0; i < e.scale_count; i++) smax = std::max(smax, e.scale[i]);
         const f32 size = (e.radius + std::fabs(e.radius_var)) * smax;
         const f32 vmax = std::fabs(e.speed) + 0.5f * std::fabs(e.speed_var);
-        const f32 g = len3(e.gravity) + std::fabs(e.gravity_sph);
-        const f32 travel = vmax * life_max + 0.5f * (g + e.turbulence) * life_max * life_max;
+        const f32 g = len3(e.gravity) + std::fabs(e.gravity_sph) + e.turbulence;
+        // displacement under a constant acceleration a with the runtime drag v *= (1 - drag)^(30 dt) (osk/particles.h):
+        // x(T) = v0 (1 - e^-kT) / k + a (T - (1 - e^-kT) / k) / k, k = -30 ln(1 - drag); k = 0: v0 T + a T^2 / 2
+        const f32 kd = e.drag > 0.f ? -30.f * std::log(std::max(0.01f, 1.f - std::min(e.drag, 0.99f))) : 0.f;
+        auto disp = [&](f32 v0, f32 a, f32 T) {
+            if (kd < 1e-4f) return v0 * T + 0.5f * a * T * T;
+            const f32 f = (1.f - std::exp(-kd * T)) / kd;
+            return v0 * f + a * (T - f) / kd;
+        };
+        const f32 travel = disp(vmax, g, life_max);
         f32 ext = 0;
         if (e.shape == OSK_PSYS_SHAPE_BOX) ext = 0.5f * len3(e.dims);
         else if (e.shape == OSK_PSYS_SHAPE_SPHERE) ext = e.dims[0];
@@ -292,8 +307,8 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         f32 al = len3(ax);
         f32 drift[3];
         for (int k = 0; k < 3; k++)
-            drift[k] = (al > 1e-6f ? ax[k] / al : axis[k]) * e.speed * std::cos(std::min(3.14159f, std::fabs(e.decl))) * e.life +
-                       0.5f * e.gravity[k] * e.life * e.life;
+            drift[k] = disp((al > 1e-6f ? ax[k] / al : axis[k]) * e.speed * std::cos(std::min(3.14159f, std::fabs(e.decl))),
+                            e.gravity[k], e.life);
         for (int k = 0; k < 3; k++) e.sphere[k] = c[k] + 0.5f * drift[k];
         e.sphere[3] = ext + 0.5f * len3(drift) + travel + size;
     }

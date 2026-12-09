@@ -49,8 +49,11 @@
  *   rotation  angle = rot_angle +- rot_angle_var, speed = rot_speed +- rot_speed_var, random sign when
  *             OSK_PSYS_F_ROT_RANDOM_SIGN (NiPSysRotationModifier; drawn as a screen-plane rotation).
  *   forces    v += gravity * dt (planar NiPSysGravityModifier: axis x strength, in mesh space);
- *             spherical: v += normalize(gravity_center - p) * gravity_sph * dt; turbulence: v += random unit *
- *             turbulence * dt [INF]; drag: v *= max(0, 1 - drag * dt) [INF] (NiPSysDragModifier percentage).
+ *             spherical: v += normalize(gravity_center - p) * gravity_sph * dt; turbulence: v += random vector in
+ *             [-1, 1]^3 * turbulence * dt, turbulence = sum of Turbulence x |Strength| of the gravity modifiers [INF];
+ *             drag: v *= (1 - drag)^(30 dt) (NiPSysDragModifier Percentage applied per frame at a 30 Hz reference
+ *             [INF]: the stored gravity strengths of 140-270 units/s^2 on smoke only give metre-scale plumes with a drag
+ *             this strong; terminal speed = gravity / (-30 ln(1 - drag)), e.g. 0.08 -> 2.5 / s).
  *   flipbook  uv_count > 0: OSK_PSYS_F_SUBTEX (BSPSysSubTexModifier) plays frames subtex[0] (+ rand * subtex[1])
  *             .. subtex[2] at subtex[3] frames over the particle's life [INF], else each particle keeps a random
  *             rectangle (Gamebryo sub-texture offsets).
