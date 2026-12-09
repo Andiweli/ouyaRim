@@ -387,6 +387,9 @@ static void activate(u32 ci, u32 rng_seed) {
     }
 }
 
+static OskParticlesEnableFn s_enable_fn = osk_world_ref_enabled;
+void osk_particles_set_enable_query(OskParticlesEnableFn fn) { s_enable_fn = fn ? fn : osk_world_ref_enabled; }
+
 static int cand_cmp_dist(const void *a, const void *b) {
     f32 da = P.cand[*(const u32 *)a].dist, db = P.cand[*(const u32 *)b].dist;
     return da < db ? -1 : (da > db ? 1 : 0);
@@ -403,7 +406,7 @@ static void scan(const f32 cam[3]) {
         k->dist_c = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         k->dist = k->dist_c - (k->radius < 1024.f ? k->radius : 1024.f);
         if (k->dist < 0.f) k->dist = 0.f;
-        k->enabled = (u8)(osk_world_ref_enabled(k->cell_id, k->ref_index) != 0);
+        k->enabled = (u8)(s_enable_fn(k->cell_id, k->ref_index) != 0);
         if (k->slots && (!k->enabled || k->dist > R * 1.15f)) {
             for (u32 s = 0; s < P.cfg.max_emitters; s++)
                 if (P.slot[s].cand == (s32)i) free_slot(&P.slot[s]);

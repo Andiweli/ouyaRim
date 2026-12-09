@@ -71,6 +71,10 @@ typedef struct OskParticlesStats {
 } OskParticlesStats;
 
 void osk_particles_default_config(OskParticlesConfig *cfg);
+/* Whether a candidate ref is enabled (scanned every `scan_frames`); default osk_world_ref_enabled (enable parents,
+ * disabled flags). NULL restores the default. Tests and scripted enable systems can replace it. */
+typedef int (*OskParticlesEnableFn)(u32 cell_id, u32 ref_index);
+void osk_particles_set_enable_query(OskParticlesEnableFn fn);
 /* payload = the OSPS entry (osk/particles.h); the module keeps the pointer (caller keeps it alive until shutdown).
  * Returns OSK_ERR_FORMAT for a bad payload, OSK_ERR_NOMEM when the pools cannot be allocated. */
 OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload, u32 size);

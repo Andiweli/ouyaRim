@@ -1,0 +1,223 @@
+// T-PARTICLES: engine/fx particle runtime on a synthetic OSPS payload, residency on a mock GPU (asset_mock_gpu.h):
+// validation, activation radius, simulation, draw items (OSK_SYNTH_PARTICLE material mesh, instances), fill budget,
+// determinism, A/B switch, cell unload.
+#include "asset_mock_gpu.h"
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+extern "C" {
+#include <osk/particles.h>
+#include <osk/mesh.h>
+#include "core/frame.h"
+#include "fx/particles.h"
+#include "world/world.h"
+}
+#include "world_view_util.h"
+
+static int g_fail = 0;
+#define TCHECK(c)                                                                 \
+    do {                                                                         \
+        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail = 1; } \
+    } while (0)
+
+static const u32 kBase = 0x00012345u;
+
+// header 64 | set 32 @64 | base 8 @96 (pad to 112) | emitter 464 @112 | material 112 @576 | end 688
+static std::vector<u8> make_payload(f32 birth_rate, f32 radius) {
+    std::vector<u8> b(688, 0);
+    OskPsysHeader *h = (OskPsysHeader *)b.data();
+    h->magic = OSK_PSYS_MAGIC;
+    h->version = OSK_PSYS_VERSION;
+    h->set_count = 1, h->set_offset = 64;
+    h->base_count = 1, h->base_offset = 96;
+    h->emitter_count = 1, h->emitter_offset = 112;
+    h->material_count = 1, h->material_offset = 576;
+    h->point_offset = h->uv_offset = 688;
+    OskPsysSet *s = (OskPsysSet *)(b.data() + 64);
+    s->mesh_key = 0x1234;
+    s->emitter_count = 1;
+    s->sphere[2] = 100.f, s->sphere[3] = 200.f;
+    OskPsysBase *bs = (OskPsysBase *)(b.data() + 96);
+    bs->form_id = kBase;
+    OskPsysEmitter *e = (OskPsysEmitter *)(b.data() + 112);
+    e->xform[0] = e->xform[5] = e->xform[10] = 1.f;
+    e->shape = OSK_PSYS_SHAPE_SPHERE;
+    e->dims[0] = 16.f;
+    e->max_particles = 64;
+    e->speed = 40.f, e->speed_var = 10.f, e->decl_var = 0.3f;
+    e->radius = radius, e->life = 2.f, e->life_var = 0.5f;
+    e->birth_rate = birth_rate;
+    for (int k = 0; k < 4; k++) e->color0[k] = 1.f;
+    e->gravity[2] = 20.f;
+    e->drag = 0.02f;
+    e->sphere[2] = 100.f, e->sphere[3] = 200.f;
+    OskMaterial *m = (OskMaterial *)(b.data() + 576);
+    m->flags = OSK_MAT_EFFECT;
+    return b;
+}
+
+struct Run {
+    u32 live = 0, births = 0, active = 0, visible = 0, drawn_max = 0, shrunk = 0;
+    f32 est = 0.f;
+};
+
+static OskCellRef make_ref(f32 x, f32 y, f32 z) {
+    OskCellRef r;
+    std::memset(&r, 0, sizeof r);
+    r.form_id = 0x000ABCDEu;
+    r.base_form_id = kBase;
+    r.mesh_index = 0xFFFF;
+    r.scale = 1.f;
+    r.world[0] = r.world[5] = r.world[10] = 1.f;
+    r.world[3] = x, r.world[7] = y, r.world[11] = z;
+    return r;
+}
+
+static int always_enabled(u32, u32) { return 1; }
+
+static Run simulate(const std::vector<u8> &pl, const OskParticlesConfig &cfg, int frames, f32 cam_y) {
+    Run out;
+    TCHECK(osk_particles_init(&cfg, pl.data(), (u32)pl.size()) == OSK_OK);
+    OskCellRef ref = make_ref(0, 0, 0);
+    OskWorldCell cell;
+    std::memset(&cell, 0, sizeof cell);
+    cell.id = 7, cell.form_id = 0x1000, cell.refs = &ref, cell.ref_count = 1;
+    osk_particles_cell_event(OSK_WORLD_CELL_READY, &cell);
+    OskFrameView v = make_view(0, cam_y, 100, 1.5707963f, 0); // looking +Y at the emitter
+    OskDrawItem items[16];
+    OskDrawList dl = {items, 0, 16};
+    for (int f = 0; f < frames; f++) {
+        osk_frame_next();
+        dl.count = 0;
+        osk_particles_frame(1.f / 30.f, &v, &dl);
+        const OskParticlesStats *st = osk_particles_stats();
+        out.births += st->births;
+        if (cfg.fill_budget_px > 0.f) TCHECK(st->est_px <= cfg.fill_budget_px * 1.0001f);
+        TCHECK(st->live <= cfg.max_per_emitter);
+        TCHECK(dl.count == st->draws);
+        u32 drawn = 0;
+        for (u32 i = 0; i < dl.count; i++) {
+            const OskDrawItem &it = dl.items[i];
+            TCHECK(it.pass == OSK_PASS_TRANSLUCENT && it.world == nullptr && it.mesh != 0 && it.particles);
+            if (it.particles) {
+                drawn += it.particles->count;
+                const f32 *inst = (const f32 *)it.particles->inst; // pos[3], half
+                for (u32 q = 0; q < it.particles->count; q++) TCHECK(inst[q * 8 + 3] > 0.f);
+            }
+        }
+        TCHECK(drawn == st->drawn);
+        out.drawn_max = drawn > out.drawn_max ? drawn : out.drawn_max;
+        osk_res_update();
+    }
+    const OskParticlesStats *st = osk_particles_stats();
+    TCHECK(st->candidates == 1);
+    out.live = st->live, out.active = st->active, out.visible = st->visible, out.est = st->est_px, out.shrunk = st->shrunk;
+    return out;
+}
+
+int main() {
+    static u8 fmem[4 << 20];
+    osk_frame_init(fmem, sizeof fmem);
+    MockGpu gpu;
+    OskResConfig rc;
+    osk_res_default_config(&rc);
+    rc.gpu = &gpu.api;
+    rc.max_resources = 64;
+    TCHECK(osk_res_init(&rc) == OSK_OK);
+
+    // validation
+    std::vector<u8> good = make_payload(20.f, 8.f);
+    TCHECK(osk_particles_validate(good.data(), (u32)good.size()) == nullptr);
+    TCHECK(osk_particles_validate(good.data(), 600) != nullptr); // truncated (material section out of range)
+    {
+        std::vector<u8> bad = good;
+        ((OskPsysHeader *)bad.data())->magic = 0;
+        TCHECK(osk_particles_validate(bad.data(), (u32)bad.size()) != nullptr);
+        bad = good;
+        ((OskPsysEmitter *)(bad.data() + 112))->material = 1;
+        TCHECK(osk_particles_validate(bad.data(), (u32)bad.size()) != nullptr);
+        bad = good;
+        ((OskPsysHeader *)bad.data())->emitter_offset = 120; // misaligned
+        TCHECK(osk_particles_validate(bad.data(), (u32)bad.size()) != nullptr);
+        bad = good;
+        ((OskPsysEmitter *)(bad.data() + 112))->life = 0.f;
+        TCHECK(osk_particles_validate(bad.data(), (u32)bad.size()) != nullptr);
+        TCHECK(osk_particles_init(nullptr, bad.data(), (u32)bad.size()) == OSK_ERR_FORMAT);
+    }
+
+    osk_particles_set_enable_query(always_enabled); // no world open: every candidate counts as enabled
+    OskParticlesConfig cfg;
+    osk_particles_default_config(&cfg);
+    cfg.par_min = 0; // no job workers in this test
+
+    // in range: the emitter activates (prewarmed), births, stays under its cap
+    Run a = simulate(good, cfg, 90, -600.f);
+    TCHECK(a.active == 1);
+    TCHECK(a.visible == 1);
+    TCHECK(a.births > 0);
+    TCHECK(a.live > 10 && a.live <= 64);
+    TCHECK(a.est > 0.f);
+    TCHECK(a.drawn_max > 0);
+    std::printf("in range: live %u births %u drawn max %u est %.0f px\n", a.live, a.births, a.drawn_max, (double)a.est);
+
+    // determinism: same inputs, same population
+    Run a2 = simulate(good, cfg, 90, -600.f);
+    TCHECK(a2.live == a.live && a2.births == a.births);
+
+    // out of the activation radius: no emitter
+    Run far = simulate(good, cfg, 30, -20000.f);
+    TCHECK(far.active == 0 && far.live == 0);
+
+    // fill budget: huge particles near the camera (no cap: the unbudgeted cost), then a budget of 50 % (the batch is
+    // shrunk to fit) and of 10 % (less than 20 % fits: dropped)
+    std::vector<u8> big = make_payload(20.f, 400.f);
+    Run bu = simulate(big, cfg, 60, -500.f);
+    TCHECK(bu.est > 0.f && bu.shrunk == 0);
+    OskParticlesConfig cb = cfg;
+    cb.fill_budget_px = 0.5f * bu.est;
+    Run bh = simulate(big, cb, 60, -500.f);
+    TCHECK(bh.shrunk == 1 && bh.est <= cb.fill_budget_px * 1.0001f && bh.est > 0.f);
+    cb.fill_budget_px = 0.1f * bu.est;
+    Run bd = simulate(big, cb, 60, -500.f);
+    TCHECK(bd.est == 0.f);
+    std::printf("budget: none %.0f px, 50%% -> %.0f px (shrunk %u), 10%% -> %.0f px (dropped)\n", (double)bu.est,
+                (double)bh.est, bh.shrunk, (double)bd.est);
+
+    // A/B switch: off frees every slot, on reactivates
+    osk_particles_set_enabled(0);
+    {
+        OskFrameView v = make_view(0, -500, 100, 1.5707963f, 0);
+        OskDrawItem items[4];
+        OskDrawList dl = {items, 0, 4};
+        osk_particles_frame(1.f / 30.f, &v, &dl);
+        TCHECK(osk_particles_stats()->live == 0 && osk_particles_stats()->active == 0 && dl.count == 0);
+        osk_particles_set_enabled(1);
+        osk_frame_next();
+        osk_particles_frame(1.f / 30.f, &v, &dl);
+        TCHECK(osk_particles_stats()->active == 1);
+    }
+
+    // cell unload removes the candidate and its emitters
+    {
+        OskCellRef ref = make_ref(0, 0, 0);
+        OskWorldCell cell;
+        std::memset(&cell, 0, sizeof cell);
+        cell.id = 7, cell.refs = &ref, cell.ref_count = 1;
+        osk_particles_cell_event(OSK_WORLD_CELL_UNLOADING, &cell);
+        OskFrameView v = make_view(0, -500, 100, 1.5707963f, 0);
+        OskDrawItem items[4];
+        OskDrawList dl = {items, 0, 4};
+        osk_frame_next();
+        osk_particles_frame(1.f / 30.f, &v, &dl);
+        TCHECK(osk_particles_stats()->candidates == 0 && osk_particles_stats()->active == 0);
+    }
+    osk_particles_shutdown();
+    osk_res_update();
+    osk_res_shutdown();
+    TCHECK(gpu.errors == 0);
+    osk_frame_shutdown();
+    std::printf(g_fail ? "test_fx_particles: FAILED\n" : "test_fx_particles: ok\n");
+    return g_fail;
+}
