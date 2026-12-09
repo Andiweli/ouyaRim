@@ -145,8 +145,9 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
     memset(r, 0, sizeof *r);
     r->weapon_bone = r->shield_bone = r->sheath_bone = r->cam_bone = -1;
     u32 size = 0;
-    r->skel_mem = load_payload(osk_path_key(skeleton), &size);
-    if (!r->skel_mem || osk_anim_skeleton_bind(&r->skel, r->skel_mem, size) != OSK_OK || r->skel.bone_count > BMAX_BONES) {
+    u64 skel_key = osk_path_key(skeleton);
+    r->skel_mem = load_payload(skel_key, &size);
+    if (!r->skel_mem || osk_anim_skeleton_bind(&r->skel, r->skel_mem, size, skel_key) != OSK_OK || r->skel.bone_count > BMAX_BONES) {
         OSK_LOGW("body: skeleton %s missing/invalid", skeleton);
         free(r->skel_mem);
         r->skel_mem = NULL;
@@ -157,7 +158,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
         for (int k = 0; k < 3 && clips[c][k]; k++) {
             void *p = load_payload(osk_path_key(clips[c][k]), &size);
             if (!p) continue;
-            if (osk_anim_clip_bind(&r->clip[c], p, size) == OSK_OK && osk_anim_clip_matches(&r->clip[c], &r->skel)) {
+            if (osk_anim_clip_bind(&r->clip[c], p, size) == OSK_OK && osk_anim_clip_matches(&r->clip[c], &r->skel, &r->skel)) {
                 r->clip_mem[c] = p;
                 r->have[c] = 1;
                 osk_anim_events(&r->clip[c], 0.f, r->clip[c].duration, 0, hit_event, &r->hit_t[c]);

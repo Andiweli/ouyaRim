@@ -345,9 +345,9 @@ void test_packfile() {
     std::vector<u8> osks = anim_build_osks(sk, opt);
     OskAnimSkeleton rs;
     OskAnimClip rc;
-    ACHECK(osk_anim_skeleton_bind(&rs, osks.data(), (u32)osks.size()) == OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&rs, osks.data(), (u32)osks.size(), 42) == OSK_OK);
     ACHECK(osk_anim_clip_bind(&rc, pl.data(), (u32)pl.size()) == OSK_OK);
-    ACHECK(osk_anim_clip_matches(&rc, &rs));
+    ACHECK(osk_anim_clip_matches(&rc, &rs, &rs));
     ACHECK(osk_anim_skeleton_find(&rs, osk_anim_name_hash("child")) == 1);
     ACHECK(osk_anim_skeleton_find(&rs, osk_anim_name_hash("nope")) == -1);
     static OskAnimPose pose;

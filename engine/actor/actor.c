@@ -96,7 +96,7 @@ typedef struct FurnClip {
     f32 dpos[2], dyaw;          /* root motion over the whole clip (model space, +Y forward; yaw about +Z) */
     f32 pelvis_z;               /* pelvis height above the root at t = 0 (loop clips: sitting on the root vs above) */
     u64 key;                    /* source clip key (A1: resolved at init from the pak TOC, loaded on first use) */
-    u32 bytes;                  /* A1: payload bytes owned (0 when shared) */
+    u32 bytes;                  /* owned payload and track remap bytes */
     u8 ok, shared;              /* shared: mem belongs to another set's FurnClip (same shared-folder clip) */
     u8 shared_key;              /* A1: key is the shared-folder path (another set may own the same clip) */
     /* T-P3: async load (the A1 sync read stalled the game thread ~7-10 ms per clip on the HARDWARE memory card) */
@@ -118,7 +118,7 @@ typedef struct AnimSet {
     u8 flying;                  /* T-INTROVIS: OSK_ASET_FLYING */
     u8 set_flags;               /* T-CHARS4: OSK_ASET_* */
     f32 d_walk_speed;           /* T-CHARS4: dragon ground walk (mtforwardground) root speed */
-    u8 clip_shared[CLIP_COUNT]; /* T-CHARS4: mem[k] belongs to another set (same clip key: beast sets use human clips) */
+    u8 clip_lender[CLIP_COUNT]; /* 0 for owned payloads, otherwise 1 + the owning set index */
     u64 clip_key[CLIP_COUNT];   /* T-CHARS4: source key of each loaded clip */
     const AnimSetDesc *desc;    /* T-CHARS4 */
     u32 bytes;                  /* T-CHARS4: skeleton + clip payload bytes this set owns */
@@ -127,6 +127,9 @@ typedef struct AnimSet {
     void *pend[CLIP_COUNT + 1]; /* read buffers (clips, then the skeleton) */
     u32 pend_size[CLIP_COUNT + 1];
     u64 pend_key[CLIP_COUNT + 1];
+    void *src_pend;             /* T-DRAUGRF: async read of a clip's source skeleton (not resident in any set) */
+    u32 src_size;
+    u64 src_key;                /* the source being / last read (one attempt per set load) */
     f32 unused_t;               /* seconds without an active actor (on-demand sets unload after 30 s) */
     f32 turn_rate;              /* rad/s used when turning in place */
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
@@ -285,7 +288,7 @@ static struct {
     Remember remember[REMEMBER];
     u32 remember_next;
     AnimSet sets[MAX_SETS];
-    SetRead set_reads[MAX_SETS][CLIP_COUNT + 1]; /* T-CHARS4: stream callback users */
+    SetRead set_reads[MAX_SETS][CLIP_COUNT + 2]; /* T-CHARS4: stream callback users (+1: T-DRAUGRF clip source skeleton) */
     u32 set_count;
     SkinSlot skins[SKIN_SLOTS];
     void *heap_mem;
@@ -354,33 +357,88 @@ static void look_tints(Actor *a, const OskRecNpcLook *L) {
     if (L->hair_color[3] && !(L->flags & OSK_LOOK_F_FACEGEN)) { memcpy(a->hair_tint, L->hair_color, 3); a->hair_tint[3] = 2; }
 }
 
-/* Binds the first clip of `names` present in the paks to set S's slot k. T-CHARS4: a clip another set already holds
- * (same key, compatible skeleton: the beast sets play the human clips) is shared instead of read again. */
-static int clip_try(AnimSet *S, int k, const char *const *names, int n) {
+/* Reuse the source rig if resident. A variant can load before its source set, so consult the OSKS named by the
+ * clip header in that case. Keep that small temporary read for the rest of the set's binds. */
+typedef struct ClipSource {
+    OskAnimSkeleton skel;
+    void *mem;
+} ClipSource;
+
+static const OskAnimSkeleton *clip_source(const AnimSet *S, u64 key, ClipSource *cache) {
+    if (key == S->skel_key) return &S->skel;
+    for (u32 i = 0; i < G.set_count; i++)
+        if (G.sets[i].ok && G.sets[i].skel_key == key) return &G.sets[i].skel;
+    if (cache->mem && cache->skel.key == key) return &cache->skel;
+    free(cache->mem);
+    cache->mem = NULL;
+    if (S->src_pend && S->src_key == key) { /* T-DRAUGRF: read asynchronously before the bind (no game-thread IO) */
+        AnimSet *W = (AnimSet *)S;
+        cache->mem = W->src_pend;
+        W->src_pend = NULL;
+        if (osk_anim_skeleton_bind(&cache->skel, cache->mem, W->src_size, key) != OSK_OK) {
+            free(cache->mem);
+            cache->mem = NULL;
+            return NULL;
+        }
+        return &cache->skel;
+    }
+    u32 size = 0;
+    cache->mem = load_payload(key, &size);
+    G.tracked -= size; /* temporary source skeleton, released after binding */
+    if (!cache->mem || osk_anim_skeleton_bind(&cache->skel, cache->mem, size, key) != OSK_OK) {
+        free(cache->mem);
+        cache->mem = NULL;
+        return NULL;
+    }
+    return &cache->skel;
+}
+
+static u32 clip_remap_cost(const OskAnimClip *c) { return c->remap ? osk_anim_clip_remap_bytes(c) : 0; }
+
+static int clip_prepare(const AnimSet *S, OskAnimClip *out, const OskAnimClip *in, ClipSource *cache) {
+    const OskAnimSkeleton *source = clip_source(S, in->hdr->skeleton_key, cache);
+    if (!source) return 0;
+    if (osk_anim_clip_remap(out, in, source, &S->skel, NULL)) return 1;
+    u16 *remap = (u16 *)malloc(osk_anim_clip_remap_bytes(in));
+    if (!remap) return 0;
+    if (osk_anim_clip_remap(out, in, source, &S->skel, remap)) return 1;
+    free(remap);
+    return 0;
+}
+
+static int clip_share(AnimSet *S, int k, u64 key, ClipSource *cache) {
+    for (u32 si = 0; si < G.set_count; si++) {
+        const AnimSet *o = &G.sets[si];
+        if (o == S || !o->ok) continue;
+        for (int c = 0; c < CLIP_COUNT; c++) {
+            if (!o->mem[c] || o->clip_lender[c] || o->clip_key[c] != key) continue;
+            if (!clip_prepare(S, &S->clip[k], &o->clip[c], cache)) return 0;
+            S->mem[k] = o->mem[c];
+            S->clip_lender[k] = (u8)(si + 1);
+            S->clip_key[k] = key;
+            S->bytes += clip_remap_cost(&S->clip[k]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Binds the first available, compatible clip to set S's slot k. The payload may be shared with another set. */
+static int clip_try(AnimSet *S, int k, const char *const *names, int n, ClipSource *cache) {
     for (int i = 0; i < n && names[i]; i++) {
         u64 key = osk_path_key(names[i]);
-        for (u32 si = 0; si < G.set_count; si++) {
-            const AnimSet *o = &G.sets[si];
-            if (o == S) continue;
-            for (int c = 0; c < CLIP_COUNT; c++)
-                if (o->mem[c] && !o->clip_shared[c] && o->clip_key[c] == key && osk_anim_clip_matches(&o->clip[c], &S->skel)) {
-                    S->clip[k] = o->clip[c];
-                    S->mem[k] = o->mem[c];
-                    S->clip_shared[k] = 1;
-                    S->clip_key[k] = key;
-                    return 1;
-                }
-        }
+        if (clip_share(S, k, key, cache)) return 1;
         u32 size = 0;
         void *p = load_payload(key, &size);
         if (!p) continue;
-        if (osk_anim_clip_bind(&S->clip[k], p, size) == OSK_OK && osk_anim_clip_matches(&S->clip[k], &S->skel)) {
+        if (osk_anim_clip_bind(&S->clip[k], p, size) == OSK_OK && clip_prepare(S, &S->clip[k], &S->clip[k], cache)) {
             S->mem[k] = p;
             S->clip_key[k] = key;
-            S->bytes += size;
+            S->bytes += size + clip_remap_cost(&S->clip[k]);
             return 1;
         }
         memset(&S->clip[k], 0, sizeof S->clip[k]);
+        G.tracked -= size;
         free(p);
     }
     return 0;
@@ -424,7 +482,9 @@ static void load_furn_clips(AnimSet *S, int female) {
              female ? "female" : "male");
 }
 
-/* Shared-folder clips reuse the other human set's copy when it is loaded and matches. Returns 1 if bound. */
+static void furn_clip_measure(AnimSet *S, FurnClip *fc);
+
+/* Reuse a furniture payload when another human set owns it. Returns 1 if bound. */
 static int furn_clip_share(AnimSet *S, FurnClip *fc) {
     /* T-CHARS4: any key (the beast sets use the human sex-folder clips too); all sets unload together */
     for (u32 si = 0; si < G.set_count; si++) {
@@ -432,11 +492,19 @@ static int furn_clip_share(AnimSet *S, FurnClip *fc) {
         if (o == S || !o->furn) continue;
         for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
             const FurnClip *oc = &o->furn[k];
-            if (oc->ok && !oc->shared && oc->key == fc->key && osk_anim_clip_matches(&oc->clip, &S->skel)) {
+            if (oc->ok && !oc->shared && oc->key == fc->key) {
+                ClipSource cache = {0};
+                OskAnimClip clip;
+                int ok = clip_prepare(S, &clip, &oc->clip, &cache);
+                free(cache.mem);
+                if (!ok) return 0;
                 FurnClip keep = *fc;
                 *fc = *oc;
+                fc->clip = clip;
                 fc->shared = 1;
-                fc->bytes = 0;
+                fc->bytes = clip_remap_cost(&clip);
+                track((ptrdiff_t)fc->bytes);
+                if (clip.remap || oc->clip.remap) furn_clip_measure(S, fc);
                 fc->pend_state = keep.pend_state; /* FP_NONE here (shared clips are bound before any read) */
                 fc->pend_drop = 0;
                 fc->pend = NULL;
@@ -450,11 +518,18 @@ static int furn_clip_share(AnimSet *S, FurnClip *fc) {
 
 /* Binds a read payload (takes ownership of p). */
 static void furn_clip_bind(AnimSet *S, FurnClip *fc, void *p, u32 size) {
-    if (osk_anim_clip_bind(&fc->clip, p, size) != OSK_OK || !osk_anim_clip_matches(&fc->clip, &S->skel)) { free(p); return; }
+    ClipSource cache = {0};
+    int ok = osk_anim_clip_bind(&fc->clip, p, size) == OSK_OK && clip_prepare(S, &fc->clip, &fc->clip, &cache);
+    free(cache.mem);
+    if (!ok) { free(p); memset(&fc->clip, 0, sizeof fc->clip); return; }
     fc->mem = p;
-    fc->bytes = size;
+    fc->bytes = size + clip_remap_cost(&fc->clip);
     fc->ok = 1;
-    track((ptrdiff_t)size);
+    track((ptrdiff_t)fc->bytes);
+    furn_clip_measure(S, fc);
+}
+
+static void furn_clip_measure(AnimSet *S, FurnClip *fc) {
     f32 dp[3] = {0, 0, 0}, yaw = 0.f;
     osk_anim_root_motion(&fc->clip, &S->skel, 0.f, fc->clip.duration * 0.999f, 0, dp, &yaw);
     fc->dpos[0] = dp[0];
@@ -592,7 +667,9 @@ static void furn_unload_all(void) {
             for (int k = 0; k < FU_COUNT * FC_COUNT + QIDLE_MAX; k++) { /* + T-INTROVIS quest idles */
                 FurnClip *fc = k < FU_COUNT * FC_COUNT ? &S->furn[k] : &S->qidle[k - FU_COUNT * FC_COUNT];
                 if (!fc->ok || (pass == 0) != (fc->shared != 0)) continue;
-                if (!fc->shared) { free(fc->mem); track(-(ptrdiff_t)fc->bytes); }
+                if (!fc->shared) free(fc->mem);
+                free(fc->clip.remap);
+                track(-(ptrdiff_t)fc->bytes);
                 fc->mem = NULL;
                 fc->ok = 0;
                 fc->shared = 0;
@@ -659,8 +736,11 @@ static void set_finish(AnimSet *S) {
     S->unused_t = 0.f;
     if ((d->flags & OSK_ASET_HUMAN) && !S->furn) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
     look_bones(S);
-    u32 shared = 0, dclips = 0;
-    for (int k = 0; k < CLIP_COUNT; k++) shared += S->clip_shared[k];
+    u32 shared = 0, remapped = 0, dclips = 0;
+    for (int k = 0; k < CLIP_COUNT; k++) {
+        shared += S->clip_lender[k] != 0;
+        remapped += S->clip[k].remap != NULL;
+    }
     for (int k = CLIP_BASE_COUNT; k < CLIP_COUNT; k++) dclips += S->have[k];
     S->d_walk_speed = S->have[CLIP_D_GWALK] ? clip_speed(&S->clip[CLIP_D_GWALK], &S->skel) : 0.f;
     if (S->d_walk_speed < 10.f) S->d_walk_speed = 150.f;
@@ -668,10 +748,10 @@ static void set_finish(AnimSet *S) {
         OSK_LOGI("actor: dragon set: %u/%d fight clips (ground idle/walk, land, takeoff, breath, hover breath, tail, air death), "
                  "ground walk %.0f u/s", dclips, CLIP_COUNT - CLIP_BASE_COUNT, (double)S->d_walk_speed);
     OSK_LOGI("actor: anim set %s (%u bones, idle %.2fs, walk %.0f u/s, run %s %.0f u/s, turn %s %.1f rad/s, attack %s, "
-             "stagger %s, death %s, %u clips shared, %u KB%s)", d->skeleton, S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration,
+             "stagger %s, death %s, %u clips shared, %u remapped, %u KB%s)", d->skeleton, S->skel.bone_count, (double)S->clip[CLIP_IDLE].duration,
              (double)S->walk_speed, S->have[CLIP_RUN] ? "yes" : "no", (double)S->run_speed,
              (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R]) ? "yes" : "no", (double)S->turn_rate, S->have[CLIP_ATTACK] ? "yes" : "no",
-             S->have[CLIP_STAGGER] ? "yes" : "no", S->have[CLIP_DEATH] ? "clip" : "topple", shared, S->bytes >> 10,
+             S->have[CLIP_STAGGER] ? "yes" : "no", S->have[CLIP_DEATH] ? "clip" : "topple", shared, remapped, S->bytes >> 10,
              S->lazy ? ", loaded on demand" : "");
 }
 
@@ -681,26 +761,30 @@ static int set_load_sync(AnimSet *S) {
     u32 size = 0;
     S->mem[CLIP_COUNT] = load_payload(S->skel_key, &size);
     S->bytes = size;
-    if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size) != OSK_OK ||
+    if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size, S->skel_key) != OSK_OK ||
         S->skel.bone_count > MAX_BONES) {
         OSK_LOGW("actor: skeleton %s missing/invalid in anims.osk / anims_chars4.osk", d->skeleton);
         return 0;
     }
-    if (!clip_try(S, CLIP_IDLE, d->idle, 3)) {
+    ClipSource cache = {0};
+    if (!clip_try(S, CLIP_IDLE, d->idle, 3, &cache)) {
+        free(cache.mem);
         OSK_LOGW("actor: no idle clip for %s", d->skeleton);
         return 0;
     }
     S->have[CLIP_IDLE] = 1;
-    S->have[CLIP_WALK] = (u8)clip_try(S, CLIP_WALK, d->walk, 3);
-    S->have[CLIP_RUN] = (u8)(S->have[CLIP_WALK] && clip_try(S, CLIP_RUN, d->run, 2));
+    S->have[CLIP_WALK] = (u8)clip_try(S, CLIP_WALK, d->walk, 3, &cache);
+    S->have[CLIP_RUN] = (u8)(S->have[CLIP_WALK] && clip_try(S, CLIP_RUN, d->run, 2, &cache));
     const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
-    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(S, CLIP_TURN_L, tl, 1));
-    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(S, CLIP_TURN_R, tr, 1));
-    S->have[CLIP_ATTACK] = (u8)clip_try(S, CLIP_ATTACK, d->attack, 2); /* G1 */
-    S->have[CLIP_STAGGER] = (u8)clip_try(S, CLIP_STAGGER, d->stagger, 2);
-    S->have[CLIP_DEATH] = (u8)clip_try(S, CLIP_DEATH, d->death, 2);
+    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(S, CLIP_TURN_L, tl, 1, &cache));
+    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(S, CLIP_TURN_R, tr, 1, &cache));
+    S->have[CLIP_ATTACK] = (u8)clip_try(S, CLIP_ATTACK, d->attack, 2, &cache); /* G1 */
+    S->have[CLIP_STAGGER] = (u8)clip_try(S, CLIP_STAGGER, d->stagger, 2, &cache);
+    S->have[CLIP_DEATH] = (u8)clip_try(S, CLIP_DEATH, d->death, 2, &cache);
     if (d->flags & OSK_ASET_DRAGON)
-        for (int k = CLIP_BASE_COUNT; k < CLIP_COUNT; k++) S->have[k] = (u8)clip_try(S, k, &kDragonClips[k - CLIP_BASE_COUNT], 1);
+        for (int k = CLIP_BASE_COUNT; k < CLIP_COUNT; k++) S->have[k] = (u8)clip_try(S, k, &kDragonClips[k - CLIP_BASE_COUNT], 1, &cache);
+    free(cache.mem);
+    for (int k = 0; k < CLIP_COUNT; k++) G.tracked += clip_remap_cost(&S->clip[k]);
     return 1;
 }
 
@@ -745,6 +829,12 @@ static void set_read_done(void *user, OskStreamId id, OskResult r, void *dst, u3
     const SetRead *rd = (const SetRead *)user;
     AnimSet *S = &G.sets[rd->set];
     (void)id;
+    if (rd->slot == CLIP_COUNT + 1) { /* T-DRAUGRF source skeleton */
+        if (r != OSK_OK) { free(dst); S->src_pend = NULL; }
+        else S->src_size = size;
+        if (S->pend_n) S->pend_n--;
+        return;
+    }
     if (r != OSK_OK) { free(dst); S->pend[rd->slot] = NULL; S->pend_fail = 1; }
     else S->pend_size[rd->slot] = size;
     if (S->pend_n) S->pend_n--;
@@ -761,6 +851,8 @@ static void set_request(AnimSet *S) {
     S->load_state = SL_FLIGHT;
     S->pend_n = 0;
     S->pend_fail = 0;
+    S->src_pend = NULL;
+    S->src_key = 0;
     for (int k = 0; k <= CLIP_COUNT; k++) {
         S->pend[k] = NULL;
         S->pend_key[k] = keys[k];
@@ -793,53 +885,105 @@ static void set_want(u64 skel_key) {
 
 static void set_drop_pending(AnimSet *S) {
     for (int k = 0; k <= CLIP_COUNT; k++) { free(S->pend[k]); S->pend[k] = NULL; }
+    free(S->src_pend);
+    S->src_pend = NULL;
+}
+
+/* T-DRAUGRF: the source skeleton of a read clip that no ready set holds (0 = all resident). A clip converted against
+ * another rig (female draugr plays the male draugr clips) needs its source bone names to build the track remap. */
+static u64 set_missing_source(const AnimSet *S) {
+    for (int k = 0; k < CLIP_COUNT; k++) {
+        if (!S->pend[k]) continue;
+        OskAnimClip c;
+        if (osk_anim_clip_bind(&c, S->pend[k], S->pend_size[k]) != OSK_OK) continue;
+        const u64 sk = c.hdr->skeleton_key;
+        if (!sk || sk == S->skel_key || (S->src_pend && S->src_key == sk)) continue;
+        int res = 0;
+        for (u32 i = 0; i < G.set_count && !res; i++) res = G.sets[i].ok && G.sets[i].skel_key == sk;
+        if (!res) return sk;
+    }
+    return 0;
+}
+
+/* Starts the async read of a source skeleton; the set stays in flight until it lands. */
+static int set_request_source(AnimSet *S, u64 key) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    void *p = e ? malloc(e->size + 16) : NULL;
+    if (!p) return 0;
+    const u32 si = (u32)(S - G.sets);
+    S->src_pend = p;
+    S->src_key = key;
+    S->pend_n++;
+    G.set_reads[si][CLIP_COUNT + 1].set = (u8)si;
+    G.set_reads[si][CLIP_COUNT + 1].slot = (u8)(CLIP_COUNT + 1);
+    if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, set_read_done, &G.set_reads[si][CLIP_COUNT + 1])) {
+        free(p);
+        S->src_pend = NULL;
+        S->pend_n--;
+        return 0;
+    }
+    return 1;
+}
+
+static void set_free_clips(AnimSet *S) {
+    for (int k = 0; k < CLIP_COUNT; k++) {
+        if (!S->clip_lender[k]) free(S->mem[k]);
+        free(S->clip[k].remap);
+        S->mem[k] = NULL;
+    }
+    free(S->mem[CLIP_COUNT]);
+    S->mem[CLIP_COUNT] = NULL;
+    memset(S->have, 0, sizeof S->have);
+    memset(S->clip_lender, 0, sizeof S->clip_lender);
+    memset(S->clip, 0, sizeof S->clip);
+    memset(&S->skel, 0, sizeof S->skel);
 }
 
 /* Binds a set whose reads all completed. */
 static void set_bind_loaded(AnimSet *S) {
     if (S->pend_fail == 2) { set_drop_pending(S); S->load_state = SL_NONE; return; } /* queue was full: retry later */
     void *skel = S->pend[CLIP_COUNT];
-    if (S->pend_fail || !skel || osk_anim_skeleton_bind(&S->skel, skel, S->pend_size[CLIP_COUNT]) != OSK_OK ||
+    if (S->pend_fail || !skel || osk_anim_skeleton_bind(&S->skel, skel, S->pend_size[CLIP_COUNT], S->skel_key) != OSK_OK ||
         S->skel.bone_count > MAX_BONES) {
         OSK_LOGW("actor: on-demand set %s failed to load", S->desc->skeleton);
         set_drop_pending(S);
         S->load_state = SL_FAILED;
         return;
     }
+    { /* T-DRAUGRF: one async read per set load for a source rig nobody holds (else clip_prepare would read it here) */
+        const u64 miss = set_missing_source(S);
+        if (miss && miss != S->src_key && set_request_source(S, miss)) return; /* bind again when it lands */
+    }
     S->mem[CLIP_COUNT] = skel;
     S->pend[CLIP_COUNT] = NULL;
     S->bytes = S->pend_size[CLIP_COUNT];
+    ClipSource cache = {0};
     for (int k = 0; k < CLIP_COUNT; k++) {
         void *p = S->pend[k];
         S->pend[k] = NULL;
         S->have[k] = 0;
-        S->clip_shared[k] = 0;
         if (!p) continue;
         u64 key = S->pend_key[k];
-        for (u32 si = 0; si < G.set_count && !S->have[k]; si++) { /* another ready set holds this clip */
-            const AnimSet *o = &G.sets[si];
-            if (o == S || !o->ok) continue;
-            for (int c = 0; c < CLIP_COUNT; c++)
-                if (o->mem[c] && !o->clip_shared[c] && o->clip_key[c] == key && osk_anim_clip_matches(&o->clip[c], &S->skel)) {
-                    S->clip[k] = o->clip[c], S->mem[k] = o->mem[c], S->clip_shared[k] = 1, S->clip_key[k] = key, S->have[k] = 1;
-                    break;
-                }
+        if (clip_share(S, k, key, &cache)) {
+            S->have[k] = 1;
+            free(p);
+            continue;
         }
-        if (S->have[k]) { free(p); continue; }
-        if (osk_anim_clip_bind(&S->clip[k], p, S->pend_size[k]) == OSK_OK && osk_anim_clip_matches(&S->clip[k], &S->skel)) {
+        if (osk_anim_clip_bind(&S->clip[k], p, S->pend_size[k]) == OSK_OK && clip_prepare(S, &S->clip[k], &S->clip[k], &cache)) {
             S->mem[k] = p, S->clip_key[k] = key, S->have[k] = 1;
-            S->bytes += S->pend_size[k];
+            S->bytes += S->pend_size[k] + clip_remap_cost(&S->clip[k]);
         } else {
             memset(&S->clip[k], 0, sizeof S->clip[k]);
             free(p);
         }
     }
+    free(cache.mem);
+    free(S->src_pend);
+    S->src_pend = NULL;
     if (!S->have[CLIP_IDLE]) {
         OSK_LOGW("actor: on-demand set %s: idle clip does not fit the skeleton", S->desc->skeleton);
-        for (int k = 0; k <= CLIP_COUNT; k++) {
-            if (k == CLIP_COUNT || !S->clip_shared[k]) free(S->mem[k]);
-            S->mem[k] = NULL;
-        }
+        set_free_clips(S);
         S->load_state = SL_FAILED;
         return;
     }
@@ -849,19 +993,12 @@ static void set_bind_loaded(AnimSet *S) {
 }
 
 static void set_unload(AnimSet *S) {
-    for (int k = 0; k <= CLIP_COUNT; k++) {
-        if (k == CLIP_COUNT || !S->clip_shared[k]) free(S->mem[k]);
-        S->mem[k] = NULL;
-    }
+    set_free_clips(S);
     track(-(ptrdiff_t)S->bytes);
     OSK_LOGI("actor: anim set %s unloaded (%u KB)", S->desc->skeleton, S->bytes >> 10);
     S->bytes = 0;
     S->ok = 0;
     S->load_state = SL_NONE;
-    memset(S->have, 0, sizeof S->have);
-    memset(S->clip_shared, 0, sizeof S->clip_shared);
-    memset(S->clip, 0, sizeof S->clip);
-    memset(&S->skel, 0, sizeof S->skel);
     G.stats.set_unloads++;
 }
 
@@ -880,10 +1017,7 @@ static void set_pump(f32 dt) {
             int lends = 0;
             for (u32 j = 0; j < G.set_count && !lends; j++)
                 for (int c = 0; c < CLIP_COUNT && !lends; c++)
-                    lends = j != i && G.sets[j].ok && G.sets[j].clip_shared[c] && G.sets[j].mem[c] &&
-                            (G.sets[j].mem[c] == S->mem[0] || G.sets[j].mem[c] == S->mem[1] || G.sets[j].mem[c] == S->mem[2] ||
-                             G.sets[j].mem[c] == S->mem[3] || G.sets[j].mem[c] == S->mem[4] || G.sets[j].mem[c] == S->mem[5] ||
-                             G.sets[j].mem[c] == S->mem[6] || G.sets[j].mem[c] == S->mem[7]);
+                    lends = G.sets[j].ok && G.sets[j].clip_lender[c] == i + 1;
             if (!lends) { set_unload(S); continue; }
         }
         lazy_ready++;
@@ -2731,9 +2865,7 @@ void osk_actors_shutdown(void) {
         for (u32 i = 0; i < G.cfg.max_actors; i++)
             if (G.actors[i].active) actor_release(&G.actors[i]);
     }
-    for (u32 i = 0; i < G.set_count; i++)
-        for (int k = 0; k <= CLIP_COUNT; k++)
-            if (k == CLIP_COUNT || !G.sets[i].clip_shared[k]) free(G.sets[i].mem[k]);
+    for (u32 i = 0; i < G.set_count; i++) set_free_clips(&G.sets[i]);
     free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.sims);
     furn_cancel_pending(1); /* T-P3: wait for in-flight clip reads (their callbacks write into G.sets[].furn) */

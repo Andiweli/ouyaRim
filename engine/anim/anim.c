@@ -18,6 +18,17 @@
 
 int osk_anim_simd(void) { return OSK_ANIM_USE_NEON; }
 
+enum { ROT_STATIC, TRANS_STATIC, SCALE_STATIC, ROT_DYN, TRANS_DYN, SCALE_DYN, TRACK_TABLES };
+
+static void clip_track_tables(OskAnimClip *c) {
+    const OskAnimHeader *h = c->hdr;
+    const u32 offsets[TRACK_TABLES] = {h->rot_static_offset, h->trans_static_offset, h->scale_static_offset,
+                                       h->rot_dyn_offset, h->trans_dyn_offset, h->scale_dyn_offset};
+    for (int i = 0; i < TRACK_TABLES; i++) c->track_bones[i] = (const u16 *)(c->base + offsets[i]);
+    c->remap = NULL;
+    c->remapped_for = NULL;
+}
+
 /* ---- validation helpers ------------------------------------------------------------------------- */
 static int in_payload(u32 total, u32 off, u64 len, u32 align) {
     if (align && (off & (align - 1))) return 0;
@@ -31,7 +42,7 @@ static int bones_ok(const u16 *b, u32 n, u32 bone_limit, int allow_none) {
     return 1;
 }
 
-OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 size) {
+OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 size, u64 key) {
     const OskSkelHeader *h = (const OskSkelHeader *)payload;
     const u8 *b = (const u8 *)payload;
     memset(out, 0, sizeof *out);
@@ -56,6 +67,7 @@ OskResult osk_anim_skeleton_bind(OskAnimSkeleton *out, const void *payload, u32 
     out->name_hash = (const u32 *)(b + h->name_hash_offset);
     out->lookup = lk;
     out->bind = (const f32 *)(b + h->bind_offset);
+    out->key = key;
     out->bone_count = n;
     out->bone_stride = st;
     return OSK_OK;
@@ -107,14 +119,65 @@ OskResult osk_anim_clip_bind(OskAnimClip *out, const void *payload, u32 size) {
     out->duration = h->duration;
     out->fps = h->fps;
     out->frame_count = h->frame_count;
+    clip_track_tables(out);
     return OSK_OK;
 }
 
-int osk_anim_clip_matches(const OskAnimClip *c, const OskAnimSkeleton *s) {
-    if (!c->hdr || !s->hdr) return 0;
-    if (c->hdr->skeleton_bones == s->bone_count) return 1;
-    /* T-CHARS4: an extended skeleton (base bones + appended tail bones) plays its base skeleton's clips */
-    return (s->hdr->flags & OSK_SKEL_F_EXTENDS) && s->hdr->clip_bones && c->hdr->skeleton_bones == s->hdr->clip_bones;
+static int clip_rigs_compatible(const OskAnimClip *c, const OskAnimSkeleton *source, const OskAnimSkeleton *target) {
+    if (!c->hdr || !source || !source->hdr || !target->hdr || c->hdr->skeleton_key != source->key ||
+        c->hdr->skeleton_bones != source->bone_count) return 0;
+    return source->bone_count == target->bone_count ||
+           ((target->hdr->flags & OSK_SKEL_F_EXTENDS) && source->bone_count == target->hdr->clip_bones);
+}
+
+int osk_anim_clip_matches(const OskAnimClip *c, const OskAnimSkeleton *source, const OskAnimSkeleton *target) {
+    if (c->remapped_for) return c->remapped_for == target->hdr;
+    if (!clip_rigs_compatible(c, source, target)) return 0;
+    if (source->hdr == target->hdr) return 1;
+    return memcmp(source->name_hash, target->name_hash, source->bone_count * sizeof(u32)) == 0 &&
+           memcmp(source->parent, target->parent, source->bone_count * sizeof(s16)) == 0;
+}
+
+u32 osk_anim_clip_remap_bytes(const OskAnimClip *c) {
+    const OskAnimHeader *h = c->hdr;
+    u32 count = h->rot_static_count + h->trans_static_count + h->scale_static_count +
+                4u * (h->rot_groups + h->trans_groups + h->scale_groups);
+    return (count ? count : 1) * sizeof(u16);
+}
+
+int osk_anim_clip_remap(OskAnimClip *out, const OskAnimClip *in, const OskAnimSkeleton *source,
+                        const OskAnimSkeleton *target, u16 *storage) {
+    OskAnimClip c = *in;
+    if (!c.hdr) return 0;
+    clip_track_tables(&c);
+    if (osk_anim_clip_matches(&c, source, target)) { *out = c; return 1; }
+    if (!storage || !clip_rigs_compatible(&c, source, target)) return 0;
+
+    /* A local transform can move between indices when the named parent is also the same. */
+    u16 to_bone[OSK_ANIM_MAX_BONES];
+    u8 used[OSK_ANIM_MAX_BONES] = {0};
+    for (u32 i = 0; i < source->bone_count; i++) {
+        int bone = osk_anim_skeleton_find(target, source->name_hash[i]);
+        int parent = source->parent[i];
+        if (bone < 0 || used[bone] || target->parent[bone] != (parent < 0 ? -1 : to_bone[parent])) return 0;
+        used[bone] = 1;
+        to_bone[i] = (u16)bone;
+    }
+
+    const OskAnimHeader *h = c.hdr;
+    const u32 counts[TRACK_TABLES] = {h->rot_static_count, h->trans_static_count, h->scale_static_count,
+                                      4u * h->rot_groups, 4u * h->trans_groups, 4u * h->scale_groups};
+    u16 *dst = storage;
+    for (int t = 0; t < TRACK_TABLES; t++) {
+        const u16 *src = c.track_bones[t];
+        c.track_bones[t] = dst;
+        for (u32 i = 0; i < counts[t]; i++) dst[i] = src[i] == OSK_ANIM_NO_BONE ? OSK_ANIM_NO_BONE : to_bone[src[i]];
+        dst += counts[t];
+    }
+    c.remap = storage;
+    c.remapped_for = target->hdr;
+    *out = c;
+    return 1;
 }
 
 int osk_anim_skeleton_find(const OskAnimSkeleton *s, u32 hash) {
@@ -159,7 +222,7 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
     const u8 *b = c->base;
     /* static channels */
     {
-        const u16 *bn = (const u16 *)(b + h->rot_static_offset);
+        const u16 *bn = c->track_bones[ROT_STATIC];
         const s16 *q = (const s16 *)(b + h->rot_static_data);
         for (u32 i = 0; i < h->rot_static_count; i++, q += 4) {
             f32 x = q[0], y = q[1], z = q[2], w = q[3];
@@ -167,13 +230,13 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
             u32 k = bn[i];
             p->qx[k] = x * inv; p->qy[k] = y * inv; p->qz[k] = z * inv; p->qw[k] = w * inv;
         }
-        bn = (const u16 *)(b + h->trans_static_offset);
+        bn = c->track_bones[TRANS_STATIC];
         const f32 *v = (const f32 *)(b + h->trans_static_data);
         for (u32 i = 0; i < h->trans_static_count; i++, v += 3) {
             u32 k = bn[i];
             p->tx[k] = v[0]; p->ty[k] = v[1]; p->tz[k] = v[2];
         }
-        bn = (const u16 *)(b + h->scale_static_offset);
+        bn = c->track_bones[SCALE_STATIC];
         v = (const f32 *)(b + h->scale_static_data);
         for (u32 i = 0; i < h->scale_static_count; i++) p->s[bn[i]] = v[i];
     }
@@ -192,7 +255,7 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
     /* dynamic rotations: AoSoA4 groups of s16 x[4] y[4] z[4] w[4] */
     {
         const f32 wa = (1.0f - al) * (1.0f / 32767.0f), wb = al * (1.0f / 32767.0f);
-        const u16 *bn = (const u16 *)(b + h->rot_dyn_offset);
+        const u16 *bn = c->track_bones[ROT_DYN];
         const s16 *A = (const s16 *)k0, *B = (const s16 *)k1;
 #if OSK_ANIM_USE_NEON
         const float32x4_t va = vdupq_n_f32(wa), vb = vdupq_n_f32(wb), eps = vdupq_n_f32(1e-30f);
@@ -237,7 +300,7 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
     /* dynamic translations: groups of u16 x[4] y[4] z[4], v = bias + q * scale */
     {
         const f32 wa = 1.0f - al, wb = al;
-        const u16 *bn = (const u16 *)(b + h->trans_dyn_offset);
+        const u16 *bn = c->track_bones[TRANS_DYN];
         const OskAnimTransDequant *dq = (const OskAnimTransDequant *)(b + h->trans_dequant_offset);
         const u16 *A = (const u16 *)(k0 + 32u * h->rot_groups), *B = (const u16 *)(k1 + 32u * h->rot_groups);
 #if OSK_ANIM_USE_NEON
@@ -268,7 +331,7 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
     /* dynamic scale (rare in Skyrim) */
     if (h->scale_groups) {
         const f32 wa = 1.0f - al, wb = al;
-        const u16 *bn = (const u16 *)(b + h->scale_dyn_offset);
+        const u16 *bn = c->track_bones[SCALE_DYN];
         const OskAnimScaleDequant *dq = (const OskAnimScaleDequant *)(b + h->scale_dequant_offset);
         const u32 off = 32u * h->rot_groups + 24u * h->trans_groups;
         const u16 *A = (const u16 *)(k0 + off), *B = (const u16 *)(k1 + off);
@@ -400,7 +463,7 @@ int osk_anim_sample_bone(const OskAnimClip *c, u32 bone, f32 t, f32 q[4], f32 tr
     const f32 al = fp - (f32)f0;
     const u8 *k0 = b + h->frames_offset + (size_t)f0 * h->frame_stride;
     const u8 *k1 = b + h->frames_offset + (size_t)f1 * h->frame_stride;
-    const u16 *bn = (const u16 *)(b + h->rot_static_offset);
+    const u16 *bn = c->track_bones[ROT_STATIC];
     for (u32 i = 0; i < h->rot_static_count; i++)
         if (bn[i] == bone) {
             const s16 *v = (const s16 *)(b + h->rot_static_data) + i * 4;
@@ -408,7 +471,7 @@ int osk_anim_sample_bone(const OskAnimClip *c, u32 bone, f32 t, f32 q[4], f32 tr
             q[0] = x * inv; q[1] = y * inv; q[2] = z * inv; q[3] = w * inv;
             found = 1;
         }
-    bn = (const u16 *)(b + h->rot_dyn_offset);
+    bn = c->track_bones[ROT_DYN];
     for (u32 i = 0; i < h->rot_groups * 4u; i++)
         if (bn[i] == bone) {
             const s16 *A = (const s16 *)k0 + (i / 4) * 16 + (i % 4), *B = (const s16 *)k1 + (i / 4) * 16 + (i % 4);
@@ -418,14 +481,14 @@ int osk_anim_sample_bone(const OskAnimClip *c, u32 bone, f32 t, f32 q[4], f32 tr
             for (int k = 0; k < 4; k++) q[k] = v[k] * inv;
             found = 1;
         }
-    bn = (const u16 *)(b + h->trans_static_offset);
+    bn = c->track_bones[TRANS_STATIC];
     for (u32 i = 0; i < h->trans_static_count; i++)
         if (bn[i] == bone) {
             const f32 *v = (const f32 *)(b + h->trans_static_data) + i * 3;
             tr[0] = v[0]; tr[1] = v[1]; tr[2] = v[2];
             found = 1;
         }
-    bn = (const u16 *)(b + h->trans_dyn_offset);
+    bn = c->track_bones[TRANS_DYN];
     const OskAnimTransDequant *dq = (const OskAnimTransDequant *)(b + h->trans_dequant_offset);
     for (u32 i = 0; i < h->trans_groups * 4u; i++)
         if (bn[i] == bone) {

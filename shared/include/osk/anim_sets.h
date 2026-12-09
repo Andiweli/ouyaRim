@@ -5,9 +5,9 @@
  *
  * Keys are osk_path_key(lowercase path). `skeleton` is the .hkx key the actor tables derive from the race's skeleton
  * .nif (tools/oskc/actor_records.cpp: "<race ANAM>.nif" -> ".hkx"). Clips were converted against `clip_skeleton`
- * (NULL = `skeleton`); a set may use another skeleton's clips when the rigs have the same bones in the same order
- * (dog = wolf clips, Skeleton / female draugr = draugr clips) or when `skeleton` extends it (OSK_SKEL_F_EXTENDS:
- * beast races = human skeleton + the tail bones of skeletonbeast.nif, `ext_nif` / `ext_prefix`).
+ * (NULL = `skeleton`). The runtime checks the source rig and remaps by bone name when the order differs
+ * (female draugr). An OSK_SKEL_F_EXTENDS set can also play its base rig's clips, leaving appended bones in
+ * bind pose (beast races add tail bones from skeletonbeast.nif via `ext_nif` / `ext_prefix`).
  *
  * Clip lists are alternatives: the first one present in the mounted paks wins. Lists end at the first NULL.
  * Source of the clip choices: the Skyrim LE animation folders (behaviour graphs map the same states to these clips;
