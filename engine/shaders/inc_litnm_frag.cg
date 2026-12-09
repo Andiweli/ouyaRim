@@ -71,7 +71,13 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
 #endif
 #endif
     half4 nm = (half4)tex2D(uNormal, vUV);
+#ifdef OSK_FAST_FRAG
+    /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
+     * per-pixel normalize() saves 5 USSE instructions across every normal-mapped fragment. */
+    half3 n = nm.xyz * (half)2.0 - (half)1.0;
+#else
     half3 n = normalize(nm.xyz * 2.0 - 1.0);
+#endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
 #ifdef OSK_PL2
     {
@@ -91,14 +97,22 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vVC : TEXCOORD2
     half3 c = d.rgb * (vAmb.rgb + vVC * direct);
 #ifdef OSK_SS
     {
+#ifdef OSK_FAST_FRAG
+        half nh = saturate(dot(n, vHalfSS));
+#else
         half nh = saturate(dot(n, normalize(vHalfSS)));
+#endif
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a;  /* MSN: _s only, no normal alpha */
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
 #ifdef OSK_SPEC
     {
+#ifdef OSK_FAST_FRAG
+        half nh = saturate(dot(n, vHalfTS));
+#else
         half nh = saturate(dot(n, normalize(vHalfTS)));
+#endif
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a;
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }

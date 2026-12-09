@@ -289,6 +289,34 @@ static u32 diag_file_num(const char *name, u32 def, int *present) {
     return (buf[0] >= '0' && buf[0] <= '9') ? (u32)strtoul(buf, NULL, 10) : def;
 }
 
+/* T-NEON: default-OFF runtime toggle read from ux0:data/opensk/<file> and env var OSK_<NAME>
+ * (same contract as engine/app/app.c's actor_detail_px.txt / OSK_ACTOR_DETAIL_PX). */
+static u8 diag_toggle(const char *file, const char *env, int *from_file, int *from_env) {
+    char path[96], buf[32] = {0};
+    int fp = 0, fe = 0;
+    u32 v = 0;
+    snprintf(path, sizeof path, "ux0:data/opensk/%s", file);
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        fp = 1;
+        int n = sceIoRead(fd, buf, sizeof buf - 1);
+        sceIoClose(fd);
+        if (n > 0) {
+            const char *s = buf;
+            while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+            if (*s >= '0' && *s <= '9') v = (u32)strtoul(s, NULL, 10);
+        }
+    }
+    const char *ev = env ? getenv(env) : NULL;
+    if (ev && *ev) {
+        fe = 1;
+        v = (u32)strtoul(ev, NULL, 10);
+    }
+    if (from_file) *from_file = fp;
+    if (from_env) *from_env = fe;
+    return v != 0 ? 1u : 0u;
+}
+
 #define CHECK(call, what) do { int _e = (call); if (_e < 0) { GFX_LOGE("%s: 0x%08X", what, _e); return OSK_ERR_GPU; } } while (0)
 
 /* T-M3 render sizes (sceDisplay framebuffer sizes; stride rounded up to 64 px) */
@@ -372,6 +400,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (g_gfx.initialised) return OSK_OK;
     memset(&g_gfx, 0, sizeof g_gfx);
     for (int i = 0; i < GFX_POOL_COUNT; i++) g_gfx.pool[i].uid = -1;
+    g_gfx.cskin_uid = -1;
     if (cfg) g_gfx.cfg = *cfg;
     /* CDRAM pool (E5): default 80 MB with fallbacks (the first engine hardware run filled 64 + 32 MB of pools and spilt
      * assets into slower main memory); an explicit cfg size is tried alone. */
@@ -542,6 +571,36 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         SceIoStat st;
         if (sceIoGetstat("ux0:data/opensk/gfx_vs_legacy", &st) >= 0) g_gfx.dbg_sticky |= OSK_GFX_DBG_VS_LEGACY;
     }
+    {   /* T-NEON runtime toggles (default OFF; before prewarm + mesh creation): file + OSK_* env var */
+        int ff0 = 0, fe0 = 0, ff1 = 0, fe1 = 0, ff2 = 0, fe2 = 0;
+        g_gfx.actor_pl_cull = diag_toggle("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", &ff0, &fe0);
+        g_gfx.cpu_skin = diag_toggle("cpu_skin.txt", "OSK_CPU_SKIN", &ff1, &fe1);
+        g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", &ff2, &fe2);
+        if (g_gfx.cpu_skin) {
+            /* Dedicated uncached MAIN-memory ring (0 B CDRAM, outside GFX_POOL_MAIN asset overflow pool). */
+            u32 total = OSK_ALIGN_UP(GFX_CSKIN_RING_SEG * GFX_FRAMES_IN_FLIGHT, 4096u);
+            SceUID uid = sceKernelAllocMemBlock("osk_cskin_ring", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, total, NULL);
+            void *base = NULL;
+            if (uid >= 0) sceKernelGetMemBlockBase(uid, &base);
+            if (uid >= 0 && base &&
+                sceGxmMapMemory(base, total, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE) >= 0) {
+                g_gfx.cskin_uid = uid;
+                g_gfx.cskin_base = (u8 *)base;
+                g_gfx.cskin_seg = (u8 *)base;
+                g_gfx.cskin_seg_size = GFX_CSKIN_RING_SEG;
+            } else {
+                if (uid >= 0) sceKernelFreeMemBlock(uid);
+                GFX_LOGE("T-NEON: failed to allocate %u KB uncached MAIN ring for cpu_skin; falling back to GPU skinning",
+                         total >> 10);
+                g_gfx.cpu_skin = 0;
+            }
+        }
+        GFX_LOGI("T-NEON: actor_pl_cull %s%s, cpu_skin %s%s (%u KB x %u MAIN, 0 B CDRAM), fast_frag %s%s",
+                 g_gfx.actor_pl_cull ? "ON" : "off", (ff0 || fe0) ? " (toggle)" : "",
+                 g_gfx.cpu_skin ? "ON" : "off", (ff1 || fe1) ? " (toggle)" : "",
+                 g_gfx.cskin_seg_size >> 10, GFX_FRAMES_IN_FLIGHT,
+                 g_gfx.fast_frag ? "ON" : "off", (ff2 || fe2) ? " (toggle)" : "");
+    }
     if (gfx_programs_init() < 0) return OSK_ERR_GPU;
     if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_text_init() < 0) return OSK_ERR_GPU;
@@ -646,6 +705,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         gfx_drawblock_selftime();
         gfx_matanim_selftime(); /* T-FXANIM */
         gfx_actorshade_init(); /* T-CHARS2 A/B switches */
+        if (g_gfx.cpu_skin) gfx_cpuskin_selftime(); /* T-NEON */
     }
 
     { /* T-M3: run default render size (quality profile); its target is created now, not on the first frame */
@@ -688,6 +748,12 @@ void osk_gfx_shutdown(void) {
     usse_free(1, 0);
     usse_free(2, 1);
     for (int i = 0; i < GFX_POOL_COUNT; i++) pool_destroy(&g_gfx.pool[i]);
+    if (g_gfx.cskin_uid >= 0 && g_gfx.cskin_base) {
+        sceGxmUnmapMemory(g_gfx.cskin_base);
+        sceKernelFreeMemBlock(g_gfx.cskin_uid);
+        g_gfx.cskin_uid = -1;
+        g_gfx.cskin_base = g_gfx.cskin_seg = NULL;
+    }
     free(g_gfx.ctx_host_mem);
     sceGxmTerminate();
     g_gfx.initialised = 0;
@@ -711,6 +777,10 @@ void osk_gfx_begin_frame(void) {
     }
     g_gfx.ring_seg = (u8 *)g_gfx.ring_mem.ptr + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.ring_seg_size;
     g_gfx.ring_used = 0;
+    if (g_gfx.cskin_base) {
+        g_gfx.cskin_seg = g_gfx.cskin_base + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.cskin_seg_size;
+        g_gfx.cskin_used = 0;
+    }
     /* Sampled GPU timing (osk_gfx_set_gpu_timing): drain the previous frame so the GPU is idle when this frame's
      * scene is submitted; end_frame then waits for this frame alone. Perturbs only the sampled frame. */
     g_gfx.gpu_timing_frame = 0;

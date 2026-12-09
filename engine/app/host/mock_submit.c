@@ -1,8 +1,11 @@
 #include "mock_submit.h"
 #include "vcache_stats.h"
+#include "gfx/gfx_actorshade.h"
+#include "gfx/gfx_cpuskin.h"
 #include "gfx/gfx_meshlod.h"
 #include "gfx/gfx_governor.h"
 #include "gfx/gfx_matanim.h"
+#include "platform/platform.h"
 #include "world/synth_mesh.h"
 
 #include <math.h>
@@ -167,9 +170,63 @@ static int mock_inst_program(const OskMeshHeader *h, const OskMaterial *mt) {
         return 0;
     return 1;
 }
+/* T-NEON host toggles (default OFF; <data_root><name>.txt + env OSK_<NAME>, matching Vita gfx_gxm.c). */
+static struct {
+    int init, actor_pl_cull, cpu_skin, fast_frag;
+    u64 frames, skinned_draws, pl_culled, cskin_draws, cskin_verts, cskin_ns, fast_frag_draws;
+    OskVertStaticNm *scratch;
+    u32 scratch_cap;
+} g_tneon;
+
+static int mock_toggle_read(const char *file, const char *env) {
+    int v = 0;
+    char path[512];
+    snprintf(path, sizeof path, "%s%s", osk_data_root(), file);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        int x = 0;
+        if (fscanf(f, "%d", &x) == 1) v = x != 0;
+        fclose(f);
+    }
+    const char *ev = getenv(env);
+    if (ev && *ev) v = atoi(ev) != 0;
+    return v;
+}
+
+static void tneon_report(void) {
+    if (!g_tneon.frames) return;
+    double f = (double)g_tneon.frames;
+    fprintf(stderr,
+            "T-NEON (HOST, %llu frames, toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d, kernel=%s): "
+            "skinned %.1f/f, actor_pl_culled %.1f/f, cpu_skin %.1f draws / %.0f verts / %.1f us/f, fast_frag %.1f/f\n",
+            (unsigned long long)g_tneon.frames, g_tneon.actor_pl_cull, g_tneon.cpu_skin, g_tneon.fast_frag,
+            osk_cpuskin_is_neon() ? "NEON" : "scalar", g_tneon.skinned_draws / f, g_tneon.pl_culled / f,
+            g_tneon.cskin_draws / f, g_tneon.cskin_verts / f, (double)g_tneon.cskin_ns / (1000.0 * f), g_tneon.fast_frag_draws / f);
+    free(g_tneon.scratch);
+    g_tneon.scratch = NULL;
+    g_tneon.scratch_cap = 0;
+}
+
+static void tneon_init_once(void) {
+    if (g_tneon.init) return;
+    g_tneon.init = 1;
+    g_tneon.actor_pl_cull = mock_toggle_read("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL");
+    g_tneon.cpu_skin = mock_toggle_read("cpu_skin.txt", "OSK_CPU_SKIN");
+    g_tneon.fast_frag = mock_toggle_read("fast_frag.txt", "OSK_FAST_FRAG");
+    if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) {
+        fprintf(stderr, "mock submit: T-NEON toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d (%s)\n",
+                g_tneon.actor_pl_cull, g_tneon.cpu_skin, g_tneon.fast_frag, osk_cpuskin_is_neon() ? "NEON" : "scalar");
+        atexit(tneon_report);
+    }
+}
+
 static int mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const OskMaterial *mt) {
     if (!g_view || !g_view->point_light_count || mt->shader_class == OSK_SHADER_LOD) return 0; /* LOD: no pl variant */
     u32 nl = g_view->point_light_count < 4 ? g_view->point_light_count : 4;
+    if (h->vertex_format == OSK_VF_SKINNED) {
+        if (!g_tneon.actor_pl_cull) return 1; /* mirrors Vita default: skinned submesh sphere[3] < 0 -> always lit */
+        return osk_actor_pl_sphere_hit(h->sphere, it->world, g_view->point_lights, nl);
+    }
     const f32 *W = it->world;
     f32 c[3] = {h->sphere[0], h->sphere[1], h->sphere[2]}, r = h->sphere[3];
     if (W) {
@@ -488,6 +545,8 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             memcpy(cur, g_obj[it->mesh].terr[it->submesh], sizeof cur);
         }
     }
+    tneon_init_once();
+    if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) g_tneon.frames++;
     if (!g_ds.init) {
         g_ds.init = 1;
         const char *e = getenv("OSK_MOCK_DRAW_STATS");
@@ -590,6 +649,64 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if (mt && (h->flags & OSK_MESH_F_MATANIM)) { /* T-FXANIM: this frame's animated copy */
                 u64 am = mock_matanim(h, it->mesh, it->submesh, mt, sm->material, out);
                 if (am) mat = am;
+            }
+            /* T-NEON host simulation: exercise NEON skinning & count actor_pl_cull / fast_frag hits */
+            if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) {
+                int is_skin = h->vertex_format == OSK_VF_SKINNED;
+                int at = (flags & OSK_MAT_ALPHA_TEST) != 0;
+                int nm = (h->vertex_format == OSK_VF_STATIC_NM || is_skin) && (flags & OSK_MAT_NORMAL_MAP) && !at &&
+                         !(flags & OSK_MAT_MODEL_SPACE_NORMALS);
+                if (g_tneon.fast_frag && (nm || (is_skin && (flags & OSK_MAT_NORMAL_MAP) && !at)))
+                    g_tneon.fast_frag_draws++;
+                if (is_skin) {
+                    g_tneon.skinned_draws++;
+                    int pl = mt ? mock_point_lit(it, h, mt) : 0;
+                    if (g_tneon.actor_pl_cull && g_view && g_view->point_light_count && !pl) g_tneon.pl_culled++;
+                    int is_msn = (flags & OSK_MAT_MODEL_SPACE_NORMALS) != 0;
+                    int eligible = g_tneon.cpu_skin && !pl && !is_msn && sm->vertex_count > 0 &&
+                                   sc != OSK_SHADER_SKIN && sc != OSK_SHADER_FACEGEN && sc != OSK_SHADER_EYE;
+                    f32 ht[3] = {1.f, 1.f, 1.f};
+                    int use_ht = 0;
+                    if (eligible && mt && osk_actorshade_hair_tinted(mt)) {
+                        if (it->actor_tint[3]) {
+                            f32 ut[4];
+                            osk_actorshade_tint_uniform(ut, it->actor_tint);
+                            ht[0] = ut[0]; ht[1] = ut[1]; ht[2] = ut[2];
+                        } else {
+                            osk_material_tint(mt, ht);
+                        }
+                        if (ht[0] > 1.f || ht[1] > 1.f || ht[2] > 1.f) eligible = 0;
+                        else use_ht = 1;
+                    }
+                    if (eligible) {
+                        if (sm->vertex_count > g_tneon.scratch_cap) {
+                            free(g_tneon.scratch);
+                            g_tneon.scratch = (OskVertStaticNm *)malloc(sm->vertex_count * sizeof(OskVertStaticNm));
+                            g_tneon.scratch_cap = g_tneon.scratch ? sm->vertex_count : 0;
+                        }
+                        if (g_tneon.scratch) {
+                            const OskSkinSubmesh *skin_sub = NULL;
+                            if ((h->flags & OSK_MESH_F_SKINNED) && h->reserved[0]) {
+                                const OskSkinHeader *sk = (const OskSkinHeader *)(o->payload + h->reserved[0]);
+                                if (sk->magic == OSK_SKIN_MAGIC && sk->submesh_count == h->submesh_count)
+                                    skin_sub = (const OskSkinSubmesh *)(o->payload + sk->palette_offset);
+                            }
+                            u32 bc = skin_sub ? skin_sub[it->submesh].palette_count : 1u;
+                            const OskVertSkinned *sv = (const OskVertSkinned *)(o->payload + h->vertex_offset) + sm->vertex_first;
+                            struct timespec ts0, ts1;
+                            clock_gettime(CLOCK_MONOTONIC, &ts0);
+                            OskCpuSkinPalette pal;
+                            f32 out_sc[3];
+                            osk_cpuskin_prep_palette(&pal, it->bones, bc, h->pos_scale, h->pos_bias, out_sc);
+                            osk_cpuskin_submesh(sv, g_tneon.scratch, sm->vertex_count, &pal, nm, use_ht ? ht : NULL);
+                            clock_gettime(CLOCK_MONOTONIC, &ts1);
+                            s64 ns = (s64)(ts1.tv_sec - ts0.tv_sec) * 1000000000ll + (s64)(ts1.tv_nsec - ts0.tv_nsec);
+                            g_tneon.cskin_draws++;
+                            g_tneon.cskin_verts += sm->vertex_count;
+                            if (ns > 0) g_tneon.cskin_ns += (u64)ns;
+                        }
+                    }
+                }
             }
         } else {
             continue;

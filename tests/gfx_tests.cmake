@@ -15,3 +15,4 @@ osk_add_test(test_gfx_lodcut ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lodcut.c) # T-
 osk_add_test(test_gfx_lodranges ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lodranges.c) # T-LODRANGE
 # These exhaustive invariants must remain active in release HOST builds.
 target_compile_options(test_gfx_lodranges PRIVATE -UNDEBUG)
+osk_add_test(test_gfx_cpuskin ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_cpuskin.c ${OSK_ROOT}/engine/gfx/gfx_cpuskin.c) # T-NEON
