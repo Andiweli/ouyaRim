@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core_check.h"
+#include "gfx/gfx_governor.h"
 #include "grass/grass.h"
 #include "world/world.h"
 
@@ -26,8 +27,12 @@ int main(void) {
     CHECK(q.lod_switch_cells[0] == 0.f && q.lod_radius_cells == 0.f); /* 0 = keep the world default */
     CHECK(feq(q.tree_lod_cells, wc.tree_lod_cells) && feq(q.min_screen_px, wc.min_screen_px));
     CHECK(feq(q.grass_radius, gc.radius) && feq(q.grass_density, 1.f) && q.grass_max_tris == gc.max_tris_drawn);
-    CHECK(q.point_lights_max == 4 && feq(q.mesh_lod_px, 2.f) && q.nm_lod_px == 0.f && !q.at_solid && !q.at_order);
-    CHECK(feq(q.gov_budget_ms, 34.f) && feq(q.gov_base_ms, 7.2f) && feq(q.gov_max_px, 6.f) && feq(q.gov_lod_max, 2.f));
+    CHECK(q.point_lights_max == 4 && feq(q.mesh_lod_px, 2.f) && q.nm_lod_px == 0.f);
+    CHECK(q.at_solid == 2 && q.at_order == 1); /* engine defaults since 21c5a8c */
+    OskGovConfig gv;
+    osk_gov_defaults(&gv);
+    CHECK(feq(q.gov_budget_ms, gv.budget_ms) && feq(q.gov_base_ms, gv.base_ms) && feq(q.gov_max_px, gv.max_px) &&
+          feq(q.gov_lod_max, gv.lod_max));
 
     /* m2: 40 fps pacing at 720x408; m3: vblank 1 at 640x368 */
     CHECK(osk_quality_parse(&q, "m2\n") == 1);

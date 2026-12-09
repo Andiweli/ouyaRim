@@ -45,7 +45,9 @@ typedef struct OskHudFile {
     f32 stage_y;     /* screen y of stage y 0 */
     f32 compass_px_per_rad; /* compass strip scroll rate (screen px per radian of heading) */
     f32 compass_north_x;    /* strip x (image px from the sprite's u0) of north (0 rad) */
-    u32 reserved[6];
+    u32 kern_off;           /* T-HUD2: OskHudKern[kern_count] (0 in older files: no kerning) */
+    u32 kern_count;
+    u32 reserved[4];
 } OskHudFile;
 
 typedef struct OskHudImage {
@@ -57,11 +59,16 @@ typedef struct OskHudImage {
     u32 data_size;
 } OskHudImage;
 
+/* Text anchors ("text_*", w = h = 0): x, y = the edit text box's top-left, aux = {box width, box height, font px,
+ * align 0 left 1 right 2 centre}, fill_x0 = colour (u32 bits, 0xAABBGGRR), fill_x1 = letter spacing in screen px
+ * (HTML letterSpacing; T-HUD2, 0 in older files), flags bit 0 = kerning on (HTML kerning="1"). */
+#define OSK_HUD_SPRITE_KERN 1u
+
 typedef struct OskHudSprite {
     char name[OSK_HUD_NAME_LEN]; /* e.g. "compass_frame", "health_full", "crosshair_target", "btn_PS3_A" */
     u16 image;
     u8 fill_mode; /* OSK_HUD_FILL_* (meters) */
-    u8 pad;
+    u8 flags;     /* OSK_HUD_SPRITE_* (text anchors) */
     u16 u, v, w, h;  /* atlas rect, image pixels */
     f32 x, y;        /* screen position of the rect's top-left in the original layout (960x544) */
     f32 fill_x0, fill_x1; /* meters: fill span in sprite pixels (0..w) of the full bar */
@@ -77,6 +84,13 @@ typedef struct OskHudFont {
     f32 ascent, descent;         /* screen px */
     f32 line_height;             /* ascent + descent + leading, screen px */
 } OskHudFont;
+
+/* T-HUD2: kerning pair of a baked font (Flash kerning="1" fields), sorted by (font, left, right). */
+typedef struct OskHudKern {
+    u16 font;          /* index into the font table */
+    u16 left, right;   /* character codes */
+    s16 adjust_q4;     /* pen adjustment between them, 1/16 screen px */
+} OskHudKern;
 
 typedef struct OskHudGlyph {
     u16 code;          /* Latin-1 / UCS-2 code */

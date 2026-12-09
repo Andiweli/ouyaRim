@@ -47,10 +47,10 @@ static const struct { const char *name; u8 at_prepass, at_order, at_solid, nm_px
 static const struct { const char *name; u16 w, h; u8 pl, meshlod, nm_px, at_solid, at_order; } k_quality[] = {
     {"res_720", 720, 408, 0, 0, 0, 0, 0},       {"res_640", 640, 368, 0, 0, 0, 0, 0},
     {"pl_cap_2", 0, 0, 3, 0, 0, 0, 0},          {"meshlod_3", 0, 0, 0, 3, 0, 0, 0},
-    {"meshlod_4", 0, 0, 0, 4, 0, 0, 0},         {"nm_lod_48", 0, 0, 0, 0, 48, 0, 0},
+    {"meshlod_4", 0, 0, 0, 4, 0, 0, 0},         {"nm_lod_64", 0, 0, 0, 0, 64, 0, 0},
     {"nm_lod_128", 0, 0, 0, 0, 128, 0, 0},
-    {"q_m2_gfx", 720, 408, 0, 3, 48, 2, 2},     /* = quality.h m2's renderer knobs */
-    {"q_m3_gfx", 640, 368, 3, 4, 128, 2, 2},    /* = quality.h m3's renderer knobs */
+    {"q_m2_gfx", 720, 408, 0, 3, 32, 0, 0},     /* = quality.h m2's renderer knobs (T-ALPHA: run defaults) */
+    {"q_m3_gfx", 640, 368, 3, 4, 128, 0, 0},    /* = quality.h m3's renderer knobs */
 };
 
 /* Order: cheap structural variants first, the drift check (baseline_end) last. */
@@ -117,10 +117,10 @@ static const Variant k_variants[] = {
     {"pl_cap_2", 0, 0, "T-M3: at most 2 frame point lights"},
     {"meshlod_3", 0, 0, "T-M3: per-mesh LOD threshold 3 px"},
     {"meshlod_4", 0, 0, "T-M3: per-mesh LOD threshold 4 px"},
-    {"nm_lod_48", 0, 0, "T-M3: normal-mapped statics below 48 px radius -> per-vertex lit twin"},
+    {"nm_lod_64", 0, 0, "T-M3: normal-mapped statics below 64 px radius -> per-vertex lit twin"},
     {"nm_lod_128", 0, 0, "T-M3: normal-mapped statics below 128 px radius -> per-vertex lit twin"},
-    {"q_m2_gfx", 0, 0, "T-M3: m2 renderer knobs (720x408, mesh LOD 3 px, NM LOD 48 px, at_solid 1, alpha-test bands)"},
-    {"q_m3_gfx", 0, 0, "T-M3: m3 renderer knobs (640x368, 2 point lights, mesh LOD 4 px, NM LOD 128 px, at_solid 1, bands)"},
+    {"q_m2_gfx", 0, 0, "T-M3: m2 renderer knobs (720x408, mesh LOD 3 px, NM LOD 32 px)"},
+    {"q_m3_gfx", 0, 0, "T-M3: m3 renderer knobs (640x368, 2 point lights, mesh LOD 4 px, NM LOD 128 px)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])

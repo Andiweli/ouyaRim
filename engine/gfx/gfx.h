@@ -59,7 +59,7 @@ typedef struct OskGfxConfig {
     u32 pacing;               /* OSK_GFX_PACING_*: 0 = every flip waits vblank_interval vblanks */
     f32 mesh_lod_px;          /* per-mesh LOD threshold (0 = default 2.0 px) */
     f32 nm_lod_px;            /* normal-map program LOD radius (0 = off) */
-    u32 at_solid, at_order;   /* T-ALPHA run defaults (0 = off) */
+    u32 at_solid, at_order;   /* T-ALPHA run defaults + 1 (0 = engine default: at_solid 2, bands on; N = mode N - 1) */
     f32 gov_budget_ms;        /* frame-cost governor budget (0 = default 34 ms; < 0 = off) */
     f32 gov_base_ms;          /* governor model constant (0 = default 7.2 ms) */
     f32 gov_max_px, gov_lod_max; /* governor radius ceiling / LOD multiplier ceiling (0 = defaults 6 px, x2) */

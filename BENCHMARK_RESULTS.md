@@ -3327,3 +3327,146 @@ GPU p90 is equal in both runs, so the hitch counts are noise: these routes run a
     - `at_f2b` (grass-heavy poses).
   - Expected rejects: both pre-pass modes (vertex cost) and nm_lod (too little coverage below 32 px).
   - For an on-by-default `at_solid`, `atsolid.osk` must be staged with the exact meshes.osk on the device.
+
+## 2026-12-09 — T-HUD2: HUD audit against hudmenu.gfx (HOST + EMULATOR; PREDICTED cost; no hardware)
+
+- **Question:** does every HUD element look, move, fade and show or hide as in Skyrim LE? The source of truth is
+  `interface/exported/hudmenu.gfx` (Skyrim - Interface.bsa): clip timelines dumped with `osk-hud timeline`, plus its
+  ActionScript 2 (HUDMenu, Meter, Messages, QuestNotification, ...).
+- **Element status (main 2d96c01 → this branch):**
+
+  | Element | Before | After |
+  |---|---|---|
+  | Compass + markers | quest, quest-door and enemy markers only, all drawn in one pass, unclipped | all 152 marker frames baked. Location (discovered / undiscovered) and player-set kinds added. Non-quest markers draw under quest markers. Markers clip to the mask; quest markers pin to the edge. Location markers have no provider (no XMRK table) |
+  | Health / magicka / stamina | rect-HUD alpha ramp; fill snapped to the value; no flash | 200-frame meter clip fade (in 40 frames, hold, reverse); fill eased +2 / −3 %/frame; stamina FadeOutStamina at full; magicka / stamina blink (30-frame double pulse) on fizzle / refused sprint; shrink modes from the movie (health both ends, magicka to the left, stamina to the right) |
+  | Charge meters L/R | **missing** | baked (BottomLeft/RightLockInstance) with the meter clip. Provider: equipped weapon has WEAP EITM and is drawn → right meter, full (no charge model yet) |
+  | Shout meter | baked but never fed (`has_shout` unset); app drew a non-original rect cooldown bar | fed from the magic shout recharge; 8 steps cross-faded; 'Normal' (nothing) at 100 %; ShoutWarning 26-frame flash when pressed while recharging; rect bar removed with the art |
+  | Crosshair + activate prompt | first person only; PS3 cross art; no item line | both camera modes (as TESV); PS3 cross (`btn_PS3_A`, Skyrim's own art); WEIGHT / VALUE line (Bold 24 numbers) with the grey bar for world items |
+  | Sneak eye | eye + label always on while sneaking | eye fades over 4 frames, closed → open by detection. Label follows SneakTextHolder (45 frames): fades in on each change, then out |
+  | Quest updates | title and objectives **28 px too low** (QuestUpdateBaseInstance not moved with the compass lock); no letter spacing | moved with Lock("T") as InitExtensions does; letterSpacing + kerning on objectives |
+  | Location banner | 3 s + 1 s fade, no spacing / kerning | LocationNameBase 170-frame timeline (10-frame fade in, hold to 160, fade to 169); letterSpacing 0.75 px + kerning |
+  | Notifications (top left) | **missing** (pickups shown on the prompt line) | Messages.as: 4 shown, newest on top, 15-frame slide, 80-frame MessageText. Pickup notices are routed here |
+  | Subtitles | one line, no wrap | wrapped in the 600 px box, bottom-aligned (verticalAutoSize "bottom"), spacing + kerning |
+  | Level-up / skill-up | **missing** | SKILL_LEVEL_UPDATE: title letters, LevelMeterBase fade, UniformTimeMeter 48 × 30 ms, "LEVEL UP" with level + 1. API only (no skill progression) |
+  | Arrow count | **missing** | ArrowInfo 300-frame clip, icon, "name (count)". API only (no bows) |
+  | Enemy health + name | fixed bracket frame; fill snapped | brackets track the name width (9 baked frames); names wider than the field use the smaller size (autoSize "shrink"); new target jumps to its value, then eases |
+  | Breath meter | — | not in the original: hudmenu.gfx has no breath clip; drowning drains the health bar. Nothing to add |
+
+- **Layout check (EMULATOR, `hud_demo.txt` over black, final build).** Vita3K window shots were box-filtered to
+  960x544, and lit-pixel boxes (max channel > 24) compared with the same sprites drawn from hud.osk at their baked
+  positions (hud.gfx stage coordinates × 0.75, stage y 0 at screen y 2, safe-rect locks replayed):
+
+  | Element | hud.gfx placement (960x544) | Expected lit box | EMULATOR lit box | Δ |
+  |---|---|---|---|---|
+  | crosshair | (468, 260) 24×24 | x 466..494 y 265..280 | x 466..494 y 265..280 | 0 |
+  | sneak eye (closed) | (456, 268) 48×8 | x 459..501 y 265..280 | x 459..501 y 265..280 | 0 |
+  | item bar | (382, 372) 196×6 | x 384..576 y 375..376 | x 384..576 y 375..376 | 0 |
+  | arrow icon | (873, 480) 15×15 | x 875..886 y 482..493 | x 875..886 y 482..493 | 0 |
+  | charge L (top edge) | (59, 495) 194×12 | x 67..245 y 497..502 | x 67..245 y 497..502 | 0 |
+  | charge R (top edge) | (707, 495) 194×12 | x 715..893 y 497..502 | x 715..893 y 497..502 | 0 |
+  | magicka | (47, 503) 217×17 | x 49..262 y 502..519 | x 50..261 y 502..519 | ≤ 1 px |
+  | health | (372, 503) 217×17 | x 374..587 y 504..519 | x 376..586 y 505..519 | ≤ 2 px |
+  | stamina | (696, 503) 217×18 | x 698..911 y 502..519 | x 699..909 y 502..519 | ≤ 2 px |
+  | compass frame | (343, 16) 274×23 | x 347..613 y 20..33 | x 347..613 y 17..33 | markers rise 3 px above the frame (16×28 marker sprites at y 14) |
+
+  | Text anchor (hud.gfx field) | Rule | Expected | EMULATOR |
+  |---|---|---|---|
+  | location (text_location, right) | right edge = x + w − 1.5 | 944.3 | 943 (last lit column + 1) |
+  | messages (MessageText.tf1, left) | first pen = x + 1.5 | 12.9 | 13 |
+  | subtitle (centre, bottom) | centre 480, line box bottom = 466.0 − 3 | 480 / 463 | 480.5 / 462 |
+  | item info (centre) | 233.7 + 493.5 / 2 | 480.5 | 479.5 |
+  | quest title (letter clips) | top of the letter clip, stage 151.7 − 37.7 → screen 87.4 + gutter | glyph tops ≈ 93 | 93..113 |
+  | objective (position one) | stage 123 − 37.7 → screen 66.1 + gutter | glyph tops ≈ 69 | 70 |
+
+  - HOST `test_hud_art` (real hud.osk): quest title y 92..114, objective top 69 (were 120 / 97 before the lock fix).
+    Messages x0 13 y 14; subtitle x 200..761, bottom 463, 2 lines; charge meters in both bottom corners.
+  - Shots stay in scratch (game content: never committed).
+- **Real game (EMULATOR, autoloot in Riverwood, no demo):**
+  - "Take Cabbage" prompt with WEIGHT 0.3 / VALUE 2 under the grey bar.
+  - The pickup shows as "Cabbage added" in the top-left message list.
+  - The container prompt ("Open Barrel") has no item line.
+  - Quest notes ("Completed: …") from the journal show at the corrected height.
+- **Cost:**
+  - Draws: one per run of equal images (art atlas / glyph atlas). Counts are deterministic, so the EMULATOR log
+    numbers below hold on any target.
+    - Gameplay (EMULATOR log, Riverwood): 4–52 quads → 1–4 draws, fill 1.9–3.8 % of 960x544 (9.7–19.6 k px).
+    - `hud_demo` (every element at once, plus messages, subtitle and notes; final build, 73 samples): 63–253 quads
+      → 7–12 draws, fill 8.0–15.6 % (42–82 k px).
+    - Before (T-HUD v1, `test_hud_art` sample frame): 41 quads.
+  - CPU: HOST `test_hud_art` busy frame (195 quads, every element) builds in 11.2 µs (Apple M-series, one core).
+    PREDICTED Vita: 0.1–0.2 ms, assuming 10–20× slower per frame. Vita3K timings are not quoted.
+  - The subtitle word wrap was quadratic in the line length; it is linear now.
+  - GPU, PREDICTED: ≤ 12 draws of blended unlit quads, ≤ 82 k px fill, < 0.1 ms. Same program and pass as T-HUD (no
+    new shader, nothing in T-ALPHA's passes).
+  - Memory: hud.osk 1,611,776 B (was 1,327,872), GPU images 1,532 KB (1024×296 RGBA8 + 512×696 A8), inside the
+    1,536 KB T-VMEM UI allowance.
+- **Data:**
+  - `osk-hud bake <Skyrim Data> ~/OpenSK-Vita-data-hud2/hud.osk` (202 sprites, 9 fonts, 1,683 glyphs, 852 kerning
+    pairs).
+  - EMULATOR staging: a new folder `ux0:data/opensk_hud2/`, holding symlinks to `~/OpenSK-Vita-data-vita2/*.osk` and
+    the new hud.osk. A temporary `data_root.txt` (`vita3k_run.sh --temp-data`) points at it during the run.
+  - On HARDWARE, copy the new hud.osk to the pak folder or to `ux0:data/opensk/hud.osk`.
+
+## 2026-12-09 — HARDWARE: T-ALPHA matrix (5d2bc9a) and route A/B (21c5a8c)
+
+**Hypothesis (T-ALPHA, PREDICTED):** drawing never-discarding alpha-tested materials opaque (at_solid 1) saves about 1.5 ms at riverwood_bridge. The alpha-test pre-pass and normal-map LOD are uncertain.
+**Matrix** (`engine_20261209_1302_5d2bc9a_talpha_matrix`, atsolid.osk mounted: 286 meshes, 305 materials). GPU ms Δ vs baseline; drift between baseline and baseline_end ≤ 0.21 ms.
+
+| variant | bridge | vista | meadow | overlook | inn |
+|---|---|---|---|---|---|
+| at_solid_1 | −0.22 | +0.15 | +0.04 | +0.01 | −0.03 |
+| at_solid_2 | −0.16 | +0.01 | +0.02 | +0.12 | −0.05 |
+| at_f2b | −0.28 | +0.03 | −0.20 | −0.17 | +0.03 |
+| nm_lod_32 | −0.18 | +0.12 | −0.45 | −0.21 | −0.16 |
+| at_prepass (late) | +6.87 | +2.24 | +2.21 | +3.52 | +0.76 |
+| at_prepass_early | +7.72 | +1.24 | +1.93 | +3.47 | **−2.99** |
+
+The predicted 1.5 ms did not materialise: at_solid is within noise everywhere.
+**Route A/B**, same build 21c5a8c, back to back (`..._talpha_on` = new defaults at_solid 2 + f2b bands; `..._talpha_off` = `gfx_at_solid.txt=0`, `gfx_at_order.txt=0`; `..._talpha_prepass_early` = defaults + `gfx_at_prepass.txt=2`). Median sampled GPU ms / unsampled hitches:
+
+| route | on | off | on + early pre-pass |
+|---|---|---|---|
+| riverwood_approach | 29.96 / 6 | 30.23 / 23 | 37.16 / 8 |
+| riverwood_bridge_idle | 26.82 / 0 | 27.28 / 0 | 33.15 / 0 |
+| riverwood_walk | 25.11 / 0 | 25.27 / 2 | 29.62 / 20 |
+| riverwood_whiterun_flythrough | 26.83 / 38 | 26.99 / 36 | 29.79 / 21 |
+| whiterun_plains_vista | 25.82 / 3 | 26.08 / 3 | 26.89 / 15 |
+| riverwood_interior | 18.00 / 0 | 17.44 / 0 | 19.38 / 0 |
+
+**Decision:**
+- Keep at_solid 2 and f2b bands on by default. Outdoors they are −0.15..−0.46 ms, and walkways and thatch get Skyrim's normal maps back. The interior's +0.56 ms is inside the run-to-run spread (the matrix inn pose shows −0.05) and stays under budget.
+- Reject the pre-pass in both modes, including interiors: the matrix inn pose showed −3.0 ms, but the interior route got +1.9 ms.
+- nm_lod stays off. It saves at most −0.45 ms and has a visible cost, so it remains a candidate for the T-M3 profiles.
+- Alpha testing is still about 6–8 ms of GPU time (discard_off), and none of these levers reduces it. The remaining unsampled hitches are GPU frames over 33 ms on heavy views (1000–1200 draws, 500–650k tris) where the T-SPIKE governor reaches its limits (max_px 6, lod_max 2). The next experiment is a governor A/B.
+
+## 2026-12-09 — HARDWARE: frame-cost governor range A/B (1323434, f0efd3c, 323cea4) → default 34 ms / 12 px / LOD ×4
+
+**Hypothesis.** The remaining unsampled hitches (approach, flythrough) are GPU frames over 33 ms on heavy views with 1000–1200 draws and 500–650k tris. On those frames the T-SPIKE governor sits at its ceiling: cull_px is 8 (the old maximum) and the LOD multiplier is at its maximum, while the predicted kept cost is still 31–40 ms. A wider range should let it reach the budget.
+**Implementation.**
+- The histogram now covers 0–16 px (64 bins).
+- A/B switch file `gfx_governor.txt` = "budget max_px lod_max".
+- Each round was a set of back-to-back runs on the same Vita: round 1 at 1323434, round 2 at f0efd3c, round 3 at 323cea4.
+
+**Measurement.** Median sampled GPU ms / unsampled hitches (> 1.5 × median) / frame p95 ms (p95 includes the sampled frames):
+
+| route | default 34/6/×2 (f0efd3c) | 34/8/×3 (1323434) | 31/8/×3 (1323434) | 31/12/×4 (f0efd3c) | 31/16/×5 (f0efd3c) | **34/12/×4 (323cea4)** | 31/12/×4 again (323cea4) |
+|---|---|---|---|---|---|---|---|
+| approach | 30.01 / 3 / 45.2 | 29.80 / 2 / 43.0 | 28.17 / 3 / 42.4 | 27.36 / 2 / 39.9 | 27.23 / 0 / 40.2 | 29.12 / 3 / 40.1 | 27.30 / 1 / 39.7 |
+| bridge_idle | 26.82 / 0 / 33.4 | 26.98 / 0 / 33.4 | 25.67 / 0 / 33.4 | 25.14 / 0 / 39.6 | 25.06 / 0 / 40.8 | 27.01 / 1 / 33.4 | 25.10 / 0 / 39.6 |
+| walk | 25.12 / 1 / 38.5 | 24.15 / 0 / 33.9 | 24.25 / 0 / 33.5 | 23.43 / 0 / 37.5 | 22.72 / 0 / 37.7 | 24.50 / 0 / 33.9 | 23.43 / 0 / 37.4 |
+| flythrough | 27.16 / 34 / 50.1 | 25.76 / 22 / 50.1 | 25.78 / 16 / 50.1 | 24.74 / 5 / 46.9 | 23.69 / 2 / 42.1 | 25.25 / **4** / 50.0 | 24.56 / 5 / 50.0 |
+| vista | 25.80 / 2 / 46.2 | 25.83 / 1 / 46.1 | 25.47 / 3 / 47.3 | 25.60 / 3 / 47.3 | 25.74 / 5 / 47.8 | 25.93 / 1 / 46.5 | 25.71 / 1 / 47.6 |
+| interior | 17.42 / 0 / 33.4 | 17.99 / 0 / 33.4 | 17.62 / 0 / 33.4 | 18.17 / 0 / 33.4 | 17.83 / 0 / 33.4 | 17.75 / 0 / 33.4 | 17.53 / 0 / 33.4 |
+
+The default column is the same-session control of round 2 (gov_default2). Round 1's control (gov_default) gave flythrough 26.53 / 29.
+
+**Visual cost (HARDWARE screenshots).** Capture mode, approach pose (16115 −47899 828, yaw 61.7) and flythrough pose (27700 −31500 450, yaw 26.6), noon. The images are kept in ~/OpenSK-Vita-shots and never committed.
+- Same-run noise: 38.1 / 32.5 dB.
+- 31/12/×4 vs default: 29.3 / 29.5 dB (2.6 / 2.9 % of pixels > 24).
+- 31/16/×5 vs default: 27.9 / 29.2 dB.
+- The diff overlay shows mid-distance trees, roofs and rocks on lower mesh LODs. No objects are visibly missing.
+
+**Decision.**
+- New default: 34 ms / 12 px / LOD ×4. Flythrough hitches drop from 34 to 4 and walk p95 from 38.5 to 33.9 ms. The bridge keeps full detail because it is never over budget (budget 31 trims it by 1.7 ms of GPU for nothing).
+- 31/16/×5 is a candidate for the T-M3 profiles.
+- Still open for M1: flythrough 4, approach 3 and vista 1–3 hitches.

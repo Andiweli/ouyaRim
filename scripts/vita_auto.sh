@@ -167,14 +167,21 @@ if [ -n "$old" ]; then
 fi
 ftp_rm "$R/log.txt"
 for f in bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
-         autocombat.txt autoloot.txt automagic.txt autoui.txt autoracemenu.txt data_root.txt; do ftp_rm "$R/$f"; done
+         autocombat.txt autoloot.txt automagic.txt autoui.txt autoracemenu.txt data_root.txt shots.txt hud_demo.txt \
+         intro.txt; do ftp_rm "$R/$f"; done
 if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$RDIR"/*.route)"; else ftp_rm "$R/route.txt"; fi
 if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/gpu_matrix.txt"; fi
 [ "$routes" = 1 ] && [ -z "$(ftp_size "$R/gfx_gpu_timing")" ] && ftp_put_text "$R/gfx_gpu_timing" "30"
 ftp_put_text "$R/autoexit.txt" "1"
 if [ "$mute" = 1 ]; then ftp_put_text "$R/mute.txt" "1"; else ftp_rm "$R/mute.txt"; fi
 for kv in ${extra[@]+"${extra[@]}"}; do ftp_put_text "$R/${kv%%=*}" "${kv#*=}"; log "trigger ${kv%%=*} = '${kv#*=}'"; done
-[ "$routes" = 1 ] || [ "$matrix" = 1 ] || die "nothing to run (--no-routes and --no-matrix)"
+# intro.txt / autoracemenu.txt / capture.txt triggers are benchmarks of their own (run_done.txt after them)
+self_ending=0
+for kv in ${extra[@]+"${extra[@]}"}; do case "${kv%%=*}" in intro.txt|autoracemenu.txt|capture.txt) self_ending=1 ;; esac; done
+if [ "$routes" != 1 ] && [ "$matrix" != 1 ] && [ "$self_ending" != 1 ]; then
+  for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
+  die "nothing to run (--no-routes and --no-matrix without an intro.txt / autoracemenu.txt trigger)"
+fi
 dumps_before=$(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' || true)
 
 # ---- 5: run ----
@@ -210,9 +217,13 @@ log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
 suffix=""; [ "$status" = done ] || suffix="_$status"
 OUT="${VITA_AUTO_OUT:-$ROOT/bench/hardware}/engine_$(date +%Y%m%d_%H%M)_${id}${tag}${suffix}"
 mkdir -p "$OUT"
-for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|heartbeat\.txt|log\.txt|rm_shot_[0-9]+\.bmp)$' || true); do
-  if ftp_get "$R/$f" "$OUT/$f"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
+# screenshots show converted game assets: they go to a folder OUTSIDE the repository (never committed)
+SHOTS="${VITA_AUTO_SHOTS:-$HOME/OpenSK-Vita-shots}/$(basename "$OUT")"
+for f in $(ftp_ls "$R" | awk '{print $9}' | grep -E '^(bench_.*\.(csv|json)|gpu_matrix\.csv|gpu_matrix_meta\.json|run_done\.txt|heartbeat\.txt|log\.txt|(rm_)?shot_[0-9]+\.bmp)$' || true); do
+  dst="$OUT/$f"; case "$f" in *.bmp) mkdir -p "$SHOTS"; dst="$SHOTS/$f" ;; esac
+  if ftp_get "$R/$f" "$dst"; then ftp_rm "$R/$f"; else log "warning: could not download $f (left on the Vita)"; fi
 done
+[ -d "$SHOTS" ] && log "screenshots: $SHOTS (outside the repository)"
 if [ ! -f "$OUT/log.txt" ] && [ -f "$LIVE/log.txt" ]; then
   cp "$LIVE/log.txt" "$OUT/log.txt"; log "Vita unreachable at collection: kept the log mirrored during the run"
 fi

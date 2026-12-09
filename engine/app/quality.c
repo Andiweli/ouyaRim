@@ -40,12 +40,12 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->point_lights_max = 4;
     q->mesh_lod_px = 2.0f;
     q->nm_lod_px = 0.f;
-    q->at_solid = 0;
-    q->at_order = 0;
-    q->gov_budget_ms = 34.f;
+    q->at_solid = 2;        /* main default since 21c5a8c (HARDWARE A/B: cost-neutral, normal maps back) */
+    q->at_order = 1;
+    q->gov_budget_ms = 34.f; /* = osk_gov_defaults (HARDWARE A/B 323cea4: 34 ms / 12 px / LOD x4) */
     q->gov_base_ms = 7.2f;
-    q->gov_max_px = 6.f;
-    q->gov_lod_max = 2.f;
+    q->gov_max_px = 12.f;
+    q->gov_lod_max = 4.f;
     if (id == OSK_QUALITY_M2) {
         q->id = OSK_QUALITY_M2;
         snprintf(q->name, sizeof q->name, "m2");
@@ -60,14 +60,12 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->lod_switch_cells[1] = 8.f;
         q->lod_switch_cells[2] = 32.f;
         q->mesh_lod_px = 3.0f;
-        q->nm_lod_px = 48.f;
-        q->at_solid = 1;
-        q->at_order = 1;
+        q->nm_lod_px = 32.f;    /* HARDWARE matrix 5d2bc9a nm_lod_32: -0.16...-0.45 ms */
         q->grass_max_tris = 9000;
         q->gov_budget_ms = 25.f;
-        q->gov_base_ms = 3.2f;  /* 7.2 minus the PREDICTED fragment saving of 720x408 + at_solid/bands (~4 ms) */
-        q->gov_max_px = 6.f;
-        q->gov_lod_max = 2.f;
+        q->gov_base_ms = 3.2f;  /* 7.2 minus the PREDICTED fragment saving of 720x408 (~4 ms) */
+        q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px); "31 16 5" HARDWARE candidate */
+        q->gov_lod_max = 5.f;
     } else if (id == OSK_QUALITY_M3) {
         q->id = OSK_QUALITY_M3;
         snprintf(q->name, sizeof q->name, "m3");
@@ -90,12 +88,10 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->point_lights_max = 2;
         q->mesh_lod_px = 4.0f;
         q->nm_lod_px = 128.f;
-        q->at_solid = 1;
-        q->at_order = 1;
         q->gov_budget_ms = 16.7f;
         q->gov_base_ms = 1.0f;  /* 7.2 minus the PREDICTED fragment saving of 640x368 + program LOD (~6.5 ms) */
-        q->gov_max_px = 8.f;    /* the governor's ceiling (32 bins x 0.25 px) */
-        q->gov_lod_max = 4.f;   /* only when still over budget at 8 px: approach / flythrough p95 -0.3...-0.5 ms */
+        q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px) */
+        q->gov_lod_max = 5.f;
     }
 }
 

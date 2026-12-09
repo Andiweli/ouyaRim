@@ -562,10 +562,32 @@ static int heartbeat_fn(void *arg) {
     return 0;
 }
 
+/* Verification screenshots (front buffer, shot_NNNN.bmp) outside routes and the GPU matrix: frames 150 / 900 / 1800 by
+ * default; ux0:data/opensk/shots.txt = up to 32 frame numbers replaces them (e.g. HUD checks with hud_demo.txt +
+ * intro.txt). scripts/vita_auto.sh downloads the images to a folder outside the repository. */
+static u32 s_shot_frames[32] = {150, 900, 1800};
+static u32 s_shot_count = 3;
+static void shots_load(void) {
+    FILE *f = fopen("ux0:data/opensk/shots.txt", "r");
+    if (!f) return;
+    unsigned v;
+    s_shot_count = 0;
+    while (s_shot_count < 32 && fscanf(f, "%u", &v) == 1) s_shot_frames[s_shot_count++] = v;
+    fclose(f);
+    OSK_LOGI("shots.txt: %u screenshot frames", (unsigned)s_shot_count);
+}
+static int shot_frame_due(u32 frame) {
+    for (u32 i = 0; i < s_shot_count; i++)
+        if (s_shot_frames[i] == frame) return 1;
+    return 0;
+}
+
 static void auto_run_check(OskRouteState route, int gm) {
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on)) return;
     if (AUTO.intro && !AUTO.intro_done) return;
+    /* capture mode is finished once streaming settled and the last screenshot frame has passed */
+    if (CAP.on && !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0])) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
     if (AUTO.had_route && !AUTO.routes_done) return;
     if (gm && !osk_gpu_matrix_done()) return;
@@ -573,8 +595,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     AUTO.done = 1;
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
@@ -584,8 +606,8 @@ static void auto_run_check(OskRouteState route, int gm) {
 
 /* T-HUD: the baked original HUD (hud.osk from `osk-hud bake`, optional). Kept in memory for the process lifetime;
  * its two images are copied to CDRAM once. Without the file (or with ux0:data/opensk/hud_rect.txt) the rect HUD
- * stays in use. */
-static void hud_art_load(void) {
+ * stays in use. T-HUD2: read from the pak folder (data_root.txt) first, then ux0:data/opensk/. */
+static void hud_art_load(const char *pak_root) {
     FILE *t = fopen("ux0:data/opensk/hud_rect.txt", "r");
     if (t) {
         fclose(t);
@@ -593,9 +615,14 @@ static void hud_art_load(void) {
         return;
     }
     OskFile f;
-    if (osk_file_open(&f, "ux0:data/opensk/hud.osk") != OSK_OK) {
-        OSK_LOGI("hud: no hud.osk, rect HUD");
-        return;
+    char path[300];
+    snprintf(path, sizeof path, "%shud.osk", pak_root ? pak_root : "ux0:data/opensk/");
+    if (osk_file_open(&f, path) != OSK_OK) {
+        snprintf(path, sizeof path, "ux0:data/opensk/hud.osk");
+        if (osk_file_open(&f, path) != OSK_OK) {
+            OSK_LOGI("hud: no hud.osk, rect HUD");
+            return;
+        }
     }
     u32 n = (u32)osk_file_size(&f);
     u8 *buf = n ? (u8 *)malloc(n) : NULL;
@@ -617,7 +644,8 @@ static void hud_art_load(void) {
             return;
         }
     }
-    OSK_LOGI("hud: baked HUD %u bytes, %u sprites, %u fonts", (unsigned)n, (unsigned)h->sprite_count, (unsigned)h->font_count);
+    OSK_LOGI("hud: baked HUD %s %u bytes, %u sprites, %u fonts, %u kerning pairs", path, (unsigned)n,
+             (unsigned)h->sprite_count, (unsigned)h->font_count, (unsigned)h->kern_count);
 }
 
 static void autoui_load(void) {
@@ -686,8 +714,8 @@ int main(void) {
     gc.render_h = Q.render_h;
     gc.mesh_lod_px = Q.mesh_lod_px;
     gc.nm_lod_px = Q.nm_lod_px;
-    gc.at_solid = Q.at_solid;
-    gc.at_order = Q.at_order;
+    gc.at_solid = Q.at_solid + 1u; /* OskGfxConfig: mode + 1 (0 = engine default) */
+    gc.at_order = Q.at_order + 1u;
     gc.gov_budget_ms = Q.gov_budget_ms > 0.f ? Q.gov_budget_ms : -1.f;
     gc.gov_base_ms = Q.gov_base_ms;
     gc.gov_max_px = Q.gov_max_px;
@@ -738,7 +766,7 @@ int main(void) {
         FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
         if (of) ac.occlusion_on = 1, fclose(of);
     }
-    hud_art_load();
+    hud_art_load(ac.data_root);
     rm_art_load(); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
@@ -796,6 +824,7 @@ int main(void) {
         osk_app_request_race_menu(1);
         OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
     }
+    shots_load();
     const int gm = osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     const int intro_test = s_intro_test = file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
@@ -1035,7 +1064,7 @@ int main(void) {
                 } else if (dv->subtitle) {
                     /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
                     s_text_list.quad_count = 0;
-                    if (osk_hud_anchor_text(&s_text_list, "text_subtitle", 0, dv->subtitle) == 0)
+                    if (osk_hud_subtitle(&s_text_list, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
                         flush_text_list();
                     else
                         osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);
@@ -1080,7 +1109,7 @@ int main(void) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
         }
-        if (route != OSK_ROUTE_RUNNING && !gm && (frame == 150 || frame == 900 || frame == 1800)) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && !gm && shot_frame_due(frame)) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");

@@ -53,13 +53,13 @@ typedef struct OskQuality {
     /* renderer (engine/gfx: OskGfxConfig defaults; switch files still win) */
     f32 mesh_lod_px;          /* per-mesh LOD projected-error threshold (2.0) */
     f32 nm_lod_px;            /* normal-mapped statics below this projected radius use the per-vertex lit twin (0 = off) */
-    u32 at_solid;             /* T-ALPHA never-discarding alpha test drawn opaque: 0 off, 1 same image, 2 material program */
-    u32 at_order;             /* T-ALPHA alpha-test pass in front-to-back bands */
+    u32 at_solid;             /* T-ALPHA never-discarding alpha test drawn opaque: 0 off, 1 same image, 2 material program (2) */
+    u32 at_order;             /* T-ALPHA alpha-test pass in front-to-back bands (1) */
     /* T-SPIKE frame-cost governor (gfx_governor.h): budget and model base for this profile */
     f32 gov_budget_ms;        /* 34 for m1; <= 0 = off */
     f32 gov_base_ms;          /* model constant (7.2 = the full-resolution, full-shading HARDWARE fit) */
-    f32 gov_max_px;           /* cull radius ceiling (6) */
-    f32 gov_lod_max;          /* per-mesh LOD multiplier ceiling (2) */
+    f32 gov_max_px;           /* cull radius ceiling (12; <= 16) */
+    f32 gov_lod_max;          /* per-mesh LOD multiplier ceiling (4) */
 } OskQuality;
 
 /* Built-in profile `id` (out-of-range = m1). */

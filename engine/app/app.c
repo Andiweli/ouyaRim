@@ -1059,10 +1059,20 @@ static struct {
     u32 frame;
     f32 detection;       /* sneak eye level (smoothed) */
     char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
+    /* T-HUD2 providers */
+    u8 weapon_ench;      /* equipped weapon has an EITM enchantment: right-hand charge meter (no charge model: full) */
+    u8 stamina_flash;    /* sprint pressed with no stamina this frame (HUDMenu StartStaminaBlinking) */
+    int hud_demo;        /* hud_demo.txt in the pak folder: scripted HUD element cycle over a black screen */
+    f32 demo_t;
+    u32 demo_cycle, cost_draws, cost_quads;
+    f32 cost_fill;
+    u32 cost_us, cost_us_max;
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
 static const char *items_prompt(void);                              /* I1 (items section) */
+static int items_prompt_item(f32 *weight, s32 *value);              /* T-HUD2: the prompt names a world item */
+static void hud_demo_apply(OskHudInput *hi, f32 dt);                /* T-HUD2 hud_demo.txt */
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static void quest_on_hit(u32 victim);                                /* T-QUEST: player hit an NPC */
@@ -1169,6 +1179,13 @@ static void combat_init(void) {
         if (app_magic_autoplay()) CB.autoplay = 1;
     }
     if (CB.autoplay) OSK_LOGI("combat: autoplay on");
+    snprintf(path, sizeof path, "%shud_demo.txt", A.cfg.data_root); /* T-HUD2 capture aid */
+    if (osk_file_open(&f, path) == OSK_OK) {
+        osk_file_close(&f);
+        CB.hud_demo = 1;
+        CB.demo_t = -1e-3f; /* the first frame crosses t = 0: cycle 0 gets its start events */
+        OSK_LOGI("hud_demo: on (HUD element cycle over a black screen)");
+    }
     /* Vita combat mapping (main_vita.c header): L/R are block/attack, so sprint moves to CIRCLE (hold) and the 1st/3rd
      * person toggle to d-pad LEFT (SELECT stays free camera). CIRCLE also leaves dialogue (Q2); player input is masked
      * while talking (combat_filter_input). */
@@ -1398,6 +1415,8 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         cb_autoplay(tmp, A.frame.dt);
     }
     if (!osk_dialogue_active()) app_magic_filter_input(tmp, &A.settings, A.frame.dt, CB.pc.weapon_drawn, CB.autoplay); /* M1 */
+    if ((tmp->pressed & A.settings.btn_sprint) && CB.pc.av.cur[OSK_AV_STAMINA] < 1.f && !CB.pc.dead)
+        CB.stamina_flash = 1; /* T-HUD2: the sprint is refused (osk_pcombat_filter_input), the stamina bar blinks */
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
     CB.have_in = 1;
@@ -1596,7 +1615,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.dt = dt;
     hi.view_yaw = A.camera.yaw;
     for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
-    hi.crosshair = A.camera.mode == OSK_CAMERA_FIRST;
+    /* T-HUD2: the original shows the crosshair in both camera modes (the rect HUD keeps first person only) */
+    hi.crosshair = osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
     hi.in_combat = CB.pc.in_combat;
     hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || osk_dialogue_active() || app_magic_menu_open();
     hi.dead = CB.pc.dead;
@@ -1636,7 +1656,32 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.sneaking = A.player.sneaking && !free_cam;
     hi.detection = CB.detection;
     hi.sneak_label = osk_stealth_label(CB.detection);
+    { /* T-HUD2 providers (baked HUD only; the rect HUD ignores them) */
+        AppMagicHudState ms;
+        app_magic_hud_state(&ms);
+        hi.has_shout = ms.has_shout;
+        hi.shout = ms.shout;
+        hi.flash_magicka = ms.flash_magicka;
+        hi.shout_flash = ms.shout_flash;
+        hi.flash_stamina = CB.stamina_flash;
+        CB.stamina_flash = 0;
+        /* enchanted weapon: the right-hand charge meter while it is drawn. No charge state exists yet (no SOUL / charge
+         * model): a minimal provider that reports it full. */
+        hi.charge_shown[1] = CB.weapon_ench && CB.pc.weapon_drawn;
+        hi.charge[1] = 1.f;
+        /* bows / ammo are not equippable yet: no arrow count (hud_demo exercises it) */
+        hi.item_info = hi.prompt && !F->door_target && items_prompt_item(&hi.item_weight, &hi.item_value);
+    }
+    if (CB.hud_demo) hud_demo_apply(&hi, dt);
+    u64 hud_t0 = osk_time_us();
     osk_hud_build(&CB.hud, &hi, &CB.list);
+    CB.cost_us = (u32)(osk_time_us() - hud_t0);
+    if (CB.cost_us > CB.cost_us_max) CB.cost_us_max = CB.cost_us;
+    osk_hud_list_cost(&CB.list, &CB.cost_draws, &CB.cost_quads, &CB.cost_fill);
+    if ((CB.frame % 300) == 150 || (CB.hud_demo && (CB.frame % 24) == 0))
+        OSK_LOGI("hud: %u quads %u rects %u texts -> %u draws, fill %.0f px (%.1f%% of 960x544), build %u us (max %u)",
+                 CB.cost_quads, CB.list.rect_count, CB.list.text_count, CB.cost_draws, (double)CB.cost_fill,
+                 (double)(CB.cost_fill * 100.f / (OSK_HUD_W * OSK_HUD_H)), CB.cost_us, CB.cost_us_max);
     if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
     if ((CB.frame % 300) == 1) {
         const OskBodyStats *bs = osk_body_stats();
@@ -1649,6 +1694,85 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
 }
 
 const OskHudList *osk_app_hud(void) { return CB.ok ? &CB.list : NULL; }
+
+/* ---- T-HUD2 hud_demo.txt: every baked HUD element in a 24 s cycle, over a black screen (the transition fade), so
+ * emulator window shots can be measured against the hud.gfx layout. Persistent: bars, compass with every marker kind,
+ * crosshair + prompt + item info, enemy bar, sneak eye (detection ramps), charge meters, arrow count, shout meter
+ * (recharging 4..10 s). Events (logged): location banner + 3 messages at 0 s, quest update at 1 s, flashes at 5 / 6 /
+ * 7 s, skill increase at 11 s, subtitle 14..20 s, player level-up (meter overflows) at 17 s. */
+static void hud_demo_apply(OskHudInput *hi, f32 dt) {
+    static OskHudMarker mk[8];
+    f32 t0 = CB.demo_t, t = (CB.demo_t += dt);
+    if (t >= 24.f) {
+        CB.demo_t = t = 0.f;
+        t0 = -1.f;
+        CB.demo_cycle++;
+    }
+#define AT(s) (t0 < (s) && t >= (s))
+    if (AT(0.f)) {
+        OSK_LOGI("hud_demo: cycle %u start", CB.demo_cycle);
+        osk_hud_message(&CB.hud, "Iron Sword added");
+        osk_hud_message(&CB.hud, "Gold (25) added");
+        osk_hud_message(&CB.hud, "Iron Arrow (12) added");
+    }
+    if (AT(1.f)) {
+        const char *objs[1] = {"Talk to Hadvar in Riverwood"};
+        osk_hud_quest_update(&CB.hud, "Before the Storm", "Started", objs, 1);
+        OSK_LOGI("hud_demo: quest update");
+    }
+    if (AT(11.f)) {
+        osk_hud_skill_update(&CB.hud, "One-Handed", 16, 0.2f, 0.8f);
+        OSK_LOGI("hud_demo: skill increase");
+    }
+    if (AT(17.f)) {
+        osk_hud_skill_update(&CB.hud, "Archery", 18, 0.7f, 1.3f);
+        OSK_LOGI("hud_demo: level up");
+    }
+    hi->hidden = 0;
+    hi->dead = 0;
+    hi->location = t < 23.f ? "Riverwood" : NULL; /* a new name once per cycle */
+    hi->av[0] = 0.8f - 0.5f * t / 24.f;                       /* shrinks from both ends */
+    hi->av[1] = t < 3.f ? 1.f : 0.5f;                         /* drop: the bar fades in and eases down */
+    hi->av[2] = t < 12.f ? 0.35f : 1.f;                       /* full again: fades out (FadeOutStamina) */
+    hi->in_combat = 0;
+    hi->flash_magicka = AT(5.f);
+    hi->flash_stamina = AT(6.f);
+    hi->shout_flash = AT(7.f);
+    hi->has_shout = 1;
+    hi->shout = t < 4.f ? 1.f : t < 10.f ? (t - 4.f) / 6.f : 1.f;
+    hi->crosshair = 1;
+    hi->prompt = "~ Take Iron Sword";
+    hi->item_info = 1;
+    hi->item_weight = 9.f;
+    hi->item_value = 25;
+    hi->enemy_name = "Bandit Outlaw";
+    hi->enemy_health = 0.9f - 0.6f * t / 24.f;
+    hi->sneaking = 1;
+    hi->detection = t / 20.f > 1.f ? 1.f : t / 20.f;
+    hi->sneak_label = osk_stealth_label(hi->detection);
+    hi->charge_shown[0] = hi->charge_shown[1] = 1;
+    hi->charge[0] = 0.5f;
+    hi->charge[1] = 1.f;
+    hi->ammo_shown = t >= 2.f && t < 20.f;
+    hi->ammo_name = "Iron Arrow";
+    hi->ammo_count = 12;
+    hi->subtitle = t >= 14.f && t < 20.f ? "Hey, you. You're finally awake. You were trying to cross the border, right? "
+                                           "Walked right into that Imperial ambush, same as us, and that thief over there."
+                                         : NULL;
+    hi->objective = NULL;
+    const f32 y = hi->view_yaw;
+    u32 n = 0;
+    mk[n++] = (OskHudMarker){y + 0.30f, OSK_HUD_MARK_QUEST, 0, 0, 0};
+    mk[n++] = (OskHudMarker){y + 3.14159f, OSK_HUD_MARK_QUEST, 0, 0, 0}; /* behind: pinned to the edge */
+    mk[n++] = (OskHudMarker){y - 0.55f, OSK_HUD_MARK_DOOR, 0, 0, 0};
+    mk[n++] = (OskHudMarker){y + 0.10f, OSK_HUD_MARK_ENEMY, 0, 0, 0};
+    mk[n++] = (OskHudMarker){y - 0.25f, OSK_HUD_MARK_PLAYERSET, 0, 0, 0};
+    mk[n++] = (OskHudMarker){y + 0.75f, OSK_HUD_MARK_LOCATION, 1, 0, 0};
+    mk[n++] = (OskHudMarker){y - 0.90f, OSK_HUD_MARK_LOCATION, 1, 1, 0};
+    hi->markers = mk;
+    hi->marker_count = n;
+#undef AT
+}
 void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
 int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 
@@ -2187,6 +2311,13 @@ static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as en
 }
 
 static void items_notice(const char *what, s32 n, const char *verb) {
+    if (osk_hud_art() && CB.ok) { /* T-HUD2: the original shows "<item> added" in the top-left message list */
+        char m[96];
+        if (n > 1) snprintf(m, sizeof m, "%s (%d) %s", what, (int)n, verb);
+        else snprintf(m, sizeof m, "%s %s", what, verb);
+        osk_hud_message(&CB.hud, m);
+        return;
+    }
     if (n > 1) snprintf(IT.notice, sizeof IT.notice, "%s (%d) %s", what, (int)n, verb);
     else snprintf(IT.notice, sizeof IT.notice, "%s %s", what, verb);
     items_sanitize(IT.notice);
@@ -2282,6 +2413,11 @@ static void items_apply_equipment(void) {
     IT.equip_rev = es.revision;
     if (!CB.ok) return;
     OskPlayerCombat *pc = &CB.pc;
+    CB.weapon_ench = 0;
+    if (es.weapon && CB.weap.ok) { /* T-HUD2: right-hand charge meter for an enchanted weapon (WEAP EITM) */
+        OskRecWeap w;
+        if (osk_rec_lookup_row(&CB.weap, es.weapon, &w, sizeof w) && w.enchantment) CB.weapon_ench = 1;
+    }
     if (es.weapon) {
         pc->weapon.weapon_damage = es.weapon_damage;
         pc->weapon_weight = es.weapon_weight;
@@ -2654,6 +2790,16 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
 }
 
 static const char *items_prompt(void) { return IT.ok ? IT.prompt : ""; }
+
+static int items_prompt_item(f32 *weight, s32 *value) {
+    const OskWorldItemTarget *t = &IT.target;
+    if (!IT.ok || (t->type != OSK_WTARGET_ITEM && t->type != OSK_WTARGET_DROPPED)) return 0;
+    OskItemInfo it;
+    osk_items_get(t->base, &it);
+    *weight = it.weight;
+    *value = it.value;
+    return 1;
+}
 
 static void items_save(OskSaveWriter *w) {
     if (!IT.ok) return;
@@ -3058,6 +3204,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->door_dest_cell = DR.target_dest;
     F->transition = (u32)DR.phase;
     F->fade = DR.fade;
+    if (CB.hud_demo) F->fade = 1.f; /* T-HUD2 hud_demo: black under the HUD */
     F->transitions_done = DR.done;
     F->last_load_ms = DR.last_load_ms;
     F->static_instances = SC.instances;
