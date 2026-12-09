@@ -15,6 +15,7 @@
 #include "dialogue_records.h"
 #include "world_math.h"
 
+#include <map>
 #include <osk/hash.h>
 #include <osk/packages.h>
 #include <osk/pak.h>
@@ -200,6 +201,20 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     RecordData d;
     std::vector<u8> cond_pool;  // OskRecCond bytes
     u32 ncond = 0;
+    // T-QUEST8: CIS1 / CIS2 strings of the conditions (script variable names) -> 'AIST', offset | OSK_AI_STR
+    std::vector<u8> str_pool(1, 0);
+    std::map<std::string, u32> str_of;
+    auto add_str = [&](std::vector<OskRecCond> &v, const Subrecord &s) {
+        std::string t = zstr(s);
+        if (v.empty() || t.empty()) return;
+        auto it = str_of.find(t);
+        if (it == str_of.end()) {
+            it = str_of.emplace(t, (u32)str_pool.size()).first;
+            str_pool.insert(str_pool.end(), t.begin(), t.end());
+            str_pool.push_back(0);
+        }
+        v.back().str = it->second | OSK_AI_STR;
+    };
     auto add_conds = [&](const std::vector<OskRecCond> &v) -> OskRecCondRef {
         OskRecCondRef c{ncond, (u32)v.size()};
         if (v.empty()) return OskRecCondRef{0, 0};
@@ -289,7 +304,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                     } else if (st == tag("CTDA")) {
                         OskRecCond c;
                         if (rec::ctda_to_cond(lo, r, s, c)) p.conds.push_back(c);
-                    } else if (st == tag("QNAM") && s.size >= 4) p.quest = ref(r, rd32(s.data));
+                    } else if (st == tag("CIS1") || st == tag("CIS2")) add_str(p.conds, s);
+                    else if (st == tag("QNAM") && s.size >= 4) p.quest = ref(r, rd32(s.data));
                     else if (st == tag("PKCU") && s.size >= 8) p.tmpl = ref(r, rd32(s.data + 4));
                     else if (st == tag("ANAM")) {
                         OskRecPkaiInput in{};
@@ -336,7 +352,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                         OskRecCond c;
                         if (rec::ctda_to_cond(lo, r, s, c)) cur->conds.push_back(c);
                         if (citc_left) citc_left--;
-                    } else if (st == tag("PRCB") && s.size >= 4) cur->children = rd32(s.data);
+                    } else if (st == tag("CIS1") || st == tag("CIS2")) add_str(cur->conds, s);
+                    else if (st == tag("PRCB") && s.size >= 4) cur->children = rd32(s.data);
                     else if (st == tag("PNAM") && cur->type < 0) cur->proc = proc_of(zstr(s));
                     else if (st == tag("FNAM") && s.size >= 4) cur->fnam = rd32(s.data);
                     else if (st == tag("PKC2") && s.size >= 1) cur->inputs.push_back(s.data[0]);
@@ -418,7 +435,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     TableBuilder pkai(OSK_FOURCC('P', 'K', 'A', 'I'), sizeof(OskRecPkai));
     std::set<u32> input_refs;  // refs named by inputs (for AREF)
     int proc_census[OSK_AIPROC_COUNT] = {};
-    int leaves_total = 0, inputs_total = 0, missing_inputs = 0, no_tree = 0, ride_horse = 0;
+    int leaves_total = 0, inputs_total = 0, missing_inputs = 0, no_tree = 0, ride_horse = 0, greet_locs = 0;
     for (auto &kv : packs) {
         const Pack &p = kv.second;
         // template chain
@@ -488,6 +505,30 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                         const u32 *w = (const u32 *)&in;
                         inputs.insert(inputs.end(), w, w + 4);
                     }
+                    // T-QUEST8: a force greet's wait and trigger locations are used by the tree's conditions and the
+                    // other leaves of the template only: they go to the procedure's inputs with a role
+                    if (lf.proc == OSK_AIPROC_FORCE_GREET)
+                        for (int role = OSK_AIIN_ROLE_WAIT; role <= OSK_AIIN_ROLE_TRIGGER; role++) {
+                            const char *want = role == OSK_AIIN_ROLE_WAIT ? "npc wait location" : "trigger location";
+                            const OskRecPkaiInput *v = nullptr;
+                            for (const auto &nm : treep->names) {
+                                if (strncasecmp(nm.second.c_str(), want, std::strlen(want)) != 0) continue;
+                                for (const Pack *q : chain) {
+                                    auto it = q->values.find(nm.first);
+                                    if (it == q->values.end()) continue;
+                                    if (it->second.kind == OSK_AIIN_LOCATION) v = &it->second;
+                                    break;
+                                }
+                            }
+                            if (!v) continue;
+                            OskRecPkaiInput in = *v;
+                            in.role = (u8)role;
+                            if (in.sub == OSK_PLOC_NEAR_REF && in.a) input_refs.insert(in.a);
+                            const u32 *w = (const u32 *)&in;
+                            inputs.insert(inputs.end(), w, w + 4);
+                            lf.input_count++;
+                            greet_locs++;
+                        }
                     const u32 *w = (const u32 *)&lf;
                     leaves.insert(leaves.end(), w, w + 5);
                     if (!row.proc) row.proc = lf.proc;
@@ -708,6 +749,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     // ---- payloads ----
     R.payloads.push_back(pkai.payload("quest_ai:PKAI"));
     R.payloads.push_back(pool_payload(OSK_FOURCC('A', 'I', 'C', 'N'), cond_pool, ncond, sizeof(OskRecCond), "quest_ai:AICN"));
+    R.payloads.push_back(pool_payload(OSK_FOURCC('A', 'I', 'S', 'T'), str_pool, (u32)str_pool.size(), 1, "quest_ai:AIST"));
     R.payloads.push_back(qapk.payload("quest_ai:QAPK"));
     R.payloads.push_back(scap.payload("quest_ai:SCAP"));
     R.payloads.push_back(npkg.payload("quest_ai:NPKG"));
@@ -736,6 +778,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
                  "missing in the chain; index 255 = unused slot not counted), %u conditions in AICN\n", pkai.rows.size(), no_tree, leaves_total, inputs_total,
             missing_inputs, ncond);
+    appendf(rep, "  AIST %zu condition strings, %d force greet wait / trigger locations\n", str_of.size(), greet_locs);
     static const char *kProc[] = {"none", "Travel", "Escort", "Follow", "FollowTo", "Patrol", "Wander", "Sandbox", "Sit",
                                   "Sleep", "Eat", "UseIdleMarker", "Activate", "Acquire", "HoldPosition", "Wait", "Guard",
                                   "ForceGreet", "Say", "UseWeapon", "UseMagic", "Shout", "Flee", "Find", "KeepAnEyeOn",

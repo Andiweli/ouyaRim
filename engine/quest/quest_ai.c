@@ -443,6 +443,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         u32 r;
         f32 rr;
         Spot s;
+        if (in[i].role) continue;
         if (in[i].kind == OSK_AIIN_LOCATION && !have_loc && input_spot(qs, a, &in[i], &s, &r, &rr)) {
             loc = s; loc_ref = r; rad = rr; have_loc = 1;
         } else if ((in[i].kind == OSK_AIIN_SINGLE_REF || in[i].kind == OSK_AIIN_TARGET_SELECTOR) && !have_tgt) {
@@ -586,6 +587,31 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     a->moving = 1;
     qs->ai_st.moves_logical++;
     return here && dist2d(cur.pos, a->goal) <= radius;
+}
+
+/* T-QUEST8: force greet, 1 = the player is not at the package's trigger location yet; goal = the wait location. Files
+ * without these inputs: 0. A trigger "near self / current location" moves with the NPC. */
+static int greet_waits(OskQuestSys *qs, AiActor *a) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->used || a->leaf >= p->leaves.count) return 0;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first, *wait = NULL, *trigger = NULL;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        if (in[i].role == OSK_AIIN_ROLE_WAIT) wait = &in[i];
+        else if (in[i].role == OSK_AIIN_ROLE_TRIGGER) trigger = &in[i];
+    }
+    Spot s, pl;
+    u32 r;
+    f32 rad;
+    if (!trigger || !ref_spot(qs, OSK_PLAYER_REF, &pl) || !input_spot(qs, a, trigger, &s, &r, &rad) || rad <= 0.f) return 0;
+    if (same_space(s.world, s.cell, pl.world, pl.cell) && dist2d(s.pos, pl.pos) <= rad) return 0;
+    const int go = wait && input_spot(qs, a, wait, &s, &r, &rad);
+    if (!go && !ref_spot(qs, a->ref, &s)) return 0;
+    memcpy(a->goal, s.pos, 12);
+    a->goal_world = s.world;
+    a->goal_cell = s.cell;
+    a->radius = go && rad > 64.f ? (rad < 512.f ? rad : 512.f) : 64.f;
+    return 1;
 }
 
 static void package_done(OskQuestSys *qs, AiActor *a) {
@@ -738,6 +764,14 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         fin = a->t >= 10.f;
         break;
     case OSK_AIPROC_FORCE_GREET: {
+        /* T-QUEST8: until the player is at the trigger location the NPC hangs out at its wait location */
+        if (greet_waits(qs, a)) {
+            a->kind = OSK_QAI_DIR_GOTO;
+            move_step(qs, a, dt, a->radius);
+            break;
+        }
+        a->kind = OSK_QAI_DIR_FOLLOW;
+        a->radius = 192.f;
         /* walk up to the player once it is around (same space, within sight), then open the package topic; the
          * conversation's INFO fragments move the quest on (MQ101 Ralof / Hadvar: stage 195 / 190) */
         Spot me, pl;
@@ -884,6 +918,14 @@ static void evaluate(OskQuestSys *qs, AiActor *a) {
     u32 i = 0;
     while (p && i < p->leaves.count && !leaf_runnable(qs, a, &l[i])) i++;
     a->leaf = (u8)(p && i < p->leaves.count ? i : 0);
+    /* a force greet with a trigger location (T-QUEST8): its procedure waits, walks up and greets by itself */
+    for (u32 k = a->leaf; p && k < p->leaves.count; k++) {
+        if (l[k].proc != OSK_AIPROC_FORCE_GREET) continue;
+        const OskRecPkaiInput *in = inputs_of(qs, p) + l[k].input_first;
+        for (u32 j = 0; j < l[k].input_count; j++)
+            if (in[j].role == OSK_AIIN_ROLE_TRIGGER && leaf_runnable(qs, a, &l[k])) { a->leaf = (u8)k; break; }
+        break;
+    }
     leaf_begin(qs, a);
     send_pkg_event(qs, a, qs->n_onpackagestart, pkg);
     pkg_fragment(qs, a, pkg, OSK_SCR_FK_BEGIN);
@@ -1843,6 +1885,12 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (us > qs->ai_st.update_us_max) qs->ai_st.update_us_max = us;
 }
 
+/* T-QUEST8: 1 = the actor's running package is at its force greet. */
+int osk_q_ai_greeting(OskQuestSys *qs, u32 ref) {
+    const AiActor *a = ref ? ai_find(qs, ref) : NULL;
+    return a && a->pkg && !a->done && a->proc == OSK_AIPROC_FORCE_GREET;
+}
+
 /* ---------------------------------------------------------------- scene integration */
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 row, const OskRecSceneAction *ac, int *blocking) {
     *blocking = 0;
@@ -2524,6 +2572,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     OskQuestTables *t = &qs->t;
     if (t->pkai && !tab_ok(t->pkai, OSK_FOURCC('P', 'K', 'A', 'I'), sizeof(OskRecPkai))) t->pkai = NULL;
     if (t->aicn && !tab_ok(t->aicn, OSK_FOURCC('A', 'I', 'C', 'N'), sizeof(OskRecCond))) t->aicn = NULL;
+    if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;
     if (t->scap && !tab_ok(t->scap, OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList))) t->scap = NULL;
     if (t->npkg && !tab_ok(t->npkg, OSK_FOURCC('N', 'P', 'K', 'G'), sizeof(OskRecList))) t->npkg = NULL;

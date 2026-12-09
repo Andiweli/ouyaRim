@@ -444,7 +444,11 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_VM_SCRIPT_VARIABLE: /* T-QUEST7: a variable of a script on reference p1 (the Blackreach lock's isOpen_var) */
     case OSK_CF_GET_VM_QUEST_VARIABLE: {
         const u32 obj = c->func == OSK_CF_GET_VM_SCRIPT_VARIABLE ? RP(p1) : p1;
-        const char *name = c->str && qs->t.strd ? (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str : NULL;
+        const char *name = NULL;
+        if (c->str & OSK_AI_STR) { /* a package condition (quest_ai.osk) */
+            const u32 o = c->str & ~OSK_AI_STR;
+            if (qs->t.aist && o < hdr(qs->t.aist)->count) name = (const char *)qs->t.aist + hdr(qs->t.aist)->rows_offset + o;
+        } else if (c->str && qs->t.strd) name = (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str;
         if (!name || !qs->vm) return 0;
         /* "::bFoo_var" names the auto property's backing variable; compiled classes keep the "::" prefix (try both) */
         OskScriptValue val;

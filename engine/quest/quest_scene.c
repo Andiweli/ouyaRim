@@ -187,14 +187,18 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
             if (!r->scene) return;
         }
         r->phase_time += dt;
-        int busy = 0, busy_timed = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
+        int busy = 0, busy_timed = 0, greeting = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
             if (r->act[i] != SA_RUNNING) continue;
             if (a[i].type == OSK_SCEN_ACT_PACKAGE) {
                 int blocking = 0, st = osk_q_ai_scene_action(qs, r->scene, i, &a[i], &blocking);
                 /* complete: the actor keeps its (finished) package until the action's end phase, as in Skyrim */
                 if (st == 1) r->act_left[i] = -1.f;
-                else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) busy = 1;
+                else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) {
+                    busy = 1;
+                    /* T-QUEST8: a force greet waits for the player to come */
+                    if (a[i].actor >= 0 && osk_q_ai_greeting(qs, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) greeting = 1;
+                }
                 continue;
             }
             r->act_left[i] -= dt;
@@ -210,7 +214,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
                          r->phase_time >= qs->cfg.scene_phase_timeout &&
                          r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
-                         (phase_waits_on_stage(qs, p) || osk_q_ai_quest_travelling(qs, s->quest));
+                         (greeting || phase_waits_on_stage(qs, p) || osk_q_ai_quest_travelling(qs, s->quest));
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

@@ -42,17 +42,23 @@ void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container) {
     if (k) *k = container;
 }
 
+/* a reference of `base` that `container` holds (a quest item); 0 = none */
+static u32 carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
+    for (u32 i = 0; i < qs->kv_cap; i++) {
+        u64 key = qs->kv[i].key;
+        u32 a = (u32)(key >> 28);
+        if (!key || qs->kv[i].val != container || key != (((u64)KV_INCONT << 60) ^ ((u64)a << 28))) continue;
+        if (osk_q_ref_base(qs, a) == base) return a;
+    }
+    return 0;
+}
+
 /* T-QUEST6: the actor equips / reads an item it carries (the Elder Scroll at the Time-Wound, MQ206 20): OnObjectEquipped
  * on the actor, OnEquipped(actor) and OnRead on the item reference. Without a ref the carried reference of that base is
  * looked up (KV_INCONT). Returns the reference that got the events (0: only the actor's). */
 u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!qs || !actor || !base) return 0;
-    for (u32 i = 0; !ref && i < qs->kv_cap; i++) {
-        u64 key = qs->kv[i].key;
-        u32 a = (u32)(key >> 28);
-        if (!key || qs->kv[i].val != actor || key != (((u64)KV_INCONT << 60) ^ ((u64)a << 28))) continue;
-        if (osk_q_ref_base(qs, a) == base) ref = a;
-    }
+    if (!ref) ref = carried_ref(qs, actor, base);
     osk_quest_object_equipped(qs, actor, base, ref, 0);
     if (!ref) return 0;
     OskScriptValue who = osk_script_obj(actor, 0);
@@ -127,6 +133,14 @@ static int inv_filter_pass(OskQuestSys *qs, u32 obj, u32 item) {
 
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
     if (!qs || !base) return 0;
+    /* T-QUEST8: taken out of a container by its base form (the loot screen knows no references). A quest's own item in
+     * there (an alias created in it, an item a script put there) is that reference. Any other item whose base has scripts
+     * gets a reference now, as the game gives scripted items one: OnContainerChanged runs (the Glenmoril witches' heads). */
+    if (!ref && container) ref = carried_ref(qs, container, base);
+    if (!ref && qs->bind && base != 0xFu) {
+        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, base);
+        if (bf && bf->attach_count) ref = osk_q_place(qs, base, OSK_PLAYER_REF);
+    }
     OskScriptVM *vm = qs->vm;
     OskScriptValue a[4];
     memset(a, 0, sizeof a);

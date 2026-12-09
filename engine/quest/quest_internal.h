@@ -56,7 +56,7 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
 #define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
 /* Q2 scenes */
-#define OSK_Q_MAX_SCENES 16
+#define OSK_Q_MAX_SCENES 32
 #define OSK_Q_SCENE_ACTIONS 320 /* MQ101 execution scene: 251 actions */
 enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2 };
 typedef struct SceneRun {
@@ -398,6 +398,7 @@ int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);
 void osk_q_ai_reset(OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
+int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
 /* 1 while a tracked actor of `quest` is moving with an unfinished package (scene phase timeouts wait for it). */

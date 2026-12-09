@@ -67,11 +67,15 @@ enum { OSK_AITGT_REF = 0, OSK_AITGT_OBJECT_ID = 1, OSK_AITGT_OBJECT_TYPE = 2, OS
 typedef struct OskRecPkaiInput {
     u8 kind, sub;
     u8 index;          /* UNAM data input index (debug) */
-    u8 pad;
+    u8 role;           /* OSK_AIIN_ROLE_*: extra inputs of a force greet (T-QUEST8; 0 in older files) */
     u32 a;
     s32 b;
     u32 c;
 } OskRecPkaiInput;     /* 4 u32 */
+/* Force greet leaves carry two more inputs: where the NPC waits, and where the player has to be for the greeting. */
+enum { OSK_AIIN_ROLE_NONE = 0, OSK_AIIN_ROLE_WAIT = 1, OSK_AIIN_ROLE_TRIGGER = 2 };
+/* OskRecCond.str of an 'AICN' condition: offset into 'AIST' (strings of the package conditions, T-QUEST8) | OSK_AI_STR */
+#define OSK_AI_STR 0x80000000u
 
 enum { /* leaf flags (procedure FNAM, low byte) */
     OSK_AILEAF_F_SUCCESS_COMPLETES = 0x01
