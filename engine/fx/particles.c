@@ -972,8 +972,9 @@ void osk_particles_log_slots(void) {
         if (s->cand < 0) continue;
         const OskPsysEmitter *e = &P.em[s->emitter];
         OSK_LOGI("particles: slot %2u ref %08x emitter %4u mat %3u dist %6.0f live %3u/%3u drawn %3u vis %u px %7.0f lod %.2f/%.2f "
-                 "rate %.1f x%.2f", i, (unsigned)P.cand[s->cand].form_id, (unsigned)s->emitter, (unsigned)e->material,
-                 (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)s->est_px, (double)s->lod_emit,
-                 (double)s->lod_size, (double)e->birth_rate, (double)s->rate_scale);
+                 "rate %.1f x%.2f at %.0f %.0f %.0f", i, (unsigned)P.cand[s->cand].form_id, (unsigned)s->emitter,
+                 (unsigned)e->material, (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)s->est_px,
+                 (double)s->lod_emit, (double)s->lod_size, (double)e->birth_rate, (double)s->rate_scale, (double)s->E[3],
+                 (double)s->E[7], (double)s->E[11]);
     }
 }
