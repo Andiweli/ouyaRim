@@ -9,14 +9,18 @@
 
 /* NEON path for the dynamic-channel loops (Vita: -mfpu=neon; also exercised on arm64 hosts). Define
  * OSK_ANIM_SCALAR to force the scalar reference path. Only ARMv7-compatible intrinsics are used. */
-#if defined(__ARM_NEON) && !defined(OSK_ANIM_SCALAR)
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(OSK_ANIM_SCALAR)
 #include <arm_neon.h>
+#include "core/neon_cmp.h"
 #define OSK_ANIM_USE_NEON 1
 #else
 #define OSK_ANIM_USE_NEON 0
 #endif
 
+static int s_anim_neon_opt; /* T-NEON2: default OFF (cpu_opt.txt / OSK_CPU_OPT) */
 int osk_anim_simd(void) { return OSK_ANIM_USE_NEON; }
+void osk_anim_set_neon_opt(int on) { s_anim_neon_opt = on != 0; }
+int osk_anim_neon_opt(void) { return s_anim_neon_opt && OSK_ANIM_USE_NEON; }
 
 enum { ROT_STATIC, TRANS_STATIC, SCALE_STATIC, ROT_DYN, TRANS_DYN, SCALE_DYN, TRACK_TABLES };
 
@@ -343,7 +347,41 @@ void osk_anim_sample(const OskAnimClip *c, f32 t, OskAnimPose *p) {
 void osk_anim_blend(OskAnimPose *out, const OskAnimPose *a, const OskAnimPose *b, f32 w, u32 n) {
     const f32 wa = 1.0f - w;
     if (n > OSK_ANIM_MAX_BONES) n = OSK_ANIM_MAX_BONES;
-    for (u32 i = 0; i < n; i++) {
+    u32 i = 0;
+#if OSK_ANIM_USE_NEON
+    if (s_anim_neon_opt) {
+        const float32x4_t vwa = vdupq_n_f32(wa), vw = vdupq_n_f32(w), vnw = vdupq_n_f32(-w);
+        const float32x4_t vzero = vdupq_n_f32(0.0f), veps = vdupq_n_f32(1e-30f);
+        for (; i + 4 <= n; i += 4) {
+            float32x4_t aqx = vld1q_f32(a->qx + i), aqy = vld1q_f32(a->qy + i);
+            float32x4_t aqz = vld1q_f32(a->qz + i), aqw = vld1q_f32(a->qw + i);
+            float32x4_t bqx = vld1q_f32(b->qx + i), bqy = vld1q_f32(b->qy + i);
+            float32x4_t bqz = vld1q_f32(b->qz + i), bqw = vld1q_f32(b->qw + i);
+            float32x4_t d = vmulq_f32(aqx, bqx);
+            d = vmlaq_f32(d, aqy, bqy);
+            d = vmlaq_f32(d, aqz, bqz);
+            d = vmlaq_f32(d, aqw, bqw);
+            float32x4_t vwb = vbslq_f32(osk_vcltq_f32(d, vzero), vnw, vw);
+            float32x4_t x = vmlaq_f32(vmulq_f32(aqx, vwa), bqx, vwb);
+            float32x4_t y = vmlaq_f32(vmulq_f32(aqy, vwa), bqy, vwb);
+            float32x4_t z = vmlaq_f32(vmulq_f32(aqz, vwa), bqz, vwb);
+            float32x4_t q = vmlaq_f32(vmulq_f32(aqw, vwa), bqw, vwb);
+            float32x4_t n2 = vmlaq_f32(vmlaq_f32(vmlaq_f32(vmlaq_f32(veps, x, x), y, y), z, z), q, q);
+            float32x4_t r = vrsqrteq_f32(n2); /* 2 Newton-Raphson steps (~1e-7 relative) */
+            r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(n2, r), r));
+            r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(n2, r), r));
+            vst1q_f32(out->qx + i, vmulq_f32(x, r));
+            vst1q_f32(out->qy + i, vmulq_f32(y, r));
+            vst1q_f32(out->qz + i, vmulq_f32(z, r));
+            vst1q_f32(out->qw + i, vmulq_f32(q, r));
+            vst1q_f32(out->tx + i, vmlaq_f32(vmulq_f32(vld1q_f32(a->tx + i), vwa), vld1q_f32(b->tx + i), vw));
+            vst1q_f32(out->ty + i, vmlaq_f32(vmulq_f32(vld1q_f32(a->ty + i), vwa), vld1q_f32(b->ty + i), vw));
+            vst1q_f32(out->tz + i, vmlaq_f32(vmulq_f32(vld1q_f32(a->tz + i), vwa), vld1q_f32(b->tz + i), vw));
+            vst1q_f32(out->s + i, vmlaq_f32(vmulq_f32(vld1q_f32(a->s + i), vwa), vld1q_f32(b->s + i), vw));
+        }
+    }
+#endif
+    for (; i < n; i++) {
         f32 d = a->qx[i] * b->qx[i] + a->qy[i] * b->qy[i] + a->qz[i] * b->qz[i] + a->qw[i] * b->qw[i];
         f32 wb = d < 0.0f ? -w : w;
         f32 x = a->qx[i] * wa + b->qx[i] * wb;
@@ -368,7 +406,7 @@ static void local_matrix(const OskAnimPose *p, u32 i, f32 *m) {
     m[8] = 2.0f * (xz - wy) * s;          m[9] = 2.0f * (yz + wx) * s;          m[10] = (1.0f - 2.0f * (xx + yy)) * s; m[11] = p->tz[i];
 }
 
-static void mat34_mul(const f32 *a, const f32 *b, f32 *o) {
+static void mat34_mul_scalar(const f32 *a, const f32 *b, f32 *o) {
     for (int r = 0; r < 3; r++) {
         const f32 a0 = a[r * 4], a1 = a[r * 4 + 1], a2 = a[r * 4 + 2];
         o[r * 4 + 0] = a0 * b[0] + a1 * b[4] + a2 * b[8];
@@ -378,7 +416,42 @@ static void mat34_mul(const f32 *a, const f32 *b, f32 *o) {
     }
 }
 
+#if OSK_ANIM_USE_NEON
+/* Pure ARMv7-compatible NEON 3x4 affine multiply: 0 ARM<->NEON transfers; translation lane isolated via mask. */
+static inline void mat34_mul_neon(const f32 *a, const f32 *b, f32 *o) {
+    static const u32 k_tmask[4] = {0u, 0u, 0u, 0xFFFFFFFFu};
+    const uint32x4_t tmask = vld1q_u32(k_tmask);
+    const float32x4_t b0 = vld1q_f32(b);
+    const float32x4_t b1 = vld1q_f32(b + 4);
+    const float32x4_t b2 = vld1q_f32(b + 8);
+    for (int r = 0; r < 3; r++) {
+        const float32x4_t ar = vld1q_f32(a + r * 4);
+        const float32x2_t lo = vget_low_f32(ar), hi = vget_high_f32(ar);
+        float32x4_t acc = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(ar), tmask));
+        acc = vmlaq_lane_f32(acc, b0, lo, 0);
+        acc = vmlaq_lane_f32(acc, b1, lo, 1);
+        acc = vmlaq_lane_f32(acc, b2, hi, 0);
+        vst1q_f32(o + r * 4, acc);
+    }
+}
+#endif
+
 void osk_anim_model_matrices(const OskAnimSkeleton *s, const OskAnimPose *p, OskAnimMat34 *out) {
+#if OSK_ANIM_USE_NEON
+    if (s_anim_neon_opt) {
+        for (u32 i = 0; i < s->bone_count; i++) {
+            const s32 par = s->parent[i];
+            if (par < 0) {
+                local_matrix(p, i, out[i]);
+            } else {
+                f32 l[12];
+                local_matrix(p, i, l);
+                mat34_mul_neon(out[par], l, out[i]);
+            }
+        }
+        return;
+    }
+#endif
     for (u32 i = 0; i < s->bone_count; i++) {
         const s32 par = s->parent[i];
         if (par < 0) {
@@ -386,14 +459,26 @@ void osk_anim_model_matrices(const OskAnimSkeleton *s, const OskAnimPose *p, Osk
         } else {
             f32 l[12];
             local_matrix(p, i, l);
-            mat34_mul(out[par], l, out[i]);
+            mat34_mul_scalar(out[par], l, out[i]);
         }
     }
 }
 
 void osk_anim_skin_matrices(const OskAnimMat34 *model, const u16 *palette_bone, const OskAnimMat34 *inv_bind, u32 count,
                             OskAnimMat34 *out) {
-    for (u32 i = 0; i < count; i++) mat34_mul(model[palette_bone[i]], inv_bind[i], out[i]);
+#if OSK_ANIM_USE_NEON
+    if (s_anim_neon_opt) {
+        for (u32 i = 0; i < count; i++) {
+            if (i + 1 < count) {
+                __builtin_prefetch(model[palette_bone[i + 1]]);
+                __builtin_prefetch(inv_bind[i + 1]);
+            }
+            mat34_mul_neon(model[palette_bone[i]], inv_bind[i], out[i]);
+        }
+        return;
+    }
+#endif
+    for (u32 i = 0; i < count; i++) mat34_mul_scalar(model[palette_bone[i]], inv_bind[i], out[i]);
 }
 
 /* ---- events ------------------------------------------------------------------------------------- */

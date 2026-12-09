@@ -131,6 +131,21 @@ static void test_neon_vs_ref(void) {
                 memset(dr, 0x5A, (n ? n : 1) * sizeof *dr);
                 osk_cpuskin_submesh(src, dn, n, &pal, skin_tan, tint);
                 osk_cpuskin_submesh_ref(src, dr, n, &pal, skin_tan, tint);
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+                { /* T-NEON2: the stall-free kernel is bit-identical to the v1 NEON kernel (and writes exactly n verts) */
+                    OskVertStaticNm *d1 = (OskVertStaticNm *)malloc((n + 1) * sizeof *d1);
+                    memset(d1, 0x3C, (n + 1) * sizeof *d1);
+                    osk_cpuskin_submesh_v1(src, d1, n, &pal, skin_tan, tint);
+                    CHECK(memcmp(d1, dn, n * sizeof *dn) == 0);
+                    OskVertStaticNm *d2 = (OskVertStaticNm *)malloc((n + 1) * sizeof *d2);
+                    memset(d2, 0x3C, (n + 1) * sizeof *d2);
+                    osk_cpuskin_submesh(src, d2, n, &pal, skin_tan, tint);
+                    const u8 *tail = (const u8 *)(d2 + n);
+                    for (u32 b = 0; b < sizeof *d2; b++) CHECK(tail[b] == 0x3C); /* no write past vertex n-1 */
+                    free(d1);
+                    free(d2);
+                }
+#endif
 
                 for (u32 i = 0; i < n; i++) {
                     for (int c = 0; c < 3; c++) {
@@ -327,9 +342,15 @@ static void bench_host(void) {
         for (int it = 0; it < ITERS; it++) osk_cpuskin_submesh_ref(src, dst, NVERTS, &pal, skin_tan, NULL);
         double us_ref = (double)(now_ns() - t0) / (1000.0 * ITERS);
 
-        printf("HOST bench (%u verts, 73/18/7/2%% 1/2/3/4-bone, tan=%d): %s %.1f us (%.2f Mv/s) vs scalar %.1f us (%.2f Mv/s), speedup %.2fx\n",
+        double us_v1 = 0.0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        t0 = now_ns();
+        for (int it = 0; it < ITERS; it++) osk_cpuskin_submesh_v1(src, dst, NVERTS, &pal, skin_tan, NULL);
+        us_v1 = (double)(now_ns() - t0) / (1000.0 * ITERS);
+#endif
+        printf("HOST bench (%u verts, 73/18/7/2%% 1/2/3/4-bone, tan=%d): %s %.1f us (%.2f Mv/s), NEON v1 %.1f us, scalar %.1f us (%.2f Mv/s), speedup %.2fx\n",
                (unsigned)NVERTS, skin_tan, osk_cpuskin_is_neon() ? "NEON" : "scalar",
-               us_neon, (double)NVERTS / us_neon, us_ref, (double)NVERTS / us_ref,
+               us_neon, (double)NVERTS / us_neon, us_v1, us_ref, (double)NVERTS / us_ref,
                us_neon > 0.0 ? us_ref / us_neon : 0.0);
     }
     free(src);

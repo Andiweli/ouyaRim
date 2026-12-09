@@ -35,9 +35,16 @@ int main() {
         OskCullParams cp{&f, 6, {v.cam_pos[0], v.cam_pos[1], v.cam_pos[2]}, 0};
         float kpx = (trial & 1) ? 2.0f / 427.f : 0.f;
         cp.size_k = kpx * kpx;
-        std::vector<u16> out(s.n4), ref(s.n4);
-        u32 sc = 0, sc_ref = 0;
+        std::vector<u16> out(s.n4), out1(s.n4), ref(s.n4);
+        u32 sc = 0, sc1 = 0, sc_ref = 0;
+        osk_cull_set_single_transfer(0);
         u32 n = osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), &sc);
+        osk_cull_set_single_transfer(1);
+        u32 n1 = osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out1.data(), &sc1);
+        osk_cull_set_single_transfer(0);
+        CHECK_EQ(n1, n);
+        CHECK_EQ(sc1, sc);
+        for (u32 i = 0; i < n; i++) CHECK_EQ(out1[i], out[i]);
         u32 nr = osk_cull_spheres_ref(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, ref.data(), &sc_ref);
         // independent brute force (double precision)
         std::vector<char> vis(s.n4, 0), got(s.n4, 0);
@@ -90,17 +97,25 @@ int main() {
         std::vector<u16> out(s.n4);
         u32 sink = 0;
         const int iters = 20000;
+        osk_cull_set_single_transfer(0);
         for (int i = 0; i < 1000; i++) sink += osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), nullptr);
         auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; i++) sink += osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), nullptr);
         auto t1 = std::chrono::steady_clock::now();
+        osk_cull_set_single_transfer(1);
+        for (int i = 0; i < 1000; i++) sink += osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), nullptr);
+        auto t1b = std::chrono::steady_clock::now();
+        for (int i = 0; i < iters; i++) sink += osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), nullptr);
+        auto t1c = std::chrono::steady_clock::now();
+        osk_cull_set_single_transfer(0);
         for (int i = 0; i < iters / 4; i++) sink += osk_cull_spheres_ref(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), nullptr);
         auto t2 = std::chrono::steady_clock::now();
         double ns = std::chrono::duration<double, std::nano>(t1 - t0).count() / iters;
-        double ns_ref = std::chrono::duration<double, std::nano>(t2 - t1).count() / (iters / 4);
+        double ns1 = std::chrono::duration<double, std::nano>(t1c - t1b).count() / iters;
+        double ns_ref = std::chrono::duration<double, std::nano>(t2 - t1c).count() / (iters / 4);
         u32 vis = osk_cull_spheres(s.x.data(), s.y.data(), s.z.data(), s.r.data(), s.n4, &cp, out.data(), nullptr);
-        std::printf("BENCH HOST cull_spheres: %.0f ns per 1000 refs (%u visible), scalar ref %.0f ns  [%s, sink %u]\n",
-                    ns, vis, ns_ref,
+        std::printf("BENCH HOST cull_spheres: 2xfer %.0f ns, 1xfer %.0f ns per 1000 refs (%u visible), scalar ref %.0f ns  [%s, sink %u]\n",
+                    ns, ns1, vis, ns_ref,
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
                     "NEON path",
 #else

@@ -10,6 +10,7 @@
 #include "gfx/gfx_drawblock.h"
 #include "gfx/gfx_actorshade.h"
 #include "gfx/gfx_cpuskin.h"
+#include "gfx/gfx_merge.h"
 #include "gfx/gfx_governor.h"
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
@@ -79,12 +80,18 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.cpu_skin_ring_kb = g_gfx.cskin_peak >> 10;
     out.actor_pl_culled = g_gfx_extra.actor_pl_culled;
     out.fast_frag_draws = g_gfx_extra.fast_frag_draws;
+    out.pl1_draws = g_gfx_extra.pl1_draws;
+    out.foliage_nosoft_draws = g_gfx_extra.foliage_nosoft_draws;
+    out.merged_draws_saved = g_gfx_extra.merged_draws_saved;
+    out.spec_dropped_draws = g_gfx_extra.spec_dropped_draws;
     return &out;
 }
 
 static u64 s_keys[2][GFX_MAX_DRAWS];
 static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
+static u8 s_at[GFX_MAX_DRAWS]; /* T-NEON2 (Plan #7): alpha-tested (discard) item for governor at_us */
+static u8 s_nospec[GFX_MAX_DRAWS]; /* T-NEON2 (Plan #7): static specular draw dropped beyond spec_dist */
 static u8 s_pl_shed[GFX_MAX_DRAWS]; /* T-GOVPL: a point light reaches it but the governor's pl_px lever dropped the variant */
 static u8 s_lod[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, per-mesh LOD level (0 = full detail) */
 static OskMeshLodCache s_lod_cache;
@@ -145,6 +152,7 @@ static u16 s_state_or; /* GFX_ST_* ORed into every draw's state (the depth pre-p
      OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD)
 
 void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_set_lodblk_lod(f32 px) { g_gfx.lodblk_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
 void osk_gfx_set_instancing(int on) { s_inst_on = on != 0; }
 void osk_gfx_set_at_prepass(int mode) { s_at_prepass = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
@@ -154,6 +162,13 @@ void osk_gfx_set_nm_lod(f32 px) { s_nm_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_actor_pl_cull(int on) { g_gfx.actor_pl_cull = on != 0 ? 1u : 0u; }
 void osk_gfx_set_cpu_skin(int on) { g_gfx.cpu_skin = (on != 0 && g_gfx.cskin_base != NULL) ? 1u : 0u; }
 void osk_gfx_set_fast_frag(int on) { g_gfx.fast_frag = on != 0 ? 1u : 0u; }
+void osk_gfx_set_pl1_spec(int on) { g_gfx.pl1_spec = on != 0 ? 1u : 0u; }
+void osk_gfx_set_foliage_nosoft(int on) { g_gfx.foliage_nosoft = on != 0 ? 1u : 0u; }
+void osk_gfx_set_inst_merge(int on) {
+    g_gfx.inst_merge = on != 0 ? 1u : 0u;
+    g_gfx.inst_max_tris = g_gfx.inst_merge ? 1024u : GFX_INST_DEFAULT_TRIS;
+}
+void osk_gfx_set_spec_dist(f32 dist) { g_gfx.spec_dist = dist > 0.0f ? dist : 0.0f; }
 void osk_gfx_talpha_defaults(void) {
     s_at_prepass = g_gfx.at_prepass_def;
     s_at_order = g_gfx.at_order_def;
@@ -182,10 +197,27 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (f == -2) return -2;
         if (f >= 0) p = f;
     }
+    if (s_nospec[i]) { /* T-NEON2 (Plan #7, spec_dist.txt): drop sun specular on distant static meshes */
+        int ns = gfx_program_no_spec_q(p, lazy);
+        if (ns == -2) return -2;
+        if (ns >= 0) p = ns;
+    }
     if (s_cut_item[i]) { /* T-LODHOLE: no twin (e.g. a water shape of the block) = drawn whole (doubled, never a hole) */
         int c = gfx_program_cut_q(p, lazy);
         if (c == -2) return -2;
         if (c >= 0) p = c;
+    }
+    if (g_gfx.foliage_nosoft && d->no_soft_light) { /* T-NEON2 (Plan #5): foliage_v without soft-light wrap */
+        int fn = gfx_program_foliage_nosoft_q(p, lazy);
+        if (fn == -2) return -2;
+        if (fn >= 0) p = fn;
+    }
+    /* T-NEON2 (Plan #5): single-light _pl1 twin. The base program reads lights 0..pl_n-1 (pl4 4, litnm pl2 2), so a
+     * single light it would not have read (litnm and light 2 or 3) keeps the base program: same image as off. */
+    if (g_gfx.pl1_spec && s_pl[i] && !(s_pl[i] & (s_pl[i] - 1u)) && s_pl[i] < (1u << gfx_program(p)->pl_n)) {
+        int p1 = gfx_program_pl1_q(p, lazy);
+        if (p1 == -2) return -2;
+        if (p1 >= 0) p = p1;
     }
     if (g_gfx.fast_frag) { /* T-NEON: trimmed *_fast_f normal-map fragment twins */
         int ff = gfx_program_fast_frag_q(p, lazy);
@@ -218,6 +250,7 @@ static void gov_load(void) {
         if (q->gov_max_px > 0.0f) c.max_px = q->gov_max_px;
         if (q->gov_lod_max > 0.0f) c.lod_max = q->gov_lod_max;
     }
+    if (g_gfx.gov_at_us > 0.0f) c.at_us = g_gfx.gov_at_us; /* T-NEON2 (Plan #7, gov_at.txt) */
     SceUID fd = sceIoOpen("ux0:data/opensk/gfx_governor.txt", SCE_O_RDONLY, 0);
     if (fd >= 0) {
         char buf[96] = {0};
@@ -226,9 +259,10 @@ static void gov_load(void) {
         osk_gov_parse(&c, buf);
     }
     osk_gov_init(&s_gov, &c);
-    GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, model base %.1f ms, radius %.2f..%.2f px, LOD x%.2f max%s)",
-             c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.base_ms, (double)s_gov.cfg.min_px,
-             (double)s_gov.cfg.max_px, (double)s_gov.cfg.lod_max, fd >= 0 ? ", gfx_governor.txt" : "");
+    GFX_LOGI("T-SPIKE frame-cost governor %s (budget %.1f ms, model base %.1f ms, pl %.1f us, at %.1f us, radius %.2f..%.2f px, LOD x%.2f max%s)",
+             c.budget_ms > 0.0f ? "on" : "off", (double)c.budget_ms, (double)s_gov.cfg.base_ms, (double)s_gov.cfg.pl_us,
+             (double)s_gov.cfg.at_us, (double)s_gov.cfg.min_px, (double)s_gov.cfg.max_px, (double)s_gov.cfg.lod_max,
+             fd >= 0 ? ", gfx_governor.txt" : "");
     s_gov_ready = 1;
 }
 
@@ -241,15 +275,18 @@ static u32 draw_mesh_lod(const OskDrawItem *it, const GfxMeshObj *m, f32 k, f32 
  * inc_litnm_frag.cg), exactly 0 outside the light sphere, so a draw whose bounding sphere misses every light sphere
  * renders identically with the base program, which is 1.7-2.6x cheaper per vertex (lit_v 37 vs lit_pl4_v 96 USSE
  * instructions, foliage 67 vs 131, litnm 51/69 vs 93) and has fewer varyings (litnm_f vs litnm_pl2_f). */
-static int draw_point_lit(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const OskFrameView *v, u32 nl,
-                          int actor_pl_cull, u8 *actor_culled) {
+/* Returns a 4-bit mask (bit l set iff frame point light l reaches the draw's bounding sphere). */
+static u8 draw_point_lit(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const OskFrameView *v, u32 nl,
+                         int actor_pl_cull, u8 *actor_culled) {
+    if (!nl) return 0;
+    if (nl > 4u) nl = 4u;
     if (d->sphere[3] < 0.0f) {
         if (actor_pl_cull && m && m->sphere[3] > 0.0f) {
-            int hit = osk_actor_pl_sphere_hit(m->sphere, it->world, v->point_lights, nl);
-            if (!hit && actor_culled) *actor_culled = 1;
-            return hit;
+            u8 mask = osk_actor_pl_sphere_mask(m->sphere, it->world, v->point_lights, nl);
+            if (!mask && actor_culled) *actor_culled = 1;
+            return mask;
         }
-        return 1; /* unknown bounds (skinned, toggle off) */
+        return (u8)((1u << nl) - 1u); /* unknown bounds (skinned, toggle off) */
     }
     const f32 *W = it->world;
     f32 c[3], r = d->sphere[3];
@@ -264,12 +301,13 @@ static int draw_point_lit(const OskDrawItem *it, const GfxMeshObj *m, const GfxS
     } else {
         c[0] = d->sphere[0]; c[1] = d->sphere[1]; c[2] = d->sphere[2];
     }
+    u8 mask = 0;
     for (u32 l = 0; l < nl; l++) {
         const f32 *L = v->point_lights[l];
         f32 dx = c[0] - L[0], dy = c[1] - L[1], dz = c[2] - L[2], rr = r + L[3];
-        if (dx * dx + dy * dy + dz * dz < rr * rr) return 1;
+        if (dx * dx + dy * dy + dz * dz < rr * rr) mask |= (u8)(1u << l);
     }
-    return 0;
+    return mask;
 }
 
 /* ---- state cache ------------------------------------------------------------------------------ */
@@ -536,6 +574,26 @@ static const OskShFrame *s_bound_frame; /* T-CHARS3: frame block currently bound
  * per quantised level 1..15 (17 shade units each), made on first use. Every program reading the sun (diffuse, soft
  * light, specular) then sees the dimmed sun; nothing else in the block changes. */
 static OskShFrame *s_shade_ub[16];
+/* T-NEON2 (pl1_spec): frame copies with the single hitting light k (1..3) moved to slot 0, per sun-shade level
+ * (0 = unshaded, else shaded_frame's quantised level 1..15), made on first use in this frame's ring */
+static OskShFrame *s_pl1_ub[16][4];
+
+static const OskShFrame *pl1_frame(const OskShFrame *base, u8 pl_mask, u8 shade) {
+    if (!base || pl_mask <= 1u || (pl_mask & (pl_mask - 1u))) return base;
+    const u32 k = (pl_mask == 2u) ? 1u : (pl_mask == 4u) ? 2u : 3u;
+    u32 q = shade ? (shade + 8u) / 17u : 0u; /* shaded_frame's quantisation */
+    if (q > 15u) q = 15u;
+    if (!s_pl1_ub[q][k]) {
+        OskShFrame *f = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
+        if (!f) return base;
+        memcpy(f, base, sizeof *f);
+        memcpy(f->v[OSK_F_POINT_LIGHT + 0], base->v[OSK_F_POINT_LIGHT + 2 * k], 32);
+        s_pl1_ub[q][k] = f;
+    }
+    return s_pl1_ub[q][k];
+}
+
+static u8 s_draw_pl_mask; /* T-NEON2: per-draw point-light hit mask for pl1_frame inside abi_draw */
 
 static const OskShFrame *shaded_frame(const OskShFrame *base, u8 shade) {
     u32 q = (shade + 8u) / 17u;
@@ -642,15 +700,32 @@ void gfx_cpuskin_selftime(void) {
             if (d < 0) d = -d;
             if (d > max_pdiff) max_pdiff = d;
         }
+    /* T-NEON2: v2 (stall-free) vs v1 (first NEON kernel) vs scalar into cached memory, and v2 into the uncached
+     * cpu_skin ring (where the frame's skinning writes go) when it is allocated; us per 1024 verts */
     u64 t0 = gfx_time_us();
     for (int it = 0; it < 32; it++) osk_cpuskin_submesh(src, dst_neon, NVERTS, &pal, 1, NULL);
     u64 dt_n = gfx_time_us() - t0;
+    u64 dt_v1 = 0, dt_u = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    t0 = gfx_time_us();
+    for (int it = 0; it < 32; it++) osk_cpuskin_submesh_v1(src, dst_neon, NVERTS, &pal, 1, NULL);
+    dt_v1 = gfx_time_us() - t0;
+#endif
+    if (g_gfx.cskin_base && g_gfx.cskin_seg_size >= NVERTS * sizeof(OskVertStaticNm)) {
+        t0 = gfx_time_us();
+        for (int it = 0; it < 32; it++) osk_cpuskin_submesh(src, (OskVertStaticNm *)g_gfx.cskin_base, NVERTS, &pal, 1, NULL);
+        dt_u = gfx_time_us() - t0;
+    }
     t0 = gfx_time_us();
     for (int it = 0; it < 32; it++) osk_cpuskin_submesh_ref(src, dst_ref, NVERTS, &pal, 1, NULL);
     u64 dt_s = gfx_time_us() - t0;
     GFX_LOGI("T-NEON cpu_skin selftime (1024 verts, 73/18/9%% 1/2/4-bone, NM): %s %.1f us (%.2f Mv/s) vs scalar %.1f us (max pos diff %d)",
              osk_cpuskin_is_neon() ? "NEON" : "scalar", (double)dt_n / 32.0,
              dt_n ? (32.0 * NVERTS) / (double)dt_n : 0.0, (double)dt_s / 32.0, max_pdiff);
+    GFX_LOGI("T-NEON2 cpu_skin selftime: v2 %.3f us/vert (cached), v2 %.3f us/vert (uncached ring), v1 %.3f us/vert, "
+             "scalar %.3f us/vert",
+             (double)dt_n / (32.0 * NVERTS), (double)dt_u / (32.0 * NVERTS), (double)dt_v1 / (32.0 * NVERTS),
+             (double)dt_s / (32.0 * NVERTS));
 }
 
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
@@ -729,6 +804,8 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     SceGxmContext *ctx = g_gfx.ctx;
     OskRenderStats *st = &g_gfx.stats_building;
     if (it->sun_shade) frame_ub = shaded_frame(frame_ub, it->sun_shade); /* T-CHARS3 */
+    if (gfx_program(prog)->is_pl1 && s_draw_pl_mask > 1u)
+        frame_ub = pl1_frame(frame_ub, s_draw_pl_mask, it->sun_shade); /* T-NEON2 (Plan #5) */
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
@@ -995,6 +1072,7 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
     st->triangles += ic / 3 * r;
     ex->inst_draws++;
     ex->inst_items += r;
+    if (gfx_program(tw)->is_fol_nosoft) ex->foliage_nosoft_draws += r;
     if (lod) {
         ex->mesh_lod_draws[lod - 1] += r;
         ex->mesh_lod_tris_saved += (d->index_count - ic) / 3 * r;
@@ -1005,6 +1083,15 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
             }
     }
     return 1;
+}
+
+/* T-NEON2 (Plan #6, inst_merge.txt): 1 when two sorted items of the same ref/mesh share identical draw state. */
+static inline int same_ref_state_match(const OskDrawItem *a, const GfxSubDraw *da,
+                                       const OskDrawItem *b, const GfxSubDraw *db) {
+    return a->world && a->world == b->world && a->mesh == b->mesh && da->state == db->state &&
+           da->diffuse == db->diffuse && da->normal == db->normal && da->mat_ub == db->mat_ub &&
+           !da->anim && !db->anim && memcmp(da->layer, db->layer, sizeof da->layer) == 0 &&
+           memcmp(a->tint, b->tint, 4) == 0 && a->sun_shade == b->sun_shade;
 }
 
 /* ---- submit ----------------------------------------------------------------------------------- */
@@ -1028,7 +1115,7 @@ typedef struct PrepCtx {
     const OskDrawList *list;
     const OskFrameView *view;
     u32 n, npl, dbg_b, inst_max;
-    f32 proj_scale, lod_px, nm_px, z_range;
+    f32 proj_scale, lod_px, lodblk_lod_px, nm_px, spec_dist, z_range;
     int mesh_lod, pf, lodcpu, pl_framewide, rekey, legacy, at_bands, blk_cache;
     int actor_pl_cull, cpu_skin;
 } PrepCtx;
@@ -1091,6 +1178,8 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_mesh_of[i] = NULL;
     s_sub_of[i] = NULL;
     s_nm[i] = 0;
+    s_nospec[i] = 0;
+    s_at[i] = 0;
     s_pf[i] = 0;
     s_pl[i] = 0;
     s_pl_shed[i] = 0;
@@ -1103,11 +1192,39 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_sub_of[i] = d;
     /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost) */
     if (c->npl && d->program_pl >= 0)
-        s_pl[i] = (u8)(c->pl_framewide || draw_point_lit(it, m, d, c->view, c->npl, c->actor_pl_cull, &s_actor_pl_culled[i]));
+        s_pl[i] = c->pl_framewide ? (u8)((1u << c->npl) - 1u)
+                                  : draw_point_lit(it, m, d, c->view, c->npl, c->actor_pl_cull, &s_actor_pl_culled[i]);
     u32 tris = d->index_count / 3;
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
+    s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u; /* T-NEON2 (Plan #7): governor at_us */
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones && !d->vb2;
+    /* T-NEON2 (Plan #7, spec_dist.txt): drop specular on static meshes whose nearest sphere point exceeds spec_dist */
+    if (c->spec_dist > 0.0f && !it->bones && !d->vb2 && !s_pl[i] && d->program >= 0) {
+        int base_p = at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program;
+        int ns = gfx_program_no_spec_q(base_p, lazy);
+        if (ns == -2) {
+            s_pf[i] = PF_DEF_A;
+            return 0;
+        }
+        if (ns >= 0) {
+            const f32 *W = it->world;
+            f32 cx = m->sphere[0], cy = m->sphere[1], cz = m->sphere[2], r = m->sphere[3];
+            if (W) {
+                f32 sx = W[0] * cx + W[1] * cy + W[2] * cz + W[3];
+                f32 sy = W[4] * cx + W[5] * cy + W[6] * cz + W[7];
+                f32 sz = W[8] * cx + W[9] * cy + W[10] * cz + W[11];
+                cx = sx; cy = sy; cz = sz;
+                f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+                if (s2 > 0.0f) r *= sqrtf(s2);
+            }
+            f32 dx = cx - c->view->cam_pos[0], dy = cy - c->view->cam_pos[1], dz = cz - c->view->cam_pos[2];
+            f32 lim = c->spec_dist + (r > 0.0f ? r : 0.0f);
+            if (dx * dx + dy * dy + dz * dz > lim * lim) s_nospec[i] = 1;
+        }
+    }
     int want_lod = c->mesh_lod && m->lod_levels && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
+    f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
+    if (want_lod && item_lod_px <= 0.0f) want_lod = 0;
     /* T-ALPHA: static normal-mapped draws (programs with a per-vertex lit twin) below nm_px projected radius */
     int want_nm = 0;
     if (c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && !it->bones && !d->vb2 && d->program >= 0) {
@@ -1130,7 +1247,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                     u32 key = osk_meshlod_key(it->world, it->mesh), slot = key & (OSK_MESHLOD_CACHE - 1u);
                     if (s_lod_cache.key[slot] == key) prev = s_lod_cache.level[slot];
                 }
-                u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, k, c->lod_px, prev);
+                u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, k, item_lod_px, prev);
                 s_lod[i] = (u8)lv;
                 if (lv) tris = lod_range_tris(c, m, it->submesh, lv);
             }
@@ -1150,7 +1267,8 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
     if (s_pf[i] & PF_WANT_LOD) {
         const OskDrawItem *it = &c->list->items[i];
         const GfxMeshObj *m = s_mesh_of[i];
-        u32 lv = draw_mesh_lod(it, m, s_k[i], c->lod_px);
+        f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
+        u32 lv = draw_mesh_lod(it, m, s_k[i], item_lod_px);
         if (lv != s_lod[i]) {
             s_lod[i] = (u8)lv;
             s_tris[i] = lv ? lod_range_tris(c, m, it->submesh, lv) : s_sub_of[i]->index_count / 3;
@@ -1169,7 +1287,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
     }
     if (!s_tris[i]) return; /* empty LOD level: no draw (counted as saved in the draw loop) */
     if (s_pl_shed[i]) osk_gov_pl_shed(&s_gov);
-    osk_gov_add_pl(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], s_tris[i], s_pl[i]);
+    osk_gov_add_ex(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], s_tris[i], s_pl[i], s_at[i]);
 }
 
 /* Pass B, order-independent part: governor scale, point-light reach, state key (into s_keys[1][i]), block eligibility,
@@ -1301,13 +1419,17 @@ typedef struct PrepRun {
  * compaction into s_keys[0] / s_idx[0]. build_now = build a new block here (serial path). */
 static void prep_b_finish(const PrepCtx *c, u32 i, PrepRun *r, int build_now) {
     const u8 f = s_pf[i];
-    if (s_rpx[i] >= 0.0f && s_tris[i] && s_gov.on) osk_gov_count_pl(&s_gov, (f & PF_DROP) ? 0.0f : (f32)s_scale[i] / 255.0f, s_tris[i], s_pl[i]);
+    if (s_rpx[i] >= 0.0f && s_tris[i] && s_gov.on)
+        osk_gov_count_ex(&s_gov, (f & PF_DROP) ? 0.0f : (f32)s_scale[i] / 255.0f, s_tris[i], s_pl[i], s_at[i]);
     if (f & PF_DROP) return;
     const OskDrawItem *it = &c->list->items[i];
     if (f & PF_CSKIN) {
         const GfxSubDraw *d = s_sub_of[i];
         u32 bytes = d->vertex_count * (u32)sizeof(OskVertStaticNm);
-        u32 off = OSK_ALIGN_UP(g_gfx.cskin_used, 16u);
+        /* T-NEON2 (inst_merge): 48-byte alignment = LCM(16, 24) guarantees NEON 16B alignment AND
+         * exact 24B vertex-stride alignment so same-actor partitions can share one vertex stream. */
+        u32 align = g_gfx.inst_merge ? 48u : 16u;
+        u32 off = (g_gfx.cskin_used + align - 1u) / align * align;
         if (r->ncskin < GFX_CSKIN_MAX && g_gfx.cskin_seg && off + bytes <= g_gfx.cskin_seg_size) {
             CpuSkinJob *job = &s_cskin_jobs[r->ncskin];
             job->item_idx = (u16)i;
@@ -1362,7 +1484,13 @@ static void par_cskin(void *vc, u32 b, u32 e) {
         const GfxSubDraw *d = s_sub_of[job->item_idx];
         OskCpuSkinPalette pal;
         f32 out_sc[3];
-        osk_cpuskin_prep_palette(&pal, it->bones, d->bone_count, m->pos_scale, m->pos_bias, out_sc);
+        f32 min_sc = 0.0f;
+        if (g_gfx.inst_merge && m->sphere[3] > 0.0f) {
+            f32 rad = sqrtf(m->sphere[0] * m->sphere[0] + m->sphere[1] * m->sphere[1] + m->sphere[2] * m->sphere[2]) +
+                      m->sphere[3] + 128.0f;
+            min_sc = rad * (1.0f / 32700.0f);
+        }
+        osk_cpuskin_prep_palette_minscale(&pal, it->bones, d->bone_count, m->pos_scale, m->pos_bias, min_sc, out_sc);
         osk_cpuskin_submesh((const OskVertSkinned *)d->cpu_vb, (OskVertStaticNm *)job->dst_vb, d->vertex_count, &pal,
                             job->skin_tangent, job->has_hair_tint ? job->hair_tint : NULL);
         if (s_v3b & GFX_V3B_BUILDER) osk_drawblock_build(s_cskin_blk[k], OSK_D_COUNT, &s_dbf, it->world, out_sc, k_zero);
@@ -1464,7 +1592,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     int pl_framewide = (g_gfx.dbg & OSK_GFX_DBG_PL_FRAMEWIDE) != 0;
     if (g_gfx.dbg & OSK_GFX_DBG_NO_POINT_LIGHTS) npl = 0; /* T-P3 */
     if (npl > g_gfx.pl_cap) npl = g_gfx.pl_cap;            /* T-M3 gpu_matrix rows */
-    int mesh_lod = g_gfx.mesh_lod_px > 0.0f && !(g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF);
+    int mesh_lod = (g_gfx.mesh_lod_px > 0.0f || g_gfx.lodblk_lod_px > 0.0f) && !(g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF);
     f32 proj_scale = (f32)GFX_H * 0.5f / tanf(0.5f * (view->fov_y > 0.01f ? view->fov_y : 1.134f));
     /* State sort. SGX543 is a tile-based deferred renderer: hidden-surface removal makes opaque draw order
      * irrelevant for overdraw, so the opaque passes (OPAQUE, TERRAIN, ALPHA_TEST) are re-keyed by what costs
@@ -1503,7 +1631,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.dbg_b = g_gfx.dbg;
     pc.proj_scale = proj_scale;
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
+    pc.lodblk_lod_px = g_gfx.lodblk_lod_px > 0.0f ? osk_gov_lod_px(&s_gov, g_gfx.lodblk_lod_px) : 0.0f;
+    if (pc.lodblk_lod_px > 0.0f && pc.lodblk_lod_px < pc.lod_px) pc.lodblk_lod_px = pc.lod_px;
     pc.nm_px = s_nm_lod_px; /* T-ALPHA normal-map program LOD */
+    pc.spec_dist = g_gfx.spec_dist; /* T-NEON2 (Plan #7): distance specular drop */
     pc.z_range = view->z_far > view->z_near ? view->z_far - view->z_near : 1.0f;
     pc.mesh_lod = mesh_lod;
     pc.pf = pf;
@@ -1608,6 +1739,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     s_frame_bound = 0;
     s_bound_frame = NULL;
     memset(s_shade_ub, 0, sizeof s_shade_ub); /* T-CHARS3: shaded copies live in this frame's ring */
+    memset(s_pl1_ub, 0, sizeof s_pl1_ub);     /* T-NEON2: pl1 light-reordered frame copies */
+    s_draw_pl_mask = 0;
     int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     const u32 dbg = g_gfx.dbg; /* E5 attribution variants (0 in normal play) */
@@ -1705,9 +1838,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 int pl = s_pl[ii];
                 int prog = item_prog(ii, d);
                 if (s_actor_pl_culled[ii] && at_phase == 0) g_gfx_extra_building.actor_pl_culled++;
-                if (g_gfx.fast_frag && at_phase == 0 && strstr(gfx_program(prog)->fname, "_fast_f"))
+                if (g_gfx.fast_frag && at_phase == 0 && gfx_program(prog)->fast_f)
                     g_gfx_extra_building.fast_frag_draws++;
                 if (s_nm[ii] && at_phase == 0) g_gfx_extra_building.nm_far_draws++;
+                if (s_nospec[ii] && !s_nm[ii] && at_phase == 0) g_gfx_extra_building.spec_dropped_draws++;
                 if (at_solid_on(d)) g_gfx_extra_building.at_solid_draws++;
                 if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
                 if (s_cskin_job_of[ii] && at_phase == 0) { /* T-NEON: pre-skinned vertex stream + static uDraw[8] program */
@@ -1716,6 +1850,64 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     if (dbg && (gfx_program(prog)->dbg_skip & dbg)) { g_gfx_extra_building.dbg_skipped++; continue; }
                     int cprog = s_cskin_prog[ii];
                     if (dbg) cprog = gfx_dbg_program(cprog);
+                    /* T-NEON2 (Plan #6): merge adjacent identical-state CPU-skinned partitions of the same actor. */
+                    if (g_gfx.inst_merge && !dbg && k + 1 < seg[si].b) {
+                        enum { MRG_MAX = 16, MRG_IC_MAX = 16384 };
+                        uintptr_t min_vb = (uintptr_t)s_cskin_jobs[ji].dst_vb;
+                        u32 total_ic = d->index_count, sum_verts = d->vertex_count, r = 1;
+                        while (k + r < seg[si].b && r < MRG_MAX) { /* never past this draw segment (T-ALPHA phases) */
+                            u32 ij = order[k + r];
+                            if (!s_cskin_job_of[ij] || s_cskin_prog[ij] != cprog) break;
+                            const OskDrawItem *itj = &list->items[ij];
+                            const GfxSubDraw *dj = s_sub_of[ij];
+                            u32 jj = s_cskin_job_of[ij] - 1u;
+                            if (!dj || !same_ref_state_match(it, d, itj, dj)) break;
+                            if (memcmp(s_cskin_blk[ji], s_cskin_blk[jj], OSK_D_COUNT * 16u) != 0) break;
+                            if (total_ic + dj->index_count > MRG_IC_MAX) break;
+                            uintptr_t vbj = (uintptr_t)s_cskin_jobs[jj].dst_vb;
+                            if (vbj < min_vb) min_vb = vbj;
+                            total_ic += dj->index_count;
+                            sum_verts += dj->vertex_count;
+                            r++;
+                        }
+                        if (r >= 2) {
+                            u16 base_v[MRG_MAX];
+                            int span_ok = 1;
+                            for (u32 j = 0; j < r; j++) {
+                                u32 ij = order[k + j];
+                                u32 jj = s_cskin_job_of[ij] - 1u;
+                                if (!osk_merge_span_ok(min_vb, (uintptr_t)s_cskin_jobs[jj].dst_vb,
+                                                       s_sub_of[ij]->vertex_count, (u32)sizeof(OskVertStaticNm), &base_v[j])) {
+                                    span_ok = 0;
+                                    break;
+                                }
+                            }
+                            u32 ib_bytes = total_ic * 2u;
+                            u16 *mib = (span_ok && OSK_ALIGN_UP(g_gfx.ring_used, 16u) + ib_bytes + GFX_INST_RING_RESERVE <= g_gfx.ring_seg_size)
+                                           ? (u16 *)gfx_frame_alloc(ib_bytes, 16)
+                                           : NULL;
+                            if (mib) {
+                                u32 out_ic = 0;
+                                for (u32 j = 0; j < r; j++) {
+                                    const GfxSubDraw *dj = s_sub_of[order[k + j]];
+                                    osk_merge_rebase_u16(mib + out_ic, dj->ib, dj->index_count, base_v[j]);
+                                    out_ic += dj->index_count;
+                                }
+                                GfxSubDraw csd = *d;
+                                csd.vb = (const void *)min_vb;
+                                csd.ib = mib;
+                                csd.index_count = total_ic;
+                                abi_draw(it, m, &csd, cprog, view, frame_ub, s_cskin_blk[ji]);
+                                g_gfx_extra_building.cpu_skin_draws += r;
+                                g_gfx_extra_building.cpu_skin_verts += sum_verts;
+                                g_gfx_extra_building.skinned_draws++;
+                                g_gfx_extra_building.merged_draws_saved += r - 1u;
+                                if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
+                                k += r - 1u;
+                                continue;
+                            }
+                        }
+                    }
                     GfxSubDraw csd = *d;
                     csd.vb = s_cskin_jobs[ji].dst_vb;
                     abi_draw(it, m, &csd, cprog, view, frame_ub, s_cskin_blk[ji]);
@@ -1755,6 +1947,110 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         continue;
                     }
                 }
+                /* T-NEON2 (Plan #6): merge adjacent identical-state submeshes of the same static ref into one draw. */
+                if (g_gfx.inst_merge && at_phase == 0 && !at_split && !dbg && k + 1 < seg[si].b && frame_ub && d->mat_ub &&
+                    !d->vb2 && !it->bones && !it->lod_cell_mask && !it->particles && !s_cut_item[ii]) {
+                    u32 stride = osk_vertex_stride(m->layout);
+                    if (stride) {
+                        enum { MRG_MAX = 16, MRG_IC_MAX = 16384 };
+                        const u16 *ibs[MRG_MAX];
+                        u32 ics[MRG_MAX];
+                        uintptr_t min_vb = (uintptr_t)d->vb;
+                        u32 total_ic = 0, r = 0;
+                        while (k + r < seg[si].b && r < MRG_MAX) { /* never past this draw segment (T-ALPHA phases) */
+                            u32 ij = order[k + r];
+                            if (s_cskin_job_of[ij] || s_cut_item[ij] || s_scale[ij] != s_scale[ii] || s_pl[ij] != pl) break;
+                            const OskDrawItem *itj = &list->items[ij];
+                            const GfxSubDraw *dj = s_sub_of[ij];
+                            if (!dj || dj->vb2 || itj->bones || itj->lod_cell_mask || itj->particles) break;
+                            if (r > 0 && (!same_ref_state_match(it, d, itj, dj) || item_prog(ij, dj) != prog)) break;
+                            const u16 *ibj = dj->ib;
+                            u32 icj = dj->index_count;
+                            u32 lj = s_lod[ij];
+                            if (lj) {
+                                const OskMeshLodRange *rg = &(lodcpu ? m->lod_ranges : m->lod_ranges_gpu)[(lj - 1) * m->sub_count + itj->submesh];
+                                if (!rg->index_count) break;
+                                ibj = m->lod_ib + rg->index_first;
+                                icj = rg->index_count;
+                            }
+                            if (total_ic + icj > MRG_IC_MAX) break;
+                            ibs[r] = ibj;
+                            ics[r] = icj;
+                            if ((uintptr_t)dj->vb < min_vb) min_vb = (uintptr_t)dj->vb;
+                            total_ic += icj;
+                            r++;
+                        }
+                        if (r >= 2) {
+                            u16 base_v[MRG_MAX];
+                            int span_ok = 1, contig = 1;
+                            for (u32 j = 0; j < r; j++) {
+                                const GfxSubDraw *dj = s_sub_of[order[k + j]];
+                                if (!osk_merge_span_ok(min_vb, (uintptr_t)dj->vb, dj->vertex_count, stride, &base_v[j])) {
+                                    span_ok = 0;
+                                    break;
+                                }
+                                if (base_v[j] != 0 || (j > 0 && ibs[j] != ibs[j - 1] + ics[j - 1])) contig = 0;
+                            }
+                            const u16 *draw_ib = NULL;
+                            if (span_ok) {
+                                if (contig) {
+                                    draw_ib = ibs[0];
+                                } else {
+                                    u32 ib_bytes = total_ic * 2u;
+                                    u16 *mib = (OSK_ALIGN_UP(g_gfx.ring_used, 16u) + ib_bytes + GFX_INST_RING_RESERVE <= g_gfx.ring_seg_size)
+                                                   ? (u16 *)gfx_frame_alloc(ib_bytes, 16)
+                                                   : NULL;
+                                    if (mib) {
+                                        u32 out_ic = 0;
+                                        for (u32 j = 0; j < r; j++) {
+                                            osk_merge_rebase_u16(mib + out_ic, ibs[j], ics[j], base_v[j]);
+                                            out_ic += ics[j];
+                                        }
+                                        draw_ib = mib;
+                                    }
+                                }
+                            }
+                            if (draw_ib) {
+                                GfxSubDraw md = *d;
+                                md.vb = (const void *)min_vb;
+                                md.ib = draw_ib;
+                                md.index_count = total_ic;
+                                if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
+                                if (gfx_program(prog)->is_pl1) g_gfx_extra_building.pl1_draws++;
+                                if (gfx_program(prog)->is_fol_nosoft) g_gfx_extra_building.foliage_nosoft_draws += r;
+                                for (u32 j = 0; j < r; j++) {
+                                    u32 ij = order[k + j], lj = s_lod[ij];
+                                    if (lj) {
+                                        const GfxSubDraw *dj = s_sub_of[ij];
+                                        g_gfx_extra_building.mesh_lod_draws[lj - 1]++;
+                                        g_gfx_extra_building.mesh_lod_tris_saved += (dj->index_count - ics[j]) / 3;
+                                        if (list->items[ij].lod) {
+                                            g_gfx_extra_building.lodblk_lod_draws++;
+                                            g_gfx_extra_building.lodblk_tris_saved += (dj->index_count - ics[j]) / 3;
+                                        }
+                                    }
+                                }
+                                s_draw_pl_mask = pl;
+                                u8 gsc = s_scale[ii];
+                                const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL;
+                                if (gsc < 255 && !blk) {
+                                    OskDrawItem sit = *it;
+                                    f32 sw[12];
+                                    osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
+                                    sit.world = sw;
+                                    abi_draw(&sit, m, &md, prog, view, frame_ub, NULL);
+                                } else {
+                                    abi_draw(it, m, &md, prog, view, frame_ub, blk);
+                                }
+                                s_draw_pl_mask = 0;
+                                g_gfx_extra_building.merged_draws_saved += r - 1u;
+                                if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
+                                k += r - 1u;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 GfxSubDraw lod_d;
                 u32 lod = s_lod[ii];
                 if (lod) { /* T-E6 [v1.5]: same vertices/material, the level's index range */
@@ -1777,6 +2073,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     prog = gfx_dbg_program(prog);
                 }
                 if (pl && d->program_pl >= 0 && gfx_sub_program(d, pl) == d->program_pl) g_gfx_extra_building.pl_draws++;
+                if (gfx_program(prog)->is_pl1) g_gfx_extra_building.pl1_draws++;
+                if (gfx_program(prog)->is_fol_nosoft) g_gfx_extra_building.foliage_nosoft_draws++;
+                s_draw_pl_mask = pl;
                 if (at_phase == 1) g_gfx_extra_building.at_depth_draws++;
                 else if (at_split) g_gfx_extra_building.at_colour_draws++;
                 if (at_split) s_state_or = GFX_ST_DEPTH_EQUAL | GFX_ST_NO_ZWRITE;
@@ -1805,6 +2104,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     abi_draw(it, m, d, prog, view, frame_ub, blk);
                 }
                 s_state_or = 0;
+                s_draw_pl_mask = 0;
                 if (d->vb2) g_gfx_extra_building.terrain_draws++;
                 if (it->pass == OSK_PASS_TRANSLUCENT) g_gfx_extra_building.translucent_draws++;
                 continue;

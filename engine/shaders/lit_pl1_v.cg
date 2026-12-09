@@ -1,0 +1,3 @@
+/* T-NEON2 (pl1_spec.txt): single-light specialisation of lit_pl4_v. */
+#define OSK_PL1 1
+#include "inc_lit_vert.cg"

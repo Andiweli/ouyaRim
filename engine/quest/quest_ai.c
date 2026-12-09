@@ -637,10 +637,10 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target) {
     if (slot < OSK_Q_SUMMONS) {
         u32 old = qs->summons[slot].ref;
         if (old && !osk_q_ref_dead(qs, old) && !osk_quest_ref_disabled(qs, old)) return 0; /* still there */
-        if (old) { RefState *rs = osk_q_ref(qs, old, 0); if (rs) rs->flags |= RS_DELETED; };
+        if (old) { RefState *rs = osk_q_ref(qs, old, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); }
     } else {
         slot = qs->summon_rr++ % OSK_Q_SUMMONS;
-        if (qs->summons[slot].ref) { RefState *rs = osk_q_ref(qs, qs->summons[slot].ref, 0); if (rs) rs->flags |= RS_DELETED; };
+        if (qs->summons[slot].ref) { RefState *rs = osk_q_ref(qs, qs->summons[slot].ref, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); }
     }
     u32 f = osk_q_place(qs, npc, target ? target : caster);
     qs->summons[slot].caster = caster;

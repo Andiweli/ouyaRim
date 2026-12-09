@@ -58,6 +58,14 @@ typedef struct OskActorConfig {
  * layers): HARDWARE m3_matrix3 actors cost 43 us per draw (3.4 ms for 79 draws at approach_peak). 0 = off. */
 void osk_actors_set_detail_px(f32 px);
 
+/* T-NEON2 (default OFF, actor_far_cull.txt / OSK_ACTOR_FAR_CULL): cull distant non-combat, non-dialogue, non-dragon
+ * actors whose projected height is below px (with a smooth 1.0..1.25x shrink band above px). 0 = off. */
+void osk_actors_set_far_cull_px(f32 px);
+
+/* T-NEON2 (occ_neon): optional world-space AABB occlusion callback (returns 1 = hidden behind occluders). */
+typedef int (*OskActorOccTestFn)(const f32 mn[3], const f32 mx[3]);
+void osk_actors_set_occ_test(OskActorOccTestFn fn);
+
 typedef struct OskActorStats {
     u32 placements_world;    /* ACHR rows indexed for the world */
     u32 active;              /* spawned actors */
@@ -69,6 +77,8 @@ typedef struct OskActorStats {
     u32 meshes_failed;       /* missing or not skinned (shields/weapons are static NIFs: not drawn yet) */
     u32 draws;               /* skinned draw items emitted last build */
     u32 detail_skipped;      /* T-ACTLOD: eye / translucent sub-draws of far actors not emitted last build */
+    u32 far_culled;          /* T-NEON2 (actor_far_cull): tiny distant actors culled last build */
+    u32 occ_culled;          /* T-NEON2 (occ_neon): actors occluded behind walls/terrain last build */
     u32 palette_bones;       /* palette matrices written this frame */
     u32 skin_cache_used;
     u32 spawn_rejected_no_skeleton; /* placements whose skeleton has no OSKS/clips in anims.osk */

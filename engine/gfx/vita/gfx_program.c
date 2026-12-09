@@ -59,7 +59,7 @@ typedef struct Registered {
     SceGxmShaderPatcherId id;
 } Registered;
 
-static Registered s_reg[160];
+static Registered s_reg[256];
 static u32 s_reg_count;
 static GfxProgram s_prog[GFX_MAX_PROGRAMS];
 
@@ -334,6 +334,12 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->layout = (u8)layout;
     p->blend = (u16)blend;
     p->cat = program_category(vname);
+    p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
+    p->is_fol_nosoft = !strncmp(vname, "foliage_nosoft_", 15) ? 1u : 0u;
+    p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_")) ? 4u
+              : (strstr(vname, "_pl2_") || strstr(fname, "_pl2_")) ? 2u
+              : p->is_pl1 ? 1u : 0u;
+    p->fast_f = strstr(fname, "_fast_f") != NULL ? 1u : 0u;
     p->dbg_skip = program_skip_bits(p);
     p->used = 1;
     GFX_LOGI("program %d: %s + %s layout %d blend %d (vdef %u B, fdef %u B%s%s)", free_slot, vname, fname, layout, blend,
@@ -344,9 +350,13 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
 
 /* T-M2: instanced twin of a per-draw-block vertex program, NULL for any other name */
 static const char *inst_vs(const char *vs) {
-    static const char *const k[][2] = {{"lit_v", "lit_inst_v"},       {"foliage_v", "foliage_inst_v"},
-                                       {"lod_v", "lod_inst_v"},       {"litnm_v", "litnm_inst_v"},
-                                       {"litnm_spec_v", "litnm_spec_inst_v"}, {"lodmsn_v", "lodmsn_inst_v"}};
+    static const char *const k[][2] = {{"lit_v", "lit_inst_v"},
+                                       {"foliage_v", "foliage_inst_v"},
+                                       {"foliage_nosoft_v", "foliage_nosoft_inst_v"},
+                                       {"lod_v", "lod_inst_v"},
+                                       {"litnm_v", "litnm_inst_v"},
+                                       {"litnm_spec_v", "litnm_spec_inst_v"},
+                                       {"lodmsn_v", "lodmsn_inst_v"}};
     for (unsigned i = 0; i < OSK_ARRAY_COUNT(k); i++)
         if (!strcmp(vs, k[i][0])) return k[i][1];
     return NULL;
@@ -377,6 +387,7 @@ int gfx_program_inst_q(int idx, int lazy) {
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far[GFX_MAX_PROGRAMS];
 static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
 static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
+static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
 
 static int twin_get(const char *vs, const char *fs, int layout, int blend) {
     return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
@@ -476,6 +487,7 @@ int gfx_program_fast_frag(int idx) {
             {"litnm_f", "litnm_fast_f"},
             {"litnm_spec_f", "litnm_spec_fast_f"},
             {"litnm_pl2_f", "litnm_pl2_fast_f"},
+            {"litnm_pl1_f", "litnm_pl1_fast_f"},
             {"litnm_tint_f", "litnm_tint_fast_f"},
             {"litnm_facegen_f", "litnm_facegen_fast_f"},
             {"litnm_tint_ss_f", "litnm_tint_ss_fast_f"},
@@ -497,6 +509,80 @@ int gfx_program_fast_frag_q(int idx, int lazy) {
     if (!p || !p->used) return -1;
     if (!s_fast_frag[idx] && !lazy) return -2;
     return gfx_program_fast_frag(idx);
+}
+
+/* T-NEON2 (Plan #5, pl1_spec.txt): single-light _pl1 twin of a _pl2/_pl4 program. */
+int gfx_program_pl1(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_pl1[idx]) {
+        const char *vs = NULL, *fs = p->fname;
+        if (p->abi) {
+            if (!strcmp(p->vname, "lit_pl4_v")) vs = "lit_pl1_v";
+            else if (!strcmp(p->vname, "foliage_pl4_v")) vs = "foliage_pl1_v";
+            else if (!strcmp(p->vname, "lit_skin_pl4_v")) vs = "lit_skin_pl1_v";
+            else if (!strcmp(p->vname, "lit_skin_hair_pl4_v")) vs = "lit_skin_hair_pl1_v";
+            else if (!strcmp(p->fname, "litnm_pl2_f")) {
+                if (!strcmp(p->vname, "litnm_pl2_v")) { vs = "litnm_pl1_v"; fs = "litnm_pl1_f"; }
+                else if (!strcmp(p->vname, "litnm_skin_pl2_v")) { vs = "litnm_skin_pl1_v"; fs = "litnm_pl1_f"; }
+                else if (!strcmp(p->vname, "litnm_skin_msn_pl2_v")) { vs = "litnm_skin_msn_pl1_v"; fs = "litnm_pl1_f"; }
+            }
+        }
+        int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
+        s_pl1[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_pl1[idx] > 0 ? s_pl1[idx] - 1 : -1;
+}
+
+int gfx_program_pl1_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_pl1[idx] && !lazy) return -2;
+    return gfx_program_pl1(idx);
+}
+
+/* T-NEON2 (Plan #5, foliage_nosoft.txt): soft-light-free twin of foliage_v (exact when PARAMS.z == 0). */
+int gfx_program_foliage_nosoft(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_fol_nosoft[idx]) {
+        int t = (p->abi && !strcmp(p->vname, "foliage_v"))
+                    ? twin_get("foliage_nosoft_v", p->fname, p->layout, p->blend)
+                    : -1;
+        s_fol_nosoft[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_fol_nosoft[idx] > 0 ? s_fol_nosoft[idx] - 1 : -1;
+}
+
+int gfx_program_foliage_nosoft_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_fol_nosoft[idx] && !lazy) return -2;
+    return gfx_program_foliage_nosoft(idx);
+}
+
+/* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of static litnm_spec_v programs. */
+int gfx_program_no_spec(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_no_spec[idx]) {
+        const char *fs = NULL;
+        if (p->abi && !strcmp(p->vname, "litnm_spec_v")) {
+            if (!strcmp(p->fname, "litnm_spec_f")) fs = "litnm_f";
+            else if (!strcmp(p->fname, "litnm_spec_fast_f")) fs = "litnm_fast_f";
+            else if (!strcmp(p->fname, "litnm_spec_glow_f")) fs = "litnm_glow_f";
+        }
+        int t = fs ? twin_get("litnm_v", fs, p->layout, p->blend) : -1;
+        s_no_spec[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_no_spec[idx] > 0 ? s_no_spec[idx] - 1 : -1;
+}
+
+int gfx_program_no_spec_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_no_spec[idx] && !lazy) return -2;
+    return gfx_program_no_spec(idx);
 }
 
 /* T-NEON: static uDraw[8] twin (GFX_VL_STATIC_NM, 24 B/vert) for non-MSN, non-PL skinned programs. */
@@ -641,6 +727,34 @@ static void programs_prewarm(void) {
                 int base = g_gfx.fast_frag && gfx_program_fast_frag(pi) >= 0 ? gfx_program_fast_frag(pi) : pi;
                 if (gfx_program_cpuskin(base) >= 0) made++;
             }
+            if (g_gfx.pl1_spec) { /* T-NEON2 (Plan #5) _pl1 single-light twins */
+                int p1 = gfx_program_pl1(pi);
+                if (p1 >= 0) {
+                    made++;
+                    if (g_gfx.fast_frag && gfx_program_fast_frag(p1) >= 0) made++;
+                }
+            }
+            if (g_gfx.foliage_nosoft) { /* T-NEON2 (Plan #5) soft-light-free foliage twins (+ instanced & AT split) */
+                int fn = gfx_program_foliage_nosoft(pi);
+                if (fn >= 0) {
+                    made++;
+                    if (gfx_program_inst(fn) >= 0) twins++;
+                    int fdp, fcp;
+                    if (gfx_program_at_split(fn, &fdp, &fcp))
+                        twins += (gfx_program_inst(fdp) >= 0) + (gfx_program_inst(fcp) >= 0);
+                }
+            }
+            if (g_gfx.spec_dist > 0.0f) { /* T-NEON2 (Plan #7) non-specular twin prewarm */
+                int ns = gfx_program_no_spec(pi);
+                if (ns >= 0) {
+                    made++;
+                    if (gfx_program_inst(ns) >= 0) twins++;
+                    if (g_gfx.fast_frag) {
+                        int nsf = gfx_program_fast_frag(ns);
+                        if (nsf >= 0 && gfx_program_inst(nsf) >= 0) twins++;
+                    }
+                }
+            }
         }
         /* T-V3 A/B run (gfx_vs_legacy): the legacy twins are what will be drawn */
         const char *lv = (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) ? gfx_dbg_legacy_vs(k_prewarm[i].vs) : NULL;
@@ -683,4 +797,7 @@ void gfx_programs_shutdown(void) {
     memset(s_cut, 0, sizeof s_cut);
     memset(s_cpuskin, 0, sizeof s_cpuskin);
     memset(s_fast_frag, 0, sizeof s_fast_frag);
+    memset(s_pl1, 0, sizeof s_pl1);
+    memset(s_fol_nosoft, 0, sizeof s_fol_nosoft);
+    memset(s_no_spec, 0, sizeof s_no_spec);
 }

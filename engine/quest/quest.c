@@ -144,6 +144,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
         qs->clock_glob[k] = row ? (s32)(row - (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset)) : -1;
     }
     qs->next_dyn = OSK_DYN_REF_BASE;
+    qs->enable_gen = 1u; /* T-NEON2: non-zero initial generation */
     qs->game_days = cfg->start_game_days;
     qs->st.quests = qs->nquest;
     qs->n_oninit = osk_script_name(qs->vm, "oninit");
@@ -189,11 +190,27 @@ u32 osk_q_fdir(const OskQuestSys *qs, u32 form) {
     return v ? *v : 0;
 }
 
+int g_osk_q_refl_cache_opt = 0; /* T-NEON2: default OFF (cpu_opt.txt / OSK_CPU_OPT) */
+
+void osk_quest_set_refl_cache_opt(int on) { g_osk_q_refl_cache_opt = on ? 1 : 0; }
+int osk_quest_refl_cache_opt(void) { return g_osk_q_refl_cache_opt; }
+
+void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses) {
+    if (hits) *hits = qs ? qs->refl_hits : 0u;
+    if (misses) *misses = qs ? qs->refl_misses : 0u;
+}
+
+u32 osk_quest_enable_gen(const OskQuestSys *qs) { return qs ? qs->enable_gen : 0u; }
+
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form) {
     if (!qs->t.refl) return NULL;
     OskQuestSys *m = (OskQuestSys *)qs; /* memo only: the table never changes */
-    u32 k = (form ^ (form >> 3) ^ (form >> 7)) & 7u;
-    if (m->refl_memo[k].form == form && form) return m->refl_memo[k].row;
+    u32 k = osk_q_refl_slot(form);
+    if (m->refl_memo[k].form == form && form) {
+        m->refl_hits++;
+        return m->refl_memo[k].row;
+    }
+    m->refl_misses++;
     const OskRecRefLoc *r = (const OskRecRefLoc *)osk_rec_find(qs->t.refl, form);
     m->refl_memo[k].form = form;
     m->refl_memo[k].row = r;
@@ -574,7 +591,10 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                 qs->st.aliases_filled++;
                 if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_INITIALLY_DISABLED)) {
                     RefState *r = osk_q_ref(qs, f, 1);
-                    if (r) r->flags |= RS_DISABLED_SET | RS_DISABLED;
+                    if (r) {
+                        r->flags |= RS_DISABLED_SET | RS_DISABLED;
+                        osk_q_bump_enable_gen(qs);
+                    }
                 }
             }
         }
@@ -1242,6 +1262,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     memset(qs->refs, 0, (size_t)qs->ref_cap * sizeof(RefState));
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
     qs->ref_used = qs->kv_used = 0;
+    osk_q_bump_enable_gen(qs);
     qr(&r, &qs->game_days, 8);
     qs->next_dyn = qr32(&r);
     qs->hud_quest = qr32(&r);

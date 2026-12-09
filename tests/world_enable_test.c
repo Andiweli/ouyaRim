@@ -19,6 +19,8 @@ static int parent_fn(void *user, u32 form) { /* T-GLITCH2: initial state of pare
     (void)user;
     return form == 0x201 ? 0 : form == 0x202 ? 1 : -1;
 }
+static u32 g_test_gen = 1;
+static u32 gen_fn(void *user) { (void)user; return g_test_gen; }
 static void set_state(u32 form, int s) {
     for (int i = 0; i < 8; i++)
         if (g_state[i].form == form || !g_state[i].form) { g_state[i].form = form; g_state[i].state = s; return; }
@@ -139,6 +141,40 @@ int main(void) {
         CHECK(!hidden(2, 0) && hidden(2, 1) && !hidden(2, 2)); /* destroyed hidden, opposite-of-disabled shown */
         osk_world_set_ref_parent_fn(NULL, NULL);
         we_cell_event(2, &c2, 0, 0);
+    }
+
+    /* T-NEON2: generation-gated rescans (cpu_opt.txt / OSK_CPU_OPT). */
+    {
+        memset(g_state, 0, sizeof g_state);
+        g_test_gen = 10;
+        osk_world_set_ref_state_fn(state_fn, NULL);
+        osk_world_set_ref_gen_fn(gen_fn, NULL);
+        osk_world_enable_set_gen_gate(1);
+        we_cell_event(1, &cell, 1, sizeof buf);
+        u32 ev0 = osk_world_enable_eval_count();
+        we_update(++frame);
+        CHECK(osk_world_enable_eval_count() == ev0 + 1);
+        CHECK(hidden(1, 0) && !hidden(1, 1) && hidden(1, 2));
+        /* Advance 200 frames without bumping generation: 0 rescans! */
+        for (int k = 0; k < 200; k++) we_update(++frame);
+        CHECK(osk_world_enable_eval_count() == ev0 + 1);
+        /* Mutate state and bump generation: rescans immediately on next frame (no 30-frame wait). */
+        set_state(R_PERS_OFF, 0);
+        set_state(R_PERS_ON, 1);
+        g_test_gen++;
+        we_update(++frame);
+        CHECK(osk_world_enable_eval_count() == ev0 + 2);
+        CHECK(!hidden(1, 0) && hidden(1, 1) && !hidden(1, 2));
+        /* Explicit osk_world_ref_state_changed() still forces a rescan even without gen bump. */
+        set_state(R_CHILD, 1);
+        osk_world_ref_state_changed();
+        we_update(++frame);
+        CHECK(osk_world_enable_eval_count() == ev0 + 3);
+        CHECK(hidden(1, 2));
+        osk_world_enable_set_gen_gate(0);
+        osk_world_set_ref_gen_fn(NULL, NULL);
+        osk_world_set_ref_state_fn(NULL, NULL);
+        we_cell_event(1, &cell, 0, 0);
     }
     we_shutdown();
     printf("world enable tests ok\n");

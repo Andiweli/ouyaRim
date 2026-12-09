@@ -43,6 +43,10 @@ u32 osk_cull_spheres(const f32 *x, const f32 *y, const f32 *z, const f32 *r, u32
 u32 osk_cull_spheres_ref(const f32 *x, const f32 *y, const f32 *z, const f32 *r, u32 n4, const OskCullParams *cp,
                          u16 *out, u32 *size_culled);
 
+/* T-NEON2 (cpu_opt.txt / OSK_CPU_OPT): single NEON->ARM lane transfer per 4-sphere group (default OFF). */
+void osk_cull_set_single_transfer(int on);
+int osk_cull_single_transfer(void);
+
 #ifdef __cplusplus
 }
 #endif
