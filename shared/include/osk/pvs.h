@@ -5,15 +5,15 @@
  *
  * Space is cut into view cells (view_xy x view_xy x view_z units, index = floor(pos / size)), each into 4 x 4 x 4
  * sub-voxels. A view exists only where a camera can be (around the navmesh, in sight of it). For a camera in a COVERED
- * sub-voxel (bit x + 4 y + 16 z of OskPvsView.covered) bit b of the view's set is 0 when object b was hidden from every
+ * sub-voxel (bit x + 4 y + 16 z of OskPvsView.covered) bit remap[b] of the view's set is 0 when object b was hidden from every
  * sample point of the view cell; anywhere else nothing is known and nothing may be culled.
- *   bits: OskPvsCell.first_bit + ref index (OSKC ref table) for every ref of the listed cells, then lod_count bits from
+ *   objects: OskPvsCell.first_bit + ref index (OSKC ref table) for every ref of the listed cells, then lod_count from
  *         lod_first_bit, one per OskWorldLodEntry of the world index.
  * Stale data: a cell's bits are valid only while ref_count and osk_pvs_refs_hash match the loaded cell; the LOD bits only
  * while lod_count and osk_pvs_lod_hash match the world index. Anything that does not match is never culled.
  *
  * Payload: OskPvsHeader, OskPvsCell[cell_count] sorted by (grid_y, grid_x), OskPvsView[view_count] sorted by (z, y, x),
- * u8 sets[set_count][set_bytes] (equal sets shared). */
+ * u16 remap[bit_count], u8 sets[set_count][set_bytes = (var_count + 7) / 8] (equal sets shared). */
 #ifndef OSK_PVS_H
 #define OSK_PVS_H
 
@@ -31,10 +31,12 @@ typedef struct OskPvsHeader {
     u32 cell_count, cell_offset; /* OskPvsCell[] */
     u32 view_count, view_offset; /* OskPvsView[] (8-byte aligned) */
     u32 set_count, set_offset, set_bytes;
-    u32 bit_count;
+    u32 bit_count;               /* objects */
+    u32 remap_offset, var_count; /* u16 remap[bit_count]: object -> bit of a set, 0xFFFF = never hidden anywhere */
     u32 lod_first_bit, lod_count, lod_hash;
+    u32 reserved[2];
 } OskPvsHeader;
-OSK_STATIC_ASSERT(sizeof(OskPvsHeader) == 64, "OskPvsHeader size");
+OSK_STATIC_ASSERT(sizeof(OskPvsHeader) == 80, "OskPvsHeader size");
 
 typedef struct OskPvsCell {
     s16 grid_x, grid_y;
