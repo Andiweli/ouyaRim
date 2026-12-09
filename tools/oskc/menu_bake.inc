@@ -6,6 +6,7 @@ struct MenuBake {
     std::map<std::pair<std::string, int>, float> font_sizes;
     bool ok = true;
     bool title_locks = false;
+    bool system_locks = false;
     explicit MenuBake(Interface &interface) : ui(interface) {}
     // Follows named instances through imported Inventory components as well as local sprites.
     bool walk(const SwfMovie &movie, const std::string &path, const std::map<std::string, u32> &frames,
@@ -30,6 +31,7 @@ struct MenuBake {
                 apply_lock("BL", m, local);
                 local.ty -= 80.f * 20.f; // StartMenu.InitExtensions, after Lock("BL")
             }
+            if (system_locks && part == "BottomBar") apply_lock("B", m, local);
             m = m.mul(local);
             id = hit->id;
             const SwfMovie *imported;
@@ -78,6 +80,19 @@ struct MenuBake {
             ok = false;
             return;
         }
+        // Movies deliberately overscan the stage (notably full-width bottom bars). The Vita cannot see
+        // these texels; clip them offline so each sprite fits the shared 1024-wide atlas.
+        int x0 = std::max(0, int(std::ceil(-p.x))), y0 = std::max(0, int(std::ceil(-p.y)));
+        int x1 = std::min(p.img.w, int(std::floor(960.f - p.x)));
+        int y1 = std::min(p.img.h, int(std::floor(544.f - p.y)));
+        if (x1 <= x0 || y1 <= y0) { ok = false; return; }
+        Img clipped;
+        clipped.w = x1 - x0; clipped.h = y1 - y0;
+        clipped.px.resize(size_t(clipped.w) * clipped.h * 4);
+        for (int y = 0; y < clipped.h; y++)
+            memcpy(clipped.px.data() + size_t(y) * clipped.w * 4,
+                p.img.px.data() + (size_t(y + y0) * p.img.w + x0) * 4, size_t(clipped.w) * 4);
+        p.x += x0; p.y += y0; p.img = std::move(clipped);
         sprites.push_back(std::move(p));
     }
 
@@ -97,6 +112,61 @@ struct MenuBake {
         title_locks = false;
         return ok;
     }
+    bool system() {
+        SwfMovie *m = ui.movie("exported/quest_journal.gfx");
+        if (!m) return false;
+        system_locks = true;
+        const std::string root = "QuestJournalFader.Menu_mc.";
+        const std::string page = root + "SystemFader.Page_mc.";
+        const std::map<std::string, u32> frames = {{"QuestJournalFader",19}, {"SystemFader",8},
+            {"SaveLoadPanel",10}, {"SettingsPanel",10}, {"OptionsListsPanel",10}};
+        art(*m, "sys_chrome", root + "#1", frames);
+        art(*m, "sys_divider", page + "SystemDivider", frames);
+        art(*m, "sys_bottom", root + "BottomBar", frames, {"DateText","ButtonRect","LevelMeterRect"});
+        text(*m, "text_sys_date", root + "BottomBar.DateText", frames, "$EverywhereMediumFont");
+        for (const auto &tab : {"QuestsTab", "StatsTab", "SystemTab"}) {
+            std::string name = "text_sys_" + std::string(tab);
+            text(*m, name.c_str(), root + tab + ".textField", frames, "$EverywhereMediumFont");
+        }
+        for (int i = 0; i < 13; i++) {
+            std::string name = "text_sys_cat" + std::to_string(i);
+            text(*m, name.c_str(), page + "CategoryList_mc.List_mc.Entry" + std::to_string(i) + ".textField",
+                 frames, "$EverywhereMediumFont");
+        }
+        for (int i = 0; i < 4; i++) {
+            std::string path = page + "SaveLoadPanel.List_mc.Entry" + std::to_string(i) + ".textField";
+            std::string name = "text_sys_slot" + std::to_string(i);
+            auto f = frames;
+            f["Entry" + std::to_string(i)] = 1; // Selected row's white font/colour; dim unselected at runtime.
+            text(*m, name.c_str(), path, f);
+        }
+        for (int i = 0; i < 6; i++) {
+            std::string path = page + "OptionsListsPanel.OptionsLists.List_mc.Entry" + std::to_string(i) + ".textField";
+            std::string name = "text_sys_setting" + std::to_string(i);
+            auto f = frames;
+            f["Entry" + std::to_string(i)] = 1;
+            text(*m, name.c_str(), path, f);
+            name = "text_sys_value" + std::to_string(i);
+            path = page + "OptionsListsPanel.OptionsLists.List_mc.Entry" + std::to_string(i) + ".optionStepper.textField";
+            text(*m, name.c_str(), path, f, "$EverywhereBoldFont");
+        }
+        text(*m, "text_sys_info", page + "SaveLoadPanel.PlayerInfoText.textField", frames);
+        text(*m, "text_sys_playtime", page + "SaveLoadPanel.PlayerInfoText.PlayTimeText", frames);
+        text(*m, "text_sys_savedate", page + "SaveLoadPanel.PlayerInfoText.DateText", frames);
+        text(*m, "text_sys_hint", page + "ErrorText", frames, "$EverywhereMediumFont");
+        for (int row : {0,3}) {
+            std::string name = "sys_step" + std::to_string(row);
+            art(*m, name.c_str(), page + "OptionsListsPanel.OptionsLists.List_mc.Entry" + std::to_string(row) + ".optionStepper",
+                frames, {"textField"});
+        }
+        for (int row : {1,2}) for (int state = 0; state < 2; state++) {
+            std::string name = "sys_check" + std::to_string(row) + "_" + std::to_string(state);
+            art(*m, name.c_str(), page + "OptionsListsPanel.OptionsLists.List_mc.Entry" + std::to_string(row) + ".checkBox",
+                frames, {}, state);
+        }
+        system_locks = false;
+        return ok;
+    }
     int write(const char *out, const char *preview) {
         if (!ok) return 1;
         std::vector<BakedFont> fonts;
@@ -112,6 +182,6 @@ struct MenuBake {
 int cmd_bake_menus(Interface &ui, const char *out, const char *preview) {
     g_translate = &ui.translate;
     MenuBake b{ui};
-    if (!b.title()) return 1;
+    if (!b.title() || !b.system()) return 1;
     return b.write(out, preview);
 }

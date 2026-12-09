@@ -551,6 +551,67 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
         ui_menu_title(o, k_title, T_COUNT, U.m[OSK_UI_TITLE].sel, enabled);
         return 1;
     }
+    if ((U.screen == OSK_UI_PAUSE || U.screen == OSK_UI_SAVE || U.screen == OSK_UI_LOAD ||
+         U.screen == OSK_UI_SETTINGS) && osk_hud_view_sprite(v, "sys_chrome") &&
+         osk_hud_view_sprite(v, "text_sys_cat6") && osk_hud_view_sprite(v, "text_sys_setting5")) {
+        char date[32];
+        fmt_clock(date, sizeof date, c->hour, c->day);
+        if (U.root == OSK_UI_TITLE) osk_hud_rect(o, 0, 0, 960, 544, 0xff000000u);
+        ui_menu_system(o, date);
+        if (U.screen == OSK_UI_PAUSE) {
+            ui_menu_system_categories(o, k_pause, P_COUNT, U.m[OSK_UI_PAUSE].sel);
+        } else if (U.screen == OSK_UI_SAVE || U.screen == OSK_UI_LOAD) {
+            int load = U.screen == OSK_UI_LOAD;
+            const char *category[1] = {load ? "LOAD" : "SAVE"};
+            ui_menu_system_categories(o, category, 1, 0);
+            int selected = U.m[U.screen].sel;
+            for (int row = 0; row < slot_rows(load); row++) {
+                int slot = row_slot(load, row);
+                const OskSaveSlotInfo *si = osk_save_io_slot(slot);
+                char label[64], anchor[32];
+                if (slot == OSK_SAVE_SLOT_QUICK) snprintf(label, sizeof label, "QUICKSAVE");
+                else snprintf(label, sizeof label, "SAVE %d", slot);
+                if (!si || (!si->valid && !si->corrupt)) strncat(label, "  EMPTY", sizeof label - strlen(label) - 1);
+                else if (si->corrupt) strncat(label, "  CORRUPT", sizeof label - strlen(label) - 1);
+                snprintf(anchor, sizeof anchor, "text_sys_slot%d", row);
+                ui_menu_anchor(o, anchor, load && (!si || !si->valid) ? .25f : row == selected ? 1.f : .3f, label);
+            }
+            int slot = row_slot(load, selected);
+            const OskSaveSlotInfo *si = osk_save_io_slot(slot);
+            if (si && si->valid) {
+                char label[48], play[24], savedate[32];
+                osk_ui_sanitize(label, sizeof label, si->hdr.label);
+                fmt_playtime(play, sizeof play, si->hdr.playtime_ms);
+                fmt_clock(savedate, sizeof savedate, si->hdr.game_hour, si->hdr.game_day);
+                ui_menu_anchor(o, "text_sys_info", 1.f, label);
+                ui_menu_anchor(o, "text_sys_playtime", 1.f, play);
+                ui_menu_anchor(o, "text_sys_savedate", 1.f, savedate);
+            }
+            ui_menu_anchor(o, "text_sys_hint", 1.f, c->io_busy ? "WORKING..." :
+                !load && U.confirm_slot == slot ? "Overwrite this save? Press Cross again." : "Cross: Select     Circle: Back");
+        } else {
+            const char *category[1] = {"SETTINGS"};
+            ui_menu_system_categories(o, category, 1, 0);
+            const char *labels[S_COUNT] = {"TIME SCALE", "DEBUG HUD", "INVERT LOOK Y", "MUSIC VOLUME", "CHARACTER", "BACK"};
+            for (int row = 0; row < S_COUNT; row++) {
+                char anchor[32]; snprintf(anchor, sizeof anchor, "text_sys_setting%d", row);
+                f32 alpha = row == U.m[OSK_UI_SETTINGS].sel ? 1.f : .45f;
+                ui_menu_anchor(o, anchor, alpha, labels[row]);
+                if (row == S_TIMESCALE || row == S_MUSIC) {
+                    char value[24];
+                    if (row == S_TIMESCALE) snprintf(value, sizeof value, "%.0f", (double)U.settings.timescale);
+                    else snprintf(value, sizeof value, "%d%%", (int)lroundf(U.settings.music_volume * 100.f));
+                    snprintf(anchor, sizeof anchor, "sys_step%d", row); ui_menu_sprite(o, anchor);
+                    snprintf(anchor, sizeof anchor, "text_sys_value%d", row); ui_menu_anchor(o, anchor, alpha, value);
+                } else if (row == S_HUD || row == S_INVERT) {
+                    int on = row == S_HUD ? U.settings.hud : U.settings.invert_y;
+                    snprintf(anchor, sizeof anchor, "sys_check%d_%d", row, on != 0); ui_menu_sprite(o, anchor);
+                }
+            }
+            ui_menu_anchor(o, "text_sys_hint", 1.f, "Left / Right: Change     Cross: Select     Circle: Back");
+        }
+        return 1;
+    }
     return 0;
 }
 

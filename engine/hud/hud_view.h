@@ -36,6 +36,9 @@ void osk_hud_view_text(const OskHudView *v, OskHudList *o, f32 px, f32 x, f32 y,
  * the box width when `wrap` (lines below each other at the font's line height). Returns the lines drawn. */
 int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, u32 rgba, f32 alpha, int wrap,
                         const char *s);
+/* Same anchor with an explicit OSKU font name (menus combine several movies/font families). */
+int osk_hud_view_anchor_font(const OskHudView *v, OskHudList *o, const char *anchor, const char *font,
+                              u32 rgba, f32 alpha, int wrap, const char *s);
 void osk_hud_rect(OskHudList *o, f32 x, f32 y, f32 w, f32 h, u32 rgba);
 
 #ifdef __cplusplus

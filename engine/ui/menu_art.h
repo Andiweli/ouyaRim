@@ -15,6 +15,8 @@ int osk_ui_build_art(OskHudList *out, const OskUiContext *ctx);
 const OskHudView *ui_menu_art(void);
 void ui_menu_sprite(OskHudList *o, const char *name);
 void ui_menu_anchor(OskHudList *o, const char *name, f32 alpha, const char *text);
+void ui_menu_system(OskHudList *o, const char *date);
+void ui_menu_system_categories(OskHudList *o, const char *const *labels, int count, int selected);
 void ui_menu_title(OskHudList *o, const char *const *labels, int count, int selected, const int *enabled);
 #ifdef __cplusplus
 }

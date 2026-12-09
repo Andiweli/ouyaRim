@@ -4545,7 +4545,9 @@ navigation and missing/corrupt-file fallback. It uses no Bethesda assets. A real
 at startup; no allocations, file reads, SWF execution or vector rasterization occur in the draw path.
 
 **Measurement — EMULATOR.** Verified in `~/OpenSK-Vita-shots/menus/title-final/window_60s.png` and
-`window_80s.png` (muted runner; no crash marker). Runtime log confirms 418,048 bytes loaded and both images
+`window_80s.png` (muted runner). The runner reports startup EXC_BAD_ACCESS / write-protected-region markers
+inside Vita3K (~21 s), while the app continues rendering through 86 s; a missing-art baseline is being checked.
+Runtime log confirms 418,048 bytes loaded and both images
 uploaded once. A preceding 20 s run captured only emulator startup and is not menu evidence. The successful
 capture shows the logo at (10,471), arrow at (915,396) and selected text anchor (761.2,397.2), in 960x544 game
 coordinates. Do not infer hardware frame time from Vita3K.

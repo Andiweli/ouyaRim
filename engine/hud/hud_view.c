@@ -66,10 +66,11 @@ void osk_hud_view_sprite_at(const OskHudView *v, OskHudList *o, const OskHudSpri
     quad(v, o, s->image, s->x + dx, s->y + dy, s->w, s->h, s->u, s->v, s->w, s->h, rgba);
 }
 
-static const OskHudFont *font(const OskHudView *v, f32 px) {
+static const OskHudFont *font(const OskHudView *v, f32 px, const char *name) {
     const OskHudFont *best = NULL;
     f32 bd = 1e9f;
     for (u32 i = 0; v->hdr && i < v->hdr->font_count; i++) {
+        if (name && strncmp(v->fonts[i].name, name, OSK_HUD_NAME_LEN)) continue;
         f32 d = fabsf((f32)v->fonts[i].size_px - px);
         if (d < bd) bd = d, best = &v->fonts[i];
     }
@@ -114,7 +115,7 @@ static f32 width_n(const OskHudView *v, const OskHudFont *f, const char *s, u32 
 }
 
 f32 osk_hud_view_text_width(const OskHudView *v, f32 px, const char *s) {
-    const OskHudFont *f = font(v, px);
+    const OskHudFont *f = font(v, px, NULL);
     return f && s ? width_n(v, f, s, 0xFFFFFFFFu, 0, 0) : 0.f;
 }
 
@@ -136,7 +137,7 @@ static void line(const OskHudView *v, OskHudList *o, const OskHudFont *f, f32 x,
 }
 
 void osk_hud_view_text(const OskHudView *v, OskHudList *o, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s) {
-    const OskHudFont *f = font(v, px);
+    const OskHudFont *f = font(v, px, NULL);
     if (f && s && *s) line(v, o, f, x, y, w, align, rgba, s, (u32)strlen(s), 0, 0);
 }
 
@@ -146,11 +147,11 @@ static u32 mul_alpha(u32 rgba, f32 a) {
     return (rgba & 0x00FFFFFFu) | ((u32)((f32)(rgba >> 24) * a + 0.5f) << 24);
 }
 
-int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, u32 rgba, f32 alpha, int wrap,
+int osk_hud_view_anchor_font(const OskHudView *v, OskHudList *o, const char *anchor, const char *name, u32 rgba, f32 alpha, int wrap,
                         const char *s) {
     const OskHudSprite *a = osk_hud_view_sprite(v, anchor);
     if (!a || !s || !*s) return 0;
-    const OskHudFont *f = font(v, a->aux[2]);
+    const OskHudFont *f = font(v, a->aux[2], name);
     if (!f) return 0;
     u32 col;
     memcpy(&col, &a->fill_x0, 4);
@@ -179,6 +180,11 @@ int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, 
         y += f->line_height;
     }
     return lines;
+}
+
+int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, u32 rgba, f32 alpha, int wrap,
+                        const char *s) {
+    return osk_hud_view_anchor_font(v, o, anchor, NULL, rgba, alpha, wrap, s);
 }
 
 void osk_hud_rect(OskHudList *o, f32 x, f32 y, f32 w, f32 h, u32 rgba) {
