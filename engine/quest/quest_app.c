@@ -373,6 +373,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     if (G.ai) {
         qc.tables.pkai = ai_table(OSK_FOURCC('P', 'K', 'A', 'I'));
         qc.tables.aicn = ai_table(OSK_FOURCC('A', 'I', 'C', 'N'));
+        qc.tables.furn = ai_table(OSK_FOURCC('F', 'U', 'R', 'N')); /* T-QUEST8: optional */
         qc.tables.aist = ai_table(OSK_FOURCC('A', 'I', 'S', 'T')); /* T-QUEST8: optional */
         qc.tables.qapk = ai_table(OSK_FOURCC('Q', 'A', 'P', 'K'));
         qc.tables.scap = ai_table(OSK_FOURCC('S', 'C', 'A', 'P'));

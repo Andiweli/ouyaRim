@@ -591,6 +591,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         }
     }
 
+    // ---- FURN: furniture base forms (T-QUEST8: OnSit; records.osk 'FDIR' has no FURN) ----
+    TableBuilder furn(OSK_FOURCC('F', 'U', 'R', 'N'), 4);
+    for (u32 f : furn_forms) { u32 one = 1; furn.add(f, one); }
+
     // ---- references: TRIG, DOOR, AREF ----
     std::unordered_map<u32, RefInfo> rinfo;  // lazily filled for refs we need
     struct Pending { const Record *r; };
@@ -757,6 +761,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(door.payload("quest_ai:DOOR"));
     R.payloads.push_back(aref.payload("quest_ai:AREF"));
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
+    R.payloads.push_back(furn.payload("quest_ai:FURN"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     R.payloads.push_back(idlc.payload("quest_ai:IDLC"));
     R.counts["PKAI"] = (int)pkai.rows.size();
@@ -778,7 +783,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
                  "missing in the chain; index 255 = unused slot not counted), %u conditions in AICN\n", pkai.rows.size(), no_tree, leaves_total, inputs_total,
             missing_inputs, ncond);
-    appendf(rep, "  AIST %zu condition strings, %d force greet wait / trigger locations\n", str_of.size(), greet_locs);
+    appendf(rep, "  AIST %zu condition strings, %d force greet wait / trigger locations; FURN %zu furniture bases\n", str_of.size(), greet_locs, furn.rows.size());
     static const char *kProc[] = {"none", "Travel", "Escort", "Follow", "FollowTo", "Patrol", "Wander", "Sandbox", "Sit",
                                   "Sleep", "Eat", "UseIdleMarker", "Activate", "Acquire", "HoldPosition", "Wait", "Guard",
                                   "ForceGreet", "Say", "UseWeapon", "UseMagic", "Shout", "Flee", "Find", "KeepAnEyeOn",

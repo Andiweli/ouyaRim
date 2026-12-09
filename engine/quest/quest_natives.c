@@ -870,7 +870,52 @@ static int a_stop_combat(OskScriptCall *c, void *u) {
     if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0);
     return done(c);
 }
-static int a_sit_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); }
+/* T-QUEST8: 3 = sitting, of the player (seat of osk_quest_activate) */
+static int a_sit_state(OskScriptCall *c, void *u) { return ret_i(c, sref(QS(u), c) == OSK_PLAYER_REF && QS(u)->player_seat ? 3 : 0); }
+/* T-QUEST8: Register / UnregisterForSleep (OnSleepStart / OnSleepStop: osk_quest_sleep). Kept in the value table, so saved. */
+static int n_reg_sleep(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 form = self_form(c), aux = c->self.aux;
+    u32 *slot = NULL;
+    for (u32 i = 0; form && i < OSK_Q_SLEEP_REG; i++) {
+        u32 *f = osk_q_kv(qs, KV_SLEEP, i, 0, 0), *a = osk_q_kv(qs, KV_SLEEP, i, 1, 0);
+        if (f && *f == form && a && *a == aux) return done(c); /* registered */
+        if (!slot && !(f && *f)) {
+            slot = osk_q_kv(qs, KV_SLEEP, i, 0, 1);
+            a = osk_q_kv(qs, KV_SLEEP, i, 1, 1);
+            if (!slot || !a) return done(c);
+            *slot = form; /* a later slot of the same object stays: both removed by unregister */
+            *a = aux;
+            return done(c);
+        }
+    }
+    return done(c);
+}
+static int n_unreg_sleep(OskScriptCall *c, void *u) {
+    for (u32 i = 0; i < OSK_Q_SLEEP_REG; i++) {
+        u32 *f = osk_q_kv(QS(u), KV_SLEEP, i, 0, 0), *a = osk_q_kv(QS(u), KV_SLEEP, i, 1, 0);
+        if (f && a && *f == self_form(c) && *a == c->self.aux) *f = 0;
+    }
+    return done(c);
+}
+/* T-QUEST8: the player sleeps. OnSleepStart(start, desired end) now, the hours pass, OnSleepStop(interrupted) in the
+ * next update (the start handlers run in between). */
+f32 osk_quest_sleep(OskQuestSys *qs, f32 hours) {
+    if (hours <= 0.f) return 0.f;
+    osk_quest_sleep_event(qs, 1, (f32)qs->game_days, (f32)(qs->game_days + hours / 24.0));
+    qs->sleep_stop = 2;
+    return osk_quest_wait(qs, hours);
+}
+void osk_quest_sleep_event(OskQuestSys *qs, int start, f32 a0, f32 a1) {
+    OskScriptValue v[2] = {osk_script_float(a0), osk_script_float(a1)}, no = osk_script_bool(0);
+    const u32 name = osk_script_name(qs->vm, start ? "onsleepstart" : "onsleepstop");
+    if (name == OSK_SCR_NONE) return;
+    for (u32 i = 0; i < OSK_Q_SLEEP_REG; i++) {
+        const u32 *f = osk_q_kv(qs, KV_SLEEP, i, 0, 0), *a = osk_q_kv(qs, KV_SLEEP, i, 1, 0);
+        if (!f || !*f || !a) continue;
+        osk_script_send_event(qs->vm, osk_script_obj(*f, (u16)*a), name, start ? v : &no, start ? 2 : 1);
+    }
+}
 /* T-QUEST2: IsInCombat / GetCombatState from the combat target above (0 none, 1 in combat) */
 static int a_in_combat(OskScriptCall *c, void *u) {
     const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
@@ -1324,6 +1369,9 @@ static const NativeDef kNatives[] = {
     {"Actor", "IsInCombat", a_in_combat}, {"Actor", "GetCombatState", a_combat_state}, {"Actor", "HasLOS", a_has_los},
     {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
     {"Actor", "SetVehicle", a_set_vehicle}, {"ObjectReference", "TetherToHorse", r_tether}, {"Actor", "GetSitState", a_sit_state},
+    {"Form", "RegisterForSleep", n_reg_sleep}, {"Form", "UnregisterForSleep", n_unreg_sleep},
+    {"Alias", "RegisterForSleep", n_reg_sleep}, {"Alias", "UnregisterForSleep", n_unreg_sleep},
+    {"ActiveMagicEffect", "RegisterForSleep", n_reg_sleep}, {"ActiveMagicEffect", "UnregisterForSleep", n_unreg_sleep},
     {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},
     {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},

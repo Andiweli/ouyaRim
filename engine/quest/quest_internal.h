@@ -52,7 +52,9 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */,
        KV_BASEFLAG /* T-QUEST7: (NPC_, 0) = OSK_Q_BF_* bits set by ActorBase.SetEssential / SetProtected / SetInvulnerable */,
        KV_BLEED /* T-QUEST7: (actor, 0) = fx_clock second its bleedout ends (osk_quest_actor_bleedout) */,
-       KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */ };
+       KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */,
+       KV_SLEEP /* T-QUEST8: (i, 0) / (i, 1), i < OSK_Q_SLEEP_REG: script object registered for sleep (form / alias part) */ };
+#define OSK_Q_SLEEP_REG 16
 #define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
 /* Q2 scenes */
@@ -296,6 +298,9 @@ struct OskQuestSys {
     f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_onlocchange, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
+    u32 n_onsit, n_ongetup; /* T-QUEST8 */
+    u8 sleep_stop; /* updates until OnSleepStop is sent (osk_quest_sleep) */
+    u32 player_seat; f32 player_seat_pos[3]; /* furniture the player uses, where they were then (T-QUEST8) */
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
     u8 player_ai_driven, race_menu_open, camera, pad_ai;

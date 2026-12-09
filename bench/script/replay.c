@@ -1584,6 +1584,15 @@ static u32 bot_find_holder(OskQuestSys *qs, u32 quest, u32 item, f32 pos[3]) {
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     u32 best = 0;
     f32 bd = 0.f;
+    for (u32 i = 0; i < h->count; i++) { /* a reference of it in a container / on a body (a script put it there) */
+        const u32 cont = rows[i].base == item ? osk_q_ref_container(qs, keys[i]) : 0;
+        u32 w = 0, c = 0;
+        f32 p[3];
+        if (!cont || cont == OSK_PLAYER_REF || !bot_can_loot(qs, cont) || !osk_quest_ref_position(qs, cont, p, &w, &c)) continue;
+        f32 d = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c) ? bot_d2(p, g_bot.pos) : 1e9f;
+        if (!best || d < bd) { best = cont; bd = d; memcpy(pos, p, 12); }
+    }
+    if (best) return best;
     for (u32 i = 0; i < qs->nactor_rows; i++) {
         const u32 r = qs->actor_rows[i], actor = keys[r];
         const OskRecNpc *n = osk_q_npc_part(qs, rows[r].base, 0x100u /* use inventory */);
@@ -1684,6 +1693,24 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                      best_how == 1 ? "walk into" : best_how == 2 ? "activate" : best_how == 3 ? "take" : best_how == 5 ? "kill" : best_how == 6 ? "loot" : "visit");
             return best;
         }
+    }
+    /* T-QUEST8: furniture the quest names (the chair Kodlak wants the player to sit in): use it where the bot is */
+    const OskRecQuestAlias *qa = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, qs->qrows[qi].aliases, 16);
+    for (u32 i = 0; osk_quest_is_running(qs, q) && i < qs->qrows[qi].aliases.count; i++) {
+        const u32 ref = qs->alias_fill[qs->qrows[qi].aliases.first + i];
+        f32 p[3];
+        u32 w = 0, c = 0, seen = 0;
+        if (!ref || !a_kind_ref(qa[i].kind) || !osk_quest_is_furniture(qs, ref)) continue;
+        for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
+        if (seen || osk_quest_ref_disabled(qs, ref) || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
+        g_bot.act_ref = ref;
+        g_bot.act_how = 2;
+        g_bot.act_t = 0.f;
+        g_bot.act_item = 0;
+        memcpy(g_bot.act_pos, p, 12);
+        if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
+        OSK_LOGI("replay bot: %s names furniture %08x: going to use it", osk_quest_edid(qs, q), (unsigned)ref);
+        return ref;
     }
     return 0;
 }
@@ -2205,11 +2232,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         } else if (still >= rc->stall_frames && rc->bot && g_walk_all && !osk_dialogue_active() && g_bot.waits < 4) {
             /* T-QUEST8: nothing to do now: the player waits six hours (up to a day in one stage): people move with
              * their day ("The Underforge. Tonight.") */
-            osk_quest_wait(qs, 6.f);
+            const int sleeps = g_bot.waits & 1; /* every second time in a bed */
+            if (sleeps) osk_quest_sleep(qs, 6.f);
+            else osk_quest_wait(qs, 6.f);
             g_bot.waits++;
             g_bot.napp = 0;
             res->waits++;
-            OSK_LOGI("replay bot: waits 6 game hours (%.1f o'clock now)", fmod(qs->game_days * 24.0, 24.0));
+            OSK_LOGI("replay bot: %s 6 game hours (%.1f o'clock now)", sleeps ? "sleeps" : "waits", fmod(qs->game_days * 24.0, 24.0));
             still = 0;
         } else if (still >= rc->stall_frames && !osk_dialogue_active() && prestart && (wq != tq || ++prestart_idle < 2)) {
             /* T-QUEST8: nothing is forced to get the next quest started: the next quest that may start it, then (below) tq itself */

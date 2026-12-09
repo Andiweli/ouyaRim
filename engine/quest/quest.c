@@ -503,6 +503,7 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
     qs->fx_clock += dt; /* T-QUEST6: real seconds (recent magic effects) */
     if (qs->nstop_clear) stop_clear_step(qs, dt);
+    if (qs->sleep_stop && !--qs->sleep_stop) osk_quest_sleep_event(qs, 0, 0.f, 0.f);
     osk_quest_scenes_update(qs, dt);
     u64 t1 = osk_time_us();
     qs->start_left_us = (s32)qs->cfg.start_slice_us; /* T-QSPIKE: start work allowed in this update period */

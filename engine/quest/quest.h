@@ -35,6 +35,7 @@ typedef struct OskQuestTables {
      * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
      * actions do not block, as before). */
     const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
+    const void *furn; /* T-QUEST8: furniture base forms (optional) */
     const void *aist; /* T-QUEST8: strings of the package conditions (optional) */
     const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
     /* T-QUEST3: form lists (records.osk 'FLST', optional: without it list tests fail and lists filter nothing) */
@@ -194,6 +195,10 @@ u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy
  * timers (RegisterForSingleUpdateGameTime) fire at the next update. With a game-driven clock (sync_clock) the game
  * moves its own clock instead and this only returns the hours. */
 f32 osk_quest_wait(OskQuestSys *qs, f32 hours);
+/* T-QUEST8: the player sleeps: OnSleepStart / OnSleepStop of the scripts registered for sleep (Form.RegisterForSleep), and the
+ * hours pass (osk_quest_wait; with an external clock the caller moves that clock). */
+f32 osk_quest_sleep(OskQuestSys *qs, f32 hours);
+void osk_quest_sleep_event(OskQuestSys *qs, int start, f32 a0, f32 a1);
 /* Hours of game time until the earliest pending game-time script timer, < 0 = none. form != 0: only timers of that
  * object's scripts (a quest: its quest scripts and alias scripts). */
 f32 osk_quest_next_game_timer_hours(const OskQuestSys *qs, u32 form);
@@ -467,6 +472,7 @@ void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
  * the alias scripts holding it; blocked activation is reported (returns 0). */
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
+int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
  * and where it leads. */

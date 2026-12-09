@@ -1835,7 +1835,9 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
 }
 
 static void fx_scripts_step(OskQuestSys *qs);
+static void player_seat_step(OskQuestSys *qs);
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
+    player_seat_step(qs);
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
     if (qs->nfx_scripted) fx_scripts_step(qs);
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
@@ -2312,7 +2314,39 @@ void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
     qs->nxact = w;
 }
 
+int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref) {
+    const u32 base = qs->t.furn && ref ? osk_q_ref_base(qs, ref) : 0;
+    return base && osk_rec_find(qs->t.furn, base) != NULL;
+}
+/* T-QUEST8: the player leaves the furniture: OnGetUp */
+static void player_get_up(OskQuestSys *qs) {
+    const u32 seat = qs->player_seat;
+    qs->player_seat = 0;
+    OskScriptValue f = osk_script_obj(seat, 0);
+    if (seat) osk_q_ref_event(qs, OSK_PLAYER_REF, qs->n_ongetup, &f, 1);
+}
+static void player_seat_step(OskQuestSys *qs) {
+    if (qs->player_seat && dist2d(qs->player_pos, qs->player_seat_pos) > 200.f) player_get_up(qs);
+}
+
+static int activate_ref(OskQuestSys *qs, u32 target, u32 actor);
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
+    const int ok = activate_ref(qs, target, actor);
+    /* T-QUEST8: an actor that uses furniture sits (lies, leans...) in it: OnSit on its scripts and aliases (C04, MS12);
+     * the player's OnGetUp when they walk away or use it again */
+    if (!ok || !target || qs->n_onsit == OSK_SCR_NONE || !osk_quest_is_furniture(qs, target)) return ok;
+    OskScriptValue f = osk_script_obj(target, 0);
+    if (actor == OSK_PLAYER_REF) {
+        const u32 was = qs->player_seat;
+        player_get_up(qs);
+        if (was == target) return ok;
+        qs->player_seat = target;
+        memcpy(qs->player_seat_pos, qs->player_pos, 12);
+    } else if (!is_actor(qs, actor)) return ok;
+    osk_q_ref_event(qs, actor, qs->n_onsit, &f, 1);
+    return ok;
+}
+static int activate_ref(OskQuestSys *qs, u32 target, u32 actor) {
     if (!target) return 0;
     RefState *r = osk_q_ref(qs, target, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
@@ -2572,6 +2606,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     OskQuestTables *t = &qs->t;
     if (t->pkai && !tab_ok(t->pkai, OSK_FOURCC('P', 'K', 'A', 'I'), sizeof(OskRecPkai))) t->pkai = NULL;
     if (t->aicn && !tab_ok(t->aicn, OSK_FOURCC('A', 'I', 'C', 'N'), sizeof(OskRecCond))) t->aicn = NULL;
+    if (t->furn && !tab_ok(t->furn, OSK_FOURCC('F', 'U', 'R', 'N'), 4)) t->furn = NULL;
     if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;
     if (t->scap && !tab_ok(t->scap, OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList))) t->scap = NULL;
@@ -2593,6 +2628,8 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_onload = osk_script_name(qs->vm, "onload");
     qs->n_onlocchange = osk_script_name(qs->vm, "onlocationchange");
     qs->n_onopen = osk_script_name(qs->vm, "onopen");
+    qs->n_onsit = osk_script_name(qs->vm, "onsit");
+    qs->n_ongetup = osk_script_name(qs->vm, "ongetup");
     qs->n_oncellload = osk_script_name(qs->vm, "oncellload");
     qs->n_oncellattach = osk_script_name(qs->vm, "oncellattach");
     qs->n_onunload = osk_script_name(qs->vm, "onunload");
