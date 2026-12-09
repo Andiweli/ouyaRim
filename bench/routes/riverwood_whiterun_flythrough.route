@@ -15,7 +15,9 @@ wp 7.55   28000  -31000   400    path  0
 wp 9.35   30000  -28000  -1100   path  0
 wp 12.5   32000  -22000  -2600   path  0
 wp 16.45  34320  -14425  -4000   path  0
-wp 18.9   30000  -12000  -3600   path  0
-wp 21.15  26000  -10000  -3000   path  0
-wp 23.3   22000   -8500  -3000   path  0
-wp 24.9   19000   -7500  -3000   path  0
+# 2026-12-10: ended inside Tamriel's hollow copy of Whiterun (no player can go there: open ground seams, no Dragonsreach in
+# view); now stops outside the south wall, facing the city.
+wp 18.9   30000  -14200   -3600   path  0
+wp 21.15  27000  -14600   -3000   path  0
+wp 23.3   24200  -14300   -3000   330   0
+wp 24.9   22000  -14000   -3000   10    0
