@@ -812,7 +812,12 @@ static void stats_of(u32 col, f32 *scratch, Stats *s) {
     for (u32 i = 0; i < k01; i++) b += scratch[n - 1 - i];
     s->low1 = (f32)(a / k1);
     s->low01 = (f32)(b / k01);
-    for (u32 i = 0; i < n; i++) s->hitches += scratch[i] > 1.5f * s->p50;
+    /* paced profiles (m2 alternates 16.7 / 33.4 ms flips): the median lands on either flip length, so 1.5 x median
+     * counted every 33.4 ms flip as a hitch on some routes (m2 bridge: 300-599 "hitches" with pair_late 0-1). Frame
+     * columns use 1.5 x max(median, profile budget); m1 is unchanged (median 33.37 >= budget 33.3). */
+    f32 base = s->p50;
+    if (col == C_FRAME_MS && s_quality.budget_ms > base) base = s_quality.budget_ms;
+    for (u32 i = 0; i < n; i++) s->hitches += scratch[i] > 1.5f * base;
 }
 
 /* T-P3: "hitch_attribution" summary block.
@@ -864,7 +869,8 @@ static void write_hitch_attribution(FILE *f, f32 *scratch) {
         p95 = scratch[(m * 95 + 99) / 100 - 1];
         p99 = scratch[(m * 99 + 99) / 100 - 1];
         mx = scratch[m - 1];
-        for (u32 i = 0; i < m; i++) h += scratch[i] > 1.5f * p50;
+        f32 hb = p50 > s_quality.budget_ms ? p50 : s_quality.budget_ms; /* see stats_of */
+        for (u32 i = 0; i < m; i++) h += scratch[i] > 1.5f * hb;
     }
     fprintf(f, "  \"hitch_attribution\": {\n    \"window_unsampled\": {\"frames\": %u, \"avg_ms\": %.3f, \"p50_ms\": %.3f, "
                "\"p95_ms\": %.3f, \"p99_ms\": %.3f, \"max_ms\": %.3f, \"hitches\": %u},\n",
@@ -873,6 +879,7 @@ static void write_hitch_attribution(FILE *f, f32 *scratch) {
     for (u32 i = 0; i < n; i++) scratch[i] = R.rows[(size_t)i * C_COUNT + C_FRAME_MS];
     qsort(scratch, n, sizeof *scratch, cmp_f32);
     f32 med = (n & 1) ? scratch[n / 2] : 0.5f * (scratch[n / 2 - 1] + scratch[n / 2]);
+    if (s_quality.budget_ms > med) med = s_quality.budget_ms; /* see stats_of */
     enum { H_SAMPLE, H_SYNC_IO, H_LOG, H_CPU, H_STALL, H_WAIT, H_OTHER, H_N };
     static const char *const hn[H_N] = {"gpu_sample", "sync_io", "log_write", "cpu_sim", "gxm_stall", "gpu_wait", "other"};
     u32 cls[H_N] = {0};
