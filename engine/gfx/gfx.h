@@ -120,6 +120,10 @@ typedef struct OskGfxExtraStats {
     /* T-FXANIM */
     u32 matanim_evals;       /* animated material blocks evaluated this frame (one per drawn animated submesh) */
     u32 matanim_live;        /* animated submeshes of live meshes (material animation slots in use) */
+    u32 at_depth_draws;      /* T-ALPHA: alpha-test depth pre-pass draws (instanced runs count once) */
+    u32 at_colour_draws;     /* T-ALPHA: their EQUAL colour-pass repeats */
+    u32 nm_far_draws;        /* T-ALPHA: normal-mapped draws given the per-vertex lit twin (normal-map program LOD) */
+    u32 at_solid_draws;      /* T-ALPHA: alpha-tested draws drawn opaque (OSK_MAT_AT_SOLID, osk_gfx_set_at_solid) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -248,6 +252,27 @@ void osk_gfx_set_governor(int on);
  * attributes, *_inst_v twins). Default on, 256 triangles; ux0:data/opensk/gfx_inst.txt = "0" turns it off for the
  * whole run, "N" sets max_tris. osk_gfx_set_instancing(0) suspends it (gpu_matrix inst_off), 1 resumes. */
 void osk_gfx_set_instancing(int on);
+/* T-ALPHA (alpha-tested fragment cost, TASK_GRAPH T-ALPHA, INTERFACES.md "T-ALPHA"). Run defaults come from switch
+ * files in ux0:data/opensk/ (absent = off); the setters change the live value (gpu_matrix variants) and
+ * osk_gfx_talpha_defaults() restores the run defaults.
+ * - alpha-test depth pre-pass (gfx_at_prepass.txt "1" late / "2" early): the alpha-test pass is drawn twice, first
+ *   with a depth-only discard program (at_depth_f, colour mask NONE), then with the opaque twin (lit_f, no discard) at
+ *   depth EQUAL without depth writes. Same image. Late: the depth pass follows the opaque + terrain passes (foliage
+ *   layers hidden behind nearer foliage are no longer lit). Early: the depth pass is the first thing drawn, so opaque and
+ *   terrain fragments behind solid foliage are removed by HSR instead of being shaded when punch-through flushes them.
+ * - alpha-test front-to-back bands (gfx_at_order.txt "1"): the alpha-test pass is sorted by 16 log2 distance bands first
+ *   (then program / texture / material as before), so nearer foliage fills depth before farther foliage is shaded.
+ * - normal-map program LOD (gfx_nm_lod.txt = N px): static normal-mapped draws whose projected bounding-sphere radius is
+ *   below N px use the per-vertex lit twin (litnm[_spec]_v -> lit_v, litnm_pl2_v -> lit_pl4_v, lit_f). */
+/* - alpha test that never discards (gfx_at_solid.txt "1" / "2"; needs atsolid.osk mounted, which marks those materials
+ *   OSK_MAT_AT_SOLID, osk/atsolid.h): such submeshes move from the alpha-test pass to the opaque pass. 1 = same vertex
+ *   program + lit_f (the alpha-test program minus the discard: same image); 2 = the material's own non-alpha-test
+ *   program (normal / specular maps restored as in Skyrim, e.g. litnm_spec_v + litnm_spec_f). */
+void osk_gfx_set_at_solid(int mode); /* 0 off, 1 same image, 2 material program */
+void osk_gfx_set_at_prepass(int mode); /* 0 off, 1 late, 2 early */
+void osk_gfx_set_at_order(int on);
+void osk_gfx_set_nm_lod(f32 px);
+void osk_gfx_talpha_defaults(void);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

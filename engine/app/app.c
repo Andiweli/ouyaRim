@@ -2762,6 +2762,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
         }
     }
+    { /* T-ALPHA: optional "alpha test never discards" material table (osk-view --atsolid-scan, osk/atsolid.h); used only
+       * as the OSK_MAT_AT_SOLID hint; the renderer's switch is osk_gfx_set_at_solid (ux0:data/opensk/gfx_at_solid.txt) */
+        char path[512];
+        snprintf(path, sizeof path, "%satsolid.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (alpha-test never-discards table)", path);
+        }
+    }
     mount("collision.osk");      /* OSKH static collision (B4) */
 
     OskStreamConfig sc;

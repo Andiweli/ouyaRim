@@ -1281,3 +1281,62 @@ named new field/flag rather than changing existing layouts.
     model (0 = unchanged).
   - `scripts/stage_vita_vmem.sh build | manifest | usb /Volumes/<vita> | wifi-list` assembles and stages the merged
     data set `~/OpenSK-Vita-data-vita2` (MANIFEST.txt: changed / slice / extra per pak).
+
+- **Alpha-tested fragment cost (T-ALPHA, 2026-12-09; additive: new optional pak `atsolid.osk`, new asset type 15, a
+  runtime-only material hint bit; shader ABI unchanged for existing programs; every switch defaults to off):**
+  - Contract `shared/include/osk/atsolid.h` (OSAS v1, optional `atsolid.osk`, one entry
+    `osk_synth_key(OSK_ASSET_ATSOLID, 0, 0, 0)`, type `OSK_ASSET_ATSOLID = 15` in pak.h): per mesh key a 32-bit mask
+    of alpha-tested materials whose alpha test can never fail (min texel alpha over each triangle's UV box +1 texel,
+    every mip, times min vertex alpha x material alpha > alpha_ref + 2/255, for the full index range and every mesh-LOD
+    range), plus the source pak entry offset/size (stale entries are ignored). Excluded: blend, effect, water, sky,
+    refraction, decal, no-zwrite, SHADER_ANIM, skinned meshes, material index >= 32.
+  - Builder: `osk-view --data DIR [--mesh-overlay meshes_lodblk.osk] --atsolid-scan OUT/atsolid.osk`
+    (tools/oskview/atsolid_scan.inc, ~2-3 s for 7,902 meshes). The table must be built from the exact meshes.osk (+
+    overlay) on the device. Branch data: `~/OpenSK-Vita-data-talpha/hw_vita2/atsolid.osk` (vita2 staging set: meshes.osk
+    357,769,737 B + td1 meshes_lodblk.osk) and `~/OpenSK-Vita-data-talpha/base/atsolid.osk` (`~/OpenSK-Vita-data`,
+    the Vita3K set): 286 meshes / 305 materials of 2,461 alpha-tested materials, 6,896 B.
+  - `shared/include/osk/mesh.h`: `OSK_MAT_AT_SOLID = 1u << 27`, a RUNTIME HINT never stored by the converter. The
+    residency layer (`engine/asset/resource.c`, `osk_res_load_atsolid()` at init; app.c mounts `atsolid.osk` when
+    present) sets it on listed materials in the payload before `mesh_create`. The residency pass stays
+    OSK_PASS_ALPHA_TEST. OskResStats: `at_solid_entries / _meshes / _materials / _stale`.
+  - Renderer (`engine/gfx/vita`): `GfxSubDraw.program_solid / program_solid_pl` = 1 + the same material's program
+    without the alpha test (e.g. `litnm_spec_v + litnm_spec_f`). 0 = none, because GfxSubDraw records from the other
+    create paths (terrain, sky, ...) are zero-filled and program 0 is the clear program. `write_vertex_default` now
+    checks `sceGxmReserveVertexDefaultUniformBuffer`: on failure it logs `draw: no vertex default uniform buffer for
+    VS + FS` (up to 4 times) and skips the writes instead of writing through NULL. `osk_gfx_set_at_solid(mode)`, run default
+    `ux0:data/opensk/gfx_at_solid.txt`:
+    - `1` same image: the submesh moves to the opaque pass with its alpha-test vertex program + `lit_f` (the
+      `gfx_program_at_split` colour twin);
+    - `2` material program: opaque pass with `program_solid[_pl]` (normal / specular maps back, as in Skyrim).
+  - Alpha-test depth pre-pass, `osk_gfx_set_at_prepass(0/1/2)`, `gfx_at_prepass.txt`: the alpha-test pass is drawn
+    twice. Phase 1 uses the depth twin (same vertex program + new `at_depth_f`, `GFX_BLEND_DEPTH_ONLY` = colour mask
+    NONE). Phase 2 uses the colour twin (`lit_f`) with `GFX_ST_DEPTH_EQUAL | NO_ZWRITE`. Mode 1 runs phase 1 after the
+    opaque + terrain passes, mode 2 before all draws. Only `lit_at_f` programs with depth writes are split; the others
+    draw normally in phase 2. An item is instanced in both phases or neither, and phase 2 reuses phase 1's instance
+    blocks. The pre-pass is off in frames with program-swap / draw-dup debug flags.
+  - Front-to-back bands for the alpha-test pass, `osk_gfx_set_at_order(0/1)`, `gfx_at_order.txt`: the key is
+    `pass(4) | band(4) | program(7) | diffuse(13) | group(12) | depth(24)`, with 16 log2 distance bands from the
+    producer's linear depth.
+  - Normal-map program LOD, `osk_gfx_set_nm_lod(px)`, `gfx_nm_lod.txt` = N px: static normal-mapped draws whose
+    projected sphere radius is below N px use the per-vertex lit twin (`gfx_program_nm_far`).
+  - `osk_gfx_talpha_defaults()` restores the switch-file values. `GFX_MAX_PROGRAMS` is now 256 (twins).
+  - Prewarm creates the split pairs and far twins (log `T-ALPHA depth/colour pairs`, `lit far twins`).
+    OskGfxExtraStats gains `at_depth_draws, at_colour_draws, nm_far_draws, at_solid_draws`. Log lines at init:
+    `T-ALPHA: alpha-test depth pre-pass ...` and `T-ALPHA: never-discarding alpha test drawn opaque ...`.
+  - Fix: gpu_matrix skip variants (E5 `SKIP_*`, e.g. `discard_off`) used to still draw instanced items of the skipped
+    category, because instanced runs bypassed the skip test. Programs with `dbg_skip & dbg` are now never
+    instancing candidates. HARDWARE matrix rows from before this fix (217be1e) under-count those categories by their
+    instanced share.
+  - gpu_matrix variants (engine/app/vita/gpu_matrix.c `k_talpha`):
+    - `at_solid_1`, `at_solid_2`;
+    - `at_prepass` (late), `at_prepass_early`, `at_f2b`, `nm_lod_32`;
+    - `talpha_all` (at_solid 2 + bands);
+    - `talpha_off`.
+    `scripts/gpu_matrix_report.py` prints them as "ms vs baseline".
+  - HOST tools: `osk-view --talpha-stats [--at-order f2b] [--atsolid FILE]` prints per pose:
+    - punch-through fragments vs scene depth and vs alpha-test-only depth, and the alpha pass rate, split into cutout
+      and never-discards;
+    - opaque pixels hidden behind solid alpha-test texels, by Vita program class;
+    - visible pixels by class;
+    - normal-mapped visible pixels by projected radius.
+  - Test: `test_asset_atsolid` (tests/asset.cmake).

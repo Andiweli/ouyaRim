@@ -147,6 +147,11 @@ typedef struct OskResStats {
     u32 upgrades_in_flight;      /* T-P5: texture upgrade reads outstanding now (<= max_upgrades_in_flight) */
     u32 budget_borrows;          /* T-WORLD total: issues admitted over their own type budget (shared_mesh_texture) */
     u32 cache_drops;             /* T-WORLD total: cached items freed by osk_res_drop_cached (world switches) */
+    /* T-ALPHA atsolid.osk */
+    u32 at_solid_entries;        /* sidecar meshes loaded (0 = no sidecar or at_solid off) */
+    u32 at_solid_meshes;         /* total mesh payloads patched */
+    u32 at_solid_materials;      /* total materials turned opaque */
+    u32 at_solid_stale;          /* total entries rejected: the mounted mesh entry differs (rebuild the sidecar) */
 } OskResStats;
 
 /* T-P5 request timeline of a mesh/terrain/texture slot (pop-in attribution). Times are the low 32 bits of
@@ -197,6 +202,9 @@ u32 osk_res_texture_first_mip(OskResTexture h); /* resident base level (0 = full
 u32 osk_res_draw_state(OskResHandle h);         /* OSK_RES_DRAW_* (ignores the draw gate setting) */
 /* (Re)loads the mip-tail sidecar from the mounted paks (osk_res_init does this once). Returns entries loaded. */
 u32 osk_res_load_tails(void);
+/* T-ALPHA: (re)loads the atsolid.osk sidecar from the mounted paks (osk_res_init does this once): listed materials get the
+ * OSK_MAT_AT_SOLID hint when their mesh payload arrives. Returns meshes loaded. */
+u32 osk_res_load_atsolid(void);
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);

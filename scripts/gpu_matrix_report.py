@@ -153,6 +153,18 @@ def report(rows, meta):
             g = get(v)
             if g is not None:
                 lines.append(f"{what}: {ms(g - base):+.2f} ms saved ({100 * (g - base) / base:+.0f}%) [{v}]")
+        # T-ALPHA: negative = the change saves GPU time against this run's baseline (run defaults)
+        for v, what in (("at_solid_1", "T-ALPHA never-discarding alpha test opaque, same image"),
+                        ("at_solid_2", "T-ALPHA never-discarding alpha test opaque, material program (normal maps)"),
+                        ("at_prepass", "T-ALPHA alpha-test depth pre-pass, late (after opaque + terrain)"),
+                        ("at_prepass_early", "T-ALPHA alpha-test depth pre-pass, early (before opaque)"),
+                        ("at_f2b", "T-ALPHA alpha-test front-to-back bands"),
+                        ("nm_lod_32", "T-ALPHA normal-map program LOD < 32 px"),
+                        ("talpha_all", "T-ALPHA at_solid 2 + bands"),
+                        ("talpha_off", "T-ALPHA all off (pre-T-ALPHA renderer)")):
+            g = get(v)
+            if g is not None:
+                lines.append(f"{what}: {ms(g - base):+.2f} ms vs baseline ({100 * (g - base) / base:+.0f}%) [{v}]")
         # T-D1 per-draw GPU cost: extra draws are in the draws column; us per extra draw
         try:
             bd = int(first(rows, pose, "baseline", "draws"))
