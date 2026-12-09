@@ -701,15 +701,32 @@ void gfx_cpuskin_selftime(void) {
             if (d < 0) d = -d;
             if (d > max_pdiff) max_pdiff = d;
         }
+    /* T-NEON2: v2 (stall-free) vs v1 (first NEON kernel) vs scalar into cached memory, and v2 into the uncached
+     * cpu_skin ring (where the frame's skinning writes go) when it is allocated; us per 1024 verts */
     u64 t0 = gfx_time_us();
     for (int it = 0; it < 32; it++) osk_cpuskin_submesh(src, dst_neon, NVERTS, &pal, 1, NULL);
     u64 dt_n = gfx_time_us() - t0;
+    u64 dt_v1 = 0, dt_u = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    t0 = gfx_time_us();
+    for (int it = 0; it < 32; it++) osk_cpuskin_submesh_v1(src, dst_neon, NVERTS, &pal, 1, NULL);
+    dt_v1 = gfx_time_us() - t0;
+#endif
+    if (g_gfx.cskin_base && g_gfx.cskin_seg_size >= NVERTS * sizeof(OskVertStaticNm)) {
+        t0 = gfx_time_us();
+        for (int it = 0; it < 32; it++) osk_cpuskin_submesh(src, (OskVertStaticNm *)g_gfx.cskin_base, NVERTS, &pal, 1, NULL);
+        dt_u = gfx_time_us() - t0;
+    }
     t0 = gfx_time_us();
     for (int it = 0; it < 32; it++) osk_cpuskin_submesh_ref(src, dst_ref, NVERTS, &pal, 1, NULL);
     u64 dt_s = gfx_time_us() - t0;
     GFX_LOGI("T-NEON cpu_skin selftime (1024 verts, 73/18/9%% 1/2/4-bone, NM): %s %.1f us (%.2f Mv/s) vs scalar %.1f us (max pos diff %d)",
              osk_cpuskin_is_neon() ? "NEON" : "scalar", (double)dt_n / 32.0,
              dt_n ? (32.0 * NVERTS) / (double)dt_n : 0.0, (double)dt_s / 32.0, max_pdiff);
+    GFX_LOGI("T-NEON2 cpu_skin selftime: v2 %.3f us/vert (cached), v2 %.3f us/vert (uncached ring), v1 %.3f us/vert, "
+             "scalar %.3f us/vert",
+             (double)dt_n / (32.0 * NVERTS), (double)dt_u / (32.0 * NVERTS), (double)dt_v1 / (32.0 * NVERTS),
+             (double)dt_s / (32.0 * NVERTS));
 }
 
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,

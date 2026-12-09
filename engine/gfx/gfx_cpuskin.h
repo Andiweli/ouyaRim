@@ -94,6 +94,14 @@ void osk_cpuskin_prep_palette_minscale(OskCpuSkinPalette *pal, const f32 *bones,
 void osk_cpuskin_submesh(const OskVertSkinned *src, OskVertStaticNm *dst, u32 vertex_count,
                          const OskCpuSkinPalette *pal, int skin_tangent, const f32 hair_tint[3]);
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* T-NEON first NEON kernel, kept only for the on-device A/B (gfx_cpuskin_selftime) and the parity test: same output
+ * as osk_cpuskin_submesh bit for bit, but it reads NEON results back on the ARM side per vertex (Cortex-A9 stalls,
+ * HARDWARE 1.68 us/vertex). */
+void osk_cpuskin_submesh_v1(const OskVertSkinned *src, OskVertStaticNm *dst, u32 vertex_count,
+                            const OskCpuSkinPalette *pal, int skin_tangent, const f32 hair_tint[3]);
+#endif
+
 /* Scalar reference implementation (always compiled, used by tests to verify NEON parity). */
 void osk_cpuskin_submesh_ref(const OskVertSkinned *src, OskVertStaticNm *dst, u32 vertex_count,
                              const OskCpuSkinPalette *pal, int skin_tangent, const f32 hair_tint[3]);
