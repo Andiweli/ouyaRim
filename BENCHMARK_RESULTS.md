@@ -3965,7 +3965,8 @@ What to read:
 
 ## 2026-12-09 — T-QUEST2: natural quest progression beyond MQ101 (HOST + EMULATOR + PREDICTED; no hardware)
 
-Branch t3/quest-natural-progression (base main 323cea4). Data: `~/OpenSK-Vita-data-helgen` (read only). "Before" = the
+Branch t3/quest-natural-progression (base main 323cea4; rebased onto main 3ebabb5 before the intro work, the chain
+re-checked after it: same counts). Data: `~/OpenSK-Vita-data-helgen` (read only). "Before" = the
 base binary (main 323cea4) on the same data and the same quest list. The replay bot (`osk-quest-replay`) acts like a
 player (walks, talks, picks dialogue answers, takes items, activates, stands in trigger volumes, waits game time). It
 never sets a stage itself. A stage it cannot reach after 240 stalled frames is forced and counted.
@@ -4142,7 +4143,64 @@ bookkeeping calls next to the real blocker.
 - What to watch on hardware: the app's `quest: updates N avg X us peak P us, over 1 ms N, over 2 ms N` shutdown line.
 
 **Measurement 4: EMULATOR (correctness only; Vita3K speed is not a measurement).**
-EMULATOR_PLACEHOLDER
+- Setup:
+  - New Game with `intro.txt` = 540 s (the app plays the intro itself);
+  - data: the helgen paks through a new ux0 folder `ux0:data/opensk_quest2/` (symlinks) and a `data_root.txt`;
+  - `scripts/vita3k_run.sh`, muted;
+  - window shots at fixed seconds.
+- run1 (branch before the intro fixes, base 323cea4):
+  - MQ101 0 → 160 in 519 s (stage 15 cart ride, 25, 37, 70, 82, 90, 100, 140, 160);
+  - no app crash;
+  - 257 "hits player" combat lines (NPCs attacking the prisoners on the cart: defect 1 below).
+  - The runner's status reads "timeout", not pass: Vita3K's own `EXC_BAD_ACCESS ... write protected region was valid`
+    lines (its page-protection handling, the same lines on every run) match the crash regex.
+- run2 (rebased cb4450a: main's hostility fix and the ride directive / quest-walk fixes):
+  - MQ101 0 → 160 in 519 s (15 at 80 s, 25, 37, 70, 82, 90, 100, 130, 160);
+  - 0 "hits player" / "engages" lines;
+  - no app crash;
+  - shots (what the user sees):
+    - 60 s: a single head and shoulders sticking out of the road beside the cart (defect 3);
+    - 120 s: camera at road level, no cart drawn under the player (defect 4);
+    - 200 s: Helgen gate;
+    - 330 s: an NPC at point-blank range in front of the camera, in the courtyard scene;
+    - 450 s and 520 s: the burning debris is flat orange and the ground has hard-edged dark blotches (defect 8).
+- run3 (seat and cart-height fixes, 150 s: the cart ride only):
+  - MQ101 0 → 15;
+  - 0 "hits player" / "engages" lines;
+  - shots at 50, 60, 75 and 125 s:
+    - riders whole and above the road (Ralof, Lokir, Ulfric; four separate prisoners on the second cart);
+    - no head in the road;
+    - riders stand (defect 11), and no cart is drawn (defect 4).
+
+**Intro playback quality (lead request: "beyond glitchy" in Vita3K).**
+- Method:
+  - HOST: `osk-sim --new-game --race-accept 5 --frames 150000 --fast` with `OSK_ACTOR_QTRACE` / `OSK_VEH_TRACE`
+    (seat vs ground per rider, SetVehicle offsets) and the actor log's new walk / snap counters;
+  - EMULATOR: run1–run3 shots;
+  - missing data checked on HOST against the converted paks (same on both, so not Vita3K).
+- Defects, each with its cause and its fix or owner:
+
+| # | What the user sees | Cause | Fix / owner |
+|---|---|---|---|
+| 1 | NPCs attack the prisoners on the cart and everywhere | AIDT aggression >= 1 counted as hostile | main 80f6943 (lead): hostility only from an enemy faction reaction or Very Aggressive. run2: 0 hits, 0 engagements |
+| 2 | Cart riders walk on the road after the cart, snap back, jitter | riders got "go to" directives toward a moving seat, re-planned every frame | fixed: the ride directive (kind 2) puts a rider on its seat every frame, heading turning with the cart |
+| 3 | A head and shoulders stick out of the road; three prisoners in one body | MQ101 MoveTo's three of the second cart's prisoners to Ralof's marker on the first cart, then SetVehicle's them to the second cart (Skyrim seats them on cart furniture markers, which the engine lacks): one point 800 units from the cart, stacked; drivers attached mid-walk 130–150 units under the cart | fixed: a rider more than 400 units from its vehicle, or on another rider's seat, takes a free seat slot of the vehicle; seat heights outside -16..64 become 0 |
+| 4 | The cart is not drawn under the riders; it stays where it started | the world module draws refs at their cell placement; a quest-moved non-actor ref (TetherToHorse cart, MoveTo / TranslateTo props) has no drawn transform | OPEN, world / renderer owner: a per-ref transform override in the draw lists (the quest already exposes `osk_quest_ref_moved`). Out of this task (rendering code) |
+| 5 | Cart, riders and player sink 100–230 units into the road on the downhill to Helgen | the cart's height was the horse's height plus a fixed offset, 400 units ahead on a 1-in-3 slope | fixed: the cart takes the height of the horse's own path at the cart's distance (48-point trail). HOST: riders within ±35 units of the ground where it was probed (before: 75–230 under) |
+| 6 | NPCs freeze short of their marks (Ralof), or slide back and forth | quest walks restarted every frame (minimum radius 32 < arrival 48), and unreachable goals were re-planned forever | fixed: arrival hysteresis (+64) and, after 2 failed attempts, placement at the goal only while unseen. HOST 150k frames: walks 163,930 → 684–698; snaps 82–91, all unseen, 0 seen |
+| 7 | Alduin is not there | no dragon animation set in the data (13 sets; 2,476 placements without skeleton / clips) | data / anim converter owner |
+| 8 | Burning planks flat bright orange; hard dark blotches on Helgen ground; no fire or smoke | rendering (material / effect shaders, decals) | gfx owner (T-M3); compare on hardware first |
+| 9 | Stockade barricade missing; two textures missing | `stockadebarricade01.nif` skipped by the converter ("no static geometry"); textures 657a52ac0ed99cb9 and 3a4f8dabf6701fe5 in no pak (not FaceGen). Same on HOST, so not Vita3K | converter owner |
+| 10 | Prisoners keep their own clothes and gear; heads don't track speakers | unbound natives used by the intro: SetOutfit, EquipItem, UnequipItem, RemoveAllItems, SetHeadTracking, Add / RemoveDependentAnimatedObjectReference, Game.SetSittingRotation, ActorBase.GetRace | quest owner, follow-up |
+| 11 | Riders stand in the cart instead of sitting | no sitting clip for a rider (standing idle) | actor / anim owner, follow-up |
+
+- HOST intro after the fixes (150k frames, new game to MQ101 160):
+  - 0 hits, 0 engagements;
+  - walks 684, snaps 82 (all unseen);
+  - quest update peaks: three runs at load average 10–13 gave 2,788 / 4,401 / 1,517 µs (1, 3 and 0 updates over 2 ms);
+    the run before the seat / trail changes gave 1,878 µs. The two changes add one SetVehicle-time loop and a 48-point
+    walk per cart per frame. The peaks move between runs, so this is load noise, not the change; the replay per-frame
+    minimum method is not available for osk-sim.
 
 **Decision.**
 - Keep:

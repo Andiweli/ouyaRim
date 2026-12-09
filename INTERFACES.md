@@ -1224,6 +1224,31 @@ named new field/flag rather than changing existing layouts.
       reject a save that contains `TIMG` (unknown section → OSK_ERR_FORMAT).
     - STRCAT fix: both operands are read as string views before any allocation (the old code could read a freed
       string when the second operand's conversion grew the string store). Test: `script_vm_test` StrNums under GC.
+  - Intro actor motion (engine/actor, engine/quest, app.c):
+    - `osk_quest_rider_seat(qs, ref, pos, &heading)`: an NPC on a vehicle (Actor.SetVehicle) gets its seat position
+      and heading, which follow the vehicle (rider heading at attach + vehicle turn).
+    - `OskActorDirective.kind 2` = ride: the actor is placed at `goal` facing `heading` every frame, in the idle pose,
+      with no path, wander, ground re-probe or face-the-player turn. New field `heading`, appended; producers
+      memset the struct. app.c `qg_directives` uses it for cart riders. Before, they walked on the ground after the
+      moving cart, re-planned every 128 units and snapped.
+    - Quest walks (kind 1):
+      - restart only beyond `radius + 64` (arrival tolerance 48 > minimum radius 32 caused a restart loop);
+      - after 2 walks to the same goal that end short of it (partial navmesh path), the actor waits and is placed
+        at the goal once it has been unseen for 1 s; never in view.
+    - `OskActorStats.snaps_hidden` / `snaps_visible` (travel goals reached by teleport, unseen / seen), in the
+      `actor: frame` log line with `quest walks`. Env `OSK_ACTOR_QTRACE` logs every 200th quest walk and, every 300
+      frames, each rider's seat against the ground under it.
+    - Seats (quest_ai.c `seat_rider`): a rider attached more than 400 units from its vehicle, or within 40 units of
+      another rider of the same vehicle, takes the first free slot of a 7-slot cart layout (vehicle frame: x ±70,
+      y -40 / -140 / -240, then 0 / -300), facing the centre line. A seat height outside -16..64 of the vehicle
+      origin becomes 0. (MQ101 moves three prisoners of the second cart to Ralof's marker on the first cart; Skyrim
+      seats them on the cart's furniture markers, which the engine does not have.)
+    - Tethered carts (TetherToHorse): the cart's height is the height of the horse's own path (a ring of 48 points
+      >= 16 units apart, per tether) at the cart's distance behind the horse, plus the tether's height offset. xy
+      still follow the rotated tether offset. Before, the cart took the horse's height and sank 100–230 units on
+      the Helgen downhill. Env `OSK_VEH_TRACE` logs SetVehicle calls and the resulting seat offsets.
+    - Not done (world / renderer owner): a quest-moved non-actor ref (the cart, MoveTo props) is still drawn at its
+      cell placement; `osk_quest_ref_moved` gives its logical transform.
   - `engine/dialogue`: a valid line in a quest's blocking branch (DLBR flag 0x2, start topic of subtype CUST)
     replaces the greeting when a conversation starts (`osk_dialogue_begin`: blocking → hello → idle).
   - Tools (HOST only):

@@ -544,7 +544,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     u32 quest = qs->qkeys[qi];
     *out = 0;
     u64 t0 = osk_time_us();
-    OskCondCtx ctx = {quest, 0, OSK_PLAYER_REF, qs->cur_event, 0};
+    OskCondCtx ctx = {quest, 0, OSK_PLAYER_REF, qs->cur_event, 0, 0};
     const OskRecQuestAliasCond *mine = (const OskRecQuestAliasCond *)sc->mine;
     if (!sc->active) {
         memset(sc, 0, sizeof *sc);

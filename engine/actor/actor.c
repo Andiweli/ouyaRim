@@ -1533,6 +1533,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
         memcpy(a->pos, a->q_goal, sizeof a->pos);
         a->heading = a->q_heading;
+        if ((G.frame % 300u) == 7 && getenv("OSK_ACTOR_QTRACE")) { /* T-QUEST2 debug: seat vs ground */
+            int gok = 0;
+            f32 gz = ground_any(col, a->pos[0], a->pos[1], a->pos[2] + 200.f, &gok);
+            OSK_LOGI("actor: ride %08x seat (%.0f %.0f %.0f) ground %.0f (%d) visible %d", (unsigned)a->ref_id, (double)a->pos[0],
+                     (double)a->pos[1], (double)a->pos[2], (double)gz, gok, a->visible);
+        }
         a->mode = MODE_IDLE;
         a->timer = 1.f;
         a->path_n = 0;

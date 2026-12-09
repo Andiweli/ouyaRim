@@ -63,6 +63,7 @@ typedef struct SceneRun {
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
 #define OSK_Q_TETHERS 8        /* ObjectReference.TetherToHorse carts */
+#define OSK_Q_TRAIL 48         /* horse path points per tether, >= 16 units apart (T-QUEST2) */
 #define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
 #define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
@@ -224,7 +225,12 @@ struct OskQuestSys {
     /* SetVehicle / TetherToHorse: offsets in the vehicle's frame at attach time (vehicle heading h0) */
     struct { u32 rider, vehicle; f32 off[3], h0, rh0; } riders[OSK_Q_RIDERS]; /* rh0: rider heading at attach (T-QUEST2) */
     u32 nriders;
-    struct { u32 cart, horse; f32 off[3], h0, heading, last[3]; } tethers[OSK_Q_TETHERS];
+    struct {
+        u32 cart, horse;
+        f32 off[3], h0, heading, last[3];
+        f32 trail[OSK_Q_TRAIL][3]; /* T-QUEST2: the horse's recent path (ring), the cart's height comes from it */
+        u32 trail_n, trail_head;
+    } tethers[OSK_Q_TETHERS];
     u32 ntethers;
     f32 player_vehicle_pos[3];
     u32 player_vehicle;

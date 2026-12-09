@@ -439,3 +439,9 @@ Measurements: BENCHMARK_RESULTS.md "T-QUEST2". Chain MQ101 → MQ102A → MQ102 
   quickstart path). MQ103 stage 100 has no setter. FavorJobsBeggars has no stages.
 - (T-QUEST2) Older builds reject a save that contains the `TIMG` section (written only while game-time timers are
   pending).
+- (T-QUEST2, intro) The prisoner carts are not drawn moving: the world module draws a ref at its cell placement, and a
+  quest-moved non-actor ref has no drawn transform (world / renderer owner). Riders now sit on seats that follow the
+  cart's logical position (seat slots, cart height from the horse's path), in the standing idle pose (no sitting clip).
+- (T-QUEST2, intro) Unbound natives the intro uses: SetOutfit, EquipItem, UnequipItem, RemoveAllItems,
+  SetHeadTracking, Add / RemoveDependentAnimatedObjectReference, Game.SetSittingRotation, ActorBase.GetRace
+  (prisoner outfits and gear, head tracking). No dragon animation set in the data, so Alduin is absent.

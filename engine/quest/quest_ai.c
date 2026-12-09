@@ -1212,6 +1212,38 @@ void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
     for (int k = 0; k < 3; k++) qs->tethers[i].off[k] = cp[k] - hp[k];
     qs->tethers[i].h0 = qs->tethers[i].heading = hh;
     memcpy(qs->tethers[i].last, hp, 12);
+    qs->tethers[i].trail_n = qs->tethers[i].trail_head = 0;
+}
+/* T-QUEST2: a rider must sit on its vehicle. Skyrim seats them on the cart's furniture markers, which the engine
+ * does not have: MQ101 moves three of the second cart's prisoners to Ralof's marker on the first cart and then
+ * SetVehicle()s them to the second, so they all shared one point 800 units away from it (one body stacked three times,
+ * half under the road). A rider more than SEAT_FAR from its vehicle, or within SEAT_NEAR of another rider of it,
+ * takes the first free seat slot of the vehicle (vehicle frame: x right, y forward) and faces the cart's centre line.
+ * A seat height outside -16..64 of the vehicle's origin (an actor caught mid-walk on the slope) becomes 0. */
+#define SEAT_FAR 400.f
+#define SEAT_NEAR 40.f
+static const f32 SEAT_SLOTS[][2] = {{-70, -40}, {70, -40}, {-70, -140}, {70, -140}, {-70, -240}, {70, -240}, {0, -300}};
+static int seat_taken(const OskQuestSys *qs, u32 self, const f32 off[3], f32 near_) {
+    for (u32 j = 0; j < qs->nriders; j++) {
+        if (j == self || qs->riders[j].vehicle != qs->riders[self].vehicle) continue;
+        f32 dx = qs->riders[j].off[0] - off[0], dy = qs->riders[j].off[1] - off[1];
+        if (dx * dx + dy * dy < near_ * near_) return 1;
+    }
+    return 0;
+}
+static void seat_rider(OskQuestSys *qs, u32 i, f32 vh) {
+    f32 *off = qs->riders[i].off;
+    if (off[2] < -16.f || off[2] > 64.f) off[2] = 0.f; /* a seat is on the cart bed, not under it (MQ101 drivers: -150) */
+    if (off[0] * off[0] + off[1] * off[1] <= SEAT_FAR * SEAT_FAR && !seat_taken(qs, i, off, SEAT_NEAR)) return;
+    f32 c = cosf(vh), s = sinf(vh);
+    for (u32 k = 0; k < sizeof SEAT_SLOTS / sizeof SEAT_SLOTS[0]; k++) {
+        f32 lx = SEAT_SLOTS[k][0], ly = SEAT_SLOTS[k][1];
+        f32 o[3] = {lx * c + ly * s, -lx * s + ly * c, 0.f}; /* Skyrim heading: 0 = +Y, clockwise */
+        if (seat_taken(qs, i, o, 60.f)) continue;
+        memcpy(off, o, 12);
+        qs->riders[i].rh0 = vh + (lx < 0.f ? 1.5707963f : lx > 0.f ? -1.5707963f : 0.f);
+        return;
+    }
 }
 void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle) {
     if (getenv("OSK_VEH_TRACE")) OSK_LOGI("VEH set %08x -> %08x", (unsigned)rider, (unsigned)vehicle);
@@ -1231,11 +1263,46 @@ void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle) {
     for (int k = 0; k < 3; k++) qs->riders[i].off[k] = rp[k] - vp[k];
     qs->riders[i].h0 = vh;
     qs->riders[i].rh0 = rh;
+    if (rider != OSK_PLAYER_REF) seat_rider(qs, i, vh);
+    if (getenv("OSK_VEH_TRACE"))
+        OSK_LOGI("VEH %08x on %08x seat offset (%.0f %.0f %.0f) heading %.2f", (unsigned)rider, (unsigned)vehicle,
+                 (double)qs->riders[i].off[0], (double)qs->riders[i].off[1], (double)qs->riders[i].off[2], (double)qs->riders[i].rh0);
     if (rider == OSK_PLAYER_REF) { qs->player_vehicle = vehicle; memcpy(qs->player_vehicle_pos, rp, 12); }
 }
 static int is_rider(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; i < qs->nriders; i++) if (qs->riders[i].rider == ref) return 1;
     return 0;
+}
+/* T-QUEST2: the cart rolls where its horse walked. Its height was the horse's height plus the tether offset, so on
+ * the Helgen road (down a slope of about 1 in 3) the cart, its riders and the player sank 100-230 units under the
+ * road 400 units behind the horse. The horse's path is kept as a ring of points; the cart takes the height of the
+ * path point as far back as the cart is from the horse (its xy still follows the rotated tether offset). */
+static void trail_push(u32 *n, u32 *head, f32 (*trail)[3], const f32 p[3]) {
+    if (*n) {
+        const f32 *l = trail[(*head + OSK_Q_TRAIL - 1) % OSK_Q_TRAIL];
+        f32 dx = p[0] - l[0], dy = p[1] - l[1];
+        if (dx * dx + dy * dy < 16.f * 16.f) return;
+    }
+    memcpy(trail[*head], p, 12);
+    *head = (*head + 1) % OSK_Q_TRAIL;
+    if (*n < OSK_Q_TRAIL) (*n)++;
+}
+static int trail_z(u32 n, u32 head, const f32 (*trail)[3], f32 dist, f32 *z) {
+    if (n < 2) return 0;
+    f32 acc = 0.f;
+    const f32 *b = trail[(head + OSK_Q_TRAIL - 1) % OSK_Q_TRAIL];
+    for (u32 k = 1; k < n; k++) {
+        const f32 *a = trail[(head + OSK_Q_TRAIL - 1 - k) % OSK_Q_TRAIL];
+        f32 dx = a[0] - b[0], dy = a[1] - b[1], seg = sqrtf(dx * dx + dy * dy);
+        if (acc + seg >= dist) {
+            f32 t = seg > 0.f ? (dist - acc) / seg : 0.f;
+            *z = b[2] + (a[2] - b[2]) * t;
+            return 1;
+        }
+        acc += seg;
+        b = a;
+    }
+    return 0; /* path shorter than the tether: keep the offset height */
 }
 static void vehicles_update(OskQuestSys *qs) {
     for (u32 i = 0; i < qs->ntethers; i++) { /* the cart trails its horse, turning with it */
@@ -1246,6 +1313,10 @@ static void vehicles_update(OskQuestSys *qs) {
         if (dx * dx + dy * dy > 4.f) { qs->tethers[i].heading = atan2f(dx, dy); memcpy(qs->tethers[i].last, hp, 12); }
         rot_off(qs->tethers[i].off, qs->tethers[i].heading - qs->tethers[i].h0, o);
         f32 cp[3] = {hp[0] + o[0], hp[1] + o[1], hp[2] + o[2]};
+        trail_push(&qs->tethers[i].trail_n, &qs->tethers[i].trail_head, qs->tethers[i].trail, hp);
+        f32 tz;
+        if (trail_z(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, sqrtf(o[0] * o[0] + o[1] * o[1]), &tz))
+            cp[2] = tz + qs->tethers[i].off[2];
         set_logical(qs, qs->tethers[i].cart, cp, hw, hc);
     }
     for (u32 i = 0; i < qs->nriders; i++) { /* riders sit where their seat is */

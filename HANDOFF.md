@@ -879,6 +879,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
        - the `quest: update N us (scenes, starts, AI, scripts)` lines (first 32 updates over 1 ms).
     3. If the AI part is over ~1 ms on location changes, lower the cell-load pass budget (CELL_PASS_FORMS /
        CELL_PASS_SENDS in engine/quest/quest_ai.c).
+    4. Intro quality (the same run): `grep -cE "hits player|engages" log.txt` should be 0. The `actor: frame` lines
+       end with `quest walks N, snaps N unseen N seen` (seen should stay 0). Look at the cart ride: riders in
+       separate seats, none under the road. The cart itself is not drawn moving (known, world / renderer owner).
+  - Intro defects with owners: BENCHMARK_RESULTS.md "T-QUEST2" → "Intro playback quality" (11 rows).
 
 - **T-CHARS2 (branch t3/fix-character-skin-eyes): skin soft light + `_s` specular, eye cubemap glint, facetint mip
   tails. HOST + EMULATOR verified; HARDWARE pending. Not merged.**
