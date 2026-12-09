@@ -5807,3 +5807,44 @@ about 8 (other sessions running). Base = ae636c7.
 **PREDICTED HARDWARE.** Not measured. The steady-state quest cost is unchanged per unit of work (about 6–8 µs HOST),
 so roughly 40–80 µs on the Vita. The app's new per-frame work is one shout-word resync every 30 frames (a KV lookup
 per word).
+
+## T-CHARS4 + T-QUEST5 on HARDWARE (build 6393348, 2026-12-09)
+
+The 5 T-CHARS4 paks were uploaded with `--upload` (21.6 MB). Do not use `OSK_DATA=~/OpenSK-Vita-data-chars4 --pak`: its symlinked full-world paks differ from the Vita's slice set, and vita_auto then wants to upload 1.3 GB.
+
+**Matrix:** `bench/hardware/engine_20261209_2212_6393348_chars4`. Shots are in ~/OpenSK-Vita-shots/ and not committed.
+
+| pose | GPU ms | actors_off Δ | draws | CDRAM KB |
+|---|---:|---:|---:|---:|
+| wolves | 8.65 | −0.90 | 121 | 49,195 |
+| giant_camp | 12.64 | −1.81 | 265 | 75,624 |
+| khajiit | 9.44 | −3.88 (107 actor draws) | 162 | 90,961 |
+| draugr | 8.37 | −1.48 | 107 | 91,199 |
+
+- The log confirms creature anim sets load on demand: chicken, cow, dog, mudcrab, wolf, deer, hare, mammoth, giant and draugr (m/f).
+- At init: 5,252 placements, 0 without a skeleton or clips.
+- **Seen in the shots:**
+  - Khajiit caravan: beast heads and tails render.
+  - Giant camp: giants, mammoth and sabre cat present.
+  - Wolf in the distance.
+  - Skeleton-race draugr fine.
+- **Defects:**
+  1. One draugr renders in a twisted pose. Suspect the female draugr set (skeletonf.hkx, "8 clips shared" from the male set), i.e. clip sharing across skeletons.
+  2. Outside the Riverwood–Whiterun slice, the terrain shows LOD-quality patches with hard edges. The Vita still holds the slice data set: world_tamriel.osk is 6.1 MB vs 11.0 MB for the full world, and textures/meshes are slice-only too. The full world needs a USB stage (scripts/stage_vita_hw.sh).
+
+**Routes (m3, GPU sampling off), late > 17.5 ms:**
+
+| route | late frames |
+|---|---:|
+| riverwood_approach | 39/1321 |
+| riverwood_bridge_idle | 2/1801 |
+| riverwood_interior | 1 |
+| riverwood_walk | 0 |
+| riverwood_whiterun_flythrough | 37 |
+| whiterun_city | 231/1441 |
+| whiterun_plains_vista | 1 |
+| **total** | **311/9547 (3.3%)** |
+
+- Before this build, at the m3 base, the total was 363.
+- quest_ms p50 dropped from about 0.55 ms to 0.06–0.14 outdoors (0.5 in Riverwood interior and walk).
+- No frame over 34 ms.
