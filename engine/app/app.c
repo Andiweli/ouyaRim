@@ -3533,8 +3533,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     autoscript_load(&A.cfg);
     combat_spawn_load(&A.cfg); /* G1: optional capture spawn (autocombat.txt) */
     cfg = &A.cfg;
-    { /* T-NEON2: CPU micro-optimizations (default OFF): cpu_opt.txt / OSK_CPU_OPT */
-        int cpu_opt = app_toggle_bool("cpu_opt.txt", "OSK_CPU_OPT");
+    { /* T-NEON2: CPU micro-optimizations, default ON since the HARDWARE A/B (hw9: city CPU 13.25 -> 12.45 ms, frames over
+       * 17.5 ms 206 -> 115 of 1441): cpu_opt.txt / OSK_CPU_OPT "0" = off */
+        char cbuf[16];
+        int cpu_opt = app_toggle_str("cpu_opt.txt", "OSK_CPU_OPT", cbuf, sizeof cbuf) ? atoi(cbuf) != 0 : 1;
         osk_anim_set_neon_opt(cpu_opt);
         osk_cull_set_single_transfer(cpu_opt);
         osk_quest_set_refl_cache_opt(cpu_opt);
