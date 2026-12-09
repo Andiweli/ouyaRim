@@ -1317,6 +1317,19 @@ u32 osk_res_load_tails(void) {
     R.stats.tail_entries = h->entry_count;
     R.stats.tail_bytes = e->size;
     OSK_LOGI("res: texture tail sidecar: %u tails (max %u px), %u KB", h->entry_count, h->max_dim, e->size >> 10);
+    /* A sidecar of another texture pak layout (same size, other offsets: one of the two was copied without the other)
+     * silently disables the instant low mip levels and the downgrades that free texture memory: things pop in late and,
+     * over budget, requests block for good (HARDWARE 31e2d6d Whiterun). Sampled check. */
+    u32 sampled = 0, stale = 0;
+    for (u32 i = 0, step = h->entry_count / 256u + 1u; i < h->entry_count; i += step) {
+        const OskPakEntry *te = osk_assets_find(ents[i].key, NULL);
+        if (!te) continue;
+        sampled++;
+        stale += te->type != OSK_ASSET_TEXTURE || te->offset != ents[i].src_offset || te->size != ents[i].src_size;
+    }
+    if (stale * 4u > sampled)
+        OSK_LOGE("res: textures_tail.osk does not match the mounted texture paks (%u of %u sampled entries stale): slow "
+                 "pop-in and missing objects; copy textures.osk and textures_tail.osk together", stale, sampled);
     return R.tail_count;
 }
 
@@ -1495,7 +1508,12 @@ void osk_res_update(void) {
     u32 evictions_left = R.cfg.max_evict_per_update;
     u32 slots_free = R.cfg.max_in_flight > R.in_flight ? R.cfg.max_in_flight - R.in_flight : 0;
     u32 k = slots_free < R.cfg.max_issue_per_update ? slots_free : R.cfg.max_issue_per_update;
-    if (k && R.pending_count) {
+    /* A type blocked by the memory budget is left out and the selection runs again (at most once per type): its requests
+     * used to fill the whole top-K, so the other types got no read at all while it stayed blocked. */
+    u32 blocked = 0;
+    for (u32 pass = 0; pass < OSK_RES_TYPE_COUNT && k && R.pending_count; pass++) {
+        const u32 blocked_before = blocked;
+        u32 issued = 0;
         u32 top[MAX_ISSUE];
         f32 topp[MAX_ISSUE];
         u32 n = 0;
@@ -1508,6 +1526,7 @@ void osk_res_update(void) {
                 continue;
             }
             i++;
+            if (blocked & (1u << ps->type)) continue;
             /* T-P5: texture upgrades never hold more than max_upgrades_in_flight of the in-flight slots, so a ref that
              * comes into view finds a free slot instead of waiting behind long full-chain reads */
             if (ps->state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
@@ -1524,7 +1543,6 @@ void osk_res_update(void) {
             top[j] = idx;
             topp[j] = p;
         }
-        u32 blocked = 0;
         for (u32 i = 0; i < n; i++) {
             /* an earlier issue may have evicted a mesh whose release freed this pending slot */
             if (!(R.slots[top[i]].flags & F_PENDING)) continue;
@@ -1533,8 +1551,12 @@ void osk_res_update(void) {
             if (R.slots[top[i]].state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
                 R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
                 continue;
-            if (issue(top[i], &evictions_left) == 0) blocked |= 1u << type;
+            int r = issue(top[i], &evictions_left);
+            if (r == 0) blocked |= 1u << type;
+            issued += r > 0;
         }
+        k -= issued < k ? issued : k;
+        if (blocked == blocked_before) break;
     }
 #ifndef __vita__
     res_debug_dump();
@@ -1546,8 +1568,8 @@ void osk_res_update(void) {
 /* T-INTROVIS debug (HOST only): OSK_RES_DUMP=1 prints the pending queue and the resident mix every 600 updates. */
 static void res_debug_dump(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("OSK_RES_DUMP"); on = e && *e == '1'; }
-    if (!on || R.frame % 600u) return;
+    if (on < 0) { const char *e = getenv("OSK_RES_DUMP"); on = e ? atoi(e) : 0; } /* 1 = every 600 updates, N = every N */
+    if (on <= 0 || R.frame % (u32)(on == 1 ? 600 : on)) return;
     u32 pn[3][3] = {{0}}; /* type x {unloaded, resident upgrade, other} */
     u64 pb[3] = {0};
     for (u32 i = 0; i < R.pending_count; i++) {

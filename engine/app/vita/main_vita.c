@@ -122,9 +122,11 @@ static struct {
     f32 next;
 } RM;
 
-static void rm_art_load(void) {
+static void rm_art_load(const char *root) { /* the pak folder (data_root.txt) first, as hud.osk / menus.osk */
     OskFile f;
-    if (osk_file_open(&f, "ux0:data/opensk/racemenu.osk") != OSK_OK) {
+    char path[300];
+    snprintf(path, sizeof path, "%sracemenu.osk", root ? root : "ux0:data/opensk/");
+    if (osk_file_open(&f, path) != OSK_OK && osk_file_open(&f, "ux0:data/opensk/racemenu.osk") != OSK_OK) {
         OSK_LOGI("racemenu: no racemenu.osk (menu without art)");
         return;
     }
@@ -933,7 +935,7 @@ int main(void) {
         if (of) ac.occlusion_on = 1, fclose(of);
     }
     hud_art_load(ac.data_root);
-    rm_art_load(); /* T-CHARGEN */
+    rm_art_load(ac.data_root); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
         for (int i = 0; i < 300; i++) {

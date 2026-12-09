@@ -1043,6 +1043,14 @@ static int cell_meshes_drawable(const CellSlot *s) {
     return 1;
 }
 
+/* A ref on screen still waits for its mesh right now: hiding the cell's LOD would leave a hole where a building stood
+ * (Dragonsreach vanished while its meshes were blocked by the memory budget), so the timeout is longer. */
+static int cell_waits_visible(const CellSlot *s) {
+    for (u32 m = 0; m < s->mesh_count; m++)
+        if (!res_done(s->mesh_res[m]) && s->mesh_wait_last[m] && s->mesh_wait_last[m] + 3u >= W.frame + 1u) return 1;
+    return 0;
+}
+
 /* T-LODHOLE: per-cell LOD coverage for this update (before lod_update). Sticky while the cell stays drawn: rechecked
  * (meshes may have been evicted meanwhile) when it is drawn again after leaving the wanted squares or reloading. */
 static void lod_cover_update(void) {
@@ -1063,7 +1071,7 @@ static void lod_cover_update(void) {
          * lod_cover_timeout s after the cell became ready and drawn (Skyrim: attached cells suppress their LOD ~1.2 s on) */
         double age = W.lod_sim_time - s->lod_ready_time;
         if (!s->lod_cov && W.frame + 1u >= s->lod_ready_frame + 3u &&
-            (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout)) {
+            (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout * (cell_waits_visible(s) ? 5.0 : 1.0))) {
             s->lod_cov = 1;
             s->lod_cov_time = W.lod_sim_time;
         }

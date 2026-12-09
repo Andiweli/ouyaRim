@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define OSK_PAK_MAX_MOUNTS 32 /* G1: 16 were all used on main (app 7, audio 4, actor 6, ...); player paks need more. T-INTROVIS: 24 -> 32, the full data set mounts 23-24 before the optional overlays (meshes_fix, actors_npc_fix, actors_npc_fix_tex) */
+#define OSK_PAK_MAX_MOUNTS 64 /* 32 -> 64: the full-game data set has 45 paks; at 32 scripts.osk and the player paks were refused (HARDWARE 31e2d6d: "quests disabled"). Earlier: G1: 16 were all used on main (app 7, audio 4, actor 6, ...); player paks need more. T-INTROVIS: 24 -> 32, the full data set mounts 23-24 before the optional overlays (meshes_fix, actors_npc_fix, actors_npc_fix_tex) */
 
 typedef struct OskPak OskPak;
 

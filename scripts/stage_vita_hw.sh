@@ -6,7 +6,7 @@
 #   copies build/vita/engine/app/OpenSKVita.vpk -> ux0:/OpenSKVita.vpk (install it from VitaShell)
 #   writes ux0:data/opensk/route.txt (all bench/routes/*.route) unless --no-routes
 #   --matrix  creates an empty ux0:data/opensk/gpu_matrix.txt (E5 GPU attribution matrix after the routes)
-#   --paks    copies converted paks from $OSK_DATA (default /Users/jwalr/OpenSK-Vita-data) whose size differs
+#   --paks    copies converted paks from $OSK_DATA (default /Users/jwalr/OpenSK-Vita-data) whose size or content differs
 #             (temp name + rename; personal-use copy to the user's own device, never redistributed);
 #             voices_generic.osk (841 MB) only with --voices; --pak NAME (repeatable) always copies that pak, even at the
 #             same size (T-R2 re-laid-out paks keep their size)
@@ -55,7 +55,17 @@ if [ "$paks" = 1 ]; then
   for f in "$SRC"/*.osk; do
     b=$(basename "$f"); case "$b" in *batched*) continue ;; voices_generic.osk) [ "$voices" = 1 ] || continue ;; esac
     a=$(stat -Lf %z "$f"); c=$(stat -f %z "$PD/$b" 2>/dev/null || echo -1)
-    [ "$a" = "$c" ] && case "$force" in *" $b "*) ;; *) continue ;; esac
+    # same size is not same content: re-laid-out paks (textures.osk <-> textures_tail.osk) are permutations. Compare the
+    # first and last MB too (the index is at the end) and always the small paks in full.
+    if [ "$a" = "$c" ]; then
+      same=1
+      if [ "$a" -lt 16777216 ]; then cmp -s "$f" "$PD/$b" || same=0
+      else
+        cmp -s -n 1048576 "$f" "$PD/$b" || same=0
+        [ "$same" = 1 ] && { cmp -s <(tail -c 1048576 "$f") <(tail -c 1048576 "$PD/$b") || same=0; }
+      fi
+      [ "$same" = 1 ] && case "$force" in *" $b "*) ;; *) continue ;; esac
+    fi
     echo "copy $b ($a bytes)"
     cp -L "$f" "$PD/$b.part" || { echo "copy failed: $b (USB dropped? reconnect and re-run; finished paks are skipped)" >&2; exit 1; }
     mv "$PD/$b.part" "$PD/$b"
