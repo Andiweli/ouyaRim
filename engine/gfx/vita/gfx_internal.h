@@ -14,9 +14,13 @@
 /* check_no_gl.sh matches "GLES" inside TRIANGLES; this is the single whitelisted spelling. */
 #define GFX_TRIS SCE_GXM_PRIMITIVE_TRIANGLES /* NO_GL_ALLOW */
 
+/* Display buffers are allocated for the full panel size. T-M3: the scene may render at a smaller size (g_gfx.rw/rh,
+ * 720x408 / 640x368) that the display scaler upscales; UI / text coordinates (OSK_F_SCREEN) stay in GFX_W x GFX_H
+ * units and the per-mesh LOD / governor pixel thresholds stay in 544-line reference pixels. */
 #define GFX_W 960
 #define GFX_H 544
 #define GFX_STRIDE 960
+#define GFX_RES_COUNT 4          /* T-M3 render sizes: 960x544, 720x408, 640x368, 480x272 (diagnostics) */
 #define GFX_DISPLAY_BUFFERS 3
 #define GFX_MAX_PENDING_SWAPS 2
 #define GFX_FRAMES_IN_FLIGHT 3   /* frame ring segments; CPU never gets further ahead than this */
@@ -328,7 +332,14 @@ typedef struct GfxState {
     int initialised;
     SceGxmContext *ctx;
     SceGxmShaderPatcher *patcher;
-    SceGxmRenderTarget *rt;
+    SceGxmRenderTarget *rt;   /* render target of the current render size (rt_res[res]) */
+    SceGxmRenderTarget *rt_res[GFX_RES_COUNT]; /* T-M3: created on first use */
+    u32 res, res_def, res_next; /* T-M3: render size index in use / run default / requested for the next frame */
+    u32 rw, rh, rstride;      /* T-M3: render size of the frame being built (stride: multiple of 64 px) */
+    u32 disp_w[GFX_DISPLAY_BUFFERS], disp_h[GFX_DISPLAY_BUFFERS], disp_stride[GFX_DISPLAY_BUFFERS];
+    u32 pl_cap;               /* T-M3: frame point lights used at most (4 = no cap; gpu_matrix rows) */
+    u32 vblank_def;           /* T-M3: run default vblank interval (OskGfxConfig) */
+    f32 mesh_lod_def;         /* T-M3: run default per-mesh LOD threshold (profile / gfx_mesh_lod_px) */
     GfxPool pool[GFX_POOL_COUNT];
     void *ctx_host_mem;
 

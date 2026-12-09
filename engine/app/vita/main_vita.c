@@ -37,6 +37,7 @@
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
 #include "app/route.h"
+#include "app/quality.h"
 #include "app/vita/gpu_matrix.h"
 #include "audio/audio.h"
 #include "osk_build_id.h"
@@ -693,8 +694,32 @@ int main(void) {
                  ck.charging, ck.batt_temp_raw);
     }
 
+    /* T-M3 quality profile: ux0:data/opensk/quality.txt ("m1" | "m2" | "m3" [key=value ...]); absent = m1 */
+    static OskQuality Q;
+    {
+        char qt[256] = {0};
+        FILE *qf = fopen("ux0:data/opensk/quality.txt", "r");
+        if (qf) {
+            size_t n = fread(qt, 1, sizeof qt - 1, qf);
+            qt[n] = 0;
+            fclose(qf);
+        }
+        osk_quality_parse(&Q, qf ? qt : NULL);
+        osk_quality_log(&Q, qf ? "quality.txt" : "default");
+    }
     OskGfxConfig gc = {0};
-    gc.vblank_interval = 2; /* 30 Hz target; pacing beats peak FPS (directive 3.7) */
+    gc.vblank_interval = Q.vblank_interval; /* m1: 2 = 30 Hz target; pacing beats peak FPS (directive 3.7) */
+    gc.pacing = Q.pacing == OSK_QUALITY_PACING_40 ? OSK_GFX_PACING_40 : OSK_GFX_PACING_VBLANK;
+    gc.render_w = Q.render_w;
+    gc.render_h = Q.render_h;
+    gc.mesh_lod_px = Q.mesh_lod_px;
+    gc.nm_lod_px = Q.nm_lod_px;
+    gc.at_solid = Q.at_solid + 1u; /* OskGfxConfig: mode + 1 (0 = engine default) */
+    gc.at_order = Q.at_order + 1u;
+    gc.gov_budget_ms = Q.gov_budget_ms > 0.f ? Q.gov_budget_ms : -1.f;
+    gc.gov_base_ms = Q.gov_base_ms;
+    gc.gov_max_px = Q.gov_max_px;
+    gc.gov_lod_max = Q.gov_lod_max;
     gc.clear_rgba = 0xFFCCB39Eu; /* sky-ish until the sky pass lands */
     gc.log_fn = gfx_log;
     if (osk_gfx_init(&gc) != OSK_OK) {
@@ -735,6 +760,8 @@ int main(void) {
             fclose(lf);
         }
     }
+    osk_app_apply_quality(&ac, &Q); /* T-M3: after lod_switch_cells.txt (the file wins) */
+    osk_route_set_quality(Q.name, Q.frame_budget_ms, Q.frame_dt);
     { /* T-O1: occlusion culling is opt-in (needs occluders.osk from osk-occluders) */
         FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
         if (of) ac.occlusion_on = 1, fclose(of);
@@ -837,6 +864,17 @@ int main(void) {
         u64 now = osk_time_us();
         f32 dt = (f32)(now - last) * 1e-6f;
         last = now;
+        { /* T-M3 40 fps pacing: flips alternate 33.3 / 16.7 ms, so the measured frame time alternates too (shifted by
+           * the display queue depth); the 2-frame mean keeps the simulation's steps even (25 ms when on cadence) */
+            static f32 prev_dt = 0.f;
+            if (Q.pacing == OSK_QUALITY_PACING_40 && prev_dt > 0.f && dt < 0.1f) {
+                const f32 raw = dt;
+                dt = 0.5f * (dt + prev_dt);
+                prev_dt = raw;
+            } else {
+                prev_dt = dt;
+            }
+        }
 
         OskInput in;
         osk_input_poll(&in);

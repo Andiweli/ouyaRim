@@ -51,7 +51,24 @@ typedef struct OskGfxConfig {
     u32 flags;             /* OSK_GFX_F_* */
     u32 clear_rgba;        /* clear colour, 0xAABBGGRR */
     void (*log_fn)(const char *msg); /* optional sink for gfx log lines (default: sceClibPrintf) */
+    /* T-M3 quality profile (engine/app/quality.h). 0 = the built-in default for each field, so a zeroed config is the
+     * renderer without a quality profile. The per-knob switch files (gfx_mesh_lod_px, gfx_nm_lod.txt, gfx_at_solid.txt,
+     * gfx_at_order.txt, gfx_governor.txt) still override these. */
+    u32 render_w, render_h;   /* 960x544 (0), 720x408 or 640x368: scene + UI rendered at this size, the display
+                                 scaler upscales to the panel. UI / text coordinates stay in 960x544 units. */
+    u32 pacing;               /* OSK_GFX_PACING_*: 0 = every flip waits vblank_interval vblanks */
+    f32 mesh_lod_px;          /* per-mesh LOD threshold (0 = default 2.0 px) */
+    f32 nm_lod_px;            /* normal-map program LOD radius (0 = off) */
+    u32 at_solid, at_order;   /* T-ALPHA run defaults + 1 (0 = engine default: at_solid 2, bands on; N = mode N - 1) */
+    f32 gov_budget_ms;        /* frame-cost governor budget (0 = default 34 ms; < 0 = off) */
+    f32 gov_base_ms;          /* governor model constant (0 = default 7.2 ms) */
+    f32 gov_max_px, gov_lod_max; /* governor radius ceiling / LOD multiplier ceiling (0 = defaults 6 px, x2) */
 } OskGfxConfig;
+
+enum {
+    OSK_GFX_PACING_VBLANK = 0, /* flips wait vblank_interval vblanks (2 = 30 fps, 1 = 60 fps) */
+    OSK_GFX_PACING_40 = 1      /* T-M3: flips alternate 2 / 1 vblank waits = 3 vblanks per 2 frames = 40 fps on 60 Hz */
+};
 
 OskResult osk_gfx_init(const OskGfxConfig *cfg);
 void osk_gfx_shutdown(void);
@@ -276,6 +293,19 @@ void osk_gfx_talpha_defaults(void);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);
+/* T-M3: pacing mode at runtime (OSK_GFX_PACING_*; PACING_40 ignores vblank_interval). */
+void osk_gfx_set_pacing(u32 pacing);
+/* T-M3: render size from the next frame on (960x544, 720x408, 640x368; anything else = 960x544). Each size's render
+ * target is created on first use (load-time cost, not per frame). The run default is OskGfxConfig.render_w/h. */
+void osk_gfx_set_render_size(u32 w, u32 h);
+void osk_gfx_render_size(u32 *w, u32 *h); /* size of the frame being built / last built */
+void osk_gfx_render_size_default(void);   /* back to the run default (gpu_matrix) */
+/* T-M3: frame point lights used by the renderer at most (0..4; gpu_matrix rows). 4 = no cap (the default; the app
+ * already picks at most its quality profile's count). */
+void osk_gfx_set_point_light_cap(u32 n);
+/* T-M3: restores the run defaults of the knobs above plus vblank interval and per-mesh LOD threshold (the values
+ * osk_gfx_init settled on from OskGfxConfig and the switch files); gpu_matrix rows / pose changes call it. */
+void osk_gfx_quality_defaults(void);
 /* GPU timing samples (see osk_gfx_set_gpu_timing). clean = 1 also waits for the display queue to drain before the
  * sample frame's scene begins, so no time is spent waiting for a display buffer (with vblank_interval > 0 the
  * default sample can include that wait). */

@@ -1389,6 +1389,9 @@ int main(int argc, char **argv) {
         u64 vis[TA_C_N] = {}, nm_tot[2] = {}, nm_small[3][2] = {};
         const float thr[3] = {16.f, 32.f, 64.f};
         u32 nm_draws_n = 0, nm_small_draws[3] = {};
+        // T-M3: wider normal-map program LOD radii (quality profiles), visible normal-mapped pixels below each
+        const float thr_m3[5] = {48.f, 96.f, 128.f, 192.f, 256.f};
+        u64 nm_m3[5] = {};
         for (size_t i = 0; i < fb.cls.size(); i++) {
             vis[fb.cls[i]]++;
             const int id = fb.id[i];
@@ -1398,7 +1401,10 @@ int main(int argc, char **argv) {
             const int sp = d.vcls == TA_C_LITNM_SPEC;
             nm_tot[sp]++;
             for (int t = 0; t < 3; t++) if (d.rpx >= 0.f && d.rpx < thr[t]) nm_small[t][sp]++;
+            for (int t = 0; t < 5; t++) if (d.rpx >= 0.f && d.rpx < thr_m3[t]) nm_m3[t]++;
         }
+        std::printf("talpha: normal-mapped visible below radius 48/96/128/192/256 px (T-M3): %.3f/%.3f/%.3f/%.3f/%.3f screens\n",
+                    nm_m3[0] / S, nm_m3[1] / S, nm_m3[2] / S, nm_m3[3] / S, nm_m3[4] / S);
         for (const DrawRec &d : vw.recs) {
             if (d.vcls != TA_C_LITNM && d.vcls != TA_C_LITNM_SPEC) continue;
             nm_draws_n++;

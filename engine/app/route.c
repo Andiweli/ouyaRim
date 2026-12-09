@@ -110,6 +110,9 @@ static int col_is_ms(u32 c) {
 #define COUNTER_FIRST C_DRAWS
 #define COUNTER_LAST C_DRAW_US
 
+/* T-M3 quality profile of the run */
+static struct { char name[48]; f32 budget_ms, frame_dt; } s_quality = {"m1", 33.3f, 1.f / 30.f};
+
 typedef enum Phase { PH_INIT, PH_NEXT, PH_SETTLE, PH_APPROACH, PH_RECORD, PH_DONE } Phase;
 
 static struct {
@@ -245,6 +248,8 @@ static int parse_file(const char *path) {
         if (q->duration <= 0) q->duration = q->wp[q->wp_count - 1].t;
         if (q->duration <= 0) q->duration = 10.f;
         if (q->dt < 0 || q->dt > 0.1f) q->dt = 1.f / 30.f;
+        /* T-M3: the default 30 Hz step follows the quality profile's frame rate (same seconds, more frames) */
+        if (fabsf(q->dt - 1.f / 30.f) < 1e-4f && fabsf(s_quality.frame_dt - 1.f / 30.f) > 1e-4f) q->dt = s_quality.frame_dt;
         if (q->lookahead < 16.f) q->lookahead = 16.f;
         if (kept != i) R.routes[kept] = *q;
         kept++;
@@ -548,6 +553,12 @@ static void counters_baseline(void) {
 /* T-SPIKE: HOST (osk-sim) renderer counters for the frame just built, from the mock submit (the Vita build reads gfx). */
 static struct { int set; u32 draws, tris, blk_builds, inst_draws, inst_items, gpu_kb; OskGovStats gov; } s_host_submit;
 void osk_route_set_host_gpu_kb(u32 kb) { s_host_submit.gpu_kb = kb; }
+
+void osk_route_set_quality(const char *name, f32 budget_ms, f32 frame_dt) {
+    snprintf(s_quality.name, sizeof s_quality.name, "%s", name && *name ? name : "m1");
+    if (budget_ms > 0.f) s_quality.budget_ms = budget_ms;
+    if (frame_dt > 0.f && frame_dt <= 0.1f) s_quality.frame_dt = frame_dt;
+}
 void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items) {
     s_host_submit.blk_builds = blk_builds;
     s_host_submit.inst_draws = inst_draws;
@@ -909,6 +920,41 @@ static void write_governor(FILE *f, f32 *scratch) {
             (double)ps.p95, (double)ps.max, over_pred, (double)ks.avg, (double)ks.p95, (double)ks.max, over_kept);
 }
 
+/* T-M3 "quality" block: the run's profile and how the frames met its budget. late = frame > 1.25 x budget (m1: 41.6 ms,
+ * the T-SPIKE "> 40 ms" lateness line); pair = mean of two consecutive frames (the 40 fps pacing alternates 33.3 / 16.7 ms
+ * flips, so single frames are not the measure there); GPU = sampled frames only (gpu_sampled, gpu_us > 0). */
+static void write_quality(FILE *f, f32 *scratch) {
+    u32 n = R.rec, late = 0, pair_late = 0, ng = 0, gpu_over = 0;
+    if (!n) return;
+    const f32 b = s_quality.budget_ms;
+    for (u32 i = 0; i < n; i++) {
+        const f32 *row = &R.rows[(size_t)i * C_COUNT];
+        late += row[C_FRAME_MS] > 1.25f * b;
+        scratch[i] = i ? 0.5f * (row[C_FRAME_MS] + R.rows[(size_t)(i - 1) * C_COUNT + C_FRAME_MS]) : row[C_FRAME_MS];
+        pair_late += scratch[i] > 1.25f * b;
+    }
+    qsort(scratch, n, sizeof *scratch, cmp_f32);
+    const f32 pair_p50 = scratch[(n - 1) / 2], pair_p95 = scratch[(n * 95 + 99) / 100 - 1];
+    for (u32 i = 0; i < n; i++) {
+        const f32 *row = &R.rows[(size_t)i * C_COUNT];
+        if (row[C_GPU_US] > 0.f) {
+            scratch[ng++] = row[C_GPU_US] * 1e-3f;
+            gpu_over += row[C_GPU_US] * 1e-3f > b;
+        }
+    }
+    f32 g50 = 0.f, g95 = 0.f;
+    if (ng) {
+        qsort(scratch, ng, sizeof *scratch, cmp_f32);
+        g50 = scratch[(ng - 1) / 2];
+        g95 = scratch[(ng * 95 + 99) / 100 - 1];
+    }
+    fprintf(f, "  \"quality\": {\"profile\": \"%s\", \"budget_ms\": %.2f, \"frame_dt\": %.5f, \"late_frames\": %u, "
+               "\"late_pct\": %.2f, \"pair_p50_ms\": %.3f, \"pair_p95_ms\": %.3f, \"pair_late\": %u, \"gpu_samples\": %u, "
+               "\"gpu_p50_ms\": %.3f, \"gpu_p95_ms\": %.3f, \"gpu_over_budget\": %u},\n",
+            s_quality.name, (double)b, (double)s_quality.frame_dt, late, 100.0 * late / n, (double)pair_p50,
+            (double)pair_p95, pair_late, ng, (double)g50, (double)g95, gpu_over);
+}
+
 static void out_path(char *buf, size_t n, const char *name, const char *suffix) {
     snprintf(buf, n, "%sbench_%s_%s", R.out_dir, name, suffix);
 }
@@ -1102,6 +1148,7 @@ static void write_results(const Route *r) {
     }
     write_hitch_attribution(f, scratch);
     write_governor(f, scratch);
+    write_quality(f, scratch); /* T-M3 */
     fprintf(f, "  \"resident_peak_kb\": {\"mesh\": %u, \"texture\": %u, \"terrain\": %u},\n",
             (unsigned)R.mem_peak_kb[0], (unsigned)R.mem_peak_kb[1], (unsigned)R.mem_peak_kb[2]);
     fprintf(f, "  \"mem_tags_kb\": {");

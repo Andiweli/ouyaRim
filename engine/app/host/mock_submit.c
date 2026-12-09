@@ -89,10 +89,19 @@ static int mock_producer_sort(void) {
 /* T-E6 per-mesh LOD (mirror of gfx_submit.c draw_mesh_lod; threshold OSK_MESH_LOD_PX, default 2.0 (T-LOD2), 0 = off) */
 static const OskFrameView *g_view;
 static OskMeshLodCache g_lod_cache;
+/* T-M3 quality profile defaults (m1 = the values below) */
+static struct { f32 mesh_lod_px, gov_budget, gov_base, gov_px, gov_lod; } g_q = {2.0f, 34.f, 0.f, 0.f, 0.f};
+void mock_submit_set_quality(f32 mesh_lod_px, f32 gov_budget_ms, f32 gov_base_ms, f32 gov_max_px, f32 gov_lod_max) {
+    g_q.mesh_lod_px = mesh_lod_px;
+    g_q.gov_budget = gov_budget_ms;
+    g_q.gov_base = gov_base_ms;
+    g_q.gov_px = gov_max_px;
+    g_q.gov_lod = gov_lod_max;
+}
 void mock_submit_set_view(const OskFrameView *view) { g_view = view; }
 static f32 mock_lod_px(void) {
     static f32 v = -1.f;
-    if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : 2.0f; }
+    if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : g_q.mesh_lod_px; }
     return v;
 }
 /* T-D1: OSK_LODBLK_OFF=1 = distant LOD blocks at full detail (mirror of OSK_GFX_DBG_LODBLK_LOD_OFF / gfx_lodblk_off) */
@@ -120,6 +129,10 @@ static int mock_gov_on(void) {
     if (v < 0) {
         OskGovConfig c;
         osk_gov_defaults(&c);
+        c.budget_ms = g_q.gov_budget > 0.f ? g_q.gov_budget : 0.f; /* T-M3 profile (m1: 34) */
+        if (g_q.gov_base > 0.f) c.base_ms = g_q.gov_base;
+        if (g_q.gov_px > 0.f) c.max_px = g_q.gov_px;
+        if (g_q.gov_lod > 0.f) c.lod_max = g_q.gov_lod;
         const char *e = getenv("OSK_GOVERNOR");
         if (e && *e) osk_gov_parse(&c, e);
         osk_gov_init(&g_gov, &c);

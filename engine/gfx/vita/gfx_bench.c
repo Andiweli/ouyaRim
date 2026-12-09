@@ -60,7 +60,8 @@ int gfx_bench_screenshot(const char *path) {
     const u8 *src = (const u8 *)g_gfx.disp_mem[g_gfx.front].ptr;
     SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (fd < 0) return -1;
-    const u32 w = GFX_W, h = GFX_H, row = w * 4, img = row * h;
+    const u32 w = g_gfx.disp_w[g_gfx.front], h = g_gfx.disp_h[g_gfx.front], row = w * 4, img = row * h; /* T-M3 size */
+    const u32 stride = g_gfx.disp_stride[g_gfx.front];
     u8 hdr[54];
     memset(hdr, 0, sizeof hdr);
     hdr[0] = 'B'; hdr[1] = 'M';
@@ -75,7 +76,7 @@ int gfx_bench_screenshot(const char *path) {
     sceIoWrite(fd, hdr, sizeof hdr);
     static u8 line[GFX_W * 4];
     for (u32 y = 0; y < h; y++) {
-        const u8 *s = src + (size_t)(h - 1 - y) * GFX_STRIDE * 4;
+        const u8 *s = src + (size_t)(h - 1 - y) * stride * 4;
         for (u32 x = 0; x < w; x++) {
             line[x * 4 + 0] = s[x * 4 + 2];
             line[x * 4 + 1] = s[x * 4 + 1];

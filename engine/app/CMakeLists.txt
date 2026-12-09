@@ -1,6 +1,6 @@
 # Integration executables (owner: lead).
 #   Vita: app.c + vita/*.c -> eboot/VPK (needs osk_gfx).   Host: app.c + host/*.c -> osk-sim (mock GPU).
-set(app_common ${CMAKE_CURRENT_SOURCE_DIR}/app.c ${CMAKE_CURRENT_SOURCE_DIR}/app_magic.c ${CMAKE_CURRENT_SOURCE_DIR}/app_chargen.c ${CMAKE_CURRENT_SOURCE_DIR}/route.c)
+set(app_common ${CMAKE_CURRENT_SOURCE_DIR}/app.c ${CMAKE_CURRENT_SOURCE_DIR}/app_magic.c ${CMAKE_CURRENT_SOURCE_DIR}/app_chargen.c ${CMAKE_CURRENT_SOURCE_DIR}/route.c ${CMAKE_CURRENT_SOURCE_DIR}/quality.c)
 if(VITA)
   file(GLOB app_vita CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vita/*.c)
   if(app_vita AND EXISTS ${OSK_ROOT}/engine/gfx/gfx.h)

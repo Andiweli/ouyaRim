@@ -31,6 +31,7 @@
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/app.h"
 #include "app/route.h"
+#include "app/quality.h"
 #include "actor/actor.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
@@ -110,6 +111,8 @@ static OskGpuMesh m_terr_create(void *u, void *c, const OskGpuTexture lt[4][5]) 
 }
 static void m_mesh_set(void *u, OskGpuMesh m, const OskMaterialTextures *t) { mock_submit_mesh_textures(m, t); }
 static void m_terr_set(void *u, OskGpuMesh m, const OskGpuTexture lt[4][5]) { if (m < MAX_H && g_mem[m]) mock_submit_terrain(m, g_mem[m], lt); }
+
+static f32 g_frame_dt = 1.f / 30.f; /* T-M3: the quality profile's frame time (OSK_QUALITY; m1 = 1/30 s) */
 
 static f32 dist2d(const f32 *a, const f32 *b) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])); }
 
@@ -669,6 +672,14 @@ int main(int argc, char **argv) {
     if (getenv("OSK_OCCLUSION") && atoi(getenv("OSK_OCCLUSION")) != 0) cfg.occlusion_on = 1;
     if (getenv("OSK_OCC_ORACLE")) cfg.occlusion_on = 1, cfg.occlusion_measure = 1;
     if (getenv("OSK_MESH_LOD_PX")) cfg.occlusion_lod_px = (f32)atof(getenv("OSK_MESH_LOD_PX"));
+    /* T-M3 quality profile: OSK_QUALITY="m1" | "m2" | "m3" [key=value ...] (app/quality.h); absent = m1 */
+    static OskQuality q;
+    osk_quality_parse(&q, getenv("OSK_QUALITY"));
+    osk_quality_log(&q, getenv("OSK_QUALITY") ? "OSK_QUALITY" : "default");
+    osk_app_apply_quality(&cfg, &q); /* after OSK_LOD_SWITCH (the env var wins) */
+    osk_route_set_quality(q.name, q.frame_budget_ms, q.frame_dt);
+    mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
+    g_frame_dt = q.frame_dt;
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);
@@ -729,7 +740,7 @@ int main(int argc, char **argv) {
         if (!fly) in.buttons = (f / 300) % 2 ? 0 : 0; /* walk/run alternate (reserved) */
         in.rx = (!still && (f % 600) < 60) ? 0.6f : 0.f; /* periodic turn */
         if (fly) in.ly = 1.0f;
-        f32 dt = 1.f / 30.f;
+        f32 dt = g_frame_dt; /* T-M3: profile frame time (m1: 1/30) */
         if ((route = osk_route_tick(F, &in, &dt)) == OSK_ROUTE_FINISHED) break;
         u64 fs = osk_time_us();
         osk_prof_frame_begin();
@@ -763,9 +774,9 @@ int main(int argc, char **argv) {
         F = osk_app_frame(&in, dt);
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
-        if (realtime) { /* pace to 30 Hz so the IO thread gets realistic wall time */
-            u64 el = osk_time_us() - fs;
-            if (el < 33333) osk_thread_sleep_us((u32)(33333 - el));
+        if (realtime) { /* pace to the profile's frame rate (m1: 30 Hz) so the IO thread gets realistic wall time */
+            u64 el = osk_time_us() - fs, frame_us = (u64)(g_frame_dt * 1e6f + 0.5f);
+            if (el < frame_us) osk_thread_sleep_us((u32)(frame_us - el));
         }
         if (getenv("OSK_ACTOR_DUMP") && f == (u32)atoi(getenv("OSK_ACTOR_DUMP"))) { /* loaded actors at frame N */
             OskActorState as[64];

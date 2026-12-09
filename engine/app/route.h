@@ -38,5 +38,9 @@ void osk_route_set_host_submit(u32 draws, u32 tris, const OskGovStats *gov);
 void osk_route_set_host_blocks(u32 blk_builds, u32 inst_draws, u32 inst_items);
 /* T-VMEM, HOST only: GPU pool use of the osk-sim pool model (OSK_GPU_POOLS) -> the gpu_mem_used_kb column (0 = model off). */
 void osk_route_set_host_gpu_kb(u32 kb);
+/* T-M3: the quality profile of the run (app/quality.h), before the first osk_route_tick: name and frame budget go into
+ * every summary ("quality" block); routes with the default fixed step (1/30 s) step by frame_dt instead, so a route
+ * covers the same seconds at the profile's frame rate (m1: 1/30 = unchanged). */
+void osk_route_set_quality(const char *name, f32 budget_ms, f32 frame_dt);
 
 #endif

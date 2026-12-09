@@ -40,6 +40,19 @@ static const struct { const char *name; u8 at_prepass, at_order, at_solid, nm_px
     {"at_f2b", 0, 2, 0, 0},     {"nm_lod_32", 0, 0, 0, 32},  {"talpha_all", 0, 2, 3, 0}, {"talpha_off", 1, 1, 1, 255},
 };
 
+/* T-M3 quality-profile renderer knobs of a row (the world-side knobs - detail radius, LOD switch, grass, light picking -
+ * need a run with quality.txt): render size (0 = run default), point-light cap (0 = run default, else 1 + cap), per-mesh
+ * LOD threshold px (0 = run default), normal-map program LOD px (0 = run default, 255 = off), at_solid (0 = run default,
+ * else 1 + mode), alpha-test bands (0 = run default, else 1 + on). */
+static const struct { const char *name; u16 w, h; u8 pl, meshlod, nm_px, at_solid, at_order; } k_quality[] = {
+    {"res_720", 720, 408, 0, 0, 0, 0, 0},       {"res_640", 640, 368, 0, 0, 0, 0, 0},
+    {"pl_cap_2", 0, 0, 3, 0, 0, 0, 0},          {"meshlod_3", 0, 0, 0, 3, 0, 0, 0},
+    {"meshlod_4", 0, 0, 0, 4, 0, 0, 0},         {"nm_lod_64", 0, 0, 0, 0, 64, 0, 0},
+    {"nm_lod_128", 0, 0, 0, 0, 128, 0, 0},
+    {"q_m2_gfx", 720, 408, 0, 3, 32, 0, 0},     /* = quality.h m2's renderer knobs (T-ALPHA: run defaults) */
+    {"q_m3_gfx", 640, 368, 3, 4, 128, 0, 0},    /* = quality.h m3's renderer knobs */
+};
+
 /* Order: cheap structural variants first, the drift check (baseline_end) last. */
 static const Variant k_variants[] = {
     {"baseline", 0, 0, "normal renderer (clean timing: vblank 0, display queue drained before each sample)"},
@@ -98,6 +111,16 @@ static const Variant k_variants[] = {
     {"nm_lod_32", 0, 0, "T-ALPHA: normal-mapped statics below 32 px radius -> per-vertex lit twin"},
     {"talpha_all", 0, 0, "T-ALPHA: at_solid 2 + front-to-back bands (the predicted keepers)"},
     {"talpha_off", 0, 0, "T-ALPHA: every T-ALPHA change off (pre-T-ALPHA renderer)"},
+    /* T-M3 quality-profile renderer knobs (negative = what the knob saves against the run's profile) */
+    {"res_720", 0, 0, "T-M3: render 720x408 (display scaler upscale)"},
+    {"res_640", 0, 0, "T-M3: render 640x368 (display scaler upscale)"},
+    {"pl_cap_2", 0, 0, "T-M3: at most 2 frame point lights"},
+    {"meshlod_3", 0, 0, "T-M3: per-mesh LOD threshold 3 px"},
+    {"meshlod_4", 0, 0, "T-M3: per-mesh LOD threshold 4 px"},
+    {"nm_lod_64", 0, 0, "T-M3: normal-mapped statics below 64 px radius -> per-vertex lit twin"},
+    {"nm_lod_128", 0, 0, "T-M3: normal-mapped statics below 128 px radius -> per-vertex lit twin"},
+    {"q_m2_gfx", 0, 0, "T-M3: m2 renderer knobs (720x408, mesh LOD 3 px, NM LOD 32 px)"},
+    {"q_m3_gfx", 0, 0, "T-M3: m3 renderer knobs (640x368, 2 point lights, mesh LOD 4 px, NM LOD 128 px)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -360,6 +383,16 @@ static void apply_variant_gfx(const Variant *v) {
         if (k_talpha[i].at_solid) osk_gfx_set_at_solid(k_talpha[i].at_solid - 1);
         if (k_talpha[i].nm_px) osk_gfx_set_nm_lod(k_talpha[i].nm_px == 255 ? 0.0f : (f32)k_talpha[i].nm_px);
     }
+    osk_gfx_quality_defaults(); /* T-M3: run profile's render size / point-light cap / mesh LOD, then this row's */
+    for (u32 i = 0; i < sizeof k_quality / sizeof k_quality[0]; i++) {
+        if (strcmp(k_quality[i].name, v->name)) continue;
+        if (k_quality[i].w) osk_gfx_set_render_size(k_quality[i].w, k_quality[i].h);
+        if (k_quality[i].pl) osk_gfx_set_point_light_cap(k_quality[i].pl - 1u);
+        if (k_quality[i].meshlod) osk_gfx_set_mesh_lod((f32)k_quality[i].meshlod);
+        if (k_quality[i].nm_px) osk_gfx_set_nm_lod(k_quality[i].nm_px == 255 ? 0.0f : (f32)k_quality[i].nm_px);
+        if (k_quality[i].at_solid) osk_gfx_set_at_solid(k_quality[i].at_solid - 1);
+        if (k_quality[i].at_order) osk_gfx_set_at_order(k_quality[i].at_order - 1);
+    }
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
     osk_gfx_set_vblank_interval(v->legacy ? 2 : 0);
@@ -408,7 +441,7 @@ static void start_pose(const OskAppFrame *prev) {
     const Pose *p = &M.poses[M.pose];
     osk_gfx_set_debug(0);
     osk_gfx_set_gpu_timing_ex(0, 0);
-    osk_gfx_set_vblank_interval(2);
+    osk_gfx_quality_defaults(); /* T-M3: run profile's vblank interval (m1: 2), render size, mesh LOD */
     if (M.phase == PH_POSE && travel_to(prev, p)) {
         M.travel_frames = 0;
         M.phase = PH_TRAVEL;
@@ -433,7 +466,7 @@ static void finish(void) {
     osk_gfx_set_instancing(1);
     osk_gfx_talpha_defaults();
     osk_gfx_set_gpu_timing_ex(0, 0);
-    osk_gfx_set_vblank_interval(2);
+    osk_gfx_quality_defaults(); /* T-M3: run profile's vblank interval (m1: 2) */
     if (M.csv) fclose(M.csv);
     M.csv = NULL;
     write_meta();
