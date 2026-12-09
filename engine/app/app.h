@@ -170,7 +170,7 @@ typedef struct OskAppCombatInfo {
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
-/* M1 magic menu (engine/app/app_magic.c): toggled by holding SELECT (main_vita); while open it owns the pad. */
+/* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
 

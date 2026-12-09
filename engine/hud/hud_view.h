@@ -32,10 +32,15 @@ void osk_hud_view_sprite_at(const OskHudView *v, OskHudList *o, const OskHudSpri
 f32 osk_hud_view_text_width(const OskHudView *v, f32 px, const char *s);
 /* One line in a box (align 0 left, 1 right, 2 centre) in the file's font closest to px. */
 void osk_hud_view_text(const OskHudView *v, OskHudList *o, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s);
+void osk_hud_view_text_font(const OskHudView *v, OskHudList *o, const char *family,
+                          f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s);
 /* Text in a baked anchor box ("text_*"): its font size, alignment and colour (rgba 0) times `alpha`; wraps words to
  * the box width when `wrap` (lines below each other at the font's line height). Returns the lines drawn. */
 int osk_hud_view_anchor(const OskHudView *v, OskHudList *o, const char *anchor, u32 rgba, f32 alpha, int wrap,
                         const char *s);
+/* Same anchor with an explicit OSKU font name (menus combine several movies/font families). */
+int osk_hud_view_anchor_font(const OskHudView *v, OskHudList *o, const char *anchor, const char *font,
+                              u32 rgba, f32 alpha, int wrap, const char *s);
 void osk_hud_rect(OskHudList *o, f32 x, f32 y, f32 w, f32 h, u32 rgba);
 
 #ifdef __cplusplus

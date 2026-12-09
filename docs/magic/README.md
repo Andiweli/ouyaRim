@@ -98,7 +98,7 @@ converted.
   - R = right hand and L = left hand, instead of attack and block.
   - Pressing R or L with the hands down raises them first.
   - SQUARE tap = draw / sheathe (sent on release); SQUARE hold ≥ 0.25 s = shout.
-- **Menu:** SELECT + SQUARE: hold SELECT and press SQUARE within 0.35 s, because a longer SELECT hold alone opens
+- **Menu:** choose MAGIC from the SELECT-tap tween, or SELECT + SQUARE: hold SELECT and press SQUARE within 0.35 s, because a longer SELECT hold alone opens
   I1's inventory.
   - D-pad picks; L / R puts the spell in that hand; CROSS = right hand / pick the shout / "Sword and shield".
   - CIRCLE, START or SELECT closes it.

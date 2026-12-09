@@ -95,7 +95,7 @@ struck become hostile.
 | CIRCLE (hold) | sprint (drains stamina; masked below 1 stamina); also leaves dialogue |
 | CROSS | activate: open a door or talk |
 | D-pad down / left / up / right | sneak / toggle 1st and 3rd person / zoom in / zoom out |
-| SELECT (tap) | free camera (unchanged) |
+| SELECT (tap) | four-way tween menu; SELECT+L toggles free camera |
 | START | U1 pause menu; SELECT+START debug text, L+START quick save, R+START quick load |
 
 `app.c combat_init` changes `btn_sprint` to CIRCLE and `btn_view` to d-pad LEFT. The other buttons use the

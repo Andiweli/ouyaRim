@@ -466,7 +466,17 @@ struct Parser {
                 mv.images[im.id] = im;
                 break;
             }
-            case 9: case 12: case 69: case 77: case 73: case 74: case 59: case 76: case 1000: case 1002: case 1003:
+            case 12: case 59: {
+                SwfActionBlock a;
+                a.sprite = tag == 59 ? b.u16_() : spr.id;
+                a.frame = (u32)spr.frames.size();
+                a.init = tag == 59;
+                size_t begin = pos + (tag == 59 ? 2 : 0);
+                a.bytes.assign(data + begin, data + pos + len);
+                mv.actions.push_back(std::move(a));
+                break;
+            }
+            case 9: case 69: case 77: case 73: case 74: case 76: case 1000: case 1002: case 1003:
             case 1004: case 86: case 65: case 34: case 46: case 84: case 24: case 64:
                 break;  // known, ignored
             default: mv.unknown_tags++; break;

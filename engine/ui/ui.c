@@ -8,6 +8,7 @@
 
 #include "quest/quest.h"
 #include "ui/ui_internal.h"
+#include "ui/menu_art.h"
 
 /* Layout: 960x544, 12 px glyph advance, 18 px line pitch (gfx debug text). */
 #define GW 12
@@ -28,6 +29,11 @@
 
 static const f32 k_timescales[] = {1.f, 5.f, 10.f, 20.f, 40.f, 100.f, 500.f};
 static const f32 k_map_scales[] = {256.f, 512.f, 1024.f, 2048.f, 4096.f, 8192.f};
+static const char *k_skills[18] = {
+    "ONE-HANDED", "TWO-HANDED", "ARCHERY", "BLOCK", "SMITHING", "HEAVY ARMOR",
+    "LIGHT ARMOR", "PICKPOCKET", "LOCKPICKING", "SNEAK", "ALCHEMY", "SPEECH",
+    "ALTERATION", "CONJURATION", "DESTRUCTION", "ILLUSION", "RESTORATION", "ENCHANTING"
+};
 
 typedef struct Menu {
     int sel, scroll;
@@ -148,7 +154,7 @@ void osk_ui_message(const char *msg, f32 seconds) {
 static void enter(OskUiScreen s) {
     U.screen = s;
     U.confirm_slot = -1;
-    if (s == OSK_UI_TITLE || s == OSK_UI_PAUSE) U.root = s;
+    if (s == OSK_UI_TITLE || s == OSK_UI_PAUSE || s == OSK_UI_TWEEN) U.root = s;
     if (s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_JOURNAL || s == OSK_UI_SETTINGS || s == OSK_UI_CONFIRM_QUIT)
         U.m[s].sel = U.m[s].scroll = 0;
     if (s == OSK_UI_JOURNAL) U.njq = 0, U.jo_quest = 0, U.njo = 0; /* rebuilt on the next update */
@@ -163,6 +169,7 @@ void ui_enter_screen(OskUiScreen s, OskUiScreen back) {
 
 void osk_ui_open(OskUiScreen s) {
     if (s == OSK_UI_PAUSE) U.m[s].sel = 0;
+    if (s == OSK_UI_TWEEN) U.m[s].sel = 0; /* None: the original unhighlighted compass */
     if (s == OSK_UI_TITLE) U.m[s].sel = osk_save_io_latest() >= 0 ? 0 : 1;
     enter(s);
 }
@@ -222,18 +229,36 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) { /* I1 (ui_inventory.c) */
         int start = (pressed & OSK_BTN_START) != 0;
         if (start || ui_inv_update(U.screen, pressed, dt)) {
-            if (U.inv_back == OSK_UI_PAUSE && !start) enter(OSK_UI_PAUSE);
+            if ((U.inv_back == OSK_UI_PAUSE || U.inv_back == OSK_UI_TWEEN) && !start) enter(U.inv_back);
             else { U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_RESUME; }
         }
         return ev;
     }
-    if ((pressed & OSK_BTN_START) && U.root == OSK_UI_PAUSE) { /* START always resumes from an in-game menu */
+    if ((pressed & OSK_BTN_START) && (U.root == OSK_UI_PAUSE || U.root == OSK_UI_TWEEN)) {
         U.screen = OSK_UI_NONE;
         ev.action = OSK_UI_ACT_RESUME;
         return ev;
     }
     Menu *m = &U.m[U.screen];
     switch (U.screen) {
+    case OSK_UI_TWEEN:
+        if (back || (pressed & OSK_BTN_SELECT)) {
+            U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_RESUME; break;
+        }
+        if (pressed & OSK_BTN_UP) m->sel = 1;
+        else if (pressed & OSK_BTN_LEFT) m->sel = 2;
+        else if (pressed & OSK_BTN_RIGHT) m->sel = 3;
+        else if (pressed & OSK_BTN_DOWN) m->sel = 4;
+        if (ok) {
+            if (m->sel == 1) enter(OSK_UI_SKILLS);
+            else if (m->sel == 2) { U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_MAGIC; }
+            else if (m->sel == 3) { ui_inv_enter(OSK_UI_INVENTORY); ui_enter_screen(OSK_UI_INVENTORY, OSK_UI_TWEEN); }
+            else if (m->sel == 4) enter(OSK_UI_MAP);
+        }
+        break;
+    case OSK_UI_SKILLS:
+        if (back) enter(U.root);
+        break;
     case OSK_UI_TITLE: {
         int s = nav(m, pressed, T_COUNT);
         if (ok) {
@@ -540,9 +565,131 @@ void osk_ui_draw_status(const OskUiDraw *d) {
     if (U.msg_t > 0.f && U.msg[0]) textf(d, (SCREEN_W - (int)strlen(U.msg) * GW) / 2, SCREEN_H - 48, C_GOLD, "%s", U.msg);
 }
 
+int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
+    memset(o, 0, sizeof *o);
+    const OskHudView *v = ui_menu_art();
+    if (!v) return 0;
+    if (U.screen == OSK_UI_TWEEN && osk_hud_view_sprite(v, "tween_compass") &&
+        osk_hud_view_sprite(v, "text_tween_map")) {
+        osk_hud_rect(o, 0, 0, 960, 544, 0xa0000000u);
+        ui_menu_sprite(o, "tween_compass");
+        int selected = U.m[OSK_UI_TWEEN].sel;
+        if (selected) {
+            char name[32]; snprintf(name, sizeof name, "tween_select%d", selected);
+            ui_menu_sprite(o, name);
+        }
+        const char *anchors[] = {"text_tween_skills", "text_tween_magic", "text_tween_items", "text_tween_map"};
+        const char *labels[] = {"SKILLS", "MAGIC", "ITEMS", "MAP"};
+        for (int i = 0; i < 4; i++) ui_menu_anchor(o, anchors[i], selected == i + 1 ? 1.f : .5f, labels[i]);
+        ui_menu_sprite(o, "tween_bottom");
+        char date[32]; fmt_clock(date, sizeof date, c->hour, c->day);
+        ui_menu_anchor(o, "text_tween_date", 1.f, date);
+        return 1;
+    }
+    if (U.screen == OSK_UI_SKILLS && osk_hud_view_sprite(v, "sys_chrome") &&
+        osk_hud_view_sprite(v, "tween_meter_empty")) {
+        osk_hud_rect(o, 0, 0, 960, 544, 0xc0000000u);
+        ui_menu_sprite(o, "sys_chrome");
+        ui_menu_anchor(o, "text_sys_StatsTab", 1.f, "SKILLS");
+        const OskHudSprite *meter = osk_hud_view_sprite(v, "tween_meter_empty");
+        for (int i = 0; i < 18; i++) {
+            f32 x = 147.f + (i / 6) * 231.f, y = 105.f + (i % 6) * 45.f;
+            osk_hud_view_text_font(v, o, "$EverywhereMediumFont", 15.f, x, y, 170.f, 0, 0xffffffffu, k_skills[i]);
+            osk_hud_view_text_font(v, o, "$EverywhereBoldFont", 15.f, x + 170.f, y, 30.f, 1, 0xffffffffu, "15");
+            osk_hud_view_sprite_at(v, o, meter, x - meter->x, y + 25.f - meter->y, 0xffffffffu);
+        }
+        ui_menu_anchor(o, "text_sys_hint", .6f, "Skill progression is not available yet.     Circle: Back");
+        return 1;
+    }
+    if (U.screen == OSK_UI_TITLE && osk_hud_view_sprite(v, "title_logo") &&
+        osk_hud_view_sprite(v, "title_arrow") && osk_hud_view_sprite(v, "text_title_5")) {
+        int enabled[T_COUNT] = {osk_save_io_latest() >= 0 && !c->io_busy, 1, 1, 1};
+        ui_menu_title(o, k_title, T_COUNT, U.m[OSK_UI_TITLE].sel, enabled);
+        return 1;
+    }
+    if ((U.screen == OSK_UI_PAUSE || U.screen == OSK_UI_SAVE || U.screen == OSK_UI_LOAD ||
+         U.screen == OSK_UI_SETTINGS) && osk_hud_view_sprite(v, "sys_chrome") &&
+         osk_hud_view_sprite(v, "text_sys_cat6") && osk_hud_view_sprite(v, "text_sys_setting5")) {
+        char date[32];
+        fmt_clock(date, sizeof date, c->hour, c->day);
+        if (U.root == OSK_UI_TITLE) osk_hud_rect(o, 0, 0, 960, 544, 0xff000000u);
+        ui_menu_system(o, date);
+        if (U.screen == OSK_UI_PAUSE) {
+            ui_menu_system_categories(o, k_pause, P_COUNT, U.m[OSK_UI_PAUSE].sel);
+            ui_menu_anchor(o, "text_sys_hint", 1.f, U.msg_t > 0 ? U.msg : "Cross: Select     Circle / Start: Resume");
+        } else if (U.screen == OSK_UI_SAVE || U.screen == OSK_UI_LOAD) {
+            int load = U.screen == OSK_UI_LOAD;
+            const char *category[1] = {load ? "LOAD" : "SAVE"};
+            ui_menu_system_categories(o, category, 1, 0);
+            int selected = U.m[U.screen].sel;
+            for (int row = 0; row < slot_rows(load); row++) {
+                int slot = row_slot(load, row);
+                const OskSaveSlotInfo *si = osk_save_io_slot(slot);
+                char label[64], anchor[32];
+                if (slot == OSK_SAVE_SLOT_QUICK) snprintf(label, sizeof label, "QUICKSAVE");
+                else snprintf(label, sizeof label, "SAVE %d", slot);
+                if (!si || (!si->valid && !si->corrupt)) strncat(label, "  EMPTY", sizeof label - strlen(label) - 1);
+                else if (si->corrupt) strncat(label, "  CORRUPT", sizeof label - strlen(label) - 1);
+                snprintf(anchor, sizeof anchor, "text_sys_slot%d", row);
+                ui_menu_anchor(o, anchor, load && (!si || !si->valid) ? .25f : row == selected ? 1.f : .3f, label);
+            }
+            int slot = row_slot(load, selected);
+            const OskSaveSlotInfo *si = osk_save_io_slot(slot);
+            if (si && si->valid) {
+                char label[48], play[24], savedate[32];
+                osk_ui_sanitize(label, sizeof label, si->hdr.label);
+                fmt_playtime(play, sizeof play, si->hdr.playtime_ms);
+                fmt_clock(savedate, sizeof savedate, si->hdr.game_hour, si->hdr.game_day);
+                ui_menu_anchor(o, "text_sys_info", 1.f, label);
+                ui_menu_anchor(o, "text_sys_playtime", 1.f, play);
+                ui_menu_anchor(o, "text_sys_savedate", 1.f, savedate);
+            }
+            ui_menu_anchor(o, "text_sys_hint", 1.f, U.msg_t > 0 ? U.msg : c->io_busy ? "WORKING..." :
+                !load && U.confirm_slot == slot ? "Overwrite this save? Press Cross again." : "Cross: Select     Circle: Back");
+        } else {
+            const char *category[1] = {"SETTINGS"};
+            ui_menu_system_categories(o, category, 1, 0);
+            const char *labels[S_COUNT] = {"TIME SCALE", "DEBUG HUD", "INVERT Y", "MUSIC", "CHARACTER", "BACK"};
+            for (int row = 0; row < S_COUNT; row++) {
+                char anchor[32]; snprintf(anchor, sizeof anchor, "text_sys_setting%d", row);
+                f32 alpha = row == U.m[OSK_UI_SETTINGS].sel ? 1.f : .45f;
+                ui_menu_anchor(o, anchor, alpha, labels[row]);
+                if (row == S_TIMESCALE || row == S_MUSIC) {
+                    char value[24];
+                    if (row == S_TIMESCALE) snprintf(value, sizeof value, "%.0f", (double)U.settings.timescale);
+                    else snprintf(value, sizeof value, "%d%%", (int)lroundf(U.settings.music_volume * 100.f));
+                    snprintf(anchor, sizeof anchor, "sys_step%d", row); ui_menu_sprite(o, anchor);
+                    snprintf(anchor, sizeof anchor, "text_sys_value%d", row); ui_menu_anchor(o, anchor, alpha, value);
+                } else if (row == S_HUD || row == S_INVERT) {
+                    int on = row == S_HUD ? U.settings.hud : U.settings.invert_y;
+                    snprintf(anchor, sizeof anchor, "sys_check%d_%d", row, on != 0); ui_menu_sprite(o, anchor);
+                }
+            }
+            ui_menu_anchor(o, "text_sys_hint", 1.f, U.msg_t > 0 ? U.msg : "Left / Right: Change     Cross: Select     Circle: Back");
+        }
+        return 1;
+    }
+    return 0;
+}
+
 void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
     char sub[80], clock[24], play[16], loc[48];
     switch (U.screen) {
+    case OSK_UI_TWEEN: {
+        static const char *choices[] = {"SKILLS (UP)", "MAGIC (LEFT)", "ITEMS (RIGHT)", "MAP (DOWN)"};
+        draw_list_menu(d, "TWEEN", choices, 4, U.m[OSK_UI_TWEEN].sel - 1, NULL, "D-PAD: CHOOSE   CROSS: OPEN   CIRCLE: RESUME");
+        break;
+    }
+    case OSK_UI_SKILLS:
+        panel(d, 120, 60, 59, 24, 2);
+        textf(d, 432, 76, C_WHITE, "SKILLS");
+        for (int i = 0; i < 18; i++) {
+            int x = 138 + (i / 6) * 240, y = 120 + (i % 6) * 48;
+            textf(d, x, y, C_WHITE, "%-12s 15", k_skills[i]);
+            bar(d, x, y + 20, 16); /* empty progress track: no skill XP backend */
+        }
+        textf(d, 180, 450, C_DIM, "SKILL PROGRESSION NOT AVAILABLE YET   } BACK");
+        break;
     case OSK_UI_TITLE: {
         int latest = osk_save_io_latest();
         int en[T_COUNT] = {latest >= 0 && !c->io_busy, 1, 1, 1};
