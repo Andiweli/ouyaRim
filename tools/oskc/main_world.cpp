@@ -23,6 +23,7 @@
 //             --out worlds.osk                      every exterior worldspace (or the listed ones) into one pak, each
 //             with its full bounds; payloads whose key is in an --exclude-pak are skipped (parent-world terrain / tree
 //             LOD of child worlds). Lists/reports use the --out stem: worlds_meshes_needed.txt, world_worlds_report.txt.
+//   osk-world --data <Data> --land-hide landhide.osk  the cells' "force hide land" quadrants (osk/landhide.h).
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_bsa_list.h"
@@ -34,6 +35,9 @@
 
 #include "common/pak_writer.h"
 
+#include <osk/landhide.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +45,7 @@
 #include <dirent.h>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace osk;
@@ -128,6 +133,7 @@ int main(int argc, char **argv) {
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
     bool no_lod = false, interiors = false, all_interiors = false, list_int = false, out_set = false, radius_set = false;
+    std::string land_hide;
     bool list_worlds = false, whole = false, all_worlds = false; // T-WORLD
     std::vector<std::string> world_list;
     std::set<std::string> world_excl;
@@ -151,6 +157,7 @@ int main(int argc, char **argv) {
         else if (a == "--all-interiors") { interiors = true; all_interiors = true; }
         else if (a == "--list-interiors") list_int = true;
         else if (a == "--list-worlds") list_worlds = true;
+        else if (a == "--land-hide") land_hide = next();
         else if (a == "--whole") whole = true;
         else if (a == "--worlds") { for (auto &c : split_csv(next())) world_list.push_back(c); }
         else if (a == "--all-worlds") all_worlds = true;
@@ -211,6 +218,37 @@ int main(int argc, char **argv) {
     std::printf("indexed %llu records, %llu groups in %.2fs; %zu strings\n", (unsigned long long)lo.stats_records(),
                 (unsigned long long)lo.stats_groups(), t_index, st.size());
 
+    if (!land_hide.empty()) {
+        std::vector<OskLandHideEntry> v;
+        esm::RecordData d;
+        for (const esm::Record &r : lo.records()) {
+            if (r.type != esm::tag("CELL") || !r.parent_world || r.deleted() || (r.flags & esm::REC_PERSISTENT)) continue;
+            if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            const auto *x = d.find(esm::tag("XCLC"));
+            if (!x || x->size < 12) continue;
+            s32 gx, gy;
+            u32 fl;
+            std::memcpy(&gx, x->data, 4);
+            std::memcpy(&gy, x->data + 4, 4);
+            std::memcpy(&fl, x->data + 8, 4);
+            if (fl & 15u) v.push_back({r.parent_world, (s16)gx, (s16)gy, fl & 15u});
+        }
+        std::sort(v.begin(), v.end(), [](const OskLandHideEntry &a, const OskLandHideEntry &b) {
+            return std::tie(a.world_form_id, a.grid_y, a.grid_x) < std::tie(b.world_form_id, b.grid_y, b.grid_x);
+        });
+        OskLandHideHeader h{OSK_LANDHIDE_MAGIC, OSK_LANDHIDE_VERSION, (u16)sizeof(OskLandHideEntry), (u32)v.size(), 0};
+        std::vector<u8> b(sizeof h + v.size() * sizeof(OskLandHideEntry));
+        std::memcpy(b.data(), &h, sizeof h);
+        if (!v.empty()) std::memcpy(b.data() + sizeof h, v.data(), v.size() * sizeof(OskLandHideEntry));
+        PakWriter w;
+        if (!w.open(land_hide) || !w.add(osk_synth_key(OSK_ASSET_RAW, OSK_LANDHIDE_MAGIC, 0, 0), OSK_ASSET_RAW, b.data(), b.size(), "landhide") ||
+            !w.finish()) {
+            std::fprintf(stderr, "error: cannot write %s\n", land_hide.c_str());
+            return 1;
+        }
+        std::printf("wrote %s: %zu cells with hidden land\n", land_hide.c_str(), v.size());
+        return 0;
+    }
     if (list_worlds) {
         for (const auto &w : world::list_worlds(lo))
             std::printf("0x%08X %-32s cells %5d refs %6d grid x[%d..%d] y[%d..%d] parent 0x%08X pnam 0x%04X %s\n", w.form_id,

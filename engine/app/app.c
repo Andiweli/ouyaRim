@@ -3618,6 +3618,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (texture tails)", path);
         }
     }
+    { /* optional: land quadrants the game hides under the walled cities (osk-world --land-hide), read by osk_world_init */
+        char path[512];
+        snprintf(path, sizeof path, "%slandhide.osk", A.cfg.data_root);
+        char lh[8];
+        const int lh_off = app_toggle_str("land_hide.txt", "OSK_LAND_HIDE", lh, sizeof lh) && lh[0] == '0';
+        OskFile probe;
+        if (!lh_off && osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (hidden land)", path);
+        }
+    }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
         char path[512];
         snprintf(path, sizeof path, "%soccluders.osk", A.cfg.data_root);

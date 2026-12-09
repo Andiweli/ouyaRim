@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <osk/hash.h>
+#include <osk/landhide.h>
 #include <osk/occluder.h>
 #include <osk/occmesh.h>
 #include <osk/world.h>
@@ -1411,6 +1412,49 @@ static u8 enclosure_shade(const f32 *wm) {
     f32 dx = wm[3] - WE.c[0], dy = wm[7] - WE.c[1];
     return dx * dx + dy * dy <= WE.r2 && wm[11] >= WE.z_lo && wm[11] <= WE.z_hi ? WE.shade : 0;
 }
+/* Land quadrants the game does not draw (osk/landhide.h, optional landhide.osk): the whole table, plus the current
+ * world's range (a handful of entries: only the walled cities have any). */
+static struct {
+    void *mem;
+    const OskLandHideEntry *e;
+    u32 count, first, n;
+    u32 world;
+} LH;
+
+static void land_hide_load(void) {
+    oskshim_free(LH.mem);
+    memset(&LH, 0, sizeof LH);
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RAW, OSK_LANDHIDE_MAGIC, 0, 0), &pak);
+    if (!e || e->size < sizeof(OskLandHideHeader) || (e->flags & OSK_PAK_F_LZ4)) return;
+    OskLandHideHeader *h = (OskLandHideHeader *)oskshim_alloc(e->size);
+    if (!h) return;
+    if (osk_pak_read_sync(pak, e, 0, h, e->size) != (s64)e->size || h->magic != OSK_LANDHIDE_MAGIC ||
+        h->version != OSK_LANDHIDE_VERSION || h->entry_size != sizeof(OskLandHideEntry) ||
+        (u64)sizeof *h + (u64)h->count * sizeof(OskLandHideEntry) > e->size) {
+        OSK_LOGW("world: landhide.osk unreadable");
+        oskshim_free(h);
+        return;
+    }
+    LH.mem = h;
+    LH.e = (const OskLandHideEntry *)(h + 1);
+    LH.count = h->count;
+    OSK_LOGI("world: %u cells with hidden land", LH.count);
+}
+
+static u32 land_hide_mask(s32 gx, s32 gy) {
+    if (!LH.count) return 0;
+    if (LH.world != W.world_form) {
+        LH.world = W.world_form;
+        LH.first = LH.n = 0;
+        for (u32 i = 0; i < LH.count; i++)
+            if (LH.e[i].world_form_id == W.world_form && !LH.n++) LH.first = i;
+    }
+    for (u32 i = 0; i < LH.n; i++)
+        if (LH.e[LH.first + i].grid_x == gx && LH.e[LH.first + i].grid_y == gy) return LH.e[LH.first + i].quads;
+    return 0;
+}
+
 static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pass, const f32 *world) {
     if (out->count >= out->capacity) {
         W.stats.draws_overflow++;
@@ -2149,8 +2193,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         if (s->terrain) {
             OskGpuMesh tg = osk_res_terrain_gpu(s->terrain);
             if (!tg) continue;
+            const u32 hide = land_hide_mask(s->gx, s->gy);
             f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE, hs = OSK_CELL_SIZE * 0.5f;
             for (u32 q = 0; q < 4; q++) {
+                if (hide & (1u << q)) continue; /* the game draws no land here (walled cities: the ground is meshes) */
                 f32 mn[3] = {x0 + (q & 1) * hs, y0 + (q >> 1) * hs, s->tz_min};
                 f32 mx[3] = {mn[0] + hs, mn[1] + hs, s->tz_max};
                 if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
@@ -2731,6 +2777,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
         W.free_head = i;
     }
     W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(1.134f * 0.5f));
+    land_hide_load();
     if (wl_init(&W.cfg) != OSK_OK || we_init(W.max_cells) != OSK_OK) OSK_LOGW("world: landscape/enable state disabled (no memory)");
     if (W.cfg.occlusion_enabled || WO.neon_on) {
         int off = WO.off, neon_on = WO.neon_on;

@@ -47,6 +47,9 @@ world_passes() {
   # interiors: exit 3 = some requested cell not found (never with --all-interiors)
   "$B/osk-world" --data "$DATA" --all-interiors --out "$OUT/interiors.osk.tmp" > "$OUT/log_interiors.txt"
   publish interiors.osk
+  # quadrants whose land the game does not draw (the walled cities' ground is meshes)
+  "$B/osk-world" --data "$DATA" --land-hide "$OUT/landhide.osk.tmp" >> "$OUT/log_worlds.txt"
+  publish landhide.osk
 }
 
 stage "1/8 world passes (lists)"
