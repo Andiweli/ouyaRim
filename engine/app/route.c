@@ -94,7 +94,8 @@ enum {
     C_LOD_CELLS_STREAMING, C_LOD_HOLE_CELLS,
     /* T-PARTICLES (additive): particle zone time, active / visible emitters, live / drawn particles, particle draw items,
      * estimated blended pixels of the drawn particles (fx/particles.h) */
-    C_PTC_MS, C_PTC_EMITTERS, C_PTC_VISIBLE, C_PTC_LIVE, C_PTC_DRAWN, C_PTC_DRAWS, C_PTC_PX,
+    C_PTC_MS, C_PTC_EMITTERS, C_PTC_VISIBLE, C_PTC_LIVE, C_PTC_DRAWN, C_PTC_DRAWS, C_PTC_PX, C_PTC_GFX_DRAWS,
+    C_PTC_RING_FAIL,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -116,7 +117,8 @@ static const char *const COLS[C_COUNT] = {
     "jobs_workers", "par_prep", "par_mismatch", "par_helper_chunks", "par_wait_us", "actor_anim_us", "actor_update_us",
     "lod_hidden", "lod_partial", "lod_cut_draws", "lod_cut_gfx", "lod_cut_tris", "lod_cells_covered",
     "lod_cells_streaming", "lod_hole_cells",
-    "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px"};
+    "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
+    "ptc_gfx_draws", "ptc_ring_fail"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -693,6 +695,8 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_MESH_LOD_DRAWS] = (f32)(gx->mesh_lod_draws[0] + gx->mesh_lod_draws[1]);
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
         row[C_LOD_CUT_GFX] = (f32)gx->lod_cut_draws; /* T-LODHOLE */
+        row[C_PTC_GFX_DRAWS] = (f32)gx->particle_draws; /* T-PARTICLES: instanced draws the renderer submitted */
+        row[C_PTC_RING_FAIL] = (f32)gx->particle_ring_fail;
         put_gov(row, &gx->gov); /* T-SPIKE */
     }
 #else
