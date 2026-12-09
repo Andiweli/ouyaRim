@@ -696,6 +696,12 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_GPU_US] = g->gpu_frame_ms > 0 ? g->gpu_frame_ms * 1000.f : 0;
         /* the gfx zone includes waiting for a free display buffer (vsync): count submit only */
         row[C_CPU_MS] = sim + g->cpu_submit_ms;
+        if (osk_gfx_rt_on()) { /* T-RT: two threads side by side: the longer one, without the game thread's wait */
+            u32 busy, wait;
+            osk_gfx_rt_times(&busy, &wait);
+            const f32 game = sim - (f32)wait * 1e-3f;
+            row[C_CPU_MS] = game > g->cpu_submit_ms ? game : g->cpu_submit_ms;
+        }
     }
     const OskGfxExtraStats *gx = osk_gfx_extra_stats(); /* E4: material UB rebinds, submit split timers */
     if (gx) {
