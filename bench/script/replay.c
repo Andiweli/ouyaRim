@@ -629,7 +629,7 @@ static int replay_sm_start(OskQuestSys *qs, u32 quest) {
 }
 
 static int bot_can_loot(OskQuestSys *qs, u32 cont);
-static int bot_can_kill_for(OskQuestSys *qs, u32 actor);
+static int bot_can_kill_for(OskQuestSys *qs, u32 actor, u32 quest);
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 trace_t;
     static int trace = -1;
@@ -639,10 +639,11 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         OskQuestTarget tg[8];
         u32 nt = osk_quest_active_targets(qs, tg, 8);
         for (u32 i = 0; i < nt; i++) if (tg[i].quest == quest) { tg[0] = tg[i]; break; } /* the one the bot walks to */
-        OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d controls %x | target %08X (%.0f %.0f %.0f) c%08X",
+        OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d controls %x | target %08X (%.0f %.0f %.0f) c%08X in %08X last %08X fight %08X",
                  (double)g_bot.pos[0], (double)g_bot.pos[1], (double)g_bot.pos[2], (unsigned)g_bot.world, (unsigned)g_bot.cell,
                  osk_quest_player_ai_driven(qs), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
-                 nt ? (double)tg[0].pos[0] : 0., nt ? (double)tg[0].pos[1] : 0., nt ? (double)tg[0].pos[2] : 0., nt ? (unsigned)tg[0].cell : 0u);
+                 nt ? (double)tg[0].pos[0] : 0., nt ? (double)tg[0].pos[1] : 0., nt ? (double)tg[0].pos[2] : 0., nt ? (unsigned)tg[0].cell : 0u,
+                 nt ? (unsigned)tg[0].container : 0u, (unsigned)g_bot.last_act, (unsigned)g_bot.fight);
     }
     f32 seat[3];
     if (osk_quest_player_vehicle(qs, seat)) { /* riding a cart (Actor.SetVehicle): sit where the cart is */
@@ -671,7 +672,9 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             osk_quest_actor_killed(qs, g_bot.fight, 0x14);
             OSK_LOGI("replay bot: killed hostile %08x %s", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
             g_bot.kills++;
+            if (g_bot.last_act && osk_q_ref_container(qs, g_bot.last_act) == g_bot.fight) { g_bot.last_act = 0; g_bot.act_cool = 0.f; } /* loot it now */
             g_bot.fight = 0;
+            bot_progress();
         } else {
             bot_walk(qs, p, w, c, 150.f, 300.f, dt);
             return;
@@ -910,7 +913,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                     /* T-QUEST4: the quest item is in a container (a chest, a body): the player loots it; not from a
                      * living actor (that would be pickpocketing: the quest's own way gets it out of them) */
                     u32 item = tg[i].alias_ref;
-                    if (item && !bot_can_loot(qs, tg[i].container) && bot_can_kill_for(qs, tg[i].container) && !g_bot.fight) {
+                    if (item && !bot_can_loot(qs, tg[i].container) && bot_can_kill_for(qs, tg[i].container, quest) && !g_bot.fight) {
                         g_bot.fight = tg[i].container; /* fight the carrier first (abstract fight above), loot after */
                         g_bot.fight_t = 0;
                         osk_quest_actor_combat_state(qs, g_bot.fight, 0x14, 1);
@@ -1046,11 +1049,21 @@ static const char *stage_mark(u8 f) { return f == 1 ? "f" : f == 2 ? "d" : f == 
 /* T-QUEST4: a living actor carrying a quest item the player has to take by force: hostile (Drascua, DA07), or a
  * levelled or templated actor without a name of its own (draugr, bandit chief, dunSouthfringeBoss), which never
  * hands an item over in dialogue */
-static int bot_can_kill_for(OskQuestSys *qs, u32 actor) {
+static int bot_can_kill_for(OskQuestSys *qs, u32 actor, u32 quest) {
     if (osk_q_ref_dead(qs, actor)) return 0;
     const OskRecRefLoc *l = osk_q_refl(qs, actor);
     if (!l || !(l->flags & OSK_REFL_ACTOR)) return 0;
-    return osk_quest_actor_hostile(qs, actor) || osk_q_fdir(qs, l->base) != OSK_FOURCC('N', 'P', 'C', '_') || !osk_quest_ref_name(qs, actor)[0];
+    if (osk_quest_actor_hostile(qs, actor) || osk_q_fdir(qs, l->base) != OSK_FOURCC('N', 'P', 'C', '_') || !osk_quest_ref_name(qs, actor)[0])
+        return 1;
+    /* a neutral actor that is one of the quest's own aliases and carries its item (DA06's giant with Shagrol's Hammer,
+     * MS13's Arvel with the claw): the quest's way is to defeat it -- unless it is essential / protected */
+    const OskRecNpc *n = qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, l->base) : NULL;
+    if (n && (n->acbs_flags & (2u | 0x800u))) return 0;
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0) return 0;
+    const OskRecQust *q = &qs->qrows[qi];
+    for (u32 i = 0; i < q->aliases.count; i++) if (qs->alias_fill[q->aliases.first + i] == actor) return 1;
+    return 0;
 }
 /* T-QUEST4: a container the player can take from: not a living actor */
 static int bot_can_loot(OskQuestSys *qs, u32 cont) {
@@ -1080,7 +1093,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
             u32 cont = ref ? osk_q_ref_container(qs, ref) : 0; /* T-QUEST4: an item in a chest / on a body: loot it */
             if (!ref || ref == 0x14 || cont == OSK_PLAYER_REF || (!cont && osk_quest_ref_disabled(qs, ref)) ||
-                (cont && !bot_can_loot(qs, cont) && !bot_can_kill_for(qs, cont)))
+                (cont && !bot_can_loot(qs, cont) && !bot_can_kill_for(qs, cont, q)))
                 continue;
             if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
             if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
@@ -1352,7 +1365,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (busy_scene == 2 && ++travel_frames > rc->walk_cap) busy_scene = 0;
         /* T-QUEST2: the simulated player travelling (to the objective, behind an escort) is progress, not a stall;
          * capped at walk_cap frames without a stage change so a bot walking in circles still ends */
-        if (rc->bot && g_bot.moved && walk_frames < rc->walk_cap && g_bot.np_frames < 3600) { busy_scene = 1; walk_frames++; }
+        if (rc->bot && (g_bot.moved || g_bot.fight) && walk_frames < rc->walk_cap && g_bot.np_frames < 3600) { busy_scene = 1; walk_frames++; }
         if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
             OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
                      g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active());
