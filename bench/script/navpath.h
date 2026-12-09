@@ -12,5 +12,7 @@ void osk_navpath_shutdown(void);
  * of a complete path is `to`. 0 = no path (no navmesh at either end / not connected): walk straight. */
 u32 osk_navpath_find(const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max);
 void osk_navpath_stats(OskNavPathStats *out);
+/* T-QUEST5: navmesh path length from `from` to `to` (one space), -1 = no path. */
+f32 osk_navpath_length(const f32 from[3], const f32 to[3], u32 world, u32 cell);
 
 #endif

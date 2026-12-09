@@ -301,4 +301,20 @@ u32 osk_navpath_find(const f32 from[3], const f32 to[3], u32 world, u32 cell, f3
     return n;
 }
 
+/* T-QUEST5: length of the navmesh path (sum of the corridor points), -1 = no path. Uses / fills the path cache. */
+f32 osk_navpath_length(const f32 from[3], const f32 to[3], u32 world, u32 cell) {
+    if (!N.ntri) return -1.f;
+    int slot = -1;
+    for (u32 i = 0; i < 16 && slot < 0; i++)
+        if (N.cache[i].n && N.cache[i].world == world && N.cache[i].cell == cell && d3(N.cache[i].goal, to) <= 32.f &&
+            d3(N.cache[i].pts[0], from) < 600.f)
+            slot = (int)i;
+    if (slot < 0) slot = search(from, to, world, cell);
+    if (slot < 0) return -1.f;
+    f32 len = 0.f;
+    const f32 *prev = from;
+    for (u32 k = 0; k < N.cache[slot].n; k++) { len += d3(prev, N.cache[slot].pts[k]); prev = N.cache[slot].pts[k]; }
+    return len;
+}
+
 void osk_navpath_stats(OskNavPathStats *out) { *out = N.st; }

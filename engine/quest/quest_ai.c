@@ -8,6 +8,7 @@
  * units. */
 #include "quest/quest_internal.h"
 
+#include <osk/actor_values.h>
 #include <osk/packages.h>
 
 #include <math.h>
@@ -166,13 +167,86 @@ static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u
     r->cell = cell;
 }
 
-/* Door from space (w, c) at pos leading towards (tw, tc): a door straight into the target space, else (from an
- * interior) any door to an exterior. Returns the DOOR row or NULL. */
-static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const f32 pos[3], u32 tw, u32 tc, u32 *form) {
+/* Door routing (T-QUEST5): a breadth-first search over the door graph finds the first space on a shortest chain of
+ * doors from (w, c) to (tw, tc) (porch worldspace -> city -> Tamriel -> mountain interior); the walker then takes the
+ * nearest door into that space. One-hop lookups (the old behaviour) left walkers stuck in any space with no door straight
+ * into the target. Results are cached per (from, to) pair, so the scan (<= DR_DEPTH passes over the door table) runs
+ * once per trip. */
+#define DR_DEPTH 8
+#define DR_HASH 4096u /* spaces visited per search (power of two) */
+#define DR_CACHE 32u
+typedef struct { u32 w, c; } DrSpace; /* normalised: an interior has w == 0 */
+typedef struct { DrSpace s, hop; u8 level, used; } DrNode;
+typedef struct { const void *tab; DrSpace from, to, hop; u8 ok; } DrCache;
+static DrNode g_dr_nodes[DR_HASH];
+static DrCache g_dr_cache[DR_CACHE];
+static u32 g_dr_next;
+static DrSpace dr_space(u32 w, u32 c) { DrSpace s = {c ? 0u : w, c}; return s; }
+static int dr_eq(DrSpace a, DrSpace b) { return a.w == b.w && a.c == b.c; }
+static DrNode *dr_slot(DrSpace s, int add) {
+    u32 h = (s.c * 2654435761u) ^ (s.w * 40503u);
+    for (u32 i = 0; i < DR_HASH; i++) {
+        DrNode *n = &g_dr_nodes[(h + i) & (DR_HASH - 1)];
+        if (!n->used) {
+            if (!add || i > DR_HASH / 2) return NULL;
+            n->used = 1;
+            n->s = s;
+            return n;
+        }
+        if (dr_eq(n->s, s)) return n;
+    }
+    return NULL;
+}
+/* First space on a shortest door chain from `from` to `to`; 0 when none within DR_DEPTH doors. */
+static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpace *hop) {
+    for (u32 i = 0; i < DR_CACHE; i++) {
+        const DrCache *k = &g_dr_cache[i];
+        if (k->tab == qs->t.door && dr_eq(k->from, from) && dr_eq(k->to, to)) { *hop = k->hop; return k->ok; }
+    }
+    const OskRecTableHeader *h = th(qs->t.door);
+    const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
+    memset(g_dr_nodes, 0, sizeof g_dr_nodes);
+    DrNode *root = dr_slot(from, 1);
+    int found = 0;
+    DrSpace res = {0, 0};
+    if (root) root->level = 0;
+    for (u8 lv = 0; root && lv < DR_DEPTH && !found; lv++) {
+        int grew = 0;
+        for (u32 i = 0; i < h->count && !found; i++) {
+            const OskRecDoor *d = &rows[i];
+            DrNode *src = dr_slot(dr_space(d->world, d->cell), 0);
+            if (!src || src->level != lv) continue;
+            DrSpace ds = dr_space(d->dest_world, d->dest_cell);
+            if (!ds.w && !ds.c) continue;
+            if (dr_slot(ds, 0)) continue;
+            DrNode *n = dr_slot(ds, 1);
+            if (!n) continue;
+            n->level = (u8)(lv + 1);
+            n->hop = lv == 0 ? ds : src->hop;
+            grew = 1;
+            if (dr_eq(ds, to)) { found = 1; res = n->hop; }
+        }
+        if (!grew) break;
+    }
+    DrCache *k = &g_dr_cache[g_dr_next++ % DR_CACHE];
+    k->tab = qs->t.door;
+    k->from = from;
+    k->to = to;
+    k->hop = res;
+    k->ok = (u8)found;
+    *hop = res;
+    return found;
+}
+/* Door from space (w, c) at pos leading towards (tw, tc): the nearest door into the first space of a shortest door
+ * chain, else (from an interior) any door to an exterior. Returns the DOOR row or NULL. */
+static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const f32 pos[3], u32 tw, u32 tc, u32 *form,
+                                     int multi) {
     if (!qs->t.door) return NULL;
     const OskRecTableHeader *h = th(qs->t.door);
     const u32 *keys = (const u32 *)((const u8 *)qs->t.door + h->keys_offset);
     const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
+    DrSpace hop = dr_space(tw, tc);
+    int have_hop = multi ? door_first_hop(qs, dr_space(w, c), hop, &hop) : 1;
     const OskRecDoor *best = NULL, *any_out = NULL;
     f32 bd = 1e30f, ad = 1e30f;
     u32 bf = 0, af = 0;
@@ -180,10 +254,9 @@ static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const 
         const OskRecDoor *d = &rows[i];
         if (!same_space(d->world, d->cell, w, c)) continue;
         f32 dd = dist2d(d->pos, pos);
-        if (same_space(d->dest_world, d->dest_cell, tw, tc)) { if (dd < bd) { bd = dd; best = d; bf = keys[i]; } }
+        if (have_hop && dr_eq(dr_space(d->dest_world, d->dest_cell), hop)) { if (dd < bd) { bd = dd; best = d; bf = keys[i]; } }
         else if (c && !d->dest_cell && d->dest_world && dd < ad) { ad = dd; any_out = d; af = keys[i]; }
     }
-    if (!best && tc && !c) { /* exterior -> interior that no exterior door reaches directly: none */ }
     if (best) { if (form) *form = bf; return best; }
     if (form) *form = af;
     return any_out;
@@ -486,7 +559,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     const OskRecDoor *door = NULL;
     if (here) path_target(qs, a, &cur, kSpeed[a->speed & 3] * dt, tgt);
     else {
-        door = door_toward(qs, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell, NULL);
+        door = door_toward(qs, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell, NULL, 0);
         if (!door) { /* no route: appear there once the trip time is over */
             if (a->t > 5.f) { set_logical(qs, a->ref, a->goal, a->goal_world, a->goal_cell); qs->ai_st.door_hops++; }
             return 0;
@@ -1597,6 +1670,25 @@ static void ext_cell_pass_step(OskQuestSys *qs) {
     }
 }
 
+/* T-QUEST5: a tracked actor the game does not simulate (no live position: a quest-logical NPC, a dragon the app
+ * cannot spawn) that is hostile to the player (osk_quest_actor_hostile) notices the player within AI_ENGAGE_RANGE in
+ * the same space and enters combat with them: KV_COMBAT + OnCombatStateChanged(player, 1), once (MQ104 stage 65 waits
+ * on Mirmulnir's OnCombatStateChanged). Loaded actors are left to the game's own combat. Checked with the package
+ * evaluation (every 0.5 s per actor). */
+#define AI_ENGAGE_RANGE 6144.f
+static void engage_check(OskQuestSys *qs, AiActor *a) {
+    if (a->live || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref)) return;
+    const u32 *ct = osk_q_kv(qs, KV_COMBAT, a->ref, 0, 0);
+    if (ct && *ct) return;
+    Spot s;
+    if (!osk_q_ref_loc(qs, a->ref, s.pos, NULL, &s.world, &s.cell)) return;
+    if (qs->player_cell ? s.cell != qs->player_cell : (s.cell || s.world != qs->player_world)) return;
+    f32 dx = s.pos[0] - qs->player_pos[0], dy = s.pos[1] - qs->player_pos[1], dz = s.pos[2] - qs->player_pos[2];
+    if (dx * dx + dy * dy + dz * dz > AI_ENGAGE_RANGE * AI_ENGAGE_RANGE || !osk_quest_actor_hostile(qs, a->ref)) return;
+    qs->ai_st.engages++;
+    osk_quest_actor_combat_state(qs, a->ref, OSK_PLAYER_REF, 1);
+}
+
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
@@ -1622,7 +1714,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             AiActor *a = &qs->ai[(qs->ai_rr + n) % OSK_Q_AI_MAX];
             if (!a->ref) continue;
             a->eval_t -= dt;
-            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate(qs, a); evals++; }
+            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate(qs, a); evals++; engage_check(qs, a); }
             if (ref_dead(qs, a->ref) || a->mounted) continue; /* a ridden horse goes where its rider goes */
             if (qs->nriders && is_rider(qs, a->ref)) continue;  /* in a cart: the cart moves it */
             leaf_step(qs, a, dt);
@@ -1848,7 +1940,7 @@ int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_wo
 u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], u32 to_world, u32 to_cell,
                          f32 door_pos[3], f32 dest_pos[3], u32 *dest_world, u32 *dest_cell) {
     u32 form = 0;
-    const OskRecDoor *d = door_toward(qs, world, cell, pos, to_world, to_cell, &form);
+    const OskRecDoor *d = door_toward(qs, world, cell, pos, to_world, to_cell, &form, 1);
     if (!d) return 0;
     if (door_pos) memcpy(door_pos, d->pos, 12);
     if (dest_pos) memcpy(dest_pos, d->dest_pos, 12);
@@ -1886,6 +1978,32 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     for (int i = 3; i < 7; i++) a[i].type = OSK_SCR_T_BOOL;
     qs->ai_st.hits++;
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
+}
+/* T-QUEST5: magic events (osk_quest.h) */
+void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
+    if (!qs || !target || !mgef) return;
+    OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};
+    qs->ai_st.magic_events++;
+    osk_q_ref_event(qs, target, osk_script_name(qs->vm, "onmagiceffectapply"), a, 2);
+}
+void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell) {
+    if (!qs || !caster || !spell) return;
+    OskScriptValue a[1] = {osk_script_obj(spell, 0)};
+    qs->ai_st.magic_events++;
+    osk_q_ref_event(qs, caster, osk_script_name(qs->vm, "onspellcast"), a, 1);
+}
+void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout) {
+    if (!qs || !actor || !base) return;
+    if (is_shout) {
+        u32 *e = osk_q_kv(qs, KV_EQUIP, actor, 0, 1);
+        if (e) {
+            if (*e == base) return; /* already in the voice slot: no event (the game only reports changes) */
+            *e = base;
+        }
+    }
+    OskScriptValue a[2] = {osk_script_obj(base, 0), osk_script_obj(ref, 0)};
+    qs->ai_st.magic_events++;
+    osk_q_ref_event(qs, actor, osk_script_name(qs->vm, "onobjectequipped"), a, 2);
 }
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state) {
     u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, state != 0);
@@ -1936,38 +2054,51 @@ int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b) {
     return 0;
 }
 
+/* Faction f of `actor` against the player: 1 enemy, 2 friendly, 0 neutral (member factions with a relation to one of
+ * the player's factions). */
+static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, int *enemy, int *friendly) {
+    if (osk_q_faction_rank(qs, actor, f) < 0) return 0; /* removed by a script */
+    if (osk_q_faction_rank(qs, OSK_PLAYER_REF, f) >= 0) *friendly = 1;
+    const OskRecFact *fr = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
+    const u32 *e = fr ? osk_q_list(qs->t.fact, fr->relations, 3) : NULL;
+    for (u32 k = 0; fr && k < fr->relations.count; k++) {
+        if (osk_q_faction_rank(qs, OSK_PLAYER_REF, e[3 * k]) < 0) continue;
+        int re = osk_q_faction_reaction(qs, f, e[3 * k]);
+        if (re == 1) *enemy = 1;
+        else if (re >= 2) *friendly = 1;
+    }
+    /* SetEnemy / SetAlly from a script on a pair the record does not list (MQ104DragonFaction vs PlayerFaction) */
+    if (osk_q_faction_rank(qs, OSK_PLAYER_REF, OSK_PLAYER_FACTION) >= 0 && osk_q_kv(qs, KV_REACTION, f, OSK_PLAYER_FACTION, 0)) {
+        int re = osk_q_faction_reaction(qs, f, OSK_PLAYER_FACTION);
+        if (re == 1) *enemy = 1;
+        else if (re >= 2) *friendly = 1;
+    }
+    return 1;
+}
+
+/* T-QUEST5: Skyrim's aggression rule against the player. Aggression (AI data, through the "use AI data" template;
+ * a script's SetAV Aggression wins): 0 unaggressive, 1 aggressive (attacks enemies), 2 very aggressive (also
+ * neutrals), 3 frenzied. Enemy / friend from the actor's factions (its own, through the "use factions" template, and the
+ * ALFC factions of the aliases it fills) against the player's factions, script reactions (SetEnemy) included. Before,
+ * both template walks followed flag 0x2 ("use stats"), so a dragon such as Mirmulnir read its template's AI data
+ * (aggression 0, no factions) and never fought. */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor)) return 0;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (ct && *ct == OSK_PLAYER_REF) return 1; /* StartCombat(player) from a script */
     u32 base = osk_q_ref_base(qs, actor);
-    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
-    for (int d = 0; n && d < 8 && n->template_form && (n->template_flags & 0x2); d++) { /* "use AI data" */
-        const OskRecNpc *t = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
-        if (!t) break;
-        n = t;
-    }
-    if (!n) return 0;
-    u32 aggression = n->ai[0];
-    if (!aggression) return 0;
+    const OskRecNpc *nf = osk_q_npc_part(qs, base, OSK_TPL_FACTIONS);
+    if (!nf) return 0;
+    f32 ag = osk_q_av_get(qs, actor, OSK_AV_AGGRESSION);
+    if (ag < 0.5f) return 0;
     int enemy = 0, friendly = 0;
-    const u32 *fe = osk_q_list(qs->t.npc, n->factions, 2);
-    for (u32 i = 0; i < n->factions.count; i++) {
-        u32 f = fe[2 * i];
-        if (osk_q_faction_rank(qs, actor, f) < 0) continue; /* removed by a script */
-        if (osk_q_faction_rank(qs, OSK_PLAYER_REF, f) >= 0) friendly = 1;
-        const OskRecFact *fr = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
-        if (!fr) continue;
-        const u32 *e = osk_q_list(qs->t.fact, fr->relations, 3);
-        for (u32 k = 0; k < fr->relations.count; k++) {
-            if (osk_q_faction_rank(qs, OSK_PLAYER_REF, e[3 * k]) < 0) continue;
-            int re = osk_q_faction_reaction(qs, f, e[3 * k]);
-            if (re == 1) enemy = 1;
-            else if (re >= 2) friendly = 1;
-        }
-    }
-    if (friendly) return 0;
-    return enemy || aggression >= 2;
+    const u32 *fe = osk_q_list(qs->t.npc, nf->factions, 2);
+    for (u32 i = 0; i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], &enemy, &friendly);
+    for (u32 i = 0; i < qs->nqafc; i++) /* alias factions of the aliases it fills (running quests) */
+        if (qs->alias_fill[qs->qafc[i].slot] == actor && (qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING))
+            faction_vs_player(qs, actor, qs->qafc[i].faction, &enemy, &friendly);
+    if (friendly && !enemy) return 0;
+    return enemy || ag >= 1.5f;
 }
 
 /* ---------------------------------------------------------------- natives */

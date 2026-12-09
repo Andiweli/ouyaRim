@@ -10,6 +10,8 @@
 #include "oskc/script_vmad.h"
 
 #include <osk/records_quest.h>
+#include <osk/records_ai.h>
+#include <osk/actor_values.h>
 
 #include "quest/quest.h"
 #include "script/script_vm.h"
@@ -530,12 +532,128 @@ static void test_runtime(Env &e) {
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == 0);
 }
 
+// ---------------------------------------------------------------- T-QUEST5
+// A synthetic OSKR table: header, ascending keys, rows (no lists).
+template <class Row> static std::vector<u8> oskr_table(u32 fourcc, const std::vector<std::pair<u32, Row>> &rows) {
+    size_t n = rows.size(), keys = 64, rowo = 64 + 4 * n;
+    rowo = (rowo + 15) & ~(size_t)15;
+    std::vector<u8> b(rowo + n * sizeof(Row) + 16, 0);
+    OskRecTableHeader h{};
+    h.magic = OSK_RECORDS_MAGIC;
+    h.version = OSK_RECORDS_VERSION;
+    h.rec_type = fourcc;
+    h.count = (u32)n;
+    h.row_size = sizeof(Row);
+    h.keys_offset = (u32)keys;
+    h.rows_offset = (u32)rowo;
+    h.lists_offset = (u32)(rowo + n * sizeof(Row));
+    std::memcpy(b.data(), &h, sizeof h);
+    for (size_t i = 0; i < n; i++) {
+        std::memcpy(b.data() + keys + 4 * i, &rows[i].first, 4);
+        std::memcpy(b.data() + rowo + i * sizeof(Row), &rows[i].second, sizeof(Row));
+    }
+    return b;
+}
+static OskRecDoor door(u32 w, u32 c, f32 x, u32 dw, u32 dc) {
+    OskRecDoor d{};
+    d.world = w, d.cell = c, d.pos[0] = x, d.dest_world = dw, d.dest_cell = dc;
+    return d;
+}
+// Door routing over several hops: porch worldspace -> city -> Tamriel -> mountain interior (MQ105: Dragonsreach's
+// porch to High Hrothgar). The old one-hop lookup had no door from an exterior without a door straight into the
+// target, and from an interior took the nearest exit (a dead-end room here).
+static void test_q5_doors(Env &e) {
+    enum : u32 { W1 = 0x1001, W2 = 0x1002, W3 = 0x1003, C1 = 0x2001, C2 = 0x2002, C3 = 0x2003 };
+    static std::vector<u8> t = oskr_table<OskRecDoor>(OSK_FOURCC('D', 'O', 'O', 'R'), {
+        {0x100, door(W1, 0, 10.f, 0, C2)},   // nearest door from the porch: a dead-end room
+        {0x101, door(W1, 0, 200.f, W2, 0)},
+        {0x102, door(W2, 0, 0.f, W1, 0)},
+        {0x103, door(W2, 0, 300.f, W3, 0)},
+        {0x104, door(W3, 0, 0.f, W2, 0)},
+        {0x105, door(W3, 0, 900.f, 0, C1)},
+        {0x106, door(0, C1, 0.f, W3, 0)},
+        {0x107, door(0, C2, 0.f, W1, 0)},
+        {0x108, door(W3, 0, 5000.f, 0, C1)}, // a farther door into the same interior
+    });
+    const void *old = e.qs->t.door;
+    e.qs->t.door = t.data();
+    const f32 o[3] = {0, 0, 0};
+    CHECK(osk_quest_door_route(e.qs, W1, 0, o, 0, C1, nullptr, nullptr, nullptr, nullptr) == 0x101);
+    CHECK(osk_quest_door_route(e.qs, W2, 0, o, 0, C1, nullptr, nullptr, nullptr, nullptr) == 0x103);
+    CHECK(osk_quest_door_route(e.qs, W3, 0, o, 0, C1, nullptr, nullptr, nullptr, nullptr) == 0x105);
+    CHECK(osk_quest_door_route(e.qs, 0, C2, o, 0, C1, nullptr, nullptr, nullptr, nullptr) == 0x107);
+    CHECK(osk_quest_door_route(e.qs, W3, 0, o, W1, 0, nullptr, nullptr, nullptr, nullptr) == 0x104);
+    CHECK(osk_quest_door_route(e.qs, W1, 0, o, 0, C3, nullptr, nullptr, nullptr, nullptr) == 0);     // unreachable
+    CHECK(osk_quest_door_route(e.qs, 0, C1, o, 0, C3, nullptr, nullptr, nullptr, nullptr) == 0x106); // interior: out
+    e.qs->t.door = old;
+}
+// Template parts (ACBS TPLT flags): AI data from the "use AI data" (0x10) template, not "use stats" (0x2); a hostile
+// AI template makes the actor hostile to the player.
+static void test_q5_templates(Env &e) {
+    OskRecNpc a{}, b{}, c{};
+    a.template_form = 0x5001, a.template_flags = OSK_TPL_AI_DATA | OSK_TPL_FACTIONS, a.ai[0] = 0;
+    b.ai[0] = 2; // very aggressive
+    c.template_form = 0x5001, c.template_flags = OSK_TPL_STATS, c.ai[0] = 0;
+    static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5000, a}, {0x5001, b}, {0x5002, c}});
+    const void *old = e.qs->t.npc;
+    e.qs->t.npc = t.data();
+    CHECK(osk_q_npc_part_form(e.qs, 0x5000, OSK_TPL_AI_DATA) == 0x5001);
+    CHECK(osk_q_npc_part_form(e.qs, 0x5000, OSK_TPL_STATS) == 0x5000);
+    CHECK(osk_q_npc_part_form(e.qs, 0x5000, OSK_TPL_SCRIPT) == 0x5000);
+    CHECK(osk_q_npc_part_form(e.qs, 0x5002, OSK_TPL_STATS) == 0x5001);
+    RefState *r1 = osk_q_ref(e.qs, 0xF00001, 1), *r2 = osk_q_ref(e.qs, 0xF00002, 1);
+    CHECK(r1 && r2);
+    if (r1 && r2) {
+        r1->flags |= RS_DYNAMIC, r1->base = 0x5000;
+        r2->flags |= RS_DYNAMIC, r2->base = 0x5002;
+        CHECK(osk_q_av_get(e.qs, 0xF00001, OSK_AV_AGGRESSION) == 2.f);
+        CHECK(osk_quest_actor_hostile(e.qs, 0xF00001));
+        CHECK(!osk_quest_actor_hostile(e.qs, 0xF00002)); // stats template only: its own aggression 0
+        osk_quest_actor_combat_state(e.qs, 0xF00002, OSK_PLAYER_REF, 1); // in combat with the player: hostile
+        CHECK(osk_quest_actor_hostile(e.qs, 0xF00002));
+        osk_quest_actor_combat_state(e.qs, 0xF00002, 0, 0);
+    }
+    e.qs->t.npc = old;
+}
+// Words of power, spells / shouts and the voice slot: kept in the value store and saved with the quest state;
+// equipping the same shout again sends no second OnObjectEquipped.
+static void test_q5_words(Env &e) {
+    OskQuestSys *qs = e.qs;
+    CHECK(osk_quest_word_state(qs, 0x6001) == 0);
+    osk_quest_set_word_state(qs, 0x6001, OSK_QWORD_LEARNED);
+    CHECK(osk_quest_word_state(qs, 0x6001) == OSK_QWORD_LEARNED);
+    osk_quest_set_word_state(qs, 0x6001, OSK_QWORD_UNLOCKED);
+    CHECK(osk_quest_word_state(qs, 0x6001) == (OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED));
+    CHECK(!osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x6100));
+    osk_quest_add_spell(qs, OSK_PLAYER_REF, 0x6100, 1);
+    CHECK(osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x6100));
+    OskQuestAiStats s0, s1;
+    osk_quest_ai_stats(qs, &s0);
+    osk_quest_object_equipped(qs, OSK_PLAYER_REF, 0x6100, 0, 1);
+    osk_quest_object_equipped(qs, OSK_PLAYER_REF, 0x6100, 0, 1);
+    osk_quest_spell_cast(qs, OSK_PLAYER_REF, 0x6200);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, 0x6300);
+    osk_quest_ai_stats(qs, &s1);
+    CHECK(s1.magic_events - s0.magic_events == 3);
+    CHECK(osk_quest_equipped_shout(qs, OSK_PLAYER_REF) == 0x6100);
+    std::vector<u8> buf(1 << 20);
+    u32 n = osk_quest_save(qs, buf.data(), (u32)buf.size());
+    osk_quest_add_spell(qs, OSK_PLAYER_REF, 0x6100, 0);
+    CHECK(!osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x6100));
+    CHECK(n > 0 && osk_quest_load(qs, buf.data(), n) == OSK_OK);
+    CHECK(osk_quest_word_state(qs, 0x6001) == (OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED));
+    CHECK(osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x6100) && osk_quest_equipped_shout(qs, OSK_PLAYER_REF) == 0x6100);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
     test_tables(e);
     test_runtime(e);
     test_q3(e);
+    test_q5_doors(e);
+    test_q5_templates(e);
+    test_q5_words(e);
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

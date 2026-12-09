@@ -457,8 +457,24 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
  * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
-/* An actor hostile to the player (aggressive + an enemy faction reaction with a faction the player is in). */
+/* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
+ * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
+/* T-QUEST5: magic events from the game (or the replay bot), each to the ref's own scripts and its alias scripts:
+ * OnMagicEffectApply(akCaster, akEffect) on the target of each applied effect, OnSpellCast(akSpell) on the caster
+ * (shouts: the SPEL of the shouted level), OnObjectEquipped(akBaseObject, akReference) on the actor that equipped a
+ * shout, spell or item. Equipping a shout also records it as the actor's voice slot (GetEquippedShout). */
+void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef);
+void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
+void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);
+/* Words of power (Game.TeachWord / Game.UnlockWord): OSK_QWORD_* bits of WOOP `word`. Saved with the quest state. */
+enum { OSK_QWORD_LEARNED = 1u, OSK_QWORD_UNLOCKED = 2u };
+u32 osk_quest_word_state(OskQuestSys *qs, u32 word);
+void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits);
+/* AddSpell / AddShout state of `actor` (1 known). */
+int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
+void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
+u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 typedef struct OskQuestAiStats {
     u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;
@@ -476,6 +492,8 @@ typedef struct OskQuestAiStats {
     u64 trig_us_sum;
     u32 scan_runs, scan_us_max;       /* alias/actor scan + alias load scan */
     u64 scan_us_sum;
+    u32 engages;
+    u32 magic_events; /* T-QUEST5: OnMagicEffectApply / OnSpellCast / OnObjectEquipped sent */                      /* T-QUEST5: logical hostile actors that entered combat with the player */
 } OskQuestAiStats;
 void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out);
 

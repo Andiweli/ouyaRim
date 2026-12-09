@@ -156,6 +156,13 @@ typedef struct OskMagicHooks {
      * (the spell's base cost: fire and forget on release, concentration per second while it casts). Shouts train
      * nothing. */
     void (*skill_use)(void *user, s16 skill_av, f32 base_xp);
+    /* T-QUEST5 (optional, appended): the caster cast `spell` (fire and forget on release, concentration when it starts,
+     * shouts: the SPEL of the shouted level) -> Papyrus OnSpellCast */
+    void (*cast)(void *user, u32 spell);
+    /* T-QUEST5 (optional, appended): at the first contact of a cast with target `id` (0 = the caster), once per effect
+     * of the spell that is not perk-gated, including archetypes the slice does not simulate (Whirlwind Sprint,
+     * Dragonrend: scripts react to them) -> Papyrus OnMagicEffectApply */
+    void (*effect)(void *user, u32 id, u32 spell, u32 mgef);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -221,7 +228,7 @@ typedef struct OskMagic {
     OskMagicHooks hooks;
     OskMagicCaster hand[OSK_MAGIC_HANDS];
     const OskMagicShout *shout;
-    u32 words_known;         /* 1..3 */
+    u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
     f32 shout_cooldown;      /* seconds left */
     f32 shout_hold;          /* seconds the shout input has been held */
     u8 shout_level_last, pad[3];

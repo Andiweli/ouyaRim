@@ -491,7 +491,10 @@ static int r_activate(OskScriptCall *c, void *u) {
     u32 f = sref(qs, c);
     RefState *r = osk_q_ref(qs, f, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
-    if (qs->n_onactivate != OSK_SCR_NONE) {
+    /* T-QUEST5: Activate(akActivator, abDefaultProcessingOnly = true) runs the default processing only, without
+     * OnActivate. Sending it re-entered DefaultNoFollowDoorScript (OnActivate on a blocked door -> Activate(player,
+     * true) -> OnActivate ...): 306M activations, the whole VM budget every frame (DA16) */
+    if (qs->n_onactivate != OSK_SCR_NONE && !ab(c, 1, 0)) {
         OskScriptValue who = osk_script_obj(aref(qs, c, 0), 0);
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
         osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
@@ -596,11 +599,12 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
     if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, &f)) return f;
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
     if (v) { memcpy(&f, v, 4); return f; }
-    u32 b = osk_q_ref_base(qs, actor);
-    const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    /* T-QUEST5: AI values come from the "use AI data" template, stats and skills from "use stats" */
+    const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, actor), av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
     osk_q_av_record_default(n, av, &f);
     return f;
 }
+f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av) { return av_get(qs, actor, av, NULL, 0); }
 static void av_set(OskQuestSys *qs, u32 actor, int av, const char *name, int op, f32 f) {
     if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, op, f)) return;
     if (op == OSK_QAV_MOD) f += av_get(qs, actor, av, name, 0);
@@ -696,8 +700,7 @@ static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
         const OskRecRefLoc *l = actor == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, actor);
         if (!l || (l->flags & OSK_REFL_ACTOR)) return 0;
     }
-    u32 base = osk_q_ref_base(qs, actor);
-    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, actor), OSK_TPL_FACTIONS); /* T-QUEST5: "use factions" */
     if (n) {
         const u32 *e = osk_q_list(qs->t.npc, n->factions, 2);
         for (u32 i = 0; i < n->factions.count; i++) if (e[2 * i] == faction) return (s32)e[2 * i + 1];
@@ -705,6 +708,20 @@ static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
     return -2; /* not a member */
 }
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction) { return faction_rank(qs, actor, faction); }
+u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag) {
+    const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+    for (int d = 0; n && d < 8 && n->template_form && (n->template_flags & tpl_flag); d++) {
+        const OskRecNpc *t = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
+        if (!t) break; /* a levelled list: its entries differ, keep this one */
+        base = n->template_form;
+        n = t;
+    }
+    return base;
+}
+const OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag) {
+    base = osk_q_npc_part_form(qs, base, tpl_flag);
+    return base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
+}
 static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);
     if (v) *v = (u32)(rank + 1000);
@@ -997,6 +1014,135 @@ static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); retur
 static int p_fx(OskScriptCall *c, void *u) { present_log(QS(u), PK_FX, c); return done(c); }
 static int p_anim_bool(OskScriptCall *c, void *u) { present_log(QS(u), PK_ANIM, c); return ret_b(c, 1); }
 
+/* ---------------------------------------------------------------- T-QUEST5: words of power, spells, shouts */
+/* Game.TeachWord / UnlockWord / IsWordUnlocked: per-WOOP bits in the value store (saved). The game reads them to
+ * decide how many words of a shout the player can use (osk_quest_word_state). */
+u32 osk_quest_word_state(OskQuestSys *qs, u32 word) {
+    const u32 *v = qs && word ? osk_q_kv(qs, KV_WORD, word, 0, 0) : NULL;
+    return v ? *v : 0;
+}
+void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits) {
+    u32 *v = qs && word ? osk_q_kv(qs, KV_WORD, word, 0, 1) : NULL;
+    if (v) *v |= bits;
+}
+static int g_teach_word(OskScriptCall *c, void *u) { osk_quest_set_word_state(QS(u), aform(c, 0), OSK_QWORD_LEARNED); return done(c); }
+static int g_unlock_word(OskScriptCall *c, void *u) {
+    osk_quest_set_word_state(QS(u), aform(c, 0), OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED);
+    return done(c);
+}
+static int g_is_word_unlocked(OskScriptCall *c, void *u) {
+    return ret_b(c, (osk_quest_word_state(QS(u), aform(c, 0)) & OSK_QWORD_UNLOCKED) != 0);
+}
+int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell) {
+    const u32 *v = qs && actor && spell ? osk_q_kv(qs, KV_SPELL, actor, spell, 0) : NULL;
+    return v && *v;
+}
+void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell, int add) {
+    u32 *v = qs && actor && spell ? osk_q_kv(qs, KV_SPELL, actor, spell, add) : NULL;
+    if (v) *v = add ? 1u : 0u;
+}
+u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor) {
+    const u32 *v = qs && actor ? osk_q_kv(qs, KV_EQUIP, actor, 0, 0) : NULL;
+    return v ? *v : 0;
+}
+static int a_add_spell(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 a = sref(qs, c), sp = aform(c, 0);
+    int had = osk_quest_has_spell(qs, a, sp);
+    osk_quest_add_spell(qs, a, sp, 1);
+    return ret_b(c, sp && !had);
+}
+static int a_remove_spell(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 a = sref(qs, c), sp = aform(c, 0);
+    int had = osk_quest_has_spell(qs, a, sp);
+    osk_quest_add_spell(qs, a, sp, 0);
+    if (had && osk_quest_equipped_shout(qs, a) == sp) { u32 *e = osk_q_kv(qs, KV_EQUIP, a, 0, 0); if (e) *e = 0; }
+    return ret_b(c, had);
+}
+static int a_has_spell(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_spell(QS(u), sref(QS(u), c), aform(c, 0))); }
+static int a_equip_shout(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    osk_quest_object_equipped(qs, sref(qs, c), aform(c, 0), 0, 1);
+    return done(c);
+}
+static int a_equipped_shout(OskScriptCall *c, void *u) { return ret_o(c, osk_quest_equipped_shout(QS(u), sref(QS(u), c))); }
+/* IsEquipped: the voice slot only (items are the inventory's: not tracked here) */
+static int a_is_equipped(OskScriptCall *c, void *u) {
+    u32 f = aform(c, 0);
+    return ret_b(c, f && osk_quest_equipped_shout(QS(u), sref(QS(u), c)) == f);
+}
+/* Spell.Cast(akSource, akTarget): OnSpellCast on the source. Effects on the target need the spell's records (the
+ * game applies them through osk_quest_magic_effect_applied). */
+static int sp_cast(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_FX, c);
+    u32 src = aref(qs, c, 0);
+    if (src) osk_quest_spell_cast(qs, src, self_form(c));
+    return done(c);
+}
+static int a_av_percentage(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const char *nm = av_name_arg(c);
+    u32 a = sref(qs, c);
+    int av = osk_av_index(nm);
+    f32 cur = av_get(qs, a, av, nm, 0), base = av_get(qs, a, av, nm, 1);
+    /* the value store holds current values; the record default is the base */
+    if (!qs->avf.get) {
+        const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, a), OSK_TPL_STATS);
+        osk_q_av_record_default(n, av, &base);
+    }
+    return ret_f(c, base > 0.f ? cur / base : 1.f);
+}
+static int a_flying_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); } /* the slice has no flight: landed */
+static int c_is_interior(OskScriptCall *c, void *u) { (void)u; return ret_b(c, self_form(c) != 0); } /* exteriors: cell 0 */
+static int r_world_space(OskScriptCall *c, void *u) {
+    u32 cl = 0, w = 0;
+    osk_q_ref_loc(QS(u), sref(QS(u), c), NULL, NULL, &w, &cl);
+    return ret_o(c, cl ? 0 : w);
+}
+static int r_nth_linked_ref(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 r = sref(qs, c);
+    s32 n = ai(c, 0, 1);
+    for (s32 i = 0; i < n && r; i++) {
+        const OskRecRefLoc *l = osk_q_refl(qs, r);
+        u32 next = 0;
+        if (l) {
+            const u32 *e = osk_q_list(qs->t.refl, l->linked, 2);
+            for (u32 k = 0; k < l->linked.count; k++) if (!e[2 * k]) { next = e[2 * k + 1]; break; }
+        }
+        r = next;
+    }
+    return ret_o(c, n > 0 ? r : 0);
+}
+/* Quest.ModObjectiveGlobal(afModValue, aModGlobal, aiObjective, afTargetValue = -1, abCountingUp = true,
+ * abCompleteObjective = true, abRedisplayObjective = true): true when the global reached the target (and then the
+ * objective completes). It returned true on every call before T-QUEST5: "collect N" steps finished at the first one. */
+static int q_mod_objective_global(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 g = aform(c, 1), q = self_form(c);
+    s32 obj = ai(c, 2, -1);
+    f32 target = af(c, 3, -1.f), v = osk_quest_global(qs, g) + af(c, 0, 0.f);
+    int up = ab(c, 4, 1), complete = ab(c, 5, 1), redisplay = ab(c, 6, 1);
+    if (g) osk_quest_set_global(qs, g, v);
+    int reached = target >= 0.f && (up ? v >= target : v <= target);
+    if (obj >= 0) {
+        if (reached && complete) osk_q_objective_set(qs, q, (u32)obj, OSK_QOBJ_COMPLETED, 1);
+        else if (redisplay) osk_q_objective_set(qs, q, (u32)obj, OSK_QOBJ_DISPLAYED, 1);
+    }
+    return ret_b(c, reached);
+}
+static int m_abs(OskScriptCall *c, void *u) {
+    (void)u;
+    if (c->argc && c->args[0].type == OSK_SCR_T_INT) return ret_i(c, c->args[0].v.i < 0 ? -c->args[0].v.i : c->args[0].v.i);
+    return ret_f(c, fabsf(af(c, 0, 0)));
+}
+static int m_floor(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)floorf(af(c, 0, 0))); }
+static int m_ceiling(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)ceilf(af(c, 0, 0))); }
+static int m_sqrt(OskScriptCall *c, void *u) { (void)u; f32 x = af(c, 0, 0); return ret_f(c, x > 0.f ? sqrtf(x) : 0.f); }
+static int m_pow(OskScriptCall *c, void *u) { (void)u; return ret_f(c, powf(af(c, 0, 0), af(c, 1, 1))); }
+
 /* ---------------------------------------------------------------- bind table */
 typedef struct NativeDef { const char *cls, *fn; OskScriptNativeFn f; } NativeDef;
 
@@ -1012,7 +1158,17 @@ static const NativeDef kNatives[] = {
     {"Quest", "IsObjectiveFailed", q_is_obj_failed}, {"Quest", "CompleteAllObjectives", q_complete_all},
     {"Quest", "FailAllObjectives", q_fail_all}, {"Quest", "GetAlias", q_get_alias}, {"Quest", "Reset", q_reset},
     {"Quest", "GetPriority", q_priority}, {"Quest", "UpdateCurrentInstanceGlobal", q_update_instance_global},
-    {"Quest", "ModObjectiveGlobal", q_update_instance_global},
+    {"Quest", "ModObjectiveGlobal", q_mod_objective_global},
+    /* T-QUEST5 */
+    {"Game", "TeachWord", g_teach_word}, {"Game", "UnlockWord", g_unlock_word}, {"Game", "IsWordUnlocked", g_is_word_unlocked},
+    {"Actor", "AddSpell", a_add_spell}, {"Actor", "RemoveSpell", a_remove_spell}, {"Actor", "HasSpell", a_has_spell},
+    {"Actor", "AddShout", a_add_spell}, {"Actor", "RemoveShout", a_remove_spell}, {"Actor", "EquipShout", a_equip_shout},
+    {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Spell", "Cast", sp_cast},
+    {"Actor", "GetActorValuePercentage", a_av_percentage}, {"Actor", "GetFlyingState", a_flying_state},
+    {"Actor", "SetAllowFlying", p_fx}, {"Cell", "IsInterior", c_is_interior},
+    {"ObjectReference", "GetWorldSpace", r_world_space}, {"ObjectReference", "GetNthLinkedRef", r_nth_linked_ref},
+    {"Math", "Abs", m_abs}, {"Math", "Floor", m_floor}, {"Math", "Ceiling", m_ceiling}, {"Math", "Sqrt", m_sqrt},
+    {"Math", "Pow", m_pow},
     {"Alias", "GetOwningQuest", owning_quest}, {"TopicInfo", "GetOwningQuest", owning_quest},
     {"Scene", "GetOwningQuest", owning_quest}, {"Package", "GetOwningQuest", owning_quest},
     {"ReferenceAlias", "GetReference", ra_get_ref}, {"ReferenceAlias", "ForceRefTo", ra_force},

@@ -7,6 +7,10 @@
       --data ~/OpenSK-Vita-data-helgen --out /path/to/census_dir [--prefixes MQ,MS,...] [--frames 150000] [--jobs 6]
 
 Writes <out>/<EDID>.log per quest, <out>/census.tsv and prints a Markdown summary (tables for BENCHMARK_RESULTS.md).
+
+T-QUEST5 chain mode: --chain MQ101,MQ102A,...,MQ305 replays the quests one after another in one world (each measured
+from where the previous one left the game), with the bot walking to every quest speaker (--walk-speakers) and a
+--frames cap for the whole chain (default 8,000,000 there). Writes <out>/chain.log and prints one row per quest.
 Logs hold only IDs, stage numbers and engine messages; keep them out of the repo anyway (they are regenerated)."""
 import argparse
 import collections
@@ -93,6 +97,53 @@ def cause_group(r):
     return "setters: " + ",".join(sorted(set(c.split(","))))
 
 
+RE_CHAIN = re.compile(r"HOST chain ([0-9a-f]{8}) (\S+): natural (\d+) \(strict \d+\), during simulated topic choice (\d+), "
+                      r"forced (\d+), final (-?\d+) completed (\d), ended at frame (\d+)")
+
+
+def chain(args):
+    q = args.chain.split(",")
+    frames = args.frames if args.frames != 150000 else 8000000
+    log = os.path.join(args.out, "chain.log")
+    if not args.reparse:
+        cmd = [args.replay, "--data", args.data, "--quest", q[0], "--frames", str(frames), "--walk-speakers"]
+        for e in q[1:]:
+            cmd += ["--then", e]
+        with open(log, "w") as f:
+            subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
+    rows, avg, last = {}, "", {}
+    with open(log, errors="replace") as f:
+        for line in f:
+            m = RE_CHAIN.search(line)
+            if m:
+                rows[m.group(2)] = m.groups()[2:]
+            m = RE_HOST.search(line)
+            if m:
+                avg = "frame us avg %s p99 %s max %s" % (m.group(7), m.group(8), m.group(9))
+                last.update(final=m.group(5), completed=m.group(6))
+            m = RE_Q2.search(line)
+            if m:
+                last.update(natural=m.group(1), dialogue=m.group(2), forced=m.group(3))
+            m = RE_FRAMES.search(line)
+            if m:
+                last["frames"] = m.group(1)
+    if q[-1] not in rows and "forced" in last:  # the last quest of the chain is reported as a plain replay
+        rows[q[-1]] = (last["natural"], last["dialogue"], last["forced"], last.get("final", "?"), last.get("completed", "?"),
+                       "end (cap %s)" % last.get("frames", "?"))
+    print("## Chain: %s (cap %d frames, --walk-speakers)\n" % (" -> ".join(q), frames))
+    print("| quest | natural | dialogue | forced | final | completed | ended at frame |\n|---|---|---|---|---|---|---|")
+    tot = 0
+    for e in q:
+        m = rows.get(e)
+        if not m:
+            print("| %s | - | - | - | not reached | - | - |" % e)
+            continue
+        tot += int(m[2])
+        print("| %s | %s | %s | %s | %s | %s | %s |" % ((e,) + tuple(m)))
+    print("\nforced in the chain: %d; %s" % (tot, avg))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--replay", required=True)
@@ -103,9 +154,12 @@ def main():
     ap.add_argument("--frames", type=int, default=150000)
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--reparse", action="store_true", help="only parse existing logs")
+    ap.add_argument("--chain", help="comma-separated quest EDIDs replayed as one chain (T-QUEST5)")
     args = ap.parse_args()
     args.data = os.path.join(os.path.expanduser(args.data), "")  # the replay joins the data root without a separator
     os.makedirs(args.out, exist_ok=True)
+    if args.chain:
+        return chain(args)
     lst = subprocess.run([args.lister or args.replay, "--data", args.data, "--setters", "list:" + args.prefixes],
                          capture_output=True, text=True, check=True).stdout
     quests = [(m.group(1), m.group(2)) for m in re.finditer(r"^quest ([0-9a-f]{8}) (\S+) stages", lst, re.M)]
