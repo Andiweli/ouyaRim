@@ -36,6 +36,8 @@ typedef struct OskQuestTables {
      * actions do not block, as before). */
     const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
     const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
+    /* T-QUEST3: form lists (records.osk 'FLST', optional: without it list tests fail and lists filter nothing) */
+    const void *flst;
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.

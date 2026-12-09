@@ -397,6 +397,37 @@ Measurements: BENCHMARK_RESULTS.md "T-QUEST2". Chain MQ101 → MQ102A → MQ102 
 - Census: `python3 bench/script/quest_census.py --replay build/host/bench/script/osk-quest-replay --data <helgen>/
   --out <dir>` (about 1 minute with 6 jobs).
 
+## T-QUEST3: story-manager starts, FormLists, quest-giver dialogue (2026-12-09)
+
+Measurements: BENCHMARK_RESULTS.md "T-QUEST3". Census of 310 quests: forced stages 862 → 781, completed with nothing
+forced 16 → 19. Chain MQ101 → MQ102A → MQ102 → MQ103: still 0 forced.
+
+- GetEventData (quest_cond.c): param 1 = member in the high u16 ('L2', 'R1', 'K1', 'V1', ... byte order as ALFD) and
+  test in the low u16 (0 GetIsID, also the ref's base; 1 IsInList; 2 value; 3 HasKeyword on LCTN / NPC keywords).
+  Unknown tests are false.
+- Story manager (quest_story.c): a quest node starts one quest per event, or up to MNAM with "num quests to run"
+  (quest flag 0x4). Node flag 0x1 "random" tries from a random quest on. Quest flag 0x1 "do all before repeating"
+  skips quests that already ran (QS_STARTED) while one has not.
+- FormLists: converter table `FLST` (OskRecFlst, LNAM entries resolved; records_dialogue.h). Runtime:
+  - `osk_q_form_in_list`: nested lists to depth 4, AddForm additions, and a ref's base;
+  - IsInList; GetItemCount / GetIsVoiceType that take a list;
+  - FormList natives: HasForm, GetSize, GetAt, Find, AddForm, RemoveAddedForm, Revert. Additions are stored in KV_FLSTHAS /
+    KV_FLSTIDX, which are part of the saved KV store;
+  - inventory event filters that name a list (quest_world.c `inv_filter_pass`).
+- HasSameEditorLocAsRefAlias / IsInSameCurrentLocAsRefAlias / IsInSameCurrentLocAsRef: each location climbs to its
+  first ancestor with the keyword parameter (a city and its inn compare as the same city).
+- Fragments (script_vm.c `run_fragment`): a fragment of a form with VMAD scripts that are not attached yet attaches them
+  with their properties first. Before, TIF / SF / PF fragments ran with every property None.
+- Dialogue (dialogue.c): unheard scene lines take no clip-header read (`osk_audio_clip_duration_cached`).
+- Replay:
+  - Quests that only a CLOC story-manager node starts are started the game's way: the bot goes to the node chain's
+    location (GetEventData L2 == LCTN) and sends the location change. `OSK_REPLAY_DIRECT_START=1` gives the old direct
+    start.
+  - The bot answers the first choice of a blocking branch from the speaker it talks to; `OSK_NO_BLOCK_ANSWER=1` turns
+    this off.
+  - Walking counts as busy only while it makes progress (3,600 frames without getting closer → not busy).
+  - `OSK_DIAG=1` prints why a dialogue setter at the stage to force is not available (conditions of its INFOs).
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
@@ -427,10 +458,17 @@ Measurements: BENCHMARK_RESULTS.md "T-QUEST2". Chain MQ101 → MQ102A → MQ102 
   teaching scene (0002F5BE) does not start; base reached it through a forced stage. Not root-caused yet.
 - (T-QUEST2) No collision in the replay: the bot walks past the MS13 claw door puzzle (stage 50 is skipped, which the
   game allows). The golden claw is a world ref the bot takes.
-- (T-QUEST2) HasLOS = same space and within 4096 units (no geometry). FormList inventory event filters are not
-  resolved: a filter receives every item.
+- (T-QUEST2) HasLOS = same space and within 4096 units (no geometry). (T-QUEST3: FormList inventory filters are
+  resolved.)
 - (T-QUEST2) Exterior cells get no cell-load pass (only interiors the player enters). Exterior refs still get the
   alias load events.
+  T-QUEST3 tried a 5 × 5 exterior grid pass (OnCellLoad / OnLoad / OnCellAttach for scripted refs that come into the
+  area). It made the census worse (forced 782 → 797: DA03, MS03, CR08, FreeformHeartwoodMill) and was not kept. Needs
+  a per-ref look at why those OnLoad handlers set the quests back before another try.
+- (T-QUEST3: now 115 quests / 330 stages; what is left mostly depends on other quests' state (GetVMQuestVariable,
+  e.g. DarkBrotherhood FirstSet_var for the contracts), College / faction membership (MGR02), player level
+  (GetLevel >= 10, Actor.GetLevel unbound in 237 runs), items, or condition functions 264 / 624 / 638 / 654 / 655 that
+  are not implemented.)
 - (T-QUEST2) Quest-giver dialogue at stage 0 is the largest census blocker (124 quests): the topics usually need the
   story-manager start event data (aliases, location) that a direct start in the replay does not have. Radiant
   quests started directly can stop themselves: BQScript stops BQ01–04 when the player is not in the unfilled
@@ -445,3 +483,9 @@ Measurements: BENCHMARK_RESULTS.md "T-QUEST2". Chain MQ101 → MQ102A → MQ102 
 - (T-QUEST2, intro) Unbound natives the intro uses: SetOutfit, EquipItem, UnequipItem, RemoveAllItems,
   SetHeadTracking, Add / RemoveDependentAnimatedObjectReference, Game.SetSittingRotation, ActorBase.GetRace
   (prisoner outfits and gear, head tracking). No dragon animation set in the data, so Alduin is absent.
+- (T-QUEST3) MGRAppOnmund01 no longer completes in the census (it runs to the frame cap with nothing forced): the
+  bot's blocking-branch answer sends it to remote Winterhold targets that take about 36,000 walk frames each. Kept,
+  because the rule is a net gain of 17 stages.
+- (T-QUEST3) MQ105 Einarth teaching scene and walking to the speaker before long conversations: not addressed.
+- (T-QUEST3) Story-manager quest nodes: XNAM (max concurrent quests) is not honoured; the converter stores XNAM / MNAM
+  in one field, and XNAM is 0 in every Skyrim.esm SMQN.

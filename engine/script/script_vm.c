@@ -1687,6 +1687,16 @@ static u32 run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 
         return 0;
     }
     OskScriptInst inst = find_instance(vm, form_id, 0, fg->class_name);
+    if (!inst && f->attach_count) {
+        /* T-QUEST3: first fragment of a form that is not attached yet (INFO, SCEN, PACK fragments): attach its VMAD
+         * scripts with their property values. A bare instance left every property None (TIF fragments calling
+         * SetStage on their quest property did nothing: FreeformMarkarthD, FreeformWhiterunQuest02..05, ...) */
+        int byp = vm->defer_bypass;
+        vm->defer_bypass = 1;
+        WITH_SYNC_CLASSES(osk_script_attach_bound_as(vm, bindings, form_id, form_id));
+        vm->defer_bypass = byp;
+        inst = find_instance(vm, form_id, 0, fg->class_name);
+    }
     if (!inst) inst = osk_script_instance_create(vm, form_id, 0, fg->class_name);
     if (!inst) return 0;
     return osk_script_call(vm, inst, fg->func_name, args, argc);

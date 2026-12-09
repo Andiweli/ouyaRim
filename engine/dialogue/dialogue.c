@@ -250,9 +250,10 @@ static f32 text_seconds(const char *t) {
 
 /* Planned length of one response: the voice clip's real length when its key is in a mounted pack, else the text
  * estimate. */
-static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, int *by_clip) {
+static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, int *by_clip, int heard) {
     u64 key = osk_dialogue_voice_key(info, r->number, speaker, NULL, 0);
-    f32 clip = key ? osk_audio_clip_duration(key) : -1.f;
+    /* T-QUEST3: an unheard scene line takes no file read on the game thread (clip length only if already known) */
+    f32 clip = !key ? -1.f : heard ? osk_audio_clip_duration(key) : osk_audio_clip_duration_cached(key);
     if (by_clip) *by_clip = clip > 0;
     if (clip > 0) return clip + D.cfg.voice_pad_seconds;
     return text_seconds(osk_quest_strd(D.qs, r->text));
@@ -292,7 +293,7 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
 static void start_response(void) {
     const OskRecInfoResponse *r = &D.resps[D.resp];
     D.view.line = osk_quest_strd(D.qs, r->text);
-    D.left = response_seconds(D.info, r, D.speaker, &D.view.line_timed_by_clip);
+    D.left = response_seconds(D.info, r, D.speaker, &D.view.line_timed_by_clip, 1);
     D.view.line_seconds = D.left;
     if (D.view.line_timed_by_clip) D.st.timed_by_clip++;
     else D.st.timed_by_text++;
@@ -499,11 +500,12 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     if (!in || !in->responses.count) return 0;
     const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, in->responses, 4);
     f32 total = 0;
-    for (u32 i = 0; i < in->responses.count; i++) total += response_seconds(info, &r[i], speaker, NULL);
+    int heard = scene_audible(speaker);
+    for (u32 i = 0; i < in->responses.count; i++) total += response_seconds(info, &r[i], speaker, NULL, heard);
     D.st.lines++;
     /* Q3: scenes run everywhere (start-game scenes of other holds); only lines the player can hear are shown and
-     * voiced. The scene advances by the same duration either way. */
-    if (!scene_audible(speaker)) {
+     * voiced. */
+    if (!heard) {
         D.st.scene_unheard++;
         return total;
     }

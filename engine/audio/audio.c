@@ -448,7 +448,7 @@ static f32 header_seconds(const OskSoundHeader *h, u32 payload_size)
     return (f32)((double)h->num_frames / (double)h->sample_rate);
 }
 
-f32 osk_audio_clip_duration(u64 key)
+static f32 clip_duration(u64 key, int allow_io)
 {
     OskAudio *a = osk_audio_state;
     if (!a || !key)
@@ -469,6 +469,8 @@ f32 osk_audio_clip_duration(u64 key)
         }
     }
     if (sec < 0.0f) {
+        if (!allow_io)
+            return -1.0f;
         OskSoundHeader sh;
         if (osk_file_read_at(&pak->file, e->offset, &sh, sizeof sh) != (s64)sizeof sh)
             return -1.0f;
@@ -481,6 +483,10 @@ f32 osk_audio_clip_duration(u64 key)
     }
     return sec;
 }
+
+f32 osk_audio_clip_duration(u64 key) { return clip_duration(key, 1); }
+
+f32 osk_audio_clip_duration_cached(u64 key) { return clip_duration(key, 0); }
 
 void osk_audio_update(const OskAudioListener *listener)
 {

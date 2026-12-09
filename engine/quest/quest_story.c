@@ -2,7 +2,11 @@
  * An event walks the tree below the SMEN node of its type: children in sibling order (SNAM = previous sibling),
  * node conditions evaluated with the event data, quest nodes start the first eligible quests (not running, run-once
  * respected, QUST event conditions true). Fill-from-event aliases take the event's refs/locations. The event is
- * consumed by the first quest node that started a quest unless that node "shares event" (quest flag 0x2). */
+ * consumed by the first quest node that started a quest unless that node "shares event" (quest flag 0x2).
+ * T-QUEST3: a quest node starts one quest per event (the first eligible one), or up to MNAM with "num quests to run"
+ * (quest flag 0x4, MNAM 0 = all). Node flag 0x1 "random": the quests are tried from a random one on. Quest flag 0x1
+ * "do all before repeating": quests that already ran are skipped while some quest of the node has not run yet.
+ * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
 #include "quest/quest_internal.h"
 
 #include "core/log.h"
@@ -43,10 +47,21 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
         }
         if (c->type != OSK_SM_QUEST) continue;
         const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
-        u32 n_here = 0;
-        for (u32 i = 0; i < c->quests.count; i++) {
-            if (c->max_quests && n_here >= c->max_quests) break;
+        u32 n_here = 0, nq = c->quests.count, qf = c->flags >> 16;
+        u32 limit = (qf & 0x4) ? (c->max_quests ? c->max_quests : nq) : 1;
+        u32 first = 0;
+        if ((c->flags & 0x1) && nq > 1) {
+            qs->rng = qs->rng * 1664525u + 1013904223u;
+            first = (qs->rng >> 8) % nq;
+        }
+        int fresh_only = 0; /* do all before repeating: some quest of the node has not run yet */
+        if (qf & 0x1)
+            for (u32 i = 0; i < nq && !fresh_only; i++) fresh_only = !osk_q_quest_ran(qs, q[i]);
+        for (u32 k = 0; k < nq; k++) {
+            u32 i = (first + k) % nq;
+            if (n_here >= limit) break;
             if (osk_quest_is_running(qs, q[i])) continue;
+            if (fresh_only && osk_q_quest_ran(qs, q[i])) continue;
             const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
             OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0, 0};
             if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;

@@ -47,6 +47,84 @@ static u32 sref(OskQuestSys *qs, const OskScriptCall *c) {
     return c->self.aux ? osk_quest_alias_ref(qs, f, (u32)(c->self.aux - 1)) : f;
 }
 
+/* ---------------------------------------------------------------- FormList (T-QUEST3) */
+/* Static entries come from the 'FLST' table; AddForm entries are kept in the value store (saved with the quest
+ * state): (list, 0) count, (list, i + 1) i-th added form, (list, form) membership. Papyrus order: GetAt indexes the
+ * static entries first, then the added ones. */
+static u32 fl_added(OskQuestSys *qs, u32 list) { const u32 *k = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0); return k ? *k : 0; }
+static int fl_has(OskScriptCall *c, void *u) { return ret_b(c, osk_q_form_in_list(QS(u), self_form(c), aform(c, 0))); }
+static int fl_size(OskScriptCall *c, void *u) {
+    u32 n = 0;
+    osk_q_flst_entries(QS(u), self_form(c), &n);
+    u32 added = fl_added(QS(u), self_form(c)), live = 0;
+    for (u32 i = 0; i < added; i++) {
+        const u32 *f = osk_q_kv(QS(u), KV_FLSTIDX, self_form(c), i + 1, 0);
+        live += f && *f;
+    }
+    return ret_i(c, (s32)(n + live));
+}
+static u32 fl_at(OskQuestSys *qs, u32 list, s32 idx) {
+    u32 n = 0;
+    const u32 *e = osk_q_flst_entries(qs, list, &n);
+    if (idx < 0) return 0;
+    if ((u32)idx < n) return e[idx];
+    idx -= (s32)n;
+    u32 added = fl_added(qs, list);
+    for (u32 i = 0; i < added; i++) {
+        const u32 *f = osk_q_kv(qs, KV_FLSTIDX, list, i + 1, 0);
+        if (f && *f && idx-- == 0) return *f;
+    }
+    return 0;
+}
+static int fl_get_at(OskScriptCall *c, void *u) { return ret_o(c, fl_at(QS(u), self_form(c), ai(c, 0, 0))); }
+static int fl_find(OskScriptCall *c, void *u) {
+    u32 f = aform(c, 0);
+    for (s32 i = 0; f && i < 4096; i++) {
+        u32 at = fl_at(QS(u), self_form(c), i);
+        if (!at) break;
+        if (at == f) return ret_i(c, i);
+    }
+    return ret_i(c, -1);
+}
+static int fl_add(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 list = self_form(c), f = aform(c, 0);
+    if (!list || !f || osk_q_form_in_list(qs, list, f)) return done(c);
+    u32 *cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 1);
+    u32 *slot = cnt ? osk_q_kv(qs, KV_FLSTIDX, list, *cnt + 1, 1) : NULL;
+    u32 *has = slot ? osk_q_kv(qs, KV_FLSTHAS, list, f, 1) : NULL;
+    if (!has) return done(c);
+    *slot = f;
+    (*cnt)++;
+    *has = 1;
+    return done(c);
+}
+static int fl_remove(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 list = self_form(c), f = aform(c, 0), added = fl_added(qs, list);
+    u32 *has = osk_q_kv(qs, KV_FLSTHAS, list, f, 0);
+    if (has) *has = 0;
+    for (u32 i = 0; i < added; i++) {
+        u32 *s = osk_q_kv(qs, KV_FLSTIDX, list, i + 1, 0);
+        if (s && *s == f) *s = 0;
+    }
+    return done(c);
+}
+static int fl_revert(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 list = self_form(c), added = fl_added(qs, list);
+    for (u32 i = 0; i < added; i++) {
+        u32 *s = osk_q_kv(qs, KV_FLSTIDX, list, i + 1, 0);
+        if (!s || !*s) continue;
+        u32 *has = osk_q_kv(qs, KV_FLSTHAS, list, *s, 0);
+        if (has) *has = 0;
+        *s = 0;
+    }
+    u32 *cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0);
+    if (cnt) *cnt = 0;
+    return done(c);
+}
+
 /* ---------------------------------------------------------------- Quest */
 static int q_set_stage(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
 static int q_get_stage(OskScriptCall *c, void *u) { return ret_i(c, osk_quest_get_stage(QS(u), self_form(c))); }
@@ -470,7 +548,15 @@ static int r_remove_all_items(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int r_item_count(OskScriptCall *c, void *u) {
-    return ret_i(c, osk_q_item_count(QS(u), sref(QS(u), c), aform(c, 0)));
+    OskQuestSys *qs = QS(u);
+    u32 item = aform(c, 0), n = 0;
+    const u32 *e = osk_q_flst_entries(qs, item, &n); /* T-QUEST3: GetItemCount(FormList) sums its items */
+    if (e) {
+        s32 sum = 0;
+        for (u32 i = 0; i < n; i++) sum += osk_q_item_count(qs, sref(qs, c), e[i]);
+        return ret_i(c, sum);
+    }
+    return ret_i(c, osk_q_item_count(qs, sref(qs, c), item));
 }
 
 /* ---------------------------------------------------------------- Actor */
@@ -728,7 +814,13 @@ static u32 story_from_call(OskScriptCall *c, OskQuestSys *qs) {
     ev.ref2 = aref(qs, c, 2);
     ev.value1 = ai(c, 3, 0);
     ev.value2 = ai(c, 4, 0);
-    return osk_quest_story_event(qs, &ev);
+    u32 n = osk_quest_story_event(qs, &ev);
+    if (n) { /* T-QUEST3: who sent it (radiant controllers start quests at new game: worth seeing in logs) */
+        const char *cls = "";
+        u32 from = c->caller ? osk_script_instance_form(c->vm, c->caller, &cls) : 0;
+        OSK_LOGI("quest: SCPT keyword %08x from %08x %s started %u quests", (unsigned)ev.keyword, (unsigned)from, cls ? cls : "", (unsigned)n);
+    }
+    return n;
 }
 static int kw_send_story_event(OskScriptCall *c, void *u) { story_from_call(c, QS(u)); return done(c); }
 /* SendStoryEventAndWait is latent in the game: it returns once the started quests are up (aliases filled). */
@@ -872,6 +964,9 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "Lock", r_lock}, {"ObjectReference", "IsLocked", r_is_locked},
     {"ObjectReference", "SetLockLevel", r_set_lock_level}, {"ObjectReference", "GetLockLevel", r_get_lock_level},
     {"ObjectReference", "SetOpen", r_set_open}, {"ObjectReference", "GetOpenState", r_open_state},
+    {"FormList", "HasForm", fl_has}, {"FormList", "GetSize", fl_size}, {"FormList", "GetAt", fl_get_at},
+    {"FormList", "Find", fl_find}, {"FormList", "AddForm", fl_add}, {"FormList", "RemoveAddedForm", fl_remove},
+    {"FormList", "Revert", fl_revert},
     {"ObjectReference", "AddInventoryEventFilter", inv_filter_add}, {"ObjectReference", "RemoveInventoryEventFilter", inv_filter_remove},
     {"ObjectReference", "RemoveAllInventoryEventFilters", inv_filter_clear}, {"ReferenceAlias", "AddInventoryEventFilter", inv_filter_add},
     {"ReferenceAlias", "RemoveInventoryEventFilter", inv_filter_remove}, {"ReferenceAlias", "RemoveAllInventoryEventFilters", inv_filter_clear},

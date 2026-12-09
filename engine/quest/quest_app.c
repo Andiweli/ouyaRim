@@ -235,6 +235,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.smnd = table(OSK_FOURCC('S', 'M', 'N', 'D'));
     qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
     qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
+    qc.tables.flst = table(OSK_FOURCC('F', 'L', 'S', 'T')); /* T-QUEST3 (newer records.osk) */
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
     snprintf(path, sizeof path, "%squest_ai.osk", cfg->data_root);

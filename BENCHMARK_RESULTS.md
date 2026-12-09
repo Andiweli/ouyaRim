@@ -4878,3 +4878,100 @@ removed by the serialized runner before it released the lock. No real-Vita opera
     segments ~1.2 s after attachment, with no mesh-readiness test.
 - **HOST:** 74/74 tests. All 7 routes: lod_hole_cells 0, toggles 0, draws within 1 draw. HOST loads every mesh, so it
   never had stuck cells; the HARDWARE recheck is pending.
+## 2026-12-09 — T-QUEST3: story-manager starts, FormLists, quest-giver dialogue (HOST only; no emulator or hardware run)
+
+Branch worktree-agent-a5d4f7826ddf073ad (base main e479d20). "Before" = the e479d20 binary. Data:
+`~/OpenSK-Vita-data-quest3/`. Its `records.osk` was re-converted with the `FLST` table; the other paks are links to the
+helgen / main data. The base binary ignores the new table, so both builds run on the same data. The replay bot never
+sets a stage itself (see T-QUEST2). Labels: HOST everywhere.
+
+**Root causes found and fixed (cause → fix).**
+- GetEventData (CTDA 576) was decoded wrongly. Skyrim.esm packs the event member ("L2", "R1", "K1", ...) into the
+  high u16 of param 1 and the test (0 GetIsID, 1 IsInList, 2 value, 3 HasKeyword) into the low u16. The old code read
+  the member from the low bytes, so every story-manager node with an event-data test failed. Now both halves are
+  read, and unknown tests return false.
+- Fragments of forms that were not attached yet (INFO TIF, SCEN SF, PACK PF) ran on a bare instance with every
+  property None. Fix: `run_fragment` attaches the form's VMAD scripts with their properties first. (script_vm.c,
+  commit 8fdf206.)
+- FormLists were missing. The converter now writes an `FLST` table: 733 lists, 4,169 entries. The runtime adds:
+  - IsInList (372); GetItemCount and GetIsVoiceType that take a list;
+  - GetEventData IsInList;
+  - the FormList natives (HasForm, GetSize, GetAt, Find, AddForm, RemoveAddedForm, Revert), with AddForm stored in
+    the quest KV store;
+  - inventory event filters that name a list (T-QUEST2 gap).
+- HasSameEditorLocAsRefAlias (181), IsInSameCurrentLocAsRefAlias (604) and IsInSameCurrentLocAsRef (603) ignored
+  their keyword parameter. Fix: each location climbs to its first ancestor with that keyword before the comparison.
+- Story-manager quest nodes started every eligible quest. With the event data fixed, one WETriggerScript SCPT event
+  started 44 world encounters in one update (15.3 ms HOST in MS05). Fix: one quest per event, or MNAM with "num quests
+  to run" (quest flag 0x4); "random" (node flag 0x1) tries the quests from a random one on; "do all before repeating"
+  (quest flag 0x1) skips quests that already ran.
+- A sync_io_real regression came out of this work. WITavern now starts and its scene lines read the clip header
+  synchronously, even for lines nobody hears. Fix: unheard scene lines use only clip lengths already known
+  (`osk_audio_clip_duration_cached`), else the text estimate.
+- Replay bot (bench/script/replay.c):
+  - A quest started only by a story-manager CLOC node is now started the game's way: the bot goes to the location
+    the node chain tests (GetEventData L2), at its world marker. 30 quests start like this. `OSK_REPLAY_DIRECT_START=1`
+    restores the old behaviour.
+  - When the speaker the bot talks to offers a blocking branch, the bot takes its first choice (`OSK_NO_BLOCK_ANSWER=1`
+    turns this off).
+  - Walking counts as busy only while it makes progress, and a travelling quest actor only for a limited time.
+
+**Census, HOST.** 310 quests, 150,000-frame cap, 6 jobs, same list and settings for both builds.
+
+| family | quests | completed before → after | completed with nothing forced | forced stages |
+|---|---|---|---|---|
+| MQ | 45 | 18 → 19 | 3 → 3 | 145 → 142 |
+| MS | 41 | 18 → 18 | 4 → 4 | 91 → 90 |
+| DA | 48 | 22 → 22 | 1 → 2 | 160 → 151 |
+| Favor | 26 | 11 → 12 | 0 → 0 | 94 → 69 |
+| Freeform | 79 | 30 → 30 | 6 → 9 | 147 → 117 |
+| CR | 20 | 13 → 13 | 0 → 0 | 55 → 55 |
+| BQ | 4 | 0 → 0 | 0 → 0 | 0 → 0 |
+| MGR | 26 | 22 → 21 | 2 → 1 | 66 → 65 |
+| TGR | 9 | 7 → 7 | 0 → 0 | 56 → 48 |
+| DBSideContract | 12 | 12 → 12 | 0 → 0 | 48 → 44 |
+| **all** | 310 | **153 → 154** | **16 → 19** | **862 → 781** |
+
+- Stages set by a dialogue answer: 315 → 378. The first blocking cause is still "dialogue" for 115 quests (330 forced
+  stages); before, it was 124 quests (400).
+- 51 quests force fewer stages, 86 stages in all.
+- Worse:
+  - DA07intro 1 → 2, DA16 6 → 7, MGRRogue 3 → 4, MQ106 2 → 3 and MS10MiscObjPointer 1 → 2 each force one stage more.
+  - MGRAppOnmund01 was completed with nothing forced; it now runs to the frame cap, still with nothing forced. The cause
+    is the blocking-branch answer: the next targets are remote, in Winterhold. A census without that rule
+    (`OSK_NO_BLOCK_ANSWER=1`) forces 17 stages more over 14 quests and has 2 other quests worse. The rule is kept.
+- Steps along the way (forced stages, all 310 quests):
+  - fragment properties: 862 → 828;
+  - event data + FLST: 820;
+  - CLOC start + blocking answer + location keyword: 780;
+  - final build: 781 (difference within run-to-run noise).
+- **Rejected: exterior cell-load pass (target 3).** The hypothesis: exterior scripted refs in the 5 × 5 grid get
+  OnCellLoad / OnLoad / OnCellAttach as interiors do. Measured: forced 782 → 797. CR08, DA03 6 → 11, MS03 1 → 5 and
+  FreeformHeartwoodMill (0 → 3) got worse, and none got better. Census frame max rose to 16 ms because more WE
+  triggers fired, before the quest-node fix. Reverted; the patch is not on the branch.
+
+**Chain MQ101 → MQ102A → MQ102 → MQ103 (HOST, 600,000-frame cap):** 0 / 0 / 0 / 0 forced (gate held).
+- MQ101: natural 87, was 89. The optional stages 368 / 490 are skipped. More radiant SCPT quests now start at new game,
+  as in the game.
+- MQ102A: 11 + 4d. MQ102: 9 + 7d. MQ103: 15 / 18 stages, completed.
+
+**Quest CPU, HOST (µs per frame; 3 sequential runs per build, alternating; per-frame minimum).** Load average 8–15
+(other agents). Frame µs = the replay frame minus the replay's own navmesh queries.
+
+| Case | Before: min avg / p99 / max | After: min avg / p99 / max |
+|---|---|---|
+| Chain (4 quests) | 6.0 / 20 / 466 | 6.3 / 21 / 618 |
+| Favor104 | 5.8 / 24 / 703 | 5.7 / 24 / 1,046 |
+| MS05 | 5.2 / 20 / 706 | 5.4 / 21 / 634 |
+| MS13 | 5.6 / 26 / 718 | 5.7 / 23 / 642 |
+| FreeformRiverwood01 | 18.1 / 71 / 713 | 18.9 / 442 / 642 |
+| MQ105 | 5.2 / 19 / 740 | 6.1 / 26 / 710 |
+| DBSideContract04 | 6.8 / 32 / 713 | 7.9 / 33 / 645 |
+
+- No frame is over 2 ms in the per-frame minimum, in any case. The maxima are in frame 0 (start-game init slice).
+- In the single chain run the quest update peak was 1,563 µs, with 0 updates over 2 ms.
+- The census frame max (parallel runs, noisy) is now ≤ 4.3 ms; the intermediate builds reached 16 ms. That was the
+  44-quest WE start, fixed above.
+
+**PREDICTED HARDWARE.** Not measured. The steady state stays at about 6–8 µs HOST, so roughly 30–60 µs on the Vita
+(5–8× slower).

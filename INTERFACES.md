@@ -1262,6 +1262,18 @@ named new field/flag rather than changing existing layouts.
     - `bench/script/quest_census.py`: census of all startable quests → census.tsv + Markdown tables
       (`--lister` lets an older binary be measured on the same list).
 
+- **Story-manager starts and FormLists (T-QUEST3, 2026-12-09; additive API + one new records table):**
+  - `records.osk` gains table `'FLST'` (`OskRecFlst { OskRecList forms; }`, form ids resolved, keyed by FLST form id;
+    `shared/include/osk/records_dialogue.h`). Older runtimes ignore it. Without it, list conditions are false and list
+    inventory filters pass every item (the T-QUEST2 behaviour).
+  - `OskQuestTables` gains `const void *flst` at the end; `quest_app.c` loads it.
+  - `engine/audio/audio.h`: `f32 osk_audio_clip_duration_cached(u64 key)` is `osk_audio_clip_duration` without the
+    header read (< 0 when the length is not known yet).
+  - Behaviour changes:
+    - GetEventData uses the Skyrim.esm member/test layout;
+    - a story-manager quest node starts one quest per event unless it has "num quests to run";
+    - fragments attach their form's VMAD properties.
+
 - **Actor shading (T-CHARS, 2026-12-09; mesh v1.6 + actors NPCA look row v2, both additive, layouts unchanged):**
   - Mesh v1.6 (`shared/include/osk/mesh.h`, block "[v1.6] actor shading"):
     - New shader class `OSK_SHADER_FACEGEN = 9`: a type-4 FaceGen head WITH a facetint texture (texture set slot 6).
