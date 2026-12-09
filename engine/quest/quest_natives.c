@@ -284,8 +284,9 @@ static int g_true(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 1); }
 
 /* Keywords of a form (base object tables that carry KWDA). */
 static int form_keywords(const OskQuestSys *qs, u32 form, const u32 **out, u32 *n) {
-    u32 t = osk_q_fdir(qs, form);
     *n = 0;
+    if (osk_q_form_keywords_magic(qs, form, out, n)) return 1; /* T-QUEST6: magic effects and spells */
+    u32 t = osk_q_fdir(qs, form);
     if (!t) return 0;
     if (t == OSK_FOURCC('N', 'P', 'C', '_') && qs->t.npc) {
         const OskRecNpc *r = (const OskRecNpc *)osk_rec_find(qs->t.npc, form);
@@ -295,6 +296,7 @@ static int form_keywords(const OskQuestSys *qs, u32 form, const u32 **out, u32 *
         const OskRecLctn *r = (const OskRecLctn *)osk_rec_find(qs->t.lctn, form);
         if (r) { *out = osk_q_list(qs->t.lctn, r->keywords, 1); *n = r->keywords.count; return 1; }
     }
+    if (t == OSK_FOURCC('M', 'G', 'E', 'F') || t == OSK_FOURCC('S', 'P', 'E', 'L')) return 1; /* no keywords, no base */
     return 0;
 }
 static int f_has_keyword(OskScriptCall *c, void *u) {
@@ -313,11 +315,18 @@ static int f_has_keyword(OskScriptCall *c, void *u) {
 
 /* ---------------------------------------------------------------- ObjectReference */
 static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
+    int was = osk_quest_ref_disabled(qs, ref);
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return 0;
     r->flags |= RS_DISABLED_SET;
     if (dis) r->flags |= RS_DISABLED;
     else r->flags &= ~RS_DISABLED;
+    /* T-QUEST6: a ref enabled while its cell is loaded gets its 3D, and with it OnLoad. Scripts attached while the ref
+     * was disabled (cell pass, a property touch) only got OnCellLoad, so a Trigger-derived script never set its
+     * targetRef (Trigger.OnLoad): MQ106's inn room trigger (0003fb03, enabled by stage 10) ignored the player and
+     * stage 20 was never set. Refs not attached yet get OnLoad from their first attach. */
+    if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref))
+        osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
     return 1;
 }
 static int r_enable(OskScriptCall *c, void *u) { set_disabled(QS(u), sref(QS(u), c), 0); return done(c); }
@@ -374,6 +383,12 @@ static int r_place_at_me(OskScriptCall *c, void *u) {
     u32 f = osk_q_place(qs, aform(c, 0), sref(qs, c));
     if (f && ab(c, 3, 0)) set_disabled(qs, f, 1);
     return ret_o(c, f);
+}
+/* T-QUEST6: PlaceActorAtMe(ActorBase, aiLevelMod, EncounterZone): a dynamic actor (the base's scripts attach on first
+ * use, OnInit first) */
+static int r_place_actor_at_me(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    return ret_o(c, osk_q_place(qs, aform(c, 0), sref(qs, c)));
 }
 static int r_get_distance(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -1078,6 +1093,9 @@ static int a_remove_spell(OskScriptCall *c, void *u) {
     return ret_b(c, had);
 }
 static int a_has_spell(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_spell(QS(u), sref(QS(u), c), aform(c, 0))); }
+/* T-QUEST6: active effects = effects applied in the last 10 s (osk_quest_has_magic_effect) */
+static int a_has_mgef(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_magic_effect(QS(u), sref(QS(u), c), aform(c, 0), 0)); }
+static int a_has_mgef_kw(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_magic_effect(QS(u), sref(QS(u), c), 0, aform(c, 0))); }
 static int a_equip_shout(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     osk_quest_object_equipped(qs, sref(qs, c), aform(c, 0), 0, 1);
@@ -1179,6 +1197,7 @@ static const NativeDef kNatives[] = {
     /* T-QUEST5 */
     {"Game", "TeachWord", g_teach_word}, {"Game", "UnlockWord", g_unlock_word}, {"Game", "IsWordUnlocked", g_is_word_unlocked},
     {"Actor", "AddSpell", a_add_spell}, {"Actor", "RemoveSpell", a_remove_spell}, {"Actor", "HasSpell", a_has_spell},
+    {"Actor", "HasMagicEffect", a_has_mgef}, {"Actor", "HasMagicEffectWithKeyword", a_has_mgef_kw},
     {"Actor", "AddShout", a_add_spell}, {"Actor", "RemoveShout", a_remove_spell}, {"Actor", "EquipShout", a_equip_shout},
     {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Spell", "Cast", sp_cast},
     {"Actor", "GetActorValuePercentage", a_av_percentage}, {"Actor", "GetFlyingState", a_flying_state},
@@ -1201,7 +1220,8 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "IsDisabled", r_is_disabled}, {"ObjectReference", "IsEnabled", r_is_enabled},
     {"ObjectReference", "Is3DLoaded", r_is_3d_loaded}, {"ObjectReference", "Delete", r_delete},
     {"ObjectReference", "MoveTo", r_move_to}, {"ObjectReference", "MoveToMyEditorLocation", r_move_to_editor},
-    {"ObjectReference", "PlaceAtMe", r_place_at_me}, {"ObjectReference", "GetDistance", r_get_distance},
+    {"ObjectReference", "PlaceAtMe", r_place_at_me},
+    {"ObjectReference", "PlaceActorAtMe", r_place_actor_at_me}, {"ObjectReference", "GetDistance", r_get_distance},
     {"ObjectReference", "GetPositionX", r_pos_x}, {"ObjectReference", "GetPositionY", r_pos_y},
     {"ObjectReference", "GetPositionZ", r_pos_z}, {"ObjectReference", "GetAngleX", r_ang_x},
     {"ObjectReference", "GetAngleY", r_ang_y}, {"ObjectReference", "GetAngleZ", r_ang_z},

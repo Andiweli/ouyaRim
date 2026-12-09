@@ -38,7 +38,14 @@ typedef struct OskQuestTables {
     const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
     /* T-QUEST3: form lists (records.osk 'FLST', optional: without it list tests fail and lists filter nothing) */
     const void *flst;
+    /* T-QUEST6: keywords of MGEF / SPEL forms (OskQuestFormKw, built by quest_app.c from records.osk; optional) */
+    const void *fkw;
+    /* T-QUEST6: spell / shout -> conjured NPC_: u32 count, then sorted {form, npc} pairs (quest_app.c; optional) */
+    const void *summ;
 } OskQuestTables;
+
+/* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
+typedef struct OskQuestFormKw { u32 count, kw_count; } OskQuestFormKw;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
  * `form` = the Message/Sound/MusicType/ImageSpaceModifier/Weather form; `ref` = target reference. */
@@ -468,6 +475,16 @@ int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
  * (shouts: the SPEL of the shouted level), OnObjectEquipped(akBaseObject, akReference) on the actor that equipped a
  * shout, spell or item. Equipping a shout also records it as the actor's voice slot (GetEquippedShout). */
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef);
+/* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not
+ * tracked). Backs Actor.HasMagicEffect / HasMagicEffectWithKeyword and the matching condition functions. */
+int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
+/* T-QUEST6: `caster` uses spell / shout `form` at `target` (0 = itself): a Summon Creature effect conjures its NPC_ as
+ * a dynamic actor at the target (one living summon per caster). Returns the new actor, 0 when nothing was conjured.
+ * The quest AI calls it for Shout / UseMagic package procedures (MQ105's phantoms). */
+u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
+/* T-QUEST6: dynamic (PlaceAtMe / conjured) actors that are alive and enabled, in the given space within `range` of
+ * pos (the app's shouts reach these quest-only actors, which have no actor-pool body). Returns the count written. */
+u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);
 /* Words of power (Game.TeachWord / Game.UnlockWord): OSK_QWORD_* bits of WOOP `word`. Saved with the quest state. */
@@ -501,7 +518,8 @@ typedef struct OskQuestAiStats {
     u32 scan_runs, scan_us_max;       /* alias/actor scan + alias load scan */
     u64 scan_us_sum;
     u32 engages;
-    u32 magic_events; /* T-QUEST5: OnMagicEffectApply / OnSpellCast / OnObjectEquipped sent */                      /* T-QUEST5: logical hostile actors that entered combat with the player */
+    u32 magic_events; /* T-QUEST5: OnMagicEffectApply / OnSpellCast / OnObjectEquipped sent */
+    u32 summons;      /* T-QUEST6: actors conjured by package casts (osk_quest_actor_cast) */                      /* T-QUEST5: logical hostile actors that entered combat with the player */
 } OskQuestAiStats;
 void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out);
 

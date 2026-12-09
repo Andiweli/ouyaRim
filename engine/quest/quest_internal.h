@@ -68,6 +68,9 @@ typedef struct SceneRun {
 #define OSK_Q_AI_MAX 96
 #define OSK_Q_AI_WP 8          /* T-QUEST2: waypoints kept per logical walker */
 #define OSK_Q_TRIG_IN 128
+#define OSK_Q_SUMMONS 8 /* T-QUEST6: living conjured actors (one per caster) */
+#define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
+#define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
 #define OSK_Q_TETHERS 8        /* ObjectReference.TetherToHorse carts */
 #define OSK_Q_TRAIL 64         /* horse path points per tether, >= 16 units apart (T-QUEST2; T-INTROVIS 48 -> 64) */
@@ -226,6 +229,12 @@ struct OskQuestSys {
     AiActor ai[OSK_Q_AI_MAX];
     f32 ai_scan_t;
     u32 ai_rr;               /* round-robin cursor for time slicing */
+    /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
+    struct { u32 target, mgef; f32 until; } fx_recent[OSK_Q_FX_RECENT];
+    struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
+    u32 summon_rr;
+    u32 fx_next;
+    f32 fx_clock;
     AiTrigIn trig_in[OSK_Q_TRIG_IN];
     u32 ntrig_in;
     AiTrigCell trig_grid[OSK_Q_TRIG_GRID];
@@ -285,6 +294,9 @@ RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
 /* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
 int osk_q_ref_dead(OskQuestSys *qs, u32 form);
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
+/* T-QUEST6: keywords of a magic effect / spell from the OskQuestFormKw index. 1 = listed (out / n set). */
+int osk_q_form_keywords_magic(const OskQuestSys *qs, u32 form, const u32 **out, u32 *n);
+u32 osk_q_summon_npc(const OskQuestSys *qs, u32 form);
 /* Seeds the osk_q_refl memo with a row the caller already has (alias fill scans). */
 static inline void osk_q_refl_prime(OskQuestSys *qs, u32 form, const OskRecRefLoc *row) {
     u32 k = (form ^ (form >> 3) ^ (form >> 7)) & 7u;
