@@ -78,6 +78,12 @@ typedef struct OskCpuSkinPalette {
 void osk_cpuskin_prep_palette(OskCpuSkinPalette *pal, const f32 *bones, u32 bone_count,
                               const f32 in_pos_scale[3], const f32 in_pos_bias[3],
                               f32 out_pos_scale[3]);
+/* T-NEON2 (inst_merge): same as osk_cpuskin_prep_palette, but floors out_pos_scale[r] at min_scale
+ * so multiple BSDismemberSkinInstance partitions of one actor mesh share an identical uDraw[8] block
+ * and can merge into one draw call. */
+void osk_cpuskin_prep_palette_minscale(OskCpuSkinPalette *pal, const f32 *bones, u32 bone_count,
+                                       const f32 in_pos_scale[3], const f32 in_pos_bias[3],
+                                       f32 min_scale, f32 out_pos_scale[3]);
 
 /* Skins `vertex_count` OSK_VF_SKINNED vertices from `src` into OSK_VF_STATIC_NM `dst`.
  * - `skin_tangent`: non-zero for normal-mapped draws (skins tangent xyz, preserves tan[3] sign);
@@ -102,10 +108,11 @@ int osk_cpuskin_is_neon(void);
  * (or if mesh_sphere[3] <= 0 = unknown bounds). */
 #define OSK_ACTOR_PL_PAD 96.0f
 
-static inline int osk_actor_pl_sphere_hit(const f32 mesh_sphere[4], const f32 *W,
+static inline u8 osk_actor_pl_sphere_mask(const f32 mesh_sphere[4], const f32 *W,
                                           const f32 (*lights)[8], u32 nl) {
     if (!nl) return 0;
-    if (!mesh_sphere || !(mesh_sphere[3] > 0.0f)) return 1; /* unknown bounds: conservative lit */
+    if (nl > 4u) nl = 4u;
+    if (!mesh_sphere || !(mesh_sphere[3] > 0.0f)) return (u8)((1u << nl) - 1u); /* unknown bounds: conservative lit */
     f32 cx = mesh_sphere[0], cy = mesh_sphere[1], cz = mesh_sphere[2];
     f32 r = sqrtf(cx * cx + cy * cy + cz * cz) + mesh_sphere[3] + OSK_ACTOR_PL_PAD;
     f32 wx = 0.0f, wy = 0.0f, wz = 0.0f;
@@ -120,12 +127,18 @@ static inline int osk_actor_pl_sphere_hit(const f32 mesh_sphere[4], const f32 *W
         }
         r *= sqrtf(s2);
     }
+    u8 mask = 0;
     for (u32 l = 0; l < nl; l++) {
         const f32 *L = lights[l];
         f32 dx = wx - L[0], dy = wy - L[1], dz = wz - L[2], rr = r + L[3];
-        if (dx * dx + dy * dy + dz * dz < rr * rr) return 1;
+        if (dx * dx + dy * dy + dz * dz < rr * rr) mask |= (u8)(1u << l);
     }
-    return 0;
+    return mask;
+}
+
+static inline int osk_actor_pl_sphere_hit(const f32 mesh_sphere[4], const f32 *W,
+                                          const f32 (*lights)[8], u32 nl) {
+    return osk_actor_pl_sphere_mask(mesh_sphere, W, lights, nl) != 0;
 }
 
 #ifdef __cplusplus

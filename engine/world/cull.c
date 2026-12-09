@@ -7,6 +7,10 @@
 #define OSK_CULL_NEON 1
 #endif
 
+static int s_cull_single_transfer = 0; /* T-NEON2: default OFF (cpu_opt.txt / OSK_CPU_OPT) */
+void osk_cull_set_single_transfer(int on) { s_cull_single_transfer = on ? 1 : 0; }
+int osk_cull_single_transfer(void) { return s_cull_single_transfer; }
+
 void osk_frustum_from_matrix(OskFrustum *f, const f32 m[16]) {
     const f32 *r0 = m, *r1 = m + 4, *r2 = m + 8, *r3 = m + 12;
     for (int i = 0; i < 4; i++) {
@@ -81,6 +85,44 @@ u32 osk_cull_spheres(const f32 *x, const f32 *y, const f32 *z, const f32 *r, u32
     }
     const float32x4_t cx = vdupq_n_f32(cp->cam[0]), cy = vdupq_n_f32(cp->cam[1]), cz = vdupq_n_f32(cp->cam[2]);
     const float32x4_t sk = vdupq_n_f32(cp->size_k), padr = vdupq_n_f32(-1e29f);
+    if (s_cull_single_transfer) {
+        /* T-NEON2: evaluate frustum AND size in NEON, pack both 4-lane masks into 8x8 bits and issue
+         * exactly ONE NEON->ARM transfer (vmov rLo, rHi, dN) per 4-sphere group. Avoids the second
+         * ~20-cycle NEON->core pipeline stall on Cortex-A9 for every group with any frustum-visible ref. */
+        for (u32 i = 0; i < n4; i += 4) {
+            float32x4_t vx = vld1q_f32(x + i), vy = vld1q_f32(y + i), vz = vld1q_f32(z + i), vr = vld1q_f32(r + i);
+            float32x4_t nr = vnegq_f32(vr);
+            uint32x4_t m = vcgtq_f32(vr, padr);
+            for (u32 k = 0; k < np; k++) {
+                float32x4_t d = vmlaq_f32(pd[k], pa[k], vx);
+                d = vmlaq_f32(d, pb[k], vy);
+                d = vmlaq_f32(d, pc[k], vz);
+                m = vandq_u32(m, vcgeq_f32(d, nr));
+            }
+            float32x4_t dx = vsubq_f32(vx, cx), dy = vsubq_f32(vy, cy), dz = vsubq_f32(vz, cz);
+            float32x4_t d2 = vmulq_f32(dx, dx);
+            d2 = vmlaq_f32(d2, dy, dy);
+            d2 = vmlaq_f32(d2, dz, dz);
+            uint32x4_t vis = vandq_u32(m, vcgeq_f32(vmulq_f32(vr, vr), vmulq_f32(sk, d2)));
+            uint8x8_t mv8 = vmovn_u16(vcombine_u16(vmovn_u32(m), vmovn_u32(vis)));
+            u64 mv = vget_lane_u64(vreinterpret_u64_u8(mv8), 0);
+            u32 m32 = (u32)mv;
+            if (!m32) continue;
+            u32 v32 = (u32)(mv >> 32);
+            u32 cb = m32 & ~v32;
+            sc += (cb & 1u) + ((cb >> 8) & 1u) + ((cb >> 16) & 1u) + ((cb >> 24) & 1u);
+            out[n] = (u16)i;
+            n += v32 & 1u;
+            out[n] = (u16)(i + 1);
+            n += (v32 >> 8) & 1u;
+            out[n] = (u16)(i + 2);
+            n += (v32 >> 16) & 1u;
+            out[n] = (u16)(i + 3);
+            n += (v32 >> 24) & 1u;
+        }
+        if (size_culled) *size_culled = sc;
+        return n;
+    }
     for (u32 i = 0; i < n4; i += 4) {
         float32x4_t vx = vld1q_f32(x + i), vy = vld1q_f32(y + i), vz = vld1q_f32(z + i), vr = vld1q_f32(r + i);
         float32x4_t nr = vnegq_f32(vr);

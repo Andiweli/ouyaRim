@@ -120,6 +120,16 @@ float3 osk_vertex_light(float3 n)
 }
 
 /* Skyrim point light: atten = 1 - saturate(d / r)^2 == saturate(1 - d^2 / r^2) (no sqrt). */
+float3 osk_point_light1(float3 wp, float3 n)
+{
+    float4 lp = uFrame[OSK_F_POINT_LIGHT + 0];
+    float3 lv = (lp.xyz - wp) * lp.w;
+    float d2 = dot(lv, lv);
+    float att = saturate(1.0 - d2);
+    float ndl = saturate(dot(n, lv) * rsqrt(max(d2, 1e-6)));
+    return uFrame[OSK_F_POINT_LIGHT + 1].rgb * (att * ndl);
+}
+
 float3 osk_point_lights(float3 wp, float3 n)
 {
     float3 sum = float3(0.0, 0.0, 0.0);

@@ -1,0 +1,3 @@
+/* T-NEON2 (pl1_spec.txt): single-light specialisation of litnm_pl2_v (1 TS varying vL0, no i=2..3 loop). */
+#define OSK_PL1 1
+#include "inc_litnm_vert.cg"

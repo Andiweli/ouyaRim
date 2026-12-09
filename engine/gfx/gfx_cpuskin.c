@@ -15,9 +15,9 @@ static const f32 k_id34[12] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0
 
 int osk_cpuskin_is_neon(void) { return OSK_CPUSKIN_NEON; }
 
-void osk_cpuskin_prep_palette(OskCpuSkinPalette *pal, const f32 *bones, u32 bone_count,
-                              const f32 in_pos_scale[3], const f32 in_pos_bias[3],
-                              f32 out_pos_scale[3]) {
+void osk_cpuskin_prep_palette_minscale(OskCpuSkinPalette *pal, const f32 *bones, u32 bone_count,
+                                       const f32 in_pos_scale[3], const f32 in_pos_bias[3],
+                                       f32 min_scale, f32 out_pos_scale[3]) {
     const f32 sx = in_pos_scale[0], sy = in_pos_scale[1], sz = in_pos_scale[2];
     const f32 bx = in_pos_bias[0], by = in_pos_bias[1], bz = in_pos_bias[2];
     u32 nb = (bones && bone_count) ? bone_count : 1u;
@@ -52,9 +52,10 @@ void osk_cpuskin_prep_palette(OskCpuSkinPalette *pal, const f32 *bones, u32 bone
     }
 
     f32 inv[3];
+    const f32 floor_s = min_scale > (1.0f / 256.0f) ? min_scale : (1.0f / 256.0f);
     for (int r = 0; r < 3; r++) {
         f32 s = max_abs[r] * (1.0f / 32700.0f);
-        if (s < (1.0f / 256.0f)) s = 1.0f / 256.0f;
+        if (s < floor_s) s = floor_s;
         pal->out_pos_scale[r] = s;
         if (out_pos_scale) out_pos_scale[r] = s;
         inv[r] = 1.0f / s;
@@ -71,6 +72,12 @@ void osk_cpuskin_prep_palette(OskCpuSkinPalette *pal, const f32 *bones, u32 bone
             o->p3[r] *= k;
         }
     }
+}
+
+void osk_cpuskin_prep_palette(OskCpuSkinPalette *pal, const f32 *bones, u32 bone_count,
+                              const f32 in_pos_scale[3], const f32 in_pos_bias[3],
+                              f32 out_pos_scale[3]) {
+    osk_cpuskin_prep_palette_minscale(pal, bones, bone_count, in_pos_scale, in_pos_bias, 0.0f, out_pos_scale);
 }
 
 static inline void build_hair_lut(u8 lut[256][3], const f32 tint[3]) {

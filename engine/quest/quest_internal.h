@@ -188,7 +188,10 @@ struct OskQuestSys {
     u32 nactor_rows;
     u32 dead0_bits[256];    /* T-QUEST4: hash set of "starts dead" actors (REFL flag): most osk_q_ref_dead calls end here */
     u32 ndead0;
-    struct { u32 form; const OskRecRefLoc *row; } refl_memo[8]; /* osk_q_refl: recent lookups (the table is immutable) */
+#define OSK_Q_REFL_MEMO 256u /* T-NEON2: 8 entries when cpu_opt OFF, 256 direct-mapped when ON */
+    struct { u32 form; const OskRecRefLoc *row; } refl_memo[OSK_Q_REFL_MEMO]; /* osk_q_refl: immutable table cache */
+    u32 refl_hits, refl_misses;
+    u32 enable_gen;         /* T-NEON2: bumped on every RS_DISABLED_SET/RS_DISABLED/RS_DELETED mutation or load */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted on first use */
     u32 nlcrt;
     u8 lcrt_built;
@@ -285,11 +288,19 @@ RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
 /* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
 int osk_q_ref_dead(OskQuestSys *qs, u32 form);
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
+extern int g_osk_q_refl_cache_opt; /* T-NEON2: 0 = 8-entry memo (default), 1 = 256-entry direct-mapped cache */
+static inline u32 osk_q_refl_slot(u32 form) {
+    return g_osk_q_refl_cache_opt ? ((form * 2654435761u) >> 24) : ((form ^ (form >> 3) ^ (form >> 7)) & 7u);
+}
 /* Seeds the osk_q_refl memo with a row the caller already has (alias fill scans). */
 static inline void osk_q_refl_prime(OskQuestSys *qs, u32 form, const OskRecRefLoc *row) {
-    u32 k = (form ^ (form >> 3) ^ (form >> 7)) & 7u;
+    u32 k = osk_q_refl_slot(form);
     qs->refl_memo[k].form = form;
     qs->refl_memo[k].row = row;
+}
+static inline void osk_q_bump_enable_gen(OskQuestSys *qs) {
+    qs->enable_gen++;
+    if (!qs->enable_gen) qs->enable_gen = 1u;
 }
 u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);

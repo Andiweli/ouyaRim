@@ -106,11 +106,11 @@ static void run_case(const f32 sw[3], f32 cam_x, f32 cam_y, s32 px, s32 py, int 
 }
 
 int main(void) {
-    static const f32 fixed[][3] = {{8, 16, 32}, {6, 12, 32}, {5, 8, 32}, {0, 0, 0}, {1, 2, 4}, {100, 100, 100}, {4, 8, 16}};
+    static const f32 fixed[][3] = {{8, 16, 32}, {6, 12, 32}, {5, 8, 32}, {0, 0, 0}, {1, 2, 4}, {100, 100, 100}, {4, 8, 16}, {1.0f, 2.5f, 6.0f}};
     u32 cases = 0, leaves = 0, l4_near = 0;
     for (int it = 0; it < 4000; it++) {
         f32 sw[3];
-        if (it < 7 * 200) memcpy(sw, fixed[it % 7], sizeof sw);
+        if (it < 8 * 200) memcpy(sw, fixed[it % 8], sizeof sw);
         else for (int k = 0; k < 3; k++) sw[k] = rnd_range(0.0f, 40.0f);
         f32 cam_x = rnd_range(-30.0f, 30.0f), cam_y = rnd_range(-30.0f, 30.0f);
         s32 px = (s32)cam_x + (s32)rnd_below(3) - 1, py = (s32)cam_y + (s32)rnd_below(3) - 1; /* prediction offset */

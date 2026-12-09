@@ -237,6 +237,13 @@ int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref);
  * initial state from REFL instead of DEFAULT. For XESP parents that are not in a loaded cell (Whiterun's Civil War
  * markers in cell 4,-2): DEFAULT only when the ref is not in REFL at all. */
 int osk_quest_ref_resolved_state(const OskQuestSys *qs, u32 ref);
+/* T-NEON2 (cpu_opt.txt / OSK_CPU_OPT): monotonic counter bumped on every script Enable/Disable/Delete or save load
+ * (never 0 on a live system; 0 if qs == NULL). Used by world_enable.c to skip idle 30-frame rescans. */
+u32 osk_quest_enable_gen(const OskQuestSys *qs);
+/* T-NEON2 (cpu_opt.txt / OSK_CPU_OPT): direct-mapped 256-entry REFL cache (default OFF = 8-entry memo). */
+void osk_quest_set_refl_cache_opt(int on);
+int osk_quest_refl_cache_opt(void);
+void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses);
 /* Position set by scripts (MoveTo / SetPosition / PlaceAtMe): 1 and the outputs when the ref was moved, else 0
  * (unlike osk_quest_ref_position, no fallback to the placement). rot = radians (Z = heading). */
 int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);

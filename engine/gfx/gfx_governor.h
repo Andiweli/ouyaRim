@@ -54,6 +54,7 @@ typedef struct OskGovConfig {
     f32 budget_ms;                /* predicted frame cost target (<= 0: governor off) */
     f32 base_ms, draw_us, tri_ns; /* cost model (HARDWARE fit, see above) */
     f32 pl_us;                    /* extra cost of a draw a point light reaches (point-light program variant) */
+    f32 at_us;                    /* T-NEON2 (Plan #7, gov_at.txt): extra cost of an alpha-tested (discard) draw (default 0) */
     f32 min_px, max_px;           /* radius threshold range (px); min_px objects are always dropped when on */
     f32 rise_px, fall_px;         /* per-frame threshold rate limits */
     f32 band;                     /* shrink band above the threshold, fraction of it */
@@ -71,6 +72,7 @@ typedef struct OskGovStats {
     u32 eligible, culled_draws, culled_tris, scaled_draws;
     u32 pl, culled_pl;      /* point-lit draws in the list / dropped by the governor */
     u32 pl_shed;            /* items that lost the point-light variant to the pl_px lever */
+    u32 at, culled_at;      /* T-NEON2 (Plan #7): alpha-tested (discard) draws in list / dropped by governor */
 } OskGovStats;
 
 typedef struct OskGov {
@@ -78,7 +80,7 @@ typedef struct OskGov {
     int on;
     f32 cull_px, lod_mult, pl_px;
     u32 pl_hold; /* frames before the point-light lever may fall (no on/off lighting cycles at the boundary) */
-    u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS], hp[OSK_GOV_BINS];
+    u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS], hp[OSK_GOV_BINS], ha[OSK_GOV_BINS];
     OskGovStats cur, last;
 } OskGov;
 
@@ -91,6 +93,7 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->draw_us = 8.54f;
     c->tri_ns = 35.4f;
     c->pl_us = 28.0f; /* T-GOVPL: all 7 routes, 735 GPU samples (9514802 all_gputime): 28 us, rms 3.1 -> 2.1 ms */
+    c->at_us = 0.0f;  /* T-NEON2 (Plan #7): default 0 (opt-in via gov_at.txt / OSK_GOV_AT; ~18 us HARDWARE fit) */
     c->min_px = 1.0f;
     c->max_px = 8.0f; /* was 12 (323cea4 / f0efd3c, with budget 34); see budget_ms */
     c->rise_px = 0.5f;
@@ -118,12 +121,12 @@ static inline void osk_gov_init(OskGov *g, const OskGovConfig *c) {
     g->lod_mult = 1.0f;
 }
 
-/* "budget [max_px [lod_max [min_px [pl_us]]]]" (ux0:data/opensk/gfx_governor.txt, OSK_GOVERNOR): 0 = off. Fields left out keep
- * their defaults. Returns the number of fields parsed. */
+/* "budget [max_px [lod_max [min_px [pl_us [at_us]]]]]" (ux0:data/opensk/gfx_governor.txt, OSK_GOVERNOR): 0 = off.
+ * Fields left out keep their defaults. Returns the number of fields parsed. */
 static inline int osk_gov_parse(OskGovConfig *c, const char *s) {
-    f32 v[5];
+    f32 v[6];
     int n = 0;
-    while (s && *s && n < 5) {
+    while (s && *s && n < 6) {
         char *e;
         f32 x = (f32)strtod(s, &e);
         if (e == s) break;
@@ -135,11 +138,16 @@ static inline int osk_gov_parse(OskGovConfig *c, const char *s) {
     if (n > 2) c->lod_max = v[2];
     if (n > 3) c->min_px = v[3];
     if (n > 4) c->pl_us = v[4];
+    if (n > 5) c->at_us = v[5];
     return n;
 }
 
+static inline f32 osk_gov_cost_ex(const OskGovConfig *c, f32 draws, f32 tris, f32 pl, f32 at) {
+    return c->base_ms + draws * c->draw_us * 1e-3f + tris * c->tri_ns * 1e-6f + pl * c->pl_us * 1e-3f +
+           at * c->at_us * 1e-3f;
+}
 static inline f32 osk_gov_cost_pl(const OskGovConfig *c, f32 draws, f32 tris, f32 pl) {
-    return c->base_ms + draws * c->draw_us * 1e-3f + tris * c->tri_ns * 1e-6f + pl * c->pl_us * 1e-3f;
+    return osk_gov_cost_ex(c, draws, tris, pl, 0.0f);
 }
 static inline f32 osk_gov_cost(const OskGovConfig *c, f32 draws, f32 tris) { return osk_gov_cost_pl(c, draws, tris, 0.0f); }
 
@@ -148,6 +156,7 @@ static inline void osk_gov_begin(OskGov *g, int on) {
     memset(g->hd, 0, sizeof g->hd);
     memset(g->ht, 0, sizeof g->ht);
     memset(g->hp, 0, sizeof g->hp);
+    memset(g->ha, 0, sizeof g->ha);
     memset(&g->cur, 0, sizeof g->cur);
     if (!g->on) { /* re-enabling starts from the floor */
         g->cull_px = g->cfg.min_px;
@@ -167,11 +176,12 @@ static inline void osk_gov_pl_shed(OskGov *g) { g->cur.pl_shed++; }
 /* Per-mesh LOD threshold to use this frame (base = the renderer's normal threshold). */
 static inline f32 osk_gov_lod_px(const OskGov *g, f32 base) { return g->on ? base * g->lod_mult : base; }
 
-/* One draw-list item that will draw `tris` triangles; pl = a point light reaches it (point-light program variant). */
-static inline void osk_gov_add_pl(OskGov *g, int eligible, f32 r_px, u32 tris, int pl) {
+/* One draw-list item that will draw `tris` triangles; pl = point-lit, at = alpha-tested (discard). */
+static inline void osk_gov_add_ex(OskGov *g, int eligible, f32 r_px, u32 tris, int pl, int at) {
     g->cur.draws++;
     g->cur.tris += tris;
     if (pl) g->cur.pl++;
+    if (at) g->cur.at++;
     if (!g->on || !eligible) return;
     g->cur.eligible++;
     if (!(r_px >= 0.0f)) r_px = 0.0f;
@@ -180,24 +190,32 @@ static inline void osk_gov_add_pl(OskGov *g, int eligible, f32 r_px, u32 tris, i
     g->hd[b]++;
     g->ht[b] += tris;
     if (pl) g->hp[b]++;
+    if (at) g->ha[b]++;
+}
+static inline void osk_gov_add_pl(OskGov *g, int eligible, f32 r_px, u32 tris, int pl) {
+    osk_gov_add_ex(g, eligible, r_px, tris, pl, 0);
 }
 static inline void osk_gov_add(OskGov *g, int eligible, f32 r_px, u32 tris) { osk_gov_add_pl(g, eligible, r_px, tris, 0); }
-#define OSK_GOV_PRED(c, s) osk_gov_cost_pl((c), (f32)(s)->draws, (f32)(s)->tris, (f32)(s)->pl)
+#define OSK_GOV_PRED(c, s) osk_gov_cost_ex((c), (f32)(s)->draws, (f32)(s)->tris, (f32)(s)->pl, (f32)(s)->at)
 
 /* Smallest threshold (a bin edge >= min_px, <= max_px) whose removals bring the prediction to `target`; max_px when
  * none does. Bin j holds radii in [j w, (j + 1) w): a threshold k w removes bins j < k exactly. */
 static inline f32 osk_gov_need(const OskGov *g, f32 target) {
     const OskGovConfig *c = &g->cfg;
     f32 cost = OSK_GOV_PRED(c, &g->cur);
-    f32 sd = 0.0f, st = 0.0f, sp = 0.0f;
+    f32 sd = 0.0f, st = 0.0f, sp = 0.0f, sa = 0.0f;
     for (u32 k = 0; k <= OSK_GOV_BINS; k++) {
         f32 thr = (f32)k * OSK_GOV_BIN_PX;
         if (thr > c->max_px) break;
-        if (thr >= c->min_px && cost - (sd * c->draw_us * 1e-3f + st * c->tri_ns * 1e-6f + sp * c->pl_us * 1e-3f) <= target) return thr;
+        if (thr >= c->min_px &&
+            cost - (sd * c->draw_us * 1e-3f + st * c->tri_ns * 1e-6f + sp * c->pl_us * 1e-3f + sa * c->at_us * 1e-3f) <=
+                target)
+            return thr;
         if (k < OSK_GOV_BINS) {
             sd += (f32)g->hd[k];
             st += (f32)g->ht[k];
             sp += (f32)g->hp[k];
+            sa += (f32)g->ha[k];
         }
     }
     return c->max_px;
@@ -236,29 +254,36 @@ static inline f32 osk_gov_scale_pure(const OskGov *g, int eligible, f32 r_px) {
 }
 /* T-CPU60: the statistics half of osk_gov_scale (s = osk_gov_scale_pure of an eligible item), so job workers can compute
  * scales and the game thread counts them afterwards */
-static inline void osk_gov_count_pl(OskGov *g, f32 s, u32 tris, int pl) {
+static inline void osk_gov_count_ex(OskGov *g, f32 s, u32 tris, int pl, int at) {
     if (s <= 0.0f) {
         g->cur.culled_draws++;
         g->cur.culled_tris += tris;
         if (pl) g->cur.culled_pl++;
+        if (at) g->cur.culled_at++;
     } else if (s < 1.0f) {
         g->cur.scaled_draws++;
     }
 }
+static inline void osk_gov_count_pl(OskGov *g, f32 s, u32 tris, int pl) { osk_gov_count_ex(g, s, tris, pl, 0); }
 static inline void osk_gov_count(OskGov *g, f32 s, u32 tris) { osk_gov_count_pl(g, s, tris, 0); }
-static inline f32 osk_gov_scale_pl(OskGov *g, int eligible, f32 r_px, u32 tris, int pl) {
+static inline f32 osk_gov_scale_ex(OskGov *g, int eligible, f32 r_px, u32 tris, int pl, int at) {
     if (!g->on || !eligible) return 1.0f;
     f32 s = osk_gov_scale_pure(g, eligible, r_px);
-    osk_gov_count_pl(g, s, tris, pl);
+    osk_gov_count_ex(g, s, tris, pl, at);
     return s;
+}
+static inline f32 osk_gov_scale_pl(OskGov *g, int eligible, f32 r_px, u32 tris, int pl) {
+    return osk_gov_scale_ex(g, eligible, r_px, tris, pl, 0);
 }
 static inline f32 osk_gov_scale(OskGov *g, int eligible, f32 r_px, u32 tris) { return osk_gov_scale_pl(g, eligible, r_px, tris, 0); }
 
 static inline void osk_gov_end(OskGov *g) {
     const OskGovConfig *c = &g->cfg;
     if (g->on) {
-        g->cur.kept_ms = osk_gov_cost_pl(c, (f32)(g->cur.draws - g->cur.culled_draws),
-                                         (f32)(g->cur.tris - g->cur.culled_tris), (f32)(g->cur.pl - g->cur.culled_pl));
+        g->cur.kept_ms = osk_gov_cost_ex(c, (f32)(g->cur.draws - g->cur.culled_draws),
+                                         (f32)(g->cur.tris - g->cur.culled_tris),
+                                         (f32)(g->cur.pl - g->cur.culled_pl),
+                                         (f32)(g->cur.at - g->cur.culled_at));
         int lod_full = g->lod_mult >= c->lod_max - 1e-4f;
         if (g->cull_px >= c->max_px - 1e-4f && g->cur.kept_ms > c->budget_ms) {
             if (lod_full && c->pl_max_px > 0.0f) { /* third lever */

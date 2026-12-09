@@ -352,6 +352,14 @@ typedef int (*OskWorldRefCandidateFn)(void *user, const OskCellRef *ref);
 void osk_world_set_ref_candidate_fn(OskWorldRefCandidateFn fn, void *user);
 /* I1: re-evaluate the ref masks on the next osk_world_update (instead of waiting up to 30 updates). */
 void osk_world_ref_state_changed(void);
+/* T-NEON2 (cpu_opt.txt / OSK_CPU_OPT): optional generation counter callback (e.g. osk_quest_enable_gen) + gate
+ * (default OFF). When gated ON and a callback is installed, we_update skips the 30-frame periodic rescan while
+ * the generation is unchanged and rescans immediately whenever it changes. */
+typedef u32 (*OskWorldRefGenFn)(void *user);
+void osk_world_set_ref_gen_fn(OskWorldRefGenFn fn, void *user);
+void osk_world_enable_set_gen_gate(int on);
+int osk_world_enable_gen_gate(void);
+u32 osk_world_enable_eval_count(void);
 /* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
 /* T-INTROVIS: refs a script moved (quest tethered carts, MoveTo props) are drawn at the given transform instead of their
@@ -368,6 +376,16 @@ const OskWaterHeader *osk_world_water_table(void);
 u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes);
 /* T-O1: runtime switch (gpu_matrix variant occlusion_off); takes effect at the next build_draws. */
 void osk_world_set_occlusion(int enabled);
+
+/* T-NEON2 (Plan #8, default OFF, occ_neon.txt / OSK_OCC_NEON): NEON software triangle + terrain occlusion
+ * (osk/occmesh.h, occmesh.osk). Call before osk_world_init() (or toggle at runtime once loaded). */
+void osk_world_set_occ_neon(int enabled);
+int osk_world_occ_neon_active(void);
+int osk_world_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]);
+
+/* T-NEON2 (cpu_opt.txt / OSK_CPU_OPT): single NEON->ARM lane transfer in world/cull.c (default OFF). */
+void osk_cull_set_single_transfer(int on);
+int osk_cull_single_transfer(void);
 
 /* External emittance (osk/emittance.h, world_emit.c): `payload` (OSK_EMIT_KEY_PATH entry) must outlive the world;
  * NULL clears. Returns the ref count, -1 when invalid. Cells parsed afterwards tint the draws of listed refs

@@ -1,0 +1,4 @@
+/* T-NEON2 (pl1_spec.txt): single-light specialisation of litnm_skin_pl2_v. */
+#define OSK_SKIN 1
+#define OSK_PL1 1
+#include "inc_litnm_vert.cg"

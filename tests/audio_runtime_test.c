@@ -71,6 +71,26 @@ static void test_mix_kernels(void)
         osk_mix_output_scalar(out_b, a, b, n);
         CHECK(!memcmp(out_a, out_b, n * 4));
     }
+    /* T-NEON2: negative gains, +/-32768 edges, zero-crossing ramps, extreme s16 samples (shift UB regression). */
+    {
+        static const s32 edge_gains[][2] = {
+            { -32768, -32768 }, { -32768, 32768 }, { 32768, -32768 }, { -16384, 16384 },
+            { 32768, 32768 },   { -1, -1 },        { -12345, 23456 }, { 0, -32768 }
+        };
+        static const u32 lens[] = { 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 63, 64, 65 };
+        for (u32 gi = 0; gi < sizeof edge_gains / sizeof edge_gains[0]; gi++) {
+            for (u32 li = 0; li < sizeof lens / sizeof lens[0]; li++) {
+                u32 n = lens[li];
+                for (u32 i = 0; i < n; i++) {
+                    src[i] = (i == 0) ? (s16)-32768 : (i == 1) ? (s16)32767 : (s16)rnd();
+                    a[i] = b[i] = (s32)(rnd() % 200000) - 100000;
+                }
+                osk_mix_add(a, src, n, edge_gains[gi][0], edge_gains[gi][1]);
+                osk_mix_add_scalar(b, src, n, edge_gains[gi][0], edge_gains[gi][1]);
+                CHECK(!memcmp(a, b, n * sizeof *a));
+            }
+        }
+    }
     s32 l[4] = { 40000, -40000, 100, -100 }, r[4] = { 1, 2, 3, 4 };
     s16 o[8];
     osk_mix_output(o, l, r, 4);

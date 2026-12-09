@@ -3178,11 +3178,19 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
 static f32 s_detail_px = 64.f;
 void osk_actors_set_detail_px(f32 px) { s_detail_px = px > 0.f ? px : 0.f; }
 
+static f32 s_far_cull_px = 0.f;
+void osk_actors_set_far_cull_px(f32 px) { s_far_cull_px = px > 0.f ? px : 0.f; }
+
+static OskActorOccTestFn s_occ_test = NULL;
+void osk_actors_set_occ_test(OskActorOccTestFn fn) { s_occ_test = fn; }
+
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
     G.stats.detail_skipped = 0;
+    G.stats.far_culled = 0;
+    G.stats.occ_culled = 0;
     /* T-ACTLOD: projected height (px at 544 lines) of a 128-unit actor at distance d = 128 * scale * k / d */
     const f32 k_px = 272.f / tanf(0.5f * (v->fov_y > 0.01f ? v->fov_y : 1.134f));
     G.stats.sun_shaded = 0;
@@ -3190,6 +3198,35 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
         if (!a->active || !a->visible || !a->model_valid) continue;
+        f32 a_scale = a->scale;
+        f32 body_h = a->cap_top > 128.f ? a->cap_top : 128.f;
+        f32 body_r = a->cap_rad > 32.f ? a->cap_rad : 32.f;
+        if (s_far_cull_px > 0.f && a->dist > 1.f && !a->talking && !a->combat &&
+            !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) {
+            f32 h_px = body_h * a->scale * k_px / a->dist;
+            if (h_px < s_far_cull_px) {
+                G.stats.far_culled++;
+                continue;
+            }
+            f32 hi = s_far_cull_px * 1.25f;
+            if (h_px < hi) {
+                f32 f = (h_px - s_far_cull_px) / (hi - s_far_cull_px);
+                if (f < 0.05f) {
+                    G.stats.far_culled++;
+                    continue;
+                }
+                a_scale *= f;
+            }
+        }
+        if (s_occ_test) {
+            f32 wr = body_r * a_scale + 16.f;
+            f32 mn[3] = {a->pos[0] - wr, a->pos[1] - wr, a->pos[2] - 8.f};
+            f32 mx[3] = {a->pos[0] + wr, a->pos[1] + wr, a->pos[2] + body_h * a_scale + 24.f};
+            if (s_occ_test(mn, mx)) {
+                G.stats.occ_culled++;
+                continue;
+            }
+        }
         f32 t = (a->dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         u32 d = (u32)(t * 16777215.0f);
@@ -3198,15 +3235,15 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         G.stats.sun_shaded += shade != 0;
         f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
         if (!w) break;
-        f32 c = cosf(a->heading) * a->scale, s = sinf(a->heading) * a->scale;
+        f32 c = cosf(a->heading) * a_scale, s = sinf(a->heading) * a_scale;
         w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
         w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
-        w[8] = 0;  w[9] = 0; w[10] = a->scale; w[11] = a->pos[2];
+        w[8] = 0;  w[9] = 0; w[10] = a_scale; w[11] = a->pos[2];
         if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
             f32 r[9];
             osk_refr_rot3(a->q_anchor_rot, r);
             for (int k = 0; k < 3; k++)
-                w[k * 4] = r[k * 3] * a->scale, w[k * 4 + 1] = r[k * 3 + 1] * a->scale, w[k * 4 + 2] = r[k * 3 + 2] * a->scale;
+                w[k * 4] = r[k * 3] * a_scale, w[k * 4 + 1] = r[k * 3 + 1] * a_scale, w[k * 4 + 2] = r[k * 3 + 2] * a_scale;
         }
         if (a->collapse) { /* A1: killed without a death clip: the frozen pose topples onto its side (roll about +Y) */
             f32 k = clampf(a->combat_t / 0.7f, 0.f, 1.f), roll = 1.45f * k * k;
@@ -3214,8 +3251,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             /* R = Rh * Ry(roll): rows (c cr, s, c sr), (-s cr, c, -s sr), (-sr, 0, cr), all * scale */
             w[0] = c * cr; w[1] = s; w[2] = c * sr;
             w[4] = -s * cr; w[5] = c; w[6] = -s * sr;
-            w[8] = -sr * a->scale; w[9] = 0; w[10] = cr * a->scale;
-            w[11] = a->pos[2] + (a->cap_rad > 0.f ? a->cap_rad : 20.f) * 0.5f * a->scale * sr;
+            w[8] = -sr * a_scale; w[9] = 0; w[10] = cr * a_scale;
+            w[11] = a->pos[2] + (a->cap_rad > 0.f ? a->cap_rad : 20.f) * 0.5f * a_scale * sr;
         }
         const int far = s_detail_px > 0.f && a->dist > 1.f && 128.f * a->scale * k_px / a->dist < s_detail_px;
         for (u32 m = 0; m < a->mesh_count; m++) {

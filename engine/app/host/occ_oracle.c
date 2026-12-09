@@ -3,7 +3,9 @@
 #include "mock_submit.h"
 
 #include "core/profile.h"
+#include "world/occ_neon.h"
 #include "world/occlusion.h"
+#include "world/world.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -381,7 +383,7 @@ void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f
     if (dd0) {
         char pth[512];
         u32 bw, bh;
-        const f32 *b = osk_occ_buffer(&bw, &bh);
+        const f32 *b = osk_world_occ_neon_active() ? osk_occ_neon_buffer(&bw, &bh) : osk_occ_buffer(&bw, &bh);
         snprintf(pth, sizeof pth, "%s/occ_rt_%u.pgm", dd0, acc->frames);
         dump_pgm(pth, b, bw, bh);
         snprintf(pth, sizeof pth, "%s/occ_ref_%u.pgm", dd0, acc->frames);

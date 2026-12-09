@@ -55,6 +55,9 @@ typedef f32 OskAnimMat34[12];
 
 /* 1 when the NEON sampling path is compiled in (define OSK_ANIM_SCALAR to force scalar). */
 int osk_anim_simd(void);
+/* T-NEON2 (cpu_opt.txt / OSK_CPU_OPT): default-OFF toggle for NEON blend, model-matrix and skin-matrix paths. */
+void osk_anim_set_neon_opt(int on);
+int osk_anim_neon_opt(void);
 
 /* Validates a payload (bounds of every section) and fills the view. Payload must stay resident.
  * Required alignment: 4 bytes (16 recommended). */

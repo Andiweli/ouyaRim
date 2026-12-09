@@ -1,0 +1,4 @@
+/* T-NEON2 (foliage_nosoft.txt): foliage_v without soft-light wrap (mathematically identical when PARAMS.z == 0). */
+#define OSK_TREE 1
+#define OSK_NO_SOFT 1
+#include "inc_lit_obj.cg"

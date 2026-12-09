@@ -790,6 +790,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         } else {
             memset(d->hair_tint, 0, sizeof d->hair_tint);
         }
+        d->no_soft_light = (!h->material_count || !(mt->flags & OSK_MAT_SOFT_LIGHT) || half_to_f32(mt->param_h[0]) <= 0.0f) ? 1u : 0u;
         d->ib = (const u16 *)(base + h->index_offset) + sm[i].index_first;
         d->index_count = sm[i].index_count;
         memcpy(d->sphere, sm[i].sphere, sizeof d->sphere);

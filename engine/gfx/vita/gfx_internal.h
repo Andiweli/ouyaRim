@@ -29,7 +29,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 256   /* E5 debug variants and T-ALPHA depth / colour / far twins add programs on demand */
+#define GFX_MAX_PROGRAMS 384   /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2 twins add programs on demand */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -131,6 +131,8 @@ typedef struct GfxProgram {
     u8 cat;                  /* GFX_CAT_* (from the vertex program name), E5 attribution */
     u32 dbg_skip;            /* OSK_GFX_DBG_* skip bits that drop draws with this program (E5) */
     u8 inst_rows;            /* T-M2 instanced twin: block rows from per-instance attributes iD0.. (0 = not a twin) */
+    u8 is_pl1;               /* T-NEON2 (Plan #5): 1 = single-light _pl1 twin (reads point light 0 only) */
+    u8 is_fol_nosoft;        /* T-NEON2 (Plan #5): 1 = foliage_nosoft_v / foliage_nosoft_inst_v */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
 } GfxProgram;
 
@@ -172,6 +174,14 @@ int gfx_program_cpuskin(int idx);
 int gfx_program_cpuskin_q(int idx, int lazy);
 int gfx_program_fast_frag(int idx);
 int gfx_program_fast_frag_q(int idx, int lazy);
+/* T-NEON2 (Plan #5): single-light _pl1 twins and soft-light-free foliage twins. */
+int gfx_program_pl1(int idx);
+int gfx_program_pl1_q(int idx, int lazy);
+int gfx_program_foliage_nosoft(int idx);
+int gfx_program_foliage_nosoft_q(int idx, int lazy);
+/* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of litnm_spec_v + litnm_spec*_f. */
+int gfx_program_no_spec(int idx);
+int gfx_program_no_spec_q(int idx, int lazy);
 void gfx_cpuskin_selftime(void);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
@@ -218,6 +228,8 @@ typedef struct GfxExtraStats {
     /* T-NEON */
     u32 cpu_skin_draws, cpu_skin_verts, cpu_skin_us, cpu_skin_fallback;
     u32 actor_pl_culled, fast_frag_draws;
+    /* T-NEON2 */
+    u32 pl1_draws, foliage_nosoft_draws, merged_draws_saved, spec_dropped_draws;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
@@ -273,6 +285,7 @@ typedef struct GfxSubDraw {
     const void *cpu_vb;      /* T-NEON: cached MAIN-RAM bind-pose vertices for CPU skinning (NULL when off) */
     u32 vertex_count;        /* T-NEON: OskSubmesh.vertex_count */
     u8 hair_tint[4];         /* T-NEON: [0..2] NIF hair tint bytes (/128), [3] = 1 when HAIR tinted */
+    u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
@@ -378,6 +391,7 @@ typedef struct GfxState {
     u32 pl_cap;               /* T-M3: frame point lights used at most (4 = no cap; gpu_matrix rows) */
     u32 vblank_def;           /* T-M3: run default vblank interval (OskGfxConfig) */
     f32 mesh_lod_def;         /* T-M3: run default per-mesh LOD threshold (profile / gfx_mesh_lod_px) */
+    f32 lodblk_lod_def;       /* T-NEON2 (Plan #4): run default LOD-block threshold (lodblk_opt.txt; 0 = off) */
     GfxPool pool[GFX_POOL_COUNT];
     void *ctx_host_mem;
 
@@ -436,6 +450,7 @@ typedef struct GfxState {
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
     u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
+    f32 lodblk_lod_px;        /* T-NEON2 (Plan #4): separate threshold for OskDrawItem.lod != 0 (0 = use mesh_lod_px) */
     u32 v3b;                  /* T-V3b submit CPU parts enabled for the run (GFX_V3B_*; ux0:data/opensk/gfx_v3b.txt) */
     u32 inst_max_tris;        /* T-M2 instancing for the run: max triangles per instance (0 = off; gfx_inst.txt) */
     u8 par_prep;              /* T-CPU60 submit prep: 0 serial, 1 job workers, 2 workers + serial check (gfx_par_prep.txt) */
@@ -451,6 +466,12 @@ typedef struct GfxState {
     u8 actor_pl_cull;         /* actor_pl_cull.txt / OSK_ACTOR_PL_CULL */
     u8 cpu_skin;              /* cpu_skin.txt / OSK_CPU_SKIN */
     u8 fast_frag;             /* fast_frag.txt / OSK_FAST_FRAG */
+    /* T-NEON2 toggles (all default 0 = off) */
+    u8 pl1_spec;              /* pl1_spec.txt / OSK_PL1_SPEC */
+    u8 foliage_nosoft;        /* foliage_nosoft.txt / OSK_FOLIAGE_NOSOFT */
+    u8 inst_merge;            /* inst_merge.txt / OSK_INST_MERGE (cap 256->1024 + same-ref submesh merge) */
+    f32 spec_dist, spec_dist_def; /* spec_dist.txt / OSK_SPEC_DIST (distance specular drop, 0 = off) */
+    f32 gov_at_us;            /* gov_at.txt / OSK_GOV_AT (alpha-test governor cost us, 0 = off) */
     SceUID cskin_uid;         /* USER_RW_UNCACHE block (-1 when unused) */
     u8 *cskin_base, *cskin_seg;
     u32 cskin_seg_size, cskin_used, cskin_peak;

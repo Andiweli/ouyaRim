@@ -158,6 +158,11 @@ typedef struct OskGfxExtraStats {
     u32 cpu_skin_ring_kb;    /* peak per-frame CPU-skinning ring usage (KiB) since init */
     u32 actor_pl_culled;     /* skinned actor draws spared _pl2/_pl4 variants by conservative sphere test */
     u32 fast_frag_draws;     /* draws using trimmed *_fast_f normal-map fragment twins */
+    /* T-NEON2 */
+    u32 pl1_draws;           /* Plan #5: draws using _pl1 single-light specialised twins */
+    u32 foliage_nosoft_draws;/* Plan #5: foliage draws using foliage_nosoft_v (wrap == 0, identical image) */
+    u32 merged_draws_saved;  /* Plan #6: draw calls eliminated by same-ref identical-state submesh merging */
+    u32 spec_dropped_draws;  /* Plan #7: specular static draws dropped to non-specular twin beyond spec_dist */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -275,6 +280,9 @@ void osk_gfx_set_debug(u32 flags);
  * A/B 2026-12-08: -1.0 ms bridge/overlook vs 1.0, PSNR 42.8-52.8 dB; 3.0 rejected: 37.2 dB at the bridge);
  * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
 void osk_gfx_set_mesh_lod(f32 px);
+/* T-NEON2 (Plan #4, lodblk_opt.txt / OSK_LODBLK_OPT): separate per-mesh LOD threshold (px) for distant LOD blocks
+ * (OskDrawItem.lod != 0; 0 = use mesh_lod_px, default OFF). */
+void osk_gfx_set_lodblk_lod(f32 px);
 /* T-SPIKE frame-cost governor (gfx/gfx_governor.h): keeps the predicted GPU-side frame cost (HARDWARE-fitted model) under
  * a budget by dropping / shrinking the smallest static objects on screen, then coarsening per-mesh LODs. On by default
  * (budget 34 ms, radius 1..6 px, LOD x2 max); ux0:data/opensk/gfx_governor.txt = "0" turns it off for the whole run
@@ -314,6 +322,11 @@ void osk_gfx_talpha_defaults(void);
 void osk_gfx_set_actor_pl_cull(int on);
 void osk_gfx_set_cpu_skin(int on);
 void osk_gfx_set_fast_frag(int on);
+/* T-NEON2 runtime toggles (all default OFF; ux0:data/opensk/<name>.txt + env OSK_<NAME>): */
+void osk_gfx_set_pl1_spec(int on);
+void osk_gfx_set_foliage_nosoft(int on);
+void osk_gfx_set_inst_merge(int on);
+void osk_gfx_set_spec_dist(f32 dist);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

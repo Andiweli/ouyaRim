@@ -315,9 +315,11 @@ static int f_has_keyword(OskScriptCall *c, void *u) {
 static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return 0;
+    u32 prev = r->flags & (RS_DISABLED_SET | RS_DISABLED);
     r->flags |= RS_DISABLED_SET;
     if (dis) r->flags |= RS_DISABLED;
     else r->flags &= ~RS_DISABLED;
+    if ((r->flags & (RS_DISABLED_SET | RS_DISABLED)) != prev) osk_q_bump_enable_gen(qs);
     return 1;
 }
 static int r_enable(OskScriptCall *c, void *u) { set_disabled(QS(u), sref(QS(u), c), 0); return done(c); }
@@ -330,8 +332,12 @@ static int r_is_3d_loaded(OskScriptCall *c, void *u) {
     return ret_b(c, f && !osk_quest_ref_disabled(qs, f) && osk_q_ref_loaded(qs, f));
 }
 static int r_delete(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
-    if (r) r->flags |= RS_DELETED;
+    OskQuestSys *qs = QS(u);
+    RefState *r = osk_q_ref(qs, sref(qs, c), 1);
+    if (r && !(r->flags & RS_DELETED)) {
+        r->flags |= RS_DELETED;
+        osk_q_bump_enable_gen(qs);
+    }
     return done(c);
 }
 static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int match_rot) {

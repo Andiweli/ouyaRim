@@ -43,10 +43,31 @@ static struct {
     void *parent_user;
     OskWorldRefCandidateFn cand_fn; /* I1: extra candidates (pickable items) */
     void *cand_user;
+    OskWorldRefGenFn gen_fn;        /* T-NEON2: external enable-state generation counter */
+    void *gen_user;
+    u32 last_gen;
+    int has_gen;
     int dirty;
     u32 last_eval;
+    u32 eval_count;
     u32 hidden_total;
 } E;
+
+static int s_we_gen_gate = 0; /* T-NEON2: default OFF (cpu_opt.txt / OSK_CPU_OPT) */
+
+void osk_world_enable_set_gen_gate(int on) {
+    s_we_gen_gate = on ? 1 : 0;
+    if (E.init) E.dirty = 1;
+}
+int osk_world_enable_gen_gate(void) { return s_we_gen_gate; }
+u32 osk_world_enable_eval_count(void) { return E.init ? E.eval_count : 0u; }
+
+void osk_world_set_ref_gen_fn(OskWorldRefGenFn fn, void *user) {
+    E.gen_fn = fn;
+    E.gen_user = user;
+    E.has_gen = 0;
+    E.dirty = 1;
+}
 
 static void cell_setup(EnableCell *ec);
 
@@ -211,9 +232,17 @@ static int ref_hidden(u32 ci, u32 ri, int depth) {
 
 void we_update(u32 frame) {
     if (!E.init) return;
-    if (!E.dirty && !(E.fn && frame - E.last_eval >= WE_REEVAL_FRAMES)) return;
+    if (s_we_gen_gate && E.gen_fn) {
+        u32 g = E.gen_fn(E.gen_user);
+        if (!E.dirty && E.has_gen && g == E.last_gen) return;
+        E.last_gen = g;
+        E.has_gen = 1;
+    } else if (!E.dirty && !(E.fn && frame - E.last_eval >= WE_REEVAL_FRAMES)) {
+        return;
+    }
     E.dirty = 0;
     E.last_eval = frame;
+    E.eval_count++;
     E.hidden_total = 0;
     for (u32 ci = 0; ci < E.max_cells; ci++) {
         EnableCell *ec = &E.cells[ci];

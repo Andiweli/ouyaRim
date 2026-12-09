@@ -124,8 +124,11 @@ static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const Os
     return mock_mesh_lod_px(it, h, lt, mock_lod_px());
 }
 
+static int mock_toggle_read(const char *file, const char *env);
+static f32 mock_toggle_f32(const char *file, const char *env, f32 def_on);
+
 /* T-SPIKE frame-cost governor (gfx/gfx_governor.h, same decisions as gfx_submit.c). OSK_GOVERNOR unset = on with the
- * defaults, "0" = off (pre-T-SPIKE), else "budget_ms [max_px [lod_max [min_px]]]" (mirror of gfx_governor.txt). */
+ * defaults, "0" = off (pre-T-SPIKE), else "budget_ms [max_px [lod_max [min_px [pl_us [at_us]]]]]" (mirror of gfx_governor.txt). */
 static OskGov g_gov;
 static int mock_gov_on(void) {
     static int v = -1;
@@ -136,13 +139,14 @@ static int mock_gov_on(void) {
         if (g_q.gov_base > 0.f) c.base_ms = g_q.gov_base;
         if (g_q.gov_px > 0.f) c.max_px = g_q.gov_px;
         if (g_q.gov_lod > 0.f) c.lod_max = g_q.gov_lod;
+        c.at_us = mock_toggle_f32("gov_at.txt", "OSK_GOV_AT", 18.0f); /* T-NEON2 (Plan #7) */
         const char *e = getenv("OSK_GOVERNOR");
         if (e && *e) osk_gov_parse(&c, e);
         osk_gov_init(&g_gov, &c);
         v = c.budget_ms > 0.f;
-        fprintf(stderr, "mock submit: frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max)\n",
+        fprintf(stderr, "mock submit: frame-cost governor %s (budget %.1f ms, radius %.2f..%.2f px, LOD x%.2f max, at_us %.1f)\n",
                 v ? "on" : "off", (double)c.budget_ms, (double)g_gov.cfg.min_px, (double)g_gov.cfg.max_px,
-                (double)g_gov.cfg.lod_max);
+                (double)g_gov.cfg.lod_max, (double)g_gov.cfg.at_us);
     }
     return v;
 }
@@ -153,13 +157,15 @@ const OskGovStats *mock_submit_governor(void) { return &g_gov.last; }
  * instanced twin (lit / foliage / lod / lodmsn / litnm / litnm_spec: not effect, water, sky, skinned layout or synthetic
  * meshes) and is not swapped for a point-light variant (approximated with the mesh sphere; the Vita tests the
  * submesh's). The key's low 24 bits become mesh | submesh | LOD level; equal-key runs (<= 64) draw once. */
+static int mock_toggle_read(const char *file, const char *env);
 static u32 mock_inst_max(void) {
     static int init;
     static u32 v;
     if (!init) {
         init = 1;
         const char *e = getenv("OSK_INST");
-        v = e && *e ? (u32)strtoul(e, NULL, 0) : 256u;
+        if (e && *e) v = (u32)strtoul(e, NULL, 0);
+        else v = mock_toggle_read("inst_merge.txt", "OSK_INST_MERGE") ? 1024u : 256u;
     }
     return v;
 }
@@ -172,8 +178,10 @@ static int mock_inst_program(const OskMeshHeader *h, const OskMaterial *mt) {
 }
 /* T-NEON host toggles (default OFF; <data_root><name>.txt + env OSK_<NAME>, matching Vita gfx_gxm.c). */
 static struct {
-    int init, actor_pl_cull, cpu_skin, fast_frag;
+    int init, actor_pl_cull, cpu_skin, fast_frag, pl1_spec, foliage_nosoft, inst_merge;
+    f32 spec_dist;
     u64 frames, skinned_draws, pl_culled, cskin_draws, cskin_verts, cskin_ns, fast_frag_draws;
+    u64 pl_draws, pl1_draws, foliage_draws, foliage_nosoft_draws, merged_saved, spec_draws, spec_dropped;
     OskVertStaticNm *scratch;
     u32 scratch_cap;
 } g_tneon;
@@ -193,15 +201,44 @@ static int mock_toggle_read(const char *file, const char *env) {
     return v;
 }
 
+static f32 mock_toggle_f32(const char *file, const char *env, f32 def_on) {
+    f32 v = 0.f;
+    char path[512];
+    snprintf(path, sizeof path, "%s%s", osk_data_root(), file);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        f32 x = 0.f;
+        if (fscanf(f, "%f", &x) == 1) v = x > 0.f ? (x == 1.f ? def_on : x) : 0.f;
+        fclose(f);
+    }
+    const char *ev = getenv(env);
+    if (ev && *ev) {
+        f32 x = (f32)atof(ev);
+        v = x > 0.f ? (x == 1.f ? def_on : x) : 0.f;
+    }
+    return v;
+}
+
+static f32 mock_lodblk_lod_px(void) {
+    static f32 v = -1.f;
+    if (v < 0.f) v = mock_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f);
+    return v;
+}
+
 static void tneon_report(void) {
     if (!g_tneon.frames) return;
     double f = (double)g_tneon.frames;
     fprintf(stderr,
-            "T-NEON (HOST, %llu frames, toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d, kernel=%s): "
-            "skinned %.1f/f, actor_pl_culled %.1f/f, cpu_skin %.1f draws / %.0f verts / %.1f us/f, fast_frag %.1f/f\n",
+            "T-NEON (HOST, %llu frames, toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d pl1_spec=%d foliage_nosoft=%d inst_merge=%d spec_dist=%.0f, kernel=%s): "
+            "skinned %.1f/f, actor_pl_culled %.1f/f, cpu_skin %.1f draws / %.0f verts / %.1f us/f, fast_frag %.1f/f, "
+            "pl1 %.1f/%.1f pl/f, foliage_nosoft %.1f/%.1f fol/f, merged_saved %.1f/f, spec_drop %.1f/%.1f/f\n",
             (unsigned long long)g_tneon.frames, g_tneon.actor_pl_cull, g_tneon.cpu_skin, g_tneon.fast_frag,
+            g_tneon.pl1_spec, g_tneon.foliage_nosoft, g_tneon.inst_merge, (double)g_tneon.spec_dist,
             osk_cpuskin_is_neon() ? "NEON" : "scalar", g_tneon.skinned_draws / f, g_tneon.pl_culled / f,
-            g_tneon.cskin_draws / f, g_tneon.cskin_verts / f, (double)g_tneon.cskin_ns / (1000.0 * f), g_tneon.fast_frag_draws / f);
+            g_tneon.cskin_draws / f, g_tneon.cskin_verts / f, (double)g_tneon.cskin_ns / (1000.0 * f),
+            g_tneon.fast_frag_draws / f, g_tneon.pl1_draws / f, g_tneon.pl_draws / f,
+            g_tneon.foliage_nosoft_draws / f, g_tneon.foliage_draws / f, g_tneon.merged_saved / f,
+            g_tneon.spec_dropped / f, g_tneon.spec_draws / f);
     free(g_tneon.scratch);
     g_tneon.scratch = NULL;
     g_tneon.scratch_cap = 0;
@@ -213,19 +250,25 @@ static void tneon_init_once(void) {
     g_tneon.actor_pl_cull = mock_toggle_read("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL");
     g_tneon.cpu_skin = mock_toggle_read("cpu_skin.txt", "OSK_CPU_SKIN");
     g_tneon.fast_frag = mock_toggle_read("fast_frag.txt", "OSK_FAST_FRAG");
-    if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) {
-        fprintf(stderr, "mock submit: T-NEON toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d (%s)\n",
-                g_tneon.actor_pl_cull, g_tneon.cpu_skin, g_tneon.fast_frag, osk_cpuskin_is_neon() ? "NEON" : "scalar");
+    g_tneon.pl1_spec = mock_toggle_read("pl1_spec.txt", "OSK_PL1_SPEC");
+    g_tneon.foliage_nosoft = mock_toggle_read("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT");
+    g_tneon.inst_merge = mock_toggle_read("inst_merge.txt", "OSK_INST_MERGE");
+    g_tneon.spec_dist = mock_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f);
+    if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag || g_tneon.pl1_spec ||
+        g_tneon.foliage_nosoft || g_tneon.inst_merge || g_tneon.spec_dist > 0.f) {
+        fprintf(stderr, "mock submit: T-NEON toggles actor_pl_cull=%d cpu_skin=%d fast_frag=%d pl1_spec=%d foliage_nosoft=%d inst_merge=%d spec_dist=%.0f (%s)\n",
+                g_tneon.actor_pl_cull, g_tneon.cpu_skin, g_tneon.fast_frag, g_tneon.pl1_spec, g_tneon.foliage_nosoft,
+                g_tneon.inst_merge, (double)g_tneon.spec_dist, osk_cpuskin_is_neon() ? "NEON" : "scalar");
         atexit(tneon_report);
     }
 }
 
-static int mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const OskMaterial *mt) {
+static u8 mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const OskMaterial *mt) {
     if (!g_view || !g_view->point_light_count || mt->shader_class == OSK_SHADER_LOD) return 0; /* LOD: no pl variant */
     u32 nl = g_view->point_light_count < 4 ? g_view->point_light_count : 4;
     if (h->vertex_format == OSK_VF_SKINNED) {
-        if (!g_tneon.actor_pl_cull) return 1; /* mirrors Vita default: skinned submesh sphere[3] < 0 -> always lit */
-        return osk_actor_pl_sphere_hit(h->sphere, it->world, g_view->point_lights, nl);
+        if (!g_tneon.actor_pl_cull) return (u8)((1u << nl) - 1u);
+        return osk_actor_pl_sphere_mask(h->sphere, it->world, g_view->point_lights, nl);
     }
     const f32 *W = it->world;
     f32 c[3] = {h->sphere[0], h->sphere[1], h->sphere[2]}, r = h->sphere[3];
@@ -238,12 +281,13 @@ static int mock_point_lit(const OskDrawItem *it, const OskMeshHeader *h, const O
         }
         r *= sqrtf(s2);
     }
+    u8 mask = 0;
     for (u32 l = 0; l < nl; l++) {
         const f32 *L = g_view->point_lights[l];
         f32 dx = c[0] - L[0], dy = c[1] - L[1], dz = c[2] - L[2], rr = r + L[3];
-        if (dx * dx + dy * dy + dz * dz < rr * rr) return 1;
+        if (dx * dx + dy * dy + dz * dz < rr * rr) mask |= (u8)(1u << l);
     }
-    return 0;
+    return mask;
 }
 
 /* T-M2: OSK_MOCK_DRAW_STATS=1 prints, at exit, per-frame averages of what draw-structure changes could save (HOST
@@ -406,23 +450,31 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     osk_gov_begin(&g_gov, mock_gov_on());
     static f32 *s_r;
     static u32 *s_tris, r_cap;
-    static u8 *s_pl; /* T-GOVPL: a point light reaches the item (the governor's pl_us term) */
+    static u8 *s_pl, *s_at; /* T-GOVPL pl_us, T-NEON2 at_us */
     if (list->count > r_cap) {
         free(s_r);
         free(s_tris);
         free(s_pl);
+        free(s_at);
         r_cap = rec_cap;
         s_r = (f32 *)malloc(sizeof *s_r * r_cap);
         s_tris = (u32 *)malloc(sizeof *s_tris * r_cap);
         s_pl = (u8 *)malloc(r_cap);
+        s_at = (u8 *)malloc(r_cap);
     }
     const f32 gov_lod = osk_gov_lod_px(&g_gov, mock_lod_px());
+    f32 gov_lodblk = mock_lodblk_lod_px();
+    if (gov_lodblk > 0.f) {
+        gov_lodblk = osk_gov_lod_px(&g_gov, gov_lodblk);
+        if (gov_lodblk < gov_lod) gov_lodblk = gov_lod;
+    }
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
         s_lv[i] = 0;
         s_keep[i] = 0;
         s_r[i] = -1.f;
         s_pl[i] = 0;
+        s_at[i] = 0;
         if (it->mesh >= MS_MAX) continue;
         const MsObj *o = &g_obj[it->mesh];
         if (o->kind == 2) {
@@ -436,8 +488,8 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             const OskMaterial *pmt = sm->material < h->material_count
                                          ? (const OskMaterial *)(o->payload + h->material_offset) + sm->material
                                          : NULL;
-            s_pl[i] = pmt && mock_point_lit(it, h, pmt);
-            u32 lv = mock_mesh_lod_px(it, h, lt, gov_lod);
+            s_pl[i] = pmt ? mock_point_lit(it, h, pmt) : 0;
+            u32 lv = mock_mesh_lod_px(it, h, lt, (it->lod && gov_lodblk > 0.f) ? gov_lodblk : gov_lod);
             s_lv[i] = (u8)lv;
             u32 tris = sm->index_count / 3;
             if (lv) tris = osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
@@ -450,6 +502,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             }
             s_tris[i] = tris;
             u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
+            s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u;
             if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
                 s_r[i] = h->sphere[3] * osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale());
             if (s_pl[i] && !osk_gov_pl_keep(&g_gov, s_r[i] >= 0.f, s_r[i])) { /* T-GOVPL third lever */
@@ -461,11 +514,12 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             continue;
         }
         s_keep[i] = 2;
-        osk_gov_add_pl(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i]);
+        osk_gov_add_ex(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i], s_at[i]);
     }
     osk_gov_resolve(&g_gov);
     for (u32 i = 0; i < list->count; i++)
-        if (s_keep[i] == 2 && osk_gov_scale_pl(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i]) <= 0.f) s_keep[i] = 0;
+        if (s_keep[i] == 2 && osk_gov_scale_ex(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_pl[i], s_at[i]) <= 0.f)
+            s_keep[i] = 0;
     osk_gov_end(&g_gov);
     out->gov = g_gov.last;
     int producer = mock_producer_sort();
@@ -546,7 +600,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         }
     }
     tneon_init_once();
-    if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) g_tneon.frames++;
+    if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag || g_tneon.pl1_spec ||
+        g_tneon.foliage_nosoft || g_tneon.inst_merge || g_tneon.spec_dist > 0.f)
+        g_tneon.frames++;
     if (!g_ds.init) {
         g_ds.init = 1;
         const char *e = getenv("OSK_MOCK_DRAW_STATS");
@@ -571,6 +627,12 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     u32 cur_tex[5] = {~0u, ~0u, ~0u, ~0u, ~0u};
     u64 run_key = 0; /* T-M2 instancing run (gfx_submit.c inst_run) */
     u32 run_mesh = 0, run_sub = 0, run_lv = 0, run_len = 0;
+    /* T-NEON2 (Plan #6): same-ref identical-state submesh merge tracking */
+    const f32 *mrg_world = NULL;
+    u32 mrg_mesh = 0, mrg_tex0 = ~0u, mrg_tex1 = ~0u, mrg_ic = 0, mrg_len = 0, mrg_cskin = 0;
+    s64 mrg_prog = -1, mrg_state = -1;
+    u64 mrg_mat = ~0ull;
+    u8 mrg_pl = 0;
     u64 cur_mat = ~0ull;
     /* T-D1: OSK_MOCK_DRAW_DUMP=<file.csv> writes the replayed draw list in submit order (every 30th frame, overwritten:
      * the file holds the last one, or one file per dump with %u in the path) for offline draw-count analysis (scripts/draw_dump_report.py). */
@@ -650,17 +712,45 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 u64 am = mock_matanim(h, it->mesh, it->submesh, mt, sm->material, out);
                 if (am) mat = am;
             }
-            /* T-NEON host simulation: exercise NEON skinning & count actor_pl_cull / fast_frag hits */
-            if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag) {
+            /* T-NEON / T-NEON2 host simulation: exercise NEON skinning & count toggle hits */
+            if (g_tneon.actor_pl_cull || g_tneon.cpu_skin || g_tneon.fast_frag || g_tneon.pl1_spec ||
+                g_tneon.foliage_nosoft || g_tneon.spec_dist > 0.f) {
                 int is_skin = h->vertex_format == OSK_VF_SKINNED;
                 int at = (flags & OSK_MAT_ALPHA_TEST) != 0;
                 int nm = (h->vertex_format == OSK_VF_STATIC_NM || is_skin) && (flags & OSK_MAT_NORMAL_MAP) && !at &&
                          !(flags & OSK_MAT_MODEL_SPACE_NORMALS);
                 if (g_tneon.fast_frag && (nm || (is_skin && (flags & OSK_MAT_NORMAL_MAP) && !at)))
                     g_tneon.fast_frag_draws++;
+                u8 plm = s_pl[rec[k].idx];
+                if (plm) {
+                    g_tneon.pl_draws++;
+                    if (g_tneon.pl1_spec && !(plm & (plm - 1u))) g_tneon.pl1_draws++;
+                }
+                if (g_tneon.spec_dist > 0.f && !is_skin && !plm && nm && (flags & OSK_MAT_SPECULAR) && g_view) {
+                    g_tneon.spec_draws++;
+                    const f32 *W = it->world;
+                    f32 cx = h->sphere[0], cy = h->sphere[1], cz = h->sphere[2], rad = h->sphere[3];
+                    if (W) {
+                        f32 sx = W[0] * cx + W[1] * cy + W[2] * cz + W[3];
+                        f32 sy = W[4] * cx + W[5] * cy + W[6] * cz + W[7];
+                        f32 sz = W[8] * cx + W[9] * cy + W[10] * cz + W[11];
+                        cx = sx; cy = sy; cz = sz;
+                        f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+                        if (s2 > 0.f) rad *= sqrtf(s2);
+                    }
+                    f32 dx = cx - g_view->cam_pos[0], dy = cy - g_view->cam_pos[1], dz = cz - g_view->cam_pos[2];
+                    f32 lim = g_tneon.spec_dist + (rad > 0.f ? rad : 0.f);
+                    if (dx * dx + dy * dy + dz * dz > lim * lim) g_tneon.spec_dropped++;
+                }
+                int is_fol = !is_skin && !plm && (sc == OSK_SHADER_FOLIAGE || (!nm && (flags & OSK_MAT_TREE_ANIM)));
+                if (is_fol) {
+                    g_tneon.foliage_draws++;
+                    if (g_tneon.foliage_nosoft && (!(flags & OSK_MAT_SOFT_LIGHT) || !mt || !mt->param_h[0]))
+                        g_tneon.foliage_nosoft_draws++;
+                }
                 if (is_skin) {
                     g_tneon.skinned_draws++;
-                    int pl = mt ? mock_point_lit(it, h, mt) : 0;
+                    int pl = plm != 0;
                     if (g_tneon.actor_pl_cull && g_view && g_view->point_light_count && !pl) g_tneon.pl_culled++;
                     int is_msn = (flags & OSK_MAT_MODEL_SPACE_NORMALS) != 0;
                     int eligible = g_tneon.cpu_skin && !pl && !is_msn && sm->vertex_count > 0 &&
@@ -711,8 +801,10 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         } else {
             continue;
         }
-        int merged = 0; /* T-M2: drawn by the open instanced draw */
+        int merged = 0; /* T-M2: drawn by the open instanced draw (or T-NEON2 same-ref merge) */
         if (s_inst[rec[k].idx]) {
+            mrg_world = NULL;
+            mrg_len = 0;
             if (run_len && run_len < 64u && rec[k].key == run_key && it->mesh == run_mesh && it->submesh == run_sub &&
                 lv == run_lv) {
                 merged = 1;
@@ -727,6 +819,48 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             }
         } else {
             run_len = 0;
+            if (g_tneon.inst_merge && o->kind == 1 && it->world && !it->lod_cell_mask) {
+                const OskMeshHeader *hm = (const OskMeshHeader *)o->payload;
+                int is_skin_m = hm->vertex_format == OSK_VF_SKINNED;
+                const OskSubmesh *smm = (const OskSubmesh *)(o->payload + hm->submesh_offset) + it->submesh;
+                const OskMaterial *mtm = smm->material < hm->material_count
+                                             ? (const OskMaterial *)(o->payload + hm->material_offset) + smm->material
+                                             : NULL;
+                int anim_m = mtm && (hm->flags & OSK_MESH_F_MATANIM) != 0;
+                int cskin_m = is_skin_m && g_tneon.cpu_skin && !s_pl[rec[k].idx] && mtm &&
+                              !(mtm->flags & OSK_MAT_MODEL_SPACE_NORMALS) && mtm->shader_class != OSK_SHADER_SKIN &&
+                              mtm->shader_class != OSK_SHADER_FACEGEN && mtm->shader_class != OSK_SHADER_EYE;
+                if ((!is_skin_m || cskin_m) && !anim_m) {
+                    u32 ic_k = tris * 3u;
+                    if (mrg_len && mrg_len < 16u && mrg_world == it->world && mrg_mesh == it->mesh &&
+                        mrg_prog == prog && mrg_state == state && mrg_tex0 == tex[0] && mrg_tex1 == tex[1] &&
+                        mrg_mat == mat && mrg_pl == s_pl[rec[k].idx] && mrg_cskin == (u32)cskin_m &&
+                        mrg_ic + ic_k <= 16384u) {
+                        merged = 1;
+                        mrg_len++;
+                        mrg_ic += ic_k;
+                        g_tneon.merged_saved++;
+                    } else {
+                        mrg_world = it->world;
+                        mrg_mesh = it->mesh;
+                        mrg_prog = prog;
+                        mrg_state = state;
+                        mrg_tex0 = tex[0];
+                        mrg_tex1 = tex[1];
+                        mrg_mat = mat;
+                        mrg_pl = s_pl[rec[k].idx];
+                        mrg_cskin = (u32)cskin_m;
+                        mrg_ic = ic_k;
+                        mrg_len = 1;
+                    }
+                } else {
+                    mrg_world = NULL;
+                    mrg_len = 0;
+                }
+            } else {
+                mrg_world = NULL;
+                mrg_len = 0;
+            }
         }
         if (prog != cur_prog) { out->program_changes++; cur_prog = prog; cur_mat = ~0ull; }
         if (mat != ~0ull && mat != cur_mat) { out->material_binds++; cur_mat = mat; }

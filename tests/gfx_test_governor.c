@@ -179,6 +179,48 @@ int main(void) {
         CHECK(peak <= c.pl_max_px && shed_peak > 0);
     }
 
+    /* T-NEON2 (Plan #7): alpha-test cost term at_us (default 0, parse 6th field, histogram + culling) */
+    {
+        osk_gov_defaults(&c);
+        CHECK(c.at_us == 0.0f);
+        CHECK(osk_gov_cost_ex(&c, 1000, 300000, 100, 200) == osk_gov_cost_pl(&c, 1000, 300000, 100));
+
+        OskGovConfig pa;
+        osk_gov_defaults(&pa);
+        CHECK(osk_gov_parse(&pa, "25 8 3 0.5 30 18") == 6 && pa.at_us == 18.0f);
+        CHECK(fabsf(osk_gov_cost_ex(&pa, 1000, 300000, 100, 200) -
+                    (osk_gov_cost_pl(&pa, 1000, 300000, 100) + 200.0f * 18.0f * 1e-3f)) < 1e-3f);
+
+        osk_gov_defaults(&c);
+        c.at_us = 18.0f;
+        OskGov opq, atg;
+        osk_gov_init(&opq, &c);
+        osk_gov_init(&atg, &c);
+        for (int f = 0; f < 60; f++) {
+            osk_gov_begin(&opq, 1);
+            osk_gov_begin(&atg, 1);
+            for (u32 i = 0; i < 1500; i++) {
+                f32 r = i < 1000 ? 20.0f : 6.0f * ((f32)(i - 1000) + 0.5f) / 500.0f;
+                osk_gov_add_ex(&opq, 1, r, 200, 0, 0);
+                osk_gov_add_ex(&atg, 1, r, 200, 0, i >= 1000);
+            }
+            osk_gov_resolve(&opq);
+            osk_gov_resolve(&atg);
+            for (u32 i = 0; i < 1500; i++) {
+                f32 r = i < 1000 ? 20.0f : 6.0f * ((f32)(i - 1000) + 0.5f) / 500.0f;
+                osk_gov_scale_ex(&opq, 1, r, 200, 0, 0);
+                osk_gov_scale_ex(&atg, 1, r, 200, 0, i >= 1000);
+            }
+            osk_gov_end(&opq);
+            osk_gov_end(&atg);
+        }
+        CHECK(atg.last.at == 500 && opq.last.at == 0);
+        CHECK(fabsf(atg.last.pred_ms - opq.last.pred_ms - 500.0f * 18.0f * 1e-3f) < 1e-3f);
+        CHECK(atg.last.cull_px > opq.last.cull_px);
+        CHECK(atg.last.culled_at > 0 && atg.last.culled_at <= atg.last.culled_draws);
+        CHECK(atg.last.kept_ms <= c.budget_ms + 1e-3f || atg.last.cull_px >= c.max_px - 1e-4f);
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;

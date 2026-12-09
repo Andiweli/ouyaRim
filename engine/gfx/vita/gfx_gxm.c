@@ -291,6 +291,31 @@ static u32 diag_file_num(const char *name, u32 def, int *present) {
 
 /* T-NEON: default-OFF runtime toggle read from ux0:data/opensk/<file> and env var OSK_<NAME>
  * (same contract as engine/app/app.c's actor_detail_px.txt / OSK_ACTOR_DETAIL_PX). */
+static f32 diag_toggle_f32(const char *file, const char *env, f32 def_on, int *from_any) {
+    char path[96], buf[64] = {0};
+    int seen = 0;
+    f32 v = 0.0f;
+    snprintf(path, sizeof path, "ux0:data/opensk/%s", file);
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        seen = 1;
+        int n = sceIoRead(fd, buf, sizeof buf - 1);
+        sceIoClose(fd);
+        if (n > 0) {
+            f32 x = (f32)strtod(buf, NULL);
+            v = x > 0.0f ? (x == 1.0f ? def_on : x) : 0.0f;
+        }
+    }
+    const char *ev = env ? getenv(env) : NULL;
+    if (ev && *ev) {
+        seen = 1;
+        f32 x = (f32)strtod(ev, NULL);
+        v = x > 0.0f ? (x == 1.0f ? def_on : x) : 0.0f;
+    }
+    if (from_any) *from_any = seen;
+    return v;
+}
+
 static u8 diag_toggle(const char *file, const char *env, int *from_file, int *from_env) {
     char path[96], buf[32] = {0};
     int fp = 0, fe = 0;
@@ -388,6 +413,8 @@ void osk_gfx_quality_defaults(void) {
     g_gfx.res_next = g_gfx.res_def;
     g_gfx.pl_cap = 4;
     g_gfx.mesh_lod_px = g_gfx.mesh_lod_def;
+    g_gfx.lodblk_lod_px = g_gfx.lodblk_lod_def;
+    g_gfx.spec_dist = g_gfx.spec_dist_def;
     osk_gfx_set_vblank_interval(g_gfx.vblank_def);
 }
 void osk_gfx_set_pacing(u32 pacing) {
@@ -576,6 +603,15 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         g_gfx.actor_pl_cull = diag_toggle("actor_pl_cull.txt", "OSK_ACTOR_PL_CULL", &ff0, &fe0);
         g_gfx.cpu_skin = diag_toggle("cpu_skin.txt", "OSK_CPU_SKIN", &ff1, &fe1);
         g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", &ff2, &fe2);
+        g_gfx.pl1_spec = diag_toggle("pl1_spec.txt", "OSK_PL1_SPEC", NULL, NULL);
+        g_gfx.foliage_nosoft = diag_toggle("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", NULL, NULL);
+        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, NULL);
+        g_gfx.spec_dist_def = g_gfx.spec_dist;
+        g_gfx.gov_at_us = diag_toggle_f32("gov_at.txt", "OSK_GOV_AT", 18.0f, NULL);
+        if (g_gfx.pl1_spec || g_gfx.foliage_nosoft || g_gfx.spec_dist > 0.0f || g_gfx.gov_at_us > 0.0f)
+            GFX_LOGI("T-NEON2: pl1_spec %s, foliage_nosoft %s, spec_dist %.0f u, gov_at %.1f us",
+                     g_gfx.pl1_spec ? "ON" : "off", g_gfx.foliage_nosoft ? "ON" : "off",
+                     (double)g_gfx.spec_dist, (double)g_gfx.gov_at_us);
         if (g_gfx.cpu_skin) {
             /* Dedicated uncached MAIN-memory ring (0 B CDRAM, outside GFX_POOL_MAIN asset overflow pool). */
             u32 total = OSK_ALIGN_UP(GFX_CSKIN_RING_SEG * GFX_FRAMES_IN_FLIGHT, 4096u);
@@ -625,6 +661,10 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         }
         if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
         g_gfx.mesh_lod_def = g_gfx.mesh_lod_px;
+        g_gfx.lodblk_lod_px = diag_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f, NULL);
+        g_gfx.lodblk_lod_def = g_gfx.lodblk_lod_px;
+        if (g_gfx.lodblk_lod_px > 0.0f)
+            GFX_LOGI("T-NEON2: lodblk_opt ON (lodblk LOD threshold %.1f px)", (double)g_gfx.lodblk_lod_px);
         GFX_LOGI("mesh LOD threshold %.1f px", (double)g_gfx.mesh_lod_px);
         if (g_gfx.sort_legacy) GFX_LOGI("diag: legacy sort key (gfx_sort_legacy)");
         if (g_gfx.dbg_sticky & OSK_GFX_DBG_VS_LEGACY) GFX_LOGI("diag: T-V3 legacy static vertex programs (gfx_vs_legacy)");
@@ -647,7 +687,8 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             }
         }
         /* T-M2: static instancing for the run, max triangles per instance ("0" = off; default GFX_INST_DEFAULT_TRIS) */
-        g_gfx.inst_max_tris = GFX_INST_DEFAULT_TRIS;
+        g_gfx.inst_merge = diag_toggle("inst_merge.txt", "OSK_INST_MERGE", NULL, NULL);
+        g_gfx.inst_max_tris = g_gfx.inst_merge ? 1024u : GFX_INST_DEFAULT_TRIS;
         {
             SceUID fd = sceIoOpen("ux0:data/opensk/gfx_inst.txt", SCE_O_RDONLY, 0);
             if (fd >= 0) {
@@ -656,8 +697,9 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
                 sceIoClose(fd);
                 g_gfx.inst_max_tris = (u32)strtoul(buf, NULL, 0);
             }
-            GFX_LOGI("T-M2 instancing %s (max %u tris per instance%s)", g_gfx.inst_max_tris ? "on" : "off",
-                     (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "");
+            GFX_LOGI("T-M2 instancing %s (max %u tris per instance%s%s)", g_gfx.inst_max_tris ? "on" : "off",
+                     (unsigned)g_gfx.inst_max_tris, fd >= 0 ? ", gfx_inst.txt" : "",
+                     g_gfx.inst_merge ? ", T-NEON2 inst_merge ON" : "");
         }
         {   /* T-ALPHA run defaults (INTERFACES.md "T-ALPHA"): alpha-test depth pre-pass, alpha-test front-to-back bands,
              * normal-map program LOD radius in px. HARDWARE matrix 5d2bc9a (BENCHMARK_RESULTS "T-ALPHA HARDWARE"): bands

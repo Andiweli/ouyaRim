@@ -24,6 +24,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "actor/actor.h"
+#include "anim/anim.h"
 #include "audio/audio.h"
 #include "audio/soundscape.h"
 #include "dialogue/dialogue.h"
@@ -2121,6 +2122,12 @@ static int app_ref_parent_state(void *user, u32 form) { /* T-GLITCH2: an enable 
     const OskQuestSys *qs = osk_quest_app_sys();
     return qs ? osk_quest_ref_resolved_state(qs, form) : -1;
 }
+static u32 app_ref_gen(void *user) { /* T-NEON2: enable-state generation (quest + world items) */
+    (void)user;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    u32 g = (qs ? osk_quest_enable_gen(qs) : 0u) ^ (osk_witems_revision() * 2654435761u);
+    return g ? g : 1u;
+}
 /* ---- Q3: quest <-> world (positions, actor ref state, player location + CLOC, clock, kills, compass markers) */
 static struct {
     OskQuestTarget targets[OSK_HUD_MAX_MARKERS];
@@ -2649,6 +2656,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
         osk_world_set_ref_state_fn(app_ref_state, NULL);
         osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
+        osk_world_set_ref_gen_fn(app_ref_gen, NULL);
         OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
@@ -2945,6 +2953,7 @@ static void items_init(void) {
         }
     }
     osk_world_set_ref_state_fn(app_ref_state, NULL); /* also without quests: taken refs must disappear */
+    osk_world_set_ref_gen_fn(app_ref_gen, NULL);
     osk_world_set_ref_candidate_fn(items_candidate, NULL);
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs);
@@ -3301,6 +3310,48 @@ static void items_load(const OskSaveImage *img) {
     IT.notice_t = 0.f;
 }
 
+/* T-NEON2: read an optional toggle (<data_root>/<file> or ux0:data/opensk/<file>, overridden by env).
+ * Returns 1 if present (file or env), writing trimmed text to buf. Default OFF when absent or "0". */
+static int app_toggle_str(const char *file, const char *env, char *buf, size_t cap) {
+    int found = 0;
+    if (buf && cap) buf[0] = 0;
+    if (file && *file) {
+        char path[512];
+        snprintf(path, sizeof path, "%s%s", A.cfg.data_root ? A.cfg.data_root : "", file);
+        OskFile f;
+        OskResult r = osk_file_open(&f, path);
+#if defined(__vita__)
+        if (r != OSK_OK) {
+            snprintf(path, sizeof path, "ux0:data/opensk/%s", file);
+            r = osk_file_open(&f, path);
+        }
+#endif
+        if (r == OSK_OK) {
+            found = 1;
+            if (buf && cap > 1) {
+                s64 n = osk_file_read_at(&f, 0, buf, cap - 1);
+                buf[n > 0 ? (size_t)n : 0] = 0;
+            }
+            osk_file_close(&f);
+        }
+    }
+    const char *ev = env ? getenv(env) : NULL;
+    if (ev && *ev) {
+        found = 1;
+        if (buf && cap) snprintf(buf, cap, "%s", ev);
+    }
+    return found;
+}
+
+static int app_toggle_bool(const char *file, const char *env) {
+    char buf[64];
+    if (!app_toggle_str(file, env, buf, sizeof buf)) return 0;
+    const char *s = buf;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    if (!*s) return 0;
+    return strtoul(s, NULL, 10) != 0 ? 1 : 0;
+}
+
 /* ------------------------------------------------------------------ init */
 OskResult osk_app_init(const OskAppConfig *cfg) {
     memset(&A, 0, sizeof A);
@@ -3312,6 +3363,24 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     autoscript_load(&A.cfg);
     combat_spawn_load(&A.cfg); /* G1: optional capture spawn (autocombat.txt) */
     cfg = &A.cfg;
+    { /* T-NEON2: CPU micro-optimizations (default OFF): cpu_opt.txt / OSK_CPU_OPT */
+        int cpu_opt = app_toggle_bool("cpu_opt.txt", "OSK_CPU_OPT");
+        osk_anim_set_neon_opt(cpu_opt);
+        osk_cull_set_single_transfer(cpu_opt);
+        osk_quest_set_refl_cache_opt(cpu_opt);
+        osk_world_enable_set_gen_gate(cpu_opt);
+        if (cpu_opt) OSK_LOGI("T-NEON2: cpu_opt ON (anim_neon, cull_1xfer, refl_256, we_gen_gate)");
+    }
+    { /* T-NEON2 (default OFF): actor_far_cull.txt / OSK_ACTOR_FAR_CULL ("1" -> 14 px height, or custom px) */
+        char abuf[32];
+        f32 afc = 0.0f;
+        if (app_toggle_str("actor_far_cull.txt", "OSK_ACTOR_FAR_CULL", abuf, sizeof abuf)) {
+            f32 v = (f32)atof(abuf);
+            if (v > 0.0f) afc = (v == 1.0f) ? 14.0f : v;
+        }
+        osk_actors_set_far_cull_px(afc);
+        if (afc > 0.0f) OSK_LOGI("T-NEON2: actor_far_cull ON (%.1f px height)", (double)afc);
+    }
 
     osk_mem_set_budget(OSK_MEM_TEMP, 4u << 20);
     size_t frame_bytes = 2u << 20;
@@ -3386,6 +3455,22 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (occluders)", path);
+        }
+    }
+    { /* T-NEON2 (Plan #8, default OFF): occ_neon.txt / OSK_OCC_NEON mounts occmesh.osk + enables NEON software occlusion */
+        int occ_neon = app_toggle_bool("occ_neon.txt", "OSK_OCC_NEON");
+        osk_world_set_occ_neon(occ_neon);
+        osk_actors_set_occ_test(occ_neon ? osk_world_occ_neon_test_aabb : NULL);
+        if (occ_neon) {
+            char path[512];
+            snprintf(path, sizeof path, "%soccmesh.osk", A.cfg.data_root);
+            OskFile probe;
+            if (osk_file_open(&probe, path) == OSK_OK) {
+                osk_file_close(&probe);
+                if (osk_pak_mount(path)) OSK_LOGI("T-NEON2: mounted %s (occ_neon ON)", path);
+            } else {
+                OSK_LOGW("T-NEON2: occ_neon ON but %s not found", path);
+            }
         }
     }
     mount("env.osk");
@@ -3466,6 +3551,33 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
     if (cfg->lod_radius_cells > 0.0f) wc.lod_radius_cells = cfg->lod_radius_cells;
+    { /* T-NEON2 (Plan #4, default OFF): lodblk_opt.txt / OSK_LODBLK_OPT = "1" (12 px + tighter m3 switch cells
+       * {1.0, 2.5, 6.0}) or "px [s0 s1 s2 [rad]]". Explicit lod_switch_cells.txt / OSK_LOD_SWITCH still wins over
+       * the implicit m3 tightening. */
+        char lbuf[64];
+        if (app_toggle_str("lodblk_opt.txt", "OSK_LODBLK_OPT", lbuf, sizeof lbuf)) {
+            f32 a[5] = {0, 0, 0, 0, 0};
+            int np = sscanf(lbuf, "%f %f %f %f %f", &a[0], &a[1], &a[2], &a[3], &a[4]);
+            if (np >= 1 && a[0] > 0.0f) {
+                if (np >= 4 && a[1] > 0.0f && a[2] > 0.0f && a[3] > 0.0f) {
+                    wc.lod_switch_cells[0] = a[1];
+                    wc.lod_switch_cells[1] = a[2];
+                    wc.lod_switch_cells[2] = a[3];
+                    if (np >= 5 && a[4] > 0.0f) wc.lod_radius_cells = a[4];
+                } else if (A.quality.id == OSK_QUALITY_M3 &&
+                           fabsf(wc.lod_switch_cells[0] - 2.0f) < 0.01f &&
+                           fabsf(wc.lod_switch_cells[1] - 4.0f) < 0.01f &&
+                           fabsf(wc.lod_switch_cells[2] - 12.0f) < 0.01f) {
+                    wc.lod_switch_cells[0] = 1.0f;
+                    wc.lod_switch_cells[1] = 2.5f;
+                    wc.lod_switch_cells[2] = 6.0f;
+                }
+                OSK_LOGI("T-NEON2: lodblk_opt ON (switch cells %.1f %.1f %.1f, radius %.1f)",
+                         (double)wc.lod_switch_cells[0], (double)wc.lod_switch_cells[1],
+                         (double)wc.lod_switch_cells[2], (double)wc.lod_radius_cells);
+            }
+        }
+    }
     wc.occlusion_enabled = cfg->occlusion_on ? 1u : 0u;
     wc.occlusion_measure = cfg->occlusion_measure ? 1u : 0u;
     if (cfg->occlusion_lod_px >= 0.0f) wc.occlusion_lod_px = cfg->occlusion_lod_px;
