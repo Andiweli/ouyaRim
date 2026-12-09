@@ -19,6 +19,9 @@
  *          OSK_EYE   T-CHARS2 eye env map (class EYE): vRefl (TEXCOORD6) = world-space reflect(-V, N) for the cube
  *                    lookup (Skyrim reflects about a sphere normal from the NIF eye centre; the eye mesh's vertex
  *                    normal stands in for it). Use with OSK_SPEC, not OSK_PL2.
+ *          OSK_HAIR  T-CHARS3 hair tint on a tangent-space normal-mapped HAIR layer (alpha-blended hair shells and
+ *                    hairlines, 66% of the NPC hair materials): the vertex colour becomes lerp(1, T, vc.g) with
+ *                    T = lerp(material tint EXTRA0, uTint.rgb, uTint.w), as lit_skin_hair_v does for the vertex-lit path
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
@@ -29,7 +32,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           float4 aBones, float4 aWeights,
 #endif
           uniform float4 uModel[3],
-#ifdef OSK_TINT
+#if defined(OSK_TINT) || defined(OSK_HAIR)
           uniform float4 uTint,
 #endif
           out float4 oPos : POSITION,
@@ -144,8 +147,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         vRefl = (half3)(n * (2.0 * dot(n, v)) - v);
     }
 #endif
-    vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);
-    vVC = aColor.rgb;
+#ifdef OSK_HAIR
+    half3 vc = (half3)lerp(float3(1.0, 1.0, 1.0), lerp(uMat[OSK_M_EXTRA0].rgb, uTint.rgb, uTint.w), (float)aColor.g);
+#else
+    half3 vc = aColor.rgb;
+#endif
+    vAmb = half4((half3)amb * vc, aColor.a * (half)uMat[OSK_M_EMIT].a);
+    vVC = vc;
 #ifdef OSK_TINT
     vTint = (half4)uTint;
 #endif

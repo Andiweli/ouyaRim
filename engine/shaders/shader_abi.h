@@ -160,6 +160,7 @@
     X(litnm_skin_msn_ss_v) X(litnm_skin_msn_ss_pl2_v) X(litnm_skin_msn_tint_ss_v) X(litnm_skin_msn_tint_ss_pl2_v)  \
     X(litnm_skin_tint_ss_v) X(litnm_skin_tint_ss_pl2_v) X(litnm_facegen_ss_f) X(litnm_facegen_ss_pl2_f)      \
     X(litnm_tint_ss_f) X(litnm_tint_ss_pl2_f) X(litnm_skin_eye_v) X(litnm_eye_f)                          \
+    X(litnm_skin_hair_v) X(litnm_skin_hair_pl2_v)                                                     \
     X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)
 /* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
  * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
@@ -179,6 +180,7 @@
  *   litnm_skin_pl2_v -> litnm_pl2_f   (OSK_VF_SKINNED)
  *   T-CHARS actor shading (mesh v1.6, gfx_actorshade.h; all OSK_VF_SKINNED):
  *   lit_skin_hair_v | lit_skin_hair_pl4_v -> lit_f | lit_at_f          (HAIR tint, uTint)
+ *   litnm_skin_hair_v -> litnm_f, litnm_skin_hair_pl2_v -> litnm_pl2_f  (T-CHARS3: normal-mapped HAIR tint, uTint)
  *   litnm_skin_msn_v -> litnm_f | litnm_facegen_f, litnm_skin_msn_pl2_v -> litnm_pl2_f | litnm_facegen_pl2_f
  *   litnm_skin_tint_v | litnm_skin_msn_tint_v -> litnm_tint_f, *_tint_pl2_v -> litnm_tint_pl2_f   (SKIN tint, uTint)
  *   T-CHARS2 (mesh v1.8: OSK_MAT_SUBSURFACE skin, class EYE; inc_litnm_vert/frag OSK_SS, OSK_EYE):
