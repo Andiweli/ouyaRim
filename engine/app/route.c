@@ -15,6 +15,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "fx/particles.h"
 #include "game/settings.h"
 #include "platform/file.h"
 #include "platform/platform.h"
@@ -91,6 +92,9 @@ enum {
      * whose full detail covers their LOD, drawn ready cells still streaming (LOD kept under them) */
     C_LOD_HIDDEN, C_LOD_PARTIAL, C_LOD_CUT_DRAWS, C_LOD_CUT_GFX, C_LOD_CUT_TRIS, C_LOD_CELLS_COVERED,
     C_LOD_CELLS_STREAMING, C_LOD_HOLE_CELLS,
+    /* T-PARTICLES (additive): particle zone time, active / visible emitters, live / drawn particles, particle draw items,
+     * estimated blended pixels of the drawn particles (fx/particles.h) */
+    C_PTC_MS, C_PTC_EMITTERS, C_PTC_VISIBLE, C_PTC_LIVE, C_PTC_DRAWN, C_PTC_DRAWS, C_PTC_PX,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -111,12 +115,13 @@ static const char *const COLS[C_COUNT] = {
     "gov_kept_ms", "sort_prep_us", "blk_builds", "inst_draws", "inst_items",
     "jobs_workers", "par_prep", "par_mismatch", "par_helper_chunks", "par_wait_us", "actor_anim_us", "actor_update_us",
     "lod_hidden", "lod_partial", "lod_cut_draws", "lod_cut_gfx", "lod_cut_tris", "lod_cells_covered",
-    "lod_cells_streaming", "lod_hole_cells"};
+    "lod_cells_streaming", "lod_hole_cells",
+    "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
            c == C_GXM_STALL || c == C_PROGRAM_MS || c == C_SYNC_IO_MS || c == C_LOG_BLOCK_MS || c == C_GOV_PX ||
-           c == C_GOV_LOD || c == C_GOV_PRED_MS || c == C_GOV_KEPT_MS;
+           c == C_GOV_LOD || c == C_GOV_PRED_MS || c == C_GOV_KEPT_MS || c == C_PTC_MS;
 }
 /* zones reported in the JSON "zones" block (index range in the row) */
 #define ZONE_FIRST C_STREAM
@@ -650,6 +655,16 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_LOD_CELLS_STREAMING] = (f32)w->lod_cells_streaming;
         row[C_LOD_HOLE_CELLS] = (f32)w->lod_hole_cells;
     }
+    { /* T-PARTICLES */
+        const OskParticlesStats *ps = osk_particles_stats();
+        row[C_PTC_MS] = zone("particles");
+        row[C_PTC_EMITTERS] = (f32)ps->active;
+        row[C_PTC_VISIBLE] = (f32)ps->visible;
+        row[C_PTC_LIVE] = (f32)ps->live;
+        row[C_PTC_DRAWN] = (f32)ps->drawn;
+        row[C_PTC_DRAWS] = (f32)ps->draws;
+        row[C_PTC_PX] = ps->est_px;
+    }
 #ifdef __vita__
     const OskRenderStats *g = osk_gfx_stats();
     if (g) {
@@ -764,7 +779,7 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_GRASS] = zone("grass");
         row[C_QUEST] = zone("quest");
         f32 zsum = row[C_STREAM] + row[C_GAME] + row[C_RESIDENCY] + row[C_WORLD] + row[C_AUDIO] + row[C_ACTORS] +
-                   row[C_COMBAT] + row[C_ITEMS] + row[C_GRASS] + row[C_QUEST]; /* env is nested in game */
+                   row[C_COMBAT] + row[C_ITEMS] + row[C_GRASS] + row[C_QUEST] + row[C_PTC_MS]; /* env is nested in game */
         row[C_UNTRACKED] = sim > zsum ? sim - zsum : 0.f;
         row[C_GPU_SAMPLED] = row[C_GPU_US] > 0 ? 1.f : 0.f;
 #ifdef __vita__

@@ -96,6 +96,8 @@
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb} */
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
+#define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 0 (particle_v billboards) */
+#define OSK_F_CAM_UP 36       /* T-PARTICLES: xyz camera up (world, unit; view row 1), w 0 */
 #define OSK_F_COUNT 64        /* reserved size (1 KiB) */
 #define OSK_MAX_POINT_LIGHTS 4
 

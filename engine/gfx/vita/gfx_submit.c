@@ -64,6 +64,9 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.par_prep = g_gfx_extra.par_prep;
     out.par_mismatch = g_gfx_extra.par_mismatch;
     out.lod_cut_draws = g_gfx_extra.lod_cut_draws;
+    out.particle_draws = g_gfx_extra.particle_draws;
+    out.particles_drawn = g_gfx_extra.particles_drawn;
+    out.particle_ring_fail = g_gfx_extra.particle_ring_fail;
     return &out;
 }
 
@@ -470,6 +473,10 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         memcpy(f->v[OSK_F_CLOUD0], v->cloud_color[0], 16);
         memcpy(f->v[OSK_F_CLOUD1], v->cloud_color[1], 16);
     }
+    for (int i = 0; i < 3; i++) { /* T-PARTICLES: billboard axes (view rows 0 and 1, osk_mat4_look_at) */
+        f->v[OSK_F_CAM_RIGHT][i] = v->view[i];
+        f->v[OSK_F_CAM_UP][i] = v->view[4 + i];
+    }
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;
@@ -606,6 +613,24 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         g_gfx_extra_building.lod_cut_draws++;
     }
     sceGxmSetVertexStream(ctx, 0, d->vb);
+    if (p->layout == GFX_VL_PARTICLE) { /* T-PARTICLES: one instance per particle, copied into the frame ring */
+        const OskParticleDraw *pd = it->particles;
+        u32 n = pd ? pd->count : 0;
+        if (n > 65535u) n = 65535u;
+        void *ibuf = n ? gfx_frame_alloc(n * 32u, 16) : NULL;
+        if (!ibuf) {
+            if (n) g_gfx_extra_building.particle_ring_fail++;
+            return;
+        }
+        memcpy(ibuf, pd->inst, n * 32u);
+        sceGxmSetVertexStream(ctx, 1, ibuf);
+        sceGxmDrawInstanced(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count * n, d->index_count);
+        st->draw_calls++;
+        st->triangles += d->index_count / 3 * n;
+        g_gfx_extra_building.particle_draws++;
+        g_gfx_extra_building.particles_drawn += n;
+        return;
+    }
     const u16 *ib = d->ib;
     if (d->vb2) {
         sceGxmSetVertexStream(ctx, 1, d->vb2);

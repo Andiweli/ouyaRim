@@ -39,6 +39,7 @@
 #include "game/settings.h"
 #include "game/stealth.h"
 #include "grass/grass.h"
+#include "fx/particles.h"
 #include "platform/file.h"
 #include "platform/thread.h"
 #include "quest/quest.h"
@@ -46,6 +47,7 @@
 #include "app/app_chargen.h"
 #include "world/world.h"
 #include <osk/emittance.h>
+#include <osk/particles.h>
 #include <osk/sky.h>
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
@@ -464,6 +466,7 @@ static void scol_listener(void *user, int event, const OskWorldCell *c) {
 static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
     scol_listener(user, event, c);
     osk_witems_cell_event(event == OSK_WORLD_CELL_READY, c); /* I1: pickable item / container index */
+    osk_particles_cell_event(event, c);                       /* T-PARTICLES: refs with particle systems */
     if (c->interior) {
         if (event == OSK_WORLD_CELL_READY) osk_soundscape_on_cell_attached(c->form_id);
         else if (event == OSK_WORLD_CELL_UNLOADING) osk_soundscape_on_cell_detached(c->form_id);
@@ -847,6 +850,57 @@ static void emit_init_from_pak(void) {
                 ? osk_world_emit_set(s_emit_payload, e->size) : -1;
     if (n < 0) OSK_LOGW("app: emittance payload invalid");
     else OSK_LOGI("app: external emittance: %d refs", n);
+}
+
+/* T-PARTICLES (fx/particles.h): OSPS table from particles.osk. Switch "<data_root>particles.txt" (Vita
+ * ux0:data/opensk/particles.txt; host env OSK_PARTICLES wins): 0 = off, 1 = on (profile budget), N > 1 = on with a fill
+ * budget of N estimated pixels per frame. No file = on when particles.osk is mounted. */
+static void *s_ptc_payload;
+
+static s32 particles_switch(void) {
+    s32 v = -1;
+    char path[512];
+    snprintf(path, sizeof path, "%sparticles.txt", A.cfg.data_root ? A.cfg.data_root : "");
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        char buf[32] = {0};
+        if (fread(buf, 1, sizeof buf - 1, f) > 0) v = (s32)strtol(buf, NULL, 10);
+        fclose(f);
+    }
+#if !defined(__vita__)
+    if (getenv("OSK_PARTICLES")) v = (s32)strtol(getenv("OSK_PARTICLES"), NULL, 10);
+#endif
+    return v;
+}
+
+static void particles_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_KEY_PATH), &pak);
+    if (!e) { OSK_LOGI("app: no particles.osk, NIF particle systems off"); return; }
+    s32 sw = particles_switch();
+    if (sw == 0) { OSK_LOGI("app: particles off (particles.txt 0)"); return; }
+    s_ptc_payload = malloc(e->size);
+    if (!s_ptc_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    if (osk_pak_read_sync(pak, e, 0, s_ptc_payload, e->size) != (s64)e->size) {
+        OSK_LOGW("app: particles payload read failed");
+        return;
+    }
+    OskParticlesConfig pc;
+    osk_particles_default_config(&pc);
+    pc.max_particles = A.quality.ptc_max;
+    pc.max_emitters = A.quality.ptc_emitters;
+    pc.radius = A.quality.ptc_radius;
+    pc.fill_budget_px = A.quality.ptc_px;
+    pc.birth_scale = A.quality.ptc_birth;
+    if (sw > 1) pc.fill_budget_px = (f32)sw;
+    if (osk_particles_init(&pc, s_ptc_payload, e->size) != OSK_OK) {
+        OSK_LOGW("app: particles disabled (invalid payload or no memory)");
+        return;
+    }
+    OSK_LOGI("app: particles on: max %u, emitters %u, radius %.0f, fill budget %.0f px, birth x%.2f%s", pc.max_particles,
+             pc.max_emitters, (double)pc.radius, (double)pc.fill_budget_px, (double)pc.birth_scale,
+             sw > 1 ? " (particles.txt budget)" : "");
 }
 
 static void emit_frame(void) {
@@ -2977,6 +3031,27 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
         }
     }
+    { /* T-PARTICLES: optional particle-system table + its textures (osk-particles, osk/particles.h). HOST:
+       * OSK_PARTICLES_PAK=dir/particles.osk overrides (particles_tex.osk is taken from the same directory) */
+        char path[512], dir[512];
+        snprintf(dir, sizeof dir, "%s", A.cfg.data_root ? A.cfg.data_root : "");
+#if !defined(__vita__)
+        if (getenv("OSK_PARTICLES_PAK")) {
+            snprintf(dir, sizeof dir, "%s", getenv("OSK_PARTICLES_PAK"));
+            char *sl = strrchr(dir, '/');
+            if (sl) sl[1] = 0;
+            else dir[0] = 0;
+        }
+#endif
+        static const char *const kPtc[] = {"particles.osk", "particles_tex.osk"};
+        for (u32 k = 0; k < 2; k++) {
+            snprintf(path, sizeof path, "%s%s", dir, kPtc[k]);
+            OskFile probe;
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (NIF particle systems)", path);
+        }
+    }
     { /* T-ALPHA: optional "alpha test never discards" material table (osk-view --atsolid-scan, osk/atsolid.h); used only
        * as the OSK_MAT_AT_SOLID hint; the renderer's switch is osk_gfx_set_at_solid (ux0:data/opensk/gfx_at_solid.txt) */
         char path[512];
@@ -3034,6 +3109,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     env_init_from_pak();
     sky_init_from_pak(); /* T-SKY */
     emit_init_from_pak();
+    particles_init_from_pak(); /* T-PARTICLES */
     if (!cfg->no_audio) audio_init();
 
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 8192, .max_bucket_nodes = 32768};
@@ -3231,6 +3307,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("grass");
     osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
     OSK_ZONE_END();
+    OSK_ZONE_BEGIN("particles"); /* T-PARTICLES */
+    osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+    OSK_ZONE_END();
 
     actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
     in = items_frame(F, in, dt); /* I1: equipment/effects, item + container + corpse activation (consumes CROSS) */
@@ -3310,6 +3389,9 @@ void osk_app_shutdown(void) {
     osk_dialogue_shutdown();
     osk_quest_shutdown();
     osk_grass_shutdown();
+    osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
+    free(s_ptc_payload);
+    s_ptc_payload = NULL;
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
     for (u32 spin = 0; SC.inflight && spin < 20000; spin++) { /* drain collision reads into the heap */
         osk_stream_pump(1000);

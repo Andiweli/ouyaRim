@@ -39,6 +39,14 @@ typedef struct OskLodCut {
                            * column c (x = origin column + c); exact integers 0..15 */
 } OskLodCut;
 
+/* T-PARTICLES: the particles of one emitter draw (engine/fx/particles.h). `inst` = count instances of 32 B (world centre
+ * f32x3 + half size f32, colour u8x4, rotation cos/sin s16n x2, sub-texture rect u16n x4) in CPU frame memory; the renderer
+ * copies them into its frame ring and draws the item's OSK_SYNTH_PARTICLE quad submesh instanced (particle_v). */
+typedef struct OskParticleDraw {
+    const void *inst;
+    u32 count;
+} OskParticleDraw;
+
 typedef struct OskDrawItem {
     u64 sort_key;
     OskGpuMesh mesh;      /* mesh or terrain handle */
@@ -52,6 +60,8 @@ typedef struct OskDrawItem {
                                * the submesh's OskSkinSubmesh palette range; frame memory. NULL = static. */
         const OskLodCut *lod_cut; /* T-LODHOLE: LOD block items (lod != 0, never skinned): the hidden cells, NULL = none.
                                * Non-NULL items are never instanced (the !bones tests of the instancing paths). */
+        const OskParticleDraw *particles; /* T-PARTICLES: items of an OSK_SYNTH_PARTICLE mesh (translucent pass, world
+                               * NULL, lod 0): the emitter's live particles; NULL = nothing drawn */
     };
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
                            * (emissive / effect base colour) is multiplied by tint[0..2] / 255. Producers zero it. */

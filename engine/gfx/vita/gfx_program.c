@@ -37,6 +37,10 @@ static const VLayout k_layouts[GFX_VL_COUNT] = {
     [GFX_VL_TEXT] = {20, 0, 3, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aUV", 8, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
                             {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
     [GFX_VL_CLEAR] = {8, 0, 1, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}}},
+    /* T-PARTICLES: corners of the synthetic quad + one 32 B instance per particle (fx/particles.h OskParticleInst) */
+    [GFX_VL_PARTICLE] = {20, 32, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"iPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 1},
+                                    {"iColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}, {"iRot", 20, SCE_GXM_ATTRIBUTE_FORMAT_S16N, 2, 1},
+                                    {"iUV", 24, SCE_GXM_ATTRIBUTE_FORMAT_U16N, 4, 1}}},
 };
 
 static const char *const k_vu_names[GFX_UV_COUNT] = {
@@ -254,7 +258,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     stream[0].stride = L->stride;
     stream[0].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
     stream[1].stride = L->stride2;
-    stream[1].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    stream[1].indexSource = layout == GFX_VL_PARTICLE ? SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT : SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
     if (p->inst_rows) {
         stream[inst_stream].stride = (unsigned short)(p->inst_rows * 16u);
         stream[inst_stream].indexSource = SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT;

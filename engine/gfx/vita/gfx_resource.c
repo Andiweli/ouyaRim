@@ -384,6 +384,15 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (m->flags & OSK_MAT_DECAL) *state |= GFX_ST_DECAL;
     if (m->shader_class == OSK_SHADER_SKY || (m->flags & OSK_MAT_SKY)) *state |= GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
     int p = -1;
+    if (synth == OSK_SYNTH_PARTICLE) { /* T-PARTICLES: particle_v + the effect fragment program; no fallback (never lit_v) */
+        if (layout != OSK_VF_STATIC || (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) return -1;
+        const char *vs, *fs;
+        OskMaterial em = *m;
+        em.flags |= OSK_MAT_EFFECT;
+        abi_pair(&em, layout, blend, &vs, &fs);
+        if (!has_blob("particle_v") || !has_blob(fs)) return -1;
+        return gfx_program_get("particle_v", fs, GFX_VL_PARTICLE, blend);
+    }
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
         const char *vs, *fs;
         abi_pair(m, layout, blend, &vs, &fs);
@@ -406,14 +415,15 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
 /* Greyscale-to-palette variant of a blended effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Selected per draw
  * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
  * raw greyscale texture * BaseColor. */
-static s16 palette_program(const OskMaterial *m, int layout, int base_program) {
+static s16 palette_program(const OskMaterial *m, int layout, int base_program, u32 synth) {
     if (base_program < 0 || !(m->flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) || !(m->flags & OSK_MAT_ALPHA_BLEND) ||
         (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
         return -1;
     int blend = blend_from_ni(m->blend_src, m->blend_dst);
     const char *fs = blend_is_additive(blend) ? "effect_pal_add_f" : "effect_pal_f";
-    if (!has_blob("effect_v") || !has_blob(fs)) return -1;
-    return (s16)gfx_program_get("effect_v", fs, layout, blend);
+    const char *vs = synth == OSK_SYNTH_PARTICLE ? "particle_v" : "effect_v"; /* T-PARTICLES */
+    if (!has_blob(vs) || !has_blob(fs)) return -1;
+    return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);
 }
 
 static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
@@ -730,7 +740,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             u32 bc = skin_sub ? skin_sub[i].palette_count : 1;
             d->bone_count = (u16)(bc > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : bc);
         }
-        d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program) : -1;
+        d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
         if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
         d->program_solid = d->program_solid_pl = 0;

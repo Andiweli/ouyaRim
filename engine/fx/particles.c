@@ -1,0 +1,979 @@
+/* T-PARTICLES runtime: see particles.h (design) and osk/particles.h (data + simulation rules). */
+#include "fx/particles.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <osk/hash.h>
+#include <osk/mesh.h>
+#include <osk/pak.h>
+#include <osk/particles.h>
+
+#include "asset/resource.h"
+#include "core/frame.h"
+#include "core/jobs.h"
+#include "core/log.h"
+#include "core/profile.h"
+#include "world/synth_mesh.h"
+
+typedef struct Particle { /* 48 B */
+    f32 p[3], v[3];
+    f32 age, life, size, rot, rspd;
+    u16 frame, pad;
+} Particle;
+
+typedef struct Inst { /* 32 B: draw.h OskParticleDraw / particle_v */
+    f32 pos[3], half;
+    u8 col[4];
+    s16 rot[2];
+    u16 uv[4];
+} Inst;
+OSK_STATIC_ASSERT(sizeof(Particle) == 48, "Particle size");
+OSK_STATIC_ASSERT(sizeof(Inst) == 32, "Inst size");
+
+typedef struct Cand {
+    u32 cell_id, ref_index, form_id;
+    u32 set;
+    f32 world[12];
+    f32 center[3], radius, scale;
+    f32 dist;          /* last scan: camera to bounds (radius capped at 1024: the converter's bounds are conservative) */
+    f32 dist_c;        /* last scan: camera to the set centre (LOD, batching, budget order) */
+    u16 slots;         /* active emitter slots */
+    u8 enabled;
+} Cand;
+
+typedef struct Slot {
+    s32 cand;          /* -1 free */
+    u32 emitter;       /* OSPS emitter index */
+    f32 W[12];         /* ref world (mesh -> world) */
+    f32 E[12];         /* emitter frame -> world */
+    f32 grav[3], gcenter[3];
+    f32 scale;         /* ref uniform scale */
+    f32 clock, accum, rate_scale;
+    u32 rng;
+    u32 n, cap, allow; /* live, capacity, births allowed this frame */
+    f32 dist, lod_emit, lod_size;
+    f32 center[3], bound; /* live particles: sphere (last simulation) */
+    u32 ninst, births, deaths;
+    f32 est_px;
+    u8 visible, additive;
+    Particle *pt;
+    Inst *inst;
+} Slot;
+
+typedef struct MatMesh {
+    OskResMesh res;
+    u32 last_frame;
+} MatMesh;
+
+static struct {
+    int ok, enabled;
+    OskParticlesConfig cfg;
+    u32 init_max_particles;
+    const u8 *pl;
+    const OskPsysHeader *h;
+    const OskPsysSet *sets;
+    const OskPsysBase *bases;
+    const OskPsysEmitter *em;
+    const OskMaterial *mats;
+    const f32 *points;
+    const u16 *uvs;
+    Cand *cand;
+    u32 ncand;
+    Slot *slot;
+    Particle *pool;
+    Inst *ipool;
+    MatMesh *mm;
+    u32 frame, gen, live;
+    int rescan;
+    OskParticlesStats st;
+} P;
+
+/* ---------------------------------------------------------------- validation */
+const char *osk_particles_validate(const void *payload, u32 size) {
+    const u8 *b = (const u8 *)payload;
+    if (!b || size < sizeof(OskPsysHeader)) return "too small";
+    const OskPsysHeader *h = (const OskPsysHeader *)b;
+    if (h->magic != OSK_PSYS_MAGIC) return "bad magic";
+    if (h->version != OSK_PSYS_VERSION) return "unsupported version";
+    struct { u32 off, count, elem; } sec[6] = {{h->set_offset, h->set_count, sizeof(OskPsysSet)},
+                                              {h->base_offset, h->base_count, sizeof(OskPsysBase)},
+                                              {h->emitter_offset, h->emitter_count, sizeof(OskPsysEmitter)},
+                                              {h->material_offset, h->material_count, sizeof(OskMaterial)},
+                                              {h->point_offset, h->point_count, 16},
+                                              {h->uv_offset, h->uv_count, 8}};
+    for (int i = 0; i < 6; i++) {
+        if (sec[i].off & 15u) return "section not 16-byte aligned";
+        if ((u64)sec[i].off + (u64)sec[i].count * sec[i].elem > size) return "section out of range";
+    }
+    const OskPsysSet *s = (const OskPsysSet *)(b + h->set_offset);
+    for (u32 i = 0; i < h->set_count; i++) {
+        if (i && s[i].mesh_key <= s[i - 1].mesh_key) return "sets not sorted";
+        if ((u64)s[i].emitter_first + s[i].emitter_count > h->emitter_count) return "set emitter range";
+    }
+    const OskPsysBase *bs = (const OskPsysBase *)(b + h->base_offset);
+    for (u32 i = 0; i < h->base_count; i++) {
+        if (i && bs[i].form_id <= bs[i - 1].form_id) return "bases not sorted";
+        if (bs[i].set_index >= h->set_count) return "base set index";
+    }
+    const OskPsysEmitter *e = (const OskPsysEmitter *)(b + h->emitter_offset);
+    for (u32 i = 0; i < h->emitter_count; i++) {
+        if (e[i].material >= h->material_count) return "emitter material";
+        if (e[i].shape > OSK_PSYS_SHAPE_MESH) return "emitter shape";
+        if (e[i].shape == OSK_PSYS_SHAPE_MESH && (!e[i].point_count || (u64)e[i].point_first + e[i].point_count > h->point_count))
+            return "emitter points";
+        if ((u64)e[i].uv_first + e[i].uv_count > h->uv_count) return "emitter uvs";
+        if (e[i].birth_key_count > OSK_PSYS_MAX_BIRTH_KEYS || e[i].vis_key_count > 4 || e[i].scale_count > OSK_PSYS_MAX_SCALES)
+            return "emitter key counts";
+        if (!(e[i].life > 0.f) || !(e[i].radius >= 0.f) || !(e[i].birth_rate >= 0.f)) return "emitter values";
+    }
+    return NULL;
+}
+
+/* ---------------------------------------------------------------- small helpers */
+static inline u32 rng_u32(u32 *s) {
+    u32 x = *s;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *s = x ? x : 0x9E3779B9u;
+}
+static inline f32 rnd(u32 *s) { return (f32)(rng_u32(s) >> 8) * (1.0f / 16777216.0f); } /* [0, 1) */
+static inline f32 clampf(f32 x, f32 a, f32 b) { return x < a ? a : (x > b ? b : x); }
+
+static void m34_mul(f32 *o, const f32 *A, const f32 *B) {
+    for (int r = 0; r < 3; r++) {
+        const f32 *a = &A[r * 4];
+        for (int c = 0; c < 4; c++) o[r * 4 + c] = a[0] * B[c] + a[1] * B[4 + c] + a[2] * B[8 + c] + (c == 3 ? a[3] : 0.f);
+    }
+}
+static inline void m34_point(const f32 *M, const f32 *p, f32 *o) {
+    for (int r = 0; r < 3; r++) o[r] = M[r * 4] * p[0] + M[r * 4 + 1] * p[1] + M[r * 4 + 2] * p[2] + M[r * 4 + 3];
+}
+static inline void m34_dir(const f32 *M, const f32 *v, f32 *o) {
+    for (int r = 0; r < 3; r++) o[r] = M[r * 4] * v[0] + M[r * 4 + 1] * v[1] + M[r * 4 + 2] * v[2];
+}
+
+static const OskPsysBase *base_find(u32 form) {
+    u32 lo = 0, hi = P.h->base_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (P.bases[mid].form_id < form) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < P.h->base_count && P.bases[lo].form_id == form ? &P.bases[lo] : NULL;
+}
+
+/* ---------------------------------------------------------------- config / init */
+void osk_particles_default_config(OskParticlesConfig *c) {
+    memset(c, 0, sizeof *c);
+    c->max_emitters = 64;
+    c->max_per_emitter = 64;
+    c->max_particles = 2048;
+    c->max_candidates = 2048;
+    c->radius = 4096.f;
+    c->lod_distance = 20000.f;
+    c->birth_scale = 1.f;
+    c->fill_budget_px = 0.f;
+    c->max_px = 96.f;
+    c->viewport_h = 544.f;
+    c->scan_frames = 4;
+    c->activate_per_frame = 6;
+    c->prewarm_s = 3.f;
+    c->par_min = 12;
+}
+
+static void free_slot(Slot *s);
+
+OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload, u32 size) {
+    osk_particles_shutdown();
+    const char *why = osk_particles_validate(payload, size);
+    if (why) {
+        OSK_LOGW("particles: invalid OSPS payload (%s)", why);
+        return OSK_ERR_FORMAT;
+    }
+    u32 gen = P.gen + 1;
+    memset(&P, 0, sizeof P);
+    P.gen = gen;
+    if (cfg) P.cfg = *cfg;
+    else osk_particles_default_config(&P.cfg);
+    if (P.cfg.max_per_emitter > 256) P.cfg.max_per_emitter = 256;
+    if (!P.cfg.max_per_emitter) P.cfg.max_per_emitter = 64;
+    if (!P.cfg.max_emitters) P.cfg.max_emitters = 64;
+    if (!P.cfg.max_candidates) P.cfg.max_candidates = 2048;
+    if (!P.cfg.scan_frames) P.cfg.scan_frames = 4;
+    P.init_max_particles = P.cfg.max_particles;
+    P.pl = (const u8 *)payload;
+    P.h = (const OskPsysHeader *)P.pl;
+    P.sets = (const OskPsysSet *)(P.pl + P.h->set_offset);
+    P.bases = (const OskPsysBase *)(P.pl + P.h->base_offset);
+    P.em = (const OskPsysEmitter *)(P.pl + P.h->emitter_offset);
+    P.mats = (const OskMaterial *)(P.pl + P.h->material_offset);
+    P.points = (const f32 *)(P.pl + P.h->point_offset);
+    P.uvs = (const u16 *)(P.pl + P.h->uv_offset);
+    const u32 ne = P.cfg.max_emitters, np = ne * P.cfg.max_per_emitter;
+    P.cand = (Cand *)calloc(P.cfg.max_candidates, sizeof(Cand));
+    P.slot = (Slot *)calloc(ne, sizeof(Slot));
+    P.pool = (Particle *)malloc((size_t)np * sizeof(Particle));
+    P.ipool = (Inst *)malloc((size_t)np * sizeof(Inst));
+    P.mm = (MatMesh *)calloc(P.h->material_count ? P.h->material_count : 1, sizeof(MatMesh));
+    if (!P.cand || !P.slot || !P.pool || !P.ipool || !P.mm) {
+        osk_particles_shutdown();
+        return OSK_ERR_NOMEM;
+    }
+    for (u32 i = 0; i < ne; i++) {
+        P.slot[i].cand = -1;
+        P.slot[i].pt = P.pool + (size_t)i * P.cfg.max_per_emitter;
+        P.slot[i].inst = P.ipool + (size_t)i * P.cfg.max_per_emitter;
+    }
+    P.ok = P.enabled = 1;
+    P.st.enabled = 1;
+    P.st.sets = P.h->set_count;
+    P.st.emitters_total = P.h->emitter_count;
+    OSK_LOGI("particles: %u sets, %u bases, %u emitters, %u materials; pools %u emitters x %u particles (%u KB)",
+             P.h->set_count, P.h->base_count, P.h->emitter_count, P.h->material_count, ne, P.cfg.max_per_emitter,
+             (unsigned)((size_t)np * (sizeof(Particle) + sizeof(Inst)) >> 10));
+    /* cells that are already ready (the listener does not replay them) */
+    const OskWorldCell *cells[256];
+    u32 nc = osk_world_ready_cells(cells, 256);
+    for (u32 i = 0; i < nc; i++) osk_particles_cell_event(OSK_WORLD_CELL_READY, cells[i]);
+    return OSK_OK;
+}
+
+void osk_particles_shutdown(void) {
+    if (P.mm && P.h)
+        for (u32 i = 0; i < P.h->material_count; i++)
+            if (P.mm[i].res) osk_res_release(P.mm[i].res);
+    free(P.cand);
+    free(P.slot);
+    free(P.pool);
+    free(P.ipool);
+    free(P.mm);
+    u32 gen = P.gen;
+    memset(&P, 0, sizeof P);
+    P.gen = gen;
+}
+
+void osk_particles_set_enabled(int on) {
+    if (!P.ok) return;
+    on = on != 0;
+    if (P.enabled && !on)
+        for (u32 i = 0; i < P.cfg.max_emitters; i++)
+            if (P.slot[i].cand >= 0) free_slot(&P.slot[i]);
+    P.enabled = on;
+    P.st.enabled = (u32)on;
+    P.rescan = 1;
+}
+int osk_particles_enabled(void) { return P.ok && P.enabled; }
+
+void osk_particles_set_config(const OskParticlesConfig *c) {
+    if (!P.ok || !c) return;
+    u32 ne = P.cfg.max_emitters, npe = P.cfg.max_per_emitter, nc = P.cfg.max_candidates;
+    P.cfg = *c;
+    P.cfg.max_emitters = ne;
+    P.cfg.max_per_emitter = npe;
+    P.cfg.max_candidates = nc;
+    if (P.cfg.max_particles > P.init_max_particles) P.cfg.max_particles = P.init_max_particles;
+    if (!P.cfg.scan_frames) P.cfg.scan_frames = 4;
+    P.rescan = 1;
+}
+
+/* ---------------------------------------------------------------- candidates */
+static void free_slot(Slot *s) {
+    if (s->cand >= 0 && (u32)s->cand < P.ncand && P.cand[s->cand].slots) P.cand[s->cand].slots--;
+    P.live -= s->n;
+    s->cand = -1;
+    s->n = s->ninst = 0;
+}
+
+void osk_particles_cell_event(int event, const OskWorldCell *c) {
+    if (!P.ok || !c) return;
+    if (event == OSK_WORLD_CELL_UNLOADING) {
+        for (u32 i = 0; i < P.ncand;) {
+            if (P.cand[i].cell_id != c->id) { i++; continue; }
+            for (u32 k = 0; k < P.cfg.max_emitters; k++)
+                if (P.slot[k].cand == (s32)i) free_slot(&P.slot[k]);
+            u32 last = --P.ncand;
+            if (i != last) {
+                P.cand[i] = P.cand[last];
+                for (u32 k = 0; k < P.cfg.max_emitters; k++)
+                    if (P.slot[k].cand == (s32)last) P.slot[k].cand = (s32)i;
+            }
+        }
+        P.rescan = 1;
+        return;
+    }
+    if (event != OSK_WORLD_CELL_READY) return;
+    u32 dropped = 0;
+    for (u32 r = 0; r < c->ref_count; r++) {
+        const OskCellRef *ref = &c->refs[r];
+        const OskPsysBase *b = base_find(ref->base_form_id);
+        if (!b) continue;
+        if (P.ncand >= P.cfg.max_candidates) { dropped++; continue; }
+        Cand *k = &P.cand[P.ncand++];
+        memset(k, 0, sizeof *k);
+        k->cell_id = c->id;
+        k->ref_index = r;
+        k->form_id = ref->form_id;
+        k->set = b->set_index;
+        memcpy(k->world, ref->world, sizeof k->world);
+        const OskPsysSet *s = &P.sets[b->set_index];
+        k->scale = sqrtf(ref->world[0] * ref->world[0] + ref->world[4] * ref->world[4] + ref->world[8] * ref->world[8]);
+        m34_point(ref->world, s->sphere, k->center);
+        k->radius = s->sphere[3] * k->scale;
+        k->dist = 1e30f;
+        k->enabled = 1;
+    }
+    if (dropped) OSK_LOGW("particles: candidate table full (%u refs of cell %u dropped)", dropped, c->form_id);
+    P.rescan = 1;
+}
+
+/* ---------------------------------------------------------------- emitter activation */
+static f32 lifetime_mean(const OskPsysEmitter *e) { return e->life > 0.05f ? e->life : 0.05f; }
+
+static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale);
+
+static void activate(u32 ci, u32 rng_seed) {
+    Cand *k = &P.cand[ci];
+    const OskPsysSet *set = &P.sets[k->set];
+    for (u32 j = 0; j < set->emitter_count; j++) {
+        const OskPsysEmitter *e = &P.em[set->emitter_first + j];
+        if (e->flags & OSK_PSYS_F_BURST) continue; /* one-shot effects need their gameplay trigger */
+        Slot *s = NULL;
+        for (u32 i = 0; i < P.cfg.max_emitters; i++)
+            if (P.slot[i].cand < 0) { s = &P.slot[i]; break; }
+        if (!s) break;
+        Particle *pt = s->pt;
+        Inst *in = s->inst;
+        memset(s, 0, sizeof *s);
+        s->pt = pt;
+        s->inst = in;
+        s->cand = (s32)ci;
+        s->emitter = set->emitter_first + j;
+        memcpy(s->W, k->world, sizeof s->W);
+        m34_mul(s->E, s->W, e->xform);
+        s->scale = k->scale;
+        if (e->flags & OSK_PSYS_F_GRAVITY_WORLD) {
+            memcpy(s->grav, e->gravity, sizeof s->grav);
+            memcpy(s->gcenter, e->gravity_center, sizeof s->gcenter);
+        } else {
+            m34_dir(s->W, e->gravity, s->grav);
+            m34_point(s->W, e->gravity_center, s->gcenter);
+        }
+        s->rng = (rng_seed ^ (k->form_id * 0x9E3779B1u) ^ (j * 0x85EBCA6Bu)) | 1u;
+        u32 cap = e->max_particles ? e->max_particles : P.cfg.max_per_emitter;
+        if (cap > P.cfg.max_per_emitter) cap = P.cfg.max_per_emitter;
+        if (cap < 4) cap = 4;
+        s->cap = cap;
+        /* density cap: steady state rate x life <= 90 % of the slab (fewer, not missing, particles) */
+        f32 need = e->birth_rate * lifetime_mean(e);
+        s->rate_scale = need > 0.9f * (f32)cap ? 0.9f * (f32)cap / need : 1.f;
+        s->lod_emit = s->lod_size = 1.f;
+        s->dist = k->dist_c;
+        const OskMaterial *m = &P.mats[e->material];
+        s->additive = (m->flags & OSK_MAT_ALPHA_BLEND) && m->blend_dst == 0;
+        memcpy(s->center, k->center, sizeof s->center);
+        s->bound = k->radius;
+        k->slots++;
+        /* prewarm: the emitter has been running for a while when it comes into range */
+        f32 pw = e->life + 0.5f * e->life_var;
+        if (pw > P.cfg.prewarm_s) pw = P.cfg.prewarm_s;
+        for (f32 t = 0.f; t < pw; t += 0.1f) {
+            s->allow = s->cap - s->n;
+            sim_slot(s, 0.1f, 0, NULL, 0.f);
+        }
+        P.st.activations++;
+    }
+}
+
+static int cand_cmp_dist(const void *a, const void *b) {
+    f32 da = P.cand[*(const u32 *)a].dist, db = P.cand[*(const u32 *)b].dist;
+    return da < db ? -1 : (da > db ? 1 : 0);
+}
+
+static void scan(const f32 cam[3]) {
+    u32 *order = (u32 *)osk_frame_alloc((size_t)(P.ncand ? P.ncand : 1) * sizeof(u32), 4);
+    if (!order) return;
+    u32 n = 0;
+    const f32 R = P.cfg.radius;
+    for (u32 i = 0; i < P.ncand; i++) {
+        Cand *k = &P.cand[i];
+        f32 d[3] = {k->center[0] - cam[0], k->center[1] - cam[1], k->center[2] - cam[2]};
+        k->dist_c = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        k->dist = k->dist_c - (k->radius < 1024.f ? k->radius : 1024.f);
+        if (k->dist < 0.f) k->dist = 0.f;
+        k->enabled = (u8)(osk_world_ref_enabled(k->cell_id, k->ref_index) != 0);
+        if (k->slots && (!k->enabled || k->dist > R * 1.15f)) {
+            for (u32 s = 0; s < P.cfg.max_emitters; s++)
+                if (P.slot[s].cand == (s32)i) free_slot(&P.slot[s]);
+        }
+        if (!k->slots && k->enabled && k->dist < R) order[n++] = i;
+    }
+    if (!n) return;
+    qsort(order, n, sizeof *order, cand_cmp_dist);
+    u32 act = 0;
+    for (u32 o = 0; o < n && act < P.cfg.activate_per_frame; o++) {
+        u32 ci = order[o];
+        const OskPsysSet *set = &P.sets[P.cand[ci].set];
+        u32 nfree = 0;
+        for (u32 s = 0; s < P.cfg.max_emitters; s++) nfree += P.slot[s].cand < 0;
+        while (nfree < set->emitter_count) { /* evict the farthest active candidate when it is clearly farther */
+            s32 far = -1;
+            f32 fd = P.cand[ci].dist + 256.f;
+            for (u32 s = 0; s < P.cfg.max_emitters; s++) {
+                s32 c = P.slot[s].cand;
+                if (c >= 0 && P.cand[c].dist > fd) { fd = P.cand[c].dist; far = c; }
+            }
+            if (far < 0) break;
+            for (u32 s = 0; s < P.cfg.max_emitters; s++)
+                if (P.slot[s].cand == far) { free_slot(&P.slot[s]); nfree++; }
+        }
+        if (nfree < set->emitter_count && nfree < P.cfg.max_emitters) continue;
+        activate(ci, P.frame * 0x27D4EB2Du + ci);
+        act++;
+    }
+    if (act == P.cfg.activate_per_frame) P.rescan = 1; /* more to activate next frame */
+}
+
+/* ---------------------------------------------------------------- simulation */
+static f32 ctl_time(const OskPsysEmitter *e, f32 clock) {
+    f32 c = clock * (e->birth_freq > 0.f ? e->birth_freq : 1.f);
+    f32 a = e->birth_start, b = e->birth_stop, len = b - a;
+    if (!(len > 1e-4f)) return a;
+    if (e->birth_cycle == 2) return c < len ? a + c : b;           /* clamp */
+    f32 m = fmodf(c, e->birth_cycle == 1 ? 2.f * len : len);
+    if (e->birth_cycle == 1 && m > len) m = 2.f * len - m;          /* reverse (ping-pong) */
+    return a + m;
+}
+
+static f32 birth_rate(const OskPsysEmitter *e, f32 tc) {
+    u32 n = e->birth_key_count;
+    if (!n) return e->birth_rate;
+    if (tc <= e->birth_keys[0][0]) return e->birth_keys[0][1];
+    for (u32 i = 1; i < n; i++)
+        if (tc <= e->birth_keys[i][0]) {
+            f32 t0 = e->birth_keys[i - 1][0], t1 = e->birth_keys[i][0];
+            f32 f = t1 > t0 ? (tc - t0) / (t1 - t0) : 1.f;
+            return e->birth_keys[i - 1][1] + (e->birth_keys[i][1] - e->birth_keys[i - 1][1]) * f;
+        }
+    return e->birth_keys[n - 1][1];
+}
+
+static int emitting(const OskPsysEmitter *e, f32 tc) {
+    if (!(e->flags & OSK_PSYS_F_VIS_KEYS) || !e->vis_key_count) return 1;
+    f32 v = e->vis_keys[0][1];
+    for (u32 i = 0; i < e->vis_key_count; i++)
+        if (e->vis_keys[i][0] <= tc) v = e->vis_keys[i][1];
+    return v > 0.5f;
+}
+
+static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
+    u32 *r = &s->rng;
+    f32 lp[3] = {0.f, 0.f, 0.f};
+    switch (e->shape) {
+    case OSK_PSYS_SHAPE_BOX:
+        for (int k = 0; k < 3; k++) lp[k] = (rnd(r) - 0.5f) * e->dims[k];
+        break;
+    case OSK_PSYS_SHAPE_SPHERE: {
+        f32 z = 2.f * rnd(r) - 1.f, a = 6.2831853f * rnd(r), rr = e->dims[0] * cbrtf(rnd(r));
+        f32 xy = sqrtf(1.f - z * z);
+        lp[0] = xy * cosf(a) * rr;
+        lp[1] = xy * sinf(a) * rr;
+        lp[2] = z * rr;
+        break;
+    }
+    case OSK_PSYS_SHAPE_CYLINDER: {
+        f32 a = 6.2831853f * rnd(r), rr = e->dims[0] * sqrtf(rnd(r));
+        lp[0] = cosf(a) * rr;
+        lp[1] = sinf(a) * rr;
+        lp[2] = (rnd(r) - 0.5f) * e->dims[1];
+        break;
+    }
+    default: break;
+    }
+    if (e->shape == OSK_PSYS_SHAPE_MESH && e->point_count) {
+        const f32 *pt = P.points + 4u * (e->point_first + rng_u32(r) % e->point_count);
+        m34_point(s->W, pt, q->p);
+    } else {
+        m34_point(s->E, lp, q->p);
+    }
+    /* direction: declination from local +Z, planar angle around Z from +X */
+    f32 dec = e->decl + e->decl_var * (2.f * rnd(r) - 1.f);
+    f32 pla = e->planar + e->planar_var * (2.f * rnd(r) - 1.f);
+    f32 sd = sinf(dec), ld[3] = {sd * cosf(pla), sd * sinf(pla), cosf(dec)}, wd[3];
+    m34_dir(s->E, ld, wd);
+    f32 l2 = wd[0] * wd[0] + wd[1] * wd[1] + wd[2] * wd[2];
+    f32 sp = (e->speed + e->speed_var * (rnd(r) - 0.5f)) * s->scale;
+    f32 inv = l2 > 1e-12f ? sp / sqrtf(l2) : 0.f;
+    for (int k = 0; k < 3; k++) q->v[k] = wd[k] * inv;
+    q->age = 0.f;
+    q->life = e->life + e->life_var * (rnd(r) - 0.5f);
+    if (q->life < 0.05f) q->life = 0.05f;
+    q->size = (e->radius + e->radius_var * (2.f * rnd(r) - 1.f)) * s->scale;
+    if (q->size < 0.f) q->size = 0.f;
+    q->rot = q->rspd = 0.f;
+    if (e->flags & OSK_PSYS_F_ROTATION) {
+        q->rot = e->rot_angle + e->rot_angle_var * (2.f * rnd(r) - 1.f);
+        q->rspd = e->rot_speed + e->rot_speed_var * (2.f * rnd(r) - 1.f);
+        if ((e->flags & OSK_PSYS_F_ROT_RANDOM_SIGN) && (rng_u32(r) & 1u)) q->rspd = -q->rspd;
+    }
+    q->frame = 0;
+    if (e->uv_count) {
+        if (e->flags & OSK_PSYS_F_SUBTEX) {
+            f32 f = e->subtex[0] + e->subtex[1] * rnd(r);
+            q->frame = (u16)clampf(f, 0.f, (f32)(e->uv_count - 1));
+        } else {
+            q->frame = (u16)(rng_u32(r) % e->uv_count);
+        }
+    }
+}
+
+static void color_at(const OskPsysEmitter *e, f32 t, f32 c[4]) {
+    if (!(e->flags & OSK_PSYS_F_SIMPLE_COLOR)) {
+        memcpy(c, e->color0, 16);
+        return;
+    }
+    const f32 *k = e->color_t;
+    const f32(*C)[4] = e->colors;
+    int a = 0, b = 0;
+    f32 f = 0.f;
+    if (t <= k[0]) a = b = 0;
+    else if (t < k[1]) { a = 0; b = 1; f = (t - k[0]) / (k[1] - k[0]); }
+    else if (t <= k[2]) a = b = 1;
+    else if (t < k[3]) { a = 1; b = 2; f = (t - k[2]) / (k[3] - k[2]); }
+    else a = b = 2;
+    for (int i = 0; i < 4; i++) c[i] = C[a][i] + (C[b][i] - C[a][i]) * f;
+    if (e->fade_in > 0.f && t < e->fade_in) c[3] *= t / e->fade_in;
+    if (e->fade_out < 1.f && t > e->fade_out) c[3] *= (1.f - t) / (1.f - e->fade_out);
+}
+
+static f32 scale_at(const OskPsysEmitter *e, f32 t) {
+    u32 n = e->scale_count;
+    if (!n) return 1.f;
+    if (n == 1) return e->scale[0];
+    f32 x = clampf(t, 0.f, 1.f) * (f32)(n - 1);
+    u32 i = (u32)x;
+    if (i >= n - 1) return e->scale[n - 1];
+    return e->scale[i] + (e->scale[i + 1] - e->scale[i]) * (x - (f32)i);
+}
+
+static inline u8 to_u8(f32 v) { return (u8)(clampf(v, 0.f, 1.f) * 255.f + 0.5f); }
+
+/* One emitter step: births (up to s->allow), forces, deaths; with build: draw instances + bounds + fill estimate. */
+static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale) {
+    const OskPsysEmitter *e = &P.em[s->emitter];
+    s->births = s->deaths = 0;
+    s->clock += dt;
+    f32 tc = ctl_time(e, s->clock);
+    if (emitting(e, tc)) {
+        s->accum += birth_rate(e, tc) * s->rate_scale * s->lod_emit * P.cfg.birth_scale * dt;
+        u32 nb = (u32)s->accum;
+        s->accum -= (f32)nb;
+        if (nb > s->allow) nb = s->allow;
+        if (nb > s->cap - s->n) nb = s->cap - s->n;
+        for (u32 i = 0; i < nb; i++) {
+            Particle *q = &s->pt[s->n++];
+            spawn(s, e, q);
+            /* spread the births over the step */
+            f32 back = dt * rnd(&s->rng);
+            q->age = back;
+            for (int k = 0; k < 3; k++) q->p[k] += q->v[k] * back;
+        }
+        s->births = nb;
+    }
+    /* NiPSysDragModifier percentage per frame at a 30 Hz reference [INF] (osk/particles.h) */
+    const f32 drag = e->drag > 0.f ? (e->drag < 0.99f ? powf(1.f - e->drag, 30.f * dt) : 0.f) : 1.f;
+    const int sph = (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY) && e->gravity_sph != 0.f;
+    const f32 turb = e->turbulence * s->scale;
+    f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
+    const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
+    u32 ni = 0;
+    for (u32 i = 0; i < s->n;) {
+        Particle *q = &s->pt[i];
+        q->age += dt;
+        if (q->age >= q->life) {
+            *q = s->pt[--s->n];
+            s->deaths++;
+            continue;
+        }
+        f32 a[3] = {s->grav[0], s->grav[1], s->grav[2]};
+        if (sph) {
+            f32 d[3] = {s->gcenter[0] - q->p[0], s->gcenter[1] - q->p[1], s->gcenter[2] - q->p[2]};
+            f32 l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (l2 > 1e-6f) {
+                f32 k = e->gravity_sph * s->scale / sqrtf(l2);
+                for (int c = 0; c < 3; c++) a[c] += d[c] * k;
+            }
+        }
+        if (turb != 0.f)
+            for (int c = 0; c < 3; c++) a[c] += (2.f * rnd(&s->rng) - 1.f) * turb;
+        for (int c = 0; c < 3; c++) {
+            q->v[c] = (q->v[c] + a[c] * dt) * drag;
+            q->p[c] += q->v[c] * dt;
+        }
+        q->rot += q->rspd * dt;
+        if (build) {
+            const f32 t = q->age / q->life;
+            Inst *o = &s->inst[ni];
+            f32 half = q->size * scale_at(e, t) * s->lod_size;
+            f32 d[3] = {q->p[0] - cam[0], q->p[1] - cam[1], q->p[2] - cam[2]};
+            f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            f32 hp = dist > 1.f ? half * proj_scale / dist : P.cfg.max_px;
+            if (hp > P.cfg.max_px) { half *= P.cfg.max_px / hp; hp = P.cfg.max_px; }
+            f32 area = 4.f * hp * hp;
+            px += area < screen ? area : screen;
+            f32 c[4];
+            color_at(e, t, c);
+            if (c[3] > 0.004f && half > 0.f) {
+                memcpy(o->pos, q->p, sizeof o->pos);
+                o->half = half;
+                o->col[0] = to_u8(c[0]);
+                o->col[1] = to_u8(c[1]);
+                o->col[2] = to_u8(c[2]);
+                o->col[3] = to_u8(c[3]);
+                o->rot[0] = (s16)(cosf(q->rot) * 32767.f);
+                o->rot[1] = (s16)(sinf(q->rot) * 32767.f);
+                u32 fr = q->frame;
+                if ((e->flags & OSK_PSYS_F_SUBTEX) && e->uv_count) {
+                    u32 first = (u32)clampf(e->subtex[0], 0.f, (f32)(e->uv_count - 1));
+                    u32 last = e->subtex[2] > e->subtex[0] ? (u32)clampf(e->subtex[2], 0.f, (f32)(e->uv_count - 1)) : (u32)e->uv_count - 1u;
+                    u32 nf = last >= first ? last - first + 1 : 1;
+                    f32 fc = e->subtex[3] > 0.f ? e->subtex[3] : (f32)nf;
+                    fr = q->frame + (u32)(t * fc);
+                    if (fr > last) fr = first + (fr - first) % nf;
+                }
+                if (e->uv_count) {
+                    memcpy(o->uv, P.uvs + 4u * (e->uv_first + (fr < e->uv_count ? fr : 0u)), 8);
+                } else {
+                    o->uv[0] = o->uv[1] = 0;
+                    o->uv[2] = o->uv[3] = 65535;
+                }
+                ni++;
+            }
+            for (int k = 0; k < 3; k++) {
+                if (q->p[k] < mn[k]) mn[k] = q->p[k];
+                if (q->p[k] > mx[k]) mx[k] = q->p[k];
+            }
+            if (half > maxh) maxh = half;
+        }
+        i++;
+    }
+    if (build) {
+        s->ninst = ni;
+        s->est_px = px;
+        if (s->n) {
+            f32 ext[3];
+            for (int k = 0; k < 3; k++) {
+                s->center[k] = 0.5f * (mn[k] + mx[k]);
+                ext[k] = 0.5f * (mx[k] - mn[k]);
+            }
+            s->bound = sqrtf(ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]) + maxh * 1.42f;
+        }
+    }
+}
+
+typedef struct SimCtx {
+    u32 *list;
+    f32 dt, cam[3], proj_scale;
+} SimCtx;
+
+static void sim_range(void *vctx, u32 begin, u32 end) {
+    SimCtx *c = (SimCtx *)vctx;
+    for (u32 i = begin; i < end; i++) sim_slot(&P.slot[c->list[i]], c->dt, 1, c->cam, c->proj_scale);
+}
+
+/* ---------------------------------------------------------------- draw batching */
+static OskGpuMesh material_mesh(u32 mi) {
+    MatMesh *m = &P.mm[mi];
+    m->last_frame = P.frame;
+    if (!m->res) {
+        OskSynthLayout l = osk_synth_layout(1, 1, 4, 6);
+        u8 *buf = (u8 *)osk_frame_alloc(l.size, 16);
+        if (!buf) return 0;
+        memset(buf, 0, l.size);
+        OskMeshHeader *h = (OskMeshHeader *)buf;
+        osk_synth_header(h, &l, OSK_SYNTH_PARTICLE, 1, 1, 4, 6);
+        for (int k = 0; k < 3; k++) {
+            h->bounds_min[k] = -1.f;
+            h->bounds_max[k] = 1.f;
+            h->pos_scale[k] = 1.f;
+        }
+        h->sphere[3] = 1.5f;
+        OskSubmesh *sm = (OskSubmesh *)(buf + l.submesh_offset);
+        sm->vertex_count = 4;
+        sm->index_count = 6;
+        sm->sphere[3] = 1.5f;
+        OskMaterial *mt = (OskMaterial *)(buf + l.material_offset);
+        *mt = P.mats[mi];
+        mt->flags |= OSK_MAT_EFFECT;
+        mt->shader_class = OSK_SHADER_EFFECT;
+        OskSynthVert *v = (OskSynthVert *)(buf + l.vertex_offset);
+        static const s16 cx[4] = {-1, 1, 1, -1}, cy[4] = {-1, -1, 1, 1};
+        for (int i = 0; i < 4; i++) {
+            v[i].pos[0] = cx[i];
+            v[i].pos[1] = cy[i];
+            v[i].nrm[2] = 127;
+            v[i].col[0] = v[i].col[1] = v[i].col[2] = v[i].col[3] = 255;
+        }
+        static const u16 ix[6] = {0, 1, 2, 0, 2, 3};
+        memcpy(buf + l.index_offset, ix, sizeof ix);
+        u64 key = osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('P', 'S', 'Y', 'S'), mi, P.gen);
+        m->res = osk_res_mesh_from_memory(key, buf, l.size, 1000.f);
+        if (!m->res) return 0;
+        P.st.meshes++;
+    }
+    osk_res_touch(m->res, 1000.f);
+    return osk_res_mesh_gpu(m->res);
+}
+
+typedef struct Batch {
+    u32 material, band;
+    u32 first, count; /* into the slot list sorted by (material, band) */
+    u32 ninst;
+    f32 dist_min, dist_sum, est_px;
+    u8 additive;
+} Batch;
+
+static int slot_key_cmp(const void *a, const void *b) {
+    const Slot *x = &P.slot[*(const u32 *)a], *y = &P.slot[*(const u32 *)b];
+    u32 mx = P.em[x->emitter].material, my = P.em[y->emitter].material;
+    if (mx != my) return mx < my ? -1 : 1;
+    u32 bx = (u32)(x->dist * (1.f / 1024.f)), by = (u32)(y->dist * (1.f / 1024.f));
+    if (bx != by) return bx < by ? -1 : 1;
+    return 0;
+}
+static int batch_cost_cmp(const void *a, const void *b) {
+    f32 x = ((const Batch *)a)->est_px, y = ((const Batch *)b)->est_px;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+typedef struct DepthKey {
+    f32 d;
+    u32 i;
+} DepthKey;
+static int depth_cmp(const void *a, const void *b) {
+    f32 x = ((const DepthKey *)a)->d, y = ((const DepthKey *)b)->d;
+    return x > y ? -1 : (x < y ? 1 : 0); /* far first */
+}
+
+static u64 sort_key(f32 dist, const OskFrameView *v) {
+    f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
+    f32 t = clampf((dist - v->z_near) / range, 0.f, 1.f);
+    u32 d = 0xFFFFFFu - (u32)(t * 16777215.f); /* back to front */
+    return ((u64)OSK_PASS_TRANSLUCENT << OSK_SORT_PASS_SHIFT) | (u64)d;
+}
+
+/* Frustum test of a world sphere against the clip planes of view_proj (row-major, column vectors). */
+static int sphere_visible(const f32 *vp, const f32 c[3], f32 r) {
+    static const int planes[5][2] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {2, 0}};
+    for (int i = 0; i < 5; i++) {
+        f32 p[4];
+        const f32 *w = &vp[12], *a = &vp[planes[i][0] * 4];
+        if (planes[i][1] == 0) memcpy(p, a, 16); /* near: z >= 0 */
+        else
+            for (int k = 0; k < 4; k++) p[k] = w[k] + (f32)planes[i][1] * a[k];
+        f32 l = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if (l < 1e-12f) continue;
+        if ((p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3]) / l < -r) return 0;
+    }
+    return 1;
+}
+
+u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
+    P.st.live = P.st.drawn = P.st.draws = P.st.dropped_budget = P.st.shrunk = P.st.visible = P.st.births = P.st.deaths = 0;
+    P.st.est_px = 0.f;
+    P.st.sim_us = P.st.build_us = 0;
+    P.st.par = 0;
+    if (!P.ok || !P.enabled || !v || !out) {
+        P.st.active = 0;
+        return 0;
+    }
+    P.frame++;
+    if (dt > 0.1f) dt = 0.1f;
+    if (dt < 0.f) dt = 0.f;
+    u64 t0 = osk_time_us();
+    if (P.rescan || (P.frame % P.cfg.scan_frames) == 0) {
+        P.rescan = 0;
+        scan(v->cam_pos);
+    }
+    /* active slots, nearest first (birth allowance against the global live cap) */
+    u32 *list = (u32 *)osk_frame_alloc(P.cfg.max_emitters * sizeof(u32), 4);
+    if (!list) return 0;
+    u32 n = 0;
+    for (u32 i = 0; i < P.cfg.max_emitters; i++) {
+        Slot *s = &P.slot[i];
+        if (s->cand < 0) continue;
+        const Cand *k = &P.cand[s->cand];
+        f32 d[3] = {s->E[3] - v->cam_pos[0], s->E[7] - v->cam_pos[1], s->E[11] - v->cam_pos[2]};
+        s->dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); /* emitter origin (LOD, batching, budget order) */
+        (void)k;
+        const OskPsysEmitter *e = &P.em[s->emitter];
+        s->lod_emit = s->lod_size = 1.f;
+        if ((e->flags & OSK_PSYS_F_LOD) && P.cfg.lod_distance > 0.f) {
+            f32 x = s->dist / P.cfg.lod_distance;
+            f32 t = e->lod[1] > e->lod[0] ? clampf((x - e->lod[0]) / (e->lod[1] - e->lod[0]), 0.f, 1.f) : (x >= e->lod[0] ? 1.f : 0.f);
+            s->lod_emit = 1.f + (e->lod[2] - 1.f) * t;
+            s->lod_size = 1.f + (e->lod[3] - 1.f) * t;
+        }
+        list[n++] = i;
+    }
+    P.st.active = n;
+    /* nearest first for the allowance */
+    for (u32 i = 1; i < n; i++) { /* insertion sort (n <= max_emitters) */
+        u32 x = list[i], j = i;
+        while (j && P.slot[list[j - 1]].dist > P.slot[x].dist) { list[j] = list[j - 1]; j--; }
+        list[j] = x;
+    }
+    u32 live = 0;
+    for (u32 i = 0; i < n; i++) live += P.slot[list[i]].n;
+    u32 room = P.cfg.max_particles > live ? P.cfg.max_particles - live : 0;
+    for (u32 i = 0; i < n; i++) {
+        Slot *s = &P.slot[list[i]];
+        u32 a = s->cap - s->n;
+        if (a > room) a = room;
+        s->allow = a;
+        room -= a;
+    }
+    SimCtx ctx;
+    ctx.list = list;
+    ctx.dt = dt;
+    memcpy(ctx.cam, v->cam_pos, sizeof ctx.cam);
+    ctx.proj_scale = 0.5f * P.cfg.viewport_h / tanf((v->fov_y > 0.1f ? v->fov_y : 1.13f) * 0.5f);
+    if (P.cfg.par_min && n >= P.cfg.par_min && osk_jobs_worker_count()) {
+        osk_jobs_par_for(sim_range, &ctx, n, 4, osk_jobs_worker_count());
+        P.st.par = 1;
+    } else {
+        sim_range(&ctx, 0, n);
+    }
+    u32 nvis = 0;
+    live = 0;
+    for (u32 i = 0; i < n; i++) {
+        Slot *s = &P.slot[list[i]];
+        live += s->n;
+        P.st.births += s->births;
+        P.st.deaths += s->deaths;
+        s->visible = (u8)(s->ninst && sphere_visible(v->view_proj, s->center, s->bound));
+        if (s->visible) list[nvis++] = list[i];
+    }
+    P.live = live;
+    P.st.live = live;
+    P.st.visible = nvis;
+    u64 t1 = osk_time_us();
+    P.st.sim_us = (u32)(t1 - t0);
+    /* batches of (material, depth band) */
+    qsort(list, nvis, sizeof *list, slot_key_cmp);
+    Batch *bt = (Batch *)osk_frame_alloc((nvis ? nvis : 1) * sizeof(Batch), 8);
+    if (!bt) return 0;
+    u32 nb = 0;
+    for (u32 i = 0; i < nvis;) {
+        u32 j = i + 1;
+        while (j < nvis && slot_key_cmp(&list[i], &list[j]) == 0) j++;
+        Batch *b = &bt[nb++];
+        memset(b, 0, sizeof *b);
+        const Slot *s0 = &P.slot[list[i]];
+        b->material = P.em[s0->emitter].material;
+        b->first = i;
+        b->count = j - i;
+        b->dist_min = 1e30f;
+        b->additive = s0->additive;
+        for (u32 k = i; k < j; k++) {
+            const Slot *s = &P.slot[list[k]];
+            b->ninst += s->ninst;
+            b->est_px += s->est_px;
+            b->dist_sum += s->dist;
+            if (s->dist < b->dist_min) b->dist_min = s->dist;
+        }
+        i = j;
+    }
+    qsort(bt, nb, sizeof *bt, batch_cost_cmp); /* cheapest first: torches / embers survive, fog sheets go first */
+    u32 added = 0;
+    f32 px = 0.f;
+    for (u32 bi = 0; bi < nb; bi++) {
+        Batch *b = &bt[bi];
+        f32 shrink = 1.f; /* over budget: shrink the batch's quads (area x room / cost) when >= 20 % fits, else drop */
+        if (P.cfg.fill_budget_px > 0.f && px + b->est_px > P.cfg.fill_budget_px) {
+            f32 room = P.cfg.fill_budget_px - px;
+            if (room < 0.2f * b->est_px) {
+                P.st.dropped_budget++;
+                continue;
+            }
+            shrink = sqrtf(room / b->est_px);
+            b->est_px = room;
+            P.st.shrunk++;
+        }
+        if (out->count >= out->capacity) { P.st.dropped_budget++; continue; }
+        OskGpuMesh g = material_mesh(b->material);
+        if (!g) continue;
+        Inst *inst = (Inst *)osk_frame_alloc((size_t)b->ninst * sizeof(Inst), 16);
+        OskParticleDraw *pd = (OskParticleDraw *)osk_frame_alloc(sizeof *pd, 8);
+        if (!inst || !pd) break;
+        u32 m = 0;
+        if (b->additive) {
+            for (u32 k = b->first; k < b->first + b->count; k++) {
+                const Slot *s = &P.slot[list[k]];
+                memcpy(inst + m, s->inst, (size_t)s->ninst * sizeof(Inst));
+                m += s->ninst;
+            }
+        } else { /* alpha blend: back to front per particle */
+            DepthKey *dk = (DepthKey *)osk_frame_alloc((size_t)b->ninst * sizeof(DepthKey), 8);
+            const Inst **src = (const Inst **)osk_frame_alloc((size_t)b->ninst * sizeof(Inst *), 8);
+            if (!dk || !src) break;
+            for (u32 k = b->first; k < b->first + b->count; k++) {
+                const Slot *s = &P.slot[list[k]];
+                for (u32 q = 0; q < s->ninst; q++) {
+                    const f32 *p = s->inst[q].pos;
+                    f32 d[3] = {p[0] - v->cam_pos[0], p[1] - v->cam_pos[1], p[2] - v->cam_pos[2]};
+                    dk[m].d = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                    dk[m].i = m;
+                    src[m++] = &s->inst[q];
+                }
+            }
+            qsort(dk, m, sizeof *dk, depth_cmp);
+            for (u32 q = 0; q < m; q++) inst[q] = *src[dk[q].i];
+        }
+        if (shrink < 1.f)
+            for (u32 q = 0; q < m; q++) inst[q].half *= shrink;
+        pd->inst = inst;
+        pd->count = m;
+        OskDrawItem *it = &out->items[out->count++];
+        memset(it, 0, sizeof *it);
+        it->sort_key = sort_key(b->dist_sum / (f32)b->count, v);
+        it->mesh = g;
+        it->submesh = 0;
+        it->pass = OSK_PASS_TRANSLUCENT;
+        it->world = NULL;
+        it->particles = pd;
+        added++;
+        px += b->est_px;
+        P.st.drawn += m;
+    }
+    P.st.draws = added;
+    P.st.est_px = px;
+    /* release material meshes unused for 300 frames */
+    if ((P.frame & 31u) == 0)
+        for (u32 i = 0; i < P.h->material_count; i++)
+            if (P.mm[i].res && P.frame - P.mm[i].last_frame > 300u) {
+                osk_res_release(P.mm[i].res);
+                P.mm[i].res = 0;
+                P.st.meshes--;
+            }
+    P.st.candidates = P.ncand;
+    P.st.build_us = (u32)(osk_time_us() - t1);
+    return added;
+}
+
+const OskParticlesStats *osk_particles_stats(void) { return &P.st; }
+
+void osk_particles_log_slots(void) {
+    if (!P.ok) return;
+    for (u32 i = 0; i < P.cfg.max_emitters; i++) {
+        const Slot *s = &P.slot[i];
+        if (s->cand < 0) continue;
+        const OskPsysEmitter *e = &P.em[s->emitter];
+        OSK_LOGI("particles: slot %2u ref %08x emitter %4u mat %3u dist %6.0f live %3u/%3u drawn %3u vis %u px %7.0f lod %.2f/%.2f "
+                 "rate %.1f x%.2f", i, (unsigned)P.cand[s->cand].form_id, (unsigned)s->emitter, (unsigned)e->material,
+                 (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)s->est_px, (double)s->lod_emit,
+                 (double)s->lod_size, (double)e->birth_rate, (double)s->rate_scale);
+    }
+}

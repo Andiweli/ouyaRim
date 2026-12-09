@@ -144,6 +144,9 @@ typedef struct OskGfxExtraStats {
     u32 par_prep;            /* T-CPU60: submit prep path this frame: 0 serial, 1 job workers, 2 workers + serial check */
     u32 par_mismatch;        /* T-CPU60: cumulative frames where the check found parallel != serial (must stay 0) */
     u32 lod_cut_draws;       /* T-LODHOLE: object LOD draws with the cell-cut program twin (OskDrawItem.lod_cut) */
+    u32 particle_draws;      /* T-PARTICLES: instanced particle draws (one per emitter batch, OskDrawItem.particles) */
+    u32 particles_drawn;     /* T-PARTICLES: particle instances drawn */
+    u32 particle_ring_fail;  /* T-PARTICLES: particle draws dropped because the frame ring was full */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 

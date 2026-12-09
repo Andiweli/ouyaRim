@@ -60,6 +60,12 @@ typedef struct OskQuality {
     f32 gov_base_ms;          /* model constant (7.2 = the full-resolution, full-shading HARDWARE fit) */
     f32 gov_max_px;           /* cull radius ceiling (12; <= 16) */
     f32 gov_lod_max;          /* per-mesh LOD multiplier ceiling (4) */
+    /* T-PARTICLES (engine/fx/particles.h; the switch file particles.txt / OSK_PARTICLES still wins) */
+    u32 ptc_max;              /* live particle cap (2048) */
+    u32 ptc_emitters;         /* active emitter slots (64) */
+    f32 ptc_radius;           /* activation distance, units (4096) */
+    f32 ptc_px;               /* estimated blended pixels per frame (120000; 0 = no cap) */
+    f32 ptc_birth;            /* birth-rate multiplier (1) */
 } OskQuality;
 
 /* Built-in profile `id` (out-of-range = m1). */
@@ -67,7 +73,8 @@ void osk_quality_preset(OskQuality *q, OskQualityId id);
 /* Parses "<profile> [key=value ...]" into q (starts from the named preset; NULL / empty = m1). Returns 1 when the text
  * named a known profile, 0 when it fell back to m1. Keys: res=WxH vblank=N pacing=40|vblank budget=MS dt=S detail=N
  * terrain=N lod=A,B,C[,R] treelod=CELLS minpx=PX grass=RADIUS grass_density=K grass_tris=N pl=N meshlod=PX nmlod=PX
- * atsolid=N atorder=N gov=BUDGET gov_base=MS gov_px=PX gov_lod=X. */
+ * atsolid=N atorder=N gov=BUDGET gov_base=MS gov_px=PX gov_lod=X ptc_max=N ptc_emitters=N ptc_radius=UNITS ptc_px=PX
+ * ptc_birth=K. */
 int osk_quality_parse(OskQuality *q, const char *text);
 /* The supported render sizes: 960x544, 720x408, 640x368 (sceDisplay framebuffer sizes). Anything else -> 960x544. */
 void osk_quality_snap_res(u32 *w, u32 *h);

@@ -46,6 +46,13 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->gov_base_ms = 7.2f;
     q->gov_max_px = 8.f;
     q->gov_lod_max = 2.f;
+    /* T-PARTICLES: fill budget from the HARDWARE calibration (BENCHMARK_RESULTS T-PARTICLES, PREDICTED): ~6 ns per
+     * blended effect_f pixel, ~13 ns with a greyscale palette -> 120k px ~ 0.7-1.6 ms at m1 */
+    q->ptc_max = 2048;
+    q->ptc_emitters = 64;
+    q->ptc_radius = 4096.f;
+    q->ptc_px = 120000.f;
+    q->ptc_birth = 1.f;
     if (id == OSK_QUALITY_M2) {
         q->id = OSK_QUALITY_M2;
         snprintf(q->name, sizeof q->name, "m2");
@@ -64,6 +71,11 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->grass_max_tris = 9000;
         q->gov_budget_ms = 25.f;
         q->gov_base_ms = 7.2f;  /* native resolution: same base as m1 */
+        q->ptc_max = 1536;      /* T-PARTICLES: ~0.5-1.0 ms PREDICTED */
+        q->ptc_emitters = 48;
+        q->ptc_radius = 3584.f;
+        q->ptc_px = 80000.f;
+        q->ptc_birth = 0.85f;
         q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px); "31 16 5" HARDWARE candidate */
         q->gov_lod_max = 5.f;
     } else if (id == OSK_QUALITY_M3) {
@@ -88,6 +100,11 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->mesh_lod_px = 4.0f;
         q->nm_lod_px = 128.f;
         q->gov_budget_ms = 16.7f;
+        q->ptc_max = 1024;      /* T-PARTICLES: ~0.3-0.65 ms PREDICTED */
+        q->ptc_emitters = 32;
+        q->ptc_radius = 3072.f;
+        q->ptc_px = 50000.f;
+        q->ptc_birth = 0.7f;
         q->gov_base_ms = 5.2f;  /* 7.2 minus the PREDICTED program-LOD / light-cap saving (~2 ms); native resolution */
         q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px) */
         q->gov_lod_max = 5.f;
@@ -135,6 +152,11 @@ static int apply_kv(OskQuality *q, const char *k, const char *v) {
     if (!strcmp(k, "gov_base")) { q->gov_base_ms = f; return 1; }
     if (!strcmp(k, "gov_px")) { q->gov_max_px = f; return 1; }
     if (!strcmp(k, "gov_lod")) { q->gov_lod_max = f; return 1; }
+    if (!strcmp(k, "ptc_max")) { q->ptc_max = u; return 1; }
+    if (!strcmp(k, "ptc_emitters")) { q->ptc_emitters = u; return 1; }
+    if (!strcmp(k, "ptc_radius")) { q->ptc_radius = f; return 1; }
+    if (!strcmp(k, "ptc_px")) { q->ptc_px = f; return 1; }
+    if (!strcmp(k, "ptc_birth")) { q->ptc_birth = f; return 1; }
     return 0;
 }
 
@@ -191,4 +213,6 @@ void osk_quality_log(const OskQuality *q, const char *source) {
              (unsigned)q->grass_max_tris, (unsigned)q->point_lights_max, (double)q->mesh_lod_px, (double)q->nm_lod_px,
              (unsigned)q->at_solid, (unsigned)q->at_order, (double)q->gov_budget_ms, (double)q->gov_base_ms,
              (double)q->gov_max_px, (double)q->gov_lod_max);
+    OSK_LOGI("quality: particles max %u, emitters %u, radius %.0f, fill %.0f px, birth x%.2f", (unsigned)q->ptc_max,
+             (unsigned)q->ptc_emitters, (double)q->ptc_radius, (double)q->ptc_px, (double)q->ptc_birth);
 }
