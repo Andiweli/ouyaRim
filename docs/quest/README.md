@@ -593,6 +593,52 @@ Replay bot only:
   objective's own target from 4096 units (Sahloknir on the burial mound the navmesh path does not climb).
 - `OSK_BOT_TRACE` prints the player's vehicle.
 
+## T-QUEST7: the main quest with no forced stages (2026-12-10)
+
+HOST only; no emulator or hardware run. The MQ101 → MQ305 replay chain forces **0** stages (T-QUEST6: 18).
+Measurements: BENCHMARK_RESULTS.md "T-QUEST7".
+Data: `~/OpenSK-Vita-data-quest7/` is links to quest6 plus a **new records.osk**, which the engine needs: tables XLOC
+and XAPR, a larger REFL, and INFO with the legacy flags. Without it the engine still runs, with the old behaviour for
+MQ106 75, MQ201 240, MQ204 110 and MQ205 / MQ206 / MQ301.
+
+Engine, app and converter (these block a real player too):
+- **Update timers are per object** (script_vm.c). RegisterForUpdate from one script now sends OnUpdate to every
+  script on that object. MQ106 160, MQ302 320 / 340.
+- **Exterior locations (XLOC).** A cell row per exterior cell with a location, and a row per world (cell 0x7fff) for
+  the fallback (`osk_quest_exterior_location`). GetCurrentLocation, IsInLocation and CLOC events now work outdoors.
+  MQ106 75, MQ301.
+- **OnLocationChange on NPC aliases** when the actor moves between locations (`loc_step`). MQ203 30, so MQ202.
+- **Scene phases that wait for a quest stage** (only GetStage / GetStageDone / GetVMQuestVariable) time out after
+  300 s, not 20 s. MQ203 300.
+- **Activate parents (XAPR).** Activating a ref activates the refs that name it as their XAPD parent, with the delay
+  (queue of 32). Tower of Mzark, MQ205 100 / MQ206 20.
+- **Condition 630 GetVMScriptVariable**; IsEssential uses the script flags; GetPlayerTeammate.
+- **Animation event registrations** (96) are reused when full: dead senders first, then the one delivered longest
+  ago. Before, a full table dropped new ones without a word, so the Clear Skies words never reached their triggers.
+  MQ204 110.
+- **Enable() on a loaded ref that never had a script instance** now attaches its scripts (OnInit, OnLoad). MQ204 110.
+- **Shouts hit scripted objects** (`osk_quest_shout_objects`): OnHit with the shout's spell on enabled, scripted,
+  non-actor refs in range and in a ~60° cone (at most 32). The MQ204 and Sovngarde fog reacts only to this. The
+  converter adds the shout-trigger refs to REFL.
+- **ActiveMagicEffect scripts**: OnEffectStart / OnEffectFinish, GetTargetActor, GetCasterActor. One instance per
+  MGEF, and the finish always comes after 10 s [ASSUMED]. MQ301 (Call Dragon).
+- **Essentials bleed out**: in the app an essential actor goes down and gets up instead of dying (Alduin in MQ206).
+- **Legacy INFO flags** are converted (goodbye / say-once lived in the old field). MQ201 240.
+- **App shout list**: Fire Breath and Call Dragon were missing from the voice slot. Fire Breath burns dragons up to
+  1500 units away in the cone [ASSUMED range].
+- Natives bound: ActorBase SetEssential / SetProtected / SetInvulnerable / GetRace; Actor GetRace / IsEssential /
+  IsBleedingOut / SetPlayerTeammate / IsPlayerTeammate; Cell.IsAttached; ActiveMagicEffect GetTargetActor /
+  GetCasterActor. Still unbound and only for presentation: TranslateTo, SetMotionType, Say, PlayImpactEffect,
+  KnockAreaEffect, PushActorAway, SetOutfit, animated-object references, SetSittingRotation, stat counters.
+
+Replay bot only (the player's skill, not the engine):
+- dependencies between quests may be nested, and a stage may have setters in several quests (MQ204 / MQ205, MQ301);
+- it waits 900 frames after an activation (8 times per stage; doors do not count);
+- Tower of Mzark solver; uses the least-used shout first; shouts where an objective has no target, or at an invisible
+  wall; leads Odahviing under the trap; walks into the set-stage trigger next to a speaker who is still disabled;
+- "beats" essentials instead of killing them; leaves actors alone that a script disabled;
+- walk cap × 3 with --walk-speakers; tries the other answer when a stage is set by dialogue only (MQ301 230).
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
@@ -676,15 +722,15 @@ Replay bot only:
   gate on gold, level and favours.
 - (T-QUEST3) Story-manager quest nodes: XNAM (max concurrent quests) is not honoured; the converter stores XNAM / MNAM
   in one field, and XNAM is 0 in every Skyrim.esm SMQN.
-- (T-QUEST5) MQ105 stage 90: the Greybeards summon phantoms (UseMagic packages with summon spells) that the player
+- (T-QUEST5, fixed T-QUEST6) MQ105 stage 90: the Greybeards summon phantoms (UseMagic packages with summon spells) that the player
   shouts at. Summons and UseMagic spell inputs are not modelled (not in quest_ai.osk), so stage 90 is forced. The
   shout path (85 by equipping, OnMagicEffectApply on a phantom alias, ModObjectiveGlobal) is in place.
-- (T-QUEST5) MQ106 dragonHitByShout checks HasKeyword(MagicShout) on a magic effect. form_keywords does not read MGEF
+- (T-QUEST5, fixed T-QUEST6) MQ106 dragonHitByShout checks HasKeyword(MagicShout) on a magic effect. form_keywords does not read MGEF
   keywords yet.
-- (T-QUEST5) The app loads only Unrelenting Force. Whirlwind Sprint and Dragonrend are known to the quest state
+- (T-QUEST5, fixed T-QUEST6 / T-QUEST7) The app loads only Unrelenting Force. Whirlwind Sprint and Dragonrend are known to the quest state
   (EquipShout / TeachWord), but the app cannot cast them. MQ206 180 (Dragonrend3Effect) is not set in the chain:
   it goes 140 → 200.
-- (T-QUEST5) Main-quest chain: MQ301 waits on MQ302 (Season Unending), so its stages are forced through the
+- (T-QUEST5, fixed T-QUEST6 / T-QUEST7) Main-quest chain: MQ301 waits on MQ302 (Season Unending), so its stages are forced through the
   dependency. The bot does not reach Sovngarde (MQ304 / MQ305 force almost every stage in the chain; the cold census
   forces 3 / 2). MQ106 stage 20 (activate 0003fb03 at the Sleeping Giant) is activated but not set.
 - (T-QUEST5) The quest KV key packs kind << 60 in 64 bits, so kinds 16–20 share key space with kinds 0–4:
@@ -692,3 +738,13 @@ Replay bot only:
   is used in both kinds, and no such pair is known: a word or spell id is never an actor or faction pair. Not changed,
   because saves store the raw keys.
 - (T-QUEST5) WE01 scene 0001DD0A ends and restarts every frame (also in base).
+- (T-QUEST7) Activate parents send script events only. The moved gate / lens has no collision or animation, and the
+  XAPD flag "parent activate only" is ignored.
+- (T-QUEST7) Any shout opens the MQ204 / Sovngarde fog (the game's script does not filter the hit). The fog closes
+  again at once on screen, because the 3-word spell id does not match the script's property; the stage is still set.
+- (T-QUEST7) Magic effect scripts: one instance per MGEF, a fixed 10 s duration. Two targets at once share it.
+- (T-QUEST7) The replay has no collision or combat movement, so 0 forced means every stage is reachable through the
+  quest scripts. It does not prove that each place can be walked to. The app's world pak covers Tamriel x 0..11,
+  y -25..0 and not WhiterunDragonsreachWorld, so the MQ301 trap cannot be played on the device yet.
+- (T-QUEST7) The census still forces 641 stages in 310 cold-started quests (MQ family 109): those quests start without
+  the earlier quests' state. MQ201Malborn: the bot asks each topic at most three times and uses them up too early.
