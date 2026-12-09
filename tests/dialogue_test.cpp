@@ -31,7 +31,7 @@ enum : u32 {
     Q_MAIN = 0xB00, Q_EVENT = 0xB01, NPC_A = 0xB10, NPC_B = 0xB11, VT_MALE = 0xB20, ACHR_A = 0xB30, ACHR_B = 0xB31,
     FAC = 0xB40, GLB = 0xB41, D_HELLO = 0xB50, D_TOPIC = 0xB51, D_SCENE = 0xB52, I_HELLO = 0xB60, I_TOPIC = 0xB61,
     I_TOPIC_LATE = 0xB62, I_SCENE = 0xB63, BR = 0xB70, SC = 0xB80, SM_EV = 0xB90, SM_Q = 0xB91, KW_EV = 0xBA0, WCELL = 0xBB0,
-    STAT = 0xBC0
+    STAT = 0xBC0, FL_A = 0xBD0
 };
 
 static Bytes ctda(u8 op, u8 flags, f32 value, u16 func, u32 p1, u32 p2 = 0, u32 run_on = 0, u32 ref = 0, s32 p3 = -1) {
@@ -45,6 +45,8 @@ static Bytes make_plugin() {
     Bytes kywd = group(label_tag("KYWD"), 0, record("KYWD", 0, KW_EV, sub("EDID", zs("EventKW"))));
     Bytes vtyp = group(label_tag("VTYP"), 0, record("VTYP", 0, VT_MALE, sub("EDID", zs("MaleNord"))));
     Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, STAT, sub("EDID", zs("Marker"))));
+    // T-QUEST3: a form list holding Alvor's NPC_ (event data IsInList)
+    Bytes flst = group(label_tag("FLST"), 0, record("FLST", 0, FL_A, cat({sub("EDID", zs("AlvorList")), sub("LNAM", pod((u32)NPC_A))})));
     auto npc = [](u32 id, const char *edid, const char *name, bool faction) {
         Bytes b = cat({sub("EDID", zs(edid)), sub("FULL", zs(name)), sub("VTCK", pod((u32)VT_MALE))});
         if (faction) b = cat({b, sub("SNAM", cat({pod((u32)FAC), pod((u8)1), Bytes(3, 0)}))});
@@ -109,7 +111,10 @@ static Bytes make_plugin() {
     Bytes smen = group(label_tag("SMEN"), 0, record("SMEN", 0, SM_EV, cat({sub("EDID", zs("ScriptEvent")), sub("ENAM", pod((u32)OSK_FOURCC('S', 'C', 'P', 'T')))})));
     Bytes smqn = group(label_tag("SMQN"), 0,
                        record("SMQN", 0, SM_Q, cat({sub("EDID", zs("EventNode")), sub("PNAM", pod((u32)SM_EV)), sub("SNAM", pod((u32)0)),
-                                                    ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EVENT_DATA, 'K' | ('1' << 8), KW_EV, 0),
+                                                    // T-QUEST3: Skyrim.esm layout: member ("K1") in the high u16,
+                                                    // test in the low u16 (0 GetIsID, 1 IsInList, 3 HasKeyword)
+                                                    ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EVENT_DATA, (u32)('K' | ('1' << 8)) << 16, KW_EV, 0),
+                                                    ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EVENT_DATA, ((u32)('R' | ('1' << 8)) << 16) | 1u, FL_A, 0),
                                                     sub("DNAM", pod((u32)0)), sub("NNAM", pod((u32)Q_EVENT)), sub("FNAM", pod((u32)0))})));
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL, cat({sub("DATA", pod((u16)0))}));
     Bytes a = record("ACHR", esm::REC_PERSISTENT, ACHR_A, cat({sub("NAME", pod((u32)NPC_A)), sub("DATA", floats({100, 0, 0, 0, 0, 0}))}));
@@ -117,7 +122,7 @@ static Bytes make_plugin() {
     Bytes pchildren = group(WCELL, esm::GRP_CELL_CHILDREN, group(WCELL, esm::GRP_CELL_PERSISTENT, cat({a, b})));
     Bytes wrld = record("WRLD", 0, 0x3C, cat({sub("EDID", zs("Tamriel"))}));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
-    return cat({tes4(esm::REC_MASTER, {}), glob, fact, kywd, vtyp, stat, npcs, qust, dlbr, dgroup, sgroup, smen, smqn, wgroup});
+    return cat({tes4(esm::REC_MASTER, {}), glob, fact, kywd, vtyp, stat, flst, npcs, qust, dlbr, dgroup, sgroup, smen, smqn, wgroup});
 }
 
 struct Env {
@@ -177,7 +182,7 @@ int main() {
     // ---- tables
     const void *cndp = table(e, "CNDP"), *qcnd = table(e, "QCND"), *dialt = table(e, "DIAL"), *infot = table(e, "INFO"),
                *scent = table(e, "SCEN"), *smnd = table(e, "SMND");
-    CHECK(cndp && qcnd && dialt && infot && scent && smnd && table(e, "VTYP") && table(e, "STRD"));
+    CHECK(cndp && qcnd && dialt && infot && scent && smnd && table(e, "VTYP") && table(e, "STRD") && table(e, "FLST"));
     if (!cndp || !qcnd || !dialt || !infot || !scent || !smnd) return 1;
     const OskRecQcnd *qc = (const OskRecQcnd *)osk_rec_find(qcnd, Q_MAIN);
     CHECK(qc && qc->dialogue.count == 1 && qc->aliases.count == 1);
@@ -194,7 +199,7 @@ int main() {
               ac[1].start_phase == 1);
     }
     const OskRecSmnd *sq = (const OskRecSmnd *)osk_rec_find(smnd, SM_Q);
-    CHECK(sq && sq->type == OSK_SM_QUEST && sq->parent == SM_EV && sq->quests.count == 1 && sq->cond.count == 1);
+    CHECK(sq && sq->type == OSK_SM_QUEST && sq->parent == SM_EV && sq->quests.count == 1 && sq->cond.count == 2);
 
     // ---- runtime (no scripts: a VM over an empty index)
     if (!e.comp.compile(&err)) { std::printf("compile: %s\n", err.c_str()); return 1; }
@@ -218,11 +223,11 @@ int main() {
     osk_quest_default_config(&qcf);
     qcf.vm = e.vm;
     qcf.instant_scenes = 0;
-    const char *names[] = {"QUST", "GLOB", "REFL", "LCTN", "FDIR", "NPC_", "FACT", "STRP", "CNDP", "QCND", "DIAL", "INFO", "SCEN", "SMND", "VTYP", "STRD"};
+    const char *names[] = {"QUST", "GLOB", "REFL", "LCTN", "FDIR", "NPC_", "FACT", "STRP", "CNDP", "QCND", "DIAL", "INFO", "SCEN", "SMND", "VTYP", "STRD", "FLST"};
     const void **slots[] = {&qcf.tables.qust, &qcf.tables.glob, &qcf.tables.refl, &qcf.tables.lctn, &qcf.tables.fdir, &qcf.tables.npc,
                             &qcf.tables.fact, &qcf.tables.strp, &qcf.tables.cndp, &qcf.tables.qcnd, &qcf.tables.dial, &qcf.tables.info,
-                            &qcf.tables.scen, &qcf.tables.smnd, &qcf.tables.vtyp, &qcf.tables.strd};
-    for (int i = 0; i < 16; i++) *slots[i] = table(e, names[i]);
+                            &qcf.tables.scen, &qcf.tables.smnd, &qcf.tables.vtyp, &qcf.tables.strd, &qcf.tables.flst};
+    for (int i = 0; i < 17; i++) *slots[i] = table(e, names[i]);
     qcf.max_refs = 64;
     qcf.max_values = 256;
     e.qs_mem.resize(osk_quest_sys_mem_size(&qcf));
@@ -287,8 +292,10 @@ int main() {
     OskStoryEvent ev = {OSK_FOURCC('S', 'C', 'P', 'T'), ACHR_B, 0, 0, 0, 0, 0, 0};
     CHECK(osk_quest_story_event(qs, &ev) == 0);  // keyword condition fails
     ev.keyword = KW_EV;
-    CHECK(osk_quest_story_event(qs, &ev) == 1);
-    CHECK(osk_quest_is_running(qs, Q_EVENT) && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+    CHECK(osk_quest_story_event(qs, &ev) == 0);  // T-QUEST3: R1 (Sigrid) is not in the FLST
+    ev.ref1 = ACHR_A;
+    CHECK(osk_quest_story_event(qs, &ev) == 1);  // Alvor's base is
+    CHECK(osk_quest_is_running(qs, Q_EVENT) && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_A);
     OskQuestQ2Stats st;
     osk_quest_q2_stats(qs, &st);
     CHECK(st.alias_cond_filled == 1 && st.alias_event_filled == 1 && st.scenes_finished == 1 && st.cond_unknown == 0);
@@ -339,20 +346,20 @@ int main() {
         CHECK(osk_quest_alias_ref(qs, Q_EVENT, 0) == 0);  // not filled yet
         CHECK(osk_quest_story_event(qs, &ev) == 0);       // already starting: not started twice
         for (int i = 0; i < 100 && osk_quest_starts_pending(qs); i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
-        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_A);
         // SetStage on a starting quest finishes the start first (aliases filled, then the stage)
         osk_quest_stop(qs, Q_EVENT);
         osk_quest_sys_set_start_slice(qs, 1);  // no start time left until the next update
         CHECK(osk_quest_story_event(qs, &ev) == 1 && osk_quest_starts_pending(qs) == 1);
         osk_quest_set_stage(qs, Q_EVENT, 0);
-        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_A);
         // a save never holds a half-started quest
         osk_quest_stop(qs, Q_EVENT);
         osk_quest_sys_set_start_slice(qs, 1);
         CHECK(osk_quest_story_event(qs, &ev) == 1 && osk_quest_starts_pending(qs) == 1);
         static unsigned char save_buf[1 << 20];
         CHECK(osk_quest_save(qs, save_buf, sizeof save_buf) > 0);
-        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_B);
+        CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_A);
         osk_quest_sys_set_start_slice(qs, 0);
     }
     osk_dialogue_shutdown();

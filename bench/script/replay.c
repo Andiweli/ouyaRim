@@ -127,6 +127,7 @@ static u32 pick_slot(u32 topic) {
 }
 /* The choice to make in view v: the one nearest a target topic (each at most 3 times), else the first unseen topic of
  * `quest` (the previous behaviour); -1 = none. */
+static u32 g_talk_actor; /* T-QUEST3: the actor the simulated player chose to talk to (not a Force Greet) */
 static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     int best = -1, bd = 99;
     for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
@@ -143,6 +144,13 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
         int seen = 0;
         for (u32 k = 0; k < g_npicked; k++) seen |= g_picked[k] == v->choice_topic[c];
         if (!seen) return (int)c;
+    }
+    /* T-QUEST3: the conversation opened on another quest's blocking branch (Brunwulf's "Anyone who's not a Nord..."
+     * before the Favor topics): a player answers it to get to the topic list; the first answer, once per topic */
+    const OskRecDial *cur = v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
+    if (!getenv("OSK_NO_BLOCK_ANSWER") && cur && (cur->branch_flags & 0x2) && v->nchoices && v->speaker && v->speaker == g_talk_actor) {
+        u32 s = pick_slot(v->choice_topic[0]);
+        if (s < 255 && g_pickn[s] < 1) return 0;
     }
     return -1;
 }
@@ -219,6 +227,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
             }
         }
         if (!osk_dialogue_begin(actor)) continue;
+        g_talk_actor = actor;
         u32 greet = osk_dialogue_view()->info;
         /* skip the greeting */
         OskDialogueInput skip = {0, 0, 0, 0, 1};
@@ -394,6 +403,8 @@ typedef struct Bot {
     /* T-QUEST2: stalled, the player goes to what the next stage's setter is attached to (setters.c) and uses it */
     u32 act_ref, act_how, tried[64], ntried, acts;
     f32 act_t, act_pos[3];
+    f32 np_goal[3], np_best; /* T-QUEST3: progress towards the current walk goal */
+    u32 np_w, np_c, np_frames;
 } Bot;
 static Bot g_bot;
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
@@ -416,6 +427,17 @@ static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radi
     u32 door = 0;
     f32 dest[3] = {0, 0, 0};
     u32 dw = 0, dc = 0;
+    { /* T-QUEST3: progress towards this goal (a walk that gets no closer for a game minute is no longer progress) */
+        f32 d = bot_same(g_bot.world, g_bot.cell, gw, gc) ? bot_d2(g_bot.pos, goal) : -1.f;
+        if (d < 0.f || gw != g_bot.np_w || gc != g_bot.np_c || bot_d2(goal, g_bot.np_goal) > 256.f) {
+            memcpy(g_bot.np_goal, goal, 12);
+            g_bot.np_w = gw;
+            g_bot.np_c = gc;
+            g_bot.np_best = d < 0.f ? 1e30f : d;
+            g_bot.np_frames = 0;
+        } else if (d < g_bot.np_best - 64.f) { g_bot.np_best = d; g_bot.np_frames = 0; }
+        else g_bot.np_frames++;
+    }
     if (bot_same(g_bot.world, g_bot.cell, gw, gc)) {
         if (bot_d2(g_bot.pos, goal) <= radius) return 1;
         memcpy(tgt, goal, 12);
@@ -477,6 +499,58 @@ static void bot_init(OskQuestSys *qs, u32 quest, u32 start_ref) {
     if (osk_quest_ref_position(qs, ref, g_bot.pos, &w, &c)) { g_bot.world = c ? 0 : w; g_bot.cell = c; }
     OSK_LOGI("replay bot: start at %08x (%.0f %.0f %.0f) world %08x cell %08x", (unsigned)ref, (double)g_bot.pos[0],
              (double)g_bot.pos[1], (double)g_bot.pos[2], (unsigned)g_bot.world, (unsigned)g_bot.cell);
+}
+
+/* T-QUEST3: start the target quest the way the game does when a story-manager Change Location node lists it: the
+ * player arrives in the location its node chain tests (GetEventData L2 == LCTN), at that location's world marker, and
+ * the CLOC event runs the story manager (node conditions, quest event conditions, fill-from-event aliases such as the
+ * Favor quests' Location -> QuestGiver). Returns 1 when the quest is running afterwards; 0 = no such node / not started
+ * (the caller then starts it directly, as before). */
+static int replay_sm_start(OskQuestSys *qs, u32 quest) {
+    const OskRecTableHeader *h = qs->t.smnd ? (const OskRecTableHeader *)qs->t.smnd : NULL;
+    if (!h || !g_ssc_n) return 0;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.smnd + h->keys_offset);
+    const OskRecSmnd *rows = (const OskRecSmnd *)((const u8 *)qs->t.smnd + h->rows_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        if (rows[i].type != OSK_SM_QUEST) continue;
+        const u32 *ql = osk_rec_list(qs->t.smnd, rows[i].quests, 1);
+        int listed = 0;
+        for (u32 k = 0; k < rows[i].quests.count; k++) listed |= ql[k] == quest;
+        if (!listed) continue;
+        u32 loc = 0, ev = 0, node = keys[i];
+        for (int d = 0; d < 16 && node; d++) { /* up to the event node: the L2 location tested on the way */
+            const OskRecSmnd *n = (const OskRecSmnd *)osk_rec_find(qs->t.smnd, node);
+            if (!n) break;
+            for (u32 c = 0; c < n->cond.count && !loc; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, n->cond.first + c);
+                if (cd && cd->func == OSK_CF_GET_EVENT_DATA && (cd->param1 & 0xFFFFu) == 0 &&
+                    (cd->param1 >> 16) == ('L' | ('2' << 8)) && cd->op == OSK_COND_EQ && cd->value.f == 1.f &&
+                    osk_q_fdir(qs, cd->param2) == OSK_FOURCC('L', 'C', 'T', 'N'))
+                    loc = cd->param2;
+            }
+            if (n->type == OSK_SM_EVENT) { ev = n->event; break; }
+            node = n->parent;
+        }
+        if (ev != OSK_FOURCC('C', 'L', 'O', 'C') || !loc) continue;
+        const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!l || !l->marker || !osk_quest_ref_position(qs, l->marker, p, &w, &c)) continue;
+        /* frame 0 as the loop would do it: the player is in its start location first */
+        u32 here = replay_location(g_bot.pos, g_bot.world, g_bot.cell);
+        if (here != g_bot.loc) { osk_quest_player_changed_location(qs, g_bot.loc, here); g_bot.loc = here; }
+        memcpy(g_bot.pos, p, 12);
+        g_bot.world = c ? 0 : w;
+        g_bot.cell = c;
+        g_bot.teleports++;
+        osk_quest_set_player_space(g_bot.world, g_bot.cell);
+        OSK_LOGI("replay: story-manager start of %s: the player arrives in %s (%08x, marker %08x) -- node %08x", osk_quest_edid(qs, quest),
+                 osk_quest_location_name(qs, loc), (unsigned)loc, (unsigned)l->marker, (unsigned)keys[i]);
+        osk_quest_player_changed_location(qs, g_bot.loc, loc);
+        g_bot.loc = loc;
+        if (osk_quest_is_running(qs, quest)) return 1;
+    }
+    return 0;
 }
 
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
@@ -980,13 +1054,20 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     dc.actor_traits_npc = replay_traits_npc;
     osk_dialogue_init(qs, &dc);
     g_npicked = 0;
-    /* frame 0: start-game quests already queued their OnInit; start the target */
-    osk_quest_start(qs, tq);
+    /* frame 0: start-game quests already queued their OnInit; start the target. T-QUEST3: a quest a story-manager
+     * Change Location node starts is started by the player arriving there (OSK_REPLAY_DIRECT_START=1: as before) */
+    int sm_started = 0;
+    if (rc->bot && !rc->start_ref && !getenv("OSK_REPLAY_DIRECT_START")) {
+        bot_init(qs, tq, rc->start_ref);
+        sm_started = replay_sm_start(qs, tq);
+    }
+    if (!sm_started) osk_quest_start(qs, tq);
+    OSK_LOGI("replay: %s started %s", osk_quest_edid(qs, tq), sm_started ? "by the story manager (CLOC)" : "by the replay");
     const f32 dt = 1.f / 60.f;
     f32 pos[3] = {0, 0, 0};
-    if (rc->bot) bot_init(qs, tq, rc->start_ref);
+    if (rc->bot && !sm_started) bot_init(qs, tq, rc->start_ref);
     s32 last_stage = -1, last_wstage = -1;
-    u32 still = 0, next_forced = 0, walk_frames = 0;
+    u32 still = 0, next_forced = 0, walk_frames = 0, travel_frames = 0;
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
     f32 waited_h = 0.f; /* T-QUEST2: game hours waited since the last stage change (a polling timer is no reason to wait on) */
     int sim_talk = 0, talk_tail = 0;
@@ -1095,15 +1176,22 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             if (sc && (sc->quest == tq || sc->quest == wq || log_related(sc->quest))) busy_scene = 1;
         }
         /* an actor of the quest is still walking a package (escort into the keep...): busy, not stalled */
-        if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq) || (wq != tq && osk_q_ai_quest_travelling(qs, wq)))) busy_scene = 1;
-        for (u32 k = 0; k < g_log.nrelated && !busy_scene; k++) busy_scene = osk_q_ai_quest_travelling(qs, g_log.related[k]);
+        if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq) || (wq != tq && osk_q_ai_quest_travelling(qs, wq)))) busy_scene = 2;
+        for (u32 k = 0; k < g_log.nrelated && !busy_scene; k++) busy_scene = osk_q_ai_quest_travelling(qs, g_log.related[k]) ? 2 : 0;
+        /* T-QUEST3: a package that "travels" for over walk_cap frames without a stage change (an alias patrolling
+         * forever) is no reason to wait any longer */
+        if (busy_scene == 2 && ++travel_frames > rc->walk_cap) busy_scene = 0;
         /* T-QUEST2: the simulated player travelling (to the objective, behind an escort) is progress, not a stall;
          * capped at walk_cap frames without a stage change so a bot walking in circles still ends */
-        if (rc->bot && g_bot.moved && walk_frames < rc->walk_cap) { busy_scene = 1; walk_frames++; }
+        if (rc->bot && g_bot.moved && walk_frames < rc->walk_cap && g_bot.np_frames < 3600) { busy_scene = 1; walk_frames++; }
+        if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
+            OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
+                     g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active());
         if (busy_scene || g_log.related_moved) still = 0;
         g_log.related_moved = 0;
         if (st != last_stage) {
             last_stage = st;
+            travel_frames = 0;
             g_bot.ntried = 0;
             still = 0;
             walk_frames = 0;

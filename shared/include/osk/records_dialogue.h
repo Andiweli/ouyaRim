@@ -13,6 +13,7 @@
  *   'SCEN' scenes keyed by SCEN: owning quest, actors (alias ids), phases, actions
  *   'SMND' story manager nodes keyed by SMQN/SMBN/SMEN: type, parent, previous sibling, conditions, quests
  *   'VTYP' voice types keyed by VTYP: lowercase editor id (voice file directory)
+ *   'FLST' form lists keyed by FLST (T-QUEST3): LNAM entries, load-order resolved, in record order (optional table)
  *   'STRD' dialogue string pool (response texts, voice stems) — a pool payload like 'STRP' (records.h)
  * Little-endian, C11/C++17, used in place. */
 #ifndef OSK_RECORDS_DIALOGUE_H
@@ -212,6 +213,11 @@ typedef struct OskRecSmnd {
     OskRecCondRef cond;
     OskRecList quests;  /* 1 u32 (SMQN NNAM), order as stored */
 } OskRecSmnd;           /* 40 B */
+
+/* ---------------- FLST (T-QUEST3, optional) ---------------- */
+typedef struct OskRecFlst {
+    OskRecList forms;   /* 1 u32 per LNAM entry (form ids; nested lists stay FLST ids) */
+} OskRecFlst;           /* 8 B */
 
 /* ---------------- VTYP ---------------- */
 typedef struct OskRecVtyp {

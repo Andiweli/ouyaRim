@@ -35,6 +35,8 @@ typedef struct OskQuestTables {
      * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
      * actions do not block, as before). */
     const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
+    /* T-QUEST3: form lists (records.osk 'FLST', optional: without it list tests fail and lists filter nothing) */
+    const void *flst;
 } OskQuestTables;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.

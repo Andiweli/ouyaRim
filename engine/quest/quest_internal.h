@@ -41,7 +41,9 @@ typedef struct RefState {
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
 enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
        KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */,
-       KV_INVFILT /* T-QUEST2: (script object form, filter form) of AddInventoryEventFilter; (form, 0) = has filters */ };
+       KV_INVFILT /* T-QUEST2: (script object form, filter form) of AddInventoryEventFilter; (form, 0) = has filters */,
+       KV_FLSTHAS /* T-QUEST3: (FLST, form) added by FormList.AddForm (1) or removed again (0) */,
+       KV_FLSTIDX /* T-QUEST3: (FLST, 0) = number of added forms; (FLST, i + 1) = i-th added form */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -273,6 +275,10 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
+/* T-QUEST3 form lists ('FLST' table + FormList.AddForm): `form` (or a reference's base) is in `list`, nested lists
+ * followed (4 levels). osk_q_flst_entries: the static entries (NULL when `list` is no FLST). */
+int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form);
+const u32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count);
 int osk_q_alias_faction(OskQuestSys *qs, u32 actor, u32 faction); /* QAFC (quest_ai.c) */
 void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle); /* Actor.SetVehicle (quest_ai.c), 0 = get off */
 void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse);        /* ObjectReference.TetherToHorse */

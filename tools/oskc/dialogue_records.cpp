@@ -286,7 +286,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     RecordData d;
     const u32 T_QUST = tag("QUST"), T_DIAL = tag("DIAL"), T_INFO = tag("INFO"), T_SCEN = tag("SCEN"), T_SMQN = tag("SMQN"),
               T_SMBN = tag("SMBN"), T_SMEN = tag("SMEN"), T_VTYP = tag("VTYP"), T_DLBR = tag("DLBR"), T_PACK = tag("PACK"),
-              T_CTDA = tag("CTDA"), T_CIS1 = tag("CIS1"), T_CIS2 = tag("CIS2");
+              T_FLST = tag("FLST"), T_CTDA = tag("CTDA"), T_CIS1 = tag("CIS1"), T_CIS2 = tag("CIS2");
 
     // ---- voice file stems from the archive listing: (load-order INFO id) -> "plugin:stem" ----
     std::unordered_map<u32, std::string> voice_stem;
@@ -313,7 +313,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     }
 
     // ---- pass 1: collect winners; INFO -> owning DIAL from file order ----
-    std::vector<const Record *> quests, scenes, smnodes, vtyps, dials, packs;
+    std::vector<const Record *> quests, scenes, smnodes, vtyps, dials, packs, flsts;
     std::unordered_map<u32, u32> branch_flags, branch_start;
     std::map<u32, std::vector<u32>> topic_infos;  // DIAL -> INFOs (winner occurrences, file order, merged)
     std::unordered_map<u32, u32> info_topic;
@@ -336,6 +336,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         else if (r.type == T_SMQN || r.type == T_SMBN || r.type == T_SMEN) smnodes.push_back(&r);
         else if (r.type == T_VTYP) vtyps.push_back(&r);
         else if (r.type == T_PACK) packs.push_back(&r);
+        else if (r.type == T_FLST) flsts.push_back(&r);
         else if (r.type == T_DLBR) {
             u32 f = 0, st = 0;
             if (lo.read(r, d)) {
@@ -696,6 +697,24 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         sink.note(*r, e);
     }
 
+    // ---- FLST (T-QUEST3): form lists for IsInList / GetEventData lists / GetItemCount / inventory filters / FormList
+    TableB tfl(T_FLST, sizeof(OskRecFlst));
+    size_t flst_entries = 0;
+    for (const Record *r : flsts) {
+        if (!lo.read(*r, d)) continue;
+        std::vector<u32> forms;
+        for (const Subrecord &s : d.subs())
+            if (s.type == tag("LNAM") && s.size >= 4) {
+                u32 f = 0;
+                std::memcpy(&f, s.data, 4);
+                if (f) forms.push_back(lo.resolve(r->plugin, f));
+            }
+        OskRecFlst x{};
+        x.forms = tfl.list(forms, 1);
+        flst_entries += forms.size();
+        tfl.add(r->form_id, x);
+    }
+
     // ---- package conditions: census only (packages are the actor module's) ----
     for (const Record *r : packs) {
         if (!lo.read(*r, d)) continue;
@@ -717,6 +736,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     out.push_back(tscen.payload("records:SCEN"));
     out.push_back(tsm.payload("records:SMND"));
     out.push_back(tvt.payload("records:VTYP"));
+    out.push_back(tfl.payload("records:FLST"));
     out.push_back(pool_payload(tag("STRD"), cv.strd.bytes, (u32)cv.strd.bytes.size(), 1, "records:STRD"));
     counts["CNDP"] = (int)cv.conds.size();
     counts["QCND"] = (int)tq.rows.size();
@@ -725,6 +745,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     counts["SCEN"] = (int)tscen.rows.size();
     counts["SMND"] = (int)tsm.rows.size();
     counts["VTYP"] = (int)tvt.rows.size();
+    counts["FLST"] = (int)tfl.rows.size();
     counts["STRD"] = (int)cv.strd.bytes.size();
 
     // ---- report ----
@@ -741,6 +762,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
             info_focus, info_focus_voiced);
     appendf(rep, "  SCEN %zu scenes, %d phases, %d actions; SMND %zu nodes (%d quest entries), VTYP %zu, STRD %zu bytes\n",
             tscen.rows.size(), scen_phases, scen_actions, tsm.rows.size(), sm_quests, tvt.rows.size(), cv.strd.bytes.size());
+    appendf(rep, "  FLST %zu form lists, %zu entries (T-QUEST3)\n", tfl.rows.size(), flst_entries);
     appendf(rep, "    DIAL subtypes:");
     for (const auto &kv : subtypes) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
     appendf(rep, "\n    story manager event nodes by event:");

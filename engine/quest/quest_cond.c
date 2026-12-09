@@ -61,6 +61,7 @@ void osk_q2_init(OskQuestSys *qs) {
     if (t->smnd && !tab_ok(t->smnd, OSK_FOURCC('S', 'M', 'N', 'D'), sizeof(OskRecSmnd))) t->smnd = NULL;
     if (t->vtyp && !tab_ok(t->vtyp, OSK_FOURCC('V', 'T', 'Y', 'P'), sizeof(OskRecVtyp))) t->vtyp = NULL;
     if (t->strd && !tab_ok(t->strd, OSK_FOURCC('S', 'T', 'R', 'D'), 1)) t->strd = NULL;
+    if (t->flst && !tab_ok(t->flst, OSK_FOURCC('F', 'L', 'S', 'T'), sizeof(OskRecFlst))) t->flst = NULL;
     if (t->cndp) {
         qs->ncond = hdr(t->cndp)->count;
         qs->conds = (const OskRecCond *)((const u8 *)t->cndp + hdr(t->cndp)->rows_offset);
@@ -117,6 +118,48 @@ static int loc_is_or_child(const OskQuestSys *qs, u32 loc, u32 anc) {
     }
     return 0;
 }
+/* T-QUEST3: a location subject, and a location taken up to its first ancestor (itself included) with keyword kw */
+static int is_lctn(const OskQuestSys *qs, u32 f) { return f && osk_q_fdir(qs, f) == OSK_FOURCC('L', 'C', 'T', 'N'); }
+static u32 loc_up_kw(const OskQuestSys *qs, u32 loc, u32 kw) {
+    if (!kw) return loc;
+    for (int d = 0; loc && d < 16; d++) {
+        const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
+        if (!l) return 0;
+        const u32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1);
+        for (u32 i = 0; i < l->keywords.count; i++) if (k[i] == kw) return loc;
+        loc = l->parent;
+    }
+    return 0;
+}
+
+/* ---- T-QUEST3: form lists ---- */
+const u32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count) {
+    const OskRecFlst *fl = qs->t.flst && list ? (const OskRecFlst *)osk_rec_find(qs->t.flst, list) : NULL;
+    *count = fl ? fl->forms.count : 0;
+    return fl ? (const u32 *)osk_rec_list(qs->t.flst, fl->forms, 1) : NULL;
+}
+static int in_list_d(OskQuestSys *qs, u32 list, u32 form, u32 base, int depth) {
+    u32 n = 0;
+    const u32 *e = osk_q_flst_entries(qs, list, &n);
+    for (u32 i = 0; i < n; i++) {
+        if (e[i] == form || (base && e[i] == base)) return 1;
+        if (depth < 4 && osk_rec_find(qs->t.flst, e[i]) && in_list_d(qs, e[i], form, base, depth + 1)) return 1;
+    }
+    const u32 *cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0); /* FormList.AddForm */
+    if (cnt && *cnt) {
+        const u32 *h = osk_q_kv(qs, KV_FLSTHAS, list, form, 0);
+        if (h && *h) return 1;
+        if (base && (h = osk_q_kv(qs, KV_FLSTHAS, list, base, 0)) != NULL && *h) return 1;
+    }
+    return 0;
+}
+int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form) {
+    if (!list || !form) return 0;
+    u32 base = osk_q_ref_base(qs, form);
+    return in_list_d(qs, list, form, base != form ? base : 0, 0);
+}
+static int is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
+
 static int npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
     for (int d = 0; n && d < 8; d++) {
         const u32 *k = osk_rec_list(qs->t.npc, n->keywords, 1);
@@ -175,6 +218,11 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
             qs->vt_memo_form = p1;
             qs->vt_memo_list = osk_q_fdir(qs, p1) != OSK_FOURCC('V', 'T', 'Y', 'P') && qs->t.vtyp && !osk_rec_find(qs->t.vtyp, p1);
         }
+        if (qs->vt_memo_list && is_flst(qs, p1)) { /* T-QUEST3: FLST of voice types */
+            u32 vt = subj ? osk_quest_voice_type(qs, subj) : 0;
+            *v = (f32)(vt && osk_q_form_in_list(qs, p1, vt));
+            return 1;
+        }
         if (qs->vt_memo_list) { /* FLST of voice types: unknown, except that a non-actor reference has no voice type */
             const OskRecRefLoc *l = subj && subj != OSK_PLAYER_REF ? osk_q_refl(qs, subj) : NULL;
             if (subj && (!l || (l->flags & OSK_REFL_ACTOR))) return 0;
@@ -212,14 +260,18 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_IS_EDITOR_LOC_ALIAS: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && editor_location(qs, subj) == l); return 1; }
     case OSK_CF_LOC_ALIAS_IS_LOCATION: *v = (f32)(alias_of(qs, quest, p1) == p2 && p2); return 1;
     case OSK_CF_HAS_SAME_EDITOR_LOC_AS_REF_ALIAS: case OSK_CF_IS_IN_SAME_CURRENT_LOC_AS_REF_ALIAS: {
+        /* T-QUEST3: (RefAlias, Keyword): both locations, each taken up to its first ancestor with the keyword (the Favor
+         * quests' Dungeon: a bandit camp in the quest giver's hold, LocTypeHold). A location subject (location alias
+         * fill) is its own location. */
         u32 r = alias_of(qs, quest, p1);
         u32 (*lf)(const OskQuestSys *, u32) = c->func == OSK_CF_HAS_SAME_EDITOR_LOC_AS_REF_ALIAS ? editor_location : ref_location;
-        u32 a = lf(qs, subj), b = lf(qs, r);
+        u32 a = loc_up_kw(qs, is_lctn(qs, subj) ? subj : lf(qs, subj), p2), b = r ? loc_up_kw(qs, is_lctn(qs, r) ? r : lf(qs, r), p2) : 0;
         *v = (f32)(r && a && a == b);
         return 1;
     }
     case OSK_CF_IS_IN_SAME_CURRENT_LOC_AS_REF: {
-        u32 a = ref_location(qs, subj), b = ref_location(qs, RP(p1));
+        u32 o = RP(p1);
+        u32 a = loc_up_kw(qs, is_lctn(qs, subj) ? subj : ref_location(qs, subj), p2), b = o ? loc_up_kw(qs, is_lctn(qs, o) ? o : ref_location(qs, o), p2) : 0;
         *v = (f32)(a && a == b);
         return 1;
     }
@@ -298,7 +350,19 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_DAY_OF_WEEK: *v = (f32)(((u32)qs->game_days + 1u) % 7u); return 1; /* new game: Morndas, 17 Last Seed */
-    case OSK_CF_GET_ITEM_COUNT: *v = (f32)osk_q_item_count(qs, subj, p1); return 1; /* I1: real inventory for the player */
+    case OSK_CF_GET_ITEM_COUNT: { /* I1: real inventory for the player; T-QUEST3: a FLST counts all its items */
+        u32 n = 0;
+        const u32 *e = osk_q_flst_entries(qs, p1, &n);
+        if (!e) { *v = (f32)osk_q_item_count(qs, subj, p1); return 1; }
+        s32 sum = 0;
+        for (u32 i = 0; i < n; i++) sum += osk_q_item_count(qs, subj, e[i]);
+        *v = (f32)sum;
+        return 1;
+    }
+    case OSK_CF_IS_IN_LIST: /* T-QUEST3: the subject (or its base) is in the FLST */
+        if (!qs->t.flst) return 0;
+        *v = (f32)(subj && osk_q_form_in_list(qs, p1, subj));
+        return 1;
     case OSK_CF_GET_GOLD: *v = (f32)osk_q_item_count(qs, subj, 0xF); return 1;
     case OSK_CF_GET_RELATIONSHIP_RANK: {
         /* a null target (raw 0 in many INFOs: MQ102A's friend greetings, Alvor's lines) is the player (T-QUEST2) */
@@ -314,9 +378,33 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_IS_IN_SCENE: *v = (f32)osk_quest_actor_in_scene(qs, subj); return 1;
     case OSK_CF_IS_SCENE_ACTION_COMPLETE: *v = (f32)osk_quest_scene_action_done(qs, p1, p2); return 1;
     case OSK_CF_GET_EVENT_DATA: {
+        /* T-QUEST3: CTDA p1 = event data member in the high u16 ("L2", "R1", "K1", "V1", same byte order as ALFD) and
+         * the test in the low u16: 0 GetIsID (member == p2, or a ref's base == p2), 1 IsInList (FLST p2), 2 value (V1 /
+         * V2 against the comparison value), 3 HasKeyword (location keywords, or the actor's keywords). The member used
+         * to be read from the low bytes, so every story-manager node test with event data failed (Favor CLOC nodes,
+         * keyword-filtered SCPT nodes). */
         if (!ctx || !ctx->event) return 0;
-        *v = (f32)(event_member(ctx->event, p1) == p2);
-        return 1;
+        u32 sub = p1 & 0xFFFFu, mem = p1 >> 16;
+        u32 m = event_member(ctx->event, mem);
+        switch (sub) {
+        case 0: *v = (f32)(m == p2 || (m && p2 && osk_q_ref_base(qs, m) == p2)); return 1;
+        case 1: *v = (f32)(m && p2 && osk_q_form_in_list(qs, p2, m)); return 1;
+        case 2: *v = (char)(mem & 0xFF) == 'V' ? (f32)((char)(mem >> 8) == '2' ? ctx->event->value2 : ctx->event->value1) : (f32)m; return 1;
+        case 3: {
+            if (!m || !p2) { *v = 0; return 1; }
+            if (osk_q_fdir(qs, m) == OSK_FOURCC('L', 'C', 'T', 'N')) {
+                const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, m) : NULL;
+                int has = 0;
+                if (l) { const u32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1); for (u32 i = 0; i < l->keywords.count; i++) has |= k[i] == p2; }
+                *v = (f32)has;
+                return 1;
+            }
+            const OskRecNpc *n = npc_of(qs, m);
+            if (n) { *v = (f32)npc_has_keyword(qs, n, p2); return 1; }
+            return 0; /* item / other form keywords: not in the tables (unknown) */
+        }
+        default: return 0;
+        }
     }
     case OSK_CF_GET_VM_QUEST_VARIABLE: {
         const char *name = c->str && qs->t.strd ? (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str : NULL;

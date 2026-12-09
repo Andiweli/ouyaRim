@@ -49,6 +49,22 @@ u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32
     return osk_quest_story_event(qs, &ev);
 }
 
+/* T-QUEST3: does the inventory event filter set of script object `obj` let `item` through? The item itself, or a
+ * FLST filter containing it (filters are few: the FLST rows are tried only when the direct test fails). Without the
+ * FLST table every filtered object receives every item, as before. */
+static int inv_filter_pass(OskQuestSys *qs, u32 obj, u32 item) {
+    const u32 *k = osk_q_kv(qs, KV_INVFILT, obj, item, 0);
+    if (k && *k) return 1;
+    if (!qs->t.flst) return 1;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.flst;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.flst + h->keys_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        k = osk_q_kv(qs, KV_INVFILT, obj, keys[i], 0);
+        if (k && *k && osk_q_form_in_list(qs, keys[i], item)) return 1;
+    }
+    return 0;
+}
+
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
     if (!qs || !base) return 0;
     OskScriptVM *vm = qs->vm;
@@ -79,10 +95,10 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
     a[3] = osk_script_obj(container, 0);
     if (n_added != OSK_SCR_NONE) {
         const u32 *pf = osk_q_kv(qs, KV_INVFILT, OSK_PLAYER_REF, 0, 0);
-        if (pf && *pf) osk_script_send_event(vm, osk_script_obj(OSK_PLAYER_REF, 0), n_added, a, 4);
+        if (pf && *pf && inv_filter_pass(qs, OSK_PLAYER_REF, base)) osk_script_send_event(vm, osk_script_obj(OSK_PLAYER_REF, 0), n_added, a, 4);
         for (u32 qi = 0; qi < qs->nquest; qi++) {
             const u32 *qf = (qs->qstate[qi].flags & QS_RUNNING) ? osk_q_kv(qs, KV_INVFILT, qs->qkeys[qi], 0, 0) : NULL;
-            if (!qf || !*qf) continue;
+            if (!qf || !*qf || !inv_filter_pass(qs, qs->qkeys[qi], base)) continue;
             const OskRecQust *q = &qs->qrows[qi];
             const OskRecQuestAlias *al = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
             for (u32 i = 0; i < q->aliases.count; i++)
