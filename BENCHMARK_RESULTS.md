@@ -5367,3 +5367,181 @@ data_root.txt and capture.txt at the market pose `24385 -6900 -3290 180 -4 12 81
       --file actor_sun_off.txt=1 --file gfx_hairnm_off=1 --tag chars3_off
   ```
 - **HOST:** ctest 74/74. Vita build passes.
+
+## 2026-12-09 — T-CHARS4: creature and beast-race animation, dragons (HOST only; HARDWARE pending)
+Branch t3/add-creature-race-animations. Data: ~/OpenSK-Vita-data-chars4 (new paks below; every other pak is a symlink
+to ~/OpenSK-Vita-data-skills, actors_npc_fix(_tex).osk to ~/OpenSK-Vita-data-introvis). All numbers are HOST
+(osk-sim on the Mac) unless marked otherwise. No EMULATOR or HARDWARE runs were made.
+
+**What changed.**
+- One set table, `shared/include/osk/anim_sets.h` (45 rows), drives both `osk-anim builtin-list` (what to convert) and
+  the engine's anim sets. Every skeleton the actor records use (41) has a set.
+- Khajiit and Argonians use `skeletonbeast(_female).hkx`, an *extended* skeleton (`OSK_SKEL_F_EXTENDS`): the 99 human
+  bones plus TailBone01..05 from skeletonbeast.nif, 104 bones. It plays the human clips; the tail follows its parent.
+  The shared bones' NIF and HKX binds match exactly (0.000°, 0.000 units).
+- Creature sets load on demand: asynchronous reads when the first actor of a skeleton spawns, freed 30 s after the
+  last one despawns. Human and beast sets still load at init.
+- actor_records: a levelled creature (LvlAnimalForestPredator → wolf / bear / sabre cat …) now gets the creature
+  that its traits template picks for *that* placement (4,168 placements). Before, every placement of a base shared the
+  first pick, so all forest predators were one species. AI packages still come from the placed base NPC
+  (package_records). Creature skin ARMAs that include the head slot are kept (bear, falmer, draugr, giant bodies were
+  being dropped), and a whole-body creature skin gives way to body armour only (draugr with only a helmet kept their
+  body).
+- Combat:
+  - Predators attack: Skyrim's "Unaggressive + aggro radius + confidence ≥ Brave" (EncWolf: aggression 0, aggro
+    flag, confidence 3). Deer, hares and goats stay passive (confidence 0).
+  - Template chains follow TPLT 0x10 (AI data) and 0x04 (factions); before, the code wrongly used 0x02.
+  - Race unarmed reach is in game units (wolf 64). Before, it was multiplied by fCombatDistance, so wolves "bit"
+    from 9,024 units.
+  - Actors spawned off-screen get one pose, and with it a combat capsule.
+- Dragons: a scripted fight. Patrol circle → combat circle → hover breath (odd laps) or approach → land → on the
+  ground, bite / ground breath / walk in → take off after 25 s or when the target is beyond 3,000 → repeat.
+  - Death: the dragon falls if killed airborne (crash event), then plays the death clip. With the player within
+    1,500 units after 2 s, the soul is absorbed: `dragonsouls`, a HUD message, and MQ104 stage 90 if MQ104 is running.
+  - Breath: a 17° cone with 2,000 range, a tick every 0.25 s.
+  - Anim events are sent to Papyrus registrations: DragonTakeoffEffect, DragonLandEffect, flightCrashLandStart.
+  - The timings, radii and damage are [ASSUMED] (not taken from Skyrim's dragon behaviour graph).
+
+**Placements per skeleton.** These come from the actor records: all worlds plus interiors, 10,512 placements. "Set
+before" means main had an anim set for that skeleton. The clip columns come from the engine's set log
+(`OSK_ACTOR_EAGER_SETS=1`, HOST). "topple" means there is no death clip: the actor tips over (Skyrim ragdolls
+these). Walk and run speeds come from the clips' root motion. The dragon's walk and run are its flight clips.
+
+| skeleton | races (placements) | all | Tamriel | interiors | set before | bones | idle | walk | run | turn | attack | stagger | death | clips KB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| character/skeleton | Breton 384, BretonChild 1, BretonVampire 1, DA13Afflicted 21 … | 3663 | 1756 | 1444 | yes | 99 | 9.13 s | 82 u/s | yes 351 | yes | yes | yes | clip | 224 |
+| female/skeleton_female | Breton 170, BretonChild 1, BretonChildVampire 1, BretonVampire 12 … | 1265 | 479 | 688 | yes | 99 | 9.13 s | 82 u/s | yes 351 | yes | yes | yes | clip | 98 (shared 5) |
+| draugr/skeleton | Draugr 754, RigidSkeleton 108, SkeletonNecro 18 | 880 | 48 | 791 | yes | 84 | 9.53 s | 77 u/s | yes 339 | yes | yes | yes | clip | 93 |
+| canine wolf/skeleton | C06WolfSpirit 4, Fox 376, Wolf 272 | 652 | 599 | 38 | yes | 50 | 4.40 s | 75 u/s | yes 563 | yes | yes | yes | clip | 86 |
+| falmer/skeleton | Falmer 329 | 329 | 0 | 297 | **no** | 85 | 7.00 s | 100 u/s | yes 359 | yes | yes | yes | topple | 107 |
+| deer/skeleton | Deer 164, Elk 143, WhiteStag 2 | 309 | 297 | 9 | yes | 42 | 3.33 s | 170 u/s | yes 833 | yes | yes | yes | topple | 61 |
+| draugr/skeletons | Skeleton 286 | 286 | 82 | 200 | **no** | 84 | 9.53 s | 77 u/s | yes 339 | yes | yes | yes | clip | 5 (shared 8) |
+| goat/skeleton | Goat 286 | 286 | 271 | 13 | yes | 56 | 3.33 s | 62 u/s | yes 360 | yes | yes | yes | topple | 112 |
+| ambient/hare/skeleton | Hare 279 | 279 | 272 | 0 | yes | 32 | 6.67 s | 63 u/s | yes 200 | yes | no | no | topple | 29 |
+| frostbitespider/skeleton | FrostbiteSpider 132, FrostbiteSpiderGiant 8, FrostbiteSpiderLarge 101 | 241 | 41 | 179 | **no** | 71 | 10.00 s | 85 u/s | yes 300 | yes | yes | yes | clip | 179 |
+| bear/skeleton | BearBlack 71, BearBrown 106, BearSnow 63 | 240 | 219 | 13 | **no** | 76 | 3.00 s | 60 u/s | yes 638 | yes | yes | yes | clip | 92 |
+| mudcrab/skeleton | Mudcrab 235 | 235 | 228 | 7 | yes | 40 | 6.67 s | 73 u/s | yes 146 | yes | yes | yes | topple | 100 |
+| skeever/skeleton | Skeever 191, SkeeverWhite 7 | 198 | 42 | 150 | **no** | 68 | 2.00 s | 37 u/s | yes 488 | yes | yes | yes | topple | 96 |
+| dwarvenspider/skeleton | DwarvenSpider 169 | 169 | 0 | 169 | **no** | 41 | 3.33 s | 100 u/s | yes 300 | yes | yes | yes | topple | 53 |
+| sabrecat/skeleton | SabreCat 97, SabreCatSnowy 47 | 144 | 140 | 3 | **no** | 64 | 15.97 s | 113 u/s | yes 490 | yes | yes | yes | topple | 237 |
+| troll/skeleton | TrollFrost 80, Troll 59 | 139 | 99 | 34 | yes | 56 | 3.00 s | 100 u/s | yes 270 | yes | yes | yes | topple | 103 |
+| draugr/skeletonf | DraugrMagic 13, Draugr 113, Skeleton 1 | 127 | 5 | 109 | **no** | 84 | 9.53 s | 77 u/s | yes 339 | yes | yes | yes | clip | 5 (shared 8) |
+| horker/skeleton | Horker 127 | 127 | 123 | 1 | **no** | 36 | 3.33 s | 33 u/s | yes 83 | yes | yes | yes | clip | 82 |
+| slaughterfish/skeleton | Slaughterfish 103 | 103 | 95 | 7 | **no** | 32 | 10.00 s | 180 u/s | yes 360 | yes | yes | yes | topple | 161 |
+| ambient/chicken/skeleton | Chicken 97 | 97 | 94 | 0 | yes | 33 | 6.67 s | 35 u/s | yes 252 | yes | no | no | topple | 72 |
+| chaurus/skeleton | Chaurus 53, ChaurusReaper 30 | 83 | 11 | 66 | **no** | 37 | 6.67 s | 86 u/s | yes 350 | yes | yes | yes | clip | 119 |
+| horse/skeleton | CartHorse 13, Horse 70 | 83 | 82 | 1 | yes | 53 | 4.00 s | 125 u/s | yes 455 | yes | yes | yes | topple | 117 |
+| dwarvenspherecenturion/skeleton | DwarvenSphere 81 | 81 | 0 | 79 | **no** | 61 | 2.00 s | 192 u/s | yes 384 | yes | yes | yes | topple | 25 |
+| icewraith/skeleton | IceWraith 61, MagicAnomaly 10 | 71 | 58 | 11 | **no** | 19 | 3.33 s | 320 u/s | yes 959 | no | yes | yes | topple | 54 |
+| character/skeletonbeast | Argonian 23, Khajiit 39 | 62 | 19 | 35 | **no** | 104 | 9.13 s | 82 u/s | yes 351 | yes | yes | yes | clip | 7 (shared 8) |
+| dragon/skeleton | Alduin 5, Dragon 53, UndeadDragon 1 | 59 | 49 | 2 | yes | 84 | 1.00 s | 1536 u/s | yes 4608 | yes | yes | yes | clip | 585 |
+| giant/skeleton | C00GiantOutsideWhiterun 1, Giant 38 | 39 | 33 | 1 | **no** | 80 | 8.33 s | 62 u/s | yes 415 | yes | yes | yes | clip | 159 |
+| hagraven/skeleton | Hagraven 34 | 34 | 12 | 21 | **no** | 84 | 8.13 s | 68 u/s | yes 116 | yes | yes | yes | topple | 277 |
+| witchlight/skeleton | Witchlight 33 | 33 | 21 | 6 | **no** | 2 | 6.00 s | 80 u/s | no | no | yes | yes | topple | 6 |
+| spriggan/skeleton | SprigganMatron 13, Spriggan 19 | 32 | 11 | 4 | **no** | 61 | 3.43 s | 65 u/s | yes 359 | yes | yes | yes | clip | 113 |
+| female/skeletonbeast_female | Argonian 9, Khajiit 19 | 28 | 11 | 14 | **no** | 104 | 9.13 s | 82 u/s | yes 351 | yes | yes | yes | clip | 7 (shared 8) |
+| mammoth/skeleton | Mammoth 23 | 23 | 23 | 0 | **no** | 49 | 5.00 s | 62 u/s | yes 400 | yes | yes | yes | clip | 163 |
+| dwarvensteamcenturion/skeleton | DwarvenCenturion 20 | 20 | 0 | 15 | **no** | 25 | 0.33 s | 96 u/s | yes 192 | yes | yes | yes | clip | 50 |
+| canine dog/skeleton | DA03BarbasDog 1, DogCompanion 2, Dog 12, MG07Dog 4 | 19 | 4 | 11 | yes | 50 | 4.40 s | 80 u/s | yes 563 | yes | yes | yes | clip | 43 (shared 6) |
+| cow/skeleton | Cow 16 | 16 | 14 | 1 | yes | 44 | 7.33 s | 65 u/s | yes 525 | yes | yes | yes | clip | 82 |
+| dragonpriest/skeleton | DragonPriest 14 | 14 | 2 | 9 | **no** | 82 | 4.00 s | 80 u/s | yes 300 | no | yes | yes | clip | 136 |
+| atronachfrost/skeleton | AtronachFrost 11 | 11 | 3 | 6 | **no** | 20 | 3.33 s | 71 u/s | yes 325 | yes | yes | yes | topple | 45 |
+| werewolfbeast/skeleton | WerewolfBeast 11 | 11 | 0 | 10 | **no** | 88 | 9.13 s | 70 u/s | yes 303 | no | yes | yes | clip | 160 |
+| wisp/skeleton | Wisp 11 | 11 | 7 | 2 | **no** | 52 | 3.33 s | 80 u/s | yes 240 | yes | yes | yes | clip | 77 |
+| atronachflame/skeleton | AtronachFlame 7 | 7 | 2 | 2 | **no** | 44 | 2.67 s | 112 u/s | yes 500 | yes | yes | yes | clip | 62 |
+| atronachstorm/skeleton | AtronachStorm 6 | 6 | 0 | 4 | **no** | 33 | 3.00 s | 80 u/s | no | no | yes | yes | topple | 126 |
+
+- 2,530 placements (960 of them in Tamriel) sit on the 27 skeletons that had no set on main. T-CHARS3 counted 1,407
+  rejected placements with the old records, where levelled creatures collapsed onto one pick.
+- **Engine census, Tamriel init (HOST):**
+  - before (skills data): 5,252 placements, 41 sets, 2,425 without skeleton/clips, 731 scheduled, 3,873 KB.
+  - after (chars4 data): 5,252 placements, 4 sets resident at init (337 KB), **0 without skeleton/clips**, 731
+    scheduled, 3,035 KB.
+- **Spawn checks (HOST, `OSK_ACTOR_DUMP`):**
+  - Khajiit caravan at Windhelm: Ma'dran, Ma'jhad and Ra'zhinda on the 104-bone beast skeletons, meshes 5/5,
+    0 unmapped bones.
+  - Giant camp in Bleakwind Basin: 2 giants, 3 mammoths, a sabre cat, a wolf and a hare, all meshes 1/1, 0 unmapped.
+  - South of Riverwood: 4 wolves, a deer and a hare.
+  - Draugr 0xD8699 and 0x10DE94 south-west of Windhelm: meshes 2/2.
+- **Wolves (HOST, `OSK_AUTOCOMBAT`, 11500 −52500):** 2 wolves engage, bite (4.1 damage taken), take hits and die
+  with their death clip. The combat log shows "hostile 3", "kills 2".
+- **Dragon, MQ104 Mirmulnir 0x5A6CA (HOST):** the ref is quest-disabled at game start, so it was enabled with
+  `OSK_ACTOR_ENABLE=5A6CA`.
+  - The full cycle was seen: circle, hover breath (2.3 damage per tick to the player), approach, land at 7766
+    −37694, ground breath and bite, take off.
+  - `OSK_NPC_HEALTH_MUL=0.1`: player hits killed it on the ground, the death clip played, and "soul absorbed"
+    followed.
+  - `OSK_ACTOR_KILL=5A6CA:400/500`: an airborne kill gives state 10 (fall), then crash, then dead.
+  - MQ104 run (`OSK_QUEST_SET=2610C:10`, `OSK_AUTOCOMBAT`, `OSK_ACTOR_KILL=5A6CA:1000` while the dragon was on the
+    ground in bite range of the player): state 9 → 11 (dead) → 12, "soul absorbed", "MQ104 stage 90 (dragon soul
+    absorbed): set", then MQ104 objectives 30 completed and 40 ("Report back to Jarl Balgruuf") / 50 displayed.
+  - DragonActorScript has 0 receivers (the script is not bound to placed refs in this engine), hence the C-side
+    soul / stage-90 fallback.
+  - The dragon set has 10/10 fight clips (ground idle and walk, land, takeoff, inhale and breath, hover inhale and
+    breath, tail, air death).
+
+**Memory.**
+- New paks in ~/OpenSK-Vita-data-chars4:
+
+  | pak | bytes | contents |
+  |---|---|---|
+  | anims_chars4.osk | 3,691,286 | 41 skeletons plus the creature and beast clips (osk-anim builtin-list "sets"). 219 clips, 393.8 s; worst body rotation error 2.12°. |
+  | actor_records.osk | 1,546,007 | Regenerated by this branch's converter. Replaces the introvis 1,565,847 B pak: per-placement creature looks, creature skin bodies; ASCH/PACK the same as without the creature pick (1,273 scheduled actors, 1,777 packages). |
+  | actors_chars4.osk | 8,463,797 | 41 creature skin meshes missing from actors/actors_npc/actors_npc_fix. |
+  | actors_chars4_tex.osk | 7,667,342 | 42 textures, `--cap hero=512`; 28.8 MB uncapped. |
+  | actors_chars4_static.osk | 245,087 | wisp, ebony warhammer, falmer longsword attachments. |
+
+  Total 21.6 MB on ux0. The engine mounts all five optionally.
+- Resident memory:
+  - Init: 3,035 KB tracked in Tamriel, down from 3,873 KB, because creature sets are no longer loaded at init.
+  - On demand, the clips and skeleton of each set while it is in use: dragon 585 KB, hagraven 277, sabre cat 237,
+    frostbite spider 179, mammoth 163, werewolf 160, giant 159, wolf 86, hare 29 (full list in the table).
+  - With every set loaded at once: 4,429 KB.
+  - mem_main_used_kb, giant camp route: 46,238 → 46,823 KB (+585 KB).
+- Static memory, Vita build (arm-vita-eabi-size, engine/actor/actor.c vs main):
+  - .bss 119,940 → 203,372 B (+83 KB): MAX_SETS 16 → 48, clips per set 8 → 18, dragon fields.
+  - .text 59,434 → 89,193 B (+30 KB).
+
+**CPU (HOST, route CSVs, 601 frames, fixed views).** Routes (scratchpad, not committed): `free` mode with a fixed
+waypoint, 20 s after an 8 s warm-up. Columns are actor_update_us and actor_anim_us.
+
+| route | data | active / visible actors | actor_update_us mean (p95) | actor_anim_us mean (p95) |
+|---|---|---|---|---|
+| giant camp 700 2900 −5500 | skills | 8 / 2, creatures unanimated | 92 (107) | 0 (0) |
+| giant camp | chars4 | 8 / 2–3 | 93 (121) | 4 (5) |
+| wolves 11500 −52300 700 | skills | 6 / 2 | 92 (108) | 2 (4) |
+| wolves | chars4, run 1 | 6 / 2 | 282 (503); max 3.6 ms, 5 frames over 1 ms | 6 (14) |
+| wolves | chars4, runs 2 and 3 | 6 / 2–4 | 90 (108), 87 (105) | 2.4 |
+| Khajiit caravan (beast skeletons) | chars4 | 12 / 6 | 66 (109) | 10 (13) |
+| Whiterun market (humans, reference) | chars4 | 17 / 6 | 213 (554) | 38 (94) |
+
+- Wolves run 1 was taken under a host load average of about 8. It did not reproduce in two reruns.
+- Per actor, creatures and beast races cost the same as or less than humans: update ≈ 5–15 µs per active actor
+  (market 12.5); anim ≈ 2.5–4 µs per animated actor (market 7.6).
+- The dragon's extra per-frame work is the overlay clip sample plus 0–2 terrain-height queries and a breath cone test
+  every 0.25 s. PREDICTED small; it was not isolated.
+
+**Known limits.**
+- The tail rides its parent bone in the bind pose: no tail sway clip.
+- There is no ragdoll: 18 sets have no death clip and topple (11 of them new: falmer, skeever, dwarven spider, sabre cat, slaughterfish, dwarven sphere, ice wraith, hagraven, witchlight, frost and storm atronach).
+- Werewolf, dragon priest, ice wraith, witchlight and storm atronach have no turn clip. Witchlight and storm
+  atronach have no run clip.
+- DragonActorScript / MQKillDragonScript are not bound to placed refs. The soul absorb and MQ104 stage 90 are done in
+  C (app.c cb_dragon) instead.
+- Outdoor dragons other than quest dragons stay disabled until their lair quest enables them, as in Skyrim. So the
+  HARDWARE matrix has no dragon pose (on HOST it needs `OSK_ACTOR_ENABLE`).
+- Dragon numbers are [ASSUMED]: 1,700 circle radius, 1,000 altitude, 900 u/s flight, breath 2,000 range / 17°,
+  25 s on the ground.
+
+**HARDWARE (lead).** bench/matrix/chars4_matrix.txt: `shots 1`, poses wolves / giant_camp / khajiit / draugr,
+variant actors_off. HOST check of the poses: 4, 3, 6 and 3 target actors visible.
+
+```
+OSK_DATA=~/OpenSK-Vita-data-chars4 scripts/vita_auto.sh --no-routes \
+    --pak anims_chars4.osk --pak actor_records.osk --pak actors_chars4.osk --pak actors_chars4_tex.osk \
+    --pak actors_chars4_static.osk --file "gpu_matrix.txt=$(cat bench/matrix/chars4_matrix.txt)" --tag chars4
+# routes as usual (actor_update_us / actor_anim_us columns), same paks already staged:
+scripts/vita_auto.sh --no-build --no-matrix --tag chars4_routes
+```
+
+**HOST:** ctest 77/77 (new test_anim_chars4; test_quest gains the creature hostility rules). The Vita build passes.

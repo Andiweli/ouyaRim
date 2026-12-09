@@ -1,0 +1,15 @@
+# T-CHARS4 HARDWARE look + cost: creatures and beast races that never spawned before T-CHARS4 (no anim set).
+# wolves: 4 wolves south of Riverwood (hostile: they run in and bite the camera player); giant_camp: Bleakwind Basin
+# giants x2, mammoths, sabre cat; khajiit: Windhelm Khajiit caravan (Ma'dran, Ma'jhad, Ra'zhinda: beast skeletons + tails);
+# draugr: exterior draugr 0xD8699 / 0x10DE94 south-west of Windhelm. Creature anim sets stream on demand at the first
+# pose that needs them (async), so the first samples of a pose may include the set load.
+# HOST check (osk-sim --pose, OSK_ACTOR_DUMP): visible actors wolves 4, giant_camp 3, khajiit 6, draugr 3.
+# shots 1 = pass 0 saves shot_6PPVV.bmp per pose / variant; variant actors_off = the same views without actors (cost A/B).
+# See BENCHMARK_RESULTS T-CHARS4.
+shots 1
+samples 16
+pose wolves 11500 -52300 700 160 -10 12 81A world=3C
+pose giant_camp 700 2900 -5500 185 -12 12 81A world=3C
+pose khajiit 134920 23550 -12830 0 -8 12 81A world=3C
+pose draugr 126639 -5521 -10650 0 -10 12 81A world=3C
+variants actors_off

@@ -1098,6 +1098,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_default_config(&ac);
         ac.data_root = A.cfg.data_root;
         ac.world_form_id = A.cfg.world_form_id;
+        ac.eager_sets = getenv("OSK_ACTOR_EAGER_SETS") != NULL; /* T-CHARS4 HOST: load + log every creature set at init */
         osk_actors_init(&ac);
         { /* T-CHARS3 A/B: "<data_root>actor_sun_off" or "ux0:data/opensk/actor_sun_off.txt" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
             char path[512];
