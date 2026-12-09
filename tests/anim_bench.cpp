@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
     for (u32 i = 0; i < h->entry_count; i++)
         if (e[i].type == OSK_ASSET_SKELETON) {
             OskAnimSkeleton s;
-            if (osk_anim_skeleton_bind(&s, g_file.data() + e[i].offset, e[i].size) != OSK_OK) bad++;
+            if (osk_anim_skeleton_bind(&s, g_file.data() + e[i].offset, e[i].size, e[i].key) != OSK_OK) bad++;
             else skels[e[i].key] = s;
         }
     for (u32 i = 0; i < h->entry_count; i++) {
@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
         total_dur += c.duration;
         total_bytes += e[i].size;
         auto it = skels.find(c.hdr->skeleton_key);
-        if (it == skels.end() || !osk_anim_clip_matches(&c, &it->second)) { mismatch++; continue; }
+        if (it == skels.end() || !osk_anim_clip_matches(&c, &it->second, &it->second)) { mismatch++; continue; }
         for (int k = 0; k <= 8; k++) {
             osk_anim_pose_bind(&it->second, &g_a);
             osk_anim_sample(&c, c.duration * k / 8.0f, &g_a);
@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
     if (!se || !we || !re) { std::printf("timing clips not in pak\n"); return bad || mismatch || nonfinite ? 1 : 0; }
     OskAnimSkeleton s;
     OskAnimClip walk, run;
-    osk_anim_skeleton_bind(&s, g_file.data() + se->offset, se->size);
+    osk_anim_skeleton_bind(&s, g_file.data() + se->offset, se->size, se->key);
     osk_anim_clip_bind(&walk, g_file.data() + we->offset, we->size);
     osk_anim_clip_bind(&run, g_file.data() + re->offset, re->size);
     std::printf("sampling path: %s\n", osk_anim_simd() ? "NEON" : "scalar");

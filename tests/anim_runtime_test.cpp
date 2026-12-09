@@ -77,7 +77,7 @@ bool build(const HkxSkeleton &sk, const HkxSplineAnim &a, Built &B, bool adaptiv
     B.oska = anim_build_oska(sk, 1, a, bind, opt, &B.st, &err);
     B.osks = anim_build_osks(sk, opt);
     if (B.oska.empty()) { std::fprintf(stderr, "build: %s\n", err.c_str()); return false; }
-    return osk_anim_skeleton_bind(&B.s, B.osks.data(), (u32)B.osks.size()) == OSK_OK &&
+    return osk_anim_skeleton_bind(&B.s, B.osks.data(), (u32)B.osks.size(), 1) == OSK_OK &&
            osk_anim_clip_bind(&B.c, B.oska.data(), (u32)B.oska.size()) == OSK_OK;
 }
 
@@ -310,7 +310,7 @@ void test_root_keys() {
     OskAnimClip c;
     OskAnimSkeleton s;
     ACHECK(osk_anim_clip_bind(&c, pl.data(), (u32)pl.size()) == OSK_OK);
-    ACHECK(osk_anim_skeleton_bind(&s, sp.data(), (u32)sp.size()) == OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, sp.data(), (u32)sp.size(), 1) == OSK_OK);
     ACHECK((c.hdr->flags & OSK_ANIM_F_ROOT_MOTION) && c.hdr->root_key_count == 2);
     ACHECK(c.hdr->event_count == 1 && st.behavior_events == 1);
     float dp[3], dy;
@@ -321,12 +321,82 @@ void test_root_keys() {
     ANEAR(dp[1], 50.0, 1e-3);
 }
 
+void test_permuted_clip_binding() {
+    HkxSkeleton source = make_chain(5);
+    source.parents[3] = -1; // a second root lets the named motion root move to a different index
+    const u32 target_index[] = {2, 3, 4, 0, 1};
+    HkxSkeleton target = source;
+    for (u32 b = 0; b < 5; b++) {
+        u32 i = target_index[b];
+        target.bones[i] = source.bones[b];
+        target.ref_pose[i] = source.ref_pose[b];
+        target.parents[i] = source.parents[b] < 0 ? -1 : (s16)target_index[source.parents[b]];
+    }
+    auto a = make_anim(5, 5, 10, [&](u32 b, u32 f, double tr[3], double q[4], double &scale) {
+        for (int i = 0; i < 3; i++) tr[i] = source.ref_pose[b].t[i];
+        if (b == 0) {
+            tr[0] += f * 2;
+            quat_axis_angle(0, 0, 1, f * 10, q);
+            scale = 1.0 + f * 0.05;
+        } else if (b == 1) {
+            tr[1] += 7;
+            quat_axis_angle(1, 0, 0, 30, q);
+            scale = 1.2;
+        } else {
+            quat_axis_angle(0, 0, 1, 0, q);
+        }
+    });
+    Built src;
+    ACHECK(build(source, a, src));
+    const OskAnimHeader *h = src.c.hdr;
+    ACHECK(h->rot_groups == 1 && h->trans_groups == 1 && h->scale_groups == 1);
+    ACHECK(h->rot_static_count == 1 && h->trans_static_count == 1 && h->scale_static_count == 1);
+    auto osks = anim_build_osks(target, AnimBuildOptions{});
+    OskAnimSkeleton dst;
+    ACHECK(osk_anim_skeleton_bind(&dst, osks.data(), (u32)osks.size(), 2) == OSK_OK);
+    ACHECK(dst.hdr->root_bone == target_index[0]);
+    ACHECK(!osk_anim_clip_matches(&src.c, &src.s, &dst));
+    ACHECK(!osk_anim_clip_matches(&src.c, &dst, &dst)); // the key identifies the source rig
+    OskAnimClip remapped{};
+    ACHECK(!osk_anim_clip_remap(&remapped, &src.c, &src.s, &dst, nullptr));
+    std::vector<u16> tables(osk_anim_clip_remap_bytes(&src.c) / sizeof(u16));
+    ACHECK(osk_anim_clip_remap(&remapped, &src.c, &src.s, &dst, tables.data()));
+    ACHECK(remapped.remap == tables.data() && osk_anim_clip_matches(&remapped, nullptr, &dst));
+    ACHECK(!osk_anim_clip_matches(&remapped, &src.s, &src.s));
+
+    constexpr float time = 0.15f;
+    osk_anim_pose_bind(&src.s, &g_pa);
+    osk_anim_pose_bind(&dst, &g_pb);
+    osk_anim_sample(&src.c, time, &g_pa);
+    osk_anim_sample(&remapped, time, &g_pb);
+    OskAnimMat34 src_model[5], dst_model[5];
+    osk_anim_model_matrices(&src.s, &g_pa, src_model);
+    osk_anim_model_matrices(&dst, &g_pb, dst_model);
+    for (u32 b = 0; b < 5; b++)
+        for (int j = 0; j < 12; j++) ANEAR(dst_model[target_index[b]][j], src_model[b][j], 1e-5);
+    float tr[3], yaw;
+    osk_anim_root_motion(&remapped, &dst, 0, time, 0, tr, &yaw);
+    ANEAR(tr[0], 3, 1e-3);
+    ANEAR(yaw, 0.261799, 1e-4);
+
+    // A set may borrow the payload from a different set that already remapped its view.
+    OskAnimClip direct;
+    ACHECK(osk_anim_clip_remap(&direct, &remapped, &src.s, &src.s, nullptr));
+    ACHECK(!direct.remap && osk_anim_clip_matches(&direct, &src.s, &src.s));
+
+    target.parents[4] = 0;
+    auto incompatible = anim_build_osks(target, AnimBuildOptions{});
+    OskAnimSkeleton different_parent;
+    ACHECK(osk_anim_skeleton_bind(&different_parent, incompatible.data(), (u32)incompatible.size(), 3) == OSK_OK);
+    ACHECK(!osk_anim_clip_remap(&direct, &src.c, &src.s, &different_parent, tables.data()));
+}
+
 void test_bind_rejects_garbage() {
     std::vector<u8> junk(4096, 0xAB);
     OskAnimClip c;
     OskAnimSkeleton s;
     ACHECK(osk_anim_clip_bind(&c, junk.data(), (u32)junk.size()) != OSK_OK);
-    ACHECK(osk_anim_skeleton_bind(&s, junk.data(), (u32)junk.size()) != OSK_OK);
+    ACHECK(osk_anim_skeleton_bind(&s, junk.data(), (u32)junk.size(), 1) != OSK_OK);
     // valid payload with a corrupted bone index must be rejected
     HkxSkeleton sk = make_chain(2);
     HkxSplineAnim a = make_anim(2, 4, 30, [&](u32 t, u32 f, double tt[3], double q[4], double &sc) {
@@ -354,6 +424,7 @@ int main() {
     test_skin();
     test_events_and_root_motion();
     test_root_keys();
+    test_permuted_clip_binding();
     test_bind_rejects_garbage();
     if (g_anim_fail) std::fprintf(stderr, "%d failures\n", g_anim_fail);
     else std::printf("test_anim_runtime: OK\n");
