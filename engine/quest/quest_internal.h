@@ -40,7 +40,8 @@ typedef struct RefState {
 
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
 enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
-       KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */ };
+       KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */,
+       KV_INVFILT /* T-QUEST2: (script object form, filter form) of AddInventoryEventFilter; (form, 0) = has filters */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -58,9 +59,11 @@ typedef struct SceneRun {
 } SceneRun;
 /* T-QUEST: AI package runtime (quest_ai.c) */
 #define OSK_Q_AI_MAX 96
+#define OSK_Q_AI_WP 8          /* T-QUEST2: waypoints kept per logical walker */
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
 #define OSK_Q_TETHERS 8        /* ObjectReference.TetherToHorse carts */
+#define OSK_Q_TRAIL 48         /* horse path points per tether, >= 16 units apart (T-QUEST2) */
 #define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
 #define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
@@ -87,6 +90,11 @@ typedef struct AiActor {
     u32 topic;          /* force greet: DIAL to open with */
     u32 qapk_gen;       /* alias_gen the list below was built for (0 = never) */
     u16 qapk_n, qapk_idx[15]; /* qs->qapk entries whose alias this actor fills, ascending; n > 15 = scan them all */
+    /* T-QUEST2: navmesh waypoints of a logical walk (OskQuestWorldFns.path) */
+    f32 wp[OSK_Q_AI_WP][3];
+    f32 wp_goal[3];     /* goal the waypoints lead to */
+    u32 wp_space;       /* goal world | cell the waypoints were planned in */
+    u8 nwp, iwp, wp_none, pad_wp; /* points, next point, 1 = no path for this goal (walk straight) */
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
@@ -215,9 +223,14 @@ struct OskQuestSys {
     struct { u32 faction, slot; u32 qi; } qafc[OSK_Q_QAFC]; /* QAFC by faction: alias slot (alias_fill index), quest */
     u32 nqafc;
     /* SetVehicle / TetherToHorse: offsets in the vehicle's frame at attach time (vehicle heading h0) */
-    struct { u32 rider, vehicle; f32 off[3], h0; } riders[OSK_Q_RIDERS];
+    struct { u32 rider, vehicle; f32 off[3], h0, rh0; } riders[OSK_Q_RIDERS]; /* rh0: rider heading at attach (T-QUEST2) */
     u32 nriders;
-    struct { u32 cart, horse; f32 off[3], h0, heading, last[3]; } tethers[OSK_Q_TETHERS];
+    struct {
+        u32 cart, horse;
+        f32 off[3], h0, heading, last[3];
+        f32 trail[OSK_Q_TRAIL][3]; /* T-QUEST2: the horse's recent path (ring), the cart's height comes from it */
+        u32 trail_n, trail_head;
+    } tethers[OSK_Q_TETHERS];
     u32 ntethers;
     f32 player_vehicle_pos[3];
     u32 player_vehicle;
@@ -230,6 +243,8 @@ struct OskQuestSys {
     u8 load_backlog;        /* load transitions left over in this pass (rate limit): another pass follows */
     u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
     u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
+    u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
+    u8 cl_active, pad_cl[3];
     f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
@@ -291,6 +306,11 @@ const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */
 int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx);
 void osk_q_ai_bind_natives(OskQuestSys *qs);
+/* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it (quest_ai.c). */
+void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc);
+/* T-QUEST2: `loc` is `anc` or one of its descendants (LCTN parent chain) */
+u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref); /* current LCTN (player: CLOC; NPC: wf.location of where it is) */
+int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);
 void osk_q_ai_reset(OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */

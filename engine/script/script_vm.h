@@ -129,6 +129,8 @@ OskResult osk_script_instance_get_var(const OskScriptVM *vm, OskScriptInst inst,
 /* First instance attached to (form, alias) with a variable of that name (any script class). */
 OskResult osk_script_form_get_var(const OskScriptVM *vm, u32 form_id, u16 alias, u32 var_name_id, OskScriptValue *out);
 u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst inst);
+/* T-QUEST2 (debug traces): form of an instance and its script class name ("" when the instance is gone) */
+u32 osk_script_instance_form(const OskScriptVM *vm, OskScriptInst inst, const char **class_name);
 /* Instantiates every script the bindings attach to form_id (alias scripts of quests too), applying VMAD property
  * values. Returns the number of instances created. */
 u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
@@ -175,6 +177,11 @@ OskResult osk_script_resume(OskScriptVM *vm, u32 stack, OskScriptValue ret);
 int osk_script_call_wait(OskScriptCall *call, f32 seconds);
 int osk_script_stack_alive(const OskScriptVM *vm, u32 stack);
 double osk_script_time(const OskScriptVM *vm);
+/* T-QUEST2: game clock (hours) for RegisterFor(Single)UpdateGameTime timers; the quest system sets it every update.
+ * next_game_timer: the earliest pending game-time timer (game hours), -1 = none (a player "waits" until then). */
+void osk_script_set_game_hours(OskScriptVM *vm, double hours);
+double osk_script_game_hours(const OskScriptVM *vm);
+double osk_script_next_game_timer(const OskScriptVM *vm, u32 form); /* form != 0: only that object's scripts (quest + its aliases) */
 
 /* ---- strings & arrays ---- */
 OskScriptValue osk_script_string(OskScriptVM *vm, const char *s); /* copies */

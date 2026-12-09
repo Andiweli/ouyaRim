@@ -35,7 +35,7 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
         const OskRecSmnd *c = &v->rows[ci];
         u32 form = v->keys[ci];
         prev = form;
-        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0};
+        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
         if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
         if (c->type == OSK_SM_BRANCH) {
             if (run_node(qs, v, form, ev, started, depth + 1)) return 1;
@@ -48,7 +48,7 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
             if (c->max_quests && n_here >= c->max_quests) break;
             if (osk_quest_is_running(qs, q[i])) continue;
             const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
-            OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0};
+            OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0, 0};
             if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
             /* T-QSPIKE: whether a quest starts does not depend on its alias fills (optional or not, as before), so the
              * walk decides here and the fills may finish in later updates (OskQuestConfig.start_slice_us) */
@@ -71,7 +71,7 @@ u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
     qs->q2.story_events++;
     for (u32 i = 0; i < v.n; i++) {
         if (v.rows[i].type != OSK_SM_EVENT || v.rows[i].event != ev->type) continue;
-        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0};
+        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
         if (!osk_quest_cond_eval(qs, v.rows[i].cond, &ctx)) continue;
         run_node(qs, &v, v.keys[i], ev, &started, 0);
     }
@@ -80,6 +80,12 @@ u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
 
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc) {
     qs->player_location = new_loc;
+    /* T-QUEST2: Actor.OnLocationChange(akOldLoc, akNewLoc) on the player's scripts and the alias scripts holding the
+     * player (MQ102PlayerScript: arriving in Riverwood sets MQ102A 35) */
+    if (old_loc != new_loc) {
+        OskScriptValue a[2] = {osk_script_obj(old_loc, 0), osk_script_obj(new_loc, 0)};
+        osk_q_ref_event(qs, OSK_PLAYER_REF, osk_script_name(qs->vm, "onlocationchange"), a, 2);
+    }
     /* 'CLOC' event data (CK "Change Location Event"): R1 actor, L1 old location, L2 new location */
     OskStoryEvent ev = {OSK_FOURCC('C', 'L', 'O', 'C'), OSK_PLAYER_REF, 0, old_loc, new_loc, 0, 0, 0};
     u32 n = osk_quest_story_event(qs, &ev);

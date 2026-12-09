@@ -3,6 +3,7 @@
 #include "quest/quest_internal.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -55,7 +56,15 @@ static int q_start(OskScriptCall *c, void *u) {
     int r = osk_q_start_script(QS(u), self_form(c), c->stack);
     return r < 0 ? OSK_SCRIPT_LATENT : ret_b(c, r);
 }
-static int q_stop(OskScriptCall *c, void *u) { osk_quest_stop(QS(u), self_form(c)); return done(c); }
+static int q_stop(OskScriptCall *c, void *u) {
+    if (getenv("OSK_QUEST_TRACE")) {
+        const char *cn = "";
+        u32 f = osk_script_instance_form(c->vm, c->caller, &cn);
+        OSK_LOGI("TRACE Quest.Stop on %s by %s on %08X", osk_quest_edid(QS(u), self_form(c)), cn, (unsigned)f);
+    }
+    osk_quest_stop(QS(u), self_form(c));
+    return done(c);
+}
 static int q_is_running(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_running(QS(u), self_form(c))); }
 static int q_is_stopped(OskScriptCall *c, void *u) { return ret_b(c, !osk_quest_is_running(QS(u), self_form(c))); }
 static int q_false(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 0); }
@@ -336,16 +345,33 @@ static int r_parent_cell(OskScriptCall *c, void *u) {
     osk_q_ref_loc(QS(u), sref(QS(u), c), NULL, NULL, &w, &cl);
     return ret_o(c, cl);
 }
-static int r_current_location(OskScriptCall *c, void *u) {
-    const OskRecRefLoc *l = osk_q_refl(QS(u), sref(QS(u), c));
-    return ret_o(c, l ? l->location : 0);
+/* T-QUEST2: the player's location is the one the game reports (set_player_location / CLOC); NPCs: where they are
+ * (osk_q_ref_location: wf.location of their cell), else their editor location (XLCN) */
+static u32 ref_location(OskQuestSys *qs, u32 ref) { return osk_q_ref_location(qs, ref); }
+int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc) {
+    for (int d = 0; loc && d < 16; d++) {
+        if (loc == anc) return 1;
+        const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
+        if (!l) break;
+        loc = l->parent;
+    }
+    return 0;
+}
+static int r_current_location(OskScriptCall *c, void *u) { return ret_o(c, ref_location(QS(u), sref(QS(u), c))); }
+static int r_is_in_location(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 anc = aform(c, 0);
+    return ret_b(c, anc && osk_q_loc_within(qs, ref_location(qs, sref(qs, c)), anc));
 }
 static int r_flag_set(OskScriptCall *c, void *u, u32 flag, int on) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
     if (r) { if (on) r->flags |= flag; else r->flags &= ~flag; }
     return done(c);
 }
-static int r_block_activation(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_BLOCK_ACT, ab(c, 0, 1)); }
+static int r_block_activation(OskScriptCall *c, void *u) {
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE BlockActivation %08x %d", (unsigned)sref(QS(u), c), ab(c, 0, 1));
+    return r_flag_set(c, u, RS_BLOCK_ACT, ab(c, 0, 1));
+}
 static int r_is_activation_blocked(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
     return ret_b(c, r && (r->flags & RS_BLOCK_ACT));
@@ -386,6 +412,26 @@ static int r_activate(OskScriptCall *c, void *u) {
     return ret_b(c, !blocked || ab(c, 1, 0));
 }
 /* inventory: the app's real inventories for the refs it handles (I1: the player), else count deltas per (container, item) */
+/* T-QUEST2: inventory event filters (OnItemAdded / OnItemRemoved go only to script objects with a filter). Keyed by
+ * the script object's form: an alias script's quest (its aliases share the filters), else the reference. */
+static int inv_filter_add(OskScriptCall *c, void *u) {
+    u32 obj = self_form(c), f = aform(c, 0);
+    u32 *k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, f, 1) : NULL;
+    if (k) *k = 1;
+    k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, 0, 1) : NULL;
+    if (k) *k = 1;
+    return done(c);
+}
+static int inv_filter_remove(OskScriptCall *c, void *u) {
+    u32 *k = osk_q_kv(QS(u), KV_INVFILT, self_form(c), aform(c, 0), 0);
+    if (k) *k = 0; /* the "has filters" marker stays: other filters may remain */
+    return done(c);
+}
+static int inv_filter_clear(OskScriptCall *c, void *u) {
+    u32 *k = osk_q_kv(QS(u), KV_INVFILT, self_form(c), 0, 0);
+    if (k) *k = 0; /* no filters: no inventory events */
+    return done(c);
+}
 static int r_add_item(OskScriptCall *c, void *u) {
     s32 n = ai(c, 1, 1);
     if (n > 0) osk_q_item_add(QS(u), sref(QS(u), c), aform(c, 0), n);
@@ -534,6 +580,27 @@ static int a_stop_combat(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int a_sit_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); }
+/* T-QUEST2: IsInCombat / GetCombatState from the combat target above (0 none, 1 in combat) */
+static int a_in_combat(OskScriptCall *c, void *u) {
+    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
+    return ret_b(c, t && *t);
+}
+static int a_combat_state(OskScriptCall *c, void *u) {
+    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
+    return ret_i(c, t && *t ? 1 : 0);
+}
+/* T-QUEST2: HasLOS approximated without geometry (the quest layer has no collision): same space, within 4096 units
+ * (word walls: WordWallTriggerScript.isLooking -- the player inside the wall's trigger looks at it) */
+static int a_has_los(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    f32 a[3], b[3];
+    u32 wa = 0, wb = 0, ca = 0, cb = 0;
+    if (!osk_q_ref_loc(qs, sref(qs, c), a, NULL, &wa, &ca) || !osk_q_ref_loc(qs, aref(qs, c, 0), b, NULL, &wb, &cb) || wa != wb ||
+        ca != cb)
+        return ret_b(c, 0);
+    f32 dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return ret_b(c, dx * dx + dy * dy + dz * dz <= 4096.f * 4096.f);
+}
 
 /* Faction reactions: 0 neutral, 1 enemy, 2 ally, 3 friend */
 static int fa_set_reaction(OskQuestSys *qs, u32 a, u32 b, u32 r) {
@@ -778,10 +845,14 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "SetPosition", r_set_position}, {"ObjectReference", "SetAngle", r_set_angle},
     {"ObjectReference", "GetLinkedRef", r_linked_ref}, {"ObjectReference", "GetBaseObject", r_base_object},
     {"ObjectReference", "GetParentCell", r_parent_cell}, {"ObjectReference", "GetCurrentLocation", r_current_location},
+    {"ObjectReference", "IsInLocation", r_is_in_location},
     {"ObjectReference", "BlockActivation", r_block_activation}, {"ObjectReference", "IsActivationBlocked", r_is_activation_blocked},
     {"ObjectReference", "Lock", r_lock}, {"ObjectReference", "IsLocked", r_is_locked},
     {"ObjectReference", "SetLockLevel", r_set_lock_level}, {"ObjectReference", "GetLockLevel", r_get_lock_level},
     {"ObjectReference", "SetOpen", r_set_open}, {"ObjectReference", "GetOpenState", r_open_state},
+    {"ObjectReference", "AddInventoryEventFilter", inv_filter_add}, {"ObjectReference", "RemoveInventoryEventFilter", inv_filter_remove},
+    {"ObjectReference", "RemoveAllInventoryEventFilters", inv_filter_clear}, {"ReferenceAlias", "AddInventoryEventFilter", inv_filter_add},
+    {"ReferenceAlias", "RemoveInventoryEventFilter", inv_filter_remove}, {"ReferenceAlias", "RemoveAllInventoryEventFilters", inv_filter_clear},
     {"ObjectReference", "Activate", r_activate}, {"ObjectReference", "AddItem", r_add_item},
     {"ObjectReference", "RemoveItem", r_remove_item}, {"ObjectReference", "GetItemCount", r_item_count},
     {"ObjectReference", "PlayAnimationAndWait", p_anim_bool}, {"ObjectReference", "PlayAnimation", p_anim_bool},
@@ -796,6 +867,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
     {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost},
     {"Actor", "GetCombatTarget", a_combat_target},
+    {"Actor", "IsInCombat", a_in_combat}, {"Actor", "GetCombatState", a_combat_state}, {"Actor", "HasLOS", a_has_los},
     {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
     {"Actor", "SetVehicle", a_set_vehicle}, {"ObjectReference", "TetherToHorse", r_tether}, {"Actor", "GetSitState", a_sit_state},
     {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},

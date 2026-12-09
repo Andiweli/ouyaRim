@@ -1181,6 +1181,87 @@ named new field/flag rather than changing existing layouts.
   - Tools: osk-quest-replay env `OSK_REPLAY_FRAMES=<file>` (per-frame µs, appended), `OSK_REPLAY_SLOW=<us>`;
     `OSK_FILL_TRACE=<us>` (threshold; empty = 3000 µs).
 
+- **Natural quest progression (T-QUEST2, 2026-12-09; engine APIs + one additive script save section; no data change):**
+  - `engine/quest/quest.h`:
+    - `OskQuestWorldFns` gains two optional callbacks, appended after `user` (positional initialisers stay valid):
+      - `path(user, ref, from, to, world, cell, pts, max)`: navmesh waypoints for a quest-AI logical walker; 0 = walk
+        straight (as before). The app passes NULL: its actor module walks loaded actors on the navmesh.
+      - `location(user, pos, world, cell)`: the LCTN at a position. GetInCurrentLoc, GetCurrentLocation and
+        IsInLocation then follow NPCs that walked. The app uses the soundscape cell table (`q3_location`).
+    - `osk_quest_wait(qs, hours)`: the player waits / sleeps; game-time timers fire at the next update.
+      `osk_quest_next_game_timer_hours(qs, form)`: hours to the earliest pending game-time timer (form != 0: that
+      quest and its aliases), < 0 = none.
+    - `osk_quest_item_taken(qs, ref, base, count, container, acquire_type)`: the player took an item (world ref or
+      container). Sends OnContainerChanged, OnItemRemoved and OnItemAdded (player aliases with an inventory event
+      filter), then the AIPL story event; the caller moves the item. app.c's pick-up and transfer paths call it
+      instead of `osk_quest_item_acquired`.
+    - `osk_quest_player_changed_location` also sends Actor.OnLocationChange to the player's (alias) scripts, before
+      the CLOC event.
+    - `OskQuestTarget.door`: the target is in another space and `pos` is a door on the way (0 = none).
+    - Stats: `OskQuestQ3Stats.items_taken`; `OskQuestAiStats.cell_load_refs` (refs of an entered interior sent
+      OnCellLoad / OnLoad) and `path_queries`.
+  - Quest runtime:
+    - Entering an interior runs a time-sliced cell-load pass (1024 bindings / 6 events per update). Scripted refs in
+      the cell get attached on demand, or OnCellLoad + OnLoad if already attached, plus OnCellAttach.
+      `osk_quest_vm_attach_on_demand` sends OnCellLoad too (disabled refs included).
+    - SetStage on a stopped run-once quest that already ran: the stage still happens (done bit, log flags, fragment)
+      and the quest stays stopped. Before, it was dropped (MQ102 stage 10 sets MQ101 900 after MQ101 was shut down).
+    - Conditions: GetIsEditorLocation / GetIsEditorLocAlias / HasSameEditorLocAsRefAlias use the REFL editor
+      location. GetRelationshipRank with a null target means the player.
+  - Papyrus natives bound:
+    - ObjectReference.IsInLocation;
+    - Add / Remove / RemoveAll InventoryEventFilter on ObjectReference and ReferenceAlias (a FormList filter is not
+      resolved: any filter receives all items);
+    - Actor.IsInCombat, GetCombatState, HasLOS (approximation: same space and within 4096 units, no geometry);
+    - RegisterForSingleUpdateGameTime, RegisterForUpdateGameTime, UnregisterForUpdateGameTime (OnUpdateGameTime).
+  - `engine/script/script_vm.h`:
+    - `osk_script_set_game_hours` / `osk_script_game_hours` / `osk_script_next_game_timer(vm, form)`: the game clock
+      for game-time timers. The quest system sets it every update and after a load.
+    - `osk_script_instance_form(vm, inst, &class_name)`: debug helper (OSK_QUEST_TRACE logs `Quest.Stop on X by
+      <script> on <form>`).
+    - Save: game-time timers go to a new `TIMG` section (same entry layout as `TIMR`; remaining / interval in game
+      hours). It is written only when such timers exist, so other saves keep the 3-section layout. Older builds
+      reject a save that contains `TIMG` (unknown section → OSK_ERR_FORMAT).
+    - STRCAT fix: both operands are read as string views before any allocation (the old code could read a freed
+      string when the second operand's conversion grew the string store). Test: `script_vm_test` StrNums under GC.
+  - Intro actor motion (engine/actor, engine/quest, app.c):
+    - `osk_quest_rider_seat(qs, ref, pos, &heading)`: an NPC on a vehicle (Actor.SetVehicle) gets its seat position
+      and heading, which follow the vehicle (rider heading at attach + vehicle turn).
+    - `OskActorDirective.kind 2` = ride: the actor is placed at `goal` facing `heading` every frame, in the idle pose,
+      with no path, wander, ground re-probe or face-the-player turn. New field `heading`, appended; producers
+      memset the struct. app.c `qg_directives` uses it for cart riders. Before, they walked on the ground after the
+      moving cart, re-planned every 128 units and snapped.
+    - Quest walks (kind 1):
+      - restart only beyond `radius + 64` (arrival tolerance 48 > minimum radius 32 caused a restart loop);
+      - after 2 walks to the same goal that end short of it (partial navmesh path), the actor waits and is placed
+        at the goal once it has been unseen for 1 s; never in view.
+    - `OskActorStats.snaps_hidden` / `snaps_visible` (travel goals reached by teleport, unseen / seen), in the
+      `actor: frame` log line with `quest walks`. Env `OSK_ACTOR_QTRACE` logs every 200th quest walk and, every 300
+      frames, each rider's seat against the ground under it.
+    - Seats (quest_ai.c `seat_rider`): a rider attached more than 400 units from its vehicle, or within 40 units of
+      another rider of the same vehicle, takes the first free slot of a 7-slot cart layout (vehicle frame: x ±70,
+      y -40 / -140 / -240, then 0 / -300), facing the centre line. A seat height outside -16..64 of the vehicle
+      origin becomes 0. (MQ101 moves three prisoners of the second cart to Ralof's marker on the first cart; Skyrim
+      seats them on the cart's furniture markers, which the engine does not have.)
+    - Tethered carts (TetherToHorse): the cart's height is the height of the horse's own path (a ring of 48 points
+      >= 16 units apart, per tether) at the cart's distance behind the horse, plus the tether's height offset. xy
+      still follow the rotated tether offset. Before, the cart took the horse's height and sank 100–230 units on
+      the Helgen downhill. Env `OSK_VEH_TRACE` logs SetVehicle calls and the resulting seat offsets.
+    - Not done (world / renderer owner): a quest-moved non-actor ref (the cart, MoveTo props) is still drawn at its
+      cell placement; `osk_quest_ref_moved` gives its logical transform.
+  - `engine/dialogue`: a valid line in a quest's blocking branch (DLBR flag 0x2, start topic of subtype CUST)
+    replaces the greeting when a conversation starts (`osk_dialogue_begin`: blocking → hello → idle).
+  - Tools (HOST only):
+    - `osk-quest-replay`: the bot uses setters (walks into triggers, activates, takes items, visits locations),
+      chooses dialogue answers towards the next stage's setter INFOs, and waits game time. `--then` chains quests.
+      `--setters list:<prefixes>` lists startable quests.
+      Envs: `OSK_TALK_DEBUG`, `OSK_BOT_TRACE`, `OSK_LIST_DOORS`, `OSK_DUMP_BIND=<form>`, `OSK_QUEST_TRACE` (also
+      quest stops).
+    - `bench/script/navpath.c`: whole-data navmesh A* for the replay, with connected components labelled at init.
+    - `bench/script/setters.c`: static SetStage setter index (cause, alias).
+    - `bench/script/quest_census.py`: census of all startable quests → census.tsv + Markdown tables
+      (`--lister` lets an older binary be measured on the same list).
+
 - **Actor shading (T-CHARS, 2026-12-09; mesh v1.6 + actors NPCA look row v2, both additive, layouts unchanged):**
   - Mesh v1.6 (`shared/include/osk/mesh.h`, block "[v1.6] actor shading"):
     - New shader class `OSK_SHADER_FACEGEN = 9`: a type-4 FaceGen head WITH a facetint texture (texture set slot 6).

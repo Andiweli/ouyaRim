@@ -365,6 +365,38 @@ Measurements: BENCHMARK_RESULTS.md "T-QSPIKE". Replay worst quest frame 12.0 ms 
   starts, AI, scripts)` for the first 32 updates over 1 ms and a shutdown summary `quest: updates N avg X us peak P us,
   over 1 ms N, over 2 ms N | starts deferred ...`.
 
+## T-QUEST2: natural progression beyond MQ101 (2026-12-09)
+
+Measurements: BENCHMARK_RESULTS.md "T-QUEST2". Chain MQ101 → MQ102A → MQ102 → MQ103: 0 forced stages (before 0 / 9 /
+5 / 6). Census of 310 quests: forced stages 1308 → 863, completed with nothing forced 2 → 16.
+
+- Game-time timers (script_vm.c): RegisterFor(Single)UpdateGameTime / UnregisterForUpdateGameTime. The quest system
+  pushes its clock (game_days × 24) into the VM every update; `osk_quest_wait(hours)` moves it (Wait / Sleep). Saved
+  in a `TIMG` section.
+- Blocking dialogue branches (dialogue.c): when a conversation starts, a valid line from a blocking branch's start
+  topic (DLBR flag 0x2, CUST) is taken before the greeting. These carry the quest follow-ups (Hadvar / Ralof after
+  Helgen, Alvor and Gerdur in MQ102, Lucan in MS13, Aranea in DA01).
+- Interior cell load (quest_ai.c `cell_pass_step`): entering an interior walks the bindings for scripted refs in
+  that cell, 1024 forms / 6 events per update. Refs not attached yet get an on-demand attach (OnLoad + OnCellLoad);
+  attached refs get OnCellLoad + OnLoad; OnCellAttach for both.
+- Items (quest_world.c `osk_quest_item_taken`): OnContainerChanged to the taken ref and its aliases (the ref then counts
+  as disabled), OnItemRemoved to the container, OnItemAdded to player aliases with an inventory event filter, then
+  AIPL.
+- Locations: Actor.OnLocationChange on the player's scripts (quest_story.c); `osk_q_ref_location` follows NPCs that
+  walked through the `location` world fn; IsInLocation.
+- Logical walkers follow the navmesh when the game provides a `path` world fn (the HOST replay does; the app's
+  actor module walks loaded actors itself).
+- Replay player model (bench/script/replay.c):
+  - on a stall it talks to the quest's actors and picks answers that lead to the next stage's setter INFOs (BFS over
+    TCLT choices, depth 4);
+  - it works on a quest it depends on, then uses setters: walks into a trigger, activates, takes an item, visits a
+    location;
+  - it waits game time for a pending timer;
+  - only then does it force the stage.
+  Setters come from `bench/script/setters.c` (static SetStage sites with their cause and alias).
+- Census: `python3 bench/script/quest_census.py --replay build/host/bench/script/osk-quest-replay --data <helgen>/
+  --out <dir>` (about 1 minute with 6 jobs).
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
@@ -390,3 +422,26 @@ Measurements: BENCHMARK_RESULTS.md "T-QSPIKE". Replay worst quest frame 12.0 ms 
 - Inventory is a count store. AddItem does not create real items and RemoveAllItems is unbound (default handler).
 - Class payloads are read with synchronous pak reads when first used (at init, 523 classes for the start-game
   quests). Later first uses can cause a small hitch on Vita.
+- (T-QUEST2) The replay talks to quest actors remotely, without walking to them. Long conversations work, but a
+  scene that the game starts near the speaker can be missed. MQ105: after Arngeir's blocking branch, the Einarth
+  teaching scene (0002F5BE) does not start; base reached it through a forced stage. Not root-caused yet.
+- (T-QUEST2) No collision in the replay: the bot walks past the MS13 claw door puzzle (stage 50 is skipped, which the
+  game allows). The golden claw is a world ref the bot takes.
+- (T-QUEST2) HasLOS = same space and within 4096 units (no geometry). FormList inventory event filters are not
+  resolved: a filter receives every item.
+- (T-QUEST2) Exterior cells get no cell-load pass (only interiors the player enters). Exterior refs still get the
+  alias load events.
+- (T-QUEST2) Quest-giver dialogue at stage 0 is the largest census blocker (124 quests): the topics usually need the
+  story-manager start event data (aliases, location) that a direct start in the replay does not have. Radiant
+  quests started directly can stop themselves: BQScript stops BQ01–04 when the player is not in the unfilled
+  Alias_Location, which is the game's own logic.
+- (T-QUEST2) MQ102A ends at stage 200 without the completed flag on the natural path (the flag is set on MQ102's
+  quickstart path). MQ103 stage 100 has no setter. FavorJobsBeggars has no stages.
+- (T-QUEST2) Older builds reject a save that contains the `TIMG` section (written only while game-time timers are
+  pending).
+- (T-QUEST2, intro) The prisoner carts are not drawn moving: the world module draws a ref at its cell placement, and a
+  quest-moved non-actor ref has no drawn transform (world / renderer owner). Riders now sit on seats that follow the
+  cart's logical position (seat slots, cart height from the horse's path), in the standing idle pose (no sitting clip).
+- (T-QUEST2, intro) Unbound natives the intro uses: SetOutfit, EquipItem, UnequipItem, RemoveAllItems,
+  SetHeadTracking, Add / RemoveDependentAnimatedObjectReference, Game.SetSittingRotation, ActorBase.GetRace
+  (prisoner outfits and gear, head tracking). No dragon animation set in the data, so Alduin is absent.

@@ -164,7 +164,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
     if (!s) { memset(r, 0, sizeof *r); return; }
     const OskRecScenePhase *ph = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, s->phases, 6);
     const OskRecSceneAction *a = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
-    OskCondCtx ctx = {s->quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0};
+    OskCondCtx ctx = {s->quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
     for (int guard = 0; guard < 8; guard++) {
         if (r->phase >= (s32)s->phases.count) { finish_scene(qs, r); return; }
         const OskRecScenePhase *p = &ph[r->phase];

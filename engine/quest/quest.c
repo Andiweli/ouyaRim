@@ -322,6 +322,23 @@ int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
     return 0;
 }
 
+/* T-QUEST2: current location. The player: what the game reported (CLOC). An NPC that moved (logical AI walk, MoveTo)
+ * or that the game reports live: the LCTN of the cell it is in (wf.location); otherwise its editor location (REFL).
+ * MQ102A's friend greeting (GetInCurrentLoc Riverwood) needs Hadvar where he walked, not in Helgen. */
+u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref) {
+    if (ref == OSK_PLAYER_REF) return qs->player_location;
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    u32 ed = l ? l->location : 0;
+    if (!qs->wf.location) return ed;
+    f32 p[3];
+    u32 w = 0, c = 0;
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+    int have = 0;
+    if (r && (r->flags & RS_MOVED)) { memcpy(p, r->pos, 12); w = r->world; c = r->cell; have = 1; }
+    else if (l && (l->flags & OSK_REFL_ACTOR) && qs->wf.ref_position) have = qs->wf.ref_position(qs->wf.user, ref, p, &w, &c);
+    return have ? qs->wf.location(qs->wf.user, p, w, c) : ed;
+}
+
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell) {
     return osk_q_ref_loc(qs, ref, pos, NULL, world, cell);
 }
@@ -388,6 +405,7 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     u64 t2 = osk_time_us();
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     u64 t3 = osk_time_us();
+    osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers */
     u64 n = osk_script_run(qs->vm, dt, budget_us, 0);
     u64 t4 = osk_time_us();
     qs->upd_us[0] = (u32)(t1 - t0); /* T-QSPIKE: last update's parts (osk_quest_update_parts) */
@@ -395,6 +413,17 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     qs->upd_us[2] = (u32)(t3 - t2);
     qs->upd_us[3] = (u32)(t4 - t3);
     return n;
+}
+
+f32 osk_quest_wait(OskQuestSys *qs, f32 hours) {
+    if (hours > 0 && !qs->clock_external) qs->game_days += (double)hours / 24.0;
+    return hours;
+}
+f32 osk_quest_next_game_timer_hours(const OskQuestSys *qs, u32 form) {
+    double t = osk_script_next_game_timer(qs->vm, form);
+    if (t < 0) return -1.f;
+    double d = t - qs->game_days * 24.0;
+    return d > 0 ? (f32)d : 0.f;
 }
 
 /* ---------------------------------------------------------------- quests */
@@ -676,6 +705,7 @@ void osk_quest_stop(OskQuestSys *qs, u32 quest) {
     int qi;
     const OskRecQust *q = qrow(qs, quest, &qi);
     if (!q || !(qs->qstate[qi].flags & QS_RUNNING)) return;
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE stop %s at stage %d", osk_quest_edid(qs, quest), (int)qs->qstate[qi].stage);
     if (qs->qstate[qi].flags & QS_STARTING) osk_q_start_complete(qs, qi); /* Skyrim: Stop waits for the start */
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
     for (u32 i = 0; i < q->stages.count; i++)
@@ -703,9 +733,15 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     QState *s = &qs->qstate[qi];
     if (!(s->flags & QS_RUNNING)) {
         /* SetStage on a stopped quest starts it (start-up stage first, as the game does) */
-        if (!osk_quest_start(qs, quest)) return 0;
-        done = (qs->stage_done[bit >> 3] >> (bit & 7)) & 1;
-        if (done && !(q->flags & OSK_QUST_F_ALLOW_REPEATED_STAGES)) return 1;
+        if (!osk_quest_start(qs, quest)) {
+            /* A run-once quest that already ran cannot restart, but the stage still happens (done bit, log flags,
+             * fragment) with the quest left stopped. MQ102A stage 30 shuts MQ101 down (1000) one fragment before
+             * MQ102 stage 10 sets MQ101 900, the stage that completes "Unbound" (T-QUEST2). */
+            if (!((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED))) return 0;
+        } else {
+            done = (qs->stage_done[bit >> 3] >> (bit & 7)) & 1;
+            if (done && !(q->flags & OSK_QUST_F_ALLOW_REPEATED_STAGES)) return 1;
+        }
     }
     qs->stage_done[bit >> 3] |= (u8)(1u << (bit & 7));
     /* the current stage (GetStage) only moves up: MQ101 sets 14 after 15 and its "GetStage >= 15" packages keep
@@ -1015,9 +1051,12 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     u32 n = base ? osk_script_attach_reference(vm, qs->bind, form, base) : osk_script_attach_bound(vm, qs->bind, form);
     /* a placed ref first touched (trigger, activation, property) while its cell is loaded: its scripts get the OnLoad
      * the cell load would have sent (trigger scripts cache their quest there), queued before the touching event */
-    if (n > 0 && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, form) && osk_q_ref_loaded(qs, form) &&
-        !osk_quest_ref_disabled(qs, form))
-        osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_onload, NULL, 0);
+    if (n > 0 && osk_q_refl(qs, form) && osk_q_ref_loaded(qs, form)) {
+        /* T-QUEST2: + OnCellLoad (puzzle pieces set their state there; disabled refs get it too, not OnLoad) */
+        if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, form))
+            osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_onload, NULL, 0);
+        if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oncellload, NULL, 0);
+    }
     return n > 0;
 }
 
@@ -1187,6 +1226,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     if (r.bad || r.pos + vm_bytes > size) return OSK_ERR_FORMAT;
     /* script instances of running quests come back from the VM blob */
     for (u32 i = 0; i < qs->nquest; i++) if (qs->qstate[i].flags & QS_STARTED) qs->qstate[i].flags |= QS_ATTACHED;
+    osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers restore against the saved clock */
     return osk_script_load(qs->vm, r.p + r.pos, vm_bytes);
 }
 

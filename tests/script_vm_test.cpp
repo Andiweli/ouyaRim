@@ -186,6 +186,14 @@ static std::vector<Obj> make_scripts() {
             d.fns.push_back(f);
         }
         {
+            Fn f;  // strcat of two values that both need converting (two temporary strings)
+            f.name = "StrNums";
+            f.locals = {{"String", "::s"}, {"Bool", "::b"}, {"Int", "::temp_i"}};
+            f.code = {op(STRCAT, {I("::s"), N(7), N(8)}), op(CMP_EQ, {I("::b"), I("::s"), S("78")}),
+                      op(CAST, {I("::temp_i"), I("::b")}), report(I("::temp_i"))};
+            d.fns.push_back(f);
+        }
+        {
             Fn f;
             f.name = "OnUpdate";
             f.code = {op(IADD, {I("total"), I("total"), N(1000)})};
@@ -554,6 +562,20 @@ static void test_gc(Env &e) {
     CHECK(st.gc_runs > 0);
     bool all = true;
     for (auto &s : e.sreports) all = all && s == "aB7";
+    CHECK(all);
+    // STRCAT whose operands both convert: when the table fills up while converting the second operand, the GC runs
+    // and must not free (or hand out again) the first operand's text before it is copied
+    e.reports.clear();
+    u32 gc0 = st.gc_runs;
+    for (int i = 0; i < 600; i++) {
+        osk_script_call(e.vm, in, nm(e, "StrNums"), nullptr, 0);
+        osk_script_run(e.vm, 0, 0, 0);
+    }
+    osk_script_stats(e.vm, &st);
+    CHECK(e.reports.size() == 600);
+    CHECK(st.gc_runs > gc0);
+    all = true;
+    for (s32 r : e.reports) all = all && r == 1;
     CHECK(all);
 }
 

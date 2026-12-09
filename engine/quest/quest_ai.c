@@ -440,6 +440,34 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     }
 }
 
+/* T-QUEST2: next point of a logical walk inside one space: the navmesh waypoints from the game's path function when it
+ * has one (roads: the trigger volumes on them see the walker), else the goal itself (straight line, as before). */
+static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, f32 tgt[3]) {
+    memcpy(tgt, a->goal, 12);
+    if (!qs->wf.path) return;
+    u32 space = a->goal_world ? a->goal_world : a->goal_cell;
+    if (a->wp_space != space || fabsf(a->wp_goal[0] - a->goal[0]) > 64.f || fabsf(a->wp_goal[1] - a->goal[1]) > 64.f) {
+        a->nwp = a->iwp = 0;
+        a->wp_none = 0;
+        a->wp_space = space;
+        memcpy(a->wp_goal, a->goal, 12);
+    }
+    if (a->wp_none) return;
+    if (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) > 2048.f) a->nwp = a->iwp = 0; /* moved away (MoveTo): replan */
+    while (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) <= (step > 24.f ? step : 24.f)) a->iwp++;
+    if (a->iwp >= a->nwp) {
+        if (a->nwp && a->nwp < OSK_Q_AI_WP) return; /* complete path walked: the goal is next */
+        u32 n = qs->wf.path(qs->wf.user, a->ref, cur->pos, a->goal, a->goal_world, a->goal_world ? 0 : a->goal_cell, a->wp, OSK_Q_AI_WP);
+        qs->ai_st.path_queries++;
+        a->iwp = 0;
+        a->nwp = (u8)(n > OSK_Q_AI_WP ? OSK_Q_AI_WP : n);
+        if (!a->nwp) { a->wp_none = 1; return; }
+        while (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) <= 24.f) a->iwp++;
+        if (a->iwp >= a->nwp) return;
+    }
+    memcpy(tgt, a->wp[a->iwp], 12);
+}
+
 /* Moves `a` towards its goal (logically, unless the game reports it live). Returns 1 when within radius. */
 static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     Spot cur;
@@ -455,10 +483,10 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
     if (here && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
-    /* logical movement: straight line at package speed, doors between spaces */
+    /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
     f32 tgt[3];
     const OskRecDoor *door = NULL;
-    if (here) memcpy(tgt, a->goal, 12);
+    if (here) path_target(qs, a, &cur, kSpeed[a->speed & 3] * dt, tgt);
     else {
         door = door_toward(qs, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell, NULL);
         if (!door) { /* no route: appear there once the trip time is over */
@@ -1184,6 +1212,38 @@ void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
     for (int k = 0; k < 3; k++) qs->tethers[i].off[k] = cp[k] - hp[k];
     qs->tethers[i].h0 = qs->tethers[i].heading = hh;
     memcpy(qs->tethers[i].last, hp, 12);
+    qs->tethers[i].trail_n = qs->tethers[i].trail_head = 0;
+}
+/* T-QUEST2: a rider must sit on its vehicle. Skyrim seats them on the cart's furniture markers, which the engine
+ * does not have: MQ101 moves three of the second cart's prisoners to Ralof's marker on the first cart and then
+ * SetVehicle()s them to the second, so they all shared one point 800 units away from it (one body stacked three times,
+ * half under the road). A rider more than SEAT_FAR from its vehicle, or within SEAT_NEAR of another rider of it,
+ * takes the first free seat slot of the vehicle (vehicle frame: x right, y forward) and faces the cart's centre line.
+ * A seat height outside -16..64 of the vehicle's origin (an actor caught mid-walk on the slope) becomes 0. */
+#define SEAT_FAR 400.f
+#define SEAT_NEAR 40.f
+static const f32 SEAT_SLOTS[][2] = {{-70, -40}, {70, -40}, {-70, -140}, {70, -140}, {-70, -240}, {70, -240}, {0, -300}};
+static int seat_taken(const OskQuestSys *qs, u32 self, const f32 off[3], f32 near_) {
+    for (u32 j = 0; j < qs->nriders; j++) {
+        if (j == self || qs->riders[j].vehicle != qs->riders[self].vehicle) continue;
+        f32 dx = qs->riders[j].off[0] - off[0], dy = qs->riders[j].off[1] - off[1];
+        if (dx * dx + dy * dy < near_ * near_) return 1;
+    }
+    return 0;
+}
+static void seat_rider(OskQuestSys *qs, u32 i, f32 vh) {
+    f32 *off = qs->riders[i].off;
+    if (off[2] < -16.f || off[2] > 64.f) off[2] = 0.f; /* a seat is on the cart bed, not under it (MQ101 drivers: -150) */
+    if (off[0] * off[0] + off[1] * off[1] <= SEAT_FAR * SEAT_FAR && !seat_taken(qs, i, off, SEAT_NEAR)) return;
+    f32 c = cosf(vh), s = sinf(vh);
+    for (u32 k = 0; k < sizeof SEAT_SLOTS / sizeof SEAT_SLOTS[0]; k++) {
+        f32 lx = SEAT_SLOTS[k][0], ly = SEAT_SLOTS[k][1];
+        f32 o[3] = {lx * c + ly * s, -lx * s + ly * c, 0.f}; /* Skyrim heading: 0 = +Y, clockwise */
+        if (seat_taken(qs, i, o, 60.f)) continue;
+        memcpy(off, o, 12);
+        qs->riders[i].rh0 = vh + (lx < 0.f ? 1.5707963f : lx > 0.f ? -1.5707963f : 0.f);
+        return;
+    }
 }
 void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle) {
     if (getenv("OSK_VEH_TRACE")) OSK_LOGI("VEH set %08x -> %08x", (unsigned)rider, (unsigned)vehicle);
@@ -1202,11 +1262,47 @@ void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle) {
     qs->riders[i].vehicle = vehicle;
     for (int k = 0; k < 3; k++) qs->riders[i].off[k] = rp[k] - vp[k];
     qs->riders[i].h0 = vh;
+    qs->riders[i].rh0 = rh;
+    if (rider != OSK_PLAYER_REF) seat_rider(qs, i, vh);
+    if (getenv("OSK_VEH_TRACE"))
+        OSK_LOGI("VEH %08x on %08x seat offset (%.0f %.0f %.0f) heading %.2f", (unsigned)rider, (unsigned)vehicle,
+                 (double)qs->riders[i].off[0], (double)qs->riders[i].off[1], (double)qs->riders[i].off[2], (double)qs->riders[i].rh0);
     if (rider == OSK_PLAYER_REF) { qs->player_vehicle = vehicle; memcpy(qs->player_vehicle_pos, rp, 12); }
 }
 static int is_rider(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; i < qs->nriders; i++) if (qs->riders[i].rider == ref) return 1;
     return 0;
+}
+/* T-QUEST2: the cart rolls where its horse walked. Its height was the horse's height plus the tether offset, so on
+ * the Helgen road (down a slope of about 1 in 3) the cart, its riders and the player sank 100-230 units under the
+ * road 400 units behind the horse. The horse's path is kept as a ring of points; the cart takes the height of the
+ * path point as far back as the cart is from the horse (its xy still follows the rotated tether offset). */
+static void trail_push(u32 *n, u32 *head, f32 (*trail)[3], const f32 p[3]) {
+    if (*n) {
+        const f32 *l = trail[(*head + OSK_Q_TRAIL - 1) % OSK_Q_TRAIL];
+        f32 dx = p[0] - l[0], dy = p[1] - l[1];
+        if (dx * dx + dy * dy < 16.f * 16.f) return;
+    }
+    memcpy(trail[*head], p, 12);
+    *head = (*head + 1) % OSK_Q_TRAIL;
+    if (*n < OSK_Q_TRAIL) (*n)++;
+}
+static int trail_z(u32 n, u32 head, const f32 (*trail)[3], f32 dist, f32 *z) {
+    if (n < 2) return 0;
+    f32 acc = 0.f;
+    const f32 *b = trail[(head + OSK_Q_TRAIL - 1) % OSK_Q_TRAIL];
+    for (u32 k = 1; k < n; k++) {
+        const f32 *a = trail[(head + OSK_Q_TRAIL - 1 - k) % OSK_Q_TRAIL];
+        f32 dx = a[0] - b[0], dy = a[1] - b[1], seg = sqrtf(dx * dx + dy * dy);
+        if (acc + seg >= dist) {
+            f32 t = seg > 0.f ? (dist - acc) / seg : 0.f;
+            *z = b[2] + (a[2] - b[2]) * t;
+            return 1;
+        }
+        acc += seg;
+        b = a;
+    }
+    return 0; /* path shorter than the tether: keep the offset height */
 }
 static void vehicles_update(OskQuestSys *qs) {
     for (u32 i = 0; i < qs->ntethers; i++) { /* the cart trails its horse, turning with it */
@@ -1217,6 +1313,10 @@ static void vehicles_update(OskQuestSys *qs) {
         if (dx * dx + dy * dy > 4.f) { qs->tethers[i].heading = atan2f(dx, dy); memcpy(qs->tethers[i].last, hp, 12); }
         rot_off(qs->tethers[i].off, qs->tethers[i].heading - qs->tethers[i].h0, o);
         f32 cp[3] = {hp[0] + o[0], hp[1] + o[1], hp[2] + o[2]};
+        trail_push(&qs->tethers[i].trail_n, &qs->tethers[i].trail_head, qs->tethers[i].trail, hp);
+        f32 tz;
+        if (trail_z(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, sqrtf(o[0] * o[0] + o[1] * o[1]), &tz))
+            cp[2] = tz + qs->tethers[i].off[2];
         set_logical(qs, qs->tethers[i].cart, cp, hw, hc);
     }
     for (u32 i = 0; i < qs->nriders; i++) { /* riders sit where their seat is */
@@ -1226,8 +1326,20 @@ static void vehicles_update(OskQuestSys *qs) {
         rot_off(qs->riders[i].off, vh - qs->riders[i].h0, o);
         f32 rp[3] = {vp[0] + o[0], vp[1] + o[1], vp[2] + o[2]};
         if (qs->riders[i].rider == OSK_PLAYER_REF) memcpy(qs->player_vehicle_pos, rp, 12);
-        else set_logical(qs, qs->riders[i].rider, rp, vw, vc);
+        else {
+            set_logical(qs, qs->riders[i].rider, rp, vw, vc);
+            RefState *r = osk_q_ref(qs, qs->riders[i].rider, 0);
+            if (r) r->rot[2] = qs->riders[i].rh0 + (vh - qs->riders[i].h0); /* T-QUEST2: seat heading turns with the cart */
+        }
     }
+}
+/* T-QUEST2: an NPC riding a vehicle (Actor.SetVehicle): its seat position and heading, which follow the vehicle */
+int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading) {
+    if (ref == OSK_PLAYER_REF || !is_rider(qs, ref)) return 0;
+    f32 rot[3];
+    if (!osk_quest_ref_moved(qs, ref, pos, rot, NULL, NULL)) return 0;
+    if (heading) *heading = rot[2];
+    return 1;
 }
 int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]) {
     if (!qs->player_vehicle) return 0;
@@ -1235,9 +1347,52 @@ int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]) {
     return 1;
 }
 
+/* T-QUEST2: the interior the player enters loads with its scripted references: their own scripts get OnCellLoad /
+ * OnLoad / OnCellAttach (puzzle rings take their start position there and the keyhole counts the solved ones;
+ * HallofStoriesDiskScript). Scripts attach on demand otherwise, so this pass walks the bindings (sorted by form) for
+ * placed REFRs in that cell: CELL_PASS_FORMS forms and at most CELL_PASS_SENDS refs per update (T-QSPIKE: no spike
+ * on entering a big interior). Exteriors: refs are attached when touched (osk_quest_vm_attach_on_demand). */
+#define CELL_PASS_FORMS 1024
+#define CELL_PASS_SENDS 6
+static void cell_pass_step(OskQuestSys *qs) {
+    if (qs->player_cell != qs->cl_cell) {
+        qs->cl_cell = qs->player_cell;
+        qs->cl_next = 0;
+        qs->cl_active = qs->player_cell && qs->bind && qs->t.refl;
+    }
+    if (!qs->cl_active) return;
+    const OskScrBindHeader *h = (const OskScrBindHeader *)qs->bind;
+    const OskScrBindForm *f = (const OskScrBindForm *)((const u8 *)h + h->form_off);
+    u32 end = qs->cl_next + CELL_PASS_FORMS < h->form_count ? qs->cl_next + CELL_PASS_FORMS : h->form_count, sent = 0;
+    for (; qs->cl_next < end && sent < CELL_PASS_SENDS; qs->cl_next++) {
+        const OskScrBindForm *b = &f[qs->cl_next];
+        if (b->kind != OSK_SCR_BK_REFR) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, b->form_id);
+        if (!l || l->cell != qs->cl_cell) continue;
+        const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + b->attach_off);
+        int own = 0;
+        for (u32 k = 0; k < b->attach_count && !own; k++) own = at[k].alias == 0;
+        if (!own) continue;
+        RefState *r = osk_q_ref(qs, b->form_id, 0);
+        int fresh = !r || !(r->flags & (1u << 31));
+        /* a fresh attach already queues OnLoad + OnCellLoad (osk_quest_vm_attach_on_demand) */
+        if (fresh) { if (!osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, b->form_id, 0)) continue; }
+        else {
+            OskScriptValue self = osk_script_obj(b->form_id, 0);
+            if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellload, NULL, 0);
+            if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, b->form_id)) osk_script_send_event(qs->vm, self, qs->n_onload, NULL, 0);
+        }
+        if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(b->form_id, 0), qs->n_oncellattach, NULL, 0);
+        qs->ai_st.cell_load_refs++;
+        sent++;
+    }
+    if (qs->cl_next >= h->form_count) qs->cl_active = 0;
+}
+
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
+    cell_pass_step(qs);
     if (qs->t.pkai) {
         u64 ts = osk_time_us();
         int ran = 1;
@@ -1499,7 +1654,7 @@ void osk_quest_race_menu_done(OskQuestSys *qs) { qs->race_menu_open = 0; }
 void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out) { *out = qs->ai_st; }
 
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it. */
-static void ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc) {
+void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc) {
     if (!ref || name == OSK_SCR_NONE) return;
     if (ref != OSK_PLAYER_REF) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
     osk_script_send_event(qs->vm, osk_script_obj(ref, 0), name, args, argc);
@@ -1521,7 +1676,7 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     a[2] = osk_script_obj(0, 0);
     for (int i = 3; i < 7; i++) a[i].type = OSK_SCR_T_BOOL;
     qs->ai_st.hits++;
-    ref_event(qs, victim, qs->n_onhit, a, 7);
+    osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
 }
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state) {
     u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, state != 0);
@@ -1531,7 +1686,7 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
     a[0] = osk_script_obj(target, 0);
     a[1].type = OSK_SCR_T_INT;
     a[1].v.i = state;
-    ref_event(qs, actor, qs->n_oncombatstatechanged, a, 2);
+    osk_q_ref_event(qs, actor, qs->n_oncombatstatechanged, a, 2);
 }
 
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {

@@ -25,6 +25,9 @@ typedef struct OskReplayConfig {
                                 objectives, uses doors, fights hostiles); 0 = player stays at (0,0,0) as before */
     u32 start_ref;           /* bot start (0: MQ101 -> the prisoner cart, else RiverwoodStartMarker) */
     u32 then[4], nthen;      /* --then: when the quest ends, keep going and measure these next (MQ101 -> MQ102A -> MQ102) */
+    u32 walk_cap;            /* T-QUEST2: frames of bot travel that count as progress without a stage change */
+    const char *quest_edid;  /* T-QUEST2: --quest by editor id (resolved after init; overrides quest) */
+    const char *then_edid[4];/* --then by editor id (NULL = use then[i]) */
 } OskReplayConfig;
 
 typedef struct OskReplayResult {
@@ -46,6 +49,13 @@ typedef struct OskReplayResult {
     u32 alias_fill_us_max, dialogue_list_us_max;
     OskQuestAiStats ai;      /* T-QUEST */
     u32 bot_kills, bot_activations, bot_door_hops;
+    u32 quest;               /* T-QUEST2: the quest measured last (the end of a --then chain) */
+    u32 waits;               /* T-QUEST2: times the bot waited for a game-time script timer */
+    u32 waits_on;            /* T-QUEST2: times the target waited on another quest's stage (the player worked on that one) */
+    u32 dep_forced;          /* T-QUEST2: stages forced in a quest the target waited on */
+    u32 started;             /* T-QUEST2: the (last) target quest ran at some point */
+    u32 interacts;           /* T-QUEST2: stalls where the bot went to use a stage setter's reference */
+    u32 stages_forced_dep;   /* T-QUEST2: target stages after such a forcing ('F', counted as forced) */
 } OskReplayResult;
 
 typedef struct OskStormResult {
@@ -57,6 +67,9 @@ typedef struct OskStormResult {
 void osk_replay_default(OskReplayConfig *c);
 int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *r);
 int osk_replay_run(const OskReplayConfig *c, OskReplayResult *r);
+u32 osk_replay_find_quest(const OskQuestSys *qs, const char *edid); /* 0 = none */
+int osk_replay_setters(const char *data_root, const char *quest_edid); /* T-QUEST2 */
+int osk_replay_scene(const char *data_root, u32 scene); /* T-QUEST2 debug dump */
 int osk_replay_talk(const char *data_root, const char *npc_name, u32 steps);
 
 #endif

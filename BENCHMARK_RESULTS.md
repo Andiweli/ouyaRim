@@ -3962,3 +3962,253 @@ What to read:
 - `cpu_ms`, `sort_prep_us`, `sort_us`, `draw_us`, `actors_ms` / `actor_update_us`;
 - `par_helper_chunks` / `par_wait_us` (should be > 0 / small);
 - 33 ms frames in the `gfx_gpu_timing=99999` runs.
+
+## 2026-12-09 — T-QUEST2: natural quest progression beyond MQ101 (HOST + EMULATOR + PREDICTED; no hardware)
+
+Branch t3/quest-natural-progression (base main 323cea4; rebased onto main 3ebabb5 before the intro work, the chain
+re-checked after it: same counts). Data: `~/OpenSK-Vita-data-helgen` (read only). "Before" = the
+base binary (main 323cea4) on the same data and the same quest list. The replay bot (`osk-quest-replay`) acts like a
+player (walks, talks, picks dialogue answers, takes items, activates, stands in trigger volumes, waits game time). It
+never sets a stage itself. A stage it cannot reach after 240 stalled frames is forced and counted.
+Counts: `natural` (no forcing involved) / `d` (set by a dialogue answer the bot chose) / `forced`.
+
+**Root causes found and fixed (engine; one bullet each = cause → fix).**
+- Game-time timers did nothing (RegisterForSingleUpdateGameTime / RegisterForUpdateGameTime / Unregister unbound in
+  30 quests) → script VM game-time timers driven by the quest clock (OnUpdateGameTime), saved in a new `TIMG` save
+  section; `osk_quest_wait` (the player waits / sleeps).
+- Quest blocking dialogue branches (DLBR flag 0x2: Hadvar/Ralof follow-ups, MQ102 Alvor/Gerdur, MS13 Lucan) never
+  opened: the greeting always won → `osk_dialogue_begin` picks a valid blocking branch first (719 in Skyrim.esm).
+- Interior cell load events were missing: scripted refs in an interior the player enters (MS13 Bleak Falls Barrow
+  triggers, claw doors) never got OnCellLoad / OnLoad → time-sliced cell-load pass (1024 forms / 6 events per update);
+  OnCellLoad also on on-demand attach.
+- Item events: picking up an item only sent the story-manager AIPL event → `osk_quest_item_taken`: OnContainerChanged
+  to the ref and its aliases, OnItemRemoved to the container, OnItemAdded to player aliases with an inventory filter
+  (MS13 golden claw, MQ103 Dragonstone, Favor104 / Favor017 items). The app's pick-up and transfer paths call it.
+- Location events: the player's OnLocationChange was never sent; IsInLocation unbound; GetInCurrentLoc /
+  GetCurrentLocation used the editor location for NPCs that walked → OnLocationChange to the player's (alias) scripts,
+  IsInLocation, an optional `location` world fn (app: soundscape cell table).
+- Combat queries: IsInCombat / GetCombatState / HasLOS unbound → bound (HasLOS is an approximation: same space and
+  within 4096 units, no geometry).
+- Escorts and walkers cut straight across the map and missed the trigger volumes on the road (MQ102A chatter) → an
+  optional navmesh `path` world fn for the quest AI's logical walkers (the replay supplies one, `bench/script/navpath.c`;
+  the app does not: loaded actors already walk on the navmesh).
+- Smaller fixes found while tracing MQ102A / MQ103 (see INTERFACES.md):
+  - SetStage on a stopped run-once quest that already ran (MQ101 900, set by MQ102);
+  - objective target doors (`OskQuestTarget.door`);
+  - RelationshipRank and GetEditorLocation in conditions.
+
+**Measurement 1: target quests, HOST (standalone runs, 400,000-frame cap; natural+d / forced, c = completed).**
+
+| Quest | Before | After | Remaining forced stages (cause) |
+|---|---|---|---|
+| MQ101 | 82 / 0 (c1) | 89 / 0 (c1) | — |
+| MQ102A | 6 / 11 (c1) | 8+3d / **0** (c0) | — (completion is set only on MQ102's quickstart path; the natural path ends at 200 without the flag) |
+| MQ102 | 5 / 16 (c1) | 2+4d / **0** (c1) | — |
+| MQ103 | 3 / 7 (c1) | 7 / 3 (c1) | standalone only: 8 / 100 / 180 are set by MQ102's fragments, which never ran. **0 forced in the chain** (below) |
+| MS13 | 1 / 15 (c1) | 3+2d / **0** (c1) | — (stage 50, the claw door puzzle, is skipped: the bot walks past it, no collision) |
+| MS14 | 2 / 16 (c1) | 2+4d / 10 (c1) | kills of specific vampires (25, 90, 120: combat), 2 timers after those, activate 95 / trigger 97 in the lair, dialogue 20 / 100 |
+| MS11 | 4 / 16 (c1) | 4+7d / 9 (c1) | Windhelm night triggers 50 / 60, item 70, dialogue 76–90, kill Calixto 150 (combat), 105 / 200 |
+| Favor104 | 2 / 3 (c1) | 2 / 3 (c1) | stage 0 → 10: the quest-giver's topic needs the story-manager start (dialogue) |
+| Favor017 | 2 / 2 (c0) | 2 / 2 (c0) | same (dialogue at stage 0 and 10) |
+| FavorJobsBeggars | 0 / 0 | 0 / 0 | has no stages (a dialogue-only favour quest) |
+| FreeformRiverwood01 | 1 / 5 (c0) | 1 / 5 (c0) | stages 5 / 107 have no static setter; dialogue 110 / 120; timer / death 200 |
+
+**Chain MQ101 → MQ102A → MQ102 → MQ103 (HOST, one world state, 600,000-frame cap).**
+
+| Quest | Before (natural / forced) | After (natural+d / forced) |
+|---|---|---|
+| MQ101 | 82 / 0 (c1) | 89 / 0 (c1) |
+| MQ102A | 4 / 9 (c1) | 11+4d / **0** (c0, see above) |
+| MQ102 | 3 / 5 (c1) | 9+7d / **0** (c1) |
+| MQ103 | 4 / 6 (c1) | 9+5d / **0** (c1; stage 100 has no setter and is skipped) |
+
+Targets: MQ102A, MQ102, MQ103 (chain) and MS13 reach 0 forced. MS14 and MS11 do not; what blocks them:
+- kills of named enemies: the replay's combat is abstract, so these need real player combat;
+- night-time triggers and a lair activator that the bot does not find before the stall timer;
+- dialogue whose conditions depend on those stages.
+**Needs real player skill (not expected to be natural in the bot):** combat kills of named targets (MS14 25 / 90 / 120,
+MS11 150, MQ105 shout targets 82–90 via OnMagicEffectApply), Shout demonstrations (MQ105 30 / 80), the MS13 claw
+door puzzle (50, skipped).
+
+**Measurement 2: census, HOST.** `bench/script/quest_census.py` (new) runs every startable quest whose EDID starts with
+MQ, MS, DA, Favor, Freeform, CR, BQ, MGR, TGR or DBSideContract: 310 quests, 150,000-frame cap, 6 parallel jobs,
+about 1 minute. Same list and settings for both builds.
+
+| family | quests | completed before → after | completed with nothing forced before → after | forced stages before → after |
+|---|---|---|---|---|
+| MQ | 45 | 20 → 19 | 1 → 3 | 227 → 146 |
+| MS | 41 | 17 → 18 | 0 → 4 | 234 → 91 |
+| DA | 48 | 21 → 22 | 0 → 1 | 268 → 160 |
+| Favor | 26 | 11 → 11 | 0 → 0 | 87 → 94 |
+| Freeform | 79 | 30 → 30 | 1 → 6 | 239 → 147 |
+| CR | 20 | 13 → 13 | 0 → 0 | 51 → 55 |
+| BQ | 4 | 0 → 0 | 0 → 0 | 12 → 0 |
+| MGR | 26 | 22 → 22 | 0 → 2 | 86 → 66 |
+| TGR | 9 | 7 → 7 | 0 → 0 | 56 → 56 |
+| DBSideContract | 12 | 12 → 12 | 0 → 0 | 48 → 48 |
+| **all** | 310 | **153 → 154** | **2 → 16** | **1308 → 863** |
+
+- Started: all 310 after (a quest counts as started when it ran any stage; 17 monitor quests run their startup stage
+  and stop within 10 frames). Dialogue-chosen stages: 18 → 316.
+- Completed with nothing forced (after): DA14Start, FreeformHeartwoodMill, FreeformIvarstead01, FreeformIvarstead02,
+  FreeformRiften03, FreeformStonehillsA, FreeformWinterholdCollegeA, MGRAppOnmund01, MGRArniel02, MQ101, MQ102,
+  MQ201RecoverGearMISC, MS04, MS07, MS12, MS13.
+- 138 quests force fewer stages, 17 force more. Changes in completion:
+  - now complete: DA10, MGRAppJzargo01, MQ201, MS08;
+  - no longer complete: MQ102A (see above), MQ102B and MGR10 (now stop without completing; MGR10 with nothing forced).
+- Known regressions (documented in docs/quest/README.md):
+  - MQ105 14 → 28 forced: the remote talk to Arngeir now takes his blocking branch, and the Einarth teaching scene
+    (0002F5BE) does not start. Base reached it through a forced stage 55. Root cause not found in this task.
+  - MQ104 6 → 17: 14 of the 17 follow a dependency force of MQ103 stages (MQ104 standalone starts without MQ103 done).
+    Before, these were counted as natural. Only 3 are forced outright.
+  - BQ01–04 (12 → 0 forced): they now stop at once. BQScript.PlayerChangedLocation (OnLocationChange, newly sent)
+    stops the quest when the player is not in Alias_Location, and the replay starts radiant bounty quests without the
+    story-manager event that fills it. This is the game's own logic.
+
+**First blocking cause (after; the setter kinds of the first forced stage of each quest that forces):**
+
+| first blocking cause | quests | forced stages in them | examples |
+|---|---|---|---|
+| dialogue | 124 | 400 | DA01FIN 10, DA03 60, DA03Start 5, DA05_dunBloatedMansGrottoQST 40 |
+| script function | 30 | 107 | CR01 10, CR02 10, CR03 10, CR04 10 |
+| no static setter (quickstart / dynamic stage) | 24 | 74 | DA02KillObj 50, DA08 1, DA09 1, DA15WabbajackQST 20 |
+| stage (another quest's fragment) | 22 | 89 | CRTwinsPostQuest 1, DA10HauntingController 10, DA11IntroScene 15, DA15Return 10 |
+| item | 7 | 30 | DA02 1, DA04 30, FreeformMerryfairFarm 30, FreeformRiften14 40 |
+| a quest it waits on stalled | 7 | 31 | DA07FIN 40, DA16SkullHandler 170, FreeformRiften20 25, MQ104 8 |
+| trigger | 7 | 34 | DA07MuseumScenes 10, MQ304 180, MS01IntroWorldScene 10, MS02EscapeMadanachEnding 7 |
+| activate | 5 | 16 | DA16 170, FreeformOldHroldanB 5, MS05_dunDeadMensRespiteQST 110, TGRBE 50 |
+| scene | 4 | 13 | DA01 85, DA05 20, DA07intro 200, MQ306 100 |
+| dialogue + stage | 4 | 32 | DA01Intro 10, MQ105 50, MQ202 180, MQ301 40 |
+| death | 2 | 9 | DA10 70, MS08 199 |
+| other mixes (item / location / combat / timer / scene + stage) | 13 | 30 | MQ204 110 (combat), MQ205 100 (timer), MQ102B 55 (location) |
+
+Dialogue is still the main blocker: mostly quest-giver topics that need the story-manager start or a stage/variable
+set elsewhere, and long conversations that the bot holds remotely without walking to the speaker.
+
+**Top unbound Papyrus natives by quest impact (after; quests whose run hit the native / of them not completed or
+forced):** GetActorOwner 33/27, GetFactionOwner 33/27, EquipItem 23/22, SetEssential 22/20, RemoveAllItems 22/21,
+SetOutfit 20/18, IncrementStat 20/16, GetCrimeFaction 18/18, IsUnique 17/16, GetLevel 16/15,
+SetNotShowOnStealthMeter 13/12, TeachWord 13/12.
+Hit by every run (start-game quests): GetActorValuePercentage, HasSpell, OpenUserLog, RegisterForSleep,
+RegisterForTrackedStatsEvent, FormList.AddForm / HasForm, GetPlayersLastRiddenHorse, ClearDestruction,
+GetEditorLocation, SetDestroyed, SetMotionType, SetNoFavorAllowed.
+Fixed in this task: RegisterFor(Single)UpdateGameTime / UnregisterForUpdateGameTime (30 quests before), the inventory
+event filters (Add / Remove / RemoveAll on ObjectReference and ReferenceAlias), IsInLocation, IsInCombat,
+GetCombatState, HasLOS. None of the remaining top natives decides a stage on its own: they are presentation /
+bookkeeping calls next to the real blocker.
+
+**Measurement 3: quest CPU, HOST (µs per frame).**
+- Method: sequential runs, non-verbose, 3 per quest, base and new alternating; load average about 12 (other agents).
+- As in T-QSPIKE, the main figure is the minimum per frame over the 3 runs (noise only adds time).
+- Frame µs = the replay frame minus the replay's own navmesh queries (HOST tool work, `g_hook_us`).
+
+| Quest | Before: per-frame min avg / p99 / max | After: single runs avg / p99 | After: per-frame min avg / p99 / max |
+|---|---|---|---|
+| MQ101 | 20.0 / 49 / 457 | 8.8–9.7 / 35–41 | 7.9 / 29 / 475 |
+| MQ102A | 6.6 / 24 / 523 | 6.7–7.0 / 28–31 | 6.2 / 25 / 1,058 |
+| MQ102 | 6.6 / 35 / 295 | 8.1–8.8 / 35–42 | 7.5 / 33 / 806 |
+| MQ103 | 15.2 / 44 / 235 | 7.4–8.0 / 34–38 | 6.6 / 29 / 861 |
+| MS13 | 15.3 / 47 / 238 | 6.6–7.1 / 33–35 | 6.2 / 29 / 787 |
+| MS14 | 11.7 / 39 / 273 | 6.4–6.5 / 31–32 | 5.6 / 25 / 815 |
+| MS11 | 14.3 / 44 / 618 | 6.7–6.9 / 31–33 | 5.9 / 24 / 818 |
+| Favor104 | 32.1 / 79 / 242 | 7.4–7.7 / 35–38 | 6.5 / 28 / 746 |
+| Favor017 | 37.6 / 111 / 217 | 7.7–7.8 / 36–39 | 6.7 / 30 / 787 |
+| FavorJobsBeggars | 44.7 / 149 / 212 | 72.9–87.5 / 581–721 | 69.5 / 580 / 881 |
+| FreeformRiverwood01 | 27.4 / 71 / 211 | 21.0–23.0 / 111–423 | 20.0 / 92 / 837 |
+| DBSideContract04 | 29.6 / 78 / 211 | 8.1–8.5 / 40 | 7.3 / 34 / 861 |
+| MQ301 | 7.9 / 36 / 1,541 | 6.5–6.7 / 29–31 | 5.7 / 23 / 863 |
+| MQ302 | 8.3 / 27 / 1,591 | 9.1–9.2 / 32–33 | 8.0 / 25 / 1,538 |
+| MQ105 | 7.3 / 24 / 795 | 6.3–6.6 / 26–29 | 5.7 / 22 / 829 |
+| Chain (4 quests) | 16.6 / 44 / 457 | 7.4–7.6 / 29–31 | 6.6 / 23 / 564 |
+
+- No frame over 2 ms in the per-frame minimum, for any quest. Worst: MQ302 1,538 µs (1,591 before, same frame).
+- The new 750–1,060 µs maximum is in frames 0–4 of every quest. The replay now sends the player's start location, and
+  the CLOC event starts WIChangeLocation01 / 02 / 03 / 04 / 08 and CRHoldExpansion (7 deferred starts per run). They
+  start as T-QSPIKE deferred starts (longest slice 501–531 µs, at most 9 updates each), so the slicing still works. The app already sends CLOC when the
+  player changes location.
+- Single runs still show 1–3 quest updates over 2 ms at random frames and in random parts (scenes / AI / scripts),
+  as base does under this load. They are not in the per-frame minimum.
+- Navmesh queries (replay only): an unreachable goal flooded its whole navmesh component in A* (up to 124k
+  triangles, ~8 ms per query). Connected components are now labelled at init, and those queries fail without a
+  search: MQ101 1.45 M → 99 k expansions, same paths.
+- FavorJobsBeggars' higher average (no stages: the bot keeps looking for a speaker every stall) is replay bot work
+  inside the frame, not engine quest code.
+
+**PREDICTED HARDWARE.** Not measured. Assuming the Vita CPU is 5–8× slower than HOST:
+- frames 0–4 after a location change: ~0.5 ms is the wall-clock start slice (it stays 0.4–0.5 ms on Vita) and
+  ~0.3–0.5 ms the rest (×5–8 → 1.5–4 ms), so 2–4.5 ms for a few frames after a CLOC that starts several quests;
+- steady state: quest code avg 6–9 µs HOST → ~30–70 µs on Vita.
+- The cell-load pass is bounded to 1024 bindings and 6 events per update. On-demand attaches can load a class
+  payload synchronously, the existing "first use" hitch noted in docs/quest/README.md.
+- What to watch on hardware: the app's `quest: updates N avg X us peak P us, over 1 ms N, over 2 ms N` shutdown line.
+
+**Measurement 4: EMULATOR (correctness only; Vita3K speed is not a measurement).**
+- Setup:
+  - New Game with `intro.txt` = 540 s (the app plays the intro itself);
+  - data: the helgen paks through a new ux0 folder `ux0:data/opensk_quest2/` (symlinks) and a `data_root.txt`;
+  - `scripts/vita3k_run.sh`, muted;
+  - window shots at fixed seconds.
+- run1 (branch before the intro fixes, base 323cea4):
+  - MQ101 0 → 160 in 519 s (stage 15 cart ride, 25, 37, 70, 82, 90, 100, 140, 160);
+  - no app crash;
+  - 257 "hits player" combat lines (NPCs attacking the prisoners on the cart: defect 1 below).
+  - The runner's status reads "timeout", not pass: Vita3K's own `EXC_BAD_ACCESS ... write protected region was valid`
+    lines (its page-protection handling, the same lines on every run) match the crash regex.
+- run2 (rebased cb4450a: main's hostility fix and the ride directive / quest-walk fixes):
+  - MQ101 0 → 160 in 519 s (15 at 80 s, 25, 37, 70, 82, 90, 100, 130, 160);
+  - 0 "hits player" / "engages" lines;
+  - no app crash;
+  - shots (what the user sees):
+    - 60 s: a single head and shoulders sticking out of the road beside the cart (defect 3);
+    - 120 s: camera at road level, no cart drawn under the player (defect 4);
+    - 200 s: Helgen gate;
+    - 330 s: an NPC at point-blank range in front of the camera, in the courtyard scene;
+    - 450 s and 520 s: the burning debris is flat orange and the ground has hard-edged dark blotches (defect 8).
+- run3 (seat and cart-height fixes, 150 s: the cart ride only):
+  - MQ101 0 → 15;
+  - 0 "hits player" / "engages" lines;
+  - shots at 50, 60, 75 and 125 s:
+    - riders whole and above the road (Ralof, Lokir, Ulfric; four separate prisoners on the second cart);
+    - no head in the road;
+    - riders stand (defect 11), and no cart is drawn (defect 4).
+
+**Intro playback quality (lead request: "beyond glitchy" in Vita3K).**
+- Method:
+  - HOST: `osk-sim --new-game --race-accept 5 --frames 150000 --fast` with `OSK_ACTOR_QTRACE` / `OSK_VEH_TRACE`
+    (seat vs ground per rider, SetVehicle offsets) and the actor log's new walk / snap counters;
+  - EMULATOR: run1–run3 shots;
+  - missing data checked on HOST against the converted paks (same on both, so not Vita3K).
+- Defects, each with its cause and its fix or owner:
+
+| # | What the user sees | Cause | Fix / owner |
+|---|---|---|---|
+| 1 | NPCs attack the prisoners on the cart and everywhere | AIDT aggression >= 1 counted as hostile | main 80f6943 (lead): hostility only from an enemy faction reaction or Very Aggressive. run2: 0 hits, 0 engagements |
+| 2 | Cart riders walk on the road after the cart, snap back, jitter | riders got "go to" directives toward a moving seat, re-planned every frame | fixed: the ride directive (kind 2) puts a rider on its seat every frame, heading turning with the cart |
+| 3 | A head and shoulders stick out of the road; three prisoners in one body | MQ101 MoveTo's three of the second cart's prisoners to Ralof's marker on the first cart, then SetVehicle's them to the second cart (Skyrim seats them on cart furniture markers, which the engine lacks): one point 800 units from the cart, stacked; drivers attached mid-walk 130–150 units under the cart | fixed: a rider more than 400 units from its vehicle, or on another rider's seat, takes a free seat slot of the vehicle; seat heights outside -16..64 become 0 |
+| 4 | The cart is not drawn under the riders; it stays where it started | the world module draws refs at their cell placement; a quest-moved non-actor ref (TetherToHorse cart, MoveTo / TranslateTo props) has no drawn transform | OPEN, world / renderer owner: a per-ref transform override in the draw lists (the quest already exposes `osk_quest_ref_moved`). Out of this task (rendering code) |
+| 5 | Cart, riders and player sink 100–230 units into the road on the downhill to Helgen | the cart's height was the horse's height plus a fixed offset, 400 units ahead on a 1-in-3 slope | fixed: the cart takes the height of the horse's own path at the cart's distance (48-point trail). HOST: riders within ±35 units of the ground where it was probed (before: 75–230 under) |
+| 6 | NPCs freeze short of their marks (Ralof), or slide back and forth | quest walks restarted every frame (minimum radius 32 < arrival 48), and unreachable goals were re-planned forever | fixed: arrival hysteresis (+64) and, after 2 failed attempts, placement at the goal only while unseen. HOST 150k frames: walks 163,930 → 684–698; snaps 82–91, all unseen, 0 seen |
+| 7 | Alduin is not there | no dragon animation set in the data (13 sets; 2,476 placements without skeleton / clips) | data / anim converter owner |
+| 8 | Burning planks flat bright orange; hard dark blotches on Helgen ground; no fire or smoke | rendering (material / effect shaders, decals) | gfx owner (T-M3); compare on hardware first |
+| 9 | Stockade barricade missing; two textures missing | `stockadebarricade01.nif` skipped by the converter ("no static geometry"); textures 657a52ac0ed99cb9 and 3a4f8dabf6701fe5 in no pak (not FaceGen). Same on HOST, so not Vita3K | converter owner |
+| 10 | Prisoners keep their own clothes and gear; heads don't track speakers | unbound natives used by the intro: SetOutfit, EquipItem, UnequipItem, RemoveAllItems, SetHeadTracking, Add / RemoveDependentAnimatedObjectReference, Game.SetSittingRotation, ActorBase.GetRace | quest owner, follow-up |
+| 11 | Riders stand in the cart instead of sitting | no sitting clip for a rider (standing idle) | actor / anim owner, follow-up |
+
+- HOST intro after the fixes (150k frames, new game to MQ101 160):
+  - 0 hits, 0 engagements;
+  - walks 684, snaps 82 (all unseen);
+  - quest update peaks: three runs at load average 10–13 gave 2,788 / 4,401 / 1,517 µs (1, 3 and 0 updates over 2 ms);
+    the run before the seat / trail changes gave 1,878 µs. The two changes add one SetVehicle-time loop and a 48-point
+    walk per cart per frame. The peaks move between runs, so this is load noise, not the change; the replay per-frame
+    minimum method is not available for osk-sim.
+
+**Decision.**
+- Keep:
+  - the game-time timers, blocking branches, cell-load pass, item / location / combat events and natives;
+  - the replay player model (setter use, target-directed dialogue, waits).
+- Next:
+  - quest-giver dialogue at stage 0 (the story-manager start conditions);
+  - MQ105's Einarth scene start;
+  - walking to the speaker before long conversations (an attempt in this task regressed the chain and was reverted);
+  - FormList inventory filters;
+  - exterior cell-load events.
