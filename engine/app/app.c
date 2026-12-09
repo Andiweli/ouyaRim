@@ -1245,7 +1245,7 @@ static void quest_on_cast(u32 spell);                                /* T-QUEST5
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5: OnMagicEffectApply */
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
-static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
+static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
 static void quest_on_read_book(u32 form);                            /* T-QUEST6 */
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
@@ -1404,6 +1404,13 @@ static void combat_shutdown(void) {
     CB.ok = 0;
 }
 
+/* T-QUEST7: essential now: the record, ActorBase.SetEssential / SetInvulnerable by scripts, an essential quest alias */
+static void cb_essential(OskCombatant *c) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return;
+    int ess = (osk_quest_actor_protection(qs, c->ref_id) & (OSK_QACT_ESSENTIAL | OSK_QACT_INVULNERABLE)) != 0;
+    c->flags = ess ? c->flags | OSK_CBT_F_ESSENTIAL : c->flags & ~(u32)OSK_CBT_F_ESSENTIAL;
+}
 /* Stats of an NPC on first sight: NPC_ health (DNAM base + ACBS offset, race start health when 0), weapon = first ATTA
  * WEAP (else race unarmed damage), One-handed skill DNAM[0]; hostility comes from osk_quest_actor_hostile (below). */
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
@@ -1450,6 +1457,7 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
      * Without the quest system only Very Aggressive / Frenzied (bandits) start hostile. */
     if (have_n && n.ai[0] >= 2 && !osk_quest_app_sys()) c->flags |= OSK_CBT_F_HOSTILE;
     if (have_n && (n.acbs_flags & 0x2)) c->flags |= OSK_CBT_F_ESSENTIAL;
+    cb_essential(c);
     c->def.block_skill = have_n ? (f32)n.skill_values[3] : 0.f;
     osk_actors_armor(ref, &c->def.armor_rating, &c->def.armor_pieces); /* A1: worn outfit (NPCA ARMA -> ARMO) */
     return c;
@@ -1851,6 +1859,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             OskQuestSys *qs = osk_quest_app_sys();
             if (qs && osk_quest_actor_hostile_as(qs, c->ref_id, CB.caps[i].id)) c->flags |= OSK_CBT_F_HOSTILE;
         }
+        if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
+            OskQuestSys *qs = osk_quest_app_sys();
+            cb_essential(c);
+            if (qs && (c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 1.f) osk_quest_actor_bleedout(qs, c->ref_id);
+        }
         /* T-CHARS4: dragons spot the player from the air: 4096 units to start, 9000 to keep fighting [ASSUMED] */
         f32 eng = CB.cap_dragon[i] ? 4096.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam &&
@@ -2242,8 +2255,11 @@ static int q3_player_location(u32 *loc) {
         if (!here) continue;
         *loc = c->ext && c->ext->location ? c->ext->location
                                           : osk_soundscape_cell_location(DR.cur_world, gx, gy, DR.interior ? DR.interior_cell : 0);
+        /* T-QUEST7: exteriors beyond the soundscape slice (Kynesgrove for MQ106): records.osk 'XLOC' */
+        if (!*loc && !DR.interior) *loc = osk_quest_exterior_location(osk_quest_app_sys(), DR.cur_world, gx, gy);
         return 1;
     }
+    if (!DR.interior && (*loc = osk_quest_exterior_location(osk_quest_app_sys(), DR.cur_world, gx, gy)) != 0) return 1;
     return 0;
 }
 /* T-QUEST2: LCTN at an NPC's position (the soundscape cell table: XLCN of exterior and interior cells), so location
@@ -2308,12 +2324,14 @@ static int quest_shout_words(const u32 words[3]) {
  *   Whirlwind Sprint: a dash along the aim; Dragonrend: airborne dragons in the cone are forced to land and stay down;
  *   Clear Skies: the most likely clear weather of the region, released after the shout's duration.
  * Every shout also reaches quest-only conjured actors in front (MQ105's Greybeard phantoms) and Dragonrend reaches
- * dragons out of capsule range: their refs are returned for on_effect (OnMagicEffectApply). */
+ * dragons out of capsule range (T-QUEST7: Fire Breath too, close by: Paarthurnax on his word wall, MQ204): their refs
+ * are returned for on_effect (OnMagicEffectApply). */
 #define SHOUT_WHIRLWIND_SPRINT 0x0002F7BAu
 #define SHOUT_DRAGONREND 0x00044250u
 #define SHOUT_CLEAR_SKIES 0x0003CD34u
+#define SHOUT_FIRE_BREATH 0x0003F9EAu
 static struct { f32 sky_t; u32 sky_weather; } SH;
-static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap) {
+static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
     static const f32 sprint_s[3] = {0.30f, 0.50f, 0.75f};  /* ~7 / 12 / 18 m at 2400 u/s [ASSUMED distances] */
     static const f32 rend_s[3] = {15.f, 18.f, 22.f};       /* Dragonrend 1..3 MGEF durations */
     static const f32 sky_s[3] = {25.f, 40.f, 60.f};        /* Clear Skies 1..3 MGEF durations */
@@ -2324,19 +2342,20 @@ static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u3
     if (shout == SHOUT_WHIRLWIND_SPRINT) {
         osk_player_dash(&A.player, atan2f(d[0], d[1]), 2400.f, sprint_s[li]);
         OSK_LOGI("shout: Whirlwind Sprint %u: dash %.2f s", (unsigned)level, (double)sprint_s[li]);
-    } else if (shout == SHOUT_DRAGONREND) {
+    } else if (shout == SHOUT_DRAGONREND || shout == SHOUT_FIRE_BREATH) {
         OskActorState st[96];
+        int rend = shout == SHOUT_DRAGONREND;
         u32 na = osk_actors_list(st, 96), hit = 0;
         for (u32 i = 0; i < na; i++) {
             if (!st[i].dragon || st[i].dead) continue;
             f32 v[3] = {st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1], st[i].pos[2] - A.player.pos[2]};
             f32 hd = sqrtf(v[0] * v[0] + v[1] * v[1]), dist = sqrtf(hd * hd + v[2] * v[2]);
-            if (dist > 4096.f) continue;                   /* Dragonrend reaches far (aimed projectile) */
+            if (dist > (rend ? 4096.f : 1500.f)) continue; /* Dragonrend reaches far (aimed projectile) */
             if (hd > 200.f && (v[0] * d[0] + v[1] * d[1]) < 0.5f * hd) continue; /* ~60 degree cone */
-            if (osk_actors_dragon_rend(st[i].ref_id, rend_s[li])) hit++;
+            if (rend && osk_actors_dragon_rend(st[i].ref_id, rend_s[li])) hit++;
             if (n < cap) reached[n++] = st[i].ref_id;
         }
-        OSK_LOGI("shout: Dragonrend %u: %u dragon(s) forced down", (unsigned)level, (unsigned)hit);
+        if (rend) OSK_LOGI("shout: Dragonrend %u: %u dragon(s) forced down", (unsigned)level, (unsigned)hit);
     } else if (shout == SHOUT_CLEAR_SKIES && A.env_ok) {
         u32 w = osk_env_clear_weather(&A.env);
         if (w) {
@@ -2346,6 +2365,7 @@ static u32 app_on_shout(u32 shout, u32 level, const f32 dir[3], u32 *reached, u3
         }
     }
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_shout_objects(qs, 0x14u, spell, A.player.pos, d, 2048.f); /* T-QUEST7: the fog of MQ204 / MQ305 */
     if (qs && n < cap) {
         f32 front[3] = {A.player.pos[0] + d[0] * 600.f, A.player.pos[1] + d[1] * 600.f, A.player.pos[2]};
         n += osk_quest_dynamic_actors_near(qs, front, DR.interior ? 0u : DR.cur_world, DR.interior ? DR.interior_cell : 0u,

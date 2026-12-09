@@ -45,10 +45,10 @@ typedef struct AppMagicInit {
     void (*on_equip_shout)(u32 shout);
     int (*shout_words)(const u32 words[3]);
     /* T-QUEST6 (optional): a shout fired (Whirlwind Sprint dash, Dragonrend forcing dragons down, Clear Skies weather:
-     * the app's own systems); level 1..3, dir = aim. Returns the refs its effect reached outside the magic module's
+     * the app's own systems); level 1..3, spell = that level's SPEL, dir = aim. Returns the refs its effect reached outside the magic module's
      * capsule targets (airborne dragons, quest-only conjured actors): they get on_effect for every effect of the level's
      * spell. */
-    u32 (*on_shout)(u32 shout, u32 level, const f32 dir[3], u32 *reached, u32 cap);
+    u32 (*on_shout)(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {

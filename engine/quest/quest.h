@@ -42,6 +42,10 @@ typedef struct OskQuestTables {
     const void *fkw;
     /* T-QUEST6: spell / shout -> conjured NPC_: u32 count, then sorted {form, npc} pairs (quest_app.c; optional) */
     const void *summ;
+    /* T-QUEST7: exterior cell -> location for every world in full (records.osk 'XLOC', optional) */
+    const void *xloc;
+    /* T-QUEST7: activate parents: parent ref -> scripted refs activated with it (records.osk 'XAPR', optional) */
+    const void *xapr;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
@@ -181,6 +185,10 @@ typedef struct OskStoryEvent {
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
 /* Convenience: the player entered `new_loc`: OnLocationChange on the player's (alias) scripts (T-QUEST2), then CLOC. */
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
+/* T-QUEST7: the LCTN of exterior cell (gx, gy) of `world` from records.osk 'XLOC' (every world in full, unlike the
+ * world / soundscape paks which only cover the slice); 0 when the cell has no location or the table is absent.
+ * Binary search, no allocation. */
+u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy);
 /* T-QUEST2: the player waits / sleeps `hours` of game time (Skyrim's Wait menu): the quest clock moves on, so game-time
  * timers (RegisterForSingleUpdateGameTime) fire at the next update. With a game-driven clock (sync_clock) the game
  * moves its own clock instead and this only returns the hours. */
@@ -482,6 +490,21 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
  * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
+/* T-QUEST7: a shout (spell `spell`) blown from `pos` along `dir` (NULL: all around): OnHit with the spell as the source
+ * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
+ * 60 degrees either side. The wind barriers of MQ204 and Sovngarde's fog (MQ305) open on it. Returns how many were hit. */
+u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range);
+/* T-QUEST7: OSK_QACT_* of an actor: its base record's flags, what scripts changed on the base (ActorBase.SetEssential,
+ * SetProtected, SetInvulnerable), and an Essential alias of a running quest that holds it. */
+#define OSK_QACT_ESSENTIAL 1u
+#define OSK_QACT_PROTECTED 2u
+#define OSK_QACT_INVULNERABLE 4u
+u32 osk_quest_actor_protection(const OskQuestSys *qs, u32 actor);
+/* T-QUEST7: an essential (or protected) actor beaten to 0 health goes down instead of dying: OnEnterBleedout on it and
+ * its aliases, Actor.IsBleedingOut for OSK_Q_BLEED_SECONDS. Repeated calls while it is down do nothing. */
+#define OSK_Q_BLEED_SECONDS 10u
+void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor);
+int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
 /* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
@@ -524,7 +547,7 @@ typedef struct OskQuestAiStats {
     u32 evals, cond_evals, moves_logical, moves_live, door_hops;
     u32 trig_enter, trig_leave, trig_checks;
     u32 force_greets, hits;
-    u32 anim_regs, anim_events_emulated;
+    u32 anim_regs, anim_events_emulated, anim_evicted;
     u32 abstract_kills, activations, mounts;
     u32 update_us_max, update_us_last;
     u32 scene_pkg_blocking, scene_pkg_done;
