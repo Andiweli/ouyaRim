@@ -15,6 +15,10 @@ static int state_fn(void *user, u32 form) {
         if (g_state[i].form == form) return g_state[i].state;
     return -1;
 }
+static int parent_fn(void *user, u32 form) { /* T-GLITCH2: initial state of parents outside the ready cells */
+    (void)user;
+    return form == 0x201 ? 0 : form == 0x202 ? 1 : -1;
+}
 static void set_state(u32 form, int s) {
     for (int i = 0; i < 8; i++)
         if (g_state[i].form == form || !g_state[i].form) { g_state[i].form = form; g_state[i].state = s; return; }
@@ -94,6 +98,48 @@ int main(void) {
 
     osk_world_set_ref_state_fn(NULL, NULL);
     we_cell_event(1, &cell, 0, 0);
+
+    /* T-GLITCH2: parents in no ready cell (Whiterun's Civil War markers in an unloaded cell). Without a parent source the
+     * children keep their own flag: both the intact and the destroyed variant are drawn. With it (the parent's initial
+     * state from the quest REFL table), only the variant whose parent is enabled. */
+    {
+        enum { M_ON = 0x201, M_OFF = 0x202, C_INTACT = 0x203, C_DESTROYED = 0x204, C_OPP = 0x205 };
+        static union { OskCellHeader h; u8 b[4096]; } b2;
+        memset(&b2, 0, sizeof b2);
+        OskCellEnableParent *e2 = (OskCellEnableParent *)(b2.b + 512);
+        const u32 par[3] = {M_ON, M_OFF, M_OFF}, fl[3] = {0, 0, OSK_ENABLE_PARENT_OPPOSITE};
+        for (u32 i = 0; i < 3; i++) {
+            e2[i].ref_index = i;
+            e2[i].parent_form_id = par[i];
+            e2[i].flags = fl[i];
+            e2[i].parent_ref_index = 0xFFFFFFFFu;
+        }
+        b2.h.enable_parent_count = 3;
+        b2.h.enable_parent_offset = 512;
+        OskCellRef r2[3];
+        memset(r2, 0, sizeof r2);
+        const u32 f2[3] = {C_INTACT, C_DESTROYED, C_OPP};
+        for (int i = 0; i < 3; i++) {
+            r2[i].form_id = f2[i];
+            r2[i].flags = OSK_REFF_ENABLE_PARENT;
+            r2[i].sphere[3] = 50.f;
+        }
+        OskWorldCell c2;
+        memset(&c2, 0, sizeof c2);
+        c2.id = 2;
+        c2.form_id = 0xC1;
+        c2.hdr = &b2.h;
+        c2.refs = r2;
+        c2.ref_count = 3;
+        we_cell_event(2, &c2, 1, sizeof b2);
+        we_update(++frame);
+        CHECK(!hidden(2, 0) && !hidden(2, 1) && !hidden(2, 2)); /* old rule: everything drawn */
+        osk_world_set_ref_parent_fn(parent_fn, NULL);
+        we_update(++frame);
+        CHECK(!hidden(2, 0) && hidden(2, 1) && !hidden(2, 2)); /* destroyed hidden, opposite-of-disabled shown */
+        osk_world_set_ref_parent_fn(NULL, NULL);
+        we_cell_event(2, &c2, 0, 0);
+    }
     we_shutdown();
     printf("world enable tests ok\n");
     return 0;

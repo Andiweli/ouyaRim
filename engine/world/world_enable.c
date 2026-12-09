@@ -2,8 +2,9 @@
  *
  * Rule (B6_FORMAT_NOTES.md): a child is enabled iff parent_enabled XOR OSK_ENABLE_PARENT_OPPOSITE. Parents are
  * resolved inside the child's cell (parent_ref_index) or by form id across the ready cells; a parent that is not
- * loaded falls back to the external state callback (quest system: osk_world_set_ref_state_fn), else to the child's
- * own initial OSK_REFF_DISABLED flag. A ref's own state: the callback's explicit answer wins (1 disabled, Q3: 0
+ * loaded falls back to the external state callback (quest system: osk_world_set_ref_state_fn), then to the parent
+ * callback (T-GLITCH2, osk_world_set_ref_parent_fn: the parent's initial state), else to the child's own initial
+ * OSK_REFF_DISABLED flag. A ref's own state: the callback's explicit answer wins (1 disabled, Q3: 0
  * enabled - scripts can enable initially-disabled refs), else its enable parent, else its OSK_REFF_DISABLED flag.
  * Chains are followed up to 8 levels.
  *
@@ -38,6 +39,8 @@ static struct {
     OskShimHeap *heap;
     OskWorldRefStateFn fn;
     void *user;
+    OskWorldRefStateFn parent_fn;   /* T-GLITCH2: unloaded enable parents */
+    void *parent_user;
     OskWorldRefCandidateFn cand_fn; /* I1: extra candidates (pickable items) */
     void *cand_user;
     int dirty;
@@ -58,6 +61,12 @@ void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user) {
     E.user = user;
     E.dirty = 1;
     setup_all();
+}
+
+void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user) {
+    E.parent_fn = fn;
+    E.parent_user = user;
+    E.dirty = 1;
 }
 
 /* I1: pickable items (taken refs disappear through the state callback) are candidates besides persistent refs. */
@@ -192,7 +201,7 @@ static int ref_hidden(u32 ci, u32 ri, int depth) {
                 parent = ref_hidden(pci, pri, depth + 1);
             else if (ext_disabled(ep->parent_form_id))
                 parent = 1;
-            else
+            else if ((parent = E.parent_fn ? E.parent_fn(E.parent_user, ep->parent_form_id) : -1) < 0)
                 return (r->flags & OSK_REFF_DISABLED) != 0; /* parent unknown: initial state */
             return parent ^ opposite;
         }

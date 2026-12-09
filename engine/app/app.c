@@ -1515,7 +1515,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
 /* ---- HUD quest updates (HUDMenu QuestNotification): the journal is diffed twice a second. A named quest whose first
  * objective is displayed shows "Started: <name>" (GMST sHUDStarted) with its displayed objectives; a newly displayed
  * objective of a known quest shows the objective alone; a quest that completes shows "Completed: <name>"
- * (sHUDCompleted). The first poll after init / load only records the state. */
+ * (sHUDCompleted) if it ever had an objective displayed. The first poll after init / load only records the state. */
 #define QN_QUESTS 128
 #define QN_OBJ 32
 static struct {
@@ -1559,12 +1559,11 @@ static void quest_notes_poll(OskQuestSys *qs) {
             QN.n++;
             memset(&QN.q[e], 0, sizeof QN.q[e]);
             QN.q[e].form = forms[i];
-            if (QN.init) {
-                QN.q[e].done = (u8)done; /* new + already done: "Completed" below */
-                if (done) { qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0); }
-            } else {
-                QN.q[e].done = (u8)done;
-            }
+            /* T-GLITCH2: a quest seen for the first time already done is recorded silently. Only a quest that was in
+             * the journal (an objective displayed) announces its completion: scene / radiant helper quests with a FULL
+             * name but no objectives ("Riften Scripted Scene North Gate") showed "Completed: ..." while walking around.
+             * New, with objectives and already done: announced below once its objectives are recorded. */
+            QN.q[e].done = (u8)(done && !ns);
         }
         char txt[OSK_HUD_NOTE_OBJ][OSK_HUD_TEXT_LEN * 2];
         const char *objs[OSK_HUD_NOTE_OBJ];
@@ -1584,7 +1583,7 @@ static void quest_notes_poll(OskQuestSys *qs) {
         }
         if (started) qn_push(osk_quest_name(qs, forms[i]), "Started", objs, nn);
         else if (nn) qn_push(NULL, NULL, objs, nn);
-        if (QN.init && done && !QN.q[e].done) qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0);
+        if (QN.init && done && !QN.q[e].done && QN.q[e].nobj) qn_push(osk_quest_name(qs, forms[i]), "Completed", NULL, 0);
         QN.q[e].done = (u8)done;
     }
     QN.init = 1;
@@ -1973,6 +1972,11 @@ static int app_ref_state(void *user, u32 form) { /* W2 + Q3: script enable state
     if (osk_witems_is_taken(form)) return 1; /* I1: picked-up items stay gone */
     const OskQuestSys *qs = osk_quest_app_sys();
     return qs ? osk_quest_ref_enable_state(qs, form) : -1;
+}
+static int app_ref_parent_state(void *user, u32 form) { /* T-GLITCH2: an enable parent outside the loaded cells */
+    (void)user;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    return qs ? osk_quest_ref_resolved_state(qs, form) : -1;
 }
 /* ---- Q3: quest <-> world (positions, actor ref state, player location + CLOC, clock, kills, compass markers) */
 static struct {
@@ -2450,6 +2454,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         qc.timescale = A.cfg.timescale;
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
         osk_world_set_ref_state_fn(app_ref_state, NULL);
+        osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
         OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);

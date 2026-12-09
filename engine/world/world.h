@@ -340,6 +340,11 @@ void osk_world_set_portal_culling(int enabled);
  * Called on the main thread from osk_world_update. */
 typedef int (*OskWorldRefStateFn)(void *user, u32 form_id);
 void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user);
+/* T-GLITCH2: state of an XESP enable parent that is in no ready cell (same return values). Unlike the state callback
+ * it answers for refs no script touched: the parent's own initial state (quest REFL table). Without it, or when it
+ * answers -1, such a child keeps its own initial flag (before: Whiterun drew the intact and the Civil War destroyed
+ * variant of ~90 refs on top of each other while their markers' cell was not loaded). */
+void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user);
 /* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
  * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
  * either callback is installed). */

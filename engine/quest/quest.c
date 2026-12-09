@@ -343,7 +343,7 @@ int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *worl
     return osk_q_ref_loc(qs, ref, pos, NULL, world, cell);
 }
 
-int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) {
+static int ref_enable_state(const OskQuestSys *qs, u32 ref, int root_initial) {
     int invert = 0;
     for (int depth = 0; ref && depth < 8; depth++) {
         const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
@@ -355,7 +355,7 @@ int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) {
             /* root of an XESP chain: its initial state decides the children (CWWhiterunAttackSiegeEnabler starts
              * disabled, so the siege smoke parented to it via CWOutsideFires is hidden at game start). A ref without
              * an enable parent keeps its own flag (DEFAULT). */
-            if (!depth) return OSK_QREF_DEFAULT;
+            if (!depth && !root_initial) return OSK_QREF_DEFAULT;
             return ((l->flags & OSK_REFL_INITIALLY_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
         }
         invert ^= (int)(l->enable_flags & 1); /* child = parent XOR opposite */
@@ -363,6 +363,8 @@ int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) {
     }
     return OSK_QREF_DEFAULT;
 }
+int osk_quest_ref_enable_state(const OskQuestSys *qs, u32 ref) { return ref_enable_state(qs, ref, 0); }
+int osk_quest_ref_resolved_state(const OskQuestSys *qs, u32 ref) { return ref_enable_state(qs, ref, 1); }
 
 int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
     const RefState *r = ref == OSK_PLAYER_REF ? NULL : osk_q_ref((OskQuestSys *)qs, ref, 0);
