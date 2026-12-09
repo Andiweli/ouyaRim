@@ -224,6 +224,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     TableBuilder scap(OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList));
     int alias_pk = 0, scene_pk = 0;
     std::vector<const Record *> refrs;
+    // T-INTROVIS: IDLC = IDLE form -> clip key. The animation event name (ENAM) goes through the behaviour graph in the
+    // game; the engine has no behaviour graphs, so the converter derives the clip from the event name: "Idle" prefix
+    // dropped, lower case, meshes/actors/character/animations/<name>.hkx (IdleCartPrisonerAIdle ->
+    // cartprisoneraidle.hkx, a file of Skyrim - Animations.bsa). The engine checks that the clip is in the mounted paks.
+    TableBuilder idlc(OSK_FOURCC('I', 'D', 'L', 'C'), 8);
     for (const Record &r : lo.records()) {
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         const u32 t = r.type;
@@ -231,9 +236,19 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         bool want = t == tag("PACK") || t == tag("NPC_") || t == tag("FLST") || t == tag("QUST") || t == tag("SCEN") ||
                     t == tag("IDLM") || t == tag("FURN") || t == tag("ACTI") || t == tag("DOOR") || t == tag("CONT") ||
                     t == tag("STAT") || t == tag("MSTT") || t == tag("FLOR") || t == tag("TACT") || t == tag("MISC") ||
-                    t == tag("LIGH") || t == tag("RACE");
+                    t == tag("LIGH") || t == tag("RACE") || t == tag("IDLE");
         if (!want) continue;
         if (!lo.read(r, d)) continue;
+        if (t == tag("IDLE")) {
+            std::string ev = d.zstring(tag("ENAM"));
+            if (ev.size() > 4 && (ev.compare(0, 4, "Idle") == 0 || ev.compare(0, 4, "idle") == 0)) {
+                std::string path = "meshes/actors/character/animations/" + ev.substr(4) + ".hkx";
+                u64 k = osk_path_key(path.c_str());
+                u32 row[2] = {(u32)k, (u32)(k >> 32)};
+                idlc.add(r.form_id, row);
+            }
+            continue;
+        }
         if (d.find(tag("VMAD"))) vmad_forms.insert(r.form_id);
         if (t == tag("FURN")) furn_forms.insert(r.form_id);
         if (t == tag("DOOR")) door_bases.insert(r.form_id);
@@ -701,6 +716,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(aref.payload("quest_ai:AREF"));
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
+    R.payloads.push_back(idlc.payload("quest_ai:IDLC"));
     R.counts["PKAI"] = (int)pkai.rows.size();
     R.counts["AICN"] = (int)ncond;
     R.counts["QAPK"] = (int)qapk.rows.size();
@@ -711,10 +727,12 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["AREF"] = (int)aref.rows.size();
     R.counts["HRSE"] = (int)hrse.rows.size();
     R.counts["QAFC"] = (int)qafc.rows.size();
+    R.counts["IDLC"] = (int)idlc.rows.size();
 
     appendf(rep, "quest AI tables (T-QUEST, osk/records_ai.h)\n");
     appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);
     appendf(rep, "  QAFC %zu quests, %d alias factions (ALFC)\n", qafc.rows.size(), alias_fc);
+    appendf(rep, "  IDLC %zu idles with a clip key derived from the animation event name\n", idlc.rows.size());
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
                  "missing in the chain; index 255 = unused slot not counted), %u conditions in AICN\n", pkai.rows.size(), no_tree, leaves_total, inputs_total,
             missing_inputs, ncond);

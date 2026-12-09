@@ -346,6 +346,11 @@ void osk_world_set_ref_candidate_fn(OskWorldRefCandidateFn fn, void *user);
 void osk_world_ref_state_changed(void);
 /* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
+/* T-INTROVIS: refs a script moved (quest tethered carts, MoveTo props) are drawn at the given transform instead of their
+ * placement (rot = REFR Euler radians, the placement's scale is kept). Replaces the list (max 16); call every frame
+ * while it is not empty, with count 0 to clear. Only persistent refs of the open worldspace are found. */
+typedef struct OskWorldMovedRef { u32 form_id; f32 pos[3], rot[3]; } OskWorldMovedRef;
+void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count);
 /* OSKQ water table of the open world (interiors.osk table for interiors), NULL when absent. Valid until the next
  * osk_world_open/open_interior/close. The app hands it to the renderer (osk_gfx_set_water_types). */
 const OskWaterHeader *osk_world_water_table(void);

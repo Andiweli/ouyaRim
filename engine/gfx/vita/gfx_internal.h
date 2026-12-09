@@ -258,7 +258,7 @@ typedef struct GfxSubDraw {
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
-enum { GFX_XTEX_NONE = 0, GFX_XTEX_FACEGEN = 1, GFX_XTEX_SKIN = 2, GFX_XTEX_EYE = 3 };
+enum { GFX_XTEX_NONE = 0, GFX_XTEX_FACEGEN = 1, GFX_XTEX_SKIN = 2, GFX_XTEX_EYE = 3, GFX_XTEX_GLOW = 4 /* T-INTROVIS: layer[0] = glow map */ };
 
 /* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
  * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */

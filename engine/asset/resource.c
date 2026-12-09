@@ -1463,6 +1463,9 @@ static void rebind_dirty(void) {
     R.dirty_count = 0;
 }
 
+#ifndef __vita__
+static void res_debug_dump(void);
+#endif
 void osk_res_update(void) {
     if (!R.initialized) return;
     R.stats.budget_stalls = 0;
@@ -1533,8 +1536,50 @@ void osk_res_update(void) {
             if (issue(top[i], &evictions_left) == 0) blocked |= 1u << type;
         }
     }
+#ifndef __vita__
+    res_debug_dump();
+#endif
     R.frame++;
 }
+
+#ifndef __vita__
+/* T-INTROVIS debug (HOST only): OSK_RES_DUMP=1 prints the pending queue and the resident mix every 600 updates. */
+static void res_debug_dump(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("OSK_RES_DUMP"); on = e && *e == '1'; }
+    if (!on || R.frame % 600u) return;
+    u32 pn[3][3] = {{0}}; /* type x {unloaded, resident upgrade, other} */
+    u64 pb[3] = {0};
+    for (u32 i = 0; i < R.pending_count; i++) {
+        const ResSlot *s = &R.slots[R.pending[i]];
+        u32 c = s->state == OSK_RES_UNLOADED ? 0 : s->state == OSK_RES_RESIDENT ? 1 : 2;
+        pn[s->type][c]++;
+        if (i < 12) {
+            const OskPakEntry *e = osk_assets_find(s->key, NULL);
+            OSK_LOGI("RESDUMP f%u pend t%u st%u ref%u vis%d p %.1f eff %.1f mip %u size %u", R.frame, s->type, s->state,
+                     s->refcount, visible_need(s), s->priority, eff_priority(s), s->first_mip, e ? e->size : 0);
+        }
+        (void)pb;
+    }
+    u32 rn[3] = {0}, lru[3] = {0}, tail = 0, full = 0;
+    u64 rb[3] = {0}, lrub[3] = {0}, fullb = 0;
+    for (u32 i = 0; i < R.cfg.max_resources; i++) {
+        const ResSlot *s = &R.slots[i];
+        if (s->refcount == 0xFFFFFFFFu || s->state != OSK_RES_RESIDENT || s->type > 2) continue;
+        rn[s->type]++; rb[s->type] += s->bytes;
+        if (!s->refcount) { lru[s->type]++; lrub[s->type] += s->bytes; }
+        if (s->type == OSK_RES_TEXTURE) {
+            if (s->flags & F_TAIL) tail++;
+            else if (s->refcount) { full++; fullb += s->bytes; }
+        }
+    }
+    OSK_LOGI("RESDUMP f%u pending mesh %u/%u/%u tex %u/%u/%u terr %u/%u/%u (unloaded/upgrade/other) | resident mesh %u (%u KB, cached %u %u KB) "
+             "tex %u (%u KB, cached %u %u KB, tail %u, full+ref %u %u KB) terr %u | budgets %u/%u KB",
+             R.frame, pn[0][0], pn[0][1], pn[0][2], pn[1][0], pn[1][1], pn[1][2], pn[2][0], pn[2][1], pn[2][2], rn[0],
+             (u32)(rb[0] >> 10), lru[0], (u32)(lrub[0] >> 10), rn[1], (u32)(rb[1] >> 10), lru[1], (u32)(lrub[1] >> 10), tail, full,
+             (u32)(fullb >> 10), rn[2], R.cfg.budget[0] >> 10, R.cfg.budget[1] >> 10);
+}
+#endif
 
 const OskResStats *osk_res_stats(void) {
     R.stats.pending = R.pending_count;

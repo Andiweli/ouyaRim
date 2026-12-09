@@ -453,13 +453,19 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         if (auto oi = db.otft.find(inv->outfit); oi != db.otft.end()) {
             std::vector<u32> items;
             for (u32 item : oi->second) db.expand_items(item, seed, items);
+            // T-INTROVIS: equip conflicts use the ARMO's own biped slots (as the game does); the ARMA slots only say
+            // which body parts the mesh hides. Testing ARMA slots dropped e.g. the Imperial light cuirass (ARMA body |
+            // forearms | calves) after the boots (ARMA feet | calves): soldiers walked about in the skin body.
+            u32 equipped = 0;
             for (u32 a : items) {
-                const u32 item = a;
-                if (dbg == base.form) std::fprintf(stderr, "npc %08X outfit %08X item %08X -> %08X addons %zu\n", base.form, inv->outfit, item, a, db.addons_for(a, L.race).size());
+                auto ai = db.armo.find(a);
+                const u32 slots = ai != db.armo.end() ? ai->second.biped : 0;
+                if (dbg == base.form) std::fprintf(stderr, "npc %08X outfit %08X item %08X slots %08X addons %zu\n", base.form, inv->outfit, a, slots, db.addons_for(a, L.race).size());
+                if (slots & equipped) continue;  // slot already taken by an earlier item
+                equipped |= slots;
                 for (u32 ad : db.addons_for(a, L.race)) {
                     const Arma &am = db.arma.at(ad);
                     if (dbg == base.form) std::fprintf(stderr, "   arma %08X biped %08X model '%s' covered %08X\n", ad, am.biped, db.arma_model(am, sex, L.weight).c_str(), covered);
-                    if (am.biped & covered & ~0x3u) continue;  // slot already filled by an earlier item
                     covered |= am.biped;
                     outfit_addons.emplace_back(ad, am.priority[sex]);
                 }

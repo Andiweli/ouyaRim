@@ -537,6 +537,10 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
     {"litnm_v", "litnm_f", 2, 0},
     {"litnm_v", "litnm_f", 2, 1},
+    /* T-INTROVIS glow-mapped statics */
+    {"litnm_v", "litnm_glow_f", 2, 0},
+    {"litnm_spec_v", "litnm_spec_glow_f", 2, 0},
+    {"lit_v", "lit_glow_f", 1, 0},
     {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin (object LOD .bto: model-space normal maps) */
     {"terrain_v", "terrain_f", 4, 0},
     {"treelod_v", "lit_at_f", 1, 0},

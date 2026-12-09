@@ -199,6 +199,11 @@ static struct {
 
 static WorldState W;
 
+/* T-INTROVIS: script-moved refs (osk_world_set_moved_refs), drawn at their moved transform (block at the end) */
+static int wm_hidden(const OskCellRef *r);
+static void wm_emit(const OskFrameView *v, OskDrawList *out);
+static void wm_clear(void);
+
 /* ---------------- helpers ---------------- */
 static inline s32 floor_div_cell(f32 v) { return (s32)floorf(v / OSK_CELL_SIZE); }
 static inline s32 align_down(s32 v, s32 a) { return v & ~(a - 1); }
@@ -1105,7 +1110,12 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             CellSlot *s = &W.cells[i];
             if (!s->used) continue;
             int keep_d = in_rect(&kd_c, s->gx, s->gy) || in_rect(&wd_p, s->gx, s->gy);
-            int keep_t = keep_d || in_rect(&kt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
+            /* T-INTROVIS: terrain refs are held for the wanted regions only. The hysteresis ring of the 4-aligned
+             * terrain rect (kt_c, up to 16 x 16 cells = 6.8 MB of OSKL) did not fit the 5 MB terrain budget: every
+             * resident cell stayed referenced, nothing was evictable and nearer cells waited forever (HARDWARE Helgen:
+             * 43-59 visible terrain requests stalled, the L4 terrain LOD drawn through the loaded cells = the dark
+             * flat ground patches). A released cell stays resident in the residency LRU, so returning is still free. */
+            int keep_t = keep_d || in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
             if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) unload_detail(i);
             if (!keep_t && s->terrain) {
                 osk_res_release(s->terrain);
@@ -1785,6 +1795,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             st->refs_hidden_enable++;
                             continue;
                         }
+                        if (wm_hidden(&s->refs[s->ref_src[i]])) continue; /* T-INTROVIS: drawn where a script moved it */
                         if (rooms_on && s->ref_room && s->ref_room[i] != ROOM_NONE && !W.room_visible[s->ref_room[i]]) {
                             st->refs_culled_room++;
                             continue;
@@ -1844,6 +1855,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
     }
     if (occ_on) occ_cull_and_emit(v, out, ncand);
+    wm_emit(v, out); /* T-INTROVIS: script-moved refs */
     /* distant LOD */
     for (u32 i = 0; i < W.lod_active_count; i++) {
         LodActive *la = &W.lod_active[i];
@@ -1936,6 +1948,7 @@ u32 osk_world_cell_state(s32 gx, s32 gy) {
 /* ---------------- open / close ---------------- */
 void osk_world_close(void) {
     if (!W.initialized) return;
+    wm_clear(); /* T-INTROVIS */
     wl_close();
     while (W.lod_active_count) lod_release(W.lod_active_count - 1);
     for (u32 i = 0; i < W.max_cells; i++) {
@@ -2614,4 +2627,123 @@ u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes) {
     if (worlds) *worlds = (const f32 *const *)WO.dbg_world;
     if (meshes) *meshes = WO.dbg_mesh;
     return WO.dbg_world ? WO.dbg_n : 0;
+}
+
+/* ---------------- T-INTROVIS: script-moved refs ----------------
+ * A quest moves some non-actor refs (MQ101: the prisoner carts tethered to their horses). Their cell keeps drawing them
+ * at the placement, so the cart stood still while its riders rolled away. The app passes the moved refs each frame;
+ * a ref is looked up once in the ready cells (form id -> mesh key, placement, scale), its mesh acquired here (so it
+ * stays when the placement cell unloads), the placement hidden, and the mesh drawn at the moved transform (same
+ * rotation convention as the converter's REFR matrix: R = Rx(-x) Ry(-y) Rz(-z), scale of the placement). Cost: one
+ * flag test per visible ref while the list is not empty (+ a compare over at most WM_MAX forms for persistent refs),
+ * one sphere test and one emit per moved ref. */
+#define WM_MAX 16
+static struct {
+    u32 n;
+    struct {
+        u32 form;
+        f32 pos[3], rot[3];
+        u8 found, tried;
+        u64 key;
+        OskResMesh mesh;
+        f32 scale, center[3], radius; /* placement scale, sphere centre in the ref's local frame (unscaled), radius */
+        f32 world[12];                /* this build's matrix (the draw items point here) */
+    } e[WM_MAX];
+    u32 scan_frame;
+} WM;
+
+static int wm_hidden(const OskCellRef *r) {
+    if (!WM.n || !(r->flags & OSK_REFF_PERSISTENT)) return 0;
+    for (u32 i = 0; i < WM.n; i++)
+        if (WM.e[i].found && WM.e[i].form == r->form_id) return 1;
+    return 0;
+}
+
+static void wm_matrix(const f32 pos[3], const f32 rot[3], f32 scale, f32 out[12]) {
+    f32 cx = cosf(rot[0]), sx = sinf(rot[0]), cy = cosf(rot[1]), sy = sinf(rot[1]), cz = cosf(rot[2]), sz = sinf(rot[2]);
+    const f32 r[9] = {cy * cz, cy * sz, -sy, sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy,
+                      cx * sy * cz + sx * sz, cx * sy * sz - sx * cz, cx * cy};
+    for (int i = 0; i < 3; i++) {
+        out[i * 4 + 0] = r[i * 3 + 0] * scale;
+        out[i * 4 + 1] = r[i * 3 + 1] * scale;
+        out[i * 4 + 2] = r[i * 3 + 2] * scale;
+        out[i * 4 + 3] = pos[i];
+    }
+}
+
+static void wm_resolve(void) { /* look the unresolved forms up in the ready cells (on new entries, then every 30 builds) */
+    int want = 0;
+    for (u32 i = 0; i < WM.n; i++) want |= !WM.e[i].found && !WM.e[i].tried;
+    if (!want && (W.frame - WM.scan_frame) < 30u) return;
+    WM.scan_frame = W.frame;
+    for (u32 i = 0; i < WM.n; i++) WM.e[i].tried = 1;
+    for (u32 ci = 0; ci < W.max_cells; ci++) {
+        const CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->refs) continue;
+        const OskCellHeader *h = (const OskCellHeader *)s->payload;
+        const u64 *keys = (const u64 *)(s->payload + h->mesh_offset);
+        for (u32 j = 0; j < s->ref_total; j++) {
+            const OskCellRef *r = &s->refs[j];
+            if (!(r->flags & OSK_REFF_PERSISTENT) || r->mesh_index >= h->mesh_count || !keys[r->mesh_index]) continue;
+            for (u32 i = 0; i < WM.n; i++) {
+                if (WM.e[i].found || WM.e[i].form != r->form_id) continue;
+                f32 sc = r->scale > 0.f ? r->scale : 1.f, d[3] = {r->sphere[0] - r->pos[0], r->sphere[1] - r->pos[1], r->sphere[2] - r->pos[2]};
+                for (int a = 0; a < 3; a++) /* local = M^T d / s^2 (M = s R) */
+                    WM.e[i].center[a] = (r->world[a] * d[0] + r->world[4 + a] * d[1] + r->world[8 + a] * d[2]) / (sc * sc);
+                WM.e[i].radius = r->sphere[3];
+                WM.e[i].scale = sc;
+                WM.e[i].key = keys[r->mesh_index];
+                WM.e[i].mesh = osk_res_mesh_acquire(WM.e[i].key, 1.0f);
+                WM.e[i].found = WM.e[i].mesh != 0;
+                OSK_LOGI("world: moved ref %08x drawn at its script position (mesh %016llx, placement %.0f %.0f %.0f)",
+                         (unsigned)r->form_id, (unsigned long long)WM.e[i].key, (double)r->pos[0], (double)r->pos[1], (double)r->pos[2]);
+            }
+        }
+    }
+}
+
+void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count) {
+    if (count > WM_MAX) count = WM_MAX;
+    for (u32 i = 0; i < WM.n;) { /* drop entries no longer listed */
+        u32 k = 0;
+        while (k < count && refs[k].form_id != WM.e[i].form) k++;
+        if (k < count) { i++; continue; }
+        if (WM.e[i].mesh) osk_res_release(WM.e[i].mesh);
+        WM.e[i] = WM.e[--WM.n];
+    }
+    for (u32 k = 0; k < count; k++) {
+        u32 i = 0;
+        while (i < WM.n && WM.e[i].form != refs[k].form_id) i++;
+        if (i == WM.n) {
+            if (WM.n >= WM_MAX) break;
+            memset(&WM.e[WM.n], 0, sizeof WM.e[0]);
+            WM.e[WM.n++].form = refs[k].form_id;
+        }
+        memcpy(WM.e[i].pos, refs[k].pos, sizeof WM.e[i].pos);
+        memcpy(WM.e[i].rot, refs[k].rot, sizeof WM.e[i].rot);
+    }
+}
+
+static void wm_emit(const OskFrameView *v, OskDrawList *out) {
+    if (!WM.n) return;
+    wm_resolve();
+    for (u32 i = 0; i < WM.n; i++) {
+        if (!WM.e[i].found) continue;
+        f32 *m = WM.e[i].world;
+        wm_matrix(WM.e[i].pos, WM.e[i].rot, WM.e[i].scale, m);
+        f32 c[3];
+        for (int a = 0; a < 3; a++)
+            c[a] = m[a * 4] * WM.e[i].center[0] + m[a * 4 + 1] * WM.e[i].center[1] + m[a * 4 + 2] * WM.e[i].center[2] + m[a * 4 + 3];
+        if (osk_frustum_sphere(&W.frustum, c, WM.e[i].radius) == OSK_CULL_OUT) continue;
+        f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2];
+        f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        osk_res_touch(WM.e[i].mesh, osk_res_priority(dist, WM.e[i].radius, W.proj_scale, 1.0f));
+        emit_mesh(out, WM.e[i].mesh, m, dist, v, 0, NULL);
+    }
+}
+
+static void wm_clear(void) {
+    for (u32 i = 0; i < WM.n; i++)
+        if (WM.e[i].mesh) osk_res_release(WM.e[i].mesh);
+    memset(&WM, 0, sizeof WM);
 }

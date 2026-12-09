@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/math.h"
 #include "core/profile.h"
 
 #define AI_EVAL_PERIOD 0.5f
@@ -1198,6 +1199,30 @@ static int veh_loc(OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading, u32 *worl
     *heading = rot[2];
     return 1;
 }
+/* T-INTROVIS: the cart is a wagon pulled by its horse (Skyrim: a Havok cart on wheels, constrained to the horse).
+ * Behaviour-level equivalent, without physics: both axles roll along the path the horse walked -- the front axle (the
+ * cart mesh's origin) `tow` units back along that path, the rear axle CART_WHEELBASE further -- so the cart turns where
+ * the horse turned. Height, pitch and roll come from ground probes under the four wheels; every channel then eases in
+ * through a critically damped spring, so grade changes and bumps never jump between frames. Riders are children of the
+ * cart transform (seat offsets in the cart frame). Before: the cart pivoted the tether offset about the horse each time
+ * the horse's heading changed (up to 315 units / frame) and took the height of a path sample (up to 65 units / frame). */
+#define CART_WHEELBASE 220.f /* prisonercarriage01.nif: axles at y 0 and y -220 */
+#define CART_TRACK 140.f     /* wheels at x -70 / +70 */
+#define CART_W_Z 9.f         /* spring stiffness (rad/s): height, pitch / roll, yaw */
+#define CART_W_TILT 7.f
+#define CART_W_YAW 5.f
+static void cart_reset_trail(OskQuestSys *qs, u32 i, const f32 hp[3], const f32 cp[3]) {
+    /* seed: the straight line from behind the cart to the horse (the cart stands on it at tether time) */
+    f32 dx = hp[0] - cp[0], dy = hp[1] - cp[1], d = sqrtf(dx * dx + dy * dy);
+    if (d < 1.f) dx = 0.f, dy = 1.f, d = 1.f;
+    f32 back = d + CART_WHEELBASE + 64.f;
+    f32 *t0 = qs->tethers[i].trail[0], *t1 = qs->tethers[i].trail[1];
+    t0[0] = hp[0] - dx / d * back, t0[1] = hp[1] - dy / d * back, t0[2] = cp[2];
+    memcpy(t1, hp, 12);
+    qs->tethers[i].trail_n = 2;
+    qs->tethers[i].trail_head = 2;
+    qs->tethers[i].settled = 0;
+}
 void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
     u32 i = 0;
     while (i < qs->ntethers && qs->tethers[i].cart != cart) i++;
@@ -1209,10 +1234,13 @@ void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
     if (!veh_loc(qs, cart, cp, &ch, &cw, &cc) || !veh_loc(qs, horse, hp, &hh, &hw, &hc)) { qs->ntethers--; return; }
     qs->tethers[i].cart = cart;
     qs->tethers[i].horse = horse;
-    for (int k = 0; k < 3; k++) qs->tethers[i].off[k] = cp[k] - hp[k];
-    qs->tethers[i].h0 = qs->tethers[i].heading = hh;
+    f32 dx = hp[0] - cp[0], dy = hp[1] - cp[1];
+    qs->tethers[i].tow = sqrtf(dx * dx + dy * dy);
+    qs->tethers[i].heading = ch;
+    memcpy(qs->tethers[i].pos, cp, 12);
+    qs->tethers[i].rot[0] = qs->tethers[i].rot[1] = 0.f, qs->tethers[i].rot[2] = ch;
     memcpy(qs->tethers[i].last, hp, 12);
-    qs->tethers[i].trail_n = qs->tethers[i].trail_head = 0;
+    cart_reset_trail(qs, i, hp, cp);
 }
 /* T-QUEST2: a rider must sit on its vehicle. Skyrim seats them on the cart's furniture markers, which the engine
  * does not have: MQ101 moves three of the second cart's prisoners to Ralof's marker on the first cart and then
@@ -1252,6 +1280,8 @@ void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle) {
     if (!vehicle) {
         if (i < qs->nriders) qs->riders[i] = qs->riders[--qs->nriders];
         if (rider == OSK_PLAYER_REF) qs->player_vehicle = 0;
+        for (u32 k = 0; k < qs->nidle_play; k++) /* T-INTROVIS: off the cart, the cart idle ends */
+            if (qs->idle_play[k].ref == rider) { qs->idle_play[k] = qs->idle_play[--qs->nidle_play]; break; }
         return;
     }
     f32 rp[3], vp[3], rh, vh;
@@ -1273,10 +1303,6 @@ static int is_rider(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; i < qs->nriders; i++) if (qs->riders[i].rider == ref) return 1;
     return 0;
 }
-/* T-QUEST2: the cart rolls where its horse walked. Its height was the horse's height plus the tether offset, so on
- * the Helgen road (down a slope of about 1 in 3) the cart, its riders and the player sank 100-230 units under the
- * road 400 units behind the horse. The horse's path is kept as a ring of points; the cart takes the height of the
- * path point as far back as the cart is from the horse (its xy still follows the rotated tether offset). */
 static void trail_push(u32 *n, u32 *head, f32 (*trail)[3], const f32 p[3]) {
     if (*n) {
         const f32 *l = trail[(*head + OSK_Q_TRAIL - 1) % OSK_Q_TRAIL];
@@ -1287,49 +1313,150 @@ static void trail_push(u32 *n, u32 *head, f32 (*trail)[3], const f32 p[3]) {
     *head = (*head + 1) % OSK_Q_TRAIL;
     if (*n < OSK_Q_TRAIL) (*n)++;
 }
-static int trail_z(u32 n, u32 head, const f32 (*trail)[3], f32 dist, f32 *z) {
-    if (n < 2) return 0;
-    f32 acc = 0.f;
-    const f32 *b = trail[(head + OSK_Q_TRAIL - 1) % OSK_Q_TRAIL];
-    for (u32 k = 1; k < n; k++) {
+/* The point `dist` back along the horse's path: from the horse's current position through the trail, newest first;
+ * past the oldest point the last segment is extended. Continuous in the horse's position. */
+static void trail_at(u32 n, u32 head, const f32 (*trail)[3], const f32 hp[3], f32 dist, f32 out[3]) {
+    const f32 *b = hp;
+    f32 acc = 0.f, dir[3] = {0.f, -1.f, 0.f};
+    for (u32 k = 0; k < n; k++) {
         const f32 *a = trail[(head + OSK_Q_TRAIL - 1 - k) % OSK_Q_TRAIL];
         f32 dx = a[0] - b[0], dy = a[1] - b[1], seg = sqrtf(dx * dx + dy * dy);
+        if (seg < 1e-3f) continue;
         if (acc + seg >= dist) {
-            f32 t = seg > 0.f ? (dist - acc) / seg : 0.f;
-            *z = b[2] + (a[2] - b[2]) * t;
-            return 1;
+            f32 t = (dist - acc) / seg;
+            for (int j = 0; j < 3; j++) out[j] = b[j] + (a[j] - b[j]) * t;
+            return;
         }
         acc += seg;
+        dir[0] = dx / seg, dir[1] = dy / seg, dir[2] = (a[2] - b[2]) / seg;
         b = a;
     }
-    return 0; /* path shorter than the tether: keep the offset height */
+    f32 r = dist - acc; /* path shorter than asked: straight on from the oldest point */
+    for (int j = 0; j < 3; j++) out[j] = b[j] + dir[j] * r;
 }
-static void vehicles_update(OskQuestSys *qs) {
-    for (u32 i = 0; i < qs->ntethers; i++) { /* the cart trails its horse, turning with it */
-        f32 hp[3], hh, o[3];
-        u32 hw, hc;
-        if (!veh_loc(qs, qs->tethers[i].horse, hp, &hh, &hw, &hc)) continue;
-        f32 dx = hp[0] - qs->tethers[i].last[0], dy = hp[1] - qs->tethers[i].last[1];
-        if (dx * dx + dy * dy > 4.f) { qs->tethers[i].heading = atan2f(dx, dy); memcpy(qs->tethers[i].last, hp, 12); }
-        rot_off(qs->tethers[i].off, qs->tethers[i].heading - qs->tethers[i].h0, o);
-        f32 cp[3] = {hp[0] + o[0], hp[1] + o[1], hp[2] + o[2]};
-        trail_push(&qs->tethers[i].trail_n, &qs->tethers[i].trail_head, qs->tethers[i].trail, hp);
-        f32 tz;
-        if (trail_z(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, sqrtf(o[0] * o[0] + o[1] * o[1]), &tz))
-            cp[2] = tz + qs->tethers[i].off[2];
-        set_logical(qs, qs->tethers[i].cart, cp, hw, hc);
+static f32 wrap_pi_q(f32 a) {
+    while (a > 3.14159265f) a -= 6.2831853f;
+    while (a < -3.14159265f) a += 6.2831853f;
+    return a;
+}
+/* critically damped spring towards `target` (semi-implicit Euler, sub-stepped so large frame times stay stable) */
+static void spring(f32 *x, f32 *v, f32 target, f32 w, f32 dt) {
+    for (; dt > 0.f; dt -= 1.f / 60.f) {
+        f32 h = dt < 1.f / 60.f ? dt : 1.f / 60.f;
+        *v += (w * w * (target - *x) - 2.f * w * *v) * h;
+        *x += *v * h;
     }
-    for (u32 i = 0; i < qs->nriders; i++) { /* riders sit where their seat is */
-        f32 vp[3], vh, o[3];
+}
+/* ground under a wheel near the height of the path the horse walked there: a probe more than CART_PROBE_TOL off that
+ * height (rubble, fences, a plank stack beside the road) is not where the wheel rolls */
+#define CART_PROBE_TOL 32.f
+static f32 ground_at(OskQuestSys *qs, f32 x, f32 y, f32 path_z, u32 world, u32 cell, int *ok) {
+    f32 z = path_z;
+    *ok = qs->wf.ground && qs->wf.ground(qs->wf.user, x, y, path_z, world, cell, &z) && fabsf(z - path_z) < CART_PROBE_TOL;
+    return *ok ? z : path_z;
+}
+static void osk_q_cart_matrix(const OskQuestSys *qs, u32 i, f32 r[9]);
+static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
+    f32 hp[3], hh;
+    u32 hw, hc;
+    if (!veh_loc(qs, qs->tethers[i].horse, hp, &hh, &hw, &hc)) return;
+    f32 jx = hp[0] - qs->tethers[i].last[0], jy = hp[1] - qs->tethers[i].last[1];
+    if (jx * jx + jy * jy > 300.f * 300.f) cart_reset_trail(qs, i, hp, qs->tethers[i].pos); /* the horse was moved */
+    memcpy(qs->tethers[i].last, hp, 12);
+    trail_push(&qs->tethers[i].trail_n, &qs->tethers[i].trail_head, qs->tethers[i].trail, hp);
+    f32 fa[3], ra[3]; /* front / rear axle centres on the walked path */
+    trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow, fa);
+    trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow + CART_WHEELBASE, ra);
+    f32 *rot = qs->tethers[i].rot, *pos = qs->tethers[i].pos;
+    f32 fx = fa[0] - ra[0], fy = fa[1] - ra[1];
+    f32 yaw_t = fx * fx + fy * fy > 1.f ? atan2f(fx, fy) : rot[2]; /* heading: 0 = +Y, clockwise */
+    /* wheel contacts: path height when nothing better is known; ground probes (terrain / static collision) under the
+     * four wheels when the game provides them */
+    f32 sy = sinf(yaw_t), cy = cosf(yaw_t), rx = cy * CART_TRACK * 0.5f, ry = -sy * CART_TRACK * 0.5f;
+    int ok[4];
+    const f32 hint_f = fa[2], hint_r = ra[2];
+    f32 zfl = ground_at(qs, fa[0] - rx, fa[1] - ry, hint_f, hw, hc, &ok[0]);
+    f32 zfr = ground_at(qs, fa[0] + rx, fa[1] + ry, hint_f, hw, hc, &ok[1]);
+    f32 zrl = ground_at(qs, ra[0] - rx, ra[1] - ry, hint_r, hw, hc, &ok[2]);
+    f32 zrr = ground_at(qs, ra[0] + rx, ra[1] + ry, hint_r, hw, hc, &ok[3]);
+    if (!(ok[0] && ok[1])) zfl = zfr = fa[2];
+    if (!(ok[2] && ok[3])) zrl = zrr = ra[2];
+    f32 zf = 0.5f * (zfl + zfr), zr = 0.5f * (zrl + zrr);
+    f32 pitch_t = atan2f(zf - zr, CART_WHEELBASE);                    /* nose up = positive */
+    f32 roll_t = atan2f(0.5f * ((zfr + zrr) - (zfl + zrl)), CART_TRACK); /* right side up = positive */
+    if (!qs->tethers[i].settled) {
+        pos[2] = zf, rot[2] = yaw_t, qs->tethers[i].zv = 0.f;
+        qs->tethers[i].rv[0] = qs->tethers[i].rv[1] = qs->tethers[i].rv[2] = 0.f;
+        qs->tethers[i].rot[0] = pitch_t, qs->tethers[i].rot[1] = roll_t; /* (tilt angles; converted below) */
+        qs->tethers[i].settled = 1;
+    }
+    /* springs on height, pitch, roll and yaw (the tilt angles live in rot[0] / rot[1] until the conversion below) */
+    f32 tilt[2] = {qs->tethers[i].rot[0], qs->tethers[i].rot[1]};
+    spring(&pos[2], &qs->tethers[i].zv, zf, CART_W_Z, dt);
+    spring(&tilt[0], &qs->tethers[i].rv[0], pitch_t, CART_W_TILT, dt);
+    spring(&tilt[1], &qs->tethers[i].rv[1], roll_t, CART_W_TILT, dt);
+    f32 yaw = rot[2];
+    spring(&yaw, &qs->tethers[i].rv[2], rot[2] + wrap_pi_q(yaw_t - rot[2]), CART_W_YAW, dt);
+    yaw = wrap_pi_q(yaw);
+    qs->tethers[i].rot[0] = tilt[0], qs->tethers[i].rot[1] = tilt[1], rot[2] = yaw;
+    pos[0] = fa[0], pos[1] = fa[1];
+    qs->tethers[i].heading = yaw;
+    set_logical(qs, qs->tethers[i].cart, pos, hw, hc);
+    RefState *cr = osk_q_ref(qs, qs->tethers[i].cart, 0);
+    if (cr) {
+        f32 m[9];
+        osk_q_cart_matrix(qs, i, m);
+        osk_refr_rot_from3(m, cr->rot);
+    }
+    if (cr && getenv("OSK_CART_TRACE"))
+        OSK_LOGI("CART %u %08x pos %.1f %.1f %.1f rot %.4f %.4f %.4f horse %.1f %.1f %.1f", i, (unsigned)qs->tethers[i].cart,
+                 (double)pos[0], (double)pos[1], (double)pos[2], (double)tilt[0], (double)tilt[1], (double)yaw,
+                 (double)hp[0], (double)hp[1], (double)hp[2]);
+}
+/* Cart frame -> world rotation (REFR convention, osk_refr_rot3): local +Y forward pitched by rot[0] (nose up), local +X
+ * right rolled by rot[1] (right side up), heading rot[2]. */
+static void osk_q_cart_matrix(const OskQuestSys *qs, u32 i, f32 r[9]) {
+    f32 p = qs->tethers[i].rot[0], q = qs->tethers[i].rot[1], y = qs->tethers[i].rot[2];
+    f32 sy = sinf(y), cy = cosf(y);
+    f32 f[3] = {sy * cosf(p), cy * cosf(p), sinf(p)};
+    f32 rt[3] = {cy * cosf(q), -sy * cosf(q), sinf(q)};
+    f32 d = rt[0] * f[0] + rt[1] * f[1] + rt[2] * f[2]; /* Gram-Schmidt: right orthogonal to forward */
+    for (int k = 0; k < 3; k++) rt[k] -= d * f[k];
+    f32 l = sqrtf(rt[0] * rt[0] + rt[1] * rt[1] + rt[2] * rt[2]);
+    for (int k = 0; k < 3; k++) rt[k] /= l;
+    f32 up[3] = {rt[1] * f[2] - rt[2] * f[1], rt[2] * f[0] - rt[0] * f[2], rt[0] * f[1] - rt[1] * f[0]}; /* right x fwd */
+    r[0] = rt[0], r[3] = rt[1], r[6] = rt[2];
+    r[1] = f[0], r[4] = f[1], r[7] = f[2];
+    r[2] = up[0], r[5] = up[1], r[8] = up[2];
+}
+static int cart_index(const OskQuestSys *qs, u32 ref) {
+    for (u32 k = 0; k < qs->ntethers; k++)
+        if (qs->tethers[k].cart == ref) return (int)k;
+    return -1;
+}
+/* World rotation of a vehicle: a tethered cart's full matrix, else its heading */
+static void vehicle_matrix(const OskQuestSys *qs, u32 vehicle, f32 vh, f32 r[9]) {
+    int k = cart_index(qs, vehicle);
+    if (k >= 0) { osk_q_cart_matrix(qs, (u32)k, r); return; }
+    const f32 rot[3] = {0.f, 0.f, vh};
+    osk_refr_rot3(rot, r);
+}
+static void vehicles_update(OskQuestSys *qs, f32 dt) {
+    for (u32 i = 0; i < qs->ntethers; i++) cart_update(qs, i, dt);
+    for (u32 i = 0; i < qs->nriders; i++) { /* riders: children of the vehicle transform */
+        f32 vp[3], vh, r[9];
         u32 vw, vc;
         if (!veh_loc(qs, qs->riders[i].vehicle, vp, &vh, &vw, &vc)) continue;
-        rot_off(qs->riders[i].off, vh - qs->riders[i].h0, o);
-        f32 rp[3] = {vp[0] + o[0], vp[1] + o[1], vp[2] + o[2]};
+        vehicle_matrix(qs, qs->riders[i].vehicle, vh, r);
+        f32 l[3];
+        rot_off(qs->riders[i].off, -qs->riders[i].h0, l); /* seat in the vehicle frame */
+        f32 rp[3];
+        for (int k = 0; k < 3; k++) rp[k] = vp[k] + r[k * 3] * l[0] + r[k * 3 + 1] * l[1] + r[k * 3 + 2] * l[2];
         if (qs->riders[i].rider == OSK_PLAYER_REF) memcpy(qs->player_vehicle_pos, rp, 12);
         else {
             set_logical(qs, qs->riders[i].rider, rp, vw, vc);
-            RefState *r = osk_q_ref(qs, qs->riders[i].rider, 0);
-            if (r) r->rot[2] = qs->riders[i].rh0 + (vh - qs->riders[i].h0); /* T-QUEST2: seat heading turns with the cart */
+            RefState *rs = osk_q_ref(qs, qs->riders[i].rider, 0);
+            if (rs) rs->rot[2] = qs->riders[i].rh0 + (vh - qs->riders[i].h0); /* T-QUEST2: seat heading turns with the cart */
         }
     }
 }
@@ -1340,6 +1467,41 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
     if (!osk_quest_ref_moved(qs, ref, pos, rot, NULL, NULL)) return 0;
     if (heading) *heading = rot[2];
     return 1;
+}
+int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *vehicle) {
+    u32 i = 0;
+    while (i < qs->nriders && qs->riders[i].rider != ref) i++;
+    if (i == qs->nriders) return 0;
+    u32 v = qs->riders[i].vehicle, w, c;
+    f32 h, r[9];
+    if (!veh_loc((OskQuestSys *)qs, v, pos, &h, &w, &c)) return 0;
+    vehicle_matrix(qs, v, h, r);
+    if (rot) osk_refr_rot_from3(r, rot);
+    if (vehicle) *vehicle = v;
+    return 1;
+}
+u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref) {
+    if (!qs->t.idlc) return 0;
+    for (u32 i = 0; i < qs->nidle_play; i++) {
+        if (qs->idle_play[i].ref != ref) continue;
+        const u32 *row = (const u32 *)osk_rec_find(qs->t.idlc, qs->idle_play[i].idle);
+        return row ? ((u64)row[1] << 32) | row[0] : 0;
+    }
+    return 0;
+}
+u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->ntethers && n < max; i++) forms[n++] = qs->tethers[i].cart;
+    for (u32 i = 0; i < qs->ref_cap && n < max; i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || r->form == OSK_PLAYER_REF) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, r->form);
+        if (!l || (l->flags & OSK_REFL_ACTOR)) continue;
+        u32 k = 0;
+        while (k < n && forms[k] != r->form) k++;
+        if (k == n) forms[n++] = r->form;
+    }
+    return n;
 }
 int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]) {
     if (!qs->player_vehicle) return 0;
@@ -1420,7 +1582,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
         }
         qs->ai_rr = (qs->ai_rr + 7u) % OSK_Q_AI_MAX;
     }
-    if (qs->ntethers || qs->nriders) vehicles_update(qs);
+    if (qs->ntethers || qs->nriders) vehicles_update(qs, dt);
     if (qs->ntrig_grid) {
         u64 tt = osk_time_us();
         triggers_update(qs, dt);
@@ -1854,6 +2016,20 @@ static int n_unregister_anim(OskScriptCall *c, void *u) {
     }
     return OSK_SCRIPT_DONE;
 }
+/* T-INTROVIS: Actor.PlayIdle(idle) on a vehicle rider: remembered (the game plays the cart idle clips, IDLC) */
+static int n_play_idle(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 self = self_ref(qs, c), idle = arg_ref(qs, c, 0);
+    if (self && idle && is_rider(qs, self)) {
+        u32 i = 0;
+        while (i < qs->nidle_play && qs->idle_play[i].ref != self) i++;
+        if (i == qs->nidle_play && qs->nidle_play < OSK_Q_RIDERS) qs->nidle_play++;
+        if (i < qs->nidle_play) qs->idle_play[i].ref = self, qs->idle_play[i].idle = idle;
+    }
+    osk_q_ai_anim_sent(qs, self);
+    c->ret = osk_script_bool(1);
+    return OSK_SCRIPT_DONE;
+}
 static int n_play_anim(OskScriptCall *c, void *u) { /* PlayIdle / PlayAnimation(AndWait) / PlayGamebryoAnimation */
     osk_q_ai_anim_sent(QS(u), self_ref(QS(u), c));
     c->ret = osk_script_bool(1);
@@ -1881,7 +2057,7 @@ static const AiNative kAiNatives[] = {
     {"Alias", "RegisterForAnimationEvent", n_register_anim}, {"Alias", "UnregisterForAnimationEvent", n_unregister_anim},
     {"ActiveMagicEffect", "RegisterForAnimationEvent", n_register_anim},
     {"ActiveMagicEffect", "UnregisterForAnimationEvent", n_unregister_anim},
-    {"Actor", "PlayIdle", n_play_anim}, {"ObjectReference", "PlayAnimation", n_play_anim},
+    {"Actor", "PlayIdle", n_play_idle}, {"ObjectReference", "PlayAnimation", n_play_anim},
     {"ObjectReference", "PlayAnimationAndWait", n_play_anim}, {"ObjectReference", "PlayGamebryoAnimation", n_play_anim},
     {"Debug", "SendAnimationEvent", n_send_anim_event},
     {"ObjectReference", "GetTriggerObjectCount", n_trigger_count},
@@ -1899,6 +2075,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->aref && !tab_ok(t->aref, OSK_FOURCC('A', 'R', 'E', 'F'), sizeof(OskRecAiRef))) t->aref = NULL;
     if (t->hrse && !tab_ok(t->hrse, OSK_FOURCC('H', 'R', 'S', 'E'), 4)) t->hrse = NULL;
     if (t->qafc && !tab_ok(t->qafc, OSK_FOURCC('Q', 'A', 'F', 'C'), sizeof(OskRecList))) t->qafc = NULL;
+    if (t->idlc && !tab_ok(t->idlc, OSK_FOURCC('I', 'D', 'L', 'C'), 8)) t->idlc = NULL;
     qs->n_onpackagestart = osk_script_name(qs->vm, "onpackagestart");
     qs->n_onpackageend = osk_script_name(qs->vm, "onpackageend");
     qs->n_onpackagechange = osk_script_name(qs->vm, "onpackagechange");

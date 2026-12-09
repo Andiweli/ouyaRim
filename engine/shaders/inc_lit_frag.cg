@@ -1,12 +1,17 @@
 /* inc_lit_frag.cg - fragment side of the per-vertex lit family. Not a program.
  * Skyrim: colour = diffuse * (ambient + emit + sun) * vertexColour, then lerp to fog.
  * Options: OSK_ALPHA_TEST  discard unless alpha > ref (NiAlphaProperty GREATER).
- *          OSK_LOD_CUT     T-LODHOLE cut twin (lit_cut_f, lit_at_cut_f, after lod_cut_v): discard in hidden cells. */
+ *          OSK_LOD_CUT     T-LODHOLE cut twin (lit_cut_f, lit_at_cut_f, after lod_cut_v): discard in hidden cells.
+ *          OSK_GLOW        glow map uGlow (unit 2, T-INTROVIS): emissive EMIT * glow.rgb instead of EMIT; vLight holds
+ *                          (ambient + EMIT + sun) * vc, the fragment adds EMIT * (glow - 1) (vc taken as 1, clamped). */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOORD2,
 #ifdef OSK_LOD_CUT
            float2 vCut : TEXCOORD3, uniform float4 uCut,
+#endif
+#ifdef OSK_GLOW
+           uniform sampler2D uGlow : TEXUNIT2,
 #endif
            uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
 {
@@ -20,6 +25,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
     if (a <= (half)uMat[OSK_M_PARAMS].x)
         discard;
 #endif
+#ifdef OSK_GLOW
+    half3 lt = max(vLight.rgb + (half3)uMat[OSK_M_EMIT].rgb * ((half3)tex2D(uGlow, vUV).rgb - (half)1.0), (half3)0.0);
+    half3 c = osk_grade(osk_apply_fog(d.rgb * lt, vFog));
+#else
     half3 c = osk_grade(osk_apply_fog(d.rgb * vLight.rgb, vFog));
+#endif
     return half4(c, a);
 }

@@ -25,6 +25,7 @@
 #include "core/heap.h"
 #include "core/jobs.h"
 #include "core/log.h"
+#include "core/math.h"
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/collision.h"
@@ -51,6 +52,7 @@ typedef struct AnimSetDesc {
     const char *walk[3];
     const char *run[2];
     const char *turn_l, *turn_r;
+    u8 flying; /* T-INTROVIS: quest-directed actors of this set fly to their quest position (no navmesh / ground) */
 } AnimSetDesc;
 
 #define H "meshes/actors/character/animations/"
@@ -99,6 +101,13 @@ static const AnimSetDesc kSetDescs[] = {
     {"meshes/actors/troll/character assets/skeleton.hkx", {"meshes/actors/troll/animations/mtidle_standing.hkx", NULL, NULL},
      {"meshes/actors/troll/animations/mtwalkforward.hkx", NULL, NULL}, {"meshes/actors/troll/animations/mtrunforward.hkx", NULL},
      NULL, NULL},
+    /* T-INTROVIS: dragons (MQ101 Alduin: no set = no actor). Airborne clips: hover idle, glide / flap flight, hover turns.
+     * Actors placed in the air are not ground-snapped (the spawn / re-probe snaps only within 24 / 48 units). */
+    {"meshes/actors/dragon/character assets/skeleton.hkx",
+     {"meshes/actors/dragon/animations/mtidle_hover.hkx", "meshes/actors/dragon/animations/ground_combatidle.hkx", NULL},
+     {"meshes/actors/dragon/animations/mtforward_glide.hkx", "meshes/actors/dragon/animations/mtforwardground.hkx", NULL},
+     {"meshes/actors/dragon/animations/mtfastforward_flap.hkx", NULL},
+     "meshes/actors/dragon/animations/mtflighthoverturnleft90.hkx", "meshes/actors/dragon/animations/mtflighthoverturnright90.hkx", 1},
 };
 #undef H
 #undef C
@@ -127,6 +136,7 @@ static const CombatClipDesc kCombatClips[] = {
 enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, FU_BEDROLL, FU_LEAN_WALL, FU_LEAN_TABLE,
        FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT, FU_COUNT };
 enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_COUNT };
+#define QIDLE_MAX 12 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
 static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
     {"chair_frontentervar1", "chair_idlebasevar2", "chair_frontexit"},
     {"chair_leftenter", "chair_idlebasevar2", "chair_leftexit"},
@@ -172,10 +182,12 @@ typedef struct AnimSet {
     OskAnimClip clip[CLIP_COUNT];
     u8 have[CLIP_COUNT];
     f32 walk_speed, run_speed;  /* root-motion ground speed of the walk / run cycle (units/s, scale 1) */
+    u8 flying;                  /* T-INTROVIS: AnimSetDesc.flying */
     f32 turn_rate;              /* rad/s used when turning in place */
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
     FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
+    FurnClip qidle[QIDLE_MAX];  /* T-INTROVIS: quest idles of vehicle riders (cart idles), by key, loaded on first use */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
@@ -254,6 +266,10 @@ typedef struct Actor {
     u8 q_dir, q_speed, q_furn, pad_q;
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
+    s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
+    u64 q_idle;               /* T-INTROVIS: directive idle clip key */
+    f32 q_anchor[3], q_anchor_rot[3], qi_t;
+    f32 qi_body[3];                /* T-INTROVIS: pelvis of the cart idle in the vehicle frame (visibility centre) */
     /* A1 */
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
     u8 talking, collapse, talk_mode, pad_a1;
@@ -522,13 +538,38 @@ static int furn_use_ready(AnimSet *S, int use) {
     return S->furn_loaded[use] == 1;
 }
 
+/* T-INTROVIS: a quest idle clip of the set (cart idles), loaded through the furniture clip reader on first use.
+ * Returns the slot when bound, -1 while loading or unavailable. */
+static int qidle_get(AnimSet *S, u64 key) {
+    if (!key || !S->furn) return -1; /* human sets only (the cart idles are character clips) */
+    int k = 0;
+    while (k < QIDLE_MAX && S->qidle[k].key && S->qidle[k].key != key) k++;
+    if (k == QIDLE_MAX) return -1;
+    FurnClip *fc = &S->qidle[k];
+    if (!fc->key) {
+        if (!osk_assets_find(key, NULL)) return -1;
+        fc->key = key;
+    }
+    if (fc->ok) return k;
+    if (fc->pend_state == FP_READY) {
+        void *p = fc->pend;
+        fc->pend = NULL;
+        fc->pend_state = FP_NONE;
+        furn_clip_bind(S, fc, p, fc->pend_size);
+        if (!fc->ok) fc->pend_state = FP_FAILED;
+        return fc->ok ? k : -1;
+    }
+    if (fc->pend_state == FP_NONE) furn_clip_request(S, fc);
+    return -1;
+}
+
 /* T-P3: in-flight / unbound reads at a location change (drop) or shutdown (wait). */
 static void furn_cancel_pending(int wait) {
     for (u32 i = 0; i < G.set_count; i++) {
         AnimSet *S = &G.sets[i];
         if (!S->furn) continue;
-        for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
-            FurnClip *fc = &S->furn[k];
+        for (int k = 0; k < FU_COUNT * FC_COUNT + QIDLE_MAX; k++) {
+            FurnClip *fc = k < FU_COUNT * FC_COUNT ? &S->furn[k] : &S->qidle[k - FU_COUNT * FC_COUNT];
             if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
             else if (fc->pend_state == FP_FLIGHT) {
                 int c = osk_stream_cancel(fc->pend_id);
@@ -542,6 +583,8 @@ static void furn_cancel_pending(int wait) {
         int busy = 0;
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; G.sets[i].furn && k < FU_COUNT * FC_COUNT && !busy; k++) busy = G.sets[i].furn[k].pend_state == FP_FLIGHT;
+        for (u32 i = 0; i < G.set_count && !busy; i++)
+            for (int k = 0; k < QIDLE_MAX && !busy; k++) busy = G.sets[i].qidle[k].pend_state == FP_FLIGHT;
         if (!busy) return;
         osk_stream_pump(1000);
         osk_thread_sleep_us(100);
@@ -554,8 +597,8 @@ static void furn_unload_all(void) {
         for (u32 i = 0; i < G.set_count; i++) {
             AnimSet *S = &G.sets[i];
             if (!S->furn) continue;
-            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
-                FurnClip *fc = &S->furn[k];
+            for (int k = 0; k < FU_COUNT * FC_COUNT + QIDLE_MAX; k++) { /* + T-INTROVIS quest idles */
+                FurnClip *fc = k < FU_COUNT * FC_COUNT ? &S->furn[k] : &S->qidle[k - FU_COUNT * FC_COUNT];
                 if (!fc->ok || (pass == 0) != (fc->shared != 0)) continue;
                 if (!fc->shared) { free(fc->mem); track(-(ptrdiff_t)fc->bytes); }
                 fc->mem = NULL;
@@ -607,6 +650,7 @@ static int set_for(u64 skel_key, int load) {
     AnimSet *S = &G.sets[G.set_count++];
     memset(S, 0, sizeof *S);
     S->skel_key = skel_key;
+    S->flying = d->flying;
     u32 size = 0;
     S->mem[CLIP_COUNT] = load_payload(skel_key, &size);
     if (!S->mem[CLIP_COUNT] || osk_anim_skeleton_bind(&S->skel, S->mem[CLIP_COUNT], size) != OSK_OK ||
@@ -868,6 +912,7 @@ static void actor_release(Actor *a) {
     a->model = model;
     a->sim = -1;
     a->furn_res = -1;
+    a->qi_slot = -1; /* T-INTROVIS */
 }
 
 static void apply_entry(Actor *a, int entry);
@@ -897,6 +942,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->sim = sim_index(ref_id);
     a->entry = -1;
     a->furn_res = -1;
+    a->qi_slot = -1; /* T-INTROVIS */
     memcpy(a->pos, r->pos, sizeof a->pos);
     memcpy(a->home, r->pos, sizeof a->home);
     a->heading = r->rot[2];
@@ -1523,6 +1569,43 @@ static int pick_wander(Actor *a, const OskCollisionWorld *col) {
 
 static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt);
 
+/* T-INTROVIS: MQ101 Alduin is flown by the quest (its logical position glides from the cart road down onto the Helgen
+ * tower and away). Before, the actor tried to walk there on the navmesh, failed (the goal is in the air) and was snapped
+ * forward ~500 units at a time. A flyer chases the quest position in 3D (speed grows with the gap, up to 1500 u/s),
+ * turns towards where it goes and blends hover idle -> glide by speed. Far behind (> 6000) while unseen: placed there. */
+static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
+    if (a->furn_state) furn_cancel(a);
+    if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+    a->path_n = 0;
+    a->mode = MODE_IDLE;
+    f32 dx = a->q_goal[0] - a->pos[0], dy = a->q_goal[1] - a->pos[1], dz = a->q_goal[2] - a->pos[2];
+    f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+    a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
+    if (d > 6000.f && a->hidden_t > 0.5f) { memcpy(a->pos, a->q_goal, sizeof a->pos); d = 0.f; }
+    f32 v = d * 1.5f;
+    if (v > 1500.f) v = 1500.f;
+    f32 step = v * dt;
+    if (d > 1e-3f) {
+        if (step > d) step = d;
+        a->pos[0] += dx / d * step, a->pos[1] += dy / d * step, a->pos[2] += dz / d * step;
+    }
+    if (dx * dx + dy * dy > 64.f * 64.f) {
+        f32 dh = wrap_pi(atan2f(dx, dy) - a->heading), max = 1.5f * dt;
+        a->heading = wrap_pi(a->heading + (dh > max ? max : dh < -max ? -max : dh));
+    }
+    a->speed = v;
+    a->walk_w = approach(a->walk_w, v > 80.f ? 1.f : 0.f, dt * 1.5f);
+    a->run_w = approach(a->run_w, 0.f, dt * 2.f);
+    a->turn_w = approach(a->turn_w, 0.f, dt * 4.f);
+    const OskAnimClip *wc = &S->clip[CLIP_WALK];
+    if (S->have[CLIP_WALK] && wc->duration > 0.f) {
+        a->phase += dt / wc->duration;
+        a->phase -= floorf(a->phase);
+        a->t_walk = a->phase * wc->duration;
+    }
+    a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+}
+
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
@@ -1533,6 +1616,19 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
         memcpy(a->pos, a->q_goal, sizeof a->pos);
         a->heading = a->q_heading;
+        /* T-INTROVIS: the cart idle the script played (IdleCartPrisonerAIdle ...) seats the body on its bench from the
+         * cart's origin; standing idle at the logical seat until the clip is loaded */
+        int qi = qidle_get(&G.sets[a->set], a->q_idle);
+        if (qi >= 0) {
+            if (qi != a->qi_slot) {
+                a->qi_t = 0.f;
+                if (!osk_actors_idle_bone(a->q_idle, "NPC Pelvis [Pelv]", a->qi_body)) memset(a->qi_body, 0, sizeof a->qi_body);
+            }
+            memcpy(a->pos, a->q_anchor, sizeof a->pos);
+            a->heading = a->q_anchor_rot[2];
+            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, 1);
+        }
+        a->qi_slot = (s8)qi;
         if ((G.frame % 300u) == 7 && getenv("OSK_ACTOR_QTRACE")) { /* T-QUEST2 debug: seat vs ground */
             int gok = 0;
             f32 gz = ground_any(col, a->pos[0], a->pos[1], a->pos[2] + 200.f, &gok);
@@ -1546,6 +1642,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         a->on_terrain = 0;
         a->hidden_t = a->blocked_t = 0.f;
     } else
+    if (a->q_dir == 1 && S->flying) { /* T-INTROVIS: a dragon follows its quest position through the air */
+        fly_to_goal(a, S, dt);
+        return;
+    }
     /* T-QUEST: a quest package directs this actor: walk there (navmesh path), then stay around it */
     if (a->q_dir) {
         f32 gx = a->q_goal[0] - a->pos[0], gy = a->q_goal[1] - a->pos[1];
@@ -1842,6 +1942,10 @@ static void anim_job(void *arg) {
                     osk_anim_blend(b->pa, b->pa, b->pb, a->furn_w, S->skel.bone_count);
                 }
             }
+            if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok) { /* T-INTROVIS: cart idle replaces the pose */
+                osk_anim_pose_bind(&S->skel, b->pa);
+                osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
+            }
             if (a->combat && a->combat < 4 && S->have[a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK]) {
                 int c = a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK; /* G1 combat clip */
                 f32 w = a->combat == 2 ? 1.f : a->combat_t < 0.15f ? a->combat_t / 0.15f
@@ -1930,6 +2034,16 @@ static void mount_if(const char *name, u64 probe_key) {
     else OSK_LOGW("actor: missing pak %s", path);
 }
 
+/* Optional overlay pak (mounted later = wins over the base pak): no warning when absent. */
+static void mount_opt(const char *name) {
+    char path[512];
+    snprintf(path, sizeof path, "%s%s", G.cfg.data_root ? G.cfg.data_root : "", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fclose(f);
+    if (osk_pak_mount(path)) OSK_LOGI("actor: mounted overlay %s", path);
+}
+
 static void sims_init(void) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)G.asch;
     G.sim_count = h->count;
@@ -1970,6 +2084,10 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
         mount_if("actors_npc_tex.osk", 0);    /* A1: every texture actors_npc.osk references (scripts/build_actor_tex.sh) */
+        /* T-INTROVIS: NPC meshes + textures added after the outfit fix (ARMO slot conflicts), without rebuilding the
+         * 190 MB actors_npc.osk (scripts/build_npc_fix.sh) */
+        mount_opt("actors_npc_fix.osk");
+        mount_opt("actors_npc_fix_tex.osk");
         mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
         mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
         mount_if("navmesh.osk", osk_nav_cell_key(0x3C, osk_rec_grid_key(5, -11))); /* F5: navmeshes + furniture */
@@ -2136,7 +2254,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (col && (a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n && !a->furn_state &&
-            !a->combat && !a->combat_dead && a->q_dir != 2 && (a->ground_t -= dt) <= 0.f) {
+            !a->combat && !a->combat_dead && a->q_dir != 2 && !(a->q_dir == 1 && G.sets[a->set].flying) &&
+            (a->ground_t -= dt) <= 0.f) {
             /* A1 + ground fix: standing actors re-probe once a second (staggered), because the statics they stand on
              * (planks, docks, interior floors) can stream in after they were placed on the bare terrain */
             a->ground_t = 1.f;
@@ -2174,6 +2293,12 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         st->path_following += a->path_n > 0 && (a->mode == MODE_WALK || a->mode == MODE_TRAVEL);
         st->sched_loaded += a->sim >= 0;
         f32 c[3] = {a->pos[0], a->pos[1], a->pos[2] + 0.6f * a->radius};
+        if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: a cart idle places the body up to 260 units from the root */
+            f32 r[9];
+            osk_refr_rot3(a->q_anchor_rot, r);
+            for (int k = 0; k < 3; k++)
+                c[k] = a->pos[k] + (r[k * 3] * a->qi_body[0] + r[k * 3 + 1] * a->qi_body[1] + r[k * 3 + 2] * a->qi_body[2]) * a->scale;
+        }
         a->visible = (u8)sphere_visible(v, c, a->radius);
         u32 interval = a->dist < G.cfg.lod_dist[0] ? 1u : a->dist < G.cfg.lod_dist[1] ? 2u : a->dist < G.cfg.lod_dist[2] ? 4u : 8u;
         a->anim_due = 0;
@@ -2298,6 +2423,12 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
         w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
         w[8] = 0;  w[9] = 0; w[10] = a->scale; w[11] = a->pos[2];
+        if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
+            f32 r[9];
+            osk_refr_rot3(a->q_anchor_rot, r);
+            for (int k = 0; k < 3; k++)
+                w[k * 4] = r[k * 3] * a->scale, w[k * 4 + 1] = r[k * 3 + 1] * a->scale, w[k * 4 + 2] = r[k * 3 + 2] * a->scale;
+        }
         if (a->collapse) { /* A1: killed without a death clip: the frozen pose topples onto its side (roll about +Y) */
             f32 k = clampf(a->combat_t / 0.7f, 0.f, 1.f), roll = 1.45f * k * k;
             f32 cr = cosf(roll), sr = sinf(roll);
@@ -2744,6 +2875,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     if (!d || !d->kind) {
         if (!a->q_dir) return;
         a->q_dir = 0; /* back to the schedule (re-picked at once) */
+        a->qi_slot = -1; /* T-INTROVIS */
         a->sched_t = 0.f;
         a->entry = -1;
         return;
@@ -2754,6 +2886,10 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     memcpy(a->q_goal, d->goal, sizeof a->q_goal);
     a->q_radius = d->radius > 32.f ? d->radius : 32.f;
     a->q_heading = d->heading;
+    a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
+    if (!a->q_idle) a->qi_slot = -1;
+    memcpy(a->q_anchor, d->anchor, sizeof a->q_anchor);
+    memcpy(a->q_anchor_rot, d->anchor_rot, sizeof a->q_anchor_rot);
 }
 
 /* Talking: stand (or stay seated) and face the listener; nothing else of the package runs. */
@@ -2898,6 +3034,22 @@ static const u32 *armor_find(u32 arma) {
         else hi = mid;
     }
     return lo < G.armor_count && G.armor_map[lo * 2] == arma ? &G.armor_map[lo * 2] : NULL;
+}
+
+int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTROVIS */
+    static OskAnimPose pose; /* own scratch: G.poses belong to the animation jobs */
+    static OskAnimMat34 mm[MAX_BONES];
+    if (!G.ok || !clip_key) return 0;
+    int si = set_for(osk_path_key("meshes/actors/character/character assets/skeleton.hkx"), 0);
+    if (si < 0) return 0;
+    AnimSet *S = &G.sets[si];
+    int k = qidle_get(S, clip_key), b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(bone));
+    if (k < 0 || b < 0) return 0;
+    osk_anim_pose_bind(&S->skel, &pose);
+    osk_anim_sample(&S->qidle[k].clip, 0.f, &pose);
+    osk_anim_model_matrices(&S->skel, &pose, mm);
+    out[0] = mm[b][3], out[1] = mm[b][7], out[2] = mm[b][11];
+    return 1;
 }
 
 int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces) {

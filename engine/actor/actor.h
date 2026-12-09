@@ -245,7 +245,17 @@ typedef struct OskActorDirective {
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2 */
+    /* T-INTROVIS, kind 2: an idle clip authored relative to the vehicle (cart idles: the root is the cart's origin, the
+     * clip puts the body on its bench). While the clip is loaded the actor stands at `anchor` turned by `anchor_rot`
+     * (the vehicle's REFR rotation, osk_refr_rot3: heading rot[2], plus the cart's pitch / roll, which the whole body
+     * then takes) and plays it looped instead of the standing idle; `goal` stays its logical seat. 0 = none. */
+    u64 idle_clip;
+    f32 anchor[3], anchor_rot[3];
 } OskActorDirective;
+/* T-INTROVIS: model-space position (x right, y forward, z up; unscaled) of `bone` ("NPC Head [Head]") at t = 0 of an
+ * idle clip on the human (male) skeleton, for placing the first-person camera of the player riding the cart. Loads the
+ * clip on first use: returns 0 until it is available. */
+int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]);
 void osk_actors_set_directive(u32 ref_id, const OskActorDirective *d);
 /* T-QUEST: refs a quest moved into the current location from another one (the ref state reports them moved here):
  * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */

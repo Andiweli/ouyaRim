@@ -16,12 +16,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace osk {
 namespace world {
 
 using esm::tag;
+
+// T-INTROVIS: OSKC_TERRAIN_BLEND=sum selects the raw-sum layer model (clean-room behaviour notes): each layer
+// weight is its VTXT opacity as authored (absent = 0, not normalised; a legacy opacity > 1 is a percentage),
+// the base takes 1 - sum unclamped (terrain_f), duplicate LTEX layers of a quadrant are merged by adding.
+// Default (unset) = the alpha-over model above, byte-identical to earlier output.
+static bool terrain_blend_sum() {
+    static const int v = [] { const char *e = std::getenv("OSKC_TERRAIN_BLEND"); return e && !std::strcmp(e, "sum") ? 1 : 0; }();
+    return v != 0;
+}
 
 void decode_vhgt(const u8 *v, u32 size, f32 out[kLandGrid * kLandGrid]) {
     f32 offset = 0;
@@ -81,6 +91,7 @@ bool parse_land(const esm::LoadOrder &lo, const esm::Record &rec, const esm::Rec
                     u16 pos; f32 op;
                     std::memcpy(&pos, v.data + k, 2);
                     std::memcpy(&op, v.data + k + 4, 4);
+                    if (op > 1.f && terrain_blend_sum()) op /= 100.f;
                     if (pos < kQuadVerts) L.opacity[pos] = std::min(1.f, std::max(0.f, op));
                 }
                 i++;
@@ -162,11 +173,28 @@ bool build_terrain_payload(const LandData &land, u32 world_form_id, int gx, int 
         std::vector<const LandLayer *> layers;
         for (const auto &L : lq.layers) layers.push_back(&L);
         std::stable_sort(layers.begin(), layers.end(), [](const LandLayer *a, const LandLayer *b) { return a->layer < b->layer; });
+        const bool sum_model = terrain_blend_sum();
+        std::vector<LandLayer> merged;  // sum model: one entry per LTEX (opacities added, capped at 1)
+        if (sum_model) {
+            for (const LandLayer *L : layers) {
+                LandLayer *m = nullptr;
+                for (LandLayer &x : merged) if (x.ltex == L->ltex) m = &x;
+                if (!m) { merged.push_back(*L); continue; }
+                for (int v = 0; v < kQuadVerts; v++) m->opacity[v] = std::min(1.f, m->opacity[v] + L->opacity[v]);
+            }
+            layers.clear();
+            for (const LandLayer &x : merged) layers.push_back(&x);
+        }
         const size_t n = layers.size();
         // Effective weights e[i][v].
         std::vector<f32> e(n * kQuadVerts, 0.f), base(kQuadVerts, 1.f);
         for (int v = 0; v < kQuadVerts; v++) {
             f32 above = 1.f;
+            if (sum_model) {
+                for (size_t i = 0; i < n; i++) { e[i * kQuadVerts + v] = layers[i]->opacity[v]; above -= layers[i]->opacity[v]; }
+                base[v] = above;
+                continue;
+            }
             for (size_t i = n; i-- > 0;) {
                 f32 a = layers[i]->opacity[v];
                 e[i * kQuadVerts + v] = a * above;
@@ -225,6 +253,11 @@ bool build_terrain_payload(const LandData &land, u32 world_form_id, int gx, int 
                 for (size_t k : keep) sum += e[k * kQuadVerts + v];
                 u8 *wp = payload.data() + tq.weight_offset + (size_t)v * 4;
                 int total = 0;
+                if (sum_model) {  // raw opacities; a dropped layer's share falls to the base (1 - sum in terrain_f)
+                    for (size_t k = 0; k < keep.size(); k++)
+                        wp[k] = (u8)std::max(0L, std::min(255L, std::lround(e[keep[k] * kQuadVerts + v] * 255.f)));
+                    continue;
+                }
                 for (size_t k = 0; k < keep.size(); k++) {
                     f32 w = sum > 1e-6f ? e[keep[k] * kQuadVerts + v] / sum : 0.f;
                     int iw = (int)std::lround(w * 255.f);

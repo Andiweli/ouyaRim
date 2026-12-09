@@ -137,4 +137,22 @@ u32 osk_sphere_vs_frustum_x4_scalar(const OskFrustum *f, const OskSphere s[4]);
 /* visible[i] = 0/1 for each of n spheres; returns the number visible. */
 u32 osk_frustum_cull_spheres(const OskFrustum *f, const OskSphere *s, u32 n, u8 *visible);
 
+/* T-INTROVIS: Skyrim REFR rotation (rx, ry, rz in radians, as placed refs store it) <-> 3x3 row-major R acting on
+ * column vectors (world = R * local), the same matrix the converter bakes into ref transforms (tools/oskc/world_math.h).
+ * rz alone is a heading: 0 = +Y, clockwise (local +Y -> world (sin rz, cos rz)). */
+static inline void osk_refr_rot3(const f32 rot[3], f32 r[9])
+{
+    f32 cx = cosf(rot[0]), sx = sinf(rot[0]), cy = cosf(rot[1]), sy = sinf(rot[1]), cz = cosf(rot[2]), sz = sinf(rot[2]);
+    r[0] = cy * cz; r[1] = cy * sz; r[2] = -sy;
+    r[3] = sx * sy * cz - cx * sz; r[4] = sx * sy * sz + cx * cz; r[5] = sx * cy;
+    r[6] = cx * sy * cz + sx * sz; r[7] = cx * sy * sz - sx * cz; r[8] = cx * cy;
+}
+static inline void osk_refr_rot_from3(const f32 r[9], f32 rot[3])
+{
+    f32 s = -r[2] > 1.f ? 1.f : -r[2] < -1.f ? -1.f : -r[2];
+    rot[1] = asinf(s);
+    rot[0] = atan2f(r[5], r[8]);
+    rot[2] = atan2f(r[1], r[0]);
+}
+
 #endif

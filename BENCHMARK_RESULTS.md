@@ -4714,3 +4714,53 @@ Compare frame pacing/partial renders (especially whiterun_city), `lod_range_draw
 - **Decision.** Default on at 1.0, the conservative end: it never hides an object that Skyrim would still show partly
   faded. Governor culls drop 4–40×, so far less dynamic pop. Still open: HARDWARE A/B and toggles. An object entering
   its range pops in, where Skyrim ramps it over 1.2 s; the range-entry fade is a follow-up.
+## 2026-12-09 — T-INTROVIS: New Game intro (MQ101) visuals (HOST + EMULATOR + PREDICTED; no hardware)
+
+Branch `t3/fix-intro-rendering` (57c1b97 … ff22a7d), not merged. Input: the lead's HARDWARE run
+`bench/hardware/engine_20261209_1615_bfa0073_intro_full` (opensk_full + quest_ai). Screenshots stay outside the repo.
+
+| # | Defect | Cause | Fix | Evidence | Status |
+|---|---|---|---|---|---|
+| 1 | Cart not drawn moving, camera on the ground, riders stand | moved non-actor refs drawn at their cell placement; cart height from the horse + offset | world.c moved-ref hook; spring-damped wagon follower (both axles on the horse's walked path, 4-wheel ground probes, critically damped height / pitch / roll / yaw); riders and player seated on the cart idles (IDLC table) | HOST 6000 intro frames, per-frame max before → after: z 65 → 5.8, yaw 0.78 → 0.0155 rad, xy 315 → 4.8, z accel 65.7 → 2.2 | fixed (HOST + EMULATOR) |
+| 2 | Near-naked soldiers / prisoners | equip conflicts used ARMA slots (light cuirass ARMA lists calves → body dropped); New Game lost the item hooks so EquipItem / RemoveAllItems on the player did nothing | ARMO biped slots; natives EquipItem / UnequipItem / RemoveAllItems; hooks re-registered at New Game; new looks in overlay paks | HOST: MQ101 stage 0 strips the player (6 stacks) and equips the rags: body 5 iron → 4 rag meshes | fixed (HOST) |
+| 3 | Pale blonde hair on everyone | `opensk_full` actor paks are pre-v1.6 (hair tint bytes 0,0,0 → no hair-tint program) | data only: the T-CHARS2 v1.6 paks (`~/OpenSK-Vita-data-chars2`, same as the vita2 set) | EMULATOR run (opensk_introvis = chars2 actor paks, window shots 100–230 s) framed only the cart rail: hair not verified | data fix (stage USB), unverified |
+| 4 | Burning planks / rubble flat orange | glow-map lighting materials (SLSF2 Glow_Map) never sampled the glow map | litnm_glow_f / litnm_spec_glow_f / lit_glow_f: emissive = EMIT × glow (unit 2); A/B `ux0:data/opensk/gfx_glowmap_off` | HOST osk-view A/B (charred wood + embers vs flat orange); EMULATOR knob logged on / off | fixed (particles = T-PARTICLES) |
+| 5 | Alduin brown blob, no animation | no dragon anim set; flying quest actor snapped along a navmesh walk | dragon anim set (hover / glide / flap / turns); flying quest actors chase their 3D quest position | HOST max move 274 units / 15 frames, path cart road → tower → away | fixed (HOST) |
+| 6 | Helgen ground camouflage | terrain residency stall: the 4-aligned keep ring (≤ 256 cells ≈ 6.8 MB) outgrew the 5 MB terrain budget, nothing was evictable and the top-K issue slots stayed taken by blocked terrain, so meshes and texture upgrades never issued. The HelgenMud ground meshes (alpha-tested mud over an opaque stone layer of identical geometry) then drew the stone layer at a tail mip / the white default texture: flat light patches cut by the mud | terrain refs held for the wanted 12×12 region only (world.c); released cells stay in the LRU | HOST pool model (OSK_GPU_POOLS="80 32 12"): cells 197/256 → 144/144, pending 94–103 → 0, budget-stall frames 5097 → 116, pending meshes / texture upgrades from f7200: 33 / 11 → 0 / 0. EMULATOR: 197/256, pending 69–110, inflight 0 → 144/144, pending 0. HW log (before): pending 173, inflight 0, cells 41/256. osk-view `OSK_VIEW_WHITE_TEX=ratwaybwall01` reproduces the HW look | fixed (HW confirmation pending) |
+| 7 | Stockade barricade + 2 textures missing | BSDamageStage nodes all hidden; "\x08ERR" / "\x08NOR" placeholder slots became keys | draw damage stage 0; placeholders = empty slot; meshes_fix.osk overlay | HOST: "not found in any pak" 3 → 0 | fixed |
+| 8 | Heads don't track speakers | Actor.SetHeadTracking unbound | — | — | not done (low priority) |
+
+**#6, ruled out (HOST osk-view at the HW camera of frames 9900–11700, 15168 −81435):**
+- terrain triangle diagonal: a checkerboard diagonal (`OSK_VIEW_TERR_DIAG`) changes 0.04–0.06 % of pixels;
+- terrain blend model: the clean-room model (raw VTXT opacities, base = 1 − sum unclamped; converter opt-in
+  `OSKC_TERRAIN_BLEND=sum`) moves the Helgen quad weights by ≤ 0.02 and 4·10⁻⁶ of the pixels;
+- quadrant indexing, layer slots, VCLR (absent = white), VNML, Dirt02 fallback match the notes;
+- the mud cutout itself (texture alpha × vertex alpha > 54/255 over RatwayBWall01) is rendered as authored;
+  its DXT5 alpha survives conversion at 512².
+
+**Cost (PREDICTED):**
+- #6: no per-frame cost (less terrain held);
+- #4: one extra fetch on glow-mapped static draws only, plus 3 prewarmed programs (~4 ms each at init on HW);
+- terrain_f: the `saturate` is gone (free);
+- RESDUMP is HOST-only.
+- Resolution stays 960×544.
+
+**Changed paks (`~/OpenSK-Vita-data-introvis`):**
+
+| Pak | Size (bytes) | Transfer |
+|---|---|---|
+| quest_ai.osk | 4,582,346 | WiFi |
+| actor_records.osk | 1,565,847 | WiFi |
+| actors_npc_fix.osk | 11,224,679 | WiFi |
+| actors_npc_fix_tex.osk | 16,061,822 | WiFi |
+| meshes_fix.osk | 424,208 | WiFi |
+| chars2 actors_npc.osk | 192,640,348 | USB |
+| chars2 actors_npc_tex.osk | 181,128,170 | USB |
+
+`world_tamriel.osk` is unchanged; the opt-in sum-blend build is in `~/OpenSK-Vita-data-terrsum` and is not part of the fix.
+
+**HARDWARE (lead):** stage the paks above into `ux0:data/opensk_full/`, then:
+`scripts/vita_auto.sh --no-matrix --no-routes --file data_root.txt=ux0:data/opensk_full/ --file intro.txt=620 --file shots.txt="5100 5700 6300 6900 7500 9900 10500 12300 13500 14100 14700" --tag introvis`.
+Check:
+- `res … terr … (cells N/N) pending 0` once Helgen loads;
+- `T-INTROVIS glow maps on`.
