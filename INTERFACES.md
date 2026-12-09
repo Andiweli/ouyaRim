@@ -759,7 +759,7 @@ named new field/flag rather than changing existing layouts.
       budget; rises ≤ 0.5 px/frame, falls ≤ 0.05 px/frame and only when the LOD multiplier is back at 1; objects in
       [thr, 1.5 thr] shrink to zero at thr (no pop). Past max_px the per-mesh LOD multiplier rises 0.1/frame up to
       lod_max and falls 0.02/frame under budget × 0.95. min_px objects are always dropped while on.
-    - Defaults (`osk_gov_defaults`): budget 34 ms, min_px 1, max_px 6, lod_max 2.
+    - Defaults (`osk_gov_defaults`): budget 34 ms, min_px 1, max_px 12, lod_max 4 (max_px 6 / lod_max 2 until the 2026-12-09 HARDWARE A/B; histogram covers 0–16 px).
     - `tests/gfx_test_governor.c` covers the policy.
   - `engine/gfx/gfx.h`:
     - `osk_gfx_set_governor(int on)`: 0 suspends, 1 resumes the file/default setting (gpu_matrix suspends it for the

@@ -3438,3 +3438,35 @@ The predicted 1.5 ms did not materialise: at_solid is within noise everywhere.
 - Reject the pre-pass in both modes, including interiors: the matrix inn pose showed −3.0 ms, but the interior route got +1.9 ms.
 - nm_lod stays off. It saves at most −0.45 ms and has a visible cost, so it remains a candidate for the T-M3 profiles.
 - Alpha testing is still about 6–8 ms of GPU time (discard_off), and none of these levers reduces it. The remaining unsampled hitches are GPU frames over 33 ms on heavy views (1000–1200 draws, 500–650k tris) where the T-SPIKE governor reaches its limits (max_px 6, lod_max 2). The next experiment is a governor A/B.
+
+## 2026-12-09 — HARDWARE: frame-cost governor range A/B (1323434, f0efd3c, 323cea4) → default 34 ms / 12 px / LOD ×4
+
+**Hypothesis.** The remaining unsampled hitches (approach, flythrough) are GPU frames over 33 ms on heavy views with 1000–1200 draws and 500–650k tris. On those frames the T-SPIKE governor sits at its ceiling: cull_px is 8 (the old maximum) and the LOD multiplier is at its maximum, while the predicted kept cost is still 31–40 ms. A wider range should let it reach the budget.
+**Implementation.**
+- The histogram now covers 0–16 px (64 bins).
+- A/B switch file `gfx_governor.txt` = "budget max_px lod_max".
+- Each round was a set of back-to-back runs on the same Vita: round 1 at 1323434, round 2 at f0efd3c, round 3 at 323cea4.
+
+**Measurement.** Median sampled GPU ms / unsampled hitches (> 1.5 × median) / frame p95 ms (p95 includes the sampled frames):
+
+| route | default 34/6/×2 (f0efd3c) | 34/8/×3 (1323434) | 31/8/×3 (1323434) | 31/12/×4 (f0efd3c) | 31/16/×5 (f0efd3c) | **34/12/×4 (323cea4)** | 31/12/×4 again (323cea4) |
+|---|---|---|---|---|---|---|---|
+| approach | 30.01 / 3 / 45.2 | 29.80 / 2 / 43.0 | 28.17 / 3 / 42.4 | 27.36 / 2 / 39.9 | 27.23 / 0 / 40.2 | 29.12 / 3 / 40.1 | 27.30 / 1 / 39.7 |
+| bridge_idle | 26.82 / 0 / 33.4 | 26.98 / 0 / 33.4 | 25.67 / 0 / 33.4 | 25.14 / 0 / 39.6 | 25.06 / 0 / 40.8 | 27.01 / 1 / 33.4 | 25.10 / 0 / 39.6 |
+| walk | 25.12 / 1 / 38.5 | 24.15 / 0 / 33.9 | 24.25 / 0 / 33.5 | 23.43 / 0 / 37.5 | 22.72 / 0 / 37.7 | 24.50 / 0 / 33.9 | 23.43 / 0 / 37.4 |
+| flythrough | 27.16 / 34 / 50.1 | 25.76 / 22 / 50.1 | 25.78 / 16 / 50.1 | 24.74 / 5 / 46.9 | 23.69 / 2 / 42.1 | 25.25 / **4** / 50.0 | 24.56 / 5 / 50.0 |
+| vista | 25.80 / 2 / 46.2 | 25.83 / 1 / 46.1 | 25.47 / 3 / 47.3 | 25.60 / 3 / 47.3 | 25.74 / 5 / 47.8 | 25.93 / 1 / 46.5 | 25.71 / 1 / 47.6 |
+| interior | 17.42 / 0 / 33.4 | 17.99 / 0 / 33.4 | 17.62 / 0 / 33.4 | 18.17 / 0 / 33.4 | 17.83 / 0 / 33.4 | 17.75 / 0 / 33.4 | 17.53 / 0 / 33.4 |
+
+The default column is the same-session control of round 2 (gov_default2). Round 1's control (gov_default) gave flythrough 26.53 / 29.
+
+**Visual cost (HARDWARE screenshots).** Capture mode, approach pose (16115 −47899 828, yaw 61.7) and flythrough pose (27700 −31500 450, yaw 26.6), noon. The images are kept in ~/OpenSK-Vita-shots and never committed.
+- Same-run noise: 38.1 / 32.5 dB.
+- 31/12/×4 vs default: 29.3 / 29.5 dB (2.6 / 2.9 % of pixels > 24).
+- 31/16/×5 vs default: 27.9 / 29.2 dB.
+- The diff overlay shows mid-distance trees, roofs and rocks on lower mesh LODs. No objects are visibly missing.
+
+**Decision.**
+- New default: 34 ms / 12 px / LOD ×4. Flythrough hitches drop from 34 to 4 and walk p95 from 38.5 to 33.9 ms. The bridge keeps full detail because it is never over budget (budget 31 trims it by 1.7 ms of GPU for nothing).
+- 31/16/×5 is a candidate for the T-M3 profiles.
+- Still open for M1: flythrough 4, approach 3 and vista 1–3 hitches.

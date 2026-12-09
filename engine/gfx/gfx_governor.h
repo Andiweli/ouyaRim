@@ -37,7 +37,7 @@
 #include <osk/types.h>
 
 #define OSK_GOV_BINS 64
-#define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 16) px (max_px up to 16; default 6) */
+#define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 16) px (max_px up to 16; default 12) */
 
 typedef struct OskGovConfig {
     f32 budget_ms;                /* predicted frame cost target (<= 0: governor off) */
@@ -71,12 +71,12 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->draw_us = 8.54f;
     c->tri_ns = 35.4f;
     c->min_px = 1.0f;
-    c->max_px = 6.0f;
+    c->max_px = 12.0f; /* HARDWARE A/B 323cea4 / f0efd3c: 6 -> 12 px + LOD x4 cut flythrough hitches 34 -> 4, bridge unchanged */
     c->rise_px = 0.5f;
     c->fall_px = 0.05f;
     c->band = 0.5f;
     c->margin = 0.05f;
-    c->lod_max = 2.0f;
+    c->lod_max = 4.0f;
     c->lod_up = 0.1f;
     c->lod_down = 0.02f;
 }
