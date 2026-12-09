@@ -44,6 +44,8 @@ static struct {
     char sub_speaker[64];
     char sub_text[256];
     f32 sub_left;
+    struct { u32 speaker; f32 seconds; } said[8]; /* T-CHARS3: scene lines spoken since the last drain (head tracking) */
+    u32 said_n;
     OskDialogueStats st;
     /* Q3: listener for scene lines */
     int have_listener;
@@ -489,6 +491,13 @@ const OskDialogueView *osk_dialogue_view(void) {
 
 void osk_dialogue_stats(OskDialogueStats *out) { *out = D.st; }
 
+u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap) {
+    u32 n = D.said_n < cap ? D.said_n : cap;
+    for (u32 i = 0; i < n; i++) { speakers[i] = D.said[i].speaker; seconds[i] = D.said[i].seconds; }
+    D.said_n = 0;
+    return n;
+}
+
 /* Scene dialogue action: subtitle + voice of the first response; duration = sum of the responses' clip lengths (text
  * estimate for responses without a clip). */
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
@@ -503,6 +512,7 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     int heard = scene_audible(speaker);
     for (u32 i = 0; i < in->responses.count; i++) total += response_seconds(info, &r[i], speaker, NULL, heard);
     D.st.lines++;
+    if (D.said_n < 8) { D.said[D.said_n].speaker = speaker; D.said[D.said_n].seconds = total; D.said_n++; }
     /* Q3: scenes run everywhere (start-game scenes of other holds); only lines the player can hear are shown and
      * voiced. */
     if (!heard) {

@@ -263,6 +263,9 @@ typedef struct OskQuestWorldFns {
     /* T-INTROVIS: ground height under (x, y) near z_hint (terrain / static collision) for the wheels of a tethered cart.
      * Return 1 and set *z when known. Optional (NULL: the height of the path the horse walked; no roll). */
     int (*ground)(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z);
+    /* T-CHARS3: Actor.SetLookAt / ClearLookAt / SetHeadTracking (head tracking). mode: 0 clear look-at, 1 look at
+     * `target`, 2 head tracking off, 3 head tracking on. Optional (NULL: logged as presentation only). */
+    void (*look_at)(void *user, u32 actor, u32 target, int mode);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 

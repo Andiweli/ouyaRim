@@ -117,6 +117,13 @@ const OskActorStats *osk_actors_stats(void);
 /* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;
  * 0 = every actor fully sunlit (the pre-T-CHARS3 look, A/B). */
 void osk_actors_set_sun_probe(int on);
+/* T-CHARS3 head tracking. A scene line started (dialogue drain): the speaker addresses the nearest actor / the player
+ * (player may be NULL) and actors around look at it for `seconds`. Script overrides (Papyrus Actor.SetHeadTracking /
+ * SetLookAt / ClearLookAt) are kept per ref, also for actors not loaded: target 0 clears, 0x14 = the player, pos = where
+ * a non-actor target stands (NULL: actor targets only). */
+void osk_actors_note_speech(u32 speaker, f32 seconds, const f32 player[3]);
+void osk_actors_set_head_tracking(u32 ref, int on);
+void osk_actors_set_look_at(u32 ref, u32 target, const f32 pos[3]);
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
 void osk_actors_set_game_time(f32 hour, u32 day);

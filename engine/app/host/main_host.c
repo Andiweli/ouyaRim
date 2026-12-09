@@ -801,6 +801,9 @@ int main(int argc, char **argv) {
                        (double)ai.sun_vis, ai.sun_hits, (double)ai.look_yaw, (double)ai.look_pitch, (double)ai.look_w,
                        ai.look_target);
             }
+            const OskActorStats *ast = osk_actors_stats();
+            printf("actors: head tracking %u, sun rays %u (total), sun-shaded actors %u\n", ast->head_tracking, ast->sun_rays,
+                   ast->sun_shaded);
         }
         if (getenv("OSK_GROUND_AUDIT")) { /* actor feet vs walkable surface (OskActorStats ground_*) */
             static u32 gc, gs, gf;

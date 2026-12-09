@@ -275,6 +275,11 @@ typedef struct Actor {
     u8 talking, collapse, talk_mode, pad_a1;
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
+    /* T-CHARS3 head tracking: pitch, the chosen target, the player-attention timer, a scene line being spoken */
+    f32 look_pitch, look_pcur;     /* target / smoothed pitch (rad, + = up) */
+    f32 look_attn_t, speak_t;      /* attention phase time left; scene line seconds left */
+    u32 look_ref, speak_to;        /* current look target ref (0x14 = player) / whom a scene line is addressed to */
+    u8 look_attn, pad_lk[3];       /* 1 = paying attention to the player in this phase */
     f32 ground_t;                  /* not grounded at spawn: re-probe the ground (static collision streams in later) */
     /* T-CHARS3: sun visibility (exteriors): 1 = in the sun, 0 = something solid between the actor and the sun. Skyrim's
      * shadow maps darken a character under a roof / awning / in a wall's shade as a whole; without shadow maps every
@@ -339,6 +344,8 @@ static struct {
     int nav_ok;                    /* F5: osk_nav initialised */
     Reserve reserve[MAX_RESERVE];
     /* A1 */
+    struct { u32 ref, target; f32 pos[3]; u8 off, has_target, has_pos, pad; } look_ovr[32]; /* T-CHARS3 scripts */
+    u32 look_ovr_n;
     u32 talk_ref;                  /* actor in dialogue */
     f32 talk_listener[3];
     u32 *armor_map;                /* sorted pairs {ARMA form, ARMO rating bits} (osk_actors_armor) */
@@ -883,7 +890,7 @@ static s16 sim_index(u32 ref) {
 static void reserve_drop(Actor *a);
 /* A1 (defined at the end of the file) */
 static void talk_behave(Actor *a, f32 dt);
-static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw);
+static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch);
 static void capsule_from_pose(Actor *a, const AnimSet *S);
 static void armor_map_build(void);
 static int ref_dead(u32 ref);
@@ -1964,8 +1971,8 @@ static void anim_job(void *arg) {
                 osk_anim_blend(b->pa, b->pa, b->pb, w < 0.f ? 0.f : w > 1.f ? 1.f : w, S->skel.bone_count);
             }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
-            if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) > 0.01f) /* A1: head look-at */
-                look_apply(S, a->model, a->look_cur * a->look_w);
+            if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) + fabsf(a->look_pcur) > 0.01f) /* A1 + T-CHARS3 */
+                look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w);
             capsule_from_pose(a, S); /* A1: picking capsule */
             a->model_valid = 1;
             b->animated++;
@@ -2241,6 +2248,173 @@ static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *
 
 void osk_actors_set_sun_probe(int on) { G.sun_probe_on = on ? 1 : 0; }
 
+/* ---- T-CHARS3 head tracking. Who an NPC looks at, by priority: a script override (Actor.SetHeadTracking off,
+ * SetLookAt), its combat target, its dialogue partner, whom it addresses with a scene line, a nearby actor speaking a
+ * scene line, the player when it was told to face him (MODE_FACE), and otherwise the player when he is close and in
+ * front, on natural attention phases (looks for a few seconds, looks away, looks again). Limits: the head + neck turn up
+ * to 70 deg, a target more than 110 deg off the body's front is dropped (no owl heads), pitch +26 / -34 deg; the turn is
+ * eased and speed-limited. Constants are our own estimates (the game's values were not read). */
+#define LOOK_EYE_Z 112.f      /* player eye above his feet */
+#define LOOK_YAW_MAX 1.22f    /* 70 deg */
+#define LOOK_YAW_DROP 1.92f   /* 110 deg */
+#define LOOK_PITCH_UP 0.45f
+#define LOOK_PITCH_DOWN 0.60f
+#define LOOK_PLAYER_DIST 330.f
+#define LOOK_SCENE_DIST 520.f
+#define LOOK_SPEED 2.6f       /* rad/s */
+#define LOOK_PLAYER_REF 0x14u
+
+static Actor *find_actor(u32 ref);
+
+static int look_override(u32 ref) {
+    for (u32 i = 0; i < G.look_ovr_n; i++)
+        if (G.look_ovr[i].ref == ref) return (int)i;
+    return -1;
+}
+
+static void head_pos(const Actor *a, f32 out[3]) {
+    out[0] = a->pos[0];
+    out[1] = a->pos[1];
+    out[2] = a->pos[2] + (a->cap_top > 1.f ? a->cap_top : 120.f) * a->scale * 0.93f;
+}
+
+/* Picks the look target; 1 + world point (eye / head height) when there is one. */
+static int look_pick(Actor *a, const f32 player[3], f32 player_dz, const Actor *const *spk, int nspk, f32 dt, f32 t[3],
+                     u32 *tref) {
+    const f32 pe[3] = {player[0], player[1], player[2] + player_dz};
+    *tref = 0;
+    int o = G.look_ovr_n ? look_override(a->ref_id) : -1;
+    if (o >= 0 && G.look_ovr[o].off) return 0;
+    if (o >= 0 && G.look_ovr[o].has_target) {
+        u32 r = G.look_ovr[o].target;
+        const Actor *b = r == LOOK_PLAYER_REF ? NULL : find_actor(r);
+        *tref = r;
+        if (r == LOOK_PLAYER_REF) { memcpy(t, pe, sizeof pe); return 1; }
+        if (b) { head_pos(b, t); return 1; }
+        if (G.look_ovr[o].has_pos) { memcpy(t, G.look_ovr[o].pos, 12); return 1; }
+        return 0;
+    }
+    if (a->combat) {
+        if (a->combat_reach <= 0.f) return 0;
+        t[0] = a->combat_target[0]; t[1] = a->combat_target[1]; t[2] = a->combat_target[2] + LOOK_EYE_Z * 0.9f;
+        *tref = LOOK_PLAYER_REF;
+        return 1;
+    }
+    if (a->talking) {
+        t[0] = G.talk_listener[0]; t[1] = G.talk_listener[1]; t[2] = G.talk_listener[2] + player_dz;
+        *tref = LOOK_PLAYER_REF;
+        return 1;
+    }
+    if (a->speak_t > 0.f) { /* speaking a scene line: at the one addressed (picked when the line started) */
+        if (a->speak_to == LOOK_PLAYER_REF) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; }
+        const Actor *b = a->speak_to ? find_actor(a->speak_to) : NULL;
+        if (b) { head_pos(b, t); *tref = b->ref_id; return 1; }
+    }
+    const Actor *best = NULL; /* listening: the nearest actor speaking a scene line */
+    f32 bd = LOOK_SCENE_DIST * LOOK_SCENE_DIST;
+    for (int k = 0; k < nspk; k++) {
+        if (spk[k] == a) continue;
+        f32 dx = spk[k]->pos[0] - a->pos[0], dy = spk[k]->pos[1] - a->pos[1], d = dx * dx + dy * dy;
+        if (d < bd && fabsf(spk[k]->pos[2] - a->pos[2]) < 256.f) bd = d, best = spk[k];
+    }
+    if (best) { head_pos(best, t); *tref = best->ref_id; return 1; }
+    if (a->mode == MODE_FACE) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; }
+    /* the player close by and in front: attention phases */
+    f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];
+    f32 rel = wrap_pi(atan2f(dx, dy) - a->heading);
+    int near = dx * dx + dy * dy < LOOK_PLAYER_DIST * LOOK_PLAYER_DIST && fabsf(player[2] - a->pos[2]) < 200.f &&
+               fabsf(rel) < LOOK_YAW_DROP;
+    if (!near) { a->look_attn = 0; a->look_attn_t = 0.f; return 0; }
+    if ((a->look_attn_t -= dt) <= 0.f) { /* first frame in range starts a look */
+        a->look_attn ^= 1;
+        a->look_attn_t = a->look_attn ? 3.f + 5.f * rng_f(&a->rng) : 2.f + 4.f * rng_f(&a->rng);
+    }
+    if (!a->look_attn) return 0;
+    memcpy(t, pe, sizeof pe);
+    *tref = LOOK_PLAYER_REF;
+    return 1;
+}
+
+static void head_track(Actor *a, const f32 player[3], f32 player_dz, const Actor *const *spk, int nspk, f32 dt) {
+    const AnimSet *S = &G.sets[a->set];
+    if (a->speak_t > 0.f) a->speak_t -= dt;
+    int lying = a->furn_state >= FS_ENTER && (a->furn_use == FU_BED_LEFT || a->furn_use == FU_BED_RIGHT ||
+                                               a->furn_use == FU_BEDROLL);
+    f32 t[3];
+    u32 tref = 0;
+    int look = !a->combat_dead && !lying && S->head_bone >= 0 && a->dist < 3000.f &&
+               look_pick(a, player, player_dz, spk, nspk, dt, t, &tref);
+    if (look) {
+        f32 h[3];
+        head_pos(a, h);
+        f32 dx = t[0] - h[0], dy = t[1] - h[1], dz = t[2] - h[2], dxy = sqrtf(dx * dx + dy * dy);
+        f32 rel = wrap_pi(atan2f(dx, dy) - a->heading);
+        if (fabsf(rel) > LOOK_YAW_DROP || dxy < 8.f) look = 0; /* behind the shoulder / on top of it */
+        else {
+            a->look_yaw = clampf(rel, -LOOK_YAW_MAX, LOOK_YAW_MAX);
+            a->look_pitch = clampf(atan2f(dz, dxy), -LOOK_PITCH_DOWN, LOOK_PITCH_UP);
+        }
+    }
+    a->look_ref = look ? tref : 0;
+    f32 ty = look ? a->look_yaw : 0.f, tp = look ? a->look_pitch : 0.f, step = LOOK_SPEED * dt;
+    a->look_cur += clampf((ty - a->look_cur) * (dt * 5.f > 1.f ? 1.f : dt * 5.f), -step, step);
+    a->look_pcur += clampf((tp - a->look_pcur) * (dt * 5.f > 1.f ? 1.f : dt * 5.f), -step, step);
+    a->look_w = approach(a->look_w, look ? 1.f : 0.f, dt * (look ? 3.f : 1.5f));
+    G.stats.head_tracking += a->look_w > 0.05f;
+}
+
+/* Scene line started (dialogue): the speaker addresses the nearest actor (or the player when nearer) within reach;
+ * actors around look at the speaker while the line lasts. */
+void osk_actors_note_speech(u32 speaker, f32 seconds, const f32 player[3]) {
+    Actor *a = find_actor(speaker);
+    if (!a || a->combat_dead) return;
+    a->speak_t = clampf(seconds, 1.5f, 20.f);
+    a->speak_to = 0;
+    f32 bd = LOOK_SCENE_DIST * LOOK_SCENE_DIST;
+    if (player) {
+        f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];
+        if (dx * dx + dy * dy < bd) bd = dx * dx + dy * dy, a->speak_to = LOOK_PLAYER_REF;
+    }
+    for (u32 i = 0; i < G.cfg.max_actors; i++) {
+        const Actor *b = &G.actors[i];
+        if (!b->active || b == a || b->combat_dead) continue;
+        f32 dx = b->pos[0] - a->pos[0], dy = b->pos[1] - a->pos[1], d = dx * dx + dy * dy;
+        if (d < bd && fabsf(b->pos[2] - a->pos[2]) < 256.f) bd = d, a->speak_to = b->ref_id;
+    }
+}
+
+static int look_slot(u32 ref) {
+    int o = look_override(ref);
+    if (o >= 0 || !ref) return o;
+    if (G.look_ovr_n >= sizeof G.look_ovr / sizeof G.look_ovr[0]) return -1;
+    o = (int)G.look_ovr_n++;
+    memset(&G.look_ovr[o], 0, sizeof G.look_ovr[o]);
+    G.look_ovr[o].ref = ref;
+    return o;
+}
+
+static void look_slot_gc(int o) {
+    if (o < 0 || G.look_ovr[o].off || G.look_ovr[o].has_target) return;
+    G.look_ovr[o] = G.look_ovr[--G.look_ovr_n];
+}
+
+void osk_actors_set_head_tracking(u32 ref, int on) {
+    int o = look_slot(ref);
+    if (o < 0) return;
+    G.look_ovr[o].off = on ? 0 : 1;
+    look_slot_gc(o);
+}
+
+void osk_actors_set_look_at(u32 ref, u32 target, const f32 pos[3]) {
+    int o = look_slot(ref);
+    if (o < 0) return;
+    G.look_ovr[o].has_target = target != 0;
+    G.look_ovr[o].target = target;
+    G.look_ovr[o].has_pos = pos != NULL;
+    if (pos) memcpy(G.look_ovr[o].pos, pos, sizeof G.look_ovr[o].pos);
+    look_slot_gc(o);
+}
+
 void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskCollisionWorld *col, f32 dt) {
     if (!G.ok) return;
     u64 t0 = osk_time_us();
@@ -2290,6 +2464,12 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->path_following = 0;
     st->location_world = G.loc.world;
     st->location_cell = G.loc.cell;
+    const f32 player_dz = player_in ? LOOK_EYE_Z : 0.f; /* free camera: the camera is the eye */
+    const Actor *spk[4]; /* T-CHARS3: actors speaking a scene line this frame */
+    int nspk = 0;
+    st->head_tracking = 0;
+    for (u32 i = 0; i < G.cfg.max_actors && nspk < 4; i++)
+        if (G.actors[i].active && G.actors[i].speak_t > 0.f && !G.actors[i].combat_dead) spk[nspk++] = &G.actors[i];
     const int audit = (G.frame % 30u) == 0;
     if (audit) st->ground_checked = st->ground_sunk = st->ground_floating = 0, st->ground_sunk_max = st->ground_float_max = 0.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
@@ -2323,15 +2503,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 if (-e > 4.f) { G.stats.ground_floating++; if (-e > G.stats.ground_float_max) G.stats.ground_float_max = -e; }
             }
         }
-        { /* A1: head look-at while talking / facing the player (seated actors can only turn the head) */
-            int look = (a->talking || (a->mode == MODE_FACE && !a->combat)) && !a->combat_dead;
-            if (look) {
-                const f32 *t = a->talking ? G.talk_listener : player;
-                a->look_yaw = clampf(wrap_pi(atan2f(t[0] - a->pos[0], t[1] - a->pos[1]) - a->heading), -1.2f, 1.2f);
-            }
-            a->look_w = approach(a->look_w, look ? 1.f : 0.f, dt * 3.f);
-            a->look_cur = approach(a->look_cur, look ? a->look_yaw : 0.f, dt * 5.f);
-        }
+        head_track(a, player, player_dz, spk, nspk, dt); /* A1 + T-CHARS3 */
         st->active++;
         st->furn_in_use += a->furn_state >= FS_ENTER;
         st->path_following += a->path_n > 0 && (a->mode == MODE_WALK || a->mode == MODE_TRAVEL);
@@ -2560,7 +2732,9 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
     o->sun_hits = a->sun_hits;
     o->sun_vis = a->sun_vis < 0.f ? 1.f : a->sun_vis;
     o->look_yaw = a->look_cur;
+    o->look_pitch = a->look_pcur;
     o->look_w = a->look_w;
+    o->look_target = a->look_ref;
     return 1;
 }
 
@@ -2979,30 +3153,44 @@ static void talk_behave(Actor *a, f32 dt) {
     }
 }
 
-/* Head look-at on the model matrices: the neck subtree turns by 40% of the yaw about the neck, the head subtree by the
- * remaining 60% about the head (rotations about the model +Z axis; model space +Y = forward). */
-static void rot_subtree(const AnimSet *S, OskAnimMat34 *m, u8 min_sub, s16 pivot_bone, f32 ang) {
-    f32 c = cosf(ang), s = sinf(ang);
-    f32 px = m[pivot_bone][3], py = m[pivot_bone][7];
+/* Head look-at on the model matrices (model space: +Z up, +Y forward, +X right). The neck subtree takes 40% of the turn
+ * about the neck joint, the head subtree the rest about the head joint (T-CHARS3: yaw + pitch; A1 was yaw only). */
+static void rot_subtree(const AnimSet *S, OskAnimMat34 *m, u8 min_sub, s16 pivot_bone, const f32 R[9]) {
+    f32 px = m[pivot_bone][3], py = m[pivot_bone][7], pz = m[pivot_bone][11];
     for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
         if (S->look_sub[b] < min_sub) continue;
         f32 *r = m[b];
         for (int col = 0; col < 3; col++) { /* R * rotation columns */
-            f32 x = r[col], y = r[4 + col];
-            r[col] = c * x - s * y;
-            r[4 + col] = s * x + c * y;
+            f32 x = r[col], y = r[4 + col], z = r[8 + col];
+            r[col] = R[0] * x + R[1] * y + R[2] * z;
+            r[4 + col] = R[3] * x + R[4] * y + R[5] * z;
+            r[8 + col] = R[6] * x + R[7] * y + R[8] * z;
         }
-        f32 x = r[3] - px, y = r[7] - py;
-        r[3] = px + c * x - s * y;
-        r[7] = py + s * x + c * y;
+        f32 x = r[3] - px, y = r[7] - py, z = r[11] - pz;
+        r[3] = px + R[0] * x + R[1] * y + R[2] * z;
+        r[7] = py + R[3] * x + R[4] * y + R[5] * z;
+        r[11] = pz + R[6] * x + R[7] * y + R[8] * z;
     }
 }
 
-static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw) {
-    /* target at model direction (sin yaw, cos yaw): rotating +Y onto it is a rotation by -yaw about +Z */
-    f32 ang = -yaw;
-    rot_subtree(S, m, 1, S->neck_bone, ang * 0.4f);
-    rot_subtree(S, m, 2, S->head_bone, ang * 0.6f);
+/* Rz(-yaw) * Rx(pitch): turns +Y towards (sin yaw, cos yaw) after raising it by pitch. Row-major. */
+static void look_rot(f32 yaw, f32 pitch, f32 R[9]) {
+    f32 cz = cosf(-yaw), sz = sinf(-yaw), cx = cosf(pitch), sx = sinf(pitch);
+    R[0] = cz; R[1] = -sz * cx; R[2] = sz * sx;
+    R[3] = sz; R[4] = cz * cx;  R[5] = -cz * sx;
+    R[6] = 0;  R[7] = sx;       R[8] = cx;
+}
+
+static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch) {
+    f32 Rn[9], Rt[9], Rh[9];
+    look_rot(yaw * 0.4f, pitch * 0.4f, Rn);
+    rot_subtree(S, m, 1, S->neck_bone, Rn);
+    /* the head ends at the full turn: Rh = R(yaw, pitch) * Rn^T (exact, not an approximate sum of two rotations) */
+    look_rot(yaw, pitch, Rt);
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            Rh[i * 3 + j] = Rt[i * 3] * Rn[j * 3] + Rt[i * 3 + 1] * Rn[j * 3 + 1] + Rt[i * 3 + 2] * Rn[j * 3 + 2];
+    rot_subtree(S, m, 2, S->head_bone, Rh);
 }
 
 static void capsule_from_pose(Actor *a, const AnimSet *S) {
