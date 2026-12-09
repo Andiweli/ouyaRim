@@ -103,10 +103,10 @@ const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
     return "";
 }
 
-static u32 ref_location(const OskQuestSys *qs, u32 ref) {
-    if (ref == OSK_PLAYER_REF) return qs->player_location;
-    const OskRecRefLoc *l = osk_q_refl(qs, ref);
-    return l ? l->location : 0;
+static u32 ref_location(const OskQuestSys *qs, u32 ref) { return osk_q_ref_location(qs, ref); }
+static u32 editor_location(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = ref == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, ref);
+    return l ? l->location : ref == OSK_PLAYER_REF ? qs->player_location : 0;
 }
 static int loc_is_or_child(const OskQuestSys *qs, u32 loc, u32 anc) {
     for (int d = 0; loc && d < 16; d++) {
@@ -208,12 +208,13 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)(l && loc_is_or_child(qs, ref_location(qs, subj), l));
         return 1;
     }
-    case OSK_CF_GET_IS_EDITOR_LOCATION: *v = (f32)(ref_location(qs, subj) == p1 && p1); return 1;
-    case OSK_CF_GET_IS_EDITOR_LOC_ALIAS: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && ref_location(qs, subj) == l); return 1; }
+    case OSK_CF_GET_IS_EDITOR_LOCATION: *v = (f32)(editor_location(qs, subj) == p1 && p1); return 1;
+    case OSK_CF_GET_IS_EDITOR_LOC_ALIAS: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && editor_location(qs, subj) == l); return 1; }
     case OSK_CF_LOC_ALIAS_IS_LOCATION: *v = (f32)(alias_of(qs, quest, p1) == p2 && p2); return 1;
     case OSK_CF_HAS_SAME_EDITOR_LOC_AS_REF_ALIAS: case OSK_CF_IS_IN_SAME_CURRENT_LOC_AS_REF_ALIAS: {
         u32 r = alias_of(qs, quest, p1);
-        u32 a = ref_location(qs, subj), b = ref_location(qs, r);
+        u32 (*lf)(const OskQuestSys *, u32) = c->func == OSK_CF_HAS_SAME_EDITOR_LOC_AS_REF_ALIAS ? editor_location : ref_location;
+        u32 a = lf(qs, subj), b = lf(qs, r);
         *v = (f32)(r && a && a == b);
         return 1;
     }
@@ -300,7 +301,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_ITEM_COUNT: *v = (f32)osk_q_item_count(qs, subj, p1); return 1; /* I1: real inventory for the player */
     case OSK_CF_GET_GOLD: *v = (f32)osk_q_item_count(qs, subj, 0xF); return 1;
     case OSK_CF_GET_RELATIONSHIP_RANK: {
-        u32 *k = osk_q_kv(qs, KV_REL, subj, RP(p1), 0);
+        /* a null target (raw 0 in many INFOs: MQ102A's friend greetings, Alvor's lines) is the player (T-QUEST2) */
+        u32 tgt = RP(p1);
+        u32 *k = osk_q_kv(qs, KV_REL, subj, tgt ? tgt : OSK_PLAYER_REF, 0);
         *v = k ? (f32)((s32)*k - 1000) : 0.f;
         return 1;
     }

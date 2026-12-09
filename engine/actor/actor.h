@@ -82,6 +82,7 @@ typedef struct OskActorStats {
     u32 nav_us;              /* osk_nav_update (cell streaming + budgeted A*) last update */
     u32 path_following;      /* actors walking a navmesh path this update */
     u32 quest_directed;      /* T-QUEST: walks started by quest package directives (osk_actors_set_directive) */
+    u32 snaps_hidden, snaps_visible; /* T-QUEST2: travel goals reached by teleport, unseen / while visible (no walk) */
     u32 furn_picks, furn_entered; /* furniture markers reserved / entered since init */
     u32 furn_in_use;         /* actors sitting / sleeping / working this update */
     /* A1 */
@@ -239,9 +240,11 @@ u32 osk_actors_talking(void); /* ref currently talking, 0 none */
  * walk) and stays within `radius`; a moving goal (follow / escort the player) is re-planned every 128 units. kind 0 or
  * d == NULL clears it (the schedule is re-picked at once). Unknown / unloaded refs are ignored. */
 typedef struct OskActorDirective {
-    u8 kind, speed, pad[2]; /* kind: 0 none, 1 go to / stay at goal */
+    u8 kind, speed, pad[2]; /* kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
+                             * `heading` every frame, idle pose, no walking / ground snap (vehicle seat) */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
+    f32 heading;            /* kind 2 */
 } OskActorDirective;
 void osk_actors_set_directive(u32 ref_id, const OskActorDirective *d);
 /* T-QUEST: refs a quest moved into the current location from another one (the ref state reports them moved here):

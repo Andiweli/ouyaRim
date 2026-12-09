@@ -1963,6 +1963,12 @@ static int q3_player_location(u32 *loc) {
     }
     return 0;
 }
+/* T-QUEST2: LCTN at an NPC's position (the soundscape cell table: XLCN of exterior and interior cells), so location
+ * conditions follow actors that walked (GetInCurrentLoc on MQ102A's friend in Riverwood). */
+static u32 q3_location(void *user, const f32 pos[3], u32 world, u32 cell) {
+    (void)user;
+    return osk_soundscape_cell_location(world, (s32)floorf(pos[0] / OSK_CELL_SIZE), (s32)floorf(pos[1] / OSK_CELL_SIZE), cell);
+}
 static void quest_on_kill(u32 victim, u32 killer) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_actor_killed(qs, victim, killer);
@@ -2208,7 +2214,12 @@ static void qg_directives(f32 dt) {
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
-            if (osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
+            if (osk_quest_rider_seat(qs, d[i].ref, ad.goal, &ad.heading)) {
+                /* T-QUEST2: a cart rider sits in its seat (before: it walked after the moving cart on the ground,
+                 * re-planned every 128 units and snapped when it fell behind) */
+                ad.kind = 2;
+                ad.radius = 0.f;
+            } else if (osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
                 memcpy(ad.goal, lp, sizeof ad.goal);
                 ad.radius = 48.f;
             } else {
@@ -2264,7 +2275,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         qc.timescale = A.cfg.timescale;
         if (osk_quest_init(&qc) != OSK_OK) { OSK_LOGW("app: quests disabled"); return; }
         osk_world_set_ref_state_fn(app_ref_state, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL}; /* Q3 */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         memset(&Q3, 0, sizeof Q3);
@@ -2596,7 +2607,7 @@ static void items_activate(void) {
         items_notice(name, n, t->owned ? "stolen" : "added");
         u32 started = 0;
         if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
-            started = osk_quest_item_acquired(osk_quest_app_sys(), t->base, n, 0, 0, t->owned ? 1 : 4);
+            started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
         OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
                  name, (int)n, (unsigned)t->ref, (unsigned)t->base, us, started, (unsigned)osk_inv_player()->n,
                  (double)osk_inv_weight(osk_inv_player()));
@@ -2625,7 +2636,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     OskItemInfo it;
     osk_items_get(form, &it);
     u32 started = 0;
-    if (osk_quest_app_sys()) started = osk_quest_item_acquired(osk_quest_app_sys(), form, count, 0, container_ref, stolen ? 1 : 0);
+    if (osk_quest_app_sys()) started = osk_quest_item_taken(osk_quest_app_sys(), 0, form, count, container_ref, stolen ? 1 : 0);
     OSK_LOGI("items: transfer %s x%d from %08x%s, %u quests started; carrying %u stacks %.1f weight", it.name, (int)count,
              (unsigned)container_ref, stolen ? " (stolen)" : "", started, (unsigned)osk_inv_player()->n,
              (double)osk_inv_weight(osk_inv_player()));

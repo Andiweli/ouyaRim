@@ -80,6 +80,12 @@ u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
 
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc) {
     qs->player_location = new_loc;
+    /* T-QUEST2: Actor.OnLocationChange(akOldLoc, akNewLoc) on the player's scripts and the alias scripts holding the
+     * player (MQ102PlayerScript: arriving in Riverwood sets MQ102A 35) */
+    if (old_loc != new_loc) {
+        OskScriptValue a[2] = {osk_script_obj(old_loc, 0), osk_script_obj(new_loc, 0)};
+        osk_q_ref_event(qs, OSK_PLAYER_REF, osk_script_name(qs->vm, "onlocationchange"), a, 2);
+    }
     /* 'CLOC' event data (CK "Change Location Event"): R1 actor, L1 old location, L2 new location */
     OskStoryEvent ev = {OSK_FOURCC('C', 'L', 'O', 'C'), OSK_PLAYER_REF, 0, old_loc, new_loc, 0, 0, 0};
     u32 n = osk_quest_story_event(qs, &ev);

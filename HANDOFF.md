@@ -864,6 +864,22 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     long starts take. If the starts part alone is over ~1 ms, lower the slice (`OSK_QUEST_START_SLICE` is env-only;
     on Vita change the default in engine/quest/quest_app.c).
 
+- **T-QUEST2 (branch t3/quest-natural-progression): natural quest progression beyond MQ101. HOST + EMULATOR verified;
+  HARDWARE pending. Not merged.**
+  - Details: BENCHMARK_RESULTS.md "T-QUEST2", docs/quest/README.md "T-QUEST2", INTERFACES "Natural quest progression".
+  - Chain MQ101 → MQ103: 0 forced stages; census of 310 quests: forced 1308 → 863. Quest CPU per-frame max < 2 ms
+    HOST. One additive script save section (`TIMG`, game-time timers); older builds reject saves that contain it.
+  - HARDWARE to do (paks: the Helgen set staged as in the T-NEWGAME steps; no new pak):
+    1. `scripts/vita_auto.sh --no-matrix --no-routes --tag tquest2_intro --file intro.txt=600`
+    2. In bench/hardware/…_tquest2_intro/log.txt, read:
+       - `intro: frame N MQ101 stage S` (progression; compare with the EMULATOR run in BENCHMARK_RESULTS);
+       - the shutdown line `quest: updates N avg X us peak P us, over 1 ms N, over 2 ms N | starts deferred ...`
+         (PREDICTED: 2–4.5 ms for a few frames after a location change that starts several quests; ~30–70 µs
+         steady);
+       - the `quest: update N us (scenes, starts, AI, scripts)` lines (first 32 updates over 1 ms).
+    3. If the AI part is over ~1 ms on location changes, lower the cell-load pass budget (CELL_PASS_FORMS /
+       CELL_PASS_SENDS in engine/quest/quest_ai.c).
+
 - **T-CHARS2 (branch t3/fix-character-skin-eyes): skin soft light + `_s` specular, eye cubemap glint, facetint mip
   tails. HOST + EMULATOR verified; HARDWARE pending. Not merged.**
   - Details, data recipe, A/B numbers and cost: docs/actors/README.md "Skin soft light, skin specular, eye glint

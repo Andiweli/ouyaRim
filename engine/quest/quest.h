@@ -169,8 +169,15 @@ typedef struct OskStoryEvent {
  * startup stage may complete in later osk_quest_sys_update calls (Skyrim starts story-manager quests asynchronously
  * too). Scripts that touch a starting quest (SetStage, Start, Stop, GetAlias) finish its start first. */
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
-/* Convenience: the player entered `new_loc` (CLOC). */
+/* Convenience: the player entered `new_loc`: OnLocationChange on the player's (alias) scripts (T-QUEST2), then CLOC. */
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
+/* T-QUEST2: the player waits / sleeps `hours` of game time (Skyrim's Wait menu): the quest clock moves on, so game-time
+ * timers (RegisterForSingleUpdateGameTime) fire at the next update. With a game-driven clock (sync_clock) the game
+ * moves its own clock instead and this only returns the hours. */
+f32 osk_quest_wait(OskQuestSys *qs, f32 hours);
+/* Hours of game time until the earliest pending game-time script timer, < 0 = none. form != 0: only timers of that
+ * object's scripts (a quest: its quest scripts and alias scripts). */
+f32 osk_quest_next_game_timer_hours(const OskQuestSys *qs, u32 form);
 
 /* Scenes (when instant_scenes == 0): sequential phases, dialogue/timer/package actions, phase and action fragments. */
 int osk_quest_scene_start(OskQuestSys *qs, u32 scene);
@@ -236,6 +243,16 @@ typedef struct OskQuestWorldFns {
      * (app: osk_actors_traits_npc). 0 = unknown -> REFL base + TPLT walk. */
     u32 (*actor_traits_npc)(void *user, u32 ref);
     void *user;
+    /* T-QUEST2: navmesh path for a logical walker (a quest-AI actor the game does not report live): up to `max` points
+     * from `from` towards `to` in one space (world, or interior cell with world 0); the last point of a complete path
+     * is `to`. Returns the count, 0 = no path (walk straight). Asked again when the walker reaches the last point of a
+     * partial path (count == max) or its goal moves. Optional (NULL: straight lines, as before). Appended after `user`
+     * so positional initialisers stay valid. */
+    u32 (*path)(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max);
+    /* T-QUEST2: LCTN of the cell at a position (XLCN; 0 = wilderness / none). GetInCurrentLoc, GetCurrentLocation and
+     * IsInLocation then follow an NPC that walked (live or logical) instead of its editor location. Optional (NULL:
+     * editor locations for every NPC, as before). */
+    u32 (*location)(void *user, const f32 pos[3], u32 world, u32 cell);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
@@ -253,6 +270,14 @@ void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
  * (0 = picked up from the world), L1 player location, K1 slot = the item form, V1 acquire type (Skyrim: 4 pick up,
  * 5 container, 6 dead body, 1 steal), V2 count). Returns the quests started. */
 u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type);
+/* T-QUEST2: the player took `count` of `base` -- the world reference `ref` (0 = from a container) or out of `container`
+ * (0 = picked up). Does not touch inventories (the caller moved the item). Sends OnContainerChanged(player, container)
+ * to the reference's scripts and the alias scripts holding it (the reference then counts as disabled: it left the
+ * world), OnItemRemoved(base, count, ref, player) to the container's scripts, OnItemAdded(base, count, ref, container)
+ * to the player's alias scripts that registered an inventory event filter (AddInventoryEventFilter; FormList filters
+ * are not resolved at runtime: any filter receives), then the story manager 'AIPL' event (osk_quest_item_acquired).
+ * Returns the quests the AIPL event started. */
+u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type);
 
 /* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
  * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 killer,
@@ -280,6 +305,7 @@ typedef struct OskQuestTarget {
     u32 world, cell;
     u8 approx, in_player_space, active; /* active: the HUD objective's quest */
     u8 pad;
+    u32 door;           /* T-QUEST2: the target is in another space and pos is this door on the way (0 = none) */
 } OskQuestTarget;
 /* Targets of one objective (target conditions from QCND evaluated; unfilled / disabled / dead aliases skipped). */
 u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
@@ -291,6 +317,7 @@ typedef struct OskQuestQ3Stats {
     u32 loc_changes, loc_quests_started;
     u32 clock_syncs, clock_script_writes;
     u32 loads, vm_resets;
+    u32 items_taken; /* T-QUEST2: osk_quest_item_taken calls */
 } OskQuestQ3Stats;
 void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out);
 
@@ -348,6 +375,9 @@ int osk_quest_player_ai_driven(const OskQuestSys *qs);
 /* T-QUEST: Actor.SetVehicle on the player (MQ101 prisoner cart): 1 + where the player sits now (the cart follows its
  * horse, ObjectReference.TetherToHorse); the game places the player there each frame. 0 = not riding. */
 int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]);
+/* T-QUEST2: `ref` rides a vehicle (Actor.SetVehicle, MQ101 cart riders): its seat position and heading this update
+ * (they follow the vehicle). 0 = not riding. The game places the actor there instead of walking it. */
+int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading);
 int osk_quest_race_menu_open(const OskQuestSys *qs);
 void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
@@ -389,6 +419,8 @@ typedef struct OskQuestAiStats {
     u32 update_us_max, update_us_last;
     u32 scene_pkg_blocking, scene_pkg_done;
     u32 load_events, unload_events;   /* OnLoad/OnCellLoad/OnCellAttach (and Unload/Detach) sent to scripted aliases */
+    u32 cell_load_refs;               /* T-QUEST2: scripted refs of an entered interior sent OnCellLoad / OnLoad */
+    u32 path_queries;                 /* T-QUEST2: OskQuestWorldFns.path calls for logical walks */
     /* T-QSPIKE: periodic passes (HOST/Vita wall time per call) */
     u32 trig_runs, trig_us_max;       /* trigger volume pass */
     u64 trig_us_sum;

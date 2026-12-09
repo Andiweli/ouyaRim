@@ -16,6 +16,7 @@
 #define PLAYER_REF 0x14u
 #define MAX_TOPLEVEL 4096
 #define MAX_HELLO 512
+#define MAX_BLOCKING 2048
 
 enum { ST_IDLE, ST_SAYING, ST_CHOOSING };
 
@@ -28,6 +29,7 @@ static struct {
     /* precomputed topic sets (DIAL row indices) */
     u32 *toplevel, ntop;
     u32 *hello, nhello, *idle, nidle;
+    u32 *blocking, nblock; /* T-QUEST2: starting topics of blocking branches (DLBR flag 0x2) */
     /* conversation */
     int state;
     u32 speaker, info, topic, resp, nresp;
@@ -105,7 +107,8 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     D.toplevel = (u32 *)malloc(sizeof(u32) * MAX_TOPLEVEL);
     D.hello = (u32 *)malloc(sizeof(u32) * MAX_HELLO);
     D.idle = (u32 *)malloc(sizeof(u32) * MAX_HELLO);
-    if (!D.toplevel || !D.hello || !D.idle) { osk_dialogue_shutdown(); return OSK_ERR_NOMEM; }
+    D.blocking = (u32 *)malloc(sizeof(u32) * MAX_BLOCKING);
+    if (!D.toplevel || !D.hello || !D.idle || !D.blocking) { osk_dialogue_shutdown(); return OSK_ERR_NOMEM; }
     for (u32 i = 0; i < n; i++) {
         const OskRecDial *d = dial_row(i);
         if (d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') && D.nhello < MAX_HELLO) D.hello[D.nhello++] = i;
@@ -113,6 +116,11 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
         else if (d->subtype == OSK_FOURCC('C', 'U', 'S', 'T') && (d->branch_flags & OSK_DIAL_BRANCH_START) && (d->branch_flags & 0x1) &&
                  D.ntop < MAX_TOPLEVEL)
             D.toplevel[D.ntop++] = i;
+        /* T-QUEST2: a blocking branch's start topic takes over the conversation when it has a line for the speaker
+         * (DA01: Aranea's "the Lady has sent you" before her normal topics) */
+        if (d->subtype == OSK_FOURCC('C', 'U', 'S', 'T') && (d->branch_flags & OSK_DIAL_BRANCH_START) && (d->branch_flags & 0x2) &&
+            D.nblock < MAX_BLOCKING)
+            D.blocking[D.nblock++] = i;
     }
     /* keep the quest hooks, add ours */
     OskQuestHooks hk;
@@ -122,7 +130,7 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     hk.force_greet = force_greet_hook;
     osk_quest_sys_set_hooks(qs, &hk);
     D.ok = 1;
-    OSK_LOGI("dialogue: %u topics, %u top-level, %u hello, %u idle (%.2f ms)", n, D.ntop, D.nhello, D.nidle,
+    OSK_LOGI("dialogue: %u topics, %u top-level, %u blocking, %u hello, %u idle (%.2f ms)", n, D.ntop, D.nblock, D.nhello, D.nidle,
              (double)(osk_time_us() - t0) / 1000.0);
     return OSK_OK;
 }
@@ -132,6 +140,7 @@ void osk_dialogue_shutdown(void) {
     free(D.toplevel);
     free(D.hello);
     free(D.idle);
+    free(D.blocking);
     memset(&D, 0, sizeof D);
 }
 
@@ -385,7 +394,8 @@ int osk_dialogue_begin(u32 actor) {
     osk_quest_story_event(D.qs, &ev);
     u64 t0 = osk_time_us();
     u32 topic = 0;
-    u32 info = pick_from_set(D.hello, D.nhello, actor, &topic);
+    u32 info = pick_from_set(D.blocking, D.nblock, actor, &topic); /* T-QUEST2: a blocking topic replaces the greeting */
+    if (!info) info = pick_from_set(D.hello, D.nhello, actor, &topic);
     if (!info) info = pick_from_set(D.idle, D.nidle, actor, &topic);
     u32 us = (u32)(osk_time_us() - t0);
     if (us > D.st.pick_us_max) D.st.pick_us_max = us;

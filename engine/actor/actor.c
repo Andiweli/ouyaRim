@@ -252,7 +252,8 @@ typedef struct Actor {
     f32 q_pos[3];
     /* T-QUEST: quest AI package directive (osk_actors_set_directive): overrides the schedule while set */
     u8 q_dir, q_speed, q_furn, pad_q;
-    f32 q_goal[3], q_radius, q_req[3];
+    f32 q_goal[3], q_radius, q_req[3], q_heading;
+    u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     /* A1 */
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
     u8 talking, collapse, talk_mode, pad_a1;
@@ -1527,14 +1528,47 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     OskSimActor *sm = sim_of(a);
     if (combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
     if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
+    if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
+        if (a->furn_state) furn_cancel(a);
+        if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+        memcpy(a->pos, a->q_goal, sizeof a->pos);
+        a->heading = a->q_heading;
+        a->mode = MODE_IDLE;
+        a->timer = 1.f;
+        a->path_n = 0;
+        a->path_wait = 0;
+        a->on_terrain = 0;
+        a->hidden_t = a->blocked_t = 0.f;
+    } else
     /* T-QUEST: a quest package directs this actor: walk there (navmesh path), then stay around it */
     if (a->q_dir) {
         f32 gx = a->q_goal[0] - a->pos[0], gy = a->q_goal[1] - a->pos[1];
         f32 rx = a->q_goal[0] - a->q_req[0], ry = a->q_goal[1] - a->q_req[1];
-        int far = gx * gx + gy * gy > a->q_radius * a->q_radius;
+        /* T-QUEST2: hysteresis over the travel arrival tolerance (48 units): with the 32-unit minimum radius an actor that
+         * arrived 32..48 units off went idle, was "far" again and restarted the walk every few frames (stop-start
+         * jitter in the MQ101 intro: thousands of re-directed walks per minute) */
+        f32 stay = a->q_radius + 64.f;
+        int far = gx * gx + gy * gy > stay * stay;
         int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
+        if (!far) a->q_tries = 0;
+        if (far && moved) a->q_tries = 0;
+        if (far && a->q_tries >= 2 && !moved && a->mode != MODE_TRAVEL && a->furn_state == FS_NONE) {
+            /* T-QUEST2: the goal is not reachable on foot (partial navmesh path ending where the actor stands: raised
+             * platform, navmesh gap). Re-planning every frame froze the actor short of its mark (Ralof at the Helgen
+             * block) and spammed path requests. Wait, and take the place once nobody has seen the actor for 1 s. */
+            if (a->hidden_t > 1.f) {
+                int ok = 0;
+                f32 gz = ground_any(col, a->q_goal[0], a->q_goal[1], a->q_goal[2], &ok);
+                a->pos[0] = a->q_goal[0];
+                a->pos[1] = a->q_goal[1];
+                a->pos[2] = ok ? gz : a->q_goal[2];
+                a->q_tries = 0;
+                G.stats.snaps_hidden++;
+            }
+        } else
         if (far && (a->furn_state == FS_NONE || a->furn_state == FS_GOTO) && (a->mode != MODE_TRAVEL || moved)) {
             if (a->furn_state) furn_cancel(a);
+            if (a->q_tries < 255) a->q_tries++;
             memcpy(a->home, a->q_goal, sizeof a->home);
             memcpy(a->q_req, a->q_goal, sizeof a->q_req);
             a->home_radius = a->q_radius < 256.f ? a->q_radius : 256.f;
@@ -1544,6 +1578,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             a->hidden_t = a->blocked_t = 0.f;
             move_to(a, a->q_goal[0], a->q_goal[1], a->q_goal[2]);
             G.stats.quest_directed++;
+            if (getenv("OSK_ACTOR_QTRACE") && (G.stats.quest_directed % 200u) == 1)
+                OSK_LOGI("actor: quest walk %u %08x from (%.0f %.0f %.0f) to (%.0f %.0f %.0f) r %.0f mode %d moved %d", G.stats.quest_directed,
+                         (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->q_goal[0],
+                         (double)a->q_goal[1], (double)a->q_goal[2], (double)a->q_radius, (int)a->mode, moved);
         } else if (far && a->furn_state >= FS_ENTER && a->furn_state != FS_EXIT) {
             furn_start_exit(a); /* stand up and go */
         }
@@ -1568,7 +1606,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     f32 px = player[0] - a->pos[0], py = player[1] - a->pos[1];
     f32 pd = sqrtf(px * px + py * py);
     /* (a sleepy NPC heading for bed does not stop to stare at the player) */
-    if (a->mode != MODE_TRAVEL && !a->furn_state && a->proc != OSK_PROC_SLEEP && pd < G.cfg.face_player_radius &&
+    if (a->mode != MODE_TRAVEL && !a->furn_state && a->proc != OSK_PROC_SLEEP && a->q_dir != 2 && pd < G.cfg.face_player_radius &&
         fabsf(player[2] - a->pos[2]) < 256.f)
         a->mode = MODE_FACE;
     f32 want_w = 0.f, want_run = 0.f, want_turn = 0.f;
@@ -1639,6 +1677,8 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 return;
             }
             if (snap) {
+                if (a->visible) G.stats.snaps_visible++;
+                else G.stats.snaps_hidden++;
                 a->pos[0] = a->goal[0];
                 a->pos[1] = a->goal[1];
                 int ok = 0;
@@ -2090,7 +2130,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (col && (a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n && !a->furn_state &&
-            !a->combat && !a->combat_dead && (a->ground_t -= dt) <= 0.f) {
+            !a->combat && !a->combat_dead && a->q_dir != 2 && (a->ground_t -= dt) <= 0.f) {
             /* A1 + ground fix: standing actors re-probe once a second (staggered), because the statics they stand on
              * (planks, docks, interior floors) can stream in after they were placed on the bare terrain */
             a->ground_t = 1.f;
@@ -2198,10 +2238,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     G.view = NULL;
     if (G.frame % 600 == 1)
         OSK_LOGI("actor: frame %u loc %08x/%08x hour %.1f active %u (%u scheduled of %u) visible %u animated %u meshes %u ready "
-                 "%u pending %u failed, update %u us (sim %u) anim %u us (%.0f ns/actor)", G.frame, (unsigned)G.loc.world,
-                 (unsigned)G.loc.cell, (double)G.hour, st->active, st->sched_loaded, st->sched_actors, st->visible, st->animated,
-                 st->meshes_resident, st->meshes_pending, st->meshes_failed, st->update_us, st->sim_us, st->anim_us,
-                 (double)st->anim_ns_per_actor);
+                 "%u pending %u failed, update %u us (sim %u) anim %u us (%.0f ns/actor) | quest walks %u, snaps %u unseen %u seen",
+                 G.frame, (unsigned)G.loc.world, (unsigned)G.loc.cell, (double)G.hour, st->active, st->sched_loaded,
+                 st->sched_actors, st->visible, st->animated, st->meshes_resident, st->meshes_pending, st->meshes_failed,
+                 st->update_us, st->sim_us, st->anim_us, (double)st->anim_ns_per_actor, st->quest_directed, st->snaps_hidden,
+                 st->snaps_visible);
 }
 
 static void mat34_mul(const f32 *a, const f32 *b, f32 *o) { /* o = a * b (3x4 affine, column vectors) */
@@ -2705,6 +2746,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_speed = d->speed;
     memcpy(a->q_goal, d->goal, sizeof a->q_goal);
     a->q_radius = d->radius > 32.f ? d->radius : 32.f;
+    a->q_heading = d->heading;
 }
 
 /* Talking: stand (or stay seated) and face the listener; nothing else of the package runs. */

@@ -89,9 +89,10 @@ typedef struct Defer {
 
 typedef struct Timer {
     OskScriptInst inst;
-    double when;
+    double when;        /* VM seconds, or game hours for game-time timers */
     f32 interval;
     u8 used;
+    u8 game;            /* T-QUEST2: RegisterFor(Single)UpdateGameTime (OnUpdateGameTime, game hours) */
 } Timer;
 
 typedef struct Native {
@@ -130,6 +131,7 @@ struct OskScriptVM {
     Native *natives;
     Native default_native;
     double time;
+    double game_hours;  /* T-QUEST2: game clock for game-time timers (osk_script_set_game_hours) */
     OskScriptStats st;
     u32 err_logged;
     const char *err_kind[16];
@@ -693,6 +695,12 @@ u32 osk_script_instance_state(const OskScriptVM *vm, OskScriptInst h) {
     Instance *in = inst_get(vm, h);
     return in ? in->state : 0;
 }
+/* T-QUEST2 (debug traces): the instance's form and script class name ("" when gone) */
+u32 osk_script_instance_form(const OskScriptVM *vm, OskScriptInst h, const char **class_name) {
+    Instance *in = inst_get(vm, h);
+    if (class_name) *class_name = in ? osk_script_name_str(vm, in->cls->name) : "";
+    return in ? in->form : 0;
+}
 
 /* ------------------------------------------------------------------------------------------------ */
 /* value helpers                                                                                     */
@@ -749,22 +757,30 @@ static int compare(OskScriptVM *vm, OskScriptValue a, OskScriptValue b) {
     return 1;
 }
 
-static OskScriptValue to_string(OskScriptVM *vm, OskScriptValue v) {
-    char buf[48];
+/* Text of a value without allocating: strings point into the string store, everything else is formatted into buf.
+ * STRCAT reads both operands this way: a temporary string from converting the first operand is not rooted, and
+ * creating a second one could run the GC (str_slot / str_new) and free or reuse it under the first pointer. */
+static const char *str_view(const OskScriptVM *vm, OskScriptValue v, char buf[48]) {
     switch (v.type) {
-    case OSK_SCR_T_STRING: return v;
-    case OSK_SCR_T_INT: snprintf(buf, sizeof buf, "%d", (int)v.v.i); break;
-    case OSK_SCR_T_FLOAT: snprintf(buf, sizeof buf, "%f", (double)v.v.f); break;
-    case OSK_SCR_T_BOOL: snprintf(buf, sizeof buf, "%s", v.v.i ? "True" : "False"); break;
+    case OSK_SCR_T_STRING: return str_of(vm, v);
+    case OSK_SCR_T_INT: snprintf(buf, 48, "%d", (int)v.v.i); break;
+    case OSK_SCR_T_FLOAT: snprintf(buf, 48, "%f", (double)v.v.f); break;
+    case OSK_SCR_T_BOOL: snprintf(buf, 48, "%s", v.v.i ? "True" : "False"); break;
     case OSK_SCR_T_OBJECT:
-        if (!v.v.u) snprintf(buf, sizeof buf, "None");
-        else if (v.aux) snprintf(buf, sizeof buf, "[Alias <%u> on %08X]", (unsigned)(v.aux - 1), (unsigned)v.v.u);
-        else snprintf(buf, sizeof buf, "[Form <%08X>]", (unsigned)v.v.u);
+        if (!v.v.u) snprintf(buf, 48, "None");
+        else if (v.aux) snprintf(buf, 48, "[Alias <%u> on %08X]", (unsigned)(v.aux - 1), (unsigned)v.v.u);
+        else snprintf(buf, 48, "[Form <%08X>]", (unsigned)v.v.u);
         break;
-    case OSK_SCR_T_ARRAY: snprintf(buf, sizeof buf, v.v.u ? "[Array]" : "None"); break;
-    default: snprintf(buf, sizeof buf, "None"); break;
+    case OSK_SCR_T_ARRAY: snprintf(buf, 48, v.v.u ? "[Array]" : "None"); break;
+    default: snprintf(buf, 48, "None"); break;
     }
-    return vstr(str_new(vm, buf, (u32)strlen(buf)));
+    return buf;
+}
+static OskScriptValue to_string(OskScriptVM *vm, OskScriptValue v) {
+    if (v.type == OSK_SCR_T_STRING) return v;
+    char buf[48];
+    const char *t = str_view(vm, v, buf);
+    return vstr(str_new(vm, t, (u32)strlen(t)));
 }
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -1052,8 +1068,10 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             break;
         case OSK_SCR_OP_RETURN: do_return(vm, st, rd(vm, st, fr, a[0])); continue;
         case OSK_SCR_OP_STRCAT: {
-            const char *s1 = str_of(vm, to_string(vm, rd(vm, st, fr, a[1])));
-            const char *s2 = str_of(vm, to_string(vm, rd(vm, st, fr, a[2])));
+            /* no allocation until both operands are copied (see str_view) */
+            char t1[48], t2[48];
+            const char *s1 = str_view(vm, rd(vm, st, fr, a[1]), t1);
+            const char *s2 = str_view(vm, rd(vm, st, fr, a[2]), t2);
             u32 l1 = (u32)strlen(s1), l2 = (u32)strlen(s2);
             char tmp[512];
             char *buf = (l1 + l2 < sizeof tmp) ? tmp : (char *)osk_heap_alloc(vm->heap, l1 + l2 + 1, 0);
@@ -1322,35 +1340,58 @@ int osk_script_call_wait(OskScriptCall *call, f32 seconds) {
 
 double osk_script_time(const OskScriptVM *vm) { return vm->time; }
 
-static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interval) {
+static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interval, u8 game) {
     Timer *free_t = NULL;
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
         Timer *t = &vm->timers[i];
-        if (t->used && t->inst == inst) { free_t = t; break; }
+        if (t->used && t->inst == inst && t->game == game) { free_t = t; break; }
         if (!t->used && !free_t) free_t = t;
     }
     if (!free_t) { OSK_LOGW("script: timer table full"); return -1; }
     free_t->used = 1;
     free_t->inst = inst;
-    free_t->when = vm->time + delay;
+    free_t->game = game;
+    free_t->when = (game ? vm->game_hours : vm->time) + delay;
     free_t->interval = interval;
     return 0;
 }
 
-static void timer_clear(OskScriptVM *vm, OskScriptInst inst) {
+static void timer_clear(OskScriptVM *vm, OskScriptInst inst, u8 game) {
     for (u32 i = 0; i < vm->cfg.max_timers; i++)
-        if (vm->timers[i].used && vm->timers[i].inst == inst) vm->timers[i].used = 0;
+        if (vm->timers[i].used && vm->timers[i].inst == inst && vm->timers[i].game == game) vm->timers[i].used = 0;
+}
+
+void osk_script_set_game_hours(OskScriptVM *vm, double hours) { if (vm) vm->game_hours = hours; }
+double osk_script_game_hours(const OskScriptVM *vm) { return vm ? vm->game_hours : 0; }
+double osk_script_next_game_timer(const OskScriptVM *vm, u32 form) {
+    double best = -1;
+    for (u32 i = 0; vm && i < vm->cfg.max_timers; i++) {
+        const Timer *t = &vm->timers[i];
+        if (!t->used || !t->game || (best >= 0 && t->when >= best)) continue;
+        const Instance *in = form ? inst_get(vm, t->inst) : NULL;
+        if (form && (!in || in->form != form)) continue;
+        best = t->when;
+    }
+    return best;
 }
 
 /* VM-implemented natives */
 static int n_wait(OskScriptCall *c, void *u) { return osk_script_call_wait(c, c->argc ? as_f(c->args[0]) : 0); }
-static int n_reg_single(OskScriptCall *c, void *u) { if (c->caller) timer_set(c->vm, c->caller, c->argc ? as_f(c->args[0]) : 0, 0); return OSK_SCRIPT_DONE; }
+static int n_reg_single(OskScriptCall *c, void *u) { if (c->caller) timer_set(c->vm, c->caller, c->argc ? as_f(c->args[0]) : 0, 0, 0); return OSK_SCRIPT_DONE; }
 static int n_reg_update(OskScriptCall *c, void *u) {
     f32 i = c->argc ? as_f(c->args[0]) : 0;
-    if (c->caller) timer_set(c->vm, c->caller, i, i > 0 ? i : 0.001f);
+    if (c->caller) timer_set(c->vm, c->caller, i, i > 0 ? i : 0.001f, 0);
     return OSK_SCRIPT_DONE;
 }
-static int n_unreg_update(OskScriptCall *c, void *u) { if (c->caller) timer_clear(c->vm, c->caller); return OSK_SCRIPT_DONE; }
+static int n_unreg_update(OskScriptCall *c, void *u) { if (c->caller) timer_clear(c->vm, c->caller, 0); return OSK_SCRIPT_DONE; }
+/* T-QUEST2: game-time timers (hours of game time; OnUpdateGameTime) */
+static int n_reg_single_gt(OskScriptCall *c, void *u) { if (c->caller) timer_set(c->vm, c->caller, c->argc ? as_f(c->args[0]) : 0, 0, 1); return OSK_SCRIPT_DONE; }
+static int n_reg_update_gt(OskScriptCall *c, void *u) {
+    f32 i = c->argc ? as_f(c->args[0]) : 0;
+    if (c->caller) timer_set(c->vm, c->caller, i, i > 0 ? i : 0.01f, 1);
+    return OSK_SCRIPT_DONE;
+}
+static int n_unreg_update_gt(OskScriptCall *c, void *u) { if (c->caller) timer_clear(c->vm, c->caller, 1); return OSK_SCRIPT_DONE; }
 static int n_trace(OskScriptCall *c, void *u) {
     OSK_LOGI("[papyrus] %s", c->argc ? str_of(c->vm, c->args[0]) : "");
     c->ret = osk_script_bool(1);
@@ -1384,6 +1425,9 @@ static void bind_builtins(OskScriptVM *vm) {
         osk_script_bind_native(vm, owners[i], "RegisterForSingleUpdate", n_reg_single, NULL);
         osk_script_bind_native(vm, owners[i], "RegisterForUpdate", n_reg_update, NULL);
         osk_script_bind_native(vm, owners[i], "UnregisterForUpdate", n_unreg_update, NULL);
+        osk_script_bind_native(vm, owners[i], "RegisterForSingleUpdateGameTime", n_reg_single_gt, NULL);
+        osk_script_bind_native(vm, owners[i], "RegisterForUpdateGameTime", n_reg_update_gt, NULL);
+        osk_script_bind_native(vm, owners[i], "UnregisterForUpdateGameTime", n_unreg_update_gt, NULL);
     }
 }
 
@@ -1460,10 +1504,14 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
     /* timers -> OnUpdate */
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
         Timer *t = &vm->timers[i];
-        if (!t->used || t->when > vm->time) continue;
+        if (!t->used || t->when > (t->game ? vm->game_hours : vm->time)) continue;
         OskScriptInst inst = t->inst;
-        if (t->interval > 0) t->when += t->interval; else t->used = 0;
-        osk_script_send_event_to(vm, inst, vm->bn[OSK_SCR_BN_ONUPDATE], NULL, 0);
+        u8 game = t->game;
+        if (t->interval > 0) {
+            t->when += t->interval;
+            if (game && t->when <= vm->game_hours) t->when = vm->game_hours + t->interval; /* waited / slept past several */
+        } else t->used = 0;
+        osk_script_send_event_to(vm, inst, vm->bn[game ? OSK_SCR_BN_ONUPDATEGAMETIME : OSK_SCR_BN_ONUPDATE], NULL, 0);
     }
     /* waits */
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
@@ -1686,7 +1734,10 @@ static void w_value(W *w, OskScriptVM *vm, OskScriptValue v) {
 u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
     if (vm->defer_count) osk_script_flush_deferred(vm); /* T-P4: the blob has no queue: attach/run them now */
     W w = {(u8 *)out, 0, cap, 0};
-    OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, OSK_SCR_VERSION, 0, 3};
+    u32 ngt = 0; /* T-QUEST2: game-time timers go to an extra 'TIMG' section, written only when there are any (saves without
+                  * them keep the 3-section layout older builds read) */
+    for (u32 i = 0; i < vm->cfg.max_timers; i++) ngt += vm->timers[i].used && vm->timers[i].game;
+    OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, OSK_SCR_VERSION, 0, ngt ? 4u : 3u};
     w_bytes(&w, &h, sizeof h);
     /* INST */
     w_u32(&w, OSK_FOURCC('I', 'N', 'S', 'T'));
@@ -1709,12 +1760,12 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
     }
     /* TIMR: (form, alias, class) of the instance, remaining, interval */
     u32 nt = 0;
-    for (u32 i = 0; i < vm->cfg.max_timers; i++) nt += vm->timers[i].used;
+    for (u32 i = 0; i < vm->cfg.max_timers; i++) nt += vm->timers[i].used && !vm->timers[i].game;
     w_u32(&w, OSK_FOURCC('T', 'I', 'M', 'R'));
     w_u32(&w, nt);
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
         Timer *t = &vm->timers[i];
-        if (!t->used) continue;
+        if (!t->used || t->game) continue;
         Instance *in = inst_get(vm, t->inst);
         w_u32(&w, in ? in->form : 0);
         w_u16(&w, in ? in->alias : 0);
@@ -1722,6 +1773,21 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
         f32 rem = (f32)(t->when - vm->time), iv = t->interval;
         w_bytes(&w, &rem, 4);
         w_bytes(&w, &iv, 4);
+    }
+    if (ngt) { /* TIMG: same entry layout, remaining / interval in game hours */
+        w_u32(&w, OSK_FOURCC('T', 'I', 'M', 'G'));
+        w_u32(&w, ngt);
+        for (u32 i = 0; i < vm->cfg.max_timers; i++) {
+            Timer *t = &vm->timers[i];
+            if (!t->used || !t->game) continue;
+            Instance *in = inst_get(vm, t->inst);
+            w_u32(&w, in ? in->form : 0);
+            w_u16(&w, in ? in->alias : 0);
+            w_str(&w, in ? osk_script_name_str(vm, in->cls->name) : "");
+            f32 rem = (f32)(t->when - vm->game_hours), iv = t->interval;
+            w_bytes(&w, &rem, 4);
+            w_bytes(&w, &iv, 4);
+        }
     }
     /* STK2 (Q3): live script threads, restorable: state, wait left, pending result, frames (class, function index +
      * name, pc, register base, instance (form, alias, class), self) and the registers in use. Replaces 'STAK' (v1
@@ -1905,7 +1971,7 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                     int slot = vid == OSK_SCR_NONE ? -1 : var_slot_by_name(in->cls, vid);
                     if (slot >= 0) in->vars[slot] = v;
                 }
-            } else if (tag == OSK_FOURCC('T', 'I', 'M', 'R')) {
+            } else if (tag == OSK_FOURCC('T', 'I', 'M', 'R') || tag == OSK_FOURCC('T', 'I', 'M', 'G')) {
                 u32 form = r_u32(&r);
                 u16 alias = r_u16(&r), l;
                 const char *cn = r_str(&r, &l);
@@ -1914,7 +1980,7 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 r_bytes(&r, &iv, 4);
                 u32 cls = name_lookup(vm, cn, l);
                 OskScriptInst inst = cls != OSK_SCR_NONE ? find_instance(vm, form, alias, cls) : 0;
-                if (inst) timer_set(vm, inst, rem, iv);
+                if (inst) timer_set(vm, inst, rem, iv, tag == OSK_FOURCC('T', 'I', 'M', 'G'));
             } else if (tag == OSK_FOURCC('S', 'T', 'K', '2')) {
                 if (!load_stack(vm, &r)) vm->st.stacks_dropped_on_load++;
             } else if (tag == OSK_FOURCC('S', 'T', 'A', 'K')) {

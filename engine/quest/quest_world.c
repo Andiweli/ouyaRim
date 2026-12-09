@@ -49,6 +49,51 @@ u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32
     return osk_quest_story_event(qs, &ev);
 }
 
+u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
+    if (!qs || !base) return 0;
+    OskScriptVM *vm = qs->vm;
+    OskScriptValue a[4];
+    memset(a, 0, sizeof a);
+    if (ref) {
+        RefState *r = osk_q_ref(qs, ref, 1);
+        if (r) r->flags |= RS_DISABLED_SET | RS_DISABLED;
+        a[0] = osk_script_obj(OSK_PLAYER_REF, 0); /* OnContainerChanged(akNewContainer, akOldContainer) */
+        a[1] = osk_script_obj(container, 0);
+        osk_q_ref_event(qs, ref, osk_script_name(vm, "oncontainerchanged"), a, 2);
+    }
+    if (container) { /* OnItemRemoved(akBaseItem, aiItemCount, akItemReference, akDestContainer) */
+        a[0] = osk_script_obj(base, 0);
+        a[1].type = OSK_SCR_T_INT;
+        a[1].v.i = count;
+        a[2] = osk_script_obj(ref, 0);
+        a[3] = osk_script_obj(OSK_PLAYER_REF, 0);
+        osk_q_ref_event(qs, container, osk_script_name(vm, "onitemremoved"), a, 4);
+    }
+    /* OnItemAdded(akBaseItem, aiItemCount, akItemReference, akSourceContainer) to the player's scripts / aliases with
+     * an inventory event filter */
+    u32 n_added = osk_script_name(vm, "onitemadded");
+    a[0] = osk_script_obj(base, 0);
+    a[1].type = OSK_SCR_T_INT;
+    a[1].v.i = count;
+    a[2] = osk_script_obj(ref, 0);
+    a[3] = osk_script_obj(container, 0);
+    if (n_added != OSK_SCR_NONE) {
+        const u32 *pf = osk_q_kv(qs, KV_INVFILT, OSK_PLAYER_REF, 0, 0);
+        if (pf && *pf) osk_script_send_event(vm, osk_script_obj(OSK_PLAYER_REF, 0), n_added, a, 4);
+        for (u32 qi = 0; qi < qs->nquest; qi++) {
+            const u32 *qf = (qs->qstate[qi].flags & QS_RUNNING) ? osk_q_kv(qs, KV_INVFILT, qs->qkeys[qi], 0, 0) : NULL;
+            if (!qf || !*qf) continue;
+            const OskRecQust *q = &qs->qrows[qi];
+            const OskRecQuestAlias *al = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+            for (u32 i = 0; i < q->aliases.count; i++)
+                if (al[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == OSK_PLAYER_REF)
+                    osk_script_send_event(vm, osk_script_obj(qs->qkeys[qi], (u16)(al[i].id + 1)), n_added, a, 4);
+        }
+    }
+    qs->q3.items_taken++;
+    return osk_quest_item_acquired(qs, base, count, 0, container, acquire_type);
+}
+
 void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out) { *out = qs->q3; }
 
 const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref) {
@@ -217,6 +262,54 @@ static int in_player_space(const OskQuestSys *qs, u32 world, u32 cell) {
     return !cell && world && world == qs->player_world;
 }
 
+/* T-QUEST2: the door in the player's space on the way to the target at `tpos` in space (tw, tc), as Skyrim's markers
+ * point at the door: a backward breadth-first walk over the DOOR table (doors into tc, then doors into the spaces those
+ * doors are in: Dragonsreach <- Whiterun city <- Tamriel). Each space queued keeps the point to reach in it (the
+ * target, else the door that leads on); of the doors in the player's space at the first level that has any, the one
+ * whose far side is closest to that point wins (Helgen keep: the cave exit, not the blocked door back into town).
+ * Depth 4, 16 spaces. Returns 1 with the door's position, space and form. */
+static int door_marker(const OskQuestSys *qs, u32 tw, u32 tc, const f32 tpos[3], f32 pos[3], u32 *world, u32 *cell, u32 *door) {
+    if (!qs->t.door) return 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.door;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.door + h->keys_offset);
+    const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
+    u32 qw[16], qc[16], n = 1;
+    f32 goal[16][3];
+    qw[0] = tc ? 0 : tw;
+    qc[0] = tc;
+    memcpy(goal[0], tpos, 12);
+    const OskRecDoor *best = NULL;
+    u32 best_form = 0;
+    f32 best_d = 0.f;
+    for (u32 head = 0, level_end = 1, depth = 0; head < n && depth < 4; head++) {
+        for (u32 i = 0; i < h->count; i++) {
+            const OskRecDoor *d = &rows[i];
+            if (qc[head] ? d->dest_cell != qc[head] : (d->dest_cell || d->dest_world != qw[head])) continue;
+            u32 dw = d->cell ? 0 : d->world, dc = d->cell;
+            if (in_player_space(qs, dw, dc)) {
+                f32 dx = d->dest_pos[0] - goal[head][0], dy = d->dest_pos[1] - goal[head][1], dz = d->dest_pos[2] - goal[head][2];
+                f32 dd = dx * dx + dy * dy + dz * dz;
+                if (!best || dd < best_d) { best = d; best_form = keys[i]; best_d = dd; }
+                continue;
+            }
+            int seen = 0;
+            for (u32 k = 0; k < n; k++) seen |= qw[k] == dw && qc[k] == dc;
+            if (!seen && n < 16) { qw[n] = dw; qc[n] = dc; memcpy(goal[n], d->pos, 12); n++; }
+        }
+        if (head + 1 == level_end) {
+            if (best) break; /* the shortest door chain */
+            depth++;
+            level_end = n;
+        }
+    }
+    if (!best) return 0;
+    memcpy(pos, best->pos, 12);
+    *world = best->cell ? 0 : best->world;
+    *cell = best->cell;
+    *door = best_form;
+    return 1;
+}
+
 /* Location of a ref for markers: moved refs keep the REFL location when they stay in the same cell. */
 static u32 ref_location(const OskQuestSys *qs, u32 ref) {
     const OskRecRefLoc *l = osk_q_refl(qs, ref);
@@ -247,11 +340,16 @@ static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, Os
         int live = qs->wf.ref_position && qs->wf.ref_position(qs->wf.user, fill, t->pos, &t->world, &t->cell);
         if (!live && !osk_q_ref_loc(qs, fill, t->pos, NULL, &t->world, &t->cell)) return 0;
         if (!in_player_space(qs, t->world, t->cell)) {
-            /* not in the player's space: point at its location's world marker (Skyrim points at the door; we have
-             * no door graph for markers yet) */
+            /* not in the player's space: point at the door on the way (Skyrim does), else at its location's world
+             * marker */
             f32 p[3];
-            u32 w = 0;
-            if (location_marker(qs, ref_location(qs, fill), p, &w)) {
+            u32 w = 0, c = 0;
+            if (door_marker(qs, t->world, t->cell, t->pos, p, &w, &c, &t->door)) {
+                memcpy(t->pos, p, 12);
+                t->world = w;
+                t->cell = c;
+                t->approx = 1;
+            } else if (location_marker(qs, ref_location(qs, fill), p, &w)) {
                 memcpy(t->pos, p, 12);
                 t->world = w;
                 t->cell = 0;

@@ -11,11 +11,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "core/log.h"
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
 #include "quest/quest_internal.h"
+#include "setters.h"
+#include "navpath.h"
 
 static int cmp_u32(const void *a, const void *b) {
     u32 x = *(const u32 *)a, y = *(const u32 *)b;
@@ -29,7 +32,18 @@ static int cmp_u32(const void *a, const void *b) {
 static struct {
     u32 quest; int forcing; u32 n; u32 stage[512]; u8 forced[512]; u32 timeouts[512]; u32 other_stages; OskQuestSys *qs;
     u32 frame, target_frame, related[16], nrelated, related_moved, timeout_base;
+    int dep_forced; /* T-QUEST2: a stage of the quest the target waits on was forced: later target stages count as forced (3) */
 } g_log;
+/* T-QUEST2: stages of the chained quests (--then) set while another quest is measured (MQ102 stages during MQ102A):
+ * they become the start of that quest's own log when the chain reaches it */
+static struct { u32 quest, n; u32 stage[128]; u8 forced[128]; } g_side[4];
+static void side_log(u32 quest, u32 stage) {
+    for (u32 i = 0; i < 4; i++)
+        if (g_side[i].quest == quest && g_side[i].n < 128) {
+            g_side[i].stage[g_side[i].n] = stage;
+            g_side[i].forced[g_side[i].n++] = (u8)g_log.forcing;
+        }
+}
 static int log_related(u32 quest) {
     for (u32 i = 0; i < g_log.nrelated; i++) if (g_log.related[i] == quest) return 1;
     return 0;
@@ -40,6 +54,7 @@ static void on_stage(void *user, u32 quest, u32 stage) {
     if (quest == g_log.quest || log_related(quest)) bot_progress();
     if (quest != g_log.quest) {
         g_log.other_stages++;
+        side_log(quest, stage);
         if (log_related(quest)) g_log.related_moved = 1;
         else if (g_log.frame == g_log.target_frame && g_log.nrelated < 16) {
             g_log.related[g_log.nrelated++] = quest;
@@ -50,7 +65,7 @@ static void on_stage(void *user, u32 quest, u32 stage) {
     if (!g_log.forcing) g_log.target_frame = g_log.frame;
     if (g_log.n < 512) {
         g_log.stage[g_log.n] = stage;
-        g_log.forced[g_log.n] = (u8)g_log.forcing;
+        g_log.forced[g_log.n] = (u8)(g_log.forcing ? g_log.forcing : g_log.dep_forced ? 3 : 0);
         g_log.timeouts[g_log.n] = g_log.qs ? g_log.qs->q2.scene_phase_timeouts - g_log.timeout_base : 0;
         g_log.n++;
     }
@@ -68,38 +83,177 @@ void osk_replay_default(OskReplayConfig *c) {
     c->scene_phase_timeout = 20.f;
     c->talk = 1;
     c->bot = 1;
+    c->walk_cap = 60 * 60 * 10; /* T-QUEST2: 10 game minutes of travel without a stage change */
 }
 
 /* Simulated player: talk to the target quest's filled actor aliases and pick the first available topic that belongs
  * to the quest and was not picked before. Returns 1 if a line started. */
 static u32 g_picked[256], g_npicked;
+static u8 g_pickn[256]; /* times each picked topic was chosen (a topic on the way to a target is chosen again) */
+
+/* T-QUEST2: dialogue aimed at the next stage. g_tgt = topics of the INFOs whose fragments set the next undone stages of
+ * the quest (setter index, set before each talk); g_tspk = the actors those INFOs are for (ANAM speaker or a GetIsID
+ * condition). A player choice leads to a target when its topic is one or a line of it offers one (TCLT), depth <= 4:
+ * the player follows the conversation tree towards the line that moves the quest on. */
+static u32 g_tgt[32], g_ntgt, g_tspk[8], g_ntspk;
+static int topic_depth(OskQuestSys *qs, u32 topic) {
+    u32 q[64], d[64], n = 0, h = 0;
+    q[n] = topic;
+    d[n++] = 0;
+    while (h < n) {
+        u32 t = q[h], dep = d[h++];
+        for (u32 k = 0; k < g_ntgt; k++) if (g_tgt[k] == t) return (int)dep;
+        if (dep >= 4) continue;
+        const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, t);
+        const u32 *il = dl ? (const u32 *)osk_rec_list(qs->t.dial, dl->infos, 1) : NULL;
+        for (u32 i = 0; dl && i < dl->infos.count; i++) {
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, il[i]);
+            const u32 *ch = in ? (const u32 *)osk_rec_list(qs->t.info, in->choices, 1) : NULL;
+            for (u32 c = 0; in && c < in->choices.count; c++) {
+                int seen = 0;
+                for (u32 j = 0; j < n && !seen; j++) seen = q[j] == ch[c];
+                if (!seen && n < 64) { q[n] = ch[c]; d[n++] = dep + 1; }
+            }
+        }
+    }
+    return -1;
+}
+static u32 pick_slot(u32 topic) {
+    for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == topic) return k;
+    if (g_npicked >= 256) return 255;
+    g_picked[g_npicked] = topic;
+    g_pickn[g_npicked] = 0;
+    return g_npicked++;
+}
+/* The choice to make in view v: the one nearest a target topic (each at most 3 times), else the first unseen topic of
+ * `quest` (the previous behaviour); -1 = none. */
+static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
+    int best = -1, bd = 99;
+    for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
+        int seen = 0;
+        for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == v->choice_topic[c] && g_pickn[k] >= 3) seen = 1;
+        if (seen) continue;
+        int dd = topic_depth(qs, v->choice_topic[c]);
+        if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
+    }
+    if (best >= 0) return best;
+    for (u32 c = 0; c < v->nchoices; c++) {
+        const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
+        if (!d || d->quest != quest) continue;
+        int seen = 0;
+        for (u32 k = 0; k < g_npicked; k++) seen |= g_picked[k] == v->choice_topic[c];
+        if (!seen) return (int)c;
+    }
+    return -1;
+}
+static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
+    g_ntgt = g_ntspk = 0;
+    if (!have_setters) return;
+    int qi = osk_q_index(qs, q);
+    if (qi < 0) return;
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    for (u32 k = 0; k < qs->qrows[qi].stages.count && !g_ntgt; k++) { /* the lowest undone stage with dialogue setters */
+        if (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        u32 ns = osk_setters_find(q, sg[k].index, set, 32);
+        for (u32 j = 0; j < ns; j++) {
+            if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form);
+            if (!in) continue;
+            int dup = 0;
+            for (u32 t = 0; t < g_ntgt; t++) dup |= g_tgt[t] == in->topic;
+            if (!dup && g_ntgt < 32) g_tgt[g_ntgt++] = in->topic;
+            u32 npc = in->speaker, who = 0;
+            for (u32 c = 0; !npc && !who && c < in->cond.count; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+                if (!cd || cd->run_on != 0 || (cd->flags & OSK_COND_F_OR)) continue;
+                if (cd->func == 72) npc = cd->param1; /* GetIsID */
+                else if (cd->func == 566) { /* GetIsAliasRef: the alias of the topic's quest */
+                    const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic);
+                    who = dl ? osk_quest_alias_ref(qs, dl->quest, cd->param1) : 0;
+                }
+            }
+            if (who && g_ntspk < 8) {
+                int have = 0;
+                for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
+                if (!have) g_tspk[g_ntspk++] = who;
+            }
+            if (!npc || g_ntspk >= 8) continue;
+            /* a placed actor of that NPC (first in form order) */
+            const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+            const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+            const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+            for (u32 r = 0; r < h->count; r++) {
+                if (rows[r].base != npc || !(rows[r].flags & OSK_REFL_ACTOR)) continue;
+                int have = 0;
+                for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == keys[r];
+                if (!have) g_tspk[g_ntspk++] = keys[r];
+                break;
+            }
+        }
+    }
+}
+
 static int replay_talk(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
     if (qi < 0) return 0;
     const OskRecQust *q = &qs->qrows[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
-    for (u32 i = 0; i < q->aliases.count; i++) {
-        if (a[i].kind != OSK_QALIAS_REF) continue;
-        u32 actor = qs->alias_fill[q->aliases.first + i];
+    /* the quest's actor aliases, then the actors the next stage's lines are for (T-QUEST2). The replay talks to them
+     * wherever they are (no walk over: see docs/quest/README.md, Known gaps) */
+    for (u32 i = 0; i < q->aliases.count + g_ntspk; i++) {
+        if (i < q->aliases.count && a[i].kind != OSK_QALIAS_REF) continue;
+        u32 actor = i < q->aliases.count ? qs->alias_fill[q->aliases.first + i] : g_tspk[i - q->aliases.count];
         const OskRecRefLoc *l = actor ? osk_q_refl(qs, actor) : NULL;
-        if (!l || !(l->flags & OSK_REFL_ACTOR)) continue;
+        const RefState *rs = actor ? osk_q_ref(qs, actor, 0) : NULL;
+        if (!l || !(l->flags & OSK_REFL_ACTOR) || (rs && (rs->flags & RS_DEAD))) continue;
+        const char *dbg = getenv("OSK_TALK_DEBUG"); /* INFO id: its conditions, one by one, for this speaker (debug) */
+        const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
+        if (din) {
+            const OskRecDial *dd = (const OskRecDial *)osk_rec_find(qs->t.dial, din->topic);
+            OskCondCtx ctx = {dd ? dd->quest : 0, actor, OSK_PLAYER_REF, NULL, actor, 1};
+            OSK_LOGI("talk debug %s info %s: quest running %d", osk_quest_ref_name(qs, actor), dbg, dd ? osk_quest_is_running(qs, dd->quest) : -1);
+            for (u32 k = 0; k < din->cond.count; k++) {
+                OskRecCondRef one = {din->cond.first + k, 1};
+                OSK_LOGI("   cond f%u -> %d", osk_quest_cond_at(qs, one.first)->func, osk_quest_cond_eval(qs, one, &ctx));
+            }
+        }
         if (!osk_dialogue_begin(actor)) continue;
+        u32 greet = osk_dialogue_view()->info;
         /* skip the greeting */
         OskDialogueInput skip = {0, 0, 0, 0, 1};
         for (int k = 0; k < 64 && osk_dialogue_active() && osk_dialogue_view()->speaking; k++) osk_dialogue_update(0.1f, &skip);
         const OskDialogueView *v = osk_dialogue_view();
-        for (u32 c = 0; osk_dialogue_active() && c < v->nchoices; c++) {
-            const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
-            if (!d || d->quest != quest) continue;
-            int seen = 0;
-            for (u32 k = 0; k < g_npicked; k++) seen |= g_picked[k] == v->choice_topic[c];
-            if (seen) continue;
-            if (g_npicked < 256) g_picked[g_npicked++] = v->choice_topic[c];
-            OSK_LOGI("replay: player talks to %s (%08x), picks \"%s\"", v->speaker_name, (unsigned)actor, v->choices[c]);
+        int ci = osk_dialogue_active() ? replay_choice(qs, quest, v) : -1;
+        if (ci >= 0) {
+            u32 c = (u32)ci;
+            g_pickn[pick_slot(v->choice_topic[c])]++;
+            char said[96];
+            snprintf(said, sizeof said, "%s", v->choices[c]);
             osk_dialogue_choose(c);
+            OSK_LOGI("replay: player talks to %s (%08x, greeting %08x), picks \"%s\" (answer INFO %08x)", v->speaker_name,
+                     (unsigned)actor, (unsigned)greet, said, (unsigned)osk_dialogue_view()->info);
             return 1;
         }
         osk_dialogue_end();
+    }
+    return 0;
+}
+
+/* T-QUEST2: after a line of a conversation the replay opened, the player picks the next offered topic of the same
+ * quest it has not picked yet (the dialogue tree: Alvor's "supplies" line offers the topic whose answer sets MQ102A 50).
+ * Returns 1 if a choice was made. */
+static int replay_continue(OskQuestSys *qs, u32 quest) {
+    const OskDialogueView *v = osk_dialogue_view();
+    int ci = replay_choice(qs, quest, v);
+    if (ci >= 0) {
+        u32 c = (u32)ci;
+        g_pickn[pick_slot(v->choice_topic[c])]++;
+        char said[96];
+        snprintf(said, sizeof said, "%s", v->choices[c]);
+        osk_dialogue_choose(c);
+        OSK_LOGI("replay: player goes on with %s, picks \"%s\" (answer INFO %08x)", v->speaker_name, said, (unsigned)osk_dialogue_view()->info);
+        return 1;
     }
     return 0;
 }
@@ -124,6 +278,13 @@ static u32 replay_traits_npc(void *user, u32 ref) {
     const OskRecNpcLook *l = g_npca ? (const OskRecNpcLook *)osk_rec_find(g_npca, r->npc) : NULL;
     return l && l->traits_npc ? l->traits_npc : r->npc;
 }
+/* T-QUEST2: item record tables (records.osk), HOST only: the simulated player takes quest items it reaches */
+static void *g_items[9];
+static int replay_is_item(u32 base) {
+    for (u32 i = 0; base && i < 9; i++)
+        if (g_items[i] && osk_rec_find(g_items[i], base)) return 1;
+    return 0;
+}
 static void replay_actor_tables(const char *data_root) {
     char ap[512];
     snprintf(ap, sizeof ap, "%sactor_records.osk", data_root);
@@ -131,16 +292,69 @@ static void replay_actor_tables(const char *data_root) {
     g_achr = load_table(arp, OSK_FOURCC('A', 'C', 'H', 'R'));
     g_npca = load_table(arp, OSK_FOURCC('N', 'P', 'C', 'A'));
     if (arp) osk_pak_unmount(arp);
+#ifndef __vita__
+    static const char k[9][5] = {"WEAP", "ARMO", "AMMO", "MISC", "KEYM", "BOOK", "ALCH", "INGR", "SLGM"};
+    snprintf(ap, sizeof ap, "%srecords.osk", data_root);
+    OskPak *rp = osk_pak_mount(ap);
+    for (int i = 0; i < 9; i++) g_items[i] = load_table(rp, OSK_FOURCC(k[i][0], k[i][1], k[i][2], k[i][3]));
+    if (rp) osk_pak_unmount(rp);
+#endif
 }
 static void replay_actor_tables_free(void) {
+    for (int i = 0; i < 9; i++) { free(g_items[i]); g_items[i] = NULL; }
     free(g_achr);
     free(g_npca);
     g_achr = g_npca = NULL;
 }
+static int g_navpath; /* T-QUEST2: whole-data navmesh loaded (navpath.c) */
+static u64 g_hook_us;  /* time inside replay_path this frame: HOST tool work, not quest CPU (excluded from frame us) */
+static u32 replay_path(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max) {
+    (void)user; (void)ref;
+    if (!g_navpath) return 0;
+    u64 t = osk_time_us();
+    u32 n = osk_navpath_find(from, to, world, cell, pts, max);
+    g_hook_us += osk_time_us() - t;
+    return n;
+}
+
+/* T-QUEST2: the player's location, from the same cell -> location table the app falls back to (soundscape.osk OSSC
+ * cells: XLCN of every exterior and interior cell). */
+#include <osk/soundscape.h>
+static void *g_ssc;
+static const OskSscCell *g_ssc_cells;
+static u32 g_ssc_n;
+static void replay_locations_load(const char *data_root) {
+    char p[512];
+    snprintf(p, sizeof p, "%ssoundscape.osk", data_root);
+    OskPak *pk = osk_pak_mount(p);
+    const OskPakEntry *e = pk ? osk_pak_find(pk, OSK_SSC_KEY) : NULL;
+    if (e && (g_ssc = malloc(e->size)) != NULL && osk_pak_read_sync(pk, e, 0, g_ssc, e->size) == (s64)e->size)
+        g_ssc_cells = (const OskSscCell *)osk_ssc_section(g_ssc, OSK_SSC_SEC_CELLS, &g_ssc_n);
+    if (pk) osk_pak_unmount(pk);
+    OSK_LOGI("replay: %u cells with locations (soundscape.osk)", g_ssc_n);
+}
+static u32 replay_location(const f32 pos[3], u32 world, u32 cell) {
+    /* binary search, as the app's soundscape lookup: cells sorted by (world, grid y, grid x), interiors (world 0) by form */
+    s32 gx = (s32)floorf(pos[0] / 4096.f), gy = (s32)floorf(pos[1] / 4096.f);
+    u32 lo = 0, hi = g_ssc_n;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        const OskSscCell *c = &g_ssc_cells[mid];
+        int less = cell ? (c->world != 0 ? 0 : c->form_id < cell)
+                        : c->world != world ? c->world < world : c->grid_y != gy ? c->grid_y < gy : c->grid_x < gx;
+        if (less) lo = mid + 1; else hi = mid;
+    }
+    if (lo >= g_ssc_n) return 0;
+    const OskSscCell *c = &g_ssc_cells[lo];
+    return (cell ? (c->world == 0 && c->form_id == cell) : (c->world == world && c->grid_x == gx && c->grid_y == gy)) ? c->location : 0;
+}
+static u32 replay_ref_location(void *user, const f32 pos[3], u32 world, u32 cell) { (void)user; return replay_location(pos, world, cell); }
 static void replay_world_fns(OskQuestSys *qs) {
     OskQuestWorldFns wf;
     memset(&wf, 0, sizeof wf);
     wf.actor_traits_npc = replay_traits_npc;
+    wf.path = replay_path;
+    wf.location = replay_ref_location;
     osk_quest_sys_set_world_fns(qs, &wf);
 }
 
@@ -157,7 +371,7 @@ typedef struct Bot {
     u32 world, cell;
     u32 fight, last_act;
     f32 fight_t, act_cool;
-    u32 kills, activations, door_hops, teleports;
+    u32 kills, activations, door_hops, teleports, items;
     f32 walked;
     f32 idle_t, trig_t, trig_pos[3]; /* at the objective with nothing happening: walk through pending set-stage triggers */
     u32 trig, trig_walks, wait_trig;
@@ -165,6 +379,14 @@ typedef struct Bot {
     u32 via;
     u32 lead, follows; /* the last actor that talked to the player: followed while its package travels */
     f32 lead_t;
+    /* T-QUEST2: navmesh waypoints of the current walk (navpath.c), travelling counts as progress */
+    f32 wp[32][3], wp_goal[3];
+    u32 nwp, iwp, wp_space, wp_none;
+    u32 moved;          /* walked this frame */
+    u32 loc;            /* current location (LCTN) */
+    /* T-QUEST2: stalled, the player goes to what the next stage's setter is attached to (setters.c) and uses it */
+    u32 act_ref, act_how, tried[64], ntried, acts;
+    f32 act_t, act_pos[3];
 } Bot;
 static Bot g_bot;
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
@@ -190,6 +412,24 @@ static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radi
     if (bot_same(g_bot.world, g_bot.cell, gw, gc)) {
         if (bot_d2(g_bot.pos, goal) <= radius) return 1;
         memcpy(tgt, goal, 12);
+        /* T-QUEST2: follow the navmesh (roads, corridors) like a player would, not a straight line */
+        u32 space = gc ? gc : gw;
+        if (g_navpath && bot_d2(g_bot.pos, goal) > 300.f) {
+            if (g_bot.wp_space != space || bot_d2(g_bot.wp_goal, goal) > 64.f) {
+                g_bot.nwp = g_bot.iwp = g_bot.wp_none = 0;
+                g_bot.wp_space = space;
+                memcpy(g_bot.wp_goal, goal, 12);
+            }
+            if (g_bot.iwp < g_bot.nwp && bot_d2(g_bot.pos, g_bot.wp[g_bot.iwp]) > 2048.f) g_bot.nwp = g_bot.iwp = 0;
+            while (g_bot.iwp < g_bot.nwp && bot_d2(g_bot.pos, g_bot.wp[g_bot.iwp]) <= 24.f) g_bot.iwp++;
+            if (!g_bot.wp_none && g_bot.iwp >= g_bot.nwp && !(g_bot.nwp && g_bot.nwp < 32)) {
+                g_bot.nwp = osk_navpath_find(g_bot.pos, goal, gc ? 0 : gw, gc, g_bot.wp, 32);
+                g_bot.iwp = 0;
+                if (!g_bot.nwp) g_bot.wp_none = 1;
+                while (g_bot.iwp < g_bot.nwp && bot_d2(g_bot.pos, g_bot.wp[g_bot.iwp]) <= 24.f) g_bot.iwp++;
+            }
+            if (g_bot.iwp < g_bot.nwp) memcpy(tgt, g_bot.wp[g_bot.iwp], 12);
+        }
     } else {
         door = osk_quest_door_route(qs, g_bot.world, g_bot.cell, g_bot.pos, gw, gc, tgt, dest, &dw, &dc);
         if (!door) return 0;
@@ -210,6 +450,7 @@ static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radi
         for (int i = 0; i < 3; i++) g_bot.pos[i] += (tgt[i] - g_bot.pos[i]) * k;
     }
     g_bot.walked += step < d ? step : d;
+    g_bot.moved = 1;
     return !door && bot_d2(g_bot.pos, goal) <= radius;
 }
 
@@ -237,8 +478,9 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     if (trace < 0) trace = getenv("OSK_BOT_TRACE") != NULL;
     if (trace && (trace_t += dt) >= 2.f) {
         trace_t = 0;
-        OskQuestTarget tg[4];
-        u32 nt = osk_quest_active_targets(qs, tg, 4);
+        OskQuestTarget tg[8];
+        u32 nt = osk_quest_active_targets(qs, tg, 8);
+        for (u32 i = 0; i < nt; i++) if (tg[i].quest == quest) { tg[0] = tg[i]; break; } /* the one the bot walks to */
         OSK_LOGI("TRACE bot at (%.0f %.0f %.0f) w%08X c%08X | driven %d controls %x | target %08X (%.0f %.0f %.0f) c%08X",
                  (double)g_bot.pos[0], (double)g_bot.pos[1], (double)g_bot.pos[2], (unsigned)g_bot.world, (unsigned)g_bot.cell,
                  osk_quest_player_ai_driven(qs), (unsigned)osk_quest_player_controls(qs), nt ? (unsigned)tg[0].alias_ref : 0u,
@@ -351,6 +593,35 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         bot_walk(qs, p, c ? 0 : w, c, 200.f, 300.f, dt);
         return;
     }
+    /* T-QUEST2: stalled with a setter target picked (replay_interact_pick): walk to it, then use it like a player --
+     * stand in a trigger, activate an activator / door / book, take an item; arriving is enough for a location */
+    if (g_bot.act_ref) {
+        f32 p[3];
+        u32 w = 0, c = 0;
+        g_bot.act_t += dt;
+        if (g_bot.act_t > 180.f || osk_quest_ref_disabled(qs, g_bot.act_ref) || !osk_quest_ref_position(qs, g_bot.act_ref, p, &w, &c)) {
+            g_bot.act_ref = 0;
+        } else if (bot_walk(qs, p, c ? 0 : w, c, g_bot.act_how == 1 ? 8.f : 120.f, 300.f, dt)) {
+            u32 ref = g_bot.act_ref, base = osk_q_ref_base(qs, ref);
+            if (g_bot.act_how == 2) { /* activate */
+                osk_quest_activate(qs, ref, 0x14);
+                g_bot.activations++;
+                OSK_LOGI("replay bot: activates %08x %s (sets the next stage)", (unsigned)ref, osk_quest_ref_name(qs, ref));
+            } else if (g_bot.act_how == 3 && replay_is_item(base)) { /* take */
+                osk_q_item_add(qs, 0x14, base, 1);
+                osk_quest_item_taken(qs, ref, base, 1, 0, 4);
+                g_bot.items++;
+                OSK_LOGI("replay bot: takes %08x (base %08x; sets the next stage)", (unsigned)ref, (unsigned)base);
+            } else if (g_bot.act_how == 3) {
+                osk_quest_activate(qs, ref, 0x14);
+                g_bot.activations++;
+            }
+            if (g_bot.act_how == 1 && g_bot.act_t < 2.f) return; /* stand in the trigger for a moment */
+            g_bot.act_ref = 0;
+            bot_progress();
+        }
+        if (g_bot.act_ref) return;
+    }
     /* waited at the objective: a player looks around; walk into the nearest set-stage trigger of the replayed quest
      * (or a quest its fragments drive) that would fire now -- the level's own path (MQ101: tower -> inn -> street) */
     /* exteriors only: interiors are corridors behind gates the replay cannot see (no collision): there the bot
@@ -426,6 +697,28 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         }
         if (bot_walk(qs, tg[i].pos, tg[i].cell ? 0 : tg[i].world, tg[i].cell, 160.f, 300.f, dt)) {
             g_bot.idle_t += dt;
+            f32 dp[3];
+            u32 dw = 0, dc = 0;
+            if (tg[i].door && getenv("OSK_BOT_TRACE") && g_bot.act_cool <= 0.f)
+            {
+                f32 tp[3]; u32 tw = 0, tc = 0;
+                int dd = osk_quest_door_dest(qs, tg[i].door, tp, &tw, &tc);
+                OSK_LOGI("TRACE bot at the door marker %08x (disabled %d, dest %d -> c %08x w %08x)", (unsigned)tg[i].door,
+                         osk_quest_ref_disabled(qs, tg[i].door), dd, (unsigned)tc, (unsigned)tw);
+            }
+            if (tg[i].door && (g_bot.act_cool -= dt) <= 0.f && osk_quest_activate(qs, tg[i].door, 0x14) &&
+                osk_quest_door_dest(qs, tg[i].door, dp, &dw, &dc)) {
+                /* T-QUEST2: the objective is in another space and its marker is the door on the way: go through */
+                g_bot.act_cool = 2.f;
+                g_bot.activations++;
+                memcpy(g_bot.pos, dp, 12);
+                g_bot.world = dw;
+                g_bot.cell = dc;
+                g_bot.door_hops++;
+                bot_progress();
+                OSK_LOGI("replay bot: through door %08x (objective marker) -> cell %08x world %08x", (unsigned)tg[i].door, (unsigned)dc, (unsigned)dw);
+                return;
+            }
             if ((g_bot.act_cool -= dt) <= 0.f && tg[i].alias_ref && tg[i].alias_ref != g_bot.last_act) {
                 int ok = osk_quest_activate(qs, tg[i].alias_ref, 0x14);
                 g_bot.activations++;
@@ -439,11 +732,114 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                     g_bot.cell = dc;
                     g_bot.door_hops++;
                     OSK_LOGI("replay bot: through door %08x -> cell %08x world %08x", (unsigned)tg[i].alias_ref, (unsigned)dc, (unsigned)dw);
+                } else if (ok && !tg[i].door && replay_is_item(osk_q_ref_base(qs, tg[i].alias_ref)) &&
+                           !osk_quest_ref_disabled(qs, tg[i].alias_ref)) {
+                    /* T-QUEST2: a quest item: the player takes it (inventory, OnContainerChanged, OnItemAdded, AIPL) */
+                    u32 base = osk_q_ref_base(qs, tg[i].alias_ref);
+                    osk_q_item_add(qs, OSK_PLAYER_REF, base, 1);
+                    osk_quest_item_taken(qs, tg[i].alias_ref, base, 1, 0, 4);
+                    g_bot.items++;
+                    g_bot.last_act = tg[i].alias_ref;
+                    OSK_LOGI("replay bot: takes %08x (base %08x)", (unsigned)tg[i].alias_ref, (unsigned)base);
                 } else if (ok) g_bot.last_act = tg[i].alias_ref; /* blocked / locked doors: try again */
             }
         }
         return;
     }
+}
+
+static void dump_conds(OskQuestSys *qs, const char *what, OskRecCondRef r);
+u32 osk_replay_find_quest(const OskQuestSys *qs, const char *edid) {
+    for (u32 i = 0; i < qs->nquest; i++)
+        if (!strcasecmp(osk_quest_edid(qs, qs->qkeys[i]), edid)) return qs->qkeys[i];
+    return 0;
+}
+
+/* f = forced by the replay, d = during a simulated topic choice, F = after a forced stage of the quest it waited on */
+static const char *stage_mark(u8 f) { return f == 1 ? "f" : f == 2 ? "d" : f == 3 ? "F" : ""; }
+
+/* T-QUEST2: the quest whose stage fragment sets the next reachable stage of `q` (MQ102A 200 <- MQ102 stage 160): the
+ * simulated player works on that quest instead of the replay forcing `q`. Skipped: stages without a static setter (dead
+ * in the game data: MQ102A 90) and stages whose only setters cannot run any more in normal play -- a stage of a quest
+ * that is not running, or one below that quest's current stage (MQ102A 100 <- MQ102 stage 1, the quickstart path);
+ * a setter that is a later stage of `q` itself chains from it. Returns 0 when the next stage has a setter of another
+ * kind (dialogue, trigger, item...): the bot / forcing as before. */
+/* T-QUEST2: the next stage of q is set by a script on a reference (trigger volume, activator, item, journal...) -- not
+ * by dialogue, a scene or a stage fragment: pick the nearest such reference not tried yet for the bot to go and use.
+ * how: 1 stand in it (trigger), 2 activate, 3 take (item events), 4 go there (location / cell load). HOST only. */
+static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
+    int qi = osk_q_index(qs, q);
+    if (qi < 0) return 0;
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    u32 n = qs->qrows[qi].stages.count;
+    for (u32 k = 0; k < n; k++) {
+        if (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        u32 ns = osk_setters_find(q, sg[k].index, set, 32);
+        u32 best = 0, best_how = 0;
+        f32 best_d = 0.f;
+        for (u32 j = 0; j < ns; j++) {
+            const char *cause = osk_setter_cause(set[j]);
+            u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
+                      !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : 0;
+            if (!how) continue;
+            u32 ref = 0;
+            if (set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) ref = osk_quest_alias_ref(qs, set[j]->form, set[j]->alias - 1);
+            else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
+            if (!ref || ref == 0x14 || osk_quest_ref_disabled(qs, ref)) continue;
+            if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
+            if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
+            int seen = 0;
+            for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (seen || !osk_quest_ref_position(qs, ref, p, &w, &c)) continue;
+            f32 d = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c) ? bot_d2(p, g_bot.pos) : 1e9f;
+            if (!best || d < best_d) { best = ref; best_how = how; best_d = d; memcpy(g_bot.act_pos, p, 12); }
+        }
+        if (best) {
+            g_bot.act_ref = best;
+            g_bot.act_how = best_how;
+            g_bot.act_t = 0.f;
+            if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = best;
+            g_bot.acts++;
+            OSK_LOGI("replay bot: %s stage %u is set by a script on %08x %s: going to %s it", osk_quest_edid(qs, q),
+                     (unsigned)sg[k].index, (unsigned)best, osk_quest_ref_name(qs, best),
+                     best_how == 1 ? "walk into" : best_how == 2 ? "activate" : best_how == 3 ? "take" : "visit");
+            return best;
+        }
+    }
+    return 0;
+}
+
+static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32 *for_stage) {
+    int qi = osk_q_index(qs, q);
+    if (qi < 0) return 0;
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    const void *bind = osk_quest_bindings(qs);
+    for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
+        if ((s32)sg[k].index <= st || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        u32 n = osk_setters_find(q, sg[k].index, set, 32);
+        if (!n) continue; /* dead stage */
+        u32 dep = 0, ds = 0;
+        for (u32 i = 0; i < n; i++) {
+            if (set[i]->form_kind != OSK_SCR_BK_QUST || strncmp(osk_setters_name(set[i]->func), "fragment_", 9)) return 0;
+            if (dep || (set[i]->form != q && !osk_quest_is_running(qs, set[i]->form))) continue;
+            const OskScrBindForm *bf = osk_script_bindings_find(bind, set[i]->form);
+            const OskScrBindFrag *fg = bf ? (const OskScrBindFrag *)((const u8 *)bind + bf->frag_off) : NULL;
+            s32 xs = osk_quest_get_stage(qs, set[i]->form);
+            for (u32 j = 0; bf && j < bf->frag_count; j++)
+                if (fg[j].kind == OSK_SCR_FK_STAGE && !strcasecmp(osk_script_name_str(osk_quest_vm(qs), fg[j].func_name), osk_setters_name(set[i]->func)) &&
+                    (s32)fg[j].index > xs && !osk_quest_stage_done(qs, set[i]->form, fg[j].index)) {
+                    if (set[i]->form != q) { dep = set[i]->form; ds = fg[j].index; }
+                    break;
+                }
+        }
+        if (dep) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
+        /* only setters that cannot run any more, or later stages of q itself: look at the next stage */
+    }
+    return 0;
 }
 
 /* --then: one line per finished quest of the chain (same counting as the final report) */
@@ -453,13 +849,13 @@ static void log_segment(OskQuestSys *qs, u32 quest, u32 frame) {
     char line[2048];
     u32 o = 0;
     for (u32 i = 0; i < g_log.n; i++) {
-        if (g_log.forced[i] == 1 || g_log.timeouts[i] > 0) clean = 0;
+        if (g_log.forced[i] == 1 || g_log.forced[i] == 3 || g_log.timeouts[i] > 0) clean = 0;
         nat += g_log.forced[i] == 0;
         strict += clean && g_log.forced[i] == 0;
         dlg += g_log.forced[i] == 2;
-        forced += g_log.forced[i] == 1;
+        forced += g_log.forced[i] == 1 || g_log.forced[i] == 3;
         if (o + 16 < sizeof line)
-            o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], g_log.forced[i] == 1 ? "f" : g_log.forced[i] == 2 ? "d" : "");
+            o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], stage_mark(g_log.forced[i]));
     }
     line[o] = 0;
     OSK_LOGI("HOST chain %08x %s: natural %u (strict %u), during simulated topic choice %u, forced %u, final %d completed %d, "
@@ -484,6 +880,12 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     OskQuestSys *qs = osk_quest_app_sys();
     OskScriptVM *vm = osk_quest_app_vm();
     u32 tq = rc->quest; /* the quest being measured (--then switches to the next one when it ends) */
+    u32 then_q[4];
+    for (u32 i = 0; i < 4; i++) then_q[i] = rc->then_edid[i] ? osk_replay_find_quest(qs, rc->then_edid[i]) : rc->then[i];
+    if (rc->quest_edid) {
+        tq = osk_replay_find_quest(qs, rc->quest_edid);
+        if (!tq) { OSK_LOGE("replay: no quest with editor id %s", rc->quest_edid); osk_quest_shutdown(); return -1; }
+    }
     u32 then_i = 0;
     int qi = osk_q_index(qs, tq);
     if (qi < 0) { OSK_LOGE("replay: quest %08x not in QUST", (unsigned)tq); osk_quest_shutdown(); return -1; }
@@ -497,12 +899,26 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     g_log.quest = tq;
     g_log.qs = qs;
     g_log.target_frame = ~0u;
+    memset(g_side, 0, sizeof g_side);
+    for (u32 i = 0; i < rc->nthen && i < 4; i++) g_side[i].quest = then_q[i];
+    /* T-QUEST2: the stage setter index (HOST tool, init only) for the quest-dependency hand-off */
+#ifdef __vita__
+    int have_setters = 0;
+#else
+    int have_setters = rc->bot && osk_setters_build(qs, rc->data_root) == 0;
+#endif
     OskQuestHooks hk;
     memset(&hk, 0, sizeof hk);
     hk.stage = on_stage;
     if (rc->bot) hk.player_moved = bot_moved;
     osk_quest_sys_set_hooks(qs, &hk);
     replay_actor_tables(rc->data_root);
+#ifdef __vita__
+    g_navpath = 0; /* T-QUEST2 HOST tools: the whole-data navmesh graph and the setter index are not built on the device */
+#else
+    g_navpath = rc->bot && !getenv("OSK_REPLAY_NO_NAVPATH") && osk_navpath_init(rc->data_root) == 0;
+#endif
+    if (rc->bot && !g_ssc) replay_locations_load(rc->data_root);
     replay_world_fns(qs);
     OskDialogueConfig dc;
     osk_dialogue_default_config(&dc);
@@ -515,9 +931,12 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     const f32 dt = 1.f / 60.f;
     f32 pos[3] = {0, 0, 0};
     if (rc->bot) bot_init(qs, tq, rc->start_ref);
-    s32 last_stage = -1;
-    u32 still = 0, next_forced = 0;
-    int sim_talk = 0;
+    s32 last_stage = -1, last_wstage = -1;
+    u32 still = 0, next_forced = 0, walk_frames = 0;
+    u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
+    f32 waited_h = 0.f; /* T-QUEST2: game hours waited since the last stage change (a polling timer is no reason to wait on) */
+    int sim_talk = 0, talk_tail = 0;
+    u32 dep = 0, dep_stage = 0, for_stage = 0;
     u32 *frame_us = (u32 *)malloc(sizeof(u32) * rc->max_frames);
     u64 busy_us = 0, instr = 0, active_us = 0;
     u32 active_frames = 0;
@@ -528,10 +947,22 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         OskScriptStats a, b;
         osk_script_stats(vm, &a);
         if (rc->bot) {
-            bot_step(qs, tq, dt);
+            g_bot.moved = 0;
+            bot_step(qs, wq, dt);
             memcpy(pos, g_bot.pos, 12);
             osk_quest_set_player_space(g_bot.world, g_bot.cell);
+            /* T-QUEST2: location changes as the app reports them (every 10 frames): OnLocationChange + CLOC */
+            if ((f % 10u) == 0 && g_ssc_n) {
+                u32 loc = replay_location(g_bot.pos, g_bot.world, g_bot.cell);
+                if (loc != g_bot.loc) {
+                    u32 old = g_bot.loc;
+                    g_bot.loc = loc;
+                    osk_quest_player_changed_location(qs, old, loc);
+                }
+            }
         }
+        t0 = osk_time_us(); /* quest CPU only: the bot (and its navmesh searches) is the HOST tool */
+        g_hook_us = 0;
         osk_quest_update(dt, pos, rc->budget_us);
         {
             static u32 watch = 0;
@@ -543,6 +974,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                 u32 ww = 0, wc = 0;
                 int tr = osk_quest_ai_directive(qs, watch, &wd);
                 osk_quest_ref_position(qs, watch, wp, &ww, &wc);
+                const OskRecRefLoc *wl = osk_q_refl(qs, watch);
+                const OskRecLctn *lc = wl && qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, wl->location) : NULL;
+                const OskRecRefLoc *mk = lc && lc->marker ? osk_q_refl(qs, lc->marker) : NULL;
+                if (f == 0) OSK_LOGI("WATCH %08x editor location %08x (parent %08x) marker %08x at (%.0f %.0f %.0f) w %08x c %08x", (unsigned)watch,
+                                     wl ? (unsigned)wl->location : 0u, lc ? (unsigned)lc->parent : 0u, lc ? (unsigned)lc->marker : 0u,
+                                     mk ? (double)mk->pos[0] : 0., mk ? (double)mk->pos[1] : 0., mk ? (double)mk->pos[2] : 0.,
+                                     mk ? (unsigned)mk->world : 0u, mk ? (unsigned)mk->cell : 0u);
                 OSK_LOGI("WATCH %08x f %u tracked %d pkg %08x proc %u done %d at (%.0f %.0f %.0f) w %08x c %08x | bot (%.0f %.0f)",
                          (unsigned)watch, (unsigned)f, tr, tr ? (unsigned)wd.package : 0u, tr ? (unsigned)wd.proc : 0u,
                          tr ? wd.done : -1, (double)wp[0], (double)wp[1], (double)wp[2], (unsigned)ww, (unsigned)wc,
@@ -557,17 +995,27 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                 g_bot.follows++;
             }
             osk_dialogue_update(dt, &none);
-            /* the simulated player leaves once the line is over */
-            if (!osk_dialogue_view()->speaking) osk_dialogue_end();
-            /* 'd' only for conversations the replay opened (replay_talk); a Force Greet is the game's own */
-            g_log.forcing = osk_dialogue_active() && sim_talk ? 2 : 0;
-            if (!osk_dialogue_active()) sim_talk = 0;
+            /* the simulated player leaves once the line is over (in its own conversations it first takes the quest's
+             * follow-up topics, T-QUEST2) */
+            if (!osk_dialogue_view()->speaking) {
+                /* a Force Greet (Irileth: "Stop right there") is answered too: the choice is the player's */
+                if (replay_continue(qs, wq) || (wq != tq && replay_continue(qs, tq))) sim_talk = 1;
+                else osk_dialogue_end();
+            }
+            /* 'd' only for conversations the replay opened (replay_talk); a Force Greet is the game's own. The last
+             * line's end fragment (a goodbye line: "I have the golden claw" -> MS13 100) runs in the VM after the
+             * conversation closed: 'd' holds for a few more updates */
+            g_log.forcing = sim_talk ? 2 : 0;
+            if (!osk_dialogue_active()) { talk_tail = sim_talk ? 3 : 0; sim_talk = 0; }
+            still = 0; /* a conversation is going on: not stalled */
         } else {
-            if (g_log.forcing == 2) g_log.forcing = 0;
+            if (g_log.forcing == 2 && !talk_tail) g_log.forcing = 0;
+            if (talk_tail) talk_tail--;
             sim_talk = 0;
         }
         osk_script_stats(vm, &b);
-        u32 us = (u32)(osk_time_us() - t0);
+        u64 el = osk_time_us() - t0;
+        u32 us = (u32)(el > g_hook_us ? el - g_hook_us : 0);
         if (frame_us) frame_us[f] = us;
         {
             static s32 slow_us = -2; /* OSK_REPLAY_SLOW=<us>: log every frame at least that long */
@@ -579,24 +1027,79 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (b.instructions != a.instructions) { active_us += us; active_frames++; }
         if (b.instructions - a.instructions > res->max_frame_instr) res->max_frame_instr = (u32)(b.instructions - a.instructions);
         s32 st = osk_quest_get_stage(qs, tq);
+        if (wq != tq && (st != last_stage || !osk_quest_is_running(qs, wq))) {
+            OSK_LOGI("replay: back to %s (stage %d; %s stage %d)", osk_quest_edid(qs, tq), st, osk_quest_edid(qs, wq), osk_quest_get_stage(qs, wq));
+            wq = tq;
+            last_wstage = -1;
+        }
+        s32 wst = osk_quest_get_stage(qs, wq);
+        if (wq != tq && wst != last_wstage) { last_wstage = wst; still = 0; walk_frames = 0; waited_h = 0.f; g_bot.ntried = 0; }
         /* a scene of the target quest is playing: the game is busy, not stalled */
         int busy_scene = 0;
         for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
             const OskRecScen *sc = qs->scenes[k].scene && qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, qs->scenes[k].scene) : NULL;
-            if (sc && (sc->quest == tq || log_related(sc->quest))) busy_scene = 1;
+            if (sc && (sc->quest == tq || sc->quest == wq || log_related(sc->quest))) busy_scene = 1;
         }
         /* an actor of the quest is still walking a package (escort into the keep...): busy, not stalled */
-        if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq))) busy_scene = 1;
+        if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq) || (wq != tq && osk_q_ai_quest_travelling(qs, wq)))) busy_scene = 1;
         for (u32 k = 0; k < g_log.nrelated && !busy_scene; k++) busy_scene = osk_q_ai_quest_travelling(qs, g_log.related[k]);
+        /* T-QUEST2: the simulated player travelling (to the objective, behind an escort) is progress, not a stall;
+         * capped at walk_cap frames without a stage change so a bot walking in circles still ends */
+        if (rc->bot && g_bot.moved && walk_frames < rc->walk_cap) { busy_scene = 1; walk_frames++; }
         if (busy_scene || g_log.related_moved) still = 0;
         g_log.related_moved = 0;
         if (st != last_stage) {
             last_stage = st;
+            g_bot.ntried = 0;
             still = 0;
-        } else if (++still >= rc->stall_frames && rc->talk && !osk_dialogue_active() && replay_talk(qs, tq)) {
+            walk_frames = 0;
+            waited_h = 0.f;
+        } else if (++still >= rc->stall_frames && rc->talk && !osk_dialogue_active() &&
+                   (replay_dialogue_targets(qs, wq, osk_quest_get_stage(qs, wq), have_setters), replay_talk(qs, wq))) {
             res->talks++;
             sim_talk = 1;
             g_log.forcing = 2;
+            still = 0;
+        } else if (still >= rc->stall_frames && have_setters && wq == tq && !osk_dialogue_active() &&
+                   (dep = replay_dependency(qs, tq, st, &dep_stage, &for_stage)) != 0) {
+            /* T-QUEST2: the next stage is set by another running quest's stage: the player works on that quest */
+            OSK_LOGI("replay: %s stage %u is set by %s stage %u: the player works on %s", osk_quest_edid(qs, wq), (unsigned)for_stage,
+                     osk_quest_edid(qs, dep), (unsigned)dep_stage, osk_quest_edid(qs, dep));
+            wq = dep;
+            last_wstage = osk_quest_get_stage(qs, wq);
+            res->waits_on++;
+            still = 0;
+            walk_frames = 0;
+            if (rc->bot) bot_progress();
+        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && osk_quest_next_game_timer_hours(qs, wq) >= 0.f &&
+                   osk_quest_next_game_timer_hours(qs, wq) <= 72.f && waited_h + osk_quest_next_game_timer_hours(qs, wq) <= 30.f) {
+            /* T-QUEST2: nothing to do but a script of the quest waits on game time ("come back tomorrow"): the player
+             * waits (timers of other quests' scripts -- radiant / background updates -- are no reason to) */
+            f32 h = osk_quest_next_game_timer_hours(qs, wq) + 0.05f;
+            osk_quest_wait(qs, h);
+            waited_h += h;
+            res->waits++;
+            OSK_LOGI("replay bot: waits %.1f game hours (a script timer is due)", (double)h);
+            still = 0;
+        } else if (still >= rc->stall_frames && rc->bot && have_setters && !osk_dialogue_active() && !g_bot.act_ref &&
+                   replay_interact_pick(qs, wq, wst)) {
+            /* T-QUEST2: go and use what sets the next stage (a trigger, the claw, the word wall...) before forcing */
+            res->interacts++;
+            still = 0;
+            walk_frames = 0;
+        } else if (still >= rc->stall_frames && !osk_dialogue_active() && wq != tq) {
+            /* the quest tq waits on stalls: force its next stage (tq's later stages then count as forced, 'F') */
+            int wqi = osk_q_index(qs, wq);
+            const OskRecQuestStage *wsg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[wqi].stages, 4);
+            u32 k = 0, wn = qs->qrows[wqi].stages.count;
+            while (k < wn && (wsg[k].index <= (u32)(wst > 0 ? wst : 0) || osk_quest_stage_done(qs, wq, wsg[k].index))) k++;
+            if (k >= wn) { wq = tq; still = 0; continue; }
+            OSK_LOGI("replay: forcing %s stage %u (waited on by %s)", osk_quest_edid(qs, wq), (unsigned)wsg[k].index, osk_quest_edid(qs, tq));
+            g_log.forcing = 1;
+            g_log.dep_forced = 1;
+            osk_quest_set_stage(qs, wq, wsg[k].index);
+            g_log.forcing = 0;
+            res->dep_forced++;
             still = 0;
         } else if (still >= rc->stall_frames && !osk_dialogue_active()) {
             /* force the first defined stage above the current one that is not done yet */
@@ -604,17 +1107,32 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             while (k < nst && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, tq, sg[k].index))) k++;
             if (k >= nst) break;
             next_forced = k;
+            {
+                /* census: why the player could not get there -- the causes of the stage's static setters */
+                char why[160] = "";
+                const OskStageSetter *ss[16];
+                u32 ns = have_setters ? osk_setters_find(tq, sg[k].index, ss, 16) : 0;
+                for (u32 j = 0; j < ns; j++) {
+                    const char *c = osk_setter_cause(ss[j]);
+                    if (strstr(why, c)) continue;
+                    size_t o = strlen(why);
+                    snprintf(why + o, sizeof why - o, "%s%s", o ? "," : "", c);
+                }
+                OSK_LOGI("replay: forcing %s stage %u (stalled at %d; setters: %s)", osk_quest_edid(qs, tq), (unsigned)sg[k].index, st,
+                         !have_setters ? "?" : ns ? why : "none");
+            }
             g_log.forcing = 1;
             osk_quest_set_stage(qs, tq, sg[k].index);
             g_log.forcing = 0;
             res->stages_forced++;
             still = 0;
         }
+        if (osk_quest_is_running(qs, tq)) res->started = 1; /* the chain's last quest: set again after an advance */
         if (!osk_quest_is_running(qs, tq) && f > 10) {
             if (then_i >= rc->nthen) break;
             /* chain: report this quest, then measure the next one in the same world state (MQ101 -> MQ102) */
             log_segment(qs, tq, f);
-            u32 nq = rc->then[then_i++];
+            u32 nq = then_q[then_i++];
             int nqi = osk_q_index(qs, nq);
             if (nqi < 0) break;
             tq = nq;
@@ -630,8 +1148,16 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             g_log.timeout_base = base_timeouts;
             memcpy(g_log.related, keep_rel, sizeof keep_rel); /* the previous quest's helpers still run */
             g_log.nrelated = nkeep;
+            for (u32 i = 0; i < 4; i++) /* its stages set while the previous quest was measured */
+                if (g_side[i].quest == tq) {
+                    for (u32 j = 0; j < g_side[i].n; j++) { g_log.stage[g_log.n] = g_side[i].stage[j]; g_log.forced[g_log.n++] = g_side[i].forced[j]; }
+                    g_side[i].quest = 0;
+                }
+            wq = tq;
+            last_wstage = -1;
             int already = osk_quest_is_running(qs, tq);
             if (!already) osk_quest_start(qs, tq);
+            res->started = 0;
             OSK_LOGI("replay: next quest %08x %s (%s), stage %d", (unsigned)tq, osk_quest_edid(qs, tq),
                      already ? "started by the previous quest" : "started by the replay", osk_quest_get_stage(qs, tq));
             last_stage = -1;
@@ -641,6 +1167,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         }
     }
     res->frames = f;
+    res->quest = tq;
     /* stages reached */
     for (u32 k = 0; k < nst; k++) res->stages_done += osk_quest_stage_done(qs, tq, sg[k].index);
     res->stages_total = nst;
@@ -657,13 +1184,18 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     res->active_frames = active_frames;
     res->active_ms = (f32)active_us / 1000.f;
     int clean = 1; /* no forcing and no scene phase timeout so far */
+    u32 forced_logged = 0; /* forced stages of the measured (last) quest, incl. ones forced while another chain quest
+                            * was measured (side log); the forcing counter counted every forcing of the chain */
     for (u32 i = 0; i < g_log.n; i++) {
-        if (g_log.forced[i] == 1 || g_log.timeouts[i] > 0) clean = 0;
+        if (g_log.forced[i] == 1 || g_log.forced[i] == 3 || g_log.timeouts[i] > 0) clean = 0;
         res->stages_by_script += g_log.forced[i] != 1;
+        res->stages_forced_dep += g_log.forced[i] == 3;
+        forced_logged += g_log.forced[i] == 1;
         res->stages_by_dialogue += g_log.forced[i] == 2;
         res->stages_natural += g_log.forced[i] == 0;
         res->stages_natural_strict += clean && g_log.forced[i] == 0;
     }
+    res->stages_forced = forced_logged;
     {
         OskQuestQ2Stats q2;
         osk_quest_q2_stats(qs, &q2);
@@ -755,6 +1287,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                  (unsigned)g_log.related[i], osk_quest_name(qs, g_log.related[i]));
     OSK_LOGI("replay: stages set by scripts %u (incl. cascades from forced ones), stages set in other quests %u",
              res->stages_by_script, res->other_quest_stages);
+    OSK_LOGI("replay: waits on another quest %u, stages forced in a quest waited on %u (target stages after them %u, 'F'), game-time waits %u",
+             res->waits_on, res->dep_forced, res->stages_forced_dep, res->waits);
     OSK_LOGI("replay: %llu instructions, %llu native calls, %u VM errors, busy %.1f ms (%u frames ran code, %.1f ms) => %.2f M "
              "instr/s; frame us avg %.1f p50 %u p99 %u max %u (budget %u); max instr/frame %u",
              (unsigned long long)res->instructions, (unsigned long long)res->native_calls, res->errors, (double)res->busy_ms,
@@ -768,13 +1302,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         char line[2048];
         u32 o = 0;
         for (u32 i = 0; i < g_log.n && o + 16 < sizeof line; i++)
-            o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], g_log.forced[i] == 1 ? "f" : g_log.forced[i] == 2 ? "d" : "");
+            o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], stage_mark(g_log.forced[i]));
         line[o] = 0;
-        OSK_LOGI("  stage order (f = forced by the replay, d = during a simulated topic choice):%s", line);
+        OSK_LOGI("  stage order (f = forced by the replay, d = during a simulated topic choice, F = after a forced stage of the quest waited on):%s", line);
         if (g_log.n > 8) {
             o = 0;
             for (u32 i = g_log.n - 8; i < g_log.n; i++)
-                o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], g_log.forced[i] ? "f" : "");
+                o += (u32)snprintf(line + o, sizeof line - o, " %u%s", g_log.stage[i], stage_mark(g_log.forced[i]));
             OSK_LOGI("  last 8 of %u stage sets:%s", g_log.n, line);
         }
         u32 forms[256];
@@ -809,6 +1343,15 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         OSK_LOGI("replay: save %u bytes, load %s", n, res->save_ok ? "ok" : "FAILED");
         free(buf);
     }
+    if (g_navpath) {
+        OskNavPathStats ns;
+        osk_navpath_stats(&ns);
+        OSK_LOGI("replay navpath (T-QUEST2): %u searches (%u failed), %u cache hits, %llu expansions, %u AI path queries",
+                 ns.searches, ns.failed, ns.cache_hits, (unsigned long long)ns.expansions, res->ai.path_queries);
+        osk_navpath_shutdown();
+        g_navpath = 0;
+    }
+    if (have_setters) osk_setters_free();
     osk_dialogue_shutdown();
     osk_quest_shutdown();
     replay_actor_tables_free();
@@ -969,6 +1512,210 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     if (audio) osk_audio_shutdown();
     replay_actor_tables_free();
     osk_dialogue_shutdown();
+    osk_quest_shutdown();
+    return 0;
+}
+
+/* T-QUEST2: --setters EDID: every stage of the quest with the mechanisms that set it (setters.c). */
+static const char *const k_bind_kind[] = {"other", "QUST", "REFR", "ACHR", "ACTI", "NPC_", "PACK", "INFO", "SCEN", "PERK"};
+int osk_replay_setters(const char *data_root, const char *edid) {
+    OskQuestAppConfig ac;
+    osk_quest_app_default_config(&ac);
+    ac.data_root = data_root;
+    ac.start_game_quests = 0;
+    ac.assume_loaded = 1;
+    if (osk_quest_init(&ac) != OSK_OK) return -1;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (osk_setters_build(qs, data_root) != 0) { osk_quest_shutdown(); return -1; }
+    if (!strncmp(edid, "list:", 5)) {
+        /* census list (T-QUEST2): quests whose EDID starts with one of the comma-separated prefixes and that have
+         * stages: form, EDID, stage count, stages without a static setter (other than the start stage) */
+        for (u32 qi = 0; qi < qs->nquest; qi++) {
+            const char *e = osk_quest_edid(qs, qs->qkeys[qi]);
+            int match = 0;
+            for (const char *p = edid + 5; *p && !match;) {
+                const char *c = strchr(p, ',');
+                size_t n = c ? (size_t)(c - p) : strlen(p);
+                match = n && !strncmp(e, p, n);
+                p += n + (c ? 1 : 0);
+            }
+            const OskRecQust *q = &qs->qrows[qi];
+            if (!match || !q->stages.count) continue;
+            const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
+            u32 dead = 0;
+            for (u32 k = 1; k < q->stages.count; k++) {
+                const OskStageSetter *st[1];
+                dead += osk_setters_find(qs->qkeys[qi], sg[k].index, st, 1) == 0;
+            }
+            printf("quest %08x %s stages %u nosetter %u flags %x\n", (unsigned)qs->qkeys[qi], e, q->stages.count, dead, (unsigned)q->flags);
+        }
+        osk_setters_free();
+        osk_quest_shutdown();
+        return 0;
+    }
+    u32 quest = edid[0] >= '0' && edid[0] <= '9' ? (u32)strtoul(edid, NULL, 0) : osk_replay_find_quest(qs, edid);
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0) { printf("no quest %s\n", edid); osk_setters_free(); osk_quest_shutdown(); return -1; }
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
+    printf("%s (%08x) %s: %u stages, priority %u, flags %x\n", osk_quest_edid(qs, quest), (unsigned)quest, osk_quest_name(qs, quest), q->stages.count, (unsigned)q->priority, (unsigned)q->flags);
+    for (u32 k = 0; k < q->stages.count; k++) {
+        const OskStageSetter *st[32];
+        u32 n = osk_setters_find(quest, sg[k].index, st, 32);
+        char fr[160] = "";
+        {
+            const OskScrBindForm *bf = osk_script_bindings_find(osk_quest_bindings(qs), quest);
+            const OskScrBindFrag *fg = bf ? (const OskScrBindFrag *)((const u8 *)osk_quest_bindings(qs) + bf->frag_off) : NULL;
+            for (u32 j = 0; bf && j < bf->frag_count; j++)
+                if (fg[j].kind == OSK_SCR_FK_STAGE && fg[j].index == sg[k].index) {
+                    size_t o = strlen(fr);
+                    snprintf(fr + o, sizeof fr - o, " runs %s", osk_script_name_str(osk_quest_vm(qs), fg[j].func_name));
+                }
+        }
+        printf("  stage %u:%s%s\n", (unsigned)sg[k].index, fr, n ? "" : " (no static setter)");
+        if (getenv("OSK_SETTERS_LOGS")) { /* log entries: flags + conditions */
+            const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+            const OskRecQuestLogCond *lc = qc ? (const OskRecQuestLogCond *)osk_rec_list(qs->t.qcnd, qc->logs, 4) : NULL;
+            for (u32 lg = 0; lg < sg[k].log_count; lg++) {
+                const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + lg;
+                printf("    log %u flags %x\n", lg, (unsigned)e->flags);
+                for (u32 c = 0; lc && c < qc->logs.count; c++)
+                    if (lc[c].stage == sg[k].index && lc[c].log == lg) dump_conds(qs, "log", lc[c].cond);
+            }
+        }
+        for (u32 i = 0; i < n; i++)
+            printf("    %-15s %s %08x %s.%s\n", osk_setter_cause(st[i]), st[i]->form_kind < 10 ? k_bind_kind[st[i]->form_kind] : "?",
+                   (unsigned)st[i]->form, osk_setters_name(st[i]->cls), osk_setters_name(st[i]->func));
+    }
+    osk_setters_free();
+    osk_quest_shutdown();
+    return 0;
+}
+
+/* T-QUEST2: --scene ID: phases (start / completion conditions) and actions of one scene (debug). */
+static void dump_conds(OskQuestSys *qs, const char *what, OskRecCondRef r) {
+    for (u32 i = 0; i < r.count; i++) {
+        const OskRecCond *c = osk_quest_cond_at(qs, r.first + i);
+        if (!c) continue;
+        printf("      %s cond f%u op%u %s%g p1 %08x p2 %08x run %u ref %08x alias %d%s\n", what, c->func, c->op,
+               (c->flags & OSK_COND_F_USE_GLOBAL) ? "glob " : "", (c->flags & OSK_COND_F_USE_GLOBAL) ? (double)c->value.glob : (double)c->value.f,
+               (unsigned)c->param1, (unsigned)c->param2, c->run_on, (unsigned)c->reference, (int)c->param3, (c->flags & OSK_COND_F_OR) ? " OR" : "");
+    }
+}
+int osk_replay_scene(const char *data_root, u32 scene) {
+    OskQuestAppConfig ac;
+    osk_quest_app_default_config(&ac);
+    ac.data_root = data_root;
+    ac.start_game_quests = 0;
+    ac.assume_loaded = 1;
+    if (osk_quest_init(&ac) != OSK_OK) return -1;
+    OskQuestSys *qs = osk_quest_app_sys();
+    const char *tc = getenv("OSK_LIST_TRIG"); /* class name: trigger volumes running it (debug) */
+    if (tc && qs->t.trig) {
+        OskScriptVM *vm = osk_quest_vm(qs);
+        u32 cn = osk_script_name(vm, tc);
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.trig;
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.trig + h->keys_offset);
+        const OskRecTrig *rows = (const OskRecTrig *)((const u8 *)qs->t.trig + h->rows_offset);
+        for (u32 i = 0; i < h->count; i++) {
+            u32 forms[2] = {keys[i], rows[i].base};
+            for (int k = 0; k < 2; k++) {
+                const OskScrBindForm *bf = osk_script_bindings_find(osk_quest_bindings(qs), forms[k]);
+                if (!bf) continue;
+                const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)osk_quest_bindings(qs) + bf->attach_off);
+                for (u32 j = 0; j < bf->attach_count; j++)
+                    if (at[j].class_name == cn)
+                        printf("trig %08x base %08x (%s) at (%.0f %.0f %.0f) half (%.0f %.0f %.0f) w %08x c %08x flags %x parent %08x\n", (unsigned)keys[i], (unsigned)rows[i].base,
+                               k ? "base" : "ref", (double)rows[i].pos[0], (double)rows[i].pos[1], (double)rows[i].pos[2], (double)rows[i].half[0],
+                               (double)rows[i].half[1], (double)rows[i].half[2], (unsigned)rows[i].world, (unsigned)rows[i].cell,
+                               (unsigned)rows[i].flags, (unsigned)rows[i].enable_parent);
+            }
+        }
+    }
+    const char *ld = getenv("OSK_LIST_DOORS"); /* space (interior cell or world): DOOR rows in it or into it (debug) */
+    if (ld && qs->t.door) {
+        u32 sp = (u32)strtoul(ld, NULL, 16);
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.door;
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.door + h->keys_offset);
+        const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
+        for (u32 i = 0; i < h->count; i++)
+            if (rows[i].cell == sp || rows[i].dest_cell == sp || (!rows[i].cell && rows[i].world == sp) || (!rows[i].dest_cell && rows[i].dest_world == sp))
+                printf("door %08x in w %08x c %08x at (%.0f %.0f %.0f) -> door %08x w %08x c %08x flags %x\n", (unsigned)keys[i], (unsigned)rows[i].world,
+                       (unsigned)rows[i].cell, (double)rows[i].pos[0], (double)rows[i].pos[1], (double)rows[i].pos[2], (unsigned)rows[i].dest_door,
+                       (unsigned)rows[i].dest_world, (unsigned)rows[i].dest_cell, (unsigned)rows[i].flags);
+    }
+    const char *bd = getenv("OSK_DUMP_BIND"); /* form id: its script bindings (debug) */
+    if (bd) {
+        OskScriptVM *vm = osk_quest_vm(qs);
+        const void *bind = osk_quest_bindings(qs);
+        const OskScrBindForm *bf = osk_script_bindings_find(bind, (u32)strtoul(bd, NULL, 16));
+        if (bf) {
+            const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)bind + bf->attach_off);
+            for (u32 j = 0; j < bf->attach_count; j++) {
+                printf("attach %s alias %u\n", osk_script_name_str(vm, at[j].class_name), at[j].alias);
+                const OskScrBindProp *pp = (const OskScrBindProp *)((const u8 *)bind + at[j].prop_off);
+                for (u32 k = 0; k < at[j].prop_count; k++)
+                    printf("   %s = type %u %08x\n", osk_script_name_str(vm, pp[k].name), pp[k].value.type, (unsigned)pp[k].value.v.u);
+            }
+            const OskScrBindFrag *fg = (const OskScrBindFrag *)((const u8 *)bind + bf->frag_off);
+            for (u32 j = 0; j < bf->frag_count; j++)
+                printf("frag kind %u index %u log %d %s.%s\n", fg[j].kind, fg[j].index, (int)fg[j].log,
+                       osk_script_name_str(vm, fg[j].class_name), osk_script_name_str(vm, fg[j].func_name));
+        }
+    }
+    /* an INFO or DIAL id: its topic, owner quest and conditions (debug) */
+    const OskRecInfo *inf = qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, scene) : NULL;
+    const OskRecDial *dl = qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, inf ? inf->topic : scene) : NULL;
+    if (inf || dl) {
+        if (dl) printf("topic %08x quest %s subtype %.4s cat %u prio %g branch %08x flags %x infos %u\n", (unsigned)(inf ? inf->topic : scene),
+                       osk_quest_edid(qs, dl->quest), (const char *)&dl->subtype, dl->category, (double)dl->priority, (unsigned)dl->branch,
+                       (unsigned)dl->branch_flags, dl->infos.count);
+        const u32 *il = dl ? osk_rec_list(qs->t.dial, dl->infos, 1) : NULL;
+        for (u32 i = 0; i < (dl ? dl->infos.count : 0); i++) {
+            if (inf && il[i] != scene) continue;
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, il[i]);
+            if (!in) continue;
+            printf("  info %08x flags %x speaker %08x choices %u\n", (unsigned)il[i], in->flags, (unsigned)in->speaker, in->choices.count);
+            dump_conds(qs, "info", in->cond);
+        }
+        if (dl && !inf) { /* INFOs that offer this topic after their line (TCLT) */
+            const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.info;
+            const u32 *keys = (const u32 *)((const u8 *)qs->t.info + h->keys_offset);
+            for (u32 r = 0; r < h->count; r++) {
+                const OskRecInfo *in = (const OskRecInfo *)((const u8 *)qs->t.info + h->rows_offset + (size_t)r * h->row_size);
+                const u32 *ch = (const u32 *)osk_rec_list(qs->t.info, in->choices, 1);
+                for (u32 c = 0; c < in->choices.count; c++)
+                    if (ch[c] == scene) printf("  offered after info %08x (topic %08x)\n", (unsigned)keys[r], (unsigned)in->topic);
+            }
+        }
+        osk_quest_shutdown();
+        return 0;
+    }
+    const OskRecScen *sc = qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, scene) : NULL;
+    if (!sc) { printf("no scene %08x\n", (unsigned)scene); osk_quest_shutdown(); return -1; }
+    int qi = osk_q_index(qs, sc->quest);
+    const OskRecQuestAlias *al = qi >= 0 ? (const OskRecQuestAlias *)osk_q_list(qs->t.qust, qs->qrows[qi].aliases, 16) : NULL;
+    u32 nal = qi >= 0 ? qs->qrows[qi].aliases.count : 0;
+    printf("scene %08x quest %s flags %x\n", (unsigned)scene, osk_quest_edid(qs, sc->quest), (unsigned)sc->flags);
+    dump_conds(qs, "scene", sc->cond);
+    const OskRecScenePhase *ph = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, sc->phases, 6);
+    const OskRecSceneAction *a = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, sc->actions, 8);
+    const OskRecList *sl = qs->t.scap ? (const OskRecList *)osk_rec_find(qs->t.scap, scene) : NULL;
+    const u32 *sp = sl ? osk_rec_list(qs->t.scap, *sl, 2) : NULL;
+    for (u32 p = 0; p < sc->phases.count; p++) {
+        printf("  phase %u %s\n", p, osk_quest_strp(qs, ph[p].name));
+        dump_conds(qs, "start", ph[p].start);
+        dump_conds(qs, "done", ph[p].done);
+        for (u32 k = 0; k < sc->actions.count; k++) {
+            if (a[k].start_phase != p) continue;
+            const char *an = "?";
+            for (u32 j = 0; j < nal; j++) if ((s32)al[j].id == a[k].actor) an = osk_quest_strp(qs, al[j].name);
+            printf("    action %u type %u actor %d %s phases %u-%u topic %08x flags %x timer %.1f", (unsigned)a[k].index, a[k].type, a[k].actor, an,
+                   a[k].start_phase, a[k].end_phase, (unsigned)a[k].topic, (unsigned)a[k].flags, (double)a[k].timer);
+            for (u32 j = 0; sp && j < sl->count; j++) if (sp[2 * j] == a[k].index) printf(" pkg %08x", (unsigned)sp[2 * j + 1]);
+            printf("\n");
+        }
+    }
     osk_quest_shutdown();
     return 0;
 }
