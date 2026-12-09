@@ -451,7 +451,7 @@ static void start_pose(const OskAppFrame *prev) {
         f32 feet[3] = {p->pos[0], p->pos[1], -1e10f}; /* player under the camera, snapped to the ground */
         osk_app_teleport(feet, p->yaw * DEG);
     }
-    osk_app_force_weather(p->weather);
+    osk_app_force_weather_now(p->weather); /* audit #28: instant, so every variant measures the pose in the same weather (a transition from the previous pose varied with settle time) */
     pin_pose(p);
     M.frames = M.settle_stable = M.settle_idle = M.settle_ref_draws = 0;
     M.phase = PH_SETTLE;
