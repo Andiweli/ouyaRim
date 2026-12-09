@@ -1,0 +1,9 @@
+# T-NEON2 HARDWARE A/B: run once with no toggle file (baseline), then once per toggle with --file <toggle>.txt=1 and
+# compare gpu median / submit. market = VERTEX/DRAW bound, gate = city approach. See BENCHMARK_RESULTS T-NEON2.
+shots 1
+samples 16
+passes 2
+pose market 26400 -1700 -1950 200 -5 12 81A world=1A26F
+pose market_back 26400 -1700 -1950 20 -5 12 81A world=1A26F
+pose gate 19855 -7423 -3333 20 -3 12 81A world=1A26F
+variants no_specular
