@@ -5367,3 +5367,33 @@ data_root.txt and capture.txt at the market pose `24385 -6900 -3290 180 -4 12 81
       --file actor_sun_off.txt=1 --file gfx_hairnm_off=1 --tag chars3_off
   ```
 - **HOST:** ctest 74/74. Vita build passes.
+
+## 2026-12-09 — HARDWARE: menus tour, T-SKILLS screen, T-CHARS3 A/B, script-class fix, quest AI cost
+**Menus (ae636c7 / fee5d55; `skills_tween`, `menus_tour`, `skills_screen2`; shots in ~/OpenSK-Vita-shots, not in the repo).**
+- The tween, pause, load, settings and Skills screens draw with the menus.osk art.
+- The Skills screen shows the Nord race boosts: Two-Handed 25; One-Handed, Block, Smithing, Light Armor and Speech 20;
+  the rest 15. Level 1 with the level meter.
+- Defect found and fixed (fee5d55): stray slivers in "TWO-HANDED" and "ALTERATION". Glyph quads sat at fractional x,
+  so bilinear sampling crossed into the neighbouring atlas glyph. Glyph origins are now snapped to whole pixels;
+  HARDWARE recapture is clean.
+- Open: the map screen is the text placeholder grid ("NO LOCATIONS NEARBY"), not Skyrim's world map.
+
+**T-CHARS3 (2de9efe; `chars3` vs `chars3_off` = actor_sun_off.txt + gfx_hairnm_off, chars2 actor paks uploaded
+over WiFi, 365 MB in about 11 min).** At market_face the hair is tinted brown and the face matches the neck. With
+both fixes off, the grey hair cap and bright collar come back. GPU matrix: actors cost 5.1 ms at market_npcs
+(135 draws) and 4.6 ms at market_face. CDRAM is 92.6 of 94.2 MB at the market poses.
+
+**Script classes lost on the Vita only (fixed 4fcca0f).** mgr01itemscript and qf_mgr02_000266f2 were requested
+asynchronously, then needed synchronously while the read was in flight. load_class called osk_stream_cancel, which
+flags an in-flight read; the callback then reported OSK_STREAM_CANCELLED (-100), and the class was marked missing
+for good. The Mac's IO always finished first. New osk_stream_cancel_queued only removes a queued request; an
+in-flight read finishes and is used. test_asset_pak_stream covers it. HARDWARE `classfix_routes`: no class
+errors; 7 routes, 0 hitches (worst frame 44.0 ms, bridge).
+
+**Quest CPU (HARDWARE 5c3d721 `quest4_routes` vs 2de9efe `chars3_routes`, bridge):** quest_ms p50 0.11 → 1.14 ms,
+p99 0.57 → 4.07. The cause is the data, not the code: quest_ai.osk (quest AI packages, 4.5 MB) was missing on the
+Vita before (`cannot open`) and is now staged. HOST, same data, old vs new code: quest p50 0.027–0.030 ms both;
+without quest_ai.osk 0.002 ms. In the HOST sample, ref_enable_state is about half of the quest zone. The
+game-thread average is now 15–18 ms on the outdoor routes, above the 16.7 ms an m3 (60 fps) frame allows. Queued
+as CPU work for 60 fps.
+
