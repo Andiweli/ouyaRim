@@ -215,13 +215,16 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
     }
 }
 
+static int bot_approach(OskQuestSys *qs, u32 actor); /* T-QUEST4: walk to a far speaker before talking (bot runs) */
 static int replay_talk(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
     if (qi < 0) return 0;
     const OskRecQust *q = &qs->qrows[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
     /* the quest's actor aliases, then the actors the next stage's lines are for (T-QUEST2). The replay talks to them
-     * wherever they are (no walk over: see docs/quest/README.md, Known gaps) */
+     * wherever they are, except (T-QUEST4) that a bot first walks to a far speaker that has one of the target lines:
+     * the triggers on the way and the scenes the game starts near the speaker (MQ105's Einarth scene) then run.
+     * Returns 1 = talked, 2 = walking to the speaker first, 0 = nothing to say */
     for (u32 i = 0; i < q->aliases.count + g_ntspk; i++) {
         if (i < q->aliases.count && a[i].kind != OSK_QALIAS_REF) continue;
         u32 actor = i < q->aliases.count ? qs->alias_fill[q->aliases.first + i] : g_tspk[i - q->aliases.count];
@@ -240,6 +243,11 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
                          osk_quest_edid(qs, dc->param1), (unsigned)dc->param2, dc->str ? osk_quest_strd(qs, dc->str) : "", dc->run_on,
                          dc->op, (double)dc->value.f, dc->flags, osk_quest_cond_eval(qs, one, &ctx));
             }
+        }
+        {
+            int has_target = 0;
+            for (u32 t = 0; t < g_ntgt && !has_target; t++) has_target = osk_dialogue_pick_info(g_tgt[t], actor) != 0;
+            if (has_target && i < q->aliases.count && bot_approach(qs, actor)) return 2; /* the quest's own people */
         }
         if (!osk_dialogue_begin(actor)) continue;
         g_talk_actor = actor;
@@ -439,7 +447,11 @@ typedef struct Bot {
     f32 act_t, act_pos[3];
     f32 np_goal[3], np_best; /* T-QUEST3: progress towards the current walk goal */
     u32 np_w, np_c, np_frames;
+    /* T-QUEST4: walking to a speaker before the talk (once per actor and stage) */
+    u32 approach, app_done[16], napp, talk_now;
+    f32 app_t;
 } Bot;
+static int g_bot_on;
 static Bot g_bot;
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
 
@@ -496,6 +508,23 @@ static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info
                          (unsigned)memo[0], osk_quest_ref_name(qs, memo[0]));
 }
 static int bot_same(u32 w1, u32 c1, u32 w2, u32 c2) { return c1 ? c1 == c2 : (!c2 && w1 == w2); }
+static int bot_approach(OskQuestSys *qs, u32 actor) {
+    if (!g_bot_on || g_bot.approach) return 0;
+    for (u32 i = 0; i < g_bot.napp; i++) if (g_bot.app_done[i] == actor) return 0;
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!osk_quest_ref_position(qs, actor, p, &w, &c)) return 0;
+    /* near (< 600): talk; far (another space, or over 4096 units: a trip the player would fast-travel and that eats
+     * the census frame budget): talk from here, as before */
+    if (!bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) return 0;
+    f32 d = bot_d2(p, g_bot.pos);
+    if (d < 600.f || d > 4096.f) return 0;
+    if (g_bot.napp < 16) g_bot.app_done[g_bot.napp++] = actor;
+    g_bot.approach = actor;
+    g_bot.app_t = 0.f;
+    OSK_LOGI("replay bot: walks to %s (%08x) to talk to them", osk_quest_ref_name(qs, actor), (unsigned)actor);
+    return 1;
+}
 /* Walks towards (goal, space); returns 1 within radius. */
 static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radius, f32 speed, f32 dt) {
     f32 tgt[3];
@@ -630,6 +659,29 @@ static int replay_sm_start(OskQuestSys *qs, u32 quest) {
 
 static int bot_can_loot(OskQuestSys *qs, u32 cont);
 static int bot_can_kill_for(OskQuestSys *qs, u32 actor, u32 quest);
+/* a set-stage trigger of the quest (or a related one) near the way to a goal in the bot's space: walk through it first.
+ * Returns 1 while walking to it */
+static int bot_via_trigger(OskQuestSys *qs, u32 quest, u32 gw, u32 gc, f32 dt) {
+    if (bot_same(g_bot.world, g_bot.cell, gw, gc) && (g_bot.via_t -= dt) <= 0.f) {
+        u32 qq[17];
+        u32 nq = 0;
+        qq[nq++] = quest;
+        for (u32 k = 0; k < g_log.nrelated && nq < 17; k++) qq[nq++] = g_log.related[k];
+        u32 t = osk_quest_pending_stage_trigger(qs, qq, nq, g_bot.world, g_bot.cell, g_bot.pos, g_bot.cell ? 1500.f : 2000.f, g_bot.via_pos);
+        if (t && t != g_bot.via) {
+            g_bot.trig_walks++;
+            OSK_LOGI("replay bot: trigger %08x near the way to the objective (%.0f %.0f %.0f)", (unsigned)t,
+                     (double)g_bot.via_pos[0], (double)g_bot.via_pos[1], (double)g_bot.via_pos[2]);
+        }
+        g_bot.via = t;
+        g_bot.via_t = 1.f;
+    }
+    if (g_bot.via && bot_same(g_bot.world, g_bot.cell, gw, gc)) {
+        if (bot_walk(qs, g_bot.via_pos, g_bot.world, g_bot.cell, 8.f, 300.f, dt)) g_bot.via_t = 0.f;
+        return 1;
+    }
+    return 0;
+}
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 trace_t;
     static int trace = -1;
@@ -679,6 +731,24 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             bot_walk(qs, p, w, c, 150.f, 300.f, dt);
             return;
         }
+    }
+    if (g_bot.approach) { /* T-QUEST4: to a speaker, then the talk (replay_talk) */
+        f32 p[3];
+        u32 w = 0, c = 0;
+        g_bot.app_t += dt;
+        if (!osk_quest_ref_position(qs, g_bot.approach, p, &w, &c) || osk_q_ref_dead(qs, g_bot.approach) || g_bot.app_t > 600.f ||
+            g_bot.np_frames >= 600) {
+            OSK_LOGI("replay bot: does not get to %08x (%.0f s); talks from here", (unsigned)g_bot.approach, (double)g_bot.app_t);
+            g_bot.approach = 0;
+            g_bot.talk_now = 1;
+        } else if (bot_via_trigger(qs, quest, c ? 0 : w, c, dt)) {
+            return;
+        } else if (bot_walk(qs, p, c ? 0 : w, c, 250.f, 300.f, dt)) {
+            OSK_LOGI("replay bot: at %s (%08x) after %.0f s", osk_quest_ref_name(qs, g_bot.approach), (unsigned)g_bot.approach, (double)g_bot.app_t);
+            g_bot.approach = 0;
+            g_bot.talk_now = 1;
+            bot_progress();
+        } else return;
     }
     {
         int qi = osk_q_index(qs, quest);
@@ -854,24 +924,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         if (tg[i].quest != quest) continue;
         /* a set-stage trigger near the way to the objective: the street the level leads through (MQ101DragonAttack 164
          * enables Ralof outside the keep) -- straight lines would cut past it */
-        if (bot_same(g_bot.world, g_bot.cell, tg[i].cell ? 0 : tg[i].world, tg[i].cell) && (g_bot.via_t -= dt) <= 0.f) {
-            u32 qq[17];
-            u32 nq = 0;
-            qq[nq++] = quest;
-            for (u32 k = 0; k < g_log.nrelated; k++) qq[nq++] = g_log.related[k];
-            u32 t = osk_quest_pending_stage_trigger(qs, qq, nq, g_bot.world, g_bot.cell, g_bot.pos, g_bot.cell ? 1500.f : 2000.f, g_bot.via_pos);
-            if (t && t != g_bot.via) {
-                g_bot.trig_walks++;
-                OSK_LOGI("replay bot: trigger %08x near the way to the objective (%.0f %.0f %.0f)", (unsigned)t,
-                         (double)g_bot.via_pos[0], (double)g_bot.via_pos[1], (double)g_bot.via_pos[2]);
-            }
-            g_bot.via = t;
-            g_bot.via_t = 1.f;
-        }
-        if (g_bot.via && bot_same(g_bot.world, g_bot.cell, tg[i].cell ? 0 : tg[i].world, tg[i].cell)) {
-            if (bot_walk(qs, g_bot.via_pos, g_bot.world, g_bot.cell, 8.f, 300.f, dt)) g_bot.via_t = 0.f;
-            return;
-        }
+        if (bot_via_trigger(qs, quest, tg[i].cell ? 0 : tg[i].world, tg[i].cell, dt)) return;
         if (bot_walk(qs, tg[i].pos, tg[i].cell ? 0 : tg[i].world, tg[i].cell, 160.f, 300.f, dt)) {
             g_bot.idle_t += dt;
             f32 dp[3];
@@ -1218,6 +1271,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     OskQuestHooks hk;
     memset(&hk, 0, sizeof hk);
     hk.stage = on_stage;
+    g_bot_on = rc->bot;
     if (rc->bot) hk.player_moved = bot_moved;
     osk_quest_sys_set_hooks(qs, &hk);
     replay_actor_tables(rc->data_root);
@@ -1243,11 +1297,20 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     }
     if (!sm_started) osk_quest_start(qs, tq);
     OSK_LOGI("replay: %s started %s", osk_quest_edid(qs, tq), sm_started ? "by the story manager (CLOC)" : "by the replay");
+    for (const char *ps = getenv("OSK_REPLAY_PRESET"); ps && *ps;) { /* debug: "<stage>[,...]" set on the target after its start */
+        char *e = NULL;
+        u32 stg = (u32)strtoul(ps, &e, 10);
+        if (e == ps) break;
+        OSK_LOGI("replay: preset %s stage %u", osk_quest_edid(qs, tq), (unsigned)stg);
+        osk_quest_set_stage(qs, tq, (u16)stg);
+        ps = *e == ',' ? e + 1 : e;
+    }
     const f32 dt = 1.f / 60.f;
     f32 pos[3] = {0, 0, 0};
     if (rc->bot && !sm_started) bot_init(qs, tq, rc->start_ref);
     s32 last_stage = -1, last_wstage = -1;
     u32 still = 0, next_forced = 0, walk_frames = 0, travel_frames = 0;
+    int talk_r = 0;
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
     f32 waited_h = 0.f; /* T-QUEST2: game hours waited since the last stage change (a polling timer is no reason to wait on) */
     int sim_talk = 0, talk_tail = 0;
@@ -1369,20 +1432,24 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
             OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
                      g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active());
-        if (busy_scene || g_log.related_moved) still = 0;
+        if (busy_scene || g_log.related_moved || g_bot.approach) still = 0;
+        if (g_bot.talk_now) { still = rc->stall_frames; g_bot.talk_now = 0; } /* T-QUEST4: at the speaker: talk now */
         g_log.related_moved = 0;
         if (st != last_stage) {
             last_stage = st;
             travel_frames = 0;
             g_bot.ntried = 0;
+            g_bot.napp = 0;
             still = 0;
             walk_frames = 0;
             waited_h = 0.f;
         } else if (++still >= rc->stall_frames && rc->talk && !osk_dialogue_active() &&
-                   (replay_dialogue_targets(qs, wq, osk_quest_get_stage(qs, wq), have_setters), replay_talk(qs, wq))) {
-            res->talks++;
-            sim_talk = 1;
-            g_log.forcing = 2;
+                   (replay_dialogue_targets(qs, wq, osk_quest_get_stage(qs, wq), have_setters), (talk_r = replay_talk(qs, wq)) != 0)) {
+            if (talk_r == 1) {
+                res->talks++;
+                sim_talk = 1;
+                g_log.forcing = 2;
+            }
             still = 0;
         } else if (still >= rc->stall_frames && have_setters && wq == tq && !osk_dialogue_active() &&
                    (dep = replay_dependency(qs, tq, st, &dep_stage, &for_stage)) != 0) {
