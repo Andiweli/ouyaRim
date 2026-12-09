@@ -2128,10 +2128,11 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
          * cart's origin; standing idle at the logical seat until the clip is loaded */
         int qi = qidle_get(&G.sets[a->set], a->q_idle);
         if (qi >= 0) {
-            if (qi != a->qi_slot) {
-                a->qi_t = 0.f;
-                if (!osk_actors_idle_bone(a->q_idle, "NPC Pelvis [Pelv]", a->qi_body)) memset(a->qi_body, 0, sizeof a->qi_body);
-            }
+            if (qi != a->qi_slot) a->qi_t = 0.f;
+            /* body centre for culling; the male set may not hold the clip yet (a female rider): retried until it does */
+            if ((qi != a->qi_slot || (a->qi_body[0] == 0.f && a->qi_body[1] == 0.f)) &&
+                !osk_actors_idle_bone(a->q_idle, "NPC Pelvis [Pelv]", a->qi_body))
+                memset(a->qi_body, 0, sizeof a->qi_body);
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];
             a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, 1);
@@ -2140,8 +2141,9 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if ((G.frame % 300u) == 7 && getenv("OSK_ACTOR_QTRACE")) { /* T-QUEST2 debug: seat vs ground */
             int gok = 0;
             f32 gz = ground_any(col, a->pos[0], a->pos[1], a->pos[2] + 200.f, &gok);
-            OSK_LOGI("actor: ride %08x seat (%.0f %.0f %.0f) ground %.0f (%d) visible %d", (unsigned)a->ref_id, (double)a->pos[0],
-                     (double)a->pos[1], (double)a->pos[2], (double)gz, gok, a->visible);
+            OSK_LOGI("actor: ride %08x seat (%.0f %.0f %.0f) ground %.0f (%d) visible %d clip %016llx qi %d body (%.0f %.0f %.0f)",
+                     (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)gz, gok, a->visible,
+                     (unsigned long long)a->q_idle, (int)qi, (double)a->qi_body[0], (double)a->qi_body[1], (double)a->qi_body[2]);
         }
         a->mode = MODE_IDLE;
         a->timer = 1.f;
