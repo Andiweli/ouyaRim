@@ -72,7 +72,8 @@ notify() { osascript -e "display notification \"$1\" with title \"OpenSK-Vita\""
 
 # ---- Vita discovery / connectivity ----
 cmd() { printf '%s\n' "$*" | nc -w 5 "$ip" "$CMD_PORT" 2>/dev/null || true; }
-cmd_ok() { nc -z -G 3 "$ip" "$CMD_PORT" >/dev/null 2>&1; }
+# A flaky WiFi link drops single probes (seen 2026-12-09: 1 of 5 fail at 60-230 ms RTT), so try 4 times.
+cmd_ok() { local t; for t in 1 2 3 4; do nc -z -G 3 "$ip" "$CMD_PORT" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 if [ -z "$ip" ] && [ -f "$ROOT/.vita_ip" ]; then ip=$(tr -d ' \n' < "$ROOT/.vita_ip"); fi
 if [ -z "$ip" ] || ! cmd_ok; then
   [ -n "$ip" ] && log "no vitacompanion at $ip:$CMD_PORT, scanning the local network"
