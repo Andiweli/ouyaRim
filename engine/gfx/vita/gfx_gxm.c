@@ -21,6 +21,7 @@
 #include <psp2/io/stat.h>
 
 #include "gfx_internal.h"
+#include "core/log.h" /* g_osk_stats_period */
 
 GfxState g_gfx;
 
@@ -905,7 +906,7 @@ void osk_gfx_end_frame(void) {
     s->gpu_mem_total_kb = total >> 10;
     g_gfx.stats = *s;
     g_gfx_extra = g_gfx_extra_building;
-    if (g_gfx.frame % 300 == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
+    if (g_gfx.frame % g_osk_stats_period == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
         u32 mb_u, mb_r, mb_z, mb_p;
         gfx_matblock_stats(&mb_u, &mb_r, &mb_z, &mb_p);
         GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u submit %.2f ms%s",
@@ -928,7 +929,7 @@ void osk_gfx_end_frame(void) {
                  (double)s->gpu_frame_ms, g_gfx_extra.matanim_evals, gfx_matanim_live());
     }
     /* E5 static audit once a minute (first one with per-object details): mip chains, main-memory spill, pool use */
-    if (g_gfx.frame % 1800 == 0) osk_gfx_audit(NULL, g_gfx.frame == 1800);
+    if (g_gfx.frame % (g_osk_stats_period * 6u) == 0) osk_gfx_audit(NULL, g_gfx.frame == g_osk_stats_period * 6u);
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }

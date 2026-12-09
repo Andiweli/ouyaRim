@@ -1969,12 +1969,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     CB.cost_us = (u32)(osk_time_us() - hud_t0);
     if (CB.cost_us > CB.cost_us_max) CB.cost_us_max = CB.cost_us;
     osk_hud_list_cost(&CB.list, &CB.cost_draws, &CB.cost_quads, &CB.cost_fill);
-    if ((CB.frame % 300) == 150 || (CB.hud_demo && (CB.frame % 24) == 0))
+    if ((CB.frame % g_osk_stats_period) == 150 || (CB.hud_demo && (CB.frame % 24) == 0))
         OSK_LOGI("hud: %u quads %u rects %u texts -> %u draws, fill %.0f px (%.1f%% of 960x544), build %u us (max %u)",
                  CB.cost_quads, CB.list.rect_count, CB.list.text_count, CB.cost_draws, (double)CB.cost_fill,
                  (double)(CB.cost_fill * 100.f / (OSK_HUD_W * OSK_HUD_H)), CB.cost_us, CB.cost_us_max);
     if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
-    if ((CB.frame % 300) == 1) {
+    if ((CB.frame % g_osk_stats_period) == 1) {
         const OskBodyStats *bs = osk_body_stats();
         u32 nhost = 0;
         for (u32 k = 0; k < OSK_COMBATANTS_MAX; k++) {

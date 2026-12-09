@@ -900,6 +900,10 @@ int main(void) {
     osk_app_default_config(&ac);
     ac.gpu = osk_gfx_gpu_api();
     ac.data_root = osk_data_root();
+    {
+        FILE *sf = fopen("ux0:data/opensk/stats_log.txt", "r");
+        if (sf) { g_osk_stats_period = 300; fclose(sf); }
+    }
     { /* T-WORLD: ux0:data/opensk/data_root.txt = another pak folder, e.g. "ux0:data/opensk_full/" for the whole-game
        * data set (scripts/build_data_full.sh), so the slice paks in ux0:data/opensk stay untouched. Routes, the GPU
        * matrix, logs and the main_vita triggers stay in ux0:data/opensk; app-level triggers (autodoor/autoloot/
@@ -1328,7 +1332,7 @@ int main(void) {
         g_wd_frame++;
         auto_run_check(route, gm);
         if (++frame % 60 == 0) osk_platform_keep_awake(); /* was every 300: the first tick came after the standby */
-        if (frame % 300 == 0) {
+        if (frame % g_osk_stats_period == 0) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
         }

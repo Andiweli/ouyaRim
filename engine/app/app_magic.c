@@ -671,7 +671,7 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
         if (fx->tris > M.peak_tris) M.peak_tris = fx->tris;
         if (fx->est_px > M.peak_px) M.peak_px = fx->est_px;
     }
-    if ((M.frame % 300) == 2) OSK_LOGI("%s", app_magic_status());
+    if ((M.frame % g_osk_stats_period) == 2) OSK_LOGI("%s", app_magic_status());
     OSK_ZONE_END();
 }
 

@@ -3285,7 +3285,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->mem_bytes = (u32)G.tracked;
     st->update_us = (u32)(osk_time_us() - t0);
     G.view = NULL;
-    if (G.frame % 600 == 1)
+    if (G.frame % (g_osk_stats_period * 2u) == 1)
         OSK_LOGI("actor: frame %u loc %08x/%08x hour %.1f active %u (%u scheduled of %u) visible %u animated %u meshes %u ready "
                  "%u pending %u failed, update %u us (sim %u) anim %u us (%.0f ns/actor) | quest walks %u, snaps %u unseen %u seen",
                  G.frame, (unsigned)G.loc.world, (unsigned)G.loc.cell, (double)G.hour, st->active, st->sched_loaded,
