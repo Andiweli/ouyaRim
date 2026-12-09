@@ -4975,3 +4975,39 @@ sets a stage itself (see T-QUEST2). Labels: HOST everywhere.
 
 **PREDICTED HARDWARE.** Not measured. The steady state stays at about 6–8 µs HOST, so roughly 30–60 µs on the Vita
 (5–8× slower).
+
+## 2026-12-09 — HARDWARE: T-PARTICLES cost, T-FADERANGE + T-LODRANGE A/B, governor budget 36
+All runs: 7 default routes, m1, GPU sampling off (`gfx_gpu_timing=99999`).
+
+**T-PARTICLES (e479d20; `ptc_on` vs `ptc_off`, particles.osk + particles_tex.osk uploaded):**
+- Frame pacing is identical on and off on every route, and ptc_ring_fail is 0.
+- Particle CPU is 0.32–0.88 ms per frame (city 0.88, bridge 0.81, walk 0.70; HOST predicted 0.02–0.03).
+- GPU matrix `ptc_matrix`, m3, particles_off Δ: forge 0.00, inn −0.03, Whiterun gate −0.17, approach_peak −0.05 ms.
+- Decision: keep on. The look is not yet confirmed on HARDWARE (no fire in frame in the route shots).
+
+**T-FADERANGE / T-LODRANGE (6f3d090, slice meshes_lodblk.osk v1.9 uploaded over WiFi, 90.6 MB in about 7 min).**
+
+| route | fade off, ranges | fade on, ranges | fade on, cut (lod_cell_hide 3) |
+|---|---|---|---|
+| riverwood_approach | 33.67 / 8 hitches | 33.47 / 3 | 33.64 / 3 |
+| whiterun_city | 34.01 / 12 (max 83) | 33.57 / 4 | — |
+| riverwood_whiterun_flythrough | 34.11 / 11 | 34.77 / 20 | 34.61 / 4 |
+| riverwood_bridge_idle | 33.37 / 0 | **48.35 / 18** | 47.83 / 16 |
+
+- The bridge regression comes from the fade range in both LOD modes.
+- At budget 38 the governor reaches its target at cull 7.75 px. It never reaches the 8 px cap, so the LOD x2 lever
+  stays off: lod_mult 1.0 vs 2.0, mesh_lod_tris_saved 227k vs 324k. The real GPU then lands just over 33.3 ms,
+  which vsync rounds up to 50 ms frames.
+
+**Governor budget sweep (7281dc5, fade on, ranges):**
+
+| route | budget 37 | budget 36 |
+|---|---|---|
+| riverwood_approach | 4 hitches | 0 |
+| whiterun_city | 3 | 2 |
+| riverwood_whiterun_flythrough | 1 | 3 |
+| riverwood_bridge_idle | 0 (525k tris) | 0 (498k tris) |
+| walk / plains / interior | 0 | 0 |
+
+- Decision: m1 gov_budget_ms 38 → 36 (osk_gov_defaults too).
+- Against the fade-off baseline (31 hitches over the 7 routes), budget 36 has 5.

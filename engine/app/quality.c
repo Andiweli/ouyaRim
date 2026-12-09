@@ -42,7 +42,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->nm_lod_px = 0.f;
     q->at_solid = 2;        /* main default since 21c5a8c (HARDWARE A/B: cost-neutral, normal maps back) */
     q->at_order = 1;
-    q->gov_budget_ms = 38.f; /* = osk_gov_defaults (HARDWARE A/B 2026-12-09 1533..1556: 38 ms / 8 px / LOD x2) */
+    q->gov_budget_ms = 36.f; /* HARDWARE 2026-12-09 (7281dc5, fade range on): 38 -> bridge 48 ms (LOD x1 never engaged), 37 -> 8 hitches, 36 -> 5 hitches / 7 routes; was 38 (1533..1556, 8 px / LOD x2) */
     q->gov_base_ms = 7.2f;
     q->gov_max_px = 8.f;
     q->gov_lod_max = 2.f;
