@@ -941,6 +941,10 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
     const u8 *data = (const u8 *)h + h->data_offset;
     u32 avail;
     if ((u64)h->data_offset + h->data_size <= p->size) {
+        if (first_mip && h->mip_offset[first_mip] > h->data_size) { /* audit #13: avail would wrap */
+            GFX_LOGE("texture_create: mip %u offset outside the payload", first_mip);
+            return 0;
+        }
         data += first_mip ? h->mip_offset[first_mip] : 0;
         avail = h->data_size - (first_mip ? h->mip_offset[first_mip] : 0);
     } else {

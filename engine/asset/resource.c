@@ -463,10 +463,11 @@ void osk_res_touch(OskResHandle h, f32 priority) {
         !(s->flags & (F_UPGRADING | F_PENDING)) && needs_upgrade(s, s->priority))
         pending_add(idx);
     if (s->meta) {
-        static const f32 kind_w[4] = {1.0f, 0.5f, 0.5f, 0.25f};
+        /* per material slot (RES_MAT_DEPS = 5: diffuse, normal, glow, env, extra); was indexed i & 3 (audit #16) */
+        static const f32 kind_w[5] = {1.0f, 0.5f, 0.5f, 0.25f, 0.25f};
         for (u32 i = 0; i < s->meta->dep_count; i++)
             if (s->meta->deps[i])
-                osk_res_touch(s->meta->deps[i], s->priority * (s->type == OSK_RES_MESH ? kind_w[i & 3] : 1.0f));
+                osk_res_touch(s->meta->deps[i], s->priority * (s->type == OSK_RES_MESH ? kind_w[i % 5u] : 1.0f));
     }
 }
 

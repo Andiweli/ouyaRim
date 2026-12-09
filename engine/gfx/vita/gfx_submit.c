@@ -889,6 +889,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         osk_gov_add(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i], tris);
     }
     osk_gov_resolve(&s_gov);
+    /* this frame's frame block, before pass B: the cached per-draw blocks (build_block) read s_dbf; built after the
+     * loop they used the previous frame's camera (audit #1: cached draws lagged one frame behind terrain) */
+    static OskShFrame s_frame_cpu;
+    build_frame_block(&s_frame_cpu, view);
+    drawblock_frame(&s_frame_cpu);
     /* pass B: governor drop / shrink, point-light reach, state keys and (T-V3b) the per-ref vertex blocks */
     const int blk_cache = (s_v3b & GFX_V3B_BLOCK_CACHE) != 0;
     const u32 dbg_b = g_gfx.dbg;
@@ -1013,12 +1018,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
 
     SceGxmContext *ctx = g_gfx.ctx;
     OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
-    if (frame_ub) { /* built in cached memory (T-V3 reads it back for the per-draw block), then copied to the ring */
-        static OskShFrame s_frame_cpu;
-        build_frame_block(&s_frame_cpu, view);
-        memcpy(frame_ub, &s_frame_cpu, sizeof s_frame_cpu);
-        drawblock_frame(&s_frame_cpu);
-    }
+    if (frame_ub) memcpy(frame_ub, &s_frame_cpu, sizeof s_frame_cpu); /* built before pass B in cached memory */
     s_frame_bound = 0;
     int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;

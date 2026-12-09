@@ -640,7 +640,7 @@ static int chunk_build_layout(Chunk *c) {
         return 0;
     }
     OskMeshHeader *h = (OskMeshHeader *)mem;
-    osk_synth_header(h, &lay, OSK_SYNTH_GRASS, ngrp, ngrp, nv, nidx);
+    osk_synth_header(h, &lay, OSK_SYNTH_GRASS, ngrp * 2, ngrp, nv, nidx); /* 2 submeshes (tiers) per group, as laid out (audit #2: was ngrp -> the upper half of the groups never drew) */
     { /* zero the 16-byte alignment gaps between sections (never read; keeps the payload deterministic) */
         u32 ends[4] = {lay.submesh_offset + ngrp * 2 * (u32)sizeof(OskSubmesh), lay.material_offset + ngrp * (u32)sizeof(OskMaterial),
                        lay.vertex_offset + nv * (u32)sizeof(OskSynthVert), lay.index_offset + nidx * 2u};
