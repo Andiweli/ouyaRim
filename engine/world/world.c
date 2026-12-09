@@ -19,6 +19,7 @@
 #define OSK_WORLD_MAX_ROOMS 254
 #define OSK_WORLD_MAX_PORTALS 512
 #define ROOM_NONE 0xFFu
+#define RANGE_OUT 0xFFFFFFFFu
 #define FADE_MTX_MAX 512u /* T-S1: fading refs per build (more draw unscaled) */
 
 enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING };
@@ -67,6 +68,8 @@ typedef struct CellSlot {
      * build_draws counter of the last build that drew it at full scale */
     u32 occ_first, occ_count;
     u32 *ref_stamp;        /* ref_count entries (inside soa) */
+    u32 *range_in;         /* T-FADERANGE per SoA entry: 0 = not judged yet, RANGE_OUT = beyond its fade range, 1 = in
+                            * range (drawn at full size), else W.frame + 1 when it came back into range (scale-in) */
     u32 ref_total;
     u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
@@ -413,7 +416,7 @@ static int parse_cell(u32 idx) {
     u32 n4 = n4a + OSK_ALIGN_UP(nbat, 4u);
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
                    3 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
-                   (size_t)h->ref_count * sizeof(u32) + 4;
+                   (size_t)h->ref_count * sizeof(u32) + 4 + (size_t)n4 * sizeof(u32);
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -437,6 +440,8 @@ static int parse_cell(u32 idx) {
     s->ref_stamp = (u32 *)OSK_ALIGN_UP((uintptr_t)(s->batch_fallback + nbatch), (uintptr_t)4);
     s->ref_total = h->ref_count;
     memset(s->ref_stamp, 0, (size_t)h->ref_count * sizeof(u32));
+    s->range_in = s->ref_stamp + h->ref_count;
+    memset(s->range_in, 0, (size_t)n4 * sizeof(u32));
     s->mesh_count = h->mesh_count;
     s->refs = refs;
     s->batches = batches;
@@ -1533,6 +1538,30 @@ static const f32 *fade_world(CellSlot *s, u32 i, u32 mi, const f32 *world) {
     return m;
 }
 
+/* T-FADERANGE: a ref that came back inside its fade range scales in over cfg.range_fade_frames (Skyrim ramps the
+ * fade node's alpha linearly over fFadeInTime 1.2 s; a scale-in costs no blend state). A ref already scaling in for
+ * its mesh load (fade_world returned a fade matrix) keeps that. */
+static const f32 *range_fade_world(CellSlot *s, u32 i, const f32 *world) {
+    u32 age = W.frame + 1u - s->range_in[i];
+    if (age >= W.cfg.range_fade_frames) {
+        s->range_in[i] = 1u;
+        return world;
+    }
+    if (W.fade_mtx_count && world == W.fade_mtx[W.fade_mtx_count - 1]) return world;
+    if (W.fade_mtx_count >= FADE_MTX_MAX) return world;
+    f32 k = (f32)(age + 1u) / (f32)(W.cfg.range_fade_frames + 1u); /* linear, as Skyrim's fade scalar */
+    f32 *m = W.fade_mtx[W.fade_mtx_count++];
+    const f32 c[3] = {s->sx[i], s->sy[i], s->sz[i]};
+    for (int r = 0; r < 3; r++) {
+        m[r * 4 + 0] = world[r * 4 + 0] * k;
+        m[r * 4 + 1] = world[r * 4 + 1] * k;
+        m[r * 4 + 2] = world[r * 4 + 2] * k;
+        m[r * 4 + 3] = world[r * 4 + 3] * k + c[r] * (1.0f - k);
+    }
+    W.stats.refs_range_fading++;
+    return m;
+}
+
 /* ---------------- T-O1 occlusion (osk/occluder.h runtime rules) ---------------- */
 /* Smallest world-space LOD error the renderer may draw for ref r: a level with error e (x ref scale) is drawn only when
  * e * scale * proj_scale / distance < lod_px, and that distance (to the mesh sphere's surface) is at most
@@ -1679,7 +1708,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = 0;
     st->lod_cut_draws = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
-    st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = 0;
+    st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = st->refs_range_fading = 0;
     st->occ_boxes_considered = st->occ_boxes_used = st->occ_refs_tested = st->occ_refs_culled = st->occ_draws_culled = 0;
     st->occ_us = 0;
     memset(st->occ_reject, 0, sizeof st->occ_reject);
@@ -1808,14 +1837,23 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             f32 r = s->sr[i], far = 10.0f * r, gcap = fr_grid - r;
                             if (far > gcap) far = gcap;
                             if (far < 1000.0f) far = 1000.0f;
-                            if (dist > fr_k * far) {
+                            f32 thr = fr_k * far;
+                            u32 *ri = &s->range_in[i];
+                            /* hysteresis: leave beyond thr, come back inside 0.97 thr (no toggling at the edge) */
+                            if (*ri == RANGE_OUT ? dist > 0.97f * thr : dist > thr) {
+                                *ri = RANGE_OUT;
                                 st->refs_culled_range++;
                                 continue;
                             }
+                            if (*ri == RANGE_OUT) *ri = W.cfg.range_fade_frames && W.fade_mtx ? W.frame + 1u : 1u;
+                            else if (!*ri) *ri = 1u; /* first judged in range (cell load, turning): no scale-in */
                         }
                         osk_res_touch(m, osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f));
                         const f32 *wm = s->refs[s->ref_src[i]].world;
-                        if (m && osk_res_mesh_gpu(m)) wm = fade_world(s, i, mi, wm);
+                        if (m && osk_res_mesh_gpu(m)) {
+                            wm = fade_world(s, i, mi, wm);
+                            if (fr_on && s->range_in[i] > 1u && s->range_in[i] != RANGE_OUT) wm = range_fade_world(s, i, wm);
+                        }
                         else if (m && !s->mesh_ready_frame[mi]) {
                             if (!s->mesh_wait_frame[mi] || s->mesh_wait_last[mi] + 1u < W.frame + 1u)
                                 s->mesh_wait_frame[mi] = W.frame + 1u; /* (re)start: first visible, or after a gap */
@@ -2281,6 +2319,7 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->grid_hyst = 1;
     c->fade_range = 1.0f;
     c->fade_range_mult = 5.0f;
+    c->range_fade_frames = 30;
 #ifndef __vita__
     {
         const char *fr = getenv("OSK_WORLD_FADE_RANGE");

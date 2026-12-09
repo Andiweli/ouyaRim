@@ -4712,8 +4712,13 @@ Compare frame pacing/partial renders (especially whiterun_city), `lod_range_draw
 | riverwood_whiterun_flythrough | 1.0 | 744 (987) | 462k | 32.87 / 39.23 | 8 |
 
 - **Decision.** Default on at 1.0, the conservative end: it never hides an object that Skyrim would still show partly
-  faded. Governor culls drop 4–40×, so far less dynamic pop. Still open: HARDWARE A/B and toggles. An object entering
-  its range pops in, where Skyrim ramps it over 1.2 s; the range-entry fade is a follow-up.
+  faded. Governor culls drop 4–40×, so far less dynamic pop. Still open: HARDWARE A/B.
+- **Follow-up (same day): range-entry fade + hysteresis.**
+  - Per-SoA-entry state `range_in`: a ref leaves beyond the threshold and comes back only inside 0.97 × the threshold.
+  - A ref that comes back into range scales in linearly over `range_fade_frames` (default 30; Skyrim ramps alpha over
+    1.2 s). A ref judged for the first time (cell load, turning into view) is drawn at once.
+  - HOST, all 7 routes: one-frame toggles of visible_objects / refs_fading / draw_calls are 0. Draws stay within 1%
+    of the run without hysteresis.
 ## 2026-12-09 — T-INTROVIS: New Game intro (MQ101) visuals (HOST + EMULATOR + PREDICTED; no hardware)
 
 Branch `t3/fix-intro-rendering` (57c1b97 … ff22a7d), not merged. Input: the lead's HARDWARE run
