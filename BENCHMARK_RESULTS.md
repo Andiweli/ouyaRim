@@ -6335,3 +6335,30 @@ full4 paks, atsolid.osk rebuilt (below), hour 12, radius 2 cells, mesh LOD 4 px 
 `ux0:data/opensk_full/atsolid.osk`, then run the bridge and approach_peak with `gfx_at_solid.txt` 0 / 1 / 2. Valid only if
 the log's "at-solid draws" is > 0 and there is no "atsolid.osk does not match" line (then the Vita's meshes.osk is not
 full4's: rebuild with `osk-view --data DIR --mesh-overlay DIR/meshes_lodblk.osk --atsolid-scan OUT/atsolid.osk`).
+
+## 2026-12-10 — Render thread becomes the default; closed-loop governor; combat regression (HARDWARE hw11 / hw12)
+
+Data: full3 on the Vita, quality m3, 960x544. "missed" = `flips_missed`: vblanks on which the panel showed the old frame
+(display callback). It replaces "frames over 25 ms", which counts game-loop jitter the display queue absorbs.
+
+| route | hw11_base missed / cpu ms | hw11_rt missed / cpu ms | hw12_rt_auto missed / cpu ms |
+|---|---:|---:|---:|
+| riverwood_approach | 31 / 12.44 | 14 / 7.46 | 14 / 7.49 |
+| riverwood_bridge_idle | 2 / 13.05 | 0 / 7.82 | 0 / 7.84 |
+| riverwood_interior | 0 / 5.56 | 0 / 3.72 | 0 / 3.70 |
+| riverwood_walk | 1 / 11.01 | 0 / 7.66 | 1 / 7.66 |
+| riverwood_whiterun_flythrough | 30 / 11.85 | 20 / 7.17 | 20 / 7.19 |
+| whiterun_city | 79 / 15.16 | 36 / 9.71 | 37 / 9.65 |
+| whiterun_plains_vista | 0 / 7.84 | 0 / 5.34 | 0 / 5.34 |
+| eastmarch_gallop / riften_city_flyover / solitude_approach | — | — | 0 / 0 / 0 |
+
+- **Render thread: default ON** (`render_thread.txt` "0" = off). It drops fewer or equal frames on every route.
+- **A race found first (EMULATOR).** With `render_thread` 1 and `gfx_par_prep` 2 the serial / parallel check reported 565
+  mismatched frames in the city route, all while the camera moved. Cause: the scale-in matrices (T-S1 / T-FADERANGE) and
+  the quest-moved refs' matrices sat in pools that the next world build overwrites while the render thread reads them, so
+  an object could be drawn for a frame with another object's matrix. Both are double-buffered now: 0 mismatches in 1200 frames.
+- **City CPU regression 12.4 -> 15.2 ms** (hw10 -> hw11): the 64-entry combatant table was full of actors that had left, so
+  actors in view were registered again every frame, and T-QUEST7 made registration expensive. Fixed (25aa81a).
+- **Closed-loop governor (`gov_auto`): no effect yet.** It stayed saturated (16 px, LOD x5) on routes that drop nothing.
+  The "late" threshold of 3 ms was a guess; `flip_late_us` and `gov_budget_ms` are now route CSV columns to set it from data.
+- The misses left in the city are GPU: the CPU waits 24-27 ms in those frames, one miss every 10-30 frames = 17-18.5 ms of GPU.

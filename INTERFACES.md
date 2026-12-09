@@ -1863,3 +1863,12 @@ named new field/flag rather than changing existing layouts.
     existing map, eight wall seconds each). Final personal-use data: `~/OpenSK-Vita-data-menus3/menus.osk` (3,678,720 bytes).
     All menus_demo modes write run_done.txt after 32 s following initialization and honor autoexit.txt;
     vita_auto.sh accepts this self-ending trigger with --no-routes --no-matrix.
+
+## Frame pacing and drawing thread (2026-12-10)
+- **Render thread (T-RT, default on; `render_thread.txt` "0" = off).** `osk_gfx_rt_kick(view, list)` draws the list on core 1
+  while the game builds the next frame. The list lives in frame memory (valid for one more `osk_frame_next`). Anything a draw
+  item points to (`world`, `bones`, `lod_cut`, `particles`) must stay unchanged until the *next* kick: use `osk_frame_alloc`,
+  or a pool with two halves, or call `osk_render_sync()` (core/frame.h) before rewriting it. Check: `gfx_par_prep.txt` 2 must log 0 mismatches.
+- **`flips_missed`** (OskGfxExtraStats, route CSV): vblanks that showed an old frame. The measure for 60 fps.
+- **`gov_auto.txt` "N LATE"** (default off): the governor's budget follows the display timing, up to N model ms (1 = 36);
+  a frame arriving more than LATE ms after the vblank cuts detail. CSV: `flip_late_us`, `gov_budget_ms`.
