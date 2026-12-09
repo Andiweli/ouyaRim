@@ -169,10 +169,7 @@ static int npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
     }
     return 0;
 }
-static int ref_dead(OskQuestSys *qs, u32 ref) {
-    const RefState *r = osk_q_ref(qs, ref, 0);
-    return r && (r->flags & RS_DEAD);
-}
+static int ref_dead(OskQuestSys *qs, u32 ref) { return osk_q_ref_dead(qs, ref); }
 static u32 event_member(const OskStoryEvent *ev, u32 code) {
     if (!ev) return 0;
     /* event data member ids are two ASCII characters ("R1", "L2", "K1", "V1") in the low bytes */

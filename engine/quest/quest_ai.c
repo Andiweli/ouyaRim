@@ -156,10 +156,7 @@ static int is_actor(const OskQuestSys *qs, u32 ref) {
     const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
     return r && (r->flags & RS_DYNAMIC) && r->base && qs->t.npc && osk_rec_find(qs->t.npc, r->base);
 }
-static int ref_dead(OskQuestSys *qs, u32 ref) {
-    const RefState *r = osk_q_ref(qs, ref, 0);
-    return r && (r->flags & RS_DEAD);
-}
+static int ref_dead(OskQuestSys *qs, u32 ref) { return osk_q_ref_dead(qs, ref); }
 static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u32 cell) {
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return;

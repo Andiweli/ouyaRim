@@ -128,6 +128,7 @@ typedef struct OskRecGlob {
 
 /* ---------------- REFL ---------------- */
 enum {
+    OSK_REFL_STARTS_DEAD = 0x00000200,   /* T-QUEST4: ACHR "Starts Dead" (a placed body: lootable, GetDead 1) */
     OSK_REFL_PERSISTENT = 0x00000400,    /* record flags (low bits kept as stored) */
     OSK_REFL_INITIALLY_DISABLED = 0x00000800,
     OSK_REFL_ACTOR = 0x80000000u         /* ACHR */

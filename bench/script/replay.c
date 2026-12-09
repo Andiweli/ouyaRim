@@ -226,8 +226,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
         if (i < q->aliases.count && a[i].kind != OSK_QALIAS_REF) continue;
         u32 actor = i < q->aliases.count ? qs->alias_fill[q->aliases.first + i] : g_tspk[i - q->aliases.count];
         const OskRecRefLoc *l = actor ? osk_q_refl(qs, actor) : NULL;
-        const RefState *rs = actor ? osk_q_ref(qs, actor, 0) : NULL;
-        if (!l || !(l->flags & OSK_REFL_ACTOR) || (rs && (rs->flags & RS_DEAD))) continue;
+        if (!l || !(l->flags & OSK_REFL_ACTOR) || osk_q_ref_dead(qs, actor)) continue;
         const char *dbg = getenv("OSK_TALK_DEBUG"); /* INFO id: its conditions, one by one, for this speaker (debug) */
         const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
         if (din) {
@@ -630,6 +629,7 @@ static int replay_sm_start(OskQuestSys *qs, u32 quest) {
 }
 
 static int bot_can_loot(OskQuestSys *qs, u32 cont);
+static int bot_can_kill_for(OskQuestSys *qs, u32 actor);
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 trace_t;
     static int trace = -1;
@@ -758,7 +758,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         u32 w = 0, c = 0;
         g_bot.act_t += dt;
         u32 act_cont = osk_q_ref_container(qs, g_bot.act_ref);
-        if (g_bot.act_t > 180.f || act_cont == OSK_PLAYER_REF || (!act_cont && osk_quest_ref_disabled(qs, g_bot.act_ref)) ||
+        if ((g_bot.act_t > 180.f && (g_bot.np_frames >= 600 || g_bot.act_t > 900.f)) || act_cont == OSK_PLAYER_REF || (!act_cont && osk_quest_ref_disabled(qs, g_bot.act_ref)) ||
             !osk_quest_ref_position(qs, g_bot.act_ref, p, &w, &c)) {
             g_bot.act_ref = 0;
         } else if (bot_walk(qs, p, c ? 0 : w, c, g_bot.act_how == 1 ? 8.f : 120.f, 300.f, dt)) {
@@ -767,6 +767,15 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 osk_quest_activate(qs, ref, 0x14);
                 g_bot.activations++;
                 OSK_LOGI("replay bot: activates %08x %s (sets the next stage)", (unsigned)ref, osk_quest_ref_name(qs, ref));
+            } else if (g_bot.act_how == 3 && act_cont && !bot_can_loot(qs, act_cont)) {
+                /* T-QUEST4: the carrier is alive: fight it (abstract, as the bot's fights), loot it next time */
+                osk_quest_actor_combat_state(qs, act_cont, 0x14, 1);
+                osk_quest_actor_hit(qs, act_cont, 0x14, 0);
+                osk_quest_actor_combat_state(qs, act_cont, 0, 0);
+                osk_quest_actor_killed(qs, act_cont, 0x14);
+                g_bot.kills++;
+                OSK_LOGI("replay bot: kills %08x %s, who carries %08x", (unsigned)act_cont, osk_quest_ref_name(qs, act_cont), (unsigned)ref);
+                g_bot.ntried = g_bot.ntried ? g_bot.ntried - 1 : 0; /* come back for the item */
             } else if (g_bot.act_how == 3 && act_cont) { /* T-QUEST4: take it out of the container */
                 osk_q_item_add(qs, 0x14, ref, 1);
                 osk_quest_item_taken(qs, ref, base, 1, act_cont, 4);
@@ -901,7 +910,12 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                     /* T-QUEST4: the quest item is in a container (a chest, a body): the player loots it; not from a
                      * living actor (that would be pickpocketing: the quest's own way gets it out of them) */
                     u32 item = tg[i].alias_ref;
-                    if (item && bot_can_loot(qs, tg[i].container)) {
+                    if (item && !bot_can_loot(qs, tg[i].container) && bot_can_kill_for(qs, tg[i].container) && !g_bot.fight) {
+                        g_bot.fight = tg[i].container; /* fight the carrier first (abstract fight above), loot after */
+                        g_bot.fight_t = 0;
+                        osk_quest_actor_combat_state(qs, g_bot.fight, 0x14, 1);
+                        osk_quest_actor_hit(qs, g_bot.fight, 0x14, 0);
+                    } else if (item && bot_can_loot(qs, tg[i].container)) {
                         u32 base = osk_q_ref_base(qs, item);
                         osk_q_item_add(qs, OSK_PLAYER_REF, item, 1);
                         osk_quest_item_taken(qs, item, base, 1, tg[i].container, 4);
@@ -1029,11 +1043,20 @@ static const char *stage_mark(u8 f) { return f == 1 ? "f" : f == 2 ? "d" : f == 
 /* T-QUEST2: the next stage of q is set by a script on a reference (trigger volume, activator, item, journal...) -- not
  * by dialogue, a scene or a stage fragment: pick the nearest such reference not tried yet for the bot to go and use.
  * how: 1 stand in it (trigger), 2 activate, 3 take (item events), 4 go there (location / cell load). HOST only. */
+/* T-QUEST4: a living actor carrying a quest item the player has to take by force: hostile (Drascua, DA07), or a
+ * levelled or templated actor without a name of its own (draugr, bandit chief, dunSouthfringeBoss), which never
+ * hands an item over in dialogue */
+static int bot_can_kill_for(OskQuestSys *qs, u32 actor) {
+    if (osk_q_ref_dead(qs, actor)) return 0;
+    const OskRecRefLoc *l = osk_q_refl(qs, actor);
+    if (!l || !(l->flags & OSK_REFL_ACTOR)) return 0;
+    return osk_quest_actor_hostile(qs, actor) || osk_q_fdir(qs, l->base) != OSK_FOURCC('N', 'P', 'C', '_') || !osk_quest_ref_name(qs, actor)[0];
+}
 /* T-QUEST4: a container the player can take from: not a living actor */
 static int bot_can_loot(OskQuestSys *qs, u32 cont) {
     const OskRecRefLoc *l = osk_q_refl(qs, cont);
     const RefState *r = osk_q_ref(qs, cont, 0);
-    if (r && (r->flags & RS_DEAD)) return 1;
+    if (osk_q_ref_dead(qs, cont)) return 1;
     return !(l && (l->flags & OSK_REFL_ACTOR)) && !(r && r->base && osk_q_fdir(qs, r->base) == OSK_FOURCC('N', 'P', 'C', '_'));
 }
 static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
@@ -1056,7 +1079,8 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             if (set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) ref = osk_quest_alias_ref(qs, set[j]->form, set[j]->alias - 1);
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
             u32 cont = ref ? osk_q_ref_container(qs, ref) : 0; /* T-QUEST4: an item in a chest / on a body: loot it */
-            if (!ref || ref == 0x14 || cont == OSK_PLAYER_REF || (!cont && osk_quest_ref_disabled(qs, ref)) || (cont && !bot_can_loot(qs, cont)))
+            if (!ref || ref == 0x14 || cont == OSK_PLAYER_REF || (!cont && osk_quest_ref_disabled(qs, ref)) ||
+                (cont && !bot_can_loot(qs, cont) && !bot_can_kill_for(qs, cont)))
                 continue;
             if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
             if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
@@ -1255,6 +1279,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                 const OskRecRefLoc *wl = osk_q_refl(qs, watch);
                 const OskRecLctn *lc = wl && qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, wl->location) : NULL;
                 const OskRecRefLoc *mk = lc && lc->marker ? osk_q_refl(qs, lc->marker) : NULL;
+                if (f == 0 && wl) OSK_LOGI("WATCH %08x base %08x flags %08x name '%s' dead %d hostile %d", (unsigned)watch, (unsigned)wl->base, (unsigned)wl->flags,
+                                           osk_quest_ref_name(qs, watch), osk_q_ref_dead(qs, watch), osk_quest_actor_hostile(qs, watch));
                 if (f == 0) OSK_LOGI("WATCH %08x editor location %08x (parent %08x) marker %08x at (%.0f %.0f %.0f) w %08x c %08x", (unsigned)watch,
                                      wl ? (unsigned)wl->location : 0u, lc ? (unsigned)lc->parent : 0u, lc ? (unsigned)lc->marker : 0u,
                                      mk ? (double)mk->pos[0] : 0., mk ? (double)mk->pos[1] : 0., mk ? (double)mk->pos[2] : 0.,

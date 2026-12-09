@@ -25,7 +25,8 @@ typedef struct QState {
 enum { /* RefState.flags */
     RS_DISABLED_SET = 1u << 0, RS_DISABLED = 1u << 1, RS_MOVED = 1u << 2, RS_BLOCK_ACT = 1u << 3,
     RS_LOCKED_SET = 1u << 4, RS_LOCKED = 1u << 5, RS_OPEN = 1u << 6, RS_DEAD = 1u << 7, RS_DELETED = 1u << 8,
-    RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11
+    RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11,
+    RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */
 };
 
 typedef struct RefState {
@@ -272,6 +273,8 @@ static inline const u32 *osk_q_list(const void *tab, OskRecList l, u32 w) { retu
 int osk_q_index(const OskQuestSys *qs, u32 quest);  /* row index or -1 */
 const char *osk_q_str(const OskQuestSys *qs, u32 off);
 RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
+/* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
+int osk_q_ref_dead(OskQuestSys *qs, u32 form);
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
 /* Seeds the osk_q_refl memo with a row the caller already has (alias fill scans). */
 static inline void osk_q_refl_prime(OskQuestSys *qs, u32 form, const OskRecRefLoc *row) {

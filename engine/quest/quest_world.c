@@ -164,9 +164,10 @@ const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref) {
 
 /* ---------------------------------------------------------------- deaths */
 void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
+    if (osk_q_ref_dead(qs, victim)) return;
     RefState *r = osk_q_ref(qs, victim, 1);
-    if (!r || (r->flags & RS_DEAD)) return;
-    r->flags |= RS_DEAD;
+    if (!r) return;
+    r->flags = (r->flags | RS_DEAD) & ~(u32)RS_ALIVE_SET;
     u32 base = osk_q_ref_base(qs, victim);
     if (base) {
         u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
@@ -191,8 +192,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
 
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     if (!victim) return 0;
-    const RefState *r0 = osk_q_ref(qs, victim, 0);
-    if (r0 && (r0->flags & RS_DEAD)) return 0;
+    if (osk_q_ref_dead(qs, victim)) return 0;
     osk_q_actor_died(qs, victim, killer);
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);

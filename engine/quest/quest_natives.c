@@ -599,10 +599,7 @@ static int a_damage_av(OskScriptCall *c, void *u) {
     av_set(QS(u), a, k, av_get(QS(u), a, k) - af(c, 1, 0));
     return done(c);
 }
-static int a_is_dead(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
-    return ret_b(c, r && (r->flags & RS_DEAD));
-}
+static int a_is_dead(OskScriptCall *c, void *u) { return ret_b(c, osk_q_ref_dead(QS(u), sref(QS(u), c))); }
 static int a_kill(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = sref(qs, c);
@@ -610,7 +607,11 @@ static int a_kill(OskScriptCall *c, void *u) {
     osk_quest_actor_killed(qs, f, aref(qs, c, 0));
     return done(c);
 }
-static int a_resurrect(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_DEAD, 0); }
+static int a_resurrect(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
+    return done(c);
+}
 static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 /* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {

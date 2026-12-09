@@ -218,6 +218,14 @@ RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create) {
     return NULL;
 }
 
+int osk_q_ref_dead(OskQuestSys *qs, u32 form) {
+    const RefState *r = osk_q_ref(qs, form, 0);
+    if (r && (r->flags & RS_DEAD)) return 1;
+    if (r && (r->flags & RS_ALIVE_SET)) return 0;
+    const OskRecRefLoc *l = osk_q_refl(qs, form);
+    return l && (l->flags & OSK_REFL_ACTOR) && (l->flags & OSK_REFL_STARTS_DEAD);
+}
+
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create) {
     u64 key = ((u64)kind << 60) ^ ((u64)a << 28) ^ (u64)b ^ ((u64)b << 32);
     if (!key) key = 1;

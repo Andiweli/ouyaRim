@@ -175,7 +175,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             for (int i = 0; i < 3; i++) { x.pos[i] = rdf(s->data + 4 * i); x.rot[i] = rdf(s->data + 12 + 4 * i); }
         x.scale = 1.f;
         if (const Subrecord *s = d.find(tag("XSCL")); s && s->size >= 4) x.scale = rdf(s->data);
-        x.flags = (r.flags & (OSK_REFL_PERSISTENT | OSK_REFL_INITIALLY_DISABLED)) | (r.type == T_ACHR ? OSK_REFL_ACTOR : 0u);
+        x.flags = (r.flags & (OSK_REFL_PERSISTENT | OSK_REFL_INITIALLY_DISABLED)) | (r.type == T_ACHR ? OSK_REFL_ACTOR : 0u) |
+                  (r.type == T_ACHR && (r.flags & OSK_REFL_STARTS_DEAD) ? OSK_REFL_STARTS_DEAD : 0u); /* T-QUEST4 */
         if (const Subrecord *s = d.find(tag("XESP")); s && s->size >= 5) {
             x.enable_parent = sink.ref(r, rd32(s->data), "XESP");
             x.enable_flags = s->data[4];
