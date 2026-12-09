@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -89,7 +90,7 @@ int main(int argc, char **argv) {
         else if (a == "--list") lists.push_back(next());
         else if (a == "--prefix") prefixes.push_back(norm_mesh_path(next()));
         else if (a == "--default-set") default_set = true;
-        else if (a == "--anims") anims = next();
+        else if (a == "--anims") anims = anims.empty() ? next() : anims + "|" + next(); /* T-CHARS4: repeatable */
         else if (a == "--out") out = next();
         else if (a == "--report") report = next();
         else if (a == "--palette") opt.max_palette = (u32)std::atoi(next().c_str());
@@ -146,9 +147,19 @@ int main(int argc, char **argv) {
     };
     // OSKS skeletons (anims.osk, F2) for the v1.3 skeleton-index palette binding; key = skeleton .nif -> .hkx
     if (anims.empty()) anims = outdir + "/anims.osk";
-    PakReader anims_pak;
+    // T-CHARS4: --anims may be given several times (anims.osk + anims_chars4.osk): first pak holding the skeleton wins
+    std::vector<std::unique_ptr<PakReader>> anims_paks;
     std::string anims_err;
-    bool have_anims = anims_pak.open(anims, &anims_err);
+    for (size_t b = 0; b <= anims.size();) {
+        size_t e = anims.find('|', b);
+        if (e == std::string::npos) e = anims.size();
+        auto pr = std::make_unique<PakReader>();
+        std::string pe;
+        if (pr->open(anims.substr(b, e - b), &pe)) anims_paks.push_back(std::move(pr));
+        else anims_err += pe + " ";
+        b = e + 1;
+    }
+    bool have_anims = !anims_paks.empty();
     if (!have_anims) std::fprintf(stderr, "note: no OSKS binding (%s)\n", anims_err.c_str());
     std::map<std::string, SkelBinding> bindings;  // by skeleton .nif path
     std::map<std::string, std::string> binding_note;
@@ -171,7 +182,10 @@ int main(int argc, char **argv) {
             std::vector<u8> pd;
             SkelBinding sb;
             std::string pe;
-            if (anims_pak.read(key, pd, &pe) && parse_osks(pd.data(), pd.size(), key, sb, pe)) {
+            bool got = false;
+            for (auto &ap : anims_paks)
+                if (ap->read(key, pd, &pe)) { got = true; break; }
+            if (got && parse_osks(pd.data(), pd.size(), key, sb, pe)) {
                 bindings[sp] = std::move(sb);
                 binding_note[sp] = hk;
             } else {

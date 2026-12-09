@@ -387,6 +387,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     std::unordered_set<u32> look_done;
     struct CensusRow { u32 placements = 0, tamriel = 0, interior = 0; std::map<std::string, u32> races; };
     std::map<std::string, CensusRow> census;  // T-CHARS4: skeleton path -> placements
+    u32 creature_picks = 0;                   // T-CHARS4: levelled creature placements resolved per placement
     std::set<std::string> meshes_needed;
     std::unordered_map<u32, std::vector<std::string>> look_paths;
     const char *dbg_env = std::getenv("OSK_ACTOR_DEBUG");
@@ -481,8 +482,14 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         u32 skin = traits->skin ? traits->skin : (rc ? rc->skin : 0);
         for (u32 ad : db.addons_for(skin, L.race)) {
             const Arma &am = db.arma.at(ad);
-            if (am.biped & covered & 0x8Du) continue;  // main slot (head/body/hands/feet) filled by the outfit
-            if (am.biped & 0x1u) continue;  // the skin's head addon: the head comes from FaceGen / head parts below
+            // main slot (head/body/hands/feet) filled by the outfit. T-CHARS4: a whole-body skin addon (body bit set:
+            // draugr 0xD = head|body|hands) only gives way to body armour, not to a helmet
+            if ((am.biped & 0x4u) ? (covered & 0x4u) != 0 : (am.biped & covered & 0x8Du) != 0) continue;
+            // the skin's head addon: the head comes from FaceGen / head parts below. T-CHARS4: only for races with
+            // heads of their own (humanoids); a creature's whole body is one skin ARMA with the head bit set (bear 0x1,
+            // falmer 0x5, draugr / giant 0xD): skipping it left bears, giants, mammoths, falmer... without a body.
+            bool own_head = rc && (!rc->head_parts[sex].empty() || !traits->head_parts.empty());
+            if ((am.biped & 0x1u) && own_head && !(am.biped & 0x4u)) continue;
             add_mesh(db.arma_model(am, sex, L.weight), am.biped, ad);
         }
         std::stable_sort(outfit_addons.begin(), outfit_addons.end(), [](auto &a, auto &b) { return a.second > b.second; });
@@ -581,6 +588,18 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         a.grid_y = (s16)std::floor(a.pos[1] / OSK_CELL_SIZE);
         if (db.lvln.count(a.base)) { a.flags |= OSK_ACTOR_F_LEVELLED; S.achr_levelled++; }
         const Npc *n = db.npc_of(a.base, r->form_id);
+        if (n) { // T-CHARS4: a levelled creature (LvlAnimalForestPredator -> wolf | bear | sabre cat...) is the creature its
+            // traits template picks for this placement; the look used to be built once per base NPC with the first
+            // placement's pick, so every forest predator in the game was the same species
+            bool tpl = false;
+            const Npc *tr = db.follow(n, 0x0001, r->form_id, &tpl);
+            auto ri = tr ? db.race.find(tr->race) : db.race.end();
+            if (tpl && tr != n && ri != db.race.end() && !ri->second.skeleton[0].empty() &&
+                ri->second.skeleton[0].compare(0, 24, "meshes/actors/character/") != 0) {
+                n = tr;
+                creature_picks++;
+            }
+        }
         if (n) {
             a.npc = n->form;
             build_look(*n, r->form_id);
@@ -626,7 +645,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     {
         std::vector<std::pair<std::string, CensusRow>> rows(census.begin(), census.end());
         std::stable_sort(rows.begin(), rows.end(), [](auto &x, auto &y) { return x.second.placements > y.second.placements; });
-        appendf(rep, "\n== actor placements per skeleton (T-CHARS4) ==\n");
+        appendf(rep, "\n== actor placements per skeleton (T-CHARS4) ==\nlevelled creature placements resolved to their own "
+                     "creature: %u\n", creature_picks);
         for (auto &rw : rows) {
             appendf(rep, "%6u  (Tamriel %u, interiors %u)  %s  races:", rw.second.placements, rw.second.tamriel,
                     rw.second.interior, rw.first.c_str());
