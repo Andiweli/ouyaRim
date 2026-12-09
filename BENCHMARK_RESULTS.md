@@ -5178,3 +5178,57 @@ Load average 6–7. The base column is the T-QUEST3 build on the same data.
 
 **PREDICTED HARDWARE.** Not measured. The steady-state quest cost is unchanged from T-QUEST3, about 7–10 µs HOST, so
 roughly 40–80 µs on the Vita.
+
+## 2026-12-09 — T-GOVPL: point-lit draws in the governor model, a point-light lever; O1 batching re-check (HARDWARE + HOST)
+**Hypothesis:** the governor misses lit scenes because the point-light program variant is not in its cost model; the
+approach scene NPC / particles are not the cause.
+
+**Measurement 1, model fit (HARDWARE, 9514802 `all_gputime`, 7 routes, gfx_gpu_timing 6, 795 sampled frames).**
+Residual of the old model (7.2 + 8.54 us/draw + 35.4 ns/tri) against sampled GPU time:
+
+| route | max pl_draws | mean residual, old model (ms) | + 28 us x pl_draws (ms) |
+|---|---|---|---|
+| riverwood_interior | 302 | +3.06 | −1.65 |
+| whiterun_city | 270 | −3.40 | −6.86 |
+| riverwood_approach | 160 | −3.28 | −4.59 |
+| riverwood_whiterun_flythrough | 125 | −4.07 | −4.24 |
+| riverwood_bridge_idle | 31 | −5.48 | −6.22 |
+| riverwood_walk | 48 | −4.95 | −5.12 |
+| whiterun_plains_vista | 0 | −5.13 | −5.13 |
+
+- Old model + pl term over all samples: offset −5.1 ms, 28 us per point-lit draw, rms 3.1 → 2.1 ms. Particle fill
+  (ptc_est_px) adds nothing (its coefficient is negative / insignificant). A free fit gives 7.2 ms + 10.5 us/draw +
+  20.6 ns/tri + 16 us/pl (rms 1.5 ms).
+- Implementation (9a92d36, e2df9e6): OskGovConfig.pl_us = 28; point-light reach moved from prep pass B to pass A so
+  osk_gov_add_pl sees it; histogram per-bin point-lit counts so dropping a lit item removes its pl cost; mock_submit
+  mirrors it (mock_point_lit). 5th gfx_governor.txt field = pl_us.
+
+**Measurement 2, routes (HARDWARE, no GPU sampling, m1, gov 35).** Hitches = frames > 40 ms.
+
+| route | 9ed5a7d main_gov35 | 5776e58 + pl term | 5c3d721 + pl lever | 5c3d721 + lever, gov 37 |
+|---|---|---|---|---|
+| riverwood_approach | 0 | 0 | 0 | 0 |
+| riverwood_bridge_idle | 1 | 1 (41.9 ms) | 1 (41.7 ms) | 1 (41.7 ms) |
+| riverwood_whiterun_flythrough | 2 | 0 | 0 | 7 (frames 0–5) |
+| whiterun_city | 2 | 3 (66 ms, frames 674–676) | **0** | 0 |
+| walk / interior / plains | 0 | 0 | 0 | 0 |
+
+- whiterun_city 672–677 with the pl term alone: cull 8 px, LOD x2, kept 45 ms model, 206 point-lit draws. Both
+  levers were exhausted.
+- Third lever (5c3d721): when cull_px = max_px, lod_mult = lod_max and kept > budget, eligible (static
+  opaque / alpha-test) items under pl_px on screen draw without the point-light variant (sun + ambient). pl_px rises
+  1 px per frame to 48. It is held 30 frames after each rise and is released first (0.25 px per frame). Route
+  columns gov_pl_px / gov_pl_shed. test_gfx_governor covers it.
+- The lever is engaged often: approach 444 of 661 frames (up to 45 items shed), city 601 of 721 (16), bridge 901 of
+  901 (0 shed: no point lights there), flythrough 365 (0). Budget 37 does not reduce that and adds 7 start-up
+  hitches on the flythrough, so budget 35 stays.
+- **Decision:** keep the pl term and the lever (m1 budget 35). Over 7 routes there are 0 frames > 50 ms and 1 frame
+  of 41.7 ms. Open: a visual check of shed items at the approach / city poses. The scenes the lever covers are
+  GPU-bound at the 33 ms edge.
+
+**O1 static batching re-check (HOST, 5c3d721, slice data, overlay r512s2 built into ~/OpenSK-Vita-data-batch,
+109 MB).** With the overlay, draws rise: approach 766 → 916, bridge 754 → 803, walk 640 → 728, flythrough
+713 → 844, plains 600 → 686, city 709 → 709. Tris rise 0–18 %. Batches bypass T-M2 instancing, per-ref mesh LOD,
+the governor's size cull and the fade range, which together now remove more than batching merges. **Rejected
+again; not uploaded.**
+
