@@ -97,6 +97,7 @@ typedef struct OskResConfig {
     f32 visible_boost;           /* issue + stream order weight of reads that make an on-screen object drawable (touched in
                                     the last update), vs 1 for prefetch and 0.25 for texture upgrades (default 64; 1 = off) */
     u32 max_upgrades_in_flight;  /* texture upgrade reads outstanding at once (default 4; 0 = no cap) */
+    u32 max_upgrades_idle;       /* the same limit while no read that makes something drawable is pending or in flight */
     u32 shared_mesh_texture;     /* T-WORLD: 1 (default) = mesh and texture share budget[MESH] + budget[TEXTURE]; a type
                                     may exceed its own by up to 1/4 of the other's (both live in the same renderer pools) */
 } OskResConfig;

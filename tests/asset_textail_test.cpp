@@ -195,6 +195,7 @@ int main() {
     c.ext = g3.ext();
     c.budget[OSK_RES_TEXTURE] = 64u << 20;
     c.max_upgrades_in_flight = 1;
+    c.max_upgrades_idle = 0;
     CHECK_EQ(osk_res_init(&c), OSK_OK);
     OskResMesh ms[6];
     for (int i = 0; i < 6; i++) ms[i] = osk_res_mesh_acquire(mkey(i), 1); // far: tails only

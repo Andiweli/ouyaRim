@@ -1513,6 +1513,14 @@ void osk_res_update(void) {
     /* A type blocked by the memory budget is left out and the selection runs again (at most once per type): its requests
      * used to fill the whole top-K, so the other types got no read at all while it stayed blocked. */
     u32 blocked = 0;
+    /* upgrades may use more slots while nothing waits to become drawable: with 4 the card idles between updates and up
+     * to a hundred objects kept their low mips for seconds */
+    u32 upg_cap = R.cfg.max_upgrades_in_flight;
+    if (upg_cap && upg_cap < R.cfg.max_upgrades_idle && R.in_flight == R.upg_in_flight) {
+        u32 i = 0;
+        while (i < R.pending_count && R.slots[R.pending[i]].state == OSK_RES_RESIDENT) i++;
+        if (i == R.pending_count) upg_cap = R.cfg.max_upgrades_idle;
+    }
     for (u32 pass = 0; pass < OSK_RES_TYPE_COUNT && k && R.pending_count; pass++) {
         const u32 blocked_before = blocked;
         u32 issued = 0;
@@ -1531,9 +1539,7 @@ void osk_res_update(void) {
             if (blocked & (1u << ps->type)) continue;
             /* T-P5: texture upgrades never hold more than max_upgrades_in_flight of the in-flight slots, so a ref that
              * comes into view finds a free slot instead of waiting behind long full-chain reads */
-            if (ps->state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
-                R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
-                continue;
+            if (ps->state == OSK_RES_RESIDENT && upg_cap && R.upg_in_flight >= upg_cap) continue;
             f32 p = eff_priority(ps);
             if (n == k && p <= topp[n - 1]) continue;
             u32 j = n < k ? n++ : n - 1;
@@ -1550,9 +1556,7 @@ void osk_res_update(void) {
             if (!(R.slots[top[i]].flags & F_PENDING)) continue;
             u32 type = R.slots[top[i]].type;
             if (blocked & (1u << type)) continue;
-            if (R.slots[top[i]].state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
-                R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
-                continue;
+            if (R.slots[top[i]].state == OSK_RES_RESIDENT && upg_cap && R.upg_in_flight >= upg_cap) continue;
             int r = issue(top[i], &evictions_left);
             if (r == 0) blocked |= 1u << type;
             issued += r > 0;
@@ -1637,6 +1641,7 @@ void osk_res_default_config(OskResConfig *cfg) {
     cfg->stale_decay_frames = 8.0f;
     cfg->visible_boost = 64.0f;       /* T-P5 (HOST card sweep 4/16/64: 64 best, 3 runs) */
     cfg->max_upgrades_in_flight = 4;  /* T-P5 */
+    cfg->max_upgrades_idle = 10;
     /* T-WORLD: mesh and texture budgets shared (see ensure_budget). A/B: HOST OSK_RES_SHARED=0, Vita
      * ux0:data/opensk/res_shared_budget.txt = "0". */
     cfg->shared_mesh_texture = 1;
