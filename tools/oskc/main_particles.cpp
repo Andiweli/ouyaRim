@@ -1,12 +1,13 @@
 // osk-particles: NIF particle systems of every placed base object -> particles.osk (osk/particles.h, T-PARTICLES).
 //
 //   osk-particles --data <Skyrim/Data> [--out particles.osk] [--plugins Skyrim.esm,Update.esm] [--mesh path.nif]...
-//                 [--only-meshes list.txt]
+//                 [--only-meshes list.txt] [--keep-event-fx]
 //
 // Opens the install READ-ONLY. For every winning base record with a world model (osk::cell::type_has_world_model), the
 // model NIF is parsed with particle systems (NifParseOptions::particles); BSValueNode add-on nodes pull in the ADDN
 // record whose DATA matches the node's Value. --only-meshes restricts the scan to a mesh list (e.g. meshes_needed.txt
 // of the converted region, so the texture list stays small); --mesh adds a mesh without a base (magic FX, tests).
+// Event FX (furniture in use, traps, collapses, animated doors, spells; kEventFx) are left out unless --keep-event-fx.
 // Writes next to --out: particles_report.txt, particles_dump.txt, particles_textures_needed.txt (for osk-tex --list).
 #include "bsa.h"
 #include "cell_build.h"
@@ -57,6 +58,7 @@ const f32 kIdentity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 
 int main(int argc, char **argv) {
     std::string data_dir, out = "particles.osk", plugins = "Skyrim.esm,Update.esm", only_list;
+    bool keep_event_fx = false;
     std::vector<std::string> extra_meshes;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -65,10 +67,11 @@ int main(int argc, char **argv) {
         else if (a == "--plugins" && i + 1 < argc) plugins = argv[++i];
         else if (a == "--mesh" && i + 1 < argc) extra_meshes.push_back(argv[++i]);
         else if (a == "--only-meshes" && i + 1 < argc) only_list = argv[++i];
+        else if (a == "--keep-event-fx") keep_event_fx = true;
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
-                         "                     [--only-meshes list.txt]\n");
+                         "                     [--only-meshes list.txt] [--keep-event-fx]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -159,9 +162,25 @@ int main(int argc, char **argv) {
     std::map<std::string, bool> mesh_has;    // mesh path -> has a set
     std::map<u32, u32> addon_uses, addon_missing;
     std::vector<std::string> notes;
+    // Event FX: NIFs whose particles play on a gameplay / animation trigger (furniture in use, traps, collapses, doors,
+    // spells, dragon deaths). Looping them as ambient emitters would be wrong, and the runtime has no triggers yet, so
+    // they are left out (listed in the report). [INF] path list from the dump of the whole game; --keep-event-fx keeps
+    // them.
+    static const char *const kEventFx[] = {"/dragonfurniture/", "/animated/", "/traps/", "animating", "fxpoisongaswithonoff",
+                                           "milllogpile", "meshes/magic/", "impact", "dragondeath", "fxalduinexplosion",
+                                           "cwfxcatapult", "fxcobwebexplosion", "fxdragonscales", "greybeardwords/",
+                                           "powerword"};
+    std::map<std::string, u32> event_skips;
+    auto is_event_fx = [&](const std::string &path) -> bool {
+        if (keep_event_fx) return false;
+        for (const char *k : kEventFx)
+            if (path.find(k) != std::string::npos) return true;
+        return false;
+    };
     auto build_set = [&](const std::string &model) -> bool {
         auto it = mesh_has.find(model);
         if (it != mesh_has.end()) return it->second;
+
         const Parsed &p = parse(model);
         if (!p.ok) {
             parse_fail[p.err]++;
@@ -196,9 +215,17 @@ int main(int argc, char **argv) {
                 parse_fail[ap.err]++;
                 continue;
             }
+            if (!ap.nif.psys.empty() && is_event_fx(am->second)) {
+                event_skips[am->second]++;
+                continue;
+            }
             add_systems(ap.nif, am->second + "@" + vn.name, vn.world, true);
         }
         bool has = !so.emitters.empty();
+        if (has && is_event_fx(model)) {
+            event_skips[model]++;
+            has = false;
+        }
         if (has) sets[model] = std::move(so);
         return mesh_has[model] = has;
     };
@@ -220,6 +247,7 @@ int main(int argc, char **argv) {
             base_types[esm::tag_str(r.type)]++;
         }
     }
+    keep_event_fx = true; // --mesh is explicit (magic FX, tests): never filtered
     for (std::string m : extra_meshes) {
         m = norm_path(m);
         if (m.compare(0, 7, "meshes/") != 0) m = "meshes/" + m;
@@ -341,6 +369,9 @@ int main(int argc, char **argv) {
     for (auto &kv : st.modifiers) cell::appendf(rep, "  %-36s %u\n", kv.first.c_str(), kv.second);
     rep += "skipped systems:\n";
     for (auto &kv : st.skipped) cell::appendf(rep, "  %-60s %u\n", kv.first.c_str(), kv.second);
+    cell::appendf(rep, "event FX left out (need a gameplay / animation trigger; --keep-event-fx keeps them): %zu NIFs with particles\n",
+                  event_skips.size());
+    for (auto &kv : event_skips) cell::appendf(rep, "  %s\n", kv.first.c_str());
     rep += "not converted (modifiers / controllers):\n";
     for (auto &kv : st.unhandled) cell::appendf(rep, "  %-60s %u\n", kv.first.c_str(), kv.second);
     cell::appendf(rep, "add-on nodes: %zu ADDN records, %zu indices used, %zu value-node indices without an ADDN\n",
