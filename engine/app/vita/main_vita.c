@@ -583,8 +583,8 @@ static void auto_run_check(OskRouteState route, int gm) {
 
 /* T-HUD: the baked original HUD (hud.osk from `osk-hud bake`, optional). Kept in memory for the process lifetime;
  * its two images are copied to CDRAM once. Without the file (or with ux0:data/opensk/hud_rect.txt) the rect HUD
- * stays in use. */
-static void hud_art_load(void) {
+ * stays in use. T-HUD2: read from the pak folder (data_root.txt) first, then ux0:data/opensk/. */
+static void hud_art_load(const char *pak_root) {
     FILE *t = fopen("ux0:data/opensk/hud_rect.txt", "r");
     if (t) {
         fclose(t);
@@ -592,9 +592,14 @@ static void hud_art_load(void) {
         return;
     }
     OskFile f;
-    if (osk_file_open(&f, "ux0:data/opensk/hud.osk") != OSK_OK) {
-        OSK_LOGI("hud: no hud.osk, rect HUD");
-        return;
+    char path[300];
+    snprintf(path, sizeof path, "%shud.osk", pak_root ? pak_root : "ux0:data/opensk/");
+    if (osk_file_open(&f, path) != OSK_OK) {
+        snprintf(path, sizeof path, "ux0:data/opensk/hud.osk");
+        if (osk_file_open(&f, path) != OSK_OK) {
+            OSK_LOGI("hud: no hud.osk, rect HUD");
+            return;
+        }
     }
     u32 n = (u32)osk_file_size(&f);
     u8 *buf = n ? (u8 *)malloc(n) : NULL;
@@ -616,7 +621,8 @@ static void hud_art_load(void) {
             return;
         }
     }
-    OSK_LOGI("hud: baked HUD %u bytes, %u sprites, %u fonts", (unsigned)n, (unsigned)h->sprite_count, (unsigned)h->font_count);
+    OSK_LOGI("hud: baked HUD %s %u bytes, %u sprites, %u fonts, %u kerning pairs", path, (unsigned)n,
+             (unsigned)h->sprite_count, (unsigned)h->font_count, (unsigned)h->kern_count);
 }
 
 static void autoui_load(void) {
@@ -704,7 +710,7 @@ int main(void) {
         FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
         if (of) ac.occlusion_on = 1, fclose(of);
     }
-    hud_art_load();
+    hud_art_load(ac.data_root);
     rm_art_load(); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
         OSK_LOGE("app init failed (are the paks in %s?)", ac.data_root);
@@ -990,7 +996,7 @@ int main(void) {
                 } else if (dv->subtitle) {
                     /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
                     s_text_list.quad_count = 0;
-                    if (osk_hud_anchor_text(&s_text_list, "text_subtitle", 0, dv->subtitle) == 0)
+                    if (osk_hud_subtitle(&s_text_list, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
                         flush_text_list();
                     else
                         osk_gfx_debug_text(16, 500, 0xffffffffu, "%s: %.70s", dv->subtitle_speaker, dv->subtitle);

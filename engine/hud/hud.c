@@ -59,6 +59,24 @@ void osk_hud_init(OskHud *h) {
     h->enemy_t = 1e9f;
 }
 
+void osk_hud_list_cost(const OskHudList *l, u32 *draws, u32 *quads, f32 *fill_px) {
+    u32 d = 0;
+    f32 px = 0.f;
+    for (u32 i = 0; i < l->quad_count; i++) {
+        const OskHudQuad *q = &l->quads[i];
+        if (!i || q->image != l->quads[i - 1].image) d++; /* osk_gfx_ui_quad: one draw per run of equal images */
+        f32 x0 = q->x < 0.f ? 0.f : q->x, y0 = q->y < 0.f ? 0.f : q->y;
+        f32 x1 = q->x + q->w > OSK_HUD_W ? OSK_HUD_W : q->x + q->w, y1 = q->y + q->h > OSK_HUD_H ? OSK_HUD_H : q->y + q->h;
+        if (x1 > x0 && y1 > y0) px += (x1 - x0) * (y1 - y0);
+    }
+    for (u32 i = 0; i < l->rect_count; i++) px += (f32)l->rects[i].w * (f32)l->rects[i].h;
+    for (u32 i = 0; i < l->text_count; i++) px += (f32)strlen(l->texts[i].text) * OSK_HUD_GLYPH_W * OSK_HUD_GLYPH_H;
+    d += l->rect_count + l->text_count;
+    if (draws) *draws = d;
+    if (quads) *quads = l->quad_count;
+    if (fill_px) *fill_px = px;
+}
+
 int osk_hud_compass_x(f32 view_yaw, f32 bearing) {
     f32 d = wrap_pi(bearing - view_yaw);
     if (fabsf(d) > COMPASS_FOV * 0.5f) return -1;

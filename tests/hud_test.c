@@ -61,7 +61,7 @@ int main(void) {
     in.objective = "Talk to Alvor";
     in.enemy_name = "Wolf";
     in.enemy_health = 0.5f;
-    OskHudMarker m[2] = {{0.2f, OSK_HUD_MARK_ENEMY, {0}}, {PI, OSK_HUD_MARK_QUEST, {0}}};
+    OskHudMarker m[2] = {{0.2f, OSK_HUD_MARK_ENEMY, 0, 0, 0}, {PI, OSK_HUD_MARK_QUEST, 0, 0, 0}};
     in.markers = m;
     in.marker_count = 2;
     u32 before = l.rect_count;

@@ -546,6 +546,12 @@ struct Parser {
         }
         t.var = b.str();
         if (has_text) t.text = b.str();
+        if (t.html) {  // first <font> run's letterSpacing / kerning (the HUD fields use one run)
+            size_t ls = t.text.find("letterSpacing=\"");
+            if (ls != std::string::npos) t.letter_spacing = (float)atof(t.text.c_str() + ls + 15);
+            size_t kn = t.text.find("kerning=\"");
+            if (kn != std::string::npos) t.kerning = t.text[kn + 9] == '1';
+        }
         mv.edit_texts[t.id] = t;
     }
 
@@ -1043,7 +1049,7 @@ const SwfGlyph *find_glyph(const SwfFont &f, u32 code) {
 }
 
 void draw_string(SwfCanvas &cv, const SwfFont &font, const std::string &text, float x, float y, float height,
-                 const SwfMatrix &m, const float col[4], Painter &pt, int S) {
+                 const SwfMatrix &m, const float col[4], Painter &pt, int S, float spacing = 0, bool kern = true) {
     float k = height / font.em();
     float pen = x;
     u32 prev = 0;
@@ -1051,7 +1057,7 @@ void draw_string(SwfCanvas &cv, const SwfFont &font, const std::string &text, fl
         const SwfGlyph *g = find_glyph(font, ch);
         if (!g) g = find_glyph(font, '?');
         if (!g) continue;
-        if (prev) {
+        if (prev && kern) {
             auto it = font.kerning.find(prev << 16 | ch);
             if (it != font.kerning.end()) pen += it->second * k;
         }
@@ -1066,16 +1072,23 @@ void draw_string(SwfCanvas &cv, const SwfFont &font, const std::string &text, fl
         coverage(segs, cv.w, cv.h, S, cov, x0, y0, x1, y1);
         for (int yy = y0; yy < y1; yy++)
             for (int xx = x0; xx < x1; xx++) pt.blend(xx, yy, cov[(size_t)(yy - y0) * (x1 - x0) + (xx - x0)], col);
-        pen += g->advance * k;
+        pen += g->advance * k + spacing;
         prev = ch;
     }
 }
 
-float string_width(const SwfFont &font, const std::string &text, float height) {
+float string_width(const SwfFont &font, const std::string &text, float height, float spacing = 0, bool kern = false) {
     float k = height / font.em(), w = 0;
+    u32 prev = 0;
     for (unsigned char ch : text) {
         const SwfGlyph *g = find_glyph(font, ch);
-        if (g) w += g->advance * k;
+        if (!g) continue;
+        if (prev && kern) {
+            auto it = font.kerning.find(prev << 16 | ch);
+            if (it != font.kerning.end()) w += it->second * k;
+        }
+        w += g->advance * k + spacing;
+        prev = ch;
     }
     return w;
 }
@@ -1159,18 +1172,23 @@ void draw_char(SwfCanvas &cv, const SwfMovie &mv, u16 id, const SwfMatrix &m, co
         auto ov = ctx.opt.texts.find(inst);
         if (ov == ctx.opt.texts.end() && !t.var.empty()) ov = ctx.opt.texts.find(t.var);
         if (ov != ctx.opt.texts.end()) text = ov->second;
+        if (ctx.opt.translate && !text.empty() && text[0] == '$') {
+            auto tr = ctx.opt.translate->find(text);
+            if (tr != ctx.opt.translate->end()) text = tr->second;
+        }
         const SwfMovie *fo = nullptr;
         const SwfFont *font = ctx.res.font(mv, t.font, &fo);
         if (font && !text.empty()) {
             float col[4];
             unpack(t.rgba, col);
-            float w = string_width(*font, text, t.height);
+            float sp = t.letter_spacing * 20.f;
+            float w = string_width(*font, text, t.height, sp, t.kerning);
             float x = t.bounds.xmin + 40 + t.left_margin;  // 2 px gutter
             float avail = (t.bounds.xmax - t.bounds.xmin) - 80 - t.left_margin - t.right_margin;
             if (t.align == 1) x += avail - w;
             if (t.align == 2) x += (avail - w) * 0.5f;
             float base = t.bounds.ymin + 40 + font->ascent * t.height / font->em();
-            draw_string(cv, *font, text, x, base, t.height, m, col, pt, S);
+            draw_string(cv, *font, text, x, base, t.height, m, col, pt, S, sp, t.kerning);
         }
     } else if (auto tx = mv.texts.find(id); tx != mv.texts.end()) {
         const SwfText &t = tx->second;

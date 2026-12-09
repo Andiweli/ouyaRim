@@ -865,6 +865,108 @@ named new field/flag rather than changing existing layouts.
   sSneakDetected). OskHudInput gains `sneaking`, `detection`, `sneak_label`; the eye uses sprites `sneak_0..8` and
   anchor `text_sneak` with the 5-frame FadeIn/FadeOut. The app smooths detection (rise 1.5/s, fall 0.5/s) over loaded,
   alive actors. Test `test_game_stealth`.
+- **T-HUD2 HUD audit against hudmenu.gfx (2026-12-09; hud.osk format additions, old files still load):**
+  - Format (`shared/include/osk/hud.h`, still OSKU v1):
+    - `OskHudFile` gains `kern_off` / `kern_count`: a sorted `OskHudKern {font, left, right, adjust_q4}` table, i.e.
+      the fonts' DefineFontAlignZones/kerning pairs scaled to each baked size (1/16 px).
+    - Sprite `pad` becomes `flags` (`OSK_HUD_SPRITE_KERN`). On text anchors, `fill_x1` holds the field's HTML
+      `letterSpacing` in screen px. Both are zero or NaN in older files, which then draw as before.
+    - The image heights are rounded up to a multiple of 8 instead of a power of two (GXM linear textures). The art
+      atlas is 1024x296 and the glyph atlas 512x696. The file is 1.6 MB, and both images together use 1532 KB, within
+      the T-VMEM 1536 KB UI pool.
+  - Converter (`osk-hud`):
+    - `timeline <data> <movie> <export|id|instance.path>` dumps a clip's frames: labels, DoAction frames,
+      per-frame alpha / matrix of its children. The timelines in `engine/hud/hud_art.c` come from this.
+    - Text draws apply `letterSpacing`, kerning and `$KEY` translation (`interface/translate_english.txt`, UTF-16).
+    - `QuestUpdateBaseInstance` moves with the compass `Lock("T")` as InitExtensions does. T-HUD left it at its
+      authored y, which put quest titles and objectives 28 px too low.
+    - New bakes:
+      - `charge_l/_r_{full,empty}` (Left/RightHandChargeMeterInstance)
+      - `flash_magicka` / `flash_stamina` (blink frames)
+      - `shout_warning`
+      - `arrow_icon` with `text_arrows`
+      - `item_bar` with `text_iteminfo`
+      - `text_message` (MessagesBlock.MessageText)
+      - `level_{full,empty}`, `level_label`, `text_level` (LevelMeterBaseInstance)
+      - `enemy_brackets_0..8` (name-width frames)
+      - `marker_playerset`, `marker_loc_<type>`, `marker_unk_<type>` (all 152 compass marker frames)
+      - the Medium 15 and Bold 24 sizes
+  - Runtime (`engine/hud`):
+    - `OskHudMarker` is `{bearing, kind, type, undiscovered, alpha}`. Kinds: `OSK_HUD_MARK_QUEST`, `ENEMY`, `DOOR`,
+      `LOCATION` (type = marker frame − 4), `PLAYERSET`. Non-quest markers draw first. Markers clip to the compass
+      mask; quest markers outside it pin to the edge, others hide (UpdateCompassMarkers).
+    - New `OskHudInput` fields (zero = off):
+      - one-shot events `flash_magicka`, `flash_stamina`, `shout_flash`
+      - `charge_shown[2]`, `charge[2]`
+      - `ammo_shown`, `ammo_name`, `ammo_count`
+      - `item_info`, `item_weight`, `item_value`
+    - Meters replay the 200-frame meter clips:
+      - Alpha `f/39` over frames 0..39, then a hold until frame 199. RunMeterAnim (value changed) plays forward
+        from the current frame.
+      - FadeOutMeter jumps to `Pause` (39) and reverses. Stamina fades out once it reaches full again.
+      - Meter.Update eases the fill +2 %/frame up and −3 %/frame down.
+      - The magicka and stamina flashes use their 30-frame double-pulse tables; the shout warning uses its 26-frame
+        table.
+      - The enemy meter jumps to a new target's value and eases afterwards.
+      - Enemy brackets follow the name width. Names wider than the field drop to the smaller baked size (textAutoSize
+        "shrink").
+    - `osk_hud_message(hud, text)` implements Messages.as: up to 4 shown, newest on top, 15-frame slide of
+      2 stage px/frame, 80-frame MessageText (fade in 0..13, hold, fade out 73..79). The oldest fades once the queue
+      is empty.
+    - `osk_hud_skill_update(hud, title, level, start, end)` implements SKILL_LEVEL_UPDATE:
+      - The title letters appear as for quests, with the LevelMeterBase 16-frame fade in.
+      - The UniformTimeMeter fills from start to end in 48 steps of 30 ms.
+      - When `end >= 1`, the "LEVEL UP" title follows and the level shows +1.
+      - Otherwise the meter fades out over frames 17..32.
+    - Arrow count: ArrowInfo, 300-frame clip, "name (count)". Sneak label: SneakTextHolder, 45 frames. Location
+      banner: LocationNameBase, 170 frames. All three follow their clips.
+    - `osk_hud_subtitle(list, text)` word-wraps into the `text_subtitle` box and grows upwards from its bottom edge
+      (verticalAutoSize "bottom"). It returns the number of lines.
+    - `osk_hud_list_cost(list, &draws, &quads, &fill_px)` gives the draw count (runs of equal images, as
+      `osk_gfx_ui_quad` batches them, plus rects and texts) and the covered pixels.
+  - Decisions (documented, not in the movie):
+    - **Glyphs:** the activate prompt uses Skyrim's own PS3 art `btn_PS3_A` (cross) from the same movie. The Vita
+      activates with CROSS, so PS-style glyphs; the PC/Xbox `btn_A` art is not used.
+    - **No breath meter:** hudmenu.gfx has no breath/air clip. Underwater, the original drains the health bar
+      (HealthMeter) and shows nothing else, so there is nothing to add.
+    - **Crosshair** shows in both camera modes when the art is loaded (TESV shows it in 3rd person too).
+    - **"Fed" meters** (when a bar fades in) are an inference: the engine's rule is in TESV.exe, not the movie. A bar is
+      fed while it changes or is below full, so regeneration keeps it up, as in play. A full bar holds to frame 199
+      and fades on the reverse, about 6.7 s plus a 1.6 s fade. Stamina fades as soon as it is full again
+      (FadeOutStamina). Charge meters follow `charge_shown`. The rect
+      HUD's `in_combat` hold is not used by the art path.
+  - Providers (`engine/app`):
+    - Magicka flash: a spell hand fizzles for lack of magicka (`OskMagicCaster.fizzled`).
+    - Shout flash: a shout is pressed while recharging (a fizzle no hand made). `app_magic_hud_state()` reports both,
+      plus the shout recharge for the shout meter.
+    - Stamina flash: sprint is pressed with stamina < 1.
+    - Right charge meter: the equipped weapon has a WEAP `EITM` while drawn. No charge model exists yet (no soul
+      gems / charge use), so this minimal provider reports it full.
+    - Item info: the prompt targets a world item; weight and value come from `osk_items_get`.
+    - Pickup notices (`items_notice`) go to `osk_hud_message` instead of the prompt line.
+    - No providers yet:
+      - Arrows: bows and ammo cannot be equipped yet.
+      - Skill-ups: no skill progression yet.
+      - Location / undiscovered compass markers: no map-marker (XMRK) table in the paks.
+      These elements are reachable through their API and `hud_demo.txt`.
+    - The non-original spell-name lines and the shout rect bar of `app_magic_hud` are not drawn with the art.
+  - Data / staging:
+    - Vita `hud_art_load` reads `<pak folder>hud.osk` first (data_root.txt), then `ux0:data/opensk/hud.osk`. The log
+      line gives the path and the kerning pair count.
+    - Bake: `osk-hud bake <Skyrim Data> ~/OpenSK-Vita-data-hud2/hud.osk` (never commit it).
+  - Capture aid: `hud_demo.txt` in the pak folder runs every element in a 24 s cycle over a black screen (`F->fade`
+    1). The cycle starts with the location banner and three messages. The quest update follows at 1 s, then the
+    flashes at 5/6/7 s, the skill increase at 11 s, the subtitle from 14 to 20 s and the level-up at 17 s. Events go
+    to the log (`hud_demo: ...`); every 24 frames the log also gets the `hud:` cost line.
+  - `scripts/vita3k_run.sh --temp-data SRC:DEST` copies one file into the shared `ux0:data/opensk/` for one run only
+    (DEST must not exist), and removes it before the emulator lock is released.
+  - Tests: `test_hud_art` (default file `~/OpenSK-Vita-data-hud2/hud.osk`) checks:
+    - quest note y after the lock fix
+    - charge meter corners
+    - message position, count and expiry
+    - skill note lifetime
+    - subtitle wrap, centre and bottom
+    - cost accounting
 - 2026-12-09 external emittance (glitch: white dashes above Whiterun by day). Skyrim tints shapes flagged SLSF1
   External_Emittance (bit 29) by the REFR's XEMI target: a LIGH colour, or a REGN whose weather Sunlight row follows the
   time of day (WRLODWindowGlow01 -> FXLightRegionInvertWindowWhiterun: black by day, 178 at sunset, 255 at night).
