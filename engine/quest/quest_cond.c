@@ -363,6 +363,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         if (!qs->t.flst) return 0;
         *v = (f32)(subj && osk_q_form_in_list(qs, p1, subj));
         return 1;
+    case OSK_CF_GET_IN_CONTAINER: /* T-QUEST4: the subject reference is in container p1 */
+        *v = (f32)(subj && RP(p1) && osk_q_ref_container(qs, subj) == RP(p1));
+        return 1;
     case OSK_CF_GET_GOLD: *v = (f32)osk_q_item_count(qs, subj, 0xF); return 1;
     case OSK_CF_GET_RELATIONSHIP_RANK: {
         /* a null target (raw 0 in many INFOs: MQ102A's friend greetings, Alvor's lines) is the player (T-QUEST2) */

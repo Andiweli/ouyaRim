@@ -261,6 +261,16 @@ int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *
         if (cell) *cell = qs->player_cell;
         return 1;
     }
+    { /* T-QUEST4: a reference in a container is where the container is */
+        const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_INCONT, form, 0, 0);
+        static int depth;
+        if (k && *k && *k != form && depth < 4) {
+            depth++;
+            int ok = osk_q_ref_loc(qs, *k, pos, rot, world, cell);
+            depth--;
+            return ok;
+        }
+    }
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
     if (r && (r->flags & RS_MOVED)) {
         if (pos) memcpy(pos, r->pos, 12);
@@ -496,6 +506,9 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                         s16 at = (s16)(a[i].create_at & 0xFFFF);
                         u32 at_ref = at >= 0 ? osk_quest_alias_ref(qs, quest, (u32)at) : 0;
                         f = osk_q_place(qs, a[i].create_obj, at_ref ? at_ref : OSK_PLAYER_REF);
+                        /* T-QUEST4: ALCA flag 0x8000 "In": created in the alias's inventory (C00's gear, the bard
+                         * instruments, Favor quest items), not next to it */
+                        if (f && at_ref && (a[i].create_at >> 16) & 0x8000u) osk_q_item_add(qs, at_ref, f, 1);
                     }
                     break;
                 case OSK_QFILL_CONDITIONS: case OSK_QFILL_FROM_EVENT:

@@ -30,6 +30,8 @@ static struct {
     u32 *toplevel, ntop;
     u32 *hello, nhello, *idle, nidle;
     u32 *blocking, nblock; /* T-QUEST2: starting topics of blocking branches (DLBR flag 0x2) */
+    u32 rumors[64], nrumor, rumor_next; /* T-QUEST4: top-level rumour topics (RUMO), offered as one "rumors" choice */
+    u32 rumor_prompt;                   /* 'STRP' offset of the first named rumour topic's prompt */
     /* conversation */
     int state;
     u32 speaker, info, topic, resp, nresp;
@@ -121,6 +123,13 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
         if (d->subtype == OSK_FOURCC('C', 'U', 'S', 'T') && (d->branch_flags & OSK_DIAL_BRANCH_START) && (d->branch_flags & 0x2) &&
             D.nblock < MAX_BLOCKING)
             D.blocking[D.nblock++] = i;
+        /* T-QUEST4: rumour topics (RUMO top-level starts, 20 in Skyrim.esm: MS05Rumor, DA08RumorPointer, the innkeepers'
+         * rumours). The player asks once ("Heard any rumors lately?"); the speaker answers with one of them. */
+        if (d->subtype == OSK_FOURCC('R', 'U', 'M', 'O') && (d->branch_flags & OSK_DIAL_BRANCH_START) && (d->branch_flags & 0x1) &&
+            D.nrumor < 64) {
+            D.rumors[D.nrumor++] = i;
+            if (!D.rumor_prompt && d->name && osk_quest_strp(qs, d->name)[0]) D.rumor_prompt = d->name;
+        }
     }
     /* keep the quest hooks, add ours */
     OskQuestHooks hk;
@@ -203,6 +212,17 @@ u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
         u32 f = dial_key(D.toplevel[i]);
         if (osk_dialogue_pick_info(f, speaker)) topics[n++] = f;
     }
+    /* T-QUEST4: one rumours choice: the next rumour topic (in turn, an unheard line first) with a line for the speaker */
+    u32 rumor = 0, rumor_heard = 0;
+    for (u32 k = 0; k < D.nrumor && n < cap && !rumor; k++) {
+        u32 f = dial_key(D.rumors[(D.rumor_next + k) % D.nrumor]);
+        u32 info = osk_dialogue_pick_info(f, speaker);
+        if (!info) continue;
+        if (!osk_quest_info_said(D.qs, info)) rumor = f;
+        else if (!rumor_heard) rumor_heard = f;
+    }
+    if (!rumor) rumor = rumor_heard;
+    if (rumor && n < cap) topics[n++] = rumor;
     u32 us = (u32)(osk_time_us() - t0);
     if (us > D.st.list_us_max) D.st.list_us_max = us;
     return n;
@@ -315,6 +335,7 @@ static void build_choices(const u32 *topics, u32 n) {
         const OskRecInfo *in = info_of(info);
         const OskRecDial *d = dial_of(topics[i]);
         const char *p = in && in->prompt ? osk_quest_strp(D.qs, in->prompt) : d ? osk_quest_strp(D.qs, d->name) : "";
+        if (!p[0] && d && d->subtype == OSK_FOURCC('R', 'U', 'M', 'O') && D.rumor_prompt) p = osk_quest_strp(D.qs, D.rumor_prompt);
         if (!p[0]) p = d ? osk_quest_strp(D.qs, d->edid) : "?";
         u32 k = D.view.nchoices++;
         snprintf(D.choice_text[k], sizeof D.choice_text[k], "%s", p);
@@ -346,6 +367,8 @@ static void enter_choosing(const OskRecInfo *last) {
 static int say(u32 topic, u32 info) {
     const OskRecInfo *in = info_of(info);
     if (!in) return 0;
+    for (u32 k = 0; k < D.nrumor; k++) /* T-QUEST4: the next ask starts after this rumour */
+        if (dial_key(D.rumors[k]) == topic) { D.rumor_next = (k + 1) % D.nrumor; break; }
     const OskRecInfo *src = in;
     if (!in->responses.count && in->shared) { const OskRecInfo *sh = info_of(in->shared); if (sh) src = sh; }
     D.info = info;

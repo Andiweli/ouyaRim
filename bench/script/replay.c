@@ -128,13 +128,20 @@ static u32 pick_slot(u32 topic) {
 /* The choice to make in view v: the one nearest a target topic (each at most 3 times), else the first unseen topic of
  * `quest` (the previous behaviour); -1 = none. */
 static u32 g_talk_actor; /* T-QUEST3: the actor the simulated player chose to talk to (not a Force Greet) */
+static int is_rumor_topic(OskQuestSys *qs, u32 topic) {
+    const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, topic);
+    return d && d->subtype == OSK_FOURCC('R', 'U', 'M', 'O');
+}
 static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     int best = -1, bd = 99;
+    /* T-QUEST4: the rumours choice answers with one rumour topic in turn: ask it while a target is a rumour */
+    int want_rumor = 0;
+    for (u32 k = 0; k < g_ntgt && !want_rumor; k++) want_rumor = is_rumor_topic(qs, g_tgt[k]);
     for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
         int seen = 0;
         for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == v->choice_topic[c] && g_pickn[k] >= 3) seen = 1;
         if (seen) continue;
-        int dd = topic_depth(qs, v->choice_topic[c]);
+        int dd = want_rumor && is_rumor_topic(qs, v->choice_topic[c]) ? 1 : topic_depth(qs, v->choice_topic[c]);
         if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
     }
     if (best >= 0) return best;
@@ -154,6 +161,11 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     }
     return -1;
 }
+static void tspk_add(u32 who) {
+    for (u32 t = 0; t < g_ntspk; t++) if (g_tspk[t] == who) return;
+    if (g_ntspk < 8) g_tspk[g_ntspk++] = who;
+}
+static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info);
 static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
     g_ntgt = g_ntspk = 0;
     if (!have_setters) return;
@@ -186,6 +198,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
                 if (!have) g_tspk[g_ntspk++] = who;
             }
+            if (!npc && !who) { replay_find_speakers(qs, in, set[j]->form); continue; }
             if (!npc || g_ntspk >= 8) continue;
             /* a placed actor of that NPC (first in form order) */
             const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
@@ -223,7 +236,10 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
             OSK_LOGI("talk debug %s info %s: quest running %d", osk_quest_ref_name(qs, actor), dbg, dd ? osk_quest_is_running(qs, dd->quest) : -1);
             for (u32 k = 0; k < din->cond.count; k++) {
                 OskRecCondRef one = {din->cond.first + k, 1};
-                OSK_LOGI("   cond f%u -> %d", osk_quest_cond_at(qs, one.first)->func, osk_quest_cond_eval(qs, one, &ctx));
+                const OskRecCond *dc = osk_quest_cond_at(qs, one.first);
+                OSK_LOGI("   cond f%u p1 %08x (%s) p2 %08x str '%s' run %u op %u v %g fl %x -> %d", dc->func, (unsigned)dc->param1,
+                         osk_quest_edid(qs, dc->param1), (unsigned)dc->param2, dc->str ? osk_quest_strd(qs, dc->str) : "", dc->run_on,
+                         dc->op, (double)dc->value.f, dc->flags, osk_quest_cond_eval(qs, one, &ctx));
             }
         }
         if (!osk_dialogue_begin(actor)) continue;
@@ -245,11 +261,30 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
             return 1;
         }
         if (getenv("OSK_TALK_LIST")) { /* T-QUEST3 debug: what the conversation offered */
-            OSK_LOGI("talk list %s (greeting %08x, active %d): %u choices, targets %u", osk_quest_ref_name(qs, actor), (unsigned)greet,
-                     osk_dialogue_active(), osk_dialogue_active() ? v->nchoices : 0u, g_ntgt);
+            const OskRecDial *gd = osk_dialogue_active() && v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
+            OSK_LOGI("talk list %s (greeting %08x, topic %08x quest %s branch %x, active %d): %u choices, targets %u", osk_quest_ref_name(qs, actor),
+                     (unsigned)greet, osk_dialogue_active() ? (unsigned)v->topic : 0u, gd ? osk_quest_edid(qs, gd->quest) : "-",
+                     gd ? (unsigned)gd->branch_flags : 0u, osk_dialogue_active(), osk_dialogue_active() ? v->nchoices : 0u, g_ntgt);
             for (u32 c = 0; osk_dialogue_active() && c < v->nchoices; c++)
                 OSK_LOGI("   choice %u topic %08x \"%s\" depth %d", c, (unsigned)v->choice_topic[c], v->choices[c], topic_depth(qs, v->choice_topic[c]));
-            for (u32 t = 0; t < g_ntgt; t++) OSK_LOGI("   target topic %08x", (unsigned)g_tgt[t]);
+            for (u32 t = 0; t < g_ntgt; t++) {
+                const OskRecDial *td = (const OskRecDial *)osk_rec_find(qs->t.dial, g_tgt[t]);
+                OSK_LOGI("   target topic %08x branch %08x flags %x subtype %.4s pick %08x", (unsigned)g_tgt[t], td ? (unsigned)td->branch : 0u,
+                         td ? (unsigned)td->branch_flags : 0u, td ? (const char *)&td->subtype : "----", (unsigned)osk_dialogue_pick_info(g_tgt[t], actor));
+                /* parents: topics with an INFO that links to the target (TCLT) */
+                const OskRecTableHeader *ih = (const OskRecTableHeader *)qs->t.info;
+                const u32 *ik = (const u32 *)((const u8 *)qs->t.info + ih->keys_offset);
+                const OskRecInfo *ir = (const OskRecInfo *)((const u8 *)qs->t.info + ih->rows_offset);
+                for (u32 r = 0; r < ih->count; r++) {
+                    const u32 *ch = (const u32 *)osk_rec_list(qs->t.info, ir[r].choices, 1);
+                    for (u32 c = 0; c < ir[r].choices.count; c++) if (ch[c] == g_tgt[t]) {
+                        const OskRecDial *pd = (const OskRecDial *)osk_rec_find(qs->t.dial, ir[r].topic);
+                        OSK_LOGI("      parent INFO %08x topic %08x flags %x subtype %.4s quest %s pick %08x", (unsigned)ik[r], (unsigned)ir[r].topic,
+                                 pd ? (unsigned)pd->branch_flags : 0u, pd ? (const char *)&pd->subtype : "----", pd ? osk_quest_edid(qs, pd->quest) : "-",
+                                 (unsigned)osk_dialogue_pick_info(ir[r].topic, actor));
+                    }
+                }
+            }
         }
         osk_dialogue_end();
     }
@@ -420,6 +455,47 @@ static f32 bot_d2(const f32 a[3], const f32 b[3]) {
     f32 dx = a[0] - b[0], dy = a[1] - b[1];
     return sqrtf(dx * dx + dy * dy);
 }
+/* T-QUEST4: a line with no fixed speaker (no ANAM, no AND-level GetIsID / GetIsAliasRef): rumours for any innkeeper,
+ * pointers for "a guard" or one of several NPCs (OR'd GetIsID). The player asks the people the line is for: the OR'd
+ * GetIsID actors, else the nearest placed actors the line is available from (up to 4; HOST bot only, on a stall). */
+static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info) {
+    static u32 memo_info, memo_n, memo[4];
+    if (memo_info == info) { for (u32 i = 0; i < memo_n; i++) tspk_add(memo[i]); return; }
+    memo_info = info;
+    memo_n = 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    for (u32 c = 0; c < in->cond.count && memo_n < 4; c++) {
+        const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+        if (!cd || cd->run_on != 0 || cd->func != 72 || cd->op != OSK_COND_EQ) continue;
+        for (u32 r = 0; r < h->count; r++)
+            if (rows[r].base == cd->param1 && (rows[r].flags & OSK_REFL_ACTOR)) {
+                if (osk_dialogue_pick_info(in->topic, keys[r])) memo[memo_n++] = keys[r];
+                break;
+            }
+    }
+    if (!memo_n) {
+        f32 best[4];
+        for (u32 i = 0; i < qs->nactor_rows; i++) {
+            const u32 r = qs->actor_rows[i];
+            const u32 actor = keys[r];
+            if (osk_quest_ref_disabled(qs, actor) || !osk_dialogue_pick_info(in->topic, actor)) continue;
+            f32 p[3];
+            u32 w = 0, c = 0;
+            f32 d = osk_quest_ref_position(qs, actor, p, &w, &c) && (c ? c == g_bot.cell : (!g_bot.cell && w == g_bot.world)) ? bot_d2(p, g_bot.pos)
+                                                                                                                         : 1e9f + (f32)i;
+            u32 at = memo_n < 4 ? memo_n++ : 4;
+            if (at == 4) { if (d >= best[3]) continue; at = 3; }
+            while (at > 0 && best[at - 1] > d) { best[at] = best[at - 1]; memo[at] = memo[at - 1]; at--; }
+            best[at] = d;
+            memo[at] = actor;
+        }
+    }
+    for (u32 i = 0; i < memo_n; i++) tspk_add(memo[i]);
+    if (memo_n) OSK_LOGI("replay: INFO %08x has no fixed speaker: the player asks %u people (first %08x %s)", (unsigned)info, (unsigned)memo_n,
+                         (unsigned)memo[0], osk_quest_ref_name(qs, memo[0]));
+}
 static int bot_same(u32 w1, u32 c1, u32 w2, u32 c2) { return c1 ? c1 == c2 : (!c2 && w1 == w2); }
 /* Walks towards (goal, space); returns 1 within radius. */
 static int bot_walk(OskQuestSys *qs, const f32 goal[3], u32 gw, u32 gc, f32 radius, f32 speed, f32 dt) {
@@ -553,6 +629,7 @@ static int replay_sm_start(OskQuestSys *qs, u32 quest) {
     return 0;
 }
 
+static int bot_can_loot(OskQuestSys *qs, u32 cont);
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 trace_t;
     static int trace = -1;
@@ -680,7 +757,9 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         f32 p[3];
         u32 w = 0, c = 0;
         g_bot.act_t += dt;
-        if (g_bot.act_t > 180.f || osk_quest_ref_disabled(qs, g_bot.act_ref) || !osk_quest_ref_position(qs, g_bot.act_ref, p, &w, &c)) {
+        u32 act_cont = osk_q_ref_container(qs, g_bot.act_ref);
+        if (g_bot.act_t > 180.f || act_cont == OSK_PLAYER_REF || (!act_cont && osk_quest_ref_disabled(qs, g_bot.act_ref)) ||
+            !osk_quest_ref_position(qs, g_bot.act_ref, p, &w, &c)) {
             g_bot.act_ref = 0;
         } else if (bot_walk(qs, p, c ? 0 : w, c, g_bot.act_how == 1 ? 8.f : 120.f, 300.f, dt)) {
             u32 ref = g_bot.act_ref, base = osk_q_ref_base(qs, ref);
@@ -688,6 +767,11 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 osk_quest_activate(qs, ref, 0x14);
                 g_bot.activations++;
                 OSK_LOGI("replay bot: activates %08x %s (sets the next stage)", (unsigned)ref, osk_quest_ref_name(qs, ref));
+            } else if (g_bot.act_how == 3 && act_cont) { /* T-QUEST4: take it out of the container */
+                osk_q_item_add(qs, 0x14, ref, 1);
+                osk_quest_item_taken(qs, ref, base, 1, act_cont, 4);
+                g_bot.items++;
+                OSK_LOGI("replay bot: takes %08x (base %08x) from container %08x (sets the next stage)", (unsigned)ref, (unsigned)base, (unsigned)act_cont);
             } else if (g_bot.act_how == 3 && replay_is_item(base)) { /* take */
                 osk_q_item_add(qs, 0x14, base, 1);
                 osk_quest_item_taken(qs, ref, base, 1, 0, 4);
@@ -813,6 +897,18 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                     g_bot.cell = dc;
                     g_bot.door_hops++;
                     OSK_LOGI("replay bot: through door %08x -> cell %08x world %08x", (unsigned)tg[i].alias_ref, (unsigned)dc, (unsigned)dw);
+                } else if (!tg[i].door && tg[i].container) {
+                    /* T-QUEST4: the quest item is in a container (a chest, a body): the player loots it; not from a
+                     * living actor (that would be pickpocketing: the quest's own way gets it out of them) */
+                    u32 item = tg[i].alias_ref;
+                    if (item && bot_can_loot(qs, tg[i].container)) {
+                        u32 base = osk_q_ref_base(qs, item);
+                        osk_q_item_add(qs, OSK_PLAYER_REF, item, 1);
+                        osk_quest_item_taken(qs, item, base, 1, tg[i].container, 4);
+                        g_bot.items++;
+                        OSK_LOGI("replay bot: takes %08x (base %08x) from container %08x", (unsigned)item, (unsigned)base, (unsigned)tg[i].container);
+                    }
+                    g_bot.last_act = tg[i].alias_ref;
                 } else if (ok && !tg[i].door && replay_is_item(osk_q_ref_base(qs, tg[i].alias_ref)) &&
                            !osk_quest_ref_disabled(qs, tg[i].alias_ref)) {
                     /* T-QUEST2: a quest item: the player takes it (inventory, OnContainerChanged, OnItemAdded, AIPL) */
@@ -834,47 +930,85 @@ static void dump_conds(OskQuestSys *qs, const char *what, OskRecCondRef r);
 /* T-QUEST3 (census diagnostics): why the dialogue setters of a stage the replay forces were not available. One line per
  * setter INFO: its topic (owning quest running, branch flags, subtype), the speaker the line is for, and each condition
  * that fails for that speaker (strict, as in dialogue selection): f<func>[p1] run<on>. */
-static void diag_dialogue_stage(OskQuestSys *qs, u32 q, u32 stage) {
-    const OskStageSetter *set[32];
-    u32 ns = osk_setters_find(q, stage, set, 32);
-    for (u32 j = 0; j < ns; j++) {
-        if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
-        const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form);
-        if (!in) { OSK_LOGI("diag: %s stage %u INFO %08x not in the table", osk_quest_edid(qs, q), (unsigned)stage, (unsigned)set[j]->form); continue; }
-        const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic);
-        u32 owner = dl ? dl->quest : 0;
-        u32 npc = in->speaker, who = 0, alias = ~0u;
-        for (u32 c = 0; !npc && !who && c < in->cond.count; c++) {
-            const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
-            if (!cd || cd->run_on != 0 || (cd->flags & OSK_COND_F_OR)) continue;
-            if (cd->func == 72) npc = cd->param1;
-            else if (cd->func == 566) { alias = cd->param1; who = osk_quest_alias_ref(qs, owner, cd->param1); if (!who) break; }
-        }
-        if (!who && npc) {
-            const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
-            const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
-            const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
-            for (u32 r = 0; r < h->count && !who; r++)
-                if (rows[r].base == npc && (rows[r].flags & OSK_REFL_ACTOR)) who = keys[r];
-        }
-        char fails[512] = "";
-        OskCondCtx ctx = {owner, who, OSK_PLAYER_REF, NULL, who, 1};
-        for (u32 c = 0; in->cond.count && c < in->cond.count; c++) {
-            OskRecCondRef one = {in->cond.first + c, 1};
+/* OSK_DIAG: why a dialogue setter INFO of the stage to force is not available. Topics that are not a branch's starting
+ * topic are reached through the INFOs that link to them (TCLT): those are checked too ("viaN"), up to 4 levels. */
+static u32 g_diag_seen[64], g_ndiag_seen;
+static void diag_info(OskQuestSys *qs, u32 q, u32 stage, u32 info, int depth) {
+    const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, info);
+    if (!in) { OSK_LOGI("diag: %s stage %u INFO %08x not in the table", osk_quest_edid(qs, q), (unsigned)stage, (unsigned)info); return; }
+    const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic);
+    u32 owner = dl ? dl->quest : 0;
+    u32 npc = in->speaker, who = 0, alias = ~0u;
+    for (u32 c = 0; !npc && !who && c < in->cond.count; c++) {
+        const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+        if (!cd || cd->run_on != 0 || (cd->flags & OSK_COND_F_OR)) continue;
+        if (cd->func == 72) npc = cd->param1;
+        else if (cd->func == 566) { alias = cd->param1; who = osk_quest_alias_ref(qs, owner, cd->param1); if (!who) break; }
+    }
+    if (!who && npc) {
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+        for (u32 r = 0; r < h->count && !who; r++)
+            if (rows[r].base == npc && (rows[r].flags & OSK_REFL_ACTOR)) who = keys[r];
+    }
+    if (!who && depth > 0 && g_ntspk) who = g_tspk[0];
+    char fails[768] = "";
+    OskCondCtx ctx = {owner, who, OSK_PLAYER_REF, NULL, who, 1};
+    for (u32 c = 0; in->cond.count && c < in->cond.count; c++) {
+        OskRecCondRef one = {in->cond.first + c, 1};
+        const OskRecCond *cd = osk_quest_cond_at(qs, one.first);
+        if (!cd || osk_quest_cond_eval(qs, one, &ctx)) continue;
+        size_t o = strlen(fails);
+        snprintf(fails + o, sizeof fails - o, " f%u[%08x%s%s r%u]%s%g%s", cd->func, (unsigned)cd->param1, cd->str ? " " : "",
+                 cd->str ? osk_quest_strd(qs, cd->str) : "", cd->run_on,
+                 (const char *[]){"==", "!=", ">", ">=", "<", "<="}[cd->op < 6 ? cd->op : 0], (double)cd->value.f,
+                 (cd->flags & OSK_COND_F_OR) ? "|OR" : "");
+    }
+    { /* the topic quest's own dialogue conditions (QCND dialogue), as dialogue.c quest_ok */
+        const OskRecQcnd *qc = owner ? osk_q2_qcnd(qs, owner) : NULL;
+        for (u32 c = 0; qc && c < qc->dialogue.count; c++) {
+            OskRecCondRef one = {qc->dialogue.first + c, 1};
             const OskRecCond *cd = osk_quest_cond_at(qs, one.first);
             if (!cd || osk_quest_cond_eval(qs, one, &ctx)) continue;
             size_t o = strlen(fails);
-            snprintf(fails + o, sizeof fails - o, " f%u[%08x]%s%g%s", cd->func, (unsigned)cd->param1,
+            snprintf(fails + o, sizeof fails - o, " QDLG:f%u[%08x%s%s r%u]%s%g%s", cd->func, (unsigned)cd->param1, cd->str ? " " : "",
+                     cd->str ? osk_quest_strd(qs, cd->str) : "", cd->run_on,
                      (const char *[]){"==", "!=", ">", ">=", "<", "<="}[cd->op < 6 ? cd->op : 0], (double)cd->value.f,
                      (cd->flags & OSK_COND_F_OR) ? "|OR" : "");
         }
-        OSK_LOGI("diag: %s stage %u INFO %08x topic %08x (quest %s running %d, branch %08x, %c%c%c%c) speaker %08x%s all %d fails:%s",
-                 osk_quest_edid(qs, q), (unsigned)stage, (unsigned)set[j]->form, (unsigned)in->topic,
-                 owner ? osk_quest_edid(qs, owner) : "-", owner ? osk_quest_is_running(qs, owner) : -1, dl ? (unsigned)dl->branch_flags : 0u,
-                 dl ? (char)dl->subtype : '?', dl ? (char)(dl->subtype >> 8) : '?', dl ? (char)(dl->subtype >> 16) : '?',
-                 dl ? (char)(dl->subtype >> 24) : '?', (unsigned)who, alias != ~0u && !who ? " (alias empty)" : "",
-                 osk_quest_cond_eval(qs, in->cond, &ctx), fails);
+        if (qc && qc->dialogue.count && !osk_quest_cond_eval(qs, qc->dialogue, &ctx)) {
+            size_t o = strlen(fails);
+            snprintf(fails + o, sizeof fails - o, " QDLG-all-fail");
+        }
+        if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(qs, info)) { size_t o = strlen(fails); snprintf(fails + o, sizeof fails - o, " SAID-ONCE"); }
     }
+    OSK_LOGI("diag: %s stage %u %sINFO %08x topic %08x (quest %s running %d, branch %08x, %c%c%c%c) speaker %08x%s all %d fails:%s",
+             osk_quest_edid(qs, q), (unsigned)stage, (const char *[]){"", "via1 ", "via2 ", "via3 ", "via4 "}[depth], (unsigned)info, (unsigned)in->topic,
+             owner ? osk_quest_edid(qs, owner) : "-", owner ? osk_quest_is_running(qs, owner) : -1, dl ? (unsigned)dl->branch_flags : 0u,
+             dl ? (char)dl->subtype : '?', dl ? (char)(dl->subtype >> 8) : '?', dl ? (char)(dl->subtype >> 16) : '?',
+             dl ? (char)(dl->subtype >> 24) : '?', (unsigned)who, alias != ~0u && !who ? " (alias empty)" : "",
+             osk_quest_cond_eval(qs, in->cond, &ctx), fails);
+    if (!dl || (dl->branch_flags & OSK_DIAL_BRANCH_START) || depth >= 4) return;
+    for (u32 k = 0; k < g_ndiag_seen; k++) if (g_diag_seen[k] == in->topic) return;
+    if (g_ndiag_seen < 64) g_diag_seen[g_ndiag_seen++] = in->topic;
+    /* not a starting topic: the lines that offer it */
+    const OskRecTableHeader *ih = (const OskRecTableHeader *)qs->t.info;
+    const u32 *ik = (const u32 *)((const u8 *)qs->t.info + ih->keys_offset);
+    const OskRecInfo *ir = (const OskRecInfo *)((const u8 *)qs->t.info + ih->rows_offset);
+    u32 shown = 0;
+    for (u32 r = 0; r < ih->count && shown < 4; r++) {
+        const u32 *ch = (const u32 *)osk_rec_list(qs->t.info, ir[r].choices, 1);
+        for (u32 c = 0; c < ir[r].choices.count; c++)
+            if (ch[c] == in->topic && ir[r].topic != in->topic) { diag_info(qs, q, stage, ik[r], depth + 1); shown++; break; }
+    }
+}
+static void diag_dialogue_stage(OskQuestSys *qs, u32 q, u32 stage) {
+    const OskStageSetter *set[32];
+    u32 ns = osk_setters_find(q, stage, set, 32);
+    g_ndiag_seen = 0;
+    for (u32 j = 0; j < ns; j++)
+        if (set[j]->form_kind == OSK_SCR_BK_INFO) diag_info(qs, q, stage, set[j]->form, 0);
 }
 
 u32 osk_replay_find_quest(const OskQuestSys *qs, const char *edid) {
@@ -895,6 +1029,13 @@ static const char *stage_mark(u8 f) { return f == 1 ? "f" : f == 2 ? "d" : f == 
 /* T-QUEST2: the next stage of q is set by a script on a reference (trigger volume, activator, item, journal...) -- not
  * by dialogue, a scene or a stage fragment: pick the nearest such reference not tried yet for the bot to go and use.
  * how: 1 stand in it (trigger), 2 activate, 3 take (item events), 4 go there (location / cell load). HOST only. */
+/* T-QUEST4: a container the player can take from: not a living actor */
+static int bot_can_loot(OskQuestSys *qs, u32 cont) {
+    const OskRecRefLoc *l = osk_q_refl(qs, cont);
+    const RefState *r = osk_q_ref(qs, cont, 0);
+    if (r && (r->flags & RS_DEAD)) return 1;
+    return !(l && (l->flags & OSK_REFL_ACTOR)) && !(r && r->base && osk_q_fdir(qs, r->base) == OSK_FOURCC('N', 'P', 'C', '_'));
+}
 static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     int qi = osk_q_index(qs, q);
     if (qi < 0) return 0;
@@ -914,7 +1055,9 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             u32 ref = 0;
             if (set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) ref = osk_quest_alias_ref(qs, set[j]->form, set[j]->alias - 1);
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
-            if (!ref || ref == 0x14 || osk_quest_ref_disabled(qs, ref)) continue;
+            u32 cont = ref ? osk_q_ref_container(qs, ref) : 0; /* T-QUEST4: an item in a chest / on a body: loot it */
+            if (!ref || ref == 0x14 || cont == OSK_PLAYER_REF || (!cont && osk_quest_ref_disabled(qs, ref)) || (cont && !bot_can_loot(qs, cont)))
+                continue;
             if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
             if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
             int seen = 0;
@@ -1558,6 +1701,19 @@ int osk_replay_storm(const char *data_root, u32 max_quests, OskStormResult *res)
  * FULL name), greets, lists topics and says the first `steps` topics. Prints text, voice path, which voice pak holds it
  * and the line length (clip duration from the audio module, H3). The audio module runs unthreaded (no device) with
  * voices.osk + voices_generic.osk mounted, so durations are the runtime's own lookup. */
+/* T-QUEST4 debug: topics whose prompt or editor id contains a word (OSK_TOPIC_FIND=word) */
+static void topic_find(OskQuestSys *qs, const char *w) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.dial;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.dial + h->keys_offset);
+    const OskRecDial *rows = (const OskRecDial *)((const u8 *)qs->t.dial + h->rows_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        const char *n = osk_quest_strp(qs, rows[i].name), *e = osk_quest_strp(qs, rows[i].edid);
+        if (!strcasestr(n, w) && !strcasestr(e, w)) continue;
+        OSK_LOGI("topic %08x '%s' (%s) quest %s subtype %.4s cat %u branch %08x flags %x infos %u", (unsigned)keys[i], n, e,
+                 osk_quest_edid(qs, rows[i].quest), (const char *)&rows[i].subtype, rows[i].category, (unsigned)rows[i].branch,
+                 (unsigned)rows[i].branch_flags, (unsigned)rows[i].infos.count);
+    }
+}
 int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     OskQuestAppConfig ac;
     osk_quest_app_default_config(&ac);
@@ -1565,6 +1721,7 @@ int osk_replay_talk(const char *data_root, const char *name, u32 steps) {
     ac.assume_loaded = 1;
     if (osk_quest_init(&ac) != OSK_OK) return -1;
     OskQuestSys *qs = osk_quest_app_sys();
+    if (getenv("OSK_TOPIC_FIND")) topic_find(qs, getenv("OSK_TOPIC_FIND"));
     for (int i = 0; i < 30; i++) osk_quest_update(1.f / 60.f, (const f32[3]){0, 0, 0}, 0);
     static const char *const vpaks[2] = {"voices.osk", "voices_generic.osk"};
     OskPak *voices[2] = {NULL, NULL};

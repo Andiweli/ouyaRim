@@ -43,7 +43,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_SAID, KV_TALKED, KV_SCENE_DONE, KV_COMBAT /* actor -> combat target */,
        KV_INVFILT /* T-QUEST2: (script object form, filter form) of AddInventoryEventFilter; (form, 0) = has filters */,
        KV_FLSTHAS /* T-QUEST3: (FLST, form) added by FormList.AddForm (1) or removed again (0) */,
-       KV_FLSTIDX /* T-QUEST3: (FLST, 0) = number of added forms; (FLST, i + 1) = i-th added form */ };
+       KV_FLSTIDX /* T-QUEST3: (FLST, 0) = number of added forms; (FLST, i + 1) = i-th added form */,
+       KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */ };
 
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 16
@@ -340,5 +341,10 @@ void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: 
 /* I1: inventory hooks (quest_world.c): app inventory first, KV_ITEM fallback */
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
+/* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
+ * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
+int osk_q_is_objref(OskQuestSys *qs, u32 form);
+u32 osk_q_ref_container(OskQuestSys *qs, u32 ref);
+void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container);
 
 #endif
