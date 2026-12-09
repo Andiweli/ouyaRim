@@ -92,6 +92,10 @@ typedef struct OskWorldConfig {
      * riverwood_bridge after the routes: up to 24 extra detail cells, +650 draws). Switch: host
      * OSK_WORLD_DRAW_KEEP_RING=1, Vita ux0:data/opensk/draw_keep_ring.txt (exists = 1). */
     u32 draw_keep_ring;       /* default 0 */
+    /* T-GRIDHYST: the detail / terrain squares keep their centre cell until the camera is 1 cell (detail_radius >= 2) or
+     * 0.75 cell (detail_radius 1) from its middle (Skyrim's loaded-grid recentre rule). Switch: host
+     * OSK_WORLD_GRID_HYST=0, Vita ux0:data/opensk/world_grid_hyst.txt containing 0. */
+    u32 grid_hyst;            /* default 1 */
     /* T-WORLD: osk_world_open of a different exterior worldspace than the last one frees every cached residency item
      * (osk_res_drop_cached) once the old cells are released, so the new world starts from coalesced GPU pools.
      * Interiors and re-opening the same world keep the cache. Switch: host OSK_WORLD_KEEP_CACHE=1, Vita

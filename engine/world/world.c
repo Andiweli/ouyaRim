@@ -151,6 +151,8 @@ typedef struct WorldState {
     f32 proj_scale;
     s32 cx, cy, px, py;
     f32 vel_s[2];           /* T-FLICKER: smoothed camera velocity (x, y) for the prediction square */
+    s32 gcx, gcy;           /* T-GRIDHYST: retained grid-centre cell (valid when grid_valid) */
+    u8 grid_valid;
     OskFrustum frustum;
     OskWorldStats stats;
     /* R1 */
@@ -993,6 +995,20 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         if (s->used && s->cstate == C_NONE) request_detail(W.interior_slot, 1000.0f);
     } else if (W.mode == MODE_EXTERIOR) {
         s32 cx = floor_div_cell(cam_pos[0]), cy = floor_div_cell(cam_pos[1]);
+        /* T-GRIDHYST (clean-room behaviour report: Skyrim keeps its loaded-grid centre until the camera is a full cell
+         * (5x5 grid) / 0.75 cell (3x3 grid) from the centre cell's middle on X or Y, i.e. 2048 / 1024 units past the
+         * edge; before, the detail / terrain squares followed the camera cell at once, so a path along a cell edge
+         * shifted the grid back and forth). Jumps (teleports) recentre at once. world_grid_hyst.txt / OSK_WORLD_GRID_HYST=0:
+         * off. */
+        if (W.cfg.grid_hyst) {
+            const f32 lim = OSK_CELL_SIZE * (W.cfg.detail_radius <= 1 ? 0.75f : 1.0f);
+            if (!W.grid_valid || fabsf(cam_pos[0] - ((f32)W.gcx + 0.5f) * OSK_CELL_SIZE) >= lim ||
+                fabsf(cam_pos[1] - ((f32)W.gcy + 0.5f) * OSK_CELL_SIZE) >= lim) {
+                W.gcx = cx, W.gcy = cy;
+                W.grid_valid = 1;
+            }
+            cx = W.gcx, cy = W.gcy;
+        }
         /* T-FLICKER: the prediction uses a smoothed velocity (time constant ~6 updates), so frame-to-frame speed changes
          * do not move the prediction square back and forth (load / unload churn, and before cell_drawn_update, flicker) */
         if (cam_vel) {
@@ -2041,6 +2057,7 @@ OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
     W.vel_s[0] = W.vel_s[1] = 0.0f; /* T-FLICKER: no prediction carried over from the previous place */
+    W.grid_valid = 0;               /* T-GRIDHYST */
     if (W.cfg.drop_cache_on_switch && W.last_world_key && W.last_world_key != world_key) {
         const u64 t_drop = oskshim_time_us();
         u32 n = osk_res_drop_cached();
@@ -2214,6 +2231,21 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_grace_frames = 30;
     c->fade_unseen = 0;
     c->draw_keep_ring = 0;
+    c->grid_hyst = 1;
+#ifndef __vita__
+    {
+        const char *gh = getenv("OSK_WORLD_GRID_HYST");
+        if (gh && *gh == '0') c->grid_hyst = 0;
+    }
+#else
+    {
+        FILE *gf = fopen("ux0:data/opensk/world_grid_hyst.txt", "r");
+        if (gf) {
+            if (fgetc(gf) == '0') c->grid_hyst = 0;
+            fclose(gf);
+        }
+    }
+#endif
     c->drop_cache_on_switch = 1;
 #ifndef __vita__
     {
