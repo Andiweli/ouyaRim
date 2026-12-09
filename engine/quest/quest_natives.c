@@ -126,7 +126,14 @@ static int fl_revert(OskScriptCall *c, void *u) {
 }
 
 /* ---------------------------------------------------------------- Quest */
-static int q_set_stage(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
+static int q_set_stage(OskScriptCall *c, void *u) {
+    if (getenv("OSK_QUEST_TRACE")) { /* T-QUEST4: who sets the stage */
+        const char *cn = "";
+        u32 f = osk_script_instance_form(c->vm, c->caller, &cn);
+        OSK_LOGI("TRACE Quest.SetStage %s %d by %s on %08X", osk_quest_edid(QS(u), self_form(c)), (int)ai(c, 0, 0), cn, (unsigned)f);
+    }
+    return ret_b(c, osk_quest_set_stage(QS(u), self_form(c), (u32)ai(c, 0, 0)));
+}
 static int q_get_stage(OskScriptCall *c, void *u) { return ret_i(c, osk_quest_get_stage(QS(u), self_form(c))); }
 static int q_stage_done(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_stage_done(QS(u), self_form(c), (u32)ai(c, 0, 0))); }
 /* Quest.Start() waits for the quest to start up (aliases filled): with start slices it is latent (T-QSPIKE). */

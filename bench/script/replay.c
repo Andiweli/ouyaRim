@@ -952,7 +952,13 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 OSK_LOGI("replay bot: through door %08x (objective marker) -> cell %08x world %08x", (unsigned)tg[i].door, (unsigned)dc, (unsigned)dw);
                 return;
             }
-            if ((g_bot.act_cool -= dt) <= 0.f && tg[i].alias_ref && tg[i].alias_ref != g_bot.last_act) {
+            f32 rp[3];
+            u32 rw = 0, rc_ = 0;
+            /* T-QUEST4: only what is here (in the bot's space): at a marker door the objective's ref is behind that
+             * door (FreeformHeartwoodMill: Leifnarr's body in Broken Helm Hollow, activated from inside the mill) */
+            int here = tg[i].container || !osk_quest_ref_position(qs, tg[i].alias_ref, rp, &rw, &rc_) ||
+                       bot_same(g_bot.world, g_bot.cell, rc_ ? 0 : rw, rc_);
+            if (here && (g_bot.act_cool -= dt) <= 0.f && tg[i].alias_ref && tg[i].alias_ref != g_bot.last_act) {
                 int ok = osk_quest_activate(qs, tg[i].alias_ref, 0x14);
                 g_bot.activations++;
                 g_bot.act_cool = 2.f;

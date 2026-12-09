@@ -257,7 +257,10 @@ struct OskQuestSys {
     u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
     u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
     u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
-    u8 cl_active, pad_cl[3];
+    u8 cl_active, cx_active, cx_on, pad_cl[1];
+    /* T-QUEST4 experiment (OSK_EXT_CELL_PASS=1): exterior 5 x 5 grid window around the player, the previous one */
+    s32 cx_gx, cx_gy, cx_ogx, cx_ogy;
+    u32 cx_world, cx_oworld, cx_next;
     f32 trig_acc;           /* T-QSPIKE: trigger checks owed (slots; each slot every TRIG_PERIOD) */
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
