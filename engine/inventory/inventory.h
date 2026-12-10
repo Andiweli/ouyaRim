@@ -219,7 +219,8 @@ u32 osk_loot_stored(void);   /* modified containers in the store */
 #define OSK_WITEMS_INDEX_MAX 1536
 #define OSK_WITEMS_DROPPED_MAX 64
 
-enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4 };
+enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4,
+       OSK_WTARGET_USE = 5 /* a bed or a workbench (osk_witems_set_use_fn) */ };
 
 typedef struct OskWorldItemTarget {
     u32 type;            /* OSK_WTARGET_* */
@@ -231,6 +232,7 @@ typedef struct OskWorldItemTarget {
     s32 count;
     f32 dist;            /* along the ray */
     f32 pos[3];
+    u32 cell;            /* CELL form the ref is in, 0 unknown */
 } OskWorldItemTarget;
 
 void osk_witems_reset(void);              /* clears the taken set, dropped items and the container store */
@@ -238,6 +240,8 @@ void osk_witems_reset(void);              /* clears the taken set, dropped items
 void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
 /* engine/world candidate predicate: 1 when the ref is a pickable item (world then asks the ref-state callback). */
 int osk_witems_ref_candidate(const struct OskCellRef *r);
+/* Kind (> 0, OskWorldItemTarget.kind) of a base form the player can use, 0 = not such a thing. Set before cells load. */
+void osk_witems_set_use_fn(u8 (*fn)(u32 base));
 int osk_witems_is_taken(u32 ref);
 /* Nearest pickable along the ray within reach that is not behind an occluder: `occluder` = distance of the first
  * static-collision hit along the ray (pass a large value when unknown); hits within max(1.5 r, 40) units before the

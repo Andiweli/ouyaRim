@@ -652,6 +652,33 @@ static void door_find_target(const OskFrameView *v) {
     DR.target_dest = l->dest_cell_form_id;
 }
 
+/* The lock on a ref: its level, 0 = open. */
+static u32 ref_lock(u32 ref) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    s32 lv = 0;
+    const int st = qs ? osk_quest_ref_lock(qs, ref, &lv) : -1;
+    OskRecLock l;
+    if (st == 0) return 0;
+    if (ui_row("ULCK", ref, &l, sizeof l) && lv <= 0) lv = (s32)(l.level ? l.level : 1);
+    return st == 1 || lv > 0 ? (u32)(lv > 0 ? lv : 50) : 0;
+}
+static void lock_line(u32 level, char *out, u32 cap) {
+    snprintf(out, cap, "\n%s", level > 100 ? "Requires Key" : level > 75 ? "Master" : level > 50 ? "Expert" : level > 25 ? "Adept" : level > 1 ? "Apprentice" : "Novice");
+}
+static void form_name(u32 form, char *out, u32 cap) {
+    OskRecUnam u;
+    out[0] = 0;
+    if (ui_row("UNAM", form, &u, sizeof u)) ui_stru(u.name, out, cap);
+}
+static void door_prompt(char *out, u32 cap) {
+    char name[48], lock[24] = "";
+    const u32 lv = ref_lock(DR.target_ref);
+    form_name(DR.target_dest, name, sizeof name);
+    if (!name[0]) form_name(DR.target->dest_world_form_id, name, sizeof name);
+    if (lv) lock_line(lv, lock, sizeof lock);
+    snprintf(out, cap, "~ %s\n%s%s", lv ? "Unlock" : "Open", name[0] ? name : "Door", lock);
+}
+
 static int door_dest_exists(const Travel *d) {
     if (d->interior_cell) return osk_assets_find(osk_synth_key(OSK_ASSET_CELL, 0, d->interior_cell, 0), NULL) != NULL;
     return osk_assets_find(osk_synth_key(OSK_ASSET_WORLD, d->world, 0, 0), NULL) != NULL;
@@ -727,12 +754,12 @@ int osk_app_activate(void) {
         s32 lv = 0;
         int ls = osk_quest_ref_lock(qs, l->ref_form_id, &lv);
         if (ls == 1 || (ls < 0 && (l->flags & OSK_DOORLINK_LOCKED))) {
+            lv = (s32)ref_lock(l->ref_form_id);
             if (lv > 100) { /* key only (Papyrus lock level 255) */
                 OSK_LOGI("app: door %08x needs a key", (unsigned)l->ref_form_id);
                 return 0;
             }
-            /* no lockpicking minigame: the pick succeeds. The XLOC level is not in the door links: a lock no script set
-             * counts as Adept (50) [ASSUMED] */
+            /* no lockpicking minigame: the pick succeeds */
             app_skills_action(OSK_SKA_LOCK_PICKED, lv > 0 ? (f32)lv : 50.f);
             osk_quest_ref_set_locked(qs, l->ref_form_id, 0);
             OSK_LOGI("app: picked the lock of door %08x (level %d)", (unsigned)l->ref_form_id, (int)(lv > 0 ? lv : 50));
@@ -1388,7 +1415,7 @@ static struct {
     OskHud hud;
     OskHudList list;
     OskHudMarker markers[OSK_HUD_MAX_MARKERS];
-    char prompt[64], objective[96], enemy[48];
+    char prompt[96], objective[96], enemy[48];
     u32 enemy_ref;
     f32 enemy_t;
     OskCombatCapsule caps[64];
@@ -1445,6 +1472,7 @@ static void quest_on_equip_item(u32 form);                           /* T-QUEST8
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
+static int talk_prompt(char *out, u32 cap);
 
 /* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
  * emulator runs start next to a fight (e.g. "21300 -33600" = the wolf on the road north of Riverwood); view 3 = third
@@ -2102,7 +2130,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         OskQuestSys *qs = osk_quest_app_sys();
         if (!qs || !osk_quest_active_objective(qs, CB.objective, sizeof CB.objective, NULL)) CB.objective[0] = 0;
     }
-    if (F->door_target && F->transition == OSK_APP_TRANSITION_NONE) snprintf(CB.prompt, sizeof CB.prompt, "~ Open door");
+    if (DR.target && F->transition == OSK_APP_TRANSITION_NONE) door_prompt(CB.prompt, sizeof CB.prompt);
+    else if (!items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
     {
@@ -2304,6 +2333,7 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt) {
 void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
 int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 
+void osk_app_message(const char *text) { osk_hud_message(&CB.hud, text); }
 const OskAppCombatInfo *osk_app_combat_info(void) {
     static OskAppCombatInfo ci;
     memset(&ci, 0, sizeof ci);
@@ -2311,6 +2341,7 @@ const OskAppCombatInfo *osk_app_combat_info(void) {
     ci.action = CB.pc.action;
     ci.weapon_drawn = CB.pc.weapon_drawn;
     ci.dead = CB.pc.dead;
+    ci.in_combat = (u32)CB.pc.in_combat;
     ci.npc_hits = CB.npc_hits;
     ci.kills = CB.kills;
     ci.hits_taken = CB.pc.hits_taken;
@@ -3176,6 +3207,24 @@ static void quest_step(f32 dt, const OskInput *in) {
     }
 }
 
+/* "Talk" over somebody the player could talk to (what CROSS does: the pick above). */
+static int talk_prompt(char *out, u32 cap) {
+    if (osk_dialogue_active() || DR.target || A.camera.mode == OSK_CAMERA_FREE) return 0;
+    f32 fwd[3], eye[3];
+    osk_camera_basis(&A.camera, fwd, NULL, NULL);
+    memcpy(eye, A.player.pos, sizeof eye);
+    eye[2] += osk_player_eye_height(&A.player);
+    OskActorPick pk;
+    OskActorState as;
+    const u32 ref = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk);
+    if (!ref || !osk_actors_get(ref, &as) || as.dead || as.combat) return 0;
+    OskQuestSys *qs = osk_quest_app_sys();
+    const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
+    if (!name[0]) return 0;
+    snprintf(out, cap, "~ Talk\n%s", name);
+    return 1;
+}
+
 /* ------------------------------------------------------------------ items (I1, engine/inventory)
  * items_init(): item tables, the starting inventory (G1's iron set, equipped), world hooks (pickable refs are
  * ref-state candidates; taken refs report disabled through app_ref_state), quest item hooks (AddItem / RemoveItem /
@@ -3192,7 +3241,8 @@ static struct {
     int ok;
     OskWorldItemTarget target;
     u32 corpse_ref, corpse_npc;
-    char prompt[64], notice[64];
+    char prompt[96], notice[64];
+    u32 use_req;
     f32 notice_t;
     u32 equip_rev, witems_rev;
     OskAppLootRequest req;
@@ -3417,8 +3467,26 @@ void osk_app_items_autoloot(int on) {
     OSK_LOGI("items: autoloot capture script %s", on ? "on" : "off");
 }
 
+enum { USE_BED = 1, USE_BENCH };
+static u8 use_kind(u32 base) {
+    OskRecFurn f;
+    if (!ui_row("UFRN", base, &f, sizeof f)) return 0;
+    return f.sleep ? USE_BED : USE_BENCH;
+}
+/* Somebody else's: its own owner, or the owner of the cell it is in. */
+static int is_owned(u32 ref, u32 cell) {
+    OskRecOwn o;
+    if (!ui_row("UOWN", ref, &o, sizeof o) && !ui_row("UOWN", cell, &o, sizeof o)) return 0;
+    if (o.owner == 7u) return 0; /* the player */
+    OskQuestSys *qs = osk_quest_app_sys();
+    return !(qs && osk_quest_in_faction(qs, 0x14u, o.owner));
+}
+
 static void items_init(void) {
     memset(&IT, 0, sizeof IT);
+    const char *const warm[] = {"UFRN", "UOWN", "ULCK", "UNAM", "STRU"}; /* read now, not in a frame */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(warm); i++) ui_tab(warm[i]);
+    osk_witems_set_use_fn(use_kind);
     osk_items_init();
     osk_witems_reset();
     osk_inv_player_reset();
@@ -3476,6 +3544,8 @@ static void items_target(const OskFrameView *v) {
     OskRayHit hit;
     f32 occluder = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit) ? hit.distance : 1e9f;
     osk_witems_pick(eye, fwd, reach, occluder, &IT.target);
+    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER)
+        IT.target.owned = (u8)is_owned(IT.target.ref, IT.target.cell);
     OskActorPick pk;
     u32 ref = osk_actors_pick(eye, fwd, reach, OSK_ACTOR_PICK_DEAD, &pk);
     if (ref && osk_actors_is_dead(ref) && pk.dist <= occluder + 16.f &&
@@ -3492,6 +3562,7 @@ static void items_target(const OskFrameView *v) {
 static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
     out[0] = 0;
     if (t->type == OSK_WTARGET_CONTAINER) osk_items_container_info(t->base, out, cap, NULL);
+    else if (t->type == OSK_WTARGET_USE) form_name(t->base, out, cap);
     else if (t->type == OSK_WTARGET_CORPSE) {
         if (!osk_items_npc_name(t->base, out, cap)) snprintf(out, cap, "Body");
     } else {
@@ -3499,7 +3570,7 @@ static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
         osk_items_get(t->base, &it);
         snprintf(out, cap, "%s", it.name);
     }
-    if (!out[0]) snprintf(out, cap, t->type == OSK_WTARGET_CONTAINER ? "Container" : "Item");
+    if (!out[0]) snprintf(out, cap, t->type == OSK_WTARGET_CONTAINER ? "Container" : t->type == OSK_WTARGET_USE ? "Bed" : "Item");
     items_sanitize(out);
 }
 
@@ -3526,6 +3597,10 @@ static void items_activate(void) {
     }
     /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
     if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
+    if (t->type == OSK_WTARGET_USE) {
+        IT.use_req = t->base;
+        return;
+    }
     memset(&IT.req, 0, sizeof IT.req);
     IT.req.ref = t->ref;
     IT.req.base = t->base;
@@ -3536,6 +3611,22 @@ static void items_activate(void) {
     IT.have_req = 1;
     OSK_LOGI("items: %s %s (ref %08x base %08x)", t->type == OSK_WTARGET_CORPSE ? "search" : "open", name,
              (unsigned)t->ref, (unsigned)t->base);
+}
+
+int osk_app_take_use_request(u32 *base) {
+    *base = IT.use_req;
+    IT.use_req = 0;
+    return *base != 0;
+}
+void osk_app_hour_passes(int sleeping, int first, int last) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const double now = (double)A.env.day + A.env.hour / 24.0;
+    if (sleeping && first && qs) osk_quest_sleep_event(qs, 1, (f32)now, (f32)(now + 1.0 / 24.0));
+    if (A.env_ok) osk_env_set_time(&A.env, (f32)fmod(A.env.hour + 1.0, 24.0), A.env.day + (A.env.hour + 1.0 >= 24.0));
+    f32 d[3] = {0.f, 0.f, 0.f};
+    osk_inv_effects_tick(3600.f / 20.f, d); /* what lasts minutes is over (the timescale is 20) */
+    if (CB.ok && !CB.pc.dead) memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
+    if (sleeping && last && qs) osk_quest_sleep_event(qs, 0, 0.f, 0.f);
 }
 
 int osk_app_take_loot_request(OskAppLootRequest *out) {
@@ -3729,10 +3820,14 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (t->type != OSK_WTARGET_NONE) {
         char name[48];
         items_target_name(t, name, sizeof name);
-        const char *verb = t->type == OSK_WTARGET_CONTAINER ? "Open" : t->type == OSK_WTARGET_CORPSE ? "Search"
-                           : t->owned ? "Steal" : "Take";
-        if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~ %s %.40s (%d)", verb, name, (int)t->count);
-        else snprintf(IT.prompt, sizeof IT.prompt, "~ %s %.47s", verb, name);
+        char lock[24] = "";
+        const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
+        const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? "Open" : t->type == OSK_WTARGET_CORPSE ? "Search"
+                           : t->type == OSK_WTARGET_USE ? (t->kind == USE_BED ? "Sleep" : "Use")  : t->owned ? "Steal" : "Take";
+        const char *crime = t->owned && t->type != OSK_WTARGET_CONTAINER ? "!" : "";
+        if (lv) lock_line(lv, lock, sizeof lock);
+        if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.40s (%d)", crime, verb, name, (int)t->count);
+        else snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.47s%s", crime, verb, name, lock);
     } else if (IT.notice_t > 0.f) {
         snprintf(IT.prompt, sizeof IT.prompt, "%s", IT.notice);
     } else if (use) {

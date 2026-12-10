@@ -735,7 +735,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     }
     /* ---- crosshair */
     if (in->crosshair && !in->dead) spr_full(o, sprite(in->prompt && in->prompt[0] == '~' ? "crosshair_target" : "crosshair"), 1.f);
-    /* ---- activation prompt "~ Verb Name" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the
+    /* ---- activation prompt "~ Verb Name" or "~ Verb\nName\nmore" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the
      * verb then the name; RolloverButton_tf (a 100 stage-px box, right-aligned button art) goes to
      * RolloverText._x + getLineMetrics(0).x - 103, i.e. its right edge 5 stage px left of the first line. */
     if (in->prompt && !in->dead) {
@@ -744,15 +744,22 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         if (p[0] == '~' && ra && aa) {
             p++;
             while (*p == ' ') p++;
+            u32 verb_col = 0xFFFFFFFFu;
+            if (*p == '!') verb_col = 0xFF0000FFu, p++; /* a crime */
             char verb[32];
             int n = 0;
-            while (*p && *p != ' ' && n < (int)sizeof verb - 1) verb[n++] = *p++;
+            const char end = strchr(p, '\n') ? '\n' : ' ';
+            while (*p && *p != end && n < (int)sizeof verb - 1) verb[n++] = *p++;
             verb[n] = 0;
-            while (*p == ' ') p++;
+            while (*p == ' ' || *p == '\n') p++;
             TextStyle ts = anchor_style(ra, MEDIUM, 0.f);
             f32 line_h = ts.f ? ts.f->line_height : ra->aux[2] * 1.2f;
-            f32 x1 = line_box(o, &ts, ra->x, ra->y, ra->aux[0], 2, 0xFFFFFFFFu, verb, (u32)strlen(verb));
-            if (*p) line_box(o, &ts, ra->x, ra->y + line_h, ra->aux[0], 2, 0xFFFFFFFFu, p, (u32)strlen(p));
+            f32 x1 = line_box(o, &ts, ra->x, ra->y, ra->aux[0], 2, verb_col, verb, (u32)strlen(verb));
+            for (f32 ly = ra->y + line_h; *p; ly += line_h) {
+                const u32 len = (u32)strcspn(p, "\n");
+                line_box(o, &ts, ra->x, ly, ra->aux[0], 2, 0xFFFFFFFFu, p, len);
+                p += len + (p[len] == '\n');
+            }
             /* PS-style glyph: the PS3 button art the original ships for the cross (activate) button */
             const OskHudSprite *b = sprite("btn_PS3_A");
             if (b) {

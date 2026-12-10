@@ -242,8 +242,12 @@ int main(int argc, char **argv) {
     const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
                            tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
 
-    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG"));
+    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN"));
     RecordData d;
+    std::map<u32, int> benches; // the keywords recipes are made at
+    for (const Record &r : lo.records())
+        if (r.type == tag("COBJ") && lo.winner(r.form_id) == &r && !r.deleted() && lo.read(r, d))
+            if (const Subrecord *s = d.find(tag("BNAM")); s && s->size >= 4) benches[form(r, rd32(s->data))]++;
     for (const Record &r : lo.records()) {
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         const u32 t = r.type;
@@ -254,8 +258,15 @@ int main(int argc, char **argv) {
             if (const Subrecord *s = d.find(tag("MDOB")); s && s->size >= 4) /* the STAT a spell is shown by */
                 add_model(form(r, rd32(s->data)), stat_model(r, s));
         }
-        if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG")) continue;
+        if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG") && t != tag("CELL") && t != tag("WRLD") &&
+            t != tag("DOOR") && t != tag("FURN") && t != tag("FACT") && t != tag("REFR")) continue;
         if (!lo.read(r, d)) continue;
+        if (t == tag("REFR") || t == tag("CELL")) {
+            if (const Subrecord *s = d.find(tag("XOWN")); s && s->size >= 4) own.add(r.form_id, OskRecOwn{form(r, rd32(s->data))});
+            if (const Subrecord *s = t == tag("REFR") ? d.find(tag("XLOC")) : nullptr; s && s->size >= 8)
+                lock.add(r.form_id, OskRecLock{s->data[0], form(r, rd32(s->data + 4))});
+            if (t == tag("REFR")) continue;
+        }
         if (t == tag("MGEF")) {
             OskRecMgtx x{};
             x.desc = text(r, d.find(tag("DNAM")));
@@ -344,6 +355,30 @@ int main(int argc, char **argv) {
             }
             x.conds = conds(lscr, r, d);
             lscr.add(r.form_id, x);
+        } else if (t == tag("CELL") || t == tag("WRLD") || t == tag("DOOR") || t == tag("FURN")) {
+            OskRecUnam x{text(r, d.find(tag("FULL")))};
+            if (x.name) unam.add(r.form_id, x);
+            if (t != tag("FURN")) continue;
+            OskRecFurn f{};
+            if (const Subrecord *s = d.find(tag("WBDT")); s && s->size >= 2) f.bench = s->data[0], f.skill = s->data[1];
+            for (const Subrecord &s : d.subs())
+                if (s.type == tag("FNPR") && s.size >= 2 && s.data[0] == 2) f.sleep = 1; // people lie in it
+            if (const Subrecord *s = d.find(tag("KWDA")))
+                for (u32 k = 0; k + 4 <= s->size; k += 4) {
+                    u32 kw = form(r, rd32(s->data + k));
+                    if (benches.count(kw)) f.keyword = kw;
+                }
+            if (f.bench || f.sleep || f.keyword) furn.add(r.form_id, f);
+        } else if (t == tag("FACT")) {
+            OskRecVend x{};
+            if (const Subrecord *s = d.find(tag("VENC")); s && s->size >= 4) x.chest = form(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("VEND")); s && s->size >= 4) x.list = form(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("VENV")); s && s->size >= 12) {
+                x.from = (u16)(s->data[0] | s->data[1] << 8), x.to = (u16)(s->data[2] | s->data[3] << 8);
+                x.only_stolen = s->data[8], x.not_list = s->data[9];
+            }
+            const Subrecord *s = d.find(tag("DATA"));
+            if (s && s->size >= 4 && (rd32(s->data) & 0x4000)) vend.add(r.form_id, x);
         } else {
             OskRecMesg x{};
             x.title = text(r, d.find(tag("FULL")));
@@ -359,7 +394,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &invm}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &invm}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());

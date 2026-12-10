@@ -182,11 +182,12 @@ const struct OskHudList *osk_app_hud(void);
 typedef struct OskAppCombatInfo {
     f32 av[3], av_max[3];      /* player health, magicka, stamina */
     u32 action;                /* OskBodyAction */
-    u32 weapon_drawn, dead;
+    u32 weapon_drawn, dead, in_combat;
     u32 npc_hits, kills, hits_taken, combatants;
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
+void osk_app_message(const char *text); /* a line at the HUD's top left */
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
@@ -203,6 +204,10 @@ typedef struct OskAppLootRequest {
     f32 auto_close_s;          /* > 0: autoloot capture script (take all + close after that many seconds) */
 } OskAppLootRequest;
 int osk_app_take_loot_request(OskAppLootRequest *out);
+/* A bed or a workbench used: 1 once, with its furniture form (records 'UFRN'). */
+int osk_app_take_use_request(u32 *base);
+/* An hour goes by at once (the sleep / wait menu): the clock, the player's bars, effects. first / last: of the stay. */
+void osk_app_hour_passes(int sleeping, int first, int last);
 /* The transfer screen moved an item from a container/corpse into the player inventory: fires the quest 'AIPL'
  * story event (acquire type 1 steal / 0 container) and logs it. */
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen);
@@ -210,7 +215,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen);
 void osk_app_items_autoloot(int on);
 typedef struct OskAppItemInfo {
     u32 target_type, target_ref, target_base; /* OSK_WTARGET_* under the crosshair */
-    char prompt[64];
+    char prompt[96];
     u32 frame_us, max_frame_us; /* items_frame cost (platform clock) */
     u32 pick_us, last_activate_us;
     u32 activations;
