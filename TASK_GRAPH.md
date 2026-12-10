@@ -10,6 +10,9 @@ HW (needs real Vita), INTEG (ready for integration), OPT (ready for optimisation
   stutters -> change the default in `engine/app/app.c` fill_light_sets (no light_sets.txt = on), build, upload, tell
   the user. Fail -> fix 2 first (fold lamp light of small props into uDraw[OSK_D_AMB] so lit props batch), retest;
   then `pl1_spec.txt` (one-light shaders, already built).
+- **Inn lighting comparison** (user, 2026-12-10): riverwood_interior route twice, 16 lights all per vertex
+  (`light_sets.txt` 2) and all per pixel (`light_sets.txt` 3), same build and settings. Give side-by-side pictures of
+  matching frames (fire on the walls) and frame time / hitches of both. Looks only: no default changes because of it.
 - Measure the inn again from a pose without a character in front of the camera.
 
 Converted data lives OUTSIDE the repo: `/Users/jwalr/OpenSK-Vita-data/` (paks, logs, captures).
