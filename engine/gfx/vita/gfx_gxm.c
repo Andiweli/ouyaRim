@@ -637,7 +637,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         g_gfx.fast_frag = diag_toggle("fast_frag.txt", "OSK_FAST_FRAG", 1, &ff2, &fe2);
         g_gfx.pl1_spec = diag_toggle("pl1_spec.txt", "OSK_PL1_SPEC", 0, NULL, NULL);
         g_gfx.foliage_nosoft = diag_toggle("foliage_nosoft.txt", "OSK_FOLIAGE_NOSOFT", 0, NULL, NULL);
-        g_gfx.effect_fast = diag_toggle("effect_fast.txt", "OSK_EFFECT_FAST", 0, NULL, NULL); /* T-EFFECT2 */
+        g_gfx.effect_fast = diag_toggle("effect_fast.txt", "OSK_EFFECT_FAST", 1, NULL, NULL); /* T-EFFECT2: hw29, -3.3 ms at waterfalls, same picture */
         GFX_LOGI("T-EFFECT2: effect_fast %s", g_gfx.effect_fast ? "ON" : "off");
         int sd_seen = 0; /* default 1500 u (HARDWARE hw9 + hw10 A/B, with actor_far_cull: dropped vsyncs in Whiterun 65 -> 29) */
         g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 1500.0f, &sd_seen);
@@ -773,6 +773,8 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx.blk_fresh = diag_file_num("gfx_blk_fresh.txt", 1, &fb) != 0;
             int ff = 0;
             extern int g_gfx_mip_nearest;
+            extern int g_gfx_tex_sharp;
+            g_gfx_tex_sharp = diag_toggle("tex_sharp.txt", "OSK_TEX_SHARP", 0, NULL, NULL);
             g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 0, &ff) != 0; /* A/B: no trilinear */
             if (g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest ON (nearest mip, no trilinear)");
             ff = 0;

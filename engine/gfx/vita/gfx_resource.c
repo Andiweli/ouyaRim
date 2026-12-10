@@ -1026,7 +1026,11 @@ static SceGxmTextureFormat gxm_format(u32 fmt) {
 }
 
 int g_gfx_mip_nearest; /* tex_mip_nearest.txt: nearest mip instead of trilinear (A/B: trilinear = 2 bilinear fetches) */
+/* tex_sharp.txt: mips picked N/8 of a level sharper (0-31). The real game samples the ground anisotropically, which GXM
+ * cannot; a small bias gets part of the crispness of grazing surfaces back, for more texture cache misses. */
+int g_gfx_tex_sharp;
 static void tex_sampling(SceGxmTexture *t, u32 mips) {
+    if (mips > 1 && g_gfx_tex_sharp) sceGxmTextureSetLodBias(t, g_gfx_tex_sharp < 31 ? 31u - (u32)g_gfx_tex_sharp : 0u); /* 31 = no bias */
     sceGxmTextureSetMinFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(t, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMipFilter(t, mips > 1 && !g_gfx_mip_nearest ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
