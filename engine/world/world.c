@@ -113,7 +113,8 @@ typedef struct LodMtx {
     u32 freed; /* W.frame it was freed at */
     u32 used;
 } LodMtx;
-#define LOD_MTX_SPARE 64u
+#define LOD_MTX_SPARE 512u /* a block freed this frame may still be drawn by the render thread: too few spares made the
+                            * game wait for it in mid-frame when many blocks changed at once */
 
 /* T-P4: worldspace indexes stay resident once read (the init world is read at init), and the index of every door
  * destination world is prefetched through osk_stream when a cell with that door becomes ready. A world change
@@ -1332,6 +1333,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         for (u32 i = 0; i < ncand && W.cell_inflight < W.cfg.max_cell_requests; i++) request_detail(cand[i], candp[i]);
 
         /* unload outside the keep regions (hysteresis) unless still wanted by the prediction */
+        u32 unloaded = 0;
         for (u32 i = 0; i < W.max_cells; i++) {
             CellSlot *s = &W.cells[i];
             if (!s->used) continue;
@@ -1342,7 +1344,11 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
              * 43-59 visible terrain requests stalled, the L4 terrain LOD drawn through the loaded cells = the dark
              * flat ground patches). A released cell stays resident in the residency LRU, so returning is still free. */
             int keep_t = keep_d || in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
-            if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) unload_detail(i);
+            if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) {
+                /* one ready cell per update: a step over a cell edge drops a row of them, 2-4 ms each */
+                if (s->cstate == C_READY && unloaded++) continue;
+                unload_detail(i);
+            }
             if (!keep_t && s->terrain) {
                 osk_res_release(s->terrain);
                 s->terrain = 0;

@@ -373,9 +373,10 @@ int main() {
     {
         u32 unloads = osk_world_stats()->cell_unloads, loads = osk_world_stats()->cell_loads;
         float p2[3] = {6.0f * OSK_CELL_SIZE - 50.f, 5.5f * OSK_CELL_SIZE, 300.f};
-        settle(p2, 0.f);
-        u32 unl_after_first = osk_world_stats()->cell_unloads, loads_first = osk_world_stats()->cell_loads;
         const float zero[3] = {0, 0, 0};
+        settle(p2, 0.f);
+        for (int i = 0; i < 64; i++) frame(p2, zero, 0.f); // ready cells unload one per update
+        u32 unl_after_first = osk_world_stats()->cell_unloads, loads_first = osk_world_stats()->cell_loads;
         for (int i = 0; i < 120; i++) {
             p2[0] = 6.0f * OSK_CELL_SIZE + ((i & 1) ? 60.f : -60.f);
             frame(p2, zero, 0.f);

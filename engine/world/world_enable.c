@@ -182,8 +182,58 @@ static const OskCellEnableParent *find_ep(const EnableCell *ec, u32 ref_index) {
     return lo < ec->ep_count && ec->ep[lo].ref_index == ref_index ? &ec->ep[lo] : NULL;
 }
 
+/* Parents outside their child's cell, located once per evaluation with a single pass over the ready cells' refs. (Each
+ * child looked its parent up by itself, over every ref of every cell: in the middle of Whiterun that was most of a
+ * 9-13 ms frame each time a cell came or went.) */
+#define WE_PARENTS 256u /* power of two; kept at most 3/4 full, the rest are looked up one by one */
+static struct {
+    u32 n;
+    struct { u32 form; u32 ci, ri; } e[WE_PARENTS]; /* form 0 = free; ci 0xFFFFFFFF = not in a ready cell */
+} EP;
+static u32 parent_slot(u32 form) {
+    u32 h = (form * 0x9E3779B1u) >> 24;
+    while (EP.e[h].form && EP.e[h].form != form) h = (h + 1u) & (WE_PARENTS - 1u);
+    return h;
+}
+static void parents_locate(void) {
+    if (EP.n) memset(&EP, 0, sizeof EP);
+    for (u32 ci = 0; ci < E.max_cells; ci++) {
+        const EnableCell *ec = &E.cells[ci];
+        if (!ec->cell || !ec->mask) continue;
+        for (u32 k = 0; k < ec->ep_count; k++) {
+            const u32 f = ec->ep[k].parent_form_id;
+            if (ec->ep[k].parent_ref_index < ec->cell->ref_count || !f || EP.n >= WE_PARENTS * 3u / 4u) continue;
+            const u32 h = parent_slot(f);
+            if (EP.e[h].form) continue;
+            EP.e[h].form = f;
+            EP.e[h].ci = 0xFFFFFFFFu;
+            EP.n++;
+        }
+    }
+    if (!EP.n) return;
+    for (u32 ci = 0; ci < E.max_cells; ci++) {
+        const EnableCell *ec = &E.cells[ci];
+        if (!ec->cell) continue;
+        const OskCellRef *r = ec->cell->refs;
+        for (u32 i = 0, n = ec->cell->ref_count; i < n; i++) {
+            if (!r[i].form_id) continue;
+            const u32 h = parent_slot(r[i].form_id);
+            if (!EP.e[h].form || EP.e[h].ci != 0xFFFFFFFFu) continue;
+            EP.e[h].ci = ci;
+            EP.e[h].ri = i;
+        }
+    }
+}
+
 /* Locates a ref by form id among the ready cells. */
 static int find_ref(u32 form, u32 *cell_idx, u32 *ref_idx) {
+    const u32 h = form ? parent_slot(form) : 0;
+    if (form && EP.e[h].form) {
+        if (EP.e[h].ci == 0xFFFFFFFFu) return 0;
+        *cell_idx = EP.e[h].ci;
+        *ref_idx = EP.e[h].ri;
+        return 1;
+    }
     for (u32 ci = 0; ci < E.max_cells; ci++) {
         const EnableCell *ec = &E.cells[ci];
         if (!ec->cell) continue;
@@ -244,6 +294,7 @@ void we_update(u32 frame) {
     E.last_eval = frame;
     E.eval_count++;
     E.hidden_total = 0;
+    parents_locate();
     for (u32 ci = 0; ci < E.max_cells; ci++) {
         EnableCell *ec = &E.cells[ci];
         if (!ec->cell || !ec->mask) continue;
