@@ -327,9 +327,9 @@ static void scol_acquire(u64 key) {
     SColMesh *m = scol_find(key, 1);
     if (!m) return; /* table full: this mesh simply has no collision (logged by stats) */
     m->refs++;
-    if (m->state == SC_IDLE) {
-        m->state = osk_assets_find(osk_collision_key(key), NULL) ? SC_WAIT : SC_NONE;
-        SC.waiting += m->state == SC_WAIT;
+    if (m->state == SC_IDLE) { /* scol_pump looks the key up: a city cell has hundreds of meshes, all in one frame here */
+        m->state = SC_WAIT;
+        SC.waiting++;
     }
 }
 
@@ -355,10 +355,17 @@ static int scol_evict_one(void) {
     return 1;
 }
 
+static int scol_hurry(void); /* behind a loading screen: no slicing */
+#define SCOL_PUMP_US 500u /* pak lookups and evictions, per frame in play */
 static void scol_pump(void) {
+    static u32 cursor;
     if (!SC.waiting) return;
-    for (u32 i = 0; i < SCOL_TABLE && SC.inflight < SCOL_MAX_INFLIGHT; i++) {
+    const u64 t_end = scol_hurry() ? 0 : osk_time_us() + SCOL_PUMP_US;
+    for (u32 k = 0; k < SCOL_TABLE && SC.waiting && SC.inflight < SCOL_MAX_INFLIGHT; k++) {
+        const u32 i = cursor;
         SColMesh *m = &SC.mesh[i];
+        if (m->state == SC_WAIT && t_end && osk_time_us() >= t_end) return;
+        cursor = (cursor + 1u) & (SCOL_TABLE - 1u);
         if (m->state != SC_WAIT) continue;
         if (!m->refs) { /* nobody wants it any more */
             m->state = SC_IDLE;
@@ -370,10 +377,16 @@ static void scol_pump(void) {
         if (!e || e->type != OSK_ASSET_COLLISION || e->size < sizeof(OskColShape)) {
             m->state = SC_NONE;
             SC.waiting--;
+            SC.dirty = 1; /* a cell may have waited for this one only */
             continue;
         }
         u8 *buf;
-        while (!(buf = (u8 *)osk_heap_alloc(SC.heap, e->size, 16)) && scol_evict_one()) {}
+        while (!(buf = (u8 *)osk_heap_alloc(SC.heap, e->size, 16)) && scol_evict_one()) {
+            if (t_end && osk_time_us() >= t_end) { /* go on evicting next frame */
+                cursor = i;
+                return;
+            }
+        }
         if (!buf) {
             SC.budget_stalls++;
             return; /* budget exhausted by referenced payloads: retry when something is released */
@@ -489,8 +502,8 @@ static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
 }
 
 #define SCOL_SLICE_US 1500u
-static int scol_hurry(void); /* behind a loading screen: no slicing */
 static void scol_update(const f32 pos[3]) {
+    const u64 t0 = osk_time_us();
     int interior = osk_world_mode() == 2;
     s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
     int changed = 0;
@@ -506,7 +519,9 @@ static void scol_update(const f32 pos[3]) {
             scol_cell_deactivate(cc);
         }
     }
+    const u64 t1 = osk_time_us();
     scol_pump();
+    const u64 t2 = osk_time_us();
     if (SC.dirty || changed) {
         SC.dirty = 0;
         const u64 t_end = scol_hurry() ? 0 : osk_time_us() + SCOL_SLICE_US;
@@ -519,6 +534,9 @@ static void scol_update(const f32 pos[3]) {
             }
         }
     }
+    if (!scol_hurry() && osk_time_us() - t0 > 5000u)
+        OSK_LOGW("app: static collision took %u us (cells in/out %u, payloads %u, instances %u)", (unsigned)(osk_time_us() - t0),
+                 (unsigned)(t1 - t0), (unsigned)(t2 - t1), (unsigned)(osk_time_us() - t2));
 }
 
 static u32 scol_pending_cells(void) {
