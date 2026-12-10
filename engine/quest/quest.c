@@ -374,6 +374,8 @@ int osk_q_ref_loaded(const OskQuestSys *qs, u32 form) {
     return gx >= px - r && gx <= px + r && gy >= py - r && gy <= py + r;
 }
 
+int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction) { return osk_q_faction_rank(qs, actor, faction) >= 0; }
+
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
     const RefState *r = ref ? osk_q_ref((OskQuestSys *)qs, ref, 0) : NULL;
     if (level) *level = r ? r->lock_level : 0;

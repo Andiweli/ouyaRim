@@ -70,9 +70,8 @@ static void show(void) {
     B.sel = 0;
 }
 static void box_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
-    (void)argc;
-    (void)argv;
-    if (!strcmp(n, "buttonPress")) B.press = (int)swf_tonum(W.p, id);
+    (void)id;
+    if (!strcmp(n, "buttonPress") && argc > 0) B.press = (int)swf_tonum(W.p, argv[0]);
 }
 static int box_buttons(u32 pressed) {
     const int n = (int)B.q[0].n, at = B.sel;

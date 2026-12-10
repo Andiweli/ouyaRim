@@ -45,4 +45,31 @@ typedef struct OskRecMesg { /* 'MESG' */
     OskRecList buttons;     /* entry = 1 u32: STRU */
 } OskRecMesg;               /* 20 B */
 
+typedef struct OskRecUnam { /* 'UNAM': the names of cells, worlds, doors and furniture, for the HUD's prompts */
+    OskRecStr name;
+} OskRecUnam;
+
+enum { OSK_BENCH_NONE, OSK_BENCH_FORGE, OSK_BENCH_SMELTER, OSK_BENCH_ENCHANT, OSK_BENCH_ENCHANT2, OSK_BENCH_ALCHEMY, OSK_BENCH_ALCHEMY2, OSK_BENCH_ARMOR };
+typedef struct OskRecFurn { /* 'UFRN' */
+    u32 keyword;            /* the KYWD of a workbench's recipes */
+    u8 bench, skill;        /* OSK_BENCH_*, actor value */
+    u8 sleep, pad;
+} OskRecFurn;
+
+typedef struct OskRecVend { /* 'VEND', key = a FACT whose members trade */
+    u32 chest;              /* REFR of the merchant's container */
+    u32 list;               /* FLST of keywords: what they deal in */
+    u16 from, to;           /* hours */
+    u8 only_stolen, not_list, pad[2];
+} OskRecVend;               /* 16 B */
+
+typedef struct OskRecLock { /* 'ULCK', key = a locked REFR */
+    u32 level;              /* 1 novice, 25, 50, 75, 100; 255 = only with the key */
+    u32 key;                /* KEYM, 0 none */
+} OskRecLock;
+
+typedef struct OskRecOwn { /* 'UOWN', key = REFR (a thing or a container) or CELL (what is in it) */
+    u32 owner;              /* NPC_ or FACT */
+} OskRecOwn;
+
 #endif

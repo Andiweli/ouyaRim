@@ -66,6 +66,7 @@
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
 #include "ui/ui.h"
+#include "ui/ui_data.h"
 #include "ui/ui_swf.h"
 #include "world/world.h"
 
@@ -425,6 +426,13 @@ static void ui_item_acquired(void *u, u32 form, s32 count, u32 ref, int stolen) 
     osk_app_item_acquired(form, count, ref, stolen);
 }
 
+static void use_furniture(u32 base) {
+    OskRecFurn f;
+    if (!ui_row("UFRN", base, &f, sizeof f) || !f.sleep) return;
+    if (osk_app_combat_info()->in_combat) osk_app_message("You cannot sleep when enemies are nearby.");
+    else osk_ui_open_wait(1), osk_app_pause(1);
+}
+
 static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     switch (ev.action) {
     case OSK_UI_ACT_RESUME: osk_app_pause(0); break;
@@ -459,6 +467,7 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         do_save(ev.slot, c);
         if (!osk_ui_active()) osk_app_pause(0);
         break;
+    case OSK_UI_ACT_WAIT_HOUR: osk_app_hour_passes(ev.slot & OSK_UI_HOUR_ASLEEP, ev.slot & OSK_UI_HOUR_FIRST, ev.slot & OSK_UI_HOUR_LAST); break;
     case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
     case OSK_UI_ACT_EXIT: sceKernelExitProcess(0); break;
     case OSK_UI_ACT_OPTIONS_CHANGED:
@@ -1317,6 +1326,11 @@ int main(void) {
                 osk_app_pause(1);
                 in.pressed &= ~(u32)OSK_BTN_SQUARE;
                 in.buttons &= ~(u32)OSK_BTN_SQUARE;
+            } else if (shortcut == OSK_MENU_SHORTCUT_WAIT) {
+                if (osk_app_combat_info()->in_combat) osk_app_message("You cannot wait when enemies are nearby.");
+                else osk_ui_open_wait(0), osk_app_pause(1);
+                in.pressed &= ~(u32)OSK_BTN_TRIANGLE;
+                in.buttons &= ~(u32)OSK_BTN_TRIANGLE;
             } else if (shortcut == OSK_MENU_SHORTCUT_CAMERA) {
                 free_cam = !free_cam;
                 osk_app_set_free_camera(free_cam);
@@ -1377,6 +1391,8 @@ int main(void) {
         if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
+        u32 furn;
+        if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
         ui_context(&ctx, F);
         if (!osk_app_is_paused()) {
             osk_ui_map_update(F->player_pos, ctx.world_form, (int)F->interior);

@@ -9,6 +9,7 @@ OskMenuShortcut osk_menu_input(OskMenuInput *s, const OskInput *in, f32 dt, int 
         if (in->buttons & OSK_BTN_START) s->used = 1;
         if (!s->used) {
             if (in->buttons & OSK_BTN_SQUARE) out = OSK_MENU_SHORTCUT_MAGIC;
+            else if (in->buttons & OSK_BTN_TRIANGLE) out = OSK_MENU_SHORTCUT_WAIT;
             else if (in->buttons & OSK_BTN_L) out = OSK_MENU_SHORTCUT_CAMERA;
             else {
                 if (dt > 0.f) s->hold += dt;

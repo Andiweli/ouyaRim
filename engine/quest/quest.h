@@ -275,6 +275,7 @@ void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]);
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
 /* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
+int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
 void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked);

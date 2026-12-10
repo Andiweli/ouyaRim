@@ -95,6 +95,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     Step &st = g_step[g_at];
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
+        else if (st.open == "wait") osk_ui_open_wait(0);
         else if (st.open == "box") {
             static const char *const b[] = {"Move It", "Leave It", "Remove It"};
             osk_ui_box_enable(1);

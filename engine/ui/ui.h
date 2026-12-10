@@ -41,6 +41,7 @@ typedef enum OskUiScreen {
     OSK_UI_SKILLS,     /* T-SKILLS: skill levels + progress meters, character level + level progress */
     OSK_UI_TALK,       /* conversation: over the running game, osk_ui_swf_overlay */
     OSK_UI_MAGIC,      /* spells, shouts, powers, active effects (Skyrim's movie; without it OSK_UI_ACT_MAGIC) */
+    OSK_UI_WAIT,       /* sleep or wait some hours (osk_ui_open_wait) */
     OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
@@ -56,6 +57,7 @@ typedef enum OskUiAction {
     OSK_UI_ACT_OPTIONS_CHANGED, /* osk_ui_settings() changed: apply */
     OSK_UI_ACT_RACE_MENU,       /* T-CHARGEN: Settings > Character: open the race menu (the app closes this UI) */
     OSK_UI_ACT_MAGIC,          /* tween -> existing app magic menu */
+    OSK_UI_ACT_WAIT_HOUR,      /* an hour goes by; slot = OSK_UI_HOUR_* */
     OSK_UI_ACT_EXIT            /* leave the application */
 } OskUiAction;
 
@@ -202,6 +204,8 @@ typedef struct OskUiItemListener {
     void *user;
 } OskUiItemListener;
 void osk_ui_set_item_listener(const OskUiItemListener *l);
+enum { OSK_UI_HOUR_ASLEEP = 1, OSK_UI_HOUR_FIRST = 2, OSK_UI_HOUR_LAST = 4 };
+void osk_ui_open_wait(int sleep);
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). NULL = no hook. */

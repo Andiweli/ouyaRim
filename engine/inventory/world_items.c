@@ -90,6 +90,9 @@ u32 osk_witems_taken_count(void) { return W.ntaken; }
 u32 osk_witems_revision(void) { return W.revision; }
 
 /* ------------------------------------------------------------------ index */
+static u8 (*s_use_fn)(u32 base);
+void osk_witems_set_use_fn(u8 (*fn)(u32 base)) { s_use_fn = fn; }
+
 int osk_witems_ref_candidate(const OskCellRef *r) {
     if (r->flags & OSK_REFF_MARKER) return 0;
     return osk_items_kind(r->base_form_id) != OSK_ITEM_NONE;
@@ -109,6 +112,7 @@ void osk_witems_cell_event(int ready, const OskWorldCell *c) {
             u8 type = 0, kind = 0;
             if ((r->flags & OSK_REFF_CONTAINER) || osk_items_is_container(r->base_form_id)) type = OSK_WTARGET_CONTAINER;
             else if ((kind = osk_items_kind(r->base_form_id)) != OSK_ITEM_NONE) type = OSK_WTARGET_ITEM;
+            else if (s_use_fn && (kind = s_use_fn(r->base_form_id)) != 0) type = OSK_WTARGET_USE;
             if (!type) continue;
             if (W.nidx >= OSK_WITEMS_INDEX_MAX) { W.st.index_overflow++; continue; }
             IndexEnt *e = &W.idx[W.nidx++];
@@ -176,6 +180,7 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         out->kind = e->kind;
         out->count = 1;
         out->dist = t;
+        out->cell = osk_world_cell(e->cell_id) ? osk_world_cell(e->cell_id)->form_id : 0;
         memcpy(out->pos, e->sphere, sizeof out->pos);
     }
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
