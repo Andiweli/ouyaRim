@@ -739,6 +739,30 @@ static void light_fix_apply(OskCellLight *l, u32 count) {
     }
 }
 
+/* A placed light is a ref like any other: initially disabled, switched by its enable parent or by a script (hearths of
+ * empty houses, siege and festival fires). The lights that can be off get a spare bit of their LIGH flags, so the per-frame
+ * light list looks the state up for those only. */
+#define LIGHT_MAYBE_OFF 0x10u
+
+static u32 light_ref(const OskWorldCell *c, u32 form) { /* refs are sorted by form id */
+    u32 lo = 0, hi = c->ref_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (c->refs[mid].form_id < form) lo = mid + 1; else hi = mid;
+    }
+    return lo < c->ref_count && c->refs[lo].form_id == form ? lo : 0xFFFFFFFFu;
+}
+
+static void light_state_mark(const OskWorldCell *c, OskCellLight *l, u32 count) {
+    for (u32 i = 0; i < count; i++) {
+        u32 r = light_ref(c, l[i].form_id);
+        l[i].color[3] &= (u8)~LIGHT_MAYBE_OFF;
+        if (r != 0xFFFFFFFFu &&
+            (c->refs[r].flags & (OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT | OSK_REFF_PERSISTENT)))
+            l[i].color[3] |= LIGHT_MAYBE_OFF;
+    }
+}
+
 static void fill_info(u32 idx) {
     CellSlot *s = &W.cells[idx];
     OskWorldCell *c = &s->info;
@@ -759,6 +783,7 @@ static void fill_info(u32 idx) {
         c->lights = (const OskCellLight *)(s->payload + h->light_offset);
         c->light_count = h->light_count;
         light_fix_apply((OskCellLight *)(void *)(s->payload + h->light_offset), h->light_count);
+        light_state_mark(c, (OskCellLight *)(void *)(s->payload + h->light_offset), h->light_count);
     }
     if (s->ext) {
         const OskCellExtHeader *x = (const OskCellExtHeader *)s->ext;
@@ -3473,13 +3498,18 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
         const OskWorldCell *c = &s->info;
         for (u32 k = 0; k < c->light_count; k++) {
             const OskCellLight *l = &c->lights[k];
-            if (c->light_ext && (c->light_ext[k].flags & (0x4u | 0x20u))) continue; /* negative / off by default */
+            /* negative / off by default (exterior cells have no ext table: the low byte of the LIGH flags) */
+            if ((l->color[3] | (c->light_ext ? c->light_ext[k].flags : 0)) & (0x4u | 0x20u)) continue;
             if (!(l->radius > 0.f) || l->fade < 0.f) continue;
             f32 dx = l->pos[0] - cam[0], dy = l->pos[1] - cam[1], dz = l->pos[2] - cam[2];
             f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
             if (dist > l->radius + range_pad) continue;
             if (view_proj) { /* a light whose sphere misses the view lights nothing in it */
                 if (!osk_frustum_sphere(&fr, l->pos, l->radius)) continue;
+            }
+            if (l->color[3] & LIGHT_MAYBE_OFF) {
+                u32 r = light_ref(c, l->form_id);
+                if (r != 0xFFFFFFFFu && we_ref_off(i + 1, r)) continue;
             }
             f32 fade = l->fade > 0.f ? l->fade : 1.f;
             /* as the sun and the ambient: the renderer works on the colours as stored */

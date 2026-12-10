@@ -28,6 +28,7 @@ void we_update(u32 frame);
 /* Per cell id: hidden flag per OskCellRef index, NULL when nothing in the cell is hidden. */
 const u8 *we_mask(u32 cell_id);
 u32 we_hidden_count(void);
+int we_ref_off(u32 cell_id, u32 ref_index); /* 1 = the ref is disabled now (its own state, its enable parent or a script) */
 int we_has_state_fn(void); /* Q3: an external ref state source is installed (persistent disabled refs may appear) */
 
 #endif

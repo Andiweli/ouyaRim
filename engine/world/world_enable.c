@@ -314,6 +314,14 @@ const u8 *we_mask(u32 id) {
     return ec->hidden ? ec->mask : NULL;
 }
 
+int we_ref_off(u32 id, u32 ri) {
+    if (!E.init || !id || id > E.max_cells) return 0;
+    const EnableCell *ec = &E.cells[id - 1];
+    if (!ec->cell || ri >= ec->cell->ref_count) return 0;
+    if (ec->cand && ec->cand[ri]) return ec->mask[ri];
+    return (ec->cell->refs[ri].flags & OSK_REFF_DISABLED) != 0;
+}
+
 u32 we_hidden_count(void) { return E.hidden_total; }
 
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index) {
