@@ -571,7 +571,8 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
         return;
     }
     if (c->kind == 3) {
-        swfi_text_draw(p, c->tx, m, mul, add, ds->emit, ds->user, clip);
+        swfi_text_draw(p, c->tx, m, mul, add, ds->emit, ds->user, clip,
+                       p->h[1] >= 2 && c->place && c->place[22] ? c->place + 22 : NULL);
         return;
     }
     float sub[4];
@@ -621,7 +622,7 @@ void swf_draw(P *p, SwfEmit emit, void *user) {
 /* ---- player ------------------------------------------------------------------------------------------------------- */
 SwfPlayer *swf_open(const void *pak, u32 size, SwfExt ext, void *user) {
     const u32 *h = pak;
-    if (size < 128 || h[0] != 0x4657534Fu || h[1] != 1 || h[19] != size) return NULL;
+    if (size < 128 || h[0] != 0x4657534Fu || (h[1] != 1 && h[1] != 2) || h[19] != size) return NULL;
     P *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->pak = pak;

@@ -288,7 +288,8 @@ struct SwfPak {
                 for (int k = 0; k < 4; k++) r.f(p.cx.mul[k]);
                 for (int k = 0; k < 4; k++) r.f(p.cx.add[k] / 255.f);
                 r.u(p.construct.empty() ? 0 : rec(p.construct.data(), p.construct.size())), r.u((u32)p.construct.size()), r.u(p.blend);
-                if (p.blend > 1 || !p.filters.empty()) printf("  clip %s in %u: blend %u filters %zu\n", p.name.c_str(), id, p.blend, p.filters.size());
+                r.u(p.shadow), r.f(p.shadow_x), r.f(p.shadow_y), r.f(p.shadow_blur), r.f(p.shadow_strength);
+                if (p.blend > 1) printf("  clip %s in %u: blend %u\n", p.name.c_str(), id, p.blend);
                 pl.push_back(rec(r.w.data(), r.w.size() * 4));
             }
             for (auto &a : mv.actions)
@@ -539,7 +540,7 @@ struct SwfPak {
             tr.u(str(kv.first)), tr.u(str(u8s));
         }
         Words h;
-        h.u(0x4657534Fu), h.u(1);
+        h.u(0x4657534Fu), h.u(2);
         h.f((mv->stage.xmax - mv->stage.xmin) / 20.f), h.f((mv->stage.ymax - mv->stage.ymin) / 20.f), h.f(mv->fps);
         h.u((u32)chars.size()), h.u(raw(cw.w.data(), cw.w.size() * 4));
         h.u((u32)ex.w.size() / 2), h.u(raw(ex.w.data(), ex.w.size() * 4));

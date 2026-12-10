@@ -239,7 +239,8 @@ void swfi_text_set(P *p, Clip *c, const char *s, int html);
 int swfi_text_get_prop(P *p, Clip *c, Str *k, Val *out);
 int swfi_text_set_prop(P *p, Clip *c, Str *k, Val v);
 void swfi_text_layout(P *p, Text *t);
-void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float *add, SwfEmit emit, void *user, const float *clip);
+void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float *add, SwfEmit emit, void *user, const float *clip,
+                    const u32 *shadow /* {rgba, dx, dy, blur, strength} or NULL */);
 void swfi_text_lib(P *p);
 const char *swfi_translate(P *p, const char *s);
 

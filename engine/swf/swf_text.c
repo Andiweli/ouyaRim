@@ -358,7 +358,8 @@ void swfi_text_layout(P *p, Text *t) {
         t->y1 = t->y0 + t->th + 4.f;
 }
 
-void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float *add, SwfEmit emit, void *user, const float *clip) {
+void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float *add, SwfEmit emit, void *user, const float *clip,
+                    const u32 *shadow) {
     if (t->dirty) swfi_text_layout(p, t);
     if (!t->ng) return;
     float a = mul[3] * (float)t->alpha / 255.f + add[3];
@@ -372,7 +373,16 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
     if (first && (u32)first < t->nln) oy -= t->ln[first].y;
     int upright = fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f;
     const u32 page = p->h[18];
-    for (u32 i = 0; i < t->ng; i++) {
+    /* A drop shadow is the glyphs drawn first in its colour, twice, a little apart, for its soft edge. */
+    const int passes = shadow ? 3 : 1;
+    for (u32 n = 0; n < t->ng * (u32)passes; n++) {
+        const u32 pass = n / t->ng, i = n - pass * t->ng;
+        const int dark = (int)pass < passes - 1;
+        float ox = 0, oy2 = 0;
+        if (dark) {
+            const float d = wf(shadow[3]) * (pass ? 0.2f : -0.2f);
+            ox = (wf(shadow[1]) + d) * p->scale, oy2 = (wf(shadow[2]) + d) * p->scale;
+        }
         const GlyphPos *gp = &t->g[i];
         if (first && gp->y + oy < t->y0) continue;
         if (t->multiline && !t->autosize && !t->vauto && gp->y + oy > t->y1 + 1.f) continue;
@@ -396,6 +406,7 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
             float px = m[0] * bx + m[4], py = floorf(m[3] * by + m[5] + 0.5f), kx = k * sx, ky = k * sy;
             if (fabsf(kx - 1.f) < 0.04f && fabsf(ky - 1.f) < 0.04f) kx = ky = 1.f, px = floorf(px * 4.f + 0.5f) * 0.25f;
             float x0 = px + wf(g[2]) * kx, y0 = py + wf(g[3]) * ky, x1 = x0 + wf(g[4]) * kx, y1 = y0 + wf(g[5]) * ky;
+            x0 += ox, x1 += ox, y0 += oy2, y1 += oy2;
             if (x1 <= clip[0] || x0 >= clip[2] || y1 <= clip[1] || y0 >= clip[3]) continue;
             if (x0 < clip[0] - 2.f || x1 > clip[2] + 2.f) continue;
             q.x[0] = q.x[3] = x0, q.x[1] = q.x[2] = x1;
@@ -406,8 +417,8 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
             float x0 = bx + wf(g[2]) * k, y0 = by + wf(g[3]) * k, x1 = x0 + wf(g[4]) * k, y1 = y0 + wf(g[5]) * k;
             const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
             for (int j = 0; j < 4; j++) {
-                q.x[j] = m[0] * xs[j] + m[2] * ys[j] + m[4];
-                q.y[j] = m[1] * xs[j] + m[3] * ys[j] + m[5];
+                q.x[j] = m[0] * xs[j] + m[2] * ys[j] + m[4] + ox;
+                q.y[j] = m[1] * xs[j] + m[3] * ys[j] + m[5] + oy2;
             }
         }
         u32 col = 0;
@@ -416,8 +427,14 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
             v = v < 0 ? 0 : v > 1 ? 1 : v;
             col |= (u32)(v * 255.f + 0.5f) << (j * 8);
         }
+        float qa = a;
+        if (dark) {
+            col = shadow[0] & 0xFFFFFFu;
+            qa = wf(shadow[4]) * 0.5f;
+            qa = (qa > 1 ? 1 : qa) * a * (float)(shadow[0] >> 24) / 255.f;
+        }
         q.add = 0;
-        q.rgba = col | (u32)(a * 255.f + 0.5f) << 24;
+        q.rgba = col | (u32)(qa * 255.f + 0.5f) << 24;
         p->quads++;
         emit(user, &q);
     }

@@ -343,6 +343,7 @@ struct Parser {
         bool known = true;
         if (f2 & 1) {
             p.filters.clear();
+            p.shadow = 0;
             for (u8 n = b.u8_(); n && known; n--) {
                 u8 k = b.u8_();
                 p.filters.push_back(k);
@@ -350,7 +351,16 @@ struct Parser {
                 u32 skip = fixed[k & 7];
                 if (k == 4 || k == 7) skip = b.u8_() * 5u + 19u;
                 else if (k > 7 || k == 5) known = false;
-                b.seek(b.pos() + skip);
+                const size_t at = b.pos();
+                if (k == 0 && at + 23 <= end) {
+                    p.shadow = b.u32_();
+                    const float blur = (float)(int)b.u32_() / 65536.f;
+                    b.u32_();
+                    const float ang = (float)(int)b.u32_() / 65536.f, dist = (float)(int)b.u32_() / 65536.f;
+                    p.shadow_x = dist * cosf(ang), p.shadow_y = dist * sinf(ang), p.shadow_blur = blur;
+                    p.shadow_strength = (float)b.u16_() / 256.f;
+                }
+                b.seek(at + skip);
             }
         }
         if ((f2 & 2) && known) p.blend = b.u8_();

@@ -85,6 +85,8 @@ struct SwfPlace {
     u8 blend = 0;               // PlaceObject3 blend mode (0/1 normal, 3 multiply, 4 screen, 8 add, ...)
     std::vector<u8> construct;  // clip event code that runs before the clip's class (component parameters)
     std::vector<u8> filters;    // kinds of the filters on it (0 drop shadow, 1 blur, 2 glow, 6 colour matrix)
+    u32 shadow = 0;             // the drop shadow's colour, RGBA bytes; 0 none
+    float shadow_x = 0, shadow_y = 0, shadow_blur = 0, shadow_strength = 0;  // px
 };
 
 struct SwfSprite {
