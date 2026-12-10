@@ -49,6 +49,7 @@
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
 #include "chargen/chargen.h"
+#include "app/app_skills.h"
 #include "game/skills.h"
 #include "game/stats.h"
 #include "gfx/gfx.h"
@@ -330,6 +331,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->level_up = osk_app_level_up;
     c->take_perk = osk_app_take_perk;
     c->has_perk = osk_app_has_perk;
+    c->train = osk_app_train;
     c->magic = osk_app_ui_magic();
     c->talk = ui_talk();
     const OskCgLook *look = osk_app_player_look();
@@ -430,9 +432,18 @@ static void ui_item_acquired(void *u, u32 form, s32 count, u32 ref, int stolen) 
     osk_app_item_acquired(form, count, ref, stolen);
 }
 
+static int open_train(u32 npc) {
+    OskRecNpc n;
+    OskRecClas k;
+    if (!ui_row("NPC_", npc, &n, sizeof n) || !ui_row("CLAS", n.klass, &k, sizeof k) || k.teaches < 0 || k.teaches >= OSK_SKILL_COUNT || !k.max_training) return 0;
+    osk_ui_open_train(k.teaches, k.max_training, app_skills_name(k.teaches));
+    return 1;
+}
+
 /* A menu with somebody: 1 = opened. */
 static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
     if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
+    if (menu == OSK_QMENU_TRAIN) return open_train(npc);
     if (menu != OSK_QMENU_BARTER) return 0;
     const OskRecLookup *t = ui_tab("VEND");
     for (u32 i = 0; t && i < t->hdr.count; i++) { /* the faction that makes them a merchant */

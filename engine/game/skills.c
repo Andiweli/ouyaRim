@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-OSK_STATIC_ASSERT(sizeof(OskSkillsSave) == 280, "OskSkillsSave size");
+OSK_STATIC_ASSERT(sizeof(OskSkillsSave) == 284, "OskSkillsSave size");
 
 static int bad(int k) { return k < 0 || k >= OSK_SKILL_COUNT; }
 static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -61,6 +61,7 @@ void osk_skills_new_character(OskPlayerSkills *s, u32 race, const u8 boost[OSK_S
     s->level_xp = 0.f;
     s->uses = s->skill_ups = s->level_ups = s->perk_points = 0;
     memset(s->attribute_ups, 0, sizeof s->attribute_ups);
+    s->trained = 0;
     s->rev++;
 }
 
@@ -229,7 +230,15 @@ int osk_skills_level_up(OskPlayerSkills *s, int attribute) {
     s->level_ups++;
     s->perk_points++;
     s->attribute_ups[attribute]++;
+    s->trained = 0;
     s->rev++;
+    return 1;
+}
+
+int osk_skills_train(OskPlayerSkills *s, int skill) {
+    if (bad(skill) || s->base[skill] >= OSK_SKILL_MAX || s->trained >= OSK_SKILLS_TRAININGS) return 0;
+    s->trained++;
+    osk_skills_increment(s, skill, 1);
     return 1;
 }
 
@@ -249,6 +258,7 @@ void osk_skills_save_fill(const OskPlayerSkills *s, OskSkillsSave *out) {
     out->level_ups = s->level_ups;
     out->perk_points = s->perk_points;
     memcpy(out->attribute_ups, s->attribute_ups, sizeof out->attribute_ups);
+    out->trained = s->trained;
 }
 
 static int finite_in(f32 v, f32 lo, f32 hi) { return v == v && v >= lo && v <= hi; }
@@ -274,6 +284,7 @@ int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size) {
     s->level_ups = v.level_ups;
     s->perk_points = v.version >= 2 ? v.perk_points : v.level - 1; /* nobody could spend one before version 2 */
     memcpy(s->attribute_ups, v.attribute_ups, sizeof s->attribute_ups);
+    s->trained = v.trained;
     s->rev++;
     return 1;
 }

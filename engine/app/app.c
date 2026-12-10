@@ -2341,6 +2341,7 @@ int osk_app_level_up(int attribute) {
     return 1;
 }
 int osk_app_has_perk(u32 perk) { return osk_quest_player_perk(osk_quest_app_sys(), perk, 0); }
+int osk_app_train(int skill) { return app_skills() && osk_skills_train(app_skills(), skill); }
 int osk_app_take_perk(u32 perk) {
     OskPlayerSkills *s = app_skills();
     if (!s || !s->perk_points || osk_app_has_perk(perk) || !osk_quest_player_perk(osk_quest_app_sys(), perk, 1)) return 0;

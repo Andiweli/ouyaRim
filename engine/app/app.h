@@ -100,6 +100,7 @@ const struct OskPlayerSkills *osk_app_player_skills(void);
 int osk_app_level_up(int attribute); /* takes the waiting level: 10 more health (0), magicka (1) or stamina (2) */
 int osk_app_take_perk(u32 perk);     /* for a perk point */
 int osk_app_has_perk(u32 perk);
+int osk_app_train(int skill);
 const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */
 int osk_app_chargen_available(void);                        /* chargen.osk mounted and valid */
 void osk_app_refresh_body(void);

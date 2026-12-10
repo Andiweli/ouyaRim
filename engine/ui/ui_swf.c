@@ -35,6 +35,7 @@ static const struct {
     {OSK_UI_TALK, "dialoguemenu", &swf_menu_talk},
     {OSK_UI_FAVORITES, "favoritesmenu", &swf_menu_favs},
     {OSK_UI_WAIT, "sleepwaitmenu", &swf_menu_wait},
+    {OSK_UI_TRAIN, "trainingmenu", &swf_menu_train},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
     {OSK_UI_SKILLS, "statsmenu", &swf_menu_skills},
     {OSK_UI_LEVELUP, "levelupmenu", &swf_menu_levelup},
