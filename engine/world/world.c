@@ -1716,6 +1716,10 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     return 1;
 }
 
+int w_emit_lod(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 level) {
+    return emit_mesh(out, m, world, dist, v, level, NULL, 0);
+}
+
 /* T-P5: splits one appear event into the phases of osk/world.h OskWorldAppearPhases. wf = first-visible stamp. */
 static void ap_add(OskWorldAppearPhases *a, const u64 ph[OSK_AP_PHASES], u64 total, u32 lat, int have_want, u64 lead,
                    int at_ready, u64 cell_pre, int faded) {
@@ -2296,7 +2300,7 @@ static void oa_take_results(void) {
 
 static void oa_begin(const OskFrameView *v) {
     OA.use = OA.use_edge = OA.fill = 0;
-    if (!OA.buf || W.mode != MODE_EXTERIOR || WO.off || WO.neon_on) return;
+    if (!OA.buf || W.mode != MODE_EXTERIOR || WO.off || WO.neon_on || v->local_map) return;
     const int st = osk_occ_async_poll();
     if (st < 0) { /* the test of an earlier build is still running */
         OA.skipped++;
@@ -2527,10 +2531,11 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (++WO.build == 0) WO.build = 1;
     int occ_neon = W.mode == MODE_EXTERIOR && WO.neon_on && !WO.off && (WO.nm_mesh_count || WO.nm_terr_count) && WO.cand;
     int occ_box = !occ_neon && W.mode == MODE_EXTERIOR && WO.box_count && !WO.off && W.cfg.occlusion_enabled && WO.cand;
+    if (v->local_map) occ_neon = occ_box = 0;
     int occ_on = occ_neon || occ_box;
     oa_begin(v); /* T-CORE3 */
     u32 ncand = 0;
-    PV.bits = pvs_select(v->cam_pos);
+    PV.bits = v->local_map ? NULL : pvs_select(v->cam_pos);
 
     osk_frustum_from_matrix(&W.frustum, v->view_proj);
     f32 fov = v->fov_y > 0.01f ? v->fov_y : 1.134f;
@@ -2543,9 +2548,9 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     cp.cam[2] = v->cam_pos[2];
     cp.size_k = kpx * kpx;
 
-    int rooms_on = rooms_update(v->cam_pos);
+    int rooms_on = !v->local_map && rooms_update(v->cam_pos);
     st->refs_culled_range = 0;
-    int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR;
+    int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR && !v->local_map;
     f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult;
     f32 fr_grid = 2048.0f * (f32)(2u * W.cfg.detail_radius); /* 2048 (N - 1), N = 2 * detail_radius + 1 */
     st->rooms_total = rooms_on ? W.room_count : 0;
@@ -2736,7 +2741,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     else if (occ_box) occ_cull_and_emit(v, out, ncand);
     wm_emit(v, out); /* T-INTROVIS: script-moved refs */
     /* distant LOD */
-    for (u32 i = 0; i < W.lod_active_count; i++) {
+    for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
         LodActive *la = &W.lod_active[i];
         if (la->selected_frame != W.frame) continue;
         const OskWorldLodEntry *le = &W.lods[la->entry];
@@ -2986,6 +2991,22 @@ static u8 *widx_get(const OskPak *pak, const OskPakEntry *e, u64 key) {
     x->mem = m;
     x->size = e->size;
     return m;
+}
+
+u32 osk_world_lod_blocks(u32 world_form, const OskWorldLodEntry **out) {
+    const u64 key = osk_synth_key(OSK_ASSET_WORLD, world_form, 0, 0);
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!W.initialized || !e || (!widx_find(key) && !widx_find(0) && W.widx_count >= WIDX_MAX)) return 0;
+    const u32 resident = W.index_resident;
+    const u8 *mem = widx_get(pak, e, key);
+    W.index_resident = resident; /* about the open world */
+    const OskWorldHeader *h = (const OskWorldHeader *)mem;
+    if (!mem || e->size < sizeof *h || h->magic != OSK_WORLD_MAGIC || h->version != OSK_WORLD_VERSION || (h->lod_offset & 7u) ||
+        (u64)h->lod_offset + (u64)h->lod_count * sizeof(OskWorldLodEntry) > e->size)
+        return 0;
+    *out = (const OskWorldLodEntry *)(mem + h->lod_offset);
+    return h->lod_count;
 }
 
 static void lod_sift(u64 *k, u32 *v, u32 root, u32 n) {

@@ -655,11 +655,17 @@ static void lod_light(OskShFrame *f, const OskFrameView *v) {
         for (int i = 0; i < 3; i++)
             r[i] = f->v[OSK_F_AMBIENT + i][2] + f->v[OSK_F_AMBIENT + i][3] + f->v[OSK_F_SUN_COLOR][i] * z;
     }
-    r[3] = (g_gfx_lod_light & 1) ? GFX_LOD_LAND_SCALE : 1.0f;
+    const f32 scale = v->world_map == 2 ? 1.0f : GFX_LOD_LAND_SCALE; /* the map's own land textures have it in them */
+    r[3] = (g_gfx_lod_light & 1) ? scale : 1.0f;
     /* mean of the three channels' ambient slopes, already x scale */
     f->v[OSK_F_CAM_POS][3] = (g_gfx_lod_light & 1) ? (f->v[OSK_F_AMBIENT][2] + f->v[OSK_F_AMBIENT + 1][2] +
-                                                     f->v[OSK_F_AMBIENT + 2][2]) * (GFX_LOD_LAND_SCALE / 3.0f) : 0.0f;
+                                                     f->v[OSK_F_AMBIENT + 2][2]) * (scale / 3.0f) : 0.0f;
 }
+
+/* The mountains' snow on the original's map, measured on pictures of it: it ends on steeper slopes than in the world; its
+ * colour is blended with a whiter one (its Lighting technique 0x1A90001). */
+#define GFX_MAP_SNOW_EDGE -0.56f
+#define GFX_MAP_SNOW_WHITE 0.42f
 
 /* OskShFrame (shader_abi.h) from the frame view. Values the view does not carry yet use the
  * documented defaults (E's interface requests 1-3: one fog colour, flat ambient, fixed sky). */
@@ -689,6 +695,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     }
     f->v[OSK_F_FOG_PARAMS][2] = 1.0f;
     f->v[OSK_F_WIND][0] = f->v[OSK_F_WIND][3] = v->time_seconds;
+    if (v->world_map) f->v[OSK_F_WIND][1] = GFX_MAP_SNOW_EDGE, f->v[OSK_F_WIND][2] = GFX_MAP_SNOW_WHITE;
     static const float sky[3][4] = {{0.30f, 0.45f, 0.70f, 0}, {0.70f, 0.75f, 0.80f, 0}, {0.45f, 0.50f, 0.55f, 0}};
     memcpy(f->v[OSK_F_SKY_COLOR], sky, sizeof sky);
     /* sun disc: same constants as tools/oskview/shade.h ShFrame (sky_params, sun_glow_exp) */

@@ -83,7 +83,8 @@
 #define OSK_F_FOG_NEAR 9      /* rgb fog near colour (Skyrim FogNearColor) */
 #define OSK_F_FOG_FAR 10      /* rgb fog far colour (FogFarColor) */
 #define OSK_F_FOG_PARAMS 11   /* x near/(far-near), y 1/(far-near), z power, w max (Skyrim FogParam) */
-#define OSK_F_WIND 12         /* x tree time phase (seconds * speed), y 0, z 0, w seconds */
+#define OSK_F_WIND 12         /* x tree time phase (seconds * speed), y, z lodsnowpx_v on the map screen: how much steeper the
+                               * snow ends, how much whiter it is (0, 0 = the world), w seconds */
 #define OSK_F_CAM_POS 13      /* xyz absolute camera position, w terrain LOD ambient per n.z (T-LODLIGHT, 0 = off) */
 #define OSK_F_SKY_COLOR 14    /* 14..16: sky BlendColor rows (weights = sky dome vertex colour rgb) */
 #define OSK_F_SKY_PARAMS 17   /* x sky brightness (Skyrim VParams.x), y sun disc cos-inner,
@@ -168,7 +169,7 @@
 #define OSK_PROGRAM_LIST(X)                                                                          \
     X(lit_v) X(lit_pl4_v) X(foliage_v) X(foliage_pl4_v) X(lod_v) X(lit_f) X(lit_at_f)                \
     X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
-    X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f)                                                \
+    X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f) X(mapcloud_v) X(mapcloud_f) X(localmap_f)                                          \
     X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(skylayer_v) X(skylayer_f) X(water_v) X(water_f)    \
     X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(effect2_v) X(effect2_fit_v) X(effect2_f) X(effect2_pa_f) X(effect2_fit_f) X(effect2_fit_pa_f) X(blob_f) X(ui_v) X(ui_f)                 \
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
@@ -219,6 +220,7 @@
  *   (each with its *_fast_f)
  *   T-LODHOLE cut twins (TEXCOORD5 vCut for lodmsn, TEXCOORD3 for lod; uCut): lodmsn_cut_v -> lodmsn_cut_f,
  *   lod_cut_v -> lit_cut_f | lit_at_cut_f
+ *   mapcloud_v -> mapcloud_f (uBase, uNormal = the land's height)
  *   T-LODSNOW: lodsnow_v -> lit_f | lit_at_f, lodsnow_cut_v -> lit_cut_f | lit_at_cut_f,
  *   lodsnowpx_v -> lodsnowpx_f, lodsnowpx_cut_v -> lodsnowpx_cut_f (uDiffuse, uNormal)
  * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail,

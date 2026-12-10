@@ -4,7 +4,9 @@
 #undef main
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
-#include <osk/map.h>
+extern "C" {
+#include "ui/ui_internal.h"
+}
 #include <osk/texture.h>
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "menus: %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
@@ -162,54 +164,62 @@ int main() {
     CHECK(pad(OSK_BTN_SELECT | OSK_BTN_START) == OSK_MENU_SHORTCUT_NONE);
     CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE);
     pad(OSK_BTN_SELECT,.1f,0); CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE); // menu close must consume release
-    // T-GLITCH3 world map art: a synthetic 64x64 map.osk (original test data) over the tween fixture's fonts.
+    // map.osk: two places, one child world; a save names places by marker, older ones by location
+    const u32 child = 0x1a26f;
+    std::vector<u8> map(sizeof(OskMapHeader) + 2 * sizeof(OskMapMarker) + 4, 0);
     {
-        std::vector<u8> map(sizeof(OskMapHeader) + 2 * sizeof(OskMapMarker) + 4, 0);
-        map.resize((map.size() + 127) & ~(size_t)127);
-        const size_t img_off = map.size(), img_size = 16 * 16 * 8;
-        map.resize(img_off + img_size, 0);
-        OskMapHeader mh{};
-        mh.magic = OSK_MAP_MAGIC; mh.version = OSK_MAP_VERSION; mh.header_size = sizeof mh; mh.world = 0x3c;
-        mh.width = mh.height = 64; mh.format = OSK_TEX_UBC1; mh.layout = OSK_TEX_LAYOUT_SWIZZLED; mh.marker_count = 2;
-        mh.origin[0] = -8192.f; mh.origin[1] = 8192.f; mh.units_per_texel = 256.f;
-        mh.usable[0] = -4096.f; mh.usable[1] = -4096.f; mh.usable[2] = 4096.f; mh.usable[3] = 4096.f;
-        mh.marker_off = sizeof mh; mh.child_count = 1; mh.child_off = mh.marker_off + 2 * sizeof(OskMapMarker);
-        mh.image_off = (u32)img_off; mh.image_size = (u32)img_size;
-        mh.arrow_x = 0; mh.arrow_y = 56; mh.arrow_size = 8; mh.arrow_frames = 4;
+        const OskMapHeader mh = {OSK_MAP_MAGIC, OSK_MAP_VERSION, 0x3c, 2, 1};
+        OskMapMarker mm[2] = {};
+        mm[0].ref = 0x100; mm[0].location = 0x500; mm[0].world = 0x3c; mm[0].pos[0] = 50000.f;
+        mm[1].ref = 0x200; mm[1].world = child;
         std::memcpy(map.data(), &mh, sizeof mh);
-        OskMapMarker mm[2] = {{0x100, 7, 1, 0}, {0x200, 12, 3, 0}};
-        std::memcpy(map.data() + mh.marker_off, mm, sizeof mm);
-        const u32 child = 0x1a26f;
-        std::memcpy(map.data() + mh.child_off, &child, 4);
-        osk_ui_open(OSK_UI_MAP);
-        CHECK(!osk_ui_build_art(&out, &ctx)); // no map.osk: the text map stays
-        CHECK(osk_ui_set_map(map.data(), (u32)map.size() - 1) != 0); // truncated image
+        std::memcpy(map.data() + sizeof mh, mm, sizeof mm);
+        std::memcpy(map.data() + sizeof mh + sizeof mm, &child, 4);
+        CHECK(osk_ui_set_map(map.data(), (u32)map.size() - 1) != 0); // truncated
         CHECK(osk_ui_set_map(map.data(), (u32)map.size()) == 0);
-        ctx.world_form = 0x1a26f; ctx.player_pos[0] = 1000.f; ctx.player_pos[1] = -500.f; ctx.player_heading = 1.5708f;
-        CHECK(osk_ui_build_art(&out, &ctx));
-        CHECK(out.quad_count >= 5 && out.quads[0].image == OSK_UI_IMG_MAP && out.quads[1].image == OSK_UI_IMG_MAP);
-        const OskHudQuad &mq = out.quads[1]; // the image: centred on the player (child world on the parent's map)
-        CHECK(mq.x <= 480.f && mq.x + mq.w >= 480.f && mq.u0 >= 0.f && mq.u1 <= 1.f && mq.v0 >= 0.f && mq.v1 <= 1.f);
-        CHECK(std::fabs(mq.x - (480.f - (1000.f + 8192.f) / 96.f)) < .5f); // image west edge (x -8192) at its screen x
-        CHECK(std::fabs(mq.y - (272.f - (8192.f + 500.f) / 96.f)) < .5f);  // north edge (y 8192)
-        bool arrow = false; // east-facing frame 1 of 4, centred on the player
-        for (u32 i = 0; i < out.quad_count; i++) {
-            const OskHudQuad &q = out.quads[i];
-            if (q.image == OSK_UI_IMG_MAP && q.w == 8.f && std::fabs(q.u0 - 8.f / 64.f) < 1e-6f && std::fabs(q.v0 - 56.f / 64.f) < 1e-6f &&
-                std::fabs(q.x + 4.f - 480.f) < .01f && std::fabs(q.y + 4.f - 272.f) < .01f)
-                arrow = true;
+        CHECK(ui_map_covers(0x3c)); CHECK(ui_map_covers(child)); CHECK(!ui_map_covers(0x2ee41));
+        const OskUiMarker *m;
+        CHECK(osk_ui_map_markers(&m) == 2); CHECK(m[1].at.ref == 0x200);
+        for (const u32 id : {0x100u, 0x500u, 0x999u}) {
+            std::vector<u8> buf(4096);
+            OskSaveWriter w;
+            OskSaveMeta meta{};
+            OskSaveImage img;
+            const u32 ids[2] = {1, id};
+            osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+            osk_save_put(&w, OSK_SAVE_CHUNK_MAP, 1, ids, sizeof ids);
+            CHECK(osk_save_parse(buf.data(), osk_save_finish(&w, &meta), &img) == OSK_OK);
+            osk_ui_map_read_chunk(&img);
+            CHECK(m[0].discovered == (id != 0x999)); CHECK(!m[1].discovered);
+            osk_save_writer_init(&w, buf.data(), (u32)buf.size()); // and back: an unknown place stays
+            osk_ui_map_write_chunk(&w);
+            CHECK(osk_save_parse(buf.data(), osk_save_finish(&w, &meta), &img) == OSK_OK);
+            u32 size = 0;
+            const u32 *got = (const u32 *)osk_save_find(&img, OSK_SAVE_CHUNK_MAP, &size, nullptr);
+            CHECK(got && size == 8 && got[0] == 1 && got[1] == (id == 0x999 ? id : 0x100u));
         }
-        CHECK(arrow);
-        const u32 follow_quads = out.quad_count;
-        OskInput pan{}; pan.lx = 1.f; osk_ui_update(&pan, &ctx, .5f); // stick pan: free cursor, clamped to usable
-        CHECK(osk_ui_build_art(&out, &ctx)); CHECK(out.quad_count == follow_quads + 2); // + cursor cross
-        for (int i = 0; i < 40; i++) osk_ui_update(&pan, &ctx, .5f);
-        CHECK(osk_ui_build_art(&out, &ctx));
-        { const OskHudQuad &q = out.quads[1]; // centre clamped at usable x1 = 4096: image x 4096 at screen 480
-          CHECK(std::fabs(q.x + (4096.f + 8192.f) / 96.f - 480.f) < .5f); }
-        press(OSK_BTN_SQUARE); press(OSK_BTN_L); CHECK(osk_ui_build_art(&out, &ctx)); CHECK(out.quad_count == follow_quads);
-        CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(!osk_ui_build_art(&out, &ctx));
-        press(OSK_BTN_CIRCLE);
+        CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(osk_ui_map_markers(&m) == 0);
+        osk_ui_map_reset_discovered();
+    }
+    { // the player's own marker and the local map's fog, saved and loaded; with no room for the fog the save is still good
+        const f32 at[3] = {1000.f, -2000.f, 30.f}, far_off[3] = {9000.f, 0.f, 0.f};
+        for (const size_t room : {(size_t)4096, (size_t)200}) {
+            std::vector<u8> buf(room);
+            OskSaveWriter w;
+            OskSaveMeta meta{};
+            OskSaveImage img;
+            osk_ui_map_set_mark(at);
+            ui_fog_visit(0x3c, at, 0);
+            osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+            osk_ui_map_write_chunk(&w);
+            osk_ui_map_reset_discovered();
+            CHECK(!osk_ui_map_mark()); CHECK(!ui_fog_seen(0x3c, at));
+            const u32 size = osk_save_finish(&w, &meta);
+            CHECK(size && osk_save_parse(buf.data(), size, &img) == OSK_OK);
+            osk_ui_map_read_chunk(&img);
+            CHECK(osk_ui_map_mark() && !std::memcmp(osk_ui_map_mark(), at, sizeof at));
+            CHECK(ui_fog_seen(0x3c, at) == (room > 1000)); CHECK(!ui_fog_seen(0x3c, far_off)); CHECK(!ui_fog_seen(0x3d, at));
+        }
     }
     CHECK(osk_ui_set_art(nullptr,0) != 0); osk_ui_open(OSK_UI_TITLE); CHECK(!osk_ui_build_art(&out,&ctx));
     OskHudFile *hdr = (OskHudFile *)data.data(); hdr->kern_count = 0xffffffffu;

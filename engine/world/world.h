@@ -253,6 +253,12 @@ void osk_world_shutdown(void);
 
 /* Load-time: reads the OSKW index synchronously and starts grid streaming at the next update. */
 OskResult osk_world_open(u64 world_key);
+/* The map screen's view (world_map.c): a worldspace's distant terrain and mountains, and the clouds over them, as draws.
+ * The world need not be open. Returns 0 until what is in view has loaded. */
+int osk_world_map_draw(u32 world_form, OskFrameView *v, OskDrawList *out);
+void osk_world_map_close(void);
+/* A worldspace's distant blocks; the world need not be open (its index stays in memory). 0 = none. */
+u32 osk_world_lod_blocks(u32 world_form, const OskWorldLodEntry **out);
 /* Switches to a single interior cell (key osk_synth_key(OSK_ASSET_CELL, 0, form_id, 0)); no terrain/LOD. */
 OskResult osk_world_open_interior(u32 cell_form_id);
 /* Releases every cell/LOD reference (resources stay cached in the residency manager until evicted). */

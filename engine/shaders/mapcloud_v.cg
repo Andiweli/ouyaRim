@@ -1,0 +1,41 @@
+/* The map screen's cloud bank (worldmap.osk): three sheets of cloud lying over each other, drawn as one. Pairs with
+ * mapcloud_f. The vertex colour is the opacity v of each sheet; the original looks the cloud's alpha t up in a palette at
+ * (t, v), which is close to saturate(t * slope(v) + offset(v)). It also lets a sheet fade out over the last 7000 units of
+ * the eye's way to the ground behind it; here by its height over the land (the map is seen from 53 degrees). */
+#include "inc_common.cg"
+
+#define HEIGHT_SPAN 524288.0 /* osk/worldmap.h */
+#define HEIGHT_MIN (-16000.0)
+#define HEIGHT_RANGE 58000.0
+#define FADE (1.26 / 7000.0)
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vLow : TEXCOORD0, out float2 vMid : TEXCOORD1, out float2 vTop : TEXCOORD2, out float2 vLand : TEXCOORD3,
+          out half3 vSlope : TEXCOORD4, out half3 vOffset : TEXCOORD5, out half4 vOver : TEXCOORD6,
+          out half3 vMul : TEXCOORD7, out half3 vAdd : TEXCOORD8)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float3 p = wp + uFrame[OSK_F_CAM_POS].xyz;
+    float2 q = p.xy * 1e-5;
+    float drift = uFrame[OSK_F_WIND].w * (1.0 / 200.0);
+    vLow = float2(dot(q, float2(-0.501884, -0.144011)) + 1.49944 + drift, dot(q, float2(-0.172813, 0.418237)) - 0.184302);
+    vMid = float2(dot(q, float2(-1.030158, 0.287238)) + 1.648517 + drift, dot(q, float2(0.344685, 0.858466)) - 0.053001);
+    vTop = float2(q.x * -2.184043 + 1.722424 + drift, q.y * 1.820037 + 0.307082);
+    vLand = p.xy * (1.0 / HEIGHT_SPAN) + 0.5;
+
+    float3 v = aColor.rgb;
+    float3 slope = (3.3 - 2.05 * saturate(v * 2.5 - 1.5)) * saturate(v * 10.0);
+    vSlope = (half3)slope;
+    vOffset = (half3)((v * (v * 0.1 + 0.66) - 0.86) * slope);
+    vOver = half4((half3)((p.z - HEIGHT_MIN + float3(-1000.0, 0.0, 500.0)) * FADE), (half)(HEIGHT_RANGE * FADE));
+
+    float3 n = osk_world_dir(aNormal, uModel);
+    float3 lit = osk_ambient(n) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+    half4 fog = osk_fog(cpos);
+    vMul = (half3)(uMat[OSK_M_EMIT].rgb * lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * fog.a);
+    vAdd = fog.rgb;
+}

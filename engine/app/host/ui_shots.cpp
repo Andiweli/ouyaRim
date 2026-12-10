@@ -18,6 +18,7 @@ extern "C" {
 #include "inventory/inventory.h"
 #include "ui/ui_loading.h"
 #include "ui/ui_model.h"
+#include "ui/menu_art.h"
 #include "ui/ui_data.h"
 #include "app/app_skills.h"
 #include "ui/ui_swf.h"
@@ -95,9 +96,10 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     }
     static const OskUiSwfHost host = {up, drop, poly, nullptr, nullptr};
     osk_ui_init();
-    osk_ui_box_enable(1);
     osk_ui_swf_init(root, &host);
-    osk_ui_records_load();
+    osk_ui_map_load(root);
+    osk_ui_map_show_all(getenv("OSK_MAP_ALL") != nullptr);
+    osk_ui_box_enable(1);
     if (getenv("OSK_SAVES")) osk_save_io_init(getenv("OSK_SAVES"), 4u << 20), osk_save_io_scan();
     return 0;
 }
@@ -133,7 +135,6 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
         else if (st.open == "loading") osk_ui_loading_next(st.ref), g_loading = !g_loading;
         else if (st.open == "box") {
             static const char *const b[] = {"Move It", "Leave It", "Remove It"};
-            osk_ui_box_enable(1);
             osk_ui_box("Do you want to move your marker or remove it?", b, 3, [](void *, int i) { printf("menus: button %d\n", i); }, nullptr);
             osk_ui_box("Waking up in a warm bed makes you feel good. All your skills will improve 10% faster for the next 8 hours of game time, and then you will be tired again.", nullptr, 0, nullptr, nullptr);
         }

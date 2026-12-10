@@ -34,6 +34,7 @@ typedef struct SwfImage {
     const u8 *px;
 } SwfImage;
 
+#define SWF_PICTURE -2 /* a picture from outside the movie (MovieClipLoader.loadClip) */
 /* Corners top-left, top-right, bottom-right, bottom-left. img -1 = plain colour. rgba 0xAABBGGRR. */
 typedef struct SwfQuad {
     int img;

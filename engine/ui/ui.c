@@ -77,9 +77,6 @@ static struct {
     int map_scale;
     f32 map_center[2];
     int map_follow, map_all;
-    f32 map_zoom; /* T-GLITCH3 baked map: world units per screen pixel */
-    int map_look; /* open the map here */
-    f32 map_look_at[2];
     OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
 } U;
 
@@ -144,7 +141,7 @@ void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
     f32 dist = 0;
     const OskUiMarker *m = c->interior_cell ? NULL : osk_ui_map_nearest(c->player_pos, c->world_form, 0, &dist);
     if (c->interior_cell) snprintf(out, cap, "INTERIOR %08X", (unsigned)c->interior_cell);
-    else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->name);
+    else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->at.name);
     else snprintf(out, cap, "CELL %d %d", (int)floorf(c->player_pos[0] / 4096.f), (int)floorf(c->player_pos[1] / 4096.f));
 }
 
@@ -164,7 +161,6 @@ void osk_ui_init(void) {
     U.confirm_slot = -1;
 }
 
-void osk_ui_shutdown(void) { osk_ui_records_shutdown(); }
 
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
@@ -194,23 +190,13 @@ static void enter(OskUiScreen s) {
     if (s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_JOURNAL || s == OSK_UI_SETTINGS || s == OSK_UI_CONFIRM_QUIT)
         U.m[s].sel = U.m[s].scroll = 0;
     if (s == OSK_UI_JOURNAL) U.njq = 0, U.jo_quest = 0, U.njo = 0; /* rebuilt on the next update */
-    if (s == OSK_UI_MAP) {
-        U.map_follow = !U.map_look;
-        if (U.map_look) memcpy(U.map_center, U.map_look_at, sizeof U.map_center);
-        U.map_look = 0;
-    }
+    if (s == OSK_UI_MAP) U.map_follow = 1;
     if ((s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_TITLE) && !osk_save_io_busy()) osk_save_io_scan();
 }
 
 void ui_enter_screen(OskUiScreen s, OskUiScreen back) {
     U.inv_back = back;
     enter(s);
-}
-
-void ui_map_look_at(const f32 pos[3]) {
-    U.map_look = 1;
-    U.map_look_at[0] = pos[0];
-    U.map_look_at[1] = pos[1];
 }
 
 void osk_ui_open(OskUiScreen s) {
@@ -401,30 +387,6 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         break;
     }
     case OSK_UI_MAP: {
-        if (ui_map_art_ready()) { /* T-GLITCH3 baked map: analog pan (left stick, d-pad), zoom (L/R, right stick) */
-            if (U.map_zoom <= 0.f) U.map_zoom = 96.f;
-            f32 px = in->lx, py = in->ly, step = 0.f;
-            if (pressed & OSK_BTN_LEFT) px -= 1.f, step = 1.f;
-            if (pressed & OSK_BTN_RIGHT) px += 1.f, step = 1.f;
-            if (pressed & OSK_BTN_UP) py += 1.f, step = 1.f;
-            if (pressed & OSK_BTN_DOWN) py -= 1.f, step = 1.f;
-            if (px != 0.f || py != 0.f) {
-                if (U.map_follow) { U.map_center[0] = c->player_pos[0]; U.map_center[1] = c->player_pos[1]; }
-                U.map_follow = 0;
-                const f32 k = U.map_zoom * (step > 0.f ? 96.f : 480.f * dt); /* d-pad: 96 px per press; stick: 480 px/s */
-                U.map_center[0] += px * k;
-                U.map_center[1] += py * k;
-                ui_map_clamp(U.map_center);
-            }
-            f32 z = U.map_zoom * expf(-in->ry * 1.6f * dt); /* right stick: up zooms in */
-            if (pressed & OSK_BTN_L) z /= 1.5f;
-            if (pressed & OSK_BTN_R) z *= 1.5f;
-            U.map_zoom = z < 32.f ? 32.f : z > 640.f ? 640.f : z;
-            if (pressed & OSK_BTN_SQUARE) U.map_follow = 1;
-            if (pressed & OSK_BTN_TRIANGLE) U.map_all = !U.map_all;
-            if (back) enter(U.root);
-            break;
-        }
         f32 step = k_map_scales[U.map_scale] * 4.f;
         if (pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT | OSK_BTN_UP | OSK_BTN_DOWN)) {
             if (U.map_follow) { U.map_center[0] = c->player_pos[0]; U.map_center[1] = c->player_pos[1]; }
@@ -555,7 +517,6 @@ static void draw_journal(const OskUiDraw *d, const OskUiContext *c) {
     textf(d, x + (cols * GW - 7 * GW) / 2, y0 + LH, C_TITLE, "JOURNAL");
     int y = y0 + 3 * LH;
     if (!c->quests) { textf(d, x + 24, y, C_DIM, "QUESTS ARE DISABLED (NO RECORDS.OSK)"); return; }
-    if (!osk_ui_records_ready()) { textf(d, x + 24, y, C_DIM, "LOADING JOURNAL..."); return; }
     if (!U.njq) { textf(d, x + 24, y, C_DIM, "NO ACTIVE QUESTS"); return; }
     const Menu *m = &U.m[OSK_UI_JOURNAL];
     for (int i = m->scroll; i < (int)U.njq && i < m->scroll + 10; i++, y += LH) {
@@ -603,8 +564,8 @@ static void draw_map(const OskUiDraw *d, const OskUiContext *c) {
     u32 ns = 0;
     for (u32 i = 0; i < nm; i++) {
         const OskUiMarker *m = &mk[i];
-        if (m->world != c->world_form || (!m->discovered && !U.map_all)) continue;
-        f32 dx = (m->pos[0] - cx) / scale, dy = (cy - m->pos[1]) / yscale;
+        if (m->at.world != c->world_form || (!m->discovered && !U.map_all)) continue;
+        f32 dx = (m->at.pos[0] - cx) / scale, dy = (cy - m->at.pos[1]) / yscale;
         if (fabsf(dx) >= MAP_COLS / 2 || fabsf(dy) >= MAP_ROWS / 2) continue;
         f32 dist = dx * dx + dy * dy;
         u32 at = ns < 35 ? ns++ : 35;
@@ -616,16 +577,16 @@ static void draw_map(const OskUiDraw *d, const OskUiContext *c) {
     }
     for (u32 i = 0; i < ns; i++) {
         const OskUiMarker *m = shown[i];
-        int col = (int)floorf((m->pos[0] - cx) / scale + MAP_COLS / 2), row = (int)floorf((cy - m->pos[1]) / yscale + MAP_ROWS / 2);
+        int col = (int)floorf((m->at.pos[0] - cx) / scale + MAP_COLS / 2), row = (int)floorf((cy - m->at.pos[1]) / yscale + MAP_ROWS / 2);
         char k[2] = {marker_key(i), 0};
         d->text(d->user, x0 + col * GW, y0 + row * LH, m->discovered ? C_GOLD : C_DIM, k);
         if (i < 22) {
-            f32 ddx = m->pos[0] - c->player_pos[0], ddy = m->pos[1] - c->player_pos[1];
-            textf(d, legend_x, y0 + (int)i * LH, m->discovered ? C_WHITE : C_DIM, "%c %-18.18s %4.0fM", k[0], m->name,
+            f32 ddx = m->at.pos[0] - c->player_pos[0], ddy = m->at.pos[1] - c->player_pos[1];
+            textf(d, legend_x, y0 + (int)i * LH, m->discovered ? C_WHITE : C_DIM, "%c %-18.18s %4.0fM", k[0], m->at.name,
                   (double)(sqrtf(ddx * ddx + ddy * ddy) / 70.f));
         }
     }
-    if (!ns) textf(d, legend_x, y0, C_DIM, "%s", osk_ui_records_ready() ? "NO LOCATIONS NEARBY" : "LOADING MAP...");
+    if (!ns) textf(d, legend_x, y0, C_DIM, "NO LOCATIONS NEARBY");
     /* player arrow (quadrant of the heading) */
     if (!c->interior_cell) {
         f32 px = (c->player_pos[0] - cx) / scale + MAP_COLS / 2, py = (cy - c->player_pos[1]) / yscale + MAP_ROWS / 2;
@@ -664,21 +625,12 @@ void osk_ui_draw_status(const OskUiDraw *d) {
 }
 
 void osk_ui_map_show_all(int on) { U.map_all = on != 0; }
+int ui_map_all(void) { return U.map_all; }
 
 int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
     memset(o, 0, sizeof *o);
     const OskHudView *v = ui_menu_art();
     if (!v) return 0;
-    if (U.screen == OSK_UI_MAP && ui_map_art_ready()) { /* T-GLITCH3 */
-        if (U.map_zoom <= 0.f) U.map_zoom = 96.f;
-        f32 centre[2] = {U.map_center[0], U.map_center[1]};
-        if (U.map_follow && !c->interior_cell && ui_map_covers(c->world_form)) {
-            centre[0] = U.map_center[0] = c->player_pos[0];
-            centre[1] = U.map_center[1] = c->player_pos[1];
-        }
-        ui_map_clamp(centre);
-        return ui_map_build(o, c, centre, U.map_zoom, U.map_all, !U.map_follow);
-    }
     if (U.screen == OSK_UI_TWEEN && osk_hud_view_sprite(v, "tween_compass") &&
         osk_hud_view_sprite(v, "text_tween_map")) {
         osk_hud_rect(o, 0, 0, 960, 544, 0xa0000000u);

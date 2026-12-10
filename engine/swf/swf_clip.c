@@ -631,6 +631,12 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
                        p->h[1] >= 2 && c->place && c->place[22] ? c->place + 22 : NULL);
         return;
     }
+    if (c->picture) { /* the one movie that has one gives it this size */
+        static const u32 q[10] = {(u32)SWF_PICTURE, [9] = 0xFFFFFFFFu};
+        static const float r[4] = {0, 0, 800, 450}, uv[4] = {0, 0, 1, 1};
+        draw_quad(p, ds, m, q, r, uv, mul, add, clip);
+        return;
+    }
     float sub[4];
     memcpy(sub, clip, sizeof sub);
     s32 until = -0x7FFFFFFF;

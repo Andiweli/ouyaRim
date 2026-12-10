@@ -911,6 +911,7 @@ int gfx_programs_init(void) {
     g_gfx.prog_clear = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
     g_gfx.prog_text = gfx_program_get("bringup_text_v", "bringup_text_f", GFX_VL_TEXT, GFX_BLEND_ALPHA);
     /* osk_gfx_fade overlay: the clear program with alpha blending (optional: -1 disables the fade) */
+    g_gfx.prog_localmap = -1; /* gfx_localmap.c */
     g_gfx.prog_fade = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
     if (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) programs_prewarm();
     return (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) ? 0 : -1;

@@ -2,6 +2,7 @@
 #ifndef OSK_UI_INTERNAL_H
 #define OSK_UI_INTERNAL_H
 
+#include "common/draw.h"
 #include "ui/ui.h"
 #include "hud/hud.h"
 
@@ -15,12 +16,18 @@ void ui_bar(const OskUiDraw *d, int x, int y, int cols);
 /* ui.c: switch to s; inventory returns to `back` (PAUSE, TWEEN, or NONE = game). */
 void ui_enter_screen(OskUiScreen s, OskUiScreen back);
 
-/* ui_map.c (T-GLITCH3): the baked world map screen */
-int ui_map_art_ready(void);        /* map.osk passed in and menus.osk art present */
-int ui_map_covers(u32 world);      /* the map shows this world (its own or a child world) */
-void ui_map_clamp(f32 centre[2]);  /* into the map's usable rect */
-int ui_map_marker_type(u32 ref);   /* TNAM of a map marker ref, -1 unknown */
-int ui_map_build(OskHudList *o, const OskUiContext *c, const f32 centre[2], f32 zoom, int show_all, int cursor);
+/* ui_map.c */
+u32 ui_map_world(void);                /* the world the map shows */
+int ui_map_covers(u32 world);          /* ... or a child of it */
+/* ui_map_fog.c: where the player has been (place = world or interior cell) */
+void ui_fog_visit(u32 place, const f32 pos[3], int interior);
+int ui_fog_seen(u32 place, const f32 pos[3]);
+void ui_fog_reset(void);
+void ui_fog_picture(u8 out[OSK_LOCAL_MAP_FOG_H][OSK_LOCAL_MAP_FOG_W], u32 place, const f32 centre[2], f32 width);
+void ui_fog_write(OskSaveWriter *w);
+void ui_fog_read(const OskSaveImage *img);
+/* ui.c */
+int ui_map_all(void);                  /* osk_ui_map_show_all */
 
 /* ui_inventory.c */
 void ui_inv_enter(OskUiScreen s);

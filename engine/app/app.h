@@ -40,6 +40,8 @@ typedef struct OskAppFrame {
     OskFrameView view;
     OskDrawList draws;         /* frame-allocator memory: valid until the next osk_app_frame */
     f32 player_pos[3];
+    f32 map_pos[3], map_heading; /* the player on the world map: indoors the place the way out leads to */
+    u32 map_world;
     f32 dt;
     u32 collision_cells;
     u32 env_active;            /* 1 when env.osk drives lighting (else placeholder clear day) */
@@ -84,6 +86,14 @@ f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
+/* Instead of osk_app_frame while the map screen is up (the game is paused): the map's world seen from `eye`, in the
+ * original's map weather. view and draws only; NULL until it has loaded. */
+const OskAppFrame *osk_app_map_frame(u32 world_form_id, const f32 eye[3], f32 yaw, f32 pitch);
+/* The same for the local map: `width` units of the loaded cells around `centre`, from above, 16:9. */
+const OskAppFrame *osk_app_local_map_frame(const f32 centre[2], f32 width);
+const struct OskUiLocalMap *osk_app_local_map(void);
+/* Fast travel: time goes by, then osk_app_travel. */
+OskResult osk_app_fast_travel(u32 world_form_id, const f32 pos[3], f32 heading);
 /* Teleport (feet position); z <= -1e9 snaps to terrain once it is loaded. */
 void osk_app_teleport(const f32 pos[3], f32 heading);
 void osk_app_set_free_camera(int on);

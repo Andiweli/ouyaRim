@@ -1,0 +1,15 @@
+/* The map screen's cloud bank (mapcloud_v). 4 samples: the same cloud for each sheet, the height of the land. */
+#include "inc_common.cg"
+
+half4 main(float2 vLow : TEXCOORD0, float2 vMid : TEXCOORD1, float2 vTop : TEXCOORD2, float2 vLand : TEXCOORD3,
+           half3 vSlope : TEXCOORD4, half3 vOffset : TEXCOORD5, half4 vOver : TEXCOORD6,
+           half3 vMul : TEXCOORD7, half3 vAdd : TEXCOORD8,
+           uniform sampler2D uBase : TEXUNIT0, uniform sampler2D uNormal : TEXUNIT1) : COLOR
+{
+    half4 low = (half4)tex2D(uBase, vLow), mid = (half4)tex2D(uBase, vMid), top = (half4)tex2D(uBase, vTop);
+    half land = (half)tex2D(uNormal, vLand).r;
+    half3 a = saturate(half3(low.a, mid.a, top.a) * vSlope + vOffset) * saturate(vOver.rgb - land * vOver.a);
+    half3 c = lerp(lerp(low.rgb, mid.rgb, a.y), top.rgb, a.z);
+    half3 clear = 1.0 - a;
+    return half4(osk_grade(c * vMul + vAdd), 1.0 - clear.x * clear.y * clear.z);
+}

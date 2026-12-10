@@ -2169,6 +2169,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
     }
     nm += quest_markers(CB.markers + nm, OSK_HUD_MAX_MARKERS - nm); /* Q3: quest objective targets */
+    const f32 *mark = osk_ui_map_mark();
+    if (mark && !DR.interior && nm < OSK_HUD_MAX_MARKERS)
+        CB.markers[nm].bearing = atan2f(mark[0] - A.player.pos[0], mark[1] - A.player.pos[1]), CB.markers[nm++].kind = OSK_HUD_MARK_PLAYERSET;
     /* HUD */
     CB.enemy_t += dt;
     if ((CB.frame % 30) == 1) {
@@ -4577,6 +4580,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
     }
+    { /* optional: the map screen's clouds and land textures (osk/worldmap.h) */
+        char path[512];
+        snprintf(path, sizeof path, "%sworldmap.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (map screen)", path);
+        }
+    }
     { /* T-EFFECT2: optional fitted effect palettes (osk/effpal.h, osk-effpal): pak folder */
         char path[512];
         snprintf(path, sizeof path, "%seffpal.osk", A.cfg.data_root);
@@ -4923,6 +4935,159 @@ static void sun_enclosure_frame(const OskFrameView *v, f32 dt) {
     osk_world_set_sun_enclosure(q ? EN.c : NULL, EN.r, EN.c[2] - 1600.f, EN.z_hi, q);
 }
 
+static void map_place(OskAppFrame *F) {
+    static u32 found; /* this interior's way out */
+    if (!DR.interior) {
+        found = 0;
+        memcpy(F->map_pos, A.player.pos, sizeof F->map_pos);
+        F->map_heading = A.camera.yaw;
+        F->map_world = DR.cur_world;
+        return;
+    }
+    const OskWorldCell *c;
+    if (found == DR.interior_cell || !osk_world_ready_cells(&c, 1)) return;
+    found = DR.interior_cell;
+    for (u32 k = 0; k < c->door_count; k++)
+        if (c->doors[k].dest_world_form_id) {
+            memcpy(F->map_pos, c->doors[k].dest_pos, sizeof F->map_pos);
+            F->map_heading = c->doors[k].dest_rot[2];
+            F->map_world = c->doors[k].dest_world_form_id;
+            return;
+        }
+}
+
+/* ------------------------------------------------------------------ the map screen */
+#define MAP_WEATHER 0xA6858u /* WorldMapWeather */
+const OskAppFrame *osk_app_map_frame(u32 world, const f32 eye[3], f32 yaw, f32 pitch) {
+    static OskAppFrame M;
+    osk_frame_next();
+    osk_stream_pump(1500);
+    OskGameSettings set = A.settings;
+    set.z_near = 4000.f;
+    set.z_far = 400000.f;
+    OskCamera cam;
+    osk_camera_init(&cam, &set, yaw);
+    cam.mode = OSK_CAMERA_FREE;
+    cam.pitch = pitch;
+    cam.depth_zero_to_one = 1;
+    memcpy(cam.pos, eye, sizeof cam.pos);
+    memset(&M, 0, sizeof M);
+    osk_camera_frame_view(&cam, &M.view);
+    if (A.env_ok) {
+        OskEnv env = A.env;
+        OskEnvState st;
+        osk_env_set_exterior(&env, world);
+        osk_env_force_weather(&env, MAP_WEATHER, 1);
+        osk_env_evaluate(&env, &st);
+        osk_env_apply_frame_view(&st, &M.view);
+        /* fitted to pictures of the real map */
+        M.view.grade[1][3] += 0.025f;
+        M.view.grade[2][3] += 0.035f;
+        for (int i = 0; i < 3; i++) M.view.water_mult[i] = 1.2f;
+    } else {
+        fill_lighting(&M.view);
+    }
+    M.view.interior = 0;
+    M.view.time_seconds = A.frame.view.time_seconds;
+    M.draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * 512, 16);
+    M.draws.capacity = M.draws.items ? 512 : 0;
+    const int ready = osk_world_map_draw(world, &M.view, &M.draws);
+    audio_frame(&A.frame.view, A.frame.hour, 0);
+    osk_res_update();
+    return ready ? &M : NULL;
+}
+
+const OskAppFrame *osk_app_local_map_frame(const f32 centre[2], f32 width) {
+    static OskAppFrame M;
+    const f32 height = width * 9.f / 16.f, up = 8000.f, z0 = -30000.f, z1 = 40000.f; /* seen: from z0 to z1 below the eye */
+    osk_frame_next();
+    osk_stream_pump(1500);
+    memset(&M, 0, sizeof M);
+    OskFrameView *v = &M.view;
+    v->cam_pos[0] = centre[0];
+    v->cam_pos[1] = centre[1];
+    v->cam_pos[2] = A.player.pos[2] + up;
+    const f32 sx = 2.f / width, sy = 2.f / height, sz = 1.f / (z1 - z0), lit = DR.interior ? 0.5f : 1.f;
+    for (int i = 0; i < 3; i++) {
+        v->view[i * 5] = 1.f;
+        v->view[i * 4 + 3] = -v->cam_pos[i];
+        v->grade[i][i] = 1.f;
+        v->ambient_matrix[i][2] = 0.3f * lit;
+        v->ambient_matrix[i][3] = v->ambient_color[i] = 0.8f * lit;
+        v->sun_color[i] = 1.2f * lit;
+    }
+    v->view[15] = v->proj[15] = 1.f;
+    v->proj[0] = sx;
+    v->proj[5] = sy;
+    v->proj[10] = -sz;
+    v->proj[11] = -z0 * sz;
+    for (int c = 0; c < 4; c++) {
+        v->view_proj[c] = sx * v->view[c];
+        v->view_proj[4 + c] = sy * v->view[4 + c];
+        v->view_proj[8 + c] = -sz * v->view[8 + c];
+        v->view_proj[12 + c] = v->view[12 + c];
+    }
+    v->view_proj[11] -= z0 * sz;
+    v->fov_y = 2.f * atanf(height * 0.5f / up);
+    v->z_near = 10.f;
+    v->z_far = z1;
+    v->fog_far = 1.f;
+    v->sun_dir[0] = -0.4f, v->sun_dir[1] = 0.4f, v->sun_dir[2] = 0.825f;
+    v->env_valid = v->interior = v->local_map = 1;
+    M.draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
+    M.draws.capacity = M.draws.items ? A.cfg.max_draws : 0;
+    osk_world_build_draws(v, &M.draws);
+    audio_frame(&A.frame.view, A.frame.hour, 0);
+    osk_res_update();
+    return &M;
+}
+
+const OskUiLocalMap *osk_app_local_map(void) {
+    static OskUiLocalMap L;
+    const OskWorldCell *c[64];
+    const u32 n = osk_world_ready_cells(c, OSK_ARRAY_COUNT(c));
+    memset(&L, 0, sizeof L);
+    L.area[0] = L.area[1] = 1e9f;
+    L.area[2] = L.area[3] = -1e9f;
+    for (u32 i = 0; i < n; i++) {
+        for (u32 k = 0; k < 2; k++) {
+            f32 lo = (f32)(k ? c[i]->grid_y : c[i]->grid_x) * OSK_CELL_SIZE, hi = lo + OSK_CELL_SIZE;
+            if (c[i]->interior) {
+                lo = 1e9f, hi = -1e9f;
+                for (u32 r = 0; r < c[i]->ref_count; r++) {
+                    const f32 at = c[i]->refs[r].world[k * 4 + 3];
+                    if (at < lo) lo = at;
+                    if (at > hi) hi = at;
+                }
+            }
+            if (lo < L.area[k]) L.area[k] = lo;
+            if (hi > L.area[k + 2]) L.area[k + 2] = hi;
+        }
+        for (u32 k = 0; k < c[i]->door_count && L.door_count < OSK_ARRAY_COUNT(L.doors); k++) {
+            const OskDoorLink *d = &c[i]->doors[k];
+            if (d->ref_index >= c[i]->ref_count) continue;
+            const f32 *w = c[i]->refs[d->ref_index].world;
+            for (u32 a = 0; a < 3; a++) L.doors[L.door_count].pos[a] = w[a * 4 + 3];
+            char *name = L.doors[L.door_count++].name;
+            form_name(d->dest_cell_form_id, name, sizeof L.doors[0].name);
+            if (!name[0]) form_name(d->dest_world_form_id, name, sizeof L.doors[0].name);
+        }
+    }
+    if (DR.interior) form_name(DR.interior_cell, L.name, sizeof L.name);
+    else if (CB.location[0]) snprintf(L.name, sizeof L.name, "%s", CB.location);
+    else form_name(DR.cur_world, L.name, sizeof L.name);
+    return &L;
+}
+
+OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
+    const f32 dx = pos[0] - A.frame.map_pos[0], dy = pos[1] - A.frame.map_pos[1];
+    /* a run of 370 units a second at the game's timescale of 20 */
+    const int hours = (int)(sqrtf(dx * dx + dy * dy) / 370.f * 20.f / 3600.f + 0.5f);
+    const OskResult r = osk_app_travel(world, 0, pos, heading);
+    for (int i = 0; r == OSK_OK && i < hours; i++) osk_app_hour_passes(0, 0, 0);
+    return r;
+}
+
 /* ------------------------------------------------------------------ frame */
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
@@ -4932,6 +5097,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     in = quest_filter_input(in, &qin, &dt); /* T-QUEST: controls disabled by scripts, race menu */
     OskAppFrame *F = &A.frame;
     F->dt = dt;
+    osk_world_map_close();
     osk_frame_next();
 
     const int rt = g_osk_render_sync != NULL; /* T-RT: streaming and residency run last, after the render thread is done */
@@ -5071,6 +5237,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
 
     memcpy(F->player_pos, A.player.pos, sizeof F->player_pos);
+    map_place(F);
     u32 cc = 0;
     for (u32 i = 0; i < COL_SLOTS; i++) cc += A.col_slots[i].state == 2;
     F->collision_cells = cc;

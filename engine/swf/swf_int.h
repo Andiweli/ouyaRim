@@ -90,7 +90,7 @@ typedef struct Clip {
     Obj o;
     u32 ch;
     u8 kind; /* 1 shape, 2 sprite, 3 text */
-    u8 visible, playing, gone, timeline, moved, loaded, recolored, has_enter;
+    u8 visible, playing, gone, timeline, moved, loaded, recolored, has_enter, picture;
     struct Clip *parent;
     s32 depth;
     u32 clip_depth;

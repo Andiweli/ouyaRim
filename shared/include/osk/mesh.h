@@ -152,9 +152,10 @@ typedef enum OskShaderClass {
     OSK_SHADER_FACEGEN = 9,  /* [v1.6] BSLightingShaderProperty type 4 (FaceGen head) WITH a FaceGen tint texture (texture
                                 set slot 6): glow_key = facetint texture, env_key = detail map (slot 3, 0 = none), see
                                 "[v1.6] actor shading" below. Type 4 without a tint texture keeps LIT / LIT_NM. */
-    OSK_SHADER_EYE = 10      /* [v1.8] BSLightingShaderProperty type 16 (Eye_Environment_Mapping): env_key = eye cube map
+    OSK_SHADER_EYE = 10,     /* [v1.8] BSLightingShaderProperty type 16 (Eye_Environment_Mapping): env_key = eye cube map
                                 (slot 4), env_mask_key = environment mask (slot 5, 0 = none), env_scale = eye cubemap
                                 scale. Readers that do not know the class draw it as before (normal-mapped skinned). */
+    OSK_SHADER_MAP_CLOUD = 11 /* the map screen's cloud bank (osk/worldmap.h), normal_key = the land's height */
 } OskShaderClass;
 
 /* ---- [v1.6] actor shading (T-CHARS, 2026-12-09) ----

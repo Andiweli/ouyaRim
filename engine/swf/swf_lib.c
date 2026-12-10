@@ -538,7 +538,13 @@ NATIVE(n_point) {
     swfi_put(p, o, p->a.x, argc > 0 ? argv[0] : V_num(0), 0);
     swfi_put(p, o, p->a.y, argc > 1 ? argv[1] : V_num(0), 0);
     if (argc > 2) swfi_put(p, o, p->a.width, argv[2], 0);
-    if (argc > 3) swfi_put(p, o, p->a.height, argv[3], 0);
+    if (argc > 3) {
+        swfi_put(p, o, p->a.height, argv[3], 0);
+        swfi_put(p, o, S("left"), argv[0], 0);
+        swfi_put(p, o, S("top"), argv[1], 0);
+        swfi_put(p, o, S("right"), V_num(swfi_num(p, argv[0]) + swfi_num(p, argv[2])), 0);
+        swfi_put(p, o, S("bottom"), V_num(swfi_num(p, argv[1]) + swfi_num(p, argv[3])), 0);
+    }
     return V_obj(o);
 }
 
@@ -698,9 +704,20 @@ NATIVE(mc_createtext) {
 NATIVE(mc_tostring) { UNUSED; return V_str(swfi_tostr(p, self)); }
 NATIVE(mc_bytes) { UNUSED; return V_num(100); }
 
-/* MovieClipLoader: pictures from the host (inventory art, save pictures) are not files; report success at once so menus
- * carry on. */
-NATIVE(ml_loadclip) { UNUSED; return V_bool(1); }
+/* MovieClipLoader: pictures from the host are not files; report success at once so menus carry on. Only the local map is
+ * shown (SWF_PICTURE). */
+NATIVE(ml_loadclip) {
+    UNUSED;
+    Clip *c = argc > 1 ? as_clip(argv[1]) : NULL;
+    if (c && !strcmp(swf_tostr(p, argv[0]), "img://Local_Map")) c->picture = 1;
+    return V_bool(c != NULL);
+}
+NATIVE(ml_unloadclip) {
+    UNUSED;
+    Clip *c = argc > 0 ? as_clip(argv[0]) : NULL;
+    if (c) c->picture = 0;
+    return V_bool(c != NULL);
+}
 
 void swfi_lib(P *p) {
     Obj *g = p->global;
@@ -848,7 +865,7 @@ void swfi_lib(P *p) {
     Obj *mlp = swfi_newobj(p);
     cls(p, g, "MovieClipLoader", n_nop, mlp);
     def(p, mlp, "loadClip", ml_loadclip);
-    def(p, mlp, "unloadClip", ml_loadclip);
+    def(p, mlp, "unloadClip", ml_unloadclip);
     def(p, mlp, "addListener", l_add);
     def(p, mlp, "removeListener", l_remove);
     swfi_text_lib(p);

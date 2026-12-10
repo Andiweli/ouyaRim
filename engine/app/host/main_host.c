@@ -850,6 +850,11 @@ int main(int argc, char **argv) {
             memset(&c, 0, sizeof c);
             memcpy(c.player_pos, F->player_pos, sizeof c.player_pos);
             c.world_form = F->interior ? 0x3C : F->location_form;
+            memcpy(c.map_pos, F->map_pos, sizeof c.map_pos);
+            c.map_heading = F->map_heading;
+            c.map_world = F->map_world;
+            c.map_shown = 1;
+            c.local = osk_app_local_map();
             c.hour = F->hour;
             c.day = F->day;
             c.quests = osk_quest_app_sys();
