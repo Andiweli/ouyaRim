@@ -4231,15 +4231,13 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
     }
-    { /* optional: the clouds over the map screen */
-        static const char *const k_paks[2] = {"mapclouds.osk", "mapclouds_tex.osk"};
-        for (u32 i = 0; i < 2; i++) {
-            char path[512];
-            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_paks[i]);
-            OskFile probe;
-            if (osk_file_open(&probe, path) != OSK_OK) continue;
+    { /* optional: the map screen's clouds and land textures (osk/worldmap.h) */
+        char path[512];
+        snprintf(path, sizeof path, "%sworldmap.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
-            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (map clouds)", path);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (map screen)", path);
         }
     }
     { /* T-EFFECT2: optional fitted effect palettes (osk/effpal.h, osk-effpal): pak folder */
@@ -4632,6 +4630,10 @@ const OskAppFrame *osk_app_map_frame(u32 world, const f32 eye[3], f32 yaw, f32 p
         osk_env_force_weather(&env, MAP_WEATHER, 1);
         osk_env_evaluate(&env, &st);
         osk_env_apply_frame_view(&st, &M.view);
+        /* fitted to pictures of the real map */
+        M.view.grade[1][3] += 0.025f;
+        M.view.grade[2][3] += 0.035f;
+        for (int i = 0; i < 3; i++) M.view.water_mult[i] = 1.2f;
     } else {
         fill_lighting(&M.view);
     }

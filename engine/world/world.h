@@ -255,7 +255,7 @@ void osk_world_shutdown(void);
 OskResult osk_world_open(u64 world_key);
 /* The map screen's view (world_map.c): a worldspace's distant terrain and mountains, and the clouds over them, as draws.
  * The world need not be open. Returns 0 until what is in view has loaded. */
-int osk_world_map_draw(u32 world_form, const OskFrameView *v, OskDrawList *out);
+int osk_world_map_draw(u32 world_form, OskFrameView *v, OskDrawList *out);
 void osk_world_map_close(void);
 /* A worldspace's distant blocks; the world need not be open (its index stays in memory). 0 = none. */
 u32 osk_world_lod_blocks(u32 world_form, const OskWorldLodEntry **out);

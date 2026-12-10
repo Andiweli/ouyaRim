@@ -346,6 +346,7 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
     int nm = (layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) && (m->flags & OSK_MAT_NORMAL_MAP) && !at &&
              !(m->flags & OSK_MAT_MODEL_SPACE_NORMALS);
+    if (m->shader_class == OSK_SHADER_MAP_CLOUD) { *vs = "mapcloud_v"; *fs = "mapcloud_f"; return; }
     if ((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) {
         const OskEffPal *fit;
         if (blend != GFX_BLEND_NONE && effect_fast(m, &fit)) { /* T-EFFECT2 */

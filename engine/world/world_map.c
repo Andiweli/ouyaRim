@@ -1,16 +1,17 @@
-/* The map screen's picture of a worldspace: the distant terrain and mountains at the one level each the original locks
- * its map to ([MapMenu] uLockedTerrainLOD 32, uLockedObjectMapLOD 16), under the cloud bank. The world need not be open. */
+/* The map screen's picture of a worldspace: the distant terrain and mountains at one level each, under the cloud bank
+ * (osk/worldmap.h). The world need not be open. */
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <osk/hash.h>
+#include <osk/worldmap.h>
 
+#include "asset/pak.h"
 #include "world/cull.h"
 #include "world/world.h"
 #include "world/world_landscape.h"
 
-#define TERRAIN_LEVEL 32
-#define OBJECT_LEVEL 16
 #define MAX_BLOCKS 160
 #define KEEP_FRAMES 300 /* mountains out of view */
 #define LOAD_FRAMES 180 /* shown after this even if something is still loading */
@@ -25,7 +26,7 @@ typedef struct Block {
 } Block;
 
 static struct {
-    u32 world, n, frame, shown;
+    u32 world, n, frame, shown, own_land;
     Block b[MAX_BLOCKS];
     OskResMesh clouds;
     f32 identity[12];
@@ -36,9 +37,9 @@ static void open_world(u32 world) {
     const u32 n = osk_world_lod_blocks(world, &e);
     P.world = world;
     P.identity[0] = P.identity[5] = P.identity[10] = 1.f;
-    P.clouds = osk_res_mesh_acquire(osk_path_key("meshes/sky/skyrimworldmapcloudbank.nif"), 100.f);
+    if (osk_assets_find(osk_path_key(OSK_MAP_CLOUDS), NULL)) P.clouds = osk_res_mesh_acquire(osk_path_key(OSK_MAP_CLOUDS), 100.f);
     for (u32 i = 0; i < n && P.n < MAX_BLOCKS; i++) {
-        if (!(e[i].kind == 0 && e[i].level == TERRAIN_LEVEL) && !(e[i].kind == 1 && e[i].level == OBJECT_LEVEL)) continue;
+        if (!(e[i].kind == 0 && e[i].level == OSK_MAP_TERRAIN_LEVEL) && !(e[i].kind == 1 && e[i].level == OSK_MAP_OBJECT_LEVEL)) continue;
         Block *b = &P.b[P.n++];
         b->key = e[i].mesh_key;
         b->gx = e[i].grid_x, b->gy = e[i].grid_y;
@@ -47,6 +48,10 @@ static void open_world(u32 world) {
         if (b->kind == 0) { /* terrain is relative to its corner */
             b->world[3] = (f32)b->gx * OSK_CELL_SIZE;
             b->world[7] = (f32)b->gy * OSK_CELL_SIZE;
+            char name[48];
+            snprintf(name, sizeof name, OSK_MAP_LAND, (int)b->gx, (int)b->gy);
+            const u64 key = osk_path_key(name);
+            if (osk_assets_find(key, NULL)) b->key = key, P.own_land = 1;
         }
     }
 }
@@ -58,7 +63,7 @@ void osk_world_map_close(void) {
     memset(&P, 0, sizeof P);
 }
 
-int osk_world_map_draw(u32 world, const OskFrameView *v, OskDrawList *out) {
+int osk_world_map_draw(u32 world, OskFrameView *v, OskDrawList *out) {
     if (P.world != world) {
         osk_world_map_close();
         open_world(world);
@@ -67,6 +72,7 @@ int osk_world_map_draw(u32 world, const OskFrameView *v, OskDrawList *out) {
     osk_frustum_from_matrix(&fr, v->view_proj);
     int ready = P.n > 0;
     P.frame++;
+    v->world_map = P.own_land ? 2 : 1;
     for (u32 i = 0; i < P.n; i++) {
         Block *b = &P.b[i];
         const f32 size = (f32)b->level * OSK_CELL_SIZE;
@@ -86,7 +92,7 @@ int osk_world_map_draw(u32 world, const OskFrameView *v, OskDrawList *out) {
     }
     if (P.clouds) {
         osk_res_touch(P.clouds, 100.f);
-        w_emit_lod(out, P.clouds, P.identity, 0.f, v, TERRAIN_LEVEL);
+        w_emit_lod(out, P.clouds, P.identity, 0.f, v, OSK_MAP_TERRAIN_LEVEL);
     }
     if (ready || P.frame > LOAD_FRAMES) P.shown = 1;
     return P.shown;

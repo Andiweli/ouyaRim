@@ -134,6 +134,7 @@ typedef struct OskFrameView {
      * OSK_LSET_CAP_VERTEX = none). */
     u32 light_sets, light_set_count, light_set_cap;
     f32 light_set[OSK_VIEW_LIGHTS][8];
+    u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
 } OskFrameView;
 
