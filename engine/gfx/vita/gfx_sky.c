@@ -1,8 +1,6 @@
 /* Built-in sky dome (owner: E3). Skyrim colours its sky dome per vertex (BlendColor rows weighted by the
- * dome mesh's vertex colours, inc_sky_vert.cg). The dome mesh is not converted yet (E2 converter request 7),
- * so gfx builds an equivalent sphere once at init: vertex colour = analytic weights (r upper, g horizon,
- * b lower) as a function of elevation, with the same curve as tools/oskview/shade.h sh_sky_weights, and
- * rings placed densely where the curve bends so the per-vertex gradient matches osk-view's per-pixel one.
+ * dome mesh's vertex colours, inc_sky_vert.cg). gfx builds an equivalent sphere once at init: vertex colour = weights
+ * (r upper, g horizon, b lower) of the real dome's rows: horizon up to 2 degrees, lower at 18-19, upper from 60.
  * It is drawn by osk_gfx_submit at the start of OSK_PASS_SKY (after every opaque pass, so early depth
  * rejects the covered pixels), on the far plane (z = w), depth test LESS_EQUAL, no depth write.
  *
@@ -21,9 +19,11 @@
 #include <osk/sky.h>
 
 #define SKY_SEGS 32
-/* ring elevations in degrees, bottom to top (sin(8.63 deg) = 0.15, sin(20.5 deg) = 0.35: curve knees) */
-static const float k_rings[] = {-90, -45, -25, -14, -8.63f, -5.5f, -3, -1, 0, 1.5f, 3.5f, 6, 9, 12.5f, 16.5f, 20.5f,
-                                26, 34, 45, 60, 75, 90};
+/* ring elevations in degrees, bottom to top: the rows of the real game's dome mesh */
+static const float k_rings[] = {-90, -30, -8, 0, 2.1f, 3.6f, 5.6f, 9.7f, 14.5f, 18, 19.4f, 26.8f, 34.9f, 47, 59.1f, 74, 90};
+/* its vertex colours: how much of the horizon and of the upper sky colour, the rest is the lower sky colour (measured) */
+static const float k_horizon[] = {1, 1, 1, 1, 1, 0.93f, 0.79f, 0.46f, 0.15f, 0.02f, 0.01f, 0, 0, 0, 0, 0, 0};
+static const float k_upper[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0.02f, 0.02f, 0.29f, 0.55f, 0.82f, 0.94f, 0.99f, 1};
 #define SKY_RINGS ((int)(sizeof k_rings / sizeof k_rings[0]))
 
 typedef struct SkyVert { /* OSK_VF_STATIC, 20 B */
@@ -53,19 +53,7 @@ static OskSkyCloudDraw s_cdraw[32];
 static u32 s_cdraw_count;
 static GfxSubDraw s_csub[32];               /* this frame's cloud draws (gfx_sky_cloud_draws) */
 
-static float smooth01(float x) { return x * x * (3.0f - 2.0f * x); }
 static float sat(float x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
-
-/* tools/oskview/shade.h sh_sky_weights */
-static void sky_weights(float z, float w[3]) {
-    if (z >= 0) {
-        float t = smooth01(sat(z / 0.35f));
-        w[0] = t; w[1] = 1 - t; w[2] = 0;
-    } else {
-        float t = smooth01(sat(-z / 0.15f));
-        w[0] = 0; w[1] = 1 - t; w[2] = t;
-    }
-}
 
 static u8 unorm8(float v) { return (u8)(sat(v) * 255.0f + 0.5f); }
 
@@ -78,8 +66,8 @@ int gfx_sky_init(void) {
     SkyVert *v = (SkyVert *)base;
     for (int r = 0; r < SKY_RINGS; r++) {
         float el = k_rings[r] * 3.14159265f / 180.0f, z = sinf(el), c = cosf(el);
-        float w[3];
-        sky_weights(z, w);
+        /* SKY_COLOR rows: upper, horizon, lower */
+        float w[3] = {k_upper[r], k_horizon[r], 1.0f - k_upper[r] - k_horizon[r]};
         for (int s = 0; s <= SKY_SEGS; s++) {
             float az = (float)s / SKY_SEGS * 6.2831853f;
             float d[3] = {c * cosf(az), c * sinf(az), z};
