@@ -641,6 +641,27 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         out.placements_csv += "\n";
     }
 
+    // NPCs no ACHR places that scripts and quest aliases can make (PlaceActorAtMe: Helgen's headsman and the soldiers
+    // round him): the ones a script property (any u32 of a VMAD) or an alias (ALCO) names. Their looks follow the placed
+    // ones, in form order, seeded by their own form.
+    {
+        std::set<u32> made;
+        auto take = [&](const Record &r, u32 local) {
+            const u32 f = local ? lo.resolve(r.plugin, local) : 0;
+            if (f && db.npc.count(f) && !look_done.count(f)) made.insert(f);
+        };
+        for (const Record &r : lo.records()) {
+            if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            for (const auto &s : d.subs()) {
+                if (s.type == tag("ALCO") && s.size >= 4) take(r, rd32(s.data));
+                else if (s.type == tag("VMAD"))
+                    for (size_t o = 0; o + 4 <= s.size; o++) take(r, rd32(s.data + o));
+            }
+        }
+        for (u32 f : made) build_look(db.npc.at(f), f);
+        appendf(rep, "looks of NPCs only scripts make: %zu\n", made.size());
+    }
+
     // ---- payloads ----
     {
         std::vector<std::pair<std::string, CensusRow>> rows(census.begin(), census.end());

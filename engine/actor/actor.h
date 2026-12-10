@@ -299,7 +299,8 @@ u32 osk_actors_talking(void); /* ref currently talking, 0 none */
  * walk) and stays within `radius`; a moving goal (follow / escort the player) is re-planned every 128 units. kind 0 or
  * d == NULL clears it (the schedule is re-picked at once). Unknown / unloaded refs are ignored. */
 typedef struct OskActorDirective {
-    u8 kind, speed, pad[2]; /* kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
+    u8 kind, speed, once, pad; /* once (kind 2): the idle clip plays one time and its last pose stays, a killed actor's too;
+                             * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat) */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
@@ -318,6 +319,8 @@ int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]);
 void osk_actors_set_directive(u32 ref_id, const OskActorDirective *d);
 /* T-QUEST: refs a quest moved into the current location from another one (the ref state reports them moved here):
  * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */
+/* An actor a script made (PlaceActorAtMe; form ids FFxxxxxx) of this NPC_: it can be a visitor now. */
+void osk_actors_add_dynamic(u32 ref, u32 base);
 void osk_actors_set_visitors(const u32 *refs, u32 n);
 
 /* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,

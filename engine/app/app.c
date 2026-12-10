@@ -2883,7 +2883,7 @@ static struct {
     u64 ride_clip;         /* idle clip whose seat below was measured */
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
-    int ride_have, ride_faced;
+    int ride_have, ride_faced, on_block;
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
@@ -3198,6 +3198,21 @@ static f32 wrapf_pi(f32 a) {
 static int ride_player(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
+    u64 pose;
+    if (qs && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_ref_pose(qs, 0x14u, anchor, rot, &pose)) {
+        /* his head on Helgen's block: the eye is the clip's head, turned to the headsman and the tower behind him */
+        f32 hd[3], r[9], p[3];
+        if (!osk_actors_idle_bone(pose, "NPC Head [Head]", hd)) return 1; /* loading */
+        osk_refr_rot3(rot, r);
+        for (int k = 0; k < 3; k++) p[k] = anchor[k] + r[k * 3] * hd[0] + r[k * 3 + 1] * hd[1] + r[k * 3 + 2] * hd[2];
+        p[2] -= osk_player_eye_height(&A.player);
+        if (!QG.on_block) { A.camera.yaw = rot[2] - 1.5f; A.camera.pitch = 0.3f; }
+        QG.on_block = 1;
+        osk_player_place(&A.player, p, rot[2]);
+        A.player.view_yaw = A.camera.yaw;
+        return 1;
+    }
+    QG.on_block = 0;
     if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) {
         if (QG.riding) QG.sit_turn = 0.f;
         QG.riding = QG.ride_faced = 0;
@@ -3341,6 +3356,11 @@ static void qg_directives(f32 dt) {
             if (step > dist - r) step = dist - r;
             f32 p[3] = {A.player.pos[0] + dx / dist * step, A.player.pos[1] + dy / dist * step, A.player.pos[2]};
             osk_player_place(&A.player, p, atan2f(dx, dy));
+            { /* the view turns the way he walks */
+                f32 k = 2.5f * dt;
+                A.camera.yaw += wrapf_pi(atan2f(dx, dy) - A.camera.yaw) * (k < 1.f ? k : 1.f);
+                A.camera.pitch -= A.camera.pitch * (k < 1.f ? k : 1.f);
+            }
             continue;
         }
         if (!here || nnow >= QG_DIRECTED) continue;
@@ -3363,7 +3383,12 @@ static void qg_directives(f32 dt) {
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
-            if (osk_quest_rider_seat(qs, d[i].ref, ad.goal, &ad.heading)) {
+            if (osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip)) { /* at Helgen's block */
+                memcpy(ad.goal, ad.anchor, sizeof ad.goal);
+                ad.heading = ad.anchor_rot[2];
+                ad.kind = 2;
+                ad.once = 1;
+            } else if (osk_quest_rider_seat(qs, d[i].ref, ad.goal, &ad.heading)) {
                 /* T-QUEST2: a cart rider sits in its seat (before: it walked after the moving cart on the ground,
                  * re-planned every 128 units and snapped when it fell behind) */
                 ad.kind = 2;
@@ -3406,8 +3431,10 @@ static void qg_directives(f32 dt) {
     }
     if ((A.frame_index % 30u) == 0) { /* quest-moved actors here (cart riders, Hadvar, ...) may spawn */
         u32 vis[64], nv = 0;
-        for (u32 i = 0; i < n + nr && nv < 64; i++) {
-            u32 ref = i < n ? d[i].ref : riders[i - n];
+        u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
+        for (u32 i = 0; i < nm; i++) osk_actors_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
+        for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
+            u32 ref = i < nm ? made[i] : i < nm + n ? d[i - nm].ref : riders[i - nm - n];
             f32 p[3], rot[3];
             u32 w = 0, c = 0;
             if (ref == 0x14u || !osk_quest_ref_moved(qs, ref, p, rot, &w, &c)) continue;

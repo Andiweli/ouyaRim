@@ -294,6 +294,8 @@ struct OskQuestSys {
     u32 ntethers;
     struct { u32 ref, idle; } idle_play[OSK_Q_RIDERS]; /* T-INTROVIS: Actor.PlayIdle of riders (cart idles) */
     u32 nidle_play;
+    struct { u32 ref; const char *clip, *next; f32 len, t, pos[3], rot[3]; } pose[4]; /* Helgen's block: who plays what there */
+    u32 npose;
     f32 player_vehicle_pos[3];
     u32 player_vehicle;
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */

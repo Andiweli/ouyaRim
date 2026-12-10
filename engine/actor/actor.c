@@ -216,6 +216,7 @@ typedef struct Actor {
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
+    u8 q_once;                /* directive idle clip: one time, over death too */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
     f32 qi_body[3];                /* T-INTROVIS: pelvis of the cart idle in the vehicle frame (visibility centre) */
@@ -345,7 +346,15 @@ static f32 wrap_pi(f32 a) {
     return a;
 }
 
-static const OskRecActorRef *achr_row(u32 id) { return G.achr ? (const OskRecActorRef *)osk_rec_find(G.achr, id) : NULL; }
+/* actors scripts made (PlaceActorAtMe): placements of their own */
+#define MAX_DYNAMIC 32
+static struct { u32 ref; OskRecActorRef row; } g_dyn[MAX_DYNAMIC];
+static u32 g_ndyn;
+static const OskRecActorRef *achr_row(u32 id) {
+    for (u32 i = 0; i < g_ndyn && id >> 24 == 0xFF; i++)
+        if (g_dyn[i].ref == id) return &g_dyn[i].row;
+    return G.achr ? (const OskRecActorRef *)osk_rec_find(G.achr, id) : NULL;
+}
 static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcLook *)osk_rec_find(G.npca, id) : NULL; }
 
 /* T-CHARS: per-draw actor colours from the look (NPCA rows of 64 B; older 56 B tables have none). Skin = QNAM (scale 1)
@@ -1423,6 +1432,20 @@ void osk_actors_set_visitors(const u32 *refs, u32 n) {
     memcpy(g_visitors, refs, n * sizeof(u32));
     g_nvisitors = n;
 }
+void osk_actors_add_dynamic(u32 ref, u32 base) {
+    if (achr_row(ref)) return;
+    u32 k = g_ndyn < MAX_DYNAMIC ? g_ndyn++ : 0;
+    if (k == 0 && g_ndyn == MAX_DYNAMIC) { /* full: the oldest one's place */
+        memmove(g_dyn, g_dyn + 1, sizeof g_dyn[0] * (MAX_DYNAMIC - 1));
+        k = MAX_DYNAMIC - 1;
+    }
+    memset(&g_dyn[k], 0, sizeof g_dyn[k]);
+    g_dyn[k].ref = ref;
+    g_dyn[k].row.base = g_dyn[k].row.npc = base;
+    g_dyn[k].row.scale = 1.f;
+    g_dyn[k].row.flags = OSK_ACTOR_F_DEFAULT_ENABLED | (look_row(base) ? OSK_ACTOR_F_HAS_LOOK : 0u);
+    OSK_LOGI("actor: %08x made by a script (%08x)%s", (unsigned)ref, (unsigned)base, look_row(base) ? "" : ": no look, not shown");
+}
 static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
     for (u32 k = 0; k < g_nvisitors; k++) {
         u32 id = g_visitors[k];
@@ -2282,7 +2305,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if ((S->set_flags & OSK_ASET_DRAGON) && (a->combat_reach > 0.f || a->combat_dead || a->q_dir != 1 || a->dstate)) {
         if (dragon_behave(a, S, player, col, dt)) return; /* T-CHARS4 */
     }
-    if (combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
+    if (!(a->q_once && a->qi_slot >= 0) && combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
     if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);
@@ -2301,7 +2324,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 memset(a->qi_body, 0, sizeof a->qi_body);
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];
-            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, !cart_exit(G.sets[a->set].qidle[qi].key));
+            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, !a->q_once && !cart_exit(G.sets[a->set].qidle[qi].key));
         }
         if (qi != a->qi_slot && getenv("OSK_ACTOR_QTRACE"))
             OSK_LOGI("actor: ride %08x frame %u qi %d -> %d clip %016llx", (unsigned)a->ref_id, (unsigned)G.frame, a->qi_slot, qi, (unsigned long long)a->q_idle);
@@ -2624,7 +2647,7 @@ static void anim_job(void *arg) {
                 osk_anim_pose_bind(&S->skel, b->pa);
                 osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
             }
-            if (a->combat && a->combat < 4 && S->have[a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK]) {
+            if (a->combat && a->combat < 4 && !(a->q_once && a->qi_slot >= 0) && S->have[a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK]) {
                 int c = a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK; /* G1 combat clip */
                 f32 w = a->combat == 2 ? 1.f : a->combat_t < 0.15f ? a->combat_t / 0.15f
                         : a->combat_t > S->clip[c].duration - 0.15f ? (S->clip[c].duration - a->combat_t) / 0.15f : 1.f;
@@ -2793,6 +2816,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_opt("actors_chars4.osk");
         mount_opt("actors_chars4_tex.osk");
         mount_opt("actors_chars4_static.osk");
+        mount_opt("actors_made.osk"); /* people only scripts make (PlaceActorAtMe) */
+        mount_opt("actors_made_tex.osk");
         mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
         mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
         mount_if("navmesh.osk", osk_nav_cell_key(0x3C, osk_rec_grid_key(5, -11))); /* F5: navmeshes + furniture */
@@ -3896,6 +3921,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     if (!d || !d->kind) {
         if (!a->q_dir) return;
         a->q_dir = 0; /* back to the schedule (re-picked at once) */
+        a->q_once = 0;
         a->qi_slot = -1; /* T-INTROVIS */
         a->sched_t = 0.f;
         a->entry = -1;
@@ -3908,6 +3934,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_radius = d->radius > 32.f ? d->radius : 32.f;
     a->q_heading = d->heading;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
+    a->q_once = a->q_idle && d->once;
     if (!a->q_idle) a->qi_slot = -1;
     memcpy(a->q_anchor, d->anchor, sizeof a->q_anchor);
     memcpy(a->q_anchor_rot, d->anchor_rot, sizeof a->q_anchor_rot);

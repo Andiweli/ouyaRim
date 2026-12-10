@@ -595,6 +595,10 @@ int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 
 u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
 /* T-QUEST6: dynamic (PlaceAtMe / conjured) actors that are alive and enabled, in the given space within `range` of
  * pos (the app's shouts reach these quest-only actors, which have no actor-pool body). Returns the count written. */
+/* Where `ref` (the player too) plays a one-time clip a script started on it (Helgen's execution): place, REFR rotation
+ * and the clip's anims key. 0 = nothing. */
+int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip);
+u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);
