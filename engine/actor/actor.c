@@ -2973,6 +2973,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
         mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
         mount_if("navmesh.osk", osk_nav_cell_key(0x3C, osk_rec_grid_key(5, -11))); /* F5: navmeshes + furniture */
+        mount_if("navroute.osk", osk_nav_route_key(0x3C));
     }
     G.achr = load_payload(rtab(OSK_FOURCC('A', 'C', 'H', 'R')), &G.achr_size);
     G.npca = load_payload(rtab(OSK_FOURCC('N', 'P', 'C', 'A')), &G.npca_size);

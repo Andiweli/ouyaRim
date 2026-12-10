@@ -126,6 +126,7 @@ typedef struct OskEnv {
     f32 cloud_speed_scale;
     f32 scroll[32][2];
     int legacy_lighting;     /* T-LIGHT A/B: 1 = pre-T-LIGHT model (sun without the HDR scale, old pivot) */
+    f32 pivot_scale;         /* the scene's measured luminance over the contrast pivot's estimate, eased (0 = none yet: 1) */
 } OskEnv;
 
 /* `payload` must be 8-byte aligned and stay valid while `env` is used. */
@@ -149,6 +150,10 @@ u32 osk_env_clear_weather(const OskEnv *env);
 /* T-LIGHT A/B (docs/env/LIGHTING.md): 0 (default) = Skyrim's HDR composition (sun * imagespace sunlight scale,
  * tonemap white, calibrated contrast pivot); 1 = the pre-T-LIGHT model. Takes effect at the next evaluate. */
 void osk_env_set_legacy_lighting(OskEnv *env, int legacy);
+
+/* Mean luminance (0..1) of a frame drawn with `drawn`: the contrast then turns about what is on screen, as Skyrim's eye
+ * adaptation has it, instead of an estimate. Call once a frame, `dt` seconds. */
+void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 luma, f32 dt);
 
 /* Advance clock, selection, transition and cloud scroll by `dt_seconds` real time, then evaluate. */
 void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out);

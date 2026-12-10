@@ -545,6 +545,8 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
 
 /* T-QUEST2: next point of a logical walk inside one space: the navmesh waypoints from the game's path function when it
  * has one (roads: the trigger volumes on them see the walker), else the goal itself (straight line, as before). */
+#define ROUTE_FAR 5000.f /* further off than this, outside: by the way between cells */
+#define ROUTE_REACH 500.f
 static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, f32 tgt[3]) {
     memcpy(tgt, a->goal, 12);
     if (!qs->wf.path) return;
@@ -556,7 +558,7 @@ static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, 
         memcpy(a->wp_goal, a->goal, 12);
     }
     if (a->wp_none) return;
-    if (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) > 2048.f) a->nwp = a->iwp = 0; /* moved away (MoveTo): replan */
+    if (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) > 16384.f) a->nwp = a->iwp = 0; /* moved away (MoveTo): replan */
     while (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) <= (step > 24.f ? step : 24.f)) a->iwp++;
     if (a->iwp >= a->nwp) {
         if (a->nwp && a->nwp < OSK_Q_AI_WP) return; /* complete path walked: the goal is next */
@@ -639,7 +641,11 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     f32 tgt[3];
     const OskRecDoor *door = NULL;
     if (here) {
-        const int w = walker_step(qs, a, &cur, a->goal, walk_r, dt);
+        const int far = cur.world && dist2d(cur.pos, a->goal) > ROUTE_FAR;
+        memcpy(tgt, a->goal, sizeof tgt);
+        if (far) path_target(qs, a, &cur, ROUTE_REACH, tgt);
+        const int w = walker_step(qs, a, &cur, tgt, far ? ROUTE_REACH : walk_r, dt);
+        if (w > 0 && far) return 0;
         if (w > 0) {
             a->moving = 0;
             if (walk_r <= 128.f) set_logical(qs, a->ref, a->goal, cur.world, cur.cell); /* on the marker */
@@ -928,7 +934,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         if (a->target && ref_spot(qs, a->ref, &me) && ref_spot(qs, a->target, &them)) {
             f32 d = dist2d(me.pos, them.pos);
             near = same_space(me.world, me.cell, them.world, them.cell);
-            if (near && same_space(me.world, me.cell, a->goal_world, a->goal_cell) &&
+            if (near && same_space(me.world, me.cell, a->goal_world, a->goal_cell) && (!me.world || d < 4000.f) && /* (gone another way) */
                 dist2d(them.pos, a->goal) < dist2d(me.pos, a->goal))
                 a->speed = d > behind ? 2 : p ? p->speed : 0;
             else {

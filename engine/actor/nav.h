@@ -66,6 +66,10 @@ void osk_nav_cancel(u32 ticket);
 /* Synchronous query (bypasses the budget). Returns the number of points (0 = no path). */
 u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);
 
+/* The way to somewhere far off in the current exterior world, over its whole navmesh (navroute.osk): up to `max` places
+ * to walk to one after another, the last of them `to` when all fit. 0 = none known. */
+u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);
+
 /* Furniture of the resident cells within radius of p (kind_mask: bit per OSK_FURN_*; 0 = all). Returns count. */
 u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView *out, u32 max);
 

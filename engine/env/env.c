@@ -316,7 +316,7 @@ static void finish_light(OskEnvState *s, int legacy)
  *   c = lerp(pivot, c * brightness, contrast), pivot = adapted scene luminance before the tonemap
  * The per-pixel tonemap ratio is folded in at the pivot luminance (shipped white 0.85..1.08: ratio 0.96..1.09 for
  * L <= 1, 0.99..1.05 at the pivot). The pivot is a CPU estimate. */
-static void finish_grade(OskEnvState *s, int legacy)
+static void finish_grade(OskEnvState *s, int legacy, f32 scale)
 {
     static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
     const OskEnvImageParams *p = &s->image;
@@ -331,6 +331,7 @@ static void finish_grade(OskEnvState *s, int legacy)
         else pivot = 0.26f * luma(s->ambient) + 0.33f * luma(s->fog_far_color);
         if (p->white > 0.05f) tone = (1.0f + pivot / p->white) / (1.0f + pivot);
     }
+    if (scale > 0.0f) pivot *= scale;
     s->grade_avg_luma = pivot;
     s->grade_tone = tone;
     f32 sat[3][3], tint[3][3];
@@ -609,7 +610,7 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
     }
     finish_fog(s);
     finish_light(s, env->legacy_lighting);
-    finish_grade(s, env->legacy_lighting);
+    finish_grade(s, env->legacy_lighting, env->pivot_scale);
 }
 
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
@@ -792,6 +793,22 @@ void osk_env_set_time(OskEnv *env, f32 hour, u32 day)
 }
 
 void osk_env_set_legacy_lighting(OskEnv *env, int legacy) { env->legacy_lighting = legacy ? 1 : 0; }
+
+void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 shown, f32 dt)
+{
+    static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
+    f32 gain = 0, add = 0;
+    for (int r = 0; r < 3; r++) {
+        gain += w[r] * (drawn->grade[r][0] + drawn->grade[r][1] + drawn->grade[r][2]);
+        add += w[r] * drawn->grade[r][3];
+    }
+    const f32 was = env->pivot_scale > 0.0f ? env->pivot_scale : 1.0f;
+    if (gain < 0.05f || drawn->grade_avg_luma < 0.01f) return;
+    f32 to = (shown - add) / gain / (drawn->grade_avg_luma / was);
+    to = to < 0.5f ? 0.5f : to > 2.5f ? 2.5f : to;
+    const f32 k = dt > 0.0f ? 1.0f - expf(-dt / 1.5f) : 0.0f;
+    env->pivot_scale = was + (to - was) * k;
+}
 
 void osk_env_set_timescale(OskEnv *env, f32 timescale) { env->timescale = timescale < 0 ? 0 : timescale; }
 

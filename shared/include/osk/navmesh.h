@@ -152,6 +152,23 @@ typedef struct OskNavMarker {
     u32 tri;                /* nearest payload triangle (OSK_NAV_NONE) */
 } OskNavMarker;             /* 24 B */
 
+/* The way between cells, one payload per exterior worldspace (navroute.osk, key osk_nav_route_key(world)): a node per
+ * walkable piece of a cell, on its road when it has one, linked to the pieces next to it.
+ *   OskNavRouteHeader, OskNavRouteNode[node_count], OskNavRouteLink[link_count] (grouped per node) */
+#define OSK_NAV_ROUTE_MAGIC OSK_FOURCC('O', 'S', 'K', 'W')
+#define OSK_NAV_KIND_ROUTE OSK_FOURCC('N', 'A', 'V', 'R')
+static inline u64 osk_nav_route_key(u32 world) { return osk_synth_key(OSK_ASSET_RECORDS, OSK_NAV_KIND_ROUTE, world, 0); }
+typedef struct OskNavRouteHeader { u32 magic, world, node_count, link_count; } OskNavRouteHeader;
+typedef struct OskNavRouteNode {
+    f32 pos[3];             /* on the navmesh */
+    u32 link_first;
+    u16 link_count, pad;
+} OskNavRouteNode;          /* 20 B */
+typedef struct OskNavRouteLink {
+    u16 node;
+    u16 cost;               /* A* cost, units of 8 */
+} OskNavRouteLink;          /* 4 B */
+
 #if defined(__cplusplus)
 static_assert(sizeof(OskNavHeader) == 128, "OskNavHeader");
 static_assert(sizeof(OskNavMeshInfo) == 24, "OskNavMeshInfo");

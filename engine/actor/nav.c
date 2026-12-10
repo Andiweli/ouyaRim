@@ -86,6 +86,8 @@ static struct {
     u32 cache_stamp;
     OskNavStats stats;
     size_t tracked;
+    u8 *route;                  /* OskNavRoute* of the world (NULL: none) */
+    u32 route_size;
 } N;
 
 /* ------------------------------------------------------------------ slots */
@@ -566,13 +568,119 @@ OskResult osk_nav_init(const OskNavConfig *cfg) {
     return OSK_OK;
 }
 
+static void route_drop(void);
 void osk_nav_shutdown(void) {
     if (!N.ok) return;
     for (u32 i = 0; i < MAX_SLOTS; i++)
         if (N.slots[i].state != SLOT_FREE || N.slots[i].key) slot_free(&N.slots[i]);
+    route_drop();
     free(N.nodes); free(N.hash); free(N.heap);
     osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)(sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP + sizeof(u32) * NODE_CAP * 3));
     memset(&N, 0, sizeof N);
+}
+
+static void route_drop(void) {
+    if (!N.route) return;
+    free(N.route);
+    osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)N.route_size);
+    N.route = NULL;
+}
+static void route_load(u32 world) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = world ? osk_assets_find(osk_nav_route_key(world), &pak) : NULL;
+    route_drop();
+    if (!e || e->size < sizeof(OskNavRouteHeader) || !(N.route = (u8 *)malloc(e->size))) return;
+    N.route_size = e->size;
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)e->size);
+    const OskNavRouteHeader *h = (const OskNavRouteHeader *)N.route;
+    if (osk_pak_read_sync(pak, e, 0, N.route, e->size) != (s64)e->size || h->magic != OSK_NAV_ROUTE_MAGIC || h->node_count > 0xFFFFu ||
+        sizeof *h + (u64)h->node_count * sizeof(OskNavRouteNode) + (u64)h->link_count * sizeof(OskNavRouteLink) > e->size)
+        route_drop();
+}
+
+typedef struct RouteHeap { f32 f; u32 node; } RouteHeap;
+static void route_push(RouteHeap *h, u32 *n, f32 f, u32 node) {
+    u32 i = (*n)++;
+    for (; i && h[(i - 1) / 2].f > f; i = (i - 1) / 2) h[i] = h[(i - 1) / 2];
+    h[i].f = f, h[i].node = node;
+}
+static RouteHeap route_pop(RouteHeap *h, u32 *n) {
+    const RouteHeap top = h[0], last = h[--*n];
+    u32 i = 0;
+    for (u32 c = 1; c < *n; i = c, c = 2 * c + 1) {
+        if (c + 1 < *n && h[c + 1].f < h[c].f) c++;
+        if (h[c].f >= last.f) break;
+        h[i] = h[c];
+    }
+    h[i] = last;
+    return top;
+}
+static f32 route_dist(const f32 *a, const f32 *b) { /* a climb costs twice */
+    const f32 x = a[0] - b[0], y = a[1] - b[1], z = 2.f * (a[2] - b[2]);
+    return sqrtf(x * x + y * y + z * z);
+}
+u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
+    if (!N.ok || !N.route || !max) return 0;
+    const OskNavRouteHeader *h = (const OskNavRouteHeader *)N.route;
+    const OskNavRouteNode *nd = (const OskNavRouteNode *)(h + 1);
+    const OskNavRouteLink *ln = (const OskNavRouteLink *)(nd + h->node_count);
+    const u32 n = h->node_count;
+    u32 goal = 0, start[3], starts = 0, hn = 0;
+    f32 gd = 1e30f, sd[3];
+    for (u32 i = 0; i < n; i++) {
+        const f32 d = route_dist(nd[i].pos, to);
+        if (d < gd) gd = d, goal = i;
+        const f32 s = route_dist(nd[i].pos, from);
+        u32 k = starts < 3 ? starts++ : 3;
+        for (; k && sd[k - 1] > s; k--)
+            if (k < 3) sd[k] = sd[k - 1], start[k] = start[k - 1];
+        if (k < 3) sd[k] = s, start[k] = i;
+    }
+    if (!starts || gd > 12000.f || sd[0] > 12000.f) return 0;
+    f32 *g = (f32 *)malloc(n * sizeof *g);
+    u16 *prev = (u16 *)malloc(n * sizeof *prev);
+    RouteHeap *q = (RouteHeap *)malloc((h->link_count + 4u) * sizeof *q);
+    u32 out = 0;
+    if (g && prev && q) {
+        for (u32 i = 0; i < n; i++) g[i] = 1e30f;
+        for (u32 k = 0; k < starts; k++) { /* it may have to go round to the nearest one */
+            g[start[k]] = 1.5f * sd[k];
+            prev[start[k]] = (u16)start[k];
+            route_push(q, &hn, g[start[k]] + 0.8f * dist3(nd[start[k]].pos, to), start[k]);
+        }
+        int found = 0;
+        while (hn && !found) {
+            const RouteHeap t = route_pop(q, &hn);
+            if (t.node == goal) { found = 1; break; }
+            if (t.f > g[t.node] + 0.8f * dist3(nd[t.node].pos, to) + 1.f) continue;
+            for (u32 l = 0; l < nd[t.node].link_count; l++) {
+                const OskNavRouteLink *k = &ln[nd[t.node].link_first + l];
+                const f32 c = g[t.node] + 8.f * (f32)k->cost;
+                if (k->node >= n || c >= g[k->node] - 0.01f || hn >= h->link_count + 4u) continue;
+                g[k->node] = c;
+                prev[k->node] = (u16)t.node;
+                route_push(q, &hn, c + 0.8f * dist3(nd[k->node].pos, to), k->node);
+            }
+        }
+        if (found) {
+            u32 len = 1, a = goal;
+            for (; prev[a] != a && len < n; a = prev[a]) len++;
+            u32 skip = 0; /* the first place can lie behind it */
+            if (len > 1) {
+                u32 b = goal;
+                while (prev[b] != a) b = prev[b];
+                if (dist3(from, nd[b].pos) < dist3(nd[a].pos, nd[b].pos)) skip = 1;
+            }
+            for (u32 i = len, c = goal; i-- > skip; c = prev[c])
+                if (i - skip < max) memcpy(pts[i - skip], nd[c].pos, sizeof pts[0]);
+            out = len - skip < max ? len - skip : max;
+            if (out < max) memcpy(pts[out++], to, sizeof pts[0]);
+        }
+    }
+    free(g);
+    free(prev);
+    free(q);
+    return out;
 }
 
 void osk_nav_set_location(u32 world, u32 cell) {
@@ -583,6 +691,7 @@ void osk_nav_set_location(u32 world, u32 cell) {
     for (u32 i = 0; i < MAX_TICKETS; i++)
         if (N.tickets[i].state == TK_QUEUED || N.tickets[i].state == TK_RUNNING) N.tickets[i].state = TK_FAILED;
     N.search_active = 0;
+    if (N.world != world) route_load(world);
     N.world = world;
     N.cell = world ? 0u : cell;
     if (!world && cell) slot_load(0, cell, 0); /* T-P4: streamed (was a sync read on the game thread) */

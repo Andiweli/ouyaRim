@@ -55,6 +55,9 @@
 #include "ui/ui.h" /* T-QUEST6: book hook */
 #include "ui/ui_data.h"
 #include "ui/ui_swf.h"
+#ifdef __vita__
+#include "gfx/gfx.h"
+#endif
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
 #include "world/world.h"
@@ -2975,6 +2978,13 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
     *cell = DR.interior ? DR.interior_cell : 0;
     return 1;
 }
+/* Quest actors on a long way outside: from cell to cell. */
+static u32 q3_path(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max) {
+    (void)user, (void)ref, (void)cell;
+    const f32 dx = to[0] - from[0], dy = to[1] - from[1];
+    if (!world || DR.interior || world != DR.cur_world || dx * dx + dy * dy < 5000.f * 5000.f) return 0;
+    return osk_nav_route(from, to, pts, max);
+}
 /* Quest actors the actor module walks itself: loaded, on their feet, here. */
 static int q3_walker(void *user, u32 ref, f32 pos[3]) {
     (void)user;
@@ -4006,7 +4016,8 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_world_set_ref_state_fn(app_ref_state, NULL);
         osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
         osk_world_set_ref_gen_fn(app_ref_gen, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker}; /* Q3 */
+        wf.path = q3_path;
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         osk_actors_set_dead_fn(q3_actor_dead);
@@ -5727,7 +5738,8 @@ static void bot_frame(f32 dt) {
             BOT.t = t[i], BOT.have = 1;
         }
         const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
-        if ((mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
+        const f32 away = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
+        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
             const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
             f32 near = 1e9f;
             for (u32 i = 0; i < 2; i++) {
@@ -5765,6 +5777,8 @@ static void bot_frame(f32 dt) {
     if (!BOT.have) return;
     int aim = 0;
     f32 dx = BOT.t.pos[0] - A.player.pos[0], dy = BOT.t.pos[1] - A.player.pos[1];
+    if (!BOT.t.door && (BOT.t.alias_ref == 0x0002bfa2u || BOT.t.alias_ref == 0x0002bf9eu) && !DR.interior &&
+        osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
     if (dx * dx + dy * dy < 130.f * 130.f) { /* there: a door opens */
         A.camera.yaw = atan2f(dx, dy);
         A.camera.pitch = atan2f(BOT.t.pos[2] + 20.f - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
@@ -5934,6 +5948,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     } else if (A.env_ok) {
         OSK_ZONE_BEGIN("env");
         osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
+#ifdef __vita__
+        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f) {
+            const f32 shown = osk_gfx_screen_luma();
+            if (shown >= 0.f) osk_env_measured(&A.env, &A.env_state, shown, dt);
+            if ((A.frame_index % 900u) == 0)
+                OSK_LOGI("env: the screen's luminance %.2f: contrast about %.2f (%.2f x the estimate)", (double)shown,
+                         (double)A.env_state.grade_avg_luma, (double)A.env.pivot_scale);
+        }
+#endif
         osk_env_update(&A.env, dt, &A.env_state);
         osk_env_apply_frame_view(&A.env_state, &F->view);
         if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
