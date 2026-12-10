@@ -610,8 +610,11 @@ static void test_runtime(Env &e) {
     f32 p[3];
     u32 w = 0, c = 0;
     CHECK(osk_quest_ref_position(qs, REF_CHEST, p, &w, &c) && w == 0x3C && p[0] == 4096.f * 5);
-    // Stop clears aliases
+    // Stop clears aliases, after a moment: the last fragments still use them (T-QUEST8)
+    const u32 fill0 = osk_quest_alias_ref(qs, QUEST, 0);
     osk_quest_stop(qs, QUEST);
+    CHECK(osk_quest_alias_ref(qs, QUEST, 0) == fill0);
+    for (int i = 0; i < 64; i++) osk_quest_sys_update(qs, 0.1f);
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == 0);
 }
 

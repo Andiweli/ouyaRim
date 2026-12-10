@@ -1041,10 +1041,13 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         }
     }
     /* a staff the player carries (the Staff of Magnus on the barrier and the Eye, MG08): at the quest's objects */
-    for (u32 k = 0; k < q->aliases.count; k++) {
-        const u32 st = a[k].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + k] : 0;
-        const OskRecWeap *w8 = st && g_items[0] && osk_q_ref_container(qs, st) == OSK_PLAYER_REF ? (const OskRecWeap *)osk_rec_find(g_items[0], osk_q_ref_base(qs, st)) : NULL;
-        if (!w8 || w8->anim_type != 8 || !w8->enchantment) continue;
+    const OskRecTableHeader *wh = (const OskRecTableHeader *)g_items[0];
+    const u32 *wk = wh ? (const u32 *)((const u8 *)wh + wh->keys_offset) : NULL;
+    const OskRecWeap *wr = wh ? (const OskRecWeap *)((const u8 *)wh + wh->rows_offset) : NULL;
+    for (u32 k = 0; wh && k < wh->count; k++) {
+        const OskRecWeap *w8 = &wr[k];
+        if (w8->anim_type != 8 || !w8->enchantment || osk_q_item_count(qs, OSK_PLAYER_REF, wk[k]) <= 0) continue;
+        const u32 st = wk[k];
         for (u32 i = 0; bf && i < q->aliases.count; i++) {
             const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
             f32 p[3];
@@ -1876,9 +1879,25 @@ static int bot_names_quest(OskQuestSys *qs, u32 form, u32 q) {
  * hostile one; then the levers here that work something (activate parents), and who is hostile here. One thing a call,
  * each once a stage. */
 static int bot_explore(OskQuestSys *qs, u32 q) {
+    if (getenv("OSK_STALL_DEBUG"))
+        OSK_LOGI("STALL explore %s: %u seen, act_ref %08x, bot at (%.0f %.0f) w %08x c %08x", osk_quest_edid(qs, q), (unsigned)g_bot.nseen,
+                 (unsigned)g_bot.act_ref, (double)g_bot.pos[0], (double)g_bot.pos[1], (unsigned)g_bot.world, (unsigned)g_bot.cell);
     if (!qs->t.refl || !qs->bind || g_bot.nseen >= 128 || g_bot.act_ref) return 0;
     const int qi = osk_q_index(qs, q);
     const OskRecQust *qr = qi >= 0 ? &qs->qrows[qi] : NULL;
+    u32 als[128], nal = 0;
+    {
+        const OskRecQuestAlias *qa = qr ? (const OskRecQuestAlias *)osk_q_list(qs->t.qust, qr->aliases, 16) : NULL;
+        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, q);
+        const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+        for (u32 k = 0; qa && k < qr->aliases.count && nal < 128; k++) {
+            const u32 f = qa[k].kind == OSK_QALIAS_REF ? qs->alias_fill[qr->aliases.first + k] : 0;
+            if (!f || f == OSK_PLAYER_REF) continue;
+            int scripted = bot_is_actor(qs, f);
+            for (u32 j = 0; at && j < bf->attach_count && !scripted; j++) scripted = at[j].alias == qa[k].id + 1;
+            if (scripted) als[nal++] = f;
+        }
+    }
     u32 cells[24], nc = 0;
     if (g_bot.cell && qs->t.door) {
         const OskRecTableHeader *dh = (const OskRecTableHeader *)qs->t.door;
@@ -1894,8 +1913,10 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
     for (u32 i = 0; i < h->count; i++) {
         const u32 ref = keys[i];
         const int actor = (rows[i].flags & OSK_REFL_ACTOR) != 0;
-        int al = 0; /* an actor of the quest's own aliases (the anomalies in Winterhold, MG05) */
-        for (u32 k = 0; actor && qr && k < qr->aliases.count && !al; k++) al = qs->alias_fill[qr->aliases.first + k] == ref;
+        /* of the quest's own aliases: an actor (the anomalies in Winterhold, MG05), a thing with a script (the gate of the
+         * Hall of the Elements, MG08) */
+        int al = 0;
+        for (u32 k = 0; k < nal && !al; k++) al = als[k] == ref;
         const int ours = al || bot_names_quest(qs, ref, q) || bot_names_quest(qs, rows[i].base, q);
         u32 hw = osk_q_trig_row(qs, ref) >= 0 ? 1 : 2;
         const int lever = !ours && !actor && g_bot.cell && qs->t.xapr && osk_rec_find(qs->t.xapr, ref);
@@ -1906,6 +1927,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         const int here = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c);
         int next = 0;
         for (u32 k = 0; k < nc && !here && ours; k++) next |= c && cells[k] == c;
+        next |= !here && al && actor; /* the quest's own enemies: wherever they are */
         const f32 d = here ? bot_d2(p, g_bot.pos) : 0.f;
         if ((!here && !next) || (!g_bot.cell && d > (al ? 20000.f : 6000.f)) || (!ours && d > 16000.f)) continue;
         for (u32 k = 0; k < g_bot.nseen && !seen; k++) seen = g_bot.seen_refs[k] == ref;
@@ -1954,6 +1976,33 @@ static int replay_mzark(OskQuestSys *qs) {
     OSK_LOGI("replay bot: Tower of Mzark: uses %08x (%s; rings %d / %d, stand %08x cube %08x)", (unsigned)ref, ok ? "ok" : "blocked",
              replay_var_int(qs, ARM, "::currentpos_var"), hub, (unsigned)stand, (unsigned)cube);
     return 1;
+}
+
+/* T-QUEST8 (bot only): the Oculory of Mzulft (MG06). A player warms or cools the armillary with flames and frostbite until
+ * the beams meet the domes, then turns each dome with its button until the light falls through. One act a stall. */
+static int replay_oculory(OskQuestSys *qs) {
+    enum { MG06 = 0x1F256, ARM = 0x94ABD, BUTTON1 = 0x9BC57, FLAMES = 0x12FCD, FROSTBITE = 0x2B96B };
+    static const char *const ready[3] = {"::dome01ready_var", "::dome02ready_var", "::dome03ready_var"};
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!osk_quest_is_running(qs, MG06) || osk_quest_get_stage(qs, MG06) != 50 || g_bot.presses >= 60) return 0;
+    if (!osk_quest_ref_position(qs, ARM, p, &w, &c) || !c || c != g_bot.cell) return 0;
+    const int pos = replay_var_int(qs, ARM, "::positionvar_var");
+    g_bot.presses++;
+    if (pos != 4 || replay_var_int(qs, MG06, "::beamsready_var") != 1) {
+        const u32 sp = pos > 4 ? FLAMES : FROSTBITE;
+        osk_quest_actor_cast(qs, OSK_PLAYER_REF, sp, ARM); /* the player steps up to it and aims */
+        OSK_LOGI("replay bot: oculory: casts %s at the armillary (position %d)", sp == FLAMES ? "Flames" : "Frostbite", pos);
+        return 1;
+    }
+    for (u32 k = 0; k < 3; k++) {
+        if (replay_var_int(qs, MG06, ready[k]) == 1) continue;
+        const int ok = osk_quest_activate(qs, BUTTON1 + k, OSK_PLAYER_REF);
+        g_bot.activations++;
+        OSK_LOGI("replay bot: oculory: presses button %u (%s)", (unsigned)k + 1, ok ? "ok" : "blocked");
+        return 1;
+    }
+    return 0;
 }
 
 /* T-QUEST7: the first stage above `st` not done yet, when all its setters are dialogue lines; else -1 */
@@ -2428,7 +2477,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             still = 0;
         } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && bot_cast(qs, wq)) {
             still = 0;
-        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && replay_mzark(qs)) {
+        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && (replay_mzark(qs) || replay_oculory(qs))) {
             still = 0;
         } else if (still >= rc->stall_frames && rc->bot && g_walk_all && !osk_dialogue_active() && osk_quest_is_running(qs, wq) && bot_explore(qs, wq)) {
             still = 0;
