@@ -740,9 +740,10 @@ static void light_fix_apply(OskCellLight *l, u32 count) {
 }
 
 /* A placed light is a ref like any other: initially disabled, switched by its enable parent or by a script (hearths of
- * empty houses, siege and festival fires). The lights that can be off get a spare bit of their LIGH flags, so the per-frame
- * light list looks the state up for those only. */
-#define LIGHT_MAYBE_OFF 0x10u
+ * empty houses, siege and festival fires). Its REFR may also name an external emittance (XEMI: every street fire of Whiterun and
+ * Solitude), whose colour of the hour multiplies the light's. Such lights get a spare bit of their LIGH flags, so the
+ * per-frame light list looks these up for them only. */
+#define LIGHT_LOOKUP 0x10u
 
 static u32 light_ref(const OskWorldCell *c, u32 form) { /* refs are sorted by form id */
     u32 lo = 0, hi = c->ref_count;
@@ -756,10 +757,11 @@ static u32 light_ref(const OskWorldCell *c, u32 form) { /* refs are sorted by fo
 static void light_state_mark(const OskWorldCell *c, OskCellLight *l, u32 count) {
     for (u32 i = 0; i < count; i++) {
         u32 r = light_ref(c, l[i].form_id);
-        l[i].color[3] &= (u8)~LIGHT_MAYBE_OFF;
-        if (r != 0xFFFFFFFFu &&
-            (c->refs[r].flags & (OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT | OSK_REFF_PERSISTENT)))
-            l[i].color[3] |= LIGHT_MAYBE_OFF;
+        l[i].color[3] &= (u8)~LIGHT_LOOKUP;
+        if ((r != 0xFFFFFFFFu &&
+             (c->refs[r].flags & (OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT | OSK_REFF_PERSISTENT))) ||
+            osk_world_emit_light(l[i].form_id))
+            l[i].color[3] |= LIGHT_LOOKUP;
     }
 }
 
@@ -3507,13 +3509,17 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
             if (view_proj) { /* a light whose sphere misses the view lights nothing in it */
                 if (!osk_frustum_sphere(&fr, l->pos, l->radius)) continue;
             }
-            if (l->color[3] & LIGHT_MAYBE_OFF) {
+            const u8 *em = NULL;
+            if (l->color[3] & LIGHT_LOOKUP) {
                 u32 r = light_ref(c, l->form_id);
                 if (r != 0xFFFFFFFFu && we_ref_off(i + 1, r)) continue;
+                em = osk_world_emit_light(l->form_id);
             }
             f32 fade = l->fade > 0.f ? l->fade : 1.f;
             /* as the sun and the ambient: the renderer works on the colours as stored */
             f32 rgb[3] = {(f32)l->color[0] * (fade / 255.f), (f32)l->color[1] * (fade / 255.f), (f32)l->color[2] * (fade / 255.f)};
+            if (em)
+                for (int a = 0; a < 3; a++) rgb[a] *= (f32)em[a] * (1.f / 255.f);
             f32 lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
             f32 sc = lum * l->radius / (dist + 0.25f * l->radius + 1.f);
             if (!(sc > 0.f) || !max) continue;

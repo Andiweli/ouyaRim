@@ -41,20 +41,20 @@ struct Curve {
     std::string edid;
 };
 
-// Sunlight row of a weather, 4 times of day. Returns false when the weather is missing or has no NAM0.
-bool weather_sunlight(const esm::LoadOrder &lo, u32 form, f32 out[4][3]) {
+// One NAM0 row of a weather (glows: Sunlight; lights: Effect Lighting), 4 times of day. Returns false when the weather is missing or has no NAM0.
+bool weather_row(const esm::LoadOrder &lo, u32 form, u32 row, f32 out[4][3]) {
     const esm::Record *r = lo.winner(form);
     if (!r || r->type != tag("WTHR")) return false;
     esm::RecordData d;
     if (!lo.read(*r, d)) return false;
     const esm::Subrecord *s = d.find(tag("NAM0"));
-    if (!s || s->size < (OSK_WC_SUNLIGHT + 1) * 16u) return false;
+    if (!s || s->size < (row + 1) * 16u) return false;
     for (int t = 0; t < 4; t++)
-        for (int k = 0; k < 3; k++) out[t][k] = s->data[OSK_WC_SUNLIGHT * 16 + t * 4 + k];
+        for (int k = 0; k < 3; k++) out[t][k] = s->data[row * 16 + t * 4 + k];
     return true;
 }
 
-bool resolve(const esm::LoadOrder &lo, u32 target, Curve &cv, std::string &why) {
+bool resolve(const esm::LoadOrder &lo, u32 target, u32 row, Curve &cv, std::string &why) {
     const esm::Record *r = lo.winner(target);
     if (!r) { why = "target missing"; return false; }
     esm::RecordData d;
@@ -80,7 +80,7 @@ bool resolve(const esm::LoadOrder &lo, u32 target, Curve &cv, std::string &why) 
             u32 w = lo.resolve(r->plugin, rd_u32(s.data + off));
             s32 chance = rd_s32(s.data + off + 4);
             f32 col[4][3];
-            if (chance <= 0 || !weather_sunlight(lo, w, col)) continue;
+            if (chance <= 0 || !weather_row(lo, w, row, col)) continue;
             for (int t = 0; t < 4; t++)
                 for (int k = 0; k < 3; k++) sum[t][k] += col[t][k] * (f32)chance;
             wsum += (f32)chance;
@@ -92,7 +92,7 @@ bool resolve(const esm::LoadOrder &lo, u32 target, Curve &cv, std::string &why) 
         const esm::Record *fb = lo.find_by_editor_id(tag("REGN"), "FXLightRegionSunlight");
         if (!fb || fb->form_id == target) { why = "REGN without weather list"; return false; }
         Curve tmp;
-        if (!resolve(lo, fb->form_id, tmp, why)) return false;
+        if (!resolve(lo, fb->form_id, row, tmp, why)) return false;
         std::memcpy(cv.c.color, tmp.c.color, sizeof cv.c.color);
         cv.c.kind = OSK_EMIT_SRC_REGION_FALLBACK;
         return true;
@@ -174,7 +174,14 @@ int main(int argc, char **argv) {
         return has;
     };
 
+    auto base_is_light = [&](u16 plugin, const esm::RecordData &rd) {
+        const esm::Subrecord *n = rd.find(tag("NAME"));
+        const esm::Record *b = n && n->size >= 4 ? lo.winner(lo.resolve(plugin, rd_u32(n->data))) : nullptr;
+        return b && b->type == tag("LIGH");
+    };
+
     std::map<u32, u32> ref_target;  // winning REFR -> XEMI target
+    std::map<u32, u32> light_target; // same, the base is a LIGH: the colour scales the light
     for (const auto &r : lo.records()) {
         if (r.type != tag("REFR") || lo.winner(r.form_id) != &r) continue;
         static const char k_xemi[4] = {'X', 'E', 'M', 'I'};
@@ -185,6 +192,8 @@ int main(int argc, char **argv) {
         const esm::Subrecord *x = d.find(tag("XEMI"));
         if (r.deleted()) continue;
         if (x && x->size >= 4) {
+            if (base_is_light(r.plugin, d))
+                if (u32 t = lo.resolve(r.plugin, rd_u32(x->data))) light_target[r.form_id] = t;
             int ext = base_has_ext_emit(r.plugin, d);
             if (ext <= 0) {
                 (ext < 0 ? skipped_no_mesh : skipped_no_flag)++;
@@ -194,26 +203,28 @@ int main(int argc, char **argv) {
             if (t) ref_target[r.form_id] = t;
         }
     }
-    std::map<u32, u32> curve_of;  // target -> curve index
+    std::map<std::pair<u32, int>, u32> curve_of;  // target, 0 = glow / 1 = light -> curve index
     std::vector<Curve> curves;
-    std::vector<OskEmitRef> refs;
+    std::vector<OskEmitRef> refs, lights;
     std::map<std::string, u32> failures;
     std::map<u32, u32> uses;
-    for (const auto &kv : ref_target) {
-        auto it = curve_of.find(kv.second);
+    for (int pass = 0; pass < 2; pass++)
+    for (const auto &kv : pass ? light_target : ref_target) {
+        const std::pair<u32, int> key(kv.second, pass);
+        auto it = curve_of.find(key);
         if (it == curve_of.end()) {
             Curve cv;
             std::string why;
-            if (!resolve(lo, kv.second, cv, why)) {
+            if (!resolve(lo, kv.second, pass ? OSK_WC_EFFECT_LIGHTING : OSK_WC_SUNLIGHT, cv, why)) {
                 failures[why + ": " + cv.edid + " " + std::to_string(kv.second)]++;
-                curve_of[kv.second] = 0xFFFFFFFFu;
+                curve_of[key] = 0xFFFFFFFFu;
                 continue;
             }
-            it = curve_of.emplace(kv.second, (u32)curves.size()).first;
+            it = curve_of.emplace(key, (u32)curves.size()).first;
             curves.push_back(cv);
         }
         if (it->second == 0xFFFFFFFFu) { failures["target unresolved (repeat)"]++; continue; }
-        refs.push_back({kv.first, it->second});
+        (pass ? lights : refs).push_back({kv.first, it->second});
         uses[it->second]++;
     }
 
@@ -232,6 +243,10 @@ int main(int argc, char **argv) {
     h.ref_offset = (u32)payload.size();
     const u8 *rp = (const u8 *)refs.data(); // std::map order: sorted by ref form id
     payload.insert(payload.end(), rp, rp + refs.size() * sizeof(OskEmitRef));
+    h.light_count = (u32)lights.size();
+    h.light_offset = (u32)payload.size();
+    const u8 *lp = (const u8 *)lights.data();
+    payload.insert(payload.end(), lp, lp + lights.size() * sizeof(OskEmitRef));
     std::memcpy(payload.data(), &h, sizeof h);
 
     PakWriter pw;
@@ -259,8 +274,8 @@ int main(int argc, char **argv) {
     std::string dir = ".";
     if (size_t s = out.find_last_of('/'); s != std::string::npos) dir = out.substr(0, s);
     write_text(dir + "/emittance_dump.txt", dump);
-    std::printf("wrote %s: %zu refs, %zu curves (%zu B payload); XEMI refs skipped: %u mesh without "
-                "External_Emittance, %u no mesh\n", out.c_str(), refs.size(), curves.size(), payload.size(),
+    std::printf("wrote %s: %zu refs, %zu lights, %zu curves (%zu B payload); XEMI refs skipped: %u mesh without "
+                "External_Emittance, %u no mesh\n", out.c_str(), refs.size(), lights.size(), curves.size(), payload.size(),
                 skipped_no_flag, skipped_no_mesh);
     return 0;
 }

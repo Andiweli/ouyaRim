@@ -417,6 +417,7 @@ int osk_world_emit_set(const void *payload, u32 size);
 u32 osk_world_emit_count(void);
 void osk_world_emit_update(const f32 tod_weight[4]);
 const u8 *osk_world_emit_lookup(u32 ref_form_id);
+const u8 *osk_world_emit_light(u32 ref_form_id); /* a placed light whose colour follows an XEMI target, else NULL */
 
 /* T-SNOW projected snow (osk/snow.h, world_snow.c): `payload` (OSK_SNOW_KEY_PATH entry) must outlive the world; NULL = none.
  * Returns the STAT count, -1 = invalid (no snow). Set before the first cell is parsed: cells read it as they load. _ramps:

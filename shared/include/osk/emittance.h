@@ -45,7 +45,10 @@ typedef struct OskEmitHeader {
     u32 curve_offset;
     u32 ref_count;
     u32 ref_offset;
-    u32 reserved[2];
+    u32 light_count;    /* placed LIGHs (were reserved[0..1], 0 in older files): the REFR's XEMI colour multiplies the */
+    u32 light_offset;   /* light itself. OskEmitRef[light_count], sorted by ref_form_id; their curves hold the region
+                           weather's Effect Lighting row (9) instead of Sunlight: at noon the street fires of Whiterun are
+                           250,197,118 x fade 3 x (83,60,34)/255 in Skyrim's own shader constants */
 } OskEmitHeader;        /* 32 B */
 OSK_STATIC_ASSERT(sizeof(OskEmitHeader) == 32, "OskEmitHeader size");
 

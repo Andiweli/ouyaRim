@@ -10,8 +10,8 @@
 
 static struct {
     const OskEmitCurve *curves;
-    const OskEmitRef *refs;
-    u32 curve_count, ref_count;
+    const OskEmitRef *refs, *lights;
+    u32 curve_count, ref_count, light_count;
     u8 cur[EMIT_MAX_CURVES][4]; /* rgb, [3] = 255 (active) */
 } E;
 
@@ -27,10 +27,18 @@ int osk_world_emit_set(const void *payload, u32 size) {
     const OskEmitRef *refs = (const OskEmitRef *)((const u8 *)payload + h->ref_offset);
     for (u32 i = 0; i < h->ref_count; i++)
         if (refs[i].curve >= h->curve_count || (i && refs[i].ref_form_id <= refs[i - 1].ref_form_id)) return -1;
+    const OskEmitRef *li = (const OskEmitRef *)((const u8 *)payload + h->light_offset);
+    if (h->light_count) {
+        if ((h->light_offset & 3u) || (u64)h->light_offset + (u64)h->light_count * sizeof(OskEmitRef) > size) return -1;
+        for (u32 i = 0; i < h->light_count; i++)
+            if (li[i].curve >= h->curve_count || (i && li[i].ref_form_id <= li[i - 1].ref_form_id)) return -1;
+    }
     E.curves = (const OskEmitCurve *)((const u8 *)payload + h->curve_offset);
     E.refs = refs;
     E.curve_count = h->curve_count;
     E.ref_count = h->ref_count;
+    E.lights = li;
+    E.light_count = h->light_count;
     static const f32 day[4] = {0, 1, 0, 0};
     osk_world_emit_update(day);
     return (int)E.ref_count;
@@ -49,12 +57,16 @@ void osk_world_emit_update(const f32 tod_weight[4]) {
     }
 }
 
-const u8 *osk_world_emit_lookup(u32 ref_form_id) {
-    u32 lo = 0, hi = E.ref_count;
+static const u8 *lookup(const OskEmitRef *r, u32 n, u32 form) {
+    u32 lo = 0, hi = n;
     while (lo < hi) {
         u32 mid = (lo + hi) >> 1;
-        if (E.refs[mid].ref_form_id < ref_form_id) lo = mid + 1;
+        if (r[mid].ref_form_id < form) lo = mid + 1;
         else hi = mid;
     }
-    return lo < E.ref_count && E.refs[lo].ref_form_id == ref_form_id ? E.cur[E.refs[lo].curve] : NULL;
+    return lo < n && r[lo].ref_form_id == form ? E.cur[r[lo].curve] : NULL;
 }
+
+const u8 *osk_world_emit_lookup(u32 ref_form_id) { return lookup(E.refs, E.ref_count, ref_form_id); }
+
+const u8 *osk_world_emit_light(u32 ref_form_id) { return lookup(E.lights, E.light_count, ref_form_id); }
