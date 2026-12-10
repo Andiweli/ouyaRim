@@ -147,7 +147,9 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
                            std::vector<std::string> &tex_paths, MeshStats &st);
 bool convert_nif(const u8 *data, size_t size, const std::string &norm_path, const MeshOptions &opt, MeshResult &out,
                  std::string &err);
-// Converts already-parsed geometry (used by tests).
+// Puts a variant's textures on the model's shapes.
+void apply_variant(NifFile &nif, const oskv::Variant &v);
+// Converts already-parsed geometry.
 bool build_mesh(const NifFile &nif, const std::string &norm_path, const MeshOptions &opt, MeshResult &out,
                 std::string &err);
 

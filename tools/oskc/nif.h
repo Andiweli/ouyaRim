@@ -8,6 +8,7 @@
 
 #include <array>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -140,6 +141,7 @@ struct NifGeom {
     bool billboard = false;          // ancestor is NiBillboardNode
     f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // that node -> object space
     std::string parent_name;         // direct parent node name
+    std::string moving;              // the topmost of NifParseOptions::moving it hangs on, or is ("" = none)
     NifMaterial mat;
     bool skinned = false;
     NifSkin skin;  // valid when skinned
@@ -244,6 +246,7 @@ struct NifCollisionRef {
     std::string owner_name;
     f32 world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     bool hidden = false;         // owner (or an ancestor) has the hidden flag
+    std::string moving;          // as NifGeom::moving
 };
 
 struct NifParseOptions {
@@ -253,6 +256,7 @@ struct NifParseOptions {
     bool ref_root = true;     // T-ROOTXF: model placed by a reference: Skyrim replaces the root node's local transform with the
                               // reference's, so the NIF's own one (e.g. wrbreezebase.nif, -90 deg about Z) is never applied
     const std::map<std::string, std::array<f32, 12>> *node_local = nullptr; // nodes that stand elsewhere than in the file (3x4, row-major, in the parent)
+    const std::set<std::string> *moving = nullptr; // nodes a sequence moves: NifGeom::moving, NifFile::moving
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 
@@ -264,6 +268,8 @@ struct NifFile {
     std::vector<NifCollisionRef> collisions;
     std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
     std::map<std::string, std::string> node_parent_by_name;          // T-CHARS4: its parent node's name ("" = root)
+    struct Moving { std::array<f32, 12> parent, local; }; // its parent in object space, itself in the parent
+    std::map<std::string, Moving> moving;    // opt.moving: the topmost ones
     std::vector<NifParticleSystem> psys;     // T-PARTICLES (opt.particles)
     std::vector<NifValueNode> value_nodes;   // T-PARTICLES (opt.particles): BSValueNode add-on points
 };

@@ -7,6 +7,7 @@
 #include <osk/collision.h>
 #include <osk/hash.h>
 #include <osk/records.h>
+#include <osk/records_door.h>
 #include <osk/records_quest.h>
 #include <osk/world.h>
 
@@ -24,6 +25,7 @@
 #include "core/math.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "actor/nav.h"
 #include "actor/actor.h"
 #include "anim/anim.h"
 #include "audio/audio.h"
@@ -253,6 +255,8 @@ typedef struct SColMesh {
 typedef struct SColCell {
     u32 id;    /* world cell id, 0 = free slot */
     const OskWorldCell *c;
+    u8 *in;    /* a bit per ref: its collision is there */
+    u32 sweep; /* the next ref to look at again (scol_sweep) */
     u8 active; /* meshes acquired */
     u8 added;  /* instances in the collision world */
     u32 instances;
@@ -414,9 +418,91 @@ static void scol_pump(void) {
     }
 }
 
-static int scol_ref_collides(const OskWorldCell *c, const OskCellRef *r) {
-    return r->mesh_index < c->mesh_count && !(r->flags & (OSK_REFF_MARKER | OSK_REFF_DISABLED)) &&
-           c->mesh_keys[r->mesh_index] != 0;
+static void swing_col_out(u32 cell);
+static u32 s_swing_walls; /* walls that can come down, about */
+static int swing_open_at(u32 cell_id, u32 idx); /* doors, below: it stands open, or moves */
+/* Invisible walls: CollisionMarker boxes (doors.osk 'DWAL': those a person runs into). A unit box, each ref's own size. */
+#define SCOL_WALL_BASE 0x21u
+static const OskCellPrim *scol_wall(const OskWorldCell *c, u32 i) {
+    u32 layer;
+    if (c->refs[i].base_form_id != SCOL_WALL_BASE || !ui_row("DWAL", c->refs[i].form_id, &layer, sizeof layer)) return NULL;
+    for (u32 k = 0; k < c->prim_count; k++)
+        if (c->prims[k].ref_index == i && c->prims[k].ref_form_id == c->refs[i].form_id) return &c->prims[k];
+    return NULL;
+}
+static u32 scol_wall_add(const OskWorldCell *c, u32 i) {
+    static u32 mem[512], scratch[16];
+    static const OskColShape *box;
+    const OskCellPrim *p = scol_wall(c, i);
+    if (!p) return 0;
+    if (!box) {
+        static const f32 v[24] = {-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1};
+        static const u16 t[36] = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5};
+        if (osk_colshape_size(8, 12) > sizeof mem || osk_colshape_scratch_size(12) > sizeof scratch ||
+            !(box = osk_colshape_build(mem, sizeof mem, v, 8, t, 12, scratch, sizeof scratch))) return 0;
+    }
+    f32 m[12];
+    memcpy(m, c->refs[i].world, sizeof m);
+    for (int a = 0; a < 3; a++) {
+        const f32 h = p->extents[a] < 1.f ? 1.f : p->extents[a];
+        m[a] *= h, m[4 + a] *= h, m[8 + a] *= h;
+    }
+    const u32 id = osk_collision_add_instance(A.col, box, m, c->id, (c->id << 16) | i);
+    osk_collision_set_unseen(A.col, id);
+    return id != 0;
+}
+static int scol_ref_collides(const OskWorldCell *c, u32 i) {
+    const OskCellRef *r = &c->refs[i];
+    if (r->base_form_id == SCOL_WALL_BASE) return osk_world_ref_enabled(c->id, i) && scol_wall(c, i);
+    return r->mesh_index < c->mesh_count && !(r->flags & OSK_REFF_MARKER) && c->mesh_keys[r->mesh_index] != 0 &&
+           osk_world_ref_enabled(c->id, i) && !(((r->flags & OSK_REFF_DOOR) || s_swing_walls) && swing_open_at(c->id, i));
+}
+/* The parts of a payload. */
+static u32 scol_add(const SColMesh *sm, const f32 world[12], u32 group, u32 owner) {
+    u32 n = 0;
+    const u8 *part = sm->buf;
+    for (u32 guard = 0; guard < 64; guard++) {
+        const OskColShape *shape = (const OskColShape *)part;
+        if (osk_collision_add_instance(A.col, shape, world, group, owner)) n++;
+        else SC.add_failures++;
+        const OskColShapeExt *x = shape->ext_offset ? (const OskColShapeExt *)(part + shape->ext_offset) : NULL;
+        if (!x || x->magic != OSK_COLEXT_MAGIC || !x->next_part_offset) break;
+        part += x->next_part_offset;
+    }
+    return n;
+}
+/* A ref that appeared, went (a script, its enable parent: Helgen before and after the dragon) or swung open since its
+ * cell came in: its collision follows. */
+static void scol_ref_sync(SColCell *cc, u32 i) {
+    const OskCellRef *r = &cc->c->refs[i];
+    const int want = scol_ref_collides(cc->c, i), have = cc->in[i >> 3] >> (i & 7u) & 1;
+    if (want == have) return;
+    const u32 owner = (cc->id << 16) | i;
+    if (have) {
+        osk_collision_remove_owner(A.col, cc->id, owner);
+        cc->in[i >> 3] &= (u8)~(1u << (i & 7u));
+        return;
+    }
+    const SColMesh *sm = r->base_form_id == SCOL_WALL_BASE ? NULL : scol_find(cc->c->mesh_keys[r->mesh_index], 0);
+    if (r->base_form_id != SCOL_WALL_BASE && (!sm || sm->state != SC_READY)) return;
+    cc->instances += sm ? scol_add(sm, r->world, cc->id, owner) : scol_wall_add(cc->c, i);
+    cc->in[i >> 3] |= (u8)(1u << (i & 7u));
+}
+/* All refs of the cells in play, a few a frame. */
+static void scol_sweep(u32 refs) {
+    static u32 cell;
+    for (u32 k = 0; k < SCOL_CELLS && refs; k++) {
+        SColCell *cc = &SC.cell[cell % SCOL_CELLS];
+        if (!cc->id || !cc->added || !cc->in) { cell++; continue; }
+        const u32 n = cc->c->ref_count < 0x10000u ? cc->c->ref_count : 0x10000u;
+        for (; cc->sweep < n && refs; cc->sweep++, refs--) {
+            const u32 f = cc->c->refs[cc->sweep].flags;
+            if (f & (OSK_REFF_ENABLE_PARENT | OSK_REFF_PERSISTENT | OSK_REFF_DISABLED | OSK_REFF_DOOR)) scol_ref_sync(cc, cc->sweep);
+        }
+        if (cc->sweep < n) return;
+        cc->sweep = 0;
+        cell++;
+    }
 }
 
 static void scol_cell_activate(SColCell *cc) {
@@ -430,6 +516,10 @@ static void scol_cell_activate(SColCell *cc) {
 
 static void scol_cell_deactivate(SColCell *cc) {
     const OskWorldCell *c = cc->c;
+    swing_col_out(cc->id);
+    free(cc->in);
+    cc->in = NULL;
+    cc->sweep = 0;
     if (cc->added || cc->instances) {
         osk_collision_remove_group(A.col, cc->id);
         SC.instances -= cc->instances;
@@ -449,22 +539,16 @@ static int scol_cell_try_add(SColCell *cc, u64 t_end) {
         const SColMesh *sm = scol_find(c->mesh_keys[m], 0);
         if (sm && (sm->state == SC_WAIT || sm->state == SC_LOADING)) return 0;
     }
+    if (!cc->in && !(cc->in = (u8 *)calloc(1, c->ref_count / 8u + 1u))) return 0;
     u32 n = 0, i = cc->next_ref;
     for (; i < c->ref_count && i < 0x10000u; i++) {
         if (t_end && (i & 7u) == 7u && osk_time_us() >= t_end) break;
         const OskCellRef *r = &c->refs[i];
-        if (!scol_ref_collides(c, r)) continue;
-        const SColMesh *sm = scol_find(c->mesh_keys[r->mesh_index], 0);
-        if (!sm || sm->state != SC_READY) continue;
-        const u8 *part = sm->buf;
-        for (u32 guard = 0; guard < 64; guard++) {
-            const OskColShape *shape = (const OskColShape *)part;
-            if (osk_collision_add_instance(A.col, shape, r->world, cc->id, (cc->id << 16) | i)) n++;
-            else SC.add_failures++;
-            const OskColShapeExt *x = shape->ext_offset ? (const OskColShapeExt *)(part + shape->ext_offset) : NULL;
-            if (!x || x->magic != OSK_COLEXT_MAGIC || !x->next_part_offset) break;
-            part += x->next_part_offset;
-        }
+        if (!scol_ref_collides(c, i)) continue;
+        const SColMesh *sm = r->base_form_id == SCOL_WALL_BASE ? NULL : scol_find(c->mesh_keys[r->mesh_index], 0);
+        if (r->base_form_id != SCOL_WALL_BASE && (!sm || sm->state != SC_READY)) continue;
+        n += sm ? scol_add(sm, r->world, cc->id, (cc->id << 16) | i) : scol_wall_add(c, i);
+        cc->in[i >> 3] |= (u8)(1u << (i & 7u));
     }
     cc->instances += n;
     SC.instances += n;
@@ -499,8 +583,10 @@ static void scol_listener(void *user, int event, const OskWorldCell *c) {
 }
 
 /* World cell listener (one per world): static collision + soundscape interior attach/detach. */
+static void swing_cell_event(int event, const OskWorldCell *c);
 static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
     scol_listener(user, event, c);
+    swing_cell_event(event, c);
     osk_witems_cell_event(event == OSK_WORLD_CELL_READY, c); /* I1: pickable item / container index */
     osk_particles_cell_event(event, c);                       /* T-PARTICLES: refs with particle systems */
     if (c->interior) {
@@ -542,6 +628,7 @@ static void scol_update(const f32 pos[3]) {
             }
         }
     }
+    scol_sweep(96);
     if (!scol_hurry() && osk_time_us() - t0 > 5000u)
         OSK_LOGW("app: static collision took %u us (cells in/out %u, payloads %u, instances %u)", (unsigned)(osk_time_us() - t0),
                  (unsigned)(t1 - t0), (unsigned)(t2 - t1), (unsigned)(osk_time_us() - t2));
@@ -591,6 +678,7 @@ static struct {
     f32 t;
     Travel dest;
     u32 target_ref, target_dest;
+    u32 swing; /* the target is SW.d[swing - 1] */
     const OskDoorLink *target;
     u32 cur_world;      /* current/last exterior world */
     int interior;
@@ -615,9 +703,253 @@ static int scol_hurry(void) { return DR.phase != OSK_APP_TRANSITION_NONE; }
 
 static void col_reset_terrain(void);
 
+static u32 ref_lock(u32 ref);
+/* ------------------------------------------------------------------ doors that swing (doors.osk, osk/records_door.h)
+ * A DOOR ref that leads nowhere (no OskDoorLink) opens and shuts where it stands. Whether it is open is the quest
+ * system's to say (osk_quest_door_open: saves, scripts and levers are in it too); here it is seen to move, its
+ * collision goes while it does (the frame's stays) and people open the ones in their way. */
+#define SWING_DOORS 192
+#define SWING_ANIMS 16
+typedef struct Swing {
+    u32 cell, idx, form, base;
+    f32 t;            /* 0 shut .. 1 open */
+    u8 open, col, frame; /* open: where it is going; col: its own collision is out; frame: 0 no, 1 asked for, 2 in, 3 has none */
+    f32 leaf[4];      /* sphere of the first part as it stands */
+} Swing;
+static struct {
+    Swing d[SWING_DOORS];
+    u32 n, gen, clock;
+    struct { u32 base, used; OskRecDoorAnim a; f32 key[OSK_DOOR_PARTS][OSK_DOOR_KEYS][7]; } anim[SWING_ANIMS];
+    struct { u32 ref; f32 pos[3]; } was[64]; /* where people were a moment ago */
+    u32 nwas;
+} SW;
+static int swing_anim(u32 base) { /* index in SW.anim, -1 = none */
+    u32 old = 0;
+    for (u32 i = 0; i < SWING_ANIMS; i++) {
+        if (SW.anim[i].base == base) { SW.anim[i].used = ++SW.clock; return (int)i; }
+        if (SW.anim[i].used < SW.anim[old].used) old = i;
+    }
+    OskRecDoorAnim a;
+    if (!ui_row("DRAN", base, &a, sizeof a) || !a.parts || a.parts > OSK_DOOR_PARTS) return -1;
+    SW.anim[old].base = 0;
+    for (u32 p = 0; p < a.parts; p++) {
+        const OskRecList l = {a.part[p].keys, OSK_DOOR_KEYS * 7};
+        if (osk_rec_lookup_list(ui_tab("DRAN"), l, 1, (u32 *)SW.anim[old].key[p], OSK_DOOR_KEYS * 7) != OSK_DOOR_KEYS * 7) return -1;
+    }
+    SW.anim[old].a = a;
+    SW.anim[old].base = base;
+    SW.anim[old].used = ++SW.clock;
+    return (int)old;
+}
+static Swing *swing_at(u32 cell, u32 idx) {
+    for (u32 i = 0; i < SW.n; i++)
+        if (SW.d[i].cell == cell && SW.d[i].idx == idx) return &SW.d[i];
+    return NULL;
+}
+static int swing_open_at(u32 cell, u32 idx) {
+    const Swing *s = swing_at(cell, idx);
+    return s && (s->open || s->t > 0.f);
+}
+static u64 swing_frame_key(const OskRecDoorAnim *a) { return (u64)a->frame[1] << 32 | a->frame[0]; }
+/* The cell's collision goes (or the cell): so did the frame's. */
+static void swing_col_out(u32 cell) {
+    for (u32 i = 0; i < SW.n; i++) {
+        Swing *s = &SW.d[i];
+        if (s->cell != cell) continue;
+        const int a = s->frame ? swing_anim(s->base) : -1;
+        if (a >= 0) scol_release(swing_frame_key(&SW.anim[a].a));
+        s->col = s->frame = 0;
+    }
+}
+static void swing_cell_event(int event, const OskWorldCell *c) {
+    const OskQuestSys *qs = osk_quest_app_sys();
+    if (event == OSK_WORLD_CELL_UNLOADING) {
+        for (u32 i = 0; i < SW.n;)
+            if (SW.d[i].cell == c->id) SW.d[i] = SW.d[--SW.n];
+            else i++;
+        return;
+    }
+    for (u32 i = 0; qs && i < c->ref_count && i < 0x10000u && SW.n < SWING_DOORS; i++) {
+        const OskCellRef *r = &c->refs[i];
+        OskRecDoorAnim a;
+        const int door = (r->flags & OSK_REFF_DOOR) != 0; /* else a wall a dragon breaks through */
+        if (!r->base_form_id || (door && osk_world_door_for_ref(c->id, i)) || !ui_row("DRAN", r->base_form_id, &a, sizeof a)) continue;
+        s_swing_walls += !door;
+        Swing *s = &SW.d[SW.n++];
+        memset(s, 0, sizeof *s);
+        s->cell = c->id;
+        s->idx = i;
+        s->form = r->form_id;
+        s->base = r->base_form_id;
+        s->open = (u8)osk_quest_door_open(qs, s->form);
+        s->t = s->open ? 1.f : 0.f;
+    }
+}
+static const OskCellRef *swing_ref(const Swing *s) {
+    const OskWorldCell *c = osk_world_cell(s->cell);
+    return c && s->idx < c->ref_count ? &c->refs[s->idx] : NULL;
+}
+/* A part, t of the way through the opening, in the model's space. */
+static void swing_part(const f32 key[OSK_DOOR_KEYS][7], f32 t, f32 m[12]) {
+    const f32 x = t * (OSK_DOOR_KEYS - 1);
+    u32 k = (u32)x;
+    if (k > OSK_DOOR_KEYS - 2) k = OSK_DOOR_KEYS - 2;
+    const f32 u = x - (f32)k, *a = key[k], *b = key[k + 1];
+    f32 p[7], dot = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6], n = 0.f;
+    for (int i = 0; i < 7; i++) p[i] = a[i] + ((i > 2 && dot < 0.f ? -b[i] : b[i]) - a[i]) * u;
+    for (int i = 3; i < 7; i++) n += p[i] * p[i];
+    n = n > 1e-9f ? 1.f / sqrtf(n) : 0.f;
+    const f32 X = p[3] * n, Y = p[4] * n, Z = p[5] * n, Q = p[6] * n;
+    m[0] = 1.f - 2.f * (Y * Y + Z * Z), m[1] = 2.f * (X * Y - Q * Z), m[2] = 2.f * (X * Z + Q * Y), m[3] = p[0];
+    m[4] = 2.f * (X * Y + Q * Z), m[5] = 1.f - 2.f * (X * X + Z * Z), m[6] = 2.f * (Y * Z - Q * X), m[7] = p[1];
+    m[8] = 2.f * (X * Z - Q * Y), m[9] = 2.f * (Y * Z + Q * X), m[10] = 1.f - 2.f * (X * X + Y * Y), m[11] = p[2];
+}
+static void swing_mul(const f32 a[12], const f32 b[12], f32 o[12]) {
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 4; j++)
+            o[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + (j == 3 ? a[i * 4 + 3] : 0.f);
+}
+static void swing_sphere(const f32 m[12], const f32 s[4], f32 scale, f32 o[4]) {
+    for (int i = 0; i < 3; i++) o[i] = m[i * 4] * s[0] + m[i * 4 + 1] * s[1] + m[i * 4 + 2] * s[2] + m[i * 4 + 3];
+    o[3] = s[3] * scale;
+}
+/* People open the doors they walk up to. */
+static void swing_people(OskQuestSys *qs) {
+    OskActorState as[64];
+    const u32 n = osk_actors_list(as, 64);
+    for (u32 i = 0; i < SW.n; i++) {
+        const Swing *s = &SW.d[i];
+        const OskCellRef *r = s->open ? NULL : swing_ref(s);
+        if (!r) continue;
+        const f32 px = r->sphere[0] - A.player.pos[0], py = r->sphere[1] - A.player.pos[1];
+        if (px * px + py * py > 3000.f * 3000.f) continue;
+        for (u32 k = 0; k < n; k++) {
+            const f32 dx = r->sphere[0] - as[k].pos[0], dy = r->sphere[1] - as[k].pos[1], d2 = dx * dx + dy * dy;
+            if (as[k].dead || as[k].dragon || d2 > 130.f * 130.f || fabsf(r->pos[2] - as[k].pos[2]) > 130.f) continue;
+            u32 w = 0;
+            while (w < SW.nwas && SW.was[w].ref != as[k].ref_id) w++;
+            if (w == SW.nwas) continue;
+            const f32 mx = as[k].pos[0] - SW.was[w].pos[0], my = as[k].pos[1] - SW.was[w].pos[1];
+            if (mx * mx + my * my < 25.f || mx * dx + my * dy <= 0.f) continue; /* not on the way to it */
+            OskRecDoorAnim a;
+            if (ui_row("DRAN", s->base, &a, sizeof a) && !(a.flags & OSK_DOORF_HIDDEN) && !ref_lock(s->form) && osk_world_ref_enabled(s->cell, s->idx))
+                osk_quest_door_use(qs, s->form, s->base, as[k].ref_id);
+            break;
+        }
+    }
+    SW.nwas = n;
+    for (u32 k = 0; k < n; k++) {
+        SW.was[k].ref = as[k].ref_id;
+        memcpy(SW.was[k].pos, as[k].pos, sizeof as[k].pos);
+    }
+}
+static void swing_frame(f32 dt) {
+    static OskWorldDoor draw[OSK_WORLD_DOORS];
+    u32 nd = 0;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && SW.n && dt > 0.f && A.frame_index % 4u == 0) swing_people(qs);
+    const u32 gen = qs ? osk_quest_door_gen(qs) : 0;
+    const int moved = gen != SW.gen;
+    SW.gen = gen;
+    for (u32 i = 0; i < SW.n; i++) {
+        Swing *s = &SW.d[i];
+        const OskCellRef *r = swing_ref(s);
+        if (!r) continue;
+        const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1], d2 = dx * dx + dy * dy;
+        if (moved) {
+            const u8 open = (u8)osk_quest_door_open(qs, s->form);
+            if (open != s->open) {
+                s->open = open;
+                const int a = swing_anim(s->base);
+                const OskSoundDesc *sd = a >= 0 ? osk_audio_find_desc(open ? SW.anim[a].a.open_sound : SW.anim[a].a.close_sound) : NULL;
+                if (sd && DR.phase == OSK_APP_TRANSITION_NONE) osk_audio_play_desc(sd, r->pos, 1.f);
+                OSK_LOGI("app: door %08x %s", (unsigned)s->form, open ? "opens" : "shuts");
+            }
+        }
+        const f32 to = s->open ? 1.f : 0.f;
+        const int out = s->open || s->t > 0.f;
+        if (!out && !s->col) continue;
+        const int ai = swing_anim(s->base);
+        if (ai < 0) continue;
+        const OskRecDoorAnim *a = &SW.anim[ai].a;
+        if (s->t != to) {
+            const f32 len = s->open ? a->open_s : a->close_s, step = d2 > 6000.f * 6000.f || len < 0.05f ? 1.f : dt / len;
+            s->t = s->t < to ? (s->t + step > to ? to : s->t + step) : (s->t - step < to ? to : s->t - step);
+        }
+        /* what one bumps into */
+        SColCell *cc = NULL;
+        for (u32 k = 0; k < SCOL_CELLS && !cc; k++)
+            if (SC.cell[k].id == s->cell) cc = &SC.cell[k];
+        if (cc && cc->added && cc->in) {
+            const int now = s->open || s->t > 0.f;
+            if (now != s->col) {
+                if (!now && s->frame) {
+                    osk_collision_remove_owner(A.col, s->cell, (s->cell << 16) | s->idx);
+                    scol_release(swing_frame_key(a));
+                    s->frame = 0;
+                }
+                s->col = (u8)now;
+                scol_ref_sync(cc, s->idx);
+            }
+            if (now && s->frame < 2) {
+                if (!s->frame) scol_acquire(swing_frame_key(a)), s->frame = 1;
+                const SColMesh *m = scol_find(swing_frame_key(a), 0);
+                if (!m || m->state == SC_NONE || m->state == SC_BAD) s->frame = 3;
+                else if (m->state == SC_READY) scol_add(m, r->world, s->cell, (s->cell << 16) | s->idx), s->frame = 2;
+            }
+        }
+        if (s->t <= 0.f || d2 > 12000.f * 12000.f || nd == OSK_WORLD_DOORS || !osk_world_ref_enabled(s->cell, s->idx)) continue;
+        OskWorldDoor *o = &draw[nd++];
+        o->form_id = s->form;
+        o->base_form_id = s->base;
+        o->wall = !(r->flags & OSK_REFF_DOOR);
+        o->parts = 0;
+        const f32 scale = r->scale > 0.f ? r->scale : 1.f;
+        for (u32 p = 0; p < a->parts; p++) {
+            OskWorldDoorPart *q = &o->part[o->parts++];
+            f32 m[12];
+            swing_part((const f32(*)[7])SW.anim[ai].key[p], s->t, m);
+            swing_mul(r->world, m, q->world);
+            swing_sphere(q->world, a->part[p].sphere, scale, q->sphere);
+            q->mesh = (u64)a->part[p].mesh[1] << 32 | a->part[p].mesh[0];
+            if (!p) memcpy(s->leaf, q->sphere, sizeof s->leaf);
+        }
+        if (a->frame_sphere[3] > 0.f) {
+            OskWorldDoorPart *q = &o->part[o->parts++];
+            memcpy(q->world, r->world, sizeof q->world);
+            swing_sphere(r->world, a->frame_sphere, scale, q->sphere);
+            q->mesh = swing_frame_key(a);
+        }
+    }
+    osk_world_set_doors(draw, nd);
+}
+/* The one the player looks at: what the ray hit (NULL: an open one's leaf, which one walks through), index + 1. */
+static u32 swing_pick(const OskRayHit *hit, const f32 eye[3], const f32 fwd[3], f32 reach, f32 wall) {
+    Swing *s = hit ? swing_at(hit->owner >> 16, hit->owner & 0xFFFFu) : NULL;
+    if (hit && (!s || s->t > 0.f)) return 0;
+    f32 best = reach;
+    for (u32 i = 0; !hit && i < SW.n; i++) {
+        if (SW.d[i].t <= 0.f) continue;
+        const f32 *c = SW.d[i].leaf, v[3] = {c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]};
+        const f32 t = v[0] * fwd[0] + v[1] * fwd[1] + v[2] * fwd[2], perp2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - t * t;
+        if (t < 0.f || t >= best || t - c[3] > wall || perp2 > 0.36f * c[3] * c[3]) continue;
+        best = t;
+        s = &SW.d[i];
+    }
+    OskRecDoorAnim a;
+    if (!s || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || a.flags & OSK_DOORF_HIDDEN) return 0;
+    return (u32)(s - SW.d) + 1u;
+}
+
+static const OskDoorLink kSwingLink; /* DR.target while DR.swing is set */
+static void swing_target(u32 i) {
+    DR.swing = i;
+    DR.target = &kSwingLink;
+    DR.target_ref = SW.d[i - 1].form;
+}
 static void door_find_target(const OskFrameView *v) {
     DR.target = NULL;
-    DR.target_ref = DR.target_dest = 0;
+    DR.target_ref = DR.target_dest = DR.swing = 0;
     if (A.camera.mode == OSK_CAMERA_FREE) return;
     f32 fwd[3], eye[3];
     osk_camera_basis(&A.camera, fwd, NULL, NULL);
@@ -635,18 +967,29 @@ static void door_find_target(const OskFrameView *v) {
     /* exact: the ray hits the door's own (baked ANIMSTATIC) collision */
     if (got && hit.owner != OSK_COL_OWNER_NONE && hit.distance <= reach) {
         const OskDoorLink *l = osk_world_door_for_ref(hit.owner >> 16, hit.owner & 0xFFFFu);
-        if (l) {
+        const u32 sw = l ? 0 : swing_pick(&hit, eye, fwd, reach, reach);
+        if (sw) {
+            swing_target(sw);
+            return;
+        }
+        if (l && osk_world_ref_enabled(hit.owner >> 16, hit.owner & 0xFFFFu)) {
             DR.target = l;
             DR.target_ref = l->ref_form_id;
             DR.target_dest = l->dest_cell_form_id;
             return;
         }
     }
+    const u32 sw = swing_pick(NULL, eye, fwd, reach, got ? hit.distance : 1e9f);
+    if (sw) {
+        swing_target(sw);
+        return;
+    }
     /* fallback: door reference sphere along the ray (doors without collision), unless a wall is closer */
     const OskCellRef *ref = NULL;
     f32 t = 0;
-    const OskDoorLink *l = osk_world_pick_door(eye, fwd, reach, &ref, NULL, &t);
-    if (!l) return;
+    u32 cell = 0;
+    const OskDoorLink *l = osk_world_pick_door(eye, fwd, reach, &ref, &cell, &t);
+    if (!l || !osk_world_ref_enabled(cell, l->ref_index)) return;
     f32 rad = ref->sphere[3] < 192.f ? ref->sphere[3] : 192.f;
     if (got && hit.distance < t - rad) return;
     DR.target = l;
@@ -705,11 +1048,13 @@ static void form_name(u32 form, char *out, u32 cap) {
 }
 static void door_prompt(char *out, u32 cap) {
     char name[48], lock[24] = "";
-    const u32 lv = ref_lock(DR.target_ref);
-    form_name(DR.target_dest, name, sizeof name);
+    const Swing *s = DR.swing ? &SW.d[DR.swing - 1] : NULL;
+    const u32 lv = s && s->open ? 0 : ref_lock(DR.target_ref);
+    if (s) form_name(s->base, name, sizeof name);
+    else form_name(DR.target_dest, name, sizeof name);
     if (!name[0]) form_name(DR.target->dest_world_form_id, name, sizeof name);
     if (lv) lock_line(lv, lock, sizeof lock);
-    snprintf(out, cap, "~ %s\n%s%s", lv ? "Unlock" : "Open", name[0] ? name : "Door", lock);
+    snprintf(out, cap, "~ %s\n%s%s", lv ? "Unlock" : s && s->open ? "Close" : "Open", name[0] ? name : "Door", lock);
 }
 
 static int door_dest_exists(const Travel *d) {
@@ -775,6 +1120,14 @@ static void travel_begin(const Travel *d) {
 
 int osk_app_activate(void) {
     if (DR.phase != OSK_APP_TRANSITION_NONE || !DR.target) return 0;
+    if (DR.swing) {
+        const Swing s = SW.d[DR.swing - 1];
+        OskQuestSys *qs = osk_quest_app_sys();
+        const u32 lv = s.open ? 0 : ref_lock(s.form);
+        if (!qs || (lv && !unlock(s.form, lv))) return 0;
+        osk_quest_door_use(qs, s.form, s.base, 0x14u);
+        return 1;
+    }
     const OskDoorLink *l = DR.target;
     Travel d;
     memset(&d, 0, sizeof d);
@@ -2890,6 +3243,7 @@ static struct {
     f32 leave_at[3];
     int walk;              /* the game walks him: this way */
     f32 walk_yaw, walk_stuck, walk_from[2], look_t;
+    int mist;              /* the mist on the way to Helgen */
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
@@ -3064,9 +3418,18 @@ static void qg_shake_tick(f32 dt) {
     A.camera.yaw += QG.shake_at[0];
     A.camera.pitch += QG.shake_at[1];
 }
+#define MQ101_CLOUDY 0x00012F89u /* SkyrimCloudy */
 static void qg_weather(void *user, u32 form, int mode) {
     (void)user;
     OSK_LOGI("quest: weather %08x, %s", (unsigned)form, mode == 1 ? "at once" : mode ? "coming" : "let go");
+    QG.mist = 0;
+    if (mode == 1 && form == MQ101_CLOUDY && osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu) < 14) {
+        /* the ride to Helgen: the game is in thick mist till the road comes down to the gate (seen in it every time,
+         * whatever the script says; from pictures of it) */
+        osk_app_force_weather_now(0x000C821Eu); /* SkyrimFog */
+        QG.mist = 1;
+        return;
+    }
     if (!mode) osk_app_force_weather(0);
     else if (mode == 1) osk_app_force_weather_now(form);
     else osk_app_force_weather(form);
@@ -3373,6 +3736,10 @@ static void qg_directives(f32 dt) {
                      (double)A.player.pos[2], g, (double)gz, (double)A.camera.pos[2], QG.riding);
         }
     }
+    if (QG.mist && osk_quest_get_stage(qs, 0x0003372Bu) >= 25) {
+        QG.mist = 0;
+        osk_app_force_weather(MQ101_CLOUDY);
+    }
     if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
     else if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
         QG.race_wait = 0;
@@ -3447,7 +3814,8 @@ static void qg_directives(f32 dt) {
         ad.kind = 1;
         ad.still = d[i].proc != 6 && d[i].proc != 7 && d[i].proc != 9 && d[i].proc != 10; /* wander, sandbox, sleep, eat */
         ad.speed = d[i].speed;
-        ad.unarmed = d[i].unarmed != 0;
+        ad.unarmed = d[i].unarmed != 0 || d[i].tied;
+        ad.tied = d[i].tied != 0;
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
@@ -3548,6 +3916,21 @@ void osk_app_new_game(int intro) {
         OSK_LOGI("app: new game: %s", qs ? "Riverwood debug start (no intro)" : "quests unavailable");
     }
 }
+/* Whom the player could talk to: somebody near the middle of the view, not behind a wall or a shut door. */
+static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
+    OskActorPick pk;
+    const u32 ref = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk);
+    OskActorState as;
+    if (out) *out = pk;
+    if (!ref || !osk_actors_get(ref, &as)) return ref;
+    f32 d[3] = {as.pos[0] - eye[0], as.pos[1] - eye[1], as.pos[2] + (as.cap_height > 0.f ? 0.8f * as.cap_height : 100.f) - eye[2]};
+    const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (l < 60.f) return ref;
+    for (int i = 0; i < 3; i++) d[i] /= l;
+    OskRayHit hit;
+    return osk_collision_raycast(A.col, eye, d, l - 30.f, &hit) ? 0 : ref;
+}
+
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -3590,7 +3973,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         memcpy(eye, A.player.pos, sizeof eye);
         eye[2] += osk_player_eye_height(&A.player);
         /* A1: actor capsule ray from the player's eye, or within 25 degrees (horizontal), 200 units */
-        u32 best = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, NULL);
+        u32 best = talk_pick(eye, fwd, NULL);
         if (best && osk_dialogue_begin(best)) OSK_LOGI("app: talking to %08x", (unsigned)best);
         di.confirm = 0;
     }
@@ -3616,7 +3999,7 @@ static int talk_prompt(char *out, u32 cap) {
     eye[2] += osk_player_eye_height(&A.player);
     OskActorPick pk;
     OskActorState as;
-    const u32 ref = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk);
+    const u32 ref = talk_pick(eye, fwd, &pk);
     if (!ref || !osk_actors_get(ref, &as) || as.dead || as.combat) return 0;
     OskQuestSys *qs = osk_quest_app_sys();
     const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
@@ -4975,11 +5358,12 @@ static void fill_lighting(OskFrameView *v) {
 /* T-GLITCH3: sun occlusion inside enclosed exterior structures (the Helgen keep tower the player climbs in MQ101).
  * Skyrim darkens them with its sun shadow map; this engine has none, so inner walls facing the sun were lit through the
  * wall (HOST osk-view at 08:00: the west inner wall mean 66 with the sun vs 37 without). Every ENCL_EVERY frames the
- * camera casts collision rays: up, towards the sun and 8 horizontal ones. Sky and sun blocked and >= 6 of 8 walls within
- * ENCL_WALL = enclosed; the statics standing inside that space (world.c, by ref origin) then fade to no sun over
- * ~0.3 s, and back when the camera leaves (doorways do not pop). Cost: <= 10 rays every 4th frame, one cylinder test per
+ * camera casts collision rays: up, towards the sun and 16 horizontal ones. Sky and sun blocked and a wall within ENCL_WALL
+ * on all sides but one = enclosed (a burnt house with its front gone is not: it went dark and light at every step in and
+ * out, and whole, since a house is one mesh); the statics standing inside that space (world.c, by ref origin) then fade to no sun over
+ * ~3 s, as the eye gets used to the dark, and back when the camera leaves (doorways do not pop). Cost: <= 18 rays every 8th frame, one cylinder test per
  * drawn ref. A/B off: OSK_ENCLOSURE=0 (host), sun_enclosure_off in the pak folder or ux0:data/opensk/sun_enclosure_off.txt. */
-#define ENCL_EVERY 4u
+#define ENCL_EVERY 8u
 #define ENCL_WALL 1200.f
 #define ENCL_UP 3000.f
 #define ENCL_SUN 4000.f
@@ -5017,14 +5401,14 @@ static void sun_enclosure_frame(const OskFrameView *v, f32 dt) {
             if (osk_collision_raycast(A.col, o, v->sun_dir, ENCL_SUN, &hit)) {
                 int walls = 0;
                 f32 far2 = 0.f;
-                for (int k = 0; k < 8; k++) {
-                    f32 a = (f32)k * 0.78539816f, d[3] = {sinf(a), cosf(a), 0.f};
+                for (int k = 0; k < 16 && walls + 1 >= k; k++) {
+                    f32 a = (f32)k * 0.39269908f, d[3] = {sinf(a), cosf(a), 0.f};
                     if (!osk_collision_raycast(A.col, o, d, ENCL_WALL, &hit)) continue;
                     walls++;
                     f32 dx = hit.point[0] - o[0], dy = hit.point[1] - o[1];
                     if (dx * dx + dy * dy > far2) far2 = dx * dx + dy * dy;
                 }
-                if (walls >= 6) {
+                if (walls >= 15) {
                     enclosed = 1;
                     EN.r = sqrtf(far2) + 96.f;
                     if (EN.r < 256.f) EN.r = 256.f;
@@ -5037,7 +5421,7 @@ static void sun_enclosure_frame(const OskFrameView *v, f32 dt) {
         }
         EN.enclosed = enclosed;
     }
-    f32 target = EN.enclosed ? 1.f : 0.f, step = dt * 3.5f;
+    f32 target = EN.enclosed ? 1.f : 0.f, step = dt * 0.33f;
     EN.shade = EN.shade < target ? (EN.shade + step > target ? target : EN.shade + step)
                                  : (EN.shade - step < target ? target : EN.shade - step);
     u8 q = (u8)(EN.shade * 255.f + 0.5f);
@@ -5198,6 +5582,84 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     return r;
 }
 
+/* Test player (OSK_BOT on the host, osk_app_set_bot elsewhere): walks to what the journal's marker points at, through
+ * doors, so a quest can be seen to play without anyone at the stick. */
+static struct { int on; f32 pts[OSK_NAV_MAX_PATH][3]; u32 n; f32 plan_t, act_t, log_t, stuck_t, out_t, out_yaw, there, last[3], goal[3]; OskQuestTarget t; int have; } BOT;
+void osk_app_set_bot(int on) { BOT.on = on; }
+static void bot_frame(f32 dt) {
+    static int init;
+    if (!init) init = 1, BOT.on |= getenv("OSK_BOT") != NULL;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!BOT.on || !qs || QG.ai_driven || (QG.controls & OSK_QCTL_MOVEMENT) || QG.riding || QG.on_block || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    BOT.plan_t -= dt, BOT.act_t -= dt, BOT.log_t -= dt;
+    if (BOT.plan_t <= 0.f) {
+        OskQuestTarget t[16];
+        u32 n = osk_quest_active_targets(qs, t, 16);
+        BOT.plan_t = 1.f;
+        BOT.have = 0;
+        for (u32 i = 0; i < n && !BOT.have; i++) if (t[i].in_player_space) BOT.t = t[i], BOT.have = 1;
+        static f32 pts[OSK_NAV_MAX_PATH][3];
+        const f32 gx = BOT.t.pos[0] - BOT.goal[0], gy = BOT.t.pos[1] - BOT.goal[1];
+        const int again = !BOT.n || BOT.stuck_t > 3.f || gx * gx + gy * gy > 150.f * 150.f;
+        memcpy(BOT.goal, again ? BOT.t.pos : BOT.goal, 12);
+        const u32 np = BOT.have && again ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
+        if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
+        if (BOT.log_t <= 0.f) for (u32 i = 0; i < BOT.n; i++) OSK_LOGI("bot:   %u (%.0f %.0f %.0f)", (unsigned)i, (double)BOT.pts[i][0], (double)BOT.pts[i][1], (double)BOT.pts[i][2]);
+        f32 mx = A.player.pos[0] - BOT.last[0], my = A.player.pos[1] - BOT.last[1];
+        BOT.stuck_t = mx * mx + my * my < 900.f ? BOT.stuck_t + 1.f : 0.f;
+        memcpy(BOT.last, A.player.pos, 12);
+    }
+    if (BOT.log_t <= 0.f) {
+        BOT.log_t = 5.f;
+        OSK_LOGI("bot: at (%.0f %.0f %.0f) cell %08x, target %d quest %08x obj %u ref %08x (%.0f %.0f %.0f) door %08x path %u still %.0f s",
+                 (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0),
+                 BOT.have, (unsigned)BOT.t.quest, (unsigned)BOT.t.objective, (unsigned)BOT.t.alias_ref, (double)BOT.t.pos[0],
+                 (double)BOT.t.pos[1], (double)BOT.t.pos[2], (unsigned)BOT.t.door, (unsigned)BOT.n, (double)BOT.stuck_t);
+    }
+    if (!BOT.have) return;
+    f32 dx = BOT.t.pos[0] - A.player.pos[0], dy = BOT.t.pos[1] - A.player.pos[1];
+    if (dx * dx + dy * dy < 130.f * 130.f) { /* there: a door opens */
+        A.camera.yaw = atan2f(dx, dy);
+        A.camera.pitch = 0.f;
+        if (BOT.act_t <= 0.f) BOT.act_t = 1.f, osk_app_activate();
+        if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
+        if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
+    }
+    for (u32 i = 0; i < SW.n; i++) { /* doors on the way */
+        const OskCellRef *r = SW.d[i].open ? NULL : swing_ref(&SW.d[i]);
+        if (!r) continue;
+        const f32 rx = r->sphere[0] - A.player.pos[0], ry = r->sphere[1] - A.player.pos[1];
+        OskRecDoorAnim da;
+        if (!ui_row("DRAN", SW.d[i].base, &da, sizeof da) || da.flags & OSK_DOORF_HIDDEN) continue;
+        const u32 lv = rx * rx + ry * ry < 130.f * 130.f && fabsf(r->pos[2] - A.player.pos[2]) < 130.f ? ref_lock(SW.d[i].form) : 999;
+        if (!lv || (lv <= 100 && unlock(SW.d[i].form, lv))) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u);
+    }
+    for (u32 i = 0; i < BOT.n; i++) {
+        f32 ax = BOT.pts[i][0] - A.player.pos[0], ay = BOT.pts[i][1] - A.player.pos[1];
+        if (ax * ax + ay * ay > 40.f * 40.f) { dx = ax, dy = ay; break; }
+        memmove(BOT.pts[0], BOT.pts[1], (size_t)(--BOT.n) * 12), i--;
+    }
+    static int told;
+    if (BOT.stuck_t < 2.f) told = 0;
+    else if (!told) {
+        told = 1;
+        for (int k = 0; k < 8; k++) {
+            OskRayHit hit;
+            const f32 l = sqrtf(dx * dx + dy * dy), d[3] = {dx / l, dy / l, 0.f}, o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 10.f + 16.f * (f32)k};
+            if (!osk_collision_raycast(A.col, o, d, 200.f, &hit)) continue;
+            const OskWorldCell *c = osk_world_cell(hit.owner >> 16);
+            OSK_LOGI("bot: stuck, +%.0f: %.0f to ref %08x normal (%.2f %.2f %.2f)", (double)(o[2] - A.player.pos[2]), (double)hit.distance,
+                     (unsigned)(hit.owner != OSK_COL_OWNER_NONE && c && (hit.owner & 0xFFFFu) < c->ref_count ? c->refs[hit.owner & 0xFFFFu].form_id : 0),
+                     (double)hit.normal[0], (double)hit.normal[1], (double)hit.normal[2]);
+        }
+    }
+    QG.walk = 2;
+    QG.walk_yaw = atan2f(dx, dy) + (BOT.stuck_t > 3.f ? sinf(BOT.stuck_t * 2.f) : 0.f);
+    if (BOT.stuck_t > 6.f) BOT.out_t = 2.5f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f), BOT.stuck_t = 0.f; /* wedged: another way */
+    if (BOT.out_t > 0.f) BOT.out_t -= dt, QG.walk_yaw = BOT.out_yaw;
+    A.camera.yaw += wrapf_pi(QG.walk_yaw - A.camera.yaw) * (dt * 3.f < 1.f ? dt * 3.f : 1.f);
+    A.camera.pitch = 0.f;
+}
 /* ------------------------------------------------------------------ frame */
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
@@ -5226,6 +5688,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     CB.no_hud = QG.cart_hud;
     qg_shake_tick(dt);
     osk_camera_look(&A.camera, frozen ? NULL : in, dt);
+    bot_frame(dt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
@@ -5269,7 +5732,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     osk_camera_frame_view(&A.camera, &F->view);
     door_loading_check();
     if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
-    else DR.target = NULL, DR.target_ref = DR.target_dest = 0;
+    else DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
     autoscript_frame(dt);
     if (DR.interior && !DR.env_interior) {
         fill_interior_lighting(&F->view);
@@ -5319,6 +5782,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;
     F->draws.count = 0;
+    swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     sun_enclosure_frame(&F->view, dt); /* T-GLITCH3 */
     osk_world_build_draws(&F->view, &F->draws);

@@ -80,8 +80,11 @@ int osk_collision_water_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *z)
  * Returns an id > 0, or 0 when out of capacity. */
 u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, const f32 *world,
                                u32 group, u32 owner);
+/* An invisible wall: it stops a capsule; rays (sight, picking, the camera) pass. */
+void osk_collision_set_unseen(OskCollisionWorld *w, u32 id);
 void osk_collision_remove_instance(OskCollisionWorld *w, u32 id);
 u32 osk_collision_remove_group(OskCollisionWorld *w, u32 group);
+u32 osk_collision_remove_owner(OskCollisionWorld *w, u32 group, u32 owner);
 
 /* ---- Queries ---- */
 typedef struct OskRayHit {

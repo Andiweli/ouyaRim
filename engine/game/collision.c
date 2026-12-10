@@ -32,6 +32,7 @@ typedef struct Instance {
     u32 group, owner;
     u32 next;                 /* free list, or large list */
     u8 large;
+    u8 unseen;                /* rays pass */
 } Instance;
 
 typedef struct Node {
@@ -476,6 +477,7 @@ u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, c
     in->group = group;
     in->owner = owner;
     in->large = (u8)large;
+    in->unseen = 0;
     if (slot + 1 > w->inst_high) w->inst_high = slot + 1;
     w->revision++;
     if (large) {
@@ -495,6 +497,10 @@ u32 osk_collision_add_instance(OskCollisionWorld *w, const OskColShape *shape, c
         }
     }
     return slot + 1;
+}
+
+void osk_collision_set_unseen(OskCollisionWorld *w, u32 id) {
+    if (id && id <= w->cfg.max_instances) w->inst[id - 1].unseen = 1;
 }
 
 void osk_collision_remove_instance(OskCollisionWorld *w, u32 id) {
@@ -530,6 +536,13 @@ void osk_collision_remove_instance(OskCollisionWorld *w, u32 id) {
     in->next = w->free_inst;
     w->free_inst = slot;
     w->revision++;
+}
+
+u32 osk_collision_remove_owner(OskCollisionWorld *w, u32 group, u32 owner) {
+    u32 n = 0;
+    for (u32 i = 0; i < w->inst_high; i++)
+        if (w->inst[i].shape && w->inst[i].group == group && w->inst[i].owner == owner) osk_collision_remove_instance(w, i + 1), n++;
+    return n;
 }
 
 u32 osk_collision_remove_group(OskCollisionWorld *w, u32 group) {
@@ -820,7 +833,7 @@ static int ray_box(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx
 
 static void ray_instance(void *user, const Instance *in) {
     RayQuery *r = (RayQuery *)user;
-    if (!ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
+    if (in->unseen || !ray_box(r->origin, r->dir, in->min, in->max, r->best)) return;
     const OskColShape *s = in->shape;
     const OskColNode *nodes = (const OskColNode *)((const u8 *)s + s->node_offset);
     const f32 *verts = (const f32 *)(const void *)((const u8 *)s + s->vert_offset);

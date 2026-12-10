@@ -124,7 +124,7 @@ void we_shutdown(void) {
 }
 
 static int candidate(const OskCellRef *r) {
-    if (r->flags & OSK_REFF_MARKER) return 0;
+    if ((r->flags & OSK_REFF_MARKER) && r->base_form_id != 0x21u) return 0; /* 21: CollisionMarker, the invisible walls */
     if (r->flags & OSK_REFF_ENABLE_PARENT) return 1;
     if (E.fn && (r->flags & OSK_REFF_PERSISTENT)) return 1;
     return E.fn && E.cand_fn && E.cand_fn(E.cand_user, r);
@@ -327,7 +327,5 @@ u32 we_hidden_count(void) { return E.hidden_total; }
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index) {
     const OskWorldCell *c = osk_world_cell(cell_id);
     if (!c || ref_index >= c->ref_count) return 0;
-    const u8 *m = we_mask(cell_id);
-    if (m) return !m[ref_index];
-    return !(c->refs[ref_index].flags & OSK_REFF_DISABLED) || (c->refs[ref_index].flags & OSK_REFF_ENABLE_PARENT);
+    return !we_ref_off(cell_id, ref_index);
 }

@@ -104,6 +104,18 @@ static int walkable_hit(const OskSweepHit *h, f32 walk_cos) {
     return h->normal[2] >= walk_cos || (h->face_normal[2] >= walk_cos && h->normal[2] > 0.01f);
 }
 
+/* A capsule coming down on the lip of a step touches the edge its tread and riser share, and the sweep names either face.
+ * When it names the riser, look at what lies just past it: a tread is ground like any other (the spiral stairs of Helgen's
+ * tower, whose risers lean, could not be climbed at all). */
+static int ground_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_cos) {
+    if (walkable_hit(h, walk_cos)) return 1;
+    const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy);
+    if (h->normal[2] <= 0.01f || l < 0.1f) return 0;
+    const f32 o[3] = { h->point[0] - fx / l * 2.f, h->point[1] - fy / l * 2.f, h->point[2] + 4.f }, dn[3] = { 0, 0, -1.f };
+    OskRayHit r;
+    return osk_collision_raycast(w, o, dn, 8.f, &r) && r.normal[2] >= walk_cos;
+}
+
 static void set_grounded(OskPlayer *p) {
     if (!p->grounded && p->air_steps > 2) {
         p->landed = 1;
@@ -143,7 +155,7 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
         osk_collision_move_slide(w, &cap, q, move, s->skin, walk_cos, 1, NULL);
         f32 down = lift + s->step_height;
         if (horizontal_dist2(q, start) > horizontal_dist2(flat, start) + 1e-4f &&
-            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) && walkable_hit(&h, walk_cos) &&
+            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) && ground_hit(w, &h, walk_cos) &&
             h.point[2] - start[2] <= s->step_height + s->skin) {
             q[2] -= down * h.t;
             gm_copy(p->pos, q);
@@ -155,7 +167,7 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
     gm_copy(p->pos, flat);
     /* ground snapping: follow slopes and steps downwards */
     int hit = osk_collision_ground_probe(w, &cap, p->pos, s->step_height, s->skin, &h);
-    if (hit && walkable_hit(&h, walk_cos)) {
+    if (hit && ground_hit(w, &h, walk_cos)) {
         p->pos[2] -= s->step_height * h.t;
         set_grounded(p);
         return 1;

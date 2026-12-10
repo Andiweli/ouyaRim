@@ -55,6 +55,8 @@ typedef struct OskQuestTables {
     const void *xloc;
     /* T-QUEST7: activate parents: parent ref -> scripted refs activated with it (records.osk 'XAPR', optional) */
     const void *xapr;
+    /* doors that swing (doors.osk, osk/records_door.h; optional): DOOR bases, and the placed ones that start open */
+    const void *dran, *drop, *dxap;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
@@ -290,6 +292,12 @@ int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
 /* The owner a script gave a reference or cell (0 = nobody): 1 if one did. */
 int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner);
+/* A door that swings: 1 it stands open, 0 shut. The generation changes when a script or somebody moves one. */
+int osk_quest_door_open(const OskQuestSys *qs, u32 ref);
+void osk_quest_door_set_open(OskQuestSys *qs, u32 ref, int open);
+/* Somebody uses the door: its scripts hear of it and it swings (unless one of them stops that). base: its DOOR. */
+void osk_quest_door_use(OskQuestSys *qs, u32 ref, u32 base, u32 actor);
+u32 osk_quest_door_gen(const OskQuestSys *qs);
 void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked);
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
 
@@ -481,6 +489,7 @@ typedef struct OskQuestAiDirective {
     u32 world, cell;              /* goal space (exterior world / interior cell) */
     f32 radius;
     u32 unarmed;                  /* the package keeps his weapons off */
+    u32 tied;                     /* a prisoner: hands bound */
     u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */
     f32 heading;
     u32 exact, rides;             /* exact: the place itself, not round it; rides: on a horse, or is the horse */

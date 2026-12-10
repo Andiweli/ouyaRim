@@ -85,6 +85,7 @@ const struct OskQuality *osk_app_quality(void);
 f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 = off; the mains give it to the renderer */
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
+void osk_app_set_bot(int on); /* a test player follows the quest markers */
 const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
 /* Instead of osk_app_frame while the map screen is up (the game is paused): the map's world seen from `eye`, in the
  * original's map weather. view and draws only; NULL until it has loaded. */

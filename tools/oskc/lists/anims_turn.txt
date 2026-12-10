@@ -1,0 +1,5 @@
+skeleton meshes/actors/character/character assets/skeleton.hkx
+project meshes/actors/character/character assets/skeleton.hkx DefaultMale.txt meshes/actors/character
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/mt_turnleft360.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/mt_turnright360.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/offsetboundstanding.hkx

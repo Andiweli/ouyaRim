@@ -10,6 +10,7 @@
 
 #include <osk/actor_values.h>
 #include <osk/packages.h>
+#include <osk/records_door.h>
 #include <osk/records_magic.h>
 
 #include <math.h>
@@ -2292,6 +2293,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->done = a->done;
     const OskRecPkai *pk = a->pkg ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, a->pkg) : NULL;
     d->unarmed = pk && (pk->flags & OSK_PKAI_F_UNARMED);
+    for (u32 i = 0; i < qs->ntied && !d->tied; i++) d->tied = qs->tied[i] == a->ref && osk_quest_get_stage(qs, 0x0003372Bu) < 145;
     { /* heading markers and idle markers say which way */
         f32 rot[3], mp[3];
         d->rides = a->mount || a->mounted;
@@ -2698,14 +2700,17 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
  * Mzark's hub and armillary in MQ205 / DA04 react to four buttons and nothing else). Queued: never in the caller's frame,
  * so two refs that activate each other cannot recurse. */
 void osk_q_activate_children(OskQuestSys *qs, u32 parent) {
-    const OskRecXapr *x = qs->t.xapr ? (const OskRecXapr *)osk_rec_find(qs->t.xapr, parent) : NULL;
-    if (!x) return;
-    const OskRecXaprChild *k = (const OskRecXaprChild *)osk_rec_list(qs->t.xapr, x->children, 3);
+    const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
+    for (u32 t = 0; t < 2; t++) {
+    const OskRecXapr *x = tabs[t] ? (const OskRecXapr *)osk_rec_find(tabs[t], parent) : NULL;
+    if (!x) continue;
+    const OskRecXaprChild *k = (const OskRecXaprChild *)osk_rec_list(tabs[t], x->children, 3);
     for (u32 i = 0; i < x->children.count && qs->nxact < OSK_Q_XACT; i++) {
         qs->xact[qs->nxact].ref = k[i].ref;
         qs->xact[qs->nxact].base = k[i].base;
         qs->xact[qs->nxact].parent = parent;
         qs->xact[qs->nxact++].left = k[i].delay;
+    }
     }
 }
 void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
@@ -2875,18 +2880,43 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
     osk_q_ref_event(qs, actor, qs->n_onsit, &f, 1);
     return ok;
 }
+/* A door that is used swings the other way. */
+int osk_q_door_swing(OskQuestSys *qs, u32 ref) {
+    const u32 base = qs->t.dran ? osk_q_ref_base(qs, ref) : 0;
+    const OskRecDoorAnim *a = base ? (const OskRecDoorAnim *)osk_rec_find(qs->t.dran, base) : NULL;
+    if (!a || (qs->t.door && osk_rec_find(qs->t.door, ref))) return 0;
+    if (a->flags & OSK_DOORF_WALL) { /* a dragon at the wall it breaks through (its furniture): that comes down, once */
+        if (osk_quest_door_open(qs, ref)) return 0;
+        osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+        if (qs->n_onanimationevent != OSK_SCR_NONE) { /* dragonTowerWallScript: the stage, the blow, the noise */
+            OskScriptValue ev[2] = {osk_script_obj(ref, 0), osk_script_string(qs->vm, "Begin")};
+            osk_script_send_event(qs->vm, ev[0], qs->n_onanimationevent, ev, 2);
+        }
+        osk_quest_door_set_open(qs, ref, 1);
+        return 1;
+    }
+    osk_quest_door_set_open(qs, ref, !osk_quest_door_open(qs, ref));
+    return 1;
+}
+void osk_quest_door_use(OskQuestSys *qs, u32 ref, u32 base, u32 actor) {
+    RefState *r = osk_q_ref(qs, ref, 1);
+    if (r && !r->base && !osk_q_ref_base(qs, ref)) r->base = base;
+    osk_quest_activate(qs, ref, actor);
+}
 static int activate_ref(OskQuestSys *qs, u32 target, u32 actor) {
     if (!target) return 0;
     RefState *r = osk_q_ref(qs, target, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
     qs->ai_st.activations++;
+    const int was_open = osk_quest_door_open(qs, target), locked = r && (r->flags & RS_LOCKED_SET) && (r->flags & RS_LOCKED);
     if (!blocked) osk_q_activate_children(qs, target);
+    if (!blocked && !(locked && is_actor(qs, actor))) osk_q_door_swing(qs, target);
     if (qs->n_onactivate == OSK_SCR_NONE) return !blocked;
     OskScriptValue who = osk_script_obj(actor, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, target, 0);
     /* a container / door that the activation opens also gets OnOpen (defaultSetStageAliasScript TriggerType 9: MQ101
      * 257 when the player opens the equipment chest); actors and locked refs do not open */
-    int opens = !blocked && qs->n_onopen != OSK_SCR_NONE && !is_actor(qs, target) && !(r && (r->flags & RS_LOCKED_SET) && (r->flags & RS_LOCKED));
+    int opens = !blocked && qs->n_onopen != OSK_SCR_NONE && !is_actor(qs, target) && !locked && !was_open;
     osk_script_send_event(qs->vm, osk_script_obj(target, 0), qs->n_onactivate, &who, 1);
     if (opens) osk_script_send_event(qs->vm, osk_script_obj(target, 0), qs->n_onopen, &who, 1);
     for (u32 qi = 0; qi < qs->nquest; qi++) {
@@ -3098,6 +3128,10 @@ static int n_unregister_anim(OskScriptCall *c, void *u) {
     }
     return OSK_SCRIPT_DONE;
 }
+static int ref_tied(const OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; i < qs->ntied; i++) if (qs->tied[i] == ref) return 1;
+    return 0;
+}
 /* T-INTROVIS: Actor.PlayIdle(idle) on a vehicle rider: remembered (the game plays the cart idle clips, IDLC) */
 static int n_play_idle(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -3111,14 +3145,15 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     }
     pose_idle(qs, self, idle);
     osk_q_ai_anim_sent(qs, self);
+    const u64 off_clip = is_rider(qs, self) ? osk_quest_actor_idle_clip(qs, self) : 0;
     { /* off a cart: each has his own way down, the event comes at the end of it */
         static const struct { const char *clip; f32 len; } down[] = {
             {"cartprisoneraexit", 8.5f}, {"cartprisonerbexit", 11.f}, {"cartprisonercexit", 15.6f}, {"cartprisonerdexit", 18.f}};
-        const u64 key = is_rider(qs, self) ? osk_quest_actor_idle_clip(qs, self) : 0;
         for (u32 k = 0; k < OSK_ARRAY_COUNT(down); k++) {
             char path[96];
             snprintf(path, sizeof path, "meshes/actors/character/animations/%s.hkx", down[k].clip);
-            if (!key || key != osk_path_key(path)) continue;
+            if (!off_clip || off_clip != osk_path_key(path)) continue;
+            if (qs->ntied < OSK_ARRAY_COUNT(qs->tied) && !ref_tied(qs, self)) qs->tied[qs->ntied++] = self;
             for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
                 if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = down[k].len;
         }
@@ -3231,7 +3266,7 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->trig_rr = 0;
     qs->player_controls = 0;
     qs->player_ai_driven = 0;
-    qs->npose = 0;
+    qs->npose = qs->ntied = 0;
     qs->race_menu_open = 0;
     qs->camera = 0;
     qs->ai_st.tracked = 0;

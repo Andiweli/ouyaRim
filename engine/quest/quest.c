@@ -397,6 +397,19 @@ void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
     else r->flags &= ~RS_LOCKED;
 }
 
+int osk_quest_door_open(const OskQuestSys *qs, u32 ref) {
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+    if (r && (r->flags & (RS_OPEN_SET | RS_OPEN))) return (r->flags & RS_OPEN) != 0;
+    return qs->t.drop && osk_rec_find(qs->t.drop, ref) != NULL;
+}
+void osk_quest_door_set_open(OskQuestSys *qs, u32 ref, int open) {
+    RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
+    if (!r) return;
+    r->flags = (r->flags & ~RS_OPEN) | RS_OPEN_SET | (open ? RS_OPEN : 0u);
+    qs->door_gen++;
+}
+u32 osk_quest_door_gen(const OskQuestSys *qs) { return qs->door_gen; }
+
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
     for (int depth = 0; ref && depth < 8; depth++) {
         const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
@@ -462,8 +475,6 @@ static int ref_enable_state(const OskQuestSys *qs, u32 ref, int root_initial) {
     for (int depth = 0; ref && depth < 8; depth++) {
         const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
         if (r && (r->flags & RS_DELETED)) return invert ? OSK_QREF_ENABLED : OSK_QREF_DISABLED;
-        if (r && (r->flags & RS_OPEN) && !depth && osk_q_refl(qs, ref) && osk_q_refl(qs, ref)->base == 0x000E41DAu)
-            return OSK_QREF_DISABLED; /* Helgen's gates: out of the way while they are open (they cannot swing) */
         if (r && (r->flags & RS_DISABLED_SET)) return ((r->flags & RS_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
         const OskRecRefLoc *l = osk_q_refl(qs, ref);
         if (!l) return OSK_QREF_DEFAULT;
@@ -836,8 +847,7 @@ int osk_quest_start(OskQuestSys *qs, u32 quest) {
     if ((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED)) return 0;
     QStartJob j;
     if (quest == 0x0003372Bu) { /* MQ101: the carts go in by the east gate (people open it on their way); its script shuts it */
-        RefState *g = osk_q_ref(qs, 0x000AA79Fu, 1);
-        if (g) g->flags |= RS_OPEN, osk_q_bump_enable_gen(qs);
+        osk_quest_door_set_open(qs, 0x000AA79Fu, 1);
     }
     start_begin(qs, qi, &j, NULL);
     j.has_ev = 0;
@@ -1460,6 +1470,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
     qs->ref_used = qs->kv_used = 0;
     osk_q_bump_enable_gen(qs);
+    qs->door_gen++;
     qr(&r, &qs->game_days, 8);
     qs->next_dyn = qr32(&r);
     qs->hud_quest = qr32(&r);

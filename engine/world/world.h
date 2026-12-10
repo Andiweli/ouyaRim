@@ -389,6 +389,13 @@ int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
  * while it is not empty, with count 0 to clear. Only persistent refs of the open worldspace are found. */
 typedef struct OskWorldMovedRef { u32 form_id; f32 pos[3], rot[3]; } OskWorldMovedRef;
 void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count);
+/* Doors that stand open or swing: each is drawn as these meshes instead of its placement, as soon as all of them are
+ * loaded. Replaces the list (max OSK_WORLD_DOORS); call every frame. */
+#define OSK_WORLD_DOORS 24
+#define OSK_WORLD_DOOR_PARTS 13
+typedef struct OskWorldDoorPart { u64 mesh; f32 world[12], sphere[4]; } OskWorldDoorPart;
+typedef struct OskWorldDoor { u32 form_id, base_form_id, parts, wall; /* wall: not a DOOR */ OskWorldDoorPart part[OSK_WORLD_DOOR_PARTS]; } OskWorldDoor;
+void osk_world_set_doors(const OskWorldDoor *doors, u32 count);
 /* OSKQ water table of the open world (interiors.osk table for interiors), NULL when absent. Valid until the next
  * osk_world_open/open_interior/close. The app hands it to the renderer (osk_gfx_set_water_types). */
 const OskWaterHeader *osk_world_water_table(void);

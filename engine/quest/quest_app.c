@@ -471,6 +471,13 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.hrse = ai_table(OSK_FOURCC('H', 'R', 'S', 'E')); /* optional (quest_ai.osk before mounts: absent) */
         qc.tables.qafc = ai_table(OSK_FOURCC('Q', 'A', 'F', 'C')); /* optional (alias factions) */
         qc.tables.idlc = ai_table(OSK_FOURCC('I', 'D', 'L', 'C')); /* T-INTROVIS: optional (PlayIdle clips) */
+        snprintf(path, sizeof path, "%sdoors.osk", cfg->data_root);
+        OskPak *doors = osk_pak_mount(path); /* its meshes too */
+        if (doors) {
+            qc.tables.dran = hold(read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'A', 'N'), 0), NULL));
+            qc.tables.drop = hold(read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL));
+            qc.tables.dxap = hold(read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL));
+        }
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;

@@ -263,6 +263,10 @@ static WorldState W;
 static int wm_hidden(const OskCellRef *r);
 static void wm_emit(const OskFrameView *v, OskDrawList *out);
 static void wm_clear(void);
+/* doors that stand open or swing (osk_world_set_doors, at the end too) */
+static int dw_hidden(const OskCellRef *r);
+static void dw_emit(const OskFrameView *v, OskDrawList *out);
+static void dw_clear(void);
 
 /* ---------------- helpers ---------------- */
 static inline s32 floor_div_cell(f32 v) { return (s32)floorf(v / OSK_CELL_SIZE); }
@@ -2644,6 +2648,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             st->refs_hidden_enable++;
                             continue;
                         }
+                        if (dw_hidden(&s->refs[s->ref_src[i]])) continue;
                         if (wm_hidden(&s->refs[s->ref_src[i]])) continue; /* T-INTROVIS: drawn where a script moved it */
                         if (rooms_on && s->ref_room && s->ref_room[i] != ROOM_NONE && !W.room_visible[s->ref_room[i]]) {
                             st->refs_culled_room++;
@@ -2740,6 +2745,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (occ_neon) occ_neon_cull_and_emit(v, out, ncand);
     else if (occ_box) occ_cull_and_emit(v, out, ncand);
     wm_emit(v, out); /* T-INTROVIS: script-moved refs */
+    dw_emit(v, out);
     /* distant LOD */
     for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
         LodActive *la = &W.lod_active[i];
@@ -2861,6 +2867,7 @@ void osk_world_close(void) {
     if (!W.initialized) return;
     osk_render_sync();
     wm_clear(); /* T-INTROVIS */
+    dw_clear();
     oa_drop();
     wl_close();
     pvs_close();
@@ -3748,4 +3755,73 @@ static void wm_clear(void) {
     for (u32 i = 0; i < WM.n; i++)
         if (WM.e[i].mesh) osk_res_release(WM.e[i].mesh);
     memset(&WM, 0, sizeof WM);
+}
+
+/* ---------------- doors that stand open or swing (osk_world_set_doors) ---------------- */
+static struct {
+    u32 n, walls;
+    struct {
+        u32 form, parts;
+        u8 ready, snow;
+        OskResMesh mesh[OSK_WORLD_DOOR_PARTS];
+        f32 sphere[OSK_WORLD_DOOR_PARTS][4];
+        f32 at[OSK_WORLD_DOOR_PARTS][12];
+        f32 world[2][OSK_WORLD_DOOR_PARTS][12]; /* this and the last build's (the draw items point here) */
+    } e[OSK_WORLD_DOORS];
+} DW;
+
+static int dw_hidden(const OskCellRef *r) {
+    if (!DW.n || !((r->flags & OSK_REFF_DOOR) || DW.walls)) return 0;
+    for (u32 i = 0; i < DW.n; i++)
+        if (DW.e[i].form == r->form_id) return DW.e[i].ready;
+    return 0;
+}
+static void dw_drop(u32 i) {
+    for (u32 k = 0; k < DW.e[i].parts; k++)
+        if (DW.e[i].mesh[k]) osk_res_release(DW.e[i].mesh[k]);
+    memset(&DW.e[i], 0, sizeof DW.e[i]);
+}
+void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
+    if (count > OSK_WORLD_DOORS) count = OSK_WORLD_DOORS;
+    for (u32 i = 0; i < DW.n;) {
+        u32 k = 0;
+        while (k < count && d[k].form_id != DW.e[i].form) k++;
+        if (k < count) { i++; continue; }
+        dw_drop(i);
+        if (i != --DW.n) DW.e[i] = DW.e[DW.n], memset(&DW.e[DW.n], 0, sizeof DW.e[0]);
+    }
+    DW.walls = 0;
+    for (u32 k = 0; k < count; k++) {
+        u32 i = 0;
+        DW.walls += d[k].wall;
+        while (i < DW.n && DW.e[i].form != d[k].form_id) i++;
+        if (i == DW.n) {
+            DW.n++;
+            DW.e[i].form = d[k].form_id;
+            DW.e[i].parts = d[k].parts < OSK_WORLD_DOOR_PARTS ? d[k].parts : OSK_WORLD_DOOR_PARTS;
+            DW.e[i].snow = osk_world_snow_lookup(d[k].base_form_id);
+            for (u32 p = 0; p < DW.e[i].parts; p++) DW.e[i].mesh[p] = osk_res_mesh_acquire(d[k].part[p].mesh, 1.0f);
+        }
+        for (u32 p = 0; p < DW.e[i].parts; p++) {
+            memcpy(DW.e[i].at[p], d[k].part[p].world, sizeof d[k].part[p].world);
+            memcpy(DW.e[i].sphere[p], d[k].part[p].sphere, sizeof d[k].part[p].sphere);
+        }
+    }
+}
+static void dw_emit(const OskFrameView *v, OskDrawList *out) {
+    for (u32 i = 0; i < DW.n; i++) {
+        u8 ready = 1;
+        memcpy(DW.e[i].world[W.mtx_flip], DW.e[i].at, sizeof DW.e[i].at);
+        for (u32 p = 0; p < DW.e[i].parts; p++) ready &= DW.e[i].mesh[p] && osk_res_mesh_gpu(DW.e[i].mesh[p]);
+        for (u32 p = 0; p < DW.e[i].parts; p++) {
+            const f32 *c = DW.e[i].sphere[p];
+            const f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            osk_res_touch(DW.e[i].mesh[p], osk_res_priority(dist, c[3], W.proj_scale, 1.0f));
+            if (DW.e[i].ready && osk_frustum_sphere(&W.frustum, c, c[3]) != OSK_CULL_OUT) emit_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p], dist, v, 0, NULL, DW.e[i].snow);
+        }
+        DW.e[i].ready = ready; /* the placement goes in the next build, as these come */
+    }
+}
+static void dw_clear(void) {
+    while (DW.n) dw_drop(--DW.n);
 }

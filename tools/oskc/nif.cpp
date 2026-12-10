@@ -63,6 +63,7 @@ struct Ctx {
     bool billboard = false;  // under NiBillboardNode
     f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     std::string parent;
+    std::string moving;
 };
 
 bool is_editor_marker_name(const std::string &n) {
@@ -339,7 +340,17 @@ private:
         visiting_.erase(b);
     }
 
-    void record_collision(s32 b, const AVObject &o, const Xf &w, bool hidden) {
+    // The topmost of opt.moving this hangs on, or is.
+    std::string moves(const Ctx &ctx, const AVObject &o, const Xf &parent) {
+        if (!ctx.moving.empty() || !opt_.moving || !opt_.moving->count(o.name)) return ctx.moving;
+        NifFile::Moving m;
+        std::memcpy(m.parent.data(), parent.m, 48);
+        std::memcpy(m.local.data(), o.local.m, 48);
+        out_.moving.emplace(o.name, m);
+        return o.name;
+    }
+
+    void record_collision(s32 b, const AVObject &o, const Xf &w, bool hidden, const std::string &moving = "") {
         if (!opt_.collision || o.collision < 0) return;
         NifCollisionRef c;
         c.block = o.collision;
@@ -347,6 +358,7 @@ private:
         c.owner_name = o.name;
         std::memcpy(c.world, w.m, sizeof c.world);
         c.hidden = hidden;
+        c.moving = moving;
         out_.collisions.push_back(c);
     }
 
@@ -386,7 +398,8 @@ private:
             if (!opt_.collision) return;
             hidden = true;
         }
-        record_collision(b, o, w, hidden);
+        const std::string moving = moves(pctx, o, parent);
+        record_collision(b, o, w, hidden, moving);
         u32 nch = r.u32_();
         if (nch > 100000) throw ParseError("bad child count");
         std::vector<s32> ch(nch);
@@ -425,6 +438,7 @@ private:
         if (t == "NiBillboardNode" && !hidden) out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
         Ctx ctx = pctx;
         ctx.parent = o.name;
+        ctx.moving = moving;
         if (animates_self(o.controller) || t == "NiBSAnimationNode") ctx.animated = true;
         if (is_editor_marker_name(o.name)) ctx.editor = true;
         if (t == "NiBSParticleNode" || t == "BSMasterParticleSystem") ctx.particle = true;
@@ -450,7 +464,8 @@ private:
             record_collision(b, o, Xf::mul(parent, o.local), true);
             return;
         }
-        record_collision(b, o, Xf::mul(parent, o.local), false);
+        const std::string moving = moves(ctx, o, parent);
+        record_collision(b, o, Xf::mul(parent, o.local), false, moving);
         s32 data = r.s32_();
         s32 skin = r.s32_();
         u32 nmat = r.u32_();
@@ -484,6 +499,7 @@ private:
         g.billboard = ctx.billboard;
         std::copy(ctx.billboard_xf, ctx.billboard_xf + 12, g.billboard_xf);
         g.parent_name = ctx.parent;
+        g.moving = moving;
         if (g.editor_marker) out_.stats.editor_markers++;
         if (g.emitter_mesh) out_.stats.emitter_meshes++;
         // tangents from NiBinaryExtraData "Tangent space (binormal & tangent vectors)" if not in data

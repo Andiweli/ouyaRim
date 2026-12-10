@@ -525,12 +525,11 @@ static int r_get_lock_level(OskScriptCall *c, void *u) {
     return ret_i(c, r ? r->lock_level : 0);
 }
 static int r_set_open(OskScriptCall *c, void *u) {
-    osk_q_bump_enable_gen(QS(u)); /* a gate that stands open is not drawn */
-    return r_flag_set(c, u, RS_OPEN, ab(c, 0, 1));
+    osk_quest_door_set_open(QS(u), sref(QS(u), c), ab(c, 0, 1));
+    return done(c);
 }
 static int r_open_state(OskScriptCall *c, void *u) { /* 1 open, 3 closed */
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
-    return ret_i(c, r && (r->flags & RS_OPEN) ? 1 : 3);
+    return ret_i(c, osk_quest_door_open(QS(u), sref(QS(u), c)) ? 1 : 3);
 }
 static int r_activate(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -546,7 +545,10 @@ static int r_activate(OskScriptCall *c, void *u) {
         if (who.v.u == f) osk_script_send_event_handled(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1); /* itself */
         else osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
     }
-    if (f && (!blocked || ab(c, 1, 0))) osk_q_activate_children(qs, f); /* T-QUEST7 */
+    if (f && (!blocked || ab(c, 1, 0))) {
+        osk_q_activate_children(qs, f); /* T-QUEST7 */
+        osk_q_door_swing(qs, f);
+    }
     return ret_b(c, !blocked || ab(c, 1, 0));
 }
 /* inventory: the app's real inventories for the refs it handles (I1: the player), else count deltas per (container, item) */

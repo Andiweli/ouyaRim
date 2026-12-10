@@ -28,6 +28,7 @@ enum { /* RefState.flags */
     RS_LOCKED_SET = 1u << 4, RS_LOCKED = 1u << 5, RS_OPEN = 1u << 6, RS_DEAD = 1u << 7, RS_DELETED = 1u << 8,
     RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11,
     RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */,
+    RS_OPEN_SET = 1u << 14 /* RS_OPEN says whether the door stands open (else as it was placed) */,
     RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */
 };
 
@@ -222,6 +223,7 @@ struct OskQuestSys {
 #define OSK_Q_REFL_MEMO 256u /* T-NEON2: 8 entries when cpu_opt OFF, 256 direct-mapped when ON */
     struct { u32 form; const OskRecRefLoc *row; } refl_memo[OSK_Q_REFL_MEMO]; /* osk_q_refl: immutable table cache */
     u32 refl_hits, refl_misses;
+    u32 door_gen;           /* a door opened or shut */
     u32 enable_gen;         /* T-NEON2: bumped on every RS_DISABLED_SET/RS_DISABLED/RS_DELETED mutation or load */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted (osk_q2_lcrt_build) */
     u32 nlcrt;
@@ -297,6 +299,7 @@ struct OskQuestSys {
     u32 nidle_play;
     struct { u32 ref; const char *clip, *next; f32 len, t, pos[3], rot[3]; } pose[4]; /* Helgen's block: who plays what there */
     u32 npose;
+    u32 tied[16], ntied;   /* came off a prisoners' cart: their hands stay bound until the dragon */
     f32 player_vehicle_pos[3];
     u32 player_vehicle;
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
@@ -431,6 +434,7 @@ void osk_q_ai_bind_natives(OskQuestSys *qs);
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it (quest_ai.c). */
 void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc);
 /* T-QUEST2: `loc` is `anc` or one of its descendants (LCTN parent chain) */
+int osk_q_door_swing(OskQuestSys *qs, u32 ref);
 void osk_q_activate_children(OskQuestSys *qs, u32 parent); /* T-QUEST7: activate parents (XAPR) */
 void osk_q_activate_children_step(OskQuestSys *qs, f32 dt);
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref); /* current LCTN (player: CLOC; NPC: wf.location of where it is) */

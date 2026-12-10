@@ -139,6 +139,7 @@ typedef struct AnimSet {
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
+    u8 arm_bone[MAX_BONES];     /* from the collar bones down */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
 } AnimSet;
 
@@ -217,7 +218,8 @@ typedef struct Actor {
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
-    u8 q_still, q_unarmed, q_faces, q_exact;
+    u8 q_still, q_unarmed, q_faces, q_exact, q_tied;
+    s8 tied_slot;          /* the bound hands' clip, -1 */
     f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
     u8 q_once;                /* directive idle clip: one time, over death too */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
@@ -728,6 +730,14 @@ static void look_bones(AnimSet *S) {
     S->neck_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Neck [Neck]"));
     S->chest_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Spine2 [Spn2]"));
     S->head_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Head [Head]"));
+    {
+        const int l = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC L Clavicle [LClv]"));
+        const int r = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC R Clavicle [RClv]"));
+        memset(S->arm_bone, 0, sizeof S->arm_bone);
+        for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++)
+            for (s32 k = (s32)b, guard = 0; k >= 0 && guard < MAX_BONES && !S->arm_bone[b]; k = S->skel.parent[k], guard++)
+                S->arm_bone[b] = (u8)(k == l || k == r);
+    }
     memset(S->look_sub, 0, sizeof S->look_sub);
     if (S->neck_bone < 0 || S->head_bone < 0) { S->neck_bone = S->head_bone = -1; return; }
     for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
@@ -2340,6 +2350,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     }
     if (!(a->q_once && a->qi_slot >= 0) && combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
     if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
+    if (a->q_tied) a->tied_slot = (s8)qidle_get(&G.sets[a->set], osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
@@ -2671,6 +2682,13 @@ static void anim_job(void *arg) {
                 } else {
                     osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
                 }
+            }
+            if (a->q_dir == 1 && a->q_tied && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
+                osk_anim_pose_bind(&S->skel, b->pb);
+                osk_anim_sample(&S->qidle[a->tied_slot].clip, 0.f, b->pb);
+                for (u32 i = 0; i < S->skel.bone_count && i < MAX_BONES; i++)
+                    if (S->arm_bone[i])
+                        b->pa->qx[i] = b->pb->qx[i], b->pa->qy[i] = b->pb->qy[i], b->pa->qz[i] = b->pb->qz[i], b->pa->qw[i] = b->pb->qw[i];
             }
             if (a->furn_w > 0.f && S->furn && a->furn_use < FU_COUNT) { /* F5: furniture clip over the locomotion pose */
                 const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + a->furn_clip];
@@ -4013,6 +4031,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     }
     a->q_still = d->still;
     a->q_unarmed = d->unarmed;
+    a->q_tied = d->tied;
     a->q_faces = d->faces;
     a->q_exact = d->exact;
     a->q_dir = d->kind;
