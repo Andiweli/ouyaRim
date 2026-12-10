@@ -17,7 +17,7 @@
  *   OskPsysEmitter[emitter_count]   @ emitter_offset (a set's emitters are contiguous)
  *   OskMaterial[material_count]     @ material_offset (osk/mesh.h, 112 B; deduplicated)
  *   f32 point[point_count][4]       @ point_offset: NiPSysMeshEmitter sample points in mesh space (xyz, w 0)
- *   u16 uv[uv_count][4]             @ uv_offset: sub-texture rectangles u0 v0 u1 v1 (unorm16) of NiPSysData
+ *   u16 uv[uv_count][4]             @ uv_offset: sub-texture rectangles of NiPSysData as stored: u offset, u size, v offset, v size (unorm16)
  *
  * Built offline by `osk-particles --data <Skyrim/Data> [--plugins ...] --out particles.osk`
  * (tools/oskc/main_particles.cpp + particles_build.cpp), which opens the ESMs and BSAs read-only:

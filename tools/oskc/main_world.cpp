@@ -224,9 +224,11 @@ static int write_lights(const esm::LoadOrder &lo, const std::string &out) {
     esm::RecordData d;
     for (const esm::Record &r : lo.records()) {
         if (r.type != esm::tag("REFR") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
-        if (!d.find(esm::tag("XRDS")) && !d.find(esm::tag("XLIG"))) continue;
+        const bool own = d.find(esm::tag("XRDS")) || d.find(esm::tag("XLIG"));
         cell::RefOut ro;
-        if (cell::decode_ref(lo, r, d, bases, ro) && ro.has_light) v.push_back({r.form_id, ro.light.radius, ro.light.fade});
+        if (!cell::decode_ref(lo, r, d, bases, ro) || !ro.has_light) continue;
+        const f32 flicker = (ro.light.color[3] & 0xC8u) && ro.light_ext.intensity_amplitude > 0.f ? ro.light_ext.intensity_amplitude : 0.f;
+        if (own || flicker > 0.f) v.push_back({r.form_id, ro.light.radius, ro.light.fade, flicker, ro.light_ext.flicker_period_inv});
     }
     std::sort(v.begin(), v.end(), [](const OskLightFixEntry &a, const OskLightFixEntry &b) { return a.form_id < b.form_id; });
     OskLightFixHeader h{OSK_LIGHTFIX_MAGIC, OSK_LIGHTFIX_VERSION, (u16)sizeof(OskLightFixEntry), (u32)v.size(), 0};

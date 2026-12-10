@@ -21,7 +21,8 @@
  *               osk_res_mesh_from_memory: textures + palette resolve like any mesh) are created on first use and
  *               released 300 frames after their last use.
  *   fill budget est. pixels = sum over drawn particles of the projected quad area (clipped to the screen, a particle's
- *               half size capped at `max_px` pixels). One decision per material: additive ones first (fire), then the cheapest;
+ *               half size capped at `max_px` pixels, twice that for additive ones). One decision per material, the
+ *               cheapest first; additive ones (fire) share 4 x the budget and are never left out;
  *               a material that does not fit is drawn with its quads shrunk to the remaining budget (half size x
  *               sqrt(room / cost)) when at least 20 % of it fits, else left out. Costs and sizes are smoothed over half a
  *               second, so neither flickers. Additive emitters ignore `birth_scale`.

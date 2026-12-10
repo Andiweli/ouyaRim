@@ -599,6 +599,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 drag = e->drag > 0.f ? (e->drag < 0.99f ? powf(1.f - e->drag, 30.f * dt) : 0.f) : 1.f;
     const int sph = (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY) && e->gravity_sph != 0.f;
     const f32 turb = e->turbulence * s->scale;
+    const f32 cap_px = s->additive ? 2.f * P.cfg.max_px : P.cfg.max_px; /* a fire the player stands at is not cut down */
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
     const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
     u32 ni = 0;
@@ -632,8 +633,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             f32 half = q->size * scale_at(e, t) * s->lod_size;
             f32 d[3] = {q->p[0] - cam[0], q->p[1] - cam[1], q->p[2] - cam[2]};
             f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-            f32 hp = dist > 1.f ? half * proj_scale / dist : P.cfg.max_px;
-            if (hp > P.cfg.max_px) { half *= P.cfg.max_px / hp; hp = P.cfg.max_px; }
+            f32 hp = dist > 1.f ? half * proj_scale / dist : cap_px;
+            if (hp > cap_px) { half *= cap_px / hp; hp = cap_px; }
             f32 area = 4.f * hp * hp;
             px += area < screen ? area : screen;
             f32 c[4];
@@ -657,7 +658,14 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                     if (fr > last) fr = first + (fr - first) % nf;
                 }
                 if (e->uv_count) {
-                    memcpy(o->uv, P.uvs + 4u * (e->uv_first + (fr < e->uv_count ? fr : 0u)), 8);
+                    /* stored as in the NIF: u offset, u size, v offset, v size (read as corners it drew a zero-width slice of
+                     * the atlas stretched over the quad: square fire) */
+                    const u16 *r = P.uvs + 4u * (e->uv_first + (fr < e->uv_count ? fr : 0u));
+                    const u32 u1 = (u32)r[0] + r[1], v1 = (u32)r[2] + r[3];
+                    o->uv[0] = r[0];
+                    o->uv[1] = r[2];
+                    o->uv[2] = (u16)(u1 < 65535u ? u1 : 65535u);
+                    o->uv[3] = (u16)(v1 < 65535u ? v1 : 65535u);
                 } else {
                     o->uv[0] = o->uv[1] = 0;
                     o->uv[2] = o->uv[3] = 65535;
@@ -745,6 +753,8 @@ static OskGpuMesh material_mesh(u32 mi) {
     osk_res_touch(m->res, 1000.f);
     return osk_res_mesh_gpu(m->res);
 }
+
+#define ADDITIVE_BUDGET 4.f /* additive materials' fill budget, x the configured one */
 
 typedef struct Batch {
     u32 material, band;
@@ -943,7 +953,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         i = j;
     }
     const f32 budget = P.cfg.fill_budget_px;
-    f32 fit = 1.f;
+    f32 fit[2] = {1.f, 1.f}; /* blended, additive */
     if (budget > 0.f && nb) {
         MatCost *mc = (MatCost *)osk_frame_alloc(nb * sizeof(MatCost), 8);
         if (!mc) return 0;
@@ -963,18 +973,20 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
             m->budget_frame = P.frame;
         }
         qsort(mc, nm, sizeof *mc, mat_cost_cmp);
-        f32 want = 0.f, drawn = 0.f;
+        f32 want[2] = {0.f, 0.f}, drawn[2] = {0.f, 0.f};
         for (u32 i = 0; i < nm; i++) {
             MatMesh *m = &P.mm[mc[i].material];
-            f32 room = budget - want, t = 1.f;
-            if (m->cost > room) t = room >= 0.2f * m->cost ? sqrtf(room / m->cost) : 0.f;
-            want += m->cost * t * t;
+            /* additive materials (fires) have their own, larger share and never go */
+            const int add = mc[i].additive != 0;
+            f32 room = (add ? ADDITIVE_BUDGET * budget : budget) - want[add], t = 1.f;
+            if (m->cost > room) t = room >= 0.2f * m->cost ? sqrtf(room / m->cost) : add ? 0.45f : 0.f;
+            want[add] += m->cost * t * t;
             if (m->scale < 0.f) m->scale = t;
             else if (m->scale < t) m->scale = m->scale + k < t ? m->scale + k : t;
             else m->scale = m->scale - k > t ? m->scale - k : t;
-            drawn += mc[i].est * m->scale * m->scale;
+            drawn[add] += mc[i].est * m->scale * m->scale;
         }
-        if (drawn > budget) fit = sqrtf(budget / drawn);
+        if (drawn[0] > budget) fit[0] = sqrtf(budget / drawn[0]);
     }
     u32 added = 0;
     f32 px = 0.f;
@@ -982,7 +994,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         Batch *b = &bt[bi];
         f32 shrink = 1.f;
         if (budget > 0.f) {
-            shrink = P.mm[b->material].scale * fit;
+            shrink = P.mm[b->material].scale * fit[b->additive != 0];
             if (shrink < 0.05f) { P.st.dropped_budget++; continue; }
             b->est_px *= shrink * shrink;
             if (shrink < 1.f) P.st.shrunk++;

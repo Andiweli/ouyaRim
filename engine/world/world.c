@@ -706,6 +706,7 @@ static int ext_valid(const CellSlot *s) {
 static struct {
     OskLightFixHeader *mem;
     const OskLightFixEntry *e;
+    u16 *level; /* each light's brightness, 65535 = full (flicker) */
     u32 n;
 } LF;
 
@@ -722,21 +723,55 @@ static void light_fix_load(void) {
         oskshim_free(h);
         return;
     }
+    LF.level = (u16 *)oskshim_alloc(h->count ? (size_t)h->count * sizeof(u16) : sizeof(u16));
+    if (!LF.level) {
+        oskshim_free(h);
+        return;
+    }
+    memset(LF.level, 0xFF, (size_t)h->count * sizeof(u16));
     LF.mem = h;
     LF.e = (const OskLightFixEntry *)(h + 1);
     LF.n = h->count;
     OSK_LOGI("world: radius and brightness of %u lights", (unsigned)LF.n);
 }
 
+static const OskLightFixEntry *light_fix_find(u32 form) {
+    u32 lo = 0, hi = LF.n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (LF.e[mid].form_id < form) lo = mid + 1; else hi = mid;
+    }
+    return lo < LF.n && LF.e[lo].form_id == form ? &LF.e[lo] : NULL;
+}
+
 static void light_fix_apply(OskCellLight *l, u32 count) {
     for (u32 i = 0; LF.n && i < count; i++) {
-        u32 lo = 0, hi = LF.n;
-        while (lo < hi) {
-            u32 mid = (lo + hi) / 2;
-            if (LF.e[mid].form_id < l[i].form_id) lo = mid + 1; else hi = mid;
-        }
-        if (lo < LF.n && LF.e[lo].form_id == l[i].form_id) l[i].radius = LF.e[lo].radius, l[i].fade = LF.e[lo].fade;
+        const OskLightFixEntry *e = light_fix_find(l[i].form_id);
+        if (e) l[i].radius = e->radius, l[i].fade = e->fade;
     }
+}
+
+/* Fires and candles, as measured in the real game (its light constants of two street fires of strength 1, every frame for
+ * half a minute, and an inn's candles and hearth; sums of sines): a light takes 0.26..0.6 of its flicker strength off its brightness, in two
+ * waves, 1.15 and 4.8 a second for a LIGH period value of 1 (17 s and 4 s for the street fires' 0.05), each at its own phase. Only lights within 1024 units of the player do it
+ * (fFlickeringLightDistance); a farther one keeps the brightness it had, full if the player never came near. Here a light
+ * takes a second to reach the waves, where the real one jumps. */
+#define FLICKER_DIST 1024.f
+static f32 light_flicker(const OskLightFixEntry *e, f32 dist) {
+    u16 *st = &LF.level[e - LF.e];
+    if (dist < FLICKER_DIST) {
+        u32 h = e->form_id * 2654435761u;
+        h = (h ^ (h >> 15)) * 2246822519u;
+        const f32 ph = (f32)(h & 0xFFFFu) * (6.2831853f / 65536.f), ph2 = (f32)(h >> 16) * (6.2831853f / 65536.f);
+        const f32 t = (f32)(W.frame & 0x3FFFFu) * (1.f / 60.f) * e->rate;
+        f32 strength = e->flicker < 1.f ? e->flicker : 1.f;
+        f32 want = 1.f - strength * (0.426f - 0.088f * sinf(7.2f * t + ph) - 0.094f * sinf(30.4f * t + ph2));
+        f32 d = want * 65535.f - (f32)*st;
+        if (d > 6000.f) d = 600.f;
+        if (d < -6000.f) d = -600.f;
+        *st = (u16)((f32)*st + d);
+    }
+    return (f32)*st * (1.f / 65535.f);
 }
 
 /* A placed light is a ref like any other: initially disabled, switched by its enable parent or by a script (hearths of
@@ -3347,6 +3382,7 @@ void osk_world_shutdown(void) {
     osk_world_close();
     wl_shutdown();
     oskshim_free(LF.mem);
+    oskshim_free(LF.level);
     memset(&LF, 0, sizeof LF);
     we_shutdown();
     oskshim_free(W.cells);
@@ -3524,6 +3560,13 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
             f32 sc = lum * l->radius / (dist + 0.25f * l->radius + 1.f);
             if (!(sc > 0.f) || !max) continue;
             if (n == max && sc <= out[n - 1].score) continue;
+            if (l->color[3] & 0xC8u) { /* flicker, slow flicker, pulse */
+                const OskLightFixEntry *e = light_fix_find(l->form_id);
+                if (e && e->flicker > 0.f) {
+                    f32 q = light_flicker(e, dist);
+                    for (int a = 0; a < 3; a++) rgb[a] *= q;
+                }
+            }
             u32 j = n < max ? n++ : n - 1;
             for (; j > 0 && out[j - 1].score < sc; j--) out[j] = out[j - 1];
             OskLightCand *o = &out[j];
