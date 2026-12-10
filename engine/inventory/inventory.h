@@ -239,6 +239,7 @@ u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
 enum { OSK_CONT_KIND_CONTAINER = 0, OSK_CONT_KIND_CORPSE = 1, OSK_CONT_KIND_PILE = 2 };
 /* Opens (resolving on first use) the contents of a container ref (base = CONT form) or a dead actor (base = NPC_).
  * NULL when the store is full of modified containers. */
+int osk_loot_emptied(u32 ref); /* opened before, with nothing (left) in it */
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind);
 /* Marks the container as changed by the player (kept + saved). */
 void osk_loot_touch(u32 ref);

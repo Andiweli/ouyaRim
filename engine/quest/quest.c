@@ -383,6 +383,12 @@ int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
     return (r->flags & RS_LOCKED) != 0;
 }
 
+int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner) {
+    const u32 *k = qs && form ? osk_q_kv(qs, KV_OWNER, form, 0, 0) : NULL;
+    if (k) *owner = *k;
+    return k != NULL;
+}
+
 void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
     RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
     if (!r) return;

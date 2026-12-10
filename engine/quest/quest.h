@@ -280,6 +280,8 @@ int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
+/* The owner a script gave a reference or cell (0 = nobody): 1 if one did. */
+int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner);
 void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked);
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
 

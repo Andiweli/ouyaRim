@@ -1470,6 +1470,9 @@ int main(void) {
         } else if (osk_ui_screen() != OSK_UI_NONE) {
             if (!menu_art_draw(&ctx)) osk_ui_draw(&ud, &ctx);
             else osk_ui_draw_status(&ud);
+            s_text_list.quad_count = 0;
+            osk_app_hud_messages(dt, &s_text_list);
+            flush_text_list();
         } else if (osk_ui_box_active()) {
             /* only the box, below */
         } else {

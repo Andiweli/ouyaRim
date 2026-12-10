@@ -2252,6 +2252,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     OSK_ZONE_END();
 }
 
+void osk_app_hud_messages(f32 dt, OskHudList *o) {
+    if (CB.ok) osk_hud_messages(&CB.hud, dt, o);
+}
 const OskHudList *osk_app_hud(void) { return CB.ok ? &CB.list : NULL; }
 
 /* ---- T-HUD2 hud_demo.txt: every baked HUD element in a 24 s cycle, over a black screen (the transition fade), so
@@ -2270,9 +2273,9 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt) {
 #define AT(s) (t0 < (s) && t >= (s))
     if (AT(0.f)) {
         OSK_LOGI("hud_demo: cycle %u start", CB.demo_cycle);
-        osk_hud_message(&CB.hud, "Iron Sword added");
-        osk_hud_message(&CB.hud, "Gold (25) added");
-        osk_hud_message(&CB.hud, "Iron Arrow (12) added");
+        osk_hud_message(&CB.hud, "Iron Sword Added");
+        osk_hud_message(&CB.hud, "Gold (25) Added");
+        osk_hud_message(&CB.hud, "Iron Arrow (12) Added");
     }
     if (AT(1.f)) {
         const char *objs[1] = {"Talk to Hadvar in Riverwood"};
@@ -3310,7 +3313,7 @@ static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as en
 }
 
 static void items_notice(const char *what, s32 n, const char *verb) {
-    if (!strcmp(verb, "added") && !strcmp(what, "Gold")) osk_stat_add("Gold Found", n > 0 ? n : 1);
+    if (!strcmp(verb, "Added") && !strcmp(what, "Gold")) osk_stat_add("Gold Found", n > 0 ? n : 1);
     if (osk_hud_art() && CB.ok) { /* T-HUD2: the original shows "<item> added" in the top-left message list */
         char m[96];
         if (n > 1) snprintf(m, sizeof m, "%s (%d) %s", what, (int)n, verb);
@@ -3334,7 +3337,7 @@ static s32 items_q_add(void *u, u32 container, u32 item, s32 n) {
     OskItemInfo it;
     osk_items_get(item, &it);
     s32 done = n > 0 ? osk_inv_add(osk_inv_player(), item, n, 0) : osk_inv_remove(osk_inv_player(), item, -n);
-    if (done > 0) items_notice(it.name, done, n > 0 ? "added" : "removed");
+    if (done > 0) items_notice(it.name, done, n > 0 ? "Added" : "Removed");
     OSK_LOGI("items: script %s %d x %08x (%s) -> player", n > 0 ? "AddItem" : "RemoveItem", (int)(n > 0 ? n : -n),
              (unsigned)item, it.name);
     return done;
@@ -3517,10 +3520,12 @@ static u8 use_kind(u32 base) {
 }
 /* Somebody else's: its own owner, or the owner of the cell it is in. */
 static int is_owned(u32 ref, u32 cell) {
-    OskRecOwn o;
-    if (!ui_row("UOWN", ref, &o, sizeof o) && !ui_row("UOWN", cell, &o, sizeof o)) return 0;
-    if (o.owner == 7u) return 0; /* the player */
     OskQuestSys *qs = osk_quest_app_sys();
+    OskRecOwn o = {0};
+    if (!osk_quest_owner(qs, ref, &o.owner) && !ui_row("UOWN", ref, &o, sizeof o) && !osk_quest_owner(qs, cell, &o.owner) &&
+        !ui_row("UOWN", cell, &o, sizeof o))
+        return 0;
+    if (!o.owner || o.owner == 7u) return 0; /* nobody, the player */
     return !(qs && osk_quest_in_faction(qs, 0x14u, o.owner));
 }
 
@@ -3586,7 +3591,7 @@ static void items_target(const OskFrameView *v) {
     OskRayHit hit;
     f32 occluder = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit) ? hit.distance : 1e9f;
     osk_witems_pick(eye, fwd, reach, occluder, &IT.target);
-    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER)
+    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER || (IT.target.type == OSK_WTARGET_USE && IT.target.kind == USE_BED))
         IT.target.owned = (u8)is_owned(IT.target.ref, IT.target.cell);
     OskActorPick pk;
     u32 ref = osk_actors_pick(eye, fwd, reach, OSK_ACTOR_PICK_DEAD, &pk);
@@ -3628,7 +3633,7 @@ static void items_activate(void) {
         s32 n = osk_witems_take(t);
         u32 us = (u32)(osk_time_us() - t0);
         if (n <= 0) { items_notice("Inventory full:", 0, name); return; }
-        items_notice(name, n, t->owned ? "stolen" : "added");
+        items_notice(name, n, "Added");
         u32 started = 0;
         if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
             started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
@@ -3640,7 +3645,8 @@ static void items_activate(void) {
     /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
     if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
     if (t->type == OSK_WTARGET_USE) {
-        IT.use_req = t->base;
+        if (t->owned) osk_app_message("You cannot sleep in an owned bed.");
+        else IT.use_req = t->base;
         return;
     }
     memset(&IT.req, 0, sizeof IT.req);
@@ -3864,10 +3870,12 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         items_target_name(t, name, sizeof name);
         char lock[24] = "";
         const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
-        const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? "Open" : t->type == OSK_WTARGET_CORPSE ? "Search"
+        const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
                            : t->type == OSK_WTARGET_USE ? (t->kind == USE_BED ? "Sleep" : "Use")  : t->owned ? "Steal" : "Take";
-        const char *crime = t->owned && t->type != OSK_WTARGET_CONTAINER ? "!" : "";
+        const char *crime = t->owned && t->type != OSK_WTARGET_USE ? "!" : "";
         if (lv) lock_line(lv, lock, sizeof lock);
+        else if (t->type == OSK_WTARGET_USE) snprintf(lock, sizeof lock, "%s", t->owned ? " (Owned)" : "");
+        else if (osk_loot_emptied(t->ref)) snprintf(lock, sizeof lock, " (Empty)");
         if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.40s (%d)", crime, verb, name, (int)t->count);
         else snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.47s%s", crime, verb, name, lock);
     } else if (IT.notice_t > 0.f) {

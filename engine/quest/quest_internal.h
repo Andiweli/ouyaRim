@@ -57,7 +57,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */,
        KV_SLEEP /* T-QUEST8: (i, 0) / (i, 1), i < OSK_Q_SLEEP_REG: script object registered for sleep (form / alias part) */,
        KV_SMSTART /* T-QUEST8: (QUST, 0) = game minute + 1 the story manager last started it (quests with hours until reset) */,
-       KV_PERK /* T-QUEST8: (actor, PERK) = 1 added by Actor.AddPerk, 0 removed again */,
+       KV_OWNER = KV_BASEFLAG /* (REFR or CELL, 0) = owner set by SetActorOwner / SetFactionOwner (never an NPC_: shares its kind) */,
+       KV_PERK = KV_SMSTART + 1 /* T-QUEST8: (actor, PERK) = 1 added by Actor.AddPerk, 0 removed again */,
        KV_SPEECH /* T-QUEST8: (actor, 1; the key packs kinds mod 16: 0 is KV_TALKED's) = 1 bribed | 2 intimidated (Actor.SetBribed / SetIntimidated) */ };
 s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor); /* T-QUEST8: the gold a bribe of `actor` takes */
 s32 osk_q_actor_level(OskQuestSys *qs, u32 actor);

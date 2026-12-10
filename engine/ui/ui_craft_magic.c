@@ -231,7 +231,7 @@ static void alchemy_craft(void) {
         osk_inv_add(osk_inv_player(), form, 1, 0);
         craft_done((f32)m.value, form, 1);
     } else
-        osk_ui_message("Potion creation failed", 3.f);
+        osk_ui_notice("Potion creation failed");
     find_effects();
     alchemy_categories();
     craft_refresh();
@@ -400,18 +400,18 @@ static void take(void *user, int button) {
     osk_inv_remove(osk_inv_player(), s_take, 1);
     ui_strp(e.name, name, sizeof name);
     snprintf(t, sizeof t, "You learned the %s enchantment from destroying this item.", name);
-    osk_ui_message(t, 4.f);
+    osk_ui_notice(t);
     craft_done((f32)it.value * 0.0025f, 0, 0);
 }
 static void enchant_choose(CraftRow *r) {
     if (r->what == TAKE) {
         s_take = r->form;
         if (r->ok) craft_ask("Are you sure you want to destroy this item and learn its effects?", take);
-        else osk_ui_message("The enchantment on this item is already known", 3.f);
+        else osk_ui_notice("The enchantment on this item is already known");
         return;
     }
     if (!r->ok) {
-        osk_ui_message("Chosen enchantment cannot be applied to this item", 3.f);
+        osk_ui_notice("Chosen enchantment cannot be applied to this item");
         return;
     }
     E.pick[r->what] = r->on ? 0 : r->form;

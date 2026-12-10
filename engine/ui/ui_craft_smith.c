@@ -156,7 +156,7 @@ static void make(void *user, int button) {
 }
 static void make_choose(CraftRow *r) {
     if (r->ok) craft_ask("Do you want to create this item?", make);
-    else osk_ui_message("You lack the required components to create this item", 3.f);
+    else osk_ui_notice("You lack the required components to create this item");
 }
 const CraftMode craft_mode_make = {"ConstructibleObject", "Choose an item to create", "Create", 0, NULL, categories, make_rows, make_show, make_choose, NULL};
 
@@ -230,6 +230,6 @@ static void improve_choose(CraftRow *r) {
     static const char *const no[] = {"", "You lack the required components to improve this item", "You lack the required skill to improve this item",
                                      "You lack the required perks to improve this item", "You lack the perk to improve magical items"};
     if (r->ok) craft_ask("Do you want to improve this item?", improve);
-    else osk_ui_message(no[r->what], 3.f);
+    else osk_ui_notice(no[r->what]);
 }
 const CraftMode craft_mode_improve = {"Smithing", "Choose an item to improve", "Improve", 0, NULL, categories, improve_rows, improve_show, improve_choose, NULL};

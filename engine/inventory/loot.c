@@ -149,6 +149,10 @@ static ContSlot *alloc_slot(void) {
     return best;
 }
 
+int osk_loot_emptied(u32 ref) {
+    const ContSlot *s = ref ? find(ref) : NULL;
+    return s && !s->inv.n;
+}
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
     ContSlot *s = find(ref);
     if (!s) {
