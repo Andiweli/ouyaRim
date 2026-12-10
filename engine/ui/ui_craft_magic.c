@@ -153,12 +153,19 @@ static int brew(OskMadeItem *m, int *known) {
     return 1;
 }
 static u32 bottle(const OskMadeItem *m) { /* the game's own potion with that effect, for its looks */
+    static u32 last, form;
+    if (last == m->fx[0].mgef && form) return form;
+    last = m->fx[0].mgef;
+    form = m->kind == OSK_ITEM_POISON ? 0x00073F31u : 0x0003EADDu;
     const OskRecLookup *t = ui_tab("ALCH");
     for (u32 i = 0; t && i < t->hdr.count; i++) {
         OskItemInfo it;
-        if (osk_items_get(t->keys[i], &it) && it.kind == m->kind && it.effect_count && it.effects[0].mgef == m->fx[0].mgef) return it.form;
+        if (osk_items_get(t->keys[i], &it) && it.kind == m->kind && it.effect_count && it.effects[0].mgef == m->fx[0].mgef) {
+            form = it.form;
+            break;
+        }
     }
-    return m->kind == OSK_ITEM_POISON ? 0x00073F31u : 0x0003EADDu;
+    return form;
 }
 static void alchemy_show(const CraftRow *r) {
     OskMadeItem m;
@@ -166,6 +173,7 @@ static void alchemy_show(const CraftRow *r) {
     int known;
     const int makes = A.n >= 2 && brew(&m, &known);
     craft_can(A.n >= 2);
+    craft.item = 0;
     if (A.n >= 2) {
         memset(&it, 0, sizeof it);
         if (makes && known) {
@@ -173,21 +181,25 @@ static void alchemy_show(const CraftRow *r) {
             osk_item_preview(&m, &it);
         } else {
             it.kind = OSK_ITEM_POTION;
-            snprintf(it.name, sizeof it.name, "Unknown Potion");
+            it.weight = 0.5f;
+            snprintf(it.name, sizeof it.name, "Potion of Unknown Effect");
         }
-        craft_card(ui_swf_item_card(&it, 1, 0));
+        SwfVal card = ui_swf_item_card(&it, 1, 0);
+        if (!makes || !known) swfm_sets(card, "effects", "Unknown Effect");
+        craft_card(card);
+        ui_swf.item = craft.item = makes && known ? bottle(&m) : 0x0003EADDu;
     } else if (r) {
         osk_items_get(r->form, &it);
         craft_card(ui_swf_item_card(&it, (s32)r->count, 0));
     }
+    craft_keys(r && r->on ? "Remove" : "Add", A.n > 0);
     OskItemInfo in[PICKS];
-    CraftPart p[PICKS];
+    CraftPart p[PICKS] = {{"Ingredient", 1, 0}, {"Ingredient", 1, 0}, {"Optional", 1, 0}};
     for (u32 i = 0; i < A.n; i++) {
         osk_items_get(A.pick[i], &in[i]);
-        p[i] = (CraftPart){in[i].name, 1, osk_inv_count(osk_inv_player(), A.pick[i])};
+        p[i] = (CraftPart){in[i].name, 1, 1};
     }
-    if (A.n) craft_list("Ingredients", p, A.n);
-    else craft_text("Menu.AdditionalDescription", "");
+    craft_list("Requires", p, PICKS, 0);
 }
 static void alchemy_choose(CraftRow *r) {
     if (r->on) {
@@ -202,12 +214,19 @@ static void alchemy_choose(CraftRow *r) {
     for (u32 i = 0; i < craft.n; i++) craft.row[i].on = (u8)picked(craft.row[i].form), craft.row[i].ok = craft.row[i].on || A.n < PICKS;
     craft_redraw();
 }
+static void alchemy_clear(void) {
+    A.n = 0;
+    craft_refresh();
+}
 static void alchemy_craft(void) {
     OskMadeItem m;
     int known;
     if (A.n < 2) return;
     const int makes = brew(&m, &known);
     u32 form = 0;
+    char found[900], fx[40];
+    u32 f = (u32)snprintf(found, sizeof found, "<font color='#999999'>Created %s\n\nDiscovered effects:", makes ? m.name : "");
+    const u32 none = f;
     if (makes) {
         m.base = bottle(&m);
         form = osk_items_make(&m);
@@ -217,8 +236,12 @@ static void alchemy_craft(void) {
             for (u32 e = 0; e < it.effect_count; e++)
                 for (u32 j = 0; j < A.n; j++) {
                     osk_items_get(A.pick[j], &o);
-                    for (u32 k = 0; j != i && k < o.effect_count; k++)
-                        if (o.effects[k].mgef == it.effects[e].mgef) osk_ingr_learn(it.form, 1u << e);
+                    for (u32 k = 0; j != i && k < o.effect_count; k++) {
+                        if (o.effects[k].mgef != it.effects[e].mgef || osk_ingr_known(it.form) >> e & 1) continue;
+                        osk_ingr_learn(it.form, 1u << e);
+                        names_of(it.effects[e].mgef, fx, sizeof fx);
+                        if (f < sizeof found) f += (u32)snprintf(found + f, sizeof found - f, "\n<font color='#FFFFFF'>%s</font> (%s)", fx, it.name);
+                    }
                 }
         }
     }
@@ -230,13 +253,17 @@ static void alchemy_craft(void) {
     if (form) {
         osk_inv_add(osk_inv_player(), form, 1, 0);
         craft_done((f32)m.value, form, 1);
+        if (f > none && f + 8 < sizeof found) {
+            memcpy(found + f, "</font>", 8);
+            osk_ui_box(found, NULL, 0, NULL, NULL);
+        }
     } else
         osk_ui_notice("Potion creation failed");
     find_effects();
     alchemy_categories();
     craft_refresh();
 }
-const CraftMode craft_mode_alchemy = {"Alchemy", "Combine ingredients to make potions", "Select", 1, alchemy_open, alchemy_categories, alchemy_rows, alchemy_show, alchemy_choose, alchemy_craft};
+const CraftMode craft_mode_alchemy = {"Alchemy", "Combine ingredients to make potions", "Add", 1, alchemy_open, alchemy_categories, alchemy_rows, alchemy_show, alchemy_choose, alchemy_craft, alchemy_clear};
 
 /* ---- enchanting --------------------------------------------------------------------------------------------------- */
 enum { TAKE, ITEM, ENCH, SOUL, KINDS }; /* categories; CraftRow.what */

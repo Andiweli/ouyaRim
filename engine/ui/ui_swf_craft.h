@@ -27,6 +27,7 @@ typedef struct CraftMode {
     void (*show)(const CraftRow *r); /* the highlighted row, NULL = none: the panels around the list */
     void (*choose)(CraftRow *r);
     void (*craft)(void);       /* optional: the craft button */
+    void (*clear)(void);       /* optional: nothing picked any more */
 } CraftMode;
 extern const CraftMode craft_mode_make, craft_mode_improve, craft_mode_alchemy, craft_mode_enchant;
 
@@ -38,6 +39,7 @@ typedef struct Craft {
     CraftRow *row;
     u32 n, rev;
     int sel;
+    u32 item;      /* what is shown instead of the highlighted row's item, 0 = that */
 } Craft;
 extern Craft craft;
 
@@ -48,9 +50,10 @@ void craft_sort(void);                               /* by name */
 void craft_refresh(void);                            /* the rows again */
 void craft_redraw(void);                             /* the same rows, changed */
 void craft_text(const char *path, const char *t);
-void craft_list(const char *title, const CraftPart *p, u32 n); /* the line under the card */
+void craft_list(const char *title, const CraftPart *p, u32 n, int counts); /* the line under the card */
 void craft_card(SwfVal info);
 void craft_can(int on);                              /* the craft button */
+void craft_keys(const char *select, int clear);      /* what CROSS does, NULL = as the mode says; is there something to clear */
 void craft_ask(const char *text, OskUiBoxFn yes);    /* Yes / No */
 f32 craft_skill(void);
 int craft_perk(u32 perk);

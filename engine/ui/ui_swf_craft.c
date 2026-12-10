@@ -16,7 +16,8 @@
 #define ARMOR_BENCH 0x000ADB78u
 
 Craft craft;
-static int s_ready; /* can craft */
+static int s_ready, s_clear; /* can craft, clear */
+static const char *s_select;
 
 /* ---- for the modes ---- */
 CraftRow *craft_add(u32 form, u32 count, u32 flag) {
@@ -85,7 +86,7 @@ void craft_redraw(void) {
     select_row(craft.sel);
 }
 void craft_text(const char *path, const char *t) { swf_set(W.p, swf_path(W.p, path), "text", swfm_str(t)); }
-void craft_list(const char *title, const CraftPart *p, u32 n) {
+void craft_list(const char *title, const CraftPart *p, u32 n, int counts) {
     SwfVal list = swf_array(W.p);
     for (u32 i = 0; i < n; i++) {
         SwfVal e = swf_object(W.p);
@@ -94,12 +95,12 @@ void craft_list(const char *title, const CraftPart *p, u32 n) {
         swfm_setn(e, "PlayerCount", p[i].have);
         swf_push(W.p, list, e);
     }
-    SwfVal a[3] = {swfm_str(title), list, swf_bool(1)};
+    SwfVal a[3] = {swfm_str(title), list, swf_bool(counts)};
     swfm_call("Menu.UpdateIngredients", 3, a);
 }
 void craft_card(SwfVal info) { swf_set(W.p, swf_path(W.p, "Menu.ItemInfo"), "itemInfo", info); }
 static void buttons(void) {
-    const char *const t[] = {craft.mode->select, "Exit", "", s_ready ? "Craft" : ""};
+    const char *const t[] = {s_select ? s_select : craft.mode->select, "Exit", s_clear ? "Clear Selections" : "", s_ready ? "Craft" : ""};
     SwfVal a = swf_array(W.p);
     for (int i = 0; i < 4; i++) swf_push(W.p, a, swfm_str(t[i]));
     swf_set(W.p, swf_path(W.p, "Menu"), "ButtonText", a);
@@ -108,6 +109,12 @@ static void buttons(void) {
 void craft_can(int on) {
     if (s_ready == on) return;
     s_ready = on;
+    buttons();
+}
+void craft_keys(const char *select, int clear) {
+    if (select == s_select && clear == s_clear) return;
+    s_select = select;
+    s_clear = clear;
     buttons();
 }
 static void answered(void *user, int button) {
@@ -139,7 +146,9 @@ static void craft_open(void) {
     SwfVal frame = swfm_str(craft.mode->frame), plat[2] = {swf_num(3), swf_bool(0)}, mouse = swfm_str("Mouse"), packed = swf_bool(craft.mode->packed);
     craft.row = calloc(CRAFT_ROWS, sizeof *craft.row);
     craft.sel = -1;
-    s_ready = 0;
+    s_ready = s_clear = 0;
+    s_select = NULL;
+    craft.item = 0;
     swfm_call("Menu.gotoAndStop", 1, &frame);
     swfm_call("SetPlatform", 2, plat);
     swfm_call("Menu.Initialize", 0, NULL);
@@ -164,11 +173,13 @@ static void craft_request(const char *n, SwfVal id, int argc, const SwfVal *argv
     else if (!strcmp(n, "ChooseItem") || !strcmp(n, "CraftSelectedItem")) {
         craft.sel = at;
         if (highlighted()) craft.mode->choose(&craft.row[at]);
-    } else if (!strcmp(n, "ShowItem3D")) W.item = argc && swf_tobool(W.p, argv[0]) && highlighted() ? highlighted()->form : 0;
+    } else if (!strcmp(n, "ShowItem3D")) W.item = craft.item ? craft.item : argc && swf_tobool(W.p, argv[0]) && highlighted() ? highlighted()->form : 0;
     else if (!strcmp(n, "CraftButtonPress")) {
         if (s_ready && craft.mode->craft) craft.mode->craft();
-    } else if (!strcmp(n, "CanFadeItemInfo")) {
-        SwfVal yes = swf_bool(1);
+    } else if (!strcmp(n, "AuxButtonPress")) {
+        if (s_clear && craft.mode->clear) craft.mode->clear();
+    } else if (!strcmp(n, "CanFadeItemInfo")) { /* what is in the making stays up */
+        SwfVal yes = swf_bool(!s_ready || !craft.mode->clear);
         swf_respond(W.p, id, 1, &yes);
     } else if (!strcmp(n, "CloseMenu")) swfm_go(OSK_UI_NONE);
 }
@@ -177,6 +188,7 @@ static int craft_buttons(u32 pressed) {
         swfm_go(OSK_UI_NONE);
         return 1;
     }
+    if (pressed & OSK_BTN_TRIANGLE && s_clear && craft.mode->clear) craft.mode->clear();
     if (pressed & OSK_BTN_SQUARE && s_ready && craft.mode->craft) craft.mode->craft();
     return 0;
 }
@@ -206,6 +218,7 @@ int osk_ui_open_craft(u32 furniture) {
         craft.mode = craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH ? &craft_mode_improve : &craft_mode_make;
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
+    if (craft.mode->clear) snprintf(craft.name, sizeof craft.name, "%s", osk_av_names[craft.f.skill]);
     osk_ui_open(OSK_UI_CRAFT);
     return 1;
 }

@@ -39,7 +39,7 @@ static void show_parts(u32 cobj) {
         osk_items_get(p[i].form, &it[i]);
         c[i] = (CraftPart){it[i].name, p[i].count, osk_inv_count(osk_inv_player(), p[i].form)};
     }
-    craft_list("Requires", c, n);
+    craft_list("Requires", c, n, 1);
 }
 static int holds(const u32 c[OSK_REC_COND_U32], int enchanted) {
     f32 v, want;

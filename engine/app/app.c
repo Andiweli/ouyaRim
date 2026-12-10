@@ -2359,9 +2359,14 @@ int osk_app_level_up(int attribute) {
     return 1;
 }
 int osk_app_has_perk(u32 perk) { return osk_quest_player_perk(osk_quest_app_sys(), perk, 0); }
+static void items_notice(const char *what, s32 n, const char *verb);
 void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count) {
     app_skills_use(skill_av, xp);
-    if (form) osk_app_item_acquired(form, count, 0, 0);
+    if (!form) return;
+    OskItemInfo it;
+    osk_items_get(form, &it);
+    items_notice(it.name, count, "Added");
+    osk_app_item_acquired(form, count, 0, 0);
 }
 int osk_app_train(int skill) { return app_skills() && osk_skills_train(app_skills(), skill); }
 int osk_app_take_perk(u32 perk) {
