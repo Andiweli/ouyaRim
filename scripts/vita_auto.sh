@@ -197,7 +197,7 @@ if [ "$mute" = 1 ]; then ftp_put_text "$R/mute.txt" "1"; else ftp_rm "$R/mute.tx
 for kv in ${extra[@]+"${extra[@]}"}; do ftp_put_text "$R/${kv%%=*}" "${kv#*=}"; log "trigger ${kv%%=*} = '${kv#*=}'"; done
 # These triggers finish on their own (run_done.txt); menu captures take 32 seconds after app initialization.
 self_ending=0
-for kv in ${extra[@]+"${extra[@]}"}; do case "${kv%%=*}" in intro.txt|autoracemenu.txt|capture.txt|menus_demo.txt) self_ending=1 ;; esac; done
+for kv in ${extra[@]+"${extra[@]}"}; do case "${kv%%=*}" in intro.txt|autoracemenu.txt|capture.txt|menus_demo.txt|menu_script.txt) self_ending=1 ;; esac; done
 if [ "$routes" != 1 ] && [ "$matrix" != 1 ] && [ "$self_ending" != 1 ]; then
   for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
   die "nothing to run (--no-routes and --no-matrix without an intro.txt / autoracemenu.txt / capture.txt / menus_demo.txt trigger)"
