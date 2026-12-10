@@ -547,9 +547,16 @@ static void color_at(const OskPsysEmitter *e, f32 t, f32 c[4]) {
     else if (t <= k[2]) a = b = 1;
     else if (t < k[3]) { a = 1; b = 2; f = (t - k[2]) / (k[3] - k[2]); }
     else a = b = 2;
-    for (int i = 0; i < 4; i++) c[i] = C[a][i] + (C[b][i] - C[a][i]) * f;
-    if (e->fade_in > 0.f && t < e->fade_in) c[3] *= t / e->fade_in;
-    if (e->fade_out < 1.f && t > e->fade_out) c[3] *= (1.f - t) / (1.f - e->fade_out);
+    for (int i = 0; i < 3; i++) c[i] = C[a][i] + (C[b][i] - C[a][i]) * f;
+    /* the alpha has its own times: colour 1's alpha to colour 2's until fade_in, colour 2's until fade_out, then to colour
+     * 3's. INFERRED from the shipped data: nearly every emitter's alphas are (0, X, 0) with colour times that would peak
+     * at 1 % of the life, which leaves a fade_in of 0.2 nothing to fade. (Colour times times the fades, as before, faded
+     * twice: Whiterun's brazier flames were drawn almost invisible.) */
+    a = b = 1;
+    f = 0.f;
+    if (t < e->fade_in) { a = 0; f = t / e->fade_in; }
+    else if (t > e->fade_out && e->fade_out < 1.f) { b = 2; f = (t - e->fade_out) / (1.f - e->fade_out); }
+    c[3] = C[a][3] + (C[b][3] - C[a][3]) * f;
 }
 
 static f32 scale_at(const OskPsysEmitter *e, f32 t) {
