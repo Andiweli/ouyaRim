@@ -489,6 +489,7 @@ typedef struct GfxState {
     u8 light_sets;            /* T-LIGHTSETS light_sets.txt / OSK_LIGHT_SETS (the frame view's flag decides per frame) */
     u8 pl1_spec;              /* pl1_spec.txt / OSK_PL1_SPEC */
     u8 foliage_nosoft;        /* foliage_nosoft.txt / OSK_FOLIAGE_NOSOFT */
+    u8 effect_fast;           /* T-EFFECT2: effect_fast.txt / OSK_EFFECT_FAST */
     u8 inst_merge;            /* inst_merge.txt / OSK_INST_MERGE (cap 256->1024 + same-ref submesh merge) */
     f32 spec_dist, spec_dist_def; /* spec_dist.txt / OSK_SPEC_DIST (distance specular drop, 0 = off) */
     f32 gov_at_us;            /* gov_at.txt / OSK_GOV_AT (alpha-test governor cost us, 0 = off) */

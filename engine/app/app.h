@@ -111,6 +111,9 @@ void osk_app_set_time(f32 hour);
 /* T-SKY: the OSKY cloud-layer payload from the optional sky.osk (osk/sky.h), NULL when absent; valid until shutdown.
  * The Vita main hands it to osk_gfx_set_sky_cloud_mesh once after init. */
 const void *osk_app_sky_cloud_mesh(u32 *size);
+/* T-EFFECT2: the fitted effect palettes of the optional effpal.osk (osk/effpal.h), NULL when absent. */
+struct OskEffPal;
+const struct OskEffPal *osk_app_effect_palettes(u32 *count);
 void osk_app_force_weather(u32 weather_form_id); /* 0 releases */
 void osk_app_force_weather_now(u32 weather_form_id); /* like osk_app_force_weather, without a transition (capture mode; 0 releases) */
 /* Activates the door under the crosshair (same as pressing CROSS). Returns 1 if a transition started. */

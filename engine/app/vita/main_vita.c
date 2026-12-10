@@ -980,6 +980,11 @@ int main(void) {
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(ramps, nr);
     }
+    { /* T-EFFECT2 */
+        u32 ne = 0;
+        const struct OskEffPal *fits = osk_app_effect_palettes(&ne);
+        osk_gfx_set_effect_palettes(fits, ne);
+    }
     { /* T-SKY: Skyrim cloud layers on the clouds.nif shapes (sky.osk); absent = planar fallback */
         u32 sky_size = 0;
         const void *sky = osk_app_sky_cloud_mesh(&sky_size);

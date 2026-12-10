@@ -1,0 +1,26 @@
+/* inc_effect2_frag.cg - T-EFFECT2 effect fragment (inc_effect2_vert.cg). Not a program. Alpha blended and additive alike.
+ *   OSK_FIT     rgb = texture green * mul + add (palette colour fitted and graded per vertex)
+ *   OSK_PALETTE alpha = palette(texture alpha, vertex alpha).a (dependent read), else texture alpha * vertex alpha */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half3 vAdd : TEXCOORD2,
+           uniform sampler2D uBase : TEXUNIT0
+#ifdef OSK_PALETTE
+         , uniform sampler2D uPalette : TEXUNIT1
+#endif
+           ) : COLOR
+{
+    half4 b = (half4)tex2D(uBase, vUV);
+    half4 c;
+#ifdef OSK_FIT
+    c.rgb = b.g * vMul.rgb + vAdd;
+#else
+    c.rgb = osk_grade(b.rgb * vMul.rgb + vAdd);
+#endif
+#ifdef OSK_PALETTE
+    c.a = (half)tex2D(uPalette, float2(b.a, vMul.a)).a;
+#else
+    c.a = b.a * vMul.a;
+#endif
+    return c;
+}

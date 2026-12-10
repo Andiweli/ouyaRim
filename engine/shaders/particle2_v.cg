@@ -1,0 +1,23 @@
+/* particle2_v.cg - T-EFFECT2: particle_v (see there) with the colour folded (inc_effect2_vert.cg). */
+#include "inc_common.cg"
+#include "inc_effect2_vert.cg"
+
+void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vMul : TEXCOORD1,
+          out half3 vAdd : TEXCOORD2)
+{
+    float3 c = iPos.xyz + float3(uModel[0].w, uModel[1].w, uModel[2].w);
+    float2 k = aPos.xy;
+    float2 r = float2(k.x * iRot.x - k.y * iRot.y, k.x * iRot.y + k.y * iRot.x) * iPos.w;
+    float3 wp = c + uFrame[OSK_F_CAM_RIGHT].xyz * r.x + uFrame[OSK_F_CAM_UP].xyz * r.y;
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float2 t = lerp(iUV.xy, iUV.zw, float2(0.5 + 0.5 * k.x, 0.5 - 0.5 * k.y));
+    vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float3 nn = -c * rsqrt(max(dot(c, c), 1e-8));
+    float3 lit = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
+    osk_effect2(iColor * (half4)uMat[OSK_M_EMIT], lit, cpos, vMul, vAdd);
+}

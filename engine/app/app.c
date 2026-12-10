@@ -53,6 +53,7 @@
 #include "app/app_skills.h"
 #include "world/world.h"
 #include <osk/emittance.h>
+#include <osk/effpal.h>
 #include <osk/snow.h>
 #include <osk/particles.h>
 #include <osk/sky.h>
@@ -1006,6 +1007,29 @@ static void snow_init_from_pak(void) {
                 ? osk_world_snow_set(s_snow_payload, e->size) : -1;
     if (n < 0) OSK_LOGW("app: snow payload invalid");
     else OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
+}
+
+/* T-EFFECT2 (osk/effpal.h): fitted effect palettes; the Vita main gives them to the renderer (effect_fast.txt uses them) */
+static void *s_effpal_payload;
+static u32 s_effpal_n;
+
+static void effpal_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_EFFPAL_KEY_PATH), &pak);
+    if (!e || e->size < sizeof(OskEffPalHeader)) return;
+    s_effpal_payload = malloc(e->size);
+    if (!s_effpal_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    const OskEffPalHeader *h = (const OskEffPalHeader *)s_effpal_payload;
+    if (osk_pak_read_sync(pak, e, 0, s_effpal_payload, e->size) == (s64)e->size && h->magic == OSK_EFFPAL_MAGIC &&
+        h->version == OSK_EFFPAL_VERSION && sizeof *h + (u64)h->count * sizeof(OskEffPal) <= e->size)
+        s_effpal_n = h->count;
+    OSK_LOGI("app: %u fitted effect palettes", (unsigned)s_effpal_n);
+}
+
+const OskEffPal *osk_app_effect_palettes(u32 *count) {
+    *count = s_effpal_n;
+    return s_effpal_n ? (const OskEffPal *)((const u8 *)s_effpal_payload + sizeof(OskEffPalHeader)) : NULL;
 }
 
 /* T-PARTICLES (fx/particles.h): OSPS table from particles.osk. Switch "<data_root>particles.txt" (Vita
@@ -3872,6 +3896,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
     }
+    { /* T-EFFECT2: optional fitted effect palettes (osk/effpal.h, osk-effpal): pak folder */
+        char path[512];
+        snprintf(path, sizeof path, "%seffpal.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (effect palettes)", path);
+        }
+    }
     { /* T-PARTICLES: optional particle-system table + its textures (osk-particles, osk/particles.h). HOST:
        * OSK_PARTICLES_PAK=dir/particles.osk overrides (particles_tex.osk is taken from the same directory) */
         char path[512], dir[512];
@@ -4005,6 +4038,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     sky_init_from_pak(); /* T-SKY */
     emit_init_from_pak();
     snow_init_from_pak(); /* T-SNOW */
+    effpal_init_from_pak(); /* T-EFFECT2 */
     particles_init_from_pak(); /* T-PARTICLES */
     if (!cfg->no_audio) audio_init();
 
