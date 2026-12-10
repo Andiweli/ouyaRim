@@ -65,8 +65,8 @@ u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!ref) return 0;
     OskScriptValue who = osk_script_obj(actor, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
-    osk_script_send_event(qs->vm, osk_script_obj(ref, 0), osk_script_name(qs->vm, "onequipped"), &who, 1);
-    osk_script_send_event(qs->vm, osk_script_obj(ref, 0), osk_script_name(qs->vm, "onread"), NULL, 0);
+    osk_q_ref_event(qs, ref, osk_script_name(qs->vm, "onequipped"), &who, 1); /* T-QUEST8: the alias scripts too (the Nightingale armour, TG08A) */
+    osk_q_ref_event(qs, ref, osk_script_name(qs->vm, "onread"), NULL, 0);
     return ref;
 }
 

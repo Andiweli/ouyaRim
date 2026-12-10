@@ -116,7 +116,7 @@ typedef struct AiActor {
     u32 wp_space;       /* goal world | cell the waypoints were planned in */
     u8 nwp, iwp, wp_none, pad_wp; /* points, next point, 1 = no path for this goal (walk straight) */
 } AiActor;
-typedef struct AiTrigIn { u32 trig, ref; } AiTrigIn;
+typedef struct AiTrigIn { u32 trig, ref; u32 tick; } AiTrigIn; /* tick: checks since the last OnTrigger (T-QUEST8) */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
 #define OSK_Q_LOAD_MAX 512
 typedef struct AiLoad {  /* scripted alias: its ref's load state and (T-QUEST7) location */
@@ -308,7 +308,7 @@ struct OskQuestSys {
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
     u8 player_ai_driven, race_menu_open, camera, pad_ai;
-    u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_onanimationevent;
+    u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_ontrigger, n_onanimationevent;
     u32 n_oncombatstatechanged, n_onhit;
     OskQuestAiStats ai_st;
 };

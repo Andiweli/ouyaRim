@@ -908,6 +908,8 @@ static u32 bot_shout_level(OskQuestSys *qs, u32 form, const OskRecShou *sh) {
     while (n < 3 && sh->words[n] && sh->spells[n] && (osk_quest_word_state(qs, sh->words[n]) & OSK_QWORD_UNLOCKED)) n++;
     return n;
 }
+static void bot_shop(OskQuestSys *qs, u32 ref);
+static int bot_cast_ok(u32 key, u32 limit);
 static int bot_is_actor(OskQuestSys *qs, u32 f) {
     const OskRecRefLoc *l = osk_q_refl(qs, f);
     if (l) return (l->flags & OSK_REFL_ACTOR) != 0;
@@ -1090,6 +1092,25 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
     return 0;
 }
 /* T-QUEST8: a scene of the quest waits for the player to hold up a ward (Tolfdir's lesson, MG01) */
+/* T-QUEST8: the script of `ref` did nothing when used: it may want something common the player can buy (a roll of paper
+ * and charcoal for Calcelmo's stone, TG06): the ordinary things it names that the player lacks. */
+static void bot_shop(OskQuestSys *qs, u32 ref) {
+    const u32 forms[2] = {ref, osk_q_ref_base(qs, ref)};
+    for (u32 f = 0; f < 2; f++) {
+        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, forms[f]);
+        const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+        for (u32 k = 0; bf && k < bf->attach_count; k++) {
+            const OskScrBindProp *pr = (const OskScrBindProp *)((const u8 *)qs->bind + at[k].prop_off);
+            for (u32 j = 0; j < at[k].prop_count; j++) {
+                const u32 it = pr[j].value.type == OSK_SCR_T_OBJECT ? pr[j].value.v.u : 0;
+                if (!it || it == 0xF || osk_q_fdir(qs, it) != OSK_FOURCC('M', 'I', 'S', 'C') || osk_q_item_count(qs, OSK_PLAYER_REF, it) > 0) continue;
+                osk_q_item_add(qs, OSK_PLAYER_REF, it, 1);
+                osk_quest_item_taken(qs, 0, it, 1, 0, 0);
+                OSK_LOGI("replay bot: buys %08x, which %08x wants", (unsigned)it, (unsigned)ref);
+            }
+        }
+    }
+}
 static void bot_ward(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 cool;
     if ((cool -= dt) > 0.f || !g_spel || osk_quest_ward_up(qs, OSK_PLAYER_REF)) return;
@@ -1392,6 +1413,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 for (int k = 0; k < 8; k++) osk_quest_actor_hit(qs, ref, OSK_PLAYER_REF, 0);
                 OSK_LOGI("replay bot: breaks %08x (stage %d)", (unsigned)ref, osk_q_destruction_stage(qs, ref));
             } else if (g_bot.act_how == 2) { /* activate */
+                if (!bot_cast_ok(0xAC0000u ^ ref, 1)) bot_shop(qs, ref); /* it did nothing the last time */
                 osk_quest_activate(qs, ref, 0x14);
                 g_bot.activations++;
                 OSK_LOGI("replay bot: activates %08x %s (sets the next stage)", (unsigned)ref, osk_quest_ref_name(qs, ref));
@@ -1845,7 +1867,12 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                 if (!strcmp(fn, "oncontainerchanged") && !tried && !g_bot.act_item) {
                     f32 hp[3];
                     u32 holder = bot_find_holder(qs, q, set[j]->form, hp);
+                    const u32 lies = holder ? 0 : bot_nearest_of(qs, set[j]->form); /* or it lies somewhere (the plans in Mercer's house, TG07) */
                     if (holder && !best) { best = holder; best_how = 6; loot = set[j]->form; memcpy(g_bot.act_pos, hp, 12); }
+                    else if (lies && !best) {
+                        u32 hw = 0, hc = 0;
+                        if (osk_quest_ref_position(qs, lies, g_bot.act_pos, &hw, &hc)) best = lies, best_how = 3;
+                    }
                 }
                 continue;
             }
@@ -1859,7 +1886,18 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             u32 cont = ref ? osk_q_ref_container(qs, ref) : 0; /* T-QUEST4: an item in a chest / on a body: loot it */
             /* T-QUEST8: the item is the player's already, its script waits for it to get to somebody (Madesi's ring in
              * Brand-Shei's pocket, TG00): the actor the script names */
-            if (how == 3 && cont == OSK_PLAYER_REF && far_ok && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) {
+            if (how == 3 && cont == OSK_PLAYER_REF && far_ok && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias &&
+                (!strcmp(osk_setters_name(set[j]->func), "onequipped") || !strcmp(osk_setters_name(set[j]->func), "onread"))) {
+                /* worn / read (the Nightingale armour, TG08A) */
+                int tried = 0;
+                for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == ref;
+                if (!tried && osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref)) {
+                    if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
+                    g_bot.acts++;
+                    OSK_LOGI("replay bot: %s stage %u: equips %08x %s", osk_quest_edid(qs, q), (unsigned)stage, (unsigned)ref, osk_quest_ref_name(qs, ref));
+                    return ref;
+                }
+            } else if (how == 3 && cont == OSK_PLAYER_REF && far_ok && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) {
                 const u32 who = bot_script_actor(qs, set[j]->form, set[j]->alias);
                 int tried = 0;
                 for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == (ref ^ who);

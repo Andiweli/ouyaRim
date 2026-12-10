@@ -1281,6 +1281,7 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, u32 row) {
     if (trig_in_find(qs, form, ref) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
         qs->trig_in[qs->ntrig_in].trig = form;
         qs->trig_in[qs->ntrig_in].ref = ref;
+        qs->trig_in[qs->ntrig_in].tick = 0;
         qs->ntrig_in++;
         qs->ai_st.trig_enter++;
         trig_event(qs, form, ref, qs->n_ontriggerenter);
@@ -1305,6 +1306,11 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
         int row = osk_q_trig_row(qs, qs->trig_in[i].trig);
         const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
         if (t && same_space(t->world, t->cell, s.world, s.cell) && trig_inside(t, s.pos) && !trig_disabled(qs, qs->trig_in[i].trig, t)) {
+            /* T-QUEST8: OnTrigger while inside (the game: about every frame; here twice a second), to the few scripts that want it */
+            if (++qs->trig_in[i].tick * TRIG_PERIOD >= 0.5f) {
+                qs->trig_in[i].tick = 0;
+                if (osk_script_handles(qs->vm, osk_script_obj(qs->trig_in[i].trig, 0), qs->n_ontrigger)) trig_event(qs, qs->trig_in[i].trig, ref, qs->n_ontrigger);
+            }
             i++;
             continue;
         }
@@ -2889,6 +2895,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_onpackagechange = osk_script_name(qs->vm, "onpackagechange");
     qs->n_ontriggerenter = osk_script_name(qs->vm, "ontriggerenter");
     qs->n_ontriggerleave = osk_script_name(qs->vm, "ontriggerleave");
+    qs->n_ontrigger = osk_script_name(qs->vm, "ontrigger");
     qs->n_onanimationevent = osk_script_name(qs->vm, "onanimationevent");
     qs->n_oncombatstatechanged = osk_script_name(qs->vm, "oncombatstatechanged");
     qs->n_onhit = osk_script_name(qs->vm, "onhit");
