@@ -92,7 +92,7 @@ struct RefOut {
 };
 
 // Decode a REFR (already read into `d`). Returns false if it has no DATA. Position/rotation/scale/flags,
-// world matrix, light (radius with XRDS > 0 override, XLIG), XTEL, XLOC, XPRM/XMBO/XRMR/XLRM/XPOD.
+// world matrix, light (base radius + XRDS, base fade + XLIG), XTEL, XLOC, XPRM/XMBO/XRMR/XLRM/XPOD.
 bool decode_ref(const esm::LoadOrder &lo, const esm::Record &r, const esm::RecordData &d, BaseCache &bases, RefOut &out);
 
 // Global accumulators across cells (reports + needed lists).

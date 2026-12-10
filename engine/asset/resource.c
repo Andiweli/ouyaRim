@@ -72,7 +72,7 @@ typedef struct ResSlot {
     u8 pend_first_mip; /* first mip of the outstanding read */
     u8 ready;          /* mesh/terrain: OSK_RES_DRAW_* of the resident payload (draw gate, T-S1) */
     u8 sidecar;        /* texture: created from the sidecar (tail_idx valid; progressive upgrades/downgrade) */
-    u8 pad;
+    u8 whole;          /* texture: a colour table (effect palette), kept at full size whatever its priority */
     u32 unready_pos;
     u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */   /* position in the unready list (resident, waiting on textures), NONE if absent */
 } ResSlot;
@@ -304,6 +304,7 @@ static u32 tail_chain_bytes(const OskTexTailEntry *t, u32 k) {
  * the tail level below tail_upgrade_priority. */
 static u32 want_mip(const ResSlot *s, f32 p) {
     const OskTexTailEntry *t = &R.tail_ents[s->tail_idx];
+    if (s->whole) return 0;
     if (p < R.cfg.tail_upgrade_priority) return t->first_mip;
     if (!(t->tail_flags & OSK_TEXTAIL_F_CHAIN_OK) || R.cfg.tex_dim_per_priority <= 0.0f) return 0;
     f32 need = p * R.cfg.tex_dim_per_priority;
@@ -716,6 +717,8 @@ static int on_mesh_payload(u32 idx) {
         const u64 keys[RES_MAT_DEPS] = {mats[i].diffuse_key, mats[i].normal_key, mats[i].glow_key, slot3, slot4};
         for (u32 k = 0; k < RES_MAT_DEPS; k++)
             m->deps[i * RES_MAT_DEPS + k] = keys[k] ? osk_res_texture_acquire(keys[k], s->priority) : 0;
+        const u32 pal = m->deps[i * RES_MAT_DEPS + 3];
+        if (pal && (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA))) R.slots[pal & IDX_MASK].whole = 1;
     }
     const OskSubmesh *subs = (const OskSubmesh *)(p + h->submesh_offset);
     for (u32 i = 0; i < nsub; i++) {
@@ -1212,7 +1215,7 @@ static u32 downgrade_lowest(f32 below, u32 need) {
     for (u32 i = 0; i < R.cfg.max_resources; i++) {
         const ResSlot *s = &R.slots[i];
         if (s->refcount == 0xFFFFFFFFu || s->type != OSK_RES_TEXTURE || s->state != OSK_RES_RESIDENT || !s->sidecar ||
-            (s->flags & F_UPGRADING) || s->stream || s->first_mip >= R.tail_ents[s->tail_idx].first_mip)
+            (s->flags & F_UPGRADING) || s->stream || s->whole || s->first_mip >= R.tail_ents[s->tail_idx].first_mip)
             continue;
         f32 age = (f32)(R.frame - s->touch_frame);
         f32 p = s->refcount ? s->priority / (1.0f + age * 0.125f) : 0.0f;

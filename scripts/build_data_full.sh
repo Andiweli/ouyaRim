@@ -52,6 +52,8 @@ world_passes() {
   publish landhide.osk
   "$B/osk-world" --cell-water "$OUT/cellwater.osk.tmp" --paks "$OUT/worlds.osk,$OUT/world_tamriel.osk" >> "$OUT/log_worlds.txt"
   publish cellwater.osk
+  "$B/osk-world" --data "$DATA" --lights "$OUT/lights.osk.tmp" >> "$OUT/log_worlds.txt"
+  publish lights.osk
 }
 
 stage "1/8 world passes (lists)"

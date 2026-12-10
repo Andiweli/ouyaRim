@@ -4,7 +4,8 @@
  * Options: OSK_ADDITIVE    additive blending: fog fades the effect out instead of tinting it.
  *          OSK_ALPHA_TEST  discard unless alpha > ref (opaque-pass effects without blending).
  *          OSK_PALETTE     greyscale-to-palette (OSK_MAT_PALETTE_COLOR and/or OSK_MAT_PALETTE_ALPHA), both dependent reads:
- *                          PARAMS.w = 1 (PALETTE_COLOR): rgb = palette(base.g, colour.r).rgb, else base.rgb * colour.rgb;
+ *                          PARAMS.w > 0 (PALETTE_COLOR; the BaseColor scale, in colour.r): rgb = palette(base.g, colour.r / w).rgb * w,
+ *                          else base.rgb * colour.rgb;
  *                          PARAMS.y = 1 (PALETTE_ALPHA): a = palette(base.a, colour.a).a, else base.a * colour.a.
  *                          The row v is the vertex colour x BaseColor (alpha: x view-angle falloff), following the
  *                          community reconstructions of Skyrim's effect shader (not verified on LE binaries). */
@@ -19,15 +20,15 @@ half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOO
 {
     half4 b = (half4)tex2D(uBase, vUV);
 #ifdef OSK_PALETTE
-    /* palette row v = base colour (vertex colour x BaseColor x scale): the gradients run dark -> light down v
+    /* palette row v = base colour (vertex colour x BaseColor only, the scale brightens the result): the gradients run dark -> light down v
      * (GradAmbFog01 black -> white), so a fixed v = 0.5 turned chimney smoke into dense mid-grey columns. Alpha-only
      * palettes (SkyrimCloudLUT on sky/clouddistant*: u < 0.5 -> 0) thin the distant cloud banks out; they were
      * ignored before. The palette result is not multiplied by the colour again. */
     /* uniform branches: each dependent read runs only for the materials that use it (one read for the common
      * colour-only or alpha-only palettes, as before this change for colour-only) */
     half4 c = b * vColor;
-    if (uMat[OSK_M_PARAMS].w > 0.5)
-        c.rgb = (half3)tex2D(uPalette, float2(b.g, saturate(vColor.r))).rgb;
+    if (uMat[OSK_M_PARAMS].w > 0.0)
+        c.rgb = (half3)tex2D(uPalette, float2(b.g, saturate(vColor.r / uMat[OSK_M_PARAMS].w))).rgb * (half)uMat[OSK_M_PARAMS].w;
     if (uMat[OSK_M_PARAMS].y > 0.5)
         c.a = (half)tex2D(uPalette, float2(b.a, saturate(vColor.a))).a;
 #else
@@ -39,7 +40,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOO
         discard;
 #endif
 #ifdef OSK_ADDITIVE
-    c.rgb = osk_grade_full(c.rgb) * (vFog.a * (half)uFrame[OSK_F_GRADE + 0].w);
+    /* a light added to the picture takes the grade's linear part only: its offset would draw the whole quad as a box.
+     * vFog.a carries the grade's scale (osk_fog). */
+    c.rgb = osk_grade(c.rgb) * vFog.a;
 #else
     c.rgb = osk_grade(osk_apply_fog(c.rgb, vFog));
 #endif

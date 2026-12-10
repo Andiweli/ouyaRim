@@ -8,6 +8,7 @@
 
 #include <osk/hash.h>
 #include <osk/landhide.h>
+#include <osk/lightfix.h>
 #include <osk/occluder.h>
 #include <osk/occmesh.h>
 #include <osk/pvs.h>
@@ -675,6 +676,43 @@ static int ext_valid(const CellSlot *s) {
 #undef SEC_OK
 }
 
+/* ---------------- lights.osk (osk/lightfix.h) ---------------- */
+static struct {
+    OskLightFixHeader *mem;
+    const OskLightFixEntry *e;
+    u32 n;
+} LF;
+
+static void light_fix_load(void) {
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RAW, OSK_LIGHTFIX_MAGIC, 0, 0), &pak);
+    if (LF.mem || !e || e->size < sizeof(OskLightFixHeader) || (e->flags & OSK_PAK_F_LZ4)) return;
+    OskLightFixHeader *h = (OskLightFixHeader *)oskshim_alloc(e->size);
+    if (!h) return;
+    if (osk_pak_read_sync(pak, e, 0, h, e->size) != (s64)e->size || h->magic != OSK_LIGHTFIX_MAGIC ||
+        h->version != OSK_LIGHTFIX_VERSION || h->entry_size != sizeof(OskLightFixEntry) ||
+        (u64)sizeof *h + (u64)h->count * sizeof(OskLightFixEntry) > e->size) {
+        OSK_LOGW("world: lights.osk unreadable");
+        oskshim_free(h);
+        return;
+    }
+    LF.mem = h;
+    LF.e = (const OskLightFixEntry *)(h + 1);
+    LF.n = h->count;
+    OSK_LOGI("world: radius and brightness of %u lights", (unsigned)LF.n);
+}
+
+static void light_fix_apply(OskCellLight *l, u32 count) {
+    for (u32 i = 0; LF.n && i < count; i++) {
+        u32 lo = 0, hi = LF.n;
+        while (lo < hi) {
+            u32 mid = (lo + hi) / 2;
+            if (LF.e[mid].form_id < l[i].form_id) lo = mid + 1; else hi = mid;
+        }
+        if (lo < LF.n && LF.e[lo].form_id == l[i].form_id) l[i].radius = LF.e[lo].radius, l[i].fade = LF.e[lo].fade;
+    }
+}
+
 static void fill_info(u32 idx) {
     CellSlot *s = &W.cells[idx];
     OskWorldCell *c = &s->info;
@@ -694,6 +732,7 @@ static void fill_info(u32 idx) {
         (u64)h->light_offset + (u64)h->light_count * sizeof(OskCellLight) <= s->payload_size) {
         c->lights = (const OskCellLight *)(s->payload + h->light_offset);
         c->light_count = h->light_count;
+        light_fix_apply((OskCellLight *)(void *)(s->payload + h->light_offset), h->light_count);
     }
     if (s->ext) {
         const OskCellExtHeader *x = (const OskCellExtHeader *)s->ext;
@@ -3021,6 +3060,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     }
     W.proj_scale = W.cfg.viewport_height / (2.0f * tanf(1.134f * 0.5f));
     land_hide_load();
+    light_fix_load();
     if (wl_init(&W.cfg) != OSK_OK || we_init(W.max_cells) != OSK_OK) OSK_LOGW("world: landscape/enable state disabled (no memory)");
     if (W.cfg.occlusion_enabled || WO.neon_on) {
         int off = WO.off, neon_on = WO.neon_on;
@@ -3059,6 +3099,8 @@ void osk_world_shutdown(void) {
     ap_trace_dump();
     osk_world_close();
     wl_shutdown();
+    oskshim_free(LF.mem);
+    memset(&LF, 0, sizeof LF);
     we_shutdown();
     oskshim_free(W.cells);
     oskshim_free(W.scratch);
@@ -3192,16 +3234,6 @@ const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index) {
     return NULL;
 }
 
-static f32 srgb_to_linear(u8 v) { /* table: the light candidates are built twice a frame (T-LIGHTSETS) */
-    static f32 lut[256];
-    static int init;
-    if (!init) {
-        for (int i = 0; i < 256; i++) lut[i] = powf((f32)i / 255.f, 2.2f);
-        init = 1;
-    }
-    return lut[v];
-}
-
 u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_proj, OskLightCand *out, u32 max) {
     u32 n = 0;
     OskFrustum fr;
@@ -3215,7 +3247,7 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
         for (u32 k = 0; k < c->light_count; k++) {
             const OskCellLight *l = &c->lights[k];
             if (c->light_ext && (c->light_ext[k].flags & (0x4u | 0x20u))) continue; /* negative / off by default */
-            if (!(l->radius > 0.f)) continue;
+            if (!(l->radius > 0.f) || l->fade < 0.f) continue;
             f32 dx = l->pos[0] - cam[0], dy = l->pos[1] - cam[1], dz = l->pos[2] - cam[2];
             f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
             if (dist > l->radius + range_pad) continue;
@@ -3223,8 +3255,8 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
                 if (!osk_frustum_sphere(&fr, l->pos, l->radius)) continue;
             }
             f32 fade = l->fade > 0.f ? l->fade : 1.f;
-            f32 rgb[3] = {srgb_to_linear(l->color[0]) * fade, srgb_to_linear(l->color[1]) * fade,
-                          srgb_to_linear(l->color[2]) * fade};
+            /* as the sun and the ambient: the renderer works on the colours as stored */
+            f32 rgb[3] = {(f32)l->color[0] * (fade / 255.f), (f32)l->color[1] * (fade / 255.f), (f32)l->color[2] * (fade / 255.f)};
             f32 lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
             f32 sc = lum * l->radius / (dist + 0.25f * l->radius + 1.f);
             if (!(sc > 0.f) || !max) continue;

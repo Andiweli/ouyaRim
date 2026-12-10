@@ -116,7 +116,7 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
     Accum acc;
     acc.refs_csv = "cell_form_id,form_id,base_form_id,base_type,base_edid,cell_x,cell_y,flags,model,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,scale\n";
     std::set<u32> water_used;
-    int no_data = 0, negative_xrds = 0, enable_parents = 0, lighting_template_used = 0, lighting_template_missing = 0,
+    int no_data = 0, enable_parents = 0, lighting_template_used = 0, lighting_template_missing = 0,
         lighting_none = 0;
 
     std::sort(sel.begin(), sel.end(), [](const Record *a, const Record *b) { return a->form_id < b->form_id; });
@@ -138,8 +138,6 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
             RefOut ro;
             if (!decode_ref(lo, *rp, rd, bases, ro)) { no_data++; continue; }
             if (ro.enable_parent) enable_parents++;
-            f32 xr;
-            if (ro.has_light && rd.get(tag("XRDS"), xr) && xr <= 0) negative_xrds++;
             refs.push_back(std::move(ro));
         }
         std::vector<RefOut *> rlist;
@@ -292,9 +290,9 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
 
     // ---- report ---------------------------------------------------------------------------------
     appendf(rep, "\ncells: %zu, refs: %d (rendered %d, markers %d, base without model %d, unknown base type %d, lights %d), "
-                 "spheres estimated: %d, refs without DATA: %d, enable-parent refs (XESP, stored v1.4): %d, light refs with XRDS <= 0 (ignored): %d\n",
+                 "spheres estimated: %d, refs without DATA: %d, enable-parent refs (XESP, stored v1.4): %d\n",
             out.cells.size(), out.total_refs, out.total_rendered, acc.marker_total, acc.no_model_total, acc.unknown_total,
-            acc.light_total, acc.estimated_total, no_data, enable_parents, negative_xrds);
+            acc.light_total, acc.estimated_total, no_data, enable_parents);
     appendf(rep, "lighting: template fields used in %d cells, template missing %d, no lighting %d\n", lighting_template_used,
             lighting_template_missing, lighting_none);
     appendf(rep, "door links: %d (to interior %d, to exterior %d [dest door in persistent world cell %d], unresolved %d)\n", ds.links,

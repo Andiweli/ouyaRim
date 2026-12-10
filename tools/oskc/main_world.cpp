@@ -24,6 +24,7 @@
 //             with its full bounds; payloads whose key is in an --exclude-pak are skipped (parent-world terrain / tree
 //             LOD of child worlds). Lists/reports use the --out stem: worlds_meshes_needed.txt, world_worlds_report.txt.
 //   osk-world --cell-water cellwater.osk --paks worlds.osk,world_tamriel.osk  the water heights (osk/cellwater.h).
+//   osk-world --data <Data> --lights lights.osk  the placed lights' radius and brightness (osk/lightfix.h).
 //   osk-world --data <Data> --land-hide landhide.osk  the cells' "force hide land" quadrants (osk/landhide.h).
 #include "esm_reader.h"
 #include "strings_table.h"
@@ -38,6 +39,7 @@
 #include "common/pak_writer.h"
 
 #include <osk/cellwater.h>
+#include <osk/lightfix.h>
 #include <osk/landhide.h>
 
 #include <algorithm>
@@ -216,6 +218,31 @@ static bool write_text(const std::string &path, const std::string &s) {
     return std::fclose(f) == 0;
 }
 
+static int write_lights(const esm::LoadOrder &lo, const std::string &out) {
+    std::vector<OskLightFixEntry> v;
+    cell::BaseCache bases(lo);
+    esm::RecordData d;
+    for (const esm::Record &r : lo.records()) {
+        if (r.type != esm::tag("REFR") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        if (!d.find(esm::tag("XRDS")) && !d.find(esm::tag("XLIG"))) continue;
+        cell::RefOut ro;
+        if (cell::decode_ref(lo, r, d, bases, ro) && ro.has_light) v.push_back({r.form_id, ro.light.radius, ro.light.fade});
+    }
+    std::sort(v.begin(), v.end(), [](const OskLightFixEntry &a, const OskLightFixEntry &b) { return a.form_id < b.form_id; });
+    OskLightFixHeader h{OSK_LIGHTFIX_MAGIC, OSK_LIGHTFIX_VERSION, (u16)sizeof(OskLightFixEntry), (u32)v.size(), 0};
+    std::vector<u8> b(sizeof h + v.size() * sizeof(OskLightFixEntry));
+    std::memcpy(b.data(), &h, sizeof h);
+    if (!v.empty()) std::memcpy(b.data() + sizeof h, v.data(), v.size() * sizeof(OskLightFixEntry));
+    PakWriter w;
+    if (!w.open(out) || !w.add(osk_synth_key(OSK_ASSET_RAW, OSK_LIGHTFIX_MAGIC, 0, 0), OSK_ASSET_RAW, b.data(), b.size(), "lights") ||
+        !w.finish()) {
+        std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
+        return 1;
+    }
+    std::printf("wrote %s: %zu lights\n", out.c_str(), v.size());
+    return 0;
+}
+
 static int write_cell_water(const std::vector<std::string> &paks, const std::string &out) {
     std::vector<OskCellWaterEntry> v;
     for (const auto &p : paks) {
@@ -259,7 +286,7 @@ int main(int argc, char **argv) {
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
     bool no_lod = false, interiors = false, all_interiors = false, list_int = false, out_set = false, radius_set = false;
-    std::string land_hide, mesh_variants, cell_water;
+    std::string land_hide, mesh_variants, cell_water, lights;
     std::vector<std::string> water_paks;
     bool list_worlds = false, whole = false, all_worlds = false; // T-WORLD
     std::vector<std::string> world_list;
@@ -287,6 +314,7 @@ int main(int argc, char **argv) {
         else if (a == "--mesh-variants") mesh_variants = next();
         else if (a == "--land-hide") land_hide = next();
         else if (a == "--cell-water") cell_water = next();
+        else if (a == "--lights") lights = next();
         else if (a == "--paks") { for (auto &c : split_csv(next())) water_paks.push_back(c); }
         else if (a == "--whole") whole = true;
         else if (a == "--worlds") { for (auto &c : split_csv(next())) world_list.push_back(c); }
@@ -351,6 +379,7 @@ int main(int argc, char **argv) {
 
     if (!mesh_variants.empty()) return write_mesh_variants(lo, data_dir, mesh_variants);
     if (cell::load_mesh_variants(out_dir + "/mesh_variants.txt")) std::printf("texture-swapped models: %s/mesh_variants.txt\n", out_dir.c_str());
+    if (!lights.empty()) return write_lights(lo, lights);
     if (!land_hide.empty()) {
         std::vector<OskLandHideEntry> v;
         esm::RecordData d;

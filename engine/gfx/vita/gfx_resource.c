@@ -456,8 +456,11 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
     return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);
 }
 
+static void tex_sampling_palette(OskGpuTexture h);
 static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
-    return (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
+    OskGpuTexture h = (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
+    if (h) tex_sampling_palette(h);
+    return h;
 }
 
 /* T-CHARS2 eye env map program (class EYE, mesh.h [v1.8]); -1 = none. Used per draw only while the cube map is bound
@@ -558,7 +561,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     if (effect) {
         b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
         b->v[OSK_M_PARAMS][2] = (m->flags & OSK_MAT_EFFECT_LIT) ? m->effect_lighting / 255.0f : 0.0f; /* effect_v */
-        b->v[OSK_M_PARAMS][3] = (m->flags & OSK_MAT_PALETTE_COLOR) ? 1.0f : 0.0f; /* effect_pal*_f */
+        b->v[OSK_M_PARAMS][3] = (m->flags & OSK_MAT_PALETTE_COLOR) ? (emult > 0.0f ? emult : 1.0f) : 0.0f; /* effect_pal*_f */
     }
     b->v[OSK_M_UV][0] = m->uv_scale[0] != 0.0f ? m->uv_scale[0] : 1.0f;
     b->v[OSK_M_UV][1] = m->uv_scale[1] != 0.0f ? m->uv_scale[1] : 1.0f;
@@ -959,6 +962,17 @@ static void tex_sampling(SceGxmTexture *t, u32 mips) {
     sceGxmTextureSetMipFilter(t, mips > 1 && !g_gfx_mip_nearest ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
     sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
     sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_REPEAT);
+}
+
+/* A colour table: no wrap (the transparent first row or column would blend with the opaque last one, which drew fire and
+ * smoke as hard-edged squares) and no mips (the lookup coordinate jumps between pixels). */
+static void tex_sampling_palette(OskGpuTexture h) {
+    int i = gfx_handles_index(&s_tex_h, h);
+    if (i < 0 || h == s_default_tex || h == s_default_normal) return;
+    SceGxmTexture *t = &s_tex[i].tex;
+    sceGxmTextureSetMipFilter(t, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+    sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
 }
 
 /* E5 TEX_LOD_BIAS variant: every streamed texture sampled with the coarsest LOD bias. GXM copies descriptors into

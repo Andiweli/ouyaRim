@@ -137,7 +137,7 @@
                                   w rim power (Skyrim LightingEffectParams.xy).
                                   Effects: y = 1 when OSK_MAT_PALETTE_ALPHA (alpha from the palette),
                                   z = Effect_Lighting influence 0..1 (OSK_MAT_EFFECT_LIT, else 0),
-                                  w = 1 when OSK_MAT_PALETTE_COLOR (rgb from the palette) */
+                                  w = BaseColor scale when OSK_MAT_PALETTE_COLOR (rgb from the palette), else 0 */
 #define OSK_M_UV 5            /* xy uv scale, zw uv offset */
 #define OSK_M_EXTRA0 6        /* class specific, see below */
 #define OSK_M_EXTRA1 7
