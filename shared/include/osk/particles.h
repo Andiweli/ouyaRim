@@ -43,8 +43,9 @@
  *   colour    with OSK_PSYS_F_SIMPLE_COLOR (BSPSysSimpleColorModifier), t = age / life:
  *               rgb/a = colors[0] up to color_t[0], -> colors[1] at color_t[1], hold to color_t[2], -> colors[2] at
  *               color_t[3] (piecewise linear, monotone t; [INF] naming of nif.xml "Color 1 End / Color 1 Start /
- *               Color 2 End / Color 2 Start"); alpha *= t / fade_in below fade_in and (1 - t) / (1 - fade_out) above
- *               fade_out. Without it: colour = color0 (NiPSysEmitter initial colour).
+ *               Color 2 End / Color 2 Start"); the alpha uses the fades instead: colour 1's
+ *               to colour 2's until fade_in, held to fade_out, then to colour 3's [INFERRED from the shipped
+ *               values]. Without it: colour = color0 (NiPSysEmitter initial colour).
  *   size      radius * scale(t): scale[] sampled uniformly over t in [0, 1] (BSPSysScaleModifier; 1 when count 0).
  *   rotation  angle = rot_angle +- rot_angle_var, speed = rot_speed +- rot_speed_var, random sign when
  *             OSK_PSYS_F_ROT_RANDOM_SIGN (NiPSysRotationModifier; drawn as a screen-plane rotation).
