@@ -193,6 +193,7 @@ const OskRecCond *osk_quest_cond_at(const OskQuestSys *qs, u32 index);
 /* The player's current location (LCTN) from the world layer (GetInCurrentLoc on the player, CLOC events). */
 void osk_quest_sys_set_player_location(OskQuestSys *qs, u32 location);
 u32 osk_quest_player_location(const OskQuestSys *qs);
+int osk_quest_location_in(const OskQuestSys *qs, u32 location, u32 of); /* 1 = the same or a part of it */
 /* A location's display name (LCTN FULL), "" if it has none (wilderness / unnamed sub-locations). */
 const char *osk_quest_location_name(const OskQuestSys *qs, u32 location);
 /* The voice type (VTYP) of a reference's NPC_ base, following "use traits" templates. 0 = unknown. */

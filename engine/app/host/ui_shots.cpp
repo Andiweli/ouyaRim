@@ -16,6 +16,7 @@ extern "C" {
 #include "app/app_magic.h"
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
+#include "ui/ui_loading.h"
 #include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 }
@@ -57,6 +58,7 @@ const u8 g_fresh[] = {1, 1, 0, 1};
 void talk_say(const char *s) { g_talk.speaking = 1, g_talk.line = s, g_talk.turn++, g_line = 3; }
 void talk_list() { g_talk.speaking = 0, g_talk.line = "", g_talk.turn++; }
 void talk_choose(u32 i) { printf("menus: chose %u\n", (unsigned)i); talk_say("Everything's for sale, my friend. Everything. If I had a sister, I'd sell her in a second."); }
+bool g_loading;
 void talk_start() {
     g_talking = true;
     g_talk = OskUiTalk{1, 0, "Belethor", "", 0, 4, g_choices, g_fresh, talk_choose, talk_list, [] { g_talk.active = 0; }};
@@ -112,6 +114,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
         else if (st.open == "wait") osk_ui_open_wait(0);
+        else if (st.open == "loading") osk_ui_loading_next(st.ref), g_loading = !g_loading;
         else if (st.open == "box") {
             static const char *const b[] = {"Move It", "Leave It", "Remove It"};
             osk_ui_box_enable(1);
@@ -136,6 +139,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
         c.talk = &g_talk;
         osk_ui_swf_overlay(OSK_UI_TALK, g_talk.active, &in, &c, dt);
     }
+    osk_ui_loading_tick(g_loading ? OSK_UI_LOAD_ON : OSK_UI_LOAD_NONE, &in, &c, dt);
     OskUiEvent ev = osk_ui_update(&in, &c, dt);
     if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
     osk_ui_swf_tick();
@@ -144,7 +148,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
         if (!st.shot.empty()) {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
-            if (!osk_ui_over_world()) g_fb.assign(960 * 544 * 3, 0);
+            if (!osk_ui_over_world() || g_loading) g_fb.assign(960 * 544 * 3, 0);
             const OskFrameView *mv;
             OskDrawList *ml;
             if (osk_ui_model_draws(&mv, &ml)) osk::soft_draw(g_fb, *mv, *ml);

@@ -111,6 +111,35 @@ struct Model {
     }
 };
 
+/* Where a loading screen's camera (a NIF with one moving node) is at time t. */
+bool camera_at(const Model &m, f32 t, f32 out[3]) {
+    const oska::NifFile &nif = m.nif;
+    for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+        if (nif.blocks.type((s32)b) != "NiTransformData") continue;
+        const u8 *p = m.d.data() + nif.blocks.offs[b], *end = p + nif.blocks.sizes[b];
+        if (end - p < 8) return false;
+        const u32 rotations = rd32(p);
+        p += 4;
+        if (rotations) { /* about x, y, z; they hardly turn */
+            if (rotations != 1 || rd32(p) != 4) return false;
+            p += 4;
+            for (int a = 0; a < 3 && end - p >= 8; a++) {
+                const u32 n = rd32(p), kind = n ? rd32(p + 4) : 0;
+                p += n ? 8 + n * (kind == 2 ? 16 : 8) : 4;
+            }
+        }
+        if (end - p < 8 || rd32(p + 4) != 1) return false; /* linear keys: time, x, y, z */
+        const u32 n = rd32(p);
+        p += 8;
+        if (!n || (size_t)(end - p) < (size_t)n * 16) return false;
+        u32 k = 0;
+        while (k + 1 < n && rdf(p + (k + 1) * 16) <= t) k++;
+        for (int c = 0; c < 3; c++) out[c] = rdf(p + k * 16 + 4 + c * 4);
+        return true;
+    }
+    return false;
+}
+
 /* How a model stands in the menus: its BSInvMarker, and its bound (the shapes' spheres, merged). */
 void inv_marker(const Model &m, OskRecInvm &x) {
     const oska::NifFile &nif = m.nif;
@@ -247,7 +276,7 @@ int main(int argc, char **argv) {
     oska::BsaSet bsa;
     if (!bsa.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     std::map<std::string, OskRecInvm> models;
-    u32 no_model = 0;
+    u32 no_model = 0, bad_cameras = 0;
     /* place: the model whose marker and bound count, when it is another one */
     auto add_model = [&](u32 key, std::string path, std::string place = "") {
         if (path.empty() || invm.rows.count(key)) return;
@@ -388,6 +417,10 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            if (const std::string path = d.zstring(tag("MOD2")); !path.empty()) {
+                Model cam;
+                if (!cam.load(bsa, esm::normalize_asset_path(path, "meshes/")) || !camera_at(cam, 0, x.from) || !camera_at(cam, 30, x.to)) bad_cameras++;
+            }
             x.conds = conds(lscr, r, d);
             lscr.add(r.form_id, x);
         } else if (t == tag("CELL") || t == tag("WRLD") || t == tag("DOOR") || t == tag("FURN")) {
@@ -449,7 +482,7 @@ int main(int argc, char **argv) {
     std::printf("STRU %zu bytes\n", g_pool.size());
     size_t cut = 0;
     for (auto &m : models) cut += m.second.hide != 0;
-    std::printf("%zu models (%u missing), %zu with the scabbard left out\n", models.size(), (unsigned)no_model, cut);
+    std::printf("%zu models (%u missing), %zu with the scabbard left out, %u loading screen cameras not read\n", models.size(), (unsigned)no_model, cut, (unsigned)bad_cameras);
     if (!missing.empty()) {
         std::vector<PakView> paks(1 + (size_t)std::count(have.begin(), have.end(), ','));
         for (size_t p = 0, k = 0; p < have.size(); k++) {

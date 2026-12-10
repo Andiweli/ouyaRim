@@ -128,6 +128,7 @@ static int loc_is_or_child(const OskQuestSys *qs, u32 loc, u32 anc) {
     }
     return 0;
 }
+int osk_quest_location_in(const OskQuestSys *qs, u32 location, u32 of) { return loc_is_or_child(qs, location, of); }
 /* T-QUEST3: a location subject, and a location taken up to its first ancestor (itself included) with keyword kw */
 static int is_lctn(const OskQuestSys *qs, u32 f) { return f && osk_q_fdir(qs, f) == OSK_FOURCC('L', 'C', 'T', 'N'); }
 static u32 loc_up_kw(const OskQuestSys *qs, u32 loc, u32 kw) {

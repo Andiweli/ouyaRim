@@ -42,6 +42,7 @@ typedef enum OskUiScreen {
     OSK_UI_TALK,       /* conversation: over the running game, osk_ui_swf_overlay */
     OSK_UI_MAGIC,      /* spells, shouts, powers, active effects (Skyrim's movie; without it OSK_UI_ACT_MAGIC) */
     OSK_UI_WAIT,       /* sleep or wait some hours (osk_ui_open_wait) */
+    OSK_UI_LOADING,    /* a loading screen (ui_loading.h); never osk_ui_screen() */
     OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;

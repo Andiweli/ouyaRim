@@ -36,8 +36,9 @@ typedef struct OskRecLscr { /* 'LSCR' loading screens */
     OskRecStr text, model;
     f32 scale, offset[3];
     s16 rot[3], yaw_range[2], pad;
+    f32 from[3], to[3];     /* its camera's way: there at 0 s, here 30 s later */
     OskRecList conds;
-} OskRecLscr;               /* 52 -> 56 B */
+} OskRecLscr;               /* 80 B */
 
 typedef struct OskRecMesg { /* 'MESG' */
     OskRecStr title, text;

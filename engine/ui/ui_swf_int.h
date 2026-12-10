@@ -36,7 +36,7 @@ int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiCon
 int ui_swf_box(int wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt);
 int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt); /* ui_box.c */
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_loading;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);

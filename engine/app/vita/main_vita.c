@@ -67,6 +67,7 @@
 #include "ui/menu_input.h"
 #include "ui/ui.h"
 #include "ui/ui_data.h"
+#include "ui/ui_loading.h"
 #include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 #include "world/world.h"
@@ -1366,7 +1367,7 @@ int main(void) {
         osk_ui_box_enable(!route_owns_input && !quiet && !intro_test && !osk_app_combat_info()->autoplay); /* nobody to answer */
         if (osk_ui_box_active() && !osk_app_is_paused()) osk_app_pause(1);
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
-        if (F) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
+        if (F && !osk_ui_loading_tick(gm || CAP.on || route_owns_input ? OSK_UI_LOAD_NONE : (int)F->transition, &in, &ctx, dt > 0.1f ? 0.1f : dt)) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
         if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
             in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
             in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);

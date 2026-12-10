@@ -32,7 +32,8 @@ enum { SLOTS = 5, PARTS = 48, FACES = 8 };
 static struct {
     struct { u64 key; OskResMesh res; u32 used; } slot[SLOTS]; /* the last few models */
     u32 clock;
-    int alone; /* on black: the title */
+    int alone; /* on black */
+    const OskUiScene *scene;
     u32 form; /* shown; row is its INVM */
     OskRecInvm row;
     OskRecInvmFace face[FACES]; /* its submeshes that face the viewer */
@@ -102,9 +103,7 @@ void osk_ui_model_face(const OskRecInvmFace *f, const f32 world[12], f32 out[12]
 
 /* The title's logo and fog, for a camera at the origin looking along -y. Skyrim's is 50 to the side of them, and they are
  * turned half around; their distances are measured on its pictures, the fog's tilt is its settings'. */
-#define SCENE_TAN (0.76733f * (544.f / 960.f)) /* 75 degrees across */
-static const f32 k_logo[12] = {-1, 0, 0, 50, 0, -1, 0, -106, 0, 0, 1, 2.6f};
-static const f32 k_fog[12] = {-1, 0, 0, 25, 0, -0.9912f, 0.1322f, -220, 0, 0.1322f, 0.9912f, 0};
+static OskUiScene s_title = {1, 0, 0.4348f /* 75 degrees across */, {-1, 0, 0, 50, 0, -1, 0, -106, 0, 0, 1, 2.6f}, {-1, 0, 0, 25, 0, -0.9912f, 0.1322f, -220, 0, 0.1322f, 0.9912f, 0}};
 #define FOG_RUNS 10.f /* seconds it has been there when the title comes up */
 #define FOG_ALPHA 0.35f
 /* fUIPlayerSceneLight, and its second light from behind */
@@ -181,30 +180,32 @@ static const OskResSubmeshInfo *drawable(OskResMesh res, OskGpuMesh *g, u32 *n) 
     return (*g = osk_res_mesh_draw_info(res, &subs, n, NULL)) ? subs : NULL;
 }
 
-static void title(f32 dt) {
-    const OskResMesh res = hold(osk_path_key("meshes/interface/logo/logo.nif"));
+static void scene(const OskUiScene *c, f32 dt) {
+    const OskResMesh res = c->model ? hold(c->model) : 0;
     OskGpuMesh g;
     u32 n;
     const OskResSubmeshInfo *subs = res ? drawable(res, &g, &n) : NULL;
-    if (!subs) return;
     M.form = 1;
     M.faces = 0;
-    camera(&M.view, SCENE_TAN);
+    if (!c->shown) return;
+    camera(&M.view, c->half_tan);
     M.view.time_seconds = M.time;
     scene_light(&M.view);
-    memcpy(M.world, k_logo, sizeof k_logo);
-    for (u32 k = 0; k < n; k++) push(g, &subs[k]);
-    osk_particles_menu_frame(osk_path_key("meshes/interface/intmenufogparticles.nif"), k_fog, FOG_RUNS, FOG_ALPHA, dt, &M.view, &M.list);
+    memcpy(M.world, c->world, sizeof M.world);
+    for (u32 k = 0; subs && k < n; k++) push(g, &subs[k]);
+    if (subs || !c->model) osk_particles_menu_frame(osk_path_key("meshes/interface/intmenufogparticles.nif"), c->fog, FOG_RUNS, FOG_ALPHA, dt, &M.view, &M.list);
 }
+void osk_ui_model_scene(const OskUiScene *c) { M.scene = c; }
 
 void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     const OskUiScreen s = osk_ui_screen();
-    const int magic = s == OSK_UI_MAGIC, logo = s != OSK_UI_NONE && !osk_ui_over_world();
+    const int magic = s == OSK_UI_MAGIC;
+    const OskUiScene *c = s == OSK_UI_NONE ? M.scene : osk_ui_over_world() ? NULL : &s_title;
     M.list.items = M.item;
     M.list.count = 0;
     M.list.capacity = PARTS;
-    M.alone = logo;
-    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && !magic && !logo) {
+    M.alone = c && c->shown;
+    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && !magic && !c) {
         if (M.form || M.slot[0].res) {
             let_go();
             osk_particles_menu_frame(0, NULL, 0, 1, 0, NULL, &M.list);
@@ -213,8 +214,9 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     }
     M.clock++;
     M.time += dt;
-    if (logo) {
-        title(dt);
+    if (c) {
+        if (c == &s_title) s_title.model = osk_path_key("meshes/interface/logo/logo.nif");
+        scene(c, dt);
         return;
     }
     const u32 form = osk_ui_swf_item();
