@@ -9,6 +9,8 @@
  *   key = osk_path_key(OSK_EFFPAL_KEY_PATH), type = OSK_ASSET_RAW
  * Payload (little-endian): OskEffPalHeader (16 B), OskEffPal[count] sorted by palette_key ascending (binary search).
  * Only palettes whose fit is good enough (osk-effpal --rms / --max) are listed; every other one keeps its texture.
+ * The table also lists the plants' diffuse textures (textures/landscape/{trees,plants,grass}, textures/plants): all four
+ * corners = the texture's mean colour weighted by alpha and brightness, the subsurface colour of the foliage soft light.
  *
  * Built offline by `osk-effpal` (tools/oskc/main_effpal.cpp), which opens the BSAs read-only. */
 #ifndef OSK_EFFPAL_H

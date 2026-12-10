@@ -139,9 +139,10 @@
 #define OSK_M_POS_SCALE 0     /* xyz mesh pos_scale, w 0 */
 #define OSK_M_POS_BIAS 1      /* xyz mesh pos_bias, w 1 (so p = aPos*scale + bias has w = 1) */
 #define OSK_M_EMIT 2          /* rgb emissive * multiplier (Skyrim EmitColor), a material alpha */
-#define OSK_M_SPEC 3          /* rgb specular colour * strength (SpecularColor * MaterialData.y), a glossiness */
+#define OSK_M_SPEC 3          /* rgb specular colour * strength (SpecularColor * MaterialData.y), a glossiness
+                                 foliage programs: rgb mean colour of the subsurface map (soft light; 1 = unknown) */
 #define OSK_M_PARAMS 4        /* x alpha ref (0..1), y tree sway amplitude, z soft-light wrap (foliage, T-CHARS2 skin),
-                                  w rim power (Skyrim LightingEffectParams.xy).
+                                  w 0 when the vertex alpha is opacity (foliage programs; 1 = it is the sway weight).
                                   Effects: y = 1 when OSK_MAT_PALETTE_ALPHA (alpha from the palette),
                                   z = Effect_Lighting influence 0..1 (OSK_MAT_EFFECT_LIT, else 0),
                                   w = BaseColor scale when OSK_MAT_PALETTE_COLOR (rgb from the palette), else 0 */

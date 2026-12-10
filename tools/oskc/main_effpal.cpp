@@ -2,7 +2,7 @@
 //
 //   osk-effpal --data <Skyrim/Data> [--out effpal.osk] [--rms 0.055] [--max 0.19] [--bsa "Skyrim - Textures.bsa"]
 //
-// Opens the install READ-ONLY. Fits every textures/effects/gradients/*.dds with rgb = bilinear(u, v) by least squares and
+// Also the mean colours of the plants' diffuse textures (osk/effpal.h). Opens the install READ-ONLY. Fits every textures/effects/gradients/*.dds with rgb = bilinear(u, v) by least squares and
 // lists the ones under both error limits. Prints every palette with its error.
 #include "bc_codec.h"
 #include "bsa.h"
@@ -45,6 +45,17 @@ bool solve4(double A[4][4], double b[4]) {
     return true;
 }
 
+// The textures the soft-lit plants use as their own subsurface map (osk-nifdump over every mesh: 54 textures).
+bool plant_diffuse(const std::string &p) {
+    if (p.size() < 5 || p.compare(p.size() - 4, 4, ".dds") != 0) return false;
+    if (p.rfind("textures/plants/", 0) != 0 && p.rfind("textures/landscape/trees/", 0) != 0 &&
+        p.rfind("textures/landscape/plants/", 0) != 0 && p.rfind("textures/landscape/grass/", 0) != 0)
+        return false;
+    for (const char *s : {"_n.dds", "_sk.dds", "_s.dds", "_m.dds", "_g.dds", "_e.dds", "_p.dds"})
+        if (p.size() > std::strlen(s) && p.compare(p.size() - std::strlen(s), std::string::npos, s) == 0) return false;
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -66,9 +77,11 @@ int main(int argc, char **argv) {
     BsaArchive bsa;
     if (!bsa.open(data_dir + "/" + bsa_name)) { std::fprintf(stderr, "error: cannot open %s\n", bsa_name.c_str()); return 1; }
     std::vector<OskEffPal> list;
+    size_t plants = 0;
     for (const BsaFile &f : bsa.files()) {
-        if (f.path.rfind("textures/effects/gradients/", 0) != 0 || f.path.size() < 4 ||
-            f.path.compare(f.path.size() - 4, 4, ".dds") != 0)
+        const bool plant = plant_diffuse(f.path);
+        if (!plant && (f.path.rfind("textures/effects/gradients/", 0) != 0 || f.path.size() < 4 ||
+                       f.path.compare(f.path.size() - 4, 4, ".dds") != 0))
             continue;
         std::vector<u8> bytes;
         DdsImage img;
@@ -84,6 +97,23 @@ int main(int argc, char **argv) {
         if (fmt) bc_decode_image(fmt, l.data.data(), w, h, px.data());
         else if (img.format == DdsFormat::RGBA8) std::memcpy(px.data(), l.data.data(), px.size());
         else { std::printf("%-60s format not handled\n", f.path.c_str()); continue; }
+        if (plant) { /* colour x (light + soft x colour): the mean that keeps the total, sum(a c c) / sum(a c) */
+            double n[3] = {}, d[3] = {};
+            for (size_t i = 0; i < (size_t)w * h; i++)
+                for (int c = 0; c < 3; c++) {
+                    const double v = px[i * 4 + c] / 255.0, al = px[i * 4 + 3];
+                    n[c] += al * v * v;
+                    d[c] += al * v;
+                }
+            OskEffPal e{};
+            e.palette_key = osk_path_key(f.path.c_str());
+            for (int c = 0; c < 3; c++)
+                for (int k = 0; k < 4; k++) e.corner[k][c] = (u8)std::lround(d[c] > 0 ? n[c] / d[c] * 255.0 : 255.0);
+            std::printf("%-60s plant %3u %3u %3u\n", f.path.c_str(), e.corner[0][0], e.corner[0][1], e.corner[0][2]);
+            list.push_back(e);
+            plants++;
+            continue;
+        }
         // least squares on the corner weights (1-g)(1-v), (1-g)v, g(1-v), gv
         double A[4][4] = {}, B[3][4] = {};
         auto weights = [&](u32 x, u32 y, double o[4]) {
@@ -145,6 +175,6 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
     }
-    std::printf("wrote %s: %zu palettes fitted\n", out.c_str(), list.size());
+    std::printf("wrote %s: %zu palettes fitted, %zu plant colours\n", out.c_str(), list.size() - plants, plants);
     return 0;
 }

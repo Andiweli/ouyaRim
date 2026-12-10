@@ -57,12 +57,15 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float wrap = max(uMat[OSK_M_PARAMS].z, 0.0);
     float2 x = saturate(float2(ndl * (1.0 / (1.0 + wrap)) + wrap / (1.0 + wrap), ndl));
     float2 sm = x * x * (3.0 - 2.0 * x);
-    float sunf = x.y + sm.x - sm.y;
+    float3 sunf = x.y + (sm.x - sm.y) * uMat[OSK_M_SPEC].rgb; /* SPEC = mean colour of the subsurface map */
 #else
     float sunf = saturate(ndl);
 #endif
     float3 light = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * sunf;
-#if defined(OSK_TREE) || defined(OSK_NO_VALPHA)
+#if defined(OSK_TREE)
+    /* tree animation uses the vertex alpha as the sway weight; plants without it as opacity (PARAMS.w = 1 / 0) */
+    half alpha = (half)(uMat[OSK_M_EMIT].a * saturate(aColor.a + uMat[OSK_M_PARAMS].w));
+#elif defined(OSK_NO_VALPHA)
     half alpha = (half)uMat[OSK_M_EMIT].a;
 #else
     half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;

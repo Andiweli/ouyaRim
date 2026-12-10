@@ -53,13 +53,14 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_TREE
     /* BSLightingShader soft lighting (disassembly of technique 0x801): the sun term gains
      * (smoothstep(wrapped N.L) - smoothstep(N.L)) * DirLightColor * subsurface map. The
-     * subsurface map is dropped (white). */
+     * subsurface map is its mean colour (material SPEC.rgb, effpal.h; white without the table). */
     {
         float ndl = dot(n, uFrame[OSK_F_SUN_DIR].xyz);
         float wrap = uMat[OSK_M_PARAMS].z;
         float sw = saturate((ndl + wrap) / (1.0 + wrap));
         float sn = saturate(ndl);
-        light += uFrame[OSK_F_SUN_COLOR].rgb * saturate(sw * sw * (3.0 - 2.0 * sw) - sn * sn * (3.0 - 2.0 * sn));
+        light += uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb *
+                 saturate(sw * sw * (3.0 - 2.0 * sw) - sn * sn * (3.0 - 2.0 * sn));
     }
 #endif
 #ifdef OSK_PL1
@@ -67,7 +68,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #elif defined(OSK_PL4)
     light += osk_point_lights(wp, n);
 #endif
-#if defined(OSK_TREE) || defined(OSK_NO_VALPHA)
+#if defined(OSK_TREE)
+    /* tree animation uses the vertex alpha as the sway weight; plants without it as opacity (PARAMS.w = 1 / 0) */
+    half alpha = (half)(uMat[OSK_M_EMIT].a * saturate(aColor.a + uMat[OSK_M_PARAMS].w));
+#elif defined(OSK_NO_VALPHA)
     half alpha = (half)uMat[OSK_M_EMIT].a;
 #else
     half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;

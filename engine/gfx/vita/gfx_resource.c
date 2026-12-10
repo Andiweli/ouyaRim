@@ -307,7 +307,7 @@ static int glow_mapped(const OskMaterial *m, int layout) {
 }
 
 /* ---- T-EFFECT2 (effect_fast.txt): fitted effect palettes (osk/effpal.h), copied by osk_gfx_set_effect_palettes ---- */
-#define GFX_MAX_EFFPALS 256
+#define GFX_MAX_EFFPALS 512
 static OskEffPal s_effpal[GFX_MAX_EFFPALS];
 static u32 s_effpal_count;
 
@@ -315,6 +315,16 @@ void osk_gfx_set_effect_palettes(const OskEffPal *fits, u32 count) {
     s_effpal_count = fits ? (count < GFX_MAX_EFFPALS ? count : GFX_MAX_EFFPALS) : 0;
     if (s_effpal_count) memcpy(s_effpal, fits, s_effpal_count * sizeof *fits);
     GFX_LOGI("T-EFFECT2: %u fitted palettes", s_effpal_count);
+}
+
+static const OskEffPal *effpal_find(u64 key) {
+    u32 lo = 0, hi = s_effpal_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (s_effpal[mid].palette_key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < s_effpal_count && s_effpal[lo].palette_key == key ? &s_effpal[lo] : NULL;
 }
 
 /* The folded effect programs draw this material: every alpha-blended effect except a greyscale-to-palette colour that
@@ -327,15 +337,8 @@ static int effect_fast(const OskMaterial *m, const OskEffPal **fit) {
         return 0;
     if (!(m->flags & OSK_MAT_PALETTE_COLOR)) return 1;
     if (m->emissive[3] > 1.0f) return 0;
-    u32 lo = 0, hi = s_effpal_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (s_effpal[mid].palette_key < m->env_mask_key) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo >= s_effpal_count || s_effpal[lo].palette_key != m->env_mask_key) return 0;
-    *fit = &s_effpal[lo];
-    return 1;
+    *fit = effpal_find(m->env_mask_key);
+    return *fit != NULL;
 }
 
 /* E program pairing for a material (see the pairing table in shader_abi.h). */
@@ -606,7 +609,10 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
-    b->v[OSK_M_PARAMS][1] = (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) ? 1.0f : 0.0f;
+    /* FOLIAGE is every alpha-tested two-sided shape: only Tree_Anim ones sway (vertex alpha = weight); in the others it
+     * is opacity (thin scrub, drawn as solid yellow tufts before) */
+    b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_TREE_ANIM) ? 1.0f : 0.0f;
+    b->v[OSK_M_PARAMS][3] = !(m->flags & OSK_MAT_TREE_ANIM) && (m->flags & OSK_MAT_VERTEX_ALPHA) ? 0.0f : 1.0f;
     if (effect) {
         b->v[OSK_M_PARAMS][1] = (m->flags & OSK_MAT_PALETTE_ALPHA) ? 1.0f : 0.0f; /* effect_pal*_f */
         b->v[OSK_M_PARAMS][2] = (m->flags & OSK_MAT_EFFECT_LIT) ? m->effect_lighting / 255.0f : 0.0f; /* effect_v */
@@ -644,6 +650,12 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     } else if (m->flags & OSK_MAT_SOFT_LIGHT) {
         /* soft-light wrap (LightingEffect1, contract v1.3), consumed by the foliage programs */
         b->v[OSK_M_PARAMS][2] = half_to_f32(m->param_h[0]);
+        if (m->shader_class == OSK_SHADER_FOLIAGE || (m->shader_class == OSK_SHADER_LIT && (m->flags & OSK_MAT_TREE_ANIM))) {
+            /* the subsurface map of a plant is its own diffuse texture (151 of Skyrim's 163): its mean colour. White made
+             * every lit plant too bright */
+            const OskEffPal *e = effpal_find(m->diffuse_key);
+            for (int i = 0; i < 3; i++) b->v[OSK_M_SPEC][i] = e ? e->corner[0][i] / 255.0f : 1.0f;
+        }
     }
     if (!effect) osk_actorshade_block(b->v[OSK_M_EXTRA0], m); /* T-CHARS: HAIR tint / FACEGEN detail flag */
     if (synth == OSK_SYNTH_TREELOD) b->v[OSK_M_EXTRA0][0] = m->env_scale;
