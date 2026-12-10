@@ -218,6 +218,7 @@ int osk_ui_open_craft(u32 furniture) {
         craft.mode = craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH ? &craft_mode_improve : &craft_mode_make;
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
+    if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing");
     if (craft.mode->clear) snprintf(craft.name, sizeof craft.name, "%s", osk_av_names[craft.f.skill]);
     osk_ui_open(OSK_UI_CRAFT);
     return 1;

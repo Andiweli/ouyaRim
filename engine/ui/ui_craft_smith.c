@@ -1,5 +1,6 @@
 /* Smithing and cooking (ui_swf_craft.h): things made from a recipe (COBJ), and what the player carries improved. */
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "quest/quest.h"
@@ -158,9 +159,10 @@ static void make_choose(CraftRow *r) {
     if (r->ok) craft_ask("Do you want to create this item?", make);
     else osk_ui_notice("You lack the required components to create this item");
 }
-const CraftMode craft_mode_make = {"ConstructibleObject", "Choose an item to create", "Create", 0, NULL, categories, make_rows, make_show, make_choose, NULL};
+const CraftMode craft_mode_make = {"ConstructibleObject", "Choose an item to create", "Create", 0, NULL, categories, make_rows, make_show, make_choose, NULL, NULL};
 
 /* ---- improving ---- */
+enum { FLAG_WEAPON = 1, FLAG_ARMOR = 2 };
 enum { CAN, NO_PARTS, NO_SKILL, NO_PERK, NO_ARCANE };
 static int enchanted(u32 form) { return ui_item_ench(form) != 0; }
 static u32 quality_of(u32 form) {
@@ -189,7 +191,7 @@ static void improve_rows(void) {
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
             if (osk_item_base(form) != c.created || reachable(form) <= quality_of(form)) continue;
-            CraftRow *r = craft_add(form, (u32)inv->s[i].count, 1u << metal_of(form));
+            CraftRow *r = craft_add(form, (u32)inv->s[i].count, osk_items_kind(form) == OSK_ITEM_WEAPON ? FLAG_WEAPON : FLAG_ARMOR);
             if (!r) break;
             r->rec = k;
             r->what = (u8)(!allowed(&c, enchanted(form)) ? enchanted(form) && !craft_perk(ARCANE_BLACKSMITH) ? NO_ARCANE : NO_PERK
@@ -200,18 +202,30 @@ static void improve_rows(void) {
     }
     craft_sort();
 }
+static CraftRow *picked(void) {
+    for (u32 i = 0; i < craft.n; i++)
+        if (craft.row[i].on) return &craft.row[i];
+    return NULL;
+}
+static void improve_categories(void) {
+    SwfVal a[6] = {swfm_str("WEAPONS"), swf_num(FLAG_WEAPON), swf_bool(0), swfm_str("ARMOR"), swf_num(FLAG_ARMOR), swf_bool(0)};
+    swfm_call("Menu.InventoryLists.SetCategoriesList", 6, a);
+}
 static void improve_show(const CraftRow *r) {
     if (!r) return;
-    OskItemInfo it;
-    const OskMadeItem m = improved(r->form);
-    osk_item_preview(&m, &it);
-    craft_card(ui_swf_item_card(&it, 1, osk_inv_is_equipped(r->form) ? OSK_INVF_EQUIPPED : 0));
+    if (r->on) { /* what it will be */
+        OskItemInfo it;
+        const OskMadeItem m = improved(r->form);
+        osk_item_preview(&m, &it);
+        craft_card(ui_swf_item_card(&it, 1, osk_inv_is_equipped(r->form) ? OSK_INVF_EQUIPPED : 0));
+    } else show_item(r->form, r->count);
     show_parts(r->rec);
 }
 static void improve(void *user, int button) {
     (void)user, (void)button;
-    if (craft.sel < 0 || craft.sel >= (int)craft.n) return;
-    const CraftRow r = craft.row[craft.sel];
+    if (!picked()) return;
+    const CraftRow r = *picked();
+    craft_can(0);
     if (!r.ok || !have_parts(r.rec)) return;
     const OskMadeItem m = improved(r.form);
     const u32 form = osk_items_make(&m);
@@ -229,7 +243,21 @@ static void improve(void *user, int button) {
 static void improve_choose(CraftRow *r) {
     static const char *const no[] = {"", "You lack the required components to improve this item", "You lack the required skill to improve this item",
                                      "You lack the required perks to improve this item", "You lack the perk to improve magical items"};
-    if (r->ok) craft_ask("Do you want to improve this item?", improve);
-    else osk_ui_notice(no[r->what]);
+    if (!r->ok) {
+        osk_ui_notice(no[r->what]);
+        return;
+    }
+    CraftRow *was = picked();
+    if (was) was->on = 0, was->name[0] = 0;
+    if (was != r) {
+        OskItemInfo it;
+        const OskMadeItem m = improved(r->form);
+        osk_item_preview(&m, &it);
+        snprintf(r->name, sizeof r->name, "%s", it.name);
+        r->on = 1;
+    }
+    craft_can(picked() != NULL);
+    craft_redraw();
 }
-const CraftMode craft_mode_improve = {"Smithing", "Choose an item to improve", "Improve", 0, NULL, categories, improve_rows, improve_show, improve_choose, NULL};
+static void improve_craft(void) { craft_ask("Do you want to improve this item?", improve); }
+const CraftMode craft_mode_improve = {"Smithing", "Choose an item to improve", "Select", 0, NULL, improve_categories, improve_rows, improve_show, improve_choose, improve_craft, NULL};

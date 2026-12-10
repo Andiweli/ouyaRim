@@ -528,7 +528,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     std::vector<u8> uv_shift_ok;  // per material: bit0 = u may shift by integers, bit1 = v
     struct Pending { const NifGeom *g; u16 batch; };
     std::vector<Pending> pend;
-    std::map<std::pair<u16, u16>, u16> batch_of;  // (material, submesh flags) -> batch
+    std::map<std::tuple<u16, u16, u16>, u16> batch_of;  // (material, submesh flags, moving part) -> batch
+    const bool parts = path.find("interface/lockpicking/") != std::string::npos;  // the menu turns its shapes one by one
     u32 cloud_shapes = 0;                          // BSSkyShaderProperty cloud shapes seen (sky_layer)
     for (const NifGeom &g : nif.geoms) {
         if (g.tris.empty()) continue;
@@ -588,7 +589,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             }
             uv_shift_ok.push_back(ok);
         }
-        auto bk = std::make_pair(mi, subflags);
+        auto bk = std::make_tuple(mi, subflags, (u16)(parts ? pend.size() : 0));
         auto bi = batch_of.find(bk);
         if (bi == batch_of.end()) {
             bi = batch_of.emplace(bk, (u16)batches.size()).first;
