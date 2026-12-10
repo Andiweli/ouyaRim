@@ -45,4 +45,15 @@ typedef struct OskRecMesg { /* 'MESG' */
     OskRecList buttons;     /* entry = 1 u32: STRU */
 } OskRecMesg;               /* 20 B */
 
+typedef struct OskRecInvm { /* 'INVM', key = an item, or the STAT a spell is shown by: its model as the menus hold it */
+    u64 model_key;          /* osk_path_key, as the world's */
+    OskRecStr model;
+    u16 rot[3];             /* the model's BSInvMarker: thousandths of a radian about x, y, z */
+    u16 marker;             /* 1 = the model has one (else rot 0, zoom 1) */
+    f32 zoom;
+    f32 sphere[4];          /* the model's bound */
+    u32 hide;               /* bit = a submesh left out (a weapon's scabbard) */
+    u32 pad;
+} OskRecInvm;               /* 48 B */
+
 #endif

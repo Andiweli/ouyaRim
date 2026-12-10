@@ -127,6 +127,7 @@ struct NifGeom {
     std::vector<f32> uv;         // uv or empty
     std::vector<f32> col;        // rgba or empty
     std::vector<u32> tris;       // triangle list (degenerates removed)
+    f32 bound[4] = {0, 0, 0, 0}; // the file's bounding sphere (xyz, radius), object space
     u32 degenerate_dropped = 0;  // from strips/lists
     bool from_strips = false;
     bool tangent_from_extra = false;

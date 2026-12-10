@@ -1,5 +1,6 @@
 // osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
-// Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>".
+// Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>";
+// "give FORM [count]" puts an item in the player's pockets.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,10 +10,12 @@
 #include <vector>
 
 #include "oskview/png_io.h"
+#include "app/host/soft_draw.h"
 #include "oskview/swf_raster.h"
 extern "C" {
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
+#include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 }
 
@@ -21,6 +24,7 @@ std::vector<osk::SwfRgba> g_img(1);
 std::vector<float> g_fb;
 struct Step { float wait; u32 press; std::string shot, open; u32 ref = 0, base = 0; };
 std::vector<Step> g_step;
+std::vector<std::pair<u32, s32>> g_give;
 size_t g_at;
 float g_t;
 
@@ -67,6 +71,12 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
         Step st{0, 0, "", ""};
         std::string a, b;
         if (!(ls >> a) || a[0] == '#') continue;
+        if (a == "give") {
+            u32 form = 0, count = 1;
+            ls >> std::hex >> form >> std::dec >> count;
+            g_give.push_back({form, (s32)count});
+            continue;
+        }
         if (a == "open") {
             ls >> st.open;
             ls >> std::hex >> st.ref >> st.base; // open 10 REF BASE: a container
@@ -93,6 +103,8 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     OskInput in;
     memset(&in, 0, sizeof in);
     Step &st = g_step[g_at];
+    for (auto &g : g_give) osk_inv_add(osk_inv_player(), g.first, g.second, 0);
+    g_give.clear();
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
         else if (st.base) {
@@ -116,10 +128,14 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     OskUiEvent ev = osk_ui_update(&in, &c, dt);
     if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
     osk_ui_swf_tick();
+    osk_ui_model_tick(&in, dt);
     if (g_t >= st.wait) {
         if (!st.shot.empty()) {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
+            const OskFrameView *mv;
+            OskDrawList *ml;
+            if (osk_ui_model_draws(&mv, &ml)) osk::soft_draw(g_fb, *mv, *ml);
             const int shown = osk_ui_swf_draw();
             std::vector<unsigned char> out(g_fb.size());
             for (size_t i = 0; i < out.size(); i++) out[i] = (unsigned char)std::min(255.f, g_fb[i] * 255.f + 0.5f);

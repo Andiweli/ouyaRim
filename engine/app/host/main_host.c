@@ -106,7 +106,18 @@ static OskGpuMesh m_mesh_create(void *u, void *c, const OskMaterialTextures *t) 
     mock_submit_mesh(h, c, t);
     return h;
 }
-static OskGpuTexture m_tex_create(void *u, void *c, u32 first_mip) { return m_take(c, OSK_TEXTURE_MAGIC, 1); }
+static u8 g_first_mip[MAX_H];
+static OskGpuTexture m_tex_create(void *u, void *c, u32 first_mip) {
+    const u32 h = m_take(c, OSK_TEXTURE_MAGIC, 1);
+    g_first_mip[h] = (u8)first_mip;
+    return h;
+}
+const void *ui_shots_texture(u32 h, u32 *size, u32 *first_mip) { /* a texture's payload: header, then the mips from first_mip */
+    if (h >= MAX_H || !g_mem[h]) return NULL;
+    *size = ((u32 *)((u8 *)g_mem[h] - M_HDR))[1];
+    *first_mip = g_first_mip[h];
+    return g_mem[h];
+}
 static OskGpuMesh m_terr_create(void *u, void *c, const OskGpuTexture lt[4][5]) {
     u32 h = m_take(c, OSK_TERRAIN_MAGIC, 2);
     mock_submit_terrain(h, c, lt);

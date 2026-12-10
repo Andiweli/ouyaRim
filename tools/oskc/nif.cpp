@@ -77,6 +77,7 @@ struct GeomData {
     std::vector<u32> tris;
     u32 degenerate = 0;
     bool strips = false;
+    f32 bound[4] = {0, 0, 0, 0};
 };
 
 class Parser {
@@ -503,6 +504,8 @@ private:
             if (id) std::memcpy(&g.pos[i * 3], &gd.pos[i * 3], 12);
             else w.point(&gd.pos[i * 3], &g.pos[i * 3]);
         }
+        w.point(gd.bound, g.bound);
+        g.bound[3] = gd.bound[3] * std::sqrt(w.m[0] * w.m[0] + w.m[4] * w.m[4] + w.m[8] * w.m[8]);
         auto xdir = [&](std::vector<f32> &src, std::vector<f32> &dst) {
             if (src.empty()) return;
             dst.resize(nv * 3);
@@ -547,7 +550,7 @@ private:
                 r.bytes(g.bitan.data(), nv * 12);
             }
         }
-        r.skip(16);  // center + radius
+        for (f32 &v : g.bound) v = r.f32_();  // center + radius
         if (r.u8_()) {
             g.col.resize(nv * 4);
             r.bytes(g.col.data(), nv * 16);

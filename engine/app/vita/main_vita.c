@@ -66,6 +66,7 @@
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
 #include "ui/ui.h"
+#include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 #include "world/world.h"
 
@@ -1383,6 +1384,7 @@ int main(void) {
 
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
+        osk_ui_model_tick(&in, dt);
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && osk_gfx_rt_record(); /* T-RT */
         if (!rt_frame) {
@@ -1393,8 +1395,12 @@ int main(void) {
         osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&F->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        if (s_backdrop == 2) osk_gfx_backdrop_draw(0xffffffffu);
-        else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
+        const OskFrameView *mv;
+        OskDrawList *ml;
+        if (s_backdrop == 2) {
+            osk_gfx_backdrop_draw(0xffffffffu);
+            if (osk_ui_model_draws(&mv, &ml)) osk_gfx_submit(mv, ml); /* the item, under the movie */
+        } else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
         if (osk_ui_active() && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;

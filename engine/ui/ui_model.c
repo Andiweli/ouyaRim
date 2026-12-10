@@ -1,0 +1,185 @@
+/* See ui_model.h. */
+#include "ui/ui_model.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "asset/pak.h"
+#include "asset/resource.h"
+#include "core/math.h"
+#include "inventory/inventory.h"
+#include "ui/ui.h"
+#include "ui/ui_data.h"
+#include "ui/ui_swf.h"
+
+/* Skyrim's own settings: fInventory3DItemPos?Wide, fInventory3DItemPosScaleWide, fMagic3DItemPos?Wide, fInventory3DBoundRadiusScale,
+ * fInventory3DItemRotSpeed, and the one light of the item menus (position, colour, radius, dimmer). */
+static const OskUiModelPlace k_item = {{-22, -500, 12}, 1.5f}, k_magic = {{22, -500, 6}, 1.75f};
+#define BOUND_RADIUS 12.5f
+#define TURN_SPEED 3.f
+static const f32 k_light[3] = {100, -350, 100}, k_light_color[3] = {0.98f, 0.95f, 0.83f};
+#define LIGHT_RADIUS 400.f
+#define LIGHT_DIMMER 1.75f
+/* Measured on Skyrim's pictures: the item camera's half height / distance, what its light leaves in the dark, and
+ * the share of the settings' size an item has (a weapon or arrows less). */
+#define CAMERA_TAN (272.f / 3750.f)
+#define AMBIENT 0.2f
+#define SIZE 0.965f
+#define SIZE_WEAPON 0.72f
+
+enum { SLOTS = 5, PARTS = 48 };
+#define PRIORITY 1e5f /* on screen, large */
+
+static struct {
+    struct { u64 key; OskResMesh res; u32 used; } slot[SLOTS]; /* the last few models */
+    u32 clock;
+    u32 form; /* shown; row is its INVM */
+    OskRecInvm row;
+    f32 turn[9], world[12], time;
+    OskFrameView view;
+    OskDrawItem item[PARTS];
+    OskDrawList list;
+} M;
+
+void osk_ui_model_camera(OskFrameView *v) {
+    const f32 n = 50, f = 2000, a = f / (n - f), b = n * f / (n - f), sy = 1.f / CAMERA_TAN, sx = sy * (544.f / 960.f);
+    memset(v, 0, sizeof *v);
+    /* at the origin looking along -y, z up: right is -x */
+    const f32 view[16] = {-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1};
+    const f32 proj[16] = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, a, b, 0, 0, -1, 0};
+    const f32 vp[16] = {-sx, 0, 0, 0, 0, 0, sy, 0, 0, a, 0, b, 0, -1, 0, 0};
+    memcpy(v->view, view, sizeof view);
+    memcpy(v->proj, proj, sizeof proj);
+    memcpy(v->view_proj, vp, sizeof vp);
+    v->fov_y = 2.f * atanf(CAMERA_TAN);
+    v->z_near = n;
+    v->z_far = f;
+    v->interior = 1; /* no sky */
+    v->time_of_day = 12;
+}
+
+static void mul3(f32 o[9], const f32 a[9], const f32 b[9]) {
+    f32 r[9];
+    for (int i = 0; i < 9; i++) r[i] = a[i / 3 * 3] * b[i % 3] + a[i / 3 * 3 + 1] * b[i % 3 + 3] + a[i / 3 * 3 + 2] * b[i % 3 + 6];
+    memcpy(o, r, sizeof r);
+}
+static void turn_about(f32 o[9], int axis, f32 a) {
+    const f32 c = cosf(a), s = sinf(a);
+    const int j = (axis + 1) % 3, k = (axis + 2) % 3;
+    memset(o, 0, 9 * sizeof *o);
+    o[axis * 4] = 1;
+    o[j * 4] = o[k * 4] = c;
+    o[j * 3 + k] = -s;
+    o[k * 3 + j] = s;
+}
+
+void osk_ui_model_matrix(const OskRecInvm *m, const OskUiModelPlace *p, const f32 turn[9], f32 out[12]) {
+    f32 r[9], t[9];
+    turn_about(r, 0, (f32)m->rot[0] * -0.001f);
+    turn_about(t, 1, (f32)m->rot[1] * -0.001f);
+    mul3(r, r, t);
+    turn_about(t, 2, (f32)m->rot[2] * -0.001f);
+    mul3(r, r, t);
+    mul3(r, turn, r);
+    const f32 s = p->scale * (m->zoom > 0 ? m->zoom : 1) * BOUND_RADIUS / (m->sphere[3] > 0.01f ? m->sphere[3] : 1);
+    for (int i = 0; i < 3; i++) {
+        f32 *o = out + i * 4;
+        for (int k = 0; k < 3; k++) o[k] = r[i * 3 + k] * s;
+        o[3] = p->pos[i] - (o[0] * m->sphere[0] + o[1] * m->sphere[1] + o[2] * m->sphere[2]);
+    }
+}
+
+/* The item light, as the one sun of a small scene. */
+static void light(OskFrameView *v, const f32 at[3]) {
+    f32 d[3], len = 0;
+    for (int i = 0; i < 3; i++) d[i] = k_light[i] - at[i], len += d[i] * d[i];
+    len = sqrtf(len);
+    const f32 q = len / LIGHT_RADIUS, power = q < 1 ? (1 - q * q) * LIGHT_DIMMER : 0;
+    for (int i = 0; i < 3; i++) {
+        v->sun_dir[i] = d[i] / len;
+        v->sun_color[i] = k_light_color[i] * power;
+        v->ambient_color[i] = k_light_color[i] * AMBIENT;
+    }
+}
+
+static OskResMesh hold(u64 key) {
+    u32 at = 0;
+    for (u32 i = 0; i < SLOTS; i++) {
+        if (M.slot[i].key == key) {
+            M.slot[i].used = M.clock;
+            return M.slot[i].res;
+        }
+        if (M.slot[i].used < M.slot[at].used) at = i;
+    }
+    if (!osk_assets_find(key, NULL)) return 0;
+    if (M.slot[at].res) osk_res_release(M.slot[at].res);
+    M.slot[at].key = key;
+    M.slot[at].used = M.clock;
+    return M.slot[at].res = osk_res_mesh_acquire(key, PRIORITY);
+}
+static void let_go(void) {
+    for (u32 i = 0; i < SLOTS; i++)
+        if (M.slot[i].res) osk_res_release(M.slot[i].res);
+    memset(M.slot, 0, sizeof M.slot);
+    M.form = 0;
+}
+
+static void push(OskGpuMesh g, const OskResSubmeshInfo *s) {
+    if (M.list.count >= PARTS) return;
+    OskDrawItem *it = &M.list.items[M.list.count++];
+    const int blend = s->pass == OSK_PASS_TRANSLUCENT;
+    memset(it, 0, sizeof *it);
+    it->sort_key = (u64)(s->pass & 0xFu) << OSK_SORT_PASS_SHIFT;
+    if (!blend) it->sort_key |= (u64)(s->shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT | (u64)(s->material_sort & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT;
+    it->mesh = g;
+    it->submesh = s->submesh;
+    it->pass = s->pass;
+    it->world = M.world;
+}
+
+void osk_ui_model_tick(const OskInput *in, f32 dt) {
+    const OskUiScreen s = osk_ui_screen();
+    const int magic = s == OSK_UI_MAGIC;
+    M.list.items = M.item;
+    M.list.count = 0;
+    M.list.capacity = PARTS;
+    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && !magic) {
+        if (M.form || M.slot[0].res) let_go();
+        return;
+    }
+    M.clock++;
+    M.time += dt;
+    const u32 form = osk_ui_swf_item();
+    if (form != M.form) {
+        M.form = form;
+        ui_row("INVM", form, &M.row, sizeof M.row);
+        memset(M.turn, 0, sizeof M.turn);
+        M.turn[0] = M.turn[4] = M.turn[8] = 1;
+    }
+    const OskResMesh res = form && M.row.model_key ? hold(M.row.model_key) : 0;
+    if (!res) return;
+    osk_res_touch(res, PRIORITY);
+    f32 t[9];
+    if (in && in->rx != 0) turn_about(t, 2, in->rx * TURN_SPEED * dt), mul3(M.turn, t, M.turn);
+    if (in && in->ry != 0) turn_about(t, 0, in->ry * -TURN_SPEED * dt), mul3(M.turn, t, M.turn);
+    const OskResSubmeshInfo *subs = NULL;
+    u32 n = 0;
+    const OskGpuMesh g = osk_res_mesh_draw_info(res, &subs, &n, NULL);
+    if (!g) return;
+    OskUiModelPlace p = magic ? k_magic : k_item;
+    OskItemInfo info;
+    p.scale *= SIZE;
+    if (!magic && osk_items_get(form, &info) && (info.kind == OSK_ITEM_WEAPON || info.kind == OSK_ITEM_AMMO)) p.scale *= SIZE_WEAPON;
+    osk_ui_model_camera(&M.view);
+    M.view.time_seconds = M.time;
+    light(&M.view, p.pos);
+    osk_ui_model_matrix(&M.row, &p, M.turn, M.world);
+    for (u32 k = 0; k < n; k++)
+        if (subs[k].submesh >= 32 || !(M.row.hide >> subs[k].submesh & 1)) push(g, &subs[k]);
+}
+
+int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list) {
+    *view = &M.view;
+    *list = &M.list;
+    return M.list.count > 0;
+}

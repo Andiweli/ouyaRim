@@ -3,7 +3,9 @@
 //   osk-uirec --data <Skyrim/Data> [--out ui_records.osk] [--plugins Skyrim.esm,Update.esm] [--lang English]
 //
 // Opens the install READ-ONLY.
+#include "bsa.h"
 #include "esm_reader.h"
+#include "mesh.h"
 #include "records_convert.h"
 #include "strings_table.h"
 
@@ -13,8 +15,10 @@
 #include <osk/records_ui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -89,6 +93,56 @@ struct Table {
     }
 };
 
+/* How a model stands in the menus: its BSInvMarker, and its bound (the shapes' spheres, merged). */
+bool inv_marker(const oska::BsaSet &bsa, const std::string &path, OskRecInvm &x) {
+    std::vector<u8> d;
+    std::string err;
+    oska::NifFile nif;
+    oska::NifParseOptions po;
+    po.skinned = true;
+    if (!bsa.extract(path, d, &err) || !oska::nif_parse(d.data(), d.size(), po, nif, err)) return false;
+    x.zoom = 1.f;
+    for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+        if (nif.blocks.type((s32)b) != "BSInvMarker" || nif.blocks.sizes[b] < 14) continue;
+        const u8 *p = d.data() + nif.blocks.offs[b] + 4; /* after the name */
+        for (int k = 0; k < 3; k++) x.rot[k] = (u16)rd16(p + k * 2);
+        x.zoom = rdf(p + 6);
+        x.marker = 1;
+        break;
+    }
+    for (const oska::NifGeom &g : nif.geoms) {
+        if (g.editor_marker || g.emitter_mesh || g.bound[3] <= 0) continue;
+        const f32 *s = g.bound;
+        f32 *o = x.sphere;
+        const f32 e[3] = {s[0] - o[0], s[1] - o[1], s[2] - o[2]}, dist = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+        if (o[3] <= 0 || dist + o[3] <= s[3]) std::copy(s, s + 4, o);
+        else if (dist + s[3] > o[3]) {
+            const f32 r = 0.5f * (dist + o[3] + s[3]), t = (r - o[3]) / dist;
+            for (int k = 0; k < 3; k++) o[k] += e[k] * t;
+            o[3] = r;
+        }
+    }
+    /* the scabbard: the submeshes whose material only its shapes have */
+    auto scabbard = [](const oska::NifGeom &g) { return g.name.size() > 2 && !strncasecmp(g.name.c_str(), "scb", 3); };
+    if (std::any_of(nif.geoms.begin(), nif.geoms.end(), scabbard)) {
+        oska::MeshOptions mo;
+        mo.lod_levels = 0;
+        oska::MeshResult all, bare;
+        oska::NifFile cut = nif;
+        cut.geoms.erase(std::remove_if(cut.geoms.begin(), cut.geoms.end(), scabbard), cut.geoms.end());
+        if (oska::build_mesh(nif, path, mo, all, err) && oska::build_mesh(cut, path, mo, bare, err)) {
+            const OskMeshHeader *h = (const OskMeshHeader *)all.payload.data(), *c = (const OskMeshHeader *)bare.payload.data();
+            const OskSubmesh *sm = (const OskSubmesh *)(all.payload.data() + h->submesh_offset);
+            const OskMaterial *ma = (const OskMaterial *)(all.payload.data() + h->material_offset);
+            const OskMaterial *mb = (const OskMaterial *)(bare.payload.data() + c->material_offset);
+            for (u32 k = 0; k < h->submesh_count && k < 32; k++)
+                if (std::none_of(mb, mb + c->material_count, [&](const OskMaterial &m) { return !std::memcmp(&m, &ma[sm[k].material], sizeof m); }))
+                    x.hide |= 1u << k;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -137,11 +191,40 @@ int main(int argc, char **argv) {
         return t.list(v, OSK_REC_COND_U32);
     };
 
+    Table invm(tag("INVM"));
+    oska::BsaSet bsa;
+    if (!bsa.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    std::map<std::string, OskRecInvm> models;
+    u32 no_model = 0;
+    auto add_model = [&](u32 key, std::string path) {
+        if (path.empty() || invm.rows.count(key)) return;
+        path = esm::normalize_asset_path(path, "meshes/");
+        auto it = models.find(path);
+        if (it == models.end()) {
+            OskRecInvm x{};
+            if (!inv_marker(bsa, path, x)) no_model++;
+            else x.model_key = osk_path_key(path.c_str()), x.model = str(path);
+            it = models.emplace(path, x).first;
+        }
+        if (it->second.model_key) invm.add(key, it->second);
+    };
+    const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
+                           tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
+
     Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG"));
     RecordData d;
     for (const Record &r : lo.records()) {
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         const u32 t = r.type;
+        const bool item = std::find(std::begin(k_items), std::end(k_items), t) != std::end(k_items);
+        if ((item || t == tag("SPEL") || t == tag("SHOU") || t == tag("MGEF")) && lo.read(r, d)) {
+            if (item) add_model(r.form_id, d.zstring(t == tag("ARMO") ? tag("MOD2") : tag("MODL")));
+            if (const Subrecord *s = d.find(tag("MDOB")); s && s->size >= 4) { /* the STAT a spell is shown by */
+                RecordData m;
+                const Record *b = lo.winner(form(r, rd32(s->data)));
+                if (b && lo.read(*b, m)) add_model(b->form_id, m.zstring(tag("MODL")));
+            }
+        }
         if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG")) continue;
         if (!lo.read(r, d)) continue;
         if (t == tag("MGEF")) {
@@ -246,7 +329,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &invm}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());
@@ -264,6 +347,9 @@ int main(int argc, char **argv) {
     std::memcpy(b.data() + sizeof h, g_pool.data(), g_pool.size());
     w.add(rec::table_key(h.rec_type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:STRU");
     std::printf("STRU %zu bytes\n", g_pool.size());
+    size_t cut = 0;
+    for (auto &m : models) cut += m.second.hide != 0;
+    std::printf("%zu models (%u missing), %zu with the scabbard left out\n", models.size(), (unsigned)no_model, cut);
     if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
     return 0;
 }
