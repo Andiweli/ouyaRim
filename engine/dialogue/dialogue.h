@@ -64,6 +64,8 @@ typedef struct OskDialogueView {
     u32 nchoices;
     const char *choices[OSK_DIALOGUE_MAX_CHOICES];
     u32 choice_topic[OSK_DIALOGUE_MAX_CHOICES];
+    u8 choice_new[OSK_DIALOGUE_MAX_CHOICES]; /* not heard yet */
+    u32 turn;                    /* counts up with every line and every list of choices */
     int selected;
     /* subtitle of a scene line (shown while no conversation is active) */
     const char *subtitle_speaker, *subtitle;
@@ -98,6 +100,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in);
 const OskDialogueView *osk_dialogue_view(void);
 /* Chooses topic i of the current list (same as moving the selection and confirming). */
 int osk_dialogue_choose(u32 index);
+void osk_dialogue_skip(void); /* to the next line */
 void osk_dialogue_stats(OskDialogueStats *out);
 /* T-CHARS3: scene lines started since the last call (heard or not): speaker ref + line seconds. Feeds head tracking. */
 u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap);

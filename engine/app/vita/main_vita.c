@@ -302,6 +302,15 @@ static const char *race_name(u32 form) {
     return r ? osk_cg_str(r->name) : "";
 }
 
+static void talk_choose(u32 i) { osk_dialogue_choose(i); }
+static const OskUiTalk *ui_talk(void) {
+    static OskUiTalk t;
+    const OskDialogueView *v = osk_dialogue_view();
+    t = (OskUiTalk){osk_dialogue_active(), v->speaking, v->speaker_name, v->line, v->turn, v->nchoices, v->choices, v->choice_new,
+                    talk_choose, osk_dialogue_skip, osk_dialogue_leave};
+    return &t;
+}
+
 static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     memset(c, 0, sizeof *c);
     memcpy(c->player_pos, F->player_pos, sizeof c->player_pos);
@@ -317,6 +326,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->quests = osk_quest_app_sys();
     c->skills = osk_app_player_skills(); /* T-SKILLS */
     c->magic = osk_app_ui_magic();
+    c->talk = ui_talk();
     const OskCgLook *look = osk_app_player_look();
     c->player_name = look ? look->name : NULL;
     const OskAppCombatInfo *ci = osk_app_combat_info();
@@ -879,6 +889,7 @@ static void backdrop_tick(int menu) {
 }
 /* Skyrim's own interface movies (engine/ui/ui_swf.h) */
 static int swf_image_up(const SwfImage *im) {
+    osk_gfx_rt_sync(); /* a conversation starts over the running game */
     return im->fmt == 2 ? osk_gfx_ui_image_bc3(im->px, im->w, im->h) : osk_gfx_ui_image(im->px, im->w, im->h, im->fmt == 1, 1);
 }
 static void swf_quad(int image, const SwfQuad *q) { osk_gfx_ui_poly(image, q->x, q->y, q->u0, q->v0, q->u1, q->v1, q->rgba, q->add); }
@@ -1338,6 +1349,7 @@ int main(void) {
             in.pressed = 0; /* menu input never reaches the game */
         }
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
+        if (F) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
         if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
             in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
             in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
@@ -1437,7 +1449,9 @@ int main(void) {
                 osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
             if (!quiet) { /* Q2 (hidden in capture mode): conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
                 const OskDialogueView *dv = osk_dialogue_view();
-                if (dv->active) {
+                if (osk_ui_swf_draw()) {
+                    /* Skyrim's own conversation menu */
+                } else if (dv->active) {
                     int y = 330;
                     osk_gfx_debug_text(16, y, 0xff40e0ffu, "%s", dv->speaker_name);
                     const char *t = dv->line;

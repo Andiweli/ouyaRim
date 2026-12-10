@@ -3,6 +3,7 @@
 #include "ui/ui_swf.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,10 +11,10 @@
 #include "core/log.h"
 #include "core/profile.h"
 #include "platform/file.h"
+#include "platform/thread.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
-#define SLICE (256u * 1024u)
 #define MAX_IMAGES 12
 
 SwfUi ui_swf;
@@ -30,6 +31,7 @@ static const struct {
     {OSK_UI_TITLE, "startmenu", &swf_menu_title},
     {OSK_UI_CONTAINER, "containermenu", &swf_menu_container},
     {OSK_UI_MAGIC, "magicmenu", &swf_menu_magic},
+    {OSK_UI_TALK, "dialoguemenu", &swf_menu_talk},
 };
 
 static struct {
@@ -39,9 +41,12 @@ static struct {
     u8 missing[OSK_ARRAY_COUNT(k_menus)];
     int cur; /* index into k_menus, -1 */
     OskFile f;
+    OskThread *reader; /* the file comes in on a thread of its own: nothing waits for the card */
+    atomic_int read;   /* 0 reading, 1 read, -1 failed */
     int reading;
     u8 *pak;
-    u32 size, at;
+    u32 size;
+    int overlay; /* OSK_UI_TALK while a conversation's movie is wanted */
     int img[MAX_IMAGES];
     u32 nimg, first_glyph_unused;
     u64 t0;
@@ -63,9 +68,27 @@ void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
     L.ready = 1;
 }
 
-static void close_movie(void) {
-    if (L.reading) osk_file_close(&L.f);
+static int reader(void *arg) {
+    (void)arg;
+    u32 at = 0;
+    while (at < L.size) {
+        const u32 n = L.size - at < 64u << 10 ? L.size - at : 64u << 10;
+        if (osk_file_read_at(&L.f, at, L.pak + at, n) != (s64)n) break;
+        at += n;
+    }
+    atomic_store(&L.read, at == L.size ? 1 : -1);
+    return 0;
+}
+static void end_read(void) {
+    if (!L.reading) return;
+    if (L.reader) osk_thread_join(L.reader);
+    L.reader = NULL;
     L.reading = 0;
+    osk_file_close(&L.f);
+}
+
+static void close_movie(void) {
+    end_read();
     if (W.p) {
         SwfStats st = swf_stats(W.p);
         OSK_LOGI("menu: %s closed: %u frames, slowest %.1f ms, heap %u KB, %u script errors", k_menus[L.cur].file, (unsigned)L.frames,
@@ -106,8 +129,10 @@ static int start(int m) {
     L.reading = 1;
     L.t0 = osk_time_us();
     L.size = (u32)osk_file_size(&L.f);
-    L.at = L.frames = L.worst_us = 0;
+    L.frames = L.worst_us = 0;
     L.pak = L.size >= 128 && L.size < (24u << 20) ? malloc(L.size) : NULL;
+    atomic_store(&L.read, 0);
+    if (L.pak && !(L.reader = osk_thread_create("osk_menu_io", reader, NULL, OSK_PRIO_LOW, OSK_CORE_ANY, 0))) reader(NULL);
     return 0;
 }
 
@@ -115,14 +140,10 @@ static int start(int m) {
 static int load(void) {
     if (W.p) return 1;
     if (!L.pak) return -1;
-    if (L.at < L.size) {
-        u32 n = L.size - L.at < SLICE ? L.size - L.at : SLICE;
-        if (osk_file_read_at(&L.f, L.at, L.pak + L.at, n) != (s64)n) return -1;
-        L.at += n;
-        if (L.at < L.size) return 0;
-        osk_file_close(&L.f);
-        L.reading = 0;
-        return 0; /* the pictures and the first frame get the next one */
+    if (L.reading) {
+        if (!atomic_load(&L.read)) return 0;
+        end_read();
+        if (atomic_load(&L.read) < 0) return -1;
     }
     const u32 *h = (const u32 *)(const void *)L.pak;
     if (h[0] != 0x4657534Fu || h[19] != L.size || h[20] < 128 || h[20] > L.size || h[13] > MAX_IMAGES || h[14] + h[13] * 16u > h[20]) return -1;
@@ -189,8 +210,28 @@ int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiCon
     return 1;
 }
 
+/* what is on screen: a menu, else the movie over the game */
+static OskUiScreen on_screen(void) {
+    const OskUiScreen s = osk_ui_screen();
+    return s == OSK_UI_NONE ? (OskUiScreen)L.overlay : s;
+}
 void osk_ui_swf_tick(void) {
-    if (L.cur >= 0 && osk_ui_screen() != k_menus[L.cur].screen) close_movie();
+    if (L.cur >= 0 && on_screen() != k_menus[L.cur].screen) close_movie();
+}
+
+int osk_ui_swf_overlay(OskUiScreen s, int wanted, OskInput *in, const OskUiContext *ctx, f32 dt) {
+    SwfResult r;
+    if (osk_ui_screen() != OSK_UI_NONE || (!wanted && !L.overlay)) return 0;
+    L.overlay = wanted || (L.cur >= 0 && W.p) ? s : OSK_UI_NONE;
+    if (!L.overlay) return 0;
+    if (!ui_swf_update(s, in, in->pressed, ctx, dt, &r)) { /* no movie */
+        L.overlay = OSK_UI_NONE;
+        return 0;
+    }
+    if (r.done && !wanted) L.overlay = OSK_UI_NONE;
+    const u32 used = OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT | OSK_BTN_CROSS | OSK_BTN_CIRCLE;
+    if (wanted && W.p) in->pressed &= ~used;
+    return 1;
 }
 
 static void emit(void *user, const SwfQuad *q) {
@@ -198,7 +239,7 @@ static void emit(void *user, const SwfQuad *q) {
     L.host.poly(q->img >= 0 && (u32)q->img < L.nimg ? L.img[q->img] : 0, q);
 }
 int osk_ui_swf_draw(void) {
-    if (L.cur < 0 || osk_ui_screen() != k_menus[L.cur].screen) return 0;
+    if (L.cur < 0 || on_screen() != k_menus[L.cur].screen) return 0;
     if (W.p) swf_draw(W.p, emit, NULL);
     return 1;
 }

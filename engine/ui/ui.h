@@ -39,6 +39,7 @@ typedef enum OskUiScreen {
     OSK_UI_CONTAINER,  /* I1: container / corpse transfer (osk_ui_open_container) */
     OSK_UI_TWEEN,      /* SELECT tap: four-way Skills / Magic / Items / Map */
     OSK_UI_SKILLS,     /* T-SKILLS: skill levels + progress meters, character level + level progress */
+    OSK_UI_TALK,       /* conversation: over the running game, osk_ui_swf_overlay */
     OSK_UI_MAGIC,      /* spells, shouts, powers, active effects (Skyrim's movie; without it OSK_UI_ACT_MAGIC) */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
@@ -88,6 +89,18 @@ typedef struct OskUiMagic { /* the app's magic (app_magic.c) */
     void (*select)(u32 form, int left); /* into that hand or the voice slot; again = out of it */
 } OskUiMagic;
 
+typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
+    int active, speaking;        /* speaking: `line` is being said; else the choices are up */
+    const char *speaker, *line;
+    u32 turn;                    /* changes with every line and every list */
+    u32 n;
+    const char *const *choices;
+    const u8 *fresh;             /* 1 = not chosen before */
+    void (*choose)(u32 index);
+    void (*skip)(void);
+    void (*leave)(void);
+} OskUiTalk;
+
 typedef struct OskUiContext {
     f32 player_pos[3];
     f32 player_heading;        /* radians, 0 = north (+Y), clockwise */
@@ -101,6 +114,7 @@ typedef struct OskUiContext {
     f32 av[3], av_max[3];      /* player health, magicka, stamina */
     const char *(*race_name)(u32 race_form);
     const OskUiMagic *magic;    /* NULL = none */
+    const OskUiTalk *talk;      /* NULL = none */
     const char *player_name;
     const struct OskPlayerSkills *skills; /* T-SKILLS: engine/game/skills.h (NULL = starting values, empty meters) */
 } OskUiContext;

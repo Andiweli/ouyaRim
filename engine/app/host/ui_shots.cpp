@@ -43,6 +43,20 @@ u32 buttons(const std::string &s) {
             if (w == e.n) b |= e.b;
     return b;
 }
+// "open talk": a made-up conversation
+OskUiTalk g_talk;
+float g_line;
+bool g_talking;
+const char *const g_choices[] = {"What have you got for sale?", "How's business?", "What brings a Breton to Skyrim?", "I have heard rumours of a dragon in the mountains to the south, is there any truth in them?"};
+const u8 g_fresh[] = {1, 1, 0, 1};
+void talk_say(const char *s) { g_talk.speaking = 1, g_talk.line = s, g_talk.turn++, g_line = 3; }
+void talk_list() { g_talk.speaking = 0, g_talk.line = "", g_talk.turn++; }
+void talk_choose(u32 i) { printf("menus: chose %u\n", (unsigned)i); talk_say("Everything's for sale, my friend. Everything. If I had a sister, I'd sell her in a second."); }
+void talk_start() {
+    g_talking = true;
+    g_talk = OskUiTalk{1, 0, "Belethor", "", 0, 4, g_choices, g_fresh, talk_choose, talk_list, [] { g_talk.active = 0; }};
+    talk_say("Do come in, my friend. I am sure there is something here to your taste.");
+}
 }  // namespace
 
 extern "C" int ui_shots_init(const char *script, const char *root) {
@@ -80,7 +94,8 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     memset(&in, 0, sizeof in);
     Step &st = g_step[g_at];
     if (!st.open.empty()) {
-        if (st.base) {
+        if (st.open == "talk") talk_start();
+        else if (st.base) {
             char name[48] = "";
             osk_items_container_info(st.base, name, sizeof name, nullptr);
             osk_ui_open_container(st.ref, st.base, OSK_CONT_KIND_CONTAINER, 0, name, 0);
@@ -92,7 +107,13 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     if ((g_t += dt) >= st.wait) {
         in.pressed = in.buttons = st.press;
     }
-    OskUiEvent ev = osk_ui_update(&in, ctx, dt);
+    OskUiContext c = *ctx;
+    if (g_talking) {
+        if (g_talk.speaking && (g_line -= dt) <= 0) talk_list();
+        c.talk = &g_talk;
+        osk_ui_swf_overlay(OSK_UI_TALK, g_talk.active, &in, &c, dt);
+    }
+    OskUiEvent ev = osk_ui_update(&in, &c, dt);
     if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
     osk_ui_swf_tick();
     if (g_t >= st.wait) {

@@ -2116,7 +2116,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     /* T-HUD2: the original shows the crosshair in both camera modes (the rect HUD keeps first person only) */
     hi.crosshair = CB.no_crosshair ? 0 : osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
     hi.in_combat = CB.pc.in_combat;
-    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || osk_dialogue_active() || app_magic_menu_open();
+    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || app_magic_menu_open();
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
@@ -2182,6 +2182,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         hi.charge[1] = 1.f;
         /* bows / ammo are not equippable yet: no arrow count (hud_demo exercises it) */
         hi.item_info = hi.prompt && !F->door_target && items_prompt_item(&hi.item_weight, &hi.item_value);
+    }
+    if (osk_dialogue_active()) { /* a conversation leaves the compass */
+        hi.crosshair = hi.in_combat = hi.item_info = 0;
+        hi.sneaking = 0;
+        hi.av[0] = hi.av[1] = hi.av[2] = 1.f;
+        hi.prompt = hi.objective = hi.location = hi.enemy_name = NULL;
     }
     if (CB.hud_demo) hud_demo_apply(&hi, dt);
     u64 hud_t0 = osk_time_us();

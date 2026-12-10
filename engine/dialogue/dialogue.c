@@ -332,6 +332,7 @@ static void start_response(void) {
     D.elapsed = 0;
     D.wait = 0;
     if (D.voice) osk_audio_stop(D.voice, 0.05f);
+    D.view.turn++;
     D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key, 0);
     D.voice_seen_playing = 0;
     D.view.voice_playing = D.voice != 0;
@@ -342,6 +343,13 @@ static void start_response(void) {
 /* T-QUEST8: a topic without a line for the player (no FULL, no RNAM prompt) is never a choice: the speaker goes on to it
  * by itself ("invisible continue") or it is what happens when the player walks away. 1000 INFOs of Skyrim.esm link to
  * one; they used to be listed under their editor ids. */
+static u32 s_heard[512]; /* the last INFOs said */
+static u32 s_heard_at;
+static int heard(u32 info) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_heard); i++)
+        if (s_heard[i] == info) return 1;
+    return 0;
+}
 static void build_choices(const u32 *topics, u32 n) {
     D.view.nchoices = 0;
     D.textless = 0;
@@ -357,6 +365,7 @@ static void build_choices(const u32 *topics, u32 n) {
         snprintf(D.choice_text[k], sizeof D.choice_text[k], "%s", p);
         D.view.choices[k] = D.choice_text[k];
         D.view.choice_topic[k] = topics[i];
+        D.view.choice_new[k] = (u8)!heard(info);
     }
     D.view.selected = 0;
     D.st.topics_listed += D.view.nchoices;
@@ -383,6 +392,7 @@ static void enter_choosing(const OskRecInfo *last) {
     D.state = ST_CHOOSING;
     D.view.speaking = 0;
     D.view.line = "";
+    D.view.turn++;
 }
 
 static int say(u32 topic, u32 info) {
@@ -392,6 +402,7 @@ static int say(u32 topic, u32 info) {
         if (dial_key(D.rumors[k]) == topic) { D.rumor_next = (k + 1) % D.nrumor; break; }
     const OskRecInfo *src = in;
     if (!in->responses.count && in->shared) { const OskRecInfo *sh = info_of(in->shared); if (sh) src = sh; }
+    if (!heard(info)) s_heard[s_heard_at++ % OSK_ARRAY_COUNT(s_heard)] = info;
     D.info = info;
     D.topic = topic;
     D.resps = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
@@ -529,6 +540,11 @@ int osk_dialogue_choose(u32 index) {
     u32 info = osk_dialogue_pick_info(topic, D.speaker);
     if (!info) return 0;
     return say(topic, info);
+}
+
+void osk_dialogue_skip(void) {
+    const OskDialogueInput in = {.skip = 1};
+    if (D.state == ST_SAYING) osk_dialogue_update(0, &in);
 }
 
 void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
