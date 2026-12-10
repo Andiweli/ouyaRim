@@ -216,6 +216,7 @@ typedef struct Actor {
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
+    u8 q_still;
     u8 q_once;                /* directive idle clip: one time, over death too */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
@@ -2413,7 +2414,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     f32 px = player[0] - a->pos[0], py = player[1] - a->pos[1];
     f32 pd = sqrtf(px * px + py * py);
     /* (a sleepy NPC heading for bed does not stop to stare at the player) */
-    if (a->mode != MODE_TRAVEL && !a->furn_state && a->proc != OSK_PROC_SLEEP && a->q_dir != 2 && pd < G.cfg.face_player_radius &&
+    if (a->mode != MODE_TRAVEL && !a->furn_state && a->proc != OSK_PROC_SLEEP && !a->q_dir && pd < G.cfg.face_player_radius &&
         fabsf(player[2] - a->pos[2]) < 256.f)
         a->mode = MODE_FACE;
     f32 want_w = 0.f, want_run = 0.f, want_turn = 0.f;
@@ -2422,7 +2423,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     case MODE_IDLE:
         a->timer -= dt;
         if (a->timer <= 0.f) {
-            if (!can_walk || a->home_radius <= 0.f) { a->timer = 5.f; break; }
+            if (!can_walk || a->home_radius <= 0.f || (a->q_dir && a->q_still)) { a->timer = 5.f; break; }
             { /* F5: furniture: sleep / sit / eat packages always look for it, sandboxing actors half of the time */
                 u32 mask = furn_kinds_for(a->proc);
                 int need = a->proc != OSK_PROC_SANDBOX && a->proc != OSK_PROC_IDLE_MARKER;
@@ -2818,6 +2819,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_opt("actors_chars4_static.osk");
         mount_opt("actors_made.osk"); /* people only scripts make (PlaceActorAtMe) */
         mount_opt("actors_made_tex.osk");
+        mount_opt("actors_made_static.osk");
+        mount_opt("actors_made_static_tex.osk");
         mount_if("actors_static.osk", 0);     /* F4: weapons / shields (osk-mesh --list actors_static_needed.txt) */
         mount_if("actors_static_tex.osk", 0); /* F4: their textures (osk-mesh --textures --tex-out) */
         mount_if("navmesh.osk", osk_nav_cell_key(0x3C, osk_rec_grid_key(5, -11))); /* F5: navmeshes + furniture */
@@ -3927,7 +3930,11 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
         a->entry = -1;
         return;
     }
-    if (!a->q_dir) a->q_req[0] = a->q_req[1] = 1e30f;
+    if (!a->q_dir) {
+        a->q_req[0] = a->q_req[1] = 1e30f;
+        if (a->mode == MODE_FACE) a->mode = MODE_IDLE;
+    }
+    a->q_still = d->still;
     a->q_dir = d->kind;
     a->q_speed = d->speed;
     memcpy(a->q_goal, d->goal, sizeof a->q_goal);

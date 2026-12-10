@@ -3379,6 +3379,7 @@ static void qg_directives(f32 dt) {
         OskActorDirective ad;
         memset(&ad, 0, sizeof ad);
         ad.kind = 1;
+        ad.still = d[i].proc != 6 && d[i].proc != 7 && d[i].proc != 9 && d[i].proc != 10; /* wander, sandbox, sleep, eat */
         ad.speed = d[i].speed;
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];

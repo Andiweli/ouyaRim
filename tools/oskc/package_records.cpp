@@ -584,10 +584,27 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         default: return nullptr;  // hand-to-hand, staff (held, no sheath node)
         }
     };
-    for (u32 i = 0; i < ah->count; i++) {
-        const OskRecActorRef &a = arows[i];
-        if (!a.npc || !(a.flags & OSK_ACTOR_F_HAS_LOOK) || !att_done.insert(a.npc).second) continue;
-        u32 cur = a.npc;
+    std::vector<u32> armed;
+    for (u32 i = 0; i < ah->count; i++)
+        if (arows[i].npc && (arows[i].flags & OSK_ACTOR_F_HAS_LOOK)) armed.push_back(arows[i].npc);
+    for (auto &pl : A.payloads) {  // and the people only scripts make
+        if (pl.key != rtab_key(OSK_FOURCC('N', 'P', 'C', 'A'))) continue;
+        const OskRecTableHeader *nh = (const OskRecTableHeader *)pl.bytes.data();
+        const u32 *keys = (const u32 *)(pl.bytes.data() + nh->keys_offset);
+        armed.insert(armed.end(), keys, keys + nh->count);
+    }
+    for (u32 npc : armed) {
+        if (!att_done.insert(npc).second) continue;
+        if (npc == 0x000AA7D6u) {  // Helgen's headsman: his axe comes with his clips (ANIO) in the game
+            const char *axe = "meshes/weapons/executioner/executioneraxe.nif";
+            u64 k = osk_path_key(axe);
+            std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash("AnimObjectR"), 0xBE25Eu};
+            att_t.add(npc, att_t.list(flat, 4));
+            att_meshes.insert(axe);
+            S.attach_npcs++;
+            continue;
+        }
+        u32 cur = npc;
         for (int k = 0; k < 8; k++) {  // TPLT "use inventory" 0x100
             auto it = npcs.find(cur);
             if (it == npcs.end() || !(it->second.tflags & 0x100) || !it->second.tplt || !npcs.count(it->second.tplt)) break;
@@ -601,7 +618,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             for (int depth = 0; depth < 8 && lvli.count(f); depth++) {
                 const auto &v = lvli[f];
                 if (v.empty()) { f = 0; break; }
-                f = v[mix(a.npc + (u32)depth * 977u) % v.size()];
+                f = v[mix(npc + (u32)depth * 977u) % v.size()];
             }
             auto w = weaps.find(f);
             if (w != weaps.end() && !w->second.model.empty() && bone_for(w->second.anim)) { best = f; break; }
@@ -610,7 +627,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         const Weap &w = weaps[best];
         u64 k = osk_path_key(w.model.c_str());
         std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash(bone_for(w.anim)), best};
-        att_t.add(a.npc, att_t.list(flat, 4));
+        att_t.add(npc, att_t.list(flat, 4));
         att_meshes.insert(w.model);
         S.attach_npcs++;
     }
