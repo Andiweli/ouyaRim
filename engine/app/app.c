@@ -2526,6 +2526,7 @@ static void quest_on_read_book(u32 form) {
 }
 /* T-QUEST8: equipped from the inventory: OnObjectEquipped / OnEquipped */
 static void quest_on_equip_item(u32 form) {
+    if (osk_items_kind(form) == OSK_ITEM_WEAPON) app_magic_weapon_taken();
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_item_equipped(qs, 0x14u, form, 0);
 }

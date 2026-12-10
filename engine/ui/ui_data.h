@@ -1,0 +1,27 @@
+/* What the menus read from the records (ui_data.c): names, effect sentences, spells, shouts. Game thread, menus only. */
+#ifndef OSK_UI_DATA_H
+#define OSK_UI_DATA_H
+
+#include <osk/records.h>
+#include <osk/records_magic.h>
+#include <osk/records_ui.h>
+
+#include "game/rec_lookup.h"
+
+typedef struct UiEffect { u32 mgef; f32 mag; u32 area, dur; } UiEffect;
+
+#define UI_NUM_OPEN "<font face='$EverywhereBoldFont' size='20' color='#FFFFFF'>"
+#define UI_NUM_CLOSE "</font>"
+
+/* The tables by record type, opened when first asked for; NULL = not in the data. */
+const OskRecLookup *ui_tab(const char type[5]);
+int ui_row(const char type[5], u32 form, void *out, u32 size);
+void ui_strp(OskRecStr s, char *out, u32 cap); /* records.osk strings */
+void ui_stru(OskRecStr s, char *out, u32 cap); /* ui_records.osk strings */
+
+/* One sentence per effect as the item cards show them (html). Returns the number shown. */
+u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap);
+u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap);
+void ui_mgef_name(u32 mgef, char *out, u32 cap);
+
+#endif

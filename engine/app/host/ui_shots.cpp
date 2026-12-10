@@ -80,7 +80,11 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     memset(&in, 0, sizeof in);
     Step &st = g_step[g_at];
     if (!st.open.empty()) {
-        if (st.base) osk_ui_open_container(st.ref, st.base, OSK_CONT_KIND_CONTAINER, 0, "", 0);
+        if (st.base) {
+            char name[48] = "";
+            osk_items_container_info(st.base, name, sizeof name, nullptr);
+            osk_ui_open_container(st.ref, st.base, OSK_CONT_KIND_CONTAINER, 0, name, 0);
+        }
         else osk_ui_open((OskUiScreen)atoi(st.open.c_str()));
         g_at++;
         return 1;

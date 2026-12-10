@@ -316,6 +316,9 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->playtime_ms = osk_app_playtime_ms();
     c->quests = osk_quest_app_sys();
     c->skills = osk_app_player_skills(); /* T-SKILLS */
+    c->magic = osk_app_ui_magic();
+    const OskCgLook *look = osk_app_player_look();
+    c->player_name = look ? look->name : NULL;
     const OskAppCombatInfo *ci = osk_app_combat_info();
     memcpy(c->av, ci->av, sizeof c->av);
     memcpy(c->av_max, ci->av_max, sizeof c->av_max);
@@ -1299,7 +1302,8 @@ int main(void) {
         } else if (!osk_ui_active()) {
             /* SELECT shortcuts are arbitrated once so releases never leak from another screen. */
             if (shortcut == OSK_MENU_SHORTCUT_MAGIC) {
-                osk_app_magic_menu();
+                osk_ui_open(OSK_UI_MAGIC);
+                osk_app_pause(1);
                 in.pressed &= ~(u32)OSK_BTN_SQUARE;
                 in.buttons &= ~(u32)OSK_BTN_SQUARE;
             } else if (shortcut == OSK_MENU_SHORTCUT_CAMERA) {

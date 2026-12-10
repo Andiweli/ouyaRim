@@ -1,5 +1,6 @@
 /* App glue for engine/magic (Agent M1). See app_magic.h. */
 #include "app/app_magic.h"
+#include "app/app.h"
 
 #include <osk/records.h>
 #include <math.h>
@@ -17,6 +18,7 @@
 #include "game/rec_lookup.h"
 #include "app/app_skills.h"
 #include "magic/magic_data.h"
+#include "ui/ui.h"
 #include <osk/records_magic.h>
 #include "magic/magic_fx.h"
 #include "platform/file.h"
@@ -56,6 +58,10 @@ static struct {
     u32 shout_woops[MAX_SHOUTS][3];
     int cur_shout;           /* index into shouts of the voice slot, -1 none */
     int have_shout;          /* any shout loaded */
+    u32 powers[4], power_n;  /* SPEL forms: the race's */
+    u32 abilities[8], ability_n;
+    OskMagicShout power;     /* the one in the voice slot: a shout of one word, ready again after a day */
+    f32 other_cooldown;      /* of shouts while a power is in the slot, and the other way round */
     u32 shouts_seen;         /* OskMagic.shouts already reported to on_shout */
     u32 (*on_shout)(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap);
     int equipped[OSK_MAGIC_HANDS]; /* index into spells, -1 = weapon / shield */
@@ -269,14 +275,36 @@ static u32 shout_menu_n(void) {
     for (int i = 0; i < MAX_SHOUTS; i++) n += (u32)shout_listed(i);
     return n;
 }
+static int power_on(void) { return M.m.shout == &M.power; }
 /* the shout into the voice slot with the words the player has unlocked */
 static void shout_equip_i(int i, int event) {
     if (i < 0 || i >= MAX_SHOUTS || !M.shout_ok[i]) return;
+    if (power_on()) {
+        f32 c = M.m.shout_cooldown;
+        M.m.shout_cooldown = M.other_cooldown;
+        M.other_cooldown = c;
+    }
     M.cur_shout = i;
     M.shout_words_n = shout_words_now();
     osk_magic_set_shout(&M.m, &M.shouts[i], M.shout_words_n);
     if (event && M.on_equip_shout) M.on_equip_shout(M.shouts[i].form_id);
     if (event) OSK_LOGI("magic: voice slot = %s (%u words)", M.shouts[i].name, M.shout_words_n);
+}
+static void power_equip(u32 form) {
+    memset(&M.power, 0, sizeof M.power);
+    if (!osk_magic_load_spell(&M.data, form, &M.power.spells[0])) return;
+    if (!power_on()) {
+        f32 c = M.m.shout_cooldown;
+        M.m.shout_cooldown = M.other_cooldown;
+        M.other_cooldown = c;
+    }
+    M.power.form_id = form;
+    memcpy(M.power.name, M.power.spells[0].name, sizeof M.power.name);
+    M.power.word_count = 1;
+    M.power.recovery[0] = M.power.recovery[1] = M.power.recovery[2] = 86400.f / 20.f; /* once a day at the usual time scale */
+    M.cur_shout = -1;
+    M.shout_words_n = 1;
+    osk_magic_set_shout(&M.m, &M.power, 1);
 }
 static void shout_equip(int event) { shout_equip_i(M.cur_shout >= 0 ? M.cur_shout : 0, event); }
 static void h_skill(void *user, s16 skill_av, f32 base_xp) {
@@ -412,6 +440,12 @@ void app_magic_init(const AppMagicInit *in) {
         u32 forms[12];
         u32 k = osk_rec_lookup_list(&M.race, r.spells, 1, forms, 12);
         osk_magic_resist_from_spells(&M.data, forms, k, M.player_res);
+        for (u32 i = 0; i < k; i++) {
+            OskRecSpel sp;
+            if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp)) continue;
+            if ((sp.type == OSK_SPEL_POWER || sp.type == OSK_SPEL_LESSER_POWER) && M.power_n < 4) M.powers[M.power_n++] = forms[i];
+            if (sp.type == OSK_SPEL_ABILITY && M.ability_n < 8) M.abilities[M.ability_n++] = forms[i];
+        }
     }
     OskMagicFxConfig fc;
     osk_magic_fx_default_config(&fc);
@@ -465,6 +499,53 @@ void app_magic_menu_toggle(void) {
     OSK_LOGI("magic: menu %s", M.menu ? "open" : "closed");
 }
 int app_magic_menu_open(void) { return M.menu; }
+
+static u32 spell_list(OskUiSpell *out, u32 cap) {
+    u32 n = 0;
+    if (!M.ok) return 0;
+#define ADD(...) do { if (n < cap) out[n++] = (OskUiSpell){__VA_ARGS__}; } while (0)
+    for (u32 i = 0; i < M.spell_n; i++) {
+        const int l = M.equipped[0] == (int)i, r = M.equipped[1] == (int)i;
+        ADD(.form = M.spells[i].form_id, .kind = OSK_UI_SPELL, .equip = (u8)(l && r ? 4 : l ? 2 : r ? 3 : 0),
+            .cost = osk_magic_skill_cost(M.spells[i].base_cost, school_skill(M.spells[i].skill), &M.m.gmst));
+    }
+    for (u32 i = 0; i < M.power_n; i++) ADD(.form = M.powers[i], .kind = OSK_UI_POWER, .equip = power_on() && M.power.form_id == M.powers[i]);
+    for (int i = 0; i < MAX_SHOUTS; i++) {
+        if (!shout_listed(i)) continue;
+        const int w = shout_words_of(i);
+        ADD(.form = M.shouts[i].form_id, .kind = OSK_UI_SHOUT, .equip = M.m.shout == &M.shouts[i], .words = (u8)(w < 0 ? 3 : w));
+    }
+    for (u32 i = 0; i < M.ability_n; i++) ADD(.form = M.abilities[i], .kind = OSK_UI_ACTIVE);
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++)
+        if (M.m.active[i].remaining > 0.f && !M.m.active[i].target) ADD(.form = M.m.active[i].spell, .kind = OSK_UI_ACTIVE, .left = M.m.active[i].remaining);
+#undef ADD
+    return n;
+}
+
+static void spell_select(u32 form, int left) {
+    if (!M.ok) return;
+    for (int i = 0; i < MAX_SHOUTS; i++)
+        if (M.shout_ok[i] && M.shouts[i].form_id == form) {
+            shout_equip_i(i, 1);
+            return;
+        }
+    for (u32 i = 0; i < M.power_n; i++)
+        if (M.powers[i] == form) {
+            power_equip(form);
+            return;
+        }
+    const int i = spell_index(form), hand = left ? 0 : 1;
+    if (i >= 0) equip(hand, M.equipped[hand] == i ? -1 : i);
+}
+
+const OskUiMagic *osk_app_ui_magic(void) {
+    static const OskUiMagic m = {spell_list, spell_select};
+    return &m;
+}
+
+void app_magic_weapon_taken(void) {
+    if (M.ok && M.equipped[1] >= 0) equip(1, -1);
+}
 
 static void menu_input(const OskInput *in) {
     u32 n = menu_count(), p = in->pressed;
@@ -806,7 +887,11 @@ void app_magic_load(const OskSaveImage *img) {
     { /* T-QUEST5: the words come from the quest state (resynced); T-QUEST6: any of the app's shouts */
         int si = -1;
         for (int i = 0; i < MAX_SHOUTS; i++) if (M.shout_ok[i] && s.shout == M.shouts[i].form_id) si = i;
+        u32 pw = 0;
+        for (u32 i = 0; i < M.power_n; i++)
+            if (s.shout && s.shout == M.powers[i]) pw = s.shout;
         if (si >= 0) shout_equip_i(si, 0);
+        else if (pw) power_equip(pw);
         else { M.cur_shout = -1; osk_magic_set_shout(&M.m, NULL, 0); }
     }
     int li = s.light_spell ? spell_index(s.light_spell) : -1;

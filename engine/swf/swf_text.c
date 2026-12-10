@@ -549,7 +549,21 @@ NATIVE(t_getformat) {
     Text *t = self_text(self);
     if (!t) return V_undef();
     const Run *r = argc && argv[0].t == SWF_NUM ? run_at(t, (u32)swfi_int(p, argv[0])) : t->nrun ? &t->run[0] : NULL;
-    return fmt_obj(p, r ? &r->f : &t->def);
+    Val v = fmt_obj(p, r ? &r->f : &t->def);
+    if (!argc) /* what differs along the text is null */
+        for (u32 i = 1; i < t->nrun; i++) {
+            const Fmt *a = &t->run[0].f, *b = &t->run[i].f;
+            if (!t->run[i].len) continue;
+#define MIXED(field, name) if (a->field != b->field) swfi_put(p, v.o, p->a.name, (Val){.t = SWF_NULL}, 0)
+            MIXED(font, font);
+            MIXED(size, size);
+            MIXED(rgb, color);
+            MIXED(align, align);
+            MIXED(leading, leading);
+            MIXED(spacing, letterSpacing);
+#undef MIXED
+        }
+    return v;
 }
 NATIVE(t_getnewformat) { UNUSED; Text *t = self_text(self); return t ? fmt_obj(p, &t->def) : V_undef(); }
 NATIVE(t_setformat) {

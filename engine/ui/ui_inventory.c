@@ -41,7 +41,7 @@ static struct {
     /* container screen */
     u32 ref, base, kind;
     int owned;
-    char name[48];
+    char name[48], title[48];
     OskInventory *cont;
     List cl, pl;         /* container column, player column */
     int col;             /* 0 container, 1 player */
@@ -120,6 +120,7 @@ int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *na
     if (!c) return 0;
     I.cont = c;
     I.ref = ref, I.base = base, I.kind = kind, I.owned = owned;
+    snprintf(I.title, sizeof I.title, "%s", name && name[0] ? name : kind == OSK_CONT_KIND_CORPSE ? "Corpse" : "Container");
     osk_ui_sanitize(I.name, sizeof I.name, name && name[0] ? name : kind == OSK_CONT_KIND_CORPSE ? "CORPSE" : "CONTAINER");
     list_reset(&I.cl, c, OSK_ICAT_ALL);
     list_reset(&I.pl, osk_inv_player(), OSK_ICAT_ALL);
@@ -235,7 +236,7 @@ static void take_all(void) {
 
 /* the container screen as a movie (ui_swf_menus.c) */
 OskInventory *ui_inv_container(const char **name) {
-    if (name) *name = I.name;
+    if (name) *name = I.title;
     return I.cont;
 }
 s32 ui_inv_move(int take, u32 idx, s32 count) {

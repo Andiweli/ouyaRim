@@ -39,6 +39,7 @@ typedef enum OskUiScreen {
     OSK_UI_CONTAINER,  /* I1: container / corpse transfer (osk_ui_open_container) */
     OSK_UI_TWEEN,      /* SELECT tap: four-way Skills / Magic / Items / Map */
     OSK_UI_SKILLS,     /* T-SKILLS: skill levels + progress meters, character level + level progress */
+    OSK_UI_MAGIC,      /* spells, shouts, powers, active effects (Skyrim's movie; without it OSK_UI_ACT_MAGIC) */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -73,6 +74,20 @@ typedef struct OskUiSettings {
     f32 hud_opacity, master_volume, effects_volume, voice_volume; /* 0..1 */
 } OskUiSettings;
 
+enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
+typedef struct OskUiSpell {
+    u32 form;          /* SPEL or SHOU; an active effect: the SPEL it comes from */
+    u8 kind;           /* OSK_UI_SPELL.. */
+    u8 equip;          /* 0 no, 1 equipped (shout, power), 2 left hand, 3 right hand, 4 both */
+    u8 words;          /* a shout's words the player can use */
+    f32 cost;          /* at the player's skill */
+    f32 left;          /* active effect: seconds left, 0 = lasting */
+} OskUiSpell;
+typedef struct OskUiMagic { /* the app's magic (app_magic.c) */
+    u32 (*list)(OskUiSpell *out, u32 cap);
+    void (*select)(u32 form, int left); /* into that hand or the voice slot; again = out of it */
+} OskUiMagic;
+
 typedef struct OskUiContext {
     f32 player_pos[3];
     f32 player_heading;        /* radians, 0 = north (+Y), clockwise */
@@ -85,6 +100,8 @@ typedef struct OskUiContext {
     int io_busy;               /* a save/load is in flight */
     f32 av[3], av_max[3];      /* player health, magicka, stamina */
     const char *(*race_name)(u32 race_form);
+    const OskUiMagic *magic;    /* NULL = none */
+    const char *player_name;
     const struct OskPlayerSkills *skills; /* T-SKILLS: engine/game/skills.h (NULL = starting values, empty meters) */
 } OskUiContext;
 

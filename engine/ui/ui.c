@@ -287,6 +287,11 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         }
         return ev;
     }
+    if (U.screen == OSK_UI_MAGIC) { /* no movie */
+        U.screen = OSK_UI_NONE;
+        ev.action = OSK_UI_ACT_MAGIC;
+        return ev;
+    }
     if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) { /* I1 (ui_inventory.c) */
         int start = (pressed & OSK_BTN_START) != 0;
         if (start || ui_inv_update(U.screen, pressed, dt)) {
@@ -312,7 +317,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         else if (pressed & OSK_BTN_DOWN) m->sel = 4;
         if (ok) {
             if (m->sel == 1) enter(OSK_UI_SKILLS);
-            else if (m->sel == 2) { U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_MAGIC; }
+            else if (m->sel == 2) enter(OSK_UI_MAGIC);
             else if (m->sel == 3) { ui_inv_enter(OSK_UI_INVENTORY); ui_enter_screen(OSK_UI_INVENTORY, OSK_UI_TWEEN); }
             else if (m->sel == 4) enter(OSK_UI_MAP);
         }

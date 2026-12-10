@@ -76,6 +76,7 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
 /* SELECT + SQUARE (main_vita; SELECT alone held = I1 inventory): toggles the magic menu. */
 void app_magic_menu_toggle(void);
 int app_magic_menu_open(void);
+void app_magic_weapon_taken(void); /* a weapon came into the hand: the spell there goes */
 /* Simulation + visuals + magic point lights (merged into view->point_lights, max 4). */
 void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws);
 /* Equipped spell names, shout cooldown, menu (appended to the G1 HUD list). */

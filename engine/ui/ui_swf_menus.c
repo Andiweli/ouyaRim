@@ -7,6 +7,7 @@
 
 #include "game/skills.h"
 #include "inventory/inventory.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
@@ -53,22 +54,10 @@ static f32 shown_armor(const OskItemInfo *it) {
 }
 static double tenth(f32 v) { return floor((double)v * 10.0 + 0.5) / 10.0; }
 
-static void effects_text(const OskItemInfo *it, char *out, size_t cap) {
-    static const char *const av[] = {"Health", "Magicka", "Stamina"};
-    size_t n = 0;
-    out[0] = 0;
-    for (u32 i = 0; i < it->effect_count && i < 3; i++) {
-        int a = osk_item_effect_av(it->effects[i].mgef);
-        if (a < 0) continue;
-#define NUM "<font face='$EverywhereBoldFont' size='20' color='#FFFFFF'>%d</font>"
-        if (it->effects[i].duration)
-            n += (size_t)snprintf(out + n, cap - n, "%sRestores " NUM " points of %s per second for " NUM " seconds.", n ? " " : "",
-                                  (int)it->effects[i].magnitude, av[a], (int)it->effects[i].duration);
-        else
-            n += (size_t)snprintf(out + n, cap - n, "%sRestore " NUM " points of %s.", n ? " " : "", (int)it->effects[i].magnitude, av[a]);
-#undef NUM
-        if (n >= cap) return;
-    }
+static void effects_text(const OskItemInfo *it, char *out, u32 cap) {
+    UiEffect e[3];
+    for (u32 i = 0; i < it->effect_count && i < 3; i++) e[i] = (UiEffect){it->effects[i].mgef, it->effects[i].magnitude, 0, it->effects[i].duration};
+    ui_effects_text(e, it->effect_count < 3 ? it->effect_count : 3, out, cap);
 }
 
 static f32 worn_armor(u32 biped) { /* rating of what wearing this would replace */
@@ -114,13 +103,17 @@ static SwfVal item_info(const OskInvStack *s) {
     } else if (it.kind == OSK_ITEM_POTION || it.kind == OSK_ITEM_FOOD) {
         int a = it.effect_count ? osk_item_effect_av(it.effects[0].mgef) : -1;
         if (a >= 0) swfm_setn(o, "potionType", a);
+    } else if (it.kind == OSK_ITEM_INGREDIENT) {
+        swfm_setn(o, "numItemEffects", 4); /* none found out yet */
+        static const char *const k[] = {"itemEffect0", "itemEffect1", "itemEffect2", "itemEffect3"};
+        for (int i = 0; i < 4; i++) swfm_sets(o, k[i], "");
     } else if (it.kind == OSK_ITEM_BOOK) {
         swfm_sets(o, "description", "");
     }
     return o;
 }
 
-static void player_info(void) {
+void ui_swf_player_info(void) {
     const OskInventory *inv = osk_inv_player();
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
@@ -143,7 +136,7 @@ static void player_info(void) {
     swfm_setn(o, "maxEncumbrance", 300);
     swfm_setn(o, "armor", armor);
     swfm_setn(o, "damage", damage);
-    swfm_sets(o, "dragonSoulText", "");
+    swfm_sets(o, "dragonSoulText", "0 Dragon Souls");
     swf_delegate(W.p, "UpdatePlayerInfo", 1, &o);
 }
 
@@ -224,18 +217,18 @@ static void fill_list(void) {
     }
     swf_set(W.p, swf_path(W.p, ITEMS), "entryList", a);
     swf_delegate(W.p, "InvalidateListData", 0, NULL);
-    player_info();
+    ui_swf_player_info();
 }
 
 /* Opens the two lists: categories (the container's, a divider, the player's) and the items. */
 typedef struct Cat { const char *name; u32 flag; int keep; } Cat;
-static u32 add_cats(SwfVal *a, const char *all, int favorites, u32 shift) {
+static u32 add_cats(SwfVal *a, const char *all, int favorites, u32 shift, u32 max) {
     const Cat cat[] = {
         {"FAVORITES", F_FAV, 0}, {all, 1023 & ~F_FAV, 1}, {"WEAPONS", F_WEAPON, 0}, {"APPAREL", F_APPAREL, 0}, {"POTIONS", F_POTION, 0},
         {"SCROLLS", F_SCROLL, 0}, {"FOOD", F_FOOD, 0}, {"INGREDIENTS", F_INGR, 0}, {"BOOKS", F_BOOK, 0}, {"KEYS", F_KEY, 0}, {"MISC", F_MISC, 0},
     };
     u32 n = 0;
-    for (u32 i = favorites ? 0 : 1; i < OSK_ARRAY_COUNT(cat); i++) {
+    for (u32 i = favorites ? 0 : 1; i < OSK_ARRAY_COUNT(cat) && n < max * 3; i++) {
         a[n++] = swfm_str(cat[i].name);
         a[n++] = swf_num((double)(cat[i].flag << shift));
         a[n++] = swf_bool(cat[i].keep);
@@ -253,13 +246,15 @@ static void open_lists(OskInventory *cont) {
     swfm_call("Menu_mc.InventoryLists_mc.ItemsListHolder.ListBackground.gotoAndStop", 1, &mouse);
     SwfVal a[72];
     u32 n = 0;
+    const char *from = "", *me = W.ctx->player_name && W.ctx->player_name[0] ? W.ctx->player_name : "Prisoner";
     if (cont) {
-        n = add_cats(a, "ALL", 0, 0);
+        ui_inv_container(&from);
+        n = add_cats(a, from, 0, 0, 1);
         a[n++] = swfm_str("");
         a[n++] = swf_num(0);
         a[n++] = swf_bool(1);
     }
-    n += add_cats(a + n, "ALL", !cont, cont ? PLAYER_SHIFT : 0);
+    n += add_cats(a + n, cont ? me : "ALL", !cont, cont ? PLAYER_SHIFT : 0, 99);
     swf_delegate(W.p, "SetCategoriesList", (int)n, a);
     fill_list();
 }
@@ -272,6 +267,16 @@ static void inv_open(void) {
         for (int i = 0; i < V.nsaved; i++) s[i] = swf_num(V.saved[i]);
         swf_delegate(W.p, "RestoreIndices", V.nsaved, s);
     }
+}
+int ui_swf_numbers(SwfVal a, double *out, int cap) { /* an array's numbers */
+    const double len = swf_tonum(W.p, swf_get(W.p, a, "length"));
+    int n = 0;
+    for (; n < cap && n < (int)len; n++) {
+        char k[8];
+        snprintf(k, sizeof k, "%d", n);
+        out[n] = swf_tonum(W.p, swf_get(W.p, a, k));
+    }
+    return n;
 }
 static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) { /* what every item menu asks */
     const OskInvStack *s = stack_of(selected());
@@ -298,16 +303,10 @@ static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
     } else if (!strcmp(n, "CloseMenu")) {
         swfm_go(V.to_tween ? OSK_UI_TWEEN : OSK_UI_NONE);
     } else if (!strcmp(n, "SaveIndices") && argc) {
-        V.nsaved = 0;
-        double len = swf_tonum(W.p, swf_get(W.p, argv[0], "length"));
-        for (int i = 0; i < 16 && i < (int)len; i++) {
-            char k[8];
-            snprintf(k, sizeof k, "%d", i);
-            V.saved[V.nsaved++] = swf_tonum(W.p, swf_get(W.p, argv[0], k));
-        }
+        V.nsaved = ui_swf_numbers(argv[0], V.saved, 16);
     }
 }
-static void hands(u32 pressed) { /* L / R: left or right hand */
+void ui_swf_hands(u32 pressed) { /* L / R: left or right hand */
     if (pressed & (OSK_BTN_L | OSK_BTN_R)) {
         SwfVal slot = swf_num(pressed & OSK_BTN_L ? 1 : 0);
         swf_delegate(W.p, "AttemptEquip", 1, &slot);
@@ -318,7 +317,7 @@ static int inv_buttons(u32 pressed) {
         swfm_go(OSK_UI_NONE);
         return 1;
     }
-    hands(pressed);
+    ui_swf_hands(pressed);
     if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "DropItem", 0, NULL);
     return 0;
 }
@@ -329,7 +328,10 @@ static void inv_tick(f32 dt) {
 const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick};
 
 /* ---- containers ---- */
-static void cont_open(void) { open_lists(ui_inv_container(NULL)); }
+static void cont_open(void) {
+    open_lists(ui_inv_container(NULL));
+    swfm_call("Menu_mc.ShowItemsList", 0, NULL);
+}
 static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
     if (item_request(n, id, argc, argv)) return;
     const int sel = selected();
@@ -358,7 +360,7 @@ static int cont_buttons(u32 pressed) {
         swfm_go(OSK_UI_NONE);
         return 1;
     }
-    hands(pressed);
+    ui_swf_hands(pressed);
     if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "XButtonPress", 0, NULL);
     return 0;
 }
@@ -387,8 +389,7 @@ static void tween_request(const char *n, SwfVal id, int argc, const SwfVal *argv
         switch ((int)swf_tonum(W.p, argv[0])) {
         case 1: swfm_go(OSK_UI_SKILLS); break;
         case 2:
-            swfm_go(OSK_UI_NONE);
-            if (W.out) W.out->ev.action = OSK_UI_ACT_MAGIC;
+            swfm_go(OSK_UI_MAGIC);
             break;
         case 3: swfm_go(OSK_UI_INVENTORY); break;
         case 4: swfm_go(OSK_UI_MAP); break;

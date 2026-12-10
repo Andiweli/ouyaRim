@@ -190,6 +190,8 @@ const OskAppCombatInfo *osk_app_combat_info(void);
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
+struct OskUiMagic;
+const struct OskUiMagic *osk_app_ui_magic(void); /* ui.h: what the player can cast or is under, and choosing it */
 
 /* ---- items (I1, engine/inventory) ---- */
 /* Container / corpse transfer requested with CROSS. Returns 1 once per request; the glue opens the transfer screen

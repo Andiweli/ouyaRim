@@ -32,7 +32,7 @@ extern SwfUi ui_swf;
 /* 1 = the screen is a movie and took the frame's input. */
 int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out);
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
@@ -42,6 +42,11 @@ void swfm_setb(SwfVal o, const char *k, int b);
 double swfm_getn(const char *path);
 void swfm_go(OskUiScreen to);
 void swfm_date(char *out, size_t n, f32 hour, u32 day);
+
+/* ui_swf_menus.c, for every menu with item lists */
+void ui_swf_player_info(void);   /* the bottom bar */
+void ui_swf_hands(u32 pressed);  /* L / R = into the left or right hand */
+int ui_swf_numbers(SwfVal array, double *out, int cap);
 
 /* ui_swf_journal.c: save lists (the title screen has one too) */
 u32 ui_swf_save_list(SwfVal list, int *slots);
