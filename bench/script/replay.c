@@ -2422,10 +2422,11 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
                                      wl ? (unsigned)wl->location : 0u, lc ? (unsigned)lc->parent : 0u, lc ? (unsigned)lc->marker : 0u,
                                      mk ? (double)mk->pos[0] : 0., mk ? (double)mk->pos[1] : 0., mk ? (double)mk->pos[2] : 0.,
                                      mk ? (unsigned)mk->world : 0u, mk ? (unsigned)mk->cell : 0u);
-                OSK_LOGI("WATCH %08x f %u tracked %d pkg %08x proc %u done %d at (%.0f %.0f %.0f) w %08x c %08x | bot (%.0f %.0f)",
+                OSK_LOGI("WATCH %08x f %u tracked %d pkg %08x proc %u done %d at (%.0f %.0f %.0f) w %08x c %08x | bot (%.0f %.0f) dead %d disabled %d flags %08x",
                          (unsigned)watch, (unsigned)f, tr, tr ? (unsigned)wd.package : 0u, tr ? (unsigned)wd.proc : 0u,
                          tr ? wd.done : -1, (double)wp[0], (double)wp[1], (double)wp[2], (unsigned)ww, (unsigned)wc,
-                         (double)g_bot.pos[0], (double)g_bot.pos[1]);
+                         (double)g_bot.pos[0], (double)g_bot.pos[1], osk_q_ref_dead(qs, watch), osk_quest_ref_disabled(qs, watch),
+                         osk_q_ref(qs, watch, 0) ? (unsigned)osk_q_ref(qs, watch, 0)->flags : 0u);
             }
         }
         if (osk_dialogue_active()) {

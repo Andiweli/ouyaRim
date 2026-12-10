@@ -24,6 +24,7 @@
 #define AI_EVAL_PERIOD 0.5f
 #define AI_EVALS_PER_UPDATE 16
 #define AI_SCAN_PERIOD 1.0f
+#define SCAN_NEAR 8192.f /* T-QUEST8: actors this near to the player get their package slot first */
 #define TRIG_PERIOD 0.1f
 #define ANIM_DELAY 2.0f        /* PlayIdle -> registered animation event */
 #define ANIM_FALLBACK 6.0f     /* registered event with no animation call seen: delivered after this (emulated) */
@@ -1057,6 +1058,9 @@ static void scan(OskQuestSys *qs) {
             while (k && qs->qrows[order[k - 1]].priority < qs->qrows[qi].priority) { order[k] = order[k - 1]; k--; }
             order[k] = qi;
         }
+        /* T-QUEST8: late in the game more actors have packages than there are slots: those where the player is first, the
+         * rest by quest priority (Mercer, who should speak to the player, found no slot in TG08B) */
+        u32 late[OSK_Q_AI_MAX], nlate = 0;
         for (u32 o = 0; o < n && nwant < OSK_Q_AI_MAX; o++) {
             u32 qi = order[o];
             const OskRecList *l = (const OskRecList *)osk_rec_find(qs->t.qapk, qs->qkeys[qi]);
@@ -1068,9 +1072,14 @@ static void scan(OskQuestSys *qs) {
                 u32 f = osk_quest_alias_ref(qs, qs->qkeys[qi], e[2 * j]);
                 if (!f || (f == OSK_PLAYER_REF && !qs->player_ai_driven)) continue;
                 if (!is_actor(qs, f) || ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) continue;
-                if (!want_add(want, &nwant, f)) break;
+                Spot sp;
+                const int near_player = f == OSK_PLAYER_REF || (ref_spot(qs, f, &sp) && same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) &&
+                                                         dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
+                if (near_player) { if (!want_add(want, &nwant, f)) break; }
+                else want_add(late, &nlate, f);
             }
         }
+        for (u32 k = 0; k < nlate; k++) if (!want_add(want, &nwant, late[k])) break;
     }
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         AiActor *a = &qs->ai[i];
