@@ -79,6 +79,7 @@ enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2 };
 typedef struct SceneRun {
     u32 scene;              /* 0 = free */
     s32 phase;              /* current phase index */
+    f32 settle;        /* a phase-end fragment is running: the next phase is looked at when it has had its say */
     f32 phase_time;
     u8 phase_started;
     u8 pad[3];

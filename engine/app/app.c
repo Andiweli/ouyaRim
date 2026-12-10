@@ -5875,7 +5875,7 @@ static void bot_frame(f32 dt) {
         }
         const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
         const f32 away = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
-        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
+        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 300 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
             const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
             f32 near = 1e9f;
             for (u32 i = 0; i < 2; i++) {

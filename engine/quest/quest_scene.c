@@ -205,6 +205,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         if (r->phase >= (s32)s->phases.count) { finish_scene(qs, r); return; }
         const OskRecScenePhase *p = &ph[r->phase];
         if (!r->phase_started) {
+            if (r->settle > 0.f) { r->settle -= dt; return; }
             if (!osk_quest_cond_eval(qs, p->start, &ctx)) { if (g_trace) OSK_LOGI("TRACE scene %08X phase %d skipped", r->scene, r->phase); r->phase++; continue; } /* skipped */
             if (g_trace) OSK_LOGI("TRACE scene %08X phase %d enter (t)", r->scene, r->phase);
             enter_phase(qs, r, s);
@@ -263,8 +264,10 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         if (!done) return;
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
             if (r->act[i] == SA_RUNNING && a[i].end_phase <= (u32)r->phase) finish_action(qs, r, s, i, &a[i]);
-        if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, r->scene, OSK_SCR_FK_PHASE_END, (u16)r->phase);
+        const u32 stack = qs->bind ? osk_script_run_fragment(qs->vm, qs->bind, r->scene, OSK_SCR_FK_PHASE_END, (u16)r->phase) : 0;
         if (!r->scene) return; /* the fragment stopped the scene */
+        /* (MQ101: "the key is Ralof's" is set at the end of one phase, and the next two go by it) */
+        r->settle = !stack ? 0.f : stack == OSK_SCRIPT_STACK_DEFERRED ? 0.6f : 0.1f;
         r->phase++;
         r->phase_started = 0;
     }
