@@ -1865,6 +1865,13 @@ named new field/flag rather than changing existing layouts.
     vita_auto.sh accepts this self-ending trigger with --no-routes --no-matrix.
 
 ## Frame pacing and drawing thread (2026-12-10)
+- **4th core (T-CORE3, automatic; `core3.txt` "0" = off, "2" = the same work on core 2).** `osk_core3_probe()` starts a test
+  thread with core 3's affinity; without a plugin the kernel refuses it and everything runs as before. When it works and
+  `occmesh.osk` is in the data root, `osk_world_set_occ_async(OSK_CORE_3)` runs the occ_neon test there
+  (`world/occ_async.h`): each `osk_world_build_draws` copies its drawable refs and distant blocks, the thread tests them at
+  the lowest user priority, and the next build skips what it found hidden. The game thread never waits. An answer holds
+  while the camera is within 32 units of where the test looked from (one predicted step ahead) and 6 builds; objects that
+  reached past the screen edge count as hidden only while the camera does not turn. Exteriors only. Log: `T-CORE3`.
 - **Render thread (T-RT, default on; `render_thread.txt` "0" = off).** `osk_gfx_rt_kick(view, list)` draws the list on core 1
   while the game builds the next frame. The list lives in frame memory (valid for one more `osk_frame_next`). Anything a draw
   item points to (`world`, `bones`, `lod_cut`, `particles`) must stay unchanged until the *next* kick: use `osk_frame_alloc`,
