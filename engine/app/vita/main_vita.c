@@ -1475,16 +1475,16 @@ int main(void) {
         osk_gfx_set_sky_clouds(seen->sky_clouds, seen->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&seen->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        const OskFrameView *mv;
+        const OskFrameView *mvw;
         OskDrawList *ml;
         if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
         else if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
         else if (s_backdrop == 2) {
             osk_gfx_backdrop_draw(0xffffffffu);
-            if (osk_ui_model_draws(&mv, &ml)) osk_gfx_submit(mv, ml); /* the item, under the movie */
-        } else if (osk_ui_model_alone() && osk_ui_model_draws(&mv, &ml)) {
+            if (osk_ui_model_draws(&mvw, &ml)) osk_gfx_submit(mvw, ml); /* the item, under the movie */
+        } else if (osk_ui_model_alone() && osk_ui_model_draws(&mvw, &ml)) {
             osk_gfx_black();
-            osk_gfx_submit(mv, ml);
+            osk_gfx_submit(mvw, ml);
         } else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
