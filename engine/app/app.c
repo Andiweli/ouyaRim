@@ -857,7 +857,8 @@ static void fill_interior_lighting(OskFrameView *v) {
  * pose costs 2.7 ms of GPU less than 0, and lamps show from far away); 0 = the frame-wide pick. A light fades
  * over the last 40% of LSET_RANGE, and comes and goes at once where it cannot be seen (its sphere outside the view).
  * cap = draws lit per PIXEL when the governor has nothing left to shed, OSK_LCAP_OPEN x that while the frame fits its
- * budget, 0 = no cap; the others are lit per vertex, at the fragment cost of an unlit draw. "2" = all per vertex. */
+ * budget, 0 = no cap; the others are lit per vertex, at the fragment cost of an unlit draw. "2" = all per vertex.
+ * "3" = all per pixel that can be (normal-mapped draws, their 2 strongest lights; pictures only). */
 #define LSET_RANGE 3072.f /* past a light's radius: the 3x3 loaded cells always reach 4096 units */
 #define LSET_CAP 8u       /* HOST: less screen area lit per pixel than without light_sets (BENCHMARK_RESULTS T-LIGHTSETS) */
 static void fill_light_sets(OskFrameView *v, f32 dt) {
@@ -877,6 +878,7 @@ static void fill_light_sets(OskFrameView *v, f32 dt) {
         if (e && *e) snprintf(b, sizeof b, "%s", e);
         sscanf(b, "%d %u", &on, &cap);
         if (on == 2) cap = OSK_LSET_CAP_VERTEX;
+        if (on == 3) cap = OSK_LSET_CAP_PIXEL;
         if (on) OSK_LOGI("app: T-LIGHTSETS on: per-draw point lights, cap %d draws lit per pixel", (int)cap);
     }
     v->light_sets = on != 0;
