@@ -639,6 +639,59 @@ Replay bot only (the player's skill, not the engine):
 - "beats" essentials instead of killing them; leaves actors alone that a script disabled;
 - walk cap × 3 with --walk-speakers; tries the other answer when a stage is set by dialogue only (MQ301 230).
 
+## T-QUEST8: the faction questlines (2026-12-10)
+
+HOST only; no emulator or hardware run. Measurements: BENCHMARK_RESULTS.md "T-QUEST8".
+Data: `~/OpenSK-Vita-data-quest8/` is links plus a **new quest_ai.osk** (build/host/tools/oskc/osk-questai). It is the
+only new file the Vita needs. Every new table is optional: with the old quest_ai.osk the engine runs without the
+features marked [data].
+
+Engine, app and converter (these block a real player too), by effect:
+- **"Stop quest on end" scenes end their quest** (SCEN flag 0x2, read as "stop on quest end" before). About 720 of the
+  game's quests hold one scene each: a talk between two townspeople, a warning, the distress at a killing. They never
+  ended, so hundreds were running after a few hours, kept their actors (a blocking greeting that never went away) and
+  filled the AI slots. With it: **hours until reset** of story-manager quests (SMQN RNAM, 'SMHR') [data], so the same
+  talk does not start again at once.
+- **An object that activates itself** does not hear it in a state without OnActivate (`osk_script_send_event_handled`).
+  defaultButtonSCRIPT sits on many levers and buttons. It used the whole script budget, every frame, from the first
+  press on (the Companions chain: 739 → 15 µs a frame, HOST).
+- **A thread that loops without waiting** (64 backward jumps) goes on in the next frame (`LOOP_CAP`, script_vm.c). Only
+  with a frame budget. It logs "loops without waiting" once per function.
+- **A quest that runs again starts over**: stages, objectives, script variables. Scripts of stopped quests attach on
+  demand (the Companions' story quests start each other). The aliases of a stopped quest outlive its last fragments.
+- **Dialogue**: "invisible continue" lines, choices without text, walk-away answers, the end fragment settles before
+  the next line is chosen, a topic that goes on with itself says each line once.
+- **Location.IsChild** was the wrong way round, so IsInLocation was true only for the very same location.
+- **Aliases**: ref-type aliases of one quest get distinct refs; "force into" aliases (ALFI); Player as a unique actor;
+  GetRefTypeAliveCount / DeadCount; trigger volumes a quest alias names send their events to the alias's scripts (TRIG
+  has 93 more rows) [data].
+- **AI**: package conditions with script variables ('AIST') [data], force greets wait at their place until the player is
+  near, followers walk behind their leader and come through doors, the actors near the player and those who follow the
+  player get the package slots first; 32 scene slots.
+- **Events**: OnSit / OnGetUp and sleep ('FURN') [data], OnTrigger while inside, OnEquipped / OnRead on alias scripts,
+  OnDying, OnCellAttach, items taken, moved and given, the load events of a ref moved into a loaded cell. Taking an item
+  and using a body activates it first.
+- **Magic**: spells land on scripted objects and actors (hit, ward, effect), staffs; HasSpell, GetEquipped, ghosts.
+- **Objects that break** ('DEST': OnDestructionStageChanged, DamageObject) and **talking activators** ('ACTV': shrines, the
+  Night Mother, the Whispering Lady) [data]. In the app: levers, altars, scripted furniture and talking activators can
+  be used, and a swing hits what breaks.
+- **Other**: race keywords ('RAKW') [data]; an actor's own scripts come before its template's; None counts as 0 next to
+  a number; an actor that casts on itself is not in combat; perks by script; bribes and threats [ASSUMED: a bribe costs
+  50 + 10 x level gold; a threat works with Speech 50 or at the other one's level].
+
+Replay bot only (the player's skill): it walks to speakers, hunts, loots, picks locks, sits, sleeps, waits (up to eight
+times a stage), wears, casts, places and gives items where a script or a line asks for it; works on another open quest
+of the line when the target has no way on; cells load around it as in the app. New: `OSK_REPLAY_LEVEL=N` (player level),
+`OSK_REPLAY_WATCH=<ref>`, `OSK_DIAG=1` (why a stage's lines are not offered), `OSK_REPLAY_ASSUME_LOADED=1` (old loading).
+
+What still blocks a player in the app (the replay does these through the quest module):
+- no sleep / wait menu (osk_quest_sleep / osk_quest_wait exist); no pickpocketing and no putting items into containers
+  (osk_quest_item_given exists); spell tomes do not teach spells;
+- message boxes have no buttons: the script always gets the first one (DA11 70 needs the second; MESG is not converted);
+- "activate" perks (feeding, cannibalism, taking blood with the essence extractor: DA04 50) do not exist;
+- no followers outside quests (DA02 needs one to sacrifice);
+- what breaks is whole again after a load; exterior cell-load events are still off (OSK_EXT_CELL_PASS).
+
 ## Known gaps
 - T-QUEST: escorts and follow packages walk straight lines in the quest's logical simulation (no navmesh outside the
   app's actor module), so road trigger volumes that the real path crosses can be missed. That is why MQ102A/MQ102
