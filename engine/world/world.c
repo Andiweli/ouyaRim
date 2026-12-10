@@ -3106,6 +3106,18 @@ u32 osk_world_ready_cells(const OskWorldCell **out, u32 max) {
     return n;
 }
 
+u32 osk_world_terrain_only_cells(s16 (*xy)[2], u32 max) {
+    u32 n = 0;
+    if (!W.initialized || W.mode != MODE_EXTERIOR) return 0;
+    for (u32 i = 0; i < W.max_cells && n < max; i++) {
+        const CellSlot *s = &W.cells[i];
+        if (!s->used || s->cstate == C_READY || !s->terrain || !osk_res_terrain_gpu(s->terrain)) continue;
+        xy[n][0] = (s16)s->gx;
+        xy[n++][1] = (s16)s->gy;
+    }
+    return n;
+}
+
 int osk_world_mode(void) { return W.initialized ? W.mode : MODE_CLOSED; }
 
 u32 osk_world_current_form(void) {

@@ -3736,6 +3736,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (hidden land)", path);
         }
     }
+    { /* optional: water of the cells drawn as terrain alone (osk-world --cell-water), read by osk_world_init */
+        char path[512];
+        snprintf(path, sizeof path, "%scellwater.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (cell water)", path);
+        }
+    }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
         char path[512];
         snprintf(path, sizeof path, "%soccluders.osk", A.cfg.data_root);

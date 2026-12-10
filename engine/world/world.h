@@ -313,6 +313,8 @@ void osk_world_set_cell_listener(OskWorldCellListener fn, void *user);
 const OskWorldCell *osk_world_cell(u32 id);
 /* Iteration: fills up to `max` pointers to ready cells, returns the count. */
 u32 osk_world_ready_cells(const OskWorldCell **out, u32 max);
+/* Loaded exterior cells drawn as terrain alone (their cell payload is not loaded): grid coordinates. */
+u32 osk_world_terrain_only_cells(s16 (*xy)[2], u32 max);
 
 /* 0 closed, 1 exterior, 2 interior. */
 int osk_world_mode(void);
