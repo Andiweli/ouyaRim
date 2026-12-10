@@ -548,11 +548,12 @@ static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap)
     const OskRecQust *q = &qs->qrows[qi];
     const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8);
     u32 n = 0;
-    for (u32 i = 0; i < q->objectives.count && n < cap; i++) {
-        u8 st = qs->obj_state[q->objectives.first + i];
-        if ((st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)))
-            n += osk_quest_objective_targets(qs, quest, o[i].index, out + n, cap - n);
-    }
+    for (u32 alt = 0; alt < 2; alt++) /* T-QUEST8: the alternatives ("ORed with previous", optional ones) last */
+        for (u32 i = 0; i < q->objectives.count && n < cap; i++) {
+            u8 st = qs->obj_state[q->objectives.first + i];
+            if ((o[i].flags & 1u) == alt && (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)))
+                n += osk_quest_objective_targets(qs, quest, o[i].index, out + n, cap - n);
+        }
     return n;
 }
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
@@ -2229,14 +2230,16 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             still = 0;
             walk_frames = 0;
             if (rc->bot) bot_progress();
-        } else if (still >= rc->stall_frames && rc->bot && g_walk_all && !osk_dialogue_active() && g_bot.waits < 4) {
-            /* T-QUEST8: nothing to do now: the player waits six hours (up to a day in one stage): people move with
+        } else if (still >= rc->stall_frames && rc->bot && g_walk_all && !osk_dialogue_active() && g_bot.waits < 8) {
+            /* T-QUEST8: nothing to do now: the player waits six hours (up to two days in one stage): people move with
              * their day ("The Underforge. Tonight.") */
             const int sleeps = g_bot.waits & 1; /* every second time in a bed */
             if (sleeps) osk_quest_sleep(qs, 6.f);
             else osk_quest_wait(qs, 6.f);
             g_bot.waits++;
             g_bot.napp = 0;
+            g_bot.ntried = 0; /* everybody and everything is worth another try */
+            react = 0;
             res->waits++;
             OSK_LOGI("replay bot: %s 6 game hours (%.1f o'clock now)", sleeps ? "sleeps" : "waits", fmod(qs->game_days * 24.0, 24.0));
             still = 0;

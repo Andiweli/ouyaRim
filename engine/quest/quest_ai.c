@@ -704,6 +704,40 @@ static void ai_cast(OskQuestSys *qs, AiActor *a) {
     if (form) osk_quest_actor_cast(qs, a->ref, form, target);
 }
 
+/* T-QUEST8: a follower (Follow procedure). Near its leader it walks behind it; when the leader goes through a door or
+ * travels fast, a follower that was with it (or a teammate of the player) is there too a moment later. The game walks
+ * the live ones (directive). a->used: it has been with the leader; a->t: seconds since then. */
+#define FOLLOW_WITH 4096.f
+static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
+    Spot me, to;
+    if (!a->target || !ref_spot(qs, a->ref, &me) || !ref_spot(qs, a->target, &to)) return;
+    const int same = same_space(me.world, me.cell, to.world, to.cell);
+    const f32 d = same ? dist2d(me.pos, to.pos) : 0.f;
+    if (same && d <= FOLLOW_WITH) {
+        a->used = 1;
+        a->t = 0.f;
+        memcpy(a->goal, to.pos, 12);
+        a->goal_world = to.world;
+        a->goal_cell = to.cell;
+        const OskRecPkai *p = pkai_of(qs, a->pkg);
+        a->speed = d > 640.f ? 2 : p ? p->speed : 0; /* runs to catch up */
+        if (d > a->radius) move_step(qs, a, dt, a->radius);
+        else a->moving = 0;
+        return;
+    }
+    a->moving = 0;
+    if (!a->used && a->target == OSK_PLAYER_REF) {
+        const u32 *k = osk_q_kv(qs, KV_TEAMMATE, a->ref, 0, 0);
+        a->used = k && *k;
+    }
+    if (!a->used || a->t < 1.5f) return;
+    a->t = 0.f;
+    to.pos[0] -= 96.f;
+    to.pos[1] -= 96.f;
+    set_logical(qs, a->ref, to.pos, to.world, to.cell);
+    qs->ai_st.door_hops++;
+}
+
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     if (!a->pkg || a->done) return;
     if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used) { a->used = 1; ai_cast(qs, a); }
@@ -723,6 +757,9 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         if (!near) a->moving = 0;
         break;
     }
+    case OSK_AIPROC_FOLLOW:
+        follow_step(qs, a, dt);
+        break;
     case OSK_AIPROC_PATROL:
         if (a->kind != OSK_QAI_DIR_GOTO) { fin = 1; break; }
         if (move_step(qs, a, dt, a->radius)) {
@@ -1930,6 +1967,7 @@ int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         const AiActor *a = &qs->ai[i];
         if (!a->ref || a->quest != quest || !a->pkg || a->done) continue;
+        if (a->proc == OSK_AIPROC_FOLLOW || (a->proc == OSK_AIPROC_FORCE_GREET && a->kind == OSK_QAI_DIR_GOTO)) continue; /* with / waiting for someone */
         if (a->moving || a->kind == OSK_QAI_DIR_GOTO || a->proc == OSK_AIPROC_PATROL || a->proc == OSK_AIPROC_TRAVEL ||
             a->proc == OSK_AIPROC_ESCORT || a->proc == OSK_AIPROC_FOLLOW_TO)
             return 1;
