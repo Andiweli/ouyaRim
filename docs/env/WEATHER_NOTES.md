@@ -107,7 +107,17 @@ The arc angle runs 0 → π from sunrise begin (east) to sunset end (west):
 at 13:00, leaning south. At night θ continues π → 2π: `sun_dir` goes below the horizon, while
 `light_dir` mirrors z so the (blue) night light travels west → east without a jump. The GMST names and
 values are from the data; **how the game combines them, and the north/south sign, are assumptions**.
-Moons: plain night arcs; phase = `(days / phase_days) % 8`.
+Moons: plain night arcs; phase = `(days / phase_days) % 8`, 0 = full. Drawn as additive quads (`stars.osk`,
+`stars_tex.osk`); their colour is the `moon glare` row: the real game's BlendColor at 21:00 in SkyrimClear is (1, .647,
+.490) = that row's 255, 165, 125 [D, X]. Size 12.8 / 5.7 degrees, the fade over the lowest 6 degrees and phase 0 = full are
+assumptions [M].
+
+### Stars
+`meshes/sky/stars.nif`, additive, colour = the `stars` row + sky scale. The dome's rotation at 21:00 is measured (45.85
+degrees about an axis pointing north and up); one turn in 24 h about that fixed axis is inferred from that one frame
+(`TESV.exe` has settings named `fStarsRotateDays`, `fStarsRotateXAxis`...). The stars row alone does not hide them by day:
+24 `SkyrimCloudy*` / `SkyrimOvercastRain*` class weathers are white in day columns, so the app also caps it at the night
+time-of-day weight [M].
 
 ### Directional ambient [D for the axis flip, M for the fit]
 The colour stored under axis `Z-` lights surfaces facing **+Z**: `Z-` is brighter than `Z+` in 71 of

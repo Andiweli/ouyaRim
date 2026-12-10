@@ -58,6 +58,7 @@ typedef struct OskEnvState {
     f32 masser_dir[3], secunda_dir[3];
     u32 moon_phase;          /* 0..7 */
     u32 moons;               /* bit0 Masser, bit1 Secunda */
+    f32 stars_rot[9];        /* star dome rotation, row-major (osk_env_star_rotation) */
 
     /* lighting */
     f32 sunlight[3];         /* directional colour, before imagespace sunlight_scale */
@@ -161,6 +162,8 @@ const OskEnvWeather *osk_env_find_weather(const OskEnv *env, u32 form_id);
 const OskEnvClimate *osk_env_current_climate(const OskEnv *env);
 /* Blend weights of the four time-of-day columns; they sum to 1 and are continuous in `hour`. */
 void osk_env_tod_weights(const OskEnvClimate *c, f32 hour, f32 out[OSK_TOD_COUNT]);
+/* Rotation of the star dome (meshes/sky/stars.nif) at `hour`, row-major, world = M * mesh. */
+void osk_env_star_rotation(f32 hour, f32 out[9]);
 /* 0 at night, 1 in full day, ramping across the sunrise and sunset windows (fog distances). */
 f32 osk_env_day_factor(const OskEnvClimate *c, f32 hour);
 /* T-SKY: indices into s->clouds in Skyrim draw order (layer ascending; within a layer the outgoing weather's entry

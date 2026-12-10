@@ -208,7 +208,7 @@ per-draw upload. Program list, pairings and stats: `engine/shaders/shader_abi.h`
 | Vertex colours | exact | as authored | — |
 | Fog | exact Skyrim formula per vertex incl. clip-length distance, power and max | — | — (needs `fog_far_color`, power, max in OskFrameView, see requests) |
 | Sky dome | exact per-vertex BlendColor model with the converted Skyrim dome mesh | dome mesh + vertex colours | — |
-| Sun / moons / stars | analytic sun disc + glow in the sky pass; moons/stars as `effect_add_f` billboards | sun/moon textures | sun glare texture → analytic glow |
+| Sun / moons / stars | analytic sun disc + glow in the sky pass; moons/stars additive `skylayer_f` / `skymoon_f` draws after the dome (gfx_sky.c, `stars.osk`) | sun/moon textures | sun glare texture → analytic glow |
 | Clouds | 2 layers in the sky pass (projected per vertex) | cloud textures | WTHR's 4 layers → the 2 most opaque at the current ToD |
 | Terrain | base + 4 layers diffuse, per-vertex light | 4 strongest layers + renormalised weights (D-004) | per-layer normal maps dropped; 6→5 layers; MTLandLODBlend fade dropped (LOD terrain draws beyond the loaded grid, seam hidden by fog / LOD normal map) |
 | LOD land | model-space normal map per pixel, exact swizzle | LOD textures + normal maps | LODNoise detail dropped |

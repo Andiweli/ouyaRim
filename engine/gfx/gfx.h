@@ -196,6 +196,11 @@ void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1);
 int osk_gfx_set_sky_cloud_mesh(const void *payload, u32 size);
 /* This frame's layers in draw order (copied; count is clamped to 32). Layers without a texture are skipped. */
 void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count);
+/* Stars and moons, additive, between the dome and the clouds. The star payload (osk/sky.h, stars.nif) as above: copied,
+ * returns 0 or < 0, NULL removes it. Without it osk_gfx_set_sky_night draws nothing, moons included. */
+int osk_gfx_set_sky_star_mesh(const void *payload, u32 size);
+/* This frame's night sky (copied). */
+void osk_gfx_set_sky_night(const OskSkyNightDraw *night);
 
 /* Water types (W2, contract v1.4 OSKQ): water materials (cell planes from engine/world and converted .btr water
  * shapes) take shallow/deep/reflection colours, fresnel, opacity, normal scroll and sun specular from this table

@@ -145,6 +145,23 @@ typedef struct OskSkyCloudDraw {
     f32 scroll[2];          /* uv offset (speed integrated over time), 0..1 */
 } OskSkyCloudDraw;
 
+/* The night sky to draw this frame: the star dome (osk/sky.h star payload) and the moons, both additive, after the sky
+ * dome and before the clouds. Producer: app, consumer: gfx sky pass (osk_gfx_set_sky_night). */
+typedef struct OskSkyMoonDraw {
+    OskGpuTexture texture;  /* 0 = not resident: not drawn */
+    f32 dir[3];             /* unit, towards the moon */
+    f32 half_size;          /* tangent of half the angular size of the quad */
+    f32 color[3];           /* WTHR moon glare row, 0..1, * the fade at the horizon */
+} OskSkyMoonDraw;
+typedef struct OskSkyNightDraw {
+    f32 stars_rot[9];       /* row-major, world = M * mesh */
+    f32 stars_color[3];     /* WTHR stars row, 0..1, at most the night weight; black = the dome is not drawn */
+    u32 star_layers;
+    OskGpuTexture stars_tex[8]; /* per star payload layer (OSK_SKY_MAX_STAR_LAYERS); 0 = that layer is not drawn */
+    u32 moon_count;
+    OskSkyMoonDraw moons[2];
+} OskSkyNightDraw;
+
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */
 typedef struct OskRenderStats {
     u32 draw_calls;

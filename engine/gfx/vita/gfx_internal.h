@@ -394,6 +394,8 @@ int gfx_sky_init(void);
 OskGpuMesh gfx_sky_mesh(int *program);
 /* T-SKY: this frame's cloud-layer draws (after the dome, in order); 0 without the OSKY payload. */
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
+/* This frame's stars and moons (after the dome, before the clouds): 3x4 world i * 12 goes with draw i. */
+u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **worlds);
 
 /* ---- Global state ----------------------------------------------------------------------------- */
 typedef struct GfxState {

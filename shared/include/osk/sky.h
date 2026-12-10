@@ -34,6 +34,16 @@
  *   a   = texture.a * vertex alpha * layer alpha (JNAM, time-of-day blended, * weather transition weight)
  *   uv  = mesh uv * uv_scale + uv_offset + layer scroll (QNAM/RNAM speed integrated over time)
  * Without the pak the renderer keeps its built-in fallback (two layers projected on a plane inside the dome pass).
+ *
+ * Star dome (additive): the same payload built from the star shapes of meshes/sky/stars.nif (BSSkyShaderProperty sky
+ * object type 5), in its own optional pak `stars.osk`, one entry: key = osk_path_key(OSK_SKY_STARS_KEY_PATH), type =
+ * OSK_ASSET_RAW. There the layers are the shapes in scene-graph order and texture_offset (16-byte aligned) points to
+ * u64[layer_count]: osk_path_key of each shape's texture (0 = none). Cloud payloads have texture_offset 0.
+ * The star and moon textures are ordinary OSKT entries in any mounted pak, normally the optional `stars_tex.osk`
+ * (osk-tex --list stars_textures.txt, which `osk-sky --stars` writes).
+ * Runtime rule: after the dome, before the clouds, additive (SRC_ALPHA, ONE), no depth write:
+ *   rgb = texture.rgb * star colour (WTHR NAM0 row OSK_WC_STARS) + sky scale, a = texture.a * vertex alpha
+ * Payload and both passes are optional: without stars.osk the sky has neither stars nor moons.
  */
 #ifndef OSK_SKY_H
 #define OSK_SKY_H
@@ -44,6 +54,8 @@
 #define OSK_SKY_MAGIC OSK_FOURCC('O', 'S', 'K', 'Y')
 #define OSK_SKY_VERSION 1u
 #define OSK_SKY_MAX_LAYERS 32u
+#define OSK_SKY_STARS_KEY_PATH "sky/stars.bin"
+#define OSK_SKY_MAX_STAR_LAYERS 8u /* the renderer draws this many at most (Skyrim: 4) */
 #define OSK_SKY_VERTEX_STRIDE 20u
 
 typedef struct OskSkyHeader {
@@ -59,7 +71,8 @@ typedef struct OskSkyHeader {
     u32 index_offset;
     f32 pos_scale;        /* object-space position = s16 pos * pos_scale */
     u64 source_key;       /* osk_path_key("meshes/sky/clouds.nif") */
-    u32 reserved[4];
+    u32 texture_offset;   /* star payloads: u64 texture key per layer; 0 = none (cloud payloads) */
+    u32 reserved[3];
 } OskSkyHeader;
 
 enum { OSK_SKY_LAYER_VERTEX_ALPHA = 1u << 0 }; /* vertex alpha varies (else every vertex 255) */
@@ -87,6 +100,8 @@ static inline int osk_sky_validate(const void *payload, u32 size) {
     if ((u64)h->layer_offset + (u64)h->layer_count * sizeof(OskSkyLayer) > h->total_size) return -4;
     if ((u64)h->vertex_offset + (u64)h->vertex_count * OSK_SKY_VERTEX_STRIDE > h->total_size) return -5;
     if ((u64)h->index_offset + (u64)h->index_count * 2u > h->total_size) return -6;
+    if (h->texture_offset && ((h->texture_offset & 7u) || h->texture_offset < sizeof *h ||
+                              (u64)h->texture_offset + (u64)h->layer_count * 8u > h->total_size)) return -10;
     const OskSkyLayer *l = (const OskSkyLayer *)((const u8 *)payload + h->layer_offset);
     const u16 *idx = (const u16 *)((const u8 *)payload + h->index_offset);
     for (u32 i = 0; i < h->layer_count; i++) {
@@ -96,6 +111,25 @@ static inline int osk_sky_validate(const void *payload, u32 size) {
             if (idx[l[i].index_first + k] >= l[i].vertex_count) return -9;
     }
     return 0;
+}
+
+/* Moon phase texture. moon: 0 = Masser, 1 = Secunda; phase 0..7 (OskEnvState.moon_phase): 0 full, waning to 4 new,
+ * waxing. The file names are Skyrim's; which phase day 0 has is an assumption. */
+static inline const char *osk_sky_moon_texture(u32 moon, u32 phase) {
+    static const char *const k[2][8] = {
+        {"textures/sky/masser_full.dds", "textures/sky/masser_three_wan.dds", "textures/sky/masser_half_wan.dds",
+         "textures/sky/masser_one_wan.dds", "textures/sky/masser_new.dds", "textures/sky/masser_one_wax.dds",
+         "textures/sky/masser_half_wax.dds", "textures/sky/masser_three_wax.dds"},
+        {"textures/sky/secunda_full.dds", "textures/sky/secunda_three_wan.dds", "textures/sky/secunda_half_wan.dds",
+         "textures/sky/secunda_one_wan.dds", "textures/sky/secunda_new.dds", "textures/sky/secunda_one_wax.dds",
+         "textures/sky/secunda_half_wax.dds", "textures/sky/secunda_three_wax.dds"}};
+    return k[moon & 1u][phase & 7u];
+}
+
+/* Texture keys of a validated payload's layers, NULL when it has none. The payload must be 8-byte aligned. */
+static inline const u64 *osk_sky_texture_keys(const void *payload) {
+    const OskSkyHeader *h = (const OskSkyHeader *)payload;
+    return h->texture_offset ? (const u64 *)((const u8 *)payload + h->texture_offset) : (const u64 *)0;
 }
 
 #endif

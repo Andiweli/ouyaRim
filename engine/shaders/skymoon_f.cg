@@ -1,0 +1,11 @@
+/* skymoon_f.cg - the moons, additive (SRC_ALPHA, ONE) over the sky dome. Pair with skylayer_v.
+ * The dome below already carries the grade's offset, so this adds (grade matrix) * (texture.rgb * colour):
+ * EMIT.rgb comes multiplied by the grade's alpha (gfx_sky.c), osk_grade adds the luminance term. Exact for coloured texels
+ * (Masser under a night grade), unlike skylayer_f's per-channel grade, for 2 more instructions. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    half4 t = (half4)tex2D(uDiffuse, vUV) * vMul;
+    return half4(osk_grade(t.rgb), t.a);
+}
