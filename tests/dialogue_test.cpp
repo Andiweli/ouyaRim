@@ -71,7 +71,8 @@ static Bytes make_plugin() {
                     sub("DNAM", cat({pod((u16)0), pod((u8)10), pod((u8)0), pod((u32)0), pod((u32)6)})),
                     sub("INDX", cat({pod((u16)0), pod((u8)OSK_QSTAGE_F_START_UP), pod((u8)0)})), sub("QSDT", pod((u8)0)),
                     sub("ANAM", pod((u32)1)), sub("ALST", pod((u32)0)), sub("ALID", zs("Who")), sub("FNAM", pod((u32)0)),
-                    sub("ALFE", pod((u32)OSK_FOURCC('S', 'C', 'P', 'T'))), sub("ALFD", pod((u32)('R' | ('1' << 8)))), sub("ALED", {})});
+                    sub("ALFE", pod((u32)OSK_FOURCC('S', 'C', 'P', 'T'))), sub("ALFD", pod((u32)('R' | ('1' << 8)))),
+                    ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_IS_ID, NPC_A, 0, 0), sub("ALED", {})});
     Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, Q_MAIN, q), record("QUST", 0, Q_EVENT, qe)}));
     Bytes dlbr = group(label_tag("DLBR"), 0,
                        record("DLBR", 0, BR, cat({sub("EDID", zs("TestBranch")), sub("QNAM", pod((u32)Q_MAIN)), sub("DNAM", pod((u32)1)),
@@ -391,6 +392,14 @@ int main() {
         osk_quest_sys_sync_clock(qs, &days);
         CHECK(osk_quest_story_event(qs, &ev) == 1);
         qs->t.smhr = nullptr;
+    }
+    // T-QUEST8: the event's reference has to fit the quest's required "from event" alias, whose condition wants NPC_A
+    {
+        const int qi = osk_q_index(qs, Q_EVENT);
+        OskStoryEvent other = ev, none = ev;
+        other.ref1 = ACHR_B;
+        none.ref1 = 0;
+        CHECK(osk_q2_event_fits(qs, qi, &ev) && !osk_q2_event_fits(qs, qi, &other) && !osk_q2_event_fits(qs, qi, &none));
     }
     osk_dialogue_shutdown();
     // Q3: with the game's actor_position callback, an actor that is not loaded is never heard

@@ -608,7 +608,9 @@ static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap)
     for (u32 alt = 0; alt < 2; alt++) /* T-QUEST8: the alternatives ("ORed with previous", optional ones) last */
         for (u32 i = 0; i < q->objectives.count && n < cap; i++) {
             u8 st = qs->obj_state[q->objectives.first + i];
-            if ((o[i].flags & 1u) == alt && (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)))
+            const char *text = osk_q_str(qs, o[i].text);
+            const u32 is_alt = (o[i].flags & 1u) || (text && !strncmp(text, "(Opt", 4)); /* "(Optional) Talk to Esbern" */
+            if (is_alt == alt && (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)))
                 n += osk_quest_objective_targets(qs, quest, o[i].index, out + n, cap - n);
         }
     /* an earlier objective that points at a dead body (the researcher of MG06) is over, whatever the quest says */

@@ -94,6 +94,8 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node_row, const OskSto
             const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
             OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0, 0};
             if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
+            const int qi = osk_q_index(qs, q[i]);
+            if (qi >= 0 && !osk_q2_event_fits(qs, qi, ev)) continue;
             /* T-QSPIKE: whether a quest starts does not depend on its alias fills (optional or not, as before), so the
              * walk decides here and the fills may finish in later updates (OskQuestConfig.start_slice_us) */
             if (osk_q_start_deferred(qs, q[i], ev)) {

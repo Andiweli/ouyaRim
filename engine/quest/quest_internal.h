@@ -416,6 +416,7 @@ int osk_q_start_wait(OskQuestSys *qs, u32 stack);      /* SendStoryEventAndWait:
 int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent (resumed true) */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
+int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev);
 
 /* T-QUEST */
 int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */

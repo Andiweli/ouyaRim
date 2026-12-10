@@ -588,6 +588,40 @@ int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const 
     return all;
 }
 
+/* T-QUEST8: a story event cannot start a quest whose required "from event" reference alias the event's own reference does
+ * not fit (WIRentRoomWalkTo wants an innkeeper: the crowd event of a sparring match started it, and the crowd's quest
+ * never ran). Conditions on the quest's other aliases, not filled yet, are not asked. An event of a script (SCPT)
+ * carries what the script gave it: no reference at all does not fit either. */
+int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev) {
+    const OskRecQust *q = &qs->qrows[qi];
+    const u32 quest = qs->qkeys[qi];
+    const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+    if (!qc) return 1;
+    const OskRecQuestAliasCond *ac = (const OskRecQuestAliasCond *)osk_rec_list(qs->t.qcnd, qc->aliases, 8);
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < qc->aliases.count; i++) {
+        const u32 ed = ac[i].event_data;
+        if (ac[i].kind != OSK_QALIAS_REF || !ed || (ed & 0x80000000u) || (ed & 0xFF) != 'R') continue;
+        u32 k = 0;
+        while (k < q->aliases.count && (a[k].id != ac[i].alias_id || a[k].kind != OSK_QALIAS_REF)) k++;
+        if (k == q->aliases.count || (a[k].flags & OSK_QALIAS_F_OPTIONAL)) continue;
+        const u32 f = event_member(ev, ed & 0xFFFF);
+        if (!f) {
+            if (ev->type == OSK_FOURCC('S', 'C', 'P', 'T')) return 0;
+            continue;
+        }
+        const OskRecCondRef cr = ac[i].cond;
+        int ask = cr.count && cr.first + cr.count <= qs->ncond;
+        for (u32 n = 0; ask && n < cr.count; n++) {
+            const OskRecCond *c = &qs->conds[cr.first + n];
+            ask = !(c->flags & OSK_COND_F_USE_ALIASES) && c->run_on != OSK_COND_RUN_ALIAS;
+        }
+        OskCondCtx ctx = {quest, f, OSK_PLAYER_REF, ev, 0, 0};
+        if (ask && !osk_quest_cond_eval(qs, cr, &ctx)) return 0;
+    }
+    return 1;
+}
+
 /* ---------------------------------------------------------------- condition alias fill */
 static int alias_already_used(const OskQuestSys *qs, int qi, u32 form) {
     const OskRecQust *q = &qs->qrows[qi];
