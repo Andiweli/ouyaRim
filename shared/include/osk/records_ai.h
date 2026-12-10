@@ -144,6 +144,22 @@ typedef struct OskRecActv {
     u32 voice;         /* TACT VNAM: voice type */
 } OskRecActv;          /* 16 B */
 
+/* ---------------- DEST (T-QUEST8) ----------------
+ * Base forms that break (DEST): stages as the health goes down. Health and stages in the record's order. */
+#define OSK_DEST_STAGES 8
+enum { OSK_DESTF_CAP = 1, OSK_DESTF_DISABLE = 2, OSK_DESTF_DESTROY = 4, OSK_DESTF_NO_EXTERNAL = 8 };
+typedef struct OskRecDest {
+    s32 health;
+    u32 n;
+    struct {
+        u8 pct;        /* reached when the health is at or below this percentage */
+        u8 index;      /* the stage's number (OnDestructionStageChanged) */
+        u8 flags;      /* OSK_DESTF_* */
+        u8 pad;
+        s32 dps;       /* damage a second to itself while in this stage */
+    } stage[OSK_DEST_STAGES];
+} OskRecDest;          /* 72 B */
+
 /* ---------------- DOOR ---------------- */
 typedef struct OskRecDoor {
     u32 world, cell;   /* this door's space (exterior world / interior cell) */

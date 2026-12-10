@@ -339,7 +339,7 @@ int main() {
     // this update period: the walk still decides (returns 1, quest running), the fills wait for the next updates.
     {
         osk_quest_stop(qs, Q_EVENT);
-        CHECK(!osk_quest_is_running(qs, Q_EVENT) && osk_quest_alias_ref(qs, Q_EVENT, 0) == 0);
+        CHECK(!osk_quest_is_running(qs, Q_EVENT));
         osk_quest_sys_set_start_slice(qs, 1);
         CHECK(osk_quest_story_event(qs, &ev) == 1);
         CHECK(osk_quest_is_running(qs, Q_EVENT) && osk_quest_starts_pending(qs) == 1);

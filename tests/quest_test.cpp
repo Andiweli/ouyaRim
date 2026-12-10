@@ -614,7 +614,7 @@ static void test_runtime(Env &e) {
     const u32 fill0 = osk_quest_alias_ref(qs, QUEST, 0);
     osk_quest_stop(qs, QUEST);
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == fill0);
-    for (int i = 0; i < 64; i++) osk_quest_sys_update(qs, 0.1f);
+    for (int i = 0; i < 64; i++) osk_quest_sys_update(qs, 0.1f, 1000);
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == 0);
 }
 

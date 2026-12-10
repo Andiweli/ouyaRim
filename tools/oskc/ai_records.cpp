@@ -234,6 +234,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_set<u32> vmad_forms, furn_forms, door_bases;
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
+    TableBuilder dest(OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest));  // T-QUEST8
     auto pool_str = [&](const std::string &t) -> u32 {
         if (t.empty()) return 0;
         auto it = str_of.find(t);
@@ -286,6 +287,16 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 if (const Subrecord *s = d.find(tag("VNAM")); s && s->size >= 4) a.voice = ref(r, rd32(s->data));
             /* an activator without a name shows no prompt in the game: only scripts and levers' parents use it */
             if (a.name || t == tag("TACT")) actv.add(r.form_id, a);
+        }
+        if (const Subrecord *s = t != tag("NPC_") ? d.find(tag("DEST")) : nullptr; s && s->size >= 8) {
+            OskRecDest ds{};
+            ds.health = (s32)rd32(s->data);
+            for (const Subrecord &x : d.subs()) {
+                if (x.type != tag("DSTD") || x.size < 8 || ds.n >= OSK_DEST_STAGES) continue;
+                auto &st = ds.stage[ds.n++];
+                st.pct = x.data[0], st.index = x.data[1], st.flags = x.data[3], st.dps = (s32)rd32(x.data + 4);
+            }
+            if (ds.n && ds.health > 0) dest.add(r.form_id, ds);
         }
         if (t == tag("DOOR")) door_bases.insert(r.form_id);
         if (t == tag("IDLM")) {
@@ -784,6 +795,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.payloads.push_back(furn.payload("quest_ai:FURN"));
     R.payloads.push_back(actv.payload("quest_ai:ACTV"));
+    R.payloads.push_back(dest.payload("quest_ai:DEST"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     R.payloads.push_back(idlc.payload("quest_ai:IDLC"));
     R.counts["PKAI"] = (int)pkai.rows.size();
@@ -797,6 +809,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["HRSE"] = (int)hrse.rows.size();
     R.counts["QAFC"] = (int)qafc.rows.size();
     R.counts["IDLC"] = (int)idlc.rows.size();
+    R.counts["DEST"] = (int)dest.rows.size();
 
     appendf(rep, "quest AI tables (T-QUEST, osk/records_ai.h)\n");
     appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);

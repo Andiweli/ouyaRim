@@ -1930,10 +1930,87 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
 
 static void fx_scripts_step(OskQuestSys *qs);
 static void player_seat_step(OskQuestSys *qs);
+/* T-QUEST8: objects that break (DEST). A slot per damaged object; the stage is reached when the health falls to its
+ * percentage, "cap damage" stops the damage there, a stage may eat the health itself (a burning beehive). */
+static const OskRecDest *dest_of(const OskQuestSys *qs, u32 ref) {
+    const u32 base = qs->t.dest && ref ? osk_q_ref_base(qs, ref) : 0;
+    const OskRecDest *d = base ? (const OskRecDest *)osk_rec_find(qs->t.dest, base) : NULL;
+    return d && d->n && d->n <= OSK_DEST_STAGES ? d : NULL;
+}
+static u32 dest_first(const OskRecDest *d) { return d->stage[0].pct >= 100 ? 0u : 0xFFu; } /* the whole object: no stage, or a first one at 100 % */
+static void break_damage(OskQuestSys *qs, u32 k, const OskRecDest *d, f32 damage) {
+    const u32 ref = qs->breaks[k].ref;
+    f32 hp = qs->breaks[k].hp - damage;
+    u32 st = qs->breaks[k].stage;
+    const u32 was = st;
+    for (u32 n = st == 0xFF ? 0 : st + 1; n < d->n; n++) {
+        const f32 at = (f32)d->health * (f32)d->stage[n].pct / 100.f;
+        if (hp > at) break;
+        st = n;
+        if (d->stage[n].flags & OSK_DESTF_CAP) { if (hp < at) hp = at; break; }
+    }
+    qs->breaks[k].hp = hp > 0.f ? hp : 0.f;
+    qs->breaks[k].stage = (u8)st;
+    const u8 self = st != 0xFF && d->stage[st].dps > 0;
+    qs->nbreak_self += self, qs->nbreak_self -= qs->breaks[k].self;
+    qs->breaks[k].self = self;
+    if (st == was) return;
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE %08X breaks: stage %d (health %.0f of %d)", (unsigned)ref, (int)d->stage[st].index, (double)hp, (int)d->health);
+    if (d->stage[st].flags & OSK_DESTF_DISABLE) osk_q_set_disabled(qs, ref, 1);
+    OskScriptValue a[2]; /* OnDestructionStageChanged(aiOldStage, aiCurrentStage) */
+    memset(a, 0, sizeof a);
+    a[0].type = a[1].type = OSK_SCR_T_INT;
+    a[0].v.i = was == 0xFF ? 0 : d->stage[was].index;
+    a[1].v.i = d->stage[st].index;
+    osk_q_ref_event(qs, ref, osk_script_name(qs->vm, "ondestructionstagechanged"), a, 2);
+}
+static u32 break_slot(OskQuestSys *qs, u32 ref) {
+    for (u32 k = 0; k < OSK_Q_BREAK; k++) if (qs->breaks[k].ref == ref) return k;
+    return OSK_Q_BREAK;
+}
+int osk_quest_damage_object(OskQuestSys *qs, u32 ref, f32 damage) {
+    const OskRecDest *d = ref == OSK_PLAYER_REF ? NULL : dest_of(qs, ref);
+    if (!d) return 0;
+    u32 k = break_slot(qs, ref);
+    if (k == OSK_Q_BREAK) {
+        k = qs->break_rr++ % OSK_Q_BREAK;
+        qs->nbreak_self -= qs->breaks[k].self;
+        qs->breaks[k].ref = ref;
+        qs->breaks[k].hp = (f32)d->health;
+        qs->breaks[k].stage = (u8)dest_first(d);
+        qs->breaks[k].self = 0;
+    }
+    const u32 st = qs->breaks[k].stage;
+    if (st != 0xFF && (d->stage[st].flags & OSK_DESTF_NO_EXTERNAL) && damage < 1000.f) return 1; /* DamageObject(9999) breaks it all the same */
+    break_damage(qs, k, d, damage);
+    return 1;
+}
+static void break_step(OskQuestSys *qs, f32 dt) {
+    for (u32 k = 0; k < OSK_Q_BREAK; k++) {
+        if (!qs->breaks[k].self) continue;
+        const OskRecDest *d = dest_of(qs, qs->breaks[k].ref);
+        if (d) break_damage(qs, k, d, (f32)d->stage[qs->breaks[k].stage].dps * dt);
+    }
+}
+/* ObjectReference.GetCurrentDestructionStage (-1 = whole) / ClearDestruction */
+int osk_q_destruction_stage(const OskQuestSys *qs, u32 ref) {
+    const OskRecDest *d = dest_of(qs, ref);
+    const u32 k = d ? break_slot((OskQuestSys *)qs, ref) : OSK_Q_BREAK;
+    const u32 st = k < OSK_Q_BREAK ? qs->breaks[k].stage : d ? dest_first(d) : 0xFF;
+    return d && st != 0xFF ? (int)d->stage[st].index : -1;
+}
+void osk_q_clear_destruction(OskQuestSys *qs, u32 ref) {
+    const u32 k = ref ? break_slot(qs, ref) : OSK_Q_BREAK;
+    if (k == OSK_Q_BREAK) return;
+    qs->nbreak_self -= qs->breaks[k].self;
+    memset(&qs->breaks[k], 0, sizeof qs->breaks[k]);
+}
+
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     player_seat_step(qs);
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
     if (qs->nfx_scripted) fx_scripts_step(qs);
+    if (qs->nbreak_self) break_step(qs, dt);
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
@@ -2229,6 +2306,7 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
     for (int i = 3; i < 7; i++) a[i].type = OSK_SCR_T_BOOL;
     qs->ai_st.hits++;
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
+    if (qs->t.dest) osk_quest_damage_object(qs, victim, OSK_QUEST_OBJECT_HIT_DAMAGE);
 }
 u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range) {
     if (!qs || !spell || !qs->t.refl || !qs->bind) return 0;
@@ -2251,8 +2329,8 @@ u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 p
     return hits;
 }
 u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range) {
-    const OskQuestSpellRow *sr = qs && qs->bind && qs->t.refl ? spell_row(qs, spell) : NULL;
-    if (!sr || (sr->flags & OSK_QSPELL_SHOUT) || sr->delivery == OSK_DELIVERY_SELF) return 0;
+    const OskQuestSpellRow *sr = qs && qs->bind && qs->t.refl && spell ? spell_row(qs, spell) : NULL;
+    if (spell ? !sr || (sr->flags & OSK_QSPELL_SHOUT) || sr->delivery == OSK_DELIVERY_SELF : !qs || !qs->bind || !qs->t.refl) return 0;
     const f32 dl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
     u32 best = 0;
     f32 bs = range;
@@ -2294,7 +2372,8 @@ u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 po
             bs = score;
         }
     }
-    if (best) osk_q_spell_lands(qs, caster, spell, best);
+    if (best && !spell) osk_quest_actor_hit(qs, best, caster, 0); /* the weapon in hand */
+    else if (best) osk_q_spell_lands(qs, caster, spell, best);
     return best;
 }
 u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
@@ -2795,6 +2874,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->furn && !tab_ok(t->furn, OSK_FOURCC('F', 'U', 'R', 'N'), 4)) t->furn = NULL;
     if (t->actv && !tab_ok(t->actv, OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv))) t->actv = NULL;
     if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
+    if (t->dest && !tab_ok(t->dest, OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest))) t->dest = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;
     if (t->scap && !tab_ok(t->scap, OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList))) t->scap = NULL;
     if (t->npkg && !tab_ok(t->npkg, OSK_FOURCC('N', 'P', 'K', 'G'), sizeof(OskRecList))) t->npkg = NULL;

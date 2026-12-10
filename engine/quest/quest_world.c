@@ -145,6 +145,65 @@ static int inv_filter_pass(OskQuestSys *qs, u32 obj, u32 item) {
     return 0;
 }
 
+/* OnItemAdded / OnItemRemoved(akBaseItem, aiItemCount, akItemReference, akSourceContainer / akDestContainer) to the
+ * player's scripts / aliases with an inventory event filter */
+static void player_item_event(OskQuestSys *qs, u32 name, u32 base, s32 count, u32 ref, u32 other) {
+    if (name == OSK_SCR_NONE) return;
+    OskScriptValue a[4];
+    memset(a, 0, sizeof a);
+    a[0] = osk_script_obj(base, 0);
+    a[1].type = OSK_SCR_T_INT;
+    a[1].v.i = count;
+    a[2] = osk_script_obj(ref, 0);
+    a[3] = osk_script_obj(other, 0);
+    const u32 *pf = osk_q_kv(qs, KV_INVFILT, OSK_PLAYER_REF, 0, 0);
+    if (pf && *pf && inv_filter_pass(qs, OSK_PLAYER_REF, base)) osk_script_send_event(qs->vm, osk_script_obj(OSK_PLAYER_REF, 0), name, a, 4);
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        const u32 *qf = (qs->qstate[qi].flags & QS_RUNNING) ? osk_q_kv(qs, KV_INVFILT, qs->qkeys[qi], 0, 0) : NULL;
+        if (!qf || !*qf || !inv_filter_pass(qs, qs->qkeys[qi], base)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *al = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (al[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == OSK_PLAYER_REF)
+                osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(al[i].id + 1)), name, a, 4);
+    }
+}
+/* T-QUEST8: an item went from one container to another (0 = none): the events of the move. `ref`: the item's reference
+ * (0: a plain item). Its OnContainerChanged, OnItemRemoved on the one, OnItemAdded on the other. */
+static void item_moved_events(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 from, u32 to) {
+    OskScriptValue a[4];
+    memset(a, 0, sizeof a);
+    if (ref) {
+        a[0] = osk_script_obj(to, 0);
+        a[1] = osk_script_obj(from, 0);
+        osk_q_ref_event(qs, ref, osk_script_name(qs->vm, "oncontainerchanged"), a, 2);
+    }
+    memset(a, 0, sizeof a);
+    a[0] = osk_script_obj(base, 0);
+    a[1].type = OSK_SCR_T_INT;
+    a[1].v.i = count;
+    a[2] = osk_script_obj(ref, 0);
+    if (from == OSK_PLAYER_REF) player_item_event(qs, osk_script_name(qs->vm, "onitemremoved"), base, count, ref, to);
+    else if (from) a[3] = osk_script_obj(to, 0), osk_q_ref_event(qs, from, osk_script_name(qs->vm, "onitemremoved"), a, 4);
+    if (to == OSK_PLAYER_REF) player_item_event(qs, osk_script_name(qs->vm, "onitemadded"), base, count, ref, from);
+    else if (to) a[3] = osk_script_obj(from, 0), osk_q_ref_event(qs, to, osk_script_name(qs->vm, "onitemadded"), a, 4);
+}
+void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
+    u32 ref = osk_q_is_objref(qs, item) ? item : 0;
+    const u32 base = ref ? osk_q_ref_base(qs, ref) : item;
+    if (ref && !from) from = osk_q_ref_container(qs, ref);
+    if (ref && from == to && to) return; /* it is there already */
+    if (!ref && from && to && base) { /* the reference of it in there goes along (a quest's item) */
+        ref = carried_ref(qs, from, base);
+        if (ref) osk_q_ref_set_container(qs, ref, to);
+    }
+    if (from && from != to) osk_q_item_add(qs, from, base, -count);
+    if (to) osk_q_item_add(qs, to, ref == item && ref ? ref : base, count);
+    if (base) item_moved_events(qs, ref, base, count, from, to);
+}
+void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container) {
+    if (qs && base && container && count > 0) osk_q_item_move(qs, base, count, OSK_PLAYER_REF, container);
+}
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
     if (!qs || !base) return 0;
     /* T-QUEST8: taken out of a container by its base form (the loot screen knows no references). A quest's own item in
@@ -177,27 +236,7 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
         a[3] = osk_script_obj(OSK_PLAYER_REF, 0);
         osk_q_ref_event(qs, container, osk_script_name(vm, "onitemremoved"), a, 4);
     }
-    /* OnItemAdded(akBaseItem, aiItemCount, akItemReference, akSourceContainer) to the player's scripts / aliases with
-     * an inventory event filter */
-    u32 n_added = osk_script_name(vm, "onitemadded");
-    a[0] = osk_script_obj(base, 0);
-    a[1].type = OSK_SCR_T_INT;
-    a[1].v.i = count;
-    a[2] = osk_script_obj(ref, 0);
-    a[3] = osk_script_obj(container, 0);
-    if (n_added != OSK_SCR_NONE) {
-        const u32 *pf = osk_q_kv(qs, KV_INVFILT, OSK_PLAYER_REF, 0, 0);
-        if (pf && *pf && inv_filter_pass(qs, OSK_PLAYER_REF, base)) osk_script_send_event(vm, osk_script_obj(OSK_PLAYER_REF, 0), n_added, a, 4);
-        for (u32 qi = 0; qi < qs->nquest; qi++) {
-            const u32 *qf = (qs->qstate[qi].flags & QS_RUNNING) ? osk_q_kv(qs, KV_INVFILT, qs->qkeys[qi], 0, 0) : NULL;
-            if (!qf || !*qf || !inv_filter_pass(qs, qs->qkeys[qi], base)) continue;
-            const OskRecQust *q = &qs->qrows[qi];
-            const OskRecQuestAlias *al = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
-            for (u32 i = 0; i < q->aliases.count; i++)
-                if (al[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == OSK_PLAYER_REF)
-                    osk_script_send_event(vm, osk_script_obj(qs->qkeys[qi], (u16)(al[i].id + 1)), n_added, a, 4);
-        }
-    }
+    player_item_event(qs, osk_script_name(vm, "onitemadded"), base, count, ref, container);
     qs->q3.items_taken++;
     return osk_quest_item_acquired(qs, base, count, 0, container, acquire_type);
 }

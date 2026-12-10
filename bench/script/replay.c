@@ -1373,14 +1373,22 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         f32 p[3];
         u32 w = 0, c = 0;
         g_bot.act_t += dt;
-        if (g_bot.act_how != 6) g_bot.act_item = 0;
+        if (g_bot.act_how < 6) g_bot.act_item = 0;
         u32 act_cont = osk_q_ref_container(qs, g_bot.act_ref);
         if ((g_bot.act_t > 180.f && (g_bot.np_frames >= 600 || g_bot.act_t > 900.f)) || act_cont == OSK_PLAYER_REF || (!act_cont && osk_quest_ref_disabled(qs, g_bot.act_ref)) ||
             !osk_quest_ref_position(qs, g_bot.act_ref, p, &w, &c)) {
             g_bot.act_ref = 0;
         } else if (bot_walk(qs, p, c ? 0 : w, c, g_bot.act_how == 1 ? 8.f : 120.f, 300.f, dt)) {
             u32 ref = g_bot.act_ref, base = osk_q_ref_base(qs, ref);
-            if (g_bot.act_how == 2) { /* activate */
+            if (g_bot.act_how == 7) { /* T-QUEST8: plant / hand over */
+                OSK_LOGI("replay bot: puts %08x into the pockets of %08x %s", (unsigned)g_bot.act_item, (unsigned)ref, osk_quest_ref_name(qs, ref));
+                osk_quest_item_given(qs, osk_q_ref_base(qs, g_bot.act_item), 1, ref);
+            } else if (g_bot.act_how == 8) { /* T-QUEST8: breaks it: burns it, hits it */
+                for (int k = 0; k < 8 && !osk_quest_ref_disabled(qs, ref); k++)
+                    osk_quest_actor_cast(qs, OSK_PLAYER_REF, 0x00012FCDu /* Flames */, ref);
+                for (int k = 0; k < 8; k++) osk_quest_actor_hit(qs, ref, OSK_PLAYER_REF, 0);
+                OSK_LOGI("replay bot: breaks %08x (stage %d)", (unsigned)ref, osk_q_destruction_stage(qs, ref));
+            } else if (g_bot.act_how == 2) { /* activate */
                 osk_quest_activate(qs, ref, 0x14);
                 g_bot.activations++;
                 OSK_LOGI("replay bot: activates %08x %s (sets the next stage)", (unsigned)ref, osk_quest_ref_name(qs, ref));
@@ -1756,6 +1764,20 @@ static u32 bot_find_holder(OskQuestSys *qs, u32 quest, u32 item, f32 pos[3]) {
     }
     return best;
 }
+/* T-QUEST8: the actor an alias script of quest `q` (alias id + 1) has as a property */
+static u32 bot_script_actor(OskQuestSys *qs, u32 q, u32 alias1) {
+    const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, q);
+    const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+    for (u32 k = 0; bf && k < bf->attach_count; k++) {
+        const OskScrBindProp *pr = (const OskScrBindProp *)((const u8 *)qs->bind + at[k].prop_off);
+        for (u32 j = 0; at[k].alias == alias1 && j < at[k].prop_count; j++) {
+            if (pr[j].value.type != OSK_SCR_T_OBJECT) continue;
+            const u32 f = pr[j].value.aux ? osk_quest_alias_ref(qs, pr[j].value.v.u, (u32)pr[j].value.aux - 1) : pr[j].value.v.u;
+            if (f && f != OSK_PLAYER_REF && bot_is_actor(qs, f)) return f;
+        }
+    }
+    return 0;
+}
 static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     int qi = osk_q_index(qs, q);
     if (qi < 0) return 0;
@@ -1810,6 +1832,17 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                 OSK_LOGI("STALL pick %s %d: %s ref %08x disabled %d act_ref %08x", osk_quest_edid(qs, q), (int)stage, cause, (unsigned)ref,
                          ref ? osk_quest_ref_disabled(qs, ref) : 0, (unsigned)g_bot.act_ref);
             u32 cont = ref ? osk_q_ref_container(qs, ref) : 0; /* T-QUEST4: an item in a chest / on a body: loot it */
+            /* T-QUEST8: the item is the player's already, its script waits for it to get to somebody (Madesi's ring in
+             * Brand-Shei's pocket, TG00): the actor the script names */
+            if (how == 3 && cont == OSK_PLAYER_REF && far_ok && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) {
+                const u32 who = bot_script_actor(qs, set[j]->form, set[j]->alias);
+                int tried = 0;
+                for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == (ref ^ who);
+                f32 hp[3];
+                u32 hw = 0, hc = 0;
+                if (who && !tried && !osk_q_ref_dead(qs, who) && osk_quest_ref_position(qs, who, hp, &hw, &hc) && !best)
+                    best = who, best_how = 7, loot = ref, memcpy(g_bot.act_pos, hp, 12);
+            }
             if (!ref || ref == 0x14 || cont == OSK_PLAYER_REF || (!cont && osk_quest_ref_disabled(qs, ref)) ||
                 (cont && !bot_can_loot(qs, cont) && !bot_can_kill_for(qs, cont, q)))
                 continue;
@@ -1833,12 +1866,12 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             g_bot.act_ref = best;
             g_bot.act_how = best_how;
             g_bot.act_t = 0.f;
-            g_bot.act_item = best_how == 6 ? loot : 0;
-            if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = best_how == 6 ? loot : best;
+            g_bot.act_item = best_how >= 6 ? loot : 0;
+            if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = best_how == 6 ? loot : best_how == 7 ? (loot ^ best) : best;
             g_bot.acts++;
             OSK_LOGI("replay bot: %s stage %u is set by a script on %08x %s: going to %s it", osk_quest_edid(qs, q),
                      (unsigned)stage, (unsigned)best, osk_quest_ref_name(qs, best),
-                     best_how == 1 ? "walk into" : best_how == 2 ? "activate" : best_how == 3 ? "take" : best_how == 5 ? "kill" : best_how == 6 ? "loot" : "visit");
+                     best_how == 1 ? "walk into" : best_how == 2 ? "activate" : best_how == 3 ? "take" : best_how == 5 ? "kill" : best_how == 6 ? "loot" : best_how == 7 ? "give it to" : "visit");
             return best;
         }
     }
@@ -1936,9 +1969,23 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
             if (osk_q_ref_dead(qs, ref) || !osk_quest_actor_hostile(qs, ref) || bot_spares(qs, ref)) continue;
             hw = 5;
         } else if (hw == 2 && replay_is_item(rows[i].base)) hw = 3;
+        else if (hw == 2 && qs->t.dest && osk_rec_find(qs->t.dest, rows[i].base)) hw = 8;
         const f32 s = d + (next ? 90000.f : 0.f) + (ours ? 0.f : lever ? 20000.f : 40000.f);
         if (best && s >= bs) continue;
         best = ref, how = hw, bs = s;
+        memcpy(bp, p, 12);
+    }
+    for (u32 k = 0; qr && k < qr->aliases.count; k++) { /* the quest's things in a chest or on a body (a safe's contents, TG02) */
+        const u32 ref = qs->alias_fill[qr->aliases.first + k];
+        const u32 cont = ref && ref != OSK_PLAYER_REF ? osk_q_ref_container(qs, ref) : 0;
+        u32 w = 0, c = 0, seen = 0;
+        f32 p[3];
+        if (!cont || cont == OSK_PLAYER_REF || !replay_is_item(osk_q_ref_base(qs, ref)) || !bot_can_loot(qs, cont) || !osk_quest_ref_position(qs, cont, p, &w, &c)) continue;
+        for (u32 j = 0; j < g_bot.nseen && !seen; j++) seen = g_bot.seen_refs[j] == ref;
+        if (seen) continue;
+        const f32 s = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c) ? bot_d2(p, g_bot.pos) : 100000.f;
+        if (best && s >= bs) continue;
+        best = ref, how = 3, bs = s;
         memcpy(bp, p, 12);
     }
     if (!best) return 0;
@@ -1948,7 +1995,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
     g_bot.act_t = 0.f;
     g_bot.act_item = 0;
     memcpy(g_bot.act_pos, bp, 12);
-    OSK_LOGI("replay bot: looks around (%s): %s %08x %s", osk_quest_edid(qs, q), how == 1 ? "walks into" : how == 2 ? "activates" : how == 3 ? "takes" : "kills",
+    OSK_LOGI("replay bot: looks around (%s): %s %08x %s", osk_quest_edid(qs, q), how == 1 ? "walks into" : how == 2 ? "activates" : how == 3 ? "takes" : how == 8 ? "breaks" : "kills",
              (unsigned)best, osk_quest_ref_name(qs, best));
     return 1;
 }

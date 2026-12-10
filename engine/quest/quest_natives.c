@@ -314,6 +314,8 @@ static int f_has_keyword(OskScriptCall *c, void *u) {
 }
 
 /* ---------------------------------------------------------------- ObjectReference */
+static int set_disabled(OskQuestSys *qs, u32 ref, int dis);
+void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis) { set_disabled(qs, ref, dis); }
 static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
     int was = osk_quest_ref_disabled(qs, ref);
     RefState *r = osk_q_ref(qs, ref, 1);
@@ -552,7 +554,7 @@ static int inv_filter_clear(OskScriptCall *c, void *u) {
 }
 static int r_add_item(OskScriptCall *c, void *u) {
     s32 n = ai(c, 1, 1);
-    if (n > 0) osk_q_item_add(QS(u), sref(QS(u), c), aform(c, 0), n);
+    if (n > 0 && sref(QS(u), c) && aform(c, 0)) osk_q_item_move(QS(u), aform(c, 0), n, 0, sref(QS(u), c)); /* T-QUEST8: OnContainerChanged, OnItemAdded */
     return done(c);
 }
 static int r_remove_item(OskScriptCall *c, void *u) {
@@ -560,9 +562,9 @@ static int r_remove_item(OskScriptCall *c, void *u) {
     u32 self = sref(qs, c), item = aform(c, 0);
     s32 n = ai(c, 1, 1), have = osk_q_item_count(qs, self, item);
     if (n > have && qs->itf.count && qs->itf.count(qs->itf.user, self, item) >= 0) n = have; /* real inventories never go negative */
-    if (n > 0) osk_q_item_add(qs, self, item, -n);
     u32 other = c->argc > 3 && c->args[3].type == OSK_SCR_T_OBJECT ? c->args[3].v.u : 0; /* akOtherContainer */
-    if (other && n > 0) osk_q_item_add(qs, other, item, n);
+    if (other && n > 0) osk_q_item_move(qs, item, n, self, other);
+    else if (n > 0) osk_q_item_add(qs, self, item, -n);
     return done(c);
 }
 /* T-INTROVIS: MQ101 strips the player (RemoveAllItems) and dresses them in the prisoner rags (EquipItem). */
@@ -850,6 +852,15 @@ static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_
 static int a_ghost(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
     if (r) r->flags = (r->flags & ~RS_GHOST) | RS_GHOST_SET | (ab(c, 0, 1) ? RS_GHOST : 0u);
+    return done(c);
+}
+static int r_damage_object(OskScriptCall *c, void *u) {
+    osk_quest_damage_object(QS(u), sref(QS(u), c), af(c, 0, 0.f));
+    return done(c);
+}
+static int r_destruction_stage(OskScriptCall *c, void *u) { return ret_i(c, osk_q_destruction_stage(QS(u), sref(QS(u), c))); }
+static int r_clear_destruction(OskScriptCall *c, void *u) {
+    osk_q_clear_destruction(QS(u), sref(QS(u), c));
     return done(c);
 }
 static int a_is_ghost(OskScriptCall *c, void *u) {
@@ -1363,6 +1374,8 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "BlockActivation", r_block_activation}, {"ObjectReference", "IsActivationBlocked", r_is_activation_blocked},
     {"ObjectReference", "Lock", r_lock}, {"ObjectReference", "IsLocked", r_is_locked},
     {"ObjectReference", "SetLockLevel", r_set_lock_level}, {"ObjectReference", "GetLockLevel", r_get_lock_level},
+    {"ObjectReference", "DamageObject", r_damage_object}, {"ObjectReference", "GetCurrentDestructionStage", r_destruction_stage},
+    {"ObjectReference", "ClearDestruction", r_clear_destruction},
     {"ObjectReference", "SetOpen", r_set_open}, {"ObjectReference", "GetOpenState", r_open_state},
     {"FormList", "HasForm", fl_has}, {"FormList", "GetSize", fl_size}, {"FormList", "GetAt", fl_get_at},
     {"FormList", "Find", fl_find}, {"FormList", "AddForm", fl_add}, {"FormList", "RemoveAddedForm", fl_remove},

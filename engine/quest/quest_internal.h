@@ -77,6 +77,7 @@ typedef struct SceneRun {
 #define OSK_Q_AI_WP 8          /* T-QUEST2: waypoints kept per logical walker */
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_SUMMONS 8 /* T-QUEST6: living conjured actors (one per caster) */
+#define OSK_Q_BREAK 24 /* T-QUEST8: damaged objects remembered (the oldest one is forgotten) */
 #define OSK_Q_XACT 32 /* T-QUEST7: pending activate-parent activations */
 #define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
 #define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
@@ -255,6 +256,8 @@ struct OskQuestSys {
     u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
     u32 summon_rr;
+    struct { u32 ref; f32 hp; u8 stage, self; } breaks[OSK_Q_BREAK]; /* T-QUEST8: objects that break (DEST): row in the stage list */
+    u32 break_rr, nbreak_self; /* nbreak_self: those damaging themselves */
     u32 fx_next;
     f32 fx_clock;
     AiTrigIn trig_in[OSK_Q_TRIG_IN];
@@ -417,6 +420,9 @@ int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);
+void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis); /* ObjectReference.Disable / Enable */
+int osk_q_destruction_stage(const OskQuestSys *qs, u32 ref);
+void osk_q_clear_destruction(OskQuestSys *qs, u32 ref);
 const OskRecActv *osk_q_actv(const OskQuestSys *qs, u32 ref); /* T-QUEST8: its base's 'ACTV' row */
 const char *osk_q_aist(const OskQuestSys *qs, u32 off);
 int osk_q_trig_row(const OskQuestSys *qs, u32 form);   /* TRIG row index or -1 */
@@ -427,6 +433,7 @@ s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
 /* T-SKILLS: actor value default from an NPC_ row (n may be NULL): Health / Magicka / Stamina = DNAM + 50, AI data,
  * skills = DNAM skill values. Returns 0 when the value has no record default (0 then). */
 int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out);
+void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to); /* T-QUEST8: with the events of the move */
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
 /* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
  * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */

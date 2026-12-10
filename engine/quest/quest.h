@@ -37,6 +37,7 @@ typedef struct OskQuestTables {
     const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
     const void *furn; /* T-QUEST8: furniture base forms (optional) */
     const void *actv; /* T-QUEST8: activatable base forms (OskRecActv; optional) */
+    const void *dest; /* T-QUEST8: base forms that break (OskRecDest; optional) */
     const void *aist; /* T-QUEST8: strings of the package conditions (optional) */
     const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
     /* T-QUEST3: form lists (records.osk 'FLST', optional: without it list tests fail and lists filter nothing) */
@@ -366,6 +367,9 @@ u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32
  * are not resolved at runtime: any filter receives), then the story manager 'AIPL' event (osk_quest_item_acquired).
  * Returns the quests the AIPL event started. */
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type);
+/* T-QUEST8: the player puts `count` of `base` into `container` (a chest, or an actor: planted in a pocket, handed over).
+ * Moves the item (inventories and the quest reference of it the player carries) and sends the events of the move. */
+void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
 
 /* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
  * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 killer,
@@ -519,6 +523,10 @@ u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 p
  * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
  * spells on the caster. Returns the object hit, 0 none. */
 u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range);
+/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). A hit
+ * (osk_quest_actor_hit) on an object already does OSK_QUEST_OBJECT_HIT_DAMAGE. Returns 1 when it has destruction stages. */
+#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] one weapon or spell hit on an object */
+int osk_quest_damage_object(OskQuestSys *qs, u32 ref, f32 damage);
 /* T-QUEST8: `actor` holds a ward up (a ward effect was applied to it in the last OSK_Q_FX_SECONDS). */
 int osk_quest_ward_up(const OskQuestSys *qs, u32 actor);
 /* T-QUEST7: OSK_QACT_* of an actor: its base record's flags, what scripts changed on the base (ActorBase.SetEssential,
