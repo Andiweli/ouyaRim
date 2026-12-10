@@ -775,11 +775,51 @@ bool build(World &w, const Params &pa, std::vector<u8> &payload) {
     return !views.empty();
 }
 
+/* One pak from separately baked ones. A world in more than one input is an error (which one is current is unknown). */
+int merge_tables(const std::vector<std::string> &in, const std::string &out) {
+    PakWriter pw;
+    const std::string tmp = out + ".tmp";
+    if (!pw.open(tmp, 1)) { std::fprintf(stderr, "error: cannot write %s\n", tmp.c_str()); return 1; }
+    std::vector<u32> seen;
+    for (const std::string &p : in) {
+        oska::PakReader r;
+        std::string err;
+        if (!r.open(p, &err)) { std::fprintf(stderr, "error: %s: %s\n", p.c_str(), err.c_str()); return 1; }
+        u32 n = 0;
+        for (const OskPakEntry &e : r.entries()) {
+            std::vector<u8> b;
+            if (e.type != OSK_ASSET_PVS) continue;
+            if (!r.read(e.key, b, &err) || b.size() < sizeof(OskPvsHeader)) { std::fprintf(stderr, "error: %s: %s\n", p.c_str(), err.c_str()); return 1; }
+            OskPvsHeader h;
+            std::memcpy(&h, b.data(), sizeof h);
+            if (h.magic != OSK_PVS_MAGIC || h.version != OSK_PVS_VERSION || e.key != osk_synth_key(OSK_ASSET_PVS, h.world_form_id, 0, 0)) {
+                std::fprintf(stderr, "error: %s: not a visibility table of this version\n", p.c_str());
+                return 1;
+            }
+            if (std::find(seen.begin(), seen.end(), h.world_form_id) != seen.end()) {
+                std::fprintf(stderr, "error: world %08x is in more than one input\n", h.world_form_id);
+                return 1;
+            }
+            seen.push_back(h.world_form_id);
+            char nm[32];
+            std::snprintf(nm, sizeof nm, "pvs/%08x", h.world_form_id);
+            if (!pw.add(e.key, OSK_ASSET_PVS, b.data(), b.size(), nm)) return 1;
+            std::printf("osk-pvs: world %08x: %u places, %zu KB\n", h.world_form_id, h.view_count, b.size() >> 10);
+            n++;
+        }
+        if (!n) { std::fprintf(stderr, "error: %s: no visibility table\n", p.c_str()); return 1; }
+    }
+    if (!pw.finish() || std::rename(tmp.c_str(), out.c_str()) != 0) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
+    std::printf("osk-pvs: %zu worlds -> %s\n", seen.size(), out.c_str());
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     std::string dir, out;
     std::vector<u32> ids;
+    std::vector<std::string> merge;
     Params pa;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -790,6 +830,7 @@ int main(int argc, char **argv) {
         if (a == "--data") dir = next();
         else if (a == "--world") ids.push_back((u32)std::strtoul(next(), nullptr, 0));
         else if (a == "--out") out = next();
+        else if (a == "--merge") merge.push_back(next());
         else if (a == "--view") pa.view_xy = (float)std::atof(next());
         else if (a == "--view-z") pa.view_z = (float)std::atof(next());
         else if (a == "--res") pa.res = std::atoi(next());
@@ -798,9 +839,11 @@ int main(int argc, char **argv) {
         else if (a == "--only") { pa.only = true; pa.ox = (float)std::atof(next()); pa.oy = (float)std::atof(next()); pa.oz = (float)std::atof(next()); }
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
+    if (!merge.empty() && !out.empty() && ids.empty()) return merge_tables(merge, out);
     if (dir.empty() || out.empty() || ids.empty()) {
         std::fprintf(stderr, "usage: osk-pvs --data DIR --world 0x1A26F [--world ...] --out pvs.osk [--view 256] [--view-z 128] "
-                             "[--res 320] [--samples 2] [--threads N] [--only X Y Z]\n");
+                             "[--res 320] [--samples 2] [--threads N] [--only X Y Z]\n"
+                             "       osk-pvs --merge A.osk [--merge B.osk ...] --out pvs.osk   (one table per world, from separate bakes)\n");
         return 2;
     }
     if (dir.back() != '/') dir += '/';
