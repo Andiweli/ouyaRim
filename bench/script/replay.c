@@ -598,6 +598,7 @@ static Bot g_bot;
 static int a_kind_ref(u32 k) { return k == OSK_QALIAS_REF; }
 /* T-QUEST8: the targets of the quest's own open objectives (the player follows this quest's markers; the HUD list holds
  * eight targets of every running quest, the tracked quest's first) */
+static int bot_is_actor(OskQuestSys *qs, u32 f);
 static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap) {
     int qi = osk_q_index(qs, quest);
     if (qi < 0 || !osk_quest_is_running(qs, quest)) return 0;
@@ -610,6 +611,15 @@ static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap)
             if ((o[i].flags & 1u) == alt && (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)))
                 n += osk_quest_objective_targets(qs, quest, o[i].index, out + n, cap - n);
         }
+    /* an earlier objective that points at a dead body (the researcher of MG06) is over, whatever the quest says */
+    u32 last = 0, m = 0;
+    for (u32 i = 0; i < q->objectives.count; i++) {
+        const u8 st = qs->obj_state[q->objectives.first + i];
+        if ((st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && o[i].index > last) last = o[i].index;
+    }
+    for (u32 i = 0; i < n; i++)
+        if (out[i].objective == last || !bot_is_actor(qs, out[i].alias_ref) || !osk_q_ref_dead(qs, out[i].alias_ref)) out[m++] = out[i];
+    n = m;
     return n;
 }
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
@@ -1792,7 +1802,8 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 g_bot.cell = dc;
                 g_bot.door_hops++;
                 bot_progress();
-                OSK_LOGI("replay bot: through door %08x (objective marker) -> cell %08x world %08x", (unsigned)tg[i].door, (unsigned)dc, (unsigned)dw);
+                OSK_LOGI("replay bot: through door %08x (objective %u marker, to %08x) -> cell %08x world %08x", (unsigned)tg[i].door,
+                         (unsigned)tg[i].objective, (unsigned)tg[i].alias_ref, (unsigned)dc, (unsigned)dw);
                 return;
             }
             f32 rp[3];
@@ -2921,7 +2932,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             res->interacts++;
             still = 0;
             walk_frames = 0;
-        } else if (still >= rc->stall_frames && rc->bot && g_walk_all && have_setters && !osk_dialogue_active() && !g_bot.act_ref && bot_related_pick(qs, wq)) {
+        } else if (still >= rc->stall_frames && rc->bot && g_walk_all && have_setters && !osk_dialogue_active() && !g_bot.act_ref &&
+                   !osk_quest_is_completed(qs, wq) && bot_related_pick(qs, wq)) {
             res->interacts++;
             still = 0;
             walk_frames = 0;
@@ -3018,7 +3030,9 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             /* force the first defined stage above the current one that is not done yet */
             u32 k = next_forced;
             while (k < nst && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, tq, sg[k].index))) k++;
-            if (k >= nst || (osk_quest_is_completed(qs, tq) && !quest_open_objective(qs, tq))) { /* T-QUEST8: complete, nothing asked of the player: not forced on (DB11's 255) */
+            const OskStageSetter *one[1];
+            if (k >= nst || (osk_quest_is_completed(qs, tq) &&
+                             (!quest_open_objective(qs, tq) || (have_setters && !osk_setters_find(tq, sg[k].index, one, 1))))) { /* T-QUEST8: complete, nothing asked of the player: not forced on (DB11's 255) */
                 /* T-QUEST5: nothing left to force. In a chain the next quest is measured (a completed quest that keeps
                  * running: MQ104 at 200); otherwise the run ends */
                 if (then_i >= rc->nthen) break;

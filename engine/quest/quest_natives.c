@@ -728,12 +728,12 @@ s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor) {
 }
 static int a_bribe_amount(OskScriptCall *c, void *u) { return ret_i(c, osk_q_bribe_amount(QS(u), sref(QS(u), c))); }
 static int a_speech_set(OskScriptCall *c, void *u, u32 bit) {
-    u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 0, 1);
+    u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 1, 1);
     if (v) *v = ab(c, 0, 1) ? *v | bit : *v & ~bit;
     return done(c);
 }
 static int a_speech_is(OskScriptCall *c, void *u, u32 bit) {
-    const u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 0, 0);
+    const u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 1, 0);
     return ret_b(c, v && (*v & bit));
 }
 static int a_set_bribed(OskScriptCall *c, void *u) { return a_speech_set(c, u, 1); }
