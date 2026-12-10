@@ -105,8 +105,9 @@ void osk_replay_default(OskReplayConfig *c) {
 
 /* Simulated player: talk to the target quest's filled actor aliases and pick the first available topic that belongs
  * to the quest and was not picked before. Returns 1 if a line started. */
-static u32 g_picked[1024], g_npicked;
-static u8 g_pickn[1024]; /* times each picked topic was chosen (a topic on the way to a target is chosen again) */
+enum { PICKS = 16384 }; /* a whole main quest asks over a thousand things (full: nothing new was ever asked again, MQ301) */
+static u32 g_picked[PICKS], g_npicked;
+static u8 g_pickn[PICKS]; /* times each picked topic was chosen (a topic on the way to a target is chosen again) */
 
 /* T-QUEST2: dialogue aimed at the next stage. g_tgt = topics of the INFOs whose fragments set the next undone stages of
  * the quest (setter index, set before each talk); g_tspk = the actors those INFOs are for (ANAM speaker or a GetIsID
@@ -144,14 +145,14 @@ static int topic_depth(OskQuestSys *qs, u32 topic) { return topic_depth_to(qs, t
 static u32 pick_key(u32 topic, u32 who) { return topic ^ (who * 0x9E3779B1u); }
 static u32 pick_slot(u32 topic) {
     for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == topic) return k;
-    if (g_npicked >= 1024) return 1023;
+    if (g_npicked >= PICKS) return PICKS - 1;
     g_picked[g_npicked] = topic;
     g_pickn[g_npicked] = 0;
     return g_npicked++;
 }
 static u32 pick_count(u32 topic) {
     for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == topic) return g_pickn[k];
-    return g_npicked >= 1024 ? 99 : 0;
+    return g_npicked >= PICKS ? 99 : 0;
 }
 /* The choice to make in view v: the one nearest a target topic (each at most 3 times), else the first unseen topic of
  * `quest` (the previous behaviour); -1 = none. */
@@ -201,6 +202,14 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
         const int cost = dd < 0 ? 99 : dd + 3 * (int)pick_count(pick_key(v->choice_topic[c], v->speaker));
         if (dd >= 0 && cost < bd) { bd = cost; best = (int)c; }
     }
+    /* ... and the answers of this very line not tried yet before one that was (it may lead there over a longer way) */
+    const OskRecInfo *line = v->info && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
+    if (best >= 0 && line && line->choices.count > 1 && pick_count(pick_key(v->choice_topic[best], v->speaker)) >= 1)
+        for (u32 c = 0; c < v->nchoices; c++) {
+            const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
+            if (d && d->quest == quest && !pick_count(pick_key(v->choice_topic[c], v->speaker)) &&
+                !topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) return (int)c;
+        }
     if (best >= 0) return best;
     bd = 99;
     for (u32 c = 0; g_ntgt2 && c < v->nchoices; c++) {
@@ -221,7 +230,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     const OskRecDial *cur = v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
     if (!getenv("OSK_NO_BLOCK_ANSWER") && cur && (cur->branch_flags & 0x2) && v->nchoices && v->speaker && v->speaker == g_talk_actor) {
         u32 s = pick_slot(pick_key(v->choice_topic[0], v->speaker));
-        if (s < 1023 && g_pickn[s] < 1) return 0; /* T-QUEST8: whatever stage it sets: there is no way past it (Astrid, DB04a) */
+        if (s < PICKS - 1 && g_pickn[s] < 1) return 0; /* T-QUEST8: whatever stage it sets: there is no way past it (Astrid, DB04a) */
     }
     return -1;
 }
@@ -622,8 +631,11 @@ static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap)
         const u8 st = qs->obj_state[q->objectives.first + i];
         if ((st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && o[i].index > last) last = o[i].index;
     }
-    for (u32 i = 0; i < n; i++)
-        if (out[i].objective == last || !bot_is_actor(qs, out[i].alias_ref) || !osk_q_ref_dead(qs, out[i].alias_ref)) out[m++] = out[i];
+    for (u32 i = 0; i < n; i++) {
+        u32 nt = 0; /* several targets by conditions (DA07: the body, then the vault): it goes on */
+        for (u32 k = 0; k < q->objectives.count && !nt; k++) if (o[k].index == out[i].objective) nt = o[k].target_count;
+        if (nt > 1 || out[i].objective == last || !bot_is_actor(qs, out[i].alias_ref) || !osk_q_ref_dead(qs, out[i].alias_ref)) out[m++] = out[i];
+    }
     n = m;
     return n;
 }
@@ -1458,16 +1470,6 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             osk_quest_actor_killed(qs, g_bot.fight, 0x14);
             OSK_LOGI("replay bot: killed hostile %08x %s", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
             g_bot.kills++;
-            { /* T-QUEST8: the player takes the keys on the body (the vault of Cracked Tusk Keep, DA07) */
-                const OskRecNpc *np = osk_q_npc_part(qs, osk_q_ref_base(qs, g_bot.fight), 0x100u);
-                const u32 *inv = np ? osk_q_list(qs->t.npc, np->inventory, 2) : NULL;
-                for (u32 k = 0; inv && k < np->inventory.count; k++) {
-                    if (osk_q_fdir(qs, inv[2 * k]) != OSK_FOURCC('K', 'E', 'Y', 'M')) continue;
-                    osk_q_item_add(qs, OSK_PLAYER_REF, inv[2 * k], 1);
-                    osk_quest_item_taken(qs, 0, inv[2 * k], 1, g_bot.fight, 4);
-                    OSK_LOGI("replay bot: takes the key %08x from %08x", (unsigned)inv[2 * k], (unsigned)g_bot.fight);
-                }
-            }
             g_bot.body = bot_objective_dead(qs, quest, g_bot.fight) ? g_bot.fight : 0;
             g_bot.body_t = 0.f;
             { /* T-QUEST8: one that died in the air falls (Sahloknir, MQ106: his soul wants the player within 1024 units) */
