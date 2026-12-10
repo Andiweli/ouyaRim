@@ -34,6 +34,10 @@
 # T-WORLD whole-game data (paks staged by USB: scripts/stage_vita_hw.sh --full): data_root.txt is removed before every
 #   run (slice paks by default); add --file data_root.txt=ux0:data/opensk_full/ and OSK_ROUTES_DIR=bench/routes_full to
 #   run on the whole-game paks.
+# --quiet MIN (default 6): no contact with the Vita at all for that long after the launch, then one listing every 3 minutes.
+#   2026-12-10: the Vita's storage locked up and its system software restarted several times; the first time while a file
+#   was being uploaded during a run, and all FTP runs inside the Vita's system shell. Set it to the run's expected length.
+# --staged: launch only what is already on the card (copied over USB): no eboot upload, no trigger changes.
 # Labels: results are HARDWARE. Never edit them by hand; BENCHMARK_RESULTS entries are written from the outputs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,7 +47,7 @@ TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
 extra=() tag="" force_paks=() uploads=() wifi_big=0
-ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0
+ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0 quiet=6 staged=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --ip) ip="$2"; shift ;;
@@ -57,6 +61,8 @@ while [ $# -gt 0 ]; do
     --voices) voices=1 ;;
     --timeout) timeout_min="$2"; shift ;;
     --sound) mute=0 ;;
+    --quiet) quiet="$2"; shift ;;
+    --staged) staged=1 ;;
     --allow-dirty) allow_dirty=1 ;;
     --dry-run) dry=1 ;;
     --file) case "$2" in *=*) extra+=("$2") ;; *) echo "--file needs NAME=CONTENT" >&2; exit 2 ;; esac; shift ;;
@@ -95,6 +101,7 @@ ftp_ls() { cf "$FTP/$1/" 2>/dev/null || true; }                       # LIST out
 ftp_size() { ftp_ls "$(dirname "$1")" | awk -v n="$(basename "$1")" '{ f=$9; for (i=10;i<=NF;i++) f=f" "$i; if (f==n) { print $5; exit } }'; }
 ftp_get() { cf -o "$2" "$FTP/$1"; }
 ftp_quote() { cf -o /dev/null "$@" "$FTP/"; }                          # -Q commands against the server root
+ftp_rm_all() { local a=() f; for f in "$@"; do a+=(-Q "*DELE $R/$f"); done; ftp_quote "${a[@]}" >/dev/null 2>&1 || true; }
 ftp_rm() { ftp_quote -Q "*DELE $1" >/dev/null 2>&1 || true; }
 ftp_put_text() { printf '%s' "$2" | cf -T - "$FTP/$1"; }
 ftp_put() { # atomic-ish: upload to .part, then replace (sceIoRename does not overwrite)
@@ -126,6 +133,7 @@ DEP="$ROOT/build/vita_deployed/$id"
 mkdir -p "$DEP" && cp "$ELF" "$EBOOT" "$DEP/"
 log "build $id (ELF kept in build/vita_deployed/$id)"
 
+if [ "$staged" = 0 ]; then
 # ---- 3: deploy ----
 cmd "kill $TITLE" >/dev/null; sleep 2
 log "uploading eboot.bin"
@@ -170,14 +178,13 @@ if [ -n "$old" ]; then
   ftp_quote -Q "*MKD $arch" >/dev/null 2>&1 || true
   for f in $old; do ftp_quote -Q "RNFR $R/$f" -Q "RNTO $arch/$f" >/dev/null 2>&1 || true; done
 fi
-ftp_rm "$R/log.txt"
-for f in bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
+ftp_rm_all log.txt bench_emulator bench_predicted log_sync gfx_gpu_timing_raw autostart.txt capture.txt dialogue_demo.txt \
          autocombat.txt autoloot.txt automagic.txt autoui.txt autoracemenu.txt data_root.txt shots.txt hud_demo.txt \
-         intro.txt route_shots.txt; do ftp_rm "$R/$f"; done
+         intro.txt route_shots.txt
 # Triggers of an earlier run that was stopped before its cleanup (2026-12-10: a left-over route_shots.txt made a later run
 # take screenshots nobody asked for)
 PENDING="$ROOT/build/vita_deployed/pending_triggers"
-[ -f "$PENDING" ] && while read -r f; do [ -n "$f" ] && ftp_rm "$R/$f" </dev/null; done < "$PENDING"
+[ -s "$PENDING" ] && ftp_rm_all $(cat "$PENDING")
 : > "$PENDING"; for kv in ${extra[@]+"${extra[@]}"}; do echo "${kv%%=*}" >> "$PENDING"; done
 if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$RDIR"/*.route)"; else ftp_rm "$R/route.txt"; fi
 if [ "$matrix" = 1 ]; then ftp_put_text "$R/gpu_matrix.txt" ""; else ftp_rm "$R/gpu_matrix.txt"; fi
@@ -192,6 +199,7 @@ if [ "$routes" != 1 ] && [ "$matrix" != 1 ] && [ "$self_ending" != 1 ]; then
   for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
   die "nothing to run (--no-routes and --no-matrix without an intro.txt / autoracemenu.txt / capture.txt / menus_demo.txt trigger)"
 fi
+fi # staged
 dumps_before=$(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' || true)
 
 # ---- 5: run ----
@@ -204,7 +212,8 @@ cmd "screen on" >/dev/null; sleep 1    # suspended the app ~13 s after launch: e
 cmd "launch $TITLE" >/dev/null
 t0=$(date +%s) last_size=-1 last_change=$t0 status="" offline=0
 LIVE="$ROOT/build/vita_deployed/$id/live"; mkdir -p "$LIVE"; rm -f "$LIVE/log.txt"   # log mirrored while running
-sleep 30
+sleep 5
+log "no contact for $quiet min"; sleep $((quiet * 60))
 while :; do
   now=$(date +%s)
   # The Vita's FTP server runs inside its system shell: poll gently. Two listings per round, one at a time; no port probe.
@@ -225,15 +234,11 @@ while :; do
   size=$(printf '%s\n' "$list" | ls_size log.txt); size=${size:-0}
   # log.txt is the first thing the game writes: none after 90 s = it never started (2026-12-10, system error)
   if [ "$size" = 0 ] && [ $((now - t0)) -ge 90 ]; then status=nostart; break; fi
-  if [ "$size" != "$last_size" ]; then
-    last_size=$size last_change=$now
-    curl -s --connect-timeout 10 --max-time 30 --ftp-method nocwd -o "$LIVE/log.txt.part" "$FTP/$R/log.txt" 2>/dev/null &&
-      mv "$LIVE/log.txt.part" "$LIVE/log.txt" || true
-  fi
-  if [ $((now - last_change)) -ge 300 ]; then status=hang; break; fi
+  if [ "$size" != "$last_size" ]; then last_size=$size last_change=$now; fi
+  if [ $((now - last_change)) -ge 360 ]; then status=hang; break; fi
   if [ $((now - t0)) -ge $((timeout_min * 60)) ]; then status=timeout; break; fi
   printf '\r[vita_auto] running %3d min, log %6d KB ' $(((now - t0) / 60)) $((size / 1024))
-  sleep 20
+  sleep 180
 done
 echo
 log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
@@ -276,8 +281,8 @@ if [ -f "$OUT/gpu_matrix.csv" ]; then
 fi
 
 # ---- 7: cleanup ----
-for f in route.txt gpu_matrix.txt autoexit.txt mute.txt; do ftp_rm "$R/$f"; done
-for kv in ${extra[@]+"${extra[@]}"}; do ftp_rm "$R/${kv%%=*}"; done
+names=(route.txt gpu_matrix.txt autoexit.txt mute.txt); for kv in ${extra[@]+"${extra[@]}"}; do names+=("${kv%%=*}"); done
+ftp_rm_all "${names[@]}"
 rm -f "$PENDING"
 cmd "kill $TITLE" >/dev/null
 log "results: ${OUT#$ROOT/} (label HARDWARE, build $id, status $status)"
