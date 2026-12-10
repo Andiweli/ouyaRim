@@ -2985,7 +2985,7 @@ static int q3_walker(void *user, u32 ref, f32 pos[3]) {
     if (DR.phase != OSK_APP_TRANSITION_NONE || !osk_actors_get(ref, &as) || !as.loaded || as.dead || as.dragon) return 0;
     if (osk_quest_ref_pose(qs, ref, p, h, &clip) || osk_quest_rider_seat(qs, ref, p, &h[0])) return 0;
     memcpy(pos, as.pos, sizeof as.pos);
-    return as.talking || as.combat ? 2 : 1;
+    return as.talking || as.combat || as.visible ? 2 : 1;
 }
 /* T-CHARS3: Papyrus SetLookAt / ClearLookAt / SetHeadTracking -> actor head tracking (non-actor targets: their
  * placed / moved position). */
@@ -5718,6 +5718,18 @@ static void bot_frame(f32 dt) {
             osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
             if (strstr(say, "(Optional)")) continue;
             BOT.t = t[i], BOT.have = 1;
+        }
+        const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
+        if ((mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
+            const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
+            f32 near = 1e9f;
+            for (u32 i = 0; i < 2; i++) {
+                f32 ap[3];
+                if (!osk_actors_position(who[i], ap, NULL)) continue;
+                const f32 ex = ap[0] - A.player.pos[0], ey = ap[1] - A.player.pos[1], e2 = ex * ex + ey * ey;
+                OskActorState as;
+                if (e2 < near && osk_actors_get(who[i], &as) && as.loaded) near = e2, BOT.have = 1, BOT.t.alias_ref = who[i], BOT.t.door = 0, memcpy(BOT.t.pos, ap, 12);
+            }
         }
         static f32 pts[OSK_NAV_MAX_PATH][3];
         const f32 gx = BOT.t.pos[0] - BOT.goal[0], gy = BOT.t.pos[1] - BOT.goal[1];

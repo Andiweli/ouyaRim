@@ -280,7 +280,8 @@ typedef struct OskActorState {
     u32 world, cell;         /* location (world != 0: exterior) */
     u8 loaded, dead, combat, talking; /* combat: see OskActorInfo.combat */
     u8 dragon;               /* T-CHARS4: 0 not a dragon, else its fight state (OskActorInfo.dragon_state; 255 = none yet) */
-    u8 pad_st[3];
+    u8 visible;              /* drawn last frame */
+    u8 pad_st[2];
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first

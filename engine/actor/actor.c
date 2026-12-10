@@ -2663,7 +2663,9 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         f32 gz = ground_any(col, nx, ny, a->pos[2], &ok);
         /* on a navmesh path the navmesh already routes around static geometry: the collision probe is only used for
          * straight walks (furniture exits can start inside a station's collision hull) */
-        if (!ok || fabsf(gz + a->hover - a->pos[2]) > 40.f || (col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
+        const f32 dz = gz + a->hover - a->pos[2];
+        const int onpath = a->path_n && a->q_dir && dz > -170.f && dz < 64.f; /* (a ledge, a heap: the path goes there) */
+        if (!ok || (fabsf(dz) > 40.f && !onpath) || (col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
             if (a->q_dir && (G.frame % 30u) == 0 && getenv("OSK_WALK_TRACE")) {
                 f32 nz = 0; int nl = osk_nav_locate(a->pos, &nz);
                 OSK_LOGI("walk %08x blocked at (%.0f %.0f %.0f) to (%.0f %.0f) goal (%.0f %.0f %.0f): ground %d %.0f, path %u/%u, nav here %d %.0f, hit %d", (unsigned)a->ref_id,
@@ -2681,7 +2683,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         } else {
             a->pos[0] = nx;
             a->pos[1] = ny;
-            a->pos[2] = gz + a->hover;
+            { /* down or up at no more than a run down a steep stair (a step in the ground is no jump) */
+                f32 up = dz, most = (dz < -40.f ? 420.f : v > 120.f ? v * 1.5f : 180.f) * dt;
+                a->pos[2] += up > most ? most : up < -most ? -most : up;
+            }
             a->speed = v;
             a->blocked_t = 0.f;
         }
@@ -3961,6 +3966,7 @@ int osk_actors_get(u32 ref, OskActorState *o) {
         o->dead |= a->combat_dead;
         o->combat = a->combat;
         o->talking = a->talking;
+        o->visible = a->visible != 0;
         o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
         return 1;
     }

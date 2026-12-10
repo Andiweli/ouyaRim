@@ -424,7 +424,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     a->target = a->node = a->mark = 0;
     a->kind = OSK_QAI_DIR_HOLD;
     a->proc = OSK_AIPROC_HOLD_POSITION;
-    a->walking = a->ghost = 0;
+    a->walking = a->ghost = a->here = 0;
     a->radius = 128.f;
     a->speed = p ? p->speed : 0;
     Spot cur;
@@ -515,6 +515,11 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         break;
     default: /* hold / wait / guard / sandbox / wander / say / shout / orbit / hover ... : stay at the location */
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; }
+        else {
+            const RefState *r = osk_q_ref(qs, a->ref, 0);
+            a->here = 1;
+            a->here_place = r ? (u8)(r->flags >> RS_PLACE_SHIFT) : 0;
+        }
         a->radius = rad > 128.f ? rad : 128.f;
         break;
     }
@@ -2275,7 +2280,22 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             a->eval_t -= dt;
             if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate(qs, a); evals++; engage_check(qs, a); }
             if (ref_dead(qs, a->ref) || a->mounted) continue; /* a ridden horse goes where its rider goes */
-            if (qs->nriders && is_rider(qs, a->ref)) continue;  /* in a cart: the cart moves it */
+            if (qs->nriders && is_rider(qs, a->ref)) { /* in a cart: the cart moves it */
+                Spot at;
+                if (a->here && ref_spot(qs, a->ref, &at)) { memcpy(a->goal, at.pos, 12); a->goal_world = at.world; a->goal_cell = at.cell; }
+                continue;
+            }
+            if (a->here) {
+                const RefState *r = osk_q_ref(qs, a->ref, 0);
+                Spot at;
+                const u8 place = r ? (u8)(r->flags >> RS_PLACE_SHIFT) : 0;
+                if (place != a->here_place && ref_spot(qs, a->ref, &at)) {
+                    memcpy(a->goal, at.pos, 12);
+                    a->goal_world = at.world;
+                    a->goal_cell = at.cell;
+                    a->here_place = place;
+                }
+            }
             leaf_step(qs, a, dt);
         }
         qs->ai_rr = (qs->ai_rr + 7u) % OSK_Q_AI_MAX;
