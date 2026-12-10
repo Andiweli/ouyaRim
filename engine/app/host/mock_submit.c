@@ -340,7 +340,7 @@ static void mock_count_lights(const f32 c[3], f32 r, const OskLightBoxDraw *bx) 
 }
 
 /* The light set of a LAND quadrant (gfx_submit.c draw_light_set on a terrain mesh). */
-static u32 mock_terrain_set(const OskDrawItem *it, const OskTerrainHeader *h, f32 sp[4]) {
+static OskLsetKey mock_terrain_set(const OskDrawItem *it, const OskTerrainHeader *h, f32 sp[4]) {
     osk_lset_terrain_sphere(h, it->submesh, sp);
     if (!osk_lset_hits(&g_ls, sp, sp[3])) return 0;
     const u32 s = osk_lbox_find(&g_lbox, it->mesh, it->submesh);
@@ -355,19 +355,19 @@ static u32 mock_terrain_set(const OskDrawItem *it, const OskTerrainHeader *h, f3
         bx = (OskLightBoxDraw){&g_lbox.e[s].b, NULL, h->pos_scale, h->pos_bias};
         if (g_lbox.e[s].state == OSK_LBOX_READY) b = &bx;
     }
-    const u32 key = osk_lset_pick(&g_ls, sp, sp[3], 0, b);
+    const OskLsetKey key = osk_lset_pick(&g_ls, sp, sp[3], 0, b);
     if (key) mock_count_lights(sp, sp[3], b);
     return key;
 }
 
 /* Mirror of gfx_submit.c draw_light_set. */
-static u32 mock_light_set(const OskDrawItem *it, const OskMeshHeader *h) {
+static OskLsetKey mock_light_set(const OskDrawItem *it, const OskMeshHeader *h) {
     f32 c[3];
     const f32 r = mock_pl_sphere(it, h, c);
     if (!osk_lset_hits(&g_ls, c, r)) return 0;
     OskLightBoxDraw bx;
     const OskLightBoxDraw *b = mock_light_boxes(it, h, r, &bx);
-    const u32 key = osk_lset_pick(&g_ls, c, r, h->vertex_format == OSK_VF_SKINNED, b);
+    const OskLsetKey key = osk_lset_pick(&g_ls, c, r, h->vertex_format == OSK_VF_SKINNED, b);
     if (key) mock_count_lights(c, r, b);
     return key;
 }
@@ -457,7 +457,7 @@ static int pop_unseen(f32 now[4][4], f32 was[4][4]) {
     }
     return changed;
 }
-static void mock_pl_draw(const OskDrawItem *it, const OskMeshHeader *h, u8 mask, u32 key) {
+static void mock_pl_draw(const OskDrawItem *it, const OskMeshHeader *h, u8 mask, OskLsetKey key) {
     if (it->bones || !it->world) return;
     f32 c[3], rgb[3] = {0, 0, 0}, lamp = 0.f, lamp_a = 0.f, lp[4][4];
     memset(lp, 0, sizeof lp);
@@ -685,7 +685,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
     static f32 *s_r;
     static u32 *s_tris, r_cap;
     static u8 *s_pl, *s_at; /* T-GOVPL pl_us, T-NEON2 at_us */
-    static u32 *s_lkey;     /* T-LIGHTSETS */
+    static OskLsetKey *s_lkey;     /* T-LIGHTSETS */
     static u8 *s_lset, *s_plv;
     const int lsets = g_view && g_view->light_sets;
     u32 pl_shed = 0;
@@ -711,7 +711,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         s_tris = (u32 *)malloc(sizeof *s_tris * r_cap);
         s_pl = (u8 *)malloc(r_cap);
         s_at = (u8 *)malloc(r_cap);
-        s_lkey = (u32 *)malloc(sizeof *s_lkey * r_cap);
+        s_lkey = (OskLsetKey *)malloc(sizeof *s_lkey * r_cap);
         s_lset = (u8 *)malloc(r_cap);
         s_plv = (u8 *)malloc(r_cap);
     }
@@ -739,7 +739,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             s_tris[i] = ((const OskTerrainHeader *)o->payload)->index_count / 3;
             if (lsets && g_ls.n) { /* T-LIGHTSETS: lit per vertex */
                 f32 sp[4];
-                const u32 lk = mock_terrain_set(it, (const OskTerrainHeader *)o->payload, sp);
+                const OskLsetKey lk = mock_terrain_set(it, (const OskTerrainHeader *)o->payload, sp);
                 s_plv[i] = lk != 0;
                 s_lkey[i] = lk;
                 s_pl[i] = (u8)((1u << osk_lset_count(lk)) - 1u);
@@ -755,7 +755,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             if (!lsets) {
                 s_pl[i] = pmt ? mock_point_lit(it, h, pmt) : 0;
             } else if (g_ls.n && mock_pl_program(h, pmt)) {
-                u32 lk = mock_light_set(it, h);
+                OskLsetKey lk = mock_light_set(it, h);
                 if (lk) {
                     f32 mc[3];
                     const f32 mr = osk_lset_px_sphere(it->world, h->sphere, it->bones != NULL, mc);
@@ -856,7 +856,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     if (it->lod && it->lod_cut && sc == OSK_SHADER_LOD) prog |= (s64)1 << 32; /* T-LODHOLE cut twin */
                     key = ((u64)pass << 60) | ((u64)prog_id(prog) << 53) | ((u64)(diffuse & 0x1FFFu) << 40) |
                           ((mh & 0x3FFFu) << 24) | (key & 0xFFFFFFu);
-                    if (s_lset[i] && o->kind != 2) key = (key & ~(u64)0xFFFFFFu) | ((u64)s_lset[i] << 17) | ((key & 0xFFFFFFu) >> 7); /* T-LIGHTSETS */
+                    if (s_lset[i] && o->kind != 2) key = (key & ~(u64)0xFFFFFFu) | ((u64)(s_lset[i] < 127u ? s_lset[i] : 127u) << 17) | ((key & 0xFFFFFFu) >> 7); /* T-LIGHTSETS */
                     if (inst_max && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
                         s_keep[i] == 2 && s_tris[i] && s_tris[i] <= inst_max && it->submesh < 256u &&
                         mock_inst_program(h, mt) && !s_pl[i]) { /* T-M2 */

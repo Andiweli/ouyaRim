@@ -49,6 +49,12 @@ add_custom_target(osk_build_id ALL
   BYPRODUCTS ${OSK_BUILD_ID_H} VERBATIM)
 include_directories(${CMAKE_BINARY_DIR}/generated)
 
+# Test build (dense-light stress test, never shipped): 29 world lights in view instead of 13, 8 per draw instead of 4.
+option(OSK_MANY_LIGHTS "T-LIGHTSETS test build: 32 view lights, 8 point lights per draw" OFF)
+if(OSK_MANY_LIGHTS)
+  add_compile_definitions(OSK_MANY_LIGHTS=1)
+endif()
+
 # Engine modules (portable ones build on host too, for tests).
 add_subdirectory(engine)
 

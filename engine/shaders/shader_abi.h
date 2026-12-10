@@ -96,12 +96,19 @@
                                * y = alpha * c + beta. Row 0 = V.rgb, w = 1 / alpha; row 1 = beta.rgb, w = alpha;
                                * row 2 unused. The fog colours (rows 9, 10) are stored x alpha. */
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
+#ifdef OSK_MANY_LIGHTS         /* test build (CMake OSK_MANY_LIGHTS): 8 lights, rows 37..52 */
+#define OSK_F_POINT_LIGHT 37
+#define OSK_MAX_POINT_LIGHTS 8
+#define OSK_F_LAST 52
+#else
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb} */
+#define OSK_MAX_POINT_LIGHTS 4
+#define OSK_F_LAST 36         /* the last row any program reads */
+#endif
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 0 (particle_v billboards) */
 #define OSK_F_CAM_UP 36       /* T-PARTICLES: xyz camera up (world, unit; view row 1), w 0 */
 #define OSK_F_COUNT 64        /* reserved size (1 KiB) */
-#define OSK_MAX_POINT_LIGHTS 4
 
 /* ---- T-V3 per-draw block uDraw[] float4 slots (vertex default buffer), see PER-DRAW BLOCK above ---- */
 #define OSK_D_CLIP 0          /* 0..3: clip rows, dequantisation folded in */

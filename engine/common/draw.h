@@ -88,7 +88,11 @@ typedef struct OskDrawList {
     u32 capacity;
 } OskDrawList;
 
+#ifdef OSK_MANY_LIGHTS
+#define OSK_VIEW_LIGHTS 32    /* test build, see gfx_lightset.h */
+#else
 #define OSK_VIEW_LIGHTS 16    /* OskFrameView.light_set */
+#endif
 #define OSK_LSET_CAP_VERTEX 0xFFFFFFFFu /* OskFrameView.light_set_cap: no draw is lit per pixel */
 #define OSK_LSET_CAP_PIXEL 0xFFFFFFFEu  /* ... every draw whose program can is, however small (light_sets.txt 3, A/B) */
 

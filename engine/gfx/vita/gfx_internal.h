@@ -514,7 +514,11 @@ enum {
 };
 
 /* T-LIGHTSETS: frame-block copies (1 KiB) per frame at most; with light_sets.txt on the frame ring grows by as much */
-#define GFX_LSET_BLOCKS 64u
+#ifdef OSK_MANY_LIGHTS
+#define GFX_LSET_BLOCKS 250u
+#else
+#define GFX_LSET_BLOCKS 120u /* = OSK_LSET_MAX: a hall with 13 lamps in view uses 46-120 sets (HOST) */
+#endif
 
 /* T-M2 static instancing (gfx_submit.c): default max triangles per instance; instance blocks leave at least
  * GFX_INST_RING_RESERVE bytes of the frame ring for later users (text: ~123 KB); at most GFX_INST_RUN_MAX instances per
