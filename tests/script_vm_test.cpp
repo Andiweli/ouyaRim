@@ -143,6 +143,14 @@ static std::vector<Obj> make_scripts() {
             d.fns.push_back(f);
         }
         {
+            Fn f;  // NoneNum: an unset value next to numbers (T-QUEST8)
+            f.name = "NoneNum";
+            f.locals = {{"Bool", "::b"}, {"Int", "::i"}};
+            f.code = {op(CMP_EQ, {I("::b"), None(), N(0)}), op(CAST, {I("::i"), I("::b")}), report(I("::i")),
+                      op(CMP_LE, {I("::b"), N(1), None()}), op(CAST, {I("::i"), I("::b")}), report(I("::i"))};
+            d.fns.push_back(f);
+        }
+        {
             Fn f;  // CallAdd: script -> script call
             f.name = "CallAdd";
             f.locals = {{"Int", "::temp0"}};
@@ -548,6 +556,37 @@ static void test_vm(Env &e) {
                 (unsigned long long)st.instructions, (unsigned long long)st.native_calls, st.classes_loaded, st.heap_used);
 }
 
+// T-QUEST8: with a frame budget a thread that loops goes on in the next run (so a polling loop costs a bounded share of
+// each frame); None is 0 next to a number; an event only for handlers of the current state.
+static void test_q8(Env &e) {
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    CHECK(in != 0);
+    e.reports.clear();
+    OskScriptStats s0, s1;
+    osk_script_stats(e.vm, &s0);
+    OskScriptValue a = osk_script_int(300);
+    osk_script_call(e.vm, in, nm(e, "SumTo"), &a, 1);
+    osk_script_run(e.vm, 0, 1000000, 0);
+    CHECK(e.reports.empty());
+    int runs = 1;
+    for (; runs < 50 && e.reports.empty(); runs++) osk_script_run(e.vm, 0, 1000000, 0);
+    osk_script_stats(e.vm, &s1);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 45150 && runs >= 4 && runs <= 6);
+    CHECK(s1.loop_yields - s0.loop_yields == 4);
+    e.reports.clear();
+    osk_script_call(e.vm, in, nm(e, "NoneNum"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 2 && e.reports[0] == 1 && e.reports[1] == 0);
+    osk_script_stats(e.vm, &s0);
+    osk_script_send_event_handled(e.vm, osk_script_obj(0x1000, 0), nm(e, "OnActivate"), nullptr, 0); // Form's is empty
+    osk_script_stats(e.vm, &s1);
+    CHECK(s1.events_dispatched == s0.events_dispatched);
+    const s32 t0 = var_i(e, in, "total");
+    osk_script_send_event_handled(e.vm, osk_script_obj(0x1000, 0), nm(e, "OnInit"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(var_i(e, in, "total") != t0 || t0 == 100);
+}
+
 static void test_gc(Env &e) {
     // Many strcats on a tiny string table must recycle dynamic strings.
     OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
@@ -757,6 +796,7 @@ int main() {
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
     test_compiler(e);
     test_vm(e);
+    test_q8(e);
     test_gc(e);
     test_threads(e);
     test_async_classes();

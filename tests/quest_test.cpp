@@ -48,6 +48,7 @@ enum : u32 {
     NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
     // T-QUEST7: a second location (the world's own), an exterior cell with its own location, a lever, what it activates
     // (T7B, linked to T7C), a ref that starts disabled, a shout trigger (base script, non-persistent), a scripted effect
+    LOC3 = 0xA42, T8PERK = 0xA90, T8BTN = 0xA91, T8FN = 0xA92, // T-QUEST8
     LOC2 = 0xA41, XCELL = 0xAB0, T7LEVER = 0xAB1, T7B = 0xAB2, T7C = 0xAB3, T7FOG = 0xAB4, T7ACTI = 0xAB5, T7MGEF = 0xAB6,
     // T-CHARS4 hostility: predator (Unaggressive + aggro radius + Foolhardy), deer (same, Cowardly), bandit (Very
     // Aggressive), a creature that takes its AI data from the predator (TPLT, ACBS template flag 0x10)
@@ -85,13 +86,17 @@ static std::vector<Obj> make_scripts() {
     v.push_back(base("ObjectReference", "Form",
                      {native_fn("Disable", "None", {{"Bool", "abFadeOut"}}), native_fn("Enable", "None", {{"Bool", "abFadeIn"}}), native_fn("IsDisabled", "Bool", {}),
                       native_fn("GetLinkedRef", "ObjectReference", {{"Keyword", "apKeyword"}}),
+                      native_fn("Activate", "Bool", {{"ObjectReference", "akActivator"}, {"Bool", "abDefault"}}),
                       native_fn("Is3DLoaded", "Bool", {})}));
     v.push_back(base("Actor", "ObjectReference",
                      {native_fn("SetFactionRank", "None", {{"Faction", "akFaction"}, {"Int", "aiRank"}}),
+                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}),
                       native_fn("IsInFaction", "Bool", {{"Faction", "akFaction"}}),
                       native_fn("SetActorValue", "None", {{"String", "asValueName"}, {"Float", "afValue"}}),
                       native_fn("GetActorValue", "Float", {{"String", "asValueName"}})}));
     v.push_back(base("Faction", "Form", {}));
+    v.push_back(base("Location", "Form", {native_fn("IsChild", "Bool", {{"Location", "akOther"}})}));
+    v.push_back(base("Perk", "Form", {}));
     v.push_back(base("Quest", "Form",
                      {native_fn("SetCurrentStageID", "Bool", {{"Int", "aiStageID"}}),
                       native_fn("GetCurrentStageID", "Int", {}),
@@ -181,6 +186,64 @@ static std::vector<Obj> make_scripts() {
         v.push_back(obj("T7Fx", "ActiveMagicEffect", {note("OnEffectStart", {{"Actor", "t"}, {"Actor", "c"}}, "t7fx"),
                                                       note("OnEffectFinish", {{"Actor", "t"}, {"Actor", "c"}}, "t7end")}));
     }
+    // T-QUEST8: T8Alias (alias 1: the chest) counts what happens to it; T8Button activates itself while in a state that
+    // does not hear it; T8Fn calls natives for the tests
+    {
+        auto count = [](const char *name, std::vector<std::pair<std::string, std::string>> params, const char *var) {
+            Fn f;
+            f.name = name;
+            f.params = std::move(params);
+            f.locals = {{"None", "::NoneVar"}, {"Bool", "::b"}, {"Actor", "::act"}};
+            f.code = {op(0x01, {I(var), I(var), N(1)})};
+            return f;
+        };
+        Obj o;
+        o.name = "T8Alias";
+        o.parent = "ReferenceAlias";
+        State s;
+        for (const char *n : {"OnTriggerEnter", "OnTrigger", "OnTriggerLeave", "OnActivate"}) {
+            o.vars.push_back({"Int", std::string("n") + n, N(0)});
+            s.fns.push_back(count(n, {{"ObjectReference", "a"}}, (std::string("n") + n).c_str()));
+        }
+        o.states.push_back(s);
+        v.push_back(o);
+        Obj b;
+        b.name = "T8Button";
+        b.parent = "ObjectReference";
+        b.auto_state = "active";
+        b.vars = {{"Int", "pressed", N(0)}};
+        b.states.push_back(State{});
+        State act;
+        act.name = "active";
+        Fn f = count("OnActivate", {{"ObjectReference", "a"}}, "pressed");
+        f.code.push_back(op(0x0D, {I("::state"), pexb::S("inactive")}));
+        f.code.push_back(call(CALLMETHOD, {I("Activate"), I("self"), I("::b")}, {I("self"), B(false)}));
+        f.code.push_back(op(0x0D, {I("::state"), pexb::S("active")}));
+        act.fns.push_back(f);
+        b.states.push_back(act);
+        State in;
+        in.name = "inactive";
+        b.states.push_back(in);
+        v.push_back(b);
+        Obj t;
+        t.name = "T8Fn";
+        t.parent = "ObjectReference";
+        t.vars = {{"Bool", "child", B(false)}};
+        State ts;
+        Fn c;
+        c.name = "Child";
+        c.params = {{"Location", "a"}, {"Location", "b"}};
+        c.code = {call(CALLMETHOD, {I("IsChild"), I("a"), I("child")}, {I("b")})};
+        ts.fns.push_back(c);
+        Fn k;
+        k.name = "Perk";
+        k.params = {{"Actor", "a"}, {"Perk", "p"}};
+        k.locals = {{"None", "::NoneVar"}};
+        k.code = {call(CALLMETHOD, {I("AddPerk"), I("a"), I("::NoneVar")}, {I("p")})};
+        ts.fns.push_back(k);
+        t.states.push_back(ts);
+        v.push_back(t);
+    }
     return v;
 }
 
@@ -203,7 +266,8 @@ static Bytes vmad_quest() {
         std::snprintf(fn, sizeof fn, "Fragment_%u", st);
         b = cat({b, pod(st), pod((u16)0), pod((s32)0), pod((u8)1), wstr("QF_Test"), wstr(fn)});
     }
-    b = cat({b, pod((u16)0)});  // no alias scripts
+    // T-QUEST8: one alias script (alias 1, the chest)
+    b = cat({b, pod((u16)1), vobj(QUEST, 1), pod((s16)5), pod((s16)2), pod((u16)1), wstr("T8Alias"), pod((u8)0), pod((u16)0)});
     return b;
 }
 
@@ -248,7 +312,9 @@ static Bytes make_plugin() {
     Bytes lcsr = cat({pod((u32)LCRT), pod((u32)REF_MARKER), pod((u32)0x3C), pod((s16)0), pod((s16)0)});
     Bytes lctn = group(label_tag("LCTN"), 0,
                        cat({record("LCTN", 0, LOC, cat({sub("EDID", zs("TestDungeon")), sub("FULL", zs("Test Dungeon")), sub("LCSR", lcsr)})),
-                            record("LCTN", 0, LOC2, sub("EDID", zs("TestHold")))}));
+                            record("LCTN", 0, LOC2, sub("EDID", zs("TestHold"))),
+                            // T-QUEST8: a town of that hold
+                            record("LCTN", 0, LOC3, cat({sub("EDID", zs("TestTown")), sub("PNAM", pod((u32)LOC2))}))}));
     // quest: start-game enabled, stages 0 (start-up) / 10 / 20 (complete), objective 10, 4 aliases
     Bytes q;
     q = cat({sub("EDID", zs("TestQuest")), sub("VMAD", vmad_quest()), sub("FULL", zs("The Test")),
@@ -282,7 +348,9 @@ static Bytes make_plugin() {
                             sub("DATA", floats({500, 200, 0, 0, 0, 0}))}));
     Bytes t7c = record("REFR", esm::REC_PERSISTENT | OSK_REFL_INITIALLY_DISABLED, T7C,
                        cat({sub("VMAD", vmad_scripts({"T7Ref"})), sub("NAME", pod((u32)STAT)), sub("DATA", floats({9000, 200, 0, 0, 0, 0}))}));
-    Bytes pchildren = group(WCELL, esm::GRP_CELL_CHILDREN, group(WCELL, esm::GRP_CELL_PERSISTENT, cat({boss, chest, marker, child, lever, t7b, t7c})));
+    Bytes t8btn = record("REFR", esm::REC_PERSISTENT, T8BTN, cat({sub("VMAD", vmad_scripts({"T8Button"})), sub("NAME", pod((u32)STAT)), sub("DATA", floats({30000, 0, 0, 0, 0, 0}))}));
+    Bytes t8fn = record("REFR", esm::REC_PERSISTENT, T8FN, cat({sub("VMAD", vmad_scripts({"T8Fn"})), sub("NAME", pod((u32)STAT)), sub("DATA", floats({30000, 500, 0, 0, 0, 0}))}));
+    Bytes pchildren = group(WCELL, esm::GRP_CELL_CHILDREN, group(WCELL, esm::GRP_CELL_PERSISTENT, cat({boss, chest, marker, child, lever, t7b, t7c, t8btn, t8fn})));
     // T-QUEST7: an exterior cell with its own location, a non-persistent shout trigger in it
     Bytes xcell = record("CELL", 0, XCELL, cat({sub("DATA", pod((u16)0)), sub("XCLC", cat({pod((s32)1), pod((s32)2), pod((u32)0)})), sub("XLCN", pod((u32)LOC))}));
     Bytes fog = record("REFR", 0, T7FOG, cat({sub("NAME", pod((u32)T7ACTI)), sub("DATA", floats({5000, 9000, 0, 0, 0, 0}))}));
@@ -873,6 +941,66 @@ static void test_q7(Env &e) {
     std::memcpy(qs->player_pos, p0, 12);
 }
 
+// ---------------------------------------------------------------- T-QUEST8
+static s32 t8(Env &e, u32 form, u16 alias, const char *var) {
+    OskScriptValue v{};
+    return osk_script_form_get_var(e.vm, form, alias, osk_script_name(e.vm, var), &v) == OSK_OK ? v.v.i : -1;
+}
+static void test_q8(Env &e) {
+    OskQuestSys *qs = e.qs;
+    // a quest that runs again starts over: stages, objectives, aliases
+    osk_quest_set_stage(qs, QUEST, 20);
+    osk_quest_stop(qs, QUEST);
+    run(e, 60);
+    CHECK(osk_quest_start(qs, QUEST) && osk_quest_is_running(qs, QUEST));
+    CHECK(osk_quest_get_stage(qs, QUEST) == 0 && !osk_quest_stage_done(qs, QUEST, 20) && !osk_quest_is_completed(qs, QUEST));
+    run(e, 60);
+    CHECK(osk_quest_objective_state(qs, QUEST, 10) == OSK_QOBJ_DISPLAYED);
+    CHECK(osk_quest_alias_ref(qs, QUEST, 1) == REF_CHEST);
+    // activating a reference reaches the scripts of the aliases it fills
+    osk_quest_activate(qs, REF_CHEST, OSK_PLAYER_REF);
+    run(e);
+    CHECK(t8(e, QUEST, 2, "nOnActivate") == 1);
+    // events of a reference (trigger volumes): its aliases' scripts too
+    OskScriptValue who = osk_script_obj(OSK_PLAYER_REF, 0);
+    osk_q_ref_event(qs, REF_CHEST, osk_script_name(e.vm, "OnTriggerEnter"), &who, 1);
+    run(e);
+    CHECK(t8(e, QUEST, 2, "nOnTriggerEnter") == 1 && t8(e, QUEST, 2, "nOnTriggerLeave") == 0);
+    // an object that activates itself in a state without OnActivate does not hear it when it is back in the first one
+    osk_quest_activate(qs, T8BTN, OSK_PLAYER_REF);
+    run(e, 30);
+    CHECK(t8(e, T8BTN, 0, "pressed") == 1);
+    osk_quest_activate(qs, T8BTN, OSK_PLAYER_REF);
+    run(e, 30);
+    CHECK(t8(e, T8BTN, 0, "pressed") == 2);
+    // Location.IsChild: the other location lies inside this one
+    osk_quest_vm_attach_on_demand(&e.vmu, e.vm, T8FN, 0);
+    OskScriptInst fn = osk_script_instance_find(e.vm, T8FN, 0, osk_script_name(e.vm, "T8Fn"));
+    CHECK(fn != 0);
+    OskScriptValue a[2] = {osk_script_obj(LOC2, 0), osk_script_obj(LOC3, 0)};
+    osk_script_call(e.vm, fn, osk_script_name(e.vm, "Child"), a, 2);
+    run(e);
+    CHECK(t8(e, T8FN, 0, "child") == 1);
+    std::swap(a[0], a[1]);
+    osk_script_call(e.vm, fn, osk_script_name(e.vm, "Child"), a, 2);
+    run(e);
+    CHECK(t8(e, T8FN, 0, "child") == 0);
+    // perks by script
+    CHECK(!osk_q_has_perk(qs, ACHR_BOSS, T8PERK));
+    a[0] = osk_script_obj(ACHR_BOSS, 0), a[1] = osk_script_obj(T8PERK, 0);
+    osk_script_call(e.vm, fn, osk_script_name(e.vm, "Perk"), a, 2);
+    run(e);
+    CHECK(osk_q_has_perk(qs, ACHR_BOSS, T8PERK) && !osk_q_has_perk(qs, OSK_PLAYER_REF, T8PERK));
+    // a race's keywords (RAKW: one race, one keyword)
+    OskRecList one{0, 1};
+    std::vector<u8> rk = oskr_table<OskRecList>(OSK_FOURCC('R', 'A', 'K', 'W'), {{0x8001, one}});
+    const u32 kw = KW;
+    std::memcpy(rk.data() + ((const OskRecTableHeader *)rk.data())->lists_offset, &kw, 4);
+    qs->t.rakw = rk.data();
+    CHECK(osk_q_race_has_keyword(qs, 0x8001, KW) && !osk_q_race_has_keyword(qs, 0x8001, KW + 1) && !osk_q_race_has_keyword(qs, 0x8002, KW));
+    qs->t.rakw = nullptr;
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -885,6 +1013,7 @@ int main() {
     test_q5_words(e);
     test_q6(e);
     test_q7(e);
+    test_q8(e);
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

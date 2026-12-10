@@ -16,6 +16,9 @@ extern "C" {
 #include "common/pak_writer.h"
 #include "dialogue/dialogue.h"
 #include "quest/quest.h"
+extern "C" {
+#include "quest/quest_internal.h" // T-QUEST8: optional tables
+}
 #include "script/script_vm.h"
 
 #include <cstdio>
@@ -362,6 +365,33 @@ int main() {
         CHECK(osk_quest_starts_pending(qs) == 0 && osk_quest_alias_ref(qs, Q_EVENT, 0) == ACHR_A);
         osk_quest_sys_set_start_slice(qs, 0);
     }
+    // T-QUEST8: hours until reset: the story manager starts the quest again only after them
+    {
+        auto oskr = [](u32 fourcc, u32 key, f32 v) { // one-row table (a 4-byte row)
+            std::vector<u8> b(96, 0);
+            OskRecTableHeader h{};
+            h.magic = OSK_RECORDS_MAGIC, h.version = OSK_RECORDS_VERSION, h.rec_type = fourcc, h.count = 1;
+            h.row_size = 4, h.keys_offset = 64, h.rows_offset = 80, h.lists_offset = 84;
+            std::memcpy(b.data(), &h, sizeof h);
+            std::memcpy(b.data() + 64, &key, 4);
+            std::memcpy(b.data() + 80, &v, 4);
+            return b;
+        };
+        std::vector<u8> hours = oskr(OSK_FOURCC('S', 'M', 'H', 'R'), Q_EVENT, 24.f);
+        qs->t.smhr = hours.data();
+        double days = 10.0;
+        osk_quest_sys_sync_clock(qs, &days);
+        osk_quest_stop(qs, Q_EVENT);
+        CHECK(osk_quest_story_event(qs, &ev) == 1);
+        osk_quest_stop(qs, Q_EVENT);
+        days = 10.9;
+        osk_quest_sys_sync_clock(qs, &days);
+        CHECK(osk_quest_story_event(qs, &ev) == 0);
+        days = 11.1;
+        osk_quest_sys_sync_clock(qs, &days);
+        CHECK(osk_quest_story_event(qs, &ev) == 1);
+        qs->t.smhr = nullptr;
+    }
     osk_dialogue_shutdown();
     // Q3: with the game's actor_position callback, an actor that is not loaded is never heard
     {
@@ -385,6 +415,12 @@ int main() {
         }
         osk_dialogue_stats(&ds);
         CHECK(ds.scene_unheard == 1 && ds.scene_heard == 1);
+        // T-QUEST8: a scene flagged "stop quest on end" ends its quest
+        CHECK(osk_quest_is_running(qs, Q_MAIN) && osk_quest_scene_start(qs, SC) == 1);
+        const_cast<OskRecScen *>((const OskRecScen *)osk_rec_find(scent, SC))->flags |= 0x2;
+        for (int i = 0; i < 60 * 6; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+        CHECK(!osk_quest_scene_playing(qs, SC) && !osk_quest_is_running(qs, Q_MAIN));
+        osk_quest_start(qs, Q_MAIN);
         osk_dialogue_shutdown();
     }
 
