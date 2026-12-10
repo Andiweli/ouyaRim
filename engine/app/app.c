@@ -2277,7 +2277,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (CB.hud_demo) hud_demo_apply(&hi, dt);
     u64 hud_t0 = osk_time_us();
     osk_hud_build(&CB.hud, &hi, &CB.list);
-    if (CB.no_hud) osk_hud_messages(&CB.hud, dt, &CB.list);
+    if (CB.no_hud && osk_hud_art()) osk_hud_messages(&CB.hud, dt, &CB.list);
     if (CB.hud_fade > 0.001f)
         for (u32 i = 0; i < CB.list.quad_count; i++) {
             u32 c = CB.list.quads[i].rgba;
@@ -2884,6 +2884,7 @@ static struct {
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced;
+    f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
     int cart_hud;                               /* Game.SetHudCartMode: no compass, prompts, crosshair */
@@ -3082,7 +3083,10 @@ static void qg_show(void *user, int what, f32 value, const char *name) {
     if (what == OSK_QSHOW_TITLES) osk_ui_titles(value != 0.f);
     else if (what == OSK_QSHOW_TITLE) osk_ui_title(name);
     else if (what == OSK_QSHOW_CART) QG.cart_hud = value != 0.f;
-    else if (what == OSK_QSHOW_SIT_TURN && QG.riding) A.camera.yaw += value * 0.0174533f;
+    else if (what == OSK_QSHOW_SIT_TURN) {
+        QG.sit_turn = value * 0.0174533f;
+        if (QG.riding) A.camera.yaw += QG.sit_turn;
+    }
 }
 /* another game begins: nothing of the last one's stays on the screen or in the ears */
 static void qg_presentation_reset(void) {
@@ -3190,10 +3194,15 @@ static f32 wrapf_pi(f32 a) {
     while (a < -3.14159265f) a += 6.2831853f;
     return a;
 }
+#define RIDE_LOOK_LEFT 0.36f /* his head is turned so far to the left of how he sits (from pictures of the game) */
 static int ride_player(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
-    if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) { QG.riding = QG.ride_faced = 0; return 0; }
+    if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) {
+        if (QG.riding) QG.sit_turn = 0.f;
+        QG.riding = QG.ride_faced = 0;
+        return 0;
+    }
     int veh = osk_quest_rider_vehicle(qs, 0x14u, anchor, rot, NULL);
     f32 yaw = rot[2];
     if (veh) { /* the cart's heading in the camera convention (forward = (sin, cos)) from its rotation matrix: REFR z
@@ -3235,7 +3244,7 @@ static int ride_player(void) {
         }
     }
     int faced = veh && QG.ride_have;
-    if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face; A.camera.pitch = 0.f; } /* sat down: look across */
+    if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face - RIDE_LOOK_LEFT + QG.sit_turn; A.camera.pitch = 0.f; } /* sat down */
     else if (veh) A.camera.yaw += wrapf_pi(yaw - QG.ride_yaw);
     if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
         OSK_LOGI("QG ride: vehicle %d anchor (%.0f %.0f %.0f) yaw %.2f clip %016llx have %d head (%.0f %.0f %.0f) face %.2f -> "

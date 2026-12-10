@@ -2998,6 +2998,7 @@ static int n_unregister_anim(OskScriptCall *c, void *u) {
 static int n_play_idle(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 self = self_ref(qs, c), idle = arg_ref(qs, c, 0);
+    if (getenv("OSK_QG_TRACE")) OSK_LOGI("QG idle %08x plays %08x", (unsigned)self, (unsigned)idle);
     if (self && idle && is_rider(qs, self)) {
         u32 i = 0;
         while (i < qs->nidle_play && qs->idle_play[i].ref != self) i++;
@@ -3014,6 +3015,8 @@ static int n_play_anim(OskScriptCall *c, void *u) { /* PlayIdle / PlayAnimation(
     return OSK_SCRIPT_DONE;
 }
 static int n_send_anim_event(OskScriptCall *c, void *u) { /* Debug.SendAnimationEvent(ref, name) */
+    if (getenv("OSK_QG_TRACE"))
+        OSK_LOGI("QG idle %08x event %s", (unsigned)arg_ref(QS(u), c, 0), c->argc > 1 ? osk_script_string_get(c->vm, c->args[1]) : "");
     osk_q_ai_anim_sent(QS(u), arg_ref(QS(u), c, 0));
     return OSK_SCRIPT_DONE;
 }

@@ -142,7 +142,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_SPEC
     {
 #ifdef OSK_FAST_FRAG
-        half nh = saturate(dot(n, vHalfTS));
+        /* some normal maps (Helgen's walls) are longer than 1: the whole slope would be one highlight */
+        half nh = saturate(dot(n, vHalfTS) * rsqrt(dot(n, n)));
 #else
         half nh = saturate(dot(n, normalize(vHalfTS)));
 #endif
