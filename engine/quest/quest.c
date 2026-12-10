@@ -575,6 +575,22 @@ static u32 lctn_ref_of_type(const OskQuestSys *qs, u32 loc, u32 ref_type) {
     return 0;
 }
 
+/* T-QUEST8: GetRefTypeAliveCount / GetRefTypeDeadCount: the location's actors of a ref type that live (are there), or died
+ * (the bandits of Fort Hraggstad, CW00A; the garrisons of the war) */
+u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead) {
+    if (!qs->t.lctn || !loc) return 0;
+    const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc);
+    if (!l) return 0;
+    const u32 *e = osk_q_list(qs->t.lctn, l->refs, 2);
+    u32 n = 0;
+    for (u32 i = 0; i < l->refs.count; i++) {
+        if (e[2 * i] != ref_type) continue;
+        if (osk_q_ref_dead(qs, e[2 * i + 1])) n += dead != 0;
+        else n += !dead && !osk_quest_ref_disabled(qs, e[2 * i + 1]);
+    }
+    return n;
+}
+
 /* Fills the quest's aliases in order (pass 0: everything but created refs, pass 1: created refs), resuming at
  * j->pass / j->alias. Returns 1 when done, 0 when the deadline (0 = none) passed. qs->cur_event / fill_gen are the
  * caller's (the job's). */

@@ -1014,6 +1014,8 @@ static int loc_set_kwdata(OskScriptCall *c, void *u) {
     if (v) memcpy(v, &f, 4);
     return done(c);
 }
+static int loc_alive_count(OskScriptCall *c, void *u) { return ret_i(c, (s32)osk_q_reftype_count(QS(u), self_form(c), aform(c, 0), 0)); }
+static int loc_dead_count(OskScriptCall *c, void *u) { return ret_i(c, (s32)osk_q_reftype_count(QS(u), self_form(c), aform(c, 0), 1)); }
 static int loc_is_loaded(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, self_form(c)) : NULL;
@@ -1416,6 +1418,7 @@ static const NativeDef kNatives[] = {
     {"Faction", "SetEnemy", fa_set_enemy}, {"Faction", "SetAlly", fa_set_ally}, {"Faction", "GetReaction", fa_get_reaction},
     {"Location", "GetKeywordData", loc_get_kwdata}, {"Location", "SetKeywordData", loc_set_kwdata},
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},
+    {"Location", "GetRefTypeAliveCount", loc_alive_count}, {"Location", "GetRefTypeDeadCount", loc_dead_count},
     {"Location", "IsCleared", loc_is_cleared}, {"Location", "SetCleared", loc_set_cleared},
     {"Scene", "Start", sc_start}, {"Scene", "ForceStart", sc_start}, {"Scene", "IsPlaying", sc_is_playing}, {"Scene", "Stop", sc_stop},
     {"Keyword", "SendStoryEvent", kw_send_story_event}, {"Keyword", "SendStoryEventAndWait", kw_send_story_event_wait},

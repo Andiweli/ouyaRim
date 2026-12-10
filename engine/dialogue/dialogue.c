@@ -18,7 +18,8 @@
 #define MAX_HELLO 512
 #define MAX_BLOCKING 2048
 
-enum { ST_IDLE, ST_SAYING, ST_CHOOSING };
+enum { ST_IDLE, ST_SAYING, ST_CHOOSING, ST_SETTLING };
+#define SETTLE_MAX 0.4f /* T-QUEST8: the most the choices wait for the script of the line just said */
 
 static struct {
     int ok;
@@ -41,6 +42,8 @@ static struct {
     int voice_seen_playing;
     int leaving;                        /* T-QUEST8: saying the walk-away line: the conversation ends after it */
     u32 chain[24], nchain;              /* T-QUEST8: lines the speaker went on with without a choice ("invisible continue") */
+    u32 frag;                           /* T-QUEST8: ST_SETTLING: the script stack of the line's end fragment */
+    f32 settle;
     u32 textless;                       /* T-QUEST8: build_choices: the first topic left out for having no player line */
     OskDialogueView view;
     char name[64];
@@ -410,14 +413,8 @@ static int say(u32 topic, u32 info) {
     return 1;
 }
 
-static void line_finished(void) {
-    const OskRecInfo *in = info_of(D.info);
-    const void *bind = osk_quest_bindings(D.qs);
-    if (bind) {
-        OskScriptValue arg = osk_script_obj(D.speaker, 0);
-        if (osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, D.info, OSK_SCR_FK_END, 0, &arg, 1)) D.st.fragments++;
-    }
-    if (D.leaving) { osk_dialogue_end(); return; }
+/* the line is over and its script has run: the next line, the end, or the player's choices */
+static void go_on(const OskRecInfo *in) {
     /* T-QUEST8: "invisible continue": the speaker goes on with the linked topic without a choice -- goodbye lines too
      * (Skjor: "Farkas will be your Shield-Sibling", then the line whose fragment sends the player off) */
     if (in && (in->flags & OSK_INFO_F_INVIS_CONTINUE)) {
@@ -432,6 +429,21 @@ static void line_finished(void) {
     D.nchain = 0;
     if (in && (in->flags & OSK_INFO_F_GOODBYE)) { osk_dialogue_end(); return; }
     enter_choosing(in);
+}
+static void line_finished(void) {
+    const OskRecInfo *in = info_of(D.info);
+    D.frag = 0;
+    const void *bind = osk_quest_bindings(D.qs);
+    if (bind) {
+        OskScriptValue arg = osk_script_obj(D.speaker, 0);
+        D.frag = osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, D.info, OSK_SCR_FK_END, 0, &arg, 1);
+        if (D.frag) D.st.fragments++;
+    }
+    if (D.leaving || (in && (in->flags & OSK_INFO_F_GOODBYE) && !(in->flags & OSK_INFO_F_INVIS_CONTINUE))) { osk_dialogue_end(); return; }
+    /* T-QUEST8: the script runs first: what the player can say next depends on the stage it sets ("Narfi is dead" was
+     * offered again, and paid twice, in Nazir's contracts) */
+    if (D.frag) { D.state = ST_SETTLING; D.settle = SETTLE_MAX; return; }
+    go_on(in);
 }
 
 /* T-QUEST8: the player leaves (Cancel). A line with a walk-away topic (INFO flag 0x80) gets that topic's answer, and its
@@ -548,6 +560,10 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
             if (++D.resp < D.nresp) start_response();
             else line_finished();
         }
+    } else if (D.state == ST_SETTLING) {
+        if (in && in->cancel) { osk_dialogue_leave(); return; }
+        D.settle -= dt;
+        if (D.settle <= 0 || (D.frag != OSK_SCRIPT_STACK_DEFERRED && !osk_script_stack_alive(osk_quest_vm(D.qs), D.frag))) go_on(info_of(D.info));
     } else if (D.state == ST_CHOOSING && in) {
         if (in->cancel) { osk_dialogue_leave(); return; }
         if (in->up && D.view.selected > 0) D.view.selected--;

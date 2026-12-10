@@ -319,6 +319,8 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)has;
         return 1;
     }
+    case OSK_CF_GET_REF_TYPE_DEAD_COUNT: *v = (f32)osk_q_reftype_count(qs, p1, p2, 1); return 1;
+    case OSK_CF_GET_REF_TYPE_ALIVE_COUNT: *v = (f32)osk_q_reftype_count(qs, p1, p2, 0); return 1;
     case OSK_CF_HAS_REF_TYPE: case OSK_CF_LOCATION_HAS_REF_TYPE: {
         int has = 0;
         if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (type, ref) index: binary search */
