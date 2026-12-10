@@ -116,7 +116,8 @@ int main() {
     press(OSK_BTN_CIRCLE); CHECK(osk_ui_screen() == OSK_UI_TWEEN);
     press(OSK_BTN_DOWN); press(OSK_BTN_CROSS); CHECK(osk_ui_screen() == OSK_UI_MAP);
     press(OSK_BTN_CIRCLE); CHECK(osk_ui_screen() == OSK_UI_TWEEN);
-    press(OSK_BTN_LEFT); CHECK(press(OSK_BTN_CROSS).action == OSK_UI_ACT_MAGIC);
+    press(OSK_BTN_LEFT); press(OSK_BTN_CROSS); CHECK(osk_ui_screen() == OSK_UI_MAGIC);
+    CHECK(press(0).action == OSK_UI_ACT_MAGIC); // no movie here: the app's own list
     CHECK(osk_ui_screen() == OSK_UI_NONE);
     osk_ui_open(OSK_UI_TWEEN); CHECK(press(OSK_BTN_SELECT).action == OSK_UI_ACT_RESUME);
 
