@@ -22,8 +22,8 @@ half4 main(half3 vColor : TEXCOORD0, float3 vDir : TEXCOORD1
         half4 c1 = (half4)tex2D(uCloud1, vCloud1);
         half a0 = c0.a * (half)uFrame[OSK_F_CLOUD0].a;
         half a1 = c1.a * (half)uFrame[OSK_F_CLOUD1].a;
-        c = lerp(c, c0.rgb * (half3)uFrame[OSK_F_CLOUD0].rgb, a0);
-        c = lerp(c, c1.rgb * (half3)uFrame[OSK_F_CLOUD1].rgb, a1);
+        c = lerp(c, c0.rgb * (half3)uFrame[OSK_F_CLOUD0].rgb + (half)uFrame[OSK_F_SKY_COLOR].w, a0);
+        c = lerp(c, c1.rgb * (half3)uFrame[OSK_F_CLOUD1].rgb + (half)uFrame[OSK_F_SKY_COLOR].w, a1);
     }
 #endif
     return half4(osk_grade_full(c), 1.0);

@@ -196,6 +196,7 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
     if (!s_clayers || s_prog_layer < 0) return 0;
     static const f32 k_id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
     const f32(*G)[4] = view->env_valid ? (const f32(*)[4])view->grade : k_id;
+    const f32 sky_scale = view->env_valid ? view->sky_color[0][3] : 0.f;
     u32 n = 0;
     for (u32 i = 0; i < s_cdraw_count; i++) {
         const OskSkyCloudDraw *c = &s_cdraw[i];
@@ -208,7 +209,7 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
         f32 a = c->alpha > 1.0f ? 1.0f : c->alpha;
         for (int r = 0; r < 3; r++) {
             mb->v[OSK_M_EMIT][r] = G[r][0] * c->color[0] + G[r][1] * c->color[1] + G[r][2] * c->color[2];
-            mb->v[OSK_M_EXTRA0][r] = G[r][3];
+            mb->v[OSK_M_EXTRA0][r] = G[r][3] + (G[r][0] + G[r][1] + G[r][2]) * sky_scale;
         }
         mb->v[OSK_M_EMIT][3] = a;
         mb->v[OSK_M_UV][0] = g->uv_scale[0];

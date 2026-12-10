@@ -623,7 +623,10 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
             v->grade[i][j] = s->grade[i][j];
         }
     }
-    v->sky_color[0][3] = v->sky_color[1][3] = v->sky_color[2][3] = 0.f;
+    /* sky scale (imagespace HNAM): added to the dome and to every cloud layer before the grade. MEASURED: the real game's
+     * sky constants carry 0.1958 = 0.235 / 1.2 at noon in SkyrimClear (every colour there is / 1.2), 0 on the sun glare. */
+    v->sky_color[0][3] = s->image.sky_scale;
+    v->sky_color[1][3] = v->sky_color[2][3] = 0.f;
     v->sun_disc[3] = s->sun_glare * s->sun_visibility;
     v->fog_power = s->fog_power;
     v->fog_max = s->fog_max;

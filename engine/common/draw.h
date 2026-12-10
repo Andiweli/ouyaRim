@@ -117,7 +117,7 @@ typedef struct OskFrameView {
     f32 fog_power, fog_max;
     f32 ambient_matrix[3][4]; /* channel c = dot(row c, (n, 1)) */
     f32 grade[3][4];          /* affine colour grade rows */
-    f32 sky_color[3][4];      /* sky dome rows: upper, horizon, lower (shader_abi OSK_F_SKY_COLOR) */
+    f32 sky_color[3][4];      /* sky dome rows: upper, horizon, lower (shader_abi OSK_F_SKY_COLOR); [0][3] = sky scale, added to dome and clouds */
     f32 sun_disc_dir[3];      /* sun disc position (light_dir may be the moon at night) */
     f32 sun_disc[4];          /* rgb disc colour * visibility, w glow strength */
     f32 cloud_uv[4];          /* layer 0 xy, layer 1 zw scroll */

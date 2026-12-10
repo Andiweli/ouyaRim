@@ -122,7 +122,7 @@ static void table(FILE *o, const OskEnvState *s) {
     row_vec(o, "tint colour (0..1)", s, [](const OskEnvState &v) -> const f32 * { return v.image.tint; });
     row_f(o, "HDR sunlight scale (T-LIGHT: applied to the sun)", "%.2f", s, [](const OskEnvState &v) { return v.image.sunlight_scale; });
     row_f(o, "HDR white (tonemap)", "%.2f", s, [](const OskEnvState &v) { return v.image.white; });
-    row_f(o, "HDR sky scale (not applied)", "%.2f", s, [](const OskEnvState &v) { return v.image.sky_scale; });
+    row_f(o, "HDR sky scale (added to the sky)", "%.2f", s, [](const OskEnvState &v) { return v.image.sky_scale; });
     row_f(o, "grade pivot (estimate)", "%.3f", s, [](const OskEnvState &v) { return v.grade_avg_luma; });
     row_f(o, "tonemap gain at the pivot", "%.3f", s, [](const OskEnvState &v) { return v.grade_tone; });
     row_vec(o, "grade of mid grey 0.5", s, [](const OskEnvState &v) -> const f32 * {
