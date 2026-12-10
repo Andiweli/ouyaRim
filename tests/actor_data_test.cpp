@@ -313,7 +313,7 @@ static int riverwood(OskCollisionWorld *col) {
             std::printf("    capture %s (%zu triangles)\n", path, tris.size());
         }
     }
-    CHECK(faced >= 1);
+    CHECK(faced == 0); // nobody turns round to stare at the player: only heads follow them
     CHECK(checked_heads >= 1);
     osk_actors_shutdown();
     return 0;

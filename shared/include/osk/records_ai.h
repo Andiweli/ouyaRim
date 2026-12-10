@@ -97,6 +97,7 @@ enum { /* OskRecPkai.flags */
     OSK_PKAI_F_TEMPLATE = 1u << 1,     /* procedure tree from the PKCU template chain */
     OSK_PKAI_F_HAS_FRAGMENTS = 1u << 2,/* VMAD package fragments (begin/end/change) */
     OSK_PKAI_F_IS_TEMPLATE = 1u << 3,  /* PKDT type 19: the record is itself a template */
+    OSK_PKAI_F_UNARMED = 1u << 5,      /* PKDT "weapons unequipped" */
     OSK_PKAI_F_RIDE_HORSE = 1u << 4    /* "Ride Horse if Possible?" input true (PKAI v1 tables built before: never set) */
 };
 typedef struct OskRecPkai {

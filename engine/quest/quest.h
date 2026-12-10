@@ -480,6 +480,10 @@ typedef struct OskQuestAiDirective {
     f32 goal[3];
     u32 world, cell;              /* goal space (exterior world / interior cell) */
     f32 radius;
+    u32 unarmed;                  /* the package keeps his weapons off */
+    u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */
+    f32 heading;
+    u32 exact, rides;             /* exact: the place itself, not round it; rides: on a horse, or is the horse */
 } OskQuestAiDirective;
 /* Directives of every tracked actor (the player included when AI-driven), up to cap. */
 u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap);

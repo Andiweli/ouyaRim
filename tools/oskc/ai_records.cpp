@@ -519,7 +519,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         row.pkdt_flags = p.pkdt_flags;
         row.quest = p.quest;
         row.flags = (u8)((p.quest ? OSK_PKAI_F_QUEST : 0) | (treep && treep != &p ? OSK_PKAI_F_TEMPLATE : 0) |
-                         (p.vmad_frag ? OSK_PKAI_F_HAS_FRAGMENTS : 0) | (p.type == 19 ? OSK_PKAI_F_IS_TEMPLATE : 0));
+                         (p.vmad_frag ? OSK_PKAI_F_HAS_FRAGMENTS : 0) | (p.type == 19 ? OSK_PKAI_F_IS_TEMPLATE : 0) |
+                         (p.pkdt_flags & 0x08000000u ? OSK_PKAI_F_UNARMED : 0));
         row.root_template = treep ? treep->form : 0;
         // "Ride Horse if Possible?" (Bool input named by the template): the runtime mounts the actor on a nearby horse
         if (treep)

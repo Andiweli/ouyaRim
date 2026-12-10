@@ -462,6 +462,8 @@ static int ref_enable_state(const OskQuestSys *qs, u32 ref, int root_initial) {
     for (int depth = 0; ref && depth < 8; depth++) {
         const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
         if (r && (r->flags & RS_DELETED)) return invert ? OSK_QREF_ENABLED : OSK_QREF_DISABLED;
+        if (r && (r->flags & RS_OPEN) && !depth && osk_q_refl(qs, ref) && osk_q_refl(qs, ref)->base == 0x000E41DAu)
+            return OSK_QREF_DISABLED; /* Helgen's gates: out of the way while they are open (they cannot swing) */
         if (r && (r->flags & RS_DISABLED_SET)) return ((r->flags & RS_DISABLED) != 0) ^ invert ? OSK_QREF_DISABLED : OSK_QREF_ENABLED;
         const OskRecRefLoc *l = osk_q_refl(qs, ref);
         if (!l) return OSK_QREF_DEFAULT;
@@ -833,6 +835,10 @@ int osk_quest_start(OskQuestSys *qs, u32 quest) {
     if (s->flags & QS_RUNNING) return 1;
     if ((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED)) return 0;
     QStartJob j;
+    if (quest == 0x0003372Bu) { /* MQ101: the carts go in by the east gate (people open it on their way); its script shuts it */
+        RefState *g = osk_q_ref(qs, 0x000AA79Fu, 1);
+        if (g) g->flags |= RS_OPEN, osk_q_bump_enable_gen(qs);
+    }
     start_begin(qs, qi, &j, NULL);
     j.has_ev = 0;
     /* synchronous: the caller's story event (if any) stays current, as before T-QSPIKE */

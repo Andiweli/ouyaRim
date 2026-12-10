@@ -2884,6 +2884,12 @@ static struct {
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced, on_block;
+    f32 ride_t;            /* how long that clip has gone on */
+    f32 exit_face;         /* getting off: the way his head faced last frame */
+    int leave;             /* something had him: he is to be put on the ground at .. */
+    f32 leave_at[3];
+    int walk;              /* the game walks him: this way */
+    f32 walk_yaw, walk_stuck, walk_from[2], look_t;
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
@@ -3195,7 +3201,26 @@ static f32 wrapf_pi(f32 a) {
     return a;
 }
 #define RIDE_LOOK_LEFT 0.36f /* his head is turned so far to the left of how he sits (from pictures of the game) */
-static int ride_player(void) {
+static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z);
+/* A bone of a clip that plays at `anchor`, in the world; the way it faces too. */
+static int clip_place(u64 clip, const char *bone, f32 t, const f32 anchor[3], const f32 r[9], f32 p[3], f32 *face, f32 *len) {
+    f32 m[12];
+    if (!osk_actors_idle_bone_at(clip, bone, t, m, len)) return 0;
+    for (int k = 0; k < 3; k++) p[k] = anchor[k] + r[k * 3] * m[3] + r[k * 3 + 1] * m[7] + r[k * 3 + 2] * m[11];
+    if (face) *face = atan2f(r[0] * m[1] + r[1] * m[5] + r[2] * m[9], r[3] * m[1] + r[4] * m[5] + r[5] * m[9]);
+    return 1;
+}
+/* Whatever had him let go: his feet belong on the ground there. */
+static void ride_leave(void) {
+    f32 p[3], z;
+    memcpy(p, QG.leave_at, sizeof p);
+    QG.leave = 0;
+    if (q3_ground(NULL, p[0], p[1], p[2], DR.cur_world, 0, &z)) p[2] = z + 2.f;
+    osk_player_place(&A.player, p, A.camera.yaw);
+    A.player.view_yaw = A.camera.yaw;
+    OSK_LOGI("quest: the player is let go at (%.0f %.0f %.0f)", (double)p[0], (double)p[1], (double)p[2]);
+}
+static int ride_player(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
     u64 pose;
@@ -3208,6 +3233,12 @@ static int ride_player(void) {
         p[2] -= osk_player_eye_height(&A.player);
         if (!QG.on_block) { A.camera.yaw = rot[2] - 1.5f; A.camera.pitch = 0.3f; }
         QG.on_block = 1;
+        f32 body[3];
+        if (clip_place(pose, "NPC Pelvis [Pelv]", 0.f, anchor, r, body, NULL, NULL)) {
+            memcpy(QG.leave_at, body, sizeof body);
+            QG.leave_at[2] = anchor[2] + 24.f;
+            QG.leave = 1;
+        }
         osk_player_place(&A.player, p, rot[2]);
         A.player.view_yaw = A.camera.yaw;
         return 1;
@@ -3216,6 +3247,9 @@ static int ride_player(void) {
     if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) {
         if (QG.riding) QG.sit_turn = 0.f;
         QG.riding = QG.ride_faced = 0;
+        QG.ride_clip = 0;
+        if (QG.leave && DR.phase == OSK_APP_TRANSITION_NONE && !DR.interior) ride_leave();
+        QG.leave = 0;
         return 0;
     }
     int veh = osk_quest_rider_vehicle(qs, 0x14u, anchor, rot, NULL);
@@ -3227,7 +3261,7 @@ static int ride_player(void) {
         yaw = atan2f(r[1], r[4]); /* world image of local +Y */
     }
     u64 clip = osk_quest_actor_idle_clip(qs, 0x14u);
-    if (clip != QG.ride_clip) { QG.ride_clip = clip; QG.ride_have = 0; }
+    if (clip != QG.ride_clip) { QG.ride_clip = clip; QG.ride_have = 0; QG.ride_t = 0.f; }
     if (clip && !QG.ride_have) {
         f32 pel[3], lf[3], rf[3];
         if (osk_actors_idle_bone(clip, "NPC Head [Head]", QG.ride_head) && osk_actors_idle_bone(clip, "NPC Pelvis [Pelv]", pel) &&
@@ -3259,6 +3293,27 @@ static int ride_player(void) {
         }
     }
     int faced = veh && QG.ride_have;
+    if (faced) { /* where he would stand if it ended now */
+        memcpy(QG.leave_at, p, sizeof p);
+        QG.leave_at[2] = anchor[2] + 24.f;
+        QG.leave = 1;
+    }
+    if (faced && osk_actors_cart_exit(clip)) { /* getting off: the eye goes with his head, the view with the way it turns */
+        f32 r[9], hd[3], f, body[3];
+        osk_refr_rot3(rot, r);
+        if (clip_place(clip, "NPC Head [Head]", QG.ride_t, anchor, r, hd, &f, NULL)) {
+            if (QG.ride_t == 0.f) QG.exit_face = f;
+            A.camera.yaw += wrapf_pi(f - QG.exit_face);
+            A.camera.pitch -= A.camera.pitch * (dt < 0.5f ? dt : 0.5f);
+            QG.exit_face = f;
+            QG.ride_t += dt;
+            memcpy(p, hd, sizeof p);
+            p[2] -= osk_player_eye_height(&A.player);
+            QG.riding = QG.ride_faced = 1; /* (the view is his already) */
+            QG.ride_yaw = yaw;
+            if (clip_place(clip, "NPC Pelvis [Pelv]", 60.f, anchor, r, body, NULL, NULL)) memcpy(QG.leave_at, body, sizeof body);
+        }
+    }
     if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face - RIDE_LOOK_LEFT + QG.sit_turn; A.camera.pitch = 0.f; } /* sat down */
     else if (veh) A.camera.yaw += wrapf_pi(yaw - QG.ride_yaw);
     if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
@@ -3349,16 +3404,27 @@ static void qg_directives(f32 dt) {
                          (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (unsigned)QG.controls);
             if (!QG.ai_driven || !here || DR.phase != OSK_APP_TRANSITION_NONE) continue;
             f32 dx = d[i].goal[0] - A.player.pos[0], dy = d[i].goal[1] - A.player.pos[1], dist = sqrtf(dx * dx + dy * dy);
-            f32 r = d[i].radius > 32.f ? d[i].radius : 32.f;
-            if (dist <= r) continue;
-            static const f32 kSpd[4] = {90.f, 180.f, 330.f, 130.f}; /* walk jog run fast-walk (units/s) */
-            f32 step = kSpd[d[i].speed & 3] * dt;
-            if (step > dist - r) step = dist - r;
-            f32 p[3] = {A.player.pos[0] + dx / dist * step, A.player.pos[1] + dy / dist * step, A.player.pos[2]};
-            osk_player_place(&A.player, p, atan2f(dx, dy));
-            { /* the view turns the way he walks */
+            f32 r = d[i].exact ? 20.f : d[i].radius > 32.f ? d[i].radius : 32.f;
+            const int there = dist <= r;
+            f32 want = there ? d[i].heading : atan2f(dx, dy);
+            if (!there && !QG.riding) {
+                f32 mx = A.player.pos[0] - QG.walk_from[0], my = A.player.pos[1] - QG.walk_from[1];
+                QG.walk_stuck = mx * mx + my * my > 16.f * 16.f ? 0.f : QG.walk_stuck + dt;
+                if (QG.walk_stuck == 0.f) QG.walk_from[0] = A.player.pos[0], QG.walk_from[1] = A.player.pos[1];
+                if (QG.walk_stuck > 2.f) { /* something is in the way: past it */
+                    f32 step = 90.f * dt, z, p[3] = {A.player.pos[0] + dx / dist * step, A.player.pos[1] + dy / dist * step, A.player.pos[2]};
+                    if (q3_ground(NULL, p[0], p[1], p[2], DR.cur_world, 0, &z)) p[2] = z + 2.f;
+                    osk_player_place(&A.player, p, want);
+                    QG.walk_stuck = 2.1f;
+                } else {
+                    QG.walk = d[i].speed == 1 || d[i].speed == 2 ? 2 : 1;
+                    QG.walk_yaw = want;
+                }
+            }
+            QG.look_t -= dt;
+            if ((!there || d[i].faces) && QG.look_t <= 0.f && !QG.riding) { /* the view turns the way he walks, unless it is being turned */
                 f32 k = 2.5f * dt;
-                A.camera.yaw += wrapf_pi(atan2f(dx, dy) - A.camera.yaw) * (k < 1.f ? k : 1.f);
+                A.camera.yaw += wrapf_pi(want - A.camera.yaw) * (k < 1.f ? k : 1.f);
                 A.camera.pitch -= A.camera.pitch * (k < 1.f ? k : 1.f);
             }
             continue;
@@ -3381,6 +3447,7 @@ static void qg_directives(f32 dt) {
         ad.kind = 1;
         ad.still = d[i].proc != 6 && d[i].proc != 7 && d[i].proc != 9 && d[i].proc != 10; /* wander, sandbox, sleep, eat */
         ad.speed = d[i].speed;
+        ad.unarmed = d[i].unarmed != 0;
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
@@ -3397,6 +3464,11 @@ static void qg_directives(f32 dt) {
                 /* T-INTROVIS: the cart idle the script played (IdleCartPrisonerAIdle ...) seats it from the cart origin */
                 ad.idle_clip = osk_quest_actor_idle_clip(qs, d[i].ref);
                 if (ad.idle_clip && !osk_quest_rider_vehicle(qs, d[i].ref, ad.anchor, ad.anchor_rot, NULL)) ad.idle_clip = 0;
+            } else if (d[i].exact && !d[i].rides) { /* to the mark */
+                memcpy(ad.goal, d[i].goal, sizeof ad.goal);
+                ad.exact = 1;
+                ad.faces = d[i].faces != 0;
+                ad.heading = d[i].heading;
             } else if (osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
                 memcpy(ad.goal, lp, sizeof ad.goal);
                 ad.radius = 48.f;
@@ -3425,6 +3497,7 @@ static void qg_directives(f32 dt) {
         memset(&ad, 0, sizeof ad);
         if (!osk_quest_rider_seat(qs, riders[r], ad.goal, &ad.heading)) continue;
         ad.kind = 2;
+        ad.unarmed = 1;
         ad.idle_clip = osk_quest_actor_idle_clip(qs, riders[r]);
         if (ad.idle_clip && !osk_quest_rider_vehicle(qs, riders[r], ad.anchor, ad.anchor_rot, NULL)) ad.idle_clip = 0;
         osk_actors_set_directive(riders[r], &ad);
@@ -5162,8 +5235,20 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         A.player.view_yaw = A.camera.yaw;
         OskInput pin;
-        if (!frozen && !ride_player()) /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
-            osk_player_update(&A.player, combat_filter_input(in, &pin), dt, A.col); /* G1: stamina/death mask */
+        if (!frozen && !ride_player(dt)) { /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
+            const OskInput *mv = combat_filter_input(in, &pin); /* G1: stamina/death mask */
+            OskInput auto_in;
+            if (QG.walk) { /* a script walks him: his own legs, so the ground, steps and walls are the same as ever */
+                memset(&auto_in, 0, sizeof auto_in);
+                auto_in.ly = QG.walk > 1 ? 1.f : 0.4f;
+                A.player.view_yaw = QG.walk_yaw;
+                mv = &auto_in;
+            }
+            osk_player_update(&A.player, mv, dt, A.col);
+            A.player.view_yaw = A.camera.yaw;
+            if (in && (fabsf(in->rx) > 0.15f || fabsf(in->ry) > 0.15f)) QG.look_t = 2.f;
+        }
+        QG.walk = 0;
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded

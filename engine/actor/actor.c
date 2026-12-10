@@ -137,6 +137,7 @@ typedef struct AnimSet {
     FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
     FurnClip qidle[QIDLE_MAX];  /* T-INTROVIS: quest idles of vehicle riders (cart idles), by key, loaded on first use */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
+    s16 chest_bone;
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
 } AnimSet;
@@ -216,7 +217,8 @@ typedef struct Actor {
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
-    u8 q_still;
+    u8 q_still, q_unarmed, q_faces, q_exact;
+    f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
     u8 q_once;                /* directive idle clip: one time, over death too */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
@@ -227,6 +229,7 @@ typedef struct Actor {
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
     /* T-CHARS3 head tracking: pitch, the chosen target, the player-attention timer, a scene line being spoken */
+    f32 look_body, look_base[2];   /* riders: where the clip has the chest (yaw) and the head (yaw, pitch), model space */
     f32 look_pitch, look_pcur;     /* target / smoothed pitch (rad, + = up) */
     f32 look_attn_t, speak_t;      /* attention phase time left; scene line seconds left */
     u32 look_ref, speak_to;        /* current look target ref (0x14 = player) / whom a scene line is addressed to */
@@ -351,6 +354,7 @@ static f32 wrap_pi(f32 a) {
 #define MAX_DYNAMIC 32
 static struct { u32 ref; OskRecActorRef row; } g_dyn[MAX_DYNAMIC];
 static u32 g_ndyn;
+static int riding_clip(const Actor *a) { return a->q_dir == 2 && a->qi_slot >= 0 && !a->q_once; }
 static const OskRecActorRef *achr_row(u32 id) {
     for (u32 i = 0; i < g_ndyn && id >> 24 == 0xFF; i++)
         if (g_dyn[i].ref == id) return &g_dyn[i].row;
@@ -722,6 +726,7 @@ static void furn_clip_stats(void) {
 /* A1: neck / head subtrees of a skeleton for the look-at (humans: "NPC Neck [Neck]", "NPC Head [Head]"). */
 static void look_bones(AnimSet *S) {
     S->neck_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Neck [Neck]"));
+    S->chest_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Spine2 [Spn2]"));
     S->head_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Head [Head]"));
     memset(S->look_sub, 0, sizeof S->look_sub);
     if (S->neck_bone < 0 || S->head_bone < 0) { S->neck_bone = S->head_bone = -1; return; }
@@ -741,6 +746,14 @@ static const AnimSetDesc *set_desc(u64 skel_key) {
     return NULL;
 }
 
+#define TURN_RATE 3.14f /* NPCDefault's movement record: turning, walking or not */
+/* People turn at half a circle a second: the 360 clips are made for that, the 60 ones for a slow shuffle. */
+static void turn_names(const AnimSetDesc *d, const char **l, const char **r) {
+    if (!(d->flags & OSK_ASET_HUMAN) || !d->turn_l || !d->turn_r) return;
+    l[1] = l[0], r[1] = r[0];
+    l[0] = "meshes/actors/character/animations/mt_turnleft360.hkx";
+    r[0] = "meshes/actors/character/animations/mt_turnright360.hkx";
+}
 /* Speeds, turn rate, furniture, look-at bones; marks the set ready. Clips and skeleton are bound. */
 static void set_finish(AnimSet *S) {
     const AnimSetDesc *d = S->desc;
@@ -758,6 +771,7 @@ static void set_finish(AnimSet *S) {
     S->turn_clip_rate = S->turn_rate;
     if (S->turn_rate < 0.5f || S->turn_rate > 6.f) S->turn_rate = S->turn_clip_rate = 2.0f;
     if (S->turn_rate < 1.5f) S->turn_rate = 1.5f; /* human 60-degree turns rotate 0.5 rad/s: play them faster */
+    if ((d->flags & OSK_ASET_HUMAN) && S->turn_clip_rate > 1.5f) S->turn_rate = TURN_RATE;
     S->ok = 1;
     S->load_state = SL_READY;
     S->unused_t = 0.f;
@@ -802,9 +816,10 @@ static int set_load_sync(AnimSet *S) {
     S->have[CLIP_IDLE] = 1;
     S->have[CLIP_WALK] = (u8)clip_try(S, CLIP_WALK, d->walk, 3, &cache);
     S->have[CLIP_RUN] = (u8)(S->have[CLIP_WALK] && clip_try(S, CLIP_RUN, d->run, 2, &cache));
-    const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
-    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(S, CLIP_TURN_L, tl, 1, &cache));
-    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(S, CLIP_TURN_R, tr, 1, &cache));
+    const char *tl[2] = {d->turn_l}, *tr[2] = {d->turn_r};
+    turn_names(d, tl, tr);
+    S->have[CLIP_TURN_L] = (u8)(d->turn_l && clip_try(S, CLIP_TURN_L, tl, 2, &cache));
+    S->have[CLIP_TURN_R] = (u8)(d->turn_r && clip_try(S, CLIP_TURN_R, tr, 2, &cache));
     S->have[CLIP_ATTACK] = (u8)clip_try(S, CLIP_ATTACK, d->attack, 2, &cache); /* G1 */
     S->have[CLIP_STAGGER] = (u8)clip_try(S, CLIP_STAGGER, d->stagger, 2, &cache);
     S->have[CLIP_DEATH] = (u8)clip_try(S, CLIP_DEATH, d->death, 2, &cache);
@@ -869,9 +884,10 @@ static void set_read_done(void *user, OskStreamId id, OskResult r, void *dst, u3
 
 static void set_request(AnimSet *S) {
     const AnimSetDesc *d = S->desc;
-    const char *tl[1] = {d->turn_l}, *tr[1] = {d->turn_r};
-    u64 keys[CLIP_COUNT + 1] = {set_pick(d->idle, 3), set_pick(d->walk, 3), set_pick(d->run, 2), set_pick(tl, 1),
-                                set_pick(tr, 1), set_pick(d->attack, 2), set_pick(d->stagger, 2), set_pick(d->death, 2)};
+    const char *tl[2] = {d->turn_l}, *tr[2] = {d->turn_r};
+    turn_names(d, tl, tr);
+    u64 keys[CLIP_COUNT + 1] = {set_pick(d->idle, 3), set_pick(d->walk, 3), set_pick(d->run, 2), set_pick(tl, 2),
+                                set_pick(tr, 2), set_pick(d->attack, 2), set_pick(d->stagger, 2), set_pick(d->death, 2)};
     if (d->flags & OSK_ASET_DRAGON)
         for (int k = CLIP_BASE_COUNT; k < CLIP_COUNT; k++) keys[k] = set_pick(&kDragonClips[k - CLIP_BASE_COUNT], 1);
     keys[CLIP_COUNT] = S->skel_key;
@@ -1234,7 +1250,7 @@ static s16 sim_index(u32 ref) {
 static void reserve_drop(Actor *a);
 /* A1 (defined at the end of the file) */
 static void talk_behave(Actor *a, f32 dt);
-static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch);
+static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f32 base);
 static void capsule_from_pose(Actor *a, const AnimSet *S);
 static void armor_map_build(void);
 static int ref_dead(u32 ref);
@@ -1529,6 +1545,22 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
 static u32 sched_allow(void) { return G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0u; }
 
 static f32 approach(f32 v, f32 target, f32 k) { return v + (target - v) * (k > 1.f ? 1.f : k); }
+
+/* Turns him by up to dh (+ = to his right): gathers speed, slows down into the new heading. The weight of the
+ * turning-on-the-spot steps. */
+static f32 turn_by(Actor *a, f32 dh, f32 rate, f32 dt) {
+    f32 want = dh * 5.f, dv;
+    want = want > rate ? rate : want < -rate ? -rate : want;
+    dv = want - a->turn_v;
+    a->turn_v += dv > 12.f * dt ? 12.f * dt : dv < -12.f * dt ? -12.f * dt : dv;
+    f32 step = a->turn_v * dt;
+    if (step * dh <= 0.f ? fabsf(dh) < 0.02f : fabsf(step) >= fabsf(dh)) step = dh, a->turn_v = 0.f;
+    a->heading = wrap_pi(a->heading + step);
+    const AnimSet *S = &G.sets[a->set];
+    if (fabsf(a->turn_v) < 0.3f || !(S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) return 0.f;
+    a->turn_dir = a->turn_v > 0.f ? 1.f : -1.f;
+    return fabsf(a->turn_v) < 1.f ? fabsf(a->turn_v) : 1.f;
+}
 
 static int sim_visible(void *user, const f32 pos[3]) {
     (void)user;
@@ -2355,7 +2387,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         /* T-QUEST2: hysteresis over the travel arrival tolerance (48 units): with the 32-unit minimum radius an actor that
          * arrived 32..48 units off went idle, was "far" again and restarted the walk every few frames (stop-start
          * jitter in the MQ101 intro: thousands of re-directed walks per minute) */
-        f32 stay = a->q_radius + 64.f;
+        f32 stay = a->q_radius + (a->q_exact ? 40.f : 64.f);
         int far = gx * gx + gy * gy > stay * stay;
         int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
         if (!far) a->q_tries = 0;
@@ -2413,14 +2445,13 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     }
     f32 px = player[0] - a->pos[0], py = player[1] - a->pos[1];
     f32 pd = sqrtf(px * px + py * py);
-    /* (a sleepy NPC heading for bed does not stop to stare at the player) */
-    if (a->mode != MODE_TRAVEL && !a->furn_state && a->proc != OSK_PROC_SLEEP && !a->q_dir && pd < G.cfg.face_player_radius &&
-        fabsf(player[2] - a->pos[2]) < 256.f)
-        a->mode = MODE_FACE;
     f32 want_w = 0.f, want_run = 0.f, want_turn = 0.f;
+    const f32 heading0 = a->heading;
     int can_walk = S->have[CLIP_WALK] && ((a->on_terrain && col) || (G.nav_ok && osk_nav_locate(a->pos, NULL)));
     switch (a->mode) {
     case MODE_IDLE:
+        if (a->q_dir == 1 && a->q_faces && a->walk_w < 0.1f && fabsf(a->q_goal[0] - a->pos[0]) + fabsf(a->q_goal[1] - a->pos[1]) < 128.f)
+            want_turn = turn_by(a, wrap_pi(a->q_heading - a->heading), S->turn_rate, dt);
         a->timer -= dt;
         if (a->timer <= 0.f) {
             if (!can_walk || a->home_radius <= 0.f || (a->q_dir && a->q_still)) { a->timer = 5.f; break; }
@@ -2453,7 +2484,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         f32 d = sqrtf(dx * dx + dy * dy);
         int travel = a->mode == MODE_TRAVEL;
         int last = a->path_i + 1 >= a->path_n;   /* heading for the goal itself (or no path) */
-        f32 arrive = !last ? 40.f : travel ? (a->travel == TRAVEL_DOOR ? 80.f : 48.f) : a->furn_state == FS_GOTO ? 16.f : 24.f;
+        f32 arrive = !last ? 40.f : travel ? (a->travel == TRAVEL_DOOR ? 80.f : a->q_dir && a->q_exact ? 12.f : 48.f) : a->furn_state == FS_GOTO ? 16.f : 24.f;
         /* "teleport when out of view": a travelling actor nobody sees skips the walk */
         int snap = (travel || a->furn_state == FS_GOTO) &&
                    (a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
@@ -2512,6 +2543,14 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 ax += ox * w;
                 ay += oy * w;
             }
+            if ((ax != 0.f || ay != 0.f) && travel && a->q_dir && d < 64.f && last) { /* somebody stands there: here will do */
+                a->path_n = 0;
+                a->mode = MODE_IDLE;
+                a->travel = TRAVEL_NONE;
+                a->q_tries = 2;
+                a->timer = 3.f;
+                break;
+            }
             if (ax != 0.f || ay != 0.f) { dx = dx / (d + 1e-3f) + ax * 0.8f; dy = dy / (d + 1e-3f) + ay * 0.8f; }
         }
         f32 dh = wrap_pi(atan2f(dx, dy) - a->heading);
@@ -2520,9 +2559,9 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             a->mode = MODE_TURN;
             break;
         }
-        f32 turn = 2.5f * dt;
-        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
-        want_w = fabsf(dh) < 1.2f ? 1.f : 0.3f;
+        want_turn = turn_by(a, dh, TURN_RATE, dt) * (a->walk_w < 0.4f);
+        want_w = 1.f - (fabsf(dh) - 0.5f); /* round a tight corner slowly */
+        want_w = want_w > 1.f ? 1.f : want_w < 0.f ? 0.f : want_w;
         if (travel && S->have[CLIP_RUN]) { /* package speed: 0 walk, 1 jog, 2 run, 3 fast walk; long trips jog */
             static const f32 kRun[4] = {0.f, 0.45f, 1.f, 0.2f};
             want_run = kRun[a->speed_class & 3];
@@ -2533,17 +2572,13 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     case MODE_TURN: {
         f32 dx = a->target[0] - a->pos[0], dy = a->target[1] - a->pos[1];
         f32 dh = wrap_pi(atan2f(dx, dy) - a->heading);
-        f32 turn = S->turn_rate * dt;
-        a->turn_dir = dh > 0.f ? 1.f : -1.f;
-        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
-        want_turn = 1.f;
+        want_turn = turn_by(a, dh, S->turn_rate, dt);
         if (fabsf(dh) < 0.3f) a->mode = a->after_turn ? a->after_turn : MODE_WALK;
         break;
     }
     case MODE_FACE: {
-        f32 dh = wrap_pi(atan2f(px, py) - a->heading), turn = 3.0f * dt;
-        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
-        if (fabsf(dh) > 0.2f && (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) { want_turn = 1.f; a->turn_dir = dh > 0.f ? 1.f : -1.f; }
+        f32 dh = wrap_pi(atan2f(px, py) - a->heading);
+        want_turn = turn_by(a, dh, S->turn_rate, dt);
         if (pd > G.cfg.face_player_radius * 1.3f) { a->mode = MODE_IDLE; a->timer = 2.f + 3.f * rng_f(&a->rng); }
         break;
     }
@@ -2555,11 +2590,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (a->run_w < 0.01f && want_run == 0.f) a->run_w = 0.f;
     a->turn_w = approach(a->turn_w, want_turn, dt * 6.f);
     if (a->turn_w < 0.01f && want_turn == 0.f) a->turn_w = 0.f;
+    if (a->heading == heading0) a->turn_v = 0.f;
     /* clocks */
     a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
     if (a->turn_w > 0.f) {
-        const OskAnimClip *tc = (a->turn_dir > 0.f ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
-        a->t_turn = osk_anim_time(tc, a->t_turn + dt * (S->turn_clip_rate > 0.f ? S->turn_rate / S->turn_clip_rate : 1.f), 1);
+        const OskAnimClip *tc = (a->turn_dir < 0.f ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
+        a->t_turn = osk_anim_time(tc, a->t_turn + dt * (S->turn_clip_rate > 0.f ? (fabsf(a->turn_v) > 0.8f ? fabsf(a->turn_v) : 0.8f) / S->turn_clip_rate : 1.f), 1);
     }
     a->speed = 0.f;
     if (S->have[CLIP_WALK] && a->walk_w > 0.f) {
@@ -2617,7 +2653,7 @@ static void anim_job(void *arg) {
             osk_anim_pose_bind(&S->skel, b->pa);
             osk_anim_sample(&S->clip[CLIP_IDLE], a->t_idle, b->pa);
             if (a->turn_w > 0.f) {
-                int left = a->turn_dir > 0.f;
+                int left = a->turn_dir < 0.f;
                 const OskAnimClip *tc = (left ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
                 osk_anim_pose_bind(&S->skel, b->pb);
                 osk_anim_sample(tc, a->t_turn, b->pb);
@@ -2663,8 +2699,14 @@ static void anim_job(void *arg) {
                 osk_anim_blend(b->pa, b->pa, b->pb, a->d_clip_w > 1.f ? 1.f : a->d_clip_w, S->skel.bone_count);
             }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
+            if (riding_clip(a) && S->head_bone >= 0 && S->chest_bone >= 0) {
+                const f32 *hm = a->model[S->head_bone], *cm = a->model[S->chest_bone];
+                a->look_base[0] = atan2f(hm[1], hm[5]);
+                a->look_base[1] = atan2f(hm[9], sqrtf(hm[1] * hm[1] + hm[5] * hm[5]));
+                a->look_body = atan2f(cm[1], cm[5]);
+            }
             if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) + fabsf(a->look_pcur) > 0.01f) /* A1 + T-CHARS3 */
-                look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w);
+                look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w, riding_clip(a) ? a->look_base[0] : 0.f);
             capsule_from_pose(a, S); /* A1: picking capsule */
             a->model_valid = 1;
             b->animated++;
@@ -2803,6 +2845,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_opt("actor_records.osk");
         if (!osk_assets_find(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), NULL)) OSK_LOGW("actor: no actor tables (actor_records.osk)");
         mount_if("anims.osk", osk_path_key(kOskAnimSets[0].skeleton));
+        mount_opt("anims_turn.osk");
         mount_opt("anims_chars4.osk"); /* T-CHARS4: creature / beast-race skeletons + clips (osk-anim builtin-list sets) */
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
@@ -3015,6 +3058,14 @@ static int look_override(u32 ref) {
 }
 
 static void head_pos(const Actor *a, f32 out[3]) {
+    if (riding_clip(a) && a->model_valid && G.sets[a->set].head_bone >= 0) { /* a cart's clip has him far from the root */
+        const f32 *m = a->model[G.sets[a->set].head_bone];
+        f32 r[9];
+        osk_refr_rot3(a->q_anchor_rot, r);
+        for (int k = 0; k < 3; k++)
+            out[k] = a->pos[k] + (r[k * 3] * m[3] + r[k * 3 + 1] * m[7] + r[k * 3 + 2] * m[11]) * a->scale;
+        return;
+    }
     out[0] = a->pos[0];
     out[1] = a->pos[1];
     out[2] = a->pos[2] + (a->cap_top > 1.f ? a->cap_top : 120.f) * a->scale * 0.93f;
@@ -3052,6 +3103,7 @@ static int look_pick(Actor *a, const f32 player[3], f32 player_dz, const Actor *
         const Actor *b = a->speak_to ? find_actor(a->speak_to) : NULL;
         if (b) { head_pos(b, t); *tref = b->ref_id; return 1; }
     }
+    if (riding_clip(a)) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; } /* the others in the cart watch him */
     const Actor *best = NULL; /* listening: the nearest actor speaking a scene line */
     f32 bd = LOOK_SCENE_DIST * LOOK_SCENE_DIST;
     for (int k = 0; k < nspk; k++) {
@@ -3091,7 +3143,17 @@ static void head_track(Actor *a, const f32 player[3], f32 player_dz, const Actor
         head_pos(a, h);
         f32 dx = t[0] - h[0], dy = t[1] - h[1], dz = t[2] - h[2], dxy = sqrtf(dx * dx + dy * dy);
         f32 rel = wrap_pi(atan2f(dx, dy) - a->heading);
-        if (fabsf(rel) > LOOK_YAW_DROP || dxy < 8.f) look = 0; /* behind the shoulder / on top of it */
+        if (riding_clip(a)) { /* in the clip's own frame, from where it has his head */
+            f32 r[9], l[3], d[3] = {dx, dy, dz};
+            osk_refr_rot3(a->q_anchor_rot, r);
+            for (int k = 0; k < 3; k++) l[k] = r[k] * d[0] + r[3 + k] * d[1] + r[6 + k] * d[2];
+            rel = wrap_pi(atan2f(l[0], l[1]) - a->look_body);
+            if (fabsf(rel) > LOOK_YAW_DROP || dxy < 8.f || !a->model_valid) look = 0;
+            else {
+                a->look_yaw = wrap_pi(a->look_body + clampf(rel, -LOOK_YAW_MAX, LOOK_YAW_MAX) - a->look_base[0]);
+                a->look_pitch = clampf(atan2f(l[2], sqrtf(l[0] * l[0] + l[1] * l[1])), -LOOK_PITCH_DOWN, LOOK_PITCH_UP) - a->look_base[1];
+            }
+        } else if (fabsf(rel) > LOOK_YAW_DROP || dxy < 8.f) look = 0; /* behind the shoulder / on top of it */
         else {
             a->look_yaw = clampf(rel, -LOOK_YAW_MAX, LOOK_YAW_MAX);
             a->look_pitch = clampf(atan2f(dz, dxy), -LOOK_PITCH_DOWN, LOOK_PITCH_UP);
@@ -3112,15 +3174,18 @@ void osk_actors_note_speech(u32 speaker, f32 seconds, const f32 player[3]) {
     if (!a || a->combat_dead) return;
     a->speak_t = clampf(seconds, 1.5f, 20.f);
     a->speak_to = 0;
+    f32 ap[3], bp[3];
+    head_pos(a, ap);
     f32 bd = LOOK_SCENE_DIST * LOOK_SCENE_DIST;
     if (player) {
-        f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];
+        f32 dx = player[0] - ap[0], dy = player[1] - ap[1];
         if (dx * dx + dy * dy < bd) bd = dx * dx + dy * dy, a->speak_to = LOOK_PLAYER_REF;
     }
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         const Actor *b = &G.actors[i];
         if (!b->active || b == a || b->combat_dead) continue;
-        f32 dx = b->pos[0] - a->pos[0], dy = b->pos[1] - a->pos[1], d = dx * dx + dy * dy;
+        head_pos(b, bp);
+        f32 dx = bp[0] - ap[0], dy = bp[1] - ap[1], d = dx * dx + dy * dy;
         if (d < bd && fabsf(b->pos[2] - a->pos[2]) < 256.f) bd = d, a->speak_to = b->ref_id;
     }
 }
@@ -3474,7 +3539,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             }
         }
         /* rigid attachments: world = actor_world * model[bone] */
-        for (u32 k = 0; k < a->attach_count; k++) {
+        for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed); k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             OskGpuMesh g = a->att_res[k] ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
@@ -3918,11 +3983,22 @@ void osk_actors_set_talking(u32 ref, const f32 listener[3]) {
 
 u32 osk_actors_talking(void) { return G.talk_ref; }
 
+/* Off the cart: he goes on from where the way down ended, not from where the cart is. */
+static void cart_left(Actor *a) {
+    f32 m[12], len, r[9];
+    if (!cart_exit(a->q_idle) || !osk_actors_idle_bone_at(a->q_idle, "NPC Pelvis [Pelv]", 60.f, m, &len)) return;
+    osk_refr_rot3(a->q_anchor_rot, r);
+    a->pos[0] = a->q_anchor[0] + r[0] * m[3] + r[1] * m[7] + r[2] * m[11];
+    a->pos[1] = a->q_anchor[1] + r[3] * m[3] + r[4] * m[7] + r[5] * m[11];
+    if (osk_actors_idle_bone_at(a->q_idle, "NPC Head [Head]", 60.f, m, &len))
+        a->heading = wrap_pi(atan2f(r[0] * m[1] + r[1] * m[5], r[3] * m[1] + r[4] * m[5]));
+}
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);
     if (!a || a->combat_dead) return;
     if (!d || !d->kind) {
         if (!a->q_dir) return;
+        if (a->q_dir == 2) cart_left(a);
         a->q_dir = 0; /* back to the schedule (re-picked at once) */
         a->q_once = 0;
         a->qi_slot = -1; /* T-INTROVIS */
@@ -3930,15 +4006,19 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
         a->entry = -1;
         return;
     }
+    if (a->q_dir == 2 && d->kind == 1) cart_left(a);
     if (!a->q_dir) {
         a->q_req[0] = a->q_req[1] = 1e30f;
         if (a->mode == MODE_FACE) a->mode = MODE_IDLE;
     }
     a->q_still = d->still;
+    a->q_unarmed = d->unarmed;
+    a->q_faces = d->faces;
+    a->q_exact = d->exact;
     a->q_dir = d->kind;
     a->q_speed = d->speed;
     memcpy(a->q_goal, d->goal, sizeof a->q_goal);
-    a->q_radius = d->radius > 32.f ? d->radius : 32.f;
+    a->q_radius = d->exact ? 8.f : d->radius > 32.f ? d->radius : 32.f;
     a->q_heading = d->heading;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_once = a->q_idle && d->once;
@@ -3967,16 +4047,14 @@ static void talk_behave(Actor *a, f32 dt) {
             furn_update(a, dt); /* finish entering / leaving */
         }
     } else {
-        f32 dh = wrap_pi(want - a->heading), turn = 3.0f * dt;
-        a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
-        if (fabsf(dh) > 0.35f && (S->have[CLIP_TURN_L] || S->have[CLIP_TURN_R])) { want_turn = 1.f; a->turn_dir = dh > 0.f ? 1.f : -1.f; }
+        want_turn = turn_by(a, wrap_pi(want - a->heading), S->turn_rate, dt);
     }
     a->turn_w = approach(a->turn_w, want_turn, dt * 6.f);
     if (a->turn_w < 0.01f && want_turn == 0.f) a->turn_w = 0.f;
     a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
     if (a->turn_w > 0.f) {
-        const OskAnimClip *tc = (a->turn_dir > 0.f ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
-        a->t_turn = osk_anim_time(tc, a->t_turn + dt * (S->turn_clip_rate > 0.f ? S->turn_rate / S->turn_clip_rate : 1.f), 1);
+        const OskAnimClip *tc = (a->turn_dir < 0.f ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
+        a->t_turn = osk_anim_time(tc, a->t_turn + dt * (S->turn_clip_rate > 0.f ? (fabsf(a->turn_v) > 0.8f ? fabsf(a->turn_v) : 0.8f) / S->turn_clip_rate : 1.f), 1);
     }
 }
 
@@ -4008,12 +4086,30 @@ static void look_rot(f32 yaw, f32 pitch, f32 R[9]) {
     R[6] = 0;  R[7] = sx;       R[8] = cx;
 }
 
-static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch) {
+/* the same turn for a head that faces `base` (yaw) in the pose instead of +Y: Rz(-base) * R * Rz(base) */
+static void look_rot_at(f32 yaw, f32 pitch, f32 base, f32 R[9]) {
+    look_rot(yaw, pitch, R);
+    if (base == 0.f) return;
+    const f32 c = cosf(base), s = sinf(base); /* Z = [c s 0; -s c 0; 0 0 1] turns +Y to (s, c) */
+    f32 T[9];
+    for (int j = 0; j < 3; j++) { /* Z R */
+        T[j] = c * R[j] + s * R[3 + j];
+        T[3 + j] = -s * R[j] + c * R[3 + j];
+        T[6 + j] = R[6 + j];
+    }
+    for (int i = 0; i < 3; i++) { /* (Z R) Z^T */
+        R[i * 3] = T[i * 3] * c + T[i * 3 + 1] * s;
+        R[i * 3 + 1] = -T[i * 3] * s + T[i * 3 + 1] * c;
+        R[i * 3 + 2] = T[i * 3 + 2];
+    }
+}
+
+static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f32 base) {
     f32 Rn[9], Rt[9], Rh[9];
-    look_rot(yaw * 0.4f, pitch * 0.4f, Rn);
+    look_rot_at(yaw * 0.4f, pitch * 0.4f, base, Rn);
     rot_subtree(S, m, 1, S->neck_bone, Rn);
     /* the head ends at the full turn: Rh = R(yaw, pitch) * Rn^T (exact, not an approximate sum of two rotations) */
-    look_rot(yaw, pitch, Rt);
+    look_rot_at(yaw, pitch, base, Rt);
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
             Rh[i * 3 + j] = Rt[i * 3] * Rn[j * 3] + Rt[i * 3 + 1] * Rn[j * 3 + 1] + Rt[i * 3 + 2] * Rn[j * 3 + 2];
@@ -4105,7 +4201,7 @@ static const u32 *armor_find(u32 arma) {
     return lo < G.armor_count && G.armor_map[lo * 2] == arma ? &G.armor_map[lo * 2] : NULL;
 }
 
-int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTROVIS */
+int osk_actors_idle_bone_at(u64 clip_key, const char *bone, f32 t, f32 out[12], f32 *length) {
     static OskAnimPose pose; /* own scratch: G.poses belong to the animation jobs */
     static OskAnimMat34 mm[MAX_BONES];
     if (!G.ok || !clip_key) return 0;
@@ -4115,11 +4211,19 @@ int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTR
     int k = qidle_get(S, clip_key), b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(bone));
     if (k < 0 || b < 0) return 0;
     osk_anim_pose_bind(&S->skel, &pose);
-    osk_anim_sample(&S->qidle[k].clip, 0.f, &pose);
+    osk_anim_sample(&S->qidle[k].clip, osk_anim_time(&S->qidle[k].clip, t, 0), &pose);
     osk_anim_model_matrices(&S->skel, &pose, mm);
-    out[0] = mm[b][3], out[1] = mm[b][7], out[2] = mm[b][11];
+    memcpy(out, mm[b], 12 * sizeof(f32));
+    if (length) *length = S->qidle[k].clip.duration;
     return 1;
 }
+int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTROVIS */
+    f32 m[12];
+    if (!osk_actors_idle_bone_at(clip_key, bone, 0.f, m, NULL)) return 0;
+    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    return 1;
+}
+int osk_actors_cart_exit(u64 clip_key) { return cart_exit(clip_key); }
 
 int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces) {
     if (rating) *rating = 0.f;

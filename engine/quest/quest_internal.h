@@ -109,6 +109,7 @@ typedef struct AiActor {
     f32 t, eval_t;      /* time in the leaf, time until the next re-evaluation */
     u32 target;         /* target / furniture / patrol node ref */
     u32 node;           /* patrol: current node */
+    u32 mark;           /* what the package's place is: he faces its way there when it says one */
     f32 goal[3];
     u32 goal_world, goal_cell;
     f32 radius;

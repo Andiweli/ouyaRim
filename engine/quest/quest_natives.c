@@ -524,7 +524,10 @@ static int r_get_lock_level(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
     return ret_i(c, r ? r->lock_level : 0);
 }
-static int r_set_open(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_OPEN, ab(c, 0, 1)); }
+static int r_set_open(OskScriptCall *c, void *u) {
+    osk_q_bump_enable_gen(QS(u)); /* a gate that stands open is not drawn */
+    return r_flag_set(c, u, RS_OPEN, ab(c, 0, 1));
+}
 static int r_open_state(OskScriptCall *c, void *u) { /* 1 open, 3 closed */
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
     return ret_i(c, r && (r->flags & RS_OPEN) ? 1 : 3);

@@ -420,7 +420,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     a->t = 0;
     a->used = 0;
-    a->target = a->node = 0;
+    a->target = a->node = a->mark = 0;
     a->kind = OSK_QAI_DIR_HOLD;
     a->proc = OSK_AIPROC_HOLD_POSITION;
     a->radius = 128.f;
@@ -462,6 +462,9 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         if (tgt_ref == OSK_PLAYER_REF) have_tgt = 0;
     }
     f32 arrive = rad > 64.f ? (rad < 512.f ? rad : 512.f) : 128.f;
+    if (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_SLEEP || a->proc == OSK_AIPROC_EAT || a->proc == OSK_AIPROC_USE_IDLE_MARKER)
+        a->mark = have_tgt ? tgt_ref : loc_ref;
+    else if (have_loc && rad <= 64.f) a->mark = loc_ref;
     switch (a->proc) {
     case OSK_AIPROC_TRAVEL: case OSK_AIPROC_FOLLOW_TO: case OSK_AIPROC_FIND:
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; a->kind = OSK_QAI_DIR_GOTO; }
@@ -1915,7 +1918,10 @@ u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; i < qs->nidle_play; i++) {
         if (qs->idle_play[i].ref != ref) continue;
         const u32 *row = (const u32 *)osk_rec_find(qs->t.idlc, qs->idle_play[i].idle);
-        return row ? ((u64)row[1] << 32) | row[0] : 0;
+        u64 key = row ? ((u64)row[1] << 32) | row[0] : 0;
+        if (key == osk_path_key("meshes/actors/character/animations/cartdriversway.hkx")) /* the one file not named after its event */
+            key = osk_path_key("meshes/actors/character/animations/cartdriveridlesway.hkx");
+        return key;
     }
     return 0;
 }
@@ -2284,6 +2290,20 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->proc = a->proc;
     d->speed = a->speed;
     d->done = a->done;
+    const OskRecPkai *pk = a->pkg ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, a->pkg) : NULL;
+    d->unarmed = pk && (pk->flags & OSK_PKAI_F_UNARMED);
+    { /* heading markers and idle markers say which way */
+        f32 rot[3], mp[3];
+        d->rides = a->mount || a->mounted;
+        const OskRecRefLoc *ml = a->mark ? osk_q_refl(qs, a->mark) : NULL;
+        d->exact = ml && !(ml->flags & OSK_REFL_ACTOR) && a->proc != OSK_AIPROC_PATROL && a->proc != OSK_AIPROC_ESCORT && a->proc != OSK_AIPROC_SIT && a->proc != OSK_AIPROC_SLEEP && a->proc != OSK_AIPROC_EAT;
+        const u32 base = a->mark && a->mark != OSK_PLAYER_REF ? osk_q_ref_base((OskQuestSys *)qs, a->mark) : 0;
+        if (base && (base == 0x34u || a->proc == OSK_AIPROC_USE_IDLE_MARKER) && osk_q_ref_loc(qs, a->mark, mp, rot, NULL, NULL) &&
+            dist2d(mp, a->goal) < 8.f) {
+            d->faces = 1;
+            d->heading = rot[2];
+        }
+    }
     memcpy(d->goal, a->goal, 12);
     d->world = a->goal_world;
     d->cell = a->goal_cell;
@@ -3091,6 +3111,18 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     }
     pose_idle(qs, self, idle);
     osk_q_ai_anim_sent(qs, self);
+    { /* off a cart: each has his own way down, the event comes at the end of it */
+        static const struct { const char *clip; f32 len; } down[] = {
+            {"cartprisoneraexit", 8.5f}, {"cartprisonerbexit", 11.f}, {"cartprisonercexit", 15.6f}, {"cartprisonerdexit", 18.f}};
+        const u64 key = is_rider(qs, self) ? osk_quest_actor_idle_clip(qs, self) : 0;
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(down); k++) {
+            char path[96];
+            snprintf(path, sizeof path, "meshes/actors/character/animations/%s.hkx", down[k].clip);
+            if (!key || key != osk_path_key(path)) continue;
+            for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
+                if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = down[k].len;
+        }
+    }
     if (idle == 0x000F95BEu) /* the block: long enough to see the axe go up */
         for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
             if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = 9.f;
