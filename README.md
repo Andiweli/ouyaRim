@@ -1,0 +1,102 @@
+# OpenSK-Vita
+
+A game engine, written from scratch for the PlayStation Vita, that plays The Elder Scrolls V: Skyrim using the data from
+your own copy of the game.
+
+- **No game files here.** You need a legal copy of Skyrim (the 2011 version). Converters on your computer read it, never
+  change it, and write the files the Vita loads.
+- **Vita first.** It draws with the Vita's own graphics library (SceGxm) at the full 960x544. There is no OpenGL layer and
+  no emulation.
+- **Skyrim's own rules.** Places, people, quests, scripts, weather, lighting and menus come from the game's data. The
+  real game is the reference for how things should look.
+
+It is an independent project. It isn't affiliated with or endorsed by Bethesda or Sony.
+
+## Where it stands
+
+This is work in progress and can't be finished from start to end yet.
+
+| Part | State |
+|---|---|
+| World | All of Skyrim, the cities and the interiors are converted and load as you walk |
+| Speed | Goal: a steady 60 fps. Most test routes hold it on a real Vita; Whiterun's streets and some crowded interiors still dip |
+| Quests | The scripts, dialogue and opening quests run; the full main quest isn't proven yet |
+| Menus | Being switched to Skyrim's own menu files. Title, journal, inventory, containers, magic, shops, favorites, waiting and conversations are done; skills, map, crafting, lockpicking and books are not |
+| Fighting | Swords and spells work; bows and staffs don't yet |
+
+Every speed measurement, with its raw data, is in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md). Only results marked
+HARDWARE come from a real Vita.
+
+## What you need
+
+- A Mac (what it's developed on) with CMake 3.20 or newer, Ninja, Python 3 and a C/C++ compiler
+- [VitaSDK](https://vitasdk.org) in `~/vitasdk`, or set `VITASDK`
+- Sony's `psp2cgc` shader compiler and Wine to run it; `scripts/psp2cgc.sh` shows where they are looked for. Neither is
+  included
+- Skyrim (2011). The converters look in Steam's usual Mac folder; most take `--data` for another one
+- A Vita that can run homebrew, or the Vita3K emulator
+
+## Build
+
+```sh
+# computer: converters, tests and a windowless build of the game
+cmake --preset host
+cmake --build --preset host
+ctest --preset host
+
+# Vita: build/vita/engine/app/OpenSKVita.vpk
+cmake --preset vita
+cmake --build --preset vita
+```
+
+`scripts/ci.sh` does all of it, and checks that nothing pulls in OpenGL.
+
+## Convert the game
+
+```sh
+scripts/build_data.sh        # the Riverwood and Whiterun area, into ~/OpenSK-Vita-data
+scripts/build_data_full.sh   # the whole world, into ~/OpenSK-Vita-data-full (needs the first one)
+```
+
+Newer pieces still have their own converters in `tools/oskc` and aren't in those scripts yet; for example, the menus come
+from `osk-hud swf` and `osk-uirec`.
+
+## Run
+
+Install the VPK and copy the converted `.osk` and `.oswf` files to `ux0:data/opensk/`. To keep them somewhere else, put
+that path in `ux0:data/opensk/data_root.txt`.
+
+- In the emulator: `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk`
+- Speed tests on a real Vita, unattended over Wi-Fi: [docs/VITA_AUTOMATION.md](docs/VITA_AUTOMATION.md)
+
+| Button | Does |
+|---|---|
+| Left / right stick | Move / look |
+| CROSS | Use, talk, open |
+| SQUARE | Draw or put away weapons; hold to shout |
+| TRIANGLE | Jump |
+| CIRCLE (hold) | Sprint |
+| L / R | Left hand or block / right hand |
+| D-pad up / down / left | Favorites / sneak / first or third person |
+| SELECT | Skills, magic, items and map; hold for the inventory |
+| SELECT + TRIANGLE | Wait |
+| START | Journal, saving and settings |
+| L + START / R + START | Quick save / quick load |
+
+## Where things are
+
+| Folder | What |
+|---|---|
+| `engine/` | The game: `gfx` drawing, `asset` and `world` loading, `game`, `quest`, `script`, `ui`, `app` and more |
+| `tools/oskc/` | The converters that turn Skyrim's files into the Vita's |
+| `shared/include/osk/` | The file formats both sides agree on |
+| `tests/` | Tests that run on the computer |
+| `bench/` | Test routes and measured results |
+| `scripts/` | Converting, running and measuring |
+| `docs/` | Notes on each part |
+
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the design, and [TASK_GRAPH.md](TASK_GRAPH.md) lists the work.
+
+## Third-party code
+
+[meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT) is in `third_party/`.
