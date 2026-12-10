@@ -11,6 +11,7 @@
 #define OSK_GFX_MESHLOD_H
 
 #include <math.h>
+#include <osk/actorlod.h>
 #include <osk/mesh.h>
 #include <osk/mesh_cells.h>
 
@@ -80,10 +81,12 @@ static inline u32 osk_meshlod_select_cached(OskMeshLodCache *c, const void *worl
     return l;
 }
 
-/* The mesh's LOD table, or NULL (validates against the payload size). */
+/* The mesh's LOD table, or NULL (validates against the payload size). Skinned meshes: the attached T-ACTORLOD sidecar
+ * entry (osk/actorlod.h), else none. */
 static inline const OskMeshLodTable *osk_meshlod_table(const OskMeshHeader *h, u32 payload_size) {
-    if (!(h->flags & OSK_MESH_F_LODS) || h->vertex_format == OSK_VF_SKINNED) return NULL;
-    u32 to = h->reserved[0];
+    const int skinned = h->vertex_format == OSK_VF_SKINNED;
+    if (!(h->flags & (skinned ? OSK_MESH_F_ACTORLOD : OSK_MESH_F_LODS))) return NULL;
+    u32 to = h->reserved[skinned];
     if (!to || (to & 15u) || (u64)to + sizeof(OskMeshLodTable) > payload_size) return NULL;
     const OskMeshLodTable *t = (const OskMeshLodTable *)((const u8 *)h + to);
     if (t->magic != OSK_MESH_LOD_MAGIC || !t->level_count || t->level_count > OSK_MESH_MAX_LODS ||

@@ -467,6 +467,7 @@ typedef struct GfxState {
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
     u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
+    f32 actor_lod_px;         /* T-ACTORLOD: projected-error threshold of skinned meshes' levels (0 = full detail) */
     f32 lodblk_lod_px;        /* T-NEON2 (Plan #4): separate threshold for OskDrawItem.lod != 0 (0 = use mesh_lod_px) */
     u32 v3b;                  /* T-V3b submit CPU parts enabled for the run (GFX_V3B_*; ux0:data/opensk/gfx_v3b.txt) */
     u32 inst_max_tris;        /* T-M2 instancing for the run: max triangles per instance (0 = off; gfx_inst.txt) */

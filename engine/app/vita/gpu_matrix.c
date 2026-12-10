@@ -1,5 +1,6 @@
 /* GPU attribution matrix (E5), see gpu_matrix.h and docs/perf/E5_GPU_MATRIX.md. Owner: E5 (perf/gfx). */
 #include "gfx/gfx_bench.h"
+#include "app/app.h"
 #include "app/vita/gpu_matrix.h"
 
 #include <math.h>
@@ -130,6 +131,8 @@ static const Variant k_variants[] = {
     {"q_m2_gfx", 0, 0, "T-M3: m2 renderer knobs (720x408, mesh LOD 3 px, NM LOD 32 px)"},
     {"q_m3_gfx", 0, 0, "T-M3: m3 renderer knobs (640x368, 2 point lights, mesh LOD 4 px, NM LOD 128 px)"},
     /* T-PARTICLES (positive = what the NIF particle systems cost at the pose; ~0 without particles.osk / particles.txt 0) */
+    {"actor_lod_off", 0, 0, "T-ACTORLOD: skinned meshes at full detail (needs actor_lod.txt > 0 and actorlod.osk, else same as baseline)"},
+    {"actor_lod_3", 0, 0, "T-ACTORLOD: skinned mesh LOD threshold 3 px (needs actor_lod.txt > 0 and actorlod.osk, else same as baseline)"},
     {"snow_off", 0, 0, "T-SNOW: no projected snow (needs snow.osk, else same as baseline)"},
     {"particles_off", 0, 0, "T-PARTICLES: NIF particle systems off (no simulation, no billboard draws)"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
@@ -409,6 +412,10 @@ static void apply_variant_gfx(const Variant *v) {
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
     osk_gfx_set_light_sets(strstr(v->name, "light_sets_off") == NULL); /* T-LIGHTSETS */
+    { /* T-ACTORLOD: the run's threshold (actor_lod.txt) is the default; 0 = off, every row the same */
+        const f32 px = osk_app_actor_lod_px();
+        osk_gfx_set_actor_lod(strcmp(v->name, "actor_lod_off") == 0 ? 0.f : px > 0.f && strcmp(v->name, "actor_lod_3") == 0 ? 3.f : px);
+    }
     { /* T-SNOW: the run's switch (snow.txt) is the default; snow_off draws every ref as without snow.osk */
         u32 nr = 0;
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);

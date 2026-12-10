@@ -87,6 +87,7 @@ static struct {
     char hud[1280];
     u32 frame_index;
     OskEnv env;
+    f32 actor_lod_px; /* T-ACTORLOD (actor_lod.txt), 0 = off */
     OskEnvState env_state;
     void *env_payload;
     int env_ok;
@@ -131,6 +132,7 @@ void osk_app_apply_quality(OskAppConfig *cfg, const OskQuality *q) {
     cfg->quality = q;
 }
 
+f32 osk_app_actor_lod_px(void) { return A.actor_lod_px; }
 const OskQuality *osk_app_quality(void) {
     if (!A.quality.id) osk_quality_preset(&A.quality, OSK_QUALITY_M1);
     return &A.quality;
@@ -3820,6 +3822,32 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (alpha-test never-discards table)", path);
         }
     }
+    OskPak *actor_lod_pak = NULL;
+    { /* T-ACTORLOD (default off): "actor_lod.txt" (data root, then ux0:data/opensk) / OSK_ACTOR_LOD = on-screen error in px
+       * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). Off or
+       * no file: nothing is mounted, no mesh allocation grows. HOST: OSK_ACTOR_LOD_PAK=path overrides */
+        char v[32];
+        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 0.f;
+        if (!(A.actor_lod_px > 0.f)) A.actor_lod_px = 0.f;
+        if (A.actor_lod_px > 0.f) {
+            char path[512];
+            snprintf(path, sizeof path, "%sactorlod.osk", A.cfg.data_root);
+#if !defined(__vita__)
+            if (getenv("OSK_ACTOR_LOD_PAK")) snprintf(path, sizeof path, "%s", getenv("OSK_ACTOR_LOD_PAK"));
+#endif
+            OskFile probe;
+            OskResult pr = osk_file_open(&probe, path);
+#if defined(__vita__)
+            if (pr != OSK_OK) pr = osk_file_open(&probe, strcpy(path, "ux0:data/opensk/actorlod.osk"));
+#endif
+            if (pr == OSK_OK) {
+                osk_file_close(&probe);
+                actor_lod_pak = osk_pak_mount(path);
+            }
+            if (actor_lod_pak) OSK_LOGI("app: T-ACTORLOD on: %s, skinned meshes' levels below %.1f px of error", path, (double)A.actor_lod_px);
+            else OSK_LOGW("app: T-ACTORLOD: no actorlod.osk, actors stay at full detail");
+        }
+    }
     mount("collision.osk");      /* OSKH static collision (B4) */
 
     OskStreamConfig sc;
@@ -3834,6 +3862,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
+    osk_res_set_actor_lod_pak(actor_lod_pak);
 
     OskWorldConfig wc;
     osk_world_default_config(&wc);

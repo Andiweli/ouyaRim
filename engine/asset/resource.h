@@ -153,6 +153,10 @@ typedef struct OskResStats {
     u32 at_solid_meshes;         /* total mesh payloads patched */
     u32 at_solid_materials;      /* total materials turned opaque */
     u32 at_solid_stale;          /* total entries rejected: the mounted mesh entry differs (rebuild the sidecar) */
+    /* T-ACTORLOD actorlod.osk (totals) */
+    u32 actor_lod_meshes;        /* skinned meshes that got reduced-detail levels */
+    u32 actor_lod_bytes;         /* bytes added to their allocations */
+    u32 actor_lod_rejected;      /* entries ignored: stale, malformed or unreadable (full detail, as without the file) */
 } OskResStats;
 
 /* T-P5 request timeline of a mesh/terrain/texture slot (pop-in attribution). Times are the low 32 bits of
@@ -210,6 +214,10 @@ u32 osk_res_load_tails(void);
 /* T-ALPHA: (re)loads the atsolid.osk sidecar from the mounted paks (osk_res_init does this once): listed materials get the
  * OSK_MAT_AT_SOLID hint when their mesh payload arrives. Returns meshes loaded. */
 u32 osk_res_load_atsolid(void);
+/* T-ACTORLOD (osk/actorlod.h): the mounted sidecar pak whose levels are attached to the skinned meshes loaded from now on
+ * (a second async read per mesh, part of its GPU allocation); NULL = none, the default. The pak must stay mounted. */
+struct OskPak;
+void osk_res_set_actor_lod_pak(const struct OskPak *pak);
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);

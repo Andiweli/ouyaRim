@@ -44,6 +44,7 @@ u32 mock_submit_item_tris(const OskDrawItem *it);
 void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out);
 /* T-M3: quality profile renderer defaults (call before the first frame; OSK_MESH_LOD_PX / OSK_GOVERNOR still win):
  * per-mesh LOD threshold (px) and the frame-cost governor (budget <= 0 = off, base / max_px / lod_max 0 = default). */
+void mock_submit_set_actor_lod(f32 px); /* T-ACTORLOD, osk_gfx_set_actor_lod */
 void mock_submit_set_quality(f32 mesh_lod_px, f32 gov_budget_ms, f32 gov_base_ms, f32 gov_max_px, f32 gov_lod_max);
 /* T-SPIKE: governor stats of the last mock_submit_frame. */
 const OskGovStats *mock_submit_governor(void);
