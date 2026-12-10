@@ -125,6 +125,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
                 if (t->keys[i] == st.ref && osk_rec_lookup_row_at(t, i, &v, sizeof v)) x.chest = v.chest, x.base = v.base, x.list = v.list, x.not_list = v.not_list;
             osk_ui_open_barter(&x);
         } else if (st.open == "train") osk_ui_open_train((int)st.ref, (int)st.base, app_skills_name((int)st.ref)); // skill, highest level
+        else if (st.open == "lock") osk_ui_open_lock(1, st.ref); // level
         else if (st.open == "craft") osk_ui_open_craft(st.ref);
         else if (st.open == "give") osk_inv_add(osk_inv_player(), st.ref, (s32)st.base, 0);
         else if (st.open == "wait") osk_ui_open_wait(0);
@@ -148,6 +149,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     if ((g_t += dt) >= st.wait) {
         in.pressed = in.buttons = st.press;
     }
+    if (st.shot == "hold") in.buttons = st.press; // all the while
     OskUiContext c = *ctx;
     if (g_talking) {
         if (g_talk.speaking && (g_line -= dt) <= 0) talk_list();
@@ -160,7 +162,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     osk_ui_swf_tick();
     osk_ui_model_tick(&in, view, dt);
     if (g_t >= st.wait) {
-        if (!st.shot.empty()) {
+        if (!st.shot.empty() && st.shot != "hold") {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
             if (!osk_ui_over_world() || g_loading) g_fb.assign(960 * 544 * 3, 0);

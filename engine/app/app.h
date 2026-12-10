@@ -101,6 +101,10 @@ int osk_app_level_up(int attribute); /* takes the waiting level: 10 more health 
 int osk_app_take_perk(u32 perk);     /* for a perk point */
 int osk_app_has_perk(u32 perk);
 int osk_app_train(int skill);
+void osk_app_lock_ui(int on);        /* locks are picked in a menu (else they open by themselves) */
+int osk_app_take_lock_request(u32 *ref, u32 *level);
+void osk_app_lock_picked(u32 ref);   /* it opens */
+void osk_app_pick_broke(void);
 void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count);
 const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */
 int osk_app_chargen_available(void);                        /* chargen.osk mounted and valid */

@@ -423,7 +423,7 @@ static void journal_tick(f32 dt) {
     if (y > -0.5f && y < 0.5f) J_.shot_t = 0;
     else if ((J_.shot_t -= dt) <= 0) {
         J_.shot_t = 0.15f;
-        SwfVal a[2] = {swf_num(0), swf_num(y > 0 ? -1 : 1)};
+        SwfVal a[2] = {swf_num(0), swf_num(y)};
         swf_delegate(W.p, "onRightStickInput", 2, a);
     }
 }

@@ -859,6 +859,8 @@ int main(int argc, char **argv) {
             c.has_perk = osk_app_has_perk;
             c.train = osk_app_train;
             c.crafted = osk_app_crafted;
+            c.picked = osk_app_lock_picked;
+            c.pick_broke = osk_app_pick_broke;
             c.magic = osk_app_ui_magic();
             const OskAppCombatInfo *ci = osk_app_combat_info();
             memcpy(c.av, ci->av, sizeof c.av);

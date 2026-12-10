@@ -49,6 +49,7 @@ typedef enum OskUiScreen {
     OSK_UI_LEVELUP,    /* the skills menu's question when a level waits; never osk_ui_screen() */
     OSK_UI_CRAFT,      /* osk_ui_open_craft */
     OSK_UI_TRAIN,      /* osk_ui_open_train */
+    OSK_UI_LOCK,       /* osk_ui_open_lock */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -131,6 +132,8 @@ typedef struct OskUiContext {
     int (*has_perk)(u32 perk);
     int (*train)(int skill);          /* one paid lesson */
     void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench */
+    void (*picked)(u32 ref);          /* its lock is open */
+    void (*pick_broke)(void);
 } OskUiContext;
 
 typedef struct OskUiDraw {
@@ -220,6 +223,7 @@ typedef struct OskUiItemListener {
 void osk_ui_set_item_listener(const OskUiItemListener *l);
 enum { OSK_UI_HOUR_ASLEEP = 1, OSK_UI_HOUR_FIRST = 2, OSK_UI_HOUR_LAST = 4 };
 void osk_ui_open_wait(int sleep);
+void osk_ui_open_lock(u32 ref, u32 level); /* pick a lock of that level (1..100) */
 void osk_ui_open_train(int skill, int max, const char *name); /* a trainer teaches the skill up to level max */
 int osk_ui_open_craft(u32 furniture); /* a workbench; 0 = it is none */
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */

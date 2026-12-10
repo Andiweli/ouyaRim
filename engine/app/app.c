@@ -666,6 +666,37 @@ static u32 ref_lock(u32 ref) {
 static void lock_line(u32 level, char *out, u32 cap) {
     snprintf(out, cap, "\n%s", level > 100 ? "Requires Key" : level > 75 ? "Master" : level > 50 ? "Expert" : level > 25 ? "Adept" : level > 1 ? "Apprentice" : "Novice");
 }
+/* The player at a locked thing: 1 = it is open now (a key), else it stays shut and the lock menu may come. */
+static int s_lock_ui;
+static u32 s_lock_ref, s_lock_level, s_open_now; /* s_open_now: just picked, it opens by itself */
+void osk_app_lock_ui(int on) { s_lock_ui = on; }
+int osk_app_take_lock_request(u32 *ref, u32 *level) {
+    *ref = s_lock_ref;
+    *level = s_lock_level;
+    s_lock_ref = 0;
+    return *ref != 0;
+}
+static int unlock(u32 ref, u32 level) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskRecLock l;
+    if (ui_row("ULCK", ref, &l, sizeof l) && l.key && osk_inv_count(osk_inv_player(), l.key) > 0) {
+        OskItemInfo it;
+        char t[96];
+        osk_items_get(l.key, &it);
+        snprintf(t, sizeof t, "Unlocked with %s.", it.name);
+        osk_app_message(t);
+        if (qs) osk_quest_ref_set_locked(qs, ref, 0);
+        return 1;
+    }
+    if (level > 100) osk_app_message("This lock cannot be picked. It requires a key to open.");
+    else if (!s_lock_ui) { /* nobody to pick it */
+        app_skills_action(OSK_SKA_LOCK_PICKED, (f32)level);
+        if (qs) osk_quest_ref_set_locked(qs, ref, 0);
+        return 1;
+    } else if (osk_inv_count(osk_inv_player(), 0xA) <= 0) osk_app_message("You are out of lockpicks.");
+    else s_lock_ref = ref, s_lock_level = level;
+    return 0;
+}
 static void form_name(u32 form, char *out, u32 cap) {
     OskRecUnam u;
     out[0] = 0;
@@ -756,14 +787,7 @@ int osk_app_activate(void) {
         int ls = osk_quest_ref_lock(qs, l->ref_form_id, &lv);
         if (ls == 1 || (ls < 0 && (l->flags & OSK_DOORLINK_LOCKED))) {
             lv = (s32)ref_lock(l->ref_form_id);
-            if (lv > 100) { /* key only (Papyrus lock level 255) */
-                OSK_LOGI("app: door %08x needs a key", (unsigned)l->ref_form_id);
-                return 0;
-            }
-            /* no lockpicking minigame: the pick succeeds */
-            app_skills_action(OSK_SKA_LOCK_PICKED, lv > 0 ? (f32)lv : 50.f);
-            osk_quest_ref_set_locked(qs, l->ref_form_id, 0);
-            OSK_LOGI("app: picked the lock of door %08x (level %d)", (unsigned)l->ref_form_id, (int)(lv > 0 ? lv : 50));
+            if (!unlock(l->ref_form_id, lv > 0 ? (u32)lv : 50u)) return 0;
         }
         osk_quest_activate(qs, l->ref_form_id, 0x14u);
     }
@@ -795,7 +819,8 @@ static int arrival_ready(void) {
 static int door_update(const OskInput *in, f32 dt) {
     switch (DR.phase) {
     case OSK_APP_TRANSITION_NONE:
-        if (in && (in->pressed & OSK_BTN_CROSS)) osk_app_activate();
+        if (s_open_now && DR.target && DR.target_ref == s_open_now) s_open_now = 0, osk_app_activate();
+        else if (in && (in->pressed & OSK_BTN_CROSS)) osk_app_activate();
         DR.fade = 0;
         return DR.phase != OSK_APP_TRANSITION_NONE;
     case OSK_APP_TRANSITION_FADE_OUT:
@@ -2368,6 +2393,15 @@ void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count) {
     items_notice(it.name, count, "Added");
     osk_app_item_acquired(form, count, 0, 0);
 }
+void osk_app_lock_picked(u32 ref) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 lv = ref_lock(ref);
+    app_skills_action(OSK_SKA_LOCK_PICKED, lv ? (f32)lv : 1.f);
+    osk_stat_add("Locks Picked", 1);
+    if (qs) osk_quest_ref_set_locked(qs, ref, 0);
+    s_open_now = ref;
+}
+void osk_app_pick_broke(void) { app_skills_action(OSK_SKA_LOCKPICK_BROKEN, 0); }
 int osk_app_train(int skill) { return app_skills() && osk_skills_train(app_skills(), skill); }
 int osk_app_take_perk(u32 perk) {
     OskPlayerSkills *s = app_skills();
@@ -3664,6 +3698,10 @@ static void items_activate(void) {
                  (double)osk_inv_weight(osk_inv_player()));
         return;
     }
+    if (t->type == OSK_WTARGET_CONTAINER) {
+        const u32 lv = ref_lock(t->ref);
+        if (lv && !unlock(t->ref, lv)) return;
+    }
     /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
     if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
     if (t->type == OSK_WTARGET_USE) {
@@ -3934,7 +3972,9 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     }
     u64 ta = osk_time_us();
     u32 act_us = 0;
-    if ((IT.in.pressed & OSK_BTN_CROSS) && t->type != OSK_WTARGET_NONE && !app_paused()) {
+    const int opens = s_open_now && t->ref == s_open_now;
+    if ((opens || IT.in.pressed & OSK_BTN_CROSS) && t->type != OSK_WTARGET_NONE && !app_paused()) {
+        if (opens) s_open_now = 0;
         items_activate();
         IT.in.pressed &= ~(u32)OSK_BTN_CROSS; /* not also a talk */
         act_us = (u32)(osk_time_us() - ta);
@@ -4196,7 +4236,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens; and the
      * models only they show, with their textures */
-    static const char *const k_menu_paks[] = {"ui_records.osk", "menu_meshes.osk", "menu_textures.osk", "menu_particles.osk"};
+    static const char *const k_menu_paks[] = {"ui_records.osk", "menu_meshes.osk", "menu_textures.osk", "menu_particles.osk", "menu_lock.osk", "menu_lock_tex.osk"};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menu_paks); i++) {
         char path[512];
         snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_menu_paks[i]);

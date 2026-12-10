@@ -335,6 +335,8 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->has_perk = osk_app_has_perk;
     c->train = osk_app_train;
     c->crafted = osk_app_crafted;
+    c->picked = osk_app_lock_picked;
+    c->pick_broke = osk_app_pick_broke;
     c->magic = osk_app_ui_magic();
     c->talk = ui_talk();
     const OskCgLook *look = osk_app_player_look();
@@ -1405,6 +1407,7 @@ int main(void) {
             handle_event(ev, &ctx);
             in.pressed = 0; /* menu input never reaches the game */
         }
+        osk_app_lock_ui(!route_owns_input && !quiet && !intro_test && !osk_app_combat_info()->autoplay);
         osk_ui_box_enable(!route_owns_input && !quiet && !intro_test && !osk_app_combat_info()->autoplay); /* nobody to answer */
         if (osk_ui_box_active() && !osk_app_is_paused()) osk_app_pause(1);
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
@@ -1438,6 +1441,11 @@ int main(void) {
         char name[48];
         const int am = osk_app_take_actor_menu(&who, &npc, name);
         if (am && !osk_ui_active() && actor_menu(am, who, npc, name)) osk_app_pause(1);
+        u32 lock_ref, lock_level;
+        if (osk_app_take_lock_request(&lock_ref, &lock_level) && !osk_ui_active()) {
+            osk_ui_open_lock(lock_ref, lock_level);
+            osk_app_pause(1);
+        }
         if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
         ui_context(&ctx, F);
         if (!osk_app_is_paused()) {

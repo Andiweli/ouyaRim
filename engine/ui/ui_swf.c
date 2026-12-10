@@ -38,6 +38,7 @@ static const struct {
     {OSK_UI_LOADING, "loadingmenu", &swf_menu_loading},
     {OSK_UI_TRAIN, "trainingmenu", &swf_menu_train},
     {OSK_UI_CRAFT, "craftingmenu", &swf_menu_craft},
+    {OSK_UI_LOCK, "lockpickingmenu", &swf_menu_lock},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
     {OSK_UI_SKILLS, "statsmenu", &swf_menu_skills},
     {OSK_UI_LEVELUP, "levelupmenu", &swf_menu_levelup},
@@ -294,6 +295,9 @@ u32 osk_ui_swf_item(void) { return W.p ? W.item : 0; }
 
 /* ---- helpers for the menus ---- */
 const char *ui_swf_root(void) { return L.root; }
+void ui_swf_sound(const char *name) {
+    if (L.host.sound) L.host.sound(name);
+}
 int ui_swf_image(const SwfImage *im) { return L.host.image(im); }
 void ui_swf_image_free(int id) { L.host.image_free(id); }
 void ui_swf_quad(int img, const SwfQuad *q) { L.host.poly(img, q); }

@@ -264,7 +264,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     u32 pressed = in->pressed;
     u32 h = in->buttons & dpad;
     if (U.screen != OSK_UI_MAP) { /* the left stick moves through menus too */
-        u32 st = in->ly < -0.6f ? OSK_BTN_UP : in->ly > 0.6f ? OSK_BTN_DOWN : in->lx < -0.6f ? OSK_BTN_LEFT : in->lx > 0.6f ? OSK_BTN_RIGHT : 0;
+        u32 st = in->ly > 0.6f ? OSK_BTN_UP : in->ly < -0.6f ? OSK_BTN_DOWN : in->lx < -0.6f ? OSK_BTN_LEFT : in->lx > 0.6f ? OSK_BTN_RIGHT : 0;
         if (!h && st) {
             h = st;
             if (st != U.held) pressed |= st;
@@ -403,7 +403,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     case OSK_UI_MAP: {
         if (ui_map_art_ready()) { /* T-GLITCH3 baked map: analog pan (left stick, d-pad), zoom (L/R, right stick) */
             if (U.map_zoom <= 0.f) U.map_zoom = 96.f;
-            f32 px = in->lx, py = -in->ly, step = 0.f;
+            f32 px = in->lx, py = in->ly, step = 0.f;
             if (pressed & OSK_BTN_LEFT) px -= 1.f, step = 1.f;
             if (pressed & OSK_BTN_RIGHT) px += 1.f, step = 1.f;
             if (pressed & OSK_BTN_UP) py += 1.f, step = 1.f;
@@ -416,7 +416,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
                 U.map_center[1] += py * k;
                 ui_map_clamp(U.map_center);
             }
-            f32 z = U.map_zoom * expf(in->ry * 1.6f * dt); /* right stick: up (ry < 0) zooms in */
+            f32 z = U.map_zoom * expf(-in->ry * 1.6f * dt); /* right stick: up zooms in */
             if (pressed & OSK_BTN_L) z /= 1.5f;
             if (pressed & OSK_BTN_R) z *= 1.5f;
             U.map_zoom = z < 32.f ? 32.f : z > 640.f ? 640.f : z;

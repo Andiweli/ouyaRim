@@ -1,0 +1,153 @@
+/* Picking a lock: Skyrim's lockpicking movie over the 3D lock (ui_model.c). The pick stands at an angle, somewhere is the
+ * sweet spot; the nearer to it, the further the lock turns. Forcing it further wears the pick out. */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "game/skills.h"
+#include "inventory/inventory.h"
+#include "ui/ui_internal.h"
+#include "ui/ui_model.h"
+#include "ui/ui_swf_int.h"
+
+#define W ui_swf
+#define LOCKPICK 0x0000000Au
+#define PICK_RANGE 90.f    /* degrees to each side */
+#define PICK_SPEED 90.f    /* degrees a second, the stick all the way */
+#define LOCK_TURN 0.6f     /* seconds to turn it open */
+#define INTRO 1.f          /* a new pick goes in */
+#define BREAKS 1.f         /* a broken one falls out */
+#define OPEN_WAIT 0.4f
+
+/* By difficulty: Skyrim's own settings (fSweetSpot*, fPartialPick*, degrees; fLockpickBreak*, seconds). */
+static const struct { const char *name; f32 sweet, partial, breaks; } k_level[5] = {
+    {"Novice", 30.f, 22.f, 2.f}, {"Apprentice", 15.f, 18.f, 1.f}, {"Adept", 7.5f, 14.f, 0.75f}, {"Expert", 3.75f, 10.f, 0.5f}, {"Master", 1.875f, 6.f, 0.25f},
+};
+static const u32 k_perk[5] = {0xF392A, 0xBE125, 0xC3680, 0xC3681, 0xC3682};
+
+static struct {
+    u32 ref, level;
+    int diff;
+    f32 angle, spot, sweet, partial, breaks; /* the pick; where it opens, how wide, how wide around that; seconds it lasts */
+    f32 turn, health, t, broken;             /* 0..1 of the way round; 1 = new; since it was put in; since it broke (0 = whole) */
+    f32 open;                                /* since it opened */
+    int held, warned;
+} V;
+
+static int lives(void) { return osk_inv_count(osk_inv_player(), LOCKPICK); }
+static void info(void) {
+    const int k = OSK_AV_LOCKPICKING - OSK_AV_FIRST_SKILL;
+    const OskPlayerSkills *s = W.ctx->skills;
+    const f32 lv = s ? osk_skills_base(s, k) : 15.f;
+    SwfVal a[5] = {swf_num((int)lv), swf_num((int)lv + 1), swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0), swfm_str(k_level[V.diff].name),
+                   swf_num(lives())};
+    swfm_call("LockpickingMenu_mc.SetLockInfo", 5, a);
+}
+static void new_pick(void) {
+    V.health = 1;
+    V.t = V.turn = V.broken = V.angle = 0;
+}
+static void lock_open(void) {
+    const int k = OSK_AV_LOCKPICKING - OSK_AV_FIRST_SKILL;
+    const f32 skill = W.ctx->skills ? osk_skills_value(W.ctx->skills, k) : 15.f;
+    SwfVal plat[2] = {swf_num(3), swf_bool(0)};
+    swfm_call("LockpickingMenu_mc.InitExtensions", 0, NULL);
+    swfm_call("LockpickingMenu_mc.SetPlatform", 2, plat);
+    V.diff = V.level > 75 ? 4 : V.level > 50 ? 3 : V.level > 25 ? 2 : V.level > 1 ? 1 : 0;
+    const f32 easier = W.ctx->has_perk && W.ctx->has_perk(k_perk[V.diff]) ? 2.f : 1.f;
+    V.sweet = k_level[V.diff].sweet * (0.7f + 0.006f * skill) * easier;
+    V.partial = k_level[V.diff].partial * (0.775f + 0.015f * skill);
+    V.breaks = k_level[V.diff].breaks * (0.8f + 0.01f * skill);
+    V.spot = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * (PICK_RANGE - V.sweet * 0.5f);
+    V.open = 0;
+    V.held = 0;
+    new_pick();
+    info();
+}
+
+/* how far round it goes with the pick where it is */
+static f32 limit(void) {
+    const f32 off = fabsf(V.angle - V.spot) - V.sweet * 0.5f;
+    if (off <= 0) return 1;
+    return off < V.partial ? 0.08f + 0.85f * (1 - off / V.partial) : 0.08f;
+}
+static void lock_tick(f32 dt) {
+    if (dt > 0.1f) dt = 0.1f;
+    if (V.open > 0) {
+        if ((V.open += dt) < OPEN_WAIT) return;
+        if (W.ctx->picked) W.ctx->picked(V.ref);
+        swfm_go(OSK_UI_NONE);
+        return;
+    }
+    if (V.broken > 0) {
+        if ((V.broken += dt) < BREAKS) return;
+        if (lives() <= 0) {
+            osk_ui_notice("You are out of lockpicks.");
+            swfm_go(OSK_UI_NONE);
+            return;
+        }
+        new_pick();
+    }
+    V.t += dt;
+    if (V.t < INTRO * 0.8f) return;
+    const OskInput *in = W.in;
+    const f32 rx = in->rx, ry = in->ry;
+    const int turning = rx * rx + ry * ry > 0.16f || in->buttons & (OSK_BTN_R | OSK_BTN_CROSS);
+    if (turning) {
+        const f32 max = limit();
+        if (!V.held) ui_swf_sound("UILockpickingCylinderTurn");
+        V.held = 1;
+        V.turn += dt / LOCK_TURN;
+        if (V.turn >= 1 && max >= 1) {
+            V.turn = 1;
+            V.open = 0.001f;
+            ui_swf_sound("UILockpickingUnlock");
+            return;
+        }
+        if (V.turn >= max) {
+            V.turn = max;
+            V.health -= dt / V.breaks;
+            if (V.held == 1) ui_swf_sound("UILockpickingCylinderStop"), V.held = 2;
+        }
+        if (V.health <= 0) {
+            V.broken = 0.001f;
+            V.turn = 0;
+            V.held = 0;
+            ui_swf_sound("UILockpickingPickBreak");
+            osk_inv_remove(osk_inv_player(), LOCKPICK, 1);
+            if (W.ctx->pick_broke) W.ctx->pick_broke();
+            info();
+        }
+        return;
+    }
+    V.held = 0;
+    if ((V.turn -= dt * 2.5f / LOCK_TURN) > 0) return;
+    V.turn = 0;
+    f32 x = fabsf(in->lx) > 0.12f ? in->lx : 0;
+    if (in->buttons & OSK_BTN_LEFT) x = -0.4f;
+    if (in->buttons & OSK_BTN_RIGHT) x = 0.4f;
+    V.angle += x * fabsf(x) * PICK_SPEED * dt;
+    if (V.angle < -PICK_RANGE) V.angle = -PICK_RANGE;
+    if (V.angle > PICK_RANGE) V.angle = PICK_RANGE;
+}
+static void lock_request(const char *n, SwfVal id, int argc, const SwfVal *argv) { (void)n, (void)id, (void)argc, (void)argv; }
+static int lock_buttons(u32 pressed) {
+    if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START) && V.open <= 0) swfm_go(OSK_UI_NONE);
+    return 1;
+}
+const SwfMenu swf_menu_lock = {lock_open, lock_request, lock_buttons, lock_tick, NULL, NULL};
+
+void osk_ui_lock_pose(OskUiLockPose *p) {
+    p->pick = V.angle;
+    p->turn = V.turn;
+    p->intro = V.t / INTRO;
+    p->broken = V.broken / BREAKS;
+    p->strain = V.held == 2 ? 1.f - V.health : 0;
+}
+void osk_ui_open_lock(u32 ref, u32 level) {
+    memset(&V, 0, sizeof V);
+    V.ref = ref;
+    V.level = level;
+    V.health = 1;
+    osk_ui_open(OSK_UI_LOCK);
+}

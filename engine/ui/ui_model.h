@@ -28,6 +28,11 @@ void osk_ui_model_scene(const OskUiScene *s);
 int osk_ui_model_alone(void); /* 1 = it stands on black (the title, a loading screen), nothing else behind it */
 int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list);
 
+/* The lock being picked (ui_swf_lock.c): the pick's angle in degrees; the rest 0..1: how far the lock is round, the pick going in,
+ * falling out broken, about to break. */
+typedef struct OskUiLockPose { f32 pick, turn, intro, broken, strain; } OskUiLockPose;
+void osk_ui_lock_pose(OskUiLockPose *p);
+
 /* The camera of the item menus, and an item's object -> world matrix in front of it (turn: 3x3, row-major). */
 typedef struct OskUiModelPlace { f32 pos[3], scale; } OskUiModelPlace;
 void osk_ui_model_camera(OskFrameView *v);
