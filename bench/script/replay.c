@@ -1239,6 +1239,29 @@ static int bot_odahviing(OskQuestSys *qs, u32 quest) {
     OSK_LOGI("replay bot: Odahviing follows the player into the trap (stage var %d)", replay_var_int(qs, MQ301, "::dragonattackstage_var"));
     return 1;
 }
+/* T-QUEST8: the actor's factions come from a levelled list (not in the tables: the app picks one) */
+static int bot_levelled(OskQuestSys *qs, u32 f) {
+    const OskRecNpc *n = qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f)) : NULL;
+    for (int d = 0; n && d < 8 && n->template_form && (n->template_flags & OSK_TPL_FACTIONS); d++) {
+        n = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
+        if (!n) return 1;
+    }
+    return 0;
+}
+/* ... and the death of the actor in quest `q`'s alias leads to a stage that is still to come */
+static int bot_death_counts(OskQuestSys *qs, u32 q, u32 alias) {
+    const int qi = osk_q_index(qs, q);
+    if (qi < 0) return 0;
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
+        const OskStageSetter *set[64];
+        if (osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        const u32 ns = osk_setters_find(q, sg[k].index, set, 64);
+        for (u32 j = 0; j < ns && j < 64; j++)
+            if (set[j]->form == q && set[j]->alias == alias + 1 && !strcmp(osk_setter_cause(set[j]), "death")) return 1;
+    }
+    return 0;
+}
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 trace_t;
     static int trace = -1;
@@ -1345,7 +1368,10 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         for (u32 i = 0; q && i < q->aliases.count; i++) {
             if (a[i].kind != OSK_QALIAS_REF) continue;
             u32 f = qs->alias_fill[q->aliases.first + i];
-            if (!f || f == 0x14 || osk_quest_ref_disabled(qs, f) || bot_beaten(f) || !osk_quest_actor_hostile(qs, f)) continue;
+            if (!f || f == 0x14 || osk_quest_ref_disabled(qs, f) || bot_beaten(f)) continue;
+            /* T-QUEST8: of a levelled list (the app's pick, not here) with a death the quest waits for: one of the enemies */
+            const int levelled = !osk_q_ref_dead(qs, f) && !osk_quest_actor_hostile(qs, f) && bot_is_actor(qs, f) && bot_levelled(qs, f) && bot_death_counts(qs, quest, a[i].id);
+            if (!levelled && !osk_quest_actor_hostile(qs, f)) continue;
             f32 p[3];
             u32 w = 0, c = 0;
             if (!osk_quest_ref_position(qs, f, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
@@ -1358,7 +1384,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 for (u32 t = 0; t < nt; t++) if (tg[t].quest == quest && tg[t].alias_ref == f) reach = 4096.f;
             }
             if (bot_d2(p, g_bot.pos) > reach) continue;
-            g_bot.fight_to_death = 0;
+            g_bot.fight_to_death = levelled;
             if (reach > 1200.f) OSK_LOGI("replay bot: fights objective target %08x %s", (unsigned)f, osk_quest_ref_name(qs, f));
             g_bot.fight = f;
             g_bot.fight_t = 0;
@@ -2363,7 +2389,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     osk_quest_app_default_config(&ac);
     ac.data_root = rc->data_root;
     ac.start_game_quests = rc->start_game_quests;
-    ac.assume_loaded = 1;
+    ac.assume_loaded = !rc->bot || getenv("OSK_REPLAY_ASSUME_LOADED"); /* T-QUEST8: the bot walks: cells load as in the app */
     ac.vm_mem_kb = rc->vm_mem_kb;
     ac.instant_scenes = rc->instant_scenes;
     ac.scene_phase_timeout = rc->scene_phase_timeout;
