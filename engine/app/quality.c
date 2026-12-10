@@ -98,7 +98,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->grass_max_tris = 6000;
         q->point_lights_max = 2;
         q->mesh_lod_px = 4.0f;
-        q->nm_lod_px = 128.f;
+        q->nm_lod_px = 512.f;  /* HARDWARE hw19/hw20: whiterun_city 20 -> 3-4 hitches, flythrough 23 -> 15; shots the same */
         q->gov_budget_ms = 16.7f;
         q->ptc_max = 1024;      /* T-PARTICLES: ~0.3-0.65 ms PREDICTED */
         q->ptc_emitters = 32;
