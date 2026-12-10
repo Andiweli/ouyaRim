@@ -169,6 +169,8 @@ OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 even
 /* Queues an event (or any method call) for one instance. */
 /* T-QUEST7: 1 when a script on `target` handles the event (a non-empty handler in its current state). */
 int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 event_name_id);
+/* T-QUEST8: the event to the scripts of `target` that handle it in their current state (the others never see it). */
+void osk_script_send_event_handled(OskScriptVM *vm, OskScriptValue target, u32 name, const OskScriptValue *args, u32 argc);
 OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 event_name_id, const OskScriptValue *args, u32 argc);
 /* Starts a call immediately on a new stack (runs at the next osk_script_run). Returns stack id or 0. */
 u32 osk_script_call(OskScriptVM *vm, OskScriptInst inst, u32 func_name_id, const OskScriptValue *args, u32 argc);

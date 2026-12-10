@@ -1320,6 +1320,20 @@ OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 name
     return r;
 }
 
+/* T-QUEST8: the scripts of `target` that have a handler for the event in the state they are in NOW (they may be in another
+ * one when the queue gets to it). An object's script that activates itself does so in a state without OnActivate and
+ * goes back to the first one right after: defaultButtonSCRIPT ("inactive"; Activate(self); "active") heard itself over
+ * and over, the whole frame budget, every frame. */
+void osk_script_send_event_handled(OskScriptVM *vm, OskScriptValue target, u32 name, const OskScriptValue *args, u32 argc) {
+    if (target.type != OSK_SCR_T_OBJECT || !target.v.u || name == OSK_SCR_NONE) return;
+    u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
+    for (u32 h = head ? *head : 0; h; h = vm->inst[h - 1].next) {
+        ClassRT *owner;
+        const OskScrFunc *f = find_method(vm->inst[h - 1].cls, vm->inst[h - 1].state, name, &owner);
+        if (f && !(f->flags & OSK_SCR_FF_NATIVE) && f->code_words) osk_script_send_event_to(vm, h, name, args, argc);
+    }
+}
+
 int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 name) {
     if (target.type != OSK_SCR_T_OBJECT || !target.v.u || name == OSK_SCR_NONE) return 0;
     u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);

@@ -3291,6 +3291,8 @@ static void items_activate(void) {
     items_target_name(t, name, sizeof name);
     IT.activations++;
     if (t->type == OSK_WTARGET_ITEM || t->type == OSK_WTARGET_DROPPED) {
+        /* T-QUEST8: taking it activates it (OnActivate on the item: DA16's soul gem); a script may have blocked that */
+        if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
         u64 t0 = osk_time_us();
         s32 n = osk_witems_take(t);
         u32 us = (u32)(osk_time_us() - t0);
@@ -3304,8 +3306,8 @@ static void items_activate(void) {
                  (double)osk_inv_weight(osk_inv_player()));
         return;
     }
-    if (t->type != OSK_WTARGET_CORPSE && osk_quest_app_sys()) /* T-QUEST6: OnActivate / OnOpen on the container's scripts */
-        osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u);
+    /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
+    if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
     memset(&IT.req, 0, sizeof IT.req);
     IT.req.ref = t->ref;
     IT.req.base = t->base;

@@ -1278,7 +1278,9 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     r->flags |= 1u << 31;
     /* T-QUEST5: an actor base with the "use script" template flag runs its template's scripts (Mirmulnir ->
      * DragonActorScript on the dragon template) */
-    u32 base = osk_q_npc_part_form(qs, osk_q_ref_base(qs, form), OSK_TPL_SCRIPT);
+    u32 base = osk_q_ref_base(qs, form);
+    /* T-QUEST8: ... unless it has scripts of its own (Malkoran, whose shade rises from its OnDying, DA09) */
+    if (!base || !osk_script_bindings_find(qs->bind, base)) base = osk_q_npc_part_form(qs, base, OSK_TPL_SCRIPT);
     u32 n = base ? osk_script_attach_reference(vm, qs->bind, form, base) : osk_script_attach_bound(vm, qs->bind, form);
     /* T-QUEST5: a reference's scripts initialise once, when the game first creates them: OnInit before any other event.
      * Without it, scripts that pick their state there never leave the empty state (DragonActorScript goes to "alive",

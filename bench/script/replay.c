@@ -164,13 +164,19 @@ static int is_rumor_topic(OskQuestSys *qs, u32 topic) {
  * stage skipped it). Picking it would replay an earlier part of the quest: MQ303 at stage 120 (Skuldafn reached through
  * the forced MQ301 230) still offered Odahviing's "Take me to Skuldafn", whose stage 50 takes the controls away and
  * stage 100, already done, never gives them back. */
+static int stage_still_asked(OskQuestSys *qs, u32 quest, u32 stage) { /* T-QUEST8: an earlier objective is still open (one of three
+                                                                        * pieces to bring, in any order: DA07) */
+    for (u32 o = stage > 40 ? stage - 40 : 1; o <= stage; o++)
+        if ((osk_quest_objective_state(qs, quest, o) & 7) == OSK_QOBJ_DISPLAYED) return osk_quest_objective_state(qs, quest, o) >= 0;
+    return 0;
+}
 static int topic_sets_skipped_stage(OskQuestSys *qs, u32 quest, u32 topic) {
     int qi = osk_q_index(qs, quest);
     if (qi < 0 || !qs->t.info) return 0;
     s32 st = osk_quest_get_stage(qs, quest);
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
-        if ((s32)sg[k].index >= st || osk_quest_stage_done(qs, quest, sg[k].index)) continue;
+        if ((s32)sg[k].index >= st || osk_quest_stage_done(qs, quest, sg[k].index) || stage_still_asked(qs, quest, sg[k].index)) continue;
         const OskStageSetter *set[32];
         u32 ns = osk_setters_find(quest, sg[k].index, set, 32);
         for (u32 j = 0; j < ns; j++) {
@@ -229,7 +235,8 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     /* T-QUEST8: a quest that does not run yet: what starts it (OSK_SETTER_START), or sets a stage of it */
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)qs->qrows[qi].stages.count; k++) { /* the lowest undone stage with dialogue setters */
-        if (k >= 0 && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, q, sg[k].index))) continue;
+        if (k >= 0 && (osk_quest_stage_done(qs, q, sg[k].index) ||
+                       (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && stage_still_asked(qs, q, sg[k].index))))) continue;
         const OskStageSetter *set[64];
         u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : sg[k].index, set, 64);
         const int later = g_ntgt != 0;
@@ -1239,6 +1246,7 @@ static int bot_fetch(OskQuestSys *qs, u32 q, s32 st) {
                 osk_quest_item_taken(qs, 0, it, (u32)(need - have), 0, 0);
                 OSK_LOGI("replay bot: gathers %d x %08x, which INFO %08x asks for", (int)(need - have), (unsigned)it, (unsigned)set[j]->form);
                 got = 1;
+                memset(g_pickn, 0, sizeof g_pickn); /* what was refused before may be asked again */
             }
         }
     }
@@ -1352,6 +1360,15 @@ static int bot_death_counts(OskQuestSys *qs, u32 q, u32 alias) {
             if (set[j]->form == q && set[j]->alias == alias + 1 && !strcmp(osk_setter_cause(set[j]), "death")) return 1;
     }
     return 0;
+}
+/* T-QUEST8: the objective's door is locked: picked, as the app's CROSS does (not a script's key-only lock) */
+static void bot_unlock(OskQuestSys *qs, u32 door) {
+    const OskRecDoor *d = door && qs->t.door ? (const OskRecDoor *)osk_rec_find(qs->t.door, door) : NULL;
+    s32 lv = 0;
+    const int ls = d ? osk_quest_ref_lock(qs, door, &lv) : 0;
+    if (!d || ls == 0 || (ls < 0 && !(d->flags & 0x100)) || (ls == 1 && lv > 100)) return;
+    osk_quest_ref_set_locked(qs, door, 0);
+    OSK_LOGI("replay bot: picks the lock of door %08x", (unsigned)door);
 }
 static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 trace_t;
@@ -1653,6 +1670,8 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 osk_quest_item_taken(qs, ref, base, 1, act_cont, 4);
                 g_bot.items++;
                 OSK_LOGI("replay bot: takes %08x (base %08x) from container %08x (sets the next stage)", (unsigned)ref, (unsigned)base, (unsigned)act_cont);
+            } else if (g_bot.act_how == 3 && replay_is_item(base) && !osk_quest_activate(qs, ref, 0x14)) {
+                OSK_LOGI("replay bot: cannot take %08x (blocked)", (unsigned)ref);
             } else if (g_bot.act_how == 3 && replay_is_item(base)) { /* take */
                 osk_q_item_add(qs, 0x14, base, 1);
                 osk_quest_item_taken(qs, ref, base, 1, 0, 4);
@@ -1762,6 +1781,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
                 OSK_LOGI("TRACE bot at the door marker %08x (disabled %d, dest %d -> c %08x w %08x)", (unsigned)tg[i].door,
                          osk_quest_ref_disabled(qs, tg[i].door), dd, (unsigned)tc, (unsigned)tw);
             }
+            if (g_bot.idle_t > 3.f) bot_unlock(qs, tg[i].door ? tg[i].door : tg[i].alias_ref);
             if (tg[i].door && (g_bot.act_cool -= dt) <= 0.f && osk_quest_activate(qs, tg[i].door, 0x14) &&
                 osk_quest_door_dest(qs, tg[i].door, dp, &dw, &dc)) {
                 /* T-QUEST2: the objective is in another space and its marker is the door on the way: go through */
@@ -2016,6 +2036,13 @@ static u32 bot_nearest_of(OskQuestSys *qs, u32 base) {
             if (!best || d < bd) best = keys[i], bd = d;
         }
     }
+    for (u32 i = 0; i < qs->ref_cap; i++) { /* and what scripts placed here (the shade of DA09) */
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & RS_DYNAMIC) || r->base != base || osk_quest_ref_disabled(qs, r->form) ||
+            !bot_same(g_bot.world, g_bot.cell, r->cell ? 0 : r->world, r->cell)) continue;
+        const f32 d = bot_d2(r->pos, g_bot.pos);
+        if (!best || d < bd) best = r->form, bd = d;
+    }
     return best;
 }
 /* T-QUEST8: the actor (or chest) an alias script of quest `q` (alias id + 1) has as a property */
@@ -2076,6 +2103,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             const char *cause = osk_setter_cause(set[j]);
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : !strcmp(cause, "death") ? 5 : 0;
+            if (!how && !strcmp(cause, "animation") && set[j]->form_kind == OSK_SCR_BK_REFR) how = 2; /* T-QUEST8: used, it waits for its animation (DA07) */
             if (!how) continue;
             if (how == 3 && set[j]->form_kind == OSK_SCR_BK_OTHER && far_ok) {
                 /* T-QUEST6: an OnEquipped / OnRead script on an item the player carries (MQ206 20: read the Elder
@@ -2191,6 +2219,22 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     return 0;
 }
 
+/* T-QUEST8: the same for the quests the target's fragments drive (a dungeon's own quest: DA05's grotto enables Sinding) */
+static int bot_related_pick(OskQuestSys *qs, u32 q) {
+    for (u32 r = 0; r < qs->nquest; r++) {
+        const u32 rq = qs->qkeys[r];
+        if (rq == q || !osk_quest_is_running(qs, rq)) continue;
+        const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[r].stages, 4);
+        int rel = 0;
+        for (u32 k = 0; k < qs->qrows[r].stages.count && !rel; k++) {
+            const OskStageSetter *set[64];
+            const u32 ns = osk_setters_find(rq, sg[k].index, set, 64);
+            for (u32 j = 0; j < ns && j < 64 && !rel; j++) rel = set[j]->form == q && set[j]->form_kind == OSK_SCR_BK_QUST && !strcmp(osk_setter_cause(set[j]), "stage");
+        }
+        if (rel && replay_interact_pick(qs, rq, osk_quest_get_stage(qs, rq))) return 1;
+    }
+    return 0;
+}
 /* T-QUEST8: the form (a reference or its base) has a script with a property that names quest `q` */
 static int bot_names_quest(OskQuestSys *qs, u32 form, u32 q) {
     const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, form);
@@ -2874,6 +2918,10 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         } else if (still >= rc->stall_frames && rc->bot && have_setters && !osk_dialogue_active() && !g_bot.act_ref &&
                    replay_interact_pick(qs, wq, wst)) {
             /* T-QUEST2: go and use what sets the next stage (a trigger, the claw, the word wall...) before forcing */
+            res->interacts++;
+            still = 0;
+            walk_frames = 0;
+        } else if (still >= rc->stall_frames && rc->bot && g_walk_all && have_setters && !osk_dialogue_active() && !g_bot.act_ref && bot_related_pick(qs, wq)) {
             res->interacts++;
             still = 0;
             walk_frames = 0;
