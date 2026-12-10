@@ -1393,6 +1393,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
      * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
     memset(qs->scenes, 0, sizeof qs->scenes);
     qs->nstop_clear = 0;
+    qs->nscene_stop = 0;
     qs->nstart_jobs = qs->nstart_waiters = 0; /* T-QSPIKE: starts in flight belong to the replaced session */
     osk_q_ai_reset(qs); /* T-QUEST: packages are re-evaluated after a load (not saved) */
     qs->cur_event = NULL;

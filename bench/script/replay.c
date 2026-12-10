@@ -197,9 +197,12 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
         for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == pick_key(v->choice_topic[c], v->speaker) && g_pickn[k] >= 3) seen = 1;
         if (seen || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int dd = want_rumor && is_rumor_topic(qs, v->choice_topic[c]) ? 1 : topic_depth(qs, v->choice_topic[c]);
-        if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
+        /* T-QUEST8: a line that led nowhere (a persuasion that failed, MQ301's Balgruuf): another way first */
+        const int cost = dd < 0 ? 99 : dd + 3 * (int)pick_count(pick_key(v->choice_topic[c], v->speaker));
+        if (dd >= 0 && cost < bd) { bd = cost; best = (int)c; }
     }
     if (best >= 0) return best;
+    bd = 99;
     for (u32 c = 0; g_ntgt2 && c < v->nchoices; c++) {
         if (pick_count(pick_key(v->choice_topic[c], v->speaker)) >= 2 || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         const int dd = topic_depth_to(qs, v->choice_topic[c], g_tgt2, g_ntgt2);
@@ -1455,6 +1458,16 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             osk_quest_actor_killed(qs, g_bot.fight, 0x14);
             OSK_LOGI("replay bot: killed hostile %08x %s", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
             g_bot.kills++;
+            { /* T-QUEST8: the player takes the keys on the body (the vault of Cracked Tusk Keep, DA07) */
+                const OskRecNpc *np = osk_q_npc_part(qs, osk_q_ref_base(qs, g_bot.fight), 0x100u);
+                const u32 *inv = np ? osk_q_list(qs->t.npc, np->inventory, 2) : NULL;
+                for (u32 k = 0; inv && k < np->inventory.count; k++) {
+                    if (osk_q_fdir(qs, inv[2 * k]) != OSK_FOURCC('K', 'E', 'Y', 'M')) continue;
+                    osk_q_item_add(qs, OSK_PLAYER_REF, inv[2 * k], 1);
+                    osk_quest_item_taken(qs, 0, inv[2 * k], 1, g_bot.fight, 4);
+                    OSK_LOGI("replay bot: takes the key %08x from %08x", (unsigned)inv[2 * k], (unsigned)g_bot.fight);
+                }
+            }
             g_bot.body = bot_objective_dead(qs, quest, g_bot.fight) ? g_bot.fight : 0;
             g_bot.body_t = 0.f;
             { /* T-QUEST8: one that died in the air falls (Sahloknir, MQ106: his soul wants the player within 1024 units) */
@@ -2893,7 +2906,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             walk_frames = 0;
             waited_h = 0.f;
         } else if (then_i < rc->nthen && wq == tq && (osk_quest_is_completed(qs, tq) || quest_objectives_done(qs, tq)) && still + 1 >= rc->stall_frames &&
-                   osk_quest_is_running(qs, then_q[then_i]) && !quest_open_objective(qs, tq) && !related_open_objective(qs, then_q[then_i])) {
+                   osk_quest_is_running(qs, then_q[then_i]) && !quest_open_objective(qs, tq) &&
+                   (!related_open_objective(qs, then_q[then_i]) || (osk_quest_is_completed(qs, tq) && nst && st >= (s32)sg[nst - 1].index))) {
             /* T-QUEST5: a completed quest that stays running (MQ104 at 200) and stalls ends its chain segment once it
              * started the next one (MQ105 completes at 160 and goes on with the horn: it ends when MQ106 runs) */
             seg_end = 1; /* (MQ105 has the horn's objectives open until 300: it goes on) */

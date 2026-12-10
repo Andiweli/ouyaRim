@@ -198,6 +198,15 @@ static u32 event_member(const OskStoryEvent *ev, u32 code) {
     if (a == 'V') return (u32)(b == '2' ? ev->value2 : ev->value1);
     return 0;
 }
+/* T-QUEST8: the location a story event gives a quest's location alias, whose fill may still be to come */
+static u32 event_location_alias(const OskQuestSys *qs, u32 quest, u32 alias_id, const OskStoryEvent *ev) {
+    const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+    const OskRecQuestAliasCond *ac = qc ? (const OskRecQuestAliasCond *)osk_rec_list(qs->t.qcnd, qc->aliases, 8) : NULL;
+    for (u32 i = 0; ac && i < qc->aliases.count; i++)
+        if (ac[i].alias_id == alias_id && ac[i].kind == OSK_QALIAS_LOC)
+            return ac[i].event_data && !(ac[i].event_data & 0x80000000u) ? event_member(ev, ac[i].event_data & 0xFFFF) : 0;
+    return 0;
+}
 static u32 alias_of(const OskQuestSys *qs, u32 quest, u32 alias_id) { return osk_quest_alias_ref(qs, quest, alias_id); }
 
 static f32 dist3(const f32 a[3], const f32 b[3]) {
@@ -330,6 +339,11 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_GET_REF_TYPE_DEAD_COUNT: *v = (f32)osk_q_reftype_count(qs, p1, p2, 1); return 1;
     case OSK_CF_GET_REF_TYPE_ALIVE_COUNT: *v = (f32)osk_q_reftype_count(qs, p1, p2, 0); return 1;
+    case OSK_CF_GET_LOC_ALIAS_REF_TYPE_DEAD_COUNT: case OSK_CF_GET_LOC_ALIAS_REF_TYPE_ALIVE_COUNT: {
+        const u32 loc = ctx && ctx->event ? event_location_alias(qs, quest, p1, ctx->event) : 0;
+        *v = (f32)osk_q_reftype_count(qs, loc ? loc : alias_of(qs, quest, p1), p2, c->func == OSK_CF_GET_LOC_ALIAS_REF_TYPE_DEAD_COUNT);
+        return 1;
+    }
     case OSK_CF_HAS_REF_TYPE: case OSK_CF_LOCATION_HAS_REF_TYPE: {
         int has = 0;
         if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (type, ref) index: binary search */
@@ -588,9 +602,9 @@ int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const 
     return all;
 }
 
-/* T-QUEST8: a story event cannot start a quest whose required "from event" reference alias the event's own reference does
+/* T-QUEST8: a story event cannot start a quest whose required "from event" alias the event's own reference or location does
  * not fit (WIRentRoomWalkTo wants an innkeeper: the crowd event of a sparring match started it, and the crowd's quest
- * never ran). Conditions on the quest's other aliases, not filled yet, are not asked. An event of a script (SCPT)
+ * never ran; CWFortObserver wants a fort whose defenders are dead: it took Fort Hraggstad after the first three). Conditions on the quest's other aliases, not filled yet, are not asked. An event of a script (SCPT)
  * carries what the script gave it: no reference at all does not fit either. */
 int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev) {
     const OskRecQust *q = &qs->qrows[qi];
@@ -601,13 +615,14 @@ int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev) {
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
     for (u32 i = 0; i < qc->aliases.count; i++) {
         const u32 ed = ac[i].event_data;
-        if (ac[i].kind != OSK_QALIAS_REF || !ed || (ed & 0x80000000u) || (ed & 0xFF) != 'R') continue;
+        const int ref = ac[i].kind == OSK_QALIAS_REF;
+        if (!ed || (ed & 0x80000000u) || (ed & 0xFF) != (ref ? 'R' : 'L')) continue;
         u32 k = 0;
-        while (k < q->aliases.count && (a[k].id != ac[i].alias_id || a[k].kind != OSK_QALIAS_REF)) k++;
+        while (k < q->aliases.count && (a[k].id != ac[i].alias_id || a[k].kind != ac[i].kind)) k++;
         if (k == q->aliases.count || (a[k].flags & OSK_QALIAS_F_OPTIONAL)) continue;
         const u32 f = event_member(ev, ed & 0xFFFF);
         if (!f) {
-            if (ev->type == OSK_FOURCC('S', 'C', 'P', 'T')) return 0;
+            if (ref && ev->type == OSK_FOURCC('S', 'C', 'P', 'T')) return 0;
             continue;
         }
         const OskRecCondRef cr = ac[i].cond;

@@ -128,7 +128,7 @@ static void enter_phase(OskQuestSys *qs, SceneRun *r, const OskRecScen *s) {
 
 static void finish_scene(OskQuestSys *qs, SceneRun *r) {
     u32 sc = r->scene;
-    if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_END, 0);
+    const u32 end = qs->bind ? osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_END, 0) : 0;
     osk_q_kv(qs, KV_SCENE_DONE, sc, 0, 1);
     OSK_LOGI("quest: scene %08X done", (unsigned)sc);
     memset(r, 0, sizeof *r);
@@ -137,12 +137,31 @@ static void finish_scene(OskQuestSys *qs, SceneRun *r) {
      * two people of a town, a warning, the distress at a killing). They never ended: hundreds were running after a few
      * hours, their actors kept in them (a blocking greeting that never went away, DA11) */
     const OskRecScen *s = scen(qs, sc);
-    if (s && (s->flags & 0x2) && osk_quest_is_running(qs, s->quest)) osk_quest_stop(qs, s->quest);
+    if (!s || !(s->flags & 0x2) || !osk_quest_is_running(qs, s->quest)) return;
+    /* not before its end fragment ran: a SetStage in it (MQSkyHavenSparring) started the stopped quest again, and its
+     * scene with it, over and over */
+    const u32 cap = sizeof qs->scene_stop / sizeof qs->scene_stop[0];
+    if (!end || qs->nscene_stop == cap) { osk_quest_stop(qs, s->quest); return; }
+    qs->scene_stop[qs->nscene_stop].quest = s->quest;
+    qs->scene_stop[qs->nscene_stop].stack = end;
+    qs->scene_stop[qs->nscene_stop++].left = end == OSK_SCRIPT_STACK_DEFERRED ? 1.f : 20.f;
+}
+static void scene_stop_step(OskQuestSys *qs, f32 dt) {
+    for (u32 i = 0; i < qs->nscene_stop;) {
+        const u32 quest = qs->scene_stop[i].quest, st = qs->scene_stop[i].stack;
+        if ((qs->scene_stop[i].left -= dt) > 0.f && (st == OSK_SCRIPT_STACK_DEFERRED || osk_script_stack_alive(qs->vm, st))) {
+            i++;
+            continue;
+        }
+        qs->scene_stop[i] = qs->scene_stop[--qs->nscene_stop];
+        osk_quest_stop(qs, quest);
+    }
 }
 
 int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     const OskRecScen *s = scen(qs, scene);
     if (!s || run_of(qs, scene)) return s != NULL;
+    if (!osk_quest_is_running(qs, s->quest)) return 0; /* T-QUEST8: WIDragonKilled's end fragment starts its scene again, for ever */
     SceneRun *r = NULL;
     for (u32 i = 0; i < OSK_Q_MAX_SCENES && !r; i++) if (!qs->scenes[i].scene) r = &qs->scenes[i];
     if (!r) { OSK_LOGW("quest: no free scene slot for %08X", scene); return 0; }
@@ -253,6 +272,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
 
 void osk_quest_scenes_update(OskQuestSys *qs, f32 dt) {
     if (g_trace < 0) { const char *e = getenv("OSK_QUEST_TRACE"); g_trace = e && e[0] == '1'; }
+    if (qs->nscene_stop) scene_stop_step(qs, dt);
     for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++)
         if (qs->scenes[i].scene) step_scene(qs, &qs->scenes[i], dt);
 }

@@ -429,6 +429,8 @@ int main() {
         const_cast<OskRecScen *>((const OskRecScen *)osk_rec_find(scent, SC))->flags |= 0x2;
         for (int i = 0; i < 60 * 6; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
         CHECK(!osk_quest_scene_playing(qs, SC) && !osk_quest_is_running(qs, Q_MAIN));
+        // a scene of a stopped quest does not start (WIDragonKilled's end fragment calls Start again)
+        CHECK(osk_quest_scene_start(qs, SC) == 0 && !osk_quest_scene_playing(qs, SC));
         osk_quest_start(qs, Q_MAIN);
         osk_dialogue_shutdown();
     }
