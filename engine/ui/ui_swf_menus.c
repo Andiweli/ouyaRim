@@ -7,9 +7,11 @@
 
 #include "game/skills.h"
 #include "inventory/inventory.h"
+#include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
 #define W ui_swf
+#define PLAYER_SHIFT 10 /* in a container menu the player's categories have the next ten bits */
 #define ITEMS "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc"
 
 /* ---- items -------------------------------------------------------------------------------------------------------- */
@@ -145,22 +147,40 @@ static void player_info(void) {
     swf_delegate(W.p, "UpdatePlayerInfo", 1, &o);
 }
 
-/* The list as the movie has it: stack index per entry, by name. */
+/* The list as the movie has it: where each entry comes from. */
+typedef struct Row { u16 idx; u16 cont; } Row; /* stack; 1 = in the container */
 static struct {
-    u16 idx[OSK_INV_PLAYER_CAP];
-    char name[OSK_INV_PLAYER_CAP][24];
-    u32 n, rev;
+    Row row[OSK_INV_PLAYER_CAP + OSK_CONT_STACKS];
+    u32 n, rev, crev;
+    OskInventory *cont;
     double saved[16];
     int nsaved, to_tween;
 } V;
+static const OskInventory *s_sort;
 static int by_name(const void *a, const void *b) {
-    const u32 x = *(const u16 *)a, y = *(const u16 *)b;
-    const OskInventory *inv = osk_inv_player();
+    const u32 x = ((const Row *)a)->idx, y = ((const Row *)b)->idx;
     OskItemInfo p, q;
-    osk_items_get(inv->s[x].form, &p);
-    osk_items_get(inv->s[y].form, &q);
+    osk_items_get(s_sort->s[x].form, &p);
+    osk_items_get(s_sort->s[y].form, &q);
     int c = strcasecmp(p.name, q.name);
     return c ? c : (int)x - (int)y;
+}
+static u32 rows_of(const OskInventory *inv, Row *out, int cont) {
+    static u16 idx[OSK_INV_PLAYER_CAP];
+    u32 n = osk_inv_list(inv, OSK_ICAT_ALL, idx, OSK_ARRAY_COUNT(idx));
+    for (u32 i = 0; i < n; i++) out[i] = (Row){idx[i], (u16)cont};
+    s_sort = inv;
+    qsort(out, n, sizeof *out, by_name);
+    return n;
+}
+static const OskInvStack *stack_of(int row) {
+    if (row < 0 || row >= (int)V.n) return NULL;
+    const OskInventory *inv = V.row[row].cont ? V.cont : osk_inv_player();
+    return inv && V.row[row].idx < inv->n ? &inv->s[V.row[row].idx] : NULL;
+}
+static int selected(void) { /* row, -1 */
+    double d = swfm_getn(ITEMS ".iSelectedIndex");
+    return d >= 0 && d < V.n ? (int)d : -1;
 }
 
 /* Best of each kind the player carries (the original's triangle): per weapon type, per armour slot and weight. */
@@ -181,35 +201,49 @@ static int best(const OskInventory *inv, u32 i) {
 }
 
 static void fill_list(void) {
-    OskInventory *inv = osk_inv_player();
-    V.n = osk_inv_list(inv, OSK_ICAT_ALL, V.idx, OSK_INV_PLAYER_CAP);
+    const OskInventory *inv = osk_inv_player();
+    V.n = V.cont ? rows_of(V.cont, V.row, 1) : 0;
+    V.n += rows_of(inv, V.row + V.n, 0);
     V.rev = inv->revision;
-    qsort(V.idx, V.n, sizeof V.idx[0], by_name);
+    V.crev = V.cont ? V.cont->revision : 0;
     SwfVal a = swf_array(W.p);
     for (u32 i = 0; i < V.n; i++) {
-        const OskInvStack *s = &inv->s[V.idx[i]];
+        const int cont = V.row[i].cont;
+        const OskInvStack *s = stack_of((int)i);
         OskItemInfo it;
         osk_items_get(s->form, &it);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", it.name);
         swfm_setn(e, "count", s->count);
-        swfm_setn(e, "equipState", !(s->flags & OSK_INVF_EQUIPPED) ? 0 : it.kind == OSK_ITEM_WEAPON && it.anim_type >= 1 && it.anim_type <= 4 ? 3 : 1);
-        swfm_setn(e, "filterFlag", item_flag(it.kind));
-        swfm_setb(e, "enabled", 1);
+        swfm_setn(e, "equipState", cont || !(s->flags & OSK_INVF_EQUIPPED) ? 0 : it.kind == OSK_ITEM_WEAPON && it.anim_type >= 1 && it.anim_type <= 4 ? 3 : 1);
+        swfm_setn(e, "filterFlag", item_flag(it.kind) << (V.cont && !cont ? PLAYER_SHIFT : 0));
+        swfm_setb(e, "enabled", cont || !V.cont || !(s->flags & OSK_INVF_QUEST));
         swfm_setb(e, "favorite", 0);
-        swfm_setb(e, "bestInClass", best(inv, V.idx[i]));
+        swfm_setb(e, "bestInClass", !cont && best(inv, V.row[i].idx));
         swf_push(W.p, a, e);
     }
     swf_set(W.p, swf_path(W.p, ITEMS), "entryList", a);
     swf_delegate(W.p, "InvalidateListData", 0, NULL);
     player_info();
 }
-static int selected(void) { /* stack index, -1 */
-    double d = swfm_getn(ITEMS ".iSelectedIndex");
-    return d >= 0 && d < V.n ? V.idx[(int)d] : -1;
-}
 
-static void inv_open(void) {
+/* Opens the two lists: categories (the container's, a divider, the player's) and the items. */
+typedef struct Cat { const char *name; u32 flag; int keep; } Cat;
+static u32 add_cats(SwfVal *a, const char *all, int favorites, u32 shift) {
+    const Cat cat[] = {
+        {"FAVORITES", F_FAV, 0}, {all, 1023 & ~F_FAV, 1}, {"WEAPONS", F_WEAPON, 0}, {"APPAREL", F_APPAREL, 0}, {"POTIONS", F_POTION, 0},
+        {"SCROLLS", F_SCROLL, 0}, {"FOOD", F_FOOD, 0}, {"INGREDIENTS", F_INGR, 0}, {"BOOKS", F_BOOK, 0}, {"KEYS", F_KEY, 0}, {"MISC", F_MISC, 0},
+    };
+    u32 n = 0;
+    for (u32 i = favorites ? 0 : 1; i < OSK_ARRAY_COUNT(cat); i++) {
+        a[n++] = swfm_str(cat[i].name);
+        a[n++] = swf_num((double)(cat[i].flag << shift));
+        a[n++] = swf_bool(cat[i].keep);
+    }
+    return n;
+}
+static void open_lists(OskInventory *cont) {
+    V.cont = cont;
     V.to_tween = 0;
     SwfVal plat[2] = {swf_num(3), swf_bool(0)}, mouse = swfm_str("Mouse");
     swfm_call("SetPlatform", 2, plat);
@@ -217,38 +251,48 @@ static void inv_open(void) {
     /* the panels without the console's arrows, as on the desktop */
     swfm_call("Menu_mc.InventoryLists_mc.CategoriesListHolder.ListBackground.gotoAndStop", 1, &mouse);
     swfm_call("Menu_mc.InventoryLists_mc.ItemsListHolder.ListBackground.gotoAndStop", 1, &mouse);
-    static const struct { const char *name; u32 flag; int keep; } cat[] = {
-        {"FAVORITES", F_FAV, 0}, {"ALL", 1023 & ~F_FAV, 1}, {"WEAPONS", F_WEAPON, 0}, {"APPAREL", F_APPAREL, 0}, {"POTIONS", F_POTION, 0},
-        {"SCROLLS", F_SCROLL, 0}, {"FOOD", F_FOOD, 0}, {"INGREDIENTS", F_INGR, 0}, {"BOOKS", F_BOOK, 0}, {"KEYS", F_KEY, 0}, {"MISC", F_MISC, 0},
-    };
-    SwfVal a[OSK_ARRAY_COUNT(cat) * 3];
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(cat); i++) {
-        a[i * 3] = swfm_str(cat[i].name);
-        a[i * 3 + 1] = swf_num(cat[i].flag);
-        a[i * 3 + 2] = swf_bool(cat[i].keep);
+    SwfVal a[72];
+    u32 n = 0;
+    if (cont) {
+        n = add_cats(a, "ALL", 0, 0);
+        a[n++] = swfm_str("");
+        a[n++] = swf_num(0);
+        a[n++] = swf_bool(1);
     }
-    swf_delegate(W.p, "SetCategoriesList", OSK_ARRAY_COUNT(a), a);
+    n += add_cats(a + n, "ALL", !cont, cont ? PLAYER_SHIFT : 0);
+    swf_delegate(W.p, "SetCategoriesList", (int)n, a);
     fill_list();
+}
+
+/* ---- inventory ---- */
+static void inv_open(void) {
+    open_lists(NULL);
     if (V.nsaved) {
         SwfVal s[16];
         for (int i = 0; i < V.nsaved; i++) s[i] = swf_num(V.saved[i]);
         swf_delegate(W.p, "RestoreIndices", V.nsaved, s);
     }
 }
-static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
-    const OskInventory *inv = osk_inv_player();
-    int sel = selected();
+static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) { /* what every item menu asks */
+    const OskInvStack *s = stack_of(selected());
     if (!strcmp(n, "RequestItemCardInfo")) {
-        if (sel >= 0) {
-            SwfVal o = item_info(&inv->s[sel]);
+        if (s) {
+            SwfVal o = item_info(s);
             swf_respond(W.p, id, 1, &o);
         }
     } else if (!strcmp(n, "UpdateItem3D")) {
-        W.item = argc && swf_tobool(W.p, argv[0]) && sel >= 0 ? inv->s[sel].form : 0;
-    } else if (!strcmp(n, "ItemSelect")) {
-        if (sel >= 0) ui_inv_activate_stack((u32)sel);
+        W.item = argc && swf_tobool(W.p, argv[0]) && s ? s->form : 0;
+    } else
+        return 0;
+    return 1;
+}
+static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
+    if (item_request(n, id, argc, argv)) return;
+    const int sel = selected();
+    if (!strcmp(n, "ItemSelect")) {
+        if (sel >= 0) ui_inv_activate_stack(V.row[sel].idx);
     } else if (!strcmp(n, "ItemDrop")) {
-        if (sel >= 0) ui_inv_drop_stack((u32)sel, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
+        if (sel >= 0) ui_inv_drop_stack(V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
     } else if (!strcmp(n, "ShowTweenMenu")) {
         V.to_tween = 1;
     } else if (!strcmp(n, "CloseMenu")) {
@@ -263,16 +307,18 @@ static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
         }
     }
 }
+static void hands(u32 pressed) { /* L / R: left or right hand */
+    if (pressed & (OSK_BTN_L | OSK_BTN_R)) {
+        SwfVal slot = swf_num(pressed & OSK_BTN_L ? 1 : 0);
+        swf_delegate(W.p, "AttemptEquip", 1, &slot);
+    }
+}
 static int inv_buttons(u32 pressed) {
-    SwfVal slot;
     if (pressed & OSK_BTN_START) {
         swfm_go(OSK_UI_NONE);
         return 1;
     }
-    if (pressed & (OSK_BTN_L | OSK_BTN_R)) {
-        slot = swf_num(pressed & OSK_BTN_L ? 1 : 0);
-        swf_delegate(W.p, "AttemptEquip", 1, &slot);
-    }
+    hands(pressed);
     if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "DropItem", 0, NULL);
     return 0;
 }
@@ -281,6 +327,46 @@ static void inv_tick(f32 dt) {
     if (V.rev != osk_inv_player()->revision) fill_list();
 }
 const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick};
+
+/* ---- containers ---- */
+static void cont_open(void) { open_lists(ui_inv_container(NULL)); }
+static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
+    if (item_request(n, id, argc, argv)) return;
+    const int sel = selected();
+    const OskInvStack *s = stack_of(sel);
+    if (!strcmp(n, "ItemTransfer")) {
+        if (s) ui_inv_move(V.row[sel].cont, V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
+    } else if (!strcmp(n, "EquipItem")) {
+        if (!s) return;
+        const u32 form = s->form;
+        if (V.row[sel].cont && ui_inv_move(1, V.row[sel].idx, argc > 1 ? (s32)swf_tonum(W.p, argv[1]) : 1) <= 0) return;
+        const OskInventory *p = osk_inv_player();
+        for (u32 i = 0; i < p->n; i++)
+            if (p->s[i].form == form) {
+                ui_inv_activate_stack(i);
+                break;
+            }
+    } else if (!strcmp(n, "TakeAllItems")) {
+        ui_inv_take_all();
+        swfm_go(OSK_UI_NONE);
+    } else if (!strcmp(n, "CloseMenu")) {
+        swfm_go(OSK_UI_NONE);
+    }
+}
+static int cont_buttons(u32 pressed) {
+    if (pressed & OSK_BTN_START) {
+        swfm_go(OSK_UI_NONE);
+        return 1;
+    }
+    hands(pressed);
+    if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "XButtonPress", 0, NULL);
+    return 0;
+}
+static void cont_tick(f32 dt) {
+    if (!V.cont || ui_inv_update(OSK_UI_CONTAINER, 0, dt)) swfm_go(OSK_UI_NONE); /* a capture's automatic close */
+    else if (V.rev != osk_inv_player()->revision || V.crev != V.cont->revision) fill_list();
+}
+const SwfMenu swf_menu_container = {cont_open, cont_request, cont_buttons, cont_tick};
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
 static void tween_open(void) {

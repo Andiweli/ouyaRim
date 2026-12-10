@@ -12,13 +12,14 @@
 #include "oskview/swf_raster.h"
 extern "C" {
 #include "app/host/ui_shots.h"
+#include "inventory/inventory.h"
 #include "ui/ui_swf.h"
 }
 
 namespace {
 std::vector<osk::SwfRgba> g_img(1);
 std::vector<float> g_fb;
-struct Step { float wait; u32 press; std::string shot, open; };
+struct Step { float wait; u32 press; std::string shot, open; u32 ref = 0, base = 0; };
 std::vector<Step> g_step;
 size_t g_at;
 float g_t;
@@ -52,7 +53,10 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
         Step st{0, 0, "", ""};
         std::string a, b;
         if (!(ls >> a) || a[0] == '#') continue;
-        if (a == "open") ls >> st.open;
+        if (a == "open") {
+            ls >> st.open;
+            ls >> std::hex >> st.ref >> st.base; // open 10 REF BASE: a container
+        }
         else {
             st.wait = (float)atof(a.c_str());
             ls >> b >> st.shot;
@@ -76,7 +80,8 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     memset(&in, 0, sizeof in);
     Step &st = g_step[g_at];
     if (!st.open.empty()) {
-        osk_ui_open((OskUiScreen)atoi(st.open.c_str()));
+        if (st.base) osk_ui_open_container(st.ref, st.base, OSK_CONT_KIND_CONTAINER, 0, "", 0);
+        else osk_ui_open((OskUiScreen)atoi(st.open.c_str()));
         g_at++;
         return 1;
     }

@@ -213,13 +213,13 @@ void ui_inv_drop_stack(u32 idx, s32 count) {
     else if (osk_witems_drop(idx, count) <= 0) msgf("NO ROOM TO DROP ITEMS HERE");
 }
 
-/* Moves stack `idx` of src to dst; returns the count moved. */
-static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_player) {
+/* Moves `count` (0 = all) of stack `idx` of src to dst; returns the count moved. */
+static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_player, s32 count) {
     if (idx >= src->n) return 0;
     OskInvStack s = src->s[idx];
     if (!to_player && (s.flags & OSK_INVF_QUEST)) { msgf("QUEST ITEMS CANNOT BE STORED"); return 0; }
     u16 add = (u16)((to_player && I.owned) ? OSK_INVF_STOLEN : 0);
-    s32 n = osk_inv_transfer(src, idx, s.count, dst, add);
+    s32 n = osk_inv_transfer(src, idx, count > 0 && count < s.count ? count : s.count, dst, add);
     if (n <= 0) { msgf(to_player ? "INVENTORY FULL" : "CONTAINER FULL"); return 0; }
     osk_loot_touch(I.ref);
     I.st.transfers++;
@@ -230,8 +230,18 @@ static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_play
 static void take_all(void) {
     OskInventory *p = osk_inv_player();
     for (u32 guard = 0; I.cont && I.cont->n && guard < OSK_CONT_STACKS + 1; guard++)
-        if (move_stack(I.cont, (u32)(I.cont->n - 1), p, 1) <= 0) break;
+        if (move_stack(I.cont, (u32)(I.cont->n - 1), p, 1, 0) <= 0) break;
 }
+
+/* the container screen as a movie (ui_swf_menus.c) */
+OskInventory *ui_inv_container(const char **name) {
+    if (name) *name = I.name;
+    return I.cont;
+}
+s32 ui_inv_move(int take, u32 idx, s32 count) {
+    return I.cont ? move_stack(take ? I.cont : osk_inv_player(), idx, take ? osk_inv_player() : I.cont, take, count) : 0;
+}
+void ui_inv_take_all(void) { take_all(); }
 
 int ui_inv_update(OskUiScreen s, u32 pressed, f32 dt) {
     if (s == OSK_UI_INVENTORY) {
@@ -267,8 +277,8 @@ int ui_inv_update(OskUiScreen s, u32 pressed, f32 dt) {
         list_nav(l, pressed);
         list_sync(l, CONT_ROWS);
         if ((pressed & OSK_BTN_CROSS) && l->n) {
-            if (I.col == 0) move_stack(I.cont, I.cl.idx[I.cl.sel], osk_inv_player(), 1);
-            else move_stack(osk_inv_player(), I.pl.idx[I.pl.sel], I.cont, 0);
+            if (I.col == 0) move_stack(I.cont, I.cl.idx[I.cl.sel], osk_inv_player(), 1, 0);
+            else move_stack(osk_inv_player(), I.pl.idx[I.pl.sel], I.cont, 0, 0);
         }
         if (pressed & OSK_BTN_TRIANGLE) take_all();
         list_sync(&I.cl, CONT_ROWS);

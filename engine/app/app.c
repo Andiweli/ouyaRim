@@ -3927,6 +3927,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (light values)", path);
         }
     }
+    { /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens */
+        char path[512];
+        snprintf(path, sizeof path, "%sui_records.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (menu records)", path);
+        }
+    }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
         char path[512];
         snprintf(path, sizeof path, "%soccluders.osk", A.cfg.data_root);

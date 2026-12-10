@@ -28,6 +28,7 @@ static const struct {
     {OSK_UI_TWEEN, "tweenmenu", &swf_menu_tween},
     {OSK_UI_PAUSE, "quest_journal", &swf_menu_journal},
     {OSK_UI_TITLE, "startmenu", &swf_menu_title},
+    {OSK_UI_CONTAINER, "containermenu", &swf_menu_container},
 };
 
 static struct {

@@ -540,7 +540,14 @@ typedef struct Ctx {
 } Ctx;
 static Val run(P *p, const u8 *code, u32 len, Ctx *cx);
 
-static Obj *make_super(P *p, Val self, Obj *home) {
+static Obj *make_super(P *p, Val self, Obj *home, const Obj *fo) {
+    if (!home && self.t == SWF_OBJ) { /* called by value (apply, a listener, a timer): the class in self's chain that has it */
+        int guard = 0;
+        for (Obj *o = self.o; o && !home && guard < 64; o = o->proto, guard++)
+            for (u32 i = 0; i < o->n && !home; i++)
+                if (o->props[i].v.t == SWF_OBJ && o->props[i].v.o == fo) home = o;
+        if (!home) home = self.o;
+    }
     Super *s = swfi_alloc_obj(p, sizeof *s, K_SUPER, NULL);
     s->self = self;
     s->home = home;
@@ -589,8 +596,8 @@ Val swfi_call(P *p, Obj *fo, Val self, int argc, const Val *argv, Obj *home) {
         if (f->flags & 1) PRELOAD(self);
         if (f->flags & 4) PRELOAD(make_args(p, argc, argv, fo));
         else if (!(f->flags & 8) && act) swfi_put(p, &act->o, p->a.arguments, make_args(p, argc, argv, fo), 0);
-        if (f->flags & 16) PRELOAD(V_obj(make_super(p, self, home)));
-        else if (!(f->flags & 32) && act) swfi_put(p, &act->o, p->a.super, V_obj(make_super(p, self, home)), 0);
+        if (f->flags & 16) PRELOAD(V_obj(make_super(p, self, home, fo)));
+        else if (!(f->flags & 32) && act) swfi_put(p, &act->o, p->a.super, V_obj(make_super(p, self, home, fo)), 0);
         if (f->flags & 64) PRELOAD(V_clip(p->root));
         if (f->flags & 128) PRELOAD(V_clip(cx.clip->parent ? cx.clip->parent : NULL));
         if (f->flags & 256) PRELOAD(V_obj(p->global));
@@ -613,7 +620,7 @@ Val swfi_call(P *p, Obj *fo, Val self, int argc, const Val *argv, Obj *home) {
         }
         if (act) {
             swfi_put(p, &act->o, p->a.arguments, make_args(p, argc, argv, fo), 0);
-            swfi_put(p, &act->o, p->a.super, V_obj(make_super(p, self, home)), 0);
+            swfi_put(p, &act->o, p->a.super, V_obj(make_super(p, self, home, fo)), 0);
         }
     }
     Val r = run(p, f->code, f->len, &cx);

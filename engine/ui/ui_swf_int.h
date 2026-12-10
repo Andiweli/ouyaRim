@@ -2,6 +2,7 @@
 #ifndef OSK_UI_SWF_INT_H
 #define OSK_UI_SWF_INT_H
 
+#include "inventory/inventory.h"
 #include "swf/swf.h"
 #include "ui/ui.h"
 
@@ -31,7 +32,7 @@ extern SwfUi ui_swf;
 /* 1 = the screen is a movie and took the frame's input. */
 int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out);
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
@@ -50,5 +51,8 @@ void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
 /* ui_inventory.c */
 void ui_inv_activate_stack(u32 idx);          /* equip / use / read */
 void ui_inv_drop_stack(u32 idx, s32 count);
+OskInventory *ui_inv_container(const char **name); /* the open container */
+s32 ui_inv_move(int take, u32 idx, s32 count); /* take from / put into it; count 0 = the whole stack */
+void ui_inv_take_all(void);
 
 #endif
