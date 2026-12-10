@@ -1,5 +1,9 @@
 #include "platform/file.h"
 
+#include <stdatomic.h>
+
+#include "core/log.h"
+
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -64,14 +68,22 @@ s64 osk_file_read_at(OskFile *f, u64 offset, void *dst, size_t size)
     return r;
 }
 
+static atomic_uint s_read_errors;
+u32 osk_file_read_errors(void) { return atomic_load_explicit(&s_read_errors, memory_order_relaxed); }
+
 static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
 {
     u8 *p = dst;
     size_t done = 0;
     while (done < size) {
         int r = sceIoPread((SceUID)f->fd, p + done, size - done, (SceOff)(offset + done));
-        if (r < 0)
+        if (r < 0) {
+            if (atomic_fetch_add_explicit(&s_read_errors, 1, memory_order_relaxed) < 8)
+                OSK_LOGE("file: storage read error 0x%08X, %u of %u bytes at offset %llu, file size %llu", (unsigned)r,
+                         (unsigned)(size - done), (unsigned)size, (unsigned long long)(offset + done),
+                         (unsigned long long)f->size);
             return OSK_ERR_IO;
+        }
         if (r == 0)
             break;
         done += (size_t)r;

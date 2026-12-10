@@ -65,6 +65,7 @@ typedef struct Slot {
 typedef struct MatMesh {
     OskResMesh res;
     u32 last_frame;
+    u8 want; /* T-RTIDLE: make it in osk_particles_idle */
 } MatMesh;
 
 static struct {
@@ -687,10 +688,16 @@ static void sim_range(void *vctx, u32 begin, u32 end) {
 }
 
 /* ---------------------------------------------------------------- draw batching */
+static int s_idle, s_want; /* T-RTIDLE */
 static OskGpuMesh material_mesh(u32 mi) {
     MatMesh *m = &P.mm[mi];
     m->last_frame = P.frame;
     if (!m->res) {
+        if (g_osk_render_sync && !s_idle) { /* T-RTIDLE: made in osk_particles_idle, drawn from the next frame */
+            m->want = 1;
+            s_want = 1;
+            return 0;
+        }
         OskSynthLayout l = osk_synth_layout(1, 1, 4, 6);
         u8 *buf = (u8 *)osk_frame_alloc(l.size, 16);
         if (!buf) return 0;
@@ -781,6 +788,34 @@ static int sphere_visible(const f32 *vp, const f32 c[3], f32 r) {
         if ((p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3]) / l < -r) return 0;
     }
     return 1;
+}
+
+/* releases material meshes unused for 300 frames */
+static void release_unused(void) {
+    if (P.frame & 31u) return;
+    for (u32 i = 0; i < P.h->material_count; i++)
+        if (P.mm[i].res && P.frame - P.mm[i].last_frame > 300u) {
+            osk_res_release(P.mm[i].res);
+            P.mm[i].res = 0;
+            P.st.meshes--;
+        }
+}
+
+/* T-RTIDLE: the GPU side (material meshes made and freed) after the frame's osk_render_sync */
+void osk_particles_idle(void) {
+    if (!P.ok || !P.h || !g_osk_render_sync) return;
+    release_unused();
+    if (!s_want) return;
+    s_want = 0;
+    s_idle = 1;
+    for (u32 i = 0; i < P.h->material_count; i++)
+        if (P.mm[i].want) {
+            const u32 seen = P.mm[i].last_frame;
+            P.mm[i].want = 0;
+            material_mesh(i);
+            P.mm[i].last_frame = seen;
+        }
+    s_idle = 0;
 }
 
 u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
@@ -953,14 +988,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     }
     P.st.draws = added;
     P.st.est_px = px;
-    /* release material meshes unused for 300 frames */
-    if ((P.frame & 31u) == 0)
-        for (u32 i = 0; i < P.h->material_count; i++)
-            if (P.mm[i].res && P.frame - P.mm[i].last_frame > 300u) {
-                osk_res_release(P.mm[i].res);
-                P.mm[i].res = 0;
-                P.st.meshes--;
-            }
+    if (!g_osk_render_sync) release_unused();
     P.st.candidates = P.ncand;
     P.st.build_us = (u32)(osk_time_us() - t1);
     return added;

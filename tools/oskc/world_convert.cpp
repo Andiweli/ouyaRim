@@ -364,7 +364,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     cell::BaseCache bases(lo);
     cell::CellIndex cell_index(lo);
     cell::DoorStats door_stats;
-    int ext_payloads = 0, negative_xrds = 0;
+    int ext_payloads = 0;
 
     // ---- pass 2: references --------------------------------------------------------------------
     std::vector<RefOut> refs;
@@ -406,7 +406,6 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         ro.gx = gx;
         ro.gy = gy;
         if (ro.enable_parent) enable_parents++;
-        { f32 xr; if (d.get(tag("XRDS"), xr) && xr <= 0) negative_xrds++; }
         refs.push_back(ro);
     }
     appendf(rep, "persistent refs in world: %d, assigned to region cells by position: %d; temporary refs whose position lies outside their cell: %d; "
@@ -914,10 +913,9 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                  "lights %d), spheres estimated: %d\n",
             out.cells.size(), out.total_refs, out.total_rendered, acc.marker_total, acc.no_model_total, acc.unknown_total, acc.light_total,
             acc.estimated_total);
-    appendf(rep, "cell side tables (OSKX): %d; door links %d (to interior %d, to exterior %d [dest in persistent cell %d], unresolved %d); "
-                 "light refs with XRDS <= 0 (ignored, base radius kept): %d\n",
+    appendf(rep, "cell side tables (OSKX): %d; door links %d (to interior %d, to exterior %d [dest in persistent cell %d], unresolved %d)\n",
             ext_payloads, door_stats.links, door_stats.to_interior, door_stats.to_exterior, door_stats.persistent_dest,
-            door_stats.unresolved, negative_xrds);
+            door_stats.unresolved);
     appendf(rep, "unique meshes (refs): %zu incl. LOD; textures (terrain layers + LOD): %zu; LOD entries in index: %zu\n", out.meshes.size(),
             out.textures.size(), lods.size());
     appendf(rep, "LOD meshes available in archives: btr L4/8/16/32 = %d/%d/%d/%d, bto = %d/%d/%d/%d\n", lod_total[0][0],

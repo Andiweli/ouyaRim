@@ -152,7 +152,8 @@ static void test_interiors() {
     CHECK_NEAR(h->fog_far, 4000.f, 0);
     CHECK(h->lighting_template == 0x900);
     const OskCellLight *cl = (const OskCellLight *)(c1->bytes.data() + h->light_offset);
-    CHECK(cl->form_id == 0x801 && cl->radius == 512.f && cl->color[0] == 200 && cl->color[3] == 0x09);
+    CHECK(cl->form_id == 0x801 && cl->radius == 812.f && cl->color[0] == 200 && cl->color[3] == 0x09);  // base 300 + XRDS 512
+    CHECK_NEAR(cl->fade, 0.75f, 1e-6);  // base 0.5 + XLIG 0.25
 
     const OskCellExtHeader *x = (const OskCellExtHeader *)x1->bytes.data();
     CHECK(x->magic == OSK_CELLX_MAGIC && x->version == OSK_CELLX_VERSION && x->cell_key == k1 && x->flags == h->flags);

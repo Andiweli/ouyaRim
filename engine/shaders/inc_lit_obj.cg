@@ -5,10 +5,14 @@
  * are invariant under the ref's rotation, so only rounding differs. Pairs with lit_f / lit_at_f.
  * Options: OSK_TREE       Skyrim tree sway (vertex alpha = sway weight, not opacity) + soft-light wrap (PARAMS.z)
  *          OSK_NO_VALPHA  vertex alpha not used as opacity (LOD)
+ *          OSK_SNOW       T-SNOW projected snow (lit_snow_v): uses uDraw[OSK_D_SNOW]. The snow colour takes w of the surface
+ *                         colour through the additive fog rgb, so the fragment programs (lit_f, lit_at_f) are unchanged
  *          OSK_LOD_CUT    T-LODHOLE cut twin (lod_cut_v): rows OSK_D_CUT..+1 -> TEXCOORD3 vCut (block-local cells)
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
 #ifdef OSK_LOD_CUT
 #define OSK_DN OSK_D_COUNT_CUT
+#elif defined(OSK_SNOW)
+#define OSK_DN OSK_D_COUNT_EYE
 #else
 #define OSK_DN OSK_D_COUNT
 #endif
@@ -69,4 +73,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vLight = half4((half3)light * aColor.rgb, alpha);
     vFog = osk_fog(cpos);
     vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
+#ifdef OSK_SNOW
+    osk_snow_lit(vLight, vFog, saturate(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
+#endif
 }

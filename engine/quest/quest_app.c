@@ -395,7 +395,7 @@ void osk_quest_app_default_config(OskQuestAppConfig *cfg) {
     cfg->instant_scenes = 0;          /* Q2: timed scenes (falls back to instant without SCEN data) */
     cfg->scene_phase_timeout = 20.f;
     cfg->timescale = 20.f;
-    cfg->start_slice_us = 400;
+    cfg->start_slice_us = 1000; /* 400 until 2026-12-10: a queue of radiant starts took 36 s */
     { /* OSK_QUEST_START_SLICE=<us> (HOST A/B; 0 = synchronous) */
         const char *e = getenv("OSK_QUEST_START_SLICE");
         if (e && *e) cfg->start_slice_us = (u32)strtoul(e, NULL, 10);

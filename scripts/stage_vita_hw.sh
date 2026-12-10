@@ -50,6 +50,7 @@ rm -rf "$D/bench_emulator" "$D/bench_predicted"
 # T-P3: route GPU timing samples on (period 30, clean method); A/B markers off (async log, clean timing)
 if [ "$routes" = 1 ] && [ ! -e "$D/gfx_gpu_timing" ]; then echo 30 > "$D/gfx_gpu_timing"; fi
 rm -f "$D/log_sync" "$D/gfx_gpu_timing_raw"
+copied=()
 if [ "$paks" = 1 ]; then
   if [ "$full" = 1 ]; then SRC="${OSK_DATA:-$HOME/OpenSK-Vita-data-full}"; else SRC="${OSK_DATA:-/Users/jwalr/OpenSK-Vita-data}"; fi
   for f in "$SRC"/*.osk; do
@@ -68,9 +69,12 @@ if [ "$paks" = 1 ]; then
     fi
     echo "copy $b ($a bytes)"
     cp -L "$f" "$PD/$b.part" || { echo "copy failed: $b (USB dropped? reconnect and re-run; finished paks are skipped)" >&2; exit 1; }
-    mv "$PD/$b.part" "$PD/$b"
+    mv "$PD/$b.part" "$PD/$b"; copied+=("$b")
   done
 fi
 sync
+if [ ${#copied[@]} -gt 0 ]; then # read every copied pak back from the card (not from the Mac's cache)
+  "$ROOT/scripts/verify_vita_card.py" "$PD" "$SRC" "${copied[@]}" || { echo "VERIFY FAILED: do not run the game on this card" >&2; exit 1; }
+fi
 echo "staged: build $(git -C "$ROOT" rev-parse --short HEAD), routes=$routes matrix=$matrix full=$full (paks in ${PD#$VOL/})"
 df -h "$VOL" | tail -1

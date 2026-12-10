@@ -6335,3 +6335,165 @@ full4 paks, atsolid.osk rebuilt (below), hour 12, radius 2 cells, mesh LOD 4 px 
 `ux0:data/opensk_full/atsolid.osk`, then run the bridge and approach_peak with `gfx_at_solid.txt` 0 / 1 / 2. Valid only if
 the log's "at-solid draws" is > 0 and there is no "atsolid.osk does not match" line (then the Vita's meshes.osk is not
 full4's: rebuild with `osk-view --data DIR --mesh-overlay DIR/meshes_lodblk.osk --atsolid-scan OUT/atsolid.osk`).
+
+## 2026-12-10 — Render thread becomes the default; closed-loop governor; combat regression (HARDWARE hw11 / hw12)
+
+Data: full3 on the Vita, quality m3, 960x544. "missed" = `flips_missed`: vblanks on which the panel showed the old frame
+(display callback). It replaces "frames over 25 ms", which counts game-loop jitter the display queue absorbs.
+
+| route | hw11_base missed / cpu ms | hw11_rt missed / cpu ms | hw12_rt_auto missed / cpu ms |
+|---|---:|---:|---:|
+| riverwood_approach | 31 / 12.44 | 14 / 7.46 | 14 / 7.49 |
+| riverwood_bridge_idle | 2 / 13.05 | 0 / 7.82 | 0 / 7.84 |
+| riverwood_interior | 0 / 5.56 | 0 / 3.72 | 0 / 3.70 |
+| riverwood_walk | 1 / 11.01 | 0 / 7.66 | 1 / 7.66 |
+| riverwood_whiterun_flythrough | 30 / 11.85 | 20 / 7.17 | 20 / 7.19 |
+| whiterun_city | 79 / 15.16 | 36 / 9.71 | 37 / 9.65 |
+| whiterun_plains_vista | 0 / 7.84 | 0 / 5.34 | 0 / 5.34 |
+| eastmarch_gallop / riften_city_flyover / solitude_approach | — | — | 0 / 0 / 0 |
+
+- **Render thread: default ON** (`render_thread.txt` "0" = off). It drops fewer or equal frames on every route.
+- **A race found first (EMULATOR).** With `render_thread` 1 and `gfx_par_prep` 2 the serial / parallel check reported 565
+  mismatched frames in the city route, all while the camera moved. Cause: the scale-in matrices (T-S1 / T-FADERANGE) and
+  the quest-moved refs' matrices sat in pools that the next world build overwrites while the render thread reads them, so
+  an object could be drawn for a frame with another object's matrix. Both are double-buffered now: 0 mismatches in 1200 frames.
+- **City CPU regression 12.4 -> 15.2 ms** (hw10 -> hw11): the 64-entry combatant table was full of actors that had left, so
+  actors in view were registered again every frame, and T-QUEST7 made registration expensive. Fixed (25aa81a).
+- **Closed-loop governor (`gov_auto`): no effect yet.** It stayed saturated (16 px, LOD x5) on routes that drop nothing.
+  The "late" threshold of 3 ms was a guess; `flip_late_us` and `gov_budget_ms` are now route CSV columns to set it from data.
+- The misses left in the city are GPU: the CPU waits 24-27 ms in those frames, one miss every 10-30 frames = 17-18.5 ms of GPU.
+
+## 2026-12-10 — T-SNOW: snow on rocks, walls and roofs (HOST + EMULATOR; HARDWARE pending)
+
+**Hypothesis:** the missing snow is Skyrim's STAT DNAM field (max angle + MATO form), which the converter ignored. Its single
+pass is "replace the diffuse colour where the surface faces up", so it needs no second pass and no second texture.
+
+**Data (HOST).** 2,069 STATs name a MATO (confirmed). Their 35,643 refs are 24,573 exterior + 11,070 interior, so "35,643
+exterior" was the total. Snow is 1,044 of those STATs; the rest are ice (757), Falmer glow (210), sulfur (56), moss (2), not done.
+
+**Implementation**
+- `osk-snow` writes `snow.osk` (10,045 B: 1,044 STATs, 97 angle / material pairs). No other pak changes.
+- `parse_cell` looks the STAT up; `OskDrawItem.snow` carries the parameter index (in padding, still 40 B on the Vita).
+- The renderer swaps the program of such a draw for a snow twin. Draws without snow keep their program: all 134 other
+  GXPs equal lead/render-thread's byte for byte apart from the 4-byte build id.
+- Normal-mapped draws weigh the snow per pixel with the mapped normal; they drop specular, which pays for it. Per-vertex lit
+  draws blend in the vertex program; their fragment program is unchanged. Per-pixel lamp draws use a per-vertex weight (the
+  per-pixel one costs 4-6 instructions there).
+- `snow.txt` "0" = off. No `snow.osk` = as before.
+
+**Cost (HOST, psp2cgc + gxpstat.py, USSE instructions primary; texture fetches unchanged everywhere)**
+
+| draw | fragment before -> after | vertex before -> after |
+|---|---|---|
+| lit (no normal map, or far) | 5 -> 5 (at: 10 -> 10) | 35 -> 42 (instanced 35 -> 42) |
+| normal map | 15 -> 18 | 37 -> 44 (instanced 40 -> 45) |
+| normal map, fast_frag | 12 -> 15 | same |
+| normal map + specular | 21 -> 18 | 52 -> 44 (instanced 48 -> 45) |
+| normal map + specular, fast_frag | 17 -> 15 | same |
+| 1 lamp per pixel | 23 -> 25 (fast 21 -> 24) | 60 -> 67 |
+| 2 lamps per pixel | 35 -> 37 (fast 32 -> 34) | 91 -> 99 |
+| lamps per vertex | 15 -> 18 (fast 12 -> 15) | 111 -> 123 (lit_pl1 57 -> 60, lit_pl4 105 -> 110) |
+
+2,115 of the 2,831 snow submeshes are specular, so most near snow draws get cheaper while specular is on.
+
+**Candidates compared (osk-view):** A, per-vertex blend everywhere: near objects turn to flat plastic. B, additive: blown out.
+C, luminance threshold: noisy. D, per-pixel with the mapped normal: chosen near, with A far. A colour per material would cost
++4 instead of +3; the snow materials differ by at most 15 %, so the shaders use one literal colour. A second (snow) texture is
+not needed: it would add one fetch to every snow pixel.
+
+**One deliberate difference:** 233 STATs with large angles (Windhelm's walls: 120 degrees) put full snow on vertical walls in the
+original formula. Without a normal map at distance those walls became flat grey, so the converter caps the weight of a
+vertical face at 0.25 (`kMaxBias`, tools/oskc/main_snow.cpp).
+
+**Test**
+- osk-view on / off at Winterhold (2), Dawnstar, Windhelm (2), Bleak Falls Barrow, High Hrothgar: roofs, rocks, floors and ledges
+  are snowy. `~/OpenSK-Vita-shots/snow/before_after.png`.
+- Whiterun city and gate: pixel-identical. Riverwood: 2.8 % and 0.5 % of the pixels differ, all on mountain rocks above the village
+  that carry the snow material; the village itself is identical.
+- EMULATOR: Winterhold on / off, Dawnstar at night with point lights: all twins are created, the image matches osk-view.
+- ctest 83/83 (HOST). One earlier full run failed `test_asset_resource` once; it passed 7 of 7 alone, 12 parallel
+  copies and the next full run. Vita build: no warning from a snow shader.
+
+**Memory:** 10 KB table + 2 KB ramps, 32 KB per-draw bytes, 16 KB GXP, 1 byte per ref in cells that have snow.
+
+**Not done:** distant object LOD (.bto) has no snow, so a rock can change at the LOD switch; glow-mapped (55 submeshes), blended
+and batched draws stay bare; flat floors and roofs are one colour up close (as the original single pass).
+
+**Decision:** default ON (within the budget of 3 fragment instructions, no fetch). HARDWARE A/B for the lead:
+`bench/matrix/snow_matrix.txt` (baseline = on, `snow_off`), whole-game paks:
+
+    scripts/vita_auto.sh --no-routes --upload ~/OpenSK-Vita-data-snow/snow.osk --file quality.txt=m3 \
+      --file data_root.txt=ux0:data/opensk_full/ --file "gpu_matrix.txt=$(cat bench/matrix/snow_matrix.txt)" --tag snow_matrix
+
+## 2026-12-10 — T-ACTORLOD: reduced-detail levels for skinned meshes (HOST + EMULATOR; HARDWARE pending)
+
+**Hypothesis:** people cost 3.8 / 2.0 / 1.3 ms GPU at street / market / gate (HARDWARE, 89c3bf6) because every person is drawn at
+4-6 thousand triangles whatever the size on screen.
+
+**What the triangles are (HOST, m3, whole-game paks, 12:00).** Street: 169 skinned draws, 97,753 triangles. By share: FaceGen head
+skin 18.7k, clothes 14.4k, FaceGen hair 12.8k, armour with normal map 11.9k, hands / bare skin 11.5k, alpha-tested armour 9.5k,
+cow 4.2k, the rest small. Nearly all people there are under about 80 px tall.
+- **Drawn but never seen:** the inside of the mouth, at every distance (11 draws, 2.1k triangles at street). Dropped from level 1 on.
+- FaceGen heads arrive as 2-3 draws of one material; their bone palettes agree in 3,710 of 5,139 extra pieces, so a level draws
+  them as one.
+- **The poses also draw the player's own body**, about 3,200 units above the camera and out of view: 24 draws, 15.2k triangles at
+  all three poses (an artefact of the free camera, not in play). Both counts are given below.
+
+**Implementation**
+- `osk-actorlod` writes a sidecar, `actorlod.osk`: no actor pak changes. 2,217 of 2,245 skinned meshes get levels,
+  **12,953,674 B** (6.0 % of their 212.8 MB). Opaque + alpha-tested triangles 6.32M -> 1.45M (level 1) -> 0.86M (level 2). It
+  checks every index it writes (0 failures).
+- Simplification: meshopt on position + normal + texture coordinate + bone weights; every border vertex outside hair is locked (neck,
+  wrist and armour seams); hair is simplified per card and keeps at least 80 % of its area or stays full; eyes, brows and blended
+  pieces are untouched. Errors 0.8 / 2.5 units, heads x1.5.
+- A level is index data behind the mesh in the same allocation, read async after the mesh. Selection per draw = `osk_meshlod_select`,
+  without history (actor matrices are new each frame, so the history key never matched) and without the governor's multiplier (x5
+  in m3, which would reach people near the camera).
+- With cpu_skin on, a draw at level >= 1 uses the GPU-skinned program: few triangles are left, CPU skinning would still transform
+  every vertex.
+
+**Skinned draws / triangles at the matrix poses (HOST, m3)**
+
+| pose | off | 1 px | 1.5 px | off, without the player | 1 px, without the player |
+|---|---|---|---|---|---|
+| street | 169 / 97,753 | 133 / 17,372 | 130 / 15,106 | 145 / 82,522 | 112 / 14,384 |
+| market | 79 / 49,578 | 63 / 9,420 | 62 / 8,236 | 55 / 34,347 | 42 / 6,244 |
+| gate | 54 / 30,497 | 44 / 6,125 | 44 / 6,125 | 30 / 15,266 | 23 / 3,137 |
+
+Whole frame, governor on: street 280,771 -> 200,390, market 281,320 -> 241,162, gate 253,644 -> 229,272 triangles.
+
+**Routes, average per frame, whole frame (HOST, m3, governor off)**
+
+| route | draws off -> 1 px | triangles off -> 1 px (1.5 px) |
+|---|---|---|
+| whiterun_city | 638 -> 618 | 336,091 -> 289,964 (288,049) |
+| whiterun_city, governor on | 572 -> 552 | 273,483 -> 226,959 |
+| riverwood_approach | 554 -> 545 | 308,458 -> 280,942 (280,561) |
+| riverwood_bridge_idle | 393 -> 385 | 280,099 -> 256,735 (255,199) |
+| riverwood_whiterun_flythrough | 513 -> 508 | 280,694 -> 263,450 (263,847) |
+| whiterun_plains_vista | 307 -> 304 | 246,224 -> 235,392 (235,392) |
+| riverwood_walk | 373 -> 372 | 236,641 -> 230,762 (229,453) |
+| riverwood_interior | 200 -> 200 | 55,184 -> 52,236 (49,130) |
+
+**Memory (HOST):** whiterun_city peak mesh memory 36,665 -> 36,978 KB (+0.31 MB); the largest rise on any route is +0.51 MB
+(flythrough). The whole pak is never loaded. Off = nothing mounted, no change.
+
+**PREDICTED GPU saving at 1 px** (24-39 ns per skinned triangle: the HARDWARE people rows over the HOST counts, with and without
+8.5 us per draw taken out first): street 1.9-3.1 ms, market 1.0-1.6 ms, gate 0.6-1.0 ms. The player artefact is part of that;
+without it, as in play: 1.6-2.7, 0.7-1.1, 0.3-0.5 ms. The real saving can be lower, because a level shares fewer vertices between
+triangles and the pixel cost stays.
+
+**Images (EMULATOR, muted, Whiterun, off / on):** near (330 units): 1.5 px leaves the person at full detail. Level 2 forced there
+(100 px): no crack, hair whole, the feet and the collar visibly simpler. Middle (about 650 units) and far (street pose): no
+difference seen by eye; people move between runs, so no pixel compare. cpu_skin 1 + `gfx_par_prep.txt` 2 with levels on: 6,600
+frames, 0 parallel-prep mismatches. Every run, off included, ended with the emulator's usual access-violation line (exit 1).
+
+**Tests:** ctest 84/84 (HOST), Vita build, check_no_gl. New `test_asset_actorlod`: wrong key / stale / truncated / malformed entries
+change nothing; level by distance; residency incl. stale, missing, cut entries and releases during either read; osk-actorlod on a
+synthetic figure (border kept, hair area and cards kept, blended piece untouched, pieces merged).
+
+**Decision:** default OFF (`actor_lod.txt` = px). 1 px already gives 97 % of the triangles 1.5 px saves, so 1 px is the candidate.
+
+    scripts/vita_auto.sh --no-routes --upload ~/OpenSK-Vita-data-actorlod/actorlod.osk --file quality.txt=m3 \
+      --file data_root.txt=ux0:data/opensk_full/ --file actor_lod.txt=1 \
+      --file "gpu_matrix.txt=$(cat bench/matrix/actorlod_matrix.txt)" --tag actorlod_matrix

@@ -9,17 +9,17 @@
  * (20 B x 4 vertices + 12 B indices), outside the residency budgets (gfx CDRAM pool).
  *
  * Water: ready exterior cells with OSK_CELLF_HAS_WATER draw a 4096^2 grid (8x8 quads) at water_height with the
- * cell's WATR type (OskCellHeader.water_form_id, else the world default). One synthetic mesh per water type
+ * cell's WATR type (OskCellHeader.water_form_id, else the world default); cells drawn as terrain alone (no OSKC loaded)
+ * take both from cellwater.osk (osk/cellwater.h). One synthetic mesh per water type
  * (OSK_SYNTH_WATER, material env_mask_key = form id); gfx fills the water material from the OSKQ table
- * (osk_world_water_table -> osk_gfx_set_water_types, wired by the app). Terrain-only cells (no OSKC loaded) have no
- * water height and draw no water (TODO: needs the water height in OskWorldCellEntry or the .btr water shapes).
- */
+ * (osk_world_water_table -> osk_gfx_set_water_types, wired by the app). */
 #include "core/frame.h"
 #include "world/world_landscape.h"
 
 #include <math.h>
 #include <string.h>
 
+#include <osk/cellwater.h>
 #include <osk/hash.h>
 #include <osk/landscape.h>
 
@@ -90,6 +90,9 @@ static struct {
     WaterType wtypes[WL_MAX_WATER_TYPES];
     u32 nwtypes;
     f32 water_mats[WL_MAX_WATER_DRAWS][12];
+    void *cw_mem;           /* cellwater.osk: water of the cells drawn as terrain alone */
+    const OskCellWaterEntry *cw;
+    u32 cw_count;
 } L;
 
 /* ---------------------------------------------------------------- helpers */
@@ -111,6 +114,7 @@ static int push(OskDrawList *out, OskWorldStats *st, u64 key, OskGpuMesh mesh, u
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
+    it->snow = 0;
     it->sort_key = key;
     it->mesh = mesh;
     it->submesh = sub;
@@ -569,31 +573,75 @@ static OskGpuMesh water_mesh(u32 form) {
     return w->mesh;
 }
 
+/* Returns 0 when the frame has no room for another plane. */
+static int water_plane(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st, s32 gx, s32 gy,
+                       f32 z, u32 form) {
+    f32 x0 = (f32)gx * OSK_CELL_SIZE, y0 = (f32)gy * OSK_CELL_SIZE;
+    f32 mn[3] = {x0, y0, z - 1.0f}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, z + 1.0f};
+    if (osk_frustum_aabb(fr, mn, mx) == OSK_CULL_OUT) return 1;
+    OskGpuMesh m = water_mesh(form);
+    if (!m) return 1;
+    f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+    if (!w) return 0;
+    w[0] = 1; w[1] = 0; w[2] = 0; w[3] = x0;
+    w[4] = 0; w[5] = 1; w[6] = 0; w[7] = y0;
+    w[8] = 0; w[9] = 0; w[10] = 1; w[11] = z;
+    f32 dx = x0 + OSK_CELL_SIZE * 0.5f - v->cam_pos[0], dy = y0 + OSK_CELL_SIZE * 0.5f - v->cam_pos[1];
+    if (push(out, st, sort_key(OSK_PASS_WATER, sqrtf(dx * dx + dy * dy), v), m, 0, OSK_PASS_WATER, w, 0)) st->water_draws++;
+    return st->water_draws < WL_MAX_WATER_DRAWS;
+}
+
+static int cw_cmp(const OskCellWaterEntry *e, u32 world, s32 gx, s32 gy) {
+    if (e->world_form_id != world) return e->world_form_id < world ? -1 : 1;
+    if (e->grid_y != gy) return e->grid_y < gy ? -1 : 1;
+    return e->grid_x < gx ? -1 : e->grid_x > gx;
+}
+
+static const OskCellWaterEntry *cell_water(s32 gx, s32 gy) {
+    u32 lo = 0, hi = L.cw_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (cw_cmp(&L.cw[mid], L.world_form, gx, gy) < 0) lo = mid + 1; else hi = mid;
+    }
+    return lo < L.cw_count && !cw_cmp(&L.cw[lo], L.world_form, gx, gy) ? &L.cw[lo] : NULL;
+}
+
+static void cell_water_load(void) {
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RAW, OSK_CELLWATER_MAGIC, 0, 0), &pak);
+    if (!e || e->size < sizeof(OskCellWaterHeader) || (e->flags & OSK_PAK_F_LZ4)) return;
+    OskCellWaterHeader *h = (OskCellWaterHeader *)oskshim_alloc(e->size);
+    if (!h) return;
+    if (osk_pak_read_sync(pak, e, 0, h, e->size) != (s64)e->size || h->magic != OSK_CELLWATER_MAGIC ||
+        h->version != OSK_CELLWATER_VERSION || h->entry_size != sizeof(OskCellWaterEntry) ||
+        (u64)sizeof *h + (u64)h->count * sizeof(OskCellWaterEntry) > e->size) {
+        OSK_LOGW("world: cellwater.osk unreadable");
+        oskshim_free(h);
+        return;
+    }
+    L.cw_mem = h;
+    L.cw = (const OskCellWaterEntry *)(h + 1);
+    L.cw_count = h->count;
+    OSK_LOGI("world: water heights of %u cells", (unsigned)L.cw_count);
+}
+
 static void water_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st,
                         const ReadySet *rs) {
     if (!L.cfg.water_enabled || L.interior || !L.gpu) return;
-    u32 nd = 0;
     u32 def_form = L.water ? L.water->default_water_form_id : 0;
-    for (u32 i = 0; i < rs->n && nd < WL_MAX_WATER_DRAWS; i++) {
+    for (u32 i = 0; i < rs->n; i++) {
         const OskCellHeader *h = rs->c[i]->hdr;
         if (!(h->flags & OSK_CELLF_HAS_WATER)) continue;
         f32 z = h->water_height;
         if (!(z > h->bounds_min[2] - 1.0f) || !(z < 1e6f)) continue; /* below everything in the cell (ocean default) */
-        f32 x0 = (f32)rs->c[i]->grid_x * OSK_CELL_SIZE, y0 = (f32)rs->c[i]->grid_y * OSK_CELL_SIZE;
-        f32 mn[3] = {x0, y0, z - 1.0f}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, z + 1.0f};
-        if (osk_frustum_aabb(fr, mn, mx) == OSK_CULL_OUT) continue;
-        u32 form = h->water_form_id ? h->water_form_id : def_form;
-        OskGpuMesh m = water_mesh(form);
-        if (!m) continue;
-        f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
-        if (!w) break;
-        nd++;
-        w[0] = 1; w[1] = 0; w[2] = 0; w[3] = x0;
-        w[4] = 0; w[5] = 1; w[6] = 0; w[7] = y0;
-        w[8] = 0; w[9] = 0; w[10] = 1; w[11] = z;
-        f32 dx = x0 + OSK_CELL_SIZE * 0.5f - v->cam_pos[0], dy = y0 + OSK_CELL_SIZE * 0.5f - v->cam_pos[1];
-        if (push(out, st, sort_key(OSK_PASS_WATER, sqrtf(dx * dx + dy * dy), v), m, 0, OSK_PASS_WATER, w, 0))
-            st->water_draws++;
+        if (!water_plane(v, fr, out, st, rs->c[i]->grid_x, rs->c[i]->grid_y, z, h->water_form_id ? h->water_form_id : def_form)) return;
+    }
+    if (!L.cw_count) return;
+    s16 xy[WL_MAX_READY][2];
+    const u32 n = osk_world_terrain_only_cells(xy, WL_MAX_READY);
+    for (u32 i = 0; i < n; i++) {
+        const OskCellWaterEntry *c = cell_water(xy[i][0], xy[i][1]);
+        if (c && !water_plane(v, fr, out, st, xy[i][0], xy[i][1], c->height, c->water_form_id ? c->water_form_id : def_form)) return;
     }
 }
 
@@ -611,6 +659,7 @@ OskResult wl_init(const OskWorldConfig *cfg) {
         return OSK_ERR_NOMEM;
     }
     L.init = 1;
+    cell_water_load();
     return OSK_OK;
 }
 
@@ -646,6 +695,7 @@ void wl_close(void) {
 void wl_shutdown(void) {
     if (!L.init) return;
     wl_close();
+    oskshim_free(L.cw_mem);
     oskshim_free(L.heap_mem);
     memset(&L, 0, sizeof L);
 }

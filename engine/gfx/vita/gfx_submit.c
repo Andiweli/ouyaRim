@@ -163,6 +163,11 @@ typedef struct CpuSkinJob {
 } CpuSkinJob;
 static CpuSkinJob s_cskin_jobs[GFX_CSKIN_MAX];
 static f32 s_cskin_blk[GFX_CSKIN_MAX][OSK_D_COUNT * 4] __attribute__((aligned(16)));
+/* T-SNOW (osk/snow.h): the ramps given by osk_gfx_set_snow; per draw-list item its 1 + ramp index (0 = no snow), and the
+ * same where the program it draws with is a snow twin (its cached block's row 8 is then the snow row, not the eye) */
+static const f32 (*s_snow_ramp)[2];
+static u32 s_snow_n;
+static u8 s_snow[GFX_MAX_DRAWS], s_snow_blk[GFX_MAX_DRAWS];
 static u16 s_cskin_job_of[GFX_MAX_DRAWS]; /* 0 = GPU path, else 1 + index in s_cskin_jobs / s_cskin_blk */
 static s16 s_cskin_prog[GFX_MAX_DRAWS];
 static u8 s_actor_pl_culled[GFX_MAX_DRAWS];
@@ -178,9 +183,19 @@ static u16 s_state_or; /* GFX_ST_* ORed into every draw's state (the depth pre-p
      OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD)
 
 void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_set_actor_lod(f32 px) { g_gfx.actor_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_lodblk_lod(f32 px) { g_gfx.lodblk_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
 void osk_gfx_set_light_sets(int on) { s_lset_on = on != 0; }
+void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count) {
+    s_snow_ramp = ramp;
+    s_snow_n = ramp ? count : 0;
+    static u8 s_warm;
+    if (s_snow_n && !s_warm) {
+        s_warm = 1;
+        gfx_programs_prewarm_snow();
+    }
+}
 void osk_gfx_set_instancing(int on) { s_inst_on = on != 0; }
 void osk_gfx_set_at_prepass(int mode) { s_at_prepass = mode < 0 ? 0 : (mode > 2 ? 2 : mode); }
 void osk_gfx_set_at_order(int on) { s_at_order = on != 0; }
@@ -255,6 +270,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         int ff = gfx_program_fast_frag_q(p, lazy);
         if (ff == -2) return -2;
         if (ff >= 0) p = ff;
+    }
+    if (s_snow[i]) { /* T-SNOW: last, so it replaces whichever program the switches above chose */
+        int sn = gfx_program_snow_q(p, lazy);
+        if (sn == -2) return -2;
+        if (sn >= 0) p = sn;
     }
     return p;
 }
@@ -441,6 +461,22 @@ static void set_texture(int unit, const SceGxmTexture *t) {
     g_gfx.cur_tex[unit] = t;
     g_gfx.stats_building.texture_changes++;
     g_gfx_extra_building.terrain_tex_binds += (u32)s_terrain_draw;
+}
+
+/* Diffuse texture of a material whose texture must not repeat (OskMaterial.clamp_mode: most effects): the bound copy of
+ * the descriptor gets the clamp, the shared texture object keeps its wrap. */
+static void set_diffuse(const GfxSubDraw *d) {
+    const SceGxmTexture *t = gfx_texture_get(d->diffuse);
+    if (!d->clamp || !d->diffuse || d->vb2) { set_texture(0, t); return; }
+    if (g_gfx.dbg & OSK_GFX_DBG_TEX_TINY) { set_texture(0, t); return; }
+    const SceGxmTexture *tag = (const SceGxmTexture *)((uintptr_t)t | d->clamp); /* bind cache: 4-byte aligned pointer */
+    if (g_gfx.cur_tex[0] == tag) return;
+    SceGxmTexture c = *t;
+    if (d->clamp & OSK_CLAMP_S) sceGxmTextureSetUAddrMode(&c, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (d->clamp & OSK_CLAMP_T) sceGxmTextureSetVAddrMode(&c, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmSetFragmentTexture(g_gfx.ctx, 0, &c);
+    g_gfx.cur_tex[0] = tag;
+    g_gfx.stats_building.texture_changes++;
 }
 
 /* ---- clear ------------------------------------------------------------------------------------ */
@@ -905,7 +941,7 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         g_gfx_extra_building.ub_binds++;
     }
     s_terrain_draw = d->vb2 != NULL;
-    if (p->tex_units) set_texture(0, gfx_texture_get(d->diffuse));
+    if (p->tex_units) set_diffuse(d);
     if (d->vb2) {
         for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
     } else if (p->sampler_normal >= 0) {
@@ -1055,7 +1091,11 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
         u32 nvec = p->draw.comps / 4u;
         if (nvec > OSK_D_COUNT_EYE) nvec = OSK_D_COUNT_EYE;
         if (blk) copy_block((float *)vb + p->draw.offset, blk, nvec);
-        else build_block((float *)vb + p->draw.offset, nvec, m, it->world);
+        else {
+            build_block((float *)vb + p->draw.offset, nvec, m, it->world);
+            if (p->is_snow && it->snow && it->snow <= s_snow_n)
+                osk_drawblock_snow((float *)vb + p->draw.offset + OSK_D_SNOW * 4, it->world, s_snow_ramp[it->snow - 1u]);
+        }
         if (p->model.param) write_model_rows((float *)vb + p->model.offset, it, m, view); /* terrain_pl4_v */
     } else {
         write_model_rows((float *)vb + p->model.offset, it, m, view);
@@ -1068,6 +1108,12 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
             } else {
                 for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
             }
+        }
+        if (p->snow.param && it->snow && it->snow <= s_snow_n) { /* T-SNOW point-light twins */
+            float *u = (float *)vb + p->snow.offset;
+            u[0] = s_snow_ramp[it->snow - 1u][0];
+            u[1] = s_snow_ramp[it->snow - 1u][1];
+            u[2] = u[3] = 0.0f;
         }
         if (p->tint.param) /* T-CHARS: actor colour (draw.h OskDrawItem.actor_tint), w = 0 = none */
             osk_actorshade_tint_uniform((float *)vb + p->tint.offset, it->actor_tint);
@@ -1225,7 +1271,7 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
 static inline int same_ref_state_match(const OskDrawItem *a, const GfxSubDraw *da,
                                        const OskDrawItem *b, const GfxSubDraw *db) {
     return a->world && a->world == b->world && a->mesh == b->mesh && da->state == db->state &&
-           da->diffuse == db->diffuse && da->normal == db->normal && da->mat_ub == db->mat_ub &&
+           da->diffuse == db->diffuse && da->clamp == db->clamp && da->normal == db->normal && da->mat_ub == db->mat_ub &&
            !da->anim && !db->anim && memcmp(da->layer, db->layer, sizeof da->layer) == 0 &&
            memcmp(a->tint, b->tint, 4) == 0 && a->sun_shade == b->sun_shade;
 }
@@ -1251,7 +1297,7 @@ typedef struct PrepCtx {
     const OskDrawList *list;
     const OskFrameView *view;
     u32 n, npl, dbg_b, inst_max;
-    f32 proj_scale, lod_px, lodblk_lod_px, nm_px, spec_dist, z_range;
+    f32 proj_scale, lod_px, lodblk_lod_px, actor_lod_px, nm_px, spec_dist, z_range;
     int mesh_lod, pf, lodcpu, pl_framewide, rekey, legacy, at_bands, blk_cache;
     int actor_pl_cull, cpu_skin;
     const OskLightSets *ls; /* T-LIGHTSETS: this frame's lights, NULL = the frame-wide point lights */
@@ -1326,6 +1372,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_lpx[i] = -1.0f;
     s_lbox_of[i] = 0;
     s_actor_pl_culled[i] = 0;
+    s_snow[i] = it->snow && it->snow <= s_snow_n ? it->snow : 0;
     s_cut_item[i] = it->lod && it->lod_cut;
     GfxMeshObj *m = gfx_mesh_fast(it->mesh);
     if (!m || it->submesh >= m->sub_count) return 1;
@@ -1396,7 +1443,16 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             if (dx * dx + dy * dy + dz * dz > lim * lim) s_nospec[i] = 1;
         }
     }
-    int want_lod = c->mesh_lod && m->lod_levels && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
+    if (it->bones && m->lod_levels && c->actor_lod_px > 0.0f) {
+        /* T-ACTORLOD: actors' world matrices are new every frame, so no history (and nothing to write): safe on workers */
+        const u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, osk_meshlod_k(it->world, m->sphere, c->view->cam_pos, c->proj_scale),
+                                          c->actor_lod_px, ~0u);
+        if (lv) {
+            s_lod[i] = (u8)lv;
+            tris = lod_range_tris(c, m, it->submesh, lv);
+        }
+    }
+    int want_lod = c->mesh_lod && m->lod_levels && !it->bones && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
     f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
     if (want_lod && item_lod_px <= 0.0f) want_lod = 0;
     /* T-ALPHA: static normal-mapped draws (programs with a per-vertex lit twin) below nm_px projected radius */
@@ -1482,9 +1538,14 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     u32 pass = (u32)(key >> OSK_SORT_PASS_SHIFT);
     s_blk_of[i] = 0;
     s_inst[i] = 0;
+    s_snow_blk[i] = 0;
     s_cskin_job_of[i] = 0;
     s_cskin_prog[i] = -1;
     s_pf[i] &= (u8)PF_WANT_LOD;
+    if (s_lod[i] && !s_tris[i] && it->bones) { /* T-ACTORLOD: a hidden or merged piece at this level */
+        s_pf[i] |= PF_DROP;
+        return 1;
+    }
     if (s_rpx[i] >= 0.0f && s_tris[i]) { /* T-SPIKE: drop / shrink */
         f32 sc = osk_gov_scale_pure(&s_gov, 1, s_rpx[i]);
         if (sc <= 0.0f) {
@@ -1500,8 +1561,9 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_OPAQUE << OSK_SORT_PASS_SHIFT);
     }
     int prog = -3; /* not looked up yet */
-    /* T-NEON: CPU-skin eligibility (non-MSN, non-PL skinned submesh -> static uDraw[8] program) */
-    if (c->cpu_skin && d && d->cpu_vb && d->vertex_count && d->program >= 0 && d->index_count && d->mat_ub &&
+    /* T-NEON: CPU-skin eligibility (non-MSN, non-PL skinned submesh -> static uDraw[8] program). Not at a T-ACTORLOD level:
+     * few triangles are left, a level has no vertex list of its own and its ranges may use other submeshes' vertices */
+    if (c->cpu_skin && !s_lod[i] && d && d->cpu_vb && d->vertex_count && d->program >= 0 && d->index_count && d->mat_ub &&
         s_tris[i] && it->pass != OSK_PASS_SKY && !(s_at_prepass && pass == OSK_PASS_ALPHA_TEST) &&
         !(c->dbg_b & OSK_GFX_DBG_VS_LEGACY)) {
         prog = item_prog_q(i, d, lazy);
@@ -1562,7 +1624,10 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
                 p = gfx_program(dp);
             }
         }
-        if (p && p->abi && p->draw.param && !p->cut.param) s_pf[i] |= PF_BELIG; /* T-LODHOLE: cut blocks at draw time */
+        if (p && p->abi && p->draw.param && !p->cut.param) { /* T-LODHOLE: cut blocks at draw time */
+            s_pf[i] |= PF_BELIG;
+            if (p->is_snow) s_snow_blk[i] = s_snow[i];
+        }
     }
     /* T-M2: instancing candidate (the key change needs the block, prep_b_finish) */
     if (c->inst_max && (s_pf[i] & PF_BELIG) && s_tris[i] <= c->inst_max && !d->vb2 && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
@@ -1595,12 +1660,14 @@ static void prep_build_item_block(const PrepCtx *c, u32 i, f32 *out) {
         w = sw;
     }
     build_block_raw(out, OSK_D_COUNT_EYE, m, w);
+    if (s_snow_blk[i]) osk_drawblock_snow(out + OSK_D_SNOW * 4, w, s_snow_ramp[s_snow_blk[i] - 1u]);
 }
 
 typedef struct PrepRun {
     const f32 *world;
     OskGpuMesh mesh;
     u32 scale, nblk, ncskin, kept;
+    u32 snow;
 } PrepRun;
 
 /* Pass B, item-order part (game thread): governor counters, block runs, CPU-skin ring reservation, instancing key,
@@ -1634,13 +1701,14 @@ static void prep_b_finish(const PrepCtx *c, u32 i, PrepRun *r, int build_now) {
         }
     }
     if (f & PF_BELIG) {
-        if (!r->nblk || it->world != r->world || it->mesh != r->mesh || s_scale[i] != r->scale) {
+        if (!r->nblk || it->world != r->world || it->mesh != r->mesh || s_scale[i] != r->scale || s_snow_blk[i] != r->snow) {
             if (r->nblk < GFX_BLK_MAX) {
                 if (build_now) prep_build_item_block(c, i, s_blk[r->nblk]);
                 else s_blk_src[r->nblk] = (u16)i;
                 r->world = it->world;
                 r->mesh = it->mesh;
                 r->scale = s_scale[i];
+                r->snow = s_snow_blk[i];
                 r->nblk++;
                 s_blk_of[i] = (u16)r->nblk;
             }
@@ -1695,7 +1763,7 @@ static u32 prep_serial(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
         prep_a_finish(c, i);
     }
     osk_gov_resolve(&s_gov);
-    PrepRun r = {NULL, 0, 0, 0, 0, 0};
+    PrepRun r = {0};
     for (u32 i = 0; i < c->n; i++) {
         prep_b_item(c, i, 1);
         prep_b_finish(c, i, &r, 1);
@@ -1735,7 +1803,7 @@ static u32 prep_parallel(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
     }
     osk_gov_resolve(&s_gov);
     osk_jobs_par_for_r(1, par_b, (void *)c, n, PREP_GRAIN, 2);
-    PrepRun r = {NULL, 0, 0, 0, 0, 0};
+    PrepRun r = {0};
     for (u32 i = 0; i < n; i++) {
         if (s_pf[i] & PF_DEF_B) prep_b_item(c, i, 1);
         prep_b_finish(c, i, &r, 0);
@@ -1844,6 +1912,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
     pc.lodblk_lod_px = g_gfx.lodblk_lod_px > 0.0f ? osk_gov_lod_px(&s_gov, g_gfx.lodblk_lod_px) : 0.0f;
     if (pc.lodblk_lod_px > 0.0f && pc.lodblk_lod_px < pc.lod_px) pc.lodblk_lod_px = pc.lod_px;
+    pc.actor_lod_px = (g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF) ? 0.0f : g_gfx.actor_lod_px; /* T-ACTORLOD: without the governor's multiplier (x5 in m3), which would reach people close to the camera */
     pc.nm_px = s_nm_lod_px; /* T-ALPHA normal-map program LOD */
     pc.spec_dist = g_gfx.spec_dist; /* T-NEON2 (Plan #7): distance specular drop */
     pc.z_range = view->z_far > view->z_near ? view->z_far - view->z_near : 1.0f;
@@ -2307,7 +2376,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     lod_d.ib = m->lod_ib + rg->index_first;
                     lod_d.index_count = rg->index_count;
                     g_gfx_extra_building.mesh_lod_draws[lod - 1]++;
-                    g_gfx_extra_building.mesh_lod_tris_saved += (d->index_count - rg->index_count) / 3;
+                    g_gfx_extra_building.mesh_lod_tris_saved += (u32)(((s32)d->index_count - (s32)rg->index_count) / 3); /* < 0: merged pieces */
                     if (it->lod) { /* T-D1: distant LOD block at a per-mesh LOD level (meshes_lodblk.osk) */
                         g_gfx_extra_building.lodblk_lod_draws++;
                         g_gfx_extra_building.lodblk_tris_saved += (d->index_count - rg->index_count) / 3;

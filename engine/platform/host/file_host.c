@@ -70,6 +70,7 @@ static OskResult open_file(OskFile *f, const char *path)
 
 void osk_file_mark_game_thread(void) { s_game_thread = pthread_self(); s_game_thread_set = 1; }
 const OskFileSyncStats *osk_file_game_thread_stats(void) { return &s_sync; }
+u32 osk_file_read_errors(void) { return 0; }
 
 
 static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size);

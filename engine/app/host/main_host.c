@@ -688,6 +688,7 @@ int main(int argc, char **argv) {
     mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
     g_frame_dt = q.frame_dt;
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
+    mock_submit_set_actor_lod(osk_app_actor_lod_px());
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);
     if (save_test_dir) {
@@ -954,6 +955,10 @@ int main(int argc, char **argv) {
            secs * 1000.0 / frames, (double)sum_draws / frames, max_draws);
     printf("mock GPU: creates mesh %u tex %u terrain %u, payload bytes live %.1f MB peak %.1f MB, bad magic %u\n",
            g_creates[0], g_creates[1], g_creates[2], g_bytes / 1048576.0, g_peak / 1048576.0, g_bad_magic);
+    if (osk_app_actor_lod_px() > 0.f) /* T-ACTORLOD */
+        printf("T-ACTORLOD (HOST, %.1f px): %u skinned mesh loads with levels (+%.2f MB over the run), %u entries rejected\n",
+               (double)osk_app_actor_lod_px(), osk_res_stats()->actor_lod_meshes, osk_res_stats()->actor_lod_bytes / 1048576.0,
+               osk_res_stats()->actor_lod_rejected);
     hgp_report();
     { /* T-GLITCH3: sun enclosure (last frame) */
         const OskDrawList *dl = F ? &F->draws : NULL;

@@ -1,0 +1,3 @@
+/* T-SNOW: instanced twin of lit_snow_v (T-M2). */
+#define OSK_INST 1
+#include "lit_snow_v.cg"

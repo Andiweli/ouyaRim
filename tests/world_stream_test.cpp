@@ -12,6 +12,8 @@
 #include "world/world.h"
 #include "world_view_util.h"
 
+#include <osk/pvs.h>
+
 static const u32 WORLD = 0x3C;
 static const int GW = 24, GH = 24;  // cells 0..23
 static const int REFS_PER_CELL = 24;
@@ -24,6 +26,10 @@ static u64 lod_mesh_key(int lvl, int x, int y, int kind) {
 }
 static u64 tex_key(int i) { return osk_path_key(("textures/w/t" + std::to_string(i) + ".dds").c_str()); }
 static bool cell_exists(int x, int y) { return !(x >= 10 && x <= 11 && y >= 18 && y <= 19); } // a hole (ocean)
+
+static const int PVS_CX = 14, PVS_CY = 8;
+static const float PVS_POS[3] = {14.5f * OSK_CELL_SIZE + 20.f, 8.5f * OSK_CELL_SIZE + 20.f, 256.f + 10.f};
+static std::vector<u8> g_pvs_cells[2];
 
 struct RefInfo { float x, y, z, r; int cx, cy; bool renderable; };
 static std::vector<RefInfo> g_refs;
@@ -100,10 +106,44 @@ static std::string build_world_pak() {
             }
             u64 tk = osk_synth_key(OSK_ASSET_TERRAIN, WORLD, (u32)x, (u32)y);
             auto c = make_cell(WORLD, x, y, refs, tk);
+            if (x == PVS_CX && (y == PVS_CY || y == PVS_CY + 1)) g_pvs_cells[y - PVS_CY] = c;
             w.add(osk_synth_key(OSK_ASSET_CELL, WORLD, (u32)x, (u32)y), OSK_ASSET_CELL, c.data(), c.size());
             auto t = make_terrain(WORLD, x, y, layers);
             w.add(tk, OSK_ASSET_TERRAIN, t.data(), t.size());
         }
+    { // T-PVS: around PVS_POS the even refs of one cell are hidden; the bits of its neighbour are stale (wrong hash)
+        OskPvsCell pc[2]{};
+        u32 bits = 0;
+        for (int k = 0; k < 2; k++) {
+            const OskCellHeader *ch = (const OskCellHeader *)g_pvs_cells[k].data();
+            pc[k].grid_x = (s16)PVS_CX; pc[k].grid_y = (s16)(PVS_CY + k);
+            pc[k].ref_count = ch->ref_count; pc[k].first_bit = bits;
+            pc[k].hash = osk_pvs_refs_hash((const OskCellRef *)(g_pvs_cells[k].data() + ch->ref_offset), ch->ref_count) + (u32)k;
+            bits += ch->ref_count;
+        }
+        OskPvsHeader ph{};
+        ph.magic = OSK_PVS_MAGIC; ph.version = OSK_PVS_VERSION; ph.header_size = sizeof ph; ph.world_form_id = WORLD;
+        ph.view_xy = 512.f; ph.view_z = 256.f;
+        ph.cell_count = 2; ph.cell_offset = sizeof ph;
+        ph.view_count = 3; ph.view_offset = ph.cell_offset + 2 * (u32)sizeof(OskPvsCell);
+        ph.bit_count = bits; ph.set_bytes = (bits + 7) / 8; ph.set_count = 1;
+        ph.remap_offset = ph.view_offset + 3 * (u32)sizeof(OskPvsView); ph.var_count = bits;
+        ph.set_offset = ph.remap_offset + bits * 2;
+        OskPvsView vw[3]{};
+        for (int k = 0; k < 3; k++) {
+            vw[k].x = (s16)std::floor(PVS_POS[0] / 512.f); vw[k].y = (s16)std::floor(PVS_POS[1] / 512.f);
+            vw[k].z = (s16)(std::floor(PVS_POS[2] / 256.f) + k - 1);
+        }
+        vw[1].covered = 1; // the camera's sub-voxel (0, 0, 0) only
+        std::vector<u8> pb(sizeof ph), set(ph.set_bytes, 0xFF);
+        for (u32 i = 0; i < bits; i += 2) set[i >> 3] &= (u8)~(1u << (i & 7));
+        std::memcpy(pb.data(), &ph, sizeof ph);
+        pb.insert(pb.end(), (u8 *)pc, (u8 *)(pc + 2));
+        pb.insert(pb.end(), (u8 *)vw, (u8 *)(vw + 3));
+        for (u32 i = 0; i < bits; i++) { pb.push_back((u8)i); pb.push_back((u8)(i >> 8)); }
+        pb.insert(pb.end(), set.begin(), set.end());
+        w.add(osk_synth_key(OSK_ASSET_PVS, WORLD, 0, 0), OSK_ASSET_PVS, pb.data(), pb.size());
+    }
     // interior
     std::vector<TestRef> irefs;
     for (int i = 0; i < 40; i++) irefs.push_back({mesh_key(i % 30), 100.f * i, 50.f, 0.f, 40.f});
@@ -290,6 +330,43 @@ int main() {
         CHECK_EQ(gpu.alloc_calls, g0);
         std::printf("steady state: 240 frames, %llu shim allocations, %u GPU allocations\n",
                     (unsigned long long)(oskshim_alloc_count() - a0), gpu.alloc_calls - g0);
+    }
+
+    // 4b. T-PVS: hidden refs are skipped in the covered sub-voxel, and only there
+    {
+        auto drawn = [](const float q[3]) { // refs of the two table cells drawn over a full turn, by index
+            std::set<std::pair<int, int>> tr, out;
+            for (int k = 0; k < 6; k++) {
+                OskFrameView v = make_view(q[0], q[1], q[2], k * 1.0472f, -0.05f);
+                g_list.count = 0;
+                osk_world_build_draws(&v, &g_list);
+                for (u32 i = 0; i < g_list.count; i++)
+                    if (g_list.items[i].world && !g_list.items[i].lod)
+                        tr.insert({(int)std::lround(g_list.items[i].world[3] * 8), (int)std::lround(g_list.items[i].world[7] * 8)});
+            }
+            for (int k = 0; k < 2; k++) {
+                const OskCellHeader *ch = (const OskCellHeader *)g_pvs_cells[k].data();
+                const OskCellRef *r = (const OskCellRef *)(g_pvs_cells[k].data() + ch->ref_offset);
+                for (u32 i = 0; i < ch->ref_count; i++)
+                    if (tr.count({(int)std::lround(r[i].world[3] * 8), (int)std::lround(r[i].world[7] * 8)})) out.insert({k, (int)i});
+            }
+            return out;
+        };
+        float q[3] = {PVS_POS[0], PVS_POS[1], PVS_POS[2]}, q2[3] = {PVS_POS[0] + 128.f, PVS_POS[1], PVS_POS[2]};
+        settle(q, 0.f);
+        osk_world_set_pvs(0);
+        const auto all = drawn(q), all2 = drawn(q2);
+        osk_world_set_pvs(1);
+        const auto cut = drawn(q), cut2 = drawn(q2);
+        u32 even = 0;
+        for (auto &k : all) {
+            const bool hid = k.first == 0 && !(k.second & 1);
+            even += hid;
+            CHECK_EQ(cut.count(k), hid ? 0u : 1u);
+        }
+        CHECK(even > 4 && cut.size() == all.size() - even);
+        CHECK(cut2 == all2); // another sub-voxel: not covered
+        std::printf("pvs: %zu refs drawn, %zu with the table (%u hidden)\n", all.size(), cut.size(), even);
     }
 
     // 5. hysteresis: jitter across the cell boundary x = 6*4096 -> no unloads

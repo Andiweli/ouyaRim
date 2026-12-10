@@ -475,6 +475,10 @@ void osk_occ_neon_finish(void) {
 }
 
 int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
+    return osk_occ_neon_test_obb_pad(world, mn, mx, 0.0f) != 0;
+}
+
+int osk_occ_neon_test_obb_pad(const f32 *world, const f32 mn[3], const f32 mx[3], f32 pad) {
     if (!s_n) return 0;
     N.st.tests++;
     f32 m[16];
@@ -555,12 +559,14 @@ int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
         }
     }
 
-    f32 fx0 = floorf(minx), fx1 = floorf(maxx), fy0 = floorf(miny), fy1 = floorf(maxy);
+    f32 fx0 = floorf(minx - pad), fx1 = floorf(maxx + pad), fy0 = floorf(miny - pad), fy1 = floorf(maxy + pad);
     if (fx1 < 0.0f || fy1 < 0.0f || fx0 > (f32)(W - 1u) || fy0 > (f32)(H - 1u)) return 0;
     s32 x0 = fx0 < 0.0f ? 0 : (s32)fx0;
     s32 y0 = fy0 < 0.0f ? 0 : (s32)fy0;
     s32 x1 = fx1 > (f32)(W - 1u) ? (s32)W - 1 : (s32)fx1;
     s32 y1 = fy1 > (f32)(H - 1u) ? (s32)H - 1 : (s32)fy1;
+
+    const int hidden = fx0 < 0.0f || fy0 < 0.0f || fx1 > (f32)(W - 1u) || fy1 > (f32)(H - 1u) ? 2 : 1;
 
     f32 test_iw = maxi * DEPTH_BIAS;
 
@@ -577,7 +583,7 @@ int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
     if (all) {
         N.st.hiz_accepts++;
         N.st.hidden++;
-        return 1;
+        return hidden;
     }
 
     /* Per-pixel scan */
@@ -596,7 +602,7 @@ int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
                 if (!(row[x] > test_iw)) return 0;
         }
         N.st.hidden++;
-        return 1;
+        return hidden;
     }
 #endif
     for (s32 y = y0; y <= y1; y++) {
@@ -605,7 +611,7 @@ int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]) {
             if (!(row[x] > test_iw)) return 0;
     }
     N.st.hidden++;
-    return 1;
+    return hidden;
 }
 
 int osk_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]) {

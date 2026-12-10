@@ -104,6 +104,8 @@ void mock_submit_set_quality(f32 mesh_lod_px, f32 gov_budget_ms, f32 gov_base_ms
     g_q.gov_lod = gov_lod_max;
 }
 void mock_submit_set_view(const OskFrameView *view) { g_view = view; }
+static f32 g_actor_lod_px; /* T-ACTORLOD, osk_gfx_set_actor_lod */
+void mock_submit_set_actor_lod(f32 px) { g_actor_lod_px = px > 0.f ? px : 0.f; }
 static f32 mock_lod_px(void) {
     static f32 v = -1.f;
     if (v < 0.f) { const char *e = getenv("OSK_MESH_LOD_PX"); v = e ? (f32)atof(e) : g_q.mesh_lod_px; }
@@ -118,12 +120,14 @@ static int mock_lodblk_off(void) {
 static f32 mock_proj_scale(void) { return 272.0f / tanf(0.5f * (g_view->fov_y > 0.01f ? g_view->fov_y : 1.134f)); }
 static u32 mock_mesh_lod_px(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt, f32 px) {
     if (!g_view || !lt || px <= 0.f) return 0;
+    if (it->bones) /* T-ACTORLOD: px = the actor threshold, no history */
+        return osk_meshlod_select(lt->error, lt->level_count, osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px, ~0u);
     if (it->lod && mock_lodblk_off()) return 0;
     return osk_meshlod_select_cached(&g_lod_cache, it->world, it->mesh, lt->error, lt->level_count,
                                       osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px);
 }
 static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
-    return mock_mesh_lod_px(it, h, lt, mock_lod_px());
+    return mock_mesh_lod_px(it, h, lt, it->bones ? g_actor_lod_px : mock_lod_px());
 }
 
 static int mock_toggle_read(const char *file, const char *env, int def);
@@ -763,7 +767,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     s_pl[i] = (u8)((1u << osk_lset_count(lk)) - 1u);
                 }
             }
-            u32 lv = mock_mesh_lod_px(it, h, lt, (it->lod && gov_lodblk > 0.f) ? gov_lodblk : gov_lod);
+            u32 lv = mock_mesh_lod_px(it, h, lt, it->bones ? g_actor_lod_px : (it->lod && gov_lodblk > 0.f) ? gov_lodblk : gov_lod);
             s_lv[i] = (u8)lv;
             u32 tris = sm->index_count / 3;
             if (lv) tris = osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
@@ -943,7 +947,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         if (strstr(dump_path, "%u")) snprintf(pth, sizeof pth, dump_path, (unsigned)dump_frame);
         else snprintf(pth, sizeof pth, "%s", dump_path);
         dump = fopen(pth, "w");
-        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count,mat_flags,diffuse_key,tint\n");
+        if (dump) fprintf(dump, "k,mesh,submesh,pass,kind,lod_block,mesh_lod,tris,full_tris,prog,state,tex0,tex1,mat,x,y,z,dist,radius,vertex_count,mat_flags,diffuse_key,tint,skinned,shader,mesh_fp\n");
     }
     for (u32 k = 0; k < nrec; k++) {
         const OskDrawItem *it = &list->items[rec[k].idx];
@@ -1196,8 +1200,8 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         if (dump) {
             const f32 *W = it->world;
             f32 wx = W ? W[3] : 0.f, wy = W ? W[7] : 0.f, wz = W ? W[11] : 0.f, rad = 0.f, full = (f32)tris;
-            u32 vc = 0, mflags = 0;
-            u64 dkey = 0;
+            u32 vc = 0, mflags = 0, shc = 0;
+            u64 dkey = 0, fp = 0;
             if (o->kind == 1) {
                 const OskMeshHeader *h = (const OskMeshHeader *)o->payload;
                 const OskSubmesh *sm = (const OskSubmesh *)(o->payload + h->submesh_offset) + it->submesh;
@@ -1205,7 +1209,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     const OskMaterial *dm = (const OskMaterial *)(o->payload + h->material_offset) + sm->material;
                     mflags = dm->flags;
                     dkey = dm->diffuse_key;
+                    shc = dm->shader_class;
                 }
+                if (h->vertex_format == OSK_VF_SKINNED) fp = osk_actorlod_fingerprint(h, 0xFFFFFFF0u); /* T-ACTORLOD */
                 f32 sc = W ? sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]) : 1.f;
                 if (W) { /* sphere centre in world space */
                     wx += W[0] * h->sphere[0] + W[1] * h->sphere[1] + W[2] * h->sphere[2];
@@ -1221,11 +1227,11 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                 f32 dx = wx - g_view->cam_pos[0], dy = wy - g_view->cam_pos[1], dz = wz - g_view->cam_pos[2];
                 dist = sqrtf(dx * dx + dy * dy + dz * dz);
             }
-            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u,%x,%llx,%02x%02x%02x%02x\n", k, it->mesh,
+            fprintf(dump, "%u,%u,%u,%u,%u,%u,%u,%u,%.0f,%lld,%lld,%u,%u,%llx,%.0f,%.0f,%.0f,%.0f,%.1f,%u,%x,%llx,%02x%02x%02x%02x,%d,%u,%016llx\n", k, it->mesh,
                     it->submesh, (u32)(rec[k].key >> OSK_SORT_PASS_SHIFT), o->kind, it->lod, lv, tris, (double)full,
                     (long long)prog, (long long)state, tex[0], tex[1], (unsigned long long)mat, (double)wx, (double)wy,
                     (double)wz, (double)dist, (double)rad, vc, mflags, (unsigned long long)dkey, it->tint[0], it->tint[1],
-                    it->tint[2], it->tint[3]);
+                    it->tint[2], it->tint[3], fp != 0, shc, (unsigned long long)fp);
         }
         if (g_ds.on && n_dr < g_dr_cap) {
             MsDrawRec *d = &g_dr[n_dr++];

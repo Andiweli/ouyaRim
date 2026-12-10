@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "world/cull.h"
 
 #define BMAX_BONES 128
 #define BMAX_MESH 16 /* T-CHARGEN: armour + race skin + up to 9 head parts */
@@ -688,6 +689,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
+    it->snow = 0;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -717,7 +719,6 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
 }
 
 u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
-    (void)v;
     B.st.draws = 0;
     if (!B.ok || !out || B.hidden) return 0;
     u64 t0 = osk_time_us();
@@ -725,6 +726,12 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     BRig *r = fp ? &B.r1 : &B.r3;
     if (!r->ok || !r->model_valid) return 0;
     if (fp && !B.weapon_drawn) return 0; /* Skyrim hides the arms in first person while the weapon is sheathed */
+    if (!fp && v) { /* out of view (free camera, or the body behind the camera): 24 draws of 15,000 triangles */
+        OskFrustum fr;
+        const f32 c[3] = {r->world[3], r->world[7], r->world[11] + 70.f};
+        osk_frustum_from_matrix(&fr, v->view_proj);
+        if (!osk_frustum_sphere(&fr, c, 180.f)) return 0;
+    }
     f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
     if (!w) return 0;
     memcpy(w, r->world, sizeof r->world);

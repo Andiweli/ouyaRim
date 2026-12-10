@@ -316,8 +316,9 @@ static inline f32 osk_lset_px_sphere(const f32 *W, const f32 sphere[4], int acto
     return osk_draw_world_sphere(W, actor ? k_actor : sphere, c);
 }
 
-/* The threshold a frame uses (OskLightSets.px): 0 = every draw may be per pixel, a huge one = none. */
-static inline f32 osk_lcap_px(const OskLightCap *c, u32 cap) { return cap == OSK_LSET_CAP_VERTEX ? 1e9f : c->px; }
+/* The threshold a frame uses (OskLightSets.px): 0 = every draw may be per pixel, a huge one = none, < 0 = every draw
+ * even below OSK_LSET_PIXEL_PX. */
+static inline f32 osk_lcap_px(const OskLightCap *c, u32 cap) { return cap == OSK_LSET_CAP_VERTEX ? 1e9f : cap == OSK_LSET_CAP_PIXEL ? -1.0f : c->px; }
 static inline void osk_lcap_begin(OskLightCap *c) {
     c->lit = 0;
     memset(c->h, 0, sizeof c->h);
@@ -353,7 +354,7 @@ static inline f32 osk_lcap_level(f32 px, f32 r_px) {
 static inline u32 osk_lset_mode(const OskLightSets *s, u32 key, f32 r_px, int per_pixel, u8 *vertex) {
     *vertex = 0;
     if (r_px < 2.0f * OSK_LSET_OUT_PX) key = osk_lset_scale(key, (r_px - OSK_LSET_OUT_PX) * (1.0f / OSK_LSET_OUT_PX));
-    if (!key || !per_pixel) return key;
+    if (!key || !per_pixel || s->px < 0.0f) return key;
     const f32 a = osk_lcap_level(s->px > OSK_LSET_PIXEL_PX ? s->px : OSK_LSET_PIXEL_PX, r_px);
     if (a >= 1.0f) return key;
     if (!(a > 0.0f)) {
@@ -401,7 +402,7 @@ static inline void osk_lset_terrain_sphere(const OskTerrainHeader *h, u32 q, f32
  * draws). over = 0: no cap. */
 #define OSK_LCAP_OPEN 4u
 static inline u32 osk_lcap_max(u32 over, f32 pl_px, f32 pl_max_px) {
-    if (over == OSK_LSET_CAP_VERTEX) return 0;
+    if (over == OSK_LSET_CAP_VERTEX || over == OSK_LSET_CAP_PIXEL) return 0;
     f32 p = pl_px > 0.0f && pl_max_px > 0.0f ? pl_px / pl_max_px : 0.0f;
     if (p > 1.0f) p = 1.0f;
     return over + (u32)((1.0f - p) * (f32)((OSK_LCAP_OPEN - 1u) * over) + 0.5f);

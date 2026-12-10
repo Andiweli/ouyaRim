@@ -11,6 +11,7 @@
 #include "asset/stream.h"
 #include "common/draw.h"
 #include <osk/hash.h>
+#include <osk/actorlod.h>
 #include <osk/atsolid.h>
 #include <osk/textail.h>
 #include <osk/world.h>
@@ -72,7 +73,8 @@ typedef struct ResSlot {
     u8 pend_first_mip; /* first mip of the outstanding read */
     u8 ready;          /* mesh/terrain: OSK_RES_DRAW_* of the resident payload (draw gate, T-S1) */
     u8 sidecar;        /* texture: created from the sidecar (tail_idx valid; progressive upgrades/downgrade) */
-    u8 pad;
+    u8 whole;          /* texture: a colour table (effect palette), kept at full size whatever its priority */
+    u8 lod_stage;      /* mesh (T-ACTORLOD): the outstanding read is 1 = the mesh, its levels follow; 2 = the levels */
     u32 unready_pos;
     u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */   /* position in the unready list (resident, waiting on textures), NONE if absent */
 } ResSlot;
@@ -104,6 +106,7 @@ typedef struct ResState {
     void *at_mem;
     const OskAtSolidEntry *at_ents;
     u32 at_count;
+    const OskPak *al_pak; /* T-ACTORLOD sidecar (osk/actorlod.h), NULL = none */
     u32 downgrade_frame;
     u32 lru_head[OSK_RES_TYPE_COUNT], lru_tail[OSK_RES_TYPE_COUNT];
     OskTextureHeader *tex_headers;
@@ -304,6 +307,7 @@ static u32 tail_chain_bytes(const OskTexTailEntry *t, u32 k) {
  * the tail level below tail_upgrade_priority. */
 static u32 want_mip(const ResSlot *s, f32 p) {
     const OskTexTailEntry *t = &R.tail_ents[s->tail_idx];
+    if (s->whole) return 0;
     if (p < R.cfg.tail_upgrade_priority) return t->first_mip;
     if (!(t->tail_flags & OSK_TEXTAIL_F_CHAIN_OK) || R.cfg.tex_dim_per_priority <= 0.0f) return 0;
     f32 need = p * R.cfg.tex_dim_per_priority;
@@ -398,6 +402,7 @@ static int cancel_read(u32 idx) {
     }
     s->cookie = s->dst = NULL;
     s->pend_bytes = 0;
+    s->lod_stage = 0;
     if (s->flags & F_UPGRADING) R.upg_in_flight--;
     s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
     return 1;
@@ -451,11 +456,12 @@ void osk_res_release(OskResHandle h) {
     }
 }
 
+static int g_touch_ahead; /* osk_res_touch_ahead: wanted soon, not on screen */
 void osk_res_touch(OskResHandle h, f32 priority) {
     u32 idx;
     ResSlot *s = slot_of(h, &idx);
     if (!s) return;
-    s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
+    if (!g_touch_ahead) s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
     if (s->touch_frame == R.frame && priority <= s->priority) return;
     s->priority = (s->touch_frame == R.frame && s->priority > priority) ? s->priority : priority;
     s->touch_frame = R.frame;
@@ -470,6 +476,12 @@ void osk_res_touch(OskResHandle h, f32 priority) {
             if (s->meta->deps[i])
                 osk_res_touch(s->meta->deps[i], s->priority * (s->type == OSK_RES_MESH ? kind_w[i % 5u] : 1.0f));
     }
+}
+
+void osk_res_touch_ahead(OskResHandle h, f32 priority) {
+    g_touch_ahead = 1;
+    osk_res_touch(h, priority);
+    g_touch_ahead = 0;
 }
 
 /* ---------------- queries ---------------- */
@@ -709,6 +721,8 @@ static int on_mesh_payload(u32 idx) {
         const u64 keys[RES_MAT_DEPS] = {mats[i].diffuse_key, mats[i].normal_key, mats[i].glow_key, slot3, slot4};
         for (u32 k = 0; k < RES_MAT_DEPS; k++)
             m->deps[i * RES_MAT_DEPS + k] = keys[k] ? osk_res_texture_acquire(keys[k], s->priority) : 0;
+        const u32 pal = m->deps[i * RES_MAT_DEPS + 3];
+        if (pal && (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA))) R.slots[pal & IDX_MASK].whole = 1;
     }
     const OskSubmesh *subs = (const OskSubmesh *)(p + h->submesh_offset);
     for (u32 i = 0; i < nsub; i++) {
@@ -770,6 +784,55 @@ static void update_ready(u32 idx) {
     else unready_remove(idx);
 }
 
+/* ---------------- T-ACTORLOD: reduced-detail levels of skinned meshes (osk/actorlod.h) ---------------- */
+void osk_res_set_actor_lod_pak(const OskPak *pak) { R.al_pak = pak; }
+
+/* The sidecar entry of a mesh, or NULL. */
+static const OskPakEntry *actor_lod_entry(u64 mesh_key) {
+    const OskPakEntry *e = R.al_pak ? osk_pak_find(R.al_pak, osk_actorlod_key(mesh_key)) : NULL;
+    return e && e->type == OSK_ASSET_ACTORLOD && !(e->flags & OSK_PAK_F_LZ4) && e->size > sizeof(OskActorLodHeader) ? e : NULL;
+}
+
+static void actor_lod_reject(const ResSlot *s, const char *why) {
+    if (!R.stats.actor_lod_rejected++)
+        OSK_LOGW("res: actorlod.osk: mesh %016llx: %s; such meshes stay at full detail (rebuild the file with osk-actorlod)",
+                 (unsigned long long)s->key, why);
+}
+
+static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst, u32 size);
+
+/* The mesh read finished (stage 1): starts the read of its levels into the tail of the same allocation. 0 = carry on
+ * without them. */
+static int actor_lod_read(u32 idx, u32 mesh_size) {
+    ResSlot *s = &R.slots[idx];
+    const OskPakEntry *e = actor_lod_entry(s->key);
+    u32 off;
+    if (!e || osk_actorlod_alloc_size(mesh_size, e->size, &off) != s->pend_bytes) return 0; /* paks changed meanwhile */
+    OskStreamId id = osk_stream_request_entry(R.al_pak, e, 0, (u8 *)s->dst + off, e->size, stream_prio(s), on_read_done,
+                                              (void *)(uintptr_t)make_handle(idx));
+    if (!id) return 0;
+    s->stream = id;
+    s->lod_stage = 2;
+    R.in_flight++;
+    return 1;
+}
+
+/* Stage 2 done: checks the levels against the mesh and turns them on. */
+static void actor_lod_attach(u32 idx, u32 lod_size) {
+    ResSlot *s = &R.slots[idx];
+    const OskPakEntry *e = osk_assets_find(s->key, NULL);
+    u32 off;
+    const char *why = !e || osk_actorlod_alloc_size(e->size, lod_size, &off) != s->pend_bytes
+                          ? "stale (the mesh changed)"
+                          : osk_actorlod_attach(s->dst, e->size, off, lod_size, s->key);
+    if (why) {
+        actor_lod_reject(s, why);
+        return;
+    }
+    if (!R.stats.actor_lod_meshes++) OSK_LOGI("res: T-ACTORLOD: first skinned mesh with reduced-detail levels loaded (%016llx)", (unsigned long long)s->key);
+    R.stats.actor_lod_bytes += s->pend_bytes - e->size;
+}
+
 /* ---------------- stream completion ---------------- */
 static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
     OskResHandle h = (OskResHandle)(uintptr_t)user;
@@ -782,6 +845,8 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     int upgrade = (s->flags & F_UPGRADING) != 0;
     if (upgrade) R.upg_in_flight--;
     s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
+    const u8 lod_stage = s->lod_stage;
+    s->lod_stage = 0;
 
     if (result == OSK_STREAM_CANCELLED || s->state == OSK_RES_EVICTING) {
         if (!hdr) {
@@ -801,6 +866,12 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
             }
         }
         return;
+    }
+    if (lod_stage == 1 && result == OSK_OK && actor_lod_read(idx, size)) return;
+    if (lod_stage == 2) {
+        if (result == OSK_OK) actor_lod_attach(idx, size);
+        else actor_lod_reject(s, "read error");
+        result = OSK_OK; /* the mesh itself is here */
     }
     if (result != OSK_OK) {
         if (!hdr) {
@@ -1205,7 +1276,7 @@ static u32 downgrade_lowest(f32 below, u32 need) {
     for (u32 i = 0; i < R.cfg.max_resources; i++) {
         const ResSlot *s = &R.slots[i];
         if (s->refcount == 0xFFFFFFFFu || s->type != OSK_RES_TEXTURE || s->state != OSK_RES_RESIDENT || !s->sidecar ||
-            (s->flags & F_UPGRADING) || s->stream || s->first_mip >= R.tail_ents[s->tail_idx].first_mip)
+            (s->flags & F_UPGRADING) || s->stream || s->whole || s->first_mip >= R.tail_ents[s->tail_idx].first_mip)
             continue;
         f32 age = (f32)(R.frame - s->touch_frame);
         f32 p = s->refcount ? s->priority / (1.0f + age * 0.125f) : 0.0f;
@@ -1382,6 +1453,11 @@ static int issue(u32 idx, u32 *evictions_left) {
             alloc_size = prefix + read_size;
         }
     }
+    if (s->type == OSK_RES_MESH && R.al_pak) { /* T-ACTORLOD: room for the levels behind the mesh */
+        const OskPakEntry *al = actor_lod_entry(s->key);
+        u32 off;
+        if (al) alloc_size = osk_actorlod_alloc_size(e->size, al->size, &off);
+    }
     const OskTexTailEntry *tail = NULL;
     if (s->type == OSK_RES_TEXTURE && upgrade && s->sidecar) {
         /* progressive upgrade (T-S1): read only levels k.. (one range at the end of the payload) */
@@ -1439,6 +1515,7 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->dst = dst;
     s->cookie = cookie;
     s->pend_bytes = alloc_size;
+    s->lod_stage = s->type == OSK_RES_MESH && alloc_size > read_size;
     s->pend_first_mip = (u8)first_mip;
     R.stats.type[s->type].in_flight_bytes += alloc_size;
     R.in_flight++;
@@ -1513,6 +1590,14 @@ void osk_res_update(void) {
     /* A type blocked by the memory budget is left out and the selection runs again (at most once per type): its requests
      * used to fill the whole top-K, so the other types got no read at all while it stayed blocked. */
     u32 blocked = 0;
+    /* upgrades may use more slots while nothing waits to become drawable: with 4 the card idles between updates and up
+     * to a hundred objects kept their low mips for seconds */
+    u32 upg_cap = R.cfg.max_upgrades_in_flight;
+    if (upg_cap && upg_cap < R.cfg.max_upgrades_idle && R.in_flight == R.upg_in_flight) {
+        u32 i = 0;
+        while (i < R.pending_count && R.slots[R.pending[i]].state == OSK_RES_RESIDENT) i++;
+        if (i == R.pending_count) upg_cap = R.cfg.max_upgrades_idle;
+    }
     for (u32 pass = 0; pass < OSK_RES_TYPE_COUNT && k && R.pending_count; pass++) {
         const u32 blocked_before = blocked;
         u32 issued = 0;
@@ -1531,9 +1616,7 @@ void osk_res_update(void) {
             if (blocked & (1u << ps->type)) continue;
             /* T-P5: texture upgrades never hold more than max_upgrades_in_flight of the in-flight slots, so a ref that
              * comes into view finds a free slot instead of waiting behind long full-chain reads */
-            if (ps->state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
-                R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
-                continue;
+            if (ps->state == OSK_RES_RESIDENT && upg_cap && R.upg_in_flight >= upg_cap) continue;
             f32 p = eff_priority(ps);
             if (n == k && p <= topp[n - 1]) continue;
             u32 j = n < k ? n++ : n - 1;
@@ -1550,9 +1633,7 @@ void osk_res_update(void) {
             if (!(R.slots[top[i]].flags & F_PENDING)) continue;
             u32 type = R.slots[top[i]].type;
             if (blocked & (1u << type)) continue;
-            if (R.slots[top[i]].state == OSK_RES_RESIDENT && R.cfg.max_upgrades_in_flight &&
-                R.upg_in_flight >= R.cfg.max_upgrades_in_flight)
-                continue;
+            if (R.slots[top[i]].state == OSK_RES_RESIDENT && upg_cap && R.upg_in_flight >= upg_cap) continue;
             int r = issue(top[i], &evictions_left);
             if (r == 0) blocked |= 1u << type;
             issued += r > 0;
@@ -1637,6 +1718,7 @@ void osk_res_default_config(OskResConfig *cfg) {
     cfg->stale_decay_frames = 8.0f;
     cfg->visible_boost = 64.0f;       /* T-P5 (HOST card sweep 4/16/64: 64 best, 3 runs) */
     cfg->max_upgrades_in_flight = 4;  /* T-P5 */
+    cfg->max_upgrades_idle = 10;
     /* T-WORLD: mesh and texture budgets shared (see ensure_budget). A/B: HOST OSK_RES_SHARED=0, Vita
      * ux0:data/opensk/res_shared_budget.txt = "0". */
     cfg->shared_mesh_texture = 1;

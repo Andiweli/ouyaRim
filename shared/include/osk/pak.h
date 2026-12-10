@@ -38,7 +38,9 @@ typedef enum OskAssetType {
     OSK_ASSET_TEXTAIL = 13,   /* texture mip-tail sidecar OSTT (textail.h, T-S1) */
     OSK_ASSET_OCCLUDER = 14,  /* mesh occluder table OSKO (occluder.h, T-O1) */
     OSK_ASSET_ATSOLID = 15,   /* "alpha test never discards" material table OSAS (atsolid.h, T-ALPHA) */
-    OSK_ASSET_OCCMESH = 16    /* conservative triangle + terrain occluder table OSOM (occmesh.h, T-NEON2) */
+    OSK_ASSET_OCCMESH = 16,   /* conservative triangle + terrain occluder table OSOM (occmesh.h, T-NEON2) */
+    OSK_ASSET_PVS = 17,       /* precomputed visibility of one worldspace OSPV (pvs.h, T-PVS) */
+    OSK_ASSET_ACTORLOD = 18   /* reduced-detail levels of one skinned mesh OSAL (actorlod.h, T-ACTORLOD) */
 } OskAssetType;
 
 enum {

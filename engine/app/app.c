@@ -53,6 +53,7 @@
 #include "app/app_skills.h"
 #include "world/world.h"
 #include <osk/emittance.h>
+#include <osk/snow.h>
 #include <osk/particles.h>
 #include <osk/sky.h>
 
@@ -86,6 +87,7 @@ static struct {
     char hud[1280];
     u32 frame_index;
     OskEnv env;
+    f32 actor_lod_px; /* T-ACTORLOD (actor_lod.txt), 0 = off */
     OskEnvState env_state;
     void *env_payload;
     int env_ok;
@@ -130,6 +132,7 @@ void osk_app_apply_quality(OskAppConfig *cfg, const OskQuality *q) {
     cfg->quality = q;
 }
 
+f32 osk_app_actor_lod_px(void) { return A.actor_lod_px; }
 const OskQuality *osk_app_quality(void) {
     if (!A.quality.id) osk_quality_preset(&A.quality, OSK_QUALITY_M1);
     return &A.quality;
@@ -245,6 +248,7 @@ typedef struct SColCell {
     u8 active; /* meshes acquired */
     u8 added;  /* instances in the collision world */
     u32 instances;
+    u32 next_ref; /* T-COLSLICE: refs before it are in */
 } SColCell;
 
 static struct {
@@ -323,9 +327,9 @@ static void scol_acquire(u64 key) {
     SColMesh *m = scol_find(key, 1);
     if (!m) return; /* table full: this mesh simply has no collision (logged by stats) */
     m->refs++;
-    if (m->state == SC_IDLE) {
-        m->state = osk_assets_find(osk_collision_key(key), NULL) ? SC_WAIT : SC_NONE;
-        SC.waiting += m->state == SC_WAIT;
+    if (m->state == SC_IDLE) { /* scol_pump looks the key up: a city cell has hundreds of meshes, all in one frame here */
+        m->state = SC_WAIT;
+        SC.waiting++;
     }
 }
 
@@ -351,10 +355,17 @@ static int scol_evict_one(void) {
     return 1;
 }
 
+static int scol_hurry(void); /* behind a loading screen: no slicing */
+#define SCOL_PUMP_US 500u /* pak lookups and evictions, per frame in play */
 static void scol_pump(void) {
+    static u32 cursor;
     if (!SC.waiting) return;
-    for (u32 i = 0; i < SCOL_TABLE && SC.inflight < SCOL_MAX_INFLIGHT; i++) {
+    const u64 t_end = scol_hurry() ? 0 : osk_time_us() + SCOL_PUMP_US;
+    for (u32 k = 0; k < SCOL_TABLE && SC.waiting && SC.inflight < SCOL_MAX_INFLIGHT; k++) {
+        const u32 i = cursor;
         SColMesh *m = &SC.mesh[i];
+        if (m->state == SC_WAIT && t_end && osk_time_us() >= t_end) return;
+        cursor = (cursor + 1u) & (SCOL_TABLE - 1u);
         if (m->state != SC_WAIT) continue;
         if (!m->refs) { /* nobody wants it any more */
             m->state = SC_IDLE;
@@ -366,10 +377,16 @@ static void scol_pump(void) {
         if (!e || e->type != OSK_ASSET_COLLISION || e->size < sizeof(OskColShape)) {
             m->state = SC_NONE;
             SC.waiting--;
+            SC.dirty = 1; /* a cell may have waited for this one only */
             continue;
         }
         u8 *buf;
-        while (!(buf = (u8 *)osk_heap_alloc(SC.heap, e->size, 16)) && scol_evict_one()) {}
+        while (!(buf = (u8 *)osk_heap_alloc(SC.heap, e->size, 16)) && scol_evict_one()) {
+            if (t_end && osk_time_us() >= t_end) { /* go on evicting next frame */
+                cursor = i;
+                return;
+            }
+        }
         if (!buf) {
             SC.budget_stalls++;
             return; /* budget exhausted by referenced payloads: retry when something is released */
@@ -400,30 +417,33 @@ static void scol_cell_activate(SColCell *cc) {
         if (c->mesh_keys[m]) scol_acquire(c->mesh_keys[m]);
     cc->active = 1;
     cc->added = 0;
+    cc->next_ref = 0;
 }
 
 static void scol_cell_deactivate(SColCell *cc) {
     const OskWorldCell *c = cc->c;
-    if (cc->added) {
+    if (cc->added || cc->instances) {
         osk_collision_remove_group(A.col, cc->id);
         SC.instances -= cc->instances;
     }
     for (u32 m = 0; m < c->mesh_count; m++)
         if (c->mesh_keys[m]) scol_release(c->mesh_keys[m]);
     cc->active = cc->added = 0;
-    cc->instances = 0;
+    cc->instances = cc->next_ref = 0;
 }
 
-/* Adds every instance of the cell once all of its meshes are resolved. Returns 1 when added. */
-static int scol_cell_try_add(SColCell *cc) {
+/* Adds the instances of the cell once all of its meshes are resolved, until the time t_end (0 = all of them; T-COLSLICE:
+ * a city cell took 30 ms in one frame). Returns 1 when all are in. */
+static int scol_cell_try_add(SColCell *cc, u64 t_end) {
     const OskWorldCell *c = cc->c;
     for (u32 m = 0; m < c->mesh_count; m++) {
         if (!c->mesh_keys[m]) continue;
         const SColMesh *sm = scol_find(c->mesh_keys[m], 0);
         if (sm && (sm->state == SC_WAIT || sm->state == SC_LOADING)) return 0;
     }
-    u32 n = 0;
-    for (u32 i = 0; i < c->ref_count && i < 0x10000u; i++) {
+    u32 n = 0, i = cc->next_ref;
+    for (; i < c->ref_count && i < 0x10000u; i++) {
+        if (t_end && (i & 7u) == 7u && osk_time_us() >= t_end) break;
         const OskCellRef *r = &c->refs[i];
         if (!scol_ref_collides(c, r)) continue;
         const SColMesh *sm = scol_find(c->mesh_keys[r->mesh_index], 0);
@@ -438,9 +458,11 @@ static int scol_cell_try_add(SColCell *cc) {
             part += x->next_part_offset;
         }
     }
-    cc->instances = n;
-    cc->added = 1;
+    cc->instances += n;
     SC.instances += n;
+    cc->next_ref = i;
+    if (i < c->ref_count && i < 0x10000u) return 0;
+    cc->added = 1;
     return 1;
 }
 
@@ -479,7 +501,9 @@ static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
     }
 }
 
+#define SCOL_SLICE_US 1500u
 static void scol_update(const f32 pos[3]) {
+    const u64 t0 = osk_time_us();
     int interior = osk_world_mode() == 2;
     s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
     int changed = 0;
@@ -495,12 +519,24 @@ static void scol_update(const f32 pos[3]) {
             scol_cell_deactivate(cc);
         }
     }
+    const u64 t1 = osk_time_us();
     scol_pump();
+    const u64 t2 = osk_time_us();
     if (SC.dirty || changed) {
         SC.dirty = 0;
-        for (u32 i = 0; i < SCOL_CELLS; i++)
-            if (SC.cell[i].id && SC.cell[i].active && !SC.cell[i].added) scol_cell_try_add(&SC.cell[i]);
+        const u64 t_end = scol_hurry() ? 0 : osk_time_us() + SCOL_SLICE_US;
+        for (u32 i = 0; i < SCOL_CELLS; i++) {
+            if (!SC.cell[i].id || !SC.cell[i].active || SC.cell[i].added) continue;
+            scol_cell_try_add(&SC.cell[i], t_end);
+            if (t_end && osk_time_us() >= t_end) {
+                SC.dirty = 1; /* the rest next frame */
+                break;
+            }
+        }
     }
+    if (!scol_hurry() && osk_time_us() - t0 > 5000u)
+        OSK_LOGW("app: static collision took %u us (cells in/out %u, payloads %u, instances %u)", (unsigned)(osk_time_us() - t0),
+                 (unsigned)(t1 - t0), (unsigned)(t2 - t1), (unsigned)(osk_time_us() - t2));
 }
 
 static u32 scol_pending_cells(void) {
@@ -566,6 +602,8 @@ static const OskInput *pause_filter(const OskInput *in, f32 *dt);
 static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32 *dt); /* T-QUEST (quest section) */
 static int app_paused(void);
 static void save_reset(void);
+
+static int scol_hurry(void) { return DR.phase != OSK_APP_TRANSITION_NONE; }
 
 static void col_reset_terrain(void);
 
@@ -835,10 +873,12 @@ static void fill_interior_lighting(OskFrameView *v) {
 }
 
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
- * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 0 = the frame-wide pick. A light fades
+ * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 0 = the frame-wide pick (2 proposed
+ * 2026-12-10: hw21 street pose 2.7 ms of GPU less; the user decides after the inn comparison). A light fades
  * over the last 40% of LSET_RANGE, and comes and goes at once where it cannot be seen (its sphere outside the view).
  * cap = draws lit per PIXEL when the governor has nothing left to shed, OSK_LCAP_OPEN x that while the frame fits its
- * budget, 0 = no cap; the others are lit per vertex, at the fragment cost of an unlit draw. "2" = all per vertex. */
+ * budget, 0 = no cap; the others are lit per vertex, at the fragment cost of an unlit draw. "2" = all per vertex.
+ * "3" = all per pixel that can be (normal-mapped draws, their 2 strongest lights; pictures only). */
 #define LSET_RANGE 3072.f /* past a light's radius: the 3x3 loaded cells always reach 4096 units */
 #define LSET_CAP 8u       /* HOST: less screen area lit per pixel than without light_sets (BENCHMARK_RESULTS T-LIGHTSETS) */
 static void fill_light_sets(OskFrameView *v, f32 dt) {
@@ -858,6 +898,7 @@ static void fill_light_sets(OskFrameView *v, f32 dt) {
         if (e && *e) snprintf(b, sizeof b, "%s", e);
         sscanf(b, "%d %u", &on, &cap);
         if (on == 2) cap = OSK_LSET_CAP_VERTEX;
+        if (on == 3) cap = OSK_LSET_CAP_PIXEL;
         if (on) OSK_LOGI("app: T-LIGHTSETS on: per-draw point lights, cap %d draws lit per pixel", (int)cap);
     }
     v->light_sets = on != 0;
@@ -944,6 +985,27 @@ static void emit_init_from_pak(void) {
                 ? osk_world_emit_set(s_emit_payload, e->size) : -1;
     if (n < 0) OSK_LOGW("app: emittance payload invalid");
     else OSK_LOGI("app: external emittance: %d refs", n);
+}
+
+/* T-SNOW (osk/snow.h): snow on the upward faces of the STATs that carry a snow material. Switch "<data_root>snow.txt" or
+ * ux0:data/opensk/snow.txt (host env OSK_SNOW wins): 0 = off. No file = on when snow.osk is mounted. Off leaves the table
+ * unset: no cell stores anything and every draw is as before. */
+static void *s_snow_payload;
+static int app_toggle_str(const char *file, const char *env, char *buf, size_t cap);
+
+static void snow_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SNOW_KEY_PATH), &pak);
+    if (!e) { OSK_LOGI("app: no snow.osk, no projected snow"); return; }
+    char sw[32];
+    if (app_toggle_str("snow.txt", "OSK_SNOW", sw, sizeof sw) && sw[0] == '0') { OSK_LOGI("app: projected snow off (snow.txt 0)"); return; }
+    s_snow_payload = malloc(e->size);
+    if (!s_snow_payload) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    int n = osk_pak_read_sync(pak, e, 0, s_snow_payload, e->size) == (s64)e->size
+                ? osk_world_snow_set(s_snow_payload, e->size) : -1;
+    if (n < 0) OSK_LOGW("app: snow payload invalid");
+    else OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
 }
 
 /* T-PARTICLES (fx/particles.h): OSPS table from particles.osk. Switch "<data_root>particles.txt" (Vita
@@ -3346,6 +3408,7 @@ static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *s
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
+    it->snow = 0;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -3745,6 +3808,24 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (hidden land)", path);
         }
     }
+    { /* optional: water of the cells drawn as terrain alone (osk-world --cell-water), read by osk_world_init */
+        char path[512];
+        snprintf(path, sizeof path, "%scellwater.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (cell water)", path);
+        }
+    }
+    { /* optional: light radius and brightness for older cell paks (osk-world --lights), read by osk_world_init */
+        char path[512];
+        snprintf(path, sizeof path, "%slights.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (light values)", path);
+        }
+    }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
         char path[512];
         snprintf(path, sizeof path, "%soccluders.osk", A.cfg.data_root);
@@ -3770,6 +3851,40 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             }
         }
     }
+    { /* T-CORE3: the occlusion test on the Vita's 4th core, when the user's plugin opens it (found out here, every start).
+       * core3.txt / OSK_CORE3: "0" = leave the core alone, "2" = the same test on ordinary core 2 (A/B; "2" on host too).
+       * No file = automatic. Without the core, or without occmesh.osk, nothing changes. */
+        char sw[8], why[96];
+        const int have = app_toggle_str("core3.txt", "OSK_CORE3", sw, sizeof sw);
+        u32 cores = 0;
+        if (have && sw[0] == '0') OSK_LOGI("T-CORE3: 4th core not used (core3.txt 0)");
+        else if (have && sw[0] == '2') {
+            cores = OSK_CORE_2;
+            OSK_LOGI("T-CORE3: occlusion test on core 2 (core3.txt 2)");
+        } else {
+            const int open = osk_core3_probe(why, sizeof why);
+            OSK_LOGI("T-CORE3: 4th core %s: %s", open ? "available" : "not available", why);
+            if (open) cores = OSK_CORE_3;
+        }
+        if (cores) {
+            char path[512];
+            snprintf(path, sizeof path, "%soccmesh.osk", A.cfg.data_root);
+            OskFile probe;
+            if (osk_file_open(&probe, path) == OSK_OK) {
+                osk_file_close(&probe);
+                if (osk_pak_mount(path)) osk_world_set_occ_async(cores);
+            } else OSK_LOGI("T-CORE3: no occmesh.osk, nothing to run there");
+        }
+    }
+    { /* T-PVS: precomputed visibility of the walled cities (osk-pvs, osk/pvs.h): optional, read by osk_world_open */
+        char path[512], on[8];
+        snprintf(path, sizeof path, "%spvs.osk", A.cfg.data_root);
+        OskFile probe;
+        if (!(app_toggle_str("pvs.txt", "OSK_PVS", on, sizeof on) && on[0] == '0') && osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (precomputed visibility)", path);
+        }
+    }
     mount("env.osk");
     { /* T-SKY: optional cloud-layer geometry (osk-sky, osk/sky.h); absent = planar cloud fallback */
         char path[512];
@@ -3790,6 +3905,23 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (external emittance)", path);
+        }
+    }
+    { /* T-SNOW: optional projected-snow table (osk/snow.h, osk-snow): pak folder, then (Vita) ux0:data/opensk/; HOST:
+       * OSK_SNOW_PAK=path overrides */
+        char path[512];
+        snprintf(path, sizeof path, "%ssnow.osk", A.cfg.data_root);
+#if !defined(__vita__)
+        if (getenv("OSK_SNOW_PAK")) snprintf(path, sizeof path, "%s", getenv("OSK_SNOW_PAK"));
+#endif
+        OskFile probe;
+        OskResult pr = osk_file_open(&probe, path);
+#if defined(__vita__)
+        if (pr != OSK_OK) pr = osk_file_open(&probe, strcpy(path, "ux0:data/opensk/snow.osk"));
+#endif
+        if (pr == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
     }
     { /* T-PARTICLES: optional particle-system table + its textures (osk-particles, osk/particles.h). HOST:
@@ -3823,6 +3955,32 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (alpha-test never-discards table)", path);
         }
     }
+    OskPak *actor_lod_pak = NULL;
+    { /* T-ACTORLOD (default off): "actor_lod.txt" (data root, then ux0:data/opensk) / OSK_ACTOR_LOD = on-screen error in px
+       * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). Off or
+       * no file: nothing is mounted, no mesh allocation grows. HOST: OSK_ACTOR_LOD_PAK=path overrides */
+        char v[32];
+        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 0.f;
+        if (!(A.actor_lod_px > 0.f)) A.actor_lod_px = 0.f;
+        if (A.actor_lod_px > 0.f) {
+            char path[512];
+            snprintf(path, sizeof path, "%sactorlod.osk", A.cfg.data_root);
+#if !defined(__vita__)
+            if (getenv("OSK_ACTOR_LOD_PAK")) snprintf(path, sizeof path, "%s", getenv("OSK_ACTOR_LOD_PAK"));
+#endif
+            OskFile probe;
+            OskResult pr = osk_file_open(&probe, path);
+#if defined(__vita__)
+            if (pr != OSK_OK) pr = osk_file_open(&probe, strcpy(path, "ux0:data/opensk/actorlod.osk"));
+#endif
+            if (pr == OSK_OK) {
+                osk_file_close(&probe);
+                actor_lod_pak = osk_pak_mount(path);
+            }
+            if (actor_lod_pak) OSK_LOGI("app: T-ACTORLOD on: %s, skinned meshes' levels below %.1f px of error", path, (double)A.actor_lod_px);
+            else OSK_LOGW("app: T-ACTORLOD: no actorlod.osk, actors stay at full detail");
+        }
+    }
     mount("collision.osk");      /* OSKH static collision (B4) */
 
     OskStreamConfig sc;
@@ -3837,6 +3995,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
+    osk_res_set_actor_lod_pak(actor_lod_pak);
 
     OskWorldConfig wc;
     osk_world_default_config(&wc);
@@ -3897,6 +4056,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     env_init_from_pak();
     sky_init_from_pak(); /* T-SKY */
     emit_init_from_pak();
+    snow_init_from_pak(); /* T-SNOW */
     particles_init_from_pak(); /* T-PARTICLES */
     if (!cfg->no_audio) audio_init();
 
@@ -4198,6 +4358,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_render_sync();
         OSK_ZONE_END();
         osk_world_render_idle();
+        OSK_ZONE_BEGIN("rt_idle"); /* T-RTIDLE */
+        osk_world_idle_update();
+        osk_grass_idle();
+        osk_particles_idle();
+        OSK_ZONE_END();
         OSK_ZONE_BEGIN("stream");
         osk_stream_pump(1500);
         OSK_ZONE_END();

@@ -120,6 +120,7 @@ typedef struct GfxProgram {
     GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
+    GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
     GfxUniform cut;          /* T-LODHOLE cut twins: FRAGMENT default-buffer uCut (OskLodCut.rows); with uDraw[10] */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
@@ -131,6 +132,7 @@ typedef struct GfxProgram {
     u8 cat;                  /* GFX_CAT_* (from the vertex program name), E5 attribution */
     u32 dbg_skip;            /* OSK_GFX_DBG_* skip bits that drop draws with this program (E5) */
     u8 inst_rows;            /* T-M2 instanced twin: block rows from per-instance attributes iD0.. (0 = not a twin) */
+    u8 is_snow;              /* T-SNOW: 1 = *_snow_* twin: uDraw row 8 is OSK_D_SNOW, not the eye (or uSnow) */
     u8 is_pl1;               /* T-NEON2 (Plan #5): 1 = single-light _pl1 twin (reads point light 0 only) */
     u8 is_fol_nosoft;        /* T-NEON2 (Plan #5): 1 = foliage_nosoft_v / foliage_nosoft_inst_v */
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
@@ -186,6 +188,10 @@ int gfx_program_foliage_nosoft_q(int idx, int lazy);
 /* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of litnm_spec_v + litnm_spec*_f. */
 int gfx_program_no_spec(int idx);
 int gfx_program_no_spec_q(int idx, int lazy);
+/* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
+int gfx_program_snow(int idx);
+int gfx_program_snow_q(int idx, int lazy);
+void gfx_programs_prewarm_snow(void); /* the snow twins (+ instanced) of every program made so far */
 void gfx_cpuskin_selftime(void);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
 void gfx_drawblock_selftime(void);
@@ -296,6 +302,7 @@ typedef struct GfxSubDraw {
     const void *cpu_vb;      /* T-NEON: cached MAIN-RAM bind-pose vertices for CPU skinning (NULL when off) */
     u32 vertex_count;        /* T-NEON: OskSubmesh.vertex_count */
     u8 hair_tint[4];         /* T-NEON: [0..2] NIF hair tint bytes (/128), [3] = 1 when HAIR tinted */
+    u8 clamp;                /* OSK_CLAMP_* of the material (its diffuse texture does not repeat) */
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
 } GfxSubDraw;
 
@@ -461,6 +468,7 @@ typedef struct GfxState {
     u32 depth_probe_frame;    /* frame armed by osk_gfx_depth_probe_arm (0 = none) */
     u32 rings_bytes, patcher_bytes; /* VDM + vertex + fragment rings, shader patcher buffer (main pool) */
     f32 mesh_lod_px;          /* T-E6: per-mesh LOD projected-error threshold in pixels (0 = full detail only) */
+    f32 actor_lod_px;         /* T-ACTORLOD: projected-error threshold of skinned meshes' levels (0 = full detail) */
     f32 lodblk_lod_px;        /* T-NEON2 (Plan #4): separate threshold for OskDrawItem.lod != 0 (0 = use mesh_lod_px) */
     u32 v3b;                  /* T-V3b submit CPU parts enabled for the run (GFX_V3B_*; ux0:data/opensk/gfx_v3b.txt) */
     u32 inst_max_tris;        /* T-M2 instancing for the run: max triangles per instance (0 = off; gfx_inst.txt) */

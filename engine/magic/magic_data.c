@@ -28,11 +28,6 @@ void osk_magic_data_close(OskMagicData *d) {
     d->ok = 0;
 }
 
-static f32 srgb_to_linear(u8 c) {
-    f32 x = (f32)c / 255.f;
-    return x <= 0.04045f ? x / 12.92f : powf((x + 0.055f) / 1.055f, 2.4f);
-}
-
 int osk_magic_load_light(OskMagicData *d, u32 form, OskMagicLightDef *out) {
     memset(out, 0, sizeof *out);
     OskRecLigh l;
@@ -40,7 +35,7 @@ int osk_magic_load_light(OskMagicData *d, u32 form, OskMagicLightDef *out) {
     f32 fade = l.fade > 0.f ? l.fade : 1.f;
     out->form = form;
     out->radius = (f32)l.radius;
-    for (int i = 0; i < 3; i++) out->rgb[i] = srgb_to_linear(l.color[i]) * fade;
+    for (int i = 0; i < 3; i++) out->rgb[i] = (f32)l.color[i] * (fade / 255.f); /* as osk_world_light_candidates */
     return 1;
 }
 

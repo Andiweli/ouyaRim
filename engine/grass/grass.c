@@ -12,6 +12,7 @@
 #include <osk/world.h>
 
 #include "asset/asset_shim.h"
+#include "core/frame.h"
 #include "asset/pak.h"
 #include "asset/resource.h"
 #include "asset/stream.h"
@@ -760,6 +761,8 @@ static void chunk_build_instance(u32 gi, u32 ii) {
  * layout, then vertex generation (checked every 8 instances), then the GPU mesh. Returns 1 when the chunk finished
  * (drawable, empty, or dropped for a retry), 0 = more next frame. */
 static u32 s_logged_step;
+/* T-RTIDLE: 0 = the render thread may be working: no GPU object is made or freed (gfx would wait for it) */
+static int s_gpu_ok = 1;
 static int chunk_build_step(u32 budget_us) {
     Chunk *c = BS.c;
     u64 t0 = oskshim_time_us();
@@ -778,6 +781,13 @@ static int chunk_build_step(u32 budget_us) {
             c->built = 0; /* terrain dropped from the grass cache mid-build: start over later */
             BS.c = NULL;
             return 1;
+        }
+        if (!s_gpu_ok) { /* the layout allocates the mesh: osk_grass_idle */
+            u32 us0 = (u32)(oskshim_time_us() - t0);
+            BS.us += us0;
+            BS.us_begin += us0;
+            if (us0 > G.st.max_step_us) G.st.max_step_us = us0;
+            return 0;
         }
         int r = chunk_build_layout(c);
         u32 us = (u32)(oskshim_time_us() - t0);
@@ -806,6 +816,12 @@ static int chunk_build_step(u32 budget_us) {
             if (us > G.st.max_step_us) G.st.max_step_us = us;
             return 0;
         }
+    }
+    if (!s_gpu_ok) { /* mesh_create: osk_grass_idle */
+        u32 us = (u32)(oskshim_time_us() - t0);
+        BS.us += us;
+        if (us > G.st.max_step_us) G.st.max_step_us = us;
+        return 0;
     }
     BS.c = NULL;
 #ifndef __vita__
@@ -910,6 +926,36 @@ static void select_chunks(const f32 cam[3]) {
     }
 }
 
+static void chunk_builds(u32 slice_us) {
+    u32 builds = 0;
+    if (BS.c) { /* T-SPIKE: continue the sliced build first */
+        chunk_build_step(slice_us);
+        builds = G.cfg.max_builds_per_frame; /* one build's time per frame */
+    }
+    for (u32 i = 0; i < G_MAX_CHUNKS && builds < G.cfg.max_builds_per_frame; i++) {
+        Chunk *c = &G.ch[i];
+        if (!c->used || c->built) continue;
+        int r = chunk_build_begin(c);
+        if (r == 2) {
+            r = chunk_build_step(slice_us);
+            if (!r) break; /* more next frame */
+        }
+        if (r && !c->empty) builds++;
+    }
+}
+
+static f32 s_idle_cam[3];
+static int s_idle_due;
+/* T-RTIDLE: the GPU side of the chunk builds, after the frame's osk_render_sync. The frame's draw list may still name a
+ * chunk freed here: its handle is stale by then, so the draw is skipped. */
+void osk_grass_idle(void) {
+    if (!s_idle_due) return;
+    s_idle_due = 0;
+    if (!G.init || !G.h || G.loading || G.parked || !G.cfg.enabled) return;
+    select_chunks(s_idle_cam);
+    chunk_builds(1u); /* the shortest slice: the bulk of a build runs in osk_grass_frame, beside the render thread */
+}
+
 void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     if (!G.init || !v || !out) return;
     G.frame++;
@@ -921,21 +967,15 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     G.parked = 0;
     if (world_form != G.world) grass_open(world_form);
     if (!G.h || G.loading || !G.cfg.enabled) return;
-    select_chunks(v->cam_pos);
-    u32 builds = 0;
-    if (BS.c) { /* T-SPIKE: continue the sliced build first */
-        chunk_build_step(G.cfg.build_slice_us);
-        builds = G.cfg.max_builds_per_frame; /* one build's time per frame */
-    }
-    for (u32 i = 0; i < G_MAX_CHUNKS && builds < G.cfg.max_builds_per_frame; i++) {
-        Chunk *c = &G.ch[i];
-        if (!c->used || c->built) continue;
-        int r = chunk_build_begin(c);
-        if (r == 2) {
-            r = chunk_build_step(G.cfg.build_slice_us);
-            if (!r) break; /* more next frame */
-        }
-        if (r && !c->empty) builds++;
+    if (g_osk_render_sync) { /* T-RTIDLE: the CPU part of a build now, its GPU calls in osk_grass_idle */
+        s_gpu_ok = 0;
+        if (BS.c) chunk_build_step(G.cfg.build_slice_us);
+        s_gpu_ok = 1;
+        memcpy(s_idle_cam, v->cam_pos, sizeof s_idle_cam);
+        s_idle_due = 1;
+    } else {
+        select_chunks(v->cam_pos);
+        chunk_builds(G.cfg.build_slice_us);
     }
     u32 resident = 0, nvis = 0;
     struct { Chunk *c; f32 pd, t, rd; int far; } vis[G_MAX_CHUNKS];
@@ -1021,6 +1061,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
             memset(it->actor_tint, 0, sizeof it->actor_tint);
             it->sun_shade = 0; /* T-CHARS3 */
             it->lod_cell_mask = 0;
+            it->snow = 0;
             it->sort_key = key;
             it->mesh = c->mesh;
             it->submesh = s;

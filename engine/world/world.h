@@ -259,6 +259,7 @@ OskResult osk_world_open_interior(u32 cell_form_id);
 void osk_world_close(void);
 /* T-RT: the render thread is idle (core/frame.h): memory of unloaded cells is freed for real. Once per frame. */
 void osk_world_render_idle(void);
+void osk_world_idle_update(void); /* T-RTIDLE: after osk_render_sync, once a frame (no-op without a render thread) */
 
 /* Streaming decisions for this frame. cam_vel in units/second (may be NULL). */
 /* Simulation step for the next world update (default 1/30 for standalone callers). */
@@ -312,6 +313,8 @@ void osk_world_set_cell_listener(OskWorldCellListener fn, void *user);
 const OskWorldCell *osk_world_cell(u32 id);
 /* Iteration: fills up to `max` pointers to ready cells, returns the count. */
 u32 osk_world_ready_cells(const OskWorldCell **out, u32 max);
+/* Loaded exterior cells drawn as terrain alone (their cell payload is not loaded): grid coordinates. */
+u32 osk_world_terrain_only_cells(s16 (*xy)[2], u32 max);
 
 /* 0 closed, 1 exterior, 2 interior. */
 int osk_world_mode(void);
@@ -389,10 +392,16 @@ const OskWaterHeader *osk_world_water_table(void);
 u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes);
 /* T-O1: runtime switch (gpu_matrix variant occlusion_off); takes effect at the next build_draws. */
 void osk_world_set_occlusion(int enabled);
+/* T-PVS: precomputed visibility (osk/pvs.h, used when pvs.osk is mounted; default on). pvs.txt 0 / OSK_PVS=0 = off. */
+void osk_world_set_pvs(int enabled);
 
 /* T-NEON2 (Plan #8, default OFF, occ_neon.txt / OSK_OCC_NEON): NEON software triangle + terrain occlusion
  * (osk/occmesh.h, occmesh.osk). Call before osk_world_init() (or toggle at runtime once loaded). */
 void osk_world_set_occ_neon(int enabled);
+/* T-CORE3: the occ_neon test on a thread of its own with that OSK_CORE_* affinity (0 = off): the game thread never waits, the
+ * answer removes draws from the next frame on and is dropped when the camera has moved away from it. Needs occmesh.osk;
+ * off while occ_neon is on. Call before osk_world_init(). */
+void osk_world_set_occ_async(u32 core_mask);
 int osk_world_occ_neon_active(void);
 int osk_world_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]);
 
@@ -408,6 +417,14 @@ int osk_world_emit_set(const void *payload, u32 size);
 u32 osk_world_emit_count(void);
 void osk_world_emit_update(const f32 tod_weight[4]);
 const u8 *osk_world_emit_lookup(u32 ref_form_id);
+
+/* T-SNOW projected snow (osk/snow.h, world_snow.c): `payload` (OSK_SNOW_KEY_PATH entry) must outlive the world; NULL = none.
+ * Returns the STAT count, -1 = invalid (no snow). Set before the first cell is parsed: cells read it as they load. _ramps:
+ * (ramp_scale, ramp_bias) per parameter index, for osk_gfx_set_snow. _lookup: OskDrawItem.snow of a base form (0 = none). */
+int osk_world_snow_set(const void *payload, u32 size);
+u32 osk_world_snow_count(void);
+const f32 (*osk_world_snow_ramps(u32 *count))[2];
+u8 osk_world_snow_lookup(u32 base_form_id);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,10 @@
+# T-ACTORLOD HARDWARE A/B in one run (needs ux0:data/opensk/actorlod.osk, actor_lod.txt 1 and the whole-game paks):
+# baseline = skinned-mesh levels on, actor_lod_off = full detail (same paks and memory), actor_lod_3 = a coarser threshold,
+# baseline_end repeats the baseline. Read gpu median, draws, triangles and submit. HOST counts: BENCHMARK_RESULTS T-ACTORLOD.
+shots 1
+samples 16
+passes 2
+pose street 22600 -8200 -3150 60 -5 12 81A world=1A26F
+pose market 26400 -1700 -1950 200 -5 12 81A world=1A26F
+pose gate 19855 -7423 -3333 20 -3 12 81A world=1A26F
+variants actor_lod_off actor_lod_3 baseline_end

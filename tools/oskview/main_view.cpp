@@ -31,6 +31,7 @@
 #include <osk/hash.h>
 #include <osk/landscape.h>
 #include <osk/mesh.h>
+#include <osk/snow.h>
 #include <osk/texture.h>
 #include <osk/world.h>
 
@@ -106,7 +107,7 @@ enum Prog {
 };
 static const char *prog_name[] = {"lit", "foliage", "lod", "litnm", "terrain", "lodmsn", "effect", "effect_add", "water"};
 
-constexpr int NV = 20;
+constexpr int NV = 24;
 struct Vert {
     V3 c;         // camera space
     float v[NV];  // varyings (layout per program, see Raster::shade)
@@ -164,6 +165,8 @@ struct DrawState {
     int src = 6, dst = 7;  // NiAlphaProperty blend functions
     bool zwrite = true;
     bool spec = false;
+    V3 snow_col = v3(0, 0, 0);
+    int snow = 0;  // T-SNOW: 0 = none, else the --snow-mode value
     V3 spec_color = v3(0, 0, 0);
     float gloss = 30.f;
     int id = -1;
@@ -351,6 +354,16 @@ struct Raster {
         return v3(o[0], o[1], o[2]);
     }
 
+    // T-SNOW (osk/snow.h): v[20..22] = lit snow colour, v[23] = weight; c = the lit surface colour, d = its diffuse.
+    static V3 snow(const DrawState &s, const float *v, V3 d, V3 c) {
+        if (!s.snow) return c;
+        if (s.snow == 4) { const float w = sat(v[23]); return v3(w, w, w); } // weight as grey (debug)
+        float w = v[23];
+        if (s.snow == 3) w = sat((w + (d.x + d.y + d.z) * (1.f / 3.f) - 0.75f) * 4.f + 0.5f); // candidate C
+        if (s.snow == 2) return c + vv3(v + 20) * w;                           // candidate B: additive only
+        return c * (1.f - w) + vv3(v + 20) * w;                                // candidate A: blend by the vertex weight
+    }
+
     // Fragment programs. Returns false on discard.
     bool shade(const DrawState &s, const float *v, const int *mips, float out[4]) const {
         V3 c;
@@ -366,7 +379,7 @@ struct Raster {
                 l = l + mul(s.emit, sample3(s.tex[2], v[0], v[1], mips[2]) - v3(1, 1, 1));
                 l = v3(std::max(l.x, 0.f), std::max(l.y, 0.f), std::max(l.z, 0.f));
             }
-            c = sh_grade(*F, sh_apply_fog(mul(d, l), vv3(v + 6), v[9]));
+            c = sh_grade(*F, sh_apply_fog(snow(s, v, d, mul(d, l)), vv3(v + 6), v[9]));
         } break;
         case P_LITNM: {  // litnm_f / litnm_spec_f: uv0-1 amb2-5 vc6-8 sunTS9-11 fog12-15 halfTS16-18
             float da, na;
@@ -375,6 +388,7 @@ struct Raster {
             if (!s.tex[1]) na = 1.f;
             V3 n = norm(nm * 2.f - v3(1, 1, 1));
             V3 direct = F->sun_color * sat(dot(n, vv3(v + 9)));
+            if (s.snow == 5) d = d + (s.snow_col - d) * sat(dot(n, vv3(v + 20)) + v[23]); // T-SNOW litnm_snow_f
             if (s.glow) direct = direct + mul(s.emit, sample3(s.tex[2], v[0], v[1], mips[2]) - v3(1, 1, 1)); // litnm_glow_f
             c = mul(d, vv3(v + 2) + mul(vv3(v + 6), direct));
             if (s.spec) {
@@ -384,7 +398,7 @@ struct Raster {
             }
             a = da * v[5];
             if (s.alpha_test && a <= s.alpha_ref) return false;
-            c = sh_grade(*F, sh_apply_fog(c, vv3(v + 12), v[15]));
+            c = sh_grade(*F, sh_apply_fog(s.snow == 5 ? c : snow(s, v, d, c), vv3(v + 12), v[15]));
         } break;
         case P_TERRAIN: {  // terrain_f: uv0-1 light2-4 weights5-8 fog9-12
             float w0 = 1.f - (v[5] + v[6] + v[7] + v[8]);  // unclamped (T-INTROVIS raw-sum layer model)
@@ -489,6 +503,7 @@ struct DeferredDraw {
     const float *wm;
     u32 sub;
     u32 lod_level;
+    const OskSnowParam *snow;
 };
 
 struct DrawRec { u64 mesh_key; u32 sub; u32 flags; int prog; u8 src, dst, aref; u32 form; u64 dkey = 0, nkey = 0; float emit[4] = {}; float alpha = 1;
@@ -499,6 +514,10 @@ struct Viewer {
     std::vector<DrawRec> recs;
     std::vector<u32> rec_tris; // T-ACORE: triangles of each recs entry
     u64 cur_mesh_key = 0; u32 cur_form = 0;
+    const OskSnowParam *cur_snow = nullptr;                      // T-SNOW: of the ref being drawn (null = none)
+    std::unordered_map<u32, const OskSnowParam *> snow_table;    // base form -> parameters
+    int snow_mode = 5;                                           // --snow-mode: 1 blend, 2 additive, 3 per pixel, 4 weight, 5 tangent space
+    u64 snow_draws = 0;
     u32 cur_lod = 0; const OskMeshLodTable *cur_lod_table = nullptr; u64 mesh_lod_draws[2] = {}, mesh_lod_tris_saved = 0; // T-E6
     Options opt;
     ShFrame F;
@@ -739,7 +758,7 @@ struct Viewer {
             if (wm) c = v3(wm[0] * c.x + wm[1] * c.y + wm[2] * c.z + wm[3], wm[4] * c.x + wm[5] * c.y + wm[6] * c.z + wm[7],
                            wm[8] * c.x + wm[9] * c.y + wm[10] * c.z + wm[11]);
             V3 d = c - cam.pos;
-            at_deferred.push_back({std::sqrt(dot(d, d)), cur_mesh_key, cur_form, lod_mesh, m, wm, si, cur_lod});
+            at_deferred.push_back({std::sqrt(dot(d, d)), cur_mesh_key, cur_form, lod_mesh, m, wm, si, cur_lod, cur_snow});
             return;
         }
         if (translucent && !deferred_pass) {
@@ -748,7 +767,7 @@ struct Viewer {
             if (wm) c = v3(wm[0] * c.x + wm[1] * c.y + wm[2] * c.z + wm[3], wm[4] * c.x + wm[5] * c.y + wm[6] * c.z + wm[7],
                            wm[8] * c.x + wm[9] * c.y + wm[10] * c.z + wm[11]);
             V3 d = c - cam.pos;
-            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, lod_mesh, m, wm, si, cur_lod});
+            deferred.push_back({dot(d, d), cur_mesh_key, cur_form, lod_mesh, m, wm, si, cur_lod, cur_snow});
             return;
         }
         const u8 *vb = base + m->vertex_offset;
@@ -785,6 +804,12 @@ struct Viewer {
         st.spec_color = v3(mat.specular[0], mat.specular[1], mat.specular[2]);
         st.gloss = mat.specular[3] > 0 ? mat.specular[3] : 1.f;
         if (translucent) blended_draws++;
+        if (cur_snow && !lod_mesh && !translucent && !((mat.flags & OSK_MAT_GLOW) && mat.glow_key) && (prog == P_LIT || prog == P_LITNM)) { // T-SNOW: lit_snow_v / litnm_snow_v
+            st.snow = snow_mode;
+            st.snow_col = v3(0.445f, 0.483f, 0.525f); // shader_abi.h OSK_SNOW_RGB
+            st.spec = false; // the snow vertex program has no half vector (gfx_submit.c snow twin)
+            snow_draws++;
+        }
         st.id = (int)recs.size();
         if (opt.talpha) { // Vita program family (gfx_resource.c abi_pair), independent of osk-view's near-tier choice
             const bool at = (mat.flags & OSK_MAT_ALPHA_TEST) != 0;
@@ -863,6 +888,11 @@ struct Viewer {
                 V3 lv = mul(l, vc);
                 o.v[2] = lv.x; o.v[3] = lv.y; o.v[4] = lv.z; o.v[5] = alpha;
                 o.v[6] = fg.c.x; o.v[7] = fg.c.y; o.v[8] = fg.c.z; o.v[9] = fg.f;
+                if (st.snow) {
+                    const V3 sn = mul(lv, st.snow_col);
+                    o.v[20] = sn.x; o.v[21] = sn.y; o.v[22] = sn.z;
+                    o.v[23] = sat(cur_snow->ramp_scale * n.z * vca + cur_snow->ramp_bias);
+                }
             } break;
             case P_LITNM: {
                 const s8 *tq = (const s8 *)(v + 20);
@@ -881,6 +911,16 @@ struct Viewer {
                 o.v[6] = vc.x; o.v[7] = vc.y; o.v[8] = vc.z;
                 o.v[9] = dot(t, L); o.v[10] = dot(b, L); o.v[11] = dot(n, L);
                 o.v[12] = fg.c.x; o.v[13] = fg.c.y; o.v[14] = fg.c.z; o.v[15] = fg.f;
+                if (st.snow) {
+                    const V3 sl = amb + mul(F.sun_color * sat(dot(n, L)), vc);
+                    const V3 sn = mul(sl, st.snow_col);
+                    o.v[20] = sn.x; o.v[21] = sn.y; o.v[22] = sn.z;
+                    o.v[23] = sat(cur_snow->ramp_scale * n.z * vca + cur_snow->ramp_bias);
+                    if (st.snow == 5) { // litnm_snow_v: world up in tangent space * the ramp; per-pixel weight
+                        const float k = cur_snow->ramp_scale * vca;
+                        o.v[20] = t.z * k; o.v[21] = b.z * k; o.v[22] = n.z * k; o.v[23] = cur_snow->ramp_bias;
+                    }
+                }
                 V3 h = norm(norm(cam.pos - wp) + L);
                 o.v[16] = dot(t, h); o.v[17] = dot(b, h); o.v[18] = dot(n, h);
             } break;
@@ -1000,7 +1040,7 @@ struct Viewer {
         });
         for (const DeferredDraw &d : at_deferred) {
             u32 sz = 0;
-            cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; cur_lod = d.lod_level;
+            cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; cur_lod = d.lod_level; cur_snow = d.snow;
             cur_lod_table = (d.lod_level && paks.get(d.key, &sz)) ? osk_meshlod_table(d.m, sz) : nullptr;
             draw_submesh(r, cam, d.m, d.wm, d.sub, d.lod, nullptr, true);
         }
@@ -1013,7 +1053,7 @@ struct Viewer {
         std::sort(deferred.begin(), deferred.end(), [](const DeferredDraw &a, const DeferredDraw &b) { return a.dist > b.dist; });
         for (const DeferredDraw &d : deferred) {
             u32 sz = 0;
-            cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; cur_lod = d.lod_level;
+            cur_mesh_key = d.key; cur_form = d.form; cull_loaded = d.lod; cur_lod = d.lod_level; cur_snow = d.snow;
             cur_lod_table = (d.lod_level && paks.get(d.key, &sz)) ? osk_meshlod_table(d.m, sz) : nullptr;
             draw_submesh(r, cam, d.m, d.wm, d.sub, d.lod, nullptr, true);
         }
@@ -1391,7 +1431,7 @@ int main(int argc, char **argv) {
     float yaw_deg = 0, pitch_deg = -10, fov_deg = 65.f;
     bool have_pos = false, have_cell = false, have_sun = false, have_hour = false, no_weather = false;
     int cell_x = 0, cell_y = 0, radius = 2, mt_x = 0, mt_y = 0, terrain_radius = -1;
-    bool measure = false;
+    bool measure = false, snow = true;
     float eye = -1.f;
     std::vector<std::pair<int, int>> picks;
     u32 world_form = 0x3C;
@@ -1436,6 +1476,8 @@ int main(int argc, char **argv) {
         else if (a == "--grass-match-density") vw.opt.grass_match = true;
         else if (a == "--grass-spacing") vw.opt.grass_spacing = (float)atof(next());
         else if (a == "--grass-radius") vw.opt.grass_radius = (float)atof(next());
+        else if (a == "--no-snow") snow = false; // T-SNOW: <data>/snow.osk
+        else if (a == "--snow-mode") vw.snow_mode = atoi(next());
         else if (a == "--no-blend") vw.opt.blend = false;
         else if (a == "--stats") vw.opt.stats = true;
         else if (a == "--talpha-stats") vw.opt.talpha = true;  // T-ALPHA pixel counters (see flush_alpha_test)
@@ -1474,6 +1516,20 @@ int main(int argc, char **argv) {
     if (ho) vw.paks.paks.push_back(&overlay);
     if (ht) vw.paks.paks.push_back(&textures);
     if (!hw) { std::fprintf(stderr, "no world pak\n"); return 1; }
+    PakView snow_pak;
+    if (snow && snow_pak.open(data + "/snow.osk")) {
+        u32 sz = 0;
+        auto *h = (const OskSnowHeader *)snow_pak.get(osk_path_key(OSK_SNOW_KEY_PATH), &sz);
+        if (h && sz >= sizeof *h && h->magic == OSK_SNOW_MAGIC && h->version == OSK_SNOW_VERSION &&
+            h->param_offset + (u64)h->param_count * sizeof(OskSnowParam) <= sz &&
+            h->stat_offset + (u64)h->stat_count * sizeof(OskSnowStat) <= sz) {
+            auto *sp = (const OskSnowParam *)((const u8 *)h + h->param_offset);
+            auto *ss = (const OskSnowStat *)((const u8 *)h + h->stat_offset);
+            for (u32 i = 0; i < h->stat_count; i++)
+                if (ss[i].param < h->param_count) vw.snow_table[ss[i].base_form_id] = &sp[ss[i].param];
+        }
+        std::printf("snow: %zu STATs\n", vw.snow_table.size());
+    }
     if (measure) return measure_tiling(vw, world_form, mt_x, mt_y, out);
     if (!atsolid_in.empty()) {
         PakView ap;
@@ -1612,7 +1668,10 @@ int main(int argc, char **argv) {
                 auto *m = (const OskMeshHeader *)vw.paks.get(mk[ref.mesh_index]);
                 if (!m || m->magic != OSK_MESH_MAGIC) { vw.missing_mesh++; continue; }
                 vw.cur_mesh_key = mk[ref.mesh_index]; vw.cur_form = ref.form_id;
+                auto sit = vw.snow_table.find(ref.base_form_id);
+                vw.cur_snow = sit != vw.snow_table.end() ? sit->second : nullptr;
                 vw.draw_mesh(r, cam, m, ref.world);
+                vw.cur_snow = nullptr;
                 refs++;
             }
         }

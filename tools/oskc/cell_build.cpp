@@ -152,9 +152,9 @@ bool decode_ref(const esm::LoadOrder &lo, const Record &r, const RecordData &d, 
         std::memcpy(ro.light.pos, ro.r.pos, 12);
         f32 rad = (f32)b.light_radius;
         f32 xrds;
-        // XRDS overrides the radius. Negative values occur in Skyrim.esm (e.g. -42.4 on DefaultTorch01NS_Fast
-        // refs); their meaning is unknown, they are ignored (base radius kept) and counted by callers.
-        if (d.get(tag("XRDS"), xrds) && xrds > 0) rad = xrds;
+        // XRDS is an offset on the base radius: a quarter of Skyrim.esm's 10,810 are negative and base + XRDS is never
+        // below 49, while read as the radius itself the fire pit of the Riverwood inn got 9.7 units (base 512).
+        if (d.get(tag("XRDS"), xrds)) rad = std::fmax(rad + xrds, 0.f);
         ro.light.radius = rad;
         ro.light.color[0] = b.light_color[0];
         ro.light.color[1] = b.light_color[1];
@@ -180,6 +180,7 @@ bool decode_ref(const esm::LoadOrder &lo, const Record &r, const RecordData &d, 
             x.end_distance_cap = rdf(s->data + 8);
             x.shadow_depth_bias = rdf(s->data + 12);
         }
+        ro.light.fade = x.fade;
     }
     if (const auto *s = d.find(tag("XTEL")); s && s->size >= 28) {
         ro.has_tel = true;

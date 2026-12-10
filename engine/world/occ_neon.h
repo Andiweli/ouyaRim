@@ -45,6 +45,10 @@ void osk_occ_neon_finish(void);
 /* 1 = hidden behind occluders, 0 = possibly visible. Object-space OBB under world (NULL = world-space AABB). */
 int osk_occ_neon_test_obb(const f32 *world, const f32 mn[3], const f32 mx[3]);
 
+/* The same test with the screen rectangle grown by `pad` buffer pixels. 0 = possibly visible, 1 = hidden and wholly on
+ * screen, 2 = hidden as far as the screen shows (the rectangle reaches past its edge). */
+int osk_occ_neon_test_obb_pad(const f32 *world, const f32 mn[3], const f32 mx[3], f32 pad);
+
 /* Convenience wrapper for world-space AABB (e.g. actors). */
 int osk_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]);
 

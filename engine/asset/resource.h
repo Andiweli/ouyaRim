@@ -97,6 +97,7 @@ typedef struct OskResConfig {
     f32 visible_boost;           /* issue + stream order weight of reads that make an on-screen object drawable (touched in
                                     the last update), vs 1 for prefetch and 0.25 for texture upgrades (default 64; 1 = off) */
     u32 max_upgrades_in_flight;  /* texture upgrade reads outstanding at once (default 4; 0 = no cap) */
+    u32 max_upgrades_idle;       /* the same limit while no read that makes something drawable is pending or in flight */
     u32 shared_mesh_texture;     /* T-WORLD: 1 (default) = mesh and texture share budget[MESH] + budget[TEXTURE]; a type
                                     may exceed its own by up to 1/4 of the other's (both live in the same renderer pools) */
 } OskResConfig;
@@ -152,6 +153,10 @@ typedef struct OskResStats {
     u32 at_solid_meshes;         /* total mesh payloads patched */
     u32 at_solid_materials;      /* total materials turned opaque */
     u32 at_solid_stale;          /* total entries rejected: the mounted mesh entry differs (rebuild the sidecar) */
+    /* T-ACTORLOD actorlod.osk (totals) */
+    u32 actor_lod_meshes;        /* skinned meshes that got reduced-detail levels */
+    u32 actor_lod_bytes;         /* bytes added to their allocations */
+    u32 actor_lod_rejected;      /* entries ignored: stale, malformed or unreadable (full detail, as without the file) */
 } OskResStats;
 
 /* T-P5 request timeline of a mesh/terrain/texture slot (pop-in attribution). Times are the low 32 bits of
@@ -187,6 +192,8 @@ void osk_res_release(OskResHandle h);
 OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 priority);
 /* Marks the resource as wanted this frame with `priority` (max over the frame is kept). */
 void osk_res_touch(OskResHandle h, f32 priority);
+/* The same for something not on screen (hidden behind walls): keeps it loaded, never counts as waited for. */
+void osk_res_touch_ahead(OskResHandle h, f32 priority);
 
 /* 0 unless RESIDENT. */
 OskGpuMesh osk_res_mesh_gpu(OskResMesh h);
@@ -207,6 +214,10 @@ u32 osk_res_load_tails(void);
 /* T-ALPHA: (re)loads the atsolid.osk sidecar from the mounted paks (osk_res_init does this once): listed materials get the
  * OSK_MAT_AT_SOLID hint when their mesh payload arrives. Returns meshes loaded. */
 u32 osk_res_load_atsolid(void);
+/* T-ACTORLOD (osk/actorlod.h): the mounted sidecar pak whose levels are attached to the skinned meshes loaded from now on
+ * (a second async read per mesh, part of its GPU allocation); NULL = none, the default. The pak must stay mounted. */
+struct OskPak;
+void osk_res_set_actor_lod_pak(const struct OskPak *pak);
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);

@@ -9,12 +9,13 @@
 #define OSK_THREAD_MAX 16
 #define OSK_THREAD_DEFAULT_STACK (64u * 1024u)
 
-/* Core affinity masks. Core 3 is reserved by the Vita OS. */
+/* Core affinity masks. Core 3 belongs to the Vita OS: usable only when osk_core3_probe() says so. */
 #define OSK_CORE_ANY 0u
 #define OSK_CORE_0 1u
 #define OSK_CORE_1 2u
 #define OSK_CORE_2 4u
 #define OSK_CORE_ALL 7u
+#define OSK_CORE_3 8u /* osk_thread_create only, after a successful osk_core3_probe() */
 
 /* Priority is relative to the default user priority; negative = more urgent. Range -32..31.
  * Ignored on host. */
@@ -36,6 +37,11 @@ int osk_thread_current_core(void); /* -1 if unknown */
 /* T-CPU60: affinity of the calling thread. Returns the previous OSK_CORE_* mask (OSK_CORE_ANY = no restriction),
  * or -1 when not supported / failed (host: no-op, -1). */
 int osk_thread_set_current_cores(u32 core_mask);
+
+/* T-CORE3: is the Vita's 4th core open to games (it is when the user has a kernel plugin that removes the affinity check)?
+ * Starts a short test thread there: 1 = it ran on core 3 and kept up, 0 = refused / elsewhere / too slow / not a Vita.
+ * Blocks for about 20 ms the first time; the answer is kept. `why` (may be NULL) gets one line for the log. */
+int osk_core3_probe(char *why, u32 cap);
 
 typedef struct OskMutex { u64 opaque[8]; } OskMutex; /* not recursive */
 void osk_mutex_init(OskMutex *m);

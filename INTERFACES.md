@@ -1863,3 +1863,42 @@ named new field/flag rather than changing existing layouts.
     existing map, eight wall seconds each). Final personal-use data: `~/OpenSK-Vita-data-menus3/menus.osk` (3,678,720 bytes).
     All menus_demo modes write run_done.txt after 32 s following initialization and honor autoexit.txt;
     vita_auto.sh accepts this self-ending trigger with --no-routes --no-matrix.
+
+## Frame pacing and drawing thread (2026-12-10)
+- **Render thread (T-RT, default on; `render_thread.txt` "0" = off).** `osk_gfx_rt_kick(view, list)` draws the list on core 1
+  while the game builds the next frame. The list lives in frame memory (valid for one more `osk_frame_next`). Anything a draw
+  item points to (`world`, `bones`, `lod_cut`, `particles`) must stay unchanged until the *next* kick: use `osk_frame_alloc`,
+  or a pool with two halves, or call `osk_render_sync()` (core/frame.h) before rewriting it. Check: `gfx_par_prep.txt` 2 must log 0 mismatches.
+- **`flips_missed`** (OskGfxExtraStats, route CSV): vblanks that showed an old frame. The measure for 60 fps.
+- **`gov_auto.txt` "N LATE"** (default off): the governor's budget follows the display timing, up to N model ms (1 = 36);
+  a frame arriving more than LATE ms after the vblank cuts detail. CSV: `flip_late_us`, `gov_budget_ms`.
+
+## Projected snow (T-SNOW, 2026-12-10; additive)
+- **Contract `shared/include/osk/snow.h`** (OSKN v1, optional `snow.osk`, one entry `env/snow.bin`): ramps (angle + material) and
+  STATs sorted by form id. Built by `osk-snow --data <Skyrim/Data> --out snow.osk`. Form ids only, so a pak rebuild does not stale it.
+- **World:** `osk_world_snow_set / _count / _lookup / _ramps` (world_snow.c). `OskDrawItem` gains `u8 snow` in padding (0 = none,
+  else ramp index + 1); every producer must zero it.
+- **Renderer:** `osk_gfx_set_snow(ramps, count)` (NULL = off; the Vita main calls it after `osk_app_init`). A draw with `snow` uses its
+  program's twin (`gfx_program_snow`): row 8 of `uDraw` is then `OSK_D_SNOW`, not the eye, so snow twins have no specular. The
+  point-light twins read `uSnow` instead. A program without a twin (glow, blended, effect, foliage) draws without snow.
+- **Switches:** `snow.txt` "0" = off (pak folder, then ux0:data/opensk); HOST `OSK_SNOW`, `OSK_SNOW_PAK`; osk-view `--no-snow`; matrix `snow_off`.
+- Tests: `test_world_snow`.
+
+## Reduced-detail levels of skinned meshes (T-ACTORLOD, 2026-12-10; additive, default off)
+- **Contract `shared/include/osk/actorlod.h`** (OSAL v1, asset type 18, optional pak `actorlod.osk`): one entry per skinned mesh, key
+  `osk_actorlod_key(mesh key)`. An entry = `OskActorLodHeader` (48 B), `OskMeshLodTable`, `ranges[level][submesh]`, u16 indices into
+  the mesh's own vertices. Range `index_first` bit 31 (`OSK_ACTORLOD_BASE`) = in the mesh's own index array. An empty range draws
+  nothing (mouth interior, or a piece drawn by an earlier submesh with the same material and palette), so all submeshes of a mesh
+  must be drawn at the same level. Staleness is judged by mesh size + content fingerprint: a pak relayout does not stale it.
+- **Builder:** `osk-actorlod --out actorlod.osk [--error L1,L2] [--report csv] pak...` (skinned-mesh paks in mount order: actors,
+  actors_npc, actors_npc_fix, actors_chars4, player_skin; ~3 s). Rebuild it after any of them changes; stale entries are ignored.
+- **Residency:** `osk_res_set_actor_lod_pak(pak)` (NULL = off). A mesh with an entry gets a larger allocation and a second async read
+  behind the first; `osk_actorlod_attach` checks it, rebases its ranges and sets the runtime-only header flag
+  `OSK_MESH_F_ACTORLOD` (reserved[1] = table offset; `osk_synth_kind` ignores it). Any failure = full detail. Stats
+  `OskResStats.actor_lod_meshes / _bytes / _rejected`. The bytes count against the mesh budget.
+- **Renderer:** `osk_meshlod_table` returns the attached table for a skinned mesh; `osk_gfx_set_actor_lod(px)` sets the threshold (0 =
+  off). Selection = `osk_meshlod_select` without history (actor matrices are new every frame), in the parallel prep; the governor's
+  LOD multiplier does not apply. A draw at level >= 1 takes the GPU-skinned program even with cpu_skin on.
+- **Switches:** `actor_lod.txt` (pak folder, then ux0:data/opensk) = threshold in px, 0 / no file = off: nothing is mounted and no
+  allocation grows. HOST `OSK_ACTOR_LOD`, `OSK_ACTOR_LOD_PAK`. gpu_matrix `actor_lod_off`, `actor_lod_3`.
+- Tests: `test_asset_actorlod`.

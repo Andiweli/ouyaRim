@@ -21,8 +21,9 @@ static int cmp_pair(const void *a, const void *b) { /* (ref type, ref) */
     if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
     return x[1] < y[1] ? -1 : x[1] > y[1];
 }
-/* HasRefType index: (ref type, ref) pairs of every location's LCSR list, sorted on first use. */
-static void lcrt_ensure(OskQuestSys *qs) {
+/* HasRefType index: (ref type, ref) pairs of every location's LCSR list, sorted. Built while the game loads
+ * (osk_quest_sys_create): the sort of ~all location refs took one frame when the first HasRefType search ran. */
+void osk_q2_lcrt_build(OskQuestSys *qs) {
     if (qs->lcrt_built || !qs->nlcrt || !qs->t.lctn) return;
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.lctn;
     const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
@@ -332,7 +333,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_HAS_REF_TYPE: case OSK_CF_LOCATION_HAS_REF_TYPE: {
         int has = 0;
         if (c->func == OSK_CF_HAS_REF_TYPE && qs->nlcrt) { /* sorted (type, ref) index: binary search */
-            lcrt_ensure(qs);
+            osk_q2_lcrt_build(qs);
             u32 k = lcrt_lower(qs, p1, subj);
             has = k < qs->nlcrt && qs->lcrt[2 * k] == p1 && qs->lcrt[2 * k + 1] == subj;
             *v = (f32)has;
@@ -793,7 +794,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     const int allow_dead = (mine->flags & 0x10) != 0, allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
     u32 rt_first = 0, rt_n = 0; /* reftype: index range of the type (static data: a suspended scan keeps only cursor) */
     if (sc->reftype) {
-        lcrt_ensure(qs);
+        osk_q2_lcrt_build(qs);
         rt_first = lcrt_lower(qs, sc->reftype, 0);
         rt_n = (sc->reftype == 0xFFFFFFFFu ? qs->nlcrt : lcrt_lower(qs, sc->reftype + 1, 0)) - rt_first;
     }

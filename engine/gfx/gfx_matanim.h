@@ -169,6 +169,7 @@ static inline void osk_matanim_patch(f32 (*blk)[4], const OskMaterial *m, const 
         if (mult < 0.0f) mult = 0.0f;
         for (int c = 0; c < 3; c++)
             blk[OSK_M_EMIT][c] = (effect || (m->flags & OSK_MAT_GLOW)) ? s->emissive[c] * mult : 0.0f;
+        if (effect && (m->flags & OSK_MAT_PALETTE_COLOR)) blk[OSK_M_PARAMS][3] = mult > 1e-3f ? mult : 1e-3f; /* effect_pal*_f */
     }
     if (t & OSK_MATANIM_T(ALPHA)) blk[OSK_M_EMIT][3] = s->alpha > 0.0f ? s->alpha : 0.0f;
     if (effect && (m->flags & OSK_MAT_EFFECT_FALLOFF) &&
