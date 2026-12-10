@@ -84,6 +84,10 @@ void osk_save_put(OskSaveWriter *w, u32 fourcc, u32 version, const void *data, u
     osk_save_end(w, size);
 }
 
+const char *osk_save_name(const OskSaveHeader *h) { return memchr(h->label, 0, 32) ? h->label + 32 : ""; }
+u32 osk_save_level(const OskSaveHeader *h) { return h->flags >> 8 & 255u; }
+u32 osk_save_race(const OskSaveHeader *h) { return h->flags >> 16 & 255u ? 0x13740u + (h->flags >> 16 & 255u) - 1u : 0; }
+
 u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *m) {
     if (w->overflow || w->open_at) return 0;
     OskSaveHeader h;
@@ -104,7 +108,10 @@ u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *m) {
         h.game_hour = m->game_hour;
         h.game_day = m->game_day;
         h.save_index = m->save_index;
-        if (m->label) snprintf(h.label, sizeof h.label, "%s", m->label);
+        if (m->label) snprintf(h.label, 32, "%s", m->label);
+        if (m->name) snprintf(h.label + 32, sizeof h.label - 32, "%s", m->name);
+        h.flags |= (m->level & 255u) << 8;
+        if (m->race >= 0x13740u && m->race < 0x13740u + 255u) h.flags |= (m->race - 0x13740u + 1u) << 16;
     }
     h.header_crc = 0;
     h.header_crc = osk_crc32(0, &h, sizeof h);

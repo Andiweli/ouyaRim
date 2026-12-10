@@ -108,6 +108,7 @@ typedef struct OskHitResult {
 
 /* Applies the hit to `target`: block, then armour; health and stamina are reduced. Stagger: power attacks that are
  * not blocked, or any hit removing >= 25% of base health [ASSUMED]. */
+extern f32 osk_difficulty_dealt, osk_difficulty_taken; /* the difficulty setting: damage the player deals / takes */
 OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskActorValues *target, const OskCombatGmst *g);
 
 /* ------------------------------------------------------------------ hit detection */

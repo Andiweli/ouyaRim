@@ -163,6 +163,14 @@ f32 osk_quest_global(const OskQuestSys *qs, u32 glob);
 void osk_quest_set_global(OskQuestSys *qs, u32 glob, f32 v);
 const char *osk_quest_name(const OskQuestSys *qs, u32 quest);   /* FULL or editor id, "" */
 const char *osk_quest_edid(const OskQuestSys *qs, u32 quest);
+/* Journal: DNAM quest type (0 none, 1 main, 2 mages, 3 thieves, 4 dark brotherhood, 5 companions, 6 misc, 7 daedric,
+ * 8 side, 9 civil war, 10/11 add-ons), the entry of the last stage reached (offset into 'STRL', 0 none), the player's
+ * "active" mark (saved) and a text with its <Alias=...> filled in. */
+u32 osk_quest_type(const OskQuestSys *qs, u32 quest);
+u32 osk_quest_journal_entry(const OskQuestSys *qs, u32 quest);
+int osk_quest_active(const OskQuestSys *qs, u32 quest);
+void osk_quest_set_active(OskQuestSys *qs, u32 quest, int on);
+void osk_quest_fill_text(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap);
 /* Active objective text for the HUD (most recently displayed objective that is still open), with <Alias=X>
  * tokens substituted. Returns 0 when none. */
 int osk_quest_active_objective(const OskQuestSys *qs, char *buf, u32 cap, u32 *quest_out);

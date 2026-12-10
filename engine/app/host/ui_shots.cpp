@@ -1,0 +1,103 @@
+// osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
+// Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>".
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "oskview/png_io.h"
+#include "oskview/swf_raster.h"
+extern "C" {
+#include "app/host/ui_shots.h"
+#include "ui/ui_swf.h"
+}
+
+namespace {
+std::vector<osk::SwfRgba> g_img(1);
+std::vector<float> g_fb;
+struct Step { float wait; u32 press; std::string shot, open; };
+std::vector<Step> g_step;
+size_t g_at;
+float g_t;
+
+int up(const SwfImage *im) {
+    g_img.emplace_back();
+    g_img.back().load(*im);
+    return (int)g_img.size() - 1;
+}
+void drop(int i) { g_img[(size_t)i] = osk::SwfRgba(); }
+void poly(int img, const SwfQuad *q) { osk::swf_raster(g_fb, *q, img > 0 ? &g_img[(size_t)img].im : nullptr); }
+
+u32 buttons(const std::string &s) {
+    static const struct { const char *n; u32 b; } k[] = {{"up", OSK_BTN_UP}, {"down", OSK_BTN_DOWN}, {"left", OSK_BTN_LEFT}, {"right", OSK_BTN_RIGHT},
+        {"cross", OSK_BTN_CROSS}, {"circle", OSK_BTN_CIRCLE}, {"square", OSK_BTN_SQUARE}, {"triangle", OSK_BTN_TRIANGLE},
+        {"start", OSK_BTN_START}, {"select", OSK_BTN_SELECT}, {"l", OSK_BTN_L}, {"r", OSK_BTN_R}};
+    u32 b = 0;
+    std::istringstream ss(s);
+    for (std::string w; std::getline(ss, w, '+');)
+        for (auto &e : k)
+            if (w == e.n) b |= e.b;
+    return b;
+}
+}  // namespace
+
+extern "C" int ui_shots_init(const char *script, const char *root) {
+    std::ifstream f(script);
+    if (!f) return -1;
+    for (std::string line; std::getline(f, line);) {
+        std::istringstream ls(line);
+        Step st{0, 0, "", ""};
+        std::string a, b;
+        if (!(ls >> a) || a[0] == '#') continue;
+        if (a == "open") ls >> st.open;
+        else {
+            st.wait = (float)atof(a.c_str());
+            ls >> b >> st.shot;
+            st.press = buttons(b);
+        }
+        g_step.push_back(st);
+    }
+    static const OskUiSwfHost host = {up, drop, poly, nullptr};
+    osk_ui_init();
+    osk_ui_swf_init(root, &host);
+    osk_ui_records_load();
+    if (getenv("OSK_SAVES")) osk_save_io_init(getenv("OSK_SAVES"), 4u << 20), osk_save_io_scan();
+    return 0;
+}
+
+extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
+    if (g_at >= g_step.size()) return 0;
+    OskSaveIoResult r;
+    if (getenv("OSK_SAVES")) osk_save_io_poll(&r);
+    OskInput in;
+    memset(&in, 0, sizeof in);
+    Step &st = g_step[g_at];
+    if (!st.open.empty()) {
+        osk_ui_open((OskUiScreen)atoi(st.open.c_str()));
+        g_at++;
+        return 1;
+    }
+    if ((g_t += dt) >= st.wait) {
+        in.pressed = in.buttons = st.press;
+    }
+    OskUiEvent ev = osk_ui_update(&in, ctx, dt);
+    if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
+    osk_ui_swf_tick();
+    if (g_t >= st.wait) {
+        if (!st.shot.empty()) {
+            g_fb.assign(960 * 544 * 3, 0);
+            for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
+            const int shown = osk_ui_swf_draw();
+            std::vector<unsigned char> out(g_fb.size());
+            for (size_t i = 0; i < out.size(); i++) out[i] = (unsigned char)std::min(255.f, g_fb[i] * 255.f + 0.5f);
+            osk::png_write(st.shot.c_str(), 960, 544, out.data());
+            printf("menus: %s (%s, screen %d)\n", st.shot.c_str(), shown ? "movie" : "built-in", (int)osk_ui_screen());
+        }
+        g_t = 0;
+        g_at++;
+    }
+    return 1;
+}

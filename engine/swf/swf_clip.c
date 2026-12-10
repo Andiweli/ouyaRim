@@ -374,6 +374,7 @@ Clip *swfi_place(P *p, Clip *parent, u32 ch, s32 depth, Str *name, const u32 *pl
                 c->inst = 1;
             }
         }
+    if (place && place[19]) push_job(p, 0, c, 2, PAK(p, place[19]), place[20]);
     if (c->inst && !immediate) push_job(p, 0, c, 0, NULL, 0);
     push_job(p, 1, c, 1, NULL, 0);
     if (ch) {
@@ -540,9 +541,13 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
             o.img = (s32)q[0];
             o.u0 = wf(q[5]), o.v0 = wf(q[6]), o.u1 = wf(q[7]), o.v1 = wf(q[8]);
             float col[4];
-            for (int k = 0; k < 4; k++) col[k] = (float)((q[9] >> (k * 8)) & 255u) / 255.f * mul[k] + (k < 3 ? add[k] : 0.f);
-            if (add[3] != 0) col[3] += add[3];
+            for (int k = 0; k < 4; k++) col[k] = (float)((q[9] >> (k * 8)) & 255u) / 255.f * mul[k] + (k == 3 || o.img < 0 ? add[k] : 0.f);
             o.rgba = pack_rgba(col);
+            o.add = 0;
+            if (o.img >= 0 && add[0] + add[1] + add[2] > 0.002f) {
+                float ac[4] = {add[0], add[1], add[2], 0};
+                o.add = pack_rgba(ac);
+            }
             o.axis = fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f;
             if (o.axis) {
                 if (o.x[1] < o.x[0]) { /* mirrored */
@@ -763,8 +768,8 @@ static Val callback(P *p, const char *cb, Val first, int argc, const Val *argv) 
     Prop *pr = swfi_own(p->callbacks, swfi_cstr(p, cb));
     Arr *a = pr ? as_arr(pr->v) : NULL;
     if (!a || a->n < 2 || !is_func(a->v[1])) return V_undef();
-    Val av[16];
-    if (argc > 15) argc = 15;
+    static Val av[512]; /* one delivery at a time: swfi_call has copied them before any script runs */
+    if (argc > 511) argc = 511;
     av[0] = first;
     for (int i = 0; i < argc; i++) av[i + 1] = argv[i];
     p->ops = 0;

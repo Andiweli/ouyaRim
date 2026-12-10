@@ -416,6 +416,7 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
             v = v < 0 ? 0 : v > 1 ? 1 : v;
             col |= (u32)(v * 255.f + 0.5f) << (j * 8);
         }
+        q.add = 0;
         q.rgba = col | (u32)(a * 255.f + 0.5f) << 24;
         p->quads++;
         emit(user, &q);

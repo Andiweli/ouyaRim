@@ -1034,6 +1034,39 @@ int osk_quest_stage_done(const OskQuestSys *qs, u32 quest, u32 stage) {
     return 0;
 }
 
+u32 osk_quest_type(const OskQuestSys *qs, u32 quest) {
+    const OskRecQust *q = qrow(qs, quest, NULL);
+    return q ? q->type : 0;
+}
+u32 osk_quest_journal_entry(const OskQuestSys *qs, u32 quest) {
+    const OskRecQust *q = qrow(qs, quest, NULL);
+    if (!q) return 0;
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
+    const OskRecQuestLog *lg = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4);
+    u32 text = 0;
+    for (u32 k = 0; k < q->stages.count; k++) {
+        u32 bit = q->stages.first + k;
+        if (!((qs->stage_done[bit >> 3] >> (bit & 7)) & 1)) continue;
+        for (u32 i = 0; i < sg[k].log_count && sg[k].log_first + i < q->logs.count; i++)
+            if (lg[sg[k].log_first + i].text) {
+                text = lg[sg[k].log_first + i].text;
+                break;
+            }
+    }
+    return text;
+}
+int osk_quest_active(const OskQuestSys *qs, u32 quest) {
+    int qi = osk_q_index(qs, quest);
+    return qi >= 0 && (qs->qstate[qi].flags & QS_ACTIVE);
+}
+void osk_quest_set_active(OskQuestSys *qs, u32 quest, int on) {
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0) return;
+    if (on) qs->qstate[qi].flags |= QS_ACTIVE;
+    else qs->qstate[qi].flags &= (u16)~QS_ACTIVE;
+}
+void osk_quest_fill_text(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap) { osk_q_subst_aliases(qs, quest, in, out, cap); }
+
 int osk_quest_is_running(const OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
     return qi >= 0 && (qs->qstate[qi].flags & QS_RUNNING);

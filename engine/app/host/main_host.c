@@ -29,6 +29,7 @@
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
+#include "app/host/ui_shots.h"
 #include "app/app.h"
 #include "app/route.h"
 #include "app/quality.h"
@@ -591,6 +592,7 @@ int main(int argc, char **argv) {
     u32 probe_interior = 0;
     const char *save_path = NULL, *load_path = NULL, *save_test_dir = NULL;
     int autoloot = 0;
+    const char *menus = NULL; /* --menus SCRIPT: pictures of the menus (ui_shots.cpp), then quit */
     int new_game = 0; /* T-NEWGAME: --new-game = MQ101 intro from stage 0 (player input: none) */
     f32 race_accept_s = 5.f; /* --race-accept S: accept the placeholder race menu after S seconds */
     for (int i = 1; i < argc; i++) {
@@ -621,6 +623,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_path = argv[++i];
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--save-test") && i + 1 < argc) save_test_dir = argv[++i];
+        else if (!strcmp(argv[i], "--menus") && i + 1 < argc) menus = argv[++i], still = 1;
         else if (!strcmp(argv[i], "--autoloot")) { autoloot = 1; still = 1; }
         else if (!strcmp(argv[i], "--new-game")) { new_game = 1; still = 1; }
         else if (!strcmp(argv[i], "--race-accept") && i + 1 < argc) race_accept_s = (f32)atof(argv[++i]);
@@ -720,6 +723,7 @@ int main(int argc, char **argv) {
     if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
         fprintf(stderr, "travel destination not found\n");
     if (autoloot) osk_app_items_autoloot(1);
+    if (menus && ui_shots_init(menus, data) != 0) { fprintf(stderr, "cannot open %s\n", menus); return 1; }
     if (new_game) osk_app_new_game(1);
     f32 race_open_t = 0.f;
     int sim_rm_open = 0;
@@ -829,6 +833,21 @@ int main(int argc, char **argv) {
             if (f + 1 == frames)
                 printf("ground audit: %u actor checks, sunk %u (max %.1f), floating %u (max %.1f)\n", gc, gs, (double)gsm, gf,
                        (double)gfm);
+        }
+        if (menus && f > 150) { /* the game has settled */
+            OskUiContext c;
+            memset(&c, 0, sizeof c);
+            memcpy(c.player_pos, F->player_pos, sizeof c.player_pos);
+            c.world_form = F->interior ? 0x3C : F->location_form;
+            c.hour = F->hour;
+            c.day = F->day;
+            c.quests = osk_quest_app_sys();
+            c.skills = osk_app_player_skills();
+            const OskAppCombatInfo *ci = osk_app_combat_info();
+            memcpy(c.av, ci->av, sizeof c.av);
+            memcpy(c.av_max, ci->av_max, sizeof c.av_max);
+            osk_app_pause(1);
+            if (!ui_shots_frame(&c, dt)) break;
         }
         OskAppLootRequest lr;
         if (osk_app_take_loot_request(&lr)) sim_loot(&lr);

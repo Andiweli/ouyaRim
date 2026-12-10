@@ -68,7 +68,8 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
         return 0;
     t->pak = pak;
     t->entry = e;
-    int is_pool = t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'P') || t->hdr.rec_type == OSK_FOURCC('A', 'S', 'T', 'R');
+    int is_pool = t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'P') || t->hdr.rec_type == OSK_FOURCC('A', 'S', 'T', 'R') ||
+                  t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'L'); /* string pools have no key column */
     if (e->size <= OSK_REC_RESIDENT_FULL_KB * 1024u) {
         t->res = res_acquire(pak, e, 0, e->size);
         t->res_off = 0;
@@ -85,8 +86,7 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
         t->hdr.keys_offset + t->hdr.count * 4u <= e->size && (t->hdr.keys_offset & 3u) == 0) {
         t->keys = (u32 *)(uintptr_t)(t->res + t->hdr.keys_offset); /* key column inside the resident copy */
         t->keys_shared = 1;
-    } else if (t->hdr.key_kind != 0xFFFF && t->hdr.rec_type != OSK_FOURCC('S', 'T', 'R', 'P') &&
-        t->hdr.rec_type != OSK_FOURCC('A', 'S', 'T', 'R') && t->hdr.count) { /* string pools have no key column */
+    } else if (t->hdr.key_kind != 0xFFFF && !is_pool && t->hdr.count) {
         u32 n = t->hdr.count * 4u;
         if (t->hdr.keys_offset + n > e->size || !(t->keys = (u32 *)malloc(n)) ||
             osk_pak_read_sync(pak, e, t->hdr.keys_offset, t->keys, n) != (s64)n) {

@@ -139,6 +139,8 @@ f32 osk_combat_block_fraction(f32 skill, int shield, int power_hit, const OskCom
     return f;
 }
 
+f32 osk_difficulty_dealt = 1.f, osk_difficulty_taken = 1.f;
+
 OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskActorValues *t, const OskCombatGmst *g) {
     OskHitResult r;
     memset(&r, 0, sizeof r);

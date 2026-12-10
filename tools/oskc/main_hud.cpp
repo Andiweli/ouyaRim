@@ -17,9 +17,11 @@
 #include <string>
 #include <vector>
 
+#include "bc_codec.h"
 #include "bsa.h"
 #include "oskview/png_io.h"
 #include "swf.h"
+#include "texture.h"
 
 #include <osk/hud.h>
 

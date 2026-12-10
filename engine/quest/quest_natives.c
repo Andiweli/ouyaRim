@@ -1,5 +1,6 @@
 /* Papyrus natives backed by the quest runtime (CENSUS.md priority 1 + presentation no-ops). Owner: Q1.
  * Receivers: quests are (quest form, 0); aliases are (quest form, alias id + 1); everything else is a form id. */
+#include "game/stats.h"
 #include "quest/quest_internal.h"
 
 #include <math.h>
@@ -1236,6 +1237,12 @@ void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits) {
     u32 *v = qs && word ? osk_q_kv(qs, KV_WORD, word, 0, 1) : NULL;
     if (v) *v |= bits;
 }
+static int g_inc_stat(OskScriptCall *c, void *u) {
+    (void)u;
+    osk_stat_add(av_name_arg(c), ai(c, 1, 1));
+    return done(c);
+}
+static int g_query_stat(OskScriptCall *c, void *u) { (void)u; return ret_i(c, osk_stat_get(av_name_arg(c))); }
 static int g_teach_word(OskScriptCall *c, void *u) { osk_quest_set_word_state(QS(u), aform(c, 0), OSK_QWORD_LEARNED); return done(c); }
 static int g_unlock_word(OskScriptCall *c, void *u) {
     osk_quest_set_word_state(QS(u), aform(c, 0), OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED);
@@ -1380,6 +1387,7 @@ static const NativeDef kNatives[] = {
     {"Quest", "GetPriority", q_priority}, {"Quest", "UpdateCurrentInstanceGlobal", q_update_instance_global},
     {"Quest", "ModObjectiveGlobal", q_mod_objective_global},
     /* T-QUEST5 */
+    {"Game", "IncrementStat", g_inc_stat}, {"Game", "QueryStat", g_query_stat},
     {"Game", "TeachWord", g_teach_word}, {"Game", "UnlockWord", g_unlock_word}, {"Game", "IsWordUnlocked", g_is_word_unlocked},
     {"Actor", "GetBribeAmount", a_bribe_amount}, {"Actor", "SetBribed", a_set_bribed}, {"Actor", "IsBribed", a_is_bribed},
     {"Actor", "SetIntimidated", a_set_intimidated}, {"Actor", "IsIntimidated", a_is_intimidated},

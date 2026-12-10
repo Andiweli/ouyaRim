@@ -1,0 +1,231 @@
+/* See ui_swf.h. One movie at a time. It loads in slices while the blurred world is already on screen, its pictures go to
+ * the GPU once and only the tables and scripts stay in memory. */
+#include "ui/ui_swf.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/profile.h"
+#include "platform/file.h"
+#include "ui/ui_internal.h"
+#include "ui/ui_swf_int.h"
+
+#define SLICE (256u * 1024u)
+#define MAX_IMAGES 12
+
+SwfUi ui_swf;
+#define W ui_swf
+
+static const struct {
+    OskUiScreen screen;
+    const char *file;
+    const SwfMenu *menu;
+} k_menus[] = {
+    {OSK_UI_INVENTORY, "inventorymenu", &swf_menu_inventory},
+    {OSK_UI_TWEEN, "tweenmenu", &swf_menu_tween},
+    {OSK_UI_PAUSE, "quest_journal", &swf_menu_journal},
+};
+
+static struct {
+    char root[200];
+    OskUiSwfHost host;
+    int ready;
+    u8 missing[OSK_ARRAY_COUNT(k_menus)];
+    int cur; /* index into k_menus, -1 */
+    OskFile f;
+    int reading;
+    u8 *pak;
+    u32 size, at;
+    int img[MAX_IMAGES];
+    u32 nimg, first_glyph_unused;
+    u64 t0;
+    u32 worst_us, frames;
+    int key_up[12];
+    u32 nkey_up;
+} L = {.cur = -1};
+
+static int menu_of(OskUiScreen s) {
+    if (!L.ready) return -1;
+    for (int i = 0; i < (int)OSK_ARRAY_COUNT(k_menus); i++)
+        if (k_menus[i].screen == s && !L.missing[i]) return i;
+    return -1;
+}
+
+void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
+    L.host = *host;
+    snprintf(L.root, sizeof L.root, "%s", root ? root : "ux0:data/opensk/");
+    L.ready = 1;
+}
+
+static void close_movie(void) {
+    if (L.reading) osk_file_close(&L.f);
+    L.reading = 0;
+    if (W.p) {
+        SwfStats st = swf_stats(W.p);
+        OSK_LOGI("menu: %s closed: %u frames, slowest %.1f ms, heap %u KB, %u script errors", k_menus[L.cur].file, (unsigned)L.frames,
+                 (double)L.worst_us / 1000.0, (unsigned)st.heap_kb, (unsigned)st.errors);
+        swf_close(W.p);
+    }
+    for (u32 i = 0; i < L.nimg; i++) L.host.image_free(L.img[i]);
+    free(L.pak);
+    L.pak = NULL;
+    L.nimg = L.nkey_up = 0;
+    L.cur = -1;
+    memset(&W, 0, sizeof W);
+}
+
+static SwfVal request(void *user, SwfPlayer *p, const char *name, int argc, const SwfVal *argv) {
+    (void)user;
+    W.p = p;
+    if (!strcmp(name, "PlaySound")) {
+        if (argc > 1 && L.host.sound) L.host.sound(swf_tostr(p, argv[1]));
+        return swf_undef();
+    }
+    if (W.menu && W.menu->request) W.menu->request(name, argc > 0 ? argv[0] : swf_undef(), argc - 1, argv + 1);
+    return swf_undef();
+}
+
+static int start(int m) {
+    char path[300];
+    snprintf(path, sizeof path, "%s%s.oswf", L.root, k_menus[m].file);
+    if (osk_file_open(&L.f, path) != OSK_OK) {
+        snprintf(path, sizeof path, "ux0:data/opensk/%s.oswf", k_menus[m].file);
+        if (osk_file_open(&L.f, path) != OSK_OK) {
+            OSK_LOGI("menu: no %s.oswf, built-in menu", k_menus[m].file);
+            L.missing[m] = 1;
+            return -1;
+        }
+    }
+    L.cur = m;
+    L.reading = 1;
+    L.t0 = osk_time_us();
+    L.size = (u32)osk_file_size(&L.f);
+    L.at = L.frames = L.worst_us = 0;
+    L.pak = L.size >= 128 && L.size < (24u << 20) ? malloc(L.size) : NULL;
+    return 0;
+}
+
+/* 1 = playing, 0 = still loading, -1 = the file is no good */
+static int load(void) {
+    if (W.p) return 1;
+    if (!L.pak) return -1;
+    if (L.at < L.size) {
+        u32 n = L.size - L.at < SLICE ? L.size - L.at : SLICE;
+        if (osk_file_read_at(&L.f, L.at, L.pak + L.at, n) != (s64)n) return -1;
+        L.at += n;
+        if (L.at < L.size) return 0;
+        osk_file_close(&L.f);
+        L.reading = 0;
+        return 0; /* the pictures and the first frame get the next one */
+    }
+    const u32 *h = (const u32 *)(const void *)L.pak;
+    if (h[0] != 0x4657534Fu || h[19] != L.size || h[20] < 128 || h[20] > L.size || h[13] > MAX_IMAGES || h[14] + h[13] * 16u > h[20]) return -1;
+    u64 t1 = osk_time_us();
+    for (u32 i = 0; i < h[13]; i++) {
+        const u32 *e = (const u32 *)(const void *)(L.pak + h[14]) + i * 4;
+        const u32 bytes = e[0] * e[1] * (e[2] == 0 ? 4u : 1u);
+        if (e[3] > L.size || bytes > L.size - e[3]) return -1;
+        SwfImage im = {e[0], e[1], e[2], L.pak + e[3]};
+        int id = L.host.image(&im);
+        if (id <= 0) return -1;
+        L.img[L.nimg++] = id;
+    }
+    u8 *code = realloc(L.pak, h[20]);
+    if (code) L.pak = code;
+    u64 t2 = osk_time_us();
+    W.menu = k_menus[L.cur].menu;
+    W.p = swf_open(L.pak, L.size, request, NULL);
+    if (!W.p) return -1;
+    W.menu->open();
+    OSK_LOGI("menu: %s %u KB (%u KB kept): shown after %.0f ms (pictures %.1f, scripts %.1f)", k_menus[L.cur].file, (unsigned)(L.size >> 10),
+             (unsigned)(h[20] >> 10), (double)(osk_time_us() - L.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
+    return 1;
+}
+
+static const struct { u32 button; int key; } k_keys[] = {
+    {OSK_BTN_LEFT, 37}, {OSK_BTN_UP, 38}, {OSK_BTN_RIGHT, 39}, {OSK_BTN_DOWN, 40}, {OSK_BTN_CROSS, 13}, {OSK_BTN_CIRCLE, 9},
+    {OSK_BTN_SQUARE, 98}, {OSK_BTN_TRIANGLE, 99}, {OSK_BTN_L, 101}, {OSK_BTN_R, 104},
+};
+
+int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out) {
+    memset(out, 0, sizeof *out);
+    int m = menu_of(s);
+    if (m != L.cur && L.cur >= 0) close_movie();
+    if (m < 0 || (L.cur < 0 && start(m) != 0)) return 0;
+    W.ctx = c;
+    W.in = in;
+    int r = load();
+    if (r < 0) {
+        OSK_LOGW("menu: %s.oswf cannot be used, built-in menu", k_menus[m].file);
+        L.missing[m] = 1;
+        close_movie();
+        return 0;
+    }
+    if (r == 0) {
+        if (pressed & OSK_BTN_CIRCLE) out->done = 1, out->to = OSK_UI_NONE;
+        return 1;
+    }
+    u64 t0 = osk_time_us();
+    W.out = out;
+    for (u32 i = 0; i < L.nkey_up; i++) swf_key(W.p, L.key_up[i], 0);
+    L.nkey_up = 0;
+    if (!W.menu->buttons || !W.menu->buttons(pressed))
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_keys); i++)
+            if (pressed & k_keys[i].button) {
+                swf_key(W.p, k_keys[i].key, 1);
+                L.key_up[L.nkey_up++] = k_keys[i].key;
+            }
+    if (W.menu->tick) W.menu->tick(dt);
+    swf_advance(W.p, dt);
+    W.out = NULL;
+    u32 us = (u32)(osk_time_us() - t0);
+    if (++L.frames > 2 && us > L.worst_us) L.worst_us = us;
+    return 1;
+}
+
+void osk_ui_swf_tick(void) {
+    if (L.cur >= 0 && osk_ui_screen() != k_menus[L.cur].screen) close_movie();
+}
+
+static void emit(void *user, const SwfQuad *q) {
+    (void)user;
+    L.host.poly(q->img >= 0 && (u32)q->img < L.nimg ? L.img[q->img] : 0, q);
+}
+int osk_ui_swf_draw(void) {
+    if (L.cur < 0 || osk_ui_screen() != k_menus[L.cur].screen) return 0;
+    if (W.p) swf_draw(W.p, emit, NULL);
+    return 1;
+}
+u32 osk_ui_swf_item(void) { return W.p ? W.item : 0; }
+
+/* ---- helpers for the menus ---- */
+void swfm_call(const char *path, int argc, const SwfVal *argv) { swf_call(W.p, path, argc, argv); }
+SwfVal swfm_str(const char *s) { return swf_string(W.p, s); }
+void swfm_setn(SwfVal o, const char *k, double n) { swf_set(W.p, o, k, swf_num(n)); }
+void swfm_sets(SwfVal o, const char *k, const char *s) { swf_set(W.p, o, k, swf_string(W.p, s)); }
+void swfm_setb(SwfVal o, const char *k, int b) { swf_set(W.p, o, k, swf_bool(b)); }
+double swfm_getn(const char *path) { return swf_tonum(W.p, swf_path(W.p, path)); }
+void swfm_go(OskUiScreen to) {
+    if (!W.out) return;
+    W.out->done = 1;
+    W.out->to = to;
+}
+
+void swfm_date(char *out, size_t n, f32 hour, u32 day) { /* "Sundas, 12:02 PM, 17th of Last Seed, 4E 201" */
+    static const char *const wd[] = {"Sundas", "Morndas", "Tirdas", "Middas", "Turdas", "Fredas", "Loredas"};
+    static const char *const mo[] = {"Morning Star", "Sun's Dawn", "First Seed", "Rain's Hand", "Second Seed", "Midyear",
+                                     "Sun's Height", "Last Seed", "Hearthfire", "Frostfall", "Sun's Dusk", "Evening Star"};
+    static const u8 len[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    u32 d = 17 + day, m = 7, y = 201;
+    while (d > len[m]) {
+        d -= len[m];
+        if (++m == 12) m = 0, y++;
+    }
+    int mins = (int)(hour * 60.f + 0.001f), h = mins / 60 % 24, mi = mins % 60;
+    const char *suf = d % 100 / 10 == 1 ? "th" : d % 10 == 1 ? "st" : d % 10 == 2 ? "nd" : d % 10 == 3 ? "rd" : "th";
+    snprintf(out, n, "%s, %d:%02d %s, %u%s of %s, 4E %u", wd[day % 7], h % 12 ? h % 12 : 12, mi, h < 12 ? "AM" : "PM", (unsigned)d, suf, mo[m],
+             (unsigned)y);
+}

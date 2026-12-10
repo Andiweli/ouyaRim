@@ -287,6 +287,8 @@ struct SwfPak {
                 r.f(p.m.a), r.f(p.m.b), r.f(p.m.c), r.f(p.m.d), r.f(p.m.tx / 20.f), r.f(p.m.ty / 20.f);
                 for (int k = 0; k < 4; k++) r.f(p.cx.mul[k]);
                 for (int k = 0; k < 4; k++) r.f(p.cx.add[k] / 255.f);
+                r.u(p.construct.empty() ? 0 : rec(p.construct.data(), p.construct.size())), r.u((u32)p.construct.size()), r.u(p.blend);
+                if (p.blend > 1 || !p.filters.empty()) printf("  clip %s in %u: blend %u filters %zu\n", p.name.c_str(), id, p.blend, p.filters.size());
                 pl.push_back(rec(r.w.data(), r.w.size() * 4));
             }
             for (auto &a : mv.actions)
@@ -406,6 +408,37 @@ struct SwfPak {
 
     void patch(u32 o, const void *p, size_t n) { memcpy(&blob[o - kHeader], p, n); }
 
+    std::vector<std::vector<u8>> pages;  // last in the file, so a player can let go of them once uploaded
+    // RGBA8 page -> swizzled BC3. A block's colours come from its visible texels only.
+    static std::vector<u8> bc3_page(const std::vector<u8> &px, int W, int H) {
+        const int bw = W / 4, bh = H / 4;
+        std::vector<u8> lin((size_t)bw * bh * 16), out(lin.size());
+        for (int by = 0; by < bh; by++)
+            for (int bx = 0; bx < bw; bx++) {
+                u8 t[16][4], *d = &lin[((size_t)by * bw + bx) * 16];
+                int seen = -1, lo = 255, hi = 0;
+                for (int i = 0; i < 16; i++) {
+                    memcpy(t[i], &px[((size_t)(by * 4 + i / 4) * W + bx * 4 + i % 4) * 4], 4);
+                    if (t[i][3] && (seen < 0 || t[i][3] > t[seen][3])) seen = i;
+                    lo = std::min<int>(lo, t[i][3]), hi = std::max<int>(hi, t[i][3]);
+                }
+                if (seen < 0) continue;
+                for (int i = 0; i < 16; i++)
+                    if (!t[i][3]) memcpy(t[i], t[seen], 3);
+                d[0] = (u8)hi, d[1] = (u8)lo;
+                u64 bits = 0;
+                if (hi > lo)
+                    for (int i = 0; i < 16; i++) {
+                        int k = ((hi - t[i][3]) * 14 + (hi - lo)) / (2 * (hi - lo));  // 0 = hi .. 7 = lo
+                        bits |= (u64)(k == 0 ? 0 : k == 7 ? 1 : k + 1) << (3 * i);
+                    }
+                for (int k = 0; k < 6; k++) d[2 + k] = (u8)(bits >> (8 * k));
+                oska::bc1_encode_block(t, d + 8);
+            }
+        oska::gxm_swizzle(lin.data(), out.data(), 16, (u32)bw, (u32)bh);
+        return out;
+    }
+
     // Packs cells into pages of W texels, at most 1024 rows; writes the pages and patches the users' uv.
     void pack(std::vector<Cell> &cells, int W, int bpp, Words &imgs, u32 first_page) {
         std::vector<size_t> ord(cells.size());
@@ -416,12 +449,14 @@ struct SwfPak {
         int page = 0;
         for (size_t i : ord) {
             Cell &c = cells[i];
-            int cw = std::min(c.img.w, W);
-            if (!pk.place(cw, c.img.h, c.x, c.y)) continue;
-            if (c.y + c.img.h > 1024) {
+            // art cells start on 4x4 blocks: the pages are BC3
+            int cw = std::min(c.img.w, W), ch = c.img.h;
+            if (bpp == 4) cw = (cw + 3) & ~3, ch = (ch + 3) & ~3;
+            if (!pk.place(cw, ch, c.x, c.y)) continue;
+            if (c.y + ch > 1024) {
                 heights.push_back(pk.y);
                 pk = Packer(W);
-                pk.place(cw, c.img.h, c.x, c.y);
+                pk.place(cw, ch, c.x, c.y);
                 page++;
             }
             c.page = page;
@@ -429,6 +464,8 @@ struct SwfPak {
         if (!cells.empty()) heights.push_back(pk.height());
         for (size_t pg = 0; pg < heights.size(); pg++) {
             int H = (heights[pg] + 7) & ~7;
+            if (bpp == 4)
+                for (int h2 = 8; (H = h2) < heights[pg];) h2 *= 2;
             std::vector<u8> px((size_t)W * H * bpp);
             for (auto &c : cells) {
                 if (c.page != (int)pg) continue;
@@ -439,7 +476,9 @@ struct SwfPak {
                 u32 idx = bpp == 1 ? (u32)pg : first_page + (u32)pg;  // glyph pages count from the first one
                 if (c.img_patch) patch(c.img_patch, &idx, 4);
             }
-            imgs.u((u32)W), imgs.u((u32)H), imgs.u(bpp == 1 ? 1 : 0), imgs.u(raw(px.data(), px.size()));
+            if (bpp == 4) px = bc3_page(px, W, H);
+            imgs.u((u32)W), imgs.u((u32)H), imgs.u(bpp == 1 ? 1 : 2), imgs.u(0);
+            pages.push_back(std::move(px));
             printf("  %s page %dx%d\n", bpp == 1 ? "glyph" : "art", W, H);
         }
     }
@@ -506,9 +545,16 @@ struct SwfPak {
         h.u((u32)ex.w.size() / 2), h.u(raw(ex.w.data(), ex.w.size() * 4));
         h.u((u32)in.w.size() / 2), h.u(raw(in.w.data(), in.w.size() * 4));
         h.u((u32)fonts.size()), h.u(fo);
-        h.u((u32)im.w.size() / 4), h.u(raw(im.w.data(), im.w.size() * 4));
+        u32 imo = raw(im.w.data(), im.w.size() * 4);
+        h.u((u32)im.w.size() / 4), h.u(imo);
         h.u((u32)tr.w.size() / 2), h.u(raw(tr.w.data(), tr.w.size() * 4));
-        h.u(root), h.u(npages), h.u((u32)blob.size() + kHeader);
+        while (blob.size() & 15) blob.push_back(0);
+        u32 code = (u32)blob.size() + kHeader;
+        for (size_t i = 0; i < pages.size(); i++) {
+            u32 o = raw(pages[i].data(), pages[i].size());
+            patch(imo + (u32)i * 16 + 12, &o, 4);
+        }
+        h.u(root), h.u(npages), h.u((u32)blob.size() + kHeader), h.u(code);
         h.w.resize(kHeader / 4);
         FILE *f = fopen(out, "wb");
         if (!f) {

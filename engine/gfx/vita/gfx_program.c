@@ -35,8 +35,8 @@ static const VLayout k_layouts[GFX_VL_COUNT] = {
                                   {"aColor", 12, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}, {"aWeights", 0, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}}},
     [GFX_VL_FLOAT] = {36, 0, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}, {"aNormal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3},
                              {"aUV", 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aColor", 32, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
-    [GFX_VL_TEXT] = {20, 0, 3, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aUV", 8, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
-                            {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
+    [GFX_VL_TEXT] = {24, 0, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aUV", 8, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
+                            {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}, {"aAdd", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
     [GFX_VL_CLEAR] = {8, 0, 1, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}}},
     /* T-PARTICLES: corners of the synthetic quad + one 32 B instance per particle (fx/particles.h OskParticleInst) */
     [GFX_VL_PARTICLE] = {20, 32, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"iPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 1},

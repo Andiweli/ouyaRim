@@ -45,6 +45,7 @@ typedef struct OskAppFrame {
     u32 env_active;            /* 1 when env.osk drives lighting (else placeholder clear day) */
     u32 weather_form_id;
     f32 hour;
+    u32 day;                   /* since the start */
     /* R1: locations, doors, static collision, lights */
     u32 interior;              /* 1 inside an interior cell */
     u32 location_form;         /* exterior: world form id; interior: cell form id */
@@ -168,6 +169,11 @@ typedef struct OskAppOptions {
     f32 timescale;     /* game seconds per real second (< 0 = unchanged) */
     int invert_y;      /* right stick look */
     f32 music_volume;  /* 0..1, OSK_SCAT_MUSIC */
+    f32 effects_volume, voice_volume, master_volume;
+    f32 look;          /* 0..1, 0.5 = normal */
+    f32 hud_opacity;
+    int difficulty;    /* 0..5, 2 = adept */
+    int crosshair;
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
 /* G1: player combat + HUD. The HUD list (screen-space rects + text, engine/hud) for this frame; NULL before init. */

@@ -42,14 +42,14 @@ typedef struct OskSaveHeader {
     f32 pos[3];         /* player feet */
     f32 game_hour;
     u32 game_day;
-    char label[48];     /* human readable location, NUL terminated */
+    char label[48];     /* human readable location, NUL terminated; the character's name from byte 32 on */
     u32 save_index;     /* monotonically increasing per session/profile (newest wins for "Continue") */
     u32 reserved;
     u32 header_crc;     /* CRC32 of the header with this field = 0 */
 } OskSaveHeader;
 OSK_STATIC_ASSERT(sizeof(OskSaveHeader) == 128, "OskSaveHeader size");
 
-enum { OSK_SAVEF_QUICK = 1u << 0, OSK_SAVEF_NEW_GAME = 1u << 1 };
+enum { OSK_SAVEF_QUICK = 1u << 0, OSK_SAVEF_NEW_GAME = 1u << 1 }; /* bits 8..15 level, 16..23 race (form - 13740h + 1) */
 
 typedef struct OskSaveChunk {
     u32 fourcc;
@@ -92,8 +92,15 @@ typedef struct OskSaveMeta {
     u32 game_day;
     u32 flags;
     u32 save_index;
-    const char *label;
+    const char *label;  /* place, 31 characters */
+    const char *name;   /* the character, 15 characters */
+    u32 level, race;    /* race: RACE form of a playable race */
 } OskSaveMeta;
+
+/* What a save list shows about the character (older saves: "" and 0). */
+const char *osk_save_name(const OskSaveHeader *h);
+u32 osk_save_level(const OskSaveHeader *h);
+u32 osk_save_race(const OskSaveHeader *h);
 
 void osk_save_writer_init(OskSaveWriter *w, void *buf, u32 cap);
 /* Appends a complete chunk. */
@@ -135,7 +142,7 @@ u64 osk_savefs_now(void);                                  /* seconds since 1970
 
 /* ---- slots + worker thread (save_io.c) ---- */
 #define OSK_SAVE_SLOT_QUICK 0
-#define OSK_SAVE_SLOTS 4    /* quick + 3 manual */
+#define OSK_SAVE_SLOTS 24   /* quick + 23 */
 #define OSK_SAVE_SLOT_SETTINGS OSK_SAVE_SLOTS /* settings.oss: WRITE/READ only, not listed by SCAN */
 
 typedef struct OskSaveSlotInfo {

@@ -48,6 +48,9 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
+#include "chargen/chargen.h"
+#include "game/skills.h"
+#include "game/stats.h"
 #include "gfx/gfx.h"
 #include "gfx/gfx_bench.h"
 #include "hud/hud.h"
@@ -63,6 +66,7 @@
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
 #include "ui/ui.h"
+#include "ui/ui_swf.h"
 #include "world/world.h"
 
 #include <math.h>
@@ -290,6 +294,14 @@ static void map_extra(void *user, OskSaveWriter *w) {
     osk_ui_map_write_chunk(w);
 }
 
+static int file_present(const char *path);
+
+static const char *race_name(u32 form) {
+    int i = osk_cg_ready() ? osk_cg_race_find(form) : -1;
+    const OskCgRace *r = i >= 0 ? osk_cg_race((u32)i) : NULL;
+    return r ? osk_cg_str(r->name) : "";
+}
+
 static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     memset(c, 0, sizeof *c);
     memcpy(c->player_pos, F->player_pos, sizeof c->player_pos);
@@ -299,15 +311,22 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->world_form = F->interior ? 0x3C : F->location_form;
     c->interior_cell = F->interior ? F->location_form : 0;
     c->hour = F->hour;
+    c->day = F->day;
+    c->race_name = race_name;
     c->playtime_ms = osk_app_playtime_ms();
     c->quests = osk_quest_app_sys();
     c->skills = osk_app_player_skills(); /* T-SKILLS */
+    const OskAppCombatInfo *ci = osk_app_combat_info();
+    memcpy(c->av, ci->av, sizeof c->av);
+    memcpy(c->av_max, ci->av_max, sizeof c->av_max);
     c->io_busy = osk_save_io_busy() || S.pending_slot >= 0 || S.pending_save >= 0;
 }
 
 static void apply_settings(void) {
     const OskUiSettings *st = osk_ui_settings();
-    OskAppOptions o = {st->timescale, st->invert_y, st->music_volume};
+    OskAppOptions o = {.timescale = st->timescale, .invert_y = st->invert_y, .music_volume = st->music_volume, .effects_volume = st->effects_volume,
+                       .voice_volume = st->voice_volume, .master_volume = file_present("ux0:data/opensk/mute.txt") ? 0.f : st->master_volume, .look = st->look, .hud_opacity = st->hud_opacity,
+                       .difficulty = st->difficulty, .crosshair = st->crosshair};
     osk_app_apply_options(&o);
 }
 
@@ -318,6 +337,11 @@ static void do_save(int slot, const OskUiContext *c) {
     memset(&m, 0, sizeof m);
     m.label = label;
     m.save_index = ++S.save_index;
+    const OskCgLook *look = osk_app_player_look();
+    const OskPlayerSkills *sk = osk_app_player_skills();
+    m.name = look && look->name[0] ? look->name : "Prisoner";
+    m.race = look && look->race ? look->race : 0x13746u;
+    m.level = sk ? sk->level : 1;
     m.flags = slot == OSK_SAVE_SLOT_QUICK ? OSK_SAVEF_QUICK : 0;
     u64 t0 = osk_time_us();
     u32 n = osk_app_save_state(S.img, IMG_CAP, &m, map_extra, NULL);
@@ -336,8 +360,6 @@ static void start_load(int slot) {
         osk_ui_message("LOAD BUSY - TRY AGAIN", 2.f);
     }
 }
-
-static int file_present(const char *path);
 
 static void apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
@@ -402,6 +424,7 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         {
             const int intro = !file_present("ux0:data/opensk/riverwood_start.txt");
             osk_app_new_game(intro);
+            osk_stats_reset();
             S.played = 1;
             osk_app_set_player_look(NULL); /* T-CHARGEN: a new character */
             /* the intro opens the race menu itself (MQ101 Game.ShowRaceMenu in Helgen); the debug start opens it now */
@@ -419,7 +442,10 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         break;
     case OSK_UI_ACT_CONTINUE:
     case OSK_UI_ACT_LOAD: start_load(ev.slot); break;
-    case OSK_UI_ACT_SAVE: do_save(ev.slot, c); break;
+    case OSK_UI_ACT_SAVE:
+        do_save(ev.slot, c);
+        if (!osk_ui_active()) osk_app_pause(0);
+        break;
     case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
     case OSK_UI_ACT_OPTIONS_CHANGED:
         apply_settings();
@@ -471,6 +497,51 @@ static const AutoStep k_tour[] = {
 
 static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
 static struct { int on, done; } MD; /* isolated menu capture; 32 s (one four-screen tour) */
+
+/* ------------------------------------------------------------------ menu script (opt-in, unattended menu pictures)
+ * ux0:data/opensk/menu_script.txt: one step per line, "<seconds to wait> <buttons joined with + or -> [shot]": presses the
+ * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it. */
+static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; } s[96]; } MS;
+static void menu_script_load(void) {
+    FILE *f = fopen("ux0:data/opensk/menu_script.txt", "r");
+    if (!f) return;
+    static const char *const nm[] = {"up", "down", "left", "right", "cross", "circle", "square", "triangle", "start", "select", "l", "r"};
+    static const u32 bit[] = {OSK_BTN_UP, OSK_BTN_DOWN, OSK_BTN_LEFT, OSK_BTN_RIGHT, OSK_BTN_CROSS, OSK_BTN_CIRCLE, OSK_BTN_SQUARE,
+                              OSK_BTN_TRIANGLE, OSK_BTN_START, OSK_BTN_SELECT, OSK_BTN_L, OSK_BTN_R};
+    char line[128];
+    while (MS.n < OSK_ARRAY_COUNT(MS.s) && fgets(line, sizeof line, f)) {
+        float w = 0;
+        char b[64] = {0}, sh[16] = {0};
+        if (sscanf(line, "%f %63s %15s", &w, b, sh) < 2) continue;
+        MS.s[MS.n].wait = w;
+        MS.s[MS.n].shot = !strcmp(sh, "shot");
+        for (char *q = strtok(b, "+"); q; q = strtok(NULL, "+"))
+            for (u32 i = 0; i < OSK_ARRAY_COUNT(nm); i++)
+                if (!strcmp(q, nm[i])) MS.s[MS.n].press |= bit[i];
+        MS.n++;
+    }
+    fclose(f);
+    MS.on = MS.n > 0;
+    OSK_LOGI("menu_script.txt: %u steps", (unsigned)MS.n);
+}
+static void menu_script_frame(OskInput *in, f32 dt) {
+    if (!MS.on || MS.done) return;
+    if (MS.at >= MS.n) {
+        MS.done = 1;
+        return;
+    }
+    MS.t += dt;
+    if (MS.t < MS.s[MS.at].wait) return;
+    if (MS.s[MS.at].shot == 1) {
+        MS.shot = MS.at + 1; /* taken at the end of this frame */
+        MS.s[MS.at].shot = 2;
+        return;
+    }
+    in->pressed |= MS.s[MS.at].press;
+    in->buttons |= MS.s[MS.at].press;
+    MS.t = 0;
+    MS.at++;
+}
 
 /* ------------------------------------------------------------------ capture mode (W2) */
 static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; } CAP;
@@ -661,8 +732,9 @@ static void auto_storage_check(void) {
 static void auto_run_check(OskRouteState route, int gm) {
     auto_storage_check();
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on)) return;
     if (MD.on && !MD.done) return;
+    if (MS.on && !MS.done) return;
     if (AUTO.intro && !AUTO.intro_done) return;
     /* capture mode is finished once streaming settled and the last screenshot frame has passed */
     if (CAP.on && !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0])) return;
@@ -793,7 +865,22 @@ static void map_art_load(void) {
     }
     free(buf);
 }
+/* The original stops the world behind its menus and blurs it: the first menu frame shows the world without any HUD, the
+ * next one takes a blurred copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
+static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
+static void backdrop_tick(int menu) {
+    if (!menu) s_backdrop = 0;
+    else if (s_backdrop == 0) s_backdrop = 1;
+    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab() == 0 ? 2 : -1;
+}
+/* Skyrim's own interface movies (engine/ui/ui_swf.h) */
+static int swf_image_up(const SwfImage *im) {
+    return im->fmt == 2 ? osk_gfx_ui_image_bc3(im->px, im->w, im->h) : osk_gfx_ui_image(im->px, im->w, im->h, im->fmt == 1, 1);
+}
+static void swf_quad(int image, const SwfQuad *q) { osk_gfx_ui_poly(image, q->x, q->y, q->u0, q->v0, q->u1, q->v1, q->rgba, q->add); }
+
 static int menu_art_draw(const OskUiContext *ctx) {
+    if (osk_ui_swf_draw()) return 1;
     if (osk_ui_screen() == OSK_UI_MAP && !s_map_tried) map_art_load();
     if (!osk_ui_build_art(&s_menu_list, ctx)) return 0;
     for (u32 i = 0; i < s_menu_list.rect_count; i++) {
@@ -1000,6 +1087,8 @@ int main(void) {
     S.newgame = (u8 *)malloc(IMG_CAP);
     osk_ui_init();
     menu_art_load(ac.data_root);
+    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, NULL};
+    osk_ui_swf_init(ac.data_root, &swf_host);
     s_map_root = ac.data_root;
     {
         const OskUiItemListener il = {ui_item_acquired, NULL};
@@ -1031,6 +1120,7 @@ int main(void) {
     const int menus_demo = file_present("ux0:data/opensk/menus_demo.txt");
     MD.on = menus_demo;
     if (!menus_demo) autoui_load();
+    menu_script_load();
     if (!menus_demo) capture_load();
     if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
         RM.tour = 1;
@@ -1180,6 +1270,7 @@ int main(void) {
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
+        if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
         const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
@@ -1274,7 +1365,9 @@ int main(void) {
         }
 
         OSK_ZONE_BEGIN("gfx");
-        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && osk_gfx_rt_record(); /* T-RT */
+        osk_ui_swf_tick();
+        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
+        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && osk_gfx_rt_record(); /* T-RT */
         if (!rt_frame) {
             osk_gfx_rt_sync();
             osk_gfx_begin_frame();
@@ -1283,14 +1376,17 @@ int main(void) {
         osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&F->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
+        if (s_backdrop == 2) osk_gfx_backdrop_draw(0xffffffffu);
+        else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
-        if (osk_ui_active() && fade < 0.45f) fade = 0.45f;
+        if (osk_ui_active() && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};
         if (RM.open) {
             rm_draw();
+        } else if (s_backdrop == 1) {
+            /* bare world frame for the backdrop */
         } else if (osk_ui_active()) {
             if (!menu_art_draw(&ctx)) osk_ui_draw(&ud, &ctx);
             else osk_ui_draw_status(&ud);
@@ -1380,6 +1476,14 @@ int main(void) {
             snprintf(shot, sizeof shot, "ux0:data/opensk/rm_shot_%02u.bmp", (unsigned)RM.step);
             OSK_LOGI("racemenu: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
             RM.shots = 0;
+        }
+
+        if (MS.shot) {
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_90%02u.bmp", (unsigned)MS.shot - 1);
+            osk_gfx_rt_sync();
+            OSK_LOGI("menu_script: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+            MS.shot = 0;
         }
 
         if (CAP.on && !CAP.settled) {

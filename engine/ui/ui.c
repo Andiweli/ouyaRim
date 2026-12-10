@@ -9,6 +9,7 @@
 #include "game/skills.h"
 #include "quest/quest.h"
 #include "ui/ui_internal.h"
+#include "ui/ui_swf_int.h"
 #include "ui/menu_art.h"
 
 /* Layout: 960x544, 12 px glyph advance, 18 px line pitch (gfx debug text). */
@@ -77,6 +78,8 @@ static struct {
     f32 map_center[2];
     int map_follow, map_all;
     f32 map_zoom; /* T-GLITCH3 baked map: world units per screen pixel */
+    int map_look; /* open the map here */
+    f32 map_look_at[2];
     OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
 } U;
 
@@ -152,6 +155,10 @@ void osk_ui_init(void) {
     U.settings.hud = 0; /* T-HUD: the original has no debug overlay (Settings > DEBUG HUD turns it on) */
     U.settings.invert_y = 0;
     U.settings.music_volume = 0.8f;
+    U.settings.look = 0.5f;
+    U.settings.difficulty = 2;
+    U.settings.floating_markers = U.settings.crosshair = U.settings.subtitles_dialogue = U.settings.subtitles_general = 1;
+    U.settings.hud_opacity = U.settings.master_volume = U.settings.effects_volume = U.settings.voice_volume = 1.f;
     U.map_scale = 3;
     U.map_follow = 1;
     U.confirm_slot = -1;
@@ -161,6 +168,11 @@ void osk_ui_shutdown(void) { osk_ui_records_shutdown(); }
 
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
+int osk_ui_over_world(void) {
+    if (U.screen == OSK_UI_NONE || U.screen == OSK_UI_TITLE) return 0;
+    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) return 1;
+    return U.root != OSK_UI_TITLE;
+}
 int osk_ui_active(void) { return U.screen != OSK_UI_NONE; }
 
 void osk_ui_message(const char *msg, f32 seconds) {
@@ -175,13 +187,23 @@ static void enter(OskUiScreen s) {
     if (s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_JOURNAL || s == OSK_UI_SETTINGS || s == OSK_UI_CONFIRM_QUIT)
         U.m[s].sel = U.m[s].scroll = 0;
     if (s == OSK_UI_JOURNAL) U.njq = 0, U.jo_quest = 0, U.njo = 0; /* rebuilt on the next update */
-    if (s == OSK_UI_MAP) U.map_follow = 1;
+    if (s == OSK_UI_MAP) {
+        U.map_follow = !U.map_look;
+        if (U.map_look) memcpy(U.map_center, U.map_look_at, sizeof U.map_center);
+        U.map_look = 0;
+    }
     if ((s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_TITLE) && !osk_save_io_busy()) osk_save_io_scan();
 }
 
 void ui_enter_screen(OskUiScreen s, OskUiScreen back) {
     U.inv_back = back;
     enter(s);
+}
+
+void ui_map_look_at(const f32 pos[3]) {
+    U.map_look = 1;
+    U.map_look_at[0] = pos[0];
+    U.map_look_at[1] = pos[1];
 }
 
 void osk_ui_open(OskUiScreen s) {
@@ -207,7 +229,7 @@ static int nav(Menu *m, u32 pressed, int count) {
     return m->sel;
 }
 
-static int slot_rows(int load) { return load ? OSK_SAVE_SLOTS : OSK_SAVE_SLOTS - 1; }
+static int slot_rows(int load) { return load ? 4 : 3; }
 static int row_slot(int load, int row) { return load ? row : row + 1; } /* save list hides the quick slot */
 
 static int timescale_index(f32 ts) {
@@ -234,6 +256,13 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     const u32 dpad = OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT;
     u32 pressed = in->pressed;
     u32 h = in->buttons & dpad;
+    if (U.screen != OSK_UI_MAP) { /* the left stick moves through menus too */
+        u32 st = in->ly < -0.6f ? OSK_BTN_UP : in->ly > 0.6f ? OSK_BTN_DOWN : in->lx < -0.6f ? OSK_BTN_LEFT : in->lx > 0.6f ? OSK_BTN_RIGHT : 0;
+        if (!h && st) {
+            h = st;
+            if (st != U.held) pressed |= st;
+        }
+    }
     if (h && h == U.held) {
         U.repeat_t -= dt;
         if (U.repeat_t <= 0.f) { pressed |= h; U.repeat_t = 0.1f; }
@@ -243,6 +272,21 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     }
     int ok = (pressed & OSK_BTN_CROSS) != 0, back = (pressed & OSK_BTN_CIRCLE) != 0;
     int left = (pressed & OSK_BTN_LEFT) != 0, right = (pressed & OSK_BTN_RIGHT) != 0;
+    SwfResult sr;
+    if (ui_swf_update(U.screen, in, pressed, c, dt, &sr)) { /* Skyrim's own menu */
+        ev = sr.ev;
+        if (sr.done && sr.to == OSK_UI_NONE) {
+            U.screen = OSK_UI_NONE;
+            if (ev.action == OSK_UI_ACT_NONE) ev.action = OSK_UI_ACT_RESUME;
+        } else if (sr.done) {
+            if (sr.to == OSK_UI_INVENTORY) {
+                ui_inv_enter(OSK_UI_INVENTORY);
+                ui_enter_screen(OSK_UI_INVENTORY, OSK_UI_TWEEN);
+            } else
+                enter(sr.to);
+        }
+        return ev;
+    }
     if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) { /* I1 (ui_inventory.c) */
         int start = (pressed & OSK_BTN_START) != 0;
         if (start || ui_inv_update(U.screen, pressed, dt)) {
@@ -834,9 +878,9 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     if (osk_save_parse(data, size, &img) != OSK_OK) return 0;
     u32 n = 0;
     const void *p = osk_save_find(&img, CHUNK_SETTINGS, &n, NULL);
-    if (!p || n < sizeof(OskUiSettings)) return 0;
-    OskUiSettings s;
-    memcpy(&s, p, sizeof s);
+    if (!p || n < 16) return 0;
+    OskUiSettings s = U.settings; /* a file from before the newer settings keeps their defaults */
+    memcpy(&s, p, n < sizeof s ? n : sizeof s);
     if (!(s.timescale >= 0.f && s.timescale <= 10000.f) || !(s.music_volume >= 0.f && s.music_volume <= 1.f)) return 0;
     U.settings = s;
     return 1;

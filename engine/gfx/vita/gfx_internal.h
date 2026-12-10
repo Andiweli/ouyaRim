@@ -79,7 +79,7 @@ enum {
     GFX_VL_SKINNED = OSK_VF_SKINNED,
     GFX_VL_TERRAIN = OSK_VF_TERRAIN,
     GFX_VL_FLOAT = 8,  /* bench: f32 pos3, f32 nrm3, f32 uv2, u8n col4 (36 B) */
-    GFX_VL_TEXT = 9,   /* f32 pos2, f32 uv2, u8n col4 (20 B) */
+    GFX_VL_TEXT = 9,   /* f32 pos2, f32 uv2, u8n col4, u8n add4 (24 B) */
     GFX_VL_CLEAR = 10, /* f32 pos2 */
     GFX_VL_PARTICLE = 11, /* T-PARTICLES: stream 0 = OSK_VF_STATIC quad corners (aPos only), stream 1 = 32 B instances
                            * (fx/particles.h OskParticleInst, INSTANCE_16BIT); particle_v */

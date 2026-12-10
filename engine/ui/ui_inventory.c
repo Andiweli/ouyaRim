@@ -4,12 +4,14 @@
  * inventories (osk_inv_list), rebuilt only when the inventory revision or the category changes; drawing formats
  * the visible rows only. No allocation. */
 #include "ui/ui_internal.h"
+#include "ui/ui_swf_int.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "core/profile.h"
+#include "game/stats.h"
 #include "inventory/inventory.h"
 
 #define GW UI_GW
@@ -171,10 +173,14 @@ static void inv_activate(const OskInvStack *s) {
     case OSK_ITEM_POTION:
     case OSK_ITEM_FOOD:
     case OSK_ITEM_INGREDIENT:
-        if (osk_inv_use(s->form) == OSK_OK) msgf("%s %s", it.kind == OSK_ITEM_POTION ? "DRANK" : "ATE", nm);
+        if (osk_inv_use(s->form) == OSK_OK) {
+            msgf("%s %s", it.kind == OSK_ITEM_POTION ? "DRANK" : "ATE", nm);
+            osk_stat_add(it.kind == OSK_ITEM_POTION ? "Potions Used" : it.kind == OSK_ITEM_FOOD ? "Food Eaten" : "Ingredients Eaten", 1);
+        }
         break;
     case OSK_ITEM_POISON: msgf("POISONS NEED WEAPON APPLICATION (NOT YET)"); break;
     case OSK_ITEM_BOOK:
+        osk_stat_add("Books Read", 1);
         if (g_book_hook) { g_book_hook(s->form); msgf("READ %s", nm); }
         else msgf("READING IS NOT IMPLEMENTED YET");
         break;
@@ -191,6 +197,20 @@ static void inv_drop(const List *l) {
     s32 n = osk_witems_drop(l->idx[l->sel], s->kind == OSK_ITEM_GOLD ? s->count : 1);
     if (n > 0) msgf("DROPPED %s%s", nm, n > 1 ? " (ALL)" : "");
     else msgf("NO ROOM TO DROP ITEMS HERE");
+}
+
+void ui_inv_activate_stack(u32 idx) {
+    const OskInventory *p = osk_inv_player();
+    if (idx < p->n) {
+        OskInvStack s = p->s[idx];
+        inv_activate(&s);
+    }
+}
+void ui_inv_drop_stack(u32 idx, s32 count) {
+    const OskInventory *p = osk_inv_player();
+    if (idx >= p->n) return;
+    if (p->s[idx].flags & OSK_INVF_QUEST) msgf("QUEST ITEMS CANNOT BE DROPPED");
+    else if (osk_witems_drop(idx, count) <= 0) msgf("NO ROOM TO DROP ITEMS HERE");
 }
 
 /* Moves stack `idx` of src to dst; returns the count moved. */

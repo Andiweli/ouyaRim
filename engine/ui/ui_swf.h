@@ -1,0 +1,31 @@
+/* Skyrim's own interface movies (<name>.oswf, `osk-hud swf`) as the game's menus: which movie each screen plays,
+ * what it is told about the game and what its buttons do. Screens whose file is missing keep the built-in menus. */
+#ifndef OSK_UI_SWF_H
+#define OSK_UI_SWF_H
+
+#include <osk/types.h>
+
+#include "swf/swf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct OskUiSwfHost {
+    int (*image)(const SwfImage *im);  /* returns an id > 0, <= 0 = failed */
+    void (*image_free)(int id);
+    void (*poly)(int image /* 0 = plain colour */, const SwfQuad *q);
+    void (*sound)(const char *editor_id); /* optional */
+} OskUiSwfHost;
+
+/* root: the data folder; the movies are there, else in ux0:data/opensk/. */
+void osk_ui_swf_init(const char *root, const OskUiSwfHost *host);
+/* Once a frame, whatever is on screen: lets go of the movie when its screen closed. */
+void osk_ui_swf_tick(void);
+int osk_ui_swf_draw(void);             /* 1 = the current screen is a movie (drawn, or still loading) */
+u32 osk_ui_swf_item(void);             /* form of the item the movie wants shown in 3D, 0 none */
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -551,9 +551,12 @@ u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     char tmp[8];
     osk_quest_active_objective(qs, tmp, sizeof tmp, &hud_quest);
     u32 n = 0;
+    int marked = 0; /* quests the player marked active in the journal; none = all of them */
+    for (u32 qi = 0; qi < qs->nquest && !marked; qi++) marked = (qs->qstate[qi].flags & (QS_RUNNING | QS_ACTIVE)) == (QS_RUNNING | QS_ACTIVE);
     for (int pass = 0; pass < 2 && n < cap; pass++) {
         for (u32 qi = 0; qi < qs->nquest && n < cap; qi++) {
             u32 quest = qs->qkeys[qi];
+            if (marked && !(qs->qstate[qi].flags & QS_ACTIVE)) continue;
             if (!(qs->qstate[qi].flags & QS_RUNNING) || (pass == 0) != (quest == hud_quest)) continue;
             const OskRecQust *q = &qs->qrows[qi];
             if (!q->targets.count) continue;

@@ -65,8 +65,10 @@ NATIVE(f_apply) {
     UNUSED;
     if (!is_func(self)) return V_undef();
     Arr *a = as_arr(ARG(1));
-    Val tmp[16];
-    int n = a ? (int)(a->n > 16 ? 16 : a->n) : 0;
+    /* A list of any length the engine can deliver (512): a menu that takes its rows as arguments passes them on with
+     * apply. One buffer does: swfi_call copies the arguments before any script runs. */
+    static Val tmp[512];
+    int n = a ? (int)(a->n > 512 ? 512 : a->n) : 0;
     for (int i = 0; i < n; i++) tmp[i] = a->v[i];
     return swfi_call(p, self.o, ARG(0), n, tmp, NULL);
 }
@@ -818,9 +820,9 @@ void swfi_lib(P *p) {
     swfi_put(p, lo[3], S("height"), V_num(h), 0);
     swfi_put(p, lo[3], S("scaleMode"), V_str(S("showAll")), 0);
     swfi_put(p, lo[3], S("align"), V_str(p->a.empty), 0);
-    Val ra[4] = {V_num(0), V_num(0), V_num(w), V_num(h)};
+    Val ra[4] = {V_num(0), V_num(0), V_num(w), V_num(h)}, sa[4] = {V_num(23), V_num(20), V_num(w), V_num(h)};
     swfi_put(p, lo[3], S("visibleRect"), n_point(p, V_undef(), 4, ra, NULL), 0);
-    swfi_put(p, lo[3], S("safeRect"), n_point(p, V_undef(), 4, ra, NULL), 0);
+    swfi_put(p, lo[3], S("safeRect"), n_point(p, V_undef(), 4, sa, NULL), 0);
     swfi_put(p, lo[3], S("originalRect"), n_point(p, V_undef(), 4, ra, NULL), 0);
 
     Obj *sys = swfi_newobj(p), *cap = swfi_newobj(p);

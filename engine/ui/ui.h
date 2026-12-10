@@ -65,6 +65,11 @@ typedef struct OskUiSettings {
     int hud;           /* debug HUD visible */
     int invert_y;
     f32 music_volume;  /* 0..1 */
+    /* the original's settings menu */
+    f32 look;          /* look sensitivity 0..1, 0.5 = normal */
+    int difficulty;    /* 0 novice .. 5 legendary, 2 = adept */
+    int floating_markers, crosshair, subtitles_dialogue, subtitles_general;
+    f32 hud_opacity, master_volume, effects_volume, voice_volume; /* 0..1 */
 } OskUiSettings;
 
 typedef struct OskUiContext {
@@ -77,6 +82,8 @@ typedef struct OskUiContext {
     u64 playtime_ms;
     struct OskQuestSys *quests; /* NULL = quests disabled */
     int io_busy;               /* a save/load is in flight */
+    f32 av[3], av_max[3];      /* player health, magicka, stamina */
+    const char *(*race_name)(u32 race_form);
     const struct OskPlayerSkills *skills; /* T-SKILLS: engine/game/skills.h (NULL = starting values, empty meters) */
 } OskUiContext;
 
@@ -90,6 +97,7 @@ void osk_ui_shutdown(void);
 /* Opens a screen (TITLE at boot, PAUSE on START). OSK_UI_NONE closes every menu. */
 void osk_ui_open(OskUiScreen s);
 OskUiScreen osk_ui_screen(void);
+int osk_ui_over_world(void);            /* a menu over the paused game (not the title screen or its sub-screens) */
 int osk_ui_active(void);                /* any menu open (the game should be paused) */
 OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *ctx, f32 dt);
 void osk_ui_draw(const OskUiDraw *d, const OskUiContext *ctx);

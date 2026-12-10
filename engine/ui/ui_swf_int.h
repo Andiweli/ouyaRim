@@ -1,0 +1,54 @@
+/* engine/ui internals: the movie-driven menus (ui_swf.c plays them, ui_swf_menus.c knows what each one wants). */
+#ifndef OSK_UI_SWF_INT_H
+#define OSK_UI_SWF_INT_H
+
+#include "swf/swf.h"
+#include "ui/ui.h"
+
+typedef struct SwfResult {
+    int done;          /* leave the screen... */
+    OskUiScreen to;    /* ...for this one (NONE = back to the game) */
+    OskUiEvent ev;     /* and/or tell the app something */
+} SwfResult;
+
+typedef struct SwfMenu {
+    void (*open)(void);                                                       /* the movie has run its first frame */
+    void (*request)(const char *name, SwfVal id, int argc, const SwfVal *argv); /* the movie asks or tells something */
+    int (*buttons)(u32 pressed); /* optional: 1 = handled, the movie gets no keys this frame */
+    void (*tick)(f32 dt);        /* optional */
+} SwfMenu;
+
+typedef struct SwfUi {
+    SwfPlayer *p;
+    const SwfMenu *menu;
+    const OskUiContext *ctx;
+    const OskInput *in;
+    SwfResult *out; /* valid inside ui_swf_update */
+    u32 item;       /* shown in 3D */
+} SwfUi;
+extern SwfUi ui_swf;
+
+/* 1 = the screen is a movie and took the frame's input. */
+int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out);
+
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal;
+
+void swfm_call(const char *path, int argc, const SwfVal *argv);
+SwfVal swfm_str(const char *s);
+void swfm_setn(SwfVal o, const char *k, double n);
+void swfm_sets(SwfVal o, const char *k, const char *s);
+void swfm_setb(SwfVal o, const char *k, int b);
+double swfm_getn(const char *path);
+void swfm_go(OskUiScreen to);
+void swfm_date(char *out, size_t n, f32 hour, u32 day);
+
+/* ui_swf_journal.c: save lists (the title screen has one too) */
+u32 ui_swf_save_list(SwfVal list, int *slots);
+void ui_swf_save_info(SwfVal entry, int slot);
+/* ui.c */
+void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
+/* ui_inventory.c */
+void ui_inv_activate_stack(u32 idx);          /* equip / use / read */
+void ui_inv_drop_stack(u32 idx, s32 count);
+
+#endif

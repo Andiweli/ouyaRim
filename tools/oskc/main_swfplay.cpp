@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "oskview/png_io.h"
+#include "oskview/swf_raster.h"
 #include "swf/swf_int.h"
 
 namespace {
@@ -105,46 +106,13 @@ SwfVal parse(const char *&s) {
     return swf_num(atof(w.c_str()));
 }
 
-void plot(int x, int y, const float c[4]) {
-    if (x < 0 || y < 0 || x >= 960 || y >= 544) return;
-    float *d = &g_fb[((size_t)y * 960 + x) * 3];
-    for (int k = 0; k < 3; k++) d[k] += (c[k] - d[k]) * c[3];
+const SwfImage &image(SwfPlayer *p, u32 i) {
+    static std::vector<osk::SwfRgba> px;
+    if (px.size() <= i) px.resize(i + 1);
+    return px[i].load(swf_image(p, i));
 }
 void emit(void *user, const SwfQuad *q) {
-    SwfPlayer *p = (SwfPlayer *)user;
-    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-    for (int i = 0; i < 4; i++) {
-        x0 = std::min(x0, q->x[i]), x1 = std::max(x1, q->x[i]);
-        y0 = std::min(y0, q->y[i]), y1 = std::max(y1, q->y[i]);
-    }
-    float ax = q->x[1] - q->x[0], ay = q->y[1] - q->y[0], bx = q->x[3] - q->x[0], by = q->y[3] - q->y[0], det = ax * by - ay * bx;
-    if (std::fabs(det) < 1e-6f) return;
-    SwfImage im{};
-    if (q->img >= 0) im = swf_image(p, (u32)q->img);
-    float tint[4];
-    for (int k = 0; k < 4; k++) tint[k] = (q->rgba >> (k * 8) & 255u) / 255.f;
-    for (int y = std::max(0, (int)y0); y <= std::min(543, (int)y1); y++)
-        for (int x = std::max(0, (int)x0); x <= std::min(959, (int)x1); x++) {
-            float dx = x + 0.5f - q->x[0], dy = y + 0.5f - q->y[0];
-            float s = (dx * by - dy * bx) / det, t = (ax * dy - ay * dx) / det;
-            if (s < 0 || s >= 1 || t < 0 || t >= 1) continue;
-            float c[4] = {tint[0], tint[1], tint[2], tint[3]};
-            if (q->img >= 0) {
-                float u = (q->u0 + (q->u1 - q->u0) * s) * im.w - 0.5f, v = (q->v0 + (q->v1 - q->v0) * t) * im.h - 0.5f;
-                int ix = (int)std::floor(u), iy = (int)std::floor(v);
-                float fx = u - ix, fy = v - iy, o[4] = {0, 0, 0, 0};
-                for (int j = 0; j < 4; j++) {
-                    int xx = std::max(0, std::min((int)im.w - 1, ix + (j & 1))), yy = std::max(0, std::min((int)im.h - 1, iy + (j >> 1)));
-                    float w = ((j & 1) ? fx : 1 - fx) * ((j >> 1) ? fy : 1 - fy);
-                    if (im.fmt == 1) o[3] += w * im.px[(size_t)yy * im.w + xx] / 255.f;
-                    else
-                        for (int k = 0; k < 4; k++) o[k] += w * im.px[((size_t)yy * im.w + xx) * 4 + k] / 255.f;
-                }
-                if (im.fmt == 1) o[0] = o[1] = o[2] = 1;
-                for (int k = 0; k < 4; k++) c[k] *= o[k];
-            }
-            plot(x, y, c);
-        }
+    osk::swf_raster(g_fb, *q, q->img >= 0 ? &image((SwfPlayer *)user, (u32)q->img) : nullptr);
 }
 void tree(Clip *c, int depth) {
     printf("%*s%s ch %u kind %u frame %u/%u at %.1f,%.1f scale %.0f,%.0f alpha %.2f%s%s", depth * 2, "", c->name ? c->name->c : "-", c->ch, c->kind,

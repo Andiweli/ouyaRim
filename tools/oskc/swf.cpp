@@ -340,6 +340,37 @@ struct Parser {
         if (has_ratio) p.ratio = b.u16_();
         if (has_name) p.name = b.str();
         if (has_clip) p.clip_depth = b.u16_();
+        bool known = true;
+        if (f2 & 1) {
+            p.filters.clear();
+            for (u8 n = b.u8_(); n && known; n--) {
+                u8 k = b.u8_();
+                p.filters.push_back(k);
+                static const u8 fixed[8] = {23, 9, 15, 27, 0, 0, 80, 0};
+                u32 skip = fixed[k & 7];
+                if (k == 4 || k == 7) skip = b.u8_() * 5u + 19u;
+                else if (k > 7 || k == 5) known = false;
+                b.seek(b.pos() + skip);
+            }
+        }
+        if ((f2 & 2) && known) p.blend = b.u8_();
+        if ((f2 & 4) && known) b.u8_();  // cache as bitmap
+        if ((f2 & 0x20) && known) p.visible = b.u8_() != 0;
+        if ((f1 & 0x80) && known) {
+            const bool wide = mv.version >= 6;
+            b.u16_();
+            wide ? b.u32_() : b.u16_();
+            while (b.pos() + 2 < end) {
+                u32 fl = wide ? b.u32_() : b.u16_();
+                if (!fl) break;
+                u32 n = b.u32_();
+                size_t at = b.pos();
+                if (at + n > end) break;
+                if (fl & 0x40200u)
+                    for (u32 i = 0; i < n; i++) p.construct.push_back(b.u8_());
+                b.seek(at + n);
+            }
+        }
         if (p.id) dl[depth] = p;
     }
 

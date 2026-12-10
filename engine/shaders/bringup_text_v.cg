@@ -3,12 +3,15 @@ void main(
     float2 aPos,
     float2 aUV,
     float4 aColor,
+    float4 aAdd,
     uniform float4 uScreen,
     out float4 vPosition : POSITION,
     out float2 vUV       : TEXCOORD0,
-    out half4  vColor    : COLOR0)
+    out half4  vColor    : COLOR0,
+    out half4  vAdd      : COLOR1)
 {
     vPosition = float4(aPos * uScreen.xy + uScreen.zw, 0.5, 1.0);
     vUV = aUV;
     vColor = (half4)aColor;
+    vAdd = (half4)aAdd;
 }

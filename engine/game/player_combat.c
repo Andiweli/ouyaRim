@@ -152,7 +152,9 @@ OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const 
     d.blocking = (u8)(pc->def.blocking && pl && osk_combat_facing(pl->pos, pl->heading, from, 1.05f));
     OskHitResult r;
     if (pc->dead) { memset(&r, 0, sizeof r); return r; }
-    r = osk_combat_resolve(hit, &d, &pc->av, g);
+    OskHit scaled = *hit;
+    scaled.weapon_damage *= osk_difficulty_taken;
+    r = osk_combat_resolve(&scaled, &d, &pc->av, g);
     pc->hits_taken++;
     pc->combat_t = 0.f;
     if (r.killed) {

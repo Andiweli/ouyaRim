@@ -30,7 +30,7 @@ typedef struct SwfVal {
 typedef SwfVal (*SwfExt)(void *user, SwfPlayer *p, const char *name, int argc, const SwfVal *argv);
 
 typedef struct SwfImage {
-    u32 w, h, fmt; /* fmt 0 RGBA8, 1 A8 */
+    u32 w, h, fmt; /* fmt 0 RGBA8, 1 A8, 2 swizzled BC3 (power-of-two sides) */
     const u8 *px;
 } SwfImage;
 
@@ -38,7 +38,7 @@ typedef struct SwfImage {
 typedef struct SwfQuad {
     int img;
     float x[4], y[4], u0, v0, u1, v1;
-    u32 rgba;
+    u32 rgba, add; /* shown: image * rgba + add */
     u8 axis; /* 1 = upright rectangle */
 } SwfQuad;
 typedef void (*SwfEmit)(void *user, const SwfQuad *q);

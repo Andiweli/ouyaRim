@@ -40,6 +40,7 @@
 #include "hud/hud.h"
 #include "inventory/inventory.h"
 #include "game/settings.h"
+#include "game/stats.h"
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/particles.h"
@@ -1419,6 +1420,8 @@ static struct {
     s8 weapon_skill_av, armor_skill_av;
     u32 skills_rev;
     f32 sneak_xp_t;      /* seconds sneaking unseen near an observer since the last Sneak use */
+    f32 hud_fade; /* settings: 1 - HUD opacity */
+    int no_crosshair;
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
@@ -1573,6 +1576,7 @@ static void combat_init(void) {
 
 /* T-SKILLS: a skill increase -> the HUD skill notification (title, level meter from start to end, LEVEL UP at 1) */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e) {
+    osk_stat_add("Skill Increases", 1);
     osk_hud_skill_update(&CB.hud, text, e->char_level, e->meter_start, e->meter_end);
 }
 
@@ -1765,6 +1769,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
         if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = c->ref_id;
         OskHit h = CB.pc.weapon;
         h.power = (u8)power;
+        h.weapon_damage *= osk_difficulty_dealt;
         /* T-QUEST6: a hit while sneaking undetected on a target not yet fighting is a sneak attack (Sneak XP:
          * fSneakAttackSkillUsageMelee) */
         int sneak_attack = A.player.sneaking && CB.detection < 0.5f && !(c->flags & OSK_CBT_F_IN_COMBAT);
@@ -2109,7 +2114,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.view_yaw = A.camera.yaw;
     for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
     /* T-HUD2: the original shows the crosshair in both camera modes (the rect HUD keeps first person only) */
-    hi.crosshair = osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
+    hi.crosshair = CB.no_crosshair ? 0 : osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
     hi.in_combat = CB.pc.in_combat;
     hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || osk_dialogue_active() || app_magic_menu_open();
     hi.dead = CB.pc.dead;
@@ -2181,6 +2186,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (CB.hud_demo) hud_demo_apply(&hi, dt);
     u64 hud_t0 = osk_time_us();
     osk_hud_build(&CB.hud, &hi, &CB.list);
+    if (CB.hud_fade > 0.001f)
+        for (u32 i = 0; i < CB.list.quad_count; i++) {
+            u32 c = CB.list.quads[i].rgba;
+            CB.list.quads[i].rgba = (c & 0xffffffu) | (u32)((f32)(c >> 24) * (1.f - CB.hud_fade) + 0.5f) << 24;
+        }
     CB.cost_us = (u32)(osk_time_us() - hud_t0);
     if (CB.cost_us > CB.cost_us_max) CB.cost_us_max = CB.cost_us;
     osk_hud_list_cost(&CB.list, &CB.cost_draws, &CB.cost_quads, &CB.cost_fill);
@@ -3151,6 +3161,7 @@ static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as en
 }
 
 static void items_notice(const char *what, s32 n, const char *verb) {
+    if (!strcmp(verb, "added") && !strcmp(what, "Gold")) osk_stat_add("Gold Found", n > 0 ? n : 1);
     if (osk_hud_art() && CB.ok) { /* T-HUD2: the original shows "<item> added" in the top-left message list */
         char m[96];
         if (n > 1) snprintf(m, sizeof m, "%s (%d) %s", what, (int)n, verb);
@@ -3480,6 +3491,8 @@ int osk_app_take_loot_request(OskAppLootRequest *out) {
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     OskItemInfo it;
     osk_items_get(form, &it);
+    if (stolen) osk_stat_add("Items Stolen", count);
+    if (it.kind == OSK_ITEM_GOLD) osk_stat_add("Gold Found", count);
     u32 started = 0;
     if (osk_quest_app_sys()) started = osk_quest_item_taken(osk_quest_app_sys(), 0, form, count, container_ref, stolen ? 1 : 0);
     OSK_LOGI("items: transfer %s x%d from %08x%s, %u quests started; carrying %u stacks %.1f weight", it.name, (int)count,
@@ -4425,6 +4438,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         F->view.time_seconds += dt;
         F->hour = 12.f;
     }
+    F->day = A.env_ok ? A.env.day : 0;
     if (DR.interior) F->view.interior = 1;
     else if (!A.env_ok) F->view.interior = 0;
     emit_frame();
@@ -4723,7 +4737,20 @@ u64 osk_app_playtime_ms(void) { return SV.play_us / 1000u; }
 void osk_app_apply_options(const OskAppOptions *o) {
     if (A.env_ok && o->timescale >= 0.f) osk_env_set_timescale(&A.env, o->timescale);
     A.settings.invert_y = o->invert_y ? 1 : 0;
-    if (A.audio_ok) osk_audio_set_category_volume(OSK_SCAT_MUSIC, o->music_volume < 0.f ? 0.f : o->music_volume);
+    A.settings.look_speed_x = 180.f * (3.14159265f / 180.f) * (0.25f + 1.5f * o->look);
+    A.settings.look_speed_y = 120.f * (3.14159265f / 180.f) * (0.25f + 1.5f * o->look);
+    static const f32 dealt[6] = {2.f, 1.5f, 1.f, 0.75f, 0.5f, 0.25f}, taken[6] = {0.5f, 0.75f, 1.f, 1.5f, 2.f, 3.f};
+    const int d = o->difficulty < 0 ? 0 : o->difficulty > 5 ? 5 : o->difficulty;
+    osk_difficulty_dealt = dealt[d];
+    osk_difficulty_taken = taken[d];
+    CB.hud_fade = 1.f - o->hud_opacity;
+    CB.no_crosshair = !o->crosshair;
+    if (A.audio_ok) {
+        static const struct { u8 cat, vol; } k[] = {{OSK_SCAT_MUSIC, 0}, {OSK_SCAT_SFX, 1}, {OSK_SCAT_AMBIENT, 1}, {OSK_SCAT_UI, 1}, {OSK_SCAT_VOICE, 2}};
+        const f32 vol[3] = {o->music_volume, o->effects_volume, o->voice_volume};
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) osk_audio_set_category_volume(k[i].cat, vol[k[i].vol] < 0.f ? 0.f : vol[k[i].vol]);
+        osk_audio_set_master_volume(o->master_volume < 0.f ? 0.f : o->master_volume);
+    }
 }
 
 static u32 env_weather_form(u32 index) {
@@ -4790,6 +4817,11 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     app_magic_save(&w); /* M1: MAGC */
     app_chargen_save(&w); /* T-CHARGEN: CHGN (the player's look) */
     app_skills_save(&w); /* T-SKILLS: SKIL (skills, skill XP, level) */
+    {
+        u32 n;
+        const s32 *st = osk_stats_data(&n);
+        osk_save_put(&w, OSK_STATS_CHUNK, 1, st, n);
+    }
     if (extra) extra(user, &w);
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
@@ -4841,6 +4873,11 @@ OskResult osk_app_load_state(const void *data, u32 size) {
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
     app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */
     app_chargen_load(&img); /* T-CHARGEN: CHGN (absent = the default body) */
+    {
+        u32 n = 0;
+        const void *st = osk_save_find(&img, OSK_STATS_CHUNK, &n, NULL);
+        osk_stats_load(st, st ? n : 0);
+    }
     app_skills_load(&img); /* T-SKILLS: SKIL (absent = starting skills of the loaded look's race) */
     SV.pending_env = 0;
     if (A.env_ok && ep && esz >= sizeof(SaveEnv)) {
