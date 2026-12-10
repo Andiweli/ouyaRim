@@ -513,6 +513,12 @@ static int r_set_lock_level(OskScriptCall *c, void *u) {
     if (r) r->lock_level = ai(c, 0, 0);
     return done(c);
 }
+/* ObjectReference / Cell .SetActorOwner, SetFactionOwner: rented rooms, bought houses */
+static int set_owner(OskScriptCall *c, void *u) {
+    u32 *k = osk_q_kv(QS(u), KV_OWNER, sref(QS(u), c), 0, 1);
+    if (k) *k = aform(c, 0);
+    return done(c);
+}
 static int r_get_lock_level(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
     return ret_i(c, r ? r->lock_level : 0);
@@ -1443,6 +1449,8 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "IsInLocation", r_is_in_location},
     {"ObjectReference", "BlockActivation", r_block_activation}, {"ObjectReference", "IsActivationBlocked", r_is_activation_blocked},
     {"ObjectReference", "Lock", r_lock}, {"ObjectReference", "IsLocked", r_is_locked},
+    {"ObjectReference", "SetActorOwner", set_owner}, {"ObjectReference", "SetFactionOwner", set_owner},
+    {"Cell", "SetActorOwner", set_owner}, {"Cell", "SetFactionOwner", set_owner},
     {"ObjectReference", "SetLockLevel", r_set_lock_level}, {"ObjectReference", "GetLockLevel", r_get_lock_level},
     {"ObjectReference", "DamageObject", r_damage_object}, {"ObjectReference", "GetCurrentDestructionStage", r_destruction_stage},
     {"ObjectReference", "ClearDestruction", r_clear_destruction},

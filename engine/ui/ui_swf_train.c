@@ -48,9 +48,9 @@ static void train_open(void) {
 static void train(void) {
     const f32 level = osk_skills_base(W.ctx->skills, V.skill);
     const s32 price = cost(level);
-    if (level >= (f32)V.max) osk_ui_message("This NPC cannot help you train any higher.", 3.f);
-    else if (W.ctx->skills->trained >= OSK_SKILLS_TRAININGS) osk_ui_message("You must level up to train more.", 3.f);
-    else if (osk_inv_count(osk_inv_player(), OSK_FORM_GOLD) < price) osk_ui_message("You have insufficient gold to train.", 3.f);
+    if (level >= (f32)V.max) osk_ui_notice("This NPC cannot help you train any higher.");
+    else if (W.ctx->skills->trained >= OSK_SKILLS_TRAININGS) osk_ui_notice("You must level up to train more.");
+    else if (osk_inv_count(osk_inv_player(), OSK_FORM_GOLD) < price) osk_ui_notice("You have insufficient gold to train.");
     else if (W.ctx->train && W.ctx->train(V.skill)) {
         osk_inv_remove(osk_inv_player(), OSK_FORM_GOLD, price);
         meter(100.0);

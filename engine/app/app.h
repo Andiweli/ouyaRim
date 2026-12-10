@@ -192,6 +192,7 @@ typedef struct OskAppCombatInfo {
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
+void osk_app_hud_messages(f32 dt, struct OskHudList *o); /* the HUD's messages alone, over a menu */
 void osk_app_message(const char *text); /* a line at the HUD's top left */
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
 void osk_app_magic_menu(void);

@@ -534,6 +534,8 @@ static void messages(OskHud *h, f32 dt, OskHudList *o, f32 *acc) {
         text_anchor_at(o, a, MEDIUM, 0, msg_alpha(h->msg_shown[i].frame), h->msg_shown[i].y * stage_scale(), h->msg_shown[i].text);
 }
 
+void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o) { messages(h, dt, o, &h->msg_acc); }
+
 static f32 wrap_pi(f32 a) {
     while (a > PI_F) a -= 2.f * PI_F;
     while (a < -PI_F) a += 2.f * PI_F;
