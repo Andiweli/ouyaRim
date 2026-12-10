@@ -31,7 +31,7 @@
 #define TL_MAX_INST 16383     /* u16 indices: 4 vertices per tree */
 #define TL_MAX_ATLAS 4
 #define TL_MAX_INFLIGHT 2
-#define WL_MAX_WATER_TYPES 8
+#define WL_MAX_WATER_TYPES 64 /* types met in one world (Tamriel's table has 17); past it their planes are not drawn */
 #define WL_MAX_WATER_DRAWS 96
 #define WL_MAX_READY 160
 #define WATER_GRID 8
@@ -58,6 +58,7 @@ typedef struct WaterType {
     u32 form;
     OskResTexture tex;
     OskGpuMesh mesh;
+    OskGpuTexture bound; /* what the mesh samples: the texture's handle changes when its full mips arrive */
     u8 failed;
 } WaterType;
 
@@ -512,8 +513,16 @@ static OskGpuMesh water_mesh(u32 form) {
         if (!key) key = osk_path_key("textures/water/defaultwater.dds");
         w->tex = osk_res_texture_acquire(key, 2000.0f);
     }
-    if (w->mesh || w->failed || !L.gpu) return w->mesh;
+    if (w->failed || !L.gpu) return w->mesh;
     OskGpuTexture tex = osk_res_texture_gpu(w->tex);
+    if (w->mesh) {
+        if (tex != w->bound && L.gpu->mesh_set_textures) {
+            OskMaterialTextures mt = {tex, tex, 0, 0, 0};
+            L.gpu->mesh_set_textures(L.gpu->user, w->mesh, &mt);
+            w->bound = tex;
+        }
+        return w->mesh;
+    }
     if (!tex) {
         if (!w->tex || osk_res_state(w->tex) == OSK_RES_FAILED) tex = 0; /* no texture: flat normal */
         else return 0;
@@ -566,6 +575,7 @@ static OskGpuMesh water_mesh(u32 form) {
         }
     OskMaterialTextures mt = {tex, tex, 0, 0, 0};
     w->mesh = L.gpu->mesh_create(L.gpu->user, cookie, &mt);
+    w->bound = tex;
     if (!w->mesh) {
         L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);
         w->failed = 1;

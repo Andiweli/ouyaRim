@@ -94,7 +94,9 @@
 #define OSK_F_CLOUD1 21       /* rgb cloud layer 1 colour, a layer alpha */
 #define OSK_F_GRADE 22        /* 22..24: folded colour grade (gfx_submit.c grade_fold): out = y + V * luma(y),
                                * y = alpha * c + beta. Row 0 = V.rgb, w = 1 / alpha; row 1 = beta.rgb, w = alpha;
-                               * row 2 unused. The fog colours (rows 9, 10) are stored x alpha. */
+                               * row 2 = OSK_F_WATER. The fog colours (rows 9, 10) are stored x alpha. */
+#define OSK_F_WATER 24        /* rgb the weather's water multiplier (WTHR water colour row, OskFrameView.water_mult), w 1 = the sky is
+                               * reflected (0 indoors) */
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
 #ifdef OSK_MANY_LIGHTS         /* test build (CMake OSK_MANY_LIGHTS): 8 lights, rows 37..52 */
 #define OSK_F_POINT_LIGHT 37
@@ -151,10 +153,11 @@
 #define OSK_M_EXTRA1 7
 #define OSK_M_COUNT 8
 /* Terrain quadrant block: EXTRA0/EXTRA1 = rows mapping float4(q.xyz, 1) to layer uv (u, v).
- * Water block: EMIT = shallow rgb + fresnel R0, SPEC = deep rgb + min alpha,
- *              PARAMS = reflection rgb + reflection amount, UV = (layer 0 tile scale, layer 1 tile scale, 0, 0),
+ * Water block: EMIT = shallow rgb + fresnel R0, SPEC = deep rgb + depth control of the reflection,
+ *              PARAMS = reflection rgb + reflectivity (0 = that colour, 1 = the sky's),
+ *              UV = (layer 0 tile scale, layer 1 tile scale, 1 / (8192 - noise falloff), depth fog amount),
  *              EXTRA0 = normal scroll velocity in uv/s (layer0 xy, layer1 zw; water_v multiplies by WIND.w),
- *              EXTRA1 = x spec power, y normal amplitude, z sun spec scale, w 0.
+ *              EXTRA1 = x sun specular power, y normal amplitude, z glint brightness, w sparkle sharpness.
  *              Filled from the OSKQ water type (W2, gfx_resource.c water_block) when the table is set.
  * Eye block (litnm_eye_f, T-CHARS2): EXTRA0.x = eye cubemap scale, EXTRA0.y = 1 mask from uEnvMask (else normal alpha).
  * Tree LOD block (treelod_v): EXTRA0.x = max half width of the block's billboards (units).

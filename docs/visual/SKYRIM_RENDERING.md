@@ -215,7 +215,7 @@ per-draw upload. Program list, pairings and stats: `engine/shaders/shader_abi.h`
 | LOD objects / trees | per-vertex lit, atlas, alpha test for billboards | atlases | — |
 | Trees | exact Skyrim sway | — | — |
 | Grass | (wave 2) per-vertex lit instanced quads; reuse `foliage_v` style | — | — |
-| Water | simple-water model, 2 scrolled layers, fresnel alpha | WATR colours | reflection/refraction/depth/displacement dropped; fresnel alpha shows the bed instead of refraction |
+| Water | 2 of 3 scrolled layers, depth from the vertex alpha, fresnel + distance reflection of the sky's colour, sun glints | WATR, weather water multiplier / sky / sun rows | refraction (the bed shows through the blend), cube map and displacement dropped; cell planes have no depth: opaque |
 | Effects | unlit, fog-aware; additive fades in fog | — | greyscale palette, soft particles, membrane rim dropped |
 | HDR / eye adaptation | **CPU** (T-LIGHT): sun × IMGS sunlight scale; tonemap ratio at the pivot and the pivot estimate folded into the grade; no HDR target | — | per-pixel Reinhard white (≤ ~4 %), bloom and adaptation transients dropped (docs/env/LIGHTING.md) |
 | Cinematic grade + IMAD fade | **affine 3x4 colour matrix** per frame in every world fragment program (2–3 instr) | — | — (exact: saturation, tint, brightness, contrast and fade are all affine in colour) |
