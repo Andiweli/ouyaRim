@@ -396,6 +396,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
 /* T-QSPIKE quest start jobs (quest.c) */
 int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* story manager start; 1 = starting */
 u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead); /* T-QUEST8: alive / dead actors of a location ref type */
+int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw); /* the NPC's own keywords and its race's */
 int osk_q_quest_ran(const OskQuestSys *qs, u32 quest); /* T-QUEST3: started at least once (QS_STARTED) */
 void osk_q_start_jobs_run(OskQuestSys *qs);            /* runs queued starts until start_left_us is used up */
 void osk_q_start_complete(OskQuestSys *qs, int qi);    /* finishes a STARTING quest now (scripts touched it) */

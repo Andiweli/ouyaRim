@@ -169,7 +169,7 @@ int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form) {
 }
 static int is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
 
-static int npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
+int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
     for (int d = 0; n && d < 8; d++) {
         const u32 *k = osk_rec_list(qs->t.npc, n->keywords, 1);
         for (u32 i = 0; i < n->keywords.count; i++) if (k[i] == kw) return 1;
@@ -309,7 +309,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         }
         const OskRecNpc *n = npc_of(qs, subj);
         if (!n) return 0;
-        *v = (f32)npc_has_keyword(qs, n, p1);
+        *v = (f32)osk_q_npc_has_keyword(qs, n, p1);
         return 1;
     }
     case OSK_CF_HAS_LINKED_REF: {
@@ -455,7 +455,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
                 return 1;
             }
             const OskRecNpc *n = npc_of(qs, m);
-            if (n) { *v = (f32)npc_has_keyword(qs, n, p2); return 1; }
+            if (n) { *v = (f32)osk_q_npc_has_keyword(qs, n, p2); return 1; }
             return 0; /* item / other form keywords: not in the tables (unknown) */
         }
         default: return 0;

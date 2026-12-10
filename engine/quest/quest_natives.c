@@ -1021,16 +1021,11 @@ static int loc_is_loaded(OskScriptCall *c, void *u) {
     const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, self_form(c)) : NULL;
     return ret_b(c, qs->cfg.assume_loaded || (l && l->marker && osk_q_ref_loaded(qs, l->marker)));
 }
-static int loc_is_child(OskScriptCall *c, void *u) { /* self.IsChild(other): other is an ancestor of self? (Location.IsChild(akOther): self is a child of akOther) */
-    OskQuestSys *qs = QS(u);
-    u32 f = self_form(c), anc = aform(c, 0);
-    for (int d = 0; f && d < 16 && qs->t.lctn; d++) {
-        const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, f);
-        if (!l) break;
-        if (l->parent == anc) return ret_b(c, 1);
-        f = l->parent;
-    }
-    return ret_b(c, 0);
+/* T-QUEST8: self.IsChild(other) is "other lies inside self" - ObjectReference.IsInLocation asks akLocation.IsChild(currLoc), CWScript
+ * asks HoldLocation.IsChild(EditorLocation). It was the other way round, so IsInLocation was only true for the very same location. */
+static int loc_is_child(OskScriptCall *c, void *u) {
+    u32 self = self_form(c), other = aform(c, 0);
+    return ret_b(c, self && other && other != self && osk_q_loc_within(QS(u), other, self));
 }
 static int loc_is_cleared(OskScriptCall *c, void *u) { return ret_b(c, osk_q_kv(QS(u), KV_CLEARED, self_form(c), 0, 0) != NULL); }
 static int loc_set_cleared(OskScriptCall *c, void *u) {

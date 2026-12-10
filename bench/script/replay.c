@@ -1262,6 +1262,11 @@ static int bot_levelled(OskQuestSys *qs, u32 f) {
     }
     return 0;
 }
+/* T-QUEST8: the race has ActorTypeAnimal */
+static int bot_is_animal(OskQuestSys *qs, u32 f) {
+    const OskRecNpc *n = qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f)) : NULL;
+    return n && osk_q_npc_has_keyword(qs, n, 0x13798);
+}
 /* the quest has the actor in an alias with a script (a boss, not some guard) */
 static int bot_objective_dead(OskQuestSys *qs, u32 q, u32 f) {
     const int qi = osk_q_index(qs, q);
@@ -1965,6 +1970,29 @@ static u32 bot_script_actor(OskQuestSys *qs, u32 q, u32 alias1, int chests) {
 static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     int qi = osk_q_index(qs, q);
     if (qi < 0) return 0;
+    /* T-QUEST8: the objective points at an animal (the white stag, "Kill the great beast", DA05): hunted */
+    {
+        OskQuestTarget tg[8];
+        const u32 nt = bot_targets(qs, q, tg, 8);
+        for (u32 i = 0; i < nt; i++) {
+            const u32 ref = tg[i].alias_ref;
+            f32 p[3];
+            u32 w = 0, c = 0;
+            int seen = 0;
+            if (tg[i].quest != q || !ref || tg[i].container || !bot_is_animal(qs, ref) || osk_q_ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref) ||
+                bot_spares(qs, ref) || !osk_quest_ref_position(qs, ref, p, &w, &c)) continue;
+            for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
+            if (seen) continue;
+            g_bot.act_ref = ref;
+            g_bot.act_how = 5;
+            g_bot.act_t = 0.f;
+            g_bot.act_item = 0;
+            memcpy(g_bot.act_pos, p, 12);
+            if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
+            OSK_LOGI("replay bot: %s: goes to hunt %08x %s", osk_quest_edid(qs, q), (unsigned)ref, osk_quest_ref_name(qs, ref));
+            return ref;
+        }
+    }
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     u32 n = qs->qrows[qi].stages.count, ahead = 0;
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)n; k++) {
