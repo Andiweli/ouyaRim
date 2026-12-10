@@ -20,7 +20,7 @@
 typedef struct Particle { /* 48 B */
     f32 p[3], v[3];
     f32 age, life, size, rot, rspd;
-    u16 frame, pad;
+    u16 frame, id; /* id: spread evenly over 0..65535 by birth order, the draw order of the fill budget's thinning */
 } Particle;
 
 typedef struct Inst { /* 32 B: draw.h OskParticleDraw / particle_v */
@@ -55,7 +55,8 @@ typedef struct Slot {
     u32 n, cap, allow; /* live, capacity, births allowed this frame */
     f32 dist, lod_emit, lod_size;
     f32 center[3], bound; /* live particles: sphere (last simulation) */
-    u32 ninst, births, deaths;
+    u32 ninst, nseen, births, deaths; /* ninst = drawn instances, nseen = before the fill budget's thinning */
+    u32 serial;
     f32 est_px;
     u8 visible, additive;
     Particle *pt;
@@ -66,7 +67,8 @@ typedef struct MatMesh {
     OskResMesh res;
     u32 last_frame;
     u8 want; /* T-RTIDLE: make it in osk_particles_idle */
-    f32 cost, scale;  /* fill budget: smoothed estimated pixels; current quad scale (0 = left out) */
+    f32 cost, scale;  /* fill budget: smoothed estimated pixels; current quad scale (additive) or drawn share of the
+                       * particles (blended); 0 = left out */
     u32 budget_frame; /* P.frame of both; not last frame = start over */
 } MatMesh;
 
@@ -588,6 +590,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
         for (u32 i = 0; i < nb; i++) {
             Particle *q = &s->pt[s->n++];
             spawn(s, e, q);
+            q->id = (u16)(s->serial++ * 0x9E37u); /* golden ratio */
             /* spread the births over the step */
             f32 back = dt * rnd(&s->rng);
             q->age = back;
@@ -602,7 +605,10 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 cap_px = s->additive ? 2.f * P.cfg.max_px : P.cfg.max_px; /* a fire the player stands at is not cut down */
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
     const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
-    u32 ni = 0;
+    u32 ni = 0, seen = 0;
+    /* fill budget (the last frame's decision): only `keep` of a blended material's particles is drawn, each one denser */
+    const MatMesh *mm = &P.mm[e->material];
+    const f32 keep = s->additive || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
     for (u32 i = 0; i < s->n;) {
         Particle *q = &s->pt[i];
         q->age += dt;
@@ -639,7 +645,14 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             px += area < screen ? area : screen;
             f32 c[4];
             color_at(e, t, c);
-            if (c[3] > 0.004f && half > 0.f) {
+            if (c[3] > 0.004f && half > 0.f) seen++;
+            f32 show = 1.f;
+            if (keep < 1.f) {
+                const f32 u = (f32)q->id * (1.f / 65536.f);
+                show = u < keep ? clampf((keep - u) / (0.2f * keep), 0.f, 1.f) : 0.f;
+                if (show > 0.f) c[3] = show * (1.f - powf(1.f - clampf(c[3], 0.f, 1.f), keep > 0.2f ? 1.f / keep : 5.f));
+            }
+            if (c[3] > 0.004f && half > 0.f && show > 0.f) {
                 memcpy(o->pos, q->p, sizeof o->pos);
                 o->half = half;
                 o->col[0] = to_u8(c[0]);
@@ -682,6 +695,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     }
     if (build) {
         s->ninst = ni;
+        s->nseen = seen;
         s->est_px = px;
         if (s->n) {
             f32 ext[3];
@@ -919,7 +933,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         live += s->n;
         P.st.births += s->births;
         P.st.deaths += s->deaths;
-        s->visible = (u8)(s->ninst && sphere_visible(v->view_proj, s->center, s->bound));
+        s->visible = (u8)(s->nseen && sphere_visible(v->view_proj, s->center, s->bound));
         if (s->visible) list[nvis++] = list[i];
     }
     P.live = live;
@@ -979,12 +993,16 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
             /* additive materials (fires) have their own, larger share and never go */
             const int add = mc[i].additive != 0;
             f32 room = (add ? ADDITIVE_BUDGET * budget : budget) - want[add], t = 1.f;
-            if (m->cost > room) t = room >= 0.2f * m->cost ? sqrtf(room / m->cost) : add ? 0.45f : 0.f;
-            want[add] += m->cost * t * t;
+            /* too much: fires get smaller quads; smoke and mist get fewer, denser particles */
+            if (m->cost > room) {
+                if (add) t = room >= 0.2f * m->cost ? sqrtf(room / m->cost) : 0.45f;
+                else t = room >= 0.03f * m->cost ? room / m->cost : 0.f;
+            }
+            want[add] += m->cost * (add ? t * t : t);
             if (m->scale < 0.f) m->scale = t;
             else if (m->scale < t) m->scale = m->scale + k < t ? m->scale + k : t;
             else m->scale = m->scale - k > t ? m->scale - k : t;
-            drawn[add] += mc[i].est * m->scale * m->scale;
+            drawn[add] += mc[i].est * (add ? m->scale * m->scale : m->scale);
         }
         if (drawn[0] > budget) fit[0] = sqrtf(budget / drawn[0]);
     }
@@ -994,11 +1012,13 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         Batch *b = &bt[bi];
         f32 shrink = 1.f;
         if (budget > 0.f) {
-            shrink = P.mm[b->material].scale * fit[b->additive != 0];
-            if (shrink < 0.05f) { P.st.dropped_budget++; continue; }
-            b->est_px *= shrink * shrink;
-            if (shrink < 1.f) P.st.shrunk++;
+            const f32 scale = P.mm[b->material].scale;
+            shrink = fit[b->additive != 0] * (b->additive ? scale : 1.f);
+            if (scale < (b->additive ? 0.05f : 0.01f)) { P.st.dropped_budget++; continue; }
+            b->est_px *= shrink * shrink * (b->additive ? 1.f : scale);
+            if (shrink < 1.f || scale < 1.f) P.st.shrunk++;
         }
+        if (!b->ninst) continue; /* first frame of a thinned material */
         if (out->count >= out->capacity) { P.st.dropped_budget++; continue; }
         OskGpuMesh g = material_mesh(b->material);
         if (!g) continue;

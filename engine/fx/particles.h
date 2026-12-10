@@ -23,9 +23,10 @@
  *   fill budget est. pixels = sum over drawn particles of the projected quad area (clipped to the screen, a particle's
  *               half size capped at `max_px` pixels, twice that for additive ones). One decision per material, the
  *               cheapest first; additive ones (fire) share 4 x the budget and are never left out;
- *               a material that does not fit is drawn with its quads shrunk to the remaining budget (half size x
- *               sqrt(room / cost)) when at least 20 % of it fits, else left out. Costs and sizes are smoothed over half a
- *               second, so neither flickers. Additive emitters ignore `birth_scale`.
+ *               an additive material that does not fit is drawn with its quads shrunk to the remaining budget (half size x
+ *               sqrt(room / cost), 0.45 at least); a blended one (smoke, mist) with fewer particles, each more opaque
+ *               (share = room / cost; left out under 3 %). Costs and shares are smoothed over half a second, so neither
+ *               flickers. Additive emitters ignore `birth_scale`.
  * Main thread only (the cell event, frame and stats calls).
  */
 #ifndef OSK_FX_PARTICLES_H

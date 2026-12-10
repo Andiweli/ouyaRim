@@ -171,7 +171,7 @@ int main() {
     TCHECK(far.active == 0 && far.live == 0);
 
     // fill budget: huge particles near the camera (no cap: the unbudgeted cost), then a budget of 50 % (the batch is
-    // shrunk to fit) and of 10 % (less than 20 % fits: dropped)
+    // thinned to fit), of 10 % (thinned) and of 1 % (less than 3 % fits: dropped)
     std::vector<u8> big = make_payload(20.f, 400.f);
     Run bu = simulate(big, cfg, 60, -500.f);
     TCHECK(bu.est > 0.f && bu.shrunk == 0);
@@ -180,9 +180,12 @@ int main() {
     Run bh = simulate(big, cb, 60, -500.f);
     TCHECK(bh.shrunk == 1 && bh.est <= cb.fill_budget_px * 1.0001f && bh.est > 0.f);
     cb.fill_budget_px = 0.1f * bu.est;
+    Run bt = simulate(big, cb, 60, -500.f);
+    TCHECK(bt.shrunk == 1 && bt.est <= cb.fill_budget_px * 1.0001f && bt.est > 0.f);
+    cb.fill_budget_px = 0.01f * bu.est;
     Run bd = simulate(big, cb, 60, -500.f);
     TCHECK(bd.est == 0.f);
-    std::printf("budget: none %.0f px, 50%% -> %.0f px (shrunk %u), 10%% -> %.0f px (dropped)\n", (double)bu.est,
+    std::printf("budget: none %.0f px, 50%% -> %.0f px (shrunk %u), 1%% -> %.0f px (dropped)\n", (double)bu.est,
                 (double)bh.est, bh.shrunk, (double)bd.est);
 
     // A/B switch: off frees every slot, on reactivates
