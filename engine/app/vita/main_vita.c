@@ -447,6 +447,7 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         if (!osk_ui_active()) osk_app_pause(0);
         break;
     case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
+    case OSK_UI_ACT_EXIT: sceKernelExitProcess(0); break;
     case OSK_UI_ACT_OPTIONS_CHANGED:
         apply_settings();
         S.settings_dirty = 1;
@@ -1381,6 +1382,7 @@ int main(void) {
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
         if (osk_ui_active() && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
+        if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};
         if (RM.open) {

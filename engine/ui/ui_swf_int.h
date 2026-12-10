@@ -31,7 +31,7 @@ extern SwfUi ui_swf;
 /* 1 = the screen is a movie and took the frame's input. */
 int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out);
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
