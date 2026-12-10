@@ -1433,6 +1433,8 @@ int cmd_bake_racemenu(Interface &ui, const char *out_path, const char *preview) 
 
 #include "menu_bake.inc"
 
+#include "swf_pak.inc"
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1440,6 +1442,7 @@ int main(int argc, char **argv) {
         fprintf(stderr,
                 "usage: osk-hud actions <data-dir> <movie> (offline AS2 inspection)\n"
                 "       osk-hud bake-menus <data-dir> <out menus.osk> [atlas-preview.png]\n"
+                "       osk-hud swf <data-dir> <movie> <out.oswf> (runtime menu pak)\n"
                 "       osk-hud info <data-dir> <movie>\n"
                 "       osk-hud render <data-dir> <movie> <export|id|root> <out.png> [--scale s] [--frame n]\n"
                 "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
@@ -1455,6 +1458,7 @@ int main(int argc, char **argv) {
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
     if (cmd == "timeline" && argc > 4) return cmd_timeline(ui, argv[3], argv[4]);
+    if (cmd == "swf" && argc > 4) return cmd_swf(ui, argv[3], argv[4]);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-menus") return cmd_bake_menus(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);
