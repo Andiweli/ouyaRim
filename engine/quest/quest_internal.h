@@ -31,6 +31,7 @@ enum { /* RefState.flags */
     RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */
 };
 
+#define OSK_Q_NEAR_USE 128
 typedef struct RefState {
     u32 form;           /* 0 = free slot */
     u32 flags;
@@ -297,6 +298,11 @@ struct OskQuestSys {
     u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
     u32 cl_mnext;           /* T-QUEST8: ... then the next ref state (refs that were moved into the cell) */
     u8 cl_active, cx_active, cx_on, pad_cl[1];
+    /* T-QUEST8: what the player can use around them (levers, altars, scripted furniture, talking activators): a list
+     * built a slice of 'REFL' at a time when the space changes (near_step); osk_quest_use_target looks in it */
+    struct { u32 ref; f32 pos[3]; u32 use, breaks; } near_use[OSK_Q_NEAR_USE];
+    u32 nnear, near_next, near_cell, near_world;
+    f32 near_at[2];
     /* T-QUEST4 experiment (OSK_EXT_CELL_PASS=1): exterior 5 x 5 grid window around the player, the previous one */
     s32 cx_gx, cx_gy, cx_ogx, cx_ogy;
     u32 cx_world, cx_oworld, cx_next;

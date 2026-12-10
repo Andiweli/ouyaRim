@@ -490,6 +490,13 @@ void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
  * the alias scripts holding it; blocked activation is reported (returns 0). */
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
+/* T-QUEST8: what the player would use: the activator, talking activator or scripted furniture within `reach` of `eye`
+ * that `fwd` points at (about 35 degrees; nearer ones win). 0 = nothing. `prompt` (may be NULL) gets "Pull Chain". A
+ * talking activator takes osk_dialogue_begin, everything else osk_quest_activate. */
+/* T-QUEST8: the player's weapon swings through the air at `pos` along `dir`: the breakable object in front takes a hit
+ * (OnHit, its destruction stages). Returns it, 0 = none. */
+u32 osk_quest_swing_object(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach);
+u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap);
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to

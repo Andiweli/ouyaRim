@@ -2039,6 +2039,7 @@ void osk_q_clear_destruction(OskQuestSys *qs, u32 ref) {
     memset(&qs->breaks[k], 0, sizeof qs->breaks[k]);
 }
 
+static void near_step(OskQuestSys *qs);
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     player_seat_step(qs);
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
@@ -2048,6 +2049,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
     ext_cell_pass_step(qs);
+    near_step(qs);
     if (qs->t.pkai) {
         u64 ts = osk_time_us();
         int ran = 1;
@@ -2616,6 +2618,110 @@ int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref) {
     const u32 base = qs->t.furn && ref ? osk_q_ref_base(qs, ref) : 0;
     return base && osk_rec_find(qs->t.furn, base) != NULL;
 }
+/* T-QUEST8: does using the ref do something for a script: scripts on it, on its base, in an alias, or children it activates */
+static int use_matters(const OskQuestSys *qs, u32 ref, const OskRecRefLoc *l, const OskRecActv *a) {
+    if (a->kind == OSK_FOURCC('T', 'A', 'C', 'T')) return 1;
+    if (osk_script_bindings_find(qs->bind, ref) || osk_script_bindings_find(qs->bind, l->base)) return 1;
+    if (qs->t.xapr && osk_rec_find(qs->t.xapr, ref)) return 1;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecList al = qs->qrows[qi].aliases;
+        for (u32 i = 0; i < al.count; i++) if (qs->alias_fill[al.first + i] == ref) return 1;
+    }
+    return 0;
+}
+#define NEAR_ROWS 1024   /* 'REFL' rows looked at per update */
+#define NEAR_REACH 6144.f
+#define NEAR_MOVE 2048.f /* exteriors: the list is built again after this much walking */
+static void near_step(OskQuestSys *qs) {
+    if (!qs->t.actv || !qs->t.refl || !qs->bind) return;
+    const f32 dx = qs->player_pos[0] - qs->near_at[0], dy = qs->player_pos[1] - qs->near_at[1];
+    const u32 world = qs->player_cell ? 0 : qs->player_world;
+    if (qs->player_cell != qs->near_cell || world != qs->near_world || (!qs->player_cell && dx * dx + dy * dy > NEAR_MOVE * NEAR_MOVE)) {
+        qs->near_cell = qs->player_cell;
+        qs->near_world = world;
+        qs->near_at[0] = qs->player_pos[0];
+        qs->near_at[1] = qs->player_pos[1];
+        qs->near_next = 0;
+        u32 w = 0; /* what is still close stays while the list is built again */
+        for (u32 i = 0; i < qs->nnear; i++) {
+            f32 p[3];
+            u32 rw = 0, rc = 0;
+            if (!osk_q_ref_loc(qs, qs->near_use[i].ref, p, NULL, &rw, &rc) || rc != qs->near_cell || (!rc && rw != world)) continue;
+            if (!rc && fabsf(p[0] - qs->near_at[0]) + fabsf(p[1] - qs->near_at[1]) > NEAR_REACH) continue;
+            qs->near_use[w++] = qs->near_use[i];
+        }
+        qs->nnear = w;
+    }
+    const OskRecTableHeader *h = th(qs->t.refl);
+    if (qs->near_next >= h->count || (!qs->near_cell && !world)) return;
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    const u32 end = qs->near_next + NEAR_ROWS < h->count ? qs->near_next + NEAR_ROWS : h->count;
+    for (u32 i = qs->near_next; i < end; i++) {
+        const OskRecRefLoc *l = &rows[i];
+        if (l->cell != qs->near_cell || l->flags & OSK_REFL_ACTOR) continue;
+        if (!l->cell && (l->world != world || fabsf(l->pos[0] - qs->near_at[0]) > NEAR_REACH || fabsf(l->pos[1] - qs->near_at[1]) > NEAR_REACH)) continue;
+        const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, l->base);
+        const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, l->base) != NULL;
+        const int use = a && qs->nnear < OSK_Q_NEAR_USE && use_matters(qs, keys[i], l, a);
+        if ((!use && !breaks) || qs->nnear >= OSK_Q_NEAR_USE) continue;
+        u32 k = 0;
+        while (k < qs->nnear && qs->near_use[k].ref != keys[i]) k++;
+        if (k < qs->nnear) continue;
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_q_ref_loc(qs, keys[i], p, NULL, &w, &c)) continue;
+        qs->near_use[qs->nnear].ref = keys[i];
+        qs->near_use[qs->nnear].use = (u32)use;
+        qs->near_use[qs->nnear].breaks = (u32)breaks;
+        memcpy(qs->near_use[qs->nnear++].pos, p, 12);
+    }
+    qs->near_next = end;
+}
+u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
+    if (!qs || (qs->player_cell != qs->near_cell)) return 0;
+    const f32 fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
+    u32 best = 0;
+    f32 best_s = 1e9f;
+    for (u32 i = 0; fl > 1e-3f && i < qs->nnear; i++) {
+        const f32 *p = qs->near_use[i].pos;
+        if (!qs->near_use[i].use) continue;
+        const f32 d[3] = {p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]};
+        if (fabsf(d[0]) > reach || fabsf(d[1]) > reach || fabsf(d[2]) > 220.f) continue;
+        const f32 dl = sqrtf(d[0] * d[0] + d[1] * d[1]);
+        if (dl > reach) continue;
+        const f32 cs = dl > 30.f ? (d[0] * fwd[0] + d[1] * fwd[1]) / (dl * fl) : 1.f;
+        if (cs < 0.82f) continue;
+        const f32 s = dl * (2.f - cs) + 0.25f * fabsf(d[2]);
+        if (s >= best_s || osk_quest_ref_disabled(qs, qs->near_use[i].ref)) continue;
+        best = qs->near_use[i].ref;
+        best_s = s;
+    }
+    if (best && prompt && cap) {
+        const OskRecActv *a = osk_q_actv(qs, best);
+        const char *verb = a && a->verb && osk_q_aist(qs, a->verb)[0] ? osk_q_aist(qs, a->verb)
+                           : a && a->kind == OSK_FOURCC('T', 'A', 'C', 'T') ? "Talk to" : a && a->kind == OSK_FOURCC('F', 'U', 'R', 'N') ? "Use" : "Activate";
+        snprintf(prompt, cap, "%s %s", verb, osk_quest_ref_name(qs, best));
+    }
+    return best;
+}
+u32 osk_quest_swing_object(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach) {
+    if (!qs || qs->player_cell != qs->near_cell) return 0;
+    u32 best = 0;
+    f32 bd = reach;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        if (!qs->near_use[i].breaks) continue;
+        const f32 dx = qs->near_use[i].pos[0] - pos[0], dy = qs->near_use[i].pos[1] - pos[1], d = sqrtf(dx * dx + dy * dy);
+        if (d >= bd || fabsf(qs->near_use[i].pos[2] - pos[2]) > 220.f || dx * dir[0] + dy * dir[1] < 0.7f * d) continue;
+        if (osk_quest_ref_disabled(qs, qs->near_use[i].ref)) continue;
+        best = qs->near_use[i].ref;
+        bd = d;
+    }
+    if (best) osk_quest_actor_hit(qs, best, OSK_PLAYER_REF, 0);
+    return best;
+}
+
 /* T-QUEST8: the player leaves the furniture: OnGetUp */
 static void player_get_up(OskQuestSys *qs) {
     const u32 seat = qs->player_seat;

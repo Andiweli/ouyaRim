@@ -1887,6 +1887,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     } else if (CB.window_open && CB.swing_n == 0) {
         u8 hit[64] = {0};
         f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 80.f};
+        { /* T-QUEST8: what breaks in front of the player (the swing hit nobody) */
+            const f32 qd[2] = {sinf(A.player.heading), cosf(A.player.heading)};
+            if (osk_quest_app_sys()) osk_quest_swing_object(osk_quest_app_sys(), A.player.pos, qd, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f);
+        }
         osk_combat_arc_hits(o, A.player.heading, osk_pcombat_reach(&CB.pc, &CB.gmst), 0.87f, CB.caps, CB.cap_n, hit);
         cb_apply_hits(hit, CB.swing_power);
         osk_pcombat_swing_done(&CB.pc, 0);
@@ -3482,6 +3486,23 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     items_target(&F->view);
     u32 pick_us = (u32)(osk_time_us() - tp);
     const OskWorldItemTarget *t = &IT.target;
+    /* T-QUEST8: levers, altars, scripted furniture, talking activators: what is left when no item, door or actor is aimed at */
+    u32 use = 0;
+    char use_prompt[64];
+    if (t->type == OSK_WTARGET_NONE && osk_quest_app_sys() && !DR.target && DR.phase == OSK_APP_TRANSITION_NONE && !app_paused() &&
+        !osk_dialogue_active()) {
+        f32 fwd[3], eye[3];
+        osk_camera_basis(&A.camera, fwd, NULL, NULL);
+        memcpy(eye, A.player.pos, sizeof eye);
+        eye[2] += osk_player_eye_height(&A.player);
+        use = osk_quest_use_target(osk_quest_app_sys(), eye, fwd, 170.f, use_prompt, sizeof use_prompt);
+        if (use && (IT.in.pressed & OSK_BTN_CROSS) && !osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, NULL)) {
+            OSK_LOGI("app: uses %08x (%s)", (unsigned)use, use_prompt);
+            if (!osk_quest_is_talking_activator(osk_quest_app_sys(), use) || !osk_dialogue_begin(use))
+                osk_quest_activate(osk_quest_app_sys(), use, 0x14u);
+            IT.in.pressed &= ~(u32)OSK_BTN_CROSS;
+        }
+    }
     if (t->type != OSK_WTARGET_NONE) {
         char name[48];
         items_target_name(t, name, sizeof name);
@@ -3491,6 +3512,8 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         else snprintf(IT.prompt, sizeof IT.prompt, "~ %s %.47s", verb, name);
     } else if (IT.notice_t > 0.f) {
         snprintf(IT.prompt, sizeof IT.prompt, "%s", IT.notice);
+    } else if (use) {
+        snprintf(IT.prompt, sizeof IT.prompt, "~ %.60s", use_prompt);
     } else {
         IT.prompt[0] = 0;
     }
