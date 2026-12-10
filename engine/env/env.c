@@ -153,6 +153,21 @@ f32 osk_env_day_factor(const OskEnvClimate *c, f32 hour)
     return ramp(hour, c->sunrise_begin, c->sunrise_end) * (1.0f - ramp(hour, c->sunset_begin, c->sunset_end));
 }
 
+/* MEASURED in the real game at 21:00: a turn of 45.849 degrees about the axis (-0.08467, 0.32915, 0.94047), which points
+ * north and up like a celestial pole. INFERRED (one frame measured): that axis is fixed and the stars turn about it once
+ * in 24 hours, east to west. */
+void osk_env_star_rotation(f32 hour, f32 out[9])
+{
+    static const f32 k[3] = { -0.084674f, 0.329149f, 0.940474f };
+    const f32 a = (45.849f - 15.0f * (hour - 21.0f)) * (PI_F / 180.0f);
+    const f32 c = cosf(a), s = sinf(a);
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) out[i * 3 + j] = k[i] * k[j] * (1.0f - c) + (i == j ? c : 0.0f);
+    out[1] -= k[2] * s; out[2] += k[1] * s;
+    out[3] += k[2] * s; out[5] -= k[0] * s;
+    out[6] -= k[1] * s; out[7] += k[0] * s;
+}
+
 /* Sun and moon arcs. The visible window is sunrise begin .. sunset end. */
 static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *s)
 {
@@ -189,6 +204,7 @@ static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *
     normalize3(s->secunda_dir);
     s->moon_phase = c->moon_phase_days ? (env->day / c->moon_phase_days) % 8u : 0;
     s->moons = c->moons;
+    osk_env_star_rotation(hour, s->stars_rot);
 }
 
 /* ---------------------------------------------------------------- weather sampling */

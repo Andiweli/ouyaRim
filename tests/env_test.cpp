@@ -323,6 +323,21 @@ static void test_sun(OskEnv &e) {
     CHECK_NEAR(s.light_dir[0] / s.light_dir[2], 0.0, 1e-3);
 }
 
+static void test_stars(OskEnv &e) {
+    static const f32 k_measured[9] = {0.6987f, -0.6832f, 0.212f, 0.6663f, 0.7294f, 0.1547f, -0.2603f, 0.0332f, 0.9649f};
+    OskEnvState s = at(e, 21.0f);
+    for (int i = 0; i < 9; i++) CHECK_NEAR(s.stars_rot[i], k_measured[i], 2e-4); // the real game's matrix at 21:00
+    // a star due south at 21:00 moves west; the sky is the same a day later and continuous at midnight
+    f32 d[3], x = 0, a[9], b[9];
+    for (int c = 0; c < 3; c++) d[c] = -s.stars_rot[3 + c]; // mesh direction of world (0, -1, 0)
+    s = at(e, 22.0f);
+    for (int c = 0; c < 3; c++) x += s.stars_rot[c] * d[c];
+    CHECK(x < -0.2f && x > -0.3f);
+    osk_env_star_rotation(23.9999f, a);
+    osk_env_star_rotation(0.0f, b);
+    for (int i = 0; i < 9; i++) CHECK_NEAR(a[i], b[i], 1e-4);
+}
+
 static void test_ambient_and_grade(OskEnv &e) {
     OskEnvState s = at(e, 12.0f);
     // a floor (normal +Z) is brighter than a ceiling
@@ -525,6 +540,7 @@ int main() {
     test_tod(e);
     test_continuity(e);
     test_sun(e);
+    test_stars(e);
     test_ambient_and_grade(e);
     test_hdr_light(e);
     test_transition(e);

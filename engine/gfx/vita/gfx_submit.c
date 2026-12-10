@@ -1169,6 +1169,20 @@ static void dbg_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     }
 }
 
+static void draw_sky_layers(OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, u32 n, const f32 *worlds,
+                            const OskFrameView *view, const OskShFrame *frame_ub) {
+    for (u32 i = 0; i < n; i++) {
+        int prog = d[i].program;
+        if (g_gfx.dbg) {
+            if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+            prog = gfx_dbg_program(prog);
+        }
+        it->world = worlds ? worlds + i * 12 : NULL;
+        abi_draw(it, m, &d[i], prog, view, frame_ub, NULL);
+        g_gfx_extra_building.sky_draws++;
+    }
+}
+
 static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     int prog;
     OskGpuMesh h = gfx_sky_mesh(&prog);
@@ -1183,18 +1197,13 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     it.pass = OSK_PASS_SKY;
     abi_draw(&it, m, &m->subs[0], prog, view, frame_ub, NULL);
     g_gfx_extra_building.sky_draws++;
+    const GfxSubDraw *d;
+    const f32 *worlds;
+    u32 n = gfx_sky_night_draws(view, s_frame_cpu.v[OSK_F_GRADE + 1][3], &d, &worlds); /* stars, moons: additive */
+    draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
     /* T-SKY: the weather's cloud layers on their clouds.nif shapes, alpha blended over the dome in layer order */
-    const GfxSubDraw *cd;
-    const u32 nc = gfx_sky_cloud_draws(view, &cd);
-    for (u32 i = 0; i < nc; i++) {
-        int cp = cd[i].program;
-        if (g_gfx.dbg) {
-            if (gfx_program(cp)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
-            cp = gfx_dbg_program(cp);
-        }
-        abi_draw(&it, m, &cd[i], cp, view, frame_ub, NULL);
-        g_gfx_extra_building.sky_draws++;
-    }
+    n = gfx_sky_cloud_draws(view, &d);
+    draw_sky_layers(&it, m, d, n, NULL, view, frame_ub);
 }
 
 /* ---- T-M2 static instancing ------------------------------------------------------------------- */

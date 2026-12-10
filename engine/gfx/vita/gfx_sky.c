@@ -8,7 +8,11 @@
  * clouds (sky_v/sky_f) and every layer of osk_gfx_set_sky_clouds follows as its own alpha-blended draw on its
  * clouds.nif shape (skylayer_v/skylayer_f), in Skyrim's layer order. Without the payload the dome keeps the old
  * fallback: two layers projected on a plane inside the dome pass (skycloud_v/f), which shows the dome textures'
- * v seam as a wedge rising from the horizon (T-GLITCH "smoke column"). */
+ * v seam as a wedge rising from the horizon (T-GLITCH "smoke column").
+ *
+ * Night sky (osk_gfx_set_sky_star_mesh / osk_gfx_set_sky_night): the star dome's shapes and one quad per moon, additive
+ * (SRC_ALPHA, ONE), between the dome and the clouds. Nothing is drawn while the weather's
+ * star colour is black and no moon is up (by day). */
 #include <math.h>
 #include <string.h>
 
@@ -53,14 +57,24 @@ static OskSkyCloudDraw s_cdraw[32];
 static u32 s_cdraw_count;
 static GfxSubDraw s_csub[32];               /* this frame's cloud draws (gfx_sky_cloud_draws) */
 
+/* night sky: the star dome's layers, then a quad per moon (4 vertices, 6 indices after the dome's indices) */
+#define NIGHT_DRAWS (OSK_SKY_MAX_STAR_LAYERS + 2u)
+static int s_prog_stars = -1, s_prog_moon = -1;
+static GfxMem s_smem;
+static u32 s_slayers;                       /* 0 = no star payload: no night sky */
+static SkyLayerGeo s_sgeo[OSK_SKY_MAX_STAR_LAYERS], s_moon_geo;
+static OskSkyNightDraw s_night;
+static GfxSubDraw s_nsub[NIGHT_DRAWS];
+static f32 s_nworld[NIGHT_DRAWS][12];
+
 static float sat(float x) { return x < 0 ? 0 : (x > 1 ? 1 : x); }
 
 static u8 unorm8(float v) { return (u8)(sat(v) * 255.0f + 0.5f); }
 
 int gfx_sky_init(void) {
     const u32 nv = SKY_RINGS * (SKY_SEGS + 1), ni = (SKY_RINGS - 1) * SKY_SEGS * 6;
-    const u32 vb_size = nv * (u32)sizeof(SkyVert), ib_off = (vb_size + 15) & ~15u;
-    const u32 mat_off = (ib_off + ni * 2 + 15) & ~15u;
+    const u32 vb_size = (nv + 4) * (u32)sizeof(SkyVert), ib_off = (vb_size + 15) & ~15u; /* + the moon quad */
+    const u32 mat_off = (ib_off + (ni + 6) * 2 + 15) & ~15u;
     if (gfx_mem_alloc(mat_off + (u32)sizeof(OskShMaterial), 16, GFX_POOL_CDRAM, &s_mem) < 0) return -1;
     u8 *base = (u8 *)s_mem.ptr;
     SkyVert *v = (SkyVert *)base;
@@ -92,6 +106,22 @@ int gfx_sky_init(void) {
             *ib++ = a; *ib++ = d; *ib++ = b;
             *ib++ = a; *ib++ = c; *ib++ = d;
         }
+    for (u32 i = 0; i < 4; i++) { /* moon quad: (+-1, +-1, 1), u to the right, v down */
+        SkyVert *o = &v[nv + i];
+        memset(o, 0, sizeof *o);
+        o->pos[0] = (i & 1) ? 16384 : -16384;
+        o->pos[1] = (i & 2) ? -16384 : 16384;
+        o->pos[2] = 16384;
+        o->uv[0] = (i & 1) ? 0x3C00 : 0; /* f16 1.0 */
+        o->uv[1] = (i & 2) ? 0x3C00 : 0;
+        memset(o->col, 255, 4);
+    }
+    static const u16 k_quad[6] = {0, 1, 2, 2, 1, 3};
+    memcpy(ib, k_quad, sizeof k_quad);
+    s_moon_geo.vb = v + nv;
+    s_moon_geo.ib = ib;
+    s_moon_geo.index_count = 6;
+    s_moon_geo.uv_scale[0] = s_moon_geo.uv_scale[1] = 1.0f;
     OskShMaterial *mb = (OskShMaterial *)(base + mat_off);
     memset(mb, 0, sizeof *mb);
     for (int i = 0; i < 3; i++) mb->v[OSK_M_POS_SCALE][i] = 1.0f / 32767.0f;
@@ -133,30 +163,27 @@ void osk_gfx_set_sky_textures(OskGpuTexture cloud0, OskGpuTexture cloud1) {
     s_cloud[1] = cloud1;
 }
 
-/* ---- T-SKY cloud layers ------------------------------------------------------------------------------------- */
+/* ---- T-SKY cloud layers and the star dome (OSKY payloads) ---------------------------------------------------- */
 
-int osk_gfx_set_sky_cloud_mesh(const void *payload, u32 size) {
-    if (s_cmem.ptr) gfx_mem_free_deferred(&s_cmem);
-    memset(&s_cmem, 0, sizeof s_cmem);
-    s_clayers = 0;
-    if (!payload) return 0;
+/* Copies a payload's vertices and indices to GPU memory. Returns its layer count (<= max_layers), or < 0. */
+static int load_layers(const void *payload, u32 size, GfxMem *mem, SkyLayerGeo *geo, u32 max_layers, const char *what) {
     int v = osk_sky_validate(payload, size);
-    if (v < 0) { GFX_LOGE("sky: invalid OSKY cloud payload (%d), planar fallback", v); return -1; }
-    if (s_prog_layer < 0) { GFX_LOGE("sky: skylayer_v/skylayer_f unavailable, planar fallback"); return -2; }
     const OskSkyHeader *h = (const OskSkyHeader *)payload;
+    if (v < 0 || h->layer_count > max_layers) { GFX_LOGE("sky: invalid OSKY payload (%s, %d)", what, v); return -1; }
+    if (s_prog_layer < 0) { GFX_LOGE("sky: skylayer_v/skylayer_f unavailable (%s)", what); return -2; }
     const u32 vbytes = h->vertex_count * OSK_SKY_VERTEX_STRIDE, ioff = (vbytes + 15) & ~15u;
-    if (gfx_mem_alloc(ioff + h->index_count * 2u + 16u, 16, GFX_POOL_CDRAM, &s_cmem) < 0) {
-        memset(&s_cmem, 0, sizeof s_cmem);
-        GFX_LOGE("sky: no GPU memory for the cloud layers, planar fallback");
+    if (gfx_mem_alloc(ioff + h->index_count * 2u + 16u, 16, GFX_POOL_CDRAM, mem) < 0) {
+        memset(mem, 0, sizeof *mem);
+        GFX_LOGE("sky: no GPU memory (%s)", what);
         return -3;
     }
-    u8 *dst = (u8 *)s_cmem.ptr;
+    u8 *dst = (u8 *)mem->ptr;
     memcpy(dst, (const u8 *)payload + h->vertex_offset, vbytes);
     memcpy(dst + ioff, (const u8 *)payload + h->index_offset, h->index_count * 2u);
     const OskSkyLayer *l = (const OskSkyLayer *)((const u8 *)payload + h->layer_offset);
     u32 tris = 0;
     for (u32 i = 0; i < h->layer_count; i++) {
-        SkyLayerGeo *g = &s_cgeo[i];
+        SkyLayerGeo *g = &geo[i];
         g->vb = dst + (size_t)l[i].vertex_first * OSK_SKY_VERTEX_STRIDE;
         g->ib = (const u16 *)(dst + ioff) + l[i].index_first;
         g->index_count = l[i].index_count;
@@ -164,9 +191,37 @@ int osk_gfx_set_sky_cloud_mesh(const void *payload, u32 size) {
         g->uv_offset[0] = l[i].uv_offset[0]; g->uv_offset[1] = l[i].uv_offset[1];
         tris += l[i].index_count / 3;
     }
-    s_clayers = h->layer_count;
-    GFX_LOGI("sky: %u cloud layers (clouds.nif shapes), %u verts %u tris", s_clayers, h->vertex_count, tris);
+    GFX_LOGI("sky: %s: %u layers, %u verts %u tris", what, h->layer_count, h->vertex_count, tris);
+    return (int)h->layer_count;
+}
+
+/* Replaces the geometry in *mem; the layer count goes to *count (0 = none). */
+static int set_layers(const void *payload, u32 size, GfxMem *mem, u32 *count, SkyLayerGeo *geo, u32 max_layers,
+                      const char *what) {
+    if (mem->ptr) gfx_mem_free_deferred(mem);
+    memset(mem, 0, sizeof *mem);
+    *count = 0;
+    if (!payload) return 0;
+    const int n = load_layers(payload, size, mem, geo, max_layers, what);
+    if (n < 0) return n;
+    *count = (u32)n;
     return 0;
+}
+
+int osk_gfx_set_sky_cloud_mesh(const void *payload, u32 size) {
+    return set_layers(payload, size, &s_cmem, &s_clayers, s_cgeo, OSK_SKY_MAX_LAYERS, "clouds");
+}
+
+int osk_gfx_set_sky_star_mesh(const void *payload, u32 size) {
+    const int r = set_layers(payload, size, &s_smem, &s_slayers, s_sgeo, OSK_SKY_MAX_STAR_LAYERS, "stars");
+    if (s_slayers && s_prog_stars < 0) s_prog_stars = gfx_program_get("skylayer_v", "skylayer_f", GFX_VL_STATIC, GFX_BLEND_ADD_ALPHA);
+    if (s_slayers && s_prog_moon < 0 && osk_shader_blob("skymoon_f", NULL))
+        s_prog_moon = gfx_program_get("skylayer_v", "skymoon_f", GFX_VL_STATIC, GFX_BLEND_ADD_ALPHA);
+    return r;
+}
+
+void osk_gfx_set_sky_night(const OskSkyNightDraw *night) {
+    s_night = *night;
 }
 
 void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count) {
@@ -175,6 +230,33 @@ void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count) {
     s_cdraw_count = layers ? count : 0;
 }
 
+/* One sky layer's draw: the geometry, a material block from the frame ring (OSK_M_UV and EMIT.a = 1 filled in) and the
+ * shared state. Returns the block, NULL when the ring is full. */
+static OskShMaterial *layer_draw(GfxSubDraw *d, const SkyLayerGeo *g, OskGpuTexture texture, int program) {
+    OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+    if (!mb) return NULL;
+    memset(mb, 0, sizeof *mb);
+    mb->v[OSK_M_EMIT][3] = 1.0f;
+    for (int k = 0; k < 2; k++) {
+        mb->v[OSK_M_UV][k] = g->uv_scale[k];
+        mb->v[OSK_M_UV][2 + k] = g->uv_offset[k];
+    }
+    memset(d, 0, sizeof *d);
+    d->vb = g->vb;
+    d->ib = g->ib;
+    d->index_count = g->index_count;
+    d->program = (s16)program;
+    d->program_pl = d->program_pal = -1;
+    d->state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
+    d->diffuse = texture;
+    d->mat_ub = mb;
+    d->mat_slot = GFX_MAT_SLOT_NONE;
+    d->sphere[3] = -1.0f;
+    return mb;
+}
+
+static const f32 k_grade_id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+
 /* This frame's cloud draws in order (material blocks from the frame ring). The colour grade (affine rows G | g) is
  * folded per layer: graded(t * K) = G (t * K) + g, and for a grey texel t = (s, s, s) that is s * (G K) + g, so the
  * fragment program is tex * (G K, alpha) + (g, 0): exact for the grey cloud textures, a per-channel approximation of
@@ -182,8 +264,7 @@ void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count) {
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
     *out = s_csub;
     if (!s_clayers || s_prog_layer < 0) return 0;
-    static const f32 k_id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
-    const f32(*G)[4] = view->env_valid ? (const f32(*)[4])view->grade : k_id;
+    const f32(*G)[4] = view->env_valid ? (const f32(*)[4])view->grade : k_grade_id;
     const f32 sky_scale = view->env_valid ? view->sky_color[0][3] : 0.f;
     u32 n = 0;
     for (u32 i = 0; i < s_cdraw_count; i++) {
@@ -191,31 +272,64 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
         if (c->layer >= s_clayers || !c->texture || !(c->alpha > 1.0f / 255.0f)) continue;
         const SkyLayerGeo *g = &s_cgeo[c->layer];
         if (!g->index_count) continue;
-        OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+        OskShMaterial *mb = layer_draw(&s_csub[n], g, c->texture, s_prog_layer);
         if (!mb) break;
-        memset(mb, 0, sizeof *mb);
-        f32 a = c->alpha > 1.0f ? 1.0f : c->alpha;
+        n++;
         for (int r = 0; r < 3; r++) {
             mb->v[OSK_M_EMIT][r] = G[r][0] * c->color[0] + G[r][1] * c->color[1] + G[r][2] * c->color[2];
             mb->v[OSK_M_EXTRA0][r] = G[r][3] + (G[r][0] + G[r][1] + G[r][2]) * sky_scale;
         }
-        mb->v[OSK_M_EMIT][3] = a;
-        mb->v[OSK_M_UV][0] = g->uv_scale[0];
-        mb->v[OSK_M_UV][1] = g->uv_scale[1];
+        mb->v[OSK_M_EMIT][3] = c->alpha > 1.0f ? 1.0f : c->alpha;
         mb->v[OSK_M_UV][2] = g->uv_offset[0] + c->scroll[0];
         mb->v[OSK_M_UV][3] = g->uv_offset[1] + c->scroll[1];
-        GfxSubDraw *d = &s_csub[n++];
-        memset(d, 0, sizeof *d);
-        d->vb = g->vb;
-        d->ib = g->ib;
-        d->index_count = g->index_count;
-        d->program = (s16)s_prog_layer;
-        d->program_pl = d->program_pal = -1;
-        d->state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
-        d->diffuse = c->texture;
-        d->mat_ub = mb;
-        d->mat_slot = GFX_MAT_SLOT_NONE;
-        d->sphere[3] = -1.0f;
+    }
+    return n;
+}
+
+static int visible(const f32 c[3]) { return c[0] > 1.0f / 255.0f || c[1] > 1.0f / 255.0f || c[2] > 1.0f / 255.0f; }
+
+/* The stars and the moons. The dome already carries the grade's offset, so these added layers get its matrix only: the
+ * stars per channel as the clouds (they cover the sky, 2 instructions), the moons exactly: skymoon_f adds the luminance
+ * term, grade_alpha (the frame block's OSK_F_GRADE + 1 .w) is the rest. */
+u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **worlds) {
+    *out = s_nsub;
+    *worlds = s_nworld[0];
+    if (!s_slayers) return 0;
+    const OskSkyNightDraw *nd = &s_night;
+    u32 n = 0;
+    if (s_prog_stars >= 0 && visible(nd->stars_color)) {
+        const f32(*G)[4] = view->env_valid ? (const f32(*)[4])view->grade : k_grade_id;
+        const f32 sky_scale = view->env_valid ? view->sky_color[0][3] : 0.f;
+        for (u32 i = 0; i < s_slayers && i < nd->star_layers; i++) {
+            if (!nd->stars_tex[i] || !s_sgeo[i].index_count) continue;
+            OskShMaterial *mb = layer_draw(&s_nsub[n], &s_sgeo[i], nd->stars_tex[i], s_prog_stars);
+            if (!mb) return n;
+            f32 *W = s_nworld[n++];
+            for (int r = 0; r < 3; r++) {
+                mb->v[OSK_M_EMIT][r] = G[r][0] * nd->stars_color[0] + G[r][1] * nd->stars_color[1] + G[r][2] * nd->stars_color[2];
+                mb->v[OSK_M_EXTRA0][r] = (G[r][0] + G[r][1] + G[r][2]) * sky_scale;
+                for (int c = 0; c < 3; c++) W[r * 4 + c] = nd->stars_rot[r * 3 + c];
+                W[r * 4 + 3] = 0.0f;
+            }
+        }
+    }
+    for (u32 i = 0; s_prog_moon >= 0 && i < nd->moon_count && i < 2; i++) {
+        const OskSkyMoonDraw *o = &nd->moons[i];
+        const f32 h = sqrtf(o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1]);
+        if (!o->texture || !visible(o->color) || h < 1e-3f) continue; /* never straight up: the quad has no up there */
+        OskShMaterial *mb = layer_draw(&s_nsub[n], &s_moon_geo, o->texture, s_prog_moon);
+        if (!mb) return n;
+        s_nsub[n].clamp = OSK_CLAMP_S | OSK_CLAMP_T;
+        f32 *W = s_nworld[n++];
+        const f32 right[3] = {o->dir[1] / h, -o->dir[0] / h, 0.0f};
+        const f32 up[3] = {-o->dir[0] * o->dir[2] / h, -o->dir[1] * o->dir[2] / h, h};
+        for (int r = 0; r < 3; r++) {
+            mb->v[OSK_M_EMIT][r] = o->color[r] * grade_alpha;
+            W[r * 4] = right[r] * o->half_size;
+            W[r * 4 + 1] = up[r] * o->half_size;
+            W[r * 4 + 2] = o->dir[r];
+            W[r * 4 + 3] = 0.0f;
+        }
     }
     return n;
 }

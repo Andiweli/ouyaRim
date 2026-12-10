@@ -1,5 +1,8 @@
 // osk-sky (T-SKY): meshes/sky/clouds.nif -> sky.osk (OSKY cloud-layer geometry, shared/include/osk/sky.h) + report.
 //   osk-sky [--data DIR] [--outdir DIR] [--out sky.osk] [--env env.osk] [--grid W H]
+//   osk-sky --stars [--data DIR] [--outdir DIR] [--out stars.osk]
+// --stars: meshes/sky/stars.nif -> stars.osk (star dome, same layout) + stars_textures.txt (star and moon textures, for
+// osk-tex --list) + stars_report.txt; nothing else is built.
 // The Skyrim Data dir (Meshes BSA) is opened read-only. With --env, the report adds the PREDICTED cloud fragment count
 // of every weather (enabled layers x their screen coverage, camera at pitch 0 and 20 degrees, 8 headings averaged).
 #include "bsa.h"
@@ -25,12 +28,69 @@ using namespace oska;
 
 static int usage() {
     std::fprintf(stderr, "usage: osk-sky [--data DIR] [--outdir DIR] [--out sky.osk] [--env env.osk] [--grid W H]\n");
+    std::fprintf(stderr, "       osk-sky --stars [--data DIR] [--outdir DIR] [--out stars.osk] [--grid W H]\n");
     return 2;
+}
+
+static int build_stars(const std::string &data, const std::string &outdir, std::string out, u32 gw, u32 gh) {
+    if (out.empty()) out = outdir + "/stars.osk";
+    const std::string src = "meshes/sky/stars.nif";
+    BsaSet set;
+    std::string err;
+    std::vector<u8> bytes;
+    NifFile nif;
+    SkyBuildResult res;
+    if (!set.open_data_dir(data, {"Meshes", "Textures"}, &err) || !set.extract(src, bytes, &err) ||
+        !nif_parse(bytes.data(), bytes.size(), NifParseOptions{}, nif, err) ||
+        !sky_build_stars(nif, osk_path_key(src.c_str()), res, err)) {
+        std::fprintf(stderr, "error: %s: %s\n", src.c_str(), err.c_str());
+        return 1;
+    }
+    std::vector<std::string> tex = res.textures;
+    for (u32 m = 0; m < 2; m++)
+        for (u32 p = 0; p < 8; p++) tex.push_back(osk_sky_moon_texture(m, p));
+    std::string list;
+    for (const std::string &t : tex) {
+        if (!set.find(t)) { std::fprintf(stderr, "error: texture %s is not in the BSAs\n", t.c_str()); return 1; }
+        list += t + "\n";
+    }
+    osk::PakWriter pw;
+    if (!pw.open(out) ||
+        !pw.add(osk_path_key(OSK_SKY_STARS_KEY_PATH), OSK_ASSET_RAW, res.payload.data(), res.payload.size(),
+                OSK_SKY_STARS_KEY_PATH) ||
+        !pw.finish() || !write_text(outdir + "/stars_textures.txt", list)) {
+        std::fprintf(stderr, "error: cannot write %s or %s/stars_textures.txt\n", out.c_str(), outdir.c_str());
+        return 1;
+    }
+    // PREDICTED screen coverage (geometric, pixels above the horizon, unrotated dome): camera pitch 0 and 20 degrees
+    std::string rep = "osk-sky --stars: " + src + " -> " + out + "\nlayer name                          verts  tris  elev(deg)     u range        v range      screens@p0 screens@p20  texture\n";
+    const f32 kPi = 3.14159265f;
+    std::vector<double> cov[2];
+    for (int p = 0; p < 2; p++) {
+        cov[p].assign(res.layers.size(), 0);
+        for (int y = 0; y < 8; y++) {
+            SkyCoverage c = sky_coverage(res.payload, y * kPi / 4, p * 20.0f * kPi / 180.0f, 65.0f * kPi / 180.0f, gw, gh);
+            for (size_t l = 0; l < res.layers.size(); l++) cov[p][l] += c.covered[l] / (8.0 * gw * gh);
+        }
+    }
+    char line[512];
+    for (size_t i = 0; i < res.layers.size(); i++) {
+        const SkyLayerStats &s = res.layers[i];
+        std::snprintf(line, sizeof line, "%5zu %-28s %6u %5u  %5.1f..%5.1f  %6.2f..%6.2f  %6.2f..%6.2f  %10.2f %11.2f  %s\n", i,
+                      s.name.c_str(), s.src_verts, s.tris, s.el_min, s.el_max, s.u_min, s.u_max, s.v_min, s.v_max,
+                      cov[0][i], cov[1][i], res.textures[i].c_str());
+        rep += line;
+    }
+    if (!write_text(outdir + "/stars_report.txt", rep)) { std::fprintf(stderr, "error: cannot write the report\n"); return 1; }
+    std::printf("wrote %s (%zu B payload, %zu layers), stars_textures.txt (%zu textures), stars_report.txt\n", out.c_str(),
+                res.payload.size(), res.layers.size(), tex.size());
+    return 0;
 }
 
 int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, env_path;
     u32 gw = 240, gh = 136;
+    bool stars = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -40,12 +100,14 @@ int main(int argc, char **argv) {
         if (a == "--data") data = next();
         else if (a == "--outdir") outdir = next();
         else if (a == "--out") out = next();
+        else if (a == "--stars") stars = true;
         else if (a == "--env") env_path = next();
         else if (a == "--grid") { gw = (u32)std::atoi(next().c_str()); gh = (u32)std::atoi(next().c_str()); }
         else return usage();
     }
     if (gw < 16 || gh < 16) return usage();
     make_dirs(outdir);
+    if (stars) return build_stars(data, outdir, out, gw, gh);
     if (out.empty()) out = outdir + "/sky.osk";
 
     const std::string src = "meshes/sky/clouds.nif";

@@ -122,6 +122,46 @@ int main() {
     SkyBuildResult r2;
     CHECK(!sky_build(none, 0, r2, err) && !err.empty());
 
+    // star dome: object type 5 only, texture keys per layer, same layout and validator
+    NifFile sky;
+    sky.geoms.push_back(cap("01_Cap", 500.0f));
+    for (int k = 0; k < 2; k++) {
+        NifGeom g = cap(k ? "Galaxy" : "Stars", 300.0f);
+        g.mat.sky_object_type = 5;
+        g.mat.sky_source = k ? "Sky\\B.dds" : "textures\\Sky\\A.dds";
+        sky.geoms.push_back(g);
+    }
+    SkyBuildResult st;
+    CHECK(sky_build_stars(sky, osk_path_key("meshes/sky/stars.nif"), st, err));
+    CHECK(st.layers.size() == 2 && st.skipped_non_cloud == 1 && st.layers[0].name == "Stars");
+    CHECK(st.textures.size() == 2 && st.textures[0] == "textures/sky/a.dds" && st.textures[1] == "textures/sky/b.dds");
+    CHECK(osk_sky_validate(st.payload.data(), (u32)st.payload.size()) == 0);
+    std::memcpy(&h, st.payload.data(), sizeof h);
+    CHECK(h.texture_offset && h.texture_offset % 16 == 0 && h.layer_count == 2 && h.index_count == 24);
+    const u64 *keys = osk_sky_texture_keys(st.payload.data());
+    CHECK(keys && keys[0] == osk_path_key("textures/sky/a.dds") && keys[1] == osk_path_key("textures/sky/b.dds"));
+    CHECK(osk_sky_texture_keys(r.payload.data()) == nullptr); // a cloud payload has none
+    OskSkyHeader hb = h;
+    hb.texture_offset = (h.total_size & ~7u) - 8u; // one key short
+    bad = st.payload;
+    std::memcpy(bad.data(), &hb, sizeof hb);
+    CHECK(osk_sky_validate(bad.data(), (u32)bad.size()) == -10);
+    hb.texture_offset = h.texture_offset + 4; // misaligned
+    std::memcpy(bad.data(), &hb, sizeof hb);
+    CHECK(osk_sky_validate(bad.data(), (u32)bad.size()) == -10);
+    hb.texture_offset = 8; // inside the header
+    std::memcpy(bad.data(), &hb, sizeof hb);
+    CHECK(osk_sky_validate(bad.data(), (u32)bad.size()) == -10);
+    sky.geoms[1].mat.sky_source.clear();
+    SkyBuildResult st2;
+    CHECK(!sky_build_stars(sky, 0, st2, err) && err.find("texture") != std::string::npos);
+    sky.geoms[1].mat.sky_source = "textures/a.dds";
+    for (u32 k = 0; k < OSK_SKY_MAX_STAR_LAYERS; k++) sky.geoms.push_back(sky.geoms[1]);
+    SkyBuildResult st3;
+    CHECK(!sky_build_stars(sky, 0, st3, err)); // more layers than the renderer draws
+    CHECK(std::strcmp(osk_sky_moon_texture(0, 0), "textures/sky/masser_full.dds") == 0);
+    CHECK(std::strcmp(osk_sky_moon_texture(1, 12), "textures/sky/secunda_new.dds") == 0); // phase wraps at 8
+
     std::printf("sky_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -54,6 +54,12 @@ if [ "${OSK_SKIP_ENV:-0}" != 1 ]; then
   # T-SKY: clouds.nif cloud-layer geometry (osk/sky.h) + sky_report.txt (coverage per weather)
   "$B/osk-sky" --data "$DATA" --outdir "$OUT" --out "$OUT/sky.osk.tmp" --env "$OUT/env.osk" >/dev/null
   publish sky.osk
+  # stars and moons (osk/sky.h): the stars.nif dome + the star and moon textures
+  "$B/osk-sky" --stars --data "$DATA" --outdir "$OUT" --out "$OUT/stars.osk.tmp" >/dev/null
+  publish stars.osk
+  "$B/osk-tex" --data "$DATA" --list "$OUT/stars_textures.txt" --outdir "$OUT" --out "$OUT/stars_tex.osk.tmp" \
+    --report "$OUT/stars_tex_report" >/dev/null
+  publish stars_tex.osk
 fi
 
 if [ "${OSK_SKIP_ANIM:-0}" != 1 ]; then

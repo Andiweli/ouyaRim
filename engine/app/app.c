@@ -71,6 +71,7 @@ typedef struct ColSlot {
     OskStreamId req;
 } ColSlot;
 
+#define SKY_TEX_SLOTS 24u /* a weather change draws the clouds of two weathers; + 4 star and 2 moon textures */
 static struct {
     OskAppConfig cfg;
     OskGameSettings settings;
@@ -97,7 +98,9 @@ static struct {
     OskResTexture sky_res[2];
     void *sky_payload;          /* T-SKY: OSKY cloud-layer geometry (sky.osk), NULL = planar fallback */
     u32 sky_payload_size;
-    struct { u64 key; OskResTexture res; u32 last_frame; } sky_cache[16]; /* T-SKY cloud textures */
+    struct { u64 key; OskResTexture res; u32 last_frame; } sky_cache[SKY_TEX_SLOTS]; /* cloud, star and moon textures */
+    void *stars_payload;        /* star dome geometry (stars.osk), NULL = no stars and moons */
+    u32 stars_payload_size;
     OskQuality quality;         /* T-M3 profile in use (m1 unless cfg->quality) */
 } A;
 
@@ -1148,21 +1151,35 @@ void osk_app_force_weather_now(u32 id) {
 
 /* ------------------------------------------------------------------ sky cloud textures (E3 request) */
 /* T-SKY: optional sky.osk (osk/sky.h): Skyrim's clouds.nif cloud shapes, one per weather cloud layer. */
-static void sky_init_from_pak(void) {
+static void *sky_payload_load(const char *key_path, const char *what, u32 *size) {
     OskPak *pak = NULL;
-    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SKY_KEY_PATH), &pak);
-    if (!e) { OSK_LOGI("app: no sky.osk, clouds use the planar fallback"); return; }
+    const OskPakEntry *e = osk_assets_find(osk_path_key(key_path), &pak);
+    if (!e) { OSK_LOGI("app: no %s payload", what); return NULL; }
     void *p = malloc(e->size);
-    if (!p) return;
+    if (!p) return NULL;
     if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size || osk_sky_validate(p, e->size) != 0) {
-        OSK_LOGW("app: sky.osk payload invalid, clouds use the planar fallback");
+        OSK_LOGW("app: %s payload invalid", what);
         free(p);
-        return;
+        return NULL;
     }
     osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
-    A.sky_payload = p;
-    A.sky_payload_size = e->size;
-    OSK_LOGI("app: sky.osk %u cloud layers", (unsigned)((const OskSkyHeader *)p)->layer_count);
+    *size = e->size;
+    OSK_LOGI("app: %s: %u layers", what, (unsigned)((const OskSkyHeader *)p)->layer_count);
+    return p;
+}
+
+static void sky_init_from_pak(void) {
+    char sw[8];
+    A.sky_payload = sky_payload_load(OSK_SKY_KEY_PATH, "sky.osk clouds", &A.sky_payload_size); /* NULL: planar fallback */
+    if (app_toggle_str("stars.txt", "OSK_STARS", sw, sizeof sw) && sw[0] == '0') {
+        OSK_LOGI("app: stars and moons off (stars.txt 0)");
+        return;
+    }
+    A.stars_payload = sky_payload_load(OSK_SKY_STARS_KEY_PATH, "stars.osk star dome", &A.stars_payload_size);
+    if (A.stars_payload && !osk_sky_texture_keys(A.stars_payload)) { /* a cloud payload under the wrong name */
+        free(A.stars_payload);
+        A.stars_payload = NULL;
+    }
 }
 
 const void *osk_app_sky_cloud_mesh(u32 *size) {
@@ -1170,10 +1187,15 @@ const void *osk_app_sky_cloud_mesh(u32 *size) {
     return A.sky_payload;
 }
 
-/* Resident texture for a cloud layer (kept while used, released 600 frames after the last use). */
-static OskGpuTexture sky_cloud_texture(u64 key) {
+const void *osk_app_sky_star_mesh(u32 *size) {
+    if (size) *size = A.stars_payload_size;
+    return A.stars_payload;
+}
+
+/* Resident texture for a sky layer (kept while used, released 600 frames after the last use). */
+static OskGpuTexture sky_layer_texture(u64 key) {
     u32 free_slot = 0xFFFFFFFFu, oldest = 0xFFFFFFFFu;
-    for (u32 i = 0; i < 16; i++) {
+    for (u32 i = 0; i < SKY_TEX_SLOTS; i++) {
         if (A.sky_cache[i].key == key) {
             A.sky_cache[i].last_frame = A.frame_index;
             osk_res_touch(A.sky_cache[i].res, 1e6f);
@@ -1192,6 +1214,43 @@ static OskGpuTexture sky_cloud_texture(u64 key) {
     A.sky_cache[s].res = res;
     A.sky_cache[s].last_frame = A.frame_index;
     return osk_res_texture_gpu(res);
+}
+
+/* The stars and the moons of the blended weather state. Nothing is drawn or kept resident by day. */
+static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
+    /* tangent of half the quad's angular size, 12.8 and 5.7 degrees: ASSUMPTION, only the 90 : 40 ratio has a source (the
+     * usual iMasserSize / iSecundaSize values) */
+    static const f32 k_size[2] = {0.1125f, 0.05f};
+    memset(nd, 0, sizeof *nd);
+    if (!sky || !A.stars_payload) return;
+    const OskEnvState *s = &A.env_state;
+    /* Never by day: many weathers (every SkyrimCloudy*, SkyrimOvercastRain*) have a white stars row in the day columns
+     * too, so the row alone would put stars on the day sky. INFERRED: the real game must hide them by the hour. */
+    f32 c[3];
+    for (int k = 0; k < 3; k++) {
+        const f32 night = s->tod_weight[OSK_TOD_NIGHT];
+        c[k] = s->colors[OSK_WC_STARS][k] < night ? s->colors[OSK_WC_STARS][k] : night;
+    }
+    if (c[0] > 1.f / 255.f || c[1] > 1.f / 255.f || c[2] > 1.f / 255.f) {
+        const u64 *keys = osk_sky_texture_keys(A.stars_payload);
+        nd->star_layers = ((const OskSkyHeader *)A.stars_payload)->layer_count;
+        if (nd->star_layers > OSK_SKY_MAX_STAR_LAYERS) nd->star_layers = OSK_SKY_MAX_STAR_LAYERS;
+        for (u32 i = 0; i < nd->star_layers; i++) nd->stars_tex[i] = keys[i] ? sky_layer_texture(keys[i]) : 0;
+        memcpy(nd->stars_color, c, sizeof nd->stars_color);
+        memcpy(nd->stars_rot, s->stars_rot, sizeof nd->stars_rot);
+    }
+    for (u32 m = 0; m < 2; m++) {
+        const f32 *dir = m ? s->secunda_dir : s->masser_dir;
+        if (!(s->moons >> m & 1u) || dir[2] <= 0.f) continue;
+        const f32 fade = dir[2] < 0.1f ? dir[2] * 10.f : 1.f; /* rises and sets over the lowest 6 degrees (no source) */
+        OskSkyMoonDraw *o = &nd->moons[nd->moon_count++];
+        o->texture = sky_layer_texture(osk_path_key(osk_sky_moon_texture(m, s->moon_phase)));
+        o->half_size = k_size[m];
+        for (int k = 0; k < 3; k++) {
+            o->dir[k] = dir[k];
+            o->color[k] = s->colors[OSK_WC_MOON_GLARE][k] * fade; /* the real game's BlendColor (1, .647, .490) is this row */
+        }
+    }
 }
 
 /* Planar fallback (no sky.osk): keeps the current weather's two most opaque cloud layers resident and reports their
@@ -1219,14 +1278,15 @@ static void sky_textures_frame(OskAppFrame *F) {
             if (c->layer >= layers || !c->texture_key) continue;
             OskSkyCloudDraw *d = &F->sky_clouds[F->sky_cloud_count++];
             d->layer = c->layer;
-            d->texture = sky_cloud_texture(c->texture_key);
+            d->texture = sky_layer_texture(c->texture_key);
             for (int k = 0; k < 3; k++) d->color[k] = c->color[k];
             d->alpha = c->alpha;
             d->scroll[0] = c->scroll[0];
             d->scroll[1] = c->scroll[1];
         }
     }
-    for (u32 i = 0; i < 16; i++) /* weather left: drop textures unused for 600 frames */
+    sky_night_frame(&F->sky_night, sky);
+    for (u32 i = 0; i < SKY_TEX_SLOTS; i++) /* weather left: drop textures unused for 600 frames */
         if (A.sky_cache[i].key && A.frame_index - A.sky_cache[i].last_frame > 600) {
             if (A.sky_cache[i].res) osk_res_release(A.sky_cache[i].res);
             memset(&A.sky_cache[i], 0, sizeof A.sky_cache[i]);
@@ -3923,6 +3983,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (sky cloud layers)", path);
         }
     }
+    { /* optional stars and moons (osk-sky --stars): the star dome, then the star and moon textures */
+        static const char *const k_paks[2] = {"stars.osk", "stars_tex.osk"};
+        for (u32 i = 0; i < 2; i++) {
+            char path[512];
+            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_paks[i]);
+            OskFile probe;
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (stars and moons)", path);
+        }
+    }
     { /* optional external-emittance table (osk/emittance.h, osk-emittance); HOST: OSK_EMITTANCE=path overrides */
         char path[512];
         snprintf(path, sizeof path, "%semittance.osk", A.cfg.data_root);
@@ -4478,7 +4549,7 @@ const char *osk_app_hud_text(void) {
 void osk_app_shutdown(void) {
     for (u32 k = 0; k < 2; k++)
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
-    for (u32 i = 0; i < 16; i++) /* T-SKY cloud textures */
+    for (u32 i = 0; i < SKY_TEX_SLOTS; i++) /* T-SKY cloud, star and moon textures */
         if (A.sky_cache[i].res) osk_res_release(A.sky_cache[i].res), A.sky_cache[i].res = 0;
     items_shutdown();
     combat_shutdown();
@@ -4506,6 +4577,8 @@ void osk_app_shutdown(void) {
     free(A.env_payload);
     free(A.sky_payload); /* the renderer copied it (osk_gfx_set_sky_cloud_mesh) */
     A.sky_payload = NULL;
+    free(A.stars_payload);
+    A.stars_payload = NULL;
     osk_world_emit_set(NULL, 0);
     free(s_emit_payload);
     s_emit_payload = NULL;

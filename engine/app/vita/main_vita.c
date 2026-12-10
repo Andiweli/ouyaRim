@@ -989,6 +989,8 @@ int main(void) {
         u32 sky_size = 0;
         const void *sky = osk_app_sky_cloud_mesh(&sky_size);
         if (sky) osk_gfx_set_sky_cloud_mesh(sky, sky_size);
+        sky = osk_app_sky_star_mesh(&sky_size); /* stars and moons (stars.osk) */
+        if (sky) osk_gfx_set_sky_star_mesh(sky, sky_size);
     }
 
     /* ---- session: saves, settings, menus, New Game snapshot ---- */
@@ -1279,6 +1281,7 @@ int main(void) {
         }
         osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */
         osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
+        osk_gfx_set_sky_night(&F->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */

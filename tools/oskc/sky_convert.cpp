@@ -3,6 +3,7 @@
 
 #include "util.h"
 
+#include <osk/hash.h>
 #include <osk/mesh.h>
 
 #include <algorithm>
@@ -39,18 +40,20 @@ static size_t align16(size_t v) { return (v + 15) & ~size_t(15); }
 
 }  // namespace
 
-bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::string &err) {
+static bool build(const NifFile &nif, u64 source_key, u32 object_type, SkyBuildResult &out, std::string &err) {
+    const bool stars = object_type == 5;
+    const u32 max_layers = stars ? OSK_SKY_MAX_STAR_LAYERS : OSK_SKY_MAX_LAYERS;
     struct L { const NifGeom *g; std::vector<u32> tris; SkyLayerStats st; };
     std::vector<L> layers;
     f32 max_abs = 0;
     for (const NifGeom &g : nif.geoms) {
-        if (g.mat.shader_block != "BSSkyShaderProperty" || g.mat.sky_object_type != 3 || g.tris.empty()) {
+        if (g.mat.shader_block != "BSSkyShaderProperty" || g.mat.sky_object_type != object_type || g.tris.empty()) {
             out.skipped_non_cloud++;
             continue;
         }
         L l{&g, {}, {}};
         const size_t nv = g.pos.size() / 3;
-        if (nv > 65535) { err = "cloud shape " + g.name + " has more than 65535 vertices"; return false; }
+        if (nv > 65535) { err = "sky shape " + g.name + " has more than 65535 vertices"; return false; }
         l.st.name = g.name;
         l.st.src_verts = (u32)nv;
         l.st.src_tris = (u32)(g.tris.size() / 3);
@@ -66,6 +69,12 @@ bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::str
                 l.st.u_min = std::min(l.st.u_min, g.uv[i * 2]); l.st.u_max = std::max(l.st.u_max, g.uv[i * 2]);
                 l.st.v_min = std::min(l.st.v_min, g.uv[i * 2 + 1]); l.st.v_max = std::max(l.st.v_max, g.uv[i * 2 + 1]);
             }
+        }
+        if (stars) {
+            if (g.mat.sky_source.empty()) { err = "star shape " + g.name + " has no texture"; return false; }
+            std::string tex = norm_path(g.mat.sky_source);
+            if (!starts_with(tex, "textures/")) tex = "textures/" + tex;
+            out.textures.push_back(tex);
         }
         auto alpha = [&](u32 i) { return g.col.size() >= (i + 1) * 4 ? g.col[i * 4 + 3] : 1.0f; };
         for (size_t t = 0; t + 2 < g.tris.size(); t += 3) {
@@ -99,15 +108,19 @@ bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::str
         l.st.tris = (u32)(l.tris.size() / 3);
         layers.push_back(std::move(l));
     }
-    if (layers.empty()) { err = "no cloud shapes (BSSkyShaderProperty sky object type 3)"; return false; }
-    if (layers.size() > OSK_SKY_MAX_LAYERS) { err = "more than OSK_SKY_MAX_LAYERS cloud shapes"; return false; }
+    if (layers.empty()) {
+        err = "no shapes with BSSkyShaderProperty sky object type " + std::to_string(object_type);
+        return false;
+    }
+    if (layers.size() > max_layers) { err = "more than " + std::to_string(max_layers) + " sky shapes"; return false; }
 
     u32 nv = 0, ni = 0;
     for (const L &l : layers) { nv += l.st.src_verts; ni += (u32)l.tris.size(); }
     const size_t layer_off = align16(sizeof(OskSkyHeader));
     const size_t vert_off = align16(layer_off + layers.size() * sizeof(OskSkyLayer));
     const size_t idx_off = align16(vert_off + (size_t)nv * OSK_SKY_VERTEX_STRIDE);
-    const size_t total = align16(idx_off + (size_t)ni * 2);
+    const size_t tex_off = align16(idx_off + (size_t)ni * 2);
+    const size_t total = stars ? align16(tex_off + layers.size() * 8) : tex_off;
     out.payload.assign(total, 0);
     const f32 scale = max_abs > 0 ? max_abs / 32767.0f : 1.0f;
 
@@ -124,6 +137,7 @@ bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::str
     h.index_offset = (u32)idx_off;
     h.pos_scale = scale;
     h.source_key = source_key;
+    h.texture_offset = stars ? (u32)tex_off : 0;
     put(out.payload, 0, h);
 
     u32 vbase = 0, ibase = 0;
@@ -160,12 +174,21 @@ bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::str
             std::memcpy(out.payload.data() + idx_off + (size_t)(ibase + k) * 2, &ix, 2);
         }
         put(out.payload, layer_off + li * sizeof(OskSkyLayer), ol);
+        if (stars) put(out.payload, tex_off + li * 8, osk_path_key(out.textures[li].c_str()));
         out.layers.push_back(l.st);
         vbase += l.st.src_verts;
         ibase += (u32)l.tris.size();
     }
     if (osk_sky_validate(out.payload.data(), (u32)out.payload.size()) != 0) { err = "internal: payload invalid"; return false; }
     return true;
+}
+
+bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::string &err) {
+    return build(nif, source_key, 3, out, err);
+}
+
+bool sky_build_stars(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::string &err) {
+    return build(nif, source_key, 5, out, err);
 }
 
 SkyCoverage sky_coverage(const std::vector<u8> &payload, f32 yaw, f32 pitch, f32 fov_4_3, u32 w, u32 h, f32 horizon_z) {

@@ -22,12 +22,17 @@ struct SkyBuildResult {
     std::vector<u8> payload;
     std::vector<SkyLayerStats> layers;
     u32 skipped_non_cloud = 0;    // shapes that are not BSSkyShaderProperty type 3 (none in Skyrim LE)
+    std::vector<std::string> textures;  // star payloads: one normalised "textures/..." path per layer
 };
 
 // Builds the payload from a parsed clouds.nif: cloud shapes (BSSkyShaderProperty, sky object type 3) in scene-graph
 // order become layers 0..n-1. Returns false with `err` on failure (no cloud shapes, > OSK_SKY_MAX_LAYERS, > 65535
 // vertices in a layer).
 bool sky_build(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::string &err);
+
+// The star dome from a parsed stars.nif: the star shapes (sky object type 5), plus their texture keys
+// (OskSkyHeader.texture_offset). Also fails on a star shape without a texture or > OSK_SKY_MAX_STAR_LAYERS shapes.
+bool sky_build_stars(const NifFile &nif, u64 source_key, SkyBuildResult &out, std::string &err);
 
 // Screen coverage of each layer for a camera at the origin (yaw/pitch in radians as engine/game/camera.c, horizontal
 // FOV at 4:3 `fov_4_3`, aspect w/h), sampled on a w x h grid. Only pixels looking above the horizon (dir.z > horizon_z)

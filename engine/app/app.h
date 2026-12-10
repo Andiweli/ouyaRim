@@ -61,6 +61,7 @@ typedef struct OskAppFrame {
     /* T-SKY: the weather's cloud layers in draw order (osk_gfx_set_sky_clouds); 0 without sky.osk or indoors */
     u32 sky_cloud_count;
     OskSkyCloudDraw sky_clouds[OSK_APP_SKY_CLOUDS];
+    OskSkyNightDraw sky_night; /* stars and moons (osk_gfx_set_sky_night); all zero by day, indoors, without stars.osk */
 } OskAppFrame;
 
 enum {
@@ -111,6 +112,9 @@ void osk_app_set_time(f32 hour);
 /* T-SKY: the OSKY cloud-layer payload from the optional sky.osk (osk/sky.h), NULL when absent; valid until shutdown.
  * The Vita main hands it to osk_gfx_set_sky_cloud_mesh once after init. */
 const void *osk_app_sky_cloud_mesh(u32 *size);
+/* The star dome payload of the optional stars.osk, NULL when absent or switched off (stars.txt 0); as above, for
+ * osk_gfx_set_sky_star_mesh. */
+const void *osk_app_sky_star_mesh(u32 *size);
 void osk_app_set_sun_scale(f32 k); /* exterior sunlight, 1 = Skyrim's own; 0 = the run's value (sun.txt, percent) */
 /* T-EFFECT2: the fitted effect palettes of the optional effpal.osk (osk/effpal.h), NULL when absent. */
 struct OskEffPal;
