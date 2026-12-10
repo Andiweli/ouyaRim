@@ -72,6 +72,7 @@ typedef struct OskItemEffect {
     u32 duration;        /* seconds (0 = instant) */
 } OskItemEffect;
 
+#define OSK_ITEM_EFFECTS 4
 typedef struct OskItemInfo {
     u32 form;
     u32 fourcc;          /* record type ('WEAP', ...), 0 unknown */
@@ -90,7 +91,7 @@ typedef struct OskItemInfo {
     u32 armor_type;      /* 0 light, 1 heavy, 2 clothing */
     u32 addon;           /* first ARMA (3rd-person model) */
     u64 model_key;       /* world model */
-    OskItemEffect effects[3];
+    OskItemEffect effects[OSK_ITEM_EFFECTS];
 } OskItemInfo;
 
 /* Opens the record tables from the mounted paks (records.osk, actor_records.osk). Returns OSK_OK even when tables
@@ -114,6 +115,35 @@ int osk_items_npc_name(u32 npc_form, char *name, u32 cap);
 /* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
  * mounted paks. Returns 0 when unknown. */
 u64 osk_items_armor_model(u32 armo_form, int first_person);
+
+/* ---- things the player made: potions, improved and enchanted gear. Each has a form id of its own that the item
+ * database knows like any other; osk_item_base() is the record it was made from. */
+#define OSK_FORM_MADE 0xFF800000u
+#define OSK_MADE_MAX 256
+typedef struct OskMadeItem { /* compared as bytes: clear it first */
+    u32 base;
+    u8 kind;             /* OskItemKind, 0 = the base's */
+    u8 quality;          /* 0 as bought, 1 fine .. 6 legendary; on */
+    u8 n, pad;           /* effects */
+    s32 value;           /* 0 = the base's */
+    OskItemEffect fx[OSK_ITEM_EFFECTS];
+    u32 ench;            /* ENCH put on it, 0 = the base's */
+    char name[44];       /* "" = the base's */
+} OskMadeItem;
+u32 osk_items_make(const OskMadeItem *m);   /* its form (the same thing made twice has one form); 0 = no room */
+const OskMadeItem *osk_item_made(u32 form); /* NULL = an ordinary thing */
+u32 osk_item_base(u32 form);
+void osk_item_preview(const OskMadeItem *m, OskItemInfo *out); /* what making it would give */
+u32 osk_item_quality(f32 skill, int perk);  /* how well the player improves things at a Smithing level */
+/* What the player knows: enchantments (base ENCH forms) and the effects of ingredients (a bit for each). */
+int osk_ench_known(u32 ench);
+void osk_ench_learn(u32 ench);
+u32 osk_ench_list(u32 *out, u32 cap);
+u32 osk_ingr_known(u32 form);
+void osk_ingr_learn(u32 form, u32 effects);
+void osk_made_reset(void);
+u32 osk_made_save(void *dst, u32 cap);      /* 'MADE'; load it before every inventory */
+OskResult osk_made_load(const void *src, u32 size);
 
 typedef struct OskItemDbStats {
     u32 tables;          /* tables opened */

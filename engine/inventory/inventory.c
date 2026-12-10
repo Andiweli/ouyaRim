@@ -53,14 +53,17 @@ static void drop_stack(OskInventory *inv, u32 i) {
     inv->n--;
 }
 
+/* The thing itself or what the player made of it. */
+static int is(const OskInvStack *s, u32 form) { return s->form == form || osk_item_base(s->form) == form; }
+
 s32 osk_inv_remove(OskInventory *inv, u32 form, s32 count) {
     if (!inv || count <= 0) return 0;
     s32 left = count;
-    /* plain stacks first, quest/stolen after (scripts remove what they gave) */
-    for (int pass = 0; pass < 2 && left > 0; pass++)
+    /* plain stacks first, quest/stolen after (scripts remove what they gave), improved ones last */
+    for (int pass = 0; pass < 4 && left > 0; pass++)
         for (u32 i = inv->n; i-- > 0 && left > 0;) {
             OskInvStack *s = &inv->s[i];
-            if (s->form != form || ((s->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) != 0) != (pass == 1)) continue;
+            if (!is(s, form) || (s->form != form) != pass >> 1 || ((s->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) != 0) != (pass & 1)) continue;
             s32 take = s->count < left ? s->count : left;
             s->count -= take;
             left -= take;
@@ -73,7 +76,7 @@ s32 osk_inv_remove(OskInventory *inv, u32 form, s32 count) {
 s32 osk_inv_count(const OskInventory *inv, u32 form) {
     s32 n = 0;
     for (u32 i = 0; inv && i < inv->n; i++)
-        if (inv->s[i].form == form) n += inv->s[i].count;
+        if (is(&inv->s[i], form)) n += inv->s[i].count;
     return n;
 }
 
@@ -337,6 +340,7 @@ OskResult osk_inv_use(u32 form) {
         int av = osk_item_effect_av(it.effects[i].mgef);
         if (av >= 0) add_effect((u32)av, it.effects[i].magnitude, it.effects[i].duration);
     }
+    if (it.kind == OSK_ITEM_INGREDIENT) osk_ingr_learn(form, n);
     osk_inv_remove(&P.inv, form, 1);
     OSK_LOGI("items: used %s (%08x), %u effects active", it.name, (unsigned)form, (unsigned)P.nfx);
     return OSK_OK;

@@ -46,7 +46,7 @@ int ui_swf_image(const SwfImage *im);
 void ui_swf_image_free(int id);
 void ui_swf_quad(int img, const SwfQuad *q);
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs, swf_menu_skills, swf_menu_levelup, swf_menu_train, swf_menu_loading;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs, swf_menu_skills, swf_menu_levelup, swf_menu_train, swf_menu_craft, swf_menu_loading;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
@@ -60,6 +60,8 @@ void swfm_date(char *out, size_t n, f32 hour, u32 day);
 /* ui_swf_menus.c, for every menu with item lists */
 void ui_swf_player_info(void);   /* the bottom bar */
 void ui_swf_hands(u32 pressed);  /* L / R = into the left or right hand */
+SwfVal ui_swf_item_info(const OskInvStack *s); /* an item card */
+SwfVal ui_swf_item_card(const OskItemInfo *it, s32 count, u16 flags);
 int ui_swf_numbers(SwfVal array, double *out, int cap);
 
 /* ui_swf_journal.c: save lists (the title screen has one too) */

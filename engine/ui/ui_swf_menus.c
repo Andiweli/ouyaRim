@@ -56,9 +56,13 @@ static f32 shown_armor(const OskItemInfo *it) {
 static double tenth(f32 v) { return floor((double)v * 10.0 + 0.5) / 10.0; }
 
 static void effects_text(const OskItemInfo *it, char *out, u32 cap) {
-    UiEffect e[3];
-    for (u32 i = 0; i < it->effect_count && i < 3; i++) e[i] = (UiEffect){it->effects[i].mgef, it->effects[i].magnitude, 0, it->effects[i].duration};
-    ui_effects_text(e, it->effect_count < 3 ? it->effect_count : 3, out, cap);
+    UiEffect e[OSK_ITEM_EFFECTS];
+    if (!it->effect_count && (it->kind == OSK_ITEM_WEAPON || it->kind == OSK_ITEM_ARMOR)) {
+        ui_effects_text(e, ui_ench_effects(ui_item_ench(it->form), e, OSK_ARRAY_COUNT(e)), out, cap);
+        return;
+    }
+    for (u32 i = 0; i < it->effect_count; i++) e[i] = (UiEffect){it->effects[i].mgef, it->effects[i].magnitude, 0, it->effects[i].duration};
+    ui_effects_text(e, it->effect_count, out, cap);
 }
 
 static f32 worn_armor(u32 biped) { /* rating of what wearing this would replace */
@@ -68,50 +72,60 @@ static f32 worn_armor(u32 biped) { /* rating of what wearing this would replace 
         OskItemInfo it;
         if (!(inv->s[i].flags & OSK_INVF_EQUIPPED) || inv->s[i].kind != OSK_ITEM_ARMOR) continue;
         osk_items_get(inv->s[i].form, &it);
-        if (it.biped & biped) sum += floorf(shown_armor(&it) + 0.5f);
+        if (it.biped & biped) sum += ceilf(shown_armor(&it));
     }
     return sum;
 }
-static SwfVal item_info(const OskInvStack *s) {
-    OskItemInfo it;
-    osk_items_get(s->form, &it);
+SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
+    const OskItemInfo it = *info;
     SwfVal o = swf_object(W.p);
     char fx[400];
     effects_text(&it, fx, sizeof fx);
     swfm_setn(o, "type", item_card(it.kind));
     swfm_sets(o, "name", it.name);
-    swfm_setn(o, "count", s->count);
+    swfm_setn(o, "count", count);
     swfm_setn(o, "weight", tenth(it.weight));
     swfm_setn(o, "value", it.value);
     swfm_sets(o, "effects", fx);
     swfm_sets(o, "skillText", "");
-    swfm_setb(o, "stolen", (s->flags & OSK_INVF_STOLEN) != 0);
+    swfm_setb(o, "stolen", (flags & OSK_INVF_STOLEN) != 0);
     if (it.kind == OSK_ITEM_WEAPON || it.kind == OSK_ITEM_AMMO) {
         const f32 d = floorf(shown_damage(&it) + 0.5f);
         swfm_setn(o, "damage", d);
         swfm_setb(o, "poisoned", 0);
-        if (it.kind == OSK_ITEM_WEAPON && !(s->flags & OSK_INVF_EQUIPPED)) {
+        if (fx[0]) swfm_setn(o, "usedCharge", 100), swfm_setn(o, "charge", 100);
+        if (it.kind == OSK_ITEM_WEAPON && !(flags & OSK_INVF_EQUIPPED)) {
             OskInvEquipStats es;
             osk_inv_equip_stats(&es);
             OskItemInfo w;
             if (es.weapon && osk_items_get(es.weapon, &w)) swfm_setn(o, "damageChange", d - floorf(shown_damage(&w) + 0.5f));
         }
     } else if (it.kind == OSK_ITEM_ARMOR) {
-        const f32 a = floorf(shown_armor(&it) + 0.5f);
+        const f32 a = ceilf(shown_armor(&it));
         swfm_setn(o, "armor", a);
         swfm_sets(o, "skillText", it.armor_type == 0 ? "Light Armor" : it.armor_type == 1 ? "Heavy Armor" : "");
-        if (!(s->flags & OSK_INVF_EQUIPPED)) swfm_setn(o, "armorChange", a - worn_armor(it.biped));
+        if (!(flags & OSK_INVF_EQUIPPED)) swfm_setn(o, "armorChange", a - worn_armor(it.biped));
     } else if (it.kind == OSK_ITEM_POTION || it.kind == OSK_ITEM_FOOD) {
         int a = it.effect_count ? osk_item_effect_av(it.effects[0].mgef) : -1;
         if (a >= 0) swfm_setn(o, "potionType", a);
     } else if (it.kind == OSK_ITEM_INGREDIENT) {
-        swfm_setn(o, "numItemEffects", 4); /* none found out yet */
         static const char *const k[] = {"itemEffect0", "itemEffect1", "itemEffect2", "itemEffect3"};
-        for (int i = 0; i < 4; i++) swfm_sets(o, k[i], "");
+        const u32 known = osk_ingr_known(it.form);
+        swfm_setn(o, "numItemEffects", it.effect_count);
+        for (u32 i = 0; i < 4; i++) {
+            char name[64] = "";
+            if (known >> i & 1 && i < it.effect_count) ui_mgef_name(it.effects[i].mgef, name, sizeof name);
+            swfm_sets(o, k[i], name);
+        }
     } else if (it.kind == OSK_ITEM_BOOK) {
         swfm_sets(o, "description", "");
     }
     return o;
+}
+SwfVal ui_swf_item_info(const OskInvStack *s) {
+    OskItemInfo it;
+    osk_items_get(s->form, &it);
+    return ui_swf_item_card(&it, s->count, s->flags);
 }
 
 static s32 ui_swf_shop(const char **name);
@@ -313,7 +327,7 @@ static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
     const OskInvStack *s = stack_of(selected());
     if (!strcmp(n, "RequestItemCardInfo")) {
         if (s) {
-            SwfVal o = item_info(s);
+            SwfVal o = ui_swf_item_info(s);
             swf_respond(W.p, id, 1, &o);
         }
     } else if (!strcmp(n, "UpdateItem3D")) {

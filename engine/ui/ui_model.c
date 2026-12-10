@@ -207,7 +207,7 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     M.list.count = 0;
     M.list.capacity = PARTS;
     M.alone = c && c->shown;
-    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && s != OSK_UI_BARTER && !magic && !c) {
+    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && s != OSK_UI_BARTER && s != OSK_UI_CRAFT && !magic && !c) {
         if (M.form || M.slot[0].res) {
             let_go();
             osk_particles_menu_frame(0, NULL, 0, 1, 0, NULL, &M.list);

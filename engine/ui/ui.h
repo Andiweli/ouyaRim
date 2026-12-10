@@ -47,6 +47,7 @@ typedef enum OskUiScreen {
     OSK_UI_LOADING,    /* a loading screen (ui_loading.h); never osk_ui_screen() */
     OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
     OSK_UI_LEVELUP,    /* the skills menu's question when a level waits; never osk_ui_screen() */
+    OSK_UI_CRAFT,      /* osk_ui_open_craft */
     OSK_UI_TRAIN,      /* osk_ui_open_train */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
@@ -129,6 +130,7 @@ typedef struct OskUiContext {
     int (*take_perk)(u32 perk);       /* for one of the player's points */
     int (*has_perk)(u32 perk);
     int (*train)(int skill);          /* one paid lesson */
+    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench */
 } OskUiContext;
 
 typedef struct OskUiDraw {
@@ -219,6 +221,7 @@ void osk_ui_set_item_listener(const OskUiItemListener *l);
 enum { OSK_UI_HOUR_ASLEEP = 1, OSK_UI_HOUR_FIRST = 2, OSK_UI_HOUR_LAST = 4 };
 void osk_ui_open_wait(int sleep);
 void osk_ui_open_train(int skill, int max, const char *name); /* a trainer teaches the skill up to level max */
+int osk_ui_open_craft(u32 furniture); /* a workbench; 0 = it is none */
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). NULL = no hook. */
