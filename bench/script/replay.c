@@ -772,7 +772,7 @@ static void bot_init(OskQuestSys *qs, u32 quest, u32 start_ref) {
         /* T-QUEST8: the game's beginning is behind the player: passing Helgen on the way does not start it (nor take the
          * controls away, as the first cart ride does) */
         static const u32 kIntro[] = {0x0003372Bu /* MQ101 */, 0x000D0593u /* MQ101DragonAttack */};
-        for (u32 i = 0; i < 2; i++) {
+        for (u32 i = 0; i < 2 && quest != kIntro[0]; i++) {
             int qi = osk_q_index(qs, kIntro[i]);
             if (qi < 0 || (qs->qstate[qi].flags & QS_STARTED)) continue;
             qs->qstate[qi].flags |= QS_STARTED | QS_COMPLETED | QS_TOUCHED;
@@ -1037,6 +1037,27 @@ static int bot_cast_ok(u32 key, u32 limit) {
     if (uses >= limit || g_bot.ncast_tried >= 64) return 0;
     g_bot.cast_tried[g_bot.ncast_tried++] = key;
     return 1;
+}
+/* T-QUEST8: a line that moves the quest on wants the player to wear something (a chef's hat, DB09; GetEquipped on the
+ * player): finds one and puts it on */
+static int bot_wear(OskQuestSys *qs) {
+    for (u32 t = 0; t < g_ntgt; t++) {
+        const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, g_tgt[t]);
+        const u32 *il = d ? (const u32 *)osk_rec_list(qs->t.dial, d->infos, 1) : NULL;
+        for (u32 i = 0; d && i < d->infos.count; i++) {
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, il[i]);
+            for (u32 c = 0; in && c < in->cond.count; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+                if (!cd || cd->func != 182 || !cd->run_on || cd->op != 0 || cd->value.f != 1.f || !replay_is_worn(cd->param1)) continue;
+                if (osk_q_is_equipped(qs, OSK_PLAYER_REF, cd->param1) || !bot_cast_ok(cd->param1, 1)) continue;
+                if (osk_q_item_count(qs, OSK_PLAYER_REF, cd->param1) < 1) osk_q_item_add(qs, OSK_PLAYER_REF, cd->param1, 1);
+                osk_quest_item_equipped(qs, OSK_PLAYER_REF, cd->param1, 0);
+                OSK_LOGI("replay bot: puts on %08x %s", (unsigned)cd->param1, osk_quest_ref_name(qs, cd->param1));
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 static int bot_cast(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
@@ -1499,6 +1520,10 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             } else if (g_bot.act_how == 3) {
                 osk_quest_activate(qs, ref, 0x14);
                 g_bot.activations++;
+                if (osk_q_fdir(qs, base) == OSK_FOURCC('C', 'O', 'N', 'T')) { /* T-QUEST8: opens it, takes the gold out (the payment, DB11) */
+                    osk_quest_item_taken(qs, 0, 0xFu, 1, ref, 0);
+                    OSK_LOGI("replay bot: empties %08x %s", (unsigned)ref, osk_quest_ref_name(qs, ref));
+                }
             }
             if (g_bot.act_how == 1 && g_bot.act_t < 2.f) return; /* stand in the trigger for a moment */
             g_bot.act_ref = 0;
@@ -2282,6 +2307,29 @@ static int quest_open_objective(const OskQuestSys *qs, u32 quest) {
     }
     return 0;
 }
+/* T-QUEST8: another quest to get on with while `tq` (at stage `st`) has no way on: one of the chain's, or one `tq` moved,
+ * that runs with an open objective. Each (tq stage, quest stage) once. */
+static u32 replay_side_quest(OskQuestSys *qs, u32 tq, s32 st, const u32 *chain, u32 n, u32 *keys, u32 *nkeys) {
+    for (u32 i = 0; i < n + g_log.nrelated; i++) {
+        const u32 q = i < n ? chain[i] : g_log.related[i - n];
+        if (!q || q == tq || !osk_quest_is_running(qs, q) || !quest_open_objective(qs, q)) continue;
+        const u32 key = (q * 2654435761u) ^ (tq * 40503u) ^ ((u32)(st + 1) << 20) ^ ((u32)frontier_stage(qs, q) << 8);
+        u32 tried = *nkeys >= 128;
+        for (u32 k = 0; k < *nkeys && !tried; k++) tried = keys[k] == key;
+        if (tried) continue;
+        keys[(*nkeys)++] = key;
+        return q;
+    }
+    return 0;
+}
+/* T-QUEST8: the quest had objectives and all shown are done (CW00A at 20 never gets a "complete quest" stage: the next one runs) */
+static int quest_objectives_done(const OskQuestSys *qs, u32 quest) {
+    int qi = osk_q_index(qs, quest);
+    const OskRecQust *q = qi >= 0 ? &qs->qrows[qi] : NULL;
+    u32 done = 0;
+    for (u32 i = 0; q && i < q->objectives.count; i++) done += (qs->obj_state[q->objectives.first + i] & OSK_QOBJ_COMPLETED) != 0;
+    return done && !quest_open_objective(qs, quest);
+}
 /* ... or in a quest the target drives (its fragments set the other's stages: MQ105 -> MQ105Ustengrav, the horn) */
 static int related_open_objective(const OskQuestSys *qs, u32 next) {
     for (u32 i = 0; i < g_log.nrelated; i++)
@@ -2403,6 +2451,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     int react = 0;                    /* T-QUEST7 (bot only): the objective's ref was activated a second time */
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
     /* T-QUEST7 (bot only): what the waited-on quest itself waits on (MQ204 on MQ205 on DA04, the Elder Scroll) */
+    u32 scene_frames = 0;
+    u32 side_key[128], nside_key = 0, side_q = 0, side_next = 0; /* T-QUEST8: side work (below) */
     u32 dep_q[3], ndep = 0;
     s32 dep_at[3];
     f32 waited_h = 0.f; /* T-QUEST2: game hours waited since the last stage change (a polling timer is no reason to wait on) */
@@ -2536,7 +2586,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             wq = tq;
             last_wstage = -1;
         }
-        if (wq == tq) ndep = 0;
+        if (wq == tq) ndep = 0, side_q = 0;
         for (u32 k = 0; k < ndep; k++) /* T-QUEST7: a quest further up the stack moved on: back to it */
             if (frontier_stage(qs, dep_q[k]) != dep_at[k] || (k + 1 == ndep && !osk_quest_is_running(qs, wq))) {
                 OSK_LOGI("replay: back to %s (stage %d)", osk_quest_edid(qs, dep_q[k]), frontier_stage(qs, dep_q[k]));
@@ -2557,6 +2607,9 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             const OskRecScen *sc = qs->scenes[k].scene && qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, qs->scenes[k].scene) : NULL;
             if (sc && (sc->quest == tq || sc->quest == wq || log_related(sc->quest))) busy_scene = 1;
         }
+        /* T-QUEST8: a scene that plays over and over (the wedding in Solitude, DB05) is no reason to wait any longer */
+        if (st != last_stage) scene_frames = 0;
+        if (busy_scene && ++scene_frames > 60000u) busy_scene = 0;
         /* an actor of the quest is still walking a package (escort into the keep...): busy, not stalled */
         if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq) || (wq != tq && osk_q_ai_quest_travelling(qs, wq)))) busy_scene = 2;
         for (u32 k = 0; k < g_log.nrelated && !busy_scene; k++) busy_scene = osk_q_ai_quest_travelling(qs, g_log.related[k]) ? 2 : 0;
@@ -2612,7 +2665,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             still = 0;
             walk_frames = 0;
             waited_h = 0.f;
-        } else if (then_i < rc->nthen && wq == tq && osk_quest_is_completed(qs, tq) && still + 1 >= rc->stall_frames &&
+        } else if (then_i < rc->nthen && wq == tq && (osk_quest_is_completed(qs, tq) || quest_objectives_done(qs, tq)) && still + 1 >= rc->stall_frames &&
                    osk_quest_is_running(qs, then_q[then_i]) && !quest_open_objective(qs, tq) && !related_open_objective(qs, then_q[then_i])) {
             /* T-QUEST5: a completed quest that stays running (MQ104 at 200) and stalls ends its chain segment once it
              * started the next one (MQ105 completes at 160 and goes on with the horn: it ends when MQ106 runs) */
@@ -2657,7 +2710,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && bot_shout(qs)) {
             /* T-QUEST5: use the shouts the player knows on the actors around (the Greybeards' trials, Paarthurnax) */
             still = 0;
-        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && bot_cast(qs, wq)) {
+        } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && (bot_wear(qs) || bot_cast(qs, wq))) {
             still = 0;
         } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && (replay_mzark(qs) || replay_oculory(qs))) {
             still = 0;
@@ -2682,6 +2735,13 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             still = 0;
             walk_frames = 0;
             if (rc->bot) bot_progress();
+        } else if (still >= rc->stall_frames && side_q && wq != tq && !osk_dialogue_active() && g_bot.waits >= 2) {
+            OSK_LOGI("replay: no way on in %s (stage %d): back to %s", osk_quest_edid(qs, wq), wst, osk_quest_edid(qs, tq));
+            wq = tq;
+            ndep = side_q = 0;
+            last_wstage = -1;
+            still = 0;
+            walk_frames = 0;
         } else if (still >= rc->stall_frames && rc->bot && g_walk_all && !osk_dialogue_active() && g_bot.waits < 8) {
             /* T-QUEST8: nothing to do now: the player waits six hours (up to two days in one stage): people move with
              * their day ("The Underforge. Tonight.") */
@@ -2695,6 +2755,16 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             res->waits++;
             OSK_LOGI("replay bot: %s 6 game hours (%.1f o'clock now)", sleeps ? "sleeps" : "waits", fmod(qs->game_days * 24.0, 24.0));
             still = 0;
+        } else if (still >= rc->stall_frames && rc->bot && g_walk_all && !osk_dialogue_active() && wq == tq &&
+                   (side_next = replay_side_quest(qs, tq, st, then_q, rc->nthen, side_key, &nside_key)) != 0) {
+            /* T-QUEST8: no way on here: a player gets on with another open quest of the line meanwhile (Nazir's contracts
+             * before Cicero arrives and Astrid has work, DB03) */
+            wq = side_q = side_next;
+            OSK_LOGI("replay: no way on in %s (stage %d): the player works on %s (stage %d)", osk_quest_edid(qs, tq), st, osk_quest_edid(qs, wq), frontier_stage(qs, wq));
+            last_wstage = frontier_stage(qs, wq);
+            still = 0;
+            walk_frames = 0;
+            bot_progress();
         } else if (still >= rc->stall_frames && !osk_dialogue_active() && prestart && (wq != tq || ++prestart_idle < 2)) {
             /* T-QUEST8: nothing is forced to get the next quest started: the next quest that may start it, then (below) tq itself */
             if (wq != tq && g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = wq;
@@ -2794,13 +2864,14 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             last_wstage = -1;
             int already = osk_quest_is_running(qs, tq);
             g_ndep_skip = 0;
-            prestart = !already && rc->bot && have_setters && !getenv("OSK_REPLAY_DIRECT_START");
+            const int over = !already && osk_quest_is_completed(qs, tq); /* T-QUEST8: it ran, and ended, on the side */
+            prestart = !already && !over && rc->bot && have_setters && !getenv("OSK_REPLAY_DIRECT_START");
             prestart_f = f;
             prestart_idle = 0;
-            if (!already && !prestart) osk_quest_start(qs, tq);
+            if (!already && !prestart && !over) osk_quest_start(qs, tq);
             res->started = 0;
             OSK_LOGI("replay: next quest %08x %s (%s), stage %d", (unsigned)tq, osk_quest_edid(qs, tq),
-                     already ? "started by the previous quest" : prestart ? "not started yet" : "started by the replay", osk_quest_get_stage(qs, tq));
+                     already ? "started by the previous quest" : over ? "over already" : prestart ? "not started yet" : "started by the replay", osk_quest_get_stage(qs, tq));
             last_stage = -1;
             still = 0;
             next_forced = 0;

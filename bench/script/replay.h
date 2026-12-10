@@ -6,7 +6,7 @@
 
 #include "quest/quest.h"
 
-#define OSK_REPLAY_MAX_THEN 24
+#define OSK_REPLAY_MAX_THEN 40
 
 typedef struct OskReplayConfig {
     const char *data_root;   /* directory with records.osk + scripts.osk (trailing slash) */
