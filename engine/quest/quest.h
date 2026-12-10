@@ -490,6 +490,8 @@ enum {
     OSK_QAI_DIR_FOLLOW = 3, /* keep near `target` (goal = its position) */
     OSK_QAI_DIR_USE = 4     /* at goal: use furniture / idle marker `target` */
 };
+enum { OSK_QAI_PERCH_NONE = 0, OSK_QAI_PERCH_TOP, OSK_QAI_PERCH_HOLE }; /* a tower's top; the hole in its side */
+enum { OSK_QAI_ACT_NONE = 0, OSK_QAI_ACT_SHOUT, OSK_QAI_ACT_BITE };
 typedef struct OskQuestAiDirective {
     u32 ref, package, target;
     u8 kind, proc, speed, done;   /* proc: OSK_AIPROC_*; speed: PKDT 0 walk 1 jog 2 run 3 fast walk; done: package complete */
@@ -501,6 +503,9 @@ typedef struct OskQuestAiDirective {
     u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */
     f32 heading;
     u32 exact, rides;             /* exact: the place itself, not round it; rides: on a horse, or is the horse */
+    u32 perch;                    /* a dragon's perch: OSK_QAI_PERCH_*, at `perch_pos` facing `heading` */
+    f32 perch_pos[3];
+    u32 act, act_n;               /* OSK_QAI_ACT_* a script or a package made it do, and how many there were */
     u32 walking;                  /* the game walks it: to `goal` (a door on the way when the place is elsewhere) */
 } OskQuestAiDirective;
 /* Directives of every tracked actor (the player included when AI-driven), up to cap. */

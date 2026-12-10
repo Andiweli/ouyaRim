@@ -54,12 +54,15 @@ typedef OskAnimSetDesc AnimSetDesc;
 enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK, CLIP_STAGGER, CLIP_DEATH,
        /* T-CHARS4: dragon-only clips (OSK_ASET_DRAGON sets; OSK_DRAGON_CLIP_* in osk/anim_sets.h) */
        CLIP_D_GIDLE, CLIP_D_GWALK, CLIP_D_LAND, CLIP_D_TAKEOFF, CLIP_D_INHALE, CLIP_D_BREATH, CLIP_D_HINHALE, CLIP_D_HBREATH,
-       CLIP_D_TAIL, CLIP_D_DEATHAIR, CLIP_COUNT };
+       CLIP_D_TAIL, CLIP_D_DEATHAIR, CLIP_D_PERCH, CLIP_D_PROAR, CLIP_D_PLAND, CLIP_D_PLEAVE, CLIP_D_HOLE, CLIP_D_HOLELAND, CLIP_D_HOLEBITE,
+       CLIP_D_HOLEIN, CLIP_D_HOLEOUT, CLIP_D_HOLELEAVE, CLIP_D_FLYIN, CLIP_D_FLYOUT, CLIP_COUNT };
 #define CLIP_BASE_COUNT CLIP_D_GIDLE
 static const char *const kDragonClips[CLIP_COUNT - CLIP_BASE_COUNT] = {
     OSK_DRAGON_CLIP_GROUND_IDLE, OSK_DRAGON_CLIP_GROUND_WALK, OSK_DRAGON_CLIP_LAND, OSK_DRAGON_CLIP_TAKEOFF,
     OSK_DRAGON_CLIP_INHALE, OSK_DRAGON_CLIP_BREATH, OSK_DRAGON_CLIP_HOVER_INHALE, OSK_DRAGON_CLIP_HOVER_BREATH,
-    OSK_DRAGON_CLIP_TAILWHIP, OSK_DRAGON_CLIP_DEATH_AIR};
+    OSK_DRAGON_CLIP_TAILWHIP, OSK_DRAGON_CLIP_DEATH_AIR, OSK_DRAGON_CLIP_PERCH, OSK_DRAGON_CLIP_PERCH_ROAR, OSK_DRAGON_CLIP_PERCH_LAND,
+    OSK_DRAGON_CLIP_PERCH_LEAVE, OSK_DRAGON_CLIP_HOLE, OSK_DRAGON_CLIP_HOLE_LAND, OSK_DRAGON_CLIP_HOLE_BITE, OSK_DRAGON_CLIP_HOLE_INHALE,
+    OSK_DRAGON_CLIP_HOLE_BREATH, OSK_DRAGON_CLIP_HOLE_LEAVE, OSK_DRAGON_CLIP_FLY_INHALE, OSK_DRAGON_CLIP_FLY_BREATH};
 enum { SL_NONE = 0, SL_FLIGHT, SL_READY, SL_FAILED }; /* T-CHARS4 on-demand set load state */
 typedef struct SetRead { u8 set, slot; } SetRead;
 
@@ -248,6 +251,8 @@ typedef struct Actor {
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
     s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
+    u8 q_perch, q_act, q_act_n, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
+    f32 d_beat;
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
     u8 d_rend_req;       /* T-QUEST6: Dragonrend hit: land now (handled in dragon_behave, which has the collision) */
@@ -2029,6 +2034,9 @@ enum { DS_NONE = 0, DS_PATROL, DS_TAKEOFF, DS_CIRCLE, DS_HOVER_BREATH, DS_APPROA
 #define DRAGON_SOUL_RANGE 1500.f
 
 static void d_play(Actor *a, int clip, int loop) {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_DRAGON_TRACE") != NULL;
+    if (trace && (!a->d_on || a->d_clip != clip)) OSK_LOGI("dragon %08x clip %d at %.0f %.0f %.0f", (unsigned)a->ref_id, clip, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2]);
     if (!a->d_on || a->d_clip != clip) a->d_clip_t = 0.f;
     a->d_clip = (s8)clip;
     a->d_on = 1;
@@ -2074,7 +2082,8 @@ static void d_fly_to(Actor *a, const AnimSet *S, const f32 p[3], f32 vmax, f32 d
     if (dx * dx + dy * dy > 32.f * 32.f) d_face(a, p[0], p[1], 1.6f, dt);
     a->speed = v;
     a->walk_w = approach(a->walk_w, v > 120.f ? 1.f : 0.f, dt * 2.f);
-    a->run_w = approach(a->run_w, (dz > 150.f || v > 0.8f * DRAGON_FLY_V) ? 1.f : 0.f, dt * 2.f);
+    if ((a->d_beat += dt) > 9.f) a->d_beat = 0.f; /* wing beats between glides */
+    a->run_w = approach(a->run_w, (dz > 150.f || v > 0.8f * DRAGON_FLY_V || a->d_beat < 4.f) ? 1.f : 0.f, dt * 1.5f);
     a->turn_w = approach(a->turn_w, 0.f, dt * 4.f);
     const OskAnimClip *wc = &S->clip[CLIP_WALK];
     if (S->have[CLIP_WALK] && wc->duration > 0.f) {
@@ -2328,15 +2337,47 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
  * tower and away). Before, the actor tried to walk there on the navmesh, failed (the goal is in the air) and was snapped
  * forward ~500 units at a time. A flyer chases the quest position in 3D (speed grows with the gap, up to 1500 u/s),
  * turns towards where it goes and blends hover idle -> glide by speed. Far behind (> 6000) while unseen: placed there. */
+/* Clips over the flight: on the perch, what a script has it do, the take off. Returns 1 while it holds on to the perch. */
+static int perch_behave(Actor *a, const AnimSet *S, f32 dt) {
+    f32 d = 1e9f;
+    if (a->q_perch) {
+        f32 dx = a->q_anchor[0] - a->pos[0], dy = a->q_anchor[1] - a->pos[1], dz = a->q_anchor[2] - a->pos[2];
+        f32 gx = a->q_anchor[0] - a->q_goal[0], gy = a->q_anchor[1] - a->q_goal[1], gz = a->q_anchor[2] - a->q_goal[2];
+        if (sqrtf(gx * gx + gy * gy + gz * gz) < 700.f) d = sqrtf(dx * dx + dy * dy + dz * dz);
+    }
+    const int hole = a->q_perch == 2, idle = hole ? CLIP_D_HOLE : CLIP_D_PERCH;
+    if (a->d_on) a->d_clip_t += dt;
+    if (!a->perched && d < 900.f) {
+        a->perched = a->q_perch;
+        d_play(a, hole ? CLIP_D_HOLELAND : CLIP_D_PLAND, 0);
+    } else if (a->perched && d > 1500.f) {
+        d_play(a, a->perched == 2 ? CLIP_D_HOLELEAVE : CLIP_D_PLEAVE, 0);
+        a->perched = 0;
+    }
+    if (a->act_seen != a->q_act_n) {
+        a->act_seen = a->q_act_n;
+        if (a->q_act == 2 && a->perched) d_play(a, CLIP_D_HOLEBITE, 0), a->d_clip_t = 0.f;
+        else if (a->q_act == 1) d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : CLIP_D_PROAR, 0), a->d_clip_t = 0.f;
+    } else if (a->d_on && !a->d_loop && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
+        if (a->d_clip == CLIP_D_FLYIN) d_play(a, CLIP_D_FLYOUT, 0);
+        else if (a->d_clip == CLIP_D_HOLEIN) d_play(a, CLIP_D_HOLEOUT, 0);
+        else if (a->perched) d_play(a, idle, 1);
+        else d_stop(a);
+    }
+    a->d_clip_w = approach(a->d_clip_w, a->d_on ? 1.f : 0.f, dt * 3.f);
+    return a->perched != 0;
+}
 static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
     if (a->furn_state) furn_cancel(a);
     if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
     a->path_n = 0;
     a->mode = MODE_IDLE;
-    f32 dx = a->q_goal[0] - a->pos[0], dy = a->q_goal[1] - a->pos[1], dz = a->q_goal[2] - a->pos[2];
+    const int perched = perch_behave(a, S, dt);
+    const f32 *goal = perched ? a->q_anchor : a->q_goal;
+    f32 dx = goal[0] - a->pos[0], dy = goal[1] - a->pos[1], dz = goal[2] - a->pos[2];
     f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
     a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
-    if (d > 6000.f && a->hidden_t > 0.5f) { memcpy(a->pos, a->q_goal, sizeof a->pos); d = 0.f; }
+    if (d > 6000.f && a->hidden_t > 0.5f) { memcpy(a->pos, goal, sizeof a->pos); d = 0.f; }
     f32 v = d * 1.5f;
     if (v > 1500.f) v = 1500.f;
     f32 step = v * dt;
@@ -2344,17 +2385,21 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
         if (step > d) step = d;
         a->pos[0] += dx / d * step, a->pos[1] += dy / d * step, a->pos[2] += dz / d * step;
     }
-    if (dx * dx + dy * dy > 64.f * 64.f) {
-        f32 dh = wrap_pi(atan2f(dx, dy) - a->heading), max = 1.5f * dt;
+    const int turning = dx * dx + dy * dy > 64.f * 64.f && d > 200.f;
+    if (turning || perched) {
+        f32 dh = wrap_pi((turning && !(perched && d < 600.f) ? atan2f(dx, dy) : a->q_heading) - a->heading), max = 1.5f * dt;
         a->heading = wrap_pi(a->heading + (dh > max ? max : dh < -max ? -max : dh));
     }
     a->speed = v;
     a->walk_w = approach(a->walk_w, v > 80.f ? 1.f : 0.f, dt * 1.5f);
-    a->run_w = approach(a->run_w, 0.f, dt * 2.f);
+    /* it beats its wings when it climbs, and now and then between glides */
+    if ((a->d_beat += dt) > 9.f) a->d_beat = 0.f;
+    a->run_w = approach(a->run_w, dz > 0.12f * d || (dz > -0.15f * d && a->d_beat < 5.f) ? 1.f : 0.f, dt * 1.5f);
     a->turn_w = approach(a->turn_w, 0.f, dt * 4.f);
     const OskAnimClip *wc = &S->clip[CLIP_WALK];
     if (S->have[CLIP_WALK] && wc->duration > 0.f) {
-        a->phase += dt / wc->duration;
+        const f32 cyc = wc->duration + (S->have[CLIP_RUN] ? (S->clip[CLIP_RUN].duration - wc->duration) * a->run_w : 0.f);
+        a->phase += cyc > 0.f ? dt / cyc : 0.f;
         a->phase -= floorf(a->phase);
         a->t_walk = a->phase * wc->duration;
     }
@@ -3392,7 +3437,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         a->visible = (u8)sphere_visible(v, c, a->radius);
         sun_probe(a, v, col, i, dt);
-        u32 interval = a->dist < G.cfg.lod_dist[0] ? 1u : a->dist < G.cfg.lod_dist[1] ? 2u : a->dist < G.cfg.lod_dist[2] ? 4u : 8u;
+        const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist; /* a dragon is large from far off */
+        u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u : seen < G.cfg.lod_dist[2] ? 4u : 8u;
         a->anim_due = 0;
         if (a->visible) {
             /* stagger by slot so equal-rate actors spread over frames */
@@ -4075,6 +4121,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     if (a->q_dir == 2 && d->kind == 1) cart_left(a);
     if (!a->q_dir) {
         a->q_req[0] = a->q_req[1] = 1e30f;
+        a->act_seen = d->act_n; /* what it did before it was here */
         if (a->mode == MODE_FACE) a->mode = MODE_IDLE;
     }
     a->q_still = d->still;
@@ -4087,6 +4134,9 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     memcpy(a->q_goal, d->goal, sizeof a->q_goal);
     a->q_radius = d->exact ? 8.f : d->radius > 32.f ? d->radius : 32.f;
     a->q_heading = d->heading;
+    a->q_perch = d->perch;
+    a->q_act = d->act;
+    a->q_act_n = d->act_n;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_once = a->q_idle && d->once;
     if (!a->q_idle) a->qi_slot = -1;

@@ -3901,6 +3901,13 @@ static void qg_directives(f32 dt) {
                 ad.radius = d[i].radius;
             }
         }
+        ad.act = (u8)d[i].act;
+        ad.act_n = (u8)d[i].act_n;
+        if (d[i].perch && ad.kind == 1) {
+            ad.perch = (u8)d[i].perch;
+            memcpy(ad.anchor, d[i].perch_pos, sizeof ad.anchor);
+            ad.heading = d[i].heading;
+        }
         osk_actors_set_directive(d[i].ref, &ad);
         now[nnow++] = d[i].ref;
     }

@@ -318,6 +318,9 @@ typedef struct OskActorDirective {
      * then takes) and plays it looped instead of the standing idle; `goal` stays its logical seat. 0 = none. */
     u64 idle_clip;
     f32 anchor[3], anchor_rot[3];
+    /* kind 1, a dragon: 1 it perches on a tower's top, 2 at the hole in its side: at `anchor` facing `heading`. act: what it
+     * does each time act_n changes (1 shouts, 2 bites) */
+    u8 perch, act, act_n;
 } OskActorDirective;
 /* T-INTROVIS: model-space position (x right, y forward, z up; unscaled) of `bone` ("NPC Head [Head]") at t = 0 of an
  * idle clip on the human (male) skeleton, for placing the first-person camera of the player riding the cart. Loads the

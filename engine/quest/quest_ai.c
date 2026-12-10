@@ -417,6 +417,23 @@ static int near_player(const OskQuestSys *qs, u32 ref) {
     return same_space(me.world, me.cell, pl.world, pl.cell) && dist2d(me.pos, pl.pos) <= AI_PLAYER_NEAR;
 }
 
+/* The dragon perch a package uses (Alduin's towers at Helgen). */
+static u32 perch_kind(const OskQuestSys *qs, u32 ref) {
+    const u32 base = ref && ref != OSK_PLAYER_REF ? osk_q_ref_base(qs, ref) : 0;
+    return base == 0x0001E595u ? OSK_QAI_PERCH_TOP : base == 0x0006CF46u ? OSK_QAI_PERCH_HOLE : OSK_QAI_PERCH_NONE;
+}
+static u32 perch_ref(const OskQuestSys *qs, const OskRecPkai *p) {
+    const OskRecPkaiLeaf *lf = leaves_of(qs, p);
+    for (u32 l = 0; l < p->leaves.count; l++) {
+        const OskRecPkaiInput *in = inputs_of(qs, p) + lf[l].input_first;
+        for (u32 i = 0; i < lf[l].input_count; i++) {
+            if (in[i].kind != OSK_AIIN_SINGLE_REF && in[i].kind != OSK_AIIN_TARGET_SELECTOR && in[i].kind != OSK_AIIN_LOCATION) continue;
+            if (perch_kind(qs, in[i].a)) return in[i].a;
+        }
+    }
+    return 0;
+}
+
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     a->t = 0;
@@ -429,6 +446,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     a->speed = p ? p->speed : 0;
     Spot cur;
     if (ref_spot(qs, a->ref, &cur)) { memcpy(a->goal, cur.pos, 12); a->goal_world = cur.world; a->goal_cell = cur.cell; }
+    a->perch = p ? perch_ref(qs, p) : 0;
     if (!p || a->leaf >= p->leaves.count) return;
     const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
     const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
@@ -839,6 +857,7 @@ static void ai_cast(OskQuestSys *qs, AiActor *a) {
         else if (in[i].sub == OSK_AITGT_SELF && !target) target = a->ref;
     }
     if (form) osk_quest_actor_cast(qs, a->ref, form, target);
+    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++;
 }
 
 /* T-QUEST8: a follower (Follow procedure). Near its leader it walks behind it; when the leader goes through a door or
@@ -2426,6 +2445,21 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
         }
     }
     memcpy(d->goal, a->goal, 12);
+    d->act = a->act;
+    d->act_n = a->act_n;
+    if (a->perch) {
+        f32 rot[3];
+        if (osk_q_ref_loc(qs, a->perch, d->perch_pos, rot, NULL, NULL)) {
+            d->perch = perch_kind(qs, a->perch);
+            d->heading = rot[2];
+            if (d->perch == OSK_QAI_PERCH_HOLE) { /* the furniture's marker */
+                const f32 c = cosf(rot[2]), s = sinf(rot[2]);
+                d->perch_pos[0] += c * 20.f + s * -31.f;
+                d->perch_pos[1] += -s * 20.f + c * -31.f;
+                d->perch_pos[2] += 223.f;
+            }
+        }
+    }
     d->world = a->goal_world;
     d->cell = a->goal_cell;
     d->radius = a->radius;
@@ -3285,6 +3319,10 @@ static int n_play_idle(OskScriptCall *c, void *u) {
         while (i < qs->nidle_play && qs->idle_play[i].ref != self) i++;
         if (i == qs->nidle_play && qs->nidle_play < OSK_Q_RIDERS) qs->nidle_play++;
         if (i < qs->nidle_play) qs->idle_play[i].ref = self, qs->idle_play[i].idle = idle;
+    }
+    if (idle == 0x00107A96u || idle == 0x00107B9Bu) { /* the dragon's bite through the tower wall */
+        AiActor *a = ai_find(qs, self);
+        if (a) a->act = OSK_QAI_ACT_BITE, a->act_n++;
     }
     pose_idle(qs, self, idle);
     osk_q_ai_anim_sent(qs, self);
