@@ -652,8 +652,12 @@ Engine, app and converter (these block a real player too), by effect:
   ended, so hundreds were running after a few hours, kept their actors (a blocking greeting that never went away) and
   filled the AI slots. With it: **hours until reset** of story-manager quests (SMQN RNAM, 'SMHR') [data], so the same
   talk does not start again at once.
-- **A story event starts only a quest it fits** (`osk_q2_event_fits`): the required "from event" reference alias has to
-  pass its own conditions. A fist fight's crowd event used to start the innkeeper's walk to a rented room.
+- **A story event starts only a quest it fits** (`osk_q2_event_fits`): the required "from event" alias, a reference or
+  a location, has to pass its own conditions. A sparring match's crowd event used to start the innkeeper's walk to a
+  rented room; the war's fort quest took Fort Hraggstad before its bandits were dead. Conditions
+  GetLocAliasRefTypeDeadCount / AliveCount (600 / 601).
+- **A scene does not start while its quest is stopped**, and "stop quest on end" waits for the scene's end fragment (a
+  SetStage in it started the quest, and the scene, over and over).
 - **An object that activates itself** does not hear it in a state without OnActivate (`osk_script_send_event_handled`).
   defaultButtonSCRIPT sits on many levers and buttons. It used the whole script budget, every frame, from the first
   press on (the Companions chain: 739 → 15 µs a frame, HOST).

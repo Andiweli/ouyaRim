@@ -142,7 +142,11 @@ static int topic_depth_to(OskQuestSys *qs, u32 topic, const u32 *tgt, u32 ntgt) 
 static int topic_depth(OskQuestSys *qs, u32 topic) { return topic_depth_to(qs, topic, g_tgt, g_ntgt); }
 /* T-QUEST8: a topic is picked with a speaker: the same question to the next one is new ("Have you ever heard of the Augur
  * of Dunlain?", MG04) */
-static u32 pick_key(u32 topic, u32 who) { return topic ^ (who * 0x9E3779B1u); }
+/* ... and so is one that gets another answer now (Balgruuf's "Are you ready to spring the trap", MQ301) */
+static u32 pick_key(u32 topic, u32 who) {
+    const u32 info = who ? osk_dialogue_pick_info(topic, who) : 0;
+    return (info ? info : topic) ^ (who * 0x9E3779B1u);
+}
 static u32 pick_slot(u32 topic) {
     for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == topic) return k;
     if (g_npicked >= PICKS) return PICKS - 1;
