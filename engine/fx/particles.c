@@ -43,6 +43,9 @@ typedef struct Cand {
     u8 enabled;
 } Cand;
 
+enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 2, TRAIL_TILES = 1024 };
+#define TRAIL_STEP (1.f / 15.f)
+
 typedef struct Slot {
     s32 cand;          /* -1 free */
     u32 emitter;       /* OSPS emitter index */
@@ -61,6 +64,8 @@ typedef struct Slot {
     u8 visible, additive;
     Particle *pt;
     Inst *inst;
+    f32 (*trail)[TRAIL][3]; /* strips in a menu: each particle's way, newest first */
+    f32 trail_t;
 } Slot;
 
 typedef struct MatMesh {
@@ -72,7 +77,7 @@ typedef struct MatMesh {
     u32 budget_frame; /* P.frame of both; not last frame = start over */
 } MatMesh;
 
-static struct {
+typedef struct State {
     int ok, enabled;
     OskParticlesConfig cfg;
     u32 init_max_particles;
@@ -93,7 +98,14 @@ static struct {
     u32 frame, gen, live;
     int rescan;
     OskParticlesStats st;
-} P;
+    u64 menu_key; /* the menu's: the model shown */
+    f32 (*trail)[TRAIL][3];
+    u32 trails;
+    f32 right[3], up[3]; /* the camera's */
+} State;
+static State s_state[2], *s_p = s_state; /* the world's, the menu's */
+#define P (*s_p)
+#define MENU (s_p != s_state)
 
 /* ---------------------------------------------------------------- validation */
 const char *osk_particles_validate(const void *payload, u32 size) {
@@ -255,6 +267,7 @@ void osk_particles_shutdown(void) {
     free(P.pool);
     free(P.ipool);
     free(P.mm);
+    free(P.trail);
     u32 gen = P.gen;
     memset(&P, 0, sizeof P);
     P.gen = gen;
@@ -349,11 +362,9 @@ static void activate(u32 ci, u32 rng_seed) {
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand < 0) { s = &P.slot[i]; break; }
         if (!s) break;
-        Particle *pt = s->pt;
-        Inst *in = s->inst;
         memset(s, 0, sizeof *s);
-        s->pt = pt;
-        s->inst = in;
+        s->pt = P.pool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
+        s->inst = P.ipool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->cand = (s32)ci;
         s->emitter = set->emitter_first + j;
         memcpy(s->W, k->world, sizeof s->W);
@@ -370,6 +381,10 @@ static void activate(u32 ci, u32 rng_seed) {
         u32 cap = e->max_particles ? e->max_particles : P.cfg.max_per_emitter;
         if (cap > P.cfg.max_per_emitter) cap = P.cfg.max_per_emitter;
         if (cap < 4) cap = 4;
+        if ((e->flags & OSK_PSYS_F_STRIP) && P.trail && P.trails < TRAIL_SLOTS) {
+            s->trail = P.trail + TRAIL_PARTS * P.trails++;
+            if (cap > TRAIL_PARTS) cap = TRAIL_PARTS;
+        }
         s->cap = cap;
         /* density cap: steady state rate x life <= 90 % of the slab (fewer, not missing, particles) */
         f32 need = e->birth_rate * lifetime_mean(e);
@@ -478,6 +493,7 @@ static int emitting(const OskPsysEmitter *e, f32 tc) {
 
 static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
     u32 *r = &s->rng;
+    s8 normal[4] = {0, 0, 0, 0};
     f32 lp[3] = {0.f, 0.f, 0.f};
     switch (e->shape) {
     case OSK_PSYS_SHAPE_BOX:
@@ -503,6 +519,7 @@ static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
     if (e->shape == OSK_PSYS_SHAPE_MESH && e->point_count) {
         const f32 *pt = P.points + 4u * (e->point_first + rng_u32(r) % e->point_count);
         m34_point(s->W, pt, q->p);
+        if (e->flags & OSK_PSYS_F_NORMALS) memcpy(normal, &pt[3], sizeof normal);
     } else {
         m34_point(s->E, lp, q->p);
     }
@@ -510,7 +527,12 @@ static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
     f32 dec = e->decl + e->decl_var * (2.f * rnd(r) - 1.f);
     f32 pla = e->planar + e->planar_var * (2.f * rnd(r) - 1.f);
     f32 sd = sinf(dec), ld[3] = {sd * cosf(pla), sd * sinf(pla), cosf(dec)}, wd[3];
-    m34_dir(s->E, ld, wd);
+    if (normal[0] || normal[1] || normal[2]) {
+        for (int k = 0; k < 3; k++) ld[k] = normal[k];
+        m34_dir(s->W, ld, wd);
+    } else {
+        m34_dir(s->E, ld, wd);
+    }
     f32 l2 = wd[0] * wd[0] + wd[1] * wd[1] + wd[2] * wd[2];
     f32 sp = (e->speed + e->speed_var * (rnd(r) - 0.5f)) * s->scale;
     f32 inv = l2 > 1e-12f ? sp / sqrtf(l2) : 0.f;
@@ -575,6 +597,37 @@ static f32 scale_at(const OskPsysEmitter *e, f32 t) {
 
 static inline u8 to_u8(f32 v) { return (u8)(clampf(v, 0.f, 1.f) * 255.f + 0.5f); }
 
+/* A strip's trail in place of the particle's own quad, the instance ni - 1: a ribbon of square tiles along the way it came,
+ * the texture's right end at its head. Returns the new count. */
+static u32 ribbon(const Slot *s, u32 i, u32 ni) {
+    Inst head = s->inst[--ni];
+    head.half *= 0.4f; /* measured on Skyrim's pictures */
+    f32 x[TRAIL], y[TRAIL], length = 0.f, done = 0.f, at = head.half; /* the steps on the screen; the next tile's middle */
+    const f32 *a = head.pos;
+    for (u32 t = 0; t < TRAIL; a = s->trail[i][t++]) {
+        const f32 *b = s->trail[i][t], d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+        x[t] = d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2];
+        y[t] = d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2];
+        length += sqrtf(x[t] * x[t] + y[t] * y[t]);
+    }
+    a = head.pos;
+    for (u32 t = 0; t < TRAIL; a = s->trail[i][t++]) {
+        const f32 *b = s->trail[i][t], len = sqrtf(x[t] * x[t] + y[t] * y[t]);
+        for (; at < len && ni < TRAIL_TILES; at += 2.f * head.half) {
+            Inst *o = &s->inst[ni++];
+            *o = head;
+            for (int k = 0; k < 3; k++) o->pos[k] = a[k] + (b[k] - a[k]) * (at / len);
+            o->rot[0] = (s16)(x[t] / len * 32767.f), o->rot[1] = (s16)(y[t] / len * 32767.f);
+            const f32 u = (f32)head.uv[0], w = (f32)head.uv[2] - u;
+            o->uv[2] = (u16)(u + w * (1.f - clampf((done + at - head.half) / length, 0.f, 1.f)));
+            o->uv[0] = (u16)(u + w * (1.f - clampf((done + at + head.half) / length, 0.f, 1.f)));
+        }
+        at -= len;
+        done += len;
+    }
+    return ni;
+}
+
 /* One emitter step: births (up to s->allow), forces, deaths; with build: draw instances + bounds + fill estimate. */
 static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale) {
     const OskPsysEmitter *e = &P.em[s->emitter];
@@ -595,6 +648,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             f32 back = dt * rnd(&s->rng);
             q->age = back;
             for (int k = 0; k < 3; k++) q->p[k] += q->v[k] * back;
+            for (u32 t = 0; s->trail && t < TRAIL; t++) memcpy(s->trail[s->n - 1][t], q->p, sizeof q->p);
         }
         s->births = nb;
     }
@@ -609,11 +663,18 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     /* fill budget (the last frame's decision): only `keep` of a blended material's particles is drawn, each one denser */
     const MatMesh *mm = &P.mm[e->material];
     const f32 keep = s->additive || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
+    int step = 0;
+    if (s->trail) {
+        s->trail_t += dt;
+        if ((step = s->trail_t >= TRAIL_STEP)) s->trail_t = fmodf(s->trail_t, TRAIL_STEP);
+        if (build && !(s->inst = (Inst *)osk_frame_alloc(TRAIL_TILES * sizeof(Inst), 16))) build = 0, s->ninst = 0;
+    }
     for (u32 i = 0; i < s->n;) {
         Particle *q = &s->pt[i];
         q->age += dt;
         if (q->age >= q->life) {
             *q = s->pt[--s->n];
+            if (s->trail && i != s->n) memcpy(s->trail[i], s->trail[s->n], sizeof s->trail[i]);
             s->deaths++;
             continue;
         }
@@ -633,6 +694,10 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             q->p[c] += q->v[c] * dt;
         }
         q->rot += q->rspd * dt;
+        if (step) {
+            memmove(s->trail[i][1], s->trail[i][0], sizeof s->trail[i] - sizeof s->trail[i][0]);
+            memcpy(s->trail[i][0], q->p, sizeof q->p);
+        }
         if (build) {
             const f32 t = q->age / q->life;
             Inst *o = &s->inst[ni];
@@ -684,6 +749,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                     o->uv[2] = o->uv[3] = 65535;
                 }
                 ni++;
+                if (s->trail) ni = ribbon(s, i, ni);
             }
             for (int k = 0; k < 3; k++) {
                 if (q->p[k] < mn[k]) mn[k] = q->p[k];
@@ -759,7 +825,7 @@ static OskGpuMesh material_mesh(u32 mi) {
         }
         static const u16 ix[6] = {0, 1, 2, 0, 2, 3};
         memcpy(buf + l.index_offset, ix, sizeof ix);
-        u64 key = osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('P', 'S', 'Y', 'S'), mi, P.gen);
+        u64 key = osk_synth_key(OSK_ASSET_MESH, MENU ? OSK_FOURCC('P', 'S', 'Y', 'M') : OSK_FOURCC('P', 'S', 'Y', 'S'), mi, P.gen);
         m->res = osk_res_mesh_from_memory(key, buf, l.size, 1000.f);
         if (!m->res) return 0;
         P.st.meshes++;
@@ -844,11 +910,10 @@ static void release_unused(void) {
 }
 
 /* T-RTIDLE: the GPU side (material meshes made and freed) after the frame's osk_render_sync */
-void osk_particles_idle(void) {
+static void idle(void) {
     if (!P.ok || !P.h || !g_osk_render_sync) return;
     release_unused();
     if (!s_want) return;
-    s_want = 0;
     s_idle = 1;
     for (u32 i = 0; i < P.h->material_count; i++)
         if (P.mm[i].want) {
@@ -858,6 +923,14 @@ void osk_particles_idle(void) {
             P.mm[i].last_frame = seen;
         }
     s_idle = 0;
+}
+void osk_particles_idle(void) {
+    for (int i = 0; i < 2; i++) {
+        s_p = &s_state[i];
+        idle();
+    }
+    s_want = 0;
+    s_p = s_state;
 }
 
 u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
@@ -873,7 +946,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
     u64 t0 = osk_time_us();
-    if (P.rescan || (P.frame % P.cfg.scan_frames) == 0) {
+    if (!MENU && (P.rescan || (P.frame % P.cfg.scan_frames) == 0)) {
         P.rescan = 0;
         scan(v->cam_pos);
     }
@@ -915,6 +988,8 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         s->allow = a;
         room -= a;
     }
+    memcpy(P.right, v->view, sizeof P.right);
+    memcpy(P.up, v->view + 4, sizeof P.up);
     SimCtx ctx;
     ctx.list = list;
     ctx.dt = dt;
@@ -1071,6 +1146,57 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     P.st.candidates = P.ncand;
     P.st.build_us = (u32)(osk_time_us() - t1);
     return added;
+}
+
+/* ---------------------------------------------------------------- the menu's model */
+OskResult osk_particles_menu_init(const void *payload, u32 size) {
+    OskParticlesConfig c;
+    osk_particles_default_config(&c);
+    c.max_emitters = 8;
+    c.max_per_emitter = 96;
+    c.max_particles = 8 * 96;
+    c.max_candidates = 1;
+    c.lod_distance = 0;
+    c.max_px = 1e4f;
+    c.par_min = 0;
+    s_p = &s_state[1];
+    const OskResult r = osk_particles_init(&c, payload, size);
+    if (r == OSK_OK) P.trail = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail);
+    s_p = s_state;
+    return r;
+}
+
+void osk_particles_menu_shutdown(void) {
+    s_p = &s_state[1];
+    osk_particles_shutdown();
+    s_p = s_state;
+}
+
+u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f32 dt, const OskFrameView *v, OskDrawList *out) {
+    s_p = &s_state[1];
+    u32 n = 0;
+    if (P.ok && mesh_key != P.menu_key) {
+        for (u32 i = 0; i < P.cfg.max_emitters; i++)
+            if (P.slot[i].cand >= 0) free_slot(&P.slot[i]);
+        P.menu_key = mesh_key;
+        P.ncand = P.trails = 0;
+        for (u32 i = 0; mesh_key && i < P.h->set_count; i++) {
+            if (P.sets[i].mesh_key != mesh_key) continue;
+            Cand *k = &P.cand[0];
+            P.ncand = 1;
+            memset(k, 0, sizeof *k);
+            k->set = i;
+            memcpy(k->world, world, sizeof k->world);
+            k->scale = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
+            m34_point(world, P.sets[i].sphere, k->center);
+            k->radius = P.sets[i].sphere[3] * k->scale;
+            P.cfg.prewarm_s = prewarm_s;
+            activate(0, P.st.activations + 1);
+        }
+    }
+    if (P.ok && P.ncand) n = osk_particles_frame(dt, v, out);
+    s_p = s_state;
+    return n;
 }
 
 const OskParticlesStats *osk_particles_stats(void) { return &P.st; }

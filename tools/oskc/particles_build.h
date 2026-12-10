@@ -16,7 +16,7 @@ namespace oska {
 struct PsysEmitterOut {
     OskPsysEmitter e{};                       // material / point_first / uv_first are filled by the writer
     OskMaterial mat{};
-    std::vector<f32> points;                  // xyz, mesh space
+    std::vector<f32> points;                  // xyz (mesh space), normal (OSK_PSYS_F_NORMALS)
     std::vector<std::array<u16, 4>> uvs;
     std::vector<std::string> textures;        // normalised texture paths of the material
     std::vector<std::string> notes;           // dropped features (report)

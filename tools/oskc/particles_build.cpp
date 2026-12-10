@@ -123,11 +123,21 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
             size_t j = take == n ? i : (i * n) / take;
             f32 p[3];
             m34_point(place, &ps.mesh_points[j * 3], p);
-            out.points.insert(out.points.end(), {p[0], p[1], p[2]});
+            f32 w = 0.f;
+            if (ps.mesh_velocity_type == 0 && ps.mesh_normals.size() == ps.mesh_points.size()) {
+                f32 nn[3];
+                m34_dir(place, &ps.mesh_normals[j * 3], nn);
+                const f32 l = len3(nn);
+                s8 b[4] = {0, 0, 127, 0};
+                if (l > 1e-6f) for (int k = 0; k < 3; k++) b[k] = (s8)std::lround(nn[k] / l * 127.f);
+                std::memcpy(&w, b, 4);
+                e.flags |= OSK_PSYS_F_NORMALS;
+            }
+            out.points.insert(out.points.end(), {p[0], p[1], p[2], w});
         }
         std::memcpy(e.xform, place, sizeof e.xform);  // points are placed already; the frame only orients velocity
         e.point_count = (u32)take;
-        if (ps.mesh_velocity_type != 2) out.notes.push_back("mesh emitter: velocity from declination (normals not kept)");
+        if (ps.mesh_velocity_type != 2 && !(e.flags & OSK_PSYS_F_NORMALS)) out.notes.push_back("mesh emitter: velocity from declination (normals not kept)");
     }
     e.speed = ps.speed * sys_scale;
     e.speed_var = ps.speed_var * sys_scale;
@@ -295,7 +305,7 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         f32 c[3] = {e.xform[3], e.xform[7], e.xform[11]};
         if (e.shape == OSK_PSYS_SHAPE_MESH && !out.points.empty()) {
             f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
-            for (size_t i = 0; i + 2 < out.points.size(); i += 3)
+            for (size_t i = 0; i + 3 < out.points.size(); i += 4)
                 for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], out.points[i + k]); mx[k] = std::max(mx[k], out.points[i + k]); }
             for (int k = 0; k < 3; k++) c[k] = 0.5f * (mn[k] + mx[k]);
             f32 d[3] = {mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]};

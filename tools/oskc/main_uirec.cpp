@@ -159,6 +159,40 @@ u32 scabbard(const oska::NifFile &nif, const std::string &path) {
     return hide;
 }
 
+/* The submeshes that face the viewer: OskRecInvmFace words. */
+std::vector<u32> facing(const oska::NifFile &nif, const std::string &path) {
+    std::vector<u32> out;
+    for (const oska::NifGeom &one : nif.geoms) {
+        if (!one.billboard) continue;
+        /* a shape alone tells which material it has */
+        oska::MeshOptions mo;
+        mo.lod_levels = 0;
+        oska::MeshResult all, alone;
+        oska::NifFile cut = nif;
+        std::string err;
+        cut.geoms.assign(1, one);
+        if (!oska::build_mesh(nif, path, mo, all, err) || !oska::build_mesh(cut, path, mo, alone, err)) continue;
+        const OskMeshHeader *h = (const OskMeshHeader *)all.payload.data(), *c = (const OskMeshHeader *)alone.payload.data();
+        const OskSubmesh *sm = (const OskSubmesh *)(all.payload.data() + h->submesh_offset);
+        const OskMaterial *ma = (const OskMaterial *)(all.payload.data() + h->material_offset);
+        const OskMaterial *mb = (const OskMaterial *)(alone.payload.data() + c->material_offset);
+        OskRecInvmFace f{};
+        const f32 *m = one.billboard_xf; /* a turn and a place: its inverse */
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) f.inv[i * 4 + k] = m[k * 4 + i], f.inv[i * 4 + 3] -= m[k * 4 + i] * m[k * 4 + 3];
+        for (u32 k = 0; k < h->submesh_count; k++) {
+            if (!(sm[k].flags & OSK_SUBMESH_BILLBOARD) || std::memcmp(mb, &ma[sm[k].material], sizeof *mb)) continue;
+            bool had = false;
+            for (size_t w = 0; w < out.size(); w += sizeof f / 4) had |= out[w] == k;
+            if (had) continue;
+            f.submesh = k;
+            const u32 *u = (const u32 *)&f;
+            out.insert(out.end(), u, u + sizeof f / 4);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -227,6 +261,7 @@ int main(int argc, char **argv) {
             else {
                 inv_marker(!place.empty() && at.load(bsa, place) ? at : m, x);
                 x.hide = scabbard(m.nif, path);
+                if (!strncasecmp(path.c_str(), "meshes/magic/", 13)) x.face = invm.list(facing(m.nif, path), sizeof(OskRecInvmFace) / 4);
                 x.model_key = osk_path_key(path.c_str()), x.model = str(path);
             }
             it = models.emplace(path + "|" + place, x).first;

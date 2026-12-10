@@ -1,6 +1,6 @@
 // osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
 // Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>";
-// "give FORM [count]" puts an item in the player's pockets.
+// "give FORM [count]" puts an item in the player's pockets, or teaches a spell.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +13,7 @@
 #include "app/host/soft_draw.h"
 #include "oskview/swf_raster.h"
 extern "C" {
+#include "app/app_magic.h"
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
 #include "ui/ui_model.h"
@@ -103,7 +104,10 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     OskInput in;
     memset(&in, 0, sizeof in);
     Step &st = g_step[g_at];
-    for (auto &g : g_give) osk_inv_add(osk_inv_player(), g.first, g.second, 0);
+    OskItemInfo info;
+    for (auto &g : g_give)
+        if (osk_items_get(g.first, &info)) osk_inv_add(osk_inv_player(), g.first, g.second, 0);
+        else app_magic_learn(g.first);
     g_give.clear();
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();

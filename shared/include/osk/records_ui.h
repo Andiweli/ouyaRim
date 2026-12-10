@@ -53,8 +53,13 @@ typedef struct OskRecInvm { /* 'INVM', key = an item, or the STAT a spell is sho
     f32 zoom;
     f32 sphere[4];          /* the model's bound */
     u32 hide;               /* bit = a submesh left out (a weapon's scabbard) */
+    OskRecList face;        /* spells: entry = OskRecInvmFace */
     u32 pad;
-} OskRecInvm;               /* 48 B */
+} OskRecInvm;               /* 56 B */
+typedef struct OskRecInvmFace { /* a submesh that faces the viewer (NiBillboardNode) */
+    u32 submesh;
+    f32 inv[12];            /* 3x4, the mesh's space -> the node's: x right, y up, z to the viewer */
+} OskRecInvmFace;
 
 typedef struct OskRecUnam { /* 'UNAM': the names of cells, worlds, doors and furniture, for the HUD's prompts */
     OskRecStr name;

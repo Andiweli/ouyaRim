@@ -138,6 +138,7 @@ struct NifGeom {
     bool emitter_mesh = false;       // referenced by a NiPSysMeshEmitter (emitter source shape)
     bool under_particle_node = false; // ancestor is NiBSParticleNode / BSMasterParticleSystem
     bool billboard = false;          // ancestor is NiBillboardNode
+    f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // that node -> object space
     std::string parent_name;         // direct parent node name
     NifMaterial mat;
     bool skinned = false;
@@ -166,6 +167,7 @@ struct NifParticleSystem {
     bool emitter_world_valid = false;
     f32 dims[3] = {0, 0, 0};      // box w h d / sphere r / cylinder r h
     std::vector<f32> mesh_points; // NiPSysMeshEmitter: sample points (xyz) in root space
+    std::vector<f32> mesh_normals; // one per point
     u32 mesh_velocity_type = 0, mesh_emit_from = 0;
     f32 mesh_axis[3] = {1, 0, 0};
     // emitter controller (birth rate keys, visibility keys)

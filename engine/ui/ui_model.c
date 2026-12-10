@@ -7,6 +7,7 @@
 #include "asset/pak.h"
 #include "asset/resource.h"
 #include "core/math.h"
+#include "fx/particles.h"
 #include "inventory/inventory.h"
 #include "ui/ui.h"
 #include "ui/ui_data.h"
@@ -25,7 +26,7 @@ static const f32 k_light[3] = {100, -350, 100}, k_light_color[3] = {0.98f, 0.95f
 #define SIZE 0.965f
 #define SIZE_AMMO 0.72f
 
-enum { SLOTS = 5, PARTS = 48 };
+enum { SLOTS = 5, PARTS = 48, FACES = 8 };
 #define PRIORITY 1e5f /* on screen, large */
 
 static struct {
@@ -33,7 +34,9 @@ static struct {
     u32 clock;
     u32 form; /* shown; row is its INVM */
     OskRecInvm row;
-    f32 turn[9], world[12], time;
+    OskRecInvmFace face[FACES]; /* its submeshes that face the viewer */
+    u32 faces;
+    f32 turn[9], world[12], facing[FACES][12], time;
     OskFrameView view;
     OskDrawItem item[PARTS];
     OskDrawList list;
@@ -87,6 +90,14 @@ void osk_ui_model_matrix(const OskRecInvm *m, const OskUiModelPlace *p, const f3
     }
 }
 
+void osk_ui_model_face(const OskRecInvmFace *f, const f32 world[12], f32 out[12]) {
+    f32 at[3], s = 0;
+    for (int i = 0; i < 3; i++) at[i] = -(f->inv[i] * f->inv[3] + f->inv[4 + i] * f->inv[7] + f->inv[8 + i] * f->inv[11]), s += world[i * 4] * world[i * 4];
+    s = sqrtf(s);
+    for (int k = 0; k < 4; k++) out[k] = -s * f->inv[k], out[8 + k] = s * f->inv[4 + k], out[4 + k] = s * f->inv[8 + k];
+    for (int i = 0; i < 3; i++) out[i * 4 + 3] += world[i * 4] * at[0] + world[i * 4 + 1] * at[1] + world[i * 4 + 2] * at[2] + world[i * 4 + 3];
+}
+
 /* The item light, as the one sun of a small scene, and the ambient light of the place the player is in. */
 static void light(OskFrameView *v, const OskFrameView *game, const f32 at[3]) {
     f32 d[3], len = 0;
@@ -137,6 +148,8 @@ static void push(OskGpuMesh g, const OskResSubmeshInfo *s) {
     it->submesh = s->submesh;
     it->pass = s->pass;
     it->world = M.world;
+    for (u32 i = 0; i < M.faces; i++)
+        if (M.face[i].submesh == s->submesh) it->world = M.facing[i];
 }
 
 void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
@@ -146,7 +159,10 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     M.list.count = 0;
     M.list.capacity = PARTS;
     if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && !magic) {
-        if (M.form || M.slot[0].res) let_go();
+        if (M.form || M.slot[0].res) {
+            let_go();
+            osk_particles_menu_frame(0, NULL, 0, 0, NULL, &M.list);
+        }
         return;
     }
     M.clock++;
@@ -155,10 +171,13 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     if (form != M.form) {
         M.form = form;
         ui_row("INVM", form, &M.row, sizeof M.row);
+        M.faces = osk_rec_lookup_list(ui_tab("INVM"), M.row.face, sizeof M.face[0] / 4, &M.face[0].submesh, FACES);
+        if (magic) memset(M.row.sphere, 0, sizeof M.row.sphere), M.row.sphere[3] = BOUND_RADIUS; /* a sign keeps its own size, about its origin */
         memset(M.turn, 0, sizeof M.turn);
         M.turn[0] = M.turn[4] = M.turn[8] = 1;
     }
     const OskResMesh res = form && M.row.model_key ? hold(M.row.model_key) : 0;
+    if (!res || !osk_res_mesh_gpu(res)) osk_particles_menu_frame(0, NULL, 0, 0, NULL, &M.list);
     if (!res) return;
     osk_res_touch(res, PRIORITY);
     f32 t[9];
@@ -170,14 +189,16 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     if (!g) return;
     OskUiModelPlace p = magic ? k_magic : k_item;
     OskItemInfo info;
-    p.scale *= SIZE;
+    if (!magic) p.scale *= SIZE;
     if (!magic && osk_items_get(form, &info) && info.kind == OSK_ITEM_AMMO) p.scale *= SIZE_AMMO;
     osk_ui_model_camera(&M.view);
     M.view.time_seconds = M.time;
     light(&M.view, game, p.pos);
     osk_ui_model_matrix(&M.row, &p, M.turn, M.world);
+    for (u32 i = 0; i < M.faces; i++) osk_ui_model_face(&M.face[i], M.world, M.facing[i]);
     for (u32 k = 0; k < n; k++)
         if (subs[k].submesh >= 32 || !(M.row.hide >> subs[k].submesh & 1)) push(g, &subs[k]);
+    osk_particles_menu_frame(M.row.model_key, M.world, 0, dt, &M.view, &M.list);
 }
 
 int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list) {
