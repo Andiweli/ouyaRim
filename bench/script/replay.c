@@ -1810,8 +1810,8 @@ static u32 bot_nearest_of(OskQuestSys *qs, u32 base) {
     }
     return best;
 }
-/* T-QUEST8: the actor an alias script of quest `q` (alias id + 1) has as a property */
-static u32 bot_script_actor(OskQuestSys *qs, u32 q, u32 alias1) {
+/* T-QUEST8: the actor (or chest) an alias script of quest `q` (alias id + 1) has as a property */
+static u32 bot_script_actor(OskQuestSys *qs, u32 q, u32 alias1, int chests) {
     const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, q);
     const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
     for (u32 k = 0; bf && k < bf->attach_count; k++) {
@@ -1819,7 +1819,7 @@ static u32 bot_script_actor(OskQuestSys *qs, u32 q, u32 alias1) {
         for (u32 j = 0; at[k].alias == alias1 && j < at[k].prop_count; j++) {
             if (pr[j].value.type != OSK_SCR_T_OBJECT) continue;
             const u32 f = pr[j].value.aux ? osk_quest_alias_ref(qs, pr[j].value.v.u, (u32)pr[j].value.aux - 1) : pr[j].value.v.u;
-            if (f && f != OSK_PLAYER_REF && bot_is_actor(qs, f)) return f;
+            if (f && f != OSK_PLAYER_REF && (bot_is_actor(qs, f) || (chests && osk_q_fdir(qs, osk_q_ref_base(qs, f)) == OSK_FOURCC('C', 'O', 'N', 'T')))) return f;
         }
     }
     return 0;
@@ -1898,7 +1898,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                     return ref;
                 }
             } else if (how == 3 && cont == OSK_PLAYER_REF && far_ok && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) {
-                const u32 who = bot_script_actor(qs, set[j]->form, set[j]->alias);
+                const u32 who = bot_script_actor(qs, set[j]->form, set[j]->alias, 0);
                 int tried = 0;
                 for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == (ref ^ who);
                 f32 hp[3];
@@ -2004,7 +2004,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
-    u32 best = 0, how = 0;
+    u32 best = 0, how = 0, give = 0;
     f32 bs = 0.f, bp[3] = {0, 0, 0};
     for (u32 i = 0; i < h->count; i++) {
         const u32 ref = keys[i];
@@ -2058,6 +2058,16 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         const u32 cont = ref && ref != OSK_PLAYER_REF ? osk_q_ref_container(qs, ref) : 0;
         u32 w = 0, c = 0, seen = 0;
         f32 p[3];
+        if (cont == OSK_PLAYER_REF && !best && replay_is_item(osk_q_ref_base(qs, ref))) {
+            /* the player's already: into the chest (the hands) its script names (the Balmora Blue, TGTQ02) */
+            const u32 who = bot_script_actor(qs, q, ((const OskRecQuestAlias *)osk_q_list(qs->t.qust, qr->aliases, 16))[k].id + 1, 1);
+            for (u32 j = 0; j < g_bot.nseen && !seen; j++) seen = g_bot.seen_refs[j] == (ref ^ who);
+            if (who && !seen && osk_quest_ref_position(qs, who, p, &w, &c) && !osk_quest_ref_disabled(qs, who) && !osk_q_ref_dead(qs, who)) {
+                give = ref, best = who, how = 7, bs = 0.f;
+                memcpy(bp, p, 12);
+            }
+            continue;
+        }
         if (!cont || cont == OSK_PLAYER_REF || !replay_is_item(osk_q_ref_base(qs, ref)) || !bot_can_loot(qs, cont) || !osk_quest_ref_position(qs, cont, p, &w, &c)) continue;
         for (u32 j = 0; j < g_bot.nseen && !seen; j++) seen = g_bot.seen_refs[j] == ref;
         if (seen) continue;
@@ -2067,13 +2077,13 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         memcpy(bp, p, 12);
     }
     if (!best) return 0;
-    g_bot.seen_refs[g_bot.nseen++] = best;
+    g_bot.seen_refs[g_bot.nseen++] = give ? give ^ best : best;
     g_bot.act_ref = best;
     g_bot.act_how = how;
     g_bot.act_t = 0.f;
-    g_bot.act_item = 0;
+    g_bot.act_item = give;
     memcpy(g_bot.act_pos, bp, 12);
-    OSK_LOGI("replay bot: looks around (%s): %s %08x %s", osk_quest_edid(qs, q), how == 1 ? "walks into" : how == 2 ? "activates" : how == 3 ? "takes" : how == 8 ? "breaks" : how == 9 ? "leaves by" : "kills",
+    OSK_LOGI("replay bot: looks around (%s): %s %08x %s", osk_quest_edid(qs, q), how == 1 ? "walks into" : how == 2 ? "activates" : how == 3 ? "takes" : how == 8 ? "breaks" : how == 9 ? "leaves by" : how == 7 ? "puts something into" : "kills",
              (unsigned)best, osk_quest_ref_name(qs, best));
     return 1;
 }
