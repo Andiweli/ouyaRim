@@ -7,9 +7,9 @@ HW (needs real Vita), INTEG (ready for integration), OPT (ready for optimisation
 - **16 lamp lights on by default** (`light_sets`, off in the build as of 2026-12-10). The user accepted the pictures
   (hw21 ls1shots: the Whiterun house is lit from far away). Left: hw21 `ls1` (8 largest lit patches per pixel, rest per
   vertex) and `ls2` (all per vertex) full routes vs `hw20_nm512b`. Pass = every route within 0.2 fps and no real new
-  stutters -> change the default in `engine/app/app.c` fill_light_sets (no light_sets.txt = on), build, upload, tell
-  the user. Fail -> fix 2 first (fold lamp light of small props into uDraw[OSK_D_AMB] so lit props batch), retest;
-  then `pl1_spec.txt` (one-light shaders, already built).
+  stutters both PASSED
+  2026-12-10 13:17. The user then asked what exactly becomes per vertex: the default waits for their choice after the
+  inn comparison (A = 2 everywhere; B = 1 everywhere; suggested: 1 indoors, 2 outdoors). Do not flip it before that.
 - **Inn lighting comparison** (user, 2026-12-10): riverwood_interior route twice, 16 lights all per vertex
   (`light_sets.txt` 2) and all per pixel (`light_sets.txt` 3), same build and settings. Give side-by-side pictures of
   matching frames (fire on the walls) and frame time / hitches of both. Looks only: no default changes because of it.
