@@ -16,6 +16,11 @@ static inline u64 seen_hash(u64 key) {
 }
 
 OskPak *osk_pak_mount(const char *path) {
+    for (u32 i = 0; i < g_mount_count; i++)
+        if (!strcmp(g_mounts[i]->path, path)) {
+            g_mounts[i]->refs++;
+            return g_mounts[i];
+        }
     if (g_mount_count >= OSK_PAK_MAX_MOUNTS) {
         OSK_LOGE("pak: too many mounts (%u) for %s", g_mount_count, path);
         return NULL;
@@ -50,6 +55,7 @@ OskPak *osk_pak_mount(const char *path) {
     p->seen_mask = bits - 1u;
     p->path = (char *)p->seen + bits / 8u;
     memcpy(p->path, path, plen + 1);
+    p->refs = 1;
     if (toc_bytes && oskshim_file_read_at(&f, p->entries, (u32)toc_bytes, h.toc_offset) != (s64)toc_bytes) {
         OSK_LOGE("pak: TOC read failed in %s", path);
         oskshim_file_close(&f);
@@ -74,7 +80,7 @@ OskPak *osk_pak_mount(const char *path) {
 }
 
 void osk_pak_unmount(OskPak *pak) {
-    if (!pak) return;
+    if (!pak || (pak->refs && --pak->refs)) return;
     for (u32 i = 0; i < g_mount_count; i++) {
         if (g_mounts[i] != pak) continue;
         memmove(&g_mounts[i], &g_mounts[i + 1], (g_mount_count - i - 1) * sizeof(OskPak *));
@@ -86,7 +92,10 @@ void osk_pak_unmount(OskPak *pak) {
 }
 
 void osk_pak_unmount_all(void) {
-    while (g_mount_count) osk_pak_unmount(g_mounts[g_mount_count - 1]);
+    while (g_mount_count) {
+        g_mounts[g_mount_count - 1]->refs = 0;
+        osk_pak_unmount(g_mounts[g_mount_count - 1]);
+    }
 }
 
 static const OskPakEntry *find_hashed(const OskPak *pak, u64 key, u64 x) {

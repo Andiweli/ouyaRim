@@ -1063,8 +1063,12 @@ OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 
     if (!R.initialized || !key || !payload || !size || hash_find(key) != NONE || R.free_head == NONE) return 0;
     u32 ev = 16;
     if (!ensure_budget(OSK_RES_MESH, size, &ev, priority)) {
-        OSK_LOGW("res: mesh_from_memory %u bytes over budget", size);
-        return 0;
+        /* the player's own body and face come first: they may go over (the pools keep headroom). In Helgen, where the
+         * streamed meshes fill the budget, the character creator showed a bald head and no body. */
+        if (priority < OSK_RES_PRIORITY_MUST) {
+            OSK_LOGW("res: mesh_from_memory %u bytes over budget", size);
+            return 0;
+        }
     }
     void *cookie = NULL;
     void *dst = gpu_alloc(OSK_RES_MESH, size, &cookie);
@@ -1176,6 +1180,8 @@ static u64 res_used(u32 type) {
     return (u64)ts->resident_bytes + ts->in_flight_bytes;
 }
 
+#define MUST_SEE 24.f /* (osk_res_priority: about the half height in pixels) */
+#define MUST_SEE_BYTES (4u << 20)
 static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left, f32 priority) {
     OskResTypeStats *ts = &R.stats.type[type];
     if (!R.cfg.shared_mesh_texture || type == OSK_RES_TERRAIN) {
@@ -1222,6 +1228,9 @@ static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left, f32 priority)
         u64 over = !comb_ok ? comb - total : own - cap;
         if ((type == OSK_RES_TEXTURE || !comb_ok) && downgrade_lowest(priority * 0.5f, (u32)(over > 0xFFFFFFFFu ? 0xFFFFFFFFu : over)))
             continue;
+        /* a mesh that is large on screen (someone who walks up, the player's clothes) does not wait for ever behind what
+         * a dense place holds already: the pools keep more room than the budgets say */
+        if (type == OSK_RES_MESH && priority >= MUST_SEE && comb <= total + MUST_SEE_BYTES && own <= cap + MUST_SEE_BYTES) return 1;
         return 0;
     }
 }

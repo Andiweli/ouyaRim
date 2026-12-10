@@ -662,6 +662,24 @@ static int cart_exit(u64 key) {
     for (int i = 0; i < 5; i++) if (key == k[i]) return 1;
     return 0;
 }
+/* ... and takes him somewhere: along the cart, off its back, turned round. The bones stay where they are, as in every clip
+ * of the game's; the way gone is the clip's root motion (without it all of them came down in the cart, at its front). */
+static void clip_moves(const OskAnimClip *c, const OskAnimSkeleton *s, f32 t, OskAnimPose *p) {
+    f32 d[3], yaw;
+    osk_anim_root_motion(c, s, 0.f, t, 0, d, &yaw);
+    const f32 cy = cosf(yaw), sy = sinf(yaw), hc = cosf(yaw * 0.5f), hs = sinf(yaw * 0.5f);
+    for (u32 i = 0; i < s->bone_count; i++) {
+        if (s->parent[i] >= 0) continue;
+        const f32 x = p->tx[i], y = p->ty[i], qx = p->qx[i], qy = p->qy[i], qz = p->qz[i], qw = p->qw[i];
+        p->tx[i] = cy * x - sy * y + d[0];
+        p->ty[i] = sy * x + cy * y + d[1];
+        p->tz[i] += d[2];
+        p->qx[i] = hc * qx - hs * qy; /* (0, 0, hs, hc) * q */
+        p->qy[i] = hc * qy + hs * qx;
+        p->qz[i] = hc * qz + hs * qw;
+        p->qw[i] = hc * qw - hs * qz;
+    }
+}
 
 /* T-P3: in-flight / unbound reads at a location change (drop) or shutdown (wait). */
 static void furn_cancel_pending(int wait) {
@@ -2367,7 +2385,11 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 memset(a->qi_body, 0, sizeof a->qi_body);
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];
-            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, !a->q_once && !cart_exit(G.sets[a->set].qidle[qi].key));
+            const int off = cart_exit(G.sets[a->set].qidle[qi].key);
+            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, !a->q_once && !off);
+            f32 m[12];
+            if (off && osk_actors_idle_bone_at(a->q_idle, "NPC Pelvis [Pelv]", a->qi_t, m, NULL))
+                a->qi_body[0] = m[3], a->qi_body[1] = m[7], a->qi_body[2] = m[11];
         }
         if (qi != a->qi_slot && getenv("OSK_ACTOR_QTRACE"))
             OSK_LOGI("actor: ride %08x frame %u qi %d -> %d clip %016llx", (unsigned)a->ref_id, (unsigned)G.frame, a->qi_slot, qi, (unsigned long long)a->q_idle);
@@ -2700,6 +2722,7 @@ static void anim_job(void *arg) {
             if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok) { /* T-INTROVIS: cart idle replaces the pose */
                 osk_anim_pose_bind(&S->skel, b->pa);
                 osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
+                if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, b->pa);
             }
             if (a->combat && a->combat < 4 && !(a->q_once && a->qi_slot >= 0) && S->have[a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK]) {
                 int c = a->combat == 1 ? CLIP_STAGGER : a->combat == 2 ? CLIP_DEATH : CLIP_ATTACK; /* G1 combat clip */
@@ -4231,7 +4254,9 @@ int osk_actors_idle_bone_at(u64 clip_key, const char *bone, f32 t, f32 out[12], 
     int k = qidle_get(S, clip_key), b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(bone));
     if (k < 0 || b < 0) return 0;
     osk_anim_pose_bind(&S->skel, &pose);
-    osk_anim_sample(&S->qidle[k].clip, osk_anim_time(&S->qidle[k].clip, t, 0), &pose);
+    t = osk_anim_time(&S->qidle[k].clip, t, 0);
+    osk_anim_sample(&S->qidle[k].clip, t, &pose);
+    if (cart_exit(clip_key)) clip_moves(&S->qidle[k].clip, &S->skel, t, &pose);
     osk_anim_model_matrices(&S->skel, &pose, mm);
     memcpy(out, mm[b], 12 * sizeof(f32));
     if (length) *length = S->qidle[k].clip.duration;

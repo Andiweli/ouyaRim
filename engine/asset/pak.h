@@ -20,7 +20,8 @@ extern "C" {
 
 typedef struct OskPak OskPak;
 
-/* Returns NULL on failure (logged). */
+/* Returns NULL on failure (logged). A path that is mounted already: the same pak, which then takes one more unmount
+ * (entry pointers stay good). */
 OskPak *osk_pak_mount(const char *path);
 /* Caller must ensure no stream request referencing this pak is outstanding. */
 void osk_pak_unmount(OskPak *pak);

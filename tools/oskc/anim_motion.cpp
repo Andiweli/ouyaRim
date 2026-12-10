@@ -127,7 +127,10 @@ void behavior_clip_generators(const HkxPack &pk, std::vector<std::pair<std::stri
     for (u32 o : pk.of_class("hkbClipGenerator")) {
         std::string name, anim;
         for (auto &s : pk.strings_in(o, pk.object_end(o))) {
-            if (ends_with_hkx(s.second)) { if (anim.empty()) anim = s.second; }
+            if (ends_with_hkx(s.second)) {
+                if (anim.empty()) anim = s.second;
+                else if (name.empty()) name = anim, anim = s.second; /* a node called like its file ("CartPrisonerCExit.hkx") */
+            }
             else if (name.empty() && !s.second.empty()) name = s.second;
         }
         if (!anim.empty()) out.push_back({name, anim});

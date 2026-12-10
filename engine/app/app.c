@@ -3603,6 +3603,7 @@ static f32 wrapf_pi(f32 a) {
     return a;
 }
 #define RIDE_LOOK_LEFT 0.36f /* his head is turned so far to the left of how he sits (from pictures of the game) */
+#define RIDE_LOOK_DOWN (-0.1f) /* ... and so far down */
 static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z);
 /* A bone of a clip that plays at `anchor`, in the world; the way it faces too. */
 static int clip_place(u64 clip, const char *bone, f32 t, const f32 anchor[3], const f32 r[9], f32 p[3], f32 *face, f32 *len) {
@@ -3709,6 +3710,10 @@ static int ride_player(f32 dt) {
             A.camera.pitch -= A.camera.pitch * (dt < 0.5f ? dt : 0.5f);
             QG.exit_face = f;
             QG.ride_t += dt;
+            f32 root[3], ahead, len, k = 1.5f * dt;
+            QG.look_t -= dt;
+            if (clip_place(clip, "NPC Root [Root]", QG.ride_t, anchor, r, root, &ahead, &len) && QG.ride_t > len - 3.f && QG.look_t <= 0.f)
+                A.camera.yaw += wrapf_pi(ahead - A.camera.yaw) * (k < 1.f ? k : 1.f); /* and then straight ahead */
             memcpy(p, hd, sizeof p);
             p[2] -= osk_player_eye_height(&A.player);
             QG.riding = QG.ride_faced = 1; /* (the view is his already) */
@@ -3716,7 +3721,7 @@ static int ride_player(f32 dt) {
             if (clip_place(clip, "NPC Pelvis [Pelv]", 60.f, anchor, r, body, NULL, NULL)) memcpy(QG.leave_at, body, sizeof body);
         }
     }
-    if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face - RIDE_LOOK_LEFT + QG.sit_turn; A.camera.pitch = 0.f; } /* sat down */
+    if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face - RIDE_LOOK_LEFT + QG.sit_turn; A.camera.pitch = RIDE_LOOK_DOWN; } /* sat down */
     else if (veh) A.camera.yaw += wrapf_pi(yaw - QG.ride_yaw);
     if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
         OSK_LOGI("QG ride: vehicle %d anchor (%.0f %.0f %.0f) yaw %.2f clip %016llx have %d head (%.0f %.0f %.0f) face %.2f -> "

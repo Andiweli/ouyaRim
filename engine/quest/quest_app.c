@@ -578,9 +578,8 @@ void osk_quest_shutdown(void) {
     osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)G.qs_mem_size);
     free(G.vm_mem);
     free(G.qs_mem);
-    if (G.rec) osk_pak_unmount(G.rec);
-    if (G.scr) osk_pak_unmount(G.scr);
-    if (G.ai) osk_pak_unmount(G.ai);
+    /* the paks stay mounted: the items, skills, combat and menus look their rows up in them, and keep the entries (freed
+     * under them at every New Game until 2026-12-10) */
     if (g_cls) { /* T-P4: reads in flight write into class nodes */
         for (u32 i = 0; i < CLS_CAP; i++)
             if (g_cls[i].state == CE_PENDING) {
