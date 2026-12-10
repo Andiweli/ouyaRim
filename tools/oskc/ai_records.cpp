@@ -233,6 +233,17 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_map<u32, std::vector<u32>> flst;
     std::unordered_set<u32> vmad_forms, furn_forms, door_bases;
     std::unordered_map<u32, f32> idlm_time;
+    TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
+    auto pool_str = [&](const std::string &t) -> u32 {
+        if (t.empty()) return 0;
+        auto it = str_of.find(t);
+        if (it == str_of.end()) {
+            it = str_of.emplace(t, (u32)str_pool.size()).first;
+            str_pool.insert(str_pool.end(), t.begin(), t.end());
+            str_pool.push_back(0);
+        }
+        return it->second;
+    };
     TableBuilder qapk(OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList));
     TableBuilder qafc(OSK_FOURCC('Q', 'A', 'F', 'C'), sizeof(OskRecList));
     int alias_fc = 0;
@@ -266,6 +277,16 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         }
         if (d.find(tag("VMAD"))) vmad_forms.insert(r.form_id);
         if (t == tag("FURN")) furn_forms.insert(r.form_id);
+        if (t == tag("FURN") || t == tag("ACTI") || t == tag("TACT")) {
+            OskRecActv a{};
+            a.kind = t;
+            a.name = pool_str(lo.lstring(r, d, tag("FULL")));
+            if (t == tag("ACTI")) a.verb = pool_str(lo.lstring(r, d, tag("RNAM")));
+            if (t == tag("TACT"))
+                if (const Subrecord *s = d.find(tag("VNAM")); s && s->size >= 4) a.voice = ref(r, rd32(s->data));
+            /* an activator without a name shows no prompt in the game: only scripts and levers' parents use it */
+            if (a.name || t == tag("TACT")) actv.add(r.form_id, a);
+        }
         if (t == tag("DOOR")) door_bases.insert(r.form_id);
         if (t == tag("IDLM")) {
             f32 tm = 0;
@@ -762,6 +783,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(aref.payload("quest_ai:AREF"));
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.payloads.push_back(furn.payload("quest_ai:FURN"));
+    R.payloads.push_back(actv.payload("quest_ai:ACTV"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     R.payloads.push_back(idlc.payload("quest_ai:IDLC"));
     R.counts["PKAI"] = (int)pkai.rows.size();
@@ -783,7 +805,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
                  "missing in the chain; index 255 = unused slot not counted), %u conditions in AICN\n", pkai.rows.size(), no_tree, leaves_total, inputs_total,
             missing_inputs, ncond);
-    appendf(rep, "  AIST %zu condition strings, %d force greet wait / trigger locations; FURN %zu furniture bases\n", str_of.size(), greet_locs, furn.rows.size());
+    appendf(rep, "  AIST %zu condition strings, %d force greet wait / trigger locations; FURN %zu furniture bases; ACTV %zu activatable bases\n", str_of.size(), greet_locs, furn.rows.size(), actv.rows.size());
     static const char *kProc[] = {"none", "Travel", "Escort", "Follow", "FollowTo", "Patrol", "Wander", "Sandbox", "Sit",
                                   "Sleep", "Eat", "UseIdleMarker", "Activate", "Acquire", "HoldPosition", "Wait", "Guard",
                                   "ForceGreet", "Say", "UseWeapon", "UseMagic", "Shout", "Flee", "Find", "KeepAnEyeOn",

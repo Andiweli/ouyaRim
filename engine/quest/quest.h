@@ -36,6 +36,7 @@ typedef struct OskQuestTables {
      * actions do not block, as before). */
     const void *pkai, *aicn, *qapk, *scap, *npkg, *trig, *door, *aref, *hrse, *qafc;
     const void *furn; /* T-QUEST8: furniture base forms (optional) */
+    const void *actv; /* T-QUEST8: activatable base forms (OskRecActv; optional) */
     const void *aist; /* T-QUEST8: strings of the package conditions (optional) */
     const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
     /* T-QUEST3: form lists (records.osk 'FLST', optional: without it list tests fail and lists filter nothing) */
@@ -484,6 +485,7 @@ void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
  * the alias scripts holding it; blocked activation is reported (returns 0). */
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
+int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it

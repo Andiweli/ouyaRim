@@ -2492,6 +2492,14 @@ void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
     qs->nxact = w;
 }
 
+const OskRecActv *osk_q_actv(const OskQuestSys *qs, u32 ref) {
+    const u32 base = qs->t.actv && ref ? osk_q_ref_base(qs, ref) : 0;
+    return base ? (const OskRecActv *)osk_rec_find(qs->t.actv, base) : NULL;
+}
+int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref) {
+    const OskRecActv *a = osk_q_actv(qs, ref);
+    return a && a->kind == OSK_FOURCC('T', 'A', 'C', 'T');
+}
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref) {
     const u32 base = qs->t.furn && ref ? osk_q_ref_base(qs, ref) : 0;
     return base && osk_rec_find(qs->t.furn, base) != NULL;
@@ -2785,6 +2793,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->pkai && !tab_ok(t->pkai, OSK_FOURCC('P', 'K', 'A', 'I'), sizeof(OskRecPkai))) t->pkai = NULL;
     if (t->aicn && !tab_ok(t->aicn, OSK_FOURCC('A', 'I', 'C', 'N'), sizeof(OskRecCond))) t->aicn = NULL;
     if (t->furn && !tab_ok(t->furn, OSK_FOURCC('F', 'U', 'R', 'N'), 4)) t->furn = NULL;
+    if (t->actv && !tab_ok(t->actv, OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv))) t->actv = NULL;
     if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;
     if (t->scap && !tab_ok(t->scap, OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList))) t->scap = NULL;

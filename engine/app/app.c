@@ -1247,6 +1247,7 @@ static struct {
     u32 swing_ref[64], swing_n;
     f32 hilt_prev[3], tip_prev[3];
     int blade_prev, window_open, swing_power;
+    u32 staff_ench;      /* T-QUEST8: enchantment of the staff in hand (ENCH, 0 = no staff) */
     u32 arc_tests;
     u32 kills, npc_hits;
     OskInput in;
@@ -1876,7 +1877,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     f32 hilt[3] = {0, 0, 0}, tip[3] = {0, 0, 0};
     int blade = osk_body_blade(hilt, tip) && !bf.first_person;
     if (open) {
-        if (!CB.window_open) CB.swing_n = 0, CB.swing_power = power;
+        if (!CB.window_open) {
+            CB.swing_n = 0, CB.swing_power = power;
+            if (CB.staff_ench) quest_on_cast(CB.staff_ench); /* T-QUEST8: the Staff of Magnus on the Eye (MG08) */
+        }
         u8 hit[64] = {0};
         if (blade && CB.blade_prev && osk_combat_sweep_blade(CB.hilt_prev, CB.tip_prev, hilt, tip, 8.f, CB.caps, CB.cap_n, 4, hit))
             cb_apply_hits(hit, power);
@@ -3129,11 +3133,13 @@ static void items_apply_equipment(void) {
     if (!CB.ok) return;
     OskPlayerCombat *pc = &CB.pc;
     CB.weapon_ench = 0;
+    CB.staff_ench = 0;
     CB.weapon_skill_av = es.weapon ? OSK_AV_ONE_HANDED : -1; /* T-SKILLS: unarmed trains nothing (LE) */
     if (es.weapon && CB.weap.ok) { /* T-HUD2: right-hand charge meter for an enchanted weapon (WEAP EITM) */
         OskRecWeap w;
         if (osk_rec_lookup_row(&CB.weap, es.weapon, &w, sizeof w)) {
             if (w.enchantment) CB.weapon_ench = 1;
+            if (w.anim_type == 8) CB.staff_ench = w.enchantment;
             if (osk_av_is_skill(w.skill)) CB.weapon_skill_av = (s8)w.skill; /* T-SKILLS: DNAM skill (6 / 7 / 8) */
         }
     }

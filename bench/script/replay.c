@@ -105,8 +105,8 @@ void osk_replay_default(OskReplayConfig *c) {
 
 /* Simulated player: talk to the target quest's filled actor aliases and pick the first available topic that belongs
  * to the quest and was not picked before. Returns 1 if a line started. */
-static u32 g_picked[256], g_npicked;
-static u8 g_pickn[256]; /* times each picked topic was chosen (a topic on the way to a target is chosen again) */
+static u32 g_picked[1024], g_npicked;
+static u8 g_pickn[1024]; /* times each picked topic was chosen (a topic on the way to a target is chosen again) */
 
 /* T-QUEST2: dialogue aimed at the next stage. g_tgt = topics of the INFOs whose fragments set the next undone stages of
  * the quest (setter index, set before each talk); g_tspk = the actors those INFOs are for (ANAM speaker or a GetIsID
@@ -135,9 +135,12 @@ static int topic_depth(OskQuestSys *qs, u32 topic) {
     }
     return -1;
 }
+/* T-QUEST8: a topic is picked with a speaker: the same question to the next one is new ("Have you ever heard of the Augur
+ * of Dunlain?", MG04) */
+static u32 pick_key(u32 topic, u32 who) { return topic ^ (who * 0x9E3779B1u); }
 static u32 pick_slot(u32 topic) {
     for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == topic) return k;
-    if (g_npicked >= 256) return 255;
+    if (g_npicked >= 1024) return 1023;
     g_picked[g_npicked] = topic;
     g_pickn[g_npicked] = 0;
     return g_npicked++;
@@ -177,7 +180,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     for (u32 k = 0; k < g_ntgt && !want_rumor; k++) want_rumor = is_rumor_topic(qs, g_tgt[k]);
     for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
         int seen = 0;
-        for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == v->choice_topic[c] && g_pickn[k] >= 3) seen = 1;
+        for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == pick_key(v->choice_topic[c], v->speaker) && g_pickn[k] >= 3) seen = 1;
         if (seen || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int dd = want_rumor && is_rumor_topic(qs, v->choice_topic[c]) ? 1 : topic_depth(qs, v->choice_topic[c]);
         if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
@@ -194,8 +197,8 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
      * before the Favor topics): a player answers it to get to the topic list; the first answer, once per topic */
     const OskRecDial *cur = v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
     if (!getenv("OSK_NO_BLOCK_ANSWER") && cur && (cur->branch_flags & 0x2) && v->nchoices && v->speaker && v->speaker == g_talk_actor) {
-        u32 s = pick_slot(v->choice_topic[0]);
-        if (s < 255 && g_pickn[s] < 1 && !topic_sets_skipped_stage(qs, quest, v->choice_topic[0])) return 0;
+        u32 s = pick_slot(pick_key(v->choice_topic[0], v->speaker));
+        if (s < 1023 && g_pickn[s] < 1 && !topic_sets_skipped_stage(qs, quest, v->choice_topic[0])) return 0;
     }
     return -1;
 }
@@ -222,7 +225,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
             int dup = 0;
             for (u32 t = 0; t < g_ntgt; t++) dup |= g_tgt[t] == in->topic;
             if (!dup && g_ntgt < 32) g_tgt[g_ntgt++] = in->topic;
-            u32 npc = in->speaker, who = 0;
+            u32 npc = 0, who = 0; /* T-QUEST8: the conditions first: ANAM may name the voice only (the Augur's NPC_, MG04) */
             for (u32 c = 0; !npc && !who && c < in->cond.count; c++) {
                 const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
                 if (!cd || cd->run_on != 0 || (cd->flags & OSK_COND_F_OR)) continue;
@@ -232,6 +235,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
                     who = dl ? osk_quest_alias_ref(qs, dl->quest, cd->param1) : 0;
                 }
             }
+            if (!npc && !who) npc = in->speaker;
             if (who && g_ntspk < 8) {
                 int have = 0;
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
@@ -239,12 +243,12 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
             }
             if (!npc && !who) { replay_find_speakers(qs, in, set[j]->form); continue; }
             if (!npc || g_ntspk >= 8) continue;
-            /* a placed actor of that NPC (first in form order) */
+            /* a placed actor of that NPC (first in form order); T-QUEST8: or a talking activator (the Augur, a shrine) */
             const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
             const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
             const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
             for (u32 r = 0; r < h->count; r++) {
-                if (rows[r].base != npc || !(rows[r].flags & OSK_REFL_ACTOR)) continue;
+                if (rows[r].base != npc) continue;
                 int have = 0;
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == keys[r];
                 if (!have) g_tspk[g_ntspk++] = keys[r];
@@ -263,12 +267,15 @@ static int talk_interest(OskQuestSys *qs, u32 quest, u32 actor) {
     u32 tp[64], n = osk_dialogue_list_topics(actor, tp, 64);
     int r = 0;
     for (u32 i = 0; i < n; i++) {
-        u32 picks = 0;
-        for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == tp[i]) picks = g_pickn[k];
+        u32 picks = 0, any = 0; /* this speaker; anybody */
+        for (u32 k = 0; k < g_npicked; k++) {
+            if (g_picked[k] == pick_key(tp[i], actor)) picks = g_pickn[k];
+            if (g_picked[k] == tp[i]) any = g_pickn[k];
+        }
         if (topic_sets_skipped_stage(qs, quest, tp[i])) continue;
         if (picks < 3 && g_ntgt && topic_depth(qs, tp[i]) >= 0) return 2;
         const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, tp[i]);
-        if (!picks && d && d->quest == quest) r = 1;
+        if (!any && d && d->quest == quest) r = 1;
     }
     return r;
 }
@@ -289,10 +296,11 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
         if (i < q->aliases.count && a[i].kind != OSK_QALIAS_REF) continue;
         u32 actor = i < q->aliases.count ? qs->alias_fill[q->aliases.first + i] : g_tspk[i - q->aliases.count];
         const OskRecRefLoc *l = actor ? osk_q_refl(qs, actor) : NULL;
-        if (!l || !(l->flags & OSK_REFL_ACTOR) || osk_q_ref_dead(qs, actor)) continue;
+        if (!l || (!(l->flags & OSK_REFL_ACTOR) && !osk_quest_is_talking_activator(qs, actor)) || osk_q_ref_dead(qs, actor)) continue;
         const RefState *drs = osk_q_ref(qs, actor, 0);
         if (drs && (drs->flags & RS_DISABLED_SET) && (drs->flags & RS_DISABLED)) continue; /* T-QUEST7: Disable()d: nobody there */
         if (bot_gate(qs, quest, actor)) return 2;
+        if (g_walk_all && osk_quest_ref_disabled(qs, actor)) continue; /* T-QUEST8: not there (yet): MG08's Quaranir */
         const char *dbg = getenv("OSK_TALK_DEBUG"); /* INFO id: its conditions, one by one, for this speaker (debug) */
         const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
         if (din) {
@@ -326,6 +334,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
         int ci = osk_dialogue_active() ? replay_choice(qs, quest, v) : -1;
         if (ci >= 0) {
             u32 c = (u32)ci;
+            g_pickn[pick_slot(pick_key(v->choice_topic[c], v->speaker))]++;
             g_pickn[pick_slot(v->choice_topic[c])]++;
             char said[96];
             snprintf(said, sizeof said, "%s", v->choices[c]);
@@ -373,7 +382,8 @@ static int replay_continue(OskQuestSys *qs, u32 quest) {
     int ci = replay_choice(qs, quest, v);
     if (ci >= 0) {
         u32 c = (u32)ci;
-        g_pickn[pick_slot(v->choice_topic[c])]++;
+        g_pickn[pick_slot(pick_key(v->choice_topic[c], v->speaker))]++;
+            g_pickn[pick_slot(v->choice_topic[c])]++;
         char said[96];
         snprintf(said, sizeof said, "%s", v->choices[c]);
         osk_dialogue_choose(c);
@@ -591,7 +601,7 @@ static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info
         const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
         if (!cd || cd->run_on != 0 || cd->func != 72 || cd->op != OSK_COND_EQ) continue;
         for (u32 r = 0; r < h->count; r++)
-            if (rows[r].base == cd->param1 && (rows[r].flags & OSK_REFL_ACTOR)) {
+            if (rows[r].base == cd->param1) {
                 if (osk_dialogue_pick_info(in->topic, keys[r])) memo[memo_n++] = keys[r];
                 break;
             }
@@ -1028,6 +1038,24 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
                          osk_quest_has_spell(qs, OSK_PLAYER_REF, sp) ? "known" : "not learnt", (unsigned)hit);
                 return 1;
             }
+        }
+    }
+    /* a staff the player carries (the Staff of Magnus on the barrier and the Eye, MG08): at the quest's objects */
+    for (u32 k = 0; k < q->aliases.count; k++) {
+        const u32 st = a[k].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + k] : 0;
+        const OskRecWeap *w8 = st && g_items[0] && osk_q_ref_container(qs, st) == OSK_PLAYER_REF ? (const OskRecWeap *)osk_rec_find(g_items[0], osk_q_ref_base(qs, st)) : NULL;
+        if (!w8 || w8->anim_type != 8 || !w8->enchantment) continue;
+        for (u32 i = 0; bf && i < q->aliases.count; i++) {
+            const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (!ref || ref == OSK_PLAYER_REF || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
+            f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
+            if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > 3000.f * 3000.f || osk_quest_ref_disabled(qs, ref) ||
+                !bot_cast_ok(w8->enchantment ^ ref, 3)) continue;
+            osk_quest_actor_cast(qs, OSK_PLAYER_REF, w8->enchantment, ref);
+            OSK_LOGI("replay bot: uses staff %08x at %08x %s", (unsigned)st, (unsigned)ref, osk_quest_strp(qs, a[i].name));
+            return 1;
         }
     }
     /* a quest object with a script and no spell of its own: Flames at it, with the quest items the player carries worn */
@@ -1849,6 +1877,8 @@ static int bot_names_quest(OskQuestSys *qs, u32 form, u32 q) {
  * each once a stage. */
 static int bot_explore(OskQuestSys *qs, u32 q) {
     if (!qs->t.refl || !qs->bind || g_bot.nseen >= 128 || g_bot.act_ref) return 0;
+    const int qi = osk_q_index(qs, q);
+    const OskRecQust *qr = qi >= 0 ? &qs->qrows[qi] : NULL;
     u32 cells[24], nc = 0;
     if (g_bot.cell && qs->t.door) {
         const OskRecTableHeader *dh = (const OskRecTableHeader *)qs->t.door;
@@ -1864,7 +1894,9 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
     for (u32 i = 0; i < h->count; i++) {
         const u32 ref = keys[i];
         const int actor = (rows[i].flags & OSK_REFL_ACTOR) != 0;
-        const int ours = bot_names_quest(qs, ref, q) || bot_names_quest(qs, rows[i].base, q);
+        int al = 0; /* an actor of the quest's own aliases (the anomalies in Winterhold, MG05) */
+        for (u32 k = 0; actor && qr && k < qr->aliases.count && !al; k++) al = qs->alias_fill[qr->aliases.first + k] == ref;
+        const int ours = al || bot_names_quest(qs, ref, q) || bot_names_quest(qs, rows[i].base, q);
         u32 hw = osk_q_trig_row(qs, ref) >= 0 ? 1 : 2;
         const int lever = !ours && !actor && g_bot.cell && qs->t.xapr && osk_rec_find(qs->t.xapr, ref);
         if (!ours && !lever && !(actor && g_bot.cell && rows[i].cell == g_bot.cell)) continue;
@@ -1875,7 +1907,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         int next = 0;
         for (u32 k = 0; k < nc && !here && ours; k++) next |= c && cells[k] == c;
         const f32 d = here ? bot_d2(p, g_bot.pos) : 0.f;
-        if ((!here && !next) || (!g_bot.cell && d > 6000.f) || (!ours && d > 16000.f)) continue;
+        if ((!here && !next) || (!g_bot.cell && d > (al ? 20000.f : 6000.f)) || (!ours && d > 16000.f)) continue;
         for (u32 k = 0; k < g_bot.nseen && !seen; k++) seen = g_bot.seen_refs[k] == ref;
         if (seen) continue;
         if (actor) {

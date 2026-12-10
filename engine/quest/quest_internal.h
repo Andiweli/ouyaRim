@@ -417,6 +417,8 @@ int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);
+const OskRecActv *osk_q_actv(const OskQuestSys *qs, u32 ref); /* T-QUEST8: its base's 'ACTV' row */
+const char *osk_q_aist(const OskQuestSys *qs, u32 off);
 int osk_q_trig_row(const OskQuestSys *qs, u32 form);   /* TRIG row index or -1 */
 void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: package, leaf, goal, distance */
 

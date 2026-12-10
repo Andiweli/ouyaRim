@@ -134,6 +134,16 @@ typedef struct OskRecTrig {
     u32 enable_flags;  /* XESP flags (0x1 opposite of parent) */
 } OskRecTrig;          /* 84 B */
 
+/* ---------------- ACTV (T-QUEST8) ----------------
+ * Base forms the player can activate and that do something for scripts: named activators (ACTI), furniture (FURN) and
+ * talking activators (TACT: a shrine, the Night Mother, a speaking door). */
+typedef struct OskRecActv {
+    u32 kind;          /* record type (FourCC) */
+    u32 name;          /* FULL, offset in 'AIST' (0 = none) */
+    u32 verb;          /* ACTI RNAM ("Pull", "Pray at"), offset in 'AIST' (0 = none: "Activate") */
+    u32 voice;         /* TACT VNAM: voice type */
+} OskRecActv;          /* 16 B */
+
 /* ---------------- DOOR ---------------- */
 typedef struct OskRecDoor {
     u32 world, cell;   /* this door's space (exterior world / interior cell) */

@@ -172,7 +172,8 @@ static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) 
     if (in->speaker && osk_quest_tables(D.qs)->npc) {
         /* ANAM speaker: the line belongs to that NPC_ base only */
         const OskRecRefLoc *l = D.t->refl ? (const OskRecRefLoc *)osk_rec_find(D.t->refl, speaker) : NULL;
-        if (l && l->base != in->speaker) return 0;
+        /* T-QUEST8: for a talking activator it only names whose voice it is (the Augur of Dunlain) */
+        if (l && l->base != in->speaker && !osk_quest_is_talking_activator(D.qs, speaker)) return 0;
     }
     OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1};
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);

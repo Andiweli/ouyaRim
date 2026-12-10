@@ -106,11 +106,13 @@ static u32 spell_summon(const u8 *spel, const u8 *mgef, u32 spell) {
     return 0;
 }
 /* T-QUEST8: OskQuestSpellFx (quest.h): what the spells that packages and scripts cast do to their targets */
-static void *build_spell_index(const u8 *mgef, const u8 *spel, const u8 *shou) {
+static void *build_spell_index(const u8 *mgef, const u8 *spel, const u8 *shou, const u8 *ench) {
     if (!mgef || !spel) return NULL;
     const OskRecTableHeader *hs = (const OskRecTableHeader *)spel, *hh = (const OskRecTableHeader *)shou, *hm = (const OskRecTableHeader *)mgef;
     const u32 *ks = (const u32 *)(spel + hs->keys_offset), *km = (const u32 *)(mgef + hm->keys_offset);
     const u32 nsh = hh ? hh->count : 0;
+    const OskRecTableHeader *he = (const OskRecTableHeader *)ench; /* staffs: what their enchantment does */
+    const u32 nen = he ? he->count : 0;
     OskQuestSpellRow *rows = NULL;
     u32 *fx = NULL, *wards = NULL, nr = 0, nf = 0, nw = 0;
     for (int pass = 0; pass < 2; pass++) { /* count, then fill */
@@ -127,25 +129,38 @@ static void *build_spell_index(const u8 *mgef, const u8 *spel, const u8 *shou) {
             if (pass) wards[nw] = km[i];
             nw++;
         }
-        for (u32 i = 0; i < hs->count + nsh; i++) {
+        for (u32 i = 0; i < hs->count + nsh + nen; i++) {
             u32 form, sp;
+            const void *tab = spel;
+            OskRecList efl = {0, 0};
+            u8 stype = 0, sdel = 0;
             if (i < hs->count) form = sp = ks[i];
-            else {
+            else if (i >= hs->count + nsh) {
+                const u32 k = i - hs->count - nsh;
+                const OskRecEnch *en = (const OskRecEnch *)(ench + he->rows_offset + (size_t)k * he->row_size);
+                if (en->type != 12 || !en->effects.count) continue;
+                form = ((const u32 *)(ench + he->keys_offset))[k];
+                tab = ench, efl = en->effects, stype = OSK_SPEL_SPELL, sdel = en->delivery;
+                sp = 0;
+            } else {
                 form = ((const u32 *)(shou + hh->keys_offset))[i - hs->count];
                 sp = ((const OskRecShou *)(shou + hh->rows_offset + (size_t)(i - hs->count) * hh->row_size))->spells[0];
             }
-            const OskRecSpel *s = (const OskRecSpel *)trow(spel, sp);
-            if (!s || s->type == OSK_SPEL_ABILITY || s->type == OSK_SPEL_DISEASE || s->type == OSK_SPEL_ADDICTION || !s->effects.count) continue;
-            const u32 *ef = osk_rec_list(spel, s->effects, 4);
-            u32 flags = s->type == OSK_SPEL_VOICE ? OSK_QSPELL_SHOUT : 0u;
-            if (pass) rows[nr].form = form, rows[nr].first = (u16)nf, rows[nr].type = s->type, rows[nr].delivery = s->delivery;
-            for (u32 e = 0; e < s->effects.count; e++) {
+            if (tab == spel) {
+                const OskRecSpel *s = (const OskRecSpel *)trow(spel, sp);
+                if (!s || s->type == OSK_SPEL_ABILITY || s->type == OSK_SPEL_DISEASE || s->type == OSK_SPEL_ADDICTION || !s->effects.count) continue;
+                efl = s->effects, stype = s->type, sdel = s->delivery;
+            }
+            const u32 *ef = osk_rec_list(tab, efl, 4);
+            u32 flags = stype == OSK_SPEL_VOICE ? OSK_QSPELL_SHOUT : 0u;
+            if (pass) rows[nr].form = form, rows[nr].first = (u16)nf, rows[nr].type = stype, rows[nr].delivery = sdel;
+            for (u32 e = 0; e < efl.count; e++) {
                 const OskRecMgef *m = (const OskRecMgef *)trow(mgef, ef[4 * e]);
                 if (m && !(m->flags & OSK_MGEF_F_NO_HIT_EVENT)) flags |= OSK_QSPELL_HITS;
                 if (pass) fx[nf] = ef[4 * e];
                 nf++;
             }
-            if (pass) rows[nr].n = (u16)s->effects.count, rows[nr].flags = (u8)flags;
+            if (pass) rows[nr].n = (u16)efl.count, rows[nr].flags = (u8)flags;
             nr++;
         }
     }
@@ -214,7 +229,9 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
         }
     }
     *kw_out = *summ_out = NULL;
-    *sfx_out = build_spell_index(mgef, spel, shou);
+    u8 *ench = read_temp(OSK_FOURCC('E', 'N', 'C', 'H')); /* T-QUEST8 */
+    *sfx_out = build_spell_index(mgef, spel, shou, ench);
+    free(ench);
     if (rows && kws && nrows) {
         qsort(rows, nrows, sizeof *rows, u32_cmp); /* by form (first member) */
         size_t bytes = sizeof(OskQuestFormKw) + nrows * sizeof(FkwRow) + nkw * 4u;
@@ -439,6 +456,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.pkai = ai_table(OSK_FOURCC('P', 'K', 'A', 'I'));
         qc.tables.aicn = ai_table(OSK_FOURCC('A', 'I', 'C', 'N'));
         qc.tables.furn = ai_table(OSK_FOURCC('F', 'U', 'R', 'N')); /* T-QUEST8: optional */
+        qc.tables.actv = ai_table(OSK_FOURCC('A', 'C', 'T', 'V')); /* T-QUEST8: optional */
         qc.tables.aist = ai_table(OSK_FOURCC('A', 'I', 'S', 'T')); /* T-QUEST8: optional */
         qc.tables.qapk = ai_table(OSK_FOURCC('Q', 'A', 'P', 'K'));
         qc.tables.scap = ai_table(OSK_FOURCC('S', 'C', 'A', 'P'));

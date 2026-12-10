@@ -23,6 +23,8 @@
 #include <string>
 #include <unistd.h>
 
+#include "strings_table.h"
+
 using namespace osk;
 
 static const void *table(const ai::Result &r, u32 fourcc) {
@@ -99,6 +101,7 @@ int main(int argc, char **argv) {
     if (data_dir.empty() || out.empty()) { std::fprintf(stderr, "--data and --out required\n"); return 2; }
     auto t0 = std::chrono::steady_clock::now();
     esm::LoadOrder lo;
+    esm::StringTables st;  // T-QUEST8: names of activators
     std::string err;
     size_t p = 0;
     while (p <= plugins_arg.size()) {
@@ -108,7 +111,9 @@ int main(int argc, char **argv) {
         p = c + 1;
         if (name.empty()) continue;
         if (!lo.add_file(data_dir + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        st.load_for_plugin(data_dir + "/Strings", name, "English");
     }
+    lo.set_strings(&st);
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     ai::Result res;
     if (!ai::convert_ai(lo, res, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }

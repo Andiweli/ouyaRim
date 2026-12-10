@@ -93,7 +93,12 @@ static const OskRecNpc *npc_of(const OskQuestSys *qs, u32 ref) {
  * (levelled actors such as guards, LVLN traits templates), else the base NPC_ with its TPLT "use traits" chain. */
 u32 osk_quest_voice_type(const OskQuestSys *qs, u32 ref) {
     const OskRecNpc *n = osk_q_traits_npc(qs, ref);
-    return n ? n->voice : 0;
+    if (n) return n->voice;
+    const OskRecActv *a = osk_q_actv(qs, ref); /* T-QUEST8: a talking activator's own voice */
+    return a ? a->voice : 0;
+}
+const char *osk_q_aist(const OskQuestSys *qs, u32 off) {
+    return off && qs->t.aist && off < hdr(qs->t.aist)->count ? (const char *)qs->t.aist + hdr(qs->t.aist)->rows_offset + off : "";
 }
 
 const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
@@ -103,6 +108,8 @@ const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
         if (!n->template_form || !qs->t.npc) break;
         n = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
     }
+    const OskRecActv *a = n ? NULL : osk_q_actv(qs, ref); /* T-QUEST8 */
+    if (a && a->name) return osk_q_aist(qs, a->name);
     return "";
 }
 
