@@ -387,7 +387,7 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
     memcpy(r->rot, match_rot ? rot : old_rot, 12);
     r->world = w;
     r->cell = cl;
-    r->flags += 1u << RS_PLACE_SHIFT;
+    r->flags = RS_PLACE_NEXT(r->flags);
 }
 static int r_move_to(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -443,7 +443,7 @@ static int r_set_position(OskScriptCall *c, void *u) {
     if (!(r->flags & RS_MOVED)) osk_q_ref_loc(qs, f, r->pos, r->rot, &r->world, &r->cell);
     r->flags |= RS_MOVED;
     for (int i = 0; i < 3; i++) r->pos[i] = af(c, (u32)i, 0);
-    r->flags += 1u << RS_PLACE_SHIFT;
+    r->flags = RS_PLACE_NEXT(r->flags);
     return done(c);
 }
 static int r_set_angle(OskScriptCall *c, void *u) {

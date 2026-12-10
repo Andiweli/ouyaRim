@@ -518,7 +518,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         else {
             const RefState *r = osk_q_ref(qs, a->ref, 0);
             a->here = 1;
-            a->here_place = r ? (u8)(r->flags >> RS_PLACE_SHIFT) : 0;
+            a->here_place = r ? (u8)RS_PLACE(r->flags) : 0;
         }
         a->radius = rad > 128.f ? rad : 128.f;
         break;
@@ -564,7 +564,7 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
     if (!w) return -1;
     { /* a script put it somewhere: until it stands there */
         const RefState *r = osk_q_ref(qs, a->ref, 0);
-        const u8 place = r ? (u8)(r->flags >> RS_PLACE_SHIFT) : 0;
+        const u8 place = r ? (u8)RS_PLACE(r->flags) : 0;
         if (place != a->place) {
             a->place_t += dt;
             if (dist2d(at, cur->pos) > 64.f && a->place_t < 1.f) return 0;
@@ -1733,8 +1733,9 @@ static int veh_loc(OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading, u32 *worl
  * the horse's heading changed (up to 315 units / frame) and took the height of a path sample (up to 65 units / frame). */
 #define CART_WHEELBASE 220.f /* prisonercarriage01.nif: axles at y 0 and y -220 */
 #define CART_TRACK 140.f     /* wheels at x -70 / +70 */
-#define CART_W_Z 9.f         /* spring stiffness (rad/s): height, pitch / roll, yaw */
-#define CART_W_TILT 7.f
+#define CART_OVERHANG 70.f
+#define CART_W_Z 6.f         /* spring stiffness (rad/s): height, pitch / roll, yaw */
+#define CART_W_TILT 3.5f
 #define CART_W_YAW 5.f
 static void cart_reset_trail(OskQuestSys *qs, u32 i, const f32 hp[3], const f32 cp[3]) {
     /* seed: the straight line from behind the cart to the horse (the cart stands on it at tether time) */
@@ -1898,17 +1899,23 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
     /* wheel contacts: path height when nothing better is known; ground probes (terrain / static collision) under the
      * four wheels when the game provides them */
     f32 sy = sinf(yaw_t), cy = cosf(yaw_t), rx = cy * CART_TRACK * 0.5f, ry = -sy * CART_TRACK * 0.5f;
-    int ok[4];
-    const f32 hint_f = fa[2], hint_r = ra[2];
-    f32 zfl = ground_at(qs, fa[0] - rx, fa[1] - ry, hint_f, hw, hc, &ok[0]);
-    f32 zfr = ground_at(qs, fa[0] + rx, fa[1] + ry, hint_f, hw, hc, &ok[1]);
-    f32 zrl = ground_at(qs, ra[0] - rx, ra[1] - ry, hint_r, hw, hc, &ok[2]);
-    f32 zrr = ground_at(qs, ra[0] + rx, ra[1] + ry, hint_r, hw, hc, &ok[3]);
-    if (!(ok[0] && ok[1])) zfl = zfr = fa[2];
-    if (!(ok[2] && ok[3])) zrl = zrr = ra[2];
-    f32 zf = 0.5f * (zfl + zfr), zr = 0.5f * (zrl + zrr);
-    f32 pitch_t = atan2f(zf - zr, CART_WHEELBASE);                    /* nose up = positive */
-    f32 roll_t = atan2f(0.5f * ((zfr + zrr) - (zfl + zrl)), CART_TRACK); /* right side up = positive */
+    /* three rows of two (before the front axle, between, behind the rear one): the cart rides the lie of the road, not
+     * every stone under a wheel (the passengers' view rides with it) */
+    static const f32 k_row[3] = {-CART_OVERHANG, CART_WHEELBASE * 0.5f, CART_WHEELBASE + CART_OVERHANG};
+    f32 zl[3], zr3[3];
+    for (int k = 0; k < 3; k++) {
+        int okl, okr;
+        f32 c[3];
+        trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow + k_row[k], c);
+        zl[k] = ground_at(qs, c[0] - rx, c[1] - ry, c[2], hw, hc, &okl);
+        zr3[k] = ground_at(qs, c[0] + rx, c[1] + ry, c[2], hw, hc, &okr);
+        if (!(okl && okr)) zl[k] = zr3[k] = okl ? zl[k] : okr ? zr3[k] : c[2];
+    }
+    const f32 slope = 0.5f * ((zl[0] + zr3[0]) - (zl[2] + zr3[2])) / (CART_WHEELBASE + 2.f * CART_OVERHANG);
+    const f32 mid = 0.125f * (zl[0] + zr3[0] + zl[2] + zr3[2]) + 0.25f * (zl[1] + zr3[1]);
+    const f32 zf = mid + slope * CART_WHEELBASE * 0.5f;
+    const f32 pitch_t = atanf(slope);                                                             /* nose up = positive */
+    const f32 roll_t = atan2f((zr3[0] + zr3[1] + zr3[2] - zl[0] - zl[1] - zl[2]) / 3.f, CART_TRACK); /* right side up = positive */
     if (!qs->tethers[i].settled) {
         pos[2] = zf, rot[2] = yaw_t, qs->tethers[i].zv = 0.f;
         qs->tethers[i].rv[0] = qs->tethers[i].rv[1] = qs->tethers[i].rv[2] = 0.f;
@@ -2288,7 +2295,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             if (a->here) {
                 const RefState *r = osk_q_ref(qs, a->ref, 0);
                 Spot at;
-                const u8 place = r ? (u8)(r->flags >> RS_PLACE_SHIFT) : 0;
+                const u8 place = r ? (u8)RS_PLACE(r->flags) : 0;
                 if (place != a->here_place && ref_spot(qs, a->ref, &at)) {
                     memcpy(a->goal, at.pos, 12);
                     a->goal_world = at.world;

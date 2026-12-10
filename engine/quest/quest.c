@@ -495,7 +495,7 @@ int osk_quest_ref_resolved_state(const OskQuestSys *qs, u32 ref) { return ref_en
 
 u32 osk_quest_ref_place_count(const OskQuestSys *qs, u32 ref) {
     const RefState *r = qs && ref ? osk_q_ref((OskQuestSys *)qs, ref, 0) : NULL;
-    return r ? r->flags >> RS_PLACE_SHIFT : 0;
+    return r ? RS_PLACE(r->flags) : 0;
 }
 int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
     const RefState *r = ref == OSK_PLAYER_REF ? NULL : osk_q_ref((OskQuestSys *)qs, ref, 0);

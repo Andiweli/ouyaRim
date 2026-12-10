@@ -43,7 +43,10 @@ typedef struct RefState {
     f32 rot[3];
     s32 lock_level;
 } RefState;
-#define RS_PLACE_SHIFT 24 /* flags: the top byte counts the times a script put the ref somewhere (MoveTo, SetPosition) */
+/* flags, bits 24..30: the times (mod 128) a script put the ref somewhere (MoveTo, SetPosition) */
+#define RS_PLACE_SHIFT 24
+#define RS_PLACE(f) (((f) >> RS_PLACE_SHIFT) & 0x7Fu)
+#define RS_PLACE_NEXT(f) (((f) & ~(0x7Fu << RS_PLACE_SHIFT)) | (((f) + (1u << RS_PLACE_SHIFT)) & (0x7Fu << RS_PLACE_SHIFT)))
 
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
 enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
