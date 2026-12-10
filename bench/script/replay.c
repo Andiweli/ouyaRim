@@ -279,6 +279,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
 
 static int g_bot_on, g_walk_all; /* --bot, --walk-speakers */
 static int bot_gate(OskQuestSys *qs, u32 quest, u32 actor);
+static int bot_cut_off(OskQuestSys *qs, u32 actor);
 static int bot_approach(OskQuestSys *qs, u32 actor); /* T-QUEST4: walk to a far speaker before talking (bot runs) */
 /* T-QUEST8: what the player would find to say to `actor`: 2 = a choice on the way to a target topic, 1 = an unseen topic of
  * the quest, 0 = nothing (no conversation is opened: the greeting alone can set a stage) */
@@ -343,6 +344,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
                 if (want && bot_approach(qs, actor)) return 2;
             } else if (has_target && i < q->aliases.count && bot_approach(qs, actor)) return 2; /* the quest's own people */
         }
+        if (g_walk_all && bot_cut_off(qs, actor)) continue; /* T-QUEST8: no way leads there (yet): the inside of the Star, DA01 */
         if (!osk_dialogue_begin(actor)) continue;
         g_talk_actor = actor;
         u32 greet = osk_dialogue_view()->info;
@@ -518,6 +520,10 @@ static u32 replay_location(const f32 pos[3], u32 world, u32 cell) {
     return loc;
 }
 static u32 replay_ref_location(void *user, const f32 pos[3], u32 world, u32 cell) { (void)user; return replay_location(pos, world, cell); }
+static s32 replay_level(void *user, u32 actor) {
+    (void)user;
+    return actor == OSK_PLAYER_REF ? atoi(getenv("OSK_REPLAY_LEVEL")) : -1;
+}
 static void replay_world_fns(OskQuestSys *qs) {
     OskQuestWorldFns wf;
     memset(&wf, 0, sizeof wf);
@@ -525,6 +531,11 @@ static void replay_world_fns(OskQuestSys *qs) {
     wf.path = replay_path;
     wf.location = replay_ref_location;
     osk_quest_sys_set_world_fns(qs, &wf);
+    if (getenv("OSK_REPLAY_LEVEL")) { /* T-QUEST8: the player's level (the Daedric quests ask for 10..30); 1 without it */
+        static OskQuestAvFns av;
+        av.level = replay_level;
+        osk_quest_sys_set_av_fns(qs, &av);
+    }
 }
 
 
@@ -649,6 +660,22 @@ static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info
                          (unsigned)memo[0], osk_quest_ref_name(qs, memo[0]));
 }
 static int bot_same(u32 w1, u32 c1, u32 w2, u32 c2) { return c1 ? c1 == c2 : (!c2 && w1 == w2); }
+static int bot_cut_off(OskQuestSys *qs, u32 actor) {
+    f32 p[3], tp[3], dp[3];
+    u32 w = 0, c = 0, dw = 0, dc = 0;
+    if (!g_bot_on || !osk_quest_ref_position(qs, actor, p, &w, &c) || bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) return 0;
+    f32 at[3];
+    u32 aw = g_bot.world, ac = g_bot.cell;
+    memcpy(at, g_bot.pos, 12);
+    for (int hop = 0; hop < 8; hop++) {
+        if (bot_same(aw, ac, c ? 0 : w, c)) return 0;
+        if (!osk_quest_door_route(qs, aw, ac, at, c ? 0 : w, c, tp, dp, &dw, &dc)) return 1;
+        memcpy(at, dp, 12);
+        aw = dc ? 0 : dw;
+        ac = dc;
+    }
+    return 1;
+}
 static int bot_approach(OskQuestSys *qs, u32 actor) {
     if (!g_bot_on || g_bot.approach) return 0;
     for (u32 i = 0; i < g_bot.napp; i++) if (g_bot.app_done[i] == actor) return 0;
@@ -1178,6 +1205,44 @@ static void bot_shop(OskQuestSys *qs, u32 ref) {
             }
         }
     }
+}
+/* T-QUEST8: a line of the next stages asks for ordinary things ("bring me a Daedra heart and troll fat", DA06): what any
+ * player can buy or gather (ingredients, misc, potions, soul gems that no script moves); the line's own quest conditions hold */
+static int bot_fetch(OskQuestSys *qs, u32 q, s32 st) {
+    const int qi = osk_q_index(qs, q);
+    int got = 0;
+    u32 ahead = 0;
+    if (qi < 0) return 0;
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
+    for (u32 k = 0; k < qs->qrows[qi].stages.count && ahead < 2; k++) {
+        const OskStageSetter *set[32];
+        if ((s32)sg[k].index <= st || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        ahead++;
+        const u32 ns = osk_setters_find(q, sg[k].index, set, 32);
+        for (u32 j = 0; j < ns && j < 32; j++) {
+            const OskRecInfo *in = set[j]->form_kind == OSK_SCR_BK_INFO && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form) : NULL;
+            int ok = in != NULL;
+            OskCondCtx ctx = {q, 0, OSK_PLAYER_REF, NULL, 0, 1};
+            for (u32 c = 0; ok && c < in->cond.count; c++) { /* stage / quest conditions first */
+                const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+                OskRecCondRef one = {in->cond.first + c, 1};
+                if (cd && (cd->func == 58 || cd->func == 59 || cd->func == 56) && !osk_quest_cond_eval(qs, one, &ctx)) ok = 0;
+            }
+            for (u32 c = 0; ok && c < in->cond.count; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+                if (!cd || cd->func != 47 || !(cd->run_on == 1 || cd->run_on == 2) || (cd->op != OSK_COND_EQ && cd->op != 2 && cd->op != 3)) continue;
+                const u32 it = cd->param1, t = osk_q_fdir(qs, it);
+                const s32 need = (s32)cd->value.f + (cd->op == 2), have = osk_q_item_count(qs, OSK_PLAYER_REF, it);
+                if (it == 0xF || need <= 0 || have >= need || need > 20 || (t != OSK_FOURCC('I', 'N', 'G', 'R') && t != OSK_FOURCC('A', 'L', 'C', 'H') &&
+                    t != OSK_FOURCC('M', 'I', 'S', 'C') && t != OSK_FOURCC('S', 'L', 'G', 'M')) || osk_script_bindings_find(qs->bind, it)) continue;
+                osk_q_item_add(qs, OSK_PLAYER_REF, it, need - have);
+                osk_quest_item_taken(qs, 0, it, (u32)(need - have), 0, 0);
+                OSK_LOGI("replay bot: gathers %d x %08x, which INFO %08x asks for", (int)(need - have), (unsigned)it, (unsigned)set[j]->form);
+                got = 1;
+            }
+        }
+    }
+    return got;
 }
 static void bot_ward(OskQuestSys *qs, u32 quest, f32 dt) {
     static f32 cool;
@@ -2812,6 +2877,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             res->interacts++;
             still = 0;
             walk_frames = 0;
+        } else if (still >= rc->stall_frames && rc->bot && have_setters && !osk_dialogue_active() && bot_fetch(qs, wq, wst)) {
+            still = 0;
         } else if (still >= rc->stall_frames && rc->bot && !osk_dialogue_active() && bot_shout(qs)) {
             /* T-QUEST5: use the shouts the player knows on the actors around (the Greybeards' trials, Paarthurnax) */
             still = 0;

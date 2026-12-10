@@ -310,6 +310,12 @@ static int f_has_keyword(OskScriptCall *c, void *u) {
         if (base) form_keywords(qs, base, &k, &n);
     }
     for (u32 i = 0; i < n; i++) if (k[i] == kw) return ret_b(c, 1);
+    if (qs->t.rakw && osk_q_race_has_keyword(qs, f, kw)) return ret_b(c, 1); /* T-QUEST8: Race.HasKeyword */
+    if (qs->t.npc) { /* ... and the race's keywords of an actor */
+        const OskRecNpc *np = (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f));
+        if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
+        if (np && osk_q_npc_has_keyword(qs, np, kw)) return ret_b(c, 1);
+    }
     return ret_b(c, 0);
 }
 
@@ -702,15 +708,54 @@ static int a_damage_av(OskScriptCall *c, void *u) {
 }
 static int a_get_level(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    u32 a = sref(qs, c);
+    return ret_i(c, osk_q_actor_level(qs, sref(qs, c)));
+}
+s32 osk_q_actor_level(OskQuestSys *qs, u32 a) {
     s32 l = qs->avf.level ? qs->avf.level(qs->avf.user, a) : -1;
     if (l < 0) {
         u32 b = osk_q_ref_base(qs, a);
         const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
         l = n && n->level > 0 && !(n->acbs_flags & 0x80u) ? n->level : 1;
     }
-    return ret_i(c, l);
+    return l;
 }
+/* T-QUEST8: bribes, threats (FavorDialogueScript, every "(Bribe)" / "(Intimidate)" line). The game's price comes from settings
+ * we do not read: 50 gold and 10 a level of the actor. */
+s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor) {
+    const s32 l = osk_q_actor_level((OskQuestSys *)qs, actor);
+    return 50 + 10 * (l > 50 ? 50 : l);
+}
+static int a_bribe_amount(OskScriptCall *c, void *u) { return ret_i(c, osk_q_bribe_amount(QS(u), sref(QS(u), c))); }
+static int a_speech_set(OskScriptCall *c, void *u, u32 bit) {
+    u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 0, 1);
+    if (v) *v = ab(c, 0, 1) ? *v | bit : *v & ~bit;
+    return done(c);
+}
+static int a_speech_is(OskScriptCall *c, void *u, u32 bit) {
+    const u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 0, 0);
+    return ret_b(c, v && (*v & bit));
+}
+static int a_set_bribed(OskScriptCall *c, void *u) { return a_speech_set(c, u, 1); }
+static int a_is_bribed(OskScriptCall *c, void *u) { return a_speech_is(c, u, 1); }
+static int a_set_intimidated(OskScriptCall *c, void *u) { return a_speech_set(c, u, 2); }
+static int a_is_intimidated(OskScriptCall *c, void *u) { return a_speech_is(c, u, 2); }
+/* T-QUEST8: perks by script (no perk tree yet: what AddPerk gave) */
+int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk) {
+    const u32 *v = actor && perk ? osk_q_kv(qs, KV_PERK, actor, perk, 0) : NULL;
+    if (v) return *v != 0;
+    const OskRecNpc *n = qs->t.npc && actor != OSK_PLAYER_REF ? (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, actor)) : NULL;
+    const u32 *p = n ? osk_rec_list(qs->t.npc, n->perks, 2) : NULL;
+    for (u32 i = 0; n && i < n->perks.count; i++) if (p[2 * i] == perk) return 1;
+    return 0;
+}
+static int a_perk(OskScriptCall *c, void *u, u32 on) {
+    u32 *v = aform(c, 0) ? osk_q_kv(QS(u), KV_PERK, sref(QS(u), c), aform(c, 0), 1) : NULL;
+    if (v) *v = on;
+    return done(c);
+}
+static int a_add_perk(OskScriptCall *c, void *u) { return a_perk(c, u, 1); }
+static int a_remove_perk(OskScriptCall *c, void *u) { return a_perk(c, u, 0); }
+static int a_has_perk(OskScriptCall *c, void *u) { return ret_b(c, osk_q_has_perk(QS(u), sref(QS(u), c), aform(c, 0))); }
 /* Game.AdvanceSkill(asSkill, afMagnitude) / IncrementSkill(asSkill) / IncrementSkillBy(asSkill, aiCount): player only */
 static int g_advance_skill(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -1335,6 +1380,9 @@ static const NativeDef kNatives[] = {
     {"Quest", "ModObjectiveGlobal", q_mod_objective_global},
     /* T-QUEST5 */
     {"Game", "TeachWord", g_teach_word}, {"Game", "UnlockWord", g_unlock_word}, {"Game", "IsWordUnlocked", g_is_word_unlocked},
+    {"Actor", "GetBribeAmount", a_bribe_amount}, {"Actor", "SetBribed", a_set_bribed}, {"Actor", "IsBribed", a_is_bribed},
+    {"Actor", "SetIntimidated", a_set_intimidated}, {"Actor", "IsIntimidated", a_is_intimidated},
+    {"Actor", "AddPerk", a_add_perk}, {"Actor", "RemovePerk", a_remove_perk}, {"Actor", "HasPerk", a_has_perk},
     {"Actor", "AddSpell", a_add_spell}, {"Actor", "RemoveSpell", a_remove_spell}, {"Actor", "HasSpell", a_has_spell},
     {"Actor", "HasMagicEffect", a_has_mgef}, {"Actor", "HasMagicEffectWithKeyword", a_has_mgef_kw},
     {"Actor", "AddShout", a_add_spell}, {"Actor", "RemoveShout", a_remove_spell}, {"Actor", "EquipShout", a_equip_shout},

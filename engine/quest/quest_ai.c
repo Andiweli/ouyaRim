@@ -1280,8 +1280,21 @@ static int trig_in_find(const OskQuestSys *qs, u32 trig, u32 ref) {
 static void trig_event(OskQuestSys *qs, u32 trig, u32 who, u32 name) {
     if (name == OSK_SCR_NONE) return;
     OskScriptValue arg = osk_script_obj(who, 0);
-    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, trig, 0);
-    osk_script_send_event(qs->vm, osk_script_obj(trig, 0), name, &arg, 1);
+    /* T-QUEST8: the scripts on quest aliases the volume fills as well (DA02's shrine, DA09's statue, DA11's shrine room) */
+    osk_q_ref_event(qs, trig, name, &arg, 1);
+}
+/* a script of the volume, or of a running quest's alias it fills, has OnTrigger */
+static int trig_wants_inside(OskQuestSys *qs, u32 trig) {
+    if (osk_script_handles(qs->vm, osk_script_obj(trig, 0), qs->n_ontrigger)) return 1;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == trig &&
+                osk_script_handles(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_ontrigger)) return 1;
+    }
+    return 0;
 }
 static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, u32 row) {
     u32 form;
@@ -1293,9 +1306,11 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, u32 row) {
         qs->trig_in[qs->ntrig_in].trig = form;
         qs->trig_in[qs->ntrig_in].ref = ref;
         qs->trig_in[qs->ntrig_in].tick = 0;
-        qs->ntrig_in++;
+        qs->trig_in[qs->ntrig_in].inside = 0;
+        const u32 at = qs->ntrig_in++;
         qs->ai_st.trig_enter++;
         trig_event(qs, form, ref, qs->n_ontriggerenter);
+        qs->trig_in[at].inside = (u16)trig_wants_inside(qs, form);
     }
 }
 static void trig_check_ref(OskQuestSys *qs, u32 ref) {
@@ -1318,9 +1333,9 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
         const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
         if (t && same_space(t->world, t->cell, s.world, s.cell) && trig_inside(t, s.pos) && !trig_disabled(qs, qs->trig_in[i].trig, t)) {
             /* T-QUEST8: OnTrigger while inside (the game: about every frame; here twice a second), to the few scripts that want it */
-            if (++qs->trig_in[i].tick * TRIG_PERIOD >= 0.5f) {
+            if ((f32)++qs->trig_in[i].tick * TRIG_PERIOD >= 0.5f) {
                 qs->trig_in[i].tick = 0;
-                if (osk_script_handles(qs->vm, osk_script_obj(qs->trig_in[i].trig, 0), qs->n_ontrigger)) trig_event(qs, qs->trig_in[i].trig, ref, qs->n_ontrigger);
+                if (qs->trig_in[i].inside) trig_event(qs, qs->trig_in[i].trig, ref, qs->n_ontrigger);
             }
             i++;
             continue;
@@ -3021,6 +3036,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->furn && !tab_ok(t->furn, OSK_FOURCC('F', 'U', 'R', 'N'), 4)) t->furn = NULL;
     if (t->actv && !tab_ok(t->actv, OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv))) t->actv = NULL;
     if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
+    if (t->rakw && !tab_ok(t->rakw, OSK_FOURCC('R', 'A', 'K', 'W'), sizeof(OskRecList))) t->rakw = NULL;
     if (t->qafi && !tab_ok(t->qafi, OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList))) t->qafi = NULL;
     if (t->dest && !tab_ok(t->dest, OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest))) t->dest = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;

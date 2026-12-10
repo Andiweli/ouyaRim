@@ -228,6 +228,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     // ---- pass 1: records ----
     std::unordered_map<u32, Pack> packs;
     struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; u32 race = 0; };
+    std::unordered_set<u32> alias_refs;  // T-QUEST8: ALFR of every quest alias
+    std::unordered_map<u32, std::vector<u32>> race_kw;  // T-QUEST8 (the last plugin's RACE wins)
     std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
@@ -247,6 +249,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     };
     TableBuilder qapk(OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList));
     TableBuilder qafc(OSK_FOURCC('Q', 'A', 'F', 'C'), sizeof(OskRecList));
+    TableBuilder rakw(OSK_FOURCC('R', 'A', 'K', 'W'), sizeof(OskRecList));  // T-QUEST8: the keywords of a race
     TableBuilder qafi(OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList));  // T-QUEST8
     int alias_fc = 0, alias_fi = 0;
     TableBuilder scap(OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList));
@@ -402,6 +405,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             packs[r.form_id] = std::move(p);
         } else if (t == tag("RACE")) {
             if (d.zstring(tag("EDID")).find("Horse") != std::string::npos) horse_races.insert(r.form_id);
+            std::vector<u32> kw;
+            if (const Subrecord *s = d.find(tag("KWDA")))
+                for (u32 i = 0; i + 4 <= s->size; i += 4) kw.push_back(ref(r, rd32(s->data + i)));
+            if (!kw.empty()) race_kw[r.form_id] = std::move(kw);
         } else if (t == tag("NPC_")) {
             Npc n;
             if (const Subrecord *s = d.find(tag("RNAM")); s && s->size >= 4) n.race = ref(r, rd32(s->data));
@@ -422,6 +429,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             for (const auto &s : d.subs()) {
                 if ((s.type == tag("ALST") || s.type == tag("ALLS")) && s.size >= 4) alias = (s32)rd32(s.data);
                 else if (s.type == tag("ALED")) alias = -1;
+                else if (s.type == tag("ALFR") && s.size >= 4) alias_refs.insert(ref(r, rd32(s.data)));
                 else if (s.type == tag("ALPC") && s.size >= 4 && alias >= 0) {
                     flat.push_back((u32)alias);
                     flat.push_back(ref(r, rd32(s.data)));
@@ -667,6 +675,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
 
     TableBuilder trig(OSK_FOURCC('T', 'R', 'I', 'G'), sizeof(OskRecTrig));
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
+    int trig_alias = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
     struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; };
     std::unordered_map<u32, DoorRaw> doors;
@@ -698,7 +707,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         }
         if (xprm && xprm->size >= 32) {
             bool rs = d.find(tag("VMAD")) != nullptr, bs = vmad_forms.count(base) != 0;
-            if (!rs && !bs) continue;
+            /* T-QUEST8: ... or the volume a quest alias names (its script sits on the alias: DA09's statue trigger) */
+            const bool as = !rs && !bs && alias_refs.count(r.form_id) != 0;
+            if (!rs && !bs && !as) continue;
+            trig_alias += as;
             OskRecTrig t{};
             t.base = base;
             t.world = world;
@@ -806,6 +818,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(actv.payload("quest_ai:ACTV"));
     R.payloads.push_back(dest.payload("quest_ai:DEST"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
+    for (const auto &rk : race_kw) rakw.add(rk.first, rakw.list(rk.second, 1));
+    R.payloads.push_back(rakw.payload("quest_ai:RAKW"));
     R.payloads.push_back(qafi.payload("quest_ai:QAFI"));
     R.payloads.push_back(idlc.payload("quest_ai:IDLC"));
     R.counts["PKAI"] = (int)pkai.rows.size();
@@ -818,6 +832,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["AREF"] = (int)aref.rows.size();
     R.counts["HRSE"] = (int)hrse.rows.size();
     R.counts["QAFC"] = (int)qafc.rows.size();
+    R.counts["RAKW"] = (int)rakw.rows.size();
     R.counts["QAFI"] = (int)qafi.rows.size();
     R.counts["IDLC"] = (int)idlc.rows.size();
     R.counts["DEST"] = (int)dest.rows.size();
@@ -825,6 +840,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     appendf(rep, "quest AI tables (T-QUEST, osk/records_ai.h)\n");
     appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);
     appendf(rep, "  QAFC %zu quests, %d alias factions (ALFC)\n", qafc.rows.size(), alias_fc);
+    appendf(rep, "  TRIG: %d of them only named by a quest alias\n", trig_alias);
+    appendf(rep, "  RAKW %zu races with keywords\n", rakw.rows.size());
     appendf(rep, "  QAFI %zu quests, %d aliases forced into another (ALFI)\n", qafi.rows.size(), alias_fi);
     appendf(rep, "  IDLC %zu idles with a clip key derived from the animation event name\n", idlc.rows.size());
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "

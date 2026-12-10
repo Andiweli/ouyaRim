@@ -88,6 +88,7 @@ typedef int (*OskScriptNativeFn)(OskScriptCall *call, void *user);
 typedef struct OskScriptStats {
     u64 instructions;        /* total executed */
     u64 native_calls, script_calls, events_dispatched, events_dropped;
+    u64 loop_yields;         /* T-QUEST8: busy loops put off to the next run (LOOP_CAP) */
     u32 errors;              /* runtime errors (None receiver, missing function, bad index...) */
     u32 unbound_native_calls;
     u32 stacks_live, stacks_waiting, stacks_peak;

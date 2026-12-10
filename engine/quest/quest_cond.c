@@ -169,8 +169,16 @@ int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form) {
 }
 static int is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
 
+int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw) {
+    const OskRecList *l = qs->t.rakw && race ? (const OskRecList *)osk_rec_find(qs->t.rakw, race) : NULL;
+    const u32 *k = l ? osk_rec_list(qs->t.rakw, *l, 1) : NULL;
+    for (u32 i = 0; k && i < l->count; i++) if (k[i] == kw) return 1;
+    return 0;
+}
 int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw) {
+    /* T-QUEST8: the race's keywords (ActorTypeNPC / Animal / Undead ...) count as the actor's */
     for (int d = 0; n && d < 8; d++) {
+        if (!(n->template_form && (n->template_flags & OSK_TPL_TRAITS)) && osk_q_race_has_keyword(qs, n->race, kw)) return 1;
         const u32 *k = osk_rec_list(qs->t.npc, n->keywords, 1);
         for (u32 i = 0; i < n->keywords.count; i++) if (k[i] == kw) return 1;
         if (!n->template_form) break;
@@ -402,6 +410,16 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         if (l >= 0) { *v = (f32)l; return 1; }
         const OskRecNpc *n = npc_of(qs, subj);
         *v = subj == OSK_PLAYER_REF ? 1.f : (n ? (f32)(n->level > 0 ? n->level : 1) : 1.f);
+        return 1;
+    }
+    case OSK_CF_HAS_PERK: *v = (f32)osk_q_has_perk(qs, subj, RP(p1)); return 1;
+    case OSK_CF_GET_BRIBE_SUCCESS: *v = (f32)(osk_q_item_count(qs, OSK_PLAYER_REF, 0xF) >= osk_q_bribe_amount(qs, subj)); return 1;
+    case OSK_CF_GET_INTIMIDATE_SUCCESS: {
+        /* the game weighs the player's speech and level against the actor's level and confidence; ours: a player of the
+         * actor's level, or a good speaker */
+        f32 sp = 15.f;
+        osk_quest_actor_value(qs, OSK_PLAYER_REF, 17, 0, &sp);
+        *v = (f32)(sp >= 50.f || osk_q_actor_level(qs, OSK_PLAYER_REF) >= osk_q_actor_level(qs, subj));
         return 1;
     }
     case OSK_CF_HAS_SPELL: { /* T-QUEST8: the spells scripts gave, the player's starting spells, an NPC's own list */

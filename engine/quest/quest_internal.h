@@ -55,7 +55,12 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_BASEFLAG /* T-QUEST7: (NPC_, 0) = OSK_Q_BF_* bits set by ActorBase.SetEssential / SetProtected / SetInvulnerable */,
        KV_BLEED /* T-QUEST7: (actor, 0) = fx_clock second its bleedout ends (osk_quest_actor_bleedout) */,
        KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */,
-       KV_SLEEP /* T-QUEST8: (i, 0) / (i, 1), i < OSK_Q_SLEEP_REG: script object registered for sleep (form / alias part) */ };
+       KV_SLEEP /* T-QUEST8: (i, 0) / (i, 1), i < OSK_Q_SLEEP_REG: script object registered for sleep (form / alias part) */,
+       KV_PERK /* T-QUEST8: (actor, PERK) = 1 added by Actor.AddPerk, 0 removed again */,
+       KV_SPEECH /* T-QUEST8: (actor, 0) = 1 bribed | 2 intimidated (Actor.SetBribed / SetIntimidated) */ };
+s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor); /* T-QUEST8: the gold a bribe of `actor` takes */
+s32 osk_q_actor_level(OskQuestSys *qs, u32 actor);
+int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
 #define OSK_Q_SLEEP_REG 16
 #define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
@@ -117,7 +122,7 @@ typedef struct AiActor {
     u32 wp_space;       /* goal world | cell the waypoints were planned in */
     u8 nwp, iwp, wp_none, pad_wp; /* points, next point, 1 = no path for this goal (walk straight) */
 } AiActor;
-typedef struct AiTrigIn { u32 trig, ref; u32 tick; } AiTrigIn; /* tick: checks since the last OnTrigger (T-QUEST8) */
+typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
 #define OSK_Q_LOAD_MAX 512
 typedef struct AiLoad {  /* scripted alias: its ref's load state and (T-QUEST7) location */
@@ -396,6 +401,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
 /* T-QSPIKE quest start jobs (quest.c) */
 int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* story manager start; 1 = starting */
 u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead); /* T-QUEST8: alive / dead actors of a location ref type */
+int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw);
 int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw); /* the NPC's own keywords and its race's */
 int osk_q_quest_ran(const OskQuestSys *qs, u32 quest); /* T-QUEST3: started at least once (QS_STARTED) */
 void osk_q_start_jobs_run(OskQuestSys *qs);            /* runs queued starts until start_left_us is used up */

@@ -12,6 +12,10 @@
 
 #define MAX_CALL_ARGS 64
 #define SLICE_INSTRUCTIONS 1024u
+/* T-QUEST8: a script that polls in a loop (while !x.Is3DLoaded() ...) took the whole frame budget: in the game every native
+ * call there waits for the next frame. A thread that jumped back this often in one run (one frame) goes on in the next. */
+#define LOOP_CAP 64u
+#define LOOP_LOG 8u
 
 typedef struct ClassRT {
     u32 name; /* 0 = empty slot */
@@ -46,6 +50,8 @@ enum { ST_FREE = 0, ST_READY, ST_WAIT_TIME, ST_WAIT_LATENT, ST_WAIT_CLASS /* T-P
 
 typedef struct Stack {
     u8 state;
+    u8 yielded;  /* T-QUEST8: done for this run (it looped LOOP_CAP times) */
+    u32 loops;   /* backward jumps in this run */
     u16 gen;
     u32 nframes;
     Frame *frames;
@@ -120,6 +126,8 @@ struct OskScriptVM {
     /* stacks */
     Stack *stacks;
     u32 rr;
+    u32 loop_cap;                /* backward jumps a thread may make in this run (0 = any) */
+    u32 loop_fn[LOOP_LOG], nloop_fn; /* functions logged for it */
     /* events */
     Event *events;
     u32 ev_head, ev_count;
@@ -921,6 +929,8 @@ static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
         Stack *st = &vm->stacks[i];
         if (st->state == ST_FREE) {
             st->state = ST_READY;
+            st->yielded = 0;
+            st->loops = 0;
             st->nframes = 0;
             st->gen = (u16)(st->gen + 1);
             if (!st->gen) st->gen = 1;
@@ -996,6 +1006,14 @@ static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, O
         return;                         \
     } while (0)
 
+static void loop_yield(OskScriptVM *vm, Stack *st, const Frame *fr) {
+    st->yielded = 1;
+    vm->st.loop_yields++;
+    for (u32 i = 0; i < vm->nloop_fn; i++) if (vm->loop_fn[i] == fr->fn->name) return;
+    if (vm->nloop_fn >= LOOP_LOG) return;
+    vm->loop_fn[vm->nloop_fn++] = fr->fn->name;
+    OSK_LOGI("script: %s.%s loops without waiting: %u turns a frame", osk_script_name_str(vm, fr->cls->name), osk_script_name_str(vm, fr->fn->name), LOOP_CAP);
+}
 static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
     OskScriptValue args[MAX_CALL_ARGS];
     while (*budget && st->state == ST_READY && st->nframes) {
@@ -1066,7 +1084,13 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
         case OSK_SCR_OP_CMP_LE: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) <= 0)); break;
         case OSK_SCR_OP_CMP_GT: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) > 0)); break;
         case OSK_SCR_OP_CMP_GE: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) >= 0)); break;
-        case OSK_SCR_OP_JMP: fr->pc = OSK_SCR_OPERAND_INDEX(a[0]); continue;
+        case OSK_SCR_OP_JMP: {
+            const u32 to = OSK_SCR_OPERAND_INDEX(a[0]);
+            const int back = to <= fr->pc;
+            fr->pc = to;
+            if (back && vm->loop_cap && ++st->loops >= vm->loop_cap) { loop_yield(vm, st, fr); return; }
+            continue;
+        }
         case OSK_SCR_OP_JMPT:
             if (truthy(vm, rd(vm, st, fr, a[0]))) { fr->pc = OSK_SCR_OPERAND_INDEX(a[1]); continue; }
             break;
@@ -1525,6 +1549,8 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
     if (vm->defer_count) process_deferred(vm);
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
         if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
+    vm->loop_cap = budget_us ? LOOP_CAP : 0; /* without a frame budget (tests, loading): to the end */
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) vm->stacks[i].yielded = 0, vm->stacks[i].loops = 0;
     u64 t0 = budget_us ? osk_time_us() : 0;
     u64 start_instr = vm->st.instructions;
     /* timers -> OnUpdate */
@@ -1567,7 +1593,7 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         for (u32 n = 0; n < vm->cfg.max_stacks && budget; n++) {
             u32 i = (vm->rr + n) % vm->cfg.max_stacks;
             Stack *st = &vm->stacks[i];
-            if (st->state != ST_READY) continue;
+            if (st->state != ST_READY || st->yielded) continue;
             u64 slice = budget < SLICE_INSTRUCTIONS ? budget : SLICE_INSTRUCTIONS;
             u64 left = slice;
             exec(vm, st, ((u32)st->gen << 16) | (i + 1), &left);

@@ -38,6 +38,7 @@ typedef struct OskQuestTables {
     const void *furn; /* T-QUEST8: furniture base forms (optional) */
     const void *actv; /* T-QUEST8: activatable base forms (OskRecActv; optional) */
     const void *dest; /* T-QUEST8: base forms that break (OskRecDest; optional) */
+    const void *rakw; /* T-QUEST8: keywords of a race (OskRecList of keyword forms; optional) */
     const void *qafi; /* T-QUEST8: aliases whose fill goes into another alias too (OskRecList of id pairs; optional) */
     const void *aist; /* T-QUEST8: strings of the package conditions (optional) */
     const void *idlc; /* T-INTROVIS: IDLE -> clip key (optional) */
