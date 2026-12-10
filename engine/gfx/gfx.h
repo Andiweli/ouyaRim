@@ -303,6 +303,10 @@ void osk_gfx_set_debug(u32 flags);
  * A/B 2026-12-08: -1.0 ms bridge/overlook vs 1.0, PSNR 42.8-52.8 dB; 3.0 rejected: 37.2 dB at the bridge);
  * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
 void osk_gfx_set_mesh_lod(f32 px);
+/* T-ACTORLOD: the same for skinned meshes whose levels come from actorlod.osk (osk/actorlod.h); no hysteresis. 0 (default)
+ * = full detail. Independent of the static threshold and of the governor's LOD multiplier (up to x5 in m3: too coarse for
+ * people near the camera); MESH_LOD_OFF turns both off. */
+void osk_gfx_set_actor_lod(f32 px);
 /* T-NEON2 (Plan #4, lodblk_opt.txt / OSK_LODBLK_OPT): separate per-mesh LOD threshold (px) for distant LOD blocks
  * (OskDrawItem.lod != 0; 0 = use mesh_lod_px, default OFF). */
 void osk_gfx_set_lodblk_lod(f32 px);

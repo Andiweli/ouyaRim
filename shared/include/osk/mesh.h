@@ -337,6 +337,9 @@ OSK_STATIC_ASSERT(sizeof(OskMeshCellRange) == 68, "OskMeshCellRange size");
  * Unsupported controlled variables (refraction strength, environment map scale) are dropped by the converter and
  * counted in its report. */
 #define OSK_MESH_F_MATANIM 0x0004u   /* OskMeshHeader.flags: reserved[1] = OskMatAnimTable offset */
+/* OskMeshHeader.flags, RUNTIME ONLY (T-ACTORLOD, never stored by a converter): reserved[1] = payload offset of the
+ * OskMeshLodTable of the attached osk/actorlod.h sidecar entry of a skinned mesh. */
+#define OSK_MESH_F_ACTORLOD 0x0100u
 #define OSK_MATANIM_MAGIC OSK_FOURCC('O', 'S', 'K', 'A')
 #define OSK_MATANIM_VERSION 1
 #define OSK_MATANIM_MAX_KEYS 32      /* keys per track (the converter resamples longer curves) */

@@ -76,7 +76,8 @@ static inline void osk_synth_header(OskMeshHeader *h, const OskSynthLayout *l, u
 }
 
 static inline u32 osk_synth_kind(const OskMeshHeader *h) {
-    return (h->flags & OSK_MESH_F_MATANIM) ? 0u : h->reserved[1]; /* v1.6: reserved[1] = material animation table */
+    /* reserved[1] = material animation table (v1.6) or the attached actor LOD table (T-ACTORLOD) */
+    return (h->flags & (OSK_MESH_F_MATANIM | OSK_MESH_F_ACTORLOD)) ? 0u : h->reserved[1];
 }
 
 static inline u16 osk_f32_to_f16(f32 f) {

@@ -183,6 +183,7 @@ static u16 s_state_or; /* GFX_ST_* ORed into every draw's state (the depth pre-p
      OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD)
 
 void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
+void osk_gfx_set_actor_lod(f32 px) { g_gfx.actor_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_lodblk_lod(f32 px) { g_gfx.lodblk_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
 void osk_gfx_set_light_sets(int on) { s_lset_on = on != 0; }
@@ -1296,7 +1297,7 @@ typedef struct PrepCtx {
     const OskDrawList *list;
     const OskFrameView *view;
     u32 n, npl, dbg_b, inst_max;
-    f32 proj_scale, lod_px, lodblk_lod_px, nm_px, spec_dist, z_range;
+    f32 proj_scale, lod_px, lodblk_lod_px, actor_lod_px, nm_px, spec_dist, z_range;
     int mesh_lod, pf, lodcpu, pl_framewide, rekey, legacy, at_bands, blk_cache;
     int actor_pl_cull, cpu_skin;
     const OskLightSets *ls; /* T-LIGHTSETS: this frame's lights, NULL = the frame-wide point lights */
@@ -1442,7 +1443,16 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             if (dx * dx + dy * dy + dz * dz > lim * lim) s_nospec[i] = 1;
         }
     }
-    int want_lod = c->mesh_lod && m->lod_levels && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
+    if (it->bones && m->lod_levels && c->actor_lod_px > 0.0f) {
+        /* T-ACTORLOD: actors' world matrices are new every frame, so no history (and nothing to write): safe on workers */
+        const u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, osk_meshlod_k(it->world, m->sphere, c->view->cam_pos, c->proj_scale),
+                                          c->actor_lod_px, ~0u);
+        if (lv) {
+            s_lod[i] = (u8)lv;
+            tris = lod_range_tris(c, m, it->submesh, lv);
+        }
+    }
+    int want_lod = c->mesh_lod && m->lod_levels && !it->bones && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
     f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
     if (want_lod && item_lod_px <= 0.0f) want_lod = 0;
     /* T-ALPHA: static normal-mapped draws (programs with a per-vertex lit twin) below nm_px projected radius */
@@ -1532,6 +1542,10 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     s_cskin_job_of[i] = 0;
     s_cskin_prog[i] = -1;
     s_pf[i] &= (u8)PF_WANT_LOD;
+    if (s_lod[i] && !s_tris[i] && it->bones) { /* T-ACTORLOD: a hidden or merged piece at this level */
+        s_pf[i] |= PF_DROP;
+        return 1;
+    }
     if (s_rpx[i] >= 0.0f && s_tris[i]) { /* T-SPIKE: drop / shrink */
         f32 sc = osk_gov_scale_pure(&s_gov, 1, s_rpx[i]);
         if (sc <= 0.0f) {
@@ -1547,8 +1561,9 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_OPAQUE << OSK_SORT_PASS_SHIFT);
     }
     int prog = -3; /* not looked up yet */
-    /* T-NEON: CPU-skin eligibility (non-MSN, non-PL skinned submesh -> static uDraw[8] program) */
-    if (c->cpu_skin && d && d->cpu_vb && d->vertex_count && d->program >= 0 && d->index_count && d->mat_ub &&
+    /* T-NEON: CPU-skin eligibility (non-MSN, non-PL skinned submesh -> static uDraw[8] program). Not at a T-ACTORLOD level:
+     * few triangles are left, a level has no vertex list of its own and its ranges may use other submeshes' vertices */
+    if (c->cpu_skin && !s_lod[i] && d && d->cpu_vb && d->vertex_count && d->program >= 0 && d->index_count && d->mat_ub &&
         s_tris[i] && it->pass != OSK_PASS_SKY && !(s_at_prepass && pass == OSK_PASS_ALPHA_TEST) &&
         !(c->dbg_b & OSK_GFX_DBG_VS_LEGACY)) {
         prog = item_prog_q(i, d, lazy);
@@ -1897,6 +1912,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
     pc.lodblk_lod_px = g_gfx.lodblk_lod_px > 0.0f ? osk_gov_lod_px(&s_gov, g_gfx.lodblk_lod_px) : 0.0f;
     if (pc.lodblk_lod_px > 0.0f && pc.lodblk_lod_px < pc.lod_px) pc.lodblk_lod_px = pc.lod_px;
+    pc.actor_lod_px = (g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF) ? 0.0f : g_gfx.actor_lod_px; /* T-ACTORLOD: without the governor's multiplier (x5 in m3), which would reach people close to the camera */
     pc.nm_px = s_nm_lod_px; /* T-ALPHA normal-map program LOD */
     pc.spec_dist = g_gfx.spec_dist; /* T-NEON2 (Plan #7): distance specular drop */
     pc.z_range = view->z_far > view->z_near ? view->z_far - view->z_near : 1.0f;
@@ -2360,7 +2376,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     lod_d.ib = m->lod_ib + rg->index_first;
                     lod_d.index_count = rg->index_count;
                     g_gfx_extra_building.mesh_lod_draws[lod - 1]++;
-                    g_gfx_extra_building.mesh_lod_tris_saved += (d->index_count - rg->index_count) / 3;
+                    g_gfx_extra_building.mesh_lod_tris_saved += (u32)(((s32)d->index_count - (s32)rg->index_count) / 3); /* < 0: merged pieces */
                     if (it->lod) { /* T-D1: distant LOD block at a per-mesh LOD level (meshes_lodblk.osk) */
                         g_gfx_extra_building.lodblk_lod_draws++;
                         g_gfx_extra_building.lodblk_tris_saved += (d->index_count - rg->index_count) / 3;

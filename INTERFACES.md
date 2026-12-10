@@ -1883,3 +1883,22 @@ named new field/flag rather than changing existing layouts.
   point-light twins read `uSnow` instead. A program without a twin (glow, blended, effect, foliage) draws without snow.
 - **Switches:** `snow.txt` "0" = off (pak folder, then ux0:data/opensk); HOST `OSK_SNOW`, `OSK_SNOW_PAK`; osk-view `--no-snow`; matrix `snow_off`.
 - Tests: `test_world_snow`.
+
+## Reduced-detail levels of skinned meshes (T-ACTORLOD, 2026-12-10; additive, default off)
+- **Contract `shared/include/osk/actorlod.h`** (OSAL v1, asset type 18, optional pak `actorlod.osk`): one entry per skinned mesh, key
+  `osk_actorlod_key(mesh key)`. An entry = `OskActorLodHeader` (48 B), `OskMeshLodTable`, `ranges[level][submesh]`, u16 indices into
+  the mesh's own vertices. Range `index_first` bit 31 (`OSK_ACTORLOD_BASE`) = in the mesh's own index array. An empty range draws
+  nothing (mouth interior, or a piece drawn by an earlier submesh with the same material and palette), so all submeshes of a mesh
+  must be drawn at the same level. Staleness is judged by mesh size + content fingerprint: a pak relayout does not stale it.
+- **Builder:** `osk-actorlod --out actorlod.osk [--error L1,L2] [--report csv] pak...` (skinned-mesh paks in mount order: actors,
+  actors_npc, actors_npc_fix, actors_chars4, player_skin; ~3 s). Rebuild it after any of them changes; stale entries are ignored.
+- **Residency:** `osk_res_set_actor_lod_pak(pak)` (NULL = off). A mesh with an entry gets a larger allocation and a second async read
+  behind the first; `osk_actorlod_attach` checks it, rebases its ranges and sets the runtime-only header flag
+  `OSK_MESH_F_ACTORLOD` (reserved[1] = table offset; `osk_synth_kind` ignores it). Any failure = full detail. Stats
+  `OskResStats.actor_lod_meshes / _bytes / _rejected`. The bytes count against the mesh budget.
+- **Renderer:** `osk_meshlod_table` returns the attached table for a skinned mesh; `osk_gfx_set_actor_lod(px)` sets the threshold (0 =
+  off). Selection = `osk_meshlod_select` without history (actor matrices are new every frame), in the parallel prep; the governor's
+  LOD multiplier does not apply. A draw at level >= 1 takes the GPU-skinned program even with cpu_skin on.
+- **Switches:** `actor_lod.txt` (pak folder, then ux0:data/opensk) = threshold in px, 0 / no file = off: nothing is mounted and no
+  allocation grows. HOST `OSK_ACTOR_LOD`, `OSK_ACTOR_LOD_PAK`. gpu_matrix `actor_lod_off`, `actor_lod_3`.
+- Tests: `test_asset_actorlod`.

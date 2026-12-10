@@ -11,6 +11,7 @@
 #include "asset/stream.h"
 #include "common/draw.h"
 #include <osk/hash.h>
+#include <osk/actorlod.h>
 #include <osk/atsolid.h>
 #include <osk/textail.h>
 #include <osk/world.h>
@@ -73,6 +74,7 @@ typedef struct ResSlot {
     u8 ready;          /* mesh/terrain: OSK_RES_DRAW_* of the resident payload (draw gate, T-S1) */
     u8 sidecar;        /* texture: created from the sidecar (tail_idx valid; progressive upgrades/downgrade) */
     u8 whole;          /* texture: a colour table (effect palette), kept at full size whatever its priority */
+    u8 lod_stage;      /* mesh (T-ACTORLOD): the outstanding read is 1 = the mesh, its levels follow; 2 = the levels */
     u32 unready_pos;
     u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */   /* position in the unready list (resident, waiting on textures), NONE if absent */
 } ResSlot;
@@ -104,6 +106,7 @@ typedef struct ResState {
     void *at_mem;
     const OskAtSolidEntry *at_ents;
     u32 at_count;
+    const OskPak *al_pak; /* T-ACTORLOD sidecar (osk/actorlod.h), NULL = none */
     u32 downgrade_frame;
     u32 lru_head[OSK_RES_TYPE_COUNT], lru_tail[OSK_RES_TYPE_COUNT];
     OskTextureHeader *tex_headers;
@@ -399,6 +402,7 @@ static int cancel_read(u32 idx) {
     }
     s->cookie = s->dst = NULL;
     s->pend_bytes = 0;
+    s->lod_stage = 0;
     if (s->flags & F_UPGRADING) R.upg_in_flight--;
     s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
     return 1;
@@ -780,6 +784,55 @@ static void update_ready(u32 idx) {
     else unready_remove(idx);
 }
 
+/* ---------------- T-ACTORLOD: reduced-detail levels of skinned meshes (osk/actorlod.h) ---------------- */
+void osk_res_set_actor_lod_pak(const OskPak *pak) { R.al_pak = pak; }
+
+/* The sidecar entry of a mesh, or NULL. */
+static const OskPakEntry *actor_lod_entry(u64 mesh_key) {
+    const OskPakEntry *e = R.al_pak ? osk_pak_find(R.al_pak, osk_actorlod_key(mesh_key)) : NULL;
+    return e && e->type == OSK_ASSET_ACTORLOD && !(e->flags & OSK_PAK_F_LZ4) && e->size > sizeof(OskActorLodHeader) ? e : NULL;
+}
+
+static void actor_lod_reject(const ResSlot *s, const char *why) {
+    if (!R.stats.actor_lod_rejected++)
+        OSK_LOGW("res: actorlod.osk: mesh %016llx: %s; such meshes stay at full detail (rebuild the file with osk-actorlod)",
+                 (unsigned long long)s->key, why);
+}
+
+static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst, u32 size);
+
+/* The mesh read finished (stage 1): starts the read of its levels into the tail of the same allocation. 0 = carry on
+ * without them. */
+static int actor_lod_read(u32 idx, u32 mesh_size) {
+    ResSlot *s = &R.slots[idx];
+    const OskPakEntry *e = actor_lod_entry(s->key);
+    u32 off;
+    if (!e || osk_actorlod_alloc_size(mesh_size, e->size, &off) != s->pend_bytes) return 0; /* paks changed meanwhile */
+    OskStreamId id = osk_stream_request_entry(R.al_pak, e, 0, (u8 *)s->dst + off, e->size, stream_prio(s), on_read_done,
+                                              (void *)(uintptr_t)make_handle(idx));
+    if (!id) return 0;
+    s->stream = id;
+    s->lod_stage = 2;
+    R.in_flight++;
+    return 1;
+}
+
+/* Stage 2 done: checks the levels against the mesh and turns them on. */
+static void actor_lod_attach(u32 idx, u32 lod_size) {
+    ResSlot *s = &R.slots[idx];
+    const OskPakEntry *e = osk_assets_find(s->key, NULL);
+    u32 off;
+    const char *why = !e || osk_actorlod_alloc_size(e->size, lod_size, &off) != s->pend_bytes
+                          ? "stale (the mesh changed)"
+                          : osk_actorlod_attach(s->dst, e->size, off, lod_size, s->key);
+    if (why) {
+        actor_lod_reject(s, why);
+        return;
+    }
+    if (!R.stats.actor_lod_meshes++) OSK_LOGI("res: T-ACTORLOD: first skinned mesh with reduced-detail levels loaded (%016llx)", (unsigned long long)s->key);
+    R.stats.actor_lod_bytes += s->pend_bytes - e->size;
+}
+
 /* ---------------- stream completion ---------------- */
 static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
     OskResHandle h = (OskResHandle)(uintptr_t)user;
@@ -792,6 +845,8 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     int upgrade = (s->flags & F_UPGRADING) != 0;
     if (upgrade) R.upg_in_flight--;
     s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
+    const u8 lod_stage = s->lod_stage;
+    s->lod_stage = 0;
 
     if (result == OSK_STREAM_CANCELLED || s->state == OSK_RES_EVICTING) {
         if (!hdr) {
@@ -811,6 +866,12 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
             }
         }
         return;
+    }
+    if (lod_stage == 1 && result == OSK_OK && actor_lod_read(idx, size)) return;
+    if (lod_stage == 2) {
+        if (result == OSK_OK) actor_lod_attach(idx, size);
+        else actor_lod_reject(s, "read error");
+        result = OSK_OK; /* the mesh itself is here */
     }
     if (result != OSK_OK) {
         if (!hdr) {
@@ -1392,6 +1453,11 @@ static int issue(u32 idx, u32 *evictions_left) {
             alloc_size = prefix + read_size;
         }
     }
+    if (s->type == OSK_RES_MESH && R.al_pak) { /* T-ACTORLOD: room for the levels behind the mesh */
+        const OskPakEntry *al = actor_lod_entry(s->key);
+        u32 off;
+        if (al) alloc_size = osk_actorlod_alloc_size(e->size, al->size, &off);
+    }
     const OskTexTailEntry *tail = NULL;
     if (s->type == OSK_RES_TEXTURE && upgrade && s->sidecar) {
         /* progressive upgrade (T-S1): read only levels k.. (one range at the end of the payload) */
@@ -1449,6 +1515,7 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->dst = dst;
     s->cookie = cookie;
     s->pend_bytes = alloc_size;
+    s->lod_stage = s->type == OSK_RES_MESH && alloc_size > read_size;
     s->pend_first_mip = (u8)first_mip;
     R.stats.type[s->type].in_flight_bytes += alloc_size;
     R.in_flight++;

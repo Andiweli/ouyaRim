@@ -974,6 +974,7 @@ int main(void) {
         osk_log_flush();
         return 1;
     }
+    osk_gfx_set_actor_lod(osk_app_actor_lod_px()); /* T-ACTORLOD */
     { /* T-SNOW: the ramps of the projected-snow table (0 = no snow.osk, or snow.txt 0) */
         u32 nr = 0;
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
