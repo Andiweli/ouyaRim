@@ -3202,7 +3202,8 @@ static void quest_npc_hit(u32 victim, u32 by) {
 }
 static void quest_npc_combat(u32 actor, u32 target, int state) {
     OskQuestSys *qs = osk_quest_app_sys();
-    if (qs) osk_quest_actor_combat_state(qs, actor, target, state);
+    if (!qs || osk_quest_combat_target(qs, actor) == 0x14u) return; /* it is the player's enemy by a script: it stays that */
+    osk_quest_actor_combat_state(qs, actor, target, state);
 }
 static void quest_on_cast(u32 spell) {
     OskQuestSys *qs = osk_quest_app_sys();

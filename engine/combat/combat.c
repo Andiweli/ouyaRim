@@ -316,7 +316,7 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
         if (c->flags & OSK_CBT_F_DEAD) continue;
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))
             c->flags &= ~OSK_CBT_F_IN_COMBAT;
-        osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dt, g);
+        osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe || c->last_hit_t < 10.f, dt, g);
     }
 }
 
