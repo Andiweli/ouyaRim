@@ -1,30 +1,38 @@
 # Vita controls
 
-The game renders at 960x544. Menu bindings:
+## Playing
 
 | Input | Action |
 |---|---|
-| START in game | Pause / original system tab |
-| SELECT tap (release before 0.35 s) | Four-way tween menu |
-| Tween D-pad up / left / right / down | Select Skills / Magic / Items / Map |
-| Tween CROSS | Open selected screen |
-| Tween CIRCLE / SELECT / START | Resume |
-| SELECT held for 0.35 s | Open inventory directly |
-| SELECT + SQUARE | Open the existing magic menu directly |
-| SELECT + L | Toggle free camera (press the combo before the inventory hold fires) |
-| SELECT + START | Toggle debug HUD |
+| Left stick / right stick | Move / look |
+| CROSS | Use: talk, open, take, read, pick a lock, pick a plant |
+| TRIANGLE | Jump |
+| CIRCLE (held) | Sprint |
+| SQUARE | Draw or put away (held: shout) |
+| L / R | Block or left hand / attack or right hand |
+| D-pad down | Sneak |
+| D-pad left | First / third person |
+| D-pad up | Favorites |
+| SELECT (tap) | Skills / Magic / Items / Map |
+| SELECT (held) | Inventory |
+| START | Journal: quests, statistics, save, load, settings |
+| SELECT + SQUARE | Magic |
+| SELECT + TRIANGLE | Wait |
 | L + START / R + START | Quick save / quick load |
-| System/save/load/settings D-pad | Navigate; left/right changes settings |
-| CROSS / CIRCLE | Select / back (save overwrite needs a second CROSS) |
-| START in an in-game UI | Resume |
+| SELECT + START | Numbers on the screen on / off |
+| SELECT + L | Free camera on / off |
 
-Inventory and map opened from the tween return there with CIRCLE. Magic retains its existing live-world
-behaviour and returns to the game with CIRCLE, START or SELECT. Skills shows all 18 skills as a static level-15
-list with empty progress tracks until a public player-skill/XP backend exists; it does not award skills or perks.
-The existing map keeps D-pad pan, L/R zoom, SQUARE centre and TRIANGLE show-undiscovered controls.
+## Menus
 
-Free camera keeps L/R down/up and CROSS fast while SELECT is released. Normal game movement and combat:
-left stick move, right stick look, CROSS activate, TRIANGLE jump, CIRCLE held sprint, SQUARE draw/sheathe
-(hold: shout); L/R block/attack or cast the equipped hand's spell. D-pad left toggles first/third person,
-up/right zoom third person, down sneaks. See docs/combat/README.md, docs/magic/README.md and
-docs/inventory/README.md for details.
+| Input | Action |
+|---|---|
+| D-pad or left stick | Move through a list (up is up) |
+| CROSS / CIRCLE | Choose / back |
+| START | Back to the game |
+| Right stick | Turn the item being looked at |
+| L / R | Into the left / right hand; also pages and tabs |
+| SQUARE / TRIANGLE | As the bottom bar says (drop, favorite, ...) |
+
+- **Lockpicking:** left stick turns the pick; hold the right stick, R or CROSS to turn the lock; CIRCLE gives up.
+- **Books:** left / right or L / R turn the pages, CROSS takes a book that lies in the world, CIRCLE closes it.
+- **Workbenches:** CROSS selects, SQUARE makes it, TRIANGLE clears the choice.
