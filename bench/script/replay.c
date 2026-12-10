@@ -212,7 +212,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     const OskRecDial *cur = v->topic ? (const OskRecDial *)osk_rec_find(qs->t.dial, v->topic) : NULL;
     if (!getenv("OSK_NO_BLOCK_ANSWER") && cur && (cur->branch_flags & 0x2) && v->nchoices && v->speaker && v->speaker == g_talk_actor) {
         u32 s = pick_slot(pick_key(v->choice_topic[0], v->speaker));
-        if (s < 1023 && g_pickn[s] < 1 && !topic_sets_skipped_stage(qs, quest, v->choice_topic[0])) return 0;
+        if (s < 1023 && g_pickn[s] < 1) return 0; /* T-QUEST8: whatever stage it sets: there is no way past it (Astrid, DB04a) */
     }
     return -1;
 }
@@ -540,6 +540,8 @@ typedef struct Bot {
     u32 world, cell;
     u32 fight, last_act;
     f32 fight_t, act_cool;
+    u32 body; /* T-QUEST8: the quest's enemy that just died: the bot goes there (Sahloknir's soul, MQ106, wants it near) */
+    f32 body_t;
     u32 fight_to_death; /* T-QUEST8: goes on although the target does not fight back */
     u32 kills, activations, door_hops, teleports, items;
     f32 walked;
@@ -853,6 +855,18 @@ static int bot_via_trigger(OskQuestSys *qs, u32 quest, u32 gw, u32 gc, f32 dt) {
         qq[nq++] = quest;
         for (u32 k = 0; k < g_log.nrelated && nq < 17; k++) qq[nq++] = g_log.related[k];
         u32 t = osk_quest_pending_stage_trigger(qs, qq, nq, g_bot.world, g_bot.cell, g_bot.pos, g_bot.cell ? 1500.f : 2000.f, g_bot.via_pos);
+        if (t) { /* T-QUEST8: walked into a few times and nothing came of it (its script waits for something else) */
+            u32 k = 0;
+            static u32 vt[32], vq;
+            static u8 vn[32];
+            static s32 vs;
+            const s32 st = osk_quest_get_stage(qs, quest);
+            if (vq != quest || vs != st) vq = quest, vs = st, memset(vt, 0, sizeof vt);
+            while (k < 31 && vt[k] && vt[k] != t) k++;
+            if (vt[k] != t) vt[k] = t, vn[k] = 0;
+            if (vn[k] >= 4) t = 0;
+            else if (t != g_bot.via) vn[k]++;
+        }
         if (t && t != g_bot.via) {
             g_bot.trig_walks++;
             OSK_LOGI("replay bot: trigger %08x near the way to the objective (%.0f %.0f %.0f)", (unsigned)t,
@@ -1248,6 +1262,13 @@ static int bot_levelled(OskQuestSys *qs, u32 f) {
     }
     return 0;
 }
+/* the quest has the actor in an alias with a script (a boss, not some guard) */
+static int bot_objective_dead(OskQuestSys *qs, u32 q, u32 f) {
+    const int qi = osk_q_index(qs, q);
+    const OskRecQust *r = qi >= 0 ? &qs->qrows[qi] : NULL;
+    for (u32 i = 0; r && i < r->aliases.count; i++) if (qs->alias_fill[r->aliases.first + i] == f) return 1;
+    return 0;
+}
 /* ... and the death of the actor in quest `q`'s alias leads to a stage that is still to come */
 static int bot_death_counts(OskQuestSys *qs, u32 q, u32 alias) {
     const int qi = osk_q_index(qs, q);
@@ -1335,6 +1356,21 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             osk_quest_actor_killed(qs, g_bot.fight, 0x14);
             OSK_LOGI("replay bot: killed hostile %08x %s", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
             g_bot.kills++;
+            g_bot.body = bot_objective_dead(qs, quest, g_bot.fight) ? g_bot.fight : 0;
+            g_bot.body_t = 0.f;
+            { /* T-QUEST8: one that died in the air falls (Sahloknir, MQ106: his soul wants the player within 1024 units) */
+                f32 fp[3];
+                u32 fw = 0, fc = 0;
+                RefState *fr = osk_quest_ref_position(qs, g_bot.fight, fp, &fw, &fc) && bot_same(g_bot.world, g_bot.cell, fc ? 0 : fw, fc) &&
+                               fp[2] > g_bot.pos[2] + 300.f ? osk_q_ref(qs, g_bot.fight, 1) : NULL;
+                if (fr) {
+                    fr->flags |= RS_MOVED;
+                    memcpy(fr->pos, fp, 12);
+                    fr->pos[2] = g_bot.pos[2];
+                    fr->world = fw;
+                    fr->cell = fc;
+                }
+            }
             if (g_bot.last_act && osk_q_ref_container(qs, g_bot.last_act) == g_bot.fight) { g_bot.last_act = 0; g_bot.act_cool = 0.f; } /* loot it now */
             g_bot.fight = 0;
             bot_progress();
@@ -1342,6 +1378,15 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             bot_walk(qs, p, w, c, 150.f, 300.f, dt);
             return;
         }
+    }
+    if (g_bot.body) {
+        f32 p[3];
+        u32 w = 0, c = 0;
+        g_bot.body_t += dt;
+        if (g_bot.body_t > 30.f || !osk_quest_ref_position(qs, g_bot.body, p, &w, &c)) g_bot.body = 0;
+        else if (!bot_walk(qs, p, w, c, 250.f, 300.f, dt)) return;
+        else if (g_bot.body_t > 5.f) g_bot.body = 0;
+        else return;
     }
     if (g_bot.approach) { /* T-QUEST4: to a speaker, then the talk (replay_talk) */
         f32 p[3];
@@ -2830,7 +2875,7 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
             /* force the first defined stage above the current one that is not done yet */
             u32 k = next_forced;
             while (k < nst && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, tq, sg[k].index))) k++;
-            if (k >= nst) {
+            if (k >= nst || (osk_quest_is_completed(qs, tq) && !quest_open_objective(qs, tq))) { /* T-QUEST8: complete, nothing asked of the player: not forced on (DB11's 255) */
                 /* T-QUEST5: nothing left to force. In a chain the next quest is measured (a completed quest that keeps
                  * running: MQ104 at 200); otherwise the run ends */
                 if (then_i >= rc->nthen) break;
