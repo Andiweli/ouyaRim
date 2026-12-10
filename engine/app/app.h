@@ -111,6 +111,7 @@ void osk_app_set_time(f32 hour);
 /* T-SKY: the OSKY cloud-layer payload from the optional sky.osk (osk/sky.h), NULL when absent; valid until shutdown.
  * The Vita main hands it to osk_gfx_set_sky_cloud_mesh once after init. */
 const void *osk_app_sky_cloud_mesh(u32 *size);
+void osk_app_set_sun_scale(f32 k); /* exterior sunlight, 1 = Skyrim's own; 0 = the run's value (sun.txt, percent) */
 /* T-EFFECT2: the fitted effect palettes of the optional effpal.osk (osk/effpal.h), NULL when absent. */
 struct OskEffPal;
 const struct OskEffPal *osk_app_effect_palettes(u32 *count);

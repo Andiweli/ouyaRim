@@ -15,6 +15,11 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     float3 wp = c + uFrame[OSK_F_CAM_RIGHT].xyz * r.x + uFrame[OSK_F_CAM_UP].xyz * r.y;
     float4 cpos = osk_clip(wp);
     oPos = cpos;
+    /* Soft_Effect stand-in (no scene depth to fade against): depth-tested EXTRA1.y half sizes nearer the camera (at
+     * most halfway to it), so the quad no longer ends in a straight line where it cuts through logs, walls and ground. */
+    float len2 = max(dot(wp, wp), 1e-8);
+    float near = 1.0 - min(iPos.w * uMat[OSK_M_EXTRA1].y * rsqrt(len2), 0.5);
+    oPos.z = osk_clip(wp * near).z / near; /* the eye is the origin, so w scales by near */
     float2 t = lerp(iUV.xy, iUV.zw, float2(0.5 + 0.5 * k.x, 0.5 - 0.5 * k.y));
     vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     float3 nn = -c * rsqrt(max(dot(c, c), 1e-8));

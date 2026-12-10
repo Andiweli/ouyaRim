@@ -632,6 +632,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     }
     if (effect) { /* effects reuse specular[] for falloff: no specular colour */
         b->v[OSK_M_SPEC][0] = b->v[OSK_M_SPEC][1] = b->v[OSK_M_SPEC][2] = 0.0f;
+        if (synth == OSK_SYNTH_PARTICLE && (m->flags & OSK_MAT_SOFT_EFFECT)) b->v[OSK_M_EXTRA1][1] = 0.7f; /* particle_v */
         const OskEffPal *fit;
         if (effect_fast(m, &fit)) { /* T-EFFECT2 (inc_effect2_vert.cg) */
             b->v[OSK_M_EXTRA1][0] = blend_is_additive(blend_from_ni(m->blend_src, m->blend_dst)) ? 1.0f : 0.0f;

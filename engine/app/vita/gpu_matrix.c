@@ -135,6 +135,8 @@ static const Variant k_variants[] = {
     {"actor_lod_3", 0, 0, "T-ACTORLOD: skinned mesh LOD threshold 3 px (needs actor_lod.txt > 0 and actorlod.osk, else same as baseline)"},
     {"snow_off", 0, 0, "T-SNOW: no projected snow (needs snow.osk, else same as baseline)"},
     {"particles_off", 0, 0, "T-PARTICLES: NIF particle systems off (no simulation, no billboard draws)"},
+    {"sun_85", 0, 0, "exterior sunlight at 85 %"},
+    {"sun_70", 0, 0, "exterior sunlight at 70 %"},
     {"baseline_end", 0, 0, "normal renderer again (drift check)"},
 };
 #define NVAR (sizeof k_variants / sizeof k_variants[0])
@@ -409,6 +411,7 @@ static void apply_variant_gfx(const Variant *v) {
         if (k_quality[i].at_solid) osk_gfx_set_at_solid(k_quality[i].at_solid - 1);
         if (k_quality[i].at_order) osk_gfx_set_at_order(k_quality[i].at_order - 1);
     }
+    osk_app_set_sun_scale(!strcmp(v->name, "sun_85") ? 0.85f : !strcmp(v->name, "sun_70") ? 0.7f : 0.f);
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
     osk_gfx_set_light_sets(strstr(v->name, "light_sets_off") == NULL); /* T-LIGHTSETS */
@@ -496,6 +499,7 @@ static void finish(void) {
     osk_gfx_set_governor(1);
     osk_gfx_set_instancing(1);
     osk_gfx_set_light_sets(1);
+    osk_app_set_sun_scale(0.f);
     {
         u32 nr = 0;
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
