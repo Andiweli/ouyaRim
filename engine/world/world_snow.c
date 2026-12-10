@@ -3,6 +3,7 @@
 #include "world/world.h"
 
 #include <osk/snow.h>
+#include <osk/sunshade.h>
 
 #include <string.h>
 
@@ -50,4 +51,32 @@ u8 osk_world_snow_lookup(u32 base_form_id) {
         else hi = mid;
     }
     return lo < N.stat_count && N.stats[lo].base_form_id == base_form_id ? (u8)(N.stats[lo].param + 1u) : 0;
+}
+
+/* ---- what the sun does not reach (osk/sunshade.h) ---- */
+static struct {
+    const u32 *ref;
+    const u8 *shade;
+    u32 count;
+} U;
+
+int osk_world_shade_set(const void *payload, u32 size) {
+    U.count = 0;
+    if (!payload) return 0;
+    const OskSunShadeHeader *h = (const OskSunShadeHeader *)payload;
+    if (size < sizeof *h || h->magic != OSK_SUNSHADE_MAGIC || h->version != OSK_SUNSHADE_VERSION || (u64)sizeof *h + (u64)h->count * 5u > size) return -1;
+    U.ref = (const u32 *)(h + 1);
+    U.shade = (const u8 *)(U.ref + h->count);
+    U.count = h->count;
+    return (int)U.count;
+}
+
+u8 osk_world_shade_lookup(u32 form_id) {
+    u32 lo = 0, hi = U.count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) >> 1;
+        if (U.ref[mid] < form_id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < U.count && U.ref[lo] == form_id ? U.shade[lo] : 0;
 }

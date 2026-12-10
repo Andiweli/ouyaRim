@@ -807,6 +807,7 @@ static int on_mesh_payload(u32 idx) {
         m->subs[i].submesh = (u16)i;
         m->subs[i].pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         m->subs[i].shader = mt ? mt->shader_class : OSK_SHADER_LIT;
+        m->subs[i].no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
         m->subs[i].material_sort = ((tex & 0xFFFFFu) << 10) | (idx & 0x3FFu);
     }
     return 1;

@@ -1,4 +1,5 @@
 #include "mesh.h"
+#include "sun_bake.h"
 
 #include "util.h"
 
@@ -510,6 +511,102 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     return true;
 }
 
+// osk-mesh --sun-split: per shape and triangle, 1 = the sun never reaches it because the model itself is in the way (the
+// inside of a tower). Whichever way the model is turned: all directions at the heights Skyrim's light comes from (it
+// never drops under 37 degrees). Empty = leave the model whole.
+static std::vector<std::vector<u8>> sun_hidden(const NifFile &nif) {
+    struct Face { u32 geom; f32 area, vis; sunb::Tri3 t; f32 n[3]; };
+    std::vector<Face> faces;
+    std::vector<sunb::Tri3> occ;
+    for (u32 gi = 0; gi < nif.geoms.size(); gi++) {
+        const NifGeom &g = nif.geoms[gi];
+        if (classify_shape(g, false) != ShapeClass::Render || g.mat.shader_block == "BSEffectShaderProperty") continue;
+        const bool blocks = !g.has_controller && !g.parent_animated && !g.billboard && !(g.mat.has_alpha_prop && (g.mat.alpha_flags & 0x201));
+        for (size_t i = 0; i + 2 < g.tris.size(); i += 3) {
+            Face f{};
+            f.geom = gi;
+            f32 vn[3] = {0, 0, 0};
+            for (int k = 0; k < 3; k++) {
+                std::memcpy(f.t.p[k].v, &g.pos[(size_t)g.tris[i + k] * 3], 12);
+                if (!g.nrm.empty())
+                    for (int c = 0; c < 3; c++) vn[c] += g.nrm[(size_t)g.tris[i + k] * 3 + c];
+            }
+            f.area = sunb::face(f.t, f.n);
+            if (dot3(f.n, vn) < 0.f)
+                for (f32 &c : f.n) c = -c;
+            f.vis = -1.f;
+            if (blocks && f.area > 0.f) occ.push_back(f.t);
+            faces.push_back(f);
+        }
+    }
+    if (faces.size() < 60 || occ.size() < 40) return {};
+    sunb::Bvh bvh;
+    bvh.build(std::move(occ));
+    f32 ext = 0;
+    for (int k = 0; k < 3; k++) ext = std::max(ext, bvh.hi()[k] - bvh.lo()[k]);
+    if (ext < 250.f) return {};
+    f32 dirs[37][3];
+    u32 nd = 0;
+    for (f32 el : {40.f, 58.f, 75.f})
+        for (int a = 0; a < 12; a++, nd++) {
+            const f32 e = el * 0.01745329f, z = (f32)a * 0.52359878f;
+            dirs[nd][0] = std::cos(e) * std::sin(z), dirs[nd][1] = std::cos(e) * std::cos(z), dirs[nd][2] = std::sin(e);
+        }
+    dirs[nd][0] = dirs[nd][1] = 0.f, dirs[nd++][2] = 1.f;
+    for (Face &f : faces) {
+        if (f.area <= 0.f) continue;
+        static const f32 w[4][3] = {{1 / 3.f, 1 / 3.f, 1 / 3.f}, {.7f, .15f, .15f}, {.15f, .7f, .15f}, {.15f, .15f, .7f}};
+        u32 seen = 0, open = 0;
+        for (u32 s = 0; s < (f.area > 2000.f ? 4u : 1u); s++) {
+            f32 o[3];
+            for (int k = 0; k < 3; k++) o[k] = w[s][0] * f.t.p[0].v[k] + w[s][1] * f.t.p[1].v[k] + w[s][2] * f.t.p[2].v[k] + f.n[k] * 2.f;
+            for (u32 d = 0; d < nd; d++) {
+                if (dot3(f.n, dirs[d]) < 0.08f) continue;
+                seen++;
+                open += !bvh.hit(o, dirs[d], ext * 2.f);
+            }
+        }
+        if (seen) f.vis = (f32)open / (f32)seen;
+    }
+    // a neighbour's say, so the shade has no speckles; faces the sun cannot face go with theirs
+    std::map<std::array<int, 3>, u32> ids;
+    auto vid = [&](const f32 *p) { return ids.emplace(std::array<int, 3>{(int)std::lround(p[0] * 8), (int)std::lround(p[1] * 8), (int)std::lround(p[2] * 8)}, (u32)ids.size()).first->second; };
+    std::map<std::pair<u32, u32>, std::vector<u32>> edges;
+    for (u32 i = 0; i < faces.size(); i++) {
+        u32 v[3];
+        for (int k = 0; k < 3; k++) v[k] = vid(faces[i].t.p[k].v);
+        for (int k = 0; k < 3; k++) edges[std::minmax(v[k], v[(k + 1) % 3])].push_back(i);
+    }
+    for (int pass = 0; pass < 3; pass++) {
+        std::vector<f32> sum(faces.size(), 0.f);
+        std::vector<u32> cnt(faces.size(), 0);
+        for (const auto &e : edges)
+            for (u32 a : e.second)
+                for (u32 b : e.second)
+                    if (a != b && faces[b].vis >= 0.f) sum[a] += faces[b].vis, cnt[a]++;
+        for (u32 i = 0; i < faces.size(); i++) {
+            if (faces[i].vis >= 0.f) sum[i] += 2.f * faces[i].vis, cnt[i] += 2;
+            if (cnt[i]) faces[i].vis = sum[i] / (f32)cnt[i];
+        }
+    }
+    std::vector<std::vector<u8>> out(nif.geoms.size());
+    std::vector<f32> dark(out.size(), 0.f), all(out.size(), 0.f);
+    f32 total = 0, kept = 0, floor = 0;
+    for (const Face &f : faces) {
+        const bool h = f.vis >= 0.f && f.vis < 0.25f;
+        out[f.geom].push_back(h);
+        all[f.geom] += f.area, total += f.area;
+        if (h) dark[f.geom] += f.area, floor += f.n[2] > 0.5f ? f.area : 0.f;
+    }
+    for (size_t g = 0; g < out.size(); g++) { // a shape that is nearly all one or the other is left whole (each part is a draw)
+        const bool one = dark[g] < all[g] * 0.15f, other = dark[g] > all[g] * 0.8f;
+        if (one || other) std::fill(out[g].begin(), out[g].end(), (u8)other);
+        kept += one ? 0.f : other ? all[g] : dark[g];
+    }
+    if (kept < total * 0.12f || floor < 50000.f) return {}; // somewhere one can stand, not just under the eaves
+    return out;
+}
+
 bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &opt, MeshResult &out, std::string &err) {
     out = MeshResult();
     MeshStats &st = out.stats;
@@ -610,6 +707,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     }
     st.geoms = (u32)pend.size();
 
+    const std::vector<std::vector<u8>> sun = opt.sun_split && !lod ? sun_hidden(nif) : std::vector<std::vector<u8>>();
+    std::map<std::pair<u16, u16>, u16> dark_of;  // (batch, flags) -> the part of it out of the sun
     for (const Pending &pg : pend) {
         const NifGeom &g = *pg.g;
         Batch &b = batches[pg.batch];
@@ -686,7 +785,26 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             }
             b.verts.push_back(v);
         }
-        for (u32 ix : g.tris) b.idx.push_back(base + ix);
+        const u8 *hid = sun.empty() || sun[(size_t)(&g - nif.geoms.data())].empty() ? nullptr : sun[(size_t)(&g - nif.geoms.data())].data();
+        if (!hid) {
+            for (u32 ix : g.tris) b.idx.push_back(base + ix);
+            continue;
+        }
+        std::vector<u32> lit, dark;
+        for (size_t i = 0; i < g.tris.size(); i++) (hid[i / 3] ? dark : lit).push_back(g.tris[i]);
+        for (u32 ix : lit) b.idx.push_back(base + ix);
+        if (dark.empty()) continue;
+        st.sun_tris += (u32)(dark.size() / 3);
+        const auto bk = std::make_pair(pg.batch, (u16)(b.subflags | OSK_SUBMESH_NO_SUN));
+        auto bi = dark_of.find(bk);
+        if (bi == dark_of.end()) {
+            bi = dark_of.emplace(bk, (u16)batches.size()).first;
+            batches.push_back(Batch{batches[pg.batch].material, bk.second, {}, {}});
+        }
+        Batch &src = batches[pg.batch], &db = batches[bi->second]; // (push_back moved them)
+        const u32 dbase = (u32)db.verts.size();
+        db.verts.insert(db.verts.end(), src.verts.begin() + base, src.verts.end());
+        for (u32 ix : dark) db.idx.push_back(dbase + ix);
     }
 
     // ---- split + optimise

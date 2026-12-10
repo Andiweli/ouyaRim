@@ -1256,7 +1256,7 @@ static u32 inst_run(const OskDrawList *list, const u64 *keys, const u16 *order, 
     while (e < n && e - k < GFX_INST_RUN_MAX && keys[e] == keys[k] && s_inst[order[e]]) {
         const u32 ie = order[e];
         const OskDrawItem *b = &list->items[ie];
-        if (b->mesh != a->mesh || b->submesh != a->submesh || s_lod[ie] != s_lod[i0]) break;
+        if (b->mesh != a->mesh || b->submesh != a->submesh || s_lod[ie] != s_lod[i0] || b->sun_shade != a->sun_shade) break;
         e++;
     }
     return e - k;
@@ -1292,6 +1292,7 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
         if (buf_io) *buf_io = buf;
     }
     SceGxmContext *ctx = g_gfx.ctx;
+    if (list->items[ord[0]].sun_shade) frame_ub = shaded_frame(frame_ub, list->items[ord[0]].sun_shade); /* one for the run */
     abi_bind(d, tw, frame_ub, NULL); /* tinted draws are never instanced */
     sceGxmSetVertexStream(ctx, 0, d->vb);
     sceGxmSetVertexStream(ctx, 1, buf);

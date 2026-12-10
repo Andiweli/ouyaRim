@@ -54,6 +54,7 @@ struct MeshOptions {
     // (--no-subsurface: pre-v1.8 output)
     bool skin_subsurface = true;
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
+    bool sun_split = false; // triangles the model's own walls and roof keep out of the sun become submeshes of their own
     bool lod_blocks = false;
     bool lod_cell_ranges = true; // v1.9: L4 .bto centroid cells, independent of simplified levels
     f32 lod_block_ratio[2] = {0.8f, 0.6f};
@@ -110,6 +111,7 @@ struct MeshStats {
     std::map<std::string, u32> shader_blocks;
     std::map<std::string, u32> unhandled_blocks;
     std::map<std::string, u32> block_types;
+    u32 sun_tris = 0;                 // triangles in OSK_SUBMESH_NO_SUN submeshes (--sun-split)
     std::vector<std::string> warnings;
 };
 

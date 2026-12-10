@@ -108,6 +108,8 @@ typedef struct OskResSubmeshInfo {
     u16 submesh;
     u8 pass;           /* OskPass derived from material flags */
     u8 shader;         /* OskShaderClass */
+    u8 no_sun;         /* OSK_SUBMESH_NO_SUN */
+    u8 pad[3];
 } OskResSubmeshInfo;
 
 typedef struct OskResTypeStats {

@@ -1008,7 +1008,7 @@ int main(int argc, char **argv) {
         const OskDrawList *dl = F ? &F->draws : NULL;
         u32 shaded = 0;
         for (u32 i = 0; dl && i < dl->count; i++) shaded += dl->items[i].sun_shade != 0;
-        printf("T-GLITCH3 enclosure: refs %u, draws with sun_shade %u of %u\n", osk_world_stats()->refs_sun_enclosed, shaded,
+        printf("shade: refs %u, draws with sun_shade %u of %u\n", osk_world_stats()->refs_shaded, shaded,
                dl ? dl->count : 0);
     }
     {

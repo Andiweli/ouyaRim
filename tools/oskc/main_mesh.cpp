@@ -106,6 +106,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-matanim") opt.matanim = false;                               // T-FXANIM
         else if (a == "--no-subsurface") opt.skin_subsurface = false;                    // T-CHARS2 [v1.8]
         else if (a == "--no-lod-cell-ranges") opt.lod_cell_ranges = false;
+        else if (a == "--sun-split") opt.sun_split = true; // an overlay: only the models it changes are written
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
         else if (a == "--no-weld") opt.weld = false;                                     // T-E6
@@ -245,6 +246,7 @@ int main(int argc, char **argv) {
                 }
                 continue;
             }
+            if (opt.sun_split && !s.sun_tris) continue;
             pak.add(osk_path_key(it.path.c_str()), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
             ok++;
             cell_meshes += s.lod_cell_bytes != 0;

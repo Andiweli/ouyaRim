@@ -64,6 +64,7 @@
 #include <osk/emittance.h>
 #include <osk/effpal.h>
 #include <osk/snow.h>
+#include <osk/sunshade.h>
 #include <osk/particles.h>
 #include <osk/sky.h>
 
@@ -1431,6 +1432,18 @@ static void snow_init_from_pak(void) {
                 ? osk_world_snow_set(s_snow_payload, e->size) : -1;
     if (n < 0) OSK_LOGW("app: snow payload invalid");
     else OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
+}
+
+/* sunshade.osk (osk/sunshade.h, optional): what the sun does not reach. ux0:data/opensk/sunshade.txt (host OSK_SUNSHADE) 0 = off */
+static void shade_init_from_pak(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SUNSHADE_KEY_PATH), &pak);
+    char sw[32];
+    if (!e || (app_toggle_str("sunshade.txt", "OSK_SUNSHADE", sw, sizeof sw) && sw[0] == '0')) { OSK_LOGI("app: no shade (sunshade.osk)"); return; }
+    void *p = malloc(e->size);
+    if (!p) return;
+    osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    OSK_LOGI("app: %d references in the shade", osk_pak_read_sync(pak, e, 0, p, e->size) == (s64)e->size ? osk_world_shade_set(p, e->size) : -1);
 }
 
 /* sun.txt (host env OSK_SUN): strength of the exterior sunlight in percent, 100 = Skyrim's own (default) */
@@ -5306,6 +5319,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
     }
+    { /* optional: what the sun does not reach (osk/sunshade.h), and the models split for it (osk-mesh --sun-split) */
+        char path[512];
+        static const char *const k_sun[2] = {"sunshade.osk", "meshes_sun.osk"};
+        for (u32 k = 0; k < 2; k++) {
+            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_sun[k]);
+            OskFile probe;
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (shade)", path);
+        }
+    }
     { /* optional: the map screen's clouds and land textures (osk/worldmap.h) */
         char path[512];
         snprintf(path, sizeof path, "%sworldmap.osk", A.cfg.data_root);
@@ -5479,6 +5503,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     sky_init_from_pak(); /* T-SKY */
     emit_init_from_pak();
     snow_init_from_pak(); /* T-SNOW */
+    shade_init_from_pak();
     effpal_init_from_pak(); /* T-EFFECT2 */
     {
         char v[32];
@@ -5586,80 +5611,6 @@ static void fill_lighting(OskFrameView *v) {
     v->fog_near = 4000.f;
     v->fog_far = OSK_CELL_SIZE * (f32)(A.cfg.terrain_radius + 1) * 1.5f;
     v->time_of_day = 12.f;
-}
-
-/* T-GLITCH3: sun occlusion inside enclosed exterior structures (the Helgen keep tower the player climbs in MQ101).
- * Skyrim darkens them with its sun shadow map; this engine has none, so inner walls facing the sun were lit through the
- * wall (HOST osk-view at 08:00: the west inner wall mean 66 with the sun vs 37 without). Every ENCL_EVERY frames the
- * camera casts collision rays: up, towards the sun and 16 horizontal ones. Sky and sun blocked and a wall within ENCL_WALL
- * on all sides but one = enclosed (a burnt house with its front gone is not: it went dark and light at every step in and
- * out, and whole, since a house is one mesh); the statics standing inside that space (world.c, by ref origin) then fade to no sun over
- * ~3 s, as the eye gets used to the dark, and back when the camera leaves (doorways do not pop). Cost: <= 18 rays every 8th frame, one cylinder test per
- * drawn ref. A/B off: OSK_ENCLOSURE=0 (host), sun_enclosure_off in the pak folder or ux0:data/opensk/sun_enclosure_off.txt. */
-#define ENCL_EVERY 8u
-#define ENCL_WALL 1200.f
-#define ENCL_UP 3000.f
-#define ENCL_SUN 4000.f
-static struct { int init, off, enclosed; f32 c[3], r, z_hi, shade; u32 probes; } EN;
-static void sun_enclosure_frame(const OskFrameView *v, f32 dt) {
-    if (!EN.init) {
-        const char *e = getenv("OSK_ENCLOSURE");
-        EN.off = e && e[0] == '0';
-        char path[512]; /* Vita A/B: "<data_root>sun_enclosure_off" or "ux0:data/opensk/sun_enclosure_off.txt" */
-        snprintf(path, sizeof path, "%ssun_enclosure_off", A.cfg.data_root ? A.cfg.data_root : "");
-        FILE *f = fopen(path, "rb");
-        if (!f) {
-            snprintf(path, sizeof path, "%ssun_enclosure_off.txt", osk_data_root());
-            f = fopen(path, "rb");
-        }
-        if (f) { EN.off = 1; fclose(f); }
-        OSK_LOGI("app: T-GLITCH3 sun enclosure %s", EN.off ? "OFF" : "on");
-        EN.init = 1;
-    }
-    if (EN.off || !A.col || v->interior || v->sun_dir[2] <= 0.02f) {
-        EN.enclosed = 0;
-        EN.shade = 0.f;
-        osk_world_set_sun_enclosure(NULL, 0.f, 0.f, 0.f, 0);
-        return;
-    }
-    if ((A.frame_index % ENCL_EVERY) == 0) {
-        OskRayHit hit;
-        const f32 *o = v->cam_pos;
-        const f32 up[3] = {0.f, 0.f, 1.f};
-        int enclosed = 0;
-        f32 roof = 0.f;
-        EN.probes++;
-        if (osk_collision_raycast(A.col, o, up, ENCL_UP, &hit)) {
-            roof = hit.point[2];
-            if (osk_collision_raycast(A.col, o, v->sun_dir, ENCL_SUN, &hit)) {
-                int walls = 0;
-                f32 far2 = 0.f;
-                for (int k = 0; k < 16 && walls + 1 >= k; k++) {
-                    f32 a = (f32)k * 0.39269908f, d[3] = {sinf(a), cosf(a), 0.f};
-                    if (!osk_collision_raycast(A.col, o, d, ENCL_WALL, &hit)) continue;
-                    walls++;
-                    f32 dx = hit.point[0] - o[0], dy = hit.point[1] - o[1];
-                    if (dx * dx + dy * dy > far2) far2 = dx * dx + dy * dy;
-                }
-                if (walls >= 15) {
-                    enclosed = 1;
-                    EN.r = sqrtf(far2) + 96.f;
-                    if (EN.r < 256.f) EN.r = 256.f;
-                }
-            }
-        }
-        if (enclosed) {
-            memcpy(EN.c, o, sizeof EN.c);
-            EN.z_hi = roof + 64.f;
-        }
-        EN.enclosed = enclosed;
-    }
-    f32 target = EN.enclosed ? 1.f : 0.f, step = dt * 0.33f;
-    EN.shade = EN.shade < target ? (EN.shade + step > target ? target : EN.shade + step)
-                                 : (EN.shade - step < target ? target : EN.shade - step);
-    u8 q = (u8)(EN.shade * 255.f + 0.5f);
-    /* the structure's own shell may stand on a base well below the floor the camera is on (tower: 900 units) */
-    osk_world_set_sun_enclosure(q ? EN.c : NULL, EN.r, EN.c[2] - 1600.f, EN.z_hi, q);
 }
 
 static void map_place(OskAppFrame *F) {
@@ -6134,7 +6085,6 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.count = 0;
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
-    sun_enclosure_frame(&F->view, dt); /* T-GLITCH3 */
     osk_world_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");

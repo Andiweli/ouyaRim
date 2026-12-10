@@ -172,7 +172,7 @@ typedef struct OskWorldStats {
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
     u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
-    u32 refs_sun_enclosed;    /* T-GLITCH3: refs drawn without (part of) the sun inside the camera's enclosure */
+    u32 refs_shaded;          /* refs drawn out of the sun (sunshade.osk) */
     u32 emit_batched;         /* cumulative: emittance refs inside static batches (drawn untinted) */
     u32 lod_active, lod_selected, lod_hidden, lod_culled;
     /* T-LODHOLE (last update / build): selected object LOD blocks partly covered by loaded cells, LOD draws emitted with
@@ -273,11 +273,6 @@ void osk_world_set_frame_dt(f32 dt);
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]);
 /* Visibility + LOD + sort keys. Appends to out (items[count..capacity)). Returns items appended. */
 u32 osk_world_build_draws(const OskFrameView *view, OskDrawList *out);
-/* T-GLITCH3: the camera stands in an enclosed exterior structure (the Helgen keep tower: walls, a roof, the sun blocked;
- * engine/app probes it with collision rays). Statics whose origin lies in the vertical cylinder (centre, radius,
- * z_lo..z_hi) lose `shade`/255 of the sun (OskDrawItem.sun_shade), as Skyrim's shadow maps darken them; without this the
- * inner walls facing the sun were sunlit through the wall. shade 0 = off (default). Cell batches are left alone. */
-void osk_world_set_sun_enclosure(const f32 centre[3], f32 radius, f32 z_lo, f32 z_hi, u8 shade);
 const OskWorldStats *osk_world_stats(void);
 
 /* Debug/test: 0 = not loaded, bit0 = terrain acquired, bit1 = detail (refs) ready. */
@@ -439,6 +434,10 @@ int osk_world_snow_set(const void *payload, u32 size);
 u32 osk_world_snow_count(void);
 const f32 (*osk_world_snow_ramps(u32 *count))[2];
 u8 osk_world_snow_lookup(u32 base_form_id);
+/* osk/sunshade.h (OSK_SUNSHADE_KEY_PATH), the same way: the references the sun does not reach; returns how many. _lookup:
+ * OskDrawItem.sun_shade of a reference. */
+int osk_world_shade_set(const void *payload, u32 size);
+u8 osk_world_shade_lookup(u32 form_id);
 
 #ifdef __cplusplus
 }

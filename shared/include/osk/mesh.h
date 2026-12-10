@@ -127,6 +127,8 @@ enum {
                                         sharpening wheels): stored at the bind pose. Sequence managers alone (doors,
                                         chests: NiControllerManager / NiMultiTargetTransformController) do not set
                                         it. Informational: draw at the bind pose unless the runtime animates it. */
+    OSK_SUBMESH_NO_SUN = 1u << 3,    /* the model's own walls and roof keep the sun off it (osk-mesh --sun-split):
+                                        outdoors, drawn without the sun */
     OSK_SUBMESH_SKIN_BAKED = 1u << 2 /* [v1.3] from a skinned shape in a static NIF (pine-tree wind bones, cloth
                                         banners, cobwebs, dead animals): baked at the skin BIND pose into static
                                         geometry. Draw as static. */
