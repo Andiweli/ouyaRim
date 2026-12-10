@@ -24,7 +24,8 @@
 #define AI_EVAL_PERIOD 0.5f
 #define AI_EVALS_PER_UPDATE 16
 #define AI_SCAN_PERIOD 1.0f
-#define SCAN_NEAR 8192.f /* T-QUEST8: actors this near to the player get their package slot first */
+#define SCAN_NEAR 8192.f /* T-QUEST8: the last slots are for actors this near to the player */
+#define SCAN_NEAR_SLOTS 24
 #define TRIG_PERIOD 0.1f
 #define ANIM_DELAY 2.0f        /* PlayIdle -> registered animation event */
 #define ANIM_FALLBACK 6.0f     /* registered event with no animation call seen: delivered after this (emulated) */
@@ -1058,8 +1059,8 @@ static void scan(OskQuestSys *qs) {
             while (k && qs->qrows[order[k - 1]].priority < qs->qrows[qi].priority) { order[k] = order[k - 1]; k--; }
             order[k] = qi;
         }
-        /* T-QUEST8: late in the game more actors have packages than there are slots: those where the player is first, the
-         * rest by quest priority (Mercer, who should speak to the player, found no slot in TG08B) */
+        /* T-QUEST8: late in the game more actors have packages than there are slots: by quest priority, the last ones
+         * to those where the player is (Mercer, who should speak to the player, found no slot in TG08B) */
         u32 late[OSK_Q_AI_MAX], nlate = 0;
         for (u32 o = 0; o < n && nwant < OSK_Q_AI_MAX; o++) {
             u32 qi = order[o];
@@ -1072,6 +1073,7 @@ static void scan(OskQuestSys *qs) {
                 u32 f = osk_quest_alias_ref(qs, qs->qkeys[qi], e[2 * j]);
                 if (!f || (f == OSK_PLAYER_REF && !qs->player_ai_driven)) continue;
                 if (!is_actor(qs, f) || ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) continue;
+                if (nwant < OSK_Q_AI_MAX - SCAN_NEAR_SLOTS) { want_add(want, &nwant, f); continue; }
                 Spot sp;
                 const int near_player = f == OSK_PLAYER_REF || (ref_spot(qs, f, &sp) && same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) &&
                                                          dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
@@ -2754,15 +2756,23 @@ static int n_ai_driven(OskScriptCall *c, void *u) {
  * abJournalTabs, aiDisablePOVType) */
 static const int kDisableDef[8] = {1, 1, 0, 0, 0, 1, 1, 0};
 static const int kEnableDef[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+static void trace_controls(const OskQuestSys *qs, const OskScriptCall *c) {
+    if (!getenv("OSK_QUEST_TRACE")) return;
+    const char *cn = "";
+    const u32 f = osk_script_instance_form(c->vm, c->caller, &cn);
+    OSK_LOGI("TRACE player controls off %02x by %s on %08X", (unsigned)qs->player_controls, cn, (unsigned)f);
+}
 static int n_disable_controls(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     for (u32 i = 0; i < 8; i++) if (arg_b(c, i, kDisableDef[i])) qs->player_controls |= 1u << i;
+    trace_controls(qs, c);
     controls_changed(qs);
     return OSK_SCRIPT_DONE;
 }
 static int n_enable_controls(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     for (u32 i = 0; i < 8; i++) if (arg_b(c, i, kEnableDef[i])) qs->player_controls &= ~(1u << i);
+    trace_controls(qs, c);
     controls_changed(qs);
     return OSK_SCRIPT_DONE;
 }

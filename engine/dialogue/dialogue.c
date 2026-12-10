@@ -40,6 +40,7 @@ static struct {
     OskVoice voice;
     int voice_seen_playing;
     int leaving;                        /* T-QUEST8: saying the walk-away line: the conversation ends after it */
+    u32 chain[24], nchain;              /* T-QUEST8: lines the speaker went on with without a choice ("invisible continue") */
     u32 textless;                       /* T-QUEST8: build_choices: the first topic left out for having no player line */
     OskDialogueView view;
     char name[64];
@@ -179,17 +180,20 @@ static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) 
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
 
-u32 osk_dialogue_pick_info(u32 topic, u32 speaker) {
+static u32 pick_info(u32 topic, u32 speaker, const u32 *skip, u32 nskip) {
     if (!D.ok) return 0;
     const OskRecDial *d = dial_of(topic);
     if (!d || !quest_ok(d->quest, speaker)) return 0;
     const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
     for (u32 i = 0; i < d->infos.count; i++) {
         const OskRecInfo *in = info_of(infos[i]);
-        if (in && info_ok(infos[i], in, d->quest, speaker)) return infos[i];
+        int skipped = 0;
+        for (u32 k = 0; k < nskip && !skipped; k++) skipped = skip[k] == infos[i];
+        if (in && !skipped && info_ok(infos[i], in, d->quest, speaker)) return infos[i];
     }
     return 0;
 }
+u32 osk_dialogue_pick_info(u32 topic, u32 speaker) { return pick_info(topic, speaker, NULL, 0); }
 
 static u32 pick_from_set(const u32 *set, u32 n, u32 speaker, u32 *topic_out) {
     u32 best = 0, best_topic = 0;
@@ -417,12 +421,15 @@ static void line_finished(void) {
     /* T-QUEST8: "invisible continue": the speaker goes on with the linked topic without a choice -- goodbye lines too
      * (Skjor: "Farkas will be your Shield-Sibling", then the line whose fragment sends the player off) */
     if (in && (in->flags & OSK_INFO_F_INVIS_CONTINUE)) {
+        /* each line once: a topic that goes on with itself is said from top to bottom (the courier's deliveries) */
         const u32 *c = osk_rec_list(D.t->info, in->choices, 1);
-        for (u32 i = 0; i < in->choices.count; i++) {
-            u32 next = osk_dialogue_pick_info(c[i], D.speaker);
+        if (D.nchain < sizeof D.chain / sizeof D.chain[0]) D.chain[D.nchain++] = D.info;
+        for (u32 i = 0; i < in->choices.count && D.nchain < sizeof D.chain / sizeof D.chain[0]; i++) {
+            u32 next = pick_info(c[i], D.speaker, D.chain, D.nchain);
             if (next && say(c[i], next)) return;
         }
     }
+    D.nchain = 0;
     if (in && (in->flags & OSK_INFO_F_GOODBYE)) { osk_dialogue_end(); return; }
     enter_choosing(in);
 }
@@ -498,6 +505,7 @@ void osk_dialogue_end(void) {
     if (D.voice) { osk_audio_stop(D.voice, 0.2f); D.voice = 0; }
     D.state = ST_IDLE;
     D.leaving = 0;
+    D.nchain = 0;
     memset(&D.view, 0, sizeof D.view);
 }
 
