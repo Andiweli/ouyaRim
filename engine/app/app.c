@@ -877,8 +877,8 @@ static void fill_interior_lighting(OskFrameView *v) {
 }
 
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
- * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 0 = the frame-wide pick (2 proposed
- * 2026-12-10: hw21 street pose 2.7 ms of GPU less; the user decides after the inn comparison). A light fades
+ * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 1 since 2026-12-10 (the user: per pixel
+ * up close, per vertex far away); 0 = the old frame-wide pick of 2 to 4 lights, which left most lamps dark. A light fades
  * over the last 40% of LSET_RANGE, and comes and goes at once where it cannot be seen (its sphere outside the view).
  * cap = draws lit per PIXEL when the governor has nothing left to shed, OSK_LCAP_OPEN x that while the frame fits its
  * budget, 0 = no cap; the others are lit per vertex, at the fragment cost of an unlit draw. "2" = all per vertex.
@@ -887,7 +887,7 @@ static void fill_interior_lighting(OskFrameView *v) {
 #define LSET_CAP 8u       /* HOST: less screen area lit per pixel than without light_sets (BENCHMARK_RESULTS T-LIGHTSETS) */
 static void fill_light_sets(OskFrameView *v, f32 dt) {
     static OskLightSlots slots;
-    static int init, on;
+    static int init, on = 1;
     static u32 cap = LSET_CAP;
     if (!init) {
         init = 1;

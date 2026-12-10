@@ -1,0 +1,4 @@
+/* litnm_pl2_v + sun specular (half vector in TEXCOORD8). Pair with litnm_spec_pl2_f. */
+#define OSK_SPEC 1
+#define OSK_PL2 1
+#include "inc_litnm_vert.cg"

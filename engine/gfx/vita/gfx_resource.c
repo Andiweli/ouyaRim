@@ -440,6 +440,7 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     else if (!strcmp(vs, "litnm_skin_msn_ss_v")) { *pvs = "litnm_skin_msn_ss_pl2_v"; *pfs = "litnm_facegen_ss_pl2_f"; }
     else if (!strcmp(vs, "litnm_skin_msn_tint_ss_v")) { *pvs = "litnm_skin_msn_tint_ss_pl2_v"; *pfs = "litnm_tint_ss_pl2_f"; }
     else if (!strcmp(vs, "litnm_skin_tint_ss_v")) { *pvs = "litnm_skin_tint_ss_pl2_v"; *pfs = "litnm_tint_ss_pl2_f"; }
+    else if (!strcmp(vs, "litnm_spec_v") && strcmp(fs, "litnm_spec_glow_f")) { *pvs = "litnm_spec_pl2_v"; *pfs = "litnm_spec_pl2_f"; }
     else if (!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) { *pvs = "litnm_pl2_v"; *pfs = "litnm_pl2_f"; }
 }
 

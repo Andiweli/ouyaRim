@@ -64,6 +64,10 @@ static int build_variant(int idx, u32 f) {
     vs[31] = fs[31] = 0;
     if (f & OSK_GFX_DBG_NO_SPECULAR) {
         swap_name(vs, "litnm_spec_v", "litnm_v");
+        swap_name(vs, "litnm_spec_plv_v", "litnm_plv_v");
+        swap_name(vs, "litnm_spec_pl2_v", "litnm_pl2_v");
+        swap_name(fs, "litnm_spec_pl2_f", "litnm_pl2_f");
+        swap_name(fs, "litnm_spec_pl2_fast_f", "litnm_pl2_fast_f");
         swap_name(fs, "litnm_spec_f", "litnm_f");
         swap_name(fs, "litnm_spec_fast_f", "litnm_fast_f");
     }

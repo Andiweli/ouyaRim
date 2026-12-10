@@ -1429,8 +1429,20 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u; /* T-NEON2 (Plan #7): governor at_us */
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones && !d->vb2;
     /* T-NEON2 (Plan #7, spec_dist.txt): drop specular on static meshes whose nearest sphere point exceeds spec_dist */
-    if (c->spec_dist > 0.0f && !it->bones && !d->vb2 && !s_pl[i] && d->program >= 0) {
-        int base_p = at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program;
+    if (c->spec_dist > 0.0f && !it->bones && !d->vb2 && d->program >= 0) {
+        const int solid = at_solid_on(d) && s_at_solid == 2;
+        int base_p = solid ? d->program_solid - 1 : d->program;
+        if (s_pl[i]) {
+            base_p = solid && d->program_solid_pl > 0 ? d->program_solid_pl - 1 : d->program_pl;
+            if (s_plv[i]) {
+                const int pv = gfx_program_plv_q(base_p, lazy);
+                if (pv == -2) {
+                    s_pf[i] = PF_DEF_A;
+                    return 0;
+                }
+                if (pv >= 0) base_p = pv;
+            }
+        }
         int ns = gfx_program_no_spec_q(base_p, lazy);
         if (ns == -2) {
             s_pf[i] = PF_DEF_A;

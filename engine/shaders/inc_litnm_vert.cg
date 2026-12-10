@@ -54,7 +54,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           out half3 vSunTS : TEXCOORD3,
           out half4 vFog : TEXCOORD4
 #ifdef OSK_SPEC
+#ifdef OSK_PL2
+          , out half3 vHalfTS : TEXCOORD8 /* TEXCOORD5 is light 0 */
+#else
           , out half3 vHalfTS : TEXCOORD5
+#endif
 #endif
 #ifdef OSK_PL1
           , out half3 vL0 : TEXCOORD5

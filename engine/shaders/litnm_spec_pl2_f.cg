@@ -1,0 +1,4 @@
+/* Normal-mapped fragment + 2 per-pixel point lights + sun specular. */
+#define OSK_SPEC 1
+#define OSK_PL2 1
+#include "inc_litnm_frag.cg"

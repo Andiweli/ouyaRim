@@ -593,7 +593,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     g_gfx.completed = 0;
 
     /* ---- frame ring ---- */
-    g_gfx.light_sets = diag_toggle("light_sets.txt", "OSK_LIGHT_SETS", 0, NULL, NULL) ? 1u : 0u;
+    g_gfx.light_sets = diag_toggle("light_sets.txt", "OSK_LIGHT_SETS", 1, NULL, NULL) ? 1u : 0u;
     if (g_gfx.light_sets) g_gfx.cfg.frame_ring_bytes += GFX_LSET_BLOCKS * 1024u;
     g_gfx.ring_seg_size = OSK_ALIGN_UP(g_gfx.cfg.frame_ring_bytes, 256);
     if (gfx_mem_alloc(g_gfx.ring_seg_size * GFX_FRAMES_IN_FLIGHT, 256, GFX_POOL_MAIN, &g_gfx.ring_mem)) {

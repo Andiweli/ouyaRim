@@ -1,0 +1,4 @@
+/* litnm_plv_v (4 point lights per vertex) + sun specular. Pair with litnm_spec_f. */
+#define OSK_SPEC 1
+#define OSK_PLV 1
+#include "inc_litnm_vert.cg"

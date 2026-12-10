@@ -31,7 +31,11 @@
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD2,
            half3 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
 #ifdef OSK_SPEC
+#ifdef OSK_PL2
+           half3 vHalfTS : TEXCOORD8,
+#else
            half3 vHalfTS : TEXCOORD5,
+#endif
 #endif
 #ifdef OSK_PL1
            half3 vL0 : TEXCOORD5,

@@ -453,9 +453,10 @@ int gfx_program_nm_far(int idx) {
         const char *vs = NULL;
         if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") ||
                        !strcmp(p->fname, "litnm_pl2_f") || !strcmp(p->fname, "litnm_fast_f") ||
-                       !strcmp(p->fname, "litnm_spec_fast_f") || !strcmp(p->fname, "litnm_pl2_fast_f"))) {
+                       !strcmp(p->fname, "litnm_spec_fast_f") || !strcmp(p->fname, "litnm_pl2_fast_f") ||
+                       !strcmp(p->fname, "litnm_spec_pl2_f") || !strcmp(p->fname, "litnm_spec_pl2_fast_f"))) {
             if (!strcmp(p->vname, "litnm_v") || !strcmp(p->vname, "litnm_spec_v")) vs = "lit_v";
-            else if (!strcmp(p->vname, "litnm_pl2_v")) vs = "lit_pl4_v";
+            else if (!strcmp(p->vname, "litnm_pl2_v") || !strcmp(p->vname, "litnm_spec_pl2_v")) vs = "lit_pl4_v";
         }
         int t = vs ? twin_get(vs, "lit_f", p->layout, p->blend) : -1;
         s_nm_far[idx] = (s16)(t >= 0 ? t + 1 : -1);
@@ -498,6 +499,7 @@ int gfx_program_fast_frag(int idx) {
             {"litnm_f", "litnm_fast_f"},
             {"litnm_spec_f", "litnm_spec_fast_f"},
             {"litnm_pl2_f", "litnm_pl2_fast_f"},
+            {"litnm_spec_pl2_f", "litnm_spec_pl2_fast_f"},
             {"litnm_pl1_f", "litnm_pl1_fast_f"},
             {"litnm_tint_f", "litnm_tint_fast_f"},
             {"litnm_facegen_f", "litnm_facegen_fast_f"},
@@ -606,13 +608,18 @@ int gfx_program_no_spec(int idx) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
     if (!s_no_spec[idx]) {
-        const char *fs = NULL;
-        if (p->abi && !strcmp(p->vname, "litnm_spec_v")) {
-            if (!strcmp(p->fname, "litnm_spec_f")) fs = "litnm_f";
+        const char *fs = NULL, *vs = !strcmp(p->vname, "litnm_spec_v")       ? "litnm_v"
+                                     : !strcmp(p->vname, "litnm_spec_plv_v") ? "litnm_plv_v"
+                                     : !strcmp(p->vname, "litnm_spec_pl2_v") ? "litnm_pl2_v"
+                                                                             : NULL;
+        if (p->abi && vs) {
+            if (!strcmp(p->fname, "litnm_spec_pl2_f")) fs = "litnm_pl2_f";
+            else if (!strcmp(p->fname, "litnm_spec_pl2_fast_f")) fs = "litnm_pl2_fast_f";
+            else if (!strcmp(p->fname, "litnm_spec_f")) fs = "litnm_f";
             else if (!strcmp(p->fname, "litnm_spec_fast_f")) fs = "litnm_fast_f";
             else if (!strcmp(p->fname, "litnm_spec_glow_f")) fs = "litnm_glow_f";
         }
-        int t = fs ? twin_get("litnm_v", fs, p->layout, p->blend) : -1;
+        int t = fs ? twin_get(vs, fs, p->layout, p->blend) : -1;
         s_no_spec[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }
     return s_no_spec[idx] > 0 ? s_no_spec[idx] - 1 : -1;
@@ -636,6 +643,7 @@ int gfx_program_snow(int idx) {
             {"lit_v", "lit_snow_v"}, {"lit_pl1_v", "lit_snow_pl1_v"}, {"lit_pl4_v", "lit_snow_pl4_v"},
             {"litnm_v", "litnm_snow_v"}, {"litnm_spec_v", "litnm_snow_v"}, {"litnm_pl1_v", "litnm_snow_pl1_v"},
             {"litnm_pl2_v", "litnm_snow_pl2_v"}, {"litnm_plv_v", "litnm_snow_plv_v"},
+            {"litnm_spec_pl2_v", "litnm_snow_pl2_v"}, {"litnm_spec_plv_v", "litnm_snow_plv_v"},
         };
         static const char *const kf[][2] = {
             {"lit_f", "lit_f"}, {"lit_at_f", "lit_at_f"},
@@ -643,6 +651,7 @@ int gfx_program_snow(int idx) {
             {"litnm_spec_f", "litnm_snow_f"}, {"litnm_spec_fast_f", "litnm_snow_fast_f"},
             {"litnm_pl1_f", "litnm_snow_pl1_f"}, {"litnm_pl1_fast_f", "litnm_snow_pl1_fast_f"},
             {"litnm_pl2_f", "litnm_snow_pl2_f"}, {"litnm_pl2_fast_f", "litnm_snow_pl2_fast_f"},
+            {"litnm_spec_pl2_f", "litnm_snow_pl2_f"}, {"litnm_spec_pl2_fast_f", "litnm_snow_pl2_fast_f"},
         };
         const char *vs = NULL, *fs = NULL;
         if (p->abi && p->blend == GFX_BLEND_NONE) {
@@ -773,6 +782,8 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_hair_pl2_v", "litnm_pl2_f", 3, 1},
     {"litnm_spec_v", "litnm_spec_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
+    {"litnm_spec_pl2_v", "litnm_spec_pl2_f", 2, 0},
+    {"litnm_spec_pl2_v", "litnm_spec_pl2_f", 2, 1},
     {"litnm_v", "litnm_f", 2, 0},
     {"litnm_v", "litnm_f", 2, 1},
     /* T-INTROVIS glow-mapped statics */
