@@ -1030,7 +1030,8 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     case OSK_AIPROC_USE_WEAPON: case OSK_AIPROC_USE_MAGIC:
         /* abstract combat: an actor target that is not the player dies after a few seconds of fire */
         if (a->t >= ABSTRACT_KILL_TIME) {
-            if (a->target && a->target != a->ref && a->target != OSK_PLAYER_REF && is_actor(qs, a->target) && !ref_dead(qs, a->target)) {
+            if (a->target && a->target != a->ref && a->target != OSK_PLAYER_REF && is_actor(qs, a->target) && !ref_dead(qs, a->target) &&
+                !(osk_quest_actor_protection(qs, a->target) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED | OSK_QACT_INVULNERABLE))) {
                 osk_quest_actor_killed(qs, a->target, a->ref);
                 qs->ai_st.abstract_kills++;
             }
@@ -2436,7 +2437,10 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->speed = a->speed;
     d->done = a->done;
     const OskRecPkai *pk = a->pkg ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, a->pkg) : NULL;
-    d->unarmed = pk && (pk->flags & OSK_PKAI_F_UNARMED);
+    d->unarmed = pk && (pk->pkdt_flags & 0x200000u);
+    d->drawn = pk && (pk->pkdt_flags & 0x800000u);
+    d->ignores = pk && (pk->pkdt_flags & 0x100000u);
+    if (a->pkg && a->proc == OSK_AIPROC_USE_WEAPON && a->target != a->ref) d->fires_at = a->target;
     for (u32 i = 0; i < qs->ntied && !d->tied; i++) d->tied = qs->tied[i] == a->ref && osk_quest_get_stage(qs, 0x0003372Bu) < 145;
     { /* heading markers and idle markers say which way */
         f32 rot[3], mp[3];
@@ -3164,6 +3168,43 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
             faction_vs_player(qs, actor, qs->qafc[i].faction, &enemy, &friendly);
     if (friendly && !enemy) return 0;
     return enemy || ag >= 1.5f || territorial;
+}
+
+/* The factions of an actor: its record's, and those of the aliases it fills. */
+static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap) {
+    u32 n = 0;
+    const OskRecNpc *nf = npc ? osk_q_npc_part(qs, npc, OSK_TPL_FACTIONS) : osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
+    const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
+    for (u32 i = 0; nf && i < nf->factions.count && n < cap; i++)
+        if (osk_q_faction_rank(qs, actor, fe[2 * i]) >= 0) out[n++] = fe[2 * i];
+    for (u32 i = 0; i < qs->nqafc && n < cap; i++)
+        if (qs->alias_fill[qs->qafc[i].slot] == actor && (qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING)) out[n++] = qs->qafc[i].faction;
+    return n;
+}
+u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor) {
+    const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;
+    return ct ? *ct : 0;
+}
+int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b) {
+    if (!qs || !a || !b || a == b || ref_dead(qs, a) || ref_dead(qs, b)) return 0;
+    const AiActor *ai = ai_find(qs, a);
+    const OskRecPkai *pk = ai && ai->pkg ? pkai_of(qs, ai->pkg) : NULL;
+    if (pk && pk->pkdt_flags & 0x100000u) return 0; /* ignore combat */
+    const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0);
+    if (ct && *ct == b) return 1;
+    const f32 ag = osk_q_av_get(qs, a, OSK_AV_AGGRESSION);
+    if (ag < 0.5f) return 0;
+    u32 fa[24], fb[24];
+    const u32 na = actor_factions(qs, a, npc_a, fa, 24), nb = actor_factions(qs, b, npc_b, fb, 24);
+    int enemy = 0, friendly = 0;
+    for (u32 i = 0; i < na; i++)
+        for (u32 j = 0; j < nb; j++) {
+            const int re = osk_q_faction_reaction(qs, fa[i], fb[j]);
+            if (re == 1) enemy = 1;
+            else if (re >= 2) friendly = 1;
+        }
+    if (friendly) return 0; /* MQ101TemporaryFriendsFaction keeps the two sides' soldiers at Helgen off each other */
+    return enemy || ag >= 1.5f;
 }
 
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {

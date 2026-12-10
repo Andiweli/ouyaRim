@@ -2081,6 +2081,7 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
             OskRecWeap w;
             for (u32 i = 0; i < k; i++)
                 if (e[i * 4 + 3] && osk_rec_lookup_row(&CB.weap, e[i * 4 + 3], &w, sizeof w) && w.damage) {
+                    c->ranged = w.anim_type == 7;
                     c->attack.weapon_damage = (f32)w.damage;
                     c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
                     break;
@@ -2107,16 +2108,121 @@ static void cb_name(u32 npc_id, char *out, u32 cap) {
     if (!out[0]) snprintf(out, cap, "%08X", (unsigned)npc_id);
 }
 
+static int cb_cap(u32 ref) {
+    for (u32 i = 0; ref && i < CB.cap_n; i++) if (CB.cap_ref[i] == ref) return (int)i;
+    return -1;
+}
+/* Nothing solid between the chests of two bodies. */
+static int cb_sees(const f32 a[3], const f32 b[3]) {
+    f32 o[3] = {a[0], a[1], a[2] + 100.f}, d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2] - 10.f};
+    const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    OskRayHit hit;
+    if (l < 1.f || !A.col) return 1;
+    d[0] /= l, d[1] /= l, d[2] /= l;
+    return !osk_collision_raycast(A.col, o, d, l, &hit);
+}
+#define CB_BOW_RANGE 1600.f
+static void quest_npc_hit(u32 victim, u32 by);
+static void quest_npc_combat(u32 actor, u32 target, int state);
+static void cb_foe_end(OskCombatant *c) {
+    c->foe = 0;
+    quest_npc_combat(c->ref_id, 0, 0);
+}
+/* One character's blow lands on another. */
+static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
+    const int j = cb_cap(c->foe);
+    OskCombatant *t = j >= 0 ? osk_combatant_get(c->foe) : NULL;
+    if (!t || (t->flags & OSK_CBT_F_DEAD)) return;
+    const f32 *p = CB.caps[i].feet, *q = CB.caps[j].feet;
+    const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
+    if (c->ranged && osk_actors_has_bow(c->ref_id)) {
+        if (d2 > CB_BOW_RANGE * CB_BOW_RANGE * 1.2f || !cb_sees(p, q) || ((CB.frame * 2654435761u) >> 28) > 10u) return; /* it goes wide */
+    } else {
+        const f32 rr = c->reach + CB.caps[i].radius + CB.caps[j].radius;
+        if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f) return;
+    }
+    OskQuestSys *qs = osk_quest_app_sys();
+    cb_essential(t);
+    const OskHitResult r = osk_combat_resolve(&c->attack, &t->def, &t->av, &CB.gmst);
+    int killed = r.killed;
+    t->last_hit_t = 0.f;
+    if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
+        killed = 0;
+        t->av.cur[0] = t->av.base[0] * 0.35f;
+        osk_quest_actor_bleedout(qs, t->ref_id);
+    }
+    quest_npc_hit(t->ref_id, c->ref_id);
+    if (getenv("OSK_FIGHT_TRACE"))
+        OSK_LOGI("combat: %08x hits %08x: %.1f -> %.0f/%.0f%s", (unsigned)c->ref_id, (unsigned)t->ref_id, (double)r.damage,
+                 (double)t->av.cur[0], (double)t->av.base[0], killed ? " KILLED" : "");
+    if (killed) {
+        t->flags |= OSK_CBT_F_DEAD;
+        osk_actors_command(t->ref_id, OSK_ACTOR_CMD_DIE);
+        quest_on_kill(t->ref_id, c->ref_id);
+        cb_foe_end(c);
+    } else {
+        if (r.stagger) osk_actors_command(t->ref_id, OSK_ACTOR_CMD_STAGGER);
+        if (!t->foe) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1); /* struck: it strikes back */
+    }
+}
+/* Looks for someone to fight, as the quest system has who attacks whom; a few pairs of actors each frame. */
+static void cb_find_foe(u32 i) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+    if (!qs || !c || (c->flags & OSK_CBT_F_DEAD) || CB.cap_dragon[i]) return;
+    const f32 *p = CB.caps[i].feet;
+    { /* a dragon a script has it fight, or a package has it shoot at */
+        OskQuestAiDirective d;
+        u32 w = osk_quest_combat_target(qs, c->ref_id);
+        if (!w && osk_quest_ai_directive(qs, c->ref_id, &d)) w = d.fires_at;
+        const int k = cb_cap(w);
+        c->watch = w != 0x14u && k >= 0 && CB.cap_dragon[k] ? w : 0;
+    }
+    if (osk_quest_actor_bleeding(qs, c->ref_id)) { if (c->foe) cb_foe_end(c); return; }
+    if (c->foe) {
+        const int k = cb_cap(c->foe);
+        const OskCombatant *t = k >= 0 ? osk_combatant_get(c->foe) : NULL;
+        const f32 dx = k >= 0 ? CB.caps[k].feet[0] - p[0] : 0.f, dy = k >= 0 ? CB.caps[k].feet[1] - p[1] : 0.f;
+        if (!t || (t->flags & OSK_CBT_F_DEAD) || dx * dx + dy * dy > 3000.f * 3000.f || osk_quest_actor_bleeding(qs, c->foe)) cb_foe_end(c);
+        else return;
+    }
+    f32 best = 1400.f * 1400.f;
+    u32 foe = 0, tried = 0;
+    for (u32 k = 0; k < CB.cap_n && tried < 8; k++) {
+        const u32 j = (CB.frame + k) % CB.cap_n;
+        if (j == i || CB.cap_dragon[j]) continue;
+        const f32 *q = CB.caps[j].feet;
+        const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
+        const OskCombatant *t = osk_combatant_get(CB.cap_ref[j]);
+        if (!t || (t->flags & OSK_CBT_F_DEAD) || d2 >= best || fabsf(q[2] - p[2]) > 300.f) continue;
+        tried++;
+        if (!osk_quest_actors_hostile(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id) || osk_quest_actor_bleeding(qs, t->ref_id) ||
+            !cb_sees(p, q)) continue;
+        best = d2, foe = t->ref_id;
+    }
+    if (!foe) return;
+    c->foe = foe;
+    OSK_LOGI("combat: %08x fights %08x", (unsigned)c->ref_id, (unsigned)foe);
+    quest_npc_combat(c->ref_id, foe, 1);
+}
 static void cb_npc_hit_player(void *user, u32 ref) {
     (void)user;
     OskCombatant *c = osk_combatant_get(ref);
-    if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
+    if (!c || (c->flags & OSK_CBT_F_DEAD)) return;
+    if (c->target == 2) {
+        const int k = cb_cap(ref);
+        if (k >= 0) cb_npc_hit_npc(c, (u32)k);
+        return;
+    }
+    if (c->target == 3 || CB.pc.dead) return;
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (CB.cap_ref[i] != ref) continue;
         const f32 *p = CB.caps[i].feet;
         f32 dx = A.player.pos[0] - p[0], dy = A.player.pos[1] - p[1];
         f32 rr = c->reach + CB.caps[i].radius + 60.f; /* T-CHARS4: from the body surface (a dragon's root is mid-body) */
-        if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
+        if (c->ranged && osk_actors_has_bow(ref)) {
+            if (dx * dx + dy * dy > CB_BOW_RANGE * CB_BOW_RANGE * 1.2f || !cb_sees(p, A.player.pos) || ((CB.frame * 2654435761u) >> 28) > 10u) return;
+        } else if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
         OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
         /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
          * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
@@ -2523,6 +2629,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     memcpy(CB.hilt_prev, hilt, sizeof hilt);
     memcpy(CB.tip_prev, tip, sizeof tip);
     CB.blade_prev = blade;
+    if (CB.cap_n && !free_cam) cb_find_foe(CB.frame % CB.cap_n);
     /* hostile NPCs: chase + attack back while the player is alive and near */
     u32 nm = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -2551,9 +2658,28 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             }
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
-            osk_actors_set_combat_target(c->ref_id, A.player.pos, c->reach * 0.8f + CB.caps[i].radius);
+        }
+        const int fk = alive ? cb_cap(c->foe) : -1, wk = alive ? cb_cap(c->watch) : -1;
+        const f32 *to = engage ? A.player.pos : NULL;
+        u8 tg = engage ? 1 : 0;
+        if (fk >= 0) {
+            const f32 fx = CB.caps[fk].feet[0] - CB.caps[i].feet[0], fy = CB.caps[fk].feet[1] - CB.caps[i].feet[1];
+            if (!engage || sqrtf(fx * fx + fy * fy) < d * 1.2f) to = CB.caps[fk].feet, tg = 2;
+        }
+        if (!tg && wk >= 0) to = CB.caps[wk].feet, tg = 3;
+        if (tg) {
+            f32 reach = c->reach * 0.8f + CB.caps[i].radius;
+            if (tg == 3) reach = 1e5f;
+            else if (c->ranged && osk_actors_has_bow(c->ref_id)) {
+                if (((CB.frame + i) % 20u) == 0) c->sees = (u8)cb_sees(CB.caps[i].feet, to);
+                if (c->sees) reach = CB_BOW_RANGE;
+            }
+            osk_actors_set_combat_target(c->ref_id, to, reach);
+            if (tg == 3) osk_actors_combat_soft(c->ref_id);
+        } else if (c->target) osk_actors_set_combat_target(c->ref_id, NULL, 0.f);
+        c->target = tg;
+        if (engage) {
         } else if (c->flags & OSK_CBT_F_IN_COMBAT) {
-            osk_actors_set_combat_target(c->ref_id, NULL, 0.f);
             if (!alive || CB.pc.dead) {
                 c->flags &= ~OSK_CBT_F_IN_COMBAT;
                 if (alive) quest_on_combat(c->ref_id, 0);
@@ -3069,6 +3195,14 @@ static void quest_on_kill(u32 victim, u32 killer) {
 static void quest_on_hit(u32 victim) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_actor_hit(qs, victim, 0x14u, 0);
+}
+static void quest_npc_hit(u32 victim, u32 by) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_hit(qs, victim, by, 0);
+}
+static void quest_npc_combat(u32 actor, u32 target, int state) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_actor_combat_state(qs, actor, target, state);
 }
 static void quest_on_cast(u32 spell) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -3881,6 +4015,7 @@ static void qg_directives(f32 dt) {
         ad.still = d[i].proc != 6 && d[i].proc != 7 && d[i].proc != 9 && d[i].proc != 10; /* wander, sandbox, sleep, eat */
         ad.speed = d[i].speed;
         ad.unarmed = d[i].unarmed != 0 || d[i].tied;
+        ad.drawn = d[i].drawn && !ad.unarmed;
         ad.tied = d[i].tied != 0;
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];

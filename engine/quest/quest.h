@@ -498,7 +498,9 @@ typedef struct OskQuestAiDirective {
     f32 goal[3];
     u32 world, cell;              /* goal space (exterior world / interior cell) */
     f32 radius;
-    u32 unarmed;                  /* the package keeps his weapons off */
+    u32 unarmed, drawn;           /* the package keeps his weapons off / in hand */
+    u32 ignores;                  /* the package has him take no notice of fights */
+    u32 fires_at;                 /* whom a weapon is used on (0 nobody) */
     u32 tied;                     /* a prisoner: hands bound */
     u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */
     f32 heading;
@@ -647,6 +649,10 @@ void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
+/* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
+int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
+/* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
+u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
  * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);

@@ -215,6 +215,9 @@ int osk_actors_command(u32 ref_id, u32 cmd);
 /* Hostile behaviour: run towards target (feet position, refreshed every frame by the caller) and attack within reach.
  * target NULL or reach <= 0 stops it. */
 void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
+/* After the above: the weapon is out and the target is faced (arrows are shot at it), but walking somewhere comes first. */
+void osk_actors_combat_soft(u32 ref_id);
+int osk_actors_has_bow(u32 ref_id);
 /* M1 magic: knockback slide of a loaded actor (alive or dead) on the ground: horizontal velocity (units/s) decaying
  * linearly to 0 over `time` s; stops at walls and ledges (> 60 units step). Returns 1 if the actor is loaded. */
 int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
@@ -304,6 +307,7 @@ u32 osk_actors_talking(void); /* ref currently talking, 0 none */
  * d == NULL clears it (the schedule is re-picked at once). Unknown / unloaded refs are ignored. */
 typedef struct OskActorDirective {
     u8 tied;    /* hands bound */
+    u8 drawn; /* weapon in hand */
     u8 unarmed; /* no weapon or shield shown */
     u8 kind, speed, once, still; /* still (kind 1): he stands where he arrives, no wandering about; once (kind 2): the idle clip plays one time and its last pose stays, a killed actor's too;
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing

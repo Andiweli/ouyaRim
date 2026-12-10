@@ -97,7 +97,7 @@ enum { /* OskRecPkai.flags */
     OSK_PKAI_F_TEMPLATE = 1u << 1,     /* procedure tree from the PKCU template chain */
     OSK_PKAI_F_HAS_FRAGMENTS = 1u << 2,/* VMAD package fragments (begin/end/change) */
     OSK_PKAI_F_IS_TEMPLATE = 1u << 3,  /* PKDT type 19: the record is itself a template */
-    OSK_PKAI_F_UNARMED = 1u << 5,      /* PKDT "weapons unequipped" */
+    OSK_PKAI_F_UNARMED = 1u << 5,      /* PKDT bit 27 ("no combat alert"; the name is a mistake: unused, see pkdt_flags) */
     OSK_PKAI_F_RIDE_HORSE = 1u << 4    /* "Ride Horse if Possible?" input true (PKAI v1 tables built before: never set) */
 };
 typedef struct OskRecPkai {
@@ -110,7 +110,8 @@ typedef struct OskRecPkai {
     s8 hour, minute;
     u8 pad[3];
     s32 duration;      /* PSDT minutes */
-    u32 pkdt_flags;    /* PKDT @0 general flags (0x4 must complete, ...) */
+    u32 pkdt_flags;    /* PKDT @0 general flags (0x4 must complete, 0x100000 ignore combat, 0x200000 weapons unequipped,
+                          0x800000 weapon drawn, ...) */
     u32 quest;         /* QNAM */
     u32 root_template; /* package whose procedure tree is used (self when it has its own) */
     OskRecCondRef cond;/* package conditions (CTDA before the data inputs), 'AICN' */
