@@ -166,6 +166,7 @@ static void craft_open(void) {
     fill(1);
     craft.mode->categories();
     swfm_call("Menu.InventoryLists.InvalidateListData", 0, NULL);
+    if (craft.sel < 0) craft.mode->show(NULL);
 }
 static void craft_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
     const int at = argc ? (int)swf_tonum(W.p, argv[0]) : -1;
@@ -179,7 +180,7 @@ static void craft_request(const char *n, SwfVal id, int argc, const SwfVal *argv
     } else if (!strcmp(n, "AuxButtonPress")) {
         if (s_clear && craft.mode->clear) craft.mode->clear();
     } else if (!strcmp(n, "CanFadeItemInfo")) { /* what is in the making stays up */
-        SwfVal yes = swf_bool(!s_ready || !craft.mode->clear);
+        SwfVal yes = swf_bool(!(s_ready && craft.mode->clear) && !craft.item);
         swf_respond(W.p, id, 1, &yes);
     } else if (!strcmp(n, "CloseMenu")) swfm_go(OSK_UI_NONE);
 }
@@ -219,7 +220,7 @@ int osk_ui_open_craft(u32 furniture) {
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
     if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing");
-    if (craft.mode->clear) snprintf(craft.name, sizeof craft.name, "%s", osk_av_names[craft.f.skill]);
+    if (craft.mode->clear || craft.mode == &craft_mode_enchant) snprintf(craft.name, sizeof craft.name, "%s", osk_av_names[craft.f.skill]);
     osk_ui_open(OSK_UI_CRAFT);
     return 1;
 }

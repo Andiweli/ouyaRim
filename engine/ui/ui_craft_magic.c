@@ -285,8 +285,8 @@ static int fits(u32 ench, u32 item) {
 }
 static void enchant_open(void) { memset(&E, 0, sizeof E); }
 static void enchant_categories(void) {
-    SwfVal a[] = {swfm_str("DISENCHANT"), swf_num(1 << TAKE), swf_bool(1), swfm_str(""), swf_num(0), swf_bool(1), swfm_str("ITEM"), swf_num(1 << ITEM), swf_bool(1),
-                  swfm_str("ENCHANTMENT"), swf_num(1 << ENCH), swf_bool(1), swfm_str("SOUL GEM"), swf_num(1 << SOUL), swf_bool(1)};
+    SwfVal a[] = {swfm_str("Disenchant"), swf_num(1 << TAKE), swf_bool(1), swfm_str(""), swf_num(0), swf_bool(1), swfm_str("Item"), swf_num(1 << ITEM), swf_bool(1),
+                  swfm_str("Enchantment"), swf_num(1 << ENCH), swf_bool(1), swfm_str("Soul Gem"), swf_num(1 << SOUL), swf_bool(1)};
     swfm_call("Menu.InventoryLists.SetCategoriesList", (int)OSK_ARRAY_COUNT(a), a);
 }
 static void state(CraftRow *r) {
@@ -374,7 +374,25 @@ static void enchant_show(const CraftRow *r) {
     const int all = E.pick[ITEM] && E.pick[ENCH] && E.pick[SOUL];
     OskMadeItem m;
     OskItemInfo it;
+    static const CraftRow none = {.what = ENCH};
+    static const char *const part[] = {"Item", "Enchantment", "Soul Gem"};
+    char names[3][64];
+    CraftPart p[3];
     craft_can(all);
+    for (u32 i = 0; i < 3; i++) {
+        OskRecEnch e;
+        const u32 on = E.pick[ITEM + i];
+        snprintf(names[i], sizeof names[i], "%s", part[i]);
+        if (on && ITEM + i == ENCH) {
+            if (ui_row("ENCH", on, &e, sizeof e)) ui_strp(e.name, names[i], sizeof names[i]);
+        } else if (on)
+            osk_items_get(on, &it), snprintf(names[i], sizeof names[i], "%s", it.name);
+        p[i] = (CraftPart){names[i], 1, on != 0};
+    }
+    craft_list("Requires", p, 3, 0);
+    craft.item = E.pick[ITEM] && (!r || r->what == ENCH || r->what == SOUL) ? E.pick[ITEM] : 0; /* what is in the making */
+    if (craft.item) W.item = craft.item;
+    if (!r && E.pick[ITEM]) r = &none;
     if (!r || r->what == TAKE) {
         if (!r) return;
         osk_items_get(r->form, &it);
@@ -383,13 +401,18 @@ static void enchant_show(const CraftRow *r) {
     }
     /* what is picked, and over it what the list is on */
     const u32 form = r->what == ITEM && !E.pick[ITEM] ? r->form : E.pick[ITEM];
+    if (form && !E.pick[ENCH] && !E.pick[SOUL] && (r->what == ITEM || r == &none)) {
+        osk_items_get(form, &it);
+        craft_card(ui_swf_item_card(&it, 1, 0));
+        return;
+    }
     SwfVal o = swf_object(W.p);
     char fx[400] = "", name[64] = "";
     UiEffect e[OSK_ITEM_EFFECTS];
     OskItemEffect f[OSK_ITEM_EFFECTS];
     u32 n = 0;
     if (enchanted(&m)) memcpy(f, m.fx, sizeof f), n = m.n;
-    else if (E.pick[ENCH] || r->what == ENCH) n = effects_of(E.pick[ENCH] ? E.pick[ENCH] : r->form, 1.f + 0.0025f * craft_skill(), f);
+    else if ((E.pick[ENCH] || r->what == ENCH) && r != &none) n = effects_of(E.pick[ENCH] ? E.pick[ENCH] : r->form, 1.f + 0.0025f * craft_skill(), f);
     for (u32 i = 0; i < n; i++) e[i] = (UiEffect){f[i].mgef, f[i].magnitude, 0, f[i].duration};
     if (n) ui_effects_text(e, n, fx, sizeof fx);
     if (form) {
@@ -461,4 +484,4 @@ static void enchant(void *user, int button) {
     craft_done(xp, form, 1);
 }
 static void enchant_craft(void) { craft_ask("Enchant item?", enchant); }
-const CraftMode craft_mode_enchant = {"EnchantConstruct", "", "Select", 0, enchant_open, enchant_categories, enchant_rows, enchant_show, enchant_choose, enchant_craft};
+const CraftMode craft_mode_enchant = {"EnchantConstruct", "Choose an item to destroy and learn its Enchantment, or combine an Item, Enchantment, and Soul Gem to create magic items", "Select", 0, enchant_open, enchant_categories, enchant_rows, enchant_show, enchant_choose, enchant_craft, NULL};
