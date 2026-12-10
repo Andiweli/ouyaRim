@@ -2451,7 +2451,8 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
     int react = 0;                    /* T-QUEST7 (bot only): the objective's ref was activated a second time */
     u32 wq = tq; /* T-QUEST2: the quest the simulated player works on (tq, or the quest tq waits on) */
     /* T-QUEST7 (bot only): what the waited-on quest itself waits on (MQ204 on MQ205 on DA04, the Elder Scroll) */
-    u32 scene_frames = 0;
+    u32 scene_frames = 0, seen[64], nseen = 0;
+    s32 seen_wst = -1;
     u32 side_key[128], nside_key = 0, side_q = 0, side_next = 0; /* T-QUEST8: side work (below) */
     u32 dep_q[3], ndep = 0;
     s32 dep_at[3];
@@ -2605,10 +2606,15 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         int busy_scene = 0;
         for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
             const OskRecScen *sc = qs->scenes[k].scene && qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, qs->scenes[k].scene) : NULL;
-            if (sc && (sc->quest == tq || sc->quest == wq || log_related(sc->quest))) busy_scene = 1;
+            if (sc && (sc->quest == tq || sc->quest == wq || log_related(sc->quest))) {
+                u32 m = 0;
+                busy_scene = 1;
+                while (m < nseen && seen[m] != qs->scenes[k].scene) m++;
+                if (m == nseen && nseen < 64) seen[nseen++] = qs->scenes[k].scene, scene_frames = 0; /* not the one before again: it goes on */
+            }
         }
         /* T-QUEST8: a scene that plays over and over (the wedding in Solitude, DB05) is no reason to wait any longer */
-        if (st != last_stage) scene_frames = 0;
+        if (st != last_stage || (wq != tq && still == 0 && wst != seen_wst)) scene_frames = 0, nseen = 0, seen_wst = wst;
         if (busy_scene && ++scene_frames > 60000u) busy_scene = 0;
         /* an actor of the quest is still walking a package (escort into the keep...): busy, not stalled */
         if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq) || (wq != tq && osk_q_ai_quest_travelling(qs, wq)))) busy_scene = 2;

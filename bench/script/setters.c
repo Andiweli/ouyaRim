@@ -101,6 +101,17 @@ static u32 slot_prop(u32 cls, u32 slot) {
     return 0xFFFFFFFFu;
 }
 
+/* T-QUEST8: the value a script variable starts with (CW01Script's SuccessStage = 100: not a property) */
+static const OskScrValue *slot_init(u32 cls, u32 slot) {
+    for (int depth = 0; depth < 8 && cls; depth++) {
+        const OskScrClassHeader *h = cls_load(dir_find(cls));
+        if (!h) return NULL;
+        if (slot >= h->var_base && slot < (u32)h->var_base + h->var_count)
+            return &((const OskScrVar *)((const u8 *)h + h->var_off))[slot - h->var_base].init;
+        cls = h->parent;
+    }
+    return NULL;
+}
 static void add_site(const Site *s) {
     if (S.nsites == S.capsites) {
         S.capsites = S.capsites ? S.capsites * 2 : 1024;
@@ -292,8 +303,9 @@ static void resolve(const OskQuestSys *qs, const void *bind, const OskScrBindFor
             u32 stage = s->stage;
             if (s->stage_kind == 1) {
                 const OskScrBindProp *p = at ? bind_prop(bind, at, slot_prop(cls, s->stage)) : NULL;
-                if (!p || p->value.type != OSK_SCR_T_INT) continue;
-                stage = (u32)p->value.v.i;
+                const OskScrValue *v = p ? &p->value : slot_init(cls, s->stage);
+                if (!v || v->type != OSK_SCR_T_INT) continue;
+                stage = (u32)v->v.i;
             }
             add_setter(quest, stage, form, bf->kind, s->cls, s->func, at ? at->alias : 0);
         }
