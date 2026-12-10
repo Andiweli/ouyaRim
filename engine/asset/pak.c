@@ -8,6 +8,13 @@
 static OskPak *g_mounts[OSK_PAK_MAX_MOUNTS];
 static u32 g_mount_count;
 
+/* Two bits per key in a filter of at least 8 bits per entry: about one lookup in 20 for an absent key still searches. */
+static inline u64 seen_hash(u64 key) {
+    key ^= key >> 31;
+    key *= 0x9E3779B97F4A7C15ull;
+    return key ^ (key >> 29);
+}
+
 OskPak *osk_pak_mount(const char *path) {
     if (g_mount_count >= OSK_PAK_MAX_MOUNTS) {
         OSK_LOGE("pak: too many mounts (%u) for %s", g_mount_count, path);
@@ -29,7 +36,9 @@ OskPak *osk_pak_mount(const char *path) {
     }
     size_t plen = strlen(path);
     size_t toc_bytes = (size_t)h.entry_count * sizeof(OskPakEntry);
-    OskPak *p = (OskPak *)oskshim_alloc(sizeof(OskPak) + toc_bytes + plen + 1);
+    u32 bits = 64u;
+    while (bits < h.entry_count * 8u && bits < (1u << 24)) bits <<= 1;
+    OskPak *p = (OskPak *)oskshim_alloc(sizeof(OskPak) + toc_bytes + bits / 8u + plen + 1); /* zeroed */
     if (!p) {
         oskshim_file_close(&f);
         return NULL;
@@ -37,7 +46,9 @@ OskPak *osk_pak_mount(const char *path) {
     p->file = f;
     p->header = h;
     p->entries = (OskPakEntry *)(p + 1);
-    p->path = (char *)p->entries + toc_bytes;
+    p->seen = (u32 *)((char *)p->entries + toc_bytes);
+    p->seen_mask = bits - 1u;
+    p->path = (char *)p->seen + bits / 8u;
     memcpy(p->path, path, plen + 1);
     if (toc_bytes && oskshim_file_read_at(&f, p->entries, (u32)toc_bytes, h.toc_offset) != (s64)toc_bytes) {
         OSK_LOGE("pak: TOC read failed in %s", path);
@@ -53,6 +64,10 @@ OskPak *osk_pak_mount(const char *path) {
             oskshim_free(p);
             return NULL;
         }
+        const u64 x = seen_hash(e->key);
+        const u32 b0 = (u32)x & p->seen_mask, b1 = (u32)(x >> 32) & p->seen_mask;
+        p->seen[b0 >> 5] |= 1u << (b0 & 31u);
+        p->seen[b1 >> 5] |= 1u << (b1 & 31u);
     }
     g_mounts[g_mount_count++] = p;
     return p;
@@ -74,8 +89,9 @@ void osk_pak_unmount_all(void) {
     while (g_mount_count) osk_pak_unmount(g_mounts[g_mount_count - 1]);
 }
 
-const OskPakEntry *osk_pak_find(const OskPak *pak, u64 key) {
-    if (!pak) return NULL;
+static const OskPakEntry *find_hashed(const OskPak *pak, u64 key, u64 x) {
+    const u32 b0 = (u32)x & pak->seen_mask, b1 = (u32)(x >> 32) & pak->seen_mask;
+    if (!(pak->seen[b0 >> 5] >> (b0 & 31u) & 1u) || !(pak->seen[b1 >> 5] >> (b1 & 31u) & 1u)) return NULL;
     u32 lo = 0, hi = pak->header.entry_count;
     const OskPakEntry *e = pak->entries;
     while (lo < hi) {
@@ -86,9 +102,12 @@ const OskPakEntry *osk_pak_find(const OskPak *pak, u64 key) {
     return (lo < pak->header.entry_count && e[lo].key == key) ? &e[lo] : NULL;
 }
 
+const OskPakEntry *osk_pak_find(const OskPak *pak, u64 key) { return pak ? find_hashed(pak, key, seen_hash(key)) : NULL; }
+
 const OskPakEntry *osk_assets_find(u64 key, OskPak **out_pak) {
+    const u64 x = seen_hash(key);
     for (u32 i = g_mount_count; i-- > 0;) {
-        const OskPakEntry *e = osk_pak_find(g_mounts[i], key);
+        const OskPakEntry *e = find_hashed(g_mounts[i], key, x);
         if (e) {
             if (out_pak) *out_pak = g_mounts[i];
             return e;
