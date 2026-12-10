@@ -2332,6 +2332,23 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt) {
     hi->marker_count = n;
 #undef AT
 }
+int osk_app_level_up(int attribute) {
+    OskPlayerSkills *s = app_skills();
+    if (!s || !CB.ok || !osk_skills_level_up(s, attribute)) return 0;
+    CB.pc.av.base[attribute] += 10.f;
+    memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
+    OSK_LOGI("skills: level %u (attribute %d), %u perk points", (unsigned)s->level, attribute, (unsigned)s->perk_points);
+    return 1;
+}
+int osk_app_has_perk(u32 perk) { return osk_quest_player_perk(osk_quest_app_sys(), perk, 0); }
+int osk_app_take_perk(u32 perk) {
+    OskPlayerSkills *s = app_skills();
+    if (!s || !s->perk_points || osk_app_has_perk(perk) || !osk_quest_player_perk(osk_quest_app_sys(), perk, 1)) return 0;
+    s->perk_points--;
+    s->rev++;
+    OSK_LOGI("skills: perk %08x, %u points left", (unsigned)perk, (unsigned)s->perk_points);
+    return 1;
+}
 void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
 int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 

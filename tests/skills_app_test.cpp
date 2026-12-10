@@ -281,14 +281,14 @@ static void test_scripts_and_conditions(Env &e) {
     // character XP: 16 (One-Handed) + 16..20 (Archery) + 16.. (Block) >= 100 -> level 2
     f32 xp = 16.f + 16.f + 17.f + 18.f + 19.f + 20.f;
     for (f32 l = 16.f; l <= block; l += 1.f) xp += l;
-    CHECK(s->level == 2 && g_level_ups == 1);
-    CHECK_NEAR(s->level_xp, xp - 100.f, 1e-3);
+    CHECK(s->level == 1 && g_level_ups == 1 && osk_skills_level_waiting(s));
+    CHECK_NEAR(s->level_xp, xp, 1e-3);
     // values the script read back (Papyrus GetActorValue / GetBaseActorValue / GetLevel through the hook)
     CHECK(osk_quest_global(e.qs, G1) == 16.f);
     CHECK(osk_quest_global(e.qs, G2) == 15.f);
     CHECK(osk_quest_global(e.qs, G3) == 20.f);
     CHECK(osk_quest_global(e.qs, G4) == 20.f); // "Archery" = Marksman
-    CHECK(osk_quest_global(e.qs, G5) == 2.f);
+    CHECK(osk_quest_global(e.qs, G5) == 1.f);
     CHECK(osk_quest_global(e.qs, G6) == block);
     // HUD notifications (sSkillIncreased without records: "%s Increased to %i")
     CHECK(!g_notes.empty() && g_notes[0] == "One-Handed Increased to 16");
@@ -300,7 +300,8 @@ static void test_scripts_and_conditions(Env &e) {
     CHECK(cond(e.qs, PLAYER, OSK_CF_GET_ACTOR_VALUE, OSK_AV_DESTRUCTION, OSK_COND_EQ, 20.f));
     CHECK(cond(e.qs, PLAYER, OSK_CF_GET_BASE_ACTOR_VALUE, OSK_AV_DESTRUCTION, OSK_COND_EQ, 15.f));
     CHECK(cond(e.qs, PLAYER, OSK_CF_GET_ACTOR_VALUE, OSK_AV_SPEECHCRAFT, OSK_COND_LT, 25.f)); // a Speech 25 persuade check fails
-    CHECK(cond(e.qs, PLAYER, OSK_CF_GET_LEVEL, 0, OSK_COND_EQ, 2.f));
+    CHECK(cond(e.qs, PLAYER, OSK_CF_GET_LEVEL, 0, OSK_COND_EQ, 1.f));
+    CHECK(osk_skills_level_up(app_skills(), 0) && cond(e.qs, PLAYER, OSK_CF_GET_LEVEL, 0, OSK_COND_EQ, 2.f));
     // NPC subject: NPC_ DNAM skill values; named values nobody set are 0 (they used to be "unknown" = pass)
     CHECK(cond(e.qs, ACHR_NPC, OSK_CF_GET_ACTOR_VALUE, OSK_AV_ONE_HANDED, OSK_COND_EQ, 30.f));
     CHECK(cond(e.qs, ACHR_NPC, OSK_CF_GET_ACTOR_VALUE, OSK_AV_ENCHANTING, OSK_COND_EQ, 47.f));

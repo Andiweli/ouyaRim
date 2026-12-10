@@ -109,10 +109,16 @@ static void test_curve(void) {
     CHECK_NEAR(s.level_xp, 90, 0);
     CHECK_NEAR(osk_skills_level_progress(&s), 0.9, 1e-6);
     osk_skills_increment(&s, ARCH, 1);
-    CHECK(s.level == 2 && s.level_ups == 1 && g_nev == 6);
+    CHECK(s.level == 1 && g_nev == 6 && osk_skills_level_waiting(&s));
     CHECK(g_ev[5].leveled && g_ev[5].trained && g_ev[5].char_level == 1 && g_ev[5].skill_level == 21);
     CHECK_NEAR(g_ev[5].meter_start, 0.9, 1e-6);
     CHECK_NEAR(g_ev[5].meter_end, 1, 0);
+    osk_skills_increment(&s, SNEAK, 1);
+    CHECK(!g_ev[6].leveled && g_ev[6].meter_start == 1.f); /* already waiting */
+    CHECK_NEAR(s.level_xp, 127, 0);
+    CHECK(!osk_skills_level_up(&s, 3) && osk_skills_level_up(&s, 2) && s.level == 2 && s.level_ups == 1 && s.perk_points == 1 && s.attribute_ups[2] == 1);
+    CHECK(!osk_skills_level_waiting(&s) && !osk_skills_level_up(&s, 0));
+    s.level_xp -= 16;
     CHECK_NEAR(s.level_xp, 11, 0);
     CHECK_NEAR(osk_skills_level_xp_needed(&s), 125, 0);
     CHECK(s.xp[ARCH] == 0.f);
@@ -164,6 +170,7 @@ static void test_save(void) {
     OskPlayerSkills a, b;
     make(&a, 0x13746, kNord);
     osk_skills_increment(&a, ONE, 6);
+    CHECK(osk_skills_level_up(&a, 1));
     osk_skills_use(&a, DEST, 37.f);
     osk_skills_mod(&a, SNEAK, 2.5f);
     u32 n = write_save(buf, sizeof buf, &a, 1);
@@ -178,6 +185,7 @@ static void test_save(void) {
     CHECK(memcmp(a.base, b.base, sizeof a.base) == 0 && memcmp(a.xp, b.xp, sizeof a.xp) == 0);
     CHECK(memcmp(a.mod, b.mod, sizeof a.mod) == 0 && memcmp(a.boost, b.boost, sizeof a.boost) == 0);
     CHECK(a.level == b.level && a.level_xp == b.level_xp && a.race == b.race && b.level == 2);
+    CHECK(b.perk_points == 1 && b.attribute_ups[1] == 1);
     CHECK(osk_skills_progress(&a, DEST) == osk_skills_progress(&b, DEST) && osk_skills_progress(&b, DEST) > 0.f);
     /* a save from before T-SKILLS: no SKIL chunk (the app then starts the current race's new character) */
     n = write_save(buf, sizeof buf, &a, 0);
@@ -189,7 +197,11 @@ static void test_save(void) {
     osk_skills_save_fill(&a, &v);
     OskPlayerSkills c;
     osk_skills_init(&c);
-    CHECK(osk_skills_save_apply(&c, &v, sizeof v - 4) == 0);
+    CHECK(osk_skills_save_apply(&c, &v, OSK_SKILLS_SAVE_V1 - 4) == 0);
+    v.version = 1;
+    CHECK(osk_skills_save_apply(&c, &v, OSK_SKILLS_SAVE_V1) == 1 && c.perk_points == 1);
+    osk_skills_init(&c);
+    v.version = 2;
     v.base[3] = NAN;
     CHECK(osk_skills_save_apply(&c, &v, sizeof v) == 0);
     osk_skills_save_fill(&a, &v);

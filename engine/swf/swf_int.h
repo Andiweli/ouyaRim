@@ -114,7 +114,7 @@ typedef struct Timer { u32 id; Val obj, fn; Val argv[4]; int argc; double every,
     X(prototype) X(constructor) X(__proto__) X(__constructor__) X(length) X(toString) X(valueOf) X(this) X(super) \
     X(arguments) X(_root) X(_global) X(_parent) X(_level0) X(undefined) X(callee) \
     X(_x) X(_y) X(_xscale) X(_yscale) X(_rotation) X(_alpha) X(_visible) X(_width) X(_height) X(_name) \
-    X(_currentframe) X(_totalframes) X(_xmouse) X(_ymouse) X(_target) X(_framesloaded) X(_url) \
+    X(_currentframe) X(_currentFrame) X(_totalframes) X(_xmouse) X(_ymouse) X(_target) X(_framesloaded) X(_url) \
     X(text) X(htmlText) X(textColor) X(textWidth) X(textHeight) X(autoSize) X(multiline) X(wordWrap) X(html) \
     X(scroll) X(maxscroll) X(bottomScroll) X(textAutoSize) X(verticalAlign) X(verticalAutoSize) X(maxChars) \
     X(numLines) X(onLoad) X(onUnload) X(onEnterFrame) X(onKeyDown) X(onKeyUp) X(onMouseDown) X(onMouseUp) X(onMouseMove) \

@@ -70,7 +70,7 @@ static void wait_tick(f32 dt) {
     if (--V.left == 0) swfm_go(OSK_UI_NONE);
     else hours(V.left);
 }
-const SwfMenu swf_menu_wait = {wait_open, wait_request, wait_buttons, wait_tick};
+const SwfMenu swf_menu_wait = {wait_open, wait_request, wait_buttons, wait_tick, NULL, NULL};
 
 void osk_ui_open_wait(int sleep) {
     V.sleep = sleep;

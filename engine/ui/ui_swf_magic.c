@@ -192,4 +192,4 @@ static int magic_buttons(u32 pressed) {
     }
     return 0;
 }
-const SwfMenu swf_menu_magic = {magic_open, magic_request, magic_buttons, NULL};
+const SwfMenu swf_menu_magic = {magic_open, magic_request, magic_buttons, NULL, NULL, NULL};

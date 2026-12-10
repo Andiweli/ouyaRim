@@ -108,7 +108,7 @@ int swfi_clip_get(P *p, Clip *c, Str *k, Val *out) {
     else if (k == p->a._width) size_of(p, c, &w, &h), *out = V_num(w);
     else if (k == p->a._height) size_of(p, c, &w, &h), *out = V_num(h);
     else if (k == p->a._name) *out = V_str(c->name ? c->name : p->a.empty);
-    else if (k == p->a._currentframe) *out = V_num(c->frame + 1);
+    else if ((k == p->a._currentframe || k == p->a._currentFrame)) *out = V_num(c->frame + 1);
     else if (k == p->a._totalframes || k == p->a._framesloaded) *out = V_num(c->nframes);
     else if (k == p->a._root || k == p->a._level0) *out = V_clip(p->root);
     else if (k == p->a._target) *out = V_str(swfi_tostr(p, V_clip(c)));
@@ -136,7 +136,7 @@ int swfi_clip_set(P *p, Clip *c, Str *k, Val v) {
     }
     int known = k == p->a._x || k == p->a._y || k == p->a._alpha || k == p->a._xscale || k == p->a._yscale || k == p->a._rotation ||
                 k == p->a._width || k == p->a._height;
-    if (!known) return k == p->a._parent || k == p->a._currentframe || k == p->a._totalframes;
+    if (!known) return k == p->a._parent || (k == p->a._currentframe || k == p->a._currentFrame) || k == p->a._totalframes;
     double d = swfi_num(p, v);
     if (isnan(d) || isinf(d)) return 1;
     float f = (float)d, w, h;

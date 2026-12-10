@@ -73,4 +73,4 @@ static int favs_buttons(u32 pressed) {
     if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START)) swfm_call("MenuHolder.Menu_mc.startFadeOut", 0, NULL);
     return (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START)) != 0;
 }
-const SwfMenu swf_menu_favs = {favs_open, favs_request, favs_buttons, NULL};
+const SwfMenu swf_menu_favs = {favs_open, favs_request, favs_buttons, NULL, NULL, NULL};

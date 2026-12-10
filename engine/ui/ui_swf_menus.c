@@ -135,7 +135,7 @@ void ui_swf_player_info(void) {
     }
     swfm_setn(o, "gold", osk_inv_count(inv, OSK_FORM_GOLD));
     swfm_setn(o, "encumbrance", osk_inv_weight(inv));
-    swfm_setn(o, "maxEncumbrance", 300);
+    swfm_setn(o, "maxEncumbrance", 300 + 5 * (W.ctx->skills ? (int)W.ctx->skills->attribute_ups[2] : 0));
     swfm_setn(o, "armor", armor);
     swfm_setn(o, "damage", damage);
     swfm_sets(o, "dragonSoulText", "0 Dragon Souls");
@@ -365,7 +365,7 @@ static void inv_tick(f32 dt) {
     (void)dt;
     if (V.rev != osk_inv_player()->revision) fill_list();
 }
-const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick};
+const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick, NULL, NULL};
 
 /* ---- containers ---- */
 static void cont_open(void) {
@@ -409,7 +409,7 @@ static void cont_tick(f32 dt) {
     if (!V.cont || ui_inv_update(OSK_UI_CONTAINER, 0, dt)) swfm_go(OSK_UI_NONE); /* a capture's automatic close */
     else if (V.rev != osk_inv_player()->revision || V.crev != V.cont->revision) fill_list();
 }
-const SwfMenu swf_menu_container = {cont_open, cont_request, cont_buttons, cont_tick};
+const SwfMenu swf_menu_container = {cont_open, cont_request, cont_buttons, cont_tick, NULL, NULL};
 
 /* ---- buying and selling ---- */
 static void barter_open(void) {
@@ -442,7 +442,7 @@ static void barter_tick(f32 dt) {
     if (!V.cont) swfm_go(OSK_UI_NONE);
     else if (V.rev != osk_inv_player()->revision || V.crev != V.cont->revision) fill_list();
 }
-const SwfMenu swf_menu_barter = {barter_open, barter_request, inv_start, barter_tick};
+const SwfMenu swf_menu_barter = {barter_open, barter_request, inv_start, barter_tick, NULL, NULL};
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
 static void tween_open(void) {
@@ -450,10 +450,9 @@ static void tween_open(void) {
     swfm_date(date, sizeof date, W.ctx->hour, W.ctx->day);
     swfm_call("TweenMenu_mc.InitExtensions", 0, NULL);
     const OskPlayerSkills *sk = W.ctx->skills;
-    SwfVal a[4] = {swf_bool(0), swfm_str(date), swf_num(sk ? sk->level : 1), swf_num(0)};
+    SwfVal a[4] = {swf_bool(sk && osk_skills_level_waiting(sk)), swfm_str(date), swf_num(sk ? sk->level : 1), swf_num(0)};
     if (sk) {
-        f32 need = osk_skills_level_xp_needed(sk);
-        a[3] = swf_num(need > 0 ? 100.0 * sk->level_xp / need : 0);
+        a[3] = swf_num(100.0 * (double)osk_skills_level_progress(sk));
     }
     swf_delegate(W.p, "StartOpenMenuAnim", 4, a);
 }
@@ -480,4 +479,4 @@ static int tween_buttons(u32 pressed) {
     }
     return 0;
 }
-const SwfMenu swf_menu_tween = {tween_open, tween_request, tween_buttons, NULL};
+const SwfMenu swf_menu_tween = {tween_open, tween_request, tween_buttons, NULL, NULL, NULL};

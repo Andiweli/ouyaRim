@@ -45,6 +45,7 @@ typedef enum OskUiScreen {
     OSK_UI_FAVORITES,
     OSK_UI_WAIT,       /* sleep or wait some hours (osk_ui_open_wait) */
     OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
+    OSK_UI_LEVELUP,    /* the skills menu's question when a level waits; never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -122,6 +123,9 @@ typedef struct OskUiContext {
     const OskUiTalk *talk;      /* NULL = none */
     const char *player_name;
     const struct OskPlayerSkills *skills; /* T-SKILLS: engine/game/skills.h (NULL = starting values, empty meters) */
+    int (*level_up)(int attribute);   /* takes the waiting level (0 health, 1 magicka, 2 stamina); these may be NULL */
+    int (*take_perk)(u32 perk);       /* for one of the player's points */
+    int (*has_perk)(u32 perk);
 } OskUiContext;
 
 typedef struct OskUiDraw {

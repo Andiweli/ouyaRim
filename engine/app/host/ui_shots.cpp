@@ -14,6 +14,7 @@ extern "C" {
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
+#include "app/app_skills.h"
 #include "ui/ui_swf.h"
 }
 
@@ -81,6 +82,7 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     }
     static const OskUiSwfHost host = {up, drop, poly, nullptr};
     osk_ui_init();
+    osk_ui_box_enable(1);
     osk_ui_swf_init(root, &host);
     osk_ui_records_load();
     if (getenv("OSK_SAVES")) osk_save_io_init(getenv("OSK_SAVES"), 4u << 20), osk_save_io_scan();
@@ -111,6 +113,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
             osk_ui_box("Do you want to move your marker or remove it?", b, 3, [](void *, int i) { printf("menus: button %d\n", i); }, nullptr);
             osk_ui_box("Waking up in a warm bed makes you feel good. All your skills will improve 10% faster for the next 8 hours of game time, and then you will be tired again.", nullptr, 0, nullptr, nullptr);
         }
+        else if (st.open == "skill") osk_skills_increment(app_skills(), (int)st.ref, (int)st.base); // skill, levels
         else if (st.base) {
             char name[48] = "";
             osk_items_container_info(st.base, name, sizeof name, nullptr);

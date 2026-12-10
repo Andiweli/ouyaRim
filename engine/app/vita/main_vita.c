@@ -327,6 +327,9 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->playtime_ms = osk_app_playtime_ms();
     c->quests = osk_quest_app_sys();
     c->skills = osk_app_player_skills(); /* T-SKILLS */
+    c->level_up = osk_app_level_up;
+    c->take_perk = osk_app_take_perk;
+    c->has_perk = osk_app_has_perk;
     c->magic = osk_app_ui_magic();
     c->talk = ui_talk();
     const OskCgLook *look = osk_app_player_look();

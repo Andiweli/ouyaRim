@@ -427,4 +427,4 @@ static void journal_tick(f32 dt) {
         swf_delegate(W.p, "onRightStickInput", 2, a);
     }
 }
-const SwfMenu swf_menu_journal = {journal_open, journal_request, journal_buttons, journal_tick};
+const SwfMenu swf_menu_journal = {journal_open, journal_request, journal_buttons, journal_tick, NULL, NULL};

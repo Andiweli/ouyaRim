@@ -22,7 +22,7 @@ static const u32 *glyph(P *p, const u32 *sz, u32 code) {
 }
 static int font_index(P *p, const char *name, int dflt) {
     for (u32 i = 0; i < p->h[11]; i++)
-        if (!strcmp((const char *)PAK(p, font_rec(p, i)[0]), name)) return (int)i;
+        if (!strcasecmp((const char *)PAK(p, font_rec(p, i)[0]), name)) return (int)i;
     return dflt;
 }
 static u32 utf8(const char **s, const char *end) {
